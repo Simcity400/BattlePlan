@@ -12,13 +12,13 @@ use widget_data::{Fixed, Format, NumberFormat, Value};
 use crate::resource_defs::ResourceDefs;
 
 pub const COL_SLOT: &str = "slot";
-pub const COL_RESOURCE: &str = "resource";
-pub const COL_PRODUCED: &str = "produced";
-pub const COL_IMPORTED: &str = "imported";
-pub const COL_EXPORTED: &str = "exported";
-pub const COL_PROJECTS: &str = "special-projects";
-pub const COL_PRODUCTION: &str = "production";
-pub const COL_NET: &str = "net";
+pub(crate) const COL_RESOURCE: &str = "resource";
+pub(crate) const COL_PRODUCED: &str = "produced";
+pub(crate) const COL_IMPORTED: &str = "imported";
+pub(crate) const COL_EXPORTED: &str = "exported";
+pub(crate) const COL_PROJECTS: &str = "special-projects";
+pub(crate) const COL_PRODUCTION: &str = "production";
+pub(crate) const COL_NET: &str = "net";
 pub const FIGURES: [(&str, &str); 6] = [
     (COL_PRODUCED, "Produced"),
     (COL_IMPORTED, "Imported"),

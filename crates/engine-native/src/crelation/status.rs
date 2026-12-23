@@ -16,11 +16,10 @@ pub use baseline::{Baseline, Counts as BaselineCounts, Mark, Observation};
 pub const VTABLE_RVA: Rva = Rva(0x029d_d490);
 pub const CONSTRUCTOR_RVA: Rva = Rva(0x00d7_9480);
 #[cfg(test)]
-pub const OBJECT_SIZE: usize = 0x9c0;
+pub(crate) const OBJECT_SIZE: usize = 0x9c0;
 pub const TARGET_COUNTRY: usize = 0x50;
 pub const SUBRELATIONS: usize = 0xd0;
 pub const SERIALIZABLE_RELATIONS: usize = 0xe8;
-pub const SERIALIZABLE_RELATION_COUNT: usize = 0xf4;
 pub const MODIFIER: usize = 0x130;
 pub const MODIFIER_ACCUMULATOR: usize = MODIFIER + 0x10;
 pub const DIPLOMACY_STATUS: usize = 0x1f0;
@@ -29,15 +28,15 @@ pub const WAR_RELATION: usize = 0x2e8;
 pub const CO_BELLIGERENT: usize = 0x310;
 pub const OPINION: usize = 0x300;
 
-pub const ATTACHE_LINK: usize = 0x210;
+pub(crate) const ATTACHE_LINK: usize = 0x210;
 
 pub const AIR_BASE_ACCESS: usize = 0x2c0;
-pub const LINK_ATTACHE: u8 = 1;
-pub const LINK_AIR_BASE_ACCESS: u8 = 2;
+pub(crate) const LINK_ATTACHE: u8 = 1;
+pub(crate) const LINK_AIR_BASE_ACCESS: u8 = 2;
 pub const MILITARY_ACCESS: usize = 0x2a0;
-pub const LINK_MILITARY_ACCESS: u8 = 8;
+pub(crate) const LINK_MILITARY_ACCESS: u8 = 8;
 pub const DOCKING_RIGHTS: usize = 0x2b0;
-pub const LINK_DOCKING_RIGHTS: u8 = 16;
+pub(crate) const LINK_DOCKING_RIGHTS: u8 = 16;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct LinkRow {
@@ -69,7 +68,7 @@ pub struct WarRow {
     pub ordered_failure: Option<&'static str>,
 }
 
-pub struct WarOutput<'a> {
+pub(crate) struct WarOutput<'a> {
     pub rows: &'a mut Vec<WarRow>,
     pub countries: &'a mut Vec<u32>,
 }

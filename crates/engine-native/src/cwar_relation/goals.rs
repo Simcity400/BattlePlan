@@ -5,7 +5,7 @@ use crate::{ccountry, cstate};
 
 pub const VTABLE_RVA: Rva = Rva(0x02a5_9250);
 pub const RECIPIENT: usize = 0x3c;
-pub const GOAL_TYPE: usize = 0x40;
+pub(crate) const GOAL_TYPE: usize = 0x40;
 pub const TYPE_TOKEN: usize = 0x08;
 pub const STATES: usize = 0x48;
 

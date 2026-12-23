@@ -158,7 +158,7 @@ fn read_layer(
     layer
 }
 
-pub fn parse_into(
+pub(crate) fn parse_into(
     file: &script_files::ScriptPath,
     input: &[u8],
     modes: &mut MapModes,

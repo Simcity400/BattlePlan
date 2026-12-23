@@ -1,7 +1,7 @@
 
 use super::fixed::{Point, SCALE};
 
-pub fn invasion_controls(
+pub(crate) fn invasion_controls(
     path: &[u32],
     width: i64,
     centroid: impl Fn(u32) -> Option<Point>,
@@ -35,7 +35,7 @@ fn wrap_x(reference: i64, x: &mut i64, width: i64) {
     }
 }
 
-pub fn paradrop_controls(source: Point, mut target: Point, width: i64) -> Vec<Point> {
+pub(crate) fn paradrop_controls(source: Point, mut target: Point, width: i64) -> Vec<Point> {
     wrap_x(source[0], &mut target[0], width);
     super::submit::controls(&[source, target], None)
 }
@@ -95,7 +95,7 @@ impl Lift {
             + (t * f32::from_bits(0x4049_0FDB)).sin() * self.amplitude
     }
 
-    pub fn at_control(&self, index: usize, count: usize, has_head: bool) -> f32 {
+    pub(crate) fn at_control(&self, index: usize, count: usize, has_head: bool) -> f32 {
         self.at(index as f32 / (count + if has_head { 2 } else { 0 }) as f32)
     }
 }

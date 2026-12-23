@@ -45,7 +45,7 @@ const OF: &str = "Of";
 const BY: &str = "By";
 const CHOSEN: &str = "Chosen Countries";
 pub const SHARE_OF: &str = "Share Of";
-pub const IN_ALL: &str = "In All";
+pub(crate) const IN_ALL: &str = "In All";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Cut {
@@ -491,7 +491,7 @@ impl TimeChip {
         }
     }
 
-    pub fn shown_mark(&self, busy: bool) -> TimeMark {
+    pub(crate) fn shown_mark(&self, busy: bool) -> TimeMark {
         if busy { TimeMark::Spinner } else { self.mark() }
     }
 

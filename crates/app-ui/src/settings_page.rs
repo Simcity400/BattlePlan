@@ -17,61 +17,61 @@ use crate::menu::{Kind as Mark, Menu, build};
 pub const CHOOSE: &str = "Choose";
 pub use app_base::chrome_host::{EXPORT_THEME, Encoders, IMPORT_THEME, STORE_IMAGE};
 pub const NEW_THEME: &str = "New Theme";
-pub const DELETE_THEME: &str = "Delete";
-pub const DELETE_THEME_TITLE: &str = "Delete this theme?";
+pub(crate) const DELETE_THEME: &str = "Delete";
+pub(crate) const DELETE_THEME_TITLE: &str = "Delete this theme?";
 pub const BUILT_IN: &str = "BattlePlan";
-pub const WORKING: &str = "Working on the file…";
-pub const CANCEL_FILE: &str = "Stop";
+pub(crate) const WORKING: &str = "Working on the file…";
+pub(crate) const CANCEL_FILE: &str = "Stop";
 pub const SETTINGS: &str = "Settings";
 pub const CLOSE_SETTINGS: &str = "Close Settings";
 pub const SEARCH_SETTINGS: &str = "Search";
 pub const SEARCH_SETTINGS_LABEL: &str = "Search Settings";
-pub const NO_SETTINGS_MATCH: &str = "No matching settings.";
+pub(crate) const NO_SETTINGS_MATCH: &str = "No matching settings.";
 pub const DETECT_FOLDERS: &str = "Detect Folders";
-pub const EXPORT_ENCODING: &str = "Export";
+pub(crate) const EXPORT_ENCODING: &str = "Export";
 pub const ENCODER: &str = "Video Encoder";
 pub use app_base::chrome_host::FFMPEG_PATH;
-pub const NONE_CHOSEN: &str = "None Chosen";
-pub const FOUND_ON_PATH: &str = "Found On This Computer";
-pub const YOURS: &str = "Yours";
+pub(crate) const NONE_CHOSEN: &str = "None Chosen";
+pub(crate) const FOUND_ON_PATH: &str = "Found On This Computer";
+pub(crate) const YOURS: &str = "Yours";
 pub const CUSTOM: &str = "Custom";
-pub const BUILT_IN_GROUP: &str = "Built In";
+pub(crate) const BUILT_IN_GROUP: &str = "Built In";
 pub const SIGNATURE: &str = "Signature";
-pub const COPY_SUFFIX: &str = "Copy";
-pub const MATCH_GAME: &str = "Match The Game Settings";
-pub const MATCH_GAME_SCALE: &str = "Match The Game’s Map Scale";
-pub const MODS_FOR_ART: &str = "Mods Used For Map Art";
-pub const NO_CAMPAIGN_OPEN: &str = "No Campaign Open";
+pub(crate) const COPY_SUFFIX: &str = "Copy";
+pub(crate) const MATCH_GAME: &str = "Match The Game Settings";
+pub(crate) const MATCH_GAME_SCALE: &str = "Match The Game’s Map Scale";
+pub(crate) const MODS_FOR_ART: &str = "Mods Used For Map Art";
+pub(crate) const NO_CAMPAIGN_OPEN: &str = "No Campaign Open";
 pub const COPY_REPORT: &str = "Copy Report";
 pub const SHOW_REPORT: &str = "Show Report";
-pub const HIDE_REPORT: &str = "Hide Report";
-pub const SUPPORT_REPORT: &str = "Support Report";
+pub(crate) const HIDE_REPORT: &str = "Hide Report";
+pub(crate) const SUPPORT_REPORT: &str = "Support Report";
 pub const DIAGNOSTICS: &str = "Diagnostics";
 pub const DATA: &str = "Data";
 pub const RESET_PAGES: &str = "Reset Pages";
-pub const BUILT_IN_PAGES: &str = "Built-In Pages";
-pub const RESET_PAGES_TITLE: &str = "Reset every analytics page?";
+pub(crate) const BUILT_IN_PAGES: &str = "Built-In Pages";
+pub(crate) const RESET_PAGES_TITLE: &str = "Reset every analytics page?";
 pub const CANCEL: &str = "Cancel";
 pub const UNCAPPED: &str = "Uncapped";
-pub const FONT_SIZE: &str = "Font Size";
-pub const WORD_WRAP: &str = "Word Wrapping";
-pub const SMOOTH_NUMBERS: &str = "Smooth Number Transitions";
+pub(crate) const FONT_SIZE: &str = "Font Size";
+pub(crate) const WORD_WRAP: &str = "Word Wrapping";
+pub(crate) const SMOOTH_NUMBERS: &str = "Smooth Number Transitions";
 pub const TRANSPARENCY: &str = "Transparency";
-pub const LARGER_TEXT: &str = "Use Interface Scale for sizes outside 12–20 px.";
+pub(crate) const LARGER_TEXT: &str = "Use Interface Scale for sizes outside 12–20 px.";
 pub const INTERFACE_SCALE: &str = "Interface Scale";
-pub const INTERFACE_NOTE: &str = "For map controls, use Map › Graphics › Map Interface Scale.";
-pub const NEEDS_LARGER_WINDOW: &str = "Needs a larger window";
+pub(crate) const INTERFACE_NOTE: &str = "For map controls, use Map › Graphics › Map Interface Scale.";
+pub(crate) const NEEDS_LARGER_WINDOW: &str = "Needs a larger window";
 
 pub const SHOW_HIDDEN: &str = "Show Hidden Game Content";
-pub const DESIGNERS_UNLOCKED_ONLY: &str = "Limit Designers To The Country's Unlocks";
+pub(crate) const DESIGNERS_UNLOCKED_ONLY: &str = "Limit Designers To The Country's Unlocks";
 pub const FRAME_LIMIT: &str = "Frame Rate Limit";
-pub const NO_LIMIT: &str = "No Limit";
-pub const FPS: &str = "FPS";
+pub(crate) const NO_LIMIT: &str = "No Limit";
+pub(crate) const FPS: &str = "FPS";
 pub const RECORDING: &str = "Recording";
-pub const HISTORY_SHOWN: &str = "Branch Shown";
+pub(crate) const HISTORY_SHOWN: &str = "Branch Shown";
 pub const AUTOMATIC: &str = "Automatic";
-pub const MEDIA_FOUNDATION: &str = "Windows Media Foundation";
-pub const FFMPEG: &str = "FFmpeg";
+pub(crate) const MEDIA_FOUNDATION: &str = "Windows Media Foundation";
+pub(crate) const FFMPEG: &str = "FFmpeg";
 
 pub fn interface_held(chosen: u16, applied: u16, room: app_state::settings::Room) -> String {
     let [w, h] = app_state::settings::interface_needs(chosen);
@@ -84,7 +84,7 @@ pub use app_base::ui_types::Folder;
 pub const SECTIONS: &[(Section, &str)] = &[(Section::Folders, "Folders"), (Section::Appearance, "Appearance"), (Section::Map(MapPage::Graphics), "Map"), (Section::Widgets, "Widgets"), (Section::KeyBindings, "Key Bindings"), (Section::About, "About & Data")];
 pub const MAP_PAGES: &[(MapPage, &str)] = &[(MapPage::Graphics, "Graphics"), (MapPage::Layers, "Layers"), (MapPage::Sound, "Sound"), (MapPage::VisualMods, "Visual Mods")];
 
-pub fn same_section(a: Section, b: Section) -> bool {
+pub(crate) fn same_section(a: Section, b: Section) -> bool {
     std::mem::discriminant(&a) == std::mem::discriminant(&b)
 }
 
@@ -99,7 +99,7 @@ pub fn page_label(section: Section) -> &'static str {
     }
 }
 
-pub fn map_page_label(page: MapPage) -> &'static str {
+pub(crate) fn map_page_label(page: MapPage) -> &'static str {
     MAP_PAGES.iter().find(|(at, _)| *at == page).map_or("", |(_, label)| *label)
 }
 
@@ -190,7 +190,7 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "diagnostics.report", section: Section::About, title: SUPPORT_REPORT, keywords: "copy log support cache diagnostics" },
 ];
 
-pub fn matching_settings(query: &str) -> Vec<&'static SettingEntry> {
+pub(crate) fn matching_settings(query: &str) -> Vec<&'static SettingEntry> {
     let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     if terms.is_empty() {
         return Vec::new();
@@ -233,7 +233,7 @@ fn search_flash_key() -> egui::Id {
     egui::Id::new("settings search flash")
 }
 
-pub fn modal_id() -> egui::Id {
+pub(crate) fn modal_id() -> egui::Id {
     egui::Id::new("settings modal")
 }
 
@@ -426,7 +426,7 @@ pub fn hairline(m: &mut Menu<'_>, across: bool) {
     m.add(Style { size, flex_shrink: 0.0, align_self: Some(AlignSelf::STRETCH), ..Default::default() }, Mark::Rule);
 }
 
-pub fn nav_width(c: &scene_style::ChromeStyle, window: f32) -> f32 {
+pub(crate) fn nav_width(c: &scene_style::ChromeStyle, window: f32) -> f32 {
     if window < c.settings_nav_compact_below { c.settings_nav_compact_width } else { c.settings_nav_width }
 }
 
@@ -535,11 +535,11 @@ fn flash(m: &Menu<'_>, target_id: &str) -> Option<(f32, bool)> {
     Some((strength, !flash.scrolled))
 }
 
-pub fn settings_row(m: &mut Menu<'_>, target_id: &str, first: bool, height: Height, add: impl FnOnce(&mut Menu<'_>)) {
+pub(crate) fn settings_row(m: &mut Menu<'_>, target_id: &str, first: bool, height: Height, add: impl FnOnce(&mut Menu<'_>)) {
     settings_row_in(m, target_id, first, height, None, add);
 }
 
-pub fn settings_row_in(m: &mut Menu<'_>, target_id: &str, first: bool, height: Height, ground: Option<(scene_style::ColourRole, f32)>, add: impl FnOnce(&mut Menu<'_>)) {
+pub(crate) fn settings_row_in(m: &mut Menu<'_>, target_id: &str, first: bool, height: Height, ground: Option<(scene_style::ColourRole, f32)>, add: impl FnOnce(&mut Menu<'_>)) {
     let c = m.kit.c;
     if !first {
         hairline(m, true);
@@ -585,7 +585,7 @@ fn path_field(m: &mut Menu<'_>, id: egui::Id, draft: &mut String, name: &str, pl
     m.boxed(Style { size: taffy::Size { width: length(width), height: auto() }, flex_shrink: 1.0, min_size: taffy::Size { width: length(0.0), height: auto() }, ..build::row(0.0) }, |m| m.field(id, draft, name, placeholder, None))
 }
 
-pub fn held_tip(m: &mut Menu<'_>, response: egui::Response, tip: &str) -> egui::Response {
+pub(crate) fn held_tip(m: &mut Menu<'_>, response: egui::Response, tip: &str) -> egui::Response {
     let kit = m.kit.clone();
     kit_ui::on_hover_tooltip(response, &kit, tip, false)
 }
@@ -594,7 +594,7 @@ fn page_pad(c: &scene_style::ChromeStyle, width: f32) -> f32 {
     if width <= c.settings_narrow_below { c.settings_narrow_pad_x } else { c.page_pad_x }
 }
 
-pub fn row_room(c: &scene_style::ChromeStyle, width: f32) -> f32 {
+pub(crate) fn row_room(c: &scene_style::ChromeStyle, width: f32) -> f32 {
     let pad_x = page_pad(c, width);
     (width - pad_x - pad_x).min(c.settings_max_width) - c.settings_row_pad_x - c.settings_row_pad_x - c.control_stroke - c.control_stroke
 }
@@ -624,10 +624,10 @@ fn page(m: &mut Menu<'_>, app: &App, at: Section, inputs: &Inputs<'_>, drafts: &
     });
 }
 
-pub const IN_USE_THIS_SESSION: &str = "In Use This Session";
-pub const THEME_NOT_IMPORTED: &str = "Theme Not Imported";
-pub const THEME_NOT_EXPORTED: &str = "Theme Not Exported";
-pub const IMAGE_NOT_ADDED: &str = "Image Not Added";
+pub(crate) const IN_USE_THIS_SESSION: &str = "In Use This Session";
+pub(crate) const THEME_NOT_IMPORTED: &str = "Theme Not Imported";
+pub(crate) const THEME_NOT_EXPORTED: &str = "Theme Not Exported";
+pub(crate) const IMAGE_NOT_ADDED: &str = "Image Not Added";
 
 fn folder_row(m: &mut Menu<'_>, app: &App, folder: Folder, first: bool, drafts: &mut BTreeMap<Folder, String>, acts: &mut Vec<Act>) {
     let settings = app.settings().value();
@@ -711,11 +711,11 @@ pub fn select<T: PartialEq + Clone>(m: &mut Menu<'_>, id: egui::Id, label: &str,
     m.select(id, label, current, options, width)
 }
 
-pub fn percent_readout(value: f64) -> String {
+pub(crate) fn percent_readout(value: f64) -> String {
     widget_core::format::percent_text(value.round())
 }
 
-pub fn percent_steps(range: &std::ops::RangeInclusive<f32>) -> Steps<'static> {
+pub(crate) fn percent_steps(range: &std::ops::RangeInclusive<f32>) -> Steps<'static> {
     Steps { low: f64::from(*range.start()), high: f64::from(*range.end()), step: 1.0, text: &percent_readout }
 }
 
@@ -729,7 +729,7 @@ pub fn switch(m: &mut Menu<'_>, id: &str, value: bool, label: &str) -> Option<bo
     m.switch(egui::Id::new(("settings switch", id)), value, label, Availability::Open).to
 }
 
-pub fn confirm_from(m: &mut Menu<'_>, id: egui::Id, opener: &egui::Response, open: bool, title: &str, action: &str) -> bool {
+pub(crate) fn confirm_from(m: &mut Menu<'_>, id: egui::Id, opener: &egui::Response, open: bool, title: &str, action: &str) -> bool {
     let ctx = m.ctx();
     if open {
         kit_ui::popover_toggle(&ctx, id, Some(opener.id));
@@ -839,7 +839,7 @@ fn appearance(m: &mut Menu<'_>, app: &App, settings: &Settings, (room, compact):
     }
 }
 
-pub fn editing_half(kit: &Kit) -> Half {
+pub(crate) fn editing_half(kit: &Kit) -> Half {
     app_state::look::half(kit.tokens.mode)
 }
 
@@ -903,7 +903,7 @@ enum Encoder {
     Ffmpeg,
 }
 
-pub fn encoder_unfound(encoders: Option<&Encoders>, name: &str) -> Option<String> {
+pub(crate) fn encoder_unfound(encoders: Option<&Encoders>, name: &str) -> Option<String> {
     let found = encoders?;
     match name {
         MEDIA_FOUNDATION => found.media_foundation.clone(),

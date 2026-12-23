@@ -28,7 +28,7 @@ pub fn available<T: TableSchema, F: Tables + ?Sized>(frame: &F) -> io::Result<Re
     available_fields::<T, F>(frame, u64::MAX)
 }
 
-pub fn available_fields<T: TableSchema, F: Tables + ?Sized>(frame: &F, fields: u64) -> io::Result<Read<'_, T::Row>> {
+pub(crate) fn available_fields<T: TableSchema, F: Tables + ?Sized>(frame: &F, fields: u64) -> io::Result<Read<'_, T::Row>> {
     match frame.table_status(T::ID) {
         OperandStatus::Complete => Ok(Read { rows: decoded::<T, F>(frame, fields), complete: true }),
         OperandStatus::Truncated(_) => Ok(Read { rows: decoded::<T, F>(frame, fields), complete: false }),

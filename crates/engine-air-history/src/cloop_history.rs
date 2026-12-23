@@ -286,30 +286,30 @@ fn array(
 pub mod air_stats {
     pub use engine_executable::native_values::air_history::FIELD_COUNT;
 
-    pub const OUR_BUILDINGS_BOMBED: usize = 0;
-    pub const OUR_TROOPS_BOMBED: usize = 1;
-    pub const OUR_SHIPS_BOMBED: usize = 2;
-    pub const OUR_FIGHTERS_LOST: usize = 3;
-    pub const OUR_BOMBERS_LOST: usize = 10;
-    pub const OUR_CAS_LOST: usize = 17;
-    pub const OUR_TRANSPORTS_LOST: usize = 24;
-    pub const OUR_TRAINS_LOST: usize = 36;
-    pub const OUR_TRUCKS_LOST: usize = 37;
-    pub const OUR_RAILWAY_GUNS_LOST: usize = 38;
-    pub const OUR_BOMBERS_DISRUPTED: usize = 39;
-    pub const OUR_MISSILES_LOST: usize = 40;
-    pub const ENEMY_BUILDINGS_BOMBED: usize = 41;
-    pub const ENEMY_TROOPS_BOMBED: usize = 42;
-    pub const ENEMY_SHIPS_SUNK: usize = 43;
-    pub const ENEMY_FIGHTERS_LOST: usize = 44;
-    pub const ENEMY_BOMBERS_LOST: usize = 51;
-    pub const ENEMY_CAS_LOST: usize = 58;
-    pub const ENEMY_TRANSPORTS_LOST: usize = 65;
-    pub const ENEMY_TRAINS_LOST: usize = 77;
-    pub const ENEMY_TRUCKS_LOST: usize = 78;
-    pub const ENEMY_RAILWAY_GUNS_LOST: usize = 79;
-    pub const ENEMY_BOMBERS_DISRUPTED: usize = 80;
-    pub const ENEMY_MISSILES_LOST: usize = 81;
+    pub(crate) const OUR_BUILDINGS_BOMBED: usize = 0;
+    pub(crate) const OUR_TROOPS_BOMBED: usize = 1;
+    pub(crate) const OUR_SHIPS_BOMBED: usize = 2;
+    pub(crate) const OUR_FIGHTERS_LOST: usize = 3;
+    pub(crate) const OUR_BOMBERS_LOST: usize = 10;
+    pub(crate) const OUR_CAS_LOST: usize = 17;
+    pub(crate) const OUR_TRANSPORTS_LOST: usize = 24;
+    pub(crate) const OUR_TRAINS_LOST: usize = 36;
+    pub(crate) const OUR_TRUCKS_LOST: usize = 37;
+    pub(crate) const OUR_RAILWAY_GUNS_LOST: usize = 38;
+    pub(crate) const OUR_BOMBERS_DISRUPTED: usize = 39;
+    pub(crate) const OUR_MISSILES_LOST: usize = 40;
+    pub(crate) const ENEMY_BUILDINGS_BOMBED: usize = 41;
+    pub(crate) const ENEMY_TROOPS_BOMBED: usize = 42;
+    pub(crate) const ENEMY_SHIPS_SUNK: usize = 43;
+    pub(crate) const ENEMY_FIGHTERS_LOST: usize = 44;
+    pub(crate) const ENEMY_BOMBERS_LOST: usize = 51;
+    pub(crate) const ENEMY_CAS_LOST: usize = 58;
+    pub(crate) const ENEMY_TRANSPORTS_LOST: usize = 65;
+    pub(crate) const ENEMY_TRAINS_LOST: usize = 77;
+    pub(crate) const ENEMY_TRUCKS_LOST: usize = 78;
+    pub(crate) const ENEMY_RAILWAY_GUNS_LOST: usize = 79;
+    pub(crate) const ENEMY_BOMBERS_DISRUPTED: usize = 80;
+    pub(crate) const ENEMY_MISSILES_LOST: usize = 81;
 
     pub const CHANNELS: [usize; 24] = [
         OUR_BUILDINGS_BOMBED,

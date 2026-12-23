@@ -8,8 +8,8 @@ use crate::envelope::Failure;
 
 pub const DEFAULT: &str = "default";
 pub const WINDOW: &str = "window";
-pub const AGENT_DIR: &str = "BATTLEPLAN_AGENT_DIR";
-pub const AGENT_NAME: &str = "BATTLEPLAN_AGENT";
+pub(crate) const AGENT_DIR: &str = "BATTLEPLAN_AGENT_DIR";
+pub(crate) const AGENT_NAME: &str = "BATTLEPLAN_AGENT";
 pub const RECORD: &str = "session.json";
 pub const LOCK: &str = "lock";
 pub const LOG: &str = "host.log";

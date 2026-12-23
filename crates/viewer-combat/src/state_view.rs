@@ -36,12 +36,12 @@ pub(super) const WINDOW: &[u8] = b"countrystateview";
 pub(super) mod entry {
     pub const STATE_BUILDING: &str = "state_building_entry";
     pub const SHARED_SLOT: &str = "state_shared_slot_building_entry";
-    pub const PROVINCE_BUILDING: &str = "province_building_entry";
-    pub const LANDMARK: &str = "province_building_special_icon_entry";
+    pub(crate) const PROVINCE_BUILDING: &str = "province_building_entry";
+    pub(crate) const LANDMARK: &str = "province_building_special_icon_entry";
     pub const DYNAMIC_MODIFIER: &str = "state_view_dynamic_modifier_entry";
     pub const STRATEGIC_LOCATION: &str = "province_view_strategic_location_entry";
     pub const RESOURCE: &str = "state_resource_entry";
-    pub const STAKEHOLDER: &str = "state_stakeholder_entry";
+    pub(crate) const STAKEHOLDER: &str = "state_stakeholder_entry";
     pub const RESISTANCE: &str = "state_resistance_status_container";
     pub const COMPLIANCE: &str = "state_compliance_status_container";
 }

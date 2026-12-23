@@ -6,7 +6,7 @@ use widget_data::model::{CodecError, Reader, Writer};
 use crate::fold::{Dataset, Facts, Hour, Input, Seed};
 use crate::{Descriptor, Instance};
 
-pub const SEGMENT_SHIFT: u32 = 8;
+pub(crate) const SEGMENT_SHIFT: u32 = 8;
 
 pub fn segment_starts(hour: i32) -> bool {
     hour.rem_euclid(1 << SEGMENT_SHIFT) == 0
@@ -325,7 +325,7 @@ fn checked(hour: i32, records: Vec<Record>) -> Result<Vec<Record>, CodecError> {
     Ok(records)
 }
 
-pub fn seeds_marked(records: &[Record]) -> bool {
+pub(crate) fn seeds_marked(records: &[Record]) -> bool {
     let mut unmarked = false;
     for record in records {
         match record {

@@ -6,10 +6,10 @@ use std::{
     io,
 };
 
-pub const DATABASE_DIRECTORY: &str = "gfx/train_gfx_database";
-pub const CULTURE_FILE: &str = "common/graphicalculturetype.txt";
-pub const NULL_CULTURE_NAME: &str = "noCultureType";
-pub const CULTURE_SUFFIX: &str = "_gfx";
+pub(crate) const DATABASE_DIRECTORY: &str = "gfx/train_gfx_database";
+pub(crate) const CULTURE_FILE: &str = "common/graphicalculturetype.txt";
+pub(crate) const NULL_CULTURE_NAME: &str = "noCultureType";
+pub(crate) const CULTURE_SUFFIX: &str = "_gfx";
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
@@ -278,7 +278,7 @@ pub fn cultures(layers: &ResolvedLayers) -> io::Result<BTreeSet<String>> {
     parse_cultures(&layers.read(CULTURE_FILE)?)
 }
 
-pub fn parse_cultures(bytes: &[u8]) -> io::Result<BTreeSet<String>> {
+pub(crate) fn parse_cultures(bytes: &[u8]) -> io::Result<BTreeSet<String>> {
     let document = parser::parse(bytes).map_err(|e| invalid(format!("{CULTURE_FILE}: {e}")))?;
     let mut cultures = BTreeSet::from([NULL_CULTURE_NAME.to_owned()]);
     cultures.extend(

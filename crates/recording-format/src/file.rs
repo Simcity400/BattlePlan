@@ -131,7 +131,7 @@ impl RecordingFile {
         Ok(file)
     }
 
-    pub fn for_open_read(read: Arc<dyn ReadAt + Send + Sync>, length: u64) -> RecordingFile {
+    pub(crate) fn for_open_read(read: Arc<dyn ReadAt + Send + Sync>, length: u64) -> RecordingFile {
         RecordingFile {
             read,
             format: crate::header::FORMAT,
@@ -797,7 +797,7 @@ impl RecordingFile {
         self.epoch_into_chunks_upto(entry, crate::epoch::ALL_CHUNKS, upto, sink)
     }
 
-    pub fn epoch_into_chunks_upto<S: EpochSink + ?Sized>(&self, entry: &EpochEntry, chunks: ChunkRange, upto: Hour, sink: &mut S) -> Result<(), Refused> {
+    pub(crate) fn epoch_into_chunks_upto<S: EpochSink + ?Sized>(&self, entry: &EpochEntry, chunks: ChunkRange, upto: Hour, sink: &mut S) -> Result<(), Refused> {
         let last_part = Self::check_parts(entry)?;
         let full = upto >= last_part;
         let filter = (chunks != crate::epoch::ALL_CHUNKS).then_some(chunks);

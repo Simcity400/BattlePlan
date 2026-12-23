@@ -78,7 +78,7 @@ pub const fn relation_ongoing(start_hour: i32, end_hour: i32, hour: i32) -> bool
     end_hour <= start_hour || hour < end_hour
 }
 
-pub const fn war_start_sides(first_country: u32, second_country: u32, first_was_instigator: u8) -> (u32, u32) {
+pub(crate) const fn war_start_sides(first_country: u32, second_country: u32, first_was_instigator: u8) -> (u32, u32) {
     if first_was_instigator != 0 { (first_country, second_country) } else { (second_country, first_country) }
 }
 

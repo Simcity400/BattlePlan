@@ -38,7 +38,7 @@ impl Reader {
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Selected {
+pub enum Selected {
     Missing,
     State(i32),
     Country(i32),

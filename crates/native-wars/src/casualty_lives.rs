@@ -23,7 +23,7 @@ pub struct Sum {
     pub taken: Option<i128>,
 }
 
-pub struct BranchLives {
+pub(crate) struct BranchLives {
     columns: [usize; 2],
     lives: Kept<u128, Life>,
     flagged: Kept<Identity, ()>,
@@ -104,7 +104,7 @@ impl BranchLives {
         self.dark = true;
     }
 
-    pub fn update_pairs(&mut self, input: &In<'_>, reload: bool) -> (BTreeSet<(Identity, Identity)>, bool) {
+    pub(crate) fn update_pairs(&mut self, input: &In<'_>, reload: bool) -> (BTreeSet<(Identity, Identity)>, bool) {
         let mut pairs = BTreeSet::new();
         let mut lower_changed = false;
         let [first, second] = self.columns;
@@ -155,7 +155,7 @@ impl BranchLives {
         (pairs, lower_changed)
     }
 
-    pub fn pair_sums(&self, a: Identity, b: Identity) -> Option<(game_model::casualties::PairSum, game_model::casualties::PairSum)> {
+    pub(crate) fn pair_sums(&self, a: Identity, b: Identity) -> Option<(game_model::casualties::PairSum, game_model::casualties::PairSum)> {
         let pair = if a <= b { (a, b) } else { (b, a) };
         let keys = self.by_pair.get(&pair)?;
         if keys.is_empty() {

@@ -109,7 +109,7 @@ impl Baseline {
     }
 
     #[cfg(test)]
-    pub fn valid_owners(&self) -> usize {
+    pub(crate) fn valid_owners(&self) -> usize {
         self.owners.iter().filter(|owner| owner.valid()).count()
     }
 

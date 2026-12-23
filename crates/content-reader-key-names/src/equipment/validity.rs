@@ -87,7 +87,7 @@ impl Database {
         }
     }
 
-    pub fn permitted_role_mask(
+    pub(crate) fn permitted_role_mask(
         &self,
         equipment: &Equipment,
         assignments: &[Assignment<'_>],

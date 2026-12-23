@@ -7,7 +7,7 @@ use engine_sites::Rva;
 pub const STRIDE: usize = 0x10;
 pub const AMOUNT: usize = 0x00;
 #[cfg(test)]
-pub const NO_RESOURCE_ID: u32 = u32::MAX;
+pub(crate) const NO_RESOURCE_ID: u32 = u32::MAX;
 pub const FIXED_POINT_SCALE: i64 = 100_000;
 pub const CONSTRUCTOR_RVA: Rva = Rva(0x00c2_0880);
 

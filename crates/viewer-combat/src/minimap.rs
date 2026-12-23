@@ -15,9 +15,9 @@ pub const TEMPLATES: &[&[u8]] = &[b"mini_map_interface"];
 const WORLD: &str = "worldmap_bg";
 const BORDER: &str = "border_container";
 
-pub const PINGS_REFUSED: &str = "the recording holds no pings, so the pinged handle and the ping circle never show";
+pub(crate) const PINGS_REFUSED: &str = "the recording holds no pings, so the pinged handle and the ping circle never show";
 
-pub const TOOLTIP_ANCHOR: super::TooltipAnchor =
+pub(crate) const TOOLTIP_ANCHOR: super::TooltipAnchor =
     super::TooltipAnchor::Authored(content_reader_gui::gui::native::TooltipAnchor {
         set: true,
         x: 0,

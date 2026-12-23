@@ -13,7 +13,7 @@ pub const REQUESTED: &str = "requested";
 pub const RECEIVED: &str = "received";
 pub const PRIORITY: &str = "priority";
 const BRANCHES: [(&str, &str); 3] = [("TOPBAR_ARMY", "army_info"), ("TOPBAR_AIR", "air_info"), ("TOPBAR_NAVY", "navy_info")];
-pub const BEYOND: &str = "The game's fuel panel names only three fuel consumers, and this is not one of them";
+pub(crate) const BEYOND: &str = "The game's fuel panel names only three fuel consumers, and this is not one of them";
 pub const UNREAD: &str = "The fuel this branch requested or received was not recorded at this hour";
 const OUT_OF_RANGE: &str = "The recorded fuel figure is out of range";
 const UNHELD: &str = "Some fuel consumers are left out because their country is not known at this hour";
@@ -50,11 +50,11 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(FuelConsumers::new(facts), facts, DATASET.inputs),
 };
 
-pub fn branch_key(index: u32) -> RowKey {
+pub(crate) fn branch_key(index: u32) -> RowKey {
     RowKey::new(format!("branch#{index}"))
 }
 
-pub fn consumer_key(slot: u64, index: u32) -> RowKey {
+pub(crate) fn consumer_key(slot: u64, index: u32) -> RowKey {
     RowKey::new(format!("{slot}/{index}"))
 }
 
@@ -69,7 +69,7 @@ fn amount(raw: Option<i64>) -> Cell {
     })
 }
 
-pub struct FuelConsumers {
+pub(crate) struct FuelConsumers {
     shown: Shown<u64>,
     branches: [(TextValue, Cell); BRANCHES.len()],
     columns: [usize; 3],

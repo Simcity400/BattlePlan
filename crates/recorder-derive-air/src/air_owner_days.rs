@@ -15,7 +15,7 @@ const OWN: [usize; 5] = columns::<AirOwnerDayRow, 5>(["day", "friendly", "enemy"
 const READS: &[Read] = &[Read { table: TableId::RaidAirScores, columns: Columns::These(&SCORES), watch: Watch::Changed, required: true }];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct OwnerDay {
+pub(crate) struct OwnerDay {
     pub day: i32,
     pub friendly: i64,
     pub enemy: i64,
@@ -27,11 +27,6 @@ impl OwnerDay {
     pub fn before(&self, day: i32) -> (i128, i128) {
         let days = i128::from(day.saturating_sub(self.day).max(0));
         (i128::from(self.friendly_total) + i128::from(self.friendly) * days, i128::from(self.enemy_total) + i128::from(self.enemy) * days)
-    }
-
-    pub fn through(&self, day: i32) -> (i128, i128) {
-        let (friendly, enemy) = self.before(day);
-        (friendly + i128::from(self.friendly), enemy + i128::from(self.enemy))
     }
 
     pub fn read(view: &TableView<'_>, slot: u32) -> Option<Self> {

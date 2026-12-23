@@ -18,8 +18,7 @@ mod scripted;
 
 pub use looks::{on_reader, on_reader_cached};
 
-pub const NO_COLOUR: &str = "no recorded map colour";
-pub const NOT_A_COUNTRY: &str = "not a country at this hour";
+pub(crate) const NO_COLOUR: &str = "no recorded map colour";
 const NO_NAME: &str = "The recording holds no name for this country at this hour";
 
 pub struct RunLooks {
@@ -32,7 +31,7 @@ pub struct RunLooks {
 }
 
 impl RunLooks {
-    pub fn from_lifetimes(lifetimes: impl IntoIterator<Item = (u128, i32, i32)>, looks: HashMap<u32, Look>, raw_looks: HashMap<u32, Box<[u8]>>, tags: HashMap<u32, Arc<str>>, mut unknown: Vec<(i32, i32)>) -> Self {
+    pub(crate) fn from_lifetimes(lifetimes: impl IntoIterator<Item = (u128, i32, i32)>, looks: HashMap<u32, Look>, raw_looks: HashMap<u32, Box<[u8]>>, tags: HashMap<u32, Arc<str>>, mut unknown: Vec<(i32, i32)>) -> Self {
         let mut spans = Vec::new();
         for (key, first, last) in lifetimes {
             let (number, look) = ((key >> 64) as u32, (key >> 32) as u32);
@@ -45,7 +44,7 @@ impl RunLooks {
         Self { spans: one_look_per_holder(spans, &looks), unknown, looks, raw_looks, tags, boundary: None }
     }
 
-    pub fn with_boundary(self, boundary: Option<u32>) -> Self {
+    pub(crate) fn with_boundary(self, boundary: Option<u32>) -> Self {
         Self { boundary, ..self }
     }
 
@@ -87,21 +86,12 @@ fn one_look_per_holder(mut spans: Vec<(u32, u32, i32, i32)>, looks: &HashMap<u32
     out
 }
 
-pub fn format_problem(unnamed: Option<String>, colour: Option<[u8; 3]>) -> Option<String> {
+pub(crate) fn format_problem(unnamed: Option<String>, colour: Option<[u8; 3]>) -> Option<String> {
     match (unnamed, colour) {
         (Some(reason), None) => Some(format!("{reason}; {NO_COLOUR}")),
         (Some(reason), Some(_)) => Some(reason),
         (None, None) => Some(NO_COLOUR.to_owned()),
         (None, Some(_)) => None,
-    }
-}
-
-pub fn resolve_look_name(look: &Look, localisation: &Localisation, expand: impl FnOnce(&str, &str, u32) -> Result<String, String>) -> Result<String, String> {
-    let names = CountryNames::recorded(localisation, look.chain.iter().cloned().collect(), look.built);
-    match names.resolve_name(look.slot) {
-        Ok(CountryName::Plain(name)) => plain_text(&name).map_err(|reason| format!("its name holds {reason}")),
-        Ok(CountryName::Scripted { key, text }) => expand(&key, &text, look.slot),
-        Err(reason) => Err(reason),
     }
 }
 

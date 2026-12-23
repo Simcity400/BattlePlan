@@ -4,7 +4,7 @@ use std::sync::Arc;
 use crate::source::{Parent, RunInfo};
 use crate::{BranchId, Frontier, Gap, Hour, Join, Line, Place, Refused, RunId, Stretch};
 
-pub const JOIN_GAP: &str = recording_line::GAP;
+pub(crate) const JOIN_GAP: &str = recording_line::GAP;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Evidence {

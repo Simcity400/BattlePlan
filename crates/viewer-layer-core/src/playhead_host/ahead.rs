@@ -28,7 +28,7 @@ pub fn stride(speed: f64, frame_rate: f64) -> Hour {
         .unwrap_or(*STRIDES.last().expect("strides"))
 }
 
-pub fn boosted_stride(base: Hour, boost: u8) -> Hour {
+pub(crate) fn boosted_stride(base: Hour, boost: u8) -> Hour {
     if boost == 0 {
         return base.max(1);
     }
@@ -44,7 +44,7 @@ pub fn on_grid(hour: Hour, step: Hour) -> Hour {
     Hour::try_from(hour - (hour - (step - 1)).rem_euclid(step)).unwrap_or(Hour::MIN)
 }
 
-pub fn next_grid(hour: Hour, step: Hour, last: Hour) -> Option<Hour> {
+pub(crate) fn next_grid(hour: Hour, step: Hour, last: Hour) -> Option<Hour> {
     if hour >= last {
         return None;
     }

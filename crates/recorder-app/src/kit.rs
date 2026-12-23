@@ -23,7 +23,7 @@ pub fn fonts() -> egui::FontDefinitions {
     fonts
 }
 
-pub fn read_settings() -> Settings {
+pub(crate) fn read_settings() -> Settings {
     let path = platform::process().config().map(|config| config.join("settings.json"));
     let read = path.as_ref().map_err(ToString::to_string).and_then(|path| std::fs::read(path).map_err(|error| error.to_string()));
     match read.and_then(|bytes| serde_json::from_slice::<Stored<Settings>>(&bytes).map_err(|error| error.to_string())) {
@@ -50,7 +50,7 @@ pub fn reduced(settings: &Settings) -> bool {
     settings.appearance.motion == Motion::Reduced
 }
 
-pub fn type_factor(settings: &Settings) -> f32 {
+pub(crate) fn type_factor(settings: &Settings) -> f32 {
     settings.typography.factor()
 }
 
@@ -79,7 +79,7 @@ impl Kit {
         points * self.type_factor.max(1.0)
     }
 
-    pub fn status_theme(&self) -> chrome_controls::status::Theme<'_> {
+    pub(crate) fn status_theme(&self) -> chrome_controls::status::Theme<'_> {
         chrome_controls::status::Theme { chrome: &self.c, frame: &self.frame, tokens: &self.tokens }
     }
 
@@ -166,7 +166,7 @@ pub fn icon_size(kit: &Kit) -> chrome_controls::metrics::IconButton {
     chrome_controls::metrics::icon_button(&kit.c, chrome_controls::Density::Regular)
 }
 
-pub fn icon_side(kit: &Kit) -> f32 {
+pub(crate) fn icon_side(kit: &Kit) -> f32 {
     icon_size(kit).hit
 }
 
@@ -186,16 +186,16 @@ pub fn icon_button(ui: &mut Ui, kit: &Kit, icon: Icon, label: &str, enabled: boo
     response.on_hover_text(label)
 }
 
-pub fn icon_button_at(ui: &mut Ui, kit: &Kit, rect: egui::Rect, icon: Icon, label: &str) -> Response {
+pub(crate) fn icon_button_at(ui: &mut Ui, kit: &Kit, rect: egui::Rect, icon: Icon, label: &str) -> Response {
     ui.put(rect, |ui: &mut Ui| icon_button(ui, kit, icon, label, true, None))
 }
 
-pub fn icon_label_button(ui: &mut Ui, kit: &Kit, icon: Icon, label: &str) -> Response {
+pub(crate) fn icon_label_button(ui: &mut Ui, kit: &Kit, icon: Icon, label: &str) -> Response {
     let button = chrome_controls::Button::new(Kind::Secondary, chrome_controls::Size::Small, label).leading(icon);
     chrome_controls::press(ui, &kit.c, &kit.tokens, chrome_controls::Density::Regular, &button)
 }
 
-pub fn record_button(ui: &mut Ui, kit: &Kit) -> Response {
+pub(crate) fn record_button(ui: &mut Ui, kit: &Kit) -> Response {
     let button = chrome_controls::Button::new(Kind::Secondary, chrome_controls::Size::Small, "Record").dot(ColourRole::TextNegative);
     chrome_controls::press(ui, &kit.c, &kit.tokens, chrome_controls::Density::Regular, &button)
 }

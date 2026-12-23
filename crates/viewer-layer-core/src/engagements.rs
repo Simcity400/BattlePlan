@@ -28,7 +28,7 @@ const READ: [TableId; 3] = [TableId::LandCombats, TableId::NavalCombats, TableId
 
 const WHOLE: Duration = Duration::from_secs(120);
 
-pub const REBUILT_FROM: [TableId; 15] = [
+pub(crate) const REBUILT_FROM: [TableId; 15] = [
     TableId::Countries,
     TableId::CountryLinks,
     TableId::CountryAppearance,

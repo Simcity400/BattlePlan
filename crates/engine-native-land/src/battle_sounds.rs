@@ -12,8 +12,8 @@ pub const MANAGER_TREE: usize = 0x08;
 pub const TREE_NODES: usize = 0x10;
 pub const NODE_STRIDE: usize = 0x30;
 pub const NODE_BATTLES: usize = 0x18;
-pub const NODE_CHILDREN: u32 = 4;
-pub const BATTLE_CENTER: usize = 0x00;
+pub(crate) const NODE_CHILDREN: u32 = 4;
+pub(crate) const BATTLE_CENTER: usize = 0x00;
 pub const BATTLE_RADIUS: usize = 0x08;
 pub const BATTLE_PROVINCES: usize = 0x10;
 pub const BATTLE_SOUND: usize = 0x28;
@@ -79,7 +79,7 @@ pub fn walk(
     )
 }
 
-pub fn next_node(node: u32, count: u32) -> Option<u32> {
+pub(crate) fn next_node(node: u32, count: u32) -> Option<u32> {
     if let Some(child) = node
         .checked_mul(NODE_CHILDREN)
         .and_then(|first| first.checked_add(1))

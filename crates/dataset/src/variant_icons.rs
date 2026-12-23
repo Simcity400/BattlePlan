@@ -278,7 +278,7 @@ struct Prepared {
 }
 
 #[derive(PartialEq, Eq)]
-pub struct HourFacts {
+pub(crate) struct HourFacts {
     links: HashMap<u32, u32>,
     countries: HashMap<u32, (u32, Vec<u8>)>,
     models: HashMap<u32, Model>,
@@ -410,7 +410,7 @@ impl HourFacts {
         Ok(Self { links, countries: country_facts, models, own_handles, handle_tags, boundary, appearance: appearance.map_err(|why| format!("the country appearance table is unavailable: {why}")), prepared })
     }
 
-    pub fn relevant_change(&self, tables: &Tables<'_>, columns: &Columns) -> bool {
+    pub(crate) fn relevant_change(&self, tables: &Tables<'_>, columns: &Columns) -> bool {
         let always = [&tables.links, &tables.appearance, &tables.reserved, &tables.factions, &tables.members];
         if always.iter().any(|input| input.whole || input.moved || !input.quiet()) {
             return true;

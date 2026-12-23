@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SubjectRelation {
@@ -20,10 +20,6 @@ pub const fn relation_active(start_hour: i32, end_hour: i32, cancel: u8, hour: i
     cancel == 0 && (end_hour <= start_hour || hour < end_hour)
 }
 
-pub const fn relation_end_limit(start_hour: i32, end_hour: i32) -> Option<i32> {
-    if end_hour > start_hour { Some(end_hour.saturating_sub(1)) } else { None }
-}
-
 pub fn subject_starts(
     seen: &mut HashSet<(u32, u32, i32)>,
     min_hour: i32,
@@ -40,24 +36,5 @@ pub fn subject_starts(
         }
     }
     out.sort_unstable();
-    out
-}
-
-pub fn first_starts<T: Clone + Ord>(
-    runs: impl IntoIterator<Item = (T, T, i32, i32)>,
-    timeline_first: i32,
-    from: i32,
-    to: i32,
-) -> Vec<(T, T, i32, i32)> {
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    for (overlord, subject, start, first) in runs {
-        if start < timeline_first || start < from || start > to {
-            continue;
-        }
-        if seen.insert((overlord.clone(), subject.clone(), start)) {
-            out.push((overlord, subject, start, first));
-        }
-    }
     out
 }

@@ -43,9 +43,9 @@ pub static DATASET: Dataset = Dataset {
 };
 
 pub const REQUEST: u8 = 0;
-pub const LEVELS_NOT_RECORDED: &str = "The request's price levels were not recorded at this hour";
+pub(crate) const LEVELS_NOT_RECORDED: &str = "The request's price levels were not recorded at this hour";
 
-pub fn seller_of(key: u128) -> u32 {
+pub(crate) fn seller_of(key: u128) -> u32 {
     (key >> 72) as u32
 }
 
@@ -53,7 +53,7 @@ pub fn kind_of(key: u128) -> u8 {
     key as u8
 }
 
-pub struct Requests {
+pub(crate) struct Requests {
     buyer: usize,
     equipment: usize,
     levels: usize,

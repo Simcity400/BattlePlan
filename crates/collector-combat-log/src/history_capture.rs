@@ -26,7 +26,7 @@ pub const TABLES: [TableId; N] = [
     TableId::CombatLogBattleCountries,
 ];
 const UNREAD: &str = "combat log retained-history baseline unavailable";
-pub(crate) type Views = [Result<Arc<TableRows>, &'static str>; N];
+pub type Views = [Result<Arc<TableRows>, &'static str>; N];
 fn push<T>(rows: &mut Vec<T>, value: T) -> Result<(), &'static str> {
     engine_allocation::reserve_push_batch(rows, 1)
         .map_err(|_| "combat log batch allocation failed")?;
@@ -161,7 +161,7 @@ fn record_recovery(call: RecoveryCall) {
     status.total_ns = status.total_ns.saturating_add(call.elapsed_ns);
     status.last = call;
 }
-pub fn recovery_status() -> impl serde::Serialize {
+pub(crate) fn recovery_status() -> impl serde::Serialize {
     let status = RECOVERY.lock().unwrap_or_else(|e| e.into_inner());
     RecoveryStatus {
         calls: status.calls,

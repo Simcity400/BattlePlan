@@ -22,7 +22,7 @@ struct HqSource {
 static HQ_SOURCES: Mutex<Vec<(usize, HqSource)>> = Mutex::new(Vec::new());
 static HQ_SOURCE_BYTES: AtomicUsize = AtomicUsize::new(0);
 
-pub fn track_hq_holder(holder: usize) -> Result<(), &'static str> {
+pub(crate) fn track_hq_holder(holder: usize) -> Result<(), &'static str> {
     if holder != 0 {
         let mut sources = HQ_SOURCES
             .lock()
@@ -39,7 +39,7 @@ pub fn track_hq_holder(holder: usize) -> Result<(), &'static str> {
     }
     Ok(())
 }
-pub fn forget_hq_holder(holder: usize) {
+pub(crate) fn forget_hq_holder(holder: usize) {
     if let Ok(mut sources) = HQ_SOURCES.lock()
         && let Ok(at) = sources.binary_search_by_key(&holder, |&(holder, _)| holder)
     {
@@ -116,11 +116,11 @@ impl Watches {
         slot.seq.store(seq, Ordering::Release);
     }
 
-    pub fn dirty_cursor(&self) -> u64 {
+    pub(crate) fn dirty_cursor(&self) -> u64 {
         self.log_cursor.load(Ordering::Acquire)
     }
 
-    pub fn dirty_receivers_since(&self, since: u64, out: &mut Vec<usize>) -> Option<u64> {
+    pub(crate) fn dirty_receivers_since(&self, since: u64, out: &mut Vec<usize>) -> Option<u64> {
         let now = self.log_cursor.load(Ordering::Acquire);
         if now < since || now - since > DIRTY_LOG_LEN as u64 {
             return None;
@@ -407,8 +407,7 @@ impl Hooks {
         let mut hooks = Vec::new();
         BASE.store(base, Ordering::Release);
         let mut located = [(0, [0; 16]); SITES];
-        if cfg!(feature = "template_changes")
-            && MUTATIONS.iter().zip(&mut located).all(|((site, _), slot)| {
+        if MUTATIONS.iter().zip(&mut located).all(|((site, _), slot)| {
                 collector_hooks::located_hook(base, site.rva)
                     .map(|code| *slot = code)
                     .is_ok()

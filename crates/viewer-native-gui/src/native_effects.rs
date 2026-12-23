@@ -92,7 +92,7 @@ impl Effect {
         })
     }
 
-    pub fn has_technique(&self, name: &str) -> bool {
+    pub(crate) fn has_technique(&self, name: &str) -> bool {
         self.compiled.as_ref().map_or_else(
             || {
                 self.techniques
@@ -131,7 +131,7 @@ pub enum Settles {
     Refused,
 }
 
-pub fn compiled_settles(
+pub(crate) fn compiled_settles(
     effect: &Arc<shader_pipeline::library::Effect>,
     name: &str,
 ) -> Settles {

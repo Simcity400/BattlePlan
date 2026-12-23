@@ -26,11 +26,11 @@ pub const NOT_IN_RECORDING: &str = "Not In This Recording";
 pub const ADDED: &str = "Added";
 pub const BACK: &str = "Back";
 pub const VIEW: &str = "View";
-pub const READY_MADE: &str = "Ready-Made";
-pub const MEASURE_LINE: &str = "Measure:";
-pub const FIGURE_LINE: &str = "Figure:";
-pub const NOTHING_FOUND: &str = "No Widgets Match";
-pub const NOTHING_ON_PAGE: &str = "No Widgets On This Page Yet";
+pub(crate) const READY_MADE: &str = "Ready-Made";
+pub(crate) const MEASURE_LINE: &str = "Measure:";
+pub(crate) const FIGURE_LINE: &str = "Figure:";
+pub(crate) const NOTHING_FOUND: &str = "No Widgets Match";
+pub(crate) const NOTHING_ON_PAGE: &str = "No Widgets On This Page Yet";
 pub const ADD: &str = "Add";
 pub const ADD_DRILL: &str = "Add Drill-Down";
 pub const LIST: &str = "List";
@@ -40,10 +40,10 @@ pub const GALLERY: &str = "Gallery";
 const ONE: &str = "1";
 const TWO: &str = "2";
 const THREE: &str = "3";
-pub const ONE_PER_ROW: &str = "One Per Row";
-pub const TWO_PER_ROW: &str = "Two Per Row";
-pub const THREE_PER_ROW: &str = "Three Per Row";
-pub const NEEDS_WIDER: &str = "Needs A Wider Window";
+pub(crate) const ONE_PER_ROW: &str = "One Per Row";
+pub(crate) const TWO_PER_ROW: &str = "Two Per Row";
+pub(crate) const THREE_PER_ROW: &str = "Three Per Row";
+pub(crate) const NEEDS_WIDER: &str = "Needs A Wider Window";
 pub use app_base::ui_types::{MAP_DRAWING, MAP_NO_STILL};
 const MAP_LABEL: &str = "Map";
 
@@ -140,7 +140,7 @@ impl<'a> Card<'a> {
         }
     }
 
-    pub fn views_line(&self, shown: usize) -> String {
+    pub(crate) fn views_line(&self, shown: usize) -> String {
         let labels: Vec<&str> = self.views.iter().map(|entry| view_label(entry)).collect();
         let mut line = labels.iter().take(shown).copied().collect::<Vec<_>>().join(" · ");
         if labels.len() > shown {
@@ -230,7 +230,7 @@ pub fn crumb(query: &str, filter: &Filter) -> String {
     }
 }
 
-pub fn ready_made<'a>(catalogue: &'a Catalogue, kind: &str) -> Vec<&'a PresetEntry> {
+pub(crate) fn ready_made<'a>(catalogue: &'a Catalogue, kind: &str) -> Vec<&'a PresetEntry> {
     catalogue.presets.iter().filter(|preset| preset.view.kind == kind && !preset.options.is_empty()).collect()
 }
 
@@ -382,7 +382,7 @@ pub fn columns(chosen: GalleryColumns, width: f32, kit: &Kit) -> usize {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ColumnFace {
+pub(crate) struct ColumnFace {
     pub text: &'static str,
     pub name: &'static str,
     pub choice: Option<GalleryColumns>,
@@ -390,7 +390,7 @@ pub struct ColumnFace {
     pub shown: bool,
 }
 
-pub fn column_faces(chosen: GalleryColumns, fits: usize) -> Vec<ColumnFace> {
+pub(crate) fn column_faces(chosen: GalleryColumns, fits: usize) -> Vec<ColumnFace> {
     let shown = wanted(chosen).min(fits);
     let one = (fits < GalleryColumns::Two.count()).then_some(ColumnFace { text: ONE, name: ONE_PER_ROW, choice: None, fits: true, shown: true });
     one.into_iter()

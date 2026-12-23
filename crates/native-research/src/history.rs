@@ -15,7 +15,7 @@ use widget_data::{Text, TextValue};
 
 use crate::slots::{COL_FOLDER_KEY, COL_FOLDER_NAME, PaintedTech, base_cost, folder_ordinals, progress_thousandths, resolve_technology};
 
-pub const COL_TOKEN: &str = "token";
+pub(crate) const COL_TOKEN: &str = "token";
 
 pub static HISTORY: Descriptor = Descriptor {
     name: "research.history",
@@ -85,7 +85,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Spans, dataset::form::Carry::Local, dataset::form::Served::Windows)),
 };
 
-pub static TECHNOLOGIES_DATASET: Dataset = Dataset {
+pub(crate) static TECHNOLOGIES_DATASET: Dataset = Dataset {
     descriptor: &TECHNOLOGIES,
     inputs: &TECH_INPUTS,
     stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Log, dataset::form::Carry::Union, dataset::form::Served::Hours).display(&["folder-name"])),
@@ -98,31 +98,31 @@ fn open_history(_: &Instance, _: &Facts) -> Box<dyn Stream> {
     Box::new(ResearchHistory::default())
 }
 
-pub const fn research_lane(holder_slot: u32, slot_index: u32) -> u64 {
+pub(crate) const fn research_lane(holder_slot: u32, slot_index: u32) -> u64 {
     ((holder_slot as u64) << 32) | (slot_index as u64)
 }
 
-pub const fn lane_holder_slot(lane: u64) -> u32 {
+pub(crate) const fn lane_holder_slot(lane: u64) -> u32 {
     (lane >> 32) as u32
 }
 
-pub const fn lane_slot_index(lane: u64) -> u32 {
+pub(crate) const fn lane_slot_index(lane: u64) -> u32 {
     lane as u32
 }
 
-pub const fn tech_id(database_index: i32, technology_handle: u32) -> u32 {
+pub(crate) const fn tech_id(database_index: i32, technology_handle: u32) -> u32 {
     if database_index > 0 { database_index as u32 } else { technology_handle }
 }
 
-pub const fn pack_run_id(first_observed_hour: i32, tech: u32) -> i64 {
+pub(crate) const fn pack_run_id(first_observed_hour: i32, tech: u32) -> i64 {
     ((first_observed_hour as i64) << 32) | (tech as i64)
 }
 
-pub const fn run_tech_id(id: i64) -> u64 {
+pub(crate) const fn run_tech_id(id: i64) -> u64 {
     (id as u32) as u64
 }
 
-pub fn technologies_columns() -> Vec<Column> {
+pub(crate) fn technologies_columns() -> Vec<Column> {
     TECHNOLOGIES.columns.iter().map(|c| Column::new(c.key, c.label)).collect()
 }
 
@@ -130,7 +130,7 @@ const ENDED: u64 = 1 << 63;
 const COVERED: u64 = 1 << 62;
 const READ: u64 = ENDED | COVERED;
 const SLOT_ROOM: u32 = 1 << 30;
-pub const HOLDER_MEMBER: u32 = u32::MAX;
+pub(crate) const HOLDER_MEMBER: u32 = u32::MAX;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Spot {
@@ -154,19 +154,19 @@ pub const fn spot(key: u64) -> Spot {
     }
 }
 
-pub const fn spot_holder_slot(key: u64) -> u32 {
+pub(crate) const fn spot_holder_slot(key: u64) -> u32 {
     match spot(key) {
         Spot::Run { lane } | Spot::Ended { lane } | Spot::Read { lane } => lane_holder_slot(lane),
         Spot::Covered { holder_slot, .. } => holder_slot,
     }
 }
 
-pub fn ended_key(holder_slot: u32, row_lane: u16, slot_index: u32) -> Option<u64> {
+pub(crate) fn ended_key(holder_slot: u32, row_lane: u16, slot_index: u32) -> Option<u64> {
     let index = u16::try_from(slot_index).ok()?;
     (holder_slot < SLOT_ROOM).then(|| ENDED | (u64::from(holder_slot) << 32) | (u64::from(row_lane) << 16) | u64::from(index))
 }
 
-pub fn covered_key(holder_slot: u32, member: u32) -> Option<u64> {
+pub(crate) fn covered_key(holder_slot: u32, member: u32) -> Option<u64> {
     (holder_slot < SLOT_ROOM).then(|| COVERED | research_lane(holder_slot, member))
 }
 
@@ -177,7 +177,7 @@ pub fn read_key(holder_slot: u32, slot_index: u32) -> Option<u64> {
 const VALUE_ROOM: u64 = (1 << 60) - 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SlotReading {
+pub(crate) enum SlotReading {
     Progress(i64),
     Saved(i64),
     ProgressNotRecorded,
@@ -288,7 +288,7 @@ enum Entry {
     Ended(EndedEntry),
 }
 
-pub struct ResearchHistory {
+pub(crate) struct ResearchHistory {
     out: HistoryOut,
     cols: [usize; 7],
     since_col: usize,

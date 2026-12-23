@@ -74,7 +74,7 @@ pub fn game_present(pid: u32, start_time: u64) -> Result<bool, String> {
         .any(|game| game.pid == pid && game.start_time == start_time))
 }
 
-pub fn game_processes_named(name: &str) -> Result<Vec<GameProcess>, String> {
+pub(crate) fn game_processes_named(name: &str) -> Result<Vec<GameProcess>, String> {
     let mut found = Vec::new();
     if !runs_nowhere(name) {
         visit_named_processes(name, |game, _| found.push(game))?;
@@ -305,7 +305,7 @@ pub fn modules(pid: u32) -> Result<Vec<Module>, String> {
     modules_until(pid, Instant::now() + MODULE_SNAPSHOT_WAIT)
 }
 
-pub fn modules_until(pid: u32, deadline: Instant) -> Result<Vec<Module>, String> {
+pub(crate) fn modules_until(pid: u32, deadline: Instant) -> Result<Vec<Module>, String> {
     let snapshot = module_snapshot(
         deadline.min(Instant::now() + MODULE_SNAPSHOT_WAIT),
         || {
@@ -394,7 +394,7 @@ impl Process {
         }
     }
 
-    pub fn has_module(&self, path: &Path) -> Result<bool, String> {
+    pub(crate) fn has_module(&self, path: &Path) -> Result<bool, String> {
         self.has_module_until(path, Instant::now() + MODULE_SNAPSHOT_WAIT)
     }
 

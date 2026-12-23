@@ -4219,7 +4219,7 @@ pub(super) fn copy_air_bases_parallel_inner(
     }
 }
 
-pub fn copy_air_bases_refresh(
+pub(crate) fn copy_air_bases_refresh(
     memory: &impl Memory,
     ctx: AirBasesCopyContext,
     job: &mut AirBasesJob,

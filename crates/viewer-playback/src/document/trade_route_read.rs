@@ -17,7 +17,7 @@ pub const TABLES: [TableId; 8] = [
 ];
 
 #[derive(Clone, Default)]
-pub struct TradeRouteRead(Vec<Read>);
+pub(crate) struct TradeRouteRead(Vec<Read>);
 
 #[derive(Clone)]
 struct Read {
@@ -27,11 +27,11 @@ struct Read {
 }
 
 impl TradeRouteRead {
-    pub fn assigned_of(&self, table: TableId) -> &[i32] {
+    pub(crate) fn assigned_of(&self, table: TableId) -> &[i32] {
         TABLES.iter().position(|&held| held == table).and_then(|at| self.0.get(at)).map_or(&[], |read| &read.assigned)
     }
 
-    pub fn assigned_same(&self, other: &Self) -> bool {
+    pub(crate) fn assigned_same(&self, other: &Self) -> bool {
         self.0.len() == other.0.len() && self.0.iter().zip(&other.0).all(|(mine, theirs)| Arc::ptr_eq(&mine.assigned, &theirs.assigned) || mine.assigned == theirs.assigned)
     }
 

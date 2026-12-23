@@ -19,7 +19,7 @@ pub const MULTIPLIERS: [ColumnSpec; 6] = [
     multiplier("land", "Land Multiplier", "The game's multiplier on the land score, as the recorded game ran it"),
 ];
 
-pub static SCORE_MULTIPLIERS: Descriptor = Descriptor {
+pub(crate) static SCORE_MULTIPLIERS: Descriptor = Descriptor {
     name: "world.game-score-multipliers",
     version: 1,
     title: "Game score multipliers",

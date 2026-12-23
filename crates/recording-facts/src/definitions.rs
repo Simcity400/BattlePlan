@@ -182,7 +182,7 @@ pub fn officers(defines: &Defines) -> std::io::Result<Vec<String>> {
     defines.strings("NCharacter", "OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU")
 }
 
-pub fn idea_category_of(category: &AuthoredCategory) -> IdeaCategory {
+pub(crate) fn idea_category_of(category: &AuthoredCategory) -> IdeaCategory {
     let mut slots: Vec<IdeaSlot> = category.slots.iter().map(|slot| IdeaSlot { token: slot.clone(), character: false, seats: 1 }).collect();
     for seat in &category.character_slots {
         match slots.iter_mut().find(|slot| slot.character && slot.token == *seat) {
@@ -273,7 +273,7 @@ impl Technologies {
     }
 }
 
-pub fn resolve_folder(placed: &[String], folders: &[ResearchFolder], undecided: impl FnOnce(&str) -> String) -> Result<Option<String>, String> {
+pub(crate) fn resolve_folder(placed: &[String], folders: &[ResearchFolder], undecided: impl FnOnce(&str) -> String) -> Result<Option<String>, String> {
     let mut undefined: Option<&str> = None;
     for key in placed {
         match folders.iter().find(|folder| folder.key == *key) {
@@ -468,7 +468,7 @@ impl Decoded {
         })
     }
 
-    pub fn doctrine_icon(&self, from: &dyn Holder, presentation: Result<Option<&DoctrinePresentation>, String>, token: &str) -> Result<Option<String>, String> {
+    pub(crate) fn doctrine_icon(&self, from: &dyn Holder, presentation: Result<Option<&DoctrinePresentation>, String>, token: &str) -> Result<Option<String>, String> {
         match presentation {
             Ok(Some(pres)) if !pres.icon.is_empty() => {
                 let sprite = text_of(&pres.icon, "Doctrine sprite")?;
@@ -517,7 +517,7 @@ impl Decoded {
         })
     }
 
-    pub fn technology_icon(&self, from: &dyn Holder, token: &str) -> Result<Option<String>, String> {
+    pub(crate) fn technology_icon(&self, from: &dyn Holder, token: &str) -> Result<Option<String>, String> {
         let sprite_name = format!("GFX_{token}_medium");
         self.sprites(from).and_then(|sprites| sprites.declared(&sprite_name)).map(|found| found.then_some(sprite_name))
     }
@@ -588,7 +588,7 @@ impl Decoded {
         })
     }
 
-    pub fn focuses_in(&self, from: &dyn Holder, continuous: bool) -> Result<&StaticFocuses, String> {
+    pub(crate) fn focuses_in(&self, from: &dyn Holder, continuous: bool) -> Result<&StaticFocuses, String> {
         if continuous {
             loaded(from, &self.continuous_focuses, || {
                 let layers = from.layers()?;
@@ -1063,9 +1063,9 @@ impl Decoded {
 }
 
 pub const NO_DEFINITIONS: &str = "This content definition is not yet read from this recording format, so values that need it are not recorded";
-pub const NAME_BY_TRIGGER: &str = "This technology is named after the one equipment it unlocks, which the game's triggers choose, and the recorder does not read triggers, so the name is not recorded";
-pub const NAME_BY_DLC: &str = "This technology is named after an equipment its owner's DLC unlocks, and which DLC features were on is not read from this recording, so the name is not recorded";
-pub const FOLDER_BY_TRIGGER: &str = "This technology's research folder is decided by the game's triggers: it is placed in a folder whose availability trigger names a condition other than the recorded DLC set, which is not evaluated here, so the folder is not recorded";
+pub(crate) const NAME_BY_TRIGGER: &str = "This technology is named after the one equipment it unlocks, which the game's triggers choose, and the recorder does not read triggers, so the name is not recorded";
+pub(crate) const NAME_BY_DLC: &str = "This technology is named after an equipment its owner's DLC unlocks, and which DLC features were on is not read from this recording, so the name is not recorded";
+pub(crate) const FOLDER_BY_TRIGGER: &str = "This technology's research folder is decided by the game's triggers: it is placed in a folder whose availability trigger names a condition other than the recorded DLC set, which is not evaluated here, so the folder is not recorded";
 
 pub(crate) struct Recorded {
     pub(crate) content: Arc<crate::content::Content>,

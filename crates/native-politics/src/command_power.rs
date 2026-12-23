@@ -8,8 +8,8 @@ use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, handover};
 use replay_data::rows::TableId;
 use views::series::part_key;
 
-pub const VALUE_PART: u32 = 0;
-pub const CEILING_PART: u32 = 1;
+pub(crate) const VALUE_PART: u32 = 0;
+pub(crate) const CEILING_PART: u32 = 1;
 
 pub const ABSENT: &str = "This country was not recorded at this hour";
 const VALUE_NOT_RECORDED: &str = "Command power was not recorded at this hour";
@@ -67,7 +67,7 @@ fn read_number(rows: &In<'_>, column: usize, row: u32, missing: &str) -> Reading
     }
 }
 
-pub struct CommandPower {
+pub(crate) struct CommandPower {
     out: SeriesOut,
     holding: Holding,
     values: HashMap<u32, Reading>,

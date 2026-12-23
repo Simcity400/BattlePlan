@@ -31,8 +31,6 @@ pub const TIMED_TRAIT_DATA: usize = 0xde0;
 pub const TIMED_TRAIT_STRIDE: usize = 0x10;
 
 pub const TRAIT_EXPERIENCE_DATA: usize = 0xdf8;
-#[cfg(any(test, feature = "test-support"))]
-pub const TRAIT_EXPERIENCE_COUNT: usize = 0xe04;
 pub const TRAIT_EXPERIENCE_FACTORS: usize = 0xe10;
 pub const SKILL: usize = 0xe60;
 pub const EXPERIENCE: usize = 0xe68;
@@ -436,7 +434,7 @@ pub fn read_name_buffer(
     Ok(Some((start, value.len)))
 }
 
-pub fn read_codename(
+pub(crate) fn read_codename(
     memory: &impl Memory,
     base: usize,
     pointer: usize,
@@ -549,7 +547,7 @@ pub struct TraitRow {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg(test)]
-pub struct TraitExperienceRow {
+pub(crate) struct TraitExperienceRow {
     pub trait_row: TraitRow,
     pub experience: i64,
 }
@@ -714,7 +712,7 @@ fn visit_training(
 }
 
 #[cfg(test)]
-pub fn walk_trait_experience(
+pub(crate) fn walk_trait_experience(
     memory: &impl Memory,
     base: usize,
     pointer: usize,
@@ -1025,7 +1023,7 @@ fn literal_metadata(pointer: usize, header: [u8; 32]) -> Result<Literal, &'stati
 mod tests;
 
 pub const COUNTRY: usize = 0x120;
-pub const PORTRAIT_STRINGS: [usize; 3] = [0xc0, 0xe0, 0x100];
+pub(crate) const PORTRAIT_STRINGS: [usize; 3] = [0xc0, 0xe0, 0x100];
 #[cfg(test)]
 #[path = "cunit_leader/hq_portrait_tests.rs"]
 mod hq_portrait_tests;
@@ -1220,7 +1218,7 @@ impl<T: engine_native_memory::capture_text::Value> PortraitTagMemo<T> {
 }
 
 #[cfg(test)]
-pub fn walk_portrait_paths(
+pub(crate) fn walk_portrait_paths(
     memory: &impl Memory,
     base: usize,
     game_state: usize,

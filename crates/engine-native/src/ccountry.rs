@@ -1,7 +1,7 @@
 use crate::cpolitical_party_layout as political_party_layout;
 use engine_native_parts::ccountry_leader_layout as country_leader_layout;
 use engine_native_parts::cpolitical_status_layout as political_status_layout;
-use engine_native_memory::country_identity::{MANPOWER};
+use engine_native_memory::country_identity::MANPOWER;
 use engine_native_memory::country_identity::{AuthenticatedRoster, Country, ReservedCountryObservation};
 
 use engine_native_memory::{
@@ -22,9 +22,9 @@ mod native_reference;
 pub mod rosters;
 pub use native_reference::{NativeReferenceContext, NativeReferenceMemo};
 pub use rosters::{
-    CarriedRosters, CarriedSpans, CounterRosters, EffectRosterDemand, EffectRosters, NEIGHBORS,
-    POLICY_STATUS_NULL, RosterDemand, RosterSpan, SENT_EXPEDITIONARIES,
-    counter_effect_roster_demand, counter_roster_demand, counter_roster_demand_with_pride_observer,
+    CarriedRosters, CounterRosters, EffectRosterDemand, EffectRosters, NEIGHBORS,
+    POLICY_STATUS_NULL, RosterDemand, RosterSpan,
+    counter_effect_roster_demand, counter_roster_demand_with_pride_observer,
 };
 
 pub const VTABLE_RVA: Rva = Rva(0x0286_4730);
@@ -47,17 +47,17 @@ pub const AIR_THEATRES: usize = 0x180;
 pub const FLAG_MANAGER: usize = 0x230;
 pub const FLEETS: usize = 0x278;
 pub const DIVISIONS: usize = 0x290;
-pub const WAR_OVERVIEW_CORE_STATES: usize = 0x4a8;
-pub const WAR_OVERVIEW_OFFSITE: usize = 0x1350;
+pub(crate) const WAR_OVERVIEW_CORE_STATES: usize = 0x4a8;
+pub(crate) const WAR_OVERVIEW_OFFSITE: usize = 0x1350;
 pub const CURRENT_PRIMARY_COLOR: usize = 0x370;
-pub const CURRENT_UI_COLOR: usize = 0x390;
+pub(crate) const CURRENT_UI_COLOR: usize = 0x390;
 pub const CONTROLLED_STATES: usize = 0x460;
 pub const DYNAMIC_MODIFIERS: usize = 0xe58;
 pub const TECHNOLOGY_STATUS: usize = 0xf60;
 pub const PRODUCTION_STATUS: usize = 0xf68;
 pub const DEPLOYMENT_MANAGER: usize = 0xf70;
 pub const CAN_OCCUPY_NON_WAR: usize = 0x6b8;
-pub const CIVIL_WAR_LINK: usize = 0x1308;
+pub(crate) const CIVIL_WAR_LINK: usize = 0x1308;
 pub const CIVIL_WAR_TARGETS: usize = 0x12f0;
 pub const DIPLOMACY_STATUS: usize = 0xf88;
 pub const DECISION_STATUS: usize = 0xfa0;
@@ -75,17 +75,17 @@ pub const DELAYED_EVENTS: usize = 0x1290;
 pub const ACES: usize = 0x12d8;
 pub const PRIDE_OF_THE_FLEET: usize = 0x250;
 pub const OWNED_STATES: usize = 0x478;
-pub const CORE_STATES: usize = 0x4a8;
+pub(crate) const CORE_STATES: usize = 0x4a8;
 #[cfg(test)]
-pub const OWNED_STATE_CAPACITY: usize = 0x480;
+pub(crate) const OWNED_STATE_CAPACITY: usize = 0x480;
 pub const OWNED_STATE_COUNT: usize = 0x484;
 pub const ORIGINAL_TAG: usize = 0x130c;
 #[cfg(test)]
 pub const SHIP_COUNT: usize = 0x1330;
 pub const FOCUS_TREE: usize = 0x1370;
 pub const FOCUS_PROGRESS: usize = 0x1380;
-pub const PEACE_CONFERENCE_PARTICIPANT: usize = 0x1458;
-pub const DYNAMIC_MAJOR: usize = 0x145a;
+pub(crate) const PEACE_CONFERENCE_PARTICIPANT: usize = 0x1458;
+pub(crate) const DYNAMIC_MAJOR: usize = 0x145a;
 pub const COSMETIC_TAG: usize = 0x1488;
 pub const FUEL_STATUS: usize = 0x1580;
 pub const EXPERIENCE_STATUS: usize = 0x1588;
@@ -125,16 +125,15 @@ pub const RAILWAY_UNITS: usize = 0x2a8;
 pub const RAILWAY_UNITS_CAPACITY: usize = 0x2b0;
 pub const RAILWAY_UNITS_COUNT: usize = 0x2b4;
 #[cfg(test)]
-pub const CONTROLLED_STATES_COUNT: usize = 0x46c;
+pub(crate) const CONTROLLED_STATES_COUNT: usize = 0x46c;
 #[cfg(any(test, feature = "test-support"))]
 pub const RADAR_GROUPS_COUNT: usize = RADARS_POOL + cradars_pool::GROUPS_COUNT;
 pub const VOLUNTEER_HOSTS_COUNT: usize = 0x1434;
 pub const REBUILD_LOCALIZED_NAME_RVA: Rva = Rva(0x0075_e6d0);
 pub const ACTIVE_ABILITIES: usize = 0x15b8;
 pub const FOG_NETWORK_TABLE_COUNT: usize = 0x484;
-pub const CONTROLLED_PROVINCES: usize = 0x428;
+pub(crate) const CONTROLLED_PROVINCES: usize = 0x428;
 pub const CONTROLLED_PROVINCES_COUNT: usize = CONTROLLED_PROVINCES + 0xc;
-pub const OWNED_PROVINCES: usize = 0x410;
 pub const VOLUNTEER_TALLIES: usize = 0x1440;
 
 pub const ADD_STABILITY_RVA: Rva = Rva(0x0071_9f40);
@@ -230,7 +229,7 @@ pub struct LinkRow {
     pub canonical_slot: u32,
 }
 
-pub fn copy_links_and_roster(memory: &impl Memory, game_state: usize, out: &mut Vec<u8>) -> bool {
+pub(crate) fn copy_links_and_roster(memory: &impl Memory, game_state: usize, out: &mut Vec<u8>) -> bool {
     out.clear();
     let [Some(links), Some(roster)] =
         [(cgame_state::COUNTRY_LINKS, 4), (cgame_state::COUNTRIES, 8)].map(|(offset, stride)| {
@@ -1030,7 +1029,7 @@ fn reserved_naming_sources_from_root(
     })
 }
 
-pub fn read_reserved_naming_demand(
+pub(crate) fn read_reserved_naming_demand(
     memory: &impl Memory,
     base: usize,
     game_state: usize,
@@ -1254,7 +1253,7 @@ pub fn read_reserved_naming_observed_inner<M: Memory>(
 }
 
 #[cfg(test)]
-pub fn read_appearance(
+pub(crate) fn read_appearance(
     memory: &impl Memory,
     base: usize,
     country: Country,
@@ -2753,7 +2752,7 @@ pub fn has_core_supply_access(
     has_core_supply_access_direct(memory, base, state, owner_raw, area)
 }
 
-pub fn has_core_supply_access_direct(
+pub(crate) fn has_core_supply_access_direct(
     memory: &impl Memory,
     base: usize,
     state: usize,
@@ -3275,7 +3274,7 @@ pub fn count_volunteer_hosts(memory: &impl Memory, base: usize, game_state: usiz
     walk_volunteer_hosts_buffer(memory, base, game_state, Buffer::Count)
 }
 
-pub fn walk_volunteer_hosts_buffer(
+pub(crate) fn walk_volunteer_hosts_buffer(
     memory: &impl Memory,
     base: usize,
     game_state: usize,
@@ -3465,7 +3464,7 @@ pub use engine_executable::native_values::country::{
     AIR_COMBAT_MODIFIER_KEYS, AIR_MODIFIER_KEYS, RECRUITMENT_MODIFIER_KEYS,
 };
 
-pub const MOVEMENT_MODIFIER_KEYS: [u32; 10] = [
+pub(crate) const MOVEMENT_MODIFIER_KEYS: [u32; 10] = [
     engine_executable::modifier_keys::ARMY_SPEED_FACTOR,
     engine_executable::modifier_keys::ARMY_ARMOR_SPEED_FACTOR,
     engine_executable::modifier_keys::ATTRITION,
@@ -3532,7 +3531,7 @@ fn counter_entries<const N: usize>(
     })
 }
 
-pub const ATTACK_MODIFIER_KEYS: [u32; 2] = [
+pub(crate) const ATTACK_MODIFIER_KEYS: [u32; 2] = [
     engine_executable::modifier_keys::LAND_NIGHT_ATTACK,
     engine_executable::modifier_keys::LAND_BUNKER_EFFECTIVENESS_FACTOR,
 ];

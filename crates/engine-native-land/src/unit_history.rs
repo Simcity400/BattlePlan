@@ -123,7 +123,7 @@ impl SeedVtables {
     }
 }
 
-pub fn validate_seed(base: usize, seed: &carmy::DivisionSeed) -> Result<(), &'static str> {
+pub(crate) fn validate_seed(base: usize, seed: &carmy::DivisionSeed) -> Result<(), &'static str> {
     validate_seed_with(SeedVtables::resolve(base), seed)
 }
 

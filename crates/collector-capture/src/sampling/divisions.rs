@@ -254,7 +254,7 @@ pub(crate) fn copy_divisions_core_without_details(
 /// # Safety
 /// Run only in an isolated fixture that owns the collector's process-wide read accounting. No live
 /// attachment may consume the fixture's Divisions verdicts.
-pub unsafe fn copy_divisions_refresh(
+pub(crate) unsafe fn copy_divisions_refresh(
     memory: &impl engine_native_memory::Memory,
     ctx: DivisionsCopyContext,
     payload: &mut DivisionsJob,
@@ -276,7 +276,7 @@ pub(super) fn fail_divisions_capture(
     }
 }
 
-pub fn decode_divisions_payload(
+pub(crate) fn decode_divisions_payload(
     frame: &mut Captured,
     _base: usize,
     job: &mut DivisionsJob,

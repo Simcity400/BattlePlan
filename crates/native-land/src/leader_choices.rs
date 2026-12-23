@@ -20,11 +20,11 @@ use crate::division_choices::{name_key_of, put_name_key};
 
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country the commander last served").label("Country");
 pub const KIND: ColumnSpec = ColumnSpec::new("kind", CellKind::Value, "1 for an army commander, 2 for a navy commander").label("Force");
-pub const SERVING: ColumnSpec = ColumnSpec::new("serving", CellKind::Value, "1 while serving and shown by the game: its role has no visible trigger, or an empty one, or it commands a formation; 2 while present in UnitLeaders but withheld because its role's visible trigger decides whether the game shows it, its visibility was not recorded, or no slot holds its country, 0 when no longer serving").label("Serving");
+pub(crate) const SERVING: ColumnSpec = ColumnSpec::new("serving", CellKind::Value, "1 while serving and shown by the game: its role has no visible trigger, or an empty one, or it commands a formation; 2 while present in UnitLeaders but withheld because its role's visible trigger decides whether the game shows it, its visibility was not recorded, or no slot holds its country, 0 when no longer serving").label("Serving");
 pub const SKILL: ColumnSpec = ColumnSpec::new("skill", CellKind::Value, "The commander's skill level at this hour").label("Skill");
 pub const WON: ColumnSpec = ColumnSpec::new("won", CellKind::Value, "Battles won since the branch began, across loads: LeaderBattleTotals.won of this run added to what earlier runs handed over at each carried join, at least, naming the hours, when a join missed hours or the run's first hour").label("Won");
-pub const FOUGHT: ColumnSpec = ColumnSpec::new("fought", CellKind::Value, "Battles fought since the branch began, across loads: LeaderBattleTotals.fought of this run added to what earlier runs handed over at each carried join, and to the land and naval combats the commander led when the branch began, at least, naming the hours, when a join missed hours or the run's first hour").label("Fought");
-pub const COMPONENTS_SUM: ColumnSpec = ColumnSpec::new("components-sum", CellKind::Value, "Sum of the commander's four skill components").label("Components");
+pub(crate) const FOUGHT: ColumnSpec = ColumnSpec::new("fought", CellKind::Value, "Battles fought since the branch began, across loads: LeaderBattleTotals.fought of this run added to what earlier runs handed over at each carried join, and to the land and naval combats the commander led when the branch began, at least, naming the hours, when a join missed hours or the run's first hour").label("Fought");
+pub(crate) const COMPONENTS_SUM: ColumnSpec = ColumnSpec::new("components-sum", CellKind::Value, "Sum of the commander's four skill components").label("Components");
 
 pub const CHARACTER: ColumnSpec = ColumnSpec::new("character", CellKind::Value, "The commander's character id (UnitLeaders.character_id), as Characters, AdvisorRoles and politics.advisor-modifiers key the character");
 
@@ -61,7 +61,7 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(LeaderChoices::new(Arc::clone(&facts.names)), facts, DATASET.inputs),
 };
 
-pub static COMMANDER_CHOICES: Choices = Choices {
+pub(crate) static COMMANDER_CHOICES: Choices = Choices {
     dataset: &LEADER_CHOICES,
     key: "",
     label: NAME.key,
@@ -73,7 +73,7 @@ pub static COMMANDER_CHOICES: Choices = Choices {
     unset: Unset::Follow(top_commander_of),
 };
 
-pub const COMMANDER_OPTION: OptionSpec = OptionSpec {
+pub(crate) const COMMANDER_OPTION: OptionSpec = OptionSpec {
     name: "leader",
     label: "Commander",
     kind: OptionKind::Row(&COMMANDER_CHOICES),
@@ -83,9 +83,9 @@ pub(crate) fn base_tag(text: &str) -> &str {
     text.split_once('#').map_or(text, |(tag, _)| tag)
 }
 
-pub const NO_COMMANDER: &str = "No Serving Army Commander";
+pub(crate) const NO_COMMANDER: &str = "No Serving Army Commander";
 
-pub fn top_commander_of(country: &str, state: &State) -> Result<Followed<String>, String> {
+pub(crate) fn top_commander_of(country: &str, state: &State) -> Result<Followed<String>, String> {
     if let Some(why) = &state.missing {
         return Err(why.to_string());
     }
@@ -203,7 +203,7 @@ fn remembered_of(r: &mut Reader<'_>) -> Result<Remembered, CodecError> {
     })
 }
 
-pub struct LeaderChoices {
+pub(crate) struct LeaderChoices {
     names: Arc<Names>,
     shown: Shown<u64>,
     active: HashMap<u64, Leader>,
@@ -243,7 +243,7 @@ pub(crate) fn unread_name(why: &str) -> (TextValue, NameKey) {
     (TextValue::NotRecorded(reason(why)), NameKey::List(vec![NameKey::Code(UNREAD), NameKey::Recorded(Arc::from(why))]))
 }
 
-pub fn commander_name(names: &Names, key: &NameKey) -> Option<TextValue> {
+pub(crate) fn commander_name(names: &Names, key: &NameKey) -> Option<TextValue> {
     match key {
         NameKey::Code(NO_CHARACTER_KEY) => Some(person(names, None)),
         NameKey::Bytes(token) => Some(person(names, Some(Person { name: &[], token }))),
@@ -256,7 +256,7 @@ pub fn commander_name(names: &Names, key: &NameKey) -> Option<TextValue> {
     }
 }
 
-pub fn commander_art(key: &NameKey) -> Option<Cell> {
+pub(crate) fn commander_art(key: &NameKey) -> Option<Cell> {
     match key {
         NameKey::Code(NO_PORTRAIT) => Some(Cell::Empty),
         NameKey::List(_) => Some(portrait_of(key, "LD")),

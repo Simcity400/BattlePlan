@@ -19,13 +19,13 @@ use widget_models::heat::{LanesModel, Scale};
 
 use crate::weather::{REGION_NAME, UNUSED_ART, UNUSED_PAINT, region_name, unshown_region};
 
-pub const COL_TEMPERATURE: &str = "temperature";
+pub(crate) const COL_TEMPERATURE: &str = "temperature";
 pub const DECIMALS: u8 = 5;
 const UNIT: &str = "°C";
 
 pub const TEMPERATURE: ColumnSpec = ColumnSpec::new(COL_TEMPERATURE, CellKind::Value, "The mean temperature of the strategic region's provinces at the hour, every province weighted equally and the sum divided with truncation, in degrees Celsius, from the recording's province temperatures and the weather content it recorded, or, for a recording made before that, the weather files of its game facts").label("Temperature").unit(UNIT).decimals(DECIMALS);
 
-pub static WEATHER_TEMPERATURE: Descriptor = Descriptor {
+pub(crate) static WEATHER_TEMPERATURE: Descriptor = Descriptor {
     name: "world.weather-temperature",
     version: 1,
     title: "Temperature by strategic region",
@@ -59,7 +59,7 @@ fn table_columns() -> Vec<Column> {
     ]
 }
 
-pub fn region_mean(members: &[u32], temperatures: &[i64]) -> Option<i64> {
+pub(crate) fn region_mean(members: &[u32], temperatures: &[i64]) -> Option<i64> {
     if members.is_empty() {
         return None;
     }
@@ -302,7 +302,7 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
     lanes::step_beside(&LOOK, beside, slice, model, gains, hour, Some(&only))
 }
 
-pub static TEMPERATURE_LANES: View = View {
+pub(crate) static TEMPERATURE_LANES: View = View {
     kind: "weather-by-region",
     view: "temperature",
     title: "Weather By Region",

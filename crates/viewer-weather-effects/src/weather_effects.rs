@@ -15,7 +15,7 @@ use content_reader_parser::parser::{self, Item, Value};
 use content_reader_mesh::particles::Catalog;
 use content_reader_image::native::Decode;
 pub use fade::RegionProvinces;
-pub use native::EntitySimulations;
+pub(crate) use native::EntitySimulations;
 pub use native::Inputs as NativeInputs;
 use std::{collections::BTreeMap, io, sync::Arc};
 
@@ -2564,7 +2564,7 @@ impl Pass {
     }
 }
 
-pub fn advance_entity_effects(
+pub(crate) fn advance_entity_effects(
     simulations: &mut EntitySimulations,
     entities: &BTreeMap<String, (f32, Vec<Emitter>)>,
     lights: &super::entity_effects::Lights,

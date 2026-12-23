@@ -9,8 +9,8 @@ pub const EXPORT_MEMORY_BUDGET_BYTES: u64 = 1_000_000_000;
 pub const EXPORT_HEADROOM_BYTES: u64 = 64_000_000;
 pub const UHD_4K_SIZE: [u32; 2] = [3840, 2160];
 pub const MEDIA_FOUNDATION_4K_BYTES: u64 = 509_000_000;
-pub const FFMPEG_4K_BYTES: u64 = 881_500_000;
-pub const SCENE_RENDERER_4K_BYTES: u64 = 34_825_248;
+pub(crate) const FFMPEG_4K_BYTES: u64 = 881_500_000;
+pub(crate) const SCENE_RENDERER_4K_BYTES: u64 = 34_825_248;
 pub const RGBA8_4K_TIGHT_BYTES: u64 = 33_177_600;
 pub const NV12_4K_TIGHT_BYTES: u64 = 12_441_600;
 pub const STILL_4K_BASE_GPU_BYTES: u64 = 66_355_200;
@@ -201,13 +201,13 @@ impl Nv12Layout {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExportOutputKind {
+pub(crate) enum ExportOutputKind {
     StillRgba8,
     VideoNv12,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ExportBaseBytes {
+pub(crate) struct ExportBaseBytes {
     pub target_gpu_bytes: u64,
     pub conversion_gpu_bytes: u64,
     pub readback_gpu_bytes: u64,
@@ -215,7 +215,7 @@ pub struct ExportBaseBytes {
     pub host_shot_bytes: u64,
 }
 
-pub fn estimate_export_base_bytes(size: [u32; 2], kind: ExportOutputKind) -> Result<ExportBaseBytes, CaptureError> {
+pub(crate) fn estimate_export_base_bytes(size: [u32; 2], kind: ExportOutputKind) -> Result<ExportBaseBytes, CaptureError> {
     let rgba = Rgba8Layout::checked(size)?;
     match kind {
         ExportOutputKind::StillRgba8 => {
@@ -313,7 +313,7 @@ pub enum ReadbackLayout {
 }
 
 impl ReadbackLayout {
-    pub fn mapped_bytes(self) -> u64 {
+    pub(crate) fn mapped_bytes(self) -> u64 {
         match self {
             Self::Rgba8 { layout, .. } => layout.padded_bytes,
             Self::Nv12 { layout } => layout.padded_bytes,
@@ -484,10 +484,6 @@ impl ReadbackSlot {
 
     pub fn cancelled_count(&self) -> u64 {
         self.cancelled_count
-    }
-
-    pub fn late_callbacks_discarded(&self) -> u64 {
-        self.late_callbacks_discarded
     }
 
     pub fn hold_completions(&mut self) -> CompletionHold {
@@ -738,7 +734,7 @@ impl ReadbackSlot {
     }
 }
 
-pub fn unpack_rgba8(bytes: &[u8], layout: Rgba8Layout, format: wgpu::TextureFormat, dst: &mut Vec<u8>) -> Result<(), CaptureError> {
+pub(crate) fn unpack_rgba8(bytes: &[u8], layout: Rgba8Layout, format: wgpu::TextureFormat, dst: &mut Vec<u8>) -> Result<(), CaptureError> {
     if !is_supported_capture_format(format) {
         return Err(CaptureError::UnsupportedTextureFormat(format));
     }
@@ -919,10 +915,6 @@ impl GpuAllocationLedger {
             total = total.saturating_add(*bytes);
         }
         total
-    }
-
-    pub fn peak_tracked_bytes(&self) -> u64 {
-        self.peak_tracked_bytes
     }
 
     fn refresh_peak(&mut self) {
@@ -1111,7 +1103,7 @@ impl BudgetLedger {
         sample
     }
 
-    pub fn record_manual_sample(&mut self, sample: PhaseSample) {
+    pub(crate) fn record_manual_sample(&mut self, sample: PhaseSample) {
         self.phases
             .entry(sample.phase)
             .and_modify(|hw| hw.absorb(&sample))
@@ -1120,11 +1112,11 @@ impl BudgetLedger {
     }
 
 
-    pub fn overall_peak_bytes(&self) -> u64 {
+    pub(crate) fn overall_peak_bytes(&self) -> u64 {
         self.phases.values().map(|hw| hw.peak_simultaneous_total_bytes).max().unwrap_or(0)
     }
 
-    pub fn limiting_phase(&self) -> Option<ExportPhase> {
+    pub(crate) fn limiting_phase(&self) -> Option<ExportPhase> {
         self.phases
             .values()
             .max_by_key(|hw| hw.peak_simultaneous_total_bytes)
@@ -1156,7 +1148,7 @@ pub struct PhaseEstimate {
 }
 
 impl PhaseEstimate {
-    pub fn simultaneous_total(self) -> u64 {
+    pub(crate) fn simultaneous_total(self) -> u64 {
         self.app_private_bytes
             .saturating_add(self.children_private_bytes)
             .saturating_add(self.gpu_bytes)
@@ -1170,7 +1162,7 @@ pub struct AdmissionEstimate {
 }
 
 impl AdmissionEstimate {
-    pub fn limiting(&self) -> Option<(ExportPhase, u64)> {
+    pub(crate) fn limiting(&self) -> Option<(ExportPhase, u64)> {
         self.phases
             .iter()
             .map(|phase| (phase.phase, phase.simultaneous_total()))
@@ -1196,7 +1188,7 @@ pub enum AdmissionDecision {
     },
 }
 
-pub fn check_admission(estimate: &AdmissionEstimate, budget_bytes: u64, headroom_bytes: u64) -> AdmissionDecision {
+pub(crate) fn check_admission(estimate: &AdmissionEstimate, budget_bytes: u64, headroom_bytes: u64) -> AdmissionDecision {
     let (limiting_phase, peak_bytes) = estimate.limiting().unwrap_or((ExportPhase::RenderEncode, 0));
     let required_bytes = peak_bytes.saturating_add(headroom_bytes);
     if required_bytes <= budget_bytes {
@@ -1275,7 +1267,7 @@ impl ExportMedia {
     }
 }
 
-pub fn at_size(bytes_4k: u64, size: [u32; 2]) -> u64 {
+pub(crate) fn at_size(bytes_4k: u64, size: [u32; 2]) -> u64 {
     let uhd = u128::from(UHD_4K_SIZE[0]) * u128::from(UHD_4K_SIZE[1]);
     let pixels = u128::from(size[0]) * u128::from(size[1]);
     u64::try_from(u128::from(bytes_4k) * pixels / uhd).unwrap_or(u64::MAX)

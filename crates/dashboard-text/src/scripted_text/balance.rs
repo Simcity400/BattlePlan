@@ -568,18 +568,18 @@ impl<'a> ScriptedText<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ChangeRate {
+pub(crate) enum ChangeRate {
     Daily(i64),
     Weekly(i64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BalanceDrift {
+pub(crate) struct BalanceDrift {
     pub weekly_change: i64,
     pub shown: ChangeRate,
 }
 
-pub fn balance_drift(daily: i64, weekly: i64) -> BalanceDrift {
+pub(crate) fn balance_drift(daily: i64, weekly: i64) -> BalanceDrift {
     let weekly_change = daily.wrapping_mul(7).wrapping_add(weekly);
     let converted = if !(i64::MIN + 2..=i64::MAX - 1).contains(&weekly) {
         0xffff_ffff

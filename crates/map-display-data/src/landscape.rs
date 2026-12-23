@@ -417,7 +417,7 @@ impl Product for TargetPrograms {
     }
 }
 
-pub fn apply_layer(program: &LayerProgram, previous: Option<&LayerState>) -> LayerState {
+pub(crate) fn apply_layer(program: &LayerProgram, previous: Option<&LayerState>) -> LayerState {
     if program.refused {
         return LayerState {
             borders: BTreeMap::new(),

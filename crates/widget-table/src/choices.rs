@@ -3,7 +3,7 @@ pub use widget_models::table::choices::{Arranged, Choices, ColumnChoice, Menu, S
 use crate::layout::TableState;
 use crate::model::TableModel;
 
-pub fn menu_of(model: &TableModel, state: &TableState) -> Menu {
+pub(crate) fn menu_of(model: &TableModel, state: &TableState) -> Menu {
     Menu::from_saved(model, crate::choices::Saved { choices: state.choices.clone(), sort: state.sort.clone() })
 }
 

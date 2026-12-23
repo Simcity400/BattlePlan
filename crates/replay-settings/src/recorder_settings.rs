@@ -122,14 +122,6 @@ pub fn cache_directory() -> PathBuf {
         .unwrap_or_else(directory)
 }
 
-pub fn histories_folder() -> io::Result<PathBuf> {
-    histories_folder_in(platform::process())
-}
-
-pub fn histories_folder_in(folders: &platform::Folders) -> io::Result<PathBuf> {
-    Ok(folders.data()?.join("histories"))
-}
-
 pub fn default_save_folder() -> PathBuf {
     platform::captures_dir().unwrap_or_else(|_| unplaced().join("captures"))
 }
@@ -161,7 +153,7 @@ impl RecorderSettings {
     pub fn update<T>(change: impl FnOnce(&mut Self) -> T) -> io::Result<crate::exit::Applied<Self, T>> {
         Self::update_in(platform::process(), change)
     }
-    pub fn update_in<T>(folders: &platform::Folders, change: impl FnOnce(&mut Self) -> T) -> io::Result<crate::exit::Applied<Self, T>> {
+    pub(crate) fn update_in<T>(folders: &platform::Folders, change: impl FnOnce(&mut Self) -> T) -> io::Result<crate::exit::Applied<Self, T>> {
         Self::hold_at(&Self::path_in(folders)?, |held| held.update(change))
     }
     pub fn update_at<T>(path: &Path, change: impl FnOnce(&mut Self) -> T) -> io::Result<crate::exit::Applied<Self, T>> {
@@ -170,7 +162,7 @@ impl RecorderSettings {
     pub fn hold_at<T>(path: &Path, work: impl FnOnce(&Held<'_>) -> io::Result<T>) -> io::Result<T> {
         Self::hold_under(&crate::exit::EXIT, path, work)
     }
-    pub fn hold_under<T>(exit: &crate::exit::Exit, path: &Path, work: impl FnOnce(&Held<'_>) -> io::Result<T>) -> io::Result<T> {
+    pub(crate) fn hold_under<T>(exit: &crate::exit::Exit, path: &Path, work: impl FnOnce(&Held<'_>) -> io::Result<T>) -> io::Result<T> {
         let mut lock_path = path.as_os_str().to_owned();
         lock_path.push(".lock");
         exit.under_lock(Path::new(&lock_path), crate::exit::What::Change, |receipt| work(&Held { path, receipt }))

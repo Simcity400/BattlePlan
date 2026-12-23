@@ -4,16 +4,16 @@ use engine_sites::Rva;
 
 pub const VTABLE_RVA: Rva = Rva(0x02a9_99d0);
 pub const STRIDE: usize = 0x98;
-pub const WING_ID: usize = 0x08;
+pub(crate) const WING_ID: usize = 0x08;
 pub const DATE: usize = 0x0c;
 pub const PLANE_COUNT: usize = 0x10;
 pub const MISSION_MASK: usize = 0x14;
-pub const SELECTION_FLAG: usize = 0x18;
-pub const CLASSIFICATION_FLAG: usize = 0x19;
-pub const FIRST_DAMAGE: usize = 0x20;
-pub const SECOND_DAMAGE: usize = 0x38;
-pub const ATTRIBUTED_COUNTRY: usize = 0x50;
-pub const COPIED_FLAG: usize = 0x90;
+pub(crate) const SELECTION_FLAG: usize = 0x18;
+pub(crate) const CLASSIFICATION_FLAG: usize = 0x19;
+pub(crate) const FIRST_DAMAGE: usize = 0x20;
+pub(crate) const SECOND_DAMAGE: usize = 0x38;
+pub(crate) const ATTRIBUTED_COUNTRY: usize = 0x50;
+pub(crate) const COPIED_FLAG: usize = 0x90;
 pub const EQUIPMENT_POOL: usize = 0x58;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

@@ -4,8 +4,8 @@ use game_model::land_battle::PROGRESS_NOT_RECORDED;
 use combat_readers::land_progress;
 use replay_data::rows::{DivisionRow, LandCombatDetailsRow, LandCombatRow};
 
-pub const DETAILS_NOT_RECORDED: &str = "Land combat details were not recorded at this hour";
-pub const MEMBERS_NOT_RECORDED: &str = "The battle's divisions were not recorded at this hour";
+pub(crate) const DETAILS_NOT_RECORDED: &str = "Land combat details were not recorded at this hour";
+pub(crate) const MEMBERS_NOT_RECORDED: &str = "The battle's divisions were not recorded at this hour";
 
 pub struct HourRows<'a> {
     pub details: Result<Option<&'a LandCombatDetailsRow>, String>,

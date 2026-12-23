@@ -15,7 +15,7 @@ pub enum Setting {
     Manual(f32),
 }
 
-pub const PRESENTATION_FILTER: wgpu::FilterMode = wgpu::FilterMode::Linear;
+pub(crate) const PRESENTATION_FILTER: wgpu::FilterMode = wgpu::FilterMode::Linear;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Raster {
@@ -41,7 +41,7 @@ impl Raster {
 }
 
 impl Setting {
-    pub fn resolve_raster(
+    pub(crate) fn resolve_raster(
         self,
         display: Result<&Display, &str>,
         monitors: Result<&[Result<Desktop, String>], &str>,
@@ -105,7 +105,7 @@ fn monitor_state() -> &'static MonitorState {
     })
 }
 
-pub fn refresh_monitors(wake: impl Fn() + Send + 'static) {
+pub(crate) fn refresh_monitors(wake: impl Fn() + Send + 'static) {
     let state = monitor_state();
     state.again.store(true, Ordering::Release);
     if state.reading.swap(true, Ordering::AcqRel) {
@@ -140,7 +140,7 @@ pub fn refresh_monitors(wake: impl Fn() + Send + 'static) {
     }
 }
 
-pub fn monitors_generation() -> u64 {
+pub(crate) fn monitors_generation() -> u64 {
     monitor_state().generation.load(Ordering::Acquire)
 }
 

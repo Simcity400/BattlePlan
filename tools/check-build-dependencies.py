@@ -58,17 +58,12 @@ def check(normal, all_targets):
         "replay-frame": {"replay-derive", "replay"},
         "replay-derive": {"replay"},
     }
-    layers.update({
-        name: {"replay-frame", "replay-derive", "replay"}
-        for name in all_targets
-        if name.startswith("replay-rows-")
-    })
     content = {name for name in all_targets if name.startswith("content-reader")}
     for name, forbidden in layers.items():
         path = path_to(all_targets, name, forbidden | content)
         if path:
             failures.append(" -> ".join(path) + ": recording layers must stay independent")
-    replay_consumers = {"collector-runtime", "collector-spool", "collector-player-commands"}
+    replay_consumers = {"collector-spool", "collector-player-commands"}
     for name in sorted(normal):
         if name.startswith("collector-") and name not in replay_consumers:
             path = path_to(normal, name, {"replay"})
@@ -85,7 +80,6 @@ def check(normal, all_targets):
         path = path_to(normal, name, shown)
         if path:
             failures.append(" -> ".join(path) + ": the recording reader must not compile forms, folds or widgets")
-    windows = "dashboard-game-window"
     viewer = {
         "viewer-runtime", "viewer-foundation", "viewer-gpu", "viewer-native-gui",
         "viewer-unit-reads", "viewer-engagements", "viewer-scene-base", "viewer-terrain",
@@ -95,17 +89,15 @@ def check(normal, all_targets):
         "viewer-aircraft", "viewer-weather-effects", "viewer-world",
     }
     for name in sorted(normal):
-        if name.startswith("dashboard") and name not in {windows, "dashboard"}:
+        if name.startswith("dashboard"):
             path = path_to(normal, name, viewer)
             if path:
-                failures.append(" -> ".join(path) + f": only {windows} may depend on {path[-1]}")
-    for dependency in sorted(viewer & normal.get("dashboard", set())):
-        failures.append(f"dashboard -> {dependency}: depend on it through {windows}")
+                failures.append(" -> ".join(path) + ": a dashboard must not compile the map")
     readers = {name for name in normal if name.startswith("engine-")} - {
-        "engine-allocation", "engine-reference-values", "engine-heap", "engine-sites", "engine-tga"
+        "engine-allocation", "engine-reference-values", "engine-heap", "engine-sites"
     }
     for name in sorted(normal):
-        if name in {"game-base", "game-model", "game-values", "replay-data"} or name.startswith("replay-rows"):
+        if name in {"game-base", "game-model", "game-values", "replay-data"}:
             path = path_to(normal, name, readers)
             if path:
                 failures.append(" -> ".join(path) + ": row contracts must not compile native readers")

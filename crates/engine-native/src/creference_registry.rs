@@ -14,7 +14,7 @@ pub const OVERFLOW_DISTANCE: usize = 0x18;
 pub const SIZE: usize = 0x20;
 pub use engine_reference_values::native_values::reference_registry::HASH_MULTIPLIER;
 pub const MINIMUM_EXPONENT: u32 = 3;
-pub const MAXIMUM_EXPONENT: u32 = 30;
+pub(crate) const MAXIMUM_EXPONENT: u32 = 30;
 
 pub fn resolve(
     memory: &impl engine_native_memory::Memory,
@@ -447,8 +447,6 @@ fn probe_with(
     }
     Ok(found)
 }
-#[cfg(any(test, feature = "test-support"))]
-pub const DYNAMIC_TYPE_BASE: u32 = 0x1268;
 pub const INVALID_REFERENCE_RVA: Rva = Rva(0x033e_b2a0);
 
 #[cfg(any(test, feature = "test-support"))]

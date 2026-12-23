@@ -291,7 +291,7 @@ fn controls(
     }
 }
 
-pub fn path_points(
+pub(crate) fn path_points(
     route: &[u32],
     width: f32,
     midpoints: bool,
@@ -349,7 +349,7 @@ pub fn path_points(
     Ok(points)
 }
 
-pub fn spline_controls(
+pub(crate) fn spline_controls(
     mut points: Vec<[f32; 3]>,
     spline: PathArrowDefines,
     arrow: &ArrowType,
@@ -433,7 +433,7 @@ fn emit(
 }
 
 
-pub fn unit_shown(phase: i32, outcome: i32, progress: f32) -> bool {
+pub(crate) fn unit_shown(phase: i32, outcome: i32, progress: f32) -> bool {
     phase == LAUNCHED
         || (phase == ENDED && progress < f32::from_bits(0x3f7f_be77) && outcome != CANCELLED)
 }
@@ -615,14 +615,14 @@ fn can_execute(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum UnitEntity {
+pub(crate) enum UnitEntity {
     Entity(String),
     Designer(u64),
     WingEquipment(u64),
     None,
 }
 
-pub fn unit_entity(
+pub(crate) fn unit_entity(
     model: &content_reader_raids::raids::RaidUnitModel,
     tag: &str,
     culture: &str,

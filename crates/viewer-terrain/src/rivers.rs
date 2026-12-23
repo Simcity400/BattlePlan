@@ -130,7 +130,7 @@ impl RiverBuffers {
         }
     }
 
-    pub fn with_mesh<R>(&self, f: impl FnOnce(&RiverMesh) -> io::Result<R>) -> io::Result<R> {
+    pub(crate) fn with_mesh<R>(&self, f: impl FnOnce(&RiverMesh) -> io::Result<R>) -> io::Result<R> {
         let guard = self
             .held
             .lock()

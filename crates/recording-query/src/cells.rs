@@ -8,7 +8,6 @@ use crate::{At, Born, Cell, Hour, Key, Kind, RunId, Sampled, Standing};
 
 pub const STATE_VALUE: u8 = VALUE;
 pub const STATE_MISSING: u8 = MISSING;
-pub const STATE_UNRECORDED: u8 = UNRECORDED;
 pub const STATE_ABSENT: u8 = ABSENT;
 
 #[derive(Clone, Copy, Debug)]

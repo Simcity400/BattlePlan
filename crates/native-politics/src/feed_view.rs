@@ -16,8 +16,8 @@ use widget_models::table::{Feed, TableBuilder, TableModel, Who, feed as key};
 use crate::feed::{AIR_ACE_EVENT, BECAME_SUBJECT, CAPITULATED, FACTION_JOINED, FACTION_LEFT, FEED_LOG, NUCLEAR_STRIKE, PEACE, WAR_STARTED, column};
 use crate::feed_log_views::hour_of;
 
-pub const NO_EVENTS: &str = "No Matching Events";
-pub const NO_EVENTS_UNFILTERED: &str = "No Events";
+pub(crate) const NO_EVENTS: &str = "No Matching Events";
+pub(crate) const NO_EVENTS_UNFILTERED: &str = "No Events";
 const NOT_A_READING: &str = "The log holds no reading here";
 const NO_COUNTRY: &str = "The recording names no country here";
 const NO_ACTOR: &str = "World news names no single country";
@@ -99,7 +99,7 @@ fn filter(options: &Options) -> Option<Filter> {
         .or_else(|| views::log::countries(&FEED_LOG, "country", options, COUNTRIES.name))
 }
 
-pub fn switch_of(kind: &str) -> Option<&'static OptionSpec> {
+pub(crate) fn switch_of(kind: &str) -> Option<&'static OptionSpec> {
     KINDS.iter().find(|(_, k)| *k == kind).map(|(spec, _)| spec)
 }
 
@@ -932,11 +932,11 @@ fn table(look: Feed, options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     t.build().map_err(views::not_built)
 }
 
-pub fn feed_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub(crate) fn feed_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     table(Feed::Day, options, page, beside, hour)
 }
 
-pub fn feed_cards(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub(crate) fn feed_cards(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     table(Feed::Cards, options, page, beside, hour)
 }
 
@@ -952,7 +952,7 @@ pub static DEFAULT: View = View {
     program: Program::Stamped(views::Stamped::Log(LogProgram { project: feed_table, filter, sift: views::log::searched })),
 };
 
-pub static CARDS: View = View {
+pub(crate) static CARDS: View = View {
     kind: "event-feed",
     view: "cards",
     title: "Event Feed",

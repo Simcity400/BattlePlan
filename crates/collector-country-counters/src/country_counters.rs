@@ -261,7 +261,7 @@ impl Captured {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn capture_with_reverse(
+    pub(crate) fn capture_with_reverse(
         &mut self,
         memory: &impl Memory,
         base: usize,

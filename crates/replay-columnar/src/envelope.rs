@@ -31,10 +31,6 @@ pub mod epoch {
     pub const LOAD: u8 = 1;
     pub const BRANCH: u8 = 2;
     pub const GAP: u8 = 3;
-    pub const WORLD_DISCONTINUITY: u8 = 4;
-    pub const CONTINUATION: u8 = 5;
-    pub const RECOVERY_RESUME: u8 = 6;
-    pub const ADMISSION_REFUSAL: u8 = 7;
     pub const WRITE_FAILURE: u8 = 8;
 }
 

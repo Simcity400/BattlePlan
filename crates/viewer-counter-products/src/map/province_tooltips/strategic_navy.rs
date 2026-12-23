@@ -297,7 +297,7 @@ pub fn dominance_hover(
     Ok(text)
 }
 
-pub fn dominance_parts(
+pub(crate) fn dominance_parts(
     content: &super::counter_content::Content,
     frame: &replay_frame::frame::DecodedFrame,
     viewer: u32,

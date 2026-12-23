@@ -6,9 +6,9 @@ use crate::fixed::{MAX_SCALE, Scale};
 use crate::model::codec::{CodecError, Reader, Writer};
 use crate::value::Bound;
 
-pub const BASE_SHIFT: u32 = u8::BITS >> 1;
-pub const FAN_SHIFT: u32 = 1 << 1;
-pub const BLOCK_SHIFT: u32 = u8::BITS + BASE_SHIFT;
+pub(crate) const BASE_SHIFT: u32 = u8::BITS >> 1;
+pub(crate) const FAN_SHIFT: u32 = 1 << 1;
+pub(crate) const BLOCK_SHIFT: u32 = u8::BITS + BASE_SHIFT;
 pub const BLOCK_HOURS: u32 = 1 << BLOCK_SHIFT;
 pub const MAX_SHIFT: u32 = u32::BITS - 1;
 const PAIR: usize = 1 << 1;
@@ -33,7 +33,7 @@ const fn level_offset(level: usize) -> usize {
     at
 }
 
-pub const BLOCK_SUMMARIES: usize = level_offset(LEVELS);
+pub(crate) const BLOCK_SUMMARIES: usize = level_offset(LEVELS);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum GapKind {
@@ -76,7 +76,7 @@ pub mod flag {
     pub const BREAK_BEFORE: u8 = ABSENT << 1;
     pub const BREAK_AFTER: u8 = BREAK_BEFORE << 1;
     pub const EXACT: u8 = BREAK_AFTER << 1;
-    pub const COARSE: u8 = EXACT << 1;
+    pub(crate) const COARSE: u8 = EXACT << 1;
     pub const CONTENT: u8 = VALUE | PARTIAL | MISSING | ABSENT | EXACT | COARSE;
 }
 
@@ -738,7 +738,7 @@ impl History {
         out
     }
 
-    pub fn points_after(&self, skip: u64) -> Vec<Point> {
+    pub(crate) fn points_after(&self, skip: u64) -> Vec<Point> {
         let mut out = Vec::new();
         let mut seen = 0u64;
         for b in &self.sealed {

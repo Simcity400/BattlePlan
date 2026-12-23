@@ -269,7 +269,7 @@ fn authored(
     }
 }
 
-pub fn bind_authored(
+pub(crate) fn bind_authored(
     out: &mut Bindings,
     icons: &dyn TextIcons,
     loc: &Localisation,

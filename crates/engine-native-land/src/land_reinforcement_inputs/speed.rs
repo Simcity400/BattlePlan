@@ -7,7 +7,7 @@ use engine_sites::Rva;
 const ONE: i64 = 100_000;
 const EXCEPTIONAL: i64 = 0xffff_ffff;
 pub const SLOWEST_SPEED_RVA: Rva = Rva(0x033e_1ac8);
-pub const SHARE_MAXIMUM: i64 = 2 * ONE;
+pub(crate) const SHARE_MAXIMUM: i64 = 2 * ONE;
 
 type Speed = Result<i64, &'static str>;
 
@@ -413,7 +413,7 @@ fn transport(terms: &Terms<'_>) -> Speed {
     }
 }
 
-pub fn speed_share(base_speed: i64, factor: i64, slowest: i64) -> Speed {
+pub(crate) fn speed_share(base_speed: i64, factor: i64, slowest: i64) -> Speed {
     let speed = mul(base_speed, factor);
     if slowest == 0 || exceptional(speed) {
         return Ok(SHARE_MAXIMUM);

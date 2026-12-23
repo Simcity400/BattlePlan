@@ -15,18 +15,18 @@ use engine_sites::{Rva, after_strength};
 
 mod air_capacity;
 mod naming;
-pub use naming::{
-    EquipmentMemo, NamingOperands, ShipNamesAndCrew, capture_names_and_crew,
-    decode_batched_names_and_crew, naming,
-};
+pub use naming::naming;
+pub(crate) use naming::{EquipmentMemo, NamingOperands};
+pub(crate) use naming::{capture_names_and_crew, decode_batched_names_and_crew};
 pub(crate) mod gathered;
 mod hull_variant;
 mod naval_power;
 pub use air_capacity::{MODULE_PREDICATE, air_capacity_kind};
 pub use gathered::{
-    GatheredMemory, GatheredObject, HeldShip, HeldVariant, Lookup, Served, ShipFields,
+    HeldShip, HeldVariant, Lookup, Served, ShipFields,
     SwitchedLayout, SwitchedObject, TaskForceFields,
 };
+pub(crate) use gathered::{GatheredMemory, GatheredObject};
 pub use hull_variant::{HullVariantInputs, read_hull_variant};
 pub use naval_power::{NavalPowerCache, read_naval_power};
 

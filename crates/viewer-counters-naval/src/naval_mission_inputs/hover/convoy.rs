@@ -2,7 +2,7 @@ use replay_data::rows::{NavalMissionLedgerRow, NavalMissionTaskForceRow};
 use super::{Fact, HashMap, Hour, Prepared, TokenError, Value, whole_rows, derive, io, keys, patrol, tables};
 
 #[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Defines {
+pub struct Defines {
     base: [i64; 3],
     multiplier: [i64; 3],
     surface: i64,

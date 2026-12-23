@@ -48,11 +48,11 @@ impl<T: Send + 'static> Lane<T> {
         self.installed = true;
     }
 
-    pub fn set_restore(&mut self, restore: Option<FactionHighlight>) {
+    pub(crate) fn set_restore(&mut self, restore: Option<FactionHighlight>) {
         self.restore = restore;
     }
 
-    pub fn take_restore(&mut self) -> Option<FactionHighlight> {
+    pub(crate) fn take_restore(&mut self) -> Option<FactionHighlight> {
         self.restore.take()
     }
 

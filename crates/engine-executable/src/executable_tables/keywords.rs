@@ -21,13 +21,13 @@ const KEYWORD_SHAPE: &[u8] = &[0x8b, 0x10, 0x48, 0x8d, 0x0d];
 const MODIFIER_SHAPE: &[u8] = &[0x8b, 0x08, 0xe8];
 const CALL: u8 = 0xe8;
 
-pub const KEYWORDS_DIGEST: &str =
+pub(crate) const KEYWORDS_DIGEST: &str =
     "bdcff1acaf45b0562819380c1c2c0dab053d16e9b18374545e8645f9ef0813fb";
 const KEYWORDS_DIGEST_1_20_1: &str =
     "dcbc76e2013dd6d3cbc6ee7853009f39a26b81c2bb7a8320f1737bf830772d00";
 const KEYWORDS_DIGEST_1_20_2: &str =
     "3574d20c93d22305ce426e43c7478f543c07986c4aca33101b80ffbd55769af0";
-pub const MODIFIERS_DIGEST: &str =
+pub(crate) const MODIFIERS_DIGEST: &str =
     "2c399037105446b0acbb08d9865541f94942f8894accd6ba4f91a100e0e57345";
 
 #[derive(Debug)]

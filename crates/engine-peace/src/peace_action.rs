@@ -55,7 +55,7 @@ fn kept_in_settlement(status: i32) -> bool {
 }
 
 impl Row {
-    pub fn included_in_settlement(self) -> bool {
+    pub(crate) fn included_in_settlement(self) -> bool {
         kept_in_settlement(self.status)
     }
 }
@@ -93,7 +93,7 @@ fn identity(
     Ok((form, header))
 }
 
-pub fn included_in_settlement(
+pub(crate) fn included_in_settlement(
     memory: &impl Memory,
     base: usize,
     pointer: usize,

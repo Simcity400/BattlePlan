@@ -21,20 +21,20 @@ use crate::template;
 pub const DATE: usize = 0;
 pub const PLACE: usize = 1;
 pub const ATTACKERS: usize = 2;
-pub const DEFENDERS: usize = 3;
-pub const ATTACKER_CASUALTIES: usize = 4;
-pub const DEFENDER_CASUALTIES: usize = 5;
-pub const ATTACKER_IC: usize = 6;
-pub const DEFENDER_IC: usize = 7;
-pub const ATTACKER_DIVISIONS: usize = 8;
-pub const DEFENDER_DIVISIONS: usize = 9;
+pub(crate) const DEFENDERS: usize = 3;
+pub(crate) const ATTACKER_CASUALTIES: usize = 4;
+pub(crate) const DEFENDER_CASUALTIES: usize = 5;
+pub(crate) const ATTACKER_IC: usize = 6;
+pub(crate) const DEFENDER_IC: usize = 7;
+pub(crate) const ATTACKER_DIVISIONS: usize = 8;
+pub(crate) const DEFENDER_DIVISIONS: usize = 9;
 pub const RESULT: usize = 10;
 pub const COUNTRY: usize = 11;
-pub const BATTLE_KEY: usize = 12;
+pub(crate) const BATTLE_KEY: usize = 12;
 pub const NUMBER: usize = 13;
 pub const PROVINCE: usize = 14;
-pub const DIVISIONS_AT: usize = 15;
-pub const AT_START: &str = "At The Battle's Start";
+pub(crate) const DIVISIONS_AT: usize = 15;
+pub(crate) const AT_START: &str = "At The Battle's Start";
 
 pub fn battle_key(occurrence: &Occurrence) -> Option<LandBattleKey> {
     occurrence.cells.get(BATTLE_KEY)?.key().and_then(|key| LandBattleKey::parse(key.as_str()))
@@ -434,7 +434,7 @@ pub fn province_name(query: Option<&PlaceQuery>, names: &Names, definitions: &De
 
 fn put_unit(_: &(), _: &mut Writer) {}
 
-pub struct BattlesLog {
+pub(crate) struct BattlesLog {
     out: LogOut,
     holding: Holding,
     names: Arc<Names>,

@@ -293,7 +293,7 @@ impl<'a> ProductHour<'a> {
         self.limitations_with(perspective, None)
     }
 
-    pub fn limitations_with(
+    pub(crate) fn limitations_with(
         &self,
         perspective: &perspective::Choice,
         intel: Option<&IntelMap>,
@@ -465,7 +465,7 @@ impl<'a> ProductHour<'a> {
     }
 
 
-    pub fn music_chances_kept(
+    pub(crate) fn music_chances_kept(
         &self,
         country: u32,
         memo: &music_inputs::Memo,
@@ -488,7 +488,7 @@ impl<'a> ProductHour<'a> {
         self.fog_with(choice, memos, spans, true)
     }
 
-    pub fn fog_with(
+    pub(crate) fn fog_with(
         &self,
         choice: &perspective::Choice,
         memos: &FogMemos,

@@ -8,9 +8,9 @@ use engine_native_memory::{
 use engine_native::{cgame_state, ccountry_supply_system::world as csupply_system};
 
 pub const STRIDE: usize = 0x20;
-pub const CONTROLLER_INDEX: usize = 0x10;
-pub const CAPITAL_COUNTRY_INDEX: usize = 0x12;
-pub const SUPPLY_NODE_LEVEL: usize = 0x14;
+pub(crate) const CONTROLLER_INDEX: usize = 0x10;
+pub(crate) const CAPITAL_COUNTRY_INDEX: usize = 0x12;
+pub(crate) const SUPPLY_NODE_LEVEL: usize = 0x14;
 pub const NAVAL_BASE_LEVEL: usize = 0x15;
 pub const FLAGS: usize = 0x18;
 

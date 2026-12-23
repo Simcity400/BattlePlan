@@ -2091,7 +2091,7 @@ impl Mirror {
 }
 
 #[derive(Default)]
-pub(crate) struct PendingFill {
+pub struct PendingFill {
     standing: Option<(Standing, Option<Hour>)>,
     text_slots: Vec<(usize, Vec<u32>)>,
 }

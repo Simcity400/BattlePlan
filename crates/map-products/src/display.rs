@@ -305,7 +305,7 @@ fn write_snow_identity(snow: &SnowContent, mut bytes: &mut dyn io::Write) -> io:
 }
 
 impl crate::ProductContent {
-    pub fn with_snow_loader(mut self, loader: crate::loader::Loader) -> Self {
+    pub(crate) fn with_snow_loader(mut self, loader: crate::loader::Loader) -> Self {
         self.snow_loader = Some(loader);
         self
     }

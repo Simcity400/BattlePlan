@@ -48,7 +48,7 @@ fn sides(tokens: &Tokens) -> app_details::details::battle_pane::Sides<Color> {
     side_colours(tokens)
 }
 
-pub fn side_colours(tokens: &Tokens) -> [Color; 2] {
+pub(crate) fn side_colours(tokens: &Tokens) -> [Color; 2] {
     let attacker = tokens.series.slot(1).map(Into::into).unwrap_or_else(|| tokens.colour(ColourRole::Warning).into());
     let defender = tokens.series.slot(0).map(Into::into).unwrap_or_else(|| tokens.colour(ColourRole::Accent).into());
     [attacker, defender]

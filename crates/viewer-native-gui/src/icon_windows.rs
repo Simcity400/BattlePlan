@@ -16,7 +16,7 @@ use super::{
     native_resources::Context,
 };
 
-pub const GUI_DELTA_CLAMP: f32 = 0.1;
+pub(crate) const GUI_DELTA_CLAMP: f32 = 0.1;
 
 pub fn frame(last: &mut Option<f32>, time: f32) -> Tick {
     let dt = last.map_or(0.0, |last| (time - last).clamp(0.0, GUI_DELTA_CLAMP));
@@ -727,7 +727,7 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
         None
     }
 
-    pub fn owners_stand(&self, owners: &[Owner<K>]) -> bool {
+    pub(crate) fn owners_stand(&self, owners: &[Owner<K>]) -> bool {
         self.owners.len() == owners.len()
             && owners.iter().all(|owner| {
                 self.owners.get(&owner.id).is_some_and(|&(screen, dirty)| {

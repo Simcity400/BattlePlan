@@ -500,7 +500,7 @@ impl Store {
         self.rows = Some(table);
         Ok(())
     }
-    pub fn influence_cohort(&self, faction: u64, phase: u64) -> Option<&[((u64, u64), u32)]> {
+    pub(crate) fn influence_cohort(&self, faction: u64, phase: u64) -> Option<&[((u64, u64), u32)]> {
         if self.failure.is_some() {
             return None;
         }

@@ -1,6 +1,6 @@
 use super::output_continuity::OutputMap;
 use super::output_continuity::{self, Progress, Reasons, State};
-pub use super::output_continuity::{Receipt, holds_publication};
+pub use super::output_continuity::Receipt;
 use crate::line_output::{Drained, Entry, OutputKind};
 use crate::table_conversion::unavailable;
 use engine_allocation::{owned_vec, reserve, reserve_exact, reserve_map};

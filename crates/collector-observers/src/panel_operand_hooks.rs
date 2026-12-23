@@ -35,16 +35,14 @@ impl Hooks {
             clear_pool as *const () as usize,
             assign_pool as *const () as usize,
         ];
-        if cfg!(feature = "army_stat_changes") {
-            for (index, site) in MUTATIONS.iter().enumerate() {
-                let (address, original) = engine_sites::hook(base, site.rva)
-                    .and_then(|code| Ok((code.address, code.sentinel::<16>()?)))
-                    .map_err(|why| failure(Some(index), why))?;
-                let hook = unsafe { Hook::new(address, callbacks[index], original) }
-                    .map_err(|why| failure(Some(index), &why))?;
-                ORIGINAL[index].store(hook.trampoline(), Ordering::Release);
-                hooks.push(hook);
-            }
+        for (index, site) in MUTATIONS.iter().enumerate() {
+            let (address, original) = engine_sites::hook(base, site.rva)
+                .and_then(|code| Ok((code.address, code.sentinel::<16>()?)))
+                .map_err(|why| failure(Some(index), why))?;
+            let hook = unsafe { Hook::new(address, callbacks[index], original) }
+                .map_err(|why| failure(Some(index), &why))?;
+            ORIGINAL[index].store(hook.trampoline(), Ordering::Release);
+            hooks.push(hook);
         }
         Ok(Self { hooks })
     }

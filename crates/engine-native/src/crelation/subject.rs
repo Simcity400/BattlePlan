@@ -21,7 +21,7 @@ pub const TYPE_ID: usize = 0x08;
 pub const OVERLORD: usize = 0x10;
 pub const SUBJECT: usize = 0x14;
 pub const START_HOUR: usize = 0x20;
-pub const AUTONOMY_STATE: usize = 0x58;
+pub(crate) const AUTONOMY_STATE: usize = 0x58;
 pub const AUTONOMY_RATIO: usize = 0x60;
 
 pub const CONSTRUCTOR_RVA: Rva = Rva(0x00d7_9880);
@@ -102,7 +102,7 @@ pub fn walk_owned(
     )
 }
 
-pub fn walk_owned_buffer(
+pub(crate) fn walk_owned_buffer(
     memory: &impl Memory,
     base: usize,
     game_state: usize,

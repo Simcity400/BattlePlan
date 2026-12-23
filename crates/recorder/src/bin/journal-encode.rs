@@ -8,9 +8,6 @@ use std::{
     time::Instant,
 };
 
-engine_allocation::counting_system_allocator!();
-
-#[cfg(not(feature = "memory-labels"))]
 #[global_allocator]
 static ALLOCATOR: engine_heap::SegmentHeap = engine_heap::SegmentHeap;
 
@@ -84,9 +81,6 @@ fn main() -> io::Result<()> {
         _ => return Err(usage()),
     };
     let started = Instant::now();
-    if memory {
-        encode_report::sample_memory()?;
-    }
     let multiplied = times.as_ref().is_some_and(|times| times.factor.iter().any(|&factor| factor > 1));
     let encoded_as = encode_report::encoder_source(multiplied, start.as_ref().map(|start| start.block));
     let mut writer = encode_report::open_encoded(out, capture, &encoded_as, recorder_derive::writers())?;
@@ -105,14 +99,14 @@ fn main() -> io::Result<()> {
         plain_journal = replay_journal::columnar_journal::Journal::open_read_only(Path::new(directory), capture);
         plain_journal.start(writer.segments())?;
         eprintln!("{}", json!({ "taken_up_at_segment": writer.segments(),
-            "build": { "memory_labels": engine_allocation::labels::ENABLED, "multiplied": multiplication_enabled, "keep_journal": replay_journal::FEATURES.contains(&"keep-journal") } }));
+            "build": { "multiplied": multiplication_enabled } }));
         (&mut plain_journal, 0)
     } else {
         multiplied_source = Multiplied::open(Path::new(directory), capture, factors, start)?;
         let first_hours = multiplied_source.hours_before(writer.segments());
         multiplied_source.start(writer.segments())?;
         eprintln!("{}", json!({ "in_phase": multiplied_source.in_phase(), "journal_schema_digest_is_a_prefix": multiplied_source.exact_schema, "taken_up_at_segment": writer.segments(),
-            "build": { "memory_labels": engine_allocation::labels::ENABLED, "multiplied": multiplication_enabled, "keep_journal": replay_journal::FEATURES.contains(&"keep-journal") } }));
+            "build": { "multiplied": multiplication_enabled } }));
         (&mut multiplied_source, first_hours)
     };
     let facts = facts.filter(|_| !writer.carries_facts());
@@ -161,14 +155,11 @@ fn main() -> io::Result<()> {
             Progress::AwaitsFacts => return Err(io::Error::other("The session's game facts are still being packed")),
         }
     }
-    if memory && engine_allocation::labels::ENABLED {
-        encode_report::report_phases();
-    }
     eprintln!("{}", encode_report::unwritten_line(&writer));
     let mut line = encode_report::written(&writer, out, host.revisions, host.hours, started, timed)?;
     line.insert("cpu_before_the_end_s".into(), json!(recording_cpu.get()));
     line.insert("finalize_s".into(), json!(host.last_hour_at.map(|at| at.elapsed().as_secs_f64())));
-    line.insert("build".into(), json!({ "memory_labels": engine_allocation::labels::ENABLED, "multiplied": multiplication_enabled }));
+    line.insert("build".into(), json!({ "multiplied": multiplication_enabled }));
     println!("{}", serde_json::Value::Object(line));
     Ok(())
 }

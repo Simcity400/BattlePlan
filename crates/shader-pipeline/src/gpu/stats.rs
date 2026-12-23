@@ -138,12 +138,12 @@ pub fn upload(bytes: usize) {
 }
 
 #[inline]
-pub fn created_bind_group() {
+pub(crate) fn created_bind_group() {
     add(Count::CreatedBindGroups, 1);
 }
 
 #[inline]
-pub fn created_buffer() {
+pub(crate) fn created_buffer() {
     add(Count::CreatedBuffers, 1);
 }
 
@@ -168,7 +168,7 @@ pub fn write_buffer(queue: &wgpu::Queue, buffer: &wgpu::Buffer, offset: u64, byt
     add(Count::WriteNs, started.elapsed().as_nanos() as u64);
 }
 
-pub fn belt_write(
+pub(crate) fn belt_write(
     belt: &mut wgpu::util::StagingBelt,
     encoder: &mut wgpu::CommandEncoder,
     buffer: &wgpu::Buffer,

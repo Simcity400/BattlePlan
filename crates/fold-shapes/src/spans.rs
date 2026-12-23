@@ -25,7 +25,7 @@ pub struct SpanForm<K, P, D> {
     spans: BTreeMap<K, Vec<Span<P>>>,
 }
 
-pub struct SpanWriter<K, P, D> {
+pub(crate) struct SpanWriter<K, P, D> {
     form: SpanForm<K, P, D>,
     started: bool,
     open: BTreeMap<K, P>,

@@ -116,7 +116,7 @@ pub fn declared(w: &mut Writer, declared: &Declared) {
     }
 }
 
-pub fn declared_of(r: &mut Reader<'_>) -> Result<Declared, CodecError> {
+pub(crate) fn declared_of(r: &mut Reader<'_>) -> Result<Declared, CodecError> {
     let light = light_of(r)?;
     let mut open = BTreeMap::new();
     for _ in 0..r.usize()? {
@@ -141,7 +141,7 @@ pub fn chain(w: &mut Writer, columns: &[Option<u32>], row_ids: &[u128], row_rank
     }
 }
 
-pub fn chain_of(r: &mut Reader<'_>) -> Result<(Vec<Option<u32>>, Vec<u128>, Vec<u64>), CodecError> {
+pub(crate) fn chain_of(r: &mut Reader<'_>) -> Result<(Vec<Option<u32>>, Vec<u128>, Vec<u64>), CodecError> {
     let id = |r: &mut Reader<'_>| u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber);
     let columns = r.list(|r| r.opt(id))?;
     let count = r.usize()?;
@@ -165,7 +165,7 @@ pub fn hashes(w: &mut Writer, hashes: &[u64]) {
     w.list(hashes, |w, &hash| w.bytes.extend_from_slice(&hash.to_le_bytes()));
 }
 
-pub fn hashes_of(r: &mut Reader<'_>) -> Result<Vec<u64>, CodecError> {
+pub(crate) fn hashes_of(r: &mut Reader<'_>) -> Result<Vec<u64>, CodecError> {
     r.list(|r| {
         let bytes = r.raw(8)?;
         Ok(u64::from_le_bytes(bytes.try_into().expect("eight bytes")))

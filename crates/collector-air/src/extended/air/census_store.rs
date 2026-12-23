@@ -4,7 +4,7 @@ use engine_native_air::cair_base;
 use engine_native_memory::cpdx_array::Array;
 use super::FastMap;
 
-pub const SLOT_ARRAYS: usize = 3;
+pub(crate) const SLOT_ARRAYS: usize = 3;
 
 #[derive(Debug, Default)]
 struct Slots {
@@ -100,7 +100,7 @@ impl CensusStore {
         Some((held.spans.as_slice(), held.bytes.as_slice()))
     }
 
-    pub fn hold_slots(
+    pub(crate) fn hold_slots(
         &mut self,
         array: usize,
         header: Array,
@@ -146,7 +146,7 @@ impl CensusStore {
         })
     }
 
-    pub fn hold_row(
+    pub(crate) fn hold_row(
         &mut self,
         pointer: usize,
         slot: (usize, u32),

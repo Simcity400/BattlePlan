@@ -1472,7 +1472,7 @@ const COMBAT_KEYS: [u32; 8] = [
     engine_executable::modifier_keys::ARMY_ATTACK_SPEED_FACTOR,
 ];
 
-pub use entries::{ProvinceModifiers, ProvinceStatics};
+pub(crate) use entries::{ProvinceModifiers, ProvinceStatics};
 
 pub fn copy_weather_refresh(
     memory: &impl Memory,

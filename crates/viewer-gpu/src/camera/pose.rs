@@ -1,4 +1,5 @@
 
+pub(super) use crate::camera::cross;
 use super::{FAR, FOV_Y, NEAR};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -79,12 +80,4 @@ impl Free {
     pub fn is_finite(&self) -> bool {
         self.yaw.is_finite() && self.pitch.is_finite() && self.roll.is_finite()
     }
-}
-
-pub(super) fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }

@@ -411,7 +411,7 @@ impl SubUnits {
         }
     }
 
-    pub fn apply_file(&mut self, parsed: ParsedSubUnitFile) {
+    pub(crate) fn apply_file(&mut self, parsed: ParsedSubUnitFile) {
         let _ = &parsed.path;
         for (name, spelling) in parsed.categories {
             self.category_spellings

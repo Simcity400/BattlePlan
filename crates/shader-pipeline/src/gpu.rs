@@ -1441,7 +1441,7 @@ impl Cache {
         result
     }
 
-    pub fn find_packed(
+    pub(crate) fn find_packed(
         &mut self,
         selection: &super::library::Selection,
         state: &State,
@@ -1461,7 +1461,7 @@ impl Cache {
         Some(result.clone())
     }
 
-    pub fn build_packed(
+    pub(crate) fn build_packed(
         &mut self,
         device: &wgpu::Device,
         selection: &super::library::Selection,
@@ -1478,7 +1478,7 @@ impl Cache {
         })
     }
 
-    pub fn adopt_packed(
+    pub(crate) fn adopt_packed(
         &mut self,
         selection: &super::library::Selection,
         state: &State,
@@ -1752,7 +1752,7 @@ impl Pipeline {
         })
     }
 
-    pub fn start_variant<'a>(
+    pub(crate) fn start_variant<'a>(
         self: &Arc<Self>,
         device: &wgpu::Device,
         textures: impl Fn(u32) -> Option<&'a wgpu::TextureView>,

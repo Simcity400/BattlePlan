@@ -14,7 +14,7 @@ pub mod text_sprites;
 pub mod widgets;
 
 pub use animation::{Animated, AnimationRecord};
-pub use fixed::fixed_window_layout;
+pub(crate) use fixed::fixed_window_layout;
 pub use hit::{AlphaMask, HitGeometry};
 
 use super::{
@@ -175,7 +175,7 @@ impl SpriteInfo {
         (span, step)
     }
 
-    pub fn scaled_extent(&self, scale: f32) -> [i32; 2] {
+    pub(crate) fn scaled_extent(&self, scale: f32) -> [i32; 2] {
         match self.kind {
             SpriteKind::Progress { size, .. } => size,
             SpriteKind::CorneredTile { size, .. } => size,
@@ -807,7 +807,7 @@ fn no_parent(what: impl std::fmt::Display) -> String {
     )
 }
 
-pub fn evaluate_position(
+pub(crate) fn evaluate_position(
     position: &native::Position,
     parent: Option<[i32; 2]>,
     what: impl std::fmt::Display,
@@ -833,7 +833,7 @@ pub fn evaluate_position(
     Ok(out)
 }
 
-pub fn evaluate_size(
+pub(crate) fn evaluate_size(
     block: &native::Size,
     parent: Option<[i32; 2]>,
     position: [i32; 2],
@@ -1512,7 +1512,7 @@ fn pointer_targets(
     Ok((hovered, boxes, target))
 }
 
-pub fn part_rect(kind: &PartKind) -> Option<Rect> {
+pub(crate) fn part_rect(kind: &PartKind) -> Option<Rect> {
     match kind {
         PartKind::Sprite { geometry, .. }
         | PartKind::Cell { geometry, .. }
@@ -3735,7 +3735,7 @@ fn plate_glyph(at: [i32; 2], size: [i32; 2], color: [f32; 4]) -> DrawnGlyph {
     }
 }
 
-pub const GLYPHS_PER_FLUSH: usize = 0xC00 / 6;
+pub(crate) const GLYPHS_PER_FLUSH: usize = 0xC00 / 6;
 
 fn button_bake<'t>(
     button: &'t native::Button,
@@ -4106,7 +4106,7 @@ impl Assets {
         self.add_chars(&chars);
     }
 
-    pub fn add_localised(&mut self, localisation: &Localisation, key: &[u8]) {
+    pub(crate) fn add_localised(&mut self, localisation: &Localisation, key: &[u8]) {
         if let Some(chars) = shown_chars(localisation, key) {
             self.add_chars(&chars);
         }

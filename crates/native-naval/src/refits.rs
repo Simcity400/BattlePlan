@@ -22,8 +22,8 @@ pub const DOCKYARDS: ColumnSpec = ColumnSpec::new("dockyards", CellKind::Value, 
 
 pub const DONE: ColumnSpec = ColumnSpec::new("done", CellKind::Value, "On a line's row, the work done on it so far, in IC; not applicable on a ship's row").label("Work Done").unit("IC").decimals(ships::STRENGTH_DECIMALS);
 pub const COST: ColumnSpec = ColumnSpec::new("cost", CellKind::Value, "On a line's row, the line's whole refit cost, in IC; not applicable on a ship's row").label("Cost").unit("IC").decimals(ships::STRENGTH_DECIMALS);
-pub const REMAINING: ColumnSpec = ColumnSpec::new("remaining", CellKind::Value, "On a line's row, the cost not yet worked, the cost less the work done, in IC; not applicable on a ship's row").label("Remaining Cost").unit("IC").decimals(ships::STRENGTH_DECIMALS);
-pub const SHIPS_ON: ColumnSpec = ColumnSpec::new("ships", CellKind::Value, "On a line's row, the ships on it; not applicable on a ship's row").label("Ships").unit("Ships");
+pub(crate) const REMAINING: ColumnSpec = ColumnSpec::new("remaining", CellKind::Value, "On a line's row, the cost not yet worked, the cost less the work done, in IC; not applicable on a ship's row").label("Remaining Cost").unit("IC").decimals(ships::STRENGTH_DECIMALS);
+pub(crate) const SHIPS_ON: ColumnSpec = ColumnSpec::new("ships", CellKind::Value, "On a line's row, the ships on it; not applicable on a ship's row").label("Ships").unit("Ships");
 
 pub const COLUMNS: [ColumnSpec; 22] = [
     COUNTRY,
@@ -107,9 +107,9 @@ pub static DATASET: Dataset = Dataset {
 pub const UNPLACED: &str = "Some refit lines are not listed because their country or daily output is not known at this hour";
 pub const NO_COST: &str = "Refit cost not recorded";
 pub const NO_PROGRESS: &str = "Refit progress not recorded";
-pub const NO_REMAINING: &str = "Remaining cost not recorded";
-pub const ON_LINE: &str = "Shown on the refit line";
-pub const ON_SHIP: &str = "Shown on each ship";
+pub(crate) const NO_REMAINING: &str = "Remaining cost not recorded";
+pub(crate) const ON_LINE: &str = "Shown on the refit line";
+pub(crate) const ON_SHIP: &str = "Shown on each ship";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Id {

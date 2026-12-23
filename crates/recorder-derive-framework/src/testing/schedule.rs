@@ -4,9 +4,9 @@ use std::io;
 
 pub const LOG: TableId = TableId::MarketEvents;
 pub const ORDERED: TableId = TableId::WarEvents;
-pub const EVENTS_TABLES: [TableId; 2] = [TableId::ArmyTotals, TableId::ArmyMix];
-pub const TOY: TableId = TableId::NuclearStrikes;
-pub const TOY_KINDS: [Kind; 4] = [Kind::U64, Kind::Bytes, Kind::Opaque, Kind::OptionalI32];
+pub(crate) const EVENTS_TABLES: [TableId; 2] = [TableId::ArmyTotals, TableId::ArmyMix];
+pub(crate) const TOY: TableId = TableId::NuclearStrikes;
+pub(crate) const TOY_KINDS: [Kind; 4] = [Kind::U64, Kind::Bytes, Kind::Opaque, Kind::OptionalI32];
 
 pub(crate) fn schema() -> Vec<Vec<Kind>> {
     let mut schema = vec![Vec::new(); TABLE_COUNT];

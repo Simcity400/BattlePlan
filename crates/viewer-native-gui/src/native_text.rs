@@ -111,16 +111,16 @@ pub enum Special {
     Unrecorded(Unrecorded),
 }
 
-pub const PILL_PLATE_ALPHA: f32 = 0.2;
-pub const PILL_INK_ALPHA: f32 = 0.6;
+pub(crate) const PILL_PLATE_ALPHA: f32 = 0.2;
+pub(crate) const PILL_INK_ALPHA: f32 = 0.6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PillBox {
+pub(crate) struct PillBox {
     pub pad: i32,
     pub advance: i32,
 }
 
-pub fn pill_box(glyphs: &dyn Glyphs, kind: Unrecorded) -> PillBox {
+pub(crate) fn pill_box(glyphs: &dyn Glyphs, kind: Unrecorded) -> PillBox {
     let pad = glyphs.glyph(' ').map_or(0, |glyph| glyph.advance) / 2;
     let mut word = 0;
     let mut previous: Option<char> = None;

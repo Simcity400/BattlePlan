@@ -9,7 +9,7 @@ use replay_data::{
 
 mod preparation;
 pub use crate::division_experience::Order as ScalarOrder;
-pub use preparation::{AttackPart, PreparationPart, PreparedDivision};
+pub(crate) use preparation::{AttackPart, PreparationPart, PreparedDivision};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Scalars {
@@ -138,7 +138,7 @@ fn next_name_stamp() -> u64 {
 }
 
 #[derive(Clone, Copy)]
-pub struct HeldName {
+pub(crate) struct HeldName {
     division: u64,
     pub member: usize,
     pub span: [u8; engine_native::cname_group_member::INPUT_SPAN],
@@ -150,7 +150,7 @@ pub struct HeldName {
     pub stamp: u64,
 }
 
-pub struct KeptName<'a> {
+pub(crate) struct KeptName<'a> {
     pub division: u64,
     pub member: usize,
     pub span: &'a [u8; engine_native::cname_group_member::INPUT_SPAN],
@@ -301,7 +301,7 @@ impl ArmyStatStore {
             self.supply.forget();
         }
     }
-    pub fn daily_supply(
+    pub(crate) fn daily_supply(
         &self,
         base: usize,
         index: usize,
@@ -317,7 +317,7 @@ impl ArmyStatStore {
         )
     }
     #[inline]
-    pub fn daily_supply_hint(
+    pub(crate) fn daily_supply_hint(
         &self,
         vtables: crate::division_experience::Vtables,
         index: usize,
@@ -340,13 +340,13 @@ impl ArmyStatStore {
             .flatten()
             .and_then(Result::ok)
     }
-    pub fn forget_supply(&mut self) {
+    pub(crate) fn forget_supply(&mut self) {
         self.supply.forget();
     }
-    pub fn holds_daily_progress(&self) -> bool {
+    pub(crate) fn holds_daily_progress(&self) -> bool {
         self.daily
     }
-    pub fn remember_supply(
+    pub(crate) fn remember_supply(
         &mut self,
         base: usize,
         seeds: &[DivisionSeed],
@@ -467,7 +467,7 @@ impl ArmyStatStore {
             .locate(&self.name_divisions, index, division)
     }
 
-    pub fn find_held_name(&self, shift: &mut isize, index: usize, division: u64) -> Option<usize> {
+    pub(crate) fn find_held_name(&self, shift: &mut isize, index: usize, division: u64) -> Option<usize> {
         Locator::find(
             self.name_locator.order_slice(),
             shift,
@@ -477,23 +477,23 @@ impl ArmyStatStore {
         )
     }
 
-    pub fn held_name_record(&self, index: usize) -> &HeldName {
+    pub(crate) fn held_name_record(&self, index: usize) -> &HeldName {
         &self.names[index]
     }
 
-    pub fn held_name_text(&self, held: &HeldName) -> &[u8] {
+    pub(crate) fn held_name_text(&self, held: &HeldName) -> &[u8] {
         &self.name_bytes[held.text.0..held.text.0 + held.text.1]
     }
 
-    pub fn held_name_custom(&self, held: &HeldName) -> &[u8] {
+    pub(crate) fn held_name_custom(&self, held: &HeldName) -> &[u8] {
         &self.name_bytes[held.custom.0..held.custom.0 + held.custom.1]
     }
 
-    pub fn held_name_group(&self, held: &HeldName) -> &[u8] {
+    pub(crate) fn held_name_group(&self, held: &HeldName) -> &[u8] {
         &self.name_bytes[held.group.0..held.group.0 + held.group.1]
     }
 
-    pub fn begin_names(&mut self) {
+    pub(crate) fn begin_names(&mut self) {
         self.next_names.clear();
         self.next_name_bytes.clear();
     }
@@ -519,7 +519,7 @@ impl ArmyStatStore {
         });
     }
 
-    pub fn keep_name_with_inputs(&mut self, kept: KeptName<'_>) {
+    pub(crate) fn keep_name_with_inputs(&mut self, kept: KeptName<'_>) {
         let custom_start = self.next_name_bytes.len();
         self.next_name_bytes.extend_from_slice(kept.custom);
         let group_start = self.next_name_bytes.len();
@@ -637,7 +637,7 @@ impl ArmyStatStore {
         self.epoch = epoch;
     }
 
-    pub fn may_carry_maxima(&self, shift: &mut isize, index: usize, seed: &DivisionSeed) -> bool {
+    pub(crate) fn may_carry_maxima(&self, shift: &mut isize, index: usize, seed: &DivisionSeed) -> bool {
         self.epoch.is_some()
             && (!self.observations.is_taken()
                 || (self.observations.armies.epoch() == self.epoch
@@ -658,7 +658,7 @@ impl ArmyStatStore {
     }
 }
 
-pub const CERTIFY_PHASE_NAMES: [&str; 3] = ["certify_setup", "certify_ordered", "certify_finish"];
+pub(crate) const CERTIFY_PHASE_NAMES: [&str; 3] = ["certify_setup", "certify_ordered", "certify_finish"];
 
 #[derive(Default)]
 pub struct Captured {
@@ -769,7 +769,7 @@ impl Captured {
         &self.held_index
     }
 
-    pub fn touched_receivers(&self) -> &[usize] {
+    pub(crate) fn touched_receivers(&self) -> &[usize] {
         &self.touched
     }
 
@@ -789,7 +789,7 @@ impl Captured {
         clippy::too_many_arguments,
         reason = "certification takes the seeds, outcome, store, change source and preparation separately"
     )]
-    pub fn certify_prepared<'a>(
+    pub(crate) fn certify_prepared<'a>(
         &mut self,
         memory: &impl Memory,
         base: usize,
@@ -808,7 +808,7 @@ impl Captured {
         clippy::too_many_arguments,
         reason = "certification takes the seeds, outcome, store, change source, preparation and deferral separately"
     )]
-    pub fn certify_staged<'a>(
+    pub(crate) fn certify_staged<'a>(
         &mut self,
         memory: &impl Memory,
         base: usize,
@@ -1132,10 +1132,10 @@ impl Captured {
         self.status_counts.maxima_reused = self.held_maxima.iter().flatten().count() as u64;
         self.certify_ticks[2] = crate::clock::qpc().saturating_sub(begin).max(0) as u64;
     }
-    pub fn has_owned_certification(&self) -> bool {
+    pub(crate) fn has_owned_certification(&self) -> bool {
         self.scalars_deferred || self.history_finish.is_some()
     }
-    pub fn settle_certification<'a>(
+    pub(crate) fn settle_certification<'a>(
         &mut self,
         base: usize,
         seeds: &[DivisionSeed],
@@ -1219,7 +1219,7 @@ impl Captured {
         }
     }
 
-    pub fn certify_ticks(&self) -> [u64; CERTIFY_PHASE_NAMES.len()] {
+    pub(crate) fn certify_ticks(&self) -> [u64; CERTIFY_PHASE_NAMES.len()] {
         self.certify_ticks
     }
 
@@ -1244,7 +1244,7 @@ impl Captured {
         clippy::too_many_arguments,
         reason = "the capture takes the seeds, outcome, store, maxima and preparation beside the read operands"
     )]
-    pub fn capture_prepared<'a>(
+    pub(crate) fn capture_prepared<'a>(
         &mut self,
         memory: &impl Memory,
         base: usize,
@@ -1259,7 +1259,7 @@ impl Captured {
         self.capture_values(memory, base, hour, seeds, outcome, store, maxima, prepared);
     }
 
-    pub fn prepare_witness(
+    pub(crate) fn prepare_witness(
         &mut self,
         memory: &impl Memory,
         base: usize,
@@ -1543,7 +1543,7 @@ impl Captured {
         self.row(division)?.career_counter
     }
 
-    pub fn index_selected_sources(&mut self) {
+    pub(crate) fn index_selected_sources(&mut self) {
         self.selected_order.clear();
         self.selected_shared = None;
         if let Some(shared) = &self.order_shared
@@ -1573,7 +1573,7 @@ impl Captured {
         );
         self.selected_order.sort_unstable_by_key(|entry| entry.0);
     }
-    pub fn clear_selected_sources(&mut self) {
+    pub(crate) fn clear_selected_sources(&mut self) {
         self.selected_sources.clear();
         self.selected_order.clear();
         self.selected_shared = None;
@@ -1609,7 +1609,7 @@ impl Captured {
         self.row(division)?.experience
     }
 
-    pub fn view_at(&self, position: usize, division: u64) -> RowView<'_> {
+    pub(crate) fn view_at(&self, position: usize, division: u64) -> RowView<'_> {
         let row = self
             .rows
             .get(position)
@@ -1666,7 +1666,7 @@ impl Captured {
     ) -> bool {
         self.view(division).same_movement(previous)
     }
-    pub fn has_witness(&self, division: u64) -> bool {
+    pub(crate) fn has_witness(&self, division: u64) -> bool {
         !self.witness.is_empty()
             && self
                 .witness
@@ -1674,7 +1674,7 @@ impl Captured {
                 .is_ok()
     }
 
-    pub fn has_unique_divisions(&self, rows: &[engine_native::carmy::StatusRow]) -> bool {
+    pub(crate) fn has_unique_divisions(&self, rows: &[engine_native::carmy::StatusRow]) -> bool {
         if let Some(shared) = &self.order_shared {
             return shared.unique
                 && self.rows.len() == rows.len()
@@ -1741,7 +1741,7 @@ impl RowView<'_> {
                 })
             })
     }
-    pub fn panel_stamp(&self) -> Option<u64> {
+    pub(crate) fn panel_stamp(&self) -> Option<u64> {
         match self.row.and_then(|row| row.scalars.map(|_| row.stamp)) {
             None => Some(u64::MAX),
             Some(0) => None,

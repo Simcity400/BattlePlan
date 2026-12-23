@@ -4,7 +4,7 @@ use viewer_foundation::perspective::{Choice, Vision};
 use viewer_runtime::landed::{self, Landed};
 
 #[derive(Default)]
-pub struct ShownVision {
+pub(crate) struct ShownVision {
     held: Option<(VisionKey, Instant, Result<Landed<Arc<Vision>>, String>)>,
     making: Option<(VisionKey, Instant, u64)>,
     forgotten: u64,
@@ -26,7 +26,7 @@ impl ShownVision {
         Self { progress: Some(progress), ..Self::default() }
     }
 
-    pub fn kick(&mut self, layer: Option<&crate::vision::Vision>, applied: Option<Hour>) {
+    pub(crate) fn kick(&mut self, layer: Option<&crate::vision::Vision>, applied: Option<Hour>) {
         let _ = self.shown(layer, applied, true, false);
     }
 
@@ -119,7 +119,7 @@ impl ShownVision {
         self.held.as_ref().map_or_else(|| Err("the vision is being made".into()), |(_, _, held)| held.clone())
     }
 
-    pub fn kept_for(&self, choice: &Choice) -> Result<Landed<Arc<Vision>>, String> {
+    pub(crate) fn kept_for(&self, choice: &Choice) -> Result<Landed<Arc<Vision>>, String> {
         match &self.held {
             Some((key, _, held)) if key.choice == *choice => held.clone(),
             Some(_) => Err("the vision of this perspective is still being copied".into()),

@@ -1,3 +1,4 @@
+use crate::playback_cost::toggle::number;
 use super::{CAPTURES, SEED_CACHE, commit, copy_tree, hash, invalid, lock};
 use crate::Options;
 use serde_json::json;
@@ -8,13 +9,6 @@ use std::{
     path::Path,
     time::Duration,
 };
-
-fn number<T: std::str::FromStr>(value: Option<&OsString>, flag: &str) -> io::Result<T> {
-    value
-        .and_then(|value| value.to_str())
-        .and_then(|value| value.parse().ok())
-        .ok_or_else(|| invalid(format!("{flag} needs a number")))
-}
 
 pub(crate) fn run(args: &[OsString], open: crate::OpenCampaign) -> io::Result<()> {
     let mut translated = Vec::new();

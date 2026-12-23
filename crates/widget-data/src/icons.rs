@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 
 use crate::art::Art;
 
-pub const ICON_PREFIX: &str = "icon:";
+pub(crate) const ICON_PREFIX: &str = "icon:";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Icon {

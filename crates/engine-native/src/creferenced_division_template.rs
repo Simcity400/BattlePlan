@@ -10,38 +10,38 @@ pub const NAME: usize = 0x20;
 pub const NAME_KEY: usize = COMPOSITION + 0x28;
 pub const GRID_DIMENSIONS: usize = 0x60;
 pub const REGIMENT_DATA: usize = 0x68;
-pub const SUPPORT_DATA: usize = 0x88;
+pub(crate) const SUPPORT_DATA: usize = 0x88;
 pub const REGIMENTAL_SUPPORT_DATA: usize = 0xa8;
 pub const GRIDS: [usize; 3] = [REGIMENT_DATA, SUPPORT_DATA, REGIMENTAL_SUPPORT_DATA];
 pub const EXCLUDED_VARIANT_DATA: usize = 0x140;
 pub const PRIORITY: usize = 0x1a4;
-pub const IS_ARMY_HQ: usize = 0x1cc;
+pub(crate) const IS_ARMY_HQ: usize = 0x1cc;
 pub const COUNTRY_OPERAND_289A: usize = 0x1ec;
-pub const COUNTRY_OPERAND_3ABE: usize = 0x1f4;
-pub const MODEL_CATEGORY: usize = 0x200;
-pub const MODEL_CATEGORY_PRESENT: usize = 0x208;
+pub(crate) const COUNTRY_OPERAND_3ABE: usize = 0x1f4;
+pub(crate) const MODEL_CATEGORY: usize = 0x200;
+pub(crate) const MODEL_CATEGORY_PRESENT: usize = 0x208;
 pub const MODEL_ENTITY: usize = 0x210;
 pub const LOCKED: usize = 0x235;
-pub const OBSOLETE_FLAGS: usize = 0x236;
+pub(crate) const OBSOLETE_FLAGS: usize = 0x236;
 pub const PARENT: usize = COMPOSITION + 0x170;
-pub const ALLOW_NEW_EQUIPMENT: usize = COMPOSITION + 0x1ad;
-pub const ALLOW_FOREIGN_EQUIPMENT: usize = COMPOSITION + 0x1ae;
-pub const FORBIDDEN_EQUIPMENT: usize = COMPOSITION + 0x140;
-pub const CREATOR_COUNTRY: usize = COMPOSITION + 0x1d8;
-pub const ORIGIN_TYPE: usize = COMPOSITION + 0x1e0;
-pub const FAKE_INTEL: usize = COMPOSITION + 0x21c;
-pub const OBSOLETE_CHANGE_DATE: usize = COMPOSITION + 0x228;
-pub const FORCE_ALLOW_RECRUITING: usize = COMPOSITION + 0x238;
-pub const DIVISION_CAP: usize = COMPOSITION + 0x23c;
-pub const DIVISION_CAP_PRESENT: usize = COMPOSITION + 0x240;
-pub const EQUIPMENT_NICHE: usize = COMPOSITION + 0x244;
+pub(crate) const ALLOW_NEW_EQUIPMENT: usize = COMPOSITION + 0x1ad;
+pub(crate) const ALLOW_FOREIGN_EQUIPMENT: usize = COMPOSITION + 0x1ae;
+pub(crate) const FORBIDDEN_EQUIPMENT: usize = COMPOSITION + 0x140;
+pub(crate) const CREATOR_COUNTRY: usize = COMPOSITION + 0x1d8;
+pub(crate) const ORIGIN_TYPE: usize = COMPOSITION + 0x1e0;
+pub(crate) const FAKE_INTEL: usize = COMPOSITION + 0x21c;
+pub(crate) const OBSOLETE_CHANGE_DATE: usize = COMPOSITION + 0x228;
+pub(crate) const FORCE_ALLOW_RECRUITING: usize = COMPOSITION + 0x238;
+pub(crate) const DIVISION_CAP: usize = COMPOSITION + 0x23c;
+pub(crate) const DIVISION_CAP_PRESENT: usize = COMPOSITION + 0x240;
+pub(crate) const EQUIPMENT_NICHE: usize = COMPOSITION + 0x244;
 pub const ROLE: usize = COMPOSITION + 0x1c0;
-pub const ROLE_PRESENT: usize = COMPOSITION + 0x1c4;
+pub(crate) const ROLE_PRESENT: usize = COMPOSITION + 0x1c4;
 pub const AI_ROLE: usize = COMPOSITION + 0x1c8;
-pub const AI_ROLE_PRESENT: usize = COMPOSITION + 0x1cc;
+pub(crate) const AI_ROLE_PRESENT: usize = COMPOSITION + 0x1cc;
 pub const AI_ROLE_FALLBACK: usize = COMPOSITION + 0x1d0;
-pub const TOTAL_MANPOWER: usize = COMPOSITION + 0x178;
-pub const COMMAND_POWER_COST: usize = COMPOSITION + 0x180;
+pub(crate) const TOTAL_MANPOWER: usize = COMPOSITION + 0x178;
+pub(crate) const COMMAND_POWER_COST: usize = COMPOSITION + 0x180;
 pub const TRAINING_TIME: usize = COMPOSITION + 0x188;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -83,10 +83,10 @@ use crate::ccountry;
 use crate::csub_unit_definition as subunit;
 
 pub const PRIORITY_UNIT: usize = COMPOSITION + 0x190;
-pub const CATEGORY_UNIT: usize = COMPOSITION + 0x198;
-pub const VISUAL_REPRESENTATIVE: usize = COMPOSITION + 0x1a0;
+pub(crate) const CATEGORY_UNIT: usize = COMPOSITION + 0x198;
+pub(crate) const VISUAL_REPRESENTATIVE: usize = COMPOSITION + 0x1a0;
 pub const SUBUNIT_COUNTS: usize = COMPOSITION + 0xa8;
-pub const SUBUNIT_COUNT_STRIDE: usize = 0x10;
+pub(crate) const SUBUNIT_COUNT_STRIDE: usize = 0x10;
 pub const CUSTOM_ICON: usize = COMPOSITION + 0x1a8;
 pub const CUSTOM_ICON_NATO: usize = COMPOSITION + 0x1ac;
 pub const FORMATION_DIVISION_COUNT: usize = COMPOSITION + 0x1b0;
@@ -992,7 +992,7 @@ const COUNTRY_CLEAN_LAYOUT: RecordLayout<'static> =
 pub const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 
 #[inline]
-pub const fn fnv_step(hash: u64, word: u64) -> u64 {
+pub(crate) const fn fnv_step(hash: u64, word: u64) -> u64 {
     (hash ^ word).wrapping_mul(0x0100_0000_01b3)
 }
 
@@ -1380,37 +1380,6 @@ pub fn copy_names(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "the rows, bytes, counts, variants and names are caller-owned arenas, and the slots come from the caller"
-)]
-pub fn walk_icons_with_names(
-    memory: &impl Memory,
-    base: usize,
-    state: usize,
-    rows: &mut Vec<IconRow>,
-    bytes: &mut Vec<u8>,
-    counts: &mut Vec<SubunitCount>,
-    variants: &mut Vec<u64>,
-    slots: DefinitionSlots<'_>,
-    names: &mut Vec<u8>,
-) -> IconWalk {
-    walk_icons_inner(
-        memory,
-        base,
-        state,
-        Buffer::Growing(rows),
-        Buffer::Growing(bytes),
-        Buffer::Growing(counts),
-        Buffer::Growing(variants),
-        slots,
-        Some(Buffer::Growing(names)),
-        None,
-        None,
-        None,
-    )
-}
-
-#[expect(
-    clippy::too_many_arguments,
     reason = "the rows, bytes, counts, variants and names are caller-owned arenas, and the slots, country hook and detail policy come from the caller"
 )]
 pub fn walk_icons_with_selected_details(
@@ -1650,7 +1619,7 @@ struct Headers {
     clippy::too_many_arguments,
     reason = "the arenas, slots, range, country hook and detail policy are separate caller-owned parts of one walk"
 )]
-pub fn walk_icons_inner(
+pub(crate) fn walk_icons_inner(
     memory: &impl Memory,
     base: usize,
     state: usize,

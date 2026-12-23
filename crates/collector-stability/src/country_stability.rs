@@ -306,19 +306,6 @@ pub fn home_allocated_bytes(home: &PartsHome) -> usize {
         + guard.iter().map(StabilityPart::allocated_bytes).sum::<usize>()
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn deposit_part_for_test(home: &PartsHome) {
-    return_parts(
-        &Some(home.clone()),
-        vec![StabilityPart::new(native::Demand {
-            children: 16,
-            candidates: 16,
-            values: 16,
-            ..native::Demand::default()
-        })],
-    );
-}
-
 fn take_part(home: &Option<PartsHome>, demand: native::Demand) -> StabilityPart {
     home.as_ref()
         .and_then(|pool| pool.try_lock().ok())

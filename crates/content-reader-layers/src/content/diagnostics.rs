@@ -82,7 +82,7 @@ impl Diagnostics {
     }
 
 
-    pub fn shader_warnings(&self) -> Vec<String> {
+    pub(crate) fn shader_warnings(&self) -> Vec<String> {
         self.notes().shaders.iter().cloned().collect()
     }
 

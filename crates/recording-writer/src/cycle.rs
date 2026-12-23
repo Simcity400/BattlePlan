@@ -10,13 +10,13 @@ use recording_format::{Codec, ReadAt, RecordingFile, Revision, Sink};
 use crate::records::RECORDS;
 use crate::writer::HourWriter;
 
-pub const CYCLE_HOURS: u64 = 7 * 24;
+pub(crate) const CYCLE_HOURS: u64 = 7 * 24;
 
-pub const TAIL_BUDGET: u64 = 24 << 20;
+pub(crate) const TAIL_BUDGET: u64 = 24 << 20;
 
 pub const THREADS: usize = 2;
 
-pub const CHAINS: &[&str] = &[RECORDS];
+pub(crate) const CHAINS: &[&str] = &[RECORDS];
 
 pub trait Pace: Send + Sync {
     fn background(&self) {}
@@ -170,7 +170,6 @@ impl Cycles {
                 let (pace, spent, codec, budget) = (Arc::clone(&self.pace), Arc::clone(&self.spent), self.codec, self.budget);
                 let (waiting, stopping) = (Arc::clone(&urgent), Arc::clone(&stop));
                 let thread = thread::Builder::new().name("recording compaction".to_owned()).spawn(move || {
-                    let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("compaction"), engine_allocation::labels::Kind::Seal);
                     pace.background();
                     let out = (|| {
                         let input = open_at_length(read, length)?;
@@ -223,7 +222,6 @@ impl Cycles {
         thread::scope(|scope| {
             scope
                 .spawn(move || {
-                    let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("compaction"), engine_allocation::labels::Kind::Seal);
                     if !pace.promoted() {
                         pace.background();
                     }
@@ -343,7 +341,6 @@ fn on_own_thread<T: Send>(pace: &Arc<dyn Pace>, work: impl FnOnce() -> io::Resul
     let out = thread::scope(|scope| {
         scope
             .spawn(move || {
-                let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("cycle_own"), engine_allocation::labels::Kind::Seal);
                 if !pace.promoted() {
                     pace.background();
                 }

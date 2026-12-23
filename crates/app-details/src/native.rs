@@ -26,7 +26,7 @@ pub fn campaign(path: &Path) -> std::io::Result<RecordingId> {
     Ok(hex(&campaign))
 }
 
-pub fn saved_identity(path: &Path) -> std::io::Result<Vec<u8>> {
+pub(crate) fn saved_identity(path: &Path) -> std::io::Result<Vec<u8>> {
     let saved = replay::campaign::file::newest(path)?.identity.ok_or_else(|| std::io::Error::other("the recording holds no saved revision yet, so it has no key"))?;
     Ok(recording_line::revision_identity(recording_line::Revision { number: saved.number, length: saved.length, root: saved.root }))
 }
@@ -219,7 +219,7 @@ pub fn show_hidden(shown: bool) {
 pub(crate) type HeaderKey = ([u8; 32], PathBuf);
 
 impl Native {
-    pub fn shows_other_hidden_content(&self) -> bool {
+    pub(crate) fn shows_other_hidden_content(&self) -> bool {
         self.show_hidden != SHOW_HIDDEN.load(Ordering::Relaxed)
     }
 
@@ -233,7 +233,7 @@ impl Native {
     }
 
 
-    pub fn open_immediate_in(path: &Path, campaign: RecordingId, joins: &Joins, cache_root: Option<&Path>) -> Result<Opened, String> {
+    pub(crate) fn open_immediate_in(path: &Path, campaign: RecordingId, joins: &Joins, cache_root: Option<&Path>) -> Result<Opened, String> {
         let viewed = dashboard_base::stamps::span("open: recording index", || recorder_forms::recorded::open_immediate(path, Threads::bounded(), cache_root)).map_err(|error| error.to_string())?;
         Self::from_viewed(path, campaign, joins, viewed, cache_root)
     }

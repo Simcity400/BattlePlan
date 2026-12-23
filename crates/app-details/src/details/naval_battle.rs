@@ -33,7 +33,7 @@ impl DetailState {
         }
     }
 
-    pub fn hash_into(&self, hasher: &mut impl std::hash::Hasher) {
+    pub(crate) fn hash_into(&self, hasher: &mut impl std::hash::Hasher) {
         use std::hash::Hash;
         std::mem::discriminant(self).hash(hasher);
         match self {
@@ -77,7 +77,7 @@ impl SinkingState {
         }
     }
 
-    pub fn hash_into(&self, hasher: &mut impl std::hash::Hasher) {
+    pub(crate) fn hash_into(&self, hasher: &mut impl std::hash::Hasher) {
         use std::hash::Hash;
         std::mem::discriminant(self).hash(hasher);
         match self {

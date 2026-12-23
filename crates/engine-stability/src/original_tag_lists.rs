@@ -2,7 +2,7 @@
 use engine_native_memory::{Memory, cpdx_array::Array, read};
 
 pub const BUCKETS: usize = 0x988;
-pub const BUCKET_CAPACITY: &str = "original-tag bucket arena capacity exceeded";
+pub(crate) const BUCKET_CAPACITY: &str = "original-tag bucket arena capacity exceeded";
 pub const MEMBER_CAPACITY: &str = "original-tag member arena capacity exceeded";
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

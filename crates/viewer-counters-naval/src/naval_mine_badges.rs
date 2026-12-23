@@ -292,7 +292,7 @@ fn positions(
     })
 }
 
-pub fn relayout(
+pub(crate) fn relayout(
     instance: &mut Instance,
     root: &native::Element,
     entry: &native::Element,

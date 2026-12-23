@@ -89,14 +89,14 @@ pub(super) const REQUIRED_TABLES: &[TableId] = &[
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum UpgradeDomain {
+pub(crate) enum UpgradeDomain {
     Land,
     Air,
     Naval,
 }
 
 impl UpgradeDomain {
-    pub fn sub_window(self) -> &'static str {
+    pub(crate) fn sub_window(self) -> &'static str {
         match self {
             Self::Land => "land_equipment_designer_view",
             Self::Air => "air_equipment_designer_view",
@@ -106,7 +106,7 @@ impl UpgradeDomain {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum DesignerKind {
+pub(crate) enum DesignerKind {
     Ship,
     Tank,
     Plane,
@@ -132,7 +132,7 @@ impl DesignerKind {
         }
     }
 
-    pub fn is_modular(self) -> bool {
+    pub(crate) fn is_modular(self) -> bool {
         !matches!(self, Self::Upgrade(_))
     }
 }
@@ -154,7 +154,7 @@ struct Target {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SlotIcon {
+pub(crate) enum SlotIcon {
     Fitted {
         slot: String,
         module: String,
@@ -175,7 +175,7 @@ pub enum SlotIcon {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum RecordedStats {
+pub(crate) enum RecordedStats {
     Available {
         values: [Option<i64>; 10],
         residuals: BTreeMap<usize, i64>,
@@ -224,7 +224,7 @@ impl RecordedStats {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum FittedSlot {
+pub(crate) enum FittedSlot {
     Resolved(FittedModule),
     Unresolved { token: u32, reason: String },
 }
@@ -251,14 +251,14 @@ enum RecordedUpgrades {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct RecordedResource {
+pub(crate) struct RecordedResource {
     pub key: Option<String>,
     pub token: u32,
     pub amount: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum RecordedMio {
+pub(crate) enum RecordedMio {
     None,
     Resolved(ResolvedMio),
     Unresolved {
@@ -269,14 +269,14 @@ pub enum RecordedMio {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct SubunitFigures {
+pub(crate) struct SubunitFigures {
     pub max_strength: Option<i64>,
     pub supply_consumption: Option<i64>,
     pub composed: BTreeMap<usize, i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StatLine {
+pub(crate) struct StatLine {
     pub label_key: &'static str,
     pub stat: Option<usize>,
     pub raw: Option<i64>,
@@ -286,21 +286,21 @@ pub struct StatLine {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct StatColumns {
+pub(crate) struct StatColumns {
     pub base: Vec<StatLine>,
     pub combat: Vec<StatLine>,
     pub misc: Vec<StatLine>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct ResolvedMio {
+pub(crate) struct ResolvedMio {
     name: String,
     sprite: Option<String>,
     trait_count: Option<i32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct FittedModule {
+pub(crate) struct FittedModule {
     module: String,
     category: String,
     gui_category: String,
@@ -547,7 +547,7 @@ fn named_categories(mask: u64) -> String {
     }
 }
 
-pub fn classify_designer(
+pub(crate) fn classify_designer(
     equipment: &Equipment,
     recorded_category: u64,
     dlc_mask: Result<u32, &str>,
@@ -596,7 +596,7 @@ pub fn classify_designer(
     }
 }
 
-pub fn resolve_fitted_module_sprite(
+pub(crate) fn resolve_fitted_module_sprite(
     module_key: &str,
     module_gfx: &str,
     has_sprite: impl Fn(&str) -> bool,
@@ -621,7 +621,7 @@ pub fn resolve_fitted_module_sprite(
     "GFX_EMI_unknown".to_owned()
 }
 
-pub fn resolve_empty_slot_sprite(
+pub(crate) fn resolve_empty_slot_sprite(
     slot_key: &str,
     slot_gfx: &str,
     has_sprite: impl Fn(&str) -> bool,
@@ -643,7 +643,7 @@ pub fn resolve_empty_slot_sprite(
     "GFX_EMSI_empty".to_owned()
 }
 
-pub fn locked_slot_sprite() -> &'static str {
+pub(crate) fn locked_slot_sprite() -> &'static str {
     "GFX_EMSI_locked"
 }
 
@@ -651,7 +651,7 @@ pub fn format_fixed5(raw: i64, decimals: usize) -> String {
     game_base::fixed5::fixed5_to_string(raw, i32::try_from(decimals).unwrap_or(i32::MAX))
 }
 
-pub fn format_percent_fixed5(raw: i64, decimals: usize) -> String {
+pub(crate) fn format_percent_fixed5(raw: i64, decimals: usize) -> String {
     game_base::fixed5::fixed5_percent(raw, i32::try_from(decimals).unwrap_or(i32::MAX), true)
 }
 
@@ -697,7 +697,7 @@ fn mark_changes(lines: &mut [StatLine], before: &[StatLine]) {
     }
 }
 
-pub fn build_stat_columns(
+pub(crate) fn build_stat_columns(
     kind: DesignerKind,
     stats: &RecordedStats,
     figures: Option<SubunitFigures>,
@@ -812,7 +812,7 @@ pub fn build_stat_columns(
     }
 }
 
-pub struct ChangedStats {
+pub(crate) struct ChangedStats {
     pub lines: Vec<StatLine>,
     pub undecided: Vec<&'static str>,
     pub missing_keys: Vec<String>,
@@ -833,7 +833,7 @@ pub(super) fn localised_stat(localisation: &Localisation, key: &str, value: Opti
     localisation.localise_with_fallbacks(key.as_bytes(), &arguments).0.ok()
 }
 
-pub fn changed_stat_lines(original: &BTreeMap<usize, i64>, edited: &BTreeMap<usize, i64>, localisation: &Localisation) -> ChangedStats {
+pub(crate) fn changed_stat_lines(original: &BTreeMap<usize, i64>, edited: &BTreeMap<usize, i64>, localisation: &Localisation) -> ChangedStats {
     let metadata = stat_metadata();
     let mut missing_keys = Vec::new();
     let mut said = |key: String, value: Option<i64>, fallback: &dyn Fn() -> String| {
@@ -2842,7 +2842,7 @@ fn loc_opt(localisation: &Localisation, key: &str) -> Option<String> {
     designer_text(localisation, key)
 }
 
-pub fn resolve_plane_role(category: u64, localisation: &Localisation) -> Option<String> {
+pub(crate) fn resolve_plane_role(category: u64, localisation: &Localisation) -> Option<String> {
     if category == 0 {
         return None;
     }
@@ -2860,7 +2860,7 @@ pub fn resolve_plane_role(category: u64, localisation: &Localisation) -> Option<
     fallback_cat
 }
 
-pub fn format_resources_text(
+pub(crate) fn format_resources_text(
     build_resources: Option<&[RecordedResource]>,
     resource_db: &ResourceDatabase,
     localisation: &Localisation,

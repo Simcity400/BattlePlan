@@ -68,7 +68,7 @@ pub struct Live<'a> {
 
 type Span = Option<(i32, i32)>;
 
-pub type Namer = dyn Fn(&[(PathBuf, String)]) -> Vec<WaitingName> + Send + Sync;
+pub(crate) type Namer = dyn Fn(&[(PathBuf, String)]) -> Vec<WaitingName> + Send + Sync;
 
 pub struct Library {
     cache: Mutex<Cache>,
@@ -347,7 +347,7 @@ impl Library {
         }
     }
 
-    pub fn list_with_open(
+    pub(crate) fn list_with_open(
         &self,
         shelves: &Shelves,
         view: Option<ViewToken>,

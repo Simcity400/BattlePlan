@@ -14,7 +14,7 @@ pub fn list_key() -> Key {
     Key::of(("flow", "list"))
 }
 
-pub fn slide_key(group: Key) -> Key {
+pub(crate) fn slide_key(group: Key) -> Key {
     group.child("slide")
 }
 

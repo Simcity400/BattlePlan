@@ -114,7 +114,7 @@ pub fn encode_frame(version: u32, key: Digest, payload: &[u8]) -> Vec<u8> {
     [frame_header(version, key, payload).as_slice(), payload].concat()
 }
 
-pub fn verify_frame(bytes: &[u8], version: u32, key: Digest) -> Option<&[u8]> {
+pub(crate) fn verify_frame(bytes: &[u8], version: u32, key: Digest) -> Option<&[u8]> {
     if bytes.len() < HEADER_LEN || bytes[0..8] != MAGIC {
         return None;
     }
@@ -227,7 +227,7 @@ pub fn write_verified(path: &Path, version: u32, key: Digest, payload: &[u8]) ->
     write_atomic_with(path, None, |file| file.write_all(&frame_header(version, key, payload)).and_then(|()| file.write_all(payload)))
 }
 
-pub fn read_verified_with<T>(
+pub(crate) fn read_verified_with<T>(
     path: &Path,
     version: u32,
     key: Digest,

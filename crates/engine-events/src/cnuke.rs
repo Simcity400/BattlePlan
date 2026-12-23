@@ -30,7 +30,7 @@ pub const COUNTRY: usize = 0x10;
 pub const AMOUNT: usize = 0x18;
 pub const TYPE: usize = 0x38;
 pub const READY: usize = 0x3c;
-pub const SERIAL_TYPE: usize = 8;
+pub(crate) const SERIAL_TYPE: usize = 8;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {

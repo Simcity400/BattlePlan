@@ -4,9 +4,9 @@ use std::hash::{BuildHasher, Hasher};
 use std::sync::{Arc, OnceLock, mpsc};
 
 #[derive(Clone, Default)]
-pub(crate) struct FastHash;
+pub struct FastHash;
 
-pub(crate) struct FastHasher(u64);
+pub struct FastHasher(u64);
 
 impl Hasher for FastHasher {
     #[inline]
@@ -563,7 +563,7 @@ impl<K: Ord + Copy> Handles<K> {
     }
 }
 
-pub const MISPLACED: &str = "the fold set a cell it could not place";
+pub(crate) const MISPLACED: &str = "the fold set a cell it could not place";
 
 fn misplaced(fault: &mut Option<String>, why: impl FnOnce() -> String) {
     if fault.is_none() {
@@ -1696,7 +1696,7 @@ impl<K: Ord + Copy + Debug> Shown<K> {
         }
     }
 
-    pub fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
+    pub(crate) fn take_day(&mut self, out: &mut Vec<u8>) -> bool {
         if self.fault.is_some() {
             return false;
         }

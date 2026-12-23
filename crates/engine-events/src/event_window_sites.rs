@@ -1,23 +1,23 @@
 use crate::script_event_sites::Site;
 use engine_sites::Rva;
 
-pub const PAST_AI: Site = Site {
+pub(crate) const PAST_AI: Site = Site {
     name: "EventWindowPastAi",
     rva: Rva(0x00a5_b3c4),
 };
-pub const PAST_VIEWER: Site = Site {
+pub(crate) const PAST_VIEWER: Site = Site {
     name: "EventWindowPastViewer",
     rva: Rva(0x00a5_b3ee),
 };
-pub const SENDER_TEST: Site = Site {
+pub(crate) const SENDER_TEST: Site = Site {
     name: "EventWindowSenderTest",
     rva: Rva(0x00a5_b40c),
 };
-pub const PLAYER_RESTRICTED: Site = Site {
+pub(crate) const PLAYER_RESTRICTED: Site = Site {
     name: "EventWindowPlayerRestricted",
     rva: Rva(0x00a5_b523),
 };
-pub const OPEN_TEST: Site = Site {
+pub(crate) const OPEN_TEST: Site = Site {
     name: "EventWindowOpenTest",
     rva: Rva(0x00a5_b57c),
 };
@@ -25,7 +25,7 @@ pub const REQUEST: Site = Site {
     name: "EventWindowRequest",
     rva: Rva(0x00a5_b5a3),
 };
-pub const SECTION_END: Site = Site {
+pub(crate) const SECTION_END: Site = Site {
     name: "EventWindowSectionEnd",
     rva: Rva(0x00a5_befa),
 };
@@ -59,11 +59,11 @@ pub const DESCRIPTION: Site = Site {
     name: "EventWindowDescription",
     rva: Rva(0x012c_95ee),
 };
-pub const COMMIT: Site = Site {
+pub(crate) const COMMIT: Site = Site {
     name: "EventWindowCommit",
     rva: Rva(0x012c_99be),
 };
-pub const RELOAD: Site = Site {
+pub(crate) const RELOAD: Site = Site {
     name: "EventWindowReload",
     rva: Rva(0x012c_7564),
 };

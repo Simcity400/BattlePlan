@@ -543,7 +543,6 @@ impl Ledger {
                             let missing = i128::from(after) - i128::from(before) - observed;
                             if missing != 0 {
                                 streams &= !bit;
-                                hooks::mismatch(now.country, hour, currency, missing);
                             }
                         } else {
                             streams &= !bit;
@@ -1011,7 +1010,7 @@ mod tests {
     }
 
     #[test]
-    pub fn compact_handoff_rows_are_byte_identical_to_original_event_stream() {
+    pub(crate) fn compact_handoff_rows_are_byte_identical_to_original_event_stream() {
         let mut native_bytes = vec![0u8; 64];
         native_bytes[..8].copy_from_slice(b"mod_item");
         native_bytes[16..24].copy_from_slice(&8u64.to_le_bytes());

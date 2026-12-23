@@ -11,7 +11,7 @@ pub struct Tick {
     pub labelled: bool,
 }
 
-pub fn step_for(span: Span, plot: (f32, f32), short: bool, cx: &Ctx<'_>) -> Step {
+pub(crate) fn step_for(span: Span, plot: (f32, f32), short: bool, cx: &Ctx<'_>) -> Step {
     let font = cx.ty(cx.styles.timeline.tick_font);
     let ladder = date_axis::ladder(&cx.styles.date_axis);
     date_axis::label_step(hours_px(span, plot), Unit::Day, |s| date_axis::widest(s, short, |text| cx.text.width(text, &font)), &ladder, cx.styles.date_axis.tick_gap)

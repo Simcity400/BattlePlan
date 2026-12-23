@@ -664,7 +664,7 @@ impl Ships {
         self
     }
 
-    pub fn stands_in(&self) -> bool {
+    pub(crate) fn stands_in(&self) -> bool {
         if self.columns.is_none() {
             return true;
         }
@@ -672,10 +672,6 @@ impl Ships {
             None => self.needs_today.is_none(),
             Some(_) => self.like_today,
         }
-    }
-
-    pub fn needs_today(&self) -> Option<&str> {
-        self.needs_today.as_deref()
     }
 
     pub fn seq(&self) -> u64 {

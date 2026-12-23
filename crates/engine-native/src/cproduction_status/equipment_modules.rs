@@ -9,7 +9,7 @@ use engine_native_memory::{
 use engine_native_parts::cequipment_module;
 
 pub const UNLOCKED: usize = 0x100;
-pub const NEWEST: usize = 0x118;
+pub(crate) const NEWEST: usize = 0x118;
 const HEADER: usize = 16;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

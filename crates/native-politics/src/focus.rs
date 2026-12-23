@@ -15,7 +15,7 @@ pub const UNDATED: &str = "The focus was already complete when the list was firs
 pub const NO_ROW: &str = "No focus was recorded for this country";
 pub const INCOMPLETE: &str = "The country's completed focus list was not recorded whole";
 pub const UNREAD: &str = "This country's focus was not recorded at this hour";
-pub const NONE_IN_PROGRESS: &str = "No focus is in progress; the game saves the progress made meanwhile, up to the game's limit, for the next focus";
+pub(crate) const NONE_IN_PROGRESS: &str = "No focus is in progress; the game saves the progress made meanwhile, up to the game's limit, for the next focus";
 pub const NO_DURATION: &str = game_model::focus::NO_DURATION;
 pub const NO_GAIN: &str = game_model::focus::NO_GAIN;
 
@@ -46,15 +46,15 @@ pub static FOCUS: Descriptor = Descriptor {
     missing: "The hour is refused, naming why, while who holds each tag, Focus or CompletedFocuses is not complete; a country whose completed list does not match its recorded count keeps its /current row with listed not recorded and no /done rows; completion hours are known for focuses completed after the branch's first hour while the list was read hour by hour, and are kept across gaps and carried across loads; a focus already complete when the branch's focuses were first read is dated that first hour, by which it was complete; a focus completed in hours not read, such as in a gap, is not recorded naming why",
 };
 
-pub const NAME_AT: usize = 0;
-pub const ROLE_AT: usize = 1;
+pub(crate) const NAME_AT: usize = 0;
+pub(crate) const ROLE_AT: usize = 1;
 pub const PROGRESS_AT: usize = 2;
-pub const PAUSED_AT: usize = 3;
-pub const COMPLETED_AT: usize = 4;
-pub const LISTED_AT: usize = 5;
-pub const DURATION_AT: usize = 6;
-pub const GAIN_AT: usize = 7;
-pub const ART_AT: usize = 8;
+pub(crate) const PAUSED_AT: usize = 3;
+pub(crate) const COMPLETED_AT: usize = 4;
+pub(crate) const LISTED_AT: usize = 5;
+pub(crate) const DURATION_AT: usize = 6;
+pub(crate) const GAIN_AT: usize = 7;
+pub(crate) const ART_AT: usize = 8;
 
 const FOCUS_FIELDS: [&str; 5] = ["current", "continuous", "progress", "paused", "completed_count"];
 const DONE_FIELDS: [&str; 1] = ["token"];

@@ -303,7 +303,7 @@ impl Plan {
     }
 }
 
-pub struct WingReuse<'a> {
+pub(crate) struct WingReuse<'a> {
     store: &'a mut WingStore,
     changes: &'a dyn Changes,
 }

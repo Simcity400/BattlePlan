@@ -160,7 +160,7 @@ impl Portraits {
         }
     }
 
-    pub fn sheet_of_texture(&self, texture: usize) -> Option<SpriteSheet> {
+    pub(crate) fn sheet_of_texture(&self, texture: usize) -> Option<SpriteSheet> {
         let path = self.images.path_of(texture)?;
         let Lookup::Loaded { size, .. } = self.images.peek(&path) else {
             return None;

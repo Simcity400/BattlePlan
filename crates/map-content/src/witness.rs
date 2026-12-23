@@ -47,7 +47,7 @@ impl ContentReads {
         }
         result
     }
-    pub fn user_bytes(&self, path: &[u8], result: &io::Result<Vec<u8>>) {
+    pub(crate) fn user_bytes(&self, path: &[u8], result: &io::Result<Vec<u8>>) {
         let outcome = match result {
             Ok(bytes) => ReadOutcome::Bytes {
                 length: bytes.len() as u64,
@@ -90,7 +90,7 @@ impl ContentReads {
             outcome: ReadOutcome::Bytes { length, digest },
         });
     }
-    pub fn session_note(&self, display: &str) {
+    pub(crate) fn session_note(&self, display: &str) {
         self.recorder.record_note("session-note", display);
     }
     pub fn session_error(&self, error: &io::Error) {
@@ -121,7 +121,7 @@ impl ContentReads {
 
 const OPERAND_BUFFER_BYTES: usize = 64 * 1024;
 
-pub fn hash_operand_stream(
+pub(crate) fn hash_operand_stream(
     write: impl FnOnce(&mut dyn io::Write) -> io::Result<()>,
 ) -> io::Result<(u64, [u8; 32])> {
     let mut output = OperandHasher::new()?;

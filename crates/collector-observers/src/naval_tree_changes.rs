@@ -33,7 +33,7 @@ static STORE: Mutex<Option<Box<Store>>> = Mutex::new(None);
 static PATCHED: AtomicBool = AtomicBool::new(false);
 static FORWARDERS: [AtomicBool; COUNTRY_SITES] = [const { AtomicBool::new(false) }; COUNTRY_SITES];
 
-pub const ORACLE: bool = cfg!(feature = "naval_tree_oracle");
+pub const ORACLE: bool = false;
 
 pub fn active() -> usize {
     WATCHES
@@ -211,8 +211,7 @@ impl Hooks {
     /// its hooks and quiesce native calls before releasing code or unloading.
     pub unsafe fn new(memory: &impl Memory, base: usize) -> Result<Self, String> {
         let mut hooks = Vec::new();
-        if cfg!(feature = "naval_tree_changes")
-            && MUTATIONS[COUNTRY_SITES..]
+        if MUTATIONS[COUNTRY_SITES..]
                 .iter()
                 .all(|site| crate::located(base, site.rva).is_ok())
         {

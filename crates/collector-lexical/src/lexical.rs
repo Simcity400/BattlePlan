@@ -1305,38 +1305,6 @@ pub mod lexical_test_kit {
         (captured, report, first)
     }
 
-    pub fn allocation_failure_decode_exercise(
-        rows: usize,
-        text: usize,
-    ) -> impl FnOnce() -> bool + Send + 'static {
-        let memory = KitMemory::fixture();
-        let mut packet = LexicalJob::new();
-        let report = copy_lexical_refresh(&memory, LexicalCopyContext { base: BASE }, &mut packet);
-        let expected = packet.complete_output_sizes();
-        let mut captured = Captured::with_capacities(&Capacities { rows, text });
-        captured.raw_mode = true;
-        move || {
-            let _decode = crate::allocation::enter(crate::allocation::Phase::Decode);
-            let mut ticks = [0];
-            captured.decode_lexical_payload(BASE, &packet, &mut ticks);
-            let outcome = captured.rows.outcome;
-            report.raw_ok
-                && expected.is_some()
-                && !captured.raw_mode
-                && if crate::allocation::failed() {
-                    outcome
-                        == engine_native_memory::walk::Outcome::Unavailable {
-                            reason: "collector allocation failed",
-                        }
-                } else {
-                    expected.is_some_and(|(rows, text)| {
-                        outcome == engine_native_memory::walk::Outcome::Rows { len: rows }
-                            && captured.text.len == text
-                    })
-                }
-        }
-    }
-
     pub fn assert_matches_direct(split: &Captured, direct: &Captured) {
         assert_eq!(split.rows.outcome, direct.rows.outcome, "outcome");
         let len = split.rows.outcome.len();

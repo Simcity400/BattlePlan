@@ -14,7 +14,7 @@ const GRID_COLUMNS: u32 = 12;
 const DEFAULTS_VERSION: u32 = 24;
 pub const ZOOMS: std::ops::RangeInclusive<u16> = 50..=200;
 pub const COUNTRY_OPTION: &str = "country";
-pub const FOLLOW_OPTION: &str = "follow";
+pub(crate) const FOLLOW_OPTION: &str = "follow";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BoundCountry {
@@ -363,17 +363,17 @@ pub enum Change {
     UseDefault(String),
 }
 
-pub const NEW_PAGE: &str = "New Page";
-pub const DEFAULT_LAYOUT: &str = "Default";
+pub(crate) const NEW_PAGE: &str = "New Page";
+pub(crate) const DEFAULT_LAYOUT: &str = "Default";
 pub const UNSUPPORTED_TIME: &str = "This widget doesn’t offer that time mode. Choose one from its time menu.";
-pub const UNOFFERED: &str = "That value isn’t one this widget offers.";
-pub const GROUP_UNAVAILABLE: &str = "This widget was saved showing only a group of countries, which this view can’t choose, so it shows nothing rather than every country. Its saved settings are retained.";
+pub(crate) const UNOFFERED: &str = "That value isn’t one this widget offers.";
+pub(crate) const GROUP_UNAVAILABLE: &str = "This widget was saved showing only a group of countries, which this view can’t choose, so it shows nothing rather than every country. Its saved settings are retained.";
 
-pub const OFF_THE_GRID: &str = "A widget must sit inside the page, with some width and at least one row.";
-pub const ZOOM_RANGE: &str = "Zoom runs from 50% to 200%.";
+pub(crate) const OFF_THE_GRID: &str = "A widget must sit inside the page, with some width and at least one row.";
+pub(crate) const ZOOM_RANGE: &str = "Zoom runs from 50% to 200%.";
 pub const RANGE_ORDER: &str = "A date range ends after it starts.";
 pub const STACK_WEIGHT: u16 = 1000;
-pub const STACK_VIEWS: &str = "A widget stacks only views of its own kind, each once, every one given room.";
+pub(crate) const STACK_VIEWS: &str = "A widget stacks only views of its own kind, each once, every one given room.";
 
 impl Placement {
     pub fn check(&self) -> Result<(), Refusal> {
@@ -399,7 +399,7 @@ pub fn not_installed(kind: &str) -> String {
     format!("Widget type “{kind}” is not installed. Its saved settings are retained.")
 }
 
-pub fn unknown_preset(id: &PresetId) -> String {
+pub(crate) fn unknown_preset(id: &PresetId) -> String {
     format!("Widget preset “{}” is not available.", id.0)
 }
 
@@ -457,7 +457,7 @@ impl Catalogue {
         self.presets.iter().find(|entry| entry.id == *id)
     }
 
-    pub fn place_preset(&self, preset: &PresetEntry, id: PlacementId, cell: Option<Cell>) -> Option<Placement> {
+    pub(crate) fn place_preset(&self, preset: &PresetEntry, id: PlacementId, cell: Option<Cell>) -> Option<Placement> {
         let entry = self.view(&preset.view)?;
         for (name, value) in &preset.options {
             let option = entry.options.iter().find(|option| option.name == *name)?;
@@ -476,7 +476,7 @@ impl Catalogue {
         Some(placement)
     }
 
-    pub fn preset_placement(&self, id: &PresetId, placement_id: PlacementId, cell: Option<Cell>) -> Option<Placement> {
+    pub(crate) fn preset_placement(&self, id: &PresetId, placement_id: PlacementId, cell: Option<Cell>) -> Option<Placement> {
         self.place_preset(self.preset(id)?, placement_id, cell)
     }
 
@@ -599,7 +599,7 @@ impl Catalogue {
         entry.options.iter().find(|option| option.kind == OptionKind::Countries)
     }
 
-    pub fn single_choice(&self, placement: &Placement, change: &Change) -> bool {
+    pub(crate) fn single_choice(&self, placement: &Placement, change: &Change) -> bool {
         let Some(entry) = self.view(&placement.view) else { return false };
         match change {
             Change::Option(name, OptionValue::Country(Some(_))) => entry.options.iter().any(|option| option.name == *name && option.single_country),
@@ -973,7 +973,7 @@ fn root_name(placement: &Placement) -> Option<String> {
 }
 
 impl Catalogue {
-    pub fn built_in_label(&self, page: &PageId) -> &str {
+    pub(crate) fn built_in_label(&self, page: &PageId) -> &str {
         self.pages.iter().find(|default| default.id == *page).map_or(NEW_PAGE, |default| default.label.as_str())
     }
 
@@ -981,7 +981,7 @@ impl Catalogue {
         page.label.as_deref().unwrap_or_else(|| self.built_in_label(&page.id))
     }
 
-    pub fn own_label(&self, page: &PageId, label: &str) -> Option<String> {
+    pub(crate) fn own_label(&self, page: &PageId, label: &str) -> Option<String> {
         let label = label.trim();
         (!label.is_empty() && label != self.built_in_label(page)).then(|| label.to_owned())
     }
@@ -1009,7 +1009,7 @@ impl Catalogue {
         placement.title.as_deref().map_or_else(|| self.built_in_title(placement), Cow::Borrowed)
     }
 
-    pub fn own_names(&self, document: &mut PagesDocument) {
+    pub(crate) fn own_names(&self, document: &mut PagesDocument) {
         for page in &mut document.pages {
             if page.label.as_deref().is_some_and(|label| self.own_label(&page.id, label).is_none()) {
                 page.label = None;
@@ -1055,7 +1055,7 @@ impl PagesDocument {
         self.pages.iter().find(|page| page.id == *id)
     }
 
-    pub fn page_mut(&mut self, id: &PageId) -> Option<&mut Page> {
+    pub(crate) fn page_mut(&mut self, id: &PageId) -> Option<&mut Page> {
         self.pages.iter_mut().find(|page| page.id == *id)
     }
 
@@ -1063,12 +1063,12 @@ impl PagesDocument {
         self.page(&self.shown).expect("a checked document shows one of its pages")
     }
 
-    pub fn fresh_page(&self) -> PageId {
+    pub(crate) fn fresh_page(&self) -> PageId {
         let taken: BTreeSet<&str> = self.pages.iter().map(|page| page.id.0.as_str()).collect();
         (1..).map(|n| format!("page-{n}")).find(|id| !taken.contains(id.as_str())).map(PageId).expect("some page number is free")
     }
 
-    pub fn add_page(&mut self) -> PageId {
+    pub(crate) fn add_page(&mut self) -> PageId {
         let id = self.fresh_page();
         self.pages.push(blank(id.clone()));
         id
@@ -1099,7 +1099,7 @@ impl Catalogue {
         out
     }
 
-    pub fn without_overrides(&self, placement: &Placement, key: Key) -> Placement {
+    pub(crate) fn without_overrides(&self, placement: &Placement, key: Key) -> Placement {
         let mut next = placement.clone();
         if let Some(entry) = self.view(&placement.view) {
             for option in entry.options.iter().filter(|option| bound(option) == Some(key)) {
@@ -1487,7 +1487,7 @@ pub fn beside(placements: &[Placement], source: Cell, w: Share, h: u16) -> Cell 
     [right, below].into_iter().find(|&cell| free(cell)).unwrap_or_else(|| first_free(placements, w, h))
 }
 
-pub fn add_beside(mut placements: Vec<Placement>, mut placement: Placement, source: Cell) -> Vec<Placement> {
+pub(crate) fn add_beside(mut placements: Vec<Placement>, mut placement: Placement, source: Cell) -> Vec<Placement> {
     placement.cell = beside(&placements, source, placement.cell.w, placement.cell.h);
     placements.push(placement);
     placements

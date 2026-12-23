@@ -1,20 +1,15 @@
 use std::cmp::Ordering;
-use std::collections::HashSet;
 
 pub const KIND_ARMY: u8 = 1;
 pub const KIND_NAVY: u8 = 2;
 
-pub const CATEGORY_FIELD_MARSHAL: i32 = 0;
-pub const CATEGORY_GENERAL: i32 = 1;
-pub const CATEGORY_ADMIRAL: i32 = 2;
+pub(crate) const PORTRAIT_ARMY: u32 = 1;
+pub(crate) const PORTRAIT_NAVY: u32 = 2;
 
-pub const PORTRAIT_ARMY: u32 = 1;
-pub const PORTRAIT_NAVY: u32 = 2;
-
-pub const EXPERIENCE_SCALE: i64 = 100_000;
+pub(crate) const EXPERIENCE_SCALE: i64 = 100_000;
 
 pub const TRAIT_LIST_TRAINING: u8 = 0;
-pub const TRAIT_LIST_FACTOR: u8 = 1;
+pub(crate) const TRAIT_LIST_FACTOR: u8 = 1;
 
 pub const GAIN_HELD_BEFORE: u8 = 0;
 pub const GAIN_GAINED: u8 = 1;
@@ -24,9 +19,9 @@ pub const COMMAND_ARMY: u8 = 0;
 pub const COMMAND_ARMY_GROUP: u8 = 1;
 pub const COMMAND_NAVY: u8 = 2;
 
-pub const SKILL_WINDOW: &str = "unitleader_trait_tree_window";
-pub const LAND_ENTRY_WINDOW: &str = "armyleaderentry";
-pub const NAVY_ENTRY_WINDOW: &str = "navyleaderentry";
+pub(crate) const SKILL_WINDOW: &str = "unitleader_trait_tree_window";
+pub(crate) const LAND_ENTRY_WINDOW: &str = "armyleaderentry";
+pub(crate) const NAVY_ENTRY_WINDOW: &str = "navyleaderentry";
 
 pub const LAND_SKILL_ICONS: [(&str, &str); 5] = [
     (SKILL_WINDOW, "skill_bg"),
@@ -44,10 +39,10 @@ pub const NAVY_SKILL_ICONS: [(&str, &str); 5] = [
     (NAVY_ENTRY_WINDOW, "leader_stat_coordination_bg"),
 ];
 
-pub const LEADERS_NOT_RECORDED_BEFORE: &str = "Unit leaders were not recorded before this leader was observed";
-pub const LEADERS_WITHHELD_BEFORE: &str = "Unit leaders were withheld before this leader was observed";
-pub const LEADERS_TRUNCATED_BEFORE: &str = "Unit leaders were only partly recorded before this leader was observed";
-pub const LEADERS_UNAVAILABLE_BEFORE: &str = "Unit leaders were unavailable before this leader was observed";
+pub(crate) const LEADERS_NOT_RECORDED_BEFORE: &str = "Unit leaders were not recorded before this leader was observed";
+pub(crate) const LEADERS_WITHHELD_BEFORE: &str = "Unit leaders were withheld before this leader was observed";
+pub(crate) const LEADERS_TRUNCATED_BEFORE: &str = "Unit leaders were only partly recorded before this leader was observed";
+pub(crate) const LEADERS_UNAVAILABLE_BEFORE: &str = "Unit leaders were unavailable before this leader was observed";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PriorLeaders {
@@ -151,18 +146,6 @@ pub fn fold_trait_date(existing: Option<(i32, u8)>, hour: i32, class: u8) -> (i3
         (_, GAIN_GAINED) | (None, _) => (hour, class),
         (Some(held), _) => held,
     }
-}
-
-pub fn career_gains(rows: &[(i32, String, u8)]) -> Vec<(i32, String, u8)> {
-    let mut seen: HashSet<&str> = HashSet::new();
-    let mut out = Vec::new();
-    for (hour, token, class) in rows {
-        if *class == GAIN_GAINED || seen.insert(token.as_str()) {
-            seen.insert(token.as_str());
-            out.push((*hour, token.clone(), *class));
-        }
-    }
-    out
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

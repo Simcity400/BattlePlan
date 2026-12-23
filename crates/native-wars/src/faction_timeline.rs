@@ -33,8 +33,8 @@ const UNREASONED: &str = "The recording gives no reason.";
 const NO_HOLDERS: &str = "This timeline reads no holder history (world.holders), so it cannot filter by country.";
 const NO_FACTIONS: &str = "This timeline reads faction names (wars.faction-names), and it was not read";
 const UNNAMED_FACTION: &str = "wars.faction-names holds no name for this faction up to this hour";
-pub const NOT_MEMBER: &str = "Not a member";
-pub const MEMBERS_FACT: &str = "Members";
+pub(crate) const NOT_MEMBER: &str = "Not a member";
+pub(crate) const MEMBERS_FACT: &str = "Members";
 
 fn reason(text: &str) -> Reason {
     dataset::rows::reason(if text.trim().is_empty() { UNREASONED } else { text })

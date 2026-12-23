@@ -130,53 +130,32 @@ pub fn prepare(demand: usize) {
         LAST_PREP_LIFETIME.store(lifetime_id, Ordering::Release);
     }
 }
-pub fn mine_quiet() -> Option<(u64, u64)> {
+pub(crate) fn mine_quiet() -> Option<(u64, u64)> {
     (!METADATA_FAILED.load(Ordering::Acquire))
         .then(|| MINES.quiet())
         .flatten()
 }
-pub fn mine_lifetime(navy: usize) -> Option<(u64, u64)> {
-    mine_quiet()?;
-    MINES.sequence(life_key(navy))
-}
-pub fn mine_lifetime_at(navy: usize, slot: usize) -> Option<((u64, u64), usize)> {
+pub(crate) fn mine_lifetime_at(navy: usize, slot: usize) -> Option<((u64, u64), usize)> {
     if METADATA_FAILED.load(Ordering::Acquire) {
         return None;
     }
     MINES.sequence_at(life_key(navy), slot)
 }
-pub fn mine_slice(navy: usize, part: usize) -> Option<(u64, u64)> {
-    mine_quiet()?;
-    (part < mines::DECAY_SLICES)
-        .then(|| MINES.sequence(slice_key(navy, part)))
-        .flatten()
-}
-pub fn mine_slice_at(navy: usize, part: usize, slot: usize) -> Option<((u64, u64), usize)> {
+pub(crate) fn mine_slice_at(navy: usize, part: usize, slot: usize) -> Option<((u64, u64), usize)> {
     if METADATA_FAILED.load(Ordering::Acquire) || part >= mines::DECAY_SLICES {
         return None;
     }
     MINES.sequence_at(slice_key(navy, part), slot)
 }
-pub fn accident_quiet() -> Option<(u64, u64)> {
+pub(crate) fn accident_quiet() -> Option<(u64, u64)> {
     ACCIDENTS.quiet()
 }
-pub fn accident_token(navy: usize) -> Option<(u64, u64)> {
+pub(crate) fn accident_token(navy: usize) -> Option<(u64, u64)> {
     ACCIDENTS.sequence(navy)
-}
-pub fn ledger_quiet() -> Option<(u64, u64)> {
-    LEDGERS.quiet()
 }
 #[cfg(not(test))]
 pub fn ledger_token(navy: usize) -> Option<(u64, u64)> {
     LEDGERS.sequence(navy)
-}
-
-#[cfg(feature = "test-support")]
-pub fn ledger_observation_fixture(navies: usize) -> impl Fn(usize) {
-    LEDGERS.offer(navies);
-    LEDGERS.boundary(false);
-    LEDGERS.set_enabled(true);
-    |navy| drop(LEDGERS.notify(navy))
 }
 
 pub fn active() -> usize {
@@ -248,7 +227,7 @@ impl Hooks {
             mine_report as *const () as usize,
         ];
         let mut hooks = Vec::new();
-        if cfg!(feature = "mission_changes") {
+        {
             let descriptors = mines::WRITERS.into_iter().chain(report_sites());
             for (index, (name, rva)) in descriptors.enumerate() {
                 if index == 5 {
@@ -267,8 +246,7 @@ impl Hooks {
             }
         }
         let mut located = [(0, [0; 16]); LEDGER_SITES];
-        let ledgers = cfg!(feature = "navy_ledger_changes")
-            && LEDGER_WRITERS.iter().zip(&mut located).all(|(site, slot)| {
+        let ledgers = LEDGER_WRITERS.iter().zip(&mut located).all(|(site, slot)| {
                 collector_hooks::located_hook(base, site.rva)
                     .map(|code| *slot = code)
                     .is_ok()

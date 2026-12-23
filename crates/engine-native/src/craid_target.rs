@@ -50,7 +50,7 @@ pub fn leader_captor(memory: &impl Memory, base: usize, handle: u64) -> Result<O
         .ok_or(())
 }
 
-pub const ARMS_BYTES: usize = LEADER_PROVINCE_ARM + 8;
+pub(crate) const ARMS_BYTES: usize = LEADER_PROVINCE_ARM + 8;
 
 pub fn read_row(
     memory: &impl Memory,
@@ -64,7 +64,7 @@ pub fn read_row(
     row_from_arms(memory, base, &arms)
 }
 
-pub fn row_from_arms(
+pub(crate) fn row_from_arms(
     memory: &impl Memory,
     base: usize,
     arms: &[u8; ARMS_BYTES],

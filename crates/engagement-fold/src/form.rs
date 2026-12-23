@@ -28,7 +28,7 @@ pub fn icon_key(kind: usize, combat: u64) -> u128 {
 }
 
 pub const PLAYER_KEY: u128 = PLAYER << PART;
-pub const BORROWED_KEY: u128 = BORROWED << PART;
+pub(crate) const BORROWED_KEY: u128 = BORROWED << PART;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AtHour {

@@ -16,7 +16,7 @@ pub fn take_lost() -> bool {
     refresh::take_lost() | pending::take_lost()
 }
 
-pub const GAIN_SITE_NAMES: [&str;
+pub(crate) const GAIN_SITE_NAMES: [&str;
     engine_mutations::doctrine_mutations::EFFECTIVE_GAIN_STORES.len()] = [
     "doctrine computed daily-mastery store",
     "doctrine base daily-mastery store",
@@ -48,7 +48,7 @@ pub unsafe fn bind_cost_consumption(handler: unsafe fn(usize, usize, usize)) {
 }
 /// # Safety
 /// The host owns these taps together with the enclosing observer family.
-pub unsafe fn gain_taps(
+pub(crate) unsafe fn gain_taps(
     _memory: &impl Memory,
     base: usize,
 ) -> Result<Vec<crate::hook::Tap>, &'static str> {

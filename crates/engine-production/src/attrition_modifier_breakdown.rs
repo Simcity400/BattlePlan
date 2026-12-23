@@ -5,12 +5,12 @@ use engine_native::{modifier_accumulator, modifier_definition};
 mod repeats;
 pub use repeats::RepeatCache;
 
-pub const REQUEST_CAPACITY: &str = "attrition modifier request arena capacity exceeded";
-pub const ROOT_CAPACITY: &str = "attrition modifier root arena capacity exceeded";
+pub(crate) const REQUEST_CAPACITY: &str = "attrition modifier request arena capacity exceeded";
+pub(crate) const ROOT_CAPACITY: &str = "attrition modifier root arena capacity exceeded";
 pub const NODE_CAPACITY: &str = "attrition modifier node arena capacity exceeded";
-pub const TEXT_CAPACITY: &str = "attrition modifier text arena capacity exceeded";
-pub const DEPTH_CAPACITY: &str = "attrition modifier depth arena capacity exceeded";
-pub const STACK_HEADROOM: &str = "attrition modifier census worker stack headroom exhausted";
+pub(crate) const TEXT_CAPACITY: &str = "attrition modifier text arena capacity exceeded";
+pub(crate) const DEPTH_CAPACITY: &str = "attrition modifier depth arena capacity exceeded";
+pub(crate) const STACK_HEADROOM: &str = "attrition modifier census worker stack headroom exhausted";
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Request {

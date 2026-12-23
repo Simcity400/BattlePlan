@@ -21,13 +21,13 @@ use crate::streams::standing;
 pub const ID: u16 = 0;
 pub const INDEX: u16 = 1;
 pub const AMENDED: u16 = 2;
-pub const FIRST_CELL: u16 = 3;
+pub(crate) const FIRST_CELL: u16 = 3;
 
 pub const COUNT: u16 = 0;
 
-pub const CHILD_PARENT: u16 = 0;
-pub const CHILD_HOUR: u16 = 1;
-pub const CHILD_FIRST_CELL: u16 = 2;
+pub(crate) const CHILD_PARENT: u16 = 0;
+pub(crate) const CHILD_HOUR: u16 = 1;
+pub(crate) const CHILD_FIRST_CELL: u16 = 2;
 
 pub fn index_bytes(index: &[(u8, u64)]) -> Vec<u8> {
     let mut w = Writer::default();
@@ -46,7 +46,7 @@ pub fn indexed(descriptor: &Descriptor) -> bool {
     descriptor.columns.iter().any(|column| column.indexed)
 }
 
-pub(crate) struct Counts {
+pub struct Counts {
     table: u32,
     held: BTreeMap<(u8, u64), i64>,
 }
@@ -97,7 +97,7 @@ pub fn index_of(bytes: &[u8]) -> Result<Vec<(u8, u64)>, CodecError> {
     r.list(|r| Ok((r.u8()?, r.u64()?)))
 }
 
-pub fn index_matches(bytes: &[u8], mut pred: impl FnMut(u8, u64) -> bool) -> Result<bool, CodecError> {
+pub(crate) fn index_matches(bytes: &[u8], mut pred: impl FnMut(u8, u64) -> bool) -> Result<bool, CodecError> {
     let mut r = Reader::new(bytes);
     let len = usize::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?;
     let mut matched = false;
@@ -143,21 +143,21 @@ pub fn kinds(fields: &[Option<u16>], keyed: bool) -> Vec<ColumnKind> {
     kinds
 }
 
-pub fn amended_kinds(fields: &[Option<u16>], keyed: bool) -> Vec<ColumnKind> {
+pub(crate) fn amended_kinds(fields: &[Option<u16>], keyed: bool) -> Vec<ColumnKind> {
     let mut kinds = vec![ColumnKind::Number, ColumnKind::Number];
     kinds.extend(self::kinds(fields, keyed));
     kinds
 }
 
-pub fn names_children(decl: &Decl) -> bool {
+pub(crate) fn names_children(decl: &Decl) -> bool {
     crate::named::naming_of(decl.name).is_some_and(|naming| naming.child.is_some())
 }
 
-pub fn child_fields(descriptor: &Descriptor, decl: &Decl) -> Vec<Option<u16>> {
+pub(crate) fn child_fields(descriptor: &Descriptor, decl: &Decl) -> Vec<Option<u16>> {
     if keyed(decl) { descriptor.columns.iter().enumerate().map(|(at, column)| u16::try_from(at).ok().filter(|_| !column.parent_only)).collect() } else { fields(descriptor, decl) }
 }
 
-pub fn child_kinds(child_fields: &[Option<u16>], keyed: bool) -> Vec<ColumnKind> {
+pub(crate) fn child_kinds(child_fields: &[Option<u16>], keyed: bool) -> Vec<ColumnKind> {
     let mut kinds = vec![ColumnKind::Number, ColumnKind::Number];
     kinds.extend(child_fields.iter().flatten().map(|_| ColumnKind::Bytes));
     if keyed {
@@ -166,7 +166,7 @@ pub fn child_kinds(child_fields: &[Option<u16>], keyed: bool) -> Vec<ColumnKind>
     kinds
 }
 
-pub fn child_named_at(descriptor: &Descriptor, decl: &Decl, key: &NameKey) -> Option<Vec<usize>> {
+pub(crate) fn child_named_at(descriptor: &Descriptor, decl: &Decl, key: &NameKey) -> Option<Vec<usize>> {
     let child = crate::named::naming_of(decl.name)?.child?;
     (child.columns)(key)?.iter().map(|column| descriptor.columns.iter().position(|spec| spec.key == *column)).collect()
 }
@@ -278,7 +278,7 @@ impl Inherit {
     }
 }
 
-pub(crate) struct LogWriter {
+pub struct LogWriter {
     table: u32,
     children: u32,
     fields: Vec<Option<u16>>,
@@ -542,7 +542,7 @@ fn counted(light: &Light) -> Light {
     }
 }
 
-pub(crate) struct CountsWriter {
+pub struct CountsWriter {
     counts: Counts,
     held: BTreeMap<(i32, u64), Vec<(u8, u64)>>,
     light: Light,
@@ -614,7 +614,7 @@ impl CountsWriter {
     }
 }
 
-pub const NEVER_AMENDED: &str = "Never amended";
+pub(crate) const NEVER_AMENDED: &str = "Never amended";
 
 fn grow(index: &mut Vec<(u8, u64)>, amendment: &log::Amendment) -> Vec<(u8, u64)> {
     let mut gained = Vec::new();

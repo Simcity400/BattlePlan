@@ -7,8 +7,9 @@ mod label;
 mod os;
 mod verify;
 
-pub use channel::{Channel, load_from, load_in, path_from, path_in, save_in};
-pub use feed::{Highlight, Pull, ReleaseNotes};
+pub use channel::{Channel, load_from, load_in, path_in, save_in};
+pub use feed::Highlight;
+pub(crate) use feed::ReleaseNotes;
 pub use os::restart_into_update;
 #[cfg(windows)]
 pub use os::{control, refused_during_setup, saving, session};
@@ -304,7 +305,7 @@ pub fn prepare_in(role: Role, host: Arc<dyn Host>, data_dir: PathBuf) -> Service
 }
 
 impl Service {
-    pub fn with_data_dir(mut self, data_dir: PathBuf) -> Self {
+    pub(crate) fn with_data_dir(mut self, data_dir: PathBuf) -> Self {
         self.data_dir = Some(data_dir);
         self
     }

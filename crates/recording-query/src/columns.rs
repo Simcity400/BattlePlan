@@ -16,7 +16,7 @@ fn invalid(what: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what.into())
 }
 
-pub fn table_field<'a>(
+pub(crate) fn table_field<'a>(
     id: TableId,
     table: &TableView<'a>,
     slot: u32,
@@ -26,7 +26,7 @@ pub fn table_field<'a>(
     field(table, slot, column, format).map(|read| check_table_field(id, column, read))
 }
 
-pub fn check_table_field(id: TableId, column: usize, read: Field<'_>) -> Field<'_> {
+pub(crate) fn check_table_field(id: TableId, column: usize, read: Field<'_>) -> Field<'_> {
     if let Field::Opaque(Opaque::Encoded(bytes, _)) = read
         && matches!(id, TableId::CountryAppearance | TableId::ReservedCountryNaming)
         && id.field_name(column) == Some("original_tag")
@@ -55,7 +55,7 @@ pub fn field<'a>(
     value_field(kind, table.value(column, slot), |id| table.string(id), format)
 }
 
-pub fn value_field<'a>(
+pub(crate) fn value_field<'a>(
     kind: Kind,
     value: Value<'a>,
     string: impl FnOnce(u32) -> Option<&'a [u8]>,
@@ -142,7 +142,7 @@ pub fn cells_view(
     })
 }
 
-pub fn cells_rows(
+pub(crate) fn cells_rows(
     id: TableId,
     table: &TableView<'_>,
     keyed: &[(u128, u32)],
@@ -151,7 +151,7 @@ pub fn cells_rows(
     cells_rows_of(id, table, keyed, format, id.full_mask())
 }
 
-pub fn cells_rows_of(
+pub(crate) fn cells_rows_of(
     id: TableId,
     table: &TableView<'_>,
     keyed: &[(u128, u32)],
@@ -164,7 +164,7 @@ pub fn cells_rows_of(
     })
 }
 
-pub fn rows_of_fields<'a>(
+pub(crate) fn rows_of_fields<'a>(
     id: TableId,
     keys: &[u128],
     fields: u64,
@@ -207,15 +207,12 @@ fn refusal<'a>(
 }
 
 #[derive(Debug)]
-pub struct Unsayable {
+pub(crate) struct Unsayable {
     pub table: TableId,
     pub field: String,
 }
 
 impl Unsayable {
-    pub fn of(error: &io::Error) -> Option<&Self> {
-        error.get_ref().and_then(|inner| inner.downcast_ref::<Self>())
-    }
 }
 
 impl std::fmt::Display for Unsayable {

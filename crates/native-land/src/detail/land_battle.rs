@@ -32,17 +32,17 @@ use dataset::source::u32_of;
 pub const COL_KEY: usize = 0;
 pub const COL_COMBAT: usize = 1;
 pub const COL_START: usize = 2;
-pub const COL_START_EXACT: usize = 3;
+pub(crate) const COL_START_EXACT: usize = 3;
 pub const COL_END: usize = 4;
 pub const COL_END_SEEN: usize = 5;
 pub const COL_PROVINCE: usize = 6;
 pub const COL_PLACE: usize = 7;
-pub const COL_TERRAIN: usize = 8;
+pub(crate) const COL_TERRAIN: usize = 8;
 pub const COL_RESULT: usize = 9;
 pub const COL_ATTACKERS: usize = 10;
 pub const COL_DEFENDERS: usize = 11;
-pub const COL_PEAK_DIVISIONS: usize = 12;
-pub const COL_MISSING_NOTES: usize = 13;
+pub(crate) const COL_PEAK_DIVISIONS: usize = 12;
+pub(crate) const COL_MISSING_NOTES: usize = 13;
 const COLUMN_COUNT: usize = 14;
 
 const CHILD_RUN: &str = "run";
@@ -1492,7 +1492,7 @@ where
     Ok((matched, gaps))
 }
 
-pub fn decode_course(occurrences: &[Occurrence], key: LandBattleKey, as_of_hour: i32, dark_runs: &[HourSpan]) -> Option<LandBattleCourse> {
+pub(crate) fn decode_course(occurrences: &[Occurrence], key: LandBattleKey, as_of_hour: i32, dark_runs: &[HourSpan]) -> Option<LandBattleCourse> {
     let last = occurrences.last()?;
     let cells = &last.cells;
     let start_hour = match cells.get(COL_START) {

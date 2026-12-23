@@ -6,8 +6,8 @@ use crate::fixed::{Fixed, NumberError, Overflow, Ratio};
 
 pub const NOT_READ: &str = "Not read yet";
 pub const NO_VALUE: &str = "No value";
-pub const NOTHING_TO_DIVIDE_BY: &str = "Nothing to divide by.";
-pub const TOTAL_IS_ZERO: &str = "The total is zero.";
+pub(crate) const NOTHING_TO_DIVIDE_BY: &str = "Nothing to divide by.";
+pub(crate) const TOTAL_IS_ZERO: &str = "The total is zero.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ValueError {

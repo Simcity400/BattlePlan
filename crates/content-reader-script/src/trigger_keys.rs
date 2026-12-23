@@ -4,10 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use content_reader_parser::parser::Item;
 use crate::{scope::Scope, scripted_trigger_grammar::{Lookup, ScriptedTriggers, Template}};
-pub static REGISTERED_TRIGGERS: RuntimeTable<&'static [(u32, &'static str)]> =
+pub(crate) static REGISTERED_TRIGGERS: RuntimeTable<&'static [(u32, &'static str)]> =
     RuntimeTable::new(|| view(|tables| &tables.registries, |table| &table.triggers[..]));
 pub use engine_executable::executable_tables::TriggerReader as Reader;
-pub static TRIGGER_CLASSES: RuntimeTable<&'static [(u32, u32, Reader)]> = RuntimeTable::new(|| {
+pub(crate) static TRIGGER_CLASSES: RuntimeTable<&'static [(u32, u32, Reader)]> = RuntimeTable::new(|| {
     view(
         |tables| &tables.registries,
         |table| &table.trigger_classes[..],
@@ -441,7 +441,7 @@ pub fn registered_trigger(text: &[u8]) -> Result<Option<u32>, String> {
     Ok(lookup_name_table(table, &TRIGGER_NAME_INDEX, &LOCAL_TRIGGER_NAME_INDEX, text))
 }
 
-pub fn registered_trigger_name(token: u32) -> Result<Option<&'static str>, String> {
+pub(crate) fn registered_trigger_name(token: u32) -> Result<Option<&'static str>, String> {
     let table = *crate::registry_view(&REGISTERED_TRIGGERS)?;
     Ok(table.iter().find(|(id, _)| *id == token).map(|&(_, name)| name))
 }

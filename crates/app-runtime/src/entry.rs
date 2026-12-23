@@ -283,7 +283,7 @@ fn encoder_worker(_: Vec<OsString>) -> u8 {
 
 const COMMANDS: [(&str, bool, Command); 1] = [(video_export::mf_worker::WORKER_ARG, false, encoder_worker)];
 
-pub fn is_agent_command(first: &std::ffi::OsStr) -> bool {
+pub(crate) fn is_agent_command(first: &std::ffi::OsStr) -> bool {
     let Some(first) = first.to_str() else { return false };
     matches!(first, "export-video" | "help" | crate::agent::host::COMMAND) || app_agent::registry::COMMANDS.iter().any(|command| command.words()[0] == first)
 }

@@ -2,14 +2,12 @@ use std::collections::HashMap;
 
 pub const SCALE: i32 = 100_000;
 pub const ONE: i64 = 100_000;
-pub const SHARE_BPS_MAX: i64 = 10_000;
 pub const CONTROL_CONTESTED: u8 = 0;
 pub const CONTROL_FRIENDLY: u8 = 1;
 pub const CONTROL_ENEMY: u8 = 2;
 pub const NEGATIVE_SCORE: &str = "A naval dominance score is negative, so no share in 0..=100% is defined";
-pub const INCOMPLETE_ROSTER: &str = "country diplomacy roster ordinal is incomplete";
-pub const UNRECORDED_SCORES: &str = "A region's naval scores are not recorded on this day";
-pub const DIVISION_OVERFLOW: &str = "native regional dominance division overflows";
+pub(crate) const INCOMPLETE_ROSTER: &str = "country diplomacy roster ordinal is incomplete";
+pub(crate) const DIVISION_OVERFLOW: &str = "native regional dominance division overflows";
 
 pub fn dominance_value(minimum: i64, ratio: i64) -> i64 {
     let (scaled, remaining) = if ratio < ONE {
@@ -73,18 +71,6 @@ pub fn is_idle(friendly: i64, enemy: i64) -> bool {
     friendly <= 0 && enemy <= 0
 }
 
-pub fn dominance_share_bps(friendly: i64, enemy: i64) -> Result<Option<i64>, &'static str> {
-    if friendly < 0 || enemy < 0 {
-        return Err(NEGATIVE_SCORE);
-    }
-    let total = i128::from(friendly) + i128::from(enemy);
-    if total == 0 {
-        return Ok(None);
-    }
-    let bps = (i128::from(friendly) * i128::from(SHARE_BPS_MAX)) / total;
-    Ok(Some(bps as i64))
-}
-
 pub fn mission_ships_for_ledger(task_forces: &[u64], tf_ships: &HashMap<u64, i32>) -> i32 {
     task_forces
         .iter()
@@ -98,17 +84,4 @@ pub fn check_roster_ordinals(entries: &mut [(u32, u32)]) -> Result<Vec<u32>, &'s
         return Err(INCOMPLETE_ROSTER);
     }
     Ok(entries.iter().map(|&(_, other)| other).collect())
-}
-
-pub fn ranked_regions(at_hour: impl Iterator<Item = (u32, Option<i128>)>) -> Result<Vec<u32>, &'static str> {
-    let mut order: Vec<(u32, i128)> = Vec::new();
-    for (id, score) in at_hour {
-        match score {
-            None => return Err(UNRECORDED_SCORES),
-            Some(score) if score > 0 => order.push((id, score)),
-            Some(_) => {}
-        }
-    }
-    order.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    Ok(order.into_iter().map(|(id, _)| id).collect())
 }

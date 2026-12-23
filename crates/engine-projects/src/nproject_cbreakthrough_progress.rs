@@ -252,7 +252,7 @@ fn walk_with_sentinel(
     result.unwrap_or_else(|reason| Outcome::Unavailable { reason })
 }
 
-pub fn walk_status_buffer(
+pub(crate) fn walk_status_buffer(
     memory: &impl Memory,
     base: usize,
     status: usize,
@@ -267,7 +267,7 @@ pub fn walk_status_buffer(
     walk_progress_buffer(memory, base, address, owner, output)
 }
 
-pub fn walk_progress_buffer(
+pub(crate) fn walk_progress_buffer(
     memory: &impl Memory,
     base: usize,
     address: usize,

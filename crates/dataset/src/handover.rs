@@ -190,15 +190,15 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
         self.map.is_empty()
     }
 
-    pub fn is_tracking(&self) -> bool {
+    pub(crate) fn is_tracking(&self) -> bool {
         self.told.is_some()
     }
 
-    pub fn has_pending_told(&self) -> bool {
+    pub(crate) fn has_pending_told(&self) -> bool {
         self.told.as_ref().is_some_and(|t| !t.was.is_empty())
     }
 
-    pub fn any_dirty_val(&self, f: impl Fn(&V) -> bool) -> bool {
+    pub(crate) fn any_dirty_val(&self, f: impl Fn(&V) -> bool) -> bool {
         let Some(told) = &self.told else {
             return false;
         };
@@ -207,7 +207,7 @@ impl<K: StateKey + Ord + Debug, V: Clone + PartialEq> Kept<K, V> {
         })
     }
 
-    pub fn has_dirty(&self) -> bool {
+    pub(crate) fn has_dirty(&self) -> bool {
         self.told.as_ref().is_some_and(|t| !t.was.is_empty()) || !self.fresh.is_empty() || !self.gone.is_empty()
     }
 

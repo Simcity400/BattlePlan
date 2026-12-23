@@ -81,13 +81,13 @@ impl Default for PendingSources {
     }
 }
 impl PendingSources {
-    pub fn constants_mask(
+    pub(crate) fn constants_mask(
         &mut self, mask: u32, view: usize, scratch: &Scratch,
         instance: usize, node: usize,
     ) {
         self.constants_mask_at(mask, view, scratch.current, scratch.pixel, instance, node);
     }
-    pub fn constants_mask_at(
+    pub(crate) fn constants_mask_at(
         &mut self, mask: u32, view: usize, current: usize, pixel: Option<usize>,
         instance: usize, node: usize,
     ) {
@@ -108,7 +108,7 @@ impl PendingSources {
         self.state.frame = Some(view);
         self.state.grid |= mask & (1 << 5) != 0;
     }
-    pub fn resolve_with<'a>(&self, bytes: impl Fn(Source) -> &'a [u8]) -> Constants<'a> {
+    pub(crate) fn resolve_with<'a>(&self, bytes: impl Fn(Source) -> &'a [u8]) -> Constants<'a> {
         std::array::from_fn(|slot| self.sources[slot].map(&bytes))
     }
     pub fn resolve<'a>(

@@ -141,7 +141,7 @@ impl Observations {
             + crate::raw_memory::vector_bytes(&self.hints)
     }
 
-    pub fn release_buffers(&mut self) {
+    pub(crate) fn release_buffers(&mut self) {
         self.controls = Vec::new();
         self.expected = Vec::new();
         self.hints = Vec::new();
@@ -210,7 +210,7 @@ pub enum Attempt {
 }
 
 #[derive(Debug)]
-pub struct CapturePlan<const N: usize> {
+pub(crate) struct CapturePlan<const N: usize> {
     pub enabled: bool,
     pub scattered: bool,
     pub active: bool,
@@ -275,7 +275,7 @@ impl<const N: usize> CapturePlan<N> {
         self.sealed = false;
     }
 
-    pub fn note_execution(&mut self, completed: usize, failed: bool) {
+    pub(crate) fn note_execution(&mut self, completed: usize, failed: bool) {
         EXECUTIONS.fetch_add(1, Ordering::Relaxed);
         PLANNED_READS.fetch_add((completed + usize::from(failed)) as u64, Ordering::Relaxed);
         if let Some(compiled) = &self.compiled {
@@ -289,7 +289,7 @@ impl<const N: usize> CapturePlan<N> {
         }
     }
 
-    pub fn note_backend_elapsed(elapsed: std::time::Duration) {
+    pub(crate) fn note_backend_elapsed(elapsed: std::time::Duration) {
         BACKEND_NS.fetch_add(
             elapsed.as_nanos().min(u64::MAX as u128) as u64,
             Ordering::Relaxed,

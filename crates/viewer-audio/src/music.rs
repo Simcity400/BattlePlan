@@ -5,8 +5,8 @@ use std::{
     sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
 };
 
-pub const CHUNK_SAMPLES: usize = crate::engine::RATE as usize / 2;
-pub const CHUNKS_AHEAD: usize = 4;
+pub(crate) const CHUNK_SAMPLES: usize = crate::engine::RATE as usize / 2;
+pub(crate) const CHUNKS_AHEAD: usize = 4;
 const FIXED_POINT: f32 = 100_000.0;
 const LEAST_WEIGHT: f32 = 0.001;
 const DISABLED_WEIGHT: i64 = -100_000;
@@ -23,7 +23,7 @@ impl std::fmt::Debug for TrackStream {
     }
 }
 
-pub fn track_channel() -> (SyncSender<Chunk>, TrackStream) {
+pub(crate) fn track_channel() -> (SyncSender<Chunk>, TrackStream) {
     let (sender, chunks) = mpsc::sync_channel(CHUNKS_AHEAD);
     (sender, TrackStream { chunks })
 }
@@ -198,7 +198,7 @@ impl Player {
         Some(&music.tracks[track].name)
     }
 
-    pub fn take_wanted(&mut self) -> Option<usize> {
+    pub(crate) fn take_wanted(&mut self) -> Option<usize> {
         self.wanted.take()
     }
 
@@ -219,7 +219,7 @@ impl Player {
         self.wanted = None;
     }
 
-    pub fn forget_history(&mut self) {
+    pub(crate) fn forget_history(&mut self) {
         self.history.clear();
     }
 

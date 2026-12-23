@@ -20,7 +20,7 @@ pub const CHOOSE: &str = "Choose a country to see its doctrines.";
 const PER_DAY: &str = "/Day";
 const COMPLETE: &str = "Complete";
 
-pub static DOCTRINE_FOLDER_CHOICES: Choices = Choices {
+pub(crate) static DOCTRINE_FOLDER_CHOICES: Choices = Choices {
     dataset: &DOCTRINE_FOLDERS,
     key: "",
     label: NAME.key,
@@ -32,7 +32,7 @@ pub static DOCTRINE_FOLDER_CHOICES: Choices = Choices {
     unset: Unset::Every,
 };
 
-pub const FOLDERS_OPTION: OptionSpec = OptionSpec {
+pub(crate) const FOLDERS_OPTION: OptionSpec = OptionSpec {
     name: "folders",
     label: "Folders",
     kind: OptionKind::Rows(&DOCTRINE_FOLDER_CHOICES),

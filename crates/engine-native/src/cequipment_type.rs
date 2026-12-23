@@ -8,10 +8,10 @@ pub const STATS_BASE: usize = 0x148;
 pub const MAX_STRENGTH_FACTOR: usize = STATS_BASE
     + engine_reference_values::native_values::equipment_variant::MAX_STRENGTH_FACTOR_NATIVE * 8;
 pub const BUILD_COST_IC: usize = 0x3b0;
-pub const MODULE_ADD_MULTIPLIERS: usize = 0x3c0;
-pub const MODULE_MULT_MULTIPLIERS: usize = 0x3e0;
-pub const RELIABILITY_BONUSES: usize = 0x408;
-pub const RELIABILITY_BONUS_COUNT: usize = 0x414;
+pub(crate) const MODULE_ADD_MULTIPLIERS: usize = 0x3c0;
+pub(crate) const MODULE_MULT_MULTIPLIERS: usize = 0x3e0;
+pub(crate) const RELIABILITY_BONUSES: usize = 0x408;
+pub(crate) const RELIABILITY_BONUS_COUNT: usize = 0x414;
 const _: () = assert!(STATS_BASE + 77 * 8 == BUILD_COST_IC);
 pub const ACTIVE: usize = 0x10;
 pub const NAME: usize = 0x18;

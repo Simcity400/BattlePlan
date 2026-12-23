@@ -2,9 +2,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use engine_allocation::zstd::{Compressor, Decompressor, Holder};
-
-static ZSTD_COMPACT: Holder = Holder::new("zstd: compact store");
+use engine_allocation::zstd::{Compressor, Decompressor};
 
 thread_local! {
     static ZSTD_COMP: RefCell<Option<Compressor>> = const { RefCell::new(None) };
@@ -12,7 +10,7 @@ thread_local! {
 }
 
 fn new_compact_compressor() -> Option<Compressor> {
-    let mut c = Compressor::new(&ZSTD_COMPACT, 1).ok()?;
+    let mut c = Compressor::new(1).ok()?;
     let _ = c.cap_window(1, 15);
     Some(c)
 }
@@ -41,7 +39,7 @@ pub(crate) fn zstd_decompress_block(stored: &[u8], raw_len: usize) -> Vec<u8> {
     let kept = ZSTD_DECOMP.try_with(|held| {
         let mut held = held.try_borrow_mut().ok()?;
         if held.is_none() {
-            *held = Decompressor::new(&ZSTD_COMPACT).ok();
+            *held = Decompressor::new().ok();
         }
         let mut out = Vec::with_capacity(raw_len);
         held.as_mut()?.decompress_append(stored, &mut out).ok()?;
@@ -50,7 +48,7 @@ pub(crate) fn zstd_decompress_block(stored: &[u8], raw_len: usize) -> Vec<u8> {
     match kept.ok().flatten() {
         Some(done) => done,
         None => {
-            let mut d = Decompressor::new(&ZSTD_COMPACT).expect("zstd decompressor");
+            let mut d = Decompressor::new().expect("zstd decompressor");
             let mut out = Vec::with_capacity(raw_len);
             d.decompress_append(stored, &mut out).expect("valid frozen compact block");
             out

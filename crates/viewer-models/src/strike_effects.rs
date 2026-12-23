@@ -6,12 +6,12 @@ use std::{collections::BTreeMap, io, sync::Arc};
 use viewer_gpu::{camera::Camera, province_admission::Admission};
 use dashboard_tables::table_access::{Available, rows};
 
-pub const NUCLEAR_ENTITY: &str = "nuke_entity";
-pub const THERMONUCLEAR_ENTITY: &str = "nuke_big_entity";
-pub const THERMONUCLEAR_TYPE: u32 = 1;
-pub const CRITICAL_BOMBARDMENT_ENTITY: &str = "missile_explosion_entity_small";
-pub const MISSILE_EXPLOSION_ENTITY: &str = "missile_explosion_entity";
-pub const IMPACT_STATE: &str = "attack";
+pub(crate) const NUCLEAR_ENTITY: &str = "nuke_entity";
+pub(crate) const THERMONUCLEAR_ENTITY: &str = "nuke_big_entity";
+pub(crate) const THERMONUCLEAR_TYPE: u32 = 1;
+pub(crate) const CRITICAL_BOMBARDMENT_ENTITY: &str = "missile_explosion_entity_small";
+pub(crate) const MISSILE_EXPLOSION_ENTITY: &str = "missile_explosion_entity";
+pub(crate) const IMPACT_STATE: &str = "attack";
 const SEED: u32 = 0x4e55_4b45;
 const BOMBARDMENT_SEED: u32 = 0x4352_4954;
 const MISSILE_SEED: u32 = 0x4d49_5353;

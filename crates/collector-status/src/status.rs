@@ -108,32 +108,6 @@ where
 #[derive(Clone)]
 pub struct DebugValue<T>(pub T);
 
-pub struct LossyBytes<'a>(pub &'a [u8]);
-impl fmt::Display for LossyBytes<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut bytes = self.0;
-        while !bytes.is_empty() {
-            match std::str::from_utf8(bytes) {
-                Ok(text) => return formatter.write_str(text),
-                Err(error) => {
-                    formatter.write_str(unsafe {
-                        std::str::from_utf8_unchecked(&bytes[..error.valid_up_to()])
-                    })?;
-                    formatter.write_str("\u{fffd}")?;
-                    bytes = error
-                        .error_len()
-                        .map_or(&[], |len| &bytes[error.valid_up_to() + len..]);
-                }
-            }
-        }
-        Ok(())
-    }
-}
-impl Serialize for LossyBytes<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
-    }
-}
 impl<T: fmt::Debug> fmt::Display for DebugValue<T> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)

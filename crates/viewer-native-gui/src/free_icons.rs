@@ -13,7 +13,7 @@ pub struct Present {
 }
 
 impl Present {
-    pub fn unscale(&self, point: [f32; 2]) -> [f32; 2] {
+    pub(crate) fn unscale(&self, point: [f32; 2]) -> [f32; 2] {
         [0, 1].map(|axis| self.pivot[axis] + (point[axis] - self.pivot[axis]) / self.scale)
     }
 
@@ -22,15 +22,15 @@ impl Present {
     }
 }
 
-pub const SHRINK_FROM: f32 = 0.05;
-pub const SHRINK_TO: f32 = 0.6;
-pub const SMALLEST: f32 = 0.6;
-pub const FADE_SPAN: f32 = 0.2;
-pub const SIGHT_BAND: f32 = 0.25;
-pub const SIGHT_BAND_GROWTH: f32 = 0.002;
-pub const SIGHT_LIFT: f32 = 0.5;
-pub const SIGHT_SKIP: f32 = 1.0;
-pub const HIT_ALPHA: f32 = 0.5;
+pub(crate) const SHRINK_FROM: f32 = 0.05;
+pub(crate) const SHRINK_TO: f32 = 0.6;
+pub(crate) const SMALLEST: f32 = 0.6;
+pub(crate) const FADE_SPAN: f32 = 0.2;
+pub(crate) const SIGHT_BAND: f32 = 0.25;
+pub(crate) const SIGHT_BAND_GROWTH: f32 = 0.002;
+pub(crate) const SIGHT_LIFT: f32 = 0.5;
+pub(crate) const SIGHT_SKIP: f32 = 1.0;
+pub(crate) const HIT_ALPHA: f32 = 0.5;
 const DRAWN_ALPHA: f32 = 1.0 / 255.0;
 
 #[derive(Clone, Copy)]

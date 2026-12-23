@@ -29,10 +29,6 @@ impl Reach {
         Self { at_least: length(px), ..self }
     }
 
-    pub fn span_x(self, x0: f32, x1: f32) -> Self {
-        Self { span_x: span(x0, x1), ..self }
-    }
-
     pub fn span_y(self, y0: f32, y1: f32) -> Self {
         Self { span_y: span(y0, y1), ..self }
     }

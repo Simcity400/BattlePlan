@@ -19,7 +19,7 @@ use engine_sites::Rva;
 
 pub const AVAILABLE: u8 = 1;
 pub const UNDECIDED: u8 = 2;
-pub const STOCK_SCALE: i64 = 100_000;
+pub(crate) const STOCK_SCALE: i64 = 100_000;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {
@@ -54,7 +54,7 @@ const KIND_LAYOUT: PosternLayout = PosternLayout::new(
     KIND_STRIDE,
 );
 
-pub fn normalized_category(mask: u64) -> u64 {
+pub(crate) fn normalized_category(mask: u64) -> u64 {
     if mask & cequipment_type::SHIP_MASK == 0 {
         return mask;
     }

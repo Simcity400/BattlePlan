@@ -1,3 +1,6 @@
+use crate::executable_tables::auxiliary::rip_target;
+use crate::executable_tables::auxiliary::mask;
+use crate::executable_tables::auxiliary::placement;
 use super::{
     pe::{Anchor, Hashed, PeImage},
     verified_1_20,
@@ -340,7 +343,8 @@ impl CursorTable {
         Self { slots, bindings }
     }
 
-    pub fn from_raw_paths(
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn from_raw_paths(
         raw: impl IntoIterator<Item = String>,
         capacity: usize,
         bindings: impl IntoIterator<Item = (CursorAction, u32)>,
@@ -2399,12 +2403,6 @@ fn call_target(image: &PeImage, i: &Instruction) -> Option<u32> {
         .flatten()
 }
 
-fn rip_target(image: &PeImage, i: &Instruction) -> Option<u32> {
-    i.is_ip_rel_memory_operand()
-        .then(|| image.va_to_rva(i.ip_rel_memory_address()).ok())
-        .flatten()
-}
-
 fn immediate(i: &Instruction, operand: u32) -> io::Result<u64> {
     if matches!(
         i.op_kind(operand),
@@ -2433,14 +2431,6 @@ fn operand_width(i: &Instruction, operand: u32) -> io::Result<usize> {
         return Err(invalid("unsupported operand width"));
     }
     Ok(width)
-}
-
-fn mask(width: usize) -> u64 {
-    if width == 8 {
-        u64::MAX
-    } else {
-        (1_u64 << (width * 8)) - 1
-    }
 }
 
 fn signed(value: u64, width: usize) -> i64 {
@@ -2501,18 +2491,6 @@ impl Registers {
         let full = register.full_register();
         self.0.retain(|(entry, ..)| *entry != full);
     }
-}
-
-fn placement(register: Register) -> (u32, usize) {
-    let shift = if matches!(
-        register,
-        Register::AH | Register::BH | Register::CH | Register::DH
-    ) {
-        8
-    } else {
-        0
-    };
-    (shift, register.size())
 }
 
 fn register_value(regs: &Registers, register: Register) -> io::Result<u64> {

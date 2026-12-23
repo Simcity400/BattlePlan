@@ -19,7 +19,7 @@ pub const NEW: u32 = 0;
 pub const REFIT: u32 = 1;
 pub const REPAIR: u32 = 2;
 pub const UNRECORDED: u32 = 3;
-pub const CONVERTED: u32 = 4;
+pub(crate) const CONVERTED: u32 = 4;
 
 const fn ic(key: &'static str, label: &'static str, meaning: &'static str) -> ColumnSpec {
     ColumnSpec::new(key, CellKind::Value, meaning).label(label).decimals(5).unit("IC")
@@ -237,7 +237,7 @@ const REPAIRS: u8 = handover::OWN + 5;
 const CARRIED: u8 = handover::OWN + 6;
 const UNCOUNTED: u8 = handover::OWN + 7;
 pub const CLAIMED: [u8; 9] = [SCALARS, LAST, LAST_CTX, BASE, BASE_CTX, REPAIRS, CARRIED, UNCOUNTED, UNCOUNTED + 1];
-pub const KEPT_CLAIMED: [u8; 7] = [SCALARS, BASE, BASE_CTX, REPAIRS, CARRIED, UNCOUNTED, UNCOUNTED + 1];
+pub(crate) const KEPT_CLAIMED: [u8; 7] = [SCALARS, BASE, BASE_CTX, REPAIRS, CARRIED, UNCOUNTED, UNCOUNTED + 1];
 pub const FIRST_FREE: u8 = UNCOUNTED + dataset::uncounted::Uncounted::PARTS;
 
 pub type Tally = BTreeMap<(u32, u32), Amount>;
@@ -803,7 +803,7 @@ impl Counting {
         }
     }
 
-    pub fn repeat_repairs(&mut self, hours: u32) {
+    pub(crate) fn repeat_repairs(&mut self, hours: u32) {
         if hours == 0 || self.scope != Scope::Dockyards || self.repairs_all.is_some() || !self.repair_rates_ready {
             return;
         }
@@ -896,15 +896,15 @@ impl Counting {
         &self.holding
     }
 
-    pub fn cached_tally(&self) -> &Tally {
+    pub(crate) fn cached_tally(&self) -> &Tally {
         &self.cached_tally
     }
 
-    pub fn month_unknown(&self) -> Option<Arc<str>> {
+    pub(crate) fn month_unknown(&self) -> Option<Arc<str>> {
         self.base_all.as_ref().or(self.carried_all.as_ref()).or(self.last_all.as_ref()).cloned()
     }
 
-    pub fn counted_late(&self) -> Option<i64> {
+    pub(crate) fn counted_late(&self) -> Option<i64> {
         self.continued.or(self.observed).filter(|&since| since > self.month_first)
     }
 

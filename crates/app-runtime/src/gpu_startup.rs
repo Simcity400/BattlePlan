@@ -3,9 +3,9 @@ use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
-pub const CACHE_VERSION: u32 = 1;
-pub const CACHE_FILE: &str = "gpu-startup.json";
-pub const PIPELINE_CACHE_FILE: &str = "scene-pipeline-cache.bin";
+pub(crate) const CACHE_VERSION: u32 = 1;
+pub(crate) const CACHE_FILE: &str = "gpu-startup.json";
+pub(crate) const PIPELINE_CACHE_FILE: &str = "scene-pipeline-cache.bin";
 const PIPELINE_MAGIC: &[u8; 8] = b"BPPCA001";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,7 +55,7 @@ pub enum PreparedGpu {
     },
 }
 
-pub fn power_preference_key() -> String {
+pub(crate) fn power_preference_key() -> String {
     match wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance) {
         wgpu::PowerPreference::None => "none".to_owned(),
         wgpu::PowerPreference::LowPower => "low-power".to_owned(),
@@ -63,7 +63,7 @@ pub fn power_preference_key() -> String {
     }
 }
 
-pub fn parse_pci_ven_dev(matching_device_id: &str) -> Option<(u32, u32)> {
+pub(crate) fn parse_pci_ven_dev(matching_device_id: &str) -> Option<(u32, u32)> {
     let lower = matching_device_id.to_ascii_lowercase();
     let parse_hex = |marker: &str| -> Option<u32> {
         let start = lower.find(marker)? + marker.len();
@@ -73,7 +73,7 @@ pub fn parse_pci_ven_dev(matching_device_id: &str) -> Option<(u32, u32)> {
     Some((parse_hex("ven_")?, parse_hex("dev_")?))
 }
 
-pub fn parse_icd_library_path(manifest_path: &Path, json_bytes: &[u8]) -> Option<PathBuf> {
+pub(crate) fn parse_icd_library_path(manifest_path: &Path, json_bytes: &[u8]) -> Option<PathBuf> {
     let value: serde_json::Value = serde_json::from_slice(json_bytes).ok()?;
     let raw = value.get("ICD")?.get("library_path")?.as_str()?;
     if raw.is_empty() {
@@ -87,7 +87,7 @@ pub fn parse_icd_library_path(manifest_path: &Path, json_bytes: &[u8]) -> Option
     }
 }
 
-pub fn display_fingerprint(entries: &[DisplayAdapterEntry], extra_drivers: &[String]) -> String {
+pub(crate) fn display_fingerprint(entries: &[DisplayAdapterEntry], extra_drivers: &[String]) -> String {
     let mut sorted_entries: Vec<_> = entries.to_vec();
     sorted_entries.sort_by(|a, b| a.subkey.cmp(&b.subkey).then_with(|| a.driver_desc.cmp(&b.driver_desc)));
     let mut sorted_drivers: Vec<_> = extra_drivers.to_vec();
@@ -116,7 +116,7 @@ pub fn display_fingerprint(entries: &[DisplayAdapterEntry], extra_drivers: &[Str
     hasher.finalize().to_hex().to_string()
 }
 
-pub fn file_stamp(path: &Path) -> Option<FileStamp> {
+pub(crate) fn file_stamp(path: &Path) -> Option<FileStamp> {
     let meta = std::fs::metadata(path).ok()?;
     if !meta.is_file() {
         return None;
@@ -125,7 +125,7 @@ pub fn file_stamp(path: &Path) -> Option<FileStamp> {
     Some(FileStamp { path: path.to_path_buf(), len: meta.len(), mtime_ns })
 }
 
-pub fn validate_cached<'a>(
+pub(crate) fn validate_cached<'a>(
     cached: &'a CachedVulkanIcd,
     expected: &CacheKey,
     stat_fn: impl Fn(&Path) -> Option<FileStamp>,
@@ -142,7 +142,7 @@ pub fn validate_cached<'a>(
     Some(cached)
 }
 
-pub fn find_manifest_for_adapter(entries: &[DisplayAdapterEntry], vendor_id: u32, device_id: u32) -> Option<PathBuf> {
+pub(crate) fn find_manifest_for_adapter(entries: &[DisplayAdapterEntry], vendor_id: u32, device_id: u32) -> Option<PathBuf> {
     entries.iter().find_map(|entry| {
         let id = entry.matching_device_id.as_deref()?;
         let (ven, dev) = parse_pci_ven_dev(id)?;
@@ -159,7 +159,7 @@ pub fn read_cache(path: &Path) -> Option<CachedVulkanIcd> {
     serde_json::from_slice(&bytes).ok()
 }
 
-pub fn write_cache(path: &Path, entry: &CachedVulkanIcd) {
+pub(crate) fn write_cache(path: &Path, entry: &CachedVulkanIcd) {
     let Ok(bytes) = serde_json::to_vec_pretty(entry) else { return };
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -170,7 +170,7 @@ pub fn write_cache(path: &Path, entry: &CachedVulkanIcd) {
     }
 }
 
-pub fn shader_digest(sources: &[&str]) -> [u8; 32] {
+pub(crate) fn shader_digest(sources: &[&str]) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(PIPELINE_MAGIC);
     for source in sources {
@@ -180,7 +180,7 @@ pub fn shader_digest(sources: &[&str]) -> [u8; 32] {
     *hasher.finalize().as_bytes()
 }
 
-pub fn needs_record(prepared: &PreparedGpu, info: &wgpu::AdapterInfo) -> bool {
+pub(crate) fn needs_record(prepared: &PreparedGpu, info: &wgpu::AdapterInfo) -> bool {
     match prepared {
         PreparedGpu::Disabled => false,
         PreparedGpu::Cold { .. } => info.backend == wgpu::Backend::Vulkan && info.device_type != wgpu::DeviceType::Cpu,
@@ -223,7 +223,7 @@ fn texture_format_tag(format: wgpu::TextureFormat) -> u8 {
     }
 }
 
-pub fn pipeline_cache_key(info: &wgpu::AdapterInfo, format: wgpu::TextureFormat, shader_digest: [u8; 32]) -> [u8; 32] {
+pub(crate) fn pipeline_cache_key(info: &wgpu::AdapterInfo, format: wgpu::TextureFormat, shader_digest: [u8; 32]) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(PIPELINE_MAGIC);
     hasher.update(&shader_digest);
@@ -244,7 +244,7 @@ pub fn pipeline_cache_key(info: &wgpu::AdapterInfo, format: wgpu::TextureFormat,
     *hasher.finalize().as_bytes()
 }
 
-pub fn encode_pipeline_cache(key: [u8; 32], data: &[u8]) -> Vec<u8> {
+pub(crate) fn encode_pipeline_cache(key: [u8; 32], data: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(PIPELINE_MAGIC.len() + 32 + data.len());
     out.extend_from_slice(PIPELINE_MAGIC);
     out.extend_from_slice(&key);
@@ -252,7 +252,7 @@ pub fn encode_pipeline_cache(key: [u8; 32], data: &[u8]) -> Vec<u8> {
     out
 }
 
-pub fn decode_pipeline_cache<'a>(bytes: &'a [u8], expected_key: &[u8; 32]) -> Option<&'a [u8]> {
+pub(crate) fn decode_pipeline_cache<'a>(bytes: &'a [u8], expected_key: &[u8; 32]) -> Option<&'a [u8]> {
     let header_len = PIPELINE_MAGIC.len() + 32;
     if bytes.len() <= header_len || &bytes[..PIPELINE_MAGIC.len()] != PIPELINE_MAGIC {
         return None;
@@ -264,7 +264,7 @@ pub fn decode_pipeline_cache<'a>(bytes: &'a [u8], expected_key: &[u8; 32]) -> Op
 }
 
 
-pub fn save_pipeline_cache(cache_dir: &Path, info: &wgpu::AdapterInfo, format: wgpu::TextureFormat, shader_digest: [u8; 32], data: &[u8]) {
+pub(crate) fn save_pipeline_cache(cache_dir: &Path, info: &wgpu::AdapterInfo, format: wgpu::TextureFormat, shader_digest: [u8; 32], data: &[u8]) {
     if data.is_empty() {
         return;
     }
@@ -424,7 +424,7 @@ mod imp {
         })
     }
 
-    pub fn prepare_single_threaded(cache_dir: &Path) -> PreparedGpu {
+    pub(crate) fn prepare_single_threaded(cache_dir: &Path) -> PreparedGpu {
         if ["WGPU_BACKEND", "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_LOADER_DRIVERS_SELECT"]
             .into_iter()
             .any(user_set_env)
@@ -457,7 +457,7 @@ mod imp {
         PreparedGpu::Cold { cache_path, key, entries }
     }
 
-    pub fn record_after_open(prepared: &PreparedGpu, info: &wgpu::AdapterInfo) {
+    pub(crate) fn record_after_open(prepared: &PreparedGpu, info: &wgpu::AdapterInfo) {
         match prepared {
             PreparedGpu::Disabled => {}
             PreparedGpu::Cached { cache_path, expected_vendor, expected_device, .. } => {
@@ -503,11 +503,11 @@ mod imp {
 
     use super::PreparedGpu;
 
-    pub fn prepare_single_threaded(_cache_dir: &Path) -> PreparedGpu {
+    pub(crate) fn prepare_single_threaded(_cache_dir: &Path) -> PreparedGpu {
         PreparedGpu::Disabled
     }
 
-    pub fn record_after_open(_prepared: &PreparedGpu, _info: &wgpu::AdapterInfo) {}
+    pub(crate) fn record_after_open(_prepared: &PreparedGpu, _info: &wgpu::AdapterInfo) {}
 }
 
-pub use imp::{prepare_single_threaded, record_after_open};
+pub(crate) use imp::{prepare_single_threaded, record_after_open};

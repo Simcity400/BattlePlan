@@ -4,8 +4,6 @@ use engine_allocation as allocation;
 use engine_native_memory::{Memory, walk::Outcome};
 use engine_native_politics::ccountry_characters as native;
 
-pub const CARRY: bool = cfg!(feature = "character_record_changes");
-
 #[derive(Default)]
 pub struct Records {
     key: Option<Key>,

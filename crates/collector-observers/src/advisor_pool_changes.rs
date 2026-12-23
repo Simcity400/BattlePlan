@@ -188,8 +188,7 @@ impl Hooks {
     /// its hooks and quiesce native calls before releasing code or unloading.
     pub unsafe fn new(_memory: &impl Memory, base: usize) -> Result<Self, &'static str> {
         let mut hooks = Vec::new();
-        if cfg!(feature = "advisor_pool_changes")
-            && MUTATIONS[..UNAPPOINT]
+        if MUTATIONS[..UNAPPOINT]
                 .iter()
                 .all(|(site, _)| crate::located(base, site.rva).is_ok())
         {
@@ -263,7 +262,7 @@ fn observe() {
         .set_enabled(PATCHED.load(Ordering::SeqCst) && UNAPPOINT_FORWARDER.load(Ordering::SeqCst));
 }
 
-pub fn unappoint_forwarder(enabled: bool) {
+pub(crate) fn unappoint_forwarder(enabled: bool) {
     UNAPPOINT_FORWARDER.store(enabled, Ordering::SeqCst);
     observe();
 }

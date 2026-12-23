@@ -14,7 +14,7 @@ use crate::contributions::{ACTIVE, AS_OF, ATTACKS, CONTRIBUTIONS, MEASURE_COLUMN
 use crate::war_history::{DEFENDER, INSTIGATOR, KIND, LABEL, VIEWPOINT, WAR_LABELS, WAR_ROW};
 pub use views::history::data_paint;
 
-pub static WAR_CHOICES: Choices = Choices {
+pub(crate) static WAR_CHOICES: Choices = Choices {
     dataset: &WAR_LABELS,
     key: WAR.key,
     label: LABEL.key,
@@ -26,11 +26,9 @@ pub static WAR_CHOICES: Choices = Choices {
     unset: Unset::Choose,
 };
 
-pub const WAR_OPTION: OptionSpec = OptionSpec { name: "war", label: "War", kind: OptionKind::Row(&WAR_CHOICES) };
+pub(crate) const WAR_OPTION: OptionSpec = OptionSpec { name: "war", label: "War", kind: OptionKind::Row(&WAR_CHOICES) };
 
 pub const READS: &[Read] = &[Read { dataset: &CONTRIBUTIONS, params: &[] }, Read { dataset: &WAR_LABELS, params: &[] }, views::series::HOLDERS];
-
-pub const NO_WAR: &str = "The player's country has fought in no war up to this hour, and only its wars are recorded";
 
 pub fn player_name(slot: Option<u32>, labels: &views::series::Labels) -> Option<String> {
     labels.who(u64::from(slot?)).0.text().map(|name| name.as_str().to_owned())
@@ -82,7 +80,7 @@ struct GroupedWar {
     sides: [SideData; 2],
 }
 
-pub fn as_of_text(as_of: i32, hour: i32) -> Option<String> {
+pub(crate) fn as_of_text(as_of: i32, hour: i32) -> Option<String> {
     (as_of != hour).then(|| format!("As of {}", format_day(as_of)))
 }
 
@@ -95,7 +93,7 @@ pub fn partial_reason(group: Option<&str>, unattributed: bool) -> Option<String>
     }
 }
 
-pub fn share_value(permyriad: Option<u32>, raw: i64, partial: Option<&str>, missing: &str) -> Value {
+pub(crate) fn share_value(permyriad: Option<u32>, raw: i64, partial: Option<&str>, missing: &str) -> Value {
     let Some(permyriad) = permyriad else { return Value::NotRecorded(reason(missing)) };
     let Ok(fixed) = Fixed::new(i128::from(permyriad), 4) else { return Value::NotRecorded(reason(missing)) };
     if let Some(why) = partial {
@@ -166,7 +164,7 @@ fn read_meta(beside: &Beside<'_>) -> HashMap<String, WarMeta> {
     out
 }
 
-pub fn select_war(options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<SelectedWar, views::Blocked> {
+pub(crate) fn select_war(options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<SelectedWar, views::Blocked> {
     views::recorded(state)?;
     let table = &state.table;
     let column = |key: &str| table.column(key).ok_or_else(|| format!("wars.contributions holds no {key} column"));

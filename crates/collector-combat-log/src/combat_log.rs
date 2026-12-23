@@ -44,9 +44,9 @@ pub(crate) fn release_retained_history() {
     crate::history_capture::release_conversion();
 }
 
-pub const PRUNE_HOUR: i32 = 23;
+pub(crate) const PRUNE_HOUR: i32 = 23;
 
-pub const RETAIN_HOURS: i32 = 24;
+pub(crate) const RETAIN_HOURS: i32 = 24;
 const NEVER: i32 = i32::MIN;
 
 #[derive(Clone, Copy)]

@@ -20,7 +20,7 @@ impl Skip {
 
     pub fn current() -> Self {
         Self {
-            enabled: cfg!(feature = "navy_ledger_changes"),
+            enabled: true,
         }
     }
 }

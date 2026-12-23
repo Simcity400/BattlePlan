@@ -285,7 +285,7 @@ pub struct CountryContext<'a> {
     pub links: BTreeMap<u32, &'a CountryRow>,
 }
 
-pub const CONVOY_LIMIT: i64 = 0x53e2_d620_fb40;
+pub(crate) const CONVOY_LIMIT: i64 = 0x53e2_d620_fb40;
 
 pub fn convoy_total(
     country: &content_reader_save::Country,

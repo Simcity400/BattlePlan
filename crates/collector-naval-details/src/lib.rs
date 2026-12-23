@@ -6,7 +6,6 @@ use collector_observers::naval_tree_changes;
 use collector_primitives::clock;
 use collector_primitives::table_capture;
 use collector_projection::table_conversion;
-use collector_status::status;
 #[cfg(test)]
 use collector_test_support as _;
 

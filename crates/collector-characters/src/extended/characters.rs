@@ -791,7 +791,7 @@ fn leader_equal(row: &LeaderRow, bytes: &[u8], previous: &UnitLeaderRow) -> bool
     }
 }
 
-pub fn sort_dropping_repeated<T>(entries: &mut Vec<T>, pointer: impl Fn(&T) -> usize) {
+pub(crate) fn sort_dropping_repeated<T>(entries: &mut Vec<T>, pointer: impl Fn(&T) -> usize) {
     entries.sort_unstable_by_key(&pointer);
     let mut index = 0;
     while index < entries.len() {
@@ -819,7 +819,7 @@ fn character_ranges_valid(row: &ccharacter::Row, bytes: &[u8]) -> bool {
 }
 
 #[derive(Debug, Default)]
-pub struct TemplateCache {
+pub(crate) struct TemplateCache {
     scope: (usize, usize),
     entries: Vec<TemplateEntry>,
     files: Vec<u8>,
@@ -1799,7 +1799,7 @@ fn training_entry(
     None
 }
 
-pub fn ability_demand(
+pub(crate) fn ability_demand(
     memory: &impl Memory,
     base: usize,
     game_state: usize,
@@ -2432,37 +2432,6 @@ impl Captured {
             bytes.resize(demand.bytes, 0);
         }
         Ok(())
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn fail_characters_capture(&mut self, active: [bool; N], reason: &'static str) {
-        self.active = active;
-        self.training_outcome = Outcome::Unavailable {
-            reason: if active[5] {
-                reason
-            } else {
-                replay_data::cadence::SKIPPED_REASON
-            },
-        };
-        macro_rules! fail {
-            ($($field:ident = $index:literal),+ $(,)?) => {$(
-                self.$field.rows.outcome = Outcome::Unavailable {
-                    reason: if active[$index] { reason } else { replay_data::cadence::SKIPPED_REASON },
-                };
-                self.$field.bytes.len = 0;
-                if !active[$index] {
-                    self.$field.bytes.required = 0;
-                }
-            )+};
-        }
-        fail!(
-            characters = 0,
-            leaders = 1,
-            advisors = 2,
-            units = 3,
-            traits = 4
-        );
-        self.raw_active = [false; N];
     }
 
     pub fn remember_templates(&mut self, job: &mut CharactersJob) {

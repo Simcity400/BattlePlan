@@ -15,7 +15,7 @@ use crate::order;
 
 pub(crate) const ARROW: &str = "\u{2192}";
 
-pub fn hours_per_day() -> i32 {
+pub(crate) fn hours_per_day() -> i32 {
     game_values::calendar::HOURS_PER_DAY
 }
 

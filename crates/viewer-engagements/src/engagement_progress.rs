@@ -68,7 +68,7 @@ pub fn defending_of(
     )
 }
 
-pub struct LandSides;
+pub(crate) struct LandSides;
 
 impl engaged::Sides for LandSides {
     fn tables(&self) -> &'static [TableId] {

@@ -15,7 +15,7 @@ pub const SESSION_FACTS: &str = "session facts";
 pub const SESSION_FACTS_FORMAT: u32 = 1;
 
 pub const NO_CONTENT: &str = "The recording holds no content facts, so names and definitions are not read from it";
-pub const NO_SESSION: &str = "The recording names no session its content facts belong to, so names and definitions are not read from them";
+pub(crate) const NO_SESSION: &str = "The recording names no session its content facts belong to, so names and definitions are not read from them";
 pub const NO_IDENTITIES: &str = "Country identities are read only from a written recording, so countries show their tags";
 pub const NO_TENURES: &str = "Who held each tag over the branch is read only from a written recording";
 pub const NO_COMMANDS: &str = "Player commands are read from a written recording's command packets, and none were given here";

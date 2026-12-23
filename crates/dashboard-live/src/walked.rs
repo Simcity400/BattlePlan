@@ -64,7 +64,7 @@ impl Walks {
         Walking { hours: self.hours.load(Ordering::Relaxed), checkpoints: self.checkpoints.lock().unwrap_or_else(PoisonError::into_inner).len(), kept: *self.kept.lock().unwrap_or_else(PoisonError::into_inner) }
     }
 
-    pub fn clear_walks(&self) {
+    pub(crate) fn clear_walks(&self) {
         self.walks.lock().unwrap_or_else(PoisonError::into_inner).clear();
     }
 
@@ -154,7 +154,7 @@ impl Walks {
         self.state_until(dataset, instance, facts, stretch, hour, || false).map(|state| state.expect("uncancellable walk completes"))
     }
 
-    pub fn state_until(&self, dataset: &'static Dataset, instance: &Instance, facts: &Facts, stretch: (i32, i32), hour: i32, cancelled: impl Fn() -> bool) -> Result<Option<Arc<State>>, String> {
+    pub(crate) fn state_until(&self, dataset: &'static Dataset, instance: &Instance, facts: &Facts, stretch: (i32, i32), hour: i32, cancelled: impl Fn() -> bool) -> Result<Option<Arc<State>>, String> {
         let name = instance.to_string();
         let held = {
             let mut walks = self.walks.lock().unwrap_or_else(PoisonError::into_inner);
@@ -192,7 +192,7 @@ impl Walks {
             .map(|rows| rows.expect("uncancellable timeline completes"))
     }
 
-    pub fn timeline_until(
+    pub(crate) fn timeline_until(
         &self,
         dataset: &'static Dataset,
         instance: &Instance,

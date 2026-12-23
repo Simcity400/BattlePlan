@@ -105,28 +105,6 @@ pub fn record_displayed(
     }
 }
 
-pub fn displayed_inputs(current: Option<Inputs>) -> Option<DisplayedInputs> {
-    current.map(|current| DisplayedInputs {
-        asked: displayed(current.asked),
-        received: displayed(current.received),
-        from_state: displayed(current.from_state),
-        air_drops: displayed(current.air_drops),
-        disruption: displayed(current.disruption),
-        division_demand: (
-            current.division_demand.count,
-            displayed(current.division_demand.value),
-        ),
-        airplane_demand: (
-            current.airplane_demand.count,
-            displayed(current.airplane_demand.value),
-        ),
-        ship_demand: (
-            current.ship_demand.count,
-            displayed(current.ship_demand.value),
-        ),
-    })
-}
-
 fn demand(value: Demand) -> UnitSupplyDemand {
     UnitSupplyDemand {
         count: value.count,

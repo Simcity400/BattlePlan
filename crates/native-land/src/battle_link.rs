@@ -28,7 +28,7 @@ pub const COL_PROVINCE: usize = 5;
 pub const COL_LEAD_SLOT: usize = 6;
 pub const COL_LEAD_TAG: usize = 7;
 pub const COL_LIVE_SPANS: usize = 8;
-pub const COL_OPEN_FROM: usize = 9;
+pub(crate) const COL_OPEN_FROM: usize = 9;
 
 const MULTIPLE_LEAD_TAGS: &str = "More than one country held the attacker's place at this hour, so which one attacked is not known";
 

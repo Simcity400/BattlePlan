@@ -56,7 +56,7 @@ impl Defines {
     }
 }
 
-pub struct Allowances {
+pub(crate) struct Allowances {
     values: BTreeMap<u32, Result<(i32, i32), String>>,
 }
 impl Allowances {

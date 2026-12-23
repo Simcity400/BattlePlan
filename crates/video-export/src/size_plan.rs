@@ -2,10 +2,10 @@ use crate::Quality;
 
 pub const MB: f64 = 1_000_000.0;
 pub const HEADROOM: f64 = 0.95;
-pub const GOOD_AT: f64 = 1.0;
-pub const FAIR_AT: f64 = 0.5;
-pub const MIN_VIDEO_BPS: f64 = 100_000.0;
-pub const VBV_SECONDS: f64 = 1.0;
+pub(crate) const GOOD_AT: f64 = 1.0;
+pub(crate) const FAIR_AT: f64 = 0.5;
+pub(crate) const MIN_VIDEO_BPS: f64 = 100_000.0;
+pub(crate) const VBV_SECONDS: f64 = 1.0;
 pub const PROBE_SAMPLES: usize = 3;
 pub const PROBE_SECONDS: f64 = 2.0;
 pub const PROBE_FPS: u32 = 30;
@@ -19,7 +19,7 @@ pub struct Step {
     pub fps: u32,
 }
 
-pub const VIDEO_LADDER: [Step; 6] = [
+pub(crate) const VIDEO_LADDER: [Step; 6] = [
     Step { short: 2160, fps: 60 },
     Step { short: 2160, fps: 30 },
     Step { short: 1080, fps: 60 },

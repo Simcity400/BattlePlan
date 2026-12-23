@@ -11,7 +11,7 @@ use crate::executable_tables::{
     commands::{Kind, Target, Token},
     cursors::{CursorAction, CursorTable},
     folding::FoldingTable,
-    numeric::{NumericIdentity, NumericProperty, NumericScope, NumericTables},
+    numeric::{NumericProperty, NumericTables},
     registries::{RegistryTables, TriggerReader},
     synthetic::{self, Parts},
     variables::VariableTables,
@@ -201,17 +201,6 @@ impl Executable {
         self
     }
 
-    pub fn pinned_modifiers(mut self, names: impl IntoIterator<Item = (u32, &'static str)>) -> Self {
-        let count = crate::build::FIXED_MODIFIER_GAP as usize;
-        self.modifiers.extend(
-            (self.modifiers.len()..count).map(|index| leak(&format!("synthetic_modifier_{index}"))),
-        );
-        for (index, name) in names {
-            self.modifiers[index as usize] = name;
-        }
-        self.pinned()
-    }
-
     pub fn pinned(mut self) -> Self {
         self.pinned = true;
         self
@@ -300,16 +289,6 @@ impl Executable {
         registries.effect_identities.insert(at, (id, name, class));
     }
 
-    pub fn effect_renderer(mut self, name: &str, class: u64) -> Self {
-        let token = self.token(name).expect("existing synthetic keyword");
-        let identities = &mut self.registries.effect_identities;
-        let at = identities
-            .binary_search_by_key(&token, |&(id, _, _)| id)
-            .expect("existing synthetic effect");
-        identities[at] = (token, leak(&format!("synthetic_effect_class_{class:x}")), class);
-        self
-    }
-
     pub fn auxiliary(mut self, change: impl FnOnce(&mut AuxiliaryTables)) -> Self {
         change(&mut self.auxiliary);
         self
@@ -317,30 +296,6 @@ impl Executable {
 
     pub fn variables(mut self, change: impl FnOnce(&mut VariableTables)) -> Self {
         change(&mut self.variables);
-        self
-    }
-
-    pub fn numeric_scope(mut self, name: &str, scope: NumericScope, ordinal: u32) -> Self {
-        self.numeric.push(NumericProperty {
-            name: leak(name),
-            identity: NumericIdentity::Scope {
-                scope,
-                ordinal,
-                handler_rva: 0x1000 + scope as u32,
-            },
-        });
-        self
-    }
-
-    pub fn numeric_callback(mut self, name: &str, vtable_rva: u32) -> Self {
-        self.numeric.push(NumericProperty {
-            name: leak(name),
-            identity: NumericIdentity::Callback {
-                vtable_rva,
-                value_reader_rva: vtable_rva + 0x10,
-                input_reader_rva: vtable_rva + 0x18,
-            },
-        });
         self
     }
 
@@ -354,11 +309,6 @@ impl Executable {
         self
     }
 
-    pub fn command_object(mut self, vtable: u32, mask: u32) -> Self {
-        self.objects.push((vtable, mask));
-        self
-    }
-
     pub fn folds(mut self, point: char, letter: char) -> Self {
         self.folding.push((point as u32, letter as u32));
         self
@@ -366,19 +316,6 @@ impl Executable {
 
     pub fn cursors<S: Into<String>>(mut self, paths: impl IntoIterator<Item = S>) -> Self {
         self.cursors.extend(paths.into_iter().map(Into::into));
-        self
-    }
-
-    pub fn cursor_binding(mut self, action: CursorAction, slot: u32) -> Self {
-        self.cursor_bindings.insert(action, slot);
-        self
-    }
-
-    pub fn cursor_bindings(
-        mut self,
-        bindings: impl IntoIterator<Item = (CursorAction, u32)>,
-    ) -> Self {
-        self.cursor_bindings.extend(bindings);
         self
     }
 

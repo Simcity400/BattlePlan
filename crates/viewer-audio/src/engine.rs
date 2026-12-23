@@ -7,7 +7,7 @@ use content_reader_sound::wav::Pcm;
 use std::{collections::HashMap, sync::Arc};
 
 pub const RATE: u32 = 44_100;
-pub const CALLBACK_FRAMES: usize = crate::sdl::MIXER_FRAMES;
+pub(crate) const CALLBACK_FRAMES: usize = crate::sdl::MIXER_FRAMES;
 const VOICE_SLOTS: usize = 256;
 const RESERVED_VOICES: usize = 8;
 const MIXED_VOICES: usize = 32;
@@ -20,7 +20,7 @@ pub struct Samples {
 }
 
 impl Samples {
-    pub fn from_pcm(pcm: &Pcm) -> Self {
+    pub(crate) fn from_pcm(pcm: &Pcm) -> Self {
         Self {
             data: crate::sdl::to_mixer(pcm),
         }
@@ -155,7 +155,7 @@ fn uniform(word: u32, count: usize) -> usize {
     (f64::from(word) * f64::from(RANDOM_SCALE) * count as f64) as usize
 }
 
-pub fn falloff_gain(falloff: &Falloff, listener: [f32; 3], emitter: [f32; 3]) -> (f32, bool) {
+pub(crate) fn falloff_gain(falloff: &Falloff, listener: [f32; 3], emitter: [f32; 3]) -> (f32, bool) {
     let dx = emitter[0] - listener[0];
     let mut dy = emitter[1] - listener[1];
     let dz = emitter[2] - listener[2];
@@ -452,7 +452,7 @@ impl Engine {
         self.content.as_ref()
     }
 
-    pub fn set_content(&mut self, content: Option<Arc<Content>>) {
+    pub(crate) fn set_content(&mut self, content: Option<Arc<Content>>) {
         self.notes = Notes::default();
         self.player.failures.clear();
         self.instances.clear();
@@ -498,7 +498,7 @@ impl Engine {
         self.content = content;
     }
 
-    pub fn take_wanted(&mut self) -> Vec<Load> {
+    pub(crate) fn take_wanted(&mut self) -> Vec<Load> {
         let mut wanted = std::mem::take(&mut self.wanted);
         wanted.extend(self.player.take_wanted().map(Load::Track));
         wanted
@@ -522,23 +522,23 @@ impl Engine {
         }
     }
 
-    pub fn music_draws(&self) -> u64 {
+    pub(crate) fn music_draws(&self) -> u64 {
         self.player.draws()
     }
 
-    pub fn music_waiting(&self) -> bool {
+    pub(crate) fn music_waiting(&self) -> bool {
         self.player.waiting()
     }
 
-    pub fn prime_music(&mut self, limit: std::time::Duration) {
+    pub(crate) fn prime_music(&mut self, limit: std::time::Duration) {
         self.player.prime(limit);
     }
 
-    pub fn provide_track(&mut self, track: usize, stream: Option<crate::music::TrackStream>) {
+    pub(crate) fn provide_track(&mut self, track: usize, stream: Option<crate::music::TrackStream>) {
         self.player.provide(track, stream);
     }
 
-    pub fn music_playing(&self) -> Option<usize> {
+    pub(crate) fn music_playing(&self) -> Option<usize> {
         self.player.playing()
     }
 

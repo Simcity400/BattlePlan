@@ -30,12 +30,12 @@ pub const FOG_OF_WAR_RVA: Rva = Rva(0x033d_daaa);
 pub const INTEL_STRIDE: usize = 0x18;
 pub const INTEL_LEVEL: usize = 0x10;
 
-pub const UNIT_LEADER_COUNTRY: usize = 0x120;
-pub const RESISTANCE_STATE: usize = 0x08;
-pub const ACTIVITY_MAP_TEXT: usize = 0x370;
-pub const STATE_BEST_PROVINCE: usize = 0x85c;
-pub const COUNTRY_DIPLOMACY: usize = 0xf88;
-pub const DIPLOMACY_OVERLORD: usize = 0x188;
+pub(crate) const UNIT_LEADER_COUNTRY: usize = 0x120;
+pub(crate) const RESISTANCE_STATE: usize = 0x08;
+pub(crate) const ACTIVITY_MAP_TEXT: usize = 0x370;
+pub(crate) const STATE_BEST_PROVINCE: usize = 0x85c;
+pub(crate) const COUNTRY_DIPLOMACY: usize = 0xf88;
+pub(crate) const DIPLOMACY_OVERLORD: usize = 0x188;
 
 pub const BUILDING_LEVEL: usize = 0x40;
 pub const BUILDING_HEALTHY_LEVEL: usize = 0x42;
@@ -44,8 +44,8 @@ pub const BUILDING_TYPE: usize = 0x08;
 pub const BUILDING_STATUS: usize = 0x1d8;
 pub const BUILDING_STATUS_FLAGS: usize = 0x68;
 pub const BUILDING_STATUS_ID: usize = 0x6c;
-pub const BUILDING_STATUS_STATE_FLAG: u32 = 2;
-pub const LEVEL_HEALTH: i64 = 10_000_000;
+pub(crate) const BUILDING_STATUS_STATE_FLAG: u32 = 2;
+pub(crate) const LEVEL_HEALTH: i64 = 10_000_000;
 
 fn at(object: usize, offset: usize) -> Result<usize, &'static str> {
     object
@@ -389,7 +389,7 @@ pub fn level_health(
     Ok(health_of(total, healthy, partial, level))
 }
 
-pub fn health_of(total: u16, healthy: i16, partial: i64, level: i16) -> i64 {
+pub(crate) fn health_of(total: u16, healthy: i16, partial: i64, level: i16) -> i64 {
     if total == 0 {
         0
     } else if level <= healthy {

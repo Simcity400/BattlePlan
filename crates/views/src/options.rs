@@ -320,7 +320,7 @@ pub(crate) fn refused(schema: &[OptionSpec]) -> Option<(&'static str, &'static s
     })
 }
 
-pub(crate) type Held = std::collections::BTreeMap<Arc<str>, Vec<u64>>;
+pub type Held = std::collections::BTreeMap<Arc<str>, Vec<u64>>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Options(Vec<(&'static str, OptionValue)>, Option<Arc<Held>>, Option<Arc<Drilled>>, Option<Arc<widget_data::drill::Kept>>, Look);

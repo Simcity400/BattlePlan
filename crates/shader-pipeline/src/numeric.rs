@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-pub fn d3d_intrinsics(bytes: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn d3d_intrinsics(bytes: &[u8]) -> Result<Vec<u8>, String> {
     if !bytes.len().is_multiple_of(4) || bytes.len() < 20 {
         return Err("truncated SPIR-V numeric input".into());
     }

@@ -14,14 +14,14 @@ use widget_data::{Fixed, Format, TextValue, Value};
 use crate::casualty_totals::{CASUALTY_TOTALS, DEALT, LAST_HOUR, NOT_SUMMED, TAKEN, UNKNOWN, UNKNOWN_NOT_RECORDED};
 use widget_models::bars::model::incomplete;
 
-pub const INCLUDE_UNKNOWN: OptionSpec = OptionSpec {
+pub(crate) const INCLUDE_UNKNOWN: OptionSpec = OptionSpec {
     name: "includeUnknown",
     label: "Include Casualties From Unknown Attackers",
     kind: OptionKind::Toggle { default: false },
 };
 
 pub const OPTIONS: &[OptionSpec] = &[INCLUDE_UNKNOWN, TOP, FOLLOW, COUNTRIES];
-pub const BUTTERFLY_OPTIONS: &[OptionSpec] = &[INCLUDE_UNKNOWN, TOP, FOLLOW, COUNTRIES, views::chart::RATIO];
+pub(crate) const BUTTERFLY_OPTIONS: &[OptionSpec] = &[INCLUDE_UNKNOWN, TOP, FOLLOW, COUNTRIES, views::chart::RATIO];
 pub const COUNTRY_HEAD: &str = "Country";
 const READS: &[Read] = &[Read { dataset: &CASUALTY_TOTALS, params: &[] }];
 const NO_ROW: &str = "The recording holds no reading for this country at this hour.";

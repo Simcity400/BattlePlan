@@ -397,21 +397,3 @@ pub fn addresses(trace: &Trace<'_, impl Memory>) -> Vec<usize> {
     addresses.dedup();
     addresses
 }
-pub fn never_harsher(serial: engine_native_memory::walk::Outcome, batched: engine_native_memory::walk::Outcome) {
-    use engine_native_memory::walk::Outcome;
-    match serial {
-        Outcome::Rows { len } => assert_eq!(batched, Outcome::Rows { len }),
-        Outcome::Truncated { len, unread_rows } => match batched {
-            Outcome::Rows { len: new } => assert!(new >= len),
-            Outcome::Truncated {
-                len: new,
-                unread_rows: unread,
-            } => {
-                assert!(new >= len);
-                assert!(unread <= unread_rows);
-            }
-            other => panic!("batch withheld more: {serial:?} -> {other:?}"),
-        },
-        Outcome::Unavailable { .. } => {}
-    }
-}

@@ -2,7 +2,7 @@ pub use engine_native_parts::operative_action_implementation_layout::*;
 
 use engine_sites::Rva;
 
-pub const VTABLE_RVAS: [Rva; 8] = [
+pub(crate) const VTABLE_RVAS: [Rva; 8] = [
     Rva(0x02a9_8bd8),
     Rva(0x02a9_92b8),
     Rva(0x02a9_8f90),

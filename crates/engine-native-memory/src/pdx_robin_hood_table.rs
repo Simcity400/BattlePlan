@@ -2,7 +2,7 @@
 pub const DATA: usize = 0x00;
 pub const SIZE: usize = 0x08;
 pub const CAPACITY_OR_MASK: usize = 0x0c;
-pub const MAX_DISTANCE: usize = 0x10;
+pub(crate) const MAX_DISTANCE: usize = 0x10;
 const COUNTRY_KEY_HASH_MULTIPLIER: u32 = 0x045d_9f3b;
 
 use crate::{Memory, read};

@@ -4,19 +4,19 @@ use content_reader_layers::content::visual::{ANOTHER_MAP, InstalledMod, not_show
 
 use crate::map_rows::Global;
 
-pub const VISUAL_MODS: &str = "Visual Mods";
+pub(crate) const VISUAL_MODS: &str = "Visual Mods";
 pub const SEARCH: &str = "Find A Mod";
-pub const REFRESH: &str = "Refresh";
+pub(crate) const REFRESH: &str = "Refresh";
 pub const READING: &str = "Reading…";
 pub const NO_FOLDERS: &str = "Choose your game and Paradox user folders to see installed visual mods.";
-pub const NONE_FOUND: &str = "No Installed Mods Found.";
-pub const NONE_MATCH: &str = "No Matching Installed Mods.";
+pub(crate) const NONE_FOUND: &str = "No Installed Mods Found.";
+pub(crate) const NONE_MATCH: &str = "No Matching Installed Mods.";
 pub const GONE: &str = "No Longer Installed";
-pub const MOD_UNREADABLE: &str = "Mod Unreadable";
-pub const NOT_SHOWN: &str = "Not Shown";
-pub const DIFFERENT_MAP: &str = "Different Map";
-pub const DIFFERENT_MAP_REASON: &str = "Made for a different map than this campaign, so it isn’t drawn.";
-pub const SOME_ART_NOT_SHOWN: &str = "Some Mod Art Not Shown";
+pub(crate) const MOD_UNREADABLE: &str = "Mod Unreadable";
+pub(crate) const NOT_SHOWN: &str = "Not Shown";
+pub(crate) const DIFFERENT_MAP: &str = "Different Map";
+pub(crate) const DIFFERENT_MAP_REASON: &str = "Made for a different map than this campaign, so it isn’t drawn.";
+pub(crate) const SOME_ART_NOT_SHOWN: &str = "Some Mod Art Not Shown";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Problem {
@@ -33,13 +33,13 @@ impl Problem {
     }
 }
 
-pub fn problem_status(problem: &Problem) -> crate::components::Status<'_> {
+pub(crate) fn problem_status(problem: &Problem) -> crate::components::Status<'_> {
     match problem {
         Problem::Gone => crate::components::Status::new(crate::components::StatusTone::Warning, GONE),
         Problem::Unreadable(why) => crate::components::Status::new(crate::components::StatusTone::Warning, MOD_UNREADABLE).details(why),
     }
 }
-pub fn not_shown_status(reason: &str) -> crate::components::Status<'_> {
+pub(crate) fn not_shown_status(reason: &str) -> crate::components::Status<'_> {
     use crate::components::{Status, StatusTone};
     if reason == ANOTHER_MAP {
         Status::new(StatusTone::Warning, DIFFERENT_MAP).reason(DIFFERENT_MAP_REASON)
@@ -48,13 +48,13 @@ pub fn not_shown_status(reason: &str) -> crate::components::Status<'_> {
     }
 }
 
-pub fn unattached_status(note: &str) -> crate::components::Status<'_> {
+pub(crate) fn unattached_status(note: &str) -> crate::components::Status<'_> {
     crate::components::Status::new(crate::components::StatusTone::Warning, SOME_ART_NOT_SHOWN).details(note)
 }
 
-pub const SHOW_NONE: &str = "Show No Visual Mods";
-pub const SHOW_NONE_TITLE: &str = "Show No Visual Mods?";
-pub const SHOW_NONE_ACTION: &str = "Show None";
+pub(crate) const SHOW_NONE: &str = "Show No Visual Mods";
+pub(crate) const SHOW_NONE_TITLE: &str = "Show No Visual Mods?";
+pub(crate) const SHOW_NONE_ACTION: &str = "Show None";
 
 pub use app_base::ui_types::{ModFolders as Folders, Mods};
 
@@ -79,7 +79,7 @@ pub fn rows(installed: &[InstalledMod], chosen: &[VisualMod], query: &str, notes
     present.chain(gone).filter(|row| row.name.to_lowercase().contains(&query)).collect()
 }
 
-pub fn unattached_notes<'a>(notes: &'a [String], chosen: &[VisualMod]) -> Vec<&'a str> {
+pub(crate) fn unattached_notes<'a>(notes: &'a [String], chosen: &[VisualMod]) -> Vec<&'a str> {
     notes.iter().filter(|note| !chosen.iter().any(|held| not_shown_reason(note, &held.id).is_some())).map(String::as_str).collect()
 }
 

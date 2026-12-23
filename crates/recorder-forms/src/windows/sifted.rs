@@ -3,7 +3,7 @@ use super::*;
 use dataset::log_sift::{Key, Sift};
 
 #[derive(Debug)]
-pub struct SiftIndex {
+pub(crate) struct SiftIndex {
     ask: Ask,
     admitted: Vec<(u64, Option<Key>)>,
     sorted: Option<Vec<u64>>,

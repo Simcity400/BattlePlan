@@ -4,19 +4,19 @@ use std::sync::Arc;
 use crate::date::format_date_time;
 use crate::missing::{BLANK_VALUE, Missing};
 
-pub const WAITING_BADGE_DELAY_MS: u64 = 400;
-pub const LOADING_LABEL_DELAY_MS: u64 = 2000;
+pub(crate) const WAITING_BADGE_DELAY_MS: u64 = 400;
+pub(crate) const LOADING_LABEL_DELAY_MS: u64 = 2000;
 pub const TEMPLATE_COMPARISON_LIMIT: usize = 6;
 
 pub const OUTSIDE_MESSAGE: &str = "Outside Recording";
 pub const NOTHING_SHOWN: &str = "No Data At This Date";
 pub const STATE_NOT_RECORDED: &str = scene_marks::NOT_RECORDED;
-pub const ANALYTICS_NOT_UP_TO_DATE: &str = "Analytics Not Up To Date";
-pub const UPDATING_ANALYTICS: &str = "Waiting For Save Upgrade";
-pub const NO_GROUP_MEMBERS: &str = "No Group Members";
-pub const NO_GROUP_MEMBERS_YET: &str = "No Group Members Yet";
+pub(crate) const ANALYTICS_NOT_UP_TO_DATE: &str = "Analytics Not Up To Date";
+pub(crate) const UPDATING_ANALYTICS: &str = "Waiting For Save Upgrade";
+pub(crate) const NO_GROUP_MEMBERS: &str = "No Group Members";
+pub(crate) const NO_GROUP_MEMBERS_YET: &str = "No Group Members Yet";
 pub const NOTHING_RANKED: &str = "No Country Above Zero";
-pub const ABSENT_WORDS: &str = "This country does not exist at this date";
+pub(crate) const ABSENT_WORDS: &str = "This country does not exist at this date";
 
 pub fn nothing<'a, T: crate::value::Scalar + 'a>(own: &str, _shown: impl IntoIterator<Item = &'a crate::Value<T>>) -> Empty {
     Empty::new(own)

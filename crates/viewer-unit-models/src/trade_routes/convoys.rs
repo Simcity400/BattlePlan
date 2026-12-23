@@ -11,8 +11,8 @@ use super::{Countries, finite};
 use viewer_models::ModelInstance;
 use crate::unit_models::UnitModelAssets;
 
-pub const CONVOY_ENTITY_SUFFIX: &str = "_traderoute_convoy";
-pub const FALLBACK_CONVOY_ENTITY: &str = "westerngfx_traderoute_convoy";
+pub(crate) const CONVOY_ENTITY_SUFFIX: &str = "_traderoute_convoy";
+pub(crate) const FALLBACK_CONVOY_ENTITY: &str = "westerngfx_traderoute_convoy";
 
 const CONVOY_SEED: u32 = 0x7472_6164;
 
@@ -39,7 +39,7 @@ impl ConvoyDefines {
     }
 }
 
-pub fn convoy_count(assigned: i32, defines: &ConvoyDefines) -> u32 {
+pub(crate) fn convoy_count(assigned: i32, defines: &ConvoyDefines) -> u32 {
     if assigned == 0 {
         return 0;
     }
@@ -48,7 +48,7 @@ pub fn convoy_count(assigned: i32, defines: &ConvoyDefines) -> u32 {
     u32::try_from(at_least_one.min(i64::from(defines.max))).unwrap_or(0)
 }
 
-pub fn convoy_entity(culture: &str, declared: &dyn Fn(&str) -> bool) -> Result<String, String> {
+pub(crate) fn convoy_entity(culture: &str, declared: &dyn Fn(&str) -> bool) -> Result<String, String> {
     let own = format!("{culture}{CONVOY_ENTITY_SUFFIX}");
     if declared(&own) {
         return Ok(own);
@@ -100,7 +100,7 @@ pub struct ConvoyPose {
     pub facing: [f32; 3],
 }
 
-pub fn convoy_path(points: &[[f32; 2]], offset: f32) -> Vec<[f32; 2]> {
+pub(crate) fn convoy_path(points: &[[f32; 2]], offset: f32) -> Vec<[f32; 2]> {
     let mut out = points.to_vec();
     for i in 1..points.len().saturating_sub(1) {
         out[i][0] += offset * (points[i + 1][1] - points[i][1]);
@@ -127,7 +127,7 @@ struct SailingConvoy {
 }
 
 #[derive(Default)]
-pub struct ConvoyFleet {
+pub(crate) struct ConvoyFleet {
     lines: Vec<SailingLine>,
     convoys: Vec<SailingConvoy>,
     last: Option<f32>,
@@ -371,7 +371,7 @@ impl ConvoyFleet {
     }
 }
 
-pub fn convoy_instances(
+pub(crate) fn convoy_instances(
     assets: &UnitModelAssets,
     lines: &[ConvoyLine],
     poses: &[ConvoyPose],

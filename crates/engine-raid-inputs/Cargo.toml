@@ -9,9 +9,6 @@ license.workspace = true
 [lib]
 doctest = false
 
-[features]
-phase_cpu = []
-
 [dependencies]
 engine-allocation.workspace = true
 engine-native-parts.workspace = true

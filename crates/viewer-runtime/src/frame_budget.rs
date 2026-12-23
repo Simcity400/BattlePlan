@@ -8,7 +8,7 @@ use std::{
 pub const BOUND: u32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TurnAllowance {
+pub(crate) struct TurnAllowance {
     pub replay_advances: u32,
     pub compose_steps: u32,
     pub layer_builds: u32,
@@ -20,7 +20,7 @@ pub struct TurnAllowance {
 }
 
 impl TurnAllowance {
-    pub const DEFAULT_SHORT_FIXTURE: Self = Self {
+    pub(crate) const DEFAULT_SHORT_FIXTURE: Self = Self {
         replay_advances: 1,
         compose_steps: 1,
         layer_builds: 1,

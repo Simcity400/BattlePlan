@@ -15,8 +15,8 @@ pub const NAME: usize = 0x60;
 pub const ICON: usize = 0x80;
 pub const HISTORY: usize = 0xf8;
 pub const HISTORY_COUNT: usize = 0x100;
-pub const HISTORY_LAST: usize = 0x104;
-pub const HISTORY_OVERFLOW: usize = 0x108;
+pub(crate) const HISTORY_LAST: usize = 0x104;
+pub(crate) const HISTORY_OVERFLOW: usize = 0x108;
 
 pub mod details;
 

@@ -11,13 +11,13 @@ static FLIGHT_GATE: FlightGate = FlightGate::new(0);
 static MISSED: AtomicBool = AtomicBool::new(false);
 pub const INITIATIVE: usize = 0;
 pub const CONTRIBUTION: usize = 1;
-pub const GAIN_A: usize = 2;
-pub const GAIN_B: usize = 3;
-pub const PREVIOUS_SCORE: usize = 4;
+pub(crate) const GAIN_A: usize = 2;
+pub(crate) const GAIN_B: usize = 3;
+pub(crate) const PREVIOUS_SCORE: usize = 4;
 pub const INFLUENCE_SHARE: usize = 5;
-pub const PROJECTION_SHARE: usize = 6;
-pub const PROJECTION_RANK: usize = 7;
-pub const PROJECTION_START: usize = 8;
+pub(crate) const PROJECTION_SHARE: usize = 6;
+pub(crate) const PROJECTION_RANK: usize = 7;
+pub(crate) const PROJECTION_START: usize = 8;
 #[derive(Clone, Copy)]
 pub enum Operation {
     Set,
@@ -38,7 +38,7 @@ impl Flight {
 pub fn active() -> usize {
     FLIGHT_GATE.active()
 }
-pub fn baseline_stamp() -> Option<u64> {
+pub(crate) fn baseline_stamp() -> Option<u64> {
     FLIGHT_GATE.quiet_epoch()
 }
 pub fn quiet() -> Option<u64> {
@@ -500,10 +500,10 @@ pub fn observe(address: usize, influence: bool, field: usize, value: i64, operat
     unsafe { &*pointer }.write(address, influence, field, value, operation);
 }
 thread_local! {static RANK_RECEIVER:std::cell::Cell<usize>=const{std::cell::Cell::new(0)};}
-pub fn rank_receiver(receiver: usize) {
+pub(crate) fn rank_receiver(receiver: usize) {
     RANK_RECEIVER.with(|cell| cell.set(receiver));
 }
-pub fn rank_input(numerator: i64, order: u32) {
+pub(crate) fn rank_input(numerator: i64, order: u32) {
     if CLOSED.load(Ordering::SeqCst) {
         MISSED.store(true, Ordering::SeqCst);
         return;
@@ -513,7 +513,7 @@ pub fn rank_input(numerator: i64, order: u32) {
         unsafe { &*pointer }.rank_input(RANK_RECEIVER.with(|cell| cell.get()), numerator, order);
     }
 }
-pub fn rank_commit(receiver: usize, native: i32) {
+pub(crate) fn rank_commit(receiver: usize, native: i32) {
     if CLOSED.load(Ordering::SeqCst) {
         MISSED.store(true, Ordering::SeqCst);
         return;
@@ -599,7 +599,7 @@ fn rank_address(storage: &Storage, canonical_slot: Option<u32>) -> Option<usize>
         .and_then(|slot| storage.slots.get(slot as usize))
         .map(|slot| slot.address)
 }
-pub fn rank_country(canonical_slot: Option<u32>) {
+pub(crate) fn rank_country(canonical_slot: Option<u32>) {
     let pointer = POINTER.load(Ordering::SeqCst);
     let receiver = if CLOSED.load(Ordering::SeqCst) || pointer.is_null() {
         None
@@ -617,7 +617,7 @@ pub fn refuse(receiver: usize) {
         }
     }
 }
-pub fn projection_factory_total(total: Option<i64>) {
+pub(crate) fn projection_factory_total(total: Option<i64>) {
     PROJECTION_SOURCE.with(|cell| {
         let (mut values, mut mask) = cell.get();
         if let Some(total) = total.filter(|_| mask & 1 != 0) {

@@ -1,7 +1,7 @@
 
 use std::time::{Duration, Instant};
 
-pub const PUBLICATIONS: f64 = 30.0;
+pub(crate) const PUBLICATIONS: f64 = 30.0;
 
 pub fn rate() -> f64 {
     held(super::display_refresh::fastest())

@@ -3,15 +3,15 @@ use engine_native_memory::{Memory, cpdx_array::Array, read, walk::Outcome};
 use engine_native::{ccountry, cgame_state};
 
 pub use engine_native_parts::ctechnology_sharing_group_layout::{MEMBERS, VTABLE_RVA};
-pub const ID_TOKEN: usize = 0x08;
-pub const BASE_BONUS: usize = 0x10;
+pub(crate) const ID_TOKEN: usize = 0x08;
+pub(crate) const BASE_BONUS: usize = 0x10;
 pub const MEMBER_CAPACITY: usize = 0x20;
 pub const MEMBER_COUNT: usize = 0x24;
 pub const BONUSES: usize = 0x30;
 pub const BONUS_COUNT: usize = 0x3c;
 pub const TEMPLATE: usize = 0x48;
 pub const MEMBER_STRIDE: usize = 4;
-pub const BONUS_STRIDE: usize = 8;
+pub(crate) const BONUS_STRIDE: usize = 8;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Row {

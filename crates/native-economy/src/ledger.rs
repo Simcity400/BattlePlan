@@ -50,15 +50,14 @@ pub const ART: usize = 2;
 pub const SELLER: usize = 3;
 pub const BUYER: usize = 4;
 pub const DELIVERED: usize = 5;
-pub const CONTRACTED: usize = 6;
-pub const PAID: usize = 7;
+pub(crate) const CONTRACTED: usize = 6;
+pub(crate) const PAID: usize = 7;
 pub const STATUS: usize = 8;
 pub const EVENTS: usize = 9;
 pub const COUNTRY: usize = 10;
-pub const CONTRACT_ID: usize = 11;
 pub const PRICE: usize = 12;
 pub const DESIGN: usize = 13;
-pub const DESIGN_DELIVERED: usize = 14;
+pub(crate) const DESIGN_DELIVERED: usize = 14;
 
 const EVENT_FIELDS: [&str; 12] = ["occurrence", "hour", "agreement", "country", "receiver", "kind", "mode", "ordinal", "variant", "amount_raw", "total_raw", "flags"];
 const TERMS_FIELDS: [&str; 3] = ["buyer", "equipment", "prices"];
@@ -89,27 +88,27 @@ fn open(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
     Box::new(Ledger::new(facts))
 }
 
-pub const REQUEST_POSTED: &str = "Request posted";
-pub const CONTRACT_STARTED: &str = "Contract started";
-pub const CONTRACT_ENDED: &str = "Contract ended";
-pub const REQUEST_ENDED: &str = "Request ended";
+pub(crate) const REQUEST_POSTED: &str = "Request posted";
+pub(crate) const CONTRACT_STARTED: &str = "Contract started";
+pub(crate) const CONTRACT_ENDED: &str = "Contract ended";
+pub(crate) const REQUEST_ENDED: &str = "Request ended";
 pub const DELIVERY: &str = "Delivered";
-pub const PAYMENT: &str = "Payment";
+pub(crate) const PAYMENT: &str = "Payment";
 pub const UNAVAILABLE: &str = "Unavailable";
 pub const TERMS: &str = "Terms";
-pub const NO_PRICE: &str = "The recording holds no agreed price for this design in the contract's terms";
-pub const COPIED_TERMS: &str = "The terms copied as the request ended hold no agreed price";
+pub(crate) const NO_PRICE: &str = "The recording holds no agreed price for this design in the contract's terms";
+pub(crate) const COPIED_TERMS: &str = "The terms copied as the request ended hold no agreed price";
 pub const START_UNSEEN: &str = "The contract began before its first recorded event";
-pub const NO_CONTRACT: &str = "The contract of this event was not recorded";
+pub(crate) const NO_CONTRACT: &str = "The contract of this event was not recorded";
 pub const NO_DESIGN: &str = "A delivery's design was not recorded";
-pub const NO_AMOUNT: &str = "A delivery's amount was not recorded";
-pub const NO_PAYMENT_AMOUNT: &str = "A payment's amount was not recorded";
-pub const NO_EQUIPMENT: &str = "The equipment in this contract was not recorded";
-pub const NO_TERMS: &str = "The contract's terms were not recorded at its start";
-pub const NO_DELIVERIES: &str = "No deliveries yet";
-pub const NO_PAYMENTS: &str = "No payments yet";
-pub const NO_BUYER: &str = "The request names no buyer yet";
-pub const NOT_A_CONTRACT: &str = "Not applicable to a contract event";
+pub(crate) const NO_AMOUNT: &str = "A delivery's amount was not recorded";
+pub(crate) const NO_PAYMENT_AMOUNT: &str = "A payment's amount was not recorded";
+pub(crate) const NO_EQUIPMENT: &str = "The equipment in this contract was not recorded";
+pub(crate) const NO_TERMS: &str = "The contract's terms were not recorded at its start";
+pub(crate) const NO_DELIVERIES: &str = "No deliveries yet";
+pub(crate) const NO_PAYMENTS: &str = "No payments yet";
+pub(crate) const NO_BUYER: &str = "The request names no buyer yet";
+pub(crate) const NOT_A_CONTRACT: &str = "Not applicable to a contract event";
 const CERTIFIED_TOTAL: i64 = 0x80;
 const TERMS_ITEM: u8 = 35;
 

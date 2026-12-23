@@ -195,7 +195,7 @@ impl<'a, M: Memory> Reader<'a, M> {
         outcome
     }
 
-    pub fn custom_sea_into(&self, region_id: i32, output: &mut [i16]) -> Result<(), &'static str> {
+    pub(crate) fn custom_sea_into(&self, region_id: i32, output: &mut [i16]) -> Result<(), &'static str> {
         let count = output.len();
         if count == 0 {
             return Ok(());

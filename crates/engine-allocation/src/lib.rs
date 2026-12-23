@@ -1,5 +1,4 @@
 
-pub mod labels;
 mod shared_box;
 pub mod spill;
 #[cfg(feature = "zstd")]

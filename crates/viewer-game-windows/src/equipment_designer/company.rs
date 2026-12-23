@@ -59,7 +59,7 @@ fn trait_admits(database: &Database, groups: &Groups, definition: &TraitName, at
     Ok(database.group_admits(&groups.expand(definition.equipment_types.as_slice())?, at))
 }
 
-pub fn policy_admits(database: &Database, groups: &Groups, organisation_types: &[Vec<u8>], name: &[u8], at: usize) -> Result<bool, String> {
+pub(crate) fn policy_admits(database: &Database, groups: &Groups, organisation_types: &[Vec<u8>], name: &[u8], at: usize) -> Result<bool, String> {
     let equipment = &database.equipment[at];
     let archetype = equipment.archetype;
     if let Some(named) = database.get(name)

@@ -102,7 +102,7 @@ impl Decimal {
 
 const TICK_BUDGET: u32 = 1000;
 
-pub fn nice_step(span: f64, count: u32, whole: bool) -> Option<Decimal> {
+pub(crate) fn nice_step(span: f64, count: u32, whole: bool) -> Option<Decimal> {
     if span.is_nan() || span.is_infinite() {
         return None;
     }

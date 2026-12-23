@@ -557,7 +557,7 @@ pub fn stack_texture(
     stack_texture_within(layers, name, decode, None)
 }
 
-pub fn stack_texture_within(
+pub(crate) fn stack_texture_within(
     layers: &ResolvedLayers,
     name: &[u8],
     decode: native::Decode,

@@ -231,7 +231,7 @@ impl PreparedPlan {
     }
 
     #[cfg(test)]
-    pub fn with_hints(self, hints: Vec<Hint>) -> Option<Self> {
+    pub(crate) fn with_hints(self, hints: Vec<Hint>) -> Option<Self> {
         self.try_with_hints(hints).unwrap()
     }
 

@@ -3,7 +3,7 @@ use widget_data::format::percent_text;
 
 use crate::settings::{Backdrop, ChartMotion, Corner, CornerRole, Corners, Ground, Half, ImageLook, Panels, Pattern, Settings, Theme, ThemeFonts, ThemeHalf, ThemeStyle};
 
-pub const REFERENCE_CONTRAST: u8 = ThemeInputs::DARK.contrast as u8;
+pub(crate) const REFERENCE_CONTRAST: u8 = ThemeInputs::DARK.contrast as u8;
 pub const CONTRAST: std::ops::RangeInclusive<u8> = 50..=100;
 pub const GLASS: std::ops::RangeInclusive<u8> = 40..=100;
 pub const OPACITY: std::ops::RangeInclusive<u8> = scene_style::Appearance::OPACITY;
@@ -205,7 +205,7 @@ pub fn check_style(style: &ThemeStyle) -> Result<(), String> {
     Ok(())
 }
 
-pub fn drawn_style(style: &ThemeStyle) -> scene_style::ThemeStyle {
+pub(crate) fn drawn_style(style: &ThemeStyle) -> scene_style::ThemeStyle {
     let radius = |corner: Corner| match corner {
         Corner::Points(points) => f32::from(points),
         Corner::Round => scene_style::ROUND,

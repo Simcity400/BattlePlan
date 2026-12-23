@@ -306,7 +306,7 @@ impl OnReader {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner).followed.iter().map(|(_, _, bytes)| *bytes).sum::<usize>()
     }
 
-    pub fn formed_stats(&self) -> (usize, usize) {
+    pub(crate) fn formed_stats(&self) -> (usize, usize) {
         let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         let bytes: usize = kept.formed.iter().map(|entry| entry.bytes + entry.cache.as_ref().map_or(0, FormCache::bytes)).sum();
         (kept.formed.len(), bytes)

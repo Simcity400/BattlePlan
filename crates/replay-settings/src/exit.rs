@@ -9,7 +9,7 @@ use std::{
 };
 
 pub const CLOSED: &str = "BattlePlan is closing, so it starts nothing more.";
-pub const UPDATING: &str = "An update is starting, so nothing more is changed until it starts or fails.";
+pub(crate) const UPDATING: &str = "An update is starting, so nothing more is changed until it starts or fails.";
 pub const BUSY: &str = "Changes are still being saved. Restart to update once they have saved.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,7 +146,7 @@ impl Exit {
         self.seal_with(Vec::new())
     }
 
-    pub fn seal_with(&self, notices: Vec<String>) -> bool {
+    pub(crate) fn seal_with(&self, notices: Vec<String>) -> bool {
         let mut state = self.lock();
         state.notices.extend(notices);
         let first = !std::mem::replace(&mut state.sealed, true);
@@ -184,7 +184,7 @@ impl Exit {
     }
 }
 
-pub fn lock_file(lock: &Path) -> io::Result<File> {
+pub(crate) fn lock_file(lock: &Path) -> io::Result<File> {
     if let Some(folder) = lock.parent() {
         fs::create_dir_all(folder)?;
     }

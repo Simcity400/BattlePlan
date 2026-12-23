@@ -5,25 +5,25 @@ use engine_native::{cflag_manager, cscript_flag, cvariables};
 use engine_sites::Rva;
 
 pub const RESEARCH_BONUS: usize = 0xa0;
-pub const TASK_CAPACITY: usize = 0xa8;
-pub const RESEARCH_ASSIGN_COST: usize = 0xb0;
-pub const PRODUCTION_ASSIGN_COST: usize = 0xb8;
-pub const DESIGN_TEAM_CHANGE_COST: usize = 0xc0;
-pub const FUNDS_GAIN_FACTOR: usize = 0xc8;
-pub const SIZE_COST_FACTOR: usize = 0xd0;
+pub(crate) const TASK_CAPACITY: usize = 0xa8;
+pub(crate) const RESEARCH_ASSIGN_COST: usize = 0xb0;
+pub(crate) const PRODUCTION_ASSIGN_COST: usize = 0xb8;
+pub(crate) const DESIGN_TEAM_CHANGE_COST: usize = 0xc0;
+pub(crate) const FUNDS_GAIN_FACTOR: usize = 0xc8;
+pub(crate) const SIZE_COST_FACTOR: usize = 0xd0;
 pub const FUNDS: usize = 0x128;
 pub const SIZE: usize = 0x130;
 pub const POINTS: usize = 0x134;
 pub const UPGRADES: usize = 0x138;
 pub const UNLOCKED: usize = 0x140;
 pub const QUEUED: usize = 0x150;
-pub const QUEUE_INDEX: usize = 0x168;
-pub const ALLOWED_POLICIES: usize = 0x170;
+pub(crate) const QUEUE_INDEX: usize = 0x168;
+pub(crate) const ALLOWED_POLICIES: usize = 0x170;
 pub const POLICY: usize = 0x188;
 pub const COOLDOWN: usize = 0x190;
-pub const COOLDOWN_ACTIVE: usize = 0x1a8;
-pub const SOURCE_LOCATION: usize = 0x1b0;
-pub const SOURCE_LOCATION_ACTIVE: usize = 0x1b8;
+pub(crate) const COOLDOWN_ACTIVE: usize = 0x1a8;
+pub(crate) const SOURCE_LOCATION: usize = 0x1b0;
+pub(crate) const SOURCE_LOCATION_ACTIVE: usize = 0x1b8;
 pub const VARIABLES: usize = 0x1c0;
 pub const FLAGS: usize = 0x1f8;
 const TRAIT_ID_VTABLE_RVA: Rva = Rva(0x027c_31e0);
@@ -112,7 +112,7 @@ fn tokens(
     Ok(())
 }
 #[cfg(test)]
-pub fn capture_policies(
+pub(crate) fn capture_policies(
     memory: &impl Memory,
     base: usize,
     status: usize,

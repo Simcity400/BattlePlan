@@ -24,7 +24,7 @@ pub(crate) fn fallback(memory: &impl Memory, base: usize) -> Result<Literal, &'s
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Literal {
+pub struct Literal {
     pub address: usize,
     pub len: usize,
 }

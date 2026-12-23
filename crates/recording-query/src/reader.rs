@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use crate::cache::{Cache, Held, Item, KeyMap};
 use crate::clock::Clock;
 use crate::interest::{Asker, DEFAULT};
-use crate::lanes::{LaneWork, Lanes, Work};
+use crate::lanes::{Lanes, Work};
 use crate::line::{self, Branches, Choices, Resolved};
 use crate::reads::Marks;
 use crate::source::{Chunks, Epoch, EpochEntry, Lexicon, RunInfo, Source, YearPage};
@@ -61,7 +61,7 @@ pub struct ReaderMemory {
     pub marks: u64,
 }
 
-pub(crate) struct CarryPrior {
+pub struct CarryPrior {
     pub key: (crate::LineId, crate::FormId, usize),
     pub rows: Arc<std::collections::BTreeMap<crate::Key, Vec<crate::Cell<'static>>>>,
     pub note: Option<crate::Reason>,
@@ -70,13 +70,13 @@ pub(crate) struct CarryPrior {
 }
 
 #[derive(Default)]
-pub(crate) struct CarryPriors {
+pub struct CarryPriors {
     pub entries: Vec<CarryPrior>,
     pub tick: u64,
     pub bytes: usize,
 }
 
-pub(crate) struct Inner {
+pub struct Inner {
     pub source: Arc<dyn Source>,
     pub revision: Revision,
     pub limits: Limits,
@@ -353,10 +353,6 @@ impl Reader {
         self.inner.threads.run(|| items.into_par_iter().with_max_len(1).map(|item| job_priority::with_context(context, || work(item))).collect())
     }
 
-    pub fn lane_work(&self) -> LaneWork {
-        self.inner.work.load()
-    }
-
     pub fn run(&self, id: RunId) -> Option<&RunInfo> {
         self.inner.run(id)
     }
@@ -409,7 +405,7 @@ impl Inner {
         held.as_ref().map(Option::as_ref).map_err(Clone::clone)
     }
 
-    pub fn cached_page(&self, run: RunId, column: ColumnId, year: u32) -> Option<Arc<YearPage>> {
+    pub(crate) fn cached_page(&self, run: RunId, column: ColumnId, year: u32) -> Option<Arc<YearPage>> {
         match self.cache().get(&Item::Page { run, column, year }) {
             Some(Held::Page(page)) => Some(page),
             _ => None,
@@ -426,11 +422,11 @@ impl Inner {
         Ok(page)
     }
 
-    pub fn decode_page(&self, run: RunId, column: ColumnId, year: u32) -> io::Result<Arc<YearPage>> {
+    pub(crate) fn decode_page(&self, run: RunId, column: ColumnId, year: u32) -> io::Result<Arc<YearPage>> {
         Ok(Arc::new(self.source.year(run, column, year)?))
     }
 
-    pub fn cached_epoch(&self, run: RunId, column: ColumnId, first: Hour, chunks: Chunks) -> Option<Arc<Epoch>> {
+    pub(crate) fn cached_epoch(&self, run: RunId, column: ColumnId, first: Hour, chunks: Chunks) -> Option<Arc<Epoch>> {
         match self.cache().get(&Item::Epoch { run, column, first, chunks }) {
             Some(Held::Epoch(epoch)) => Some(epoch),
             _ => self.lanes().epoch((run, column, chunks), first),
@@ -444,11 +440,11 @@ impl Inner {
         Ok(epoch)
     }
 
-    pub fn has_epoch(&self, run: RunId, column: ColumnId, first: Hour, chunks: Chunks) -> bool {
+    pub(crate) fn has_epoch(&self, run: RunId, column: ColumnId, first: Hour, chunks: Chunks) -> bool {
         self.cache().contains(&Item::Epoch { run, column, first, chunks })
     }
 
-    pub fn decode_if_room(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> io::Result<bool> {
+    pub(crate) fn decode_if_room(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> io::Result<bool> {
         let epoch = self.source.epoch(run, column, entry, chunks)?;
         let bytes = epoch.held() as u64;
         let cache = self.cache();

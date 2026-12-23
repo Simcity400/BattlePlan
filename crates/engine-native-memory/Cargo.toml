@@ -10,7 +10,6 @@ license.workspace = true
 doctest = false
 
 [features]
-acquisition_profile = []
 batch-fallback-test-counts = []
 test-support = ["batch-fallback-test-counts", "engine-allocation/test-support"]
 

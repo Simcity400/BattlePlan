@@ -32,7 +32,7 @@ collector_primitives::capacity_max!(Capacities {
     name_bytes
 });
 impl Capacities {
-    pub fn for_counts(countries: usize, states: usize) -> Self {
+    pub(crate) fn for_counts(countries: usize, states: usize) -> Self {
         Self {
             events: countries.saturating_mul(2),
             countries: countries.saturating_mul(4),
@@ -190,7 +190,7 @@ impl Storage {
         }
         true
     }
-    pub fn observe_bids(
+    pub(crate) fn observe_bids(
         &mut self,
         memory: &impl Memory,
         base: usize,

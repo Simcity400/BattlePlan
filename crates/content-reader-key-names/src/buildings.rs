@@ -11,7 +11,7 @@ use content_reader_parser::{crt::{Scanned, scan_i32}, fields::{invalid, key_str}
 use content_reader_script::{modifiers, native::{self, Shape}};
 
 pub const ENTITY_PREFIX: &str = "building_";
-pub const DESTROYED_SUFFIX: &str = "_destroyed";
+pub(crate) const DESTROYED_SUFFIX: &str = "_destroyed";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BuildingType {

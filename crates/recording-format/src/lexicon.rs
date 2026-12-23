@@ -24,7 +24,7 @@ impl LexiconWriter {
         Self::resumed_with_extra(lexicon, &[])
     }
 
-    pub fn resumed_with_extra(lexicon: &Lexicon, extra: &[Box<str>]) -> LexiconWriter {
+    pub(crate) fn resumed_with_extra(lexicon: &Lexicon, extra: &[Box<str>]) -> LexiconWriter {
         let mut base = HashMap::with_capacity(lexicon.strings.len() + extra.len());
         for (at, text) in lexicon.strings.iter().enumerate() {
             base.entry(text.clone()).or_insert(StringId(at as u32));
@@ -36,7 +36,7 @@ impl LexiconWriter {
         LexiconWriter { base: Some(Arc::new(base)), index: HashMap::new(), count: base_len + extra.len() as u32, pending: Vec::new(), shared: None }
     }
 
-    pub fn shared_view(parent: Arc<Mutex<LexiconWriter>>) -> LexiconWriter {
+    pub(crate) fn shared_view(parent: Arc<Mutex<LexiconWriter>>) -> LexiconWriter {
         let (base, count) = {
             let guard = parent.lock().unwrap_or_else(PoisonError::into_inner);
             (guard.base.clone(), guard.count)
@@ -77,7 +77,7 @@ impl LexiconWriter {
         std::mem::take(&mut self.pending)
     }
 
-    pub fn encode_block(first: u32, strings: &[Box<str>]) -> Option<Vec<u8>> {
+    pub(crate) fn encode_block(first: u32, strings: &[Box<str>]) -> Option<Vec<u8>> {
         if strings.is_empty() {
             return None;
         }

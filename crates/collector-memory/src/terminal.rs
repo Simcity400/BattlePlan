@@ -1039,20 +1039,9 @@ mod injection {
     pub(super) fn committed_hour() {
         HOURS.fetch_add(1, Ordering::Relaxed);
     }
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn count() -> u64 {
-        COUNT.load(Ordering::Relaxed)
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn observe(observer: Option<fn()>) {
-        OBSERVER.store(
-            observer.map_or(std::ptr::null_mut(), |observer| observer as *mut ()),
-            Ordering::Release,
-        );
-    }
 }
 #[inline]
-pub fn should_fail() -> bool {
+pub(crate) fn should_fail() -> bool {
     {
         injection::should_fail()
     }
@@ -1061,23 +1050,11 @@ pub fn should_fail() -> bool {
 pub fn inject(phase: Phase, ordinal: u64) {
     injection::configure(&[phase], ordinal, 0);
 }
-#[cfg(any(test, feature = "test-support"))]
-pub fn inject_any(phases: &[Phase], ordinal: u64) {
-    injection::configure(phases, ordinal, 0);
-}
 pub fn inject_after(phase: Phase, ordinal: u64, after_hours: u64) {
     injection::configure(&[phase], ordinal, after_hours);
 }
 pub fn committed_hour() {
     injection::committed_hour();
-}
-#[cfg(any(test, feature = "test-support"))]
-pub fn allocation_count() -> u64 {
-    injection::count()
-}
-#[cfg(any(test, feature = "test-support"))]
-pub fn observe_counted(observer: Option<fn()>) {
-    injection::observe(observer);
 }
 #[cfg(any(test, feature = "test-support"))]
 pub fn reset() {

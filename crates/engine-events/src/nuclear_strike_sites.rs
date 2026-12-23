@@ -20,11 +20,11 @@ pub const IMPACT: Site = Site {
     name: "impact",
     rva: Rva(0x0111_fdf0),
 };
-pub const NOTIFY: Site = Site {
+pub(crate) const NOTIFY: Site = Site {
     name: "notify",
     rva: Rva(0x0112_19b0),
 };
-pub const UNIT_DAMAGE: Site = Site {
+pub(crate) const UNIT_DAMAGE: Site = Site {
     name: "unit_damage",
     rva: Rva(0x0111_f4d0),
 };
@@ -167,8 +167,8 @@ pub fn strike(
     })
 }
 
-pub const ARMY_CLASS: u32 = 0;
-pub const SKIPPED_CLASS: u32 = 1;
+pub(crate) const ARMY_CLASS: u32 = 0;
+pub(crate) const SKIPPED_CLASS: u32 = 1;
 pub const RAILWAY_GUN_CLASS: u32 = 13;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

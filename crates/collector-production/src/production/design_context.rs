@@ -2329,9 +2329,6 @@ pub struct CountryPart {
     complete: bool,
 }
 impl CountryPart {
-    pub fn seed_work(&self) -> bool {
-        self.seed.is_some()
-    }
     pub fn capture(&mut self, memory: &impl Memory, base: usize) {
         if let Some(seed) = self.seed.as_mut() {
             self.failure = seed.read(memory, base).err();

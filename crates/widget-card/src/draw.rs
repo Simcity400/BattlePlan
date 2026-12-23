@@ -238,7 +238,7 @@ pub fn flag(rect: Rect, a: &Art, cx: &Ctx<'_>) -> Vec<Mark> {
     pen.marks
 }
 
-pub fn profile_meter(model: &crate::model::CardModel, next: Option<&crate::model::CardModel>, key: &widget_core::model::RowKey, (span, open): (Rect, bool), cx: &Ctx<'_>) -> Vec<Mark> {
+pub(crate) fn profile_meter(model: &crate::model::CardModel, next: Option<&crate::model::CardModel>, key: &widget_core::model::RowKey, (span, open): (Rect, bool), cx: &Ctx<'_>) -> Vec<Mark> {
     let st = &cx.styles.card;
     let cols = crate::meter::Cols::of(&model.meters.rows);
     let Some(j) = model.meters.rows.position(key) else { return Vec::new() };
@@ -340,7 +340,7 @@ pub fn profile(p: &ProfileFacts<'_>, rect: Rect, battles: Option<(f32, f32)>, (p
     HeroDrawn { marks: pen.marks, spoken, said: pen.said }
 }
 
-pub fn battles_width(line: &TextValue, cx: &Ctx<'_>) -> f32 {
+pub(crate) fn battles_width(line: &TextValue, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.card;
     let f = text_of(line, "Battles");
     if f.look.is_missing() {
@@ -527,7 +527,7 @@ fn bar_only(row: &mut MeterRow) {
     row.marks.retain(|m| matches!(m, MeterMark::Track { .. } | MeterMark::Fill { .. } | MeterMark::Line { .. } | MeterMark::Shown { field: MeterField::Fill | MeterField::Tick(_), .. }));
 }
 
-pub fn lead_bar(geo: &Geo, cx: &Ctx<'_>) -> f32 {
+pub(crate) fn lead_bar(geo: &Geo, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.card;
     if geo.notes { st.lead_bar_height.max(cx.styles.meter.track_open_height) } else { st.lead_bar_height }
 }
@@ -536,7 +536,7 @@ fn columns(name: f32, figure: f32, height: f32) -> Columns {
     Columns { media: (0.0, 0.0), pair: 0.0, owner: 0.0, name, figure, note: 0.0, height, sub: false, short: false, joined: false, names: widget_core::ctx::FlagSet::Named, chip_names: widget_core::ctx::FlagSet::Named, open: false }
 }
 
-pub fn wrapped_sub_lines(sub: &Formatted, width: f32, cx: &Ctx<'_>) -> Option<Vec<ShapedText>> {
+pub(crate) fn wrapped_sub_lines(sub: &Formatted, width: f32, cx: &Ctx<'_>) -> Option<Vec<ShapedText>> {
     let st = &cx.styles.card;
     if sub.look.is_missing() || !sub.drawn.contains(' ') || width <= 0.0 || cx.text.width(&sub.drawn, &cx.ty(st.sub_font)) <= width {
         return None;
@@ -545,12 +545,12 @@ pub fn wrapped_sub_lines(sub: &Formatted, width: f32, cx: &Ctx<'_>) -> Option<Ve
     (lines.len() > 1).then_some(lines)
 }
 
-pub fn sub_room(geo: &Geo, meter: bool, art: bool, cx: &Ctx<'_>) -> f32 {
+pub(crate) fn sub_room(geo: &Geo, meter: bool, art: bool, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.card;
     (title_width(geo, meter, cx) - if art { st.sub_flag_w + st.sub_flag_gap } else { 0.0 }).max(0.0)
 }
 
-pub fn wrapped_title_lines(title: &Formatted, font: TypeRole, width: f32, cx: &Ctx<'_>) -> Option<Vec<ShapedText>> {
+pub(crate) fn wrapped_title_lines(title: &Formatted, font: TypeRole, width: f32, cx: &Ctx<'_>) -> Option<Vec<ShapedText>> {
     let st = &cx.styles.card;
     if title.look.is_missing() || !title.drawn.contains(' ') {
         return None;
@@ -575,7 +575,7 @@ fn left_width(geo: &Geo, cx: &Ctx<'_>) -> f32 {
     (if geo.flag { st.item_flag_w + st.gap } else { 0.0 }) + geo.art.map_or(0.0, |(w, _)| w + st.gap)
 }
 
-pub fn title_width(geo: &Geo, meter: bool, cx: &Ctx<'_>) -> f32 {
+pub(crate) fn title_width(geo: &Geo, meter: bool, cx: &Ctx<'_>) -> f32 {
     (geo.x1 - geo.x0 - geo.cue - left_width(geo, cx) - reading_width(geo, meter, cx)).max(0.0)
 }
 
@@ -831,7 +831,7 @@ fn note_lines(note: &Formatted, width: f32, cx: &Ctx<'_>) -> Vec<ShapedText> {
     cx.wrap_clamped(&note.drawn, st.sub_font, width, st.note_max_lines_count as usize)
 }
 
-pub fn note_height(note: &Formatted, width: f32, cx: &Ctx<'_>) -> f32 {
+pub(crate) fn note_height(note: &Formatted, width: f32, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.card;
     let lines = note_lines(note, width, cx).len();
     if lines == 0 { 0.0 } else { (lines as f32 * cx.ty(st.sub_font).line_height + st.note_pad_bottom).ceil() }
@@ -890,7 +890,7 @@ fn list(l: &ListFacts<'_>, geo: &Geo, height: f32, cx: &Ctx<'_>) -> DrawnRow {
     DrawnRow { marks: pen.marks, spoken: Spoken { name: l.label(), printed: String::new(), spoken: l.speech() }, unshown: Vec::new(), said: pen.said }
 }
 
-pub fn meter_columns(m: &crate::meter::Facts<'_>, meter_spec: &crate::meter::MeterSpec, geo: &Geo, height: f32, cx: &Ctx<'_>) -> Columns {
+pub(crate) fn meter_columns(m: &crate::meter::Facts<'_>, meter_spec: &crate::meter::MeterSpec, geo: &Geo, height: f32, cx: &Ctx<'_>) -> Columns {
     let (x0, x1) = geo.span;
     let presence = Presence { media: m.picture.is_some() || m.pair_picture.is_some(), pair: m.pair.is_some(), sub: false, note: m.note.is_some() };
     let own = Columns::fit(presence, crate::meter::row::Widths::default(), geo.meter_room, meter_spec, cx);

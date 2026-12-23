@@ -66,9 +66,9 @@ impl Event for HeaderEvent {
     }
 }
 
-pub const NO_HOUR: &str = "Choose a country once the recording shows an hour.";
+pub(crate) const NO_HOUR: &str = "Choose a country once the recording shows an hour.";
 
-pub fn not_chosen(tag: &str) -> String {
+pub(crate) fn not_chosen(tag: &str) -> String {
     format!("{tag} isn’t in the list for the hour shown, so it wasn’t chosen. Choose again from the list.")
 }
 

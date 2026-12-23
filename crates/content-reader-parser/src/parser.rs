@@ -17,7 +17,7 @@ pub enum Kind {
     Code,
 }
 
-pub const MAX_DEPTH: usize = 128;
+pub(crate) const MAX_DEPTH: usize = 128;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Value {
@@ -127,7 +127,7 @@ pub fn read_bool_field(items: &[Item], key: &str, default: bool) -> bool {
         })
 }
 
-pub const UNREADABLE_STRING: &[u8] = b"Unreadable String";
+pub(crate) const UNREADABLE_STRING: &[u8] = b"Unreadable String";
 
 pub fn read_string(text: &[u8]) -> &[u8] {
     let text = c_string(text);

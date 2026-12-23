@@ -52,7 +52,7 @@ pub struct Columns {
 
 const JOIN: &str = " \u{b7} ";
 
-pub fn joined_width(facts: &Facts<'_>, cx: &Ctx<'_>) -> f32 {
+pub(crate) fn joined_width(facts: &Facts<'_>, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.meter;
     match facts.note.zip(facts.short_note) {
         Some(((label, _), s)) if !facts.value.text().look.is_missing() => figure_width(facts, cx) + cx.text.width(&format!("{JOIN}{}", text_of(s, label).drawn), &cx.ty(st.note_font)),
@@ -69,7 +69,7 @@ pub fn figure_width(facts: &Facts<'_>, cx: &Ctx<'_>) -> f32 {
     cx.text.width(&facts.printed().drawn, &cx.ty(st.figure_font))
 }
 
-pub fn note_too_wide(facts: &Facts<'_>, room: f32, cx: &Ctx<'_>) -> bool {
+pub(crate) fn note_too_wide(facts: &Facts<'_>, room: f32, cx: &Ctx<'_>) -> bool {
     match (facts.note, facts.short_note) {
         (Some((label, n)), Some(_)) => cx.text.width(&text_of(n, label).drawn, &cx.ty(cx.styles.meter.note_font)) > room,
         _ => false,
@@ -106,14 +106,14 @@ impl Widths {
         f.named_plot_least.min((room * f.plot_least_ratio).floor()).max(f.plot_least)
     }
 
-    pub fn name_column(&self, room: f32, cx: &Ctx<'_>) -> f32 {
+    pub(crate) fn name_column(&self, room: f32, cx: &Ctx<'_>) -> f32 {
         let keep = Self::keep(room, cx);
         let named = !self.flags || (cx.names && self.least.ceil() <= room - keep);
         let wanted = if named { self.name.max(self.sub) } else { self.sub };
         widget_core::fit::label_beside(room, wanted, if self.flags { keep } else { cx.styles.frame.plot_least })
     }
 
-    pub fn owner_column(&self, room: f32, name: f32, cx: &Ctx<'_>) -> f32 {
+    pub(crate) fn owner_column(&self, room: f32, name: f32, cx: &Ctx<'_>) -> f32 {
         let keep = Self::keep(room, cx);
         let left = room - name - cx.styles.meter.media_gap;
         if !cx.names || self.owner <= 0.0 || self.owner_least.ceil() > left - keep {
@@ -131,7 +131,7 @@ pub fn name_width(facts: &Facts<'_>, cx: &Ctx<'_>) -> f32 {
     })
 }
 
-pub fn sub_width(facts: &Facts<'_>, cx: &Ctx<'_>) -> f32 {
+pub(crate) fn sub_width(facts: &Facts<'_>, cx: &Ctx<'_>) -> f32 {
     facts.sub.map_or(0.0, |s| cx.text.width(&text_of(s, "Detail").drawn, &cx.ty(cx.styles.meter.sub_font)))
 }
 
@@ -497,7 +497,7 @@ pub fn chip_width(target: Option<&TextValue>, said: Option<(&str, &TextValue)>, 
     (media + name + said).ceil()
 }
 
-pub fn place_chip(facts: &mut Facts<'_>, spot: ChipSpot, owner: (f32, f32), columns: &Columns, spec: &MeterSpec, cx: &Ctx<'_>) -> Row {
+pub(crate) fn place_chip(facts: &mut Facts<'_>, spot: ChipSpot, owner: (f32, f32), columns: &Columns, spec: &MeterSpec, cx: &Ctx<'_>) -> Row {
     let st = &cx.styles.meter;
     let mut pen = Pen { cx, height: columns.height, marks: Vec::new(), names: columns.chip_names, said: widget_core::tooltip::Seen::new() };
     let mut unshown_names = Vec::new();
@@ -541,7 +541,7 @@ pub fn place_chip(facts: &mut Facts<'_>, spot: ChipSpot, owner: (f32, f32), colu
     Row { marks: pen.marks, spoken: Spoken { name: facts.identity(), printed: printed.drawn, spoken: facts.speech() }, unshown: unshown_names, said: pen.said }
 }
 
-pub fn place_heading(h: &Heading<'_>, span: (f32, f32), height: f32, folded: Option<bool>, cx: &Ctx<'_>) -> Row {
+pub(crate) fn place_heading(h: &Heading<'_>, span: (f32, f32), height: f32, folded: Option<bool>, cx: &Ctx<'_>) -> Row {
     let st = &cx.styles.meter;
     let mut pen = Pen { cx, height, marks: Vec::new(), names: FlagSet::Named, said: widget_core::tooltip::Seen::new() };
     let (x0, x1) = span;

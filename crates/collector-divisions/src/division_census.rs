@@ -1032,7 +1032,7 @@ impl Census {
             *counts_error = Some("division coverage country capacity exhausted");
         }
     }
-    pub fn install_counts(&self, output: &mut [replay_data::rows::DivisionCensusRow]) -> Outcome {
+    pub(crate) fn install_counts(&self, output: &mut [replay_data::rows::DivisionCensusRow]) -> Outcome {
         if let Some(reason) = self.counts_error {
             return Outcome::Unavailable { reason };
         }

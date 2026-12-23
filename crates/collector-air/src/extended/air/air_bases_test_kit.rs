@@ -8,37 +8,37 @@ pub const LTAB: usize = 0x12000;
 pub const C0: usize = 0x20000;
 const C1: usize = 0x21000;
 pub const MANAGER: usize = 0x30000;
-pub const SVEC: usize = 0x31000;
-pub const HVEC: usize = 0x32000;
-pub const B0: usize = 0x40000;
+pub(crate) const SVEC: usize = 0x31000;
+pub(crate) const HVEC: usize = 0x32000;
+pub(crate) const B0: usize = 0x40000;
 pub const B1: usize = 0x41000;
-pub const H0: usize = 0x42000;
-pub const S0: usize = 0x50000;
+pub(crate) const H0: usize = 0x42000;
+pub(crate) const S0: usize = 0x50000;
 pub const S1: usize = 0x50100;
 pub const P0: usize = 0x51000;
 pub const P1: usize = 0x51100;
 const CVEC0: usize = 0x60000;
 pub const CONT1: usize = 0x61000;
 const POOLVEC0: usize = 0x61400;
-pub const POOL0: usize = 0x62000;
+pub(crate) const POOL0: usize = 0x62000;
 const WVEC: usize = 0x62400;
-pub const W0: usize = 0x63000;
+pub(crate) const W0: usize = 0x63000;
 pub const W1: usize = 0x63100;
 const CVEC1: usize = 0x64000;
-pub const CONT2: usize = 0x65000;
+pub(crate) const CONT2: usize = 0x65000;
 const POOLVEC1: usize = 0x65400;
 const ACES0: usize = 0x70000;
-pub const A0: usize = 0x71000;
+pub(crate) const A0: usize = 0x71000;
 const A1: usize = 0x72000;
-pub const NSTR: usize = 0x73000;
+pub(crate) const NSTR: usize = 0x73000;
 const RVEC2: usize = 0x32100;
 const B2: usize = 0x43000;
 const S2: usize = 0x50200;
 const P2: usize = 0x51200;
 const CVEC2: usize = 0x66000;
 
-pub const WING_HANDLE_0: u64 = (0x77 << 32) | engine_native_parts::cair_wing_layout::TYPE as u64;
-pub const WING_HANDLE_1: u64 = (0x78 << 32) | engine_native_parts::cair_wing_layout::TYPE as u64;
+pub(crate) const WING_HANDLE_0: u64 = (0x77 << 32) | engine_native_parts::cair_wing_layout::TYPE as u64;
+pub(crate) const WING_HANDLE_1: u64 = (0x78 << 32) | engine_native_parts::cair_wing_layout::TYPE as u64;
 
 pub fn put32(bytes: &mut [u8], at: usize, value: u32) {
     bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
@@ -346,7 +346,7 @@ fn put_string(bytes: &mut [u8], at: usize, text: &[u8]) {
     bytes[at + text.len()] = 0;
 }
 
-pub const GUI_SINGLETON: usize = 0x7ff00;
+pub(crate) const GUI_SINGLETON: usize = 0x7ff00;
 
 pub struct SyntheticMemory<'a> {
     bytes: &'a [u8],
@@ -518,13 +518,6 @@ pub fn direct(memory: &impl Memory) -> Split {
 
 pub fn split(memory: &impl Memory) -> (Split, AirBasesCopyReport, AirBasesJob) {
     collect_split(memory, Capacities::fixture().rows, 65_536, 2048, 4096)
-}
-
-pub fn assert_no_mandatory_growth(job: &AirBasesJob) {
-    assert!(!job.log.grow_for_next());
-    assert!(job.required_census <= job.census.capacity());
-    assert!(job.required_links <= job.seen_links.capacity());
-    assert_eq!(job.grow_for_next(), job.carrier.grow_for_next());
 }
 
 pub fn direct_with(

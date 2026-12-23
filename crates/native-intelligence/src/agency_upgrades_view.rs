@@ -15,7 +15,7 @@ use crate::agency_upgrade_definitions::{self as defs, AGENCY_UPGRADE_DEFINITIONS
 use crate::agency_upgrades::{self as levels, AGENCY_UPGRADES};
 
 pub const CHOOSE: &str = "Choose a country to see its intelligence agency";
-pub const NOT_CREATED: &str = "Not Created";
+pub(crate) const NOT_CREATED: &str = "Not Created";
 pub const OPERATIVES: &str = "Operatives";
 pub const DAYS: &str = "Days";
 const NO_AGENCY: &str = "The recording holds no intelligence agency reading for this country at this hour";

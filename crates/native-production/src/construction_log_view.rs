@@ -17,7 +17,7 @@ use crate::construction_log::{self as log, LOG};
 
 const READS: &[Read] = &[Read { dataset: &LOG, params: &[] }, LABELS, Read { dataset: &BUILDING_TYPES, params: &[] }];
 pub const ARTWORK: OptionSpec = OptionSpec { name: "art", label: "Game Artwork", kind: OptionKind::Toggle { default: true } };
-pub static TYPE_CHOICES: Choices = Choices {
+pub(crate) static TYPE_CHOICES: Choices = Choices {
     dataset: &BUILDING_TYPES,
     key: "",
     label: dataset::NAME.key,
@@ -29,9 +29,9 @@ pub static TYPE_CHOICES: Choices = Choices {
     unset: Unset::Every,
 };
 pub const TYPES: OptionSpec = OptionSpec { name: "types", label: "Building Types", kind: OptionKind::Rows(&TYPE_CHOICES) };
-pub const ALL_PROJECTS: &str = "all";
-pub const NEW_PROJECTS: &str = "new";
-pub const REPAIR_PROJECTS: &str = "repair";
+pub(crate) const ALL_PROJECTS: &str = "all";
+pub(crate) const NEW_PROJECTS: &str = "new";
+pub(crate) const REPAIR_PROJECTS: &str = "repair";
 pub const PROJECTS: OptionSpec = OptionSpec {
     name: "projects",
     label: "Projects",
@@ -185,7 +185,7 @@ fn status(cell: &Cell) -> (Status, bool) {
     (Status { word, mark, tone }, muted)
 }
 
-pub fn construction_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub(crate) fn construction_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let artwork = options.toggle(ARTWORK.name);
     let mut t = TableBuilder::log(hour, None);
@@ -240,7 +240,7 @@ pub fn construction_table(options: &Options, page: &Page, beside: &Beside<'_>, h
     t.build().map_err(views::not_built)
 }
 
-pub static CONSTRUCTION_LOG: View = View {
+pub(crate) static CONSTRUCTION_LOG: View = View {
     kind: "construction-log",
     view: "default",
     title: "Construction Log",

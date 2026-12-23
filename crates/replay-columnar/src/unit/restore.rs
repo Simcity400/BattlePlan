@@ -10,12 +10,12 @@ use std::io;
 
 pub const CHUNK: usize = 1 << 20;
 
-pub const ROWS_CHUNK: u32 = 1 << 16;
+pub(crate) const ROWS_CHUNK: u32 = 1 << 16;
 
 pub const ROWS: u32 = 0;
 pub const META: u32 = 1;
 
-pub const fn column_stream(column: usize) -> u32 {
+pub(crate) const fn column_stream(column: usize) -> u32 {
     column as u32 + 2
 }
 
@@ -379,14 +379,6 @@ pub(crate) fn read_meta_lazily(bytes: Vec<u8>, length: usize, kinds: &[Kind], ta
     }
     at.dedup_by_key(|&mut (id, ..)| id);
     Ok((meta, StringTable { bytes, at }.packed()))
-}
-
-pub(crate) fn meta_text(bytes: &[u8], wanted: u32) -> io::Result<Option<Vec<u8>>> {
-    let mut found = None;
-    read_meta_with(bytes, &[], &mut TableState::new(&[]), true, &mut |id, text, _| {
-        if id == wanted { found = Some(text.to_vec()); }
-    })?;
-    Ok(found)
 }
 
 fn read_meta_with(bytes: &[u8], kinds: &[Kind], table: &mut TableState, names_only: bool, each: &mut dyn FnMut(u32, &[u8], usize)) -> io::Result<Meta> {

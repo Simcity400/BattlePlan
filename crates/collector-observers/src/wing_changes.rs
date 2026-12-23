@@ -157,7 +157,7 @@ pub fn active() -> usize {
 }
 
 pub fn kill_airplanes(wing: usize) -> Option<Notification<'static>> {
-    cfg!(feature = "wing_changes").then(|| WATCHES.kill(wing))
+    true.then(|| WATCHES.kill(wing))
 }
 
 pub fn observe_kills(observed: bool) {
@@ -242,8 +242,7 @@ impl Hooks {
             air_wing_equipment_mutations::SUBTRACT_VARIANT_RVA,
         };
         let mut hooks = Vec::new();
-        if cfg!(feature = "wing_changes")
-            && MUTATIONS
+        if MUTATIONS
                 .iter()
                 .all(|(site, _)| crate::located(base, site.rva).is_ok())
             && let Ok(subtract) = engine_sites::hook(base, SUBTRACT_VARIANT_RVA)

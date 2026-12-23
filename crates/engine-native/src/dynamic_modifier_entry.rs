@@ -65,7 +65,7 @@ pub fn header(memory: &impl Memory, base: usize, address: usize) -> Result<Heade
     })
 }
 
-pub fn copy_values(memory: &impl Memory, array: Array, output: &mut [i64]) -> bool {
+pub(crate) fn copy_values(memory: &impl Memory, array: Array, output: &mut [i64]) -> bool {
     if output.len() != array.count as usize {
         return false;
     }

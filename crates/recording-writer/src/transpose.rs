@@ -309,7 +309,7 @@ impl Transposer {
         self.finish_hour(run, strings)
     }
 
-    pub fn hour_streaming<S: Sink>(&mut self, store: &Store, file: &mut FileWriter<S>, run_id: RunId, hour: Hour) -> io::Result<()> {
+    pub(crate) fn hour_streaming<S: Sink>(&mut self, store: &Store, file: &mut FileWriter<S>, run_id: RunId, hour: Hour) -> io::Result<()> {
         let begins = !std::mem::replace(&mut self.begun, true);
         let whole = store.first_of_run() || begins;
         let strings = store.strings();

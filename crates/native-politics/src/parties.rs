@@ -12,7 +12,7 @@ use views::series::part_key;
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Text, TextValue};
 
-pub const UNNAMED_PART: u32 = 0;
+pub(crate) const UNNAMED_PART: u32 = 0;
 const FALLBACK_PART_BIT: u32 = 0x8000_0000;
 
 pub fn part_of(token: &[u8]) -> u32 {
@@ -23,15 +23,15 @@ pub fn part_of(token: &[u8]) -> u32 {
     if hash == UNNAMED_PART { 1 } else { hash }
 }
 
-pub fn ordered_part(order: u32) -> Option<u32> {
+pub(crate) fn ordered_part(order: u32) -> Option<u32> {
     order.checked_add(1).filter(|&part| part < FALLBACK_PART_BIT)
 }
 
-pub fn fallback_part(token: &[u8]) -> u32 {
+pub(crate) fn fallback_part(token: &[u8]) -> u32 {
     FALLBACK_PART_BIT | (part_of(token) & !FALLBACK_PART_BIT)
 }
 
-pub fn party_part(definitions: &Definitions, token: &str) -> u32 {
+pub(crate) fn party_part(definitions: &Definitions, token: &str) -> u32 {
     match definitions.ideology(token) {
         Ok(Some(def)) => ordered_part(def.order).unwrap_or_else(|| fallback_part(token.as_bytes())),
         Ok(None) | Err(_) => fallback_part(token.as_bytes()),

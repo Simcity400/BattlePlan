@@ -4,7 +4,7 @@ use std::sync::Arc;
 pub const FACT_VALUE: &str = "value";
 pub const FACT_FILL: &str = "fill";
 pub const FACT_NOTE: &str = "note";
-pub const FACT_TICK: &str = "threshold";
+pub(crate) const FACT_TICK: &str = "threshold";
 
 use widget_data::format::{FormatOptions, format_share_value};
 use widget_data::model::{Cell, Table};
@@ -17,10 +17,10 @@ pub use crate::card::facts::{cell, text_of};
 use crate::bars::ratio::fixed;
 
 pub const NO_CELL: &str = "This reading holds no value for this meter.";
-pub const FLAT_TRACK: &str = "The track's full extent is not above zero, so no fill can be drawn on it.";
-pub const NO_TRACK: &str = "The track's full extent is not recorded, so the fill cannot be drawn.";
-pub const BOUND_BELOW: &str = "The reading is only a lower bound, and it lies below this threshold.";
-pub const UNSURE: &str = "The reading is not exact, so whether it passed this threshold is not known.";
+pub(crate) const FLAT_TRACK: &str = "The track's full extent is not above zero, so no fill can be drawn on it.";
+pub(crate) const NO_TRACK: &str = "The track's full extent is not recorded, so the fill cannot be drawn.";
+pub(crate) const BOUND_BELOW: &str = "The reading is only a lower bound, and it lies below this threshold.";
+pub(crate) const UNSURE: &str = "The reading is not exact, so whether it passed this threshold is not known.";
 const FILL: &str = "Fill";
 const REACHED: &str = "reached";
 const NOT_REACHED: &str = "not reached";
@@ -317,7 +317,7 @@ impl Facts<'_> {
         }
     }
 
-    pub fn tick_said(&self, tick: &Tick<'_>) -> String {
+    pub(crate) fn tick_said(&self, tick: &Tick<'_>) -> String {
         let at = format!("{} at {}", tick.named(), tick.at.text().spoken);
         match &tick.reached {
             Reached::Yes => format!("{at}, {REACHED}"),

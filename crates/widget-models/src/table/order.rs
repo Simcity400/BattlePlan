@@ -193,7 +193,7 @@ fn sort_cmp(a: SortKey<'_>, b: SortKey<'_>, direction: Direction) -> Ordering {
     }
 }
 
-pub fn same_sort(a: SortKey<'_>, b: SortKey<'_>) -> bool {
+pub(crate) fn same_sort(a: SortKey<'_>, b: SortKey<'_>) -> bool {
     match (a, b) {
         (SortKey::Value(x), SortKey::Value(y)) => match (x.measured(), y.measured()) {
             (Some(p), Some(q)) => exact(p, q) == Ordering::Equal,
@@ -236,7 +236,7 @@ fn fixed(scale: u8, units: i128) -> widget_data::Fixed {
     widget_data::Fixed::new(units, scale).unwrap_or(widget_data::Fixed::ZERO)
 }
 
-pub struct Sorter<'a> {
+pub(crate) struct Sorter<'a> {
     pub store: &'a Store,
     pub sort: Option<(usize, Direction)>,
     pub order: Order,

@@ -15,13 +15,13 @@ use dashboard_tables::table_access::{Refusals, TokenKeys, TokenNames, refuse};
 use super::{Popup, Style};
 use viewer_models::strike_effects::{Effect, Impact};
 
-pub const FAKE_DIVISION_REVEALED: &[u8] = b"INTEL_DIVISION_REVEALED";
-pub const RAILWAY_GUN_OVERRUN: &[u8] = b"OVERRUN_POPUP";
-pub const CRITICAL_BOMBARDMENT: &[u8] = b"CRITICAL_BOMBARDMENT_DAMAGE";
-pub const GENERAL_CAPTURED: &[u8] = b"CAPTURED_GENERAL_MAP_TEXT";
-pub const PARADROP_LANDED: &[u8] = b"PROV_TEXT_UNITS_PARACHUTED";
-pub const PARADROP_LANDED_WITH_LOSSES: &[u8] = b"PROV_TEXT_UNITS_PARACHUTED_WITH_LOSSES";
-pub const BUILDING_ARGUMENT: &str = "BUILDING";
+pub(crate) const FAKE_DIVISION_REVEALED: &[u8] = b"INTEL_DIVISION_REVEALED";
+pub(crate) const RAILWAY_GUN_OVERRUN: &[u8] = b"OVERRUN_POPUP";
+pub(crate) const CRITICAL_BOMBARDMENT: &[u8] = b"CRITICAL_BOMBARDMENT_DAMAGE";
+pub(crate) const GENERAL_CAPTURED: &[u8] = b"CAPTURED_GENERAL_MAP_TEXT";
+pub(crate) const PARADROP_LANDED: &[u8] = b"PROV_TEXT_UNITS_PARACHUTED";
+pub(crate) const PARADROP_LANDED_WITH_LOSSES: &[u8] = b"PROV_TEXT_UNITS_PARACHUTED_WITH_LOSSES";
+pub(crate) const BUILDING_ARGUMENT: &str = "BUILDING";
 const SHOWN_LEVEL: u16 = 150;
 
 pub fn building_key(reason: MapEventBuildingReason) -> &'static [u8] {
@@ -401,7 +401,7 @@ struct Boundary {
 }
 
 #[derive(Clone, Debug)]
-pub struct PreparedEvent {
+pub(crate) struct PreparedEvent {
     pub sequence: u64,
     pub family: MapEventFamily,
     pub popup: Result<Option<Popup>, String>,
@@ -691,7 +691,7 @@ impl Presenter {
     }
 }
 
-pub fn presentation_reset(
+pub(crate) fn presentation_reset(
     previous: Option<(BranchId, i32)>,
     next: (BranchId, i32),
     seek: bool,

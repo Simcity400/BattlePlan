@@ -37,7 +37,7 @@ engine-native-parts.workspace = true
 collector-test-support.workspace = true
 collector-extended-support = { workspace = true, features = ["test-support"] }
 collector-hooks = { workspace = true, features = ["test-support"] }
-collector-observers = { workspace = true, features = ["default", "test-support"] }
+collector-observers = { workspace = true, features = ["test-support"] }
 collector-primitives = { workspace = true, features = ["test-support"] }
 collector-timing = { workspace = true, features = ["test-support"] }
 

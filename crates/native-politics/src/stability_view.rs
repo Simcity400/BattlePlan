@@ -16,12 +16,12 @@ use crate::stability::{ABSENT, STABILITY, STABILITY_COL, STABILITY_PART, WAR_SUP
 use crate::stability_markers;
 
 
-pub const STABILITY_LINE: OptionSpec = OptionSpec { name: "stability", label: "Stability", kind: OptionKind::Toggle { default: true } };
-pub const WAR_SUPPORT_LINE: OptionSpec = OptionSpec { name: "warSupport", label: "War Support", kind: OptionKind::Toggle { default: true } };
+pub(crate) const STABILITY_LINE: OptionSpec = OptionSpec { name: "stability", label: "Stability", kind: OptionKind::Toggle { default: true } };
+pub(crate) const WAR_SUPPORT_LINE: OptionSpec = OptionSpec { name: "warSupport", label: "War Support", kind: OptionKind::Toggle { default: true } };
 pub const SCALE: OptionSpec = OptionSpec { name: "scale", label: "Scale", kind: OptionKind::Choice { choices: &[("fixed", "0–100%"), ("zoom", "Zoom")], default: "fixed" } };
 const OPTIONS: &[OptionSpec] = &[COUNTRIES, COUNTRY, chart::WINDOW, STABILITY_LINE, WAR_SUPPORT_LINE, SCALE, chart::LEGEND, chart::HIDDEN];
 
-pub const BOTH_OFF: &str = "Both lines are switched off in the settings.";
+pub(crate) const BOTH_OFF: &str = "Both lines are switched off in the settings.";
 
 const LOOK: Look = Look { measure: "Stability & War Support", format: Format::RecordedPercent(crate::stability::GAME_DECIMALS), decimals: STABILITY_COL.decimals, step: true, absent: ABSENT };
 

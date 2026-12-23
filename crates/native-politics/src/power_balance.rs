@@ -13,7 +13,8 @@ use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Fixed, Text, TextValue, Value};
 use crate::parties::token_cell;
 
-pub use crate::parties::{UNNAMED_PART, part_of};
+pub use crate::parties::part_of;
+pub(crate) use crate::parties::UNNAMED_PART;
 
 pub const ABSENT: &str = "No balance of power was recorded for this country at this hour";
 const VALUE_NOT_RECORDED: &str = "Power balance value was not recorded at this hour";
@@ -56,7 +57,7 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(PowerBalance::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), Arc::clone(&facts.scripted)), facts, DATASET.inputs),
 };
 
-pub fn axis_bounds(ranges: &[PowerBalanceRange]) -> (i64, i64) {
+pub(crate) fn axis_bounds(ranges: &[PowerBalanceRange]) -> (i64, i64) {
     let mut min = DEFAULT_MIN_RAW;
     let mut max = DEFAULT_MAX_RAW;
     for range in ranges {
@@ -66,7 +67,7 @@ pub fn axis_bounds(ranges: &[PowerBalanceRange]) -> (i64, i64) {
     (min, max)
 }
 
-pub fn format_ranges(names: &Names, ranges: &[PowerBalanceRange]) -> Option<String> {
+pub(crate) fn format_ranges(names: &Names, ranges: &[PowerBalanceRange]) -> Option<String> {
     if ranges.is_empty() {
         return None;
     }
@@ -87,7 +88,7 @@ pub fn format_ranges(names: &Names, ranges: &[PowerBalanceRange]) -> Option<Stri
     Some(lines.join("\n"))
 }
 
-pub fn parse_ranges(encoded: &str) -> Vec<(i64, i64, String)> {
+pub(crate) fn parse_ranges(encoded: &str) -> Vec<(i64, i64, String)> {
     encoded
         .lines()
         .filter_map(|line| {

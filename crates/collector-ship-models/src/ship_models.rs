@@ -139,13 +139,6 @@ const OPTIONAL_REFUSAL_REASONS: [&str; 15] = [
 static OPTIONAL_REFUSALS: [std::sync::atomic::AtomicU64; OPTIONAL_REFUSAL_REASONS.len()] =
     [const { std::sync::atomic::AtomicU64::new(0) }; OPTIONAL_REFUSAL_REASONS.len()];
 
-pub fn optional_data() -> impl serde::Serialize {
-    crate::status::status!({
-        "optional_operands": crate::status::map(OPTIONAL_REFUSAL_REASONS.iter().zip(&OPTIONAL_REFUSALS).map(|(&reason, counter)| (reason, counter.load(std::sync::atomic::Ordering::Relaxed)))),
-        "scope": "cumulative field-local ship model refusals from admitted current-hour model seeds; original model and maximum organisation remain available; concurrent reads are not an atomic totals snapshot",
-    })
-}
-
 #[derive(Clone, Copy)]
 pub struct CaptureContext {
     pub base: usize,
@@ -3101,7 +3094,7 @@ impl Captured {
     ) -> CaptureReport {
         self.context = Some(context);
         self.rows_serial = SERIALS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        self.shared = ship_model_changes::CARRY && changes.shared_store();
+        self.shared = changes.shared_store();
         if self.shared {
             let held = shared_slot(self.range, Option::take).unwrap_or_default();
             self.store = held.store;
@@ -3126,7 +3119,7 @@ impl Captured {
         let quiet = changes.quiet();
         let variant_quiet = changes.variant_quiet();
         let carrying = RefCell::new(Carrying {
-            store: ship_model_changes::CARRY && self.terminal_failure.is_none(),
+            store: self.terminal_failure.is_none(),
             changes,
             counts: Counts::default(),
             task: None,
@@ -3508,7 +3501,7 @@ impl Captured {
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    pub static MODEL_CARRY_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static MODEL_CARRY_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn model_carry_enabled() -> bool {

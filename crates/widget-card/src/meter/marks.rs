@@ -9,7 +9,7 @@ use crate::meter::model::{Height, MeterModel};
 use crate::meter::row::draw;
 
 pub const OPEN: &str = "Open";
-pub const FOLDED: &str = "Folded";
+pub(crate) const FOLDED: &str = "Folded";
 
 pub fn list_key() -> Key {
     Key::of(("meter", "list"))

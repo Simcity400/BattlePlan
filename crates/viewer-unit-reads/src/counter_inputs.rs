@@ -16,8 +16,8 @@ use viewer_foundation::tables::rows;
 
 pub const SCALE: i64 = 100_000;
 pub const UNDEFINED: i64 = 0xffff_ffff;
-pub const MAXIMUM_FLOOR: i64 = 100;
-pub const RESERVE_FLEET: u32 = 8;
+pub(crate) const MAXIMUM_FLOOR: i64 = 100;
+pub(crate) const RESERVE_FLEET: u32 = 8;
 fn defined(value: i64) -> bool {
     (value as u64).wrapping_add(0x7fff_ffff_ffff_fffe) < 0xffff_ffff_ffff_fffd
 }
@@ -39,7 +39,7 @@ pub fn strength_ratio(ships: impl IntoIterator<Item = (i64, i64)>) -> i64 {
     }
 }
 
-pub fn ship_organisation_ratio(organisation: i64, maximum: i64) -> i64 {
+pub(crate) fn ship_organisation_ratio(organisation: i64, maximum: i64) -> i64 {
     if maximum != 0 && defined(organisation) {
         organisation.wrapping_mul(SCALE) / maximum
     } else {
@@ -357,7 +357,7 @@ fn resolved_order(
     Some(None)
 }
 
-pub const AREA_DEFENCE_ORDER: i32 = 5;
+pub(crate) const AREA_DEFENCE_ORDER: i32 = 5;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GroupFacts {
@@ -400,7 +400,7 @@ impl AssignedOrders {
         self.first.len() * 24
     }
 
-    pub fn for_division(&self, division: u64) -> Option<Option<u32>> {
+    pub(crate) fn for_division(&self, division: u64) -> Option<Option<u32>> {
         self.first
             .get(&division)
             .copied()

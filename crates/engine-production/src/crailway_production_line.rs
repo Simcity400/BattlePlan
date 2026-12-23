@@ -10,7 +10,7 @@ pub const COMPLETION_FLAG: usize = 0x80;
 pub const ROUTE: usize = 0x88;
 #[cfg(test)]
 pub const ROUTE_COUNT: usize = 0x94;
-pub const ROUTE_PROVINCE_STRIDE: usize = 0x04;
+pub(crate) const ROUTE_PROVINCE_STRIDE: usize = 0x04;
 pub const CURRENT_SEGMENT: usize = 0xa0;
 pub const REMAINING_COST: usize = 0xa8;
 

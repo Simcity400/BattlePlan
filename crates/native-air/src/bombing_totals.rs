@@ -12,7 +12,7 @@ use crate::bombing::MISSED_HOURS;
 use widget_data::model::{Cell, CodecError, Column, Reader, Writer};
 use widget_data::{Bound, Fixed, Format, NumberFormat, Value};
 
-pub const TAKEN_COL: ColumnSpec = ColumnSpec::new(
+pub(crate) const TAKEN_COL: ColumnSpec = ColumnSpec::new(
     "taken",
     CellKind::Value,
     "Cumulative applied aircraft bombing damage suffered across all buildings and states, in ten-millionths of a building level",
@@ -21,7 +21,7 @@ pub const TAKEN_COL: ColumnSpec = ColumnSpec::new(
 .unit("Building Levels")
 .decimals(7);
 
-pub const DEALT_COL: ColumnSpec = ColumnSpec::new(
+pub(crate) const DEALT_COL: ColumnSpec = ColumnSpec::new(
     "dealt",
     CellKind::Value,
     "Cumulative applied aircraft bombing damage inflicted across all buildings and states, in ten-millionths of a building level",
@@ -30,7 +30,7 @@ pub const DEALT_COL: ColumnSpec = ColumnSpec::new(
 .unit("Building Levels")
 .decimals(7);
 
-pub static BOMBING_TOTALS: Descriptor = Descriptor {
+pub(crate) static BOMBING_TOTALS: Descriptor = Descriptor {
     name: "air.bombing-totals",
     version: 9,
     title: "Bombing damage totals by country",
@@ -68,11 +68,11 @@ const BANK: u8 = handover::OWN + 2;
 const UNCOUNTED: u8 = BANK + Banked::<RawKey, 4>::PARTS;
 
 type RawKey = (u32, u32, u8);
-pub const UNATTRIBUTED_TAKEN: &str = "Some bombing damage since the totals' start has no recorded victim; this country's share of it is not known";
-pub const UNATTRIBUTED_DEALT: &str = "Some bombing damage since the totals' start has no recorded attacker; this country's share of it is not known";
-pub const UNATTRIBUTED_BOTH: &str = "Some bombing damage since the totals' start has no recorded country; this country's share of it is not known";
-pub const UNSUPPORTED_CAUSE: &str = "Some bombing totals carry an unsupported damage cause; whether it is aircraft bombing is not known";
-pub const OVERFLOW_WHY: &str = "Bombing damage total overflowed or was not recorded at this hour";
+pub(crate) const UNATTRIBUTED_TAKEN: &str = "Some bombing damage since the totals' start has no recorded victim; this country's share of it is not known";
+pub(crate) const UNATTRIBUTED_DEALT: &str = "Some bombing damage since the totals' start has no recorded attacker; this country's share of it is not known";
+pub(crate) const UNATTRIBUTED_BOTH: &str = "Some bombing damage since the totals' start has no recorded country; this country's share of it is not known";
+pub(crate) const UNSUPPORTED_CAUSE: &str = "Some bombing totals carry an unsupported damage cause; whether it is aircraft bombing is not known";
+pub(crate) const OVERFLOW_WHY: &str = "Bombing damage total overflowed or was not recorded at this hour";
 const UNPLACED_WHY: &str = "Some bombing totals could not be placed on a country because who holds a tag is not known at this hour";
 
 fn format_levels() -> Format {

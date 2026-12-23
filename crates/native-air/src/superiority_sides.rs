@@ -18,15 +18,15 @@ use crate::missions::region_name;
 
 pub const COL_REGION: &str = "region";
 pub const COL_NAME: &str = "name";
-pub const COL_SIDE: &str = "side";
-pub const COL_SIDE_NAME: &str = "side-name";
-pub const COL_SIDE_PAINT: &str = "side-paint";
+pub(crate) const COL_SIDE: &str = "side";
+pub(crate) const COL_SIDE_NAME: &str = "side-name";
+pub(crate) const COL_SIDE_PAINT: &str = "side-paint";
 pub const COL_SCORE: &str = "score";
-pub const COL_FACTION: &str = "faction";
-pub const COL_EXCLUDED: &str = "excluded";
-pub const COL_SERIES: &str = "series";
+pub(crate) const COL_FACTION: &str = "faction";
+pub(crate) const COL_EXCLUDED: &str = "excluded";
+pub(crate) const COL_SERIES: &str = "series";
 
-pub const SIDE_SCORE_UNKNOWN: &str = "One or more sides had unrecorded air superiority scores in this region at this hour";
+pub(crate) const SIDE_SCORE_UNKNOWN: &str = "One or more sides had unrecorded air superiority scores in this region at this hour";
 pub const UNSCALED: &str = "This air superiority score is too large to show";
 const FACTION_NO_ROW: &str = "This faction's name was not recorded at this hour, so it is shown by number";
 const FACTION_NOT_TEXT: &str = "The faction's recorded name is not text";
@@ -34,11 +34,11 @@ const FACTION_NO_NAME: &str = "The game stored no name and no template for this 
 const FACTION_EMPTY_TEMPLATE: &str = "The faction's template in the recording's content gives it no name";
 const UNLINKED_MEMBER: &str = "Per-side air superiority is not known at this hour because a faction member's country is not known";
 const UNLINKED_WAR: &str = "Per-side air superiority is not known at this hour because a country at war is not known";
-pub const SIDE_ABSENT: &str = "Air superiority holds no reading for this war side in this region at this hour";
+pub(crate) const SIDE_ABSENT: &str = "Air superiority holds no reading for this war side in this region at this hour";
 const UNKEYED: &str = "Per-side air superiority over time cannot be shown for this side at this hour";
 const DUPLICATE_FACTION_MEMBER: &str = "Per-side air superiority is not known at this hour: a country belongs to more than one faction";
 
-pub static SUPERIORITY_SIDES: Descriptor = Descriptor {
+pub(crate) static SUPERIORITY_SIDES: Descriptor = Descriptor {
     name: "air.superiority-sides",
     version: 3,
     title: "Air superiority by region and war side",
@@ -88,14 +88,14 @@ const LEXICON_AT: usize = 7;
 
 type RowId = (u32, u8, u64);
 
-pub static SIDE_CHOICES: Choices = Choices { dataset: &SUPERIORITY_SIDES, key: COL_SIDE, label: COL_SIDE_NAME, art: None, group: None, choose: "Choose Sides", find: "Find A Side", every: None, unset: Unset::Every };
+pub(crate) static SIDE_CHOICES: Choices = Choices { dataset: &SUPERIORITY_SIDES, key: COL_SIDE, label: COL_SIDE_NAME, art: None, group: None, choose: "Choose Sides", find: "Find A Side", every: None, unset: Unset::Every };
 
-pub const SIDES_OPTION: OptionSpec = OptionSpec { name: "sides", label: "Sides Compared", kind: OptionKind::Rows(&SIDE_CHOICES) };
+pub(crate) const SIDES_OPTION: OptionSpec = OptionSpec { name: "sides", label: "Sides Compared", kind: OptionKind::Rows(&SIDE_CHOICES) };
 
-pub const KIND_FACTION: u8 = 0;
-pub const KIND_WAR: u8 = 1;
-pub const KIND_COUNTRY: u8 = 2;
-pub const KIND_REASON: u8 = 3;
+pub(crate) const KIND_FACTION: u8 = 0;
+pub(crate) const KIND_WAR: u8 = 1;
+pub(crate) const KIND_COUNTRY: u8 = 2;
+pub(crate) const KIND_REASON: u8 = 3;
 const ID_BITS: u32 = 30;
 const WIDE_ID_BITS: u32 = 40;
 const WIDE_REGION_BITS: u32 = 20;
@@ -119,7 +119,7 @@ pub const fn series_key(region: u32, kind: u8, id: u64) -> Option<u64> {
     Some(WIDE | ((region as u64) << (WIDE_ID_BITS + 2)) | ((kind as u64) << WIDE_ID_BITS) | id)
 }
 
-pub const fn side_part(key: u64) -> u64 {
+pub(crate) const fn side_part(key: u64) -> u64 {
     if wide(key) { WIDE_SIDE | (key & ((1 << (WIDE_ID_BITS + 2)) - 1)) } else { key & 0xFFFF_FFFF }
 }
 
@@ -186,7 +186,7 @@ fn side_row_id(region: u32, side: &AssignedSide, tag_slot: &HashMap<String, u32>
     }
 }
 
-pub struct AirSuperioritySides {
+pub(crate) struct AirSuperioritySides {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     lexicon: Lexicon,

@@ -7,8 +7,8 @@ use engine_sites::after_strength;
 
 pub const ARMOUR: usize = 0x298;
 pub const AIR_ATTACK: usize = 0x220;
-pub const DIRECTION_GROUP: usize = 0x4a8;
-pub const CONTEXT_MODIFIER_KEYS: [u32; 3] = [
+pub(crate) const DIRECTION_GROUP: usize = 0x4a8;
+pub(crate) const CONTEXT_MODIFIER_KEYS: [u32; 3] = [
     engine_executable::modifier_keys::LAND_REINFORCE_RATE,
     engine_executable::modifier_keys::COMBAT_WIDTH_FACTOR,
     engine_executable::modifier_keys::INITIATIVE_FACTOR,
@@ -235,7 +235,7 @@ fn naming(
 
 pub const TEMPLATE_ORIGIN_TYPE: usize = 0x1f8;
 pub const TEMPLATE_COUNTRY: usize = 0x1f4;
-pub const TEMPLATE_COUNTRY_FALLBACK: usize = 0x1ec;
+pub(crate) const TEMPLATE_COUNTRY_FALLBACK: usize = 0x1ec;
 pub const OCCUPIER_SET: usize = 0x140;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

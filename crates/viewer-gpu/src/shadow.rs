@@ -1,3 +1,4 @@
+use crate::camera::cross;
 use shader_pipeline::gpu::stats::CountedPasses as _;
 use std::cell::{Cell, RefCell};
 use std::io;
@@ -12,13 +13,13 @@ use crate::frame::FrameConstants;
 use crate::gpu_contract::extent;
 use crate::textures::{Content, Sampled};
 
-pub const DEPTH_MAP_SIZE: u32 = 2048;
+pub(crate) const DEPTH_MAP_SIZE: u32 = 2048;
 
 pub const DEPTH_MAP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 
 pub const BUFFER_FORMAT: wgpu::TextureFormat = super::shadow_blur::COLOR_FORMAT;
 
-pub const BUFFER_CLEAR: wgpu::Color = wgpu::Color {
+pub(crate) const BUFFER_CLEAR: wgpu::Color = wgpu::Color {
     r: 1.0,
     g: 0.0,
     b: 0.0,
@@ -33,14 +34,14 @@ const DOWNWARD: f32 = 0.001;
 const RAY_CAP: f32 = 5.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LightBox {
+pub(crate) struct LightBox {
     pub min: [f32; 3],
     pub max: [f32; 3],
     pub basis: [[f32; 3]; 3],
     pub eye: [f32; 3],
 }
 
-pub fn light_direction(camera: Camera, frame: &FrameConstants) -> [f32; 3] {
+pub(crate) fn light_direction(camera: Camera, frame: &FrameConstants) -> [f32; 3] {
     let eye = camera.eye();
     let look = camera.look_direction();
     let reach = (eye[1] / look[1]).abs();
@@ -66,7 +67,7 @@ pub fn light_direction(camera: Camera, frame: &FrameConstants) -> [f32; 3] {
     normalize([ground[0] - x, -light[1], ground[2] - light[2]])
 }
 
-pub fn light_box(camera: Camera, viewport: [u32; 2], light: [f32; 3]) -> Option<LightBox> {
+pub(crate) fn light_box(camera: Camera, viewport: [u32; 2], light: [f32; 3]) -> Option<LightBox> {
     let [a, b, c, d, middle] = footprint(camera, viewport)?;
     Some(light_box_from_footprint([a, b, c, d], middle, light))
 }
@@ -205,7 +206,7 @@ impl LightBox {
     }
 }
 
-pub fn draws_shadows(camera: &Camera) -> bool {
+pub(crate) fn draws_shadows(camera: &Camera) -> bool {
     camera.height < camera.defines.shadows[0]
 }
 
@@ -755,14 +756,6 @@ fn subtract(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 fn distance2(a: [f32; 3], b: [f32; 3]) -> f32 {
     let d = subtract(a, b);
     dot(d, d)
-}
-
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 
 fn multiply(a: [[f32; 4]; 4], b: [[f32; 4]; 4]) -> [[f32; 4]; 4] {

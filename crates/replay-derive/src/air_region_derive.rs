@@ -16,7 +16,7 @@ pub fn cutoff(pass: Hour, timeout: i32) -> i32 {
     pass.wrapping_sub(timeout)
 }
 
-pub fn pruning_cutoff(pass: Hour, timeout: i32) -> i32 {
+pub(crate) fn pruning_cutoff(pass: Hour, timeout: i32) -> i32 {
     cutoff(pass, timeout).min(pass)
 }
 
@@ -95,7 +95,7 @@ pub struct Filter {
     pub classification: u8,
 }
 
-pub const CAUSE_OUTSIDE: &str =
+pub(crate) const CAUSE_OUTSIDE: &str =
     "an air-combat damage cause lies outside the strategic air view's eleven entries";
 
 fn add_vector(

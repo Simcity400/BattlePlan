@@ -60,7 +60,7 @@ impl Capacities {
         self.raise_for_appointed_advisors(rows, bytes);
         Ok(())
     }
-    pub fn raise_for_appointed_advisors(&mut self, count: usize, bytes: usize) {
+    pub(crate) fn raise_for_appointed_advisors(&mut self, count: usize, bytes: usize) {
         use crate::country_scale::{raise, rows};
         raise(&mut self.rows, rows(count, 1));
         raise(&mut self.bytes, rows(bytes, 1));
@@ -240,7 +240,7 @@ impl Captured {
             let _reads = crate::read_accounting::table(TABLES[0]);
             let started = qpc();
             let walk = match reuse.as_mut() {
-                Some((store, _)) if appointed::CARRY => appointed::capture(
+                Some((store, _)) => appointed::capture(
                     memory,
                     base,
                     game_state,
@@ -261,7 +261,7 @@ impl Captured {
             self.bytes.len = walk.bytes_len;
             self.bytes.required = walk.required_bytes;
             self.witness[0] = match reuse.as_ref() {
-                Some((store, _)) if appointed::CARRY => store.published()[0],
+                Some((store, _)) => store.published()[0],
                 _ => None,
             }
             .map(Witness::generation);
@@ -277,7 +277,7 @@ impl Captured {
             let _reads = crate::read_accounting::table(TABLES[1]);
             let started = qpc();
             let [active_outcome, retired_outcome] = match reuse.as_mut() {
-                Some((store, _)) if records::CARRY && active && retired => records::capture(
+                Some((store, _)) if active && retired => records::capture(
                     memory,
                     base,
                     game_state,
@@ -305,7 +305,7 @@ impl Captured {
             self.active.outcome = active_outcome;
             self.retired.outcome = retired_outcome;
             let held = match reuse.as_ref() {
-                Some((store, _)) if records::CARRY && active && retired => store.published()[1],
+                Some((store, _)) if active && retired => store.published()[1],
                 _ => None,
             }
             .map(Witness::generation);

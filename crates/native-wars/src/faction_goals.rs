@@ -27,15 +27,15 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| Box::new(FactionGoals::new(facts)),
 };
 
-pub const UNMEASURED: i64 = 92_233_720_124_192;
-pub const NO_MEASURE: &str = "This goal has no progress measure";
+pub(crate) const UNMEASURED: i64 = 92_233_720_124_192;
+pub(crate) const NO_MEASURE: &str = "This goal has no progress measure";
 pub const DONE: &str = "A completed goal holds no progress";
 pub const DROPPED: &str = "A cancelled goal holds no progress";
 const NO_TOKEN: &str = "The recording names no definition for this goal";
 const NO_SPELLING: &str = "This goal's name was not recorded";
 const NO_NAME: &str = "The goal's definition in the recording's content gives it no name";
 const UNSCALED: &str = "This progress is too large to show";
-pub const NO_MANIFEST: &str = "The faction holds no manifest";
+pub(crate) const NO_MANIFEST: &str = "The faction holds no manifest";
 const MANIFEST_UNRECORDED: &str = "The faction's manifest was not recorded at this hour";
 const MANIFEST: u128 = 3;
 

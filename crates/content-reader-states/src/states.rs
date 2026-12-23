@@ -33,7 +33,7 @@ pub struct Diagnostic {
 }
 
 impl Diagnostic {
-    pub fn into_diagnostic(self) -> crate::Diagnostic {
+    pub(crate) fn into_diagnostic(self) -> crate::Diagnostic {
         (self.kind, self.message)
     }
 }

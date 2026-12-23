@@ -164,7 +164,7 @@ fn convoy_color(
     }
 }
 
-pub fn naval_gap(
+pub(crate) fn naval_gap(
     report: &mut CounterReport,
     cause: String,
     combats: impl IntoIterator<Item = u64>,
@@ -1141,7 +1141,7 @@ fn combat_icons(
     Ok(())
 }
 
-pub fn combat_footprints(
+pub(crate) fn combat_footprints(
     window: &native::Element,
     layout: &native_gui::Layout,
     origin: [i32; 2],
@@ -1277,7 +1277,7 @@ const GRID_ROLES: [(&str, GridRole); 4] = [
     ("defender_grid", GridRole::Tiles(1)),
 ];
 
-pub const GRID_FULL: &str =
+pub(crate) const GRID_FULL: &str =
     "a naval combat grid item is past its grid's slot limits, which do not add it; not drawn";
 
 fn combat_tiles(
@@ -1362,7 +1362,7 @@ impl ResultFacts {
     }
 }
 
-pub fn result_presentation(
+pub(crate) fn result_presentation(
     results: &[ResultFacts],
     held: usize,
 ) -> Result<(&'static str, u32), &'static str> {
@@ -1429,7 +1429,7 @@ impl ResultTables {
     }
 }
 
-pub fn result_tables(frame: &DecodedFrame, viewer: Viewer<'_>) -> io::Result<ResultTables> {
+pub(crate) fn result_tables(frame: &DecodedFrame, viewer: Viewer<'_>) -> io::Result<ResultTables> {
     let results = rows::<tables::NavalResults>(frame)?;
     let members = rows::<tables::NavalResultMembers>(frame)?;
     let country_rows = rows::<tables::NavalResultCountries>(frame)?;
@@ -1490,7 +1490,7 @@ fn result_values(
 const REFUSED_RESULT_WINDOW: &str =
     "the naval result window or its buttonType bg_btn is refused or not declared";
 
-pub fn result_anchor(
+pub(crate) fn result_anchor(
     inputs: &CounterInputs<'_>,
     raised: &BTreeSet<u32>,
     whole: bool,

@@ -251,7 +251,7 @@ impl FocusDefinition {
         }
     }
 
-    pub fn sprite_overrides(&self, token: &str, tag: Option<&str>) -> Vec<String> {
+    pub(crate) fn sprite_overrides(&self, token: &str, tag: Option<&str>) -> Vec<String> {
         let mut sprites = Vec::new();
         if let Some(tag) = tag {
             sprites.push(format!("GFX_{tag}_{token}"));
@@ -643,7 +643,7 @@ pub fn read_national(layers: &ResolvedLayers, names: content_reader_script::key_
     read_database(layers, Database::National, names)
 }
 
-pub fn read_database(layers: &ResolvedLayers, database: Database, names: content_reader_script::key_names::KeyNamesSource<'_, ResolvedLayers>) -> io::Result<(Focuses, Vec<crate::Diagnostic>)> {
+pub(crate) fn read_database(layers: &ResolvedLayers, database: Database, names: content_reader_script::key_names::KeyNamesSource<'_, ResolvedLayers>) -> io::Result<(Focuses, Vec<crate::Diagnostic>)> {
     let read = read_store(layers, database, names)?;
     let warnings = read.notes.iter().flat_map(|file| file.notes.iter().cloned()).collect();
     let store = Arc::clone(&read.store);
@@ -748,9 +748,7 @@ fn parse_files<B: AsRef<[u8]> + std::ops::Deref<Target = [u8]> + Sync>(
                     .map(|file| {
                         let priority = job_priority::JobPriority::current();
                         let cpu = job_priority::accounting::Context::capture();
-                        let memory = engine_allocation::labels::current();
                         job_priority::spawn_in(scope, move || {
-                            let _memory = engine_allocation::labels::resume(memory);
                             let _cpu = cpu.enter("content focus");
                             priority.enter(job_priority::Level::Normal);
                             parse_one(file)

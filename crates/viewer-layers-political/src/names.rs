@@ -1,4 +1,5 @@
 
+use crate::labels::class;
 use viewer_layer_core::{layers::{Settling, Dirty, Due, Fed, Gpu, Inputs, Layer, Num, Published, Stage, Text, Upstream, View}, owned::{Shape, Table, Tables}, rebuilt::{Build, Built, Seen, Whole}};
 use viewer_layer_core::playhead_host::{mirror::{Cell, Mirror, Mirrors}, views::Recording};
 use engine_executable::executable_tables::Tables as Executable;
@@ -97,14 +98,6 @@ impl<S: Stage<Scene = viewer_world::scene::Scene>> Target for OnScene<'_, '_, S>
     }
 }
 
-fn class(status: Status) -> u8 {
-    match status {
-        Status::Complete => 0,
-        Status::Truncated { .. } => 1,
-        _ => 2,
-    }
-}
-
 fn rows(table: Option<&Table>) -> Option<&Table> {
     table.filter(|table| matches!(table.status(), Some(Status::Complete | Status::Truncated { .. })))
 }
@@ -152,7 +145,7 @@ fn kind(atlas: &dyn Atlas, mode: &MapMode) -> Result<Kind, String> {
     })
 }
 
-pub struct ModeNames {
+pub(crate) struct ModeNames {
     atlas: Arc<dyn Atlas>,
     mode: Mutex<MapMode>,
 }

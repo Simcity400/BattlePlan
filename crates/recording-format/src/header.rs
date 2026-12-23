@@ -8,7 +8,7 @@ pub const FORMAT: u32 = 8;
 
 pub const HEADER_BYTES: usize = 12;
 
-pub const DEVELOPMENT_MAGICS: [&[u8]; 2] = [b"H4COLUMN", b"H4RP"];
+pub(crate) const DEVELOPMENT_MAGICS: [&[u8]; 2] = [b"H4COLUMN", b"H4RP"];
 
 pub fn header() -> [u8; HEADER_BYTES] {
     let mut bytes = [0; HEADER_BYTES];

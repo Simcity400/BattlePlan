@@ -5,7 +5,7 @@ pub const NO_PLUS: u32 = 1 << 3;
 pub const CLAMP_MAXIMUM: u32 = 1 << 4;
 pub const BOOLEAN: u32 = 1 << 5;
 pub const PERCENT: u32 = 1 << 7;
-pub const LISTED_AT_ZERO: u32 = 1 << 8;
+pub(crate) const LISTED_AT_ZERO: u32 = 1 << 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {

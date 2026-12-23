@@ -22,11 +22,11 @@ pub const TOO_LARGE: &str = "Sizes go up to 2160p (3840 × 2160)";
 pub const LONG_SIDE: u32 = 3840;
 pub const SHORT_SIDE: u32 = 2160;
 pub const DEFAULT_SIZE: [u32; 2] = [1920, 1080];
-pub const DEFAULT_LENGTH: f64 = 60.0;
-pub const MIN_DEFAULT_SPEED: f64 = 1.0;
+pub(crate) const DEFAULT_LENGTH: f64 = 60.0;
+pub(crate) const MIN_DEFAULT_SPEED: f64 = 1.0;
 pub const SIZE_LIMIT_INVALID: &str = "Choose a size above 0 MB.";
 pub const MAP_INTERFACE_HELD: &str = "The game's map interface goes up to 300%";
-pub const MAP_INTERFACE: std::ops::RangeInclusive<f32> = 0.5..=3.0;
+pub(crate) const MAP_INTERFACE: std::ops::RangeInclusive<f32> = 0.5..=3.0;
 pub const INTERFACE_STEPS: [u16; 4] = [75, 125, 150, 200];
 pub const TALL_LAYOUT_WIDTH: f32 = 390.0;
 pub const MIXED_CAMPAIGNS: &str = "An export can show one campaign at a time. Export the widgets separately or choose widgets from the same campaign.";
@@ -44,7 +44,7 @@ pub const SIZE_LIMITS: [f64; 2] = [20.0, 50.0];
 pub const WHEEL_PIXELS_PER_LINE: f32 = 50.0;
 pub type PixelSize = [u32; 2];
 pub type FramePoint = [f32; 2];
-pub const THUMB_SIZE: PixelSize = [120, 68];
+pub(crate) const THUMB_SIZE: PixelSize = [120, 68];
 
 impl Job {
     pub fn thumb(&self, framing: &KeyFraming) -> Job {
@@ -56,13 +56,13 @@ impl Job {
     }
 }
 pub const LOOP_FPS_CHOICES: &str = "a loop frame rate of 10, 15, 20 or 25";
-pub const DEFAULT_LOOP_SECONDS: f64 = 6.0;
+pub(crate) const DEFAULT_LOOP_SECONDS: f64 = 6.0;
 pub const DEFAULT_LOOP_SIZE: [u32; 2] = [480, 480];
 const LOOP_BOUND: [u32; 2] = [720, 720];
 pub const CROP_MIN: f32 = 0.05;
 pub const CUT_SECONDS: std::ops::RangeInclusive<f64> = 0.25..=5.0;
 pub const BAD_CROP: &str = "The crop must lie inside the map's frame.";
-pub const NO_VIEW_SIZE: &str = "The shown view has no size.";
+pub(crate) const NO_VIEW_SIZE: &str = "The shown view has no size.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Crop {
@@ -172,7 +172,7 @@ impl Shape {
         }
     }
 
-    pub fn reflow_base(self) -> f32 {
+    pub(crate) fn reflow_base(self) -> f32 {
         match self {
             Shape::View | Shape::Wide => 1.0,
             Shape::Tall => 1080.0 / TALL_LAYOUT_WIDTH,
@@ -358,7 +358,7 @@ impl CameraSpec {
         true
     }
 
-    pub fn reframe(&mut self, hour: i32, place: Place) -> bool {
+    pub(crate) fn reframe(&mut self, hour: i32, place: Place) -> bool {
         self.framings.iter_mut().find(|held| held.hour == hour).map(|held| held.place = place).is_some()
     }
 
@@ -616,7 +616,7 @@ fn video() -> Output {
 }
 
 impl ExportConfig {
-    pub fn at_playhead(extent: Extent, playhead: i32) -> Self {
+    pub(crate) fn at_playhead(extent: Extent, playhead: i32) -> Self {
         ExportConfig { at: f64::from(playhead.clamp(extent.first, extent.last)), ..ExportConfig::new(extent) }
     }
 

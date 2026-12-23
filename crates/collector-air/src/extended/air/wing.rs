@@ -1,7 +1,7 @@
 use super::*;
 use engine_allocation as allocation;
 
-pub const WING_PACK_N: usize = 2;
+pub(crate) const WING_PACK_N: usize = 2;
 pub const WING_PARTS: usize = collector_workers::acquisition::MAX_WORKERS;
 const PART_COST: u64 = 192;
 
@@ -176,7 +176,7 @@ impl AirWingJob {
     }
     pub fn part() -> Self {
         Self {
-            wing_store: cfg!(feature = "wing_changes")
+            wing_store: true
                 .then(|| allocation::boxed(super::WingStore::new()).ok())
                 .flatten(),
             ..Default::default()
@@ -306,14 +306,6 @@ impl AirWingJob {
     #[cfg(any(test, feature = "test-support"))]
     pub fn memberships(&self) -> (Outcome, &[WingMembershipRead]) {
         (self.naval_outcome, &self.memberships[..self.source_len])
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn map_memberships(&self) -> &[WingMembershipRead] {
-        if self.theatres_active {
-            &self.memberships[..self.map_outcome.len()]
-        } else {
-            &[]
-        }
     }
 }
 
@@ -1226,7 +1218,7 @@ fn copy_air_refresh_inner(
     }
 }
 
-pub fn decode_air_payload(
+pub(crate) fn decode_air_payload(
     captured: &mut Captured,
     job: &AirWingJob,
     decode_ticks: &mut [u64; WING_PACK_N],

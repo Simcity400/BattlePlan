@@ -15,7 +15,7 @@ use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 use crate::casualty_totals::{hour_of, number_of, one_record, put_tag, put_why, tag_of, why_of};
 
 pub const PARTIAL: &str = "Peace deals or ownership were not recorded for part of the campaign before this date, so only the transfers seen are counted";
-pub const VP_NOT_RECORDED: &str = "Victory points of a transferred state are not recorded by this date";
+pub(crate) const VP_NOT_RECORDED: &str = "Victory points of a transferred state are not recorded by this date";
 const NO_TAG: &str = "The recording holds no tag for this country";
 
 const UNKNOWN: u32 = u32::MAX;
@@ -56,7 +56,7 @@ pub const VICTORY_POINTS: ColumnSpec = ColumnSpec::new(
 )
 .label("Victory Points");
 
-pub static TERRITORY_TRANSFERS: Descriptor = Descriptor {
+pub(crate) static TERRITORY_TRANSFERS: Descriptor = Descriptor {
     name: "wars.territory-transfers",
     version: 2,
     title: "Territory transfers",
@@ -970,7 +970,7 @@ fn read_settlement(rows: &In<'_>, cols: &[usize; 9], slot: u32, key: u128, publi
     Some(Settlement { publication_hour, sequence: key as u64, conference, hour, winners, losers, actions, transfers, subjects, failure, omitted })
 }
 
-pub struct TerritoryTransfers {
+pub(crate) struct TerritoryTransfers {
     shown: Shown<u64>,
     identities: Arc<Identities>,
     joins: HistoricalJoins,

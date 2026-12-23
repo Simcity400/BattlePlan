@@ -5,7 +5,7 @@ use viewer_foundation::tooltip_text::{TextIcons, Tooltip, displayable, localise}
 use content_reader_localisation::localisation::Localisation;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AuthoredKey {
+pub(crate) struct AuthoredKey {
     hash: u64,
     bytes: Vec<u8>,
     bound: bool,

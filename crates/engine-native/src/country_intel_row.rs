@@ -1,13 +1,12 @@
 
 use engine_sites::Rva;
 pub const STRIDE: usize = 0x20;
-pub const CIVILIAN: usize = 0x00;
+pub(crate) const CIVILIAN: usize = 0x00;
 pub const ARMY: usize = 0x08;
 pub const NAVY: usize = 0x10;
 pub const AIR: usize = 0x18;
 
 pub const WRITER_RVA: Rva = Rva(0x0112_25b0);
-pub const LANE_DENOMINATOR: i64 = 100_000;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {

@@ -2,7 +2,7 @@ use super::*;
 use content_reader_save::projects;
 use replay_data::{rows::PeaceSettlementRow, rows::SettledPeaceAction};
 
-pub const DESTROYED_ACTIONS: &str = "PeaceSettlements destroyed-actions limitation: normal finalization destroys bidding turns and ordered actions before a completed save; a completed save cannot independently certify action types, order, negotiators or operands.";
+pub(crate) const DESTROYED_ACTIONS: &str = "PeaceSettlements destroyed-actions limitation: normal finalization destroys bidding turns and ordered actions before a completed save; a completed save cannot independently certify action types, order, negotiators or operands.";
 
 fn equal<T: std::fmt::Debug + PartialEq>(
     report: &mut Report,

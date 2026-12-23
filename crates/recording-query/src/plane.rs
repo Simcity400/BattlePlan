@@ -696,7 +696,7 @@ impl Plane {
         }
     }
 
-    pub fn apply_with_undo(&mut self, changes: &Changes, range: Range<usize>, undo: &mut Undo) {
+    pub(crate) fn apply_with_undo(&mut self, changes: &Changes, range: Range<usize>, undo: &mut Undo) {
         if range.is_empty() {
             return;
         }
@@ -867,7 +867,7 @@ impl Plane {
         }
     }
 
-    pub fn revert_to_hour(&mut self, undo: &mut Undo, target: Hour) -> usize {
+    pub(crate) fn revert_to_hour(&mut self, undo: &mut Undo, target: Hour) -> usize {
         let mut undone = 0;
         while undo.hours.last().is_some_and(|&hour| hour > target) {
             self.revert_one(undo);
@@ -1211,7 +1211,7 @@ impl Changes {
         }
     }
 
-    pub fn extend_range(&mut self, from: &Changes, range: Range<usize>) {
+    pub(crate) fn extend_range(&mut self, from: &Changes, range: Range<usize>) {
         if range.is_empty() {
             return;
         }
@@ -1346,7 +1346,7 @@ impl CompactEpoch {
         })
     }
 
-    pub fn has_changes(&self) -> bool {
+    pub(crate) fn has_changes(&self) -> bool {
         !self.keys.is_empty()
     }
 

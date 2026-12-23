@@ -51,17 +51,16 @@ fn effective(
 }
 
 #[cfg(test)]
-pub const CLIENT_HANDLE_TYPE: usize = 0x08;
+pub(crate) const CLIENT_HANDLE_TYPE: usize = 0x08;
 #[cfg(test)]
-pub const CLIENT_EFFICIENCY_B: usize = 0x50;
+pub(crate) const CLIENT_EFFICIENCY_B: usize = 0x50;
 
-pub const EXCHANGE_VTABLE_RVA: Rva = cresource_exchange::VTABLE_RVA;
 const MARKET_STATUS_MANAGER: usize = 0x70;
 const MARKET_SELLERS: usize = 0x30;
 const MARKET_BUYERS: usize = 0x48;
 const MARKET_COUNTRY_STRIDE: usize = 0x18;
 #[cfg(test)]
-pub const CONTRACT_BUYER: usize = 0x5c;
+pub(crate) const CONTRACT_BUYER: usize = 0x5c;
 
 const PROVINCE_ID: usize = 0xa4;
 const REGION_ID: usize = 0x58;
@@ -265,7 +264,7 @@ fn outcome(len: usize, unread_rows: u32) -> Outcome {
     }
 }
 
-pub fn bad_efficiency_threshold(memory: &impl Memory, base: usize) -> Result<i64, &'static str> {
+pub(crate) fn bad_efficiency_threshold(memory: &impl Memory, base: usize) -> Result<i64, &'static str> {
     read::<i64>(
         memory,
         engine_sites::at(base, BAD_EFFICIENCY_THRESHOLD_RVA)
@@ -274,7 +273,7 @@ pub fn bad_efficiency_threshold(memory: &impl Memory, base: usize) -> Result<i64
     .ok_or("bad-efficiency threshold unreadable")
 }
 
-pub fn efficiency_product(a: i64, b: i64) -> i128 {
+pub(crate) fn efficiency_product(a: i64, b: i64) -> i128 {
     i128::from(a) * i128::from(b) / ONE
 }
 

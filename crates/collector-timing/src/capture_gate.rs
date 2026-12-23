@@ -82,7 +82,7 @@ pub fn pass(slot: usize) {
 }
 
 #[cold]
-pub fn wait_if_blocking(slot: usize) -> bool {
+pub(crate) fn wait_if_blocking(slot: usize) -> bool {
     if READER.get() || EXEMPT[slot.min(SLOTS - 1)].load(Ordering::SeqCst) {
         return false;
     }

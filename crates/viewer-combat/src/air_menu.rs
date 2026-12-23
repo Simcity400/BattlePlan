@@ -13,7 +13,7 @@ use viewer_engagements::combat_selection::Selection;
 use viewer_foundation::{perspective::Vision, tooltip_text::displayable};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Action {
+pub enum Action {
     Details,
     Enemy(bool),
     Mission(usize),
@@ -54,7 +54,7 @@ impl Action {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct State {
+pub struct State {
     pub details: bool,
     pub enemy: bool,
     pub missions: u32,

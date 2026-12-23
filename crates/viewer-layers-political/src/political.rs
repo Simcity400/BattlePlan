@@ -333,7 +333,7 @@ struct Whole {
     naval: BTreeMap<u32, Attributes>,
 }
 
-pub struct Installer {
+pub(crate) struct Installer {
     sets: VecDeque<Set>,
     taken: Arc<Handover>,
     keys_of: Vec<u32>,

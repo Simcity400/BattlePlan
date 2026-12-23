@@ -252,7 +252,7 @@ impl StackReport {
 
 const MANIFEST: &str = "manifest.json";
 
-pub fn write_run(directory: &Path, run: &BTreeMap<String, StackReport>) -> io::Result<()> {
+pub(crate) fn write_run(directory: &Path, run: &BTreeMap<String, StackReport>) -> io::Result<()> {
     for report in run.values() {
         fs::write(
             directory.join(format!("{}.json", report.stack)),

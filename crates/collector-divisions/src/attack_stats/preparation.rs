@@ -95,10 +95,10 @@ impl PreparationPart {
     pub fn get(&self, index: usize) -> Option<&PreparedDivision> {
         self.rows.get(index.checked_sub(self.range.start)?)
     }
-    pub fn daily_supply(&self, index: usize) -> Option<&Option<Arc<crate::supply_inputs::Sample>>> {
+    pub(crate) fn daily_supply(&self, index: usize) -> Option<&Option<Arc<crate::supply_inputs::Sample>>> {
         self.supply.get(index.checked_sub(self.range.start)?)
     }
-    pub fn can_settle_sources(&self) -> bool {
+    pub(crate) fn can_settle_sources(&self) -> bool {
         self.source_ready && self.rows.len() == self.range.len() && self.sources.can_settle_owned()
     }
     pub fn source_reads(&self) -> Option<&crate::panel_sources::Preparation> {
@@ -798,7 +798,7 @@ impl AttackPart {
             }
         }
     }
-    pub fn is_prepared(&self) -> bool {
+    pub(crate) fn is_prepared(&self) -> bool {
         self.len == self.range.len()
     }
     pub fn clear(&mut self) {

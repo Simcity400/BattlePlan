@@ -22,7 +22,7 @@ pub struct Row {
     pub eligibility_callback: u8,
 }
 
-pub const METADATA_KEYS: [u32; 4] = [
+pub(crate) const METADATA_KEYS: [u32; 4] = [
     engine_executable::modifier_keys::CARRIER_TRAFFIC,
     engine_executable::modifier_keys::CARRIER_NIGHT_TRAFFIC,
     engine_executable::modifier_keys::SORTIE_EFFICIENCY,
@@ -246,7 +246,7 @@ pub fn read(
     Ok(row)
 }
 
-pub fn append_kills(
+pub(crate) fn append_kills(
     memory: &impl Memory,
     base: usize,
     plane: usize,

@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-fn number<T: std::str::FromStr>(value: Option<&OsString>, flag: &str) -> io::Result<T> {
+pub(crate) fn number<T: std::str::FromStr>(value: Option<&OsString>, flag: &str) -> io::Result<T> {
     value
         .and_then(|value| value.to_str())
         .and_then(|value| value.parse().ok())

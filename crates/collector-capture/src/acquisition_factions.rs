@@ -5,7 +5,7 @@ use engine_native::cfaction::{self, system as cfaction_system};
 use engine_native_intelligence::country_memory::Cache;
 
 #[derive(Default)]
-pub(crate) struct Names {
+pub struct Names {
     rows: Vec<cfaction::Row>,
     bytes: Vec<u8>,
     bytes_len: usize,
@@ -35,7 +35,7 @@ impl Names {
     }
 }
 
-pub(crate) struct Request {
+pub struct Request {
     pub countries: engine_allocation::SharedBox<Cache>,
     pub factions: GatherRequest<Names>,
     pub members: GatherRequest<Vec<cfaction_system::MemberRow>>,
@@ -62,7 +62,7 @@ impl Request {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(crate) struct Report {
+pub struct Report {
     pub factions: GatherReport,
     pub members: GatherReport,
     pub ticks: [u64; 2],

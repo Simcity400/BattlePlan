@@ -14,7 +14,7 @@ use crate::theme::{Mode, ModeDesign, Theme};
 use crate::type_scale::{TypeStyle, Typography};
 
 pub const PROBE: Srgb8 = Srgb8::new(0x01, 0xfe, 0xa7);
-pub const PROBE_ALTERNATE: Srgb8 = Srgb8::new(0xfe, 0x01, 0xa7);
+pub(crate) const PROBE_ALTERNATE: Srgb8 = Srgb8::new(0xfe, 0x01, 0xa7);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tokens {

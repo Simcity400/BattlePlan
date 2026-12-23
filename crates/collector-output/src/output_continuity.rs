@@ -159,7 +159,7 @@ impl<L> Totals<L> {
             self.retired_through = through;
         }
     }
-    pub fn prepare_publication(
+    pub(crate) fn prepare_publication(
         &mut self,
         hour: i32,
         handles: impl ExactSizeIterator<Item = u64>,
@@ -181,7 +181,7 @@ impl<L> Totals<L> {
             self.published_at = Some((hour, next));
         }
     }
-    pub fn needs_publication(&self) -> bool {
+    pub(crate) fn needs_publication(&self) -> bool {
         matches!(self.state, State::Observing { next, .. }
             if self.complete && self.published_at.is_some_and(|(_, cursor)| cursor != next))
     }
@@ -280,7 +280,7 @@ pub fn observe(
     Progress::None
 }
 
-pub fn holds_publication(output: &TableInput) -> bool {
+pub(crate) fn holds_publication(output: &TableInput) -> bool {
     match output {
         TableInput::Sampled(TableView::Complete(_)) | TableInput::SharedComplete(_) => true,
         TableInput::Sampled(TableView::Unavailable { reason }) => {

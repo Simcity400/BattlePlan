@@ -38,11 +38,11 @@ impl Boundary {
     }
 }
 impl Store {
-    pub fn capture_boundary_with(&mut self, memory: &impl Memory, base: usize) {
+    pub(crate) fn capture_boundary_with(&mut self, memory: &impl Memory, base: usize) {
         self.refresh_key_filter(memory, base);
         self.capture_boundary();
     }
-    pub fn capture_boundary(&mut self) {
+    pub(crate) fn capture_boundary(&mut self) {
         let boundary = &mut self.boundary;
         if boundary.active {
             return;
@@ -79,7 +79,7 @@ impl Store {
             .states
             .take(|visit| operands::take_states(visit));
     }
-    pub fn can_settle_owned(&self) -> bool {
+    pub(crate) fn can_settle_owned(&self) -> bool {
         self.boundary.active
             && self.boundary.result.is_ok()
             && self.world_epoch == self.boundary.world_epoch

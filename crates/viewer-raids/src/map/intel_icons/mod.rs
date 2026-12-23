@@ -24,13 +24,13 @@ pub use windows::{IntelHit, IntelInputs, IntelView, PreparedIntel, hit_seen, pre
 
 use viewer_native_gui::native_windows;
 
-pub const CONTAINER_WINDOW: &str = native_windows::INTEL_CONTAINER_WINDOW;
-pub const ENTRIES_LIST: &str = "entries";
-pub const SHIELD_WINDOW: &str = native_windows::INTEL_SHIELD_WINDOW;
-pub const OPERATIVE_WINDOW: &str = native_windows::INTEL_OPERATIVE_WINDOW;
-pub const OPERATION_WINDOW: &str = native_windows::INTEL_OPERATION_WINDOW;
-pub const MORE_WINDOW: &str = native_windows::INTEL_MORE_WINDOW;
-pub const OPERATIVE_UNKNOWN_PORTRAIT: &str = "GFX_mapicon_operative_unknown";
+pub(crate) const CONTAINER_WINDOW: &str = native_windows::INTEL_CONTAINER_WINDOW;
+pub(crate) const ENTRIES_LIST: &str = "entries";
+pub(crate) const SHIELD_WINDOW: &str = native_windows::INTEL_SHIELD_WINDOW;
+pub(crate) const OPERATIVE_WINDOW: &str = native_windows::INTEL_OPERATIVE_WINDOW;
+pub(crate) const OPERATION_WINDOW: &str = native_windows::INTEL_OPERATION_WINDOW;
+pub(crate) const MORE_WINDOW: &str = native_windows::INTEL_MORE_WINDOW;
+pub(crate) const OPERATIVE_UNKNOWN_PORTRAIT: &str = "GFX_mapicon_operative_unknown";
 
 const NATIONALITY_MODIFIER: &str = "operative_nationality_mission";
 const NATIONALITY_KEY: &str = "root_out_resistance_effectiveness_factor";
@@ -489,7 +489,7 @@ type Slots = BTreeSet<u32>;
 type RawBySlot = BTreeMap<u32, Vec<u32>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OperationState {
+pub(crate) enum OperationState {
     Preparing,
     Running { elapsed: i32, remaining: i32 },
     Finished,

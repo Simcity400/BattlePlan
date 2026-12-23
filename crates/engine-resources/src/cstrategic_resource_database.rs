@@ -3,7 +3,7 @@ pub use engine_native_parts::cstrategic_resource_database_layout::*;
 use engine_native_memory::{Memory, cpdx_array::Array, read};
 use crate::cstrategic_resource;
 
-pub(crate) struct Reader<'a, M: Memory> {
+pub struct Reader<'a, M: Memory> {
     memory: &'a M,
     base: usize,
     items: Array,

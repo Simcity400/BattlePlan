@@ -25,9 +25,9 @@ fn invalid(message: impl Into<String>) -> io::Error {
 
 pub const SPRAWL_TILE: f32 = 64.0;
 
-pub type DistanceField = Vec<u16>;
+pub(crate) type DistanceField = Vec<u16>;
 
-pub fn distance_to_edge(
+pub(crate) fn distance_to_edge(
     urban: &viewer_gpu::province_map::BitMask,
     width: usize,
     height: usize,
@@ -95,7 +95,7 @@ pub fn distance_to_edge(
     distance
 }
 
-pub fn sample_stride(pixel_step: u32) -> usize {
+pub(crate) fn sample_stride(pixel_step: u32) -> usize {
     pixel_step.max(1) as usize
 }
 

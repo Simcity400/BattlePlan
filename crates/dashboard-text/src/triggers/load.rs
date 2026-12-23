@@ -150,7 +150,7 @@ impl<'a> Evaluator<'_, 'a> {
         self.evaluate_seeded(items, scopes, &[])
     }
 
-    pub fn evaluate_seeded(&self, items: &[Item], scopes: Scopes, seeds: &[(&[u8], i64)]) -> Eval {
+    pub(crate) fn evaluate_seeded(&self, items: &[Item], scopes: Scopes, seeds: &[(&[u8], i64)]) -> Eval {
         let evaluation = self.begin_evaluation();
         let value = self.with_variable_context(scopes, || {
             for (name, value) in seeds {

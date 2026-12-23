@@ -176,7 +176,7 @@ pub fn resumed(stopped: &Store, texts: &[&[u8]]) -> Store {
     take_up(stopped, Texts(texts.iter().map(|text| Some(text.to_vec())).collect()))
 }
 
-pub fn resumed_holding(stopped: &Store) -> Store {
+pub(crate) fn resumed_holding(stopped: &Store) -> Store {
     let strings = stopped.strings();
     take_up(stopped, Texts((0..strings.next()).map(|id| strings.get(id).map(<[u8]>::to_vec)).collect()))
 }

@@ -18,7 +18,7 @@ pub const RANK: OptionSpec = OptionSpec {
 };
 const CI: &str = "CI";
 const COUNTER_INTELLIGENCE: &str = "Counter-Intelligence";
-pub const UNCREATED: OptionSpec = OptionSpec { name: "uncreated", label: "Include Agencies Not Created", kind: OptionKind::Toggle { default: false } };
+pub(crate) const UNCREATED: OptionSpec = OptionSpec { name: "uncreated", label: "Include Agencies Not Created", kind: OptionKind::Toggle { default: false } };
 const OPTIONS: &[OptionSpec] = &[TOP, RANK, UNCREATED, FOLLOW, COUNTRIES];
 const OPERATIVES: Shown = Shown::OutOf { value: "active", of: "maximum", label: Some("Operatives"), tips: &[] };
 const READS: &[Read] = &[Read { dataset: &AGENCIES, params: &[] }, views::series::LABELS];

@@ -1,4 +1,4 @@
-pub const WHOLE_MILLI: i64 = 100_000;
+pub(crate) const WHOLE_MILLI: i64 = 100_000;
 
 pub fn progress_milli(score: i64, lower: i64, upper: i64) -> i64 {
     let above = (i128::from(score) - i128::from(lower)).max(0);
@@ -6,11 +6,6 @@ pub fn progress_milli(score: i64, lower: i64, upper: i64) -> i64 {
     let room = above + below;
     let ratio = if room > 0 { above * i128::from(WHOLE_MILLI) / room } else { above };
     i64::try_from(ratio.clamp(0, i128::from(WHOLE_MILLI))).unwrap_or(WHOLE_MILLI)
-}
-
-pub fn closeness_milli(progress: i64) -> i64 {
-    let clamped = progress.clamp(0, WHOLE_MILLI);
-    clamped.min(WHOLE_MILLI - clamped)
 }
 
 pub fn is_active_subject(start_hour: i32, end_hour: i32, cancel: u8, hour: i32) -> bool {

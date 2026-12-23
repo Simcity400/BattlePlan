@@ -141,7 +141,7 @@ pub struct PoliticalProduct {
 }
 #[derive(Debug, Default, PartialEq)]
 pub struct RailProduct(pub railways::RailMesh, pub ModelField, pub Arc<RailNetwork>);
-pub struct BuildingProduct {
+pub(crate) struct BuildingProduct {
     pub prepared: Arc<map_display_data::buildings::Buildings>,
     pub summary: MapBuildingSummary,
 }
@@ -197,7 +197,7 @@ impl ProductHour<'_> {
         )
     }
 
-    pub fn mode_projection(
+    pub(crate) fn mode_projection(
         &self,
         content: &map_mode::Content,
         mode: &MapMode,
@@ -471,7 +471,7 @@ impl ProductHour<'_> {
         ))
     }
 
-    pub fn name_areas(&self, inputs: &NameInputs<'_>, mode: &MapMode) -> io::Result<NameAreas> {
+    pub(crate) fn name_areas(&self, inputs: &NameInputs<'_>, mode: &MapMode) -> io::Result<NameAreas> {
         let layers = inputs.content.name_layers(mode);
         let far = self.layer_areas(inputs, layers.far)?;
         Ok(match layers.near {

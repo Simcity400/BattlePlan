@@ -724,7 +724,7 @@ pub fn keyed_row<T>(
     clippy::too_many_arguments,
     reason = "the groups, visits, lists and source come from earlier walks, and each output arena and the order are caller-owned"
 )]
-pub fn walk_plans_ordered(
+pub(crate) fn walk_plans_ordered(
     memory: &impl Memory,
     base: usize,
     groups: &[corders_group::Root],
@@ -1077,27 +1077,27 @@ pub const TYPE: usize = 0x30;
 pub const OWNER: usize = 0x38;
 pub const PATH_DATA: usize = 0x70;
 #[cfg(test)]
-pub const PATH_CAPACITY: usize = 0x78;
+pub(crate) const PATH_CAPACITY: usize = 0x78;
 pub const PARADROP_TARGET: usize = 0xb8;
 pub const ACCUMULATED_PREPARATION: usize = 0xd8;
-pub const TARGET_STATE_DATA: usize = 0xe0;
-pub const SEGMENT_START: usize = 0xa0;
-pub const SEGMENT_END: usize = 0xa4;
-pub const FRONT_SECTION: usize = 0x260;
-pub const HAS_CHILD: usize = 0x370;
+pub(crate) const TARGET_STATE_DATA: usize = 0xe0;
+pub(crate) const SEGMENT_START: usize = 0xa0;
+pub(crate) const SEGMENT_END: usize = 0xa4;
+pub(crate) const FRONT_SECTION: usize = 0x260;
+pub(crate) const HAS_CHILD: usize = 0x370;
 pub const MOVE_SPECIAL: usize = 0x118;
-pub const WITHDRAW: usize = 0x119;
+pub(crate) const WITHDRAW: usize = 0x119;
 pub const CONDITION_CACHE: usize = 0x11a;
 pub const PREDECESSOR_DATA: usize = 0x1e0;
 pub const SUCCESSOR_DATA: usize = 0x1f8;
 pub const ASSIGNED_MEMBER_DATA: usize = 0x210;
 pub const ID: usize = 0x244;
 pub const ACTIVE: usize = 0x248;
-pub const FRONT_BINDING: usize = 0x258;
+pub(crate) const FRONT_BINDING: usize = 0x258;
 pub const FALLBACK: usize = 0x298;
-pub const VIRTUAL: usize = 0x299;
-pub const VIRTUAL_SUCCESSOR_DATA: usize = 0x2d0;
-pub const OWNER_OVERRIDE: usize = 0x378;
+pub(crate) const VIRTUAL: usize = 0x299;
+pub(crate) const VIRTUAL_SUCCESSOR_DATA: usize = 0x2d0;
+pub(crate) const OWNER_OVERRIDE: usize = 0x378;
 pub const NAME_STRINGS: [usize; 6] = [0x1a0, 0x120, 0x140, 0x160, 0x180, 0x1c0];
 pub const TYPE_MOVE: i32 = 1;
 pub const TYPE_LINE: i32 = 2;

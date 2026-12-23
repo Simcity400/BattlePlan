@@ -431,10 +431,10 @@ pub mod focus_test_kit {
     const C1: usize = 0x1_2000;
     pub const C2: usize = 0x1_4000;
     pub const R1: usize = 0x1_6000;
-    pub const R2: usize = 0x1_7000;
+    pub(crate) const R2: usize = 0x1_7000;
     const TT1: usize = 0x1_8000;
     const FC1: usize = 0x1_8200;
-    pub const FC2: usize = 0x1_8300;
+    pub(crate) const FC2: usize = 0x1_8300;
     const CC1: usize = 0x1_8400;
     const FA: usize = 0x1_8500;
     const FB: usize = 0x1_8600;
@@ -449,12 +449,12 @@ pub mod focus_test_kit {
     }
 
     impl Fixture {
-        pub fn w64(&mut self, addr: usize, value: u64) {
+        pub(crate) fn w64(&mut self, addr: usize, value: u64) {
             let at = addr - MEM;
             self.bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
         }
 
-        pub fn w32(&mut self, addr: usize, value: u32) {
+        pub(crate) fn w32(&mut self, addr: usize, value: u32) {
             let at = addr - MEM;
             self.bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
         }

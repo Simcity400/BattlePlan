@@ -29,7 +29,7 @@ pub fn display_name(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
-pub enum TemplateNaming {
+pub(crate) enum TemplateNaming {
     Text(String),
     Localised { tag: String, key: String },
 }
@@ -46,7 +46,7 @@ impl TemplateNaming {
     }
 }
 
-pub fn display_naming(
+pub(crate) fn display_naming(
     frame: &dyn replay_frame::frame::DecodedSource,
     handle: u64,
 ) -> Result<TemplateNaming, String> {

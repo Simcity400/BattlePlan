@@ -43,7 +43,7 @@ fn saturate(value: f32) -> f32 {
     value.clamp(0.0, 1.0)
 }
 
-pub fn record_draw(
+pub(crate) fn record_draw(
     record: &AnimationRecord,
     t: f32,
     start: f32,

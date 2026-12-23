@@ -31,9 +31,9 @@ use std::{
 
 const RETRY: Duration = Duration::from_secs(10);
 
-pub const WRITING_FILE: &str = "writing.json";
+pub(crate) const WRITING_FILE: &str = "writing.json";
 const STATE_FILE: &str = "recording.state";
-pub const LOADS_FILE: &str = "loads.json";
+pub(crate) const LOADS_FILE: &str = "loads.json";
 pub const RESTARTS_FILE: &str = "recorder-restarts.json";
 const RESTART_NOTE: &str = "the recorder restarted: ";
 
@@ -212,7 +212,7 @@ pub struct Load {
     pub load: i64,
 }
 
-pub fn session_loads(session_dir: &Path) -> Vec<Load> {
+pub(crate) fn session_loads(session_dir: &Path) -> Vec<Load> {
     let Ok(bytes) = read_file(session_dir.join(LOADS_FILE)) else {
         return Vec::new();
     };

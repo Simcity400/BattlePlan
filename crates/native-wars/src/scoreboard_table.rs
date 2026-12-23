@@ -13,15 +13,15 @@ use crate::scoreboard::{self, COMMAND_POWER, MANPOWER, MEASURES, NUKES, PLANES, 
 use views::table::withheld;
 
 pub const FACTORIES: &str = "factories";
-pub const FACTORIES_BUILT: &str = "factoriesBuilt";
+pub(crate) const FACTORIES_BUILT: &str = "factoriesBuilt";
 
 const AVAILABLE: &str = "all.available";
 const BUILT: &str = "all.built";
 const ABSENT: &str = "The recording holds no figure for this country at this hour.";
 const MISSING: &str = "This column is not on the scoreboard";
 const KEPT_NARROW: [&str; 2] = [FACTORIES, STATES.key];
-pub const NO_COLUMNS: &str = "No Columns Chosen";
-pub const SHOW_FIRST: &str = "Show Factories";
+pub(crate) const NO_COLUMNS: &str = "No Columns Chosen";
+pub(crate) const SHOW_FIRST: &str = "Show Factories";
 
 const READS: &[Read] = &[
     Read { dataset: &SCOREBOARD, params: &[] },
@@ -240,7 +240,7 @@ fn join(state: &State, beside: &Beside<'_>) -> Result<State, String> {
     Ok(State::new(out))
 }
 
-pub fn board(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub(crate) fn board(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let joined = join(state, beside).map_err(views::not_recorded)?;
     let t = &joined.table;
     let shown: Vec<&ColumnDef> = COLUMNS.iter().filter(|def| options.toggle(def.toggle.name)).collect();

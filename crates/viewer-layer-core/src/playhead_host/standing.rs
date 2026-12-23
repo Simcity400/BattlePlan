@@ -70,7 +70,7 @@ impl Standings {
         self.layers.get(at).map_or(0, |layer| layer.behind)
     }
 
-    pub fn hours_stopped(&self) -> bool {
+    pub(crate) fn hours_stopped(&self) -> bool {
         self.stopped > STOPPED
     }
 
@@ -126,7 +126,7 @@ impl Standings {
         Ok(())
     }
 
-    pub fn settled_whole(&mut self, at: usize, published: Published) {
+    pub(crate) fn settled_whole(&mut self, at: usize, published: Published) {
         if at >= self.layers.len() {
             self.layers.resize_with(at + 1, Standing::default);
         }
@@ -151,7 +151,7 @@ impl Standings {
         (count, since)
     }
 
-    pub fn stopped_whole(&mut self, drawn: &[(usize, &'static str)]) -> io::Result<()> {
+    pub(crate) fn stopped_whole(&mut self, drawn: &[(usize, &'static str)]) -> io::Result<()> {
         if !(self.check || self.check_rates) || self.judged || !self.hours_stopped() {
             return Ok(());
         }

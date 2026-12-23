@@ -1,4 +1,5 @@
 
+use crate::effect_description::ability::newline;
 use super::*;
 use content_reader_script::{modifiers::{EquipmentBonus, Modifiers}, sub_units::SubUnit};
 use content_reader_key_names::unit_leader::{Adjuster, Leaders, TraitEffects};
@@ -10,12 +11,6 @@ const DEFINITION_GATE: u64 =
     mask::<ModifierDefinitionRow>(&["token", "feature_selector", "eligibility"]);
 const FEATURES: u64 = mask::<SimulationFeatureRow>(&["dlc_mask"]);
 const TRAIT_ORDINAL: u64 = mask::<UnitLeaderTraitRow>(&["definition_ordinal"]);
-
-fn newline(text: &mut String) {
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
-    }
-}
 
 fn operand<'a>(item: &'a Item, name: &str) -> Option<&'a [u8]> {
     children(item)

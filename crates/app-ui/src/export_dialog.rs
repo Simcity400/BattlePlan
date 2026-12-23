@@ -85,7 +85,7 @@ fn range_id() -> Id {
     Id::new("export range")
 }
 
-pub fn refused_title(why: &str) -> &'static str {
+pub(crate) fn refused_title(why: &str) -> &'static str {
     match why {
         app_base::export_meta::NO_MAP_AUDIO => MAP_AUDIO_UNAVAILABLE,
         app_base::export_meta::NO_AUDIO_SOURCE => NO_AUDIO_SOURCE,
@@ -144,7 +144,7 @@ pub fn fraction(progress: &Progress) -> Option<f32> {
     (progress.phase == Phase::Rendering && progress.frames > 0).then(|| (f64::from(progress.frame) / f64::from(progress.frames)).clamp(0.0, 1.0) as f32)
 }
 
-pub fn chip_text(progress: &Progress) -> String {
+pub(crate) fn chip_text(progress: &Progress) -> String {
     match progress.phase {
         Phase::Rendering if progress.frames > 0 => format!("{EXPORTING} {}", widget_core::format::percent_text(app_state::export::done_percent(progress.frame, progress.frames))),
         _ => EXPORTING.to_owned(),
@@ -421,7 +421,7 @@ fn done_toast(ctx: &egui::Context, kit: &Kit, output: &Path, acts: &mut Vec<Act>
     }
 }
 
-pub fn match_view(target: Option<&Target>, spots: &[crate::arrange::Spot], view: Vec2) -> Vec2 {
+pub(crate) fn match_view(target: Option<&Target>, spots: &[crate::arrange::Spot], view: Vec2) -> Vec2 {
     match target {
         Some(Target::Widget(_, id)) => spots.iter().find(|spot| spot.placement == *id).map_or(view, |spot| spot.rect.size()),
         Some(Target::Page(_) | Target::Map) | None => view,

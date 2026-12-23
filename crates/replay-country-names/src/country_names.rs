@@ -222,7 +222,7 @@ impl<'a> CountryNames<'a> {
         self.resolve_name_with(slot, "")
     }
 
-    pub fn resolve_name_with(&self, slot: u32, suffix: &str) -> Result<CountryName, String> {
+    pub(crate) fn resolve_name_with(&self, slot: u32, suffix: &str) -> Result<CountryName, String> {
         self.resolve_classified(slot, suffix, &mut Walk::default())
     }
 

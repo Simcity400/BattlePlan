@@ -1,6 +1,6 @@
 use super::*;
 
-pub const AIR_STATS_N: usize = 1;
+pub(crate) const AIR_STATS_N: usize = 1;
 pub(super) const STATS_MASK: u32 = 0x01;
 
 #[derive(Debug, Default)]

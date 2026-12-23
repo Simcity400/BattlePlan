@@ -25,13 +25,13 @@ pub const COL_SHARE: &str = "share";
 
 pub const ABSENT: &str = "Air superiority was not recorded for this country in this region at this hour";
 pub const NEGATIVE_SCORE: &str = "The recorded air superiority score is negative, so it is not shown as a score";
-pub const SCORE_MISSING: &str = "The air superiority score was not recorded at this hour";
+pub(crate) const SCORE_MISSING: &str = "The air superiority score was not recorded at this hour";
 pub const SHARED_SLOT: &str = "This country has more than one air superiority score in this region at this hour, so which is its own is not known";
 pub const UNSCALED: &str = "This air superiority score is too large to show";
 const NO_ACTIVITY: &str = "No air activity";
 const UNPLACED_WHY: &str = "Some air superiority scores could not be placed on a country at this hour";
 
-pub static SUPERIORITY: Descriptor = Descriptor {
+pub(crate) static SUPERIORITY: Descriptor = Descriptor {
     name: "air.superiority",
     version: 3,
     title: "Air superiority by region",
@@ -70,7 +70,7 @@ pub const fn row_id(slot: u32, region: u32) -> u64 {
     ((slot as u64) << 32) | (region as u64)
 }
 
-pub const fn split_row_id(id: u64) -> (u32, u32) {
+pub(crate) const fn split_row_id(id: u64) -> (u32, u32) {
     ((id >> 32) as u32, id as u32)
 }
 
@@ -143,7 +143,7 @@ fn share_cell(state: &ShareState) -> Cell {
     })
 }
 
-pub struct AirSuperiority {
+pub(crate) struct AirSuperiority {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     region_names: HashMap<u32, TextValue>,

@@ -16,7 +16,7 @@ pub struct Card;
 
 pub const HEAD: &str = "head";
 
-pub fn hero_subject(key: &str) -> Arc<str> {
+pub(crate) fn hero_subject(key: &str) -> Arc<str> {
     Arc::from(format!("{HEAD}:{key}"))
 }
 

@@ -71,7 +71,7 @@ pub fn for_document_with_view(
     ForMap::of_view(document, at, view).made(policy)
 }
 
-pub struct ForMap {
+pub(crate) struct ForMap {
     content: Arc<crate::document::Content>,
     source: Arc<crate::on_reader::OnReader>,
     branch: replay_data::BranchId,
@@ -86,7 +86,7 @@ impl ForMap {
         Self::of_view(document, at, View::default())
     }
 
-    pub fn of_view(document: &crate::document::Document, at: Option<At>, view: View) -> Self {
+    pub(crate) fn of_view(document: &crate::document::Document, at: Option<At>, view: View) -> Self {
         let branch = at.map_or_else(|| document.playback.branch(), |at| at.branch);
         let hour = at.map_or_else(|| document.playback.hour(), |at| at.hour);
         Self {

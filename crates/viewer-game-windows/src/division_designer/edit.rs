@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 pub const LINE: u8 = 0;
 pub const SUPPORT: u8 = 1;
-pub const REGIMENTAL: u8 = 2;
+pub(crate) const REGIMENTAL: u8 = 2;
 
 pub type Slot = (u8, u8, u8);
 pub type Unit = (u32, u8);
@@ -93,7 +93,7 @@ impl Edit {
         edit
     }
 
-    pub fn regiment_removed(&self, layout: &TemplateLayout, column: u8) -> Self {
+    pub(crate) fn regiment_removed(&self, layout: &TemplateLayout, column: u8) -> Self {
         let mut edit = self.closed();
         for row in (0..layout.regiments.rows).rev() {
             if cell(&layout.regiments, u32::from(column), row).is_some() {
@@ -254,7 +254,7 @@ pub fn state(layout: &TemplateLayout, kind: u8, column: u32, row: u32, limits: &
     }
 }
 
-pub fn regimental_rows(required: &[u32], battalions: u32) -> u32 {
+pub(crate) fn regimental_rows(required: &[u32], battalions: u32) -> u32 {
     required.iter().filter(|&&needed| needed <= battalions).count() as u32
 }
 
@@ -288,7 +288,7 @@ pub fn settle(layout: &mut TemplateLayout, required: Option<&[u32]>, keeps: impl
     }
 }
 
-pub fn brigade_rows(recorded: &TemplateLayout, least: u32, most: u32) -> [u32; 2] {
+pub(crate) fn brigade_rows(recorded: &TemplateLayout, least: u32, most: u32) -> [u32; 2] {
     let deepest = (0..recorded.regiments.columns).map(|column| count(&recorded.regiments, column)).max().unwrap_or(0);
     [least.max(deepest).min(most), most]
 }

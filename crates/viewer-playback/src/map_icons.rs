@@ -23,7 +23,7 @@ pub struct MapIcons {
     pub lazy: Arc<LazyTextures>,
 }
 
-pub struct LoadedCoreIcons {
+pub(crate) struct LoadedCoreIcons {
     pub combat: combat::Assets,
     pub images: Vec<GuiSource>,
     pub fonts: text::Fonts,
@@ -35,7 +35,7 @@ pub struct LoadedCoreIcons {
 
 impl MapIcons {
     #[expect(clippy::too_many_arguments, reason = "The content stack plus the client's settings.")]
-    pub fn load_core_with_products(
+    pub(crate) fn load_core_with_products(
         products: Option<&map_content::loader::Loader>,
         layers: &ResolvedLayers,
         (defines, graphics): (

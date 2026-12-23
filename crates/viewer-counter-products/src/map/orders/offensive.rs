@@ -149,7 +149,7 @@ pub fn snap(line: &[u32], approach: &[u32], world: &World<'_>) -> Option<Snap> {
     })
 }
 
-pub fn unsnapped_side(controls: &[Point], approach: &[u32], world: &World<'_>) -> Option<i32> {
+pub(crate) fn unsnapped_side(controls: &[Point], approach: &[u32], world: &World<'_>) -> Option<i32> {
     if approach.len() < 2 || controls.len() < 2 {
         return None;
     }

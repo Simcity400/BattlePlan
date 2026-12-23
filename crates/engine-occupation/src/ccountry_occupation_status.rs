@@ -19,8 +19,8 @@ pub fn template_priority(
         .and_then(|at| read::<i32>(memory, at))
         .ok_or("garrison reinforcement priority unreadable")
 }
-pub const GROUP_TEMPLATE: usize = 0xc8;
-pub const STATE_TEMPLATES: usize = 0xf8;
+pub(crate) const GROUP_TEMPLATE: usize = 0xc8;
+pub(crate) const STATE_TEMPLATES: usize = 0xf8;
 pub const ASSIGNED_MANPOWER: usize = 0x90;
 pub const DEFAULT_LAW: usize = 0x118;
 pub const RESET_RVA: Rva = Rva(0x0107_beb0);
@@ -319,7 +319,7 @@ impl<'a, T: Default> Rows<'a, T> {
     pub fn omit(&mut self) -> Result<(), &'static str> {
         self.omit_n(1)
     }
-    pub fn omit_n(&mut self, count: u32) -> Result<(), &'static str> {
+    pub(crate) fn omit_n(&mut self, count: u32) -> Result<(), &'static str> {
         self.unread = self
             .unread
             .checked_add(count)
@@ -429,7 +429,7 @@ pub fn walk(memory: &impl Memory, base: usize, game_state: usize, buffers: Buffe
 }
 
 #[cfg(test)]
-pub fn walk_with_occupied(
+pub(crate) fn walk_with_occupied(
     memory: &impl Memory,
     base: usize,
     game_state: usize,

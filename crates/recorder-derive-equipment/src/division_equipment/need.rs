@@ -76,7 +76,7 @@ impl Rules {
         moved
     }
 
-    pub fn spell_more(&mut self, hour: &Hour<'_>, needs: Result<&SubUnitNeeds, &str>, tokens: &[u32]) -> bool {
+    pub(crate) fn spell_more(&mut self, hour: &Hour<'_>, needs: Result<&SubUnitNeeds, &str>, tokens: &[u32]) -> bool {
         let Ok(needs) = needs else { return false };
         let names = names(needs);
         let before = self.tokens.clone();
@@ -89,7 +89,7 @@ impl Rules {
         before != self.tokens
     }
 
-    pub fn read_local(&mut self, hour: &Hour<'_>, owners: &Owners, complete: bool) -> std::io::Result<Moved> {
+    pub(crate) fn read_local(&mut self, hour: &Hour<'_>, owners: &Owners, complete: bool) -> std::io::Result<Moved> {
         self.local_complete = complete;
         let (local, error) = Self::whole(inputs::local_subunits(hour)?, owners);
         let moved = if error != self.local_error {
@@ -121,7 +121,7 @@ impl Rules {
         (local, None)
     }
 
-    pub fn update_local(&mut self, hour: &Hour<'_>, owners: &Owners, gone: &[(u32, u32)], rows: &[u32]) -> std::io::Result<Moved> {
+    pub(crate) fn update_local(&mut self, hour: &Hour<'_>, owners: &Owners, gone: &[(u32, u32)], rows: &[u32]) -> std::io::Result<Moved> {
         let whole = |rules: &mut Self| rules.read_local(hour, owners, rules.local_complete).map(|_| Moved::All);
         if self.local_error.is_some() {
             return whole(self);

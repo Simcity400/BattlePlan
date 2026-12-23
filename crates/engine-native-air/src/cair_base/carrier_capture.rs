@@ -262,7 +262,7 @@ impl<'a, M: Memory> CarrierCapture<'a, M> {
         }
     }
 
-    pub fn with_transport_planes(mut self, admission: Available<()>) -> Self {
+    pub(crate) fn with_transport_planes(mut self, admission: Available<()>) -> Self {
         self.transport_planes = admission;
         self
     }

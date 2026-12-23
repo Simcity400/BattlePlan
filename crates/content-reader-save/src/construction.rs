@@ -772,7 +772,7 @@ pub struct BaseResources {
 }
 
 impl BaseResources {
-    pub fn add_state_history(
+    pub(crate) fn add_state_history(
         &mut self,
         state: &content_reader_states::states::StateDefinition,
     ) -> io::Result<()> {

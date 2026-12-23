@@ -10,15 +10,12 @@ pub const STATE: usize = 0x18;
 pub const ENTRIES: usize = 0x28;
 
 #[cfg(test)]
-pub const ENTRIES_CAPACITY: usize = 0x30;
+pub(crate) const ENTRIES_CAPACITY: usize = 0x30;
 #[cfg(test)]
-pub const ENTRIES_COUNT: usize = 0x34;
+pub(crate) const ENTRIES_COUNT: usize = 0x34;
 
 pub const ADD_RVA: Rva = Rva(0x0059_e540);
 pub const DAILY_UPDATE_RVA: Rva = Rva(0x0059_f8a0);
-pub const DAILY_UPDATE_SENTINEL: [u8; 16] = [
-    0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57,
-];
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {

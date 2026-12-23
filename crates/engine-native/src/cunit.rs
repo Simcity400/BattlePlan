@@ -169,12 +169,12 @@ pub const ORDINARY_ROUTE_DATA: usize = 0x200;
 #[cfg(any(test, feature = "layout-fixtures"))]
 pub const ORDINARY_ROUTE_CAPACITY: usize = 0x208;
 pub const ORDINARY_ROUTE_COUNT: usize = 0x20c;
-pub const MOVEMENT_PRIORITY: usize = 0x248;
+pub(crate) const MOVEMENT_PRIORITY: usize = 0x248;
 pub const EMBARK_MOVEMENT_DISTANCE_RVA: Rva = Rva(0x033e_1048);
 pub const ALTERNATE_ROUTE_DATA: usize = 0x220;
 pub const RETREAT: usize = 0x24c;
 pub const WITHDRAWAL: usize = 0x24d;
-pub const INVALID_ORDERS_REASON: usize = 0x2a8;
+pub(crate) const INVALID_ORDERS_REASON: usize = 0x2a8;
 pub const EXILED: usize = 0x2ae;
 pub const STRATEGIC_REDEPLOYMENT: usize = 0x2af;
 pub const NAVAL_TRANSFER_MEMBERSHIP: usize = 0x2f8;
@@ -733,7 +733,7 @@ pub struct FirstCombatKey {
     pub(crate) owner: u32,
 }
 
-pub fn first_combat_side(
+pub(crate) fn first_combat_side(
     memory: &impl Memory,
     base: usize,
     game_state: usize,

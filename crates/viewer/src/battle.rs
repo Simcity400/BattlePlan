@@ -29,10 +29,10 @@ const STEPS_BEFORE_SEEK: Hour = 32;
 const ANIMATION_FRAME: Duration = Duration::from_millis(50);
 
 pub const BUSY: &str = "\u{2026}";
-pub const HOUR_MISSING: &str = "Battle data missing at this hour";
+pub(crate) const HOUR_MISSING: &str = "Battle data missing at this hour";
 pub const NOT_COVERED: &str = "The recording does not cover this hour of the battle.";
-pub const AS_A_SIDE: &str = "The battle window opens as one of the battle's countries.";
-pub const ART_FAILED: &str = "The battle window's art could not be prepared.";
+pub(crate) const AS_A_SIDE: &str = "The battle window opens as one of the battle's countries.";
+pub(crate) const ART_FAILED: &str = "The battle window's art could not be prepared.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Battle {

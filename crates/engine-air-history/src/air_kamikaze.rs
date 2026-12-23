@@ -11,8 +11,8 @@ use engine_native::cstrategic_air;
 use engine_native::cstrategic_region;
 use engine_sites::Rva;
 
-pub const ENEMY_SHIPS_SUNK: usize = 43;
-pub const OUR_FIGHTERS_LOST: usize = 3;
+pub(crate) const ENEMY_SHIPS_SUNK: usize = 43;
+pub(crate) const OUR_FIGHTERS_LOST: usize = 3;
 pub const CHANNELS: [usize; 9] = [
     ENEMY_SHIPS_SUNK,
     OUR_FIGHTERS_LOST,
@@ -34,7 +34,7 @@ pub struct TaskForceCombat {
     pub region: u32,
 }
 
-const fn field(source_offset: usize, destination_offset: usize, len: usize) -> RecordField {
+pub(crate) const fn field(source_offset: usize, destination_offset: usize, len: usize) -> RecordField {
     RecordField {
         source_offset,
         destination_offset,

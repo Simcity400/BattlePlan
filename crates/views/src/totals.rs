@@ -45,7 +45,7 @@ pub fn ic_at(state: &State, row: usize, key: &str, hour: i32) -> Value {
     }
 }
 
-pub fn ic_between(end: &Value, start: Option<&Value>) -> Value {
+pub(crate) fn ic_between(end: &Value, start: Option<&Value>) -> Value {
     let Some(start) = start else { return end.clone() };
     match (end.measured(), start.measured()) {
         (Some(e), Some(s)) => {
@@ -67,7 +67,7 @@ pub fn ic_between(end: &Value, start: Option<&Value>) -> Value {
     }
 }
 
-pub fn side_state<'a>(side: Option<&'a crate::Side>, what: &str) -> Result<&'a State, widget_data::missing::Missing> {
+pub(crate) fn side_state<'a>(side: Option<&'a crate::Side>, what: &str) -> Result<&'a State, widget_data::missing::Missing> {
     match side {
         Some(crate::Side::Read(state)) => match &state.missing {
             Some(why) => Err(why.clone()),

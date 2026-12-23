@@ -39,7 +39,7 @@ impl Captured {
             + self.targets.capacity() * size_of::<rows::WargoalTargetRow>()
             + self.justifications.capacity() * size_of::<rows::WargoalJustificationRow>()
     }
-    pub fn visit_owners<R>(
+    pub(crate) fn visit_owners<R>(
         &mut self,
         memory: &impl Memory,
         base: usize,

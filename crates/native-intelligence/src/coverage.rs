@@ -9,13 +9,13 @@ use widget_data::{Fixed, Format, Value};
 
 pub const COL_FROM: &str = "from";
 pub const COL_TO: &str = "to";
-pub const COL_COVERED_CONTROLLED: &str = "covered-controlled";
-pub const COL_COVERED_CORE: &str = "covered-core";
-pub const COL_STRENGTH_CONTROLLED: &str = "strength-controlled";
-pub const COL_STRENGTH_CORE: &str = "strength-core";
-pub const COL_STRONGEST: &str = "strongest";
+pub(crate) const COL_COVERED_CONTROLLED: &str = "covered-controlled";
+pub(crate) const COL_COVERED_CORE: &str = "covered-core";
+pub(crate) const COL_STRENGTH_CONTROLLED: &str = "strength-controlled";
+pub(crate) const COL_STRENGTH_CORE: &str = "strength-core";
+pub(crate) const COL_STRONGEST: &str = "strongest";
 
-pub const NO_NETWORK: &str = "No intel network at this hour";
+pub(crate) const NO_NETWORK: &str = "No intel network at this hour";
 pub const NOT_READ: &str = "Intel networks were not read for this pair at this hour";
 const UNPLACED_WHY: &str = "Some intel networks could not be placed on a country at this hour";
 const NEGATIVE_WHY: &str = "This intel network reading is below zero, so it is not shown";
@@ -128,7 +128,7 @@ enum ReadKind {
     Missing(String),
 }
 
-pub struct CoverageFold {
+pub(crate) struct CoverageFold {
     shown: Shown<u64>,
     link_col: usize,
     summary_cols: [usize; 5],

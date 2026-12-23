@@ -626,14 +626,6 @@ pub fn retained_bytes() -> usize {
             .sum::<usize>()
 }
 
-pub fn retained_buffers() -> impl serde::Serialize {
-    crate::status::status!({
-        "held_ring_bytes": HELD_BYTES.load(Ordering::Relaxed),
-        "certificate_bytes": CERTIFICATE_BYTES.iter().map(|bytes| bytes.load(Ordering::Relaxed)).sum::<usize>(),
-        "scope": "capacity bytes of held history rings and certificate vectors, included once in pool_bytes; excludes shared watch and fingerprint maps"
-    })
-}
-
 static CERTIFICATES: [Mutex<Certificates>; PARTS] =
     [const { Mutex::new(Certificates::new()) }; PARTS];
 
@@ -2076,34 +2068,6 @@ pub mod hour {
             let wall = started.elapsed();
             frame.staged = true;
             wall
-        }
-
-        pub fn stage_refusing<M: Memory>(
-            &mut self,
-            frame: &mut Captured,
-            memory: &M,
-            base: usize,
-            game_state: usize,
-            changes: &impl Changes,
-            refused: usize,
-        ) {
-            let parts = frame.parts.iter_mut().zip(&mut self.certificates);
-            for (part, (staging, certificates)) in parts.enumerate() {
-                if part == refused {
-                    refuse(staging);
-                } else {
-                    stage(
-                        memory,
-                        base,
-                        game_state,
-                        part,
-                        changes,
-                        certificates,
-                        staging,
-                    );
-                }
-            }
-            frame.staged = true;
         }
 
         pub fn fail(&mut self, frame: &mut Captured, part: usize) {

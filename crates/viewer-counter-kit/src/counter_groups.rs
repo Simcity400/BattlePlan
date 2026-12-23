@@ -132,19 +132,19 @@ impl Extents {
     }
 
 
-    pub fn state_is_huge(&self, state: u32) -> bool {
+    pub(crate) fn state_is_huge(&self, state: u32) -> bool {
         self.states
             .get(&state)
             .is_some_and(|e| *e > self.state_huge)
     }
 
-    pub fn region_is_huge(&self, region: u32) -> bool {
+    pub(crate) fn region_is_huge(&self, region: u32) -> bool {
         self.regions
             .get(&region)
             .is_some_and(|e| *e > self.strategic_area_huge)
     }
 
-    pub fn region_centre(&self, region: u32) -> Option<[f32; 3]> {
+    pub(crate) fn region_centre(&self, region: u32) -> Option<[f32; 3]> {
         self.centres.get(&region).copied()
     }
 }
@@ -175,7 +175,7 @@ fn shares_place(first: &Icon, other: &Icon, at: Level, extents: &Extents) -> boo
     first.province == other.province
 }
 
-pub fn may_group(
+pub(crate) fn may_group(
     first: &Icon,
     other: &Icon,
     at: Level,

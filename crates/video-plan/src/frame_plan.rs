@@ -41,9 +41,6 @@ pub enum ViewWindowPolicy {
 }
 
 impl ViewWindowPolicy {
-    pub fn interpolates(self) -> bool {
-        matches!(self, Self::Moment | Self::Map)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -479,7 +476,6 @@ struct ResolvedSlot {
 pub struct FramePlan {
     summary: PlanSummary,
     schedule: FrameSchedule,
-    axis_stretches: Vec<Span>,
     axis_gaps: Vec<Gap>,
     tracks: Vec<ResolvedTrack>,
     slots: Vec<ResolvedSlot>,
@@ -487,7 +483,7 @@ pub struct FramePlan {
     still_hour: Option<(i32, f64)>,
 }
 
-pub fn validate_schedule_request(
+pub(crate) fn validate_schedule_request(
     request: &ScheduleRequest,
     profile: ValidationProfile,
 ) -> Result<(), PlanError> {
@@ -612,7 +608,6 @@ impl FramePlan {
         Ok(Self {
             summary,
             schedule,
-            axis_stretches,
             axis_gaps,
             tracks,
             slots,
@@ -686,7 +681,6 @@ impl FramePlan {
         Ok(Self {
             summary,
             schedule,
-            axis_stretches,
             axis_gaps,
             tracks,
             slots,
@@ -701,10 +695,6 @@ impl FramePlan {
 
     pub fn schedule(&self) -> &FrameSchedule {
         &self.schedule
-    }
-
-    pub fn axis_stretches(&self) -> &[Span] {
-        &self.axis_stretches
     }
 
     pub fn axis_gaps(&self) -> &[Gap] {
@@ -729,7 +719,7 @@ impl FramePlan {
         Ok(FramePlanCursor::new(self.clone(), work, None))
     }
 
-    pub fn resolve_preview_index(&self, target: PreviewTarget) -> Result<u64, PlanError> {
+    pub(crate) fn resolve_preview_index(&self, target: PreviewTarget) -> Result<u64, PlanError> {
         if self.is_still() {
             return Err(PlanError::PreviewNotSupportedForStill);
         }

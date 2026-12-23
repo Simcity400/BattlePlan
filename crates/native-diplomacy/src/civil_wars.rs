@@ -9,7 +9,7 @@ use game_model::civil_wars::is_at_war;
 use replay_data::event_feed_rows::EventFeedSource;
 use replay_data::rows::TableId;
 
-pub static CIVIL_WARS: Descriptor = Descriptor {
+pub(crate) static CIVIL_WARS: Descriptor = Descriptor {
     name: "diplomacy.civil-wars",
     version: 2,
     title: "Civil wars",
@@ -34,37 +34,37 @@ const INPUTS: [Input; 5] = [
 
 pub static DATASET: StreamDataset = StreamDataset { descriptor: &CIVIL_WARS, inputs: &INPUTS, kind: Kind::History, seed: Seed::HourBefore, open, stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Spans, dataset::form::Carry::Local, dataset::form::Served::Windows)) };
 
-pub const UNREADABLE_WAR: &str = "The country a civil war targets was not recorded at this hour";
-pub const UNREADABLE_STATES: &str = "A country's owned states were not recorded at this hour";
+pub(crate) const UNREADABLE_WAR: &str = "The country a civil war targets was not recorded at this hour";
+pub(crate) const UNREADABLE_STATES: &str = "A country's owned states were not recorded at this hour";
 
 fn open(_: &Instance, _: &Facts) -> Box<dyn Stream> {
     Box::new(CivilWars::default())
 }
 
-pub const READS_ANNEXATIONS: i64 = 1;
+pub(crate) const READS_ANNEXATIONS: i64 = 1;
 const ANNEXATION: u64 = 1 << 63;
 
-pub const fn annexation_key(annexer: u32, annexed: u32) -> u64 {
+pub(crate) const fn annexation_key(annexer: u32, annexed: u32) -> u64 {
     ANNEXATION | ((annexed as u64) << 32) | annexer as u64
 }
 
-pub const fn annexation_of(key: u64) -> Option<(u32, u32)> {
+pub(crate) const fn annexation_of(key: u64) -> Option<(u32, u32)> {
     if key & ANNEXATION == 0 {
         return None;
     }
     Some((key as u32, ((key & !ANNEXATION) >> 32) as u32))
 }
 
-pub const fn civil_war_key(a: u32, b: u32) -> u64 {
+pub(crate) const fn civil_war_key(a: u32, b: u32) -> u64 {
     let (low, high) = if a <= b { (a, b) } else { (b, a) };
     ((low as u64) << 32) | (high as u64)
 }
 
-pub const fn civil_war_a(key: u64) -> u32 {
+pub(crate) const fn civil_war_a(key: u64) -> u32 {
     (key >> 32) as u32
 }
 
-pub const fn civil_war_b(key: u64) -> u32 {
+pub(crate) const fn civil_war_b(key: u64) -> u32 {
     (key & (u32::MAX as u64)) as u32
 }
 

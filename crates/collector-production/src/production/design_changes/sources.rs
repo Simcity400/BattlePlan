@@ -26,7 +26,7 @@ impl Interests {
         self.entries.entry(key).or_insert((owner, false)).0 = owner;
         Ok(())
     }
-    pub fn prepare_organisations(&mut self, count: usize) -> Result<(), &'static str> {
+    pub(crate) fn prepare_organisations(&mut self, count: usize) -> Result<(), &'static str> {
         engine_allocation::reserve_set(&mut self.dirty_authors, count)
             .map_err(|_| "design liveness watch allocation failed")?;
         engine_allocation::reserve_map(&mut self.organisations, count)

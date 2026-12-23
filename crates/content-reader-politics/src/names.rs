@@ -129,13 +129,13 @@ impl NameLists {
         }
     }
 
-    pub fn for_cosmetic(&self, cosmetic_tag: &str) -> Option<&CountryNames> {
+    pub(crate) fn for_cosmetic(&self, cosmetic_tag: &str) -> Option<&CountryNames> {
         (!cosmetic_tag.is_empty())
             .then(|| self.countries.get(cosmetic_tag.as_bytes()))
             .flatten()
     }
 
-    pub fn for_country(&self, cosmetic_tag: &str, tag: &str) -> &CountryNames {
+    pub(crate) fn for_country(&self, cosmetic_tag: &str, tag: &str) -> &CountryNames {
         self.for_cosmetic(cosmetic_tag)
             .or_else(|| self.countries.get(tag.as_bytes()))
             .unwrap_or(&self.default)

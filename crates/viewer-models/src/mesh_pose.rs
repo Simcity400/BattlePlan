@@ -47,7 +47,7 @@ pub struct Source {
     pub game_data: Option<Result<content_reader_mesh::mesh::EntityGameData, String>>,
 }
 
-pub struct Locals {
+pub(crate) struct Locals {
     pub poses: Vec<JointPose>,
     pub crossfade: bool,
 }
@@ -167,7 +167,7 @@ pub(super) fn actors_with(
     actors
 }
 
-pub fn slerp(a: [f32; 4], mut b: [f32; 4], t: f32) -> [f32; 4] {
+pub(crate) fn slerp(a: [f32; 4], mut b: [f32; 4], t: f32) -> [f32; 4] {
     let mut dot = b[1] * a[1] + b[0] * a[0] + b[2] * a[2] + b[3] * a[3];
     if dot < 0. {
         b = b.map(|v| -v);

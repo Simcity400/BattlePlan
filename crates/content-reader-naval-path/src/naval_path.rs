@@ -141,7 +141,7 @@ impl Distances {
         self.mapped_distance(graph, geometry, source, target)
     }
 
-    pub fn mapped_distance(
+    pub(crate) fn mapped_distance(
         &mut self,
         graph: &ProvinceGraph,
         geometry: &ProvinceGeometry,

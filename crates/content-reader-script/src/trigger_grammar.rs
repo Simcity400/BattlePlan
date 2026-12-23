@@ -231,7 +231,7 @@ pub fn empty_scalar_groups(place: &str, items: &mut [Item], logged: &mut Vec<Str
     normalise_trigger_body(place, items, logged, false);
 }
 
-pub fn normalise_trigger_body(
+pub(crate) fn normalise_trigger_body(
     place: &str,
     items: &mut [Item],
     logged: &mut Vec<String>,

@@ -6,7 +6,7 @@ use std::{io, sync::Arc};
 pub use content_reader_define_values::{Defines, GRAPHICS_SECTIONS, fixed5};
 pub use content_reader_layers::script_files::{load_order, load_order_paths};
 
-pub fn is_script_error(error: &io::Error) -> bool {
+pub(crate) fn is_script_error(error: &io::Error) -> bool {
     content_reader_layers::is_content_error(error)
 }
 

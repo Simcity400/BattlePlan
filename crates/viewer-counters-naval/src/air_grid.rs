@@ -1,7 +1,8 @@
 use replay_data::rows::AirWingRow;
 mod prepared;
 mod windows;
-pub use prepared::{Census, PreparedItem};
+pub use prepared::Census;
+pub(crate) use prepared::PreparedItem;
 pub use windows::{Composed, View};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

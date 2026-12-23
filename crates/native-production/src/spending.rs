@@ -40,7 +40,7 @@ const COLUMNS: [ColumnSpec; 13] = {
     [owner, part, parent, name, paint, art, value, composition, factory, category, category_art, category_key, tree::REWORKS]
 };
 
-pub static SPENDING: Descriptor = Descriptor {
+pub(crate) static SPENDING: Descriptor = Descriptor {
     name: "production.spending",
     version: 10,
     title: "Production spending",

@@ -1,5 +1,6 @@
 mod dependents;
-pub use dependents::{Dependents, Grouped};
+pub use dependents::Grouped;
+pub use dependents::Dependents;
 
 use super::{DecodedFrame, HourFrame, SharedView, TableView, view_reads};
 use crate::rows::{RowCodec, RowsPairVisit, TABLE_COUNT, TableId};

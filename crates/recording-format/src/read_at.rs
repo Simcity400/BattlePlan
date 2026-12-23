@@ -32,7 +32,7 @@ fn within(at: u64, count: usize, length: u64) -> io::Result<usize> {
     }
 }
 
-pub struct SinkRead<'s, S: Sink + ?Sized>(pub &'s S);
+pub(crate) struct SinkRead<'s, S: Sink + ?Sized>(pub &'s S);
 
 impl<S: Sink + ?Sized> ReadAt for SinkRead<'_, S> {
     fn len(&self) -> io::Result<u64> {

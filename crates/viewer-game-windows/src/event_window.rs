@@ -12,8 +12,8 @@ use viewer_native_gui::{
     native_text,
 };
 
-pub const COUNTRY_WINDOW: &str = "EventWindow";
-pub const NEWS_WINDOW: &str = "EventWindow_News";
+pub(crate) const COUNTRY_WINDOW: &str = "EventWindow";
+pub(crate) const NEWS_WINDOW: &str = "EventWindow_News";
 const OPTION_TEMPLATE: &str = "event_option_entry";
 const OPTION_TEXT: &str = "Name";
 const NOT_CHOSEN: [f32; 4] = [1.0, 1.0, 1.0, 0.45];

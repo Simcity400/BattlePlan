@@ -33,18 +33,18 @@ pub const APPEND_VARIANT_NAME: usize = 0x24;
 pub const DISPLAY_NAME: usize = 0x28;
 pub const VARIANT_NAME: usize = 0x48;
 pub const UPGRADES: usize = 0x68;
-pub const UPGRADES_COUNT: usize = 0x7c;
+pub(crate) const UPGRADES_COUNT: usize = 0x7c;
 pub const MODULES: usize = 0xb0;
-pub const MODULES_COUNT: usize = 0xc4;
+pub(crate) const MODULES_COUNT: usize = 0xc4;
 pub const AIR_RANGE_STAT: usize = 0x270;
 pub const AIR_DEFENCE_STAT: usize = 0x278;
-pub const AIR_ATTACK_STAT: usize = 0x280;
-pub const AIR_AGILITY_STAT: usize = 0x288;
+pub(crate) const AIR_ATTACK_STAT: usize = 0x280;
+pub(crate) const AIR_AGILITY_STAT: usize = 0x288;
 pub const MAXIMUM_SPEED_STAT: usize = 0x2f0;
 pub const RELIABILITY_STAT: usize = 0x308;
 pub const WEIGHT_STAT: usize = 0x318;
 pub const THRUST_STAT: usize = 0x320;
-pub const FUEL_CONSUMPTION_STAT: usize = 0x328;
+pub(crate) const FUEL_CONSUMPTION_STAT: usize = 0x328;
 pub const BUILD_COST_IC_STAT: usize = 0x368;
 pub const THRUST_WEIGHT_AGILITY_FACTOR_RVA: Rva = Rva(0x033e_59f8);
 pub const STAT_LANE_COUNT: usize = 10;
@@ -133,7 +133,7 @@ const _: () = {
         i += 1;
     }
 };
-pub const MISSION_GROUP_DATA: usize = 0x370;
+pub(crate) const MISSION_GROUP_DATA: usize = 0x370;
 pub const DEFINITION: usize = 0x3f0;
 pub const CLASSIFIER_FLAGS: usize = 0x408;
 pub const CONVOY_CLASSIFIER_MASK: u64 = 1;
@@ -146,7 +146,7 @@ pub const EXPLICIT_ENTITY: usize = 0x430;
 pub const ICON_OVERRIDE_ACTIVE: usize = 0x450;
 pub const ICON_OVERRIDE_KIND: usize = 0x454;
 pub const ICON_OVERRIDE_TOKEN: usize = 0x458;
-pub const ICON_ENTRY_RECORDED: usize = 0x28;
+pub(crate) const ICON_ENTRY_RECORDED: usize = 0x28;
 pub const CONSTRUCTOR_RVA: Rva = Rva(0x00c2_6060);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -656,11 +656,11 @@ pub use game_values::equipment::OrganisationBonus;
 
 pub const INDUSTRIAL_ORGANISATION: usize = 0x488;
 pub const ORGANISATION_BONUSES: usize = 0x498;
-pub const ORGANISATION_BONUSES_COUNT: usize = 0x4a4;
+pub(crate) const ORGANISATION_BONUSES_COUNT: usize = 0x4a4;
 pub const ORGANISATION_TRAIT_COUNT: usize = 0x4b0;
-pub const STAT_FIXED_ONE: i64 = 100_000;
-pub const AIRCRAFT_DESIGNER_PLANE_MASK: u64 = 0x1d00_26fc_00;
-pub const BY_BLOOD_ALONE_MASK: u32 = 0x0000_0100;
+pub(crate) const STAT_FIXED_ONE: i64 = 100_000;
+pub(crate) const AIRCRAFT_DESIGNER_PLANE_MASK: u64 = 0x1d00_26fc_00;
+pub(crate) const BY_BLOOD_ALONE_MASK: u32 = 0x0000_0100;
 const DLC_FEATURE_MASK_RVA: Rva = crate::modifier_definition::TRADE_FEATURE_FLAGS_RVA;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2013,7 +2013,7 @@ fn read_organisation_verified(
 }
 
 #[cfg(test)]
-pub fn walk_stats(
+pub(crate) fn walk_stats(
     memory: &impl Memory,
     base: usize,
     variants: &[RegistryRow],
@@ -2529,7 +2529,7 @@ pub(crate) fn text_failure(reason: &'static str) -> TextOutcome {
     }
 }
 
-pub(crate) struct Literal {
+pub struct Literal {
     inline: [u8; 16],
     heap: Option<usize>,
     pub len: usize,

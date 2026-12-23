@@ -9,8 +9,6 @@ license.workspace = true
 [lib]
 doctest = false
 
-[features]
-
 [dependencies]
 engine-native-naval.workspace = true
 engine-allocation.workspace = true

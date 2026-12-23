@@ -417,10 +417,6 @@ impl PresentedCatalogue {
         self.index.is_empty()
     }
 
-    pub fn flyable_count(&self) -> u32 {
-        self.index.flyable_count()
-    }
-
     pub fn origins(&self) -> &[Origin] {
         self.index.origins()
     }
@@ -446,7 +442,6 @@ impl PresentedCatalogue {
 pub struct CatalogueCache {
     recording: Option<Arc<RecordingIndex>>,
     presented: Option<Arc<PresentedCatalogue>>,
-    presented_builds: u64,
 }
 
 impl CatalogueCache {
@@ -506,9 +501,6 @@ impl CatalogueCache {
         self.presented = None;
     }
 
-    pub fn presented_builds(&self) -> u64 {
-        self.presented_builds
-    }
 }
 
 #[expect(

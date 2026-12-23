@@ -14,7 +14,7 @@ use crate::pairs::{self, Pairs};
 use crate::series::Labels;
 use crate::{Beside, Choices, OptionKind, OptionSpec, Options, Side, Unset};
 
-pub static ORDER_CHOICES: Choices = Choices {
+pub(crate) static ORDER_CHOICES: Choices = Choices {
     dataset: &dataset::countries::COUNTRIES,
     key: "",
     label: "name",

@@ -245,7 +245,7 @@ impl<'w> Writes<'w> {
         }
     }
 
-    pub fn with_lookup(window: &'w native::Element, lookup: &'w ElementLookup<'w>) -> Self {
+    pub(crate) fn with_lookup(window: &'w native::Element, lookup: &'w ElementLookup<'w>) -> Self {
         Self {
             lookup: Some(lookup),
             ..Self::new(window)
@@ -293,16 +293,16 @@ impl<'w> Writes<'w> {
         self.call(kind, name, Call::Hide)
     }
 
-    pub fn hide_flag(&mut self, kind: native::Kind, name: &str, hide: bool) -> bool {
+    pub(crate) fn hide_flag(&mut self, kind: native::Kind, name: &str, hide: bool) -> bool {
         self.call(kind, name, Call::SetHideFlag(hide))
     }
 
-    pub fn hide_and_flag(&mut self, kind: native::Kind, name: &str) {
+    pub(crate) fn hide_and_flag(&mut self, kind: native::Kind, name: &str) {
         self.hide(kind, name);
         self.hide_flag(kind, name, true);
     }
 
-    pub fn unflag_and_show(&mut self, kind: native::Kind, name: &str) {
+    pub(crate) fn unflag_and_show(&mut self, kind: native::Kind, name: &str) {
         self.hide_flag(kind, name, false);
         self.show(kind, name);
     }
@@ -402,19 +402,19 @@ impl Update {
     }
 }
 
-pub const PLATE: &str = "count_bg's plate colour";
+pub(crate) const PLATE: &str = "count_bg's plate colour";
 
 pub const BARS: &str = "the strength and organisation bars' move";
 
 pub const SUPPLY: &str = "low_supply";
 
-pub const PLATE_FRAME: &str = "count_bg's frame";
+pub(crate) const PLATE_FRAME: &str = "count_bg's frame";
 
 pub const CARRIER: &str = "air_base_icon";
 
-pub const CARRIER_SPRITE: &str = "air_base_icon's sprite";
+pub(crate) const CARRIER_SPRITE: &str = "air_base_icon's sprite";
 
-pub const CAPITALS: &str = "capital_count_txt";
+pub(crate) const CAPITALS: &str = "capital_count_txt";
 
 pub const COUNT: &str = "count_txt";
 
@@ -422,7 +422,7 @@ pub const ORDERS: &str = "the order glyphs";
 
 pub const PRIDE: &str = "pride_of_the_fleet_icon";
 
-pub const MARKER: &str = "group_marker";
+pub(crate) const MARKER: &str = "group_marker";
 
 pub const FLAG: &str = "flag";
 
@@ -430,7 +430,7 @@ pub const IDEOLOGY: &str = "counter_ideology";
 
 pub const MISSION_ITEM_KEPT: [&str; 3] = [SUPPLY, TYPE_SPRITE, CARRIER_SPRITE];
 
-pub const TYPE_SPRITE: &str = "the type child's sprite";
+pub(crate) const TYPE_SPRITE: &str = "the type child's sprite";
 
 pub fn apply(
     instance: &mut Instance,
@@ -517,7 +517,7 @@ pub const NAVAL_RESULT_SPRITES: [&str; 4] = [
     "GFX_naval_combat_result_convoys",
 ];
 
-pub const CONVOY_ICON_GAP: &str = "a convoy addition's GFX_unit_transport_icon_medium_white is not defined; drawn with the icon's authored sprite";
+pub(crate) const CONVOY_ICON_GAP: &str = "a convoy addition's GFX_unit_transport_icon_medium_white is not defined; drawn with the icon's authored sprite";
 pub struct NavyState<'a> {
     pub flotilla: &'a Flotilla,
     pub countries: &'a Countries,
@@ -552,7 +552,7 @@ impl NavyArt for CounterArt<'_> {
     }
 }
 
-pub fn plate_color(
+pub(crate) fn plate_color(
     ctx: &NavyContext<'_>,
     countries: &Countries,
     side: Allegiance,
@@ -728,7 +728,7 @@ fn bind_carrier(
     }
 }
 
-pub const CARRIER_UNDEFINED: &str = " is not defined; air_base_icon keeps the sprite it \
+pub(crate) const CARRIER_UNDEFINED: &str = " is not defined; air_base_icon keeps the sprite it \
      showed because the selection does not replace it";
 
 fn bar_writes(
@@ -802,16 +802,16 @@ fn bind_orders(flotilla: &Flotilla, flagged: bool, writes: &mut Writes<'_>) {
     }
 }
 
-pub const ORDERS_UNDECIDED: &str = "the order glyphs are undecided: a member's order \
+pub(crate) const ORDERS_UNDECIDED: &str = "the order glyphs are undecided: a member's order \
      operands (TaskForceCounterInputs, its fleet's regions) are not recorded";
 
-pub const SHIP_CENSUS_INCOMPLETE: &str =
+pub(crate) const SHIP_CENSUS_INCOMPLETE: &str =
     "the ship count is undecided: the hour's Ships census is incomplete";
 
-pub const SHIPS_UNRECORDED: &str =
+pub(crate) const SHIPS_UNRECORDED: &str =
     "a member's ship counter operands (ShipCounterInputs) are not recorded";
 
-pub const PRIDE_UNDECIDED: &str = "pride_of_the_fleet_icon is undecided: a member's pride \
+pub(crate) const PRIDE_UNDECIDED: &str = "pride_of_the_fleet_icon is undecided: a member's pride \
      of the fleet (CountryCounterInputs) or its ship is not recorded";
 
 fn bind_pride(flotilla: &Flotilla, flagged: bool, writes: &mut Writes<'_>) {
@@ -919,13 +919,13 @@ fn no_intel_frame(ctx: &NavyContext<'_>) -> i32 {
     i32::try_from(templates::no_intel_icon(ctx.settings.nato).frame + 1).unwrap_or(1)
 }
 
-pub const HULL_UNDEFINED: &str =
+pub(crate) const HULL_UNDEFINED: &str =
     " is not defined; the type child keeps what it showed because the selection makes no write";
 
-pub const HULL_AMBIGUOUS: &str = "a hull is not selected: two best ships tie on an \
+pub(crate) const HULL_AMBIGUOUS: &str = "a hull is not selected: two best ships tie on an \
      unrecorded variant and name different sprites";
 
-pub const HULL_UNRECORDED: &str =
+pub(crate) const HULL_UNRECORDED: &str =
     "a hull is not selected: a member's ship counter operands are not recorded";
 
 fn at_sea(
@@ -1190,10 +1190,10 @@ fn capitals_write(capitals: Option<String>, writes: &mut Writes<'_>) {
     }
 }
 
-pub const ACTIVE_UNDECIDED: &str = "count_bg's frame is undecided: a member's mission \
+pub(crate) const ACTIVE_UNDECIDED: &str = "count_bg's frame is undecided: a member's mission \
      activity (TaskForceCounterInputs) is not recorded";
 
-pub const PORT_FLAG_UNDECIDED: &str = "a mixed-owner port item's flag is undecided: the \
+pub(crate) const PORT_FLAG_UNDECIDED: &str = "a mixed-owner port item's flag is undecided: the \
      Ships census its owners' strengths are summed over is incomplete";
 
 fn flag_texture(atlas: &LazyFlags, texture: usize, uv: [f32; 4]) -> Texture {

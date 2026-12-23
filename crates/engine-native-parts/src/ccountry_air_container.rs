@@ -3,7 +3,6 @@ use engine_rva::Rva;
 pub const VTABLE_RVA: Rva = Rva(0x029d_5030);
 pub const SIZE: usize = 0xf8;
 pub const SUPPLY_RATIO_RAW: usize = 0x30;
-pub const REFERENCE_CANDIDATE: usize = 0xa8;
 pub const COUNTRY: usize = 0xb0;
 pub const POOLS: usize = 0xb8;
 pub const POOLS_COUNT: usize = 0xc4;

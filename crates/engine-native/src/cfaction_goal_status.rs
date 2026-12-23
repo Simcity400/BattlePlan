@@ -11,17 +11,17 @@ pub const MANIFEST: usize = 0x10;
 pub const GOALS: usize = 0x18;
 pub const COMPLETED: usize = 0x48;
 pub const CANCELLED: usize = 0x60;
-pub const EXTRA_SLOTS: usize = 0x78;
-pub const TERM_DATES: usize = 0x140;
+pub(crate) const EXTRA_SLOTS: usize = 0x78;
+pub(crate) const TERM_DATES: usize = 0x140;
 pub const GOAL_STRIDE: usize = 0x540;
-pub const GOAL_DEFINITION: usize = 0;
-pub const GOAL_STATUS: usize = 0x08;
+pub(crate) const GOAL_DEFINITION: usize = 0;
+pub(crate) const GOAL_STATUS: usize = 0x08;
 pub const GOAL_PROGRESS_STATUS: usize = 0x10;
 pub const GOAL_PROGRESS: usize = 0x520;
 pub const GOAL_DATE: usize = 0x528;
 pub const DEFINITION_VTABLE_RVA: Rva = Rva(0x0279_7990);
 pub const DEFINITION_TOKEN: usize = 0x08;
-pub const DATE_STRIDE: usize = 0x18;
+pub(crate) const DATE_STRIDE: usize = 0x18;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Goal {

@@ -300,7 +300,7 @@ thread_local! {static PHASES:std::cell::Cell<[Option<(u64,u64,u32)>;2]>=const{st
 pub fn phase(kind: usize) -> Option<(u64, u64, u32)> {
     PHASES.with(|phases| phases.get()[kind])
 }
-pub fn rank_current(faction: u64) -> Option<(u64, u32)> {
+pub(crate) fn rank_current(faction: u64) -> Option<(u64, u32)> {
     let _hazard = Hazard::new();
     if CLOSED.load(Ordering::SeqCst) {
         return None;
@@ -1036,7 +1036,7 @@ mod tests {
     }
 }
 
-pub fn rebuild_call(original: impl FnOnce() -> usize) -> usize {
+pub(crate) fn rebuild_call(original: impl FnOnce() -> usize) -> usize {
     let flight = std::mem::ManuallyDrop::new(Flight::new());
     let result = original();
     rebuild();

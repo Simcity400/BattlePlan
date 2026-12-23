@@ -74,7 +74,7 @@ fn watches_for(slots: usize, regions: usize) -> usize {
     slots.saturating_mul(regions.saturating_add(1))
 }
 
-pub fn touch_key(air: usize, region: u32) -> usize {
+pub(crate) fn touch_key(air: usize, region: u32) -> usize {
     air ^ (((region as usize & 0xffff) + 1) << 48)
 }
 
@@ -91,7 +91,7 @@ pub fn boundary(invalidate: bool) {
     } else {
         crate::air_histories::opening().withdrawn().then_some(2)
     };
-    if let Some(cause) = cause.filter(|_| cfg!(feature = "history_changes")) {
+    if let Some(cause) = cause.filter(|_| true) {
         RESTARTS[cause].fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -167,7 +167,7 @@ pub fn record(counts: &crate::air_histories::Counts) {
     }
 }
 
-pub fn record_scenario_refusals(
+pub(crate) fn record_scenario_refusals(
     counts: &[u64; engine_air_history::air_kamikaze::SCENARIO_REFUSALS.len()],
 ) {
     for (target, &count) in SCENARIO_REFUSALS.iter().zip(counts) {
@@ -175,7 +175,7 @@ pub fn record_scenario_refusals(
     }
 }
 
-pub fn record_menu_refusals(counts: &[u64; engine_air_history::menu_history::REFUSALS.len()]) {
+pub(crate) fn record_menu_refusals(counts: &[u64; engine_air_history::menu_history::REFUSALS.len()]) {
     for (target, &count) in MENU_REFUSALS.iter().zip(counts) {
         target.fetch_add(count, Ordering::Relaxed);
     }
@@ -193,7 +193,7 @@ impl Hooks {
     /// its hooks and quiesce native calls before releasing code or unloading.
     pub unsafe fn new(_memory: &impl Memory, base: usize) -> Result<Self, &'static str> {
         let mut hooks = Vec::new();
-        if cfg!(feature = "history_changes") {
+        {
             let callbacks = [
                 region_history as *const () as usize,
                 advance as *const () as usize,

@@ -2951,28 +2951,6 @@ impl serde::Serialize for EdgesWithheldStatus {
     }
 }
 
-#[cfg(feature = "acquisition_profile")]
-fn native_acquisition_status() -> impl serde::Serialize {
-    use collector_memory::acquisition_profile::{overlapped_ns, totals};
-    use collector_status::status::{DebugValue, map, status};
-    use replay_data::rows::TableId;
-    status!({
-        "scope": "feature-only instrumented acquisition inside live-read leases; requested bytes include failed spans; timings include instrumentation overhead; pointer-width reads include nonpointer integers and are not semantic pointer dereferences; checked_growth_attempts counts checked heap growth requests, not every allocation",
-        "tables": map(TableId::ALL.iter().map(|table| {
-            let [bytes, spans, field_calls, scattered_calls, record_calls, plan_calls,
-                field_ns, bulk_ns, pointer_width_reads, lease_ns, checked_growth_attempts] =
-                totals(*table);
-            (DebugValue(*table), status!({
-                "bytes": bytes, "spans": spans, "field_calls": field_calls,
-                "scattered_calls": scattered_calls, "record_calls": record_calls,
-                "plan_calls": plan_calls, "field_ns": field_ns, "bulk_ns": bulk_ns,
-                "pointer_width_reads": pointer_width_reads, "lease_ns": lease_ns,
-                "checked_growth_attempts": checked_growth_attempts,
-                "overlapped_decode_ns": overlapped_ns(*table),
-            }))
-        }))
-    })
-}
 
 fn decode_status() -> impl serde::Serialize {
     let shared = unsafe { SHARED.current() };
@@ -3005,16 +2983,6 @@ fn decode_status_from(shared: Option<&Shared>) -> impl serde::Serialize + '_ {
         "division_damage_withheld": DamageWithheldStatus,
         "certificate_registries": collector_hooks::watch_registry::status(collector_divisions::army_stat_changes::registries()),
     });
-    #[cfg(feature = "order_membership_oracle")]
-    let base = base.join(status!({
-        "order_membership_oracle": engine_native::carmy::membership_oracle(),
-        "order_membership_hook_spans": collector_observers::order_membership_changes::hook_reads(),
-    }));
-    #[cfg(feature = "acquisition_profile")]
-    let base = base.join(status!({
-        "native_acquisition": native_acquisition_status(),
-        "division_acquisition_phase_ticks": collector_divisions::extended::division_presentation::profile(),
-    }));
     #[cfg(feature = "callback_profile")]
     let base = base.join(status!({
         "callback_profile": collector_workers::callback_profile::status(),
@@ -3023,12 +2991,6 @@ fn decode_status_from(shared: Option<&Shared>) -> impl serde::Serialize + '_ {
     }));
     #[cfg(feature = "worker_sampler")]
     let base = base.join(status!({"worker_sampler": collector_workers::worker_sampler::status()}));
-    #[cfg(feature = "phase_cpu")]
-    let base = base.join(status!({"phase_cpu": collector_workers::spool_phases::status()}));
-    #[cfg(feature = "advisor_profile")]
-    let base = base.join(
-        status!({"advisor_profile": collector_characters::extended::characters::advisors::profile::status()}),
-    );
     let shared = shared.map(|shared| {
         status!({
             "native_tick_work": {

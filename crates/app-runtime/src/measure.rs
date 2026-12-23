@@ -88,7 +88,7 @@ pub fn playhead(shell: &Shell) -> Option<playback_clock::Sample> {
     showing.then(|| shell.app.sample()).flatten()
 }
 
-pub fn map_standing(shell: &Shell, wanted: impl Fn(i32) -> bool) -> Standing {
+pub(crate) fn map_standing(shell: &Shell, wanted: impl Fn(i32) -> bool) -> Standing {
     if shell.map.refused.is_some() {
         return Standing::Named("map-refused");
     }
@@ -103,11 +103,11 @@ pub fn map_standing(shell: &Shell, wanted: impl Fn(i32) -> bool) -> Standing {
     }
 }
 
-pub fn map_hour(shell: &Shell) -> Option<i32> {
+pub(crate) fn map_hour(shell: &Shell) -> Option<i32> {
     shell.map.showing().and_then(|showing| showing.shown).map(|(_, hour, _)| hour)
 }
 
-pub fn widget_standing(
+pub(crate) fn widget_standing(
     is_map: bool,
     map_live: bool,
     body: Option<&Body>,
@@ -280,7 +280,7 @@ impl Pace {
         dt
     }
 
-    pub fn wait_woken(&mut self, woken: Option<&Woken>) -> f64 {
+    pub(crate) fn wait_woken(&mut self, woken: Option<&Woken>) -> f64 {
         let now = Instant::now();
         if self.next > now {
             match woken {
@@ -418,7 +418,7 @@ impl Passes {
     }
 }
 
-pub fn clock_read_ns() -> f64 {
+pub(crate) fn clock_read_ns() -> f64 {
     const READS: u32 = 10_000;
     let began = Instant::now();
     let mut last = 0;
@@ -522,7 +522,7 @@ struct Lag {
     lag_hours: i32,
 }
 
-pub fn tree_bytes(path: &Path, skip: Option<&Path>) -> (u64, u64) {
+pub(crate) fn tree_bytes(path: &Path, skip: Option<&Path>) -> (u64, u64) {
     let Ok(meta) = std::fs::symlink_metadata(path) else { return (0, 0) };
     if skip.is_some_and(|skip| skip == path) || meta.file_type().is_symlink() {
         return (0, 0);
@@ -882,7 +882,7 @@ impl Session {
         std::rc::Rc::clone(&self.peak)
     }
 
-    pub fn wake_with(&mut self, woken: Woken) {
+    pub(crate) fn wake_with(&mut self, woken: Woken) {
         self.woken = Some(woken);
     }
 
@@ -1048,7 +1048,7 @@ impl Session {
         self.insert(shell, name, &start, entry);
     }
 
-    pub fn until_pictured(&mut self, shell: &mut Shell, turn: &mut Turn<'_>, name: String, seconds: f64) -> Result<(), String> {
+    pub(crate) fn until_pictured(&mut self, shell: &mut Shell, turn: &mut Turn<'_>, name: String, seconds: f64) -> Result<(), String> {
         let start = self.begun(shell, &name);
         let settled = settle(shell, turn, self.woken.clone().as_ref(), &start.reading, seconds, None, Vec::new())?;
         let (stages, counts) = if on_map(shell) {
@@ -1360,7 +1360,7 @@ impl Session {
         Ok(())
     }
 
-    pub fn startup_report(&mut self, shell: &Shell, name: String) -> Result<(), String> {
+    pub(crate) fn startup_report(&mut self, shell: &Shell, name: String) -> Result<(), String> {
         presented(shell)?;
         dashboard_base::stamps::first("first frame presented");
         let start = self.begun(shell, &name);
@@ -1374,7 +1374,7 @@ impl Session {
         Ok(())
     }
 
-    pub fn export_scrub(&mut self, shell: &mut Shell, turn: &mut Turn<'_>, name: String, at: &[f64], drag_steps: u32, seconds: f64, release_caches: bool) -> Result<(), String> {
+    pub(crate) fn export_scrub(&mut self, shell: &mut Shell, turn: &mut Turn<'_>, name: String, at: &[f64], drag_steps: u32, seconds: f64, release_caches: bool) -> Result<(), String> {
         use app_state::export::{ExportEvent, Exporting, Preview};
         let start = self.begun(shell, &name);
         let live_before = shell.app.sample().map(|sample| sample.hour());
@@ -1532,7 +1532,7 @@ impl Session {
         Ok(())
     }
 
-    pub fn interactions(&mut self, shell: &mut Shell, turn: &mut Turn<'_>, name: String, seconds: f64) -> Result<(), String> {
+    pub(crate) fn interactions(&mut self, shell: &mut Shell, turn: &mut Turn<'_>, name: String, seconds: f64) -> Result<(), String> {
         use app_state::frame::Expand;
         use widget_core::tooltip::Click;
 
@@ -1901,7 +1901,7 @@ impl Session {
         Ok(())
     }
 
-    pub fn map_interactions(&mut self, shell: &mut Shell, turn: &mut Turn<'_>, name: String, seconds: f64) -> Result<(), String> {
+    pub(crate) fn map_interactions(&mut self, shell: &mut Shell, turn: &mut Turn<'_>, name: String, seconds: f64) -> Result<(), String> {
         let start = self.begun(shell, &name);
         turn(shell, 0.0, vec![playback(PlaybackEvent::Pause)], vec![egui::Event::PointerGone])?;
         presented(shell)?;
@@ -2184,7 +2184,7 @@ mod imp {
     const ZERO: FILETIME = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
 
 
-    pub fn process_age_ns() -> Option<u64> {
+    pub(crate) fn process_age_ns() -> Option<u64> {
         use windows_sys::Win32::System::Threading::GetCurrentProcess;
         let mut times = [ZERO; 4];
         let [created, exited, kernel, user] = &mut times;
@@ -2210,7 +2210,7 @@ mod imp {
         None
     }
 
-    pub fn process_age_ns() -> Option<u64> {
+    pub(crate) fn process_age_ns() -> Option<u64> {
         None
     }
 }

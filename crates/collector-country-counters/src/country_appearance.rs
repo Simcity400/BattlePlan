@@ -36,39 +36,6 @@ static RESERVED_LAUNCH_STATE_REQUIRED: std::sync::atomic::AtomicU64 =
 static RESERVED_LAUNCH_STATE_CAPACITY: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
-pub fn original_tag_data() -> impl serde::Serialize {
-    let refused = ORIGINAL_TAG_REFUSALS.load(std::sync::atomic::Ordering::Relaxed);
-    let positive = POSITIVE_ORIGINAL_TAG_REFUSALS.load(std::sync::atomic::Ordering::Relaxed);
-    let buckets = ORIGINAL_TAG_BUCKET_REFUSALS.load(std::sync::atomic::Ordering::Relaxed);
-    let array = COUNTRY_ARRAY_REFUSALS.load(std::sync::atomic::Ordering::Relaxed);
-    let owned_count =
-        RESERVED_OWNED_STATE_COUNT_REFUSALS.load(std::sync::atomic::Ordering::Relaxed);
-    let faction = RESERVED_FACTION_REFUSALS.load(std::sync::atomic::Ordering::Relaxed);
-    let launch_states = RESERVED_LAUNCH_STATE_REFUSALS.load(std::sync::atomic::Ordering::Relaxed);
-    crate::status::status!({
-        "refused": refused.saturating_add(positive).saturating_add(buckets).saturating_add(array).saturating_add(owned_count).saturating_add(faction).saturating_add(launch_states),
-        "positive_refused": positive,
-        "reserved_refused": refused,
-        "bucket_refused": buckets,
-        "country_array_refused": array,
-        "reserved_owned_state_count_refused": owned_count,
-        "reserved_faction_refused": faction,
-        "reserved_launch_state_refused": launch_states,
-        "reserved_launch_states_required": RESERVED_LAUNCH_STATE_REQUIRED.load(std::sync::atomic::Ordering::Relaxed),
-        "reserved_launch_states_capacity": RESERVED_LAUNCH_STATE_CAPACITY.load(std::sync::atomic::Ordering::Relaxed),
-        "refusals": crate::status::map([
-            ("positive country original tag guarded read or arena refusal", positive),
-            ("reserved country original tag guarded read or arena refusal", refused),
-            ("native original-tag buckets guarded read or arena refusal", buckets),
-            ("physical country array guarded read or arena refusal", array),
-            ("reserved owned state count guarded read refusal", owned_count),
-            ("reserved faction identity guarded read refusal", faction),
-            ("reserved ordered launch state roster refusal", launch_states),
-        ].into_iter().filter(|(_, count)| *count != 0)),
-        "scope": "cumulative independent original-tag, physical-array, reserved count/faction and ordered launch-state refusals; launch arena floors are peaks, not successful publication or measured gameplay cost",
-    })
-}
-
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Capacities {
     rows: usize,
@@ -933,7 +900,7 @@ impl Captured {
         )
     }
 
-    pub fn tables_at(&self, hour: Option<i32>) -> [TableView; N] {
+    pub(crate) fn tables_at(&self, hour: Option<i32>) -> [TableView; N] {
         [self.appearance_table(), self.reserved_table(hour)]
     }
 

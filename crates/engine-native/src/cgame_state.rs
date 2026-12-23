@@ -13,17 +13,17 @@ pub const PLAY_SESSION_STARTED_AT_RVA: Rva = Rva(0x033d_d888);
 pub const STATE_TRANSFER_DONE_RVA: Rva = Rva(0x033d_d6d4);
 const CLOCK_CONSTRUCTION_RVA: Rva = Rva(0x001d_7890);
 pub const CURRENT_HOUR: usize = 0x468;
-pub const PLAY_TIME: usize = 0x490;
+pub(crate) const PLAY_TIME: usize = 0x490;
 pub const START_DATE: usize = 0x4a8;
 pub const EQUIPMENT_VARIANTS: usize = 0x708;
 #[cfg(any(test, feature = "test-support"))]
 pub const EQUIPMENT_VARIANTS_CAPACITY: usize = 0x710;
 #[cfg(test)]
-pub const EQUIPMENT_VARIANTS_COUNT: usize = 0x714;
+pub(crate) const EQUIPMENT_VARIANTS_COUNT: usize = 0x714;
 pub const CAMPAIGN_SEED: usize = 0x720;
 pub const CAMPAIGN_ID: usize = 0x728;
 pub const SPEED: usize = 0x4bc;
-pub const TICK_BUSY: usize = 0x4c0;
+pub(crate) const TICK_BUSY: usize = 0x4c0;
 pub const COUNTRIES: usize = 0x310;
 pub const DAILY_COUNTRY_ROSTER: usize = 0x9a0;
 pub const COUNTRY_LINKS: usize = 0x340;
@@ -42,12 +42,11 @@ pub const COUNTRIES_COUNT: usize = 0x31c;
 #[cfg(any(test, feature = "test-support"))]
 pub const COUNTRY_LINKS_CAPACITY: usize = 0x348;
 pub const COUNTRY_LINKS_COUNT: usize = 0x34c;
-pub const COUNTRY_TAGS_COUNT: usize = 0x364;
 pub const HUMAN_STATUS: usize = 0x388;
 pub const AUTONOMOUS_STATUS: usize = 0x370;
 
 #[cfg(test)]
-pub fn autonomous_country(
+pub(crate) fn autonomous_country(
     memory: &impl Memory,
     base: usize,
     state: usize,
@@ -214,7 +213,7 @@ pub const RAIL_MANAGER: usize = 0x3e0;
 pub const MARKET_MANAGER: usize = 0x3e8;
 pub const RAID_SYSTEM: usize = 0x3f0;
 pub const FACTION_SYSTEM: usize = 0x3f8;
-pub const CURRENT_DATE: usize = 0x460;
+pub(crate) const CURRENT_DATE: usize = 0x460;
 pub const TICK_PROGRESS: usize = 0x4b8;
 pub const SUNK_CONVOY_HISTORY: usize = 0x5a8;
 pub const WEATHER_MANAGER: usize = 0x688;
@@ -223,7 +222,6 @@ pub const STRATEGIC_NAVY_MANAGER: usize = 0x698;
 pub const STRATEGIC_OPERATIVE_MANAGER: usize = 0x6a0;
 pub const CHARACTER_MANAGER: usize = 0x6a8;
 pub const WORLD_THREAT: usize = 0x6b0;
-pub const PLAYER_INPUT_ELIGIBLE: usize = 0xa39;
 pub const RESET_RVA: Rva = Rva(0x001f_6610);
 pub const LOAD_SETUP_RVA: Rva = Rva(0x00e4_7560);
 
@@ -233,7 +231,6 @@ pub const STRATEGIC_REGIONS: usize = 0x2e0;
 #[cfg(any(test, feature = "test-support"))]
 pub const STRATEGIC_REGIONS_COUNT: usize = 0x2ec;
 pub const POWER_BALANCE_MANAGER: usize = 0x450;
-pub const NEXT_EVENT_INSTANCE: usize = 0x498;
 pub const PEACE_CONFERENCES_DATA: usize = 0x4e8;
 #[cfg(any(test, feature = "test-support"))]
 pub const PEACE_CONFERENCES_COUNT: usize = 0x4f4;
@@ -249,7 +246,7 @@ pub fn local_player(memory: &impl Memory, state: usize) -> Result<[u32; 2], &'st
         .map(|words| [words as u32, (words >> 32) as u32])
         .ok_or("local player references unreadable")
 }
-pub const VIEWER_UNITS: usize = 0x640;
+pub(crate) const VIEWER_UNITS: usize = 0x640;
 pub const FIRED_EVENTS: usize = 0x538;
 pub const PENDING_EVENTS: usize = 0x560;
 pub const PENDING_EVENTS_COUNT: usize = 0x56c;
@@ -274,9 +271,6 @@ pub const NAVAL_RESULTS_MAP_MASK: usize = 0x608;
 
 pub const HOURLY_UPDATE_RVA: Rva = Rva(0x001f_34d0);
 pub const COMMAND_BATCH_RVA: Rva = Rva(0x022c_6480);
-pub const HOURLY_UPDATE_SENTINEL: [u8; 16] = [
-    0x40, 0x55, 0x53, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8d, 0xac,
-];
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Clock<T = Owned> {

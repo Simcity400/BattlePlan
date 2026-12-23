@@ -129,7 +129,7 @@ pub fn attach_collecting() -> bool {
     PREFIX.get() && MODE.get() == Some(Mode::Collect)
 }
 
-pub fn attach_reporting() -> bool {
+pub(crate) fn attach_reporting() -> bool {
     PREFIX.get() && MODE.get() == Some(Mode::Report)
 }
 
@@ -160,7 +160,7 @@ pub fn prepare_refused_family(name: &'static str) {
     }
 }
 
-pub fn publication_storage_attach<T>(capacity: usize, enabled: bool) -> io::Result<Vec<T>> {
+pub(crate) fn publication_storage_attach<T>(capacity: usize, enabled: bool) -> io::Result<Vec<T>> {
     if !PREFIX.get() || MODE.get() != Some(Mode::Collect) {
         return publication_storage(capacity, enabled);
     }
@@ -429,10 +429,6 @@ thread_local! {
 #[cfg(test)]
 pub(super) fn fail_restores(skip: usize, count: usize) {
     FAIL_RESTORES.set((skip, count));
-}
-#[cfg(any(test, feature = "test-support"))]
-pub fn fail_reopens(skip: usize, count: usize) {
-    FAIL_REOPENS.set((skip, count));
 }
 #[cfg(any(test, feature = "test-support"))]
 fn restore_refused() -> bool {

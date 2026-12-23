@@ -1,10 +1,10 @@
 use std::io;
 
-pub fn put_u8(out: &mut Vec<u8>, value: u8) {
+pub(crate) fn put_u8(out: &mut Vec<u8>, value: u8) {
     out.push(value);
 }
 
-pub fn put_bool(out: &mut Vec<u8>, value: bool) {
+pub(crate) fn put_bool(out: &mut Vec<u8>, value: bool) {
     out.push(u8::from(value));
 }
 
@@ -20,7 +20,7 @@ pub fn put_len(out: &mut Vec<u8>, len: usize) {
     put_u64(out, len as u64);
 }
 
-pub fn put_u64s(out: &mut Vec<u8>, values: &[u64]) {
+pub(crate) fn put_u64s(out: &mut Vec<u8>, values: &[u64]) {
     put_len(out, values.len());
     for &value in values {
         put_u64(out, value);

@@ -53,7 +53,7 @@ impl Capacities {
         self.raise_for_theatres(demand);
         Ok(())
     }
-    pub fn raise_for_theatres(&mut self, demand: native::Walk) {
+    pub(crate) fn raise_for_theatres(&mut self, demand: native::Walk) {
         use crate::country_scale::{raise, rows};
         raise(&mut self.rows, rows(demand.required_rows, 1));
         raise(&mut self.icons, rows(demand.required_icons, 1));

@@ -42,9 +42,9 @@ pub fn column(table: TableId, name: &str) -> usize {
 }
 
 pub const COUNTRIES_ARE: &str = "Countries are";
-pub const HOLDERS_UNKNOWN: &str = "Which country held this is not known at these hours";
+pub(crate) const HOLDERS_UNKNOWN: &str = "Which country held this is not known at these hours";
 
-pub const THIS_WAS: &str = "This was";
+pub(crate) const THIS_WAS: &str = "This was";
 
 pub fn refusal_of(status: Status) -> Missing {
     refused_as(THIS_WAS, status)

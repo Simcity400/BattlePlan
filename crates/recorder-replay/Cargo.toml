@@ -12,8 +12,6 @@ test = false
 bench = false
 
 [features]
-keep-journal = ["replay-journal/keep-journal"]
-memory-labels = ["replay-journal/memory-labels"]
 multiplied = ["replay-journal/multiplied"]
 
 [dependencies]

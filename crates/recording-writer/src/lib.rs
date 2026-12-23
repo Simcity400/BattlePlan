@@ -13,6 +13,6 @@ mod tests;
 
 pub use forms::{BatchTarget, FormTables, Forms, HourIn, KeptForms, NoForms, RunBegin};
 pub use marks::HourTimings;
-pub use spec::{Recorded, recorded_tables, table_spec};
-pub use transpose::{NOT_CONTINUED, NotContinued, Transposer, not_continued};
-pub use writer::{Cadence, HourWriter, OpenRun, RESUME, Rebuilt, ResumeBytes, Settings, caller_state, copy_all_but_runs, encode_closed_resume, forms_state};
+pub use spec::{Recorded, recorded_tables};
+pub use transpose::{NOT_CONTINUED, not_continued};
+pub use writer::{Cadence, HourWriter, RESUME, Rebuilt, ResumeBytes, Settings, caller_state, copy_all_but_runs};

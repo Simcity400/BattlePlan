@@ -95,8 +95,6 @@ pub(super) struct Lane {
     failure: Mutex<Failure>,
     refusing: AtomicBool,
     last: Mutex<Option<(u64, i32)>>,
-    #[cfg(feature = "columnar-fault-injection")]
-    directory: Mutex<Option<PathBuf>>,
     queued: AtomicUsize,
     queued_max: AtomicUsize,
     syncing: AtomicUsize,
@@ -179,8 +177,6 @@ impl Lane {
             failure: Mutex::new(Failure::default()),
             refusing: AtomicBool::new(false),
             last: Mutex::new(None),
-            #[cfg(feature = "columnar-fault-injection")]
-            directory: Mutex::new(None),
             queued: AtomicUsize::new(0),
             queued_max: AtomicUsize::new(0),
             syncing: AtomicUsize::new(0),
@@ -298,10 +294,6 @@ impl Lane {
                         return;
                     }
                 };
-                #[cfg(feature = "columnar-fault-injection")]
-                {
-                    *lock(&self.directory) = Some(opening.directory.clone());
-                }
                 if let Err(error) = journal.controls(&opening.controls) {
                     self.fail(CONTROLS, error);
                     lock(&self.failure).controls.extend(opening.controls);
@@ -322,11 +314,6 @@ impl Lane {
             Op::Hour(hour) => {
                 let started = Instant::now();
                 let (branch, at) = (hour.branch, hour.hour);
-                #[cfg(feature = "columnar-fault-injection")]
-                let injected = lock(&self.directory).as_ref().is_some_and(|directory| {
-                    fs::remove_file(directory.join("columnar.fail")).is_ok()
-                });
-                #[cfg(not(feature = "columnar-fault-injection"))]
                 let injected = false;
                 let written = match writer.journal.as_mut() {
                     _ if injected => Err((

@@ -8,37 +8,37 @@ use viewer_models::entity_animation::{IDLE, MOVE};
 use viewer_models::ModelInstance;
 use viewer_unit_history::unit_history::MESH_FORWARD_OFFSET;
 
-pub const WALK_PACE: f32 = 1.0;
-pub const FLY_PACE: f32 = 2.5;
-pub const BOOST: f32 = 3.0;
-pub const GRAVITY: f32 = 5.4;
-pub const JUMP_HEIGHT: f32 = 0.6;
-pub const TERMINAL_SPEED: f32 = 30.0;
-pub const EASE: f32 = 0.15;
-pub const FLY_EASE: f32 = 0.3;
+pub(crate) const WALK_PACE: f32 = 1.0;
+pub(crate) const FLY_PACE: f32 = 2.5;
+pub(crate) const BOOST: f32 = 3.0;
+pub(crate) const GRAVITY: f32 = 5.4;
+pub(crate) const JUMP_HEIGHT: f32 = 0.6;
+pub(crate) const TERMINAL_SPEED: f32 = 30.0;
+pub(crate) const EASE: f32 = 0.15;
+pub(crate) const FLY_EASE: f32 = 0.3;
 const CREATIVE_EASE: f32 = 0.08;
 pub const TURN: f32 = 0.1;
 pub const STANDING: f32 = 0.2;
-pub const DOUBLING: f32 = 1.0;
-pub const MOUSE_LOOK: f32 = 0.0022;
-pub const VIEW_PITCH: [f32; 2] = [-1.45, 0.6];
-pub const FIRST_PITCH: [f32; 2] = [-1.4835298, 1.4835298];
-pub const VIEW_PITCH_START: f32 = -0.25;
-pub const VIEW_DISTANCE: [f32; 2] = [1.5, 12.0];
-pub const VIEW_DISTANCE_START: f32 = 4.0;
-pub const WHEEL_ZOOM: f32 = 0.002;
-pub const WHEEL_SPEED: f32 = 0.002;
-pub const LOOK_AT: f32 = 0.75;
-pub const EYE_HEIGHT: f32 = 0.92;
-pub const NEAR_SHARE: f32 = 0.25;
-pub const FREE_NEAR_SHARE: f32 = 0.15;
-pub const MIN_FIRST_NEAR: f32 = 0.005;
-pub const FREE_SPEED_MIN: f32 = 0.2;
-pub const NEAREST_SHARE: f32 = 0.1;
+pub(crate) const DOUBLING: f32 = 1.0;
+pub(crate) const MOUSE_LOOK: f32 = 0.0022;
+pub(crate) const VIEW_PITCH: [f32; 2] = [-1.45, 0.6];
+pub(crate) const FIRST_PITCH: [f32; 2] = [-1.4835298, 1.4835298];
+pub(crate) const VIEW_PITCH_START: f32 = -0.25;
+pub(crate) const VIEW_DISTANCE: [f32; 2] = [1.5, 12.0];
+pub(crate) const VIEW_DISTANCE_START: f32 = 4.0;
+pub(crate) const WHEEL_ZOOM: f32 = 0.002;
+pub(crate) const WHEEL_SPEED: f32 = 0.002;
+pub(crate) const LOOK_AT: f32 = 0.75;
+pub(crate) const EYE_HEIGHT: f32 = 0.92;
+pub(crate) const NEAR_SHARE: f32 = 0.25;
+pub(crate) const FREE_NEAR_SHARE: f32 = 0.15;
+pub(crate) const MIN_FIRST_NEAR: f32 = 0.005;
+pub(crate) const FREE_SPEED_MIN: f32 = 0.2;
+pub(crate) const NEAREST_SHARE: f32 = 0.1;
 pub const CLEARANCE: f32 = 2.0;
 pub const FAR: f32 = 20_000.0;
-pub const FALLBACK_FIGURE: f32 = 1.0;
-pub const ANIMATION_SEED: u32 = 0x5741_4c4b;
+pub(crate) const FALLBACK_FIGURE: f32 = 1.0;
+pub(crate) const ANIMATION_SEED: u32 = 0x5741_4c4b;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum View {
@@ -74,14 +74,14 @@ impl World<'_> {
     }
 }
 
-pub fn scale_limits(figure: f32, floor: f32, ceiling: f32) -> [f32; 2] {
+pub(crate) fn scale_limits(figure: f32, floor: f32, ceiling: f32) -> [f32; 2] {
     let figure = figure.max(f32::EPSILON);
     let smallest = HEIGHT_SCALE / figure;
     let largest = ((ceiling - floor.max(WATER_HEIGHT)).max(0.0) / figure).max(smallest);
     [smallest, largest]
 }
 
-pub fn free_speed_limits(ceiling: f32) -> [f32; 2] {
+pub(crate) fn free_speed_limits(ceiling: f32) -> [f32; 2] {
     let largest = ((ceiling - WATER_HEIGHT) / 4.0).max(FREE_SPEED_MIN);
     [FREE_SPEED_MIN, largest]
 }
@@ -120,7 +120,7 @@ impl Walker {
         }
     }
 
-    pub fn free_camera(
+    pub(crate) fn free_camera(
         eye: [f32; 3],
         yaw: f32,
         pitch: f32,
@@ -173,7 +173,7 @@ impl Walker {
         self.scale / self.base_scale.max(f32::EPSILON)
     }
 
-    pub fn at_scale_limit(&self, figure: f32, floor: f32, ceiling: f32) -> Option<bool> {
+    pub(crate) fn at_scale_limit(&self, figure: f32, floor: f32, ceiling: f32) -> Option<bool> {
         let [smallest, largest] = if self.free_camera {
             free_speed_limits(ceiling)
         } else {
@@ -188,7 +188,7 @@ impl Walker {
         }
     }
 
-    pub fn eye_position(&self, figure: f32) -> [f32; 3] {
+    pub(crate) fn eye_position(&self, figure: f32) -> [f32; 3] {
         if self.free_camera {
             self.feet
         } else {

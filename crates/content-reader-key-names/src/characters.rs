@@ -10,7 +10,7 @@ use std::{
 
 pub const PORTRAIT_ROLES: [&str; 6] = ["civilian", "army", "navy", "air", "operative", "scientist"];
 
-pub const PORTRAIT_SIZES: [&str; 2] = ["small", "large"];
+pub(crate) const PORTRAIT_SIZES: [&str; 2] = ["small", "large"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Authored {
@@ -734,7 +734,7 @@ impl Characters {
         }
     }
 
-    pub fn ambiguous_advisor(&self, idea_token: &str) -> bool {
+    pub(crate) fn ambiguous_advisor(&self, idea_token: &str) -> bool {
         self.ambiguous_advisors
             .contains(&idea_token.to_ascii_lowercase())
     }
@@ -1626,7 +1626,7 @@ fn index_lines(
     }
 }
 
-pub fn parse_leader_templates(path: &ScriptPath, input: &[u8]) -> io::Result<Vec<LeaderTemplate>> {
+pub(crate) fn parse_leader_templates(path: &ScriptPath, input: &[u8]) -> io::Result<Vec<LeaderTemplate>> {
     parse_visibility_templates(path, input, &UNIT_LEADER_ROLES)
 }
 fn parse_visibility_templates(

@@ -165,7 +165,7 @@ impl Store {
         edits.take(|visit| changes::take_edits(visit));
         self.begin_with(count, &edits)
     }
-    pub fn begin_with(
+    pub(crate) fn begin_with(
         &mut self,
         count: usize,
         edits: &crate::observations::Taken,
@@ -194,7 +194,7 @@ impl Store {
         self.defer_edits = true;
         result
     }
-    pub fn begin_owned_with(
+    pub(crate) fn begin_owned_with(
         &mut self,
         count: usize,
         edits: &crate::observations::Taken,
@@ -986,7 +986,7 @@ impl Store {
     pub fn finish(&mut self) -> Result<Arc<HistorySnapshot>, &'static str> {
         self.finish_with_index(None)
     }
-    pub fn finish_with_index(
+    pub(crate) fn finish_with_index(
         &mut self,
         shared: Option<&allocation::SharedBox<crate::division_experience::DivisionIndex>>,
     ) -> Result<Arc<HistorySnapshot>, &'static str> {

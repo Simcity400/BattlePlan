@@ -245,7 +245,7 @@ pub struct ReservedCapture {
 }
 
 #[cfg(test)]
-pub fn walk_with_reserved(
+pub(crate) fn walk_with_reserved(
     memory: &impl Memory,
     base: usize,
     game_state: usize,
@@ -262,7 +262,7 @@ pub fn walk_with_reserved(
 }
 
 #[cfg(test)]
-pub fn walk_with_reserved_buffer(
+pub(crate) fn walk_with_reserved_buffer(
     memory: &impl Memory,
     base: usize,
     game_state: usize,

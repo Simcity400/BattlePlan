@@ -782,67 +782,6 @@ fn every_hour_certifies_against_the_same_frame_and_a_failed_dictionary_overrides
     ));
 }
 
-pub fn large_content(countries: usize, per_country: usize) -> Fixture {
-    fn word(bytes: &mut [u8], at: usize, value: u64) {
-        bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
-    }
-    fn array(bytes: &mut [u8], at: usize, data: usize, count: usize) {
-        word(bytes, at, data as u64);
-        word(bytes, at + 8, (count as u64) | ((count as u64) << 32));
-    }
-    let mut source = fixture();
-    let template = source.bytes[0x5000..0x5250].to_vec();
-    let slots = countries + 1;
-    let registry = 0x10000;
-    let links = registry + slots * 8;
-    let owners = (links + slots * 4).next_multiple_of(16);
-    let rosters = owners + countries * 0x200;
-    let templates = rosters + countries * per_country * 8;
-    source
-        .bytes
-        .resize(templates + countries * per_country * template.len(), 0);
-    array(
-        &mut source.bytes,
-        0x1000 + cgame_state::COUNTRIES,
-        registry,
-        slots,
-    );
-    array(
-        &mut source.bytes,
-        0x1000 + cgame_state::COUNTRY_LINKS,
-        links,
-        slots,
-    );
-    for country in 0..countries {
-        let id = country + 1;
-        let owner = owners + country * 0x200;
-        word(&mut source.bytes, registry + id * 8, owner as u64);
-        source.bytes[links + id * 4..links + id * 4 + 4]
-            .copy_from_slice(&(id as u32).to_le_bytes());
-        word(&mut source.bytes, owner, ccountry::VTABLE_RVA.0 as u64);
-        word(&mut source.bytes, owner + ccountry::ID, id as u64);
-        let roster = rosters + country * per_country * 8;
-        array(
-            &mut source.bytes,
-            owner + ccountry::DIVISION_TEMPLATES,
-            roster,
-            per_country,
-        );
-        for ordinal in 0..per_country {
-            let index = country * per_country + ordinal;
-            let at = templates + index * template.len();
-            source.bytes[at..at + template.len()].copy_from_slice(&template);
-            word(
-                &mut source.bytes,
-                at + native::TYPE,
-                ((index as u64 + 1) << 32) | native::REFERENCE_TYPE as u64,
-            );
-            word(&mut source.bytes, roster + ordinal * 8, at as u64);
-        }
-    }
-    source
-}
-
 #[cfg(test)]
 fn deployed_content(countries: usize, per_country: usize) -> Fixture {
     fn word(bytes: &mut [u8], at: usize, value: u64) {

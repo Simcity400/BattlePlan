@@ -133,7 +133,7 @@ impl Cache {
     pub fn diagnostics(&self) -> Diagnostics {
         self.diagnostics.lock().unwrap().clone()
     }
-    pub fn retry_failures(&self) {
+    pub(crate) fn retry_failures(&self) {
         self.compiler.retry();
         self.entries
             .lock()

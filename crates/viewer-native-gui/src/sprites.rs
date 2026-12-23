@@ -40,7 +40,7 @@ impl SpriteSheet {
         ]
     }
 
-    pub fn frame_uv(&self, frame: u32) -> [f32; 4] {
+    pub(crate) fn frame_uv(&self, frame: u32) -> [f32; 4] {
         let frames = self.frames.max(1);
         let index = frame.min(frames - 1);
         [
@@ -432,7 +432,7 @@ impl Batch {
         self.quads.is_empty()
     }
 
-    pub fn static_texture_indices(&self) -> Vec<usize> {
+    pub(crate) fn static_texture_indices(&self) -> Vec<usize> {
         let mut static_textures = Vec::new();
         for quad in &self.quads {
             quad.visit_static_textures(|id| static_textures.push(id));
@@ -456,7 +456,7 @@ impl Batch {
         self.current = None;
     }
 
-    pub fn at_window(&mut self, key: WindowKey, stamp: WindowStamp) {
+    pub(crate) fn at_window(&mut self, key: WindowKey, stamp: WindowStamp) {
         self.at_window_standing(key, stamp, [0; 2]);
     }
 
@@ -500,7 +500,7 @@ impl Batch {
         }
     }
 
-    pub fn standing_windows(&mut self) -> &mut [BatchWindow] {
+    pub(crate) fn standing_windows(&mut self) -> &mut [BatchWindow] {
         self.no_window();
         &mut self.windows
     }
@@ -564,7 +564,7 @@ impl Batch {
         self.part_anchor = Some((name.to_owned(), anchor));
     }
 
-    pub fn at_part(&mut self, path: &str) {
+    pub(crate) fn at_part(&mut self, path: &str) {
         self.current = match &self.part_anchor {
             Some((name, anchor)) if path.ends_with(name.as_str()) => Some(*anchor),
             _ => self.anchor,
@@ -702,7 +702,7 @@ impl Batch {
     }
 }
 
-pub fn device_scissor(scissor: [i32; 4], ui_scale: f32, size: [u32; 2]) -> Option<[u32; 4]> {
+pub(crate) fn device_scissor(scissor: [i32; 4], ui_scale: f32, size: [u32; 2]) -> Option<[u32; 4]> {
     let device = scissor.map(|value| (value as f32 * ui_scale) as i64);
     let x0 = device[0].clamp(0, i64::from(size[0]));
     let y0 = device[1].clamp(0, i64::from(size[1]));
@@ -723,7 +723,7 @@ struct Vertex {
     shade: f32,
 }
 
-pub fn filter_mode(ui_scale: f32) -> f32 {
+pub(crate) fn filter_mode(ui_scale: f32) -> f32 {
     if ui_scale == 1.0 {
         0.0
     } else if ui_scale > 1.0 {
@@ -867,7 +867,7 @@ impl IconTextures {
             })
     }
 
-    pub fn screen_clamp(&self) -> &wgpu::Sampler {
+    pub(crate) fn screen_clamp(&self) -> &wgpu::Sampler {
         &self.screen
     }
 
@@ -958,7 +958,7 @@ struct DynamicPage {
 }
 
 pub const NO_TEXTURE: usize = usize::MAX;
-pub const SOLID_TEXTURE: usize = usize::MAX - 1;
+pub(crate) const SOLID_TEXTURE: usize = usize::MAX - 1;
 
 type ClipBits = Option<[u32; 4]>;
 
@@ -2608,10 +2608,6 @@ impl SpritePass {
 
     pub fn quad_count(&self) -> u32 {
         self.count / 6 + self.native_draws.len() as u32
-    }
-
-    pub fn fade_pages(&self) -> usize {
-        self.fade_pages
     }
 
     pub fn written_bytes(&self) -> u64 {

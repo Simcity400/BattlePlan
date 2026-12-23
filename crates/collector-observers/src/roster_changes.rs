@@ -30,21 +30,6 @@ pub enum Table {
 }
 const TABLES: [&str; 3] = ["Characters", "ScriptFlags", "CharacterRoleTraits"];
 
-#[cfg(any(test, feature = "test-support"))]
-/// # Safety
-/// The fixture must have exclusive use of this roster observer and no installed roster hooks.
-pub unsafe fn with_quiet_roster_for_test<R>(check: impl FnOnce() -> R) -> R {
-    struct Disable;
-    impl Drop for Disable {
-        fn drop(&mut self) {
-            ROSTER.set_enabled(false);
-        }
-    }
-    ROSTER.set_enabled(true);
-    let _disable = Disable;
-    check()
-}
-
 pub fn roster() -> Option<(u64, u64)> {
     ROSTER.quiet()
 }
@@ -157,7 +142,7 @@ fn refresh() {
     SCIENTISTS.set_enabled(own);
 }
 
-pub fn set_manager_forward(enabled: bool) {
+pub(crate) fn set_manager_forward(enabled: bool) {
     MANAGER_FORWARD.store(enabled, Ordering::SeqCst);
     refresh();
 }
@@ -167,7 +152,7 @@ pub fn set_repair_forward(enabled: bool) {
     refresh();
 }
 
-pub fn manager_constructed() -> Notification<'static> {
+pub(crate) fn manager_constructed() -> Notification<'static> {
     FORWARDED[0].fetch_add(1, Ordering::Relaxed);
     ROSTER.notify(0)
 }
@@ -200,8 +185,7 @@ impl Hooks {
     /// its hooks and quiesce native calls before releasing code or unloading.
     pub unsafe fn new(_memory: &impl Memory, base: usize) -> Result<Self, &'static str> {
         let mut hooks = Vec::new();
-        if cfg!(feature = "roster_changes")
-            && MUTATIONS
+        if MUTATIONS
                 .iter()
                 .all(|(site, _)| crate::located(base, site.rva).is_ok())
         {

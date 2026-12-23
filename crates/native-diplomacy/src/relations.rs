@@ -9,10 +9,10 @@ use widget_data::{Fixed, Format, NumberFormat, Value};
 
 pub const COL_FROM: &str = "from";
 pub const COL_TO: &str = "to";
-pub const COL_OPINION: &str = "opinion";
+pub(crate) const COL_OPINION: &str = "opinion";
 
 pub const NOT_READ: &str = "This country's opinions have not been read";
-pub const OPINION_NOT_RECORDED: &str = "This pair's opinion was not recorded at this hour";
+pub(crate) const OPINION_NOT_RECORDED: &str = "This pair's opinion was not recorded at this hour";
 
 const OPINIONS_TABLE: u32 = TableId::RelationOpinions.index() as u32;
 

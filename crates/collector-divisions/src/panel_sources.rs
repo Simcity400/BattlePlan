@@ -5,7 +5,7 @@ mod owned;
 mod preparation;
 use preparation::NativeReads;
 
-pub const PHASE_NAMES: [&str; 4] = [
+pub(crate) const PHASE_NAMES: [&str; 4] = [
     "sources_ordered",
     "sources_prune",
     "sources_variants",
@@ -206,13 +206,10 @@ impl Default for Preparation {
     }
 }
 impl Preparation {
-    pub fn can_settle_owned(&self) -> bool {
+    pub(crate) fn can_settle_owned(&self) -> bool {
         self.reads.complete
     }
-    pub fn has_local_province_refusal(&self) -> bool {
-        self.local_province_refusal
-    }
-    pub fn has_variant(&self, handle: u64, pointer: usize) -> bool {
+    pub(crate) fn has_variant(&self, handle: u64, pointer: usize) -> bool {
         self.reads.has_variant(handle, pointer)
     }
     #[cfg(test)]
@@ -230,10 +227,10 @@ impl Preparation {
     pub fn begin(&mut self, divisions: usize) -> bool {
         self.begin_part(divisions, true)
     }
-    pub fn begin_part(&mut self, divisions: usize, read_dirty: bool) -> bool {
+    pub(crate) fn begin_part(&mut self, divisions: usize, read_dirty: bool) -> bool {
         self.begin_sharded(divisions, read_dirty, (0, 1, 1))
     }
-    pub fn begin_sharded(
+    pub(crate) fn begin_sharded(
         &mut self,
         divisions: usize,
         read_dirty: bool,
@@ -267,7 +264,7 @@ impl Preparation {
         })
         .is_ok()
     }
-    pub fn capture_dirty(&mut self, memory: &impl Memory, base: usize, store: &Store) {
+    pub(crate) fn capture_dirty(&mut self, memory: &impl Memory, base: usize, store: &Store) {
         self.reads.capture_dirty(memory, base, store);
     }
     pub fn capture(
@@ -920,7 +917,7 @@ impl Store {
     ) -> Result<Arc<SourceSnapshot>, &'static str> {
         self.capture_prepared(memory, base, state, seeds, selected, |_| None)
     }
-    pub fn capture_prepared(
+    pub(crate) fn capture_prepared(
         &mut self,
         memory: &impl Memory,
         base: usize,
@@ -947,7 +944,7 @@ impl Store {
         clippy::too_many_arguments,
         reason = "the staged capture takes the seeds, selection, preparation and both read sets separately"
     )]
-    pub fn capture_staged<'a>(
+    pub(crate) fn capture_staged<'a>(
         &mut self,
         memory: &impl Memory,
         base: usize,

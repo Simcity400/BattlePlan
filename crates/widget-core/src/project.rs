@@ -10,7 +10,7 @@ pub struct Domain {
 }
 
 impl Domain {
-    pub fn data_at(&self, fraction: f32) -> (f32, f32) {
+    pub(crate) fn data_at(&self, fraction: f32) -> (f32, f32) {
         let (a, b) = (self.data.from, self.data.to);
         (a.0 + (b.0 - a.0) * fraction, a.1 + (b.1 - a.1) * fraction)
     }
@@ -152,7 +152,7 @@ impl Stack {
         self.placed_after(wanted, &[])
     }
 
-    pub fn placed_after(&self, wanted: &[f32], before: &[Option<f32>]) -> Vec<f32> {
+    pub(crate) fn placed_after(&self, wanted: &[f32], before: &[Option<f32>]) -> Vec<f32> {
         let heights: Vec<f32> = self.items.iter().map(|i| i.height).collect();
         let mut order = order_of(wanted);
         let mut start = 0;
@@ -168,7 +168,7 @@ impl Stack {
         at
     }
 
-    pub fn kept_apart(&self, at: &mut [f32], placed: &[f32]) {
+    pub(crate) fn kept_apart(&self, at: &mut [f32], placed: &[f32]) {
         let heights: Vec<f32> = self.items.iter().map(|i| i.height).collect();
         separate(at, &order_of(placed), &heights, self.lane, self.gap);
     }

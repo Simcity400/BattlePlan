@@ -16,17 +16,17 @@ pub const NO_COUNTRY: &str = "Choose a country to see its faction's pools";
 const NO_NAME: &str = "The recording holds no name for this entry.";
 pub const NO_MANPOWER: &str = "No Manpower Contributions";
 pub const NO_RESOURCES: &str = "This faction pools no resources yet";
-pub const NO_POOL: &str = "The faction's manpower pool was not recorded at this hour, nor whether it was unlocked";
+pub(crate) const NO_POOL: &str = "The faction's manpower pool was not recorded at this hour, nor whether it was unlocked";
 const READS: &[Read] = &[Read { dataset: &FACTION_POOLS, params: &[] }, Read { dataset: &FACTIONS, params: &[] }, views::series::HOLDERS];
 const OPTIONS: &[OptionSpec] = &[COUNTRY, FACTION_OPTION];
 
-pub struct ChosenFaction {
+pub(crate) struct ChosenFaction {
     pub key: String,
     pub name: TextValue,
     pub flag: Option<widget_data::Art>,
 }
 
-pub fn pick_faction(options: &Options, beside: &Beside<'_>) -> Result<Followed<ChosenFaction>, views::Blocked> {
+pub(crate) fn pick_faction(options: &Options, beside: &Beside<'_>) -> Result<Followed<ChosenFaction>, views::Blocked> {
     Ok(match views::choices::one_followed(options, beside, &FACTION_OPTION)? {
         Followed::Row(picked) => {
             let table = &picked.state.table;
@@ -187,7 +187,7 @@ fn resources(options: &Options, state: &State, _: &Population, beside: &Beside<'
     pool(state, &faction, &spec, hour)
 }
 
-pub static MANPOWER_VIEW: View = View {
+pub(crate) static MANPOWER_VIEW: View = View {
     kind: "faction-pooled-strength",
     view: "manpower",
     title: "Faction Pooled Strength",
@@ -199,7 +199,7 @@ pub static MANPOWER_VIEW: View = View {
     choose: Some(Choose { option: COUNTRY.name, prompt: NO_COUNTRY }),
 };
 
-pub static RESOURCES_VIEW: View = View {
+pub(crate) static RESOURCES_VIEW: View = View {
     kind: "faction-pooled-strength",
     view: "resources",
     title: "Faction Pooled Strength",

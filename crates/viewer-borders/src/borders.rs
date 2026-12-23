@@ -8,8 +8,8 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
-pub const WIDE_SMOOTHING_RADIUS: usize = 6;
-pub const MAX_CHUNK_VERTICES: usize = 65536;
+pub(crate) const WIDE_SMOOTHING_RADIUS: usize = 6;
+pub(crate) const MAX_CHUNK_VERTICES: usize = 65536;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BorderClass {
@@ -42,7 +42,7 @@ impl BorderClass {
         }
     }
 
-    pub fn texture_name(self) -> &'static str {
+    pub(crate) fn texture_name(self) -> &'static str {
         match self {
             BorderClass::Province => "province",
             BorderClass::State => "state",
@@ -54,7 +54,7 @@ impl BorderClass {
     }
 }
 
-pub fn class_alpha(
+pub(crate) fn class_alpha(
     class: BorderClass,
     camera_height: f32,
     fades: [[f32; 2]; 2],
@@ -195,7 +195,7 @@ impl BorderMesh {
         guard.coarse_chunks = Vec::new();
     }
 
-    pub fn vertices_released(&self) -> bool {
+    pub(crate) fn vertices_released(&self) -> bool {
         self.chunk_count > 0 && self.with_vertices(|v| v.chunks.is_empty())
     }
 
@@ -284,11 +284,11 @@ impl BorderMeshes {
         self.hidden.release_vertices();
     }
 
-    pub fn vertices_released(&self) -> bool {
+    pub(crate) fn vertices_released(&self) -> bool {
         self.meshes.iter().any(BorderMesh::vertices_released) || self.hidden.vertices_released()
     }
 
-    pub fn reload_if_released(&self) -> io::Result<Option<BorderMeshes>> {
+    pub(crate) fn reload_if_released(&self) -> io::Result<Option<BorderMeshes>> {
         if !self.vertices_released() {
             return Ok(None);
         }
