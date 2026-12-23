@@ -95,3 +95,42 @@ fn MadeWorld.new(countries: u32) -> MadeWorld {
     }
     MadeWorld { made: move made, countries }
 }
+
+fn made_copy(made: Made, address: u64, mut to: [u8]) -> bool {
+    for i in 0..made.rooms.len() {
+        let from = made.rooms[i].address
+        if address >= from && address - from <= made.rooms[i].bytes.len() && to.len() <= made.rooms[i].bytes.len() - (address - from) {
+            sys.bytes.copy(mut to, made.rooms[i].bytes[address - from..address - from + to.len()])
+            return true
+        }
+    }
+    false
+}
+
+/// Made memory of which the bytes from `hole` on cannot be read. With `is_single` no rows of objects can be copied, so
+/// that every field is read on its own.
+layer engine.memory.Memory.Holed(move image: Made, hole: u64, length: u64, is_single: bool): engine.memory.Memory {
+    fn word(address: u64, width: u64) -> Option<u64> {
+        let bytes: [u8; 8] = [0; 8]
+        if holed_copy(image, hole, length, address, mut bytes[..width]) { .Some(std.bytes.load_u64_le(bytes, 0)) } else { .None }
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool { holed_copy(image, hole, length, address, mut to) }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        if is_single { return 0 }
+        for i in 0..objects.len() {
+            let at = i * stride
+            for part in parts {
+                if objects[i] == 0 || !holed_copy(image, hole, length, objects[i].wrapping_add(part.from), mut to[at..at + part.length]) { return i }
+                at += part.length
+            }
+        }
+        objects.len()
+    }
+}
+priv fn holed_copy(made: Made, hole: u64, length: u64, address: u64, mut to: [u8]) -> bool {
+    if address < hole + length && hole < address.wrapping_add(to.len()) { return false }
+    made_copy(made, address, mut to)
+}
+
+/// What an outcome says: how many rows, or why there are none.
+fn said(outcome: engine.memory.Outcome) -> str { if outcome is .Unavailable(why) { why.clone() } else { "${outcome.count()} rows" } }

@@ -1,0 +1,139 @@
+namespace engine.equipment
+
+const FRONT_STATE: u64 = 0x1_0000
+const FRONT_PROVINCE: u64 = 0x3_0000
+const FRONT_AREA: u64 = 0x4_0000
+const FRONT_ORDER: u64 = 0x5_0000
+const FRONT_GROUP: u64 = 0x6_0000
+const FRONT_ENTRIES: u64 = 0x7_0000
+const FRONT_HANDLE: u64 = (7u64 << 32) | GROUP_KIND
+
+priv fn Made.front(mut made: Made, index: u64, start: i32, end: i32) {
+    let at = FRONT_ENTRIES + index * ChildFront.STRIDE
+    made.word(at, ChildFront.VTABLE_RVA.at)
+    made.word(at + ChildFront.GROUP.offset, FRONT_GROUP)
+    made.number(at + ChildFront.SEGMENT_START.offset, start)
+    made.number(at + ChildFront.SEGMENT_END.offset, end)
+}
+/// Three orders of one group, whose paths begin in a province of an area with `area` provinces. The first has `count`
+/// child fronts at `FRONT_ENTRIES`, of which none is there yet.
+priv fn fronts_made(area: i32, count: u32) -> Made {
+    let made = Made.with(FRONT_STATE, 0x3000)
+    made.room(0x2_0000, 16)
+    made.list(FRONT_STATE + engine.world.GameState.PROVINCES.offset, 0x2_0000, 2)
+    made.word(0x2_0008, FRONT_PROVINCE)
+    made.room(FRONT_PROVINCE, 0x400)
+    made.word(FRONT_PROVINCE, engine.world.Province.VTABLE_RVA.at)
+    made.half(FRONT_PROVINCE + engine.world.Province.ID.offset, 1)
+    made.word(FRONT_PROVINCE + engine.world.Province.CONTROLLER_AREA.offset, FRONT_AREA)
+    made.room(FRONT_AREA, 0x200)
+    made.word(FRONT_AREA, engine.parts.ControllerArea.VTABLE_RVA.at)
+    made.number(FRONT_AREA + engine.parts.ControllerArea.PROVINCE_COUNT.offset, area)
+    made.room(FRONT_ORDER, 0x3000)
+    made.list(FRONT_ORDER + CHILD_FRONTS.offset, FRONT_ENTRIES, count)
+    made.room(FRONT_GROUP, 0x400)
+    made.byte(FRONT_GROUP + engine.army.OrdersGroup.IS_ARMY_GROUP.offset, 1)
+    made.list(FRONT_GROUP + engine.parts.ArmyGroup.MEMBER_DATA.offset, FRONT_ENTRIES, count)
+    made.room(FRONT_ENTRIES, 0x1000)
+    made
+}
+
+priv struct Fronts { areas: OrderInstanceChildFrontsWalk, walk: OrderInstanceChildFrontsWalk, plans: Vec<PlanRow>, sections: Vec<OrderInstanceChildFrontsSection> }
+priv const FRONT_ROOTS: [engine.army.OrdersGroupRoot; 1] = [engine.army.OrdersGroupRoot { pointer: FRONT_GROUP, handle: FRONT_HANDLE, country: 1 }]
+priv fn front_plan(instance: u32) -> PlanRow {
+    PlanRow {
+        owner_group: FRONT_HANDLE, instance, front: 0, front_valid: 1, section: 0, segment_start: 0, segment_end: 0, blitz: 0, withdraw: 0, fallback: 0, virtual_order: 0, has_child: 0
+        child_fronts: .None, owner_override: 0, invasion_transports: .None, execution: .None, assigned_start: 0, assigned_len: 0, predecessors_start: 0, predecessors_len: 0, successors_start: 0
+        successors_len: 0, names: [(0, 0); 6]
+    }
+}
+priv fn front_visits(count: u64) -> Vec<OrderInstanceVisit> { [OrderInstanceVisit { pointer: FRONT_ORDER + i * 0x1000, owner: 0, instance: 4 + i.to_u32() } for i in 0..count] }
+priv fn front_orders(count: u64, path_length: u64) -> Vec<OrderInstanceRow> {
+    [OrderInstanceRow { owner_group: FRONT_HANDLE, instance: 4 + i.to_u32(), country: 0, order_type: OrderInstance.TYPE_LINE, active: 0, paradrop_target: 0, path_start: 0, path_len: path_length, target_start: 0, target_len: 0 } for i in 0..count]
+}
+priv fn fronts_of(made: Made, count: u64, path_length: u64, visits: [OrderInstanceVisit], placement: [u32]) -> Fronts {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let plans: Vec<PlanRow> = [front_plan(4 + i.to_u32()) for i in 0..count]
+        let scratch = OrderInstanceChildFrontsScratch {}
+        let areas = OrderInstanceChildFronts.walk_areas(FRONT_STATE, FRONT_ROOTS, visits, front_orders(count, path_length), [1u32], .Rows(count), mut plans, placement, [], mut scratch)
+        let sections: Vec<OrderInstanceChildFrontsSection> = []
+        let walk = OrderInstanceChildFronts.walk_groups(FRONT_ROOTS, mut plans, mut sections, mut scratch, areas)
+        Fronts { areas, walk, plans: move plans, sections: move sections }
+    }
+}
+priv fn front_of(made: Made, path_length: u64) -> Fronts { fronts_of(made, 1, path_length, front_visits(1), []) }
+
+test "a small area and an empty path have no child fronts" {
+    let made = fronts_made(2, 0x7fff_ffff)
+    let small = front_of(made, 1)
+    assert small.walk.header_failures + small.walk.section_failures + small.walk.area_failures == 0
+    assert small.plans[0].child_fronts == .Some(OrderInstanceChildFrontsInputs { area_province_count: 2, count: .None, group_child_count: .None, sections: .None })
+    let pathless = front_of(made, 0)
+    assert pathless.plans[0].child_fronts.is_none() && pathless.walk == OrderInstanceChildFrontsWalk {}
+}
+
+test "fronts that end in one that cannot be read keep their count and no section" {
+    let made = fronts_made(3, 17)
+    for i in 0..16u64 { made.front(i, i.to_i32(), i.to_i32() + 1) }
+    let torn = front_of(made, 1)
+    assert torn.walk.sections == 0 && torn.walk.section_failures == 1 && torn.sections.is_empty()
+    assert torn.plans[0].child_fronts == .Some(OrderInstanceChildFrontsInputs { area_province_count: 3, count: .Some(17), group_child_count: .Some(17), sections: .None })
+}
+
+test "fronts keep their group, their signed ends and their order" {
+    let made = fronts_made(3, 2)
+    made.front(0, -1, -1)
+    made.front(1, 3, 5)
+    let fronts = front_of(made, 1)
+    assert fronts.walk == OrderInstanceChildFrontsWalk { sections: 2 }
+    assert fronts.plans[0].child_fronts == .Some(OrderInstanceChildFrontsInputs { area_province_count: 3, count: .Some(2), group_child_count: .Some(2), sections: .Some((0, 2)) })
+    assert fronts.sections == [OrderInstanceChildFrontsSection { group: FRONT_HANDLE, segment_start: -1, segment_end: -1 }, OrderInstanceChildFrontsSection { group: FRONT_HANDLE, segment_start: 3, segment_end: 5 }]
+}
+
+test "a group without children, and one whose number of children cannot be read" {
+    let made = fronts_made(3, 2)
+    made.half(FRONT_GROUP + engine.parts.ArmyGroup.MEMBER_COUNT.offset, 0)
+    let childless = front_of(made, 1)
+    assert childless.plans[0].child_fronts == .Some(OrderInstanceChildFrontsInputs { area_province_count: 3, count: .Some(2), group_child_count: .Some(0), sections: .None })
+    assert childless.walk.section_failures == 0 && childless.sections.is_empty()
+    made.cut(FRONT_GROUP + engine.parts.ArmyGroup.MEMBER_COUNT.offset)
+    let torn = front_of(made, 1)
+    assert torn.plans[0].child_fronts == .Some(OrderInstanceChildFrontsInputs { area_province_count: 3, count: .Some(2), group_child_count: .None, sections: .None })
+    assert torn.walk.section_failures == 1 && torn.sections.is_empty()
+}
+
+priv fn three_fronts() -> Made {
+    let made = fronts_made(3, 2)
+    made.front(0, 0, 1)
+    made.front(1, 2, 3)
+    made.front(2, 7, 9)
+    made.list(FRONT_ORDER + 0x2000 + CHILD_FRONTS.offset, FRONT_ENTRIES + 2 * ChildFront.STRIDE, 1)
+    made
+}
+
+test "a guess at the place of a plan changes nothing" {
+    let made = three_fronts()
+    let visits = front_visits(3)
+    visits.reverse()
+    let searched = fronts_of(made, 3, 1, visits, [])
+    assert searched.areas.area_failures == 0 && searched.plans.all { plan => plan.child_fronts.is_some() } && searched.sections.len() == 3
+    let guesses: Vec<Vec<u32>> = [[2, 1, 0], [0, 1, 2], [1], [9, 9, 9]]
+    for placement in guesses {
+        let guessed = fronts_of(made, 3, 1, visits, placement)
+        assert guessed.areas == searched.areas && guessed.walk == searched.walk && guessed.plans == searched.plans && guessed.sections == searched.sections
+    }
+}
+
+test "areas that are refused leave nothing of the hour before to the groups" {
+    provide { engine.memory.Memory.Recorded(three_fronts().image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let plans: Vec<PlanRow> = [front_plan(4 + i) for i in 0..3u32]
+        let scratch = OrderInstanceChildFrontsScratch {}
+        let _ = OrderInstanceChildFronts.walk_areas(FRONT_STATE, FRONT_ROOTS, front_visits(3), front_orders(3, 1), [1u32], .Rows(3), mut plans, [], [], mut scratch)
+        assert scratch.needs_group_source()
+        let refused = OrderInstanceChildFronts.walk_areas(FRONT_STATE, FRONT_ROOTS, front_visits(3), front_orders(3, 1), [1u32], .Unavailable("census"), mut plans, [], [], mut scratch)
+        assert refused.area_failures == 3 && !scratch.needs_group_source()
+        let sections: Vec<OrderInstanceChildFrontsSection> = []
+        assert OrderInstanceChildFronts.walk_groups(FRONT_ROOTS, mut plans, mut sections, mut scratch, refused) == refused
+        assert sections.is_empty() && plans.all { plan => plan.child_fronts.is_none() }
+    }
+}
