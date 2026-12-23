@@ -90,7 +90,8 @@ def main():
             x, y = (rows(work / "cache" / who / case / NAME) for who in ("rust", "blood"))
             compared += len(x or {})
             wrong += [(key, (x or {}).get(key), (y or {}).get(key)) for key in sorted({*(x or {}), *(y or {})}) if (x or {}).get(key) != (y or {}).get(key)]
-            left = [sorted(p.name for p in (work / "cache" / who / case).glob("*")) for who in ("rust", "blood")]
+            # The lock file only tells that a program has saved: Rust saves once more what Blood wrote, to note which files have one name.
+            left = [sorted(p.name for p in (work / "cache" / who / case).glob("*") if p.name != "content-hashes.lock") for who in ("rust", "blood")]
             wrong += [] if left[0] == left[1] else [left]
         different += len(wrong)
         print(f"{name}: {len(a)} lines, {len(wrong)} differ")
