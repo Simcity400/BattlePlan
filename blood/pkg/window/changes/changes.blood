@@ -1,0 +1,25 @@
+/// Tells when something below a folder changed.
+namespace window.changes
+
+@derive(Copy, Eq)
+pub enum Change {
+    /// A file or folder came, went or got another name, or a file was written (on Linux: written and closed).
+    Listing
+    /// The folder itself is gone, or the system no longer reports everything. Watching ends here.
+    Lost
+}
+
+pub struct Failed { pub why: str }
+
+/// Watches a folder and everything below it.
+pub linear struct Watch { priv handle: u64 }
+
+pub fn Watch.open(folder: str) -> Watch needs { std.sys.Fs } fails { Failed } { assert false; Watch { handle: 0 } }
+
+/// Waits for the next change, or answers `.None` once `stop` was called. Changes in between are one.
+pub fn Watch.next(watch: Watch) -> Option<Change> needs { std.sys.Fs } { assert false; .None }
+
+/// Lets `next` return. From any thread.
+pub fn Watch.stop(watch: Watch) needs { std.sys.Fs } { assert false }
+
+pub fn Watch.close(move watch: Watch) needs { std.sys.Fs } { let Watch { .. } = move watch; assert false }

@@ -1,0 +1,9 @@
+/// What the desktop gives a program on Windows and Linux: windows, input, clipboard, dialogs, watched folders, tray, sound
+/// output, screen readers and downloads. No drawing, and nothing that knows what BattlePlan is.
+Package {
+    name: "window"
+    ffi: Ffi {
+        symbols: ["SDL_*"]
+        windows: Link { lib_dirs: ["native/sdl"], libs: ["SDL3"] }
+    }
+}

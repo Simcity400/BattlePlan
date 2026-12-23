@@ -1,0 +1,26 @@
+/// The sound device the person chose as the default. Samples go out exactly as they come in: no resampling, no mixing.
+namespace window.sound
+
+@derive(Copy, Eq)
+pub enum Format { F32, S16 }
+
+@derive(Eq)
+pub struct Device { pub name: str, pub rate: u32, pub channels: u32, pub format: Format }
+
+pub struct Failed { pub why: str }
+
+pub linear struct Output { priv stream: window.sdl.Stream, pub device: Device }
+
+/// Starts silent and plays what is put in.
+pub fn Output.open() -> Output needs { window.sdl.Sdl } fails { Failed } { assert false; Output { stream: window.sdl.Stream.none(), device: Device { name: "", rate: 0, channels: 0, format: .F32 } } }
+
+/// Adds whole frames: one sample for each channel. For a device of `Format.S16` they are cut to it as Rust does.
+pub fn Output.put(output: Output, samples: [f32]) needs { window.sdl.Sdl } fails { Failed } { assert false }
+
+/// How many frames wait to be played.
+pub fn Output.waiting(output: Output) -> u64 needs { window.sdl.Sdl } { assert false; 0 }
+
+/// Whether the device went away. Then close it and open the one that is the default now.
+pub fn Output.lost(output: Output) -> bool needs { window.sdl.Sdl } { assert false; true }
+
+pub fn Output.close(move output: Output) needs { window.sdl.Sdl } { let Output { .. } = move output; assert false }

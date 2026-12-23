@@ -1,0 +1,32 @@
+namespace window.input
+
+test "every key goes by its names and signs" {
+    for number in 0..Key.Menu.number() + 1 {
+        let key: Key = std.arena.Ordinal.of(number.to_u64())
+        assert key.number() == number
+        assert Key.named(key.name()) == .Some(key)
+        assert Key.named(key.symbol()) == .Some(key)
+    }
+    assert Key.named("nothing") == .None
+}
+
+priv fn pressed(scancode: u32, typed: u32, mods: u32) -> Press { Press { scancode, typed, mods, down: true, repeat: false } }
+
+test "a key without a Latin letter goes by its place" {
+    let reader = Reader.new(true)
+    let out: Vec<Event> = []
+    assert reader.key(pressed(6, 0x441, 0), mut out) is .Nothing       // the Russian с lies on C
+    assert out == [Event.Key { key: .C, physical: .Some(.C), pad: false, pressed: true, repeat: false, mods: Mods {} }]
+}
+
+test "clipboard commands" {
+    let reader = Reader.new(true)
+    let out: Vec<Event> = []
+    assert reader.key(pressed(25, 'v', 0x40), mut out) is .Pasting
+    assert reader.key(pressed(73, 0, 0x1), mut out) is .Pasting
+    assert reader.key(pressed(6, 'c', 0x40), mut out) is .Nothing
+    assert out == [Event.Mods(Mods { ctrl: true }), Event.Mods(Mods { shift: true }), Event.Mods(Mods { ctrl: true }), Event.Copy]
+    let linux = Reader.new(false)
+    let there: Vec<Event> = []
+    assert linux.key(pressed(73, 0, 0x1), mut there) is .Nothing
+}

@@ -1,0 +1,3 @@
+# The libraries themselves, which `python tools/blood/libs.py` lays here (libs/sdl3.toml, libs/accesskit.toml).
+/sdl/
+/accesskit/

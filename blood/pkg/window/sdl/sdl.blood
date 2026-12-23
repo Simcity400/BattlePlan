@@ -1,0 +1,236 @@
+/// The part of SDL 3.4 that this package uses, as its headers have it (libs/sdl3.toml).
+namespace window.sdl
+
+/// `SDL_Window *`.
+@derive(Copy) @repr(transparent)
+pub struct Window { priv at: std.ffi.MutPtr<u8> }
+pub fn Window.none() -> Window { Window { at: std.ffi.MutPtr.null() } }
+pub fn Window.missing(window: Window) -> bool { window.at.is_null() }
+
+@derive(Copy) @repr(transparent)
+pub struct Cursor { priv at: std.ffi.MutPtr<u8> }
+pub fn Cursor.none() -> Cursor { Cursor { at: std.ffi.MutPtr.null() } }
+pub fn Cursor.missing(cursor: Cursor) -> bool { cursor.at.is_null() }
+
+@derive(Copy) @repr(transparent)
+pub struct Stream { priv at: std.ffi.MutPtr<u8> }
+pub fn Stream.none() -> Stream { Stream { at: std.ffi.MutPtr.null() } }
+pub fn Stream.missing(stream: Stream) -> bool { stream.at.is_null() }
+
+/// `SDL_Event`: 128 bytes, of which `kind` says how to read the rest.
+@repr(C) @derive(Copy)
+pub struct Event {
+    pub kind: u32
+    pub reserved: u32
+    pub at: u64
+    pub rest: [u64; 14]
+}
+pub fn Event.new() -> Event { Event { kind: 0, reserved: 0, at: 0, rest: [0; 14] } }
+
+@repr(C) @derive(Copy)
+pub struct WindowEvent { pub kind: u32, pub reserved: u32, pub at: u64, pub window: u32, pub one: i32, pub two: i32 }
+@repr(C) @derive(Copy)
+pub struct KeyEvent {
+    pub kind: u32, pub reserved: u32, pub at: u64, pub window: u32, pub which: u32
+    pub scancode: u32, pub key: u32, pub mods: u16, pub raw: u16, pub down: bool, pub repeat: bool
+}
+@repr(C) @derive(Copy)
+pub struct EditingEvent {
+    pub kind: u32, pub reserved: u32, pub at: u64, pub window: u32
+    pub text: Option<std.ffi.CStr>, pub start: i32, pub length: i32
+}
+@repr(C) @derive(Copy)
+pub struct TextEvent { pub kind: u32, pub reserved: u32, pub at: u64, pub window: u32, pub text: Option<std.ffi.CStr> }
+@repr(C) @derive(Copy)
+pub struct MotionEvent {
+    pub kind: u32, pub reserved: u32, pub at: u64, pub window: u32, pub which: u32
+    pub buttons: u32, pub x: f32, pub y: f32, pub by_x: f32, pub by_y: f32
+}
+@repr(C) @derive(Copy)
+pub struct ButtonEvent {
+    pub kind: u32, pub reserved: u32, pub at: u64, pub window: u32, pub which: u32
+    pub button: u8, pub down: bool, pub clicks: u8, pub padding: u8, pub x: f32, pub y: f32
+}
+@repr(C) @derive(Copy)
+pub struct WheelEvent {
+    pub kind: u32, pub reserved: u32, pub at: u64, pub window: u32, pub which: u32
+    pub x: f32, pub y: f32, pub direction: u32, pub mouse_x: f32, pub mouse_y: f32, pub whole_x: i32, pub whole_y: i32
+}
+@repr(C) @derive(Copy)
+pub struct FingerEvent {
+    pub kind: u32, pub reserved: u32, pub at: u64, pub touch: u64, pub finger: u64
+    pub x: f32, pub y: f32, pub by_x: f32, pub by_y: f32, pub pressure: f32, pub window: u32
+}
+@repr(C) @derive(Copy)
+pub struct DropEvent {
+    pub kind: u32, pub reserved: u32, pub at: u64, pub window: u32, pub x: f32, pub y: f32
+    pub source: Option<std.ffi.CStr>, pub data: Option<std.ffi.CStr>
+}
+@repr(C) @derive(Copy)
+pub struct UserEvent { pub kind: u32, pub reserved: u32, pub at: u64, pub window: u32, pub code: i32, pub one: u64, pub two: u64 }
+
+@repr(C) @derive(Copy)
+pub struct Rect { pub x: i32, pub y: i32, pub w: i32, pub h: i32 }
+
+@repr(C) @derive(Copy)
+pub struct DisplayMode {
+    pub display: u32, pub format: u32, pub w: i32, pub h: i32, pub density: f32, pub rate: f32
+    pub rate_numerator: i32, pub rate_denominator: i32, pub internal: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct AudioSpec { pub format: u32, pub channels: i32, pub rate: i32 }
+
+/// `SDL_DialogFileFilter`.
+@repr(C) @derive(Copy)
+pub struct FileFilter { pub name: std.ffi.CStr, pub pattern: std.ffi.CStr }
+
+pub const VIDEO: u32 = 0x20
+pub const AUDIO: u32 = 0x10
+
+pub const HIDDEN: u64 = 0x8
+pub const FULL_SCREEN: u64 = 0x1
+pub const OCCLUDED: u64 = 0x4
+pub const BORDERLESS: u64 = 0x10
+pub const RESIZABLE: u64 = 0x20
+pub const MINIMIZED: u64 = 0x40
+pub const MAXIMIZED: u64 = 0x80
+pub const INPUT_FOCUS: u64 = 0x200
+pub const HIGH_PIXEL_DENSITY: u64 = 0x2000
+pub const ALWAYS_ON_TOP: u64 = 0x1_0000
+pub const UTILITY: u64 = 0x2_0000
+pub const NOT_FOCUSABLE: u64 = 0x8000_0000
+
+pub const QUIT: u32 = 0x100
+pub const THEME_CHANGED: u32 = 0x108
+pub const DISPLAY_FIRST: u32 = 0x151
+pub const DISPLAY_LAST: u32 = 0x158
+pub const WINDOW_FIRST: u32 = 0x202
+pub const EXPOSED: u32 = 0x204
+pub const MOUSE_LEAVE: u32 = 0x20b
+pub const FOCUS_GAINED: u32 = 0x20c
+pub const FOCUS_LOST: u32 = 0x20d
+pub const CLOSE_REQUESTED: u32 = 0x20e
+pub const DESTROYED: u32 = 0x217
+pub const WINDOW_LAST: u32 = 0x218
+pub const KEY_DOWN: u32 = 0x300
+pub const KEY_UP: u32 = 0x301
+pub const TEXT_EDITING: u32 = 0x302
+pub const TEXT_INPUT: u32 = 0x303
+pub const MOUSE_MOTION: u32 = 0x400
+pub const MOUSE_DOWN: u32 = 0x401
+pub const MOUSE_UP: u32 = 0x402
+pub const MOUSE_WHEEL: u32 = 0x403
+pub const FINGER_DOWN: u32 = 0x700
+pub const FINGER_UP: u32 = 0x701
+pub const FINGER_MOTION: u32 = 0x702
+pub const FINGER_CANCELED: u32 = 0x703
+pub const DROP_FILE: u32 = 0x1000
+/// The first number of the events that a program makes itself.
+pub const USER: u32 = 0x8000
+
+pub const AUDIO_F32: u32 = 0x8120
+pub const AUDIO_S16: u32 = 0x8010
+/// `SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK`.
+pub const DEFAULT_PLAYBACK: u32 = 0xffff_ffff
+
+/// Everything about windows belongs to the main thread, except `push`, `error` and what the comments name.
+pub shareable extern service Sdl {
+    fn init(flags: u32) -> bool = "SDL_InitSubSystem"
+    fn quit_part(flags: u32) = "SDL_QuitSubSystem"
+    fn quit() = "SDL_Quit"
+    /// The text of this thread's last failure.
+    fn error() -> std.ffi.CStr = "SDL_GetError"
+    fn set_hint(name: std.ffi.CStr, value: std.ffi.CStr) -> bool = "SDL_SetHint"
+    fn set_metadata(name: std.ffi.CStr, version: Option<std.ffi.CStr>, identifier: std.ffi.CStr) -> bool = "SDL_SetAppMetadata"
+    fn free(memory: u64) = "SDL_free"
+    fn is_main_thread() -> bool = "SDL_IsMainThread"
+
+    /// `filter` gets `user` and the event; `false` keeps the event out of the queue. It runs on the thread that pushes.
+    fn set_filter(filter: Option<std.ffi.CFn<|u64, std.ffi.Ptr<Event>| -> bool>>, user: u64) = "SDL_SetEventFilter"
+    fn wait(mut event: Event) -> bool = "SDL_WaitEvent"
+    fn poll(mut event: Event) -> bool = "SDL_PollEvent"
+    /// From any thread.
+    fn push(mut event: UserEvent) -> bool = "SDL_PushEvent"
+
+    fn create_properties() -> u32 = "SDL_CreateProperties"
+    fn destroy_properties(properties: u32) = "SDL_DestroyProperties"
+    fn set_text(properties: u32, name: std.ffi.CStr, value: std.ffi.CStr) -> bool = "SDL_SetStringProperty"
+    fn set_number(properties: u32, name: std.ffi.CStr, value: i64) -> bool = "SDL_SetNumberProperty"
+    fn set_flag(properties: u32, name: std.ffi.CStr, value: bool) -> bool = "SDL_SetBooleanProperty"
+    fn set_address(properties: u32, name: std.ffi.CStr, value: u64) -> bool = "SDL_SetPointerProperty"
+    fn address(properties: u32, name: std.ffi.CStr, otherwise: u64) -> u64 = "SDL_GetPointerProperty"
+    fn number(properties: u32, name: std.ffi.CStr, otherwise: i64) -> i64 = "SDL_GetNumberProperty"
+
+    fn create_window(properties: u32) -> Window = "SDL_CreateWindowWithProperties"
+    fn destroy_window(window: Window) = "SDL_DestroyWindow"
+    fn window_number(window: Window) -> u32 = "SDL_GetWindowID"
+    fn window_properties(window: Window) -> u32 = "SDL_GetWindowProperties"
+    fn flags(window: Window) -> u64 = "SDL_GetWindowFlags"
+    fn show(window: Window) -> bool = "SDL_ShowWindow"
+    fn hide(window: Window) -> bool = "SDL_HideWindow"
+    fn raise(window: Window) -> bool = "SDL_RaiseWindow"
+    fn maximize(window: Window) -> bool = "SDL_MaximizeWindow"
+    fn minimize(window: Window) -> bool = "SDL_MinimizeWindow"
+    fn restore(window: Window) -> bool = "SDL_RestoreWindow"
+    fn set_full_screen(window: Window, on: bool) -> bool = "SDL_SetWindowFullscreen"
+    fn set_size(window: Window, w: i32, h: i32) -> bool = "SDL_SetWindowSize"
+    fn set_position(window: Window, x: i32, y: i32) -> bool = "SDL_SetWindowPosition"
+    fn size(window: Window, mut w: i32, mut h: i32) -> bool = "SDL_GetWindowSize"
+    fn size_in_pixels(window: Window, mut w: i32, mut h: i32) -> bool = "SDL_GetWindowSizeInPixels"
+    fn position(window: Window, mut x: i32, mut y: i32) -> bool = "SDL_GetWindowPosition"
+    fn borders(window: Window, mut top: i32, mut left: i32, mut bottom: i32, mut right: i32) -> bool = "SDL_GetWindowBordersSize"
+    fn density(window: Window) -> f32 = "SDL_GetWindowPixelDensity"
+    fn scale(window: Window) -> f32 = "SDL_GetWindowDisplayScale"
+    fn flash(window: Window, how: i32) -> bool = "SDL_FlashWindow"
+    fn set_mouse_grab(window: Window, on: bool) -> bool = "SDL_SetWindowMouseGrab"
+    fn set_relative(window: Window, on: bool) -> bool = "SDL_SetWindowRelativeMouseMode"
+    fn warp(window: Window, x: f32, y: f32) = "SDL_WarpMouseInWindow"
+
+    fn start_text(window: Window) -> bool = "SDL_StartTextInput"
+    fn stop_text(window: Window) -> bool = "SDL_StopTextInput"
+    fn set_text_area(window: Window, area: Rect, cursor: i32) -> bool = "SDL_SetTextInputArea"
+    fn clear_composition(window: Window) -> bool = "SDL_ClearComposition"
+    fn modifiers() -> u16 = "SDL_GetModState"
+    fn key_of(scancode: u32, mods: u16, for_event: bool) -> u32 = "SDL_GetKeyFromScancode"
+
+    fn system_cursor(which: i32) -> Cursor = "SDL_CreateSystemCursor"
+    fn set_cursor(cursor: Cursor) -> bool = "SDL_SetCursor"
+    fn show_cursor() -> bool = "SDL_ShowCursor"
+    fn hide_cursor() -> bool = "SDL_HideCursor"
+
+    fn displays(mut count: i32) -> Option<std.ffi.MutPtr<u32>> = "SDL_GetDisplays"
+    fn primary_display() -> u32 = "SDL_GetPrimaryDisplay"
+    fn display_of(window: Window) -> u32 = "SDL_GetDisplayForWindow"
+    fn display_area(display: u32, mut area: Rect) -> bool = "SDL_GetDisplayBounds"
+    fn display_free(display: u32, mut area: Rect) -> bool = "SDL_GetDisplayUsableBounds"
+    fn display_scale(display: u32) -> f32 = "SDL_GetDisplayContentScale"
+    fn display_mode(display: u32) -> Option<std.ffi.Ptr<DisplayMode>> = "SDL_GetCurrentDisplayMode"
+    fn theme() -> i32 = "SDL_GetSystemTheme"
+    fn driver() -> Option<std.ffi.CStr> = "SDL_GetCurrentVideoDriver"
+
+    fn set_clipboard(text: std.ffi.CStr) -> bool = "SDL_SetClipboardText"
+    /// Owned by the caller, who gives it to `free`.
+    fn clipboard() -> Option<std.ffi.MutPtr<u8>> = "SDL_GetClipboardText"
+
+    /// `chosen` gets `user`, the paths (null after an error, empty after Cancel) and the filter's number, on any thread.
+    fn file_dialog(kind: i32, chosen: std.ffi.CFn<|u64, Option<std.ffi.Ptr<Option<std.ffi.CStr>>>, i32| -> ()>, user: u64, properties: u32) = "SDL_ShowFileDialogWithProperties"
+    fn message_box(kind: u32, title: std.ffi.CStr, text: std.ffi.CStr, over: Window) -> bool = "SDL_ShowSimpleMessageBox"
+
+    /// These may be called from any thread.
+    fn audio_format(device: u32, mut spec: AudioSpec, mut frames: i32) -> bool = "SDL_GetAudioDeviceFormat"
+    fn audio_name(device: u32) -> Option<std.ffi.CStr> = "SDL_GetAudioDeviceName"
+    fn open_stream(device: u32, spec: AudioSpec, callback: u64, user: u64) -> Stream = "SDL_OpenAudioDeviceStream"
+    fn close_stream(stream: Stream) = "SDL_DestroyAudioStream"
+    fn resume_stream(stream: Stream) -> bool = "SDL_ResumeAudioStreamDevice"
+    fn put_f32(stream: Stream, samples: std.ffi.Ptr<f32>, bytes: i32) -> bool = "SDL_PutAudioStreamData"
+    fn put_s16(stream: Stream, samples: std.ffi.Ptr<i16>, bytes: i32) -> bool = "SDL_PutAudioStreamData"
+    fn queued(stream: Stream) -> i32 = "SDL_GetAudioStreamQueued"
+    fn stream_device(stream: Stream) -> u32 = "SDL_GetAudioStreamDevice"
+}
+
+/// Why the last call on this thread failed, for a person.
+pub fn why() -> str needs { Sdl } {
+    let text = (try Sdl.error().to_str()) .ok() ?? ""
+    if text.is_empty() { "the system gave no reason" } else { text }
+}

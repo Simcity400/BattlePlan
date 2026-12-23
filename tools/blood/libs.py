@@ -17,6 +17,7 @@ import tempfile
 import tomllib
 import urllib.parse
 import urllib.request
+import zipfile
 
 TREE = Path(__file__).resolve().parents[2] / "blood"
 MARK = ".pinned"
@@ -44,22 +45,31 @@ def archive(pin, folders):
     return data
 
 
+def files_of(data):
+    """The name of each file of a zip or tar archive and a call that reads it."""
+    if data[:4] == b"PK\3\4":
+        with zipfile.ZipFile(io.BytesIO(data)) as files:
+            yield from ((member.filename, lambda: files.read(member)) for member in files.infolist() if not member.is_dir())
+    else:
+        with tarfile.open(fileobj=io.BytesIO(data)) as files:
+            yield from ((member.name, lambda: files.extractfile(member).read()) for member in files if member.isfile())
+
+
 def lay(data, take, folder):
-    """Writes the wanted files of a tar archive, and nothing else of it, below `folder`."""
+    """Writes the wanted files of an archive, and nothing else of it, below `folder`."""
     wanted = {PurePosixPath(source): PurePosixPath(place) for source, place in take.items()}
     met = set()
-    with tarfile.open(fileobj=io.BytesIO(data)) as files:
-        for member in files:
-            path = PurePosixPath(member.name)
-            source = next((held for held in wanted if path == held or held in path.parents), None)
-            if source is None or not member.isfile():
-                continue
-            target = folder / wanted[source] / path.relative_to(source)
-            if ".." in target.parts:
-                raise Refused(f"{member.name} would be written outside its folder")
-            met.add(source)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(files.extractfile(member).read())
+    for name, read in files_of(data):
+        path = PurePosixPath(name)
+        source = next((held for held in wanted if path == held or held in path.parents), None)
+        if source is None:
+            continue
+        target = folder / wanted[source] / path.relative_to(source)
+        if ".." in target.parts:
+            raise Refused(f"{name} would be written outside its folder")
+        met.add(source)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(read())
     if missing := set(wanted) - met:
         raise Refused(f"the archive does not hold {', '.join(map(str, sorted(missing)))}")
 
@@ -87,7 +97,7 @@ def main():
     try:
         for manifest in sorted((TREE / "libs").glob("*.toml")):
             print(f"{manifest.stem}: {install(manifest, folders)}")
-    except (Refused, OSError, tarfile.TarError, KeyError) as refusal:
+    except (Refused, OSError, tarfile.TarError, zipfile.BadZipFile, KeyError) as refusal:
         print(f"libs.py: {refusal}", file=sys.stderr)
         return 1
     return 0

@@ -1,0 +1,28 @@
+/// Fetches one file over HTTPS with the system's certificates and proxies.
+namespace window.download
+
+pub struct Wanted {
+    pub address: str
+    /// What the server is told: the program's name and version.
+    pub agent: str
+    pub accept: str
+    /// Plain HTTP to this computer, for tests.
+    pub plain_loopback: bool = false
+}
+
+pub enum Failed {
+    /// The address, the connection or the certificate. `why` is the system's text.
+    Unreachable { why: str }
+    CutOff { why: str }
+}
+
+/// A server's answer whose content still has to be read.
+pub linear struct Answer { pub status: u32, pub length: Option<u64>, priv handle: u64 }
+
+/// Follows redirects. Any status is an answer. Gives up after 30 seconds without a connection.
+pub fn Answer.open(wanted: Wanted) -> Answer fails { Failed } { assert false; Answer { status: 0, length: .None, handle: 0 } }
+
+/// Appends what came and says how much; 0 at the end. Gives up when nothing comes for 60 seconds.
+pub fn Answer.read(answer: Answer, mut into: Vec<u8>) -> u64 fails { Failed } { assert false; 0 }
+
+pub fn Answer.close(move answer: Answer) { let Answer { .. } = move answer; assert false }

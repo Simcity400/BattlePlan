@@ -1,0 +1,182 @@
+/// The program's windows and everything else that lives on the main thread, as two lists: what the program asks of the
+/// desktop, and what the desktop tells it.
+///
+/// ```
+/// let line = window.Line.open(about)?
+/// scope { let work = fork { draw(line) }  window.run(line)?  work.join_ok() }
+/// line.close()
+/// ```
+/// `run` keeps the main thread until `Ask.Leave`. It only passes on what the system says, so a window that is dragged or
+/// resized never holds up the thread that draws. Any thread may ask; `Told` arrives in the order in which things happened.
+namespace window
+
+/// One of the program's windows. The program picks the numbers; one that was closed may be used again.
+@derive(Copy, Eq, Hash)
+pub struct Id { pub number: u32 }
+
+/// In pixels.
+@derive(Copy, Eq)
+pub struct Size { pub width: u32, pub height: u32 }
+/// In pixels from the top left corner of the main screen; negative on a screen to its left or above it.
+@derive(Copy, Eq)
+pub struct Place { pub x: i32, pub y: i32 }
+@derive(Copy, Eq)
+pub struct Area { pub x: i32, pub y: i32, pub width: i32, pub height: i32 }
+
+/// Who the program is, told to the system once.
+pub struct About {
+    pub name: str
+    /// Groups the windows on the taskbar and names the desktop file on Linux, like `org.example.app`.
+    pub identifier: str
+}
+
+pub struct Wish {
+    pub title: str
+    pub size: Size
+    /// Where the outer edge goes. Without it the system picks a place.
+    pub at: Option<Place> = .None
+    /// The system's own title bar and edges.
+    pub decorated: bool = false
+    pub resizable: bool = true
+    pub maximised: bool = false
+    /// Above every other window, as a panel at the tray is.
+    pub on_top: bool = false
+    pub in_taskbar: bool = true
+    pub kind: Kind = .Normal
+}
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Normal
+    /// Covers the screen of the window `over`, never takes the focus, takes its picture from `Ask.Paint` and stays out of
+    /// what records the screen. Windows only; elsewhere it does not open.
+    Controls { over: Id }
+}
+
+@derive(Copy, Eq)
+pub enum Edge { North, NorthEast, East, SouthEast, South, SouthWest, West, NorthWest }
+
+@derive(Copy, Eq)
+pub enum Cursor {
+    Default, None, Hand, Text, Grab, Grabbing, Move, Forbidden, Crosshair, Wait, Progress
+    ResizeHorizontal, ResizeVertical, ResizeNorthEastSouthWest, ResizeNorthWestSouthEast
+    ResizeNorth, ResizeNorthEast, ResizeEast, ResizeSouthEast, ResizeSouth, ResizeSouthWest, ResizeWest, ResizeNorthWest
+}
+
+/// What the program asks. A window that is not open is no fault: the ask counts for nothing.
+pub enum Ask {
+    /// Opens hidden, so that its first picture can be ready before anybody sees it. Answered by `Opened` or `NotOpened`.
+    Open { window: Id, wish: Wish }
+    Close(Id)
+    Show(Id)
+    /// Without taking the focus from the program that has it.
+    ShowQuietly(Id)
+    Hide(Id)
+    /// Out of the taskbar if need be, to the front, with the keyboard.
+    ToFront(Id)
+    /// Lets the taskbar say that the window wants to be looked at.
+    Nudge(Id)
+    Resize { window: Id, size: Size }
+    Place { window: Id, at: Place }
+    Minimise(Id)
+    Maximise(Id)
+    /// Back from maximised or minimised.
+    Restore(Id)
+    /// On the whole screen the window is on, or back.
+    FullScreen { window: Id, on: bool }
+    /// The pointer went down on our own title bar or edge: the system moves or resizes the window from here on.
+    Drag(Id)
+    DragEdge { window: Id, edge: Edge }
+    Point { window: Id, cursor: Cursor }
+    /// Hides the pointer and keeps it in the window; its moves come as `Pulled` until this is asked with `false` or the
+    /// window loses the focus.
+    Hold { window: Id, on: bool }
+    /// A text field has the keyboard, so input methods may write. `at` is its caret in the window. `.None` ends it.
+    Write { window: Id, at: Option<Area> }
+    /// Throws away what the input method holds and begins anew.
+    WriteAnew(Id)
+    CopyText(str)
+    /// The file itself, as the file manager would copy it. A refusal comes as `Refused`.
+    CopyFile(str)
+    /// The whole tree, or what changed of it. Only while a reader is there (`ReaderCame`).
+    Speak { window: Id, tree: window.access.Tree }
+    Pick { ticket: u64, pick: window.dialog.Pick }
+    Tray(window.tray.Look)
+    /// A message at the tray, in the system's way.
+    Notify { title: str, text: str }
+    /// The picture of a window of the kind `Controls`.
+    Paint { window: Id, picture: Picture }
+    /// A real click of the left button at these pixels, for scripts that test the window. It goes through the system.
+    Click { window: Id, at: Place }
+    /// Closes every window and ends `run`.
+    Leave
+}
+
+/// Blue, green, red and opacity, one byte each, colours already multiplied by the opacity. `whole` is the size of the
+/// window; the bytes are those of `part` only, row by row.
+pub struct Picture { pub whole: Size, pub part: Area, pub bytes: Vec<u8> }
+
+pub enum Told {
+    Opened { window: Id, native: Native, shape: Shape }
+    NotOpened { window: Id, why: str }
+    /// The window is gone. Nothing more comes from it.
+    Closed(Id)
+    /// The person wants to close it. It stays until `Ask.Close`.
+    CloseAsked(Id)
+    Input { window: Id, event: window.input.Event }
+    /// Something about the window is different now; `shape` is all of it.
+    Shaped { window: Id, shape: Shape }
+    /// The system lost the picture.
+    Redraw(Id)
+    Dropped { window: Id, path: str }
+    Theme { dark: bool }
+    /// All screens, the main one first. Comes once at the start and whenever something about them changes.
+    Screens(Vec<Screen>)
+    /// A screen reader or a like program looks at the window. It wants the whole tree next, and changes after that.
+    ReaderCame(Id)
+    ReaderLeft(Id)
+    ReaderAsks { window: Id, request: window.access.Request }
+    Picked { ticket: u64, picked: window.dialog.Picked }
+    Tray(window.tray.Said)
+    /// The system would not do what `ask` names.
+    Refused { ask: str, why: str }
+}
+
+/// What the graphics card's library needs to draw in a window.
+@derive(Copy, Eq)
+pub enum Native {
+    Windows { instance: u64, window: u64 }
+    X11 { display: u64, window: u64 }
+    Wayland { display: u64, surface: u64 }
+}
+
+@derive(Copy, Eq)
+pub struct Shape {
+    pub size: Size
+    /// Pixels to a point.
+    pub scale: f32
+    pub at: Place
+    pub minimised: bool
+    pub maximised: bool
+    pub full_screen: bool
+    /// The system says that nobody can see it.
+    pub covered: bool
+    pub focused: bool
+    /// Its place in the last `Screens`.
+    pub screen: Option<u32>
+    /// Whether `Ask.Place` works. It never does on Wayland.
+    pub placeable: bool
+}
+
+@derive(Copy, Eq)
+pub struct Screen {
+    pub area: Area
+    /// Without the taskbar.
+    pub free: Area
+    pub scale: f32
+    /// Pictures a second, or 0 when the system does not say.
+    pub rate: f64
+}
+
+/// Why the desktop cannot be used.
+pub struct Failed { pub why: str }

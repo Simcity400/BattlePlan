@@ -1,0 +1,66 @@
+/// What a screen reader is told of a window, and what it asks. The tree is the program's own; only its delivery is here.
+namespace window.access
+
+/// Names a node for as long as it is shown. The program picks the numbers.
+@derive(Copy, Eq, Hash)
+pub struct NodeId { pub number: u64 }
+
+/// AccessKit's roles, as many as our interface has. A new one is a line here and in `Role.code`.
+@derive(Copy, Eq, Hash)
+pub enum Role {
+    Unknown, Window, Dialog, AlertDialog, Alert, Group, Pane, Label, Heading, Paragraph, Image, Button, CheckBox, RadioButton
+    RadioGroup, Switch, Slider, SpinButton, ProgressIndicator, Link, TextInput, MultilineTextInput, PasswordInput, ComboBox
+    ListBox, ListBoxOption, List, ListItem, Menu, MenuItem, MenuItemCheckBox, MenuItemRadio, Tab, TabList, TabPanel, Table, Row
+    Cell, ColumnHeader, RowHeader, Toolbar, Tooltip, Status, Canvas, Splitter, ScrollView, ColorWell, GenericContainer, TextRun
+}
+
+@derive(Copy, Eq, Hash)
+pub enum Action { Click, Focus, Blur, Collapse, Expand, Decrement, Increment, ScrollDown, ScrollLeft, ScrollRight, ScrollUp, ScrollIntoView, SetValue, SetTextSelection, ShowContextMenu }
+
+@derive(Copy, Eq)
+pub enum Toggled { Off, On, Mixed }
+@derive(Copy, Eq)
+pub enum Live { Off, Polite, Assertive }
+
+/// In the pixels of the window.
+@derive(Copy, Eq)
+pub struct Box { pub left: f64, pub top: f64, pub right: f64, pub bottom: f64 }
+
+@derive(Copy, Eq)
+pub struct Range { pub value: f64, pub least: f64, pub most: f64, pub step: f64 }
+
+@derive(Eq)
+pub struct Node {
+    pub id: NodeId
+    pub role: Role
+    pub children: Vec<NodeId> = []
+    pub bounds: Option<Box> = .None
+    pub label: str = ""
+    pub value: Option<str> = .None
+    pub description: str = ""
+    pub actions: Vec<Action> = []
+    pub toggled: Option<Toggled> = .None
+    pub selected: Option<bool> = .None
+    pub expanded: Option<bool> = .None
+    pub range: Option<Range> = .None
+    /// Its place among its like, from 0, and how many there are.
+    pub position: Option<(u64, u64)> = .None
+    pub live: Live = .Off
+    pub disabled: bool = false
+    pub hidden: bool = false
+    pub modal: bool = false
+}
+
+/// Nodes that are new or changed; those that nothing names as a child any more are forgotten. The first tree a reader gets
+/// holds every node.
+pub struct Tree {
+    pub root: NodeId
+    pub focus: NodeId
+    pub nodes: Vec<Node>
+}
+
+@derive(Eq)
+pub struct Request { pub node: NodeId, pub action: Action, pub given: Given }
+
+@derive(Eq)
+pub enum Given { Nothing, Text(str), Number(f64) }
