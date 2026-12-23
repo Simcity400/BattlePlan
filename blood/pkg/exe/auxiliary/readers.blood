@@ -1,0 +1,501 @@
+/// The readers of the single tables. Each finds its code by a text or class of its own and refuses what it does not know.
+namespace exe.auxiliary
+
+priv const FAMILY_WORDS: [exe.program.Hashed; 3] = [
+    exe.program.Hashed { len: 4, fnv: 0x0460dcad9060ad5c }
+    exe.program.Hashed { len: 3, fnv: 0xe701bb1905288437 }
+    exe.program.Hashed { len: 5, fnv: 0xe6046cff7f769a5f }
+]
+priv const COLOR_ALPHA_ARGUMENT: u64 = 0x20
+
+priv fn is_one_bit(mask: u64) -> bool { mask != 0 && mask & (mask - 1) == 0 }
+
+/// The masks of the families, from the words that a check of the script compares with, and of the designers.
+priv fn category_families(program: exe.program.Program, anchors: Anchors, keywords: exe.keywords.KeywordTables) -> CategoryFamilies fails { exe.Invalid } {
+    let gate = program.function_at(first_call(program, function_of(program, anchors, .VariantIconCheck)?)?)?
+    let designers: Vec<u64> = []
+    for i in code_of(program, gate)? {
+        if !(i.mnemonic() is .Mov | .Or) || i.op0_kind() != .Register || i.op0_register().size() != 8 || i.op0_register() == .RSP || !is_immediate(i, 1) { continue }
+        if i.immediate(1) != 0 { designers.push(i.immediate(1)) }
+    }
+    let cases: Vec<(u32, u64)> = []
+    for bounds in functions_of(program, anchors, .InvalidCategoryError)? { for case in family_cases(code_of(program, bounds)?) { cases.push(case) } }
+    let families: Vec<u64> = []
+    for word in FAMILY_WORDS {
+        let masks: Set<u64> = Set.new()
+        for (token, mask) in cases { if keywords.by_id(token) is .Some(name) && word.matches(name) { let _ = masks.insert(mask) } }
+        families.push(exe.machine.sole(masks.items_view(), "category family mask of one family word")?)
+    }
+    let found = CategoryFamilies {
+        land: families[0]
+        air: families[1]
+        naval: families[2]
+        tank_designer: designer_of(designers, families[0])?
+        plane_designer: designer_of(designers, families[1])?
+        ship_designer: designer_of(designers, families[2])?
+    }
+    if designers.len() != 3 || found.land & found.air != 0 || found.land & found.naval != 0 || found.air & found.naval != 0 {
+        fail invalid("the category families overlap or the designer gate holds other masks")
+    }
+    exe.build.verify_digest(CATEGORY_FAMILIES, family_text(found), CATEGORY_FAMILIES_DIGEST)?
+    found
+}
+priv fn designer_of(designers: [u64], family: u64) -> u64 fails { exe.Invalid } {
+    let inside: Vec<u64> = [mask for mask in designers if mask & family == mask]
+    exe.machine.sole(inside, "designer category mask inside one family")?
+}
+/// Chains of comparisons of one register, each with a jump to code that loads a mask: (word, mask).
+@overflow(wrap)
+priv fn family_cases(code: [x86.Instruction]) -> Vec<(u32, u64)> {
+    let found: Vec<(u32, u64)> = []
+    for at in 0..code.len() {
+        let start = code[at]
+        if start.mnemonic() != .Sub || start.op0_kind() != .Register || start.op0_register().size() != 4 || !is_immediate(start, 1) { continue }
+        let value = start.immediate(1).to_u32()
+        let pending: Option<u32> = .Some(value)
+        for i in code[at + 1..] {
+            let is_on_register = i.op0_kind() == .Register && i.op0_register() == start.op0_register() && is_immediate(i, 1)
+            if i.mnemonic() == .Je {
+                let .Some(token) = pending else { break }
+                pending = .None
+                let .Some(target) = index_of(code, i.near_branch_target()) else { break }
+                if code[target].code() != x86.Code.MOV_R64_IMM64 { break }
+                found.push((token, code[target].immediate64()))
+            } else if i.mnemonic() == .Sub && is_on_register {
+                value += i.immediate(1).to_u32()
+                pending = .Some(value)
+            } else if i.mnemonic() == .Cmp && is_on_register { pending = .Some(value + i.immediate(1).to_u32()) }
+            else { break }
+        }
+    }
+    found
+}
+
+priv struct Categories { rows: Vec<(u32, u64, str)>, names: Vec<(str, u64)> }
+/// Asks the game's lookup for the bit of every word.
+priv fn categories(program: exe.program.Program, anchors: Anchors, keywords: exe.keywords.KeywordTables) -> Categories fails { exe.Invalid } {
+    let lookup = first_call(program, function_of(program, anchors, .CategoryError)?)?
+    let dispatch = dispatch_at(program, lookup)?
+    let unnamed = select(program, mut dispatch, .ECX, 0, false)?.result
+    if !is_one_bit(unnamed) { fail invalid("the empty token's category is not one bit") }
+    let rows: Vec<(u32, u64, str)> = []
+    let empty: Vec<str> = []
+    for (token, name) in keywords.names {
+        let outcome = select(program, mut dispatch, .ECX, token, false)?
+        if outcome.result == 0 { if outcome.matched { empty.push(name.clone()) } }
+        else if outcome.result != unnamed { rows.push((token, outcome.result, name.clone())) }
+    }
+    let none = exe.machine.sole(empty, "keyword naming no category")?
+    rows.sort_by { a, b => a.0.cmp(b.0) }
+    let by_bit: Vec<(str, u64)> = [(row.2.clone(), row.1) for row in rows]
+    by_bit.sort_by { a, b => a.1.cmp(b.1) }
+    let names: Vec<(str, u64)> = [(none, 0)]
+    for row in by_bit { names.push(row.clone()) }
+    exe.build.verify_digest(CATEGORY_NAMES, category_text(names), CATEGORY_NAMES_DIGEST)?
+    Categories { rows, names }
+}
+
+/// Asks the game's lookup for the number of every stat, and reads its label and which way is better.
+priv fn stats(program: exe.program.Program, anchors: Anchors, keywords: exe.keywords.KeywordTables, is_1_20_2: bool) -> Vec<(str, str, bool)> fails { exe.Invalid } {
+    let expected = if is_1_20_2 { game.values.native.equipment_variant.MAX_STAT_COUNT } else { game.values.native.equipment_variant.STAT_COUNT }
+    let reader = code_of(program, function_of(program, anchors, .StatDuplicateError)?)?
+    let selectors: Vec<u32> = []
+    for i in 2..reader.len() {
+        let save = reader[i - 1]
+        let bound = reader[i]
+        if save.mnemonic() != .Mov || save.op1_register() != .EAX || bound.mnemonic() != .Cmp || bound.op0_register() != .EAX || exe.machine.immediate(bound, 1) != .Some(expected) { continue }
+        if call_target(program, reader[i - 2]) is .Some(target) { selectors.push(target) }
+    }
+    let dispatch = dispatch_at(program, exe.machine.sole(selectors, "stat index lookup")?)?
+    let count = select(program, mut dispatch, .ECX, 0, false)?.result
+    let indexed: std.BTreeMap<u64, str> = std.BTreeMap.new()
+    for (token, name) in keywords.names {
+        let index = select(program, mut dispatch, .ECX, token, false)?.result
+        if index == count { continue }
+        if index > count || indexed.contains(index) { fail invalid("a stat index repeats or exceeds the stat count") }
+        indexed.insert(index, name.clone())
+    }
+    if indexed.len() != count { fail invalid("${indexed.len()} stats are named, but the lookup counts $count") }
+    let labels = stat_labels(program, anchors)?
+    let polarity = stat_polarity(program, anchors)?
+    let rows: Vec<(str, str, bool)> = []
+    for (index, name) in indexed.entries_cloned() {
+        let label_at = labels.to_u64() + index * 8
+        if label_at > std.u32.MAX.to_u64() { fail invalid("stat label table overflows") }
+        let label = program.text(program.rva_of(program.u64_at(label_at.to_u32())?)?)?
+        let polarity_at = polarity.to_u64() + index
+        if polarity_at > std.u32.MAX.to_u64() { fail invalid("stat polarity table overflows") }
+        let positive = program.u8_at(polarity_at.to_u32())?
+        if positive > 1 { fail invalid("stat polarity is not boolean") }
+        rows.push((name.clone(), label, positive != 0))
+    }
+    exe.build.verify_digest(STATS, stat_text(rows), if is_1_20_2 { STAT_METADATA_DIGEST_1_20_2 } else { STAT_METADATA_DIGEST })?
+    if !is_1_20_2 { return rows }
+    // The stat that 1.20.2 added keeps its recorded number behind all others.
+    let added = game.values.native.equipment_variant.MAX_STRENGTH_FACTOR_NATIVE
+    let recorded: Vec<(str, str, bool)> = []
+    for i in 0..rows.len() { if i != added { recorded.push(rows[i].clone()) } }
+    recorded.push(rows[added].clone())
+    recorded
+}
+/// The table of labels, read as `[table + 8 * number]` in one or two steps.
+priv fn stat_labels(program: exe.program.Program, anchors: Anchors) -> u32 fails { exe.Invalid } {
+    let writer = code_of(program, function_of(program, anchors, .StatModifierLabel)?)?
+    let tables: Set<u32> = Set.new()
+    for i in 2..writer.len() {
+        let table = writer[i - 2]
+        let entry = writer[i - 1]
+        let load = writer[i]
+        if table.mnemonic() != .Lea || entry.op1_kind() != .Memory || entry.memory_base() != table.op0_register() || entry.memory_index_scale() != 8 { continue }
+        let is_loaded = if entry.mnemonic() == .Mov { entry.memory_size().size() == 8 } else {
+            entry.mnemonic() == .Lea && load.mnemonic() == .Mov && load.op1_kind() == .Memory && load.memory_base() == entry.op0_register()
+                && load.memory_index() == .None && load.memory_displacement64() == 0 && load.memory_size().size() == 8
+        }
+        if is_loaded && exe.machine.rip_target(program, table) is .Some(target) { let _ = tables.insert(target) }
+    }
+    exe.machine.sole(tables.items_view(), "stat label table")?
+}
+/// The table of flags, read by a function of four instructions that the designer's tooltip calls.
+priv fn stat_polarity(program: exe.program.Program, anchors: Anchors) -> u32 fails { exe.Invalid } {
+    let tables: Set<u32> = Set.new()
+    for i in code_of(program, function_of(program, anchors, .StatDesignerLabel)?)? {
+        let .Some(callee) = call_target(program, i) else { continue }
+        let .Ok(bytes) = try program.bytes_at(callee, 32) else { continue }
+        let decoder = x86.Decoder.new(bytes, program.address_of(callee))
+        let index = decoder.decode()
+        let table = decoder.decode()
+        let load = decoder.decode()
+        let ret = decoder.decode()
+        if index.mnemonic() != .Movsxd || index.op1_kind() != .Register || index.op1_register() != .ECX || table.mnemonic() != .Lea { continue }
+        if load.mnemonic() != .Movzx || load.op1_kind() != .Memory || load.memory_size().size() != 1 || load.memory_index_scale() != 1 || ret.mnemonic() != .Ret { continue }
+        if !is_read_by(load, index.op0_register()) || !is_read_by(load, table.op0_register()) { continue }
+        if exe.machine.rip_target(program, table) is .Some(target) { let _ = tables.insert(target) }
+    }
+    exe.machine.sole(tables.items_view(), "stat polarity table")?
+}
+priv fn is_read_by(load: x86.Instruction, register: x86.Register) -> bool { load.memory_base() == register || load.memory_index() == register }
+
+/// The lookups for the type of a strategy and for a mission.
+@derive(Copy)
+priv struct Dispatchers { strategy: u32, missions: u32 }
+priv fn ai_dispatchers(program: exe.program.Program, anchors: Anchors) -> Dispatchers fails { exe.Invalid } {
+    let bounds = function_of(program, anchors, .StrategyMissionError)?
+    let lookups = optional_calls(program, code_of(program, bounds)?)
+    let reports: Vec<u32> = [at for at in references_of(anchors, .OperativeMissionError)? if at >= bounds.0 && at < bounds.1]
+    let report = program.address_of(exe.machine.sole(reports, "operative mission error in the strategy reader")?)
+    let missions: Option<u32> = .None
+    for (site, target) in lookups { if site < report { missions = .Some(target) } }
+    let .Some(missions) = missions else { fail invalid("no optional lookup precedes the operative mission error") }
+    let others: Set<u32> = Set.new()
+    for (_, target) in lookups { if target != missions { let _ = others.insert(target) } }
+    Dispatchers { strategy: exe.machine.sole(others.items_view(), "strategy type lookup")?, missions }
+}
+
+/// The comparisons with the words of the order types, and the lookup for the execution types.
+priv struct FrontControl { run: Vec<x86.Instruction>, execution: u32 }
+priv fn front_control(program: exe.program.Program, anchors: Anchors) -> FrontControl fails { exe.Invalid } {
+    let runs: Vec<Vec<x86.Instruction>> = []
+    let executions: Vec<Vec<u32>> = []
+    for reader in methods_of(program, vtable_of_class(anchors, .FrontControl)?)? {
+        for run in keyword_runs(reader) {
+            runs.push(run.clone())
+            let targets: Set<u32> = Set.new()
+            for (_, target) in optional_calls(program, reader) { let _ = targets.insert(target) }
+            executions.push(targets.items_view().to_vec())
+        }
+    }
+    let run = exe.machine.sole(runs, "order type comparison in the front-control reader")?
+    FrontControl { run, execution: exe.machine.sole(executions[0], "execution type lookup")? }
+}
+/// Two or more comparisons of ECX in a row that all jump to the same place.
+priv fn keyword_runs(code: [x86.Instruction]) -> Vec<Vec<x86.Instruction>> {
+    let runs: Vec<Vec<x86.Instruction>> = []
+    let index: u64 = 0
+    while index + 1 < code.len() {
+        let run: Vec<x86.Instruction> = []
+        let join: u64 = 0
+        while index + 1 < code.len() {
+            let compared = code[index]
+            let branch = code[index + 1]
+            if !(compared.mnemonic() is .Sub | .Cmp) || compared.op0_kind() != .Register || compared.op0_register() != .ECX || !is_immediate(compared, 1) || branch.mnemonic() != .Je { break }
+            if !run.is_empty() && join != branch.near_branch_target() { break }
+            join = branch.near_branch_target()
+            run.push(compared)
+            index += 2
+        }
+        if run.is_empty() { index += 1 } else if run.len() >= 2 { runs.push(move run) }
+    }
+    runs
+}
+priv fn order_types(keywords: exe.keywords.KeywordTables, front: Result<FrontControl, exe.Invalid>) -> Vec<(str, u32)> fails { exe.Invalid } {
+    let run = match front { .Ok(front) => front.run.clone(), .Err(refusal) => fail invalid(refusal.why) }
+    let base: u32 = 0
+    let rows: Vec<(str, u32)> = []
+    for i in run {
+        let number = number_of(i, 1)?.to_u32()
+        let token = base.checked_add(number) catch { std.Overflow {} => fail invalid("order token overflows") }
+        if i.mnemonic() == .Sub { base = token }
+        let .Some(name) = keywords.by_id(token) else { fail invalid("an order type is not a keyword") }
+        rows.push((name.to_owned(), token))
+    }
+    by_name(mut rows)
+    distinct_values(rows)?
+    rows
+}
+
+/// The one chain of comparisons in which each word sets one bit.
+priv fn selectors(program: exe.program.Program, anchors: Anchors, keywords: exe.keywords.KeywordTables) -> Vec<(str, u32)> fails { exe.Invalid } {
+    let found: Vec<Vec<(str, u32)>> = []
+    for bounds in functions_of(program, anchors, .SelectorTargetPrefix)? {
+        let reader = code_of(program, bounds)?
+        let .Some((from, to)) = selector_chain(reader) else { continue }
+        let .Ok(rows) = try selector_projection(keywords, reader.view_of()[from..to]) else { continue }
+        let are_bits = !rows.is_empty()
+        for (_, mask) in rows { if !is_one_bit(mask.to_u64()) { are_bits = false } }
+        if are_bits && (try distinct_values(rows)).is_ok() { found.push(rows.clone()) }
+    }
+    exe.machine.sole(found, "selector chain")?
+}
+/// `cmp eax, number` and `jne`
+priv fn is_selector(code: [x86.Instruction], at: u64) -> bool {
+    at + 1 < code.len() && code[at].mnemonic() == .Cmp && code[at].op0_kind() == .Register && code[at].op0_register() == .EAX && is_immediate(code[at], 1) && code[at + 1].mnemonic() == .Jne
+}
+priv fn selector_chain(code: [x86.Instruction]) -> Option<(u64, u64)> {
+    let start: u64 = 0
+    while start < code.len() && !is_selector(code, start) { start += 1 }
+    if start == code.len() { return .None }
+    let at = start
+    while is_selector(code, at) {
+        let next = index_of(code, code[at + 1].near_branch_target())?
+        if next <= at { return .None }
+        at = next
+    }
+    .Some((start, at))
+}
+priv fn selector_projection(keywords: exe.keywords.KeywordTables, code: [x86.Instruction]) -> Vec<(str, u32)> fails { exe.Invalid } {
+    let pending: Option<u32> = .None
+    let rows: Vec<(str, u32)> = []
+    for at in 0..code.len() {
+        let i = code[at]
+        if i.mnemonic() == .Cmp && i.op0_register() == .EAX {
+            if pending.is_some() { fail invalid("AI selectors: unmatched comparison") }
+            if at + 1 == code.len() || code[at + 1].mnemonic() != .Jne { fail invalid("AI selectors: comparison branch differs") }
+            pending = .Some(number_of(i, 1)?.to_u32())
+        } else if i.op0_register() == .R8D && i.mnemonic() is .Or | .Bts {
+            let .Some(token) = pending else { fail invalid("AI selectors: result has no comparison") }
+            pending = .None
+            let mask = number_of(i, 1)?.to_u32()
+            if i.mnemonic() == .Bts {
+                if mask >= 32 { fail invalid("AI selectors: bit exceeds result width") }
+                mask = 1u32 << mask
+            }
+            let .Some(name) = keywords.by_id(token) else { fail invalid("AI selectors: keyword is missing") }
+            rows.push((name.to_owned(), mask))
+        }
+    }
+    if pending.is_some() { fail invalid("AI selectors: result is missing") }
+    by_name(mut rows)
+    rows
+}
+
+/// Runs the part of the mission reader between its first comparison and the place where all its branches meet.
+priv fn equipment_missions(program: exe.program.Program, anchors: Anchors, keywords: exe.keywords.KeywordTables) -> Vec<(str, u32)> fails { exe.Invalid } {
+    let reader = code_of(program, function_of(program, anchors, .EquipmentMissionError)?)?
+    let entry: Option<x86.Instruction> = .None
+    let jumps: Map<u64, u64> = Map.new()
+    for i in reader {
+        if entry.is_none() && i.mnemonic() == .Cmp && i.op0_kind() == .Register && i.op0_register().size() == 4 && is_immediate(i, 1) { entry = .Some(i) }
+        if i.mnemonic() == .Jmp && i.op0_kind() == .NearBranch64 {
+            let count = jumps.lookup(i.near_branch_target()) ?? 0
+            jumps.insert(i.near_branch_target(), count + 1)
+        }
+    }
+    let .Some(entry) = entry else { fail invalid("the mission reader tests no keyword") }
+    let joins: Vec<u64> = []
+    jumps.for_each { target, count => if count > 1 { joins.push(target) } }
+    let join = exe.machine.sole(joins, "mission result join")?
+    let dispatch = dispatch_at(program, program.rva_of(entry.ip())?)?
+    put_instruction(mut dispatch, x86.Instruction.synthetic_return().with_ip(join))
+    let rows: Vec<(str, u32)> = []
+    let are_bits = true
+    for (token, name) in keywords.names {
+        let value = select(program, mut dispatch, entry.op0_register(), token, false)?.result.to_u32()
+        if value == 0 { continue }
+        if !is_one_bit(value.to_u64()) { are_bits = false }
+        rows.push((name.clone(), value))
+    }
+    if rows.is_empty() || !are_bits { fail invalid("a mission is not one bit") }
+    distinct_values(rows)?
+    by_name(mut rows)
+    exe.build.verify_digest(EQUIPMENT_MISSIONS, enum_text(rows), EQUIPMENT_MISSION_DIGEST)?
+    rows
+}
+
+priv fn air_graph_channels(program: exe.program.Program, anchors: Anchors) -> Vec<u32> fails { exe.Invalid } {
+    let tables: Set<u32> = Set.new()
+    for function in methods_of(program, vtable_of_class(anchors, .AirView)?)? {
+        for i in 1..function.len() {
+            let table = function[i - 1]
+            let load = function[i]
+            if table.mnemonic() != .Lea || load.mnemonic() != .Mov || load.op1_kind() != .Memory || load.memory_base() != table.op0_register() || load.memory_index_scale() != 4 || load.memory_size().size() != 4 { continue }
+            if exe.machine.rip_target(program, table) is .Some(target) { let _ = tables.insert(target) }
+        }
+    }
+    let table = exe.machine.sole(tables.items_view(), "air graph channel table")?
+    let channels: Vec<u32> = []
+    for display in 0..AIR_GRAPH_DISPLAYS { channels.push(program.u32_at(table.wrapping_add((display * 4).to_u32()))?) }
+    exe.build.verify_digest(AIR_GRAPH_CHANNELS, channel_text(channels), AIR_GRAPH_CHANNEL_DIGEST)?
+    channels
+}
+
+priv fn air_graph_colors(program: exe.program.Program, anchors: Anchors) -> Vec<[f32; 4]> fails { exe.Invalid } {
+    let found: Vec<Vec<[f32; 4]>> = []
+    for bounds in holders(program, references_of_class(anchors, .AirView)?)? {
+        if display_colors(program, code_of(program, bounds)?)? is .Some(colors) { found.push(colors.clone()) }
+    }
+    let colors = exe.machine.sole(found, "air graph colour construction")?
+    for color in colors { for part in color { if !(part >= 0.0f32 && part <= 1.0f32) { fail invalid("a colour component lies outside 0 to 1") } } }
+    colors
+}
+/// Whether an instruction may change the fourth part of a colour, which is handed over on the stack.
+@overflow(wrap)
+priv fn may_write_alpha(i: x86.Instruction) -> bool {
+    if i.flow_control() == .Call { return false }
+    if i.writes_register(.RSP) { return true }
+    if is_alpha_store(i) { return false }
+    for written in i.written_memory() {
+        if written.base != .RSP || written.index != .None { return true }
+        if written.displacement < COLOR_ALPHA_ARGUMENT + 4 && COLOR_ALPHA_ARGUMENT < written.displacement + written.memory_size.size() { return true }
+    }
+    false
+}
+priv fn is_alpha_store(i: x86.Instruction) -> bool {
+    i.mnemonic() == .Movss && i.op0_kind() == .Memory && i.memory_base() == .RSP && i.memory_index() == .None && i.memory_displacement64() == COLOR_ALPHA_ARGUMENT
+}
+priv fn vector_number(register: x86.Register) -> Option<u64> { if register.is_xmm() { .Some(register.number()) } else { .None } }
+
+@derive(Copy)
+priv struct Entry { base: x86.Register, offset: u64, color: [f32; 4] }
+
+/// The colours that a function builds side by side, one for each line of the air view, if it does.
+@overflow(wrap)
+priv fn display_colors(program: exe.program.Program, code: [x86.Instruction]) -> Option<Vec<[f32; 4]>> fails { exe.Invalid } {
+    let values: Vec<Option<f32>> = [.None for _ in 0u64..32]
+    let alpha: Option<f32> = .None
+    let constructors: Map<u32, Option<u64>> = Map.new()
+    let entries: Vec<Entry> = []
+    for at in 0..code.len() {
+        let i = code[at]
+        let mnemonic = i.mnemonic()
+        let target: Option<u64> = if i.op0_kind() == .Register { vector_number(i.op0_register()) } else { .None }
+        if may_write_alpha(i) { alpha = .None }
+        if mnemonic == .Xorps && i.op1_kind() == .Register && i.op0_register() == i.op1_register() {
+            if target is .Some(target) { values[target] = .Some(0.0f32) }
+        } else if mnemonic is .Movss | .Movaps && target is .Some(target) {
+            let value: Option<f32> = .None
+            if i.op1_kind() == .Register { if vector_number(i.op1_register()) is .Some(source) { value = values[source] } }
+            else if i.op1_kind() == .Memory && i.memory_size().size() == 4 && exe.machine.rip_target(program, i) is .Some(constant) { value = .Some(std.f32.from_bits(program.u32_at(constant)?)) }
+            values[target] = value
+        } else if is_alpha_store(i) {
+            alpha = if vector_number(i.op1_register()) is .Some(source) { values[source] } else { .None }
+        } else if mnemonic == .Call {
+            let offset: Option<u64> = .None
+            if call_target(program, i) is .Some(callee) {
+                if !constructors.contains(callee) { constructors.insert(callee, color_constructor(program, callee)) }
+                offset = constructors.lookup(callee) ?? .None
+            }
+            if offset is .Some(offset) && values[1] is .Some(r) && values[2] is .Some(g) && values[3] is .Some(b) && alpha is .Some(a) && at + 2 < code.len() {
+                let load = code[at + 1]
+                let store = code[at + 2]
+                let is_copied = load.mnemonic() == .Movups && load.op1_kind() == .Memory && load.memory_base() == .RAX && load.memory_index() == .None && load.memory_displacement64() == offset
+                    && store.mnemonic() == .Movups && store.op0_kind() == .Memory && store.memory_index() == .None && store.op1_kind() == .Register && store.op1_register() == load.op0_register()
+                if is_copied { entries.push(Entry { base: store.memory_base(), offset: store.memory_displacement64(), color: [r, g, b, a] }) }
+            }
+            for volatile in 0u64..6 { values[volatile] = .None }
+            if offset.is_none() { alpha = .None }
+        } else if target is .Some(target) { values[target] = .None }
+    }
+    let found: Vec<Vec<[f32; 4]>> = []
+    let bases: Set<x86.Register> = Set.new()
+    for entry in entries { let _ = bases.insert(entry.base) }
+    for base in bases.items_view() {
+        let array: Vec<Entry> = [entry for entry in entries if entry.base == base]
+        if array.len() != AIR_GRAPH_DISPLAYS { continue }
+        array.sort_by { a, b => a.offset.cmp(b.offset) }
+        let stride = array[1].offset - array[0].offset
+        let is_even = stride != 0
+        for n in 1..array.len() { if array[n].offset - array[n - 1].offset != stride { is_even = false } }
+        if is_even { found.push([entry.color for entry in array]) }
+    }
+    if found.len() > 1 { fail invalid("several colour arrays of the display count") }
+    if found.is_empty() { .None } else { .Some(found[0].clone()) }
+}
+
+/// Where in its object a small constructor puts the four parts of a colour side by side, if it is one.
+@overflow(wrap)
+priv fn color_constructor(program: exe.program.Program, callee: u32) -> Option<u64> {
+    let decoder = x86.Decoder.new((try program.bytes_at(callee, 64)).ok()?, program.address_of(callee))
+    let alpha: x86.Register = .None
+    let stores: Vec<(x86.Register, u64)> = []
+    let vtable_loaded = false
+    let returns_object = false
+    let pointers: Vec<u64> = []
+    for _ in 0..12 {
+        let i = decoder.decode()
+        let mnemonic = i.mnemonic()
+        let to_register = i.op0_kind() == .Register
+        let from_register = i.op1_kind() == .Register
+        let is_in_object = i.op0_kind() == .Memory && from_register && i.memory_base() == .RCX && i.memory_index() == .None
+        let source = i.op1_register()
+        if mnemonic == .Ret {
+            let offset = exe.machine.get(stores, .XMM1)?
+            let is_whole = returns_object && alpha != .None && exe.machine.get(stores, .XMM2) == .Some(offset + 4) && exe.machine.get(stores, .XMM3) == .Some(offset + 8)
+                && exe.machine.get(stores, alpha) == .Some(offset + 12)
+            for at in pointers { if at + 8 > offset && offset + 16 > at { is_whole = false } }
+            return if is_whole { .Some(offset) } else { .None }
+        }
+        if mnemonic == .Movss && to_register && alpha == .None && !(i.op0_register() is .XMM1 | .XMM2 | .XMM3) && i.op1_kind() == .Memory && i.memory_base() == .RSP
+            && i.memory_index() == .None && i.memory_displacement64() == COLOR_ALPHA_ARGUMENT + 8 { alpha = i.op0_register() }
+        else if mnemonic == .Movss && is_in_object && (source is .XMM1 | .XMM2 | .XMM3 || (alpha != .None && source == alpha)) && exe.machine.get(stores, source).is_none() {
+            exe.machine.put(mut stores, source, i.memory_displacement64())
+        } else if mnemonic == .Mov && to_register && from_register && i.op0_register() == .RAX && source == .RCX {
+            vtable_loaded = false
+            returns_object = true
+        } else if mnemonic == .Lea && to_register && i.op0_register() == .RAX && i.is_ip_rel_memory_operand() {
+            vtable_loaded = true
+            returns_object = false
+        } else if mnemonic == .Mov && vtable_loaded && is_in_object && source == .RAX { pointers.push(i.memory_displacement64()) }
+        else { return .None }
+    }
+    .None
+}
+
+priv fn air_graph_scale(program: exe.program.Program, anchors: Anchors) -> f32 fails { exe.Invalid } {
+    let constants: Set<u32> = Set.new()
+    for i in code_of(program, function_of(program, anchors, .AirChannelLabel)?)? {
+        if i.mnemonic() == .Movss && i.op0_kind() == .Register && exe.machine.rip_target(program, i) is .Some(target) { let _ = constants.insert(target) }
+    }
+    let scale = std.f32.from_bits(program.u32_at(exe.machine.sole(constants.items_view(), "air graph scale constant")?)?)
+    if !scale.is_finite() || scale <= 0.0f32 { fail invalid("the air graph scale is not a positive number") }
+    scale
+}
+
+/// The text that is handed over together with its own length.
+priv fn air_detection_prefix(program: exe.program.Program, anchors: Anchors) -> str fails { exe.Invalid } {
+    let writer = code_of(program, function_of(program, anchors, .AirDetectionLabel)?)?
+    let found: Set<str> = Set.new()
+    for at in 0..writer.len() {
+        if writer[at].mnemonic() != .Lea { continue }
+        let .Some(target) = exe.machine.rip_target(program, writer[at]) else { continue }
+        let .Ok(text) = try program.text(target) else { continue }
+        let is_plain = text != ""
+        for n in 0..text.len() { if text.byte(n) < 0x20 || text.byte(n) > 0x7e { is_plain = false } }
+        if !is_plain { continue }
+        let has_length = false
+        for near in at - std.num.min(at, 2)..std.num.min(at + 3, writer.len()) {
+            if writer[near].mnemonic() == .Mov && writer[near].op_count() == 2 && exe.machine.immediate(writer[near], 1) == .Some(text.len()) { has_length = true }
+        }
+        if has_length { let _ = found.insert(text) }
+    }
+    exe.machine.sole(found.items_view(), "air detection override prefix")?
+}

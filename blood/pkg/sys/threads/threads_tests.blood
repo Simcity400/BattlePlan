@@ -20,7 +20,10 @@ priv fn note(list: u64, what: u64) -> bool {
 @c_fn("sys_test_thread_ends")
 fn ends(list: u64) -> u32 { if note(list, 1) { 1 } else { 0 } }
 @c_fn("sys_test_thread_fails")
-fn fails_at_once(list: u64) -> u32 { if note(list, 2) { 0 } else { 0 } }
+fn fails_at_once(list: u64) -> u32 {
+    let _ = note(list, 2)
+    0
+}
 @c_fn("sys_test_thread_trapped")
 fn trapped(list: u64) -> u32 { if note(list, 30) { 1 } else { 0 } }
 
