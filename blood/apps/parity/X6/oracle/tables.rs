@@ -289,7 +289,7 @@ fn main() {
         let implied = place(&mut implied, format!("Implied {{ first: {}, count: {}, memory: {memory} }}", if more.is_empty() { 0 } else { first }, more.len()));
         let mut rules = Vec::new();
         for (holds, name) in [
-            (takes_modrm.get(&code).copied().unwrap_or(true /* it only takes memory */), "HAS_MODRM"),
+            (takes_modrm.get(&code).copied().unwrap_or(true), "HAS_MODRM"),
             (info.can_use_lock_prefix(), "LOCKS"),
             (info.can_use_op_mask_register(), "MASKS"),
             (info.require_op_mask_register(), "NEEDS_MASK"),
