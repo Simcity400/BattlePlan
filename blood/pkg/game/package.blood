@@ -1,0 +1,8 @@
+/// What the game means by its numbers, names and dates, and the rules worked out from them; and Rust's rules for
+/// numbers and text. Nothing here reads a file, a recording or the game's memory.
+Package {
+    name: "game"
+    caps: []
+    test_caps: [.Fs]
+    deps: [Dep { name: "uint", source: .Blood }, Dep { name: "sys", allow_ffi: true }]
+}

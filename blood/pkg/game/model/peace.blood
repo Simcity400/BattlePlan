@@ -1,0 +1,194 @@
+/// What a peace conference settled: from the game's own finalizer where it was recorded, otherwise from what changed
+/// hands around the conference's end.
+namespace game.model.peace
+
+// A country is its slot and its number.
+
+@derive(Copy, Eq)
+pub struct PeaceDates { pub before_hour: i32, pub after_hour: i32 }
+@derive(Eq, Default)
+pub struct PeaceGovernment { pub ruling_party: Option<u32>, pub party_token: Option<str>, pub leader_ideology: Option<str> }
+/// A country as it was at an hour.
+@derive(Eq)
+pub struct PeaceTransferCountry { pub slot: u32, pub country_id: u32, pub tag: str, pub hour: i32 }
+
+/// Victory points are kept as text, with the hour they were read.
+@derive(Eq)
+pub struct StateTransfer { pub state: u32, pub from_country: PeaceTransferCountry, pub to_country: PeaceTransferCountry, pub victory_points: Option<str>, pub victory_points_read_hour: Option<i32> }
+@derive(Eq)
+pub struct NewSubject { pub overlord: str, pub subject: str, pub autonomy_state: str, pub start_hour: i32 }
+@derive(Eq)
+pub struct GovernmentChange { pub country: str, pub before: PeaceGovernment, pub after: PeaceGovernment }
+@derive(Eq)
+pub struct PeaceReleasedState { pub state: u32, pub from_country: PeaceTransferCountry, pub victory_points: Option<str>, pub victory_points_read_hour: Option<i32> }
+/// `from`: the tags that gave land, sorted. The transfers are sorted by state.
+@derive(Eq)
+pub struct CountryReleased { pub to_country: PeaceTransferCountry, pub from: Vec<str>, pub transfers: Vec<PeaceReleasedState> }
+@derive(Eq)
+pub enum PeaceChange { StateTransfer(StateTransfer), NewSubject(NewSubject), GovernmentChange(GovernmentChange), CountryReleased(CountryReleased) }
+
+/// `derived`: worked out from a comparison, not told by the game.
+@derive(Eq)
+pub struct PeaceItem { pub derived: bool, pub dates: PeaceDates, pub winner: Option<str>, pub change: PeaceChange }
+
+@derive(Copy, Eq)
+pub enum PeaceObservation { RecordedConference, ConferenceNotRecorded, ConferenceUnknown }
+@derive(Eq)
+pub struct PeaceTransferredState { pub state: u32, pub from_country: PeaceTransferCountry, pub to_country: PeaceTransferCountry, pub dates: PeaceDates, pub victory_points: Option<str>, pub victory_points_read_hour: Option<i32> }
+
+@derive(Eq)
+pub struct PeaceCapturedAction {
+    pub country: u32
+    pub turn: u32
+    pub ordinal: u32
+    pub giver: u32
+    pub taker_tag: Option<str>
+    pub giver_tag: Option<str>
+    pub form: u8
+    pub state: Option<i32>
+    pub country_operand: Option<u32>
+    pub country_operand_tag: Option<str>
+    pub ship: Option<str>
+}
+@derive(Eq)
+pub struct PeaceCapturedTransfer { pub state: i32, pub from_country: Option<PeaceTransferCountry>, pub to_country: Option<PeaceTransferCountry> }
+@derive(Eq)
+pub struct PeaceCapturedSubject { pub subject: u32, pub overlord_tag: Option<str>, pub subject_tag: Option<str> }
+/// What the game's finalizer did. A tag that was not recorded is nothing.
+@derive(Eq)
+pub struct PeaceCaptured {
+    pub hour: i32
+    pub publication_hour: i32
+    pub winners: Vec<Option<str>>
+    pub losers: Vec<Option<str>>
+    pub actions: Vec<PeaceCapturedAction>
+    pub transfers: Vec<PeaceCapturedTransfer>
+    pub subjects: Vec<PeaceCapturedSubject>
+}
+
+@derive(Eq)
+pub struct PeaceDeal {
+    pub id: str
+    pub derived: bool
+    pub observation: PeaceObservation
+    pub conference_id: Option<str>
+    pub first_observed_hour: i32
+    pub last_observed_hour: i32
+    pub first_finalized_hour: Option<i32>
+    pub end_hour: Option<i32>
+    pub end_is_by: bool
+    pub first_absent_hour: Option<i32>
+    pub winners: Vec<str>
+    pub losers: Vec<str>
+    pub items: Vec<PeaceItem>
+    pub captured: Option<PeaceCaptured>
+    pub capture_unavailable: Option<str>
+    pub capture_observed_hour: Option<i32>
+    pub capture_unavailable_hour: Option<i32>
+    pub transfers: Vec<PeaceTransferredState>
+    pub limitations: Vec<str>
+}
+
+/// One recorded difference around a conference's end.
+@derive(Copy, Eq)
+pub struct Outcome {
+    pub after: i32
+    pub ordinal: u32
+    pub observation: u8
+    pub conference: Option<u64>
+    pub before: i32
+    pub change: u8
+    pub group: u32
+    pub state: u32
+    pub from: (u32, u32)
+    pub to: (u32, u32)
+    pub victory_points: Option<i64>
+}
+/// A conference as the recording listed it at `hour`.
+@derive(Copy, Eq, Default)
+pub struct ConferenceSpan {
+    pub conference: u64
+    pub hour: i32
+    pub first_observed_hour: i32
+    pub last_observed_hour: i32
+    pub first_finalized_hour: Option<i32>
+    pub first_absent_hour: Option<i32>
+    pub comparison: u8
+    pub compared_hour: Option<i32>
+}
+@derive(Copy, Eq, Default)
+pub struct SettledAction {
+    pub country: u32
+    pub turn: u32
+    pub ordinal: u32
+    pub taker: u32
+    pub giver: u32
+    pub form: u8
+    pub state: Option<i32>
+    pub country_operand: Option<u32>
+    pub ship: Option<u64>
+}
+@derive(Copy, Eq, Default)
+pub struct SettledTransfer { pub state: i32, pub taker: u32, pub automatic: bool }
+@derive(Copy, Eq, Default)
+pub struct SettledSubject { pub overlord: u32, pub subject: u32 }
+/// One call of the game's finalizer, as recorded. `omitted`: how much of it was not read.
+@derive(Eq, Default)
+pub struct Settlement {
+    pub publication_hour: i32
+    pub sequence: u64
+    pub conference: Option<u64>
+    pub hour: Option<i32>
+    pub winners: Vec<u32>
+    pub losers: Vec<u32>
+    pub actions: Vec<SettledAction>
+    pub transfers: Vec<SettledTransfer>
+    pub subjects: Vec<SettledSubject>
+    pub failure: Option<Vec<u8>>
+    pub omitted: u64
+}
+@derive(Eq)
+pub struct PeaceWarning { pub hour: Option<i32>, pub text: str }
+
+/// The country behind a raw link, and its tag.
+@derive(Eq)
+pub struct RawCountry { pub identity: (u32, u32), pub tag: str }
+@derive(Eq)
+pub struct Subjection { pub start_hour: i32, pub level: Option<str> }
+
+/// What the other tables of the recording say about countries at an hour.
+pub trait Joins {
+    fn tag_at(joins: Self, identity: (u32, u32), hour: i32) -> Option<str>
+    fn raw_at(joins: Self, raw: u32, hour: i32) -> Option<RawCountry>
+    fn subject_at(joins: Self, overlord: (u32, u32), subject: (u32, u32), hour: i32) -> Option<Subjection>
+    fn government_at(joins: Self, country: (u32, u32), hour: i32) -> Option<PeaceGovernment>
+}
+
+/// The last listing of each conference, sorted by its number and first hour.
+pub fn listings(rows: [ConferenceSpan]) -> Vec<ConferenceSpan> { sys.missing() }
+
+pub struct Folded { pub deals: Vec<PeaceDeal>, pub warnings: Vec<PeaceWarning> }
+/// All peace deals, the latest first.
+pub fn fold<J: Joins>(spans: [ConferenceSpan], outcomes: [Outcome], settled: [Settlement], joins: J) -> Folded { sys.missing() }
+
+/// A state changing hands: from `shown` on it counts, and from `worth`'s hour on its victory points do. `to` and
+/// `from` are its place among the deals.
+@derive(Copy, Eq)
+pub struct Move { pub shown: i32, pub deal: u64, pub transfer: u64, pub worth: Option<(i32, game.number.Wide)> }
+/// All of them, by the hour they count from.
+pub fn moves(deals: [PeaceDeal]) -> Vec<Move> { sys.missing() }
+
+@derive(Copy, Eq)
+pub struct TallyStep { pub hour: i32, pub gained: u32, pub lost: u32, pub named: u64 }
+@derive(Copy, Eq)
+pub struct TallyRead { pub hour: i32, pub points: game.number.Wide }
+/// What a country won and lost, step by step. `named` points into `names`.
+@derive(Eq)
+pub struct Tally { pub identity: (u32, u32), pub names: Vec<(str, i32)>, pub steps: Vec<TallyStep>, pub reads: Vec<TallyRead> }
+@derive(Eq)
+pub struct Counted { pub identity: (u32, u32), pub tag: str, pub hour: i32, pub gained: u32, pub lost: u32, pub net: i64, pub net_victory_points: Option<game.number.Wide> }
+
+/// Sorted by country.
+pub fn tallies(deals: [PeaceDeal], moves: [Move]) -> Vec<Tally> { sys.missing() }
+/// The sums up to an hour. The points only where every step has been read.
+pub fn Tally.at(tally: Tally, through: i32) -> Option<Counted> { sys.missing() }

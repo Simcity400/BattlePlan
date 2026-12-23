@@ -1,0 +1,45 @@
+/// Who killed how many of whom, and how countries that share a name are told apart.
+namespace game.model.casualties
+
+// A country is its slot and its number.
+priv const FIELD: u32 = 0x00ff_ffff
+
+/// A war between two countries from one start on. `a` is the smaller of the two.
+@derive(Copy, Eq, Ord, Hash)
+pub struct Lifetime { pub a: (u32, u32), pub b: (u32, u32), pub start: i32 }
+
+priv fn field(key: uint.U128, places: u64) -> u32 { key.shr(places).low_u64().to_u32() & FIELD }
+/// The four numbers keep 24 bits each.
+pub fn Lifetime.of(key: uint.U128) -> Lifetime {
+    Lifetime { a: (field(key, 104), field(key, 80)), b: (field(key, 56), field(key, 32)), start: key.low_u64().to_u32().to_i32() }
+}
+pub fn Lifetime.canonical(first: (u32, u32), second: (u32, u32), start: i32) -> Lifetime {
+    if first < second { Lifetime { a: first, b: second, start } } else { Lifetime { a: second, b: first, start } }
+}
+pub fn Lifetime.key(lifetime: Lifetime) -> uint.U128 {
+    let (a0, a1) = ((lifetime.a.0 & FIELD).to_u64(), (lifetime.a.1 & FIELD).to_u64())
+    let (b0, b1) = ((lifetime.b.0 & FIELD).to_u64(), (lifetime.b.1 & FIELD).to_u64())
+    uint.U128.from_halves((a0 << 40) | (a1 << 16) | (b0 >> 8), (b0 << 56) | (b1 << 32) | lifetime.start.to_u32().to_u64())
+}
+
+/// The war that a stretch of casualties belongs to. `war` counts even when others were possible.
+@derive(Eq)
+pub struct Grouping<W> { pub first: i32, pub last: i32, pub war: Option<W>, pub ambiguous: bool }
+@derive(Copy, Eq, Ord, Hash)
+pub enum Attribution { One, Ambiguous, None }
+pub fn Grouping.attribution<W>(grouping: Grouping<W>) -> Attribution { if grouping.war is .Some(_) { .One } else if grouping.ambiguous { .Ambiguous } else { .None } }
+
+/// What two countries took from each other, `a` first. Nothing when it was not recorded.
+@derive(Copy, Eq)
+pub struct Counter { pub a: (u32, u32), pub b: (u32, u32), pub taken: Option<(i64, i64)> }
+@derive(Copy, Eq)
+pub struct PairSum { pub dealt: Option<game.number.Wide>, pub incomplete: bool }
+@derive(Copy, Eq)
+pub struct Dealt { pub by: (u32, u32), pub to: (u32, u32), pub sum: PairSum }
+
+/// What each country dealt to each other one, sorted by the two. One missing number makes the sum missing.
+pub fn fold_pairs(counters: [Counter], known: (u32, u32) -> bool, partial: (u32, u32) -> bool) -> Vec<Dealt> { sys.missing() }
+
+pub struct LabelEntry { pub label: str, pub departed_date: Option<str>, pub fallback_suffix: str }
+/// Labels that no two entries share: first with the date they left, then with their own ending.
+pub fn disambiguate_labels(items: [LabelEntry]) -> Vec<str> { sys.missing() }

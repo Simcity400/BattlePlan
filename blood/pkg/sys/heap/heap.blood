@@ -1,0 +1,30 @@
+/// The memory that the program itself holds and what it gives back.
+namespace sys.heap
+
+pub shareable extern service Native {
+    fn committed() -> u64 = "sys_heap_committed"
+    fn compact() -> i32 = "sys_heap_compact"
+    fn is_segmented() -> i32 = "sys_heap_segmented"
+}
+
+/// Gives freed memory back to the system: at the end of a load, before a long wait.
+pub fn return_freed() needs { Native } { let _ = Native.compact() }
+
+/// Gives it back every 250 ms at most, for a caller that comes by all the time.
+@derive(Copy)
+pub struct Collecting { priv last: Option<u64> }
+pub fn Collecting.new() -> Collecting { Collecting { last: .None } }
+pub fn Collecting.collect(mut collecting: Collecting) needs { Native, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if collecting.last is .Some(last) && now < last + 250_000_000 { return }
+    collecting.last = .Some(now)
+    return_freed()
+}
+
+/// The bytes the heap has from the system, or nothing when it does not say.
+pub fn committed() -> Option<u64> needs { Native } {
+    let bytes = Native.committed()
+    if bytes > 0 { .Some(bytes) } else { .None }
+}
+/// Whether Windows gave the program its newer heap, which the program's manifest asks for.
+pub fn is_segmented() -> bool needs { Native } { Native.is_segmented() != 0 }

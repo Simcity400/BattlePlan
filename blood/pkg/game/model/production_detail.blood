@@ -1,0 +1,131 @@
+/// What a country produced, counted in pieces or in factory work, and why a count is not known.
+namespace game.model.production_detail
+
+pub const PURPOSE_NEW: u8 = 1
+pub const PURPOSE_CONVERTED: u8 = 2
+pub const PURPOSE_REFIT: u8 = 3
+
+@derive(Copy, Eq, Ord, Hash, Default)
+pub enum ProducedCount { Units, @std.Default(default) Ic }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum ProducedUnknown {
+    NotRecorded
+    UnitsInexact
+    SpendingUnavailable
+    LostOutput
+    MissedPublication
+    TypeNotRecorded
+    WindowIncomplete
+    ObservationRestarted
+    RocketTableUnavailable
+    RocketInputInexact
+    RocketOwnerUnreadable
+    OutOfRange
+    MissedAtLoad
+}
+/// The recorded reason for a missing total.
+pub fn ProducedUnknown.from_total_reason(code: u8) -> ProducedUnknown {
+    match code {
+        1 => .NotRecorded
+        3 => .LostOutput
+        4 => .MissedPublication
+        5 => .RocketInputInexact
+        6 => .RocketOwnerUnreadable
+        _ => .SpendingUnavailable
+    }
+}
+pub fn ProducedUnknown.reason_text(unknown: ProducedUnknown) -> str {
+    match unknown {
+        .NotRecorded => "Production was not recorded for this country then."
+        .UnitsInexact => "A production line left a delivery out of its count."
+        .SpendingUnavailable => "The factory IC a line applied was not recorded."
+        .LostOutput => "A production line went without its final count."
+        .MissedPublication => "Production was not read at some hours."
+        .TypeNotRecorded => "Designs whose type was not recorded hold output that could be of this type."
+        .WindowIncomplete => "The window reaches before this country's recorded production."
+        .ObservationRestarted => "Production counting began again inside the window."
+        .RocketTableUnavailable => "Rocket site output was not recorded then."
+        .RocketInputInexact => "Rocket site output was not counted exactly."
+        .RocketOwnerUnreadable => "Rocket site output of an unknown country was recorded."
+        .OutOfRange => "The amount is too large to show exactly."
+        .MissedAtLoad => "Production in hours the recording missed at a load is not counted, so this is at least the amount."
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Amount { Known(game.number.Wide), Unknown(ProducedUnknown) }
+/// The first unknown decides.
+pub fn Amount.plus(a: Amount, b: Amount) -> Amount {
+    let .Known(left) = a else { return a }
+    let .Known(right) = b else { return b }
+    .Known(left.checked_add(right) catch { std.Overflow {} => return .Unknown(.OutOfRange) })
+}
+pub fn Amount.minus(a: Amount, b: Amount) -> Amount {
+    let .Known(left) = a else { return a }
+    let .Known(right) = b else { return b }
+    .Known(left.checked_sub(right) catch { std.Overflow {} => return .Unknown(.OutOfRange) })
+}
+
+@derive(Copy, Eq)
+pub struct ProducedChoice { pub count: ProducedCount, pub refits: bool }
+@derive(Copy, Eq, Default)
+pub struct DesignRow { pub purpose: u8, pub units: i64, pub inexact_rows: i64, pub spent: Option<i64>, pub spent_reason: u8 }
+@derive(Copy, Eq, Default)
+pub struct RocketRow { pub units: i64, pub units_exact: bool, pub spent: i64 }
+pub fn RocketRow.amount(row: RocketRow, count: ProducedCount) -> Amount {
+    match count {
+        .Units => if row.units_exact { .Known(game.number.Wide.from_i64(row.units)) } else { .Unknown(.RocketInputInexact) }
+        .Ic => .Known(game.number.Wide.from_i64(row.spent))
+    }
+}
+
+/// From which hour on a country's totals are missing something.
+@derive(Copy, Eq, Default)
+pub struct ProductionCoverage { pub observation: Option<i32>, pub units_unknown_from: Option<i32>, pub spending_unknown_from: Option<i32>, pub reason: u8 }
+pub fn ProductionCoverage.unknown(coverage: ProductionCoverage, count: ProducedCount, hour: i32) -> Option<ProducedUnknown> {
+    let from = (if count is .Units { coverage.units_unknown_from } else { coverage.spending_unknown_from })?
+    if from <= hour { .Some(ProducedUnknown.from_total_reason(coverage.reason)) } else { .None }
+}
+
+/// An amount, and since when it was counted at the window's start and end.
+@derive(Copy, Eq)
+pub struct Counted { pub amount: Amount, pub observed: (Option<i32>, Option<i32>) }
+
+priv fn malformed<T>(what: str) -> T fails { game.Refused } { fail game.Refused { why: "Malformed $what" } }
+
+/// `purpose:units:inexact:spent:reason`, with `;` between the rows. An empty `spent` is not known.
+pub fn encode_design_rows(rows: [DesignRow]) -> str {
+    let out: str = ""
+    for row in rows {
+        if out != "" { out.push(";") }
+        let spent = if row.spent is .Some(own) { "$own" } else { "" }
+        out.push("${row.purpose}:${row.units}:${row.inexact_rows}:$spent:${row.spent_reason}")
+    }
+    out
+}
+pub fn decode_design_rows(text: str) -> Vec<DesignRow> fails { game.Refused } {
+    let out: Vec<DesignRow> = []
+    if text == "" { return out }
+    for entry in text.split(";") {
+        let parts = entry.split(":")
+        if parts.len() != 5 { return malformed("produced design row payload")? }
+        let purpose = std.num.parse_u8(parts[0]) catch { std.Malformed { .. } | std.Overflow {} => return malformed("design row purpose")? }
+        let units = std.num.parse_i64(parts[1]) catch { std.Malformed { .. } | std.Overflow {} => return malformed("design row units")? }
+        let inexact_rows = std.num.parse_i64(parts[2]) catch { std.Malformed { .. } | std.Overflow {} => return malformed("design row inexact count")? }
+        let spent: Option<i64> = if parts[3] == "" { .None } else { .Some(std.num.parse_i64(parts[3]) catch { std.Malformed { .. } | std.Overflow {} => return malformed("design row spent")? }) }
+        let spent_reason = std.num.parse_u8(parts[4]) catch { std.Malformed { .. } | std.Overflow {} => return malformed("design row spent reason")? }
+        out.push(DesignRow { purpose, units, inexact_rows, spent, spent_reason })
+    }
+    out
+}
+
+pub fn encode_rocket_row(row: RocketRow) -> str { "${row.units}:${if row.units_exact { 1u8 } else { 0u8 }}:${row.spent}" }
+pub fn decode_rocket_row(text: str) -> RocketRow fails { game.Refused } {
+    let parts = text.split(":")
+    if parts.len() != 3 { return malformed("rocket output payload")? }
+    let units = std.num.parse_i64(parts[0]) catch { std.Malformed { .. } | std.Overflow {} => return malformed("rocket units")? }
+    let exact = std.num.parse_u8(parts[1]) catch { std.Malformed { .. } | std.Overflow {} => return malformed("rocket exact flag")? }
+    let spent = std.num.parse_i64(parts[2]) catch { std.Malformed { .. } | std.Overflow {} => return malformed("rocket spent")? }
+    RocketRow { units, units_exact: exact != 0, spent }
+}
