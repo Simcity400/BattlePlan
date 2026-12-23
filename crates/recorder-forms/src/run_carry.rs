@@ -501,7 +501,7 @@ pub(crate) fn carry_for(
     }
     let base_instance = instance.without_rows();
     let dataset_key = crate::form_name(&base_instance);
-    let version = registration.descriptor().version;
+    let version = crate::version_of_answers(registration.descriptor());
     let revision = crate::local_cache::reader_identity(reader);
     let key = CacheKey {
         revision,

@@ -549,6 +549,51 @@ fn what_was_worked_out_without_the_game_is_shown_first_when_the_campaign_is_open
 }
 
 #[test]
+fn a_dataset_that_says_it_reads_no_content_is_the_same_whatever_game_is_installed() {
+    use recorder_forms::recorded::{OpenControl, Refreshed, refresh};
+    use replay::campaign::recorded::Threads;
+    use std::sync::{Arc, Mutex};
+
+    app_shell::install();
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-content-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir_all(&root.0).unwrap();
+    let (recording, game, away) = (root.0.join("content.battleplan"), root.0.join("game"), root.0.join("away"));
+    recorder::Campaign::relying_on_the_installation(&root.0).uninterrupted(&recording, 0..48);
+    let derived = |cache: &str, game: &Path| -> BTreeMap<Vec<String>, Vec<u8>> {
+        let made = Arc::new(Mutex::new(BTreeMap::new()));
+        let sink = Arc::clone(&made);
+        let control = OpenControl {
+            cache_root: Some(root.0.join(cache)),
+            on_shard_ready: Some(Arc::new(move |path: PathBuf, mut groups: Vec<String>| {
+                groups.sort_unstable();
+                sink.lock().unwrap().insert(groups, std::fs::read(path).unwrap());
+            })),
+            ..OpenControl::default()
+        };
+        let refreshed = content_reader_layers::with_install_dirs(game.to_owned(), game.join("user"), || refresh(&recording, Threads::Global, &control, || {}, None));
+        assert!(matches!(refreshed, Ok(Refreshed::Updated { .. })));
+        let made = std::mem::take(&mut *made.lock().unwrap());
+        made
+    };
+    let reads_content = |groups: &[String]| groups.iter().any(|group| catalogue::dataset(group.split('?').next().unwrap()).is_some_and(|dataset| dataset.descriptor().content));
+
+    let with_the_game = derived("with", &game);
+    let without_it = derived("without", &away);
+    let names = game.join("mods/zz/localisation/english/zz_mod_l_english.yml");
+    std::fs::write(&names, "\u{feff}l_english:\n ZZB:0 \"Another Version\"\n").unwrap();
+    let with_another_mod = derived("another", &game);
+    let differ = |other: &BTreeMap<Vec<String>, Vec<u8>>| -> Vec<Vec<String>> {
+        assert_eq!(with_the_game.keys().collect::<Vec<_>>(), other.keys().collect::<Vec<_>>());
+        with_the_game.iter().filter(|(groups, bytes)| other[*groups] != **bytes).map(|(groups, _)| groups.clone()).collect()
+    };
+    let touched: Vec<Vec<String>> = differ(&without_it).into_iter().chain(differ(&with_another_mod)).collect();
+    assert!(touched.len() >= 5, "the game changes what some datasets answer: {touched:?}");
+    let undeclared: Vec<_> = touched.iter().filter(|groups| !reads_content(groups)).collect();
+    assert!(undeclared.is_empty(), "these answer from game content and do not say so in their descriptor: {undeclared:?}");
+}
+
+#[test]
 fn a_design_shows_a_picture_that_only_the_installed_game_holds() {
     const PICTURE: &str = "gfx/interface/zz_kestrel.dds";
     app_shell::install();
