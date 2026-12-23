@@ -2859,9 +2859,6 @@ impl Viewer {
     }
 
     pub(crate) fn place_camera(&mut self, placement: Placement) {
-        if self.document.is_none() && self.loading.is_none() {
-            self.options.camera = Some(placement);
-        }
         if let Some(before) = &mut self.before_battle {
             *before = (Some(placement), true);
         } else if self.camera != Some(placement) || !self.camera_manual {
