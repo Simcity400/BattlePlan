@@ -8147,6 +8147,36 @@ fn a_widget_showing_two_views_stacks_them_in_its_tile_by_weight_under_one_header
 }
 
 #[test]
+fn a_widget_that_waits_counts_from_the_choice_and_not_from_the_rest_before_it() {
+    app_shell::install();
+    use app_state::layout::{Cell, Share};
+    let run = Run::new("waits-from-the-choice");
+    let recording = run.recording("campaign");
+    pages_file(&run, &custom_page(vec![place_view("factories", "race", 1, Cell { x: Share::ZERO, y: 0, w: Share::new(2, 3), h: 10 })]));
+    let opened_page = || [opened(&recording), vec![frames(2), json!("settle"), frames(2), json!("settle")]].concat();
+    let probe = run.play(script([opened_page()]), &[]);
+    let ((first, last), now) = (extent(&probe), probe["app"]["playback"]["hour"].as_i64().unwrap());
+    let other = if now == first { last } else { first };
+    let answered = run.play(
+        script([
+            opened_page(),
+            vec![json!({ "frames": { "count": 3, "dt": 1.0 } }), json!("hold-pool"), app(json!({ "Frames": { "Set": [1, { "Time": { "Pin": other } }] } }))],
+            vec![frames(18), json!({ "snapshot": run.path("asked.json") }), frames(30), json!({ "snapshot": run.path("waited.json") }), json!("release-pool"), frames(2), json!("settle"), frames(2)],
+        ]),
+        &[],
+    );
+    let state = |snapshot: &Value| {
+        let widget = widget(snapshot, 1);
+        let reads = widget["semantics"].as_array().unwrap().iter().any(|node| node["name"].as_str().is_some_and(|name| name.contains(": time, ") && name.ends_with(", reading")));
+        (widget["answered"].as_bool().unwrap(), reads)
+    };
+    assert_eq!(widget(&probe, 1)["body"], "picture");
+    assert_eq!(state(&run.snapshot("asked.json")), (false, false), "0.3 s after the choice nothing says yet that the widget reads, though the app had rested for three seconds before it");
+    assert_eq!(state(&run.snapshot("waited.json")), (false, true), "0.8 s after the choice the old picture says so");
+    assert_eq!(state(&answered), (true, false));
+}
+
+#[test]
 fn a_widget_that_shows_one_country_s_rows_asks_its_dataset_for_those_rows_only_and_asks_again_when_the_country_changes() {
     app_shell::install();
     let run = Run::new("rows-asked");
