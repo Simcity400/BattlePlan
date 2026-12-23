@@ -57,7 +57,7 @@ priv struct ForecastSource { clocks: engine.memory.List, provinces: engine.memor
 /// answer that was refused once stays refused.
 struct AirFuelReader {
     priv game_state: u64
-    priv countries: view engine.country.CountryReader
+    priv countries: engine.country.CountryReader
     priv references: engine.equipment.ScopedResolver
     priv terms: Map<u32, FuelTerms>
     priv aces: Map<u64, Result<i64, engine.memory.Refused>>
@@ -70,9 +70,9 @@ struct AirFuelReader {
     priv source: Option<Result<ForecastSource, engine.memory.Refused>>
 }
 
-fn AirFuelReader.new(game_state: u64, countries: engine.country.CountryReader) -> AirFuelReader from { countries } needs { engine.memory.Game } {
+fn AirFuelReader.new(game_state: u64, countries: engine.country.CountryReader) -> AirFuelReader needs { engine.memory.Game } {
     AirFuelReader {
-        game_state, countries, references: engine.equipment.ScopedResolver.new()
+        game_state, countries: countries.clone(), references: engine.equipment.ScopedResolver.new()
         terms: Map.new(), aces: Map.new(), nights: Map.new(), defines: Map.new()
         costs: .None, thresholds: .None, areas: .None, maximum_cost: .None, source: .None
     }

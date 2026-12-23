@@ -43,7 +43,7 @@ priv struct PoolRead { metadata: PoolMetadata, fuel: PoolFuel, failure: Option<s
 
 pub struct CarrierCapture {
     pub rows: CarrierRows
-    priv countries: view engine.country.CountryReader
+    priv countries: engine.country.CountryReader
     priv resolved: Resolved
     priv database: PoolDatabase
     priv references: engine.equipment.ScopedResolver
@@ -55,9 +55,9 @@ pub struct CarrierCapture {
     priv pools: Vec<PoolRead>
 }
 
-pub fn CarrierCapture.new(game_state: u64, countries: engine.country.CountryReader) -> CarrierCapture from { countries } needs { engine.memory.Game } {
+pub fn CarrierCapture.new(game_state: u64, countries: engine.country.CountryReader) -> CarrierCapture needs { engine.memory.Game } {
     CarrierCapture {
-        rows: CarrierRows {}, countries, resolved: Resolved.new(), database: PoolDatabase.new()
+        rows: CarrierRows {}, countries: countries.clone(), resolved: Resolved.new(), database: PoolDatabase.new()
         references: engine.equipment.ScopedResolver.new(), fuel: AirFuelReader.new(game_state, countries)
         indexed: Map.new(), base: BaseRead {}, in_base: false, pools: []
     }

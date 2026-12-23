@@ -71,7 +71,7 @@ fn dense_plan(base: engine.memory.Object<engine.parts.AirBase>, containers: engi
 }
 
 /// What the walk over all bases keeps from one to the next.
-priv struct RegistrationState { countries: view engine.country.CountryReader, resolved: Resolved, slots: SlotMode, dense_bases: u64 = 0, reused_bases: u64 = 0 }
+priv struct RegistrationState { countries: engine.country.CountryReader, resolved: Resolved, slots: SlotMode, dense_bases: u64 = 0, reused_bases: u64 = 0 }
 
 /// The wings at every base.
 pub fn AirBase.walk_registrations(game_state: u64, mut buffers: RegistrationBuffers) -> RegistrationWalk needs { engine.memory.Game } {
@@ -81,7 +81,7 @@ pub fn AirBase.walk_registrations(game_state: u64, mut buffers: RegistrationBuff
 pub fn AirBase.walk_registrations_planned<R: RegistrationReuse>(game_state: u64, mut buffers: RegistrationBuffers, slots: SlotMode, mut reuse: R) -> RegistrationWalk needs { engine.memory.Game } {
     let before = (buffers.registrations.len(), buffers.wings.len())
     let countries = engine.country.CountryReader.new(game_state) catch { engine.memory.Refused { why } => return RegistrationWalk { outcome: .Unavailable(why.clone()), dense_bases: 0, reused_bases: 0 } }
-    let state = RegistrationState { countries, resolved: Resolved.new(), slots }
+    let state = RegistrationState { countries: countries.clone(), resolved: Resolved.new(), slots }
     let carrier = CarrierCapture.new(game_state, countries)
     let result = try walk_bases(game_state, mut buffers, .None, mut carrier, mut state, mut reuse)
     finished(result, mut buffers, before, state)
@@ -93,7 +93,7 @@ pub fn AirBase.walk_registrations_with_carrier<R: RegistrationReuse>(game_state:
         carrier.finish_walk()
         return RegistrationWalk { outcome: .Unavailable(why.clone()), dense_bases: 0, reused_bases: 0 }
     } }
-    let state = RegistrationState { countries, resolved: Resolved.new(), slots }
+    let state = RegistrationState { countries: countries.clone(), resolved: Resolved.new(), slots }
     let result = try walk_bases(game_state, mut buffers, .Some(base_rows), mut carrier, mut state, mut reuse)
     carrier.finish_walk()
     finished(result, mut buffers, before, state)
