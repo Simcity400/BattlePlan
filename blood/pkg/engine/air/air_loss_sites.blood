@@ -39,7 +39,7 @@ pub fn AirLossSites.selected_family(wing: u64, enemy: u8) -> u32 needs { engine.
     if exe.sites.which(table, [engine.army.SubUnitDefinition.VTABLE_RVA, engine.army.SubUnitDefinition.NULL_VTABLE_RVA]).is_none() {
         return refused("air loss definition form unsupported")?
     }
-    let flags = need(engine.memory.read<u64>(definition.address.wrapping_add(exe.sites.after_strength(engine.army.SubUnitDefinition.AIR_FLAGS.offset))), NO_LOSS_FIELD)?
+    let flags = need(engine.memory.read<u64>(definition.address.wrapping_add(behind_strength<u64>(engine.army.SubUnitDefinition.AIR_FLAGS.offset).offset)), NO_LOSS_FIELD)?
     family_base(flags, enemy != 0)
 }
 priv const ENEMY_FLAG: str = "air loss writer enemy flag is not boolean"

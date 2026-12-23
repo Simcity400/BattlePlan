@@ -18,7 +18,7 @@ pub fn AirRecordMutations.mutations() -> [MutationSite; 1] { [MutationSite { nam
 @derive(Copy)
 pub struct AirWingReplacement {}
 /// The setting in a wing, and the wings in the order that sets it.
-pub const AirWingReplacement.SETTING: engine.memory.Field<engine.parts.AirWing, u8> = engine.memory.Field { offset: 0x9cc }
+pub const AirWingReplacement.SETTING: engine.memory.Moved<engine.parts.AirWing, u8> = engine.memory.Moved { original: 0x9cc }
 pub const AirWingReplacement.COMMAND_WINGS: u64 = 0x28
 pub fn AirWingReplacement.mutations() -> [MutationSite; 2] {
     [MutationSite { name: "DeployWing", rva: exe.Rva { at: 0x00ca_d040 } }, MutationSite { name: "SetWingReplacement", rva: exe.Rva { at: 0x019d_18b0 } }]

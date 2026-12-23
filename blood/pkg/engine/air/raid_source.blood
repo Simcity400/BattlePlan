@@ -4,15 +4,15 @@ namespace engine.air
 @derive(Copy)
 pub struct RaidSource {}
 pub const RaidSource.KIND: engine.memory.Field<RaidSource, u32> = engine.memory.Field { offset: 0 }
-priv const RaidSource.KIND_PRESENT: engine.memory.Field<RaidSource, u8> = engine.memory.Field { offset: 0x04 }
+const RaidSource.KIND_PRESENT: engine.memory.Field<RaidSource, u8> = engine.memory.Field { offset: 0x04 }
 pub const RaidSource.PROVINCE: engine.memory.Field<RaidSource, engine.memory.Object<engine.world.Province>> = engine.memory.Field { offset: 0x08 }
-priv const RaidSource.SHIP_REFERENCE_TYPE: engine.memory.Field<RaidSource, u32> = engine.memory.Field { offset: 0x10 }
-priv const RaidSource.SHIP_REFERENCE_ID: engine.memory.Field<RaidSource, u32> = engine.memory.Field { offset: 0x14 }
+const RaidSource.SHIP_REFERENCE_TYPE: engine.memory.Field<RaidSource, u32> = engine.memory.Field { offset: 0x10 }
+const RaidSource.SHIP_REFERENCE_ID: engine.memory.Field<RaidSource, u32> = engine.memory.Field { offset: 0x14 }
 pub const RaidSource.COUNTRY: engine.memory.Field<RaidSource, i32> = engine.memory.Field { offset: 0x18 }
 pub const RaidSource.BUILDING: engine.memory.Field<RaidSource, u64> = engine.memory.Field { offset: 0x20 }
-priv const RaidSource.BUILDING_LOCATION: engine.memory.Field<RaidSource, i32> = engine.memory.Field { offset: 0x28 }
+const RaidSource.BUILDING_LOCATION: engine.memory.Field<RaidSource, i32> = engine.memory.Field { offset: 0x28 }
 pub const RaidSource.BUILDING_TYPE: engine.memory.Field<RaidSource, u32> = engine.memory.Field { offset: 0x2c }
-priv const RaidSource.BUILDING_COUNTRY: engine.memory.Field<RaidSource, i32> = engine.memory.Field { offset: 0x30 }
+const RaidSource.BUILDING_COUNTRY: engine.memory.Field<RaidSource, i32> = engine.memory.Field { offset: 0x30 }
 
 @derive(Copy, Eq)
 pub struct RaidSourceRow {
