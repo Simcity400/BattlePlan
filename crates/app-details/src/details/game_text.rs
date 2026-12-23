@@ -152,7 +152,7 @@ impl Text {
     }
 
     fn is_whole(&self) -> bool {
-        self.projects.is_ok() && self.catalogue.scripted_content().is_ok()
+        scoped(self, || self.projects.is_ok() && self.catalogue.scripted_content().is_ok())
     }
 
     fn described(&self, frame: &DecodedFrame, slot: u32, source: &str, describe: impl FnOnce(&Context<'_, '_>) -> Description) -> Described {
