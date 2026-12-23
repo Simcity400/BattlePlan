@@ -196,7 +196,7 @@ fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> 
         let active = entries.values().filter(|partner_runs| partner_runs.iter().any(|r| r.end.is_none())).count();
         let kind_key = format!("kind:{kind}");
         let mut group = b.group(&kind_key, kind_name.clone()).opens(true);
-        if let Ok(sub) = Text::new(format!("{active} in force")) {
+        if let Ok(sub) = Text::new(format!("{active} In Force")) {
             group = group.sub(TextValue::Known(sub));
         }
         if let Some(paint) = kind_paint {

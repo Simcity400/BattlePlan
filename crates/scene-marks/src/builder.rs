@@ -459,6 +459,7 @@ pub struct Build {
     pub(crate) records: Vec<Record>,
     pub(crate) slots: Vec<(Key, Transform)>,
     pub(crate) rides: Vec<(Key, Key)>,
+    pub(crate) paces: Vec<(Key, crate::Fades)>,
     pub(crate) clips: Vec<Rect>,
     pub(crate) hits: Vec<BuiltHit>,
     pub(crate) nodes: Vec<BuiltNode>,
@@ -516,6 +517,7 @@ impl Build {
         self.records.clear();
         self.slots.clear();
         self.rides.clear();
+        self.paces.clear();
         self.clips.clear();
         self.hits.clear();
         self.nodes.clear();
@@ -683,6 +685,11 @@ impl SceneBuilder {
         debug_assert!(!self.contained(), "a slot rides another only outside groups, whose kept replay knows no parent");
         self.build.rides.push((key, parent));
         self.declare(key, transform)
+    }
+
+    pub fn pace(&mut self, key: Key, fades: crate::Fades) {
+        debug_assert!(!self.contained(), "a slot is paced only outside groups, whose kept replay knows no pace");
+        self.build.paces.push((key, fades));
     }
 
     pub fn slot_transform(&self, key: Key) -> Option<Transform> {

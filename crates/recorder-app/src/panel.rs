@@ -152,8 +152,10 @@ pub(crate) struct AlertKey {
 
 fn alert_key(snapshot: &crate::snapshot::Snapshot) -> Option<AlertKey> {
     let problem = snapshot.problem.as_ref()?;
-    let unrecorded = problem.is(crate::fault::Problem::HoursNotRecorded) || problem.is(crate::fault::Problem::NotConnected);
-    if problem.tone != crate::fault::Tone::Error && !unrecorded {
+    let told = [crate::fault::Problem::HoursNotRecorded, crate::fault::Problem::NotConnected, crate::fault::Problem::NewFile]
+        .into_iter()
+        .any(|told| problem.is(told));
+    if problem.tone != crate::fault::Tone::Error && !told {
         return None;
     }
     let folder = || snapshot.recording.as_deref().and_then(|path| std::path::Path::new(path).parent()).map(|folder| folder.display().to_string());

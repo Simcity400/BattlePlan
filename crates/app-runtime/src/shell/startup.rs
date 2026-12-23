@@ -489,7 +489,6 @@ pub(super) fn assemble(
         map_frames_due: 0,
         clock_held: false,
         copied: None,
-        draft_refused: crate::settings_page::DraftRefused::default(),
         countries: BTreeMap::new(),
         countries_failed: BTreeMap::new(),
         countries_asked: BTreeMap::new(),

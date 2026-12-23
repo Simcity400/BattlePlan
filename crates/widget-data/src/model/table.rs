@@ -138,6 +138,12 @@ impl<C: Clone> Clone for Table<C> {
     }
 }
 
+impl Table {
+    pub fn names_countries(&self) -> bool {
+        self.rows.is_empty() || self.rows.iter().any(|row| row.cells.iter().any(|cell| cell.art().is_some_and(crate::Art::is_flag)))
+    }
+}
+
 impl<C> Default for Table<C> {
     fn default() -> Self {
         Self { columns: Arc::default(), rows: Vec::new(), index: OnceLock::new() }

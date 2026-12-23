@@ -166,7 +166,7 @@ impl Needs {
 
     pub(crate) fn need_events(&mut self, run: RunId, table: &TableInfo, field: Field, hour: Hour, chunks: Chunks, events: bool) -> Result<usize, Refusal> {
         let column = ColumnId { table: table.table, field };
-        let kind = table.kind(field).ok_or_else(|| Refusal::refused("no such column", format!("{} has no column {field:?}", table.title)))?;
+        let kind = table.kind(field).ok_or_else(|| Refusal::refused(crate::NO_SUCH_COLUMN, format!("{} has no column {field:?}", table.title)))?;
         if let Some(&at) = self.index.get(&(run, column, hour, chunks)) {
             self.list[at].events |= events;
             return Ok(at);

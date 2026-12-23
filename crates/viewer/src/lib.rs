@@ -24,6 +24,7 @@ use viewer_corpus as corpus;
 use viewer_playback::document;
 use viewer_runtime::errors::invalid;
 pub mod battle;
+pub mod crop;
 pub mod embed;
 pub mod host;
 pub use map_keys as keys;
@@ -42,7 +43,6 @@ mod renderer_host;
 mod screen_count;
 mod suite_input;
 mod ui_scale;
-pub mod video_export;
 pub use viewer_layer_core::playhead_host::whole_picture_drawn;
 use viewer_playback::visual_fallback;
 use viewer_playback::worker_pool;
@@ -95,10 +95,6 @@ viewer --viewpoint-switch <replay> --hour H --out <directory> --countries <TAG,T
          times switches of the viewing country to the first changed and the settled frame
 viewer --dump <replay.battleplan> --hour <n>[.<fraction>] --out <frame.png>
 viewer --window-dump <replay.battleplan> --hour <n> --out <frame.png>
-viewer --export-video <replay.battleplan> --from-hour <n> --to-hour <n> --out <video.mp4>
-         [--branch <id>] [--fps 30|60] [--speed <h/s>] [--width W] [--height H]
-         [--quality standard|high|max] [--backend auto|media-foundation|ffmpeg] [--ffmpeg <path>]
-         [--skip-gaps] [--date-stamp on|off] [--audio on|off] [--camera <x,z,height>]
 viewer --compare <game.png> <viewer.png> [--mask <mask.png>] [--diff <out.png>]
 Folders: --game-dir <directory> --user-dir <directory>, default the desktop app's saved folders
 Capture artwork: --visual-mod <mod id> (repeatable), mounted above recorded artwork
@@ -1131,9 +1127,6 @@ fn run(open: OpenCampaign) -> Result<(), Box<dyn std::error::Error>> {
     }
     shader_pipeline::cache::persist_in(platform::process());
     if let Some(result) = corpus::dispatch(&args) {
-        return Ok(result?);
-    }
-    if let Some(result) = video_export::dispatch(&args, open) {
         return Ok(result?);
     }
     let options = Options::parse(args.into_iter(), open)?;

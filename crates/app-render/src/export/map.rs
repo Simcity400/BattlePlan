@@ -300,7 +300,8 @@ impl Surface {
                     {
                         return Err(control.stopped(why));
                     }
-                    let woken = self.woken.wait();
+                    let draw_waits = waiting.iter().any(|item| matches!(item.on, video_plan::readiness::Wait::Draw { .. }));
+                    let woken = self.woken.wait() && !draw_waits;
                     if woken || waiting != quiet.last {
                         quiet_since = std::time::Instant::now();
                         let _ = quiet.turn(true, waiting);
@@ -322,12 +323,12 @@ impl Surface {
     }
 }
 
-fn opening_crop(job: &app_state::export::Job) -> viewer::video_export::CropRect {
+fn opening_crop(job: &app_state::export::Job) -> viewer::crop::CropRect {
     if job.framed.camera.mode == app_state::export::CameraMode::Scripted {
-        return viewer::video_export::CropRect::default();
+        return viewer::crop::CropRect::default();
     }
     let crop = job.config.crop;
-    viewer::video_export::CropRect { x: crop.x, y: crop.y, width: crop.width, height: crop.height }
+    viewer::crop::CropRect { x: crop.x, y: crop.y, width: crop.width, height: crop.height }
 }
 
 impl Map {

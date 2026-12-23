@@ -885,12 +885,17 @@ fn cell_label(cf: &CellFacts<'_>, look: &CellLook, rect: Rect, frame: &Frame<'_>
     let format = &frame.model.spec.0.scale.format;
     let shared = frame.form.filter(|_| compact && !(frame.geo.narrow_figures && *format == widget_core::Format::Integer)).zip(f.value().measured().filter(|_| !matches!(f.value(), widget_core::Value::Partial { bound: widget_core::Bound::AtLeast, .. }))).and_then(|(form, n)| widget_core::format::format_shared(n, format, &form).ok());
     let text = shared.unwrap_or_else(|| cell_figure(f.value(), format, compact, frame.geo.narrow_figures, cx));
-    let font = if rect.height() >= st.cell_font_min_height && cx.text.width(&text, &cx.ty(st.cell_font)) <= max_w {
-        st.cell_font
-    } else if cx.text.width(&text, &cx.ty(st.cell_compact_font)) <= max_w {
-        st.cell_compact_font
-    } else {
-        return None;
+    let font_for = |text: &str| {
+        let tall = (rect.height() >= st.cell_font_min_height).then_some(st.cell_font);
+        tall.into_iter().chain([st.cell_compact_font]).find(|&font| cx.text.width(text, &cx.ty(font)) <= max_w)
+    };
+    let (font, text) = match font_for(&text) {
+        Some(font) => (font, text),
+        None if *format == widget_core::Format::Integer && !matches!(f.value(), widget_core::Value::Partial { .. }) => {
+            let least = cell_figure(f.value(), format, true, true, cx);
+            (font_for(&least)?, least)
+        }
+        None => return None,
     };
     let fill: Color = cx.tokens.ramp(legend::kind_of(frame.census.span.ramp)).at(t.from).into();
     let ground = cx.ink(scene_style::ColourRole::SurfaceCanvas);

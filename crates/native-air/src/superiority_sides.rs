@@ -40,7 +40,7 @@ const DUPLICATE_FACTION_MEMBER: &str = "Per-side air superiority is not known at
 
 pub(crate) static SUPERIORITY_SIDES: Descriptor = Descriptor {
     name: "air.superiority-sides",
-    version: 3,
+    version: 4,
     title: "Air superiority by region and war side",
     shape: Shape::Table,
     key: "The strategic region's recorded id and the assigned war side's key (region>side), one row per active or unknown side in each active strategic region; its companion series is keyed by (region << 32) | (kind << 30) | id, or, for an id of 30 bits or more such as a faction's handle, (1 << 63) | (region << 42) | (kind << 40) | id (kind 0 a faction's id, 1 a war leader's slot, 2 a country's slot, 3 the region's own refusal with id 0) and holds the side's friendly score in hundred-thousandths",
@@ -328,7 +328,7 @@ impl AirSuperioritySides {
                     }
                 }
             }
-            let joined = parts.join(" / ");
+            let joined = parts.join(widget_data::legend_toggle::JOINED);
             match (Text::new(joined), partial_why) {
                 (Ok(text), None) => TextValue::Known(text),
                 (Ok(text), Some(why)) => TextValue::Partial { text, reason: why, bound: Bound::Partial },
@@ -437,6 +437,10 @@ impl AirSuperioritySides {
 }
 
 impl Fold for AirSuperioritySides {
+    fn next_wake(&self) -> Option<i32> {
+        self.deadline
+    }
+
     fn hour(&mut self, at: &Hour<'_>) {
         self.series.begin(at.hour);
         let held = at.holders();
@@ -560,16 +564,10 @@ impl Fold for AirSuperioritySides {
                 }
             }
 
-            let mut next_deadline: Option<i32> = None;
+            let spans: Vec<(u128, i32, i32)> = wars.rows().into_iter().filter_map(|(row, key)| Some((key, wars.number(self.war_start, row)? as i32, wars.number(self.war_end, row)? as i32))).collect();
+            self.deadline = spans.iter().filter(|&&(_, start, end)| end > start && end > at.hour).map(|&(_, _, end)| end).min();
             let mut active_wars: Vec<(String, String)> = Vec::new();
-            for (row, key) in wars.rows() {
-                let (Some(start), Some(end)) = (wars.number(self.war_start, row), wars.number(self.war_end, row)) else {
-                    continue;
-                };
-                let (start, end) = (start as i32, end as i32);
-                if end > start && end > at.hour {
-                    next_deadline = Some(next_deadline.map_or(end, |old| old.min(end)));
-                }
+            for (key, start, end) in spans {
                 if !ongoing(start, end, at.hour) {
                     continue;
                 }
@@ -580,7 +578,6 @@ impl Fold for AirSuperioritySides {
                 };
                 active_wars.push((first.clone(), second.clone()));
             }
-            self.deadline = next_deadline;
 
             let leader_refs: BTreeMap<u64, (usize, &str)> = faction_leaders.iter().map(|(&id, (ord, tag))| (id, (*ord, tag.as_str()))).collect();
             let Some(sides) = assignment::roster(faction_members, &leader_refs, active_wars, &present) else {

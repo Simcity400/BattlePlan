@@ -277,7 +277,7 @@ fn slice(ctx: &Ctx<'_>, run: &RunInfo, info: &TableInfo, column: ColumnId, low: 
     if start.first != end.first {
         return Ok(None);
     }
-    let kind = info.kind(column.field).ok_or_else(|| Refusal::refused("no such column", format!("{} has no column {:?}", info.title, column.field)))?;
+    let kind = info.kind(column.field).ok_or_else(|| Refusal::refused(crate::NO_SUCH_COLUMN, format!("{} has no column {:?}", info.title, column.field)))?;
     let epoch = ctx.window(run.id, column, kind, &start, &Window { chunks: Chunks::ALL, only: None, after: low, through: high })?;
     let range = epoch.changes.through(low)..epoch.changes.through(high);
     Ok(Some((epoch, range)))
@@ -330,7 +330,7 @@ pub fn next(ctx: &Ctx<'_>, at: &At, placed: &Placed, columns: &[ColumnId], scope
     let mut scans: Vec<(usize, ColumnId)> = columns.iter().copied().enumerate().collect();
     scans.push((usize::MAX, ColumnId { table, field: Field::Alive }));
     for (which, column) in scans {
-        let kind = info.kind(column.field).ok_or_else(|| Refusal::refused("no such column", format!("{} has no column {:?}", info.title, column.field)))?;
+        let kind = info.kind(column.field).ok_or_else(|| Refusal::refused(crate::NO_SUCH_COLUMN, format!("{} has no column {:?}", info.title, column.field)))?;
         seen.iter_mut().for_each(|flag| *flag = false);
         let mut left = wanted.len();
         let ahead = |entry: &EntryRef| Window { chunks: Chunks::ALL, only: Some(&wanted), after: at.hour.max(entry.first), through: stop.min(entry.last) };
@@ -508,7 +508,7 @@ pub fn history(ctx: &Ctx<'_>, line: &Line, column: ColumnId, key: Key, hours: Ra
         }
         let run = stretch.run;
         let (held, info) = ctx.table(run, column.table)?;
-        let kind = info.kind(column.field).ok_or_else(|| Refusal::refused("no such column", format!("{} has no column {:?}", info.title, column.field)))?;
+        let kind = info.kind(column.field).ok_or_else(|| Refusal::refused(crate::NO_SUCH_COLUMN, format!("{} has no column {:?}", info.title, column.field)))?;
         let keys = ctx.keys(run, column.table)?;
         let Some(ordinal) = keys.ordinal(key) else {
             push(&mut points, Point::Value { hour: first, run, cell: Cell::Absent });

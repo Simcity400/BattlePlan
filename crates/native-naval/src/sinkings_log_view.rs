@@ -12,7 +12,7 @@ use widget_data::date::{format_date_time, same_day};
 use widget_data::{Text, TextValue};
 use widget_models::table::{TableBuilder, TableModel, TipLine, Who};
 
-use crate::sinkings_log::{COL_ART, COL_ATTACKER, COL_CAUSE, COL_CLASS, COL_DATE, COL_SEA_ZONE, COL_SHIP, COL_VICTIM, KEY_COUNTRY, SINKINGS_LOG};
+use crate::sinkings_log::{COL_ART, COL_ATTACKER, COL_CAUSE, COL_CLASS, COL_DATE, COL_SEA_ZONE, COL_SHIP, COL_VICTIM, KEY_COUNTRY, SINKINGS_LOG, capitalised, combat_ref};
 
 pub const DETAIL: &str = "battle:sinking";
 
@@ -86,18 +86,20 @@ pub(crate) fn sinkings_table(_: &Options, page: &Page, beside: &Beside<'_>, hour
             Cell::Art(art) => Who::new(text(&cells[COL_SHIP])).art(art.clone()),
             _ => Who::new(text(&cells[COL_SHIP])),
         };
-        let subject = encode_sinking_subject(sink_hour, OccurrenceId { born: o.born, id: o.id });
         let later = (!same_day(o.born, sink_hour)).then(|| TipLine::text(FIRST_RECORDED, first_recorded(o.born)));
-        t.row(&key)
+        let row = t
+            .row(&key)
             .hour(sink_hour)
             .at(date, sink_hour)
             .flags(countries, flags)
             .who(ship, item)
             .text(class, text(&cells[COL_CLASS]))
             .text(sea_zone, text(&cells[COL_SEA_ZONE]))
-            .text(cause, text(&cells[COL_CAUSE]))
-            .tips(later.into_iter().collect())
-            .detail(DETAIL, "Ship Sunk", &subject);
+            .text(cause, capitalised(text(&cells[COL_CAUSE])))
+            .tips(later.into_iter().collect());
+        if combat_ref(o).is_ok() {
+            row.detail(DETAIL, "Ship Sunk", &encode_sinking_subject(sink_hour, OccurrenceId { born: o.born, id: o.id }));
+        }
     }
 
     t.counted(page.total, "Sinking", "Sinkings");

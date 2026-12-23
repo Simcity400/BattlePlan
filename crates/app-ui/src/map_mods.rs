@@ -9,8 +9,8 @@ pub const SEARCH: &str = "Find A Mod";
 pub(crate) const REFRESH: &str = "Refresh";
 pub const READING: &str = "Reading…";
 pub const NO_FOLDERS: &str = "Choose your game and Paradox user folders to see installed visual mods.";
-pub(crate) const NONE_FOUND: &str = "No Installed Mods Found.";
-pub(crate) const NONE_MATCH: &str = "No Matching Installed Mods.";
+pub(crate) const NONE_FOUND: &str = "No Installed Mods";
+pub(crate) const NONE_MATCH: &str = "No Matching Mods";
 pub const GONE: &str = "No Longer Installed";
 pub(crate) const MOD_UNREADABLE: &str = "Mod Unreadable";
 pub(crate) const NOT_SHOWN: &str = "Not Shown";
@@ -65,6 +65,12 @@ pub struct Row {
     pub problem: Option<Problem>,
     pub chosen: bool,
     pub not_shown: Option<String>,
+    pub twin: Option<String>,
+}
+
+fn origin(id: &str) -> String {
+    let (from, item) = id.rsplit_once('/').unwrap_or(("", id));
+    if from == "workshop" { format!("Workshop {item}") } else { item.trim_end_matches(".mod").to_owned() }
 }
 
 pub fn rows(installed: &[InstalledMod], chosen: &[VisualMod], query: &str, notes: &[String]) -> Vec<Row> {
@@ -73,9 +79,9 @@ pub fn rows(installed: &[InstalledMod], chosen: &[VisualMod], query: &str, notes
     let reason = |id: &str| notes.iter().find_map(|note| not_shown_reason(note, id)).map(str::to_owned);
     let present = installed.iter().map(|found| {
         let chosen = is_chosen(&found.id);
-        Row { id: found.id.clone(), name: found.name.clone(), problem: found.problem.clone().map(Problem::Unreadable), chosen, not_shown: chosen.then(|| reason(&found.id)).flatten() }
+        Row { id: found.id.clone(), name: found.name.clone(), problem: found.problem.clone().map(Problem::Unreadable), chosen, not_shown: chosen.then(|| reason(&found.id)).flatten(), twin: installed.iter().any(|other| other.id != found.id && other.name == found.name).then(|| origin(&found.id)) }
     });
-    let gone = chosen.iter().filter(|held| !installed.iter().any(|found| found.id == held.id)).map(|held| Row { id: held.id.clone(), name: held.name.clone(), problem: Some(Problem::Gone), chosen: true, not_shown: None });
+    let gone = chosen.iter().filter(|held| !installed.iter().any(|found| found.id == held.id)).map(|held| Row { id: held.id.clone(), name: held.name.clone(), problem: Some(Problem::Gone), chosen: true, not_shown: None, twin: None });
     present.chain(gone).filter(|row| row.name.to_lowercase().contains(&query)).collect()
 }
 

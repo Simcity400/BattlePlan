@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use replay_data::rows::{CharacterRoleTraitRow, ProjectHistoryRow, ProjectProgramRow, ProjectRow, Recorded, ScientistDailyRow, TableId, tables};
 use replay_frame::frame::DecodedFrame;
-use widget_data::date::format_date_time;
+use widget_data::date::format_day;
 use widget_data::format::{MAX_DISPLAY_DECIMALS, RationalOptions, format_rational, format_rational_nearest};
 use widget_data::model::{Cell, RowKey};
 use widget_data::tooltip::{TipRow, TipValue, Tooltip};
@@ -24,6 +24,7 @@ pub(crate) const ENDPOINTS: [&str; 3] = [PROJECT, TECHNOLOGY, ENTITY];
 const fn spec(endpoint: &'static str, size: (f32, f32)) -> Spec {
     Spec { endpoint, size, fit: Fit::Anchored, pauses: false }
 }
+const OUTPUTS_HEADER: &str = "SPECIAL_PROJECT_REWARDS_HEADER_TEXT";
 pub(crate) const SPECS: [Spec; 3] = [spec(PROJECT, (440.0, 600.0)), spec(TECHNOLOGY, (400.0, 440.0)), spec(ENTITY, (380.0, 440.0))];
 
 pub(crate) const CHOSEN_ABSENT: &str = "Chosen option is absent from recorded content";
@@ -41,7 +42,6 @@ pub const PROGRESS: &str = "Progress";
 pub const COMPLETED: &str = "Completed";
 pub const READ: &str = "Read";
 pub const PENDING: &str = "Pending Reward";
-pub(crate) const NONE_PENDING: &str = "None pending";
 pub const OPTION: &str = "Option";
 pub const ITERATIONS: &str = "Iterations";
 pub const EARLIER: &str = "Earlier Attempts";
@@ -289,7 +289,7 @@ pub fn read(handle: &Handle, owner: Option<&Kept>, endpoint: &str, subject: &str
 pub(crate) fn effects_rows(shown: &mut Shown, described: &Described, slot: u32, hour: i32) {
     let mut line = String::new();
     let flush = |shown: &mut Shown, line: &mut String| {
-        for piece in line.split('\n').map(str::trim).filter(|piece| !piece.is_empty()) {
+        for piece in line.split('\n').map(str::trim).filter(|piece| piece.contains(char::is_alphanumeric)) {
             shown.push(indented(TipRow::new(piece, text(""))));
         }
         line.clear();
@@ -297,7 +297,7 @@ pub(crate) fn effects_rows(shown: &mut Shown, described: &Described, slot: u32, 
     for run in &described.runs {
         match run {
             GameRun::Text { text, .. } => line.push_str(text),
-            GameRun::Icon { sprite } => line.push_str(sprite),
+            GameRun::Icon { .. } => {}
             GameRun::Flag { tag } => line.push_str(tag),
             GameRun::Link { entity, token, database_index, text: shown_text, .. } => {
                 line.push_str(shown_text);
@@ -358,7 +358,7 @@ fn project(handle: &Handle, owner: Option<&Kept>, subject: &str, hour: i32) -> (
     match completed {
         Some(Cell::Value(when)) if when.measured().is_some() => {
             let hour = when.measured().and_then(|when| i32::try_from(when.trunc()).ok());
-            shown.push(TipRow::new(COMPLETED, hour.map_or_else(|| dash(NO_ROW), |hour| text(format_date_time(hour)))));
+            shown.push(TipRow::new(COMPLETED, hour.map_or_else(|| dash(NO_ROW), |hour| text(format_day(hour)))));
         }
         _ => {
             if let Some(value) = cell_value(&state, at, native_research::projects::COL_PROGRESS) {
@@ -432,7 +432,10 @@ fn person(frame: &DecodedFrame, names: &dataset::Names, reference: u64) -> TipVa
 fn dossier(shown: &mut Shown, reads: &Reads<'_>, names: &dataset::Names, content: Result<&Text, &str>, subject: &ProjectSubject, hour: i32) {
     let frame = reads.frame;
     let read = frame.complete::<tables::SliceReads>().ok().and_then(|reads| replay_data::sliced::read_hour(reads, TableId::Projects, subject.owner));
-    shown.push(TipRow::new(READ, read.map_or_else(|| dash(NO_ROW), |read| text(format_date_time(read)))));
+    match read {
+        Some(read) if widget_data::date::same_day(read, hour) => {}
+        read => shown.push(TipRow::new(READ, read.map_or_else(|| dash(NO_ROW), |read| text(format_day(read))))),
+    }
     let project: Option<ProjectRow> = frame.complete::<tables::Projects>().ok().and_then(|rows| rows.iter().find(|row| row.owner == subject.owner && row.local_id == subject.local).cloned());
     let Some(project) = project else {
         shown.push(TipRow::new(crate::missing::BLANK_VALUE, text(String::new())));
@@ -506,12 +509,11 @@ fn pending(
     if project.completed != 0 {
         return;
     }
-    shown.push(heading(PENDING));
     let runtime = match &project.runtime {
         Recorded::Value(runtime) if runtime.pending_known => runtime,
-        _ => return shown.push(indented(TipRow::new(PENDING, dash(NO_ROW)))),
+        _ => return widget_data::missing::met_as(PENDING, NO_ROW, None, Some(hour)),
     };
-    let Some(reward_id) = runtime.pending_reward else { return shown.push(indented(TipRow::new(PENDING, text(NONE_PENDING)))) };
+    let Some(reward_id) = runtime.pending_reward else { return };
     let reward_token = spelled(frame, reward_id);
     let found = (|| -> Result<_, String> {
         let reward_token = reward_token.clone()?;
@@ -521,7 +523,7 @@ fn pending(
     match found {
         Ok(reward) => {
             let key = reward.name.clone().unwrap_or_else(|| reward.token.clone());
-            shown.push(indented(TipRow::new(PENDING, named(names, &key))));
+            shown.push(TipRow::new(PENDING, named(names, &key)).strong());
             if let Some(description) = &reward.description {
                 shown.push(indented(TipRow::new(plain(&named(names, description)), text(""))));
             }
@@ -535,7 +537,7 @@ fn pending(
         }
         Err(reason) => {
             let label = reward_token.map_or_else(|why| dash(&why), |token| named(names, &token));
-            shown.push(indented(TipRow::new(PENDING, label)));
+            shown.push(TipRow::new(PENDING, label).strong());
             shown.push(indented(TipRow::new(OPTION, dash(&reason))));
         }
     }
@@ -564,6 +566,7 @@ fn iterations(
     };
     let split = native_research::detail::project::attempts(&listing, marker);
     let (earlier, current): (Vec<_>, Vec<_>) = split.into_iter().partition(|(earlier, _)| *earlier);
+    let header = names.get(OUTPUTS_HEADER).ok().flatten().map(|header| header.trim().to_owned());
     let list = |shown: &mut Shown, rows: Vec<(bool, &ProjectHistoryRow)>| {
         for (_, row) in rows {
             let reward = spelled(frame, row.prototype_reward_handle);
@@ -586,8 +589,9 @@ fn iterations(
                     option.as_ref().map_or_else(|why| plain(&dash(why)), |option| plain(&named(names, option))),
                 ),
             };
-            let label = if reward_name == option_name { reward_name } else { format!("{reward_name} · {option_name}") };
-            shown.push(indented(TipRow::new(format_date_time(row.date), text(label))));
+            let unnamed = option.as_ref().is_ok_and(|token| option_name.eq_ignore_ascii_case(token));
+            let label = if unnamed || reward_name == option_name { reward_name } else { format!("{reward_name} · {option_name}") };
+            shown.push(indented(TipRow::new(format_day(row.date), text(label))));
             let chosen = match (authored, &option) {
                 (Some(found), Ok(option)) => chosen(found, option),
                 (None, _) => Err(reward.as_ref().err().cloned().unwrap_or_else(|| NO_DEFINITION.to_owned())),
@@ -602,7 +606,14 @@ fn iterations(
             })();
             match output {
                 Ok(iteration) if iteration.no_changes => shown.push(indented(TipRow::new(OUTPUT, text(NO_CHANGES)))),
-                Ok(iteration) => effects_rows(shown, &iteration.described, slot, row.date),
+                Ok(iteration) => {
+                    let from = shown.rows.len();
+                    effects_rows(shown, &iteration.described, slot, row.date);
+                    if shown.rows.get(from).is_some_and(|row| Some(&row.label) == header.as_ref()) {
+                        shown.rows.remove(from);
+                        shown.links.iter_mut().filter(|(at, _)| *at > from).for_each(|(at, _)| *at -= 1);
+                    }
+                }
                 Err(why) => shown.push(indented(TipRow::new(OUTPUT, dash(&why)))),
             }
         }
@@ -892,7 +903,7 @@ fn runs_text(runs: &[GameRun]) -> String {
     runs.iter()
         .map(|run| match run {
             GameRun::Text { text, .. } => text.as_str(),
-            GameRun::Icon { sprite } => sprite.as_str(),
+            GameRun::Icon { .. } => "",
             GameRun::Flag { tag } => tag.as_str(),
             GameRun::Link { text, .. } => text.as_str(),
         })

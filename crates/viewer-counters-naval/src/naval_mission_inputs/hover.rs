@@ -156,19 +156,7 @@ fn percent(raw: i64) -> String {
 }
 
 fn mission(kind: u32) -> &'static str {
-    match kind {
-        0 => "NAVAL_MISSION_NAME_HOLD",
-        1 => "NAVAL_MISSION_NAME_PATROL",
-        2 => "NAVAL_MISSION_NAME_STRIKE_FORCE",
-        3 => "NAVAL_MISSION_NAME_CONVOY_RAIDING",
-        4 => "NAVAL_MISSION_NAME_CONVOY_ESCORT",
-        5 => "NAVAL_MISSION_NAME_MINES_PLANTING",
-        6 => "NAVAL_MISSION_NAME_MINES_SWEEPING",
-        7 => "NAVAL_MISSION_NAME_TRAINING",
-        8 => "NAVAL_MISSION_NAME_RESERVE_FLEET",
-        9 => "NAVAL_MISSION_NAME_NAVAL_INVASION_SUPPORT",
-        _ => "",
-    }
+    game_base::naval_orders::mission_name(kind).unwrap_or_default()
 }
 
 fn name(hour: &Hour<'_>, handle: u64) -> Fact<Value> {

@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use engine_reference_values::fixed_tokens::FixedToken;
 use dataset::definitions::{Definitions, IdeaName, IdeaNameQuery};
@@ -18,6 +18,10 @@ use widget_data::model::{Cell, Codec, CodecError, Column, Paint, Reader, Writer}
 use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 use crate::feed_logs::text_of;
 use dataset::log::hour_of;
+
+mod national_focus;
+
+use national_focus::{Focuses, Pick, Role};
 
 pub const CURRENCY: ParamSpec = ParamSpec {
     name: "currency",
@@ -68,10 +72,10 @@ const COLUMNS: [ColumnSpec; 11] = {
 
 pub(crate) static POWER_SPENDING: Descriptor = Descriptor {
     name: "politics.power-spending",
-    version: 11,
+    version: 12,
     title: "Power spending",
     shape: Shape::Table,
-    key: "A parts table keyed by owner (TAG#slot), category (TAG#slot/category), the kind a category splits into where the recording's content definitions give one (TAG#slot/category/kind: a decision's category, an advisor's idea category) and item (TAG#slot/category/item, or TAG#slot/kind/item under a kind) for cumulative spending since the country's first covered hour in the branch",
+    key: "A parts table keyed by owner (TAG#slot), category (TAG#slot/category), the kind a category splits into where the recording's content definitions give one (TAG#slot/category/kind: a decision's category, an advisor's idea category, the days saved up for a national focus) and item (TAG#slot/category/item, or TAG#slot/kind/item under a kind) for cumulative spending since the country's first covered hour in the branch. A national focus is one category: what the daily political power cost charged for a running focus (the mod stack's gain_focus modifier, on each day a focus was running at the daily update), and what each pick charged for the days saved up before it; what the game gives back for a dropped focus is taken off what was paid for it and is not in gained",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,
     content: true,
@@ -80,7 +84,7 @@ pub(crate) static POWER_SPENDING: Descriptor = Descriptor {
 };
 
 const COV_FIELDS: [&str; 4] = ["political", "command", "reason", "input_reason"];
-const PAY_FIELDS: [&str; 6] = ["ordinal", "known", "payments", "unknown", "uncovered", "latest_hour"];
+const PAY_FIELDS: [&str; 7] = ["ordinal", "known", "payments", "unknown", "uncovered", "latest_hour", "latest_sequence"];
 const DAY_FIELDS: [&str; 8] = ["ordinal", "day", "days", "payments", "charge", "unknown", "uncovered", "credits"];
 const GAIN_FIELDS: [&str; 5] = ["gained", "capped", "days", "unknown_days", "unmatched"];
 const ITEM_FIELDS: [&str; 13] = [
@@ -120,6 +124,8 @@ const ORGS: usize = 11;
 const MODIFIERS: usize = 12;
 const APPEARANCE: usize = 13;
 const PARTIES: usize = 14;
+const FOCUS: usize = 15;
+const CHANGES: usize = 16;
 
 const COST_MODIFIER_INDEX: u128 = 0x26;
 const OTHER_CATEGORY: &str = "notIdentified";
@@ -154,6 +160,8 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::ModifierDefinitions, columns: &MODIFIER_FIELDS, keyed: true },
         Input { table: TableId::CountryAppearance, columns: &APPEARANCE_FIELDS, keyed: true },
         Input { table: TableId::PoliticalParties, columns: &PARTY_FIELDS, keyed: false },
+        Input { table: TableId::Focus, columns: &national_focus::FIELDS, keyed: false },
+        Input { table: TableId::CountryPowerChanges, columns: &national_focus::CHANGE_FIELDS, keyed: false },
     ],
     stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Total, dataset::form::Carry::None, dataset::form::Served::Hours)),
     seed: Seed::BranchStart,
@@ -300,6 +308,34 @@ struct ResolvedItem {
     item_key: Option<(u64, u64)>,
     item_name: Said,
     note: Option<String>,
+    role: Option<Role>,
+}
+
+fn running_item() -> ResolvedItem {
+    let (category_id, category_name, paint) = cause_category(PowerCause::Focus);
+    ResolvedItem {
+        category_id: category_id.to_owned(),
+        category_name: Said::known(category_name),
+        category_paint: Some(Paint::Series(paint)),
+        kind: None,
+        item_key: Some(RUNNING),
+        item_name: Said::known("While Running"),
+        note: None,
+        role: None,
+    }
+}
+
+const RUNNING: national_focus::Id = (0, 0);
+
+fn focus_id(token: &str) -> national_focus::Id {
+    let mut id = Hasher128::new();
+    id.str(token);
+    id.finish()
+}
+
+enum FocusPayment {
+    Picked { resolved: Box<ResolvedItem>, charge: Option<i64>, unknown: bool, uncovered: bool },
+    Returned { focus: national_focus::Id, amount: i64 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -419,6 +455,27 @@ impl HolderSpend {
             item.last = item.last.max(hour);
         }
     }
+
+    fn take_back(&mut self, category: &str, kind: Option<&str>, item: (u64, u64), most: i128) -> i128 {
+        let Some(cat) = self.categories.get_mut(category) else { return 0 };
+        let mut kind = match kind {
+            Some(kind) => match cat.kinds.get_mut(kind) {
+                Some(kind) => Some(kind),
+                None => return 0,
+            },
+            None => None,
+        };
+        let items = kind.as_mut().map_or(&mut cat.items, |kind| &mut kind.items);
+        let Some(item) = items.get_mut(&item) else { return 0 };
+        let returned = most.min(item.acc.known_sum).max(0);
+        item.acc.known_sum -= returned;
+        if let Some(kind) = kind {
+            kind.acc.known_sum -= returned;
+        }
+        cat.acc.known_sum -= returned;
+        self.total.known_sum -= returned;
+        returned
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -435,7 +492,7 @@ impl StateKey for RowId {
     }
 }
 
-const CARRY_VERSION: u8 = 2;
+const CARRY_VERSION: u8 = 3;
 const SCALARS: u8 = handover::OWN;
 const ORDINALS: u8 = handover::OWN + 2;
 const HOLDER_META: u8 = handover::OWN + 3;
@@ -443,6 +500,7 @@ const CAT_META: u8 = handover::OWN + 4;
 const KIND_META: u8 = handover::OWN + 5;
 const ITEM_REC: u8 = handover::OWN + 6;
 const UNCOUNTED: u8 = handover::OWN + 7;
+const FOCUSES: [u8; 3] = [handover::OWN + 9, handover::OWN + 10, handover::OWN + 11];
 
 fn put_text(text: &str, w: &mut Writer) {
     w.str(text);
@@ -606,6 +664,7 @@ fn put_resolved(item: &ResolvedItem, w: &mut Writer) {
     });
     put_said(&item.item_name, w);
     w.opt(&item.note, |w, note| put_text(note, w));
+    w.opt(&item.role, |w, role| role.put(w));
 }
 
 fn resolved_of(r: &mut Reader<'_>) -> Result<ResolvedItem, CodecError> {
@@ -617,6 +676,7 @@ fn resolved_of(r: &mut Reader<'_>) -> Result<ResolvedItem, CodecError> {
         item_key: r.opt(|r| Ok((r.u64()?, r.u64()?)))?,
         item_name: said_of(r)?,
         note: r.opt(text_of)?,
+        role: r.opt(Role::take)?,
     })
 }
 
@@ -648,7 +708,7 @@ fn hash64(text: &str) -> u64 {
 
 struct Fields {
     cov: [usize; 4],
-    pay: [usize; 6],
+    pay: [usize; 7],
     day: [usize; 8],
     gain: [usize; 5],
     item: [usize; 13],
@@ -660,6 +720,7 @@ struct Fields {
     modifier: [usize; 2],
     appearance: [usize; 3],
     party: [usize; 2],
+    change: [usize; 6],
 }
 
 impl Fields {
@@ -678,6 +739,7 @@ impl Fields {
             modifier: MODIFIER_FIELDS.map(|f| fold::column(TableId::ModifierDefinitions, f)),
             appearance: APPEARANCE_FIELDS.map(|f| fold::column(TableId::CountryAppearance, f)),
             party: PARTY_FIELDS.map(|f| fold::column(TableId::PoliticalParties, f)),
+            change: national_focus::CHANGE_FIELDS.map(|f| fold::column(TableId::CountryPowerChanges, f)),
         }
     }
 }
@@ -689,7 +751,7 @@ fn cause_category(cause: PowerCause) -> (&'static str, &'static str, u8) {
         PowerCause::Decision | PowerCause::TargetedDecision | PowerCause::DecisionTimeout => ("decisions", "Decisions", 2),
         PowerCause::Diplomacy | PowerCause::JoinWar => ("diplomacy", "Diplomacy", 3),
         PowerCause::WarJustification => ("warJustification", "War Justification", 4),
-        PowerCause::Focus | PowerCause::FocusRefund => ("focus", "Focus", 5),
+        PowerCause::Focus | PowerCause::FocusRefund => (national_focus::CATEGORY, "National Focus", 5),
         PowerCause::ScriptEffect | PowerCause::ScaledScriptEffect => ("scriptEffects", "Script Effects", 6),
         PowerCause::Autonomy => ("autonomy", "Autonomy", 7),
         PowerCause::SpyMaster => ("spyMaster", "Spy Master", 8),
@@ -899,6 +961,9 @@ const BUILT_IN: &[&str] = &[
     "Daily Costs",
     "Ability Upkeep",
     "Daily Deficit",
+    "National Focus",
+    "While Running",
+    "Saved Days",
     "War Justification",
     "Script Effects",
     "Spy Master",
@@ -1011,6 +1076,8 @@ pub struct PowerSpending {
     cov_holding_ver: u64,
     cov_unplaced_base: u32,
     uncounted: Uncounted,
+    focuses: Focuses,
+    upkeep: OnceLock<Result<i64, String>>,
 }
 
 impl PowerSpending {
@@ -1020,6 +1087,8 @@ impl PowerSpending {
             names,
             scripted,
             definitions,
+            focuses: Focuses::new(national_focus::FIELDS.map(|f| fold::column(TableId::Focus, f))),
+            upkeep: OnceLock::new(),
             fields: Fields::new(),
             shown: Shown::full(state_columns()),
             holders: BTreeMap::new(),
@@ -1062,17 +1131,87 @@ impl PowerSpending {
         handover::bytes(|w| {
             w.u8(CARRY_VERSION);
             w.bool(self.refused);
+            w.opt(&self.focuses.updated(), |w, &hour| w.i64(i64::from(hour)));
         })
     }
 
-    fn read_scalars(bytes: &[u8]) -> Result<bool, String> {
+    fn read_scalars(&mut self, bytes: &[u8]) -> Result<(), String> {
         let Some(&version) = bytes.first() else {
             return Err("power spending's fields are empty".to_owned());
         };
         if version != CARRY_VERSION {
             return Err(format!("The power spending carried state is version {version}; this build reads version {CARRY_VERSION}"));
         }
-        handover::read("power spending's fields", &bytes[1..], |r| r.bool())
+        let (refused, updated) = handover::read("power spending's fields", &bytes[1..], |r| Ok((r.bool()?, r.opt(hour_of)?)))?;
+        self.refused = refused;
+        self.focuses.resume(updated);
+        Ok(())
+    }
+
+    fn upkeep(&self) -> &Result<i64, String> {
+        self.upkeep.get_or_init(|| self.definitions.static_modifier(national_focus::UPKEEP_MODIFIER, national_focus::UPKEEP_EFFECT))
+    }
+
+    fn resolved(&mut self, at: &Hour<'_>, holder: u32, ordinal: u32) -> ResolvedItem {
+        if let Some(cached) = self.ordinal_meta.get(&(holder, ordinal)) {
+            return cached.clone();
+        }
+        let (fresh, cacheable) = self.resolve_item(at, holder, ordinal);
+        if cacheable {
+            self.ordinal_meta.insert((holder, ordinal), fresh.clone());
+        }
+        fresh
+    }
+
+    fn spend(&mut self, holder: u32, resolved: &ResolvedItem, charge: Option<i64>, unknown: bool, uncovered: bool, hour: i32) {
+        self.holders.entry(holder).or_default().apply_spend(resolved, charge, unknown, uncovered, hour);
+        let kind = resolved.kind.as_ref().filter(|_| resolved.item_key.is_some()).map(|(kind, _)| kind.as_str());
+        self.mark_spent(holder, &resolved.category_id, kind, resolved.item_key);
+    }
+
+    fn pay_focus(&mut self, holder: u32, payment: FocusPayment, hour: i32) {
+        match payment {
+            FocusPayment::Returned { focus, amount } => self.refund_focus(holder, focus, i128::from(amount)),
+            FocusPayment::Picked { resolved, charge, unknown, uncovered } => {
+                self.spend(holder, &resolved, charge, unknown, uncovered, hour);
+                if let (Some(Role::Pick(focus)), Some(item)) = (resolved.role, resolved.item_key) {
+                    self.focuses.picked(holder, Pick { focus, item, paid: charge.map_or(0, i128::from) });
+                }
+            }
+        }
+    }
+
+    fn returned_focuses(&mut self, at: &Hour<'_>) -> Vec<(u32, i64, FocusPayment)> {
+        if self.currency != PowerCurrency::Political as u8 {
+            return Vec::new();
+        }
+        let (links, tokens) = (at.input(LINKS), at.input(LEXICAL));
+        let refunds = self.focuses.refunds(&at.input(CHANGES), self.fields.change);
+        refunds
+            .into_iter()
+            .filter_map(|refund| {
+                let holder = links.find(u128::from(refund.country)).and_then(|row| links.number(self.fields.link, row))? as u32;
+                let token = match utf8_nonempty(Some(refund.focus.item_key.as_slice())).ok()? {
+                    Some(token) => token.to_owned(),
+                    None => self.lexical(&tokens, refund.focus.item_token?).ok()??,
+                };
+                Some((holder, refund.sequence, FocusPayment::Returned { focus: focus_id(&token), amount: refund.amount }))
+            })
+            .collect()
+    }
+
+    fn refund_focus(&mut self, holder: u32, focus: national_focus::Id, amount: i128) {
+        let saved = self.focuses.dropped(holder, focus).map(|pick| (Some(national_focus::SAVED), pick.item, pick.paid));
+        let mut left = amount;
+        for (kind, item, paid) in saved.into_iter().chain([(None, RUNNING, amount)]) {
+            let Some(spent) = self.holders.get_mut(&holder) else { return };
+            let returned = spent.take_back(national_focus::CATEGORY, kind, item, left.min(paid));
+            if returned > 0 {
+                spent.gained.sum -= returned;
+                left -= returned;
+                self.mark_spent(holder, national_focus::CATEGORY, kind, Some(item));
+            }
+        }
     }
 
     fn touch_coverage(&mut self, slot: u32, change: impl FnOnce(&mut HolderSpend) -> bool) -> bool {
@@ -1092,18 +1231,19 @@ impl PowerSpending {
         changed
     }
 
-    fn mark_spend_dirty(&mut self, slot: u32, resolved: &ResolvedItem) {
+    fn mark_spent(&mut self, slot: u32, category: &str, kind: Option<&str>, item: Option<(u64, u64)>) {
+        let (category, kind) = (category.to_owned(), kind.map(str::to_owned));
+        self.dirty_parts.entry(slot).or_default().push((category.clone(), kind.clone(), item));
         if !self.holders_tracking {
             return;
         }
         self.dirty_meta.insert(slot);
-        self.dirty_cats.insert((slot, resolved.category_id.clone()));
-        let kind_id = resolved.kind.as_ref().filter(|_| resolved.item_key.is_some()).map(|(k, _)| k.clone());
-        if let Some(ref k) = kind_id {
-            self.dirty_kinds.insert((slot, resolved.category_id.clone(), k.clone()));
+        self.dirty_cats.insert((slot, category.clone()));
+        if let Some(ref kind) = kind {
+            self.dirty_kinds.insert((slot, category.clone(), kind.clone()));
         }
-        if let Some(ik) = resolved.item_key {
-            self.dirty_items.insert((slot, resolved.category_id.clone(), kind_id, ik));
+        if let Some(item) = item {
+            self.dirty_items.insert((slot, category, kind, item));
         }
     }
 
@@ -1507,6 +1647,7 @@ impl PowerSpending {
                 let key = self.definitions.idea_category(&seat)?.unwrap_or(seat);
                 Ok(Some((format!("advisor:{key}"), Said::looked(&self.names, &key))))
             }
+            (Some(PowerCause::Focus), national_focus::CATEGORY) => Ok(Some((national_focus::SAVED.to_owned(), Said::known("Saved Days")))),
             _ => Ok(None),
         }
     }
@@ -1608,6 +1749,7 @@ impl PowerSpending {
                     item_key: None,
                     item_name: Said::missing(&items.refusal()),
                     note: Some(items.refusal().to_string()),
+                    role: None,
                 },
                 false,
             );
@@ -1623,6 +1765,7 @@ impl PowerSpending {
                     item_key: None,
                     item_name: Said::missing(ITEM_ABSENT),
                     note: Some(ITEM_ABSENT.to_owned()),
+                    role: None,
                 },
                 false,
             );
@@ -1677,6 +1820,7 @@ impl PowerSpending {
                     item_key: None,
                     item_name: Said::missing("The cause of this spending was not recorded"),
                     note: Some("The cause of this spending was not recorded".to_owned()),
+                    role: None,
                 },
                 true,
             );
@@ -1692,6 +1836,7 @@ impl PowerSpending {
                     item_key: None,
                     item_name: Said::known("Ability Upkeep"),
                     note: None,
+                    role: None,
                 },
                 true,
             );
@@ -1827,7 +1972,14 @@ impl PowerSpending {
         h.opt(object_reference);
         h.opt(target_country.map(u64::from));
 
-        (ResolvedItem { category_id, category_name, category_paint, kind: grouped, item_key: Some(h.finish()), item_name, note: kind_note }, true)
+        let role = match cause {
+            Some(PowerCause::DailyGain) if kind == PowerItemRow::COST && component == Some(PowerDailyCostKind::PoliticalPowerCostModifier as u32) => Some(Role::Upkeep),
+            Some(PowerCause::Focus) => Some(Role::Pick(focus_id(token.unwrap_or_default()))),
+            _ => None,
+        };
+        let unpriced = (role == Some(Role::Upkeep)).then(|| self.upkeep().as_ref().err()).flatten();
+        let note = kind_note.or_else(|| unpriced.map(|why| format!("How much of this a running focus costs is not known: {why}")));
+        (ResolvedItem { category_id, category_name, category_paint, kind: grouped, item_key: Some(h.finish()), item_name, note, role }, true)
     }
 
     fn emit_whole(shown: &mut Shown<RowId>, slot: u32, country: &fold::Country, hs: &HolderSpend, short: Option<&str>, uncounted: &Uncounted) -> RowId {
@@ -2028,6 +2180,9 @@ impl Fold for PowerSpending {
         let days = at.input(DAYS);
         let gains = at.input(GAINS);
         let holders = at.holders();
+        if !rebuilding && self.currency == PowerCurrency::Political as u8 {
+            self.focuses.follow(at.hour, &at.input(FOCUS));
+        }
         if (!coverage.complete() || !payments.complete() || !days.complete() || !gains.complete()) && self.uncounted.missed(at.hour) {
             self.said_again();
         }
@@ -2164,6 +2319,7 @@ impl Fold for PowerSpending {
             && !days.whole
             && gains.quiet()
             && !gains.whole
+            && at.input(CHANGES).quiet()
             && self.dirty.is_empty()
             && self.dirty_whole.is_empty()
             && self.dirty_parts.is_empty()
@@ -2257,6 +2413,8 @@ impl Fold for PowerSpending {
             if fast { fast_set.contains(&slot) } else { slow_set.contains(&slot) }
         };
 
+        let mut focus_payments = self.returned_focuses(at);
+        focus_payments.retain(|(holder, ..)| is_covered(*holder, fast_cov, &self.covered_now, &covered_now_slow));
         if payments.complete() && (payments.whole || !payments.quiet()) {
             let rows = if payments.whole { payments.rows() } else { payments.touched() };
             for (row_slot, key) in rows {
@@ -2289,23 +2447,19 @@ impl Fold for PowerSpending {
                 let charge = payments.number(self.fields.pay[1], row_slot);
                 let unknown = payments.number(self.fields.pay[3], row_slot).unwrap_or(0) > 0;
                 let uncovered = payments.number(self.fields.pay[4], row_slot).unwrap_or(0) > 0;
-                let resolved_owned = if let Some(cached) = self.ordinal_meta.get(&(holder, ordinal)) {
-                    cached.clone()
+                let resolved = self.resolved(at, holder, ordinal);
+                if matches!(resolved.role, Some(Role::Pick(_))) {
+                    let sequence = payments.number(self.fields.pay[6], row_slot).unwrap_or(0);
+                    focus_payments.push((holder, sequence, FocusPayment::Picked { resolved: Box::new(resolved), charge, unknown, uncovered }));
                 } else {
-                    let (fresh, cacheable) = self.resolve_item(at, holder, ordinal);
-                    if cacheable {
-                        self.ordinal_meta.insert((holder, ordinal), fresh.clone());
-                    }
-                    fresh
-                };
-                self.holders.entry(holder).or_default().apply_spend(&resolved_owned, charge, unknown, uncovered, at.hour);
-                self.mark_spend_dirty(holder, &resolved_owned);
-                self.dirty_parts.entry(holder).or_default().push((
-                    resolved_owned.category_id,
-                    resolved_owned.kind.map(|(k, _)| k),
-                    resolved_owned.item_key,
-                ));
+                    self.spend(holder, &resolved, charge, unknown, uncovered, at.hour);
+                }
             }
+        }
+
+        focus_payments.sort_by_key(|&(holder, sequence, _)| (holder, sequence));
+        for (holder, _, payment) in focus_payments {
+            self.pay_focus(holder, payment, at.hour);
         }
 
         if days.complete() && (days.whole || !days.quiet()) {
@@ -2345,22 +2499,18 @@ impl Fold for PowerSpending {
                 let charge = days.number(self.fields.day[4], row_slot);
                 let unknown = days.number(self.fields.day[5], row_slot).unwrap_or(0) > 0;
                 let uncovered = days.number(self.fields.day[6], row_slot).unwrap_or(0) > 0;
-                let resolved_owned = if let Some(cached) = self.ordinal_meta.get(&(holder, ordinal)) {
-                    cached.clone()
-                } else {
-                    let (fresh, cacheable) = self.resolve_item(at, holder, ordinal);
-                    if cacheable {
-                        self.ordinal_meta.insert((holder, ordinal), fresh.clone());
-                    }
-                    fresh
-                };
-                self.holders.entry(holder).or_default().apply_spend(&resolved_owned, charge, unknown, uncovered, at.hour);
-                self.mark_spend_dirty(holder, &resolved_owned);
-                self.dirty_parts.entry(holder).or_default().push((
-                    resolved_owned.category_id,
-                    resolved_owned.kind.map(|(k, _)| k),
-                    resolved_owned.item_key,
-                ));
+                let resolved = self.resolved(at, holder, ordinal);
+                let running = charge.filter(|_| resolved.role == Some(Role::Upkeep) && !unknown).map_or(0, |charge| {
+                    let day = days.number(self.fields.day[1], row_slot).and_then(|day| i32::try_from(day).ok());
+                    let due = day.is_some_and(|day| self.focuses.charged(day, holders.holding().ids_of_slot(holder)));
+                    if due { self.upkeep().as_ref().map_or(0, |&price| charge.min(price).max(0)) } else { 0 }
+                });
+                if running > 0 {
+                    self.spend(holder, &running_item(), Some(running), false, uncovered, at.hour);
+                }
+                if running == 0 || charge.is_some_and(|charge| charge > running) {
+                    self.spend(holder, &resolved, charge.map(|charge| charge - running), unknown, uncovered, at.hour);
+                }
             }
         }
 
@@ -2462,6 +2612,7 @@ impl Fold for PowerSpending {
 
     fn gap_at(&mut self, hour: i32, why: &str) {
         self.uncounted.gap(hour);
+        self.focuses.forget();
         self.cov_ready = false;
         self.miss(Some(hour));
         self.ruling_parties.clear();
@@ -2469,6 +2620,7 @@ impl Fold for PowerSpending {
     }
 
     fn gap(&mut self, why: &str) {
+        self.focuses.forget();
         self.cov_ready = false;
         self.miss(None);
         self.ruling_parties.clear();
@@ -2488,6 +2640,7 @@ impl Fold for PowerSpending {
             self.miss(Some(seam.first));
             self.said_again();
         } else if seam.missed() {
+            self.focuses.forget();
             for hour in seam.last.saturating_add(1)..seam.first {
                 self.uncounted.gap(hour);
             }
@@ -2498,6 +2651,7 @@ impl Fold for PowerSpending {
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
         self.ordinal_meta.settle();
         self.uncounted.settle();
+        self.focuses.settle();
         let taken = self.shown.take(out);
         self.prune();
         taken
@@ -2506,6 +2660,7 @@ impl Fold for PowerSpending {
     fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
         self.ordinal_meta.settle();
         self.uncounted.settle();
+        self.focuses.settle();
         let taken = self.shown.take_changed(out);
         self.prune();
         taken
@@ -2514,6 +2669,7 @@ impl Fold for PowerSpending {
     fn settle(&mut self) -> bool {
         self.ordinal_meta.settle();
         self.uncounted.settle();
+        self.focuses.settle();
         let settled = self.shown.settle();
         self.prune();
         settled
@@ -2533,19 +2689,21 @@ impl Fold for PowerSpending {
             && self.export_holders(out)
             && self.ordinal_meta.export(ORDINALS, out, put_resolved)
             && self.uncounted.export(UNCOUNTED, out)
+            && self.focuses.export(FOCUSES, out)
             && self.keyed.export(out)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, handover::SHOWN, HOLDER_META, CAT_META, KIND_META, ITEM_REC, ORDINALS, UNCOUNTED, UNCOUNTED + 1, handover::KEYS])?;
+        handover::claimed(records, &[SCALARS, handover::SHOWN, HOLDER_META, CAT_META, KIND_META, ITEM_REC, ORDINALS, UNCOUNTED, UNCOUNTED + 1, FOCUSES[0], FOCUSES[1], FOCUSES[2], handover::KEYS])?;
         let bytes = handover::scalars(records, SCALARS, "the power spending's loose fields are not one record")?;
-        self.refused = Self::read_scalars(bytes)?;
+        self.read_scalars(bytes)?;
         self.cov_ready = false;
         self.told.import();
         self.shown.import(handover::SHOWN, records)?;
         self.import_holders(records)?;
         self.ordinal_meta.import(ORDINALS, records, resolved_of)?;
         self.uncounted.import(UNCOUNTED, records)?;
+        self.focuses.import(FOCUSES, records)?;
         self.keyed.import(records)
     }
 
@@ -2555,8 +2713,9 @@ impl Fold for PowerSpending {
         let holders = self.changed_holders(out);
         let ordinals = self.ordinal_meta.changed(ORDINALS, out, put_resolved);
         let uncounted = self.uncounted.changed(UNCOUNTED, out);
+        let focuses = self.focuses.changed(FOCUSES, out);
         let keyed = self.keyed.changed(out);
-        scalars && shown && holders && ordinals && uncounted && keyed
+        scalars && shown && holders && ordinals && uncounted && focuses && keyed
     }
 
     fn reach(&self) -> Option<u32> {
@@ -2565,18 +2724,19 @@ impl Fold for PowerSpending {
 
     fn export_kept(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(SCALARS, 0), self.scalars().as_slice());
-        self.export_holders(out) && self.ordinal_meta.export_by_key(ORDINALS, out, put_resolved) && self.uncounted.export_packed(UNCOUNTED, out)
+        self.export_holders(out) && self.ordinal_meta.export_by_key(ORDINALS, out, put_resolved) && self.uncounted.export_packed(UNCOUNTED, out) && self.focuses.export_by_key(FOCUSES, out)
     }
 
     fn import_kept(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
-        handover::claimed(records, &[SCALARS, HOLDER_META, CAT_META, KIND_META, ITEM_REC, ORDINALS, UNCOUNTED, UNCOUNTED + 1])?;
+        handover::claimed(records, &[SCALARS, HOLDER_META, CAT_META, KIND_META, ITEM_REC, ORDINALS, UNCOUNTED, UNCOUNTED + 1, FOCUSES[0], FOCUSES[1], FOCUSES[2]])?;
         let bytes = handover::scalars(records, SCALARS, "the power spending's loose fields are not one record")?;
-        self.refused = Self::read_scalars(bytes)?;
+        self.read_scalars(bytes)?;
         self.cov_ready = false;
         self.told.import();
         self.import_holders(records)?;
         self.ordinal_meta.import_by_key(ORDINALS, records, resolved_of)?;
         self.uncounted.import_packed(UNCOUNTED, records)?;
+        self.focuses.import_by_key(FOCUSES, records)?;
         self.rebuilding = true;
         Ok(())
     }
@@ -2586,7 +2746,8 @@ impl Fold for PowerSpending {
         let holders = self.changed_holders(out);
         let ordinals = self.ordinal_meta.changed_by_key(ORDINALS, out, put_resolved);
         let uncounted = self.uncounted.changed_packed(UNCOUNTED, out);
-        scalars && holders && ordinals && uncounted
+        let focuses = self.focuses.changed_by_key(FOCUSES, out);
+        scalars && holders && ordinals && uncounted && focuses
     }
 
     fn keys(&self) -> Option<&Keyed> {

@@ -22,8 +22,6 @@ pub struct Search {
     pub cleared: bool,
 }
 
-pub(crate) const DECREASE: &str = "Decrease";
-pub const INCREASE: &str = "Increase";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct FieldExtras<'a> {
@@ -107,9 +105,10 @@ fn sense(availability: Availability<'_>, open: Sense) -> Sense {
 }
 
 pub(super) fn feedback(ui: &egui::Ui, kit: &kit_ui::Kit, nodes: &mut [super::Node], prev: &super::Laid) {
-    let duration = kit.tokens.motion.hover.seconds();
-    let snap = kit.reduced || duration <= 0.0;
-    let step = if snap { 1.0 } else { ui.input(|i| i.stable_dt) / duration };
+    let motion = &kit.tokens.motion;
+    let snap = kit.reduced || motion.hover.duration_ms == 0 || motion.hover_out.duration_ms == 0;
+    let dt = ui.input(|i| i.stable_dt);
+    let [rise, fall] = [motion.hover, motion.hover_out].map(|motion| if snap { 1.0 } else { dt / motion.seconds() });
     let mut moving = false;
     for node in nodes {
         let live = match &mut node.kind {
@@ -127,7 +126,7 @@ pub(super) fn feedback(ui: &egui::Ui, kit: &kit_ui::Kit, nodes: &mut [super::Nod
         } else if live.hovered != was.hovered {
             was.hover_phase
         } else {
-            target.clamp(was.hover_phase - step, was.hover_phase + step)
+            target.clamp(was.hover_phase - fall, was.hover_phase + rise)
         };
         moving |= live.hover_phase != target;
     }
@@ -183,14 +182,7 @@ impl Menu<'_> {
         let snap = |v: f64| (low + ((v - low) / step).round() * step).clamp(low, high);
         let before = *value;
         let open = availability.open();
-        let held = |can: bool| if open && can { Availability::Open } else { Availability::Held("") };
-        if self.icon_button(id.with("less"), Icon::Minus, &format!("{DECREASE} {label}"), false, held(*value > low)).clicked() {
-            *value = snap(*value - step);
-        }
         let mut response = self.range_sized(id, value, steps, label, availability, false, false);
-        if self.icon_button(id.with("more"), Icon::Plus, &format!("{INCREASE} {label}"), false, held(*value < high)).clicked() {
-            *value = snap(*value + step);
-        }
         let typed = |v: f64| format!("{}", snap(v));
         let field_id = id.with("typed");
         let ctx = self.ctx();
@@ -636,12 +628,12 @@ impl Menu<'_> {
         let metrics = self.kit.row();
         let min = match height {
             Height::Row | Height::Form => metrics.height,
-            Height::Tight => metrics.tight,
+            Height::Tight => { let pad = metrics.pad_y.min(self.kit.space(scene_style::SpaceRole::Xs)); metrics.tight - pad - pad }
         };
         let glyph = self.kit.icon_button().glyph;
         let inset = if self.kit.density == kit_ui::Density::Menu { metrics.pad_x } else { 0.0 };
         let style = Style { min_size: Size { width: auto(), height: length(min) }, padding: pad(inset, 0.0), flex_grow: 1.0, flex_shrink: 1.0, ..row(metrics.gap) };
-        let (response, inner) = self.hit(id, Look::Row { checked: expanded, danger: false }, Sense::click(), style, |m, _| {
+        let (response, inner) = self.hit(id, Look::Row { checked: expanded && self.kit.density == kit_ui::Density::Menu, danger: false }, Sense::click(), style, |m, _| {
             m.boxed(Style { min_size: Size { width: length(0.0), height: auto() }, ..grow(row(0.0)) }, |m| m.label(label, metrics.label, c.overlay_ink, false));
             let inner = trailing(m);
             m.icon(if expanded { Icon::ChevronDown } else { Icon::ChevronRight }, glyph, c.quiet_ink, false);
@@ -662,15 +654,20 @@ impl Menu<'_> {
     }
 
     fn labelled_as<R>(&mut self, label: &str, role: TypeRole, ink: ColourRole, control: impl FnOnce(&mut Self) -> R) -> R {
-        self.labelled_lines(label, role, ink, None, control)
+        self.lines_labelled(label, role, ink, None, control)
     }
 
     pub(crate) fn labelled_noted<R>(&mut self, label: &str, note: &str, control: impl FnOnce(&mut Self) -> R) -> R {
         let (role, ink) = (self.kit.row().label, self.kit.c.overlay_ink);
-        self.labelled_lines(label, role, ink, Some(note), control)
+        self.lines_labelled(label, role, ink, Some(note), control)
     }
 
-    fn labelled_lines<R>(&mut self, label: &str, role: TypeRole, ink: ColourRole, sub: Option<&str>, control: impl FnOnce(&mut Self) -> R) -> R {
+    pub fn labelled_lines<R>(&mut self, label: &str, sub: Option<&str>, control: impl FnOnce(&mut Self) -> R) -> R {
+        let (role, ink) = (self.kit.row().label, self.kit.c.overlay_ink);
+        self.lines_labelled(label, role, ink, sub, control)
+    }
+
+    fn lines_labelled<R>(&mut self, label: &str, role: TypeRole, ink: ColourRole, sub: Option<&str>, control: impl FnOnce(&mut Self) -> R) -> R {
         let c = self.kit.c;
         let gap = self.kit.row().gap;
         let lines = Style { flex_wrap: FlexWrap::Wrap, gap: Size { width: length(gap), height: length(self.kit.menu.compact_pad) }, ..row(gap) };
@@ -745,7 +742,7 @@ impl Menu<'_> {
         let ink = self.kit.c.overlay_ink;
         let style = self.row_style(height);
         let role = if height == Height::Form { TypeRole::Body } else { self.kit.row().label };
-        self.boxed(style, |m| m.labelled_lines(label, role, ink, sub, control))
+        self.boxed(style, |m| m.lines_labelled(label, role, ink, sub, control))
     }
 
     pub(crate) fn setting_row_with<L, R>(&mut self, id: Id, label: &str, part: bool, lead: impl FnOnce(&mut Self) -> L, control: impl FnOnce(&mut Self) -> R) -> (L, R) {

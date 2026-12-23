@@ -316,7 +316,6 @@ fn sample(look: Sample, cx: &Ctx<'_>) -> Swatch {
 
 fn more_key(all: &[Item<'_>], shown: usize, cx: &Ctx<'_>) -> Option<widget_core::paint::LegendEntry> {
     let folded = all.get(shown..).filter(|items| !items.is_empty())?;
-    let cap = usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX);
     let rows = folded.iter().map(|item| match item {
         Item::Entry(e) => {
             let look = if e.hidden { Sample::Outline(cx.ink(cx.styles.legend.hidden_ink)) } else { e.look };
@@ -324,7 +323,7 @@ fn more_key(all: &[Item<'_>], shown: usize, cx: &Ctx<'_>) -> Option<widget_core:
         }
         Item::Ramp(ramp) => widget_core::paint::legend_row(format!("{} – {}", ramp.low.0, ramp.high.0), None, None),
     });
-    Some(widget_core::paint::legend_more(folded.len(), rows, cap, cx))
+    Some(widget_core::paint::legend_more(rows.collect()))
 }
 
 struct Pen<'a, 'c> {
@@ -358,7 +357,8 @@ impl Pen<'_, '_> {
             Item::Ramp(k) => {
                 let mut x = self.text(x, band, &k.low.0, right - x, self.ink);
                 x += l.swatch_gap;
-                let bw = ramp_bar_width(k.ramp, self.step, self.cx);
+                let high = self.cx.text.width(&high_label(k, unit), &self.cx.ty(l.font));
+                let bw = ramp_bar_width(k.ramp, self.step, self.cx).min((right - x - l.swatch_gap - high).floor()).max(l.swatch);
                 let middle = band.0 + f32::midpoint(band.1, 0.0);
                 self.marks.push(Mark::Ramp { rect: Rect::from_size(x, (middle - f32::midpoint(l.swatch, 0.0)).round(), bw, l.swatch), ramp: k.ramp, reversed: k.reversed, radius: self.radius });
                 x += bw + l.swatch_gap;

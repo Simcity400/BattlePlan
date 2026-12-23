@@ -5,7 +5,7 @@ use widget_core::ctx::{Ctx, baseline};
 use widget_core::states::{Nothing, nothing};
 use widget_core::model::RowKey;
 use widget_core::model::series::{Summary, flag};
-use widget_core::paint::{hatch, legend_at, strike, text_at};
+use widget_core::paint::{hatch, hover_paced, legend_at, strike, text_at};
 use widget_core::out::Eased;
 use widget_core::{Drawn, Fade, Leader, Out, Projection, Shown, Stack, StackItem, Window};
 
@@ -42,7 +42,7 @@ impl Origins {
     }
 }
 
-fn riders(out: &mut Out<ChartTarget>, shared: &Origins, key: Key, origins: impl Iterator<Item = u64>, opacity: f32) -> Origins {
+fn riders(out: &mut Out<ChartTarget>, shared: &Origins, key: Key, origins: impl Iterator<Item = u64>, opacity: f32, cx: &Ctx<'_>) -> Origins {
     let mut seen: Vec<(u64, Key)> = Vec::new();
     for o in origins {
         if seen.iter().any(|(x, _)| *x == o) {
@@ -50,6 +50,7 @@ fn riders(out: &mut Out<ChartTarget>, shared: &Origins, key: Key, origins: impl 
         }
         let Some(parent) = shared.at(o) else { continue };
         let key = key.child(("origin", o));
+        hover_paced(out, key, cx);
         out.ride(key, parent, opacity);
         seen.push((o, key));
     }
@@ -136,7 +137,7 @@ fn declare_all(l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) -> Slo
         std::iter::once(x0).filter(move |_| sparse).chain(origins().filter(move |_| !sparse)).chain(std::iter::once(head_chunk).filter(move |_| headed))
     };
     let shared = declare(out, l, Key::of((l.stacked.ns, "lines")), drawn().flat_map(line_origins), true, 1.0);
-    let lines: Vec<(RowKey, Origins)> = drawn().map(|line| (line.key.clone(), riders(out, &shared, Key::of((l.stacked.ns, "lines", line.key.as_str())), line_origins(line), line.opacity))).collect();
+    let lines: Vec<(RowKey, Origins)> = drawn().map(|line| (line.key.clone(), riders(out, &shared, Key::of((l.stacked.ns, "lines", line.key.as_str())), line_origins(line), line.opacity, cx))).collect();
     let head_f = l.covered.saturating_sub(1) as f32;
     let mut tails: Vec<(RowKey, Key)> = Vec::new();
     for line in drawn() {
@@ -153,12 +154,13 @@ fn declare_all(l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) -> Slo
             Window { px: (px, px), data: Tween::from((0.0, 0.0)), origin: 0.0 }
         };
         out.project(Projection { key: anchored, x: Some(win), y: Some((l.domain.key, ys)), point: None, fade: None, opacity: 1.0 });
+        hover_paced(out, key, cx);
         out.ride(key, anchored, line.opacity);
         tails.push((line.key.clone(), key));
     }
     let stack: Vec<(RowKey, Origins)> = if stacked {
         let shared = declare(out, l, Key::of((l.stacked.ns, "stack")), origins(), true, 1.0);
-        l.lines.iter().filter(|line| line.role != crate::model::Role::Ceiling).map(|line| (line.key.clone(), riders(out, &shared, Key::of((l.stacked.ns, "stack", line.key.as_str())), origins(), 1.0))).collect()
+        l.lines.iter().filter(|line| line.role != crate::model::Role::Ceiling).map(|line| (line.key.clone(), riders(out, &shared, Key::of((l.stacked.ns, "stack", line.key.as_str())), origins(), 1.0, cx))).collect()
     } else {
         Vec::new()
     };
@@ -225,6 +227,7 @@ fn declare_all(l: &ChartLayout, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) -> Slo
             } else {
                 Projection { key, x: Some(window(l, l.x_origin)), y: Some((l.domain.key, ys)), point: Some(Tween::new(h.now, h.next)), fade: None, opacity: line.opacity }
             };
+            hover_paced(out, key, cx);
             out.project(proj);
             Some(key)
         })
@@ -737,7 +740,7 @@ fn rules(l: &ChartLayout, slots: &[Key], cx: &Ctx<'_>, out: &mut Out<ChartTarget
 }
 
 fn sample_x(e: &EndLabel, cx: &Ctx<'_>) -> f32 {
-    if e.art.is_some() { cx.styles.time_chart.end_label_art * (1 + e.flags.len()) as f32 } else { (cx.styles.legend.swatch + cx.styles.legend.swatch_gap) * (1 + e.also.len()) as f32 }
+    if e.art.is_some() { cx.styles.time_chart.end_label_art * (1 + e.flags.len()) as f32 } else { (cx.styles.legend.swatch + cx.styles.legend.swatch_gap) * e.swatches() as f32 }
 }
 
 fn label_x(e: &EndLabel, cx: &Ctx<'_>) -> (f32, f32) {
@@ -804,8 +807,7 @@ fn who_marks(e: &EndLabel, ns: &'static str, cx: &Ctx<'_>, out: &mut Out<ChartTa
             let r = Rect::from_size(cx.styles.time_chart.end_label_art * n as f32, (-f32::midpoint(b.flag_h, 0.0)).round(), b.flag_w, b.flag_h);
             let key = if n == 0 { k.child("art") } else { k.child(("art", n)) };
             if !a.is_flag() {
-                let edge = h.min(cx.styles.table.icon_size);
-                let icon = Rect::from_size(r.x0, (-f32::midpoint(edge, 0.0)).round(), edge, edge);
+                let icon = Rect::from_size(r.x0, (-f32::midpoint(h, 0.0)).round(), b.flag_w, h);
                 widget_core::art::trimmed_icon(out, key, icon, a, e.opacity, cx);
             } else if e.opacity < 1.0 {
                 widget_core::art::art_toned(out, key, r, a, widget_core::art::flag_radius(cx), widget_core::flag::Tone { grey: 0.0, opacity: e.opacity }, cx);
@@ -817,7 +819,7 @@ fn who_marks(e: &EndLabel, ns: &'static str, cx: &Ctx<'_>, out: &mut Out<ChartTa
         }
     } else {
         let sw = cx.styles.legend.swatch;
-        for (n, colour) in std::iter::once(e.colour).chain(e.also.iter().copied()).enumerate() {
+        for (n, colour) in std::iter::once(e.colour).chain(e.also.iter().copied()).enumerate().take(e.swatches()) {
             let x = (sw + cx.styles.legend.swatch_gap) * n as f32;
             out.b.rect(k.child(("swatch", n)), Rect::from_size(x, (-f32::midpoint(sw, 0.0)).round(), sw, sw), &RectStyle::fill(faded(colour, e.opacity)).radius(cx.radius(RadiusRole::Mark)));
         }

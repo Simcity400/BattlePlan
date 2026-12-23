@@ -5,7 +5,7 @@ use widget_core::ctx::{Ctx, baseline};
 use widget_core::out::{Axis, AxisKey, Eased, Moving, Out, Phases, Ranked};
 use widget_core::legend_at::LegendAt;
 use widget_core::legend_toggle;
-use widget_core::paint::{band, drawn_stamp, focus_ring, legend, legend_at, legend_places, rank_cues, rect_bits, sort_arrow};
+use widget_core::paint::{band, drawn_stamp, focus_ring, hover_band, legend, legend_at, legend_places, rank_cues, rect_bits, sort_arrow};
 use widget_core::value::Direction;
 use widget_core::states::{Nothing, nothing};
 
@@ -108,6 +108,9 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, state: &BarsState, cx: &Ctx<'_>,
         if let Some(rect) = p.selected {
             band(out, p.ids.slot.child("selected band"), rect, st.selected_band, cx);
             out.b.rect(p.ids.slot.child("selected edge"), Rect::new(rect.x0, rect.y0, rect.x0 + st.selected_edge, rect.y1), &RectStyle::fill(cx.ink(st.selected_edge_mark)));
+        }
+        if let Some(rect) = p.lit {
+            hover_band(out, p.ids.slot.child("lit"), (p.ids.slot, row_slot), rect, st.hover_band, cx);
         }
         let mut bars = [None::<Key>, None];
         for (ai, a) in l.axes.iter().enumerate().take(bars.len()) {
@@ -286,7 +289,6 @@ fn plain(out: &mut Out<BarTarget>, rk: &str, n: &mut u32, m: &Mark, cx: &Ctx<'_>
         Key::of(("bars", rk, kind, *n))
     };
     match m {
-        Mark::Band { rect, role } => band(out, next_key("band"), *rect, *role, cx),
         Mark::Focus { rect } => focus_ring(out, next_key("focus"), *rect, cx),
         Mark::Rule { rect, role } => out.b.rect(next_key("rule"), *rect, &RectStyle::fill(cx.ink(*role))),
         Mark::Art { rect, art: a, alone: false } if !a.is_flag() => {

@@ -217,7 +217,7 @@ impl Driver {
                 self.drawn = true;
             }
             if turned == Turn::DeviceLost {
-                let gpu = Gpu::open_recycled(shell.gpu().format)?;
+                let gpu = Gpu::open_after(shell.gpu())?;
                 self.install_gpu(shell, gpu, None)?;
             } else if let Some((gpu, cache)) = shell.take_recycled_gpu() {
                 self.install_gpu(shell, gpu, cache.as_deref())?;

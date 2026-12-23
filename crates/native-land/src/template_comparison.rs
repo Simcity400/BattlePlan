@@ -192,7 +192,7 @@ fn comparison(options: &Options, panels: &State, _: &Population, beside: &Beside
     let presentation = Presentation::Values {
         heading: known("Composition"),
         details: composition(t, &rows),
-        note: if by_deployment { Some("Most fielded · Soft attack unavailable") } else { (!designer && rows.iter().any(Option::is_some)).then_some("Designer stats unavailable") },
+        note: if by_deployment { Some("Most Fielded") } else { (!designer && rows.iter().any(Option::is_some)).then_some("Designer Stats Unavailable") },
     };
     compare::build(&Sheet { hour, option: TEMPLATES_OPTION.name, noun: ("Template", "Templates"), choose: CHOOSE, items, stats, presentation, shows: Shows::Every, value: &value })
 }

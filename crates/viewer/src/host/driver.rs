@@ -3,21 +3,18 @@ use super::{
     Lost,
     window::{Input, Inputs, Window},
 };
-use crate::{app, embed, renderer_host};
+use crate::{embed, renderer_host};
 use eframe::{egui, egui_wgpu, wgpu};
 use std::{
     sync::{Arc, Mutex, mpsc::RecvTimeoutError},
     time::{Duration, Instant},
 };
 
-pub(crate) fn map_device(window: Option<&Window>) -> Result<(egui_wgpu::RenderState, Option<wgpu::Surface<'static>>), String> {
+pub(crate) fn map_device(window: &Window) -> Result<(egui_wgpu::RenderState, wgpu::Surface<'static>), String> {
     let instance = embed::instance();
-    let surface = window.map(Window::take_surface).transpose()?;
-    let gpu = embed::Gpu::new(&instance, surface.as_ref())?;
-    let target_format = match &surface {
-        Some(surface) => gpu.surface_format(surface)?,
-        None => viewer_gpu::gpu_contract::OUTPUT_FORMAT,
-    };
+    let surface = window.take_surface()?;
+    let gpu = embed::Gpu::new(&instance, Some(&surface))?;
+    let target_format = gpu.surface_format(&surface)?;
     Ok((gpu.render_state(target_format), surface))
 }
 
@@ -132,9 +129,9 @@ pub(crate) fn run(
     transport: Option<Transport>,
 ) -> Result<(), String> {
     let _followed = viewer_runtime::display_refresh::follow(window.refresh_reader());
-    let (state, surface) = map_device(Some(window))?;
+    let (state, surface) = map_device(window)?;
     let state = Released(Some(state));
-    let mut surface = Released(Some(renderer_host::WindowSurface::new(surface.ok_or("The map’s window gave no surface")?)));
+    let mut surface = Released(Some(renderer_host::WindowSurface::new(surface)));
     let wake = window.clone();
     let mut map = embed::Map::with_failure(state.clone(), setup, failure, move |delay| wake.repaint(delay));
     if transport.is_some() {
@@ -249,66 +246,6 @@ pub(crate) fn run(
         }
         if output.close {
             return Ok(());
-        }
-    }
-}
-
-pub(crate) fn run_headless(
-    size: [u32; 2],
-    lost: &Lost,
-    cancel: Arc<std::sync::atomic::AtomicBool>,
-    make: impl FnOnce(&egui::Context, &egui_wgpu::RenderState) -> Result<app::Viewer, String>,
-) -> Result<(), String> {
-    let (state, _) = map_device(None)?;
-    let state = Released(Some(state));
-    renderer_host::bind(&state);
-    let ctx = egui::Context::default();
-    lost.watch(&state.device, || {});
-    let mut viewer = make(&ctx, &state)?;
-    let mut frame = eframe::Frame::_new_kittest();
-    frame.wgpu_render_state = Some(state.clone());
-    let started = Instant::now();
-    let max_texture_side = state.device.limits().max_texture_dimension_2d as usize;
-    let rect = egui::Rect::from_min_size(
-        egui::Pos2::ZERO,
-        egui::vec2(size[0] as f32, size[1] as f32),
-    );
-    loop {
-        if cancel.load(std::sync::atomic::Ordering::Acquire) {
-            viewer.cancel_video_export();
-            return Ok(());
-        }
-        if let Some(reason) = lost.reason() {
-            viewer.fail_video_export(reason.clone());
-            return Err(reason);
-        }
-        let mut raw = egui::RawInput {
-            screen_rect: Some(rect),
-            max_texture_side: Some(max_texture_side),
-            time: Some(started.elapsed().as_secs_f64()),
-            focused: false,
-            events: vec![egui::Event::PointerGone],
-            ..Default::default()
-        };
-        let viewport = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
-        viewport.native_pixels_per_point = Some(1.0);
-        viewport.inner_rect = Some(rect);
-        viewport.focused = Some(false);
-        viewer.raw_input_hook(&ctx, &mut raw);
-        let output = viewer.run_turn(&ctx, raw, &mut frame);
-        let close = output
-            .viewport_output
-            .get(&egui::ViewportId::ROOT)
-            .is_some_and(|root| {
-                root.commands
-                    .iter()
-                    .any(|command| matches!(command, egui::ViewportCommand::Close))
-            });
-        if close {
-            return Ok(());
-        }
-        if viewer.video_export_idle() {
-            std::thread::sleep(Duration::from_millis(2));
         }
     }
 }

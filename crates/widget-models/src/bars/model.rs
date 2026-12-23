@@ -101,6 +101,10 @@ pub struct BarsDelta {
 impl Model for BarsModel {
     type Delta = BarsDelta;
 
+    fn names_countries(&self) -> bool {
+        self.rows.names_countries()
+    }
+
     fn diff(&self, next: &Self) -> BarsDelta {
         BarsDelta { hour: (self.hour != next.hour).then_some(next.hour), spec: self.spec.diff(&next.spec), rows: self.rows.diff(&next.rows) }
     }

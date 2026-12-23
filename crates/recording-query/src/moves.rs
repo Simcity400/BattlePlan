@@ -97,7 +97,7 @@ fn begin(ctx: &Ctx<'_>, ask: usize, (from, to): (&At, &At), column: ColumnId) ->
     if low == high || !has_values(&info.standing_at(high)) {
         return Ok(Ok((walk(kind.unwrap_or(Kind::Bool), Arc::clone(&ctx.inner.empty_keys), 0), Vec::new())));
     }
-    let kind = kind.ok_or_else(|| Refusal::refused("no such column", format!("{} has no column {:?}", info.title, column.field)))?;
+    let kind = kind.ok_or_else(|| Refusal::refused(crate::NO_SUCH_COLUMN, format!("{} has no column {:?}", info.title, column.field)))?;
     let keys = ctx.keys(run, column.table)?;
     let entries = ctx.entries(held, info, column, low, high)?;
     Ok(Ok((walk(kind, keys, entries.len()), entries)))

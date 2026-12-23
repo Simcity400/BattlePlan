@@ -79,7 +79,7 @@ fn known_text(words: &str) -> TextValue {
 
 fn state_mark(state: Option<&str>) -> StatusMark {
     match state {
-        Some("In progress" | "Completing" | "Cancelling") => StatusMark::Half,
+        Some("In Progress" | "Completing" | "Cancelling") => StatusMark::Half,
         Some("Completed") => StatusMark::Fill,
         Some("Cancelled") => StatusMark::Cross,
         _ => StatusMark::Outline,
@@ -88,7 +88,7 @@ fn state_mark(state: Option<&str>) -> StatusMark {
 
 fn state_tone(state: Option<&str>) -> Tone {
     match state {
-        Some("In progress" | "Completing") => Tone::Accent,
+        Some("In Progress" | "Completing") => Tone::Accent,
         Some("Completed") => Tone::Positive,
         Some("Cancelling") => Tone::Warning,
         Some("Cancelled") => Tone::Grey,
@@ -100,7 +100,7 @@ const STATE_RANK: &str = "state-rank";
 
 fn state_rank(state: Option<&str>) -> i64 {
     match state {
-        Some("In progress" | "Completing") => 0,
+        Some("In Progress" | "Completing") => 0,
         Some("Cancelling") => 1,
         Some("Completed") => 2,
         Some("Cancelled") => 3,
@@ -110,7 +110,7 @@ fn state_rank(state: Option<&str>) -> i64 {
 
 fn matches_filter(filter: &str, state: Option<&str>, key: &str) -> bool {
     match filter {
-        "in-progress" => matches!(state, Some("In progress" | "Completing" | "Cancelling")) || (state.is_none() && key.contains("/held#")),
+        "in-progress" => matches!(state, Some("In Progress" | "Completing" | "Cancelling")) || (state.is_none() && key.contains("/held#")),
         "completed" => state == Some("Completed") || (state.is_none() && key.contains("/completed#")),
         _ => true,
     }

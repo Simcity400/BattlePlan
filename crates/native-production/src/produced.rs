@@ -27,6 +27,7 @@ pub(crate) const MILITARY_TOTAL: u32 = u32::MAX - 3;
 pub(crate) const DOCKYARD_TOTAL: u32 = u32::MAX - 2;
 const FACTORY_TOTALS: [(u32, Factory); 2] = [(MILITARY_TOTAL, Factory::Military), (DOCKYARD_TOTAL, Factory::Dockyards)];
 pub(crate) const UNPLACED_TYPE: &str = "The recording does not say which factories build an equipment type produced here, so this is the sum of the types it places";
+const UNPLACED_IN_PERIOD: &str = "The recording does not say which factories build an equipment type produced here, so what they made in this period is not known";
 
 pub(crate) const fn factory_total(factory: Factory) -> u32 {
     match factory {
@@ -71,13 +72,13 @@ pub const AMOUNT: ColumnSpec = ColumnSpec::new(
 
 pub static PRODUCED: Descriptor = Descriptor {
     name: "production.produced",
-    version: 10,
+    version: 11,
     title: "Equipment produced by country",
     shape: Shape::Series,
-    key: "(slot << 32) | equipment type: the slot holding the country's id (matching #slot in world.holders and world.countries) and the recorded token of the equipment type's name, or 4294967295 for every type together, or bit 31 with the high word of a design's recorded variant handle (whose low word is the game's equipment reference type) for that design alone, counted from ProductionTotals and RocketProductionOutput as ProducedValues counts its type; counting factory IC, 4294967292 for every type military factories build and 4294967293 for every type dockyards build, each the sum of those types' amounts, at least that when a produced type's factories are not known; a country whose id no slot holds is not shown",
+    key: "(slot << 32) | equipment type: the slot holding the country's id (matching #slot in world.holders and world.countries) and the recorded token of the equipment type's name, or 4294967295 for every type together, or bit 31 with the high word of a design's recorded variant handle (whose low word is the game's equipment reference type) for that design alone, counted from ProductionTotals and RocketProductionOutput as ProducedValues counts its type; counting factory IC, 4294967292 for every type military factories build and 4294967293 for every type dockyards build, each the sum of those types' amounts; while a produced type's factories are not known, the total since the branch began is at least that sum, and a period's amount is not recorded; a country whose id no slot holds is not shown",
     columns: &[AMOUNT],
     cadence: Cadence::Hourly,
-    content: false,
+    content: true,
     params: &[COUNT, REFITS, MEASURE],
     missing: "A total the recording does not hold is not recorded with the recorded reason from ProducedValues; a period whose earlier read the recording does not hold for the country, or that began before the slot's holder last changed, is not recorded as incomplete; a period that began before the recording last began counting is not recorded as restarted; the total adds what earlier runs of the branch handed over at each carried join to the new run's, at least, naming the hours, when a join missed hours or the run's first hour; a country without a row for a type is absent from the hour, never zero; the hour is dark while ProducedValues is not complete, or ProductionTotals, ProductionCoverage or ProductionCountryTotals is recorded but not complete, or who holds each tag is not known",
 };
@@ -118,6 +119,10 @@ pub static DATASET: StreamDataset = StreamDataset {
     open: |instance, facts| Box::new(Produced::new(instance, Arc::clone(&facts.definitions))),
     stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Total, dataset::form::Carry::None, dataset::form::Served::Hours)),
 };
+
+fn of_period(why: Arc<str>) -> Arc<str> {
+    if *why == *UNPLACED_TYPE { Arc::from(UNPLACED_IN_PERIOD) } else { why }
+}
 
 pub(crate) fn unknown_reason(code: u8) -> &'static str {
     match code {
@@ -689,6 +694,7 @@ impl Produced {
         let now = match self.at(key, read) {
             Point::Absent => return held_now.then(incomplete).flatten(),
             Point::Held(Reading::Value(value)) => value,
+            Point::Held(Reading::AtLeast(_, why)) => return Some(Reading::Missing(of_period(why))),
             Point::Held(other) => return Some(other),
         };
         let Some(start) = self.measure.back(read) else { return incomplete() };
@@ -701,6 +707,7 @@ impl Produced {
         let before = match self.at(key, start) {
             Point::Absent => 0,
             Point::Held(Reading::Value(value)) => value,
+            Point::Held(Reading::AtLeast(_, why)) => return Some(Reading::Missing(of_period(why))),
             Point::Held(other) => return Some(other),
         };
         Some(now.checked_sub(before).map_or_else(|| Reading::Missing(Arc::from(unknown_reason(ProducedValueRow::OUT_OF_RANGE))), Reading::Value))

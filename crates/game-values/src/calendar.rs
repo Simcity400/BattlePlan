@@ -127,6 +127,7 @@ pub fn month_abbreviation(month: u8) -> &'static str {
 }
 
 pub const MONTHS_PER_QUARTER: u8 = 3;
+pub const QUARTERS_PER_YEAR: u8 = 4;
 
 pub fn year_months(year: i32) -> (i32, i32) {
     let months = MONTH_LENGTHS.len() as i32;

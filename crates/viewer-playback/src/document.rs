@@ -1623,10 +1623,6 @@ impl Content {
         self.audio.try_get()?.as_ref()
     }
 
-    pub fn ensure_audio(&self) -> Option<&Arc<viewer_audio::Source>> {
-        self.audio.get().as_ref()
-    }
-
     pub(crate) fn deferred_audio_content(
         &self,
     ) -> Option<Arc<std::sync::OnceLock<Option<Arc<viewer_audio::Content>>>>> {

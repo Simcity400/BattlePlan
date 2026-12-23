@@ -60,7 +60,7 @@ pub fn loading_parts(parts: &[&str]) -> String {
     let shown = if distinct.len() > LOADING_PARTS_SHOWN { LOADING_PARTS_SHOWN - 1 } else { distinct.len() };
     let mut line: Vec<String> = distinct[..shown].iter().map(|part| title(part)).collect();
     if shown < distinct.len() {
-        line.push(format!("+{} More", distinct.len() - shown));
+        line.push(widget_core::tooltip::more(distinct.len() - shown));
     }
     line.join(", ")
 }

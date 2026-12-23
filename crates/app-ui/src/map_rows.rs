@@ -13,7 +13,6 @@ use crate::menu::{Menu, build};
 
 pub(crate) const ANTI_ALIASING: &str = "Anti-Aliasing";
 pub(crate) const TEXTURE_QUALITY: &str = "Texture Quality";
-pub(crate) const SOUND: &str = "Sound";
 pub const NOT_SAVED: &str = "Not Saved";
 pub(crate) const GAME_SETTINGS: &str = "Game Settings";
 pub(crate) const REVERT_TITLE: &str = "Revert To Your Game Settings?";

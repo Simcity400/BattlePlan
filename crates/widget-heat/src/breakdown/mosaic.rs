@@ -103,11 +103,24 @@ fn tile_label(c: &Cx<'_, '_>, s: &Shown, rect: Rect, fill: scene_marks::Color, u
     if room <= 0.0 || rect.height() < name_h + pad {
         return false;
     }
-    let Some(t) = fitted(cx, &s.name, st.tile_name_font, room) else { return false };
     let p = &s.piece;
-    marks.push(text_mark(key("tile name", p), rect.x0 + pad, rect.y0 + pad * st.tile_top_ratio, name_h, t, ink));
+    let top = rect.y0 + pad * st.tile_top_ratio;
+    let flag = layout::flag_of(c, s).filter(|_| room >= st.flag_w && rect.height() >= st.flag_h + pad + pad);
+    let lead = flag.as_ref().map_or(0.0, |_| st.flag_w + st.art_gap);
+    let lines = super::ring::caption(c, &s.name, st.tile_name_font, room - lead).filter(|lines| rect.height() >= name_h * lines.len() as f32 + pad).unwrap_or_default();
+    if lines.is_empty() && flag.is_none() {
+        return false;
+    }
+    if let Some(art) = flag {
+        let at = Rect::from_size(rect.x0 + pad, (top + f32::midpoint(name_h, -st.flag_h)).round(), st.flag_w, st.flag_h);
+        marks.push(Mark::Art { key: key("tile flag", p), rect: at, art, radius: widget_core::art::flag_radius(cx) });
+    }
+    let names_h = name_h * lines.len().max(1) as f32;
+    for (i, line) in lines.into_iter().enumerate() {
+        marks.push(text_mark(key("tile name", p).child(i), rect.x0 + pad + lead, top + name_h * i as f32, name_h, line, ink));
+    }
     let value_h = cx.ty(st.tile_value_font).line_height;
-    if c.size == Size::Tiny || rect.height() < name_h + value_h + pad + pad {
+    if c.size == Size::Tiny || rect.height() < names_h + value_h + pad + pad {
         return true;
     }
     let amount = c.amount_text(s).drawn;
@@ -117,21 +130,12 @@ fn tile_label(c: &Cx<'_, '_>, s: &Shown, rect: Rect, fill: scene_marks::Color, u
     };
     let v = cx.shape(&line, st.tile_value_font, None);
     if v.width <= room {
-        marks.push(text_mark(key("tile value", p), rect.x0 + pad, rect.y0 + pad * st.tile_top_ratio + name_h + st.tile_line_gap, value_h, v, ink));
+        marks.push(text_mark(key("tile value", p), rect.x0 + pad, top + names_h + st.tile_line_gap, value_h, v, ink));
     }
     true
 }
 
-fn fitted(cx: &Ctx<'_>, text: &str, font: scene_style::TypeRole, room: f32) -> Option<scene_marks::ShapedText> {
-    let t = cx.fit_label(text, font, room);
-    if !t.truncated {
-        return Some(t);
-    }
-    let kept = t.glyphs.len().saturating_sub(1);
-    (kept >= cx.styles.breakdown.tile_name_min_count as usize).then_some(t)
-}
-
-fn tiles(c: &Cx<'_, '_>, area: Rect, marks: &mut Vec<Mark>, anchors: &mut HashMap<Piece, Rect>) -> Vec<Piece> {
+fn tiles(c: &Cx<'_, '_>, area: Rect, legend: bool, marks: &mut Vec<Mark>, anchors: &mut HashMap<Piece, Rect>) -> Vec<Piece> {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
     let parts = ordered(&c.level.parts);
@@ -156,9 +160,11 @@ fn tiles(c: &Cx<'_, '_>, area: Rect, marks: &mut Vec<Mark>, anchors: &mut HashMa
         marks.push(Mark::Fill { key: key("tile", p), rect: r, colour: dimmed(fill, c.dim(p), cx), radius: st.mosaic_radius, corners: Corners::ROUND });
         marks.push(Mark::Own(None));
         marks.push(Mark::Area { piece: p.clone(), rect: r });
-        let grouped = !s.own.is_empty() && r.width() > st.group_min_w && r.height() > st.group_min_h;
+        let roomy = r.width() > st.group_min_w && r.height() > st.group_min_h;
+        let keyed = roomy && legend;
+        let grouped = !s.own.is_empty() && roomy;
         if !grouped {
-            if !tile_label(c, s, r, fill, layout::ground(cx), marks) {
+            if !tile_label(c, s, r, fill, layout::ground(cx), marks) && !keyed {
                 cut.push(p.clone());
             }
             continue;
@@ -168,9 +174,17 @@ fn tiles(c: &Cx<'_, '_>, area: Rect, marks: &mut Vec<Mark>, anchors: &mut HashMa
             Some(sh) => format!("{} \u{b7} {sh}", s.name),
             None => s.name.clone(),
         };
-        match fitted(cx, &text, st.group_font, head.width() - st.tile_pad - st.tile_pad) {
-            Some(t) => marks.push(text_mark(key("group name", p), head.x0 + st.tile_pad, head.y0, head.height(), t, layout::ink_on(fill, c.dim(p), cx))),
+        let flag = layout::flag_of(c, s);
+        let lead = flag.as_ref().map_or(0.0, |_| st.flag_w + st.art_gap);
+        let room = head.width() - st.tile_pad - st.tile_pad - lead;
+        match cx.fit_entire(&text, st.group_font, room).or_else(|| cx.fit_entire(&s.name, st.group_font, room)) {
+            Some(t) => marks.push(text_mark(key("group name", p), head.x0 + st.tile_pad + lead, head.y0, head.height(), t, layout::ink_on(fill, c.dim(p), cx))),
+            None if keyed || flag.is_some() => {}
             None => cut.push(p.clone()),
+        }
+        if let Some(art) = flag {
+            let at = Rect::from_size(head.x0 + st.tile_pad, (head.y0 + f32::midpoint(head.height(), -st.flag_h)).round(), st.flag_w, st.flag_h);
+            marks.push(Mark::Art { key: key("group flag", p), rect: at, art, radius: widget_core::art::flag_radius(cx) });
         }
         let inner = Rect::new(r.x0 + st.mosaic_gap, head.y1, r.x1 - st.mosaic_gap, r.y1 - st.mosaic_gap);
         let own = ordered(&s.own);
@@ -227,7 +241,7 @@ pub(super) fn legend(c: &Cx<'_, '_>, area: Rect, room: f32, at: LegendAt, marks:
             ..LegendEntry::new(s.name.clone(), colour_of(s, cx)).sized(s.amount)
         })
         .collect();
-    let entries = legend_fit(entries, area.width(), widget_core::paint::Fold { lines: legend_lines(at, room, cx), open: c.state.legend_open, named: usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX) }, None, at, cx);
+    let entries = legend_fit(entries, area.width(), widget_core::paint::Fold { lines: legend_lines(at, room, cx), open: c.state.legend_open }, None, at, cx);
     let rows = legend_rows_at(&entries, area.width(), None, at, cx).len();
     let rect = Rect::new(area.x0, area.y0, area.x1, area.y0 + rows as f32 * l.row_height);
     let places = legend_places(&entries, rect, None, at, cx);
@@ -307,12 +321,13 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
                 Rect::new(upper.x0, upper.y0, upper.x1, (upper.y1 - h).max(upper.y0))
             }
             LegendAt::Side => {
-                let side = cx.styles.legend.side_width.min(upper.width());
+                let named: Vec<LegendEntry> = c.level.parts.iter().map(|s| LegendEntry { art: layout::flag_of(c, s), ..LegendEntry::new(s.name.clone(), colour_of(s, cx)) }).collect();
+                let side = widget_core::paint::legend_side_width(&named, cx).min(upper.width());
                 legend(c, Rect::new(upper.x1 - side, upper.y0, upper.x1, upper.y1), upper.height(), at, &mut marks, &mut l.more);
                 Rect::new(upper.x0, upper.y0, (upper.x1 - side - st_gap(cx)).max(upper.x0), upper.y1)
             }
         };
-        l.cut = tiles(c, area, &mut marks, &mut anchors);
+        l.cut = tiles(c, area, c.size != Size::Tiny && l.more.is_none(), &mut marks, &mut anchors);
         l.entries = c.level.parts.iter().flat_map(|p| std::iter::once(p).chain(p.own.iter())).filter(|s| anchors.contains_key(&s.piece)).map(|s| Entry { piece: s.piece.clone(), name: s.name.clone(), span: (0.0, 0.0) }).collect();
     }
     let _ = cx;

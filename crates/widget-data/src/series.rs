@@ -21,7 +21,8 @@ pub fn faction_paint(faction: u64) -> Paint {
         let mut book = SeriesColours::new(&tokens);
         std::iter::from_fn(|| book.first()).collect()
     });
-    let at = u64::try_from(apart.len()).ok().filter(|&n| n > 0).and_then(|n| usize::try_from(faction % n).ok());
+    let odd = apart.len() - usize::from(!apart.is_empty() && apart.len().trailing_zeros() > 0);
+    let at = u64::try_from(odd).ok().filter(|&n| n > 0).and_then(|n| usize::try_from(faction % n).ok());
     let slot = at.and_then(|at| apart.get(at)).copied();
     slot.and_then(|slot| scene_style::Theme::built_in(scene_style::Mode::Dark).series().slot(usize::from(slot))).map_or_else(|| slot_of(faction), |c| Paint::rgb([c.srgb.r, c.srgb.g, c.srgb.b]))
 }

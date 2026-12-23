@@ -84,7 +84,9 @@ fn branch_bars(options: &Options, state: &State, population: &Population, beside
             bar.target(need);
         }
     }
-    b.caption(country, (shown == 0).then_some(NONE_REQUESTED)).caption_flag(series::Labels::of(beside).who(slot).2);
+    if shown == 0 {
+        b.caption(country, Some(NONE_REQUESTED)).caption_flag(series::Labels::of(beside).who(slot).2);
+    }
     let mut model = b.finish().map_err(|e| e.to_string()).map_err(views::not_recorded)?;
     model.spec.0.drill = Some(Drillable { parts: over_time, ..Drillable::default() });
     Valid::new(model).map_err(|e| e.to_string()).map_err(views::not_recorded)

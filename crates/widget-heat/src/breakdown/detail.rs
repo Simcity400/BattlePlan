@@ -201,10 +201,7 @@ fn table(c: &Cx<'_, '_>, t: &DetailTable, rect: Rect, marks: &mut Vec<Mark>, lea
             if offset + row_h < list.scroll || offset > list.scroll + list.whole {
                 continue;
             }
-            marks.push(Mark::Area { piece: piece.clone(), rect: bounds });
-            if c.hover() == Some(&piece) {
-                marks.push(Mark::Band { key: row_key.child("hover"), rect: bounds, colour: cx.ink(st.hover_band), radius: st.swatch_radius });
-            }
+            marks.push(Mark::Area { piece, rect: bounds });
         } else if y + row_h > rect.y1 + st.fit_slack {
             break;
         }
@@ -241,6 +238,7 @@ fn table(c: &Cx<'_, '_>, t: &DetailTable, rect: Rect, marks: &mut Vec<Mark>, lea
             marks.push(Mark::Said { key: row_key.child("detail row"), rect: bounds, name: entry.name.clone(), value, amount: String::new() });
             marks.push(rule(row_key.child("divider"), row_h, cx.ink(cx.styles.table.divider)));
             list.rows.push(ListRow {
+                lit: (c.hover() == Some(&entry.piece)).then_some(bounds),
                 piece: entry.piece.clone(), top: offset, height: row_h, marks: marks.split_off(start), stamp: Stamp::fresh(),
                 slot: row_key.child("slot"), group: row_key.child("group"), place: u32::try_from(r).unwrap_or(u32::MAX),
             });
