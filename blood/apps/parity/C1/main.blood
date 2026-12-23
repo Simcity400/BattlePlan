@@ -652,7 +652,7 @@ fn one_pack(path: str, length: u64, mut out: std.bytes.Bytes) needs { content.Re
         let parts = line.split("\t")
         let layer = std.num.parse_u64(parts[0]) ?? 0
         let path = unhex(parts[1])
-        let text: str = if pack.layers[layer].find(path) is .Some((_, file)) {
+        let text: str = if pack.layers[layer].withheld is .Some(why) { "!game facts of ${pack.layers[layer].id} are withheld: $why" } else if pack.layers[layer].find(path) is .Some((_, file)) {
             let read = try pack.read(file)
             match read { .Ok(bytes) => sha16(bytes), .Err(failure) => "!${failure.why}" }
         } else {
