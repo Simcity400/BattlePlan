@@ -386,6 +386,9 @@ fn a_webp_loop_that_slowly_darkens_stays_close_to_what_was_drawn_and_a_still_one
         }
         encoder.finish(&stop).unwrap();
         let decoded: Vec<(i32, Vec<u8>)> = webp_animation::Decoder::new(&file).unwrap().into_iter().map(|frame| (frame.timestamp(), frame.data().to_vec())).collect();
+        if let [(_, only)] = &decoded[..] {
+            return vec![only.clone(); frames.len()];
+        }
         (0..frames.len() as i32).map(|at| decoded.iter().find(|(end, _)| *end > at * MILLISECONDS).expect("a frame is on screen at every moment").1.clone()).collect()
     };
     let farthest_block = |seen: &[u8], drawn: &[u8]| {
