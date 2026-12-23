@@ -135,7 +135,7 @@ def masks():
 
 
 def fonts():
-    seen, jobs, files = set(), [], 0
+    seen, jobs, files, drafts = set(), [], 0, 0
     for folder in args.fonts:
         for file in sorted(path for path in Path(folder).rglob("*") if path.suffix.lower() in (".ttf", ".otf", ".ttc", ".otc")):
             data = file.read_bytes()
@@ -143,6 +143,9 @@ def fonts():
             if key in seen:
                 continue
             seen.add(key)
+            if b"VARC" in data[:12 + 16 * struct.unpack(">H", data[4:6])[0]]:
+                drafts += 1
+                continue
             files += 1
             count = min(struct.unpack(">I", data[8:12])[0], 64) if data[:4] == b"ttcf" else 1
             few = len(data) > 4_000_000
@@ -151,7 +154,7 @@ def fonts():
                 jobs += face_jobs(file, index, name, [(901, 400)] if few else [(901, 400), (1300, 650)])
                 jobs.append((f"masks-{name}", (("masks", file, index, "fused", "704,1301", "400"), {})))
     count, differ = all_of(jobs)
-    say("fonts", count, f"lines of {files} font files", differ)
+    say("fonts", count, f"lines of {files} font files", differ, f"; {drafts} with the draft table VARC left out, which ours refuses" if drafts else "")
 
 
 def names():

@@ -1,0 +1,27 @@
+namespace glyph.fonts
+
+test "the built-in face nearest to a weight" {
+    let faces = theme_faces()
+    for (family, weight, file) in [("IBM Plex Mono", 400u16, "IBM Plex Mono"), ("IBM Plex Mono", 600, "IBM Plex Mono"), ("Manrope", 800, "Manrope")] {
+        let at = nearest(faces, family, weight) ?? { assert false; return }
+        assert faces[at].families[0] == file
+    }
+    let light = nearest(faces, "IBM Plex Mono", 400) ?? { assert false; return }
+    let heavy = nearest(faces, "IBM Plex Mono", 700) ?? { assert false; return }
+    assert faces[light].weight == 400 && faces[heavy].weight == 600
+    assert nearest(faces, "No Such Font", 400) is .None
+}
+
+test "folders in fontconfig's settings" {
+    let items = read_items("<?xml version=\"1.0\"?>\n<!DOCTYPE fontconfig SYSTEM \"urn:fontconfig:fonts.dtd\" [ <!-- > --> ]>\n<fontconfig>\n <!-- a -->\n<dir>/usr/share/fonts</dir><dir prefix='xdg'>fonts &amp; &#x66;</dir>\n<match target=\"pattern\"><test name=\"family\"><string>mono</string></test></match>\n<dir><!-- b -->/x</dir><dir>a<![CDATA[<b>]]></dir><reset-dirs/>\n<include ignore_missing=\"yes\">conf.d</include></fontconfig>\n")?
+    let seen = [("${item.name}|${item.prefix}|${item.text ?? "nothing"}") for item in items]
+    assert seen.len() == 7
+    assert seen[0] == "dir||/usr/share/fonts"
+    assert seen[1] == "dir|xdg|fonts & f"
+    assert seen[2] == "match||nothing"
+    assert seen[3] == "dir||nothing"
+    assert seen[4] == "dir||a<b>"
+    assert seen[5] == "reset-dirs||nothing"
+    assert seen[6] == "include||conf.d"
+    for broken in ["", "<fontconfig>", "<fontconfig></dir></fontconfig>", "<fonts></fonts>", "<fontconfig><dir a=b/></fontconfig>", "<fontconfig>&nbsp;</fontconfig>", "x<fontconfig/>", "<fontconfig/><fontconfig/>"] { assert (try read_items(broken)).ok() is .None }
+}

@@ -1,0 +1,50 @@
+# What unit X3 (pkg/glyph) is compared by.
+#
+#     bash blood/apps/parity/X3/oracle/build.sh CHECKOUT OUT               the Rust side: scene-text at the reference commit
+#     python tools/blood.py build parity_x3.main -o OUT/parity_x3          ours; with BLOOD_CPU=generic for an old processor
+#     python blood/apps/parity/X3/compare.py OUT/text-reference OUT/parity_x3 WORK --fonts FOLDER --texts FOLDER --unicode FILE
+#
+# --fonts: the installed fonts and HarfBuzz 14.3.1's test/ and perf/. --texts: the game's localisation and crates/.
+# --unicode: NormalizationTest.txt (17.0.0), BidiTest.txt and BidiCharacterTest.txt (16.0.0) from unicode.org.
+# No input comes from our side. The Rust side's glyphs are taken for processors with and without fused multiply-add.
+
+[[case]]
+kind = "vectors"
+part = "faces"
+what = "18 built-in fonts: units, line, axes at 17 weights, every character, advances, outlines at 2 sizes and 3 weights"
+
+[[case]]
+kind = "vectors"
+part = "masks"
+what = "every glyph of every built-in font, 9 to 48 px in quarter steps, weights 300 to 800, both inks, both kinds of processor"
+
+[[case]]
+kind = "vectors"
+part = "fonts"
+what = "the same for every other font: TrueType, CFF, CFF2, collections, variation selectors, and masks at two sizes"
+
+[[case]]
+kind = "vectors"
+part = "names"
+what = "families in order, the face for 14 weights, stand-ins, Chinese, Japanese and Korean, the font with equal numerals"
+
+[[case]]
+kind = "vectors"
+part = "split"
+what = "NFC, clusters, directions and visual order of random texts and of Unicode's own test files"
+
+[[case]]
+kind = "vectors"
+part = "lay"
+what = "every glyph, place and box of whole lines, cut and uncut, with built-in and with installed fonts"
+
+[[case]]
+kind = "vectors"
+part = "atlas"
+what = "uploads, table and counts of an atlas whose cells run out, after every step"
+
+[[allowed]]
+case = "lay"
+line = "a text with two or more signs above a Thai or Lao letter before SARA AM"
+reason = "harfrust 0.13.3 copies the first of these signs over the others (ot_shaper_thai.rs, a copy that runs the wrong way); HarfBuzz does not"
+agreed = "waits for the lead"

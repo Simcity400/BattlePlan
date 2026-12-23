@@ -1,0 +1,17 @@
+namespace glyph.shape
+
+test "letters and their accents are put together" {
+    assert composed("e\u{301}a") == "\u{e9}a"
+    assert composed("\u{1100}\u{1161}\u{11a8}") == "\u{ac01}"
+    assert composed("a\u{323}\u{302}") == "\u{1ead}"
+    assert composed("\u{212b}") == "\u{c5}"
+}
+
+test "numbers in Hebrew text run the other way" {
+    let text = "\u{5d0}\u{5d1} 12 \u{5d2}"
+    let paragraphs = paragraphs_of(text)
+    assert paragraphs.len() == 1 && paragraphs[0].level == 1
+    let seen = std.bytes.Bytes.new()
+    for run in stretches_of(text, 1) { seen.push_str("${run.start}-${run.end}@${run.level} ") }
+    assert (seen.to_str()?) == "7-10@1 5-7@2 0-5@1 "
+}

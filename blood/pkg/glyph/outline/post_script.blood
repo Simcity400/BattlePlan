@@ -210,7 +210,7 @@ priv fn read_tens(bytes: [u8], mut at: u64) -> Tens fails { Broken } {
 
 /// The number as 16.16 and a power of ten beside it, which keeps the digits of a very small one.
 @overflow(wrap)
-priv fn Tens.scaled(tens: Tens) -> (i32, i32) fails { Broken } {
+priv fn scaled(tens: Tens) -> (i32, i32) fails { Broken } {
     if tens.limit is .Some(limit) { return (limit, 0) }
     if tens.digits == 0 { return (0, 0) }
     let number = tens.digits
@@ -244,7 +244,7 @@ priv struct Matrix { xx: i32, yx: i32, xy: i32, yy: i32, dx: i32, dy: i32, scale
 priv fn read_scaled(bytes: [u8], mut at: u64) -> (i32, i32) fails { Broken } {
     let first = u8_at(bytes, at)?
     at += 1
-    if first == 30 { return read_tens(bytes, mut at)?.scaled()? }
+    if first == 30 { return scaled(read_tens(bytes, mut at)?)? }
     let number = read_whole(bytes, mut at, first)?
     if number <= 0x7fff { return (wide(number), 0) }
     let digits: u64 = 10

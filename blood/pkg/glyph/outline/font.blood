@@ -18,7 +18,6 @@ pub struct Font {
     priv avar: [u8]
     priv cff: [u8]
     priv cff2: [u8]
-    priv varc: [u8]
     priv characters: Characters
 }
 
@@ -43,6 +42,9 @@ pub fn Font.read(file: [u8], index: u32) -> Font from { file } fails { Broken } 
     if kind != TRUE_TYPE && kind != TRUE && kind != OTTO { fail Broken {} }
     let count = u16_at(file, start + 4)?.to_u64()
     let list = part(file, start + 12, count * 16)?
+    // The draft table for letters put together from varying parts. Without its rules those letters would be invisible, so such a
+    // font is refused and another one draws the text.
+    if table(file, list, "VARC", 24).len() > 0 { fail Broken {} }
     let head = table(file, list, "head", 54)
     let maxp = table(file, list, "maxp", 6)
     let cmap = table(file, list, "cmap", 4)
@@ -61,7 +63,6 @@ pub fn Font.read(file: [u8], index: u32) -> Font from { file } fails { Broken } 
         avar: table(file, list, "avar", 8)
         cff: table(file, list, "CFF ", 4)
         cff2: table(file, list, "CFF2", 5)
-        varc: table(file, list, "VARC", 24)
         characters: characters_of(cmap)
     }
 }

@@ -1,0 +1,44 @@
+/// The numbers of CFF tables, with the values that the Rust reader's own tests hold.
+namespace glyph.outline
+
+test "whole numbers of one to five bytes" {
+    let none: Vec<u8> = []
+    let (low, high): (Vec<u8>, Vec<u8>) = ([0], [255])
+    let at: u64 = 0
+    assert read_whole(none, mut at, 32)? == -107
+    assert read_whole(none, mut at, 246)? == 107 && at == 0
+    assert read_whole(low, mut at, 247)? == 108 && at == 1
+    at = 0
+    assert read_whole(high, mut at, 250)? == 1131
+    at = 0
+    assert read_whole(low, mut at, 251)? == -108
+    at = 0
+    assert read_whole(high, mut at, 254)? == -1131
+    assert (try read_whole(none, mut at, 28)).ok() is .None
+}
+
+priv fn scaled_of(bytes: Vec<u8>) -> (i32, i32) fails { Broken } {
+    let at: u64 = 0
+    scaled(read_tens(bytes, mut at)?)?
+}
+
+test "numbers in tens keep their digits and a power beside them" {
+    assert scaled_of([0x0a, 0x06, 0x25, 0x0f])? == (6250 * ONE, -5)
+    assert scaled_of([0x37, 0x5c, 0x4f])? == (375 * ONE, -4)
+    assert scaled_of([0xa0, 0x01, 0x95, 0x31, 0x25, 0xff])? == (1_280_000_000, -7)
+    assert (try scaled_of([0x37])).ok() is .None
+}
+
+test "a font's matrix is scaled to its largest power" {
+    let dict: Vec<u8> = [30, 10, 0, 31, 139, 30, 10, 0, 1, 103, 255, 30, 10, 0, 31, 139, 139, 12, 7]
+    let found = read_entries(dict, .None, [])?
+    let .Some(m) = found.matrix else { assert false; return }
+    assert m == Matrix { xx: ONE, yx: 0, xy: 10945, yy: ONE, dx: 0, dy: 0, scale: 1000 }
+    let flat: Vec<u8> = [30, 15, 30, 15, 30, 15, 30, 15, 30, 15, 30, 15, 12, 7]
+    assert read_entries(flat, .None, [])?.matrix is .None
+}
+
+test "a damaged table draws nothing and does not end the program" {
+    let bytes: Vec<u8> = [1, 0, 4, 1, 0, 1, 1, 1, 2, 65, 0, 1, 1, 1, 4, 139, 17, 255]
+    for len in 0..bytes.len() + 1 { assert (try read_book(bytes[..len], false)).ok() is .None }
+}
