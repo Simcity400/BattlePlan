@@ -16,19 +16,13 @@ pub fn Node.property(node: Node, name: str) -> Option<view Value> from { node } 
     for at in 0..node.properties.len() { if node.properties[at].0 == name { return .Some(node.properties[at].1) } }
     .None
 }
-pub fn Node.ints(node: Node, name: str) -> Option<[i32]> from { node } {
-    let .Some(value) = node.property(name) else { return .None }
-    match value { .Ints(values) => .Some(values), .Floats(_) => .None, .Strings(_) => .None }
-}
-pub fn Node.floats(node: Node, name: str) -> Option<[f32]> from { node } {
-    let .Some(value) = node.property(name) else { return .None }
-    match value { .Floats(values) => .Some(values), .Ints(_) => .None, .Strings(_) => .None }
-}
+priv fn Value.ints(value: Value) -> Option<[i32]> from { value } { match value { .Ints(values) => .Some(values), .Floats(_) => .None, .Strings(_) => .None } }
+priv fn Value.floats(value: Value) -> Option<[f32]> from { value } { match value { .Floats(values) => .Some(values), .Ints(_) => .None, .Strings(_) => .None } }
+priv fn Value.strings(value: Value) -> Option<[str]> from { value } { match value { .Strings(values) => .Some(values), .Ints(_) => .None, .Floats(_) => .None } }
+pub fn Node.ints(node: Node, name: str) -> Option<[i32]> from { node } { if node.property(name) is .Some(value) { value.ints() } else { .None } }
+pub fn Node.floats(node: Node, name: str) -> Option<[f32]> from { node } { if node.property(name) is .Some(value) { value.floats() } else { .None } }
 /// The first text of a property.
-pub fn Node.string(node: Node, name: str) -> Option<view str> from { node } {
-    let .Some(value) = node.property(name) else { return .None }
-    match value { .Strings(values) => if values.len() > 0 { .Some(values[0]) } else { .None }, .Floats(_) => .None, .Ints(_) => .None }
-}
+pub fn Node.string(node: Node, name: str) -> Option<view str> from { node } { if node.property(name) is .Some(value) && value.strings() is .Some(texts) && texts.len() > 0 { .Some(texts[0]) } else { .None } }
 pub fn Node.child(node: Node, name: str) -> Option<view Node> from { node } {
     for at in 0..node.children.len() { if node.children[at].name == name { return .Some(node.children[at]) } }
     .None

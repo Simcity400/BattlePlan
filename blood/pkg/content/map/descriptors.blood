@@ -209,13 +209,12 @@ pub fn DescriptorView.entity_count(descriptors: DescriptorView) -> u64 { descrip
 pub fn DescriptorView.entities(descriptors: DescriptorView) -> [EntityDefinition] from { descriptors } { descriptors.entities }
 
 pub fn DescriptorView.inherit(descriptors: DescriptorView, name: str) -> Option<InheritedEntity> from { descriptors } {
-    // The entity and those it is cloned from, the nearest first. A name that comes again ends it.
-    let chain: Vec<view EntityDefinition> = []
+    // The names of the entity and of those it is cloned from, the nearest first. One that comes again ends it.
+    let chain: Vec<str> = []
     let seen: Vec<str> = []
     let wanted = name.clone()
     while descriptors.entity(wanted) is .Some(own) {
-        let link: view EntityDefinition = own
-        chain.push(link)
+        chain.push(wanted.clone())
         let .Some(parent) = own.clone else { break }
         if seen.contains(parent) || chain.len() > descriptors.entity_count() { break }
         seen.push(parent.clone())
@@ -224,7 +223,7 @@ pub fn DescriptorView.inherit(descriptors: DescriptorView, name: str) -> Option<
     if chain.is_empty() { return .None }
     let out = InheritedEntity { mesh: .None, unbound_mesh: .None, scale: .None, cull_radius: .None, default_state: .None, attachments: [], states: std.BTreeMap.new(), get_state_from_parent: .None, locators: std.BTreeMap.new(), game_data: .None, sources: [] }
     for link in 0..chain.len() {
-        let own = chain[link]
+        let .Some(own) = descriptors.entity(chain[link]) else { continue }
         for at in 0..own.sources.len() {
             let source: view Vec<u8> = own.sources[at]
             out.sources.push(source)
@@ -253,7 +252,7 @@ pub fn DescriptorView.inherit(descriptors: DescriptorView, name: str) -> Option<
     let link = chain.len()
     while link > 0 {
         link -= 1
-        let own = chain[link]
+        let .Some(own) = descriptors.entity(chain[link]) else { continue }
         for at in 0..own.attachments.len() {
             let attachment: view Attachment = own.attachments[at]
             let held: Option<u64> = .None
@@ -303,7 +302,7 @@ pub fn Roster.unreadable_attachment(roster: Roster, root: str) -> Option<(str, s
         let name = std.Vec.pop(mut pending) ?? ""
         if !seen.insert(name.clone()) { continue }
         if roster.unreadable_names.get_view(name) is .Some(path) { return .Some((name, path.to_owned())) }
-        if roster.descriptors.attachments.get_view(name) is .Some(links) { for link in links { pending.push(link.clone()) } }
+        if roster.descriptors.attachments.get_view(name) is .Some(links) { for link in links.view_of() { pending.push(link.clone()) } }
     }
     .None
 }

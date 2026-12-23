@@ -333,7 +333,7 @@ pub fn Roster.read(layers: content.layers.Layers) -> Roster needs { content.Read
         }
         if parsed.overlay_names is .Some(names) { building.roster.record_overlay_refusals(names, registered, clones, path) }
     }
-    for (name, declarations) in animations.entries_cloned() { building.roster.descriptors.animations.insert(name, loaded_animation(layers, declarations)?) }
+    for (name, declarations) in move animations.entries_cloned() { building.roster.descriptors.animations.insert(name, loaded_animation(layers, declarations)?) }
     building.finish()
 }
 
@@ -770,8 +770,8 @@ pub fn TextureIndex.resolve(index: TextureIndex, directory: str, authored: str) 
     let at = authored.find(".tga") catch { std.NotFound {} => std.u64.MAX }
     if at != std.u64.MAX { key = "${authored[..at]}.dds${authored[at + 4..]}" }
     if index.paths.get_view(std.bytes.of_str(key)) is .Some(path) {
-        let shown = std.text.from_utf8_lossy(path)
-        return std.text.from_utf8_slice(path) catch { std.Malformed {} => fail content.Failure.invalid("texture $authored resolves to $shown, whose path isn't UTF-8 text") }
+        let shown = std.text.from_utf8_lossy(path.view_of())
+        return std.text.from_utf8_slice(path.view_of()) catch { std.Malformed {} => fail content.Failure.invalid("texture $authored resolves to $shown, whose path isn't UTF-8 text") }
     }
     if directory.is_empty() { authored.clone() } else { "$directory/$authored" }
 }
