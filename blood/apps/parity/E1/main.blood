@@ -1,5 +1,6 @@
 /// usage: parity_e1 constants OUT        one line for each number
 ///        parity_e1 vectors CASES OUT    one line for each case that the Rust side wrote
+///        parity_e1 deploy MEMORY OUT    the DLC and mods of a real game, in the memory that traced.py wrote
 namespace parity_e1
 
 pub fn main() -> u8 {
@@ -11,6 +12,7 @@ pub fn main() -> u8 {
                 push_constants(mut out)
                 std.sys.Fs.write(args[1], out.into_vec())?
             } else if args.len() == 3 && args[0] == "vectors" { std.sys.Fs.write(args[2], answers(std.sys.Fs.read(args[1])?))? }
+            else if args.len() == 3 && args[0] == "deploy" { std.sys.Fs.write(args[2], traced(std.sys.Fs.read(args[1])?))? }
             else { return 2 }
         } catch { std.sys.IoError { .. } => return 1 }
     }
@@ -66,5 +68,19 @@ priv fn answers(move bytes: Vec<u8>) -> Vec<u8> needs { std.sys.Fs } {
         }
         out.push("\n")
     }
+    std.bytes.of_str(out)
+}
+
+/// The same for pieces of a real game's memory: address, length and bytes of each.
+priv fn traced(move bytes: Vec<u8>) -> Vec<u8> {
+    let c = Case { bytes: move bytes, at: 0 }
+    let stretches: Vec<engine.memory.Stretch> = []
+    while c.at < c.bytes.len() {
+        let address = c.number()
+        stretches.push(engine.memory.Stretch { address, bytes: c.blob() })
+    }
+    let out: str = ""
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new(move stretches)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { deployments(mut out) }
+    out.push("\n")
     std.bytes.of_str(out)
 }

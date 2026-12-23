@@ -1,11 +1,13 @@
-"""Compares unit E1 with the Rust crates (Python 3.11+): every constant of the engine package, and what the readers of
-`engine.memory`, `engine.deploy` and `engine.parts` answer for made-up memory, a third of it damaged.
+"""Compares unit E1 with the Rust crates (Python 3.11+): every constant of the engine package, the types of the game's
+fields (fields.py), what the readers of `engine.memory`, `engine.deploy` and `engine.parts` answer for made-up memory, a
+third of it damaged, and what `engine.deploy` answers for the memory of a real game.
 
     python tools/cargo.py --local build --release -p engine-dlc -p engine-research ...     (all crates named in CRATES)
-    python blood/apps/parity/E1/compare.py OUT [--crates DIR] [--count N] [--ship]
+    python blood/apps/parity/E1/compare.py OUT [--crates DIR] [--count N] [--ship] [--trace FILE ...]
 
 `DIR` is the `build` folder of a release build of the same sources, target/release/build of this checkout if left out.
-OUT gets the programs, the cases and both sides' answers. `--ship` builds the Blood side as it is shipped.
+OUT gets the programs, the cases and both sides' answers. `--ship` builds the Blood side as it is shipped. `--trace` is a
+packed trace of the game, as Z6 records them (traced.py); what comes out of it stays in OUT.
 """
 import argparse
 import os
@@ -22,6 +24,7 @@ options.add_argument("out", type=Path)
 options.add_argument("--crates", type=Path, default=root / "target" / "release" / "build")
 options.add_argument("--count", default="6000")
 options.add_argument("--ship", action="store_true")
+options.add_argument("--trace", type=Path, nargs="*", default=[])
 options = options.parse_args()
 out = options.out.resolve()
 out.mkdir(parents=True, exist_ok=True)
@@ -58,10 +61,20 @@ def agree(name):
 # An old answer must never stand for a new one.
 for old in [*out.glob("*.blood"), *out.glob("*.rust")]:
     old.unlink()
+fields = subprocess.run([sys.executable, str(here / "fields.py")]).returncode == 0
 subprocess.run([str(rust("constants")), str(out / "constants.rust")], check=True)
-subprocess.run([str(rust("vectors")), str(out / "cases"), str(out / "vectors.rust"), options.count], check=True)
+vectors = str(rust("vectors"))
+subprocess.run([vectors, str(out / "cases"), str(out / "vectors.rust"), options.count], check=True)
 program = out / "parity_e1.exe"
 subprocess.run([sys.executable, str(root / "tools" / "blood.py"), "build", "parity_e1.main", *([] if options.ship else ["--dev"]), "-o", str(program)], check=True, cwd=root)
 subprocess.run([str(program), "constants", str(out / "constants.blood")], check=True)
 subprocess.run([str(program), "vectors", str(out / "cases"), str(out / "vectors.blood")], check=True)
-sys.exit(not all([agree("constants"), agree("vectors")]))
+compared = ["constants", "vectors"]
+for trace in options.trace:
+    name = f"deploy-{trace.stem}"
+    memory = str(out / f"{name}.memory")
+    subprocess.run([sys.executable, str(here / "traced.py"), str(trace), memory], check=True)
+    subprocess.run([vectors, "deploy", memory, str(out / f"{name}.rust")], check=True)
+    subprocess.run([str(program), "deploy", memory, str(out / f"{name}.blood")], check=True)
+    compared.append(name)
+sys.exit(not all([fields, *[agree(name) for name in compared]]))
