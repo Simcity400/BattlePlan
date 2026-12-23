@@ -196,11 +196,11 @@ class Comparison:
                 sys.exit(f"{file} does not build with the wrong value\n{self.said[-1500:]}")
             ours = self.answer(self.work / f"wrong-program{EXE}", part, "wrong")
             differs = bool(self.differences(part, rust[part], ours)[0])
-            passes = self.own_tests(file) if right else True
+            also = "; the package's own tests find it too" if right and not self.own_tests(file) else ""
             path.write_text(before, encoding="utf-8", newline="\n")
             good = differs == bool(right)
             self.failed += not good
-            print(f"{'PASS' if good else 'FAIL'}  {'found by' if right else 'unchanged code agrees in'} {part}: {file}: {right.strip()[:70]!r}{'' if passes else "; the package's own tests find it too"}", flush=True)
+            print(f"{'PASS' if good else 'FAIL'}  {'found by' if right else 'unchanged code agrees in'} {part}: {file}: {right.strip()[:70]!r}{also}", flush=True)
         shutil.rmtree(copy, ignore_errors=True)
 
 

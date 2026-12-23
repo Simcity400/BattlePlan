@@ -66,14 +66,14 @@ priv fn number_text(global: lua.Global, section: str, name: str) -> str fails { 
 priv fn push_raw(mut out: str, global: lua.Global, question: Asked) {
     let by_name: lua.Value = .Nil
     let by_number: lua.Value = .Nil
-    let number = std.num.parse_f64(question.name) catch { std.Malformed { .. } => std.f64.NAN }
+    let number: Option<f64> = try { .Some(std.num.parse_f64(question.name)?) } catch { std.Malformed { .. } => .None }
     if global.value is .Table(root) && global.tables.raw_get_text(root, question.section) is .Table(table) {
         by_name = global.tables.raw_get_text(table, question.name)
-        by_number = global.tables.raw_get(table, .Number(number))
+        if number is .Some(held) { by_number = global.tables.raw_get(table, .Number(held)) }
     }
     let walk = Walk { met: [] }
     let first = walk.value(by_name)
-    let second = if number == number { walk.value(by_number) } else { "none" }
+    let second = if number.is_some() { walk.value(by_number) } else { "none" }
     out.push("  raw $first $second\n")
 }
 
