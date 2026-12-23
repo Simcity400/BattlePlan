@@ -34,7 +34,11 @@ impl Shown {
             return &self.rgba;
         }
         let (width, stride, similar) = (self.width, self.width * 4, self.similar);
-        let differs = |shown: &[u8], drawn: &[u8]| shown.iter().zip(drawn).fold(0, |worst, (a, b)| a.abs_diff(*b).max(worst)) > similar;
+        let differs = |shown: &[u8], drawn: &[u8]| {
+            shown.chunks_exact(4).zip(drawn.chunks_exact(4)).any(|(shown, drawn)| {
+                shown[3] != drawn[3] || shown[..3].iter().zip(&drawn[..3]).any(|(a, b)| u32::from(a.abs_diff(*b)) * u32::from(drawn[3]) > u32::from(similar) * 255)
+            })
+        };
         let rows = drawn.len() / stride;
         let across = width.div_ceil(BLOCK);
         let mut changed = vec![false; across * rows.div_ceil(BLOCK)];
