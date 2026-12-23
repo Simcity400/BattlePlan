@@ -44,3 +44,104 @@ pub struct NavalTransfer {
     pub source: Option<u32>
     pub combat: Vec<u64>
 }
+
+priv fn references(fields: content.save.Fields, key: str, why: str) -> Vec<u64> fails { content.Failure } {
+    let handles: Vec<u64> = []
+    let .Some(list) = fields.block(key)? else { return handles }
+    for at in 0..list.len() {
+        list.unnamed(at, why)?
+        handles.push(content.save.null_permitted_handle(list.items[at].value)?)
+    }
+    handles
+}
+priv fn optional_integers(fields: content.save.Fields, key: str) -> Option<Vec<u32>> fails { content.Failure } {
+    if fields.value(key)? is .Some(_) { .Some(fields.integers(key)?) } else { .None }
+}
+priv fn task_force(fleet: u64, fields: content.save.Fields) -> TaskForce fails { content.Failure } {
+    let mission = content.save.naval_missions.mission_of(fields)?
+    let is_in_regions = mission.boolean("is_in_regions")?
+    let engagement_rule: Option<i32> = mission.int("navy_engagement_rule")?
+    let bombardment_region: Option<u32> = mission.int("bombardment_region")?
+    let spotting_region: Option<u32> = mission.int("spotting_region")?
+    let accessible_regions = optional_integers(mission, "accessible_regions")?
+    let repair_parent = fields.handle("repair_parent")?
+    let detached_activity = fields.bytes("detached_activity")?
+    let repair_last_mission: Option<i32> = fields.int("repair_last_mission")?
+    let attached_headquarters: u64 = 0
+    if fields.block("naval_headquarter")? is .Some(list) {
+        for at in 0..list.len() {
+            list.unnamed(at, "naval_headquarter has a keyed entry")?
+            let _ = list.handle_at(at)?
+        }
+        attached_headquarters = list.len()
+    }
+    let spotters: Vec<u64> = []
+    for at in fields.places("spotters") { spotters.push(content.save.null_permitted_handle(fields.items[at].value)?) }
+    let strike_force_target: Option<u64> = .None
+    if mission.value("strike_force_target")? is .Some(value) { strike_force_target = .Some(content.save.null_permitted_handle(value)?) }
+    let target_ship_types = fields.words("target_ship_types", "keyed target_ship_types entry")? ?? []
+    TaskForce { fleet, is_in_regions, engagement_rule, bombardment_region, spotting_region, accessible_regions, repair_parent, detached_activity, repair_last_mission, attached_headquarters, spotters, strike_force_target, target_ship_types }
+}
+pub fn read(countries: content.save.countries.CountriesView) -> Pack fails { content.Failure } {
+    let pack = Pack {
+        prides: std.BTreeMap.new()
+        sent_volunteers: std.BTreeMap.new()
+        sent_expeditionaries: std.BTreeMap.new()
+        first_divisions: std.BTreeMap.new()
+        division_orders: std.BTreeMap.new()
+        fleet_orders: std.BTreeMap.new()
+        fleets: std.BTreeMap.new()
+        task_forces: std.BTreeMap.new()
+        naval_transfers: std.BTreeMap.new()
+        naval_transfer_inputs: std.BTreeMap.new()
+    }
+    for index in 0..countries.len() {
+        let tag = content.save.filled_key(countries.at(index), "country has no tag")?
+        let fields = content.save.block_of(countries.at(index).value)?
+        pack.sent_volunteers.insert(tag.to_vec(), references(fields, "volunteers_sent", "keyed volunteers_sent entry")?)
+        pack.sent_expeditionaries.insert(tag.to_vec(), references(fields, "expeditionaries_sent", "keyed expeditionaries_sent entry")?)
+        content.save.insert_unique(mut pack.prides, tag.to_vec(), fields.handle("pride_of_the_fleet")?, "duplicate country tag in save")?
+        if fields.block("strategic_navy")? is .Some(navy) {
+            for at in navy.places("naval_transport") {
+                let transfer = navy.inside(at)?
+                let units = transfer.handles("unit")?
+                let handle = transfer.object_id()?
+                let source: Option<u32> = transfer.int("province")?
+                let combat = references(transfer, "combat", "keyed naval transfer combat entry")?
+                content.save.insert_unique(mut pack.naval_transfers, handle, units, "duplicate naval transfer handle in save")?
+                pack.naval_transfer_inputs.insert(handle, NavalTransfer { source, combat })
+            }
+        }
+        let fleet_orders: Vec<u64> = []
+        let divisions: Vec<u64> = []
+        if fields.block("units")? is .Some(units) {
+            for at in 0..units.len() { if units.items[at].keyword_is("division") { divisions.push(units.inside(at)?.object_id()?) } }
+            if divisions.len() > 0 { pack.first_divisions.insert(tag.to_vec(), divisions[0]) }
+            for at in units.places("fleet") {
+                let saved = units.inside(at)?
+                let id = saved.object_id()?
+                fleet_orders.push(id)
+                let color: Option<Vec<i64>> = .None
+                if saved.block("color")? is .Some(parts) {
+                    let list: Vec<i64> = []
+                    for place in 0..parts.len() {
+                        parts.unnamed(place, "fleet color has keyed entry")?
+                        list.push(parts.int_at(place)?)
+                    }
+                    color = .Some(list)
+                }
+                let fleet = Fleet { owner: tag.to_vec(), color, strategic_regions: optional_integers(saved, "strategic_region")?, task_forces: [] }
+                for place in saved.places("task_force") {
+                    let task = saved.inside(place)?
+                    let task_id = task.object_id()?
+                    fleet.task_forces.push(task_id)
+                    content.save.insert_unique(mut pack.task_forces, task_id, task_force(id, task)?, "duplicate full task force handle in save")?
+                }
+                content.save.insert_unique(mut pack.fleets, id, fleet, "duplicate full fleet handle in save")?
+            }
+        }
+        pack.fleet_orders.insert(tag.to_vec(), fleet_orders)
+        pack.division_orders.insert(tag.to_vec(), divisions)
+    }
+    pack
+}

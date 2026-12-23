@@ -5,3 +5,17 @@ pub struct RaidingGridFields {
     pub spotting: Option<content.parser.Decimal>
     pub r#region: Option<u32>
 }
+
+pub fn read(countries: content.save.countries.CountriesView, keys: [Vec<u8>; 2]) -> std.BTreeMap<u64, RaidingGridFields> fails { content.Failure } {
+    if keys[0].len() == 0 || keys[1].len() == 0 || keys[0] == keys[1] { fail content.save.invalid("raiding grid save keys unavailable or aliased") }
+    let rows: std.BTreeMap<u64, RaidingGridFields> = std.BTreeMap.new()
+    content.save.naval_missions.each_task_force(countries) { id, task =>
+        let mission = content.save.naval_missions.mission_of(task)?
+        let spotting = content.save.naval_missions.found_decimal(mission, keys[0])?
+        if spotting is .Some(own) && own.raw == 0 { fail content.save.invalid("saved retained raiding spotting explicitly zero") }
+        let area: Option<u32> = .None
+        if mission.named(keys[1])? is .Some(value) { area = .Some(content.save.integer(content.save.scalar(value)?)?) }
+        content.save.insert_unique(mut rows, id, RaidingGridFields { spotting, r#region: area }, "duplicate full task force in raiding grid save view")?
+    }?
+    rows
+}

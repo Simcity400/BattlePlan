@@ -20,3 +20,87 @@ pub struct TaskForce {
     pub headquarters: u64
     pub convoys: Option<i32>
 }
+
+pub fn read(countries: content.save.countries.CountriesView) -> Pack fails { content.Failure } {
+    let pack = Pack { patrol_inputs: .None, spotting_caches: .None, raiding_grid: .None, task_forces: std.BTreeMap.new(), fleet_leaders: std.BTreeMap.new(), presence: std.BTreeMap.new() }
+    for index in 0..countries.len() {
+        let tag = content.save.filled_key(countries.at(index), "country has no tag")?
+        let fields = content.save.block_of(countries.at(index).value)?
+        if fields.block("strategic_navy")? is .Some(navy) {
+            let rings: std.BTreeMap<u32, Vec<i32>> = std.BTreeMap.new()
+            if navy.block("convoy_escort_presence_history")? is .Some(history) {
+                for at in 0..history.len() {
+                    let area: u32 = content.save.integer(history.key_at(at, "presence ring has no region")?)?
+                    let ring = history.inside(at)?
+                    let values: Vec<i32> = []
+                    for place in 0..ring.len() {
+                        ring.unnamed(place, "presence ring has a keyed entry")?
+                        values.push(ring.int_at(place)?)
+                    }
+                    content.save.insert_unique(mut rings, area, values, "duplicate presence ring region")?
+                }
+            }
+            content.save.insert_unique(mut pack.presence, tag.to_vec(), rings, "duplicate strategic navy country")?
+        }
+        let .Some(units) = fields.block("units")? else { continue }
+        for at in units.places("fleet") {
+            let fleet = units.inside(at)?
+            let id = fleet.object_id()?
+            content.save.insert_unique(mut pack.fleet_leaders, id, fleet.handle("leader")?, "duplicate full fleet handle in save")?
+            for place in fleet.places("task_force") {
+                let task = fleet.inside(place)?
+                content.save.insert_unique(mut pack.task_forces, task.object_id()?, task_force(id, task)?, "duplicate full task force handle in save")?
+            }
+        }
+    }
+    pack
+}
+priv fn task_force(fleet: u64, fields: content.save.Fields) -> TaskForce fails { content.Failure } {
+    let mission = mission_of(fields)?
+    let kind: Option<i32> = mission.int("mission")?
+    let kind = content.save.needed(kind, "saved mission lacks its kind")?
+    let underway_replenishment = fields.boolean("underway_replenishment")?
+    let fuel = fields.decimal("fuel")?
+    let requested = fields.decimal("requested")?
+    let headquarters: u64 = if fields.block("naval_headquarter")? is .Some(list) { list.len() } else { 0 }
+    TaskForce { fleet, mission: kind, underway_replenishment, fuel, requested, headquarters, convoys: mission.int("num_convoys_in_regions")? }
+}
+pub fn mission_of(task: content.save.Fields) -> content.save.Fields from { task } fails { content.Failure } {
+    let .Some(mission) = task.block("mission")? else { fail content.save.invalid("saved task force lacks mission") }
+    mission
+}
+
+/// Every task force of the save: its handle and its fields.
+pub fn each_task_force(countries: content.save.countries.CountriesView, visit: (u64, content.save.Fields) -> () fails content.Failure) fails { content.Failure } {
+    for index in 0..countries.len() {
+        let .Some(units) = content.save.block_of(countries.at(index).value)?.block("units")? else { continue }
+        for at in units.places("fleet") {
+            let fleet = units.inside(at)?
+            for place in fleet.places("task_force") {
+                let task = fleet.inside(place)?
+                visit(task.object_id()?, task)?
+            }
+        }
+    }
+}
+/// The value under a key that the caller found in the game.
+pub fn found_decimal(mission: content.save.Fields, key: [u8]) -> Option<content.parser.Decimal> fails { content.Failure } {
+    if mission.named(key)? is .Some(value) { .Some(content.save.decimal_of(value)?) } else { .None }
+}
+
+pub fn spotting_caches(countries: content.save.countries.CountriesView, keys: [Vec<u8>; 2]) -> std.BTreeMap<u64, [Option<content.parser.Decimal>; 2]> fails { content.Failure } {
+    if keys[0].len() == 0 || keys[1].len() == 0 || keys[0] == keys[1] { fail content.save.invalid("mission spotting cache keys unavailable or aliased") }
+    let caches: std.BTreeMap<u64, [Option<content.parser.Decimal>; 2]> = std.BTreeMap.new()
+    each_task_force(countries) { id, task =>
+        let mission = mission_of(task)?
+        let first = positive(mission, keys[0])?
+        let second = positive(mission, keys[1])?
+        content.save.insert_unique(mut caches, id, [first, second], "duplicate full task force in spotting cache save view")?
+    }?
+    caches
+}
+priv fn positive(mission: content.save.Fields, key: [u8]) -> Option<content.parser.Decimal> fails { content.Failure } {
+    let value = found_decimal(mission, key)?
+    if value is .Some(own) && own.raw <= 0 { fail content.save.invalid("mission spotting cache save field is not positive") }
+    value
+}

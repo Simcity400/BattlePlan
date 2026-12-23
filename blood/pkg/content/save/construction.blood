@@ -181,3 +181,351 @@ pub struct SavedRoute {
     pub land_path: Vec<u32>
     pub naval_path: Vec<u32>
 }
+
+/// The resources that the game's files give each state, by state and resource: the place in the file and the amount.
+@derive(Eq)
+pub struct PartialBaseResources { pub states: std.BTreeSet<u32>, pub rows: std.BTreeMap<(u32, Vec<u8>), (u32, i64)> }
+
+/// The base resources of every state that `membership` knows.
+pub fn PartialBaseResources.from_states(states: content.map.states.States, membership: content.save.PartialMapMembership) -> PartialBaseResources fails { content.Failure } {
+    let known = PartialBaseResources { states: std.BTreeSet.new(), rows: std.BTreeMap.new() }
+    for id in membership.known_states.to_vec_cloned() {
+        let .Some(state) = states.get(id) else { fail content.save.invalid("known template exists") }
+        if !known.states.insert(state.id) { fail content.save.invalid("duplicate base resource state history") }
+        let resources: Vec<(str, i32)> = match state.resources { .Ok(list) => list, .Err(why) => fail content.save.invalid(why.clone()) }
+        for at in 0..resources.len() {
+            let (name, amount) = resources[at]
+            let key = (state.id, std.bytes.of_str(name))
+            if known.rows.contains(key) { fail content.save.invalid("duplicate state/base resource declaration ${state.id}/$name cannot be represented by the recorded (state, resource) key") }
+            known.rows.insert(key, (content.save.ordinal(at, "base resource ordinal exceeds u32")?, amount.to_i64() * content.parser.FIXED_SCALE))
+        }
+    }
+    known
+}
+
+priv const OCCUPATION: str = "active occupation definition list has a keyed entry"
+priv fn active_occupation(items: content.save.Fields) -> ActiveOccupationDefinitions fails { content.Failure } {
+    let resistance = items.words("resistance_modifiers", OCCUPATION)? ?? []
+    ActiveOccupationDefinitions { resistance, compliance: items.words("compliance_modifiers", OCCUPATION)? ?? [] }
+}
+
+priv fn country_resources_of(fields: content.save.Fields) -> CountryResources fails { content.Failure } {
+    let out = CountryResources { origin_states: [], origins: [], rights_origins: [], delivery_routes: std.BTreeMap.new(), building_overrides: [] }
+    for at in 0..fields.len() {
+        let item = fields.items[at]
+        if item.has_key(b"origin") {
+            let origin = saved_origin(fields.inside(at)?)?
+            if origin.state is .Some(state) { out.origin_states.push(state) }
+            out.origins.push(origin)
+        } else if item.has_key(b"extra_resource_origin") {
+            let inside = fields.inside(at)?
+            let origin = saved_origin(inside.required_block("origin")?)?
+            out.rights_origins.push((origin, inside.required("giver")?))
+        } else if item.has_key(b"delivery_routes") {
+            let routes = fields.inside(at)?
+            for place in 0..routes.len() {
+                let receiver = routes.filled_key_at(place, "shared delivery route lacks a receiver tag")?.to_vec()
+                let ends = routes.inside(place)?
+                let from_state: Option<u32> = ends.int("from_state")?
+                content.save.insert_unique(mut out.delivery_routes, receiver, SavedDeliveryRoute { from_state, to_state: ends.int("to_state")? }, "duplicate shared delivery route receiver")?
+            }
+        } else if item.has_key(b"modify_building_resources") {
+            let overrides = fields.inside(at)?
+            for place in 0..overrides.len() {
+                let building = overrides.filled_key_at(place, "building resource override lacks a building")?.to_vec()
+                let inside = overrides.inside(place)?
+                let elements: Vec<(i32, content.parser.Decimal)> = []
+                for index in 0..inside.len() {
+                    let resource: i32 = content.save.integer(inside.key_at(index, "building resource override lacks a resource index")?)?
+                    elements.push((resource, inside.decimal_at(index)?))
+                }
+                out.building_overrides.push((building, elements))
+            }
+        }
+    }
+    out
+}
+priv fn saved_origin(fields: content.save.Fields) -> SavedOrigin fails { content.Failure } {
+    let convoys = content.save.economy.convoy_counts(fields)?
+    let state: Option<u32> = .None
+    let own: Option<content.parser.Decimal> = .None
+    let lost: Option<content.parser.Decimal> = .None
+    let request: Option<i32> = .None
+    let efficiency: Option<content.parser.Decimal> = .None
+    let route: Option<SavedRoute> = .None
+    let rights: Vec<(Vec<u8>, Vec<u8>)> = []
+    for at in 0..fields.len() {
+        let item = fields.items[at]
+        if item.has_key(b"state") {
+            state = .Some(fields.int_at(at)?)
+        } else if item.has_key(b"efficiency") {
+            // The first is that of the convoys' client, the second the origin's own.
+            let value = fields.decimal_at(at)?
+            if own is .None { own = .Some(value) } else if efficiency is .None { efficiency = .Some(value) } else { fail content.save.invalid("resource origin writes three efficiencies") }
+        } else if item.has_key(b"efficiency_due_to_lost_convoys") {
+            lost = .Some(fields.decimal_at(at)?)
+        } else if item.has_key(b"request") {
+            let amount: i32 = fields.int_at(at)?
+            if request is .Some(_) { fail content.save.invalid("resource origin writes two requests") }
+            request = .Some(amount)
+        } else if item.has_key(b"delivery_route") {
+            route = .Some(saved_route(fields.inside(at)?)?)
+        } else if item.has_key(b"given_resource_rights") {
+            let given = fields.inside(at)?
+            for place in 0..given.len() {
+                given.unnamed(place, "a resource right is keyed")?
+                let pair = given.inside(place)?
+                if pair.len() != 2 { fail content.save.invalid("a resource right is not a resource and a holder") }
+                if pair.items[0].key is .Some(_) || pair.items[1].key is .Some(_) { fail content.save.invalid("a resource right's parts are keyed") }
+                let resource = pair.scalar_at(0)?.to_vec()
+                rights.push((resource, pair.scalar_at(1)?.to_vec()))
+            }
+        }
+    }
+    SavedOrigin { state, client_efficiency: [own, lost], convoys, request, efficiency, route, rights }
+}
+priv fn saved_route(fields: content.save.Fields) -> SavedRoute fails { content.Failure } {
+    let kind: u32 = fields.int("type")? ?? 0
+    SavedRoute {
+        kind: kind.to_u8()
+        from_state: fields.int("from_state")?
+        to_state: fields.int("to_state")?
+        from_port: fields.int("from_port")?
+        to_port: fields.int("to_port")?
+        land_path: fields.integers("land_path")?
+        naval_path: fields.integers("naval_path")?
+    }
+}
+
+priv fn fixed(items: content.save.Fields, key: str) -> content.parser.Decimal fails { content.Failure } { content.save.needed(items.decimal(key)?, "save lacks $key")? }
+priv fn or_zero(items: content.save.Fields, key: str) -> content.parser.Decimal fails { content.Failure } { items.decimal(key)? ?? content.save.zero() }
+
+priv fn production(country: [u8], queue_ordinal: u32, items: content.save.Fields) -> Production fails { content.Failure } {
+    Production {
+        id: items.required_handle("id", "production line lacks id")?
+        country: country.to_vec()
+        queue_ordinal
+        active_factories: items.int("active_factories")? ?? 0
+        cost: fixed(items, "cost")?
+        speed: or_zero(items, "speed")?
+        produced: or_zero(items, "produced")?
+        priority: items.required_int("priority")?
+        amount: items.required_int("amount")?
+        created_date: items.required_date("created_date")?
+    }
+}
+priv fn railway(country: [u8], ordinal: u32, items: content.save.Fields) -> RailwayConstruction fails { content.Failure } {
+    let route: Vec<u32> = []
+    if items.block("rail_way")? is .Some(list) {
+        for at in 0..list.len() {
+            list.unnamed(at, "railway route contains a keyed entry")?
+            route.push(list.int_at(at)?)
+        }
+    }
+    RailwayConstruction {
+        production: production(country, ordinal, items)?
+        base_level: items.required_int("base")?
+        target_level: items.required_int("target")?
+        cancelled: items.flag("cancel")?
+        current_segment: items.required_int("current_province")?
+        remaining_cost: fixed(items, "remaining_hours")?
+        route
+    }
+}
+priv fn building_line(country: [u8], ordinal: u32, items: content.save.Fields) -> BuildingConstruction fails { content.Failure } {
+    let own = production(country, ordinal, items)?
+    let target = items.required_block("building")?
+    let repair_levels: Option<i32> = items.int("to_repair")?
+    if repair_levels is .Some(levels) && levels <= 0 { fail content.save.invalid("native construction serializer emits only positive to_repair") }
+    BuildingConstruction { production: own, building_type: target.required("template")?, target_location: target.required_int("location")?, target_country: target.bytes("country")?, repair_levels }
+}
+priv fn optional_reference(items: content.save.Fields, key: str) -> Option<u64> fails { content.Failure } {
+    if items.value(key)? is .Some(value) { .Some(content.save.null_permitted_handle(value)?) } else { .None }
+}
+priv fn construction_lines(country: [u8], lines: content.save.Fields, mut pack: Pack) fails { content.Failure } {
+    for at in 0..lines.len() {
+        let ordinal = content.save.ordinal(at, "construction ordinal exceeds u32")?
+        let fields = lines.inside(at)?
+        if lines.items[at].has_key(b"building") {
+            let row = building_line(country, ordinal, fields)?
+            content.save.insert_unique(mut pack.building_construction, row.production.id, row, "duplicate full building construction handle")?
+        } else if lines.items[at].has_key(b"rail_way") {
+            let row = railway(country, ordinal, fields)?
+            content.save.insert_unique(mut pack.railway_construction, row.production.id, row, "duplicate full railway construction handle")?
+        } else if lines.items[at].has_key(b"railway_gun") {
+            let id = optional_reference(fields, "id")?
+            pack.railway_gun_repairs.push(RailwayGunRepair { id, country: country.to_vec(), queue_ordinal: ordinal, railway_gun: optional_reference(fields, "railway_gun")? })
+        } else {
+            fail content.save.invalid("unsupported saved construction line kind; queue order cannot be compared")
+        }
+    }
+}
+
+priv fn manpower(items: content.save.Fields, key: str) -> Vec<Manpower> fails { content.Failure } {
+    let rows: Vec<Manpower> = []
+    if items.block(key)? is .Some(inside) { append_manpower(inside, mut rows)? }
+    rows
+}
+pub fn append_manpower(items: content.save.Fields, mut rows: Vec<Manpower>) fails { content.Failure } {
+    for at in 0..items.len() {
+        if !items.items[at].has_key(b"value") { fail content.save.invalid("unexpected serialized manpower entry") }
+        let fields = items.inside(at)?
+        let amount: i32 = fields.required_int("value")?
+        if amount <= 0 { fail content.save.invalid("native manpower serializer emits only positive amounts") }
+        rows.push(Manpower { source_country: fields.required("tag")?, amount })
+    }
+}
+
+priv fn occupation(country: [u8], items: content.save.Fields, mut pack: Pack) fails { content.Failure } {
+    let garrison_template = items.handle("division_template_id")?
+    let default_law = items.bytes("default_law")?
+    let scopes = items.block("occupation")? ?? content.save.Fields { items: [] }
+    let occupied: Vec<Vec<u8>> = []
+    for at in 0..scopes.len() { occupied.push(scopes.filled_key_at(at, "occupation lacks target tag")?.to_vec()) }
+    if pack.occupation_settings.contains(country.to_vec()) { fail content.save.invalid("duplicate occupation settings country") }
+    let settings = OccupationSettings { country: country.to_vec(), garrison_template, default_law, occupied, group_laws: std.BTreeMap.new() }
+    pack.country_reserve_manpower.insert(country.to_vec(), manpower(items, "foreign_manpower")?)
+    let seen: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for at in 0..scopes.len() {
+        let tag = scopes.filled_key_at(at, "occupation lacks target tag")?
+        if !seen.insert(tag.to_vec()) { fail content.save.invalid("duplicate occupied country scope") }
+        let fields = scopes.inside(at)?
+        pack.occupation_definitions.insert((country.to_vec(), tag.to_vec()), active_occupation(fields)?)
+        settings.group_laws.insert(tag.to_vec(), fields.bytes("occupation_law")?)
+        if fields.block("occupation_law_list")? is .Some(laws) {
+            for place in 0..laws.len() {
+                let state: u32 = content.save.integer(laws.key_at(place, "occupation law lacks raw state key")?)?
+                let row = StateOccupationLaw { controller: country.to_vec(), occupied: tag.to_vec(), state, law: laws.scalar_at(place)?.to_vec() }
+                content.save.insert_unique(mut pack.state_occupation_laws, (country.to_vec(), tag.to_vec(), state), row, "duplicate controller/occupied/state occupation law")?
+            }
+        }
+        if fields.block("state_garrison_data")? is .Some(garrisons) {
+            for place in 0..garrisons.len() {
+                let state: u32 = content.save.integer(garrisons.key_at(place, "garrison lacks state key")?)?
+                if state == 0 { fail content.save.invalid("saved garrison state must be positive") }
+                let row = state_garrison(country, tag, state, garrisons.inside(place)?)?
+                content.save.insert_unique(mut pack.state_garrisons, (country.to_vec(), state), row, "duplicate controller/state garrison across occupied scopes")?
+            }
+        }
+    }
+    pack.occupation_settings.insert(country.to_vec(), settings)
+}
+priv fn state_garrison(country: [u8], occupied: [u8], state: u32, fields: content.save.Fields) -> StateGarrison fails { content.Failure } {
+    let required_manpower: i32 = fields.int("army_manpower_need")? ?? 0
+    let strength_ratio = or_zero(fields, "strength_ratio")?
+    let garrison_required = or_zero(fields, "garrison_required")?
+    let serialized_flag = fields.flag("suppression")?
+    let held = manpower(fields, "manpower_pool")?
+    let equipment = content.save.production.pool(fields, "equipment")?
+    let equipment_need: Option<Vec<(Vec<u8>, content.parser.Decimal)>> = .None
+    if fields.block("equipment_need")? is .Some(needs_of) {
+        let list: Vec<(Vec<u8>, content.parser.Decimal)> = []
+        for at in 0..needs_of.len() {
+            let name = needs_of.filled_key_at(at, "garrison requirement lacks equipment name")?.to_vec()
+            list.push((name, needs_of.decimal_at(at)?))
+        }
+        equipment_need = .Some(list)
+    }
+    StateGarrison { controller: country.to_vec(), occupied: occupied.to_vec(), state, required_manpower, strength_ratio, garrison_required, serialized_flag, manpower: held, equipment, equipment_need }
+}
+
+/// Puts the buildings of one place to the others of their kind, under the key that `key` makes of their type.
+priv fn buildings<K: std.Ord + std.Clone>(location: u32, fields: content.save.Fields, mut all: std.BTreeMap<K, Building>, key: ([u8]) -> K) fails { content.Failure } {
+    let .Some(items) = fields.block("buildings")? else { return }
+    for at in 0..items.len() {
+        let name = items.filled_key_at(at, "saved building lacks type")?
+        let inside = items.inside(at)?
+        let row = Building {
+            location
+            building_type: name.to_vec()
+            ordinal: content.save.ordinal(at, "building ordinal exceeds u32")?
+            level: inside.required_int("level")?
+            healthy_level: inside.required_int("healthy_levels")?
+            partial_health: fixed(inside, "partial_health")?
+        }
+        content.save.insert_unique(mut all, key(name), row, "duplicate scoped building type")?
+    }
+}
+
+priv fn state_resistance(state: u32, fields: content.save.Fields) -> StateResistance fails { content.Failure } {
+    let country = fields.bytes("occupied_country_tag")?
+    let level = or_zero(fields, "resistance")?
+    let speed = or_zero(fields, "resistance_speed")?
+    let target = or_zero(fields, "resistance_target")?
+    let compliance = or_zero(fields, "compliance")?
+    let compliance_speed = or_zero(fields, "compliance_speed")?
+    let active = fields.flag("operational_status")?
+    let added: Vec<AddedResistanceTarget> = []
+    if fields.block("added_resistance_targets")? is .Some(list) {
+        for at in 0..list.len() {
+            let entry = list.inside(at)?
+            added.push(AddedResistanceTarget { amount: or_zero(entry, "amount")?, controller: entry.bytes("controller")?, occupied: entry.bytes("occupied")?, tooltip: entry.bytes("tooltip")? })
+        }
+    }
+    StateResistance { state, country, level, speed, target, compliance, compliance_speed, active, added, definitions: active_occupation(fields)? }
+}
+
+priv fn read_country(country: [u8], fields: content.save.Fields, mut pack: Pack) fails { content.Failure } {
+    if fields.block("production")? is .Some(lines) && lines.block("general_lines")? is .Some(general) { construction_lines(country, general, mut pack)? }
+    if fields.block("occupation_status")? is .Some(status) { occupation(country, status, mut pack)? }
+    buildings(0, fields, mut pack.country_buildings, { name => (country.to_vec(), name.to_vec()) })?
+    if fields.block("resources")? is .Some(held) { pack.country_resources.insert(country.to_vec(), country_resources_of(held)?) }
+    if fields.bytes("last_collaborated_surrender_recipient")? is .Some(recipient) { pack.surrender_recipients.insert(country.to_vec(), recipient) }
+    if fields.block("collaboration")? is .Some(outer) && outer.block("collaboration")? is .Some(targets) {
+        for at in 0..targets.len() {
+            let target = targets.filled_key_at(at, "collaboration lacks target country")?.to_vec()
+            let row = CountryCollaboration { source: country.to_vec(), target: target.clone(), progress: fixed(targets.inside(at)?, "value")? }
+            content.save.insert_unique(mut pack.country_collaboration, (country.to_vec(), target), row, "duplicate country collaboration pair")?
+        }
+    }
+}
+priv fn read_state(state: u32, fields: content.save.Fields, mut pack: Pack) fails { content.Failure } {
+    buildings(state, fields, mut pack.state_buildings, { name => (state, name.to_vec()) })?
+    if fields.block("resources")? is .Some(held) {
+        for at in 0..held.len() {
+            let name = held.key_at(at, "state resource lacks a name")?.to_vec()
+            content.save.insert_unique(mut pack.state_resources, (state, name), held.decimal_at(at)?, "duplicate saved state resource")?
+        }
+    }
+    let modifiers = content.save.governance.parse_dynamic_modifiers(fields)?
+    if modifiers.len() > 0 { pack.state_dynamic_modifiers.insert(state, modifiers) }
+    if fields.block("resistance")? is .Some(inside) { content.save.insert_unique(mut pack.state_resistance, state, state_resistance(state, inside)?, "duplicate saved state resistance")? }
+}
+pub fn read(root: content.save.Fields, countries: content.save.countries.CountriesView) -> Pack fails { content.Failure } {
+    let pack = Pack {
+        state_buildings: std.BTreeMap.new()
+        province_buildings: std.BTreeMap.new()
+        country_buildings: std.BTreeMap.new()
+        building_construction: std.BTreeMap.new()
+        railway_construction: std.BTreeMap.new()
+        railway_gun_repairs: []
+        occupation_settings: std.BTreeMap.new()
+        state_occupation_laws: std.BTreeMap.new()
+        state_garrisons: std.BTreeMap.new()
+        country_reserve_manpower: std.BTreeMap.new()
+        state_resistance: std.BTreeMap.new()
+        occupation_definitions: std.BTreeMap.new()
+        country_collaboration: std.BTreeMap.new()
+        surrender_recipients: std.BTreeMap.new()
+        state_resources: std.BTreeMap.new()
+        state_dynamic_modifiers: std.BTreeMap.new()
+        country_resources: std.BTreeMap.new()
+    }
+    countries.require()?
+    for index in 0..countries.len() {
+        let tag = content.save.filled_key(countries.at(index), "construction country has no tag")?
+        read_country(tag, content.save.block_of(countries.at(index).value)?, mut pack)?
+    }
+    let states = root.required_block("states")?
+    for at in 0..states.len() {
+        let state: u32 = content.save.integer(states.key_at(at, "construction state lacks id")?)?
+        read_state(state, states.inside(at)?, mut pack)?
+    }
+    let provinces = root.required_block("provinces")?
+    for at in 0..provinces.len() {
+        let province: u32 = content.save.integer(provinces.key_at(at, "construction province lacks id")?)?
+        buildings(province, provinces.inside(at)?, mut pack.province_buildings, { name => (province, name.to_vec()) })?
+    }
+    for id in pack.building_construction.keys_cloned() { if pack.railway_construction.contains(id) { fail content.save.invalid("construction families share a full native handle") } }
+    pack
+}

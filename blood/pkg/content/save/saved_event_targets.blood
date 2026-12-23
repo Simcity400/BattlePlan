@@ -9,3 +9,36 @@ pub struct Target {
     pub present: u16
     pub extra_keys: Vec<Vec<u8>>
 }
+
+/// What a target may point at, in the order of its bits in `Target.present`: the recorded rows use the same.
+priv const KINDS: [str; 10] = ["character", "operation", "ace", "unit", "industrial_organisation", "purchase_contract", "raid_instance", "project", "faction", "strategic_region"]
+priv const CHARACTER: u64 = 0
+priv const AREA: u64 = 9
+
+pub fn read(items: content.save.Fields) -> Vec<Target> fails { content.Failure } {
+    let targets: Vec<Target> = []
+    for at in items.places("saved_event_target") { targets.push(target(items.inside(at)?)?) }
+    targets
+}
+priv fn target(fields: content.save.Fields) -> Target fails { content.Failure } {
+    let extra_keys: Vec<Vec<u8>> = []
+    for at in 0..fields.len() {
+        let key = fields.key_at(at, "keyless saved event target field")?
+        let known = key == b"name" || key == b"state" || key == b"country"
+        for kind in KINDS { known = known || key == std.bytes.of_str(kind).view_of() }
+        if !known { extra_keys.push(key.to_vec()) }
+    }
+    let present: u16 = 0
+    let character: u32 = 0
+    for kind in 0..KINDS.len() {
+        let .Some(value) = fields.value(KINDS[kind])? else { continue }
+        if kind == AREA {
+            let _: i32 = content.save.integer(content.save.scalar(value)?)?
+        } else {
+            let reference = content.save.null_permitted_handle(value)?
+            if kind == CHARACTER { character = (reference >> 32).to_u32() }
+        }
+        present = present | (1u64 << kind).to_u16()
+    }
+    Target { name: fields.bytes("name")? ?? [], state: fields.int("state")? ?? 0, country: fields.bytes("country")?, character, present, extra_keys }
+}

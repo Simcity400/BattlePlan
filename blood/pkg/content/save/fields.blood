@@ -15,6 +15,7 @@ pub fn needed<T>(move found: Option<T>, why: str) -> T fails { content.Failure }
 pub trait Whole { fn whole(text: str) -> Self fails { std.Malformed, std.Overflow } }
 impl Whole for i8 { fn whole(text: str) -> i8 fails { std.Malformed, std.Overflow } { std.num.parse_i8(text)? } }
 impl Whole for u8 { fn whole(text: str) -> u8 fails { std.Malformed, std.Overflow } { std.num.parse_u8(text)? } }
+impl Whole for i16 { fn whole(text: str) -> i16 fails { std.Malformed, std.Overflow } { std.num.parse_i16(text)? } }
 impl Whole for i32 { fn whole(text: str) -> i32 fails { std.Malformed, std.Overflow } { std.num.parse_i32(text)? } }
 impl Whole for u32 { fn whole(text: str) -> u32 fails { std.Malformed, std.Overflow } { std.num.parse_u32(text)? } }
 impl Whole for i64 { fn whole(text: str) -> i64 fails { std.Malformed, std.Overflow } { std.num.parse_i64(text)? } }
@@ -61,11 +62,13 @@ pub fn Fields.places(fields: Fields, key: str) -> Vec<u64> {
     for at in 0..fields.items.len() { if fields.items[at].has_key(key) { found.push(at) } }
     found
 }
-pub fn Fields.value(fields: Fields, key: str) -> Option<view content.parser.Value> from { fields } fails { content.Failure } {
+pub fn Fields.value(fields: Fields, key: str) -> Option<view content.parser.Value> from { fields } fails { content.Failure } { fields.named(key)? }
+/// As `value`, for a key that is not known in advance and may be any bytes.
+pub fn Fields.named(fields: Fields, key: [u8]) -> Option<view content.parser.Value> from { fields } fails { content.Failure } {
     let found: Option<u64> = .None
     for at in 0..fields.items.len() {
         if fields.items[at].has_key(key) {
-            if found is .Some(_) { fail invalid("duplicate save field $key") }
+            if found is .Some(_) { fail invalid("duplicate save field ${std.text.from_utf8_lossy(key)}") }
             found = .Some(at)
         }
     }

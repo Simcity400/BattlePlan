@@ -6,3 +6,22 @@ pub struct PatrolMissionFields {
     pub progress: Option<content.parser.Decimal>
     pub chance: Option<content.parser.Decimal>
 }
+
+pub fn read(countries: content.save.countries.CountriesView, keys: [Vec<u8>; 3]) -> std.BTreeMap<u64, PatrolMissionFields> fails { content.Failure } {
+    if keys[0].len() == 0 || keys[1].len() == 0 || keys[2].len() == 0 || keys[0] == keys[1] || keys[0] == keys[2] || keys[1] == keys[2] { fail content.save.invalid("patrol mission save keys unavailable or aliased") }
+    let missions: std.BTreeMap<u64, PatrolMissionFields> = std.BTreeMap.new()
+    content.save.naval_missions.each_task_force(countries) { id, task =>
+        let mission = content.save.naval_missions.mission_of(task)?
+        let target: Option<u64> = .None
+        if mission.named(keys[0])? is .Some(value) { target = .Some(content.save.typed_handle(value)?) }
+        let progress = word(mission, keys[1])?
+        let chance = word(mission, keys[2])?
+        content.save.insert_unique(mut missions, id, PatrolMissionFields { target, progress, chance }, "duplicate full task force in patrol mission save view")?
+    }?
+    missions
+}
+priv fn word(mission: content.save.Fields, key: [u8]) -> Option<content.parser.Decimal> fails { content.Failure } {
+    let value = content.save.naval_missions.found_decimal(mission, key)?
+    if value is .Some(own) && own.raw == 0 { fail content.save.invalid("saved patrol word explicitly zero") }
+    value
+}

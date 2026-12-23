@@ -44,3 +44,123 @@ pub struct ChildFront {
     pub segment_start: i32
     pub segment_end: i32
 }
+
+/// The low half of the handle of an orders group, and of a front.
+priv const GROUP: u32 = 53
+priv const FRONT: u32 = 66
+
+pub fn Tables.new() -> Tables { Tables { orders: std.BTreeMap.new(), fronts: std.BTreeMap.new(), colors: std.BTreeMap.new(), group_names: std.BTreeMap.new(), group_orders: std.BTreeMap.new() } }
+
+/// Adds the plans of one country.
+pub fn Tables.country(mut tables: Tables, country: content.save.Fields) fails { content.Failure } {
+    let .Some(theatres) = country.block("theatres")? else { return }
+    for at in theatres.places("theatre") {
+        let theatre = theatres.inside(at)?
+        for place in 0..theatre.len() {
+            let item = theatre.items[place]
+            if item.has_key(b"front") {
+                let fields = theatre.inside(place)?
+                let handle = fields.object_id()?
+                if handle.to_u32() != FRONT { fail content.save.invalid("saved front has wrong reference type") }
+                content.save.insert_unique(mut tables.fronts, handle, front_of(fields)?, "duplicate saved front reference")?
+            } else if item.has_key(b"orders_group") || item.has_key(b"field_marshal_group") {
+                tables.group(theatre.inside(place)?)?
+            }
+        }
+    }
+}
+priv fn front_of(items: content.save.Fields) -> Front fails { content.Failure } {
+    let front = Front { section_ids: [], section_ends: [], pairs: [] }
+    for at in items.places("section") {
+        let section = items.inside(at)?
+        let own: i32 = section.required_int("id")?
+        let id = own.to_u32()
+        if front.section_ids.contains(id) { fail content.save.invalid("duplicate saved front section") }
+        let pairs = section.integers("sorted_pairs")?
+        if pairs.len() % 2 != 0 { fail content.save.invalid("saved front has incomplete province pair") }
+        front.section_ids.push(id)
+        for pair in pairs { front.pairs.push(pair) }
+        front.section_ends.push(content.save.ordinal(front.pairs.len(), "saved front pair count overflow")?)
+    }
+    front
+}
+priv fn Tables.group(mut tables: Tables, group: content.save.Fields) fails { content.Failure } {
+    let handle = group.object_id()?
+    if handle.to_u32() != GROUP { fail content.save.invalid("saved plan group has wrong reference type") }
+    let color: Option<Vec<u32>> = .None
+    if group.value("color")? is .Some(_) { color = .Some(group.integers("color")?) }
+    if color is .Some(parts) {
+        let valid = parts.len() == 3
+        for part in parts { valid = valid && part <= 255 }
+        if !valid { fail content.save.invalid("saved group RGB color invalid") }
+    }
+    content.save.insert_unique(mut tables.colors, handle, color, "duplicate saved plan group")?
+    tables.group_names.insert(handle, group.bytes("name")?)
+    for at in 0..group.len() {
+        let instances = group.items[at].has_key(b"order_instance")
+        let fallbacks = group.items[at].has_key(b"fallback")
+        if !instances && !fallbacks && !group.items[at].has_key(b"virtual_fallback") { continue }
+        let items = group.inside(at)?
+        let instance: u32 = items.required_int("instance_id")?
+        if instances || fallbacks {
+            let lists: [Vec<u32>; 2] = tables.group_orders.remove(handle) ?? [[], []]
+            lists[if instances { 0 } else { 1 }].push(instance)
+            tables.group_orders.insert(handle, lists)
+        }
+        content.save.insert_unique(mut tables.orders, (handle, instance), order_of(items)?, "duplicate saved plan order")?
+    }
+}
+priv fn order_of(items: content.save.Fields) -> Order fails { content.Failure } {
+    let assigned = items.handles("scheduled_member")?
+    let order_type: i32 = items.int("type")? ?? 0
+    let front = items.handle("root_front")?
+    let section: i32 = items.int("root_section")? ?? 0
+    let segment_start: Option<i32> = items.int("sorted_pairs_from")?
+    let segment_end: Option<i32> = items.int("sorted_pairs_to")?
+    let blitz = items.flag("blitz")?
+    let withdraw = items.flag("withdraw")?
+    let fallback = items.flag("fallback")?
+    let virtual_order = items.flag("virtual_order")?
+    let route_is_ok = items.flag("route_is_ok")?
+    let has_child = items.boolean("manage_child_sections")?
+    let children = child_fronts(items)?
+    let owner_override = items.handle("owner")? ?? 0
+    let successors: Vec<u32> = []
+    for at in items.places("order_children") { successors.push(items.int_at(at)?) }
+    let names: [Vec<u8>; 6] = [items.bytes("prefix")? ?? [], items.bytes("operation")? ?? [], items.bytes("first")? ?? [], items.bytes("second")? ?? [], items.bytes("unique")? ?? [], items.bytes("postfix")? ?? []]
+    let preparation = items.decimal("time")?
+    let invasion_transports: Option<i32> = .None
+    if order_type == 3 { invasion_transports = .Some(items.required_block("convoys")?.required_int("convoys")?) }
+    Order {
+        front
+        section: section.to_u32()
+        segment_start
+        segment_end
+        blitz
+        withdraw
+        fallback
+        virtual_order
+        route_is_ok
+        has_child
+        child_fronts: children
+        owner_override
+        assigned
+        order_type
+        successors
+        names
+        preparation
+        invasion_transports
+    }
+}
+priv fn child_fronts(items: content.save.Fields) -> Vec<ChildFront> fails { content.Failure } {
+    let fronts: Vec<ChildFront> = []
+    let .Some(saved) = items.block("child_front_ratios")? else { return fronts }
+    for at in 0..saved.len() {
+        saved.unnamed(at, "saved child_front_ratios entry is not anonymous")?
+        let fields = saved.inside(at)?
+        let group = fields.required_handle("group", "saved child front lacks group")?
+        if group.to_u32() != GROUP { fail content.save.invalid("saved child front group has wrong reference type") }
+        fronts.push(ChildFront { group, segment_start: fields.required_int("pair_section_start")?, segment_end: fields.required_int("pair_section_end")? })
+    }
+    fronts
+}
