@@ -73,9 +73,9 @@ test "an answer from an earlier place is counted, and compared with the next rea
         assert engine.memory.Memory.word(0x1ff8, 8) is .Some(0x0807_0605_0403_0201)
         assert engine.memory.Memory.word(0x2000, 8) is .Some(0x100f_0e0d_0c0b_0a09)
         assert engine.memory.Memory.word(0x2000, 2) is .Some(0x0a09)
-        assert Replay.told() == Told { reads: 4, exact: 1, carried: 3, confirmed: 0, changed_later: 0, open: 2, refused: 0 }
+        assert Replay.told() == Told { reads: 4, exact: 1, carried: 3, confirmed: 0, changed_later: 0, open: 2, refused: 0, refused_earlier: 0 }
         let _ = Replay.next()?
-        assert Replay.told() == Told { reads: 4, exact: 1, carried: 3, confirmed: 1, changed_later: 1, open: 0, refused: 0 }
+        assert Replay.told() == Told { reads: 4, exact: 1, carried: 3, confirmed: 1, changed_later: 1, open: 0, refused: 0, refused_earlier: 0 }
         assert engine.memory.Memory.word(0x2000, 2) is .Some(0x0af6)
         assert Replay.next()? is .None
     }
@@ -113,6 +113,86 @@ test "a read that the game refused is refused again, a part of it is a hole" {
     }
 }
 
+/// Three captures. The game refuses 8 bytes at the second one that were read at the first, and they are read
+/// again at the third.
+priv fn trace_with_refusal() -> Vec<u8> {
+    let block: Vec<u8> = []
+    push_step(mut block, 0, 102, -1, [], [], [])
+    push_step(mut block, 1, 8, 100, [], [engine.memory.Stretch { address: 0x7000, bytes: [i.to_u8() + 1 for i in 0u64..24] }], [])
+    push_step(mut block, 2, 8, 101, [], [engine.memory.Stretch { address: 0x7010, bytes: [0, 0] }], [(0x7008, 8), (0x7008, 16)])
+    push_step(mut block, 3, 101, 101, [], [], [])
+    push_step(mut block, 4, 8, 102, [], [engine.memory.Stretch { address: 0x700c, bytes: [0x80, 0, 0, 0] }], [])
+    push_step(mut block, 5, 101, 102, [], [], [])
+    file_of([block])
+}
+
+test "bytes of a read that the game refused are unknown until they are read again" {
+    provide { Replayed(File.open(trace_with_refusal())?) } {
+        let _ = Replay.next()?
+        assert engine.memory.Memory.word(0x7008, 8) is .Some(0x100f_0e0d_0c0b_0a09)
+        let _ = Replay.next()?
+        assert engine.memory.Memory.word(0x7008, 8) is .None
+        // More than what was refused is refused as well. What was read beside it is still known.
+        let more: [u8; 24] = [0; 24]
+        assert !engine.memory.Memory.copy(0x7000, mut more)
+        assert engine.memory.Memory.word(0x7000, 8) is .Some(0x0807_0605_0403_0201)
+        assert engine.memory.Memory.word(0x7010, 2) is .Some(0x1211)
+        assert Replay.told() == Told { reads: 5, exact: 2, carried: 1, confirmed: 0, changed_later: 0, open: 1, refused: 2, refused_earlier: 0 }
+        // At a later place the refusal is as old as an answer would be.
+        let _ = Replay.next()?
+        assert engine.memory.Memory.word(0x7008, 8) is .None
+        assert Replay.told().refused == 2 && Replay.told().refused_earlier == 1
+        let _ = Replay.next()?
+        assert engine.memory.Memory.word(0x700c, 4) is .Some(0x100f_0e8d)
+        assert Replay.next()? is .Some(_)
+    }
+}
+
+test "a refusal ends when some of its bytes are read again: the rest is a hole" {
+    for hole in [(0x7008u64, 8u64), (0x7008, 16), (0x7000, 16), (0x7008, 4)] {
+        provide { Replayed(File.open(trace_with_refusal())?) } {
+            for _ in 0u64..4 { let _ = Replay.next()? }
+            let to = Vec.zeroed_u8(hole.1)
+            assert !engine.memory.Memory.copy(hole.0, mut to[..])
+            assert Replay.told().refused == 0 && Replay.told().refused_earlier == 0
+            assert halt_text(try Replay.next()) == "not in the trace: ${hole.1} bytes at 0x${std.text.fmt_hex_u64(hole.0, 0)}, place 4, hour 102"
+        }
+    }
+}
+
+test "a read refused at one place and granted at the next does not hide a hole beside it" {
+    let block: Vec<u8> = []
+    push_step(mut block, 0, 102, -1, [], [], [])
+    push_step(mut block, 1, 8, 100, [], [], [(0x7008, 8)])
+    push_step(mut block, 2, 8, 101, [], [engine.memory.Stretch { address: 0x7008, bytes: [9, 0, 0, 0, 0, 0, 0, 0] }], [])
+    push_step(mut block, 3, 101, 101, [], [], [])
+    provide { Replayed(File.open(file_of([block]))?) } {
+        let _ = Replay.next()?
+        let _ = Replay.next()?
+        let to: [u8; 16] = [0; 16]
+        assert !engine.memory.Memory.copy(0x7000, mut to)
+        assert halt_text(try Replay.next()) == "not in the trace: 16 bytes at 0x7000, place 2, hour 101"
+    }
+}
+
+test "where one place holds bytes and a refusal of all of them, the bytes count" {
+    let block: Vec<u8> = []
+    push_step(mut block, 0, 102, -1, [], [], [])
+    push_step(mut block, 1, 8, 100, [], [engine.memory.Stretch { address: 0x7000, bytes: [1, 2, 3, 4] }], [(0x7000, 4), (0x7000, 8)])
+    push_step(mut block, 2, 101, 100, [], [], [])
+    for place in 1u64..3 {
+        provide { Replayed(File.open(file_of([block.clone()]))?) } {
+            for _ in 0..place { let _ = Replay.next()? }
+            assert engine.memory.Memory.word(0x7000, 4) is .Some(0x0403_0201)
+            assert engine.memory.Memory.word(0x7000, 8) is .None
+            assert Replay.told().refused + Replay.told().refused_earlier == 1
+            let more: [u8; 6] = [0; 6]
+            assert !engine.memory.Memory.copy(0x7000, mut more)
+            assert halt_text(try Replay.next()) == "not in the trace: 6 bytes at 0x7000, place $place, hour 100"
+        }
+    }
+}
+
 test "a cut or damaged trace is no trace" {
     let whole = small_trace()
     assert read_all(whole)? == 3
@@ -128,6 +208,13 @@ test "a cut or damaged trace is no trace" {
     push_step(mut backwards, 0, 102, -1, [], [], [])
     push_step(mut backwards, 1, 8, -1, [], [engine.memory.Stretch { address: std.u64.MAX - 3, bytes: [1] }], [])
     assert halt_text(try read_all(file_of([backwards]))) == "spans out of order"
+    for (kind, address, length) in [(8u32, 0x7000u64, 0u32), (8, 0, 8), (8, std.u64.MAX - 3, 8), (100, 0x7000, 8)] {
+        let refused: Vec<u8> = []
+        push_step(mut refused, 0, 102, -1, [], [], [])
+        push_step(mut refused, 1, 8, -1, [], [], [])
+        push_step(mut refused, 1, kind, -1, [], [], [(address, length)])
+        assert halt_text(try read_all(file_of([refused]))) == "a refused read that cannot be"
+    }
 }
 
 priv fn halt_text<T>(result: Result<T, Halt>) -> str {

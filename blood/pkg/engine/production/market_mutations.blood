@@ -3,9 +3,9 @@ namespace engine.production
 @derive(Copy)
 pub struct MarketMutations {}
 
-pub const MarketMutations.CONTRACT_REMOVAL_SITE: engine.memory.Field<MarketMutations, engine.memory.Place> = engine.memory.Field { offset: 0x1e }
-pub const MarketMutations.FUEL_LOST_SITE: engine.memory.Field<MarketMutations, engine.memory.Place> = engine.memory.Field { offset: 0x1d }
-pub const MarketMutations.FUEL_SENT_SITE: engine.memory.Field<MarketMutations, engine.memory.Place> = engine.memory.Field { offset: 0x4 }
+pub const MarketMutations.CONTRACT_REMOVAL_SITE: u64 = 30
+pub const MarketMutations.FUEL_LOST_SITE: u64 = 29
+pub const MarketMutations.FUEL_SENT_SITE: u64 = 4
 pub const MarketMutations.RETIRED_REFERENCE_ID: u32 = 0xfffe
 pub fn MarketMutations.sites() -> [MarketMutationsSite; 31] { sys.missing() }
 

@@ -33,11 +33,16 @@ pub struct Tables { priv tables: Vec<Table> }
 
 priv struct Table {
     entries: Vec<Entry>
-    /// Where each text key stands in `entries`.
+    /// Where the entry of each key stands in `entries`.
     texts: Map<Vec<u8>, u64>
+    others: Map<PlainKey, u64>
     /// What the metatable's `__index` is: `.Nil` for none.
     fallback: Value
 }
+
+/// A key that is no text: its kind, as native/script.c numbers them, and what tells it from others of that kind.
+@derive(Copy, Eq, Hash)
+priv struct PlainKey { kind: u8, bits: u64 }
 
 /// A global variable with every table that can be reached from it.
 pub struct Global {
@@ -77,14 +82,18 @@ pub fn Value.as_number(v: Value) -> Option<f64> {
     }
 }
 
-/// Whether both are the same key of a table. Only the script can tell that of opaque things.
-priv fn is_same(a: Value, b: Value) -> bool {
-    match a {
-        .Integer(_) | .Number(_) => (a.as_number() ?? 0.0) == (b.as_number() ?? std.f64.NAN)
-        .Boolean(x) => b is .Boolean(y) && x == y
-        .Table(x) => b is .Table(y) && x == y
-        .Text(x) => b is .Text(y) && x == y
-        .Nil | .Opaque(_) => false
+/// `.None` for texts and for what no table finds again: nil, NaN and opaque things, which only the script can tell apart.
+priv fn plain_key(key: Value) -> Option<PlainKey> {
+    match key {
+        .Boolean(held) => .Some(PlainKey { kind: if held { TRUE_VALUE } else { FALSE_VALUE }, bits: 0 })
+        .Table(id) => .Some(PlainKey { kind: TABLE, bits: id.at.to_u64() })
+        .Integer(_) | .Number(_) => {
+            let number = key.as_number() ?? std.f64.NAN
+            if number != number { return .None }
+            // 0.0 and -0.0 are one key.
+            .Some(PlainKey { kind: NUMBER, bits: if number == 0.0 { 0 } else { number.to_bits() } })
+        }
+        .Nil | .Text(_) | .Opaque(_) => .None
     }
 }
 
@@ -128,27 +137,31 @@ priv fn first_wrong(bytes: [u8]) -> str {
 pub fn Tables.new() -> Tables { Tables { tables: [] } }
 
 pub fn Tables.add(mut t: Tables) -> TableId {
-    t.tables.push(Table { entries: [], texts: Map.new(), fallback: .Nil })
+    t.tables.push(Table { entries: [], texts: Map.new(), others: Map.new(), fallback: .Nil })
     TableId { at: (t.tables.len() - 1).to_u32() }
 }
 
 /// Sets an entry without asking a metatable. A new key goes to the end; `Script.set_global` brings Lua's own order.
 pub fn Tables.put(mut t: Tables, table: TableId, move key: Value, move value: Value) {
-    let place = find(t.tables[table.at.to_u64()], key)
-    let entries = t.tables[table.at.to_u64()].entries.len()
-    if place < entries {
+    if place_of(t.tables[table.at.to_u64()], key) is .Some(place) {
         t.tables[table.at.to_u64()].entries[place].value = move value
         return
     }
-    if key is .Text(text) { t.tables[table.at.to_u64()].texts.insert(text.clone(), entries) }
-    t.tables[table.at.to_u64()].entries.push(Entry { key: move key, value: move value })
+    append(mut t.tables[table.at.to_u64()], move key, move value)
 }
 
-/// Where a key stands, or behind the last entry.
-priv fn find(table: Table, key: Value) -> u64 {
-    if key is .Text(text) { return table.texts.lookup(text) ?? table.entries.len() }
-    for n in 0..table.entries.len() { if is_same(table.entries[n].key, key) { return n } }
-    table.entries.len()
+priv fn place_of(table: Table, key: Value) -> Option<u64> {
+    if key is .Text(text) { return table.texts.lookup(text) }
+    let .Some(plain) = plain_key(key) else { return .None }
+    table.others.lookup(plain)
+}
+
+/// Adds an entry whose key the table doesn't have.
+priv fn append(mut table: Table, move key: Value, move value: Value) {
+    let place = table.entries.len()
+    if key is .Text(text) { table.texts.insert(text.clone(), place) }
+    if plain_key(key) is .Some(plain) { table.others.insert(plain, place) }
+    table.entries.push(Entry { key: move key, value: move value })
 }
 
 /// Which tables `Tables.take_from` has copied already.
@@ -169,7 +182,7 @@ pub fn Tables.take_from(mut t: Tables, from: Tables, value: Value, mut known: Co
     for entry in from.tables[id.at.to_u64()].entries {
         let key = t.take_from(from, entry.key, mut known)?
         let held = t.take_from(from, entry.value, mut known)?
-        t.put(copy, move key, move held)
+        append(mut t.tables[copy.at.to_u64()], move key, move held)
     }
     .Table(copy)
 }
@@ -179,11 +192,13 @@ pub fn Tables.entries(t: Tables, table: TableId) -> [Entry] from { t } { t.table
 /// The entry of a key, `.Nil` without one, without asking a metatable.
 pub fn Tables.raw_get(t: Tables, table: TableId, key: Value) -> Value {
     let own = t.tables[table.at.to_u64()]
-    let place = find(own, key)
-    if place < own.entries.len() { own.entries[place].value.clone() } else { .Nil }
+    if place_of(own, key) is .Some(place) { own.entries[place].value.clone() } else { .Nil }
 }
 
 pub fn Tables.raw_get_text(t: Tables, table: TableId, key: str) -> Value { t.raw_get(table, .Text(std.bytes.of_str(key))) }
+
+/// What the Rust app's library adds to an error that no script raised.
+priv const TRACEBACK: str = "\nstack traceback:\n\t[C]: in ?\n\t[C]: in ?"
 
 /// The entry of a key, or what the table's metatable offers instead. Fails where only running the script could tell.
 pub fn Tables.get_text(t: Tables, table: TableId, key: str) -> Value fails { Error } {
@@ -195,11 +210,15 @@ pub fn Tables.get_text(t: Tables, table: TableId, key: str) -> Value fails { Err
         match t.tables[at.at.to_u64()].fallback {
             .Nil => return .Nil
             .Table(next) => at = next
-            _ => fail Error { why: "runtime error: only the script can tell what '$key' is" }
+            .Boolean(_) | .Integer(_) | .Number(_) | .Opaque(.Thread) => fail Error { why: "runtime error: attempt to index a ${name_in_lua(t.tables[at.at.to_u64()].fallback)} value$TRACEBACK" }
+            .Text(_) | .Opaque(_) => fail Error { why: "runtime error: only the script can tell what '$key' is" }
         }
     }
-    fail Error { why: "runtime error: loop in gettable" }
+    fail Error { why: "runtime error: loop in gettable$TRACEBACK" }
 }
+
+/// Lua has one name for both kinds of number.
+priv fn name_in_lua(value: Value) -> str { if value is .Integer(_) { "number" } else { value.type_name() } }
 
 // The bytes between C and Blood. native/script.c describes them.
 priv const FALSE_VALUE: u8 = 1
@@ -218,7 +237,7 @@ priv fn unpack(bytes: [u8]) -> Global {
         while take_byte(bytes, mut at) != 0 {
             let key = take_value(bytes, mut at)
             let held = take_value(bytes, mut at)
-            tables.put(table, move key, move held)
+            append(mut tables.tables[table.at.to_u64()], move key, move held)
         }
         tables.tables[table.at.to_u64()].fallback = take_value(bytes, mut at)
     }

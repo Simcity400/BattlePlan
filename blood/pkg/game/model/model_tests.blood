@@ -18,3 +18,18 @@ test "the relations' numbers are those of the fixed words" {
     for (number, token) in wanted { assert token.id() == number }
     for number in game.model.diplomacy.PACT_TOKENS { assert game.values.fixed_tokens.FixedToken.of_id(number) is .Some(_) }
 }
+
+priv fn read(text: str) -> Option<str> { if game.model.naval_battle.decode_fleet_side("fl:$text|") is .Some(side) { .Some(side.names[0].clone()) } else { .None } }
+test "a byte written as a number has two digits of either case" {
+    assert read("%30%39%4a%4A%6f%6F%fF") == .None
+    assert read("%30%39%4a%4A%6f%6F") == .Some("09JJoo")
+    for wrong in ["%4", "%", "%4g", "%4G", "%4/", "%4:", "%4@", "%4`", "%g4"] { assert read(wrong) == .None }
+}
+
+test "a focus is on its last day until a whole day more is needed" {
+    assert game.model.focus.current_day(9, 100_000) == 1
+    assert game.model.focus.current_day(9, 100_001) == 2
+    assert game.model.focus.current_day(9, 200_000) == 2
+    assert game.model.focus.current_day(9, 0) == 1
+    assert game.model.focus.current_day(0xffff_ffff, 9_223_372_036_854_775_807) == 0xffff_ffff
+}

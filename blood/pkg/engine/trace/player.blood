@@ -1,5 +1,6 @@
 /// The game's memory from a trace. It answers by address and by place, whatever the order and the size of
 /// the reads: a reader at a place sees what the collector read there, else what it last read there before.
+/// A read that the game refused makes its bytes unknown from its place on, until some of them are read again.
 namespace engine.trace
 
 /// How the reads since the start were answered.
@@ -16,8 +17,10 @@ pub struct Told {
     pub changed_later: u64
     /// It never read the word again.
     pub open: u64
-    /// The game refused the collector the same read.
+    /// The game refused the collector the same read, or a part of it, at the same place.
     pub refused: u64
+    /// It did so at an earlier place, and the collector has read none of those bytes since.
+    pub refused_earlier: u64
 }
 
 /// Moves through the trace. `Replayed` provides it beside the memory.
@@ -85,7 +88,13 @@ struct Replaying {
     carried: Vec<u64>
     /// The spans of the place where we stand, in address order.
     here: Vec<Span>
-    refused: Map<u64, u64>
+    /// What the game refused at this place.
+    refused_here: Vec<Span>
+    /// What it refused at earlier places, as long as none of the bytes was read since: the address and the shortest
+    /// length refused there. A longer read from the same address contains it.
+    refused: std.BTreeMap<u64, u64>
+    /// At least the longest length in `refused`.
+    longest_refused: u64
     number: u64
     hour: i32
     /// The first read since the last place that the trace could not answer.
@@ -96,8 +105,8 @@ struct Replaying {
 priv fn Replaying.shared(move trace: File) -> Shared<Mutex<Replaying>> {
     Shared.new_mutex(Replaying {
         trace: move trace, ahead: .None, started: false, sites: Map.new(), pages: Map.new(), bytes: [], known: [], carried: []
-        here: [], refused: Map.new(), number: 0, hour: -1, hole: .None
-        told: Told { reads: 0, exact: 0, carried: 0, confirmed: 0, changed_later: 0, open: 0, refused: 0 }
+        here: [], refused_here: [], refused: std.BTreeMap.new(), longest_refused: 0, number: 0, hour: -1, hole: .None
+        told: Told { reads: 0, exact: 0, carried: 0, confirmed: 0, changed_later: 0, open: 0, refused: 0, refused_earlier: 0 }
     })
 }
 
@@ -113,7 +122,7 @@ priv fn Replaying.go_on(mut state: Replaying) -> Option<Step> fails { Halt } {
         state.ahead = state.trace.next()?
     }
     let .Some(step) = std.mem.replace(mut state.ahead, .None) else { return .None }
-    state.here.clear()
+    state.leave()
     state.number = step.number
     state.hour = step.hour
     state.apply(step)
@@ -130,7 +139,23 @@ priv fn Replaying.go_on(mut state: Replaying) -> Option<Step> fails { Halt } {
     .Some(move step)
 }
 
+/// The place is behind us: what the game refused there is now an older answer.
+priv fn Replaying.leave(mut state: Replaying) {
+    state.here.clear()
+    let refused = std.mem.replace(mut state.refused_here, [])
+    for span in refused {
+        if state.is_known(span) { continue }
+        let shortest = std.num.min(state.refused.get_cloned(span.address) ?? span.length, span.length)
+        state.refused.insert(span.address, shortest)
+        state.longest_refused = std.num.max(state.longest_refused, span.length)
+    }
+}
+
 priv fn Replaying.apply(mut state: Replaying, step: Step) {
+    for span in step.refused {
+        state.forget(span)
+        state.refused_here.push(span)
+    }
     let from: u64 = 0
     for span in step.spans {
         let done: u64 = 0
@@ -144,8 +169,35 @@ priv fn Replaying.apply(mut state: Replaying, step: Step) {
             done += length
         }
         state.here.push(span)
+        state.grant(span)
     }
-    for span in step.refused { state.refused.insert(span.address, span.length) }
+}
+
+/// The bytes are unknown from here on. Their values stay, because the next read of them is XORed onto them.
+priv fn Replaying.forget(mut state: Replaying, span: Span) {
+    let done: u64 = 0
+    while done < span.length {
+        let at = (span.address + done) % PAGE
+        let length = std.num.min(span.length - done, PAGE - at)
+        if state.pages.lookup((span.address + done) / PAGE) is .Some(page) {
+            for i in 0..length {
+                let byte = page * PAGE + at + i
+                state.known[byte / 64] &= ~(1u64 << (byte % 64))
+            }
+        }
+        done += length
+    }
+}
+
+/// The collector has read these bytes, so an earlier refusal of any of them no longer holds.
+priv fn Replaying.grant(mut state: Replaying, span: Span) {
+    if state.refused.is_empty() { return }
+    let over: Vec<u64> = []
+    let from = span.address.saturating_sub(state.longest_refused)
+    state.refused.for_each_range(.Included { value: from }, .Excluded { value: span.address + span.length }) { address, length =>
+        if address + length > span.address { over.push(address) }
+    }
+    for address in over { let _ = state.refused.remove(address) }
 }
 
 /// Where the page lies in our lists, new and unknown if need be.
@@ -192,8 +244,10 @@ priv fn Replaying.read(mut state: Replaying, address: u64, mut to: [u8]) -> bool
         }
         return true
     }
-    if state.was_refused(address, length) {
+    if state.is_refused_here(address, length) {
         state.told.refused += 1
+    } else if state.is_refused_earlier(address, length) {
+        state.told.refused_earlier += 1
     } else if state.hole is .None {
         state.hole = .Some(Span { address, length })
     }
@@ -235,10 +289,26 @@ priv fn Replaying.note_carried(mut state: Replaying, address: u64, length: u64) 
     }
 }
 
-/// Whether the game refused the collector some part of this range.
-priv fn Replaying.was_refused(state: Replaying, address: u64, length: u64) -> bool {
-    for i in 0..length {
-        if state.refused.lookup(address + i) is .Some(refused) { if refused <= length - i { return true } }
+/// Whether every byte is known. Of a refused read that is so when all of it was read at the same place as well,
+/// because the game changed in between: then the bytes count.
+priv fn Replaying.is_known(state: Replaying, span: Span) -> bool {
+    let bytes = Vec.zeroed_u8(span.length)
+    state.fill(span.address, mut bytes[..])
+}
+
+/// Whether the game refused the collector a read inside this range at the place where we stand.
+priv fn Replaying.is_refused_here(state: Replaying, address: u64, length: u64) -> bool {
+    for span in state.refused_here {
+        if span.address >= address && span.address + span.length <= address + length && !state.is_known(span) { return true }
     }
     false
+}
+
+/// The same for the earlier places.
+priv fn Replaying.is_refused_earlier(state: Replaying, address: u64, length: u64) -> bool {
+    let inside = false
+    state.refused.for_each_range(.Included { value: address }, .Excluded { value: address + length }) { from, refused =>
+        if from + refused <= address + length { inside = true }
+    }
+    inside
 }

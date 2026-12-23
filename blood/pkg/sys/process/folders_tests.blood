@@ -33,3 +33,10 @@ test "the user's own folders are known before the app has made them" {
 test "the program's own folders come from its environment" {
     provide { std.sys.Host } { assert Folders.from_env() == Folders.locate(Layout.current(), { name => std.sys.Env.var(name) }) }
 }
+
+test "another cache leaves the captures with the data" {
+    let root = if Layout.current() is .Windows { "C:\\one" } else { "/one" }
+    let folders = Folders.under(root, root).with_cache("$root/two")
+    assert folders.cache()? == "$root/two"
+    assert folders.captures()? == Folders.under(root, root).captures()?
+}

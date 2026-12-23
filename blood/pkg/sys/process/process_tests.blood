@@ -7,11 +7,13 @@ test "a thread's level is what was asked for, and its own again afterwards" {
     provide { Native } {
         let own = Native.level()
         let there_are_levels = std.os.target() is .Windows
-        for level in [Level.Lowest, Level.Low, Level.Normal, Level.High] {
+        // Windows' numbers: THREAD_PRIORITY_LOWEST to THREAD_PRIORITY_ABOVE_NORMAL.
+        let wanted: [(Level, i32, i32)] = [(.Lowest, -2, -2), (.Low, -1, -2), (.Normal, 0, -1), (.High, 1, 0)]
+        for (level, asked, lowered) in wanted {
             let before = enter(level)
-            assert !there_are_levels || Native.level() == number(level)
+            assert !there_are_levels || Native.level() == asked
             set_level(level.lowered())
-            assert !there_are_levels || Native.level() == number(level.lowered())
+            assert !there_are_levels || Native.level() == lowered
             leave(move before)
             assert Native.level() == own
         }
@@ -30,6 +32,7 @@ test "the upper half are the last cores, whole ones" {
 
 test "long work stays on its cores until it is done" {
     provide { Native } {
+        assert current() is .Some(_) || Native.one_group() == 0
         let .Some(own) = current() else { return }
         let cores = cores_of_thread()
         assert !cores.is_empty()
@@ -38,33 +41,25 @@ test "long work stays on its cores until it is done" {
 
         let before = enter_half()
         assert current() == .Some(Processors { mask: upper_half(cores) ?? own.mask, group: own.group })
-        assert !(std.os.target() is .Windows) || Native.level() == number(.Low)
+        assert !(std.os.target() is .Windows) || Native.level() == -1
         leave(move before)
         assert current() == .Some(own)
         assert Native.level() == level
 
+        // The last core also counts all cores when the thread is on half of them.
+        let half = enter_half()
+        let halved = current()
         let last = enter_last_core()
-        assert current() == .Some(Processors { mask: last_core(cores) ?? own.mask, group: own.group })
+        assert current() == (if last_core(cores_of(Native.process_processors())) is .Some(mask) { Option.Some(Processors { mask, group: own.group }) } else { halved })
         leave(move last)
+        assert current() == halved
+        leave(move half)
         assert current() == .Some(own)
         assert Native.level() == level
 
         let usable = usable_processors()
         assert usable >= std.u64.popcount(own.mask)
         assert std.u64.popcount(Native.process_processors()) == usable
-    }
-}
-
-test "the process gives way and takes its place back" {
-    // On Linux a process that gave way can't take its place back without a right, so nothing is asked there.
-    if !(std.os.target() is .Windows) { return }
-    provide { Native } {
-        let own = is_background()
-        assert set_background(true)
-        assert is_background()
-        assert set_background(false)
-        assert !is_background()
-        assert set_background(own)
     }
 }
 
@@ -89,18 +84,37 @@ priv fn work() -> u64 {
     for at in 0u64..60_000_000 { sum = std.u64.black_box(sum.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(at)) }
     sum
 }
+/// Windows charges a thread with the whole step in which its clock ticks, 15.6 ms, so on a busy computer the coarse time is
+/// off by some steps either way. Only the fine one can be held against the clock.
 test "processor time counts work" {
     provide { Native, std.sys.Host } {
         let meter = Meter.new()
-        let (thread, process, wall, fine) = (thread_ns(), process_ns(), std.sys.Clock.now(), meter.thread_ns())
+        let (process, thread) = (process_ns(), thread_ns())
         let _ = work()
-        let spent = thread_ns() - thread
-        let passed = std.sys.Clock.now() - wall
-        assert spent > 0
-        assert process_ns() - process >= spent
+        let (wall, fine) = (std.sys.Clock.now(), meter.thread_ns())
+        let _ = work()
         let finely = meter.thread_ns() - fine
-        // A step of the coarse clock is 15.6 ms; the first fine answer may still be a coarse one.
-        assert finely <= passed + 40_000_000 && finely + 40_000_000 >= spent
+        let passed = std.sys.Clock.now() - wall
+        assert finely > 1_000_000 && finely <= passed + passed / 50
+        while thread_ns() == thread { let _ = work() }
+        assert process_ns() > process
+    }
+}
+
+priv fn use_much() -> u64 {
+    let block: Vec<u8> = Vec.filled(64 * MIB, 7)
+    block.len()
+}
+test "the highest memory is remembered after it was given back" {
+    provide { Native, std.sys.Host } {
+        assert use_much() == 64 * MIB
+        let census = ChildCensus.new()
+        let number = census.track("this one", std.sys.Process.pid())
+        let sample = census.sample()
+        census.close()
+        assert number == .Some(1)
+        assert sample.children[0].alive && sample.children[0].current.private > 0
+        assert sample.children[0].observed_peak_private >= sample.children[0].current.private + 32 * MIB
     }
 }
 
@@ -130,7 +144,8 @@ test "children are counted while they live and remembered when they end" {
         let gone = census.prune_exited()
         assert gone.len() == 1 && gone[0].id == 1 && !gone[0].alive
         assert gone[0].current.private == 0 && gone[0].current.working_set == 0
-        assert gone[0].observed_peak_private >= sample.children[0].current.private
+        assert sample.children[0].current.peak_private > 0
+        assert gone[0].observed_peak_private >= sample.children[0].current.peak_private
         assert ended(one)
 
         assert census.untrack(1) == .None

@@ -3,4 +3,4 @@ namespace engine.parts
 @derive(Copy)
 pub struct AirFuelInputs {}
 
-pub const AirFuelInputs.SUBTYPE_CAPACITIES: engine.memory.Field<AirFuelInputs, i32> = engine.memory.Field { offset: 0x600 }
+pub const AirFuelInputs.SUBTYPE_CAPACITIES: engine.memory.Moved<AirFuelInputs, i32> = engine.memory.Moved { original: 0x600 }

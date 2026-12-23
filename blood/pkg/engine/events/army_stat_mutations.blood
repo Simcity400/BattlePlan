@@ -3,7 +3,7 @@ namespace engine.events
 @derive(Copy)
 pub struct ArmyStatMutations {}
 
-pub const ArmyStatMutations.EXPERIENCE_FIRST: engine.memory.Field<ArmyStatMutations, engine.memory.Place> = engine.memory.Field { offset: 0x3 }
-pub const ArmyStatMutations.EXPERIENCE_TEMPLATE_SITE: engine.memory.Field<ArmyStatMutations, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
-pub const ArmyStatMutations.HISTORY_FIRST: engine.memory.Field<ArmyStatMutations, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+pub const ArmyStatMutations.EXPERIENCE_FIRST: u64 = 3
+pub const ArmyStatMutations.EXPERIENCE_TEMPLATE_SITE: u64 = 16
+pub const ArmyStatMutations.HISTORY_FIRST: u64 = 8
 pub fn ArmyStatMutations.mutations() -> [AdvisorMutationsMutationSite; 19] { sys.missing() }
