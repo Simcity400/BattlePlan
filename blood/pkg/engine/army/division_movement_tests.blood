@@ -1,6 +1,6 @@
 namespace engine.army
 
-fn moved(move image: engine.memory.Image, seeds: [DivisionSeed], wants_battles: bool) -> DivisionMovement fails { engine.memory.Refused } {
+fn movement_in(move image: engine.memory.Image, seeds: [DivisionSeed], wants_battles: bool) -> DivisionMovement fails { engine.memory.Refused } {
     provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
         let geometry = engine.world.GeometryPacket.vacant()
         geometry.begin(WORLD)?
@@ -18,9 +18,9 @@ fn Scene.twin(mut scene: Scene, at: u64, handle: u64) {
 test "a way that leads nowhere refuses the movement" {
     let scene = ready_world()
     scene.list(A1 + 0x200, WAY, 1)
-    assert why(try moved(scene.image(), seeds_of(scene, [(A1, reference(9, 9000))]), false)) == "nonempty movement route has null next province"
+    assert why(try movement_in(scene.image(), seeds_of(scene, [(A1, reference(9, 9000))]), false)) == "nonempty movement route has null next province"
     scene.u64(A1, 0)
-    assert (try moved(scene.image(), seeds_of(scene, [(A1, reference(9, 9000))]), false)).is_err()
+    assert (try movement_in(scene.image(), seeds_of(scene, [(A1, reference(9, 9000))]), false)).is_err()
 }
 
 test "ways of any length are whole, the other one behind the first" {
@@ -33,7 +33,7 @@ test "ways of any length are whole, the other one behind the first" {
             scene.u32(0x1_7000 + i * 4, 77 + i.to_u32())
         }
         scene.i64(A1 + 0x240, 300_000)
-        let found = moved(scene.image(), seeds_of(scene, [(A1, reference(9, 9000))]), false)?
+        let found = movement_in(scene.image(), seeds_of(scene, [(A1, reference(9, 9000))]), false)?
         let row = found.rows[0].clone()
         assert row.numerator == 300_000 && row.path_len == length.to_u64() && row.alternate_len == length.to_u64()
         for i in 0..length.to_u64() {
@@ -62,7 +62,7 @@ test "only a division that moves is asked for the speed of its sums" {
     scene.u64(A3 + 0x138, 0)
     scene.list(standing + 0x200, 0, 0)
     let seeds = seeds_of(scene, divisions)
-    assert speeds(moved(scene.image(), seeds, false)?) == [(2, .Some(-412_345)), (2, .None), (2, .None), (0, .None)]
+    assert speeds(movement_in(scene.image(), seeds, false)?) == [(2, .Some(-412_345)), (2, .None), (2, .None), (0, .None)]
     provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(POSTERN), engine.memory.Known.Nothing } {
         let geometry = engine.world.GeometryPacket.vacant()
         geometry.begin(WORLD)?
@@ -102,7 +102,7 @@ test "a division's part in its first battle goes by its own owner" {
         for border in [false, true] {
             let scene = shared_battle(border)
             scene.u32(A2 + 0x1e0, owner)
-            let rows = moved(scene.image(), seeds_of(scene, THREE), false)?.rows
+            let rows = movement_in(scene.image(), seeds_of(scene, THREE), false)?.rows
             assert [row.combat_role for row in rows] == [1, role, 1]
             assert [row.combat_province for row in rows] == [1, 1, 1]
             for row in rows { assert row.combat_references.is_none() && row.combat_count == 2 }
@@ -114,20 +114,20 @@ test "a battle that was met before does not hide a fault of the next division" {
     for pointer in [0u64, 0x1_6001] {
         let scene = shared_battle(false)
         scene.u64(0x1_9010, pointer)
-        assert (try moved(scene.image(), seeds_of(scene, THREE), false)).is_err()
+        assert (try movement_in(scene.image(), seeds_of(scene, THREE), false)).is_err()
     }
     let scene = shared_battle(false)
-    assert (try moved(scene.torn([0x1_9010]), seeds_of(scene, THREE), false)).is_err()
+    assert (try movement_in(scene.torn([0x1_9010]), seeds_of(scene, THREE), false)).is_err()
 }
 
 test "the numbers of the battles are known on their own" {
     let scene = shared_battle(false)
     let seeds = seeds_of(scene, THREE)
-    let plain = moved(scene.image(), seeds, false)?
-    let whole = moved(scene.image(), seeds, true)?
+    let plain = movement_in(scene.image(), seeds, false)?
+    let whole = movement_in(scene.image(), seeds, true)?
     let land = MapCombatReference { combat: LAND_HANDLE, kind: 0 }
     assert whole.combat_references == [land, land, land, land, land, land]
-    let lost = moved(scene.torn([SITES.base + engine.equipment.ReferenceRegistry.HIGH_ROOT_RVA.at]), seeds, true)?
+    let lost = movement_in(scene.torn([SITES.base + engine.equipment.ReferenceRegistry.HIGH_ROOT_RVA.at]), seeds, true)?
     for i in 0..3 {
         assert whole.rows[i].combat_references == .Some(.Ok(engine.memory.Span { start: i * 2, length: 2 }))
         assert lost.rows[i].combat_references is .Some(.Err(_))
@@ -135,17 +135,17 @@ test "the numbers of the battles are known on their own" {
         assert MovementRow { combat_references: .None, ..whole.rows[i].clone() } == plain.rows[i]
     }
     scene.list(A1 + 0x1a8, 0, 0)
-    let alone = moved(scene.image(), seeds_of(scene, THREE[..1]), true)?
+    let alone = movement_in(scene.image(), seeds_of(scene, THREE[..1]), true)?
     assert alone.rows[0].combat_references == .Some(.Ok(engine.memory.Span { start: 0, length: 0 }))
 }
 
 test "whether a division stands on the map is needed" {
     let scene = shared_battle(false)
     scene.u64(A2 + 0x298, 0x1_4000)
-    assert [row.map_entity for row in moved(scene.image(), seeds_of(scene, THREE), false)?.rows] == [0, 1, 0]
+    assert [row.map_entity for row in movement_in(scene.image(), seeds_of(scene, THREE), false)?.rows] == [0, 1, 0]
     let seeds = seeds_of(scene, THREE)
     seeds[1].map_entity = .None
-    assert (try moved(scene.image(), seeds, false)).is_err()
+    assert (try movement_in(scene.image(), seeds, false)).is_err()
 }
 
 test "only the railway's sign is lost when the railway's modifiers are" {
@@ -161,9 +161,9 @@ test "only the railway's sign is lost when the railway's modifiers are" {
     scene.u32(A1 + 0x1dc, 2)
     scene.u8(A1 + 0x2af, 1)
     let seeds = seeds_of(scene, [(A1, reference(9, 9000))])
-    let row = moved(scene.image(), seeds, false)?.rows[0].clone()
+    let row = movement_in(scene.image(), seeds, false)?.rows[0].clone()
     assert row.strategic_action == .Available(game.values.strategic_action.StrategicRedeploymentInputs { country_modifier: 0, state_modifier: .Some(0), friendly_state_modifier: .Some(17) })
-    let withheld = moved(scene.torn([VALUES + 24]), seeds, false)?.rows[0].clone()
+    let withheld = movement_in(scene.torn([VALUES + 24]), seeds, false)?.rows[0].clone()
     assert withheld.strategic_action == .Withheld(.FriendlyStateModifier)
     assert MovementRow { strategic_action: row.strategic_action, ..withheld } == row
 }
