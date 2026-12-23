@@ -1,0 +1,284 @@
+namespace engine.army
+
+/// The state of A1 alone.
+fn state_with(move image: engine.memory.Image, seed: DivisionSeed) -> StatusRow fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing, MembershipSignals.Nothing } {
+        let held: Vec<Option<DivisionMaxima>> = []
+        let experience: Vec<Option<i64>> = []
+        let seeds: Vec<DivisionSeed> = [seed.clone()]
+        let status = DivisionStatus.capture(WORLD, seeds, .Rows(1), held, experience)?
+        status.rows[0].clone()
+    }
+}
+fn state_in(scene: Scene) -> StatusRow fails { engine.memory.Refused } { state_with(scene.image(), first_seed(scene))? }
+
+test "a division's state keeps the largest numbers and tells training from orders" {
+    let scene = ready_world()
+    let row = state_in(scene)?
+    assert row.maximum_hit_points == 200_000 && row.maximum_organisation == std.i64.MAX
+    assert row.entrenchment == std.i64.MIN && row.entrenchment_cap == std.i64.MAX && row.supply_ratio == -25
+    assert row.attrition_threshold == 500 && row.attrition == 1 && row.has_order == 0 && row.exercising == 0
+    scene.u8(G1 + 0x19d, 1)
+    assert state_in(scene)?.exercising == 1
+    scene.i64(A1 + 0x420, 100_000)
+    scene.i64(A1 + 0x438, 500)
+    let weak = state_in(scene)?
+    assert weak.attrition == 0 && weak.exercising == 0
+    scene.u64(A1 + 0xc0, 0)
+    assert state_in(scene)?.has_order == 0
+}
+
+test "the most strength and organisation are never below 100, but are kept raw" {
+    let scene = ready_world()
+    scene.i64(SUMS + 0x288, 99)
+    let first = state_in(scene)?
+    scene.i64(SUMS + 0x288, 50)
+    assert state_in(scene)? == first
+    assert first.maximum_hit_points == 100
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let held: Vec<Option<DivisionMaxima>> = []
+        let seeds: Vec<DivisionSeed> = [first_seed(scene)]
+        assert (StatusPlan.read(WORLD, seeds, .Rows(1), held)?.maxima(0) is .Some(maxima) && maxima.strength == 50)
+    }
+}
+
+test "the grace of supply keeps its sign, and a seed without it refuses the state" {
+    let scene = ready_world()
+    scene.i64(A1 + 0x600, 9_007_199_254_740_993)
+    scene.i64(A1 + 0x610, -1_234_567)
+    scene.u64(A1 + ArmyCombatInputs.NAME_GROUP_MEMBER.offset, 0x1_2345)
+    let seed = first_seed(scene)
+    assert seed.name_member == .Some(0x1_2345)
+    scene.i64(A1 + 0x600, 0)
+    scene.i64(A1 + 0x610, 0)
+    let row = state_with(scene.image(), seed)?
+    assert row.supply_grace_maximum == 9_007_199_254_740_993 && row.supply_grace_remaining == -1_234_567
+    assert why(try state_with(scene.image(), DivisionSeed { supply_grace_maximum: .None, ..seed.clone() })) == "division maximum supply grace unreadable"
+    assert why(try state_with(scene.image(), DivisionSeed { supply_grace_remaining: .None, ..seed.clone() })) == "division remaining supply grace unreadable"
+}
+
+test "why orders are invalid is read only when they are, and may be missing alone" {
+    let scene = ready_world()
+    scene.u8(A1 + 0x24e, 0xff)
+    for raw in [std.i32.MIN, -1, 0, 1, 7, 8, std.i32.MAX] {
+        scene.i32(A1 + 0x2a8, raw)
+        let seed = first_seed(scene)
+        assert state_with(scene.image(), seed)?.invalid_orders_reason == .Some(raw)
+        let lost = state_with(scene.torn([A1 + 0x2a8]), seed)?
+        assert lost.invalid_orders_reason == .None && lost.invalid_orders == 0xff && lost.entrenchment == std.i64.MIN
+        assert state_with(scene.image(), DivisionSeed { invalid_orders: .Some(0), ..seed.clone() })?.invalid_orders_reason == .None
+    }
+}
+
+test "supply from the air that is not known says so and hides nothing else" {
+    let scene = ready_world()
+    for (exiled, bypass) in [(0u8, 0u8), (1, 0), (0, 1)] {
+        let seed = DivisionSeed { air_supply: .None, exiled: .Some(exiled), noncore_supply_bypass: .Some(bypass), ..first_seed(scene) }
+        let flags = StatusRow.MOVE_NONCORE_AIR_REFUSED | (if exiled != 0 { StatusRow.MOVE_EXILED } else { 0 }) | (if bypass != 0 { StatusRow.MOVE_NONCORE_SUPPLY_BYPASS } else { 0 })
+        assert state_with(scene.image(), seed)?.move_flags == flags
+    }
+}
+
+test "exile, a coast to leave by and supply from the air have their own flags" {
+    let scene = ready_world()
+    assert state_in(scene)?.move_flags == 0
+    scene.u8(A1 + 0x2ae, 1)
+    scene.u8(SUMS + 0x5c0, 0x80)
+    let both = StatusRow.MOVE_EXILED | StatusRow.MOVE_CAN_EXFILTRATE_FROM_COAST
+    assert state_in(scene)?.move_flags == both
+    scene.i64(A1 + 0x58, -1)
+    assert state_in(scene)?.move_flags == both
+    scene.i64(A1 + 0x58, 1)
+    assert state_in(scene)?.move_flags == both | StatusRow.MOVE_NONCORE_AIR
+}
+
+/// What attrition a country's modifier 0x54 leaves, whose definition has these flags and this gate.
+fn attrition_with(value: i64, flags: u32, gate: u32) -> StatusRow fails { engine.memory.Refused } {
+    let scene = ready_world()
+    scene.definitions(0x3_0000)
+    scene.modifiers(FIRST_LAND + 0x5b8, 0x1_8000, [(0x54, value)])
+    let entry = 0x3_0000 + 0x54 * engine.world.ModifierDefinition.STRIDE
+    scene.u32(entry + engine.world.ModifierDefinition.FLAGS.offset, flags)
+    scene.u32(entry + engine.world.ModifierDefinition.FEATURE_SELECTOR.offset, gate)
+    state_in(scene)?
+}
+
+test "attrition goes by the country's modifier as the game limits it" {
+    let limited = attrition_with(1_000_000, game.values.modifiers.CLAMP_MAXIMUM, 0)?
+    assert limited.attrition_threshold == 1000 && limited.attrition == 0
+    assert attrition_with(1_000_000, 0, 0)?.attrition_threshold == 5500
+    assert attrition_with(-200_000, 0, 0)?.attrition_threshold == 0
+    assert why(try attrition_with(-200_000, 0, 1)) == "attrition modifier needs unproved feature callback"
+}
+
+test "training ends with the highest level, for the computer or when the player wants it to" {
+    let scene = ready_world()
+    scene.u8(G1 + 0x19d, 1)
+    scene.list(A1 + 0x3e0, WAY, 2)
+    scene.i32(WAY + 4, 40)
+    scene.i32(WAY + 12, 60)
+    scene.i64(A1 + 0x430, 20_000)
+    assert state_in(scene)?.exercising == 1
+    scene.u8(G1 + 0x1a0, 1)
+    assert state_in(scene)?.exercising == 0
+    scene.u8(G1 + 0x1a0, 0)
+    // Nobody plays the country.
+    scene.u8(0x1_5011, 1)
+    assert state_in(scene)?.exercising == 0
+    scene.u8(0x1_5001, 1)
+    assert state_in(scene)?.exercising == 1
+    // Men are added up as the game does it, past the largest number.
+    scene.u8(G1 + 0x1a0, 1)
+    scene.i32(WAY + 4, std.i32.MAX)
+    scene.i32(WAY + 12, 1)
+    assert state_in(scene)?.exercising == 1
+}
+
+fn shown(token: u32) -> Option<ArmyCamouflage> { .Some(ArmyCamouflage { category: .Some(token) }) }
+const SHOWN: u64 = 0x1_6100
+const OTHER: u64 = 0x1_6200
+/// A1 has been used to two climates, whose weights are given with the address of each.
+fn climate_world(first: (u64, i64), second: (u64, i64)) -> Scene {
+    let scene = ready_world()
+    scene.i32(A1 + 0x4b0, 0x1ff)
+    scene.list(A1 + 0x4b8 + 8, WAY, 3)
+    scene.i64(A1 + 0x4b8 + 0x38, 15_000_000)
+    scene.global(engine.parts.AcclimatizationData.CAMO_SHOW_AT_RVA, [50_000])
+    for (i, entry) in [(0u64, first), (1, second), (2, (OTHER, -1i64))] {
+        scene.u64(WAY + i * 16, entry.0)
+        scene.i64(WAY + i * 16 + 8, entry.1)
+    }
+    scene.u32(SHOWN + 0x20, 7)
+    scene.u32(OTHER + 0x20, 8)
+    scene.global(exe.Rva { at: 0x33de940 }, [0x1_6800])
+    scene.list(0x1_6800, 0x1_6900, 2)
+    scene.u64(0x1_6900, OTHER)
+    scene.u64(0x1_6908, SHOWN)
+    scene
+}
+
+test "a division shows the camouflage of the climate it is used to most" {
+    let none: Option<ArmyCamouflage> = .Some(ArmyCamouflage { category: .None })
+    for (first, second, expected) in [
+        ((SHOWN, 9_000_000i64), (OTHER, 8_000_000i64), shown(7)), ((SHOWN, 9_000_000), (OTHER, 9_000_000), shown(7)), ((SHOWN, 9_000_000), (OTHER, 9_000_001), shown(8))
+        ((SHOWN, 7_499_999), (OTHER, 7_000_000), none), ((SHOWN, 7_500_000), (OTHER, 7_000_000), shown(7)), ((SHOWN, 0), (OTHER, 0), none), ((SHOWN, -1), (OTHER, -1), none)
+        ((SHOWN, 9_000_000), (0x1_6300, 1), shown(7)), ((0, 9_000_000), (0x1_6300, 1), none), ((0x1_6300, 9_000_000), (0x1_6300, 1), .None)
+    ] {
+        let row = state_in(climate_world(first, second))?
+        assert row.model_number == 0x1ff
+        assert row.camouflage == expected
+    }
+    let scene = climate_world((SHOWN, 9_000_000), (OTHER, 1))
+    let unruled = scene.clone()
+    unruled.globals.retain { stretch => stretch.address != SITES.base + engine.parts.AcclimatizationData.CAMO_SHOW_AT_RVA.at }
+    assert state_in(unruled)?.camouflage == .None
+    scene.u64(A1 + 0x4b8, 0)
+    assert state_in(scene)?.camouflage == .None
+}
+
+/// An order of A1's army that A1 has been given.
+fn ordered_world() -> Scene {
+    let scene = ready_world()
+    scene.list(G1 + 0x98, 0x1_7000, 1)
+    scene.u64(0x1_7000, 0x1_8000)
+    scene.table(0x1_8000, engine.equipment.OrderInstance.VTABLE_RVA)
+    scene.u64(0x1_8000 + 0x38, G1)
+    scene.list(0x1_8000 + 0x210, 0x1_9000, 1)
+    scene.u64(0x1_9000, A1 + 0xb8)
+    scene
+}
+
+test "a division has an order while it is assigned to one" {
+    let scene = ordered_world()
+    assert state_in(scene)?.has_order == 1
+    let seed = DivisionSeed { counter_attrition: .None, ..first_seed(scene) }
+    assert (try state_with(scene.image(), seed)).is_err()
+    scene.u64(0x1_9000, A1)
+    assert state_in(scene)?.has_order == 0
+}
+
+const BOSS: u64 = 0x2_0000
+/// A1's army has a commander: his ordinary modifiers slow it down and forbid it to retreat from a defence, the others
+/// help it over rivers.
+fn commanded_world() -> Scene {
+    let scene = ready_world()
+    scene.definitions(0x3_0000)
+    scene.u64(G1 + 0x88, BOSS)
+    scene.table(BOSS, ArmyLeader.VTABLE_RVA)
+    scene.u32(BOSS + UnitLeader.TYPE.offset, UnitLeader.REFERENCE_TYPE)
+    let first = [(game.values.modifier_keys.ARMY_SPEED_FACTOR, -10_000i64), (game.values.modifier_keys.CANNOT_RETREAT_WHILE_DEFENDING, 1), (game.values.modifier_keys.CANNOT_RETREAT_WHILE_ATTACKING, 0)]
+    let second = [(game.values.modifier_keys.RIVER_CROSSING_FACTOR, 5_000i64), (game.values.modifier_keys.CANNOT_RETREAT_WHILE_DEFENDING, 1), (game.values.modifier_keys.CANNOT_RETREAT_WHILE_ATTACKING, 0)]
+    for (at, data, values) in [(BOSS + 0x418, 0x2_2000u64, first), (BOSS + 0x4d8, 0x2_2100, second)] {
+        let sorted = values.to_vec()
+        sorted.sort_by { a, b => a.0.cmp(b.0) }
+        scene.modifiers(at, data, sorted)
+    }
+    scene.global(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA, [0])
+    // A battle, though not one that can be read.
+    scene.list(A1 + 0x1a8, 0x2_1800, 1)
+    scene
+}
+/// Of how many divisions the owner is not known, 0 for another refusal and `.None` for an answer.
+fn unlisted(scene: Scene, seed: DivisionSeed, owner: Result<Option<u32>, engine.memory.Refused>) -> Option<u64> {
+    try {
+        let _ = bans_in(scene, seed, owner, .None)?
+        .None
+    } catch {
+        OwnersUnknown { divisions } => .Some(divisions)
+        engine.memory.Refused { .. } => .Some(0)
+    }
+}
+struct Banned { rows: Vec<RetreatBanRow>, commanders: Commanders }
+fn bans_in(scene: Scene, seed: DivisionSeed, owner: Result<Option<u32>, engine.memory.Refused>, held: Option<RetreatBans>) -> Banned fails { engine.memory.Refused, OwnersUnknown } {
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let rows: Vec<RetreatBanRow> = []
+        let seeds: Vec<DivisionSeed> = [seed.clone()]
+        let commanders = Commanders.capture(seeds, .Rows(1), { _ => owner.clone() }, mut rows, { leader => if held is .Some(bans) { if leader == bans.leader { held } else { .None } } else { .None } })?
+        Banned { rows: move rows, commanders: move commanders }
+    }
+}
+
+test "a commander forbids the retreat, and his other set of modifiers is known by itself" {
+    let scene = commanded_world()
+    let seed = first_seed(scene)
+    let found = bans_in(scene, seed, .Ok(.Some(3)), .None)?
+    assert found.rows == [RetreatBanRow { division: seed.division, owner: 3, bans: 4 }]
+    assert found.commanders.movement(0, seed.division, .Ordinary) == .Some([.Some(-10_000), .None, .None, .None, .None, .None])
+    assert found.commanders.movement(0, seed.division, .SeparateHq) == .Some([.None, .None, .None, .None, .Some(5_000), .None])
+    assert found.commanders.movement(0, seed.division, .Nobody) == .Some([.None; 6])
+    assert found.commanders.movement(0, seed.division + 1, .Ordinary) == .None
+    let calm = DivisionSeed { combat: .Some([0; 16]), ..seed.clone() }
+    assert bans_in(scene, calm, .Ok(.Some(3)), .None)?.rows == found.rows
+    assert bans_in(scene, seed, .Ok(.None), .None)?.rows.len() == 0
+}
+
+test "divisions of an owner that is not known are counted, and what is held is not read again" {
+    let scene = commanded_world()
+    let seed = first_seed(scene)
+    assert unlisted(scene, seed, .Err(engine.memory.Refused { why: "country link unreadable" })) == .Some(1)
+    assert unlisted(scene, DivisionSeed { roster_owner: .None, ..seed.clone() }, .Ok(.Some(3))) == .Some(1)
+    scene.u64(BOSS, 0)
+    assert unlisted(scene, seed, .Ok(.Some(3))) == .Some(0)
+    let held = RetreatBans { leader: BOSS, ordinary: 8, alternate: 8, movement: [[.None; 6]; 2] }
+    let found = bans_in(scene, seed, .Ok(.Some(3)), .Some(held))?
+    assert found.rows[0].bans == 8
+    assert found.commanders.bans()[0] == .Ok(.Some(held))
+}
+
+test "the numbers for a border war are read for the divisions asked for" {
+    let scene = ready_world()
+    scene.i64(SUMS + 0xa8, std.i64.MIN)
+    scene.i64(SUMS + 0xc0, -100_001)
+    scene.i64(SUMS + 0xc8, std.i64.MAX)
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing, MembershipSignals.Nothing } {
+        let held: Vec<Option<DivisionMaxima>> = []
+        let experience: Vec<Option<i64>> = []
+        let one = first_seed(scene)
+        let seeds: Vec<DivisionSeed> = [one, DivisionSeed { pointer: A2, division: reference(9, 51), handle: .Some(reference(9, 51)), ..one.clone() }]
+        let status = DivisionStatus.capture(WORLD, seeds, .Rows(2), held, experience)?
+        status.capture_border_stats([reference(9, 51)])?
+        assert status.rows[1].border_combat_stats == .Some([std.i64.MIN, -100_001, std.i64.MAX])
+        assert status.rows[0].border_combat_stats == .None
+        assert why(try status.capture_border_stats([44])) == "demanded border army absent from division census"
+    }
+}

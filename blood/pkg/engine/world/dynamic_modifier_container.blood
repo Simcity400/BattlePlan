@@ -1,10 +1,14 @@
+/// The dynamic modifiers of a country, `CDynamicModifierContainer`.
 namespace engine.world
 
 @derive(Copy)
 pub struct DynamicModifierContainer {}
 
+priv const DynamicModifierContainer.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2853f18 }
+priv const DynamicModifierContainer.COUNTRY: engine.memory.Field<DynamicModifierContainer, u64> = engine.memory.Field { offset: 0x08 }
 pub const DynamicModifierContainer.ENTRIES: u64 = 0x28
 
+/// The token and the values lie in the lists behind the rows, counted from where the walk began.
 @derive(Copy, Eq)
 pub struct DynamicModifierContainerRow {
     pub country: u32
@@ -28,4 +32,51 @@ pub struct DynamicModifierContainerWalk {
     pub required_values: u64
 }
 
-pub fn DynamicModifierContainer.walk(country: u64, country_id: u32, mut output: Vec<DynamicModifierContainerRow>, row_start: u64, mut tokens: Vec<u8>, byte_start: u64, mut values: Vec<i64>, value_start: u64) -> DynamicModifierContainerWalk needs { engine.memory.Game } { sys.missing() }
+/// Reads the modifiers of a country. The lists are cut to their starts, and what is read goes behind.
+pub fn DynamicModifierContainer.walk(country: u64, country_id: u32, mut output: Vec<DynamicModifierContainerRow>, row_start: u64, mut tokens: Vec<u8>, byte_start: u64, mut values: Vec<i64>, value_start: u64) -> DynamicModifierContainerWalk needs { engine.memory.Game } {
+    output.truncate(row_start)
+    tokens.truncate(byte_start)
+    values.truncate(value_start)
+    let read = try push_dynamic_modifiers(country, country_id, mut output, mut tokens, mut values)
+    if read.is_err() {
+        tokens.truncate(byte_start)
+        values.truncate(value_start)
+    }
+    let token_bytes = tokens.len() - byte_start
+    let values_len = values.len() - value_start
+    DynamicModifierContainerWalk { outcome: engine.memory.Outcome.of(read, mut output, row_start), token_bytes, values_len, required_token_bytes: token_bytes, required_values: values_len }
+}
+
+priv fn push_dynamic_modifiers(country: u64, country_id: u32, mut output: Vec<DynamicModifierContainerRow>, mut tokens: Vec<u8>, mut values: Vec<i64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let byte_start = tokens.len()
+    let value_start = values.len()
+    let container = engine.memory.Object<engine.country.Country> { address: country }.address_of(engine.country.Country.DYNAMIC_MODIFIERS)
+    let expected = site(DynamicModifierContainer.VTABLE_RVA, NO_TABLE)?
+    let identity: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(container, mut identity) { fail engine.memory.Refused { why: "dynamic modifier container identity unreadable" } }
+    if std.bytes.load_u64_le(identity, 0) != expected || std.bytes.load_u64_le(identity, DynamicModifierContainer.COUNTRY.offset) != country {
+        fail engine.memory.Refused { why: "dynamic modifier container vtable or country backlink mismatch" }
+    }
+    let list = some(engine.memory.List.read(container.wrapping_add(DynamicModifierContainer.ENTRIES), DynamicModifierEntry.STRIDE), "dynamic modifier array header unreadable or invalid")?
+    for ordinal in 0..list.count {
+        let entry = DynamicModifierEntry.header(some(list.element(ordinal, DynamicModifierEntry.STRIDE), "dynamic modifier entry address overflow")?)?
+        let (token, token_len) = DynamicModifier.token(entry.definition)?
+        if entry.values.count != DynamicModifier.value_count(entry.definition)? { fail engine.memory.Refused { why: "dynamic modifier instance and definition value counts disagree" } }
+        let token_start = tokens.len() - byte_start
+        let values_before = values.len() - value_start
+        engine.memory.push_bytes(token, token_len, mut tokens, "dynamic modifier token bytes unreadable")?
+        if !push_values(entry.values, mut values) { fail engine.memory.Refused { why: "dynamic modifier value bytes unreadable" } }
+        output.push(DynamicModifierContainerRow {
+            country: country_id
+            ordinal
+            scope_country: entry.scope_country
+            scope_state: entry.scope_state
+            days_remaining: entry.days_remaining
+            enabled: entry.enabled
+            token_start
+            token_len
+            value_start: values_before
+            value_len: entry.values.count.to_u64()
+        })
+    }
+}

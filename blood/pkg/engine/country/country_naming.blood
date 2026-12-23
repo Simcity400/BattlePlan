@@ -1,0 +1,323 @@
+/// What names a country: its tag and the tag it came from, the ideology that rules it and the state of its autonomy.
+/// The game makes a name like "Free France" or "Reichskommissariat Niederlande" out of these.
+namespace engine.country
+
+@derive(Eq)
+pub struct LocalCountry { pub name: str, pub tag: str, pub cosmetic: str, pub original_or_own: str, pub group: Option<str> }
+
+/// The game's list of tags, and the first slot that is given out while the game runs.
+@derive(Copy)
+pub struct NamingContext { pub tags: engine.memory.List, pub dynamic_boundary: u32 }
+
+/// What the game needs to name the reserved country. The texts lie in the bytes that came with it.
+@derive(Eq)
+pub struct ReservedNamingRow {
+    pub tag: RelationSubjectName
+    pub name_tag: RelationSubjectName
+    pub cosmetic_tag: RelationSubjectName
+    pub leader_ideology: RelationSubjectName
+    pub group: Option<RelationSubjectName>
+    pub overlord: i32
+    pub autonomy: Option<RelationSubjectName>
+    /// Which names the game has stored: 1 the name, 2 the name with an article, 4 the adjective.
+    pub built: u8
+    pub original_tag: Option<RelationSubjectName>
+    pub original_tag_failure: Option<str>
+    pub original_tag_reference: i32
+    pub dynamic_tag_boundary: i32
+    pub owned_state_count: Option<i32>
+    pub owned_state_count_failure: Option<str>
+    pub faction: Option<u64>
+    pub faction_failure: Option<str>
+}
+
+/// `launch_states` and `visibility` go on from the same look at the reserved country.
+pub struct ReservedNamingWalk {
+    pub row: ReservedNamingRow
+    pub outcome: engine.memory.Outcome
+    pub bytes_len: u64
+    pub required_bytes: u64
+    pub launch_states: Option<ReservedOwnedStates>
+    pub visibility: Option<ReservedVisibilityObservation>
+}
+
+/// The reserved country with its diplomacy and its faction, and for each of them why it is missing.
+pub struct ReservedVisibilityObservation {
+    priv country: Result<engine.memory.Country, engine.memory.Refused>
+    /// 0 when it has none. A name does not need the diplomacy to be the country's own.
+    priv named_by: Result<u64, engine.memory.Refused>
+    priv own: Result<u64, engine.memory.Refused>
+    priv allied_in: Result<u64, engine.memory.Refused>
+}
+
+pub const Country.COSMETIC_TAG: engine.memory.Field<Country, engine.memory.Text> = engine.memory.Field { offset: 0x1488 }
+priv const LEADER_COUNT: engine.memory.Field<engine.equipment.PoliticalParty, u32> = engine.equipment.PoliticalParty.COUNTRY_LEADER_COUNT
+priv const LEADERS: engine.memory.Field<engine.equipment.PoliticalParty, u64> = engine.memory.Field { offset: engine.equipment.PoliticalParty.COUNTRY_LEADERS.offset }
+priv const LEADER_CHARACTER: engine.memory.Field<engine.parts.CountryLeader, u64> = engine.memory.Field { offset: engine.parts.CountryLeader.CHARACTER.offset }
+
+/// An ideology of the game, which has its name here.
+@derive(Copy)
+pub struct Ideology {}
+pub const Ideology.NAME: engine.memory.Field<Ideology, engine.memory.Text> = engine.memory.Field { offset: 0x10 }
+
+priv const NAMING_POINTER: str = "country naming pointer unreadable"
+priv const NAMING_OBJECT: str = "country naming object identity mismatch"
+
+/// The first slot of the countries that the game makes up as it goes.
+pub fn Country.dynamic_boundary() -> Option<u32> needs { engine.memory.Game } {
+    let singleton = exe.sites.at(engine.parts.CountryDatabase.SINGLETON_RVA)?
+    let database = object<engine.parts.CountryDatabase>(engine.memory.read<u64>(singleton)?)
+    if database.address == 0 { .None } else { database.read(engine.parts.CountryDatabase.DYNAMIC_TAG_BOUNDARY) }
+}
+
+/// The party that rules a country, or 0.
+priv fn ruling_party(country: u64) -> engine.memory.Object<engine.equipment.PoliticalParty> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let politics = object<engine.parts.PoliticalStatus>(object<Country>(country).expect(Country.POLITICAL_STATUS, NAMING_POINTER)?)
+    if politics.address == 0 { return object(0) }
+    expect_table(politics, engine.parts.PoliticalStatus.VTABLE_RVA, NAMING_OBJECT, NAMING_OBJECT)?
+    let party = object<engine.equipment.PoliticalParty>(politics.expect(engine.parts.PoliticalStatus.RULING_PARTY, NAMING_POINTER)?)
+    if party.address != 0 { expect_table(party, engine.equipment.PoliticalParty.VTABLE_RVA, NAMING_OBJECT, NAMING_OBJECT)? }
+    party
+}
+/// The leader that a party puts forward, or 0.
+priv fn first_leader(party: engine.memory.Object<engine.equipment.PoliticalParty>) -> engine.memory.Object<engine.parts.CountryLeader> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if party.expect(LEADER_COUNT, "country leader count unreadable")? == 0 { return object(0) }
+    let .Some(leader) = engine.memory.read<u64>(party.expect(LEADERS, NAMING_POINTER)?) else { return refused(NAMING_POINTER)? }
+    expect_table(object<engine.parts.CountryLeader>(leader), engine.parts.CountryLeader.VTABLE_RVA, NAMING_OBJECT, NAMING_OBJECT)?
+    object(leader)
+}
+
+/// The tag of the country that another one split from, if it names this one: that is so for the countries that the
+/// game makes up as it goes.
+pub fn NamingContext.name_tag(naming: NamingContext, slot: u32, original: i32) -> Option<u64> fails { engine.memory.Refused } {
+    if original <= 0 || naming.dynamic_boundary.to_i32() > slot.to_i32() { return .None }
+    let .Some(address) = naming.tags.element(original.to_u32(), engine.memory.Text.STRIDE) else { return refused("original tag outside the tag array")? }
+    .Some(address)
+}
+
+priv fn game_tags(game_state: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(tags) = object<engine.world.GameState>(game_state).list(engine.world.GameState.COUNTRY_TAGS, engine.memory.Text.STRIDE) else { return refused("country original tag strings unreadable or invalid")? }
+    tags
+}
+/// The tag with the number `original`.
+priv fn original_tag(tags: engine.memory.List, original: i32) -> engine.memory.TextAt needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(address) = tags.element(original.to_u32(), engine.memory.Text.STRIDE) else { return refused("country original tag outside live tag strings")? }
+    engine.memory.TextAt.read(address)?
+}
+
+/// The country that this computer plays, or watches when it plays none, with its texts.
+pub fn Country.local_country(game_state: u64) -> Option<LocalCountry> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let players = engine.world.GameState.local_player(game_state)?
+    let raw = if players[0].to_i32() > 0 { players[0] } else { players[1] }
+    if raw.to_i32() <= 0 { return .None }
+    let country = CountryReader.new(game_state)?.resolve(raw)?
+    let .Some(table) = exe.sites.at(Country.VTABLE_RVA) else { return refused("local country module address overflow")? }
+    if country.pointer == 0 || !is_still(country, table) { return refused("local country identity changed")? }
+    let at = object<Country>(country.pointer)
+    let tags = game_tags(game_state)?
+    let tag = local_tag(tags, country.id)?
+    let original = at.expect(Country.ORIGINAL_TAG, "original tag unreadable")?
+    let original_or_own = if original > 0 { local_tag(tags, original.to_u32())? } else { tag.clone() }
+    let party = ruling_party(country.pointer)?
+    let group: Option<str> = .None
+    if party.address != 0 {
+        let mismatch = "local country ideology group identity mismatch"
+        let ruling = object<engine.parts.IdeologyGroup>(party.expect(engine.equipment.PoliticalParty.IDEOLOGY_GROUP, "local country ideology group unreadable")?)
+        expect_table(ruling, engine.parts.IdeologyGroup.VTABLE_RVA, mismatch, mismatch)?
+        group = .Some(local_text(ruling.address_of(engine.parts.IdeologyGroup.TOKEN))?)
+    }
+    .Some(LocalCountry { name: local_text(at.address_of(Country.NAME))?, tag, cosmetic: local_text(at.address_of(Country.COSMETIC_TAG))?, original_or_own, group })
+}
+priv fn local_tag(tags: engine.memory.List, index: u32) -> str needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(address) = tags.element(index, engine.memory.Text.STRIDE) else { return refused("local country tag outside live tag strings")? }
+    local_text(address)?
+}
+priv fn local_text(address: u64) -> str needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let bytes = engine.memory.read_text(address)?
+    std.text.from_utf8(bytes) catch { std.Malformed { .. } => refused("local country text is not UTF-8")? }
+}
+
+priv const NULL_DIPLOMACY: str = "reserved faction diplomacy is null"
+priv const RESERVED_POINTER: str = "reserved naming pointer unreadable"
+priv const RESERVED_MODULE: str = "reserved naming module address overflow"
+priv const RESERVED_OBJECT: str = "reserved naming object identity mismatch"
+
+pub fn ReservedVisibilityObservation.new(country: Result<engine.memory.Country, engine.memory.Refused>) -> ReservedVisibilityObservation needs { engine.memory.Game } {
+    let named_by = try reserved_diplomacy(country)
+    let own = try own_diplomacy(country, named_by)
+    ReservedVisibilityObservation { country: country.clone(), named_by, own, allied_in: try reserved_faction(own) }
+}
+priv fn reserved_diplomacy(country: Result<engine.memory.Country, engine.memory.Refused>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let diplomacy = object<engine.parts.DiplomacyStatus>(object<Country>(settled(country)?.pointer).expect(Country.DIPLOMACY_STATUS, RESERVED_POINTER)?)
+    if diplomacy.address != 0 { expect_table(diplomacy, engine.parts.DiplomacyStatus.VTABLE_RVA, RESERVED_MODULE, RESERVED_OBJECT)? }
+    diplomacy.address
+}
+priv fn own_diplomacy(country: Result<engine.memory.Country, engine.memory.Refused>, named_by: Result<u64, engine.memory.Refused>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let diplomacy = object<engine.parts.DiplomacyStatus>(settled(named_by)?)
+    if diplomacy.address == 0 { return refused(NULL_DIPLOMACY)? }
+    if diplomacy.expect(engine.parts.DiplomacyStatus.COUNTRY, "reserved faction diplomacy backlink unreadable")? != settled(country)?.pointer { return refused("reserved faction diplomacy country mismatch")? }
+    diplomacy.address
+}
+priv fn reserved_faction(own: Result<u64, engine.memory.Refused>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let faction = object<engine.parts.DiplomacyStatus>(settled(own)?).expect(engine.parts.DiplomacyStatus.FACTION, "reserved faction pointer unreadable")?
+    if faction == 0 { 0 } else { Faction.identity(faction)? }
+}
+pub fn ReservedVisibilityObservation.root(observation: ReservedVisibilityObservation) -> engine.memory.Country fails { engine.memory.Refused } { settled(observation.country)? }
+/// The country's diplomacy, which exists and is its own.
+pub fn ReservedVisibilityObservation.diplomacy(observation: ReservedVisibilityObservation) -> u64 fails { engine.memory.Refused } { settled(observation.own)? }
+/// The number of the country's faction, 0 for none.
+pub fn ReservedVisibilityObservation.faction(observation: ReservedVisibilityObservation) -> u64 fails { engine.memory.Refused } { settled(observation.allied_in)? }
+
+/// Where the texts of the reserved country lie.
+priv struct ReservedNames {
+    tag: engine.memory.TextAt
+    name_tag: Option<engine.memory.TextAt>
+    cosmetic: engine.memory.TextAt
+    ideology: Option<engine.memory.TextAt>
+    group: Option<engine.memory.TextAt>
+    autonomy: Option<engine.memory.TextAt>
+    original: i32
+    dynamic_boundary: i32
+    overlord: i32
+    built: u8
+}
+
+priv fn ReservedNames.read(game_state: u64, country: u64, diplomacy: Result<u64, engine.memory.Refused>) -> ReservedNames needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at = object<Country>(country)
+    let .Some(singleton) = exe.sites.at(engine.parts.CountryDatabase.SINGLETON_RVA) else { return refused("reserved naming address overflow")? }
+    let .Some(address) = engine.memory.read<u64>(singleton) else { return refused(RESERVED_POINTER)? }
+    let database = object<engine.parts.CountryDatabase>(address)
+    let .Some(own_tags) = database.list(engine.parts.CountryDatabase.TAGS, engine.memory.Text.STRIDE) else { return refused("reserved country database tags unreadable or invalid")? }
+    let .Some(tag_address) = own_tags.element(0, engine.memory.Text.STRIDE) else { return refused("reserved country database tag absent")? }
+    let tag = engine.memory.TextAt.read(tag_address)?
+    let boundary = database.expect(engine.parts.CountryDatabase.DYNAMIC_TAG_BOUNDARY, "reserved naming dynamic boundary unreadable")?
+    let naming = NamingContext { tags: engine.memory.List {}, dynamic_boundary: boundary }
+    if boundary.to_i32() <= 0 {
+        let .Some(tags) = object<engine.world.GameState>(game_state).list(engine.world.GameState.COUNTRY_TAGS, engine.memory.Text.STRIDE) else { return refused("reserved original tags unreadable or invalid")? }
+        naming.tags = tags
+    }
+    let original = at.expect(Country.ORIGINAL_TAG, "original tag unreadable")?
+    let name_tag: Option<engine.memory.TextAt> = .None
+    if naming.name_tag(0, original)? is .Some(name_address) { name_tag = .Some(engine.memory.TextAt.read(name_address)?) }
+    let cosmetic = engine.memory.TextAt.read(at.address_of(Country.COSMETIC_TAG))?
+    let party = ruling_party(country)?
+    let group: Option<engine.memory.TextAt> = .None
+    let ideology: Option<engine.memory.TextAt> = .None
+    if party.address != 0 {
+        let ruling = object<engine.parts.IdeologyGroup>(party.expect(engine.equipment.PoliticalParty.IDEOLOGY_GROUP, RESERVED_POINTER)?)
+        expect_table(ruling, engine.parts.IdeologyGroup.VTABLE_RVA, RESERVED_MODULE, RESERVED_OBJECT)?
+        group = .Some(engine.memory.TextAt.read(ruling.address_of(engine.parts.IdeologyGroup.TOKEN))?)
+        let leader = first_leader(party)?
+        if leader.address != 0 { ideology = .Some(engine.memory.TextAt.read(ideology_of(leader, RESERVED_POINTER)?.address_of(Ideology.NAME))?) }
+    }
+    let status = object<engine.parts.DiplomacyStatus>(settled(diplomacy)?)
+    let overlord: i32 = 0
+    let autonomy: Option<engine.memory.TextAt> = .None
+    if status.address != 0 {
+        overlord = status.expect(engine.parts.DiplomacyStatus.OVERLORD, "reserved naming overlord unreadable")?
+        autonomy = reserved_autonomy(status.expect(engine.parts.DiplomacyStatus.CURRENT_AUTONOMY_STATUS, RESERVED_POINTER)?, country)?
+    }
+    let built: u8 = 0
+    for (bit, name) in [(1u8, Country.NAME), (2, Country.DEFINITE_NAME), (4, Country.ADJECTIVE)] {
+        if object<engine.memory.Text>(at.address_of(name)).expect(engine.memory.Text.LENGTH, "reserved naming stored length unreadable")? != 0 { built |= bit }
+    }
+    ReservedNames { tag, name_tag, cosmetic, ideology, group, autonomy, original, dynamic_boundary: boundary.to_i32(), overlord, built }
+}
+priv fn ideology_of(leader: engine.memory.Object<engine.parts.CountryLeader>, unreadable: str) -> engine.memory.Object<Ideology> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let ideology = leader.expect(engine.parts.CountryLeader.CURRENT_IDEOLOGY, unreadable)?
+    if ideology == 0 { return refused("country leader has no ideology")? }
+    object(ideology)
+}
+priv const AUTONOMY_SUBJECT: engine.memory.Field<engine.parts.CurrentAutonomyStatus, u64> = engine.memory.Field { offset: engine.parts.CurrentAutonomyStatus.SUBJECT_COUNTRY.offset }
+priv const AUTONOMY_STATE: engine.memory.Field<engine.parts.CurrentAutonomyStatus, u64> = engine.memory.Field { offset: engine.parts.CurrentAutonomyStatus.STATE.offset }
+priv fn reserved_autonomy(address: u64, country: u64) -> Option<engine.memory.TextAt> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if address == 0 { return .None }
+    let status = object<engine.parts.CurrentAutonomyStatus>(address)
+    expect_table(status, engine.parts.CurrentAutonomyStatus.VTABLE_RVA, RESERVED_MODULE, RESERVED_OBJECT)?
+    if status.expect(AUTONOMY_SUBJECT, RESERVED_POINTER)? != country { return refused("reserved autonomy subject country mismatch")? }
+    let definition = object<engine.parts.AutonomyStateDefinition>(status.expect(AUTONOMY_STATE, RESERVED_POINTER)?)
+    if definition.address == 0 { return refused("reserved autonomy definition is null")? }
+    .Some(engine.memory.TextAt.read(definition.address_of(engine.parts.AutonomyStateDefinition.NAME))?)
+}
+
+priv fn ReservedNames.length(names: ReservedNames) -> u64 {
+    let total = names.tag.length + names.cosmetic.length
+    for text in [names.name_tag, names.ideology, names.group, names.autonomy] { if text is .Some(at) { total += at.length } }
+    total
+}
+
+/// Reads what the game needs to name the reserved country, and pushes the texts onto `names`.
+pub fn Country.read_reserved_naming(game_state: u64, mut names: Vec<u8>) -> ReservedNamingWalk needs { engine.memory.Game } {
+    let states = ReservedOwnedStates.new(game_state)
+    let visibility = ReservedVisibilityObservation.new(try states.root())
+    let before = names.len()
+    let walk = ReservedNamingWalk { row: ReservedNamingRow.blank(), outcome: .Rows(1), bytes_len: 0, required_bytes: 0, launch_states: .None, visibility: .None }
+    let result = try walk.fill(game_state, states, visibility, mut names)
+    if result is .Err(refusal) {
+        names.truncate(before)
+        walk.row = ReservedNamingRow.blank()
+        walk.outcome = .Unavailable(refusal.why.clone())
+    }
+    walk.bytes_len = names.len() - before
+    walk.launch_states = .Some(states)
+    walk.visibility = .Some(visibility)
+    walk
+}
+priv fn ReservedNamingWalk.fill(mut walk: ReservedNamingWalk, game_state: u64, states: ReservedOwnedStates, visibility: ReservedVisibilityObservation, mut names: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let texts = ReservedNames.read(game_state, states.root()?.pointer, visibility.named_by)?
+    walk.required_bytes = texts.length()
+    let tag = push_name(texts.tag, mut names)?
+    let name_tag = push_name_if(texts.name_tag, mut names)?
+    let cosmetic_tag = push_name(texts.cosmetic, mut names)?
+    let leader_ideology = push_name_if(texts.ideology, mut names)?
+    let group = push_name_if(texts.group, mut names)?
+    let autonomy = push_name_if(texts.autonomy, mut names)?
+    let original: Result<RelationSubjectName, engine.memory.Refused> = .Ok(name_tag ?? RelationSubjectName { start: names.len(), len: 0 })
+    if texts.original > 0 && name_tag.is_none() { original = try push_original_tag(game_state, texts.original, mut names, mut walk.required_bytes) }
+    let count = try states.count()
+    let faction = try visibility.faction()
+    walk.row = ReservedNamingRow {
+        tag
+        name_tag: name_tag ?? NO_NAME
+        cosmetic_tag
+        leader_ideology: leader_ideology ?? NO_NAME
+        group
+        overlord: texts.overlord
+        autonomy
+        built: texts.built
+        original_tag: original.clone().ok()
+        original_tag_failure: reason_of(original)
+        original_tag_reference: texts.original
+        dynamic_tag_boundary: texts.dynamic_boundary
+        owned_state_count: count.clone().ok()
+        owned_state_count_failure: reason_of(count)
+        faction: faction.clone().ok()
+        faction_failure: reason_of(faction)
+    }
+}
+priv const NO_NAME: RelationSubjectName = RelationSubjectName { start: 0, len: 0 }
+/// Why there is no value, if there is none.
+priv fn reason_of<T>(result: Result<T, engine.memory.Refused>) -> Option<str> { if result is .Err(refusal) { .Some(refusal.why.clone()) } else { .None } }
+
+priv fn push_name(text: engine.memory.TextAt, mut names: Vec<u8>) -> RelationSubjectName needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let start = names.len()
+    text.push_onto(mut names)?
+    RelationSubjectName { start, len: text.length }
+}
+priv fn push_name_if(text: Option<engine.memory.TextAt>, mut names: Vec<u8>) -> Option<RelationSubjectName> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(at) = text else { return .None }
+    .Some(push_name(at, mut names)?)
+}
+priv fn push_original_tag(game_state: u64, original: i32, mut names: Vec<u8>, mut required: u64) -> RelationSubjectName needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let text = original_tag(game_tags(game_state)?, original)?
+    required += text.length
+    push_name(text, mut names)?
+}
+
+pub fn ReservedNamingRow.blank() -> ReservedNamingRow {
+    ReservedNamingRow {
+        tag: NO_NAME, name_tag: NO_NAME, cosmetic_tag: NO_NAME, leader_ideology: NO_NAME, group: .None, overlord: 0, autonomy: .None, built: 0
+        original_tag: .None, original_tag_failure: .None, original_tag_reference: 0, dynamic_tag_boundary: 0
+        owned_state_count: .None, owned_state_count_failure: .None, faction: .None, faction_failure: .None
+    }
+}

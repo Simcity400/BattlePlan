@@ -1,0 +1,133 @@
+namespace engine.army
+
+const SUPPLY_BASE: u64 = 0x1000
+
+/// What the unit at a place in the fixture holds.
+fn supply_of(index: u64, origins_len: Result<u64, UnitSupplyInputsFailure>) -> UnitSupplyInputs {
+    let i = index.to_i64()
+    UnitSupplyInputs {
+        asked: i * 1000 + 1, received: -i, from_state: i * 3, air_drops: i + 7, disruption: i - 3
+        division_demand: UnitSupplyInputsDemand { count: i.to_i32(), value: i * 5 }
+        airplane_demand: UnitSupplyInputsDemand { count: -1, value: std.i64.MIN }
+        ship_demand: UnitSupplyInputsDemand { count: std.i32.MAX, value: std.i64.MAX }
+        origins_len
+    }
+}
+fn supply_unit(index: u64) -> u64 { SUPPLY_BASE + index * 0x100 }
+fn first_origin(units: u64) -> u64 { SUPPLY_BASE + units * 0x100 }
+
+fn supply_scene(origins: Vec<Vec<UnitSupplyInputsOrigin>>) -> Scene {
+    let rows: u64 = 0
+    for unit in origins { rows += unit.len() }
+    let scene = Scene.new(SUPPLY_BASE, origins.len() * 0x100 + rows * UnitSupplyInputsOrigin.STRIDE)
+    let data = first_origin(origins.len())
+    for index in 0..origins.len() {
+        let unit = supply_unit(index)
+        let held = supply_of(index, .Ok(0))
+        scene.i64(unit + 0x38, held.asked)
+        scene.i64(unit + 0x50, held.received)
+        scene.i64(unit + 0x58, held.air_drops)
+        scene.i64(unit + 0x78, held.from_state)
+        scene.i32(unit + 0x80, held.division_demand.count)
+        scene.i64(unit + 0x88, held.division_demand.value)
+        scene.i32(unit + 0x90, held.airplane_demand.count)
+        scene.i64(unit + 0x98, held.airplane_demand.value)
+        scene.i32(unit + 0xa0, held.ship_demand.count)
+        scene.i64(unit + 0xa8, held.ship_demand.value)
+        scene.i64(unit + 0xb0, held.disruption)
+        scene.list(unit + 0x60, data, origins[index].len().to_u32())
+        for origin in origins[index] {
+            scene.i64(data + 0x10, origin.requested)
+            scene.i64(data + 0x18, origin.received)
+            scene.i32(data + 0x28, origin.province)
+            data += UnitSupplyInputsOrigin.STRIDE
+        }
+    }
+    scene
+}
+fn some_origins(unit: u64, count: u64) -> Vec<UnitSupplyInputsOrigin> {
+    [UnitSupplyInputsOrigin { province: ((unit * 10 + row) % 7).to_i32() - 3, requested: unit.to_i64() - row.to_i64(), received: -row.to_i64() } for row in 0..count]
+}
+
+test "supply keeps its signs and the game's order of origins" {
+    let origins: Vec<Vec<UnitSupplyInputsOrigin>> = [some_origins(0, 193), [
+        UnitSupplyInputsOrigin { province: -42, requested: std.i64.MIN, received: 0 }
+        UnitSupplyInputsOrigin { province: 999, requested: -7, received: -8 }
+        UnitSupplyInputsOrigin { province: -42, requested: std.i64.MAX, received: 5000 }
+    ]]
+    provide { engine.memory.Memory.Recorded(supply_scene(origins).image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        for index in 0..2 {
+            let found: Vec<UnitSupplyInputsOrigin> = []
+            assert UnitSupplyInputs.capture(supply_unit(index), mut found)? == supply_of(index, .Ok(origins[index].len()))
+            assert found == origins[index]
+            assert UnitSupplyInputs.origin_demand(supply_unit(index))? == origins[index].len()
+        }
+        let none: Vec<UnitSupplyInputsOrigin> = []
+        assert (try UnitSupplyInputs.capture(0, mut none)) is .Err(.Unreadable)
+        assert (try UnitSupplyInputs.origin_demand(0)) is .Err(.Unreadable)
+    }
+}
+
+test "many units keep their own numbers and origins" {
+    let origins = [some_origins(unit, unit % 4) for unit in 0..150]
+    provide { engine.memory.Memory.Recorded(supply_scene(origins).image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let units: Vec<UnitSupplyCapture> = []
+        let all: Vec<UnitSupplyInputsOrigin> = []
+        let pointers = [supply_unit(index) for index in 0..150]
+        UnitSupplyInputs.capture_units(pointers, mut units, mut all)
+        let start: u64 = 0
+        for index in 0..150 {
+            assert units[index] == UnitSupplyCapture { inputs: .Ok(supply_of(index, .Ok(origins[index].len()))), origins_start: start }
+            assert all.view_of()[start..start + origins[index].len()] == origins[index].view_of()
+            start += origins[index].len()
+        }
+        assert all.len() == start
+    }
+}
+
+test "an impossible header of origins is not the same as no origins" {
+    let scene = supply_scene([[]])
+    let unit = supply_unit(0)
+    for (data, capacity, count) in [(0u64, 0u32, 0u32), (0x2000, 0, 1), (0, 1, 1), (0x2000, std.u32.MAX, 0), (std.u64.MAX, 1, 1)] {
+        scene.u64(unit + 0x60, data)
+        scene.u32(unit + 0x68, capacity)
+        scene.u32(unit + 0x6c, count)
+        provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+            let found: Vec<UnitSupplyInputsOrigin> = []
+            let known: Result<u64, UnitSupplyInputsFailure> = if data == 0 && count == 0 { .Ok(0) } else { .Err(.InvalidOrigins) }
+            assert UnitSupplyInputs.capture(unit, mut found)?.origins_len == known
+            assert (try UnitSupplyInputs.origin_demand(unit)) == known
+        }
+    }
+}
+
+test "what cannot be read fails its own unit or its own origins alone" {
+    let origins: Vec<Vec<UnitSupplyInputsOrigin>> = [some_origins(0, 1), some_origins(1, 2), some_origins(2, 1), some_origins(3, 2), some_origins(4, 1)]
+    let scene = supply_scene(origins)
+    let third_of_unit_3 = first_origin(5) + 5 * UnitSupplyInputsOrigin.STRIDE
+    let holes = [supply_unit(1) + 0x50, supply_unit(2) + 0x6c, third_of_unit_3 + 0x18]
+    provide { engine.memory.Memory.Recorded(scene.torn(holes)), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let units: Vec<UnitSupplyCapture> = []
+        let all: Vec<UnitSupplyInputsOrigin> = []
+        let pointers = [supply_unit(index) for index in 0..5]
+        UnitSupplyInputs.capture_units(pointers, mut units, mut all)
+        assert units[0].inputs == .Ok(supply_of(0, .Ok(1)))
+        assert units[1].inputs == .Err(.Unreadable)
+        assert units[2].inputs == .Ok(supply_of(2, .Err(.Unreadable)))
+        assert units[3].inputs == .Ok(supply_of(3, .Err(.Unreadable)))
+        assert units[4] == UnitSupplyCapture { inputs: .Ok(supply_of(4, .Ok(1))), origins_start: 1 }
+        assert all == [origins[0][0], origins[4][0]]
+    }
+}
+
+test "a list of origins that moves while it is read is refused" {
+    let scene = supply_scene([some_origins(0, 2)])
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        provide { Changing(supply_unit(0) + 0x6c) } {
+            let found: Vec<UnitSupplyInputsOrigin> = []
+            assert UnitSupplyInputs.capture(supply_unit(0), mut found)?.origins_len == .Err(.OriginsChanged)
+            assert found.is_empty()
+        }
+        provide { Changing(supply_unit(0) + 0x6c) } { assert (try UnitSupplyInputs.origin_demand(supply_unit(0))) is .Err(.OriginsChanged) }
+    }
+}

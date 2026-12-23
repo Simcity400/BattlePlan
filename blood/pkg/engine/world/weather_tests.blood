@@ -1,0 +1,277 @@
+/// The weather of provinces and regions, its clocks, its modifiers and the edge that the map shows, with the cases of the
+/// Rust tests.
+namespace engine.world
+
+priv const SNOW_CEILING: i64 = (1 << 43) + 7
+/// A game at 0x1000 whose weather lies at 0x2000: three provinces at 0x3000, two regions at 0x5000 and three clocks.
+priv fn weather_world() -> Made {
+    let made = Made.new(0x1000, 0x5000)
+    made.put_u64(0x1000 + GameState.WEATHER_MANAGER.offset, 0x2000)
+    made.put_u64(0x2000, WeatherManager.VTABLE_RVA.at)
+    made.put_i64(0x2000 + WeatherManager.MAX_SNOW.offset, SNOW_CEILING)
+    for (from, data, count, stride, own_table) in [
+        (WeatherManager.PROVINCES.offset, 0x3000u64, 3u32, WeatherManagerProvinceWeather.STRIDE, WeatherManagerProvinceWeather.VTABLE_RVA)
+        (WeatherManager.REGIONS.offset, 0x5000, 2, WeatherManagerRegionWeather.STRIDE, WeatherManagerRegionWeather.VTABLE_RVA)
+    ] {
+        made.put_list(0x2000 + from, data, count)
+        // Two more places than the game uses.
+        made.put_u32(0x2000 + from + 8, count + 2)
+        for i in 0..count {
+            made.put_u64(data + i.to_u64() * stride, own_table.at)
+            made.put_u32(data + i.to_u64() * stride + 8, i)
+        }
+    }
+    for (from, data, shown) in [(WeatherManager.DISPLAY_SNOW.offset, 0x5f00u64, [0u8, 128, 255]), (WeatherManager.DISPLAY_MUD.offset, 0x5f10, [255u8, 0, 0])] {
+        made.put_list(0x2000 + from, data, 3)
+        made.put_bytes(data, shown)
+    }
+    made.put_list(0x2000 + WeatherManager.PROVINCE_CLOCKS.offset, 0x4000, 3)
+    for (i, hour, night) in [(0u64, 0i32, 0i64), (1, -37, std.i64.MIN), (2, 1002, std.i64.MAX)] {
+        made.put_i32(0x4000 + i * WeatherManagerProvinceWeather.CLOCK_STRIDE + CLOCK_LOCAL_HOUR, hour)
+        made.put_i64(0x4000 + i * WeatherManagerProvinceWeather.CLOCK_STRIDE + CLOCK_NIGHT_FACTOR, night)
+    }
+    made
+}
+
+test "the sun and the pass of the weather keep their signs and widths" {
+    let made = weather_world()
+    let direction = [std.i64.MIN, -1, std.i64.MAX]
+    for i in 0..3u64 { made.put_i64(0x2000 + WeatherManager.DAYLIGHT_DIRECTION.offset + i * 8, direction[i]) }
+    let flags: [u8; 2] = [3, 255]
+    made.put_bytes(0x2000 + WeatherManager.SUSPEND_FLAGS.offset, flags)
+    made.put_i32(0x2000 + WeatherManager.UPDATE_CURSOR.offset, 13_413)
+    made.put_i32(0x2000 + WeatherManager.PROVINCES_PER_UPDATE.offset, -1)
+    made.put_u32(0x2000 + WeatherManager.SEED.offset, std.u32.MAX)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let reader = WeatherManagerReader.new(0x1000)?
+        assert reader.daylight_direction()? == direction
+        assert reader.suspend_flags()? == flags
+        assert reader.temperature_words()? == (13_413i32, -1i32, std.u32.MAX)
+    }
+    for hole in [WeatherManager.DAYLIGHT_DIRECTION.offset + 23, WeatherManager.SUSPEND_FLAGS.offset + 1, WeatherManager.SEED.offset + 3] {
+        provide { engine.memory.Memory.Recorded(made.image_without(0x2000 + hole)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let reader = WeatherManagerReader.new(0x1000)?
+            assert (try reader.daylight_direction()).is_err() == (hole == WeatherManager.DAYLIGHT_DIRECTION.offset + 23)
+            assert (try reader.suspend_flags()).is_err() == (hole == WeatherManager.SUSPEND_FLAGS.offset + 1)
+            assert (try reader.temperature_words()).is_err() == (hole == WeatherManager.SEED.offset + 3)
+        }
+    }
+}
+
+test "provinces and regions are as many as the game uses, with their display and clocks" {
+    let made = weather_world()
+    let first = 0x3000u64
+    made.put_i64(first + WeatherManagerProvinceWeather.SNOW.offset, (1 << 41) + 7)
+    made.put_i64(first + WeatherManagerProvinceWeather.PERMANENT_SNOW.offset, -5)
+    made.put_i64(first + WeatherManagerProvinceWeather.TEMPERATURE.offset, -9_007_199_254_740_993)
+    made.put_u8(first + WeatherManagerProvinceWeather.RAW_MUD.offset, 7)
+    made.put_i64(first + WeatherManagerProvinceWeather.DRIFT.offset, std.i64.MIN + 3)
+    made.put_i64(first + WeatherManagerProvinceWeather.STAGED_TEMPERATURE.offset, -9_007_199_254_740_993)
+    made.put_i64(first + WeatherManagerProvinceWeather.WORKING_DRIFT.offset, 600_000)
+    let flags = [1u8, 0, 255, 1, 2, 3]
+    for i in 0..6u64 { made.put_u8(0x5000 + REGION_FLAGS + i * 8, flags[i]) }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let reader = WeatherManagerReader.new(0x1000)?
+        let rows: Vec<WeatherManagerProvinceWeatherRow> = []
+        reader.provinces(mut rows)?
+        assert rows.len() == 3
+        assert rows[0] == WeatherManagerProvinceWeatherRow {
+            id: 0, snow: (1 << 41) + 7, permanent_snow: -5, display_snow: 0, display_mud: 255, raw_mud: 7, temperature: -9_007_199_254_740_993
+            drift: std.i64.MIN + 3, staged_temperature: -9_007_199_254_740_993, working_drift: 600_000, local_hour: 0, night_factor: 0
+        }
+        assert rows[1].display_snow == 128 && rows[1].display_mud == 0 && rows[1].local_hour == -37 && rows[1].night_factor == std.i64.MIN
+        assert rows[2].display_snow == 255 && rows[2].display_mud == 0 && rows[2].local_hour == 1002 && rows[2].night_factor == std.i64.MAX
+        let regions: Vec<WeatherManagerRegionWeatherRow> = []
+        reader.regions(mut regions)?
+        assert regions.len() == 2
+        assert regions[0] == WeatherManagerRegionWeatherRow { id: 0, max_snow: SNOW_CEILING, light_rain: 1, heavy_rain: 0, snow: 255, blizzard: 1, sandstorm: 2, arctic_water: 3 }
+    }
+}
+test "weather that cannot be read whole is refused by name" {
+    let provinces = 0x3000u64
+    let regions = 0x5000u64
+    let cases: Vec<(u64, bool, str)> = [
+        (provinces + WeatherManagerProvinceWeather.SNOW.offset + 7, true, "weather province fields unreadable")
+        (0x4000 + CLOCK_LOCAL_HOUR + 3, true, "weather clock fields unreadable")
+        (0x5f12, true, "weather display bytes unreadable")
+        (regions + WeatherManagerRegionWeather.STRIDE + REGION_FLAGS + 40, false, "weather region fields unreadable")
+        (0x2000 + WeatherManager.MAX_SNOW.offset + 7, false, "weather snow ceiling unreadable")
+    ]
+    for (hole, is_province, why) in cases {
+        provide { engine.memory.Memory.Recorded(weather_world().image_without(hole)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let reader = WeatherManagerReader.new(0x1000)?
+            let rows: Vec<WeatherManagerProvinceWeatherRow> = []
+            let areas: Vec<WeatherManagerRegionWeatherRow> = []
+            assert why_of(if is_province { try reader.provinces(mut rows) } else { try reader.regions(mut areas) }) == why
+        }
+    }
+    let made = weather_world()
+    made.put_u32(regions + WeatherManagerRegionWeather.STRIDE + 8, 0)
+    made.put_u32(0x2000 + WeatherManager.PROVINCE_CLOCKS.offset + 12, 2)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let reader = WeatherManagerReader.new(0x1000)?
+        let rows: Vec<WeatherManagerProvinceWeatherRow> = []
+        let areas: Vec<WeatherManagerRegionWeatherRow> = []
+        assert why_of(try reader.regions(mut areas)) == "weather region id differs from slot"
+        assert why_of(try reader.provinces(mut rows)) == "weather clock array differs from the province array"
+    }
+}
+test "a clock is taken over whole or not at all" {
+    for (hour, night) in [(std.i32.MIN, std.i64.MIN), (0i32, 0i64), (std.i32.MAX, std.i64.MAX)] {
+        let made = Made.new(0, 36)
+        made.put_i64(0, night)
+        made.put_i32(CLOCK_LOCAL_HOUR - CLOCK_NIGHT_FACTOR, hour)
+        let record = made.bytes
+        let row = WeatherManagerProvinceWeatherRow { id: 0, snow: 31, permanent_snow: 0, raw_mud: 0, temperature: 0, drift: 0, staged_temperature: 0, working_drift: 0, local_hour: 7, night_factor: 19 }
+        let before = row
+        assert why_of(try WeatherManagerProvinceWeather.fill_clock_record(record, 0, mut row)) == "weather clock fields unreadable"
+        assert why_of(try WeatherManagerProvinceWeather.fill_clock_record(record[..35], 1, mut row)) == "weather clock fields unreadable"
+        assert row == before
+        WeatherManagerProvinceWeather.fill_clock_record(record, 1, mut row)?
+        assert row.local_hour == hour && row.night_factor == night && row.snow == 31
+    }
+}
+test "the values of a sea lie behind the header in its region's record" {
+    let made = weather_world()
+    made.put_list(0x5000 + WeatherManagerRegionWeather.CUSTOM_SEA.offset, 0x9000, 3)
+    let values = [1i16, 0, -3, 8]
+    let second = 0x5000 + WeatherManagerRegionWeather.STRIDE
+    made.put_u64(second + WeatherManagerRegionWeather.CUSTOM_SEA.offset, 0x5e00)
+    for i in 0..4u64 { made.put_i16(0x5e00 + i * 2, values[i]) }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let reader = WeatherManagerReader.new(0x1000)?
+        assert reader.custom_sea(1, 4)? == values
+        assert reader.custom_sea(1, 0)?.is_empty()
+        assert (try reader.custom_sea(2, 4)).is_err()
+        let parts = WeatherManagerRegionWeather.fields()
+        let record: Vec<u8> = Vec.zeroed_u8(WeatherManagerRegionWeather.RECORD_BYTES)
+        let objects = [0x5000u64]
+        assert engine.memory.Memory.rows(objects, parts, record.len(), mut record) == 1
+        assert WeatherManagerRegionWeather.custom_sea(record) == .Some(engine.memory.List { data: 0x9000, count: 3 })
+        assert (try WeatherManagerRegionWeather.decode_record(0, record, 8, WeatherManagerRegionWeather.VTABLE_RVA.at)).is_ok()
+        assert why_of(try WeatherManagerRegionWeather.decode_record(0, record, 7, WeatherManagerRegionWeather.VTABLE_RVA.at)) == "weather region fields unreadable"
+        record[CUSTOM_SEA_HEADER + 12] = 9
+        assert WeatherManagerRegionWeather.custom_sea(record).is_none()
+    }
+}
+
+test "units have the weather of their province and of its region, or none" {
+    let made = weather_world()
+    let province = 0x5900u64
+    let area = 0x5b00u64
+    made.put_i32(province + Province.ID.offset, 2)
+    made.put_u64(province + Province.STRATEGIC_REGION.offset, area)
+    made.put_u64(area, StrategicRegion.VTABLE_RVA.at)
+    made.put_i32(area + StrategicRegion.ID.offset, 1)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert WeatherManager.movement_modifiers(0x1000, province)? == (0x3000u64 + 2 * 0x180 + 0x58, 0x5000u64 + 0x160 + 0x58) }
+    // Neither the number behind the last nor a negative one has weather, and the lists are not looked into for it.
+    made.put_i32(area + StrategicRegion.ID.offset, 2)
+    for id in [-1i32, 3] {
+        made.put_i32(province + Province.ID.offset, id)
+        for hole in [WeatherManager.PROVINCES.offset, WeatherManager.REGIONS.offset] {
+            provide { engine.memory.Memory.Recorded(made.image_without(0x2000 + hole)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert WeatherManager.movement_modifiers(0x1000, province)? == (0u64, 0u64) }
+        }
+    }
+    made.put_u64(province + Province.STRATEGIC_REGION.offset, 0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert WeatherManager.movement_modifiers(0x1000, province)? == (0u64, 0u64) }
+}
+test "missing weather is never taken for none" {
+    let made = weather_world()
+    made.put_i32(0x5900 + Province.ID.offset, 1)
+    provide { engine.memory.Memory.Recorded(made.image_without(0x2000 + WeatherManager.PROVINCES.offset + 13)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert (try WeatherManager.movement_modifiers(0x1000, 0x5900)).is_err() }
+    made.put_i32(0x3180 + WeatherManagerProvinceWeather.ID.offset, 2)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try WeatherManager.movement_modifiers(0x1000, 0x5900)) == "movement weather row id mismatch" }
+    let made = weather_world()
+    made.put_i32(0x5900 + Province.ID.offset, 1)
+    made.put_u64(0x1000 + GameState.WEATHER_MANAGER.offset, 0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert (try WeatherManager.movement_modifiers(0x1000, 0x5900)).is_err() }
+}
+
+test "the modifiers of scripts keep their order, days and names" {
+    let made = Made.new(0x1_0000, 0x1000)
+    let expected: Vec<u8> = []
+    for (i, name, days) in [(0u64, "the_great_wall", -1i32), (1, "a_mod_static_modifier_name", 30)] {
+        let definition = 0x1_0200 + i * 0x200
+        made.put_u64(definition, 0x7777)
+        put_name(mut made, definition + engine.parts.StaticModifier.NAME.offset, 0x1_0800, name)
+        made.put_u64(0x1_0100 + i * 16, definition)
+        made.put_i32(0x1_0108 + i * 16, days)
+        expected.push_u32_le(days.to_u32())
+        expected.push_u32_le(name.len().to_u32())
+        expected.push_bytes(std.bytes.of_str(name))
+    }
+    made.put_list(0x1_0000, 0x1_0100, 2)
+    let header: [u8; 16] = [0; 16]
+    sys.bytes.copy(mut header, made.bytes[..16])
+    let list = WeatherManagerProvinceWeather.static_modifier_list(header) ?? engine.memory.List {}
+    assert list == engine.memory.List { data: 0x1_0100, count: 2 }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let out: Vec<u8> = []
+        WeatherManagerProvinceWeather.read_static_modifiers(list, 0x7777, mut out)?
+        assert out == expected
+        out.clear()
+        WeatherManagerProvinceWeather.read_static_modifiers(engine.memory.List {}, 0x7777, mut out)?
+        assert out.is_empty()
+        assert why_of(try WeatherManagerProvinceWeather.read_static_modifiers(list, 0x777f, mut out)) == "static modifier definition vtable mismatch"
+        assert why_of(try WeatherManagerProvinceWeather.read_static_modifiers(engine.memory.List { data: 0x1_0ff8, count: 2 }, 0x7777, mut out)) == "static modifier list unreadable"
+    }
+    header[8] = 1
+    assert WeatherManagerProvinceWeather.static_modifier_list(header).is_none()
+}
+
+// ---- the edge of the display ----
+
+/// A map of 12 by 8 pixels, whose weather is shown in 3 by 2 cells, with these cells waiting to be worked out.
+priv fn grid_world(waiting: [i32]) -> Made {
+    let made = Made.new(0x2000, 0x1400)
+    made.put_u64(engine.parts.Map.SINGLETON_RVA.at, 0x2800)
+    made.put_i32(0x2800 + engine.parts.Map.WIDTH, 12)
+    made.put_i32(0x2804 + engine.parts.Map.WIDTH, 8)
+    made.put_u64(0x2000, WeatherManager.VTABLE_RVA.at)
+    made.put_i64(0x2000 + WeatherManager.DISPLAY_REFRESH_INTERVAL.offset, -9_007_199_254_740_993)
+    made.put_u64(0x2000 + WeatherManager.DISPLAY_REFRESH_IDENTITY.offset, 0x4036_4000_0000_0000)
+    made.put_u64(0x2000 + WeatherManager.DISPLAY_GRID_SNOW.offset, 0x3000)
+    made.put_u64(0x2000 + WeatherManager.DISPLAY_GRID_MUD.offset, 0x3100)
+    made.put_u64(0x2000 + WeatherManager.DISPLAY_WORK_QUEUE.offset, 0x3200)
+    made.put_i32(0x2000 + WeatherManager.DISPLAY_WORK_CAPACITY.offset, waiting.len().to_i32())
+    made.put_i32(0x2000 + WeatherManager.DISPLAY_WORK_COUNT.offset, waiting.len().to_i32())
+    for i in 0..waiting.len() { made.put_i32(0x3200 + i * 4, waiting[i]) }
+    made.put_bytes(0x3000, [0, 1, 2, 3, 4, 5])
+    made.put_bytes(0x3100, [20, 21, 22, 23, 24, 25])
+    made
+}
+test "the edge of the display is read, and nothing inside it" {
+    for waiting in [Vec<i32>.new(), [1], [0, 1, 1, 0, 1], [0, 1, 0, 1, 1, 0, 0]] {
+        for hole in [0x3000u64, 0x3100, 0x3300] {
+            provide { engine.memory.Memory.Recorded(grid_world(waiting).image_without(hole)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+                let grid = WeatherManager.read_display_grid(0x2000)?
+                assert grid.size == [3u32, 2] && grid.refresh_interval == -9_007_199_254_740_993 && grid.refresh_identity == 0x4036_4000_0000_0000
+                assert grid.edge_bytes() == 8
+                let edges: [u8; 8] = [0; 8]
+                grid.read_edges(mut edges)?
+                assert edges == [2u8, 3, 4, 5, 22, 23, 24, 25]
+                assert why_of(try grid.read_edges(mut edges[..7])) == "weather display edge capacity exhausted"
+            }
+        }
+    }
+    let made = grid_world([])
+    made.put_i32(0x2800 + engine.parts.Map.WIDTH, 18)
+    for (height, why) in [(10i32, ""), (3, "weather display grid has no cells")] {
+        made.put_i32(0x2804 + engine.parts.Map.WIDTH, height)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why_of(try WeatherManager.display_grid_size()) == why }
+    }
+}
+test "a display that waits to be worked out whole is not read" {
+    let all: [i32; 6] = [0, 1, 2, 3, 4, 5]
+    let whole = grid_world(all)
+    let torn = grid_world([0, 1, 0, 1, 1, 0, 0])
+    torn.put_i32(0x2000 + WeatherManager.DISPLAY_WORK_CAPACITY.offset, 4)
+    let negative = grid_world([])
+    negative.put_i32(0x2000 + WeatherManager.DISPLAY_WORK_COUNT.offset, -1)
+    assert grid_refusal(whole.image()) == "weather display whole-grid rebuild queued"
+    assert grid_refusal(torn.image()) == "weather display work queue inconsistent"
+    assert grid_refusal(negative.image()) == "weather display work count invalid"
+    assert grid_refusal(grid_world([0, 1, 0, 1]).image_without(0x3208)) == "weather display work queue unreadable"
+    assert grid_refusal(grid_world([]).image_without(0x2000 + WeatherManager.DISPLAY_WORK_COUNT.offset)) == "weather display work count unreadable"
+}
+priv fn grid_refusal(move image: engine.memory.Image) -> str { provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { why_of(try WeatherManager.read_display_grid(0x2000)) } }

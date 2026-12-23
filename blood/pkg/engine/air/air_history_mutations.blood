@@ -1,8 +1,25 @@
+/// Where the game changes what it remembers of the air war. The collector watches these to know when to read again.
 namespace engine.air
+
+/// A function of the game that a hook watches, and the hook's name.
+pub struct MutationSite { pub name: str, pub rva: exe.Rva }
 
 @derive(Copy)
 pub struct AirHistoryMutations {}
+pub fn AirHistoryMutations.mutations() -> [MutationSite; 2] {
+    [MutationSite { name: "region_history", rva: exe.Rva { at: 0x00ca_d2d0 } }, MutationSite { name: "advance_window", rva: exe.Rva { at: 0x015b_2820 } }]
+}
 
-pub fn AirHistoryMutations.mutations() -> [AirHistoryMutationsMutationSite; 2] { sys.missing() }
+@derive(Copy)
+pub struct AirRecordMutations {}
+pub fn AirRecordMutations.mutations() -> [MutationSite; 1] { [MutationSite { name: "update_record", rva: AirRegionCombatData.UPDATE_RECORD_RVA }] }
 
-pub struct AirHistoryMutationsMutationSite { pub name: str, pub rva: exe.Rva }
+/// Who changes which planes a wing asks for as a replacement.
+@derive(Copy)
+pub struct AirWingReplacement {}
+/// The setting in a wing, and the wings in the order that sets it.
+pub const AirWingReplacement.SETTING: engine.memory.Moved<engine.parts.AirWing, u8> = engine.memory.Moved { original: 0x9cc }
+pub const AirWingReplacement.COMMAND_WINGS: u64 = 0x28
+pub fn AirWingReplacement.mutations() -> [MutationSite; 2] {
+    [MutationSite { name: "DeployWing", rva: exe.Rva { at: 0x00ca_d040 } }, MutationSite { name: "SetWingReplacement", rva: exe.Rva { at: 0x019d_18b0 } }]
+}

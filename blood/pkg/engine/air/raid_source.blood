@@ -1,4 +1,18 @@
+/// Where a raid starts, `CRaidSource`: a province with a building of a country, or a ship.
 namespace engine.air
+
+@derive(Copy)
+pub struct RaidSource {}
+pub const RaidSource.KIND: engine.memory.Field<RaidSource, u32> = engine.memory.Field { offset: 0 }
+const RaidSource.KIND_PRESENT: engine.memory.Field<RaidSource, u8> = engine.memory.Field { offset: 0x04 }
+pub const RaidSource.PROVINCE: engine.memory.Field<RaidSource, engine.memory.Object<engine.world.Province>> = engine.memory.Field { offset: 0x08 }
+const RaidSource.SHIP_REFERENCE_TYPE: engine.memory.Field<RaidSource, u32> = engine.memory.Field { offset: 0x10 }
+const RaidSource.SHIP_REFERENCE_ID: engine.memory.Field<RaidSource, u32> = engine.memory.Field { offset: 0x14 }
+pub const RaidSource.COUNTRY: engine.memory.Field<RaidSource, i32> = engine.memory.Field { offset: 0x18 }
+pub const RaidSource.BUILDING: engine.memory.Field<RaidSource, u64> = engine.memory.Field { offset: 0x20 }
+const RaidSource.BUILDING_LOCATION: engine.memory.Field<RaidSource, i32> = engine.memory.Field { offset: 0x28 }
+pub const RaidSource.BUILDING_TYPE: engine.memory.Field<RaidSource, u32> = engine.memory.Field { offset: 0x2c }
+const RaidSource.BUILDING_COUNTRY: engine.memory.Field<RaidSource, i32> = engine.memory.Field { offset: 0x30 }
 
 @derive(Copy, Eq)
 pub struct RaidSourceRow {
@@ -11,4 +25,38 @@ pub struct RaidSourceRow {
     pub building_type: u32
     pub building_location: i32
     pub building_country: i32
+}
+
+fn RaidSource.read_row(address: u64, countries: engine.country.CountryReader) -> RaidSourceRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let source: engine.memory.Object<RaidSource> = engine.memory.Object { address }
+    let unreadable = "raid source unreadable"
+    let kind_present = source.expect(RaidSource.KIND_PRESENT, unreadable)?
+    let rest: [u8; 0x2c] = [0; 0x2c]
+    if !engine.memory.read_bytes(source.address_of(RaidSource.PROVINCE), mut rest) { return refused(unreadable)? }
+    let first = RaidSource.PROVINCE.offset
+    let place: engine.memory.Object<engine.world.Province> = engine.memory.Object { address: std.bytes.load_u64_le(rest, 0) }
+    let country = std.bytes.load_i32_le(rest, RaidSource.COUNTRY.offset - first)
+    if kind_present > 1 { return refused("raid source presence is invalid")? }
+    let kind: Option<u32> = .None
+    if kind_present != 0 {
+        let why = "raid source kind unreadable or invalid"
+        let found = source.expect(RaidSource.KIND, why)?
+        if found > game.values.raids.source.KIND_BUILDING { return refused(why)? }
+        kind = .Some(found)
+    }
+    let _ = engine.world.CountryRaidStatus.authenticate_country(countries, country)?
+    let province: u32 = 0
+    if place.address != 0 {
+        expect_table(place, engine.world.Province.VTABLE_RVA, "module address overflow", "raid source province vtable mismatch")?
+        province = place.read(engine.world.Province.ID) ?? 0
+        if province == 0 { return refused("raid source province id unreadable or zero")? }
+    }
+    RaidSourceRow {
+        kind, kind_present, province, country
+        ship_reference_type: std.bytes.load_u32_le(rest, RaidSource.SHIP_REFERENCE_TYPE.offset - first)
+        ship_reference_id: std.bytes.load_u32_le(rest, RaidSource.SHIP_REFERENCE_ID.offset - first)
+        building_type: std.bytes.load_u32_le(rest, RaidSource.BUILDING_TYPE.offset - first)
+        building_location: std.bytes.load_i32_le(rest, RaidSource.BUILDING_LOCATION.offset - first)
+        building_country: std.bytes.load_i32_le(rest, RaidSource.BUILDING_COUNTRY.offset - first)
+    }
 }

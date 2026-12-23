@@ -1,0 +1,24 @@
+{
+ "about": "A battle of the player: commanders, divisions, tactics, and what its parts say when hovered",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "1936.10.1", "--timeout", "600"],
+  ["app", "show", "map", "--timeout", "600"],
+  ["app", "settings", "--set", "map.fog=on"],
+  ["app", "map", "--move", "2700,1330,330", "--timeout", "120"],
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "markers"},
+  ["app", "click", "at:1067,647"],
+  ["app", "wait", "--seconds", "2"],
+  {"keep": "window"},
+  ["app", "hover", "at:480,410"],
+  {"keep": "commander-hovered"},
+  ["app", "hover", "at:560,640"],
+  {"keep": "division-hovered"},
+  {"click": "Tactics"},
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "tactics"}
+ ]
+}

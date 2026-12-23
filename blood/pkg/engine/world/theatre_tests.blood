@@ -1,0 +1,317 @@
+/// Theatres of countries, of volunteers and of factions, with the cases of their Rust tests.
+namespace engine.world
+
+priv const LAND: u64 = 0x5000
+priv const LAND_GROUP: u64 = 0x5300
+priv const ORDERS: u64 = 0x5600
+priv const AIR: u64 = 0x5900
+priv const AIR_GROUP: u64 = 0x5c00
+/// A handle with the largest number, for a kind of object.
+priv fn last_handle(kind: u32) -> u64 { (std.u32.MAX.to_u64() << 32) | kind.to_u64() }
+priv fn put_object(mut made: Made, at: u64, own_table: exe.Rva, kind: u32) {
+    made.put_u64(at, own_table.at)
+    made.put_u64(at + 8, last_handle(kind))
+}
+
+/// A game at 0x1000 with one country at 0x3000 that has a theatre, a group and an army, and the same in the air.
+priv fn theatre_world() -> Made {
+    let made = Made.new(0x1000, 0x6000)
+    made.put_list(0x1000 + GameState.COUNTRIES.offset, 0x2000, 2)
+    made.put_u64(0x2008, 0x3000)
+    made.put_list(0x1000 + GameState.COUNTRY_LINKS.offset, 0x2100, 3)
+    made.put_u32(0x2104, 1)
+    made.put_u32(0x2108, 1)
+    made.put_u64(0x3000, engine.country.Country.VTABLE_RVA.at)
+    made.put_u32(0x3000 + engine.country.Country.ID.offset, 2)
+    made.put_list(0x3000 + engine.country.Country.THEATRES.offset, 0x2200, 1)
+    made.put_u64(0x2200, LAND)
+    made.put_list(0x3000 + engine.country.Country.AIR_THEATRES.offset, 0x2220, 1)
+    made.put_u64(0x2220, AIR)
+    put_object(mut made, LAND, Theatre.VTABLE_RVA, Theatre.REFERENCE_TYPE)
+    made.put_u32(LAND + Theatre.OWNER.offset, 1)
+    made.put_list(LAND + Theatre.THEATER_GROUPS.offset, 0x2240, 1)
+    made.put_u64(0x2240, LAND_GROUP)
+    put_object(mut made, LAND_GROUP, engine.parts.TheaterGroup.VTABLE_RVA, engine.parts.TheaterGroup.REFERENCE_TYPE)
+    made.put_u64(LAND_GROUP + engine.parts.TheaterGroup.THEATRE.offset, LAND)
+    made.put_i32(LAND_GROUP + engine.parts.TheaterGroup.PRIORITY.offset, -1)
+    let name: [u8; 3] = [0xff, 0, 0x80]
+    made.put_text(LAND_GROUP + engine.parts.TheaterGroup.NAME.offset, "abc")
+    made.put_bytes(LAND_GROUP + engine.parts.TheaterGroup.NAME.offset, name)
+    made.put_list(LAND_GROUP + engine.parts.TheaterGroup.ORDERS_GROUP_DATA.offset, 0x2260, 1)
+    made.put_u64(0x2260, ORDERS)
+    put_object(mut made, ORDERS, engine.army.OrdersGroup.VTABLE_RVA, game.values.native.orders_group.REFERENCE_TYPE)
+    made.put_u64(ORDERS + engine.army.OrdersGroup.THEATRE.offset, LAND)
+    made.put_u64(ORDERS + engine.army.OrdersGroup.THEATER_GROUP.offset, LAND_GROUP)
+    put_object(mut made, AIR, engine.parts.AirTheatre.VTABLE_RVA, engine.parts.AirTheatre.TYPE)
+    made.put_u32(AIR + engine.parts.AirTheatre.COUNTRY.offset, 1)
+    made.put_text(AIR + engine.parts.AirTheatre.NAME.offset, "air-name")
+    made.put_list(AIR + engine.parts.AirTheatre.GROUPS.offset, 0x2280, 1)
+    made.put_u64(0x2280, AIR_GROUP)
+    put_object(mut made, AIR_GROUP, engine.parts.AirGroup.VTABLE_RVA, engine.parts.AirGroup.TYPE)
+    made.put_text(AIR_GROUP + engine.parts.AirGroup.NAME.offset, "")
+    made.put_u64(AIR_GROUP + engine.parts.AirGroup.THEATRE_HANDLE.offset, last_handle(engine.parts.AirTheatre.TYPE))
+    made.put_list(AIR_GROUP + engine.parts.AirGroup.WINGS.offset, 0x22a0, 1)
+    made.put_u64(0x22a0, last_handle(engine.parts.AirWing.TYPE))
+    made
+}
+priv struct ReadTheatres { walk: TheatreWalk, rows: TheatreStorage }
+priv fn theatres_of(made: Made) -> ReadTheatres {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows = TheatreStorage.new()
+        let walk = Theatre.walk_buffers(0x1000, true, mut rows)
+        ReadTheatres { walk: move walk, rows: move rows }
+    }
+}
+
+test "handles, priorities and the bytes of names are kept whole" {
+    let read = theatres_of(theatre_world())
+    let walk = read.walk
+    for end in [walk.land.clone(), walk.land_groups.clone(), walk.land_members.clone(), walk.air.clone(), walk.air_groups.clone(), walk.air_members.clone()] { assert end == engine.memory.Outcome.Rows(1) }
+    assert read.rows.land[0] == TheatreRow { id: last_handle(Theatre.REFERENCE_TYPE), owner: 1, volunteers_theatre: 0, ordinal: 0 }
+    assert read.rows.land_groups[0] == engine.parts.TheaterGroupRow { id: last_handle(engine.parts.TheaterGroup.REFERENCE_TYPE), theatre: last_handle(Theatre.REFERENCE_TYPE), ordinal: 0, priority: -1, name_start: 0, name_len: 3 }
+    assert read.rows.land_members[0].orders_group == last_handle(game.values.native.orders_group.REFERENCE_TYPE)
+    assert read.rows.air[0].owner == 1
+    assert read.rows.air_members[0] == engine.parts.AirGroupMemberRow { wing: last_handle(engine.parts.AirWing.TYPE), group: last_handle(engine.parts.AirGroup.TYPE), ordinal: 0 }
+    assert read.rows.air_groups[0].name_len == 0
+    let names: Vec<u8> = [0xff, 0, 0x80]
+    names.push_bytes(std.bytes.of_str("air-name"))
+    assert read.rows.names == names
+    assert walk.names_required == 11 && walk.names_len == 11
+}
+
+test "a theatre of volunteers names any country, and an army names both its parents" {
+    let made = theatre_world()
+    for tag in [0i32, 2, std.i32.MIN] {
+        made.put_i32(LAND + Theatre.VOLUNTEERS_THEATRE.offset, tag)
+        let read = theatres_of(made)
+        assert read.walk.land == engine.memory.Outcome.Rows(1)
+        assert read.rows.land[0].owner == 1 && read.rows.land[0].volunteers_theatre == tag
+    }
+    let root = engine.army.OrdersGroupRoot { pointer: ORDERS, handle: last_handle(game.values.native.orders_group.REFERENCE_TYPE), country: 1 }
+    for (parent, expected) in [(LAND_GROUP, last_handle(engine.parts.TheaterGroup.REFERENCE_TYPE)), (0u64, 0u64)] {
+        made.put_u64(ORDERS + engine.army.OrdersGroup.THEATER_GROUP.offset, parent)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let own = Theatre.read_orders_membership(root)?
+            assert own.orders_group == root.handle && own.theater_group == expected
+        }
+    }
+    made.put_u32(LAND + Theatre.OWNER.offset, 0)
+    assert theatres_of(made).walk.land is .Unavailable(_)
+}
+
+test "faults on land and in the air do not hide each other" {
+    let made = theatre_world()
+    made.put_u64(LAND_GROUP + engine.parts.TheaterGroup.THEATRE.offset, 0)
+    let read = theatres_of(made)
+    assert read.walk.land == engine.memory.Outcome.Rows(1) && read.walk.land_groups == unavailable("land group parent differs from theatre roster") && read.walk.air_members == engine.memory.Outcome.Rows(1)
+    let made = theatre_world()
+    made.put_u64(AIR_GROUP + engine.parts.AirGroup.THEATRE_HANDLE.offset, 0)
+    let read = theatres_of(made)
+    assert read.walk.land_members == engine.memory.Outcome.Rows(1) && read.walk.air_groups == unavailable("air group parent differs from theatre roster")
+    let made = theatre_world()
+    made.put_u32(0x3000 + engine.country.Country.AIR_THEATRES.offset + 8, 0)
+    let read = theatres_of(made)
+    assert read.walk.land_members == engine.memory.Outcome.Rows(1) && read.walk.air is .Unavailable(_)
+    let made = theatre_world()
+    made.put_u32(AIR + engine.parts.AirTheatre.COUNTRY.offset, 0)
+    let read = theatres_of(made)
+    assert read.walk.land_members == engine.memory.Outcome.Rows(1) && read.walk.air is .Unavailable(_)
+}
+
+test "a long name lies elsewhere and has to end, and a wing has to be a wing" {
+    let made = theatre_world()
+    let name = AIR + engine.parts.AirTheatre.NAME.offset
+    made.put_u64(name, 0x6200)
+    made.put_u64(name + 16, 9)
+    made.put_u64(name + 24, 31)
+    made.put_bytes(0x6200, std.bytes.of_str("arbitrary"))
+    let read = theatres_of(made)
+    assert read.walk.air == engine.memory.Outcome.Rows(1)
+    assert is_text(read.rows.names[3..12], "arbitrary")
+    made.put_u8(0x6209, 1)
+    assert theatres_of(made).walk.air == unavailable("theatre name terminator unreadable or invalid")
+    let made = theatre_world()
+    made.put_u64(0x22a0, last_handle(engine.parts.AirGroup.TYPE))
+    let read = theatres_of(made)
+    assert read.walk.air_members == unavailable("air group member reference is not an air wing") && read.walk.land_members == engine.memory.Outcome.Rows(1)
+}
+
+test "a unit finds only the theatres of its own country" {
+    let made = theatre_world()
+    let absent = "unit theatre is not one of its roster country's theatres"
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let theatres = UnitTheatres.new()
+        for (theatre, expected) in [(0u64, 0u64), (LAND, last_handle(Theatre.REFERENCE_TYPE))] {
+            assert theatres.handle(0x3000, theatre)? == expected
+            assert Theatre.unit_theatre(0x3000, theatre)? == expected
+        }
+        assert why_of(try theatres.handle(0x3000, LAND_GROUP)) == absent
+        assert why_of(try Theatre.unit_theatre(0x3000, LAND_GROUP)) == absent
+    }
+    made.put_u64(LAND, 0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let theatres = UnitTheatres.new()
+        assert why_of(try theatres.handle(0x3000, LAND)) == "theatre object vtable mismatch"
+        assert why_of(try Theatre.unit_theatre(0x3000, LAND)) == "theatre object vtable mismatch"
+        assert theatres.handle(0x3000, 0)? == 0
+    }
+}
+
+/// The same world with a theatre of volunteers: two areas, the first with the provinces 1 and 13413, and two units.
+priv fn stationed_world() -> Made {
+    let made = theatre_world()
+    made.put_i32(LAND + Theatre.VOLUNTEERS_THEATRE.offset, 7)
+    made.put_list(LAND + Theatre.CONTROLLER_AREAS.offset, 0x2400, 2)
+    for (slot, area) in [(0x2400u64, 0x4000u64), (0x2408, 0x4200)] {
+        made.put_u64(slot, area)
+        made.put_u64(area, engine.parts.ControllerArea.VTABLE_RVA.at)
+    }
+    made.put_u64(0x4000 + engine.parts.ControllerArea.REPRESENTATIVE_PROVINCE.offset, 0x4400)
+    made.put_list(0x4000 + engine.parts.ControllerArea.PROVINCE_DATA.offset, 0x2420, 2)
+    for (slot, province, id) in [(0x2420u64, 0x4400u64, 1u32), (0x2428, 0x4600, 13_413)] {
+        made.put_u64(slot, province)
+        made.put_u64(province, Province.VTABLE_RVA.at)
+        made.put_u32(province + Province.ID.offset, id)
+    }
+    made.put_list(LAND + Theatre.STATIONED_UNITS.offset, 0x2440, 2)
+    for (slot, unit, own_table, handle) in [(0x2440u64, 0x4800u64, engine.army.Army.VTABLE_RVA, (3u64 << 32) | 5), (0x2448, 0x4a00, engine.ship.TaskForce.VTABLE_RVA, std.u64.MAX)] {
+        made.put_u64(slot, unit)
+        made.put_u64(unit, own_table.at)
+        made.put_u64(unit + engine.army.Unit.HANDLE.offset, handle)
+    }
+    made
+}
+
+test "theatres of volunteers keep the order of their areas and units" {
+    let theatre = last_handle(Theatre.REFERENCE_TYPE)
+    provide { engine.memory.Memory.Recorded(stationed_world().image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows = StationedStorage.new(true)
+        let walk = Theatre.walk_stationed_buffers(0x1000, mut rows)
+        assert walk == StationedWalk { areas: .Rows(2), units: .Rows(2), provinces_len: 2, required_provinces: 2 }
+        assert rows.areas[0] == engine.parts.ControllerAreaRow { theatre, ordinal: 0, representative: .Some(1), provinces_start: 0, provinces_len: 2 }
+        assert rows.areas[1] == engine.parts.ControllerAreaRow { theatre, ordinal: 1, representative: .None, provinces_start: 2, provinces_len: 0 }
+        assert rows.area_provinces == [1u32, 13_413]
+        assert rows.units == [StationedUnitRow { theatre, ordinal: 0, unit: (3u64 << 32) | 5 }, StationedUnitRow { theatre, ordinal: 1, unit: std.u64.MAX }]
+        let units = StationedStorage.new(false)
+        let walk = Theatre.walk_stationed_buffers(0x1000, mut units)
+        assert walk.areas == engine.memory.Outcome.Rows(0) && walk.units == engine.memory.Outcome.Rows(2)
+    }
+}
+test "a theatre that is not for volunteers is left out" {
+    let made = stationed_world()
+    for tag in [0i32, -1] {
+        made.put_i32(LAND + Theatre.VOLUNTEERS_THEATRE.offset, tag)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let rows = StationedStorage.new(true)
+            let walk = Theatre.walk_stationed_buffers(0x1000, mut rows)
+            assert walk == StationedWalk { areas: .Rows(0), units: .Rows(0), provinces_len: 0, required_provinces: 0 }
+        }
+    }
+}
+
+// ---- the theatres of factions ----
+
+priv const FACTION_PLACES: [u64; 3] = [0x2000, 0x3000, 0x4000]
+priv const FACTION_NUMBERS: [u64; 3] = [(2u64 << 32) | 88, (5u64 << 32) | 88, (9u64 << 32) | 88]
+/// Where the shared theatre `ordinal` lies.
+priv fn shared_theatre(ordinal: u64) -> u64 { 0x5000 + ordinal * FACTION_THEATER_STRIDE }
+/// A text that lies at `far` when it is longer than 15 bytes.
+priv fn put_name(mut made: Made, at: u64, far: u64, name: str) {
+    if name.len() <= 15 { made.put_text(at, name) } else {
+        made.put_u64(at, far)
+        made.put_u64(at + 16, name.len())
+        made.put_u64(at + 24, name.len())
+        made.put_bytes(far, std.bytes.of_str(name))
+        made.put_u8(far + name.len(), 0)
+    }
+}
+priv fn put_numbers(mut made: Made, header: u64, at: u64, numbers: [u32]) {
+    made.put_list(header, at, numbers.len().to_u32())
+    for i in 0..numbers.len() { made.put_u32(at + i * 4, numbers[i]) }
+}
+/// Three factions, the first with two theatres and the last with one.
+priv fn faction_world() -> Made {
+    let made = Made.new(0, 0x8000)
+    made.put_u64(0x1000 + GameState.FACTION_SYSTEM.offset, 0x1200)
+    made.put_u64(0x1200, engine.country.FactionSystem.VTABLE_RVA.at)
+    made.put_list(0x1200 + engine.country.FactionSystem.FACTIONS.offset, 0x1300, 3)
+    for i in 0..3u64 {
+        let faction = FACTION_PLACES[i]
+        made.put_u64(0x1300 + i * 8, faction)
+        made.put_u64(faction, engine.country.Faction.VTABLE_RVA.at)
+        made.put_u64(faction + engine.country.Faction.REFERENCE.offset, FACTION_NUMBERS[i])
+        made.put_u64(faction + FACTION_THEATER_MANAGER, FactionTheaterManager.VTABLE_RVA.at)
+        made.put_u64(faction + FACTION_THEATER_MANAGER + FACTION_THEATER_OWNER, faction)
+    }
+    put_name(mut made, 0x2000 + FACTION_ICON, 0x7000, "GFX_a")
+    put_name(mut made, 0x3000 + FACTION_ICON, 0x7000, "unused")
+    put_name(mut made, 0x4000 + FACTION_ICON, 0x7000, "GFX_faction_logo_long_name")
+    let theatres = FACTION_THEATER_MANAGER + FACTION_THEATERS
+    made.put_list(0x2000 + theatres, shared_theatre(0), 2)
+    made.put_list(0x4000 + theatres, shared_theatre(2), 1)
+    put_name(mut made, shared_theatre(0), 0x7100, "Western Front")
+    put_name(mut made, shared_theatre(1), 0x7100, "")
+    put_name(mut made, shared_theatre(2), 0x7100, "Pacific Ocean Theatre")
+    made.put_u32(shared_theatre(0) + FACTION_THEATER_COUNTRY, 11)
+    made.put_u32(shared_theatre(1) + FACTION_THEATER_COUNTRY, 14)
+    made.put_u32(shared_theatre(2) + FACTION_THEATER_COUNTRY, 0x8000_0002)
+    made.put_u64(shared_theatre(0) + FACTION_THEATER_COMMANDER, (844u64 << 32) | 4713)
+    made.put_u32(shared_theatre(2) + FACTION_THEATER_COMMANDER, 4713)
+    put_numbers(mut made, shared_theatre(0) + FACTION_THEATER_COUNTRIES, 0x6000, [11, 12, 13])
+    put_numbers(mut made, shared_theatre(0) + FACTION_THEATER_AREAS, 0x6040, [5, 1, 208])
+    put_numbers(mut made, shared_theatre(1) + FACTION_THEATER_COUNTRIES, 0x6080, [14])
+    put_numbers(mut made, shared_theatre(1) + FACTION_THEATER_AREAS, 0x60c0, [])
+    put_numbers(mut made, shared_theatre(1) + FACTION_THEATER_HIDDEN, 0x6100, [3, 0x8000_0007])
+    put_numbers(mut made, shared_theatre(2) + FACTION_THEATER_AREAS, 0x6140, [std.u32.MAX, 76])
+    made
+}
+priv fn faction_theatres_of(made: Made, mut storage: FactionTheaterManagerStorage) -> str { provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { why_of(try FactionTheaterManager.walk(0x1000, mut storage)) } }
+
+test "shared theatres keep their order and numbers, with one icon for each faction" {
+    let storage = FactionTheaterManagerStorage.new()
+    assert faction_theatres_of(faction_world(), mut storage) == ""
+    assert is_text(storage.icons, "GFX_aGFX_faction_logo_long_name")
+    assert is_text(storage.names, "Western FrontPacific Ocean Theatre")
+    assert storage.countries == [11u32, 12, 13, 14]
+    assert storage.regions == [5u32, 1, 208, std.u32.MAX, 76]
+    assert storage.hidden == [3u32, 0x8000_0007]
+    assert storage.rows.len() == 3
+    assert storage.rows[0] == FactionTheaterManagerRow { faction: FACTION_NUMBERS[0], ordinal: 0, icon_start: 0, icon_len: 5, name_start: 0, name_len: 13, owner: 11, commander: (844u64 << 32) | 4713, countries_start: 0, countries_len: 3, regions_start: 0, regions_len: 3, country_count: 3, hidden_start: 0, hidden_len: 0 }
+    assert storage.rows[1] == FactionTheaterManagerRow { faction: FACTION_NUMBERS[0], ordinal: 1, icon_start: 0, icon_len: 5, name_start: 13, name_len: 0, owner: 14, commander: 0, countries_start: 3, countries_len: 1, regions_start: 3, regions_len: 0, country_count: 1, hidden_start: 0, hidden_len: 2 }
+    assert storage.rows[2] == FactionTheaterManagerRow { faction: FACTION_NUMBERS[2], ordinal: 0, icon_start: 5, icon_len: 26, name_start: 13, name_len: 21, owner: 0x8000_0002, commander: 4713, countries_start: 4, countries_len: 0, regions_start: 3, regions_len: 2, country_count: 0, hidden_start: 2, hidden_len: 0 }
+}
+test "factions without theatres need no icon, and no factions no theatres" {
+    let made = faction_world()
+    for faction in [0x2000u64, 0x4000] {
+        made.put_u32(faction + FACTION_THEATER_MANAGER + FACTION_THEATERS + 12, 0)
+        made.put_u64(faction + FACTION_ICON + 24, 0)
+    }
+    let storage = FactionTheaterManagerStorage.new()
+    assert faction_theatres_of(made, mut storage) == "" && storage.rows.is_empty() && storage.icons.is_empty()
+    made.put_list(0x1200 + engine.country.FactionSystem.FACTIONS.offset, 0, 0)
+    assert faction_theatres_of(made, mut storage) == "" && storage.rows.is_empty()
+}
+test "a wrong manager, a bad list and a list that cannot be read are refused" {
+    let manager = 0x2000 + FACTION_THEATER_MANAGER
+    let entry = shared_theatre(1)
+    for (at, value) in [
+        (manager, 0u64)
+        (manager + FACTION_THEATER_OWNER, 0x3000u64)
+        (manager + FACTION_THEATERS + 8, (2u64 << 32) | 1)
+        (manager + FACTION_THEATERS, std.u64.MAX - 8)
+        (entry + FACTION_THEATER_AREAS + 8, 1u64 << 32)
+        (entry + FACTION_THEATER_HIDDEN, 0u64)
+        (entry + FACTION_THEATER_COUNTRIES, 0u64)
+        (entry + 24, 3u64)
+        (shared_theatre(2), 0x10_0000u64)
+        (0x2000 + FACTION_ICON + 16, 16u64)
+        (0x1310u64, 0x2000u64)
+        (entry + FACTION_THEATER_HIDDEN, 0x10_0000u64)
+        (entry + FACTION_THEATER_COUNTRIES, 0x10_0000u64)
+    ] {
+        let made = faction_world()
+        made.put_u64(at, value)
+        let storage = FactionTheaterManagerStorage.new()
+        assert faction_theatres_of(made, mut storage) != ""
+    }
+}

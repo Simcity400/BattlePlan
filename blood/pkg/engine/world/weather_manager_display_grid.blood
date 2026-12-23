@@ -1,3 +1,87 @@
+/// The grid of snow and mud that the map shows, a cell for four by four points of the map. The recording keeps its last
+/// column and its last row, because the game leaves them as they are when it works the grid out again.
 namespace engine.world
 
-pub struct DisplayGrid { pub size: [u32; 2], pub refresh_interval: i64, pub refresh_identity: u64 }
+pub const WeatherManager.DISPLAY_REFRESH_INTERVAL: engine.memory.Field<WeatherManager, i64> = engine.memory.Field { offset: 0x300 }
+/// Changes whenever the grid was worked out anew.
+pub const WeatherManager.DISPLAY_REFRESH_IDENTITY: engine.memory.Field<WeatherManager, u64> = engine.memory.Field { offset: 0x340 }
+pub const WeatherManager.DISPLAY_GRID_SNOW: engine.memory.Field<WeatherManager, u64> = engine.memory.Field { offset: 0x388 }
+pub const WeatherManager.DISPLAY_GRID_MUD: engine.memory.Field<WeatherManager, u64> = engine.memory.Field { offset: 0x390 }
+/// The cells that wait to be worked out.
+pub const WeatherManager.DISPLAY_WORK_QUEUE: engine.memory.Field<WeatherManager, u64> = engine.memory.Field { offset: 0x3a8 }
+pub const WeatherManager.DISPLAY_WORK_CAPACITY: engine.memory.Field<WeatherManager, i32> = engine.memory.Field { offset: 0x3b0 }
+pub const WeatherManager.DISPLAY_WORK_COUNT: engine.memory.Field<WeatherManager, i32> = engine.memory.Field { offset: 0x3b4 }
+
+@derive(Copy, Eq)
+pub struct DisplayGrid {
+    pub size: [u32; 2]
+    pub refresh_interval: i64
+    pub refresh_identity: u64
+    priv manager: u64
+    priv planes: [u64; 2]
+}
+
+/// How many cells the grid has across and down.
+pub fn WeatherManager.display_grid_size() -> [u32; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let map = target(pointer_at_site(engine.parts.Map.SINGLETON_RVA), "weather display map absent or unreadable")?
+    let words = some(engine.memory.read<u64>(map.wrapping_add(engine.parts.Map.WIDTH)), "weather display dimensions unreadable")?
+    let width = words.to_u32().to_i32() / 4
+    let height = (words >> 32).to_u32().to_i32() / 4
+    if width <= 0 || height <= 0 { fail engine.memory.Refused { why: "weather display grid has no cells" } }
+    [width.to_u32(), height.to_u32()]
+}
+pub fn WeatherManagerReader.display_grid(reader: WeatherManagerReader) -> DisplayGrid needs { engine.memory.Game } fails { engine.memory.Refused } { WeatherManager.read_display_grid(reader.manager.address)? }
+
+/// Reads where the grid of the weather manager at an address lies. Fails while its edge waits to be worked out.
+pub fn WeatherManager.read_display_grid(address: u64) -> DisplayGrid needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let size = WeatherManager.display_grid_size()?
+    let manager = engine.memory.Object<WeatherManager> { address }
+    let refresh_identity = refresh_identity_of(manager)?
+    check_edge_is_done(manager, size)?
+    let refresh_interval = manager.expect(WeatherManager.DISPLAY_REFRESH_INTERVAL, "weather display refresh interval unreadable")?
+    let why = "weather display grid pointers unreadable"
+    let snow = manager.expect(WeatherManager.DISPLAY_GRID_SNOW, why)?
+    let mud = manager.expect(WeatherManager.DISPLAY_GRID_MUD, why)?
+    let cells = size[0].to_u64() * size[1].to_u64()
+    if snow == 0 || mud == 0 || cells > std.u64.MAX - snow || cells > std.u64.MAX - mud { fail engine.memory.Refused { why: "weather display grid absent or invalid" } }
+    DisplayGrid { size, refresh_interval, refresh_identity, manager: address, planes: [snow, mud] }
+}
+priv fn refresh_identity_of(manager: engine.memory.Object<WeatherManager>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { manager.expect(WeatherManager.DISPLAY_REFRESH_IDENTITY, "weather display refresh identity unreadable")? }
+
+/// Fails when the whole grid waits to be worked out. Then the queue holds every cell in order, and so the last one of
+/// the first row in its own place.
+priv fn check_edge_is_done(manager: engine.memory.Object<WeatherManager>, size: [u32; 2]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let queued = manager.expect(WeatherManager.DISPLAY_WORK_COUNT, "weather display work count unreadable")?
+    if queued < 0 { fail engine.memory.Refused { why: "weather display work count invalid" } }
+    let corner = size[0] - 1
+    if queued.to_u32() <= corner { return }
+    let unreadable = "weather display work queue unreadable"
+    let queue = manager.expect(WeatherManager.DISPLAY_WORK_QUEUE, unreadable)?
+    let capacity = manager.expect(WeatherManager.DISPLAY_WORK_CAPACITY, unreadable)?
+    if queued > capacity || queue == 0 { fail engine.memory.Refused { why: "weather display work queue inconsistent" } }
+    let entry = some(engine.memory.read<i32>(queue.wrapping_add(corner.to_u64() * 4)), unreadable)?
+    if manager.expect(WeatherManager.DISPLAY_WORK_QUEUE, unreadable)? != queue || manager.expect(WeatherManager.DISPLAY_WORK_CAPACITY, unreadable)? != capacity { fail engine.memory.Refused { why: "weather display work queue moved during its read" } }
+    if entry >= 0 && entry.to_u32() == corner { fail engine.memory.Refused { why: "weather display whole-grid rebuild queued" } }
+}
+
+/// How many bytes `read_edges` fills.
+pub fn DisplayGrid.edge_bytes(grid: DisplayGrid) -> u64 { (grid.size[0].to_u64() + grid.size[1].to_u64() - 1) * 2 }
+
+/// Fills `output` with the edge of the snow and then of the mud: the last column without its last cell, and the last row.
+pub fn DisplayGrid.read_edges(grid: DisplayGrid, mut output: [u8]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if output.len() < grid.edge_bytes() { fail engine.memory.Refused { why: "weather display edge capacity exhausted" } }
+    let width = grid.size[0].to_u64()
+    let height = grid.size[1].to_u64()
+    let one = [engine.memory.Part { from: 0, length: 1 }]
+    let at: u64 = 0
+    for plane in grid.planes {
+        let column = [plane.wrapping_add(width - 1 + i * width) for i in 0..height - 1]
+        if engine.memory.Memory.rows(column, one, 1, mut output[at..at + height - 1]) != height - 1 { fail engine.memory.Refused { why: "weather display edge column unreadable" } }
+        at += height - 1
+        if !engine.memory.read_bytes(plane.wrapping_add(width * (height - 1)), mut output[at..at + width]) { fail engine.memory.Refused { why: "weather display edge row unreadable" } }
+        at += width
+    }
+    let manager = engine.memory.Object<WeatherManager> { address: grid.manager }
+    check_edge_is_done(manager, grid.size)?
+    if refresh_identity_of(manager)? != grid.refresh_identity { fail engine.memory.Refused { why: "weather display refreshed during boundary copy" } }
+}

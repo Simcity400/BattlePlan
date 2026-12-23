@@ -1,0 +1,258 @@
+/// What the game remembers of past fights, who fights beside whom, and what the last fights cost.
+namespace parity_e7
+
+/// Answers where the histories are: whose, and over which region.
+fn push_histories(state: u64, mut menus: Vec<(u64, engine.air.MenuHistory)>, mut out: str) -> Vec<(u64, u32)> needs { engine.memory.Game } {
+    let rows: Vec<engine.air.LoopHistoryRow> = []
+    let done = try engine.air.LoopHistory.walk(state, mut rows)
+    if done is .Err(_) { rows.clear() }
+    listed(mut out, "history", done, rows)
+    for row in rows { say(mut out, "history key", row.key()) }
+    let countries: Vec<u64> = []
+    for (first, step) in [(1u64, 1u64), (0, 3), (2, 5)] {
+        let some: Vec<u64> = []
+        let count = try engine.air.AirKamikaze.country_air_roots(state, first, step, mut some)
+        say(mut out, "air roots", count)
+        if count is .Err(_) { continue }
+        for root in some { say(mut out, "air root", root) }
+        if step == 1 { countries = some }
+    }
+    let slots: Vec<u64> = []
+    let roots: Vec<u64> = []
+    for i in 0..countries.len() {
+        if countries[i] == 0 { continue }
+        slots.push(i)
+        roots.push(countries[i])
+    }
+    push_owners(state, roots, slots, mut out)
+    let histories: Vec<u64> = []
+    let places: Vec<(u64, u32)> = []
+    let found = ""
+    let done_slots = try engine.air.AirKamikaze.region_slots(roots) { root, area, history =>
+        if history != 0 {
+            histories.push(history)
+            places.push((roots[root], area))
+            found.push("history slot ${roots[root]} $area $history\n")
+        }
+    }
+    match done_slots {
+        .Ok(_) => say(mut out, "history slots", histories.len())
+        .Err(refused) => say(mut out, "history slots", refused.why)
+    }
+    out.push(found)
+    push_windows(histories, mut out)
+    push_menus(histories, mut menus, mut out)
+    places
+}
+
+priv fn push_owners(state: u64, roots: [u64], slots: [u64], mut out: str) needs { engine.memory.Game } {
+    let read = try engine.country.CountryReader.new(state)
+    let .Ok(countries) = read else { return }
+    let right = try engine.air.AirKamikaze.authenticate_roots(countries, roots) { at => slots[at].to_u32() + 1 }
+    say_done(mut out, "air owners", right)
+    let wrong = try engine.air.AirKamikaze.authenticate_roots(countries, roots) { at => at.to_u32() }
+    say_done(mut out, "air owners", wrong)
+    for slot in 1..countries.count() {
+        let at = try countries.at(slot)
+        let .Ok(.Some(country)) = at else { continue }
+        let done = try engine.air.AirKamikaze.task_force_combats(country) { combat => say_two(mut out, "task force", combat.province, combat.area) }
+        out.push("task forces $slot")
+        match done {
+            .Ok(_) => out.push(" 0")
+            .Err(refused) => refused.why.tell(mut out)
+        }
+        out.push("\n")
+    }
+}
+
+priv fn push_windows(histories: [u64], mut out: str) needs { engine.memory.Game } {
+    let scratch = engine.air.WindowScratch.new()
+    let done = try engine.air.AirKamikaze.history_windows(histories, mut scratch) { at, window, days, missing =>
+        say_two(mut out, "window", at, window)
+        for (slot, day) in window.order() { say_two(mut out, "window order", slot, day) }
+        for day in days {
+            out.push("window day")
+            each(mut out, day)
+            out.push("\n")
+        }
+        for why in missing { say(mut out, "window missing", why) }
+    }
+    say_done(mut out, "windows", done)
+}
+
+priv fn push_menu_windows(windows: [engine.air.MenuHistoryWindow; 3], mut out: str) { for window in windows { window.tell(mut out) } }
+priv fn is_same_record(a: engine.air.MenuHistoryRecord, b: engine.air.MenuHistoryRecord) -> bool { a.level == b.level && a.slot == b.slot && a.values == b.values }
+priv fn is_same_menu(a: engine.air.MenuHistory, b: engine.air.MenuHistory) -> bool {
+    if a.records.len() != b.records.len() { return false }
+    for i in 0..a.records.len() { if !is_same_record(a.records[i], b.records[i]) { return false } }
+    true
+}
+
+priv fn push_menus(histories: [u64], mut kept: Vec<(u64, engine.air.MenuHistory)>, mut out: str) needs { engine.memory.Game } {
+    let scratch = engine.air.MenuHistoryScratch.new()
+    let fresh: Vec<(u64, engine.air.MenuHistory)> = []
+    let done = try engine.air.MenuHistory.capture(histories, mut scratch) { at, move menu =>
+        match menu {
+            .Err(refused) => say_two(mut out, "menu", at, refused.why)
+            .Ok(found) => {
+                out.push("menu $at ${found.roll_up}")
+                push_menu_windows(found.windows, mut out)
+                out.push(" ${found.records.len()}\n")
+                if at % 5 == 0 {
+                    for record in found.records {
+                        out.push("menu record ${record.level} ${record.slot}")
+                        each(mut out, record.values)
+                        out.push("\n")
+                    }
+                }
+                fresh.push((histories[at], found))
+            }
+        }
+    }
+    say_done(mut out, "menus", done)
+    let done_now = try engine.air.MenuHistory.capture_current(histories, mut scratch) { at, move current =>
+        match current {
+            .Err(refused) => say_two(mut out, "menu now", at, refused.why)
+            .Ok(found) => {
+                out.push("menu now $at ${found.roll_up}")
+                push_menu_windows(found.windows, mut out)
+                each(mut out, found.values)
+                out.push("\n")
+                for i in 0..kept.len() {
+                    if kept[i].0 != histories[at] { continue }
+                    let went = try kept[i].1.apply_current(found)
+                    say(mut out, "menu goes on", went)
+                    push_menu_after(kept[i].1, histories[at], fresh, mut out)
+                    break
+                }
+            }
+        }
+    }
+    say_done(mut out, "menus now", done_now)
+    for nth in 0..std.num.min(fresh.len(), 12) {
+        let menu = fresh[nth].1.clone()
+        for days in [1u64, 2, 40, 400] {
+            let moved = try menu.advance(days)
+            out.push("menu moved $nth")
+            match moved {
+                .Ok(_) => out.push(" 0")
+                .Err(refused) => refused.why.tell(mut out)
+            }
+            push_menu_windows(menu.windows, mut out)
+            out.push(" ${menu.records.len()}\n")
+            for i in 0..menu.records.len() {
+                if i % 17 != 0 { continue }
+                let sum: i64 = 0
+                for value in menu.records[i].values { sum = sum.wrapping_mul(31).wrapping_add(value) }
+                out.push("menu moved record ${menu.records[i].level} ${menu.records[i].slot} $sum\n")
+            }
+        }
+    }
+    kept = move fresh
+}
+priv fn push_menu_after(menu: engine.air.MenuHistory, history: u64, fresh: [(u64, engine.air.MenuHistory)], mut out: str) {
+    out.push("menu after")
+    push_menu_windows(menu.windows, mut out)
+    out.push(" ${menu.records.len()}")
+    if menu.records.len() == 0 { out.push(" -") } else {
+        let last = menu.records.len() - 1
+        out.push(" ${menu.records[last].level} ${menu.records[last].slot}")
+    }
+    let is_fresh = false
+    for i in 0..fresh.len() { if fresh[i].0 == history && is_same_menu(fresh[i].1, menu) { is_fresh = true } }
+    is_fresh.tell(mut out)
+    out.push("\n")
+}
+
+fn push_participants(state: u64, mut out: str) needs { engine.memory.Game } {
+    let read = try engine.country.CountryReader.new(state)
+    let .Ok(countries) = read else { return }
+    let known: Vec<engine.memory.Country> = []
+    for slot in 1..countries.count() {
+        let at = try countries.at(slot)
+        if at is .Ok(.Some(country)) { known.push(country) }
+    }
+    let first: u64 = 0
+    while first < known.len() {
+        let end = std.num.min(first + engine.air.AirParticipantVectors.BATCH, known.len())
+        push_participant_batch(countries.arrays()[1].count, known[first..end], mut out)
+        first = end
+    }
+}
+priv fn push_participant_batch(links: u32, known: [engine.memory.Country], mut out: str) needs { engine.memory.Game } {
+    let pointers = [country.pointer for country in known]
+    let found = try engine.air.AirParticipantVectors.diplomacy_pointers(pointers)
+    let .Ok(diplomacy) = found else {
+        if found is .Err(refused) { say(mut out, "diplomacies", refused.why) }
+        return
+    }
+    say(mut out, "diplomacies", Done {})
+    let batch = [(known[i].canonical_slot, known[i].pointer, diplomacy[i]) for i in 0..known.len()]
+    let staged: Vec<engine.air.AirParticipantVectorsStaged> = []
+    let done = try engine.air.AirParticipantVectors.headers(links, batch, mut staged)
+    listed(mut out, "participants", done, staged)
+    if done is .Err(_) { return }
+    let read = try engine.air.AirParticipantVectors.entries(staged)
+    match read {
+        .Err(refused) => say(mut out, "participant entries", refused.why)
+        .Ok(entries) => {
+            say(mut out, "participant entries", entries.len())
+            let at: u64 = 0
+            for one in staged {
+                let rows: Vec<engine.air.AirParticipantVectorsRow> = []
+                engine.air.AirParticipantVectors.push_rows(one.slot, one.counts, entries[at..at + one.count()], mut rows)
+                at += one.count()
+                for row in rows { say(mut out, "participant", row) }
+            }
+        }
+    }
+}
+
+fn push_fights(state: u64, hour: i32, mut reader: engine.air.AirRegionCombatDataReader, mut out: str) needs { engine.memory.Game } {
+    let roots: Vec<engine.air.AirRegionCombatDataRoot> = []
+    let done = try engine.air.AirRegionCombatData.visit_holders(state) { root => roots.push(root) }
+    match done {
+        .Ok(_) => say(mut out, "holders", roots.len())
+        .Err(refused) => say(mut out, "holders", refused.why)
+    }
+    let holder = engine.air.AirRegionCombatDataHolder {}
+    for nth in 0..roots.len() {
+        let root = roots[nth]
+        say(mut out, "holder", root)
+        if nth % 50 == 0 {
+            out.push("located")
+            for (owner, address) in [(root.country, root.address), (root.country, root.address + 8), (60_000u32, root.address)] {
+                let found = try engine.air.AirRegionCombatData.locate(state, owner, address)
+                found.tell(mut out)
+            }
+            out.push("\n")
+            reader.forget_variants()
+        }
+        let times: [Option<i32>; 3] = [.None, .Some(hour - 24), .Some(hour + 1)]
+        for since in times {
+            let read = try engine.air.AirRegionCombatData.read_holder_into(root.address, since, mut reader, mut holder)
+            if read is .Ok(_) && since.is_some() && holder.sides[0].records.len() == 0 && holder.sides[1].records.len() == 0 { continue }
+            match read {
+                .Err(refused) => say_two(mut out, "fights", since, refused.why)
+                .Ok(_) => {
+                    say_two(mut out, "fights", since, holder.owner)
+                    push_holder(holder, mut out)
+                }
+            }
+        }
+    }
+}
+priv fn push_holder(holder: engine.air.AirRegionCombatDataHolder, mut out: str) {
+    for side in holder.sides {
+        out.push("side ${side.count} ${side.first} ${side.records.len()}\n")
+        for r in side.records {
+            out.push("fight ${r.wing_id} ${r.date} ${r.planes} ${r.mission_mask} ${r.selection} ${r.classification} ${r.copied} ${r.attributed_country}\n")
+            for channel in 0..2u64 { for damage in holder.damage(r, channel) { out.push("damage $channel ${damage.cause} ${damage.amount}\n") } }
+            let equipment = try holder.equipment(r)
+            match equipment {
+                .Err(refused) => say(mut out, "equipment", refused.why)
+                .Ok(list) => for one in list { out.push("equipment ${one.variant} ${one.amount_raw}\n") }
+            }
+        }
+    }
+}

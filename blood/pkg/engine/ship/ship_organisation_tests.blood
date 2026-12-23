@@ -1,0 +1,339 @@
+namespace engine.ship
+
+priv const S: u64 = 0x1000
+priv const T: u64 = 0x2000
+priv const G: u64 = 0x3000
+priv const C: u64 = 0x5000
+priv const MEDALS: u64 = 0x7000
+priv const DOCTRINES: u64 = 0x8000
+priv const DEFINITION_TABLE: u64 = 0x9000
+/// The four modifiers that count: organisation, its factor, the factor for all, and how much critical hits matter.
+priv const ORG: u32 = 0x46
+priv const FACTOR: u32 = 0x47
+priv const ALL: u32 = 0x27e
+priv const HITS: u32 = 0x1bb
+priv const SHIP_TERMS: u64 = S + 0x750
+priv const MEDAL_TERMS: u64 = MEDALS + 0x1b0
+priv const TASK_TERMS: u64 = T + 0x668
+priv const COUNTRY_TERMS: u64 = C + 0x5b8
+priv const LISTED_HITS: u64 = S + 0x918
+priv const REGISTRY_AT: u64 = 0x14000
+
+/// A ship of a country whose modifiers count.
+priv fn at_sea() -> MadeGame {
+    let made = MadeGame.new(0x42000)
+    made.put_u64(S, Ship.VTABLE_RVA.at)
+    made.put_u64(S + Ship.HANDLE.offset, (42 << 32) | 51)
+    made.put_u64(S + Ship.TASK_FORCE.original, T)
+    made.put_u64(T, TaskForce.VTABLE_RVA.at)
+    made.put_u32(T + engine.army.Unit.ROSTER_OWNER.offset, 1)
+    made.put_program(engine.world.GameState.SINGLETON_RVA, G)
+    made.put_list(G + engine.world.GameState.COUNTRIES.offset, 0x4000, 2)
+    made.put_u64(0x4008, C)
+    made.put_list(G + engine.world.GameState.COUNTRY_LINKS.offset, 0x4100, 2)
+    made.put_u32(0x4104, 1)
+    made.put_u64(C, engine.country.Country.VTABLE_RVA.at)
+    made.put_u32(C + engine.country.Country.ID.offset, 1)
+    made.put_u64(S + Ship.EXPERIENCE_OBJECT.original, MEDALS)
+    made.put_u64(T + TaskForce.DOCTRINES.offset, DOCTRINES)
+    made.put_u64(DOCTRINES, DOCTRINES)
+    made.put_u8(DOCTRINES + 0x19, 1)
+    made.put_program(engine.world.ModifierDefinition.TABLE_RVA, DEFINITION_TABLE)
+    made.put_program(engine.world.ModifierDefinition.ELIGIBILITY_CALLBACK_RVA, 0)
+    made.put_program(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA, 0)
+    made.put_i64(S + Ship.BASE_ORGANISATION.offset, 10_000_000)
+    made.put_modifiers(COUNTRY_TERMS, 0x6000, [(ORG, 100_000), (FACTOR, 10_000), (ALL, 20_000)])
+    made
+}
+/// The same with an admiral who is attached to the task force.
+priv fn supported() -> MadeGame {
+    let made = at_sea()
+    let reference: u64 = (2 << 32) | 7
+    made.put_list(T + TaskForce.INFLUENCES.offset, 0x12000, 1)
+    made.put_u64(0x12000, 0x12100)
+    made.put_u64(0x12100 + OFFICER_INFLUENCE.offset, 0x12200)
+    made.put_u64(0x12200 + INFLUENCE_CHARACTER.offset, reference)
+    made.put_registry(REGISTRY_AT)
+    made.put_reference(REGISTRY_AT, reference, 0x17000)
+    made.put_u64(0x17000, engine.equipment.Character.VTABLE_RVA.at)
+    made.put_u64(0x17000 + engine.equipment.Character.UNIT_LEADER.offset, 0x18000)
+    made.put_u64(0x18000, engine.parts.NavyLeader.VTABLE_RVA.at)
+    made.put_u32(0x18000 + engine.army.UnitLeader.CATEGORY.offset, 2)
+    let sources = TaskForceMission.UNIT_LEADER_SOURCES
+    for i in 0u64..4 {
+        let definition = 0x1a000 + i * 0x200
+        made.put_u64(0x18000 + sources[i], definition)
+        made.put_modifiers(definition + 0xe0, definition + 0x100, [(ORG, 3), (FACTOR, 4), (HITS, 6), (ALL, 5)])
+    }
+    made
+}
+
+priv const PLACE: u64 = 0x22000
+priv const AREA: u64 = 0x23000
+priv const LAND: u64 = 0x25000
+priv const LAND_ROWS: u64 = 0x26000
+priv const SKY: u64 = 0x28000
+priv const ADMIRAL: u64 = 0x2e000
+priv const CLASSES: u64 = 0x30000
+/// A ship somewhere, with terrain, weather, an admiral and a critical hit.
+priv fn in_weather() -> MadeGame {
+    let made = at_sea()
+    let reference: u64 = (2 << 32) | 7
+    made.put_u64(T + engine.army.Unit.LOCATION.offset, PLACE)
+    made.put_u64(PLACE, engine.world.Province.VTABLE_RVA.at)
+    made.put_u64(PLACE + engine.world.Province.STRATEGIC_REGION.offset, AREA)
+    made.put_u64(AREA + engine.world.StrategicRegion.TEMPLATE.offset, 0x24000)
+    made.put_u64(0x24000 + 0x130, LAND)
+    made.put_u64(LAND, engine.parts.TerrainType.VTABLE_RVA.at)
+    made.put_u8(LAND + 0x10, 1)
+    made.put_u32(S + Ship.CLASS_DATABASE_ID.offset, 9)
+    made.put_u64(LAND + 0x1b8, 0x27000)
+    made.put_u8(LAND + 0x1c8, 1)
+    made.put_u8(0x27000, 1)
+    made.put_u32(0x27004, 9)
+    made.put_list(LAND + 0x198, LAND_ROWS, 1)
+    made.put_modifiers(LAND_ROWS + 0x38, 0x34000, [(ORG, 101), (FACTOR, 103), (HITS, 109), (ALL, 107)])
+    made.put_u64(G + engine.world.GameState.WEATHER_MANAGER.offset, SKY)
+    made.put_u64(SKY, engine.world.WeatherManager.VTABLE_RVA.at)
+    made.put_list(SKY + 0x40, 0x29000, 1)
+    made.put_list(SKY + 0x370, 0x2a000, 1)
+    made.put_i64(S + Ship.WEATHER_FACTOR.offset, 100_000)
+    made.put_u64(T + TaskForce.FLEET.offset, 0x2c000)
+    made.put_u64(0x2c000, Fleet.VTABLE_RVA.at)
+    made.put_u64(0x2c000 + Fleet.LEADER.offset, reference)
+    made.put_registry(REGISTRY_AT)
+    made.put_reference(REGISTRY_AT, reference, ADMIRAL)
+    made.put_u64(ADMIRAL, engine.parts.NavyLeader.VTABLE_RVA.at)
+    made.put_modifiers(ADMIRAL + 0x418, 0x33000, [(ORG, 11), (FACTOR, 13), (HITS, 19), (ALL, 17)])
+    made.put_u32(S + Ship.SUBUNIT_INDEX.original, 2)
+    made.put_list(ADMIRAL + 0x148, CLASSES, 2)
+    made.put_u32(CLASSES + 8, 1)
+    made.put_u32(CLASSES + 0xd0 + 8, 2)
+    made.put_modifiers(CLASSES + 0xd0 + 0x20, 0x35000, [(ORG, 47), (FACTOR, 53), (HITS, 61), (ALL, 59)])
+    made.put_modifiers(COUNTRY_TERMS, 0x6000, [(ORG, 100_000), (FACTOR, 10_000), (0x248, -25_000), (ALL, 20_000)])
+    made.put_modifiers(0x29000 + 0x58, 0x37000, [(ORG, 50), (FACTOR, 60), (HITS, 80), (ALL, 70)])
+    made.put_modifiers(0x2a000 + 0x280, 0x37100, [(ORG, 11), (FACTOR, 13), (HITS, 19), (ALL, 17)])
+    made.put_modifiers(TASK_TERMS, 0x37200, [(ORG, 23), (FACTOR, 29), (HITS, 37), (ALL, 31)])
+    made.put_list(LISTED_HITS, 0x36000, 1)
+    made.put_u64(0x36000, 0x7400)
+    made.put_i32(0x36008, 1)
+    made.put_modifiers(0x7400 + 0x98, 0x36100, [(ORG, 100_000)])
+    made
+}
+
+priv fn most_with(made: MadeGame, mut memo: OrganisationMemo) -> Result<i64, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        try Ship.read_maximum_organisation_memo(S, mut memo)
+    }
+}
+priv fn most(made: MadeGame) -> Result<i64, engine.memory.Refused> {
+    let memo = OrganisationMemo.new()
+    most_with(made, mut memo)
+}
+/// The same from what is held of the ship, with the terms of its task force as they are now.
+priv fn most_of_held(made: MadeGame, held: OrganisationOperands, mut memo: OrganisationMemo) -> Result<Option<i64>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        match (try terms_now(mut memo)) {
+            .Ok(terms) => try Ship.read_maximum_organisation_from_terms(S, held, terms, mut memo)
+            .Err(refused) => .Err(refused.clone())
+        }
+    }
+}
+priv fn terms_now(mut memo: OrganisationMemo) -> TaskTerms needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let fields = ShipFields.new()
+    let .Some(task) = fields.task_force_at(T) else { fail engine.memory.Refused { why: "no task force" } }
+    let .Some(terms) = Ship.read_task_terms(task, mut memo)? else { fail engine.memory.Refused { why: "no terms" } }
+    terms
+}
+priv fn held_of(memo: OrganisationMemo) -> OrganisationOperands {
+    let .Some(held) = memo.organisation_operands(S) else { assert false; return held_of(memo) }
+    held
+}
+
+test "organisation: country, ship, medals and each critical hit add to it, and no ship has less than 0.001" {
+    let made = at_sea()
+    assert most(made) == .Ok(13_130_000)
+    made.put_modifiers(SHIP_TERMS, 0x6100, [(ORG, 2), (HITS, -50_000)])
+    made.put_modifiers(MEDAL_TERMS, 0x6200, [(ORG, 3)])
+    made.put_list(LISTED_HITS, 0x6300, 2)
+    for (i, hit) in [(0u64, 0x7400u64), (1, 0x7600)] {
+        made.put_u64(0x6300 + i * 16, hit)
+        made.put_i32(0x6308 + i * 16, 1)
+        made.put_modifiers(hit + 0x98, 0x6400 + i * 32, [(ORG, 1)])
+    }
+    assert most(made) == .Ok(13_130_006)
+    made.put_i64(S + Ship.BASE_ORGANISATION.offset, -200_000)
+    assert most(made) == .Ok(100)
+    made.put_u32(LISTED_HITS + 12, 4097)
+    assert most(made).is_err()
+}
+
+test "organisation: a modifier counts as its definition lets it, today" {
+    let made = at_sea()
+    made.put_modifiers(COUNTRY_TERMS, 0x6000, [(ORG, 200_001), (FACTOR, 10_000), (ALL, 20_000)])
+    assert most(made) == .Ok(13_260_001)
+    made.put_u32(DEFINITION_TABLE + ORG.to_u64() * engine.world.ModifierDefinition.STRIDE + engine.world.ModifierDefinition.FLAGS.offset, game.values.modifiers.CLAMP_MAXIMUM)
+    assert most(made) == .Ok(13_130_000)
+    made.put_u32(DEFINITION_TABLE + FACTOR.to_u64() * engine.world.ModifierDefinition.STRIDE + engine.world.ModifierDefinition.FEATURE_SELECTOR.offset, 4)
+    made.put_program(engine.world.ModifierDefinition.ELIGIBILITY_CALLBACK_RVA, engine.world.ModifierDefinition.ELIGIBILITY_FLAGS_GETTER_RVA.at)
+    assert most(made) == .Ok(Ship.organisation_maximum(10_000_000, [100_000, 0, 20_000]))
+    made.put_program(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA, 4)
+    assert most(made) == .Ok(13_130_000)
+}
+
+test "organisation: what the task force has in common is kept, and every ship is read for itself" {
+    let made = supported()
+    let memo = OrganisationMemo.new()
+    let first = Ship.organisation_maximum(10_000_000, [100_012, 10_016, 20_020])
+    assert most_with(made, mut memo) == .Ok(first)
+    assert memo.country_terms() == .Some((C, [100_000, 10_000, 20_000, 0])) && memo.support == .Some((T, [12, 16, 20, 24]))
+    made.put_i64(S + Ship.BASE_ORGANISATION.offset, 5_000_001)
+    made.put_modifiers(SHIP_TERMS, 0x6100, [(ORG, 33_333), (HITS, -50_000)])
+    made.put_modifiers(MEDAL_TERMS, 0x6200, [(FACTOR, 777)])
+    made.put_list(LISTED_HITS, 0x6300, 1)
+    made.put_u64(0x6300, 0x7400)
+    made.put_i32(0x6308, 3)
+    made.put_modifiers(0x7400 + 0x98, 0x6400, [(ORG, 33_333)])
+    let current = most(made)
+    assert current.is_ok() && current != .Ok(first) && most_with(made, mut memo) == current
+    let task: u64 = 0x22000
+    made.put_u64(task, TaskForce.VTABLE_RVA.at)
+    made.put_u32(task + engine.army.Unit.ROSTER_OWNER.offset, 1)
+    made.put_u64(task + TaskForce.DOCTRINES.offset, DOCTRINES)
+    made.put_u64(S + Ship.TASK_FORCE.original, task)
+    let elsewhere = most(made)
+    assert elsewhere.is_ok() && elsewhere != current && most_with(made, mut memo) == elsewhere && memo.support == .Some((task, NOTHING))
+    let country: u64 = 0x24000
+    made.put_list(G + engine.world.GameState.COUNTRIES.offset, 0x4000, 3)
+    made.put_list(G + engine.world.GameState.COUNTRY_LINKS.offset, 0x4100, 3)
+    made.put_u64(0x4010, country)
+    made.put_u32(0x4108, 2)
+    made.put_u64(country, engine.country.Country.VTABLE_RVA.at)
+    made.put_u32(country + engine.country.Country.ID.offset, 2)
+    made.put_u32(task + engine.army.Unit.ROSTER_OWNER.offset, 2)
+    let abroad = most(made)
+    assert abroad.is_ok() && most_with(made, mut memo) == abroad && memo.country_terms() == .Some((country, NOTHING))
+}
+
+test "organisation: what is held of a ship stands when its task force moved on" {
+    for factor in [100_000i64, 25_000, -1, std.i64.MIN, std.i64.MAX] {
+        let made = in_weather()
+        made.put_i64(S + Ship.WEATHER_FACTOR.offset, factor)
+        made.put_modifiers(SHIP_TERMS, 0x6100, [(ORG, 33_333), (HITS, -50_000)])
+        made.put_modifiers(MEDAL_TERMS, 0x6200, [(ORG, -33_333)])
+        let memo = OrganisationMemo.new()
+        let before = most_with(made, mut memo)
+        let held = held_of(memo)
+        assert before.is_ok() && memo.organisation_operands(S + 8).is_none()
+        let place: u64 = 0x40000
+        made.put_u64(T + engine.army.Unit.LOCATION.offset, place)
+        made.put_u64(place, engine.world.Province.VTABLE_RVA.at)
+        made.put_u64(place + engine.world.Province.STRATEGIC_REGION.offset, AREA)
+        made.put_modifiers(TASK_TERMS, 0x37200, [(ORG, 700_000), (HITS, 25_000)])
+        let expected = most(made)
+        assert expected.is_ok() && (factor != 100_000 || before != expected)
+        let value = expected.ok()
+        let fresh = OrganisationMemo.new()
+        assert most_of_held(made, held, mut fresh) == .Ok(value) && fresh.organisation_operands(S) == .Some(held)
+        // The ship itself is not looked at.
+        made.take_away(S, 0x930)
+        let blind = OrganisationMemo.new()
+        assert most_of_held(made, held, mut blind) == .Ok(value)
+    }
+}
+
+test "organisation: critical hits, terrain and the admiral's kinds of ships are read again for a ship that is held" {
+    let made = in_weather()
+    let memo = OrganisationMemo.new()
+    let before = most_with(made, mut memo)
+    let held = held_of(memo)
+    made.put_i32(0x36008, 3)
+    made.put_modifiers(0x7400 + 0x98, 0x36100, [(ORG, 33_333), (HITS, -50_000)])
+    made.put_modifiers(LAND_ROWS + 0x38, 0x34000, [(ORG, 44_444)])
+    made.put_modifiers(CLASSES + 0xd0 + 0x20, 0x35000, [(ORG, 55_555)])
+    let expected = most(made)
+    let fresh = OrganisationMemo.new()
+    assert expected.is_ok() && expected != before && most_of_held(made, held, mut fresh) == .Ok(expected.ok())
+    for address in [0x36008u64, 0x36000, 0x7400 + 0x98, 0x36100, 0x27004, CLASSES + 0xd0 + 0x20] {
+        let faulty = made.clone()
+        faulty.take_away(address, 1)
+        let again = OrganisationMemo.new()
+        let whole = most(faulty)
+        let partly = most_of_held(faulty, held, mut again)
+        assert whole is .Err(one) && partly is .Err(two) && one == two && again.organisation_operands(S).is_none()
+    }
+}
+
+test "organisation: the guard of a ship's own modifiers says when the game lets them count again" {
+    let made = at_sea()
+    made.put_modifiers(SHIP_TERMS, 0x6100, [(HITS, -50_000)])
+    made.put_list(LISTED_HITS, 0x6300, 1)
+    made.put_u64(0x6300, 0x7400)
+    made.put_i32(0x6308, 1)
+    made.put_modifiers(0x7400 + 0x98, 0x6400, [(ORG, 100_000)])
+    made.put_u32(DEFINITION_TABLE + HITS.to_u64() * engine.world.ModifierDefinition.STRIDE + engine.world.ModifierDefinition.FEATURE_SELECTOR.offset, 4)
+    made.put_program(engine.world.ModifierDefinition.ELIGIBILITY_CALLBACK_RVA, engine.world.ModifierDefinition.ELIGIBILITY_FLAGS_GETTER_RVA.at)
+    let memo = OrganisationMemo.new()
+    let before = most_with(made, mut memo)
+    let held = held_of(memo)
+    made.put_program(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA, 4)
+    let expected = most(made)
+    let fresh = OrganisationMemo.new()
+    assert expected.is_ok() && before != expected && guard_matches(made, held.modifier_guard(), mut fresh) == .Ok(false) && guard_matches(made, held.modifier_guard(), mut fresh) == .Ok(false)
+    assert most_of_held(made, held, mut fresh) == .Ok(expected.ok())
+    let current = held_of(fresh)
+    assert current.modifier_guard() != held.modifier_guard() && guard_matches(made, current.modifier_guard(), mut fresh) == .Ok(true)
+    let blind = OrganisationMemo.new()
+    assert guard_matches(MadeGame.new(2), 0, mut blind) == .Ok(true)
+}
+priv fn guard_matches(made: MadeGame, guard: u16, mut memo: OrganisationMemo) -> Result<bool, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        try Ship.organisation_modifier_guard_matches(guard, mut memo)
+    }
+}
+
+test "organisation: sources that cannot be read and trees that run in a circle refuse it" {
+    for at in [S, T, C, MEDAL_TERMS, T + TaskForce.DOCTRINES.offset] {
+        let made = at_sea()
+        made.take_away(at, 1)
+        assert most(made).is_err()
+    }
+    let made = at_sea()
+    made.put_u64(T + TaskForce.DOCTRINES.offset + 8, 1)
+    for (at, value) in [(DOCTRINES, 0x8100u64), (0x8100, 0x8100), (0x8110, 0x8100), (0x8130, 0x8200)] { made.put_u64(at, value) }
+    assert is_refused(most(made), "ship organisation doctrine traversal bound exceeded")
+}
+
+test "organisation: lists are as long as the game says" {
+    let made = at_sea()
+    made.grow(0x60000)
+    made.put_list(LISTED_HITS, 0x22000, 4097)
+    for i in 0u64..4097 {
+        made.put_u64(0x22000 + i * 16, 0x7400)
+        made.put_i32(0x22008 + i * 16, 1)
+    }
+    let expected = most(made)
+    made.put_list(T + TaskForce.INFLUENCES.offset, 0x40000, 4097)
+    for i in 0u64..4097 { made.put_u64(0x40000 + i * 8, 0x12100) }
+    assert expected.is_ok() && most(made) == expected
+}
+
+test "organisation: a tree of doctrines may be long, but not longer or shorter than it says" {
+    let made = at_sea()
+    let count: u64 = 4097
+    let first: u64 = 0x50000
+    made.grow(first + count * 0x40)
+    made.put_u64(T + TaskForce.DOCTRINES.offset + 8, count)
+    made.put_u64(DOCTRINES, first)
+    for i in 0..count {
+        let at = first + i * 0x40
+        made.put_u64(at, DOCTRINES)
+        made.put_u64(at + 8, if i == 0 { DOCTRINES } else { at - 0x40 })
+        made.put_u64(at + 0x10, if i + 1 == count { DOCTRINES } else { at + 0x40 })
+        made.put_u32(at + 0x20, i.to_u32())
+        made.put_u64(at + 0x30, 0x7800)
+    }
+    assert most(made).is_ok()
+    made.put_u64(T + TaskForce.DOCTRINES.offset + 8, count - 1)
+    assert is_refused(most(made), "ship organisation doctrine size mismatch")
+}

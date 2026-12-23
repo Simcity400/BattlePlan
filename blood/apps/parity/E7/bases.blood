@@ -1,0 +1,145 @@
+/// Air bases, who stands there, and what a page of a base asks.
+namespace parity_e7
+
+fn push_bases(state: u64, mut out: str) -> Vec<engine.air.AirBaseRow> needs { engine.memory.Game } {
+    let rows: Vec<engine.air.AirBaseRow> = []
+    let done = try engine.air.AirBase.walk(state, mut rows)
+    if done is .Err(_) { rows.clear() }
+    listed(mut out, "base", done, rows)
+    rows
+}
+
+/// Every third base gets what was read before, and every ninth is believed without a look.
+struct Reuse { held: Map<(u64, u64), engine.air.HeldBase> = Map.new(), open: Option<(u64, u64)> = .None, countries: Vec<u32> = [], said: str = "" }
+impl engine.air.RegistrationReuse for Reuse {
+    fn previous(own: Reuse, handle: u64, pointer: u64) -> Option<view engine.air.HeldBase> {
+        if (handle >> 32) & 1 != 0 && handle % 3 != 0 { return .None }
+        own.held.get_view((handle, pointer))
+    }
+    fn is_trusted(_own: Reuse, handle: u64, _pointer: u64) -> bool { (handle >> 32) & 7 == 0 }
+    fn reused(mut own: Reuse, handle: u64, pointer: u64) { own.said.push("reused $handle $pointer\n") }
+    fn begin(mut own: Reuse, handle: u64, pointer: u64) {
+        own.open = .Some((handle, pointer))
+        own.countries.clear()
+        own.said.push("begin $handle $pointer\n")
+    }
+    fn container(mut own: Reuse, country: u32) { own.countries.push(country) }
+    fn walked(mut own: Reuse, move output: engine.air.WalkedBase) {
+        own.said.push("walked ${output.slots}")
+        output.sought_plan.tell(mut own.said)
+        if output.plan is .Some(plan) { own.said.push(" ${plan.len()}") } else { own.said.push(" -") }
+        own.said.push(" ${output.rows.len()} ${output.wings_start} ${output.wings.len()} ${own.countries.len()}\n")
+        if output.plan is .Some(plan) { for entry in plan { own.said.push("entry ${entry.slot} ${entry.container}\n") } }
+        let .Some(key) = own.open else { return }
+        own.open = .None
+        let countries = std.mem.replace(mut own.countries, [])
+        own.held.insert(key, engine.air.HeldBase { output: move output, countries: move countries })
+    }
+}
+
+priv fn push_registered(mut out: str, walk: engine.air.RegistrationWalk, buffers: engine.air.RegistrationBuffers) {
+    out.push("registrations")
+    walk.outcome.tell(mut out)
+    out.push(" ${walk.dense_bases} ${walk.reused_bases}\n")
+    if walk.outcome is .Unavailable(_) { return }
+    for row in buffers.registrations { say(mut out, "registration", row) }
+    for wing in buffers.wings { say(mut out, "registered wing", wing) }
+}
+priv fn take_said(mut said: str, mut out: str) { out.push(std.mem.replace(mut said, "")) }
+
+fn push_registrations(state: u64, mut reuse: Reuse, mut out: str) needs { engine.memory.Game } {
+    let first = engine.air.RegistrationBuffers {}
+    let walk = engine.air.AirBase.walk_registrations(state, mut first)
+    push_registered(mut out, walk, first)
+    let dense = engine.air.RegistrationBuffers {}
+    let none = engine.air.NoReuse {}
+    let dense_walk = engine.air.AirBase.walk_registrations_planned(state, mut dense, engine.air.SlotMode { dense: true }, mut none)
+    push_registered(mut out, dense_walk, dense)
+    let again = engine.air.RegistrationBuffers {}
+    let again_walk = engine.air.AirBase.walk_registrations_planned(state, mut again, engine.air.SlotMode { dense: false }, mut reuse)
+    take_said(mut reuse.said, mut out)
+    push_registered(mut out, again_walk, again)
+}
+
+fn push_carriers(state: u64, bases: [engine.air.AirBaseRow], every: bool, mut reuse: Reuse, mut out: str) needs { engine.memory.Game } {
+    let none = engine.air.NoReuse {}
+    let read = try engine.country.CountryReader.new(state)
+    let .Ok(countries) = read else { return }
+    for is_dense in [false, true] {
+        if is_dense && !every { continue }
+        let carrier = engine.air.CarrierCapture.new(state, countries)
+        let buffers = engine.air.RegistrationBuffers {}
+        let slots = engine.air.SlotMode { dense: is_dense }
+        let carried = if is_dense { engine.air.AirBase.walk_registrations_with_carrier(state, mut buffers, bases, mut carrier, slots, mut reuse) }
+            else { engine.air.AirBase.walk_registrations_with_carrier(state, mut buffers, bases, mut carrier, slots, mut none) }
+        take_said(mut reuse.said, mut out)
+        if every { push_registered(mut out, carried, buffers) }
+        push_carrier(carrier.rows, mut out)
+    }
+}
+
+priv fn push_carrier(rows: engine.air.CarrierRows, mut out: str) {
+    out.push("carrier ${rows.bases.len()} ${rows.registrations.len()} ${rows.pools.len()} ${rows.countries.len()} ${rows.names.len()}\n")
+    for row in rows.bases {
+        out.push("carrier base ${row.base}")
+        row.countries.tell(mut out)
+        match row.host_name {
+            .Ok(name) => put_text(mut out, rows.names[name.start..name.start + name.length])
+            .Err(refused) => refused.why.tell(mut out)
+        }
+        out.push("\n")
+    }
+    for row in rows.registrations {
+        out.push("carrier registration ${row.base} ${row.country} ${row.slot}")
+        row.fuel.demand.tell(mut out)
+        row.fuel.allocated.tell(mut out)
+        row.pools.tell(mut out)
+        out.push("\n")
+    }
+    for row in rows.pools { say(mut out, "carrier pool", row) }
+    for row in rows.countries { say(mut out, "carrier country", row) }
+}
+
+fn pointer_at(address: u64) -> Option<u64> needs { engine.memory.Memory } {
+    let found = engine.memory.read<u64>(address)?
+    if found == 0 { .None } else { .Some(found) }
+}
+priv fn element_at(list: u64, index: u32) -> Option<u64> needs { engine.memory.Memory } { pointer_at(engine.memory.List.read(list, 8)?.element(index, 8)?) }
+
+fn push_state_orders(state: u64, bases: [engine.air.AirBaseRow], mut out: str) needs { engine.memory.Game } {
+    let read = try engine.country.CountryReader.new(state)
+    let .Ok(countries) = read else { return }
+    let .Some(manager) = pointer_at(state + engine.world.GameState.STRATEGIC_AIR_MANAGER.offset) else { return }
+    let resolved = engine.air.Resolved.new()
+    let database = engine.air.PoolDatabase.new()
+    for row in bases {
+        let .Some(home) = row.state else { continue }
+        for list in [0x90u64, 0xa8, 0xc0] {
+            let .Some(at) = element_at(manager + list, home) else { continue }
+            if list != 0x90 && at % 64 != 0 { continue }
+            let order: Vec<engine.air.CountryOccurrence> = []
+            let done = try engine.air.AirBase.state_country_order(at, row, countries, mut resolved, mut order)
+            if done is .Err(refused) {
+                say_two(mut out, "state order", at, refused.why)
+                continue
+            }
+            say_two(mut out, "state order", at, order.len())
+            say(mut out, "state stands", engine.air.AirBase.verify_country_occurrences(countries, mut resolved, order))
+            for item in order {
+                say(mut out, "state country", item)
+                let .Some(container) = element_at(at + engine.parts.AirBase.COUNTRY_CONTAINERS.offset, item.slot) else { continue }
+                let pools_at = container + engine.parts.CountryAirContainer.POOLS.offset
+                let .Some(pools) = engine.memory.List.read(pools_at, 8) else { continue }
+                for nth in 0..std.num.min(pools.count, 50) {
+                    let .Some(pool) = element_at(pools_at, nth) else { continue }
+                    let .Some(members) = engine.memory.List.read(pool + engine.parts.AirWingPool.WINGS.offset, 8) else { continue }
+                    let registration = engine.air.IndexedContainer { base: row.id, pointer: container, country: item.country, slot: item.slot }
+                    let found = try engine.air.AirBase.state_pool(registration, pool, members, 7, countries, mut resolved, mut database)
+                    say(mut out, "state pool", found)
+                }
+            }
+        }
+    }
+    let wrong = [engine.air.CountryOccurrence { country: 1, slot: 2 }]
+    say(mut out, "state stands", engine.air.AirBase.verify_country_occurrences(countries, mut resolved, wrong))
+}

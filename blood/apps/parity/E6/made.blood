@@ -1,0 +1,148 @@
+/// The objects of the made-up games: operations, pools, projects, the registry, parties, what factions share, names, war goals
+/// and figures of air wings. `made.rs` makes them and writes the same lines.
+namespace parity_e6
+
+/// The words of the program that the readers rely on by their number.
+fn push_fixed(words: exe.keywords.KeywordTables, mut out: str) needs { engine.memory.Game } {
+    match (try engine.equipment.Fixed.check(words)) {
+        .Err(refused) => out.push("fixed !${refused.why}\n")
+        .Ok(report) => {
+            let wrong: u64 = 0
+            for row in report.modifiers { if row.is_err() { wrong += 1 } }
+            out.push("fixed ${report.static_token_maximum}")
+            report.is_verified().lined(mut out)
+            report.gap.lined(mut out)
+            out.push(" ${report.modifiers.len()} $wrong\n")
+            for token in report.tokens { say(mut out, "fixed word", token) }
+            let failures = report.failures()
+            for i in 0..std.num.min(failures.len(), 200) { say(mut out, "fixed fault", text(std.bytes.of_str(failures[i].text()))) }
+        }
+    }
+}
+
+priv fn push_name(mut out: str, tag: str, read: Result<engine.equipment.StoredString, game.values.raids.operands.NameReadError>) needs { engine.memory.Game } {
+    out.push(tag)
+    match read {
+        .Err(error) => out.push(" ${error.code()}")
+        .Ok(string) => {
+            out.push(" ${string.len} ${string.source()}")
+            if string.inline_bytes() is .Some(bytes) { put_text(mut out, bytes[..]) } else { out.push(" -") }
+            let letters = Vec.zeroed_u8(std.num.min(string.len, 100_000))
+            match (try string.copy_to(mut letters)) {
+                .Ok(_) => put_text(mut out, letters)
+                .Err(error) => out.push(" ${error.code()} 77")
+            }
+        }
+    }
+    out.push("\n")
+}
+
+fn push_objects(places: [u64], mut out: str) needs { engine.memory.Game } {
+    push_operation(places[0], places[1], mut out)
+    say(mut out, "party", try engine.equipment.PoliticalParty.identity(places[2]))
+    let folders: Vec<u32> = []
+    let taught = try engine.equipment.DoctrineSharingStatus.read_into(places[3], mut folders)
+    if taught.is_err() { folders.clear() }
+    say(mut out, "doctrines", (taught, every(folders)))
+    let shared = engine.equipment.TechnologySharingFactionSnapshot { base_raw: 0, countries: [], bonuses: [] }
+    let read = try engine.equipment.TechnologySharingFaction.read_into(places[4], places[5], mut shared)
+    if read.is_err() { shared = engine.equipment.TechnologySharingFactionSnapshot { base_raw: 0, countries: [], bonuses: [] } }
+    say(mut out, "research", (read, shared.clone()))
+    say(mut out, "goal", try engine.equipment.WarGoalType.token(places[6]))
+    say(mut out, "human", try engine.equipment.Human.name_is_account(places[7]))
+    push_wing(places[8], mut out)
+    for token in 0..7u32 { say(mut out, "project", (try engine.equipment.ProjectPool.active_definition(places[9], token), try engine.equipment.ProjectPool.active_pointer(places[9], token))) }
+    say(mut out, "projects", try engine.equipment.ProjectPool.from_status(places[9]))
+    let classes = engine.equipment.CategoryCache {}
+    for round in 0..3u64 {
+        classes.prepare(if round == 0 { Option.None } else { Option.Some((1, 2, 3)) })
+        for kind in places[10..14] { for mask in [1u64, 0xf0, std.u64.MAX] { say(mut out, "category", try classes.classify(kind, mask)) } }
+    }
+    push_handles(places[14..19], mut out)
+    for name in places[19..] {
+        push_name(mut out, "name", try engine.equipment.StoredString.read(name))
+        push_name(mut out, "whole name", try engine.equipment.StoredString.read_whole(name))
+    }
+}
+
+priv fn push_operation(at: u64, definition: u64, mut out: str) needs { engine.memory.Game } {
+    say(mut out, "operation kind", try engine.equipment.Operation.definition(definition))
+    match (try engine.equipment.OperationInstance.instance(at)) {
+        .Err(refused) => out.push("operation !${refused.why}\n")
+        .Ok(found) => {
+            say(mut out, "operation", found.row)
+            out.push("operation lists ${found.owner_pointer}")
+            all(mut out, [found.assigned, found.phases, found.requirements, found.equipment, found.equipment_totals])
+            out.push(" ${found.row.part_count()}\n")
+            let parts = ""
+            let rows: u64 = 0
+            let whole = try found.parts { part =>
+                rows += 1
+                match part {
+                    .Empty => parts.push("part none\n")
+                    .Phase(token) => parts.push("part phase $token\n")
+                    .Requirement(row) => say(mut parts, "part need", row)
+                    .Equipment(row) => say(mut parts, "part equipment", row)
+                    .EquipmentTotal(row) => say(mut parts, "part total", row)
+                }
+            }
+            say(mut out, "parts", (whole, rows))
+            out.push(parts)
+        }
+    }
+    let pool = at + 0x110
+    let items = try engine.equipment.EquipmentVariantPool.entries(pool)
+    let asked = try engine.equipment.EquipmentVariantPool.allocation_entries(pool)
+    out.push("pool")
+    items.lined(mut out)
+    asked.lined(mut out)
+    (try engine.equipment.EquipmentVariantPool.model_selection(pool)).lined(mut out)
+    out.push("\n")
+    for list in [items.ok(), asked.ok()] {
+        let .Some(known) = list else { continue }
+        let short = engine.memory.List { data: known.data, count: std.num.min(known.count, 50) }
+        let rows: Vec<engine.equipment.EquipmentEntryRow> = []
+        let read = try engine.equipment.EquipmentEntry.walk(short, mut rows)
+        say(mut out, "entries", outcome(read, rows.len()))
+        if read.is_ok() { for row in rows { say(mut out, "entry", row) } }
+        for ordinal in 0..short.count { say(mut out, "allocation", try engine.equipment.AllocationEquipmentRow.read(short.element(ordinal, engine.equipment.AllocationEquipmentRow.STRIDE) ?? 1, ordinal)) }
+    }
+}
+
+priv fn push_wing(wing: u64, mut out: str) needs { engine.memory.Game } {
+    for mission in [0u32, 1, 2, 3, 0x40, 1u32 << 31] {
+        out.push("wing $mission")
+        match (try engine.equipment.AirWingMissionStats.mission_stat_index(wing, mission)) {
+            .Err(error) => out.push(" !${error.reason()} !${error.reason()}\n")
+            .Ok(index) => {
+                out.push(" ${index.to_i32()}")
+                match (try engine.equipment.AirWingMissionStats.mission_stat_record(wing, index)) {
+                    .Err(error) => out.push(" !${error.reason()}\n")
+                    .Ok(record) => out.push(" $record\n")
+                }
+            }
+        }
+    }
+}
+
+priv fn push_handles(variants: [u64], mut out: str) needs { engine.memory.Game } {
+    let held = engine.equipment.HeaderResolver {}
+    let scoped = engine.equipment.ScopedResolver.new()
+    for variant in variants {
+        let identity = try engine.equipment.EquipmentVariantIdentity.identity(variant)
+        say(mut out, "identity", identity)
+        let known = identity.ok() ?? ((variant << 32) | 70)
+        for handle in [known, known ^ (1u64 << 32)] {
+            out.push("reference $handle")
+            (try engine.equipment.ReferenceRegistry.resolve(handle)).lined(mut out)
+            (try engine.equipment.ReferenceRegistry.entry_count(handle.to_u32())).lined(mut out)
+            (try scoped.resolve(handle)).lined(mut out)
+            out.push("\nreference held")
+            held.holds(handle).lined(mut out)
+            let found = try held.resolve(handle)
+            found.lined(mut out)
+            held.holds(handle).lined(mut out)
+            out.push("\n")
+        }
+    }
+}

@@ -1,0 +1,37 @@
+/// The world the countries stand on: the state of the game, its provinces, states and regions, buildings, supply,
+/// weather, theatres, raids and the lists of modifiers.
+namespace engine.world
+
+priv fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+
+/// What had to be there.
+@inline
+priv fn some<T>(move value: Option<T>, why: str) -> T fails { engine.memory.Refused } {
+    let .Some(value) = value else { fail engine.memory.Refused { why: why.clone() } }
+    value
+}
+/// An address out of the game that has to point at something.
+@inline
+priv fn target(pointer: Option<u64>, why: str) -> u64 fails { engine.memory.Refused } {
+    let pointer = pointer ?? 0
+    if pointer == 0 { fail engine.memory.Refused { why: why.clone() } }
+    pointer
+}
+/// Where a method table of the program lies.
+@inline
+priv fn site(rva: exe.Rva, why: str) -> u64 needs { exe.sites.Sites } fails { engine.memory.Refused } { some(exe.sites.at(rva), why)? }
+priv const NO_TABLE: str = "module address overflow"
+
+/// The pointer that the program keeps at a site.
+priv fn pointer_at_site(site: exe.Rva) -> Option<u64> needs { engine.memory.Game } { engine.memory.read<u64>(exe.sites.at(site)?) }
+
+/// The first of `count` places in rising order that is not before what is looked for.
+priv fn lower_bound(count: u64, is_before: u64 -> bool fails E) -> u64 fails E {
+    let low: u64 = 0
+    let high = count
+    while low < high {
+        let middle = (low + high) / 2
+        if is_before(middle)? { low = middle + 1 } else { high = middle }
+    }
+    low
+}

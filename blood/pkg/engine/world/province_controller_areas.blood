@@ -1,28 +1,379 @@
+/// The connected areas that a controller holds, `CControllerArea`, and which of them touch.
+///
+/// An area is named by the smallest number of its provinces, its label. The game frees areas and makes new ones, so
+/// an address says nothing beyond the hour.
 namespace engine.world
 
+/// Where a province, its definition and the areas of its controller and of its owner lie.
 @derive(Copy, Eq)
-pub struct ProvinceControllerAreasCounts { pub full: bool, pub quiet: bool, pub changed: u64, pub read: u64, pub carried: u64 }
+pub struct ProvinceControllerAreasPointers { pub province: u64, pub definition: u64, pub controller: u64, pub owner: u64 }
 
+/// An area: a province of it on land, and its neighbours as a start and a count in `neighbours`.
 @derive(Copy, Eq)
 pub struct ProvinceControllerAreasNode { pub label: u32, pub first_land: Option<u32>, pub neighbours: Option<(u64, u64)> }
 
 @derive(Eq)
 pub struct ProvinceControllerAreasOutput { pub nodes: Vec<ProvinceControllerAreasNode>, pub neighbours: Vec<u32> }
 
-@derive(Copy, Eq)
-pub struct ProvinceControllerAreasPointers { pub province: u64, pub definition: u64, pub controller: u64, pub owner: u64 }
-
-pub struct ProvinceControllerAreasStore {
-    pub lished: ProvinceControllerAreasOutput
-    pub lished_current: bool
-    pub force_full: bool
-    pub scope: Vec<u32>
+/// The labels of the areas that a node touches.
+pub fn ProvinceControllerAreasOutput.neighbours(output: ProvinceControllerAreasOutput, node: ProvinceControllerAreasNode) -> Option<[u32]> from { output } {
+    let (start, count) = node.neighbours?
+    if start + count > output.neighbours.len() { return .None }
+    .Some(output.neighbours.view_of()[start..start + count])
+}
+pub fn ProvinceControllerAreasOutput.clear(mut output: ProvinceControllerAreasOutput) {
+    output.nodes.clear()
+    output.neighbours.clear()
 }
 
-pub fn ProvinceControllerAreasOutput.neighbours(output: ProvinceControllerAreasOutput, node: ProvinceControllerAreasNode) -> Option<[u32]> from { output, node } { sys.missing() }
-pub fn ProvinceControllerAreasOutput.allocated_bytes(output: ProvinceControllerAreasOutput) -> u64 { sys.missing() }
-pub fn ProvinceControllerAreasOutput.clear(mut output: ProvinceControllerAreasOutput) { sys.missing() }
-pub fn ProvinceControllerAreasStore.new() -> ProvinceControllerAreasStore { sys.missing() }
-pub fn ProvinceControllerAreasStore.forget(mut store: ProvinceControllerAreasStore) { sys.missing() }
-pub fn ProvinceControllerAreasStore.allocated_bytes(store: ProvinceControllerAreasStore) -> u64 { sys.missing() }
-pub fn ProvinceControllerAreasStore.capture(mut store: ProvinceControllerAreasStore, mut rows: [ProvinceRow], pointers: [ProvinceControllerAreasPointers], mut output: ProvinceControllerAreasOutput, take: Option<[u64; 2]>) -> ProvinceControllerAreasCounts needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+@derive(Copy, Eq)
+pub struct ProvinceControllerAreasCounts { pub full: bool = false, pub quiet: bool = false, pub changed: u64 = 0, pub read: u64 = 0, pub carried: u64 = 0 }
+
+@derive(Copy)
+priv struct AreaProvince { present: bool, province: u64, definition: u64, controller: u64, owner: u64, controller_label: u32, owner_label: u32 }
+priv const NO_AREAS: AreaProvince = AreaProvince { present: false, province: 0, definition: 0, controller: 0, owner: 0, controller_label: 0, owner_label: 0 }
+
+/// An area, with the addresses of those it touches. `.None` for contacts that could not be read.
+priv struct HeldArea { pointer: u64, label: u32, members: u32, is_sound: bool, first_land: Option<u32>, contacts: Option<Vec<u64>> }
+
+pub struct ProvinceControllerAreasStore {
+    /// The provinces that changed since the last capture. Every capture empties them.
+    pub marks: Vec<u32>
+    /// Read every area once more.
+    pub force_full: bool
+    priv epochs: Option<[u64; 2]>
+    /// By number, with slot 0.
+    priv provinces: Vec<AreaProvince>
+    priv present: u64
+    /// By rising address.
+    priv areas: Vec<HeldArea>
+    priv published: ProvinceControllerAreasOutput
+    priv is_published: bool
+}
+
+pub fn ProvinceControllerAreasStore.new() -> ProvinceControllerAreasStore {
+    ProvinceControllerAreasStore { marks: [], force_full: false, epochs: .None, provinces: [], present: 0, areas: [], published: ProvinceControllerAreasOutput { nodes: [], neighbours: [] }, is_published: false }
+}
+/// Lets nothing stand.
+pub fn ProvinceControllerAreasStore.forget(mut store: ProvinceControllerAreasStore) {
+    store.epochs = .None
+    store.marks.clear()
+    store.is_published = false
+}
+/// Whether a capture of so many rows would take over everything.
+pub fn ProvinceControllerAreasStore.carries_quietly(store: ProvinceControllerAreasStore, take: Option<[u64; 2]>, rows: u64) -> bool {
+    !store.force_full && take.is_some() && take == store.epochs && rows == store.present && store.marks.is_empty()
+}
+
+
+/// Labels the areas of the `rows` and reads what changed. `pointers` belong to the rows one by one.
+pub fn ProvinceControllerAreasStore.capture(mut store: ProvinceControllerAreasStore, mut rows: [ProvinceRow], pointers: [ProvinceControllerAreasPointers], mut output: ProvinceControllerAreasOutput, take: Option<[u64; 2]>) -> ProvinceControllerAreasCounts needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let captured = try store.capture_all(mut rows, pointers, mut output, take)
+    store.marks.clear()
+    match captured {
+        .Ok(counts) => counts
+        .Err(refusal) => {
+            store.epochs = .None
+            output.clear()
+            for i in 0..rows.len() {
+                rows[i].controller_area = .None
+                rows[i].owner_area = .None
+                rows[i].area_node = .None
+            }
+            refused(refusal.why)?
+        }
+    }
+}
+priv fn ProvinceControllerAreasStore.capture_all(mut store: ProvinceControllerAreasStore, mut rows: [ProvinceRow], pointers: [ProvinceControllerAreasPointers], mut output: ProvinceControllerAreasOutput, take: Option<[u64; 2]>) -> ProvinceControllerAreasCounts needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointers.len() < rows.len() { fail engine.memory.Refused { why: "province area pointers shorter than the walk" } }
+    let stands = !store.force_full && take.is_some() && take == store.epochs
+    store.force_full = false
+    let counts = ProvinceControllerAreasCounts {}
+    if !(stands && store.carry(rows, pointers, mut counts)?) { store.read_all(rows, pointers, mut counts)? }
+    store.epochs = take
+    if !store.is_published { store.publish()? }
+    output.clear()
+    for node in store.published.nodes { output.nodes.push(node) }
+    for label in store.published.neighbours { output.neighbours.push(label) }
+    for i in 0..rows.len() {
+        let id = rows[i].id
+        let held = store.held(id)
+        if !held.present { fail engine.memory.Refused { why: "province walk row outside the held areas" } }
+        rows[i].controller_area = .Some(held.controller_label)
+        rows[i].owner_area = .Some(held.owner_label)
+        rows[i].area_node = if held.controller != 0 && held.controller_label == id { node_of(output.nodes, id) } else { .None }
+    }
+    counts
+}
+priv fn node_of(nodes: [ProvinceControllerAreasNode], label: u32) -> Option<u32> {
+    let at = lower_bound(nodes.len()) { i => nodes[i].label < label }
+    if at < nodes.len() && nodes[at].label == label { .Some(at.to_u32()) } else { .None }
+}
+priv fn ProvinceControllerAreasStore.held(store: ProvinceControllerAreasStore, id: u32) -> AreaProvince { if id.to_u64() < store.provinces.len() { store.provinces[id.to_u64()] } else { NO_AREAS } }
+
+priv fn ProvinceControllerAreasStore.read_all(mut store: ProvinceControllerAreasStore, rows: [ProvinceRow], pointers: [ProvinceControllerAreasPointers], mut counts: ProvinceControllerAreasCounts) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    store.is_published = false
+    let last: u32 = 0
+    for row in rows { last = std.num.max(last, row.id) }
+    store.provinces = Vec.filled(last.to_u64() + 1, NO_AREAS)
+    for i in 0..rows.len() {
+        let id = rows[i].id.to_u64()
+        if id == 0 || store.provinces[id].present { fail engine.memory.Refused { why: "province walk repeats or nulls a province id" } }
+        store.provinces[id] = AreaProvince { present: true, province: pointers[i].province, definition: pointers[i].definition, controller: pointers[i].controller, owner: pointers[i].owner, controller_label: 0, owner_label: 0 }
+    }
+    store.present = rows.len()
+    store.areas.clear()
+    let pairs = store.pairs(false)
+    for i in 0..pairs.len() {
+        if i == 0 || pairs[i - 1].0 != pairs[i].0 { store.areas.push(HeldArea { pointer: pairs[i].0, label: pairs[i].1, members: 0, is_sound: false, first_land: .None, contacts: .None }) }
+        let area = store.areas.len() - 1
+        store.areas[area].members += 1
+        store.provinces[pairs[i].1.to_u64()].controller_label = store.areas[area].label
+    }
+    store.label_owners()
+    for i in 0..store.areas.len() {
+        // The first member has to be the smallest of the provinces that name the area.
+        if store.read_area(i) != .Some(store.areas[i].label) { store.areas[i].is_sound = false }
+    }
+    counts.full = true
+    counts.carried = 0
+    counts.read += store.areas.len()
+}
+/// The areas of the controllers or of the owners, each with its provinces, by rising address and number.
+priv fn ProvinceControllerAreasStore.pairs(store: ProvinceControllerAreasStore, of_owners: bool) -> Vec<(u64, u32)> {
+    let pairs: Vec<(u64, u32)> = []
+    for id in 0..store.provinces.len() {
+        let pointer = if of_owners { store.provinces[id].owner } else { store.provinces[id].controller }
+        if store.provinces[id].present && pointer != 0 { pairs.push((pointer, id.to_u32())) }
+    }
+    pairs.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+    pairs
+}
+priv fn ProvinceControllerAreasStore.label_owners(mut store: ProvinceControllerAreasStore) {
+    for i in 0..store.provinces.len() { store.provinces[i].owner_label = 0 }
+    let pairs = store.pairs(true)
+    let label: u32 = 0
+    for i in 0..pairs.len() {
+        if i == 0 || pairs[i - 1].0 != pairs[i].0 { label = pairs[i].1 }
+        store.provinces[pairs[i].1.to_u64()].owner_label = label
+    }
+}
+
+/// The place of an area among the held ones, or where it belongs.
+priv fn ProvinceControllerAreasStore.place(store: ProvinceControllerAreasStore, pointer: u64) -> u64 { lower_bound(store.areas.len()) { i => store.areas[i].pointer < pointer } }
+priv fn ProvinceControllerAreasStore.find(store: ProvinceControllerAreasStore, pointer: u64) -> Option<u64> {
+    let at = store.place(pointer)
+    if at < store.areas.len() && store.areas[at].pointer == pointer { .Some(at) } else { .None }
+}
+
+/// Reads only the areas around the provinces that changed. Answers false when that is not enough.
+priv fn ProvinceControllerAreasStore.carry(mut store: ProvinceControllerAreasStore, rows: [ProvinceRow], pointers: [ProvinceControllerAreasPointers], mut counts: ProvinceControllerAreasCounts) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if rows.len() != store.present { return false }
+    if store.marks.is_empty() {
+        counts.quiet = true
+        counts.carried = store.areas.len()
+        return true
+    }
+    store.is_published = false
+    // The provinces that went to another area, with the one they left.
+    let changed: Vec<(u32, u64)> = []
+    let is_owner_changed = false
+    for i in 0..rows.len() {
+        let id = rows[i].id
+        let held = store.held(id)
+        if !held.present || held.province != pointers[i].province || held.definition != pointers[i].definition { return false }
+        if held.controller != pointers[i].controller {
+            changed.push((id, held.controller))
+            store.provinces[id.to_u64()].controller = pointers[i].controller
+        }
+        if held.owner != pointers[i].owner {
+            is_owner_changed = true
+            store.provinces[id.to_u64()].owner = pointers[i].owner
+        }
+    }
+    counts.changed = changed.len()
+    if is_owner_changed { store.label_owners() }
+    for (id, old) in changed { if !store.move_member(old, store.provinces[id.to_u64()].controller) { return false } }
+    let affected: Vec<u64> = []
+    for (id, old) in changed {
+        affected.push(old)
+        if !store.push_around(id, mut affected) { return false }
+    }
+    for i in 0..store.marks.len() { if !store.push_around(store.marks[i], mut affected) { return false } }
+    affected.sort()
+    affected.dedup()
+    store.areas.retain { area => area.members != 0 }
+    let relabeled: Vec<(u64, u32)> = []
+    for pointer in affected {
+        let .Some(at) = store.find(pointer) else { continue }
+        let .Some(first) = store.read_area(at) else { return false }
+        counts.read += 1
+        if first != store.areas[at].label { relabeled.push((pointer, first)) }
+        store.areas[at].label = first
+    }
+    counts.carried = store.areas.len() - counts.read
+    for (id, _) in changed {
+        let controller = store.provinces[id.to_u64()].controller
+        let label: u32 = if store.find(controller) is .Some(at) { store.areas[at].label } else { 0 }
+        store.provinces[id.to_u64()].controller_label = label
+    }
+    if relabeled.is_empty() { return true }
+    for i in 0..store.provinces.len() {
+        let controller = store.provinces[i].controller
+        if !store.provinces[i].present || controller == 0 { continue }
+        let at = lower_bound(relabeled.len()) { k => relabeled[k].0 < controller }
+        if at < relabeled.len() && relabeled[at].0 == controller { store.provinces[i].controller_label = relabeled[at].1 }
+    }
+    true
+}
+/// Takes a province out of the area `old` and puts it into `new`. Answers false when `old` is not known.
+priv fn ProvinceControllerAreasStore.move_member(mut store: ProvinceControllerAreasStore, old: u64, new: u64) -> bool {
+    if old != 0 {
+        let .Some(at) = store.find(old) else { return false }
+        if store.areas[at].members == 0 { return false }
+        store.areas[at].members -= 1
+    }
+    if new != 0 {
+        let at = store.place(new)
+        if at == store.areas.len() || store.areas[at].pointer != new {
+            let area = HeldArea { pointer: new, label: 0, members: 0, is_sound: false, first_land: .None, contacts: .None }
+            store.areas.insert(at, move area) catch { _ => return false }
+        }
+        store.areas[at].members += 1
+    }
+    true
+}
+/// Pushes the areas of a province and of its neighbours. Answers false when these cannot be read.
+priv fn ProvinceControllerAreasStore.push_around(store: ProvinceControllerAreasStore, id: u32, mut affected: Vec<u64>) -> bool needs { engine.memory.Game } {
+    let held = store.held(id)
+    if !held.present { return false }
+    affected.push(held.controller)
+    let neighbours: Vec<u32> = []
+    if !push_neighbours(held.definition, mut neighbours) { return false }
+    for neighbour in neighbours { affected.push(store.held(neighbour).controller) }
+    true
+}
+/// Pushes the numbers of a province's neighbours, or answers false.
+priv fn push_neighbours(definition: u64, mut numbers: Vec<u32>) -> bool needs { engine.memory.Game } {
+    let .Some(list) = engine.memory.Object<ProvinceDefinition> { address: definition }.list(ProvinceDefinition.NEIGHBOURS, engine.parts.ProvinceNeighbour.STRIDE) else { return false }
+    let bytes: Vec<u8> = []
+    if (try engine.memory.push_bytes(list.data, list.count.to_u64() * engine.parts.ProvinceNeighbour.STRIDE, mut bytes, "")).is_err() { return false }
+    for i in 0..list.count.to_u64() { numbers.push(std.bytes.load_u32_le(bytes, i * engine.parts.ProvinceNeighbour.STRIDE + engine.parts.ProvinceNeighbour.PROVINCE_ID.offset)) }
+    true
+}
+
+/// Which provinces' areas a capture would look at, or `.None` when it would look at all: the marked ones, their
+/// neighbours, and all of the areas they lie in.
+pub fn ProvinceControllerAreasStore.repointable(store: ProvinceControllerAreasStore, rows: [ProvinceRow]) -> Option<Vec<u32>> needs { engine.memory.Game } {
+    if store.epochs.is_none() || store.marks.is_empty() { return .None }
+    let areas: Vec<u64> = []
+    let scope: Vec<u32> = []
+    for id in store.marks {
+        let held = store.held(id)
+        let at = lower_bound(rows.len()) { i => rows[i].id < id }
+        if !held.present || at == rows.len() || rows[at].id != id || rows[at].controller == 0 { return .None }
+        scope.push(id)
+        let first = scope.len()
+        if !push_neighbours(held.definition, mut scope) { return .None }
+        areas.push(held.controller)
+        for i in first..scope.len() { areas.push(store.held(scope[i]).controller) }
+    }
+    areas.sort()
+    let row: u64 = 0
+    for id in 0..store.provinces.len() {
+        let held = store.provinces[id]
+        if !held.present { continue }
+        if held.controller == 0 {
+            // It had no area, and somebody controls it now: its new area is not among those known.
+            while row < rows.len() && rows[row].id.to_u64() < id { row += 1 }
+            if row < rows.len() && rows[row].id.to_u64() == id && rows[row].controller != 0 { return .None }
+            continue
+        }
+        let at = lower_bound(areas.len()) { i => areas[i] < held.controller }
+        if at < areas.len() && areas[at] == held.controller { scope.push(id.to_u32()) }
+    }
+    scope.sort()
+    scope.dedup()
+    .Some(move scope)
+}
+
+/// Where an area keeps its list of the areas it touches: the first node, the last, their count, and whether nodes wait
+/// to be taken out. A node holds its payload, the node before it, the next one, and whether it is taken out.
+priv const AREA_CONTACTS: u64 = 0x90
+
+/// Reads the area in place `at`, and answers its first province. What cannot be read leaves the area unsound.
+priv fn ProvinceControllerAreasStore.read_area(mut store: ProvinceControllerAreasStore, at: u64) -> Option<u32> needs { engine.memory.Game } {
+    store.areas[at].is_sound = false
+    store.areas[at].first_land = .None
+    store.areas[at].contacts = .None
+    let pointer = store.areas[at].pointer
+    let own_table = exe.sites.at(engine.parts.ControllerArea.VTABLE_RVA)
+    if own_table.is_none() || engine.memory.read<u64>(pointer) != own_table { return .None }
+    let fields: [u8; 24] = [0; 24]
+    let header: [u8; 21] = [0; 21]
+    if !engine.memory.read_bytes(pointer.wrapping_add(engine.parts.ControllerArea.REPRESENTATIVE_PROVINCE.offset), mut fields) || !engine.memory.read_bytes(pointer.wrapping_add(AREA_CONTACTS), mut header) { return .None }
+    let count = std.bytes.load_u32_le(fields, 20).to_i32()
+    if count < 1 || count.to_u32() != store.areas[at].members { return .None }
+    let first = if engine.memory.read<u64>(std.bytes.load_u64_le(fields, 8)) is .Some(province) { store.member(province, pointer) } else { Option<u32>.None }
+    let first_land = store.member(std.bytes.load_u64_le(fields, 0), pointer)
+    store.areas[at].is_sound = true
+    store.areas[at].first_land = first_land
+    store.areas[at].contacts = area_contacts(header)
+    first
+}
+/// The number of a province that belongs to the area.
+priv fn ProvinceControllerAreasStore.member(store: ProvinceControllerAreasStore, province: u64, area: u64) -> Option<u32> needs { engine.memory.Game } {
+    if province == 0 { return .None }
+    let id = engine.memory.Object<Province> { address: province }.read(Province.ID)?
+    let held = store.held(id)
+    if held.present && held.province == province && held.controller == area { .Some(id) } else { .None }
+}
+priv fn area_contacts(header: [u8; 21]) -> Option<Vec<u64>> needs { engine.memory.Game } {
+    let count = std.bytes.load_u32_le(header, 16).to_i32()
+    if count < 0 || header[20] != 0 { return .None }
+    let contacts: Vec<u64> = []
+    let cursor = std.bytes.load_u64_le(header, 0)
+    let previous: u64 = 0
+    let node: [u8; 25] = [0; 25]
+    for _ in 0..count {
+        if cursor == 0 || !engine.memory.read_bytes(cursor, mut node) { return .None }
+        let payload = std.bytes.load_u64_le(node, 0)
+        if node[24] != 0 || std.bytes.load_u64_le(node, 8) != previous || payload == 0 { return .None }
+        let contact = engine.memory.read<u64>(payload) ?? 0
+        if contact == 0 { return .None }
+        contacts.push(contact)
+        previous = cursor
+        cursor = std.bytes.load_u64_le(node, 16)
+    }
+    if cursor != 0 || previous != std.bytes.load_u64_le(header, 8) { return .None }
+    .Some(move contacts)
+}
+
+/// Makes the nodes from the areas. A node touches nobody we know of when one of its contacts is not held.
+priv fn ProvinceControllerAreasStore.publish(mut store: ProvinceControllerAreasStore) fails { engine.memory.Refused } {
+    let nodes: Vec<ProvinceControllerAreasNode> = []
+    let neighbours: Vec<u32> = []
+    for i in 0..store.areas.len() {
+        let node = ProvinceControllerAreasNode { label: store.areas[i].label, first_land: .None, neighbours: .None }
+        if store.areas[i].is_sound {
+            node.first_land = store.areas[i].first_land
+            if store.areas[i].contacts is .Some(contacts) {
+                let start = neighbours.len()
+                let is_whole = true
+                for contact in contacts {
+                    if store.find(contact) is .Some(at) { neighbours.push(store.areas[at].label) }
+                    else {
+                        is_whole = false
+                        break
+                    }
+                }
+                if is_whole { node.neighbours = .Some((start, neighbours.len() - start)) } else { neighbours.truncate(start) }
+            }
+        }
+        nodes.push(node)
+    }
+    nodes.sort_by { a, b => a.label.cmp(b.label) }
+    for i in 1..std.num.max(nodes.len(), 1) { if nodes[i - 1].label == nodes[i].label { fail engine.memory.Refused { why: "controller areas share a label" } } }
+    store.published = ProvinceControllerAreasOutput { nodes: move nodes, neighbours: move neighbours }
+    store.is_published = true
+}

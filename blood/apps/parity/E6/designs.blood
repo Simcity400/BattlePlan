@@ -1,0 +1,181 @@
+/// Designs and production.
+namespace parity_e6
+
+/// Every country of the table that can be read.
+fn countries(state: u64) -> Vec<engine.memory.Country> needs { engine.memory.Game } {
+    let found: Vec<engine.memory.Country> = []
+    let opened = try engine.country.CountryReader.new(state)
+    if opened is .Ok(reader) {
+        for slot in 1..reader.count() {
+            let country = try reader.at(slot)
+            if country is .Ok(.Some(country)) { found.push(country) }
+        }
+    }
+    found
+}
+/// A read of a pointer that says 0 when it cannot.
+fn pointer(address: u64) -> u64 needs { engine.memory.Game } { engine.memory.read<u64>(address) ?? 0 }
+/// The outcome of a reader that pushes rows, of which `rows` are there now.
+fn outcome<T>(result: Result<T, engine.memory.Refused>, rows: u64) -> engine.memory.Outcome { if result is .Err(refused) { .Unavailable(refused.why.clone()) } else { .Rows(rows) } }
+/// A line of a tag, an outcome and rows, a line for each.
+fn table<T: Lined>(mut out: str, tag: str, result: Result<(), engine.memory.Refused>, rows: [T]) {
+    say(mut out, tag, outcome(result, rows.len()))
+    if result.is_ok() { for row in rows { say(mut out, tag, row) } }
+}
+
+/// Nobody writes designs while they are read. Hears why a figure is withheld.
+priv struct Quiet { withheld: Vec<(u64, str)> }
+impl engine.equipment.StatWitness for Quiet {
+    fn quiet(_own: Quiet) -> engine.equipment.QuietToken fails { engine.memory.Refused } { engine.equipment.QuietToken.new(1, 1) }
+    fn record_withheld(mut own: Quiet, lane: u64, reason: str) { own.withheld.push((lane, reason.clone())) }
+}
+/// Reads the organisation of every design but each seventh, and keeps the figures of each third.
+priv struct Some7 { asked: Vec<(u64, u64)>, kept: Map<u64, ([Option<i64>; 10], [Option<str>; 10])> }
+impl engine.equipment.OrganisationCarry for Some7 {
+    fn fresh(mut _own: Some7, index: u64, _source: engine.equipment.RegistryRow) -> bool fails { engine.memory.Refused } { index % 7 != 3 }
+    fn stats_carried(mut own: Some7, index: u64, source: engine.equipment.RegistryRow, _before: engine.equipment.QuietToken, print: engine.equipment.VariantStatFingerprint, _raw: [i64; 10], _readable: [bool; 10]) -> Option<([Option<i64>; 10], [Option<str>; 10])> {
+        own.asked.push((source.id, print.modules.to_u64() + print.equipment_token.to_u64()))
+        if index % 3 != 0 { return .None }
+        own.kept.lookup(source.id)
+    }
+    fn remember_stats(mut own: Some7, _index: u64, source: engine.equipment.RegistryRow, move print: engine.equipment.VariantStatFingerprint, _raw: [i64; 10], _readable: [bool; 10], values: [Option<i64>; 10], refusals: [Option<str>; 10]) {
+        own.asked.push((source.id, print.classifier_flags))
+        own.kept.insert(source.id, (values, refusals.clone()))
+    }
+}
+
+priv fn push_definitions(mut out: str, tag: str, walk: engine.equipment.TextOutcome, rows: [engine.equipment.DefinitionRow<Option<game.values.equipment.VariantDesignState<game.values.equipment.VariantBonusSource>>>], bytes: [u8]) {
+    say(mut out, tag, (walk.outcome.clone(), walk.bytes_len))
+    for row in rows {
+        out.push(tag)
+        row.lined(mut out)
+        for span in [row.display_name, row.variant_name, row.explicit_entity, row.icon] { put_text(mut out, bytes[span.start..span.start + span.len]) }
+        out.push("\n")
+    }
+}
+
+/// Answers every design.
+fn push_designs(state: u64, mut kept: Kept, mut out: str) -> Vec<engine.equipment.RegistryRow> needs { engine.memory.Game } {
+    let variants: Vec<engine.equipment.RegistryRow> = []
+    let listed = try engine.equipment.EquipmentVariant.walk_registry(state, mut variants)
+    say(mut out, "designs", outcome(listed, variants.len()))
+    if listed.is_err() { variants.clear() }
+    for row in variants { say(mut out, "design", (row.id, row.pointer())) }
+
+    let rows: Vec<engine.equipment.DefinitionRow<Option<game.values.equipment.VariantDesignState<game.values.equipment.VariantBonusSource>>>> = []
+    let bytes: Vec<u8> = []
+    let walk = engine.equipment.EquipmentVariant.walk_definitions_carried(variants, mut rows, mut bytes, { _source => Option.None }, { move design => Option.Some(move design) })
+    push_definitions(mut out, "definition", walk, rows, bytes)
+    let links: Vec<u64> = []
+    for row in rows { if row.source_links is .Some(own) { links.append_copy(own.direct) } }
+    links.sort()
+    links.dedup()
+    for source in links {
+        out.push("bonus source")
+        source.lined(mut out)
+        (try engine.equipment.EquipmentVariantDesign.bonus_source_size(source)).lined(mut out)
+        (try engine.equipment.EquipmentVariantDesign.read_bonus_source(source)).lined(mut out)
+        out.push("\n")
+    }
+
+    let some_rows: Vec<engine.equipment.DefinitionRow<Option<game.values.equipment.VariantDesignState<game.values.equipment.VariantBonusSource>>>> = []
+    let some_bytes: Vec<u8> = []
+    let some = engine.equipment.EquipmentVariant.walk_definitions_carried(variants, mut some_rows, mut some_bytes, { source => if (source.id >> 32) % 3 != 1 { Option.Some(Option.None) } else { Option.None } }, { move design => Option.Some(move design) })
+    push_definitions(mut out, "known definition", some, some_rows, some_bytes)
+
+    let figures: Vec<engine.equipment.StatsRow> = []
+    let carry = Some7 { asked: [], kept: Map.new() }
+    let witness = Quiet { withheld: [] }
+    for tag in ["figures", "figures again"] {
+        let read = try engine.equipment.EquipmentVariant.walk_stats_carried(variants, mut figures, mut carry, mut witness)
+        table(mut out, tag, read, figures)
+        for (lane, why) in witness.withheld { say(mut out, "withheld", (lane, why.clone())) }
+        for asked in carry.asked { say(mut out, "asked", asked) }
+        witness.withheld.clear()
+        carry.asked.clear()
+    }
+    let at: u64 = 0
+    while at < variants.len() {
+        for lane in [0u64, 4, 9, 10] {
+            let stat = try engine.equipment.EquipmentVariant.verified_cached_stat(variants[at].pointer(), lane, witness)
+            out.push("figure $lane")
+            match stat {
+                .Ok(found) => out.push(" ${found.variant_id} ${found.classifier_flags} ${found.value}")
+                .Err(refused) => out.push(" !${refused.why}")
+            }
+            out.push("\n")
+        }
+        at += 9
+    }
+
+    // Which kinds of equipment belong to a category, twice, so that the second answer comes from memory.
+    kept.classes.prepare(.Some((kept.hours, 1, 1)))
+    for step in [5u64, 25] {
+        let at: u64 = 0
+        while at < variants.len() {
+            let kind = pointer(variants[at].pointer().wrapping_add(engine.equipment.EquipmentVariant.DEFINITION.now().offset))
+            for mask in [1u64, 2, 0xf0, 0x400, std.u64.MAX] { say(mut out, "category", try kept.classes.classify(kind, mask)) }
+            at += step
+        }
+    }
+    variants
+}
+
+fn push_production(state: u64, mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+    let available: Vec<engine.equipment.AvailableEquipmentRow> = []
+    let read_available = try engine.equipment.ProductionStatus.walk_available_equipment(state, mut available)
+    table(mut out, "available", read_available, available)
+    let lines: Vec<engine.equipment.ProductionStatusEquipmentLineRow> = []
+    let read_lines = try engine.equipment.ProductionStatus.walk_lines_buffer(state, mut lines)
+    say(mut out, "lines", outcome(read_lines, lines.len()))
+    if read_lines.is_ok() { for row in lines { say(mut out, "line", row) } }
+    let licences: Vec<engine.equipment.LicenseRow> = []
+    let read_licences = try engine.equipment.ProductionStatus.walk_licenses_buffer(state, mut licences)
+    say(mut out, "licences", outcome(read_licences, licences.len()))
+    if read_licences.is_ok() { for row in licences { say(mut out, "licence", row) } }
+    let records: Vec<engine.equipment.ProductionStatusEquipmentLicenseRow> = []
+    let handles: Vec<u64> = []
+    let read_records = try engine.equipment.ProductionStatus.walk_license_records_buffer(state, mut records, mut handles)
+    say(mut out, "licence records", outcome(read_records, records.len()))
+    if read_records.is_ok() { for row in records { say(mut out, "licence record", (row, every(handles[row.equipment_start..row.equipment_start + row.equipment_len]))) } }
+    let factories: Vec<engine.equipment.FactoryRow> = []
+    let read_factories = try engine.equipment.ProductionStatus.walk_factories(state, mut factories)
+    table(mut out, "factories", read_factories, factories)
+
+    let changed = try kept.modules.refresh(state)
+    say(mut out, "modules", changed)
+    if changed.is_ok() { for row in kept.modules.countries() { say(mut out, "modules", row) } }
+
+    for country in countries(state) {
+        let status = try engine.equipment.ProductionStatus.pointer(country.pointer)
+        out.push("production")
+        status.lined(mut out)
+        (try engine.equipment.ProductionStatus.manager(country)).lined(mut out)
+        match status {
+            .Ok(found) => (try engine.equipment.ProductionStatus.country_pointer(found)).lined(mut out)
+            .Err(refused) => out.push(" !${refused.why}")
+        }
+        out.push("\n")
+        let .Ok(production) = status else { continue }
+        match (try engine.equipment.ProductionStatusDesignTemplates.read_templates(production)) {
+            .Err(refused) => out.push("budgets !${refused.why}\n")
+            .Ok(entries) => {
+                out.push("budgets ${entries.len()} [")
+                for entry in entries { entry.lined(mut out) }
+                out.push(" ]\n")
+                for entry in entries { say(mut out, "budget", engine.equipment.ProductionStatusDesignTemplates.selected(entries, entry.equipment)) }
+            }
+        }
+        if engine.memory.List.read(production.wrapping_add(engine.equipment.ProductionStatus.POLICIES.offset), 8) is .Some(list) {
+            let tokens: Vec<u32> = Vec.filled(list.count.to_u64(), 0u32)
+            let given = try engine.equipment.ProductionStatus.read_policies(list, mut tokens)
+            if given.is_err() { tokens.clear() }
+            say(mut out, "policies", (given, every(tokens)))
+        }
+    }
+
+    let stockpiles: Vec<engine.equipment.StockpileRow> = []
+    let read_stockpiles = try engine.equipment.EquipmentVariantPool.walk_stockpiles_buffer(state, mut stockpiles)
+    say(mut out, "stockpiles", outcome(read_stockpiles, stockpiles.len()))
+    if read_stockpiles.is_ok() { for row in stockpiles { say(mut out, "stockpile", row) } }
+}

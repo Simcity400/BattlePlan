@@ -1,0 +1,134 @@
+/// usage: parity_e6 GAME_FILE TRACE CAPTURES SEEDS RATE OUT
+///        parity_e6 made GAMES SEEDS RATE OUT
+/// `equipment.rs` says what is written. The reads that its side could not do lie in `holes.rust` beside OUT, its made-up games
+/// in `games`.
+namespace parity_e6
+
+struct Failure { text: str }
+
+/// What is taken over from one hour to the next.
+struct Kept {
+    modules: engine.equipment.ProductionStatusEquipmentModulesMemo
+    entries: Vec<engine.equipment.VariablesRow>
+    classes: engine.equipment.CategoryCache
+    tables: engine.equipment.HeaderResolver
+    hours: u64
+}
+
+fn push_hour(state: u64, words: exe.keywords.KeywordTables, mut kept: Kept, mut out: str) needs { engine.memory.Game, engine.equipment.PreImages } {
+    let designs = push_designs(state, mut kept, mut out)
+    push_production(state, mut kept, mut out)
+    push_orders(state, mut out)
+    push_characters(state, mut out)
+    push_variables(state, mut kept, mut out)
+    push_templates(state, mut out)
+    push_small(state, designs, mut kept, mut out)
+    push_fixed(words, mut out)
+    kept.hours += 1
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let is_made = args.len() == 5 && args[0] == "made"
+        if args.len() != 6 && !is_made {
+            std.sys.Stdio.eprintln("usage: parity_e6 GAME_FILE TRACE CAPTURES SEEDS RATE OUT | parity_e6 made GAMES SEEDS RATE OUT")
+            return 2
+        }
+        try {
+            if is_made { compare_made(args)? } else { provide { std.tasks.PoolTasks } { compare(args)? } }
+            0
+        } catch {
+            Failure { text } => {
+                std.sys.Stdio.eprintln(text)
+                1
+            }
+        }
+    }
+}
+
+priv fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $path" } }
+}
+priv fn number(text: str) -> u64 fails { Failure } { std.num.parse_u64(text) ?? { fail Failure { text: "not a number: $text" } } }
+
+priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+    let captures = number(args[2])?
+    let seeds = number(args[3])?
+    let rate = number(args[4])?
+    let holes = holes_of(read_file(std.path.join(std.path.parent(args[5]) ?? "", "holes.rust"))?.into_str() ?? "", captures)
+    let recorded = read_file(args[1])?
+    let trace = engine.trace.File.open(move recorded) catch { halt => fail Failure { text: halt.text() } }
+    let game = read_file(args[0])?
+    let located = exe.sites.Located.from_file(game, exe.build.Identity.of(game).sha256, trace.base) catch { exe.Withheld { reason, .. } => fail Failure { text: "the game was not located: $reason" } }
+    let installed = exe.tables.Tables.from_executable(args[0]) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read the tables of ${args[0]}" } }
+    let keywords = installed.tables.keywords.get_view() catch { exe.Withheld { reason, .. } => fail Failure { text: reason } }
+    let words = exe.sites.FixedWords.Unknown
+    let kept = Kept { modules: engine.equipment.ProductionStatusEquipmentModulesMemo.new(), entries: [], classes: engine.equipment.CategoryCache {}, tables: engine.equipment.HeaderResolver {}, hours: 0 }
+    let out = ""
+    let done: u64 = 0
+    provide { engine.trace.Replayed(move trace) } {
+        while done < captures {
+            let next = engine.trace.Replay.next() catch {
+                halt => {
+                    // The rows so far show where a read went astray.
+                    write_all(args[5], out)?
+                    fail Failure { text: halt.text() }
+                }
+            }
+            let .Some(step) = next else { fail Failure { text: "the trace has $done captures" } }
+            if step.kind != .GateClosed || step.what != 1 { continue }
+            let state = step.word(0) catch { halt => fail Failure { text: halt.text() } }
+            out.push("hour ${step.hour}\n")
+            provide { Damaged(0, rate, holes[done]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } { push_hour(state, keywords, mut kept, mut out) }
+            done += 1
+            if done < captures { continue }
+            // Goes to no other place after this, so that a read outside the trace is only refused.
+            let undamaged = try engine.trace.Replay.next()
+            if undamaged is .Err(halt) {
+                write_all(args[5], out)?
+                std.sys.Stdio.eprintln(halt.text())
+            }
+            for seed in 1..=seeds {
+                out.push("seed $seed\n")
+                provide { Damaged(seed, rate, holes[done - 1]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } { push_hour(state, keywords, mut kept, mut out) }
+            }
+        }
+    }
+    write_all(args[5], out)?
+}
+priv fn write_all(path: str, out: str) needs { std.sys.Fs } fails { Failure } { std.sys.Fs.write(path, std.bytes.of_str(out)) catch { std.sys.IoError { .. } => fail Failure { text: "cannot write $path" } } }
+
+/// Where the made-up games have the program.
+priv const PROGRAM: u64 = 0x1400_0000
+
+priv fn compare_made(args: [str]) needs { std.sys.Fs } fails { Failure } {
+    let games = number(args[1])?
+    let seeds = number(args[2])?
+    let rate = number(args[3])?
+    let file = read_file(std.path.join(std.path.parent(args[4]) ?? "", "games"))?
+    let none = Holes { starts: [], lengths: [] }
+    let at: u64 = 8
+    let out = ""
+    for game in 0..games {
+        let count = std.bytes.load_u64_le(file, at)
+        let places: Vec<u64> = [std.bytes.load_u64_le(file, at + 8 + i * 8) for i in 0..count]
+        at += 8 + count * 8
+        let stretches: Vec<engine.memory.Stretch> = []
+        let stretch_count = std.bytes.load_u64_le(file, at)
+        at += 8
+        for _ in 0..stretch_count {
+            let address = std.bytes.load_u64_le(file, at)
+            let length = std.bytes.load_u64_le(file, at + 8)
+            stretches.push(engine.memory.Stretch { address, bytes: file[at + 16..at + 16 + length].to_vec() })
+            at += 16 + length
+        }
+        provide { engine.memory.Memory.Recorded(engine.memory.Image.new(move stretches)) } {
+            for seed in 0..=seeds {
+                out.push(if seed == 0 { "hour $game\n" } else { "seed ${game * 1000 + seed}\n" })
+                provide { Damaged(if seed == 0 { 0 } else { game * 1000 + seed }, rate, none), exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: PROGRAM }), engine.memory.Known.Nothing } { push_objects(places, mut out) }
+            }
+        }
+    }
+    write_all(args[4], out)?
+}

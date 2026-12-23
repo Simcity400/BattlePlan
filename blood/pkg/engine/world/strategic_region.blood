@@ -1,23 +1,37 @@
+/// A strategic region, `CStrategicRegion`.
 namespace engine.world
 
 @derive(Copy)
 pub struct StrategicRegion {}
 
-pub const StrategicRegion.AIR_PHASE: engine.memory.Field<StrategicRegion, engine.memory.Place> = engine.memory.Field { offset: 0x140 }
-pub const StrategicRegion.ID: engine.memory.Field<StrategicRegion, u32> = engine.memory.Field { offset: 0x58 }
-pub const StrategicRegion.NAVAL_DOMINANCE: engine.memory.Field<StrategicRegion, engine.memory.Place> = engine.memory.Field { offset: 0xe8 }
-pub const StrategicRegion.POSTERN_INSERT: engine.memory.Field<StrategicRegion, engine.memory.Place> = engine.memory.Field { offset: 0x68 }
+pub const StrategicRegion.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29ea078 }
+pub const StrategicRegion.SECONDARY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29ea0c8 }
+pub const StrategicRegion.SECONDARY: engine.memory.Field<StrategicRegion, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
 pub const StrategicRegion.PROVINCES: engine.memory.Field<StrategicRegion, engine.memory.Place> = engine.memory.Field { offset: 0x18 }
 pub const StrategicRegion.PROVINCES_COUNT: engine.memory.Field<StrategicRegion, i32> = engine.memory.Field { offset: 0x24 }
-pub const StrategicRegion.ROUTE_WEIGHT: engine.memory.Field<StrategicRegion, u32> = engine.memory.Field { offset: 0xe0 }
-pub const StrategicRegion.RUNTIME_SLOT: engine.memory.Field<StrategicRegion, engine.memory.Place> = engine.memory.Field { offset: 0x60 }
-pub const StrategicRegion.SECONDARY: engine.memory.Field<StrategicRegion, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
-pub const StrategicRegion.SECONDARY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29ea0c8 }
 pub const StrategicRegion.TEMPLATE: engine.memory.Field<StrategicRegion, u64> = engine.memory.Field { offset: 0x30 }
+pub const StrategicRegion.ID: engine.memory.Field<StrategicRegion, u32> = engine.memory.Field { offset: 0x58 }
+pub const StrategicRegion.RUNTIME_SLOT: engine.memory.Field<StrategicRegion, engine.memory.Place> = engine.memory.Field { offset: 0x60 }
+/// Postern 1.20.2 put a field here. What lies behind it is found through `postern_offset`.
+pub const StrategicRegion.POSTERN_INSERT: engine.memory.Field<StrategicRegion, engine.memory.Place> = engine.memory.Field { offset: 0x68 }
+pub const StrategicRegion.ROUTE_WEIGHT: engine.memory.Field<StrategicRegion, u32> = engine.memory.Field { offset: 0xe0 }
+pub const StrategicRegion.NAVAL_DOMINANCE: engine.memory.Field<StrategicRegion, engine.memory.Place> = engine.memory.Field { offset: 0xe8 }
+pub const StrategicRegion.AIR_PHASE: engine.memory.Field<StrategicRegion, engine.memory.Place> = engine.memory.Field { offset: 0x140 }
+pub const StrategicRegion.TEMPLATE_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a55348 }
 pub const StrategicRegion.TEMPLATE_MODIFIERS_CAPACITY: engine.memory.Field<StrategicRegion, i32> = engine.memory.Field { offset: 0x140 }
 pub const StrategicRegion.TEMPLATE_MODIFIERS_COUNT: engine.memory.Field<StrategicRegion, i32> = engine.memory.Field { offset: 0x144 }
-pub const StrategicRegion.TEMPLATE_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a55348 }
-pub const StrategicRegion.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29ea078 }
 
-pub fn StrategicRegion.id(pointer: u64) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn StrategicRegion.postern_offset(offset: u64) -> u64 { sys.missing() }
+pub fn StrategicRegion.postern_offset(offset: u64) -> u64 needs { exe.sites.Sites } {
+    if offset >= StrategicRegion.POSTERN_INSERT.offset && exe.sites.Sites.is_postern_1_20_2() { offset + 8 } else { offset }
+}
+
+/// The number of a region, or `.None` for the null pointer.
+pub fn StrategicRegion.id(pointer: u64) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return .None }
+    let expected = site(StrategicRegion.VTABLE_RVA, "strategic region module address overflow")?
+    let identity = engine.memory.read<u64>(pointer)
+    let id = engine.memory.Object<StrategicRegion> { address: pointer }.read(StrategicRegion.ID)
+    if identity.is_none() || id.is_none() { fail engine.memory.Refused { why: "strategic region identity or id unreadable" } }
+    if identity != .Some(expected) { fail engine.memory.Refused { why: "strategic region vtable mismatch" } }
+    id
+}

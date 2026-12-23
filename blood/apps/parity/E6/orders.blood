@@ -1,0 +1,119 @@
+/// Orders, their plans, and the equipment of the divisions that carry them out.
+namespace parity_e6
+
+priv struct Plans { rows: Vec<engine.equipment.PlanRow>, assigned: Vec<u64>, links: Vec<u32>, names: Vec<u8>, order: engine.equipment.PlanOrder, hosts: Option<engine.equipment.AssignedSources> }
+priv fn Plans.new() -> Plans { Plans { rows: [], assigned: [], links: [], names: [], order: engine.equipment.PlanOrder {}, hosts: .Some(engine.equipment.AssignedSources {}) } }
+
+priv fn push_plans(mut out: str, tag: str, walk: engine.equipment.PlanWalk, plans: Plans) {
+    say(mut out, tag, walk)
+    for row in plans.rows {
+        out.push(tag)
+        row.lined(mut out)
+        every(plans.assigned[row.assigned_start..row.assigned_start + row.assigned_len]).lined(mut out)
+        every(plans.links[row.predecessors_start..row.predecessors_start + row.predecessors_len]).lined(mut out)
+        every(plans.links[row.successors_start..row.successors_start + row.successors_len]).lined(mut out)
+        out.push("\n")
+        for (start, length) in row.names { if length != 0 { say(mut out, "order name", text(plans.names[start..start + length])) } }
+    }
+    if plans.rows.len() == 0 { return }
+    if plans.hosts is .Some(hosts) {
+        let kept = try hosts.outcome()
+        say(mut out, "hosts", (kept, every(hosts.pointers()), every(plans.order.rows())))
+    }
+}
+priv fn push_order_rows(mut out: str, tag: str, walk: engine.equipment.OrderInstanceWalk, rows: [engine.equipment.OrderInstanceRow], geometry: [u32], visits: [engine.equipment.OrderInstanceVisit], lists: engine.equipment.SuccessorLists) {
+    say(mut out, tag, walk)
+    if walk.outcome is .Rows(_) { for row in rows { say(mut out, tag, (row, every(geometry[row.path_start..row.path_start + row.path_len]), every(geometry[row.target_start..row.target_start + row.target_len]))) } }
+    let met: Vec<(u64, u64, u32)> = [(visits[slot.to_u64()].pointer, visits[slot.to_u64()].owner, visits[slot.to_u64()].instance()) for slot in lists.census()]
+    say(mut out, "met", every(met))
+}
+
+fn push_orders(state: u64, mut out: str) needs { engine.memory.Game } {
+    let rows: Vec<engine.equipment.OrderInstanceRow> = []
+    let geometry: Vec<u32> = []
+    let groups: Vec<engine.army.OrdersGroupRoot> = []
+    let visits: Vec<engine.equipment.OrderInstanceVisit> = []
+    let lists = engine.equipment.SuccessorLists {}
+    let walk = engine.equipment.OrderInstance.walk_listing_successors(mut rows, mut geometry, mut groups, mut visits, mut lists)
+    push_order_rows(mut out, "order", walk, rows, geometry, visits, lists)
+    for root in groups { say(mut out, "group", (root.pointer, root.handle, root.country)) }
+
+    let plans = Plans.new()
+    let planned = engine.equipment.OrderInstance.walk_plans_ordered_with_sources(groups, visits, lists, walk.outcome, mut plans.rows, mut plans.assigned, mut plans.links, mut plans.names, mut plans.order, mut plans.hosts)
+    push_plans(mut out, "plan", planned, plans)
+    if plans.rows.len() != 0 {
+        let hosts: Vec<u64> = []
+        if plans.hosts is .Some(sources) { hosts.append_copy(sources.pointers().to_vec()) }
+        push_equipment(mut out, hosts, plans.assigned)
+        push_fronts(state, mut out, "fronts", groups, visits, rows, geometry, planned.outcome, plans.rows, plans.order.rows(), lists.census())
+        push_fronts(state, mut out, "fronts unguided", groups, visits, rows, geometry, planned.outcome, plans.rows, [], [])
+    }
+
+    // The same orders and plans walked in three parts and joined.
+    let count = groups.len()
+    let parts: Vec<engine.equipment.CensusPart> = []
+    let planned_parts: Vec<engine.equipment.PlanPart> = []
+    for (first, end) in [(0u64, count / 3), (count / 3, count / 3 * 2), (count / 3 * 2, count)] {
+        let part_rows: Vec<engine.equipment.OrderInstanceRow> = []
+        let part_geometry: Vec<u32> = []
+        let part_visits: Vec<engine.equipment.OrderInstanceVisit> = []
+        let part_lists = engine.equipment.SuccessorLists {}
+        let part = engine.equipment.OrderInstance.walk_listing_successors_part(mut part_rows, mut part_geometry, groups, walk.root_outcome, first, end, mut part_visits, mut part_lists)
+        let own = Plans.new()
+        let part_plan = engine.equipment.OrderInstance.walk_plans_ordered_with_sources(groups, part_visits, part_lists, part.walk.outcome, mut own.rows, mut own.assigned, mut own.links, mut own.names, mut own.order, mut own.hosts)
+        let Plans { rows: own_rows, assigned, links, names, order, hosts } = move own
+        planned_parts.push(engine.equipment.PlanPart { walk: move part_plan, rows: move own_rows, assigned: move assigned, links: move links, names: move names, order: move order, hosts: move hosts, orders: part_rows.clone() })
+        parts.push(engine.equipment.CensusPart { walk: move part, rows: move part_rows, geometry: move part_geometry, visits: move part_visits })
+    }
+    let joined_rows: Vec<engine.equipment.OrderInstanceRow> = []
+    let joined_geometry: Vec<u32> = []
+    let joined_visits: Vec<engine.equipment.OrderInstanceVisit> = []
+    let joined_lists = engine.equipment.SuccessorLists {}
+    let joined = engine.equipment.OrderInstance.stitch_census(parts, mut joined_rows, mut joined_geometry, mut joined_visits, mut joined_lists)
+    push_order_rows(mut out, "joined order", joined, joined_rows, joined_geometry, joined_visits, joined_lists)
+    let joined_plans = Plans.new()
+    let joined_walk = engine.equipment.OrderInstance.stitch_plans(planned_parts, joined.outcome, mut joined_plans.rows, mut joined_plans.assigned, mut joined_plans.links, mut joined_plans.names, mut joined_plans.order, mut joined_plans.hosts)
+    push_plans(mut out, "joined plan", joined_walk, joined_plans)
+}
+
+/// The first divisions of the plans, with what they are equipped with.
+priv fn push_equipment(mut out: str, hosts: [u64], assigned: [u64]) needs { engine.memory.Game } {
+    let sources: Vec<engine.equipment.DivisionSource> = []
+    let at: u64 = 0
+    while at < hosts.len() {
+        sources.push(engine.equipment.DivisionSource { pointer: hosts[at], division: assigned[at], template: assigned[at] ^ 1, country: 7 })
+        at += 11
+    }
+    for tag in ["equipment", "some equipment"] {
+        let is_all = tag == "equipment"
+        let rows: Vec<engine.equipment.DivisionRow> = []
+        let read = try engine.equipment.EquipmentVariantPool.walk_divisions_where(sources, { source => is_all || (source.division >> 32) % 2 == 0 }, mut rows)
+        table(mut out, tag, read, rows)
+    }
+    for i in 0..std.num.min(sources.len(), 200) {
+        let pool = sources[i].pointer.wrapping_add(engine.army.Army.EQUIPMENT_POOL.offset)
+        let entries = try engine.equipment.EquipmentVariantPool.entries(pool)
+        out.push("pool")
+        entries.lined(mut out)
+        (try engine.equipment.EquipmentVariantPool.allocation_entries(pool)).lined(mut out)
+        (try engine.equipment.EquipmentVariantPool.model_selection(pool)).lined(mut out)
+        out.push("\n")
+        let .Ok(list) = entries else { continue }
+        let rows: Vec<engine.equipment.EquipmentEntryRow> = []
+        let read = try engine.equipment.EquipmentEntry.walk(list, mut rows)
+        say(mut out, "entries", outcome(read, rows.len()))
+        if read.is_ok() { for row in rows { say(mut out, "entry", row) } }
+    }
+}
+
+priv fn push_fronts(state: u64, mut out: str, tag: str, roots: [engine.army.OrdersGroupRoot], visits: [engine.equipment.OrderInstanceVisit], orders: [engine.equipment.OrderInstanceRow], paths: [u32], source: engine.memory.Outcome, known: [engine.equipment.PlanRow], placement: [u32], census: [u32]) needs { engine.memory.Game } {
+    let plans = known.to_vec()
+    let sections: Vec<engine.equipment.OrderInstanceChildFrontsSection> = []
+    let scratch = engine.equipment.OrderInstanceChildFrontsScratch {}
+    let areas = engine.equipment.OrderInstanceChildFronts.walk_areas(state, roots, visits, orders, paths, source, mut plans, placement, census, mut scratch)
+    say(mut out, tag, (areas, scratch.needs_group_source()))
+    let groups = engine.equipment.OrderInstanceChildFronts.walk_groups(roots, mut plans, mut sections, mut scratch, areas)
+    say(mut out, tag, groups)
+    for row in plans { say(mut out, tag, row.child_fronts) }
+    for row in sections { say(mut out, "section", row) }
+}

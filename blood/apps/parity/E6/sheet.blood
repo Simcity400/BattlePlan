@@ -1,0 +1,110 @@
+/// The lines of the comparison, one for each row. `equipment.rs` writes the same ones.
+namespace parity_e6
+
+/// One value of a line. Nothing is `-`, a refusal `!why`, bytes are `x` and hexadecimal digits.
+trait Lined { fn lined(value: Self, mut out: str) }
+impl Lined for u8 { fn lined(value: u8, mut out: str) { out.push(" $value") } }
+impl Lined for u16 { fn lined(value: u16, mut out: str) { out.push(" $value") } }
+impl Lined for i16 { fn lined(value: i16, mut out: str) { out.push(" $value") } }
+impl Lined for u32 { fn lined(value: u32, mut out: str) { out.push(" $value") } }
+impl Lined for i32 { fn lined(value: i32, mut out: str) { out.push(" $value") } }
+impl Lined for u64 { fn lined(value: u64, mut out: str) { out.push(" $value") } }
+impl Lined for i64 { fn lined(value: i64, mut out: str) { out.push(" $value") } }
+impl Lined for str { fn lined(value: str, mut out: str) { out.push(" "); out.push(value) } }
+impl Lined for bool { fn lined(value: bool, mut out: str) { out.push(if value { " 1" } else { " 0" }) } }
+/// A reader that only says whether it could.
+impl Lined for () { fn lined(_value: (), mut out: str) { out.push(" 0") } }
+impl<T: Lined> Lined for Option<T> { fn lined(value: Option<T>, mut out: str) { if value is .Some(inner) { inner.lined(mut out) } else { out.push(" -") } } }
+impl<T: Lined> Lined for Result<T, engine.memory.Refused> {
+    fn lined(value: Result<T, engine.memory.Refused>, mut out: str) {
+        match value {
+            .Ok(inner) => inner.lined(mut out)
+            .Err(refused) => {
+                out.push(" !")
+                out.push(refused.why)
+            }
+        }
+    }
+}
+impl<A: Lined, B: Lined> Lined for (A, B) {
+    fn lined(value: (A, B), mut out: str) {
+        value.0.lined(mut out)
+        value.1.lined(mut out)
+    }
+}
+impl<A: Lined, B: Lined, C: Lined> Lined for (A, B, C) {
+    fn lined(value: (A, B, C), mut out: str) {
+        value.0.lined(mut out)
+        value.1.lined(mut out)
+        value.2.lined(mut out)
+    }
+}
+impl<A: Lined, B: Lined, C: Lined, D: Lined> Lined for (A, B, C, D) {
+    fn lined(value: (A, B, C, D), mut out: str) {
+        value.0.lined(mut out)
+        value.1.lined(mut out)
+        value.2.lined(mut out)
+        value.3.lined(mut out)
+    }
+}
+impl<A: Lined, B: Lined, C: Lined, D: Lined, E: Lined> Lined for (A, B, C, D, E) {
+    fn lined(value: (A, B, C, D, E), mut out: str) {
+        value.0.lined(mut out)
+        value.1.lined(mut out)
+        value.2.lined(mut out)
+        value.3.lined(mut out)
+        value.4.lined(mut out)
+    }
+}
+impl Lined for engine.memory.List { fn lined(value: engine.memory.List, mut out: str) { out.push(" ${value.data} ${value.count}") } }
+impl Lined for engine.memory.Country { fn lined(value: engine.memory.Country, mut out: str) { out.push(" ${value.pointer} ${value.canonical_slot} ${value.id}") } }
+impl Lined for engine.memory.Outcome {
+    fn lined(value: engine.memory.Outcome, mut out: str) {
+        match value {
+            .Rows(rows) => out.push(" $rows")
+            .Partial { rows, unread } => out.push(" $rows without $unread")
+            .Unavailable(why) => {
+                out.push(" !")
+                out.push(why)
+            }
+        }
+    }
+}
+
+fn add<T: Lined>(mut out: str, value: T) { value.lined(mut out) }
+/// Several values of one line.
+fn all<T: Lined>(mut out: str, values: [T]) { for value in values { value.lined(mut out) } }
+/// How many there are, and each of them.
+struct Every<T> { of: Vec<T> }
+fn every<T: std.Copy>(of: [T]) -> Every<T> { Every { of: of.to_vec() } }
+impl<T: Lined> Lined for Every<T> {
+    fn lined(value: Every<T>, mut out: str) {
+        out.push(" ${value.of.len()} [")
+        all(mut out, value.of)
+        out.push(" ]")
+    }
+}
+struct Text { of: Vec<u8> }
+fn text(of: [u8]) -> Text { Text { of: of.to_vec() } }
+impl Lined for Text { fn lined(value: Text, mut out: str) { put_text(mut out, value.of) } }
+
+/// A line of one value.
+fn say<T: Lined>(mut out: str, tag: str, value: T) {
+    out.push(tag)
+    value.lined(mut out)
+    out.push("\n")
+}
+
+priv const DIGITS: str = "0123456789abcdef"
+fn put_text(mut out: str, bytes: [u8]) {
+    let digits: Vec<u8> = Vec.with_capacity(bytes.len() * 2)
+    for byte in bytes {
+        digits.push(DIGITS.byte((byte >> 4).to_u64()))
+        digits.push(DIGITS.byte((byte & 15).to_u64()))
+    }
+    out.push(" x")
+    out.push(digits.into_str() ?? "")
+}
+
+/// What came of a reader that fills a list from its start.
+fn filled(result: Result<(), engine.memory.Refused>, rows: u64) -> engine.memory.Outcome { if result is .Err(refused) { .Unavailable(refused.why.clone()) } else { .Rows(rows) } }

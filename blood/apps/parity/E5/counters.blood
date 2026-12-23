@@ -1,0 +1,259 @@
+/// Counters, motion, missions and stays in port.
+namespace parity_e5
+
+/// What the caller says of the game's writes: every object stands but those at a multiple of 32.
+priv fn stands(at: u64, is_kept: bool) -> Option<(u64, u64)> { if is_kept && at % 32 != 0 { .Some((at, 7)) } else { .None } }
+
+fn push_counters(state: u64, hour: i32, mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+    for run in 0u64..4 {
+        say(mut out, "run", run)
+        if run == 1 { push_run(state, hour, run, mut kept.kept, mut out) } else { push_run(state, hour, run, mut kept.bare, mut out) }
+    }
+}
+
+priv fn push_run(state: u64, hour: i32, run: u64, mut to: Collectors, mut out: str) needs { engine.memory.Game } {
+    let is_kept = run == 1
+    let world: Option<u64> = if is_kept { .Some(9) } else { .None }
+    let guard: Result<(), engine.memory.Refused> = if run == 2 { .Err(engine.memory.Refused { why: "said by the caller" }) } else { .Ok(()) }
+    to.motion.begin(state, if run == 3 { .None } else { .Some(hour) }, guard, world)
+    to.missions.begin(state, world)
+    let counters = engine.ship.FleetCounters {}
+    if run != 3 {
+        let port = engine.ship.TaskForcePortMissionCollector.new()
+        port.begin(hour)
+        counters.port = .Some(move port)
+    }
+    let seen = ""
+    let walk = engine.ship.Fleet.walk_counters<u64>(state, mut counters, { pointer, id =>
+        to.missions.visit(pointer, id)
+        to.motion.visit(pointer, id, { at => stands(at, is_kept) }, { at => stands(at, is_kept) })
+    }, { pointer => pointer ^ 1 }, { pointer, id, list, before =>
+        seen.push("area $pointer $id ${list.data} ${list.count} $before\nareas")
+        match (try engine.ship.Fleet.read_mission_regions(list)) {
+            .Ok(ids) => all(mut seen, ids)
+            .Err(refused) => seen.push(" !${refused.why}")
+        }
+        seen.push("\n")
+    })
+    if !(walk.fleets is .Unavailable(_)) { out.push(seen) }
+    let failed: Option<str> = if walk.task_forces is .Unavailable(why) { .Some(why.clone()) } else { .None }
+    let motion = to.motion.finish(failed, { at => stands(at, is_kept) })
+    let missions = to.missions.finish(failed)
+    out.push("counters")
+    for end in [walk.fleets.clone(), walk.task_forces.clone(), motion.clone(), missions.clone()] { end.ship_cells(mut out) }
+    out.push("\n")
+    if run < 2 {
+        for row in counters.fleets {
+            out.push("counter fleet ${row.id}")
+            all(mut out, row.rgba)
+            row.mission_region_count.ship_cells(mut out)
+            out.push("\nroster")
+            all(mut out, counters.rosters[row.start..row.start + row.len])
+            out.push("\n")
+        }
+        push_counter_rows(mut out, counters)
+        for row in to.missions.rows {
+            out.push("mission ${row.id} ${row.owner} ${row.current_region}\nregions")
+            all(mut out, to.missions.regions[row.regions_start..row.regions_start + row.regions_len])
+            out.push("\n")
+        }
+    } else {
+        for row in counters.task_forces { say_two(mut out, "counter", row.id, row.port_mission.is_some()) }
+    }
+    for row in to.motion.rows {
+        out.push("motion ${row.id} ${row.target} ${row.combat_role}")
+        row.movement_numerator.ship_cells(mut out)
+        row.retreat.ship_cells(mut out)
+        row.withdrawal.ship_cells(mut out)
+        row.naval_transfer.ship_cells(mut out)
+        if row.combat_links is .Some(links) { all(mut out, links) } else { out.push(" -") }
+        row.logical_owner.ship_cells(mut out)
+        if row.fresh is .Some(fresh) { fresh.ship_cells(mut out) } else { out.push(" -") }
+        row.fresh_owner.ship_cells(mut out)
+        out.push("\npath ${row.ordinary_len}")
+        all(mut out, to.motion.paths[row.ordinary_start..row.ordinary_start + row.ordinary_len + row.alternate_len])
+        out.push("\n")
+    }
+}
+
+priv fn push_counter_rows(mut out: str, counters: engine.ship.FleetCounters) {
+    for row in counters.task_forces {
+        out.push("counter ${row.id} ${row.is_in_regions} ${row.running_away} ${row.engagement_rule} ${row.mission_region_count} ${row.bombardment_region} ${row.repair_parent} ${row.detached_activity} ${row.repair_last_mission} ${row.received_supply_ratio} ${row.attached_headquarters}")
+        put_span(mut out, counters.names, row.name)
+        row.supply.ship_cells(mut out)
+        row.supply_failure.ship_cells(mut out)
+        out.push("\n")
+        if row.supply is .Some(supply) && supply.origins_len is .Ok(count) {
+            for origin in counters.supply_origins[row.supply_origins_start..row.supply_origins_start + count] { out.push("origin ${origin.province} ${origin.requested} ${origin.received}\n") }
+        }
+        if row.port_mission is .Some(port) && counters.port is .Some(lists) {
+            out.push("port ${port.sample_hour}")
+            if port.engagement_target is .Some(target) {
+                target.reference.ship_cells(mut out)
+                target.resolves.ship_cells(mut out)
+            } else { out.push(" -") }
+            let searching: Option<u64> = if port.searching is .Some(span) { .Some(span.length) } else { .None }
+            let avoided: Option<u64> = if port.avoided_ship_types is .Some(span) { .Some(span.length) } else { .None }
+            searching.ship_cells(mut out)
+            avoided.ship_cells(mut out)
+            out.push("\n")
+            if port.searching is .Some(span) {
+                for searcher in lists.searchers[span.start..span.start + span.length] {
+                    out.push("searcher")
+                    searcher.reference.ship_cells(mut out)
+                    searcher.resolves.ship_cells(mut out)
+                    searcher.roster_owner.ship_cells(mut out)
+                    out.push("\n")
+                }
+            }
+            if port.avoided_ship_types is .Some(span) {
+                for kind in lists.avoided[span.start..span.start + span.length] {
+                    out.push("avoided")
+                    put_span(mut out, lists.bytes, kind)
+                    out.push("\n")
+                }
+            }
+        }
+    }
+}
+
+fn push_visits(state: u64, mut out: str) needs { engine.memory.Game } {
+    let made = try engine.country.CountryReader.new(state)
+    if made is .Err(refused) {
+        out.push("countries !${refused.why}\n")
+        return
+    }
+    let .Ok(countries) = move made else { return }
+    let tasks: Vec<(engine.memory.Country, u64)> = []
+    let is_whole = true
+    for detail in 0u64..3 {
+        let seen = ""
+        let end = try {
+            match detail {
+                0 => engine.ship.Fleet.visit_task_forces(countries, { visit =>
+                    push_visit(mut seen, visit)
+                    if visit is .TaskForce(task, _) { tasks.push((task.country, task.task)) }
+                })?
+                1 => engine.ship.Fleet.visit_mission_task_forces(countries, { visit => push_visit(mut seen, visit) })?
+                _ => engine.ship.Fleet.visit_fuel_task_forces(countries, { visit => push_visit(mut seen, visit) })?
+            }
+            out.push(seen)
+            " 0"
+        } catch { engine.memory.Refused { why } => " !$why" }
+        if detail == 0 { is_whole = end == " 0" }
+        out.push("visits $detail$end\n")
+    }
+    if !is_whole { return }
+    let fields = engine.ship.ShipFields.new()
+    for (country, task) in tasks {
+        let location: Option<u64> = if fields.task_force_at(task) is .Some(force) { .Some(force.location) } else { .None }
+        out.push("spotting $task")
+        (try engine.ship.TaskForceTargetedSpotting.read(countries, country, location)).ship_cells(mut out)
+        (try engine.ship.TaskForceTargetedSpotting.read(countries, country, .None)).ship_cells(mut out)
+        out.push("\n")
+    }
+}
+priv fn push_visit(mut out: str, visit: engine.ship.FleetVisit) {
+    match visit {
+        .Fleet { country, fleet, handle, tasks, colour_and_regions } => {
+            out.push("visit fleet")
+            country.ship_cells(mut out)
+            out.push(" $fleet $handle")
+            tasks.ship_cells(mut out)
+            if colour_and_regions is .Some((colour, regions)) {
+                all(mut out, colour)
+                regions.ship_cells(mut out)
+            } else { out.push(" -") }
+            out.push("\n")
+        }
+        .TaskForce(task, ordinal) => {
+            out.push("visit task")
+            task.country.ship_cells(mut out)
+            out.push(" ${task.task} ${task.id} ${task.fleet} ${task.fleet_handle} ${task.leader} ${task.kind} $ordinal\n")
+        }
+    }
+}
+
+fn push_navies(state: u64, mut out: str) needs { engine.memory.Game } {
+    let modes: Vec<engine.ship.AccessRow> = []
+    match (try engine.ship.StrategicNavy.access_modes_buffer(state, mut modes)) {
+        .Ok(_) => {
+            say(mut out, "modes", modes.len())
+            for row in modes { out.push("mode ${row.country} ${row.area} ${row.mode}\n") }
+        }
+        .Err(refused) => out.push("modes !${refused.why}\n")
+    }
+    say(mut out, "navies", try engine.ship.StrategicNavyManager.navies(state))
+    let made = try engine.country.CountryReader.new(state)
+    let .Ok(countries) = move made else { return }
+    for slot in 1..countries.count() {
+        let found = try countries.at(slot)
+        let .Ok(listed) = found else { continue }
+        let .Some(country) = listed else { continue }
+        out.push("navy of")
+        country.ship_cells(mut out)
+        put_end(mut out, try engine.ship.StrategicNavyManager.authenticate(state, country))
+        out.push("\n")
+        let read = try engine.ship.StrategicNavyManager.navy(state, country)
+        say(mut out, "navy", read)
+        let .Ok(navy) = read else { continue }
+        let convoys = try engine.ship.StrategicNavy.regional_convoys(navy)
+        out.push("convoys")
+        convoys.ship_cells(mut out)
+        (try engine.ship.StrategicNavy.registered_missions(navy)).ship_cells(mut out)
+        put_end(mut out, try engine.ship.StrategicNavy.authenticate(navy))
+        out.push("\n")
+        for area in [0u32, 1, 7, 60, 5000] {
+            out.push("operand $area")
+            (try engine.ship.StrategicNavyManager.regional_operand(state, country, area)).ship_cells(mut out)
+            match convoys {
+                .Ok(list) => (try engine.ship.StrategicNavy.regional_convoy_efficiency(list, area)).ship_cells(mut out)
+                .Err(refused) => out.push(" !${refused.why}")
+            }
+            out.push("\n")
+        }
+    }
+}
+priv fn put_end(mut out: str, end: Result<(), engine.memory.Refused>) { if end is .Err(refused) { out.push(" !${refused.why}") } else { out.push(" 0") } }
+
+fn push_speeds(state: u64, mut out: str) needs { engine.memory.Game } {
+    let areas: Vec<engine.ship.TransportRegion> = []
+    for i in 0u32..60 {
+        let province = 1 + i * 97
+        out.push("province $province")
+        match (try engine.ship.NavalUnitTransferSpeeds.province_region(state, province)) {
+            .Ok(area) => {
+                out.push(" ${area.id} ${area.pointer}")
+                if !areas.contains(area) { areas.push(area) }
+            }
+            .Err(refused) => out.push(" !${refused.why}")
+        }
+        out.push("\n")
+    }
+    if areas.len() > 0 { areas.push(engine.ship.TransportRegion { id: areas[0].id, pointer: areas[0].pointer + 8 }) }
+    let wanted: Vec<u64> = [i for i in 0..areas.len()]
+    let cache = engine.ship.SpeedCache.new()
+    cache.begin(areas.len())
+    let made = try engine.country.CountryReader.new(state)
+    let .Ok(countries) = move made else { return }
+    let owners: Vec<u32> = []
+    for slot in 1..countries.count() { if (try countries.at(slot)) is .Ok(found) && found is .Some(country) { owners.push(country.id) } }
+    owners.push(60_000)
+    for nth in 0..owners.len() {
+        let owner = owners[nth]
+        engine.ship.NavalUnitTransferSpeeds.movement_speeds_inputs(state, owner, areas, wanted, mut cache, { area, inputs =>
+            out.push("speed $owner ${area.id}")
+            match inputs {
+                .Ok(terms) => out.push(" ${terms.evaluate()}")
+                .Err(refused) => out.push(" !${refused.why}")
+            }
+            out.push("\n")
+        })
+        if nth % 16 == 0 && areas.len() > 0 {
+            out.push("one speed $owner")
+            (try engine.ship.NavalUnitTransfer.movement_speed(state, owner, areas[areas.len() - 1].pointer - 8)).ship_cells(mut out)
+            out.push("\n")
+        }
+    }
+    cache.finish()
+}

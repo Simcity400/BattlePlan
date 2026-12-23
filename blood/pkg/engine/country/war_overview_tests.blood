@@ -1,0 +1,167 @@
+namespace engine.country
+
+/// `count` countries, each odd one in a war with the next: ended, with two goals of the first country that the game
+/// has given up.
+priv struct Front { made: Relations, wars: Vec<u64>, statuses: Vec<u64> }
+priv fn front(count: u64) -> Front {
+    let made = Relations.new(count)
+    let statuses: Vec<u64> = [0]
+    for slot in 1..count + 1 {
+        let country = made.world.object(slot)
+        let status = made.world.made.alloc(0x300)
+        statuses.push(status)
+        made.world.made.put_table(status, engine.equipment.ProductionStatus.VTABLE_RVA)
+        made.world.made.put_64(status + engine.equipment.ProductionStatus.COUNTRY.offset, country)
+        made.world.made.put_64(country + Country.PRODUCTION_STATUS.offset, status)
+        let offsite = made.world.made.alloc(0x80)
+        made.world.made.put_table(offsite, engine.world.ProvinceBuildings.VTABLE_RVA)
+        made.world.made.put_64(country + Country.WAR_OVERVIEW_OFFSITE.offset, offsite)
+        made.world.made.put_8(country + Country.IS_DYNAMIC_MAJOR.offset, 2)
+        made.world.made.put_list(country + Country.DIVISIONS.offset, 0x8000_0000, slot.to_u32())
+    }
+    let wars: Vec<u64> = []
+    for pair in 0..count / 2 {
+        let first = pair * 2 + 1
+        let war = made.relate(WarRelation.VTABLE_RVA, .WarRelation, first.to_u32(), first.to_u32() + 1)
+        made.world.made.put_8(war + Relation.RETIRED.offset, 3)
+        made.world.made.put_addresses(war + WarRelation.FIRST_GOALS.offset, [0, 0])
+        for owner in [first, first + 1] { made.own(owner, [war]) }
+        wars.push(war)
+    }
+    Front { made, wars, statuses }
+}
+/// The wars go on, country 1 is played here, and each country has four states with eight buildings of level 3.
+priv struct Industry { front: Front, template: u64 }
+priv fn industry(count: u64) -> Industry {
+    let front = front(count)
+    let template = front.made.world.made.alloc(0x400)
+    front.made.world.made.put_table(template, engine.parts.BuildingTemplate.VTABLE_RVA)
+    front.made.world.made.put_32(template + engine.parts.BuildingTemplate.WAR_OVERVIEW_PRODUCTION[0].offset, 1)
+    for war in front.wars { front.made.world.made.put_8(war + Relation.RETIRED.offset, 0) }
+    for slot in 1..count + 1 {
+        let states: Vec<u64> = []
+        for _ in 0u64..4 {
+            let state = front.made.world.made.alloc(0x200)
+            front.made.world.made.put_table(state, engine.world.State.VTABLE_RVA)
+            front.made.world.made.put_32(state + engine.world.State.CONTROLLER.offset, slot.to_u32())
+            let buildings: Vec<u64> = []
+            for _ in 0u64..8 {
+                let building = front.made.world.made.alloc(0x200)
+                front.made.world.made.put_table(building, engine.world.Building.VTABLE_RVA)
+                front.made.world.made.put_64(building + engine.world.Building.TEMPLATE.offset, template)
+                front.made.world.made.put_8(building + engine.world.Building.LEVEL.offset, 3)
+                buildings.push(building)
+            }
+            front.made.world.made.put_addresses(state + engine.world.State.BUILDING_STATUS.offset + engine.world.ProvinceBuildings.ACTIVE_BUILDINGS.offset, buildings)
+            states.push(state)
+        }
+        let cores = front.made.world.object(slot) + Country.WAR_OVERVIEW_CORE_STATES.offset
+        front.made.world.made.put_addresses(cores, states)
+    }
+    front.made.world.made.put_32(World.GAME_STATE + engine.world.GameState.LOCAL_PLAYER_COUNTRY.offset, 1)
+    Industry { front, template }
+}
+
+priv struct Overview { outcomes: [engine.memory.Outcome; 3], rows: Vec<OwnedRow>, goals: Vec<WarRelationGoalsRelationRow>, scores: Vec<WarRelationOverviewCountryRow>, owners: Vec<u32> }
+priv fn walked_overview(made: Made, mut cache: DiscoveryCache, is_unchanged: bool) -> Overview {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NO_SITES_MISSING), engine.memory.Known.Nothing } {
+        let rows: Vec<OwnedRow> = []
+        let goals: Vec<WarRelationGoalsRelationRow> = []
+        let scores: Vec<WarRelationOverviewCountryRow> = []
+        let owners: Vec<u32> = []
+        let outcomes = WarRelationOverview.walk_cached_with_owners(World.GAME_STATE, mut rows, mut goals, mut scores, mut cache, { country, _ => owners.push(country.id) }) { is_unchanged }
+        Overview { outcomes, rows, goals, scores, owners }
+    }
+}
+priv fn fresh_overview(made: Made) -> Overview {
+    let cache = DiscoveryCache.new()
+    walked_overview(made, mut cache, false)
+}
+
+test "wars stand under both of their countries, also those that have ended" {
+    for count in [4u64, 40] {
+        let found = fresh_overview(front(count).made.world.made)
+        assert found.outcomes == [.Rows(count), .Rows(count * 2), .Rows(count)]
+        assert found.rows[0].retired == 3 && found.rows[0].first_goal_count == 2 && found.rows[0].second_goal_count == 0
+        assert found.goals[1].ordinal == 1 && found.goals[1].resolved == 0 && found.goals[1].handle == 0
+        assert found.scores[count - 1].major == 2 && found.scores[count - 1].divisions == 0 && found.scores[0].factories == 0
+        assert found.owners == [i for i in 1u32..count.to_u32() + 1]
+    }
+}
+
+test "a war that is not between its owner and another country refuses all three tables" {
+    let two = front(2)
+    let same = fresh_overview(two.made.world.made.with_32(two.wars[0] + Relation.SECOND_COUNTRY.offset, 1))
+    for outcome in same.outcomes { assert outcome == .Unavailable("war overview owned endpoints mismatch") }
+    let broken = fresh_overview(two.made.world.made.with_64(two.wars[0] + WarRelation.FIRST_GOALS.offset, std.u64.MAX - 7))
+    for outcome in broken.outcomes { assert outcome == .Unavailable("war overview array invalid or unreadable") }
+    assert broken.rows.is_empty() && broken.goals.is_empty() && broken.scores.is_empty()
+}
+
+test "the last walk stands only when the hooks say that no war has changed" {
+    let two = front(2)
+    let cache = DiscoveryCache.new()
+    let cold = walked_overview(two.made.world.made, mut cache, true)
+    assert !cache.carried() && cache.viewpoint()? == 0
+    let ended = two.made.world.made.clone()
+    ended.put_8(two.wars[0] + Relation.RETIRED.offset, 0)
+    ended.put_list(two.wars[0] + WarRelation.FIRST_GOALS.offset, 0, 0)
+    let carried = walked_overview(ended, mut cache, true)
+    assert cache.carried() && carried.rows == cold.rows && carried.goals == cold.goals && carried.owners == [1, 2]
+    let read = walked_overview(ended, mut cache, false)
+    assert !cache.carried() && read.outcomes[1] == .Rows(0) && read.rows[0].retired == 0
+    let sources = cache.country_sources()
+    assert sources.len() == 2 && sources[1] == CountrySource { country: 2, slot: 2, diplomacy: two.made.diplomacy(2) }
+
+    // Another country in the table: nothing may be carried over, whatever the hooks say.
+    let moved = ended.with_32(two.made.world.object(2) + Country.ID.offset, 7)
+    let refused_walk = walked_overview(moved, mut cache, true)
+    assert refused_walk.outcomes[0] is .Unavailable(_)
+    assert why(try cache.viewpoint()) != "" && cache.held_rows().is_none()
+}
+
+test "strength is read only of countries that the player can see" {
+    let four = industry(4)
+    let made = four.front.made.world.made.clone()
+    // Country 3 is at war with 4, far from the player: its factories are not looked at.
+    made.put_64(four.front.statuses[3], 0)
+    let found = fresh_overview(made)
+    assert found.outcomes == [.Rows(4), .Rows(8), .Rows(4)]
+    assert [row.score_available for row in found.scores] == [1, 1, 0, 0]
+    assert found.scores[1].divisions == 2 && found.scores[1].factories == 96 && found.scores[1].view_subject == 0
+
+    let factory = fresh_overview(made.with_64(four.template, 0))
+    assert factory.outcomes == [.Rows(4), .Rows(8), .Unavailable("war factory vtable mismatch")] && factory.scores.is_empty()
+    let subject = fresh_overview(made.with_64(four.front.made.status(1, 2), 0))
+    assert subject.outcomes == [.Rows(4), .Rows(8), .Unavailable("war overview vtable mismatch")]
+}
+
+test "a subject of the player is marked, and an ended war still shows the other side" {
+    let four = industry(4)
+    let made = four.front.made
+    let subject = made.relate(RelationSubject.VTABLE_RVA, .SubjectRelation, 1, 2)
+    made.world.made.put_64(made.status(1, 2) + RelationStatus.SUBJECT_RELATION.offset, subject)
+    let ended = made.relate(WarRelation.VTABLE_RVA, .WarRelation, 1, 3)
+    made.world.made.put_8(ended + Relation.RETIRED.offset, 1)
+    made.own(1, [four.front.wars[0], ended])
+    made.own(3, [four.front.wars[1], ended])
+    let found = fresh_overview(made.world.made)
+    assert found.outcomes == [.Rows(6), .Rows(8), .Rows(4)]
+    assert [row.score_available for row in found.scores] == [1, 1, 1, 0]
+    assert [row.view_subject for row in found.scores] == [0, 1, 0, 0]
+    assert fresh_overview(made.world.made.with_64(four.front.statuses[3], 0)).outcomes[2] == .Unavailable("war factory vtable mismatch")
+}
+
+test "goals keep the order of owner, side and place" {
+    let four = front(4)
+    let many: Vec<u64> = Vec.filled(65, 0u64)
+    let war = four.wars[0]
+    four.made.world.made.put_addresses(war + WarRelation.FIRST_GOALS.offset, many)
+    four.made.world.made.put_addresses(war + WarRelation.SECOND_GOALS.offset, [0, 0, 0])
+    let expected: Vec<(u32, u8, u32)> = []
+    for (owner, side, count) in [(1u32, 0u8, 65u32), (1, 1, 3), (2, 0, 65), (2, 1, 3), (3, 0, 2), (4, 0, 2)] { for ordinal in 0..count { expected.push((owner, side, ordinal)) } }
+    let found = fresh_overview(four.made.world.made)
+    assert [(goal.owner, goal.side, goal.ordinal) for goal in found.goals] == expected
+    let other = fresh_overview(four.made.world.made.with_32(war + Relation.TYPE_ID.offset, 99))
+    assert [row.owner for row in other.rows] == [3, 4] && [row.country for row in other.scores] == [3, 4]
+}

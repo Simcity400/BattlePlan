@@ -1,0 +1,151 @@
+/// What the counters on the map say of a country: its flagship, how many states it has, and the modifiers on its
+/// troops and planes.
+namespace engine.country
+
+/// The lists lie in the `CounterRosters` and `EffectRosters` that came with the rows. The modifiers stand in the order
+/// of the lists of keys in `game.values.native.country`; one that the country does not have is `.None`.
+@derive(Eq)
+pub struct CounterInputsRow {
+    pub country: u32
+    pub pride_of_the_fleet: u64
+    pub owned_state_count: i32
+    pub controlled_state_count: i32
+    pub first_division: u64
+    /// The states it owns, controls and claims.
+    pub state_rosters: Option<[RosterSpan; 3]>
+    /// Its leaders on land and at sea.
+    pub leader_rosters: Option<[RosterSpan; 2]>
+    pub sent_expeditionaries: Option<RosterSpan>
+    pub roster_reason: Option<str>
+    pub neighbors: Option<RosterSpan>
+    pub mio_policies: Option<RosterSpan>
+    pub neighbor_reason: Option<str>
+    pub policy_reason: Option<str>
+    pub attack_modifiers: Option<[Option<i64>; 2]>
+    pub movement_modifiers: Option<[Option<i64>; 10]>
+    pub recruitment_modifiers: Option<[Option<i64>; 4]>
+    pub air_modifiers: Option<[Option<i64>; 10]>
+    pub air_combat_modifiers: Option<[Option<i64>; 7]>
+    pub mines_effect_reduction: Option<Option<i64>>
+    pub naval_detection: Option<Option<i64>>
+}
+
+pub const Country.PRIDE_OF_THE_FLEET: engine.memory.Field<Country, u64> = engine.memory.Field { offset: 0x250 }
+
+priv const ATTACK_KEYS: [u32; 2] = [game.values.modifier_keys.LAND_NIGHT_ATTACK, game.values.modifier_keys.LAND_BUNKER_EFFECTIVENESS_FACTOR]
+priv const MOVEMENT_KEYS: [u32; 10] = [
+    game.values.modifier_keys.ARMY_SPEED_FACTOR
+    game.values.modifier_keys.ARMY_ARMOR_SPEED_FACTOR
+    game.values.modifier_keys.ATTRITION
+    game.values.modifier_keys.WINTER_ATTRITION_FACTOR
+    game.values.modifier_keys.HEAT_ATTRITION_FACTOR
+    game.values.modifier_keys.OUT_OF_SUPPLY_FACTOR
+    game.values.modifier_keys.COMBAT_WIDTH_FACTOR
+    game.values.modifier_keys.SPECIAL_FORCES_OUT_OF_SUPPLY_FACTOR
+    game.values.modifier_keys.ARMY_ATTACK_SPEED_FACTOR
+    game.values.modifier_keys.ARMY_RETREAT_SPEED_FACTOR
+]
+priv const KEY_COUNT: u64 = 35
+
+/// Every key of a row, in rising order: the game's list is read once from front to back.
+priv fn counter_keys() -> Vec<u32> {
+    let keys: Vec<u32> = [game.values.modifier_keys.NAVAL_DETECTION, game.values.modifier_keys.NAVAL_MINES_EFFECT_REDUCTION]
+    for key in ATTACK_KEYS { keys.push(key) }
+    for key in MOVEMENT_KEYS { keys.push(key) }
+    for key in game.values.native.country.RECRUITMENT_MODIFIER_KEYS { keys.push(key) }
+    for key in game.values.native.country.AIR_MODIFIER_KEYS { keys.push(key) }
+    for key in game.values.native.country.AIR_COMBAT_MODIFIER_KEYS { keys.push(key) }
+    keys.sort()
+    assert keys.len() == KEY_COUNT
+    keys
+}
+
+/// The modifiers of one country, beside the keys.
+priv struct CounterModifiers { keys: view Vec<u32>, values: Vec<engine.memory.ModifierValue> }
+priv fn CounterModifiers.of(modifiers: CounterModifiers, key: u32) -> Option<i64> {
+    let at = (try modifiers.keys.binary_search(key)).ok()?
+    if modifiers.values[at].present { .Some(modifiers.values[at].raw) } else { .None }
+}
+
+pub fn Country.walk_counter_inputs_with_effect_rosters(countries: CountryReader, mut output: Vec<CounterInputsRow>, mut rosters: CounterRosters, mut effects: EffectRosters) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    Country.walk_counter_inputs_carried(countries, mut output, mut rosters, mut effects) { _, _, _ => .None }?
+}
+/// The same, but a country for which `carry` has a row, with its lists pushed, is not read.
+pub fn Country.walk_counter_inputs_carried(countries: CountryReader, mut output: Vec<CounterInputsRow>, mut rosters: CounterRosters, mut effects: EffectRosters, carry: (engine.memory.Country, mut CounterRosters, mut EffectRosters) -> Option<CounterInputsRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(table) = exe.sites.at(Country.VTABLE_RVA) else { return refused("country counter module address overflow")? }
+    let keys = counter_keys()
+    let has_country = false
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        has_country = true
+        if !is_still(country, table) { return refused("country counter identity changed")? }
+        if carry(country, mut rosters, mut effects) is .Some(row) { output.push(row) }
+        else { output.push(read_counters(country, keys, mut rosters, mut effects)?) }
+    }
+    if !has_country { return refused(NO_COUNTRIES)? }
+}
+
+priv fn read_counters(country: engine.memory.Country, keys: Vec<u32>, mut rosters: CounterRosters, mut effects: EffectRosters) -> CounterInputsRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at = object<Country>(country.pointer)
+    for field in [Country.OWNED_STATES, Country.CONTROLLED_STATES, Country.DIVISIONS, Country.CORE_STATES, Country.NEIGHBORS] { engine.memory.Memory.hint(at.address_of(field), engine.memory.List.HEADER) }
+    let pride = at.expect(Country.PRIDE_OF_THE_FLEET, "country pride of the fleet unreadable")?
+    let .Some(owned) = at.list(Country.OWNED_STATES, 8) else { return refused("country owned-state array unreadable or invalid")? }
+    let .Some(controlled) = at.list(Country.CONTROLLED_STATES, 8) else { return refused("country controlled-state array unreadable or invalid")? }
+    let .Some(divisions) = at.list(Country.DIVISIONS, 8) else { return refused("country division roster unreadable or invalid")? }
+    let first_division = first_division_of(divisions)?
+    let spans = try push_rosters(mut rosters, country, [owned, controlled])
+    let neighbors = try push_neighbors(country, mut effects.neighbors)
+    let policies = try push_policies(country, mut effects.policies)
+    let values = Vec.filled(KEY_COUNT, engine.memory.ModifierValue { raw: 0, present: false })
+    let has_modifiers = (try engine.world.ModifierAccumulator.lookup_many(country.pointer, keys, mut values)).is_ok()
+    let modifiers = CounterModifiers { keys, values }
+    CounterInputsRow {
+        country: country.id
+        pride_of_the_fleet: pride
+        owned_state_count: owned.count.to_i32()
+        controlled_state_count: controlled.count.to_i32()
+        first_division
+        state_rosters: if spans is .Ok(whole) { .Some(whole.states) } else { .None }
+        leader_rosters: if spans is .Ok(whole) { .Some(whole.leaders) } else { .None }
+        sent_expeditionaries: if spans is .Ok(whole) { whole.sent } else { .None }
+        roster_reason: reason_of(spans)
+        neighbor_reason: reason_of(neighbors)
+        policy_reason: reason_of(policies)
+        neighbors: neighbors.ok()
+        mio_policies: policies.ok()
+        attack_modifiers: if has_modifiers { .Some([modifiers.of(ATTACK_KEYS[0]), modifiers.of(ATTACK_KEYS[1])]) } else { .None }
+        movement_modifiers: if has_modifiers { .Some(ten_of(modifiers, MOVEMENT_KEYS)) } else { .None }
+        recruitment_modifiers: if has_modifiers { .Some(recruitment_of(modifiers)) } else { .None }
+        air_modifiers: if has_modifiers { .Some(ten_of(modifiers, game.values.native.country.AIR_MODIFIER_KEYS)) } else { .None }
+        air_combat_modifiers: if has_modifiers { .Some(air_combat_of(modifiers)) } else { .None }
+        mines_effect_reduction: if has_modifiers { .Some(modifiers.of(game.values.modifier_keys.NAVAL_MINES_EFFECT_REDUCTION)) } else { .None }
+        naval_detection: if has_modifiers { .Some(modifiers.of(game.values.modifier_keys.NAVAL_DETECTION)) } else { .None }
+    }
+}
+priv fn ten_of(modifiers: CounterModifiers, keys: [u32; 10]) -> [Option<i64>; 10] {
+    let values: [Option<i64>; 10] = [.None; 10]
+    for i in 0u64..10 { values[i] = modifiers.of(keys[i]) }
+    values
+}
+priv fn recruitment_of(modifiers: CounterModifiers) -> [Option<i64>; 4] {
+    let values: [Option<i64>; 4] = [.None; 4]
+    for i in 0u64..4 { values[i] = modifiers.of(game.values.native.country.RECRUITMENT_MODIFIER_KEYS[i]) }
+    values
+}
+priv fn air_combat_of(modifiers: CounterModifiers) -> [Option<i64>; 7] {
+    let values: [Option<i64>; 7] = [.None; 7]
+    for i in 0u64..7 { values[i] = modifiers.of(game.values.native.country.AIR_COMBAT_MODIFIER_KEYS[i]) }
+    values
+}
+
+/// The number of the first division in a country's list, 0 for none.
+priv fn first_division_of(divisions: engine.memory.List) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(address) = divisions.element(0, 8) else { return 0 }
+    let .Some(pointer) = engine.memory.read<u64>(address) else { return refused("country first division pointer unreadable")? }
+    if pointer == 0 { return 0 }
+    let division = object<engine.army.Unit>(pointer)
+    let .Some(actual) = engine.memory.read<u64>(pointer) else { return refused("country first division unreadable")? }
+    let handle = division.expect(engine.army.Unit.HANDLE, "country first division unreadable")?
+    if exe.sites.at(engine.army.Army.VTABLE_RVA) != .Some(actual) { return refused("country first division is not an army")? }
+    handle
+}
