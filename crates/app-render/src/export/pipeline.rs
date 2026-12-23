@@ -108,6 +108,7 @@ pub(super) fn overlapped(
     let watch = Mutex::new(watch);
     let watch = &watch;
     let spent = &run.control.spent;
+    let ahead = if slots.len() > 1 { painter.frames_ahead() } else { 0 };
     std::thread::scope(|scope| {
         let (ready, drawn) = sync_channel::<(Drawn, ReadbackSlot)>(slots.len());
         let (give_back, free) = channel::<ReadbackSlot>();
@@ -136,7 +137,7 @@ pub(super) fn overlapped(
             .map_err(|error| Stopped::failed(format!("The export's frame thread did not start: {error}")))?;
         let mut watch = Shared(watch);
         let mut each = || -> Result<(), Stopped> {
-            let mut coming = Coming { cursor, wanted, ahead: painter.frames_ahead(), index: 0, indices: VecDeque::new(), frames: VecDeque::new(), ended: None };
+            let mut coming = Coming { cursor, wanted, ahead, index: 0, indices: VecDeque::new(), frames: VecDeque::new(), ended: None };
             let mut first = true;
             while let Some((at, frame)) = coming.next(run.control)? {
                 spent.time(if first { Part::First } else { Part::State }, || painter.settle(&frame, run, &mut watch))?;

@@ -11,7 +11,7 @@ use video_export::{mp4_boxes, EncodeRequest, Rate, VideoConfig, VideoSink};
 use super::{admission, ask, draw_nv12, freeze, loop_encoding, pipeline, plan, wake, Fault, Media, Painter, Recipe, Run, Stopped, Watch};
 use crate::export_nv12::{nv12_frame, Nv12Converter};
 use crate::publish::MediaStage;
-use app_capture::capture::{unpack_rgba8, ReadbackSlot, Rgba8Layout, FRAMES_IN_FLIGHT};
+use app_capture::capture::{unpack_rgba8, ReadbackSlot, Rgba8Layout};
 
 pub(crate) const PROBE_EMPTY: &str = "The size probe drew no frames to measure";
 
@@ -84,7 +84,7 @@ pub(super) fn need(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Need, Stopped
     let webp = Encoding::Webp { quality: video_export::webp_loop::quality(quality), frame_bytes: None };
     let gif = Encoding::Gif { colours: size_plan::palette(quality) };
     let (loop_slots, lanes) = admission::loop_share(&ask(&recipe), |lanes| webp.held_bytes(size, lanes) + gif.held_bytes(size, lanes));
-    let slots = (0..if looped { loop_slots } else { FRAMES_IN_FLIGHT }).map(|_| if looped { ReadbackSlot::for_rgba8(device, size, wake()) } else { ReadbackSlot::for_nv12(device, size, wake()) }).collect::<Result<Vec<_>, _>>().map_err(|error| Stopped::failed(format!("{error:?}")))?;
+    let slots = (0..if looped { loop_slots } else { admission::admit(&ask(&recipe)).map_or(1, |admitted| admitted.frames_in_flight) }).map(|_| if looped { ReadbackSlot::for_rgba8(device, size, wake()) } else { ReadbackSlot::for_nv12(device, size, wake()) }).collect::<Result<Vec<_>, _>>().map_err(|error| Stopped::failed(format!("{error:?}")))?;
     let (padded, format) = (Rgba8Layout::checked(size).map_err(|error| Stopped::failed(format!("{error:?}")))?, painter.target.format());
     let pixels = f64::from(size[0]) * f64::from(size[1]);
     let (mut h264_bits, mut webp_bits, mut gif_bits, mut pixel_frames) = (0.0, 0.0, 0.0, 0.0);
