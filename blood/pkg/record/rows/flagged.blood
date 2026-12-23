@@ -13,7 +13,7 @@ pub fn put_held<T: Value>(x: T, mut out: std.bytes.Bytes) fails { record.Invalid
 }
 
 /// Reads a part if its flag is set. `why` refuses one that is zero all the same.
-pub fn take_held<T: Value>(flags: u64, bit: u64, bytes: [u8], mut at: u64, why: str) -> T fails { record.Invalid } {
+pub fn take_held<T: Value>(flags: u64, bit: u64, bytes: [u8], mut at: u64, why: str) -> T from {} fails { record.Invalid } {
     if (flags >> bit) & 1 == 0 { return Value.zero() }
     let x: T = Value.take(bytes, mut at)?
     if Value.is_zero(x) { fail record.Invalid { why: why.clone() } }
@@ -25,7 +25,7 @@ pub fn put_maybe<T: Value>(x: Option<T>, mut out: std.bytes.Bytes) fails { recor
     if x is .Some(value) { Value.put(value, mut out)? }
 }
 
-pub fn take_maybe<T: Value>(flags: u64, bit: u64, bytes: [u8], mut at: u64) -> Option<T> fails { record.Invalid } {
+pub fn take_maybe<T: Value>(flags: u64, bit: u64, bytes: [u8], mut at: u64) -> Option<T> from {} fails { record.Invalid } {
     if (flags >> bit) & 1 == 0 { .None } else { .Some(Value.take(bytes, mut at)?) }
 }
 

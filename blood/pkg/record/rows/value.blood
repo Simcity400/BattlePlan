@@ -13,7 +13,7 @@ pub struct ValueAttrs {
 /// says in `least` how few bytes it can take.
 @deriver(record.rows.derive_value, attrs: record.rows.ValueAttrs, uses: [
     record.rows.put_mask, record.rows.take_mask, record.rows.Stepped, record.rows.Rounding, record.rows.Step,
-    record.rows.refuse_zero, record.rows.refuse_left_out, record.rows.Cell, record.rows.put_coded, record.rows.take_coded, record.rows.never_lacking,
+    record.rows.flag_of, record.rows.put_held, record.rows.take_field, record.rows.Cell, record.rows.put_coded, record.rows.take_coded, record.rows.never_lacking,
 ])
 pub trait Value {
     fn zero() -> Self from {}
@@ -174,12 +174,15 @@ pub fn take_mask(bytes: [u8], mut at: u64, fields: u64) -> u64 fails { record.In
     if mask.shr(fields).is_zero() { mask.low_u64() } else { fail record.Invalid { why: "unknown field bits in compact struct" } }
 }
 
-pub fn refuse_zero(zero: bool) fails { record.Invalid } {
-    if zero { fail record.Invalid { why: "non-canonical zero field in compact struct" } }
-}
-
-pub fn refuse_left_out(has_zero: bool) fails { record.Invalid } {
-    if !has_zero { fail record.Invalid { why: "missing required field in compact struct" } }
+/// A field of a nested struct, if the mask says that it follows. A field that is left out holds its zero.
+pub fn take_field<T: Value>(held: u64, bit: u64, bytes: [u8], mut at: u64) -> T from {} fails { record.Invalid } {
+    if (held >> bit) & 1 == 0 {
+        if !Value.has_zero<T>() { fail record.Invalid { why: "missing required field in compact struct" } }
+        return Value.zero()
+    }
+    let item: T = Value.take(bytes, mut at)?
+    if Value.is_zero(item) { fail record.Invalid { why: "non-canonical zero field in compact struct" } }
+    item
 }
 
 /// An enum in its column's form.

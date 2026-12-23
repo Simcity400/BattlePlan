@@ -4,5 +4,5 @@ Package {
     caps: [.Fs, .Scheduler]
     // `Unpacker` stands on the zstd library, so whoever provides it here needs this.
     ffi: Ffi {}
-    deps: [Dep { name: "uint", source: .Blood }, Dep { name: "lz4" }, Dep { name: "codec", allow_ffi: true }]
+    deps: [Dep { name: "uint", source: .Blood }, Dep { name: "game" }, Dep { name: "lz4" }, Dep { name: "codec", allow_ffi: true }]
 }

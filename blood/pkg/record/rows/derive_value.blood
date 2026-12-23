@@ -15,8 +15,9 @@ priv fn plan_value(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
     let value = s.trait_def
     let put_mask = std.meta.declared_use(s, "record.rows.put_mask")?
     let take_mask = std.meta.declared_use(s, "record.rows.take_mask")?
-    let refuse_zero = std.meta.declared_use(s, "record.rows.refuse_zero")?
-    let refuse_left_out = std.meta.declared_use(s, "record.rows.refuse_left_out")?
+    let flag_of = std.meta.declared_use(s, "record.rows.flag_of")?
+    let put_held = std.meta.declared_use(s, "record.rows.put_held")?
+    let take_field = std.meta.declared_use(s, "record.rows.take_field")?
     let stepped = std.meta.declared_use(s, "record.rows.Stepped")?
     let step_type = std.meta.declared_use(s, "record.rows.Step")?
     let rounding_type = std.meta.declared_use(s, "record.rows.Rounding")?
@@ -37,7 +38,6 @@ priv fn plan_value(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
         let rounding = std.meta.attr_variant(f.attrs, "rounding")?
         if (raw != 0) != rounding.is_some() || (raw != 0 && raw < 2) { fail std.meta.Refused { field: name.clone(), reason: "write `step`, 2 or more stored units, together with `rounding`" } }
         let x = std.meta.param(mut b, 0)
-        let bit = 1u64 << i
         zeros.push(std.meta.FieldInit { name: name.clone(), value: quote { $value.zero::<$(ty)>() } })
         has_zero = quote { $has_zero && $value.has_zero::<$(ty)>() }
         has_steps = if raw != 0 { quote { true } } else { quote { $has_steps || $value.has_steps::<$(ty)>() } }
@@ -47,36 +47,17 @@ priv fn plan_value(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
             quote { $stepped.units($x.$name, $step) }
         } else { quote { $x.$name } }
         is_zero = quote { $is_zero && $value.is_zero($kept) }
-        mask = quote { $mask | (if $value.is_zero($kept) { 0u64 } else { $bit }) }
+        mask = quote { $mask | $flag_of($kept, $i) }
         let out = std.meta.param(mut b, 1)
-        puts.push(quote { if !$value.is_zero($kept) { $value.put($kept, mut $out)? } })
+        puts.push(quote { $put_held($kept, mut $out)? })
         let bytes = std.meta.param(mut b, 0)
         let at = std.meta.param(mut b, 1)
         let held = std.meta.local(mut b, "held")
+        let item = quote { $take_field::<$(ty)>($held, $i, $bytes, mut $at)? }
         let read = if rounding is .Some(way) {
             let step = step_expr(mut b, step_type, rounding_type, raw, way)
-            quote {
-                if $held & $bit == 0 {
-                    $refuse_left_out($value.has_zero::<$(ty)>())?;
-                    $value.zero::<$(ty)>()
-                } else {
-                    let item: $(ty) = $value.take($bytes, mut $at)?;
-                    $refuse_zero($value.is_zero(item))?;
-                    $stepped.value(item, $step)?
-                }
-            }
-        } else {
-            quote {
-                if $held & $bit == 0 {
-                    $refuse_left_out($value.has_zero::<$(ty)>())?;
-                    $value.zero::<$(ty)>()
-                } else {
-                    let item: $(ty) = $value.take($bytes, mut $at)?;
-                    $refuse_zero($value.is_zero(item))?;
-                    item
-                }
-            }
-        }
+            quote { $stepped.value($item, $step)? }
+        } else { item }
         taken.push(std.meta.FieldInit { name, value: read })
     }
     let target = s.target
