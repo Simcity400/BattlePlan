@@ -30,6 +30,7 @@ test "the upper half are the last cores, whole ones" {
 
 test "long work stays on its cores until it is done" {
     provide { Native } {
+        assert current() is .Some(_) || Native.one_group() == 0
         let .Some(own) = current() else { return }
         let cores = cores_of_thread()
         assert !cores.is_empty()
