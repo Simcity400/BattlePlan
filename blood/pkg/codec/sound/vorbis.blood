@@ -36,6 +36,9 @@ fn Ident.read(packet: [u8], whose: str) -> Ident fails { Fault } {
     Ident { channels, rate, short_exp, long_exp }
 }
 
+/// Whether a packet has the name of a header behind its first byte.
+fn is_header(packet: [u8]) -> bool { packet.len() >= 7 && packet[1..7] == NAME[..] }
+
 /// The bytes of a setup packet behind its name.
 fn setup_body(packet: [u8], whose: str) -> [u8] from { packet } fails { Fault } {
     if header_part(packet, 0, 1)?[0] != 5 { fail .Broken("$whose: invalid packet type for setup header") }

@@ -61,11 +61,8 @@ fn Residue.load(mut r: Residue, mut bits: Bits, data: [u8], books: [Book], chann
         let (from, parts) = r.span(total)
         r.make_room(parts)
         if !all_silent {
-            // A packet may end anywhere: what it lacks is silence.
-            r.load_mixed(mut bits, data, books, from, parts) catch {
-                Fault.Bits(_) => ()
-                fault => fail fault
-            }
+            let done = try r.load_mixed(mut bits, data, books, from, parts)
+            unless_short(move done)?
         }
         if channels.len() == 2 {
             let first = channels[0]
@@ -87,10 +84,8 @@ fn Residue.load(mut r: Residue, mut bits: Bits, data: [u8], books: [Book], chann
     r.make_room(parts * channels.len())
     for channel in channels { std.slice.fill(mut out.slice_mut(channel * stride, channel * stride + half), 0.0f32) }
     if all_silent { return }
-    r.load_apart(mut bits, data, books, channels, silent, from, parts, mut out, stride) catch {
-        Fault.Bits(_) => ()
-        fault => fail fault
-    }
+    let done = try r.load_apart(mut bits, data, books, channels, silent, from, parts, mut out, stride)
+    unless_short(move done)?
 }
 
 /// Where the parts begin and how many there are among `total` numbers.

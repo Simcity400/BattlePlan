@@ -83,7 +83,7 @@ pub fn open(bytes: [u8], format: Format) -> Opened fails { Fault } {
 }
 
 fn open_png(bytes: [u8], from: u64, limit: u64) -> Opened fails { Fault } {
-    let output = codec.png.output(bytes[from..], codec.png.Reading { expand: true, limit }) catch { fault => fail of_png(fault) }
+    let output = codec.png.output(bytes[from..], codec.png.Reading { expand: true, limit }) catch { fault => fail from_png(fault) }
     let samples: u64 = match output.color {
         .Grayscale | .Indexed => 1
         .GrayscaleAlpha => 2
@@ -94,7 +94,7 @@ fn open_png(bytes: [u8], from: u64, limit: u64) -> Opened fails { Fault } {
     Opened { width: output.width, height: output.height, rgba8: output.color == .Rgba && output.depth == 8, total_bytes, file: .Png(from) }
 }
 
-fn of_png(fault: codec.png.Fault) -> Fault {
+fn from_png(fault: codec.png.Fault) -> Fault {
     match fault {
         .Io(why) => .Other(why.clone())
         .Format(why) => broken_file(.Png, why)
@@ -118,7 +118,7 @@ pub fn Opened.rgba(move opened: Opened, bytes: [u8]) -> Vec<u8> fails { Fault } 
 }
 
 fn read_png(bytes: [u8], limit: u64) -> Vec<u8> fails { Fault } {
-    let picture = codec.png.read(bytes, codec.png.Reading { expand: true, limit }) catch { fault => fail of_png(fault) }
+    let picture = codec.png.read(bytes, codec.png.Reading { expand: true, limit }) catch { fault => fail from_png(fault) }
     let codec.png.Picture { color, depth, pixels, .. } = move picture
     if depth == 8 {
         return match color {
@@ -129,7 +129,7 @@ fn read_png(bytes: [u8], limit: u64) -> Vec<u8> fails { Fault } {
                 for i in 0..pixels.len() / 2 { push_pixel(mut out, pixels[2 * i], pixels[2 * i], pixels[2 * i], pixels[2 * i + 1]) }
                 out
             }
-            _ => of_grey(pixels)
+            _ => from_grey(pixels)
         }
     }
     let count = pixels.len() / 2
@@ -177,7 +177,7 @@ fn with_alpha(rgb: [u8]) -> Vec<u8> {
     out
 }
 
-fn of_grey(greys: [u8]) -> Vec<u8> {
+fn from_grey(greys: [u8]) -> Vec<u8> {
     let out: Vec<u8> = Vec.with_capacity(greys.len() * 4)
     for grey in greys { push_pixel(mut out, grey, grey, grey, 255) }
     out

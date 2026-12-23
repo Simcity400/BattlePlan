@@ -136,7 +136,10 @@ priv fn Ogg.find_starts(mut ogg: Ogg, mut streams: Vec<Logical>, from: u64) fail
             probed.push(serial)
         }
         if probed.len() >= streams.len() { break }
-        ogg.pages.try_next(mut ogg.source) catch { _ => break }
+        ogg.pages.try_next(mut ogg.source) catch {
+            Fault.End | Fault.Broken(_) => break
+            fault => fail fault
+        }
         moved = true
     }
     ogg.source.scoped = false
@@ -159,7 +162,10 @@ priv fn Ogg.find_ends(mut ogg: Ogg, mut streams: Vec<Logical>, from: u64) fails 
         loop {
             let middle = (end + start) / 2
             ogg.source.at = middle
-            ogg.pages.next(mut ogg.source) catch { _ => break }
+            ogg.pages.next(mut ogg.source) catch {
+                Fault.End => break
+                fault => fail fault
+            }
             if place_of(streams, ogg.pages.header.serial).is_some() { start = middle } else { end = middle }
             if end - start < scan { break }
         }
@@ -180,8 +186,8 @@ priv fn Ogg.note_ends(mut ogg: Ogg, mut streams: Vec<Logical>, end: u64) -> bool
         streams[i].note_end(ogg.pages)
         found = true
         ogg.pages.next(mut ogg.source) catch {
-            Fault.Panic => fail .Panic
-            _ => break
+            Fault.End => break
+            fault => fail fault
         }
     }
     ogg.source.scoped = false

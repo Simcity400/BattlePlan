@@ -43,7 +43,7 @@ fn read_ico(bytes: [u8], entry: Entry, inside: File, width: u32, height: u32) ->
     }
     match inside {
         .Png(from) => {
-            let output = codec.png.output(bytes[from..], codec.png.Reading { expand: true, limit: std.u64.MAX }) catch { fault => fail of_png(fault) }
+            let output = codec.png.output(bytes[from..], codec.png.Reading { expand: true, limit: std.u64.MAX }) catch { fault => fail from_png(fault) }
             if output.color != .Rgba || output.depth != 8 { fail broken_file(.Ico, "The PNG is not in RGBA format!") }
             read_png(bytes[from..], std.u64.MAX)?
         }

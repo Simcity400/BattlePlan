@@ -7,8 +7,10 @@ priv const FACT: u32 = 0x7463_6166
 priv const INFO: u32 = 0x4f46_4e49
 
 /// Chunks that lie behind each other in a file or in another chunk.
+@derive(Copy)
 priv struct Chunks { length: Option<u64>, eaten: u64 }
 
+@derive(Copy)
 priv struct Chunk { name: u32, length: u32 }
 
 priv fn Chunks.next(mut chunks: Chunks, mut source: Source) -> Option<Chunk> fails { Fault } {

@@ -29,8 +29,8 @@ priv struct Codes { most: [i32; 18], offsets: [i32; 17], look_size: [u8; 256], l
 
 priv fn undefined(number: u64) -> codec.Refused { refused("Huffman table 0x${hex(number, 2)} was not defined") }
 
-priv fn codes_of(table: Option<HuffmanSizes>, for_means: bool, number: u64) -> Codes fails { codec.Refused } {
-    let .Some(table) = table else { fail undefined(number) }
+priv fn codes_of(defined: Option<HuffmanSizes>, for_means: bool, number: u64) -> Codes fails { codec.Refused } {
+    let .Some(table) = defined else { fail undefined(number) }
     let bogus = "Bogus Huffman table definition"
     let codes = Codes { most: [0; 18], offsets: [0; 17], look_size: [0; 256], look_value: [0; 256], values: table.values }
     let place: u64 = 0

@@ -172,7 +172,7 @@ priv fn smoothed(c: Component, bits: [i32], row: u64, column: u64) -> [i16; 64] 
     block
 }
 
-@inline
+@inline @overflow(trap)
 priv fn Component.mean(c: Component, row: u64, column: u64) -> i32 { c.coefficients[(row * c.stride + column) * 64].to_i32() }
 
 @overflow(wrap)

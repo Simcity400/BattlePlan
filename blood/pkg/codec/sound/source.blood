@@ -30,6 +30,14 @@ fn Fault.refuse(fault: Fault, name: str, doing: str) -> codec.Refused {
     codec.Refused { why: "$doing ($why)" }
 }
 
+/// A packet may end anywhere, even within a word: what it lacks is silence.
+fn unless_short(move done: Result<(), Fault>) fails { Fault } {
+    match move done {
+        .Ok(_) | .Err(.Bits(_)) => return
+        .Err(fault) => fail fault
+    }
+}
+
 /// A file that is read from front to back, by symphonia's rules for what a failed read uses up.
 struct Source {
     bytes: Vec<u8>

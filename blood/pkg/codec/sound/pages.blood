@@ -90,18 +90,17 @@ fn Pages.try_next(mut pages: Pages, mut source: Source) fails { Fault } {
 /// The next page that is whole.
 fn Pages.next(mut pages: Pages, mut source: Source) fails { Fault } {
     loop {
-        try {
-            pages.try_next(mut source)?
-            return
-        } catch {
-            Fault.Broken(_) => ()
-            fault => fail fault
+        let found = try pages.try_next(mut source)
+        if found is .Err(fault) {
+            if fault is .Broken(_) { continue }
+            fail fault
         }
+        return
     }
 }
 
 /// What a stream's packets are, as its first one tells.
-@derive(Eq)
+@derive(Copy, Eq)
 enum Kind { Vorbis, Flac, Opus, Other }
 
 /// How long a Vorbis packet is: which modes have long blocks, and the block before.
@@ -203,10 +202,8 @@ priv fn has_comments(packet: [u8]) -> bool {
 /// How many samples a packet of sound adds, and how many of them only begin an overlap.
 priv fn Clock.tick(mut clock: Clock, packet: [u8]) -> (u64, u64) {
     let bits = Bits.new()
-    let mode = try {
-        if bits.flag(packet)? { return (0, 0) }
-        bits.read(packet, width_of(clock.modes - 1))?
-    } catch { _ => return (0, 0) }
+    if bits.flag(packet) ?? true { return (0, 0) }
+    let mode = bits.read(packet, width_of(clock.modes - 1)) ?? clock.modes
     if mode >= clock.modes { return (0, 0) }
     let size = 1u64 << (if clock.long_modes >> mode.to_u64() & 1 == 1 { clock.long_exp } else { clock.short_exp })
     let before = clock.before
@@ -232,16 +229,12 @@ priv fn Logical.sort_packet(mut l: Logical, packet: [u8]) -> Option<(u64, u64)> 
                 l.clock = .Some(clock)
                 return .Some(length)
             }
-            if packet[0] != 5 { return .None }
-            let _ = setup_body(packet, "ogg (vorbis)") catch { _ => return .None }
+            if packet[0] != 5 || !is_header(packet) { return .None }
             l.headers.push_bytes(packet)
             let .Some(ident) = l.ident else { return .None }
-            try {
-                l.clock = .Some(clock_of(packet[7..], ident)?)
-            } catch {
-                Fault.Panic => fail .Panic
-                _ => ()
-            }
+            let clock = try clock_of(packet[7..], ident)
+            if clock is .Err(.Panic) { fail .Panic }
+            if clock is .Ok(clock) { l.clock = .Some(clock) }
             .None
         }
     }

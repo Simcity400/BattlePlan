@@ -93,7 +93,7 @@ fn Tga.decode(tga: Tga, bytes: [u8]) -> Vec<u8> fails { Fault } {
     let raw = if tga.packed { tga.unpack(bytes, mut at, size)? } else { take(bytes, mut at, size)?.to_vec() }
     tga.turn(mut raw)
     let pixels = if tga.colours is .Some(colours) { look_up(raw, tga.raw, colours)? } else if tga.fives { of_fives(raw) } else { raw.clone() }
-    if tga.wide == 1 { return of_grey(pixels) }
+    if tga.wide == 1 { return from_grey(pixels) }
     if tga.wide == 2 {
         let out: Vec<u8> = Vec.with_capacity(pixels.len() * 2)
         for i in 0..pixels.len() / 2 { push_pixel(mut out, pixels[2 * i], pixels[2 * i], pixels[2 * i], pixels[2 * i + 1]) }

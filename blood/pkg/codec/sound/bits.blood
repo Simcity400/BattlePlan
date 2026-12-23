@@ -2,6 +2,7 @@ namespace codec.sound
 
 /// Where the reading of a packet's bits stands. The lowest bit of a byte comes first. A read that fails leaves the bits
 /// that were held, as symphonia's does.
+@derive(Copy)
 struct Bits { at: u64, held: u64, left: u64 }
 
 fn Bits.new() -> Bits { Bits { at: 0, held: 0, left: 0 } }
