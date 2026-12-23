@@ -2,8 +2,17 @@
 namespace record.rows
 
 /// What one column can hold. It decides how a cell is written.
-@derive(Copy, Eq, std.Name)
+@derive(Copy, Eq)
 pub enum Kind { U8, I8, U16, I16, U32, I32, U64, I64, Bool, OptionalI32, OptionalU32, OptionalI64, OptionalU64, Bytes, U32List, U64List, Opaque }
+
+/// As the list of released columns names it (schema-v1.json).
+pub fn Kind.name(kind: Kind) -> str {
+    match kind {
+        .U8 => "U8", .I8 => "I8", .U16 => "U16", .I16 => "I16", .U32 => "U32", .I32 => "I32", .U64 => "U64", .I64 => "I64", .Bool => "Bool"
+        .OptionalI32 => "OptionalI32", .OptionalU32 => "OptionalU32", .OptionalI64 => "OptionalI64", .OptionalU64 => "OptionalU64"
+        .Bytes => "Bytes", .U32List => "U32List", .U64List => "U64List", .Opaque => "Opaque"
+    }
+}
 
 /// Columns of these kinds hold numbers. The others hold bytes.
 pub fn Kind.is_number(kind: Kind) -> bool { !(kind is .Bytes | .U32List | .U64List | .Opaque) }

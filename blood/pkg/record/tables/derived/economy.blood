@@ -341,7 +341,7 @@ priv fn key_trade_flow(row: TradeFlowRow) -> uint.U128 {
     key_field(row.seller_slot).shl(104).bit_or(key_field(row.seller).shl(80)).bit_or(key_field(row.buyer_slot).shl(56)).bit_or(key_field(row.buyer).shl(32)).bit_or(uint.U128.from_u64(row.resource.to_u64()))
 }
 
-priv fn blank_trade_flow(key: uint.U128) -> TradeFlowRow {
+priv fn blank_trade_flow(key: uint.U128) -> TradeFlowRow from {} {
     TradeFlowRow {
         seller_slot: field_of_key(key, 104), seller: field_of_key(key, 80), buyer_slot: field_of_key(key, 56), buyer: field_of_key(key, 32), resource: key.low_u64().to_u32()
         delivered: .Value(0), factories: .Value(0), convoys_assigned: .Value(0), convoys_required: .Value(0), deals: 0
@@ -478,7 +478,7 @@ priv fn key_construction_spend(row: ConstructionSpendRow) -> uint.U128 {
     key_field(row.slot).shl(90).bit_or(key_field(row.country).shl(66)).bit_or(uint.U128.from_u64(flags).shl(64)).bit_or(uint.U128.from_u64(low))
 }
 
-priv fn blank_construction_spend(key: uint.U128) -> ConstructionSpendRow {
+priv fn blank_construction_spend(key: uint.U128) -> ConstructionSpendRow from {} {
     let railway = key.shr(64).is_odd()
     let (state, last) = ((key.low_u64() >> 32).to_u32(), key.low_u64().to_u32())
     ConstructionSpendRow {

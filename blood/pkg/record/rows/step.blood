@@ -1,8 +1,12 @@
 /// Rounding a stored amount to the step the game shows it in.
 namespace record.rows
 
-@derive(Copy, Eq, std.Name)
+@derive(Copy, Eq)
 pub enum Rounding { TowardZero, TowardZeroNonzero, HalfAwayFromZero, HalfAwayFromZeroNonzero }
+
+pub fn Rounding.name(rounding: Rounding) -> str {
+    match rounding { .TowardZero => "TowardZero", .TowardZeroNonzero => "TowardZeroNonzero", .HalfAwayFromZero => "HalfAwayFromZero", .HalfAwayFromZeroNonzero => "HalfAwayFromZeroNonzero" }
+}
 
 /// `raw` is the step in stored units: 10_000 is a tenth of a game value with five decimals.
 @derive(Copy, Eq)

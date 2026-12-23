@@ -1,0 +1,1589 @@
+/// The rows of every table by its number: where the kind of table is known only while the program runs. Written by
+/// blood/parity/R1/rows.py. Code that knows its table uses the struct of its rows and `record.rows` directly.
+namespace record.tables
+
+/// The rows of one table, by key.
+pub enum TableRows {
+    Campaign(Vec<record.tables.domains.world.CampaignRow>)
+    Divisions(Vec<record.tables.domains.land.DivisionRow>)
+    HumanControllers(Vec<record.tables.domains.world.HumanControllerRow>)
+    Ships(Vec<record.tables.domains.naval.ShipRow>)
+    StateBuildings(Vec<record.tables.domains.world.BuildingRow>)
+    ProvinceBuildings(Vec<record.tables.domains.world.BuildingRow>)
+    SupplyNodes(Vec<record.tables.domains.land.SupplyNodeRow>)
+    AirTransferInputs(Vec<record.tables.domains.world.AirTransferInputRow>)
+    TagHolders(Vec<record.tables.derived.TagHolderRow>)
+    ArmyTotals(Vec<record.tables.derived.ArmyTotalRow>)
+    ArmyMix(Vec<record.tables.derived.ArmyMixRow>)
+    CountryStability(Vec<record.tables.derived.CountryStabilityRow>)
+    TerritoryTotals(Vec<record.tables.derived.TerritoryTotalRow>)
+    TagNames(Vec<record.tables.derived.TagNameRow>)
+    GroupSpans(Vec<record.tables.derived.GroupSpanRow>)
+    Groups(Vec<record.tables.derived.GroupRow>)
+    GroupNames(Vec<record.tables.derived.GroupNameRow>)
+    WarEvents(Vec<record.tables.derived.WarEventRow>)
+    LookSpans(Vec<record.tables.derived.LookSpanRow>)
+    LookFacts(Vec<record.tables.derived.LookFactRow>)
+    BalanceDrops(Vec<record.tables.derived.BalanceDropRow>)
+    AirForceTotals(Vec<record.tables.derived.AirForceTotalRow>)
+    AirForceParts(Vec<record.tables.derived.AirForcePartRow>)
+    AirForceWingKinds(Vec<record.tables.derived.AirForceWingKindRow>)
+    AirForceWingSignatures(Vec<record.tables.derived.AirForceWingSignatureRow>)
+    NavyTotals(Vec<record.tables.derived.NavyTotalRow>)
+    NavyClasses(Vec<record.tables.derived.NavyClassRow>)
+    CountryDeployedManpower(Vec<record.tables.derived.CountryDeployedManpowerRow>)
+    MilitaryAid(Vec<record.tables.derived.MilitaryAidRow>)
+    SupplyHealth(Vec<record.tables.derived.SupplyHealthRow>)
+    CountryExperienceDaily(Vec<record.tables.derived.CountryExperienceDailyRow>)
+    CountryGameScores(Vec<record.tables.derived.CountryGameScoreRow>)
+    StabilityParts(Vec<record.tables.derived.StabilityPartRow>)
+    StabilityPartKeys(Vec<record.tables.derived.StabilityPartKeyRow>)
+    ThreatEvents(Vec<record.tables.derived.ThreatEventRow>)
+    EquipmentLossTotals(Vec<record.tables.derived.EquipmentLossTotalRow>)
+    CombatLogDropped(Vec<record.tables.derived.CombatLogDroppedRow>)
+    ShipLosses(Vec<record.tables.derived.ShipLossRow>)
+    EquipmentLossCoverage(Vec<record.tables.derived.EquipmentLossCoverageRow>)
+    StockByVariant(Vec<record.tables.derived.StockByVariantRow>)
+    DivisionEquipmentCounts(Vec<record.tables.derived.DivisionEquipmentCountRow>)
+    DivisionEquipmentByType(Vec<record.tables.derived.DivisionEquipmentTypeRow>)
+    DivisionEquipmentByDesign(Vec<record.tables.derived.DivisionEquipmentDesignRow>)
+    DivisionEquipmentByTemplate(Vec<record.tables.derived.DivisionEquipmentTemplateRow>)
+    FuelDays(Vec<record.tables.derived.FuelDayRow>)
+    FuelDemandTotals(Vec<record.tables.derived.FuelDemandTotalRow>)
+    TradeFlows(Vec<record.tables.derived.TradeFlowRow>)
+    ConstructionProjects(Vec<record.tables.derived.ConstructionProjectRow>)
+    ConstructionSpend(Vec<record.tables.derived.ConstructionSpendRow>)
+    ProductionTotals(Vec<record.tables.derived.ProductionTotalRow>)
+    ProductionCountryTotals(Vec<record.tables.derived.ProductionCountryTotalRow>)
+    ProductionCoverage(Vec<record.tables.derived.ProductionCoverageRow>)
+    DockyardRepairRates(Vec<record.tables.derived.DockyardRepairRateRow>)
+    LandBattles(Vec<record.tables.derived.LandBattleRow>)
+    LandBattleEnds(Vec<record.tables.derived.LandBattleEndRow>)
+    NavalBattles(Vec<record.tables.derived.NavalBattleRow>)
+    NavalResultObservations(Vec<record.tables.derived.NavalResultObservationRow>)
+    NavalLossTotals(Vec<record.tables.derived.NavalLossTotalRow>)
+    DivisionEvents(Vec<record.tables.derived.DivisionEventRow>)
+    LeaderBattles(Vec<record.tables.derived.LeaderBattleRow>)
+    LeaderTraitGains(Vec<record.tables.derived.LeaderTraitGainRow>)
+    PowerSpendTotals(Vec<record.tables.derived.PowerSpendTotalRow>)
+    PowerItems(Vec<record.tables.derived.PowerItemRow>)
+    PowerDayParts(Vec<record.tables.derived.PowerDayPartRow>)
+    PowerHolds(Vec<record.tables.derived.PowerHoldRow>)
+    PowerSpendCoverage(Vec<record.tables.derived.PowerSpendCoverageRow>)
+    ResearchAssignments(Vec<record.tables.derived.ResearchAssignmentRow>)
+    ResearchCoverage(Vec<record.tables.derived.ResearchCoverageRow>)
+    FactionAccountOwners(Vec<record.tables.derived.FactionAccountOwnerRow>)
+    PeaceOutcomes(Vec<record.tables.derived.PeaceOutcomeRow>)
+    PeaceConferenceSpans(Vec<record.tables.derived.PeaceConferenceSpanRow>)
+    CasualtyLifetimes(Vec<record.tables.derived.CasualtyLifetimeRow>)
+    CasualtyTotals(Vec<record.tables.derived.CasualtyTotalRow>)
+    OccupierTotals(Vec<record.tables.derived.OccupierTotalRow>)
+    AirMissionCounts(Vec<record.tables.derived.AirMissionCountRow>)
+    AirRegionWings(Vec<record.tables.derived.AirRegionWingRow>)
+    FeedEvents(Vec<record.tables.derived.FeedEventRow>)
+    ProductionTypeTotals(Vec<record.tables.derived.ProductionTypeTotalRow>)
+    FeedOpenEvents(Vec<record.tables.derived.FeedOpenEventRow>)
+    FeedOpenDecisions(Vec<record.tables.derived.FeedOpenDecisionRow>)
+    FeedGuarantees(Vec<record.tables.derived.FeedGuaranteeRow>)
+    NavalRegionControl(Vec<record.tables.derived.NavalRegionControlRow>)
+    CountryNukeTotals(Vec<record.tables.derived.CountryNukeTotalRow>)
+    RaidEnds(Vec<record.tables.derived.RaidEndRow>)
+    ConstructionLineEnds(Vec<record.tables.derived.ConstructionLineEndRow>)
+    AirMissionWings(Vec<record.tables.derived.AirMissionWingRow>)
+    LeaderBattleTotals(Vec<record.tables.derived.LeaderBattleTotalRow>)
+    LeaderTraitDates(Vec<record.tables.derived.LeaderTraitDateRow>)
+    LeaderCommandSpans(Vec<record.tables.derived.LeaderCommandSpanRow>)
+    LeaderCommands(Vec<record.tables.derived.LeaderCommandRow>)
+    ThreatTotals(Vec<record.tables.derived.ThreatTotalRow>)
+    FactionTotals(Vec<record.tables.derived.FactionTotalRow>)
+    AirRegionActivity(Vec<record.tables.derived.AirRegionActivityRow>)
+    AirTheatreRegions(Vec<record.tables.derived.AirTheatreRegionRow>)
+    AirRegionDays(Vec<record.tables.derived.AirRegionDayRow>)
+    AirOwnerDays(Vec<record.tables.derived.AirOwnerDayRow>)
+    TerritoryRegionTotals(Vec<record.tables.derived.TerritoryRegionTotalRow>)
+    ProducedValues(Vec<record.tables.derived.ProducedValueRow>)
+    AirLossTotals(Vec<record.tables.derived.AirLossTotalRow>)
+    BombingTotals(Vec<record.tables.derived.BombingTotalRow>)
+    GarrisonStrengths(Vec<record.tables.derived.GarrisonStrengthRow>)
+    PowerSpendDays(Vec<record.tables.derived.PowerSpendDayRow>)
+    DivisionKills(Vec<record.tables.derived.DivisionKillsRow>)
+    PowerSpendPayments(Vec<record.tables.derived.PowerSpendPaymentRow>)
+    PowerSpendGains(Vec<record.tables.derived.PowerSpendGainRow>)
+    ArmyGroupTotals(Vec<record.tables.derived.ArmyGroupTotalRow>)
+}
+
+pub fn Table.columns(table: Table) -> Vec<record.rows.Column> {
+    match table {
+        .Campaign => record.rows.Row.columns<record.tables.domains.world.CampaignRow>()
+        .Divisions => record.rows.Row.columns<record.tables.domains.land.DivisionRow>()
+        .HumanControllers => record.rows.Row.columns<record.tables.domains.world.HumanControllerRow>()
+        .Ships => record.rows.Row.columns<record.tables.domains.naval.ShipRow>()
+        .StateBuildings => record.rows.Row.columns<record.tables.domains.world.BuildingRow>()
+        .ProvinceBuildings => record.rows.Row.columns<record.tables.domains.world.BuildingRow>()
+        .SupplyNodes => record.rows.Row.columns<record.tables.domains.land.SupplyNodeRow>()
+        .AirTransferInputs => record.rows.Row.columns<record.tables.domains.world.AirTransferInputRow>()
+        .TagHolders => record.rows.Row.columns<record.tables.derived.TagHolderRow>()
+        .ArmyTotals => record.rows.Row.columns<record.tables.derived.ArmyTotalRow>()
+        .ArmyMix => record.rows.Row.columns<record.tables.derived.ArmyMixRow>()
+        .CountryStability => record.rows.Row.columns<record.tables.derived.CountryStabilityRow>()
+        .TerritoryTotals => record.rows.Row.columns<record.tables.derived.TerritoryTotalRow>()
+        .TagNames => record.rows.Row.columns<record.tables.derived.TagNameRow>()
+        .GroupSpans => record.rows.Row.columns<record.tables.derived.GroupSpanRow>()
+        .Groups => record.rows.Row.columns<record.tables.derived.GroupRow>()
+        .GroupNames => record.rows.Row.columns<record.tables.derived.GroupNameRow>()
+        .WarEvents => record.rows.Row.columns<record.tables.derived.WarEventRow>()
+        .LookSpans => record.rows.Row.columns<record.tables.derived.LookSpanRow>()
+        .LookFacts => record.rows.Row.columns<record.tables.derived.LookFactRow>()
+        .BalanceDrops => record.rows.Row.columns<record.tables.derived.BalanceDropRow>()
+        .AirForceTotals => record.rows.Row.columns<record.tables.derived.AirForceTotalRow>()
+        .AirForceParts => record.rows.Row.columns<record.tables.derived.AirForcePartRow>()
+        .AirForceWingKinds => record.rows.Row.columns<record.tables.derived.AirForceWingKindRow>()
+        .AirForceWingSignatures => record.rows.Row.columns<record.tables.derived.AirForceWingSignatureRow>()
+        .NavyTotals => record.rows.Row.columns<record.tables.derived.NavyTotalRow>()
+        .NavyClasses => record.rows.Row.columns<record.tables.derived.NavyClassRow>()
+        .CountryDeployedManpower => record.rows.Row.columns<record.tables.derived.CountryDeployedManpowerRow>()
+        .MilitaryAid => record.rows.Row.columns<record.tables.derived.MilitaryAidRow>()
+        .SupplyHealth => record.rows.Row.columns<record.tables.derived.SupplyHealthRow>()
+        .CountryExperienceDaily => record.rows.Row.columns<record.tables.derived.CountryExperienceDailyRow>()
+        .CountryGameScores => record.rows.Row.columns<record.tables.derived.CountryGameScoreRow>()
+        .StabilityParts => record.rows.Row.columns<record.tables.derived.StabilityPartRow>()
+        .StabilityPartKeys => record.rows.Row.columns<record.tables.derived.StabilityPartKeyRow>()
+        .ThreatEvents => record.rows.Row.columns<record.tables.derived.ThreatEventRow>()
+        .EquipmentLossTotals => record.rows.Row.columns<record.tables.derived.EquipmentLossTotalRow>()
+        .CombatLogDropped => record.rows.Row.columns<record.tables.derived.CombatLogDroppedRow>()
+        .ShipLosses => record.rows.Row.columns<record.tables.derived.ShipLossRow>()
+        .EquipmentLossCoverage => record.rows.Row.columns<record.tables.derived.EquipmentLossCoverageRow>()
+        .StockByVariant => record.rows.Row.columns<record.tables.derived.StockByVariantRow>()
+        .DivisionEquipmentCounts => record.rows.Row.columns<record.tables.derived.DivisionEquipmentCountRow>()
+        .DivisionEquipmentByType => record.rows.Row.columns<record.tables.derived.DivisionEquipmentTypeRow>()
+        .DivisionEquipmentByDesign => record.rows.Row.columns<record.tables.derived.DivisionEquipmentDesignRow>()
+        .DivisionEquipmentByTemplate => record.rows.Row.columns<record.tables.derived.DivisionEquipmentTemplateRow>()
+        .FuelDays => record.rows.Row.columns<record.tables.derived.FuelDayRow>()
+        .FuelDemandTotals => record.rows.Row.columns<record.tables.derived.FuelDemandTotalRow>()
+        .TradeFlows => record.rows.Row.columns<record.tables.derived.TradeFlowRow>()
+        .ConstructionProjects => record.rows.Row.columns<record.tables.derived.ConstructionProjectRow>()
+        .ConstructionSpend => record.rows.Row.columns<record.tables.derived.ConstructionSpendRow>()
+        .ProductionTotals => record.rows.Row.columns<record.tables.derived.ProductionTotalRow>()
+        .ProductionCountryTotals => record.rows.Row.columns<record.tables.derived.ProductionCountryTotalRow>()
+        .ProductionCoverage => record.rows.Row.columns<record.tables.derived.ProductionCoverageRow>()
+        .DockyardRepairRates => record.rows.Row.columns<record.tables.derived.DockyardRepairRateRow>()
+        .LandBattles => record.rows.Row.columns<record.tables.derived.LandBattleRow>()
+        .LandBattleEnds => record.rows.Row.columns<record.tables.derived.LandBattleEndRow>()
+        .NavalBattles => record.rows.Row.columns<record.tables.derived.NavalBattleRow>()
+        .NavalResultObservations => record.rows.Row.columns<record.tables.derived.NavalResultObservationRow>()
+        .NavalLossTotals => record.rows.Row.columns<record.tables.derived.NavalLossTotalRow>()
+        .DivisionEvents => record.rows.Row.columns<record.tables.derived.DivisionEventRow>()
+        .LeaderBattles => record.rows.Row.columns<record.tables.derived.LeaderBattleRow>()
+        .LeaderTraitGains => record.rows.Row.columns<record.tables.derived.LeaderTraitGainRow>()
+        .PowerSpendTotals => record.rows.Row.columns<record.tables.derived.PowerSpendTotalRow>()
+        .PowerItems => record.rows.Row.columns<record.tables.derived.PowerItemRow>()
+        .PowerDayParts => record.rows.Row.columns<record.tables.derived.PowerDayPartRow>()
+        .PowerHolds => record.rows.Row.columns<record.tables.derived.PowerHoldRow>()
+        .PowerSpendCoverage => record.rows.Row.columns<record.tables.derived.PowerSpendCoverageRow>()
+        .ResearchAssignments => record.rows.Row.columns<record.tables.derived.ResearchAssignmentRow>()
+        .ResearchCoverage => record.rows.Row.columns<record.tables.derived.ResearchCoverageRow>()
+        .FactionAccountOwners => record.rows.Row.columns<record.tables.derived.FactionAccountOwnerRow>()
+        .PeaceOutcomes => record.rows.Row.columns<record.tables.derived.PeaceOutcomeRow>()
+        .PeaceConferenceSpans => record.rows.Row.columns<record.tables.derived.PeaceConferenceSpanRow>()
+        .CasualtyLifetimes => record.rows.Row.columns<record.tables.derived.CasualtyLifetimeRow>()
+        .CasualtyTotals => record.rows.Row.columns<record.tables.derived.CasualtyTotalRow>()
+        .OccupierTotals => record.rows.Row.columns<record.tables.derived.OccupierTotalRow>()
+        .AirMissionCounts => record.rows.Row.columns<record.tables.derived.AirMissionCountRow>()
+        .AirRegionWings => record.rows.Row.columns<record.tables.derived.AirRegionWingRow>()
+        .FeedEvents => record.rows.Row.columns<record.tables.derived.FeedEventRow>()
+        .ProductionTypeTotals => record.rows.Row.columns<record.tables.derived.ProductionTypeTotalRow>()
+        .FeedOpenEvents => record.rows.Row.columns<record.tables.derived.FeedOpenEventRow>()
+        .FeedOpenDecisions => record.rows.Row.columns<record.tables.derived.FeedOpenDecisionRow>()
+        .FeedGuarantees => record.rows.Row.columns<record.tables.derived.FeedGuaranteeRow>()
+        .NavalRegionControl => record.rows.Row.columns<record.tables.derived.NavalRegionControlRow>()
+        .CountryNukeTotals => record.rows.Row.columns<record.tables.derived.CountryNukeTotalRow>()
+        .RaidEnds => record.rows.Row.columns<record.tables.derived.RaidEndRow>()
+        .ConstructionLineEnds => record.rows.Row.columns<record.tables.derived.ConstructionLineEndRow>()
+        .AirMissionWings => record.rows.Row.columns<record.tables.derived.AirMissionWingRow>()
+        .LeaderBattleTotals => record.rows.Row.columns<record.tables.derived.LeaderBattleTotalRow>()
+        .LeaderTraitDates => record.rows.Row.columns<record.tables.derived.LeaderTraitDateRow>()
+        .LeaderCommandSpans => record.rows.Row.columns<record.tables.derived.LeaderCommandSpanRow>()
+        .LeaderCommands => record.rows.Row.columns<record.tables.derived.LeaderCommandRow>()
+        .ThreatTotals => record.rows.Row.columns<record.tables.derived.ThreatTotalRow>()
+        .FactionTotals => record.rows.Row.columns<record.tables.derived.FactionTotalRow>()
+        .AirRegionActivity => record.rows.Row.columns<record.tables.derived.AirRegionActivityRow>()
+        .AirTheatreRegions => record.rows.Row.columns<record.tables.derived.AirTheatreRegionRow>()
+        .AirRegionDays => record.rows.Row.columns<record.tables.derived.AirRegionDayRow>()
+        .AirOwnerDays => record.rows.Row.columns<record.tables.derived.AirOwnerDayRow>()
+        .TerritoryRegionTotals => record.rows.Row.columns<record.tables.derived.TerritoryRegionTotalRow>()
+        .ProducedValues => record.rows.Row.columns<record.tables.derived.ProducedValueRow>()
+        .AirLossTotals => record.rows.Row.columns<record.tables.derived.AirLossTotalRow>()
+        .BombingTotals => record.rows.Row.columns<record.tables.derived.BombingTotalRow>()
+        .GarrisonStrengths => record.rows.Row.columns<record.tables.derived.GarrisonStrengthRow>()
+        .PowerSpendDays => record.rows.Row.columns<record.tables.derived.PowerSpendDayRow>()
+        .DivisionKills => record.rows.Row.columns<record.tables.derived.DivisionKillsRow>()
+        .PowerSpendPayments => record.rows.Row.columns<record.tables.derived.PowerSpendPaymentRow>()
+        .PowerSpendGains => record.rows.Row.columns<record.tables.derived.PowerSpendGainRow>()
+        .ArmyGroupTotals => record.rows.Row.columns<record.tables.derived.ArmyGroupTotalRow>()
+        _ => no_rows(table)
+    }
+}
+
+pub fn Table.key_bits(table: Table) -> u64 {
+    match table {
+        .Campaign => record.rows.Row.key_bits<record.tables.domains.world.CampaignRow>()
+        .Divisions => record.rows.Row.key_bits<record.tables.domains.land.DivisionRow>()
+        .HumanControllers => record.rows.Row.key_bits<record.tables.domains.world.HumanControllerRow>()
+        .Ships => record.rows.Row.key_bits<record.tables.domains.naval.ShipRow>()
+        .StateBuildings => record.rows.Row.key_bits<record.tables.domains.world.BuildingRow>()
+        .ProvinceBuildings => record.rows.Row.key_bits<record.tables.domains.world.BuildingRow>()
+        .SupplyNodes => record.rows.Row.key_bits<record.tables.domains.land.SupplyNodeRow>()
+        .AirTransferInputs => record.rows.Row.key_bits<record.tables.domains.world.AirTransferInputRow>()
+        .TagHolders => record.rows.Row.key_bits<record.tables.derived.TagHolderRow>()
+        .ArmyTotals => record.rows.Row.key_bits<record.tables.derived.ArmyTotalRow>()
+        .ArmyMix => record.rows.Row.key_bits<record.tables.derived.ArmyMixRow>()
+        .CountryStability => record.rows.Row.key_bits<record.tables.derived.CountryStabilityRow>()
+        .TerritoryTotals => record.rows.Row.key_bits<record.tables.derived.TerritoryTotalRow>()
+        .TagNames => record.rows.Row.key_bits<record.tables.derived.TagNameRow>()
+        .GroupSpans => record.rows.Row.key_bits<record.tables.derived.GroupSpanRow>()
+        .Groups => record.rows.Row.key_bits<record.tables.derived.GroupRow>()
+        .GroupNames => record.rows.Row.key_bits<record.tables.derived.GroupNameRow>()
+        .WarEvents => record.rows.Row.key_bits<record.tables.derived.WarEventRow>()
+        .LookSpans => record.rows.Row.key_bits<record.tables.derived.LookSpanRow>()
+        .LookFacts => record.rows.Row.key_bits<record.tables.derived.LookFactRow>()
+        .BalanceDrops => record.rows.Row.key_bits<record.tables.derived.BalanceDropRow>()
+        .AirForceTotals => record.rows.Row.key_bits<record.tables.derived.AirForceTotalRow>()
+        .AirForceParts => record.rows.Row.key_bits<record.tables.derived.AirForcePartRow>()
+        .AirForceWingKinds => record.rows.Row.key_bits<record.tables.derived.AirForceWingKindRow>()
+        .AirForceWingSignatures => record.rows.Row.key_bits<record.tables.derived.AirForceWingSignatureRow>()
+        .NavyTotals => record.rows.Row.key_bits<record.tables.derived.NavyTotalRow>()
+        .NavyClasses => record.rows.Row.key_bits<record.tables.derived.NavyClassRow>()
+        .CountryDeployedManpower => record.rows.Row.key_bits<record.tables.derived.CountryDeployedManpowerRow>()
+        .MilitaryAid => record.rows.Row.key_bits<record.tables.derived.MilitaryAidRow>()
+        .SupplyHealth => record.rows.Row.key_bits<record.tables.derived.SupplyHealthRow>()
+        .CountryExperienceDaily => record.rows.Row.key_bits<record.tables.derived.CountryExperienceDailyRow>()
+        .CountryGameScores => record.rows.Row.key_bits<record.tables.derived.CountryGameScoreRow>()
+        .StabilityParts => record.rows.Row.key_bits<record.tables.derived.StabilityPartRow>()
+        .StabilityPartKeys => record.rows.Row.key_bits<record.tables.derived.StabilityPartKeyRow>()
+        .ThreatEvents => record.rows.Row.key_bits<record.tables.derived.ThreatEventRow>()
+        .EquipmentLossTotals => record.rows.Row.key_bits<record.tables.derived.EquipmentLossTotalRow>()
+        .CombatLogDropped => record.rows.Row.key_bits<record.tables.derived.CombatLogDroppedRow>()
+        .ShipLosses => record.rows.Row.key_bits<record.tables.derived.ShipLossRow>()
+        .EquipmentLossCoverage => record.rows.Row.key_bits<record.tables.derived.EquipmentLossCoverageRow>()
+        .StockByVariant => record.rows.Row.key_bits<record.tables.derived.StockByVariantRow>()
+        .DivisionEquipmentCounts => record.rows.Row.key_bits<record.tables.derived.DivisionEquipmentCountRow>()
+        .DivisionEquipmentByType => record.rows.Row.key_bits<record.tables.derived.DivisionEquipmentTypeRow>()
+        .DivisionEquipmentByDesign => record.rows.Row.key_bits<record.tables.derived.DivisionEquipmentDesignRow>()
+        .DivisionEquipmentByTemplate => record.rows.Row.key_bits<record.tables.derived.DivisionEquipmentTemplateRow>()
+        .FuelDays => record.rows.Row.key_bits<record.tables.derived.FuelDayRow>()
+        .FuelDemandTotals => record.rows.Row.key_bits<record.tables.derived.FuelDemandTotalRow>()
+        .TradeFlows => record.rows.Row.key_bits<record.tables.derived.TradeFlowRow>()
+        .ConstructionProjects => record.rows.Row.key_bits<record.tables.derived.ConstructionProjectRow>()
+        .ConstructionSpend => record.rows.Row.key_bits<record.tables.derived.ConstructionSpendRow>()
+        .ProductionTotals => record.rows.Row.key_bits<record.tables.derived.ProductionTotalRow>()
+        .ProductionCountryTotals => record.rows.Row.key_bits<record.tables.derived.ProductionCountryTotalRow>()
+        .ProductionCoverage => record.rows.Row.key_bits<record.tables.derived.ProductionCoverageRow>()
+        .DockyardRepairRates => record.rows.Row.key_bits<record.tables.derived.DockyardRepairRateRow>()
+        .LandBattles => record.rows.Row.key_bits<record.tables.derived.LandBattleRow>()
+        .LandBattleEnds => record.rows.Row.key_bits<record.tables.derived.LandBattleEndRow>()
+        .NavalBattles => record.rows.Row.key_bits<record.tables.derived.NavalBattleRow>()
+        .NavalResultObservations => record.rows.Row.key_bits<record.tables.derived.NavalResultObservationRow>()
+        .NavalLossTotals => record.rows.Row.key_bits<record.tables.derived.NavalLossTotalRow>()
+        .DivisionEvents => record.rows.Row.key_bits<record.tables.derived.DivisionEventRow>()
+        .LeaderBattles => record.rows.Row.key_bits<record.tables.derived.LeaderBattleRow>()
+        .LeaderTraitGains => record.rows.Row.key_bits<record.tables.derived.LeaderTraitGainRow>()
+        .PowerSpendTotals => record.rows.Row.key_bits<record.tables.derived.PowerSpendTotalRow>()
+        .PowerItems => record.rows.Row.key_bits<record.tables.derived.PowerItemRow>()
+        .PowerDayParts => record.rows.Row.key_bits<record.tables.derived.PowerDayPartRow>()
+        .PowerHolds => record.rows.Row.key_bits<record.tables.derived.PowerHoldRow>()
+        .PowerSpendCoverage => record.rows.Row.key_bits<record.tables.derived.PowerSpendCoverageRow>()
+        .ResearchAssignments => record.rows.Row.key_bits<record.tables.derived.ResearchAssignmentRow>()
+        .ResearchCoverage => record.rows.Row.key_bits<record.tables.derived.ResearchCoverageRow>()
+        .FactionAccountOwners => record.rows.Row.key_bits<record.tables.derived.FactionAccountOwnerRow>()
+        .PeaceOutcomes => record.rows.Row.key_bits<record.tables.derived.PeaceOutcomeRow>()
+        .PeaceConferenceSpans => record.rows.Row.key_bits<record.tables.derived.PeaceConferenceSpanRow>()
+        .CasualtyLifetimes => record.rows.Row.key_bits<record.tables.derived.CasualtyLifetimeRow>()
+        .CasualtyTotals => record.rows.Row.key_bits<record.tables.derived.CasualtyTotalRow>()
+        .OccupierTotals => record.rows.Row.key_bits<record.tables.derived.OccupierTotalRow>()
+        .AirMissionCounts => record.rows.Row.key_bits<record.tables.derived.AirMissionCountRow>()
+        .AirRegionWings => record.rows.Row.key_bits<record.tables.derived.AirRegionWingRow>()
+        .FeedEvents => record.rows.Row.key_bits<record.tables.derived.FeedEventRow>()
+        .ProductionTypeTotals => record.rows.Row.key_bits<record.tables.derived.ProductionTypeTotalRow>()
+        .FeedOpenEvents => record.rows.Row.key_bits<record.tables.derived.FeedOpenEventRow>()
+        .FeedOpenDecisions => record.rows.Row.key_bits<record.tables.derived.FeedOpenDecisionRow>()
+        .FeedGuarantees => record.rows.Row.key_bits<record.tables.derived.FeedGuaranteeRow>()
+        .NavalRegionControl => record.rows.Row.key_bits<record.tables.derived.NavalRegionControlRow>()
+        .CountryNukeTotals => record.rows.Row.key_bits<record.tables.derived.CountryNukeTotalRow>()
+        .RaidEnds => record.rows.Row.key_bits<record.tables.derived.RaidEndRow>()
+        .ConstructionLineEnds => record.rows.Row.key_bits<record.tables.derived.ConstructionLineEndRow>()
+        .AirMissionWings => record.rows.Row.key_bits<record.tables.derived.AirMissionWingRow>()
+        .LeaderBattleTotals => record.rows.Row.key_bits<record.tables.derived.LeaderBattleTotalRow>()
+        .LeaderTraitDates => record.rows.Row.key_bits<record.tables.derived.LeaderTraitDateRow>()
+        .LeaderCommandSpans => record.rows.Row.key_bits<record.tables.derived.LeaderCommandSpanRow>()
+        .LeaderCommands => record.rows.Row.key_bits<record.tables.derived.LeaderCommandRow>()
+        .ThreatTotals => record.rows.Row.key_bits<record.tables.derived.ThreatTotalRow>()
+        .FactionTotals => record.rows.Row.key_bits<record.tables.derived.FactionTotalRow>()
+        .AirRegionActivity => record.rows.Row.key_bits<record.tables.derived.AirRegionActivityRow>()
+        .AirTheatreRegions => record.rows.Row.key_bits<record.tables.derived.AirTheatreRegionRow>()
+        .AirRegionDays => record.rows.Row.key_bits<record.tables.derived.AirRegionDayRow>()
+        .AirOwnerDays => record.rows.Row.key_bits<record.tables.derived.AirOwnerDayRow>()
+        .TerritoryRegionTotals => record.rows.Row.key_bits<record.tables.derived.TerritoryRegionTotalRow>()
+        .ProducedValues => record.rows.Row.key_bits<record.tables.derived.ProducedValueRow>()
+        .AirLossTotals => record.rows.Row.key_bits<record.tables.derived.AirLossTotalRow>()
+        .BombingTotals => record.rows.Row.key_bits<record.tables.derived.BombingTotalRow>()
+        .GarrisonStrengths => record.rows.Row.key_bits<record.tables.derived.GarrisonStrengthRow>()
+        .PowerSpendDays => record.rows.Row.key_bits<record.tables.derived.PowerSpendDayRow>()
+        .DivisionKills => record.rows.Row.key_bits<record.tables.derived.DivisionKillsRow>()
+        .PowerSpendPayments => record.rows.Row.key_bits<record.tables.derived.PowerSpendPaymentRow>()
+        .PowerSpendGains => record.rows.Row.key_bits<record.tables.derived.PowerSpendGainRow>()
+        .ArmyGroupTotals => record.rows.Row.key_bits<record.tables.derived.ArmyGroupTotalRow>()
+        _ => no_rows(table)
+    }
+}
+
+pub fn TableRows.empty(table: Table) -> TableRows {
+    match table {
+        .Campaign => .Campaign([])
+        .Divisions => .Divisions([])
+        .HumanControllers => .HumanControllers([])
+        .Ships => .Ships([])
+        .StateBuildings => .StateBuildings([])
+        .ProvinceBuildings => .ProvinceBuildings([])
+        .SupplyNodes => .SupplyNodes([])
+        .AirTransferInputs => .AirTransferInputs([])
+        .TagHolders => .TagHolders([])
+        .ArmyTotals => .ArmyTotals([])
+        .ArmyMix => .ArmyMix([])
+        .CountryStability => .CountryStability([])
+        .TerritoryTotals => .TerritoryTotals([])
+        .TagNames => .TagNames([])
+        .GroupSpans => .GroupSpans([])
+        .Groups => .Groups([])
+        .GroupNames => .GroupNames([])
+        .WarEvents => .WarEvents([])
+        .LookSpans => .LookSpans([])
+        .LookFacts => .LookFacts([])
+        .BalanceDrops => .BalanceDrops([])
+        .AirForceTotals => .AirForceTotals([])
+        .AirForceParts => .AirForceParts([])
+        .AirForceWingKinds => .AirForceWingKinds([])
+        .AirForceWingSignatures => .AirForceWingSignatures([])
+        .NavyTotals => .NavyTotals([])
+        .NavyClasses => .NavyClasses([])
+        .CountryDeployedManpower => .CountryDeployedManpower([])
+        .MilitaryAid => .MilitaryAid([])
+        .SupplyHealth => .SupplyHealth([])
+        .CountryExperienceDaily => .CountryExperienceDaily([])
+        .CountryGameScores => .CountryGameScores([])
+        .StabilityParts => .StabilityParts([])
+        .StabilityPartKeys => .StabilityPartKeys([])
+        .ThreatEvents => .ThreatEvents([])
+        .EquipmentLossTotals => .EquipmentLossTotals([])
+        .CombatLogDropped => .CombatLogDropped([])
+        .ShipLosses => .ShipLosses([])
+        .EquipmentLossCoverage => .EquipmentLossCoverage([])
+        .StockByVariant => .StockByVariant([])
+        .DivisionEquipmentCounts => .DivisionEquipmentCounts([])
+        .DivisionEquipmentByType => .DivisionEquipmentByType([])
+        .DivisionEquipmentByDesign => .DivisionEquipmentByDesign([])
+        .DivisionEquipmentByTemplate => .DivisionEquipmentByTemplate([])
+        .FuelDays => .FuelDays([])
+        .FuelDemandTotals => .FuelDemandTotals([])
+        .TradeFlows => .TradeFlows([])
+        .ConstructionProjects => .ConstructionProjects([])
+        .ConstructionSpend => .ConstructionSpend([])
+        .ProductionTotals => .ProductionTotals([])
+        .ProductionCountryTotals => .ProductionCountryTotals([])
+        .ProductionCoverage => .ProductionCoverage([])
+        .DockyardRepairRates => .DockyardRepairRates([])
+        .LandBattles => .LandBattles([])
+        .LandBattleEnds => .LandBattleEnds([])
+        .NavalBattles => .NavalBattles([])
+        .NavalResultObservations => .NavalResultObservations([])
+        .NavalLossTotals => .NavalLossTotals([])
+        .DivisionEvents => .DivisionEvents([])
+        .LeaderBattles => .LeaderBattles([])
+        .LeaderTraitGains => .LeaderTraitGains([])
+        .PowerSpendTotals => .PowerSpendTotals([])
+        .PowerItems => .PowerItems([])
+        .PowerDayParts => .PowerDayParts([])
+        .PowerHolds => .PowerHolds([])
+        .PowerSpendCoverage => .PowerSpendCoverage([])
+        .ResearchAssignments => .ResearchAssignments([])
+        .ResearchCoverage => .ResearchCoverage([])
+        .FactionAccountOwners => .FactionAccountOwners([])
+        .PeaceOutcomes => .PeaceOutcomes([])
+        .PeaceConferenceSpans => .PeaceConferenceSpans([])
+        .CasualtyLifetimes => .CasualtyLifetimes([])
+        .CasualtyTotals => .CasualtyTotals([])
+        .OccupierTotals => .OccupierTotals([])
+        .AirMissionCounts => .AirMissionCounts([])
+        .AirRegionWings => .AirRegionWings([])
+        .FeedEvents => .FeedEvents([])
+        .ProductionTypeTotals => .ProductionTypeTotals([])
+        .FeedOpenEvents => .FeedOpenEvents([])
+        .FeedOpenDecisions => .FeedOpenDecisions([])
+        .FeedGuarantees => .FeedGuarantees([])
+        .NavalRegionControl => .NavalRegionControl([])
+        .CountryNukeTotals => .CountryNukeTotals([])
+        .RaidEnds => .RaidEnds([])
+        .ConstructionLineEnds => .ConstructionLineEnds([])
+        .AirMissionWings => .AirMissionWings([])
+        .LeaderBattleTotals => .LeaderBattleTotals([])
+        .LeaderTraitDates => .LeaderTraitDates([])
+        .LeaderCommandSpans => .LeaderCommandSpans([])
+        .LeaderCommands => .LeaderCommands([])
+        .ThreatTotals => .ThreatTotals([])
+        .FactionTotals => .FactionTotals([])
+        .AirRegionActivity => .AirRegionActivity([])
+        .AirTheatreRegions => .AirTheatreRegions([])
+        .AirRegionDays => .AirRegionDays([])
+        .AirOwnerDays => .AirOwnerDays([])
+        .TerritoryRegionTotals => .TerritoryRegionTotals([])
+        .ProducedValues => .ProducedValues([])
+        .AirLossTotals => .AirLossTotals([])
+        .BombingTotals => .BombingTotals([])
+        .GarrisonStrengths => .GarrisonStrengths([])
+        .PowerSpendDays => .PowerSpendDays([])
+        .DivisionKills => .DivisionKills([])
+        .PowerSpendPayments => .PowerSpendPayments([])
+        .PowerSpendGains => .PowerSpendGains([])
+        .ArmyGroupTotals => .ArmyGroupTotals([])
+        _ => no_rows(table)
+    }
+}
+
+pub fn TableRows.table(rows: TableRows) -> Table {
+    match rows {
+        .Campaign(_) => .Campaign
+        .Divisions(_) => .Divisions
+        .HumanControllers(_) => .HumanControllers
+        .Ships(_) => .Ships
+        .StateBuildings(_) => .StateBuildings
+        .ProvinceBuildings(_) => .ProvinceBuildings
+        .SupplyNodes(_) => .SupplyNodes
+        .AirTransferInputs(_) => .AirTransferInputs
+        .TagHolders(_) => .TagHolders
+        .ArmyTotals(_) => .ArmyTotals
+        .ArmyMix(_) => .ArmyMix
+        .CountryStability(_) => .CountryStability
+        .TerritoryTotals(_) => .TerritoryTotals
+        .TagNames(_) => .TagNames
+        .GroupSpans(_) => .GroupSpans
+        .Groups(_) => .Groups
+        .GroupNames(_) => .GroupNames
+        .WarEvents(_) => .WarEvents
+        .LookSpans(_) => .LookSpans
+        .LookFacts(_) => .LookFacts
+        .BalanceDrops(_) => .BalanceDrops
+        .AirForceTotals(_) => .AirForceTotals
+        .AirForceParts(_) => .AirForceParts
+        .AirForceWingKinds(_) => .AirForceWingKinds
+        .AirForceWingSignatures(_) => .AirForceWingSignatures
+        .NavyTotals(_) => .NavyTotals
+        .NavyClasses(_) => .NavyClasses
+        .CountryDeployedManpower(_) => .CountryDeployedManpower
+        .MilitaryAid(_) => .MilitaryAid
+        .SupplyHealth(_) => .SupplyHealth
+        .CountryExperienceDaily(_) => .CountryExperienceDaily
+        .CountryGameScores(_) => .CountryGameScores
+        .StabilityParts(_) => .StabilityParts
+        .StabilityPartKeys(_) => .StabilityPartKeys
+        .ThreatEvents(_) => .ThreatEvents
+        .EquipmentLossTotals(_) => .EquipmentLossTotals
+        .CombatLogDropped(_) => .CombatLogDropped
+        .ShipLosses(_) => .ShipLosses
+        .EquipmentLossCoverage(_) => .EquipmentLossCoverage
+        .StockByVariant(_) => .StockByVariant
+        .DivisionEquipmentCounts(_) => .DivisionEquipmentCounts
+        .DivisionEquipmentByType(_) => .DivisionEquipmentByType
+        .DivisionEquipmentByDesign(_) => .DivisionEquipmentByDesign
+        .DivisionEquipmentByTemplate(_) => .DivisionEquipmentByTemplate
+        .FuelDays(_) => .FuelDays
+        .FuelDemandTotals(_) => .FuelDemandTotals
+        .TradeFlows(_) => .TradeFlows
+        .ConstructionProjects(_) => .ConstructionProjects
+        .ConstructionSpend(_) => .ConstructionSpend
+        .ProductionTotals(_) => .ProductionTotals
+        .ProductionCountryTotals(_) => .ProductionCountryTotals
+        .ProductionCoverage(_) => .ProductionCoverage
+        .DockyardRepairRates(_) => .DockyardRepairRates
+        .LandBattles(_) => .LandBattles
+        .LandBattleEnds(_) => .LandBattleEnds
+        .NavalBattles(_) => .NavalBattles
+        .NavalResultObservations(_) => .NavalResultObservations
+        .NavalLossTotals(_) => .NavalLossTotals
+        .DivisionEvents(_) => .DivisionEvents
+        .LeaderBattles(_) => .LeaderBattles
+        .LeaderTraitGains(_) => .LeaderTraitGains
+        .PowerSpendTotals(_) => .PowerSpendTotals
+        .PowerItems(_) => .PowerItems
+        .PowerDayParts(_) => .PowerDayParts
+        .PowerHolds(_) => .PowerHolds
+        .PowerSpendCoverage(_) => .PowerSpendCoverage
+        .ResearchAssignments(_) => .ResearchAssignments
+        .ResearchCoverage(_) => .ResearchCoverage
+        .FactionAccountOwners(_) => .FactionAccountOwners
+        .PeaceOutcomes(_) => .PeaceOutcomes
+        .PeaceConferenceSpans(_) => .PeaceConferenceSpans
+        .CasualtyLifetimes(_) => .CasualtyLifetimes
+        .CasualtyTotals(_) => .CasualtyTotals
+        .OccupierTotals(_) => .OccupierTotals
+        .AirMissionCounts(_) => .AirMissionCounts
+        .AirRegionWings(_) => .AirRegionWings
+        .FeedEvents(_) => .FeedEvents
+        .ProductionTypeTotals(_) => .ProductionTypeTotals
+        .FeedOpenEvents(_) => .FeedOpenEvents
+        .FeedOpenDecisions(_) => .FeedOpenDecisions
+        .FeedGuarantees(_) => .FeedGuarantees
+        .NavalRegionControl(_) => .NavalRegionControl
+        .CountryNukeTotals(_) => .CountryNukeTotals
+        .RaidEnds(_) => .RaidEnds
+        .ConstructionLineEnds(_) => .ConstructionLineEnds
+        .AirMissionWings(_) => .AirMissionWings
+        .LeaderBattleTotals(_) => .LeaderBattleTotals
+        .LeaderTraitDates(_) => .LeaderTraitDates
+        .LeaderCommandSpans(_) => .LeaderCommandSpans
+        .LeaderCommands(_) => .LeaderCommands
+        .ThreatTotals(_) => .ThreatTotals
+        .FactionTotals(_) => .FactionTotals
+        .AirRegionActivity(_) => .AirRegionActivity
+        .AirTheatreRegions(_) => .AirTheatreRegions
+        .AirRegionDays(_) => .AirRegionDays
+        .AirOwnerDays(_) => .AirOwnerDays
+        .TerritoryRegionTotals(_) => .TerritoryRegionTotals
+        .ProducedValues(_) => .ProducedValues
+        .AirLossTotals(_) => .AirLossTotals
+        .BombingTotals(_) => .BombingTotals
+        .GarrisonStrengths(_) => .GarrisonStrengths
+        .PowerSpendDays(_) => .PowerSpendDays
+        .DivisionKills(_) => .DivisionKills
+        .PowerSpendPayments(_) => .PowerSpendPayments
+        .PowerSpendGains(_) => .PowerSpendGains
+        .ArmyGroupTotals(_) => .ArmyGroupTotals
+    }
+}
+
+pub fn TableRows.len(rows: TableRows) -> u64 {
+    match rows {
+        .Campaign(held) => held.len()
+        .Divisions(held) => held.len()
+        .HumanControllers(held) => held.len()
+        .Ships(held) => held.len()
+        .StateBuildings(held) => held.len()
+        .ProvinceBuildings(held) => held.len()
+        .SupplyNodes(held) => held.len()
+        .AirTransferInputs(held) => held.len()
+        .TagHolders(held) => held.len()
+        .ArmyTotals(held) => held.len()
+        .ArmyMix(held) => held.len()
+        .CountryStability(held) => held.len()
+        .TerritoryTotals(held) => held.len()
+        .TagNames(held) => held.len()
+        .GroupSpans(held) => held.len()
+        .Groups(held) => held.len()
+        .GroupNames(held) => held.len()
+        .WarEvents(held) => held.len()
+        .LookSpans(held) => held.len()
+        .LookFacts(held) => held.len()
+        .BalanceDrops(held) => held.len()
+        .AirForceTotals(held) => held.len()
+        .AirForceParts(held) => held.len()
+        .AirForceWingKinds(held) => held.len()
+        .AirForceWingSignatures(held) => held.len()
+        .NavyTotals(held) => held.len()
+        .NavyClasses(held) => held.len()
+        .CountryDeployedManpower(held) => held.len()
+        .MilitaryAid(held) => held.len()
+        .SupplyHealth(held) => held.len()
+        .CountryExperienceDaily(held) => held.len()
+        .CountryGameScores(held) => held.len()
+        .StabilityParts(held) => held.len()
+        .StabilityPartKeys(held) => held.len()
+        .ThreatEvents(held) => held.len()
+        .EquipmentLossTotals(held) => held.len()
+        .CombatLogDropped(held) => held.len()
+        .ShipLosses(held) => held.len()
+        .EquipmentLossCoverage(held) => held.len()
+        .StockByVariant(held) => held.len()
+        .DivisionEquipmentCounts(held) => held.len()
+        .DivisionEquipmentByType(held) => held.len()
+        .DivisionEquipmentByDesign(held) => held.len()
+        .DivisionEquipmentByTemplate(held) => held.len()
+        .FuelDays(held) => held.len()
+        .FuelDemandTotals(held) => held.len()
+        .TradeFlows(held) => held.len()
+        .ConstructionProjects(held) => held.len()
+        .ConstructionSpend(held) => held.len()
+        .ProductionTotals(held) => held.len()
+        .ProductionCountryTotals(held) => held.len()
+        .ProductionCoverage(held) => held.len()
+        .DockyardRepairRates(held) => held.len()
+        .LandBattles(held) => held.len()
+        .LandBattleEnds(held) => held.len()
+        .NavalBattles(held) => held.len()
+        .NavalResultObservations(held) => held.len()
+        .NavalLossTotals(held) => held.len()
+        .DivisionEvents(held) => held.len()
+        .LeaderBattles(held) => held.len()
+        .LeaderTraitGains(held) => held.len()
+        .PowerSpendTotals(held) => held.len()
+        .PowerItems(held) => held.len()
+        .PowerDayParts(held) => held.len()
+        .PowerHolds(held) => held.len()
+        .PowerSpendCoverage(held) => held.len()
+        .ResearchAssignments(held) => held.len()
+        .ResearchCoverage(held) => held.len()
+        .FactionAccountOwners(held) => held.len()
+        .PeaceOutcomes(held) => held.len()
+        .PeaceConferenceSpans(held) => held.len()
+        .CasualtyLifetimes(held) => held.len()
+        .CasualtyTotals(held) => held.len()
+        .OccupierTotals(held) => held.len()
+        .AirMissionCounts(held) => held.len()
+        .AirRegionWings(held) => held.len()
+        .FeedEvents(held) => held.len()
+        .ProductionTypeTotals(held) => held.len()
+        .FeedOpenEvents(held) => held.len()
+        .FeedOpenDecisions(held) => held.len()
+        .FeedGuarantees(held) => held.len()
+        .NavalRegionControl(held) => held.len()
+        .CountryNukeTotals(held) => held.len()
+        .RaidEnds(held) => held.len()
+        .ConstructionLineEnds(held) => held.len()
+        .AirMissionWings(held) => held.len()
+        .LeaderBattleTotals(held) => held.len()
+        .LeaderTraitDates(held) => held.len()
+        .LeaderCommandSpans(held) => held.len()
+        .LeaderCommands(held) => held.len()
+        .ThreatTotals(held) => held.len()
+        .FactionTotals(held) => held.len()
+        .AirRegionActivity(held) => held.len()
+        .AirTheatreRegions(held) => held.len()
+        .AirRegionDays(held) => held.len()
+        .AirOwnerDays(held) => held.len()
+        .TerritoryRegionTotals(held) => held.len()
+        .ProducedValues(held) => held.len()
+        .AirLossTotals(held) => held.len()
+        .BombingTotals(held) => held.len()
+        .GarrisonStrengths(held) => held.len()
+        .PowerSpendDays(held) => held.len()
+        .DivisionKills(held) => held.len()
+        .PowerSpendPayments(held) => held.len()
+        .PowerSpendGains(held) => held.len()
+        .ArmyGroupTotals(held) => held.len()
+    }
+}
+
+/// Refuses rows that no table can hold, as `record.rows.check_rows` does.
+pub fn TableRows.check(rows: TableRows) fails { record.Invalid } {
+    match rows {
+        .Campaign(held) => record.rows.check_rows(held)?
+        .Divisions(held) => record.rows.check_rows(held)?
+        .HumanControllers(held) => record.rows.check_rows(held)?
+        .Ships(held) => record.rows.check_rows(held)?
+        .StateBuildings(held) => record.rows.check_rows(held)?
+        .ProvinceBuildings(held) => record.rows.check_rows(held)?
+        .SupplyNodes(held) => record.rows.check_rows(held)?
+        .AirTransferInputs(held) => record.rows.check_rows(held)?
+        .TagHolders(held) => record.rows.check_rows(held)?
+        .ArmyTotals(held) => record.rows.check_rows(held)?
+        .ArmyMix(held) => record.rows.check_rows(held)?
+        .CountryStability(held) => record.rows.check_rows(held)?
+        .TerritoryTotals(held) => record.rows.check_rows(held)?
+        .TagNames(held) => record.rows.check_rows(held)?
+        .GroupSpans(held) => record.rows.check_rows(held)?
+        .Groups(held) => record.rows.check_rows(held)?
+        .GroupNames(held) => record.rows.check_rows(held)?
+        .WarEvents(held) => record.rows.check_rows(held)?
+        .LookSpans(held) => record.rows.check_rows(held)?
+        .LookFacts(held) => record.rows.check_rows(held)?
+        .BalanceDrops(held) => record.rows.check_rows(held)?
+        .AirForceTotals(held) => record.rows.check_rows(held)?
+        .AirForceParts(held) => record.rows.check_rows(held)?
+        .AirForceWingKinds(held) => record.rows.check_rows(held)?
+        .AirForceWingSignatures(held) => record.rows.check_rows(held)?
+        .NavyTotals(held) => record.rows.check_rows(held)?
+        .NavyClasses(held) => record.rows.check_rows(held)?
+        .CountryDeployedManpower(held) => record.rows.check_rows(held)?
+        .MilitaryAid(held) => record.rows.check_rows(held)?
+        .SupplyHealth(held) => record.rows.check_rows(held)?
+        .CountryExperienceDaily(held) => record.rows.check_rows(held)?
+        .CountryGameScores(held) => record.rows.check_rows(held)?
+        .StabilityParts(held) => record.rows.check_rows(held)?
+        .StabilityPartKeys(held) => record.rows.check_rows(held)?
+        .ThreatEvents(held) => record.rows.check_rows(held)?
+        .EquipmentLossTotals(held) => record.rows.check_rows(held)?
+        .CombatLogDropped(held) => record.rows.check_rows(held)?
+        .ShipLosses(held) => record.rows.check_rows(held)?
+        .EquipmentLossCoverage(held) => record.rows.check_rows(held)?
+        .StockByVariant(held) => record.rows.check_rows(held)?
+        .DivisionEquipmentCounts(held) => record.rows.check_rows(held)?
+        .DivisionEquipmentByType(held) => record.rows.check_rows(held)?
+        .DivisionEquipmentByDesign(held) => record.rows.check_rows(held)?
+        .DivisionEquipmentByTemplate(held) => record.rows.check_rows(held)?
+        .FuelDays(held) => record.rows.check_rows(held)?
+        .FuelDemandTotals(held) => record.rows.check_rows(held)?
+        .TradeFlows(held) => record.rows.check_rows(held)?
+        .ConstructionProjects(held) => record.rows.check_rows(held)?
+        .ConstructionSpend(held) => record.rows.check_rows(held)?
+        .ProductionTotals(held) => record.rows.check_rows(held)?
+        .ProductionCountryTotals(held) => record.rows.check_rows(held)?
+        .ProductionCoverage(held) => record.rows.check_rows(held)?
+        .DockyardRepairRates(held) => record.rows.check_rows(held)?
+        .LandBattles(held) => record.rows.check_rows(held)?
+        .LandBattleEnds(held) => record.rows.check_rows(held)?
+        .NavalBattles(held) => record.rows.check_rows(held)?
+        .NavalResultObservations(held) => record.rows.check_rows(held)?
+        .NavalLossTotals(held) => record.rows.check_rows(held)?
+        .DivisionEvents(held) => record.rows.check_rows(held)?
+        .LeaderBattles(held) => record.rows.check_rows(held)?
+        .LeaderTraitGains(held) => record.rows.check_rows(held)?
+        .PowerSpendTotals(held) => record.rows.check_rows(held)?
+        .PowerItems(held) => record.rows.check_rows(held)?
+        .PowerDayParts(held) => record.rows.check_rows(held)?
+        .PowerHolds(held) => record.rows.check_rows(held)?
+        .PowerSpendCoverage(held) => record.rows.check_rows(held)?
+        .ResearchAssignments(held) => record.rows.check_rows(held)?
+        .ResearchCoverage(held) => record.rows.check_rows(held)?
+        .FactionAccountOwners(held) => record.rows.check_rows(held)?
+        .PeaceOutcomes(held) => record.rows.check_rows(held)?
+        .PeaceConferenceSpans(held) => record.rows.check_rows(held)?
+        .CasualtyLifetimes(held) => record.rows.check_rows(held)?
+        .CasualtyTotals(held) => record.rows.check_rows(held)?
+        .OccupierTotals(held) => record.rows.check_rows(held)?
+        .AirMissionCounts(held) => record.rows.check_rows(held)?
+        .AirRegionWings(held) => record.rows.check_rows(held)?
+        .FeedEvents(held) => record.rows.check_rows(held)?
+        .ProductionTypeTotals(held) => record.rows.check_rows(held)?
+        .FeedOpenEvents(held) => record.rows.check_rows(held)?
+        .FeedOpenDecisions(held) => record.rows.check_rows(held)?
+        .FeedGuarantees(held) => record.rows.check_rows(held)?
+        .NavalRegionControl(held) => record.rows.check_rows(held)?
+        .CountryNukeTotals(held) => record.rows.check_rows(held)?
+        .RaidEnds(held) => record.rows.check_rows(held)?
+        .ConstructionLineEnds(held) => record.rows.check_rows(held)?
+        .AirMissionWings(held) => record.rows.check_rows(held)?
+        .LeaderBattleTotals(held) => record.rows.check_rows(held)?
+        .LeaderTraitDates(held) => record.rows.check_rows(held)?
+        .LeaderCommandSpans(held) => record.rows.check_rows(held)?
+        .LeaderCommands(held) => record.rows.check_rows(held)?
+        .ThreatTotals(held) => record.rows.check_rows(held)?
+        .FactionTotals(held) => record.rows.check_rows(held)?
+        .AirRegionActivity(held) => record.rows.check_rows(held)?
+        .AirTheatreRegions(held) => record.rows.check_rows(held)?
+        .AirRegionDays(held) => record.rows.check_rows(held)?
+        .AirOwnerDays(held) => record.rows.check_rows(held)?
+        .TerritoryRegionTotals(held) => record.rows.check_rows(held)?
+        .ProducedValues(held) => record.rows.check_rows(held)?
+        .AirLossTotals(held) => record.rows.check_rows(held)?
+        .BombingTotals(held) => record.rows.check_rows(held)?
+        .GarrisonStrengths(held) => record.rows.check_rows(held)?
+        .PowerSpendDays(held) => record.rows.check_rows(held)?
+        .DivisionKills(held) => record.rows.check_rows(held)?
+        .PowerSpendPayments(held) => record.rows.check_rows(held)?
+        .PowerSpendGains(held) => record.rows.check_rows(held)?
+        .ArmyGroupTotals(held) => record.rows.check_rows(held)?
+    }
+}
+
+/// Brings every number to the step it is stored in.
+pub fn TableRows.round(move rows: TableRows) -> TableRows fails { record.Invalid } {
+    match move rows {
+        .Campaign(held) => .Campaign(rounded(move held)?)
+        .Divisions(held) => .Divisions(rounded(move held)?)
+        .HumanControllers(held) => .HumanControllers(rounded(move held)?)
+        .Ships(held) => .Ships(rounded(move held)?)
+        .StateBuildings(held) => .StateBuildings(rounded(move held)?)
+        .ProvinceBuildings(held) => .ProvinceBuildings(rounded(move held)?)
+        .SupplyNodes(held) => .SupplyNodes(rounded(move held)?)
+        .AirTransferInputs(held) => .AirTransferInputs(rounded(move held)?)
+        .TagHolders(held) => .TagHolders(rounded(move held)?)
+        .ArmyTotals(held) => .ArmyTotals(rounded(move held)?)
+        .ArmyMix(held) => .ArmyMix(rounded(move held)?)
+        .CountryStability(held) => .CountryStability(rounded(move held)?)
+        .TerritoryTotals(held) => .TerritoryTotals(rounded(move held)?)
+        .TagNames(held) => .TagNames(rounded(move held)?)
+        .GroupSpans(held) => .GroupSpans(rounded(move held)?)
+        .Groups(held) => .Groups(rounded(move held)?)
+        .GroupNames(held) => .GroupNames(rounded(move held)?)
+        .WarEvents(held) => .WarEvents(rounded(move held)?)
+        .LookSpans(held) => .LookSpans(rounded(move held)?)
+        .LookFacts(held) => .LookFacts(rounded(move held)?)
+        .BalanceDrops(held) => .BalanceDrops(rounded(move held)?)
+        .AirForceTotals(held) => .AirForceTotals(rounded(move held)?)
+        .AirForceParts(held) => .AirForceParts(rounded(move held)?)
+        .AirForceWingKinds(held) => .AirForceWingKinds(rounded(move held)?)
+        .AirForceWingSignatures(held) => .AirForceWingSignatures(rounded(move held)?)
+        .NavyTotals(held) => .NavyTotals(rounded(move held)?)
+        .NavyClasses(held) => .NavyClasses(rounded(move held)?)
+        .CountryDeployedManpower(held) => .CountryDeployedManpower(rounded(move held)?)
+        .MilitaryAid(held) => .MilitaryAid(rounded(move held)?)
+        .SupplyHealth(held) => .SupplyHealth(rounded(move held)?)
+        .CountryExperienceDaily(held) => .CountryExperienceDaily(rounded(move held)?)
+        .CountryGameScores(held) => .CountryGameScores(rounded(move held)?)
+        .StabilityParts(held) => .StabilityParts(rounded(move held)?)
+        .StabilityPartKeys(held) => .StabilityPartKeys(rounded(move held)?)
+        .ThreatEvents(held) => .ThreatEvents(rounded(move held)?)
+        .EquipmentLossTotals(held) => .EquipmentLossTotals(rounded(move held)?)
+        .CombatLogDropped(held) => .CombatLogDropped(rounded(move held)?)
+        .ShipLosses(held) => .ShipLosses(rounded(move held)?)
+        .EquipmentLossCoverage(held) => .EquipmentLossCoverage(rounded(move held)?)
+        .StockByVariant(held) => .StockByVariant(rounded(move held)?)
+        .DivisionEquipmentCounts(held) => .DivisionEquipmentCounts(rounded(move held)?)
+        .DivisionEquipmentByType(held) => .DivisionEquipmentByType(rounded(move held)?)
+        .DivisionEquipmentByDesign(held) => .DivisionEquipmentByDesign(rounded(move held)?)
+        .DivisionEquipmentByTemplate(held) => .DivisionEquipmentByTemplate(rounded(move held)?)
+        .FuelDays(held) => .FuelDays(rounded(move held)?)
+        .FuelDemandTotals(held) => .FuelDemandTotals(rounded(move held)?)
+        .TradeFlows(held) => .TradeFlows(rounded(move held)?)
+        .ConstructionProjects(held) => .ConstructionProjects(rounded(move held)?)
+        .ConstructionSpend(held) => .ConstructionSpend(rounded(move held)?)
+        .ProductionTotals(held) => .ProductionTotals(rounded(move held)?)
+        .ProductionCountryTotals(held) => .ProductionCountryTotals(rounded(move held)?)
+        .ProductionCoverage(held) => .ProductionCoverage(rounded(move held)?)
+        .DockyardRepairRates(held) => .DockyardRepairRates(rounded(move held)?)
+        .LandBattles(held) => .LandBattles(rounded(move held)?)
+        .LandBattleEnds(held) => .LandBattleEnds(rounded(move held)?)
+        .NavalBattles(held) => .NavalBattles(rounded(move held)?)
+        .NavalResultObservations(held) => .NavalResultObservations(rounded(move held)?)
+        .NavalLossTotals(held) => .NavalLossTotals(rounded(move held)?)
+        .DivisionEvents(held) => .DivisionEvents(rounded(move held)?)
+        .LeaderBattles(held) => .LeaderBattles(rounded(move held)?)
+        .LeaderTraitGains(held) => .LeaderTraitGains(rounded(move held)?)
+        .PowerSpendTotals(held) => .PowerSpendTotals(rounded(move held)?)
+        .PowerItems(held) => .PowerItems(rounded(move held)?)
+        .PowerDayParts(held) => .PowerDayParts(rounded(move held)?)
+        .PowerHolds(held) => .PowerHolds(rounded(move held)?)
+        .PowerSpendCoverage(held) => .PowerSpendCoverage(rounded(move held)?)
+        .ResearchAssignments(held) => .ResearchAssignments(rounded(move held)?)
+        .ResearchCoverage(held) => .ResearchCoverage(rounded(move held)?)
+        .FactionAccountOwners(held) => .FactionAccountOwners(rounded(move held)?)
+        .PeaceOutcomes(held) => .PeaceOutcomes(rounded(move held)?)
+        .PeaceConferenceSpans(held) => .PeaceConferenceSpans(rounded(move held)?)
+        .CasualtyLifetimes(held) => .CasualtyLifetimes(rounded(move held)?)
+        .CasualtyTotals(held) => .CasualtyTotals(rounded(move held)?)
+        .OccupierTotals(held) => .OccupierTotals(rounded(move held)?)
+        .AirMissionCounts(held) => .AirMissionCounts(rounded(move held)?)
+        .AirRegionWings(held) => .AirRegionWings(rounded(move held)?)
+        .FeedEvents(held) => .FeedEvents(rounded(move held)?)
+        .ProductionTypeTotals(held) => .ProductionTypeTotals(rounded(move held)?)
+        .FeedOpenEvents(held) => .FeedOpenEvents(rounded(move held)?)
+        .FeedOpenDecisions(held) => .FeedOpenDecisions(rounded(move held)?)
+        .FeedGuarantees(held) => .FeedGuarantees(rounded(move held)?)
+        .NavalRegionControl(held) => .NavalRegionControl(rounded(move held)?)
+        .CountryNukeTotals(held) => .CountryNukeTotals(rounded(move held)?)
+        .RaidEnds(held) => .RaidEnds(rounded(move held)?)
+        .ConstructionLineEnds(held) => .ConstructionLineEnds(rounded(move held)?)
+        .AirMissionWings(held) => .AirMissionWings(rounded(move held)?)
+        .LeaderBattleTotals(held) => .LeaderBattleTotals(rounded(move held)?)
+        .LeaderTraitDates(held) => .LeaderTraitDates(rounded(move held)?)
+        .LeaderCommandSpans(held) => .LeaderCommandSpans(rounded(move held)?)
+        .LeaderCommands(held) => .LeaderCommands(rounded(move held)?)
+        .ThreatTotals(held) => .ThreatTotals(rounded(move held)?)
+        .FactionTotals(held) => .FactionTotals(rounded(move held)?)
+        .AirRegionActivity(held) => .AirRegionActivity(rounded(move held)?)
+        .AirTheatreRegions(held) => .AirTheatreRegions(rounded(move held)?)
+        .AirRegionDays(held) => .AirRegionDays(rounded(move held)?)
+        .AirOwnerDays(held) => .AirOwnerDays(rounded(move held)?)
+        .TerritoryRegionTotals(held) => .TerritoryRegionTotals(rounded(move held)?)
+        .ProducedValues(held) => .ProducedValues(rounded(move held)?)
+        .AirLossTotals(held) => .AirLossTotals(rounded(move held)?)
+        .BombingTotals(held) => .BombingTotals(rounded(move held)?)
+        .GarrisonStrengths(held) => .GarrisonStrengths(rounded(move held)?)
+        .PowerSpendDays(held) => .PowerSpendDays(rounded(move held)?)
+        .DivisionKills(held) => .DivisionKills(rounded(move held)?)
+        .PowerSpendPayments(held) => .PowerSpendPayments(rounded(move held)?)
+        .PowerSpendGains(held) => .PowerSpendGains(rounded(move held)?)
+        .ArmyGroupTotals(held) => .ArmyGroupTotals(rounded(move held)?)
+    }
+}
+
+pub fn TableRows.put(rows: TableRows, mut out: std.bytes.Bytes) fails { record.Invalid } {
+    match rows {
+        .Campaign(held) => record.rows.put_rows(held, mut out)?
+        .Divisions(held) => record.rows.put_rows(held, mut out)?
+        .HumanControllers(held) => record.rows.put_rows(held, mut out)?
+        .Ships(held) => record.rows.put_rows(held, mut out)?
+        .StateBuildings(held) => record.rows.put_rows(held, mut out)?
+        .ProvinceBuildings(held) => record.rows.put_rows(held, mut out)?
+        .SupplyNodes(held) => record.rows.put_rows(held, mut out)?
+        .AirTransferInputs(held) => record.rows.put_rows(held, mut out)?
+        .TagHolders(held) => record.rows.put_rows(held, mut out)?
+        .ArmyTotals(held) => record.rows.put_rows(held, mut out)?
+        .ArmyMix(held) => record.rows.put_rows(held, mut out)?
+        .CountryStability(held) => record.rows.put_rows(held, mut out)?
+        .TerritoryTotals(held) => record.rows.put_rows(held, mut out)?
+        .TagNames(held) => record.rows.put_rows(held, mut out)?
+        .GroupSpans(held) => record.rows.put_rows(held, mut out)?
+        .Groups(held) => record.rows.put_rows(held, mut out)?
+        .GroupNames(held) => record.rows.put_rows(held, mut out)?
+        .WarEvents(held) => record.rows.put_rows(held, mut out)?
+        .LookSpans(held) => record.rows.put_rows(held, mut out)?
+        .LookFacts(held) => record.rows.put_rows(held, mut out)?
+        .BalanceDrops(held) => record.rows.put_rows(held, mut out)?
+        .AirForceTotals(held) => record.rows.put_rows(held, mut out)?
+        .AirForceParts(held) => record.rows.put_rows(held, mut out)?
+        .AirForceWingKinds(held) => record.rows.put_rows(held, mut out)?
+        .AirForceWingSignatures(held) => record.rows.put_rows(held, mut out)?
+        .NavyTotals(held) => record.rows.put_rows(held, mut out)?
+        .NavyClasses(held) => record.rows.put_rows(held, mut out)?
+        .CountryDeployedManpower(held) => record.rows.put_rows(held, mut out)?
+        .MilitaryAid(held) => record.rows.put_rows(held, mut out)?
+        .SupplyHealth(held) => record.rows.put_rows(held, mut out)?
+        .CountryExperienceDaily(held) => record.rows.put_rows(held, mut out)?
+        .CountryGameScores(held) => record.rows.put_rows(held, mut out)?
+        .StabilityParts(held) => record.rows.put_rows(held, mut out)?
+        .StabilityPartKeys(held) => record.rows.put_rows(held, mut out)?
+        .ThreatEvents(held) => record.rows.put_rows(held, mut out)?
+        .EquipmentLossTotals(held) => record.rows.put_rows(held, mut out)?
+        .CombatLogDropped(held) => record.rows.put_rows(held, mut out)?
+        .ShipLosses(held) => record.rows.put_rows(held, mut out)?
+        .EquipmentLossCoverage(held) => record.rows.put_rows(held, mut out)?
+        .StockByVariant(held) => record.rows.put_rows(held, mut out)?
+        .DivisionEquipmentCounts(held) => record.rows.put_rows(held, mut out)?
+        .DivisionEquipmentByType(held) => record.rows.put_rows(held, mut out)?
+        .DivisionEquipmentByDesign(held) => record.rows.put_rows(held, mut out)?
+        .DivisionEquipmentByTemplate(held) => record.rows.put_rows(held, mut out)?
+        .FuelDays(held) => record.rows.put_rows(held, mut out)?
+        .FuelDemandTotals(held) => record.rows.put_rows(held, mut out)?
+        .TradeFlows(held) => record.rows.put_rows(held, mut out)?
+        .ConstructionProjects(held) => record.rows.put_rows(held, mut out)?
+        .ConstructionSpend(held) => record.rows.put_rows(held, mut out)?
+        .ProductionTotals(held) => record.rows.put_rows(held, mut out)?
+        .ProductionCountryTotals(held) => record.rows.put_rows(held, mut out)?
+        .ProductionCoverage(held) => record.rows.put_rows(held, mut out)?
+        .DockyardRepairRates(held) => record.rows.put_rows(held, mut out)?
+        .LandBattles(held) => record.rows.put_rows(held, mut out)?
+        .LandBattleEnds(held) => record.rows.put_rows(held, mut out)?
+        .NavalBattles(held) => record.rows.put_rows(held, mut out)?
+        .NavalResultObservations(held) => record.rows.put_rows(held, mut out)?
+        .NavalLossTotals(held) => record.rows.put_rows(held, mut out)?
+        .DivisionEvents(held) => record.rows.put_rows(held, mut out)?
+        .LeaderBattles(held) => record.rows.put_rows(held, mut out)?
+        .LeaderTraitGains(held) => record.rows.put_rows(held, mut out)?
+        .PowerSpendTotals(held) => record.rows.put_rows(held, mut out)?
+        .PowerItems(held) => record.rows.put_rows(held, mut out)?
+        .PowerDayParts(held) => record.rows.put_rows(held, mut out)?
+        .PowerHolds(held) => record.rows.put_rows(held, mut out)?
+        .PowerSpendCoverage(held) => record.rows.put_rows(held, mut out)?
+        .ResearchAssignments(held) => record.rows.put_rows(held, mut out)?
+        .ResearchCoverage(held) => record.rows.put_rows(held, mut out)?
+        .FactionAccountOwners(held) => record.rows.put_rows(held, mut out)?
+        .PeaceOutcomes(held) => record.rows.put_rows(held, mut out)?
+        .PeaceConferenceSpans(held) => record.rows.put_rows(held, mut out)?
+        .CasualtyLifetimes(held) => record.rows.put_rows(held, mut out)?
+        .CasualtyTotals(held) => record.rows.put_rows(held, mut out)?
+        .OccupierTotals(held) => record.rows.put_rows(held, mut out)?
+        .AirMissionCounts(held) => record.rows.put_rows(held, mut out)?
+        .AirRegionWings(held) => record.rows.put_rows(held, mut out)?
+        .FeedEvents(held) => record.rows.put_rows(held, mut out)?
+        .ProductionTypeTotals(held) => record.rows.put_rows(held, mut out)?
+        .FeedOpenEvents(held) => record.rows.put_rows(held, mut out)?
+        .FeedOpenDecisions(held) => record.rows.put_rows(held, mut out)?
+        .FeedGuarantees(held) => record.rows.put_rows(held, mut out)?
+        .NavalRegionControl(held) => record.rows.put_rows(held, mut out)?
+        .CountryNukeTotals(held) => record.rows.put_rows(held, mut out)?
+        .RaidEnds(held) => record.rows.put_rows(held, mut out)?
+        .ConstructionLineEnds(held) => record.rows.put_rows(held, mut out)?
+        .AirMissionWings(held) => record.rows.put_rows(held, mut out)?
+        .LeaderBattleTotals(held) => record.rows.put_rows(held, mut out)?
+        .LeaderTraitDates(held) => record.rows.put_rows(held, mut out)?
+        .LeaderCommandSpans(held) => record.rows.put_rows(held, mut out)?
+        .LeaderCommands(held) => record.rows.put_rows(held, mut out)?
+        .ThreatTotals(held) => record.rows.put_rows(held, mut out)?
+        .FactionTotals(held) => record.rows.put_rows(held, mut out)?
+        .AirRegionActivity(held) => record.rows.put_rows(held, mut out)?
+        .AirTheatreRegions(held) => record.rows.put_rows(held, mut out)?
+        .AirRegionDays(held) => record.rows.put_rows(held, mut out)?
+        .AirOwnerDays(held) => record.rows.put_rows(held, mut out)?
+        .TerritoryRegionTotals(held) => record.rows.put_rows(held, mut out)?
+        .ProducedValues(held) => record.rows.put_rows(held, mut out)?
+        .AirLossTotals(held) => record.rows.put_rows(held, mut out)?
+        .BombingTotals(held) => record.rows.put_rows(held, mut out)?
+        .GarrisonStrengths(held) => record.rows.put_rows(held, mut out)?
+        .PowerSpendDays(held) => record.rows.put_rows(held, mut out)?
+        .DivisionKills(held) => record.rows.put_rows(held, mut out)?
+        .PowerSpendPayments(held) => record.rows.put_rows(held, mut out)?
+        .PowerSpendGains(held) => record.rows.put_rows(held, mut out)?
+        .ArmyGroupTotals(held) => record.rows.put_rows(held, mut out)?
+    }
+}
+
+pub fn TableRows.take(table: Table, count: u64, bytes: [u8], mut at: u64) -> TableRows fails { record.Invalid } {
+    match table {
+        .Campaign => .Campaign(record.rows.take_rows(count, bytes, mut at)?)
+        .Divisions => .Divisions(record.rows.take_rows(count, bytes, mut at)?)
+        .HumanControllers => .HumanControllers(record.rows.take_rows(count, bytes, mut at)?)
+        .Ships => .Ships(record.rows.take_rows(count, bytes, mut at)?)
+        .StateBuildings => .StateBuildings(record.rows.take_rows(count, bytes, mut at)?)
+        .ProvinceBuildings => .ProvinceBuildings(record.rows.take_rows(count, bytes, mut at)?)
+        .SupplyNodes => .SupplyNodes(record.rows.take_rows(count, bytes, mut at)?)
+        .AirTransferInputs => .AirTransferInputs(record.rows.take_rows(count, bytes, mut at)?)
+        .TagHolders => .TagHolders(record.rows.take_rows(count, bytes, mut at)?)
+        .ArmyTotals => .ArmyTotals(record.rows.take_rows(count, bytes, mut at)?)
+        .ArmyMix => .ArmyMix(record.rows.take_rows(count, bytes, mut at)?)
+        .CountryStability => .CountryStability(record.rows.take_rows(count, bytes, mut at)?)
+        .TerritoryTotals => .TerritoryTotals(record.rows.take_rows(count, bytes, mut at)?)
+        .TagNames => .TagNames(record.rows.take_rows(count, bytes, mut at)?)
+        .GroupSpans => .GroupSpans(record.rows.take_rows(count, bytes, mut at)?)
+        .Groups => .Groups(record.rows.take_rows(count, bytes, mut at)?)
+        .GroupNames => .GroupNames(record.rows.take_rows(count, bytes, mut at)?)
+        .WarEvents => .WarEvents(record.rows.take_rows(count, bytes, mut at)?)
+        .LookSpans => .LookSpans(record.rows.take_rows(count, bytes, mut at)?)
+        .LookFacts => .LookFacts(record.rows.take_rows(count, bytes, mut at)?)
+        .BalanceDrops => .BalanceDrops(record.rows.take_rows(count, bytes, mut at)?)
+        .AirForceTotals => .AirForceTotals(record.rows.take_rows(count, bytes, mut at)?)
+        .AirForceParts => .AirForceParts(record.rows.take_rows(count, bytes, mut at)?)
+        .AirForceWingKinds => .AirForceWingKinds(record.rows.take_rows(count, bytes, mut at)?)
+        .AirForceWingSignatures => .AirForceWingSignatures(record.rows.take_rows(count, bytes, mut at)?)
+        .NavyTotals => .NavyTotals(record.rows.take_rows(count, bytes, mut at)?)
+        .NavyClasses => .NavyClasses(record.rows.take_rows(count, bytes, mut at)?)
+        .CountryDeployedManpower => .CountryDeployedManpower(record.rows.take_rows(count, bytes, mut at)?)
+        .MilitaryAid => .MilitaryAid(record.rows.take_rows(count, bytes, mut at)?)
+        .SupplyHealth => .SupplyHealth(record.rows.take_rows(count, bytes, mut at)?)
+        .CountryExperienceDaily => .CountryExperienceDaily(record.rows.take_rows(count, bytes, mut at)?)
+        .CountryGameScores => .CountryGameScores(record.rows.take_rows(count, bytes, mut at)?)
+        .StabilityParts => .StabilityParts(record.rows.take_rows(count, bytes, mut at)?)
+        .StabilityPartKeys => .StabilityPartKeys(record.rows.take_rows(count, bytes, mut at)?)
+        .ThreatEvents => .ThreatEvents(record.rows.take_rows(count, bytes, mut at)?)
+        .EquipmentLossTotals => .EquipmentLossTotals(record.rows.take_rows(count, bytes, mut at)?)
+        .CombatLogDropped => .CombatLogDropped(record.rows.take_rows(count, bytes, mut at)?)
+        .ShipLosses => .ShipLosses(record.rows.take_rows(count, bytes, mut at)?)
+        .EquipmentLossCoverage => .EquipmentLossCoverage(record.rows.take_rows(count, bytes, mut at)?)
+        .StockByVariant => .StockByVariant(record.rows.take_rows(count, bytes, mut at)?)
+        .DivisionEquipmentCounts => .DivisionEquipmentCounts(record.rows.take_rows(count, bytes, mut at)?)
+        .DivisionEquipmentByType => .DivisionEquipmentByType(record.rows.take_rows(count, bytes, mut at)?)
+        .DivisionEquipmentByDesign => .DivisionEquipmentByDesign(record.rows.take_rows(count, bytes, mut at)?)
+        .DivisionEquipmentByTemplate => .DivisionEquipmentByTemplate(record.rows.take_rows(count, bytes, mut at)?)
+        .FuelDays => .FuelDays(record.rows.take_rows(count, bytes, mut at)?)
+        .FuelDemandTotals => .FuelDemandTotals(record.rows.take_rows(count, bytes, mut at)?)
+        .TradeFlows => .TradeFlows(record.rows.take_rows(count, bytes, mut at)?)
+        .ConstructionProjects => .ConstructionProjects(record.rows.take_rows(count, bytes, mut at)?)
+        .ConstructionSpend => .ConstructionSpend(record.rows.take_rows(count, bytes, mut at)?)
+        .ProductionTotals => .ProductionTotals(record.rows.take_rows(count, bytes, mut at)?)
+        .ProductionCountryTotals => .ProductionCountryTotals(record.rows.take_rows(count, bytes, mut at)?)
+        .ProductionCoverage => .ProductionCoverage(record.rows.take_rows(count, bytes, mut at)?)
+        .DockyardRepairRates => .DockyardRepairRates(record.rows.take_rows(count, bytes, mut at)?)
+        .LandBattles => .LandBattles(record.rows.take_rows(count, bytes, mut at)?)
+        .LandBattleEnds => .LandBattleEnds(record.rows.take_rows(count, bytes, mut at)?)
+        .NavalBattles => .NavalBattles(record.rows.take_rows(count, bytes, mut at)?)
+        .NavalResultObservations => .NavalResultObservations(record.rows.take_rows(count, bytes, mut at)?)
+        .NavalLossTotals => .NavalLossTotals(record.rows.take_rows(count, bytes, mut at)?)
+        .DivisionEvents => .DivisionEvents(record.rows.take_rows(count, bytes, mut at)?)
+        .LeaderBattles => .LeaderBattles(record.rows.take_rows(count, bytes, mut at)?)
+        .LeaderTraitGains => .LeaderTraitGains(record.rows.take_rows(count, bytes, mut at)?)
+        .PowerSpendTotals => .PowerSpendTotals(record.rows.take_rows(count, bytes, mut at)?)
+        .PowerItems => .PowerItems(record.rows.take_rows(count, bytes, mut at)?)
+        .PowerDayParts => .PowerDayParts(record.rows.take_rows(count, bytes, mut at)?)
+        .PowerHolds => .PowerHolds(record.rows.take_rows(count, bytes, mut at)?)
+        .PowerSpendCoverage => .PowerSpendCoverage(record.rows.take_rows(count, bytes, mut at)?)
+        .ResearchAssignments => .ResearchAssignments(record.rows.take_rows(count, bytes, mut at)?)
+        .ResearchCoverage => .ResearchCoverage(record.rows.take_rows(count, bytes, mut at)?)
+        .FactionAccountOwners => .FactionAccountOwners(record.rows.take_rows(count, bytes, mut at)?)
+        .PeaceOutcomes => .PeaceOutcomes(record.rows.take_rows(count, bytes, mut at)?)
+        .PeaceConferenceSpans => .PeaceConferenceSpans(record.rows.take_rows(count, bytes, mut at)?)
+        .CasualtyLifetimes => .CasualtyLifetimes(record.rows.take_rows(count, bytes, mut at)?)
+        .CasualtyTotals => .CasualtyTotals(record.rows.take_rows(count, bytes, mut at)?)
+        .OccupierTotals => .OccupierTotals(record.rows.take_rows(count, bytes, mut at)?)
+        .AirMissionCounts => .AirMissionCounts(record.rows.take_rows(count, bytes, mut at)?)
+        .AirRegionWings => .AirRegionWings(record.rows.take_rows(count, bytes, mut at)?)
+        .FeedEvents => .FeedEvents(record.rows.take_rows(count, bytes, mut at)?)
+        .ProductionTypeTotals => .ProductionTypeTotals(record.rows.take_rows(count, bytes, mut at)?)
+        .FeedOpenEvents => .FeedOpenEvents(record.rows.take_rows(count, bytes, mut at)?)
+        .FeedOpenDecisions => .FeedOpenDecisions(record.rows.take_rows(count, bytes, mut at)?)
+        .FeedGuarantees => .FeedGuarantees(record.rows.take_rows(count, bytes, mut at)?)
+        .NavalRegionControl => .NavalRegionControl(record.rows.take_rows(count, bytes, mut at)?)
+        .CountryNukeTotals => .CountryNukeTotals(record.rows.take_rows(count, bytes, mut at)?)
+        .RaidEnds => .RaidEnds(record.rows.take_rows(count, bytes, mut at)?)
+        .ConstructionLineEnds => .ConstructionLineEnds(record.rows.take_rows(count, bytes, mut at)?)
+        .AirMissionWings => .AirMissionWings(record.rows.take_rows(count, bytes, mut at)?)
+        .LeaderBattleTotals => .LeaderBattleTotals(record.rows.take_rows(count, bytes, mut at)?)
+        .LeaderTraitDates => .LeaderTraitDates(record.rows.take_rows(count, bytes, mut at)?)
+        .LeaderCommandSpans => .LeaderCommandSpans(record.rows.take_rows(count, bytes, mut at)?)
+        .LeaderCommands => .LeaderCommands(record.rows.take_rows(count, bytes, mut at)?)
+        .ThreatTotals => .ThreatTotals(record.rows.take_rows(count, bytes, mut at)?)
+        .FactionTotals => .FactionTotals(record.rows.take_rows(count, bytes, mut at)?)
+        .AirRegionActivity => .AirRegionActivity(record.rows.take_rows(count, bytes, mut at)?)
+        .AirTheatreRegions => .AirTheatreRegions(record.rows.take_rows(count, bytes, mut at)?)
+        .AirRegionDays => .AirRegionDays(record.rows.take_rows(count, bytes, mut at)?)
+        .AirOwnerDays => .AirOwnerDays(record.rows.take_rows(count, bytes, mut at)?)
+        .TerritoryRegionTotals => .TerritoryRegionTotals(record.rows.take_rows(count, bytes, mut at)?)
+        .ProducedValues => .ProducedValues(record.rows.take_rows(count, bytes, mut at)?)
+        .AirLossTotals => .AirLossTotals(record.rows.take_rows(count, bytes, mut at)?)
+        .BombingTotals => .BombingTotals(record.rows.take_rows(count, bytes, mut at)?)
+        .GarrisonStrengths => .GarrisonStrengths(record.rows.take_rows(count, bytes, mut at)?)
+        .PowerSpendDays => .PowerSpendDays(record.rows.take_rows(count, bytes, mut at)?)
+        .DivisionKills => .DivisionKills(record.rows.take_rows(count, bytes, mut at)?)
+        .PowerSpendPayments => .PowerSpendPayments(record.rows.take_rows(count, bytes, mut at)?)
+        .PowerSpendGains => .PowerSpendGains(record.rows.take_rows(count, bytes, mut at)?)
+        .ArmyGroupTotals => .ArmyGroupTotals(record.rows.take_rows(count, bytes, mut at)?)
+        _ => no_rows(table)
+    }
+}
+
+/// Writes what turned `old` into `rows`. False when nothing did.
+pub fn TableRows.put_changes_from(rows: TableRows, old: TableRows, mut out: std.bytes.Bytes) -> bool fails { record.Invalid } {
+    match rows {
+        .Campaign(held) => if old is .Campaign(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .Divisions(held) => if old is .Divisions(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .HumanControllers(held) => if old is .HumanControllers(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .Ships(held) => if old is .Ships(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .StateBuildings(held) => if old is .StateBuildings(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .ProvinceBuildings(held) => if old is .ProvinceBuildings(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .SupplyNodes(held) => if old is .SupplyNodes(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .AirTransferInputs(held) => if old is .AirTransferInputs(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .TagHolders(held) => if old is .TagHolders(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .ArmyTotals(held) => if old is .ArmyTotals(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .ArmyMix(held) => if old is .ArmyMix(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .CountryStability(held) => if old is .CountryStability(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .TerritoryTotals(held) => if old is .TerritoryTotals(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .TagNames(held) => if old is .TagNames(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .GroupSpans(held) => if old is .GroupSpans(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .Groups(held) => if old is .Groups(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .GroupNames(held) => if old is .GroupNames(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .WarEvents(held) => if old is .WarEvents(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .LookSpans(held) => if old is .LookSpans(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .LookFacts(held) => if old is .LookFacts(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .BalanceDrops(held) => if old is .BalanceDrops(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .AirForceTotals(held) => if old is .AirForceTotals(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .AirForceParts(held) => if old is .AirForceParts(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .AirForceWingKinds(held) => if old is .AirForceWingKinds(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .AirForceWingSignatures(held) => if old is .AirForceWingSignatures(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .NavyTotals(held) => if old is .NavyTotals(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .NavyClasses(held) => if old is .NavyClasses(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .CountryDeployedManpower(held) => if old is .CountryDeployedManpower(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .MilitaryAid(held) => if old is .MilitaryAid(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .SupplyHealth(held) => if old is .SupplyHealth(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .CountryExperienceDaily(held) => if old is .CountryExperienceDaily(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .CountryGameScores(held) => if old is .CountryGameScores(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .StabilityParts(held) => if old is .StabilityParts(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .StabilityPartKeys(held) => if old is .StabilityPartKeys(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .ThreatEvents(held) => if old is .ThreatEvents(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .EquipmentLossTotals(held) => if old is .EquipmentLossTotals(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .CombatLogDropped(held) => if old is .CombatLogDropped(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .ShipLosses(held) => if old is .ShipLosses(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .EquipmentLossCoverage(held) => if old is .EquipmentLossCoverage(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .StockByVariant(held) => if old is .StockByVariant(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .DivisionEquipmentCounts(held) => if old is .DivisionEquipmentCounts(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .DivisionEquipmentByType(held) => if old is .DivisionEquipmentByType(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .DivisionEquipmentByDesign(held) => if old is .DivisionEquipmentByDesign(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .DivisionEquipmentByTemplate(held) => if old is .DivisionEquipmentByTemplate(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .FuelDays(held) => if old is .FuelDays(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .FuelDemandTotals(held) => if old is .FuelDemandTotals(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .TradeFlows(held) => if old is .TradeFlows(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .ConstructionProjects(held) => if old is .ConstructionProjects(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .ConstructionSpend(held) => if old is .ConstructionSpend(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .ProductionTotals(held) => if old is .ProductionTotals(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .ProductionCountryTotals(held) => if old is .ProductionCountryTotals(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .ProductionCoverage(held) => if old is .ProductionCoverage(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .DockyardRepairRates(held) => if old is .DockyardRepairRates(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .LandBattles(held) => if old is .LandBattles(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .LandBattleEnds(held) => if old is .LandBattleEnds(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .NavalBattles(held) => if old is .NavalBattles(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .NavalResultObservations(held) => if old is .NavalResultObservations(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .NavalLossTotals(held) => if old is .NavalLossTotals(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .DivisionEvents(held) => if old is .DivisionEvents(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .LeaderBattles(held) => if old is .LeaderBattles(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .LeaderTraitGains(held) => if old is .LeaderTraitGains(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .PowerSpendTotals(held) => if old is .PowerSpendTotals(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .PowerItems(held) => if old is .PowerItems(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .PowerDayParts(held) => if old is .PowerDayParts(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .PowerHolds(held) => if old is .PowerHolds(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .PowerSpendCoverage(held) => if old is .PowerSpendCoverage(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .ResearchAssignments(held) => if old is .ResearchAssignments(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .ResearchCoverage(held) => if old is .ResearchCoverage(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .FactionAccountOwners(held) => if old is .FactionAccountOwners(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .PeaceOutcomes(held) => if old is .PeaceOutcomes(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .PeaceConferenceSpans(held) => if old is .PeaceConferenceSpans(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .CasualtyLifetimes(held) => if old is .CasualtyLifetimes(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .CasualtyTotals(held) => if old is .CasualtyTotals(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .OccupierTotals(held) => if old is .OccupierTotals(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .AirMissionCounts(held) => if old is .AirMissionCounts(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .AirRegionWings(held) => if old is .AirRegionWings(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .FeedEvents(held) => if old is .FeedEvents(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .ProductionTypeTotals(held) => if old is .ProductionTypeTotals(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .FeedOpenEvents(held) => if old is .FeedOpenEvents(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .FeedOpenDecisions(held) => if old is .FeedOpenDecisions(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .FeedGuarantees(held) => if old is .FeedGuarantees(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .NavalRegionControl(held) => if old is .NavalRegionControl(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .CountryNukeTotals(held) => if old is .CountryNukeTotals(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .RaidEnds(held) => if old is .RaidEnds(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .ConstructionLineEnds(held) => if old is .ConstructionLineEnds(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .AirMissionWings(held) => if old is .AirMissionWings(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .LeaderBattleTotals(held) => if old is .LeaderBattleTotals(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .LeaderTraitDates(held) => if old is .LeaderTraitDates(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .LeaderCommandSpans(held) => if old is .LeaderCommandSpans(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .LeaderCommands(held) => if old is .LeaderCommands(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .ThreatTotals(held) => if old is .ThreatTotals(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .FactionTotals(held) => if old is .FactionTotals(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .AirRegionActivity(held) => if old is .AirRegionActivity(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .AirTheatreRegions(held) => if old is .AirTheatreRegions(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .AirRegionDays(held) => if old is .AirRegionDays(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .AirOwnerDays(held) => if old is .AirOwnerDays(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .TerritoryRegionTotals(held) => if old is .TerritoryRegionTotals(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .ProducedValues(held) => if old is .ProducedValues(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .AirLossTotals(held) => if old is .AirLossTotals(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .BombingTotals(held) => if old is .BombingTotals(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .GarrisonStrengths(held) => if old is .GarrisonStrengths(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .PowerSpendDays(held) => if old is .PowerSpendDays(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .DivisionKills(held) => if old is .DivisionKills(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .PowerSpendPayments(held) => if old is .PowerSpendPayments(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .PowerSpendGains(held) => if old is .PowerSpendGains(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .ArmyGroupTotals(held) => if old is .ArmyGroupTotals(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+    }
+}
+
+pub fn TableRows.take_changes_onto(move old: TableRows, bytes: [u8], mut at: u64) -> TableRows fails { record.Invalid } {
+    match move old {
+        .Campaign(held) => .Campaign(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .Divisions(held) => .Divisions(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .HumanControllers(held) => .HumanControllers(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .Ships(held) => .Ships(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .StateBuildings(held) => .StateBuildings(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .ProvinceBuildings(held) => .ProvinceBuildings(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .SupplyNodes(held) => .SupplyNodes(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .AirTransferInputs(held) => .AirTransferInputs(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .TagHolders(held) => .TagHolders(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .ArmyTotals(held) => .ArmyTotals(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .ArmyMix(held) => .ArmyMix(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .CountryStability(held) => .CountryStability(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .TerritoryTotals(held) => .TerritoryTotals(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .TagNames(held) => .TagNames(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .GroupSpans(held) => .GroupSpans(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .Groups(held) => .Groups(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .GroupNames(held) => .GroupNames(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .WarEvents(held) => .WarEvents(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .LookSpans(held) => .LookSpans(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .LookFacts(held) => .LookFacts(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .BalanceDrops(held) => .BalanceDrops(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .AirForceTotals(held) => .AirForceTotals(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .AirForceParts(held) => .AirForceParts(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .AirForceWingKinds(held) => .AirForceWingKinds(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .AirForceWingSignatures(held) => .AirForceWingSignatures(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .NavyTotals(held) => .NavyTotals(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .NavyClasses(held) => .NavyClasses(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .CountryDeployedManpower(held) => .CountryDeployedManpower(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .MilitaryAid(held) => .MilitaryAid(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .SupplyHealth(held) => .SupplyHealth(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .CountryExperienceDaily(held) => .CountryExperienceDaily(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .CountryGameScores(held) => .CountryGameScores(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .StabilityParts(held) => .StabilityParts(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .StabilityPartKeys(held) => .StabilityPartKeys(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .ThreatEvents(held) => .ThreatEvents(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .EquipmentLossTotals(held) => .EquipmentLossTotals(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .CombatLogDropped(held) => .CombatLogDropped(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .ShipLosses(held) => .ShipLosses(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .EquipmentLossCoverage(held) => .EquipmentLossCoverage(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .StockByVariant(held) => .StockByVariant(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .DivisionEquipmentCounts(held) => .DivisionEquipmentCounts(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .DivisionEquipmentByType(held) => .DivisionEquipmentByType(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .DivisionEquipmentByDesign(held) => .DivisionEquipmentByDesign(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .DivisionEquipmentByTemplate(held) => .DivisionEquipmentByTemplate(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .FuelDays(held) => .FuelDays(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .FuelDemandTotals(held) => .FuelDemandTotals(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .TradeFlows(held) => .TradeFlows(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .ConstructionProjects(held) => .ConstructionProjects(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .ConstructionSpend(held) => .ConstructionSpend(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .ProductionTotals(held) => .ProductionTotals(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .ProductionCountryTotals(held) => .ProductionCountryTotals(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .ProductionCoverage(held) => .ProductionCoverage(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .DockyardRepairRates(held) => .DockyardRepairRates(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .LandBattles(held) => .LandBattles(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .LandBattleEnds(held) => .LandBattleEnds(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .NavalBattles(held) => .NavalBattles(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .NavalResultObservations(held) => .NavalResultObservations(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .NavalLossTotals(held) => .NavalLossTotals(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .DivisionEvents(held) => .DivisionEvents(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .LeaderBattles(held) => .LeaderBattles(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .LeaderTraitGains(held) => .LeaderTraitGains(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .PowerSpendTotals(held) => .PowerSpendTotals(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .PowerItems(held) => .PowerItems(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .PowerDayParts(held) => .PowerDayParts(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .PowerHolds(held) => .PowerHolds(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .PowerSpendCoverage(held) => .PowerSpendCoverage(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .ResearchAssignments(held) => .ResearchAssignments(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .ResearchCoverage(held) => .ResearchCoverage(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .FactionAccountOwners(held) => .FactionAccountOwners(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .PeaceOutcomes(held) => .PeaceOutcomes(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .PeaceConferenceSpans(held) => .PeaceConferenceSpans(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .CasualtyLifetimes(held) => .CasualtyLifetimes(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .CasualtyTotals(held) => .CasualtyTotals(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .OccupierTotals(held) => .OccupierTotals(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .AirMissionCounts(held) => .AirMissionCounts(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .AirRegionWings(held) => .AirRegionWings(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .FeedEvents(held) => .FeedEvents(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .ProductionTypeTotals(held) => .ProductionTypeTotals(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .FeedOpenEvents(held) => .FeedOpenEvents(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .FeedOpenDecisions(held) => .FeedOpenDecisions(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .FeedGuarantees(held) => .FeedGuarantees(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .NavalRegionControl(held) => .NavalRegionControl(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .CountryNukeTotals(held) => .CountryNukeTotals(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .RaidEnds(held) => .RaidEnds(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .ConstructionLineEnds(held) => .ConstructionLineEnds(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .AirMissionWings(held) => .AirMissionWings(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .LeaderBattleTotals(held) => .LeaderBattleTotals(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .LeaderTraitDates(held) => .LeaderTraitDates(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .LeaderCommandSpans(held) => .LeaderCommandSpans(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .LeaderCommands(held) => .LeaderCommands(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .ThreatTotals(held) => .ThreatTotals(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .FactionTotals(held) => .FactionTotals(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .AirRegionActivity(held) => .AirRegionActivity(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .AirTheatreRegions(held) => .AirTheatreRegions(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .AirRegionDays(held) => .AirRegionDays(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .AirOwnerDays(held) => .AirOwnerDays(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .TerritoryRegionTotals(held) => .TerritoryRegionTotals(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .ProducedValues(held) => .ProducedValues(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .AirLossTotals(held) => .AirLossTotals(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .BombingTotals(held) => .BombingTotals(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .GarrisonStrengths(held) => .GarrisonStrengths(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .PowerSpendDays(held) => .PowerSpendDays(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .DivisionKills(held) => .DivisionKills(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .PowerSpendPayments(held) => .PowerSpendPayments(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .PowerSpendGains(held) => .PowerSpendGains(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .ArmyGroupTotals(held) => .ArmyGroupTotals(record.rows.take_changes_onto(move held, bytes, mut at)?)
+    }
+}
+
+/// The key of one row, and its cells behind those that `cells` already holds.
+pub fn TableRows.put_cells(rows: TableRows, row: u64, mask: u64, mut cells: record.rows.Cells) -> uint.U128 fails { record.Invalid } {
+    match rows {
+        .Campaign(held) => cells_of(held, row, mask, mut cells)?
+        .Divisions(held) => cells_of(held, row, mask, mut cells)?
+        .HumanControllers(held) => cells_of(held, row, mask, mut cells)?
+        .Ships(held) => cells_of(held, row, mask, mut cells)?
+        .StateBuildings(held) => cells_of(held, row, mask, mut cells)?
+        .ProvinceBuildings(held) => cells_of(held, row, mask, mut cells)?
+        .SupplyNodes(held) => cells_of(held, row, mask, mut cells)?
+        .AirTransferInputs(held) => cells_of(held, row, mask, mut cells)?
+        .TagHolders(held) => cells_of(held, row, mask, mut cells)?
+        .ArmyTotals(held) => cells_of(held, row, mask, mut cells)?
+        .ArmyMix(held) => cells_of(held, row, mask, mut cells)?
+        .CountryStability(held) => cells_of(held, row, mask, mut cells)?
+        .TerritoryTotals(held) => cells_of(held, row, mask, mut cells)?
+        .TagNames(held) => cells_of(held, row, mask, mut cells)?
+        .GroupSpans(held) => cells_of(held, row, mask, mut cells)?
+        .Groups(held) => cells_of(held, row, mask, mut cells)?
+        .GroupNames(held) => cells_of(held, row, mask, mut cells)?
+        .WarEvents(held) => cells_of(held, row, mask, mut cells)?
+        .LookSpans(held) => cells_of(held, row, mask, mut cells)?
+        .LookFacts(held) => cells_of(held, row, mask, mut cells)?
+        .BalanceDrops(held) => cells_of(held, row, mask, mut cells)?
+        .AirForceTotals(held) => cells_of(held, row, mask, mut cells)?
+        .AirForceParts(held) => cells_of(held, row, mask, mut cells)?
+        .AirForceWingKinds(held) => cells_of(held, row, mask, mut cells)?
+        .AirForceWingSignatures(held) => cells_of(held, row, mask, mut cells)?
+        .NavyTotals(held) => cells_of(held, row, mask, mut cells)?
+        .NavyClasses(held) => cells_of(held, row, mask, mut cells)?
+        .CountryDeployedManpower(held) => cells_of(held, row, mask, mut cells)?
+        .MilitaryAid(held) => cells_of(held, row, mask, mut cells)?
+        .SupplyHealth(held) => cells_of(held, row, mask, mut cells)?
+        .CountryExperienceDaily(held) => cells_of(held, row, mask, mut cells)?
+        .CountryGameScores(held) => cells_of(held, row, mask, mut cells)?
+        .StabilityParts(held) => cells_of(held, row, mask, mut cells)?
+        .StabilityPartKeys(held) => cells_of(held, row, mask, mut cells)?
+        .ThreatEvents(held) => cells_of(held, row, mask, mut cells)?
+        .EquipmentLossTotals(held) => cells_of(held, row, mask, mut cells)?
+        .CombatLogDropped(held) => cells_of(held, row, mask, mut cells)?
+        .ShipLosses(held) => cells_of(held, row, mask, mut cells)?
+        .EquipmentLossCoverage(held) => cells_of(held, row, mask, mut cells)?
+        .StockByVariant(held) => cells_of(held, row, mask, mut cells)?
+        .DivisionEquipmentCounts(held) => cells_of(held, row, mask, mut cells)?
+        .DivisionEquipmentByType(held) => cells_of(held, row, mask, mut cells)?
+        .DivisionEquipmentByDesign(held) => cells_of(held, row, mask, mut cells)?
+        .DivisionEquipmentByTemplate(held) => cells_of(held, row, mask, mut cells)?
+        .FuelDays(held) => cells_of(held, row, mask, mut cells)?
+        .FuelDemandTotals(held) => cells_of(held, row, mask, mut cells)?
+        .TradeFlows(held) => cells_of(held, row, mask, mut cells)?
+        .ConstructionProjects(held) => cells_of(held, row, mask, mut cells)?
+        .ConstructionSpend(held) => cells_of(held, row, mask, mut cells)?
+        .ProductionTotals(held) => cells_of(held, row, mask, mut cells)?
+        .ProductionCountryTotals(held) => cells_of(held, row, mask, mut cells)?
+        .ProductionCoverage(held) => cells_of(held, row, mask, mut cells)?
+        .DockyardRepairRates(held) => cells_of(held, row, mask, mut cells)?
+        .LandBattles(held) => cells_of(held, row, mask, mut cells)?
+        .LandBattleEnds(held) => cells_of(held, row, mask, mut cells)?
+        .NavalBattles(held) => cells_of(held, row, mask, mut cells)?
+        .NavalResultObservations(held) => cells_of(held, row, mask, mut cells)?
+        .NavalLossTotals(held) => cells_of(held, row, mask, mut cells)?
+        .DivisionEvents(held) => cells_of(held, row, mask, mut cells)?
+        .LeaderBattles(held) => cells_of(held, row, mask, mut cells)?
+        .LeaderTraitGains(held) => cells_of(held, row, mask, mut cells)?
+        .PowerSpendTotals(held) => cells_of(held, row, mask, mut cells)?
+        .PowerItems(held) => cells_of(held, row, mask, mut cells)?
+        .PowerDayParts(held) => cells_of(held, row, mask, mut cells)?
+        .PowerHolds(held) => cells_of(held, row, mask, mut cells)?
+        .PowerSpendCoverage(held) => cells_of(held, row, mask, mut cells)?
+        .ResearchAssignments(held) => cells_of(held, row, mask, mut cells)?
+        .ResearchCoverage(held) => cells_of(held, row, mask, mut cells)?
+        .FactionAccountOwners(held) => cells_of(held, row, mask, mut cells)?
+        .PeaceOutcomes(held) => cells_of(held, row, mask, mut cells)?
+        .PeaceConferenceSpans(held) => cells_of(held, row, mask, mut cells)?
+        .CasualtyLifetimes(held) => cells_of(held, row, mask, mut cells)?
+        .CasualtyTotals(held) => cells_of(held, row, mask, mut cells)?
+        .OccupierTotals(held) => cells_of(held, row, mask, mut cells)?
+        .AirMissionCounts(held) => cells_of(held, row, mask, mut cells)?
+        .AirRegionWings(held) => cells_of(held, row, mask, mut cells)?
+        .FeedEvents(held) => cells_of(held, row, mask, mut cells)?
+        .ProductionTypeTotals(held) => cells_of(held, row, mask, mut cells)?
+        .FeedOpenEvents(held) => cells_of(held, row, mask, mut cells)?
+        .FeedOpenDecisions(held) => cells_of(held, row, mask, mut cells)?
+        .FeedGuarantees(held) => cells_of(held, row, mask, mut cells)?
+        .NavalRegionControl(held) => cells_of(held, row, mask, mut cells)?
+        .CountryNukeTotals(held) => cells_of(held, row, mask, mut cells)?
+        .RaidEnds(held) => cells_of(held, row, mask, mut cells)?
+        .ConstructionLineEnds(held) => cells_of(held, row, mask, mut cells)?
+        .AirMissionWings(held) => cells_of(held, row, mask, mut cells)?
+        .LeaderBattleTotals(held) => cells_of(held, row, mask, mut cells)?
+        .LeaderTraitDates(held) => cells_of(held, row, mask, mut cells)?
+        .LeaderCommandSpans(held) => cells_of(held, row, mask, mut cells)?
+        .LeaderCommands(held) => cells_of(held, row, mask, mut cells)?
+        .ThreatTotals(held) => cells_of(held, row, mask, mut cells)?
+        .FactionTotals(held) => cells_of(held, row, mask, mut cells)?
+        .AirRegionActivity(held) => cells_of(held, row, mask, mut cells)?
+        .AirTheatreRegions(held) => cells_of(held, row, mask, mut cells)?
+        .AirRegionDays(held) => cells_of(held, row, mask, mut cells)?
+        .AirOwnerDays(held) => cells_of(held, row, mask, mut cells)?
+        .TerritoryRegionTotals(held) => cells_of(held, row, mask, mut cells)?
+        .ProducedValues(held) => cells_of(held, row, mask, mut cells)?
+        .AirLossTotals(held) => cells_of(held, row, mask, mut cells)?
+        .BombingTotals(held) => cells_of(held, row, mask, mut cells)?
+        .GarrisonStrengths(held) => cells_of(held, row, mask, mut cells)?
+        .PowerSpendDays(held) => cells_of(held, row, mask, mut cells)?
+        .DivisionKills(held) => cells_of(held, row, mask, mut cells)?
+        .PowerSpendPayments(held) => cells_of(held, row, mask, mut cells)?
+        .PowerSpendGains(held) => cells_of(held, row, mask, mut cells)?
+        .ArmyGroupTotals(held) => cells_of(held, row, mask, mut cells)?
+    }
+}
+
+/// Adds the row of a key from its cells. Columns that `mask` leaves out stay blank.
+pub fn TableRows.push_from_cells(move rows: TableRows, key: uint.U128, mask: u64, cells: record.rows.Cells) -> TableRows fails { record.Invalid } {
+    match move rows {
+        .Campaign(held) => .Campaign(with_row(move held, key, mask, cells)?)
+        .Divisions(held) => .Divisions(with_row(move held, key, mask, cells)?)
+        .HumanControllers(held) => .HumanControllers(with_row(move held, key, mask, cells)?)
+        .Ships(held) => .Ships(with_row(move held, key, mask, cells)?)
+        .StateBuildings(held) => .StateBuildings(with_row(move held, key, mask, cells)?)
+        .ProvinceBuildings(held) => .ProvinceBuildings(with_row(move held, key, mask, cells)?)
+        .SupplyNodes(held) => .SupplyNodes(with_row(move held, key, mask, cells)?)
+        .AirTransferInputs(held) => .AirTransferInputs(with_row(move held, key, mask, cells)?)
+        .TagHolders(held) => .TagHolders(with_row(move held, key, mask, cells)?)
+        .ArmyTotals(held) => .ArmyTotals(with_row(move held, key, mask, cells)?)
+        .ArmyMix(held) => .ArmyMix(with_row(move held, key, mask, cells)?)
+        .CountryStability(held) => .CountryStability(with_row(move held, key, mask, cells)?)
+        .TerritoryTotals(held) => .TerritoryTotals(with_row(move held, key, mask, cells)?)
+        .TagNames(held) => .TagNames(with_row(move held, key, mask, cells)?)
+        .GroupSpans(held) => .GroupSpans(with_row(move held, key, mask, cells)?)
+        .Groups(held) => .Groups(with_row(move held, key, mask, cells)?)
+        .GroupNames(held) => .GroupNames(with_row(move held, key, mask, cells)?)
+        .WarEvents(held) => .WarEvents(with_row(move held, key, mask, cells)?)
+        .LookSpans(held) => .LookSpans(with_row(move held, key, mask, cells)?)
+        .LookFacts(held) => .LookFacts(with_row(move held, key, mask, cells)?)
+        .BalanceDrops(held) => .BalanceDrops(with_row(move held, key, mask, cells)?)
+        .AirForceTotals(held) => .AirForceTotals(with_row(move held, key, mask, cells)?)
+        .AirForceParts(held) => .AirForceParts(with_row(move held, key, mask, cells)?)
+        .AirForceWingKinds(held) => .AirForceWingKinds(with_row(move held, key, mask, cells)?)
+        .AirForceWingSignatures(held) => .AirForceWingSignatures(with_row(move held, key, mask, cells)?)
+        .NavyTotals(held) => .NavyTotals(with_row(move held, key, mask, cells)?)
+        .NavyClasses(held) => .NavyClasses(with_row(move held, key, mask, cells)?)
+        .CountryDeployedManpower(held) => .CountryDeployedManpower(with_row(move held, key, mask, cells)?)
+        .MilitaryAid(held) => .MilitaryAid(with_row(move held, key, mask, cells)?)
+        .SupplyHealth(held) => .SupplyHealth(with_row(move held, key, mask, cells)?)
+        .CountryExperienceDaily(held) => .CountryExperienceDaily(with_row(move held, key, mask, cells)?)
+        .CountryGameScores(held) => .CountryGameScores(with_row(move held, key, mask, cells)?)
+        .StabilityParts(held) => .StabilityParts(with_row(move held, key, mask, cells)?)
+        .StabilityPartKeys(held) => .StabilityPartKeys(with_row(move held, key, mask, cells)?)
+        .ThreatEvents(held) => .ThreatEvents(with_row(move held, key, mask, cells)?)
+        .EquipmentLossTotals(held) => .EquipmentLossTotals(with_row(move held, key, mask, cells)?)
+        .CombatLogDropped(held) => .CombatLogDropped(with_row(move held, key, mask, cells)?)
+        .ShipLosses(held) => .ShipLosses(with_row(move held, key, mask, cells)?)
+        .EquipmentLossCoverage(held) => .EquipmentLossCoverage(with_row(move held, key, mask, cells)?)
+        .StockByVariant(held) => .StockByVariant(with_row(move held, key, mask, cells)?)
+        .DivisionEquipmentCounts(held) => .DivisionEquipmentCounts(with_row(move held, key, mask, cells)?)
+        .DivisionEquipmentByType(held) => .DivisionEquipmentByType(with_row(move held, key, mask, cells)?)
+        .DivisionEquipmentByDesign(held) => .DivisionEquipmentByDesign(with_row(move held, key, mask, cells)?)
+        .DivisionEquipmentByTemplate(held) => .DivisionEquipmentByTemplate(with_row(move held, key, mask, cells)?)
+        .FuelDays(held) => .FuelDays(with_row(move held, key, mask, cells)?)
+        .FuelDemandTotals(held) => .FuelDemandTotals(with_row(move held, key, mask, cells)?)
+        .TradeFlows(held) => .TradeFlows(with_row(move held, key, mask, cells)?)
+        .ConstructionProjects(held) => .ConstructionProjects(with_row(move held, key, mask, cells)?)
+        .ConstructionSpend(held) => .ConstructionSpend(with_row(move held, key, mask, cells)?)
+        .ProductionTotals(held) => .ProductionTotals(with_row(move held, key, mask, cells)?)
+        .ProductionCountryTotals(held) => .ProductionCountryTotals(with_row(move held, key, mask, cells)?)
+        .ProductionCoverage(held) => .ProductionCoverage(with_row(move held, key, mask, cells)?)
+        .DockyardRepairRates(held) => .DockyardRepairRates(with_row(move held, key, mask, cells)?)
+        .LandBattles(held) => .LandBattles(with_row(move held, key, mask, cells)?)
+        .LandBattleEnds(held) => .LandBattleEnds(with_row(move held, key, mask, cells)?)
+        .NavalBattles(held) => .NavalBattles(with_row(move held, key, mask, cells)?)
+        .NavalResultObservations(held) => .NavalResultObservations(with_row(move held, key, mask, cells)?)
+        .NavalLossTotals(held) => .NavalLossTotals(with_row(move held, key, mask, cells)?)
+        .DivisionEvents(held) => .DivisionEvents(with_row(move held, key, mask, cells)?)
+        .LeaderBattles(held) => .LeaderBattles(with_row(move held, key, mask, cells)?)
+        .LeaderTraitGains(held) => .LeaderTraitGains(with_row(move held, key, mask, cells)?)
+        .PowerSpendTotals(held) => .PowerSpendTotals(with_row(move held, key, mask, cells)?)
+        .PowerItems(held) => .PowerItems(with_row(move held, key, mask, cells)?)
+        .PowerDayParts(held) => .PowerDayParts(with_row(move held, key, mask, cells)?)
+        .PowerHolds(held) => .PowerHolds(with_row(move held, key, mask, cells)?)
+        .PowerSpendCoverage(held) => .PowerSpendCoverage(with_row(move held, key, mask, cells)?)
+        .ResearchAssignments(held) => .ResearchAssignments(with_row(move held, key, mask, cells)?)
+        .ResearchCoverage(held) => .ResearchCoverage(with_row(move held, key, mask, cells)?)
+        .FactionAccountOwners(held) => .FactionAccountOwners(with_row(move held, key, mask, cells)?)
+        .PeaceOutcomes(held) => .PeaceOutcomes(with_row(move held, key, mask, cells)?)
+        .PeaceConferenceSpans(held) => .PeaceConferenceSpans(with_row(move held, key, mask, cells)?)
+        .CasualtyLifetimes(held) => .CasualtyLifetimes(with_row(move held, key, mask, cells)?)
+        .CasualtyTotals(held) => .CasualtyTotals(with_row(move held, key, mask, cells)?)
+        .OccupierTotals(held) => .OccupierTotals(with_row(move held, key, mask, cells)?)
+        .AirMissionCounts(held) => .AirMissionCounts(with_row(move held, key, mask, cells)?)
+        .AirRegionWings(held) => .AirRegionWings(with_row(move held, key, mask, cells)?)
+        .FeedEvents(held) => .FeedEvents(with_row(move held, key, mask, cells)?)
+        .ProductionTypeTotals(held) => .ProductionTypeTotals(with_row(move held, key, mask, cells)?)
+        .FeedOpenEvents(held) => .FeedOpenEvents(with_row(move held, key, mask, cells)?)
+        .FeedOpenDecisions(held) => .FeedOpenDecisions(with_row(move held, key, mask, cells)?)
+        .FeedGuarantees(held) => .FeedGuarantees(with_row(move held, key, mask, cells)?)
+        .NavalRegionControl(held) => .NavalRegionControl(with_row(move held, key, mask, cells)?)
+        .CountryNukeTotals(held) => .CountryNukeTotals(with_row(move held, key, mask, cells)?)
+        .RaidEnds(held) => .RaidEnds(with_row(move held, key, mask, cells)?)
+        .ConstructionLineEnds(held) => .ConstructionLineEnds(with_row(move held, key, mask, cells)?)
+        .AirMissionWings(held) => .AirMissionWings(with_row(move held, key, mask, cells)?)
+        .LeaderBattleTotals(held) => .LeaderBattleTotals(with_row(move held, key, mask, cells)?)
+        .LeaderTraitDates(held) => .LeaderTraitDates(with_row(move held, key, mask, cells)?)
+        .LeaderCommandSpans(held) => .LeaderCommandSpans(with_row(move held, key, mask, cells)?)
+        .LeaderCommands(held) => .LeaderCommands(with_row(move held, key, mask, cells)?)
+        .ThreatTotals(held) => .ThreatTotals(with_row(move held, key, mask, cells)?)
+        .FactionTotals(held) => .FactionTotals(with_row(move held, key, mask, cells)?)
+        .AirRegionActivity(held) => .AirRegionActivity(with_row(move held, key, mask, cells)?)
+        .AirTheatreRegions(held) => .AirTheatreRegions(with_row(move held, key, mask, cells)?)
+        .AirRegionDays(held) => .AirRegionDays(with_row(move held, key, mask, cells)?)
+        .AirOwnerDays(held) => .AirOwnerDays(with_row(move held, key, mask, cells)?)
+        .TerritoryRegionTotals(held) => .TerritoryRegionTotals(with_row(move held, key, mask, cells)?)
+        .ProducedValues(held) => .ProducedValues(with_row(move held, key, mask, cells)?)
+        .AirLossTotals(held) => .AirLossTotals(with_row(move held, key, mask, cells)?)
+        .BombingTotals(held) => .BombingTotals(with_row(move held, key, mask, cells)?)
+        .GarrisonStrengths(held) => .GarrisonStrengths(with_row(move held, key, mask, cells)?)
+        .PowerSpendDays(held) => .PowerSpendDays(with_row(move held, key, mask, cells)?)
+        .DivisionKills(held) => .DivisionKills(with_row(move held, key, mask, cells)?)
+        .PowerSpendPayments(held) => .PowerSpendPayments(with_row(move held, key, mask, cells)?)
+        .PowerSpendGains(held) => .PowerSpendGains(with_row(move held, key, mask, cells)?)
+        .ArmyGroupTotals(held) => .ArmyGroupTotals(with_row(move held, key, mask, cells)?)
+    }
+}
+
+priv fn rounded<T: record.rows.Row>(move rows: Vec<T>) -> Vec<T> fails { record.Invalid } {
+    record.rows.round_rows(mut rows)?
+    rows
+}
+
+priv fn cells_of<T: record.rows.Row>(rows: [T], row: u64, mask: u64, mut cells: record.rows.Cells) -> uint.U128 fails { record.Invalid } {
+    record.rows.Row.put_cells(rows[row], mask, mut cells)?
+    record.rows.Row.key(rows[row])
+}
+
+priv fn with_row<T: record.rows.Row>(move rows: Vec<T>, key: uint.U128, mask: u64, cells: record.rows.Cells) -> Vec<T> fails { record.Invalid } {
+    rows.push(record.rows.row_from_cells(key, mask, cells)?)
+    rows
+}
+
+@cold
+priv fn other_table() -> bool fails { record.Invalid } { fail record.Invalid { why: "table rows have different types" } }
+
+/// The structs of these rows are not written yet.
+priv fn no_rows<T>(table: Table) -> T {
+    assert false
+    no_rows(table)
+}
