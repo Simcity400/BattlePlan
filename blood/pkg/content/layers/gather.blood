@@ -146,7 +146,9 @@ priv fn gather_from(options: GatherOptions, mut book: HashBook) -> (Mount, Gathe
             let parent = folder_of(descriptor)
             let prefix = normalize_text(cut(parent, game_dir.len() + 1, parent.len()))?
             let layer = new_layer(.Builtin, prefix.clone(), .Folder(parent))
+            let read = std.crypto.sha256(whole_file(descriptor)?)
             let digest = book_file(mut book, descriptor)?
+            if digest != read { fail content.Failure.invalid("descriptor changed between parsing and hashing") }
             add_builtin(move layer, prefix, .Some((last_name(descriptor), digest)), mut own_files, mut layers, mut book)?
         }
     }
