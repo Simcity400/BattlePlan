@@ -1,7 +1,7 @@
 /// The events a country saw in an hour, in the order the game ran them.
 namespace record.tables.domains.events
 
-@derive(Eq)
+@derive(Eq, Copy)
 pub struct EventFeedCause {
     pub route: EventFeedRoute
     pub within: EventFeedRoute
