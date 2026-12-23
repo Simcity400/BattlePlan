@@ -149,6 +149,8 @@ def kind(command, arguments):
 
 
 def compiler(command, arguments, needs=None, **more):
+    if command in ELSEWHERE and os.environ.pop("BLOOD_RT_GUARD", None) and command == "test":
+        arguments = [*arguments, "--guard"]
     if command in ELSEWHERE and needs is None and not os.environ.get("HERE") and (script := setting("boat")):
         code = subprocess.call([sys.executable, script, command, *located(arguments)], cwd=TREE, env={**os.environ, **more})
         if code != 75:
