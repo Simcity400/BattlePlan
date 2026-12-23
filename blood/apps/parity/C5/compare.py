@@ -98,7 +98,11 @@ def broken(text, chance):
 
 
 def broken_stack(work, game, seed):
-    """The game with a mod that breaks many files a little; what is broken where depends only on the game's files."""
+    """The game with a mod that breaks many files a little; what is broken where depends only on the game's files.
+
+    The Rust app reads a pool file without `@` and `$` by a shortcut that takes a broken one otherwise than its own reader of
+    the game's language does (a zero byte for a blank, a key without an operator for nothing). The comment at the end of
+    such a file sends it to that reader."""
     mod, user, chance = work / f"mods/broken-{seed}", work / f"stacks/broken-{seed}", random.Random(seed)
     if user.exists():
         return
@@ -107,7 +111,7 @@ def broken_stack(work, game, seed):
             if chance.randrange(100) < share:
                 into = mod / path.relative_to(game)
                 into.parent.mkdir(parents=True, exist_ok=True)
-                into.write_bytes(broken(path.read_bytes(), chance))
+                into.write_bytes(broken(path.read_bytes(), chance) + (b"\n# $\n" if "graphic_db" in pattern else b""))
     shutil.copytree(work / "stacks/vanilla", user)
     (user / "mod").mkdir()
     (user / "mod/broken.mod").write_text(f'name="Broken"\npath="{mod.resolve().as_posix()}"\n', encoding="utf-8")
