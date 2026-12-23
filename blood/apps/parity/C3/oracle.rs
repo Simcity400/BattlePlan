@@ -1143,6 +1143,15 @@ fn rest(stack: &ResolvedLayers, out: &mut String) {
     for (line, count) in sound::Catalog::read(stack).unwrap().notes.entries() { out.push_str(&format!("sound note {count} {}\n", one_line(line))); }
     let ranges = content_reader_weather::weather::temperature_ranges(stack, |_, names| Ok(content_reader_script::modifiers::Identifiers { identifiers: names.iter().enumerate().map(|(at, name)| Ok((at != 1).then(|| format!("id_{name}")))).collect(), notes: vec!["one".into()] }));
     match ranges { Err(error) => failed(out, "ranges", &error), Ok(all) => { for x in &all.ranges { out.push_str(&format!("range {} {} {:?}\n", x.lower, x.upper, x.modifier)); } out.push_str(&format!("range notes {:?}\n", all.notes)); } }
+    match content_reader_weather::weather::temperature::read(stack) {
+        Err(error) => failed(out, "temperature", &error),
+        Ok(own) => {
+            let s = &own.settings;
+            out.push_str(&format!("temperature {} {} {} {} {} {:?}\n", s.variation, s.max_change, s.smoothing, s.change_smoothing, s.provinces_per_update, s.terrain.iter().map(|x| (x.terrain, x.value)).collect::<Vec<_>>()));
+            for (id, x) in own.provinces.iter().enumerate() { out.push_str(&format!("climate {id} {} {:?} {:?} {:?}\n", x.active, x.region, x.terrain, x.neighbours)); }
+            for (id, x) in &own.periods { out.push_str(&format!("year {id} {:?}\n", x.as_ref().map(|all| all.iter().map(|x| (x.start, x.end, x.minimum, x.maximum)).collect::<Vec<_>>()))); }
+        }
+    }
     if let Ok(rules) = content_reader_weather::weather::province_modifier_rules(stack) { for at in -110..110 { let x = at * 100_000; out.push_str(&format!("weather at {at} {:?} {:?}\n", rules.temperature_modifier(x), rules.ground_snow_modifier(x, x / 3))); } }
 }
 

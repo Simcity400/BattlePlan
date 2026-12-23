@@ -24,6 +24,8 @@ fn rest(layers: content.layers.Layers, names: content.script.key_names.KeyNames,
             out.push_str("range notes ${debug_list(all.notes)}\n")
         }
     }
+    let climate = try content.weather.temperature.read(layers, names)
+    match climate { .Ok(all) => told_climate(all, mut out), .Err(failure) => failed(mut out, "temperature", failure) }
     let rules = try content.weather.province_modifier_rules(layers)
     if rules is .Ok(known) {
         for at in -110i64..110 {
@@ -31,6 +33,17 @@ fn rest(layers: content.layers.Layers, names: content.script.key_names.KeyNames,
             out.push_str("weather at $at ${debug(known.temperature_modifier(x))} ${debug(known.ground_snow_modifier(x, x / 3))}\n")
         }
     }
+}
+fn told_climate(own: content.weather.temperature.Content, mut out: std.bytes.Bytes) {
+    let s = own.settings.clone()
+    out.push_str("temperature ${s.variation} ${s.max_change} ${s.smoothing} ${s.change_smoothing} ${s.provinces_per_update} [${std.text.join(["(${x.terrain}, ${x.value})" for x in s.terrain], ", ")}]\n")
+    for id in 0..own.provinces.len() {
+        let x = own.provinces[id].clone()
+        let area = if x.area is .Some(known) { "Some($known)" } else { "None" }
+        let terrain = match x.terrain { .Ok(known) => "Ok(${if known is .Some(index) { "Some($index)" } else { "None" }})", .Err(why) => "Err(${game.text.quoted(why)})" }
+        out.push_str("climate $id ${x.active} $area $terrain ${numbers(x.neighbours)}\n")
+    }
+    own.periods.for_each { id, x => out.push_str("year $id ${match x { .Ok(all) => "Ok([${std.text.join(["(${own.start}, ${own.end}, ${own.minimum}, ${own.maximum})" for own in all], ", ")}])", .Err(why) => "Err(${game.text.quoted(why)})" }}\n") }
 }
 /// Every name has a number but the second.
 fn looked_up(wanted: [str]) -> content.script.modifiers.Identifiers {
