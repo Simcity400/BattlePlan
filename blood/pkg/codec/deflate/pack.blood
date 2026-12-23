@@ -1,0 +1,432 @@
+namespace codec.deflate
+
+priv const WINDOW: u64 = 32_768
+priv const WINDOW_MASK: u64 = 32_767
+priv const LONGEST: u64 = 258
+/// Room for the literals and matches of one block.
+priv const NOTED: u64 = 65_536
+priv const HASH_MASK: u64 = 32_767
+/// How many places a search looks at, while its best match is short and once it is long.
+priv const PROBES: [u32; 2] = [44, 12]
+priv const ORDER: [u8; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+/// miniz_oxide's compressor at level 6, with zlib's header and checksum around it.
+pub struct Packer {
+    priv bits: BitWriter
+    priv checksum: u32
+    /// The last 32 KiB and what lies ahead; its first bytes stand once more behind its end.
+    priv window: Vec<u8>
+    /// For each place in the window the one before it with the same three bytes.
+    priv before: Vec<u16>
+    /// The latest place of three bytes.
+    priv latest: Vec<u16>
+    /// Where the bytes that aren't packed yet begin, and how many there are.
+    priv ahead_at: u64
+    priv ahead: u64
+    /// Bytes behind `ahead_at` that a match may reach.
+    priv behind: u64
+    /// Literals and matches of the open block, each eight behind a byte that tells them apart.
+    priv noted: Vec<u8>
+    priv noted_len: u64
+    priv flag_at: u64
+    priv flags_left: u32
+    /// Bytes that the open block stands for, and where they begin.
+    priv block_bytes: u64
+    priv block_at: u64
+    priv literals: Codes
+    priv distances: Codes
+    priv lengths: Codes
+    /// The match found one place earlier, which waits for a better one here.
+    priv saved_length: u64
+    priv saved_distance: u64
+    priv saved_literal: u8
+}
+
+pub fn Packer.new() -> Packer {
+    let bits = BitWriter.new(std.bytes.Bytes.new())
+    bits.put(0x9c78, 16)
+    Packer {
+        bits: move bits, checksum: 1
+        window: Vec.filled(WINDOW + LONGEST, 0), before: Vec.filled(WINDOW, 0), latest: Vec.filled(WINDOW, 0)
+        ahead_at: 0, ahead: 0, behind: 0
+        noted: Vec.filled(NOTED, 0), noted_len: 1, flag_at: 0, flags_left: 8, block_bytes: 0, block_at: 0
+        literals: Codes.new(), distances: Codes.new(), lengths: Codes.new()
+        saved_length: 0, saved_distance: 0, saved_literal: 0
+    }
+}
+
+/// Packs `data` behind what was written before.
+pub fn Packer.write(mut p: Packer, data: [u8]) {
+    p.checksum = std.compress.deflate.adler32_from(p.checksum, data)
+    p.pack(data, false)
+}
+
+/// Ends the stream and returns all of it.
+pub fn Packer.finish(move p: Packer) -> Vec<u8> {
+    p.pack([], true)
+    p.write_block(true)
+    p.bits.align()
+    let Packer { bits: BitWriter { out, .. }, checksum, .. } = move p
+    out.push_u32_be(checksum)
+    out.into_vec()
+}
+
+priv fn Packer.pack(mut p: Packer, data: [u8], ending: bool) {
+    let at: u64 = 0
+    while at < data.len() || (ending && p.ahead != 0) {
+        let count = std.num.min(data.len() - at, LONGEST - p.ahead)
+        p.take(data[at..at + count])
+        at += count
+        p.behind = std.num.min(WINDOW - p.ahead, p.behind)
+        if !ending && p.ahead < LONGEST { break }
+
+        let here = p.ahead_at & WINDOW_MASK
+        let (distance, length) = p.search(if p.saved_length != 0 { p.saved_length } else { 2 })
+        if (length == 3 && distance >= 8192) || here == distance {
+            distance = 0
+            length = 0
+        }
+        let step: u64 = 1
+        if p.saved_length != 0 {
+            if length > p.saved_length {
+                let literal = p.saved_literal
+                p.note_literal(literal)
+                if length >= 128 {
+                    p.note_match(length, distance)
+                    p.saved_length = 0
+                    step = length
+                } else {
+                    p.save(here, length, distance)
+                }
+            } else {
+                let saved = p.saved_length
+                let saved_distance = p.saved_distance
+                p.note_match(saved, saved_distance)
+                step = saved - 1
+                p.saved_length = 0
+            }
+        } else if distance == 0 {
+            let literal = p.window[here]
+            p.note_literal(literal)
+        } else if length >= 128 {
+            p.note_match(length, distance)
+            step = length
+        } else {
+            p.save(here, length, distance)
+        }
+        p.ahead_at += step
+        p.ahead -= step
+        p.behind = std.num.min(p.behind + step, WINDOW)
+        let fat = p.block_bytes > 31 * 1024 && (p.noted_len * 115) >> 7 >= p.block_bytes
+        if p.noted_len > NOTED - 8 || fat { p.write_block(false) }
+    }
+}
+
+priv fn Packer.save(mut p: Packer, here: u64, length: u64, distance: u64) {
+    p.saved_literal = p.window[here]
+    p.saved_length = length
+    p.saved_distance = distance
+}
+
+/// Puts bytes ahead into the window and enters each three of them in the table.
+priv fn Packer.take(mut p: Packer, data: [u8]) {
+    let at = p.ahead_at + p.ahead
+    for c in data {
+        let to = at & WINDOW_MASK
+        p.window[to] = c
+        if to < LONGEST - 1 { p.window[WINDOW + to] = c }
+        at += 1
+        p.ahead += 1
+        if p.ahead + p.behind >= 3 {
+            let first = at - 3
+            let from = first & WINDOW_MASK
+            let hash = (p.window[from].to_u64() << 10 ^ p.window[(first + 1) & WINDOW_MASK].to_u64() << 5 ^ c.to_u64()) & HASH_MASK
+            p.before[from] = p.latest[hash]
+            p.latest[hash] = first.to_u16()
+        }
+    }
+}
+
+/// The best match for the bytes ahead that is longer than `least`: its distance, 0 for none, and its length.
+priv fn Packer.search(p: Packer, least: u64) -> (u64, u64) {
+    let window: [u8] = p.window
+    let most = std.num.min(LONGEST, p.ahead)
+    let distance: u64 = 0
+    let length = least
+    if most <= length { return (distance, length) }
+    let here = p.ahead_at & WINDOW_MASK
+    let probe = here
+    let left = PROBES[if length < 32 { 0 } else { 1 }]
+    let ending = std.bytes.load_u16_le(window, here + length - 1)
+    let beginning = std.bytes.load_u16_le(window, here)
+    loop {
+        let from: u64 = 0
+        let found = false
+        while !found {
+            left -= 1
+            if left == 0 { return (distance, length) }
+            for _ in 0..3 {
+                let next = p.before[probe].to_u64()
+                from = p.ahead_at.wrapping_sub(next) & 0xffff
+                if next == 0 || from > p.behind { return (distance, length) }
+                probe = next & WINDOW_MASK
+                if std.bytes.load_u16_le(window, probe + length - 1) == ending {
+                    found = true
+                    break
+                }
+            }
+        }
+        if from == 0 { return (distance, length) }
+        if std.bytes.load_u16_le(window, probe) != beginning { continue }
+        let equal = equal_bytes(window, here, probe)
+        if equal >= LONGEST { return (from, most) }
+        if equal > length {
+            distance = from
+            length = std.num.min(most, equal)
+            if length >= most { return (distance, length) }
+            ending = std.bytes.load_u16_le(window, here + length - 1)
+        }
+    }
+}
+
+/// How many bytes are equal at two places that agree in their first two.
+@inline
+priv fn equal_bytes(window: [u8], a: u64, b: u64) -> u64 {
+    let at: u64 = 2
+    while at < LONGEST {
+        let differ = std.bytes.load_u64_le(window, (a + at) & WINDOW_MASK) ^ std.bytes.load_u64_le(window, (b + at) & WINDOW_MASK)
+        if differ != 0 { return at + (differ.trailing_zeros() >> 3) }
+        at += 8
+    }
+    at
+}
+
+@inline
+priv fn Packer.note(mut p: Packer, byte: u8) {
+    p.noted[p.noted_len] = byte
+    p.noted_len += 1
+}
+
+priv fn Packer.next_flag(mut p: Packer, flag: u8) {
+    p.noted[p.flag_at] = p.noted[p.flag_at] >> 1 | flag
+    p.flags_left -= 1
+    if p.flags_left == 0 {
+        p.flags_left = 8
+        p.flag_at = p.noted_len
+        p.noted_len += 1
+    }
+}
+
+priv fn Packer.note_literal(mut p: Packer, literal: u8) {
+    p.block_bytes += 1
+    p.note(literal)
+    p.next_flag(0)
+    p.literals.counts[literal.to_u64()] += 1
+}
+
+priv fn Packer.note_match(mut p: Packer, length: u64, distance: u64) {
+    p.block_bytes += length
+    let length_code = (length - 3).to_u8()
+    let distance_code = (distance - 1).to_u16()
+    p.note(length_code)
+    p.note(distance_code.to_u8())
+    p.note((distance_code >> 8).to_u8())
+    p.next_flag(0x80)
+    p.distances.counts[distance_symbol(distance_code.to_u64()).0] += 1
+    p.literals.counts[length_symbol(length_code.to_u64()).0] += 1
+}
+
+/// The symbol of a match's length less three, and how many more bits tell it exactly.
+@inline
+priv fn length_symbol(code: u64) -> (u64, u32) {
+    if code < 8 { return (257 + code, 0) }
+    if code == 255 { return (285, 0) }
+    let extra = 61 - code.leading_zeros()
+    (257 + (extra << 2) + (code >> extra), extra.to_u32())
+}
+
+/// The symbol of a distance less one, and how many more bits tell it exactly.
+@inline
+priv fn distance_symbol(code: u64) -> (u64, u32) {
+    if code < 4 { return (code, 0) }
+    let extra = 62 - code.leading_zeros()
+    ((extra << 1) + (code >> extra), extra.to_u32())
+}
+
+priv fn Packer.write_block(mut p: Packer, last: bool) {
+    if p.block_bytes > 0 || last {
+        if p.flags_left == 8 {
+            p.noted[p.flag_at] = 0
+            p.noted_len -= 1
+        } else {
+            p.noted[p.flag_at] = p.noted[p.flag_at] >> p.flags_left.to_u8()
+        }
+        p.bits.put(if last { 1 } else { 0 }, 1)
+        let from = p.bits.out.len()
+        let held = p.bits.held
+        let count = p.bits.count
+        if p.block_bytes < 48 { p.start_given() } else { p.start_fitted() }
+        p.write_noted()
+        let kept = p.ahead_at - p.block_at <= p.behind
+        if p.block_bytes > 32 && p.bits.out.len() - from + 1 >= p.block_bytes && kept {
+            p.bits.out.truncate(from)
+            p.bits.held = held
+            p.bits.count = count
+            p.write_stored()
+        }
+    }
+    std.slice.fill(mut p.literals.counts, 0)
+    std.slice.fill(mut p.distances.counts, 0)
+    p.noted_len = 1
+    p.flag_at = 0
+    p.flags_left = 8
+    p.block_at += p.block_bytes
+    p.block_bytes = 0
+}
+
+/// The block's bytes as they are.
+priv fn Packer.write_stored(mut p: Packer) {
+    p.bits.put(0, 2)
+    p.bits.align()
+    p.bits.put(p.block_bytes.to_u32() & 0xffff, 16)
+    p.bits.put(~p.block_bytes.to_u32() & 0xffff, 16)
+    let start = p.block_at & WINDOW_MASK
+    let end = (p.block_at + p.block_bytes) & WINDOW_MASK
+    if start < end {
+        p.bits.out.push_bytes(p.window[start..end])
+    } else {
+        p.bits.out.push_bytes(p.window[start..WINDOW])
+        p.bits.out.push_bytes(p.window[..end])
+    }
+}
+
+/// Begins a block with the codes that deflate names itself.
+priv fn Packer.start_given(mut p: Packer) {
+    for i in 0..288u64 { p.literals.sizes[i] = if i < 144 { 8 } else if i < 256 { 9 } else if i < 280 { 7 } else { 8 } }
+    for i in 0..32u64 { p.distances.sizes[i] = 5 }
+    p.literals.number_given(288)
+    p.distances.number_given(32)
+    p.bits.put(1, 2)
+}
+
+/// Begins a block with codes of its own, which come first.
+priv fn Packer.start_fitted(mut p: Packer) {
+    p.literals.counts[256] = 1
+    p.literals.fit(288, 15)
+    p.distances.fit(32, 15)
+    let literals: u64 = 286
+    while literals > 257 && p.literals.sizes[literals - 1] == 0 { literals -= 1 }
+    let distances: u64 = 30
+    while distances > 1 && p.distances.sizes[distances - 1] == 0 { distances -= 1 }
+    let sizes = std.bytes.Bytes.with_capacity(literals + distances)
+    sizes.push_bytes(p.literals.sizes[..literals])
+    sizes.push_bytes(p.distances.sizes[..distances])
+    std.slice.fill(mut p.lengths.counts, 0)
+    let runs = runs_of(sizes, mut p.lengths.counts)
+    p.lengths.fit(19, 7)
+    p.bits.hold(2, 2)
+    p.bits.hold(literals - 257, 5)
+    p.bits.hold(distances - 1, 5)
+    let named: u64 = 19
+    while named > 4 && p.lengths.sizes[ORDER[named - 1].to_u64()] == 0 { named -= 1 }
+    p.bits.put((named - 4).to_u32(), 4)
+    for i in 0..named { p.bits.put(p.lengths.sizes[ORDER[i].to_u64()].to_u32(), 3) }
+    let at: u64 = 0
+    while at < runs.len() {
+        let symbol = runs[at].to_u64()
+        at += 1
+        p.bits.put(p.lengths.codes[symbol].to_u32(), p.lengths.sizes[symbol].to_u32())
+        if symbol >= 16 {
+            p.bits.put(runs[at].to_u32(), if symbol == 16 { 2 } else if symbol == 17 { 3 } else { 7 })
+            at += 1
+        }
+    }
+}
+
+/// The code sizes with their repeats folded, as deflate stores them. Counts each symbol.
+priv fn runs_of(sizes: [u8], mut counts: [u16]) -> Vec<u8> {
+    let runs: Vec<u8> = []
+    let zeros: u8 = 0
+    let repeats: u8 = 0
+    let previous: u8 = 0xff
+    for size in sizes {
+        if size == 0 {
+            end_repeats(mut runs, mut counts, mut repeats, previous)
+            zeros += 1
+            if zeros == 138 { end_zeros(mut runs, mut counts, mut zeros) }
+        } else {
+            end_zeros(mut runs, mut counts, mut zeros)
+            if size != previous {
+                end_repeats(mut runs, mut counts, mut repeats, previous)
+                counts[size.to_u64()] += 1
+                runs.push(size)
+            } else {
+                repeats += 1
+                if repeats == 6 { end_repeats(mut runs, mut counts, mut repeats, previous) }
+            }
+        }
+        previous = size
+    }
+    if repeats != 0 { end_repeats(mut runs, mut counts, mut repeats, previous) } else { end_zeros(mut runs, mut counts, mut zeros) }
+    runs
+}
+
+priv fn end_repeats(mut runs: Vec<u8>, mut counts: [u16], mut repeats: u8, size: u8) {
+    if repeats == 0 { return }
+    if repeats < 3 {
+        counts[size.to_u64()] += repeats.to_u16()
+        for _ in 0..repeats { runs.push(size) }
+    } else {
+        counts[16] += 1
+        runs.push(16)
+        runs.push(repeats - 3)
+    }
+    repeats = 0
+}
+
+priv fn end_zeros(mut runs: Vec<u8>, mut counts: [u16], mut zeros: u8) {
+    if zeros == 0 { return }
+    if zeros < 3 {
+        counts[0] += zeros.to_u16()
+        for _ in 0..zeros { runs.push(0) }
+    } else if zeros <= 10 {
+        counts[17] += 1
+        runs.push(17)
+        runs.push(zeros - 3)
+    } else {
+        counts[18] += 1
+        runs.push(18)
+        runs.push(zeros - 11)
+    }
+    zeros = 0
+}
+
+/// The block's literals and matches in its codes, and the mark of its end.
+priv fn Packer.write_noted(mut p: Packer) {
+    let at: u64 = 0
+    let flags: u32 = 1
+    while at < p.noted_len {
+        if flags == 1 {
+            flags = p.noted[at].to_u32() | 0x100
+            at += 1
+        }
+        if flags & 1 == 1 {
+            let length = p.noted[at].to_u64()
+            let distance = std.bytes.load_u16_le(p.noted, at + 1).to_u64()
+            at += 3
+            let (length_code, length_extra) = length_symbol(length)
+            p.bits.hold(p.literals.codes[length_code].to_u64(), p.literals.sizes[length_code].to_u32())
+            p.bits.hold(length & ((1u64 << length_extra.to_u64()) - 1), length_extra)
+            let (distance_code, distance_extra) = distance_symbol(distance)
+            p.bits.hold(p.distances.codes[distance_code].to_u64(), p.distances.sizes[distance_code].to_u32())
+            p.bits.hold(distance & ((1u64 << distance_extra.to_u64()) - 1), distance_extra)
+        } else {
+            let literal = p.noted[at].to_u64()
+            at += 1
+            p.bits.hold(p.literals.codes[literal].to_u64(), p.literals.sizes[literal].to_u32())
+        }
+        flags >>= 1
+        p.bits.write()
+    }
+    p.bits.put(p.literals.codes[256].to_u32(), p.literals.sizes[256].to_u32())
+}

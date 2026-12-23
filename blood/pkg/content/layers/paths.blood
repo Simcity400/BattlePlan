@@ -1,0 +1,129 @@
+/// Paths below the top of a layer, and which of them belong to a recording's content identity.
+namespace content.layers
+
+/// The one policy there is. A recording names the policy its hashes follow.
+pub const COVERAGE_POLICY: u32 = 1
+
+priv const COVERED: [str; 13] = [
+    "map", "common", "history", "events", "localisation", "interface", "gfx/flags", "gfx/interface", "gfx/texticons", "gfx/leaders", "gfx/fonts",
+    "gfx/fx", "gfx/posteffect_volumes.txt",
+]
+/// Folders that never count, wherever they lie.
+priv const NEVER: [str; 9] = ["music", "sound", "video", "videos", "loadingscreens", "loading_screens", "launcher", "crash_reporter", "logs"]
+
+/// Whether the path is the folder or lies in it. Both in small letters.
+priv fn below(path: [u8], folder: [u8]) -> bool { std.bytes.starts_with(path, folder) && (path.len() == folder.len() || path[folder.len()] == '/') }
+
+/// Whether the file is part of the recording's content identity.
+pub fn covered(path: [u8]) -> bool { covered_lower(content.parser.lower(path)) }
+priv fn covered_lower(lower: [u8]) -> bool {
+    let rooted = below(lower, "gfx") && (std.bytes.ends_with(lower, ".asset") || std.bytes.ends_with(lower, ".gfx"))
+    for root in COVERED { rooted = rooted || below(lower, root) }
+    if !rooted { return false }
+    let from: u64 = 0
+    while from <= lower.len() {
+        let to = std.bytes.find_byte(lower, from, lower.len(), '/')
+        for name in NEVER { if content.parser.same_word(lower[from..to], name) { return false } }
+        from = to + 1
+    }
+    true
+}
+
+/// Whether a `replace_path` hides the file: it hides what lies directly in the folder, nothing deeper.
+/// Both in small letters.
+priv fn hidden_by(lower: [u8], replaced: [u8]) -> bool {
+    let from = replaced.len() + 1
+    lower.len() > from && lower[replaced.len()] == '/' && std.bytes.starts_with(lower, replaced) && std.bytes.find_byte(lower, from, lower.len(), '/') == lower.len()
+}
+
+/// A path as a layer keeps it: `/` between its parts and nothing that leaves the layer.
+pub fn normalize_path(path: [u8]) -> Vec<u8> fails { content.Failure } {
+    let out: Vec<u8> = Vec.with_capacity(path.len())
+    for byte in path { out.push(if byte == '\\' { '/' } else { byte }) }
+    let from: u64 = 0
+    let sound = out.len() > 0
+    while from <= out.len() && sound {
+        let to = std.bytes.find_byte(out, from, out.len(), '/')
+        let part = out[from..to]
+        sound = part.len() > 0 && !(part == b"." || part == b"..") && std.bytes.find_byte(part, 0, part.len(), ':') == part.len() && !holds_control(part)
+        from = to + 1
+    }
+    if !sound {
+        let why = "unsafe layer path: "
+        content.push_quoted(mut why, display(out))
+        fail content.Failure.invalid(why)
+    }
+    out
+}
+priv fn holds_control(part: [u8]) -> bool {
+    let text = std.text.from_utf8_slice(part) catch { std.Malformed {} => {
+        for byte in part { if byte < 32 || byte == 127 { return true } }
+        return false
+    } }
+    for c in text.chars() { if c < 32 || c >= 127 && c < 160 { return true } }
+    false
+}
+priv fn normalize_text(path: str) -> str fails { content.Failure } { std.text.from_utf8_lossy(normalize_path(path)?) }
+
+/// A request as the game's file system takes it, or nothing for one it refuses.
+pub fn sanitize(request: [u8]) -> Option<Vec<u8>> {
+    let request = content.parser.c_string(request)
+    let start: u64 = 0
+    while start < request.len() && request[start] == '/' { start += 1 }
+    let rest = request[start..]
+    if rest == b"." || rest == b".." { return .None }
+    let out: Vec<u8> = Vec.with_capacity(rest.len())
+    let part: u64 = 0
+    let at: u64 = 0
+    while at < rest.len() {
+        let byte = rest[at]
+        at += 1
+        if byte is ':' | '\\' { return .None }
+        if byte != '/' {
+            out.push(byte)
+            continue
+        }
+        if out[part..] == b"." || out[part..] == b".." { return .None }
+        while at < rest.len() && rest[at] == '/' { at += 1 }
+        if at == rest.len() { break }
+        out.push('/')
+        part = out.len()
+    }
+    .Some(out)
+}
+
+/// Whether the name could be a file of a folder.
+priv fn names_file(path: [u8]) -> bool {
+    let from = path.len()
+    while from > 0 && path[from - 1] != '/' { from -= 1 }
+    let name = path[from..]
+    path.len() > 0 && !(name == b"." || name == b"..")
+}
+
+/// A folder and a name in it, as this system writes paths.
+priv fn joined(folder: str, name: str) -> str {
+    let mark = if std.os.target() is .Windows { "\\" } else { "/" }
+    let out = folder.clone()
+    if !(folder.ends_with(mark) || folder.ends_with("/")) { out.push(mark) }
+    out.push(if mark == "\\" { name.replace("/", "\\") } else { name.clone() })
+    out
+}
+priv fn cut(text: str, from: u64, to: u64) -> str {
+    let part: view str = text[from..to]
+    part.to_owned()
+}
+/// The part of a path behind its last separator.
+priv fn last_name(path: str) -> str {
+    let bytes: [u8] = path
+    let from = bytes.len()
+    while from > 0 && !(bytes[from - 1] is '/' | '\\') { from -= 1 }
+    let name: view str = path[from..]
+    name.to_owned()
+}
+/// The folder a path lies in, empty for a bare name.
+priv fn folder_of(path: str) -> str {
+    let name = last_name(path)
+    if name.len() == path.len() { "" } else { cut(path, 0, path.len() - name.len() - 1) }
+}
+/// A path as a person writes it: Windows' mark for long paths is no part of it.
+priv fn plain(path: str) -> str { if path.starts_with("\\\\?\\") { cut(path, 4, path.len()) } else { path.clone() } }

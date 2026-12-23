@@ -2,6 +2,10 @@
 /// earlier one. A `Mount` owns the stack; a `Layers` is the small value everybody reads through.
 namespace content.layers
 
+/// As `ResolveOptions`, and the order of the DLC if the game has told it.
+@derive(Eq, Default)
+pub struct GatherOptions { pub game_dir: str, pub user_dir: str, pub cache_dir: str, pub dlc_order: Option<Vec<str>> }
+
 /// Where the game, the player's own folder and the app's cache lie. An empty folder means none.
 @derive(Eq, Default)
 pub struct ResolveOptions { pub game_dir: str, pub user_dir: str, pub cache_dir: str }
@@ -49,10 +53,10 @@ pub fn Layers.strictly(layers: Layers) -> Layers from { layers } { Layers { stri
 
 /// The stack artwork is read from: with the visual mods, if any are shown.
 pub fn Layers.presentation(layers: Layers) -> Layers from { layers } {
-    if layers.sees == .Recorded && layers.mount.shown is .Some(_) { Layers { sees: .Presentation, ..layers } } else { layers }
+    if layers.sees == .Recorded && layers.mount.shown.len() > 0 { Layers { sees: .Presentation, ..layers } } else { layers }
 }
 pub fn Layers.presentation_defines(layers: Layers) -> Option<Layers> from { layers } {
-    if layers.sees == .Recorded && layers.mount.shown_defines is .Some(_) { .Some(Layers { sees: .PresentationDefines, ..layers }) } else { .None }
+    if layers.sees == .Recorded && layers.mount.shown_defines.len() > 0 { .Some(Layers { sees: .PresentationDefines, ..layers }) } else { .None }
 }
 pub fn Layers.recorded_only(layers: Layers) -> Layers from { layers } {
     if layers.sees == .Recorded { Layers { sees: .RecordedOnly, ..layers } } else { layers }

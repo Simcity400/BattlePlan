@@ -15,18 +15,40 @@ pub struct Layer {
     pub visual_mod_name: Option<str>
     /// Why the game did not prove that it loaded this layer.
     pub unproven: Option<str>
+    /// Why nothing of the layer may be read, for one that is recorded and could not be found or read.
+    pub withheld: Option<str>
+    priv inventory: Inventory
+    /// The digest of the descriptor that counts: for a mod only what it says to the game, not where it lies.
+    priv descriptor_digest: Option<[u8; 32]>
 }
-pub fn Layer.name(layer: Layer) -> view str from { layer } { if layer.display_name is .Some(name) { name } else if layer.visual_mod_name is .Some(name) { name } else { layer.id } }
+priv fn new_layer(role: LayerRole, move id: str, move source: LayerSource) -> Layer {
+    Layer { role, id, source, descriptor: .None, replace_paths: [], display_name: .None, art_unmounted: .None, visual_mod_name: .None, unproven: .None, withheld: .None, inventory: empty_inventory(), descriptor_digest: .None }
+}
+/// How the layer is called when a person reads it.
+pub fn Layer.name(layer: Layer) -> str { layer.display_name.clone() ?? (layer.visual_mod_name.clone() ?? layer.id.clone()) }
+/// Its folder or archive.
+pub fn Layer.path(layer: Layer) -> str { match layer.source { .Folder(path) => path.clone(), .Archive(path) => path.clone() } }
+pub fn Layer.is_overlay(layer: Layer) -> bool { layer.visual_mod_name is .Some(_) }
 
 /// Which layers a stack has, by their place in `Mount.layers`, from the bottom.
-pub struct Stack { pub at: Vec<u64> }
+pub struct Stack {
+    pub at: Vec<u64>
+    /// Every file that can be seen, by its path in small letters: the place in `at` that answers, and the
+    /// path as that layer writes it.
+    priv effective: Vec<Seen>
+    priv context: [u8; 32]
+}
+priv struct Seen { lower: Vec<u8>, layer: u64, member: u64 }
 
 pub linear struct Mount {
     pub layers: Vec<Layer>
     pub recorded: Stack
-    pub shown: Option<Stack>
-    pub shown_defines: Option<Stack>
+    /// With the visual mods, if any are shown; and with their defines. At most one each.
+    pub shown: Vec<Stack>
+    pub shown_defines: Vec<Stack>
     pub notes: Notebook
+    /// Readers may read files outside the identity; each is noted.
+    pub reports_uncovered: bool
     /// What the installation has otherwise than the recording, and other lines for a person.
     pub changed: Vec<ChangedLayer>
     pub lines: Vec<str>
@@ -43,13 +65,10 @@ pub fn ChangedLayer.text(changed: ChangedLayer) -> str { "${changed.kind} ${chan
 
 @derive(Eq)
 pub enum GameExecutable { Windows(str), Native(str) }
-pub fn GameExecutable.find(game_dir: str) -> Option<GameExecutable> needs { std.sys.Fs } { sys.missing() }
-
-/// Folders as layers, the last on top, each with the paths it replaces. For tests and comparisons.
-pub fn Mount.from_folders(folders: [(str, Vec<str>)]) -> Mount needs { content.Reading } fails { content.Failure } { sys.missing() }
-
-pub fn covered(path: [u8]) -> bool { sys.missing() }
-/// A path as a layer keeps it: `/` between its parts and nothing that leaves the layer.
-pub fn normalize_path(path: [u8]) -> Vec<u8> fails { content.Failure } { sys.missing() }
-/// A request as the game's file system takes it, or nothing for one it refuses.
-pub fn sanitize(request: [u8]) -> Option<Vec<u8>> { sys.missing() }
+/// The executable that lies in the folder. The one for Windows comes first.
+pub fn GameExecutable.find(game_dir: str) -> Option<GameExecutable> needs { std.sys.Fs } {
+    let windows = joined(game_dir, "hoi4.exe")
+    if is_file(windows) { return .Some(.Windows(windows)) }
+    let native = joined(game_dir, "hoi4")
+    if !(std.os.target() is .Windows) && is_file(native) { .Some(.Native(native)) } else { .None }
+}

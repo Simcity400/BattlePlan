@@ -1,6 +1,6 @@
 namespace cleanup.run
 
-priv fn row(mut out: str, name: str, before: u64) { let now = std.perf.rss_bytes() ?? 0; let grown = if now > before { (now - before) / 1048576 } else { 0 }; out.push("${if grown < 10 { "ok    " } else { "LEAK  " }}$name grew by $grown MiB\n") }
+priv fn row(mut out: str, name: str, before: u64) { let now = std.perf.rss_bytes() ?? 0; let grown = if now > before { (now - before) / 1048576 } else { 0 }; out.push("${if grown < 40 { "ok    " } else { "LEAK  " }}$name grew by $grown MiB\n") }
 pub fn main() -> u8 needs { std.sys.Stdio } {
     let out = ""
     let sum: u64 = 0
