@@ -1,20 +1,96 @@
+/// A design of equipment, `CEquipmentVariant`: the list of all designs, and what each one is called and made of.
 namespace engine.equipment
 
 @derive(Copy)
 pub struct EquipmentVariant {}
 
-pub const EquipmentVariant.CLASSIFIER_FLAGS: engine.memory.Field<EquipmentVariant, u64> = engine.memory.Field { offset: 0x408 }
-pub const EquipmentVariant.CREATOR_LINK: engine.memory.Field<EquipmentVariant, engine.memory.Place> = engine.memory.Field { offset: 0x1c }
-pub const EquipmentVariant.DEFINITION: engine.memory.Field<EquipmentVariant, u64> = engine.memory.Field { offset: 0x3f0 }
-pub const EquipmentVariant.EQUIPMENT_TOKEN: engine.memory.Field<EquipmentVariant, u32> = engine.memory.Field { offset: 0x18 }
-pub const EquipmentVariant.MODULES: engine.memory.Field<EquipmentVariant, engine.memory.List> = engine.memory.Field { offset: 0xb0 }
-pub const EquipmentVariant.ORIGIN_LINK: engine.memory.Field<EquipmentVariant, i32> = engine.memory.Field { offset: 0x20 }
-pub fn EquipmentVariant.stat_lanes() -> [StatLane; 10] { sys.missing() }
-pub const EquipmentVariant.STAT_LANE_COUNT: u64 = 10
 pub const EquipmentVariant.TYPE: engine.memory.Field<EquipmentVariant, u64> = engine.memory.Field { offset: 0x8 }
+pub const EquipmentVariant.EQUIPMENT_TOKEN: engine.memory.Field<EquipmentVariant, u32> = engine.memory.Field { offset: 0x18 }
+pub const EquipmentVariant.CREATOR_LINK: engine.memory.Field<EquipmentVariant, u32> = engine.memory.Field { offset: 0x1c }
+pub const EquipmentVariant.ORIGIN_LINK: engine.memory.Field<EquipmentVariant, i32> = engine.memory.Field { offset: 0x20 }
+pub const EquipmentVariant.APPEND_VARIANT_NAME: engine.memory.Field<EquipmentVariant, u8> = engine.memory.Field { offset: 0x24 }
+pub const EquipmentVariant.DISPLAY_NAME: engine.memory.Field<EquipmentVariant, engine.memory.Text> = engine.memory.Field { offset: 0x28 }
+pub const EquipmentVariant.VARIANT_NAME: engine.memory.Field<EquipmentVariant, engine.memory.Text> = engine.memory.Field { offset: 0x48 }
 pub const EquipmentVariant.UPGRADES: engine.memory.Field<EquipmentVariant, engine.memory.List> = engine.memory.Field { offset: 0x68 }
+pub const EquipmentVariant.MODULES: engine.memory.Field<EquipmentVariant, engine.memory.List> = engine.memory.Field { offset: 0xb0 }
+pub const EquipmentVariant.BONUS_SOURCES: engine.memory.Field<EquipmentVariant, engine.memory.List> = engine.memory.Field { offset: 0xd0 }
+pub const EquipmentVariant.NAMED_BONUSES: engine.memory.Field<EquipmentVariant, engine.memory.List> = engine.memory.Field { offset: 0xe8 }
+/// The figures of the design, one for each number of `game.values.native.equipment_variant.STAT_COUNT`.
+pub const EquipmentVariant.STATS: engine.memory.Field<EquipmentVariant, engine.memory.Place> = engine.memory.Field { offset: 0x100 }
+/// From here on Postern 1.20.2 moved every field. Read them through `exe.sites.after_strength`.
+pub const EquipmentVariant.MAXIMUM_SPEED_STAT: engine.memory.Field<EquipmentVariant, i64> = engine.memory.Field { offset: 0x2f0 }
+pub const EquipmentVariant.DEFINITION: engine.memory.Field<EquipmentVariant, u64> = engine.memory.Field { offset: 0x3f0 }
+pub const EquipmentVariant.CLASSIFIER_FLAGS: engine.memory.Field<EquipmentVariant, u64> = engine.memory.Field { offset: 0x408 }
+pub const EquipmentVariant.MISSION_MASK: engine.memory.Field<EquipmentVariant, u32> = engine.memory.Field { offset: 0x410 }
 pub const EquipmentVariant.VERSION: engine.memory.Field<EquipmentVariant, u8> = engine.memory.Field { offset: 0x41c }
+pub const EquipmentVariant.OBSOLETE: engine.memory.Field<EquipmentVariant, u8> = engine.memory.Field { offset: 0x424 }
+pub const EquipmentVariant.EXPLICIT_ENTITY: engine.memory.Field<EquipmentVariant, engine.memory.Text> = engine.memory.Field { offset: 0x430 }
+pub const EquipmentVariant.ICON_OVERRIDE_ACTIVE: engine.memory.Field<EquipmentVariant, u8> = engine.memory.Field { offset: 0x450 }
+pub const EquipmentVariant.ICON_OVERRIDE_KIND: engine.memory.Field<EquipmentVariant, u32> = engine.memory.Field { offset: 0x454 }
+pub const EquipmentVariant.ICON_OVERRIDE_TOKEN: engine.memory.Field<EquipmentVariant, engine.memory.Text> = engine.memory.Field { offset: 0x458 }
 
+/// Bits of the classifier flags.
+pub const EquipmentVariant.CONVOY_CLASSIFIER_MASK: u64 = 1
+pub const EquipmentVariant.CAPITAL_SHIP_CLASSIFIER_MASK: u64 = 0x40
+pub const EquipmentVariant.FLOATING_HARBOR_CLASSIFIER_MASK: u64 = 0x200
+
+/// So many designs are looked at together.
+priv const VARIANT_BATCH: u64 = 64
+
+/// A design in the game's list of all designs.
+@derive(Copy, Eq)
+pub struct RegistryRow { pub id: u64, priv address: u64 }
+
+pub fn RegistryRow.read(pointer: u64) -> RegistryRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return refuse("variant pointer is null")? }
+    RegistryRow { id: EquipmentVariantIdentity.identity(pointer)?, address: pointer }
+}
+pub fn RegistryRow.pointer(row: RegistryRow) -> u64 { row.address }
+
+priv const VARIANT_HEAD: engine.memory.Shape<EquipmentVariant> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 16 }])
+
+/// Pushes every design of the game, in the order of its list.
+pub fn EquipmentVariant.walk_registry(game_state: u64, mut output: Vec<RegistryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let singleton = need(exe.sites.at(engine.world.GameState.SINGLETON_RVA), "variant registry module address overflow")?
+    if game_state == 0 || engine.memory.read<u64>(singleton) != .Some(game_state) { return refuse("variant registry game state unreadable or changed")? }
+    let at = need(plus(game_state, engine.world.GameState.EQUIPMENT_VARIANTS.offset), "variant address overflow")?
+    let variants = need(engine.memory.List.read(at, 8), "variant registry array unreadable or invalid")?
+    let expected = need(exe.sites.at(EquipmentVariantIdentity.VTABLE_RVA), "variant module address overflow")?
+    let page: [u8; 512] = [0; 512]
+    let first: u32 = 0
+    while first < variants.count {
+        let count = std.num.min((variants.count - first).to_u64(), VARIANT_BATCH)
+        fill(need(variants.element(first, 8), "variant registry array address overflow")?, mut page[..count * 8], "variant registry pointers unreadable")?
+        let pointers = [std.bytes.load_u64_le(page, i * 8) for i in 0..count]
+        if pointers.contains(0) { return refuse("variant registry pointer null or invalid")? }
+        let heads = engine.memory.gather(move pointers, VARIANT_HEAD)
+        for i in 0..count {
+            let head: [u8; 16] = [0; 16]
+            sys.bytes.copy(mut head, need(heads.bytes(i, 0, 16), "variant identity unreadable")?)
+            output.push(RegistryRow { id: EquipmentVariantIdentity.identity_from_header(expected, head)?, address: heads.object(i).address })
+        }
+        first += count.to_u32()
+    }
+}
+
+@derive(Copy, Eq, Default)
+pub struct EquipmentVariantRow {
+    pub id: u64
+    pub equipment_token: u32
+    pub archetype_token: u32
+    pub creator_link: u32
+    pub origin_link: u32
+    pub append_variant_name: u8
+    pub obsolete: u8
+    pub classifier_flags: u64
+    pub mission_mask: u32
+}
+
+@derive(Copy, Eq, Default)
+pub struct TextSpan { pub start: u64, pub len: u64 }
+
+/// A design as it is recorded. `D` is what the caller makes of its inner state. The pointers are there only for a design
+/// whose state was read anew.
 pub struct DefinitionRow<D> {
     pub identity: EquipmentVariantRow
     pub archetype_pointer: u64
@@ -31,72 +107,231 @@ pub struct DefinitionRow<D> {
 }
 
 @derive(Eq)
-pub struct EquipmentVariantOrganisation { pub author: u64, pub trait_count: i32, pub bonuses: Vec<game.values.equipment.OrganisationBonus> }
-
-@derive(Copy, Eq)
-pub struct EquipmentVariantRow {
-    pub id: u64
-    pub equipment_token: u32
-    pub archetype_token: u32
-    pub creator_link: u32
-    pub origin_link: u32
-    pub append_variant_name: u8
-    pub obsolete: u8
-    pub classifier_flags: u64
-    pub mission_mask: u32
-}
-
-@derive(Copy, Eq)
-pub struct QuietToken { pub epoch: u64, pub revision: u64, pub world_epoch: u64, pub world_revision: u64 }
-
-pub struct RegistryRow { pub id: u64 }
-
-@derive(Eq)
-pub struct StatLane { pub stat_index: u64, pub offset: u64, pub name: str, pub mismatch_reason: str }
-
-@derive(Eq)
-pub struct StatsRow { pub variant: u64, pub values: [Option<i64>; 10], pub organisation: EquipmentVariantOrganisation }
-
-@derive(Eq)
 pub struct TextOutcome { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
 
-@derive(Copy, Eq)
-pub struct TextSpan { pub start: u64, pub len: u64 }
-
-@derive(Eq)
-pub struct VariantStatFingerprint {
-    pub upgrades: u32
-    pub modules: u32
-    pub bonus_sources: u32
-    pub named_bonuses: u32
-    pub org_bonuses: u32
-    pub resource_build_cost: Option<i64>
-    pub definition: u64
-    pub classifier_flags: u64
-    pub equipment_token: u32
-    pub dlc_mask: Option<u32>
-    pub thrust_factor: Option<i64>
+/// The pieces of a design that every pass reads, each with the reason when it cannot be read.
+priv const DEFINITION_PARTS: [engine.memory.Part; 8] = [
+    engine.memory.Part { from: 0x18, length: 13 }
+    engine.memory.Part { from: 0x3f0, length: 8 }
+    engine.memory.Part { from: 0x424, length: 1 }
+    engine.memory.Part { from: 0x408, length: 12 }
+    engine.memory.Part { from: 0x28, length: 64 }
+    engine.memory.Part { from: 0x430, length: 32 }
+    engine.memory.Part { from: 0x450, length: 0x28 }
+    engine.memory.Part { from: 0x41c, length: 1 }
+]
+priv fn definition_reason(part: u64) -> str {
+    match part {
+        0 => "variant identity fields unreadable"
+        1 => "variant equipment definition unreadable or null"
+        2 => "variant obsolete byte unreadable"
+        3 => "variant classifier flags or mission mask unreadable"
+        4 => "variant string headers unreadable"
+        5 => "variant explicit entity header unreadable"
+        6 => "variant icon entry unreadable"
+        7 => "variant version byte unreadable"
+        _ => "variant design fields unreadable"
+    }
 }
 
-@derive(Copy, Eq)
-pub struct VerifiedStat { pub variant_id: u64, pub classifier_flags: u64, pub value: i64 }
+/// The parts as Postern 1.20.2 has them: whatever lies at `inserted` or behind it is 8 bytes further on.
+priv fn behind(parts: [engine.memory.Part], inserted: u64) -> Vec<engine.memory.Part> { [if part.from >= inserted { engine.memory.Part { from: part.from + 8, length: part.length } } else { part } for part in parts] }
+priv fn shape_of<Of>(parts: [engine.memory.Part], inserted: u64) -> PosternLayout<Of> {
+    let stride: u64 = 0
+    for part in parts { stride += part.length }
+    PosternLayout.new(parts, behind(parts, inserted), stride)
+}
+priv const DEFINITION_SHAPE: PosternLayout<EquipmentVariant> = shape_of(DEFINITION_PARTS, 0x2f0)
+priv const TYPE_SHAPE: PosternLayout<EquipmentType> = shape_of([engine.memory.Part { from: 0, length: 12 }, engine.memory.Part { from: 0x538, length: 8 }], 0x338)
+priv const TYPE_HEAD: engine.memory.Shape<EquipmentType> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 12 }])
 
-pub trait StatWitness {
-    fn quiet(own: Self) -> QuietToken fails { engine.memory.Refused } { sys.missing() }
-    fn record_withheld(mut own: Self, lane: u64, reason: str) { sys.missing() }
+/// Why a design could not be copied: the first of its parts that cannot be read.
+priv fn unreadable_part(variant: u64) -> str needs { engine.memory.Game } {
+    let bytes: [u8; 64] = [0; 64]
+    for i in 0..DEFINITION_PARTS.len() {
+        let part = DEFINITION_PARTS[i]
+        let from = if part.from >= EquipmentVariant.MAXIMUM_SPEED_STAT.offset { exe.sites.after_strength(part.from) } else { part.from }
+        if !engine.memory.read_bytes(variant.wrapping_add(from), mut bytes[..part.length]) { return definition_reason(i) }
+    }
+    definition_reason(DEFINITION_PARTS.len())
 }
 
-pub trait OrganisationCarry {
-    fn fresh(mut own: Self, index: u64, source: RegistryRow) -> bool fails { engine.memory.Refused }
-    fn read(mut own: Self, index: u64, source: RegistryRow) { sys.missing() }
-    fn stats_carried(mut own: Self, source_index: u64, source: RegistryRow, before: QuietToken, move fingerprint: VariantStatFingerprint, raw: [i64; 10], readable: [bool; 10]) -> Option<([Option<i64>; 10], [Option<str>; 10])> { sys.missing() }
-    fn remember_stats(mut own: Self, index: u64, source: RegistryRow, move fingerprint: VariantStatFingerprint, raw: [i64; 10], readable: [bool; 10], values: [Option<i64>; 10], refusals: [Option<str>; 10]) { sys.missing() }
+/// Pushes the definitions of these designs, and their names onto `bytes`. `carry` gives the inner state of a design that
+/// is known from the hour before; of any other the state is read, and `map` makes a `D` of it.
+pub fn EquipmentVariant.walk_definitions_carried<D: std.Default>(variants: [RegistryRow], mut output: Vec<DefinitionRow<D>>, mut bytes: Vec<u8>, carry: (RegistryRow) -> Option<D> fails E, map: (move game.values.equipment.VariantDesignState<game.values.equipment.VariantBonusSource>) -> D fails E) -> TextOutcome needs { engine.memory.Game } fails { E } {
+    let rows_before = output.len()
+    let bytes_before = bytes.len()
+    let refused: Option<str> = .None
+    let references = ScopedResolver.new()
+    let first: u64 = 0
+    while first < variants.len() && refused.is_none() {
+        let sources = variants[first..std.num.min(first + VARIANT_BATCH, variants.len())]
+        let carried: Vec<Option<D>> = []
+        let wanted: Vec<bool> = []
+        for source in sources {
+            let known = carry(source)?
+            wanted.push(known.is_none())
+            carried.push(move known)
+        }
+        let batch = gather_definitions(sources, wanted)
+        let i: u64 = 0
+        for known in move carried {
+            let read = try push_definition(sources[i], i, batch, mut bytes)
+            if read is .Err(reason) {
+                refused = .Some(reason.why.clone())
+                break
+            }
+            let .Ok(row) = move read else { break }
+            if move known is .Some(design) {
+                output.push(row.with_design(.None, .None, move design))
+                i += 1
+                continue
+            }
+            let state = try read_design(sources[i].address, batch.designs, batch.design_rows[i], mut references)
+            if state is .Err(reason) {
+                refused = .Some(reason.why.clone())
+                break
+            }
+            let .Ok((design, organisation, links)) = move state else { break }
+            output.push(row.with_design(organisation, .Some(move links), map(move design)?))
+            i += 1
+        }
+        first += sources.len()
+    }
+    if refused is .Some(why) {
+        output.truncate(rows_before)
+        bytes.truncate(bytes_before)
+        return TextOutcome { outcome: .Unavailable(why.clone()), bytes_len: 0, required_bytes: 0 }
+    }
+    TextOutcome { outcome: .Rows(output.len() - rows_before), bytes_len: bytes.len() - bytes_before, required_bytes: bytes.len() - bytes_before }
 }
 
-pub fn EquipmentVariant.verified_cached_stat<A: StatWitness>(variant: u64, lane: u64, witness: A) -> VerifiedStat needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentVariant.walk_definitions_carried<D: std.Default>(variants: [RegistryRow], mut output: Vec<DefinitionRow<D>>, mut bytes: Vec<u8>, carry: (RegistryRow) -> Option<D> fails E, map: (game.values.equipment.VariantDesignState<game.values.equipment.VariantBonusSource>) -> D fails E) -> TextOutcome needs { engine.memory.Game } fails { E } { sys.missing() }
-pub fn EquipmentVariant.walk_registry(game_state: u64, mut output: Vec<RegistryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentVariant.walk_stats_carried<A: OrganisationCarry, B: StatWitness>(variants: [RegistryRow], mut output: Vec<StatsRow>, mut carry: A, mut witness: B) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn QuietToken.new(epoch: u64, revision: u64) -> QuietToken { sys.missing() }
-pub fn RegistryRow.read(pointer: u64) -> RegistryRow needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn RegistryRow.pointer(move row: RegistryRow) -> u64 { sys.missing() }
+/// What was copied of up to 64 designs, of their kinds and of the kinds' archetypes. `design_rows` says which row of
+/// `designs` belongs to a design whose inner state is wanted.
+priv struct DefinitionBatch {
+    variants: engine.memory.Gathered<EquipmentVariant>
+    kinds: engine.memory.Gathered<EquipmentType>
+    archetypes: engine.memory.Gathered<EquipmentType>
+    designs: engine.memory.Gathered<EquipmentVariant>
+    design_rows: Vec<u64>
+}
+
+priv fn gather_definitions(sources: [RegistryRow], wanted: [bool]) -> DefinitionBatch needs { engine.memory.Game } {
+    let variants = engine.memory.gather([source.address for source in sources], DEFINITION_SHAPE.current())
+    let deep: Vec<u64> = []
+    let design_rows: Vec<u64> = []
+    for i in 0..sources.len() {
+        design_rows.push(deep.len())
+        if wanted[i] { deep.push(sources[i].address) }
+    }
+    let designs = engine.memory.gather(move deep, DESIGN_SHAPE.current())
+    let definition = moved(EquipmentVariant.DEFINITION)
+    let kinds = engine.memory.gather([variants.get(i, definition) ?? 0 for i in 0..sources.len()], TYPE_SHAPE.current())
+    let archetype = moved(EquipmentType.ARCHETYPE)
+    let archetypes = engine.memory.gather([kinds.get(i, archetype) ?? 0 for i in 0..sources.len()], TYPE_HEAD)
+    DefinitionBatch { variants: move variants, kinds: move kinds, archetypes: move archetypes, designs: move designs, design_rows: move design_rows }
+}
+
+/// A definition without its inner state.
+priv struct BareDefinition { identity: EquipmentVariantRow, archetype_pointer: u64, names: [TextSpan; 4], icon_active: u8, icon_kind: u32, version: u8 }
+
+priv fn BareDefinition.with_design<D>(row: BareDefinition, organisation_pointer: Option<u64>, move source_links: Option<DesignSourceLinks>, move design: D) -> DefinitionRow<D> {
+    DefinitionRow {
+        identity: row.identity
+        archetype_pointer: row.archetype_pointer
+        organisation_pointer
+        source_links: move source_links
+        display_name: row.names[0]
+        variant_name: row.names[1]
+        explicit_entity: row.names[2]
+        icon_active: row.icon_active
+        icon_kind: row.icon_kind
+        icon: row.names[3]
+        version: row.version
+        design: move design
+    }
+}
+
+/// Whether the bytes begin with the method table of a kind of equipment.
+priv fn is_type_head(head: [u8]) -> bool needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    let unknown = "equipment module address overflow"
+    let table = std.bytes.load_u64_le(head, 0)
+    table == need(exe.sites.at(EquipmentType.VTABLE_RVA), unknown)? || table == need(exe.sites.at(EquipmentType.NULL_VTABLE_RVA), unknown)?
+}
+
+priv fn push_definition(source: RegistryRow, i: u64, batch: DefinitionBatch, mut bytes: Vec<u8>) -> BareDefinition needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !batch.variants.is_whole(i) { return refuse(unreadable_part(source.address))? }
+    let lost = "variant identity fields unreadable"
+    if need(batch.variants.get(i, moved(EquipmentVariant.DEFINITION)), lost)? == 0 { return refuse("variant equipment definition unreadable or null")? }
+    let kind = need(batch.kinds.bytes(i, 0, 12), "equipment definition identity unreadable")?
+    let archetype_pointer = batch.archetypes.object(i).address
+    let archetype = need(batch.archetypes.bytes(i, 0, 12), "equipment archetype unreadable or null")?
+    let equipment_token = need(batch.variants.get(i, EquipmentVariant.EQUIPMENT_TOKEN), lost)?
+    if !is_type_head(kind)? || std.bytes.load_u32_le(kind, 8) != equipment_token { return refuse("variant equipment definition identity mismatch")? }
+    if !is_type_head(archetype)? { return refuse("variant equipment archetype identity mismatch")? }
+    let texts = [
+        EquipmentText.parse(need(batch.variants.bytes(i, EquipmentVariant.DISPLAY_NAME.offset, 32), lost)?)?
+        EquipmentText.parse(need(batch.variants.bytes(i, EquipmentVariant.VARIANT_NAME.offset, 32), lost)?)?
+        EquipmentText.parse(need(batch.variants.bytes(i, moved(EquipmentVariant.EXPLICIT_ENTITY).offset, 32), lost)?)?
+        EquipmentText.parse(need(batch.variants.bytes(i, moved(EquipmentVariant.ICON_OVERRIDE_TOKEN).offset, 32), lost)?)?
+    ]
+    let names: [TextSpan; 4] = [TextSpan { start: 0, len: 0 }; 4]
+    for t in 0..4u64 {
+        names[t] = TextSpan { start: bytes.len(), len: texts[t].length }
+        texts[t].push_onto(mut bytes)?
+    }
+    BareDefinition {
+        identity: EquipmentVariantRow {
+            id: source.id
+            equipment_token
+            archetype_token: std.bytes.load_u32_le(archetype, 8)
+            creator_link: need(batch.variants.get(i, EquipmentVariant.CREATOR_LINK), lost)?
+            origin_link: need(batch.variants.get(i, EquipmentVariant.ORIGIN_LINK), lost)?.to_u32()
+            append_variant_name: need(batch.variants.get(i, EquipmentVariant.APPEND_VARIANT_NAME), lost)?
+            obsolete: need(batch.variants.get(i, moved(EquipmentVariant.OBSOLETE)), lost)?
+            classifier_flags: need(batch.variants.get(i, moved(EquipmentVariant.CLASSIFIER_FLAGS)), lost)?
+            mission_mask: need(batch.variants.get(i, moved(EquipmentVariant.MISSION_MASK)), lost)?
+        }
+        archetype_pointer
+        names
+        icon_active: need(batch.variants.get(i, moved(EquipmentVariant.ICON_OVERRIDE_ACTIVE)), lost)?
+        icon_kind: need(batch.variants.get(i, moved(EquipmentVariant.ICON_OVERRIDE_KIND)), lost)?
+        version: need(batch.variants.get(i, moved(EquipmentVariant.VERSION)), lost)?
+    }
+}
+
+/// A text of the equipment. It is `engine.memory.TextAt` but for its reasons, and its end is checked after its bytes.
+@derive(Copy)
+priv struct EquipmentText { inline: [u8; 16], source: u64, length: u64 }
+
+/// `header` holds the 32 bytes of the text. `source` is 0 when the bytes are among them.
+priv fn EquipmentText.parse(header: [u8]) -> EquipmentText fails { engine.memory.Refused } {
+    let length = std.bytes.load_u64_le(header, engine.memory.Text.LENGTH.offset)
+    let capacity = std.bytes.load_u64_le(header, engine.memory.Text.CAPACITY.offset)
+    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { return refuse("equipment string header invalid")? }
+    let inline: [u8; 16] = [0; 16]
+    sys.bytes.copy(mut inline, header[..16])
+    if capacity == engine.memory.Text.INLINE_CAPACITY {
+        if header[length] != 0 { return refuse("equipment string terminator unreadable or invalid")? }
+        return EquipmentText { inline, source: 0, length }
+    }
+    let source = std.bytes.load_u64_le(header, 0)
+    if source == 0 { return refuse("equipment string pointer null or invalid")? }
+    if plus(source, length).is_none() { return refuse("variant address overflow")? }
+    EquipmentText { inline, source, length }
+}
+priv fn EquipmentText.push_onto(text: EquipmentText, mut to: Vec<u8>) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if text.source == 0 {
+        to.push_bytes(text.inline[..text.length])
+        return
+    }
+    let unreadable = "equipment string bytes or terminator unreadable"
+    engine.memory.push_bytes(text.source, text.length, mut to, unreadable)?
+    if need(engine.memory.read<u8>(text.source + text.length), unreadable)? != 0 { return refuse("equipment string terminator unreadable or invalid")? }
+}
+/// The bytes of a text in a list of their own.
+priv fn equipment_text(header: [u8]) -> Vec<u8> needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let bytes: Vec<u8> = []
+    EquipmentText.parse(header)?.push_onto(mut bytes)?
+    bytes
+}

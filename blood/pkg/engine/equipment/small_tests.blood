@@ -1,0 +1,28 @@
+namespace engine.equipment
+
+priv fn image(base: u64, bytes: Vec<u8>) -> engine.memory.Image { engine.memory.Image.at(base, bytes.clone()) }
+priv fn put_i64(mut bytes: Vec<u8>, at: u64, value: i64) { bytes.put_u64_le(at, value.to_u64()) }
+
+test "allocations keep duplicates and the ends of the range, and their archetypes are checked" {
+    let bytes = Vec.zeroed_u8(0x600)
+    bytes.put_u64_le(0x100, EquipmentType.VTABLE_RVA.at)
+    bytes.put_u32_le(0x100 + EquipmentType.ARCHETYPE_ID.offset, std.u32.MAX)
+    let amounts = [std.i64.MIN, 0i64, std.i64.MAX]
+    for i in 0..3u64 {
+        bytes.put_u64_le(i * AllocationEquipmentRow.STRIDE, 0x1100)
+        put_i64(mut bytes, i * AllocationEquipmentRow.STRIDE + AllocationEquipmentRow.AMOUNT.offset, amounts[i])
+    }
+    provide { engine.memory.Memory.Recorded(image(0x1000, bytes)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        for i in 0..3u64 {
+            let row = AllocationEquipmentRow.read(0x1000 + i * AllocationEquipmentRow.STRIDE, i.to_u32())?
+            assert row == AllocationEquipmentRow { source_ordinal: i.to_u32(), archetype_id: -1, amount_raw: amounts[i], archetype_pointer: 0x1100 }
+        }
+        assert (try AllocationEquipmentRow.read(0x15f0, 0)) is .Err(engine.memory.Refused { why: "equipment allocation unreadable" })
+        let seen: u64 = 0
+        engine.memory.List { data: 0x1000, count: 1 }.pointers("x") { _index, pointer => if engine.memory.read<u64>(pointer) == .Some(EquipmentType.VTABLE_RVA.at) { seen += 1 } }?
+        assert seen == 1
+    }
+    provide { engine.memory.Memory.Recorded(image(0x1000, bytes)), exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: 1 }), engine.memory.Known.Nothing } {
+        assert (try AllocationEquipmentRow.read(0x1000, 0)) is .Err(engine.memory.Refused { why: "equipment archetype vtable mismatch" })
+    }
+}

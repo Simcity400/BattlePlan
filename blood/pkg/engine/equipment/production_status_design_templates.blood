@@ -1,12 +1,61 @@
+/// Designs that a country gets cheaper for a number of times.
 namespace engine.equipment
 
 @derive(Copy)
 pub struct ProductionStatusDesignTemplates {}
 
-pub fn ProductionStatusDesignTemplates.mutations() -> Vec<ProductionStatusDesignTemplatesMutation> { sys.missing() }
 pub const ProductionStatusDesignTemplates.RECORDS: engine.memory.Field<ProductionStatusDesignTemplates, engine.memory.List> = engine.memory.Field { offset: 0x4e8 }
+priv const TEMPLATE_STRIDE: u64 = 40
+priv const TEMPLATE_USES: u64 = 0
+priv const TEMPLATE_FACTOR: u64 = 8
+priv const TEMPLATE_EQUIPMENT: u64 = 16
 
+@derive(Eq)
+pub struct DesignTemplate { pub uses: i32, pub factor: i64, pub equipment: Vec<u32> }
+
+/// Which of them counts for a design made of these tokens: the first with the highest factor.
+pub fn ProductionStatusDesignTemplates.selected(entries: [DesignTemplate], equipment: [u32]) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..entries.len() {
+        if !(entries[i].equipment.any { token => is_one_of(token, equipment) }) { continue }
+        if best is .Some(before) && entries[i].factor <= entries[before].factor { continue }
+        best = .Some(i)
+    }
+    best
+}
+priv fn is_one_of(token: u32, tokens: [u32]) -> bool {
+    for one in tokens { if one == token { return true } }
+    false
+}
+
+/// The templates of a production status.
+pub fn ProductionStatusDesignTemplates.read_templates(status: u64) -> Vec<DesignTemplate> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if engine.memory.read<u64>(status) != exe.sites.at(ProductionStatus.VTABLE_RVA) { return refuse("design template production owner identity mismatch")? }
+    let at = need(plus(status, ProductionStatusDesignTemplates.RECORDS.offset), "design template address overflow")?
+    let entries = need(engine.memory.List.read(at, TEMPLATE_STRIDE), "design template roster unreadable or invalid")?
+    let templates: Vec<DesignTemplate> = []
+    let row: [u8; 40] = [0; 40]
+    for i in 0..entries.count {
+        fill(need(entries.element(i, TEMPLATE_STRIDE), "design template address overflow")?, mut row, "design template entry unreadable")?
+        let tokens = need(engine.memory.List.from_header(row[TEMPLATE_EQUIPMENT..TEMPLATE_EQUIPMENT + engine.memory.List.HEADER], 4), "design template equipment roster invalid")?
+        let equipment: Vec<u32> = []
+        tokens.push_numbers(mut equipment, "design template equipment token unreadable")?
+        templates.push(DesignTemplate { uses: std.bytes.load_i32_le(row, TEMPLATE_USES), factor: std.bytes.load_i64_le(row, TEMPLATE_FACTOR), equipment: move equipment })
+    }
+    templates
+}
+
+/// Where the game changes them, and what the function there is given.
 pub struct ProductionStatusDesignTemplatesMutation { pub name: str, pub rva: exe.Rva, pub receiver: ProductionStatusDesignTemplatesReceiver }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub enum ProductionStatusDesignTemplatesReceiver { FirstArray, SecondArray, Status }
+
+pub fn ProductionStatusDesignTemplates.mutations() -> Vec<ProductionStatusDesignTemplatesMutation> {
+    [
+        ProductionStatusDesignTemplatesMutation { name: "AppendDesignTemplate", rva: exe.Rva { at: 0x4b6bb0 }, receiver: .FirstArray }
+        ProductionStatusDesignTemplatesMutation { name: "ReadDesignTemplates", rva: exe.Rva { at: 0xec9050 }, receiver: .SecondArray }
+        ProductionStatusDesignTemplatesMutation { name: "ConsumeDesignTemplate", rva: exe.Rva { at: 0xee29d0 }, receiver: .Status }
+        ProductionStatusDesignTemplatesMutation { name: "ResetDesignTemplates", rva: exe.Rva { at: 0xed69a0 }, receiver: .Status }
+    ]
+}

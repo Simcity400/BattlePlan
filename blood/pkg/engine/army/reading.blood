@@ -1,0 +1,19 @@
+/// What the readers of this folder share.
+namespace engine.army
+
+/// A number at a fixed place of the program.
+priv fn global<T: engine.memory.Raw>(site: exe.Rva) -> Option<T> needs { engine.memory.Game } {
+    let .Some(at) = exe.sites.at(site) else { return .None }
+    engine.memory.read(at)
+}
+
+/// The address of a site, or a refusal that carries `why`.
+priv fn site(site: exe.Rva, why: str) -> u64 needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    let .Some(at) = exe.sites.at(site) else { fail engine.memory.Refused { why: why.clone() } }
+    at
+}
+
+priv fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+
+/// The game's own flags are bytes, and the recording keeps them as they are.
+priv fn flag(is_set: bool) -> u8 { if is_set { 1 } else { 0 } }
