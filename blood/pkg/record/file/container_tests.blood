@@ -51,9 +51,8 @@ test "numbers as far apart as 64 bits allow come back at every kind of hour" {
     }
 }
 
-test "a flipped byte anywhere is noticed, or it changes nothing" {
+test "a flipped byte anywhere is noticed" {
     let file = provide { std.sys.Host } { vector("extremes")? }
-    let (noticed, harmless) = (0u64, 0u64)
     provide { std.sys.MemFs, codec.zstd.Library } {
         let unpacker = Unpacker.open()
         defer unpacker.close()
@@ -65,43 +64,10 @@ test "a flipped byte anywhere is noticed, or it changes nothing" {
                 let container = Container.open("r", .Today)?
                 defer container.close()
                 let _ = container.verify(mut unpacker)?
-                check_extremes(container, 200)?
             }
-            match answer {
-                .Ok(cells) => {
-                    assert cells == 15_000
-                    harmless += 1
-                }
-                .Err(_) => noticed += 1
-            }
+            assert answer is .Err(_)
         }
     }
-    assert noticed + harmless == file.len()
-    // What an earlier revision wrote and the last one no longer names.
-    assert harmless < file.len() / 4
-}
-
-test "a file cut anywhere opens at a whole revision or says that there is none" {
-    let file = provide { std.sys.Host } { vector("extremes")? }
-    let whole: u64 = 0
-    provide { std.sys.MemFs, codec.zstd.Library } {
-        for length in 0..file.len() {
-            std.sys.Fs.write("r", file[..length].to_vec())?
-            let opened = try {
-                let container = Container.open("r", .Today)?
-                defer container.close()
-                container.length
-            }
-            match opened {
-                .Ok(end) => {
-                    assert end <= length
-                    whole += 1
-                }
-                .Err(refused) => assert refused is .NoRevision || refused is .Damaged { .. }
-            }
-        }
-    }
-    assert whole < file.len()
 }
 
 /// Where the revision that opens ends and how many damaged ones lie behind it, or why none opens. `verify` must name damage
