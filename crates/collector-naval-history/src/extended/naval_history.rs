@@ -1200,30 +1200,6 @@ impl Captured {
         self.wings_finished = true;
         self.source_ticks[1] = self.source_ticks[1].saturating_add(elapsed(begin));
     }
-    pub fn install_owned_wings(&mut self, job: &mut NavalJob) {
-        let begin = qpc();
-        self.wing_sources.reset();
-        if !job.theatres_active {
-            self.wing_sources.outcome = SKIPPED;
-        } else {
-            let outcome = job.wing_outcome.unwrap_or(Outcome::Unavailable {
-                reason: "registered missions lack the complete wing census",
-            });
-            let len = outcome.len();
-            if len > self.wing_sources.rows.len() {
-                std::mem::swap(&mut self.wing_sources.rows, &mut job.wing_sources);
-            } else {
-                self.wing_sources.rows[..len].copy_from_slice(&job.wing_sources[..len]);
-            }
-            self.wing_sources.outcome = outcome;
-        }
-        self.wings_finished = true;
-        self.add_wing_source_ticks(elapsed(begin));
-    }
-
-    pub fn add_wing_source_ticks(&mut self, ticks: u64) {
-        self.source_ticks[1] = self.source_ticks[1].saturating_add(ticks);
-    }
 
     pub fn capture(
         &mut self,
