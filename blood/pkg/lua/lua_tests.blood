@@ -140,13 +140,14 @@ test "a script ends at its last step and at its memory limit, whatever it catche
 }
 
 // Lua may collect at any step of ours, also at the first, before anything is asked of the script. Each padding moves that
-// place by a few bytes. An error that gets past `lua_pcall` ends the whole program.
+// place by a few bytes; Linux needs longer ones, because its `string.rep` leaves no pieces behind. An error that gets
+// past `lua_pcall` ends the whole program.
 test "an error in a finalizer comes back as a failure, wherever Lua collects" {
     provide { Native } {
         let fine: u64 = 0
         let failed: u64 = 0
         let failed_later: u64 = 0
-        for step in 0u64..150 {
+        for step in 0u64..500 {
             let script = Script.new(Limits {})?
             defer script.close()
             let has_run = false

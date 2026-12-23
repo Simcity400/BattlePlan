@@ -57,7 +57,7 @@ WRONG = [
     ("pkg/lua/native/script.c", "s->steps++ < s->most_steps", "s->steps++ <= s->most_steps", "lua"),
     ("pkg/lua/native/script.c", "enum { FIRST = 10, LAST = 11 }", "enum { FIRST = 10, LAST = 10 }", "lua"),
     ("pkg/lua/native/script.c", "#define HELD_BY_MLUA 3864", "#define HELD_BY_MLUA 3856", "lua"),
-    ("pkg/lua/native/script.c", "lua_rawgeti(L, LUA_REGISTRYINDEX, HANDLE_ERROR)", "lua_pushcfunction(L, handle_error)", "tests"),
+    ("pkg/lua/native/script.c", "HANDLE_ERROR);\n    lua_rawgeti(L, LUA_REGISTRYINDEX, work);", "HANDLE_ERROR);\n    lua_pushcfunction(L, lua_tocfunction(L, -1));\n    lua_replace(L, -2);\n    lua_rawgeti(L, LUA_REGISTRYINDEX, work);\n    lua_pushcfunction(L, lua_tocfunction(L, -1));\n    lua_replace(L, -2);", "tests"),
     ("pkg/lua/values.blood", ".Nil => return .Nil\n", ".Nil => fail Error { why: \"runtime error: only the script can tell what '$key' is\" }\n", "lua"),
     ("pkg/lua/values.blood", "number < 9223372036854775808.0", "number <= 9223372036854775808.0", "lua"),
     ("pkg/lua/values.blood", "if key is .Text(text) { return table.texts.lookup(text) }", "if key is .Text(_) { return .None }", "lua"),
