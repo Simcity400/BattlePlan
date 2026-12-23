@@ -199,7 +199,8 @@ priv fn level_factor(level: u8) -> i64 fails { engine.memory.Refused } {
     }
 }
 
-priv const NODE_SHAPE: engine.memory.Shape<engine.parts.SupplyNode> = engine.memory.Shape.new([engine.parts.SupplyNode.PROVINCE.part(), engine.parts.SupplyNode.KIND.part()])
+/// The province and the kind of a node, which belong together: one read copies both.
+priv const NODE_SHAPE: engine.memory.Shape<engine.parts.SupplyNode> = engine.memory.Shape.new([engine.memory.Part { from: engine.parts.SupplyNode.PROVINCE.offset, length: 8 }])
 priv const CONTROLLED_SHAPE: engine.memory.Shape<Province> = engine.memory.Shape.new([Province.TABLE.part(), Province.ID.part(), Province.CONTROLLER.part()])
 
 /// Reads the hubs and naval bases of a country, and answers its place in `countries`.

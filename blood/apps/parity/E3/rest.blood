@@ -209,6 +209,10 @@ priv fn push_accumulator(country: engine.memory.Country, nth: u64, mut kept: Kep
         }
         add(mut out, (try engine.world.ModifierAccumulator.requested_effective_at(at, key), try engine.world.ModifierAccumulator.requested_effective_memo(at, key, kept.memo)))
         out.push("\n")
+        match (try engine.world.ModifierAccumulator.requested_operand_at(at, key)) {
+            .Ok(o) => say(mut out, "operand", (key, (o.raw, o.present, o.effective)))
+            .Err(refused) => out.push("operand $key !${refused.why}\n")
+        }
     }
     let sorted = KEYS[1..].to_vec()
     let mixed = [777u32, 5, 1, 412, 140, 2, 60_000, 77]
@@ -241,6 +245,11 @@ priv fn push_accumulator(country: engine.memory.Country, nth: u64, mut kept: Kep
         if bytes.len() == 0 || engine.memory.read_bytes(list.data, mut bytes) {
             let own = if entries.len() == 0 { 1u32 } else { entries[0].0 }
             say(mut out, "snapshot", (try engine.world.ModifierAccumulator.validate_snapshot(bytes), try engine.world.ModifierAccumulator.lookup_snapshot(bytes, 77), try engine.world.ModifierAccumulator.lookup_snapshot(bytes, own)))
+            kept.arena.hold(at + 4, bytes)
+            out.push("held")
+            add(mut out, kept.arena.existing_at(at + 4, 77))
+            if kept.arena.observed(at + 4) is .Some(own) { put_text(mut out, own) } else { out.push(" -") }
+            out.push("\n")
         }
     }
     let first = try kept.arena.capture(country.pointer, 77)
