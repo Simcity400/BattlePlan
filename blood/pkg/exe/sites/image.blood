@@ -1,0 +1,96 @@
+/// A program image as the game has it in memory, from its file or from the running game.
+namespace exe.sites
+
+/// Where the bytes of a program image come from.
+pub service Source {
+    /// Fills `to` with the image's bytes from `rva`, or returns false and leaves it in any state.
+    fn copy(rva: u64, mut to: [u8]) -> bool
+}
+
+priv struct Placed { name: [u8; 8], rva: u32, size: u32, raw_from: u64, raw_size: u32 }
+
+/// The sections of an image, and where the image lies. Its bytes come from `Source`.
+pub struct Image {
+    priv sections: Vec<Placed>
+    /// What pointers in the image count from.
+    priv pointer_base: u64
+    priv base: u64
+}
+
+priv fn malformed() -> exe.Withheld { exe.Withheld { part: "executable image", reason: "malformed PE headers" } }
+
+priv fn read_u32(at: u64) -> u32 needs { Source } fails { exe.Withheld } {
+    let bytes = [0u8; 4]
+    if !Source.copy(at, mut bytes) { fail malformed() }
+    std.bytes.load_u32_le(bytes, 0)
+}
+
+/// The headers alone. For a file, `Source` counts from its first byte.
+priv fn Image.headers(base: u64) -> Image needs { Source } fails { exe.Withheld } {
+    let pe = read_u32(0x3c)?.to_u64()
+    if read_u32(pe)? != 0x4550 || read_u32(pe + 24)? & 0xffff != 0x20b { fail malformed() }
+    let count = (read_u32(pe + 4)? >> 16).to_u64()
+    let optional = (read_u32(pe + 20)? & 0xffff).to_u64()
+    let pointer_base = read_u32(pe + 48)?.to_u64() | read_u32(pe + 52)?.to_u64() << 32
+    let image_size = read_u32(pe + 80)?.to_u64()
+    let table = pe + 24 + optional
+    if table + 40 * count > image_size { fail malformed() }
+    let sections: Vec<Placed> = []
+    for index in 0..count {
+        let row = [0u8; 40]
+        if !Source.copy(table + 40 * index, mut row) { fail malformed() }
+        let name = [0u8; 8]
+        sys.bytes.copy(mut name, row[..8])
+        let size = std.bytes.load_u32_le(row, 8)
+        let rva = std.bytes.load_u32_le(row, 12)
+        if rva.to_u64() + size.to_u64() > image_size { fail malformed() }
+        sections.push(Placed { name, rva, size, raw_from: std.bytes.load_u32_le(row, 20).to_u64(), raw_size: std.bytes.load_u32_le(row, 16) })
+    }
+    Image { sections, pointer_base, base }
+}
+
+/// The game as it runs, with its first byte at `base`. `Source` counts from there.
+pub fn Image.running(base: u64) -> Image needs { Source } fails { exe.Withheld } {
+    let image = Image.headers(base)?
+    image.pointer_base = base
+    image
+}
+
+/// An executable's file laid out as the game would have it in memory.
+pub struct FileImage { priv image: Image, priv bytes: Vec<Vec<u8>> }
+
+pub fn FileImage.new(file: [u8], base: u64) -> FileImage fails { exe.Withheld } {
+    let image = provide { Source.Raw(file) } { Image.headers(base)? }
+    let bytes: Vec<Vec<u8>> = []
+    for section in image.sections {
+        let copied = std.num.min(section.raw_size, section.size).to_u64()
+        if section.raw_from > file.len() || copied > file.len() - section.raw_from { fail malformed() }
+        let laid = std.bytes.Bytes.with_capacity(section.size.to_u64())
+        laid.push_bytes(file[section.raw_from..section.raw_from + copied])
+        laid.resize(section.size.to_u64(), 0)
+        bytes.push(laid.into_vec())
+    }
+    FileImage { image, bytes }
+}
+pub fn FileImage.image(file: FileImage) -> view Image { file.image }
+
+priv layer Source.Raw(file: view [u8]): Source {
+    fn copy(rva: u64, mut to: [u8]) -> bool {
+        if rva > file.len() || to.len() > file.len() - rva { return false }
+        sys.bytes.copy(mut to, file[rva..rva + to.len()])
+        true
+    }
+}
+pub layer Source.File(file: view FileImage): Source {
+    fn copy(rva: u64, mut to: [u8]) -> bool {
+        for i in 0..file.bytes.len() {
+            let from = file.image.sections[i].rva.to_u64()
+            let size = file.bytes[i].len()
+            if rva >= from && rva - from <= size && to.len() <= size - (rva - from) {
+                sys.bytes.copy(mut to, file.bytes[i].view_of()[rva - from..rva - from + to.len()])
+                return true
+            }
+        }
+        false
+    }
+}
