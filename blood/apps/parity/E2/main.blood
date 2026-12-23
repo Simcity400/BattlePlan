@@ -47,8 +47,9 @@ priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Failure
             let .Some(step) = next else { fail Failure { text: "the trace has $done captures" } }
             if step.kind != .GateClosed || step.what != 1 { continue }
             let state = step.word(0) catch { halt => fail Failure { text: halt.text() } }
-            out.push("hour ${step.hour}\n")
             provide { Damaged(0, rate, holes[done], made[0]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.army.MembershipSignals.Nothing, engine.army.SelectionCarry.Nothing } {
+                // Behind the hour stands how far the fields behind a unit's strength have moved in this build of the game.
+                out.push("hour ${step.hour} ${exe.sites.after_strength(0)}\n")
                 push_hour(state, step.hour, mut out)
             }
             done += 1

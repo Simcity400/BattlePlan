@@ -157,13 +157,22 @@ struct Kept {
 }
 
 fn hour<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out: &mut String) {
+    line!(out, "reader designs");
     let found = design(memory, base, state, kept, out);
+    line!(out, "reader production");
     produce(memory, base, state, kept, out);
+    line!(out, "reader orders");
     order(memory, base, state, out);
+    line!(out, "reader characters");
     character(memory, base, state, out);
+    line!(out, "reader variables");
     variable(memory, base, state, kept, out);
+    line!(out, "reader templates");
     template(memory, base, state, out);
+    line!(out, "reader the rest");
     small(memory, base, state, &found, kept, out);
+    line!(out, "reader fixed words");
+    fixed(memory, base, out);
     kept.hours += 1;
 }
 
@@ -340,6 +349,8 @@ fn order<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
             line!(out, tag, outcome);
             for r in &rows[..count_of(outcome)] { line!(out, tag, r) }
         }
+        let counted = match designs::pool::count_divisions(memory, base, &sources) { Outcome::Truncated { len, unread_rows } => Outcome::Rows { len: len + unread_rows as usize }, other => other };
+        line!(out, "equipment count", counted);
         for source in sources.iter().take(200) {
             let pool = source.pointer + engine_native::carmy::EQUIPMENT_POOL;
             line!(out, "pool", designs::pool::entries(memory, base, pool), designs::pool::allocation_entries(memory, base, pool), designs::pool::model_selection(memory, base, pool));
@@ -391,6 +402,15 @@ fn character<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String)
     line!(out, "characters", ccharacter::demand(memory, base, state));
     line!(out, "advisors", cadvisor::definitions_demand(memory, base, state));
     line!(out, "advice", cadvisor::modifier_demand(memory, base, state));
+    if let Ok(roster) = ccharacter::manager::Roster::read(memory, base, state) {
+        for index in (0..roster.count()).step_by(301).chain([roster.count()]) { line!(out, "one character", index, roster.view(memory, index, [false; 4]).map(|view| view.reference())) }
+        let (mut cursor, mut pointers) = (roster.cursor(), roster.cursor());
+        loop {
+            let (view, pointer) = (cursor.next(memory, [false; 4]), pointers.next_occurrence(memory));
+            line!(out, "next character", view.as_ref().map(|view| view.as_ref().map(|view| view.reference())).map_err(|why| *why), pointer);
+            if !matches!(view, Ok(Some(_))) { break }
+        }
+    }
     let mut entries = Vec::new();
     let visited = ccharacter::manager::visit(memory, base, state, |entry| { entries.push(entry); Ok(()) });
     line!(out, "roster", done(visited), entries.len());
@@ -479,6 +499,9 @@ fn variable<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, o
     if same == Ok(true) { for r in &after { line!(out, "value", r) } }
     let mut names = Vec::new();
     let walk = cvariables::walk_head_buffer(memory, base, heads[0], Buffer::Growing(&mut kept.entries), Buffer::Growing(&mut names));
+    let (mut rows, mut own_names) = (Vec::new(), Vec::new());
+    let stored = cvariables::read_store_carried(memory, base, cvariables::Scope::Global, global, Buffer::Growing(&mut rows), Buffer::Growing(&mut own_names), &mut cvariables::Fresh);
+    line!(out, "store", stored.map(|(walk, seed)| (count_of(walk.outcome), walk.bytes_len, seed)));
     line!(out, "globals", walk.outcome, whole(walk.outcome, walk.bytes_len));
     kept.entries.truncate(count_of(walk.outcome));
 }
@@ -595,16 +618,6 @@ fn small<M: Memory>(memory: &M, base: usize, state: usize, designs: &[designs::R
         }
     }
 
-    let mut buffer = vec![0; fixed_layout::longest_name()];
-    match fixed_layout::check(memory, base, &mut buffer) {
-        Err(why) => line!(out, "fixed", Err::<u8, _>(why)),
-        Ok(report) => {
-            line!(out, "fixed", report.static_token_maximum, report.is_verified(), done(report.gap), report.modifiers.len(), report.modifiers.iter().filter(|row| row.is_err()).count());
-            for token in report.tokens { line!(out, "fixed word", done(token)) }
-            for failure in report.failures().take(200) { line!(out, "fixed fault", Text(failure.to_string().as_bytes())) }
-        }
-    }
-
     let Ok(reader) = ccountry::Reader::new(memory, base, state) else { return };
     line!(out, "slot zero", game_score_country::read_slot_zero(memory, base, reader.arrays()[0]));
     for &country in &every {
@@ -620,8 +633,23 @@ fn small<M: Memory>(memory: &M, base: usize, state: usize, designs: &[designs::R
         let (count, refused) = program_status::read_batch(memory, base, &reader, batch, &mut found);
         line!(out, "program batch", count, refused);
         for one in &found[..count] {
-            line!(out, "program", one.country, one.status, one.block.as_ref().map(|block| Text(block)));
-            if let Some(block) = &one.block { line!(out, "program block", program_status::programs_from_block(block), program_status::pool_from_block(block)) }
+            // A batch that stops early leaves the rest to be read one by one.
+            let block = one.block.or_else(|| read::<[u8; 0x68]>(memory, one.status));
+            line!(out, "program", one.country, one.status, block.as_ref().map(|block| Text(block)));
+            if let Some(block) = &block { line!(out, "program block", program_status::programs_from_block(block), program_status::pool_from_block(block)) }
+        }
+    }
+}
+
+/// The words of the program that the readers rely on by their number.
+fn fixed<M: Memory>(memory: &M, base: usize, out: &mut String) {
+    let mut buffer = vec![0; fixed_layout::longest_name()];
+    match fixed_layout::check(memory, base, &mut buffer) {
+        Err(why) => line!(out, "fixed", Err::<u8, _>(why)),
+        Ok(report) => {
+            line!(out, "fixed", report.static_token_maximum, report.is_verified(), done(report.gap), report.modifiers.len(), report.modifiers.iter().filter(|row| row.is_err()).count());
+            for token in report.tokens { line!(out, "fixed word", done(token)) }
+            for failure in report.failures().take(200) { line!(out, "fixed fault", Text(failure.to_string().as_bytes())) }
         }
     }
 }

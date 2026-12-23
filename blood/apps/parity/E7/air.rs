@@ -2,7 +2,7 @@
 //! usage: air trace GAME_EXE TRACE CAPTURES SEEDS RATE OUT
 //!        air made GAME_EXE TRACE CAPTURES GRAFTS SEEDS RATE FILE OUT
 //! OUT gets one line for each row, hour by hour, for the first CAPTURES hours that were read whole. Then all of it is read
-//! again SEEDS times from the last hour's memory with one word in RATE changed or taken away. `made` puts GRAFTS times what
+//! again SEEDS times from the last hour's memory with one word in RATE changed or taken away, or one in 12 around one object. `made` puts GRAFTS times what
 //! `grafts.rs` makes up into that memory, writes it to FILE for the other side, and damages only what is made up.
 //! Standard error names every read that the trace cannot answer.
 //! `mod pages` and `mod trace` are those of the crate trace-replay.
@@ -221,6 +221,9 @@ struct Kept {
     registrations: Vec<cair_base::RegistrationRow>, wings: Vec<u64>, resolved: Vec<cair_base::ResolvedLink>,
     /// Orders of players that a graft has made up.
     orders: Vec<[u64; 4]>,
+    /// The bases and wings of the last walk that nothing stopped. A damaged walk mostly has none, and what is asked of each is
+    /// then asked of these.
+    bases: Vec<cair_base::Row>, sources: Vec<cair_wing::Source>,
 }
 impl Kept {
     fn new() -> Self { Self { registrations: vec![Default::default(); 40_000], wings: vec![0; 100_000], resolved: vec![None; 1 << 17], ..Self::default() } }
@@ -229,6 +232,8 @@ impl Kept {
 /// Without `whole` only what a graft changes is read.
 fn hour<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, whole: bool, kept: &mut Kept, out: &mut String) {
     if !whole {
+        let rows = bases(memory, base, state, kept, out);
+        carriers(memory, base, state, &rows, false, kept, out);
         let sources = wings(memory, base, state, false, kept, out);
         regional(memory, base, state, &sources, kept, out);
         let found = histories(memory, base, state, kept, out);
@@ -240,7 +245,9 @@ fn hour<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, whole: bool
         return orders(memory, base, state, &kept.orders, out);
     }
     let bases = bases(memory, base, state, kept, out);
-    registrations(memory, base, state, &bases, kept, out);
+    registrations(memory, base, state, kept, out);
+    carriers(memory, base, state, &bases, true, kept, out);
+    state_orders(memory, base, state, &bases, kept, out);
     let sources = wings(memory, base, state, true, kept, out);
     regional(memory, base, state, &sources, kept, out);
     let found = histories(memory, base, state, kept, out);
@@ -257,12 +264,13 @@ fn hour<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, whole: bool
 
 // ---- bases, their registrations and what the page of a base asks ----
 
-fn bases<M: Memory>(memory: &M, base: usize, state: usize, _kept: &mut Kept, out: &mut String) -> Vec<cair_base::Row> {
+fn bases<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out: &mut String) -> Vec<cair_base::Row> {
     let mut rows = Vec::new();
     let outcome = cair_base::walk(memory, base, state, &mut rows);
     rows.truncate(len(outcome));
     all(out, "base", outcome, &rows);
-    rows
+    if !rows.is_empty() { kept.bases = rows }
+    kept.bases.clone()
 }
 
 fn registered(out: &mut String, walk: &cair_base::RegistrationWalk, registrations: &[cair_base::RegistrationRow], wings: &[u64]) {
@@ -272,7 +280,7 @@ fn registered(out: &mut String, walk: &cair_base::RegistrationWalk, registration
     for wing in &wings[..walk.wings_len] { line!(out, "registered wing", wing) }
 }
 
-fn registrations<M: Memory>(memory: &M, base: usize, state: usize, bases: &[cair_base::Row], kept: &mut Kept, out: &mut String) {
+fn registrations<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out: &mut String) {
     let Kept { registrations, wings, resolved, reuse, .. } = kept;
     let walk = cair_base::walk_registrations(memory, base, state, cair_base::RegistrationBuffers { registrations, wings, resolved });
     registered(out, &walk, registrations, wings);
@@ -281,8 +289,13 @@ fn registrations<M: Memory>(memory: &M, base: usize, state: usize, bases: &[cair
     let walk = cair_base::walk_registrations_planned(memory, base, state, cair_base::RegistrationBuffers { registrations, wings, resolved }, cair_base::SlotMode { dense: false }, Some(&mut *reuse));
     out.push_str(&std::mem::take(&mut reuse.said));
     registered(out, &walk, registrations, wings);
+}
+
+fn carriers<M: Memory>(memory: &M, base: usize, state: usize, bases: &[cair_base::Row], every: bool, kept: &mut Kept, out: &mut String) {
+    let Kept { registrations, wings, resolved, reuse, .. } = kept;
     let Ok(countries) = ccountry::Reader::new(memory, base, state) else { return };
     for dense in [false, true] {
+        if dense && !every { continue }
         let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h, mut i, mut j) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut carrier = cair_base::CarrierCapture::new(memory, base, state, &countries, cair_base::CarrierBuffers {
             bases: &mut a, registrations: &mut b, pools: &mut c, countries: &mut d, names: &mut e, indexed: &mut f, resolved: &mut g, country_terms: &mut h, aces: &mut i, forecasts: &mut j,
@@ -291,7 +304,7 @@ fn registrations<M: Memory>(memory: &M, base: usize, state: usize, bases: &[cair
         let walk = cair_base::walk_registrations_with_carrier_planned(memory, base, state, cair_base::RegistrationBuffers { registrations, wings, resolved }, bases, &mut carrier, cair_base::SlotMode { dense }, carry);
         let lengths = carrier.lengths();
         out.push_str(&std::mem::take(&mut reuse.said));
-        registered(out, &walk, registrations, wings);
+        if every { registered(out, &walk, registrations, wings) }
         line!(out, "carrier", lengths.bases, lengths.registrations, lengths.pools, lengths.countries, lengths.names);
         for row in &a[..lengths.bases] {
             line!(out, "carrier base", row.base, row.countries, row.host_name.map(|name| name.map(|name| Text(&e[name.0..name.0 + name.1]))));
@@ -300,6 +313,11 @@ fn registrations<M: Memory>(memory: &M, base: usize, state: usize, bases: &[cair
         for row in &c[..lengths.pools] { line!(out, "carrier pool", row) }
         for row in &d[..lengths.countries] { line!(out, "carrier country", row) }
     }
+}
+
+fn state_orders<M: Memory>(memory: &M, base: usize, state: usize, bases: &[cair_base::Row], kept: &mut Kept, out: &mut String) {
+    let Kept { resolved, .. } = kept;
+    let Ok(countries) = ccountry::Reader::new(memory, base, state) else { return };
     let Some(manager) = pointer(memory, state + STRATEGIC_AIR_MANAGER) else { return };
     let mut database = cair_base::PoolDatabase::default();
     for (row, list) in bases.iter().filter_map(|row| Some((row, row.state?))).flat_map(|row| [0x90, 0xa8, 0xc0].map(|list| (row, list))) {
@@ -324,6 +342,31 @@ fn registrations<M: Memory>(memory: &M, base: usize, state: usize, bases: &[cair
     }
     let wrong = [cair_base::CountryOccurrence { country: 1, slot: 2 }];
     line!(out, "state stands", cair_base::verify_country_occurrences(&countries, resolved, &wrong));
+}
+
+/// The game's state, the manager of bases and all that hangs on the bases of ships. A walk comes to these last, so that damage
+/// everywhere never lets it get there.
+fn centres(memory: &impl Memory, state: usize) -> Vec<usize> {
+    let list = |at: usize| -> Vec<usize> {
+        let Some(list) = Array::read(memory, at, 8) else { return Vec::new() };
+        (0..list.count.min(400)).filter_map(|index| pointer(memory, list.element(index, 8)?)).collect()
+    };
+    let mut found = vec![state];
+    let Some(manager) = pointer(memory, state + STRATEGIC_AIR_MANAGER) else { return found };
+    found.push(manager);
+    for base in list(manager + engine_native_parts::cstrategic_air_manager::STATELESS_AIR_BASES) {
+        found.push(base);
+        for container in list(base + cair_base::COUNTRY_CONTAINERS) {
+            found.push(container);
+            for pool in list(container + engine_native_parts::ccountry_air_container::POOLS) {
+                found.push(pool);
+                found.extend(pointer(memory, pool + engine_native_parts::cair_wing_pool::DEFINITION));
+                found.extend(pointer(memory, pool + engine_native_parts::cair_wing_pool::OWNER));
+                found.extend(list(pool + engine_native_parts::cair_wing_pool::WINGS));
+            }
+        }
+    }
+    found
 }
 
 const STRATEGIC_AIR_MANAGER: usize = engine_native::cgame_state::STRATEGIC_AIR_MANAGER;
@@ -380,6 +423,8 @@ fn wings<M: Memory>(memory: &M, base: usize, state: usize, every: bool, kept: &m
         sources.truncate(len(walk.shared.sources));
         if whole { for row in &sources { line!(out, "wing", row) } all = sources; } else { for row in &sources { line!(out, "wing again", row.pointer, row.row.id, row.row.name) } }
     }
+    if !all.is_empty() { kept.sources = all }
+    let all = kept.sources.clone();
     for source in &all {
         let pool = cair_wing::equipment_pool(memory, base, source.pointer);
         line!(out, "wing more", cair_wing::read_cumulative(memory, source.pointer, &source.row), pool, cair_wing::read_wing_membership(memory, source.pointer, &source.row));
@@ -682,6 +727,26 @@ fn orders<M: Memory>(memory: &M, base: usize, state: usize, orders: &[[u64; 4]],
     }
 }
 
+/// Places in the game that no reader looks at, because only hooks use them.
+fn places() -> String {
+    let mut places: Vec<(&str, usize)> = Vec::new();
+    for site in &command_inputs::SITES {
+        places.push(("order", site.rva.0));
+        places.extend(site.spans.iter().map(|&length| ("order length", length)));
+    }
+    places.extend(air_loss_sites::SITES.iter().map(|site| (site.name, site.rva.0)));
+    places.extend(engine_air_history::air_history_mutations::MUTATIONS.iter().map(|site| (site.name, site.rva.0)));
+    places.extend(engine_air_history::air_record_mutations::MUTATIONS.iter().map(|site| (site.name, site.rva.0)));
+    places.extend(cair_wing::replacement::MUTATIONS.iter().map(|site| (site.name, site.rva.0)));
+    places.extend([
+        ("setting", cair_wing::replacement::SETTING), ("command wings", cair_wing::replacement::COMMAND_WINGS), ("fight", combat::VTABLE_RVA.0), ("prune", combat::PRUNE_RVA.0),
+        ("fight wing", engine_air_history::sair_wing_combat_data::VTABLE_RVA.0), ("damage", engine_air_history::sdamage_entry::VTABLE_RVA.0), ("add damage", engine_air_history::sdamage_entry::UPDATE_RVA.0),
+        ("country score", score::COUNTRY_SCORE_MULTIPLIER_RVA.0), ("army score", score::ARMY_SCORE_MULTIPLIER_RVA.0), ("navy score", score::NAVY_SCORE_MULTIPLIER_RVA.0),
+        ("air score", score::AIR_SCORE_MULTIPLIER_RVA.0), ("industry score", score::INDUSTRY_SCORE_MULTIPLIER_RVA.0), ("province score", score::PROVINCE_SCORE_MULTIPLIER_RVA.0),
+    ]);
+    places.iter().map(|(name, at)| format!("place {name} {at}\n")).collect()
+}
+
 // ---- the runs ----
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -691,14 +756,19 @@ fn main() -> Result<(), Box<dyn Error>> {
             let (seeds, rate): (u64, u64) = (seeds.parse()?, rate.parse()?);
             let mut to = std::io::BufWriter::new(std::fs::File::create(out)?);
             let mut kept = Kept::new();
+            to.write_all(places().as_bytes())?;
             replay(exe, trace, captures.parse()?, |memory, base, state, at, is_last| {
                 let mut text = format!("hour {at}\n");
                 hour(&Damaged { inner: memory, seed: 0, rate, within: 0..usize::MAX }, base, state, at, true, &mut kept, &mut text);
                 to.write_all(text.as_bytes())?;
                 let holes = std::mem::take(&mut memory.told.borrow_mut().holes);
+                let centres = centres(memory, state);
                 for seed in 1..=if is_last { seeds } else { 0 } {
                     let mut text = format!("seed {seed}\n");
-                    hour(&Damaged { inner: memory, seed, rate, within: 0..usize::MAX }, base, state, at, true, &mut kept, &mut text);
+                    // Every second time the damage lies around one object, and heavily.
+                    let centre = centres[(mixed(seed, 77) % centres.len() as u64) as usize] & !7;
+                    let (rate, within) = if seed % 2 == 0 { (12, centre - 64..centre + 0x600) } else { (rate, 0..usize::MAX) };
+                    hour(&Damaged { inner: memory, seed, rate, within }, base, state, at, true, &mut kept, &mut text);
                     to.write_all(text.as_bytes())?;
                 }
                 memory.told.borrow_mut().holes = holes;

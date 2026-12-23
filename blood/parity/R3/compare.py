@@ -18,7 +18,6 @@ ADDED_COLUMNS = {
     "IntelligenceAgencies.upgrade_level", "IntelligenceAgencies.upgrade_identity_status", "IntelligenceAgencies.upgrade_time_modifier_raw",
     "IntelligenceAgencies.upgrade_factory_use_raw", "IntelligenceAgencies.upgrade_factories_available", "IntelligenceAgencies.upgrade_shared_slots",
 }
-# The recorder's read marks and row numbers, which later formats leave out.
 DROPPED = {"column Read", "column Slot"}
 SHARED = "facts, records and run starts"
 

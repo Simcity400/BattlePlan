@@ -36,13 +36,13 @@ fn push_unit_name(army: Option<u64>, wing: Option<u64>, mut sink: OperandSink) n
     sink.push_flag(kind, game.values.raids.operands.WING_RESOLVED, wing.is_some())
     let reference: u64 = 0
     if army is .Some(unit) { reference = tip(unit, 0x32c)? }
-    else if wing is .Some(plane) { reference = tip(plane, exe.sites.after_strength(engine.parts.AirWing.RAID_REFERENCE.offset))? }
+    else if wing is .Some(plane) { reference = tip(plane, engine.parts.AirWing.RAID_REFERENCE.now().offset)? }
     else { return }
     sink.push(kind, game.values.raids.operands.UNIT_RAID_REFERENCE, reference.to_i64())
     let raid = engine.equipment.ReferenceRegistry.resolve(reference)?
     sink.push_flag(kind, game.values.raids.operands.UNIT_RAID_RESOLVED, raid.is_some())
     if army is .Some(unit) { push_member(tip(unit, 0x340)?, kind, game.values.raids.operands.NAME_GROUP, game.values.raids.operands.CUSTOM_NAME, .None, mut sink)? }
-    else if wing is .Some(plane) { push_name_or_reason(plane.wrapping_add(exe.sites.after_strength(engine.parts.AirWing.NAME.offset)), game.values.raids.operands.WING_NAME, mut sink) }
+    else if wing is .Some(plane) { push_name_or_reason(plane.wrapping_add(engine.parts.AirWing.NAME.now().offset), game.values.raids.operands.WING_NAME, mut sink) }
 }
 
 /// The ship that the raid starts from, and its name.
@@ -88,14 +88,12 @@ fn push_member(member: u64, kind: u32, group_kind: u32, custom_kind: u32, cached
         if design == 0 { design = commonest_design(tip(member, 0x40)?)? }
         if design == 0 { return }
         tip_table(design, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)?
-        group = tip(design, exe.sites.after_strength(DESIGN_NAMES))?
+        group = tip(design, engine.equipment.EquipmentVariantDesign.DIVISION_NAMES_GROUP.now().offset)?
     }
     if group == 0 { return }
     tip_table(group, engine.army.NameGroupMember.GROUP_VTABLE_RVA)?
     push_name(group.wrapping_add(engine.army.NameGroupMember.GROUP_KEY.offset), group_kind, mut sink)?
 }
-/// Where a design has its group of names.
-priv const DESIGN_NAMES: u64 = 0x480
 
 /// The design that a ship has most of, the first among equals. 0 without a ship.
 priv fn commonest_design(ship: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {

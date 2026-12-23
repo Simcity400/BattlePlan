@@ -144,16 +144,16 @@ priv fn AirFuelReader.mission_cost(mut reader: AirFuelReader, mut sums: PoolFuel
     check_fuel(mission, engine.parts.AirMission.VTABLE_RVA)?
     let current = fuel_field(mission, engine.parts.AirMission.CURRENT_TYPE)?
     if current != 0 {
-        if current.to_i32() < 0 || current & (current - 1) != 0 { return refused("carrier current mission is not one positive bit")? }
-        let planes = fuel_field(mission, engine.parts.AirMission.EFFECTIVE_AIRCRAFTS)?.to_i32()
-        let cost = table_value(reader.costs()?, current.trailing_zeros().to_i32())?
+        if current < 0 || current & (current - 1) != 0 { return refused("carrier current mission is not one positive bit")? }
+        let planes = fuel_field(mission, engine.parts.AirMission.EFFECTIVE_AIRCRAFTS)?
+        let cost = table_value(reader.costs()?, current.to_u32().trailing_zeros().to_i32())?
         return .Some(planes.to_i64().wrapping_mul(cost))
     }
     let enabled: u32 = fuel_field(mission, engine.memory.Field<engine.parts.AirMission, u32> { offset: engine.parts.AirMission.ENABLED_MASK.offset })?
     if enabled & engine.parts.AirMission.TRAINING_MASK == 0 { return .None }
     if fuel_field(plane, engine.parts.AirWing.ELIGIBILITY_VETO)? != 0 { return .None }
     let counter: i32 = fuel_field(plane, engine.memory.Field<engine.parts.AirWing, i32> { offset: engine.parts.AirWing.ELIGIBILITY_COUNTER.offset })?
-    if counter > fuel_field(plane, engine.memory.Field<engine.parts.AirWing, i32> { offset: engine.parts.AirWing.ELIGIBILITY_LIMIT })? { return .None }
+    if counter > fuel_field(plane, engine.parts.AirWing.ELIGIBILITY_LIMIT)? { return .None }
     let away = fuel_field(plane, engine.parts.AirWing.BASE_OVERRIDE)?
     if reader.references.resolve(away)?.is_some() { return .None }
     let planes = fuel_field(plane, engine.parts.AirWing.PLANE_COUNT)?
@@ -170,9 +170,9 @@ priv fn AirFuelReader.mission_cost(mut reader: AirFuelReader, mut sums: PoolFuel
 
 /// What a wing burns after its ace and its country.
 priv fn AirFuelReader.modified_fuel(mut reader: AirFuelReader, pool: FuelPool, plane: engine.memory.Object<engine.parts.AirWing>) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let fuel: i64 = fuel_field(plane, engine.memory.Field<engine.parts.AirWing, i64> { offset: exe.sites.after_strength(engine.parts.AirWing.BASE_FUEL.offset) })?
+    let fuel: i64 = fuel_field(plane, engine.parts.AirWing.BASE_FUEL.now())?
     let ace = reader.ace(fuel_field(plane, engine.parts.AirWing.ACE_REFERENCE)?)?
-    let raw: i32 = fuel_field(plane, engine.memory.Field<engine.parts.AirWing, i32> { offset: exe.sites.after_strength(engine.parts.AirWing.COUNTRY_OVERRIDE.offset) })?
+    let raw: i32 = fuel_field(plane, engine.parts.AirWing.COUNTRY_OVERRIDE.now())?
     let country = if raw > 0 { reader.countries.resolve(raw.to_u32())? } else {
         let owner: engine.memory.Object<engine.world.StrategicAir> = engine.memory.Object { address: pool.owner }
         let raw = fuel_field(owner, engine.world.StrategicAir.COUNTRY)?
@@ -252,10 +252,10 @@ priv fn AirFuelReader.capacity(mut reader: AirFuelReader, pool: FuelPool) -> i32
         host_kind(engine.memory.Object { address: host }, reference)?
     }
     let definition: engine.memory.Object<engine.army.SubUnitDefinition> = engine.memory.Object { address: pool.definition }
-    let flags: u64 = fuel_field(definition, engine.memory.Field<engine.army.SubUnitDefinition, u64> { offset: exe.sites.after_strength(engine.army.SubUnitDefinition.AIR_FLAGS.offset) })?
+    let flags: u64 = fuel_field(definition, behind_strength(engine.army.SubUnitDefinition.AIR_FLAGS))?
     if flags & (1u64 << 33) != 0 { return fuel_field(base, engine.parts.AirBase.CAPACITY)? }
     if flags & 0x1f_0037_fc00 == 0 { return refused("carrier training subtype is not air")? }
-    fuel_field(definition, engine.memory.Field<engine.army.SubUnitDefinition, i32> { offset: exe.sites.after_strength(engine.parts.AirFuelInputs.SUBTYPE_CAPACITIES.offset) + kind * 4 })?
+    fuel_field(definition, engine.memory.Field<engine.army.SubUnitDefinition, i32> { offset: engine.parts.AirFuelInputs.SUBTYPE_CAPACITIES.now().offset + kind * 4 })?
 }
 /// Which of the definition's capacities holds on a ship: 1 for most, 2 with a carrier's modules, 3 for the leader of a
 /// formation.

@@ -36,12 +36,13 @@ SOURCES = [here / name for name in ("equipment.rs", "line.rs", "made.rs", "rows.
 CRATES = sorted({crate for path in SOURCES for crate in re.findall(r"\b(engine_\w+|game_values|game_base)::", path.read_text(encoding="utf-8"))}) + ["zstd"]
 
 
-def newest(folder, name, hint):
+def built(folder, name, native=b""):
+    """The library of a crate. There may be several builds of it: the one that the crate engine-native was built with is
+    wanted, or its statics are not those that the readers see."""
     found = [*folder.glob(f"{name.replace('_', '-')}/*/out/lib{name}-*.rlib")]
     if not found:
         sys.exit(f"{name} is not built: see the head of this file")
-    # Crates built for one program belong together: the ones that the replay tool itself was linked with.
-    fitting = [path for path in found if path.stem.split("-")[-1] in hint]
+    fitting = [path for path in found if path.stem.split("-")[-1].encode() in native]
     return max(fitting or found, key=lambda path: path.stat().st_mtime)
 
 
@@ -52,10 +53,10 @@ def rust():
         shutil.copyfile(replay / name, out / name)
     for path in SOURCES:
         shutil.copyfile(path, out / path.name)
-    hint = "\n".join(path.read_text(encoding="utf-8", errors="replace") for path in build.glob("trace-replay/*/out/*.d"))
+    native = built(build, "engine_native").read_bytes()
     arguments = [f"-Ldependency={folder.as_posix()}" for folder in build.glob("*/*/out")]
     for crate in CRATES:
-        arguments += ["--extern", f"{crate}={newest(build, crate, hint).as_posix()}"]
+        arguments += ["--extern", f"{crate}={built(build, crate, native).as_posix()}"]
     (out / "arguments.txt").write_text("\n".join(arguments), encoding="utf-8")
     toolchain = tomllib.loads((root / "rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"]
     program = out / "equipment.exe"
@@ -65,7 +66,7 @@ def rust():
 
 
 def tag(line):
-    return re.match(rb"[a-z ]*?(?= [-!x0-9]|$)", line).group().decode()
+    return re.match(rb"[a-z ]*?(?= [-!x0-9A-Z]|$)", line).group().decode()
 
 
 def sections(side):
@@ -90,6 +91,26 @@ def places(want, got):
         _, a, b = min(((a + b, a, b) for a in range(near) for b in range(near - a) if a + b and want[i + a:i + a + 3] == got[j + b:j + b + 3] != []), default=end)
         yield want[i:i + a], got[j:j + b]
         i, j = i + a, j + b
+
+
+def by_hour(want):
+    """Says how much was compared of an hour as the game had it. Where the recorder had not read something again, the trace
+    answers with the bytes of an earlier hour: both sides read the same, but it is no hour of the game."""
+    older = {tuple(re.match(r"hour (\d+), (.*): \d+ reads", line).groups()) for line in (out / "equipment.blood.older").read_text(encoding="utf-8").splitlines()}
+    whole, mixed, readers = {}, 0, 0
+    hours = [part for part in want if part[0].startswith(b"hour")]
+    for place, lines in enumerate(hours):
+        reader = ""
+        for line in lines[1:]:
+            if line.startswith(b"reader "):
+                reader = line[7:].decode()
+                readers += (str(place), reader) not in older
+            elif (str(place), reader) in older:
+                mixed += 1
+            else:
+                whole[reader] = whole.get(reader, 0) + 1
+    print(f"of the hour as the game had it: {sum(whole.values())} lines, {readers} readers of {len(hours)} hours; with bytes of an earlier hour among them: {mixed} lines")
+    print("  " + ", ".join(f"{reader}: {count}" for reader, count in whole.items()))
 
 
 def agree():
@@ -126,6 +147,8 @@ def agree():
     print(" ".join(f"{kind}:{count}" for kind, count in sorted(kinds.items())))
     if others:
         print(others)
+    if options.what[0] != "made":
+        by_hour(want)
     print(f"{lines} lines of {len(want)} hours and damaged games. Places that differ: {counts['changed']}; only where words are missing: {counts['missing']}; refused by both, with another reason: {counts['reason']}")
     return counts["changed"] == 0
 
@@ -133,6 +156,7 @@ def agree():
 def run(program, side):
     # An old answer must never stand for a new one.
     (out / f"equipment.{side}").unlink(missing_ok=True)
+    (out / f"equipment.{side}.older").unlink(missing_ok=True)
     said = subprocess.run([str(program), *options.what, options.seeds, options.rate, (out / f"equipment.{side}").as_posix()], stderr=subprocess.PIPE)
     (out / f"holes.{side}").write_bytes(said.stderr)
     count = said.stderr.count(b"\n")

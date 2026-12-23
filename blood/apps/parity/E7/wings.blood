@@ -1,8 +1,8 @@
 /// Wings, their missions, and the losses that the game writes down.
 namespace parity_e7
 
-fn push_wings(state: u64, every: bool, mut kept: Option<engine.air.AirWingOperands>, mut out: str) -> Vec<engine.air.AirWingSource> needs { engine.memory.Game } {
-    let all: Vec<engine.air.AirWingSource> = []
+/// `held` has the wings of the last walk that nothing stopped, as `push_bases` has its bases.
+fn push_wings(state: u64, every: bool, mut kept: Option<engine.air.AirWingOperands>, mut held: Vec<engine.air.AirWingSource>, mut out: str) -> Vec<engine.air.AirWingSource> needs { engine.memory.Game } {
     let operands = std.mem.replace(mut kept, .None) ?? engine.air.AirWingOperands.new()
     for (is_scored, first, end) in [(true, 0u32, std.u32.MAX), (false, 0, std.u32.MAX), (false, 2, 9), (true, 9, 40)] {
         let is_whole = is_scored && first == 0
@@ -22,7 +22,7 @@ fn push_wings(state: u64, every: bool, mut kept: Option<engine.air.AirWingOperan
             } }
             { wing, leaf => {
                 let line = "wing score $wing ${leaf.id}"
-                leaf.planes.cells(mut line)
+                leaf.planes.tell(mut line)
                 line.push("\n")
                 say(mut line, "wing figures", engine.air.GameScoreInputs.read_wing(wing, leaf))
                 note(said, line)
@@ -31,13 +31,13 @@ fn push_wings(state: u64, every: bool, mut kept: Option<engine.air.AirWingOperan
         out.push(Shared.with_mutex(said) { mut text => std.mem.replace(mut text, "") })
         Shared.release_mutex(move said)
         out.push("wings")
-        walk.rows.cells(mut out)
-        walk.score.cells(mut out)
-        walk.has_ended.cells(mut out)
+        walk.rows.tell(mut out)
+        walk.score.tell(mut out)
+        walk.has_ended.tell(mut out)
         out.push(" ${operands.failures}\n")
         if is_whole {
             for row in sources { say(mut out, "wing", row) }
-            all = sources
+            if sources.len() > 0 { held = sources }
         } else {
             for row in sources {
                 say_two(mut out, "wing again", (row.pointer, row.row.id), row.row.name)
@@ -45,7 +45,7 @@ fn push_wings(state: u64, every: bool, mut kept: Option<engine.air.AirWingOperan
         }
     }
     kept = .Some(move operands)
-    all
+    held.clone()
 }
 
 priv fn note(said: Shared<Mutex<str>>, line: str) { Shared.with_mutex(said) { mut text => text.push(line) } }
@@ -75,14 +75,14 @@ priv fn push_wing_operands(mut source: engine.air.AirWingSource, fields: engine.
     }
     let raid = operands.capture(source.pointer, source.pool, fields, mut source.row)
     say(mut out, "wing raid", raid)
-    source.row.replacement_setting = if fields.replacement_setting.is_some() { fields.replacement_setting } else { engine.memory.read<u8>(source.pointer + exe.sites.after_strength(engine.air.AirWingReplacement.SETTING.offset)) }
+    source.row.replacement_setting = if fields.replacement_setting.is_some() { fields.replacement_setting } else { engine.memory.read<u8>(source.pointer + engine.air.AirWingReplacement.SETTING.now().offset) }
     let fuel = engine.air.AirWing.fuel_inputs(source.pointer, source.row, fields.fuel, mut references)
     source.row.fuel_inputs = .Some(fuel)
 }
 
 priv fn crew_of(wing: u64) -> Option<[i32; 2]> needs { engine.memory.Game } {
     let own = engine.memory.read<i32>(wing + engine.parts.AirWing.ACQUIRED_MANPOWER.offset)?
-    .Some([own, engine.memory.read<i32>(wing + exe.sites.after_strength(engine.parts.AirWing.EXILE_COUNTRY.offset))?])
+    .Some([own, engine.memory.read<i32>(wing + engine.parts.AirWing.EXILE_COUNTRY.now().offset)?])
 }
 
 fn push_wing_details(wings: [engine.air.AirWingSource], mut out: str) needs { engine.memory.Game } {
@@ -91,9 +91,9 @@ fn push_wing_details(wings: [engine.air.AirWingSource], mut out: str) needs { en
         let sums = try engine.air.AirWing.read_cumulative(wing.pointer, wing.row)
         let member = try engine.air.AirWing.read_wing_membership(wing.pointer, wing.row)
         out.push("wing more")
-        sums.cells(mut out)
-        pool.cells(mut out)
-        member.cells(mut out)
+        sums.tell(mut out)
+        pool.tell(mut out)
+        member.tell(mut out)
         out.push("\n")
         for enemy in 0..3u8 {
             let family = try engine.air.AirLossSites.selected_family(wing.pointer, enemy)
@@ -115,7 +115,7 @@ impl engine.air.AirRegionalMissionCarry for Missions {
         if !is_same { own.held[token].rows.clear() }
         own.said.push("plan ${root.address} ${root.canonical_slot}")
         put_text(mut own.said, headers)
-        is_same.cells(mut own.said)
+        is_same.tell(mut own.said)
         own.said.push("\n")
         own.held[token].headers = move headers
         (token, is_same)
@@ -135,7 +135,7 @@ fn push_missions(state: u64, sources: [engine.air.AirWingSource], mut carry: Mis
     for i in 0..wings.len() {
         if i % 7 != 0 { continue }
         out.push("effective ${wings[i].effective_country()} ${wings[i].mission_pointer}")
-        wings[i].area.cells(mut out)
+        wings[i].area.tell(mut out)
         out.push("\n")
     }
     let fresh = engine.air.NoCarry.new()
@@ -170,7 +170,7 @@ fn push_losses(state: u64, sources: [engine.air.AirWingSource], found: [(u64, u3
             let family = (try engine.air.AirLossSites.selected_family(wing, enemy)).ok() ?? 3
             let before = try engine.air.AirLossSites.before(state, receiver, area, enemy, cause, family)
             out.push("loss before $receiver $area $enemy $cause")
-            before.cells(mut out)
+            before.tell(mut out)
             out.push("\n")
             if before is .Ok(snapshot) {
                 let change = try engine.air.AirLossSites.after_checked(singleton, state, snapshot)
@@ -186,8 +186,8 @@ fn push_losses(state: u64, sources: [engine.air.AirWingSource], found: [(u64, u3
             let columns = try engine.air.AirLossSites.selected_indices(family, cause)
             out.push("loss columns $family $cause")
             match columns {
-                .Ok(found) => each(mut out, found)
-                .Err(refused) => refused.why.cells(mut out)
+                .Ok(pair) => each(mut out, pair)
+                .Err(refused) => refused.why.tell(mut out)
             }
             out.push("\n")
         }

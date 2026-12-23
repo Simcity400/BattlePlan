@@ -1,8 +1,9 @@
 /// The memory of the trace in which some words have changed or are gone, always the same ones for a seed.
 namespace parity_e3
 
-/// Reads that the Rust side made in one hour and the trace could not answer, by where they begin. A read of ours that holds a
-/// whole one of them is refused like it. Any other read that the trace does not hold ends the comparison.
+/// Reads that the Rust side made in one hour and the trace could not answer, by where they begin, and each byte that was
+/// missing in them. A read of ours that holds a whole one of them is refused like it. Any other read that the trace does not
+/// hold ends the comparison.
 struct Holes { starts: Vec<u64>, lengths: Vec<u64> }
 
 /// The holes of each of `hours`. A line has an hour, an address and a length, in rising order.
@@ -16,7 +17,7 @@ fn holes_of(text: str, hours: u64) -> Vec<Holes> {
     }
     all
 }
-priv fn Holes.is_inside(holes: Holes, address: u64, length: u64) -> bool {
+priv fn Holes.is_missing(holes: Holes, address: u64, length: u64) -> bool {
     let at = std.slice.partition_point(holes.starts.view_of()) { start => start < address }
     while at < holes.starts.len() && holes.starts[at] < address + length {
         if holes.starts[at] + holes.lengths[at] <= address + length { return true }
@@ -69,7 +70,7 @@ priv fn read_damaged(address: u64, mut to: [u8], seed: u64, rate: u64, holes: Ho
     let length = to.len()
     if length == 0 { return true }
     if !engine.memory.is_readable_range(address, length) { return false }
-    if seed == 0 { return !holes.is_inside(address, length) && engine.memory.Memory.copy(address, mut to) }
+    if seed == 0 { return !holes.is_missing(address, length) && engine.memory.Memory.copy(address, mut to) }
     let changes: Vec<(u64, u64, u64)> = []
     for word in address / 8..=(address + length - 1) / 8 {
         let h = mixed(word, seed)

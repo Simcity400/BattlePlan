@@ -298,6 +298,7 @@ test "design templates are read as they stand" {
 }
 
 /// Knows how often the lists of portraits have changed.
+@derive(Copy)
 priv struct Revisions { array: u64, revision: Option<(u64, u64)> }
 impl PortraitCacheChanges for Revisions { fn revision(own: Revisions, array: u64) -> Option<(u64, u64)> { if array == own.array { own.revision } else { .None } } }
 
@@ -424,4 +425,23 @@ test "a stored text keeps the reasons that are recorded" {
         let bytes: [u8; 32] = [0; 32]
         assert (try StoredString.read(0x1020)?.copy_to(mut bytes)) is .Err(.Terminator) && (try StoredString.read_whole(0x1000)?.copy_to(mut bytes)) is .Err(.Terminator)
     }
+}
+
+/// The list at 0x10 has been changed since, and the one at 0x20 could not be copied before it was.
+layer PreImages.Changed: PreImages {
+    fn image(array: u64) -> Option<Result<HolderImage, engine.memory.Refused>> {
+        if array == 0x10 { return .Some(.Ok(HolderImage.new([7; 16], [], std.bytes.of_str("before")))) }
+        if array == 0x20 { return .Some(.Err(refusal("lost"))) }
+        .None
+    }
+}
+priv fn settled_length(array: u64, move live: Result<u64, engine.memory.Refused>) -> Result<u64, engine.memory.Refused> needs { PreImages } { try PortraitCache.settled(array, move live) { image => image.header[0].to_u64() } }
+
+test "a list of portraits that was changed is taken as it was before, even when it can still be read" {
+    provide { PreImages.Changed } {
+        assert settled_length(0x10, .Ok(1)).ok() == .Some(7) && settled_length(0x10, .Err(refusal("torn"))).ok() == .Some(7)
+        assert is_refused(settled_length(0x20, .Ok(1)), "lost")
+        assert settled_length(0x30, .Ok(1)).ok() == .Some(1) && is_refused(settled_length(0x30, .Err(refusal("torn"))), "torn")
+    }
+    provide { PreImages.Nothing } { assert settled_length(0x10, .Ok(1)).ok() == .Some(1) }
 }

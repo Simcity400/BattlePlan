@@ -1,0 +1,28 @@
+# What unit E2 is compared by. A recorded run of the game is played back to both sides, so TRACE and GAME_FILE are asked for.
+unit = "E2"
+covers = ["pkg/engine/army"]
+build = "python tools/cargo.py --local build --release -p trace-replay       (in a checkout RECORDER of blood/Z6-recorder)"
+compare = "python blood/apps/parity/E2/compare.py OUT GAME_FILE TRACE HOURS --recorder RECORDER --seeds SEEDS --rate RATE"
+inputs = "the words that the collector read of the game, hour by hour; what is damaged or made up is drawn by the Rust side and lies in OUT/made.rust"
+
+[[case]]
+kind = "trace"
+what = "every hour of a recorded day of England 1939 (1,568 divisions, 496 armies, 583 orders, 4 battles): divisions, seeds, commanders, states, supply, movement, names, orders and their plans, order of battle, a seventh of all leaders each hour, battles, kinds of units, tactics"
+arguments = "eng_day/day.trace 25"
+
+[[case]]
+kind = "trace"
+what = "the same from the last hour's memory with one word in RATE changed or gone, 60 times each: the answer or the words of the refusal"
+arguments = "eng_day/day.trace 25 --seeds 60 --rate 150000, and --rate 1500"
+
+[[case]]
+kind = "trace"
+what = "every second one of those with commanders, headquarters, orders, training, ways, supply and battles made up, because nobody commands an army in the recorded day"
+arguments = "the same runs"
+
+[[case]]
+kind = "vectors"
+what = "the 203 numbers of the folder: python blood/apps/parity/E1/compare.py"
+
+# Not in any trace so far: border wars, battles at sea with divisions, a portrait whose text is long, and hits on ships
+# (engine.army.FexMember). The tests of the folder hold those with memory made by hand.

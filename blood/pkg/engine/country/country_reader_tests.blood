@@ -52,3 +52,37 @@ test "a country is found by each number that means it, and by its own slot alone
         assert why(try reader.resolve(7)) == "country link resolves to null country"
     }
 }
+
+test "a pointer is a country only where the game's table has it" {
+    provide { engine.memory.Memory.Recorded(countries_with_aliases().image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let reader = CountryReader.new(0x1000)?
+        assert reader.of_pointer(0x2000)? == FIRST
+        assert why(try reader.of_pointer(0)) == "country pointer is null"
+        assert why(try reader.of_pointer(0x9_0000)) == "country id unreadable"
+        assert reader.verify_canonical_pointer(0x2000, 7) == .Some(FIRST)
+        assert reader.verify_canonical_pointer(0x2000, 2) == .Some(engine.memory.Country { pointer: 0x2000, canonical_slot: 1, id: 2 })
+        assert reader.verify_canonical_pointer(0x2008, 7) == .None
+        assert reader.verify_canonical_pointer(0x2000, 3) == .None
+        // Slot 0 has no object here.
+        assert reader.verify_canonical_pointer(0, 0) == .Some(engine.memory.Country { pointer: 0, canonical_slot: 0, id: 0 })
+    }
+    let copy = countries_with_aliases()
+    copy.put_table(0x3000, Country.VTABLE_RVA)
+    copy.put_32(0x3000 + Country.ID.offset, 7)
+    provide { engine.memory.Memory.Recorded(copy.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert why(try CountryReader.new(0x1000)?.of_pointer(0x3000)) == "country pointer differs from its canonical object"
+    }
+}
+
+test "the reserved country must have its own table and the number 0" {
+    let list = engine.memory.List { data: 0x1500, count: 3 }
+    let made = countries_with_aliases()
+    made.put_64(0x1500, 0x3000)
+    made.put_table(0x3000, Country.VTABLE_RVA)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert Country.reserved_from_array(list)? == engine.memory.Country { pointer: 0x3000, canonical_slot: 0, id: 0 }
+    }
+    for (address, value, reason) in [(0x1500u64, 0u64, "reserved country slot is null"), (0x3000, 7, "reserved country object identity mismatch"), (0x3000 + Country.ID.offset, 7, "reserved country id is not zero")] {
+        provide { engine.memory.Memory.Recorded(made.with_64(address, value).image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { assert why(try Country.reserved_from_array(list)) == reason }
+    }
+}

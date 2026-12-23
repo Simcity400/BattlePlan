@@ -42,6 +42,7 @@ priv const LIMIT_CAPITAL_SHIP: u64 = 4
 priv const LIMIT_RAILWAY_GUN: u64 = 5
 priv const LIMIT_RVAS: [exe.Rva; 6] = [exe.Rva { at: 0x33e06cc }, exe.Rva { at: 0x33e04c8 }, exe.Rva { at: 0x33e0558 }, exe.Rva { at: 0x33e0430 }, exe.Rva { at: 0x33e060c }, exe.Rva { at: 0x33e081c }]
 /// The limits, once somebody has asked for one.
+@derive(Copy)
 priv struct LineDefines { values: Option<[i32; 6]> }
 priv fn line_limit(mut defines: LineDefines, which: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
     if defines.values is .Some(known) { return known[which] }

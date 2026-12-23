@@ -1,0 +1,18 @@
+== `Loose` needs `@repr(C)`
+@derive(wgpu.Record, Copy)
+struct Loose { kind: u8, x: f32, flags: u16, y: f64 }
+== `Inner` needs `@repr(C)`
+@derive(Copy)
+struct Inner { kind: u8, x: f32 }
+
+@repr(C) @derive(wgpu.Record, Copy)
+struct Outer { color: u32, inner: [Inner; 2] }
+== `Kind` needs `@repr(u32)`
+@derive(Copy)
+enum Kind { Near, Far }
+
+@repr(C) @derive(wgpu.Record, Copy)
+struct Outer { color: u32, kind: Kind }
+== the card reads numbers
+@repr(C) @derive(wgpu.Record, Copy)
+struct Pair { at: (f32, u8), color: u32 }

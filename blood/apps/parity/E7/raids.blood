@@ -2,6 +2,7 @@
 namespace parity_e7
 
 /// Says that nobody writes to designs.
+@derive(Copy)
 struct Quiet {}
 impl engine.equipment.StatWitness for Quiet { fn quiet(_own: Quiet) -> engine.equipment.QuietToken fails { engine.memory.Refused } { engine.equipment.QuietToken.new(3, 4) } }
 
@@ -14,10 +15,10 @@ fn push_raids(state: u64, mut out: str) needs { engine.memory.Game } {
     for r in rows.instances {
         say_two(mut out, "raid", r, r.key())
         out.push("raid end")
-        r.end_hour.cells(mut out)
-        r.end_hour_refusal.cells(mut out)
-        r.completion_country.cells(mut out)
-        r.completion_country_refusal.cells(mut out)
+        r.end_hour.tell(mut out)
+        r.end_hour_refusal.tell(mut out)
+        r.completion_country.tell(mut out)
+        r.completion_country_refusal.tell(mut out)
         out.push("\n")
         for one in rows.show_for[r.show_for_start..r.show_for_start + r.show_for_len] { say(mut out, "raid shown for", one) }
     }
@@ -91,9 +92,9 @@ fn push_score(state: u64, mut out: str) needs { engine.memory.Game } {
     let fleets: Vec<engine.air.FleetCount> = []
     let walk = engine.air.GameScoreInputs.walk_country_inputs(state, mut rows, mut fleets)
     out.push("score")
-    walk.outcome.cells(mut out)
-    walk.slot_zero_null.cells(mut out)
-    walk.slot_zero_refusal.cells(mut out)
+    walk.outcome.tell(mut out)
+    walk.slot_zero_null.tell(mut out)
+    walk.slot_zero_refusal.tell(mut out)
     out.push("\n")
     if walk.outcome is .Unavailable(_) { } else {
         for row in rows { say(mut out, "score country", row) }
@@ -101,12 +102,12 @@ fn push_score(state: u64, mut out: str) needs { engine.memory.Game } {
     }
     let factors = engine.air.GameScoreInputs.read_multipliers()
     out.push("score factors")
-    factors.total_raw.cells(mut out)
-    factors.army_raw.cells(mut out)
-    factors.navy_raw.cells(mut out)
-    factors.air_raw.cells(mut out)
-    factors.industry_raw.cells(mut out)
-    factors.land_raw.cells(mut out)
+    factors.total_raw.tell(mut out)
+    factors.army_raw.tell(mut out)
+    factors.navy_raw.tell(mut out)
+    factors.air_raw.tell(mut out)
+    factors.industry_raw.tell(mut out)
+    factors.land_raw.tell(mut out)
     out.push("\n")
     let roots: Vec<u64> = []
     let counted = try engine.air.AirKamikaze.country_air_roots(state, 0, 1, mut roots)
@@ -144,7 +145,7 @@ fn push_aces(state: u64, mut out: str) needs { engine.memory.Game } {
             out.push("ace portrait $slot $gender $index")
             match found {
                 .Ok(texts) => each(mut out, texts)
-                .Err(refused) => refused.why.cells(mut out)
+                .Err(refused) => refused.why.tell(mut out)
             }
             out.push("\n")
         }
@@ -158,10 +159,10 @@ fn push_commands(state: u64, mut out: str) needs { engine.memory.Game } {
     out.push("idler")
     match sites {
         .Ok(_) => out.push(" 0")
-        .Err(refused) => refused.why.cells(mut out)
+        .Err(refused) => refused.why.tell(mut out)
     }
-    idler.cells(mut out)
-    paused.cells(mut out)
+    idler.tell(mut out)
+    paused.tell(mut out)
     out.push("\n")
     if idler is .Ok(.Some(address)) {
         let is_paused = try engine.air.CommandInputs.idler_paused(address)
@@ -175,8 +176,8 @@ fn push_commands(state: u64, mut out: str) needs { engine.memory.Game } {
         let tag = try engine.air.CommandInputs.country_tag(state, country)
         let alone = try engine.air.CommandInputs.autonomous(state, country)
         out.push("country $country")
-        tag.cells(mut out)
-        alone.cells(mut out)
+        tag.tell(mut out)
+        alone.tell(mut out)
         out.push("\n")
         for actor in [0u32, country, country ^ 1, std.u32.MAX] {
             let there = try engine.air.CommandInputs.manual_country(state, country, actor)
@@ -214,7 +215,7 @@ fn push_orders(state: u64, orders: [[u64; 4]], tables: exe.commands.CommandTable
                 .Ok(.Country(country)) => out.push(" 0 $country")
                 .Ok(.Automatic) => out.push(" 1 0")
                 .Ok(.Unknown) => out.push(" 2 0")
-                .Err(refused) => refused.why.cells(mut out)
+                .Err(refused) => refused.why.tell(mut out)
             }
             out.push("\n")
             break

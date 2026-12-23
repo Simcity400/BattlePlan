@@ -19,7 +19,7 @@ priv fn push_rows(mut out: str, tag: str, capture: engine.world.ProvinceCapture,
 priv fn push_areas(mut out: str, nodes: engine.world.ProvinceControllerAreasOutput) {
     for node in nodes.nodes {
         out.push("area ${node.label}")
-        node.first_land.cells(mut out)
+        node.first_land.e3_cells(mut out)
         let near = nodes.neighbours(node)
         if near is .Some(ids) { add(mut out, every<u32>(ids)) } else { out.push(" -") }
         out.push("\n")
@@ -143,13 +143,13 @@ priv fn push_units(state: u64, mut out: str) needs { engine.memory.Game } {
     say(mut out, "invasion", try engine.world.Province.invasion_provinces(state))
 }
 
-impl Cells for engine.world.MovementProvince {
-    fn cells(value: engine.world.MovementProvince, mut out: str) {
-        value.state.cells(mut out)
-        value.controller.cells(mut out)
-        value.controller_area.cells(mut out)
-        value.strategic_region.cells(mut out)
-        value.terrain_flags.cells(mut out)
+impl E3Cells for engine.world.MovementProvince {
+    fn e3_cells(value: engine.world.MovementProvince, mut out: str) {
+        value.state.e3_cells(mut out)
+        value.controller.e3_cells(mut out)
+        value.controller_area.e3_cells(mut out)
+        value.strategic_region.e3_cells(mut out)
+        value.terrain_flags.e3_cells(mut out)
         add(mut out, (try value.land()))
     }
 }
@@ -278,7 +278,7 @@ fn push_buildings(base: u64, state: u64, mut kept: Kept, mut out: str) needs { e
     let roots = engine.world.ProvinceBuildings.roots(state)
     if roots is .Some(roots) {
         out.push("building roots 16")
-        for root in roots { for byte in root { byte.cells(mut out) } }
+        for root in roots { for byte in root { byte.e3_cells(mut out) } }
         out.push("\n")
     } else { out.push("building roots -\n") }
 
