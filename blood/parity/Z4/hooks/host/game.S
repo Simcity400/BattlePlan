@@ -1,3 +1,4 @@
+#include "../dll/native/probe.h"
 .intel_syntax noprefix
 .text
 
@@ -277,6 +278,9 @@ SITE game_second_neighbour
     .seh_endproc
     .fill 16, 1, 0x90
 
+#define STATE_FLAGS 128
+#define STATE_VECTORS 144
+#define STATE_FOUND 656
 .macro FULL_HOUSE name, frame
 BEGIN \name
     .irp register, rbx, rbp, rsi, rdi, r12, r13, r14, r15

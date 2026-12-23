@@ -1,3 +1,4 @@
+#include "probe.h"
 .intel_syntax noprefix
 .text
 

@@ -104,6 +104,8 @@ SITE game_world_reset
     call game_fill_world
     DONE
 
+#define SEEN_FLAGS 128
+#define SEEN_VECTORS 144
 .macro LOOK_AT_ALL
     mov [rcx + 8 * 0], rax
     mov [rcx + 8 * 1], rcx
@@ -185,6 +187,9 @@ SITE game_survey
     call game_survey_work
     CALLED
 
+#define STATE_FLAGS 128
+#define STATE_VECTORS 144
+#define STATE_FOUND 656
 .macro FULL_HOUSE name, site, frame
 BEGIN \name
     .irp register, rbx, rbp, rsi, rdi, r12, r13, r14, r15

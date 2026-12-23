@@ -1,3 +1,4 @@
+#include "numbers.h"
 .intel_syntax noprefix
 .text
 
@@ -119,6 +120,12 @@ core_pass_\name:
     mov [r11 + core_target@SECREL32], r10
     jmp enter_\name
 .endm
+
+#define COUNTED(name, ...) PASSING name, HOOK_##name;
+#define COUNTED_CALL(name, ...) PASSING name, HOOK_##name;
+#define PUSH_FRAME(name, ...) PASSING name, HOOK_##name;
+#define INDIRECT(name, family, marks, duty, asks, site, slot, ...) THROUGH_TABLE name, slot;
+#include "lines.h"
 
 BEGIN core_keep_wide
     sub rsp, 0x128
