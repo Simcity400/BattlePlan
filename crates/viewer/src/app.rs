@@ -411,7 +411,6 @@ struct Capture {
     frames: u32,
     index: u32,
     paced: bool,
-    video: Option<Box<crate::video_export::VideoSession>>,
 }
 
 struct LoadedReplay {
@@ -773,7 +772,7 @@ pub struct Viewer {
     private_playhead: bool,
     export_projection: Option<viewer_gpu::camera::Projection>,
     zoom_moving: bool,
-    pub(crate) video_crop: Option<(Option<[u32; 2]>, crate::video_export::CropRect)>,
+    pub(crate) opening_crop: Option<([u32; 2], crate::crop::CropRect)>,
     video_preload: Option<(
         Arc<viewer_playback::on_reader::OnReader>,
         String,
@@ -1172,31 +1171,9 @@ impl Viewer {
         self.harness_map.clone()
     }
 
-    #[expect(clippy::too_many_arguments, reason = "extends Viewer::new with verified video export replay and settings before initial load")]
-    pub(crate) fn new_for_video_export(
-        ctx: &egui::Context,
-        render_state: Option<&eframe::egui_wgpu::RenderState>,
-        config: Config,
-        options: Options,
-        failure: Arc<Mutex<Option<String>>>,
-        reader: Arc<viewer_playback::on_reader::OnReader>,
-        revision: String,
-        settings: Option<dashboard_core::protocol::ResolvedMapSettings>,
-    ) -> Self {
-        Self::new_with_video_source(
-            ctx,
-            render_state,
-            config,
-            options,
-            None,
-            failure,
-            Some((reader, revision, settings)),
-        )
-    }
-
     pub(crate) fn new_with_video_source(
         ctx: &egui::Context,
-        render_state: Option<&eframe::egui_wgpu::RenderState>,
+        render_state: &eframe::egui_wgpu::RenderState,
         config: Config,
         options: Options,
         error: Option<String>,
@@ -1213,13 +1190,10 @@ impl Viewer {
             options,
             error,
             failure,
-            render_state.map(|state| (state.device.clone(), state.queue.clone())),
+            Some((render_state.device.clone(), render_state.queue.clone())),
         );
         if let Some((replay, revision, settings)) = video_source {
             viewer.configure_video_source(replay, revision, settings);
-        }
-        if let Some(path) = viewer.options.replay.clone() {
-            viewer.open(path, ctx, None);
         }
         viewer
     }
@@ -1252,7 +1226,6 @@ impl Viewer {
             frames: options.window_frames.max(1),
             index: 0,
             paced: false,
-            video: None,
         });
         let perspective = options.perspective.clone();
         let map_mode = options.map_mode.clone();
@@ -1527,7 +1500,7 @@ impl Viewer {
             private_playhead: false,
             export_projection: None,
             zoom_moving: false,
-            video_crop: None,
+            opening_crop: None,
             video_preload: None,
             failure,
             gpu,
@@ -1665,8 +1638,7 @@ impl Viewer {
     }
 
     fn frame_day_night(&self, hour: i32, speeds: &Result<GameSpeeds, String>) -> DayNight {
-        let playing = self.playing || self.capture.as_ref().is_some_and(|c| c.video.is_some());
-        self.lit(DayNight::at_hour(hour), playing, self.speed, speeds)
+        self.lit(DayNight::at_hour(hour), self.playing, self.speed, speeds)
     }
 
     fn lit(&self, light: DayNight, playing: bool, speed: f64, speeds: &Result<GameSpeeds, String>) -> DayNight {
@@ -1681,55 +1653,6 @@ impl Viewer {
         }
         let target = self.frame_day_night(hour, speeds);
         (target, self.day_night.update(hour, target, time, 1.0 / self.speed))
-    }
-
-    pub(crate) fn configure_video_export(
-        &mut self,
-        session: crate::video_export::VideoSession,
-        speed: f64,
-        source_viewport: Option<[u32; 2]>,
-        crop: crate::video_export::CropRect,
-    ) {
-        self.private_playhead = true;
-        self.speed = speed;
-        self.video_crop = (!crop.is_full()).then_some((source_viewport, crop));
-        let size = session.size;
-        let first_time = session
-            .current()
-            .map_or(0.0, |f| f.presentation_time as f32);
-        let step = 1.0 / session.fps() as f32;
-        self.capture = Some(Capture {
-            path: PathBuf::from("video-export"),
-            remaining: 1,
-            pinned: Some((size, self.camera)),
-            exit: true,
-            time: Some(first_time),
-            step,
-            frames: 1,
-            index: 0,
-            paced: false,
-            video: Some(Box::new(session)),
-        });
-    }
-
-    pub(crate) fn cancel_video_export(&mut self) {
-        if let Some(mut capture) = self.end_capture()
-            && let Some(mut session) = capture.video.take()
-        {
-            session.finish_cancelled();
-        }
-    }
-
-    pub(crate) fn fail_video_export(&mut self, error: String) {
-        if let Some(mut capture) = self.end_capture()
-            && let Some(mut session) = capture.video.take()
-        {
-            session.finish_render_failure(error);
-        }
-    }
-
-    pub(crate) fn video_export_idle(&self) -> bool {
-        self.capture.is_none()
     }
 
     pub(crate) fn set_embedded_graphics(
@@ -3002,13 +2925,13 @@ impl Viewer {
         Some(camera.placement())
     }
 
-    pub(crate) fn crop_camera(&self, reference: Placement, view: [u32; 2], crop: crate::video_export::CropRect, projection_scale: Option<f32>) -> Option<Placement> {
+    pub(crate) fn crop_camera(&self, reference: Placement, view: [u32; 2], crop: crate::crop::CropRect, projection_scale: Option<f32>) -> Option<Placement> {
         let document = self.document.as_ref()?;
         let camera = reference.on(viewer_gpu::camera::MapSize::of(&document.map), self.defines_with_scale(document, projection_scale));
-        Some(crate::video_export::cropped_placement(&camera, view, crop))
+        Some(crate::crop::cropped_placement(&camera, view, crop))
     }
 
-    pub(crate) fn camera_crop(&self, reference: Placement, view: [u32; 2], framing: Placement, output: [u32; 2], projection_scale: Option<f32>) -> Option<crate::video_export::CropRect> {
+    pub(crate) fn camera_crop(&self, reference: Placement, view: [u32; 2], framing: Placement, output: [u32; 2], projection_scale: Option<f32>) -> Option<crate::crop::CropRect> {
         let document = self.document.as_ref()?;
         let camera = reference.on(viewer_gpu::camera::MapSize::of(&document.map), self.defines_with_scale(document, projection_scale));
         let [sx, sy] = camera.project([framing.center[0], 0.0, framing.center[1]], view)?;
@@ -3016,7 +2939,7 @@ impl Viewer {
         let aspect = (output[0].max(1) as f32 / output[1].max(1) as f32) * (view[1].max(1) as f32 / view[0].max(1) as f32);
         let width = height * aspect;
         let (cx, cy) = (sx / view[0].max(1) as f32, sy / view[1].max(1) as f32);
-        Some(crate::video_export::CropRect { x: cx - width * 0.5, y: cy - height * 0.5, width, height })
+        Some(crate::crop::CropRect { x: cx - width * 0.5, y: cy - height * 0.5, width, height })
     }
 
     pub(crate) fn camera_limits(&self) -> Option<[f32; 2]> {
@@ -3675,11 +3598,9 @@ impl Viewer {
     }
 
     fn refused(&mut self, error: &str) -> Option<bool> {
-        let mut capture = self.end_capture()?;
+        let capture = self.end_capture()?;
         let message = format!("Capture {} failed: {error}", capture.path.display());
-        if let Some(mut session) = capture.video.take() {
-            session.finish_render_failure(error.to_owned());
-        } else if capture.exit {
+        if capture.exit {
             *self
                 .failure
                 .lock()
@@ -3741,28 +3662,14 @@ impl Viewer {
                 self.shown_whole = false;
                 self.opening_hour = None;
                 self.revealed_at = None;
-                if let Some((source_viewport, crop)) = self.video_crop.take() {
-                    let map_size = MapSize::of(&document.map);
-                    let crop_defines = self.defines_with_scale(&document, None);
-                    let base_vp = source_viewport.unwrap_or(self.options.size);
+                if let Some((source_viewport, crop)) = self.opening_crop.take() {
+                    let defines = self.defines_with_scale(&document, None);
                     let base = match self.camera {
-                        Some(placement) => placement,
-                        None => self.opening_camera(&document, crop_defines, base_vp).placement(),
+                        Some(placement) => placement.on(MapSize::of(&document.map), defines),
+                        None => self.opening_camera(&document, defines, source_viewport),
                     };
-                    let cropped = crate::video_export::apply_crop_to_placement(
-                        base,
-                        map_size,
-                        crop_defines,
-                        source_viewport,
-                        crop,
-                    );
-                    self.camera = Some(cropped);
+                    self.camera = Some(crate::crop::cropped_placement(&base, source_viewport, crop));
                     self.camera_manual = true;
-                    if let Some(capture) = self.capture.as_mut()
-                        && let Some((_, pinned_cam)) = capture.pinned.as_mut()
-                    {
-                        *pinned_cam = Some(cropped);
-                    }
                 }
                 self.close_playhead();
                 self.scene_error = None;
@@ -3965,103 +3872,7 @@ impl Viewer {
             Some(_) => {}
             None => return,
         }
-        let mut capture = self.end_capture().expect("matched above");
-        if let Some(mut session) = capture.video.take() {
-            let scene = self.scene.as_ref().expect("a frame was drawn");
-            let unverified = document
-                .warnings
-                .iter()
-                .filter(|warning| warning.starts_with("UNVERIFIED CONTENT"))
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("; ");
-            let unverified_ref = (!unverified.is_empty()).then_some(unverified.as_str());
-            session.ensure_mixer(document);
-            match session.drain_non_recorded(&state.device, &state.queue) {
-                Ok(true) => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    return;
-                }
-                Ok(false) => {}
-                Err(error) => {
-                    session.finish_render_failure(error);
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    return;
-                }
-            }
-            let audio_frame = if session.audio_enabled {
-                build_audio_frame(
-                    document,
-                    scene,
-                    &camera,
-                    AudioInputs {
-                        volumes: self.volumes,
-                        muted: false,
-                        reset: std::mem::take(&mut self.audio_reset),
-                        music: self
-                            .playhead_map
-                            .as_ref()
-                            .and_then(|side| side.products().music.as_deref().cloned())
-                            .or_else(|| self.music.clone()),
-                        battles: self.battles.clone(),
-                        interface: std::mem::take(&mut self.interface_sounds),
-                        interface_key: &mut self.interface_key,
-                    },
-                )
-            } else {
-                None
-            };
-            let done = match session.consume_recorded(
-                &state.device,
-                &state.queue,
-                scene,
-                document,
-                &camera,
-                audio_frame,
-                unverified_ref,
-            ) {
-                Ok(done) => done,
-                Err(error) => {
-                    session.finish_render_failure(error);
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    return;
-                }
-            };
-            if done {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                return;
-            }
-            if let Some(next) = session.current().cloned()
-                && let video_export::schedule::FrameKind::Recorded {
-                    hour,
-                    fraction,
-                    reset_continuity,
-                    ..
-                } = next.kind
-            {
-                let branch = self
-                    .playhead
-                    .map_or_else(|| document.playback.branch(), |head| head.branch);
-                self.playhead = Some(Playhead {
-                    branch,
-                    hour,
-                    fraction,
-                });
-                if reset_continuity {
-                    self.audio_reset = true;
-                    self.presented.last = None;
-                }
-                capture.time = Some(next.presentation_time as f32);
-                capture.remaining = 0;
-                capture.video = Some(session);
-                self.capture = Some(capture);
-                ctx.request_repaint();
-            } else {
-                let _ = session.finish_complete();
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-            return;
-        }
+        let capture = self.end_capture().expect("matched above");
         let output = if capture.frames > 1 || capture.index > 0 {
             let stem = capture
                 .path

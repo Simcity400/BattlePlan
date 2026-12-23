@@ -117,52 +117,6 @@ impl FrameSchedule {
         self.summary.total_frames
     }
 
-    pub fn first_recorded(&self) -> Option<(i32, f64)> {
-        if let Some(frac) = self.single_fraction {
-            return Some((self.summary.from_hour, frac));
-        }
-        if self.summary.stretches.is_empty() {
-            return None;
-        }
-        if self.skip_gaps {
-            return Some((self.summary.stretches[0].first, 0.0));
-        }
-        let step_hours = self.hours_per_second / f64::from(self.fps.max(1));
-        let from = self.summary.from_hour;
-        let to = self.summary.to_hour;
-        let total_steps = steps_in_span(from, to, step_hours).ok()?;
-        for stretch in self.summary.stretches.iter() {
-            let start_delta = (f64::from(stretch.first) - f64::from(from)).max(0.0);
-            let mut k = if start_delta == 0.0 {
-                0u64
-            } else {
-                (start_delta / step_hours).floor() as u64
-            };
-            while k < total_steps {
-                let pos = (f64::from(from) + k as f64 * step_hours).min(f64::from(to));
-                let whole = pos.floor() as i32;
-                if whole > stretch.last {
-                    break;
-                }
-                if whole >= stretch.first {
-                    let fraction = (pos - f64::from(whole)).clamp(0.0, 1.0 - f64::EPSILON);
-                    return Some((whole, fraction));
-                }
-                k += 1;
-            }
-        }
-        let last_step_hour = if total_steps > 0 {
-            let last_pos = (f64::from(from) + (total_steps - 1) as f64 * step_hours).min(f64::from(to));
-            last_pos.floor() as i32
-        } else {
-            from
-        };
-        if last_step_hour < to && stretch_at(&self.summary.stretches, to).is_some() {
-            return Some((to, 0.0));
-        }
-        None
-    }
-
     pub fn single_preview(hour: i32, fraction: f64, fps: u32, hours_per_second: f64) -> Self {
         let safe_fps = fps.max(1);
         let safe_hps = if hours_per_second.is_finite() && hours_per_second > 0.0 {
@@ -504,10 +458,6 @@ impl OwnedFrameCursor {
             frame_index: 0,
             phase,
         }
-    }
-
-    pub fn schedule(&self) -> &FrameSchedule {
-        &self.schedule
     }
 }
 
