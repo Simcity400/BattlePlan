@@ -133,6 +133,14 @@ pub fn set_install_dirs(game_dir: PathBuf, user_dir: PathBuf) {
     }
 }
 
+pub fn replace_install_dirs(held: &(PathBuf, PathBuf), next: (PathBuf, PathBuf)) {
+    let mut guard = INSTALL_DIRS.write().unwrap_or_else(|error| error.into_inner());
+    if *guard == *held && *guard != next {
+        *guard = next;
+        INSTALL_DIRS_EPOCH.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
 pub fn set_hash_cache_dir(cache_dir: PathBuf) {
     let mut guard = HASH_CACHE_DIR.write().unwrap_or_else(|error| error.into_inner());
     *guard = cache_dir;
