@@ -47,6 +47,7 @@ priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: u64, seed
     }
     let kept = Kept.new(move commands, located.base())
     let out = ""
+    if made == "" { push_places(mut out) }
     let done: u64 = 0
     provide { engine.trace.Replayed(move trace) } {
         while done < captures {
@@ -66,9 +67,13 @@ priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: u64, seed
             let undamaged = try engine.trace.Replay.next()
             if undamaged is .Err(halt) { std.sys.Stdio.eprintln(halt.text()) }
             if made == "" {
+                let centres = centres(state)
                 for seed in 1..=seeds {
                     out.push("seed $seed\n")
-                    provide { Damaged(seed, rate, 0, std.u64.MAX, holes), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+                    // Every second time the damage lies around one object, and heavily.
+                    let centre = centres[mixed(seed, 77) % centres.len()] & 0xffff_ffff_ffff_fff8
+                    let (often, first, end): (u64, u64, u64) = if seed % 2 == 0 { (12u64, centre - 64, centre + 0x600) } else { (rate, 0, std.u64.MAX) }
+                    provide { Damaged(seed, often, first, end, holes), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
                         push_hour(state, step.hour, true, mut kept, mut out)
                     }
                 }
@@ -96,12 +101,32 @@ priv fn commands_of(game: [u8]) -> exe.commands.CommandTables needs { std.tasks.
     exe.commands.CommandTables.decode(program) catch { exe.Invalid { why } => fail Failure { text: why.clone() } }
 }
 
+/// Places in the game that no reader looks at, because only hooks use them.
+priv fn push_places(mut out: str) {
+    for site in engine.air.CommandInputs.sites() {
+        out.push("place order ${site.rva.at}\n")
+        for length in site.spans { out.push("place order length $length\n") }
+    }
+    for site in engine.air.AirLossSites.sites() { out.push("place ${site.name} ${site.rva.at}\n") }
+    for site in engine.air.AirHistoryMutations.mutations() { out.push("place ${site.name} ${site.rva.at}\n") }
+    for site in engine.air.AirRecordMutations.mutations() { out.push("place ${site.name} ${site.rva.at}\n") }
+    for site in engine.air.AirWingReplacement.mutations() { out.push("place ${site.name} ${site.rva.at}\n") }
+    out.push("place setting ${engine.air.AirWingReplacement.SETTING.original}\nplace command wings ${engine.air.AirWingReplacement.COMMAND_WINGS}\n")
+    for (name, rva) in [
+        ("fight", engine.air.AirRegionCombatData.VTABLE_RVA), ("prune", engine.air.AirRegionCombatData.PRUNE_RVA), ("fight wing", engine.air.AirWingCombatData.VTABLE_RVA)
+        ("damage", engine.air.DamageEntry.VTABLE_RVA), ("add damage", engine.air.DamageEntry.UPDATE_RVA), ("country score", engine.air.GameScoreInputs.COUNTRY_SCORE_MULTIPLIER_RVA)
+        ("army score", engine.air.GameScoreInputs.ARMY_SCORE_MULTIPLIER_RVA), ("navy score", engine.air.GameScoreInputs.NAVY_SCORE_MULTIPLIER_RVA)
+        ("air score", engine.air.GameScoreInputs.AIR_SCORE_MULTIPLIER_RVA), ("industry score", engine.air.GameScoreInputs.INDUSTRY_SCORE_MULTIPLIER_RVA)
+        ("province score", engine.air.GameScoreInputs.PROVINCE_SCORE_MULTIPLIER_RVA)
+    ] { out.push("place $name ${rva.at}\n") }
+}
+
 /// Without `is_whole` only what a graft changes is read.
 fn push_hour(state: u64, hour: i32, is_whole: bool, mut kept: Kept, mut out: str) needs { engine.memory.Game } {
     if !is_whole {
-        let rows = push_bases(state, mut out)
+        let rows = push_bases(state, mut kept.bases, mut out)
         push_carriers(state, rows, false, mut kept.reuse, mut out)
-        let some = push_wings(state, false, mut kept.operands, mut out)
+        let some = push_wings(state, false, mut kept.operands, mut kept.wings, mut out)
         push_wing_details(some, mut out)
         push_missions(state, some, mut kept.missions, mut out)
         let places = push_histories(state, mut kept.menus, mut out)
@@ -113,11 +138,11 @@ fn push_hour(state: u64, hour: i32, is_whole: bool, mut kept: Kept, mut out: str
         push_orders(state, kept.orders, kept.commands, kept.base, mut out)
         return
     }
-    let bases = push_bases(state, mut out)
+    let bases = push_bases(state, mut kept.bases, mut out)
     push_registrations(state, mut kept.reuse, mut out)
     push_carriers(state, bases, true, mut kept.reuse, mut out)
     push_state_orders(state, bases, mut out)
-    let wings = push_wings(state, true, mut kept.operands, mut out)
+    let wings = push_wings(state, true, mut kept.operands, mut kept.wings, mut out)
     push_wing_details(wings, mut out)
     push_missions(state, wings, mut kept.missions, mut out)
     let found = push_histories(state, mut kept.menus, mut out)
@@ -133,7 +158,7 @@ fn push_hour(state: u64, hour: i32, is_whole: bool, mut kept: Kept, mut out: str
 }
 
 /// What goes on from one hour to the next.
-struct Kept { reuse: Reuse, missions: Missions, operands: Option<engine.air.AirWingOperands>, menus: Vec<(u64, engine.air.MenuHistory)>, fights: engine.air.AirRegionCombatDataReader, volunteers: engine.air.VolunteerAir, orders: Vec<[u64; 4]>, commands: exe.commands.CommandTables, base: u64 }
+struct Kept { reuse: Reuse, bases: Vec<engine.air.AirBaseRow>, wings: Vec<engine.air.AirWingSource>, missions: Missions, operands: Option<engine.air.AirWingOperands>, menus: Vec<(u64, engine.air.MenuHistory)>, fights: engine.air.AirRegionCombatDataReader, volunteers: engine.air.VolunteerAir, orders: Vec<[u64; 4]>, commands: exe.commands.CommandTables, base: u64 }
 fn Kept.new(move commands: exe.commands.CommandTables, base: u64) -> Kept {
-    Kept { reuse: Reuse {}, missions: Missions {}, operands: .None, menus: [], fights: engine.air.AirRegionCombatDataReader.new(), volunteers: engine.air.VolunteerAir.new(), orders: [], commands, base }
+    Kept { reuse: Reuse {}, bases: [], wings: [], missions: Missions {}, operands: .None, menus: [], fights: engine.air.AirRegionCombatDataReader.new(), volunteers: engine.air.VolunteerAir.new(), orders: [], commands, base }
 }

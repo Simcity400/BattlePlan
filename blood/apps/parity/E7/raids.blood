@@ -2,6 +2,7 @@
 namespace parity_e7
 
 /// Says that nobody writes to designs.
+@derive(Copy)
 struct Quiet {}
 impl engine.equipment.StatWitness for Quiet { fn quiet(_own: Quiet) -> engine.equipment.QuietToken fails { engine.memory.Refused } { engine.equipment.QuietToken.new(3, 4) } }
 
