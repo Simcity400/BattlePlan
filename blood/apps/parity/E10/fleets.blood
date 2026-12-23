@@ -24,12 +24,21 @@ priv fn birth(at: u64) -> u8 needs { exe.sites.Sites } {
 
 fn resolved(handle: u64) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } { engine.equipment.ReferenceRegistry.resolve(handle)? }
 
+/// Whether the header of a country's tag can be read at once, as Rust does it. The recorded run has only parts of some.
+priv fn is_readable_text(state: u64, id: u32) -> bool needs { engine.memory.Game } {
+    let read = engine.memory.List.read(state + engine.world.GameState.COUNTRY_TAGS.offset, engine.memory.Text.STRIDE)
+    let .Some(tags) = read else { return true }
+    let .Some(at) = tags.element(id, engine.memory.Text.STRIDE) else { return true }
+    let header: [u8; 32] = [0; 32]
+    id == 0 || engine.memory.read_bytes(at, mut header)
+}
+
 fn push_naval(state: u64, hour: i32, found: Found, mut out: str) needs { engine.memory.Game } {
     push_naval_bases(state, mut out)
     let ids = [country.id for country in found.countries]
     ids.push(0)
     ids.push(9999)
-    for i in 0..std.num.min(ids.len(), 12) { say_bytes(mut out, "country text", try engine.naval.NavalBase.country_text(state, ids[i])) }
+    for i in 0..std.num.min(ids.len(), 12) { if is_readable_text(state, ids[i]) { say_bytes(mut out, "country text", try engine.naval.NavalBase.country_text(state, ids[i])) } }
     push_navy_inputs(state, mut out)
 
     let ships: Vec<engine.naval.SunkShipInfoRecord> = []

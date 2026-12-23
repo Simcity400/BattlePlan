@@ -74,7 +74,7 @@ pub fn map<M: Memory>(memory: &M, base: usize, state: usize, found: &Found, out:
     let mut pass = reference::Pass::new(base);
     let mut batch = vec![None; handles.len()];
     let done = pass.read_bases(memory, state, &handles, &mut batch);
-    line!(out, "bases", done == handles.len() || pass.read_base(memory, state, handles[done]).is_err());
+    line!(out, "bases", (0..done).all(|nth| pass.read_base(memory, state, handles[nth]).ok() == Some(batch[nth])));
     let countries = ccountry::Reader::new(memory, base, state);
     for (nth, (handle, own)) in objects.iter().enumerate() {
         line!(out, "carrier", carrier::read(memory, base, own.object, *handle));
@@ -301,7 +301,7 @@ pub fn fuel<M: Memory>(memory: &M, base: usize, state: usize, found: &Found, out
 fn growing<T>(rows: &mut Vec<T>) -> demand::BufferRows<'_, T> { demand::BufferRows { rows: Buffer::Growing(rows), len: 0, required: 0 } }
 
 fn demands<M: Memory>(memory: &M, base: usize, state: usize, found: &Found, out: &mut String) {
-    let slots: Vec<u32> = (0..found.countries.len() as u32 + 3).collect();
+    let slots: Vec<u32> = (1..=found.countries.len() as u32).collect();
     for part in 0..3 {
         let (mut countries, mut divisions, mut fleets, mut tasks, mut sites, mut wings, mut weather, mut contexts) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let (mut context_slots, mut names, mut roots, mut groups, mut members, mut children, mut scratch, mut group_names, mut group_countries) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());

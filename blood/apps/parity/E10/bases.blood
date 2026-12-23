@@ -409,7 +409,7 @@ priv fn push_air_recipients(state: u64, found: Found, mut out: str) needs { engi
 }
 
 priv fn push_demand(state: u64, found: Found, mut out: str) needs { engine.memory.Game } {
-    let slots = [slot.to_u32() for slot in 0..found.countries.len() + 3]
+    let slots = [slot.to_u32() for slot in 1..=found.countries.len()]
     match (try engine.fuel.FuelDemandCountries.capture(state, slots)) {
         .Err(refused) => say_two(mut out, "demand", 0u32, refused.why)
         .Ok(own) => {

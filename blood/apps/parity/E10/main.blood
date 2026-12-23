@@ -76,11 +76,14 @@ priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: u64, seed
                     }
                 }
             }
+            let before = Found {}
+            provide { Damaged(0, rate, 0, std.u64.MAX, holes), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } { if grafts > 0 { before = Found.of(state) } }
             for nth in 1..=grafts {
                 let graft = file.next()
                 kept = Kept.new()
                 provide { Grafted(graft) } {
                     provide { Damaged(0, rate, 0, std.u64.MAX, holes), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } { found = Found.of(state) }
+                    if found.bases.is_empty() { found.bases = [before.bases[i] for i in 0..before.bases.len() if i % GRAFTED_BASES == 0] }
                     for seed in 0..=seeds {
                         out.push("graft $nth seed $seed\n")
                         provide { Damaged(if seed == 0 { 0 } else { nth * 1000 + seed }, rate, MADE_START, MADE_END, holes), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {

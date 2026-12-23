@@ -3,6 +3,8 @@ namespace parity_e10
 
 const MADE_START: u64 = 0x5000_0000_0000
 const MADE_END: u64 = 0x5100_0000_0000
+/// One base in so many has been changed.
+const GRAFTED_BASES: u64 = 12
 
 /// `objects` begin at `starts`, in rising order. The bytes of the real memory at `places` have `values` instead.
 struct GraftMemory { starts: Vec<u64>, objects: Vec<Vec<u8>>, places: Vec<u64>, values: Vec<u8> }
@@ -23,12 +25,15 @@ fn GraftFile.next(mut file: GraftFile) -> GraftMemory {
         graft.objects.push(file.bytes[file.at..file.at + length].to_vec())
         file.at += length
     }
-    let changed = file.number()
-    for _ in 0..changed {
-        let place = file.number()
-        let value = file.number()
-        graft.places.push(place)
-        graft.values.push(value.to_u8())
+    let runs = file.number()
+    for _ in 0..runs {
+        let start = file.number()
+        let length = file.number()
+        for i in 0..length {
+            graft.places.push(start + i)
+            graft.values.push(file.bytes[file.at + i])
+        }
+        file.at += length
     }
     graft
 }
@@ -67,8 +72,18 @@ priv fn read_grafted(graft: GraftMemory, address: u64, mut to: [u8]) -> bool nee
     let first = std.slice.partition_point(graft.places.view_of()) { place => place < address }
     let end = first
     while end < graft.places.len() && graft.places[end] < address + length { end += 1 }
-    let is_known = engine.memory.Memory.copy(address, mut to)
-    if !is_known && end - first != length { return false }
+    if !engine.memory.Memory.copy(address, mut to) {
+        // Some of it may be known all the same, beside what was put there.
+        let one: [u8; 1] = [0]
+        let at = first
+        for i in 0..length {
+            if at < end && graft.places[at] == address + i { at += 1 }
+            else {
+                if !engine.memory.Memory.copy(address + i, mut one) { return false }
+                to[i] = one[0]
+            }
+        }
+    }
     for i in first..end { to[graft.places[i] - address] = graft.values[i] }
     true
 }

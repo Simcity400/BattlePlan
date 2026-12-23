@@ -176,11 +176,13 @@ fn main() -> Result<(), Box<dyn Error>> {
             let mut to = std::io::BufWriter::new(std::fs::File::create(out)?);
             replay(exe, trace, captures.parse()?, |memory, base, state, at, is_last| {
                 let mut made = Vec::new();
+                let before = Found::of(memory, base, state);
                 for nth in 1..=if is_last { count } else { 0 } {
                     let graft = grafts::graft(memory, base, state, at, nth);
                     grafts::write(&graft, &mut made);
                     let mut kept = bases::Kept::default();
-                    let found = Found::of(&graft, base, state);
+                    let mut found = Found::of(&graft, base, state);
+                    if found.bases.is_empty() { found.bases = before.bases.iter().copied().step_by(grafts::BASES).collect() }
                     for seed in 0..=seeds {
                         let mut text = format!("graft {nth} seed {seed}\n");
                         hour(&Damaged { inner: &graft, seed: if seed == 0 { 0 } else { nth * 1000 + seed }, rate, within: grafts::AREA }, base, state, at, &found, &mut kept, &mut text);
