@@ -1668,7 +1668,11 @@ impl Layer for Names {
     fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
         self.frame += 1;
         match self.kind {
-            Kind::Countries => self.exchange(if settling.waits() { ExchangeWait::Full } else { ExchangeWait::Bounded(Duration::from_millis(8)) }),
+            Kind::Countries => self.exchange(match settling {
+                settling if settling.strict() => ExchangeWait::Placed,
+                settling if settling.waits() => ExchangeWait::Full,
+                _ => ExchangeWait::Bounded(Duration::from_millis(8)),
+            }),
             Kind::Whole => {
                 if let Some(modes) = &mut self.modes {
                     modes.settle_with(mirrors, upstream, settling)?;
