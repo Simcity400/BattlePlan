@@ -1,0 +1,70 @@
+/// Lua values as plain data. Whoever reads them needs no Lua and no C.
+namespace lua
+
+/// Why a script failed or a value can't be read, in the words of the Rust app's Lua library.
+pub struct Error { pub why: str }
+
+/// A table in one `Tables`.
+@derive(Copy, Eq)
+pub struct TableId { priv at: u32 }
+
+/// Things that only a running script can use.
+@derive(Copy, Eq)
+pub enum Opaque { Function, Thread, Userdata, LightUserdata, Error }
+
+/// Lua 5.1 has one kind of number. One that an `i64` holds exactly arrives as an `Integer`, but not -0.0.
+pub enum Value {
+    Nil
+    Boolean(bool)
+    Integer(i64)
+    Number(f64)
+    Text(Vec<u8>)
+    Table(TableId)
+    Opaque(Opaque)
+}
+
+pub struct Entry {
+    pub key: Value
+    pub value: Value
+}
+
+/// Tables that may hold each other, also in circles. Entries keep the order in which Lua's `next` gives them.
+pub struct Tables { priv tables: Vec<Table> }
+
+priv struct Table { entries: Vec<Entry> }
+
+/// A global variable with every table that can be reached from it.
+pub struct Global {
+    pub value: Value
+    pub tables: Tables
+    /// False when the globals only have it through a metatable. A raw read finds nothing then.
+    pub is_own: bool
+}
+
+priv fn missing<T: ?Discard>() -> T { assert false; missing<T>() }
+
+/// `nil`, `boolean`, `integer`, `number`, `string`, `table`, `function`, `thread`, `userdata`, `lightuserdata` or `error`.
+pub fn Value.type_name(v: Value) -> str { missing() }
+pub fn Value.is_nil(v: Value) -> bool { missing() }
+/// Either kind of number, and nothing else.
+pub fn Value.as_number(v: Value) -> Option<f64> { missing() }
+/// The bytes of a text as `str`. Fails as the Rust app does when they aren't UTF-8.
+pub fn text_of(bytes: [u8]) -> str fails { Error } { missing() }
+
+pub fn Tables.new() -> Tables { missing() }
+pub fn Tables.add(mut t: Tables) -> TableId { missing() }
+/// Sets an entry without asking a metatable. A new key goes to the end, `Script.set_global` brings Lua's own order.
+pub fn Tables.put(mut t: Tables, table: TableId, move key: Value, move value: Value) { missing() }
+/// Copies `value` out of `from` with everything it reaches. A table in `from` becomes one table here, however often it
+/// is met with the same `known`. Fails on what no data can hold.
+pub fn Tables.take_from(mut t: Tables, from: Tables, value: Value, mut known: Copied) -> Value fails { Error } { missing() }
+/// Which tables `Tables.take_from` has copied already.
+pub struct Copied { priv tables: Map<u32, TableId> }
+pub fn Copied.new() -> Copied { missing() }
+
+pub fn Tables.entries(t: Tables, table: TableId) -> [Entry] from { t } { missing() }
+/// The entry of a key, `.Nil` without one, without asking a metatable.
+pub fn Tables.raw_get(t: Tables, table: TableId, key: Value) -> Value { missing() }
+pub fn Tables.raw_get_text(t: Tables, table: TableId, key: str) -> Value { missing() }
+/// The entry of a key, or what the table's metatable offers instead. Fails where only running the script could tell.
+pub fn Tables.get_text(t: Tables, table: TableId, key: str) -> Value fails { Error } { missing() }
