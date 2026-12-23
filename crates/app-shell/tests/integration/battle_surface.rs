@@ -117,7 +117,7 @@ impl Bench {
         let view = self.details.viewport().expect("viewport");
         let px = Rect::new(view.x * self.ppp, view.y * self.ppp, view.right() * self.ppp, view.bottom() * self.ppp);
         let countries = |_: u32| None;
-        self.battles.sync(&self.details, px, &mut self.renderer, &self.tokens, &*self.text, &NoArt, self.ppp, 1, None, true, &countries, 0).expect("battle windows draw");
+        self.battles.sync(&self.details, px, &mut self.renderer, &self.tokens, &*self.text, &NoArt, self.ppp, 1, None, None, &countries, 0).expect("battle windows draw");
         for (id, rect) in self.battles.take_resizes() {
             self.details.step(DetailsEvent::Resize { id, rect });
         }
@@ -188,6 +188,11 @@ fn two_battle_windows_play_their_own_clocks_and_neither_moves_the_other_or_the_c
     let lend = bench.battles.lend(&bench.details).expect("a Map side with a recorded place borrows the map");
     assert_eq!(lend.id, first);
     assert_eq!((lend.sample.position, lend.sample.generation, lend.province), (a.position(), a.jumps(), 9), "the map follows the battle's clock, not the campaign's");
+    bench.battles.get_mut(second).unwrap().press(Hit::Side(Side::Map));
+    bench.sync();
+    assert_eq!(bench.battles.lend(&bench.details).map(|lend| lend.id), Some(second), "of two battles on their Map side the topmost gets the map");
+    bench.battles.get_mut(second).unwrap().clock = None;
+    assert_eq!(bench.battles.lend(&bench.details).map(|lend| lend.id), Some(first), "one that has no hour to show leaves the map to the battle under it");
 }
 
 fn opening_a_battle_while_the_campaign_plays_pauses_it_and_only_the_last_close_resumes() {

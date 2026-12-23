@@ -376,6 +376,10 @@ fn game_windows_keep_one_owner_per_open_campaign_and_ask_again_once_their_conten
     let cleared = ask(&mut games).expect("a window left open asks again when a folder is cleared");
     assert!(games.scope().is_none() && cleared.epoch > replaced.epoch && kept.retired(), "and what was read from that folder goes");
     show(&mut games, &campaign, true);
+    assert!(games.take_let_go().is_none());
+    details.step(DetailsEvent::Close(id));
+    games.close_gone(&details, &mut Bench::new(Area::new(0.0, 40.0, 1280.0, 760.0), 1.0).renderer);
+    assert!(games.take_let_go().is_some() && games.take_let_go().is_none(), "a closed window lets go of its pictures, once, so that the store is trimmed");
     let kept = Arc::clone(games.scope().unwrap());
     games.keep([&other].into_iter(), Some((&resolve.game_dir, &resolve.user_dir)));
     assert!(games.scope().is_none() && kept.retired(), "closing a campaign drops its own");
