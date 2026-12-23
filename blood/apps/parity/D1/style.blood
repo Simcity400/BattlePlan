@@ -1,0 +1,209 @@
+/// The cases of `draw.style`.
+namespace parity_d1
+
+/// How many inputs each kind of case has; -1 when the first input says so.
+priv const INPUTS: [(str, u64); 40] = [
+    ("hex", 1), ("contrast", 2), ("luminance", 1), ("neutral", 1), ("hue_of", 2), ("chroma", 2), ("srgb_mixed", 3), ("linear", 1), ("delta_e", 3), ("mixed", 5), ("over", 4), ("oklab", 2), ("pack", 1), ("hsv", 1),
+    ("hsv_srgb", 3), ("lift", 3), ("picture", 3), ("progress", 2), ("spring", 1), ("step", 5), ("glide", 6), ("list_glide", 4), ("ramp", 3), ("floored", 2), ("steps", 2), ("fill_at", 4), ("composite", 3), ("theme", 2),
+    ("gate", 2), ("tokens", 3), ("styles", 3), ("backdrop", 3), ("glass", 3), ("rescaled", 3), ("probing", 3), ("appearance", 10), ("custom", 5), ("overridden", 0), ("palette", 0), ("names", 0),
+]
+
+pub fn style_answers(cases: str, mut out: str) needs { sys.maths.C, sys.maths.C64 } {
+    let design = draw.style.Design.built_in()
+    let looks = [draw.style.Tokens.resolved(design, design.built[0], draw.style.Scale.ONE), draw.style.Tokens.resolved(design, design.built[1], draw.style.Scale.ONE)]
+    let at: u64 = 0
+    while at < cases.len() {
+        let end = cases.find_from("\n", at) ?? cases.len()
+        let line: view str = cases[at..end]
+        at = end + 1
+        let case = Case { words: [] }
+        let from: u64 = 0
+        let name = line[..(line.find("\t") ?? line.len())]
+        let count: u64 = 0
+        for item in INPUTS { if item.0 == name { count = item.1; break } }
+        from = name.len() + 1
+        if name == "overridden" { count = 1 }
+        let i: u64 = 0
+        while i < count {
+            let stop = line.find_from("\t", from) ?? line.len()
+            case.words.push("${line[from..stop]}")
+            if name == "overridden" && i == 0 { count += number(case.words[0]) }
+            from = stop + 1
+            i += 1
+        }
+        out.push(name)
+        for word in case.words { out.push("\t"); out.push(word) }
+        out.push("\t")
+        answer(design, looks, name, case, mut out)
+        out.push("\n")
+    }
+}
+
+priv fn answer(design: draw.style.Design, looks: [draw.style.Tokens], name: str, case: Case, mut out: str) needs { sys.maths.C, sys.maths.C64 } {
+    match name {
+        "hex" => match (try draw.style.Srgb8.from_hex(case.words[0])) {
+            .Ok(c) => { out.push("Ok("); put_srgb8(mut out, c); out.push(")") }
+            .Err(_) => out.push("Err(HexError)")
+        }
+        "contrast" => out.push(bits(draw.style.contrast_ratio(case.colour(0), case.colour(1))))
+        "luminance" => out.push(bits(draw.style.relative_luminance(case.colour(0))))
+        "neutral" => put_bool(mut out, case.colour(0).is_neutral())
+        "hue_of" => out.push(case.colour(0).with_hue_of(case.colour(1)).to_hex())
+        "chroma" => out.push(case.colour(0).with_chroma(case.f32(1)).to_hex())
+        "srgb_mixed" => out.push(case.colour(0).mixed(case.colour(1), case.f32(2)).to_hex())
+        "linear" => put_f32_3(mut out, case.colour(0).linear())
+        "delta_e" => out.push(bits(draw.style.delta_e(case.colour(0), case.colour(1), vision(case.words[2]))))
+        "mixed" => put_colour(mut out, case.alpha_colour(0).mixed(case.alpha_colour(2), case.f32(4)))
+        "over" => put_colour(mut out, case.alpha_colour(0).over(case.alpha_colour(2)))
+        "oklab" => put_f32_3(mut out, case.alpha_colour(0).oklab())
+        "pack" => put_u8(mut out, draw.style.pack_alpha(case.f32(0)))
+        "hsv" => put_hsv(mut out, draw.style.Hsv.of(case.colour(0)))
+        "hsv_srgb" => out.push(draw.style.Hsv { h: case.f32(0), s: case.f32(1), v: case.f32(2) }.srgb().to_hex())
+        "lift" => {
+            put_option_f32(mut out, draw.style.art_lift(case.f32(0), case.f32(1), case.f32(2)))
+            out.push(" ")
+            put_bool(mut out, draw.style.art_reaches(case.f32(0), case.f32(1), case.f32(2)))
+        }
+        "picture" => {
+            let bytes = [hex(case.words[2][i * 2..i * 2 + 2]).to_u8() for i in 0..case.words[2].len() / 2]
+            put_option_f32(mut out, draw.style.art_luminance(bytes))
+            out.push(" ")
+            put_bool(mut out, draw.style.art_opaque(bytes))
+            out.push(" ")
+            put_u32_4(mut out, draw.style.art_content([number(case.words[0]).to_u32(), number(case.words[1]).to_u32()], bytes))
+        }
+        "progress" => out.push(bits(looks[0].motion.get(motion_role(case.words[0])).progress(case.f32(1))))
+        "spring" => put_option_spring(mut out, looks[0].motion.get(motion_role(case.words[0])).spring())
+        "step" => put_follower(mut out, draw.style.Spring.settling_in(case.f32(0), looks[0].spring).step(draw.style.Follower { position: case.f32(1), velocity: case.f32(2) }, case.f32(3), case.f32(4)))
+        "glide" => out.push(bits(draw.style.glide_step(case.f32(0), case.f32(1), case.f32(2), case.f32(3), case.f32(4), case.words[5] == "true")))
+        "list_glide" => put_f32_f32(mut out, draw.style.list_glide_step(case.f32(0), case.f32(1), case.f32(2), looks[0].motion.get(motion_role(case.words[3])), looks[0].motion.scroll.seconds()))
+        "ramp" => put_colour(mut out, looks[case.mode(0).index()].ramp(if case.words[1] == "Sequential" { .Sequential } else { .Diverging }).at(case.f32(2)))
+        "floored" => {
+            let marks = looks[case.mode(0).index()].marks
+            put_srgb8(mut out, marks.floored(case.colour(1)))
+            out.push(" ")
+            out.push(bits(marks.contrast(case.colour(1))))
+        }
+        "steps" => {
+            let marks = looks[case.mode(0).index()].marks
+            put_vec_srgb8(mut out, marks.steps(case.colour(1)))
+            out.push(" ")
+            put_vec_srgb8(mut out, marks.steps_beside(case.colour(1)))
+        }
+        "fill_at" => {
+            for role in draw.style.LensFaceRole.ALL { if role.name() == case.words[1] { put_colour(mut out, looks[case.mode(0).index()].lens.fill_at(role, [case.f32(2), case.f32(3)])) } }
+        }
+        "composite" => {
+            for surface in draw.style.GlassSurface.ALL { if surface.name() == case.words[1] { put_f64_3(mut out, looks[case.mode(0).index()].material(surface).composite(case.colour(2).encoded())) } }
+        }
+        "theme" | "gate" | "tokens" | "styles" | "backdrop" | "glass" | "rescaled" | "probing" => shipped_theme(design, name, case, mut out)
+        "appearance" => {
+            let tokens = draw.style.Tokens.resolved(design, design.theme(case.mode(0)).with_appearance(design, appearance(design, case)), draw.style.Scale.ONE)
+            put_tokens(mut out, tokens)
+            out.push(" ")
+            put_option_motion(mut out, tokens.number_transition())
+        }
+        "custom" => put_theme_or_error(mut out, try draw.style.Theme.custom(design, inputs(case, 0)))
+        "overridden" => {
+            let own = draw.style.Overrides { colours: [], series: [] }
+            for i in 6..case.words.len() {
+                let word = case.words[i].clone()
+                let equals = word.find("=") ?? 0
+                if word.contains("/") {
+                    let slash = word.find("/") ?? 0
+                    for role in draw.style.ColourRole.ALL {
+                        if role.name() == word[..equals] { own.colours.push((role, draw.style.Colour { srgb: srgb(word[equals + 1..slash]), alpha: std.f32.from_bits(hex(word[slash + 1..]).to_u32()) })) }
+                    }
+                } else { own.series.push((number(word[..equals]), srgb(word[equals + 1..]))) }
+            }
+            let made = try draw.style.Theme.overridden(design, inputs(case, 1), own)
+            let gate = ""
+            if made is .Ok(theme) { put_gate_or_error(mut gate, try theme.gate_report(design)) }
+            put_theme_or_error(mut out, made)
+            out.push(" ")
+            out.push(gate)
+        }
+        "palette" => {
+            let palette = draw.style.Palette.of(design, .Dark, [(2, draw.style.Srgb8 { r: 1, g: 2, b: 3 }), (77, draw.style.Srgb8 { r: 9, g: 9, b: 9 })])
+            put_palette(mut out, palette)
+            out.push(" ")
+            put_bool(mut out, palette.is_colour_blind_safe())
+            out.push(" ")
+            put_bool(mut out, palette.apart(1, 2))
+            out.push(" ")
+            game.text.push_display_f32(mut out, palette.delta_e(3, 4, .Protan))
+        }
+        "names" => {
+            let first = true
+            for role in draw.style.ColourRole.ALL {
+                if !first { out.push("|") }
+                first = false
+                out.push("${role.name()} ${role.group()} ${role.usage()}")
+            }
+        }
+        _ => out.push("unknown case")
+    }
+}
+
+priv fn shipped_theme(design: draw.style.Design, name: str, case: Case, mut out: str) needs { sys.maths.C64 } {
+    let theme = design.themes[number(case.words[0])]
+    let mode = case.mode(1)
+    let made = try draw.style.Theme.overridden(design, theme.half(mode).inputs, theme.overrides(mode))
+    if name == "theme" { return put_theme_or_error(mut out, made) }
+    let .Ok(plain) = made else { return }
+    if name == "gate" { return put_gate_or_error(mut out, try plain.gate_report(design)) }
+    let scale = draw.style.Scale.from_factor(case.f32(2)) ?? draw.style.Scale.ONE
+    let tokens = draw.style.Tokens.resolved(design, plain.with_appearance(design, draw.style.Appearance.of(theme.style, .Smooth)), scale)
+    match name {
+        "tokens" => put_tokens(mut out, tokens)
+        "styles" => put_familystyles(mut out, tokens.styles(design))
+        "backdrop" => {
+            put_backdrop(mut out, tokens.backdrop())
+            out.push(" ")
+            put_backdrop(mut out, tokens.backdrop_lit(true))
+        }
+        "glass" => {
+            let tiers: [draw.style.GlassTier; 4] = [.Full, .Flat, .Lite, .Solid]
+            for i in 0..4 {
+                for surface in draw.style.GlassSurface.ALL {
+                    if i > 0 || surface.at() > 0 { out.push(" ") }
+                    put_glassrecipe(mut out, tokens.glass(design, tiers[i], surface))
+                }
+            }
+        }
+        "rescaled" => {
+            tokens.set_typography(design, draw.style.Typography { interface: 1.07f32, display: 0.93f32, diagnostics: 1.2f32, own: [false, true, false, true, false] })
+            put_tokens(mut out, tokens.rescaled(design, draw.style.Scale.from_factor(1.33f32) ?? draw.style.Scale.ONE))
+        }
+        _ => put_tokens(mut out, tokens.probing([.Accent, .TextPrimary], [0, 3, 99]))
+    }
+}
+
+priv fn appearance(design: draw.style.Design, case: Case) -> draw.style.Appearance {
+    let .Some(theme) = design.find_theme(case.words[1]) else { return design.appearance }
+    let motion: draw.style.ChartMotion = match case.words[2] { "Snappy" => .Snappy, "Smooth" => .Smooth, _ => .Cinematic }
+    let out = draw.style.Appearance.of(theme.style, motion)
+    out.glass = case.f32(3)
+    out.chrome_glass = case.f32(4)
+    let opacity = case.words[5].split(",")
+    for i in 0..4 { out.opacity[i] = number(opacity[i]).to_u8() }
+    out.corners.scale = case.f32(6)
+    out.panels = match case.words[7] { "Glass" => .Glass, "Flat" => .Flat, _ => .Outlined }
+    out.saturation = case.f32(8)
+    out.smooth_numbers = case.words[9] == "true"
+    out
+}
+priv fn inputs(case: Case, i: u64) -> draw.style.ThemeInputs {
+    draw.style.ThemeInputs { mode: case.mode(i), canvas: case.colour(i + 1), accent: case.colour(i + 2), glow: case.colour(i + 3), contrast: case.f32(i + 4) }
+}
+priv fn vision(name: str) -> draw.style.Vision { match name { "Normal" => .Normal, "Protan" => .Protan, _ => .Deutan } }
+priv fn motion_role(name: str) -> draw.style.MotionRole {
+    for role in draw.style.MotionRole.ALL { if role.name() == name { return role } }
+    .Instant
+}
+priv fn put_theme_or_error(mut out: str, made: Result<draw.style.Theme, draw.style.ThemeError>) {
+    match made { .Ok(theme) => put_theme(mut out, theme), .Err(error) => out.push("refused: ${error.text()}") }
+}
+priv fn put_gate_or_error(mut out: str, made: Result<draw.style.GateReport, draw.style.ThemeError>) {
+    match made { .Ok(report) => put_gatereport(mut out, report), .Err(error) => out.push("refused: ${error.text()}") }
+}
