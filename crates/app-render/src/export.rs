@@ -268,12 +268,9 @@ fn multi_country_chip(
         .options
         .iter()
         .find(|opt| opt.name == views::common::TOP.name)
-        .and_then(|opt| match placement.options.get(&opt.name) {
-            Some(OptionValue::Count(count)) => *count,
-            _ => match opt.kind {
-                OptionKind::Count { default, .. } => default,
-                _ => None,
-            },
+        .and_then(|opt| match placement.options.get(&opt.name).cloned().unwrap_or_else(|| catalogue.followed_default(opt)) {
+            OptionValue::Count(count) => count,
+            _ => None,
         });
     let label = match top_limit {
         Some(n) => format!("Top {n}"),

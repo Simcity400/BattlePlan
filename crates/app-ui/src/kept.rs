@@ -488,7 +488,6 @@ impl Inputs {
             map_still: _,
             header: _,
             diagnostics: _,
-            draft_refused: _,
             detail,
             icon_menu,
             fonts: _,

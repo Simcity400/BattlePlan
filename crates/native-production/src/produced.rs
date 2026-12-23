@@ -77,7 +77,7 @@ pub static PRODUCED: Descriptor = Descriptor {
     key: "(slot << 32) | equipment type: the slot holding the country's id (matching #slot in world.holders and world.countries) and the recorded token of the equipment type's name, or 4294967295 for every type together, or bit 31 with the high word of a design's recorded variant handle (whose low word is the game's equipment reference type) for that design alone, counted from ProductionTotals and RocketProductionOutput as ProducedValues counts its type; counting factory IC, 4294967292 for every type military factories build and 4294967293 for every type dockyards build, each the sum of those types' amounts, at least that when a produced type's factories are not known; a country whose id no slot holds is not shown",
     columns: &[AMOUNT],
     cadence: Cadence::Hourly,
-    content: false,
+    content: true,
     params: &[COUNT, REFITS, MEASURE],
     missing: "A total the recording does not hold is not recorded with the recorded reason from ProducedValues; a period whose earlier read the recording does not hold for the country, or that began before the slot's holder last changed, is not recorded as incomplete; a period that began before the recording last began counting is not recorded as restarted; the total adds what earlier runs of the branch handed over at each carried join to the new run's, at least, naming the hours, when a join missed hours or the run's first hour; a country without a row for a type is absent from the hour, never zero; the hour is dark while ProducedValues is not complete, or ProductionTotals, ProductionCoverage or ProductionCountryTotals is recorded but not complete, or who holds each tag is not known",
 };

@@ -163,14 +163,12 @@ impl Draw<'_> {
         }
     }
 
-    fn dot(&mut self, ui: &mut Ui, dot: Dot) {
+    fn dot(&mut self, ui: &mut Ui, dot: Dot, beside: TypeRole) {
+        let height = ui.fonts_mut(|fonts| fonts.row_height(&self.kit.font(beside)));
         if dot == Dot::Spin {
-            if self.kit.reduced {
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                ui.painter().circle_stroke(rect.center(), 4.0, egui::Stroke::new(1.5, self.kit.ink(self.kit.c.quiet_ink)));
-            } else {
-                ui.add(egui::Spinner::new().size(10.0));
-            }
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(DOT, height), Sense::hover());
+            let mut middle = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_center_size(rect.center(), Vec2::splat(DOT))));
+            status::busy(&mut middle, self.kit.status_theme(), DOT, &Hooks { reduced: self.kit.reduced, ..Hooks::plain() });
             return;
         }
         let colour = match dot {
@@ -178,7 +176,7 @@ impl Draw<'_> {
             Dot::Green => self.kit.ink(ColourRole::TextPositive),
             _ => self.kit.ink(self.kit.c.quiet_ink),
         };
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(6.0), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(6.0, height), Sense::hover());
         ui.painter().circle_filled(rect.center(), 3.0, colour);
     }
 
@@ -214,7 +212,10 @@ impl Draw<'_> {
             })
             .inner
         } else {
-            status::status(ui, self.kit.status_theme(), id, &shown, Layout::Inline, &hooks)
+            self.kit.card(ui, self.card_margin(), |ui| {
+                ui.set_width(ui.available_width());
+                status::status(ui, self.kit.status_theme(), id, &shown, Layout::Inline, &hooks)
+            })
         };
         match pressed {
             Some(Press::Action) => {
@@ -245,7 +246,11 @@ impl Draw<'_> {
 
     fn status_stack(&mut self, ui: &mut Ui) {
         for (key, notice, again) in rows(&self.model.snapshot) {
-            self.status(ui, key, &notice, again, true);
+            if notice == Notice::new(Tone::Quiet, notice.title.as_str()) {
+                self.lines(ui, |draw, ui| draw.state(ui, Dot::Grey, &notice.title, None));
+            } else {
+                self.status(ui, key, &notice, again, true);
+            }
         }
     }
 
@@ -332,6 +337,26 @@ impl Draw<'_> {
         .inner
     }
 
+    fn lines<R>(&mut self, ui: &mut Ui, add: impl FnOnce(&mut Self, &mut Ui) -> R) -> R {
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = 0.0;
+            ui.spacing_mut().item_spacing.y = CARD_LINE_GAP;
+            add(self, ui)
+        })
+        .inner
+    }
+
+    fn state(&mut self, ui: &mut Ui, dot: Dot, state: &str, beside: Option<egui::RichText>) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = CARD_LINE_GAP * 2.0;
+            self.dot(ui, dot, TypeRole::Label);
+            ui.label(self.kit.strong(state, TypeRole::Label, ColourRole::TextPrimary));
+            if let Some(beside) = beside {
+                ui.label(beside);
+            }
+        });
+    }
+
     fn card_name(&mut self, ui: &mut Ui, name: &str, temporary: bool, width: f32) {
         let strong = |text: &str| self.kit.strong(text, TypeRole::Body, self.kit.c.overlay_ink);
         let shown = words::fitted_name(name, |text| drawn_width(ui, strong(text)) <= width);
@@ -391,7 +416,7 @@ impl Draw<'_> {
         let mut action_ui = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::right_to_left(egui::Align::Center)));
         let action = match card.action {
             Some(CardAction::Stop) => {
-                let stop = kit::button(&mut action_ui, self.kit, if asking { Kind::Primary } else { Kind::Secondary }, "\u{25a0} Stop", true);
+                let stop = kit::button(&mut action_ui, self.kit, Kind::Secondary, "\u{25a0} Stop", true);
                 stop.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, asking, "Stop"));
                 self.focus(&stop, Focus::Stop);
                 if stop.clicked() {
@@ -420,23 +445,17 @@ impl Draw<'_> {
         let text_rect = egui::Rect::from_min_max(egui::pos2(flag_rect.right() + CARD_GAP, row.top()), egui::pos2(right.max(flag_rect.right() + CARD_GAP), row.bottom()));
         let mut text_ui = ui.new_child(egui::UiBuilder::new().max_rect(text_rect).layout(egui::Layout::top_down(egui::Align::Min)));
         text_ui.spacing_mut().item_spacing.y = CARD_LINE_GAP;
+        text_ui.spacing_mut().interact_size.y = 0.0;
         let room = text_rect.width();
         self.card_name(&mut text_ui, &card.name, card.temporary, room);
         let state = self.kit.strong(card.state, TypeRole::Label, ColourRole::TextPrimary);
         let beside = card.when.as_ref().map(|when| self.kit.text(format!("\u{b7} {when}"), TypeRole::Label, ColourRole::TextSecondary));
         let below = beside.as_ref().filter(|beside| {
             let gap = CARD_LINE_GAP * 2.0;
-            DOT + gap + drawn_width(&text_ui, state.clone()) + gap + drawn_width(&text_ui, (*beside).clone()) > room
+            DOT + gap + drawn_width(&text_ui, state) + gap + drawn_width(&text_ui, (*beside).clone()) > room
         });
         let below = below.and(card.when.as_ref()).map(|when| self.kit.text(when, TypeRole::Label, ColourRole::TextSecondary));
-        text_ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = CARD_LINE_GAP * 2.0;
-            self.dot(ui, card.dot);
-            ui.label(state);
-            if let Some(beside) = beside.filter(|_| below.is_none()) {
-                ui.label(beside);
-            }
-        });
+        self.state(&mut text_ui, card.dot, card.state, beside.filter(|_| below.is_none()));
         if let Some(below) = below {
             text_ui.label(below);
         }
@@ -457,9 +476,10 @@ impl Draw<'_> {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = CARD_LINE_GAP;
+                ui.spacing_mut().interact_size.y = 0.0;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = CARD_LINE_GAP * 2.0;
-                    self.dot(ui, line.dot);
+                    self.dot(ui, line.dot, TypeRole::Body);
                     ui.label(self.kit.strong(line.title, TypeRole::Body, self.kit.c.overlay_ink));
                 });
                 if let Some(hint) = line.hint {
@@ -495,15 +515,17 @@ impl Draw<'_> {
         let model = self.model;
         let snapshot = &model.snapshot;
         let discarding = model.discarding();
-        ui.horizontal(|ui| {
-            ui.label(self.kit.strong(words::prompt_title(model.quitting(), discarding, snapshot.continued), TypeRole::Body, self.kit.c.overlay_ink));
-            if !model.quitting() {
-                ui.label(self.kit.text(words::session_length(snapshot.started_at, self.now), TypeRole::Label, ColourRole::TextSecondary));
+        self.lines(ui, |draw, ui| {
+            ui.horizontal(|ui| {
+                ui.label(draw.kit.strong(words::prompt_title(model.quitting(), discarding, snapshot.continued), TypeRole::Body, draw.kit.c.overlay_ink));
+                if !model.quitting() {
+                    ui.label(draw.kit.text(words::session_length(snapshot.started_at, draw.now), TypeRole::Label, ColourRole::TextSecondary));
+                }
+            });
+            if discarding {
+                ui.add(egui::Label::new(draw.kit.text(words::discard_consequence(snapshot.continued), TypeRole::Label, ColourRole::TextSecondary)).wrap());
             }
         });
-        if discarding {
-            kit::body(ui, self.kit, words::discard_consequence(snapshot.continued));
-        }
         self.prompt_failure(ui);
         let busy = model.prompt_busy();
         ui.horizontal(|ui| {
@@ -757,7 +779,7 @@ impl Draw<'_> {
                     ui.vertical_centered(|ui| {
                         ui.label(draw.kit.strong(words::NO_RECORDINGS_YET, TypeRole::Body, draw.kit.c.overlay_ink));
                         if let Some(folder) = folder {
-                            ui.add(egui::Label::new(draw.kit.text(words::saved_in(folder), TypeRole::Label, ColourRole::TextSecondary)).wrap()).on_hover_text(folder);
+                            ui.add(egui::Label::new(draw.kit.text(words::RECORDINGS_APPEAR, TypeRole::Label, ColourRole::TextSecondary)).wrap()).on_hover_text(folder);
                             if draw.button(ui, Kind::Secondary, Fix::ShowFolder.label(), true) {
                                 draw.act(Act::Folder);
                             }
@@ -803,7 +825,7 @@ impl Draw<'_> {
                 if self.model.offers(&save) && self.button(&mut actions, Kind::Primary, label, true) {
                     self.act(save);
                 }
-                let discard = kit::button(&mut actions, self.kit, Kind::Quiet, "Discard", true);
+                let discard = kit::icon_button(&mut actions, self.kit, Icon::Trash, "Discard", true, None);
                 self.focus(&discard, Focus::WaitingDiscard);
                 if discard.clicked() {
                     self.act(Act::AskDiscardWaiting(Some(key.clone())));
@@ -812,7 +834,8 @@ impl Draw<'_> {
             }
             self.recording_info(ui, rect, row.flag.as_ref(), &name, words::unsaved_meta(row));
             if asking {
-                kit::body(ui, self.kit, words::waiting_discard_question(row.recording.is_some()));
+                ui.spacing_mut().item_spacing.y = CARD_GAP;
+                ui.add(egui::Label::new(self.kit.text(words::waiting_discard_question(row.recording.is_some()), TypeRole::Label, ColourRole::TextSecondary)).wrap());
                 ui.horizontal(|ui| {
                     let cancel = kit::button(ui, self.kit, Kind::Quiet, "Cancel", true);
                     if ui.memory(|memory| memory.focused().is_none()) {
@@ -827,6 +850,7 @@ impl Draw<'_> {
                         }
                     });
                 });
+                ui.allocate_space(Vec2::ZERO);
             }
         });
     }
@@ -957,12 +981,13 @@ impl Draw<'_> {
         let text_rect = egui::Rect::from_min_max(egui::pos2(rect.left(), top), egui::pos2(right.max(rect.left()), rect.bottom()));
         let mut text_ui = ui.new_child(egui::UiBuilder::new().max_rect(text_rect).layout(egui::Layout::top_down(egui::Align::Min)));
         text_ui.spacing_mut().item_spacing.y = CARD_LINE_GAP;
+        text_ui.spacing_mut().interact_size.y = 0.0;
         text_ui.add(egui::Label::new(kit.text(title, TypeRole::Body, kit.c.overlay_ink)).wrap());
         if let Some(row) = row {
             text_ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = CARD_LINE_GAP * 2.0;
                 if row.busy {
-                    self.dot(ui, Dot::Spin);
+                    self.dot(ui, Dot::Spin, TypeRole::Label);
                 }
                 let status = row.quantity.as_ref().map_or_else(|| row.status.clone(), |quantity| format!("{} \u{b7} {quantity}", row.status));
                 ui.add(egui::Label::new(kit.text(status, TypeRole::Label, ColourRole::TextSecondary)).wrap());

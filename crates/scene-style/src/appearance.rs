@@ -1,6 +1,5 @@
 use std::ops::RangeInclusive;
 
-use crate::gate::{self, Gate, GateReport};
 use crate::generated::{
     BUILT_IN_THEMES, BlurRole, Blurs, CHART_MOTION_SETTING, CHROME_GLASS_SETTING, ColourRole, ColourRoles, FLOATING_OPACITY, Followers,
     GLASS_SETTING, GlassSurface, MotionRole, Motions, Radii,
@@ -9,7 +8,6 @@ use crate::library::{BackdropStyle, Corners, PanelStyle, Pattern, ThemeStyle};
 use crate::glass::FloatingSurface;
 use crate::scale::Scale;
 use crate::motion::Motion;
-use crate::palette::Palette;
 use crate::theme::ModeDesign;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -173,12 +171,11 @@ impl GlassSetting {
 struct Follows {
     setting: &'static GlassSetting,
     get: fn(&Appearance) -> f32,
-    set: fn(&mut Appearance, f32),
 }
 
 const FOLLOWS: [Follows; 2] = [
-    Follows { setting: &GLASS_SETTING, get: |a| a.glass, set: |a, v| a.glass = v },
-    Follows { setting: &CHROME_GLASS_SETTING, get: |a| a.chrome_glass, set: |a, v| a.chrome_glass = v },
+    Follows { setting: &GLASS_SETTING, get: |a| a.glass },
+    Follows { setting: &CHROME_GLASS_SETTING, get: |a| a.chrome_glass },
 ];
 
 fn follows(surface: GlassSurface) -> Option<&'static Follows> {
@@ -189,7 +186,7 @@ fn blurred_by(role: BlurRole) -> Option<&'static Follows> {
     GlassSurface::ALL.into_iter().filter(|surface| surface.spec().blur == role).find_map(follows)
 }
 
-fn glazed(view: &ModeDesign, colours: &ColourRoles, tints: &[[f32; 2]; GlassSurface::COUNT], appearance: &Appearance) -> ColourRoles {
+pub(crate) fn glazed(view: &ModeDesign, colours: &ColourRoles, tints: &[[f32; 2]; GlassSurface::COUNT], appearance: &Appearance) -> ColourRoles {
     let mut out = ColourRole::ALL.map(|role| colours.get(role));
     for surface in GlassSurface::ALL {
         let Some(follows) = follows(surface) else { continue };
@@ -200,64 +197,4 @@ fn glazed(view: &ModeDesign, colours: &ColourRoles, tints: &[[f32; 2]; GlassSurf
         }
     }
     ColourRoles::from_array(out)
-}
-
-const FIT_STEPS: u32 = 24;
-
-pub(crate) struct Glazed {
-    pub appearance: Appearance,
-    pub colour: ColourRoles,
-    pub report: GateReport,
-}
-
-pub(crate) fn glaze(view: &ModeDesign, colours: &ColourRoles, tints: &[[f32; 2]; GlassSurface::COUNT], series: &Palette, wanted: &Appearance) -> Option<Glazed> {
-    let wanted = wanted.within();
-    let mode = view.reference.mode;
-    let check = |appearance: &Appearance| {
-        let colour = glazed(view, colours, tints, appearance);
-        gate::check(&Gate::of(view.gate, &colour, series.colours(), mode)).ok().map(|report| (colour, report))
-    };
-    if let Some((colour, report)) = check(&wanted) {
-        return Some(Glazed { appearance: wanted, colour, report });
-    }
-    let mut reference = wanted;
-    for follows in &FOLLOWS {
-        (follows.set)(&mut reference, follows.setting.reference);
-    }
-    let nearest = |from: f32, to: f32, at: &dyn Fn(f32) -> Appearance| {
-        let (mut pass, mut fail) = (from, to);
-        for _ in 0..FIT_STEPS {
-            let mid = f32::midpoint(pass, fail);
-            if check(&at(mid)).is_some() {
-                pass = mid;
-            } else {
-                fail = mid;
-            }
-        }
-        pass
-    };
-    let mut held = reference;
-    for follows in &FOLLOWS {
-        let (from, to) = ((follows.get)(&reference), (follows.get)(&wanted));
-        let alone = |value: f32| {
-            let mut trial = reference;
-            (follows.set)(&mut trial, value);
-            trial
-        };
-        let value = if from == to || check(&alone(to)).is_some() { to } else { nearest(from, to, &alone) };
-        (follows.set)(&mut held, value);
-    }
-    if check(&held).is_none() {
-        let toward = |t: f32| {
-            let mut trial = reference;
-            for follows in &FOLLOWS {
-                let (from, to) = ((follows.get)(&reference), (follows.get)(&held));
-                (follows.set)(&mut trial, from + (to - from) * t);
-            }
-            trial
-        };
-        held = toward(nearest(0.0, 1.0, &toward));
-    }
-    let (colour, report) = check(&held)?;
-    Some(Glazed { appearance: held, colour, report })
 }

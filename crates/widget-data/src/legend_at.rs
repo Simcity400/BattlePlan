@@ -1,6 +1,7 @@
 use scene_marks::Rect;
 
 pub const OPTION: &str = "legend";
+pub const WHEN_NEEDED: &str = "when-needed";
 pub const TOP: &str = "top";
 pub const BOTTOM: &str = "bottom";
 pub const SIDE: &str = "side";

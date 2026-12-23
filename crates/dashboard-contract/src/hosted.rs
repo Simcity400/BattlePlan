@@ -170,6 +170,8 @@ pub trait Hosted: Send {
 
     fn held(&self) -> Vec<widget_core::HeldOption>;
 
+    fn names_countries(&self) -> bool;
+
     fn drawn_view(&self) -> Option<widget_core::ViewDrawn>;
 
     fn drilling(&self) -> widget_core::Drilling;

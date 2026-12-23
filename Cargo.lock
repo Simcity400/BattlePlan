@@ -323,6 +323,7 @@ dependencies = [
  "dataset",
  "egui",
  "engine-executable",
+ "game-base",
  "game-model",
  "native-land",
  "native-naval",
@@ -620,6 +621,7 @@ dependencies = [
  "widget-bars",
  "widget-card",
  "widget-core",
+ "widget-flow",
  "widget-frame",
  "widget-heat",
  "widget-models",
@@ -7134,6 +7136,7 @@ version = "0.1.0"
 dependencies = [
  "dataset",
  "engine-reference-values",
+ "game-base",
  "game-model",
  "replay-data",
  "views",

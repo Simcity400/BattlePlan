@@ -142,6 +142,21 @@ pub fn format_date_range(first: i32, last: i32) -> String {
     format!("{} – {}", format_date(start), format_date(end))
 }
 
+pub fn format_within(first: i32, last: i32) -> String {
+    if same_day(first, last) {
+        return format_day(first);
+    }
+    let (Some(start), Some(end)) = (game_date(first), game_date(last)) else { return format_date_range(first, last) };
+    let ends = format!("{} {}", short_month(end.month), end.year);
+    if (start.year, start.month) == (end.year, end.month) {
+        ends
+    } else if start.year == end.year {
+        format!("{} – {ends}", short_month(start.month))
+    } else {
+        format!("{} {} – {ends}", short_month(start.month), start.year)
+    }
+}
+
 pub fn format_hour_span(first: i32, last: i32) -> String {
     match (game_date(first), game_date(last)) {
         (Some(start), Some(end))
@@ -195,7 +210,7 @@ pub fn format_chip(chip: Chip, hour: i32) -> String {
     }
 }
 
-pub(crate) fn format_hour_of_day(hour: i32) -> Option<String> {
+pub fn format_hour_of_day(hour: i32) -> Option<String> {
     game_date(hour).map(|date| format_time(date.hour))
 }
 
