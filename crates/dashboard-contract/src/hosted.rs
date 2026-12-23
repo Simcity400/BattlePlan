@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use scene_marks::{Fades, Key, Point, Rect};
 use views::{Options, Side, View, WindowSide};
+use widget_core::frame::Changing;
 use widget_core::panel::PanelView;
 use widget_core::{Body, Button, CountryChip, Ctx, Intent, Mods, Nav, Tooltip, ViewSwitch};
 
@@ -177,6 +178,10 @@ pub trait Hosted: Send {
     fn set_views(&mut self, views: Option<ViewSwitch>);
 
     fn presentation(&self) -> &Presentation;
+
+    fn say_changes(&mut self, time: TimeBind);
+
+    fn set_changing(&mut self, changing: Vec<Changing>);
 
     fn set_presentation(&mut self, presentation: Presentation);
 
