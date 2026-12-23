@@ -365,6 +365,16 @@ pub fn rest(out: &mut String, work: &Path, game: &str) {
     let names = &products.names;
     let database = products.equipment_database().unwrap();
     writeln!(out, "graphics | {}", content_reader_defines::defines::graphics_for(&own, &mounted).number("NDefines", "NOTHING").is_err() && content_reader_defines::defines::graphics_for(&own, &mounted).int32("NMilitary", "MAX_DIVISION_BRIGADE_WIDTH").ok() == own.int32("NMilitary", "MAX_DIVISION_BRIGADE_WIDTH").ok()).unwrap();
+    for choice in ["look", "broken"] {
+        use content_reader_layers::content::visual::{self, Choice};
+        let mut shown = stack(work, game, "vanilla");
+        let options = layers::ResolveOptions { game_dir: game.into(), user_dir: work.join("stacks/looks"), cache_dir: work.join("cache") };
+        let plan = visual::apply(&mut shown, &options, &[Choice { id: format!("mod/{choice}.mod"), name: choice.into() }], &[], &std::sync::atomic::AtomicBool::new(false)).unwrap();
+        let (mixed, told) = content_reader_layers::content::observe_overlay_refusals(|| content_reader_defines::defines::graphics_for(&own, &shown));
+        writeln!(out, "look {choice} | {} | {}", ss(&plan.warnings), shown.presentation_defines().is_some()).unwrap();
+        for (section, name) in [("NGraphics", "ADJACENCY_RULE_DISTANCE_CUTOFF"), ("NGraphics", "NEW_ONE"), ("NMilitary", "MAX_DIVISION_BRIGADE_WIDTH"), ("NGraphics", "AIRBASE_ICON_DISTANCE_CUTOFF")] { writeln!(out, "look {choice} {name} | {}", answer(mixed.number(section, name), |v| format!("{v:?}"))).unwrap(); }
+        writeln!(out, "look {choice} notes | {}", all(&told, |line| one_line(line))).unwrap();
+    }
     for bit in 0..64 { writeln!(out, "adds {bit} | {}", database.modules_add(1 << bit)).unwrap(); }
     for token in 0..100_000 { if let Some(mask) = trigger_keys::equipment_category_mask(token).unwrap() { writeln!(out, "category {token} | {mask}").unwrap(); } }
     for mask in 0..4096 { writeln!(out, "scopes {mask} | {}", scope::TriggerScopes(mask).accepts(|kind| kind.bit() % 3 == 1)).unwrap(); }
