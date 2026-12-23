@@ -1115,7 +1115,7 @@ impl History {
             viewer_runtime::view_record::add("unit models", "budget_spent_us", spent.as_micros() as u64);
             viewer_runtime::view_record::add("unit models", "budget_room_us", room.as_micros() as u64);
         }
-        let mut budget = Budget::new(limit, self.steady);
+        let mut budget = Budget::new(limit, self.steady || self.whole);
         let land_shown = gates.units(camera.height);
         let ship_shown = gates.ships(camera.height);
         let arrows_shown = camera.height < gates.arrows;

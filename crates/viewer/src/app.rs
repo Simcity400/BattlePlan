@@ -7816,7 +7816,9 @@ impl Viewer {
         };
         let art_busy = document.icons.lazy.busy();
         if self.finish_first_picture(&mut document.playback, document.content.map_defines.railway_cutoff, art_busy, overlay_fresh) {
-            if let Some(scene) = &mut self.scene {
+            if !self.for_export()
+                && let Some(scene) = &mut self.scene
+            {
                 scene.enable_deferred_sprite_builds();
             }
             document.content.finish_loading();

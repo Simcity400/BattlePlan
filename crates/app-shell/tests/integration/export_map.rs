@@ -279,17 +279,20 @@ fn a_town_stands_full_size_in_a_single_picture_in_a_films_first_frame_and_after_
         session.ok(&[&[command, recording.to_str().unwrap(), "--target", "map"][..], of, &view[..]].concat());
         out
     };
-    let film = |name: &str, camera: &[&str]| -> Vec<usize> {
+    let film = |name: &str, camera: &[&str]| -> Vec<(i32, usize)> {
         let film = made("export", name, &[&["--from", "0", "--to", "4", "--speed", "1", "--fps", "10", "--date-stamp", "off"][..], camera].concat());
-        webp_animation::Decoder::new(&std::fs::read(film).unwrap()).unwrap().into_iter().map(|frame| Town::pixels(frame.data())).collect()
+        webp_animation::Decoder::new(&std::fs::read(film).unwrap()).unwrap().into_iter().map(|frame| (frame.timestamp(), Town::pixels(frame.data()))).collect()
     };
+    let at = |film: &[(i32, usize)], ms: i32| film.iter().find(|(end, _)| *end > ms).expect("a frame is on screen at every moment").1;
     let still = Town::pictured(&made("render", "town.png", &["--hour", "0", "--camera", "32,32,120"]));
     let (stands, comes_near) = (film("stands.webp", &["--camera", "32,32,120"]), film("near.webp", &["--framing", "0:32,32,300", "--framing", "1:32,32,120"]));
-    let grown = stands.iter().copied().max().unwrap();
-    assert!(grown > 100, "the town is in the film: {stands:?}");
-    assert!(stands[0] * 10 >= grown * 9, "a film starts with the town as it stands, not with bare ground it grows out of: {stands:?}");
-    assert!(still * 10 >= grown * 9, "a single picture shows the town full size: {still} pixels of {grown}");
-    assert!(comes_near[0] == 0 && comes_near.iter().any(|frame| frame * 10 >= grown * 9), "a film that zooms in shows the town once it is near enough: {comes_near:?} pixels of {grown}");
+    let (before_the_battle, during_it) = (at(&stands, 900), at(&stands, 2_500));
+    let told = format!("a single picture shows {still} pixels of the town; each picture's end in milliseconds and its pixels, standing near: {stands:?}; coming near: {comes_near:?}");
+    assert!(before_the_battle > 100 && during_it > 100, "the town is in the film before the battle of hour 1 and during it: {told}");
+    assert!(at(&stands, 0) * 10 >= before_the_battle * 9, "a film starts with the town as it stands, not with bare ground it grows out of: {told}");
+    assert!(still * 10 >= before_the_battle * 9, "a single picture shows the town full size: {told}");
+    assert!(at(&comes_near, 0) == 0, "the town is not shown from far: {told}");
+    assert!(at(&comes_near, 2_500) * 10 >= during_it * 9, "the camera is near enough after 0.7 seconds and the town grows for one, so it stands full size at 2.5: {told}");
 }
 
 #[test]
