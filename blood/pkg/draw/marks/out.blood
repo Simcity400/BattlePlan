@@ -199,24 +199,27 @@ pub fn Out.slot(mut out: Out, key: Key, at: Transform) -> SlotId {
 }
 /// A slot that moves along with `parent`. Only outside parts.
 pub fn Out.ride(mut out: Out, key: Key, parent: Key, at: Transform) -> SlotId {
-    assert !out.is_contained()
+    assert !out.is_busy()
     out.rides.push((key, parent))
     out.declare(key, at)
 }
 /// Fades of its own for a slot. Only outside parts.
 pub fn Out.pace(mut out: Out, key: Key, fades: Fades) {
-    assert !out.is_contained()
+    assert !out.is_busy()
     out.paces.push((key, fades))
 }
-pub fn Out.slot_transform(out: Out, key: Key) -> Option<Transform> { if out.slot_at.get_view(key) is .Some(id) { .Some(out.slots[id.to_u64() - 1].1) } else { .None } }
+pub fn Out.slot_transform(out: Out, key: Key) -> Option<Transform> {
+    let .Some(id) = out.slot_at.lookup(key) else { return .None }
+    let slot = out.slots[id.to_u64() - 1]
+    .Some(slot.1)
+}
 
-priv fn Out.is_contained(out: Out) -> bool { out.is_open || out.is_joining }
 priv fn Out.body(out: Out) -> u32 { if out.is_open { out.open.body } else { 0 } }
 priv fn Out.declare(mut out: Out, key: Key, at: Transform) -> SlotId {
     let body = out.body()
     if out.slot_at.lookup(key) is .Some(id) {
         let i = id.to_u64() - 1
-        if out.is_contained() {
+        if out.is_busy() {
             let before = (id, out.slots[i].1, out.slot_body[i])
             out.undo.push(before)
         }
@@ -407,12 +410,12 @@ priv fn admits(mut out: Out, parent: Option<(NodeId, bool)>) -> bool {
     }
     if slot is .Refused(n) {
         let refused = out.refused_slots[n]
-        if out.is_contained() || refused.1 is .UndeclaredSlot { tell_fault(mut out, refused.1, refused.0) }
+        if out.is_busy() || refused.1 is .UndeclaredSlot { tell_fault(mut out, refused.1, refused.0) }
         return false
     }
     if slot is .Stale { tell_fault(mut out, .OutsideSelection, Key {}); return false }
     if clip is .Refused(n) {
-        if out.is_contained() {
+        if out.is_busy() {
             let key = clip_name(out.refused_clips[n])
             tell_fault(mut out, .ClipLimit, key)
         }
@@ -434,7 +437,7 @@ priv fn claim_key(mut out: Out, node: bool, key: Key) -> bool {
         if !is_ours && is_live {
             if out.pending.lookup(part) is .Some(c) {
                 if c.kept { return false }
-            } else if out.claimed.insert(part) && out.is_contained() { out.claimed_new.push(part) }
+            } else if out.claimed.insert(part) && out.is_busy() { out.claimed_new.push(part) }
         }
     }
     if out.is_open {
@@ -637,6 +640,8 @@ pub fn Out.forget(mut out: Out) {
     out.mark_owner.clear()
     out.node_owner.clear()
 }
+/// Whether a part or a joined mark is still being drawn.
+pub fn Out.is_busy(out: Out) -> bool { out.is_open || out.is_joining }
 /// Drops what this build has put in so far.
 pub fn Out.clear(mut out: Out) {
     out.marks.clear()
