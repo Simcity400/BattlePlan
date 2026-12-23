@@ -1,0 +1,33 @@
+"""Builds the Rust side of G2 (Python 3.11+): python blood/apps/parity/G2/reference.py [--lay-out]
+
+Lays the folder `oracle` out as crates/g2-oracle, with a copy of crates/app-update/src around it, and builds it. The updater's
+version is one that the native setup can follow; it takes its feed from the environment, as a development build does.
+"""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[3]
+VERSION = "0.1.1-nightly.20261220.5000"
+
+
+def lay_out():
+    app, crate = ROOT / "crates" / "app-update", ROOT / "crates" / "g2-oracle"
+    shutil.rmtree(crate, ignore_errors=True)
+    shutil.copytree(app / "src", crate / "src")
+    shutil.copyfile(app / "updater.pub", crate / "updater.pub")
+    shutil.copyfile(HERE / "oracle" / "Cargo.toml", crate / "Cargo.toml")
+    (crate / "src" / "main.rs").write_text((app / "src" / "lib.rs").read_text(encoding="utf-8") + (HERE / "oracle" / "entry.rs").read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+    (crate / "src" / "lib.rs").unlink()
+    for file in (HERE / "oracle").glob("*.rs"):
+        if file.name != "entry.rs":
+            shutil.copyfile(file, crate / "src" / file.name)
+
+
+if __name__ == "__main__":
+    lay_out()
+    if "--lay-out" not in sys.argv:
+        sys.exit(subprocess.run([sys.executable, str(ROOT / "tools" / "cargo.py"), "--local", "build", "-p", "g2-oracle"], cwd=ROOT, env={**os.environ, "BATTLEPLAN_VERSION": VERSION}).returncode)

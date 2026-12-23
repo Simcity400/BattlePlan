@@ -1,0 +1,6 @@
+/// What agents may ask of BattlePlan: the commands, their arguments and answers, and the ways the questions come.
+Package {
+    name: "agent"
+    caps: [.Fs, .Env, .Clock, .Scheduler, .Stdio]
+    deps: [Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }]
+}

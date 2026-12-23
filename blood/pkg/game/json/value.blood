@@ -1,0 +1,64 @@
+/// `json!` and `value["key"]`. A `Value` made here has the keys of its objects in order, as serde's has.
+namespace game.json
+
+pub fn of_text(text: str) -> std.json.Value { .Str { value: text.clone() } }
+pub fn of_texts(texts: [str]) -> std.json.Value { list([of_text(text) for text in texts]) }
+pub fn of_bool(value: bool) -> std.json.Value { .Bool { value } }
+pub fn of_u64(value: u64) -> std.json.Value { std.json.Value.from_u64(value) }
+pub fn of_i64(value: i64) -> std.json.Value { std.json.Value.from_i64(value) }
+/// `null` for what is no number, as in serde.
+pub fn of_f64(value: f64) -> std.json.Value { std.json.Value.from_f64(value) }
+pub fn of_option(move value: Option<std.json.Value>) -> std.json.Value { move value.unwrap_or(.Null) }
+
+/// `json!([..])`.
+pub fn list(move items: Vec<std.json.Value>) -> std.json.Value { .List { items: items.items } }
+
+/// `json!({ .. })`: the keys in order, and of equal keys the last.
+pub fn object(move members: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let sorted = true
+    for i in 1..members.len() { if !(members[i - 1].0 < members[i].0) { sorted = false; break } }
+    if !sorted { members.sort_by { a, b => a.0.cmp(b.0) } }
+    let made = std.json.object()
+    for (key, value) in move members {
+        let again = made.keys.len() > 0 && made.keys[made.keys.len() - 1] == key
+        if again { made.values[made.values.len() - 1] = value } else {
+            made.keys.push(move key)
+            made.values.push(move value)
+        }
+    }
+    made.finish()
+}
+
+/// `value[key].as_str()` and its neighbours: nothing when there is no such key, or something else under it.
+pub fn text_at(value: std.json.Value, key: str) -> Option<str> { value.get_view(key)?.as_str() }
+pub fn bool_at(value: std.json.Value, key: str) -> Option<bool> { value.get_view(key)?.as_bool() }
+pub fn u64_at(value: std.json.Value, key: str) -> Option<u64> { value.get_view(key)?.as_u64() }
+pub fn f64_at(value: std.json.Value, key: str) -> Option<f64> { value.get_view(key)?.as_f64() }
+/// `value[key].clone()`: null when there is no such key.
+pub fn copy_at(value: std.json.Value, key: str) -> std.json.Value { if value.get_view(key) is .Some(held) { held.to_owned() } else { .Null } }
+
+/// Puts a value under a key, and gives back what was there. What is no object becomes one.
+pub fn put(mut into: std.json.Value, key: str, move value: std.json.Value) -> Option<std.json.Value> {
+    let members: Vec<(str, std.json.Value)> = []
+    let before: Option<std.json.Value> = .None
+    if std.mem.replace(mut into, .Null) is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] == key { before = .Some(values[i].clone()) } else { members.push((keys[i].clone(), values[i].clone())) }
+        }
+    }
+    members.push((key.clone(), move value))
+    into = object(move members)
+    before
+}
+pub fn remove(mut from: std.json.Value, key: str) -> Option<std.json.Value> {
+    if from.get_view(key).is_none() { return .None }
+    let members: Vec<(str, std.json.Value)> = []
+    let before: Option<std.json.Value> = .None
+    if std.mem.replace(mut from, .Null) is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] == key { before = .Some(values[i].clone()) } else { members.push((keys[i].clone(), values[i].clone())) }
+        }
+    }
+    from = object(move members)
+    before
+}

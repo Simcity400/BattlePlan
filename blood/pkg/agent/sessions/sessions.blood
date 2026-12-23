@@ -1,0 +1,218 @@
+/// Hidden sessions of the app: the folders they live in, and who holds them.
+namespace agent.sessions
+
+pub const DEFAULT: str = "default"
+pub const WINDOW: str = "window"
+pub const RECORD: str = "session.json"
+pub const LOCK: str = "lock"
+pub const LOG: str = "host.log"
+priv const PREVIOUS: str = "previous.json"
+priv const AGENT_DIR: str = "BATTLEPLAN_AGENT_DIR"
+priv const AGENT_NAME: str = "BATTLEPLAN_AGENT"
+
+/// The folder of all sessions: the one that the environment names, or `agent` in the data folder.
+pub fn agent_dir(folders: sys.process.Folders) -> str needs { std.sys.Env } fails { agent.Failure } {
+    if std.sys.Env.var(AGENT_DIR) is .Some(folder) && folder != "" {
+        if !game.text.is_absolute_path(folder) { fail agent.Failure.usage("args.invalid", "$AGENT_DIR must be an absolute folder, not $folder.") }
+        return folder
+    }
+    let data = folders.data() catch { sys.process.NoFolder { why } => fail agent.Failure.failed("agent.folder", "BattlePlan's local data folder isn't known: $why") }
+    game.text.join_path(data, "agent")
+}
+
+/// What the agent calls itself.
+pub fn agent_name() -> str needs { std.sys.Env } {
+    if std.sys.Env.var(AGENT_NAME) is .Some(name) && !game.text.trim(name).is_empty() { return name }
+    "agent"
+}
+
+pub fn valid_id(id: str) -> bool {
+    !id.is_empty() && id.len() <= 32 && id != WINDOW && std.bytes.of_str(id).all({ byte => (byte >= 'a' && byte <= 'z') || (byte >= '0' && byte <= '9') || byte == '-' })
+}
+
+pub fn folder(agent: str, id: str) -> str { game.text.join_path(game.text.join_path(agent, "sessions"), id) }
+/// Where a run keeps its files. The first one has the session's folder for itself.
+pub fn run_folder(folder: str, run: u64) -> str { if run == 0 { folder.clone() } else { game.text.join_path(folder, "run-$run") } }
+pub fn shared_cache(agent: str) -> str { game.text.join_path(agent, "cache") }
+
+/// What a running session writes down about itself.
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Record {
+    pub id: str
+    pub pid: u32
+    pub pipe: str
+    pub build: str
+    pub schema_version: u32
+    pub started: str
+    pub idle_minutes: u64
+    pub keep: bool
+    @std.Json(default: true) pub run: u64
+    pub size: Size
+    pub scale: f32
+    pub gpu: std.json.Value
+    @std.Json(default: true) pub started_by: Option<u32>
+    @std.Json(default: true) pub stop_if_idle: bool
+}
+
+/// Width and height, in JSON a list of two.
+@derive(Copy, Eq)
+pub struct Size { pub width: u32, pub height: u32 }
+impl std.Json for Size {
+    fn to_json(x: Size, mut out: [u8], mut at: u64) { std.Json.to_json([x.width, x.height], mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Size fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Size fails { std.json.Bad } {
+        let start = at
+        let sides: Vec<u32> = std.Json.from_json_at(bytes, mut at, depth)?
+        if sides.len() != 2 { fail std.json.Bad { at: start, field: .None, expected: "two whole numbers", found: .Open } }
+        Size { width: sides[0], height: sides[1] }
+    }
+    fn absent() -> Size fails { std.json.Bad } { fail std.json.Bad { at: 0, field: .None, expected: "two whole numbers", found: .Missing } }
+}
+
+/// Whether a session runs. Its record says how to reach it, as soon as it is written.
+@derive(Eq)
+pub enum Standing { Live(Record), Starting, Gone(Option<Record>) }
+
+/// A session's folder, held against every other process until it is let go.
+pub linear struct Held { priv folder: str, priv inner: std.os.Fd, priv owner: std.os.Fd }
+
+/// Holds a session's folder, which is made if need be. `.None` while another process holds it.
+///
+/// Two locks: `owner` lies beside the folder, so it is still held while the folder is being removed.
+pub fn hold(folder: str) -> Option<Held> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(folder) ?? ".")?
+    let .Some(owner) = lock(owner_of(folder), .ReadWriteCreate)? else { return .None }
+    let inner = try {
+        std.sys.Fs.make_dir_all(folder)?
+        lock(game.text.join_path(folder, LOCK), .ReadWriteCreate)?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Fs.close_quiet(move owner)
+            fail std.sys.IoError { kind, path }
+        }
+    }
+    let .Some(inner) = move inner else {
+        std.sys.Fs.close_quiet(move owner)
+        return .None
+    }
+    .Some(Held { folder: folder.clone(), inner, owner })
+}
+priv fn owner_of(folder: str) -> str { "$folder.owner" }
+
+/// `.None` when another process has the lock.
+priv fn lock(path: str, how: std.sys.OpenHow) -> Option<std.os.Fd> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, how)?
+    match (try std.sys.Fs.lock(file, .ExclusiveNonBlocking)) {
+        .Ok(_) => .Some(file)
+        .Err(std.sys.IoError { kind, path }) => {
+            std.sys.Fs.close_quiet(move file)
+            if kind == .WouldBlock { return .None }
+            fail std.sys.IoError { kind, path }
+        }
+    }
+}
+
+pub fn Held.release(move held: Held) needs { std.sys.Fs } {
+    let Held { inner, owner, .. } = move held
+    std.sys.Fs.close_quiet(move inner)
+    std.sys.Fs.close_quiet(move owner)
+}
+
+/// Makes room for a new run and says its number: 0 in a folder that is empty but for the lock. An earlier run keeps its files,
+/// and its record moves in with the new one.
+pub fn Held.prepare(held: Held) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.list(held.folder)?.all({ entry => entry.name == LOCK }) { return 0 }
+    let run: u64 = if read(held.folder) is .Some(record) { record.run } else { 0 }
+    loop {
+        if run == 0xffff_ffff_ffff_ffff { fail std.sys.IoError { kind: .Exists, path: held.folder.clone() } }
+        run += 1
+        let next = run_folder(held.folder, run)
+        match (try std.sys.Fs.create_dir(next)) {
+            .Ok(_) => {}
+            .Err(std.sys.IoError { kind, path }) => { if kind == .Exists { continue }; fail std.sys.IoError { kind, path } }
+        }
+        let record = game.text.join_path(held.folder, RECORD)
+        if std.sys.Fs.exists(record)? { std.sys.Fs.rename(record, game.text.join_path(next, PREVIOUS))? }
+        return run
+    }
+}
+
+/// Takes a run away again: the folder of the first one, or else the run's own, and the record before it comes back.
+pub fn Held.discard_run(move held: Held, run: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if run == 0 { return held.remove()? }
+    let folder = held.folder.clone()
+    defer held.release()
+    let current = run_folder(folder, run)
+    let (previous, record) = (game.text.join_path(current, PREVIOUS), game.text.join_path(folder, RECORD))
+    if std.sys.Fs.exists(previous)? { std.sys.Fs.rename(previous, record)? } else { std.sys.Fs.remove(record)? }
+    std.sys.Fs.remove_tree(current)?
+}
+pub fn Held.remove(move held: Held) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let Held { folder, inner, owner } = move held
+    std.sys.Fs.close_quiet(move inner)
+    defer std.sys.Fs.close_quiet(move owner)
+    std.sys.Fs.remove_tree(folder)?
+}
+
+pub fn read(folder: str) -> Option<Record> needs { std.sys.Fs } {
+    let bytes = (try std.sys.Fs.read(game.text.join_path(folder, RECORD))).ok()?
+    (try std.json.decode_bytes<Record>(bytes)).ok()
+}
+/// Beside the old one first, so that nobody reads half a record.
+pub fn write(folder: str, record: Record) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let staged = game.text.join_path(folder, "$RECORD.${std.os.current_pid()}.tmp")
+    std.sys.Fs.write(staged, std.bytes.of_str(std.json.encode_pretty(record)).to_vec())?
+    std.sys.Fs.rename(staged, game.text.join_path(folder, RECORD))?
+}
+
+pub fn standing(folder: str) -> Standing needs { std.sys.Fs } {
+    let record = read(folder)
+    if is_locked(owner_of(folder)) || is_locked(game.text.join_path(folder, LOCK)) {
+        return if move record is .Some(record) { .Live(record) } else { .Starting }
+    }
+    .Gone(record)
+}
+priv fn is_locked(path: str) -> bool needs { std.sys.Fs } {
+    match (try lock(path, .ReadWrite)) {
+        .Ok(.Some(file)) => { std.sys.Fs.close_quiet(move file); false }
+        .Ok(.None) => true
+        .Err(_) => false
+    }
+}
+
+/// All sessions below the agent folder, by name.
+pub fn list(agent: str) -> Vec<(str, Standing)> needs { std.sys.Fs } {
+    let sessions = game.text.join_path(agent, "sessions")
+    let ids: Vec<str> = []
+    for entry in std.sys.Fs.list(sessions) ?? [] {
+        let folder = entry.kind == .Dir || (entry.kind == .Symlink && (try std.sys.Fs.list(game.text.join_path(sessions, entry.name))).is_ok())
+        if folder && valid_id(entry.name) { ids.push(entry.name.clone()) }
+    }
+    ids.sort()
+    [(id.clone(), standing(game.text.join_path(sessions, id))) for id in ids]
+}
+
+/// Now, as `1970-01-01T00:00:00Z`.
+pub fn now() -> str needs { std.sys.Clock } { iso(std.num.max(std.sys.Clock.wall().ns / 1_000_000_000, 0).to_u64()) }
+
+pub fn iso(seconds: u64) -> str {
+    let (days, rest) = ((seconds / 86_400).to_i64(), seconds % 86_400)
+    let (year, month, day) = civil(days)
+    "${digits(year, 4)}-${digits(month, 2)}-${digits(day, 2)}T${digits((rest / 3600).to_i64(), 2)}:${digits((rest % 3600 / 60).to_i64(), 2)}:${digits((rest % 60).to_i64(), 2)}Z"
+}
+priv fn digits(number: i64, width: u64) -> str {
+    let out = "$number"
+    while out.len() < width { out = "0$out" }
+    out
+}
+/// The date of a day since 1970.
+priv fn civil(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468
+    let (era, doe) = (game.number.div_euclid(z, 146_097), game.number.rem_euclid(z, 146_097))
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    (yoe + era * 400 + (if month <= 2 { 1 } else { 0 }), month, doy - (153 * mp + 2) / 5 + 1)
+}

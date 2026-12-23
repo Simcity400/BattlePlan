@@ -1,0 +1,170 @@
+/// What a command answers: a result, or a failure with a code that agents know. Every reply is one JSON object.
+namespace agent
+
+pub const SCHEMA_VERSION: u32 = 3
+
+/// What went wrong, as the exit code says it.
+@derive(Copy, Eq)
+pub enum Class { Failed, Usage, Refused, Unavailable, Busy, Timeout }
+
+pub const CLASSES: [Class; 6] = [.Failed, .Usage, .Refused, .Unavailable, .Busy, .Timeout]
+
+pub fn Class.name(class: Class) -> str {
+    match class {
+        .Failed => "failed"
+        .Usage => "usage"
+        .Refused => "refused"
+        .Unavailable => "unavailable"
+        .Busy => "busy"
+        .Timeout => "timeout"
+    }
+}
+pub fn Class.exit(class: Class) -> u8 {
+    match class {
+        .Failed => 1
+        .Usage => 2
+        .Refused => 3
+        .Unavailable => 4
+        .Busy => 5
+        .Timeout => 6
+    }
+}
+pub fn Class.meaning(class: Class) -> str {
+    match class {
+        .Failed => "could not complete: an unreadable recording, I/O, no usable GPU, the encoder failed"
+        .Usage => "the request is malformed or names something that doesn't exist"
+        .Refused => "refused: --out exists and --overwrite is missing, a protected path, or the user pressed Stop"
+        .Unavailable => "the target isn't there: no window, session, tray app or game"
+        .Busy => "the target is held: another agent, the user's own input, a full session queue, another recorder"
+        .Timeout => "a wait didn't finish in time"
+    }
+}
+pub fn Class.of(name: str) -> Option<Class> {
+    for class in CLASSES { if class.name() == name { return .Some(class) } }
+    .None
+}
+
+@derive(Eq)
+pub struct Failure { pub code: str, pub class: Class, pub message: str, pub hint: Option<str> = .None, pub details: Option<std.json.Value> = .None }
+
+pub fn Failure.new(code: str, class: Class, message: str) -> Failure { Failure { code: code.clone(), class, message: message.clone() } }
+pub fn Failure.usage(code: str, message: str) -> Failure { Failure.new(code, .Usage, message) }
+pub fn Failure.failed(code: str, message: str) -> Failure { Failure.new(code, .Failed, message) }
+pub fn Failure.refused(code: str, message: str) -> Failure { Failure.new(code, .Refused, message) }
+pub fn Failure.unavailable(code: str, message: str) -> Failure { Failure.new(code, .Unavailable, message) }
+pub fn Failure.busy(code: str, message: str) -> Failure { Failure.new(code, .Busy, message) }
+pub fn Failure.timeout(message: str) -> Failure { Failure.new("timeout", .Timeout, message) }
+pub fn Failure.internal(message: str) -> Failure { Failure.failed("internal", message) }
+pub fn Failure.with_hint(move failure: Failure, hint: str) -> Failure { Failure { hint: .Some(hint.clone()), ..failure } }
+pub fn Failure.with_details(move failure: Failure, move details: std.json.Value) -> Failure { Failure { details: .Some(details), ..failure } }
+
+pub fn Failure.to_json(failure: Failure) -> std.json.Value {
+    let members: Vec<(str, std.json.Value)> = [("class", game.json.of_text(failure.class.name())), ("code", game.json.of_text(failure.code)), ("message", game.json.of_text(failure.message))]
+    if failure.hint is .Some(hint) { members.push(("hint", game.json.of_text(hint))) }
+    if failure.details is .Some(details) { members.push(("details", details.clone())) }
+    game.json.object(move members)
+}
+/// `.None` when there is no code, or a class that nobody knows.
+pub fn Failure.from_json(value: std.json.Value) -> Option<Failure> {
+    let code = game.json.text_at(value, "code")?
+    let class = Class.of(game.json.text_at(value, "class")?)?
+    .Some(Failure {
+        code, class
+        message: game.json.text_at(value, "message") ?? ""
+        hint: game.json.text_at(value, "hint")
+        details: if value.get_view("details").is_some() { .Some(game.json.copy_at(value, "details")) } else { .None }
+    })
+}
+
+@derive(Eq)
+pub struct Warning { pub code: str, pub message: str }
+
+@derive(Eq)
+pub struct Reply { pub result: Result<std.json.Value, Failure>, pub warnings: Vec<Warning> = [], pub session: Option<str> = .None }
+
+pub fn Reply.ok(move result: std.json.Value) -> Reply { Reply { result: .Ok(result) } }
+pub fn Reply.failed(move failure: Failure) -> Reply { Reply { result: .Err(failure) } }
+pub fn Reply.warn(move reply: Reply, code: str, message: str) -> Reply {
+    reply.warnings.push(Warning { code: code.clone(), message: message.clone() })
+    reply
+}
+pub fn Reply.exit(reply: Reply) -> u8 { if reply.result is .Err(failure) { failure.class.exit() } else { 0 } }
+
+/// The object that goes out for a command.
+pub fn Reply.envelope(move reply: Reply, command: str) -> std.json.Value {
+    let Reply { result, warnings, session } = move reply
+    let members: Vec<(str, std.json.Value)> = [("schemaVersion", game.json.of_u64(SCHEMA_VERSION.to_u64())), ("ok", game.json.of_bool(result.is_ok())), ("command", game.json.of_text(command))]
+    if command.starts_with("dev ") { members.push(("unstable", game.json.of_bool(true))) }
+    match move result {
+        .Ok(value) => members.push(("result", move value))
+        .Err(failure) => members.push(("error", failure.to_json()))
+    }
+    if !warnings.is_empty() {
+        members.push(("warnings", game.json.list([game.json.object([("code", game.json.of_text(warning.code)), ("message", game.json.of_text(warning.message))]) for warning in warnings])))
+    }
+    if session is .Some(session) { members.push(("session", game.json.of_text(session))) }
+    game.json.object(move members)
+}
+
+/// What came in. `.None` when it is no reply.
+pub fn Reply.from_envelope(value: std.json.Value) -> Option<Reply> {
+    let ok = game.json.bool_at(value, "ok")?
+    let result: Result<std.json.Value, Failure> = if ok { .Ok(game.json.copy_at(value, "result")) } else { .Err(Failure.from_json(value.get_view("error")?)?) }
+    let warnings: Vec<Warning> = []
+    if value.get_view("warnings") is .Some(.List { items }) {
+        for i in 0..items.len() {
+            if game.json.text_at(items[i], "code") is .Some(code) { warnings.push(Warning { code: code.clone(), message: game.json.text_at(items[i], "message") ?? "" }) }
+        }
+    }
+    .Some(Reply { result, warnings, session: game.json.text_at(value, "session") })
+}
+
+/// The reasons that the cells of a reply name by number, each once.
+pub struct Reasons { priv texts: Vec<str> }
+
+pub fn Reasons.new() -> Reasons { Reasons { texts: [] } }
+pub fn Reasons.index(mut reasons: Reasons, reason: str) -> u64 {
+    if reasons.texts.find_index({ known => known == reason }) is .Some(at) { return at }
+    reasons.texts.push(reason.clone())
+    reasons.texts.len() - 1
+}
+pub fn Reasons.to_json(reasons: Reasons) -> std.json.Value { game.json.of_texts(reasons.texts) }
+pub fn Reasons.is_empty(reasons: Reasons) -> bool { reasons.texts.is_empty() }
+
+/// Why a cell holds no plain value.
+@derive(Copy, Eq)
+pub enum State { Partial, AtLeast, NotRecorded, NotApplicable, Pending }
+
+pub const STATES: [State; 5] = [.Partial, .AtLeast, .NotRecorded, .NotApplicable, .Pending]
+
+pub fn State.name(state: State) -> str {
+    match state {
+        .Partial => "partial"
+        .AtLeast => "atLeast"
+        .NotRecorded => "notRecorded"
+        .NotApplicable => "notApplicable"
+        .Pending => "pending"
+    }
+}
+pub fn State.rank(state: State) -> u8 {
+    match state {
+        .Partial => 1
+        .AtLeast => 2
+        .NotRecorded => 3
+        .NotApplicable => 4
+        .Pending => 5
+    }
+}
+
+/// `{"partial":5,"reason":2}`, or `{"pending":2}` where there is no value.
+pub fn cell(state: State, move value: Option<std.json.Value>, reason: u64) -> std.json.Value {
+    if state == .Partial || state == .AtLeast {
+        if move value is .Some(value) { return game.json.object([(state.name(), value), ("reason", game.json.of_u64(reason))]) }
+    }
+    game.json.object([(state.name(), game.json.of_u64(reason))])
+}
+pub fn state_of(cell: std.json.Value) -> Option<State> {
+    for state in STATES { if cell.get_view(state.name()).is_some() { return .Some(state) } }
+    .None
+}
+pub fn rank(cell: std.json.Value) -> u8 { if state_of(cell) is .Some(state) { state.rank() } else { 0 } }

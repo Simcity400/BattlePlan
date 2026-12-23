@@ -1,0 +1,27 @@
+/// How an agent reaches what a person can do in the app. Each part of the app that people use has a table of its own, with a
+/// line for every case of its enum, so that nothing new is forgotten.
+namespace agent.reach
+
+@derive(Eq)
+pub enum Reach {
+    /// A command, and its argument.
+    Command(str, str)
+    /// A setting by its name.
+    Setting(str)
+    /// Clicking what has this name.
+    Click(str)
+    /// Part of what this says.
+    Inside(str)
+    /// In the table of this name.
+    In(str)
+}
+
+/// The name of an enum or struct, and for each case or field how it is reached.
+pub struct Table { pub name: str, pub lines: Vec<(str, Reach)> }
+
+/// The lines of a table against the names of its enum's cases: the first name that has no line, or a line that no name has.
+pub fn Table.gap(table: Table, names: [str]) -> Option<str> {
+    for name in names { if !table.lines.any({ line => line.0 == name }) { return .Some(name.clone()) } }
+    for line in table.lines { if !names.contains(line.0) { return .Some(line.0.clone()) } }
+    .None
+}

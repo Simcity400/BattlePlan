@@ -1,0 +1,254 @@
+/// What each command answers, as a JSON schema.
+namespace agent.registry
+
+fn of_type(name: str) -> std.json.Value { game.json.object([("type", game.json.of_text(name))]) }
+fn of_types(names: [str]) -> std.json.Value { game.json.object([("type", game.json.of_texts(names))]) }
+fn text() -> std.json.Value { of_type("string") }
+fn whole() -> std.json.Value { of_type("integer") }
+fn number() -> std.json.Value { of_type("number") }
+fn truth() -> std.json.Value { of_type("boolean") }
+fn anything() -> std.json.Value { game.json.object([]) }
+fn list(move items: std.json.Value) -> std.json.Value { game.json.object([("items", items), ("type", game.json.of_text("array"))]) }
+fn texts() -> std.json.Value { list(text()) }
+fn either(move forms: Vec<std.json.Value>) -> std.json.Value { game.json.object([("anyOf", game.json.list(move forms))]) }
+fn maybe(move form: std.json.Value) -> std.json.Value { either([form, of_type("null")]) }
+fn one_of(choices: [str]) -> std.json.Value { game.json.object([("enum", game.json.of_texts(choices)), ("type", game.json.of_text("string"))]) }
+fn reference(name: str) -> std.json.Value { game.json.object([("$$ref", game.json.of_text("#/$$defs/$name"))]) }
+fn time() -> std.json.Value { reference("Time") }
+
+/// An object with these fields. One whose name ends in `?` may be missing.
+pub fn object(move fields: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let properties: Vec<(str, std.json.Value)> = []
+    let required: Vec<str> = []
+    for (name, form) in move fields {
+        if name.ends_with("?") { properties.push(("${name[..name.len() - 1]}", move form)) } else {
+            required.push(name.clone())
+            properties.push((move name, move form))
+        }
+    }
+    game.json.object([("properties", game.json.object(move properties)), ("required", game.json.of_texts(required)), ("type", game.json.of_text("object"))])
+}
+
+fn gpu() -> std.json.Value { object([("adapter", text()), ("backend", text()), ("software", truth())]) }
+
+/// What every command that changes the app answers beside its own.
+fn settled(move fields: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let shared: Vec<(str, std.json.Value)> = [
+        ("settled", truth()), ("pictured", truth()), ("waiting?", list(object([("widget", whole()), ("title", text()), ("reason?", text())]))),
+        ("state?", reference("State")), ("ui?", reference("Ui")), ("shot?", reference("Shot")),
+    ]
+    for field in move shared { fields.push(move field) }
+    object(move fields)
+}
+
+/// What every command of the recorder answers beside its own.
+fn recorder_state(move fields: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let shared: Vec<(str, std.json.Value)> = [
+        ("recorder", one_of(["running", "notRunning"])), ("campaign?", maybe(text())),
+        ("phase?", one_of(["noGame", "notRecording", "connecting", "waitingForCampaign", "recording", "saving", "saved", "discarded", "unsaved"])),
+        ("recording?", maybe(object([
+            ("state", one_of(["recording", "saving"])), ("campaign", maybe(text())), ("name", maybe(text())), ("first", maybe(time())), ("last", maybe(time())),
+            ("spoolBytes", maybe(whole())), ("session", maybe(text())), ("stopping", truth()),
+        ]))),
+        ("waiting?", list(object([
+            ("campaign", text()), ("state", one_of(["waiting", "recovered", "saving"])), ("first", maybe(time())), ("last", maybe(time())), ("spoolBytes", maybe(whole())), ("session", text()), ("folder", text()),
+        ]))),
+        ("settings?", object([
+            ("recordEveryCampaign", maybe(truth())), ("autoSave", maybe(truth())), ("saveFolder", maybe(text())), ("showAfterSave?", maybe(truth())), ("startWithBattlePlan?", maybe(truth())), ("startWithWindows?", maybe(truth())), ("gameUserFolder?", maybe(text())), ("unread?", texts()),
+        ])),
+        ("problem?", object([("title", text()), ("reason", maybe(text())), ("details", maybe(text()))])),
+        ("buildWarning?", text()),
+    ]
+    for field in move shared { fields.push(move field) }
+    object(move fields)
+}
+
+fn schema_answer() -> std.json.Value {
+    object([
+        ("schemaVersion", whole()), ("build", text()), ("exitCodes?", of_type("object")), ("cellStates?", texts()), ("effects?", of_type("object")), ("globalArgs?", of_type("object")), ("$$defs?", of_type("object")),
+        ("commands", list(object([
+            ("name", text()), ("summary", text()), ("effect", text()), ("args", of_type("object")), ("positional", texts()), ("exclusive?", list(texts())), ("needsOneOf?", texts()), ("result", of_type("object")),
+            ("errors", list(object([("code", text()), ("class", text()), ("meaning", text())]))), ("notes?", text()), ("example", texts()), ("unstable", truth()),
+        ]))),
+    ])
+}
+fn library_list_answer() -> std.json.Value { object([("folder", text()), ("recordings", list(object([("path", text()), ("name", text()), ("id", text()), ("bytes", whole()), ("modified", maybe(text())), ("unread?", text())]))), ("truncated", truth()), ("next?", text())]) }
+fn recording_info_answer() -> std.json.Value {
+    object([
+        ("path?", text()), ("bytes?", whole()), ("format?", whole()), ("revision?", whole()), ("campaign?", object([("id", text())])),
+        ("game?", object([("build", text()), ("language", text())])), ("modStack?", list(object([("id", text()), ("name", text()), ("version", text())]))),
+        ("dlc?", texts()), ("captureMode?", text()), ("sessions?", list(object([("id", whole()), ("build", text())]))),
+        ("span?", maybe(object([("first", time()), ("last", time())]))), ("branches?", whole()), ("mainBranch?", maybe(whole())), ("contentVerified?", truth()), ("contentWithheld?", maybe(text())),
+        ("analytics?", object([("state", one_of(["current", "updating", "stale", "thisSessionOnly", "stillRecording", "notUpdated"])), ("staleGroups?", whole()), ("totalGroups?", whole()), ("reason?", text()), ("error?", text())])),
+    ])
+}
+fn recording_branches_answer() -> std.json.Value {
+    object([
+        ("main", maybe(whole())),
+        ("branches", list(object([
+            ("number", whole()), ("main", truth()), ("start", time()), ("end", time()), ("recordedHours", whole()),
+            ("joins", list(object([("child", whole()), ("parent", whole()), ("at", time()), ("evidence", text()), ("candidates", list(object([("run", whole()), ("span", object([("first", time()), ("last", time())]))])))]))),
+            ("gaps", list(object([("first", time()), ("last", time()), ("reason", whole())]))),
+        ]))),
+        ("reasons", texts()),
+    ])
+}
+fn recording_edit_answer() -> std.json.Value { object([("path", text()), ("name", maybe(text())), ("flag", maybe(text()))]) }
+fn data_datasets_answer() -> std.json.Value { object([("datasets", list(object([("name", text()), ("title", text()), ("kind", text()), ("version", whole()), ("cadence", text()), ("parameters", whole())])))]) }
+fn data_describe_answer() -> std.json.Value {
+    object([
+        ("name", text()), ("title", text()), ("kind", text()), ("version", whole()), ("cadence", text()), ("content", truth()), ("key", text()), ("missing", text()),
+        ("parameters", list(object([("name", text()), ("default", text()), ("choices", texts()), ("meaning", text())]))),
+        ("columns", list(object([("key", text()), ("label", text()), ("kind", text()), ("unit", maybe(text())), ("decimals", whole()), ("family", truth()), ("indexed", truth()), ("meaning", text())]))),
+    ])
+}
+fn data_read_answer() -> std.json.Value {
+    either([
+        object([
+            ("recording", text()), ("branch", whole()), ("dataset", text()), ("instance", text()), ("kind", text()), ("version", whole()), ("from", time()), ("to", time()),
+            ("columns?", list(object([("key", text()), ("label", text()), ("kind", text()), ("unit", maybe(text())), ("decimals", whole())]))),
+            ("reasons", texts()),
+            ("readings?", list(reference("Reading"))), ("occurrences?", list(reference("Occurrence"))), ("runFields?", texts()), ("runs?", list(list(of_types(["integer", "boolean", "null"])))),
+            ("runDates?", list(list(maybe(text())))), ("gaps?", list(reference("Gap"))), ("asOf?", time()), ("count?", reference("Cell")), ("hidden?", object([("count", whole()), ("reason", whole())])), ("note?", text()), ("unmatchedKeys?", texts()), ("truncated", truth()), ("next?", text()),
+        ]),
+        object([("format", text()), ("csv", text()), ("unmatchedKeys?", texts())]),
+    ])
+}
+fn data_export_answer() -> std.json.Value { object([("path", text()), ("bytes", whole()), ("readings", whole()), ("rows", whole()), ("format", text()), ("unmatchedKeys?", texts())]) }
+fn render_answer() -> std.json.Value { object([("path", text()), ("bytes", whole()), ("size", list(whole())), ("at", time()), ("target", text()), ("backend?", text()), ("leftOut?", texts())]) }
+fn export_answer() -> std.json.Value { object([("path", text()), ("bytes", whole()), ("format", text()), ("frames", whole()), ("fps", whole()), ("size", list(whole())), ("from", time()), ("to", time()), ("backend?", text()), ("leftOut?", texts())]) }
+fn session_start_answer() -> std.json.Value { object([("id", text()), ("pid", whole()), ("folder", text()), ("out", text()), ("size", list(whole())), ("scale", number()), ("idleMinutes", whole()), ("gpu", gpu()), ("build", text()), ("started", text())]) }
+fn session_list_answer() -> std.json.Value {
+    object([
+        ("sessions", list(object([("id", text()), ("pid", whole()), ("state", text()), ("idleMinutes", whole()), ("build", text()), ("folder", text()), ("started?", text()), ("busy?", truth()), ("log?", text())]))),
+        ("window", object([("open", truth()), ("lease?", truth())])),
+    ])
+}
+fn session_stop_answer() -> std.json.Value { object([("stopped", texts()), ("kept", texts()), ("cleaned", texts())]) }
+fn app_open_answer() -> std.json.Value { settled([("recording", object([("path", text()), ("name", text()), ("branch", whole()), ("first", time()), ("last", time())])), ("playhead", maybe(time()))]) }
+fn app_playback_answer() -> std.json.Value { settled([("playhead", maybe(time())), ("playing", truth()), ("speed", object([("level", maybe(whole())), ("hoursPerSecond", number())])), ("branch", maybe(whole())), ("span", maybe(object([("first", time()), ("last", time())])))]) }
+fn app_show_answer() -> std.json.Value { settled([("location", text()), ("page?", maybe(reference("Page")))]) }
+fn app_widget_answer() -> std.json.Value { settled([("page", text()), ("n", whole()), ("title", text()), ("view", text()), ("body", text()), ("says?", text()), ("reason?", text()), ("control?", text()), ("expanded", truth()), ("campaign?", maybe(text())), ("menu", maybe(text())), ("options", list(object([("name", text()), ("label?", text()), ("value", anything()), ("choices", texts())]))), ("values?", list(object([("role", text()), ("name", text()), ("hour", maybe(whole())), ("value", maybe(text()))])))]) }
+fn app_page_answer() -> std.json.Value {
+    settled([
+        ("page", object([("id", text()), ("title", text())])), ("position", maybe(whole())),
+        ("widgets", list(object([("n", whole()), ("view", text()), ("place", text()), ("title", maybe(text()))]))),
+        ("views?", list(object([("view", text()), ("title", text()), ("category", text())]))),
+    ])
+}
+fn app_settings_answer() -> std.json.Value { settled([("settings", list(object([("name", text()), ("value", text()), ("choices", texts())])))]) }
+fn app_map_answer() -> std.json.Value {
+    settled([
+        ("open", truth()),
+        ("camera", maybe(object([("x", number()), ("z", number()), ("height", number())]))),
+        ("framed?", text()),
+        ("mode?", text()),
+        (
+            "report?",
+            maybe(object([
+                ("shown", maybe(object([("branch", whole()), ("hour", time()), ("stale", truth())]))),
+                ("loaded", truth()),
+                ("waiting", texts()),
+                ("side", texts()),
+                ("mode", text()),
+                ("modeShown", maybe(text())),
+                ("modeLine", text()),
+                ("modes", list(object([("token", text()), ("label", text()), ("unavailable", maybe(text()))]))),
+                ("layersHour", maybe(whole())),
+                ("layers", list(object([("name", text()), ("ready", truth()), ("hour", maybe(whole())), ("refused", maybe(text()))]))),
+                ("province", maybe(object([("id", whole()), ("owner", maybe(whole())), ("controller", maybe(whole())), ("painted", maybe(text()))]))),
+                ("counters", object([("hour", maybe(whole())), ("land", whole()), ("naval", whole()), ("landCombats", whole()), ("navalCombats", whole()), ("questionMarked", whole()), ("unplaced", whole()), ("units", texts())])),
+                ("refused", maybe(text())),
+                ("layersRefused", maybe(text())),
+                ("warnings", texts()),
+            ])),
+        ),
+    ])
+}
+fn app_hover_answer() -> std.json.Value { settled([("target", reference("Target")), ("tooltip", maybe(object([("title", text()), ("at?", maybe(time())), ("rows", list(object([("label", text()), ("value", text())]))), ("lines?", texts())])))]) }
+fn app_click_answer() -> std.json.Value { settled([("target", reference("Target"))]) }
+fn app_key_answer() -> std.json.Value { settled([]) }
+fn app_type_answer() -> std.json.Value { settled([]) }
+fn app_scroll_answer() -> std.json.Value { settled([("target?", reference("Target"))]) }
+fn app_drag_answer() -> std.json.Value { settled([("target?", reference("Target"))]) }
+fn app_wait_answer() -> std.json.Value { object([("met", truth()), ("waitedSeconds", number())]) }
+fn app_resize_answer() -> std.json.Value { object([("size", list(whole())), ("scale", number())]) }
+fn app_state_answer() -> std.json.Value { reference("State") }
+fn app_ui_answer() -> std.json.Value { reference("Ui") }
+fn app_shot_answer() -> std.json.Value { reference("Shot") }
+fn record_status_answer() -> std.json.Value { recorder_state([]) }
+fn record_start_answer() -> std.json.Value { recorder_state([]) }
+fn record_stop_answer() -> std.json.Value { recorder_state([("discarded", truth())]) }
+fn record_settings_answer() -> std.json.Value { recorder_state([("campaigns", list(object([("campaign", text()), ("record", maybe(truth())), ("nextLoad", one_of(["continue", "newFile"]))])))]) }
+
+fn dev_answer() -> std.json.Value { object([("exitCode", maybe(whole())), ("output?", text()), ("stderr?", text())]) }
+fn dev_widgets_answer() -> std.json.Value {
+    object([
+        ("out", text()), ("index", text()), ("manifest", text()), ("widgets", whole()), ("files", whole()), ("seconds", number()), ("sessions", whole()),
+        ("hour", time()), ("recording", object([("path", text()), ("rebuiltCopy", truth())])),
+        ("unpictured", list(object([("widget", text()), ("title", text()), ("file", text()), ("reason", text())]))), ("unpicturedTotal", whole()),
+    ])
+}
+
+/// What the answers of several commands have in common.
+pub fn defs() -> std.json.Value {
+    game.json.object([
+        ("Time", object([("hour", whole()), ("date", maybe(text())), ("shownDate?", maybe(text()))])),
+        ("Target", either([
+            reference("Node"),
+            object([("at", list(number()))]),
+            object([("map", list(number())), ("cameraMoved", truth())]),
+        ])),
+        ("Page", object([("id", text()), ("title", text()), ("widgets", list(object([("n", whole()), ("title", text()), ("body", text()), ("says?", text()), ("reason?", text()), ("control?", text())])))])),
+        ("Notes", object([
+            ("missing?", either([object([("notRecorded", whole())]), object([("partial", of_type("null")), ("reason", whole())])])),
+            ("refused?", object([("notRecorded", whole())])),
+            ("unplaced?", whole()),
+            ("breakdown?", object([("notRecorded", whole())])),
+        ])),
+        ("Reading", object([
+            ("hour", whole()), ("date", maybe(text())), ("shownDate?", maybe(text())), ("shows?", whole()), ("quality?", one_of(["exact", "coarse", "beyond"])),
+            ("notes?", reference("Notes")), ("rows?", list(list(reference("Cell")))), ("notRecorded?", whole()),
+        ])),
+        ("Occurrence", object([
+            ("position", whole()), ("born", whole()), ("date", maybe(text())), ("id", whole()), ("amended", maybe(whole())), ("cells", list(reference("Cell"))),
+            ("children", list(object([("hour", whole()), ("date", maybe(text())), ("cells", list(reference("Cell")))]))),
+        ])),
+        ("Gap", object([("first", time()), ("last", maybe(time())), ("kind", one_of(["gap", "blind", "varies", "load"])), ("reason", whole())])),
+        ("Cell", either([
+            of_types(["number", "string", "null"]),
+            object([("partial", of_types(["number", "string"])), ("reason", whole())]),
+            object([("atLeast", of_types(["number", "string"])), ("reason", whole())]),
+            object([("notRecorded", whole())]),
+            object([("notApplicable", whole())]),
+            object([("pending", whole())]),
+            list(either([
+                of_type("string"),
+                object([("partial", text()), ("reason", whole())]),
+                object([("atLeast", text()), ("reason", whole())]),
+                object([("notRecorded", whole())]),
+                object([("notApplicable", whole())]),
+                object([("pending", whole())]),
+            ])),
+        ])),
+        ("Node", object([("ref", text()), ("role", text()), ("name", text()), ("value?", text()), ("box", list(number())), ("depth", whole()), ("actions?", texts()), ("state?", texts())])),
+        ("Ui", object([("generation", whole()), ("size", list(number())), ("nodes", list(reference("Node"))), ("truncated", truth()), ("next?", text())])),
+        ("Shot", object([("path", text()), ("size", list(whole())), ("bytes", whole()), ("generation", whole()), ("png?", text())])),
+        ("State", object([
+            ("session?", text()), ("kind?", text()), ("location?", text()), ("settingsSection?", maybe(text())),
+            ("recording?", maybe(object([("path", text()), ("name", text()), ("branch", whole()), ("first", time()), ("last", time())]))),
+            ("playhead?", maybe(object([("hour", whole()), ("date", maybe(text())), ("shownDate?", maybe(text()))]))),
+            ("playing?", truth()), ("speed?", object([("level", maybe(whole())), ("hoursPerSecond", number())])),
+            ("page?", maybe(reference("Page"))),
+            ("pages?", list(object([("id", text()), ("title", text())]))),
+            ("expanded?", maybe(whole())), ("menu?", maybe(object([("widget", whole()), ("menu", text())]))),
+            ("details?", list(object([("id", whole()), ("subject", text()), ("title", text())]))),
+            ("map?", maybe(object([("open", truth()), ("camera", maybe(object([("x", number()), ("z", number()), ("height", number())]))), ("failed?", text())]))),
+            ("notices?", list(object([("kind", text()), ("text", text())]))),
+            ("dialog?", maybe(object([("title", maybe(text())), ("detail", maybe(text()))]))), ("loading?", texts()), ("agent?", object([("lease", truth())])),
+            ("path?", text()), ("unstable?", truth()),
+        ])),
+        ("Envelope", object([("schemaVersion", whole()), ("ok", truth()), ("command", text()), ("unstable?", truth()), ("result?", anything()), ("error?", reference("Error")), ("warnings?", list(object([("code", text()), ("message", text())]))), ("session?", text())])),
+        ("Error", object([("code", text()), ("class", game.json.object([("enum", game.json.of_texts([class.name() for class in agent.CLASSES].view_of()))])), ("message", text()), ("hint?", text()), ("details?", anything())])),
+    ])
+}

@@ -1,0 +1,252 @@
+/// Reads JSON as `serde_json::from_slice` does in the Rust app, and refuses it with the same words and places. `std.json` takes
+/// more than serde does (half a character, a list for a struct is refused, ..) and names what is wrong in its own words.
+///
+/// Numbers in a `Value` keep their digits, as in the app, whose serde_json has `arbitrary_precision`.
+namespace game.json
+
+/// Why a text is refused, and where. `line` is 0 when nobody knows, because the value did not come from a text.
+@derive(Eq)
+pub struct Unread { pub why: str, pub line: u64 = 0, pub column: u64 = 0 }
+
+/// What `{error}` prints in Rust.
+pub fn Unread.text(unread: Unread) -> str {
+    if unread.line == 0 { unread.why.clone() } else { "${unread.why} at line ${unread.line} column ${unread.column}" }
+}
+
+/// The value of a whole text. Its objects have their keys in order, and of equal keys the last.
+pub fn read(bytes: [u8]) -> std.json.Value fails { Unread } {
+    let r = Reader.new()
+    let value = r.value(bytes)?
+    r.end(bytes)?
+    value
+}
+
+/// How far a text has been read. Each function gets the text beside it.
+pub struct Reader { priv at: u64, priv left: u64 }
+
+/// One less than this many lists and objects may stand in each other.
+const DEEPEST: u64 = 128
+
+pub fn Reader.new() -> Reader { Reader { at: 0, left: DEEPEST } }
+
+/// Nothing but blanks may follow.
+pub fn Reader.end(mut r: Reader, bytes: [u8]) fails { Unread } {
+    if r.next(bytes).is_some() { fail r.refusal_at_next(bytes, "trailing characters") }
+}
+
+/// A refusal that names the place after the last byte read.
+pub fn Reader.refusal(r: Reader, bytes: [u8], why: str) -> Unread { placed(bytes, r.at, why) }
+/// A refusal that names the byte that comes next.
+priv fn Reader.refusal_at_next(r: Reader, bytes: [u8], why: str) -> Unread { placed(bytes, std.num.min(r.at + 1, bytes.len()), why) }
+
+priv fn placed(bytes: [u8], at: u64, why: str) -> Unread {
+    let (line, start): (u64, u64) = (1, 0)
+    for i in 0..at { if bytes[i] == '\n' { line += 1; start = i + 1 } }
+    Unread { why: why.clone(), line, column: at - start }
+}
+
+/// The next byte that is no blank, which is not passed.
+priv fn Reader.next(mut r: Reader, bytes: [u8]) -> Option<u8> {
+    while r.at < bytes.len() && (bytes[r.at] == ' ' || bytes[r.at] == '\n' || bytes[r.at] == '\t' || bytes[r.at] == '\r') { r.at += 1 }
+    if r.at < bytes.len() { .Some(bytes[r.at]) } else { .None }
+}
+/// The byte that comes next, 0 at the end.
+priv fn Reader.here(r: Reader, bytes: [u8]) -> u8 { if r.at < bytes.len() { bytes[r.at] } else { 0 } }
+
+/// The next byte that is no blank, where a value must begin.
+priv fn Reader.begin(mut r: Reader, bytes: [u8]) -> u8 fails { Unread } {
+    let .Some(mark) = r.next(bytes) else { fail r.refusal_at_next(bytes, "EOF while parsing a value") }
+    mark
+}
+
+pub fn Reader.value(mut r: Reader, bytes: [u8]) -> std.json.Value fails { Unread } {
+    let mark = r.begin(bytes)?
+    if mark == 'n' { r.word(bytes, "null")?; return .Null }
+    if mark == 't' { r.word(bytes, "true")?; return .Bool { value: true } }
+    if mark == 'f' { r.word(bytes, "false")?; return .Bool { value: false } }
+    if mark == '-' || is_digit(mark) { return .Number { value: std.json.Number { text: r.digits(bytes)? } } }
+    if mark == '"' { return .Str { value: r.quoted(bytes)? } }
+    if mark == '[' {
+        r.enter(bytes)?
+        let items: Vec<std.json.Value> = []
+        let first = true
+        while r.another(bytes, mut first)? { items.push(r.value(bytes)?) }
+        r.leave()
+        return list(move items)
+    }
+    if mark != '{' { fail r.refusal_at_next(bytes, "expected value") }
+    r.enter(bytes)?
+    let members: Vec<(str, std.json.Value)> = []
+    let first = true
+    while r.key(bytes, mut first)? is .Some(key) {
+        r.colon(bytes)?
+        members.push((key.clone(), r.value(bytes)?))
+    }
+    r.leave()
+    object(move members)
+}
+
+/// `[` or `{`.
+priv fn Reader.enter(mut r: Reader, bytes: [u8]) fails { Unread } {
+    r.left -= 1
+    if r.left == 0 { fail r.refusal_at_next(bytes, "recursion limit exceeded") }
+    r.at += 1
+}
+/// `]` or `}`, which `another` and `key` have seen.
+priv fn Reader.leave(mut r: Reader) {
+    r.left += 1
+    r.at += 1
+}
+
+/// Whether another item of a list follows, past the comma.
+priv fn Reader.another(mut r: Reader, bytes: [u8], mut first: bool) -> bool fails { Unread } {
+    let .Some(mark) = r.next(bytes) else { fail r.refusal_at_next(bytes, "EOF while parsing a list") }
+    if mark == ']' { return false }
+    if first { first = false; return true }
+    if mark != ',' { fail r.refusal_at_next(bytes, "expected `,` or `]`") }
+    r.at += 1
+    if r.begin(bytes)? == ']' { fail r.refusal_at_next(bytes, "trailing comma") }
+    true
+}
+
+/// The next key of an object, past the comma.
+priv fn Reader.key(mut r: Reader, bytes: [u8], mut first: bool) -> Option<str> fails { Unread } {
+    let .Some(mark) = r.next(bytes) else { fail r.refusal_at_next(bytes, "EOF while parsing an object") }
+    if mark == '}' { return .None }
+    if first { first = false } else {
+        if mark != ',' { fail r.refusal_at_next(bytes, "expected `,` or `}`") }
+        r.at += 1
+        mark = r.begin(bytes)?
+        if mark == '}' { fail r.refusal_at_next(bytes, "trailing comma") }
+    }
+    if mark != '"' { fail r.refusal_at_next(bytes, "key must be a string") }
+    .Some(r.quoted(bytes)?)
+}
+
+priv fn Reader.colon(mut r: Reader, bytes: [u8]) fails { Unread } {
+    let .Some(mark) = r.next(bytes) else { fail r.refusal_at_next(bytes, "EOF while parsing an object") }
+    if mark != ':' { fail r.refusal_at_next(bytes, "expected `:`") }
+    r.at += 1
+}
+
+/// `null`, `true` or `false`, whose first letter is known.
+priv fn Reader.word(mut r: Reader, bytes: [u8], word: str) fails { Unread } {
+    r.at += 1
+    for i in 1..word.len() {
+        if r.at == bytes.len() { fail r.refusal(bytes, "EOF while parsing a value") }
+        r.at += 1
+        if bytes[r.at - 1] != word.byte(i) { fail r.refusal(bytes, "expected ident") }
+    }
+}
+
+priv fn is_digit(byte: u8) -> bool { byte >= '0' && byte <= '9' }
+
+/// A number as it is written, but for its exponent, which gets a small `e` and always a sign.
+priv fn Reader.digits(mut r: Reader, bytes: [u8]) -> str fails { Unread } {
+    let start = r.at
+    if bytes[r.at] == '-' { r.at += 1 }
+    if r.at == bytes.len() { fail r.refusal(bytes, "EOF while parsing a value") }
+    r.at += 1
+    if bytes[r.at - 1] == '0' {
+        if is_digit(r.here(bytes)) { fail r.refusal_at_next(bytes, "invalid number") }
+    } else if is_digit(bytes[r.at - 1]) {
+        while is_digit(r.here(bytes)) { r.at += 1 }
+    } else { fail r.refusal(bytes, "invalid number") }
+    if r.here(bytes) == '.' {
+        r.at += 1
+        if !is_digit(r.here(bytes)) { fail r.refusal_at_next(bytes, if r.at == bytes.len() { "EOF while parsing a value" } else { "invalid number" }) }
+        while is_digit(r.here(bytes)) { r.at += 1 }
+    }
+    let text = ascii(bytes[start..r.at])
+    if r.here(bytes) != 'e' && r.here(bytes) != 'E' { return text }
+    r.at += 1
+    text.push(if r.here(bytes) == '-' { "e-" } else { "e+" })
+    if r.here(bytes) == '+' || r.here(bytes) == '-' { r.at += 1 }
+    let power = r.at
+    if r.at == bytes.len() { fail r.refusal(bytes, "EOF while parsing a value") }
+    r.at += 1
+    if !is_digit(bytes[power]) { fail r.refusal(bytes, "invalid number") }
+    while is_digit(r.here(bytes)) { r.at += 1 }
+    text.push(ascii(bytes[power..r.at]))
+    text
+}
+priv fn ascii(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+
+/// A text whose quote comes next.
+priv fn Reader.quoted(mut r: Reader, bytes: [u8]) -> str fails { Unread } {
+    r.at += 1
+    let out = std.bytes.Bytes.new()
+    loop {
+        let from = r.at
+        while r.at < bytes.len() && bytes[r.at] != '"' && bytes[r.at] != '\\' && bytes[r.at] >= 0x20 { r.at += 1 }
+        if r.at == bytes.len() { fail r.refusal(bytes, "EOF while parsing a string") }
+        out.push_bytes(bytes[from..r.at])
+        r.at += 1
+        let mark = bytes[r.at - 1]
+        if mark == '"' { break }
+        if mark != '\\' { fail r.refusal(bytes, CONTROL) }
+        r.escape(bytes, mut out)?
+    }
+    let held = out.len()
+    match (try std.bytes.to_str(out.view_of())) {
+        .Ok(text) => text
+        .Err(std.Malformed { at, .. }) => {
+            // The column is that of the first wrong byte, if nothing before it was escaped.
+            let refused = r.refusal(bytes, "invalid unicode code point")
+            fail Unread { column: refused.column.saturating_sub(held - at), ..refused }
+        }
+    }
+}
+const CONTROL: str = "control character (\\u0000-\\u001F) found while parsing a string"
+
+/// What follows a `\`.
+priv fn Reader.escape(mut r: Reader, bytes: [u8], mut out: std.bytes.Bytes) fails { Unread } {
+    if r.at == bytes.len() { fail r.refusal(bytes, "EOF while parsing a string") }
+    r.at += 1
+    match bytes[r.at - 1] {
+        '"' => out.push_byte('"')
+        '\\' => out.push_byte('\\')
+        '/' => out.push_byte('/')
+        'b' => out.push_byte(8)
+        'f' => out.push_byte(12)
+        'n' => out.push_byte('\n')
+        'r' => out.push_byte('\r')
+        't' => out.push_byte('\t')
+        'u' => {
+            let unit = r.unit(bytes)?
+            if unit >= 0xdc00 && unit <= 0xdfff { fail r.refusal(bytes, "lone leading surrogate in hex escape") }
+            if unit >= 0xd800 && unit <= 0xdbff {
+                for wanted in b"\\u" {
+                    if r.at == bytes.len() { fail r.refusal(bytes, "EOF while parsing a string") }
+                    r.at += 1
+                    if bytes[r.at - 1] != wanted { fail r.refusal(bytes, "unexpected end of hex escape") }
+                }
+                let low = r.unit(bytes)?
+                if low < 0xdc00 || low > 0xdfff { fail r.refusal(bytes, "lone leading surrogate in hex escape") }
+                unit = ((unit - 0xd800) << 10u32) + (low - 0xdc00) + 0x10000
+            }
+            let letter: str = ""
+            std.text.push_scalar(mut letter, unit)
+            out.push_str(letter)
+        }
+        _ => { fail r.refusal(bytes, "invalid escape") }
+    }
+}
+
+/// Four digits to the base of 16.
+priv fn Reader.unit(mut r: Reader, bytes: [u8]) -> u32 fails { Unread } {
+    if bytes.len() - r.at < 4 {
+        r.at = bytes.len()
+        fail r.refusal(bytes, "EOF while parsing a string")
+    }
+    let (unit, whole): (u32, bool) = (0, true)
+    for i in 0..4u64 {
+        if hex_digit(bytes[r.at + i]) is .Some(digit) { unit = unit * 16 + digit.to_u32() } else { whole = false }
+    }
+    r.at += 4
+    if !whole { fail r.refusal(bytes, "invalid escape") }
+    unit
+}
+priv fn hex_digit(byte: u8) -> Option<u8> {
+    if is_digit(byte) { .Some(byte - '0') } else if byte >= 'a' && byte <= 'f' { .Some(byte - 'a' + 10) } else if byte >= 'A' && byte <= 'F' { .Some(byte - 'A' + 10) } else { .None }
+}

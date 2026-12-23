@@ -1,0 +1,725 @@
+/// Every command, in the order in which the contract lists them.
+namespace agent.registry
+
+pub const GLOBAL: [Arg; 6] = [
+    switch("help", "help for the command; with --json, its schema entry"),
+    switch("json", "with --help, print the command's schema entry"),
+    switch("pretty", "indent the JSON reply"),
+    flag("data", .Path, "the BattlePlan data folder treated as the user's (default the user's own); read, and never written but for its caches"),
+    switch("progress", "write JSON progress lines to stderr for long commands"),
+    flag("schema-version", .Int, "the schema version the caller expects; another is refused by name"),
+]
+
+pub const LARGEST_FRAME: [u32; 2] = [7680, 4320]
+const ANY_SIZE: [u32; 2] = [0xffff_ffff; 2]
+const SECONDS: Range = .Between(0.0, 3600.0)
+const SESSION: Arg = flag("session", .Text, "where to run: window, or a session id (default: the window when open, else the headless session default)")
+const SESSION_WARM: Arg = flag("session", .Text, "run inside this running session, where readers and the GPU are warm")
+const OVERWRITE: Arg = switch("overwrite", "replace --out if it exists (otherwise an existing file is refused)")
+const RECORDING: Arg = spot("recording", .Path, "a .battleplan recording")
+const BRANCH: Arg = flag("branch", .Int, "a history number from `recording branches` (default the main history)")
+const JOIN: Arg = flag("join", .Text, "CHILD:PARENT history numbers: where a history goes on from").repeated()
+const BUTTON: Kind = .Choice(["primary", "secondary", "middle"])
+const LIMIT: Arg = flag("limit", .Int, "at most this many entries in the reply (0 = all)").within(.AtLeast(0.0))
+const AFTER: Arg = flag("after", .Text, "the next cursor of a cut reply, for the following page")
+const TIMEOUT: Arg = flag("timeout", .Number, "seconds to wait for the change to settle and be pictured (default 10, or 60 while analytics update)").within(SECONDS)
+const NO_SETTLE: Arg = switch("no-settle", "reply at once, without waiting for the change to be pictured")
+const STATE: Arg = switch("state", "add the app's compact state to the reply")
+const UI: Arg = switch("ui", "add the UI tree (as `app ui`) to the reply")
+const SHOT: Arg = switch("shot", "add a screenshot path to the reply")
+const ROLE: Arg = flag("role", .Text, "narrow a name to nodes of this role")
+const WITHIN: Arg = flag("within", .Text, "narrow a name to nodes inside the node with this name")
+const HOLD: Arg = flag("hold", .ListOf(["ctrl", "shift", "alt"]), "keys held down meanwhile, e.g. ctrl,shift")
+const TARGET: Arg = spot("target", .Text, "an exact accessible name, ref:eN (from `app ui`), at:X,Y or map:X,Z")
+
+fn act(move args: Vec<Arg>) -> Vec<Arg> { together(move args, [SESSION, TIMEOUT, NO_SETTLE, STATE, UI, SHOT]) }
+fn together(move args: Vec<Arg>, more: [Arg]) -> Vec<Arg> {
+    for arg in more { args.push(arg.clone()) }
+    args
+}
+
+fn reading_args(paged: bool) -> Vec<Arg> {
+    let args: Vec<Arg> = [
+        RECORDING,
+        spot("dataset", .Text, "a dataset name from `data datasets`"),
+        flag("hour", .When, "read at this game hour or date (YEAR.MONTH.DAY[.HOUR])"),
+        flag("from", .When, "with --to, read every hour from this one"),
+        flag("to", .When, "with --from, the last hour read"),
+        flag("every", .Int, "in a range, one reading every this many hours (24 = daily); --to is always read").within(.AtLeast(1.0)),
+        flag("param", .Pairs, "NAME=VALUE dataset parameter; `data describe` lists them").repeated(),
+        flag("columns", .List, "only these columns, comma separated (default all)"),
+        flag("keys", .List, "filter tables, series and histories by row key, e.g. country tags (default all)"),
+        flag("sort", .Text, "order table or series rows by this value column, with unrecorded values last"),
+        switch("desc", "with --sort, highest first"),
+    ]
+    if paged { args = together(move args, [LIMIT, AFTER]) }
+    together(move args, [BRANCH, JOIN, switch("show-hidden", "include content the game never shows a player, by raw key"), SESSION_WARM])
+}
+
+fn picture_args() -> Vec<Arg> {
+    [
+        flag("size", .Size(ANY_SIZE), "WxH output size, up to 3840x2160 (default 1920x1080)"),
+        flag("date-stamp", .Choice(["on", "off"]), "the corner date stamp (default on)"),
+        switch("follow-pinned", "make time-pinned widgets follow the export hour"),
+        flag("preset", .Choice(["view", "16:9", "9:16", "1:1"]), "the output shape"),
+        flag("interface-scale", .Text, "auto, or 75, 125, 150 or 200 percent of Auto"),
+        flag("camera", .Text, "map only: X,Z,HEIGHT camera"),
+        flag("viewport", .Size(ANY_SIZE), "map only: WxH view the crop is drawn on"),
+        flag("crop", .Text, "map only: X,Y,W,H as fractions of that view"),
+        flag("layout", .Choice(["map-only", "beside", "two-beside", "corner", "two-corners"]), "map only: draw widgets with it, one --slot each (beside means below at 9:16)"),
+        flag("slot", .Text, "PAGE/N: a widget for --layout, or for a page one of its widgets to draw instead of those that fit; add :X,Y,W,H to place it as fractions of the frame").repeated(),
+        flag("corner", .Choice(["top-left", "top-right", "bottom-left", "bottom-right"]), "map only: where --layout corner puts its widget (default top-right)"),
+        BRANCH,
+        JOIN,
+        SESSION_WARM,
+    ]
+}
+
+const UNSTABLE: str = "Developer tool: no JSON stability promise. The tool's own output streams unchanged, then one envelope line marked \"unstable\": true."
+pub const WIDGET_STATES: Vec<str> = ["default", "compact", "hover", "expanded", "playing"]
+
+fn dev(name: str, summary: str, notes: str, example: str) -> Row {
+    Row {
+        name: name.clone()
+        group: .Dev
+        summary: summary.clone()
+        effect: .Read
+        runs: .Here
+        args: [Arg { name: "args", kind: .Rest, repeat: true, required: false, positional: true, range: .Any, help: "the tool's own arguments, passed through unchanged" }]
+        actions: []
+        result: dev_answer
+        errors: [known("dev.failed", .Failed, "the tool failed; the message gives its words")]
+        notes: notes.clone()
+        example: example.clone()
+    }
+}
+
+pub const COMMANDS: Vec<Row> = [
+    Row {
+        name: "schema"
+        group: .Discovery
+        summary: "Prints the machine-readable contract: every command, its arguments, result schema, errors and exit codes."
+        effect: .Read
+        runs: .Here
+        args: [spot("command", .Text, "only these commands, e.g. `data read` (each as one argument or its words)").optional().repeated()]
+        actions: []
+        result: schema_answer
+        errors: [known("command.unknown", .Usage, "no command has that name")]
+        notes: "The whole document is large; ask for the commands you need."
+        example: "schema data read"
+    },
+    Row {
+        name: "library list"
+        group: .Library
+        summary: "Lists the recordings in the library folder (names and headers only)."
+        effect: .Read
+        runs: .Here
+        args: [flag("folder", .Path, "list this folder (default the folder the app's library lists)"), LIMIT, AFTER]
+        actions: []
+        result: library_list_answer
+        errors: [known("library.noFolder", .Unavailable, "no library folder is set and none was given"), known("library.unreadable", .Failed, "the folder could not be listed")]
+        notes: ""
+        example: "library list --limit 20"
+    },
+    Row {
+        name: "recording info"
+        group: .Library
+        summary: "Describes one recording: format, campaign, game build, mod stack, DLC, sessions, recorded span and whether its analytics are up to date."
+        effect: .Read
+        runs: .SessionOptional
+        args: [RECORDING, flag("fields", .List, "only these top-level fields"), SESSION_WARM]
+        actions: []
+        result: recording_info_answer
+        errors: RECORDING_ERRORS
+        notes: "With --fields the reply holds only the fields asked for."
+        example: "recording info spain.battleplan"
+    },
+    Row {
+        name: "recording branches"
+        group: .Library
+        summary: "Lists a recording's histories (branches) with their spans, parents, candidate parents and unrecorded gaps."
+        effect: .Read
+        runs: .SessionOptional
+        args: [RECORDING, JOIN, SESSION_WARM]
+        actions: []
+        result: recording_branches_answer
+        errors: joined([RECORDING_ERRORS, [known("join.invalid", .Usage, "--join takes CHILD:PARENT history numbers")]])
+        notes: "A branch's number is what --branch takes everywhere; a join's child and candidate runs are what --join CHILD:PARENT takes."
+        example: "recording branches spain.battleplan"
+    },
+    Row {
+        name: "recording edit"
+        group: .Library
+        summary: "Renames a recording's file or sets the flag its campaign shows."
+        effect: .DrivesApp
+        runs: .App
+        args: [RECORDING, flag("name", .Text, "the new file name, without .battleplan"), flag("flag", .Text, "a country tag, or none to follow the country shown"), SESSION]
+        actions: []
+        result: recording_edit_answer
+        errors: joined([RECORDING_ERRORS, [REFUSED, known("recording.notChanged", .Failed, "the recording could not be changed; the message says why")]])
+        notes: "A rename changes the file itself, from a headless session too. A flag set in a headless session is that session's own."
+        example: "recording edit spain.battleplan --name \"Spain 1936\""
+    },
+    Row {
+        name: "data datasets"
+        group: .Data
+        summary: "Lists the datasets a recording can be read through."
+        effect: .Read
+        runs: .Here
+        args: [flag("match", .Text, "only names or titles containing this"), flag("kind", .Choice(["table", "series", "history", "log"]), "only this kind")]
+        actions: []
+        result: data_datasets_answer
+        errors: []
+        notes: "`data describe DATASET` gives one dataset's parameters and columns."
+        example: "data datasets --match manpower"
+    },
+    Row {
+        name: "data describe"
+        group: .Data
+        summary: "Describes one dataset: its key, parameters with their choices, and columns with kind, unit and decimals."
+        effect: .Read
+        runs: .Here
+        args: [spot("dataset", .Text, "a dataset name from `data datasets`")]
+        actions: []
+        result: data_describe_answer
+        errors: [known("dataset.unknown", .Usage, "no dataset has that name; the nearest are in details")]
+        notes: ""
+        example: "data describe world.countries"
+    },
+    Row {
+        name: "data read"
+        group: .Data
+        summary: "Reads one dataset from a recording, at one game hour or over a range."
+        effect: .Read
+        runs: .SessionOptional
+        args: together(reading_args(true), [flag("format", .Choice(["json", "csv"]), "csv returns the reading as CSV text in result.csv (default json)")])
+        actions: []
+        result: data_read_answer
+        errors: joined([DATA_ERRORS, [known("session.replyTooLarge", .Failed, "the session reply exceeds 256 MiB; use smaller pages or data export")], RECORDING_ERRORS])
+        notes: "Tables and series: readings[].rows are [key, name, ...cells] in the order of columns. Logs: occurrences born in the hours asked, as known at the last; `hidden` counts the ones in this page left out because the game never shows them (--show-hidden includes them). Histories: runs open at any hour asked.\nA recorded value is a bare number or string; anything else names why: {\"notRecorded\":i} {\"partial\":v,\"reason\":i} {\"atLeast\":v,\"reason\":i} {\"notApplicable\":i} {\"pending\":i}, where i indexes reasons. A list cell is an array of text values, each a string or one of those states. A missing value is never 0 or blank.\nFor the whole result in a file, use `data export`."
+        example: "data read spain.battleplan land.army --hour 1939.9.1 --columns manpower --sort manpower --desc --limit 10"
+    },
+    Row {
+        name: "data export"
+        group: .Data
+        summary: "Writes one dataset's whole reading (no paging) to a .json or .csv file."
+        effect: .WritesFile
+        runs: .SessionOptional
+        args: together(reading_args(false), [flag("out", .Path, "the .json or .csv file to write").required(), OVERWRITE])
+        actions: []
+        result: data_export_answer
+        errors: joined([DATA_ERRORS, PATH_ERRORS, RECORDING_ERRORS])
+        notes: "The file holds the same JSON as `data read` without a limit, or CSV with a state column."
+        example: "data export spain.battleplan world.countries --from 1936.1.1.12 --to 1937.1.1 --every 24 --out countries.csv"
+    },
+    Row {
+        name: "render"
+        group: .Export
+        summary: "Renders a map frame, a page or a widget of a recording at one hour to a PNG."
+        effect: .WritesFile
+        runs: .SessionOptional
+        args: together([
+            RECORDING,
+            flag("target", .Text, "map, page:PAGE or widget:PAGE/N").required(),
+            flag("hour", .When, "the game hour or date drawn; a fractional hour draws in-between map motion").required(),
+            flag("out", .Path, "the .png file to write").required(),
+            OVERWRITE,
+            flag("framing", .Choice(["fit", "full", "viewport"]), "for a page: the widgets that fit and read well (default), the whole page or the viewport"),
+        ], picture_args())
+        actions: []
+        result: render_answer
+        errors: joined([EXPORT_ERRORS, PATH_ERRORS, RECORDING_ERRORS])
+        notes: "Pages come from --data's saved pages, or from the session's pages with --session. `leftOut` names a page's widgets that had no room, as PAGE/N; --framing full draws them all."
+        example: "render spain.battleplan --target map --hour 1939.9.1 --out map.png"
+    },
+    Row {
+        name: "export"
+        group: .Export
+        summary: "Exports a recording's map, page or widget over a range as an MP4 video, or a GIF or WebP loop."
+        effect: .WritesFile
+        runs: .SessionOptional
+        args: together([
+            RECORDING,
+            flag("target", .Text, "map, page:PAGE or widget:PAGE/N").required(),
+            flag("from", .When, "the first game hour or date").required(),
+            flag("to", .When, "the last game hour or date").required(),
+            flag("out", .Path, "the .mp4, .gif or .webp file to write; the extension picks the format").required(),
+            OVERWRITE,
+            flag("framing", .Text, "fit (default), full or viewport for a page; HOUR:X,Z,HEIGHT for the map, repeated for a Scripted Move").repeated(),
+            flag("fps", .Int, "frames a second: 24, 30, 60 or 120 for video; 10, 15, 20 or 25 for a loop"),
+            flag("speed", .Number, "game hours a second"),
+            switch("linear", "play at a constant speed"),
+            flag("cut-seconds", .Number, "seconds each recording-gap card shows"),
+            flag("quality", .Choice(["standard", "high", "max"]), "video quality (default high)"),
+            switch("audio", "not available yet: exports are silent, so asking for sound is refused"),
+            flag("seam", .Choice(["end", "pingpong"]), "a loop's seam (default end)"),
+            flag("size-limit", .Number, "megabytes the file must fit in"),
+            flag("follow", .Text, "front, territory, unit:ID or unit:army:ID; needs --country"),
+            flag("country", .Text, "the country --follow follows"),
+            flag("follow-zoom", .Number, "zoom factor while following"),
+        ], picture_args())
+        actions: []
+        result: export_answer
+        errors: joined([EXPORT_ERRORS, PATH_ERRORS, RECORDING_ERRORS])
+        notes: "Long exports take minutes: run them in the background, or raise your tool timeout. `export-video` is now `export`. `leftOut` names a page's widgets that had no room, as PAGE/N; --framing full draws them all."
+        example: "export spain.battleplan --target map --from 1936.1.1.12 --to 1939.9.1 --out campaign.mp4"
+    },
+    Row {
+        name: "session start"
+        group: .Session
+        summary: "Starts a headless session process and waits until its app is ready."
+        effect: .Sessions
+        runs: .Here
+        args: [
+            spot("id", .Text, "the session id, [a-z0-9-] up to 32 (default `default`)").optional(),
+            switch("from-profile", "copy --data's settings, pages and notes into the session once; nothing is copied back"),
+            flag("size", .Size(LARGEST_FRAME), "WxH frame size, up to 7680x4320 (default 1500x950)"),
+            flag("scale", .Number, "pixels per point (default 1)").within(.Above(0.0)),
+            flag("scheme", .Choice(["light", "dark"]), "colour scheme"),
+            flag("idle", .Int, "minutes without a request before it exits (default 15; 0 never)").within(.AtLeast(0.0)),
+            switch("keep", "keep the session folder after it stops"),
+        ]
+        actions: []
+        result: session_start_answer
+        errors: [known("session.exists", .Usage, "a session with that id is already running"), known("session.idInvalid", .Usage, "ids are [a-z0-9-], up to 32, and not `window`"), known("gpu.unavailable", .Failed, "no graphics adapter could be used"), known("session.failedToStart", .Failed, "the session process stopped before it was ready; details name its log"), known("agent.folder", .Failed, "BattlePlan's agent folder can't be used"), known("timeout", .Timeout, "the session didn't become ready in time")]
+        notes: "The first `app` command without --session starts `default` itself. A session exits after --idle minutes without a request."
+        example: "session start --from-profile"
+    },
+    Row {
+        name: "session list"
+        group: .Session
+        summary: "Lists running and crashed headless sessions, and whether the user's window is open."
+        effect: .Read
+        runs: .Here
+        args: [spot("id", .Text, "only this session").optional()]
+        actions: []
+        result: session_list_answer
+        errors: [known("agent.folder", .Failed, "BattlePlan's agent folder can't be used")]
+        notes: ""
+        example: "session list"
+    },
+    Row {
+        name: "session stop"
+        group: .Session
+        summary: "Stops headless sessions and cleans up their folders (crashed ones too)."
+        effect: .Sessions
+        runs: .Here
+        args: [spot("id", .Text, "the sessions to stop").optional().repeated(), switch("all", "stop every session"), switch("keep", "keep their folders")]
+        actions: []
+        result: session_stop_answer
+        errors: [known("session.unknown", .Unavailable, "no session with that id"), known("session.busy", .Busy, "the session's folder is still in use"), known("agent.folder", .Failed, "the session's folder could not be cleaned up"), known("timeout", .Timeout, "the session didn't stop in time")]
+        notes: ""
+        example: "session stop --all"
+    },
+    Row {
+        name: "app open"
+        group: .App
+        summary: "Opens a recording in the app, at a history, hour and camera."
+        effect: .DrivesApp
+        runs: .App
+        args: act([RECORDING, BRANCH, flag("hour", .When, "open at this game hour or date"), flag("camera", .Text, "X,Z,HEIGHT map camera"), JOIN, switch("launch", "with --session window: start battleplan.exe when no window is open")])
+        actions: []
+        result: app_open_answer
+        errors: joined([RECORDING_ERRORS, [known("join.invalid", .Usage, "--join requires a valid CHILD:PARENT history choice"), known("branch.unknown", .Usage, "no such history"), known("hour.outside", .Usage, "the hour is outside the history")]])
+        notes: ""
+        example: "app open spain.battleplan --hour 1939.9.1"
+    },
+    Row {
+        name: "app playback"
+        group: .App
+        summary: "Moves through time: seek, step, play or pause, and set the speed. With no action, reads the playhead."
+        effect: .DrivesApp
+        runs: .App
+        args: act([
+            flag("seek", .When, "go to this game hour or date"),
+            flag("step", .Int, "step this many game hours forward (negative: back)"),
+            switch("play", "start playing"),
+            switch("pause", "pause"),
+            flag("speed", .Int, "a speed level from 1 to 5, as the app's speed buttons number them").within(.Between(1.0, 5.0)),
+            flag("hours-per-second", .Number, "a custom speed in game hours a second, from 0.25 to 1440").within(.Between(0.25, 1440.0)),
+        ])
+        actions: ["seek", "step", "play", "pause", "speed", "hours-per-second"]
+        result: app_playback_answer
+        errors: [known("app.noRecording", .Usage, "no recording is open; `app open` one"), known("hour.outside", .Usage, "the hour is outside the history")]
+        notes: "In a headless session time stands still between commands: --play starts playback and `app wait --seconds S` lets S seconds run."
+        example: "app playback --seek 1939.9.1 --play --speed 3"
+    },
+    Row {
+        name: "app show"
+        group: .App
+        summary: "Shows the map, the analytics pages, one page, or Settings."
+        effect: .DrivesApp
+        runs: .App
+        args: act([spot("place", .Text, "map, analytics, page:PAGE or settings[:SECTION]")])
+        actions: []
+        result: app_show_answer
+        errors: [known("page.unknown", .Usage, "no page has that id or title"), known("section.unknown", .Usage, "Settings has no such section")]
+        notes: ""
+        example: "app show page:economy"
+    },
+    Row {
+        name: "app widget"
+        group: .App
+        summary: "Reads or changes one widget: its view, options, menus, expansion and drill-down. With no action, lists its settings and choices."
+        effect: .DrivesApp
+        runs: .App
+        args: act([
+            spot("widget", .Text, "a placement number, PAGE/N, or an exact title. Window reads require the page to be showing"),
+            flag("option", .Pairs, "NAME=VALUE: set a widget option to one of its choices").repeated(),
+            flag("title", .Text, "rename the widget"),
+            switch("no-title", "go back to the widget's own title"),
+            flag("zoom", .Int, "zoom level").within(.AtLeast(0.0)),
+            switch("expand", "expand the widget"),
+            switch("restore", "restore an expanded widget"),
+            flag("campaign", .PathOr("shown"), "compare: the .battleplan recording this widget reads, or `shown` for the one the page shows"),
+            flag("menu", .Choice(["settings", "countries", "time", "view", "measure", "close"]), "open one of the widget's menus, or close it"),
+            switch("reset", "reset the widget to its defaults"),
+            switch("undo", "undo the last widget change"),
+            switch("values", "add what the widget shows, as its semantic nodes say it"),
+        ])
+        actions: ["option", "title", "no-title", "zoom", "campaign", "expand", "restore", "menu", "reset", "undo"]
+        result: app_widget_answer
+        errors: joined([RECORDING_ERRORS, [REFUSED, known("join.invalid", .Usage, "the compared recording no longer holds the history chosen for it"), known("widget.unknown", .Usage, "no widget matches"), known("widget.ambiguous", .Usage, "several widgets have that title"), known("widget.option", .Usage, "the widget has no such option or choice")]])
+        notes: "To drill into a row, click it: `app click` with the row's name from `app ui`."
+        example: "app widget 3 --option metric=manpower"
+    },
+    Row {
+        name: "app page"
+        group: .App
+        summary: "Lists a dashboard page's widgets, or changes the page: add, rename, copy, order or delete it, and add, place or remove widgets."
+        effect: .DrivesApp
+        runs: .App
+        args: act([
+            spot("page", .Text, "the page's id or title (default the page shown)").optional(),
+            flag("new", .Text, "add an empty page with this title"),
+            flag("duplicate", .Text, "copy the page under this title"),
+            flag("rename", .Text, "give the page this title"),
+            flag("position", .Int, "move it to this place in the page list, from 1").within(.AtLeast(1.0)),
+            switch("delete", "delete the page"),
+            switch("reset", "put a built-in page back as it came; a page you made becomes empty"),
+            flag("add", .Text, "KIND/VIEW: add this widget at the first free place").repeated(),
+            flag("place", .Pairs, "N=X,Y,W,H: put widget N there; X and W are parts of the width such as 1/3, Y and H rows").repeated(),
+            flag("remove", .Int, "remove the widget with this number").repeated(),
+            switch("views", "add every widget that can be added, as KIND/VIEW"),
+        ])
+        actions: ["new", "duplicate", "rename", "position", "delete", "reset", "add", "place", "remove"]
+        result: app_page_answer
+        errors: [REFUSED, known("page.unknown", .Usage, "no page has that id or title"), known("page.editing", .Busy, "the page is open for editing in the app"), known("view.unknown", .Usage, "no widget is KIND/VIEW; the nearest are in details"), known("widget.unknown", .Usage, "the page has no widget with that number")]
+        notes: "Options, title and compared campaign of one widget are `app widget`."
+        example: "app page economy --place 3=0,0,1/2,4"
+    },
+    Row {
+        name: "app settings"
+        group: .App
+        summary: "Lists the app's settings with their values and choices, or changes them with --set."
+        effect: .DrivesApp
+        runs: .App
+        args: act([flag("set", .Pairs, "NAME=VALUE for a setting listed here").repeated(), flag("match", .Text, "only settings whose name contains this")])
+        actions: ["set"]
+        result: app_settings_answer
+        errors: [REFUSED, known("setting.unknown", .Usage, "there is no such setting; the nearest are in details"), known("setting.value", .Usage, "the setting can't take that value; details give its choices")]
+        notes: "In a headless session this changes only the session's own settings. `game` follows the game's setting and `default` the app's. A theme is imported or exported with `app click` and --file, on Settings > Appearance."
+        example: "app settings --set appearance.scheme=Dark"
+    },
+    Row {
+        name: "app map"
+        group: .App
+        summary: "Moves the map camera, frames a province, country, front or unit, or picks the map mode. With no action, reads the camera; --report adds what the map shows."
+        effect: .DrivesApp
+        runs: .App
+        args: act([
+            flag("move", .Text, "X,Z,HEIGHT camera"),
+            flag("frame", .Text, "province:ID, territory[:TAG], front[:TAG], unit:ID or unit:army:ID, as they are at the hour shown"),
+            flag("mode", .Text, "a map mode the map lists, by token: default, terrain, diplomacy, scripted:NAME"),
+            switch("report", "add what the map shows: the hour on screen, its mode, layers, counters, the province under the camera and its warnings"),
+        ])
+        actions: ["move", "frame", "mode"]
+        result: app_map_answer
+        errors: [known("map.notOpen", .Usage, "the map isn't showing; `app show map`"), known("map.frameUnsupported", .Usage, "--frame takes province:ID, territory[:TAG], front[:TAG], unit:ID or unit:army:ID"), known("map.frameMissing", .Usage, "there is nothing of that kind to frame at the hour shown; the message says why"), known("map.modeUnknown", .Usage, "the map lists no such mode; details.modes lists the ones it has"), known("map.modeUnavailable", .Usage, "the map can't show that mode for this recording; the message says why"), known("timeout", .Timeout, "the map's layers didn't show the chosen mode in time")]
+        notes: "`camera` is null while the map fits the whole world, as it opens; after a move or frame it is where the camera is. `report` is null until the map has read the recording; read it as the map's final picture only once `loaded` is true, and `waiting` says what the map is still waiting on, `side` what its layers' side is waiting on, layer by layer. Its `province` is the one at the camera's centre, with the owner and controller country ids its political layer was given for the hour on screen; outside the default mode that layer stands down, so they are null and `painted` says what the mode's fill gives the province instead."
+        example: "app map --mode terrain --report"
+    },
+    Row {
+        name: "app hover"
+        group: .App
+        summary: "Hovers a UI node or map point and replies with the tooltip it shows."
+        effect: .DrivesApp
+        runs: .App
+        args: act([TARGET, ROLE, WITHIN])
+        actions: []
+        result: app_hover_answer
+        errors: UI_ERRORS
+        notes: "A widget's hover card comes back as the lines it shows, each value the text it prints (`data read` gives typed values and reasons); a control has no card, and its accessible name and value (from `app ui`) say what it is. The map's own cards come back as their text, under `lines`."
+        example: "app hover \"Manpower\" --role chart"
+    },
+    Row {
+        name: "app click"
+        group: .App
+        summary: "Clicks a UI node or point: presses buttons, opens menus, drills into rows."
+        effect: .DrivesApp
+        runs: .App
+        args: act([TARGET, flag("button", BUTTON, "which button (default primary)"), switch("double", "double-click"), HOLD, flag("file", .Path, "for a button that opens a file window: the file or folder to give it"), ROLE, WITHIN])
+        actions: []
+        result: app_click_answer
+        errors: joined([UI_ERRORS, PATH_ERRORS, [known("ui.notActionable", .Usage, "the node takes no click"), NEEDS_FILE, known("ui.fileRefused", .Failed, "the app couldn't use the file given; the message says why")]])
+        notes: ""
+        example: "app click \"Play\""
+    },
+    Row {
+        name: "app key"
+        group: .App
+        summary: "Presses keys or key combinations, e.g. ctrl+z, Escape, shift+Tab."
+        effect: .DrivesApp
+        runs: .App
+        args: act([spot("combo", .Text, "a key or combination; several are pressed in turn").repeated(), flag("seconds", .Number, "hold the last one down this long, e.g. an arrow key to move the map").within(.Between(0.0, 60.0))])
+        actions: []
+        result: app_key_answer
+        errors: [NEEDS_FILE, known("key.unknown", .Usage, "no key has that name"), known("window.userActive", .Busy, "the user used the window in the last 2 seconds")]
+        notes: ""
+        example: "app key Escape"
+    },
+    Row {
+        name: "app type"
+        group: .App
+        summary: "Types text into the focused field."
+        effect: .DrivesApp
+        runs: .App
+        args: act([spot("text", .Text, "the text")])
+        actions: []
+        result: app_type_answer
+        errors: [known("ui.notFocused", .Usage, "no text field has the focus"), known("window.userActive", .Busy, "the user used the window in the last 2 seconds")]
+        notes: "Focus a field first with `app click`."
+        example: "app type \"Spain\""
+    },
+    Row {
+        name: "app scroll"
+        group: .App
+        summary: "Scrolls the wheel over a UI node or point."
+        effect: .DrivesApp
+        runs: .App
+        args: act([TARGET, flag("by", .Number, "vertical amount (negative scrolls down)").required(), flag("dx", .Number, "horizontal amount"), flag("unit", .Choice(["point", "line", "page"]), "the amount's unit (default line)"), HOLD, ROLE, WITHIN])
+        actions: []
+        result: app_scroll_answer
+        errors: UI_ERRORS
+        notes: ""
+        example: "app scroll map:2800,1200 --by -3"
+    },
+    Row {
+        name: "app drag"
+        group: .App
+        summary: "Drags from a UI node or point to another, or by an offset."
+        effect: .DrivesApp
+        runs: .App
+        args: act([TARGET, flag("to", .Text, "where to drop: an exact accessible name, ref:eN or at:X,Y"), flag("by", .Text, "DX,DY offset in logical pixels"), flag("button", BUTTON, "which button (default primary; middle moves the map)"), HOLD, ROLE, WITHIN])
+        actions: []
+        result: app_drag_answer
+        errors: joined([UI_ERRORS, [NEEDS_FILE]])
+        notes: ""
+        example: "app drag \"Timeline\" --by 200,0"
+    },
+    Row {
+        name: "app wait"
+        group: .App
+        summary: "Waits until a name shows or goes, the playhead is pictured, or some seconds pass."
+        effect: .Read
+        runs: .App
+        args: [
+            flag("shown", .Text, "until a node with this name shows"),
+            flag("gone", .Text, "until no node has this name"),
+            switch("pictured", "until visible widgets and the map picture the playhead"),
+            flag("seconds", .Number, "this many seconds; in a headless session, app time runs for them").within(SECONDS),
+            flag("timeout", .Number, "give up after this many seconds (default 30)").within(SECONDS),
+            SESSION,
+        ]
+        actions: []
+        result: app_wait_answer
+        errors: [known("timeout", .Timeout, "the condition wasn't met in time"), known("map.notOpen", .Usage, "the map can't open, so it can never be pictured; the message says why")]
+        notes: ""
+        example: "app wait --shown \"Economy\""
+    },
+    Row {
+        name: "app resize"
+        group: .App
+        summary: "Resizes a headless session's frame."
+        effect: .DrivesApp
+        runs: .App
+        args: [spot("size", .Size(LARGEST_FRAME), "WxH in whole pixels, up to 7680x4320"), flag("scale", .Number, "pixels per point").within(.Above(0.0)), SESSION]
+        actions: []
+        result: app_resize_answer
+        errors: [known("window.resizeRefused", .Refused, "the user owns the window's size")]
+        notes: ""
+        example: "app resize 1920x1080"
+    },
+    Row {
+        name: "app state"
+        group: .App
+        summary: "Reads the app's compact state: location, recording, playhead, page and widgets, menus, map camera, notices."
+        effect: .Read
+        runs: .App
+        args: [flag("fields", .List, "only these top-level fields"), switch("debug", "write the full, unstable debug snapshot to the session folder and reply with its path"), SESSION]
+        actions: []
+        result: app_state_answer
+        errors: []
+        notes: "With --fields the reply holds only the fields asked for."
+        example: "app state --fields playhead,page"
+    },
+    Row {
+        name: "app ui"
+        group: .App
+        summary: "Lists what is on screen as accessible nodes with refs, roles, names, values, boxes and actions."
+        effect: .Read
+        runs: .App
+        args: [flag("within", .Text, "only nodes inside this one"), ROLE, flag("match", .Text, "only names or values containing this"), flag("depth", .Int, "only nodes this deep or shallower").within(.AtLeast(0.0)), switch("all", "include nodes off screen"), LIMIT, AFTER, SESSION]
+        actions: []
+        result: app_ui_answer
+        errors: [known("ui.notFound", .Usage, "nothing has the --within name")]
+        notes: "A ref (e12) is valid until the generation changes."
+        example: "app ui --match Play"
+    },
+    Row {
+        name: "app shot"
+        group: .App
+        summary: "Draws the app's frame (or one widget, node or region) to a PNG in the session folder and replies with its path."
+        effect: .Read
+        runs: .App
+        args: [
+            flag("widget", .Text, "only this widget"),
+            flag("target", .Text, "only this node"),
+            flag("region", .Text, "only X,Y,W,H in logical pixels"),
+            switch("popout", "the popped-out map"),
+            flag("max-edge", .Int, "scale down so the longer edge is at most this many pixels").within(.AtLeast(1.0)),
+            switch("inline", "add the PNG as base64 (for MCP, which shows it as an image)"),
+            SESSION,
+        ]
+        actions: []
+        result: app_shot_answer
+        errors: [known("ui.notFound", .Usage, "nothing has that name"), known("ui.stale", .Usage, "the ref is from an older UI generation; run `app ui` again"), known("ui.ambiguous", .Usage, "several nodes have that name; use a ref"), known("widget.unknown", .Usage, "no widget matches"), known("widget.ambiguous", .Usage, "several widgets have that title"), known("region.invalid", .Usage, "the region isn't inside the frame"), known("popout.none", .Usage, "no pop-out map is open"), known("window.popoutUnsupported", .Refused, "the user's window couldn't draw its popped-out map; the message says why")]
+        notes: "It draws the app's own frame offscreen: never a screen capture."
+        example: "app shot --max-edge 1024"
+    },
+    Row {
+        name: "record status"
+        group: .Record
+        summary: "Reads the tray app's recorder: whether it runs, the game, the current recording and its live size, set-aside sessions and settings."
+        effect: .Read
+        runs: .Here
+        args: []
+        actions: []
+        result: record_status_answer
+        errors: []
+        notes: "\"recorder\":\"notRunning\" is a state, not an error."
+        example: "record status"
+    },
+    Row {
+        name: "record start"
+        group: .Record
+        summary: "Asks the tray app to record the loaded campaign (starting the tray app if needed) and waits until it records."
+        effect: .Records
+        runs: .Here
+        args: [flag("timeout", .Number, "seconds to wait for recording to begin (default 120)").within(.Between(1.0, 3600.0))]
+        actions: []
+        result: record_start_answer
+        errors: [known("recorder.refused", .Failed, "the tray app refused; the message gives its words"), known("recorder.unreachable", .Unavailable, "the tray app didn't answer"), known("timeout", .Timeout, "recording didn't begin in time")]
+        notes: "The tray app's own settings decide what is recorded and where."
+        example: "record start"
+    },
+    Row {
+        name: "record stop"
+        group: .Record
+        summary: "Stops the tray app's current recording, or with --waiting finishes one it set aside. It is saved, or --discard throws it away."
+        effect: .Records
+        runs: .Here
+        args: [flag("waiting", .Text, "a set-aside recording from `record status`: its campaign id, or its session folder"), switch("discard", "throw the unsaved recording away"), flag("timeout", .Number, "seconds to wait for the stop (default 60)").within(.Between(1.0, 3600.0))]
+        actions: []
+        result: record_stop_answer
+        errors: [known("recorder.notRunning", .Unavailable, "the tray app isn't running"), known("recorder.notRecording", .Unavailable, "nothing is being recorded"), known("recorder.refused", .Failed, "the tray app refused; the message gives its words"), known("recorder.notWaiting", .Usage, "nothing set aside has that campaign id or session folder; details list what is"), known("timeout", .Timeout, "the recording didn't stop in time")]
+        notes: ""
+        example: "record stop"
+    },
+    Row {
+        name: "record settings"
+        group: .Record
+        summary: "Reads the tray app's settings and which campaigns it records, or changes them with --set and --campaign."
+        effect: .Records
+        runs: .Here
+        args: [
+            flag("set", .Pairs, "NAME=VALUE for a setting the reply lists: on or off, or a folder").repeated(),
+            flag("campaign", .Pairs, "ID=on or off, whether that campaign is recorded when it loads, and continue or new-file, what its next load records into: ID=on,new-file").repeated(),
+        ]
+        actions: ["set", "campaign"]
+        result: record_settings_answer
+        errors: [known("recorder.notRunning", .Unavailable, "the tray app isn't running"), known("recorder.refused", .Failed, "the tray app refused; the message gives its words"), known("setting.unknown", .Usage, "there is no such setting; details list them"), known("setting.value", .Usage, "the setting can't take that value"), known("timeout", .Timeout, "the tray app didn't start or answer in time")]
+        notes: "A campaign whose `record` is null follows recordEveryCampaign. A change applies from the next campaign loaded; the recording under way is not stopped."
+        example: "record settings --set autoSave=on"
+    },
+    Row {
+        name: "mcp"
+        group: .Hidden
+        summary: "Serves these commands as MCP tools over stdio."
+        effect: .Read
+        runs: .Here
+        args: [flag("groups", .ListOf(GROUP_NAMES), "only these groups: schema, library, data, export, session, app, record, dev (dev is offered only when named)")]
+        actions: []
+        result: anything
+        errors: []
+        notes: "Claude Code: claude mcp add --scope user battleplan -- battleplan-cli mcp"
+        example: "mcp --groups library,data,schema"
+    },
+    Row { effect: .Records, errors: [known("dev.outRequired", .Usage, "standalone recording writes only into --out, so --out is required"), known("recorder.trayRecording", .Busy, "the tray app is recording; standalone recording would fight the user's live session"), known("dev.failed", .Failed, "the recorder failed; the message gives its words")], ..dev("dev record", "Records the running game standalone into --out only (for development, smoke tests, benchmarks and oracle cases).", "Developer tool: no JSON stability promise. The tool's own output streams unchanged, then one envelope line marked \"unstable\": true.\nArguments: --out DIR (required) [--user-dir DIR] [--cache-dir DIR, default DIR\\cache] [--once] [--capture-mode full|map] [--no-game-score] [--disable-operation-outcomes] [--disable-politics-capture] [--alloc-fault PHASE:ORDINAL[:HOURS]]\nRefused while the tray app is recording, so it never fights the user's live session.", "dev record --out C:\\captures\\run1 --once") },
+    dev("dev detach", "Asks a standalone recorder writing into --out to stop and save.", UNSTABLE, "dev detach --out C:\\captures\\run1"),
+    dev("dev refresh", "Asks a standalone recorder writing into --out to refresh its content.", UNSTABLE, "dev refresh --out C:\\captures\\run1"),
+    dev("dev finalize", "Finalizes a standalone session's spool into recordings in --out.", UNSTABLE, "dev finalize C:\\captures\\run1\\session-7 --out C:\\captures\\run1"),
+    dev("dev inspect", "Prints a recording's raw header, identity, sessions and runs (or characters with --characters --hour --branch).", UNSTABLE, "dev inspect spain.battleplan"),
+    dev("dev commands", "Prints the player commands a recording holds.", UNSTABLE, "dev commands spain.battleplan"),
+    dev("dev features", "Prints the spool journal features this build writes.", UNSTABLE, "dev features"),
+    dev("dev clock", "Reads the game's clock and the local country read-only as JSON lines, one per line read on stdin.", UNSTABLE, "dev clock --pid 1234"),
+    dev("dev derived", "Rebuilds and checks a recording's derived forms.", UNSTABLE, "dev derived spain.battleplan"),
+    dev("dev sizes", "Reports what each part of a recording costs on disk.", UNSTABLE, "dev sizes spain.battleplan"),
+    dev("dev metrics", "Reports a recording's capture metrics.", UNSTABLE, "dev metrics spain.battleplan"),
+    dev("dev oracle", "Runs recorder oracle cases.", UNSTABLE, "dev oracle spain.battleplan spain.hoi4 --hour 1000"),
+    dev("dev movement-oracle", "Runs the movement oracle.", UNSTABLE, "dev movement-oracle --report movement.json"),
+    dev("dev ship-name-witness", "Runs the ship-name witness.", UNSTABLE, "dev ship-name-witness --paused --hour 1000 --branch 0"),
+    Row {
+        name: "dev widgets"
+        group: .Dev
+        summary: "Pictures every dashboard widget, or the ones named, in every state: one folder of crops per widget, an index and a manifest."
+        effect: .WritesFile
+        runs: .Here
+        args: [
+            RECORDING,
+            flag("out", .Path, "the folder to write: new or empty, or an earlier run's with --overwrite").required(),
+            switch("overwrite", "replace the files an earlier run wrote into --out"),
+            flag("hour", .When, "the hour pictured in every state (default a week before the history's last, so playback has room)"),
+            flag("also-hour", .When, "another hour, pictured in default, hover and expanded").repeated(),
+            flag("country", .Text, "another header country by tag, pictured in default, hover and expanded").repeated(),
+            flag("page", .Text, "only this page, by id or title").repeated(),
+            flag("widget", .Text, "only this widget: PAGE/N or its exact title").repeated(),
+            flag("scheme", .Choice(["dark", "light"]), "colour schemes (default dark, light); the first pictures every state").repeated(),
+            flag("state", .Choice(WIDGET_STATES), "states pictured (default all)").repeated(),
+            flag("size", .Size(LARGEST_FRAME), "WxH frame, up to 7680x4320 (default 1920x1080); pages grow taller until every widget shows"),
+            flag("scale", .Number, "pixels per point (default 1)").within(.Above(0.0)),
+            flag("parallel", .Int, "headless sessions at once (default 6)").within(.AtLeast(1.0)),
+            BRANCH,
+            flag("game", .Path, "the game install, read for art only (default found as Settings > Folders finds it)"),
+            flag("user", .Path, "the Paradox user folder, read for art only (default found the same way)"),
+        ]
+        actions: []
+        result: dev_widgets_answer
+        errors: joined([RECORDING_ERRORS, [known("path.exists", .Refused, "--out holds files; add --overwrite to replace an earlier run's"), known("path.protected", .Refused, "--out is inside the game, the Paradox folder, the user's BattlePlan data or the agent folder"), known("path.isRecording", .Refused, "--out is a recording"), known("write.failed", .Failed, "a file could not be written"), known("hour.outside", .Usage, "the hour is outside the history"), known("branch.unknown", .Usage, "the recording holds no such history"), known("page.unknown", .Usage, "no page has that id or title"), known("widget.unknown", .Usage, "no widget is PAGE/N or has that title"), known("session.failedToStart", .Failed, "no headless session could start; details name its log"), known("request.cancelled", .Failed, "the caller cancelled the run")]])
+        notes: "Developer tool: no JSON stability promise; the reply is one envelope marked \"unstable\": true.\nEach widget gets <out>/<page>-<nn>-<title>/ holding <state>[-<frame>][-<view>]-<scheme>.png: default and compact (every widget at its least size) in each scheme, hover-a and hover-b (the pointer at 40%,30% and 50%,55% of the widget, with its card) in each scheme, expanded (the whole frame) and playing-a and playing-b (2.5 s into playback and 0.7 s later) in the first scheme. Each --country and --also-hour adds default, hover-a and expanded in the first scheme, named by the tag or the date. index.md says what each file shows; manifest.json lists every widget (page, placement, title, kind, view) and file (state, scheme, country, hour).\nA widget-state that failed, showed loading, waiting or its spinner, lay outside the frame or was still moving when pictured is listed under unpictured with the reason, never left as a blank picture.\nThe recording is never written: one whose analytics are stale for this build is pictured from a rebuilt copy in the agent folder.\nPages run as jobs in --parallel headless sessions; every page with both schemes, one extra country and every state (114 widgets, about 1,600 files) took 2.5 minutes on a 16-core machine with an RTX 5090."
+        example: "dev widgets spain.battleplan --out C:\\review\\widgets --country ENG"
+    },
+    Row {
+        name: "dev widgets-job"
+        group: .Hidden
+        summary: "One page of a `dev widgets` run, inside the headless session that pictures it."
+        effect: .DrivesApp
+        runs: .App
+        args: [flag("plan", .Text, "the job, as `dev widgets` writes it").required(), SESSION]
+        actions: []
+        result: anything
+        errors: []
+        notes: ""
+        example: "dev widgets-job --plan {} --session widgets-1"
+    },
+]

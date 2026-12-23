@@ -1,0 +1,20 @@
+namespace game.text
+
+test "paths join as in Rust" {
+    if std.os.target() is .Windows {
+        assert join_path("C:\\work", "a.png") == "C:\\work\\a.png"
+        assert join_path("C:\\work\\", "a/b") == "C:\\work\\a/b"
+        assert join_path("C:\\work", "\\a") == "C:\\a"
+        assert join_path("C:\\work", "D:a") == "D:a"
+        assert join_path("C:", "a") == "C:a"
+        assert join_path("\\\\server\\share\\x", "/a") == "\\\\server\\share/a"
+        assert join_path("C:\\work", "") == "C:\\work\\"
+        assert is_absolute_path("c:/x") && is_absolute_path("\\\\server\\share") && !is_absolute_path("C:x") && !is_absolute_path("\\x")
+    } else {
+        assert join_path("/work", "a.png") == "/work/a.png"
+        assert join_path("/work/", "/a") == "/a"
+        assert join_path("/work", "") == "/work/"
+        assert is_absolute_path("/x") && !is_absolute_path("C:\\x")
+    }
+    assert join_path("", "a") == "a"
+}

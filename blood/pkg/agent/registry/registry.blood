@@ -1,0 +1,271 @@
+/// The commands that agents and scripts can give, with their arguments, answers and errors. `commands.blood` lists them.
+namespace agent.registry
+
+/// What a command does to the world.
+@derive(Copy, Eq)
+pub enum Effect { Read, WritesFile, DrivesApp, Records, Sessions }
+
+pub const EFFECTS: [Effect; 5] = [.Read, .WritesFile, .DrivesApp, .Records, .Sessions]
+
+pub fn Effect.name(effect: Effect) -> str {
+    match effect {
+        .Read => "read"
+        .WritesFile => "writes-file"
+        .DrivesApp => "drives-app"
+        .Records => "records"
+        .Sessions => "sessions"
+    }
+}
+pub fn Effect.meaning(effect: Effect) -> str {
+    match effect {
+        .Read => "reads only; writes nothing outside BattlePlan's own caches and agent folder"
+        .WritesFile => "writes the file named by --out"
+        .DrivesApp => "changes what the app shows, in a headless session or the user's window"
+        .Records => "starts or stops recording the game through the tray app"
+        .Sessions => "starts or stops headless session processes in the agent folder"
+    }
+}
+
+/// What an argument may be.
+@derive(Eq)
+pub enum Kind {
+    Text
+    Path
+    /// A path, or this word.
+    PathOr(str)
+    Int
+    Number
+    Switch
+    /// A game hour or date.
+    When
+    Choice(Vec<str>)
+    List
+    ListOf(Vec<str>)
+    /// Width and height, up to these.
+    Size([u32; 2])
+    Pairs
+    /// Everything that follows, unread.
+    Rest
+}
+
+@derive(Copy, Eq)
+pub enum Range {
+    Any
+    AtLeast(f64)
+    Above(f64)
+    Between(f64, f64)
+}
+
+pub fn Range.holds(range: Range, value: f64) -> bool {
+    match range {
+        .Any => true
+        .AtLeast(least) => value >= least
+        .Above(floor) => value > floor
+        .Between(least, most) => value >= least && value <= most
+    }
+}
+pub fn Range.words(range: Range) -> str {
+    match range {
+        .Any => "a number"
+        .AtLeast(least) => "${shown(least)} or more"
+        .Above(floor) => "a number above ${shown(floor)}"
+        .Between(least, most) => "a number from ${shown(least)} to ${shown(most)}"
+    }
+}
+/// `{number}`.
+pub fn shown(number: f64) -> str {
+    let out: str = ""
+    game.text.push_display(mut out, number)
+    out
+}
+
+@derive(Eq)
+pub struct Arg { pub name: str, pub kind: Kind, pub repeat: bool, pub required: bool, pub positional: bool, pub range: Range, pub help: str }
+
+/// `--name`.
+fn flag(name: str, kind: Kind, help: str) -> Arg { Arg { name: name.clone(), kind: kind.clone(), repeat: false, required: false, positional: false, range: .Any, help: help.clone() } }
+fn switch(name: str, help: str) -> Arg { flag(name, .Switch, help) }
+/// An argument that is known by its place.
+fn spot(name: str, kind: Kind, help: str) -> Arg { Arg { required: true, positional: true, ..flag(name, kind, help) } }
+fn Arg.required(move arg: Arg) -> Arg { Arg { required: true, ..arg } }
+fn Arg.optional(move arg: Arg) -> Arg { Arg { required: false, ..arg } }
+fn Arg.repeated(move arg: Arg) -> Arg { Arg { repeat: true, ..arg } }
+fn Arg.within(move arg: Arg, range: Range) -> Arg { Arg { range, ..arg } }
+
+/// The argument's name in JSON.
+pub fn Arg.key(arg: Arg) -> str { camel(arg.name) }
+
+/// `max-edge` as `maxEdge`.
+pub fn camel(kebab: str) -> str {
+    let out: str = ""
+    let large = false
+    for letter in kebab.chars() {
+        if letter == '-' { large = true; continue }
+        let one: str = ""
+        one.push_char(letter)
+        out.push(if large { game.text.upper(one) } else { one })
+        large = false
+    }
+    out
+}
+
+@derive(Copy, Eq)
+pub enum Group { Discovery, Library, Data, Export, Session, App, Record, Dev, Hidden }
+
+/// Those that help shows, in its order.
+pub const GROUPS: [Group; 8] = [.Discovery, .Library, .Data, .Export, .Session, .App, .Record, .Dev]
+pub const GROUP_NAMES: Vec<str> = ["schema", "library", "data", "export", "session", "app", "record", "dev"]
+
+pub fn Group.name(group: Group) -> str {
+    match group {
+        .Discovery => "schema"
+        .Library => "library"
+        .Data => "data"
+        .Export => "export"
+        .Session => "session"
+        .App => "app"
+        .Record => "record"
+        .Dev => "dev"
+        .Hidden => "hidden"
+    }
+}
+pub fn Group.title(group: Group) -> str {
+    match group {
+        .Discovery => "Discovery"
+        .Library => "Library and recordings"
+        .Data => "Data"
+        .Export => "Render and export"
+        .Session => "Headless sessions"
+        .App => "The app (headless session or the user's window)"
+        .Record => "Recording (through the tray app)"
+        .Dev => "Developer (unstable: no JSON stability promise; replies carry \"unstable\": true)"
+        .Hidden => "Hidden"
+    }
+}
+
+/// Which process answers.
+@derive(Copy, Eq)
+pub enum Runs {
+    Here
+    /// In a session when one is named, else here.
+    SessionOptional
+    App
+}
+
+/// What is written down about a command.
+pub struct Row {
+    pub name: str
+    pub group: Group
+    pub summary: str
+    pub effect: Effect
+    pub runs: Runs
+    pub args: Vec<Arg>
+    /// The arguments that make a command change the app. None: it always does.
+    pub actions: Vec<str>
+    /// The schema of the answer.
+    pub result: fn() -> std.json.Value
+    pub errors: Vec<Known>
+    pub notes: str
+    pub example: str
+}
+
+/// A command, by its place in `COMMANDS`.
+@derive(Copy, Eq)
+pub struct Command { pub at: u64 }
+
+pub fn find(name: str) -> Option<Command> {
+    for at in 0..COMMANDS.len() { if COMMANDS[at].name == name { return .Some(Command { at }) } }
+    .None
+}
+/// Every command but the hidden ones.
+pub fn shown_commands() -> Vec<Command> { [Command { at } for at in 0..COMMANDS.len() if COMMANDS[at].group != .Hidden] }
+
+pub fn Command.name(command: Command) -> str { COMMANDS[command.at].name.clone() }
+pub fn Command.words(command: Command) -> Vec<str> { COMMANDS[command.at].name.split(" ") }
+/// The command's name as a tool of MCP.
+pub fn Command.tool(command: Command) -> str { COMMANDS[command.at].name.replace(" ", "_") }
+pub fn Command.group(command: Command) -> Group { COMMANDS[command.at].group }
+pub fn Command.effect(command: Command) -> Effect { COMMANDS[command.at].effect }
+pub fn Command.runs(command: Command) -> Runs { COMMANDS[command.at].runs }
+pub fn Command.example(command: Command) -> str { COMMANDS[command.at].example.clone() }
+pub fn Command.result(command: Command) -> std.json.Value {
+    let answer = COMMANDS[command.at].result
+    answer()
+}
+
+/// The argument of this name, as the command line or as JSON writes it.
+pub fn Command.arg(command: Command, key: str) -> Option<Arg> {
+    for arg in COMMANDS[command.at].args { if arg.name == key || arg.key() == key { return .Some(arg.clone()) } }
+    .None
+}
+
+pub fn Command.changes_the_app(command: Command, args: std.json.Value) -> bool {
+    let row = COMMANDS[command.at]
+    if row.effect != .DrivesApp { return false }
+    if row.actions.is_empty() { return true }
+    for action in row.actions {
+        if args.get_view(camel(action)) is .Some(given) && !given.is_null() && given.as_bool() != .Some(false) { return true }
+    }
+    false
+}
+
+pub fn Command.unstable(command: Command) -> bool { command.group() == .Dev }
+/// Whether MCP leaves it out unless its group is asked for.
+pub fn Command.housekeeping(command: Command) -> bool { command.group() == .Session || COMMANDS[command.at].name == "app resize" }
+
+/// Arguments that can't stand beside each other.
+pub fn Command.exclusive(command: Command) -> Vec<Vec<str>> {
+    match COMMANDS[command.at].name {
+        "data read" | "data export" => [["hour", "from"], ["hour", "to"]]
+        "app playback" => [["play", "pause"], ["speed", "hours-per-second"]]
+        "app widget" => [["expand", "restore"], ["title", "no-title"]]
+        "app map" => [["move", "frame"]]
+        "app page" => [["new", "duplicate", "rename", "position", "delete", "reset", "add"], ["new", "duplicate", "rename", "position", "delete", "reset", "place"], ["new", "duplicate", "rename", "position", "delete", "reset", "remove"]]
+        "app drag" => [["to", "by"]]
+        "app wait" => [["shown", "gone", "pictured", "seconds"]]
+        "app shot" => [["widget", "target", "region"]]
+        "session stop" => [["id", "all"]]
+        _ => []
+    }
+}
+/// Arguments of which one has to be there.
+pub fn Command.needs_one_of(command: Command) -> Vec<str> {
+    match COMMANDS[command.at].name {
+        "app drag" => ["to", "by"]
+        "app wait" => ["shown", "gone", "pictured", "seconds"]
+        "recording edit" => ["name", "flag"]
+        "session stop" => ["id", "all"]
+        _ => []
+    }
+}
+
+/// Its own errors, then those of its kind; of equal codes the first.
+pub fn Command.known_errors(command: Command) -> Vec<Known> {
+    let row = COMMANDS[command.at]
+    let all = row.errors.clone()
+    if row.runs != .Here { all = joined([all, SESSION_ERRORS]) }
+    if row.runs == .App { all = joined([all, APP_ERRORS]) }
+    if row.group == .Record { all = joined([all, RECORDER_ERRORS]) }
+    all = joined([all, COMMON_ERRORS])
+    let kept: Vec<Known> = []
+    for one in all { if !kept.any({ held => held.code == one.code }) { kept.push(one.clone()) } }
+    kept
+}
+
+pub fn Command.effect_line(command: Command) -> str {
+    let row = COMMANDS[command.at]
+    if command.unstable() {
+        return match row.effect {
+            .Records => "Effect: records the game standalone into --out (developer tool, unstable). Refused while the tray app is recording."
+            .WritesFile => "Effect: writes into the --out folder (developer tool, unstable)."
+            _ => "Effect: a developer tool (unstable: no JSON stability promise)."
+        }
+    }
+    match row.effect {
+        .Read => "Effect: read-only."
+        .WritesFile => "Effect: writes the --out file."
+        .Records => "Effect: records the game through the tray app."
+        .Sessions => "Effect: starts or stops headless session processes (BattlePlan's agent folder only)."
+        .DrivesApp => if row.actions.is_empty() { "Effect: changes the app." } else { "Effect: changes the app when an action flag is given, else reads." }
+    }
+}

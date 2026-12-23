@@ -1,0 +1,30 @@
+namespace game.json
+
+priv fn said(text: str) -> str {
+    match (try read(std.bytes.of_str(text))) { .Ok(value) => std.json.encode(value), .Err(why) => why.text() }
+}
+
+test "values come back in serde's form" {
+    assert said(r#" {"b": [1, -0, 1E5, 1.50, 12345678901234567890123], "a": {"z": null, "é": "\u00e9\n"}, "b": true} "#) == r#"{"a":{"z":null,"é":"é\n"},"b":true}"#
+    assert said("[-0, 1E5, 2e-7, 1.50, 12345678901234567890123]") == "[-0,1e+5,2e-7,1.50,12345678901234567890123]"
+    assert said(r#""\ud83d\ude00""#) == "\"\u{1f600}\""
+}
+
+test "refusals name what serde names, and where" {
+    assert said("") == "EOF while parsing a value at line 1 column 0"
+    assert said("{\"a\":1,\n \"b\" 2}") == "expected `:` at line 2 column 6"
+    assert said("[1,]") == "trailing comma at line 1 column 4"
+    assert said("[1 2]") == "expected `,` or `]` at line 1 column 4"
+    assert said("tru") == "EOF while parsing a value at line 1 column 3"
+    assert said("nul1") == "expected ident at line 1 column 4"
+    assert said("01") == "invalid number at line 1 column 2"
+    assert said("\"\\ud800\"") == "unexpected end of hex escape at line 1 column 8"
+    assert said("1 1") == "trailing characters at line 1 column 3"
+}
+
+test "128 lists in each other are too many" {
+    let (open, close): (str, str) = ("", "")
+    for _ in 0..127u64 { open.push("["); close.push("]") }
+    assert said("$open$close") == "$open$close"
+    assert said("[$open$close]") == "recursion limit exceeded at line 1 column 128"
+}

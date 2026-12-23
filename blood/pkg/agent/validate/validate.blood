@@ -1,0 +1,76 @@
+/// Holds an answer against the contract. Fields that no schema names are refused, so that answers can't drift away from it.
+namespace agent.validate
+
+pub struct Unfit { pub why: str }
+
+/// `defs` are those that `$ref` names.
+pub fn check(value: std.json.Value, schema: std.json.Value, defs: std.json.Value) fails { Unfit } { walk(value, schema, defs, "$$")? }
+
+priv fn kind(value: std.json.Value) -> str {
+    match value {
+        .Null => "null"
+        .Bool { .. } => "boolean"
+        .Number { .. } => if value.as_i64().is_some() || value.as_u64().is_some() { "integer" } else { "number" }
+        .Str { .. } => "string"
+        .List { .. } => "array"
+        .Object { .. } => "object"
+    }
+}
+priv fn allows(name: str, value: std.json.Value) -> bool {
+    let found = kind(value)
+    found == name || (name == "number" && found == "integer")
+}
+
+priv fn walk(value: std.json.Value, schema: std.json.Value, defs: std.json.Value, at: str) fails { Unfit } {
+    if game.json.text_at(schema, "$$ref") is .Some(name) {
+        return walk(value, game.json.copy_at(defs, agent.request.definition(name)), defs, at)?
+    }
+    if schema.get_view("anyOf") is .Some(.List { items }) {
+        for i in 0..items.len() { if (try walk(value, items[i], defs, at)).is_ok() { return } }
+        fail Unfit { why: "$at: ${sys.json.text(value)} matches none of its forms" }
+    }
+    match schema.get_view("type") {
+        .Some(.Str { value: name }) => { if !allows(name, value) { fail Unfit { why: "$at: expected $name, found ${kind(value)}" } } }
+        .Some(.List { items }) => {
+            let fits = false
+            for i in 0..items.len() { if items[i].as_str() is .Some(name) && allows(name, value) { fits = true; break } }
+            if !fits { fail Unfit { why: "$at: expected one of ${debug_list(items)}, found ${kind(value)}" } }
+        }
+        _ => {}
+    }
+    if schema.get_view("enum") is .Some(.List { items }) {
+        let found = false
+        for i in 0..items.len() { if items[i] == value { found = true; break } }
+        if !found { fail Unfit { why: "$at: ${sys.json.text(value)} is not one of ${debug_list(items)}" } }
+    }
+    if value is .Object { keys, values } && schema.get_view("properties") is .Some(properties) && properties.is_object() {
+        if schema.get_view("required") is .Some(.List { items }) {
+            for i in 0..items.len() {
+                if items[i].as_str() is .Some(name) && value.get_view(name).is_none() { fail Unfit { why: "$at: missing $name" } }
+            }
+        }
+        for i in 0..keys.len() {
+            let .Some(property) = properties.get_view(keys[i]) else { fail Unfit { why: "$at: ${keys[i]} is in no schema" } }
+            walk(values[i], property, defs, "$at.${keys[i]}")?
+        }
+    }
+    if value is .List { items } && schema.get_view("items") is .Some(form) {
+        for i in 0..items.len() { walk(items[i], form, defs, "$at[$i]")? }
+    }
+}
+
+/// `{:?}` of a list of values.
+priv fn debug_list(items: [std.json.Value]) -> str { "[${std.text.join([debug(item) for item in items], ", ")}]" }
+priv fn debug(value: std.json.Value) -> str {
+    match value {
+        .Null => "Null"
+        .Bool { value } => "Bool($value)"
+        .Number { value } => "Number(${value.text})"
+        .Str { value } => "String(${game.text.quoted(value)})"
+        .List { items } => "Array ${debug_list(items)}"
+        .Object { keys, values } => {
+            let members = ["${game.text.quoted(keys[i])}: ${debug(values[i])}" for i in 0..keys.len()]
+            "Object {${std.text.join(members, ", ")}}"
+        }
+    }
+}

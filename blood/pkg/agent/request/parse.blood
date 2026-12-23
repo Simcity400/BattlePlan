@@ -1,0 +1,302 @@
+/// Reads arguments, from the command line and from JSON.
+namespace agent.request
+
+/// What help is asked about.
+pub enum Topic { All, Group(str), Command(agent.registry.Command) }
+
+pub enum Asked { Run(Request), Help { topic: Topic, json: bool }, Version }
+
+/// Why a command line is refused, and for which command if that much is known.
+pub struct Refused { pub command: Option<agent.registry.Command>, pub failure: agent.Failure }
+
+priv fn topic(words: [str]) -> Option<Topic> {
+    if words.is_empty() { return .Some(.All) }
+    if match_command(words) is .Some((command, _)) { return .Some(.Command(command)) }
+    if words.len() > 1 || group_commands(words[0]).is_empty() { return .None }
+    .Some(.Group(words[0].clone()))
+}
+
+/// `1920x1080`, with both sides from 1 up to the largest.
+pub fn size_of(text: str, largest: [u32; 2]) -> Option<[u32; 2]> {
+    let (width, height) = halves(text, "x")?
+    .Some([side(width, largest[0])?, side(height, largest[1])?])
+}
+priv fn side(text: str, largest: u32) -> Option<u32> {
+    if !std.bytes.of_str(text).all({ byte => byte >= '0' && byte <= '9' }) { return .None }
+    let side = (try std.num.parse_u32(text)).ok()?
+    if side >= 1 && side <= largest { .Some(side) } else { .None }
+}
+/// `split_once`.
+fn halves(text: str, mark: str) -> Option<(str, str)> {
+    let at = (try text.find(mark)).ok()?
+    .Some(("${text[..at]}", "${text[at + mark.len()..]}"))
+}
+/// `strip_prefix`.
+fn without(text: str, start: str) -> Option<str> { if text.starts_with(start) { .Some("${text[start.len()..]}") } else { .None } }
+
+/// The parts between commas, without blanks around them and without empty ones.
+priv fn items_of(text: str) -> Vec<str> {
+    let items: Vec<str> = []
+    for part in text.split(",") {
+        let item = game.text.trim(part)
+        if !item.is_empty() { items.push(item.to_owned()) }
+    }
+    items
+}
+
+/// What a text says as the value of an argument.
+priv fn typed(command: agent.registry.Command, arg: agent.registry.Arg, text: str, folder: str) -> std.json.Value fails { agent.Failure } {
+    match arg.kind {
+        .Text => {
+            if arg.name == "session" && text != agent.sessions.WINDOW && !agent.sessions.valid_id(text) { fail bad(command, arg, text, "window or a session id ([a-z0-9-], up to 32 characters)") }
+            game.json.of_text(text)
+        }
+        .When | .Rest => game.json.of_text(text)
+        .PathOr(word) => game.json.of_text(if text == word { text.clone() } else { absolute(text, folder) })
+        .Path => game.json.of_text(absolute(text, folder))
+        .Size(largest) => {
+            if size_of(text, largest).is_none() {
+                fail bad(command, arg, text, if largest == agent.registry.LARGEST_FRAME { "WxH in whole pixels up to ${largest[0]}x${largest[1]}" } else { "WxH in whole pixels, such as 1920x1080" })
+            }
+            game.json.of_text(text)
+        }
+        .Int => match (try std.num.parse_i64(text)) {
+            .Ok(number) => game.json.of_i64(number)
+            .Err(_) => fail bad(command, arg, text, "a whole number")
+        }
+        .Number => match (try std.num.parse_f64(text)) {
+            .Ok(number) => { if !std.f64.is_finite(number) { fail bad(command, arg, text, "a number") }; game.json.of_f64(number) }
+            .Err(_) => fail bad(command, arg, text, "a number")
+        }
+        .Switch => {
+            if text != "true" && text != "false" { fail bad(command, arg, text, "true or false") }
+            game.json.of_bool(text == "true")
+        }
+        .Choice(choices) => {
+            if !choices.contains(text) { fail bad(command, arg, text, std.text.join(choices, ", ")) }
+            game.json.of_text(text)
+        }
+        .ListOf(choices) => {
+            let items = items_of(text)
+            for item in items {
+                if !choices.contains(item) { fail agent.Failure.usage("args.invalid", "--${arg.name} has no choice ${game.text.quoted(item)}.").with_hint("Its choices: ${std.text.join(choices, ", ")}.") }
+            }
+            game.json.of_texts(items)
+        }
+        .List => game.json.of_texts(items_of(text))
+        .Pairs => {
+            let .Some((name, value)) = halves(text, "=") else { fail bad(command, arg, text, "NAME=VALUE") }
+            game.json.object([(name, game.json.of_text(value))])
+        }
+    }
+}
+priv fn bad(command: agent.registry.Command, arg: agent.registry.Arg, text: str, wanted: str) -> agent.Failure {
+    agent.Failure.usage("args.invalid", "--${arg.name} takes $wanted, not ${game.text.quoted(text)}.").with_hint("Run `battleplan-cli ${command.name()} --help`.")
+}
+
+/// Adds a value to the arguments: pairs and lists grow, anything else may be given once.
+priv fn put(mut args: std.json.Value, arg: agent.registry.Arg, move value: std.json.Value) fails { agent.Failure } {
+    let key = arg.key()
+    if arg.kind == .Pairs {
+        let all = game.json.copy_at(args, key)
+        if value is .Object { keys, values } { for i in 0..keys.len() { let _ = game.json.put(mut all, keys[i], values[i].clone()) } }
+        if !all.is_object() { all = game.json.object([]) }
+        let _ = game.json.put(mut args, key, move all)
+        return
+    }
+    if arg.repeat {
+        let all: Vec<std.json.Value> = []
+        if args.get_view(key) is .Some(.List { items }) { for i in 0..items.len() { all.push(items[i].clone()) } }
+        if value is .List { items } { for i in 0..items.len() { all.push(items[i].clone()) } } else { all.push(move value) }
+        let _ = game.json.put(mut args, key, game.json.list(move all))
+        return
+    }
+    let again = game.json.put(mut args, key, move value).is_some()
+    if again && arg.kind != .Switch { fail agent.Failure.usage("args.invalid", "--${arg.name} is given twice.") }
+}
+
+/// The words of a command line, without the program. `folder` is where the caller stands.
+pub fn parse(words: [str], folder: str) -> Asked fails { Refused } {
+    let json = words.contains("--json")
+    let first: str = if words.is_empty() { "" } else { words[0].clone() }
+    if !words.is_empty() && (first == "--version" || first == "-V" || first == "version") { return .Version }
+    let helped = first == "help"
+    if words.is_empty() || helped || words.contains("--help") || words.contains("-h") {
+        let named = until_option(words[if helped { 1 } else { 0 }..])
+        let .Some(topic) = topic(named) else { fail Refused { command: .None, failure: unknown_command(first_two(named)) } }
+        return .Help { topic, json }
+    }
+    if first.starts_with("-") {
+        fail Refused { command: .None, failure: agent.Failure.usage("command.unknown", "battleplan-cli takes the command first, and $first isn't one.").with_hint("Run `battleplan-cli --help` for the commands; `battleplan-cli --version` names this build.") }
+    }
+    let .Some((command, taken)) = match_command(words) else { fail Refused { command: .None, failure: unknown_command(first_two(until_option(words))) } }
+    .Run(arguments(command, words[taken..], folder) catch { failure => fail Refused { command: .Some(command), failure } })
+}
+/// An argument that is no Unicode; `shown` is what can be shown of it.
+pub fn not_unicode(shown: str) -> Refused { Refused { command: .None, failure: agent.Failure.usage("args.invalid", "Every argument must be Unicode text, and $shown is not.") } }
+
+priv fn until_option(words: [str]) -> Vec<str> {
+    let named: Vec<str> = []
+    for word in words {
+        if word.starts_with("-") { break }
+        named.push(word.clone())
+    }
+    named
+}
+priv fn first_two(words: Vec<str>) -> str { std.text.join(words.slice(0, std.num.min(words.len(), 2)), " ") }
+
+priv fn arguments(command: agent.registry.Command, words: [str], folder: str) -> Request fails { agent.Failure } {
+    let request = Request.new(command, game.json.object([]))
+    let row = agent.registry.COMMANDS[command.at]
+    if row.args.find_index({ arg => arg.kind == .Rest }) is .Some(at) {
+        let passed: Vec<str> = []
+        for word in words { if word == "--pretty" { request.pretty = true } else { passed.push(word.clone()) } }
+        let _ = game.json.put(mut request.args, row.args[at].key(), game.json.of_texts(passed))
+        return request
+    }
+    let positional = [arg.clone() for arg in row.args if arg.positional]
+    let (placed, at): (u64, u64) = (0, 0)
+    while at < words.len() {
+        let word = words[at].clone()
+        at += 1
+        if !word.starts_with("--") || word.len() == 2 {
+            if placed >= positional.len() {
+                fail agent.Failure.usage("args.unknown", "`${row.name}` takes no more positional arguments, and ${game.text.quoted(word)} is one too many.").with_hint("Run `battleplan-cli ${row.name} --help`.")
+            }
+            let value = typed(command, positional[placed], word, folder)?
+            put(mut request.args, positional[placed], move value)?
+            if !positional[placed].repeat { placed += 1 }
+            continue
+        }
+        let (name, inline): (str, Option<str>) = ("${word[2..]}", .None)
+        if halves(name, "=") is .Some((before, after)) { name = before; inline = .Some(after) }
+        if agent.registry.GLOBAL.any({ global => global.name == name }) {
+            match name {
+                "pretty" => request.pretty = true
+                "progress" => request.progress = true
+                "data" => {
+                    let .Some(value) = next_value(inline, words, mut at) else { fail agent.Failure.usage("args.missing", "--data needs a folder.") }
+                    request.data = .Some(absolute(value, folder))
+                }
+                "schema-version" => {
+                    let .Some(value) = next_value(inline, words, mut at) else { fail agent.Failure.usage("args.missing", "--schema-version needs a number.") }
+                    let .Some(asked) = (try std.num.parse_u32(value)).ok() else { fail agent.Failure.usage("args.invalid", "--schema-version takes a whole number.") }
+                    if asked != agent.SCHEMA_VERSION { fail schema_refused(asked) }
+                }
+                _ => {}
+            }
+            continue
+        }
+        let found = row.args.find_index({ arg => !arg.positional && arg.name == name })
+        let .Some(found) = found else {
+            let near = nearest(name, [arg.name.clone() for arg in row.args if !arg.positional].view_of())
+            fail agent.Failure.usage("args.unknown", "`${row.name}` has no option --$name.").with_hint(suggest(near, "--", "Run `battleplan-cli ${row.name} --help`.")).with_details(game.json.object([("nearest", game.json.of_texts(near))]))
+        }
+        let arg = row.args[found].clone()
+        let value: std.json.Value = .Bool { value: true }
+        if arg.kind != .Switch || inline.is_some() {
+            let .Some(text) = next_value(inline, words, mut at) else { fail agent.Failure.usage("args.missing", "--${arg.name} needs a value.").with_hint(arg.help) }
+            value = typed(command, arg, text, folder)?
+        }
+        put(mut request.args, arg, move value)?
+    }
+    check(command, request.args)?
+    request
+}
+/// What stands behind `=`, or the next word.
+priv fn next_value(inline: Option<str>, words: [str], mut at: u64) -> Option<str> {
+    if inline is .Some(value) { return .Some(value.clone()) }
+    if at >= words.len() { return .None }
+    at += 1
+    .Some(words[at - 1].clone())
+}
+
+pub fn schema_refused(asked: u32) -> agent.Failure {
+    agent.Failure.failed(if asked < agent.SCHEMA_VERSION { "schema.older" } else { "schema.newer" }, "This battleplan-cli serves schema version ${agent.SCHEMA_VERSION}, not $asked.")
+}
+
+/// The words of a line, with blanks inside quotes.
+pub fn words_of(line: str) -> Vec<str> {
+    let (words, word, quoted, begun): (Vec<str>, str, bool, bool) = ([], "", false, false)
+    for letter in line.chars() {
+        if letter == '"' { quoted = !quoted; begun = true; continue }
+        if letter == ' ' && !quoted {
+            if begun { words.push(std.mem.replace(mut word, "")) }
+            begun = false
+            continue
+        }
+        word.push_char(letter)
+        begun = true
+    }
+    if begun { words.push(move word) }
+    words
+}
+
+/// The arguments of a command's example.
+pub fn example_args(command: agent.registry.Command) -> std.json.Value {
+    match (try parse(words_of(command.example()), "")) {
+        .Ok(.Run(request)) => request.args
+        _ => game.json.object([])
+    }
+}
+
+/// Arguments as a JSON object, as MCP gives them.
+pub fn from_json(command: agent.registry.Command, given: std.json.Value, folder: str) -> Request fails { agent.Failure } {
+    let request = Request.new(command, game.json.object([]))
+    let row = agent.registry.COMMANDS[command.at]
+    if given is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let (key, value) = (keys[i].clone(), values[i].clone())
+            if value.is_null() { continue }
+            if key == "data" && row.name == "session start" {
+                request.data = if value.as_str() is .Some(path) { .Some(absolute(path, folder)) } else { .None }
+                continue
+            }
+            let .Some(at) = row.args.find_index({ arg => arg.key() == key }) else {
+                let near = [agent.registry.camel(name) for name in nearest(key, [arg.name.clone() for arg in row.args].view_of())]
+                fail agent.Failure.usage("args.unknown", "`${row.name}` has no argument $key.").with_hint(suggest(near, "", "`battleplan-cli schema ${row.name}` lists them.")).with_details(game.json.object([("nearest", game.json.of_texts(near))]))
+            }
+            let taken = taken_from_json(command, row.args[at], value, folder)?
+            put(mut request.args, row.args[at], move taken)?
+        }
+    }
+    check(command, request.args)?
+    request
+}
+
+priv fn taken_from_json(command: agent.registry.Command, arg: agent.registry.Arg, value: std.json.Value, folder: str) -> std.json.Value fails { agent.Failure } {
+    match value {
+        .Bool { .. } => { if arg.kind == .Switch { return value.clone() } }
+        .Number { .. } => {
+            if arg.kind == .Switch { fail wrong_type(arg) }
+            if arg.kind == .Int {
+                if value.as_i64().is_some() { return value.clone() }
+                if value.as_f64() is .Some(number) && std.f64.trunc(number) == number && std.f64.abs(number) < 9007199254740992.0 { return game.json.of_i64(number.to_i64()) }
+            }
+            if arg.kind == .Number && value.as_f64().is_some() { return value.clone() }
+            if arg.kind == .When && value.as_i64().is_some() { return game.json.of_text(plain(value)) }
+        }
+        .Str { value: text } => { if arg.kind != .Switch { return typed(command, arg, text, folder)? } }
+        .Object { keys, values } => {
+            if arg.kind == .Pairs { return game.json.object([(keys[i].clone(), game.json.of_text(plain(values[i]))) for i in 0..keys.len()]) }
+        }
+        .List { items } => {
+            let texts: Vec<str> = []
+            for i in 0..items.len() { if items[i].as_str() is .Some(text) { texts.push(text) } }
+            let all_texts = texts.len() == items.len()
+            if arg.kind == .List && all_texts { return value.clone() }
+            if arg.kind is .ListOf(_) && all_texts { return typed(command, arg, std.text.join(texts, ","), folder)? }
+            if arg.repeat && arg.kind != .List && arg.kind != .Switch {
+                let all: Vec<std.json.Value> = []
+                for i in 0..items.len() {
+                    let text = items[i].as_str() ?? (if items[i].as_i64() is .Some(number) { "$number" } else { fail wrong_type(arg) })
+                    all.push(typed(command, arg, text, folder)?)
+                }
+                return game.json.list(move all)
+            }
+        }
+        .Null => {}
+    }
+    fail wrong_type(arg)
+}
+priv fn wrong_type(arg: agent.registry.Arg) -> agent.Failure { agent.Failure.usage("args.invalid", "${arg.key()} has the wrong type: ${arg.help}.") }
