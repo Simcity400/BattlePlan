@@ -354,6 +354,8 @@ pub enum TableRows {
     DesignCountryTemplates(Vec<record.tables.domains.economy.DesignCountryTemplatesRow>)
     DesignObserverContext(Vec<record.tables.domains.economy.DesignObserverContextRow>)
     DesignOrganisationLiveness(Vec<record.tables.domains.economy.DesignOrganisationLivenessRow>)
+    DivisionHistory(Vec<record.tables.domains.land.DivisionHistoryRow>)
+    DivisionPanelSources(Vec<record.tables.domains.land.DivisionPanelSourceRow>)
     DivisionPanelStats(Vec<record.tables.domains.land.DivisionPanelStatsRow>)
     DoctrineFolders(Vec<record.tables.domains.wars.DoctrineFolderRow>)
     DoctrineTracks(Vec<record.tables.domains.wars.DoctrineTrackRow>)
@@ -891,6 +893,8 @@ pub fn Table.columns(table: Table) -> Vec<record.rows.Column> {
         .DesignCountryTemplates => record.rows.Row.columns<record.tables.domains.economy.DesignCountryTemplatesRow>()
         .DesignObserverContext => record.rows.Row.columns<record.tables.domains.economy.DesignObserverContextRow>()
         .DesignOrganisationLiveness => record.rows.Row.columns<record.tables.domains.economy.DesignOrganisationLivenessRow>()
+        .DivisionHistory => record.rows.Row.columns<record.tables.domains.land.DivisionHistoryRow>()
+        .DivisionPanelSources => record.rows.Row.columns<record.tables.domains.land.DivisionPanelSourceRow>()
         .DivisionPanelStats => record.rows.Row.columns<record.tables.domains.land.DivisionPanelStatsRow>()
         .DoctrineFolders => record.rows.Row.columns<record.tables.domains.wars.DoctrineFolderRow>()
         .DoctrineTracks => record.rows.Row.columns<record.tables.domains.wars.DoctrineTrackRow>()
@@ -1074,7 +1078,6 @@ pub fn Table.columns(table: Table) -> Vec<record.rows.Column> {
         .TemperatureContent => record.rows.Row.columns<record.tables.domains.weather.TemperatureContentRow>()
         .CountryEquipmentModules => record.rows.Row.columns<record.tables.domains.economy.CountryEquipmentModuleRow>()
         .EquipmentAvailability => record.rows.Row.columns<record.tables.domains.economy.EquipmentAvailabilityRow>()
-        _ => no_rows(table)
     }
 }
 
@@ -1430,6 +1433,8 @@ pub fn Table.key_bits(table: Table) -> u64 {
         .DesignCountryTemplates => record.rows.Row.key_bits<record.tables.domains.economy.DesignCountryTemplatesRow>()
         .DesignObserverContext => record.rows.Row.key_bits<record.tables.domains.economy.DesignObserverContextRow>()
         .DesignOrganisationLiveness => record.rows.Row.key_bits<record.tables.domains.economy.DesignOrganisationLivenessRow>()
+        .DivisionHistory => record.rows.Row.key_bits<record.tables.domains.land.DivisionHistoryRow>()
+        .DivisionPanelSources => record.rows.Row.key_bits<record.tables.domains.land.DivisionPanelSourceRow>()
         .DivisionPanelStats => record.rows.Row.key_bits<record.tables.domains.land.DivisionPanelStatsRow>()
         .DoctrineFolders => record.rows.Row.key_bits<record.tables.domains.wars.DoctrineFolderRow>()
         .DoctrineTracks => record.rows.Row.key_bits<record.tables.domains.wars.DoctrineTrackRow>()
@@ -1613,7 +1618,6 @@ pub fn Table.key_bits(table: Table) -> u64 {
         .TemperatureContent => record.rows.Row.key_bits<record.tables.domains.weather.TemperatureContentRow>()
         .CountryEquipmentModules => record.rows.Row.key_bits<record.tables.domains.economy.CountryEquipmentModuleRow>()
         .EquipmentAvailability => record.rows.Row.key_bits<record.tables.domains.economy.EquipmentAvailabilityRow>()
-        _ => no_rows(table)
     }
 }
 
@@ -1969,6 +1973,8 @@ pub fn TableRows.empty(table: Table) -> TableRows {
         .DesignCountryTemplates => .DesignCountryTemplates([])
         .DesignObserverContext => .DesignObserverContext([])
         .DesignOrganisationLiveness => .DesignOrganisationLiveness([])
+        .DivisionHistory => .DivisionHistory([])
+        .DivisionPanelSources => .DivisionPanelSources([])
         .DivisionPanelStats => .DivisionPanelStats([])
         .DoctrineFolders => .DoctrineFolders([])
         .DoctrineTracks => .DoctrineTracks([])
@@ -2152,7 +2158,6 @@ pub fn TableRows.empty(table: Table) -> TableRows {
         .TemperatureContent => .TemperatureContent([])
         .CountryEquipmentModules => .CountryEquipmentModules([])
         .EquipmentAvailability => .EquipmentAvailability([])
-        _ => no_rows(table)
     }
 }
 
@@ -2508,6 +2513,8 @@ pub fn TableRows.table(rows: TableRows) -> Table {
         .DesignCountryTemplates(_) => .DesignCountryTemplates
         .DesignObserverContext(_) => .DesignObserverContext
         .DesignOrganisationLiveness(_) => .DesignOrganisationLiveness
+        .DivisionHistory(_) => .DivisionHistory
+        .DivisionPanelSources(_) => .DivisionPanelSources
         .DivisionPanelStats(_) => .DivisionPanelStats
         .DoctrineFolders(_) => .DoctrineFolders
         .DoctrineTracks(_) => .DoctrineTracks
@@ -3046,6 +3053,8 @@ pub fn TableRows.len(rows: TableRows) -> u64 {
         .DesignCountryTemplates(held) => held.len()
         .DesignObserverContext(held) => held.len()
         .DesignOrganisationLiveness(held) => held.len()
+        .DivisionHistory(held) => held.len()
+        .DivisionPanelSources(held) => held.len()
         .DivisionPanelStats(held) => held.len()
         .DoctrineFolders(held) => held.len()
         .DoctrineTracks(held) => held.len()
@@ -3585,6 +3594,8 @@ pub fn TableRows.check(rows: TableRows) fails { record.Invalid } {
         .DesignCountryTemplates(held) => record.rows.check_rows(held)?
         .DesignObserverContext(held) => record.rows.check_rows(held)?
         .DesignOrganisationLiveness(held) => record.rows.check_rows(held)?
+        .DivisionHistory(held) => record.rows.check_rows(held)?
+        .DivisionPanelSources(held) => record.rows.check_rows(held)?
         .DivisionPanelStats(held) => record.rows.check_rows(held)?
         .DoctrineFolders(held) => record.rows.check_rows(held)?
         .DoctrineTracks(held) => record.rows.check_rows(held)?
@@ -4124,6 +4135,8 @@ pub fn TableRows.round(move rows: TableRows) -> TableRows fails { record.Invalid
         .DesignCountryTemplates(held) => .DesignCountryTemplates(rounded(move held)?)
         .DesignObserverContext(held) => .DesignObserverContext(rounded(move held)?)
         .DesignOrganisationLiveness(held) => .DesignOrganisationLiveness(rounded(move held)?)
+        .DivisionHistory(held) => .DivisionHistory(rounded(move held)?)
+        .DivisionPanelSources(held) => .DivisionPanelSources(rounded(move held)?)
         .DivisionPanelStats(held) => .DivisionPanelStats(rounded(move held)?)
         .DoctrineFolders(held) => .DoctrineFolders(rounded(move held)?)
         .DoctrineTracks(held) => .DoctrineTracks(rounded(move held)?)
@@ -4662,6 +4675,8 @@ pub fn TableRows.put(rows: TableRows, mut out: std.bytes.Bytes) fails { record.I
         .DesignCountryTemplates(held) => record.rows.put_rows(held, mut out)?
         .DesignObserverContext(held) => record.rows.put_rows(held, mut out)?
         .DesignOrganisationLiveness(held) => record.rows.put_rows(held, mut out)?
+        .DivisionHistory(held) => record.rows.put_rows(held, mut out)?
+        .DivisionPanelSources(held) => record.rows.put_rows(held, mut out)?
         .DivisionPanelStats(held) => record.rows.put_rows(held, mut out)?
         .DoctrineFolders(held) => record.rows.put_rows(held, mut out)?
         .DoctrineTracks(held) => record.rows.put_rows(held, mut out)?
@@ -5200,6 +5215,8 @@ pub fn TableRows.take(table: Table, count: u64, bytes: [u8], mut at: u64) -> Tab
         .DesignCountryTemplates => .DesignCountryTemplates(record.rows.take_rows(count, bytes, mut at)?)
         .DesignObserverContext => .DesignObserverContext(record.rows.take_rows(count, bytes, mut at)?)
         .DesignOrganisationLiveness => .DesignOrganisationLiveness(record.rows.take_rows(count, bytes, mut at)?)
+        .DivisionHistory => .DivisionHistory(record.rows.take_rows(count, bytes, mut at)?)
+        .DivisionPanelSources => .DivisionPanelSources(record.rows.take_rows(count, bytes, mut at)?)
         .DivisionPanelStats => .DivisionPanelStats(record.rows.take_rows(count, bytes, mut at)?)
         .DoctrineFolders => .DoctrineFolders(record.rows.take_rows(count, bytes, mut at)?)
         .DoctrineTracks => .DoctrineTracks(record.rows.take_rows(count, bytes, mut at)?)
@@ -5383,7 +5400,6 @@ pub fn TableRows.take(table: Table, count: u64, bytes: [u8], mut at: u64) -> Tab
         .TemperatureContent => .TemperatureContent(record.rows.take_rows(count, bytes, mut at)?)
         .CountryEquipmentModules => .CountryEquipmentModules(record.rows.take_rows(count, bytes, mut at)?)
         .EquipmentAvailability => .EquipmentAvailability(record.rows.take_rows(count, bytes, mut at)?)
-        _ => no_rows(table)
     }
 }
 
@@ -5740,6 +5756,8 @@ pub fn TableRows.put_changes_from(rows: TableRows, old: TableRows, mut out: std.
         .DesignCountryTemplates(held) => if old is .DesignCountryTemplates(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
         .DesignObserverContext(held) => if old is .DesignObserverContext(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
         .DesignOrganisationLiveness(held) => if old is .DesignOrganisationLiveness(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .DivisionHistory(held) => if old is .DivisionHistory(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .DivisionPanelSources(held) => if old is .DivisionPanelSources(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
         .DivisionPanelStats(held) => if old is .DivisionPanelStats(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
         .DoctrineFolders(held) => if old is .DoctrineFolders(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
         .DoctrineTracks(held) => if old is .DoctrineTracks(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
@@ -6278,6 +6296,8 @@ pub fn TableRows.take_changes_onto(move old: TableRows, bytes: [u8], mut at: u64
         .DesignCountryTemplates(held) => .DesignCountryTemplates(record.rows.take_changes_onto(move held, bytes, mut at)?)
         .DesignObserverContext(held) => .DesignObserverContext(record.rows.take_changes_onto(move held, bytes, mut at)?)
         .DesignOrganisationLiveness(held) => .DesignOrganisationLiveness(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .DivisionHistory(held) => .DivisionHistory(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .DivisionPanelSources(held) => .DivisionPanelSources(record.rows.take_changes_onto(move held, bytes, mut at)?)
         .DivisionPanelStats(held) => .DivisionPanelStats(record.rows.take_changes_onto(move held, bytes, mut at)?)
         .DoctrineFolders(held) => .DoctrineFolders(record.rows.take_changes_onto(move held, bytes, mut at)?)
         .DoctrineTracks(held) => .DoctrineTracks(record.rows.take_changes_onto(move held, bytes, mut at)?)
@@ -6817,6 +6837,8 @@ pub fn TableRows.put_cells(rows: TableRows, row: u64, mask: u64, mut cells: reco
         .DesignCountryTemplates(held) => cells_of(held, row, mask, mut cells)?
         .DesignObserverContext(held) => cells_of(held, row, mask, mut cells)?
         .DesignOrganisationLiveness(held) => cells_of(held, row, mask, mut cells)?
+        .DivisionHistory(held) => cells_of(held, row, mask, mut cells)?
+        .DivisionPanelSources(held) => cells_of(held, row, mask, mut cells)?
         .DivisionPanelStats(held) => cells_of(held, row, mask, mut cells)?
         .DoctrineFolders(held) => cells_of(held, row, mask, mut cells)?
         .DoctrineTracks(held) => cells_of(held, row, mask, mut cells)?
@@ -7356,6 +7378,8 @@ pub fn TableRows.push_from_cells(move rows: TableRows, key: uint.U128, mask: u64
         .DesignCountryTemplates(held) => .DesignCountryTemplates(with_row(move held, key, mask, cells)?)
         .DesignObserverContext(held) => .DesignObserverContext(with_row(move held, key, mask, cells)?)
         .DesignOrganisationLiveness(held) => .DesignOrganisationLiveness(with_row(move held, key, mask, cells)?)
+        .DivisionHistory(held) => .DivisionHistory(with_row(move held, key, mask, cells)?)
+        .DivisionPanelSources(held) => .DivisionPanelSources(with_row(move held, key, mask, cells)?)
         .DivisionPanelStats(held) => .DivisionPanelStats(with_row(move held, key, mask, cells)?)
         .DoctrineFolders(held) => .DoctrineFolders(with_row(move held, key, mask, cells)?)
         .DoctrineTracks(held) => .DoctrineTracks(with_row(move held, key, mask, cells)?)
@@ -7559,9 +7583,3 @@ priv fn with_row<T: record.rows.Row>(move rows: Vec<T>, key: uint.U128, mask: u6
 
 @cold
 priv fn other_table() -> bool fails { record.Invalid } { fail record.Invalid { why: "table rows have different types" } }
-
-/// The structs of these rows are not written yet.
-priv fn no_rows<T>(table: Table) -> T {
-    assert false
-    no_rows(table)
-}

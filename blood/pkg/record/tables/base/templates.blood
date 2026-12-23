@@ -1,0 +1,16 @@
+/// Asking a division template's grid.
+namespace record.tables.base
+
+/// The battalion at a place of the grid. The game counts column by column, in 16 bits.
+@overflow(wrap)
+pub fn TemplateGrid.cell(grid: TemplateGrid, column: i16, row: i16) -> Option<TemplateCell> {
+    let place = grid.rows.to_i16() * column + row
+    if place < 0 || place.to_u64() >= grid.cells.len() { .None } else { .Some(grid.cells[place.to_u64()].clone()) }
+}
+
+/// The battalions that a division is heard and seen by: those of its line, then its support, without empty places.
+pub fn TemplateGrids.ambience_slots(grids: TemplateGrids) -> Vec<TemplateSubunit> {
+    let slots = [slot.clone() for slot in grids.regiments if slot.token != 0]
+    for slot in grids.support { if slot.token != 0 { slots.push(slot.clone()) } }
+    slots
+}

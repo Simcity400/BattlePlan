@@ -1,0 +1,215 @@
+/// Which tables are read at which hours, which a map recording leaves out, and which nobody records any more.
+namespace record.tables
+
+/// The hours of the day at which some daily tables are read, for those who ask by name.
+pub const COMMANDER_PROGRESS_HOUR: u32 = 12
+pub const COMBAT_LOG_NUMERIC_HOUR: u32 = 6
+pub const DIVISION_STATUS_DAILY_HOUR: u32 = 18
+
+/// A slow table is read once in this many hours.
+pub const STAGGER_PERIOD: i32 = 24
+pub const SKIPPED_REASON: str = "staggered off-hours; carry forward"
+pub const STAGGER_LIMITATION: str = "refreshed on its scheduled slot; off-slot hours hold the last refresh"
+pub const NOT_IN_SESSION: str = "is not in this session of the recording"
+pub const GAME_SCORE_DISABLED_REASON: str = "game score capture disabled at attachment"
+
+/// How often the collector reads a table.
+@derive(Copy, Eq)
+pub enum Cadence {
+    Hourly
+    /// Once a day, at this hour.
+    Daily(u32)
+    /// Every hour the rows of one owner in 24.
+    Sliced
+    /// Once a session.
+    Static
+}
+
+pub fn Table.cadence(table: Table) -> Cadence {
+    match table {
+        .AvailableAdvisors | .SupplyNodes | .TrainInventory | .ResearchInputs | .ResearchAppliedBonuses | .ResearchModifiers | .RaidAirSites
+            | .TradeRoutes | .StateCores | .StateResourceInputs | .StateResources | .StateDynamicModifiers | .CountryBuildingResources
+            | .ResearchTechnologies | .TechnologyDefinitions | .AirCountryRelations | .AirNavalPatrolHistories | .CountryStabilityInputs
+            | .CountryStabilityLines | .NavalMissionCountries | .NavalMissionCommanders | .RelationOpinions | .RelationTuples | .CombatLogEquipment
+            | .Projects | .ProjectHistory | .Focus | .CompletedFocuses => .Sliced
+        .LexicalTokens | .AirSortieModifierMetadata | .ModifierDefinitions | .StrategicRegionWeights => .Static
+        .CountryPowerDaily | .CountryPowerDailyCosts | .CountryIntel | .LogisticsEquipment | .EquipmentAvailability | .NavalSupremacy
+            | .IntelNetworks | .IntelNetworkSummaries => .Daily(0)
+        .DivisionEquipment | .ArmyUpgradeGroups | .ArmyUpgradeRequests | .ArmyUpgradeDeliveries | .ArmyUpgradeProduced => .Daily(2)
+        .StateBaseResources | .BuildingConstruction | .RailwayConstruction | .ConstructionLineOutput | .OccupationSettings | .StateOccupationLaws
+            | .StateGarrisons | .StateAssignedManpower | .CountryOccupationReserveManpower | .CountryCollaboration => .Daily(3)
+        .ProjectPrograms | .ProjectBreakthroughs | .ScientistDaily => .Daily(4)
+        .AirStatistics => .Daily(5)
+        .DecisionCounts | .Decisions | .DecisionRandomItems => .Daily(6)
+        .ProductionLines | .CountryProductionModifiers | .ProductionLineModifiers | .IndustrialOrganisations | .IndustrialOrganisationHistory
+            | .IndustrialOrganisationDetails | .IndustrialOrganisationPolicies | .ProductionLineOutput | .ProductionLineConversions
+            | .RocketProductionOutput | .Stockpiles | .ProductionLicenses | .DeploymentConveyors | .DeploymentLines | .DeploymentManpower
+            | .DeploymentEquipment | .ProductionLicenseRecords => .Daily(8)
+        .ResearchSlots => .Daily(11)
+        .UnitLeaderTraitExperience => .Daily(COMMANDER_PROGRESS_HOUR)
+        .LandTheatreGroups | .LandTheatreMembers | .AirTheatres | .AirTheatreGroups | .AirTheatreMembers => .Daily(13)
+        .StateBuildingInputs => .Daily(14)
+        .OperativeMemberships | .CapturedOperativeReferences | .WingCumulative => .Daily(16)
+        .CountryFuel | .CountryFuelConsumers | .FuelDemandParts | .FuelAwardRecipients | .CountryExperience | .HubMotorization | .DisruptedSupply
+            | .ForeignHomebases | .PurchaseContracts => .Daily(17)
+        .PreferredTactics => .Daily(18)
+        .SunkShips => .Daily(19)
+        .OperationTokens => .Daily(20)
+        .AirAces | .PeaceConferences => .Daily(21)
+        .IncomingDiplomaticActions | .TechSharingGroups | .TechSharingMembers | .VariantDefinitions | .VariantModules | .VariantStats
+            | .VariantUpgrades | .AvailableEquipmentVariants | .CountryUnitBonuses | .SubunitDesigns => .Daily(22)
+        .SunkConvoys | .LendLeaseEquipment => .Daily(23)
+        _ => .Hourly
+    }
+}
+
+/// The slice that the rows of an owner belong to.
+pub fn slice_of(owner: u32) -> u32 { owner % 24 }
+
+pub fn slice_active(owner: u32, hour: i32, force_full: bool) -> bool { force_full || slice_of(owner) == game.number.rem_euclid_i32(hour, STAGGER_PERIOD).to_u32() }
+
+pub fn Cadence.is_refresh(cadence: Cadence, hour: i32) -> bool {
+    match cadence {
+        .Hourly | .Sliced => true
+        .Daily(slot) => game.number.rem_euclid_i32(hour, STAGGER_PERIOD) == slot.to_i32()
+        .Static => false
+    }
+}
+
+pub fn Table.is_refresh(table: Table, hour: i32) -> bool { table.cadence().is_refresh(hour) }
+
+/// The hour of the day at which a daily table is read.
+pub fn Table.refresh_slot(table: Table) -> Option<u32> { if table.cadence() is .Daily(slot) { .Some(slot) } else { .None } }
+
+pub fn Table.is_sliced(table: Table) -> bool { table.cadence() == .Sliced }
+
+/// Not read at every hour: an hour between holds what the last read found.
+pub fn Table.is_staggered(table: Table) -> bool { table.cadence() is .Daily(_) | .Static }
+
+pub fn Table.should_walk(table: Table, hour: i32, force_full: bool) -> bool { !table.is_retired() && (force_full || table.is_refresh(hour)) }
+
+pub fn Cadence.text(cadence: Cadence) -> str {
+    match cadence {
+        .Hourly => "hourly"
+        .Sliced => "one owner slice per hour, merged into the held table"
+        .Daily(slot) => "H%24==$slot"
+        .Static => "static"
+    }
+}
+
+/// Whether a recording of this mode keeps the table.
+pub fn Table.is_recorded_in(table: Table, mode: record.file.CaptureMode) -> bool { if mode == .Full { table != .DivisionModelInputs } else { table.is_in_map_recording() } }
+
+/// What a map recording leaves out, for people.
+pub const MAP_OMITS: str = "division names, organisation and strength (counters and battle windows show none), land counters' supply, attrition, dig-in and order glyphs, division details, fog of war, supply, fronts and plans, raids, some hover details, most map modes and every dashboard"
+
+priv fn Table.is_in_map_recording(table: Table) -> bool {
+    table is
+        .Campaign | .Clock | .Players | .LocalPlayer | .LandUnitOrder | .HumanControllers | .SimulationFeatures | .LexicalTokens | .Countries
+            | .CountryLinks | .Provinces | .States | .StateFlags | .CountryAppearance | .ReservedCountryNaming | .BorderConflicts | .Divisions
+            | .DivisionCensus | .ProvinceUnitOrder | .DivisionMovement | .ArmyIconInputs | .Subjects | .DivisionTemplateIcons | .DivisionTemplates
+            | .CountryTemplateState | .DivisionModelInputs | .DivisionEquipment | .NewDivisionEquipment | .CountryLocalSubunits | .VariantUpgrades
+            | .AvailableEquipmentVariants | .Factions | .ArmyOrders | .ArmyOrderPlans | .OrdersGroupPlans | .OrdersGroupCounterInputs
+            | .ActiveAbilities | .LeaderPortraits | .LeaderPortraitPaths | .CharacterPortraits | .RailwayGunCounterInputs | .RailCooldowns
+            | .FactionMembers | .FactionTheatres | .RelationLinks | .WarRelations | .CountryWars | .VolunteerHosts | .SentVolunteers
+            | .CountryCivilWars | .LandCombats | .LandCombatSides | .CombatEngagementRefreshes | .NavalCombats | .NavalResults | .NavalResultMembers
+            | .NavalResultCountries | .NavalCombatResultDetails | .AirBases | .AirBaseRegistrations | .AirWings | .WingEquipment
+            | .VariantDefinitions | .StateBuildings | .ProvinceBuildings | .StateBuildingInputs | .AirRegionalMissions | .AirReferenceWitnesses
+            | .AirMissionInputs | .AirRegionCombat | .AirGroundCrews | .AirSortieBaseCountries | .AirSortieModifiers | .AirSortieSpecialBases
+            | .AirSortieModifierMetadata | .RaidAirScores | .RaidCountryInputs | .AceRangeInputs | .CountryCommandPower | .RaidAirSites
+            | .NavalRegionalMines | .AirCountryRelations | .NavalAccidentReports | .Capitulation | .CountryIntel | .AirDailyRoster | .NuclearStrikes
+            | .MapEvents | .AirNavalPatrolCombats | .AirNavalPatrolHistories | .AirTransferInputs | .TradeRoutes | .ConvoyClients
+            | .RegionalConvoyEfficiency | .StrategicRegionWeights | .ResourceExchanges | .ResourceOrigins | .NavalSupremacy | .FacilityMapFlags
+            | .StateCores | .RadarCoverage | .TaskForceMapMotion | .TaskForces | .Ships | .ShipModels | .Fleets | .TaskForceCounterInputs
+            | .FleetCounterInputs | .NavalBases | .NavalRepairBases | .NavalRepairQueue | .TaskForceMissions | .NavalMissionLedgers
+            | .NavalMissionTaskForces | .NavalMissionCountries | .NavalMissionCommanders | .SliceReads | .CountryGameScoreInputs | .WeatherProvinces
+            | .WeatherRegions | .NavalProvinceCombats | .NavalCombatTransfers | .NavalTransferUnits | .LandCombatDetails | .LandCombatDivisions
+            | .LandCombatModifiers | .LandCombatDivisionModifiers | .ReserveModifierTrees | .CountryTacticUnlocks | .OrdersGroups | .RelationTuples
+            | .NavalCombatDetails | .NavalCombatShips | .NavalCombatParticipants | .NavalCombatAirBaseWingHandles | .NavalModifierTrees
+            | .CountryCounterInputs | .Politics | .PoliticalParties | .Autonomy | .ProvinceNames | .UnitLeaders | .UnitLeaderTraits | .Characters
+            | .CharacterRoleTraits | .ModifierDefinitions
+}
+
+/// Tables that recordings may still hold and that nobody fills any more.
+pub fn Table.is_retired(table: Table) -> bool {
+    table is
+        .NavalMineLevels | .DivisionEtaInputs | .AttritionModifierBreakdowns | .ReservedNearestNavies | .ReservedNearestBases
+            | .ReserveModifierBreakdowns | .NavalModifierBreakdowns | .OwnedWargoals | .AirRegionHistory | .AirRegionDamage | .TransportNavies
+            | .TransportLedgers | .TransportReceivers | .TransportSearchRegions | .TransportSpottingOwners | .TransportSpottingRegions
+            | .TransportAirRoots | .TransportAirRegions | .TransportRiskShips | .PowerSpendTotals
+}
+
+pub fn Table.retired_refusal(table: Table) -> Option<str> { if table.is_retired() { .Some("${table.name()} is retired and no longer recorded") } else { .None } }
+
+/// Tables of which the recorder keeps one copy and not one for each hour.
+pub fn Table.is_stored_once(table: Table) -> bool { table is .DivisionStatus | .DivisionPanelStats | .DivisionMovement | .LandCombatDivisions | .LandCombatDivisionModifiers }
+
+/// Tables with packets that say at which hour they were read.
+pub fn Table.holds_packet_hours(table: Table) -> bool {
+    table is .DivisionMovement | .CountryCounterInputs | .ReservedCountryNaming | .TaskForceCounterInputs | .TaskForceMapMotion | .RailwayGunCounterInputs
+        | .SimulationFeatures | .RelationLinks | .CountryWars | .DivisionTemplateIcons
+}
+
+/// Tables that one older table was split into.
+pub fn Table.is_transport_part(table: Table) -> bool {
+    table is .TransportNavies | .TransportLedgers | .TransportReceivers | .TransportSearchRegions | .TransportSpottingOwners | .TransportSpottingRegions
+        | .TransportAirRoots | .TransportAirRegions | .TransportRiskShips
+}
+
+/// A column, or a part of one, that nobody fills any more.
+pub struct RetiredField { pub table: Table, pub column: u64, pub name: str }
+
+pub const RETIRED_FIELDS: [RetiredField; 52] = [
+    RetiredField { table: .Provinces, column: 8, name: "selected_areas" }
+    RetiredField { table: .Players, column: 2, name: "user" }
+    RetiredField { table: .DivisionLandInputs, column: 1, name: "received_supply" }
+    RetiredField { table: .DivisionLandInputs, column: 2, name: "maximum_grace" }
+    RetiredField { table: .DivisionLandInputs, column: 3, name: "remaining_grace" }
+    RetiredField { table: .CountryAppearance, column: 21, name: "transport_convoys" }
+    RetiredField { table: .CountryCounterInputs, column: 13, name: "movement" }
+    RetiredField { table: .RailwayGunCounterInputs, column: 29, name: "transport" }
+    RetiredField { table: .AirBaseRegistrations, column: 3, name: "transport_planes" }
+    RetiredField { table: .ReservedCountryNaming, column: 15, name: "movement" }
+    RetiredField { table: .ReservedCountryNaming, column: 21, name: "raw_country_observations" }
+    RetiredField { table: .ReservedCountryNaming, column: 22, name: "transport_mission_inputs" }
+    RetiredField { table: .LandCombatModifiers, column: 1, name: "divisions" }
+    RetiredField { table: .LandCombatDetails, column: 7, name: "sides.anti_air_attack" }
+    RetiredField { table: .LandCombatDetails, column: 7, name: "sides.damage[2..6]" }
+    RetiredField { table: .LandCombatDetails, column: 7, name: "sides.commander_experience" }
+    RetiredField { table: .LandCombatDetails, column: 7, name: "sides.commander_description_token" }
+    RetiredField { table: .LandCombatDetails, column: 7, name: "sides.timed_traits" }
+    RetiredField { table: .LandCombatDetails, column: 7, name: "sides.learning_traits" }
+    RetiredField { table: .LandCombatProgress, column: 0, name: "attacker_progress" }
+    RetiredField { table: .LandCombatProgress, column: 1, name: "defender_progress" }
+    RetiredField { table: .LandCombatProgress, column: 2, name: "direction_attacker" }
+    RetiredField { table: .LandCombatProgress, column: 3, name: "direction_province" }
+    RetiredField { table: .ShipModels, column: 7, name: "strike" }
+    RetiredField { table: .CountryFuel, column: 2, name: "gain_raw" }
+    RetiredField { table: .CountryFuel, column: 3, name: "cost_raw" }
+    RetiredField { table: .CountryFuel, column: 4, name: "gain_from_states_raw" }
+    RetiredField { table: .CountryFuel, column: 6, name: "lend_lease_consumption_raw" }
+    RetiredField { table: .CountryFuel, column: 7, name: "gain_per_oil_raw" }
+    RetiredField { table: .CountryFuel, column: 8, name: "history_index" }
+    RetiredField { table: .CountryFuel, column: 9, name: "remaining_hours" }
+    RetiredField { table: .CountryFuel, column: 13, name: "ring_requested_0_raw" }
+    RetiredField { table: .CountryFuel, column: 14, name: "ring_requested_1_raw" }
+    RetiredField { table: .CountryFuel, column: 15, name: "ring_requested_2_raw" }
+    RetiredField { table: .CountryFuel, column: 20, name: "awards" }
+    RetiredField { table: .Politics, column: 1, name: "election_frequency" }
+    RetiredField { table: .Politics, column: 2, name: "elections_allowed" }
+    RetiredField { table: .Capitulation, column: 2, name: "last_surrender_hour" }
+    RetiredField { table: .Capitulation, column: 3, name: "faction_join_hour" }
+    RetiredField { table: .Capitulation, column: 4, name: "legitimacy_raw" }
+    RetiredField { table: .Capitulation, column: 5, name: "exile_army_leaders" }
+    RetiredField { table: .ProductionLines, column: 8, name: "produced_raw" }
+    RetiredField { table: .ProductionLineOutput, column: 4, name: "mio_credit" }
+    RetiredField { table: .ProductionLineOutput, column: 10, name: "instant_raw" }
+    RetiredField { table: .ProductionLineModifiers, column: 7, name: "conversion" }
+    RetiredField { table: .InvasionPreparations, column: 9, name: "zero_war_present" }
+    RetiredField { table: .InvasionPreparations, column: 10, name: "zero_war_retired" }
+    RetiredField { table: .InvasionPreparations, column: 11, name: "zero_co_belligerent" }
+    RetiredField { table: .InvasionPreparations, column: 12, name: "co_belligerents" }
+    RetiredField { table: .CountryMarket, column: 4, name: "auto_accept_market_access" }
+    RetiredField { table: .CountryMarket, column: 6, name: "auto_accept_purchase" }
+    RetiredField { table: .CountryPowerChanges, column: 5, name: "balance_after_raw" }
+]
