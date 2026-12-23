@@ -26,7 +26,8 @@ import blood
 
 FAULTS = blood.TREE / "toolchain" / "faults"
 REFUSAL = re.compile(r"^\[\w+\] (?:rejected|unsupported) (\w+).*? at src/(\w+\.blood):(\d+):", re.M)
-CASE = re.compile(r"^pub fn (\w+)\(\) -> ([^{]+?) \{", re.M)
+CASE = re.compile(r"^pub fn (\w+)\(\) -> ([^{]+?) (?:needs \{ (\w+) \} )?\{", re.M)
+VARYING = re.compile(r"\d+(?= MiB)|(?<=resident )\d+")
 SHOWN = {"str": "{}", "(Four, u64)": '{{ let r = {}; "${{r.0.x}} ${{r.1}}" }}'}
 PROGRAM = """namespace {name}.run
 
@@ -88,9 +89,10 @@ def write_program(work):
     want = dict(line.split(" ", 1) for line in (work / "want.txt").read_text(encoding="utf-8").splitlines())
     rows = []
     for path in sorted((work / "src").glob("*.blood")):
-        for name, kind in CASE.findall(path.read_text(encoding="utf-8")):
+        for name, kind, service in CASE.findall(path.read_text(encoding="utf-8")):
             shown = SHOWN.get(kind, '"${{{}}}"').format(f"{work.name}.{name}()")
-            rows.append(f'    row(mut out, "{name}", {shown}, "{want.get(name, "?")}")')
+            row = f'row(mut out, "{name}", {shown}, "{want.get(name, "?")}")'
+            rows.append(f"    provide {{ {work.name}.{service} }} {{ {row} }}" if service else f"    {row}")
     (work / "src" / "run.blood").write_text(PROGRAM.format(name=work.name, rows="\n".join(rows)), encoding="utf-8", newline="\n")
 
 
@@ -111,7 +113,7 @@ def ran(work, program, **environment):
         done = subprocess.run([str(program), *line.partition("#")[0].split()], cwd=place, env={**os.environ, **environment}, capture_output=True,
                               encoding="utf-8", errors="replace", timeout=600)
         out += [f"run {line}"] if line else []
-        out += [*re.sub(r"\d+ MiB", "some MiB", done.stdout).splitlines(), f"exit {done.returncode if done.returncode < 256 else hex(done.returncode)}"]
+        out += [*VARYING.sub("some", done.stdout).splitlines(), f"exit {done.returncode if done.returncode < 256 else hex(done.returncode)}"]
     return out
 
 
@@ -153,9 +155,11 @@ def main():
         elif said != expected:
             failed.append(folder.name)
             print(*difflib.unified_diff(expected.splitlines(), said.splitlines(), f"{folder.name}/expected.txt", "this compiler", n=0, lineterm=""), sep="\n")
-        counts = {word: len(re.findall(rf"^{word}\b", said, re.M)) for word in ("ok", "refused", "WRONG")}
-        print(f"{folder.name}: {', '.join(f'{count} {word}' for word, count in counts.items() if count) or 'no cases of its own'}"
-              f"{', NOT AS EXPECTED' if folder.name in failed else ''}", flush=True)
+        counts = ", ".join(f"{len(re.findall(rf'^{word}', said, re.M))} {word}" for word in ("refused", "WRONG"))
+        print(f"{folder.name}: {len(said.splitlines())} lines{', NOT AS EXPECTED' if folder.name in failed else ''}; {counts}", flush=True)
+    if not failed and not asked.names:
+        blood.accepted().parent.mkdir(parents=True, exist_ok=True)
+        blood.accepted().touch()
     return 1 if failed else 0
 
 

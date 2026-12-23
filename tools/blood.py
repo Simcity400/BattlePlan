@@ -203,7 +203,7 @@ def warm():
     copy = store.with_name(".blood-copy")
     shutil.rmtree(copy, ignore_errors=True)
     try:
-        shutil.copytree(Path(donor) / "blood" / ".blood", copy, ignore=shutil.ignore_patterns("*.lock", "owner", "owner.info"))
+        shutil.copytree(Path(donor) / "blood" / ".blood", copy)
     except OSError:
         return f"starts cold: the store of {donor} is in use and could not be copied"
     copy.rename(store)
@@ -221,7 +221,7 @@ def setup(arguments):
         raise Refused(f"This computer lacks {', '.join(missing)}")
     if not (TREE / ".blood").is_dir():
         scratch.require_free(ROOT, FREE_FLOOR)
-    print(f"compiler: {install(source)}")
+    print(f"compiler: {install(source)}", flush=True)
     print(f"{ROOT.name}: {warm()}")
     return 0
 
@@ -312,18 +312,10 @@ def stubs():
 
 
 def accepted():
-    """The file that says this compiler passed this acceptance test. The answer is kept: neither changes between two pins."""
+    """The file that says this compiler passed this acceptance test, which takes long and is run once for each pin."""
     files = sorted(path for path in (TREE / "toolchain" / "faults").rglob("*") if path.is_file())
     parts = [pinned()[0]["toolchain"], *(f"{path.relative_to(TREE).as_posix()} {sha256(path)}" for path in files)]
     return shared() / "accepted" / hashlib.sha256("\n".join(parts).encode()).hexdigest()
-
-
-def accept():
-    if code := hook("accept", []):
-        return code
-    accepted().parent.mkdir(parents=True, exist_ok=True)
-    accepted().touch()
-    return 0
 
 
 def ci(arguments):
@@ -331,14 +323,15 @@ def ci(arguments):
     parser = argparse.ArgumentParser(prog="python tools/blood.py ci")
     parser.add_argument("--base", default="origin/main", help="what the change is compared with (default origin/main)")
     base = parser.parse_args(arguments).base
-    steps = [("text and tools", lambda: subprocess.call([sys.executable, "tools/ci.py", "check", "--base", base], cwd=ROOT)),
+    steps = [("text", lambda: subprocess.call([sys.executable, "tools/ci.py", "check", "--base", base], cwd=ROOT)),
+             ("tool tests", lambda: subprocess.call([sys.executable, "tools/test-python.py"], cwd=ROOT)),
              ("stubs", stubs),
              ("check", lambda: compiler("check", [])),
              *((f"lint {folder}", lambda folder=folder: compiler("lint", [folder])) for folder in packages()),
              *((f"test {folder}", lambda folder=folder: compiler("test", [folder], BLOOD_CPU="generic")) for folder in packages(tests=True)),
              *((f"build {name}", lambda name=name: build([name])) for name in PROGRAMS if (TREE / "apps" / name / "package.blood").is_file()),
              *((name, lambda name=name: hook(name, [])) for name in ("refused", "faults", "e2e") if (ROOT / "tools" / "blood" / f"{name}.py").is_file()),
-             *([] if accepted().is_file() else [("accept", accept)])]
+             *([] if accepted().is_file() else [("accept", lambda: hook("accept", []))])]
     with ticket(["heavy"], "ci"):
         for at, (name, step) in enumerate(steps):
             print(f"== {name}", flush=True)

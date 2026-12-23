@@ -12,10 +12,12 @@ from unittest import mock
 
 import blood
 import accept
+import machine
 import tickets
 
 HERE = Path(__file__).resolve()
 ROOM = {"heavy": 1, "card": 2, "game": 1}
+state, held = machine.game_lock, machine.GameLock
 
 
 def until(ready):
@@ -145,6 +147,17 @@ class Tickets(Shared):
             self.holds(kind)
             self.done(kind, process)
 
+    @unittest.skipUnless(os.name == "nt", "the game runs on Windows")
+    def test_the_game_lock_is_held_until_everything_the_command_started_has_ended(self):
+        lock, ended = self.folder / "lock" / "game", self.folder / "ended"
+        late = f"import time, pathlib; time.sleep(1); pathlib.Path({str(ended)!r}).write_text(str(pathlib.Path({str(lock)!r}).is_dir()))"
+        with mock.patch.object(machine, "game_lock", lambda path=lock: state(path=path)), mock.patch.object(machine, "GameLock", lambda: held(path=lock)), \
+                contextlib.redirect_stderr(io.StringIO()):
+            with take(self.folder, ["game"], "K7"), tickets.game_lock():
+                code = tickets.run([sys.executable, "-c", f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {late!r}]); sys.exit(9)"],
+                                   dict(os.environ), everything=True)
+        self.assertEqual((code, ended.read_text(), lock.exists()), (9, "True", False))
+
     def test_a_long_wait_is_told_again(self):
         said = io.StringIO()
         with mock.patch.object(tickets.time, "monotonic", side_effect=[0, 0, 30, 61, 90, 125]), contextlib.redirect_stderr(said):
@@ -260,14 +273,13 @@ class Tool(Shared):
         self.assertIn("names no worktree with a store", blood.warm())
         donor = self.folder / "donor"
         self.write(donor / "blood" / ".blood" / "store-main" / "k2" / "journal")
-        self.write(donor / "blood" / ".blood" / "store-main" / "k2" / "owner.info")
         blood.write_json(blood.shared() / "settings.json", {"warm": str(donor)})
         with mock.patch.object(blood, "compiler", return_value=2):
             self.assertIn("did not open the copied store", blood.warm())
         self.assertFalse((self.tree / ".blood").exists())
         with mock.patch.object(blood, "compiler", return_value=1):
             self.assertIn("starts warm", blood.warm())
-        self.assertEqual([path.name for path in (self.tree / ".blood" / "store-main" / "k2").iterdir()], ["journal"])
+        self.assertTrue((self.tree / ".blood" / "store-main" / "k2" / "journal").is_file())
 
     def test_a_program_is_built_for_an_old_processor_and_searched_for_avx(self):
         self.assertIn("blood/apps/cli is not written yet", self.refusal("build", "cli"))
@@ -276,8 +288,8 @@ class Tool(Shared):
             self.assertEqual(blood.main(["build", "collector", "--dev"]), 1)
         out = str(self.tree / "build" / "dev" / f"collector{blood.LIBRARY}")
         compiler.assert_called_once_with("build", ["collector_app", "--emit", "cdylib", "--dev", "-o", out], BLOOD_CPU="generic")
-        wide = [line for line in (b"140001000:      \tvaddps\t%ymm1, %ymm2, %ymm3", b"140001004:      \tvmovd\t%eax, %xmm0", b"140001008:      \tvzeroupper",
-                                  b"14000100b:      \taddps\t%xmm1, %xmm2", b"14000100e:      \tverr\t%ax") if blood.WIDE.search(line)]
+        wide = [line for line in (b"0:      \tvaddps\t%ymm1, %ymm2, %ymm3", b"4:      \tvmovd\t%eax, %xmm0", b"8:      \tvzeroupper",
+                                  b"b:      \taddps\t%xmm1, %xmm2", b"e:      \tverr\t%ax") if blood.WIDE.search(line)]
         self.assertEqual(len(wide), 3)
 
     def test_ci_goes_from_cheap_to_dear_and_stops_at_the_first_failure(self):
@@ -302,6 +314,7 @@ class Tool(Shared):
         (self.tree / "pkg" / "game" / "number" / "sum_tests.blood").unlink()
         code, _, hooks = ci()
         self.assertEqual((code, hooks), (0, [mock.call("accept", [])]))
+        self.write(blood.accepted())
         self.assertEqual(ci()[2], [], "the same compiler and the same test: the answer is kept")
         self.write(self.tree / "toolchain" / "faults" / "order" / "want.txt")
         self.assertEqual(ci()[2], [mock.call("accept", [])])
