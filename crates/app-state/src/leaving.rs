@@ -192,7 +192,7 @@ pub(crate) const RESTART_QUESTION: &str = "Restart to update?";
 pub(crate) const RESTART_DETAIL: &str = "BattlePlan and BattlePlan Recorder close, update and reopen.";
 pub const RESTART: &str = "Restart";
 pub const NOT_RESTARTED: &str = "BattlePlan didn’t restart, because it is still busy with";
-pub const RESTART_LATER: &str = "Restart again once that’s done.";
+pub(crate) const RESTART_LATER: &str = "Restart again once that’s done.";
 
 impl Leaving {
     fn decide(&mut self, kind: Leave, now: Unsaved, accepted: Unsaved, mut effects: Vec<LeavingEffect>) -> Outcome<LeavingEffect> {

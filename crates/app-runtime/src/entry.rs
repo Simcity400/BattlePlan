@@ -299,14 +299,14 @@ fn begin() {
     platform::meter::anchor();
 }
 
-pub fn cli() -> ExitCode {
+pub fn cli(args: Vec<OsString>) -> ExitCode {
     engine_heap::return_freed_memory_promptly();
     begin();
-    ended(crate::agent::cli(std::env::args_os().skip(1).collect()))
+    ended(crate::agent::cli(args))
 }
 
 #[cfg(target_os = "linux")]
-pub fn ended(code: u8) -> ExitCode {
+fn ended(code: u8) -> ExitCode {
     use std::io::Write;
     let _ = std::io::stdout().flush();
     // SAFETY: _exit takes a plain number, reads no memory of this process and never returns.
@@ -314,7 +314,7 @@ pub fn ended(code: u8) -> ExitCode {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn ended(code: u8) -> ExitCode {
+fn ended(code: u8) -> ExitCode {
     ExitCode::from(code)
 }
 

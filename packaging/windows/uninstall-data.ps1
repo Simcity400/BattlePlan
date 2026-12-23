@@ -48,9 +48,9 @@ function Clear-Folder([IO.DirectoryInfo]$Folder, [hashtable]$Rules) {
     }
 }
 
-$cutOff = '\.tmp\.[0-9]+\.[0-9]+'
+$cutOff = '\.tmp\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
 $contentFiles = "$cutOff|" + 'content-hashes-v1\.json|content-hashes\.lock|content-hashes-v[23]\.bin(\.[0-9]+\.[0-9]+\.tmp)?|localisation-[\w-]+-(battleplan(-recorder|-cli)?|viewer|replay-desktop)\.(bin|[0-9]+-[0-9]+\.tmp)'
-$savedMapData = @{ '[\w-]+' = @{ MapEntries = '.+\.bin|\.tmp\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)' } }
+$savedMapData = @{ '[\w-]+' = @{ MapEntries = "$cutOff|" + '.+\.bin' } }
 $contentFolders = @{
     'fact-chunks' = @{ Files = "$cutOff|" + '[a-f0-9]{64}(\.[0-9]+\.tmp)?' }
     'form-cache' = @{ Children = @{

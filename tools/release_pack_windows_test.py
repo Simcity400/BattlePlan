@@ -689,7 +689,7 @@ class ReleasePackWindowsTests(unittest.TestCase):
             local / "artwork/banner.png", local / "recorder/saved.battleplan", local / "viewer/map-cache/gui/own.bin",
             stack / "installed-0123456789abcdef/gui/own.bin", stack / "own.txt", stack / "recorded/notes/.tmp.001.002", stack / "installed-none/gui/.tmp.12.3", local / "update-stage/run-17-0/hidden.battleplan", roaming / "settings.json.bak", roaming / "local.battleplan",
             webview / "Local Storage/leveldb/keep.battleplan", webview / "IndexedDB/other/000003.ldb",
-            local / ".tmp.own.3", local / "artwork/.tmp.71", local / "viewer/.tmp.71.3.txt", local / "driver-shaders/own.bin", driver / "own.bin", driver.parent / "own/c448d30a90996f89.bin",
+            local / ".tmp.own.3", local / ".tmp.071.03", local / "recorder/.tmp.71.03", local / "artwork/.tmp.71", local / "viewer/.tmp.71.3.txt", local / "driver-shaders/own.bin", driver / "own.bin", driver.parent / "own/c448d30a90996f89.bin",
         ]
         for path in settings + caches + kept:
             path.parent.mkdir(parents=True, exist_ok=True)

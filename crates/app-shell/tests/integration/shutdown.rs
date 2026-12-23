@@ -7,7 +7,7 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 
 use app_shell::update_host::{CloseCoordinator, DraftStatus, PipeHost, SessionEnding, UpdateBackend, UpdateHost, initial_disabled};
 use app_state::app::{App, AppEffect, AppEvent, Start};
-use app_state::leaving::{Leave, Leaving, LeavingEvent};
+use app_state::leaving::{Leave, Leaving, LeavingEvent, Unsaved};
 use app_state::notice::Restored;
 use app_state::settings::{Channel as SettingsChannel, PathSyntax, Theme, ThemeEvent};
 use app_state::update::{Found, Offer, Updating};
@@ -593,8 +593,7 @@ fn installs(effects: &[AppEffect]) -> bool {
 
 fn restart(app: &mut App) {
     assert!(!installs(&app.step(AppEvent::Leave(Leave::Restart)).effects()), "a restart asks first");
-    let asked = app.prompt().unwrap();
-    assert_eq!((asked.title, asked.loses), (app_state::leaving::RESTART_QUESTION, false), "work that is running is no reason for another question");
+    assert_eq!(app.prompt(), Some(Unsaved::NONE.prompt(Leave::Restart)), "work that is running is no reason for another question");
     assert!(matches!(app.leaving(), Leaving::Asking { kind: Leave::Restart, .. }), "{:?}", app.leaving());
     assert!(!installs(&app.step(AppEvent::Leaving(LeavingEvent::Discard)).effects()), "the update waits for what is running");
     assert!(matches!(app.leaving(), Leaving::Finishing { kind: Leave::Restart, .. }), "{:?}", app.leaving());

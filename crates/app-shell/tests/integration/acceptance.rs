@@ -4742,6 +4742,29 @@ fn a_profile_whose_saved_folder_holds_its_data_still_opens_and_says_so() {
 }
 
 #[test]
+fn a_folder_that_cannot_be_shared_is_not_called_saved_and_is_not_lost_when_the_app_closes() {
+    app_shell::install();
+    let run = Run::new("unshared-folder");
+    let chosen = run.dir.join("elsewhere");
+    std::fs::create_dir_all(shared_folders(&run)).unwrap();
+    let steps = script([
+        past_first_run(),
+        vec![json!({ "press": "Settings" }), frames(2)],
+        type_folder("Paradox User Folder", &chosen.to_string_lossy()),
+        vec![frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("unshared.json") })],
+        vec![app(json!({ "Leave": "Close" })), frames(2), json!({ "snapshot": run.path("asked.json") })],
+        vec![json!({ "rename": [shared_folders(&run), run.dir.join("in the way")] }), app(json!({ "Leaving": "Save" })), frames(60)],
+    ]);
+    let end = run.play(steps, &[]);
+    let unshared = run.snapshot("unshared.json");
+    assert_eq!(unshared["app"]["writes"]["settings"]["state"], "failed", "{:#} {:?}", unshared["app"]["writes"], notices(&unshared));
+    let asked = run.snapshot("asked.json");
+    assert_eq!(asked["app"]["leaving"]["state"], "asking", "closing names it instead of losing it: {:#}", asked["app"]["leaving"]);
+    assert_eq!(end["app"]["leaving"]["state"], "going", "{:#}", end["app"]["leaving"]);
+    assert_eq!(shared(&run).user, Some(chosen), "saving again keeps the folder");
+}
+
+#[test]
 fn a_blocked_folder_identity_check_does_not_stop_the_next_input_turn() {
     app_shell::install();
     let run = Run::new("blocked-folder");
