@@ -28,7 +28,7 @@ options.add_argument("--trace", type=Path, nargs="*", default=[])
 options = options.parse_args()
 out = options.out.resolve()
 out.mkdir(parents=True, exist_ok=True)
-CRATES = sorted(set(re.findall(r"\b(engine_\w+)::", (here / "constants.rs").read_text(encoding="utf-8"))) | {"engine_dlc", "engine_native_memory", "engine_native_parts"})
+CRATES = sorted({crate for name in ("constants", "vectors") for crate in re.findall(r"\b(engine_\w+)::", (here / f"{name}.rs").read_text(encoding="utf-8"))})
 
 
 def rust(name):

@@ -220,6 +220,31 @@ fn rows(n: [u64], mut out: str) needs { engine.memory.Game } {
     }
 }
 
+priv const WINGS: engine.memory.MovedShape<engine.parts.AirWing> = engine.memory.MovedShape.new([
+    engine.parts.AirWing.POOL.part(), engine.parts.AirWing.ELIGIBILITY_COUNTER.span(8), engine.parts.AirWing.PLANE_COUNT.part(), engine.parts.AirWing.BASE_RANGE.part()
+], [engine.parts.AirWing.BASE_FUEL.part(), engine.parts.AirWing.NAME.span(engine.memory.Text.STRIDE), engine.parts.AirWing.COUNTRY_OVERRIDE.span(8), engine.parts.AirWing.RAID_REFERENCE.part()])
+
+fn wings(n: [u64], mut out: str) needs { engine.memory.Game } {
+    let rows = engine.memory.gather(n.to_vec(), WINGS.now())
+    for i in 0..rows.len() {
+        if rows.is_whole(i) {
+            let name = rows.bytes(i, engine.parts.AirWing.NAME.now().offset, engine.memory.Text.STRIDE)
+            out.push("${hex(rows.get(i, engine.parts.AirWing.POOL) ?? 0)} ${rows.get(i, engine.parts.AirWing.ELIGIBILITY_COUNTER) ?? 0} ${rows.get(i, engine.parts.AirWing.ELIGIBILITY_LIMIT) ?? 0} ${rows.get(i, engine.parts.AirWing.PLANE_COUNT) ?? 0} ")
+            out.push("${rows.get(i, engine.parts.AirWing.BASE_RANGE) ?? 0} ${rows.get(i, engine.parts.AirWing.BASE_FUEL.now()) ?? 0} ${dump(name ?? [])} ")
+            out.push("${rows.get(i, engine.parts.AirWing.COUNTRY_OVERRIDE.now()) ?? 0} ${rows.get(i, engine.parts.AirWing.EXILE_COUNTRY.now()) ?? 0} ${hex(rows.get(i, engine.parts.AirWing.RAID_REFERENCE.now()) ?? 0)} ")
+        }
+        let wing = rows.object(i)
+        let known = wing.address != 0
+        let fuel: Option<i64> = if known { wing.read(engine.parts.AirWing.BASE_FUEL.now()) } else { .None }
+        let exile: Option<i32> = if known { wing.read(engine.parts.AirWing.EXILE_COUNTRY.now()) } else { .None }
+        let country: Option<i64> = if exile is .Some(id) { .Some(id.to_i64()) } else { .None }
+        let range: Option<i64> = if known { wing.read(engine.parts.AirWing.BASE_RANGE) } else { .None }
+        out.push("${number(fuel)} ${number(country)} ${number(range)} | ")
+    }
+}
+/// What `{:?}` writes for an optional number.
+priv fn number(n: Option<i64>) -> str { if n is .Some(v) { "Some($v)" } else { "None" } }
+
 fn deployments(mut out: str) needs { engine.memory.Game } {
     let found = engine.deploy.read_deployment()
     out.push(ended(found.dlc_filter_strings_outcome, strings(found.dlc_filter_strings)))

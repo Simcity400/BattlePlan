@@ -53,7 +53,8 @@ priv fn answers(move bytes: Vec<u8>) -> Vec<u8> needs { std.sys.Fs } {
         let blobs: Vec<Vec<u8>> = []
         for _ in 0..c.number() { blobs.push(c.blob()) }
         stretches.push(engine.memory.Stretch { address: 0x1_0000, bytes: blobs[0].clone() })
-        provide { engine.memory.Memory.Recorded(engine.memory.Image.new(move stretches)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let game = exe.sites.Synthetic { is_postern_1_20_2: kind == 10 && numbers[0] == 1 }
+        provide { engine.memory.Memory.Recorded(engine.memory.Image.new(move stretches)), exe.sites.Sites.Synthetic(game), engine.memory.Known.Nothing } {
             match kind {
                 1 => lists(numbers, mut out)
                 2 => texts(numbers, mut out)
@@ -63,7 +64,8 @@ priv fn answers(move bytes: Vec<u8>) -> Vec<u8> needs { std.sys.Fs } {
                 6 => rows(numbers, mut out)
                 7 => deployments(mut out)
                 8 => notation(blobs[1], mut out)
-                _ => neighbour(blobs[1], mut out)
+                9 => neighbour(blobs[1], mut out)
+                _ => wings(numbers[1..], mut out)
             }
         }
         out.push("\n")

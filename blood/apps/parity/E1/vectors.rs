@@ -4,7 +4,7 @@
 use engine_dlc::cdlc_manager as dlc;
 use engine_native_memory::{
     Memory, capture_text::{Owned, Value}, cpdx_array::{self, Array},
-    memory::{Gathered, RecordField, RecordLayout, SliceMemory, gather_records, packed_fields, packed_map, packed_stride},
+    memory::{Gathered, RecordField, RecordLayout, SliceMemory, gather_records, packed_fields, packed_map, packed_stride, postern_fields},
     msvc_string::{self, Descriptor, Literal, Text}, msvc_tree_node, pdx_robin_hood_table as table, read,
     read_plan::{Control, Hint, Outcome as End, PreparedPlan, Read},
     walk::{self, Buffer, Outcome},
@@ -275,6 +275,34 @@ fn notations(r: &mut Random, c: &mut Cases) {
     let path: String = (0..r.below(7)).map(|_| PARTS[r.below(22) as usize]).collect();
     c.put(8, &World { bytes: vec![], globals: vec![] }, &[], &[path.as_bytes()], dlc::mount_notation(&path).map_or("none".into(), |p| format!("some {}", hex(p.as_bytes()))));
 }
+use engine_native_parts::cair_wing_layout as wing;
+const WING_SPANS: [(usize, usize); 8] = [(wing::POOL, 8), (wing::ELIGIBILITY_COUNTER, 8), (wing::PLANE_COUNT, 4), (wing::BASE_RANGE, 8), (wing::BASE_FUEL, 8), (wing::NAME, 32), (wing::COUNTRY_OVERRIDE, 8), (wing::RAID_REFERENCE, 8)];
+const WING_FIELDS: [RecordField; 8] = packed_fields(WING_SPANS);
+const WING_STRIDE: usize = packed_stride(WING_SPANS);
+const WINGS: RecordLayout<'static> = RecordLayout::new(&WING_FIELDS, WING_STRIDE).unwrap();
+const POSTERN_WINGS: RecordLayout<'static> = RecordLayout::new(&postern_fields(WING_FIELDS, wing::MAXIMUM_SPEED), WING_STRIDE).unwrap();
+/// Air wings as the builds before Postern 1.20.2 and that build keep them.
+fn wings(r: &mut Random, c: &mut Cases) {
+    let mut w = World { bytes: vec![], globals: vec![] }; let len = 0xa00 + r.below(0x400) as usize; let at = w.room(len); for i in 0..len { w.bytes[at + i] = r.next() as u8 }
+    let pointers: Vec<usize> = (0..1 + r.below(4)).map(|_| match r.below(9) { 0 => 0, 1 => usize::MAX - 0x700, _ => BASE + r.below(0x300) as usize }).collect();
+    let is_postern = r.one_in(2);
+    let answer = || {
+        let layout = if engine_sites::postern_1_20_2() { &POSTERN_WINGS } else { &WINGS };
+        let mut bytes = vec![0; pointers.len() * WING_STRIDE]; let mut whole = vec![false; pointers.len()]; gather_records(&w, &pointers, layout, &mut bytes, &mut whole);
+        let mut s = String::new();
+        for (row, &p) in pointers.iter().enumerate() {
+            if whole[row] {
+                let b = &bytes[row * WING_STRIDE..]; let four = |at: usize| i32::from_le_bytes(b[at..at + 4].try_into().unwrap()); let eight = |at: usize| i64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+                write!(s, "{:x} {} {} {} {} {} {} {} {} {:x} ", eight(0), four(8), four(12), four(16), eight(20), eight(28), hex(&b[36..68]), four(68), four(72), eight(76)).unwrap();
+            }
+            let at = |offset: usize| p.checked_add(offset).filter(|_| p != 0);
+            write!(s, "{:?} {:?} {:?} | ", at(engine_sites::after_strength(wing::BASE_FUEL)).and_then(|a| read::<i64>(&w, a)), at(engine_sites::after_strength(wing::EXILE_COUNTRY)).and_then(|a| read::<i32>(&w, a)), at(wing::BASE_RANGE).and_then(|a| read::<i64>(&w, a))).unwrap();
+        }
+        s
+    };
+    let s = if is_postern { engine_sites::with_postern_1_20_2(answer) } else { answer() };
+    c.put(10, &w, &std::iter::once(is_postern as u64).chain(pointers.iter().map(|p| *p as u64)).collect::<Vec<_>>(), &[], s);
+}
 fn neighbours(r: &mut Random, c: &mut Cases) {
     let bytes: Vec<u8> = (0..engine_native_parts::province_neighbour::STRIDE).map(|_| r.next() as u8).collect();
     let n = engine_native_parts::province_neighbour::Record::decode(bytes[..].try_into().unwrap());
@@ -300,7 +328,7 @@ fn main() {
     if a[1] == "deploy" { std::fs::write(&a[3], deployment(&traced(&std::fs::read(&a[2]).unwrap())).expect("more than fits") + "\n").unwrap(); return }
     let count: usize = a[3].parse().unwrap();
     let mut r = Random(0x9e37_79b9_7f4a_7c15); let mut c = Cases { bytes: vec![], answers: String::new() };
-    for _ in 0..count { lists(&mut r, &mut c); texts(&mut r, &mut c); trees(&mut r, &mut c); hashes(&mut r, &mut c); plans(&mut r, &mut c); rows(&mut r, &mut c); deployments(&mut r, &mut c); notations(&mut r, &mut c); neighbours(&mut r, &mut c) }
+    for _ in 0..count { lists(&mut r, &mut c); texts(&mut r, &mut c); trees(&mut r, &mut c); hashes(&mut r, &mut c); plans(&mut r, &mut c); rows(&mut r, &mut c); deployments(&mut r, &mut c); notations(&mut r, &mut c); neighbours(&mut r, &mut c); wings(&mut r, &mut c) }
     std::fs::write(&a[1], &c.bytes).unwrap(); std::fs::write(&a[2], &c.answers).unwrap();
     let refused = c.answers.lines().filter(|l| l.contains('!')).count(); println!("{} cases, {} with a refusal", c.answers.lines().count(), refused);
 }
