@@ -190,7 +190,32 @@ priv fn eligibility_kind() -> u8 needs { engine.memory.Game } fails { engine.mem
 
 /// The keys of the modifiers with these names in scripts, and the table they stand in. A name that no modifier has
 /// gets `.None`.
-pub fn ModifierDefinition.keys_by_names_at(names: [Vec<u8>]) -> (Vec<Option<u32>>, engine.memory.List) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ModifierDefinition.keys_by_names_at(names: [Vec<u8>]) -> (Vec<Option<u32>>, engine.memory.List) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let before = ModifierDefinition.table()?
+    let (tokens, lexer) = engine.equipment.TokenNames.witnessed()?
+    let found: Vec<Option<u32>> = Vec.filled(names.len(), Option<u32>.None)
+    let spelling: Vec<u8> = []
+    each_definition(before, "modifier definition row unreadable") { index, _, row, is_defined =>
+        if is_defined {
+            let word = tokens.text(std.bytes.load_u32_le(row, ModifierDefinition.TOKEN.offset))?
+            let is_read = false
+            for i in 0..names.len() {
+                if names[i].len() != word.len() { continue }
+                if !is_read {
+                    spelling.clear()
+                    word.push_onto(mut spelling)?
+                    is_read = true
+                }
+                if spelling != names[i] { continue }
+                if found[i].is_some() { fail engine.memory.Refused { why: "modifier script name registered at more than one index" } }
+                found[i] = .Some(index)
+            }
+        }
+    }?
+    engine.equipment.PdxLexer.unchanged(lexer)?
+    if ModifierDefinition.table()? != before { fail engine.memory.Refused { why: "modifier definition table changed during lookup" } }
+    (move found, before)
+}
 
 /// The key of a modifier by its name in scripts, looked up again when the game made its table anew.
 pub struct NamedKey { priv name: Vec<u8>, priv found: Option<(Option<u32>, engine.memory.List)> }
