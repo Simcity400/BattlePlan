@@ -1,26 +1,35 @@
+/// What a country's ideas, technologies and the like add to its kinds of battalions, in its deployment.
 namespace engine.research
 
 @derive(Copy)
 pub struct UnitBonuses {}
 
-pub struct UnitBonusesBuffers {
-    pub rows: Vec<UnitBonusesRow>
-    pub targets: Vec<UnitBonusesTarget>
-    pub grants: Vec<UnitBonusesGrant>
-    pub stats: Vec<UnitBonusesStat>
-    pub labels: Vec<u8>
-}
+/// One bonus. Its payload begins at 0x08, with the lists of battalions and of categories it is for.
+priv const BONUS_STRIDE: u64 = 0x70
+priv const BONUS_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29dc408 }
+priv const BONUS_PAYLOAD_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x285e858 }
+priv const BONUS_PAYLOAD_AT: u64 = 0x08
+priv const BONUS_BATTALIONS_AT: u64 = 0x10
+priv const BONUS_CATEGORIES_AT: u64 = 0x28
+/// A category and what it gets.
+priv const BONUS_CATEGORY_STRIDE: u64 = 0x10
+priv const BONUS_KIND_AT: u64 = 0x40
+/// The game knows this many kinds of sources.
+priv const BONUS_KINDS: u32 = 7
+priv const BONUS_SOURCE_ID_AT: u64 = 0x44
+priv const BONUS_SOURCE_NUMBER_AT: u64 = 0x48
+priv const BONUS_LABEL_AT: u64 = 0x50
 
-@derive(Copy, Eq)
-pub struct UnitBonusesCounts { pub rows: u64, pub targets: u64, pub grants: u64, pub stats: u64, pub label_bytes: u64 }
+/// What a battalion gives to others of a category: the category, some stats, and how they count and are shown.
+priv const GRANT_CATEGORY_AT: u64 = 0x08
+priv const GRANT_STATS_AT: u64 = 0x10
+priv const GRANT_ADD_AT: u64 = 0x28
+priv const GRANT_PERCENTAGE_AT: u64 = 0x29
+/// A stat by its number, and its value.
+priv const GRANT_STAT_STRIDE: u64 = 0x10
+priv const GRANT_STAT_VALUE_AT: u64 = 0x08
 
-@derive(Copy, Eq)
-pub struct UnitBonusesGrant {
-    pub category_token: u32
-    pub add: u8
-    pub display_as_percentage: u8
-    pub stats: engine.equipment.ReferencedDivisionTemplateSpan
-}
+priv const CATEGORY_TOKEN: u64 = 0x54
 
 @derive(Copy, Eq)
 pub struct UnitBonusesRow {
@@ -33,9 +42,7 @@ pub struct UnitBonusesRow {
     pub targets: engine.equipment.ReferencedDivisionTemplateSpan
 }
 
-@derive(Copy, Eq)
-pub struct UnitBonusesStat { pub selector: u32, pub value_raw: i64 }
-
+/// A kind of battalion, or a category of them, with what it gets.
 @derive(Copy, Eq)
 pub struct UnitBonusesTarget {
     pub category: bool
@@ -45,9 +52,151 @@ pub struct UnitBonusesTarget {
     pub grants: engine.equipment.ReferencedDivisionTemplateSpan
 }
 
-@derive(Eq)
-pub struct UnitBonusesWalk { pub outcome: engine.memory.Outcome, pub written: UnitBonusesCounts, pub required: UnitBonusesCounts }
+@derive(Copy, Eq)
+pub struct UnitBonusesGrant {
+    pub category_token: u32
+    pub add: u8
+    pub display_as_percentage: u8
+    pub stats: engine.equipment.ReferencedDivisionTemplateSpan
+}
 
-pub fn UnitBonuses.walk(game_state: u64, mut buffers: UnitBonusesBuffers) -> UnitBonusesWalk needs { engine.memory.Game } { sys.missing() }
-pub fn UnitBonusesBuffers.growing(mut rows: Vec<UnitBonusesRow>, mut values: Vec<i64>, mut requirements: Vec<LocalRequirement>, mut tokens: Vec<u32>, mut grants: Vec<UnitBonusesGrant>, mut grant_stats: Vec<UnitBonusesStat>, mut module_needs: Vec<ModuleNeed>) -> UnitBonusesBuffers { sys.missing() }
-pub fn UnitBonusesBuffers.demand() -> UnitBonusesBuffers { sys.missing() }
+/// `selector` is the number of the stat as the recording counts them.
+@derive(Copy, Eq)
+pub struct UnitBonusesStat { pub selector: u32, pub value_raw: i64 }
+
+/// The bonuses of all countries. The spans of a row lie in the lists behind it.
+pub struct UnitBonusTables {
+    pub rows: Vec<UnitBonusesRow>
+    pub targets: Vec<UnitBonusesTarget>
+    pub grants: Vec<UnitBonusesGrant>
+    pub stats: Vec<UnitBonusesStat>
+    pub labels: Vec<u8>
+}
+pub fn UnitBonusTables.new() -> UnitBonusTables { UnitBonusTables { rows: [], targets: [], grants: [], stats: [], labels: [] } }
+pub fn UnitBonusTables.clear(mut tables: UnitBonusTables) {
+    tables.rows.clear()
+    tables.targets.clear()
+    tables.grants.clear()
+    tables.stats.clear()
+    tables.labels.clear()
+}
+
+/// What lies in a list from `start` on.
+priv fn span_since<T>(list: Vec<T>, start: u64) -> engine.equipment.ReferencedDivisionTemplateSpan { engine.equipment.ReferencedDivisionTemplateSpan { start, len: list.len() - start } }
+
+/// The method tables of a bonus, of its payload and of a kind of battalion.
+@derive(Copy)
+priv struct BonusSites { bonus: u64, payload: u64, definition: u64 }
+
+pub fn UnitBonuses.walk(game_state: u64, mut output: UnitBonusTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let withheld = "unit bonus module address overflow"
+    let sites = BonusSites { bonus: site(BONUS_VTABLE_RVA, withheld)?, payload: site(BONUS_PAYLOAD_VTABLE_RVA, withheld)?, definition: site(engine.army.SubUnitDefinition.VTABLE_RVA, withheld)? }
+    let countries = engine.country.CountryReader.new(game_state)?
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        let status = deployment_of(country)?
+        let list = need(engine.memory.List.read(status.wrapping_add(engine.parts.DeploymentStatus.UNIT_BONUSES.offset), BONUS_STRIDE), "unit bonus list invalid")?
+        for ordinal in 0..list.count { push_bonus(list.data + ordinal.to_u64() * BONUS_STRIDE, sites, country.id, ordinal, mut output)? }
+    }
+}
+
+priv fn push_bonus(at: u64, sites: BonusSites, country: u32, ordinal: u32, mut output: UnitBonusTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let entry: [u8; 112] = [0; 112]
+    if !engine.memory.read_bytes(at, mut entry) { return refused("unit bonus entry unreadable")? }
+    if std.bytes.load_u64_le(entry, 0) != sites.bonus { return refused("unit bonus entry identity mismatch")? }
+    if std.bytes.load_u64_le(entry, BONUS_PAYLOAD_AT) != sites.payload { return refused("unit bonus payload identity mismatch")? }
+    let kind = std.bytes.load_u32_le(entry, BONUS_KIND_AT)
+    if kind >= BONUS_KINDS { return refused("unit bonus source kind unknown")? }
+    let battalions = need(engine.memory.List.from_header(entry[BONUS_BATTALIONS_AT..BONUS_BATTALIONS_AT + 16], 8), "unit bonus exact target array invalid")?
+    let categories = need(engine.memory.List.from_header(entry[BONUS_CATEGORIES_AT..BONUS_CATEGORIES_AT + 16], BONUS_CATEGORY_STRIDE), "unit bonus category target array invalid")?
+    let header: [u8; 32] = [0; 32]
+    sys.bytes.copy(mut header, entry[BONUS_LABEL_AT..BONUS_LABEL_AT + 32])
+    let label = engine.memory.TextAt.from_header(at.wrapping_add(BONUS_LABEL_AT), header)?
+    let first_target = output.targets.len()
+    for i in 0..battalions.count {
+        let definition = target(battalions.data + i.to_u64() * 8, "unit bonus exact target unreadable or null")?
+        push_target(definition, .None, sites, mut output)?
+    }
+    for i in 0..categories.count {
+        let pair: [u8; 16] = [0; 16]
+        if !engine.memory.read_bytes(categories.data + i.to_u64() * BONUS_CATEGORY_STRIDE, mut pair) { return refused("unit bonus category target unreadable")? }
+        let category = std.bytes.load_u64_le(pair, 0)
+        let definition = std.bytes.load_u64_le(pair, 8)
+        if category == 0 || definition == 0 { return refused("unit bonus category target null")? }
+        push_target(definition, .Some(category_token(category)?), sites, mut output)?
+    }
+    let targets = span_since(output.targets, first_target)
+    let label_start = output.labels.len()
+    label.push_onto(mut output.labels)?
+    output.rows.push(UnitBonusesRow {
+        country
+        ordinal
+        source_kind: kind.to_u8()
+        source_id: std.bytes.load_u32_le(entry, BONUS_SOURCE_ID_AT)
+        source_number: std.bytes.load_i32_le(entry, BONUS_SOURCE_NUMBER_AT)
+        label: span_since(output.labels, label_start)
+        targets
+    })
+}
+
+/// `category` is the keyword of a category, missing for a kind of battalion, which has its own.
+priv fn push_target(definition: u64, category: Option<u32>, sites: BonusSites, mut output: UnitBonusTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let stat_count = exe.sites.stat_count()
+    let stats_at = engine.army.SubUnitDefinition.STATS.offset
+    let bytes = Vec.zeroed_u8(stats_at + stat_count * 8)
+    if !engine.memory.read_bytes(definition, mut bytes) { return refused("unit bonus definition unreadable")? }
+    let own_token = std.bytes.load_u32_le(bytes, engine.army.SubUnitDefinition.TOKEN.offset)
+    if std.bytes.load_u64_le(bytes, 0) != sites.definition || (category.is_none() && own_token == 0) { return refused("unit bonus definition identity mismatch")? }
+    let grants_at = engine.army.SubUnitDefinition.BATTALION_MULTS.offset
+    let grants = need(engine.memory.List.from_header(bytes[grants_at..grants_at + 16], engine.army.SubUnitDefinition.BATTALION_MULT_STRIDE), "unit bonus battalion grant array invalid")?
+    let first_stat = output.stats.len()
+    for selector in 0..stat_count {
+        let value_raw = std.bytes.load_i64_le(bytes, stats_at + exe.sites.native_stat_index(selector) * 8)
+        if value_raw != 0 { output.stats.push(UnitBonusesStat { selector: selector.to_u32(), value_raw }) }
+    }
+    let stats = span_since(output.stats, first_stat)
+    let first_grant = output.grants.len()
+    for i in 0..grants.count { push_grant(grants.data + i.to_u64() * engine.army.SubUnitDefinition.BATTALION_MULT_STRIDE, BONUS_GRANTS, mut output.grants, mut output.stats)? }
+    output.targets.push(UnitBonusesTarget {
+        category: category.is_some()
+        token: category ?? own_token
+        combat_width_raw: std.bytes.load_i64_le(bytes, engine.army.SubUnitDefinition.COMBAT_WIDTH)
+        stats
+        grants: span_since(output.grants, first_grant)
+    })
+}
+
+/// How a table names what is wrong with a grant.
+priv struct GrantWords { unreadable: str, category: str, stats: str, stat: str, selector: str }
+priv const BONUS_GRANTS: GrantWords = GrantWords {
+    unreadable: "unit bonus battalion grant unreadable"
+    category: "unit bonus battalion grant category null"
+    stats: "unit bonus battalion grant stat array invalid"
+    stat: "unit bonus battalion grant stat unreadable"
+    selector: "unit bonus battalion grant stat selector outside the stat block"
+}
+
+/// Reads what a battalion gives to others.
+priv fn push_grant(at: u64, words: GrantWords, mut grants: Vec<UnitBonusesGrant>, mut stats: Vec<UnitBonusesStat>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let grant: [u8; 48] = [0; 48]
+    if !engine.memory.read_bytes(at, mut grant) { return refused(words.unreadable)? }
+    let category = std.bytes.load_u64_le(grant, GRANT_CATEGORY_AT)
+    if category == 0 { return refused(words.category)? }
+    let list = need(engine.memory.List.from_header(grant[GRANT_STATS_AT..GRANT_STATS_AT + 16], GRANT_STAT_STRIDE), words.stats)?
+    let first = stats.len()
+    for i in 0..list.count {
+        let stat: [u8; 16] = [0; 16]
+        if !engine.memory.read_bytes(list.data + i.to_u64() * GRANT_STAT_STRIDE, mut stat) { return refused(words.stat)? }
+        let native = std.bytes.load_u32_le(stat, 0).to_u64()
+        if native >= exe.sites.stat_count() { return refused(words.selector)? }
+        stats.push(UnitBonusesStat { selector: exe.sites.stat_index(native).to_u32(), value_raw: std.bytes.load_i64_le(stat, GRANT_STAT_VALUE_AT) })
+    }
+    grants.push(UnitBonusesGrant { category_token: category_token(category)?, add: grant[GRANT_ADD_AT], display_as_percentage: grant[GRANT_PERCENTAGE_AT], stats: span_since(stats, first) })
+}
+
+/// The number of the keyword of a category of battalions.
+priv fn category_token(category: u64) -> u32 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let token = engine.memory.read<u32>(category.wrapping_add(CATEGORY_TOKEN)) ?? 0
+    if token == 0 { return refused("sub-unit category token unreadable or null")? }
+    token
+}

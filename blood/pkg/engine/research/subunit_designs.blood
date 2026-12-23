@@ -1,47 +1,20 @@
+/// What each kind of battalion is like and needs: the game's own definitions, and those that a country has changed.
 namespace engine.research
 
 @derive(Copy)
 pub struct SubunitDesigns {}
 
-pub enum DesignSelection { Read, Share { confirm: Option<DeploymentStatusDeployment> }, Carry(HeldDesigns), Confirm { deployment: DeploymentStatusDeployment, held: HeldDesigns } }
+/// What a battalion needs of a kind of equipment, or how much of its strength that kind makes up.
+@derive(Copy, Eq)
+pub struct LocalRequirement { pub archetype_token: u32, pub amount_raw: i64 }
 
-pub struct DesignVisit { pub country: engine.memory.Country, pub deployment: Option<DeploymentStatusDeployment>, pub rows: (u64, u64), pub read: bool }
-
-pub struct HeldDesigns {
-    pub rows: Vec<SubunitDesignsRow>
-    pub values: Vec<i64>
-    pub requirements: Vec<LocalRequirement>
-    pub tokens: Vec<u32>
-    pub grants: Vec<UnitBonusesGrant>
-    pub grant_stats: Vec<UnitBonusesStat>
-    pub module_needs: Vec<ModuleNeed>
-}
-
+/// How many modules of a kind a battalion needs. Those of one `group` stand for each other.
 @derive(Copy, Eq)
 pub struct ModuleNeed { pub group: u32, pub token: u32, pub amount: i32 }
 
-pub struct SubunitDesignsBuffers {
-    pub rows: Vec<SubunitDesignsRow>
-    pub values: Vec<i64>
-    pub requirements: Vec<LocalRequirement>
-    pub tokens: Vec<u32>
-    pub grants: Vec<UnitBonusesGrant>
-    pub grant_stats: Vec<UnitBonusesStat>
-    pub module_needs: Vec<ModuleNeed>
-}
-
+/// `scope` is the country, 0 for the game's own definitions. The spans lie in the lists of `SubunitDesignTables`: `essentials`
+/// and `categories` in `tokens`, `weights` in `requirements`, `adjusters` in `values`.
 @derive(Copy, Eq)
-pub struct SubunitDesignsCounts {
-    pub rows: u64
-    pub values: u64
-    pub requirements: u64
-    pub tokens: u64
-    pub grants: u64
-    pub grant_stats: u64
-    pub module_needs: u64
-}
-
-@derive(Eq)
 pub struct SubunitDesignsRow {
     pub scope: u32
     pub token: u32
@@ -64,11 +37,234 @@ pub struct SubunitDesignsRow {
     pub adjusters: Option<engine.equipment.ReferencedDivisionTemplateSpan>
 }
 
-@derive(Eq)
-pub struct SubunitDesignsWalk { pub outcome: engine.memory.Outcome, pub written: SubunitDesignsCounts, pub required: SubunitDesignsCounts }
+pub struct SubunitDesignTables {
+    pub rows: Vec<SubunitDesignsRow>
+    pub values: Vec<i64>
+    pub requirements: Vec<LocalRequirement>
+    pub tokens: Vec<u32>
+    pub grants: Vec<UnitBonusesGrant>
+    pub grant_stats: Vec<UnitBonusesStat>
+    pub module_needs: Vec<ModuleNeed>
+}
+pub fn SubunitDesignTables.new() -> SubunitDesignTables { SubunitDesignTables { rows: [], values: [], requirements: [], tokens: [], grants: [], grant_stats: [], module_needs: [] } }
+pub fn SubunitDesignTables.clear(mut tables: SubunitDesignTables) {
+    tables.rows.clear()
+    tables.values.clear()
+    tables.requirements.clear()
+    tables.tokens.clear()
+    tables.grants.clear()
+    tables.grant_stats.clear()
+    tables.module_needs.clear()
+}
 
-pub fn SubunitDesigns.countries_match(game_state: u64, expected_len: u64, matches: (u64, engine.memory.Country) -> bool) -> bool needs { engine.memory.Game } { sys.missing() }
-pub fn SubunitDesigns.walk(game_state: u64, mut buffers: SubunitDesignsBuffers) -> SubunitDesignsWalk needs { engine.memory.Game } { sys.missing() }
-pub fn SubunitDesigns.walk_selected(game_state: u64, mut buffers: SubunitDesignsBuffers, held_globals: Option<HeldDesigns>, visit_globals: ((u64, u64)) -> (), select: (engine.memory.Country) -> DesignSelection, visit: (DesignVisit) -> ()) -> SubunitDesignsWalk needs { engine.memory.Game } { sys.missing() }
-pub fn SubunitDesignsBuffers.growing(mut rows: Vec<SubunitDesignsRow>, mut values: Vec<i64>, mut requirements: Vec<LocalRequirement>, mut tokens: Vec<u32>, mut grants: Vec<UnitBonusesGrant>, mut grant_stats: Vec<UnitBonusesStat>, mut module_needs: Vec<ModuleNeed>) -> SubunitDesignsBuffers { sys.missing() }
-pub fn SubunitDesignsBuffers.demand() -> SubunitDesignsBuffers { sys.missing() }
+/// Whether the game's countries are these, in the order of their slots.
+pub fn SubunitDesigns.has_countries(game_state: u64, expected: [engine.memory.Country]) -> bool needs { engine.memory.Game } {
+    let .Ok(countries) = try engine.country.CountryReader.new(game_state) else { return false }
+    let matched: u64 = 0
+    for slot in 1..countries.count() {
+        let .Ok(entry) = try countries.at(slot) else { return false }
+        let .Some(country) = entry else { continue }
+        if matched >= expected.len() || expected[matched] != country { return false }
+        matched += 1
+    }
+    matched == expected.len()
+}
+
+/// Reads the definitions of the game and of every country.
+pub fn SubunitDesigns.walk(game_state: u64, mut output: SubunitDesignTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    SubunitDesigns.walk_selected(game_state, mut output, { _country => DeploymentSelection.Read }, { _visit => () })?
+}
+
+/// The same, but `select` says for each country what is wanted. `visit` hears of every country in turn; the game's own
+/// definitions are the rows before the `first_row` of the first.
+pub fn SubunitDesigns.walk_selected(game_state: u64, mut output: SubunitDesignTables, select: engine.memory.Country -> DeploymentSelection, visit: DeploymentVisit -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let reader = DefinitionReader { table: site(engine.army.SubUnitDefinition.VTABLE_RVA, NO_DESIGN_SITE)?, archetypes: Map.new(), weights: Map.new(), categories: Map.new() }
+    push_definitions(engine.army.SubUnitDefinitionDatabase.read()?.vector(), 1, 0, "sub-unit database entry unreadable or null", mut reader, mut output)?
+    let countries = engine.country.CountryReader.new(game_state)?
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        let first_row = output.rows.len()
+        let (deployment, is_read) = select_deployment(country, select(country))?
+        if is_read && deployment is .Some(current) { push_definitions(current.clones, 0, country.id, "local sub-unit pointer unreadable or null", mut reader, mut output)? }
+        visit(DeploymentVisit { country, deployment, first_row, is_read })
+    }
+}
+priv const NO_DESIGN_SITE: str = "sub-unit design module address overflow"
+
+/// Where the method table of a definition lies, and what was read of other objects on the way: many definitions name the
+/// same ones.
+priv struct DefinitionReader { table: u64, archetypes: Map<u64, u32>, weights: Map<u64, i64>, categories: Map<u64, u32> }
+
+priv fn DefinitionReader.archetype(mut reader: DefinitionReader, archetype: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if reader.archetypes.lookup(archetype) is .Some(token) { return token }
+    let token = archetype_token(archetype)?
+    reader.archetypes.insert(archetype, token)
+    token
+}
+priv fn DefinitionReader.weight(mut reader: DefinitionReader, archetype: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if reader.weights.lookup(archetype) is .Some(weight) { return weight }
+    let weight = object<engine.equipment.EquipmentType>(archetype).expect(engine.equipment.EquipmentType.FILL_WEIGHT.now(), "equipment fill weight unreadable")?
+    reader.weights.insert(archetype, weight)
+    weight
+}
+priv fn DefinitionReader.category(mut reader: DefinitionReader, category: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if reader.categories.lookup(category) is .Some(token) { return token }
+    let token = category_token(category)?
+    reader.categories.insert(category, token)
+    token
+}
+
+/// The keyword of a kind of equipment, once it is seen to be one that can be made.
+priv fn archetype_token(archetype: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let head: [u8; 17] = [0; 17]
+    if !engine.memory.read_bytes(archetype, mut head) { return refused("requirement archetype unreadable")? }
+    let token = std.bytes.load_u32_le(head, engine.equipment.EquipmentType.TOKEN.offset)
+    let table = exe.sites.at(engine.equipment.EquipmentType.VTABLE_RVA)
+    if table != .Some(std.bytes.load_u64_le(head, 0)) || head[engine.equipment.EquipmentType.ACTIVE.offset] == 0 || token == 0 { return refused("requirement archetype identity invalid")? }
+    token
+}
+
+/// `missing` is for a definition that is null or whose place in the list cannot be read.
+priv fn push_definitions(list: engine.memory.List, first: u32, scope: u32, missing: str, mut reader: DefinitionReader, mut output: SubunitDesignTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let next = first
+    while next < list.count {
+        let page = pointer_page(list, next, missing)?
+        for definition in page {
+            if definition == 0 { return refused(missing)? }
+            push_definition(definition, scope, next, mut reader, mut output)?
+            next += 1
+        }
+    }
+}
+
+/// A list inside a copied definition.
+priv fn copied_list(bytes: [u8], at: u64, stride: u64, why: str) -> engine.memory.List fails { engine.memory.Refused } { need(engine.memory.List.from_header(bytes[at..at + engine.memory.List.HEADER], stride), why)? }
+
+priv fn push_definition(at: u64, scope: u32, ordinal: u32, mut reader: DefinitionReader, mut output: SubunitDesignTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    // Everything behind the stats lies further on in the newest build.
+    let shift = exe.sites.after_strength(engine.army.SubUnitDefinition.DESIGNER_SPAN) - engine.army.SubUnitDefinition.DESIGNER_SPAN
+    let bytes = Vec.zeroed_u8(engine.army.SubUnitDefinition.DESIGNER_SPAN + shift)
+    if !engine.memory.read_bytes(at, mut bytes) { return refused("sub-unit definition unreadable")? }
+    let token = std.bytes.load_u32_le(bytes, engine.army.SubUnitDefinition.TOKEN.offset)
+    if std.bytes.load_u64_le(bytes, 0) != reader.table || bytes[engine.army.SubUnitDefinition.IS_REAL.offset] != 1 || token == 0 { return refused("sub-unit definition identity mismatch")? }
+    let needed = copied_list(bytes, engine.army.SubUnitDefinition.ARCHETYPE_REQUIREMENTS_DATA.offset + shift, engine.army.SubUnitDefinition.ARCHETYPE_REQUIREMENT_STRIDE, "sub-unit requirement vector invalid")?
+    let essential = copied_list(bytes, engine.army.SubUnitDefinition.ESSENTIAL_ARCHETYPES.offset + shift, 8, "sub-unit essential archetype vector invalid")?
+    let category_list = copied_list(bytes, engine.army.SubUnitDefinition.CATEGORIES.offset + shift, 8, "sub-unit category vector invalid")?
+    let mults = copied_list(bytes, engine.army.SubUnitDefinition.BATTALION_MULTS.offset, engine.army.SubUnitDefinition.BATTALION_MULT_STRIDE, "sub-unit battalion multiplier vector invalid")?
+    let transport_at = std.bytes.load_u64_le(bytes, engine.army.SubUnitDefinition.TRANSPORT.offset)
+    let transport = if transport_at == 0 { 0 } else { reader.archetype(transport_at)? }
+
+    let first_value = output.values.len()
+    for stat in 0..exe.sites.stat_count() { output.values.push(std.bytes.load_i64_le(bytes, engine.army.SubUnitDefinition.STATS.offset + exe.sites.native_stat_index(stat) * 8)) }
+    let stats = span_since(output.values, first_value)
+
+    let weighed: Vec<LocalRequirement> = []
+    let first_requirement = output.requirements.len()
+    push_requirements(needed, mut weighed, mut reader, mut output.requirements)?
+    let requirements = span_since(output.requirements, first_requirement)
+    let first_essential = output.tokens.len()
+    push_references(essential) { archetype =>
+        let archetype_token = reader.archetype(archetype)?
+        output.tokens.push(archetype_token)
+        weighed.push(LocalRequirement { archetype_token, amount_raw: reader.weight(archetype)? })
+    }?
+    let essentials = span_since(output.tokens, first_essential)
+    let first_category = output.tokens.len()
+    push_references(category_list) { category => output.tokens.push(reader.category(category)?) }?
+    let categories = span_since(output.tokens, first_category)
+    let first_grant = output.grants.len()
+    for i in 0..mults.count { push_grant(mults.data + i.to_u64() * engine.army.SubUnitDefinition.BATTALION_MULT_STRIDE, DESIGN_GRANTS, mut output.grants, mut output.grant_stats)? }
+    let battalion_mults = span_since(output.grants, first_grant)
+    let first_weight = output.requirements.len()
+    output.requirements.append_move(move weighed)
+    let weights = span_since(output.requirements, first_weight)
+    let first_need = output.module_needs.len()
+    push_module_needs(copied_list(bytes, engine.army.SubUnitDefinition.MODULE_NEEDS.offset + shift, engine.army.SubUnitDefinition.MODULE_NEED_GROUP_STRIDE, "sub-unit module need vector invalid")?, mut output.module_needs)?
+    let module_needs = span_since(output.module_needs, first_need)
+    let first_adjuster = output.values.len()
+    let adjusters: Option<engine.equipment.ReferencedDivisionTemplateSpan> = .None
+    if push_adjusters(bytes, shift, mut output.values)? { adjusters = .Some(span_since(output.values, first_adjuster)) } else { output.values.truncate(first_adjuster) }
+    output.rows.push(SubunitDesignsRow {
+        scope
+        token
+        stats
+        transport
+        fuel_factor: std.bytes.load_i64_le(bytes, engine.army.SubUnitDefinition.EQUIPMENT_FUEL_FACTOR.offset)
+        combat_width: std.bytes.load_i64_le(bytes, engine.army.SubUnitDefinition.COMBAT_WIDTH)
+        group: std.bytes.load_u32_le(bytes, engine.army.SubUnitDefinition.GROUP.offset + shift)
+        types: std.bytes.load_u64_le(bytes, engine.army.SubUnitDefinition.AIR_FLAGS.offset + shift)
+        affects_speed: bytes[engine.army.SubUnitDefinition.AFFECTS_SPEED.offset + shift]
+        requirements
+        essentials
+        categories
+        battalion_mults
+        weights
+        ordinal
+        unlocked: bytes[engine.army.SubUnitDefinition.UNLOCKED.offset + shift]
+        module_needs
+        cost_modifier: std.bytes.load_u32_le(bytes, engine.army.SubUnitDefinition.DESIGN_COST_MODIFIER.offset + shift)
+        adjusters
+    })
+}
+
+priv const DESIGN_GRANTS: GrantWords = GrantWords {
+    unreadable: "sub-unit battalion multiplier unreadable"
+    category: "sub-unit battalion multiplier category null"
+    stats: "sub-unit battalion multiplier stat vector invalid"
+    stat: "sub-unit battalion multiplier stat unreadable"
+    selector: "sub-unit battalion multiplier stat selector outside the stat block"
+}
+
+/// Pushes how much of each kind of equipment is needed, and onto `weighed` how much each of them weighs.
+priv fn push_requirements(list: engine.memory.List, mut weighed: Vec<LocalRequirement>, mut reader: DefinitionReader, mut rows: Vec<LocalRequirement>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for i in 0..list.count {
+        let requirement = engine.army.SubUnitDefinition.requirement(list, i)?
+        let archetype_token = reader.archetype(requirement.archetype)?
+        rows.push(LocalRequirement { archetype_token, amount_raw: requirement.amount })
+        weighed.push(LocalRequirement { archetype_token, amount_raw: reader.weight(requirement.archetype)? })
+    }
+}
+
+/// Calls `each` with every object of a list.
+priv fn push_references(list: engine.memory.List, each: u64 -> () fails E) needs { engine.memory.Memory } fails { engine.memory.Refused, E } {
+    let missing = "sub-unit token reference unreadable or null"
+    list.pointers(missing) { _, pointer =>
+        if pointer == 0 { return refused(missing)? }
+        each(pointer)?
+    }?
+}
+
+priv fn push_module_needs(groups: engine.memory.List, mut rows: Vec<ModuleNeed>) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    for group in 0..groups.count {
+        let header: [u8; 16] = [0; 16]
+        if !engine.memory.read_bytes(groups.data + group.to_u64() * engine.army.SubUnitDefinition.MODULE_NEED_GROUP_STRIDE, mut header) { return refused("sub-unit module need group unreadable")? }
+        let entries = need(engine.memory.List.from_header(header, engine.army.SubUnitDefinition.MODULE_NEED_STRIDE), "sub-unit module need group vector invalid")?
+        for i in 0..entries.count {
+            let entry = need(engine.memory.read<u64>(entries.data + i.to_u64() * engine.army.SubUnitDefinition.MODULE_NEED_STRIDE), "sub-unit module need unreadable")?
+            if entry.to_u32() == 0 { return refused("sub-unit module need token null")? }
+            rows.push(ModuleNeed { group, token: entry.to_u32(), amount: (entry >> 32).to_i32() })
+        }
+    }
+}
+
+/// Pushes attack, defence and movement of each adjuster of a definition: the five of its own, then those of every terrain.
+/// Answers false when they are not all what they should be; what was pushed then does not count.
+priv fn push_adjusters(bytes: [u8], shift: u64, mut values: Vec<i64>) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = site(engine.army.SubUnitDefinition.UNIT_ADJUSTER_VTABLE_RVA, NO_DESIGN_SITE)?
+    for at in engine.army.SubUnitDefinition.DESIGNER_ADJUSTERS { if !push_adjuster(bytes, at + shift, table, mut values) { return false } }
+    let terrain_at = engine.army.SubUnitDefinition.MOVEMENT_TERRAIN_ADJUSTERS.offset + shift
+    let .Some(terrains) = engine.memory.List.from_header(bytes[terrain_at..terrain_at + 16], engine.army.SubUnitDefinition.UNIT_ADJUSTER_STRIDE) else { return false }
+    let entry: [u8; 40] = [0; 40]
+    for i in 0..terrains.count {
+        if !engine.memory.read_bytes(terrains.data + i.to_u64() * engine.army.SubUnitDefinition.UNIT_ADJUSTER_STRIDE, mut entry) { return false }
+        if !push_adjuster(entry, 0, table, mut values) { return false }
+    }
+    true
+}
+priv fn push_adjuster(bytes: [u8], at: u64, table: u64, mut values: Vec<i64>) -> bool {
+    if std.bytes.load_u64_le(bytes, at) != table { return false }
+    values.push(std.bytes.load_i64_le(bytes, at + engine.army.SubUnitDefinition.UNIT_ADJUSTER_ATTACK.offset))
+    values.push(std.bytes.load_i64_le(bytes, at + engine.army.SubUnitDefinition.UNIT_ADJUSTER_DEFENCE.offset))
+    values.push(std.bytes.load_i64_le(bytes, at + engine.army.SubUnitDefinition.UNIT_ADJUSTER_MOVEMENT.offset))
+    true
+}

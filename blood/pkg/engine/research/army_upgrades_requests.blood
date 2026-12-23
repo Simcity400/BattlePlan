@@ -1,4 +1,0 @@
-namespace engine.research
-
-@derive(Copy, Eq)
-pub struct ArmyUpgradesRequestsRow { pub country: u32, pub army: u64, pub priority: u32 }

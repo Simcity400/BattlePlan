@@ -1,0 +1,198 @@
+/// A conveyor of divisions in training, `CMilitaryDeploymentConveyor`, its lines, `CMilitaryDeploymentLine`, and what a line
+/// has gathered so far, `CMilitaryDeployment`.
+namespace engine.research
+
+@derive(Copy)
+priv struct Conveyor {}
+priv const CONVEYOR_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29daa08 }
+priv const CONVEYOR_TYPE: u32 = 64
+/// The kind of reference and the number, side by side: the handle of a conveyor and of a line.
+priv const HANDLE_AT: u64 = 0x8
+priv const CONVEYOR_TEMPLATE: engine.memory.Field<Conveyor, u64> = engine.memory.Field { offset: 0x20 }
+priv const CONVEYOR_NAME: engine.memory.Field<Conveyor, engine.memory.Text> = engine.memory.Field { offset: 0x28 }
+priv const CONVEYOR_AMOUNT: engine.memory.Field<Conveyor, i32> = engine.memory.Field { offset: 0x48 }
+priv const CONVEYOR_LOCATION: engine.memory.Field<Conveyor, u32> = engine.memory.Field { offset: 0x4c }
+priv const CONVEYOR_PRIORITY: engine.memory.Field<Conveyor, u32> = engine.memory.Field { offset: 0x50 }
+priv const CONVEYOR_LINES: engine.memory.Field<Conveyor, engine.memory.List> = engine.memory.Field { offset: 0x78 }
+priv const CONVEYOR_ROLE_TOKEN: engine.memory.Field<Conveyor, u32> = engine.memory.Field { offset: 0x90 }
+priv const CONVEYOR_CLOSED: engine.memory.Field<Conveyor, u8> = engine.memory.Field { offset: 0x94 }
+priv const CONVEYOR_EXILE_COUNTRY: engine.memory.Field<Conveyor, u32> = engine.memory.Field { offset: 0x98 }
+
+@derive(Copy)
+priv struct Line {}
+priv const LINE_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29da9b0 }
+priv const LINE_TYPE: u32 = 63
+priv const LINE_NAME: engine.memory.Field<Line, u64> = engine.memory.Field { offset: 0x20 }
+priv const LINE_AMOUNT: engine.memory.Field<Line, i32> = engine.memory.Field { offset: 0x28 }
+priv const LINE_DEPLOYMENT: engine.memory.Field<Line, u64> = engine.memory.Field { offset: 0x30 }
+priv const LINE_PARENT: engine.memory.Field<Line, u64> = engine.memory.Field { offset: 0x38 }
+
+@derive(Copy)
+priv struct Gathering {}
+priv const GATHERING_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29da928 }
+priv const GATHERING_SECONDARY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29da960 }
+priv const GATHERING_SECONDARY_VTABLE: engine.memory.Field<Gathering, u64> = engine.memory.Field { offset: 0x18 }
+priv const GATHERING_PRIORITY: engine.memory.Field<Gathering, i32> = engine.memory.Field { offset: 0x8 }
+priv const GATHERING_EQUIPMENT: engine.memory.Field<Gathering, engine.equipment.EquipmentVariantPool> = engine.memory.Field { offset: 0x20 }
+priv const GATHERING_TRAINING: engine.memory.Field<Gathering, i64> = engine.memory.Field { offset: 0x60 }
+priv const GATHERING_MAX_TRAINING: engine.memory.Field<Gathering, i64> = engine.memory.Field { offset: 0x68 }
+priv const GATHERING_MANPOWER_HAVE: engine.memory.Field<Gathering, engine.parts.ArmyManpowerValues> = engine.memory.Field { offset: 0x70 }
+priv const GATHERING_MANPOWER_WANT: engine.memory.Field<Gathering, engine.parts.ArmyManpowerValues> = engine.memory.Field { offset: 0x90 }
+priv const GATHERING_MAX_MANPOWER: engine.memory.Field<Gathering, i32> = engine.memory.Field { offset: 0xb0 }
+priv const GATHERING_LINE: engine.memory.Field<Gathering, u64> = engine.memory.Field { offset: 0xb8 }
+priv const GATHERING_HALTING_REASON: engine.memory.Field<Gathering, i32> = engine.memory.Field { offset: 0xc0 }
+priv const GATHERING_IS_HALTED: engine.memory.Field<Gathering, u8> = engine.memory.Field { offset: 0xc4 }
+
+@derive(Copy, Eq)
+pub struct MilitaryDeploymentConveyorRow {
+    pub handle: u64
+    pub country: u32
+    pub ordinal: u32
+    pub template: u64
+    pub amount: i32
+    pub location: u32
+    pub priority: u32
+    pub role_token: u32
+    pub closed: u8
+    pub name_start: u64
+    pub name_len: u64
+    pub exile_country: Option<u32>
+}
+
+@derive(Copy, Eq)
+pub struct MilitaryDeploymentLineRow {
+    pub handle: u64
+    pub conveyor: u64
+    pub country: u32
+    pub ordinal: u32
+    pub name_order: i32
+    pub amount: i32
+    pub training_raw: i64
+    pub max_training_raw: i64
+    pub max_manpower: i32
+    pub allow_zero_entries: u8
+    pub equipment_allocations: i32
+    pub distributable_priority: i32
+    pub halting_reason_present: u8
+    pub halting_reason: i32
+    pub custom_name_start: u64
+    pub custom_name_len: u64
+    pub custom_flag_a: u8
+    pub custom_flag_b: u8
+}
+
+/// The conveyor and its lines. Pushes its name.
+priv fn read_conveyor(pointer: u64, country: u32, ordinal: u32, mut names: Vec<u8>) -> (MilitaryDeploymentConveyorRow, engine.memory.List) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = site(CONVEYOR_VTABLE_RVA, "deployment conveyor module address overflow")?
+    let head: [u8; 156] = [0; 156]
+    if !engine.memory.read_bytes(pointer, mut head) { return refused("deployment conveyor fields unreadable")? }
+    if std.bytes.load_u64_le(head, 0) != table { return refused("deployment conveyor vtable mismatch")? }
+    let handle = std.bytes.load_u64_le(head, HANDLE_AT)
+    if handle.to_u32() != CONVEYOR_TYPE { return refused("deployment conveyor reference type mismatch")? }
+    let template_at = std.bytes.load_u64_le(head, CONVEYOR_TEMPLATE.offset)
+    if template_at == 0 { return refused("deployment conveyor template pointer unreadable or null")? }
+    let template = engine.equipment.ReferencedDivisionTemplate.identity(template_at)?
+    let lines = need(engine.memory.List.from_header(head[CONVEYOR_LINES.offset..CONVEYOR_LINES.offset + engine.memory.List.HEADER], 8), "deployment conveyor line array invalid")?
+    let name = push_conveyor_name(pointer.wrapping_add(CONVEYOR_NAME.offset), head[CONVEYOR_NAME.offset..CONVEYOR_NAME.offset + engine.memory.Text.STRIDE], mut names)?
+    let exile = std.bytes.load_u32_le(head, CONVEYOR_EXILE_COUNTRY.offset)
+    let row = MilitaryDeploymentConveyorRow {
+        handle
+        country
+        ordinal
+        template
+        amount: std.bytes.load_i32_le(head, CONVEYOR_AMOUNT.offset)
+        location: std.bytes.load_u32_le(head, CONVEYOR_LOCATION.offset)
+        priority: std.bytes.load_u32_le(head, CONVEYOR_PRIORITY.offset)
+        role_token: std.bytes.load_u32_le(head, CONVEYOR_ROLE_TOKEN.offset)
+        closed: head[CONVEYOR_CLOSED.offset]
+        name_start: name.start
+        name_len: name.length
+        exile_country: if exile == 0 { .None } else { .Some(exile) }
+    }
+    (row, lines)
+}
+
+priv fn push_conveyor_name(address: u64, header: [u8], mut names: Vec<u8>) -> engine.memory.Span needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let length = std.bytes.load_u64_le(header, engine.memory.Text.LENGTH.offset)
+    let capacity = std.bytes.load_u64_le(header, engine.memory.Text.CAPACITY.offset)
+    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { return refused("deployment conveyor name header invalid")? }
+    let source = if capacity == engine.memory.Text.INLINE_CAPACITY { address } else { std.bytes.load_u64_le(header, engine.memory.Text.DATA.offset) }
+    if source == 0 { return refused("deployment conveyor name pointer unreadable or null")? }
+    if length > std.u64.MAX - source { return refused("deployment conveyor name address overflow")? }
+    if engine.memory.read<u8>(source + length) != .Some(0) { return refused("deployment conveyor name terminator unreadable or invalid")? }
+    let start = names.len()
+    engine.memory.push_bytes(source, length, mut names, "deployment conveyor name bytes unreadable")?
+    engine.memory.Span { start, length }
+}
+
+/// What a line has gathered.
+@derive(Copy)
+priv struct LineStores { equipment: engine.memory.List, manpower_have: engine.memory.List, manpower_want: engine.memory.List }
+
+/// `conveyor` is the handle of the conveyor at `parent`. Pushes the name that the player gave the line.
+priv fn read_line(pointer: u64, conveyor: u64, parent: u64, country: u32, ordinal: u32, mut custom_names: Vec<u8>) -> (MilitaryDeploymentLineRow, LineStores) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = site(LINE_VTABLE_RVA, "deployment line module address overflow")?
+    let head: [u8; 64] = [0; 64]
+    if !engine.memory.read_bytes(pointer, mut head) { return refused("deployment line fields unreadable")? }
+    if std.bytes.load_u64_le(head, 0) != table { return refused("deployment line vtable mismatch")? }
+    let handle = std.bytes.load_u64_le(head, HANDLE_AT)
+    if handle.to_u32() != LINE_TYPE { return refused("deployment line reference type mismatch")? }
+    if std.bytes.load_u64_le(head, LINE_PARENT.offset) != parent { return refused("deployment line parent conveyor mismatch")? }
+    let name = std.bytes.load_u64_le(head, LINE_NAME.offset)
+    if name == 0 { return refused("deployment line name pointer unreadable or null")? }
+    let name_order = engine.army.NameGroupMember.order(name)?
+    let (source, custom_name_len, custom_flag_a, custom_flag_b) = engine.army.NameGroupMember.custom(name)?
+    let gathering = std.bytes.load_u64_le(head, LINE_DEPLOYMENT.offset)
+    if gathering == 0 { return refused("deployment line deployment pointer unreadable or null")? }
+    let row = MilitaryDeploymentLineRow {
+        handle
+        conveyor
+        country
+        ordinal
+        name_order
+        amount: std.bytes.load_i32_le(head, LINE_AMOUNT.offset)
+        training_raw: 0
+        max_training_raw: 0
+        max_manpower: 0
+        allow_zero_entries: 0
+        equipment_allocations: 0
+        distributable_priority: 0
+        halting_reason_present: 0
+        halting_reason: 0
+        custom_name_start: custom_names.len()
+        custom_name_len
+        custom_flag_a
+        custom_flag_b
+    }
+    let stores = read_gathering(gathering, pointer, mut row)?
+    engine.memory.push_bytes(source, custom_name_len, mut custom_names, "deployment line custom name bytes unreadable")?
+    (row, stores)
+}
+
+/// Fills in what the line at `line` has gathered.
+priv fn read_gathering(pointer: u64, line: u64, mut row: MilitaryDeploymentLineRow) -> LineStores needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let gathering = object<Gathering>(pointer)
+    if engine.memory.read<u64>(pointer) != .Some(site(GATHERING_VTABLE_RVA, NO_GATHERING_SITE)?) { return refused("military deployment vtable mismatch")? }
+    if gathering.read(GATHERING_SECONDARY_VTABLE) != .Some(site(GATHERING_SECONDARY_VTABLE_RVA, NO_GATHERING_SITE)?) { return refused("military deployment secondary vtable mismatch")? }
+    let pool = gathering.part(GATHERING_EQUIPMENT)
+    let equipment = engine.equipment.EquipmentVariantPool.entries(pool.address)?
+    let allocations = engine.equipment.EquipmentVariantPool.allocation_entries(pool.address)?
+    // A list never holds more than fits.
+    row.equipment_allocations = allocations.count.to_i32()
+    row.allow_zero_entries = pool.expect(engine.equipment.EquipmentVariantPool.ALLOW_ZERO, "military deployment allow-zero byte unreadable")?
+    if gathering.read(GATHERING_LINE) != .Some(line) { return refused("military deployment owning-line back pointer mismatch")? }
+    row.training_raw = gathering.expect(GATHERING_TRAINING, "military deployment training unreadable")?
+    row.max_training_raw = gathering.expect(GATHERING_MAX_TRAINING, "military deployment max training unreadable")?
+    row.max_manpower = gathering.expect(GATHERING_MAX_MANPOWER, "military deployment max manpower unreadable")?
+    row.distributable_priority = gathering.expect(GATHERING_PRIORITY, "military deployment distributable priority unreadable")?
+    row.halting_reason_present = gathering.expect(GATHERING_IS_HALTED, "military deployment halting-reason flag unreadable")?
+    row.halting_reason = gathering.expect(GATHERING_HALTING_REASON, "military deployment halting reason unreadable")?
+    let manpower_have = manpower_of(gathering.part(GATHERING_MANPOWER_HAVE))?
+    LineStores { equipment, manpower_have, manpower_want: manpower_of(gathering.part(GATHERING_MANPOWER_WANT))? }
+}
+priv const NO_GATHERING_SITE: str = "military deployment module address overflow"
+
+priv fn manpower_of(people: engine.memory.Object<engine.parts.ArmyManpowerValues>) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if engine.memory.read<u64>(people.address) != .Some(site(engine.parts.ArmyManpowerValues.VTABLE_RVA, NO_GATHERING_SITE)?) { return refused("military deployment manpower container vtable mismatch")? }
+    need(people.list(engine.parts.ArmyManpowerValues.DATA, engine.country.ManpowerValueEntry.STRIDE), "military deployment manpower array invalid")?
+}

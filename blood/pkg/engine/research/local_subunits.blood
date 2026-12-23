@@ -1,0 +1,89 @@
+/// The kinds of battalions that a country needs other equipment for than the game's own definition says.
+namespace engine.research
+
+@derive(Copy, Eq)
+pub struct LocalSubunitRow { pub country: u32, pub token: u32, pub requirements: engine.equipment.ReferencedDivisionTemplateSpan }
+
+/// The spans of the rows lie in `requirements`.
+pub struct LocalSubunits { pub rows: Vec<LocalSubunitRow>, pub requirements: Vec<LocalRequirement> }
+pub fn LocalSubunits.new() -> LocalSubunits { LocalSubunits { rows: [], requirements: [] } }
+pub fn LocalSubunits.clear(mut subunits: LocalSubunits) {
+    subunits.rows.clear()
+    subunits.requirements.clear()
+}
+/// Pushes a row that another list holds.
+pub fn LocalSubunits.push(mut subunits: LocalSubunits, country: u32, token: u32, requirements: [LocalRequirement]) {
+    let start = subunits.requirements.len()
+    for requirement in requirements { subunits.requirements.push(requirement) }
+    subunits.rows.push(LocalSubunitRow { country, token, requirements: span_since(subunits.requirements, start) })
+}
+
+/// Reads the battalions of every country that `select` wants read. `visit` hears of every country in turn, and pushes the
+/// rows of one that was not read, so that all rows stand in the order of the countries.
+pub fn DeploymentStatus.walk_local_subunits(game_state: u64, mut output: LocalSubunits, select: engine.memory.Country -> DeploymentSelection, visit: (DeploymentVisit, mut LocalSubunits) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let database: Option<engine.army.SubUnitDefinitionDatabase> = .None
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        let first_row = output.rows.len()
+        let (deployment, is_read) = select_deployment(country, select(country))?
+        if is_read && deployment is .Some(current) {
+            if database.is_none() { database = .Some(engine.army.SubUnitDefinitionDatabase.read()?) }
+            if database is .Some(definitions) { push_local_subunits(current.clones, country.id, definitions, mut output)? }
+        }
+        visit(DeploymentVisit { country, deployment, first_row, is_read }, mut output)
+    }
+}
+
+/// The first bytes of a definition, its number in the game's list and what it needs.
+priv const CLONE: engine.memory.MovedShape<engine.army.SubUnitDefinition> = engine.memory.MovedShape.behind([
+    engine.memory.Part { from: 0, length: 17 }
+    engine.army.SubUnitDefinition.DATABASE_INDEX.part()
+    engine.army.SubUnitDefinition.ARCHETYPE_REQUIREMENTS_DATA.span(engine.memory.List.HEADER)
+], engine.army.SubUnitDefinition.MAXIMUM_SPEED.offset)
+
+priv fn push_local_subunits(clones: engine.memory.List, country: u32, definitions: engine.army.SubUnitDefinitionDatabase, mut output: LocalSubunits) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = site(engine.army.SubUnitDefinition.VTABLE_RVA, "local subunit module address overflow")?
+    let database_index = engine.memory.Moved<engine.army.SubUnitDefinition, i32> { original: engine.army.SubUnitDefinition.DATABASE_INDEX.offset }.now()
+    let requirements_at = exe.sites.after_strength(engine.army.SubUnitDefinition.ARCHETYPE_REQUIREMENTS_DATA.offset)
+    let first_row = output.rows.len()
+    whole_pages(clones, "local subunit pointers unreadable") { _, page =>
+        for clone in page { if clone == 0 { return refused("local subunit pointer null")? } }
+        let copies = engine.memory.gather(page.to_vec(), CLONE.now())
+        for i in 0..copies.len() { if !copies.is_whole(i) { return refused("local subunit fields unreadable")? } }
+        for i in 0..copies.len() {
+            let token = copies.get(i, engine.army.SubUnitDefinition.TOKEN) ?? 0
+            if copies.get(i, engine.army.SubUnitDefinition.VTABLE_FIELD) != .Some(table) || copies.get(i, engine.army.SubUnitDefinition.IS_REAL) != .Some(1) || token == 0 { return refused("local subunit identity invalid")? }
+            let global = definitions.entry(copies.get(i, database_index) ?? 0)?
+            if global == copies.object(i).address { return refused("local subunit is its global definition")? }
+            let .Some(header) = copies.bytes(i, requirements_at, engine.memory.List.HEADER) else { return refused("local subunit fields unreadable")? }
+            let own = need(engine.memory.List.from_header(header, engine.army.SubUnitDefinition.ARCHETYPE_REQUIREMENT_STRIDE), "subunit requirement vector invalid")?
+            if are_same_requirements(own, engine.army.SubUnitDefinition.requirements(global)?)? { continue }
+            for row in first_row..output.rows.len() { if output.rows[row].token == token { return refused("local subunit token repeats within a country")? } }
+            let requirements: Vec<LocalRequirement> = []
+            for entry in 0..own.count {
+                let requirement = engine.army.SubUnitDefinition.requirement(own, entry)?
+                requirements.push(LocalRequirement { archetype_token: archetype_token(requirement.archetype)?, amount_raw: requirement.amount })
+            }
+            output.push(country, token, requirements)
+        }
+    }?
+}
+
+/// Whether two definitions need the same of the same equipment, in the same order.
+priv fn are_same_requirements(one: engine.memory.List, other: engine.memory.List) -> bool needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if one.count != other.count { return false }
+    let stride = engine.army.SubUnitDefinition.ARCHETYPE_REQUIREMENT_STRIDE
+    let first: u32 = 0
+    while first < one.count {
+        let count = std.num.min(one.count - first, 16)
+        let mine: [u8; 256] = [0; 256]
+        let theirs: [u8; 256] = [0; 256]
+        let length = count.to_u64() * stride
+        let offset = first.to_u64() * stride
+        if !engine.memory.read_bytes(one.data + offset, mut mine[..length]) || !engine.memory.read_bytes(other.data + offset, mut theirs[..length]) { return refused("subunit requirements unreadable")? }
+        if mine[..length] != theirs[..length] { return false }
+        first += count
+    }
+    true
+}

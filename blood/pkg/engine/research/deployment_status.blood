@@ -1,50 +1,137 @@
+/// The divisions that a country trains, `CDeploymentStatus`: conveyors of a template, their lines, and what each line has
+/// and wants.
 namespace engine.research
 
 @derive(Copy)
 pub struct DeploymentStatus {}
 
+/// What a country says of its own templates.
 @derive(Copy, Eq)
-pub struct DeploymentStatusDeployment { pub status: u64, pub clones: engine.memory.List }
+pub struct TemplateState { pub country: u32, pub selected_staff: u64, pub next_hq_order: i32, pub lock_all: u8, pub manager: u64 }
 
-@derive(Eq)
-pub struct DeploymentStatusOutcomes {
-    pub conveyors: engine.memory.Outcome
-    pub lines: engine.memory.Outcome
-    pub manpower: engine.memory.Outcome
-    pub equipment: engine.memory.Outcome
-    pub name_bytes: u64
-    pub required_name_bytes: u64
-    pub custom_name_bytes: u64
-    pub required_custom_name_bytes: u64
+/// Where the country's deployment lies, once it is seen to be its own.
+priv fn deployment_of(country: engine.memory.Country) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = target(object<engine.country.Country>(country.pointer).address_of(engine.country.Country.DEPLOYMENT_MANAGER), "deployment status pointer unreadable or null")?
+    if engine.memory.read<u64>(status) != .Some(site(engine.parts.DeploymentStatus.VTABLE_RVA, "deployment status module address overflow")?) { return refused("deployment status vtable mismatch")? }
+    if engine.memory.read<u64>(status.wrapping_add(engine.parts.DeploymentStatus.OWNER.offset)) != .Some(country.pointer) { return refused("deployment status country mismatch")? }
+    status
 }
 
-@derive(Copy, Eq)
-pub struct EquipmentRow { pub line: u64, pub ordinal: u32, pub variant_handle: u64, pub amount_raw: i64 }
+pub fn DeploymentStatus.template_state(country: engine.memory.Country) -> TemplateState needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let manager = deployment_of(country)?
+    let status = object<engine.parts.DeploymentStatus>(manager)
+    let selected_staff = status.expect(engine.parts.DeploymentStatus.SELECTED_STAFF_TEMPLATE, "military staff template unreadable")?
+    let next_hq_order = status.expect(engine.parts.DeploymentStatus.NEXT_HQ_ORDER, "headquarters deployment order unreadable")?
+    let lock_all = object<engine.country.Country>(country.pointer).expect(engine.country.Country.LOCK_ALL_TEMPLATES, "country template lock unreadable")?
+    TemplateState { country: country.id, selected_staff, next_hq_order, lock_all, manager }
+}
 
-pub struct HeldLocalSubunits { pub rows: Vec<LocalSubunitRow>, pub requirements: Vec<LocalRequirement> }
-
-@derive(Copy, Eq)
-pub struct LocalRequirement { pub archetype_token: u32, pub amount_raw: i64 }
-
-pub enum LocalSelection { Read, Carry(HeldLocalSubunits), Confirm { deployment: DeploymentStatusDeployment, held: HeldLocalSubunits } }
-
-@derive(Copy, Eq)
-pub struct LocalSubunitRow { pub country: u32, pub token: u32, pub requirements: engine.equipment.ReferencedDivisionTemplateSpan }
-
-@derive(Eq)
-pub struct LocalSubunitWalk { pub outcome: engine.memory.Outcome, pub required_rows: u64, pub requirements_len: u64, pub required_requirements: u64 }
-
-pub struct LocalVisit { pub country: engine.memory.Country, pub deployment: Option<DeploymentStatusDeployment>, pub rows: (u64, u64), pub read: bool }
-
+/// People in a line, by the country they come from. `side` is 0 for those it has and 1 for those it wants.
 @derive(Copy, Eq)
 pub struct ManpowerRow { pub line: u64, pub side: u8, pub ordinal: u32, pub source_country: u32, pub amount: i32 }
 
 @derive(Copy, Eq)
-pub struct TemplateState { pub country: u32, pub selected_staff: u64, pub next_hq_order: i32, pub lock_all: u8, pub manager: u64 }
+pub struct EquipmentRow { pub line: u64, pub ordinal: u32, pub variant_handle: u64, pub amount_raw: i64 }
 
-pub fn DeploymentStatus.count_local_subunits(game_state: u64) -> LocalSubunitWalk needs { engine.memory.Game } { sys.missing() }
-pub fn DeploymentStatus.template_state(country: engine.memory.Country) -> TemplateState needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn DeploymentStatus.walk_buffer(game_state: u64, mut conveyors: Vec<MilitaryDeploymentConveyorRow>, mut lines: Vec<MilitaryDeploymentLineRow>, mut manpower: Vec<ManpowerRow>, mut equipment: Vec<EquipmentRow>, mut names: Vec<u8>, mut custom_names: Vec<u8>) -> DeploymentStatusOutcomes needs { engine.memory.Game } { sys.missing() }
-pub fn DeploymentStatus.walk_local_subunits(game_state: u64, mut rows: Vec<LocalSubunitRow>, mut requirements: Vec<LocalRequirement>) -> LocalSubunitWalk needs { engine.memory.Game } { sys.missing() }
-pub fn DeploymentStatus.walk_local_subunits_selected(game_state: u64, mut rows: Vec<LocalSubunitRow>, mut requirements: Vec<LocalRequirement>, select: (engine.memory.Country) -> LocalSelection, visit: (LocalVisit) -> ()) -> LocalSubunitWalk needs { engine.memory.Game } { sys.missing() }
-pub fn DeploymentStatusOutcomes.unavailable(reason: str) -> DeploymentStatusOutcomes { sys.missing() }
+/// All that is trained. The names of conveyors lie in `names`, the players' own names of lines in `custom_names`.
+pub struct Deployments {
+    pub conveyors: Vec<MilitaryDeploymentConveyorRow>
+    pub lines: Vec<MilitaryDeploymentLineRow>
+    pub manpower: Vec<ManpowerRow>
+    pub equipment: Vec<EquipmentRow>
+    pub names: Vec<u8>
+    pub custom_names: Vec<u8>
+}
+pub fn Deployments.new() -> Deployments { Deployments { conveyors: [], lines: [], manpower: [], equipment: [], names: [], custom_names: [] } }
+pub fn Deployments.clear(mut deployments: Deployments) {
+    deployments.conveyors.clear()
+    deployments.lines.clear()
+    deployments.manpower.clear()
+    deployments.equipment.clear()
+    deployments.names.clear()
+    deployments.custom_names.clear()
+}
+
+/// Reads what every country trains. All tables are whole, or none counts.
+pub fn DeploymentStatus.walk(game_state: u64, mut output: Deployments) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let is_any = false
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        is_any = true
+        let queue = object<engine.parts.DeploymentStatus>(deployment_of(country)?).address_of(engine.parts.DeploymentStatus.CONVEYORS)
+        let conveyors = need(engine.memory.List.read(queue, engine.parts.DeploymentStatus.CONVEYOR_STRIDE), "deployment conveyor array unreadable or invalid")?
+        for ordinal in 0..conveyors.count {
+            let conveyor = target(conveyors.data + ordinal.to_u64() * 8, "deployment conveyor pointer unreadable or null")?
+            push_conveyor(conveyor, country.id, ordinal, mut output)?
+        }
+    }
+    if !is_any { return refused("country table has no readable countries")? }
+}
+
+priv fn push_conveyor(pointer: u64, country: u32, ordinal: u32, mut output: Deployments) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (row, lines) = read_conveyor(pointer, country, ordinal, mut output.names)?
+    let handle = row.handle
+    output.conveyors.push(row)
+    for i in 0..lines.count {
+        let line = target(lines.data + i.to_u64() * 8, "deployment line pointer unreadable or null")?
+        push_line(line, handle, pointer, country, i, mut output)?
+    }
+}
+
+/// `conveyor` is the handle of the conveyor at `parent`.
+priv fn push_line(pointer: u64, conveyor: u64, parent: u64, country: u32, ordinal: u32, mut output: Deployments) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (row, stores) = read_line(pointer, conveyor, parent, country, ordinal, mut output.custom_names)?
+    output.lines.push(row)
+    push_manpower(row.handle, 0, stores.manpower_have, mut output.manpower)?
+    push_manpower(row.handle, 1, stores.manpower_want, mut output.manpower)?
+    for i in 0..stores.equipment.count {
+        let entry = engine.equipment.EquipmentEntry.read(stores.equipment.data + i.to_u64() * engine.equipment.EquipmentEntry.STRIDE, i)?
+        output.equipment.push(EquipmentRow { line: row.handle, ordinal: i, variant_handle: entry.variant_handle, amount_raw: entry.amount_raw })
+    }
+}
+
+priv fn push_manpower(line: u64, side: u8, people: engine.memory.List, mut rows: Vec<ManpowerRow>) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    for ordinal in 0..people.count {
+        let entry: [u8; 8] = [0; 8]
+        if !engine.memory.read_bytes(people.data + ordinal.to_u64() * engine.country.ManpowerValueEntry.STRIDE, mut entry) { return refused("military deployment manpower entry unreadable")? }
+        rows.push(ManpowerRow { line, side, ordinal, source_country: std.bytes.load_u32_le(entry, 0), amount: std.bytes.load_i32_le(entry, engine.country.ManpowerValueEntry.COUNT.offset) })
+    }
+}
+
+/// The part of a country's deployment that tells whether its own kinds of battalions can have changed.
+@derive(Copy, Eq)
+pub struct Deployment { pub status: u64, pub clones: engine.memory.List }
+
+/// What the caller wants of a country whose rows it still has from an earlier hour.
+@derive(Copy, Eq)
+pub enum DeploymentSelection {
+    Read
+    /// The rows stand, nothing is read.
+    Keep
+    /// The rows stand if the deployment is still this one.
+    Confirm(Deployment)
+}
+
+/// A country that the walk is done with. `deployment` is missing when nobody asked for it. The rows of a country that was
+/// read are those from `first_row` on; one that was not read has none yet, and the caller may push those that he has.
+@derive(Copy, Eq)
+pub struct DeploymentVisit { pub country: engine.memory.Country, pub deployment: Option<Deployment>, pub first_row: u64, pub is_read: bool }
+
+/// What to do with a country: its deployment if that was looked at, and whether to read it.
+priv fn select_deployment(country: engine.memory.Country, selection: DeploymentSelection) -> (Option<Deployment>, bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    match selection {
+        .Read => (.Some(read_deployment(country)?), true)
+        .Keep => (.None, false)
+        .Confirm(expected) => {
+            let current = read_deployment(country)?
+            (.Some(current), current != expected)
+        }
+    }
+}
+
+priv fn read_deployment(country: engine.memory.Country) -> Deployment needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = deployment_of(country)?
+    let clones = need(engine.memory.List.read(status.wrapping_add(engine.parts.DeploymentStatus.LOCAL_SUBUNITS.offset), 8), "local subunit vector invalid")?
+    Deployment { status, clones }
+}

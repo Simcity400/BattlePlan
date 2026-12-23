@@ -30,7 +30,7 @@ pub fn TechnologySharingGroup.walk(game_state: u64, mut groups: Vec<TechnologySh
     list.pointers(missing) { _, pointer =>
         if pointer == 0 { return refused(missing)? }
         let group = object<TechnologySharingGroup>(pointer)
-        let (row, numbers, bonuses) = read_group(group)?
+        let (row, numbers, bonuses) = sharing_group_head(group)?
         for i in before..groups.len() { if groups[i].id == row.id { return refused("duplicate technology-sharing group identity")? } }
         groups.push(row)
         for ordinal in 0..numbers.count {
@@ -43,7 +43,7 @@ pub fn TechnologySharingGroup.walk(game_state: u64, mut groups: Vec<TechnologySh
 }
 
 /// The group, its members and their bonuses.
-priv fn read_group(group: engine.memory.Object<TechnologySharingGroup>) -> (TechnologySharingGroupRow, engine.memory.List, engine.memory.List) needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn sharing_group_head(group: engine.memory.Object<TechnologySharingGroup>) -> (TechnologySharingGroupRow, engine.memory.List, engine.memory.List) needs { engine.memory.Game } fails { engine.memory.Refused } {
     if engine.memory.read<u64>(group.address) != .Some(site(TechnologySharingGroup.VTABLE_RVA, NO_MODULE)?) { return refused("technology-sharing group vtable mismatch")? }
     let id = group.read(TechnologySharingGroup.ID) ?? 0
     if id == 0 || id > 0x7fff_ffff { return refused("technology-sharing group identity unreadable or invalid")? }
