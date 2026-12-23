@@ -5,9 +5,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread::JoinHandle;
 
-const QUEUED: u64 = 2;
+pub(crate) const QUEUED: usize = 2;
+
+type Work<T, R> = dyn Fn(T) -> io::Result<R> + Send + Sync;
 
 pub(crate) struct InOrder<T, R> {
+    work: Arc<Work<T, R>>,
     jobs: Option<mpsc::Sender<(u64, T)>>,
     done: mpsc::Receiver<(u64, io::Result<R>)>,
     early: BTreeMap<u64, io::Result<R>>,
@@ -20,11 +23,11 @@ pub(crate) struct InOrder<T, R> {
 
 impl<T: Send + 'static, R: Send + 'static> InOrder<T, R> {
     pub(crate) fn new(name: &str, lanes: usize, work: impl Fn(T) -> io::Result<R> + Send + Sync + 'static) -> io::Result<Self> {
-        let lanes = lanes.max(1);
         let (jobs, waiting) = mpsc::channel::<(u64, T)>();
         let (finished, done) = mpsc::channel();
-        let (waiting, work, dropped) = (Arc::new(Mutex::new(waiting)), Arc::new(work), Arc::new(AtomicBool::new(false)));
-        let mut this = Self { jobs: Some(jobs), done, early: BTreeMap::new(), sent: 0, taken: 0, held: lanes as u64 + QUEUED, dropped, lanes: Vec::with_capacity(lanes) };
+        let work: Arc<Work<T, R>> = Arc::new(work);
+        let (waiting, dropped) = (Arc::new(Mutex::new(waiting)), Arc::new(AtomicBool::new(false)));
+        let mut this = Self { work: Arc::clone(&work), jobs: Some(jobs), done, early: BTreeMap::new(), sent: 0, taken: 0, held: (lanes + QUEUED) as u64, dropped, lanes: Vec::with_capacity(lanes) };
         for lane in 0..lanes {
             let (waiting, work, dropped, finished) = (Arc::clone(&waiting), Arc::clone(&work), Arc::clone(&this.dropped), finished.clone());
             this.lanes.push(std::thread::Builder::new().name(format!("{name} {lane}")).spawn(job_priority::as_caller(move || {
@@ -45,6 +48,9 @@ impl<T: Send + 'static, R: Send + 'static> InOrder<T, R> {
     }
 
     pub(crate) fn push(&mut self, job: T, mut write: impl FnMut(R) -> io::Result<()>) -> io::Result<()> {
+        if self.lanes.is_empty() {
+            return write((self.work)(job)?);
+        }
         while let Ok((at, made)) = self.done.try_recv() {
             self.early.insert(at, made);
         }

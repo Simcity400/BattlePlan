@@ -1,5 +1,6 @@
 use app_capture::capture::{check_admission_with_fallback, estimate_export, estimate_holding, AdmissionDecision, ExportMedia, EXPORT_HEADROOM_BYTES, EXPORT_MEMORY_BUDGET_BYTES, FRAMES_IN_FLIGHT};
 use dashboard_core::protocol::MapGraphics;
+use video_export::loops::Lanes;
 use video_export::{Backend, BackendChoice};
 
 pub(crate) const SMALLER_SHORT_SIDES: [u32; 3] = [1440, 1080, 720];
@@ -92,10 +93,11 @@ pub fn fits_two_encoders(ask: &Ask) -> bool {
     })
 }
 
-pub fn loop_lanes(ask: &Ask, each: u64) -> usize {
-    let held = estimate_export(ask.size, ExportMedia::Loop, ask.renderers, ask.map_bytes(ask.size)).limiting().map_or(0, |(_, bytes)| bytes);
-    let spare = EXPORT_MEMORY_BUDGET_BYTES.saturating_sub(EXPORT_HEADROOM_BYTES).saturating_sub(held);
-    usize::try_from(spare / each.max(1)).unwrap_or(usize::MAX).clamp(1, job_priority::usable_processors())
+pub fn loop_share(ask: &Ask, held: impl Fn(Lanes) -> u64) -> (u64, Lanes) {
+    let drawing = |frames| estimate_holding(ask.size, ExportMedia::Loop, (ask.renderers, ask.map_bytes(ask.size)), frames).limiting().map_or(0, |(_, bytes)| bytes);
+    let slots = [FRAMES_IN_FLIGHT, 1].map(|frames| (frames, EXPORT_MEMORY_BUDGET_BYTES.saturating_sub(EXPORT_HEADROOM_BYTES).saturating_sub(drawing(frames))));
+    let fitting = |lanes: Vec<Lanes>| slots.into_iter().find_map(|(frames, spare)| lanes.iter().find(|&&lanes| held(lanes) <= spare).map(|&lanes| (frames, lanes)));
+    fitting(Lanes::apart(job_priority::usable_processors()).collect()).or_else(|| fitting(Lanes::in_place().collect())).unwrap_or((1, Lanes::SMALLEST))
 }
 
 pub fn admit(ask: &Ask) -> Result<Admitted, String> {
@@ -108,7 +110,7 @@ pub fn admit(ask: &Ask) -> Result<Admitted, String> {
             Some(why) => refused.push((media, why)),
         }
     }
-    let Some(&(first, frames_in_flight)) = fitting.first() else {
+    let Some(frames_in_flight) = fitting.iter().map(|&(_, frames)| frames).min() else {
         return Err(refused.into_iter().next().map(|(_, why)| why).unwrap_or_default());
     };
     let withheld: Vec<(Backend, String)> = refused
@@ -118,7 +120,7 @@ pub fn admit(ask: &Ask) -> Result<Admitted, String> {
             ExportMedia::Picture | ExportMedia::Loop => None,
         })
         .collect();
-    let backend = match first {
+    let backend = match fitting[0].0 {
         ExportMedia::Video(backend) if !withheld.is_empty() => Some(match backend {
             Backend::MediaFoundation => BackendChoice::MediaFoundation,
             Backend::Ffmpeg => BackendChoice::Ffmpeg,

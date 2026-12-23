@@ -14,11 +14,29 @@ pub enum Encoding {
 }
 
 impl Encoding {
-    pub fn lane_bytes(self, size: [u32; 2]) -> u64 {
+    pub fn held_bytes(self, size: [u32; 2], lanes: Lanes) -> u64 {
         match self {
-            Encoding::Gif { .. } => crate::gif_loop::lane_bytes(size),
-            Encoding::Webp { .. } => crate::webp_loop::lane_bytes(size),
+            Encoding::Gif { .. } => crate::gif_loop::held_bytes(size, lanes),
+            Encoding::Webp { .. } => crate::webp_loop::held_bytes(size, lanes),
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lanes {
+    pub(crate) lanes: usize,
+    pub(crate) run: usize,
+}
+
+impl Lanes {
+    pub const SMALLEST: Self = Self { lanes: 0, run: 1 };
+
+    pub fn apart(processors: usize) -> impl Iterator<Item = Self> {
+        (1..=processors.max(1)).rev().map(|lanes| Self { lanes, run: crate::webp_loop::RUN })
+    }
+
+    pub fn in_place() -> impl Iterator<Item = Self> {
+        (1..=crate::webp_loop::RUN).rev().map(|run| Self { lanes: 0, run })
     }
 }
 
@@ -50,7 +68,7 @@ pub struct Encoder<W: Write> {
 }
 
 impl<W: Write> Encoder<W> {
-    pub fn new(output: W, size: [u32; 2], fps: u32, encoding: Encoding, lanes: usize) -> io::Result<Self> {
+    pub fn new(output: W, size: [u32; 2], fps: u32, encoding: Encoding, lanes: Lanes) -> io::Result<Self> {
         let output = Counted { output, bytes: 0 };
         let writer = match encoding {
             Encoding::Gif { colours } => Writer::Gif(GifLoop::new(output, size, fps, colours, colours > crate::size_plan::SMALLEST_PALETTE, lanes)?),

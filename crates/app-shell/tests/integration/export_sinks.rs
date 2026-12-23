@@ -1,7 +1,7 @@
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, atomic::{AtomicBool, Ordering}},
     time::Duration,
 };
 
@@ -89,6 +89,38 @@ fn convert(device: &wgpu::Device, queue: &wgpu::Queue, converter: &Nv12Converter
 
 fn wake() -> Arc<dyn Fn() + Send + Sync> {
     Arc::new(|| {})
+}
+
+#[test]
+fn frames_are_read_back_on_one_thread_while_another_one_keeps_submitting_to_the_same_device() {
+    struct Ended<'a>(&'a AtomicBool);
+    impl Drop for Ended<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    const SIZE: [u32; 2] = [64, 64];
+    let gpu = gpu();
+    let (device, queue) = (&gpu.map.device, &gpu.map.queue);
+    let target = upload(device, queue, &pattern(64, 64, None), SIZE, wgpu::TextureFormat::Rgba8Unorm);
+    let converter = Nv12Converter::new(device, queue, SIZE, wgpu::TextureFormat::Rgba8Unorm).unwrap();
+    let mut slot = ReadbackSlot::for_nv12(device, SIZE, wake()).unwrap();
+    let ended = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !ended.load(Ordering::Acquire) {
+                queue.submit(std::iter::empty::<wgpu::CommandBuffer>());
+            }
+        });
+        let _ended = Ended(&ended);
+        let mut planes = Vec::new();
+        for index in 0..1_000 {
+            converter.submit_readback(device, queue, target.texture(), &mut slot, FrameKey::screen(index)).unwrap();
+            while let ReadbackPoll::Pending { .. } = slot.poll_bytes_into(device, PollMode::Finite(Duration::from_micros(1)), &mut planes).unwrap() {}
+        }
+    });
+    assert_eq!(slot.accepted_count(), 1_000, "every frame came back");
 }
 
 #[test]
@@ -363,7 +395,7 @@ fn uhd_conversion_and_encoder_child_peaks_are_measured_through_finalisation() {
 
 #[test]
 fn a_webp_loop_that_slowly_darkens_stays_close_to_what_was_drawn_and_a_still_one_repeats_its_first_frame() {
-    use video_export::loops::{Encoder, Encoding};
+    use video_export::loops::{Encoder, Encoding, Lanes};
 
     const SIZE: [u32; 2] = [100, 60];
     const FRAMES: u32 = 40;
@@ -381,7 +413,7 @@ fn a_webp_loop_that_slowly_darkens_stays_close_to_what_was_drawn_and_a_still_one
     };
     let film = |frames: &[Vec<u8>], quality: f32| -> Vec<Vec<u8>> {
         let (mut file, stop) = (Vec::new(), AtomicBool::new(false));
-        let mut encoder = Encoder::new(&mut file, SIZE, 10, Encoding::Webp { quality, frame_bytes: None }, 3).unwrap();
+        let mut encoder = Encoder::new(&mut file, SIZE, 10, Encoding::Webp { quality, frame_bytes: None }, Lanes::apart(3).next().unwrap()).unwrap();
         for frame in frames {
             encoder.push_rgba(Arc::new(frame.clone()), &stop).unwrap();
         }
@@ -427,7 +459,7 @@ fn moving(size: [u32; 2], at: u32, nudge: u8) -> Vec<u8> {
 
 #[test]
 fn a_webp_loop_encoded_in_runs_is_the_file_libwebp_writes_in_one_piece_and_a_loop_is_the_same_on_every_number_of_lanes() {
-    use video_export::loops::{Encoder, Encoding, milliseconds};
+    use video_export::loops::{Encoder, Encoding, Lanes, milliseconds};
     use webp_animation::{EncoderOptions, EncodingConfig, EncodingType, LossyEncodingConfig};
 
     const SIZE: [u32; 2] = [64, 48];
@@ -453,6 +485,8 @@ fn a_webp_loop_encoded_in_runs_is_the_file_libwebp_writes_in_one_piece_and_a_loo
         }
         encoder.finalize(at).unwrap().to_vec()
     };
+    let one_lane = Lanes::apart(1).next().unwrap();
+    let ways = || Lanes::apart(5).take(1).chain(Lanes::in_place());
     let of = |shown: &[(u32, u8)]| shown.iter().map(|&(at, nudge)| moving(SIZE, at, nudge)).collect::<Vec<_>>();
     let cases = [
         ("one frame", of(&[(0, 0)])),
@@ -466,12 +500,17 @@ fn a_webp_loop_encoded_in_runs_is_the_file_libwebp_writes_in_one_piece_and_a_loo
     for (name, frames) in &cases {
         for quality in [60.0, 75.0, 90.0] {
             let of_lanes = |lanes| written(frames, Encoding::Webp { quality, frame_bytes: None }, lanes);
-            let alone = of_lanes(1);
-            assert!(of_lanes(5) == alone, "{name}: a WebP of quality {quality} depends on how many lanes encode it");
+            let alone = of_lanes(one_lane);
+            for lanes in ways() {
+                assert!(of_lanes(lanes) == alone, "{name}: a WebP of quality {quality} is another file with {lanes:?}");
+            }
             assert!(*name == NEAR || alone == one_piece(frames, quality), "{name}: quality {quality} is not the file libwebp writes in one piece");
         }
         for colours in [256, 64] {
-            assert!(written(frames, Encoding::Gif { colours }, 5) == written(frames, Encoding::Gif { colours }, 1), "{name}: a GIF of {colours} colours depends on how many lanes encode it");
+            let alone = written(frames, Encoding::Gif { colours }, one_lane);
+            for lanes in ways() {
+                assert!(written(frames, Encoding::Gif { colours }, lanes) == alone, "{name}: a GIF of {colours} colours is another file with {lanes:?}");
+            }
         }
     }
 }

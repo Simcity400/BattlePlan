@@ -4,12 +4,13 @@ use std::sync::Arc;
 use webp_animation::{AnimParams, ColorMode, Encoder, EncoderOptions, EncodingConfig, EncodingType, LossyEncodingConfig};
 
 use crate::Quality;
-use crate::in_order::InOrder;
-use crate::loops::milliseconds;
+use crate::in_order::{InOrder, QUEUED};
+use crate::loops::{Lanes, milliseconds};
 
 pub(crate) const TARGET_PASSES: usize = 6;
 const BLOCK: usize = 8;
-const RUN: usize = 4;
+pub(crate) const RUN: usize = 4;
+const WORKING: usize = 24;
 const LONGEST_MS: u32 = (1 << 24) - 1;
 const ALPHA: u8 = 0x10;
 const VP8X_FLAGS: usize = 8;
@@ -23,8 +24,9 @@ pub fn quality(quality: Quality) -> f32 {
     }
 }
 
-pub(crate) fn lane_bytes(size: [u32; 2]) -> u64 {
-    u64::from(size[0]) * u64::from(size[1]) * 40
+pub(crate) fn held_bytes(size: [u32; 2], Lanes { lanes, run }: Lanes) -> u64 {
+    let frames = if lanes == 0 { run } else { run * (lanes + QUEUED + 1) + 1 };
+    u64::from(size[0]) * u64::from(size[1]) * (4 * frames + WORKING * lanes.max(1)) as u64
 }
 
 #[derive(Default)]
@@ -47,6 +49,7 @@ struct Encoding {
 
 pub struct WebpLoop {
     lanes: InOrder<Run, Chunks>,
+    held: Lanes,
     run: Run,
     encoding: Encoding,
     fps: u32,
@@ -180,13 +183,13 @@ impl Chunks {
 }
 
 impl WebpLoop {
-    pub fn new(size: [u32; 2], fps: u32, quality: f32, frame_bytes: Option<usize>, lanes: usize) -> io::Result<Self> {
+    pub fn new(size: [u32; 2], fps: u32, quality: f32, frame_bytes: Option<usize>, held: Lanes) -> io::Result<Self> {
         let lossy = LossyEncodingConfig { target_size: frame_bytes.unwrap_or(0), pass: if frame_bytes.is_some() { TARGET_PASSES } else { 1 }, ..LossyEncodingConfig::default() };
         let encoding = Encoding { size, real: EncodingConfig { encoding_type: EncodingType::Lossy(lossy), quality, method: 4 } };
         encoding.encoder()?;
         let own = encoding.clone();
-        let lanes = InOrder::new("webp frame", lanes, move |run: Run| own.make(&run))?;
-        Ok(WebpLoop { lanes, run: Run::default(), encoding, fps: fps.max(1), index: 0, shown: Shown { rgba: None, width: size[0] as usize, similar: most_similar(quality) }, shown_ms: Vec::new(), made: Vec::new() })
+        let lanes = InOrder::new("webp frame", held.lanes, move |run: Run| own.make(&run))?;
+        Ok(WebpLoop { lanes, held, run: Run::default(), encoding, fps: fps.max(1), index: 0, shown: Shown { rgba: None, width: size[0] as usize, similar: most_similar(quality) }, shown_ms: Vec::new(), made: Vec::new() })
     }
 
     pub fn push_rgba(&mut self, rgba: Arc<Vec<u8>>) -> io::Result<()> {
@@ -209,7 +212,7 @@ impl WebpLoop {
                 return Ok(());
             }
         }
-        if whole || self.run.frames.len() == RUN {
+        if whole || self.run.frames.len() == self.held.run {
             self.start_run()?;
         }
         if self.run.frames.is_empty() {
@@ -217,10 +220,16 @@ impl WebpLoop {
         }
         self.run.frames.extend(self.shown.rgba.clone());
         self.shown_ms.push(lasts);
+        if self.held.lanes == 0 && self.run.frames.len() == self.held.run {
+            self.start_run()?;
+        }
         Ok(())
     }
 
     fn start_run(&mut self) -> io::Result<()> {
+        if self.run.frames.is_empty() {
+            return Ok(());
+        }
         let made = &mut self.made;
         self.lanes.push(std::mem::take(&mut self.run), |chunks| {
             made.push(chunks);

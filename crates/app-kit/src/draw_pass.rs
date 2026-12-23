@@ -540,7 +540,7 @@ pub fn draw_and_submit_readback(
     let encoded = encode_frame(device, queue, &mut encoder, target, passes)?;
     let prepared = slot.encode_texture_copy(&mut encoder, target.texture)?;
     let submission = queue.submit(encoded.extra_buffers.into_iter().chain([encoder.finish()]));
-    let token = slot.begin_map_after_submit(prepared, Some(submission.clone()), encoded.frame)?;
+    let token = slot.begin_map_after_submit(prepared, encoded.frame)?;
     let receipt = DrawReceipt {
         frame: encoded.frame,
         size: encoded.size,

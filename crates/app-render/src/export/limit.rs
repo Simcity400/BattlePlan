@@ -80,7 +80,11 @@ pub(super) fn need(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Need, Stopped
     };
     let converter = Nv12Converter::new(&run.device.device, &run.device.queue, size, run.device.format).map_err(|error| Stopped::failed(format!("{error:?}")))?;
     let device = &run.device.device;
-    let slots = (0..FRAMES_IN_FLIGHT).map(|_| if looped { ReadbackSlot::for_rgba8(device, size, wake()) } else { ReadbackSlot::for_nv12(device, size, wake()) }).collect::<Result<Vec<_>, _>>().map_err(|error| Stopped::failed(format!("{error:?}")))?;
+    let quality = export_plan::quality(config.quality);
+    let webp = Encoding::Webp { quality: video_export::webp_loop::quality(quality), frame_bytes: None };
+    let gif = Encoding::Gif { colours: size_plan::palette(quality) };
+    let (loop_slots, lanes) = admission::loop_share(&ask(&recipe), |lanes| webp.held_bytes(size, lanes) + gif.held_bytes(size, lanes));
+    let slots = (0..if looped { loop_slots } else { FRAMES_IN_FLIGHT }).map(|_| if looped { ReadbackSlot::for_rgba8(device, size, wake()) } else { ReadbackSlot::for_nv12(device, size, wake()) }).collect::<Result<Vec<_>, _>>().map_err(|error| Stopped::failed(format!("{error:?}")))?;
     let (padded, format) = (Rgba8Layout::checked(size).map_err(|error| Stopped::failed(format!("{error:?}")))?, painter.target.format());
     let pixels = f64::from(size[0]) * f64::from(size[1]);
     let (mut h264_bits, mut webp_bits, mut gif_bits, mut pixel_frames) = (0.0, 0.0, 0.0, 0.0);
@@ -102,10 +106,6 @@ pub(super) fn need(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Need, Stopped
             let (webp, gif) = match &mut loop_sample {
                 Some(writers) => writers,
                 None => {
-                    let quality = export_plan::quality(config.quality);
-                    let webp = Encoding::Webp { quality: video_export::webp_loop::quality(quality), frame_bytes: None };
-                    let gif = Encoding::Gif { colours: size_plan::palette(quality) };
-                    let lanes = admission::loop_lanes(&ask(&recipe), webp.lane_bytes(size) + gif.lane_bytes(size));
                     let open = |encoding| Encoder::new(std::io::sink(), size, fps, encoding, lanes).map_err(fail);
                     loop_sample.insert((open(webp)?, open(gif)?))
                 }
@@ -128,8 +128,9 @@ pub(super) fn need(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Need, Stopped
             pixel_frames += pixels * frames;
             if let Some(open) = sink.take() {
                 let finished = open.finish_cancellable(&run.control.stop).map_err(encoder)?;
-                h264_bits += stream_bytes(&finished.path).map_err(fail)? as f64 * 8.0;
+                let streams = stream_bytes(&finished.path);
                 video_export::remove_stage(&finished.path);
+                h264_bits += streams.map_err(fail)? as f64 * 8.0;
             }
             if let Some((webp, gif)) = loop_sample.take() {
                 webp_bits += webp.finish(&run.control.stop).map_err(fail)? as f64 * 8.0;

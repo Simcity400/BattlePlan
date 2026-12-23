@@ -33,7 +33,14 @@ impl Proof {
     }
 
     pub(super) fn refused(&mut self) -> Option<String> {
-        let thread = self.thread.take_if(|thread| thread.is_finished())?;
+        self.thread.take_if(|thread| thread.is_finished()).and_then(Self::answer)
+    }
+
+    pub(super) fn settled(mut self) -> Option<String> {
+        self.thread.take().and_then(Self::answer)
+    }
+
+    fn answer(thread: JoinHandle<Result<Selection, Refusal>>) -> Option<String> {
         match thread.join() {
             Ok(Ok(_)) => None,
             Ok(Err(refusal)) => Some(refusal.to_string()),

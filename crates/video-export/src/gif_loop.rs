@@ -1,13 +1,14 @@
 use std::io::{self, Write};
 use std::sync::Arc;
 
-use crate::in_order::InOrder;
-use crate::loops::centiseconds;
+use crate::in_order::{InOrder, QUEUED};
+use crate::loops::{Lanes, centiseconds};
 
 pub(crate) const NEUQUANT_SAMPLE: i32 = 10;
 
-pub(crate) fn lane_bytes(size: [u32; 2]) -> u64 {
-    u64::from(size[0]) * u64::from(size[1]) * 7
+pub(crate) fn held_bytes(size: [u32; 2], Lanes { lanes, .. }: Lanes) -> u64 {
+    let frames = if lanes == 0 { 0 } else { lanes + QUEUED };
+    u64::from(size[0]) * u64::from(size[1]) * (4 * frames + 4 * lanes.max(1)) as u64
 }
 
 struct Job {
@@ -35,7 +36,7 @@ fn gif_error(error: gif::EncodingError) -> io::Error {
 }
 
 impl<W: Write> GifLoop<W> {
-    pub fn new(out: W, size: [u32; 2], fps: u32, colours: u32, dither: bool, lanes: usize) -> io::Result<Self> {
+    pub fn new(out: W, size: [u32; 2], fps: u32, colours: u32, dither: bool, lanes: Lanes) -> io::Result<Self> {
         let side = |value: u32| u16::try_from(value).map_err(|_| invalid(format!("A GIF frame is at most 65,535 pixels a side, not {value}")));
         let size = [side(size[0])?, side(size[1])?];
         if !(2..=256).contains(&colours) {
@@ -43,7 +44,7 @@ impl<W: Write> GifLoop<W> {
         }
         let mut encoder = gif::Encoder::new(out, size[0], size[1], &[]).map_err(gif_error)?;
         encoder.set_repeat(gif::Repeat::Infinite).map_err(gif_error)?;
-        let lanes = InOrder::new("gif frame", lanes, move |job: Job| {
+        let lanes = InOrder::new("gif frame", lanes.lanes, move |job: Job| {
             let (palette, indices) = quantize(&job.rgba, usize::from(size[0]), colours, dither);
             let mut frame = gif::Frame { width: size[0], height: size[1], delay: job.delay, palette: Some(palette), buffer: indices.into(), ..gif::Frame::default() };
             frame.make_lzw_pre_encoded();

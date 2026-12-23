@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::Shot;
 
@@ -359,6 +360,8 @@ struct Completion {
     result: Result<(), String>,
 }
 
+const LOOK_AGAIN: Duration = Duration::from_millis(1);
+
 #[derive(Default)]
 struct CompletionInbox {
     arrived: VecDeque<Completion>,
@@ -403,9 +406,17 @@ impl Drop for CompletionHold {
 
 enum SlotPhase {
     Idle,
-    InFlight { token: CaptureToken, frame: FrameKey, submission: Option<wgpu::SubmissionIndex>, layout: ReadbackLayout },
-    Cancelling { token: CaptureToken, frame: FrameKey, submission: Option<wgpu::SubmissionIndex> },
+    InFlight { token: CaptureToken, frame: FrameKey, layout: ReadbackLayout },
+    Cancelling { token: CaptureToken, frame: FrameKey },
     Retired,
+}
+
+struct Mapped(Arc<AtomicBool>);
+
+impl Drop for Mapped {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
 }
 
 pub struct ReadbackSlot {
@@ -414,6 +425,7 @@ pub struct ReadbackSlot {
     charged_bytes: u64,
     next_token: u64,
     phase: SlotPhase,
+    mapped: Arc<AtomicBool>,
     inbox: Arc<Mutex<CompletionInbox>>,
     hold: Option<Arc<Mutex<HoldGate>>>,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -443,6 +455,7 @@ impl ReadbackSlot {
             charged_bytes: byte_capacity,
             next_token: 0,
             phase: SlotPhase::Idle,
+            mapped: Arc::default(),
             inbox: Arc::new(Mutex::new(CompletionInbox::default())),
             hold: None,
             wake,
@@ -550,7 +563,7 @@ impl ReadbackSlot {
         Ok(PreparedReadback { layout })
     }
 
-    pub fn begin_map_after_submit(&mut self, prepared: PreparedReadback, submission: Option<wgpu::SubmissionIndex>, frame: FrameKey) -> Result<CaptureToken, CaptureError> {
+    pub fn begin_map_after_submit(&mut self, prepared: PreparedReadback, frame: FrameKey) -> Result<CaptureToken, CaptureError> {
         let mapped_bytes = prepared.layout.mapped_bytes();
         if mapped_bytes > self.byte_capacity {
             return Err(CaptureError::StagingTooSmall { required: mapped_bytes, capacity: self.byte_capacity });
@@ -561,7 +574,10 @@ impl ReadbackSlot {
         let inbox = Arc::clone(&self.inbox);
         let hold = self.hold.clone();
         let wake = Arc::clone(&self.wake);
+        self.mapped = Arc::default();
+        let mapped = Arc::clone(&self.mapped);
         buffer.slice(..mapped_bytes).map_async(wgpu::MapMode::Read, move |result| {
+            let _mapped = Mapped(mapped);
             let completion = Completion { token, result: result.map_err(|error| error.to_string()) };
             if let Some(gate) = &hold {
                 let mut guard = gate.lock().unwrap_or_else(PoisonError::into_inner);
@@ -573,7 +589,7 @@ impl ReadbackSlot {
             inbox.lock().unwrap_or_else(PoisonError::into_inner).arrived.push_back(completion);
             wake();
         });
-        self.phase = SlotPhase::InFlight { token, frame, submission, layout: prepared.layout };
+        self.phase = SlotPhase::InFlight { token, frame, layout: prepared.layout };
         Ok(token)
     }
 
@@ -581,12 +597,12 @@ impl ReadbackSlot {
 
     pub fn cancel(&mut self) -> Option<CaptureToken> {
         match std::mem::replace(&mut self.phase, SlotPhase::Idle) {
-            SlotPhase::InFlight { token, frame, submission, .. } => {
-                self.phase = SlotPhase::Cancelling { token, frame, submission };
+            SlotPhase::InFlight { token, frame, .. } => {
+                self.phase = SlotPhase::Cancelling { token, frame };
                 Some(token)
             }
-            SlotPhase::Cancelling { token, frame, submission } => {
-                self.phase = SlotPhase::Cancelling { token, frame, submission };
+            SlotPhase::Cancelling { token, frame } => {
+                self.phase = SlotPhase::Cancelling { token, frame };
                 Some(token)
             }
             SlotPhase::Idle => {
@@ -637,14 +653,18 @@ impl ReadbackSlot {
         None
     }
 
-    fn poll_device(device: &wgpu::Device, mode: PollMode, submission: Option<wgpu::SubmissionIndex>) -> Result<(), CaptureError> {
-        let poll_type = match mode {
-            PollMode::NonBlocking => wgpu::PollType::Poll,
-            PollMode::Finite(timeout) => wgpu::PollType::Wait { submission_index: submission, timeout: Some(timeout) },
-        };
-        match device.poll(poll_type) {
-            Ok(_) | Err(wgpu::PollError::Timeout) => Ok(()),
-            Err(error) => Err(CaptureError::Poll(error.to_string())),
+    fn poll_device(&self, device: &wgpu::Device, mode: PollMode) -> Result<(), CaptureError> {
+        let began = Instant::now();
+        loop {
+            device.poll(wgpu::PollType::Poll).map_err(|error| CaptureError::Poll(error.to_string()))?;
+            let time_is_up = match mode {
+                PollMode::NonBlocking => true,
+                PollMode::Finite(timeout) => began.elapsed() >= timeout,
+            };
+            if time_is_up || self.mapped.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            std::thread::sleep(LOOK_AGAIN);
         }
     }
 
@@ -661,9 +681,8 @@ impl ReadbackSlot {
                 self.late_callbacks_discarded = self.late_callbacks_discarded.saturating_add(drained);
                 return Ok(ReadbackPoll::Retired);
             }
-            SlotPhase::InFlight { submission, .. } | SlotPhase::Cancelling { submission, .. } => {
-                let sub = submission.clone();
-                if let Err(error) = Self::poll_device(device, mode, sub) {
+            SlotPhase::InFlight { .. } | SlotPhase::Cancelling { .. } => {
+                if let Err(error) = self.poll_device(device, mode) {
                     if let SlotPhase::Cancelling { token, frame, .. } = self.phase {
                         self.cancelled_count = self.cancelled_count.saturating_add(1);
                         self.retire_buffer_now();

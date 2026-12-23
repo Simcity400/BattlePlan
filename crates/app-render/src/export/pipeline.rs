@@ -8,7 +8,6 @@ use app_state::export::Progress;
 use video_export::FrameKey;
 use video_plan::frame_plan::{FramePlanCursor, PlannedFrame};
 
-use super::ahead;
 use super::spent::Part;
 use super::{hour_of, Control, Painter, Run, Stage, Stopped, Watch, OTHER_FRAME, POLL};
 
@@ -47,6 +46,7 @@ impl Watch for Shared<'_, '_> {
 struct Coming<'a> {
     cursor: &'a mut FramePlanCursor,
     wanted: &'a dyn Fn(u64) -> bool,
+    ahead: usize,
     index: u64,
     indices: VecDeque<u64>,
     frames: VecDeque<PlannedFrame>,
@@ -55,7 +55,7 @@ struct Coming<'a> {
 
 impl Coming<'_> {
     fn next(&mut self, control: &Control) -> Result<Option<(u64, PlannedFrame)>, Stopped> {
-        while self.ended.is_none() && (self.frames.is_empty() || self.hours() < ahead::depth() + 1) {
+        while self.ended.is_none() && self.frames.len() <= self.ahead {
             match self.cursor.next_if_active(&control.stop) {
                 Ok(Some(frame)) => {
                     if (self.wanted)(self.index) {
@@ -71,14 +71,6 @@ impl Coming<'_> {
         match (self.indices.pop_front(), self.frames.pop_front()) {
             (Some(index), Some(frame)) => Ok(Some((index, frame))),
             _ => self.ended.take().unwrap_or(Ok(())).map(|()| None),
-        }
-    }
-
-    fn hours(&self) -> usize {
-        let hour = |frame: &PlannedFrame| i64::from(hour_of(frame));
-        match (self.frames.front(), self.frames.back()) {
-            (Some(first), Some(last)) => usize::try_from(hour(last) - hour(first)).unwrap_or(0).min(self.frames.len()),
-            _ => 0,
         }
     }
 }
@@ -144,7 +136,7 @@ pub(super) fn overlapped(
             .map_err(|error| Stopped::failed(format!("The export's frame thread did not start: {error}")))?;
         let mut watch = Shared(watch);
         let mut each = || -> Result<(), Stopped> {
-            let mut coming = Coming { cursor, wanted, index: 0, indices: VecDeque::new(), frames: VecDeque::new(), ended: None };
+            let mut coming = Coming { cursor, wanted, ahead: painter.frames_ahead(), index: 0, indices: VecDeque::new(), frames: VecDeque::new(), ended: None };
             let mut first = true;
             while let Some((at, frame)) = coming.next(run.control)? {
                 spent.time(if first { Part::First } else { Part::State }, || painter.settle(&frame, run, &mut watch))?;
@@ -162,7 +154,7 @@ pub(super) fn overlapped(
         let drew = each();
         drop(ready);
         match taking.join() {
-            Ok(taken) => taken.and(drew),
+            Ok(taken) => drew.and(taken),
             Err(_) => Err(Stopped::failed("The export's frame thread stopped unexpectedly")),
         }
     })
