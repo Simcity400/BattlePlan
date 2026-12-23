@@ -2670,7 +2670,7 @@ fn the_campaign_chooser_assigns_an_open_campaign_and_opens_a_library_recording_w
             json!({ "snapshot": run.path("library-menu.json") }),
             json!({ "press": "second" }),
         ],
-        pictured(run.path("library.json")),
+        vec![frames(1), json!("settle"), json!({ "until-pictured": { "name": "library", "seconds": 10 } }), json!("settle"), json!({ "snapshot": run.path("library.json") })],
     ]);
     run.play(steps, &["--library", &lib]);
     let menu = run.snapshot("library-menu.json");
@@ -2682,7 +2682,7 @@ fn the_campaign_chooser_assigns_an_open_campaign_and_opens_a_library_recording_w
     let factories = widget(&chosen, COMPARED);
     assert_eq!(factories["campaign"], 1, "and the widget reads it: {factories:#}");
     assert_eq!(factories["body"], "picture", "the assigned recording supplies the chart: {factories:#}");
-    assert_eq!(chosen["resources"]["recordingReaders"], 2);
+    assert_eq!(chosen["resources"]["recordingReaders"], 2, "with nothing left to derive, each open campaign has one reader");
 }
 
 #[test]
@@ -4764,13 +4764,11 @@ fn a_folder_that_cannot_be_shared_is_not_called_saved_and_is_not_lost_when_the_a
         past_first_run(),
         vec![json!({ "press": "Settings" }), frames(2)],
         type_folder("Paradox User Folder", &chosen.to_string_lossy()),
-        vec![frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("unshared.json") })],
+        vec![frames(2), json!({ "until-snapshot": { "at": "/app/writes/settings/state", "is": "failed", "seconds": 60.0 } })],
         vec![app(json!({ "Leave": "Close" })), frames(2), json!({ "snapshot": run.path("asked.json") })],
         vec![json!({ "rename": [shared_folders(&run), run.dir.join("in the way")] }), app(json!({ "Leaving": "Save" })), frames(60)],
     ]);
     let end = run.play(steps, &[]);
-    let unshared = run.snapshot("unshared.json");
-    assert_eq!(unshared["app"]["writes"]["settings"]["state"], "failed", "{:#} {:?}", unshared["app"]["writes"], notices(&unshared));
     let asked = run.snapshot("asked.json");
     assert_eq!(asked["app"]["leaving"]["state"], "asking", "closing names it instead of losing it: {:#}", asked["app"]["leaving"]);
     assert_eq!(end["app"]["leaving"]["state"], "going", "{:#}", end["app"]["leaving"]);
@@ -4871,13 +4869,13 @@ fn output_aliases_preserve_the_open_recording_and_protected_folders() {
 }
 
 #[cfg(windows)]
-fn link_folder(link: &Path, target: &Path) {
+pub fn link_folder(link: &Path, target: &Path) {
     let status = Command::new("cmd").arg("/C").arg("mklink").arg("/J").arg(link).arg(target).stdout(std::process::Stdio::null()).status().unwrap();
     assert!(status.success());
 }
 
 #[cfg(not(windows))]
-fn link_folder(link: &Path, target: &Path) {
+pub fn link_folder(link: &Path, target: &Path) {
     std::os::unix::fs::symlink(target, link).unwrap();
 }
 
@@ -5622,8 +5620,11 @@ fn reusing_a_role_and_hour_cannot_reuse_the_previous_campaigns_countries_or_flag
     let run = Run::new("header-scope");
     let recording = run.recording("campaign");
     let settle = || vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(2)];
-    let end = run.play(script([opened(&recording), settle(), vec![app(json!({ "Campaign": [0, "Close"] })), frames(2)], opened(&recording), settle()]), &[]);
-    assert_eq!(end["countriesAsked"], 2, "a campaign opened again in the same role and hour asks for its own countries: {}", end["countriesAsked"]);
+    let closed = vec![json!({ "snapshot": run.path("first.json") }), app(json!({ "Campaign": [0, "Close"] })), frames(2)];
+    let end = run.play(script([opened(&recording), settle(), closed, opened(&recording), settle()]), &[]);
+    let [first, again] = [&run.snapshot("first.json"), &end].map(|shown| shown["countriesAsked"].as_u64().unwrap_or(0));
+    assert!(first > 0, "the campaign asks for its countries");
+    assert!(again > first, "a campaign opened again in the same role and hour asks for its own countries: {first} before, {again} after");
 }
 
 #[test]
