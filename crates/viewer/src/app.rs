@@ -7824,12 +7824,12 @@ impl Viewer {
             let now = ctx.input(|input| input.time);
             let from = *self.revealed_at.get_or_insert(now);
             let gone = ((now - from) as f32 / self.reveal_seconds).min(1.0);
-            self.revealing = gone < 1.0;
-            if self.revealing {
+            if gone < 1.0 {
                 frame.cover = Some(Cover::Revealing { canvas: self.host_canvas, left: 1.0 - gone });
                 ctx.request_repaint();
             }
         }
+        self.revealing = matches!(frame.cover, Some(Cover::Revealing { .. }));
         frame.picture = Some(Picture::Map(texture));
         if first_picture {
             self.place_picture();
