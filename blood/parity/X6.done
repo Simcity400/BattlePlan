@@ -1,0 +1,24 @@
+commit     8a770ed7b7
+reference  19f46a0997, whose Cargo.lock pins iced-x86 1.22.0, mlua 0.12.3 and lua-src 551.1.1 (Lua 5.1.5)
+compiler   the pin of blood/toolchain/pin.toml, still without our patches
+reader     nobody yet: a second agent has to read the code (plan 4.2, 4)
+
+python blood/parity/X6/compare.py --game GAME --mod MOD --work DIR
+    PASS  made: pkg/x86/names.blood is what the oracle writes
+    PASS  made: pkg/x86/tables.blood is what the oracle writes
+    PASS  facts: 0 differ of 2,800 lines
+    PASS  cases: 0 differ of 24069608 places, 18131445 instructions
+    PASS  noise: 0 differ of 100663296 places, 79734535 instructions
+    PASS  game: 0 differ of 41477120 places, 39281248 instructions
+    PASS  functions: 0 differ of 9620950 places, 9620000 instructions
+    PASS  lua: 0 differ of 41,221 lines
+    0 failed
+
+python blood/parity/X6/compare.py --game GAME --work DIR --wrong
+    12 wrong values, 7 in pkg/x86 and 5 in pkg/lua, all found; the unchanged code agrees in facts, cases and lua. 0 failed
+
+catch_unwind: neither crate of the old code has one. mlua catches panics of its callbacks; ours calls no Blood from Lua.
+unit tests: the old code has none for these two.
+Linux: facts, cases, game and functions give the answers above. Lua differs from the Rust app on Windows only in the
+largest text that fits under the memory limit; it was not compared with the Rust app on Linux.
+speed: not timed.
