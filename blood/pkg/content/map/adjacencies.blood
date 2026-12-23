@@ -12,8 +12,6 @@ pub struct Adjacency {
     pub rule: Option<Vec<u8>>
 }
 
-pub const SEA_CROSSING: u8 = 1
-
 pub const IMPASSABLE: u8 = 4
 
 pub const SEA_CROSSING: u8 = 1

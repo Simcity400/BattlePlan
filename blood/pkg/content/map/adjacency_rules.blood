@@ -32,8 +32,6 @@ pub enum Verdict {
     Neutral
 }
 
-pub const ARMY: u8 = 1
-
 pub const NAVY: u8 = 2
 
 pub const SUBMARINE: u8 = 4
