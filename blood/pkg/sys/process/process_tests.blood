@@ -90,6 +90,8 @@ test "memory in use is seen" {
     }
 }
 
+/// More than a step of the coarse clock, which is 15.6 ms on Windows.
+priv const STEP: u64 = 20_000_000
 priv fn work() -> u64 {
     let sum: u64 = 1
     for at in 0u64..60_000_000 { sum = std.u64.black_box(sum.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(at)) }
@@ -98,15 +100,15 @@ priv fn work() -> u64 {
 test "processor time counts work" {
     provide { Native, std.sys.Host } {
         let meter = Meter.new()
-        let (thread, process, wall, fine) = (thread_ns(), process_ns(), std.sys.Clock.now(), meter.thread_ns())
+        let (process, thread, wall, fine) = (process_ns(), thread_ns(), std.sys.Clock.now(), meter.thread_ns())
         let _ = work()
         let spent = thread_ns() - thread
         let passed = std.sys.Clock.now() - wall
         assert spent > 0
-        assert process_ns() - process >= spent
+        assert process_ns() - process + STEP >= spent
         let finely = meter.thread_ns() - fine
-        // A step of the coarse clock is 15.6 ms; the first fine answer may still be a coarse one.
-        assert finely <= passed + 40_000_000 && finely + 40_000_000 >= spent
+        // The first fine answer may still be a coarse one.
+        assert finely <= passed + 2 * STEP && finely + 2 * STEP >= spent
     }
 }
 
