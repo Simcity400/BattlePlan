@@ -1,5 +1,5 @@
 diff --git a/ffi/wgpu.h b/ffi/wgpu.h
-index 4f7d4e0..c4bdbfc 100644
+index 4f7d4e0..4c69f51 100644
 --- a/ffi/wgpu.h
 +++ b/ffi/wgpu.h
 @@ -1241,6 +1241,16 @@ typedef struct WGPUNativeLimits
@@ -19,7 +19,7 @@ index 4f7d4e0..c4bdbfc 100644
  typedef struct WGPUShaderDefine
  {
      WGPUStringView name;
-@@ -1487,6 +1497,20 @@ extern "C"
+@@ -1487,6 +1497,21 @@ extern "C"
  
      // Returns true if the queue is empty, or false if there are more queue submissions still in flight.
      WGPUBool wgpuDevicePoll(WGPUDevice device, WGPUBool wait, WGPU_NULLABLE WGPUSubmissionIndex const *submissionIndex);
@@ -29,7 +29,8 @@ index 4f7d4e0..c4bdbfc 100644
 +
 +    /**
 +     * Fills `fault` with the first error since the last call that no callback and no error scope took,
-+     * and with the loss of the device. Every call that can fail reports here. No failure ends the program.
++     * and with the loss of the device. Every call that can fail reports here. What a driver, a device, a window or a size
++     * brings about never ends the program; a null handle or a number that names nothing still does.
 +     */
 +    void wgpuDeviceTakeFault(WGPUDevice device, WGPUFault *fault);
 +
@@ -41,7 +42,7 @@ index 4f7d4e0..c4bdbfc 100644
  
      void wgpuSetLogCallback(WGPULogCallback callback, void *userdata);
 diff --git a/src/conv.rs b/src/conv.rs
-index f7e51f9..69ccacd 100644
+index f7e51f9..476cb06 100644
 --- a/src/conv.rs
 +++ b/src/conv.rs
 @@ -723,6 +723,11 @@ pub enum ShaderParseError {
@@ -56,8 +57,29 @@ index f7e51f9..69ccacd 100644
  
  #[inline]
  pub unsafe fn map_shader_module<'a>(
+@@ -820,12 +825,10 @@ pub fn map_texture_data_layout(
+     wgt::TexelCopyBufferLayout {
+         offset: native.offset,
+         bytes_per_row: match native.bytesPerRow {
+-            0 => panic!("invalid bytesPerRow"),
+             native::WGPU_COPY_STRIDE_UNDEFINED => None,
+             _ => Some(native.bytesPerRow),
+         },
+         rows_per_image: match native.rowsPerImage {
+-            0 => panic!("invalid rowsPerImage"),
+             native::WGPU_COPY_STRIDE_UNDEFINED => None,
+             _ => Some(native.rowsPerImage),
+         },
+@@ -1574,7 +1577,6 @@ pub fn map_bind_group_entry<'a>(
+                     buffer: buffer.id,
+                     offset: entry.offset,
+                     size: match entry.size {
+-                        0 => panic!("invalid size"),
+                         WGPU_WHOLE_SIZE => None,
+                         _ => Some(entry.size),
+                     },
 diff --git a/src/lib.rs b/src/lib.rs
-index ba92673..1f40a51 100644
+index ba92673..757da21 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -27,6 +27,7 @@ use wgc::{
@@ -265,7 +287,7 @@ index ba92673..1f40a51 100644
      let mut output = String::new();
      let mut level = 1;
  
-@@ -595,50 +643,47 @@ fn format_error(err: &(impl error::Error + 'static)) -> String {
+@@ -595,50 +643,58 @@ fn format_error(err: &(impl error::Error + 'static)) -> String {
  
      print_tree(&mut output, &mut level, err);
  
@@ -289,6 +311,17 @@ index ba92673..1f40a51 100644
 +            wgc::device::WaitIdleError::Device(cause) => cause.webgpu_error_type(),
 +            _ => ErrorType::Validation,
 +        }
++    }
++}
++
++/// A setter of a pass was given no bytes. The core has no way to say so.
++#[derive(Debug, thiserror::Error)]
++#[error("the buffer binding has no bytes")]
++struct EmptyBinding;
++
++impl WebGpuError for EmptyBinding {
++    fn webgpu_error_type(&self) -> ErrorType {
++        ErrorType::Validation
 +    }
  }
  
@@ -342,7 +375,7 @@ index ba92673..1f40a51 100644
      });
  }
  
-@@ -667,6 +712,7 @@ pub unsafe extern "C" fn wgpuCreateInstance(
+@@ -667,6 +723,7 @@ pub unsafe extern "C" fn wgpuCreateInstance(
  
      Arc::into_raw(Arc::new(WGPUInstanceImpl {
          context: Arc::new(Context::new("wgpu", instance_desc, None)),
@@ -350,7 +383,7 @@ index ba92673..1f40a51 100644
      }))
  }
  
-@@ -852,7 +898,7 @@ pub unsafe extern "C" fn wgpuAdapterRequestDevice(
+@@ -852,7 +909,7 @@ pub unsafe extern "C" fn wgpuAdapterRequestDevice(
                  required_limits: base_limits,
                  ..Default::default()
              },
@@ -359,7 +392,7 @@ index ba92673..1f40a51 100644
              None,
          ),
      };
-@@ -866,6 +912,16 @@ pub unsafe extern "C" fn wgpuAdapterRequestDevice(
+@@ -866,6 +923,16 @@ pub unsafe extern "C" fn wgpuAdapterRequestDevice(
                      error_sink.uncaptured_handler = error_callback;
                  }
                  let error_sink = Arc::new(Mutex::new(error_sink));
@@ -376,7 +409,7 @@ index ba92673..1f40a51 100644
                  WGPUDeviceImpl {
                      context: context.clone(),
                      id: device_id,
-@@ -887,7 +943,7 @@ pub unsafe extern "C" fn wgpuAdapterRequestDevice(
+@@ -887,7 +954,7 @@ pub unsafe extern "C" fn wgpuAdapterRequestDevice(
              );
          }
          Err(err) => {
@@ -385,7 +418,7 @@ index ba92673..1f40a51 100644
              callback(
                  native::WGPURequestDeviceStatus_Error,
                  std::ptr::null_mut(),
-@@ -944,12 +1000,20 @@ pub unsafe extern "C" fn wgpuBindGroupLayoutRelease(
+@@ -944,12 +1011,20 @@ pub unsafe extern "C" fn wgpuBindGroupLayoutRelease(
  
  #[no_mangle]
  pub unsafe extern "C" fn wgpuBufferDestroy(buffer: native::WGPUBuffer) {
@@ -411,7 +444,7 @@ index ba92673..1f40a51 100644
  }
  
  #[no_mangle]
-@@ -958,12 +1022,12 @@ pub unsafe extern "C" fn wgpuBufferGetConstMappedRange(
+@@ -958,12 +1033,12 @@ pub unsafe extern "C" fn wgpuBufferGetConstMappedRange(
      offset: usize,
      size: usize,
  ) -> *const u8 {
@@ -427,7 +460,7 @@ index ba92673..1f40a51 100644
          buffer_id,
          offset as wgt::BufferAddress,
          match size {
-@@ -971,11 +1035,12 @@ pub unsafe extern "C" fn wgpuBufferGetConstMappedRange(
+@@ -971,11 +1046,12 @@ pub unsafe extern "C" fn wgpuBufferGetConstMappedRange(
              _ => Some(size as u64),
          },
      ) {
@@ -445,7 +478,7 @@ index ba92673..1f40a51 100644
  }
  
  #[no_mangle]
-@@ -984,12 +1049,12 @@ pub unsafe extern "C" fn wgpuBufferGetMappedRange(
+@@ -984,12 +1060,12 @@ pub unsafe extern "C" fn wgpuBufferGetMappedRange(
      offset: usize,
      size: usize,
  ) -> *mut u8 {
@@ -461,7 +494,7 @@ index ba92673..1f40a51 100644
          buffer_id,
          offset as wgt::BufferAddress,
          match size {
-@@ -997,11 +1062,12 @@ pub unsafe extern "C" fn wgpuBufferGetMappedRange(
+@@ -997,11 +1073,12 @@ pub unsafe extern "C" fn wgpuBufferGetMappedRange(
              _ => Some(size as u64),
          },
      ) {
@@ -479,7 +512,7 @@ index ba92673..1f40a51 100644
  }
  
  #[no_mangle]
-@@ -1024,12 +1090,21 @@ pub unsafe extern "C" fn wgpuBufferMapAsync(
+@@ -1024,12 +1101,21 @@ pub unsafe extern "C" fn wgpuBufferMapAsync(
      size: usize,
      callback_info: native::WGPUBufferMapCallbackInfo,
  ) -> native::WGPUFuture {
@@ -504,7 +537,7 @@ index ba92673..1f40a51 100644
  
      let operation = wgc::resource::BufferMapOperation {
          host: match mode as native::WGPUMapMode {
-@@ -1039,35 +1114,49 @@ pub unsafe extern "C" fn wgpuBufferMapAsync(
+@@ -1039,35 +1125,49 @@ pub unsafe extern "C" fn wgpuBufferMapAsync(
          },
          callback: Some(Box::new(move |result: resource::BufferAccessResult| {
              let (status, message) = match result {
@@ -570,7 +603,7 @@ index ba92673..1f40a51 100644
      };
  
      // TODO: Properly handle futures.
-@@ -1076,13 +1165,15 @@ pub unsafe extern "C" fn wgpuBufferMapAsync(
+@@ -1076,13 +1176,15 @@ pub unsafe extern "C" fn wgpuBufferMapAsync(
  
  #[no_mangle]
  pub unsafe extern "C" fn wgpuBufferUnmap(buffer: native::WGPUBuffer) {
@@ -592,7 +625,7 @@ index ba92673..1f40a51 100644
      }
  }
  
-@@ -1998,6 +2089,12 @@ pub unsafe extern "C" fn wgpuDeviceCreateBuffer(
+@@ -1998,6 +2100,12 @@ pub unsafe extern "C" fn wgpuDeviceCreateBuffer(
              usage: descriptor.usage,
              size: descriptor.size,
          },
@@ -605,7 +638,7 @@ index ba92673..1f40a51 100644
      }))
  }
  
-@@ -2167,9 +2264,9 @@ pub unsafe extern "C" fn wgpuDeviceCreateRenderBundleEncoder(
+@@ -2167,9 +2275,9 @@ pub unsafe extern "C" fn wgpuDeviceCreateRenderBundleEncoder(
      device: native::WGPUDevice,
      descriptor: Option<&native::WGPURenderBundleEncoderDescriptor>,
  ) -> native::WGPURenderBundleEncoder {
@@ -617,7 +650,7 @@ index ba92673..1f40a51 100644
      };
      let descriptor = descriptor.expect("invalid descriptor");
  
-@@ -2193,10 +2290,17 @@ pub unsafe extern "C" fn wgpuDeviceCreateRenderBundleEncoder(
+@@ -2193,10 +2301,17 @@ pub unsafe extern "C" fn wgpuDeviceCreateRenderBundleEncoder(
      match wgc::command::RenderBundleEncoder::new(&desc, device_id) {
          Ok(encoder) => Arc::into_raw(Arc::new(WGPURenderBundleEncoderImpl {
              context: context.clone(),
@@ -636,7 +669,7 @@ index ba92673..1f40a51 100644
          }
      }
  }
-@@ -2713,7 +2817,16 @@ pub unsafe extern "C" fn wgpuDevicePopErrorScope(
+@@ -2713,7 +2828,16 @@ pub unsafe extern "C" fn wgpuDevicePopErrorScope(
      let device = device.as_ref().expect("invalid device");
      let callback = callback_info.callback.expect("invalid callback");
      let mut error_sink = device.error_sink.lock();
@@ -654,7 +687,7 @@ index ba92673..1f40a51 100644
  
      match scope.error {
          Some(error) => {
-@@ -2787,7 +2900,8 @@ pub unsafe extern "C" fn wgpuInstanceCreateSurface(
+@@ -2787,7 +2911,8 @@ pub unsafe extern "C" fn wgpuInstanceCreateSurface(
      instance: native::WGPUInstance,
      descriptor: Option<&native::WGPUSurfaceDescriptor>,
  ) -> native::WGPUSurface {
@@ -664,7 +697,7 @@ index ba92673..1f40a51 100644
      let descriptor = descriptor.expect("invalid descriptor");
  
      let create_surface_params = follow_chain!(
-@@ -2801,26 +2915,24 @@ pub unsafe extern "C" fn wgpuInstanceCreateSurface(
+@@ -2801,26 +2926,24 @@ pub unsafe extern "C" fn wgpuInstanceCreateSurface(
              WGPUSType_SurfaceSourceSwapChainPanel => native::WGPUSurfaceSourceSwapChainPanel)
      );
  
@@ -704,7 +737,7 @@ index ba92673..1f40a51 100644
          }
      };
  
-@@ -2837,11 +2949,10 @@ pub unsafe extern "C" fn wgpuInstanceProcessEvents(instance: native::WGPUInstanc
+@@ -2837,11 +2960,10 @@ pub unsafe extern "C" fn wgpuInstanceProcessEvents(instance: native::WGPUInstanc
      let instance = instance.as_ref().expect("invalid instance");
      let context = &instance.context;
  
@@ -720,7 +753,7 @@ index ba92673..1f40a51 100644
      }
  }
  
-@@ -2907,7 +3018,7 @@ pub unsafe extern "C" fn wgpuInstanceRequestAdapter(
+@@ -2907,7 +3029,7 @@ pub unsafe extern "C" fn wgpuInstanceRequestAdapter(
              );
          }
          Err(err) => {
@@ -729,7 +762,7 @@ index ba92673..1f40a51 100644
              callback(
                  match err {
                      wgt::RequestAdapterError::NotFound {
-@@ -3072,9 +3183,9 @@ pub unsafe extern "C" fn wgpuQueueSubmit(
+@@ -3072,9 +3194,9 @@ pub unsafe extern "C" fn wgpuQueueSubmit(
      command_count: usize,
      commands: *const native::WGPUCommandBuffer,
  ) {
@@ -741,7 +774,7 @@ index ba92673..1f40a51 100644
      };
  
      let command_buffers = make_slice(commands, command_count)
-@@ -3087,7 +3198,7 @@ pub unsafe extern "C" fn wgpuQueueSubmit(
+@@ -3087,7 +3209,7 @@ pub unsafe extern "C" fn wgpuQueueSubmit(
          .collect::<SmallVec<[_; 4]>>();
  
      if let Err(cause) = context.queue_submit(queue_id, &command_buffers) {
@@ -750,7 +783,7 @@ index ba92673..1f40a51 100644
      }
  }
  
-@@ -3304,7 +3415,12 @@ pub unsafe extern "C" fn wgpuRenderBundleEncoderFinish(
+@@ -3304,7 +3426,12 @@ pub unsafe extern "C" fn wgpuRenderBundleEncoderFinish(
  
      let (render_bundle_id, error) = context.render_bundle_encoder_finish(*encoder, &desc, None);
      if let Some(cause) = error {
@@ -764,7 +797,37 @@ index ba92673..1f40a51 100644
      }
  
      Arc::into_raw(Arc::new(WGPURenderBundleImpl {
-@@ -4051,7 +4167,7 @@ pub unsafe extern "C" fn wgpuSurfaceConfigure(
+@@ -3784,6 +3911,14 @@ pub unsafe extern "C" fn wgpuRenderPassEncoderSetIndexBuffer(
+     let pass = pass.as_ref().expect("invalid render pass");
+     let buffer_id = buffer.as_ref().expect("invalid buffer").id;
+     let encoder = pass.encoder.as_mut().expect("invalid compute pass encoder");
++    if size == 0 {
++        return handle_error(
++            &pass.error_sink,
++            EmptyBinding,
++            None,
++            "wgpuRenderPassEncoderSetIndexBuffer",
++        );
++    }
+ 
+     match pass.context.render_pass_set_index_buffer(
+         encoder,
+@@ -3891,6 +4026,14 @@ pub unsafe extern "C" fn wgpuRenderPassEncoderSetVertexBuffer(
+     // TODO: as per webgpu.h buffer is nullable
+     let buffer_id = buffer.as_ref().expect("invalid buffer").id;
+     let encoder = pass.encoder.as_mut().expect("invalid compute pass encoder");
++    if size == 0 {
++        return handle_error(
++            &pass.error_sink,
++            EmptyBinding,
++            None,
++            "wgpuRenderPassEncoderSetVertexBuffer",
++        );
++    }
+ 
+     match pass.context.render_pass_set_vertex_buffer(
+         encoder,
+@@ -4051,7 +4194,7 @@ pub unsafe extern "C" fn wgpuSurfaceConfigure(
      ));
  
      match context.surface_configure(surface.id, device.id, &surface_config) {
@@ -773,7 +836,7 @@ index ba92673..1f40a51 100644
          None => {
              let mut surface_data_guard = surface.data.lock();
              *surface_data_guard = Some(SurfaceData {
-@@ -4169,10 +4285,13 @@ pub unsafe extern "C" fn wgpuSurfaceGetCurrentTexture(
+@@ -4169,10 +4312,13 @@ pub unsafe extern "C" fn wgpuSurfaceGetCurrentTexture(
      let surface_data_guard = surface.data.lock();
      let surface_data = match surface_data_guard.as_ref() {
          Some(surface_data) => surface_data,
@@ -791,7 +854,7 @@ index ba92673..1f40a51 100644
      };
  
      match context.surface_get_current_texture(surface.id, None) {
-@@ -4208,7 +4327,16 @@ pub unsafe extern "C" fn wgpuSurfaceGetCurrentTexture(
+@@ -4208,7 +4354,16 @@ pub unsafe extern "C" fn wgpuSurfaceGetCurrentTexture(
                  None => std::ptr::null_mut(),
              };
          }
@@ -809,7 +872,7 @@ index ba92673..1f40a51 100644
      };
  }
  
-@@ -4220,7 +4348,9 @@ pub unsafe extern "C" fn wgpuSurfacePresent(surface: native::WGPUSurface) -> nat
+@@ -4220,7 +4375,9 @@ pub unsafe extern "C" fn wgpuSurfacePresent(surface: native::WGPUSurface) -> nat
      let _status = match context.surface_present(surface.id) {
          Ok(status) => status,
          Err(cause) => {
@@ -820,7 +883,21 @@ index ba92673..1f40a51 100644
              return native::WGPUStatus_Error;
          }
      };
-@@ -4460,9 +4590,9 @@ pub unsafe extern "C" fn wgpuQueueSubmitForIndex(
+@@ -4305,13 +4462,11 @@ pub unsafe extern "C" fn wgpuTextureCreateView(
+                     .unwrap_or(wgt::TextureAspect::All),
+                 base_mip_level: descriptor.baseMipLevel,
+                 mip_level_count: match descriptor.mipLevelCount {
+-                    0 => panic!("invalid mipLevelCount"),
+                     native::WGPU_MIP_LEVEL_COUNT_UNDEFINED => None,
+                     _ => Some(descriptor.mipLevelCount),
+                 },
+                 base_array_layer: descriptor.baseArrayLayer,
+                 array_layer_count: match descriptor.arrayLayerCount {
+-                    0 => panic!("invalid arrayLayerCount"),
+                     native::WGPU_ARRAY_LAYER_COUNT_UNDEFINED => None,
+                     _ => Some(descriptor.arrayLayerCount),
+                 },
+@@ -4460,9 +4615,9 @@ pub unsafe extern "C" fn wgpuQueueSubmitForIndex(
      command_count: usize,
      commands: *const native::WGPUCommandBuffer,
  ) -> native::WGPUSubmissionIndex {
@@ -832,7 +909,7 @@ index ba92673..1f40a51 100644
      };
  
      let command_buffers = make_slice(commands, command_count)
-@@ -4476,7 +4606,10 @@ pub unsafe extern "C" fn wgpuQueueSubmitForIndex(
+@@ -4476,7 +4631,10 @@ pub unsafe extern "C" fn wgpuQueueSubmitForIndex(
  
      match context.queue_submit(queue_id, &command_buffers) {
          Ok(submission_index) => submission_index,
@@ -844,7 +921,7 @@ index ba92673..1f40a51 100644
      }
  }
  
-@@ -4487,9 +4620,9 @@ pub unsafe extern "C" fn wgpuDevicePoll(
+@@ -4487,9 +4645,9 @@ pub unsafe extern "C" fn wgpuDevicePoll(
      wait: bool,
      submission_index: Option<&native::WGPUSubmissionIndex>,
  ) -> bool {
@@ -856,17 +933,17 @@ index ba92673..1f40a51 100644
      };
  
      let maintain = match wait {
-@@ -4507,11 +4640,61 @@ pub unsafe extern "C" fn wgpuDevicePoll(
+@@ -4507,11 +4665,61 @@ pub unsafe extern "C" fn wgpuDevicePoll(
          Ok(wgt::PollStatus::QueueEmpty) => true,
          Ok(_) => false,
          Err(cause) => {
 -            handle_error_fatal(cause, "wgpuDevicePoll");
 +            handle_error(error_sink, WaitError(cause), None, "wgpuDevicePoll");
 +            false
-         }
-     }
- }
- 
++        }
++    }
++}
++
 +#[no_mangle]
 +pub unsafe extern "C" fn wgpuDeviceHasFinished(
 +    device: native::WGPUDevice,
@@ -889,10 +966,10 @@ index ba92673..1f40a51 100644
 +                "wgpuDeviceHasFinished",
 +            );
 +            false as native::WGPUBool
-+        }
-+    }
-+}
-+
+         }
+     }
+ }
+ 
 +#[no_mangle]
 +pub unsafe extern "C" fn wgpuDeviceTakeFault(
 +    device: native::WGPUDevice,
