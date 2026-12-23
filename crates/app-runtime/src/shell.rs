@@ -1756,6 +1756,11 @@ impl Shell {
         !self.redraw && !self.dashboard.turning() && !self.chrome.moving()
     }
 
+    pub fn library_under_way(&self) -> bool {
+        use app_state::machine::Machine as _;
+        self.pool.in_flight() > 0 && !self.app.library().awaiting().is_empty()
+    }
+
     pub fn settle(&mut self) {
         for handle in self.cancelled_refreshes.drain(..) {
             let _ = handle.join();
