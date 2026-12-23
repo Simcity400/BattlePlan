@@ -1,5 +1,5 @@
 /// NAME.columns has the columns of a table, and NAME.rows two tables and the changes between them, written
-/// by the Rust app's own code. oracle/vectors.rs makes them.
+/// by the Rust app's own code (vectors.rs of the reference).
 namespace record.rows
 
 /// `std.Name` writes `optional_i32` where Rust's `{:?}` writes `OptionalI32`.
