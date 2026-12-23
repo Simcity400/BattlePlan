@@ -12,11 +12,54 @@ fn push_characters(state: u64, mut out: str) needs { engine.memory.Game } {
         .Err(refused) => out.push("advisors !${refused.why}\n")
     }
     say(mut out, "advice", try engine.equipment.Advisor.modifier_demand(state))
+    let opened = try engine.equipment.CharacterManagerRoster.read(state)
+    if opened is .Ok(roster) { push_roster(roster, mut out) }
     let entries: Vec<engine.equipment.CharacterManagerEntry> = []
     let visited = try engine.equipment.CharacterManager.visit(state) { entry => entries.push(entry) }
     say(mut out, "roster", (visited, entries.len()))
     let files = Files { known: Map.new() }
     for entry in entries { push_character(entry, mut files, mut out) }
+}
+
+priv fn push_reference(mut out: str, read: Result<engine.equipment.CharacterView, engine.memory.Refused>) {
+    match read {
+        .Ok(character) => out.push(" ${character.pointer} ${character.id}")
+        .Err(refused) => out.push(" !${refused.why}")
+    }
+}
+priv fn push_roster(roster: engine.equipment.CharacterManagerRoster, mut out: str) needs { engine.memory.Game } {
+    let index: u32 = 0
+    let is_behind = false
+    while !is_behind {
+        if index >= roster.count() {
+            index = roster.count()
+            is_behind = true
+        }
+        out.push("one character $index")
+        push_reference(mut out, try roster.r#view(index))
+        out.push("\n")
+        index += 301
+    }
+    let cursor = roster.cursor()
+    let pointers = roster.cursor()
+    let has_next = true
+    while has_next {
+        let read = try cursor.next()
+        out.push("next character")
+        match read {
+            .Ok(.Some(character)) => out.push(" ${character.pointer} ${character.id}")
+            .Ok(.None) => {
+                out.push(" -")
+                has_next = false
+            }
+            .Err(refused) => {
+                out.push(" !${refused.why}")
+                has_next = false
+            }
+        }
+        (try pointers.next_occurrence()).e6_cells(mut out)
+        out.push("\n")
+    }
 }
 
 priv fn part(bytes: [u8], start: u64, length: u64) -> Text { text(bytes[start..start + length]) }
@@ -152,6 +195,13 @@ fn push_variables(state: u64, mut kept: Kept, mut out: str) needs { engine.memor
     kept.entries.clear()
     let global_names: Vec<u8> = []
     let global = engine.equipment.Variables.walk_head_buffer(heads[0], mut kept.entries, mut global_names)
+    let rows: Vec<engine.equipment.VariablesRow> = []
+    let own_names: Vec<u8> = []
+    let fresh = engine.equipment.VariablesFresh {}
+    match (try engine.equipment.Variables.read_store_carried(.Global, containers[0], mut rows, mut own_names, mut fresh)) {
+        .Ok((stored, seed)) => say(mut out, "store", (stored.outcome.count(), stored.bytes_len, seed))
+        .Err(refused) => out.push("store !${refused.why}\n")
+    }
     say(mut out, "globals", (global.outcome.clone(), global.bytes_len))
 }
 

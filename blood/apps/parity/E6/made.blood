@@ -37,7 +37,22 @@ priv fn push_name(mut out: str, tag: str, read: Result<engine.equipment.StoredSt
     out.push("\n")
 }
 
+priv fn push_hooks(mut out: str) {
+    for hook in engine.equipment.EquipmentVariantMutations.mutations() {
+        let given: u32 = match hook.receiver { .Variant => 0, .Command => 1, .Published => 2, .Removed => 3, .Roster => 4, .CreateCommand => 5 }
+        say(mut out, "hook", (hook.name.clone(), hook.rva.at, given, hook.witness))
+    }
+    for hook in engine.equipment.EquipmentVariantSourceMutations.mutations() { say(mut out, "source hook", (hook.name.clone(), hook.rva.at)) }
+    for hook in engine.equipment.EquipmentVariantSourceMutations.organisations() { say(mut out, "source hook", (hook.name.clone(), hook.rva.at)) }
+    for hook in engine.equipment.ProductionStatusDesignTemplates.mutations() {
+        let given: u32 = match hook.receiver { .FirstArray => 0, .SecondArray => 1, .Status => 2 }
+        say(mut out, "budget hook", (hook.name.clone(), hook.rva.at, given))
+    }
+    say(mut out, "hooks", engine.equipment.EquipmentVariantMutations.writer_audit_refusal())
+}
+
 fn push_objects(places: [u64], mut out: str) needs { engine.memory.Game } {
+    push_hooks(mut out)
     push_operation(places[0], places[1], mut out)
     say(mut out, "party", try engine.equipment.PoliticalParty.identity(places[2]))
     let folders: Vec<u32> = []
@@ -62,6 +77,9 @@ fn push_objects(places: [u64], mut out: str) needs { engine.memory.Game } {
     for name in places[19..] {
         push_name(mut out, "name", try engine.equipment.StoredString.read(name))
         push_name(mut out, "whole name", try engine.equipment.StoredString.read_whole(name))
+        let header: [u8; 32] = [0; 32]
+        if engine.memory.read_bytes(name, mut header) { push_name(mut out, "copied name", try engine.equipment.StoredString.from_whole_header(name, header)) }
+        for (length, used, capacity) in [(20u64, 5u64, 0u64), (9_000, 100, 3_000), (5, 9_000, 0), (std.u64.MAX, 1, 1)] { say(mut out, "room", try engine.equipment.PdxLexer.probe_growth_prefix(name, length, used, capacity)) }
     }
 }
 

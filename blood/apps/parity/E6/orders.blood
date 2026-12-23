@@ -90,6 +90,8 @@ priv fn push_equipment(mut out: str, hosts: [u64], assigned: [u64]) needs { engi
         let read = try engine.equipment.EquipmentVariantPool.walk_divisions_where(sources, { source => is_all || (source.division >> 32) % 2 == 0 }, mut rows)
         table(mut out, tag, read, rows)
     }
+    let counted = try engine.equipment.EquipmentVariantPool.count_divisions(sources)
+    say(mut out, "equipment count", counted)
     for i in 0..std.num.min(sources.len(), 200) {
         let pool = sources[i].pointer.wrapping_add(engine.army.Army.EQUIPMENT_POOL.offset)
         let entries = try engine.equipment.EquipmentVariantPool.entries(pool)

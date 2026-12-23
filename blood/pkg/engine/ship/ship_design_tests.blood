@@ -53,11 +53,11 @@ test "the greatest carriers need no look at their modules, and a broken design r
 test "power at sea: a carrier's size, and what is held of a kind while it is said to stand" {
     let made = MadeGame.new(0x6000)
     made.put_u64(KIND, engine.equipment.EquipmentType.VTABLE_RVA.at)
-    made.put_u64(KIND + engine.equipment.EquipmentType.ARCHETYPE.offset, KIND)
-    made.put_u64(KIND + engine.equipment.EquipmentType.PRIMARY_CATEGORY_FLAGS.offset, 1)
+    made.put_u64(KIND + engine.equipment.EquipmentType.ARCHETYPE.original, KIND)
+    made.put_u64(KIND + engine.equipment.EquipmentType.PRIMARY_CATEGORY_FLAGS.original, 1)
     made.put_u64(KIND + DOMINANCE_WEIGHT.original, 321)
     for (offset, value) in [(NAVAL_SPEED.offset, 11i64), (NAVAL_RANGE.offset, 22), (HEAVY_ATTACK.offset, 33), (CARRIER_SIZE.original, 44), (CARRIER_SIZE.original + 8, 55)] { made.put_i64(DESIGN + offset, value) }
-    made.put_u64(DESIGN + engine.equipment.EquipmentVariant.CLASSIFIER_FLAGS.offset, 0x80)
+    made.put_u64(DESIGN + engine.equipment.EquipmentVariant.CLASSIFIER_FLAGS.original, 0x80)
     let source = SelectedModelVariant { pointer: DESIGN, handle: 70, definition: KIND, token: 0 }
     let cache = NavalPowerCache.new()
     let whole: Option<[i64; 5]> = .Some([321, 22, 11, 55, 33])
@@ -81,7 +81,7 @@ priv fn hull() -> MadeGame {
     made.put_u64(DESIGN, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA.at)
     made.put_u64(DESIGN + 8, DESIGN_REFERENCE)
     made.put_u32(DESIGN + engine.equipment.EquipmentVariant.EQUIPMENT_TOKEN.offset, TOKEN)
-    made.put_u64(DESIGN + engine.equipment.EquipmentVariant.DEFINITION.offset, KIND)
+    made.put_u64(DESIGN + engine.equipment.EquipmentVariant.DEFINITION.original, KIND)
     made.put_u64(KIND, engine.equipment.EquipmentType.VTABLE_RVA.at)
     made.put_u32(KIND + engine.equipment.EquipmentType.TOKEN.offset, TOKEN)
     made.put_i32(KIND + DEFINITION_INDEX.original, 1)
@@ -92,7 +92,7 @@ priv fn hull() -> MadeGame {
     made.put_i32(DESIGN + HULL_MODULE_COUNT.offset, std.i32.MIN)
     made.put_i32(DESIGN + HULL_UPGRADE_LEVELS.original, -1)
     made.put_i32(DESIGN + HULL_MODULE_PRIORITIES.original, std.i32.MAX)
-    made.put_u8(DESIGN + engine.equipment.EquipmentVariant.VERSION.offset, 255)
+    made.put_u8(DESIGN + engine.equipment.EquipmentVariant.VERSION.original, 255)
     made.put_i32(DESIGN + HULL_ORGANISATION.original, std.i32.MIN)
     made
 }
@@ -109,7 +109,7 @@ priv fn read_hull_of(made: MadeGame, source: SelectedModelVariant, mut memo: Mod
 test "a hull keeps its signs, and belongs to the very design that was selected" {
     let memo = ModelMemo.new()
     assert read_hull_of(hull(), hull_source(), mut memo) == .Some(hull_inputs(1))
-    for (at, value) in [(DESIGN, 0u64), (DESIGN + 8, DESIGN_REFERENCE + (1 << 32)), (DESIGN + engine.equipment.EquipmentVariant.DEFINITION.offset, KIND + 8)] {
+    for (at, value) in [(DESIGN, 0u64), (DESIGN + 8, DESIGN_REFERENCE + (1 << 32)), (DESIGN + engine.equipment.EquipmentVariant.DEFINITION.original, KIND + 8)] {
         let made = hull()
         made.put_u64(at, value)
         let fresh = ModelMemo.new()
