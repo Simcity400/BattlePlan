@@ -134,11 +134,11 @@ priv fn discover(game_dir: str, user_dir: str, stop: Option<view Stop>) -> Vec<C
         if fresh && ids.insert(candidate.item.id.clone()) { candidates.push(candidate) }
     }
     if root is .Some(workshop) {
+        let home = canonical(workshop) ?? workshop.clone()
         for entry in entries_of(workshop, mut problems) {
             if stop is .Some(asked) && asked.requested() { fail cancelled() }
             if entry.kind is .File { continue }
-            let folder = joined(workshop, entry.name)
-            let real = try canonical(folder)
+            let real = try canonical_listed(joined(home, entry.name))
             let candidate: Candidate = match real {
                 .Ok(path) => workshop_mod(path, entry.name)
                 .Err(failure) => unreadable("workshop/${entry.name}", entry.name, "its Workshop folder cannot be read: ${failure.why}")
@@ -186,6 +186,6 @@ priv fn usable(candidate: Candidate) -> (LayerSource, Option<str>) fails { conte
 pub fn installed_mods(options: ResolveOptions, stop: Stop) -> Vec<content.layers.visual.InstalledMod> needs { content.Reading } fails { content.Failure } {
     let out: Vec<content.layers.visual.InstalledMod> = []
     for candidate in discover(options.game_dir, options.user_dir, .Some(stop))? { out.push(candidate.item.clone()) }
-    out.sort_by { a, b => std.text.lower(a.name).cmp(std.text.lower(b.name)).then(a.id.cmp(b.id)) }
+    out.sort_by { a, b => game.text.lower(a.name).cmp(game.text.lower(b.name)).then(a.id.cmp(b.id)) }
     out
 }
