@@ -46,7 +46,7 @@ pub fn KeywordTables.recorded(move names: Vec<(u32, str)>, move modifier_names: 
     KeywordTables { names, modifier_names, folded, checks }
 }
 
-/// Made-up words that count as proven, but for those of `unproven`.
+/// Made-up words. Every `FixedToken` counts as proven but those of `unproven`, the places of the modifiers only if `is_pinned`.
 pub fn KeywordTables.synthetic(move names: Vec<(u32, str)>, move modifier_names: Vec<str>, is_pinned: bool, unproven: [game.values.fixed_tokens.FixedToken]) -> KeywordTables {
     names.sort_by { a, b => a.0.cmp(b.0) }
     let tables = KeywordTables.recorded(move names, move modifier_names, .None)
@@ -54,46 +54,41 @@ pub fn KeywordTables.synthetic(move names: Vec<(u32, str)>, move modifier_names:
         let count = tables.modifier_names.len()
         tables.checks.fixed_modifiers = if count == exe.build.FIXED_MODIFIER_GAP.to_u64() { .None } else { .Some(not_the_gap(count)) }
     }
-    if is_pinned || !unproven.is_empty() {
-        tables.checks.fixed_keywords = [is_missing(game.values.fixed_tokens.FixedToken.at(place), unproven) for place in 0..game.values.fixed_tokens.FixedToken.COUNT]
-    }
+    for place in 0..game.values.fixed_tokens.FixedToken.COUNT { tables.checks.fixed_keywords[place] = true }
+    for token in unproven { tables.checks.fixed_keywords[std.arena.Ordinal.index(token)] = false }
     tables
 }
 
-priv fn is_missing(token: game.values.fixed_tokens.FixedToken, tokens: [game.values.fixed_tokens.FixedToken]) -> bool {
-    for other in tokens { if other == token { return false } }
-    true
-}
 priv fn is_spelled(token: game.values.fixed_tokens.FixedToken, names: [(u32, str)]) -> bool {
     if find_name(names, token.id()) is .Some(at) { token.spells(names[at].1) } else { false }
 }
 
 priv fn KeywordTables.find(tables: KeywordTables, id: u32) -> Option<u64> { find_name(tables.names, id) }
+/// A damaged recording may hold a number twice or out of order. Which word answers then is what the Rust app's search gives.
 priv fn find_name(names: [(u32, str)], id: u32) -> Option<u64> {
-    let low: u64 = 0
-    let high = names.len()
-    while low < high {
-        let middle = (low + high) / 2
-        if names[middle].0 < id { low = middle + 1 } else { high = middle }
+    if names.is_empty() { return .None }
+    let at: u64 = 0
+    let size = names.len()
+    while size > 1 {
+        let half = size / 2
+        if names[at + half].0 <= id { at += half }
+        size -= half
     }
-    if low < names.len() && names[low].0 == id { .Some(low) } else { .None }
+    if names[at].0 == id { .Some(at) } else { .None }
 }
 
 /// The word with this number.
 pub fn KeywordTables.by_id(tables: KeywordTables, id: u32) -> Option<view str> {
     if tables.find(id) is .Some(at) { .Some(tables.names[at].1) } else { .None }
 }
-/// The number of a word, whatever its letters' case, up to its first zero byte.
-pub fn KeywordTables.id(tables: KeywordTables, word: [u8]) -> Option<u32> {
-    let end = std.bytes.find_byte(word, 0, word.len(), 0)
-    let text = (try std.bytes.to_str(word[..end])).ok()?
-    tables.folded.lookup(std.text.ascii_lower_str(text))
-}
-/// The same with the word in small letters.
+/// A word's number and the word in small letters. The case of its letters doesn't matter, nor what follows a zero byte.
 pub fn KeywordTables.static_keyword(tables: KeywordTables, word: [u8]) -> Option<(u32, str)> {
-    let id = tables.id(word)?
-    .Some((id, std.text.ascii_lower_str(tables.names[tables.find(id)?].1)))
+    let end = std.bytes.find_byte(word, 0, word.len(), 0)
+    let folded = std.text.ascii_lower_str((try std.bytes.to_str(word[..end])).ok()?)
+    let id = tables.folded.lookup(folded)?
+    .Some((id, folded))
 }
+pub fn KeywordTables.id(tables: KeywordTables, word: [u8]) -> Option<u32> { .Some(tables.static_keyword(word)?.0) }
 
 /// The modifiers by place, if our numbers for them hold on this build.
 pub fn KeywordTables.fixed_modifiers(tables: KeywordTables) -> [str] from { tables } fails { exe.Invalid } {

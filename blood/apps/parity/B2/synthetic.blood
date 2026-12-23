@@ -44,12 +44,10 @@ priv fn show(mut out: str, name: str, move made: exe.synthetic.Executable) {
     out.push("  recognised ${tables.identity.is_recognised()}\n")
     tables.keywords.with { keywords =>
         out.push("  modifiers ${match (try keywords.fixed_modifiers()) { .Ok(names) => "${names.len()}", .Err(refusal) => refusal.why.clone() }}\n")
-        let place: u64 = 0
-        while place < game.values.fixed_tokens.FixedToken.COUNT {
+        for place in 0..game.values.fixed_tokens.FixedToken.COUNT {
             let token = game.values.fixed_tokens.FixedToken.at(place)
             let word = if keywords.by_id(token.id()) is .Some(word) { word.to_owned() } else { "-" }
-            out.push("  ${hexadecimal(token.id().to_u64())} $word ${match (try keywords.fixed(token)) { .Ok(word) => word.to_owned(), .Err(refusal) => refusal.why.clone() }}\n")
-            place += 7
+            out.push("  ${hexadecimal(token.id().to_u64())} $word ${keywords.proves(token)} ${match (try keywords.fixed(token)) { .Ok(word) => word.to_owned(), .Err(refusal) => refusal.why.clone() }}\n")
         }
     }
     tables.cursors.with { cursors => out.push("  cursors ${cursors.slots.len()}\n") }
@@ -94,6 +92,8 @@ priv fn synthetic() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoE
     let tokens: Vec<game.values.fixed_tokens.FixedToken> = []
     for place in 0..game.values.fixed_tokens.FixedToken.COUNT { if place % 3 == 0 { tokens.push(game.values.fixed_tokens.FixedToken.at(place)) } }
     show(mut out, "fixed", exe.synthetic.Executable.fixed_layout(tokens).unproven(tokens[0]).unproven(tokens[30]))
+    let unselected: game.values.fixed_tokens.FixedToken = .Unselected
+    show(mut out, "made up", exe.synthetic.Executable.empty().keyword(unselected.id(), "made_up").keyword(game.values.fixed_tokens.FixedToken.at(7).id(), "other"))
     show(mut out, "pinned only", exe.synthetic.Executable.empty().modifiers(["a", "b"]).pinned())
     show(mut out, "unproven only", exe.synthetic.Executable.empty().unproven(game.values.fixed_tokens.FixedToken.at(1)))
     show(mut out, "rich", rich())
