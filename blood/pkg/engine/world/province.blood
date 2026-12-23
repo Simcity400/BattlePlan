@@ -35,23 +35,27 @@ priv fn province_list(game_state: u64, invalid: str) -> engine.memory.List needs
 /// The same list for preparations of invasions, which say so in their own words.
 pub fn Province.invasion_provinces(game_state: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { some(engine.memory.Object<GameState> { address: game_state }.list(GameState.PROVINCES, 8), "invasion preparation array unreadable or invalid")? }
 
-/// Calls `each` with up to 64 numbers of provinces and where these lie: all provinces, or the listed ones.
+/// Calls `each` with up to 64 numbers of provinces and where these lie: all provinces, or the listed ones. A pointer that
+/// cannot be read is told before the provinces of the others are looked at.
 priv fn each_provinces(list: engine.memory.List, listed: Option<[u32]>, outside: str, unreadable: str, each: ([u32], [u64]) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let first: u64 = 0
     let .Some(listed) = listed else {
-        list.window(1, list.count - 1, 8)?.pages(unreadable) { first, page =>
-            let numbers = [first + 1 + i.to_u32() for i in 0..page.len()]
-            each(numbers, page)?
-        }?
+        let total = list.count.to_u64() - 1
+        while first < total {
+            let count = std.num.min(total - first, engine.memory.PAGE)
+            let pointers: Vec<u64> = []
+            if !push_pointers(list.window(1 + first.to_u32(), count.to_u32(), 8)?, mut pointers) { return refused(unreadable)? }
+            let numbers = [(first + 1 + i).to_u32() for i in 0..count]
+            each(numbers, pointers)?
+            first += count
+        }
         return
     }
-    let first: u64 = 0
     while first < listed.len() {
         let numbers = listed[first..std.num.min(first + engine.memory.PAGE, listed.len())]
+        for number in numbers { if number == 0 || number >= list.count { return refused(outside)? } }
         let pointers: Vec<u64> = []
-        for number in numbers {
-            if number == 0 || number >= list.count { return refused(outside)? }
-            pointers.push(some(engine.memory.read<u64>(list.element(number, 8) ?? 0), unreadable)?)
-        }
+        for number in numbers { pointers.push(some(engine.memory.read<u64>(list.element(number, 8) ?? 0), unreadable)?) }
         each(numbers, pointers)?
         first += numbers.len()
     }
@@ -92,9 +96,15 @@ priv fn push_unit_order(state: u64, listed: Option<[u32]>, mut output: Vec<UnitO
     let registry = engine.equipment.HeaderResolver {}
     let units: Vec<u64> = []
     each_provinces(list, listed, "province order listed province outside census", "province order slot unreadable") { numbers, pointers =>
+        for pointer in pointers { if pointer == 0 { fail engine.memory.Refused { why: "province order identity mismatch" } } }
         let records = engine.memory.gather(pointers.to_vec(), UNIT_ORDER_SHAPE)
         for i in 0..numbers.len() {
-            if pointers[i] == 0 || records.read(i, Province.TABLE) != .Some(own_table) || records.read(i, Province.ID) != .Some(numbers[i]) { fail engine.memory.Refused { why: "province order identity mismatch" } }
+            if records.is_whole(i) { continue }
+            if records.read(i, Province.TABLE).is_none() || records.read(i, Province.ID).is_none() { fail engine.memory.Refused { why: "province order identity mismatch" } }
+            fail engine.memory.Refused { why: "province order header unreadable" }
+        }
+        for i in 0..numbers.len() {
+            if records.get(i, Province.TABLE) != .Some(own_table) || records.get(i, Province.ID) != .Some(numbers[i]) { fail engine.memory.Refused { why: "province order identity mismatch" } }
             let ranges: [[u64; 2]; 2] = [[0, 0], [0, 0]]
             for lane in 0..2u64 {
                 let header: [u8; 16] = [0; 16]
@@ -167,12 +177,11 @@ priv fn push_direct_combats(state: u64, mut output: Vec<DirectCombatsRow>, mut h
     let naval = exe.sites.at(engine.ship.NavalCombat.VTABLE_RVA)
     each_provinces(list, listed, "province combat listed province outside census", "province combat slot unreadable") { numbers, pointers =>
         let records = engine.memory.gather(pointers.to_vec(), DIRECT_SHAPE)
+        for i in 0..numbers.len() { if pointers[i] == 0 || !records.is_whole(i) { fail engine.memory.Refused { why: "province combat identity unreadable" } } }
         for i in 0..numbers.len() {
-            let own = records.read(i, Province.TABLE)
-            let id = records.read(i, Province.ID)
+            if records.get(i, Province.TABLE) != .Some(own_table) || records.get(i, Province.ID) != .Some(numbers[i]) { fail engine.memory.Refused { why: "province combat identity mismatch" } }
             let header: [u8; 16] = [0; 16]
-            if pointers[i] == 0 || own.is_none() || id.is_none() || !copied_part(records, i, Province.COMBATS.offset, mut header) { fail engine.memory.Refused { why: "province combat identity unreadable" } }
-            if own != .Some(own_table) || id != .Some(numbers[i]) { fail engine.memory.Refused { why: "province combat identity mismatch" } }
+            let _ = copied_part(records, i, Province.COMBATS.offset, mut header)
             let combats = some(engine.memory.List.from_header(header, 8), "province combat vector invalid")?
             if combats.count == 0 { continue }
             let start = handles.len()

@@ -19,7 +19,7 @@ pub const CountrySupplySystem.ALLOCATED_TRAINS: engine.memory.Field<CountrySuppl
 pub const CountrySupplySystem.ALLOCATED_TRUCKS: engine.memory.Field<CountrySupplySystem, i32> = engine.memory.Field { offset: 0x138 }
 pub const CountrySupplySystem.HUB_SETTINGS_DATA: engine.memory.Field<CountrySupplySystem, engine.memory.List> = engine.memory.Field { offset: 0x188 }
 pub const CountrySupplySystem.HUB_SETTINGS_COUNT: engine.memory.Field<CountrySupplySystem, engine.memory.Place> = engine.memory.Field { offset: 0x194 }
-priv const CountrySupplySystem.FLOATING_HARBORS: engine.memory.Field<CountrySupplySystem, engine.memory.List> = engine.memory.Field { offset: 0x1b0 }
+pub const CountrySupplySystem.FLOATING_HARBORS: engine.memory.Field<CountrySupplySystem, engine.memory.List> = engine.memory.Field { offset: 0x1b0 }
 pub const CountrySupplySystem.FOREIGN_HOMEBASE_DATA: engine.memory.Field<CountrySupplySystem, engine.memory.Place> = engine.memory.Field { offset: 0x1e0 }
 pub const CountrySupplySystem.FOREIGN_HOMEBASE_COUNT: engine.memory.Field<CountrySupplySystem, engine.memory.Place> = engine.memory.Field { offset: 0x1ec }
 priv const FLOATING_HARBOR_STRIDE: u64 = 0x68

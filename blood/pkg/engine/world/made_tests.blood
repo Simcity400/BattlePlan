@@ -64,3 +64,5 @@ pub fn Made.image_of_first(made: Made, length: u64) -> engine.memory.Image { eng
 /// Why something was refused, "" when it was not.
 pub fn why_of<T>(result: Result<T, engine.memory.Refused>) -> str { if result is .Err(refused) { refused.why.clone() } else { "" } }
 pub fn unavailable(why: str) -> engine.memory.Outcome { .Unavailable(why.clone()) }
+
+pub fn is_text(bytes: [u8], text: str) -> bool { bytes.to_vec() == std.bytes.of_str(text) }
