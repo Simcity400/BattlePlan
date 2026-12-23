@@ -1,0 +1,150 @@
+/// The rows of one table through every way they are written and read.
+namespace parity_r1
+
+struct Differs { why: str }
+
+/// A table's file: two sets of rows, each a count and the rows, then what leads from the first to the second.
+struct Vectors { old_count: u64, old: Vec<u8>, new_count: u64, new: Vec<u8>, changes: Vec<u8> }
+
+priv fn block(file: [u8], mut at: u64) -> Vec<u8> fails { record.Invalid } {
+    let length = record.codec.take_u32_le(file, mut at)?.to_u64()
+    record.codec.take(file, mut at, length)?.to_vec()
+}
+
+priv fn take_vectors(file: [u8]) -> Vectors fails { record.Invalid } {
+    let at: u64 = 0
+    let old_count = record.codec.take_u32_le(file, mut at)?.to_u64()
+    let old = block(file, mut at)?
+    let new_count = record.codec.take_u32_le(file, mut at)?.to_u64()
+    let new = block(file, mut at)?
+    Vectors { old_count, old, new_count, new, changes: block(file, mut at)? }
+}
+
+priv fn selected(only: Vec<str>) -> Vec<record.tables.Table> {
+    [record.tables.Table.of(id.to_u16()) ?? .Clock for id in 0..record.tables.TABLE_COUNT if only.is_empty() || only.contains((record.tables.Table.of(id.to_u16()) ?? .Clock).name())]
+}
+
+fn compare_tables(folder: str, only: Vec<str>, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
+    let (tables, rows, bytes, wrong) = (0u64, 0u64, 0u64, 0u64)
+    for table in selected(only) {
+        let name = table.name()
+        let said = try compare_table(folder, table)
+        match said {
+            .Ok(done) => {
+                tables += 1
+                rows += done.0
+                bytes += done.1
+            }
+            .Err(Differs { why }) => {
+                wrong += 1
+                out.push_str("$name: $why\n")
+            }
+        }
+    }
+    out.push_str("$tables tables equal, $rows rows, $bytes bytes; $wrong tables differ\n")
+    wrong == 0 && tables > 0
+}
+
+/// How many rows and bytes were equal.
+priv fn compare_table(folder: str, table: record.tables.Table) -> (u64, u64) needs { std.sys.Fs } fails { Differs } {
+    let name = table.name()
+    let listed = std.sys.Fs.read_text("$folder/$name.columns") catch { _ => fail Differs { why: "no list of columns" } }
+    if columns_of(table) != listed { fail Differs { why: "columns differ" } }
+    let file = std.sys.Fs.read("$folder/$name.rows") catch { std.sys.IoError { .. } => fail Differs { why: "no rows" } }
+    through(table, file) catch {
+        record.Invalid { why } => fail Differs { why: "refused: $why" }
+        Differs { why } => fail Differs { why }
+    }
+}
+
+priv fn columns_of(table: record.tables.Table) -> str {
+    let shown: str = ""
+    for column in table.columns() {
+        let step = if column.step is .Some(step) { "${step.raw} ${step.rounding.name()}" } else { "-" }
+        shown.push("${column.name}\t${column.kind.name()}\t$step\n")
+    }
+    shown
+}
+
+priv fn through(table: record.tables.Table, file: [u8]) -> (u64, u64) fails { record.Invalid, Differs } {
+    let given = take_vectors(file)?
+    let old = whole(table, given.old_count, given.old, "first rows")?
+    let new = whole(table, given.new_count, given.new, "second rows")?
+    let changes = std.bytes.Bytes.new()
+    let _ = new.put_changes_from(old, mut changes)?
+    if changes.view_of() != given.changes { fail Differs { why: "changes are written differently" } }
+    let at: u64 = 0
+    let applied = old.take_changes_onto(given.changes, mut at)?
+    if at != given.changes.len() { fail Differs { why: "changes are not read to their end" } }
+    let again = std.bytes.Bytes.new()
+    applied.put(mut again)?
+    if again.view_of() != given.new { fail Differs { why: "changes lead to other rows" } }
+    (given.old_count + given.new_count, file.len())
+}
+
+/// Rows read from their bytes, after everything that must give the same bytes again did.
+priv fn whole(table: record.tables.Table, count: u64, stored: [u8], what: str) -> record.tables.TableRows fails { record.Invalid, Differs } {
+    let at: u64 = 0
+    let rows = record.tables.TableRows.take(table, count, stored, mut at)?
+    if at != stored.len() || rows.len() != count { fail Differs { why: "$what are not read to their end" } }
+    rows.check()?
+    let written = std.bytes.Bytes.new()
+    rows.put(mut written)?
+    if written.view_of() != stored { fail Differs { why: "$what are written differently" } }
+    let rebuilt = record.tables.TableRows.empty(table)
+    let cells = record.rows.Cells.new()
+    for row in 0..count {
+        cells.clear()
+        let key = rows.put_cells(row, std.u64.MAX, mut cells)?
+        rebuilt = rebuilt.push_from_cells(key, std.u64.MAX, cells)?
+    }
+    written.clear()
+    rebuilt.round()?.put(mut written)?
+    if written.view_of() != stored { fail Differs { why: "$what differ after their cells" } }
+    rows
+}
+
+/// Rows with one byte changed are read or refused. A stop would end the program.
+fn damage_tables(folder: str, rounds: u64, only: Vec<str>, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
+    let (tried, refused, wrong) = (0u64, 0u64, 0u64)
+    for table in selected(only) {
+        let file = std.sys.Fs.read("$folder/${table.name()}.rows") catch { std.sys.IoError { .. } => {
+            wrong += 1
+            continue
+        } }
+        let given = take_vectors(file) catch { record.Invalid { .. } => {
+            wrong += 1
+            continue
+        } }
+        let seed: u64 = 0x9e37_79b9_7f4a_7c15 ^ table.id().to_u64()
+        for _ in 0..rounds {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+            if !given.new.is_empty() {
+                let place = (seed >> 20) % given.new.len()
+                let kept = given.new[place]
+                given.new[place] = kept ^ ((seed >> 12).to_u8() | 1)
+                let at: u64 = 0
+                if (try record.tables.TableRows.take(table, given.new_count, given.new, mut at)) is .Err(_) { refused += 1 }
+                given.new[place] = kept
+                tried += 1
+            }
+            if !given.changes.is_empty() {
+                let place = (seed >> 24) % given.changes.len()
+                let kept = given.changes[place]
+                given.changes[place] = kept ^ ((seed >> 8).to_u8() | 1)
+                if (try changed(table, given)) is .Err(_) { refused += 1 }
+                given.changes[place] = kept
+                tried += 1
+            }
+        }
+    }
+    out.push_str("$tried damaged blocks, $refused refused, the others read; $wrong tables without rows\n")
+    wrong == 0 && tried > 0
+}
+
+priv fn changed(table: record.tables.Table, given: Vectors) -> record.tables.TableRows fails { record.Invalid } {
+    let at: u64 = 0
+    let old = record.tables.TableRows.take(table, given.old_count, given.old, mut at)?
+    at = 0
+    old.take_changes_onto(given.changes, mut at)?
+}

@@ -1,0 +1,7 @@
+/// Compares the rows of every table with those the Rust app wrote.
+Package {
+    name: "parity_r1"
+    entry: "parity_r1.main"
+    caps: [.Env, .Fs, .Scheduler, .Stdio]
+    deps: [Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "codec", allow_ffi: true }, Dep { name: "uint", source: .Blood }]
+}

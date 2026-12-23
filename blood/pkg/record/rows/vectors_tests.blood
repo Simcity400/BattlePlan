@@ -2,16 +2,13 @@
 /// by the Rust app's own code (vectors.rs of the reference).
 namespace record.rows
 
-/// `std.Name` writes `optional_i32` where Rust's `{:?}` writes `OptionalI32`.
-priv fn folded(text: str) -> str { std.text.ascii_lower_str(text).replace("_", "") }
-
 priv fn check_vectors<T: Row + std.Eq>(name: str) needs { std.sys.Fs, std.test.Asserts } fails { record.Invalid, std.sys.IoError, std.Malformed } {
     let shown: str = ""
     for column in Row.columns<T>() {
-        let step = if column.step is .Some(step) { "${step.raw} ${std.Name.name(step.rounding)}" } else { "-" }
-        shown.push("${column.name}\t${std.Name.name(column.kind)}\t$step\n")
+        let step = if column.step is .Some(step) { "${step.raw} ${step.rounding.name()}" } else { "-" }
+        shown.push("${column.name}\t${column.kind.name()}\t$step\n")
     }
-    assert folded(shown) == folded(std.sys.Fs.read_text("pkg/record/vectors/$name.columns")?)
+    assert shown == std.sys.Fs.read_text("pkg/record/vectors/$name.columns")?
     let file = std.sys.Fs.read("pkg/record/vectors/$name.rows")?
     let at: u64 = 0
     let tables: Vec<Vec<T>> = []
