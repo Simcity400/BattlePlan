@@ -1,0 +1,92 @@
+/// Tells the histories of a recording as `lines.rs` does with the Rust app's reader.
+namespace parity_r3
+
+pub fn tell_histories(path: str) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = open_runs(path, mut unpacker)?
+    defer recording.close()
+    let histories = record.hour.Histories.of(recording, mut unpacker)
+    let out = std.bytes.Bytes.new()
+    for run in histories.runs {
+        let candidates = std.text.join([candidate_text(held) for held in run.candidates], ", ")
+        out.push_str("run ${run.run} ${run.first} to ${run.last} live ${run.live} loaded ${optional(run.loaded)} goes on from ${parent_of(run.parent)} ")
+        out.push_str("carried ${run.carried} candidates [$candidates] branch ${optional(run.branch)}\n")
+    }
+    out.push_str("as recorded\n")
+    for branch in histories.branches([]) { push_line(mut out, histories, branch, []) }
+    out.push_str("each run as a tip\n")
+    for run in histories.runs { push_line(mut out, histories, record.hour.Branch { id: run.run.to_u64(), tip: run.run }, []) }
+    for run in histories.runs {
+        let others: Vec<Option<record.hour.Candidate>> = [.Some(held) for held in run.candidates]
+        if run.parent is .Some(_) { others.push(run.parent) }
+        others.push(.None)
+        for other in histories.runs {
+            if other.run < run.run { others.push(.Some(record.hour.Candidate { run: other.run, hour: run.first, evidence: .Chosen })) }
+        }
+        for chosen in others {
+            out.push_str("if run ${run.run} goes on from ${parent_of(chosen)}\n")
+            let choices = [record.hour.Choice { run: run.run, parent: chosen }]
+            for branch in histories.branches(choices) { push_line(mut out, histories, branch, choices) }
+        }
+    }
+    out
+}
+
+/// A recording whose runs are all read. Recordings that were made up for a test have no records of the recorder.
+fn open_runs(path: str, mut unpacker: record.file.Unpacker) -> record.file.Recording needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    record.file.Recording.open_runs(path, .Today, mut unpacker) catch {
+        record.file.NotOpened.File(refused) => fail refused
+        record.file.NotOpened.Contents(refused) => fail refused
+    }
+}
+
+priv fn optional<T: std.Show>(value: Option<T>) -> str { if value is .Some(held) { "Some($held)" } else { "None" } }
+
+priv fn evidence_text(evidence: record.hour.Evidence) -> str {
+    match evidence {
+        .Counters => "Counters"
+        .Only => "Only"
+        .Process => "Process"
+        .Unrecorded => "Unrecorded"
+        .Unconfirmed => "Unconfirmed"
+        .Chosen => "Chosen"
+    }
+}
+
+priv fn candidate_text(held: record.hour.Candidate) -> str { "run ${held.run} hour ${held.hour} ${evidence_text(held.evidence)}" }
+
+priv fn parent_of(parent: Option<record.hour.Candidate>) -> str { if parent is .Some(held) { candidate_text(held) } else { "nothing" } }
+
+priv fn push_line(mut out: std.bytes.Bytes, histories: record.hour.Histories, branch: record.hour.Branch, choices: [record.hour.Choice]) {
+    let line = histories.line(branch.id, choices) catch { refused => {
+        out.push_str("  branch ${branch.id} refused: ${refused.text()}\n")
+        return
+    } }
+    let loads = std.text.join(["$hour" for hour in histories.loads(line)], ", ")
+    out.push_str("  branch ${branch.id} tip ${branch.tip} line ${hex(line.id)} through ${line.through()} live ${line.live} loads [$loads]\n")
+    for stretch in line.stretches { out.push_str("    stretch run ${stretch.run} ${stretch.first} to ${stretch.last} read from ${stretch.read_from}\n") }
+    for join in line.joins { out.push_str("    join at ${join.hour} run ${join.parent} to ${join.child} carried ${join.carried} rereads ${join.rereads}\n") }
+    if line.stretches.is_empty() { return }
+    let first = line.stretches[0].first - 2
+    let from = first
+    let held = place_text(line, first)
+    for hour in first + 1..line.through() + 3 {
+        let told = place_text(line, hour)
+        if told != held {
+            out.push_str("    $from to ${hour - 1}: $held\n")
+            from = hour
+            held = move told
+        }
+    }
+    out.push_str("    $from to ${line.through() + 2}: $held\n")
+}
+
+priv fn place_text(line: record.hour.Line, hour: i32) -> str {
+    match line.place(hour) {
+        .At(at) => "run ${at.run} which began at ${line.stretches[line.stretch_at(hour) ?? 0].began}"
+        .Gap(gap) => "gap ${gap.first} to ${gap.last}: ${gap.reason}"
+        .Outside { first, last } => "outside $first to $last"
+        .Beyond { through } => "beyond $through"
+    }
+}

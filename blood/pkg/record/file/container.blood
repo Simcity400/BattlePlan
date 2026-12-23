@@ -19,12 +19,17 @@ pub enum Cells {
 
 pub linear struct Container {
     priv fd: std.os.Fd
+    pub path: str
     pub format: u32
     priv cells: Cells
+    /// What unpacks its zstd frames.
+    pub decoder: ZstdDecoder
     /// The end of the revision that was opened. Bytes after it belong to no whole revision.
     pub length: u64
     /// The bytes of the revision's root and its footer.
     pub root_bytes: u64
+    /// What its footer says of the root. No two revisions share it.
+    pub digest: (u64, u64)
     /// How many later revisions were finished and are damaged now. Unless it is 0, this is an older state of the recording
     /// than the last one written: whoever shows it has to say that hours may be missing, and nobody may write onto it.
     pub damaged_roots: u64
@@ -42,8 +47,27 @@ pub fn Container.open(path: str, cells: Cells) -> Container needs { Reading } fa
     let Newest { footer, root: raw_root, damaged_roots } = newest_root(fd)?
     let root = Root.decode(raw_root)?
     let runs = all_runs(fd, footer.end, root)?
-    Container { fd: move fd, format, cells, length: footer.end, root_bytes: footer.stored + FOOTER_BYTES, damaged_roots, root, runs }
+    Container { fd: move fd, path: path.clone(), format, cells, decoder: .Library, length: footer.end, root_bytes: footer.stored + FOOTER_BYTES, digest: footer.digest, damaged_roots, root, runs }
 }
+
+/// Whether the revision that was opened still ends where it did. The recorder may lay a recording anew while it is open here.
+pub fn Container.still_holds(container: Container) -> bool needs { std.sys.Fs } {
+    (try holds_revision(container.fd, container.length, container.digest)).ok() ?? false
+}
+
+/// Tells what looks like damage by its name when it is only the recorder that wrote the file anew.
+@cold
+priv fn Container.told(container: Container, refused: Refused) -> Refused needs { std.sys.Fs } {
+    let may_be_newer = match refused {
+        .Damaged { .. } | .Unreadable { .. } | .CutShort => true
+        _ => false
+    }
+    if may_be_newer && !container.still_holds() { .Superseded { revision: container.root.revision } } else { refused.clone() }
+}
+
+fn Container.cells(container: Container) -> Cells { container.cells }
+
+pub fn Container.unpacker(container: Container) -> Unpacker needs { codec.zstd.Library } { Unpacker.with(container.decoder) }
 
 /// How the parts are written that belong to no column.
 pub fn Container.coding(container: Container) -> Coding {
@@ -58,7 +82,7 @@ pub fn Container.close(move container: Container) needs { std.sys.Fs } {
 
 /// The raw bytes of the section at `extent`, checked and unpacked.
 pub fn Container.section(container: Container, extent: Extent, mut unpacker: Unpacker) -> Vec<u8> needs { Reading } fails { Refused } {
-    read_section(container.fd, container.length, extent, mut unpacker)?
+    read_section(container.fd, container.length, extent, mut unpacker) catch { refused => fail container.told(refused) }
 }
 
 /// The first `count` raw bytes of the section at `extent`, or more. All of its stored bytes are checked.
@@ -69,11 +93,13 @@ pub fn Container.section_start(container: Container, extent: Extent, count: u64,
 
 /// The stored bytes of the section at `extent`, checked but not unpacked.
 pub fn Container.stored(container: Container, extent: Extent) -> Vec<u8> needs { std.sys.Fs } fails { Refused } {
-    read_stored(container.fd, container.length, extent)?
+    read_stored(container.fd, container.length, extent) catch { refused => fail container.told(refused) }
 }
 
-/// The first stored byte of the section at `extent`, unchecked.
-fn Container.first_byte(container: Container, extent: Extent) -> Vec<u8> needs { std.sys.Fs } fails { Refused } { read_at(container.fd, extent.offset, 1)? }
+/// Bytes of the file as they are, unchecked.
+fn Container.raw_bytes(container: Container, at: u64, count: u64) -> Vec<u8> needs { std.sys.Fs } fails { Refused } {
+    read_at(container.fd, at, count) catch { refused => fail container.told(refused) }
+}
 
 /// The section that the root calls `name`.
 pub fn Container.named(container: Container, name: str, mut unpacker: Unpacker) -> Option<Vec<u8>> needs { Reading } fails { Refused } {
@@ -88,7 +114,7 @@ pub fn Container.named(container: Container, name: str, mut unpacker: Unpacker) 
 }
 
 @cold
-priv fn unreadable(kind: std.sys.IoKind) -> Refused { .Unreadable { detail: os_error_text(kind) } }
+priv fn unreadable(kind: std.sys.IoKind) -> Refused { if kind == .UnexpectedEof { .CutShort } else { .Unreadable { detail: os_error_text(kind) } } }
 
 /// The words the app shows for an operating system error.
 priv fn os_error_text(kind: std.sys.IoKind) -> str {

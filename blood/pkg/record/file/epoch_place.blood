@@ -1,0 +1,184 @@
+/// Which epoch answers for an hour. Finished years keep their epochs in pages of their own; whoever asks often reads all of
+/// them once, and then no question reads a page any more.
+namespace record.file
+
+/// An epoch, and where its parts are.
+pub struct EpochPlace {
+    pub entry: EpochEntry
+    pub parts: Vec<EpochPart>
+}
+
+/// What the page of a finished year holds, or why it cannot be read: a page that is damaged refuses only its own column.
+pub enum HeldPage {
+    Epochs(EpochList)
+    Refused(Refused)
+}
+
+/// The epochs that start in one year of a run: those of the year's page, then the ones that are in no page yet.
+@derive(Copy)
+struct YearEpochs {
+    page: [EpochEntry]
+    recent: [EpochEntry]
+}
+
+priv fn YearEpochs.len(year: YearEpochs) -> u64 { year.page.len() + year.recent.len() }
+
+@inline
+priv fn YearEpochs.entry(year: YearEpochs, at: u64) -> EpochEntry { if at < year.page.len() { year.page[at] } else { year.recent[at - year.page.len()] } }
+
+/// How many of the epochs start before `hour`.
+priv fn YearEpochs.started_before(year: YearEpochs, hour: i32) -> u64 {
+    let low: u64 = 0
+    let high = year.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if year.entry(middle).first < hour { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+enum Found {
+    Place(EpochPlace)
+    /// The last epoch before the hour ends before it, so no earlier year can hold it either.
+    Nowhere
+    Earlier
+}
+
+/// The epoch of a year that holds `hour`. Where one closes and the next opens, it is the one that closes.
+priv fn find_in(page: EpochList, recent: EpochList, run_first: i32, year: u32, hour: i32) -> Found {
+    let (from, to) = recent.range_of_year(run_first, year)
+    let epochs = YearEpochs { page: page.entries, recent: recent.entries.view_of()[from..to] }
+    let before = epochs.started_before(hour)
+    let at = if before > 0 && epochs.entry(before - 1).last >= hour {
+        before - 1
+    } else if before < epochs.len() && epochs.entry(before).first == hour {
+        before
+    } else {
+        return if before > 0 { .Nowhere } else { .Earlier }
+    }
+    let entry = epochs.entry(at)
+    .Place(EpochPlace { entry, parts: if at < page.entries.len() { page.parts_of(entry).to_vec() } else { recent.parts_of(entry).to_vec() } })
+}
+
+/// Where the epochs that start in `year` lie in this list.
+fn EpochList.range_of_year(list: EpochList, run_first: i32, year: u32) -> (u64, u64) {
+    let from: u64 = 0
+    while from < list.entries.len() && year_of(run_first, list.entries[from].first) < year { from += 1 }
+    let to = from
+    while to < list.entries.len() && year_of(run_first, list.entries[to].first) == year { to += 1 }
+    (from, to)
+}
+
+/// The epoch of a column that answers for `hour`, looked for from the hour's own year back.
+pub fn Container.epoch_at(container: Container, column: ColumnDirectory, run_first: i32, hour: i32, mut unpacker: Unpacker) -> Option<EpochPlace> needs { Reading } fails { Refused } {
+    let year = year_of(run_first, hour)
+    loop {
+        match container.find_in_year(column, run_first, year, hour, mut unpacker)? {
+            .Place(place) => return .Some(place)
+            .Nowhere => return .None
+            .Earlier => if year == 0 { return .None }
+        }
+        year -= 1
+    }
+}
+
+priv fn Container.find_in_year(container: Container, column: ColumnDirectory, run_first: i32, year: u32, hour: i32, mut unpacker: Unpacker) -> Found needs { Reading } fails { Refused } {
+    let at = year.to_u64()
+    if at < column.held.len() && column.held[at] is .Some(held) {
+        return match held {
+            .Epochs(page) => find_in(page, column.recent, run_first, year, hour)
+            .Refused(refused) => fail refused.clone()
+        }
+    }
+    let page = container.epochs_written(column, at, std.u64.MAX, mut unpacker)?
+    find_in(page, column.recent, run_first, year, hour)
+}
+
+/// All epochs of a column that hold hours from `from` to `through`, in order. An empty list when some hour has none.
+pub fn Container.epochs_between(container: Container, column: ColumnDirectory, run_first: i32, from: i32, through: i32, mut unpacker: Unpacker) -> Vec<EpochPlace> needs { Reading } fails { Refused } {
+    let .Some(first) = container.epoch_at(column, run_first, from, mut unpacker)? else { return [] }
+    let last = first.entry.last
+    let places: Vec<EpochPlace> = [first]
+    while last < through {
+        // The next one opens in the hour in which this one closes, or right behind it.
+        let .Some(next) = container.epoch_at(column, run_first, last.saturating_add(1), mut unpacker)? else { return [] }
+        last = next.entry.last
+        places.push(next)
+    }
+    places
+}
+
+/// Every epoch of a column in the order of its hours, once its pages are read.
+pub fn ColumnDirectory.each_held(column: ColumnDirectory, visit: (EpochEntry, [EpochPart]) -> () fails E) fails { Refused, E } {
+    for page in column.held {
+        match page {
+            .Some(.Epochs(list)) => for entry in list.entries { visit(entry, list.parts_of(entry))? }
+            .Some(.Refused(refused)) => fail refused.clone()
+            .None => fail damaged("a year page", "was not read before it was needed")
+        }
+    }
+    for entry in column.recent.entries { visit(entry, column.recent.parts_of(entry))? }
+}
+
+/// A column of a run whose pages are to be read.
+@derive(Copy)
+struct TableOfRun {
+    run: u64
+    table: u64
+}
+
+/// Reads the pages of all finished years that are not held yet. From then on no question reads the directory.
+pub fn Container.hold_epochs(container: Container, mut runs: Vec<Run>) needs { Reading, std.tasks.Tasks } {
+    let jobs: Vec<TableOfRun> = []
+    for run in 0..runs.len() {
+        for table in 0..runs[run].directory.tables.len() {
+            if runs[run].directory.tables[table].columns.any({ column => column.held.len() < column.years.len() || column.held.any({ page => page is .None }) }) { jobs.push(TableOfRun { run, table }) }
+        }
+    }
+    let read = std.tasks.par_map_dynamic(jobs, 1) { job => container.pages_of(runs[job.run].directory.tables[job.table]) }
+    let next: u64 = 0
+    for pages in move read {
+        let job = jobs[next]
+        next += 1
+        let column: u64 = 0
+        for held in move pages {
+            runs[job.run].directory.tables[job.table].columns[column].held = move held
+            column += 1
+        }
+    }
+}
+
+/// The pages of every column of a table. Those that are held already are kept.
+priv fn Container.pages_of(container: Container, table: TableDirectory) -> Vec<Vec<Option<HeldPage>>> needs { Reading } {
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let columns: Vec<Vec<Option<HeldPage>>> = Vec.with_capacity(table.columns.len())
+    for column in table.columns {
+        let pages: Vec<Option<HeldPage>> = Vec.with_capacity(column.years.len())
+        for year in 0..column.years.len() {
+            if year < column.held.len() && column.held[year] is .Some(page) {
+                pages.push(.Some(page.clone()))
+                continue
+            }
+            let read = try { HeldPage.Epochs(container.epochs_written(column, year, std.u64.MAX, mut unpacker)?) } catch { refused => HeldPage.Refused(refused) }
+            pages.push(.Some(move read))
+        }
+        columns.push(move pages)
+    }
+    columns
+}
+
+/// Takes over the pages that an older directory of the same run holds, where this one names the same ones.
+fn RunDirectory.take_pages(mut directory: RunDirectory, before: RunDirectory) {
+    for table in mut directory.tables {
+        let .Some(old) = before.table(table.table) else { continue }
+        for i in 0..std.num.min(table.columns.len(), old.columns.len()) {
+            let held: Vec<Option<HeldPage>> = []
+            for year in 0..table.columns[i].years.len() {
+                let same = year < old.columns[i].held.len() && old.columns[i].years[year] == table.columns[i].years[year]
+                held.push(if same { old.columns[i].held[year].clone() } else { .None })
+            }
+            table.columns[i].held = move held
+        }
+    }
+}

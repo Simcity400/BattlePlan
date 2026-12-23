@@ -265,7 +265,7 @@ priv fn read_job(container: record.file.Container, table: record.file.TableDirec
     count.sections += sections.count()
     count.raw += sections.raw_bytes()
     for list in job.lists {
-        for entry in list.entries { let _ = sections.watch(entry, list.parts_of(entry), std.i32.MAX, mut counted)? }
+        for entry in list.entries { let _ = sections.watch(entry, list.parts_of(entry), std.i32.MAX, record.file.EVERY_CHUNK, mut counted)? }
     }
     WholeCount { cells: counted.cells, changes: counted.changes, sum: count.sum.wrapping_add(counted.sum), ..count }
 }

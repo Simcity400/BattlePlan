@@ -1,0 +1,133 @@
+/// Every table of a recording at single hours, asked the way a page asks: one digest a table and hour. The reference prints the
+/// same lines (`reference cells`).
+namespace parity_r3
+
+/// What a run needs to tell its cells apart from another file's: the words, and the hash of every key by table.
+struct AskedRun {
+    run: u32
+    words: Words
+}
+
+/// `kept` says whether the sections of every column are unpacked first. The answers must be the same.
+pub fn tell_hours(path: str, hours: str, kept: bool) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let asked = read_hours_file(hours)?
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = open_runs(path, mut unpacker) catch { refused => fail told(refused) }
+    defer recording.close()
+    let shelf = record.hour.Kept.nothing()
+    if kept {
+        recording.hold_epochs()
+        shelf.keep(recording, every_column(recording))
+    }
+    let out = std.bytes.Bytes.new()
+    let words: Vec<AskedRun> = [AskedRun { run: run.directory.run, words: Words.of(run.words) } for run in recording.runs]
+    for at in asked {
+        let .Some(run) = recording.run(at.run) else { fail Failed { message: "there is no run ${at.run}" } }
+        let .Some(place) = words.find_index({ held => held.run == at.run }) else { continue }
+        push_hour(mut out, recording, shelf, run, words[place].words, at, mut unpacker)
+    }
+    out
+}
+
+fn every_column(recording: record.file.Recording) -> Vec<record.file.Column> {
+    let columns: Vec<record.file.Column> = []
+    for run in recording.runs {
+        for table in run.directory.tables {
+            for column in table.columns {
+                let named = record.file.Column { table: table.table, field: column.field }
+                if !columns.contains(named) { columns.push(named) }
+            }
+        }
+    }
+    columns
+}
+
+priv fn push_hour(mut out: std.bytes.Bytes, recording: record.file.Recording, kept: record.hour.Kept, run: record.file.Run, words: Words, at: record.file.RunHour, mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.tasks.Tasks } {
+    let states: Vec<record.hour.Wish> = []
+    for table in run.directory.tables {
+        if table.shape == .State { states.push(record.hour.Wish { table: table.table, fields: [column.field for column in table.columns], rows: .All }) }
+    }
+    let planes = record.hour.read(recording, kept, states, [at])
+    let next: u64 = 0
+    for table in run.directory.tables {
+        let head = "run ${at.run} hour ${at.hour} ${digest_label(recording.container.root, table.table)}"
+        let counted = if table.shape == .Log {
+            digest_log(recording, words, table, at.hour, mut unpacker)
+        } else {
+            next += 1
+            digest_state(recording, kept, words, table, planes[next - 1], mut unpacker)
+        }
+        match counted {
+            .Ok(counted) => {
+                let standing = if at.hour < first_standing(table) { 0u64 } else { words.standing(table.standing_at(at.hour)) }
+                let digest: u64 = 0
+                for column in counted.columns { digest = chained(digest, column) }
+                out.push_str("$head standing ${hex(standing)} cells ${counted.cells} digest ${hex(digest)}\n")
+            }
+            .Err(why) => out.push_str("$head refused: $why\n")
+        }
+    }
+}
+
+priv fn first_standing(table: record.file.TableDirectory) -> i32 { if table.standings.is_empty() { std.i32.MAX } else { table.standings[0].from } }
+
+struct TableDigest {
+    cells: u64
+    /// One digest for each column, whatever the order of the rows.
+    columns: Vec<u64>
+}
+
+/// The rows that stand at the hour. A table without values at the hour still has cells in the file, and the reference counts
+/// them, so those are read past the question.
+@overflow(wrap)
+priv fn digest_state(recording: record.file.Recording, kept: record.hour.Kept, words: Words, table: record.file.TableDirectory, planes: record.hour.Planes, mut unpacker: record.file.Unpacker) -> Result<TableDigest, str> needs { record.file.Reading, std.tasks.Tasks } {
+    let keys = recording.keys_of(kept, table) catch { refused => return .Err(refused.text()) }
+    let hashes: Vec<u64> = [hash_of_key(key) for key in keys]
+    let counted = TableDigest { cells: 0, columns: [] }
+    if planes.standing.has_values() {
+        for plane in planes.columns { counted.add(words, hashes, plane) }
+        return .Ok(counted)
+    }
+    if planes.standing is .Unreadable(damage) { return .Err(damage.told_of("the table", planes.at.hour)) }
+    let .Some(run) = recording.run(planes.at.run) else { return .Err("no such run") }
+    for column in table.columns {
+        let found = recording.container.epoch_at(column, run.directory.first, planes.at.hour, mut unpacker) catch { refused => return .Err(refused.text()) }
+        if found is .Some(place) {
+            let sections = recording.container.sections([part.section.extent for part in place.parts], mut unpacker)
+            counted.add(words, hashes, sections.cells_at(place.entry, place.parts, planes.at.hour) catch { refused => return .Err(refused.text()) })
+        } else {
+            counted.columns.push(0)
+        }
+    }
+    .Ok(counted)
+}
+
+@overflow(wrap)
+priv fn TableDigest.add(mut counted: TableDigest, words: Words, keys: [u64], plane: record.file.Plane) {
+    let digest: u64 = 0
+    for row in 0..plane.len() {
+        if plane.states[row] == .Absent { continue }
+        counted.cells += 1
+        digest += mix((if row < keys.len() { keys[row] } else { row }) + mix(words.cell(plane, plane.kind, row)))
+    }
+    counted.columns.push(digest)
+}
+
+/// The rows of a log that were written by the hour, without their later changes.
+@overflow(wrap)
+priv fn digest_log(recording: record.file.Recording, words: Words, table: record.file.TableDirectory, hour: i32, mut unpacker: record.file.Unpacker) -> Result<TableDigest, str> needs { record.file.Reading } {
+    let counted = TableDigest { cells: 0, columns: [0 for _ in table.columns] }
+    for block in table.log_blocks {
+        let rows = recording.container.log_rows(table, block, mut unpacker) catch { refused => return .Err(refused.text()) }
+        for at in 0..rows.born.len() {
+            if rows.born[at] > hour { continue }
+            let place = mix(rows.first_row + at)
+            for i in 0..std.num.min(rows.columns.len(), counted.columns.len()) {
+                counted.cells += 1
+                counted.columns[i] += mix(place + mix(words.cell(rows.columns[i], rows.columns[i].kind, at)))
+            }
+        }
+    }
+    .Ok(counted)
+}

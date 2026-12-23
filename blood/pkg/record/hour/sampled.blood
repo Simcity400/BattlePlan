@@ -1,0 +1,212 @@
+/// When a table was last read. The recorder reads some tables once a day and some a slice of the countries at a time, and
+/// notes where it did otherwise.
+namespace record.hour
+
+/// The hours after which every slice of a table has been read once.
+const PERIOD: i32 = 24
+const PERIODS: u64 = 24
+
+/// The log in which the recorder notes what it read against the rule.
+const READS: str = "recorder.reads"
+/// The table that says when each owner's slice of a table was read last.
+const SLICE_READS: record.file.TableId = record.file.TableId.Recorded(185)
+
+/// The hours in which a table was read, or was not, against its rule.
+struct TableMarks {
+    table: u16
+    read: Vec<i32>
+    unread: Vec<i32>
+    /// Read, and all of it, although the rule takes a slice.
+    whole: Vec<i32>
+}
+
+/// What the recorder noted in one run.
+pub struct ReadMarks { tables: Vec<TableMarks> }
+
+/// The hours the values of a table are from.
+@derive(Copy, Eq)
+pub enum SampledAt {
+    Hour(i32)
+    /// It has not been read yet.
+    Unread
+    /// Each owner has an hour of its own (`Sampling.owner_read`).
+    ByOwner
+}
+
+pub struct Sampling {
+    /// Whether the table was read in this hour, and whether all of it was.
+    pub read: bool
+    pub whole: bool
+    /// The last hour in which some of it was read.
+    pub last: Option<i32>
+    pub sampled: SampledAt
+    /// For a table that is read in slices: when each slice was, by the number of the owner modulo 24.
+    pub slots: Vec<Option<i32>>
+    /// The owners whose slice was read in another hour than the rule says, by number.
+    pub slices: Option<Vec<(u32, i32)>>
+    priv hour: i32
+    priv sliced: bool
+}
+
+/// Reads the notes of a run. A recording that was made before the recorder kept them has none.
+pub fn record.file.Recording.read_marks(on: record.file.Recording, run: record.file.Run, mut unpacker: record.file.Unpacker) -> Option<ReadMarks> needs { record.file.Reading } fails { record.file.Refused } {
+    let .Some(form) = on.container.root.forms.find_index({ form => form.name == READS }) else { return .None }
+    if form > std.u16.MAX.to_u64() { fail record.file.damaged("the recorder's read marks", "name a form past the last") }
+    let .Some(table) = run.directory.table(.Carry(form.to_u16())) else { return .None }
+    if !table.amendments.is_empty() { fail marks_refused("were amended") }
+    let wide = table.columns.len() > 1
+    let marks = ReadMarks { tables: [] }
+    for block in table.log_blocks {
+        let rows = on.container.log_rows(table, block, mut unpacker)?
+        for at in 0..rows.born.len() {
+            if rows.keys[at].high != 0 || rows.keys[at].low > std.u16.MAX.to_u64() { fail marks_refused("name a table out of range") }
+            let (read, whole) = (flag_of(rows, 0, at)?, wide && flag_of(rows, 1, at)?)
+            if whole && !read { fail marks_refused("say of a table that it is whole and not read") }
+            marks.add(rows.keys[at].low.to_u16(), rows.born[at], read, whole)?
+        }
+    }
+    .Some(marks)
+}
+
+@cold
+priv fn marks_refused(why: str) -> record.file.Refused { record.file.damaged("the recorder's read marks", why) }
+
+priv fn flag_of(rows: record.file.LogRows, column: u64, at: u64) -> bool fails { record.file.Refused } {
+    if column < rows.columns.len() && rows.columns[column].kind == .Number && rows.columns[column].state(at) == .Value {
+        let number = rows.columns[column].numbers[at]
+        if number == 0 || number == 1 { return number == 1 }
+    }
+    fail marks_refused("hold something else than yes or no")
+}
+
+/// Notes come in the order of their hours.
+priv fn ReadMarks.add(mut marks: ReadMarks, table: u16, hour: i32, read: bool, whole: bool) fails { record.file.Refused } {
+    let at = marks.tables.find_index({ held => held.table == table }) ?? marks.tables.len()
+    if at == marks.tables.len() { marks.tables.push(TableMarks { table, read: [], unread: [], whole: [] }) }
+    if ends_at(marks.tables[at].read, hour) || ends_at(marks.tables[at].unread, hour) || ends_at(marks.tables[at].whole, hour) { fail marks_refused("hold two for one table and hour") }
+    if whole { marks.tables[at].whole.push(hour) } else if read { marks.tables[at].read.push(hour) } else { marks.tables[at].unread.push(hour) }
+}
+
+priv fn ends_at(hours: [i32], hour: i32) -> bool { hours.len() > 0 && hours[hours.len() - 1] == hour }
+
+/// The number of hours up to `hour`.
+priv fn count_up_to(hours: [i32], hour: i32) -> u64 {
+    let (low, high) = (0u64, hours.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if hours[middle] <= hour { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+priv fn holds(hours: [i32], hour: i32) -> bool {
+    let count = count_up_to(hours, hour)
+    count > 0 && hours[count - 1] == hour
+}
+
+/// The last of the hours that is not after `hour` nor before `floor`.
+priv fn latest(hours: [i32], floor: i32, hour: i32) -> Option<i32> {
+    let count = count_up_to(hours, hour)
+    if count > 0 && hours[count - 1] >= floor { .Some(hours[count - 1]) } else { .None }
+}
+
+/// The last hour up to `hour` that falls on `slot` of the day.
+priv fn on_slot(hour: i32, slot: i32) -> i32 { hour.saturating_sub((hour.to_i64() - slot.to_i64()).rem_floor(PERIOD.to_i64()).to_i32()) }
+
+priv fn later(a: Option<i32>, b: Option<i32>) -> Option<i32> {
+    if a is .Some(x) && b is .Some(y) { return .Some(std.num.max(x, y)) }
+    if a is .Some(_) { a } else { b }
+}
+
+/// Goes back from `from` in steps of the rule to the last hour that no note takes back.
+priv fn back(marks: TableMarks, from: i32, step: i32, floor: i32) -> Option<i32> {
+    let hour = from.to_i64()
+    while hour >= floor.to_i64() {
+        if !holds(marks.unread, hour.to_i32()) { return .Some(hour.to_i32()) }
+        hour -= step.to_i64()
+    }
+    .None
+}
+
+priv fn sampled_from(last: Option<i32>) -> SampledAt { if last is .Some(hour) { .Hour(hour) } else { .Unread } }
+
+/// When a table was read as of `hour`. `floor` is the first hour whose values its run read, and `slices` the cells of
+/// `SLICE_READS` at the hour with the keys of its rows, where the run has them.
+pub fn sampling(table: record.file.TableDirectory, marks: Option<view ReadMarks>, hour: i32, floor: i32) -> Sampling {
+    let slot: i32 = if table.refresh is .Daily { slot } { (slot % PERIOD.to_u32()).to_i32() } else { 0 }
+    let sliced = table.refresh == .Sliced
+    let made = Sampling { read: true, whole: false, last: .Some(hour), sampled: .Hour(hour), slots: [], slices: .None, hour, sliced }
+    let .Some(all) = marks else {
+        if table.refresh is .Daily { .. } {
+            let last = std.num.max(on_slot(hour, slot), floor)
+            made.read = last == hour
+            made.last = .Some(last)
+            made.sampled = .Hour(last)
+        } else if sliced {
+            made.sampled = .ByOwner
+            made.slots = [.Some(std.num.max(on_slot(hour, owner), floor)) for owner in 0..PERIOD]
+        }
+        return made
+    }
+    let none = TableMarks { table: 0, read: [], unread: [], whole: [] }
+    let own: view TableMarks = if table.table is .Recorded(id) && all.tables.find_index({ held => held.table == id }) is .Some(at) { all.tables[at] } else { none }
+    let by_rule = match table.refresh {
+        .Hourly | .Sliced => true
+        .Static => false
+        .Daily { .. } => on_slot(hour, slot) == hour
+    }
+    made.read = holds(own.read, hour) || holds(own.whole, hour) || (!holds(own.unread, hour) && by_rule)
+    made.whole = holds(own.whole, hour)
+    let against = later(latest(own.read, floor, hour), latest(own.whole, floor, hour))
+    made.last = match table.refresh {
+        .Hourly | .Sliced => later(back(own, hour, 1, floor), against)
+        .Static => against
+        .Daily { .. } => later(back(own, on_slot(hour, slot), PERIOD, floor), against)
+    }
+    if sliced {
+        let whole = latest(own.whole, floor, hour)
+        made.sampled = .ByOwner
+        made.slots = [later(back(own, on_slot(hour, owner), PERIOD, floor), whole) for owner in 0..PERIOD]
+    } else {
+        made.sampled = sampled_from(made.last)
+    }
+    made
+}
+
+/// When a table was read as of an hour that `line` gives to one of its runs.
+pub fn record.file.Recording.sampled(on: record.file.Recording, kept: Kept, id: record.file.TableId, at: record.file.RunHour, floor: i32, mut unpacker: record.file.Unpacker) -> Option<Sampling> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let .Some(run) = on.run(at.run) else { return .None }
+    let .Some(table) = run.directory.table(id) else { return .None }
+    let marks = on.read_marks(run, mut unpacker)?
+    let made = if marks is .Some(held) { sampling(table, .Some(held), at.hour, floor) } else { sampling(table, .None, at.hour, floor) }
+    if !made.sliced { return .Some(made) }
+    let .Recorded(number) = id else { return .Some(made) }
+    let .Some(reads) = run.directory.table(SLICE_READS) else { return .Some(made) }
+    let planes = read(on, kept, [Wish { table: SLICE_READS, fields: [.Value(0)], rows: .All }], [at])
+    if planes[0].standing is .Unreadable(damage) && damage.why is .Some(why) { fail why.clone() }
+    if !planes[0].standing.has_values() { return .Some(made) }
+    let keys = on.keys_of(kept, reads)?
+    let slices: Vec<(u32, i32)> = []
+    let hours = planes[0].columns[0]
+    for row in 0..std.num.min(hours.len(), keys.len()) {
+        if hours.states[row] != .Value || keys[row].high != 0 || keys[row].low >> 32 != number.to_u64() { continue }
+        slices.push((keys[row].low.to_u32(), hours.numbers[row].to_i32()))
+    }
+    slices.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    made.slices = .Some(slices)
+    .Some(made)
+}
+
+/// The hour in which an owner's slice was read last, where that is known by owner.
+pub fn Sampling.slice_read(sampling: Sampling, owner: u32) -> Option<i32> {
+    let .Some(slices) = sampling.slices else { return .None }
+    let .Some(at) = slices.find_index({ held => held.0 == owner }) else { return .None }
+    .Some(slices[at].1)
+}
+
+/// Whether the rows of an owner were read in this hour.
+pub fn Sampling.reads_owner(sampling: Sampling, owner: u32) -> bool {
+    if !sampling.sliced || sampling.whole || !sampling.read { return sampling.read }
+    if sampling.slice_read(owner) is .Some(hour) { return hour == sampling.hour }
+    (owner.to_u64() % PERIODS).to_i64() == sampling.hour.to_i64().rem_floor(PERIOD.to_i64())
+}

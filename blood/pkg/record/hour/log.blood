@@ -1,0 +1,94 @@
+/// Logs: tables whose rows are born and never leave. A later change of a row counts from its own hour on.
+namespace record.hour
+
+/// Rows of a log as they stood at an hour.
+pub struct LogAt {
+    pub standing: Standing
+    /// The number of each row, counted over all of the run's log.
+    pub rows: Vec<u64>
+    pub keys: Vec<record.file.Key>
+    /// The hour in which each was born.
+    pub born: Vec<i32>
+    /// The columns of the log, by row.
+    pub columns: Vec<record.file.Plane>
+}
+
+/// How many rows of a log were born by the end of `hour`, or before it when `through` is false. This is also the number of the
+/// first row that was born later.
+pub fn record.file.Recording.born_by(on: record.file.Recording, table: record.file.TableDirectory, hour: i32, through: bool, mut unpacker: record.file.Unpacker) -> u64 needs { record.file.Reading } fails { record.file.Refused } {
+    for block in table.log_blocks {
+        if if through { block.first > hour } else { block.first >= hour } { return block.first_row }
+        if if through { block.last <= hour } else { block.last < hour } { continue }
+        let rows = on.container.log_rows(table, block, mut unpacker)?
+        let count: u64 = 0
+        while count < rows.born.len() && (rows.born[count] < hour || (through && rows.born[count] == hour)) { count += 1 }
+        return block.first_row.saturating_add(count)
+    }
+    if table.log_blocks.is_empty() { return 0 }
+    let last = table.log_blocks[table.log_blocks.len() - 1]
+    last.first_row.saturating_add(last.rows.to_u64())
+}
+
+/// The rows from number `from` on and before `to` that were born by `hour`, with all changes up to then.
+pub fn log_at(on: record.file.Recording, id: record.file.TableId, at: record.file.RunHour, from: u64, to: u64) -> LogAt needs { record.file.Reading, std.tasks.Tasks } {
+    let .Some(run) = on.run(at.run) else { return LogAt.without_rows(.NotInSession) }
+    let .Some(table) = run.directory.table(id) else { return LogAt.without_rows(.NotInSession) }
+    let (standing, _) = standing_of(run, table, at.hour)
+    read_log(on, table, at.hour, from, to, standing) catch { refused => LogAt.without_rows(.Unreadable(Damage { epoch: .None, why: .Some(refused) })) }
+}
+
+@cold
+priv fn LogAt.without_rows(move standing: Standing) -> LogAt { LogAt { standing, rows: [], keys: [], born: [], columns: [] } }
+
+priv fn read_log(on: record.file.Recording, table: record.file.TableDirectory, hour: i32, from: u64, to: u64, standing: Standing) -> LogAt needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let blocks = [block for block in table.log_blocks if block.first_row < to && block.first_row.saturating_add(block.rows.to_u64()) > from && block.first <= hour]
+    let read = std.tasks.par_map_dynamic(blocks, 1) { block =>
+        let unpacker = on.container.unpacker()
+        defer unpacker.close()
+        try on.container.log_rows(table, block, mut unpacker)
+    }
+    let log = LogAt { standing: standing.clone(), rows: [], keys: [], born: [], columns: [record.file.Plane.with_capacity(column.kind, 0) for column in table.columns] }
+    for result in move read {
+        let rows = (move result)?
+        for at in 0..rows.born.len() {
+            let row = rows.first_row.saturating_add(at)
+            if row < from || row >= to || rows.born[at] > hour { continue }
+            log.rows.push(row)
+            log.keys.push(rows.keys[at])
+            log.born.push(rows.born[at])
+            for i in 0..log.columns.len() {
+                if i < rows.columns.len() { log.columns[i].push_cell(rows.columns[i], at)? } else { log.columns[i].push_unrecorded() }
+            }
+        }
+    }
+    if !log.rows.is_empty() { log.amend(on, table, hour)? }
+    log
+}
+
+/// Applies the changes up to `hour`, oldest first.
+priv fn LogAt.amend(mut log: LogAt, on: record.file.Recording, table: record.file.TableDirectory, hour: i32) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let (low, high) = (log.rows[0], log.rows[log.rows.len() - 1])
+    let blocks = [block for block in table.amendments if block.first <= hour && block.low <= high && block.high >= low]
+    let read = std.tasks.par_map_dynamic(blocks, 1) { block =>
+        let unpacker = on.container.unpacker()
+        defer unpacker.close()
+        try on.container.log_amendments(table, block, mut unpacker)
+    }
+    for result in move read {
+        let later = (move result)?
+        for at in 0..later.rows.len() {
+            if later.hours[at] > hour { continue }
+            if log.place_of(later.rows[at]) is .Some(place) { log.columns[later.columns[at]].set_cell(place, later.cells, at)? }
+        }
+    }
+}
+
+/// The place of a row among the ones that were read.
+pub fn LogAt.place_of(log: LogAt, row: u64) -> Option<u64> {
+    let (low, high) = (0u64, log.rows.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if log.rows[middle] < row { low = middle + 1 } else { high = middle }
+    }
+    if low < log.rows.len() && log.rows[low] == row { .Some(low) } else { .None }
+}

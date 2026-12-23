@@ -34,6 +34,15 @@ pub struct Plane {
     heap: Vec<u8>
     /// The bytes that rows no longer use. Rows that shared a dictionary entry each count it.
     priv dead: u64
+    /// No cell changes in the hours from `since` on and before `until`.
+    pub since: i32
+    pub until: i32
+}
+
+/// Learns that a cell changed in `hour`, which is one the plane has passed or one that is still to come.
+@inline
+fn Plane.note(mut plane: Plane, hour: i32, upto: i32) {
+    if hour <= upto { plane.since = std.num.max(plane.since, hour) } else { plane.until = std.num.min(plane.until, hour) }
 }
 
 /// The unused bytes a plane keeps before it packs its values together again.
@@ -41,7 +50,7 @@ const DEAD_BYTES_KEPT: u64 = 65_536
 
 pub fn Plane.with_capacity(kind: ColumnKind, rows: u64) -> Plane {
     let spans: Vec<Span> = if kind == .Bytes { Vec.with_capacity(rows) } else { [] }
-    Plane { kind, states: Vec.with_capacity(rows), numbers: Vec.with_capacity(rows), spans, heap: [], dead: 0 }
+    Plane { kind, states: Vec.with_capacity(rows), numbers: Vec.with_capacity(rows), spans, heap: [], dead: 0, since: std.i32.MIN, until: std.i32.MAX }
 }
 
 /// A column the recording never declared: every one of its cells is unrecorded.
@@ -161,3 +170,59 @@ fn Marks.carried(marks: Marks, from: u64, to: u64) -> u64 {
     }
     carried
 }
+
+/// Appends the rows of `more`, which follow the ones here.
+pub fn Plane.append(mut plane: Plane, more: Plane) fails { Refused } {
+    let from = plane.heap.len()
+    let _ = span_at(from, more.heap.len())?
+    plane.states.append_copy(more.states)
+    plane.numbers.append_copy(more.numbers)
+    for span in more.spans { plane.spans.push(Span { from: span.from + from.to_u32(), length: span.length }) }
+    plane.heap.push_bytes(more.heap)
+    plane.dead += more.dead
+    plane.meet(more)
+}
+
+/// Keeps only the hours in which this plane and another one both stay as they are.
+pub fn Plane.meet(mut plane: Plane, other: Plane) {
+    plane.since = std.num.max(plane.since, other.since)
+    plane.until = std.num.min(plane.until, other.until)
+}
+
+/// Appends the cell of row `at` of another plane. A row that it does not have is absent.
+pub fn Plane.push_cell(mut plane: Plane, other: Plane, at: u64) fails { Refused } {
+    let state = other.state(at)
+    plane.states.push(state)
+    plane.numbers.push(if at < other.numbers.len() { other.numbers[at] } else { 0 })
+    if plane.kind != .Bytes { return }
+    let value = other.bytes(at)
+    plane.spans.push(span_at(plane.heap.len(), value.len())?)
+    plane.heap.push_bytes(value)
+}
+
+/// Makes a cell what `state` says: a number, a value's bytes, a missing one's reason or nothing.
+pub fn Plane.set(mut plane: Plane, row: u64, state: State, number: i64, bytes: [u8]) fails { Refused } {
+    if state == .Value && plane.kind == .Bytes { plane.put_bytes(row, bytes)? } else { plane.clear(row, state, number) }
+}
+
+/// Puts a cell of another plane in the place of the one that row `row` has.
+pub fn Plane.set_cell(mut plane: Plane, row: u64, other: Plane, at: u64) fails { Refused } {
+    let state = other.state(at)
+    if state == .Value && plane.kind == .Bytes {
+        plane.put_bytes(row, other.bytes(at))?
+    } else {
+        plane.clear(row, state, if at < other.numbers.len() { other.numbers[at] } else { 0 })
+    }
+}
+
+/// Whether two cells are the same. Rows that a plane does not have are absent, and of a cell without a value only a missing
+/// one tells more, its reason.
+pub fn Plane.same_cell(plane: Plane, row: u64, other: Plane, at: u64) -> bool {
+    let state = plane.state(row)
+    if state != other.state(at) { return false }
+    if state == .Value && plane.kind == .Bytes { return plane.bytes(row) == other.bytes(at) }
+    !state.carries() || plane.numbers[row] == other.numbers[at]
+}
+
+/// Appends a cell that the recorder does not know.
+pub fn Plane.push_unrecorded(mut plane: Plane) { plane.push(.Unrecorded) }

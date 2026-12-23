@@ -179,6 +179,9 @@ priv fn Tally.table_number(mut tally: Tally, name: str) -> u32 {
     number
 }
 
+/// How many recorded tables this build knows by name.
+pub fn recorded_tables() -> u64 { TABLE_NAMES.len() }
+
 pub fn Root.table_name(root: Root, table: TableId) -> str {
     match table {
         .Recorded(id) => if id.to_u64() < TABLE_NAMES.len() { TABLE_NAMES[id.to_u64()].clone() } else { "Recorded($id)" }

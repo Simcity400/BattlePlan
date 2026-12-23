@@ -104,6 +104,8 @@ pub fn Plane.rewritten(plane: Plane, rewrite: Rewrite) -> Plane fails { Refused 
         }
         .Structured { rule } => {
             let out = Plane.with_capacity(plane.kind, plane.len())
+            out.since = plane.since
+            out.until = plane.until
             for row in 0..plane.len() {
                 let from = out.heap.len()
                 if plane.states[row] == .Value { rewrite_value(rule, plane.bytes(row), mut out.heap)? }

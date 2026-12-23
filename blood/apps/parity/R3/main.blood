@@ -6,12 +6,16 @@ struct Failed { message: str }
 const USAGE: str = "cells FILE [RUN]\n    a digest of each column's cells at three hours of each epoch
 digests FILE [--as-written] [--own-zstd] [--run N] [--spoil RUN TABLE COLUMN CHANGE]\n    a digest of everything the file holds, at every hour
 incomplete FILE\n    the tables that are not whole, and why
+hours FILE HOURS [--kept]\n    a digest of each table at each `RUN HOUR` of the file HOURS
+lines FILE\n    the histories of the recording and the run that answers for each hour
+tables FILE HOURS\n    how every recorded table stands at each `RUN HOUR` of the file HOURS, and the rows of the logs
+walk FILE SEED WINDOWS HOURS\n    steps from hour to hour and compares with a read of each, WINDOWS times over HOURS at most
 weigh FILE\n    what the bytes of a format 1 file are spent on
 verify FILE\n    reads every section, or names the first damaged one
 mutate FILE SEED ROUNDS\n    hands damaged sections to the decoders
 repack FILE EVERY\n    packs every EVERYth zstd section anew and compares the bytes
 whole FILE recorded|everything ROUNDS [--own-zstd]\n    how long it takes to read all of it
-bench FILE HOUR BRANCH ROUNDS [--own-zstd]\n    how long the parts of one question take
+bench FILE HOURS COLUMNS ROUNDS [--own-zstd]\n    how long it takes to read columns at hours, straight from the file and from kept sections
 peek FILE RUN TABLE COLUMN ROW HOUR\n    the bytes of one cell"
 
 /// 0 when it printed an answer, 1 when the recording gives none, 2 when it was called wrongly.
@@ -49,6 +53,19 @@ priv fn run(command: str, path: str, options: Vec<str>) -> std.bytes.Bytes needs
             digest_recording(path, asked) catch { refused => fail told(refused) }
         }
         "incomplete" => incomplete(path) catch { refused => fail told(refused) }
+        "hours" => {
+            if options.is_empty() { fail usage() }
+            tell_hours(path, options[0], options.contains("--kept"))?
+        }
+        "lines" => tell_histories(path) catch { refused => fail told(refused) }
+        "tables" => {
+            if options.is_empty() { fail usage() }
+            tell_tables(path, options[0])?
+        }
+        "walk" => {
+            let (seed, windows, long) = (number_at(options, 0)?, number_at(options, 1)?, number_at(options, 2)?)
+            walk(path, seed, windows, long) catch { refused => fail told(refused) }
+        }
         "weigh" => weigh(path) catch { refused => fail told(refused) }
         "verify" => verify(path) catch { refused => fail told(refused) }
         "mutate" => {
@@ -65,8 +82,8 @@ priv fn run(command: str, path: str, options: Vec<str>) -> std.bytes.Bytes needs
             read_whole(path, options[0] == "everything", rounds, decoder_in(options)) catch { refused => fail told(refused) }
         }
         "bench" => {
-            let (hour, branch, rounds) = (number_at(options, 0)?.to_i32(), number_at(options, 1)?, number_at(options, 2)?)
-            bench_reads(path, hour, branch, std.num.max(rounds, 1), decoder_in(options))?
+            if options.len() < 3 { fail usage() }
+            bench_reads(path, options[0], options[1], std.num.max(number_at(options, 2)?, 1), decoder_in(options))?
         }
         "peek" => {
             let numbers: Vec<u64> = []
