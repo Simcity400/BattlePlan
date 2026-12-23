@@ -100,9 +100,9 @@ priv fn wing_shape(is_scored: bool) -> engine.memory.Shape<engine.parts.AirWing>
 priv fn moved<P>(place: engine.memory.Field<engine.parts.AirWing, P>, length: u64) -> engine.memory.Part needs { exe.sites.Sites } {
     engine.memory.Part { from: exe.sites.after_strength(place.offset), length }
 }
-/// The same as a field, `more` bytes behind it.
-fn wing_field<P, T>(place: engine.memory.Field<engine.parts.AirWing, P>, more: u64) -> engine.memory.Field<engine.parts.AirWing, T> needs { exe.sites.Sites } {
-    engine.memory.Field { offset: (if place.offset >= engine.parts.AirWing.MAXIMUM_SPEED.offset { exe.sites.after_strength(place.offset) } else { place.offset }) + more }
+/// A field of a wing of any supported version, by its offset in ours.
+fn wing_field<T>(offset: u64) -> engine.memory.Field<engine.parts.AirWing, T> needs { exe.sites.Sites } {
+    engine.memory.Field { offset: if offset >= engine.parts.AirWing.MAXIMUM_SPEED.offset { exe.sites.after_strength(offset) } else { offset } }
 }
 
 /// What the walk over the countries finds, kept until there are enough wings to copy together.
@@ -309,7 +309,7 @@ priv fn read_leaf(rows: engine.memory.Gathered<engine.parts.AirWing>, at: u64, p
     let second_table = site(engine.parts.AirWing.SECONDARY_VTABLE_RVA, overflow)?
     if rows.read(at, engine.memory.Field<engine.parts.AirWing, u64> { offset: 0 }) != .Some(first_table) { return refused("air wing primary vtable mismatch")? }
     let no_handle = "air wing secondary vtable mismatch or handle unreadable"
-    let second = rows.read(at, wing_field<engine.memory.List, u64>(engine.parts.AirWing.SECONDARY, 0))
+    let second = rows.read(at, wing_field<u64>(engine.parts.AirWing.SECONDARY.offset))
     let id = need(rows.read(at, engine.parts.AirWing.REFERENCE_TYPE), no_handle)?
     if second != .Some(second_table) { return refused(no_handle)? }
     if id == 0 { return refused("non-null air wing has null handle")? }
@@ -318,9 +318,9 @@ priv fn read_leaf(rows: engine.memory.Gathered<engine.parts.AirWing>, at: u64, p
     let score_stat: Option<(i8, [u8; 16], i64)> = .None
     if is_scored && rows.is_whole(at) {
         let stats: [u8; 16] = [0; 16]
-        if rows.bytes(at, wing_field<engine.memory.Place, u8>(engine.parts.AirWing.MISSION_STATS, 0).offset, 16) is .Some(header) { sys.bytes.copy(mut stats, header) }
-        let index = rows.get(at, wing_field<engine.memory.Place, i8>(engine.parts.AirWing.MISSION_STATS, 24)) ?? 0
-        score_stat = .Some((index, stats, rows.get(at, wing_field<u64, i64>(engine.parts.AirWing.BASE_RANGE, 40)) ?? 0))
+        if rows.bytes(at, wing_field<u8>(engine.parts.AirWing.MISSION_STATS.offset).offset, 16) is .Some(header) { sys.bytes.copy(mut stats, header) }
+        let index = rows.get(at, wing_field<i8>(engine.parts.AirWing.MISSION_STATS.offset + 24)) ?? 0
+        score_stat = .Some((index, stats, rows.get(at, wing_field<i64>(engine.parts.AirWing.BASE_RANGE.offset + 40)) ?? 0))
     }
     ScoreLeaf { id, planes, score_stat }
 }
@@ -336,15 +336,15 @@ priv fn WingWalk.read_row(mut walk: WingWalk, rows: engine.memory.Gathered<engin
     let mission = engine.parts.AirWing.MISSION
     let planes = need(rows.read(at, engine.parts.AirWing.PLANE_COUNT), why)?
     let base_override = need(rows.read(at, engine.parts.AirWing.BASE_OVERRIDE), why)?
-    let mission_mask = need(rows.read(at, wing_field<engine.memory.Place, u32>(mission, engine.parts.AirMission.ENABLED_MASK.offset)), why)?
-    let area = need(rows.read(at, wing_field<engine.memory.Place, u64>(mission, engine.parts.AirMission.REGION.offset)), why)?
-    let mission_active = need(rows.read(at, wing_field<engine.memory.Place, u8>(mission, engine.parts.AirMission.ACTIVE.offset)), why)?
+    let mission_mask = need(rows.read(at, wing_field<u32>(mission.offset + engine.parts.AirMission.ENABLED_MASK.offset)), why)?
+    let area = need(rows.read(at, wing_field<u64>(mission.offset + engine.parts.AirMission.REGION.offset)), why)?
+    let mission_active = need(rows.read(at, wing_field<u8>(mission.offset + engine.parts.AirMission.ACTIVE.offset)), why)?
     let eligibility_veto = need(rows.read(at, engine.parts.AirWing.ELIGIBILITY_VETO), why)?
     let eligibility = need(rows.read(at, engine.parts.AirWing.ELIGIBILITY_COUNTER), why)?
-    let country_override = need(rows.read(at, wing_field<i32, i32>(engine.parts.AirWing.COUNTRY_OVERRIDE, 0)), why)?
-    let base_range_raw = need(rows.read(at, wing_field<u64, i64>(engine.parts.AirWing.BASE_RANGE, 0)), why)?
+    let country_override = need(rows.read(at, wing_field<i32>(engine.parts.AirWing.COUNTRY_OVERRIDE.offset)), why)?
+    let base_range_raw = need(rows.read(at, wing_field<i64>(engine.parts.AirWing.BASE_RANGE.offset)), why)?
     let ace = need(rows.read(at, engine.parts.AirWing.ACE_REFERENCE), why)?
-    let group = need(rows.read(at, wing_field<u64, u64>(engine.parts.AirWing.ATTACHED_ORDERS_GROUP, 0)), why)?
+    let group = need(rows.read(at, wing_field<u64>(engine.parts.AirWing.ATTACHED_ORDERS_GROUP.offset)), why)?
     let mission_region: Option<u32> = if area == 0 { .None } else { .Some(walk.area_id(area)?) }
     let attached_orders_group: Option<u64> = if mission_mask & TACTICAL_MISSION == 0 { .None } else if group == 0 { .Some(0) } else { walk.group_handle(group) }
     let is_bomber = mission_mask & 8 != 0 && mission_mask & 0x202 == 0
@@ -386,7 +386,7 @@ priv fn WingWalk.group_handle(mut walk: WingWalk, group: u64) -> Option<u64> nee
 /// The figure for bombing buildings: 0x32 of those for that mission, or of the wing's own.
 priv const BOMBING_STAT: u64 = 0x32 * 8
 priv fn bombing(rows: engine.memory.Gathered<engine.parts.AirWing>, at: u64, wing: u64) -> Option<i64> needs { engine.memory.Game } {
-    let index = rows.read(at, wing_field<engine.memory.Place, i8>(engine.parts.AirWing.MISSION_STATS, engine.parts.AirWing.MISSION_STAT_INDEXES.offset + 3))?
+    let index = rows.read(at, wing_field<i8>(engine.parts.AirWing.MISSION_STATS.offset + engine.parts.AirWing.MISSION_STAT_INDEXES.offset + 3))?
     if index == -1 { return rows.read(at, engine.memory.Field<engine.parts.AirWing, i64> { offset: engine.parts.AirWing.DEFAULT_STATS.offset + BOMBING_STAT }) }
     let stats = (try engine.equipment.AirWingMissionStats.mission_stat_record(wing, index)).ok()?
     engine.memory.read<i64>(stats + BOMBING_STAT)
@@ -395,22 +395,22 @@ priv fn bombing(rows: engine.memory.Gathered<engine.parts.AirWing>, at: u64, win
 priv fn wing_fields(rows: engine.memory.Gathered<engine.parts.AirWing>, at: u64, place: WingPlace) -> AirWingFields needs { exe.sites.Sites } {
     if !rows.is_whole(at) { return AirWingFields { pool_definition: place.definition } }
     let name: [u8; 32] = [0; 32]
-    if rows.bytes(at, wing_field<engine.memory.Place, u8>(engine.parts.AirWing.NAME, 0).offset, 32) is .Some(header) { sys.bytes.copy(mut name, header) }
+    if rows.bytes(at, wing_field<u8>(engine.parts.AirWing.NAME.offset).offset, 32) is .Some(header) { sys.bytes.copy(mut name, header) }
     let mission = engine.parts.AirWing.MISSION
     AirWingFields {
         name_header: .Some(name)
-        crew: .Some([rows.get(at, wing_field<engine.memory.Place, i32>(engine.parts.AirWing.ACQUIRED_MANPOWER, 0)) ?? 0, rows.get(at, wing_field<engine.memory.Place, i32>(engine.parts.AirWing.EXILE_COUNTRY, 0)) ?? 0])
+        crew: .Some([rows.get(at, wing_field<i32>(engine.parts.AirWing.ACQUIRED_MANPOWER.offset)) ?? 0, rows.get(at, wing_field<i32>(engine.parts.AirWing.EXILE_COUNTRY.offset)) ?? 0])
         fuel: AirWingFuelWords {
-            base_fuel: rows.get(at, wing_field<u64, i64>(engine.parts.AirWing.BASE_FUEL, 0))
-            mission_table: rows.get(at, wing_field<engine.memory.Place, u64>(mission, 0))
-            current_type: rows.get(at, wing_field<engine.memory.Place, i32>(mission, engine.parts.AirMission.CURRENT_TYPE.offset))
-            effective_aircraft: rows.get(at, wing_field<engine.memory.Place, i32>(mission, engine.parts.AirMission.EFFECTIVE_AIRCRAFTS.offset))
-            context_mode: rows.get(at, wing_field<engine.memory.Place, u8>(mission, engine.parts.AirMission.CONTEXT_MODE.offset))
-            wing_backlink: rows.get(at, wing_field<engine.memory.Place, u64>(mission, engine.parts.AirMission.WING.offset))
-            capacity_class: rows.get(at, wing_field<engine.memory.Place, i32>(mission, engine.parts.AirMission.CAPACITY_CLASS.offset))
+            base_fuel: rows.get(at, wing_field<i64>(engine.parts.AirWing.BASE_FUEL.offset))
+            mission_table: rows.get(at, wing_field<u64>(mission.offset))
+            current_type: rows.get(at, wing_field<i32>(mission.offset + engine.parts.AirMission.CURRENT_TYPE.offset))
+            effective_aircraft: rows.get(at, wing_field<i32>(mission.offset + engine.parts.AirMission.EFFECTIVE_AIRCRAFTS.offset))
+            context_mode: rows.get(at, wing_field<u8>(mission.offset + engine.parts.AirMission.CONTEXT_MODE.offset))
+            wing_backlink: rows.get(at, wing_field<u64>(mission.offset + engine.parts.AirMission.WING.offset))
+            capacity_class: rows.get(at, wing_field<i32>(mission.offset + engine.parts.AirMission.CAPACITY_CLASS.offset))
         }
-        replacement_setting: rows.get(at, wing_field<i32, u8>(engine.parts.AirWing.COUNTRY_OVERRIDE, 8))
-        raid_reference: rows.get(at, wing_field<u64, u64>(engine.parts.AirWing.RAID_REFERENCE, 0))
+        replacement_setting: rows.get(at, wing_field<u8>(engine.parts.AirWing.COUNTRY_OVERRIDE.offset + 8))
+        raid_reference: rows.get(at, wing_field<u64>(engine.parts.AirWing.RAID_REFERENCE.offset))
         pool_definition: place.definition
     }
 }

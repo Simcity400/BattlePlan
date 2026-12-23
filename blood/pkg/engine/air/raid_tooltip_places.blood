@@ -264,14 +264,14 @@ priv fn land_base_province(game_state: u64, base: u64, state: u64) -> u64 needs 
     tip_table(state, engine.world.State.VTABLE_RVA)?
     let kind: i32 = tip(base, engine.parts.AirBase.KIND.offset)?
     let lists = match kind {
-        1 => engine.parts.StrategicAirManager.KIND1_STATE_PROVINCE_LISTS
-        2 => engine.parts.StrategicAirManager.KIND2_STATE_PROVINCE_LISTS
-        _ => engine.parts.StrategicAirManager.DEFAULT_STATE_PROVINCE_LISTS
+        1 => engine.parts.StrategicAirManager.KIND1_STATE_PROVINCE_LISTS.offset
+        2 => engine.parts.StrategicAirManager.KIND2_STATE_PROVINCE_LISTS.offset
+        _ => engine.parts.StrategicAirManager.DEFAULT_STATE_PROVINCE_LISTS.offset
     }
     let manager: u64 = tip(game_state, engine.world.GameState.STRATEGIC_AIR_MANAGER.offset)?
     tip_table(manager, engine.parts.StrategicAirManager.VTABLE_RVA)?
     let id: u32 = tip(state, engine.world.State.ID.offset)?
-    let provinces = tip_list(tip_element(tip_list(manager, lists.offset, engine.memory.List.STRIDE)?, id, engine.memory.List.STRIDE)?, 0, 4)?
+    let provinces = tip_list(tip_element(tip_list(manager, lists, engine.memory.List.STRIDE)?, id, engine.memory.List.STRIDE)?, 0, 4)?
     if provinces.count == 0 { return 0 }
     numbered(game_state, tip(tip_element(provinces, 0, 4)?, 0)?, true)?
 }

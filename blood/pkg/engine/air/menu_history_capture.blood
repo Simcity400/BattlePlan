@@ -76,9 +76,9 @@ priv fn MenuHistoryScratch.read_heads(mut scratch: MenuHistoryScratch, histories
             scratch.refuse(i, MenuHistory.REFUSALS[0])
             continue
         }
-        let roll_up = rows.get(i, typed<engine.parts.LoopHistory, engine.memory.Place, i32>(engine.parts.LoopHistory.ROLL_UP)) ?? -1
+        let roll_up = rows.get(i, engine.memory.Field<engine.parts.LoopHistory, i32> { offset: engine.parts.LoopHistory.ROLL_UP.offset }) ?? -1
         if table_of(rows, i) != .Some(history_table)
-            || rows.get(i, typed<engine.parts.LoopHistory, engine.memory.Place, u64>(engine.parts.LoopHistory.SELF_REFERENCE)) != .Some(histories[i])
+            || rows.get(i, engine.parts.LoopHistory.SELF_REFERENCE) != .Some(histories[i])
             || rows.get(i, engine.parts.LoopHistory.FIELD_COUNT) != .Some(game.values.native.air_history.FIELD_COUNT)
             || (roll_up != 0 && roll_up != 1) {
             scratch.refuse(i, MenuHistory.REFUSALS[1])
@@ -103,7 +103,7 @@ priv fn MenuHistoryScratch.read_heads(mut scratch: MenuHistoryScratch, histories
         let records = list_in(read, i, engine.parts.LoopHistoryWindow.RECORDS, 8) ?? engine.memory.List {}
         if capacity.to_i32() <= 0 || records.count < capacity || current >= capacity || wrapped > 1
             || table_of(read, i) != .Some(window_table)
-            || read.get(i, typed<engine.parts.LoopHistoryWindow, engine.memory.Place, u64>(engine.parts.LoopHistoryWindow.HISTORY)) != .Some(histories[history]) {
+            || read.get(i, engine.parts.LoopHistoryWindow.HISTORY) != .Some(histories[history]) {
             scratch.refuse(history, MenuHistory.REFUSALS[3])
             continue
         }
@@ -136,7 +136,7 @@ priv fn MenuHistoryScratch.find_values(mut scratch: MenuHistoryScratch, historie
     for i in 0..records.len() {
         let history = scratch.owners[i].history
         let values = list_in(records, i, engine.memory.Field<engine.parts.LoopHistoryRecordFields, engine.memory.List> { offset: engine.parts.LoopHistoryRecordFields.VALUES }, 8) ?? engine.memory.List {}
-        let owner = records.get(i, typed<engine.parts.LoopHistoryRecordFields, engine.memory.Place, u64>(engine.parts.LoopHistoryRecordFields.HISTORY))
+        let owner = records.get(i, engine.parts.LoopHistoryRecordFields.HISTORY)
         if values.count.to_u64() == MenuHistory.CHANNELS && owner == .Some(histories[history]) { scratch.records[i] = values.data }
         else { scratch.refuse(history, MenuHistory.REFUSALS[5]) }
     }

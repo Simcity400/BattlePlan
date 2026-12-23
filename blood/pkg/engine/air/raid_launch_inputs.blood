@@ -178,7 +178,7 @@ pub struct VolunteerAir {
     priv slot: Option<u32>
     priv sum: i32
 }
-pub fn VolunteerAir.new() -> VolunteerAir { VolunteerAir { is_asked: false, categories: std.Default.default(), totals: Map.new(), slot: .None, sum: 0 } }
+pub fn VolunteerAir.new() -> VolunteerAir { VolunteerAir { is_asked: false, categories: engine.equipment.CategoryCache {}, totals: Map.new(), slot: .None, sum: 0 } }
 
 /// Before each walk. `certificate` is the state of the game's kinds of equipment; without one nothing is counted.
 pub fn VolunteerAir.prepare(mut air: VolunteerAir, certificate: Option<(u64, u64, u64)>) {
@@ -351,7 +351,7 @@ priv fn push_aces(roster: engine.memory.List, slot: u32, ace_table: u64, memo: e
             if aces.read(i, engine.memory.Field<engine.parts.Ace, u64> { offset: 0 }) != .Some(ace_table) { return refused("ace vtable mismatch")? }
             if !aces.is_whole(i) { return refused("ace fields unreadable")? }
             let alive = aces.get(i, engine.parts.Ace.ALIVE) ?? 0
-            let definition = aces.get(i, typed<engine.parts.Ace, engine.memory.Place, u64>(engine.parts.Ace.TYPE_DEFINITION)) ?? 0
+            let definition = aces.get(i, engine.parts.Ace.TYPE_DEFINITION) ?? 0
             let of_type = AceTypeTerms { range: 0, speed: .None, flags: 1 }
             if definition != 0 {
                 if types.lookup(definition) is .Some(known) { of_type = known } else {

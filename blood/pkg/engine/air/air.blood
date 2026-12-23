@@ -35,8 +35,7 @@ priv fn expect_table<Of>(object: engine.memory.Object<Of>, table: exe.Rva, no_si
     if engine.memory.read<u64>(object.address) != .Some(expected) { fail engine.memory.Refused { why: why.clone() } }
 }
 
-/// A field of a class whose type is left open where it is declared, as `T`.
-priv fn typed<Of, P, T>(place: engine.memory.Field<Of, P>) -> engine.memory.Field<Of, T> { engine.memory.Field { offset: place.offset } }
+/// Where a field lies in its class, for a `Shape`.
 priv fn part<Of, P>(place: engine.memory.Field<Of, P>, length: u64) -> engine.memory.Part { engine.memory.Part { from: place.offset, length } }
 /// The method table at the start of an object, for a `Shape`.
 priv const TABLE: engine.memory.Part = engine.memory.Part { from: 0, length: 8 }

@@ -9,7 +9,7 @@ pub struct AirBase {}
 pub struct AirBaseRow { pub id: u64, pub state: Option<u32>, pub province: Option<u32>, pub host: u64, pub capacity: i32, pub kind: i32 }
 
 /// The manager's four lists of bases, and whether a base stands at the number of its state there.
-const AirBase.ROSTERS: [(engine.memory.Field<engine.parts.StrategicAirManager, engine.memory.Place>, bool); 4] = [
+const AirBase.ROSTERS: [(engine.memory.Field<engine.parts.StrategicAirManager, engine.memory.List>, bool); 4] = [
     (engine.parts.StrategicAirManager.STATE_AIR_BASES, true)
     (engine.parts.StrategicAirManager.STATE_ROCKET_BASES, true)
     (engine.parts.StrategicAirManager.STATE_GUN_BASES, true)
