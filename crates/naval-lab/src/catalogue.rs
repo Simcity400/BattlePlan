@@ -113,7 +113,7 @@ impl Shelves<'_> {
             let (technology, year) = self.tree.source(&hull);
             let name = self.wording.name(&hull);
             let modules = default_modules(content, equipment)?;
-            let default = Design { name: name.clone(), hull: hull.clone(), modules, upgrades: BTreeMap::new(), maker: None };
+            let default = Design { name: name.clone(), hull: hull.clone(), modules, upgrades: BTreeMap::new(), maker: None, built_as: None };
             let unit = match design::unit(content, &default) {
                 Ok(unit) => unit,
                 Err(why) => {
@@ -156,6 +156,7 @@ impl Shelves<'_> {
                 crew: i64::from(design::crew(content, &default)),
                 archetype: equipment.archetype.and_then(|at| content.equipment.equipment.get(at)).map(|held| lower(&held.name)),
                 parts: unit.parts.clone(),
+                classes: design::classes(content, equipment).into_iter().map(|unit| self.wording.named(&unit.key, None, Vec::new(), None)).collect(),
                 default,
             });
         }

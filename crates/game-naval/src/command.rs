@@ -19,6 +19,16 @@ pub struct Admiral {
     pub weights: [i64; 4],
     pub ships: i64,
     pub task_forces: i64,
+    pub rests: i32,
+}
+
+pub fn attended(rules: &Rules, task_forces: i64) -> i64 {
+    let most = rules.command.task_forces;
+    if most > 0 && task_forces > most {
+        SCALE - ratio((task_forces - most) * SCALE, most * SCALE).min(SCALE)
+    } else {
+        SCALE
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -30,17 +40,11 @@ pub(crate) struct Lessons {
 
 impl Admiral {
     fn attention(&self, rules: &Rules, lessons: Lessons) -> i64 {
-        let most = rules.command.task_forces;
-        let spread = if most > 0 && self.task_forces > most {
-            SCALE - ratio((self.task_forces - most) * SCALE, most * SCALE).min(SCALE)
-        } else {
-            SCALE
-        };
         let fleet = (self.ships - lessons.lost).max(lessons.fighting).min(LARGEST_FLEET);
         if fleet <= 0 {
             return 0;
         }
-        scaled(spread, scaled(ratio(lessons.fighting * SCALE, fleet * SCALE), rules.command.gain))
+        scaled(attended(rules, self.task_forces), scaled(ratio(lessons.fighting * SCALE, fleet * SCALE), rules.command.gain))
     }
 
     pub(crate) fn learns(&mut self, rules: &Rules, lessons: Lessons, country: &Factors, dice: &mut Dice) {
@@ -78,9 +82,10 @@ impl Admiral {
         let Some(skill) = picked else { return };
         let (was, now) = (self.grades[skill][self.skills[skill]], self.grades[skill][self.skills[skill] + 1]);
         self.skills[skill] += 1;
+        let share = attended(rules, self.task_forces);
         for held in [&mut self.effect, &mut self.gained] {
-            held.add_scaled(&was, -SCALE);
-            held.add(&now);
+            held.add_scaled(&was, -share);
+            held.add_scaled(&now, share);
         }
     }
 }

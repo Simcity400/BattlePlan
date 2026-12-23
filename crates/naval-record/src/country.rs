@@ -25,12 +25,13 @@ pub fn ideas(held: &Held<'_>, slot: u32, notes: &mut Notes) -> BTreeSet<String> 
     let active = held.noted::<tables::ActiveIdeas>("national spirits and laws", notes).iter().map(|row| (row.country, &row.token));
     let timed = held.rows::<tables::TimedIdeas>().iter().map(|row| (row.country, &row.token));
     let hired = held.rows::<tables::HiredAdvisors>().iter();
-    let hired = hired.filter(|row| trained(held, row).is_none_or(|values| values.is_empty() && !generated(&row.idea))).map(|row| (row.country, &row.idea));
+    let hired = hired.filter(|row| trained(held, row).is_none_or(|values| values.is_empty() && !generated(held, row))).map(|row| (row.country, &row.idea));
     active.chain(timed).chain(hired).filter(|(country, _)| held.slot(*country) == Some(slot)).filter_map(|(_, token)| text(token)).collect()
 }
 
-fn generated(advisor: &[u8]) -> bool {
-    advisor.starts_with(b"type: ")
+fn generated(held: &Held<'_>, hired: &HiredAdvisorRow) -> bool {
+    let character = held.row::<tables::Characters>(u128::from(hired.character));
+    character.is_some_and(|row| row.template_present == 0 || row.template_generated != 0)
 }
 
 fn trained(held: &Held<'_>, hired: &HiredAdvisorRow) -> Option<BTreeMap<String, i64>> {
@@ -89,7 +90,7 @@ fn library(source: &Source<'_>) -> Option<Arc<Result<Database, String>>> {
     })
 }
 
-pub fn doctrine(held: &Held<'_>, slot: u32, notes: &mut Notes) -> Doctrine {
+pub fn doctrines(held: &Held<'_>, slot: u32, notes: &mut Notes) -> (Doctrine, Vec<Doctrine>) {
     let folders = held.noted::<tables::DoctrineFolders>("doctrines", notes);
     let chosen: Vec<(u32, String)> = folders
         .iter()
@@ -97,22 +98,35 @@ pub fn doctrine(held: &Held<'_>, slot: u32, notes: &mut Notes) -> Doctrine {
         .filter_map(|row| Some((row.ordinal, held.token(row.grand_doctrine?)?)))
         .collect();
     if chosen.is_empty() {
-        return Doctrine::default();
+        return Default::default();
     }
     let library = library(&held.source);
     let Some(Ok(library)) = library.as_deref() else {
-        notes.add("The recording's doctrine files could not be read, so no naval doctrine is set.");
-        return Doctrine::default();
+        notes.add("The recording's doctrine files could not be read, so no doctrine is set.");
+        return Default::default();
     };
-    let naval = chosen.into_iter().find_map(|(folder, grand)| {
-        let sources = library.tactic_sources.grand.get(&Token::c_str(grand.as_bytes()))?;
-        sources.xp_type.eq_ignore_ascii_case(b"navy").then_some((folder, grand, sources))
-    });
-    let Some((folder, grand, sources)) = naval else { return Doctrine::default() };
+    let mut naval = None;
+    let mut others = Vec::new();
+    for (folder, grand) in chosen {
+        let Some(sources) = library.tactic_sources.grand.get(&Token::c_str(grand.as_bytes())) else {
+            notes.add(format!("The doctrine {grand} is left out because its files do not define it."));
+            continue;
+        };
+        let doctrine = Doctrine { tracks: tracks(held, (slot, folder), &sources.tracks, notes), grand: Some(grand) };
+        if naval.is_none() && sources.xp_type.eq_ignore_ascii_case(b"navy") {
+            naval = Some(doctrine);
+        } else {
+            others.push(doctrine);
+        }
+    }
+    (naval.unwrap_or_default(), others)
+}
+
+fn tracks(held: &Held<'_>, (slot, folder): (u32, u32), defined: &[Token], notes: &mut Notes) -> BTreeMap<String, Track> {
     let mut tracks = BTreeMap::new();
     for row in held.noted::<tables::DoctrineTracks>("doctrine tracks", notes).iter().filter(|row| row.slot == slot && row.folder == folder) {
         let Some(subdoctrine) = row.sub_doctrine.and_then(|token| held.token(token)) else { continue };
-        let track = usize::try_from(row.ordinal).ok().and_then(|at| sources.tracks.get(at));
+        let track = usize::try_from(row.ordinal).ok().and_then(|at| defined.get(at));
         let Some(Token::Name(track)) = track else {
             notes.add(format!("{subdoctrine} is on a doctrine track its files do not define, so it is left out."));
             continue;
@@ -120,7 +134,7 @@ pub fn doctrine(held: &Held<'_>, slot: u32, notes: &mut Notes) -> Doctrine {
         let rewards = u8::try_from(row.rewards.max(0)).unwrap_or(u8::MAX);
         tracks.insert(String::from_utf8_lossy(track).into_owned(), Track { subdoctrine, rewards });
     }
-    Doctrine { grand: Some(grand), tracks }
+    tracks
 }
 
 fn earlier(held: &Held<'_>, organisation: u64, count: usize) -> Option<Vec<u32>> {
@@ -186,5 +200,6 @@ pub fn design(held: &Held<'_>, variant: u64, notes: &mut Notes) -> Option<Design
         maker,
         hull,
         name,
+        built_as: None,
     })
 }

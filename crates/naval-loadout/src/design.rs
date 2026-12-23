@@ -38,18 +38,20 @@ pub fn convoy(content: &Content) -> Result<Option<&Equipment>, String> {
     Ok(None)
 }
 
+pub fn classes<'a>(content: &'a Content, hull: &Equipment) -> Vec<&'a UnitType> {
+    let names = [hull, archetype(content, hull)].map(|held| String::from_utf8_lossy(&held.name).to_ascii_lowercase());
+    content.units.types.values().filter(|unit| unit.needs.iter().any(|need| names.contains(need))).collect()
+}
+
 pub fn unit<'a>(content: &'a Content, design: &Design) -> Result<&'a UnitType, String> {
-    let hull = hull(content, design)?;
-    let archetype = archetype(content, hull);
-    let names: BTreeSet<String> =
-        [hull, archetype].into_iter().map(|held| String::from_utf8_lossy(&held.name).to_ascii_lowercase()).collect();
+    let classes = classes(content, hull(content, design)?);
+    if let Some(built) = design.built_as.as_ref().and_then(|key| classes.iter().find(|unit| unit.key.eq_ignore_ascii_case(key))) {
+        return Ok(built);
+    }
     let fitted: BTreeSet<&str> = design.modules.values().map(String::as_str).collect();
     let added = |kind: &str| fitted.iter().any(|&module| content.units.module_types.get(module).is_some_and(|held| held == kind));
-    let candidates: Vec<&UnitType> = content
-        .units
-        .types
-        .values()
-        .filter(|unit| unit.needs.iter().any(|need| names.contains(need)))
+    let candidates: Vec<&UnitType> = classes
+        .into_iter()
         .filter(|unit| unit.needs_modules.is_empty() || unit.needs_modules.iter().any(|module| fitted.contains(module.as_str())))
         .collect();
     let screens = candidates.iter().any(|unit| unit.role == Role::Screen);

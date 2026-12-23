@@ -12,6 +12,7 @@ use crate::standing::{self, Cover, Fleet, Might, Position, Situation};
 use crate::targeting::{self, Activity, Aim, Candidate, Caution, Line, Present, Role, Screening};
 use crate::{Weapon, ratio, rounded, scaled};
 use game_base::fixed5::SCALE;
+use std::collections::BTreeSet;
 
 pub(crate) const LONGEST_BATTLE: i32 = 24 * 60;
 
@@ -214,6 +215,7 @@ pub struct Battle<'a> {
     plan: &'a Plan,
     pub attacker: usize,
     start: i32,
+    searched: i32,
     escort: [i64; 2],
     arrivals: Vec<Arrival>,
     dice: Dice,
@@ -221,6 +223,7 @@ pub struct Battle<'a> {
     pub members: [Vec<Member>; 2],
     pub standing: [Standing; 2],
     admirals: [Vec<Admiral>; 2],
+    forces: [BTreeSet<(Option<usize>, usize)>; 2],
     present: [Vec<usize>; 2],
     pub commander: [Option<usize>; 2],
     candidates: [Vec<Option<Candidate>>; 2],
@@ -301,12 +304,14 @@ impl<'a> Battle<'a> {
             plan,
             attacker: muster.attacker,
             start: start + i32::from(plan.start_hour),
+            searched: start,
             escort: muster.escort,
             arrivals: Vec::new(),
             dice,
             hours: 0,
             members,
             admirals: [0, 1].map(|side: usize| plan.sides[side].admirals.clone()),
+            forces: Default::default(),
             present: Default::default(),
             commander: [None; 2],
             standing: Default::default(),
@@ -471,13 +476,17 @@ impl<'a> Battle<'a> {
         self.commander[side].map_or([0; 4], |at| self.admirals[side][at].skills)
     }
 
+    fn heeded(&self, side: usize, admiral: Option<usize>) -> Option<usize> {
+        admiral.filter(|&at| self.admirals[side][at].rests <= self.searched + self.hours)
+    }
+
     fn effect(&self, side: usize) -> Factors {
-        self.commander[side].map_or_else(Factors::default, |at| self.admirals[side][at].effect)
+        self.heeded(side, self.commander[side]).map_or_else(Factors::default, |at| self.admirals[side][at].effect)
     }
 
     fn lead(&self, side: usize, at: usize, admiral: Option<usize>) -> Factors {
         let mut sum = Factors::default();
-        if let Some(admiral) = admiral {
+        if let Some(admiral) = self.heeded(side, admiral) {
             sum.add(&self.ship(side, at).leads[admiral].factors);
             sum.add(&self.admirals[side][admiral].gained);
         }
@@ -486,21 +495,23 @@ impl<'a> Battle<'a> {
 
     fn takes_command(&mut self, side: usize) {
         let ships = self.plan.sides[side].ships.iter().zip(&self.members[side]);
-        let there = ships.filter(|(_, member)| !matches!(member.phase, Phase::Away | Phase::Escaped | Phase::Sunk));
-        let there: Vec<Option<usize>> = there.map(|(ship, _)| ship.admiral).collect();
-        if there.is_empty() {
+        let there = ships.filter(|(ship, member)| ship.role != Role::Convoy && !matches!(member.phase, Phase::Away | Phase::Sunk));
+        let there: BTreeSet<(Option<usize>, usize)> = there.map(|(ship, _)| (ship.admiral, ship.squad)).collect();
+        if there.is_empty() || there == self.forces[side] {
             return;
         }
+        let led: BTreeSet<usize> = there.iter().filter_map(|&(admiral, _)| admiral).collect();
+        self.forces[side] = there;
         let present = &mut self.present[side];
         let mut at = 0;
-        while let Some(&held) = present.get(at) {
-            if there.contains(&Some(held)) {
+        while let Some(held) = present.get(at) {
+            if led.contains(held) {
                 at += 1;
             } else {
                 present.swap_remove(at);
             }
         }
-        for admiral in there.into_iter().flatten() {
+        for admiral in led {
             if !present.contains(&admiral) {
                 present.push(admiral);
             }
@@ -576,7 +587,7 @@ impl<'a> Battle<'a> {
     }
 
     fn led(&self, side: usize, ship: &Ship, scene: &Scene) -> Scene {
-        let lead = self.commander[side].and_then(|at| ship.leads.get(at));
+        let lead = self.heeded(side, self.commander[side]).and_then(|at| ship.leads.get(at));
         Scene { admiral_attack: lead.map_or(0, |lead| lead.attack + scaled(lead.night_attack, scene.darkness)), ..*scene }
     }
 
@@ -808,7 +819,7 @@ impl<'a> Battle<'a> {
         let withdrawal = Withdrawal {
             decision_bonus: if convoy { 0 } else { self.value(side, at, Factor::RetreatChance) },
             later_decision_bonus: if convoy { 0 } else { self.value(side, at, Factor::LaterRetreatChance) },
-            enemy_factor: self.commander[1 - side].map_or(0, |at| self.admirals[1 - side][at].effect[Factor::EnemyRetreatChance]),
+            enemy_factor: self.effect(1 - side)[Factor::EnemyRetreatChance],
         };
         retreat::decides(self.rules, withdrawal, self.hours, &mut self.dice)
     }
@@ -1004,7 +1015,7 @@ impl<'a> Battle<'a> {
                 let (role, admiral) = (self.ship(side, at).role, self.ship(side, at).admiral);
                 let phase = self.members[side][at].phase;
                 if let Some(admiral) = admiral {
-                    lessons[admiral].fighting += i64::from(!matches!(phase, Phase::Away | Phase::Escaped | Phase::Sunk));
+                    lessons[admiral].fighting += i64::from(!matches!(phase, Phase::Away | Phase::Sunk));
                     lessons[admiral].lost += i64::from(phase == Phase::Sunk);
                 }
                 if role == Role::Convoy || !phase.fighting() {

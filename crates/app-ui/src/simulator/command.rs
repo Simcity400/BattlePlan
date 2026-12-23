@@ -32,6 +32,8 @@ pub fn edit(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, width: f32) {
             skill(m, "Defence", held.defence, wording::SKILL, |admiral, to| admiral.defence = to);
             skill(m, "Maneuvering", held.maneuvering, wording::SKILL, |admiral, to| admiral.maneuvering = to);
             skill(m, "Coordination", held.coordination, wording::SKILL, |admiral, to| admiral.coordination = to);
+            skill(m, "Task Forces In Fleet", held.fleet_task_forces as i32, wording::TASK_FORCES, |admiral, to| admiral.fleet_task_forces = to as u32);
+            skill(m, "Bonuses Start After", held.rests as i32, wording::REST, |admiral, to| admiral.rests = to as u32);
             skill(m, "Experience", wording::whole(held.experience) as i32, wording::ADMIRAL_EXPERIENCE, |admiral, to| admiral.experience = wording::of_whole(f64::from(to)));
         });
     });

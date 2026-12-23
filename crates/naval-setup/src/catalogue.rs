@@ -1,4 +1,4 @@
-use crate::setup::{AirGroup, Commander, Design, OWN_BONUSES, Setup, Side};
+use crate::setup::{AirGroup, Commander, Design, Setup, Side};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -63,6 +63,8 @@ pub struct Hull {
     pub archetype: Option<String>,
     #[serde(default)]
     pub parts: Vec<String>,
+    #[serde(default)]
+    pub classes: Vec<Named>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,10 +229,9 @@ impl Catalogue {
         missing.extend(setup.sides.iter().flat_map(|side| &side.commander.traits).filter(unknown).cloned());
         for nation in setup.sides.iter().flat_map(|side| &side.nations) {
             let doctrine = nation.doctrine.grand.iter().chain(nation.doctrine.tracks.values().map(|track| &track.subdoctrine));
-            let bonuses = nation.bonuses.keys().filter(|key| *key != OWN_BONUSES);
             let medals = nation.forces.iter().flat_map(|force| &force.ships).flat_map(|group| &group.medals);
             let aces = nation.planes.iter().filter_map(|group| group.ace.as_ref());
-            missing.extend(nation.technologies.iter().chain(&nation.ideas).chain(bonuses).chain(doctrine).chain(medals).chain(aces).filter(unknown).cloned());
+            missing.extend(nation.technologies.iter().chain(&nation.ideas).chain(doctrine).chain(medals).chain(aces).filter(unknown).cloned());
             for design in &nation.designs {
                 if self.hull(&design.hull).is_none() {
                     missing.push(design.hull.clone());

@@ -134,7 +134,7 @@ fn execute_here(request: &Request, ctx: &mut Ctx<'_>, snapshot: SessionSnapshot)
     if ctx.local.is_none()
         && matches!(
             command.name,
-            "recording info" | "recording branches" | "data read" | "data export" | "dev widgets"
+            "recording info" | "recording branches" | "data read" | "data export" | "dev widgets" | "simulator setup" | "simulator run" | "simulator search" | "simulator catalogue"
         )
     {
         return with_users_content(request, || dispatch_here(request, ctx, snapshot));

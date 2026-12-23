@@ -4,8 +4,10 @@ use crate::sources::Sources;
 use game_model::leader_career::KIND_NAVY;
 use crate::hour::{Held, recorded, text};
 use crate::wings::{self, Raids};
-use crate::{Notes, Source, commander, country};
+use crate::commander::{self, Rests};
+use crate::{Notes, Source, country};
 use content_reader_defines::defines;
+use content_reader_key_names::unit_leader::sub_units;
 use naval_setup::SCALE;
 use naval_setup::setup::{Boldness, Commander, Design, Group, Headquarters, Mission, Nation, RepairPriority, TRAINED, TaskForce};
 use recorded_content::RecordedStack;
@@ -25,6 +27,7 @@ pub struct Afloat {
     pub lines_up: Option<u32>,
     pub name: Option<String>,
     variant: u64,
+    class: Option<String>,
     strength: i64,
     organisation: i64,
     experience: i64,
@@ -62,6 +65,7 @@ impl Afloat {
             joins: 0,
             lines_up: None,
             variant,
+            class: class(held, ship, notes),
             name: recorded(&ship.name).and_then(|name| text(&name)),
             strength: most.map_or(SCALE, |most| share(ship.strength, most.maximum_strength.max(100))),
             organisation: most.map_or(SCALE, |most| share(ship.organisation, most.maximum_organisation.max(100))),
@@ -69,6 +73,16 @@ impl Afloat {
             pride: countries.iter().any(|row| row.pride_of_the_fleet == ship.id),
         })
     }
+}
+
+fn class(held: &Held<'_>, ship: &ShipRow, notes: &mut Notes) -> Option<String> {
+    let stack = RecordedStack::of(&held.source.facts.definitions)?;
+    let listed = engine_executable::executable_tables::scope(stack.tables, || sub_units(&stack.content.layers)).ok()?;
+    let class = u32::try_from(ship.class_id).ok().and_then(|at| listed.name(at)?.ok()).map(str::to_ascii_lowercase);
+    if class.is_none() {
+        notes.add("The recording does not hold which class some ships were built as, so their modules decide.");
+    }
+    class
 }
 
 fn boldness(rule: i32) -> Option<Boldness> {
@@ -101,10 +115,12 @@ fn most_experience(source: &Source<'_>) -> Option<i64> {
     engine_executable::executable_tables::scope(stack.tables, read).ok().filter(|&most| most > 0)
 }
 
-fn groups(ships: &[&Afloat], designs: &BTreeMap<u64, usize>, most: Option<i64>, notes: &mut Notes) -> Vec<Group> {
+type Designs = BTreeMap<(u64, Option<String>), usize>;
+
+fn groups(ships: &[&Afloat], designs: &Designs, most: Option<i64>, notes: &mut Notes) -> Vec<Group> {
     let mut groups: BTreeMap<_, Vec<Option<String>>> = BTreeMap::new();
     for ship in ships {
-        let Some(&design) = designs.get(&ship.variant) else { continue };
+        let Some(&design) = designs.get(&(ship.variant, ship.class.clone())) else { continue };
         if ship.name.is_none() {
             notes.add("The recording does not hold some ships' own names, so they are numbered by design.");
         }
@@ -130,16 +146,16 @@ fn leaving(held: &Held<'_>, force: &TaskForceRow) -> bool {
     force.mission == 0 || (sent != 0 && here.is_some_and(|here| here != sent))
 }
 
-fn admiral(held: &Held<'_>, name: &str, force: u64, side: Option<u64>, notes: &mut Notes) -> Option<Commander> {
+fn admiral(held: &Held<'_>, (name, force): (&str, u64), side: Option<u64>, rests: &Rests, notes: &mut Notes) -> Option<Commander> {
     let fleet = held.row::<tables::TaskForces>(u128::from(force)).and_then(|row| held.row::<tables::Fleets>(u128::from(row.fleet)));
     let Some(leader) = fleet.and_then(|row| recorded(&row.leader)) else {
         notes.add(format!("The recording does not hold {name}'s admiral, so it is under its side's."));
         return None;
     };
-    (Some(leader).filter(|&leader| leader != 0) != side).then(|| commander::read(held, Some(leader), notes))
+    (Some(leader).filter(|&leader| leader != 0) != side).then(|| commander::read(held, Some(leader), rests, notes))
 }
 
-fn force(held: &Held<'_>, id: u64, ships: &[&Afloat], (designs, commander, battle): (&BTreeMap<u64, usize>, Option<u64>, &Battle<'_>), most: Option<i64>, notes: &mut Notes) -> TaskForce {
+fn force(held: &Held<'_>, id: u64, ships: &[&Afloat], (designs, commander, battle): (&Designs, Option<u64>, &Battle<'_>), most: Option<i64>, notes: &mut Notes) -> TaskForce {
     let first = ships.first();
     let held = battle.seen(held, first.map_or(0, |ship| ship.joins));
     let row = held.row::<tables::TaskForces>(u128::from(id));
@@ -175,7 +191,7 @@ fn force(held: &Held<'_>, id: u64, ships: &[&Afloat], (designs, commander, battl
         lines_up: first.and_then(|ship| ship.lines_up),
         repair: repairs.unwrap_or_default(),
         efficiency: SCALE,
-        admiral: admiral(held, &name, id, commander, notes),
+        admiral: admiral(held, (&name, id), commander, &battle.rests, notes),
         leaving,
         ordered_out: battle.ordered_out.get(&id).copied(),
         identity: Some(id),
@@ -206,6 +222,7 @@ pub struct Battle<'a> {
     pub interceptions: Option<&'a Interceptions>,
     pub sources: Option<&'a Sources>,
     pub ordered_out: BTreeMap<u64, u32>,
+    pub rests: Rests,
     pub joined: Option<&'a BTreeMap<i32, Held<'a>>>,
 }
 
@@ -233,9 +250,11 @@ pub fn nations(held: &Held<'_>, ships: &[Afloat], battle: &Battle<'_>, admiral: 
             notes.add("One country is left out because the recording does not hold its tag.");
             continue;
         };
+        let (doctrine, other_doctrines) = country::doctrines(held, slot, notes);
         let mut made = Nation {
             technologies: country::technologies(held, slot, notes),
-            doctrine: country::doctrine(held, slot, notes),
+            doctrine,
+            other_doctrines,
             ideas: country::ideas(held, slot, notes),
             bonuses: country::bonuses(held, slot, notes),
             designs: Vec::new(),
@@ -244,14 +263,15 @@ pub fn nations(held: &Held<'_>, ships: &[Afloat], battle: &Battle<'_>, admiral: 
             headquarters: headquarters(held, ships, slot, battle.sources),
             tag,
         };
-        let mut known: BTreeMap<u64, usize> = BTreeMap::new();
+        let mut known = Designs::new();
         let mut forces: Vec<((u64, i32, Option<u32>), Vec<&Afloat>)> = Vec::new();
         for ship in ships.iter().filter(|ship| ship.slot == slot) {
-            if !known.contains_key(&ship.variant)
+            let built = (ship.variant, ship.class.clone());
+            if !known.contains_key(&built)
                 && let Some(design) = country::design(battle.seen(held, ship.joins), ship.variant, notes)
             {
-                known.insert(ship.variant, made.designs.len());
-                made.designs.push(Design { name: made.unused_name(&design.name), ..design });
+                known.insert(built, made.designs.len());
+                made.designs.push(Design { name: made.unused_name(&design.name), built_as: ship.class.clone(), ..design });
             }
             let key = (ship.force, ship.joins, ship.lines_up);
             match forces.iter_mut().find(|(held, _)| *held == key) {
