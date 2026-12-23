@@ -44,7 +44,7 @@ what = "battle links whole and damaged, land and naval battles by the hour; 211,
 [[case]]
 kind = "vectors"
 part = "wars"
-what = "wars, sides, starts, ends, capitulations, casualties, and 3,000 worlds whose wars don't fit together; WARS lines"
+what = "wars, sides, starts, ends, capitulations, casualties, and 3,000 worlds whose wars don't fit together; 294,000 lines"
 
 [[case]]
 kind = "vectors"
