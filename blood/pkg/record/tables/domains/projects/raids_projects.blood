@@ -159,3 +159,8 @@ pub const ProjectFacilityOperand.BASIC: u32 = 10
 pub const ProjectFacilityOperand.BREAKTHROUGH: u32 = 11
 pub const ProjectFacilityOperand.TECHNOLOGY: u32 = 12
 pub const ProjectFacilityOperand.EXPERIENCE: u32 = 13
+
+impl record.rows.KeyPart for RaidPathDispatcher {
+    fn bits(x: RaidPathDispatcher) -> uint.U128 { if x == .Land { uint.U128.ZERO } else { uint.U128.ONE } }
+    fn from_bits(bits: uint.U128) -> RaidPathDispatcher { if bits.is_zero() { .Land } else { .Naval } }
+}

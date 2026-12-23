@@ -59,7 +59,7 @@ pub fn WargoalJustificationRow.completion_hour(row: WargoalJustificationRow, hou
     if row.daily_cost_raw <= 0 { return .None }
     let remaining = row.total_cost_raw.wrapping_sub(row.progress_raw)
     let quotient: i64 = if remaining.to_u64().wrapping_add(0x7fff_ffff_ffff_fffe) < 0xffff_ffff_ffff_fffd {
-        remaining.wrapping_mul(100_000).wrapping_div(row.daily_cost_raw)
+        remaining.wrapping_mul(100_000) / row.daily_cost_raw
     } else {
         0xffff_ffff
     }

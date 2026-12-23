@@ -39,10 +39,11 @@ pub fn Memo.new() -> Memo {
 pub fn Memo.holding() -> Memo { Memo { holds: true, ..Memo.new() } }
 
 /// The provinces at the hour that was asked for last. None after a refusal.
-pub fn Memo.simulation(memo: Memo) -> Option<view Simulation> { if memo.simulation is .Some(_) { memo.simulation.as_view() } else { .None } }
+pub fn Memo.simulation(memo: Memo) -> view Option<Simulation> from { memo } { memo.simulation }
 
-/// The provinces that changed since the hour before, if the last answer went on from it.
-pub fn Memo.changes(memo: Memo) -> Option<view [Changed]> { if memo.incremental { .Some(memo.scratch.changed.view_of()) } else { .None } }
+/// Whether the last answer went on from the hour before. `changes` then names all that changed since.
+pub fn Memo.went_on(memo: Memo) -> bool { memo.incremental }
+pub fn Memo.changes(memo: Memo) -> [Changed] from { memo } { memo.scratch.changed }
 
 pub fn Memo.held(memo: Memo) -> u64 { memo.held.len() }
 pub fn Memo.held_bytes(memo: Memo) -> u64 {
@@ -185,9 +186,9 @@ priv fn Memo.follow(mut memo: Memo, hour: i32, pass: record.tables.domains.weath
     }
     let found = if memo.scratch.witness is .Some(known) { known } else { own.witness() }
     memo.scratch.witness = .Some(found)
-    if memo.holds && .Some(found) == pass.witness && !memo.has_held(own.hour) { memo.held.push(own.clone()) }
+    if memo.holds && pass.witness == .Some(found) && !memo.has_held(own.hour) { memo.held.push(own.clone()) }
     memo.simulation = .Some(own)
-    if .Some(found) != pass.witness { fail game.Refused { why: "derived temperatures at hour $hour differ from the recorded witness" } }
+    if pass.witness != .Some(found) { fail game.Refused { why: "derived temperatures at hour $hour differ from the recorded witness" } }
     memo.incremental = incremental
 }
 

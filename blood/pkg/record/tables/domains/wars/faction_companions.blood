@@ -183,12 +183,15 @@ pub fn FactionAccountRow.initiative(row: FactionAccountRow) -> i64 {
     ((remaining - before_reset - 1) % cycle * increment.to_u64()).to_i64()
 }
 
+/// Rust's `wrapping_div`: the smallest number through -1 stays itself.
+priv fn quotient(a: i64, b: i64) -> i64 { if b == -1 { (0i64).wrapping_sub(a) } else { a / b } }
+
 /// A share between -1 and 1, in hundred thousandths. An amount at the edge of its range counts as the game counts it.
 pub fn FactionAccountRow.normalized(numerator: i64, denominator: i64) -> i64 {
     let value: i64 = if denominator == 0 {
         0
     } else if numerator.wrapping_add(std.i64.MAX - 1).to_u64() < std.u64.MAX - 2 {
-        numerator.wrapping_mul(100_000).wrapping_div(denominator)
+        quotient(numerator.wrapping_mul(100_000), denominator)
     } else {
         0xffff_ffff
     }
@@ -217,7 +220,7 @@ pub fn FactionAccountRow.projection(row: FactionAccountRow, rows: [FactionAccoun
         weighed(source[5], weights[5]).wrapping_add(weighed(source[6], weights[6])),
     ]
     for term in 0u64..4 {
-        if (row.projection_derived >> term) & 1 != 0 { terms[term] = derived[term] }
+        if (row.projection_derived.to_u64() >> term) & 1 != 0 { terms[term] = derived[term] }
     }
     terms
 }

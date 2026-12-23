@@ -38,7 +38,7 @@ priv fn ordered(wars: DirectedWars) -> bool {
 }
 
 priv fn refused(wars: DirectedWars, slot: u32) -> bool {
-    let at = wars.refused_slots.partition_point { own => own < slot }
+    let at = wars.refused_slots.view_of().partition_point { own => own < slot }
     at < wars.refused_slots.len() && wars.refused_slots[at] == slot
 }
 
@@ -46,7 +46,7 @@ priv fn refused(wars: DirectedWars, slot: u32) -> bool {
 pub fn DirectedWars.pointer_active(wars: DirectedWars, target_slot: u32) -> bool fails { game.Refused } {
     if target_slot >= wars.matrix_count { fail game.Refused { why: "directed war target outside native matrix" } }
     if refused(wars, target_slot) { fail game.Refused { why: "directed war target $target_slot capture refused" } }
-    let at = wars.cells.partition_point { cell => cell.target_slot < target_slot }
+    let at = wars.cells.view_of().partition_point { cell => cell.target_slot < target_slot }
     if at < wars.cells.len() && wars.cells[at].target_slot == target_slot { return wars.cells[at].active }
     if !wars.complete_active_domain { fail game.Refused { why: "directed war target $target_slot has no certified observation" } }
     false

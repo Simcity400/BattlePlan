@@ -356,7 +356,7 @@ pub fn ProvinceWeatherModifiers.canonical(modifiers: ProvinceWeatherModifiers) f
 }
 
 pub fn ProvinceWeatherModifiers.get(modifiers: ProvinceWeatherModifiers, key: u32) -> Option<i64> {
-    let at = modifiers.entries.partition_point { entry => entry.key < key }
+    let at = modifiers.entries.view_of().partition_point { entry => entry.key < key }
     if at < modifiers.entries.len() && modifiers.entries[at].key == key { .Some(modifiers.entries[at].value) } else { .None }
 }
 

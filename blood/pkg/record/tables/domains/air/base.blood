@@ -36,7 +36,7 @@ pub struct AirWingRow {
     pub fuel_override_resolved: record.rows.Recorded<Option<u32>>
 }
 
-@derive(Eq, Copy)
+@derive(Eq, Copy, record.rows.Value)
 pub struct AirWingRaidReference {
     pub raw: u64
     pub resolves: bool
@@ -54,7 +54,7 @@ pub struct AirWingFuelInputs {
 
 priv fn needed<T: std.Copy>(cell: record.rows.Recorded<T>, name: str) -> T fails { game.Refused } {
     let .Value(value) = cell else { fail game.Refused { why: "$name not recorded" } }
-    value
+    value.clone()
 }
 
 /// What the wing's fuel use is worked out from.

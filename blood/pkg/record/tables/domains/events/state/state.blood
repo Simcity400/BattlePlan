@@ -91,7 +91,7 @@ pub fn ScriptEventState.fired(state: ScriptEventState) -> [ScriptIdentity] from 
 pub fn ScriptEventState.decision_owners(state: ScriptEventState) -> [DecisionState] from { state } { state.decisions }
 
 pub fn ScriptEventState.decisions(state: ScriptEventState, country: record.tables.domains.events.EventFeedCountry) -> view DecisionState from { state } fails { game.Refused } {
-    let at = state.decisions.partition_point { own => own.country.id < country.id }
+    let at = state.decisions.view_of().partition_point { own => own.country.id < country.id }
     if at == state.decisions.len() || state.decisions[at].country.id != country.id || !state.decisions[at].complete() {
         fail game.Refused { why: "decision owner baseline/writer certificate unavailable" }
     }
@@ -102,7 +102,7 @@ pub fn ScriptEventState.decisions(state: ScriptEventState, country: record.table
 pub fn ScriptEventState.delayed_owners(state: ScriptEventState) -> Vec<record.tables.domains.events.EventFeedCountry> { [own.country for own in state.delayed] }
 
 pub fn ScriptEventState.delayed(state: ScriptEventState, country: record.tables.domains.events.EventFeedCountry) -> [DelayedEvent] from { state } fails { game.Refused } {
-    let at = state.delayed.partition_point { own => own.country.id < country.id }
+    let at = state.delayed.view_of().partition_point { own => own.country.id < country.id }
     if at == state.delayed.len() || state.delayed[at].country.id != country.id { fail game.Refused { why: "country delayed-event baseline was not observed" } }
     if !state.delayed[at].timers.ready || state.delayed[at].cursor.is_some() {
         fail game.Refused { why: "country delayed-event timers lack a complete baseline, visit prefix or writer coverage" }
@@ -183,7 +183,7 @@ priv fn ScriptEventState.follow(
     let unread = script.token_unrecorded || script.scope_unrecorded || script.scope_len == 0
     match change {
         .Decision(decision) => {
-            let at = state.decisions.partition_point { own => own.country.id < event.actor.id }
+            let at = state.decisions.view_of().partition_point { own => own.country.id < event.actor.id }
             if at == state.decisions.len() || state.decisions[at].country.id != event.actor.id { insert_at(mut state.decisions, at, DecisionState.new(event.actor)) }
             state.decisions[at].apply(row.read_hour, event, script, decision, row.token(script))?
         }
@@ -221,7 +221,7 @@ priv fn ScriptEventState.follow(
         }
         .FiredReady => state.fired.finish("fired registry completion has no baseline")?
         .DelayedBaseline | .DelayedReady | .DelayedEmpty | .DelayedStored { .. } | .DelayedAdvance { .. } | .DelayedRemoved { .. } | .DelayedRefused => {
-            let at = state.delayed.partition_point { own => own.country.id < event.target.id }
+            let at = state.delayed.view_of().partition_point { own => own.country.id < event.target.id }
             if at == state.delayed.len() || state.delayed[at].country.id != event.target.id { insert_at(mut state.delayed, at, DelayedOwner.new(event.target)) }
             state.delayed[at].country = event.target
             state.delayed[at].apply(row, event, script, change)?

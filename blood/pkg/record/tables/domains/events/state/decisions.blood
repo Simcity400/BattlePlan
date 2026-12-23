@@ -63,13 +63,13 @@ pub fn DecisionState.members(state: DecisionState, container: u8) -> [RetainedDe
 }
 
 /// Something was missed: the lists can't be trusted until the next whole reading.
-priv fn DecisionState.gap(mut state: DecisionState) {
+fn DecisionState.gap(mut state: DecisionState) {
     state.ready = false
     for passes in mut state.passes { passes.clear() }
 }
 
 /// The same, unless the lists were read whole at `hour`.
-priv fn DecisionState.partial(mut state: DecisionState, hour: i32) { if state.baseline_hour != .Some(hour) { state.gap() } }
+fn DecisionState.partial(mut state: DecisionState, hour: i32) { if state.baseline_hour != .Some(hour) { state.gap() } }
 
 /// Whether a pass over the list counts the decision down.
 priv fn counts_down(member: RetainedDecision, container: u8) -> bool {
@@ -130,7 +130,7 @@ priv fn DecisionState.find(state: DecisionState, n: u64, instance: u32) -> Optio
 }
 
 /// Follows one change. `token` names the decision, and `event` is the entry that the change stands in.
-priv fn DecisionState.apply(
+fn DecisionState.apply(
     mut state: DecisionState,
     read_hour: i32,
     event: record.tables.domains.events.EventFeedEvent,
@@ -181,14 +181,14 @@ priv fn DecisionState.apply(
             state.advance(change.container, if pass.grows { state.members[n].len() } else { pass.limit })
             let _ = state.passes[n].try_pop()
         }
-        .Store => state.store(token, script, change)
-        .Erase | .Update | .PassCut | .Ignore => state.change_member(token, script, change)
+        .Store => state.store(token, script, change)?
+        .Erase | .Update | .PassCut | .Ignore => state.change_member(token, script, change)?
     }
 }
 
 /// Remembers which country stood behind a number.
 priv fn DecisionState.keep_target(mut state: DecisionState, country: record.tables.domains.events.EventFeedCountry) {
-    let at = state.target_countries.partition_point { own => own.reference < country.reference }
+    let at = state.target_countries.view_of().partition_point { own => own.reference < country.reference }
     if at < state.target_countries.len() && state.target_countries[at].reference == country.reference {
         state.target_countries[at] = country
     } else {
@@ -253,7 +253,7 @@ priv fn DecisionState.change_member(mut state: DecisionState, token: [u8], scrip
         }
         return
     }
-    let place = if change.flags & record.tables.domains.events.DecisionChange.ORDINAL != 0 {
+    let place: Option<u64> = if change.flags & record.tables.domains.events.DecisionChange.ORDINAL != 0 {
         if change.ordinal.to_u64() < state.members[n].len() { .Some(change.ordinal.to_u64()) } else { .None }
     } else { state.find(n, instance) }
     let .Some(at) = place else {
@@ -299,13 +299,13 @@ priv fn DecisionState.candidate(
 
 /// Puts `x` into an ordered list, once.
 priv fn insert_ordered<T: std.Ord + std.Eq>(mut list: Vec<T>, move x: T) {
-    let at = list.partition_point { own => std.Ord.cmp(own, x) == .Less }
+    let at = list.view_of().partition_point { own => std.Ord.cmp(own, x) == .Less }
     if at < list.len() && list[at] == x { return }
     insert_at(mut list, at, x)
 }
 
 priv fn remove_ordered<T: std.Ord + std.Eq>(mut list: Vec<T>, move x: T) {
-    let at = list.partition_point { own => std.Ord.cmp(own, x) == .Less }
+    let at = list.view_of().partition_point { own => std.Ord.cmp(own, x) == .Less }
     if at < list.len() && list[at] == x { let _ = list.try_remove(at) }
 }
 
