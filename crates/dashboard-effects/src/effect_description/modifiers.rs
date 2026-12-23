@@ -101,7 +101,7 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
         let found = self
             .context
             .content
-            .ideas
+            .ideas()
             .ok_or_else(|| self.content_gap("ideas"))?
             .idea(token)
             .map_err(|why| why.to_string())?;
@@ -152,7 +152,7 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
         let names = self
             .context
             .content
-            .name_lists
+            .name_lists()
             .ok_or_else(|| self.content_gap("name lists"))?;
         let world = self.context.world()?;
         let frame = world.tables();
@@ -206,7 +206,7 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
         let ideas = self
             .context
             .content
-            .ideas
+            .ideas()
             .ok_or_else(|| self.content_gap("ideas"))?;
         self.withheld("ideas", &idea.token)?;
         if let Some(look) = &look {
@@ -928,7 +928,7 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
         let database = self
             .context
             .content
-            .opinion_modifiers
+            .opinion_modifiers()
             .ok_or_else(|| self.content_gap("opinion modifiers"))?;
         self.withheld("opinion modifiers", token)?;
         let Some(modifier) = database.find(token)? else {
@@ -985,7 +985,7 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
         let found = self
             .context
             .content
-            .static_modifiers
+            .static_modifiers()
             .ok_or_else(|| self.content_gap("static modifiers"))?
             .get(&self.context.text.content().layers.layers, token)?;
         if found.0.is_none() {
@@ -1038,7 +1038,7 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
         let database = self
             .context
             .content
-            .dynamic_modifiers
+            .dynamic_modifiers()
             .ok_or_else(|| self.content_gap("dynamic modifiers"))?;
         self.withheld("dynamic modifiers", token)?;
         let Some(modifier) = database.find(token)? else {

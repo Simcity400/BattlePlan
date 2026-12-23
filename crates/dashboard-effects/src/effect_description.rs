@@ -214,352 +214,195 @@ impl Withheld {
     }
 }
 
-#[derive(Default, Clone, Copy)]
-pub struct Content<'a> {
-    pub withheld: Option<&'a Withheld>,
-    pub doctrines: Option<&'a content_reader_military::doctrines::Database>,
-    pub decisions: Option<&'a content_reader_politics::decisions::Database>,
-    pub ideas: Option<&'a content_reader_politics::ideas::IdeaContent>,
-    pub static_modifiers: Option<&'a content_reader_politics::static_modifiers::Descriptions>,
-    pub dynamic_modifiers: Option<&'a content_reader_politics::dynamic_modifiers::Database>,
-    pub opinion_modifiers: Option<&'a content_reader_politics::opinion_modifiers::Database>,
-    pub power_balances: Option<&'a content_reader_politics::power_balance::Database>,
-    pub name_lists: Option<&'a content_reader_politics::names::NameLists>,
-    pub events: Option<&'a EventLookup<'a>>,
-    pub key_names: Option<&'a content_reader_script::key_names::KeyNames>,
-    pub scripted_effects: Option<&'a content_reader_key_names::scripted_effects::ScriptedEffects>,
-    pub industrial_organisations: Option<&'a content_reader_military::industrial_organisations::Database>,
-    pub collections: Option<&'a content_reader_politics::collections::Database>,
-    pub country_scorers: Option<&'a content_reader_politics::country_scorers::Database>,
-    pub buildings: Option<&'a content_reader_key_names::buildings::Buildings>,
-    pub resources: Option<&'a [content_reader_key_names::resources::Resource]>,
-    pub max_railway_level: Option<i32>,
-    pub equipment: Option<&'a content_reader_key_names::equipment::Database>,
-    pub autonomy_states: Option<&'a content_reader_politics::autonomy::AutonomyStates>,
-    pub state_categories: Option<&'a content_reader_state_categories::state_categories::Database>,
-    pub division_names: Option<&'a content_reader_division_names::division_names::Database>,
-    pub wargoals: Option<&'a content_reader_wargoals::wargoals::Database>,
-    pub gaps: Option<&'a BTreeMap<&'static str, String>>,
-}
+macro_rules! sources {
+    ($($name:ident: $made:ty = $gap:literal, $read:expr;)*) => {
+        #[derive(Default)]
+        struct Sources {
+            $($name: content_reader_layers::content::diagnostics::Once<Result<$made, String>>,)*
+        }
 
-pub struct CachedContent {
-    politics: politics::PoliticsContent,
-    characters: characters::CharacterContent,
-    doctrines: Option<content_reader_military::doctrines::Database>,
-    decisions: Option<Arc<content_reader_politics::decisions::Database>>,
-    ideas: Option<Arc<content_reader_politics::ideas::IdeaContent>>,
-    static_modifiers: Arc<content_reader_politics::static_modifiers::Descriptions>,
-    dynamic_modifiers: Option<content_reader_politics::dynamic_modifiers::Database>,
-    opinion_modifiers: Option<content_reader_politics::opinion_modifiers::Database>,
-    power_balances: Option<content_reader_politics::power_balance::Database>,
-    pub advisor_templates: Option<Arc<content_reader_key_names::characters::Characters>>,
-    name_lists: Option<content_reader_politics::names::NameLists>,
-    key_names: Option<Arc<content_reader_key_names::key_name_products::KeyNameProducts>>,
-    scripted_effects: Option<content_reader_key_names::scripted_effects::ScriptedEffects>,
-    industrial_organisations: Option<content_reader_military::industrial_organisations::Database>,
-    collections: Option<content_reader_politics::collections::Database>,
-    country_scorers: Option<content_reader_politics::country_scorers::Database>,
-    buildings: Option<content_reader_key_names::buildings::Buildings>,
-    resources: Option<Vec<content_reader_key_names::resources::Resource>>,
-    max_railway_level: Option<i32>,
-    equipment: Option<Arc<content_reader_key_names::equipment::Database>>,
-    autonomy_states: Option<content_reader_politics::autonomy::AutonomyStates>,
-    state_categories: Option<content_reader_state_categories::state_categories::Database>,
-    division_names: Option<content_reader_division_names::division_names::Database>,
-    wargoals: Option<content_reader_wargoals::wargoals::Database>,
-    gaps: BTreeMap<&'static str, String>,
-    withheld: Option<Withheld>,
-    pub notes: Vec<String>,
-}
+        impl<'a> Effects<'a> {
+            $(pub fn $name(self) -> Result<&'a $made, String> {
+                let read: fn(Effects<'_>) -> Result<$made, String> = $read;
+                self.held.$name.get_or_init(|| read(self)).as_ref().map_err(Clone::clone)
+            })*
 
-fn alongside<'s, T: Send + 's>(
-    threads: &'s std::thread::Scope<'s, '_>,
-    read: impl FnOnce() -> T + Send + 's,
-) -> std::thread::ScopedJoinHandle<'s, (T, crate::catalogue::OwnRefusals)> {
-    content_reader_layers::parallel::spawn(threads, move || crate::catalogue::capture(read))
-}
-
-fn joined<T>(read: std::thread::ScopedJoinHandle<'_, (T, crate::catalogue::OwnRefusals)>) -> T {
-    let (value, noted) = content_reader_layers::parallel::join(read);
-    crate::catalogue::credit(&noted);
-    value
-}
-
-impl CachedContent {
-    pub(crate) fn read(
-        layers: &content_reader_layers::ResolvedLayers,
-        environment: &crate::scripted_text::Environment,
-        static_modifiers: Arc<content_reader_politics::static_modifiers::Descriptions>,
-    ) -> std::io::Result<Self> {
-        std::thread::scope(|threads| Self::read_with(threads, layers, environment, static_modifiers))
-    }
-
-    fn read_with<'s>(
-        threads: &'s std::thread::Scope<'s, '_>,
-        layers: &'s content_reader_layers::ResolvedLayers,
-        environment: &crate::scripted_text::Environment,
-        static_modifiers: Arc<content_reader_politics::static_modifiers::Descriptions>,
-    ) -> std::io::Result<Self> {
-        fn keep<T>(
-            read: std::io::Result<T>,
-            key: &'static str,
-            gaps: &mut BTreeMap<&'static str, String>,
-        ) -> Option<T> {
-            read.map_err(|why| {
-                gaps.insert(key, why.to_string());
-            })
-            .ok()
-        }
-        let mut gaps = BTreeMap::new();
-        let doctrines = alongside(threads, || content_reader_military::doctrines::read(layers));
-        let decisions = alongside(threads, || content_reader_politics::decisions::read_shared(layers));
-        let division_names = alongside(threads, || {
-            content_reader_division_names::division_names::read_directories::<String>(
-                layers,
-                &content_reader_division_names::division_names::DIRECTORIES, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read),
-            )
-        });
-        let politics = alongside(threads, || politics::PoliticsContent::read(layers));
-        let dynamic_modifiers =
-            alongside(threads, || content_reader_politics::dynamic_modifiers::read(layers));
-        let power_balances = alongside(threads, || {
-            content_reader_politics::power_balance::read_descriptions(layers)
-        });
-        let equipment = alongside(threads, || {
-            content_reader_key_names::equipment::Database::shared_complete(layers, content_reader_defines::defines::read)
-        });
-        let autonomy_states = alongside(threads, || content_reader_politics::autonomy::read(layers));
-        let state_categories = alongside(threads, || {
-            content_reader_state_categories::state_categories::read(layers)
-        });
-        let wargoals = alongside(threads, || content_reader_wargoals::wargoals::read(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read)));
-        let name_lists = alongside(threads, || content_reader_politics::names::read(layers));
-        let named = alongside(threads, || {
-            let key_names = layers.key_names(content_reader_defines::defines::read);
-            let read = key_names.as_ref().ok().map(|names| {
-                (
-                    content_reader_key_names::scripted_effects::read(layers, names),
-                    content_reader_military::industrial_organisations::read(layers, names),
-                    content_reader_politics::collections::read(layers, names),
-                    content_reader_politics::country_scorers::read(layers, names),
-                )
-            });
-            (key_names, read)
-        });
-        let buildings = alongside(threads, || content_reader_key_names::buildings::read(layers, content_reader_defines::defines::read));
-        let resources = alongside(threads, || content_reader_key_names::resources::read(layers));
-        let defines = environment.defines();
-        let opinion_modifiers = keep(
-            content_reader_politics::opinion_modifiers::read(layers, defines),
-            "opinion modifiers",
-            &mut gaps,
-        );
-        let read_ideas = || {
-            let officers = defines.strings("NCharacter", "OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU")?;
-            content_reader_politics::ideas::catalogue(layers, &officers).map(|catalogue| (catalogue, officers))
-        };
-        let ideas = keep(read_ideas(), "ideas", &mut gaps);
-        let maximum = defines.int32("NSupply", "MAX_RAILWAY_LEVEL");
-        let max_railway_level = keep(maximum, "MAX_RAILWAY_LEVEL", &mut gaps);
-        let _ = environment.ideologies();
-        let _ = environment.terrain();
-        let _ = environment.leader_traits();
-        let environment_notes = environment.catalogue_notes();
-        let (ideas, advisor_templates, idea_warnings, officers) = match ideas {
-            Some((catalogue, officers)) => (
-                Some(Arc::clone(&catalogue.ideas)),
-                Some(Arc::clone(&catalogue.advisors)),
-                catalogue.warnings.clone(),
-                Ok(officers),
-            ),
-            None => (None, None, Vec::new(), Err(gaps["ideas"].clone())),
-        };
-        let characters = characters::CharacterContent::read(
-            threads,
-            layers,
-            environment,
-            officers.as_deref().map_err(Clone::clone),
-        );
-        let mut doctrines = keep(joined(doctrines), "doctrines", &mut gaps);
-        if let Some(doctrines) = &mut doctrines {
-            doctrines.tactic_sources.default_reward_mastery =
-                defines.fixed5("NDoctrines", "DEFAULT_REWARD_MASTERY").ok();
-        }
-        let dynamic_modifiers = keep(joined(dynamic_modifiers), "dynamic modifiers", &mut gaps);
-        let power_balances = keep(joined(power_balances), "power balances", &mut gaps);
-        let equipment = keep(joined(equipment), "equipment", &mut gaps);
-        let autonomy_states = keep(joined(autonomy_states), "autonomy states", &mut gaps);
-        let state_categories = keep(joined(state_categories), "state categories", &mut gaps);
-        let wargoals = keep(joined(wargoals), "Wargoal definitions", &mut gaps);
-        let decisions = keep(joined(decisions), "decisions", &mut gaps);
-        let division_names = keep(joined(division_names), "division name groups", &mut gaps);
-        let mut notes = doctrines
-            .as_ref()
-            .map(|db| db.notes.clone())
-            .unwrap_or_default();
-        if let Some(database) = &dynamic_modifiers {
-            notes.extend(database.notes.iter().cloned());
-        }
-        if let Some(database) = &opinion_modifiers {
-            notes.extend(database.notes.iter().cloned());
-        }
-        if let Some(database) = &power_balances {
-            notes.extend(database.notes.iter().cloned());
-        }
-        notes.extend(environment_notes);
-        notes.extend(
-            decisions
-                .as_ref()
-                .map(|db| db.notes.clone())
-                .unwrap_or_default(),
-        );
-        if let Some(database) = &equipment {
-            notes.extend(database.misreads.iter().cloned());
-        }
-        if let Some(database) = &state_categories {
-            notes.extend(database.notes.iter().cloned());
-        }
-        if let Some(database) = &wargoals {
-            notes.extend(database.notes.iter().cloned());
-        }
-        let division_names = division_names.map(|(database, warnings)| {
-            notes.extend(warnings);
-            database
-        });
-        let autonomy_states = autonomy_states.map(|(states, warnings)| {
-            notes.extend(warnings.into_iter().map(|(_, message)| message));
-            states
-        });
-        notes.extend(idea_warnings.into_iter().map(|(_, why)| why));
-        let name_lists = keep(joined(name_lists), "name lists", &mut gaps);
-        let (key_names, named) = joined(named);
-        let key_names = keep(key_names, "effect key names", &mut gaps);
-        let (scripted_effects, industrial_organisations, collections, country_scorers) = match named
-        {
-            Some((scripted, industrial, collections, scorers)) => (
-                keep(scripted, "scripted effects", &mut gaps),
-                keep(industrial, "industrial organisation visibility", &mut gaps),
-                keep(collections, "collections", &mut gaps),
-                keep(scorers, "country scorers", &mut gaps),
-            ),
-            None => (None, None, None, None),
-        };
-        if let Some(database) = &industrial_organisations {
-            notes.extend(database.notes.clone());
-        }
-        if let Some(database) = &collections {
-            notes.extend(database.notes.clone());
-        }
-        if let Some(database) = &country_scorers {
-            notes.extend(database.notes.clone());
-        }
-        let buildings = keep(joined(buildings), "buildings", &mut gaps);
-        let resources =
-            keep(joined(resources), "resources", &mut gaps).and_then(|(resources, warnings)| {
-                let refused = resources.gap().is_some()
-                    || warnings.iter().any(|(kind, _)| {
-                        matches!(
-                            kind,
-                            content_reader_parser::DiagnosticKind::ParseFailure
-                                | content_reader_parser::DiagnosticKind::Unsettled
-                                | content_reader_parser::DiagnosticKind::Unsupported
-                                | content_reader_parser::DiagnosticKind::Refused
-                        )
-                    });
-                if refused {
-                    gaps.insert(
-                        "resources",
-                        warnings
-                            .iter()
-                            .map(|(_, why)| why.as_str())
-                            .collect::<Vec<_>>()
-                            .join("; "),
-                    );
+            fn gap(self, source: &str) -> Option<String> {
+                match source {
+                    $($gap => self.$name().err(),)*
+                    _ => None,
                 }
-                notes.extend(warnings.into_iter().map(|(_, why)| why));
-                (!refused).then_some(resources.declarations)
-            });
-        let politics = joined(politics);
-        notes.extend(politics.notes.iter().cloned());
-        notes.extend(characters.notes.iter().cloned());
-        Ok(Self {
-            characters,
-            politics,
-            doctrines,
-            decisions,
-            ideas,
-            static_modifiers,
-            dynamic_modifiers,
-            opinion_modifiers,
-            power_balances,
-            advisor_templates,
-            name_lists,
-            key_names,
-            scripted_effects,
-            industrial_organisations,
-            collections,
-            country_scorers,
-            buildings,
-            resources,
-            max_railway_level,
-            equipment,
-            autonomy_states,
-            state_categories,
-            division_names,
-            wargoals,
-            gaps,
-            withheld: Withheld::read(layers),
-            notes,
-        })
-    }
-
-    pub fn technologies(&self) -> Result<&content_reader_military::technology::Catalog, String> {
-        self.doctrines
-            .as_ref()
-            .ok_or_else(|| {
-                self.gaps
-                    .get("doctrines")
-                    .cloned()
-                    .unwrap_or_else(|| "doctrines were not read".into())
-            })?
-            .technologies
-            .as_ref()
-            .ok_or_else(|| "the technology catalogue was not read".into())
-    }
-
-    pub fn view<'a>(&'a self, events: Option<&'a EventLookup<'a>>) -> Content<'a> {
-        Content {
-            doctrines: self.doctrines.as_ref(),
-            decisions: self.decisions.as_deref(),
-            ideas: self.ideas.as_deref(),
-            static_modifiers: Some(&self.static_modifiers),
-            dynamic_modifiers: self.dynamic_modifiers.as_ref(),
-            opinion_modifiers: self.opinion_modifiers.as_ref(),
-            power_balances: self.power_balances.as_ref(),
-            name_lists: self.name_lists.as_ref(),
-            key_names: self.key_names.as_deref().map(|product| &product.names),
-            scripted_effects: self.scripted_effects.as_ref(),
-            industrial_organisations: self.industrial_organisations.as_ref(),
-            collections: self.collections.as_ref(),
-            country_scorers: self.country_scorers.as_ref(),
-            buildings: self.buildings.as_ref(),
-            resources: self.resources.as_deref(),
-            max_railway_level: self.max_railway_level,
-            equipment: self.equipment.as_deref(),
-            autonomy_states: self.autonomy_states.as_ref(),
-            state_categories: self.state_categories.as_ref(),
-            division_names: self.division_names.as_ref(),
-            wargoals: self.wargoals.as_ref(),
-            gaps: Some(&self.gaps),
-            withheld: self.withheld.as_ref(),
-            events,
+            }
         }
+    };
+}
+
+sources! {
+    withheld_parts: Option<Withheld> = "withheld parts", |from| Ok(Withheld::read(from.layers()));
+    doctrines: content_reader_military::doctrines::Database = "doctrines", |from| {
+        let mut read = content_reader_military::doctrines::read(from.layers()).map_err(said)?;
+        read.tactic_sources.default_reward_mastery = from.environment.defines().fixed5("NDoctrines", "DEFAULT_REWARD_MASTERY").ok();
+        Ok(read)
+    };
+    decisions: Arc<content_reader_politics::decisions::Database> = "decisions", |from| content_reader_politics::decisions::read_shared(from.layers()).map_err(said);
+    ideas: Arc<content_reader_politics::ideas::IdeaContent> = "ideas", |from| {
+        content_reader_politics::ideas::catalogue(from.layers(), &from.officers()?).map(|catalogue| Arc::clone(&catalogue.ideas)).map_err(said)
+    };
+    dynamic_modifiers: content_reader_politics::dynamic_modifiers::Database = "dynamic modifiers", |from| content_reader_politics::dynamic_modifiers::read(from.layers()).map_err(said);
+    opinion_modifiers: content_reader_politics::opinion_modifiers::Database = "opinion modifiers", |from| content_reader_politics::opinion_modifiers::read(from.layers(), from.environment.defines()).map_err(said);
+    power_balances: content_reader_politics::power_balance::Database = "power balances", |from| content_reader_politics::power_balance::read_descriptions(from.layers()).map_err(said);
+    name_lists: content_reader_politics::names::NameLists = "name lists", |from| content_reader_politics::names::read(from.layers()).map_err(said);
+    key_names: Arc<content_reader_key_names::key_name_products::KeyNameProducts> = "effect key names", |from| from.layers().key_names(content_reader_defines::defines::read).map_err(said);
+    scripted_effects: content_reader_key_names::scripted_effects::ScriptedEffects = "scripted effects", |from| content_reader_key_names::scripted_effects::read(from.layers(), from.key_names()?).map_err(said);
+    industrial_organisations: content_reader_military::industrial_organisations::Database = "industrial organisation visibility", |from| content_reader_military::industrial_organisations::read(from.layers(), from.key_names()?).map_err(said);
+    collections: content_reader_politics::collections::Database = "collections", |from| content_reader_politics::collections::read(from.layers(), from.key_names()?).map_err(said);
+    country_scorers: content_reader_politics::country_scorers::Database = "country scorers", |from| content_reader_politics::country_scorers::read(from.layers(), from.key_names()?).map_err(said);
+    buildings: content_reader_key_names::buildings::Buildings = "buildings", |from| content_reader_key_names::buildings::read(from.layers(), content_reader_defines::defines::read).map_err(said);
+    resources: Vec<content_reader_key_names::resources::Resource> = "resources", |from| {
+        use content_reader_parser::DiagnosticKind;
+        let (resources, warnings) = content_reader_key_names::resources::read(from.layers()).map_err(said)?;
+        let refused = resources.gap().is_some()
+            || warnings.iter().any(|(kind, _)| matches!(kind, DiagnosticKind::ParseFailure | DiagnosticKind::Unsettled | DiagnosticKind::Unsupported | DiagnosticKind::Refused));
+        if refused { Err(warnings.iter().map(|(_, why)| why.as_str()).collect::<Vec<_>>().join("; ")) } else { Ok(resources.declarations) }
+    };
+    max_railway_level: i32 = "MAX_RAILWAY_LEVEL", |from| from.environment.defines().int32("NSupply", "MAX_RAILWAY_LEVEL").map_err(said);
+    equipment: Arc<content_reader_key_names::equipment::Database> = "equipment", |from| content_reader_key_names::equipment::Database::shared_complete(from.layers(), content_reader_defines::defines::read).map_err(said);
+    autonomy_states: content_reader_politics::autonomy::AutonomyStates = "autonomy states", |from| content_reader_politics::autonomy::read(from.layers()).map(|(states, _)| states).map_err(said);
+    state_categories: content_reader_state_categories::state_categories::Database = "state categories", |from| content_reader_state_categories::state_categories::read(from.layers()).map_err(said);
+    division_names: content_reader_division_names::division_names::Database = "division name groups", |from| {
+        content_reader_division_names::division_names::read_directories::<String>(
+            from.layers(),
+            &content_reader_division_names::division_names::DIRECTORIES,
+            &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read),
+        )
+        .map(|(names, _)| names)
+        .map_err(said)
+    };
+    wargoals: content_reader_wargoals::wargoals::Database = "Wargoal definitions", |from| {
+        content_reader_wargoals::wargoals::read(from.layers(), &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read)).map_err(said)
+    };
+    focuses: content_reader_focus::focus::Focuses = "national focuses", |from| {
+        content_reader_focus::focus::read_national(from.layers(), &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read)).map(|(focuses, _)| focuses).map_err(said)
+    };
+    tactics: content_reader_military::combat_tactics::Database = "combat tactics", |from| content_reader_military::combat_tactics::read(from.layers()).map_err(said);
+    agency_upgrades: content_reader_military::intelligence::AgencyUpgrades = "agency upgrades", |from| content_reader_military::intelligence::read_agency_upgrades(from.layers()).map_err(said);
+    operation_tokens: content_reader_military::intelligence::OperationTokens = "operation tokens", |from| content_reader_military::intelligence::read_operation_tokens(from.layers()).map_err(said);
+    technology_sharing: content_reader_military::technology_sharing::TechnologySharing = "technology sharing", |from| content_reader_military::technology_sharing::read(from.layers()).map_err(said);
+    scripted_triggers: content_reader_script::scripted_trigger_grammar::ScriptedTriggers = "scripted triggers", |from| content_reader_key_names::scripted_triggers::read_descriptions(from.layers(), content_reader_defines::defines::read).map_err(said);
+    continents: Vec<String> = "continents", |from| {
+        content_reader_map::terrain::read_default_map(from.layers())
+            .and_then(|map| from.layers().read(&map.file("continent")?))
+            .and_then(|bytes| content_reader_map::continents::names(&bytes))
+            .map_err(said)
+    };
+    characters: Arc<content_reader_key_names::characters::Characters> = "characters", |from| {
+        content_reader_politics::ideas::characters(from.layers(), &from.officers()?).map(|catalogue| Arc::clone(&catalogue.characters)).map_err(said)
+    };
+    unit_leaders: content_reader_key_names::unit_leader::Leaders<String> = "unit leaders", |from| {
+        content_reader_key_names::unit_leader::Leaders::<String>::load(from.layers(), content_reader_defines::defines::read, &|name| {
+            let category = from.environment.terrain().ok()?.categories.iter().find(|category| category.name.eq_ignore_ascii_case(name.as_bytes()))?;
+            String::from_utf8(category.name.clone()).ok()
+        })
+        .map_err(said)
+    };
+    special_projects: content_reader_military::special_projects::Catalog = "special projects", |from| content_reader_military::special_projects::Catalog::read(from.layers()).map_err(said);
+    scientist_traits: content_reader_military::scientist_traits::ScientistTraits = "scientist traits", |from| content_reader_military::scientist_traits::read(from.layers()).map(|(traits, _)| traits).map_err(said);
+    faction_templates: content_reader_politics::faction_templates::Catalog = "faction templates", |from| content_reader_politics::faction_templates::read(from.layers()).map_err(said);
+    mio_traits: content_reader_military::mio_traits::Catalog = "industrial organisation traits", |from| content_reader_military::mio_traits::read(from.layers()).map_err(said);
+    raid_name_groups: content_reader_raids::raids::names::Groups = "raid name groups", |from| content_reader_raids::raids::names::Groups::read(from.layers()).map_err(said);
+}
+
+fn said(why: std::io::Error) -> String {
+    why.to_string()
+}
+
+#[derive(Clone, Copy)]
+pub struct Effects<'a> {
+    content: &'a ScriptedContent,
+    environment: &'a crate::scripted_text::Environment,
+    held: &'a Sources,
+}
+
+impl<'a> Effects<'a> {
+    fn layers(self) -> &'a content_reader_layers::ResolvedLayers {
+        &self.content.layers.layers
+    }
+
+    fn officers(self) -> Result<Vec<String>, String> {
+        self.environment.defines().strings("NCharacter", "OFFICER_CORP_ADVISOR_ENTRIES_IN_MENU").map_err(said)
+    }
+
+    pub fn technologies(self) -> Result<&'a content_reader_military::technology::Catalog, String> {
+        self.doctrines()?.technologies.as_ref().ok_or_else(|| "the technology catalogue was not read".into())
+    }
+
+    pub fn view(self, events: Option<&'a EventLookup<'a>>) -> Content<'a> {
+        Content { effects: self, events }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Content<'a> {
+    effects: Effects<'a>,
+    events: Option<&'a EventLookup<'a>>,
+}
+
+macro_rules! viewed {
+    ($($name:ident: $seen:ty;)*) => {
+        impl<'a> Content<'a> {
+            $(pub fn $name(self) -> Option<&'a $seen> {
+                Some(self.effects.$name().ok()?)
+            })*
+        }
+    };
+}
+
+viewed! {
+    doctrines: content_reader_military::doctrines::Database;
+    decisions: content_reader_politics::decisions::Database;
+    ideas: content_reader_politics::ideas::IdeaContent;
+    dynamic_modifiers: content_reader_politics::dynamic_modifiers::Database;
+    opinion_modifiers: content_reader_politics::opinion_modifiers::Database;
+    power_balances: content_reader_politics::power_balance::Database;
+    name_lists: content_reader_politics::names::NameLists;
+    scripted_effects: content_reader_key_names::scripted_effects::ScriptedEffects;
+    industrial_organisations: content_reader_military::industrial_organisations::Database;
+    collections: content_reader_politics::collections::Database;
+    country_scorers: content_reader_politics::country_scorers::Database;
+    buildings: content_reader_key_names::buildings::Buildings;
+    resources: [content_reader_key_names::resources::Resource];
+    equipment: content_reader_key_names::equipment::Database;
+    autonomy_states: content_reader_politics::autonomy::AutonomyStates;
+    state_categories: content_reader_state_categories::state_categories::Database;
+    division_names: content_reader_division_names::division_names::Database;
+    wargoals: content_reader_wargoals::wargoals::Database;
+}
+
+impl<'a> Content<'a> {
+    fn withheld(self) -> Option<&'a Withheld> {
+        self.effects.withheld_parts().ok()?.as_ref()
+    }
+
+    pub fn static_modifiers(self) -> Option<&'a content_reader_politics::static_modifiers::Descriptions> {
+        Some(self.effects.content.static_modifiers())
+    }
+
+    fn key_names(self) -> Option<&'a content_reader_script::key_names::KeyNames> {
+        Some(&self.effects.key_names().ok()?.names)
+    }
+
+    fn max_railway_level(self) -> Option<i32> {
+        self.effects.max_railway_level().ok().copied()
+    }
+
+    fn gap(self, source: &str) -> Option<String> {
+        self.effects.gap(source)
     }
 }
 
 #[derive(Default)]
 struct Describer {
-    cache: content_reader_layers::content::diagnostics::Once<Result<CachedContent, String>>,
+    held: Sources,
 }
 
 pub fn effect_describer() -> Box<dyn EffectDescriber> {
@@ -606,32 +449,18 @@ impl EffectDescriber for Describer {
         }
         Ok(description.text)
     }
-
-    fn prepare_static_modifiers(&self, content: &ScriptedContent) -> Result<(), String> {
-        content.effects().map(|_| ())
-    }
 }
 
 pub trait ScriptedEffects {
-    fn effects(&self) -> Result<&CachedContent, String>;
+    fn effects(&self) -> Result<Effects<'_>, String>;
 }
 
 impl ScriptedEffects for ScriptedContent {
-    fn effects(&self) -> Result<&CachedContent, String> {
+    fn effects(&self) -> Result<Effects<'_>, String> {
         let describer = self
             .effect_describer::<Describer>()
             .ok_or("effect description content: effect describer is unavailable")?;
-        describer.cache
-            .get_or_init(|| {
-                CachedContent::read(
-                    &self.layers.layers,
-                    self.environment()?,
-                    Arc::clone(self.static_modifiers()),
-                )
-                .map_err(|why| format!("effect description content: {why}"))
-            })
-            .as_ref()
-            .map_err(Clone::clone)
+        Ok(Effects { content: self, environment: self.environment()?, held: &describer.held })
     }
 }
 
@@ -1325,22 +1154,25 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
     }
 
     fn withheld(&self, name: &'static str, key: impl AsRef<[u8]>) -> Result<(), String> {
-        self.context.content.withheld.map_or(Ok(()), |withheld| withheld.key(name, key.as_ref()))
+        self.context.content.withheld().map_or(Ok(()), |withheld| withheld.key(name, key.as_ref()))
     }
 
     fn absent(&self, name: &'static str) -> Result<(), String> {
-        self.context.content.withheld.map_or(Ok(()), |withheld| withheld.miss(name))
+        self.context.content.withheld().map_or(Ok(()), |withheld| withheld.miss(name))
     }
 
     fn withheld_whole(&self, name: &'static str) -> Result<(), String> {
-        self.context.content.withheld.map_or(Ok(()), |withheld| withheld.whole(name))
+        self.context.content.withheld().map_or(Ok(()), |withheld| withheld.whole(name))
+    }
+
+    fn sources(&self) -> Result<Effects<'c>, String> {
+        self.context.text.content().effects()
     }
 
     fn content_gap(&self, name: &'static str) -> String {
         self.context
             .content
-            .gaps
-            .and_then(|gaps| gaps.get(name))
+            .gap(name)
             .map(|why| format!("{name} content unavailable: {why}"))
             .unwrap_or_else(|| format!("{name} content unavailable"))
     }

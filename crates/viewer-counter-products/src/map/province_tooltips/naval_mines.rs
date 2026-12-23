@@ -402,7 +402,7 @@ impl Inputs<'_> {
         let effects = scripted.effects()?;
         let view = effects.view(None);
         let static_modifiers = view
-            .static_modifiers
+            .static_modifiers()
             .ok_or("naval mine static modifier content is unavailable")?;
         Ok(static_modifiers
             .get(&scripted.layers.layers, "naval_mines_effect")?

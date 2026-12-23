@@ -106,7 +106,7 @@ fn dynamic_modifiers(content: &Content, frame: &DecodedFrame, root: &native::Ele
             .effects()?;
         let database = effects
             .view(None)
-            .dynamic_modifiers
+            .dynamic_modifiers()
             .ok_or("the dynamic modifier definitions were not read")?;
         let mut mine: Vec<_> = rows.iter().filter(|row| row.state == facts.state.id).collect();
         mine.sort_by_key(|row| row.ordinal);

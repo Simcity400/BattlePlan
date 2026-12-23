@@ -46,10 +46,8 @@ impl Renderer<'_, '_, '_> {
             .ok_or("lexical tokens lacks project definition")?;
         let token = std::str::from_utf8(token).map_err(|_| "project definition is not UTF-8")?;
         let catalogue = self
-            .character_content()?
-            .special_projects
-            .as_ref()
-            .map_err(Clone::clone)?;
+            .sources()?
+            .special_projects()?;
         if let Some(why) = &catalogue.unsettled {
             return Err(why.clone());
         }
@@ -547,7 +545,7 @@ impl Renderer<'_, '_, '_> {
         let buildings = self
             .context
             .content
-            .buildings
+            .buildings()
             .ok_or_else(|| self.content_gap("buildings"))?;
         for program in programs {
             let row = keyed(&rows, u128::from(program.id))?
@@ -620,7 +618,7 @@ impl Renderer<'_, '_, '_> {
                         let equipment = self
                             .context
                             .content
-                            .equipment
+                            .equipment()
                             .ok_or_else(|| self.content_gap("equipment"))?;
                         if let Err(why) = self.withheld("equipment", token) {
                             refused.push(why);
@@ -638,7 +636,7 @@ impl Renderer<'_, '_, '_> {
                         let equipment = self
                             .context
                             .content
-                            .equipment
+                            .equipment()
                             .ok_or_else(|| self.content_gap("equipment"))?;
                         if let Err(why) = self.withheld("equipment", token) {
                             refused.push(why);
