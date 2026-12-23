@@ -1,0 +1,233 @@
+/// Writes our answers for unit C2 in the words of `oracle.rs`: the same inputs, the same line for each.
+namespace parity_c2
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 5 {
+        std.sys.Stdio.eprintln("usage: KIND WORK GAME OUT STACK")
+        return 2
+    }
+    try {
+        let out = std.bytes.Bytes.new()
+        let words = vocabulary("${args[1]}/tables.txt")?
+        if args[0] == "registry" {
+            registry(mut out, words, args[1])?
+        } else {
+            let names = key_names(args[1], args[4], words)?
+            match args[0] {
+                "files" => files(mut out, words, names, args[1])?
+                "made" => made_texts(mut out, words, names, args[1])?
+                "words" => words_told(mut out, words, names, args[1])?
+                "content" => contents(mut out, words, names, args[1], args[4])?
+                _ => {
+                    std.sys.Stdio.eprintln("no comparison called ${args[0]}")
+                    return 2
+                }
+            }
+        }
+        std.sys.Fs.write(args[3], std.bytes.Bytes.into_vec(move out))?
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("cannot read or write $path")
+            return 1
+        }
+        std.Malformed {} => {
+            std.sys.Stdio.eprintln("a list is not text")
+            return 1
+        }
+    }
+    0
+}
+
+fn effects(words: content.script.Vocabulary, text: [u8], names: Option<view content.script.key_names.KeyNames>) -> content.script.native.Read {
+    content.script.native.read<()>(words, text, .KeepMark, .File(()), names, { _, field => content.script.effect_keys.shape(words, names, field) })
+}
+fn conditions(words: content.script.Vocabulary, text: [u8], names: Option<view content.script.key_names.KeyNames>) -> content.script.native.Read {
+    let shaper = content.script.trigger_grammar.Shaper.new(words, names)
+    content.script.native.read<content.script.trigger_grammar.Node>(words, text, .KeepMark, .File(.Trigger), names, { node, field => shaper.shape(node, field) })
+}
+/// Every other shape there is, by turns.
+fn shapes(words: content.script.Vocabulary, text: [u8], names: content.script.key_names.KeyNames, first: u64) -> content.script.native.Read {
+    let turn = first
+    content.script.native.read<u8>(words, text, .SkipMark, .Persistent(0u8), .Some(names), { _, field =>
+        turn += 1
+        if turn % 3 != 0 { .Object(1u8) } else { nth_shape(turn, field) }
+    })
+}
+fn nth_shape(turn: u64, field: content.script.native.Field) -> content.script.native.Shape<u8> {
+    match turn / 3 % 34 {
+        0 => .Current
+        1 => .ObjectAs(1u8, std.bytes.of_str("other"))
+        2 => .ObjectIfOpen(2u8)
+        3 => .ObjectOrSkip(2u8)
+        4 => .Twice(1u8)
+        5 => .List
+        6 => .BoundedList(2)
+        7 => .ListIfOpen
+        8 => .Tokens
+        9 => .ListOrSkip
+        10 => .Pair(1u8)
+        11 => .Strings
+        12 => .Discard
+        13 => .SkipIfOpen
+        14 => .Body(1u8)
+        15 => .DiscardBody(1u8)
+        16 => .Trigger
+        17 => .MtthModifier
+        18 => .Effect
+        19 => .EffectIn(8)
+        20 => .EffectByKey { trigger_limits: true }
+        21 => .ByKey
+        22 => .Color
+        23 => .Statements(1u8)
+        24 => .RawList
+        25 => .RawListFirst
+        26 => .ValueList
+        27 => .ObjectList(1u8)
+        28 => .CheckedList { stores_value: turn % 2 == 0 }
+        29 => .Expression
+        30 => .LimitedBody(1u8)
+        31 => .ScriptedKey
+        32 => .TechnologyEquipment
+        _ => match turn / 102 % 8 {
+            0 => .Break
+            1 => .SkipBreak
+            2 => .RawText
+            3 => .TemplatePoint
+            4 => .EffectValueKeys(0x140BF5D60)
+            5 => .RawSkip
+            6 => content.script.native.untraced(field)
+            _ => content.script.native.mean_time_to_happen(field)
+        }
+    }
+}
+fn recovered(text: [u8], first: u64) -> str {
+    let found = content.script.native.recover.recover_declared_names<u8>(text, .KeepMark, (first % 256 % 3).to_u8(), { node => match node { 0 => .Some(.FirstExact), 1 => .Some(.LastKeyword), _ => .None } }, { node, field =>
+        match (node.to_u64() + field.key.text.len() + first) % 9 {
+            0 => .ObjectOrSkip(1u8)
+            1 => .OneOrSkip
+            2 | 3 => .Exact(.ByKey)
+            4 => .Exact(content.script.native.untraced(field))
+            5 => .Exact(if field.opens() { .Object(0u8) } else { .One })
+            6 => .Exact(.ObjectIfOpen(1u8))
+            7 => .Exact(.ListOrSkip)
+            _ => .Exact(.Skip)
+        }
+    })
+    let names = std.bytes.Bytes.new()
+    found.names.for_each { name =>
+        names.push_bytes(name)
+        names.push_str("\n")
+    }
+    "${yes(found.exhausted)} ${found.names.len()} ${sha(names.view_of())}"
+}
+
+fn read_all(mut out: std.bytes.Bytes, words: content.script.Vocabulary, title: str, text: [u8], names: content.script.key_names.KeyNames, at: u64) {
+    out.push_str("$title lex | ${show_tokens(content.script.native.lex(text, .SkipMark))} | ${show_tokens(content.script.native.lex_effect(text, .KeepMark))}\n")
+    out.push_str("$title effects | ${show_read(effects(words, text, .Some(names)))}\n")
+    out.push_str("$title triggers | ${show_read(conditions(words, text, .Some(names)))}\n")
+    out.push_str("$title nameless | ${show_read(effects(words, text, .None))} || ${show_read(conditions(words, text, .None))}\n")
+    out.push_str("$title shapes | ${show_read(shapes(words, text, names, at))}\n")
+}
+fn files(mut out: std.bytes.Bytes, words: content.script.Vocabulary, names: content.script.key_names.KeyNames, work: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let paths = lines("$work/files.list")?
+    for at in 0..paths.len() {
+        let text = std.sys.Fs.read(paths[at])?
+        read_all(mut out, words, paths[at], text, names, at)
+        if text.len() < 60_000 { out.push_str("${paths[at]} recovered | ${recovered(text, at)}\n") }
+    }
+}
+fn made_texts(mut out: std.bytes.Bytes, words: content.script.Vocabulary, names: content.script.key_names.KeyNames, work: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let texts = blocks("$work/made.bin")?
+    for at in 0..texts.len() {
+        let text = texts[at].view_of()
+        let title = "$at ${quoted(std.text.from_utf8_lossy(text[..std.num.min(text.len(), 100)]))}"
+        read_all(mut out, words, title, text, names, at)
+        out.push_str("$title recovered | ${recovered(text, at)}\n")
+        out.push_str("$title body | ${said_items(try content.script.effect_keys.read_body(words, text, names))}\n")
+    }
+}
+
+fn registry(mut out: std.bytes.Bytes, words: content.script.Vocabulary, work: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let keys = lines("$work/keys.list")?
+    let .Ok(tables) = words.registries else { return }
+    for effect in tables.effects { effect_line(mut out, words, effect.1, keys) }
+    for trigger in tables.triggers {
+        let reader = match (try content.script.trigger_keys.key_reader(words, trigger.0)) {
+            .Ok(reader) => match reader { .ThenLoadKey(list) => "then ${own_keys(list, keys)}", .Only(list) => "only ${own_keys(list, keys)}", .Native(at) => "native $at", .Refused(at) => "refused $at" }
+            .Err(refused) => "!${refused.why}"
+        }
+        let class = match (try words.trigger_class(trigger.0)) {
+            .Ok(class) => if class is .Some(class) { "${class.0} ${reader_name(class.1)}" } else { "-" }
+            .Err(refused) => "!${refused.why}"
+        }
+        out.push_str("trigger ${trigger.1} ${ok_token(try words.trigger(trigger.1))} | $class | $reader\n")
+    }
+    for at in 0..64 { out.push_str("mask $at | ${category_names(words, 1u64 << at)} | ${category_names(words, if at == 63 { 1u64 << 63 } else { 3u64 << at })}\n") }
+    let known = content.script.availability(words)
+    out.push_str("available [${known[0]}, ${known[1]}, ${known[2]}, ${known[3]}, ${known[4]}]\n")
+}
+fn reader_name(reader: exe.registries.TriggerReader) -> str { match reader { .Assign => "assign", .Comparison => "comparison", .Body => "body", .Own(at) => "own $at" } }
+fn effect_line(mut out: std.bytes.Bytes, words: content.script.Vocabulary, name: str, keys: [str]) {
+    let own: Vec<str> = []
+    let chains: Vec<str> = []
+    for key in keys {
+        if (content.script.effect_keys.key_readers.is_own_field(words, name, key) ?? false) { own.push(key.clone()) }
+        if (content.script.effect_keys.key_readers.reads_scope_chain(words, name, key) ?? false) { chains.push(key.clone()) }
+    }
+    let class = match (try content.script.effect_keys.native_class(words, name)) { .Ok(class) => if class is .Some(class) { "${class.name} ${class.vtable}" } else { "-" }, .Err(refused) => "!${refused.why}" }
+    let any = said_bool(try content.script.effect_keys.key_readers.is_own_field(words, name, "a"))
+    out.push_str("effect $name ${ok_token(try content.script.effect_keys.registered(words, std.text.ascii_upper_str(name)))} | $class | $any | ${std.text.join(own, " ")} | ${std.text.join(chains, " ")}\n")
+}
+fn own_keys(list: u16, keys: [str]) -> str {
+    let own: Vec<str> = []
+    for key in keys { if content.script.trigger_keys.own_key(list, key) is .Some(kind) { own.push(if kind == .Value { key.clone() } else { "$key*" }) } }
+    own.sort()
+    std.text.join(own, " ")
+}
+fn category_names(words: content.script.Vocabulary, mask: u64) -> str {
+    match (try content.script.equipment_stats.category_names(words, mask)) {
+        .Ok(names) => "Ok(${listed(names)})"
+        .Err(unnamed) => match unnamed { .Withheld(why) => "Err(Withheld(${quoted(why)}))", .Bits(bits) => "Err(Bits($bits))" }
+    }
+}
+
+fn is_country(names: content.script.key_names.KeyNames, tag: str) -> bool { names.countries.contains(std.bytes.of_str(tag)) }
+fn is_prefix(word: str) -> bool { content.parser.same_word(word, "mio") || content.parser.same_word(word, "sp") || content.parser.same_word(word, "scope") }
+fn scope_text(names: content.script.key_names.KeyNames, text: str, quoted: bool) -> str {
+    let target = content.script.scopes.parse(text, quoted, { tag => is_country(names, tag) || names.aliases.contains(content.parser.lower(tag)) }, { token => names.characters.contains(content.parser.lower(token)) }, { word => is_prefix(word) })
+    one_line(target.text())
+}
+fn words_told(mut out: std.bytes.Bytes, words: content.script.Vocabulary, names: content.script.key_names.KeyNames, work: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let constants = content.script.script_constants.parse(words, files_of(work, "script_constants")?)
+    for word in blocks("$work/words.bin")? { word_line(mut out, words, names, constants, word) }
+}
+fn word_line(mut out: std.bytes.Bytes, words: content.script.Vocabulary, names: content.script.key_names.KeyNames, constants: content.script.script_constants.Constants, word: Vec<u8>) {
+    let modifier = if content.script.modifiers.registered(words, word, .Some(names)) is .Some(known) { yes(known) } else { "-" }
+    out.push_str("${one_line(std.text.from_utf8_lossy(word))} | ${ok_token(try words.trigger(word))} ${ok_token(try words.effect(word))} $modifier")
+    let count = match (try names.counts.count_kind(words, word)) { .Ok(kind) => if kind is .Some(kind) { kind.text() } else { "-" }, .Err(refused) => "!${refused.why}" }
+    let provincial = if names.counts.is_provincial(word) is .Some(known) { yes(known) } else { "-" }
+    out.push_str(" | $count ${yes(names.counts.is_building(word))} $provincial ${said_bool(try names.counts.is_ideology_type(word))}")
+    out.push_str(" | ${ok_number(try content.script.equipment_stats.category_mask(words, word))} ${ok_number(try content.script.equipment_stats.stat_index(words, word))} ${ok_number(try content.script.equipment_stats.unit_bonus_stat_index(words, word))}")
+    if (content.script.variable_builtins.contains(words, .Global, word) ?? false) { out.push_str(" g") }
+    if (content.script.variable_builtins.contains(words, .Country, word) ?? false) { out.push_str(" c") }
+    if (content.script.variable_builtins.contains(words, .State, word) ?? false) { out.push_str(" s") }
+    if (content.script.variable_builtins.contains(words, .Character, word) ?? false) { out.push_str(" h") }
+    if (content.script.variable_builtins.contains(words, .Organisation, word) ?? false) { out.push_str(" o") }
+    if (content.script.variable_builtins.contains(words, .Project, word) ?? false) { out.push_str(" p") }
+    out.push_str(match content.script.unit_stats.stat_key(words, word, names.effects.terrains) { .Scalar => " | scalar", .Transport => " | transport", .Adjuster => " | adjuster", .Pool => " | pool", .Battalion => " | battalion", .Unknown => " | unknown", .Withheld(_) => " | withheld" })
+    out.push_str(" | ${show_formatted(content.script.localization_binding.FormattedLocalization.parse(word))}")
+    if (try std.text.from_utf8_slice(word)) is .Ok(text) {
+        out.push_str(" | ${scope_text(names, text, false)} | ${scope_text(names, text, true)}")
+        let variable = content.script.scoped_variable.parse(text, { tag => is_country(names, tag) }, { parts => constants.value(parts) })
+        out.push_str(" | ${if variable is .Some(variable) { one_line(show_variable(variable)) } else { "-" }}")
+        out.push_str(" | ${show_constant(constants, text.split("."))}")
+    }
+    out.push_str("\n")
+}
+fn show_constant(constants: content.script.script_constants.Constants, parts: [str]) -> str {
+    let integer = match (try constants.integer(parts)) { .Ok(value) => if value is .Some(value) { "Some(Some($value))" } else { "Some(None)" }, .Err(_) => "None" }
+    let fixed = match (try constants.fixed(parts)) { .Ok(value) => if value is .Some(value) { "Some(Some($value))" } else { "Some(None)" }, .Err(_) => "None" }
+    let collection = match (try constants.collection(parts)) { .Ok(value) => "Some(${yes(value is .Some(_))})", .Err(_) => "None" }
+    "$integer $fixed $collection"
+}

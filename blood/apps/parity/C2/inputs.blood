@@ -1,0 +1,170 @@
+/// Reads what the Rust side has written down: the game's tables and the names of a stack's content.
+namespace parity_c2
+
+fn blocks(path: str) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.read(path)?
+    let found: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    while at < file.len() {
+        let length = std.bytes.load_u32_le(file, at).to_u64()
+        found.push(file[at + 4..at + 4 + length].to_vec())
+        at += 4 + length
+    }
+    found
+}
+fn lines(path: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let found = std.sys.Fs.read_text(path)?.split("\n")
+    if found.len() > 0 && found[found.len() - 1].is_empty() { found.truncate(found.len() - 1) }
+    found
+}
+fn unhex(text: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(text.len() / 2)
+    for at in 0..text.len() / 2 { out.push(digit(text[2 * at]) * 16 + digit(text[2 * at + 1])) }
+    out
+}
+fn digit(byte: u8) -> u8 { if byte >= 'a' { byte - 'a' + 10 } else { byte - '0' } }
+
+fn number(text: str) -> u64 { std.num.parse_u64(text) ?? 0 }
+fn small(text: str) -> u32 { number(text).to_u32() }
+/// The words of a line, at most `count`; the last takes the rest.
+fn cut(line: str, count: u64) -> Vec<str> {
+    let parts: Vec<str> = []
+    let from: u64 = 0
+    while parts.len() + 1 < count {
+        let at = std.bytes.find_byte(line, from, line.len(), ' ')
+        if at >= line.len() { break }
+        parts.push("${line[from..at]}")
+        from = at + 1
+    }
+    parts.push("${line[from..]}")
+    parts
+}
+fn named(rest: str) -> (str, u32) {
+    let p = cut(rest, 2)
+    (p[1].clone(), small(p[0]))
+}
+
+fn vocabulary(path: str) -> content.script.Vocabulary needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let words: Vec<(u32, str)> = []
+    let modifiers: Vec<str> = []
+    let registries = exe.registries.RegistryTables.empty()
+    let variables = exe.variables.VariableTables.empty()
+    let categories: Vec<(u32, u64, str)> = []
+    let category_names: Vec<(str, u64)> = []
+    let stats: Vec<(str, str, bool)> = []
+    let strategies: Vec<(str, u32)> = []
+    let missions: Vec<(str, u32)> = []
+    let equipment_missions: Vec<(str, u32)> = []
+    let executions: Vec<(str, u32)> = []
+    let orders: Vec<(str, u32)> = []
+    let selectors: Vec<(str, u32)> = []
+    let families = content.script.CategoryFamilies { land: 0, air: 0, naval: 0, ship_designer: 0, tank_designer: 0, plane_designer: 0 }
+    for line in lines(path)? {
+        let head = cut(line, 2)
+        let rest = head[1]
+        let p = cut(rest, match head[0] { "trigger-class" => 4, "effect-class" | "effect-identity" | "category" | "stat" => 3, "families" => 6, _ => 2 })
+        match head[0] {
+            "word" => words.push((small(p[0]), p[1].clone()))
+            "modifier" => modifiers.push(rest.clone())
+            "trigger" => registries.triggers.push((small(p[0]), p[1].clone()))
+            "trigger-class" => {
+                let reader: exe.registries.TriggerReader = match p[2] { "assign" => .Assign, "comparison" => .Comparison, "body" => .Body, _ => .Own(number(p[3])) }
+                registries.trigger_classes.push((small(p[0]), small(p[1]), reader))
+            }
+            "trigger-keys" => registries.trigger_key_readers.push((small(p[0]), number(p[1])))
+            "effect" => registries.effects.push((small(p[0]), p[1].clone()))
+            "effect-class" => registries.effect_classes.push((small(p[0]), number(p[1]), number(p[2])))
+            "effect-identity" => registries.effect_identities.push((small(p[0]), p[2].clone(), number(p[1])))
+            "category" => categories.push((small(p[0]), number(p[1]), p[2].clone()))
+            "category-name" => category_names.push((p[1].clone(), number(p[0])))
+            "stat" => stats.push((p[1].clone(), p[2].clone(), p[0] == "true"))
+            "strategies" => strategies.push(named(rest))
+            "missions" => missions.push(named(rest))
+            "equipment-missions" => equipment_missions.push(named(rest))
+            "executions" => executions.push(named(rest))
+            "orders" => orders.push(named(rest))
+            "selectors" => selectors.push(named(rest))
+            "families" => { families = content.script.CategoryFamilies { land: number(p[0]), air: number(p[1]), naval: number(p[2]), ship_designer: number(p[3]), tank_designer: number(p[4]), plane_designer: number(p[5]) } }
+            "global" => variables.global.push(rest.clone())
+            "country" => variables.country.push(rest.clone())
+            "state" => variables.state.push(rest.clone())
+            "character" => variables.unit_leader.push(rest.clone())
+            "organisation" => variables.industrial_organisation.push(rest.clone())
+            "project" => variables.project.push(rest.clone())
+            _ => ()
+        }
+    }
+    let auxiliary = content.script.Auxiliary {
+        equipment_categories: .Ok(categories)
+        category_names: .Ok(category_names)
+        stat_metadata: .Ok(stats)
+        ai_strategy_types: .Ok(strategies)
+        missions: .Ok(missions)
+        equipment_missions: .Ok(equipment_missions)
+        execution_types: .Ok(executions)
+        order_types: .Ok(orders)
+        selectors: .Ok(selectors)
+        category_families: .Ok(families)
+    }
+    content.script.Vocabulary.new(.Ok(exe.keywords.KeywordTables.recorded(words, modifiers, .None)), .Ok(registries), .Ok(auxiliary), .Ok(variables))
+}
+
+fn key_names(work: str, stack: str, words: content.script.Vocabulary) -> content.script.key_names.KeyNames needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let names = content.script.key_names.KeyNames.default()
+    for line in lines("$work/names-$stack.txt")? {
+        let p = cut(line, 3)
+        let name: Vec<u8> = if p[0] is "gap" | "columns" { [] } else { unhex(p[1]) }
+        match p[0] {
+            "scripted" => { let _ = names.scripted.insert(name) }
+            "scripted-effect" => { let _ = names.scripted_effects.insert(name) }
+            "building" => { let _ = names.counts.buildings.insert(name) }
+            "ideology" => { let _ = names.counts.ideologies.insert(name) }
+            "ideology-type" => { let _ = names.counts.ideology_types.insert(name) }
+            "resource" => { let _ = names.counts.resources.insert(name) }
+            "country" => { let _ = names.countries.insert(name) }
+            "alias" => { let _ = names.aliases.insert(name) }
+            "character" => { let _ = names.characters.insert(name) }
+            "terrain" => { let _ = names.effects.terrains.insert(name) }
+            "equipment" => { let _ = names.effects.equipment.insert(name) }
+            "upgrade" => { let _ = names.effects.equipment_upgrades.insert(name) }
+            "modifier" => { let _ = names.effects.modifiers.insert(name) }
+            "early-modifier" => { let _ = names.effects.early_modifiers.insert(name) }
+            "provincial" => names.counts.provincial.insert(name, provincial(p[2]))
+            "province-building" => names.province_buildings.insert(name, provincial(p[2]))
+            "gap" => note_gap(mut names, p[1], p[2])
+            "columns" => {
+                let c = cut(line, 4)
+                names.template_columns = .Some(if c[1].starts_with("!") { .Err("${line[9..]}") } else { .Ok([number(c[1]).to_i32(), number(c[2]).to_i32(), number(c[3]).to_i32()]) })
+            }
+            _ => ()
+        }
+    }
+    names.sub_units = .Some(read_units(work, stack, words)?)
+    names
+}
+fn note_gap(mut names: content.script.key_names.KeyNames, kind: str, why: str) {
+    let gap: Option<str> = .Some(why.clone())
+    match kind {
+        "ideologies" => { names.counts.ideologies_gap = gap }
+        "resources" => { names.counts.resources_gap = gap }
+        "terrains" => { names.effects.terrains_gap = gap }
+        "equipment" => { names.effects.equipment_gap = gap }
+        "upgrades" => { names.effects.equipment_upgrades_gap = gap }
+        "modifiers" => { names.effects.modifiers_gap = gap }
+        _ => { names.effects.early_modifiers_gap = gap }
+    }
+}
+fn provincial(text: str) -> Option<bool> { match text { "Some(true)" => .Some(true), "Some(false)" => .Some(false), _ => .None } }
+fn read_units(work: str, stack: str, words: content.script.Vocabulary) -> content.script.sub_units.SubUnits needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let units = content.script.sub_units.SubUnits.default()
+    for line in lines("$work/units-$stack.txt")? {
+        let p = cut(line, 2)
+        units.read(words, unhex(p[1]), p[0])
+    }
+    units
+}
+fn files_of(work: str, folder: str) -> Vec<(str, Vec<u8>)> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let found: Vec<(str, Vec<u8>)> = []
+    for path in lines("$work/files.list")? { if path.replace("\\", "/").contains(folder) { found.push((path.clone(), std.sys.Fs.read(path)?)) } }
+    found
+}
