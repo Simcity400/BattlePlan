@@ -121,22 +121,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Asked, String> 
 }
 
 pub const RENDER: &str = "render";
-pub const EXPORT_VIDEO: &str = "export-video";
-pub(crate) const EXPORT_USAGE: &str = "battleplan render --recording FILE --target page:PAGE|widget:PAGE/N|map --hour H[.F] --out FILE.png [OPTIONS]
-battleplan export-video --recording FILE --target page:PAGE|widget:PAGE/N|map --from-hour A --to-hour B --out FILE.mp4 [OPTIONS]
-
-OPTIONS: --data DIR (the profile whose saved pages, settings and caches are used), --size WxH (up to 3840x2160), --branch N, --join CHILD=PARENT,
-         --overwrite, --framing fit|full|viewport (for a page: the widgets that fit and read well, the default; the whole page; or the page at screen size), --date-stamp on|off, --follow-pinned,
-         for the map --camera X,Z,HEIGHT, --viewport WxH (the view the crop is drawn on), --crop X,Y,W,H (fractions of that view),
-         and for video --fps 24|30|60|120, --speed HOURS_PER_SECOND, --linear, --cut-seconds S, --quality standard|high|max,
-         or a loop instead of a video: --format gif|webp, --seam end|pingpong, --fps 10|15|20|25,
-         --preset view|16:9|9:16|1:1, --interface-scale auto|PERCENT (of Auto: 75, 125, 150 or 200), --size-limit MB (a size and frame rate left out are chosen to fit;
-         the estimate and the final size are printed),
-         and for the map --framing HOUR:X,Z,HEIGHT (repeated for a Scripted Move), --follow front|territory|unit:ID|unit:army:ID
-         with --country TAG, and --follow-zoom FACTOR,
-         --layout map-only|beside|two-beside|corner|two-corners with --slot PAGE/N[:X,Y,W,H] for each widget (placed by
-         fractions of the frame when given) and --corner for Corner,
-         and for a page --slot PAGE/N[:X,Y,W,H] for each widget to draw instead of those that fit";
+pub const EXPORT: &str = "export";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Media {
@@ -318,13 +303,13 @@ pub fn parse_export(command: &str, args: impl IntoIterator<Item = OsString>) -> 
     let (mut hour, mut from, mut to, mut fps, mut speed, mut linear, mut cut, mut overwrite) = (None, None, None, None, None, false, None, false);
     let (mut joins, mut page, mut quality) = (app_state::session::Joins::new(), None, app_state::export::Quality::High);
     let (mut date_stamp, mut follow_pinned, mut audio, mut cropped, mut camera, mut viewport) = (true, false, false, app_state::export::Crop::FULL, None, None);
-    let video = command == EXPORT_VIDEO;
+    let video = command == EXPORT;
     let (mut format, mut seam) = (None, None);
     let (mut shape, mut scale, mut limit, mut framings, mut followed, mut country, mut zoom) = (None, app_state::export::InterfaceScale::Auto, None, Vec::new(), None, None, 1.0_f32);
     let (mut template, mut slots, mut chosen_corner) = (Template::MAP_ONLY, Vec::new(), TOP_RIGHT);
     while let Some(arg) = args.next() {
-        let flag = arg.to_str().ok_or_else(|| format!("{} is not an option\n{EXPORT_USAGE}", arg.to_string_lossy()))?.to_owned();
-        let mut value = || args.next().ok_or_else(|| format!("{flag} needs a value\n{EXPORT_USAGE}"));
+        let flag = arg.to_str().ok_or_else(|| format!("{} is not an option", arg.to_string_lossy()))?.to_owned();
+        let mut value = || args.next().ok_or_else(|| format!("{flag} needs a value"));
         match flag.as_str() {
             "--recording" => recording = Some(PathBuf::from(value()?)),
             "--out" => out = Some(PathBuf::from(value()?)),
@@ -403,11 +388,10 @@ pub fn parse_export(command: &str, args: impl IntoIterator<Item = OsString>) -> 
                     other => return Err(format!("--quality takes standard, high or max, not {other}")),
                 }
             }
-            "--help" | "-h" => return Err(EXPORT_USAGE.to_owned()),
-            other => return Err(format!("battleplan {command} has no option {other}\n{EXPORT_USAGE}")),
+            other => return Err(format!("battleplan {command} has no option {other}")),
         }
     }
-    let needs = |what: &str| format!("battleplan {command} needs {what}\n{EXPORT_USAGE}");
+    let needs = |what: &str| format!("battleplan {command} needs {what}");
     if followed.is_some() && !framings.is_empty() {
         return Err("--follow and --framing choose different cameras; give one".to_owned());
     }

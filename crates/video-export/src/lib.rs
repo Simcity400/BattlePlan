@@ -161,14 +161,6 @@ impl VideoConfig {
         Ok(())
     }
 
-    pub(crate) fn rgba_frame_bytes(&self) -> io::Result<usize> {
-        usize::try_from(self.width)
-            .ok()
-            .and_then(|w| usize::try_from(self.height).ok().and_then(|h| w.checked_mul(h)))
-            .and_then(|pixels| pixels.checked_mul(4))
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Video frame size overflows memory"))
-    }
-
     pub(crate) fn nv12_frame_bytes(&self) -> io::Result<usize> {
         let width = usize::try_from(self.width).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Video width overflows memory"))?;
         let height = usize::try_from(self.height).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Video height overflows memory"))?;
@@ -256,12 +248,8 @@ pub struct Finished {
 }
 
 pub trait VideoSink: Send {
-    fn push_video_rgba(&mut self, rgba: &[u8]) -> io::Result<()>;
     fn push_video_nv12(&mut self, frame: &Nv12Frame<'_>) -> io::Result<()>;
     fn push_audio_stereo_i16(&mut self, pcm: &[i16]) -> io::Result<()>;
-    fn frames_written(&self) -> u64;
-    fn audio_frames_written(&self) -> u64;
-    fn backend_name(&self) -> &str;
     fn finish(self: Box<Self>) -> io::Result<Finished>;
     fn finish_cancellable(self: Box<Self>, cancel: &std::sync::atomic::AtomicBool) -> io::Result<Finished> {
         if cancel.load(std::sync::atomic::Ordering::Acquire) {

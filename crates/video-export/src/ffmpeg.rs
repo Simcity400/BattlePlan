@@ -1,5 +1,5 @@
 use crate::{
-    AudioConfig, EncoderControl, Finished, Nv12Frame, VideoConfig, VideoSink, color,
+    AudioConfig, EncoderControl, Finished, Nv12Frame, VideoConfig, VideoSink,
     transport::{ChildOptions, OwnedChild, cancelled, hidden_command},
 };
 use serde::Serialize;
@@ -139,7 +139,6 @@ pub(crate) struct FfmpegSink {
     encoder_name: String,
     width: u32,
     height: u32,
-    rgba_bytes: usize,
     staged_final: PathBuf,
     video_output: PathBuf,
     pcm_path: Option<PathBuf>,
@@ -196,7 +195,6 @@ impl FfmpegSink {
             encoder_name: format!("FFmpeg ({encoder})"),
             width: config.width,
             height: config.height,
-            rgba_bytes: config.rgba_frame_bytes()?,
             staged_final: staged_path.to_path_buf(),
             video_output,
             pcm_path,
@@ -311,14 +309,6 @@ impl Drop for FfmpegSink {
 }
 
 impl VideoSink for FfmpegSink {
-    fn push_video_rgba(&mut self, rgba: &[u8]) -> io::Result<()> {
-        if rgba.len() != self.rgba_bytes {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("Expected {} RGBA bytes, got {}", self.rgba_bytes, rgba.len())));
-        }
-        let (width, height) = (self.width as usize, self.height as usize);
-        self.send_frame(|buffer| color::rgba_to_nv12_bt709(rgba, width, height, buffer))
-    }
-
     fn push_video_nv12(&mut self, frame: &Nv12Frame<'_>) -> io::Result<()> {
         frame.validate([self.width, self.height])?;
         self.send_frame(|buffer| frame.write_tight(buffer))
@@ -337,18 +327,6 @@ impl VideoSink for FfmpegSink {
         }
         self.audio_frames += (pcm.len() / 2) as u64;
         Ok(())
-    }
-
-    fn frames_written(&self) -> u64 {
-        self.frames
-    }
-
-    fn audio_frames_written(&self) -> u64 {
-        self.audio_frames
-    }
-
-    fn backend_name(&self) -> &str {
-        &self.encoder_name
     }
 
     fn finish(mut self: Box<Self>) -> io::Result<Finished> {

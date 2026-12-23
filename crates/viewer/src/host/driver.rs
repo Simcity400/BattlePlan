@@ -10,14 +10,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(crate) fn map_device(window: Option<&Window>) -> Result<(egui_wgpu::RenderState, Option<wgpu::Surface<'static>>), String> {
+pub(crate) fn map_device(window: &Window) -> Result<(egui_wgpu::RenderState, wgpu::Surface<'static>), String> {
     let instance = embed::instance();
-    let surface = window.map(Window::take_surface).transpose()?;
-    let gpu = embed::Gpu::new(&instance, surface.as_ref())?;
-    let target_format = match &surface {
-        Some(surface) => gpu.surface_format(surface)?,
-        None => viewer_gpu::gpu_contract::OUTPUT_FORMAT,
-    };
+    let surface = window.take_surface()?;
+    let gpu = embed::Gpu::new(&instance, Some(&surface))?;
+    let target_format = gpu.surface_format(&surface)?;
     Ok((gpu.render_state(target_format), surface))
 }
 
@@ -132,9 +129,9 @@ pub(crate) fn run(
     transport: Option<Transport>,
 ) -> Result<(), String> {
     let _followed = viewer_runtime::display_refresh::follow(window.refresh_reader());
-    let (state, surface) = map_device(Some(window))?;
+    let (state, surface) = map_device(window)?;
     let state = Released(Some(state));
-    let mut surface = Released(Some(renderer_host::WindowSurface::new(surface.ok_or("The map’s window gave no surface")?)));
+    let mut surface = Released(Some(renderer_host::WindowSurface::new(surface)));
     let wake = window.clone();
     let mut map = embed::Map::with_failure(state.clone(), setup, failure, move |delay| wake.repaint(delay));
     if transport.is_some() {

@@ -1172,7 +1172,7 @@ impl Viewer {
 
     pub(crate) fn new_with_video_source(
         ctx: &egui::Context,
-        render_state: Option<&eframe::egui_wgpu::RenderState>,
+        render_state: &eframe::egui_wgpu::RenderState,
         config: Config,
         options: Options,
         error: Option<String>,
@@ -1189,13 +1189,10 @@ impl Viewer {
             options,
             error,
             failure,
-            render_state.map(|state| (state.device.clone(), state.queue.clone())),
+            Some((render_state.device.clone(), render_state.queue.clone())),
         );
         if let Some((replay, revision, settings)) = video_source {
             viewer.configure_video_source(replay, revision, settings);
-        }
-        if let Some(path) = viewer.options.replay.clone() {
-            viewer.open(path, ctx, None);
         }
         viewer
     }

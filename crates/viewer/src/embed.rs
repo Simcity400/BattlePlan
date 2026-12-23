@@ -464,7 +464,7 @@ impl Map {
         let loaded = Loaded::of(settings.as_ref());
         let mut viewer = {
             let _generation = content_reader_layers::content::Generation::enter();
-            app::Viewer::new_with_video_source(&ctx, Some(&state), config, options, error, Arc::clone(&failure), replay.map(|(replay, revision)| (replay, revision, settings)))
+            app::Viewer::new_with_video_source(&ctx, &state, config, options, error, Arc::clone(&failure), replay.map(|(replay, revision)| (replay, revision, settings)))
         };
         viewer.embedded = true;
         Self(Some(Held {
