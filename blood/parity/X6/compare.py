@@ -38,7 +38,6 @@ OWN = TREE / "apps" / "parity" / "X6"
 EXE = ".exe" if os.name == "nt" else ""
 CRATES = {"lazy_static": ("1.5.1", "2018", []), "iced_x86": ("1.22.0", "2021", ["std", "decoder", "encoder", "op_code_info", "instr_info"])}
 
-# File, what stands there, what goes in its place, and the part that has to notice.
 WRONG = [
     ("pkg/x86/decoder.blood", "f.rex = 0\n    }", "}", "cases"),
     ("pkg/x86/decoder.blood", "if mode == 1 { distance *= unit.to_u64() }", "", "cases"),
@@ -98,7 +97,7 @@ class Comparison:
         run([answers, "noise", self.work / "noise.bin"])
         run([answers, "section", self.game / "hoi4.exe", self.work / "game.bin"])
         run([answers, "functions", self.game / "hoi4.exe", self.work / "functions.bin"])
-        run([sys.executable, OWN / "lua_cases.py", self.game, *self.mods], self.work / "lua.txt")
+        run([sys.executable, OWN / "lua_cases.py", self.work / "scripts", self.game, *self.mods], self.work / "lua.txt")
 
     def our_side(self, out="ours"):
         """Builds our program with the pinned compiler. False if that refuses it."""
@@ -124,10 +123,10 @@ class Comparison:
         return ["hash", files[part][0], *(self.work / name for name in files[part][1:])]
 
     def answer(self, program, part, side):
-        """What a program says, as text whose only free part, the address of a table, is taken out."""
+        """What a program says, as text whose only free part, the address of a table, is taken out. Ours may be slower than
+        Rust's on a full computer, but not by as much as a search through every entry of a large table makes it."""
         path = self.work / f"{part}.{side}"
         words = self.words(part)
-        # Ours may be slower on a full computer, but not as much slower as a search through every entry makes it.
         limit = None if side == "rust" else 60 + 10 * self.seconds[part]
         started = time.monotonic()
         try:
@@ -175,7 +174,8 @@ class Comparison:
         print(f"{'PASS' if good else 'FAIL'}  made: pkg/x86/x86_tests.blood expects the oracle's {len(expected)} digests", flush=True)
 
     def wrong(self):
-        """The right code first, so that a difference comes from the wrong value and nothing else."""
+        """The right code first, so that a difference comes from the wrong value and nothing else. WRONG holds a file, what
+        stands there, what goes in its place, and the part that has to notice."""
         copy = self.work / "wrong"
         shutil.rmtree(copy, ignore_errors=True)
         skip = shutil.ignore_patterns(".blood", "faults", "__pycache__")

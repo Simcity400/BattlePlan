@@ -1,6 +1,3 @@
-// The Rust side of the comparison of Lua: runs scripts in the app's own `Defines` and tells what they left.
-//   lua LIST: a case a line, `name>file` for each script, tabs between them. All scripts of a line run in one Lua.
-// `lua.sh` builds it inside the crate, because it reads private fields.
 mod defines {
     include!("../src/lib.rs");
 
@@ -65,7 +62,6 @@ mod defines {
         }
         let root = match defines.lua.globals().get::<Value>("NDefines") {
             Ok(root) => root,
-            // A Lua at its memory limit answers nothing any more.
             Err(error) => { writeln!(out, "  no answer: {}", on_one_line(error)).unwrap(); return out; }
         };
         let own = !defines.lua.globals().raw_get::<Value>("NDefines").unwrap().is_nil();
@@ -80,7 +76,6 @@ mod defines {
             writeln!(out, "  text {text}").unwrap();
             let number = defines.number(section, name).map_or_else(on_one_line, |number| format!("{:016x}", number.to_bits()));
             writeln!(out, "  number {number}").unwrap();
-            // Past metatables, by the name and by the number it may be.
             let raw = |key: Value| match &root {
                 Value::Table(root) => match root.raw_get::<Value>(section.as_str()).unwrap() {
                     Value::Table(table) => table.raw_get::<Value>(key).unwrap(),
@@ -93,7 +88,6 @@ mod defines {
             let by_number = name.parse::<f64>().map_or_else(|_| "none".into(), |number| walk.value(&raw(Value::Number(number))));
             writeln!(out, "  raw {by_name} {by_number}").unwrap();
         }
-        // The copy into another Lua that `with_graphics_of` makes, without its choices.
         let other = Defines::new().unwrap();
         match Copier::new(&other.lua).copy(root) {
             Err(error) => writeln!(out, "  copy {error}").unwrap(),

@@ -220,7 +220,11 @@ pub fn Tables.get_text(t: Tables, table: TableId, key: str) -> Value fails { Err
 /// Lua has one name for both kinds of number.
 priv fn name_in_lua(value: Value) -> str { if value is .Integer(_) { "number" } else { value.type_name() } }
 
-// The bytes between C and Blood. native/script.c describes them.
+// The bytes between C and Blood. A value is a byte for its kind and what belongs to it: a number its 8 bytes, a text its
+// length and its bytes, a table its number. Tables are numbered in the order in which they are met.
+//
+// What C hands over: whether the global is its own, the value, and each table: a 1 before every entry, a 0 behind the
+// last, then the metatable's `__index`. What it takes: how many tables, how many entries each has and those, the value.
 priv const FALSE_VALUE: u8 = 1
 priv const TRUE_VALUE: u8 = 2
 priv const NUMBER: u8 = 3

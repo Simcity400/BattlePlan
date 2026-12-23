@@ -1,10 +1,8 @@
-# Lua 5.1.5, which runs the game's define files. It is the source that Cargo.lock pins for the Rust app.
-# pkg/lua/native/script.c builds it.
 version = "5.1.5"
 address = "https://static.crates.io/crates/lua-src/lua-src-551.1.1.crate"
 sha256 = "fc850974ab58b3b4bb65ac2415a077861a1c16b087629ee01cd04ccb9c82be61"
 into = "pkg/lua/native/lua"
 
-[take]    # folder or file of the archive = its place
+[take]
 "lua-src-551.1.1/lua-5.1.5" = "src"
 "lua-src-551.1.1/LICENSE" = "LICENSE"
