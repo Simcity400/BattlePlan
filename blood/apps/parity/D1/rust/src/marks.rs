@@ -1,4 +1,3 @@
-//! Scripts of builds and what the Rust scene makes of them. The generator writes lines; `run` obeys them, as the port does.
 use crate::{Random, bits};
 use scene_marks::record::{Record, SlotRecord};
 use scene_marks::*;
@@ -36,7 +35,6 @@ impl<'a> Words<'a> {
 
 struct Held { slots: Vec<SlotId>, clips: Vec<ClipId>, nodes: Vec<NodeId> }
 
-/// Obeys lines from `at` until `end`, and answers the line after it.
 fn draw(b: &mut SceneBuilder, lines: &[String], mut at: usize, held: &mut Held) -> usize {
     loop {
         let mut w = Words(lines[at].split_whitespace());
@@ -74,7 +72,6 @@ fn draw(b: &mut SceneBuilder, lines: &[String], mut at: usize, held: &mut Held) 
             "set_parent" => { let i: i32 = w.n(); b.set_parent(usize::try_from(i).ok().map(|i| held.nodes[i])); }
             "own" => { let owner = w.yes().then(|| (w.key(), w.reach())); b.own(owner); }
             "clock" => b.clock(w.n()),
-            // Too many for a line each: slots side by side, and clips one after the other.
             "many_slots" => { let (first, count): (u64, u64) = (w.n(), w.n()); for i in 0..count { b.slot(Key(first + i), Transform::translate(i as f32, 1.0)); } }
             "many_clips" => for i in 0..w.n::<u32>() { b.clip(Rect::new(i as f32, 0.0, i as f32 + 1.0, 1.0)); },
             "rect" => {
@@ -129,7 +126,6 @@ fn hex(bytes: &[u8]) -> String { bytes.iter().fold(String::new(), |mut s, b| { w
 fn rect_text(r: Rect) -> String { r.to_array().map(bits).join(" ") }
 fn mark(r: &Record) -> String { hex(bytemuck::bytes_of(r)) }
 fn slot(r: &SlotRecord) -> String { hex(bytemuck::bytes_of(r)) }
-/// A digest of what is too long to write down.
 struct Sum(u64);
 impl Sum {
     fn words(&mut self, words: &[u32]) { for &w in words { self.0 = (self.0 ^ u64::from(w)).wrapping_mul(0x0000_0100_0000_01b3); } }
@@ -143,8 +139,6 @@ pub fn run(lines: &[String]) -> String {
     let mut b = SceneBuilder::new();
     let mut held = Held { slots: vec![SlotId::NONE; 8], clips: vec![ClipId::WIDGET; 8], nodes: Vec::new() };
     let mut at = 0;
-    // Numbers that end their fade in the same step free their records in the order of a hash map. So where the records
-    // of such sheets lie is not compared, only what is drawn.
     let mut fading = false;
     let mut epochs = (scene.pick_epoch(), scene.semantics_epoch());
     while at < lines.len() {
@@ -163,7 +157,6 @@ pub fn run(lines: &[String]) -> String {
             "settle" => scene.reconcile_from(&mut b, Fades { enter: w.f(), exit: w.f() }),
             "forget" => b.forget(),
             "keep_faults" => { let faults = scene.faults(); scene.preserve_faults(faults); }
-            // Whatever changed is inside the areas our side tells, and a second question right after finds nothing.
             "areas" => writeln!(out, "areas 0 outside, 0 again").unwrap(),
             "digest" => {
                 let p = scene.patch();
@@ -223,7 +216,6 @@ pub fn run(lines: &[String]) -> String {
                     writeln!(out, " n {} {:?} {} {:?} {:?} {:?} {:?} {:?} {:?}", n.key.0, n.role, rect_text(n.bounds), n.name, n.label, n.value.map(|v| (v.printed, v.spoken)), n.hour, n.pressed, n.parent.map(|p| p.0)).unwrap();
                 }
             }
-            // "ridden" is a pick that the two answer differently on purpose (parity/D1.toml).
             "pick" => writeln!(out, "pick {}", pick_text(scene.pick(w.point()))).unwrap(),
             "ridden" => writeln!(out, "ridden {}", pick_text(scene.pick(w.point()))).unwrap(),
             "extent" => { let k = w.key(); writeln!(out, "extent {}", scene.extent(k).map_or("none".into(), rect_text)).unwrap(); }
@@ -240,7 +232,6 @@ pub fn run(lines: &[String]) -> String {
     out
 }
 
-/// Writes lines that build, change and leave sheets the way widgets do, with mistakes in between.
 struct Maker<'a> { r: &'a mut Random, lines: Vec<String>, mistakes: bool }
 impl Maker<'_> {
     fn say(&mut self, line: String) { self.lines.push(line); }
@@ -273,7 +264,6 @@ impl Maker<'_> {
         out
     }
     fn curve(&mut self) -> String { let v = [self.at(), self.at(), self.at(), self.at()]; let mut v = v.map(|y| y); if self.r.below(8) > 0 { v[1] = v[0] + v[1].abs() * 0.2; v[3] = v[2] + v[3].abs() * 0.2; } v.map(bits).join(" ") }
-    /// One mark under `key`.
     fn mark(&mut self, key: u64) {
         let line = match self.r.below(17) {
             0 | 1 | 2 => {
@@ -304,7 +294,6 @@ impl Maker<'_> {
         };
         self.say(line);
     }
-    /// Lines that meet end to end.
     fn path(&mut self, key: u64) {
         let (width, color) = (self.size(), self.color());
         let mut p = self.point();
@@ -332,7 +321,6 @@ impl Maker<'_> {
         let line = format!("own 1 {} {} {} {} {}", 200 + key % 9, bits(self.r.pick(&[0.0, 0.0, 2.0, 6.0])), bits(self.r.pick(&[0.0, 0.0, 12.0])), span(self), span(self));
         self.say(line);
     }
-    /// The things of one part. The same `version` always gives the same lines.
     fn body(&mut self, part: u64, version: u64) {
         let mut own = Random(part.wrapping_mul(0x9e37_79b9).wrapping_add(version.wrapping_mul(0x1000_0001b3)) | 1);
         let mut inner = Maker { r: &mut own, lines: Vec::new(), mistakes: self.mistakes };
@@ -348,7 +336,6 @@ impl Maker<'_> {
         if own && self.r.below(3) == 0 { self.say(format!("set_slot {}", part % 8)); } else if own || (self.mistakes && self.r.below(4) == 0) { self.say(format!("select_slot {slot}")); }
         if self.r.below(3) == 0 { let rect = self.rect(); let i = self.r.below(3); self.say(format!("clip {i} {rect}")); self.say(format!("set_clip {i}")); }
         for i in 0..1 + self.r.below(6) {
-            // Some keys stay when the part changes, so that marks change in place.
             let key = part * 1000 + if self.r.below(3) == 0 { i + 100 * version } else { i };
             if self.r.below(4) == 0 { self.own(key); } else if self.r.below(4) == 0 { self.say("own 0".into()); }
             match self.r.below(8) {
@@ -358,7 +345,6 @@ impl Maker<'_> {
                 _ => self.mark(key),
             }
         }
-        // Every part has a number that changes with its version.
         let n = self.r.pick(&[version, version * 7 + 95, 1000 + version * 131, 9_999 * version]);
         let (p, c, text) = (self.point(), self.color(), self.text(Some(n)));
         self.say(format!("text {} {p} {p} {c} {text}", part * 1000 + 999));
@@ -380,7 +366,6 @@ pub fn script(seed: u64) -> Vec<String> {
     let mut shown: Vec<usize> = (0..m.r.below(9) as usize + 1).collect();
     let mut hour = 100;
     let size = m.r.pick(&[1, 1, 1, 4]);
-    // Slot 9 last rode on another so many builds ago.
     let mut since_ride = 9;
     for step in 0..12 + m.r.below(20) {
         m.say("build".into());
@@ -390,7 +375,6 @@ pub fn script(seed: u64) -> Vec<String> {
         if m.r.below(4) == 0 { since_ride = 0; let (t, on, next) = (m.transform(), m.r.below(7), m.r.below(7)); m.say(format!("ride 9 {on} {t}")); m.say("select_slot 9".into()); m.mark(555); m.say(format!("select_slot {next}")); }
         if m.r.below(5) == 0 { let slot = m.r.below(7); m.say(format!("pace {slot} {} {}", bits(0.3), bits(0.2))); }
         if m.r.below(3) > 0 { let i = m.r.below(8); let rect = m.rect(); let what = m.r.pick(&["clip", "moving_clip"]); m.say(format!("{what} {i} {rect}")); if m.r.below(2) == 0 { m.say(format!("set_clip {i}")); } }
-        // Which parts there are and what they show changes a little each time.
         if m.r.below(3) == 0 && shown.len() > 1 { let at = m.r.below(shown.len() as u64) as usize; shown.remove(at); }
         if m.r.below(3) == 0 { let new = m.r.below(14) as usize; if !shown.contains(&new) { let at = m.r.below(shown.len() as u64 + 1) as usize; shown.insert(at, new); } }
         if m.r.below(5) == 0 { let n = shown.len() as u64; let (a, b) = (m.r.below(n) as usize, m.r.below(n) as usize); shown.swap(a, b); }
@@ -437,8 +421,6 @@ pub fn script(seed: u64) -> Vec<String> {
         if m.r.below(2) == 0 { m.say("spoken".into()); }
         for _ in 0..10 { let p = m.point(); m.say(format!("pick {p}")); }
         for _ in 0..3 { let k = m.r.pick(&[200, 203, 205, 301, 304, 310]) + m.r.below(4); m.say(format!("extent {k}")); }
-        // The same sheet asked again after something moved without a build. The Rust scene misses a move of a slot that
-        // another rides on, so none is moved while slot 9 may ride.
         for _ in 0..m.r.below(4) {
             let line = match m.r.below(6) {
                 0 | 1 | 2 if since_ride > 3 => { let t = m.transform(); format!("transform {} {t}", m.r.below(9)) }
@@ -456,7 +438,6 @@ pub fn script(seed: u64) -> Vec<String> {
     m.lines
 }
 
-/// Rows that lie on one another and leave slowly, and what can be hit among them.
 pub fn leaving(seed: u64) -> Vec<String> {
     let r = &mut Random(seed.wrapping_mul(0x5851_f42d_4c95_7f2d) | 1);
     for _ in 0..4 { r.next(); }
@@ -509,7 +490,6 @@ pub fn leaving(seed: u64) -> Vec<String> {
     m.lines
 }
 
-/// Numbers that change again before and after they have come to rest.
 pub fn rapid(seed: u64) -> Vec<String> {
     let r = &mut Random(seed.wrapping_mul(0x2545_f491_4f6c_dd1d) | 1);
     for _ in 0..4 { r.next(); }
@@ -543,7 +523,6 @@ pub fn rapid(seed: u64) -> Vec<String> {
     m.lines
 }
 
-/// More slots and clips than there is room for, and the one pick that differs on purpose.
 pub fn crowded() -> Vec<String> {
     let at = |x: f32, y: f32| [x, y, 1.0, 1.0, 1.0].map(bits).join(" ");
     let rect = |key: u64, x: f32| { let r = [x, 10.0, x + 20.0, 30.0].map(bits).join(" "); format!("rect {key} {r} {r} 0 ff4080c0 {} 0 0", bits(0.0)) };
@@ -551,14 +530,11 @@ pub fn crowded() -> Vec<String> {
     let mut say = |lines: &[String]| out.extend(lines.iter().cloned());
     let words = |s: &str| s.to_owned();
     let settle = |exit: f32| format!("settle {} {}", bits(0.0), bits(exit));
-    // Slots beyond the limit, by themselves, in a part, and selected.
     say(&[words("sheet 9001 0"), words("build"), words("many_slots 100000 65000"), format!("slot 0 1 {}", at(5.0, 0.0)), words("set_slot 0"), rect(1, 0.0), words("many_slots 200000 600")]);
     say(&[words("part 50 1"), format!("slot 1 7 {}", at(0.0, 0.0)), words("select_slot 7"), rect(2, 40.0), words("end"), words("select_slot 100500"), rect(3, 80.0), words("select_slot 200599"), rect(4, 120.0), words("end")]);
     say(&[settle(0.3), words("digest"), words("areas"), words("state")]);
-    // New slots while others leave: those that leave go at once.
     say(&[words("build"), words("many_slots 101000 64000"), words("many_slots 300000 1400"), words("select_slot 300001"), rect(5, 0.0), words("select_slot 101000"), rect(3, 80.0), words("end"), settle(0.3), words("digest"), words("areas"), words("state")]);
     say(&[words("build"), words("many_slots 101000 63000"), words("end"), settle(0.3), format!("advance {}", bits(0.1)), words("digest"), words("areas"), words("state"), format!("advance {}", bits(0.5)), words("digest"), words("state")]);
-    // A part that was kept no longer fits.
     let part = |stamp: u32| { let mut p = vec![format!("part 60 {stamp}")]; for i in 0..8 { p.push(format!("slot {i} {} {}", 20 + i, at(i as f32, 0.0))); } p.extend([words("select_slot 21"), rect(9, 0.0), words("end")]); p };
     for many in [0, 65527, 65530, 65535] {
         if many == 0 { say(&[words("sheet 9002 0")]); }
@@ -566,23 +542,19 @@ pub fn crowded() -> Vec<String> {
         say(&part(1));
         say(&[words("end"), settle(0.0), words("digest"), words("state")]);
     }
-    // Among the slots that are there already it does fit.
     say(&[words("build"), words("many_slots 20 8"), words("many_slots 100000 65527")]);
     say(&part(1));
     say(&[words("end"), settle(0.0), words("digest"), words("state"), words("build"), words("many_slots 20 8"), words("many_slots 100000 65527")]);
     say(&part(1));
     say(&[words("end"), settle(0.0), words("digest"), words("state")]);
-    // Clips beyond the limit, and a mark that leaves and finds no room for its own.
     let cut = [0.0, 0.0, 500.0, 25.5].map(bits).join(" ");
     say(&[words("sheet 9003 0"), words("build"), format!("slot 0 1 {}", at(0.0, 0.0)), format!("slot 1 2 {}", at(0.0, 0.0)), format!("clip 0 {cut}"), words("set_slot 0"), words("set_clip 0"), rect(1, 0.0), words("hit 300 00000000 00000000 41f00000 41f00000 00000000 00000000 41f00000 41f00000"), words("set_slot 1"), rect(2, 40.0), words("end"), settle(1.0), words("digest"), words("areas"), words("state")]);
     say(&[words("build"), format!("slot 1 2 {}", at(0.0, 0.0)), words("many_clips 65535"), format!("clip 1 {cut}"), words("set_slot 1"), rect(2, 40.0), words("set_clip 1"), rect(3, 80.0), words("part 50 1"), rect(4, 90.0), words("end"), words("end"), settle(1.0), words("digest"), words("areas"), words("state"), format!("pick {} {}", bits(10.0), bits(12.0))]);
-    // A slot that another rides on moves after a pick. The Rust scene keeps its old grid and finds nothing.
     say(&[words("sheet 9004 0"), words("build"), format!("slot 0 1 {}", at(0.0, 0.0)), format!("ride 9 1 {}", at(0.0, 0.0)), words("select_slot 9"), format!("own 1 200 {} {} 0 0", bits(0.0), bits(0.0)), rect(1, 50.0), words("end"), settle(0.0)]);
     say(&[format!("pick {} {}", bits(60.0), bits(20.0)), format!("transform 1 {}", at(200.0, 0.0)), format!("ridden {} {}", bits(260.0), bits(20.0)), format!("ridden {} {}", bits(60.0), bits(20.0)), words("areas"), words("list")]);
     out
 }
 
-/// Keys and stamps made of values.
 pub fn keys() -> String {
     let mut out = String::new();
     let r = &mut Random(77);
@@ -590,7 +562,6 @@ pub fn keys() -> String {
         writeln!(out, "text\t{text}\t{} {}", Key::of(text).0, Key(5).child(text).0).unwrap();
         for n in [0u32, 1, 77, u32::MAX] { writeln!(out, "pair\t{text}\t{n}\t{} {} {}", Key::of((text, n)).0, Key(u64::from(n)).child((text, n as usize)).0, Key::of((n as i32, text, n as u8, true)).0).unwrap(); }
     }
-    // Texts of every length from every place in a word of the digest.
     for len in 0..40 { for lead in [1u8, 3, 7] { let text = &"The quick brown fox jumps over 13 lazy \u{e5}l"[..len]; writeln!(out, "after\t{lead}\t{text}\t{}", Key::of((vec![0u8; usize::from(lead)], text)).0).unwrap(); } }
     for _ in 0..200 {
         let n = r.next() >> r.below(60);

@@ -1,4 +1,3 @@
-//! Controls, icons, pictures in boxes, and lines of text.
 use crate::{Random, bits};
 use scene_controls::{Availability, Kind, Toggle, chip, metrics, paint::{self, Live, Paint}, runtime::Measures};
 use scene_marks::*;
@@ -106,7 +105,6 @@ pub fn cases() -> String {
     out + &lines(r, &looks[0].0)
 }
 
-/// Lines through the real fonts. Glyphs are numbered anew in the order they are first seen.
 fn lines(r: &mut Random, tokens: &Tokens) -> String {
     let mut out = String::new();
     let system = scene_text::TextSystem::bundled_only();

@@ -93,7 +93,6 @@ pub fn cases() -> String {
             out.add("steps", &[mode(m), hex(c)], format!("{:?} {:?}", tokens.marks.steps(c), tokens.marks.steps_beside(c)));
         }
     }
-    // Every theme the app comes with, both ways, at three scales, with its own look.
     for (n, theme) in BuiltInTheme::all().iter().enumerate() {
         for m in [Mode::Dark, Mode::Light] {
             let made = Theme::overridden(theme.half(m).inputs, &theme.overrides(m));
@@ -116,7 +115,6 @@ pub fn cases() -> String {
             }
         }
     }
-    // Settings the user can make, out of range as well.
     for _ in 0..60 {
         let m = if r.below(2) == 0 { Mode::Dark } else { Mode::Light };
         let theme = &BuiltInTheme::all()[r.below(BuiltInTheme::all().len() as u64) as usize];
@@ -132,7 +130,6 @@ pub fn cases() -> String {
         let tokens = Tokens::resolve(&Theme::built_in(m).with_appearance(&a), Scale::ONE);
         out.add("appearance", &given, format!("{tokens:?} {:?}", tokens.number_transition()));
     }
-    // Themes of the user's own: most pass, some are refused by name.
     for i in 0..160 {
         let m = if i % 2 == 0 { Mode::Dark } else { Mode::Light };
         let base = ThemeInputs::reference(m);

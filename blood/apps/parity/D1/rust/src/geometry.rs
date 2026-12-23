@@ -1,10 +1,8 @@
-//! The small pure functions of the marks that no sheet reaches.
 use crate::{Random, bits};
 use scene_marks::*;
 use scene_style::*;
 use std::fmt::Write as _;
 
-/// Without the sign of 0: which of 0 and -0 is the smaller is left open by Rust itself.
 fn plus(r: Rect) -> Rect { Rect::new(r.x0 + 0.0, r.y0 + 0.0, r.x1 + 0.0, r.y1 + 0.0) }
 
 pub fn cases() -> String {

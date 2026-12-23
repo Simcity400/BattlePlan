@@ -9,11 +9,9 @@ HERE = Path(__file__).resolve().parent
 PKG = HERE.parents[2] / "pkg"
 SOURCES = [*sorted((PKG / "draw" / "style").glob("*.blood")), PKG / "draw" / "controls" / "metrics.blood", PKG / "draw" / "icons" / "icons.blood", PKG / "glyph" / "glyph.blood"]
 NUMBERS = {"f32", "f64", "bool", "u8", "u16", "u32", "u64", "i32", "str"}
-# Fields that only the Blood type has, and types Rust writes as a tuple or a bare list.
 EXTRA = {("Tokens", "spring")}
 TUPLES = {"ColourRoles", "Scale", "Seen"}
 LISTS = {"Span"}
-# What Rust calls the same type.
 NAMES = {"SwitchSize": "Switch", "ControlSize": "Control", "SegmentSize": "Segment", "IconButtonSize": "IconButton", "RowSize": "Row", "SliderSize": "Slider", "KeycapSize": "Keycap", "MenuSize": "Menu", "ChipSize": "Metrics", "PageMeasures": "Measures"}
 WANTED = ["TypeRole", "Option<bool>", "Vec<BuiltInTheme>", "SwitchSize", "ControlSize", "SegmentSize", "IconButtonSize", "RowSize", "SliderSize", "KeycapSize", "MenuSize", "ChipSize", "PageMeasures", "Part", "ColourRole", "ChromeStyle", "Vec<ColourRole>", "Option<str>", "Option<f32>", "[f32; 3]", "[f64; 3]", "[u32; 4]", "(f32, f32)", "Vec<Srgb8>", "Option<Spring>", "Option<Motion>", "Tokens", "Theme", "FamilyStyles", "Backdrop", "GlassRecipe", "GateReport", "Follower", "Hsv"]
 

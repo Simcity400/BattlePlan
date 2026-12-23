@@ -1,7 +1,5 @@
 folders = ["pkg/draw/style", "pkg/draw/marks", "pkg/draw/acts", "pkg/draw/text", "pkg/draw/icons", "pkg/draw/controls", "pkg/draw/card"]
 
-# One answer holds inputs and results: pure functions (style, controls, geometry, keys, motion, live), the two shaders, and
-# sheets that scripts build, change and leave (marks.in). The Rust side is blood/apps/parity/D1/rust.
 [[case]]
 name = "draw"
 kind = "marks"

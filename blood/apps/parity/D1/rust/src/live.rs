@@ -1,10 +1,8 @@
-//! The design source read while the app runs: the two files as they are, and with one thing changed at a time.
 use crate::{Random, bits};
 use scene_marks::Key;
 use scene_style::*;
 use std::fmt::Write as _;
 
-/// Where every value lies, and every member of a table with the comma that goes with it.
 #[derive(Default)]
 struct Spans { values: Vec<(usize, usize)>, members: Vec<(usize, usize)>, tables: Vec<usize> }
 fn space(t: &[u8], mut i: usize) -> usize { while t[i].is_ascii_whitespace() { i += 1; } i }
@@ -74,7 +72,6 @@ pub fn cases(tokens: &str, styles: &str) -> String {
             }
         };
         let changed = format!("{}{new}{}", &text[..from], &text[to..]);
-        // A table of a hundred lines would hide the case.
         if new.contains('\n') || new.contains('\t') { continue; }
         let answer = if file == 0 { answer(&changed, styles, false) } else { answer(tokens, &changed, false) };
         writeln!(out, "changed\t{file}\t{from}\t{to}\t{new}\t{answer}").unwrap();
