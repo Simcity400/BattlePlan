@@ -14,7 +14,6 @@ pub linear struct Campaign {
     pub lines: Vec<record.hour.Line>
     /// Unpacked sections that stay for as long as their page is shown.
     kept: record.hour.Kept
-    /// By run number.
     found: Vec<facts.all.Found>
     entries: Vec<(EntryKey, facts.all.Entry)>
 }
@@ -70,7 +69,7 @@ priv fn find_all(recording: record.file.Recording, shown: [facts.all.Dataset]) -
     found
 }
 priv fn find_in(recording: record.file.Recording, run: record.file.Run, wanted: [facts.all.Finding]) -> facts.all.Found needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
-    if wanted.is_empty() { return facts.all.Found { equipment_losses: .None } }
+    if wanted.is_empty() { return facts.all.Found { run: run.directory.run, equipment_losses: .None } }
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
     facts.all.find(recording, run, wanted, mut unpacker)?
@@ -116,7 +115,7 @@ priv fn Campaign.entry_made(campaign: Campaign, line: u64, stretch: u64, dataset
     match dataset {
         .ProductionLines => {
             if stretch == 0 { return .Lines(facts.production.LineTotals.nothing()) }
-            .Lines(campaign.line_totals(held, stretch) ?? facts.production.LineTotals.nothing())
+            campaign.line_totals(held, stretch)
         }
         .EquipmentLossesMonths { ledger, stack } => {
             if stretch == 0 { return .Losses(facts.land.LossEntry.first(first)) }
@@ -133,25 +132,28 @@ priv fn Campaign.entry_made(campaign: Campaign, line: u64, stretch: u64, dataset
 }
 priv fn Campaign.through(campaign: Campaign, run: u32) -> i32 { if campaign.recording.run(run) is .Some(held) { held.directory.through } else { std.i32.MIN } }
 
-/// The totals of the lines that a run goes on from. They pass only from a run to one that says it goes on from it.
-priv fn Campaign.line_totals(campaign: Campaign, line: record.hour.Line, stretch: u64) -> Option<facts.production.LineTotals> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
-    let join = line.joins[line.joins.find_index({ join => join.child == line.stretches[stretch].run })?]
-    if !join.carried || join.parent != line.stretches[stretch - 1].run { return .None }
-    let .Some(parent) = campaign.recording.run(join.parent) else { return .None }
-    let .Some(child) = campaign.recording.run(join.child) else { return .None }
+/// The totals of the lines that a run goes on from. They pass only from a run to one that says it goes on from it. `Nothing`:
+/// they were lost on the way, and no later run has them either.
+priv fn Campaign.line_totals(campaign: Campaign, line: record.hour.Line, stretch: u64) -> facts.all.Entry needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let none = facts.all.Entry.Lines(facts.production.LineTotals.nothing())
+    let .Some(found) = line.joins.find_index({ join => join.child == line.stretches[stretch].run }) else { return none }
+    let join = line.joins[found]
+    if !join.carried || join.parent != line.stretches[stretch - 1].run { return none }
+    let .Some(parent) = campaign.recording.run(join.parent) else { return .Nothing }
+    let .Some(child) = campaign.recording.run(join.child) else { return .Nothing }
     let seam = seam_of(parent.directory, child.directory, join)
-    if seam.handed < parent.directory.first || seam.handed > parent.directory.through { return .None }
-    let before = if campaign.entry(line.id, stretch - 1, .ProductionLines) is .Lines(totals) { totals } else { facts.production.LineTotals.nothing() }
+    if seam.handed < parent.directory.first || seam.handed > parent.directory.through { return .Nothing }
+    let .Lines(before) = campaign.entry(line.id, stretch - 1, .ProductionLines) else { return .Nothing }
     let wanted = facts.kit.wanted(facts.all.Dataset.ProductionLines.reads())
     let at = record.file.RunHour { run: join.parent, hour: seam.handed }
     let (tables, _) = facts.kit.read_tables(campaign.recording, campaign.kept, wanted, at)
-    if facts.production.lines_refused(tables) is .None { return .Some(before.handed_on(tables, true, seam)) }
+    if facts.production.lines_refused(tables) is .None { return .Lines(before.handed_on(tables, true, seam)) }
     // The lines could not be read in the last hour. What they had made is looked up in the last hour in which they could.
     let all_tables: Vec<u16> = [field.table for field in facts.production.lines_all_reads()]
     let whole = facts.kit.last_whole_hour(parent, all_tables, seam.handed.saturating_sub(1))
-    let .Some(hour) = whole else { return .Some(before.handed_on(facts.kit.Tables.nothing(wanted, seam.handed), false, seam)) }
+    let .Some(hour) = whole else { return .Lines(before.handed_on(facts.kit.Tables.nothing(wanted, seam.handed), false, seam)) }
     let (earlier, _) = facts.kit.read_tables(campaign.recording, campaign.kept, wanted, record.file.RunHour { run: join.parent, hour })
-    .Some(before.handed_on(earlier, false, seam))
+    .Lines(before.handed_on(earlier, false, seam))
 }
 
 /// The answers of several datasets at one hour of a line, or why no run answers for it. `out`: what the same datasets gave

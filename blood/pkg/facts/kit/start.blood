@@ -7,7 +7,7 @@ pub const CAMPAIGN_START: Field = CAMPAIGN.field("start")
 pub fn campaign_start(tables: Tables) -> Option<i32> needs { Content } {
     let campaign: view TableAt = tables.at(CAMPAIGN)
     if campaign.find(0, 0) is .Some(row) {
-        if campaign.number(CAMPAIGN_START, row) is .Some(start) && start >= std.i32.MIN.to_i64() && start <= std.i32.MAX.to_i64() { return .Some(start.to_i32()) }
+        if campaign.small_number(CAMPAIGN_START, row) is .Some(start) { return .Some(start) }
     }
     Content.first_hour()
 }

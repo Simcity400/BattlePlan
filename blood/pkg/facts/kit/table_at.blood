@@ -91,6 +91,11 @@ pub fn TableAt.number(table: TableAt, field: Field, row: u32) -> Option<i64> {
         _ => .None
     }
 }
+/// A number that has to fit into 32 bits, such as an hour. One that does not is taken as not recorded.
+pub fn TableAt.small_number(table: TableAt, field: Field, row: u32) -> Option<i32> {
+    let number = table.number(field, row)?
+    if number < std.i32.MIN.to_i64() || number > std.i32.MAX.to_i64() { .None } else { .Some(number.to_i32()) }
+}
 /// Whether the recorder wrote something about this cell, if only that the game had no value.
 pub fn TableAt.recorded(table: TableAt, field: Field, row: u32) -> bool {
     if table.planes.is_empty() { return false }

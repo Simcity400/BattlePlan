@@ -311,7 +311,7 @@ priv fn live_months(tables: facts.kit.Tables, held: [u32], ledger: Ledger, slots
             let book = book_of(headers.key(row))
             if !ledger.holds(book.kind) { continue }
             let .Some(army) = active.get_cloned(army_key(book.country, book.group)) else { continue }
-            if headers.number(MONTH_DATE, row) is .Some(date) { let _ = live.insert(month_key(army.slot, game.time.month_index(date.to_i32()))) }
+            if headers.small_number(MONTH_DATE, row) is .Some(date) { let _ = live.insert(month_key(army.slot, game.time.month_index(date))) }
         }
     }
     live

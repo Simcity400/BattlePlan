@@ -41,7 +41,7 @@ pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
 }
 
 /// The findings of one run. What is not there was not asked for.
-pub struct Found { pub equipment_losses: Option<facts.land.EquipmentLosses> }
+pub struct Found { pub run: u32, pub equipment_losses: Option<facts.land.EquipmentLosses> }
 @derive(Copy, Eq)
 pub enum Finding { EquipmentLosses }
 /// The findings that a dataset cannot do without.
@@ -63,7 +63,7 @@ pub fn find(on: record.file.Recording, run: record.file.Run, wanted: [Finding], 
         match finding { .EquipmentLosses => sweeps.push(.EquipmentLosses(Box.new(facts.land.LossSweep.new()))) }
     }
     facts.sweep.sweep(on, run, mut sweeps, mut unpacker)?
-    let found = Found { equipment_losses: .None }
+    let found = Found { run: run.directory.run, equipment_losses: .None }
     for sweep in move sweeps {
         match move sweep {
             .EquipmentLosses(boxed) => {
@@ -136,8 +136,8 @@ priv fn answer(tables: facts.kit.Tables, held: record.hour.Held, found: [Found],
 }
 /// The losses that were found in a run, if they were asked for.
 pub fn losses_of(found: [Found], run: u32) -> Option<view facts.land.EquipmentLosses> {
-    if run.to_u64() >= found.len() { return .None }
-    if found[run.to_u64()].equipment_losses is .Some(losses) { .Some(losses) } else { .None }
+    let .Some(at) = found.find_index({ held => held.run == run }) else { return .None }
+    if found[at].equipment_losses is .Some(losses) { .Some(losses) } else { .None }
 }
 
 /// The names of some rows of an answer.

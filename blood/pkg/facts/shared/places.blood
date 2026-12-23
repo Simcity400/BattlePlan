@@ -45,8 +45,7 @@ struct Places {
 priv fn text(bytes: [u8]) -> Option<str> { (try std.text.from_utf8_slice(bytes)).ok() }
 priv fn told(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Told {
     if !table.recorded(field, row) { return .NotRecorded }
-    let .Some(number) = table.number(field, row) else { return .Refused }
-    if number < std.i32.MIN.to_i64() || number > std.i32.MAX.to_i64() { .Refused } else { .Number(number.to_i32()) }
+    if table.small_number(field, row) is .Some(number) { .Number(number) } else { .Refused }
 }
 /// A text that is stored as a value that may be missing.
 priv fn told_text(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> Option<Vec<u8>> {

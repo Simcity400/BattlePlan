@@ -160,7 +160,7 @@ priv fn Reading.books(mut reading: Reading, tables: facts.kit.Tables, memory: Ar
             let dates: Vec<(u32, i32)> = []
             for row in rows[from..to] {
                 if !headers.holds(row) { continue }
-                if headers.number(MONTH_DATE, row) is .Some(date) { dates.push((headers.key(row).low.to_u32(), date.to_i32())) }
+                if headers.small_number(MONTH_DATE, row) is .Some(date) { dates.push((headers.key(row).low.to_u32(), date)) }
             }
             if book.kind == ENEMY_KIND { reading.enemy_book(tables, memory, army, book, dates) } else { reading.own_book(tables, memory, army, book, dates) }
         }
@@ -211,16 +211,16 @@ priv fn Reading.own_book(mut reading: Reading, tables: facts.kit.Tables, memory:
     let listed = entries_of(tables.at(facts.kit.COMBAT_LOG_EQUIPMENT), LISTED_DATE, LISTED_AMOUNT, first, last)
     let kept: Option<Vec<Entry>> = .None
     let reads: view facts.kit.TableAt = tables.at(facts.kit.SLICE_READS)
-    let read: Option<i64> = if reads.find(0, (facts.kit.COMBAT_LOG_EQUIPMENT.id.to_u64() << 32) | book.country.to_u64()) is .Some(row) { reads.number(READ_HOUR, row) } else { .None }
+    let read: Option<i32> = if reads.find(0, (facts.kit.COMBAT_LOG_EQUIPMENT.id.to_u64() << 32) | book.country.to_u64()) is .Some(row) { reads.small_number(READ_HOUR, row) } else { .None }
     for (_, date) in dates {
         let month = reading.month(army.slot, date)
         if reading.add_entries(tables, memory, army, month, listed, date) { continue }
         let .Some(hour) = read else { reading.not_known(month, .NoReadYet); continue }
-        if date.to_i64() > hour { reading.not_known(month, .AfterRead); continue }
+        if date > hour { reading.not_known(month, .AfterRead); continue }
         if kept is .None { kept = .Some(entries_of(tables.at(facts.kit.COMBAT_LOG_DROPPED), KEPT_DATE, KEPT_AMOUNT, first, last)) }
         if reading.add_entries(tables, memory, army, month, kept ?? [], date) { continue }
         let newer: u64 = 0
-        for (_, other) in dates { if other > date && other.to_i64() <= hour { newer += 1 } }
+        for (_, other) in dates { if other > date && other <= hour { newer += 1 } }
         if newer > 1 { reading.not_known(month, .NotKept) }
     }
 }
@@ -228,7 +228,7 @@ priv fn entries_of(table: facts.kit.TableAt, date: facts.kit.Field, amount: fact
     let entries: Vec<Entry> = []
     for row in table.between(first, last) {
         if !table.holds(row) { continue }
-        if table.number(date, row) is .Some(day) { entries.push(Entry { date: day.to_i32(), design: table.key(row).low.to_u32(), amount: table.number(amount, row) }) }
+        if table.small_number(date, row) is .Some(day) { entries.push(Entry { date: day, design: table.key(row).low.to_u32(), amount: table.number(amount, row) }) }
     }
     entries.sort_by_key { entry => entry.date }
     entries

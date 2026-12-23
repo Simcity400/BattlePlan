@@ -77,8 +77,7 @@ priv fn made_by(tables: facts.kit.Tables) -> Map<u64, Made> needs { facts.kit.Co
         if (output.number(ENDED, row) ?? 0) != 0 { continue }
         let key = output.key(row)
         let units = output.number(UNITS, row)
-        let told = output.number(SINCE, row) ?? tables.hour.to_i64()
-        let since = if told < std.i32.MIN.to_i64() || told > std.i32.MAX.to_i64() { tables.hour } else { told.to_i32() }
+        let since = output.small_number(SINCE, row) ?? tables.hour
         let whole_life = (start is .Some(first) && since <= first) || (output.number(OBSERVED, row) ?? 0) != 0
         let own = Made { units: game.number.Wide.from_i64(units ?? 0), since, whole_life, exact: units is .Some(_) && (output.number(EXACT, row) ?? 0) != 0 }
         let line = (key.high << 32) | (key.low >> 32)

@@ -25,7 +25,7 @@ pub trait Sweep {
 pub struct Stopped {}
 
 /// One column on its way through the run.
-priv struct Walk { table: u64, plane: u32, field: record.file.Field, changes: Changes, held: record.file.Plane }
+priv struct Walk { table: u64, rows: u64, plane: u32, field: record.file.Field, changes: Changes, held: record.file.Plane }
 
 /// Leads the sweeps through one run. One year of the run is unpacked at a time.
 pub fn sweep<S: Sweep>(recording: record.file.Recording, run: record.file.Run, mut sweeps: Vec<S>, mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
@@ -34,7 +34,7 @@ pub fn sweep<S: Sweep>(recording: record.file.Recording, run: record.file.Run, m
     let tables = facts.kit.wanted(fields)
     let (first, through) = (run.directory.first, run.directory.through)
     let past = Past.new(starting_tables(recording.container, run, tables, mut unpacker)?)
-    let walks = walks_of(run, tables)
+    let walks = walks_of(run, tables, past.tables)
     let standings = standings_of(run, tables)
     let next_standing: u64 = 0
     let hour = first
@@ -92,15 +92,16 @@ priv fn starting_tables(container: record.file.Container, run: record.file.Run, 
     starting
 }
 
-priv fn walks_of(run: record.file.Run, tables: [facts.kit.Wanted]) -> Vec<Walk> {
+priv fn walks_of(run: record.file.Run, tables: [facts.kit.Wanted], starting: facts.kit.Tables) -> Vec<Walk> {
     let walks: Vec<Walk> = []
     for table in 0..tables.len() {
         let .Some(directory) = run.directory.table(.Recorded(tables[table].table)) else { continue }
-        if directory.column(.Alive) is .Some(_) { walks.push(Walk { table, plane: ALIVE, field: .Alive, changes: Changes.none(.Number), held: record.file.Plane.with_capacity(.Number, 0) }) }
+        let rows = starting.held[table].keys.len()
+        if directory.column(.Alive) is .Some(_) { walks.push(Walk { table, rows, plane: ALIVE, field: .Alive, changes: Changes.none(.Number), held: record.file.Plane.with_capacity(.Number, 0) }) }
         for at in 0..tables[table].fields.len() {
             let field = tables[table].fields[at]
             if directory.column(.Value(field.column)) is .None { continue }
-            walks.push(Walk { table, plane: at.to_u32(), field: .Value(field.column), changes: Changes.none(field.kind()), held: record.file.Plane.with_capacity(field.kind(), 0) })
+            walks.push(Walk { table, rows, plane: at.to_u32(), field: .Value(field.column), changes: Changes.none(field.kind()), held: record.file.Plane.with_capacity(field.kind(), 0) })
         }
     }
     walks
@@ -131,7 +132,7 @@ priv fn read_year(container: record.file.Container, run: record.file.Run, tables
     }
     let sections = container.sections(move extents, mut unpacker)
     let places: Vec<u64> = [at for at in 0..walks.len()]
-    let heard = std.tasks.par_map(places) { at => try hear(sections, walks[at].changes.kind, lists[at], walks[at].held.clone()) }
+    let heard = std.tasks.par_map(places) { at => try hear(sections, walks[at].changes.kind, lists[at], walks[at].rows, walks[at].held.clone()) }
     let at: u64 = 0
     for result in move heard {
         let (changes, held) = (move result)?

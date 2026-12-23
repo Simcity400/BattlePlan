@@ -3,7 +3,7 @@ namespace facts.sweep
 
 /// A cell as it stands after a change. `number` is the reason of a missing one.
 @derive(Copy)
-struct Change { hour: i32, row: u32, state: record.file.State, number: i64, from: u32, length: u32 }
+struct Change { hour: i32, row: u32, state: record.file.State, number: i64, from: u64, length: u64 }
 
 struct Changes {
     kind: record.file.ColumnKind
@@ -19,12 +19,12 @@ const NOTHING_LEFT: i32 = std.i32.MAX
 /// The hour of the next change, or `NOTHING_LEFT`.
 @inline
 fn Changes.hour(changes: Changes) -> i32 { if changes.next < changes.list.len() { changes.list[changes.next].hour } else { NOTHING_LEFT } }
-fn Changes.bytes(changes: Changes, change: Change) -> [u8] from { changes } { changes.heap.view_of()[change.from.to_u64()..change.from.to_u64() + change.length.to_u64()] }
+fn Changes.bytes(changes: Changes, change: Change) -> [u8] from { changes } { changes.heap.view_of()[change.from..change.from + change.length] }
 
 priv fn Changes.add(mut changes: Changes, row: u64, hour: i32, state: record.file.State, number: i64, bytes: [u8]) {
-    let from = changes.heap.len().to_u32()
+    let from = changes.heap.len()
     changes.heap.push_bytes(bytes)
-    changes.list.push(Change { hour, row: row.to_u32(), state, number, from, length: bytes.len().to_u32() })
+    changes.list.push(Change { hour, row: row.to_u32(), state, number, from, length: bytes.len() })
 }
 
 /// Drops the changes that are taken and puts later ones behind the rest. Both are in the order of their hours, and none of
@@ -66,20 +66,22 @@ impl record.file.Watcher for Hearing {
 }
 priv fn record.file.Plane.bytes_if_any(plane: record.file.Plane, row: u64) -> [u8] from { plane } { if plane.kind == .Bytes { plane.bytes(row) } else { [] } }
 
-/// What a column's epochs in `list` tell, when it stood as `held` before them, and how it stands after them.
-fn hear(sections: record.file.Sections, kind: record.file.ColumnKind, list: record.file.EpochList, move held: record.file.Plane) -> (Changes, record.file.Plane) fails { record.file.Refused } {
+/// What a column's epochs in `list` tell, when it stood as `held` before them, and how it stands after them. `rows`: how
+/// many rows the table has keys for.
+fn hear(sections: record.file.Sections, kind: record.file.ColumnKind, list: record.file.EpochList, rows: u64, move held: record.file.Plane) -> (Changes, record.file.Plane) fails { record.file.Refused } {
     let hearing = Hearing { changes: Changes.none(kind), held: move held, in_order: true }
     for entry in list.entries {
         let last = sections.watch(entry, list.parts_of(entry), entry.last, record.file.EVERY_CHUNK, mut hearing)?
         hearing.held = move last
     }
     let Hearing { changes, held: after, in_order } = move hearing
+    for change in changes.list { if change.row.to_u64() >= rows { fail record.file.damaged("a table", "changes a row that has no key") } }
     if !in_order { changes.list = by_hour(changes.list) }
     (move changes, move after)
 }
 
 /// Sorts by hour and leaves the changes of one hour in the order in which they were heard. Hours are few and changes are many,
-/// so they are counted instead of compared.
+/// so they are counted instead of compared, unless there are fewer changes than hours.
 priv fn by_hour(list: [Change]) -> Vec<Change> {
     let (first, last) = (std.i32.MAX, std.i32.MIN)
     for change in list {
@@ -87,6 +89,11 @@ priv fn by_hour(list: [Change]) -> Vec<Change> {
         last = std.num.max(last, change.hour)
     }
     let hours = (last.to_i64() - first.to_i64()).to_u64() + 1
+    if hours / 16 > list.len() {
+        let few = list.to_vec()
+        few.sort_by_key { change => change.hour }
+        return few
+    }
     let places: Vec<u64> = [0u64 for _ in 0..hours + 1]
     for change in list { places[(change.hour.to_i64() - first.to_i64()).to_u64() + 1] += 1 }
     for at in 1..places.len() { places[at] = places[at] + places[at - 1] }

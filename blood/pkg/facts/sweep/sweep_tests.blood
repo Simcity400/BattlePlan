@@ -67,3 +67,8 @@ test "a sweep goes back over several hours, and what nobody needs is dropped" {
     assert past.at(facts.kit.PRODUCTION_LINES).number(NUMBER, 0) == .Some(102)
     past.go_to(103)
 }
+
+test "few changes far apart are sorted as well" {
+    let sorted = by_hour([change(2_000_000_000, 0, 1), change(-2_000_000_000, 0, 2), change(5, 0, 3)])
+    assert [held.number for held in sorted] == [2i64, 3, 1]
+}
