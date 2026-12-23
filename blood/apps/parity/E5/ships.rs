@@ -1,9 +1,13 @@
 //! What the Rust readers of ships, fleets, task forces, transports and sea battles make of a recorded run of the game.
-//! usage: ships GAME_EXE TRACE CAPTURES SEEDS RATE OUT
+//! usage: ships GAME_FILE TRACE CAPTURES SEEDS RATE OUT
+//!        ships made GAMES SEEDS RATE OUT            made-up sea battles, which go into `games` beside OUT
 //! OUT gets one line for each row, hour by hour, for the first CAPTURES hours that were read whole. Then all of it is read
 //! again SEEDS times from the last hour's memory with one word in RATE changed or taken away.
 //! Standard error names every read that the trace cannot answer: the hour, counted from 0, the address and the length.
-//! `mod pages` and `mod trace` are those of the crate trace-replay.
+//! `mod pages` and `mod trace` are those of the crate trace-replay, `naval_details_fixtures` that of collector-naval-details.
+mod made;
+#[allow(dead_code)]
+mod naval_details_fixtures;
 mod pages;
 mod trace;
 
@@ -18,7 +22,7 @@ use std::{collections::HashMap, error::Error, io::Write as _};
 use trace::{MORE, Reader, Replayed};
 
 /// One value of a line. Nothing is `-`, a refusal `!why`, bytes are `x` and hexadecimal digits.
-trait Put { fn put(&self, out: &mut String); }
+pub trait Put { fn put(&self, out: &mut String); }
 macro_rules! whole { ($($of:ty),*) => { $(impl Put for $of { fn put(&self, out: &mut String) { out.push_str(&format!(" {self}")) } })* } }
 whole!(u8, u16, i16, u32, i32, u64, i64, usize);
 impl Put for bool { fn put(&self, out: &mut String) { u8::from(*self).put(out) } }
@@ -90,7 +94,7 @@ fn span(names: &[u8], span: Option<cname_group_member::Span>) -> Option<Text<'_>
 // ---- memory with damage ----
 
 /// The memory of `inner` in which some words have changed, always the same ones for a seed. With an odd seed some are gone.
-struct Damaged<'a> { inner: &'a Replayed, seed: u64, rate: u64 }
+struct Damaged<'a, M> { inner: &'a M, seed: u64, rate: u64 }
 
 fn mixed(word: u64, seed: u64) -> u64 {
     let mut h = word ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
@@ -99,7 +103,7 @@ fn mixed(word: u64, seed: u64) -> u64 {
     h ^ (h >> 31)
 }
 
-impl Memory for Damaged<'_> {
+impl<M: Memory> Memory for Damaged<'_, M> {
     fn copy(&self, address: usize, to: &mut [u8]) -> bool {
         if to.is_empty() { return true }
         let (from, end) = (address as u64, (address as u64).wrapping_add(to.len() as u64));
@@ -583,8 +587,37 @@ fn speeds<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
 
 // ---- the run ----
 
+/// Every reader of the battles over made-up games, and over each again with damage.
+fn made_games(games: u64, seeds: u64, rate: u64, out: &str) -> Result<(), Box<dyn Error>> {
+    let accepts = |made: &made::Made| {
+        let mut text = String::new();
+        battles(made, naval_details_fixtures::IMAGE, naval_details_fixtures::STATE, &mut text);
+        text.contains("combats 3 90\n") && text.contains("details 3 90\n")
+    };
+    let (mut text, mut file) = (String::new(), games.to_le_bytes().to_vec());
+    for game in 0..games {
+        let mut base = made::game(game + 1);
+        base.learns = true;
+        if !accepts(&base) {
+            battles(&base, naval_details_fixtures::IMAGE, naval_details_fixtures::STATE, &mut text);
+            return Err(text.lines().filter(|line| line.contains(" !")).take(5).collect::<Vec<_>>().join("\n").into());
+        }
+        let base = made::settled(base);
+        let made = if game % 4 == 0 { base } else { made::filled(&base, game + 1, |made| battles(made, naval_details_fixtures::IMAGE, naval_details_fixtures::STATE, &mut String::new())) };
+        made::write(&made, &mut file);
+        for seed in 0..=seeds {
+            line!(&mut text, if seed == 0 { "hour" } else { "seed" }, if seed == 0 { game } else { game * 1000 + seed });
+            battles(&Damaged { inner: &made, seed, rate }, naval_details_fixtures::IMAGE, naval_details_fixtures::STATE, &mut text);
+        }
+    }
+    std::fs::write(std::path::Path::new(out).with_file_name("games"), file)?;
+    std::fs::write(out, text)?;
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [what, games, seeds, rate, out] = &args[..] && what == "made" { return made_games(games.parse()?, seeds.parse()?, rate.parse()?, out) }
     let [exe, trace, captures, seeds, rate, out] = &args[..] else { return Err("usage: ships GAME_EXE TRACE CAPTURES SEEDS RATE OUT".into()) };
     let (captures, seeds, rate): (u32, u64, u64) = (captures.parse()?, seeds.parse()?, rate.parse()?);
     let mut to = std::io::BufWriter::new(std::fs::File::create(out)?);
@@ -604,7 +637,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         while let Some(more) = next.take_if(|step| step.kind == MORE) { memory.apply(&more); next = reader.next()?; }
         if step.kind != Kind::GateClosed as u32 || step.what != 1 { continue }
         let state = step.long(0) as usize;
-        let mut text = format!("hour {}\n", step.hour);
+        let mut text = format!("hour {}\nupdated {}\n", step.hour, u8::from(engine_sites::postern_1_20_2()));
         hour(&Damaged { inner: &memory, seed: 0, rate }, base, state, step.hour, &mut kept, &mut text);
         to.write_all(text.as_bytes())?;
         for (address, len) in std::mem::take(&mut memory.told.borrow_mut().holes) { holes.insert((done, address, len)); }

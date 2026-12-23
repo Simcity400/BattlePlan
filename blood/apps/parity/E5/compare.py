@@ -3,8 +3,9 @@ game, and over the same memory with changed and missing words.
 
     python tools/cargo.py --local build --release -p trace-replay       (in the checkout RECORDER)
     python blood/apps/parity/E5/compare.py OUT GAME_FILE TRACE CAPTURES [--recorder DIR] [--seeds N] [--rate N] [--ship]
+    python blood/apps/parity/E5/compare.py OUT made GAMES [the same]
 
-GAME_FILE is the game's program, which is only read. TRACE is a packed trace of the recorder of unit Z6 and CAPTURES how many of
+`made` compares over GAMES made-up games with sea battles, which no recorded run holds yet. GAME_FILE is the game's program, which is only read. TRACE is a packed trace of the recorder of unit Z6 and CAPTURES how many of
 its hours are compared. RECORDER is a checkout with that recorder (branch blood/Z6-recorder), this one if left out. OUT gets the
 programs and both sides' answers. `--ship` builds the Blood side as it is shipped, `--only rust|blood` runs one side.
 """
@@ -21,9 +22,7 @@ here = Path(__file__).resolve().parent
 root = here.parents[3]
 options = argparse.ArgumentParser()
 options.add_argument("out", type=Path)
-options.add_argument("game")
-options.add_argument("trace")
-options.add_argument("captures")
+options.add_argument("what", nargs="+", help="GAME_FILE TRACE CAPTURES, or: made GAMES")
 options.add_argument("--recorder", type=Path, default=root)
 options.add_argument("--seeds", default="0")
 options.add_argument("--rate", default="20000")
@@ -33,7 +32,9 @@ options.add_argument("--built", type=Path, help="the Blood side, built already")
 options = options.parse_args()
 out = options.out.resolve()
 out.mkdir(parents=True, exist_ok=True)
-CRATES = sorted(set(re.findall(r"\b(engine_\w+)::", (here / "ships.rs").read_text(encoding="utf-8")))) + ["zstd"]
+FIXTURES = root / "crates" / "collector-naval-details" / "src" / "naval_details_fixtures.rs"
+SOURCES = [here / "ships.rs", here / "made.rs", FIXTURES]
+CRATES = sorted({crate for path in SOURCES for crate in re.findall(r"\b(engine_\w+)::", path.read_text(encoding="utf-8"))}) + ["zstd"]
 
 
 def newest(folder, name, hint):
@@ -50,7 +51,13 @@ def rust():
     replay = options.recorder / "crates" / "trace-replay" / "src"
     for name in ("pages.rs", "trace.rs"):
         shutil.copyfile(replay / name, out / name)
-    shutil.copyfile(here / "ships.rs", out / "ships.rs")
+    for path in SOURCES:
+        text = path.read_text(encoding="utf-8")
+        # These names exist only in test builds of the crate. The program takes their numbers from the source.
+        for module, name in (("creference_registry", "OVERFLOW_DISTANCE"), ("cnaval_combat", "OBSERVED_REFERENCE_TYPE")):
+            source = (root / "crates" / "engine-native" / "src" / f"{module}.rs").read_text(encoding="utf-8")
+            text = text.replace(f"engine_native::{module}::{name}", re.search(rf"const {name}: \w+ = (\w+);", source).group(1))
+        (out / path.name).write_text(text, encoding="utf-8")
     hint = "\n".join(path.read_text(encoding="utf-8", errors="replace") for path in build.glob("trace-replay/*/out/*.d"))
     arguments = [f"-Ldependency={folder.as_posix()}" for folder in build.glob("*/*/out")]
     for crate in CRATES:
@@ -132,7 +139,7 @@ def agree():
 def run(program, side):
     # An old answer must never stand for a new one.
     (out / f"ships.{side}").unlink(missing_ok=True)
-    said = subprocess.run([str(program), options.game, options.trace, options.captures, options.seeds, options.rate, (out / f"ships.{side}").as_posix()], stderr=subprocess.PIPE)
+    said = subprocess.run([str(program), *options.what, options.seeds, options.rate, (out / f"ships.{side}").as_posix()], stderr=subprocess.PIPE)
     (out / f"holes.{side}").write_bytes(said.stderr)
     count = said.stderr.count(b"\n")
     print(f"{side}: exit {said.returncode}, reads that the trace cannot answer: {count}")
