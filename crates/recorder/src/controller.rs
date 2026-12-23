@@ -14,7 +14,7 @@ pub use recorder_platform::games::{
 };
 
 pub use crate::recording::{
-    CaptureOutcome, Control, Omission, Refusal, SetAside, Stage, Stop, Undiscarded,
+    CaptureOutcome, Control, NotContinued, Omission, Refusal, SetAside, Stage, Stop, Undiscarded,
     UnloadObservation, Waiting, WaitingCampaign, WaitingLock, WaitingName, WaitingNames,
     end_abandoned_sessions, lock_waiting, session_folders, waiting_campaigns, waiting_folder,
 };
@@ -150,6 +150,10 @@ impl Probe {
         )
     }
 
+    pub fn at_the_main_menu(&self) -> bool {
+        matches!(engine_native_air::command_inputs::in_game_idler(&ProcessMemory(&self.process.handle), self.base), Ok(None))
+    }
+
     pub fn country(&self) -> Result<Option<LocalCountry>, &'static str> {
         if self.process.handle.signaled().unwrap_or(true) {
             return Ok(None);
@@ -221,6 +225,10 @@ pub enum Trouble {
     UserFolder,
     Stopped,
     NotStarted,
+}
+
+pub fn game_left(error: &str) -> bool {
+    [crate::recording::LEFT_WHILE_CHECKING, crate::recording::LEFT_BEFORE_A_CAMPAIGN].contains(&error)
 }
 
 pub fn tries_again(error: &str, started: bool) -> bool {

@@ -631,7 +631,7 @@ fn a_2160p_video_over_the_memory_budget_is_refused_by_name_before_it_draws_or_st
 
     let settings = Settings { export_backend: app_state::settings::ExportBackend::MediaFoundation, ..Settings::default() };
     std::fs::write(config.join("settings.json"), serde_json::to_vec(&app_state::document::Stored(settings)).unwrap()).unwrap();
-    for (size, workers) in [("3840x1870", 1), ("3840x1872", 0)] {
+    for (size, workers) in [("3840x1868", 1), ("3840x1870", 0)] {
         let args = command(&["export", "--recording", &path_text, "--target", "map", "--from-hour", "10", "--to-hour", "12", "--size", size, "--data", &data_text, "--out", &out_text]);
         let mut lab = Lab { device: None, worker: Some(worker()), devices: 0, workers: 0 };
         let stopped = app_shell::export::command(&args, &mut lab, &mut Hashes::default()).err().expect("this test has no graphics device");

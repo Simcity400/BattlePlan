@@ -170,6 +170,19 @@ impl Campaign {
     }
 
     #[cfg(windows)]
+    pub fn journal(&self, session: &Path, branch: u64, hours: Range<i32>, start: &replay_recording::identity::SessionStart) {
+        let mut start = start.clone();
+        start.identity.verification = Verification::Verified { launcher: start.identity.roster(), memory: start.identity.roster() };
+        let mut records = dashboard_base::test_fixtures::records(branch, hours.map(|hour| DecodedFrame { branch, ..frame(hour) }).collect());
+        let Record::BranchStart(began) = &mut records[1] else {
+            unreachable!("a capture's branch starts after its session")
+        };
+        began.session = start.id;
+        records[0] = Record::SessionStart(start);
+        replay_live::fixtures::write_journal(&session.join(CAMPAIGN), 0, CAMPAIGN.as_bytes(), &[records], true).expect("the collector's journal is written");
+    }
+
+    #[cfg(windows)]
     pub fn spool(&self, output: &Path, hours: impl IntoIterator<Item = i32>, finished: bool) -> std::path::PathBuf {
         self.spool_in(output, "session-1", hours, finished, None)
     }
@@ -257,15 +270,19 @@ fn frame(hour: i32) -> DecodedFrame {
 }
 
 pub fn command(root: &Path) -> Command {
-    let elsewhere = root.join("elsewhere");
-    std::fs::create_dir_all(&elsewhere).unwrap();
     let mut command = Command::new(super::battleplan());
     command.env("BATTLEPLAN_CLI_SHIM", "1");
+    apart(&mut command, root);
+    command
+}
+
+pub fn apart(command: &mut Command, root: &Path) {
+    let elsewhere = root.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
     command.env_remove("BATTLEPLAN_GAME_DIR").env_remove("BATTLEPLAN_USER_DIR");
     for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
         command.env(name, &elsewhere);
     }
-    command
 }
 
 pub fn envelope(output: &Output) -> Value {

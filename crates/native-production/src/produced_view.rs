@@ -582,7 +582,7 @@ fn root_total(w: &Widget, options: &Options) -> Option<u32> {
 }
 
 fn totals_kept(w: &Widget, options: &Options, slice: &Slice, hour: i32) -> Result<(), String> {
-    if root_total(w, options).is_none() {
+    if root_total(w, options).is_none() || options.choice(PERIOD.name) != TOTAL {
         return Ok(());
     }
     let Some(values) = slice.window.values_at(hour) else { return Ok(()) };

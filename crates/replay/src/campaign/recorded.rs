@@ -21,11 +21,12 @@ use replay_recording::{
 use std::{
     collections::BTreeMap,
     io,
+    ops::RangeInclusive,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-pub use recording::{Cell, Changed, Field, Scalar, read_on_the_calling_thread, release_scratch};
+pub use recording::{Cell, Changed, Field, Scalar, read_on_the_calling_thread, release_scratch, says_unreadable};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Which {
@@ -64,11 +65,16 @@ impl std::fmt::Display for NotSaved {
 
 impl std::error::Error for NotSaved {}
 
-pub fn is_development_build(error: &io::Error) -> bool {
-    error
-        .get_ref()
-        .and_then(|inner| inner.downcast_ref::<recording_format::Refused>())
-        .is_some_and(|refused| matches!(refused, recording_format::Refused::DevelopmentBuild | recording_format::Refused::OlderFormat { .. }))
+fn refused_by_format(error: &io::Error) -> Option<&recording_format::Refused> {
+    error.get_ref()?.downcast_ref()
+}
+
+pub fn read_failed(error: &io::Error) -> bool {
+    matches!(refused_by_format(error), Some(recording_format::Refused::Superseded { .. })) || error.kind() != io::ErrorKind::InvalidData
+}
+
+pub fn holds_nothing_yet(error: &io::Error) -> bool {
+    matches!(refused_by_format(error), Some(recording_format::Refused::NoRevision))
 }
 
 struct Upto {
@@ -91,6 +97,7 @@ impl ReadAt for Upto {
 
 fn refusal(refused: Refusal) -> io::Error {
     match refused {
+        Refusal::Refused { name: recording::UNREADABLE, detail } => io::Error::other(detail.to_string()),
         Refusal::Refused { name, detail } => io::Error::new(io::ErrorKind::InvalidData, format!("{name}: {detail}")),
         Refusal::Gap(gap) => io::Error::other(format!("hours {} to {} are a gap: {}", gap.first, gap.last, gap.reason)),
         Refusal::Outside { first, last } => io::Error::other(format!("the hour lies outside hours {first} to {last}")),
@@ -210,17 +217,17 @@ impl Recorded {
             Which::Saved => newest.saved.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, NotSaved))?,
         };
         let (primary, known_saved) = if recording.revision() == revision && file.len().ok() == Some(revision.length) {
-            let primary = Reader::source_from_file(recording).map_err(|refused| io::Error::new(io::ErrorKind::InvalidData, refused))?;
+            let primary = Reader::source_from_file(recording).map_err(|refused| refusal(refused.into()))?;
             (primary, Some(newest.saved))
         } else {
             drop(recording);
             let held: Arc<dyn ReadAt + Send + Sync> = Arc::new(Upto { file, length: revision.length });
-            let primary = Reader::open_source(held).map_err(|refused| io::Error::new(io::ErrorKind::InvalidData, refused))?;
+            let primary = Reader::open_source(held).map_err(|refused| refusal(refused.into()))?;
             (primary, None)
         };
         let mut recorded = Self::read_in(primary, newest.campaign.clone().unwrap_or_default(), threads, newest.damaged_roots, known_saved, overlays)?;
         if recorded.revision != revision {
-            return Err(invalid_static("the recording changed while it was opened"));
+            return Err(io::Error::new(io::ErrorKind::ResourceBusy, "the recording changed while it was opened"));
         }
         recorded.path = Some(path.to_path_buf());
         Ok((recorded, newest))
@@ -273,7 +280,11 @@ impl Recorded {
     }
 
     pub fn from_bytes(bytes: Vec<u8>, campaign_id: Vec<u8>) -> io::Result<Self> {
-        let primary = Reader::open_source(Arc::new(bytes)).map_err(|refused| io::Error::new(io::ErrorKind::InvalidData, refused))?;
+        Self::from_source(Arc::new(bytes), campaign_id)
+    }
+
+    pub fn from_source(file: Arc<dyn ReadAt + Send + Sync>, campaign_id: Vec<u8>) -> io::Result<Self> {
+        let primary = Reader::open_source(file).map_err(|refused| refusal(refused.into()))?;
         Self::read_in(primary, campaign_id, Threads::Global, 0, None, |_| Vec::new())
     }
 
@@ -324,7 +335,7 @@ impl Recorded {
                 continue;
             }
             let alone = Choices { parents: BTreeMap::from([(run.id, None)]) };
-            let line = reader.line(BranchId::from(run.id.0), &alone).map_err(|refused| io::Error::new(io::ErrorKind::InvalidData, refused))?;
+            let line = reader.line(BranchId::from(run.id.0), &alone).map_err(|refused| refusal(refused.into()))?;
             lines.insert(run.id.0, line);
             index.push(Span { branch: entry.branch, run: run.id, epoch: entry.epoch, first_hour: run.first, last_hour: run.last });
         }
@@ -531,6 +542,15 @@ impl Recorded {
         Ok((replay_data::scope::records(self.capture_mode, table) && self.reader.run_holds(span.run, id)).then_some((line, id)))
     }
 
+    pub fn hours_with_rows(&self, span: &Span, table: TableId) -> io::Result<Vec<RangeInclusive<Hour>>> {
+        let Some((line, id)) = self.held(span, table)? else { return Ok(Vec::new()) };
+        let mut batch = self.reader.batch(&self.generation);
+        let standings = batch.standings(line, id, span.first_hour..=span.last_hour);
+        let standings = batch.run(None).take(standings).map_err(refusal)?;
+        let held = |run: &&recording::StandingRun| matches!(run.stood, recording::Stood::Held { standing: recording::Standing::Complete | recording::Standing::Truncated { .. }, .. });
+        Ok(standings.runs.iter().filter(held).map(|run| run.first..=run.last).collect())
+    }
+
     pub fn log_keys(&self, span: &Span, table: TableId, mut seen: impl FnMut(recording::Key)) -> io::Result<()> {
         const PAGE: u64 = 4_096;
         let Some((line, id)) = self.held(span, table)? else { return Ok(()) };
@@ -558,7 +578,10 @@ impl Recorded {
             let mut batch = self.reader.batch(&self.generation);
             let (start, moves) = (batch.column(&at(first), column, recording::Keys::All), batch.moves(&at(first), &at(last), column));
             let mut answers = batch.run(None);
-            let start = answers.take(start).map_err(refusal)?;
+            let start = match answers.take(start) {
+                Err(Refusal::Refused { name: recording::NO_SUCH_COLUMN, .. }) => return Ok(()),
+                start => start.map_err(refusal)?,
+            };
             match answers.take(moves).map_err(refusal)? {
                 recording::Moves::Set(moves) => {
                     start.values.iter().for_each(|(_, cell)| seen(&cell));

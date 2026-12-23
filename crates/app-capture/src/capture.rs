@@ -9,7 +9,7 @@ use crate::Shot;
 pub const EXPORT_MEMORY_BUDGET_BYTES: u64 = 1_000_000_000;
 pub const EXPORT_HEADROOM_BYTES: u64 = 64_000_000;
 pub const UHD_4K_SIZE: [u32; 2] = [3840, 2160];
-pub const MEDIA_FOUNDATION_4K_BYTES: u64 = 509_000_000;
+pub const MEDIA_FOUNDATION_4K_BYTES: u64 = 510_000_000;
 pub(crate) const FFMPEG_4K_BYTES: u64 = 881_500_000;
 pub(crate) const SCENE_RENDERER_4K_BYTES: u64 = 34_825_248;
 pub const RGBA8_4K_TIGHT_BYTES: u64 = 33_177_600;

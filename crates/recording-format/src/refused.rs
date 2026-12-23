@@ -46,7 +46,7 @@ impl Refused {
             Refused::NoRevision => "no whole revision",
             Refused::Damaged { .. } => "damaged recording",
             Refused::Codec { .. } => "codec not in this build",
-            Refused::Io { .. } => "recording unreadable",
+            Refused::Io { .. } => recording_index::UNREADABLE,
             Refused::Superseded { .. } => "revision rewritten",
         }
     }

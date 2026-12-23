@@ -109,7 +109,7 @@ pub(crate) fn unreadable(error: &io::Error) -> Refused {
     if error.kind() == io::ErrorKind::InvalidData {
         return Refused::new("damaged", format!("The recording is damaged: {error}"));
     }
-    Refused::new("unreadable", format!("The recording could not be read: {error}"))
+    Refused::new(crate::UNREADABLE, format!("The recording could not be read: {error}"))
 }
 
 impl Reader {
@@ -222,7 +222,7 @@ impl Reader {
         if let Some(keys) = self.inner.cached_keys(run, table) {
             return Ok(keys);
         }
-        self.inner.keys(run, table).map_err(|error| crate::Refusal::refused("unreadable", error.to_string()))
+        self.inner.keys(run, table).map_err(|error| unreadable(&error).into())
     }
 
     pub fn line(&self, branch: BranchId, choices: &Choices) -> Result<Line, Refused> {
