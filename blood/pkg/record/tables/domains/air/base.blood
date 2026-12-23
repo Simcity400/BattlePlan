@@ -1,0 +1,86 @@
+/// The air wings.
+namespace record.tables.domains.air
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct AirWingRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub owner: u32
+    pub air_base: u64
+    pub base_override: u64
+    pub country_override: i32
+    pub planes: i32
+    pub mission_mask: u32
+    pub mission_region: Option<u32>
+    pub base_range_raw: i64
+    pub ace: u64
+    pub mission_active: u8
+    pub eligibility_veto: u8
+    pub eligibility_counter: i32
+    pub eligibility_limit: i32
+    pub attached_orders_group: Option<u64>
+    pub pool_ordinal: u32
+    @record.rows.Row(nested: true) pub name: record.rows.Recorded<Option<Vec<u8>>>
+    pub pool_subunit: record.rows.Recorded<Option<u32>>
+    @record.rows.Row(nested: true) pub raid_reference: record.rows.Recorded<Option<AirWingRaidReference>>
+    pub strategic_bombing_raw: record.rows.Recorded<Option<i64>>
+    pub acquired_manpower: record.rows.Recorded<Option<i32>>
+    pub exile_country: record.rows.Recorded<Option<i32>>
+    @record.rows.Row(nested: true) pub replacement_setting: record.rows.Recorded<Option<u8>>
+    pub map_flags: record.rows.Recorded<Option<u32>>
+    pub fuel_base_raw: record.rows.Recorded<Option<i64>>
+    pub fuel_current_type: record.rows.Recorded<Option<i32>>
+    pub fuel_effective_aircraft: record.rows.Recorded<Option<i32>>
+    pub fuel_context_mode: record.rows.Recorded<Option<u32>>
+    pub fuel_capacity_class: record.rows.Recorded<Option<i32>>
+    pub fuel_override_resolved: record.rows.Recorded<Option<u32>>
+}
+
+@derive(Eq, Copy)
+pub struct AirWingRaidReference {
+    pub raw: u64
+    pub resolves: bool
+}
+
+@derive(Eq, Copy)
+pub struct AirWingFuelInputs {
+    pub base_fuel: Option<i64>
+    pub current_type: Option<i32>
+    pub effective_aircraft: Option<i32>
+    pub context_mode: Option<u8>
+    pub capacity_class: Option<i32>
+    pub override_resolved: Option<bool>
+}
+
+priv fn needed<T: std.Copy>(cell: record.rows.Recorded<T>, name: str) -> T fails { game.Refused } {
+    let .Value(value) = cell else { fail game.Refused { why: "$name not recorded" } }
+    value
+}
+
+/// What the wing's fuel use is worked out from.
+pub fn AirWingRow.fuel_inputs(row: AirWingRow) -> AirWingFuelInputs fails { game.Refused } {
+    let base_fuel = needed(row.fuel_base_raw, "AirWings.fuel_base_raw")?
+    let current_type = needed(row.fuel_current_type, "AirWings.fuel_current_type")?
+    let effective_aircraft = needed(row.fuel_effective_aircraft, "AirWings.fuel_effective_aircraft")?
+    let mode = needed(row.fuel_context_mode, "AirWings.fuel_context_mode")?
+    if (mode ?? 0) < 0 || (mode ?? 0) > 255 { fail game.Refused { why: "Air fuel context is outside its stored byte" } }
+    let capacity_class = needed(row.fuel_capacity_class, "AirWings.fuel_capacity_class")?
+    let resolved = needed(row.fuel_override_resolved, "AirWings.fuel_override_resolved")?
+    if (resolved ?? 0) != 0 && resolved != .Some(1) { fail game.Refused { why: "Air fuel override liveness is outside its native boolean domain" } }
+    AirWingFuelInputs {
+        base_fuel, current_type, effective_aircraft, capacity_class
+        context_mode: if mode is .Some(own) { .Some(own.to_u8()) } else { .None }
+        override_resolved: if resolved is .Some(own) { .Some(own == 1) } else { .None }
+    }
+}
+
+/// Three answers stand in `map_flags`, each as a bit that says it is known and a bit that is the answer.
+priv fn map_flag(row: AirWingRow, bit: u64) -> Option<bool> {
+    let .Value(.Some(flags)) = row.map_flags else { return .None }
+    let own = flags.to_u64() >> bit
+    if own & 1 == 0 { .None } else { .Some(own & 2 != 0) }
+}
+
+pub fn AirWingRow.training_stop(row: AirWingRow) -> Option<bool> { map_flag(row, 0) }
+pub fn AirWingRow.attachment_coverage(row: AirWingRow) -> Option<bool> { map_flag(row, 2) }
+pub fn AirWingRow.assigned_to_raid(row: AirWingRow) -> Option<bool> { map_flag(row, 4) }

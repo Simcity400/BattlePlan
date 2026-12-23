@@ -1,0 +1,71 @@
+/// What air forces lost, their daily rosters, and bombed buildings.
+namespace record.tables.domains.air
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.domains.air.check_air_loss_event)
+pub struct AirLossEventRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub game_hour: i32
+    pub country: u32
+    @record.rows.Row(name: "region") pub area: u32
+    pub native_cause: u32
+    pub family_base: u32
+    pub credited_enemy: bool
+    pub amount_raw: i64
+    pub opponent: Option<u32>
+    pub daily_slot: u32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct AirDailyRosterRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub eligible: bool
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.domains.air.check_building_bombing_damage)
+pub struct BuildingBombingDamageRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub game_hour: i32
+    pub attacker: Option<u32>
+    pub victim: u32
+    pub state: u32
+    pub province: Option<u32>
+    pub building_type: u32
+    pub native_cause: u32
+    pub cause: BuildingBombingDamageCause
+    pub amount_raw: i64
+    pub credited_raw: i64
+}
+
+/// What damaged a building from the air, or without it.
+@derive(Copy, Eq, std.arena.Ordinal, record.rows.Cell)
+@record.rows.Cell(kind: .U8, refusal: "unsupported building bombing damage cause")
+pub enum BuildingBombingDamageCause { Unknown, AirMission, AirNaval, LandCombat, Scripted, Weekly, ProgramTeardown, AbortDismantle }
+
+pub fn BuildingBombingDamageCause.as_str(cause: BuildingBombingDamageCause) -> str {
+    match cause {
+        .Unknown => "unknown"
+        .AirMission => "air_mission"
+        .AirNaval => "air_naval"
+        .LandCombat => "land_combat"
+        .Scripted => "scripted"
+        .Weekly => "weekly"
+        .ProgramTeardown => "program_teardown"
+        .AbortDismantle => "abort_dismantle"
+    }
+}
+
+priv fn check_air_loss_event(row: AirLossEventRow) fails { record.Invalid } {
+    let known = false
+    for base in game.values.native.air_loss.FAMILY_BASES { if base == row.family_base { known = true } }
+    if !known || row.family_base.to_u64() + row.native_cause.to_u64() >= game.values.native.air_history.FIELD_COUNT.to_u64() || row.amount_raw == 0
+        || row.daily_slot >= game.values.native.air_history.DAILY_WINDOW_CAPACITY {
+        fail record.Invalid { why: "invalid air loss family, cause, amount or daily slot" }
+    }
+}
+
+priv fn check_building_bombing_damage(row: BuildingBombingDamageRow) fails { record.Invalid } {
+    if row.amount_raw == 0 { fail record.Invalid { why: "building bombing damage must be nonzero" } }
+}
