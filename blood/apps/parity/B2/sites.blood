@@ -1,0 +1,193 @@
+/// What the site locator says about a build. `oracle/sites.rs` writes the same with the Rust one.
+namespace parity_b2
+
+priv const BASE: u64 = 0x140000000
+/// A live image lies elsewhere than its file says.
+priv const LIVE: u64 = 0x7ff612340000
+
+fn hexadecimal(value: u64) -> str {
+    let text = "0x"
+    let shift: u64 = 64
+    let begun = false
+    while shift > 0 {
+        shift -= 4
+        let digit = (value >> shift) & 15
+        if digit != 0 || begun || shift == 0 {
+            text.push("0123456789abcdef"[digit..digit + 1])
+            begun = true
+        }
+    }
+    text
+}
+fn hex(bytes: [u8]) -> str {
+    let text = ""
+    for byte in bytes { text.push(hexadecimal(0x100 + byte.to_u64())[3..]) }
+    text
+}
+priv fn refused(withheld: exe.Withheld) -> str { "! $withheld" }
+priv fn address(found: Result<u64, exe.Withheld>) -> str {
+    match found { .Ok(at) => hexadecimal(at), .Err(withheld) => refused(withheld) }
+}
+/// As Rust prints an `Option<Rva>`.
+priv fn site_text(site: Option<exe.Rva>) -> str { if site is .Some(site) { "Some(Rva(${site.at}))" } else { "None" } }
+
+priv fn overview(mut out: str, title: str, located: exe.sites.Located) {
+    let s = located.summary()
+    out.push("$title: functions ${s.functions_found}/${s.functions} keys ${s.keys_verified}/${s.keys} withheld ${s.code_withheld} ${s.vtables_withheld} ${s.data_withheld} checked ${s.layout_checked} verified ${s.layout_verified}\n")
+    if (try located.layouts()) is .Err(withheld) { out.push("$withheld\n") } else { out.push("layouts ok\n") }
+    for (site, withheld) in located.withheld() { out.push("withheld ${hexadecimal(site.at)} $withheld\n") }
+}
+
+priv fn code_text(code: exe.sites.Code) -> str {
+    let line = "${hexadecimal(code.address)} ${hexadecimal(code.function)} ${hexadecimal(code.end)} ${code.is_alternate}"
+    for count in [1u64, 5, 16, 32] {
+        line.push(" ")
+        line.push(match (try code.original(count)) { .Ok(bytes) => hex(bytes), .Err(withheld) => refused(withheld) })
+    }
+    line.push(" ")
+    line.push(match (try code.sentinel(14)) { .Ok(bytes) => hex(bytes), .Err(withheld) => refused(withheld) })
+    line
+}
+priv fn hook_text(site: exe.Rva) -> str needs { exe.sites.Sites } {
+    match (try exe.sites.hook(site)) { .Ok(code) => hexadecimal(code.address), .Err(withheld) => refused(withheld) }
+}
+priv fn classified(address: u64, candidates: [exe.Rva]) -> str needs { exe.sites.Sites } {
+    match (try exe.sites.Sites.classify(address, candidates)) { .Ok(site) => site_text(site), .Err(withheld) => refused(withheld) }
+}
+
+/// Everything the lookups answer for one key and for the places beside it.
+priv fn details(mut out: str, keys: [u64]) needs { exe.sites.Sites } {
+    for index in 0..keys.len() {
+        let key = keys[index]
+        let site = exe.Rva { at: key }
+        let found = try exe.sites.Sites.resolve(site)
+        out.push("${hexadecimal(key)} ${exe.sites.name(site)} at ${address(found)} code ")
+        out.push(match (try exe.sites.Sites.code(site)) { .Ok(code) => code_text(code), .Err(withheld) => refused(withheld) })
+        out.push(" hook ${hook_text(site)}\n")
+        for beside in [key + 1, key + 7, key - 1, key + 0x400] {
+            let place = exe.Rva { at: beside }
+            out.push(" ${hexadecimal(beside)} ${address(try exe.sites.Sites.resolve(place))} ${hook_text(place)}\n")
+        }
+        if found is .Ok(at) {
+            for place in [at, at + 3, at - 2, at + 0x90] {
+                let back = if exe.sites.Sites.site_at(place) is .Some(site) { hexadecimal(site.at) } else { "-" }
+                let near: Vec<exe.Rva> = [exe.Rva { at: keys[i] } for i in index..std.num.min(index + 12, keys.len())]
+                let one = classified(place, near.view_of()[..1])
+                let all = classified(place, near)
+                let _ = exe.sites.Sites.take_taint()
+                let which = exe.sites.which(place, near)
+                let taint = exe.sites.Sites.take_taint()
+                out.push(" ${hexadecimal(place)} $back $one $all ${site_text(which)} ${site_text(taint)}\n")
+            }
+        }
+        let _ = exe.sites.at(site)
+        let taint = exe.sites.Sites.take_taint()
+        let needed = if (try exe.sites.require([site, exe.Rva { at: key + 1 }, exe.Rva { at: 5 }])) is .Err(withheld) { refused(withheld) } else { "ok" }
+        out.push(" taint ${site_text(taint)} require $needed\n")
+    }
+    for odd in [0u64, 1, 0xffffffff, 0x100000000, std.u64.MAX] {
+        let site = exe.Rva { at: odd }
+        out.push("${hexadecimal(odd)} ${exe.sites.name(site)} ${address(try exe.sites.Sites.resolve(site))}\n")
+    }
+}
+
+/// A running game made of its file, with bytes that cannot be read from `hole` to `hole_end`.
+layer exe.sites.Source.Laid(laid: view Vec<u8>, move hole: u64, move hole_end: u64): exe.sites.Source {
+    fn copy(rva: u64, mut to: [u8]) -> bool {
+        if rva + to.len() > laid.len() || (rva < hole_end && hole < rva + to.len()) { return false }
+        sys.bytes.copy(mut to, laid.view_of()[rva..rva + to.len()])
+        true
+    }
+}
+
+priv fn u32_at(bytes: [u8], at: u64) -> u64 { std.bytes.load_u32_le(bytes, at).to_u64() }
+priv struct Row { size: u64, rva: u64, raw_size: u64, raw: u64, is_read_only_data: bool }
+priv fn rows(file: [u8]) -> Vec<Row> {
+    let pe = u32_at(file, 0x3c)
+    let table = pe + 24 + (u32_at(file, pe + 20) & 0xffff)
+    let rows: Vec<Row> = []
+    for index in 0..u32_at(file, pe + 4) >> 16 {
+        let at = table + 40 * index
+        rows.push(Row { size: u32_at(file, at + 8), rva: u32_at(file, at + 12), raw_size: u32_at(file, at + 16), raw: u32_at(file, at + 20), is_read_only_data: file[at..at + 6] == b".rdata"[..] })
+    }
+    rows
+}
+priv fn running(file: [u8], rows: [Row]) -> Vec<u8> {
+    let laid = std.bytes.Bytes.zeroed(u32_at(file, u32_at(file, 0x3c) + 80))
+    sys.bytes.copy(mut laid.slice_mut(0, 0x400), file[..0x400])
+    for row in rows {
+        let count = std.num.min(row.size, row.raw_size)
+        sys.bytes.copy(mut laid.slice_mut(row.rva, row.rva + count), file[row.raw..row.raw + count])
+    }
+    // Pointers of a loaded image count from where it lies.
+    for row in rows {
+        if !row.is_read_only_data { continue }
+        let at = row.rva
+        while at < row.rva + row.size - 7 {
+            let value = std.bytes.load_u64_le(laid, at)
+            if value >= BASE && value < BASE + laid.len() { laid.put_u64_le(at, value - BASE + LIVE) }
+            at += 8
+        }
+    }
+    laid.into_vec()
+}
+
+priv fn located_with_change(file: [u8], identity: [u8; 32], at: u64, flip: u8) -> exe.sites.Located fails { exe.Withheld } {
+    let changed = file.to_vec()
+    changed[at] = changed[at] ^ flip
+    exe.sites.Located.from_file(changed, identity, BASE)?
+}
+
+/// `keys` are the sites of the Rust tables, and `plan` holds (section, place, flip) for one changed byte each.
+pub fn sites(file: [u8], keys: [u64], plan: [Vec<u64>]) -> str fails { exe.Withheld } {
+    let identity = exe.build.Identity.of(file).sha256
+    let out = "== ${file.len()} ${hex(identity)}\n"
+    let laid = exe.sites.FileImage.new(file, BASE)?
+    provide { exe.sites.Source.File(laid) } {
+        overview(mut out, "without a name, trusted", exe.sites.Located.locate(laid.image(), true))
+        overview(mut out, "without a name, by witnesses", exe.sites.Located.locate(laid.image(), false))
+    }
+    let located = exe.sites.Located.from_file(file, identity, BASE)?
+    overview(mut out, "this build", located)
+    for (site, live) in located.moved() { out.push("moved ${hexadecimal(site.at)} ${hexadecimal(live.to_u64())}\n") }
+    let words = exe.sites.FixedWords.Unknown
+    provide { exe.sites.Sites.Installed(located, words) } {
+        out.push("postern ${exe.sites.Sites.is_postern_1_20_2()} after ${exe.sites.after_strength(0x100)} stats ${exe.sites.stat_count()} ")
+        let stats: Vec<str> = ["${exe.sites.stat_index(i)}" for i in 0u64..82]
+        let native: Vec<str> = ["${exe.sites.native_stat_index(i)}" for i in 0u64..82]
+        out.push("[${std.text.join(stats, ", ")}] [${std.text.join(native, ", ")}]\n")
+        details(mut out, keys)
+    }
+
+    let rows = rows(file)
+    let game = running(file, rows)
+    let read_only: u64 = 0
+    for row in rows { if row.is_read_only_data { read_only = row.rva } }
+    for (hole, end) in [(0u64, 0u64), (0x1000, 0x1001), (read_only + 0x5000, read_only + 0x5001), (game.len() - 1, game.len())] {
+        provide { exe.sites.Source.Laid(game, hole, end) } {
+            let image = exe.sites.Image.running(LIVE)?
+            overview(mut out, "running with a hole at ${hexadecimal(hole)}", exe.sites.Located.locate_build(image, identity))
+        }
+    }
+    for change in plan {
+        let row = rows[change[0]]
+        let at = row.raw + change[1] % row.raw_size
+        overview(mut out, "changed at ${hexadecimal(at)}", located_with_change(file, identity, at, change[2].to_u8())?)
+    }
+    let index: u64 = 0
+    while index < keys.len() {
+        if (try located.code(exe.Rva { at: keys[index] })) is .Ok(site) {
+            let rva = site.function + (site.end - site.function) / 2 - BASE
+            for row in rows {
+                if rva < row.rva || rva >= row.rva + row.size { continue }
+                overview(mut out, "changed in the function of ${hexadecimal(keys[index])}", located_with_change(file, identity, rva - row.rva + row.raw, 0x11)?)
+            }
+        }
+        index += 97
+    }
+    for length in [0u64, 1, 0x40, 0x3ff, 0x1000, file.len() / 2, file.len() - 1] {
+        let answer = if (try exe.sites.FileImage.new(file[..length], BASE)) is .Err(withheld) { refused(withheld) } else { "ok" }
+        out.push("cut to $length: $answer\n")
+    }
+    out
+}

@@ -1,8 +1,12 @@
+/// `adjacency_rules.txt`: who may pass a strait or a canal.
 namespace content.map.adjacency_rules
 
 @derive(Eq)
 pub struct AdjacencyRule {
     pub name: str
+    /// The name's bytes, by which `adjacencies.csv` names it.
+    pub identity: Vec<u8>
+    /// What contesting countries, enemies, friends and neutrals may move through.
     pub permissions: [u8; 4]
     pub required_provinces: Vec<u32>
     pub is_disabled: Vec<content.parser.Item>
@@ -34,6 +38,195 @@ pub const NAVY: u8 = 2
 
 pub const SUBMARINE: u8 = 4
 
-pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Vec<AdjacencyRule> needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn find(rules: [AdjacencyRule], name: str) -> Option<view AdjacencyRule> from { rules, name } { sys.missing() }
-pub fn AdjacencyRule.permits(adjacency_rule: AdjacencyRule, verdict: Option<Verdict>, bit: u8) -> bool { sys.missing() }
+pub const ARMY: u8 = 1
+pub const TRADE: u8 = 8
+
+/// Whether those with this standing may pass; `bit` is one of `ARMY`, `NAVY`, `SUBMARINE` and `TRADE`.
+pub fn AdjacencyRule.permits(adjacency_rule: AdjacencyRule, verdict: Option<Verdict>, bit: u8) -> bool {
+    let .Some(verdict) = verdict else { return false }
+    let at: u64 = match verdict { .Contested => 0, .Enemy => 1, .Friend => 2, .Neutral => 3 }
+    adjacency_rule.permissions[at] & bit != 0
+}
+pub fn find(rules: [AdjacencyRule], name: str) -> Option<view AdjacencyRule> from { rules } {
+    for at in 0..rules.len() { if rules[at].name == name { return .Some(rules[at]) } }
+    .None
+}
+
+priv fn last(items: [content.parser.Item], key: str) -> Option<view content.parser.Value> from { items } {
+    let at = items.len()
+    while at > 0 {
+        at -= 1
+        if items[at].keyword_is(key) { return .Some(items[at].value) }
+    }
+    .None
+}
+
+priv fn permissions(value: content.parser.Value, what: str) -> u8 fails { content.Failure } {
+    let bits: u8 = 15
+    for item in content.fields.block(value, what)? {
+        let bit: u8 = if item.keyword_is("army") { ARMY } else if item.keyword_is("navy") { NAVY } else if item.keyword_is("submarine") { SUBMARINE } else if item.keyword_is("trade") { TRADE } else {
+            fail content.Failure.content("$what has unknown permission ${if item.key is .Some(key) { content.escape_ascii(key) } else { "" }}")
+        }
+        bits = if content.fields.boolean(item.value, what)? { bits | bit } else { bits & ~bit }
+    }
+    bits
+}
+priv fn trigger(value: content.parser.Value, what: str) -> Vec<content.parser.Item> fails { content.Failure } {
+    let .Some(items) = value.items() else { fail content.Failure.content("$what is not a block") }
+    items.to_vec()
+}
+
+priv fn empty_rule(bits: u8) -> AdjacencyRule {
+    AdjacencyRule { name: "", identity: [], permissions: [bits, bits, bits, bits], required_provinces: [], is_disabled: [], disabled_reason: .Ok([]), is_enemy: [], is_friend: [], is_neutral: [], unsupported: .None, icon: .Ok(.None) }
+}
+/// The rule of a block. One that cannot be read lets nobody pass and says why.
+priv fn rule(items: [content.parser.Item]) -> AdjacencyRule {
+    let identity: Vec<u8> = []
+    if last(items, "name") is .Some(value) && value.read_string() is .Some(said) { identity = said }
+    let escaped = content.escape_ascii(identity)
+    let (name, held) = try { (std.text.from_utf8_slice(identity)?, true) } catch { std.Malformed {} => (escaped.clone(), false) }
+    let made = empty_rule(0)
+    if !held {
+        made.unsupported = .Some("its name $escaped is not UTF-8, which the port's text cannot hold")
+    } else {
+        let told1 = try read_rule(items, name)
+        match told1 { .Ok(read) => made = read, .Err(failure) => made.unsupported = .Some(failure.why.clone()) }
+    }
+    let told2 = try icon(items, name)
+    match told2 { .Ok(placed) => made.icon = .Ok(placed), .Err(failure) => made.icon = .Err(failure.why.clone()) }
+    made.name = name
+    made.identity = identity
+    made
+}
+priv fn icon(items: [content.parser.Item], name: str) -> Option<IconPlacement> fails { content.Failure } {
+    let what = "adjacency_rule ${game.text.quoted(name)}"
+    let .Some(value) = last(items, "icon") else { return .None }
+    let .Some(scalar) = value.scalar() else { fail content.Failure.content("$what icon is not a scalar") }
+    let province = content.parser.scan_i32(scalar).stored() ?? -1
+    if province < 0 { fail content.Failure.content("$what icon is not a province id") }
+    let offset: [f32; 3] = [0.0, 0.0, 0.0]
+    if last(items, "offset") is .Some(said) {
+        let numbers: Vec<f32> = []
+        for item in content.fields.block(said, "$what offset")? {
+            if item.key is .Some(_) { fail content.Failure.content("$what offset holds a keyed entry") }
+            numbers.push(content.fields.number(item.value, "$what offset")?)
+        }
+        if numbers.len() != 3 { fail content.Failure.content("$what offset holds ${numbers.len()} numbers, not 3") }
+        offset = [numbers[0], numbers[1], numbers[2]]
+    }
+    .Some(IconPlacement { province: province.to_u32(), offset })
+}
+priv fn read_rule(items: [content.parser.Item], name: str) -> AdjacencyRule fails { content.Failure } {
+    let made = empty_rule(15)
+    for item in items {
+        let .Some(keyword) = item.keyword() else { continue }
+        let key = content.parser.lower(keyword)
+        let what = "adjacency_rule ${game.text.quoted(name)} ${content.escape_ascii(key)}"
+        if item.keyword_is("contested") {
+            made.permissions[0] = permissions(item.value, what)?
+        } else if item.keyword_is("enemy") {
+            made.permissions[1] = permissions(item.value, what)?
+        } else if item.keyword_is("friend") {
+            made.permissions[2] = permissions(item.value, what)?
+        } else if item.keyword_is("neutral") {
+            made.permissions[3] = permissions(item.value, what)?
+        } else if item.keyword_is("required_provinces") {
+            made.required_provinces = content.fields.scalar_list(item.value, what)?
+        } else if item.keyword_is("is_disabled") {
+            let read = trigger(item.value, what)?
+            let reason = try disabled_reason(read, what)
+            made.disabled_reason = match reason { .Ok(key) => .Ok(key), .Err(refused) => .Err(refused.why.clone()) }
+            read.retain { own => !own.keyword_is("tooltip") && !own.keyword_is("not_tooltip") }
+            made.is_disabled = read
+        } else if item.keyword_is("is_enemy") {
+            made.is_enemy = trigger(item.value, what)?
+        } else if item.keyword_is("is_friend") {
+            made.is_friend = trigger(item.value, what)?
+        } else if item.keyword_is("is_neutral") {
+            made.is_neutral = trigger(item.value, what)?
+        }
+    }
+    made
+}
+/// The key of the text that says why nobody passes: the game's own for the trigger that failed.
+priv fn disabled_reason(items: [content.parser.Item], what: str) -> Vec<u8> fails { content.Refused } {
+    if reason_key(items, "not_tooltip", what)? is .Some(key) { return key }
+    let key = reason_key(items, "tooltip", what)? ?? []
+    if !key.is_empty() { key.push_str("_NOT") }
+    key
+}
+priv fn reason_key(items: [content.parser.Item], name: str, what: str) -> Option<Vec<u8>> fails { content.Refused } {
+    let .Some(value) = last(items, name) else { return .None }
+    let .Some(key) = value.read_string() else { fail content.Refused { why: "$what $name is not a plain localisation key, which the port does not read" } }
+    .Some(key)
+}
+
+/// Where in the file a field stands.
+@derive(Copy)
+priv enum Node { File, Rule, Permissions, DisabledTrigger, TriggerBody, BoundLocalization, Trigger(content.script.trigger_grammar.Node) }
+
+priv fn mismatch(key: [u8]) -> str { "field ${content.escape_ascii(key)} has another shape than its reader takes, so the game reads the rest of the file out of step with this reader" }
+
+priv fn shape(words: content.script.Vocabulary, mut shaper: content.script.trigger_grammar.Shaper, node: Node, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match node {
+        .File => {
+            if !field.fresh { return .Unsettled("the adjacency rules hold an entry without a key and value, which the game's file loop reads out of step with this reader") }
+            if !field.keyword_is("adjacency_rule") { return .One }
+            if field.opens() { .Object(.Rule) } else { .Unsettled("an adjacency_rule is not a block: the game reads the fields after it as the rule's, which this reader cannot follow") }
+        }
+        .Rule => {
+            if !field.fresh { return .Unsettled("an entry without a key, so the game reads the rest of the file out of step with this reader") }
+            let read: content.script.native.Shape<Node> = match field.word() {
+                "name" | "icon" => return if field.opens() { .Unsettled(mismatch(field.key.text)) } else { .One }
+                "contested" | "enemy" | "friend" | "neutral" => .Object(.Permissions)
+                "required_provinces" | "offset" => .List
+                "is_disabled" => .Object(.DisabledTrigger)
+                "is_enemy" | "is_friend" | "is_neutral" => .Object(.TriggerBody)
+                _ => return .Skip
+            }
+            if field.opens() { read } else { .Unsettled(mismatch(field.key.text)) }
+        }
+        .Permissions => if !field.fresh || field.opens() { .Unsettled(mismatch(field.key.text)) } else { .One }
+        .DisabledTrigger => if field.keyword_is("tooltip") || field.keyword_is("not_tooltip") { .ObjectIfOpen(.BoundLocalization) } else { trigger_shape(words, mut shaper, .Trigger, field) }
+        .TriggerBody => trigger_shape(words, mut shaper, .Trigger, field)
+        .BoundLocalization => if field.keyword_is("localization_key") { .One } else { .ObjectIfOpen(.BoundLocalization) }
+        .Trigger(inner) => trigger_shape(words, mut shaper, inner, field)
+    }
+}
+priv fn trigger_shape(words: content.script.Vocabulary, mut shaper: content.script.trigger_grammar.Shaper, node: content.script.trigger_grammar.Node, field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    if words.registries is .Err(withheld) { return .Unsettled("$withheld") }
+    shaper.shape(node, field).map({ own => Node.Trigger(own) })
+}
+
+pub fn parse(words: content.script.Vocabulary, input: [u8], names: Option<view content.script.key_names.KeyNames>) -> Vec<AdjacencyRule> fails { content.Failure } {
+    let shaper = content.script.trigger_grammar.Shaper.new(words, names)
+    let read = content.script.native.read(words, input, .KeepMark, .Persistent(Node.File), .None, { node, field => shape(words, mut shaper, node, field) })
+    if read.unsettled is .Some(cause) { fail content.Failure.content(cause.text()) }
+    let rules: Vec<AdjacencyRule> = []
+    for item in read.items {
+        if !item.keyword_is("adjacency_rule") { continue }
+        let .Some(fields) = item.value.items() else { fail content.Failure.content("an adjacency_rule is not a block: the game reads the fields after it as the rule's, which this reader cannot follow") }
+        for field in fields {
+            if !field.keyword_is("required_provinces") && !field.keyword_is("offset") { continue }
+            let .Some(entries) = field.value.items() else { continue }
+            for entry in entries {
+                if entry.kind != .Open { continue }
+                let name = if last(fields, "name") is .Some(value) && value.scalar() is .Some(said) { content.escape_ascii(said) } else { "" }
+                fail content.Failure.content("adjacency_rule $name: ${if field.key is .Some(key) { mismatch(key) } else { mismatch([]) }}")
+            }
+        }
+        rules.push(rule(fields))
+    }
+    rules
+}
+
+/// The path of a file that the map must name.
+pub fn map_file(files: content.script.terrain.DefaultMap, key: str) -> str fails { content.Failure } {
+    files.file(key) catch { content.Failure { .. } => fail content.Failure.content("map/default.map names no $key; the game would load none, which is not supported") }
+}
+pub fn read(layers: content.layers.Layers, words: content.script.Vocabulary, names: content.script.key_names.KeyNames) -> Vec<AdjacencyRule> needs { content.Reading } fails { content.Failure } { read_map(layers, words, content.map.terrain.read_default_map(layers)?, names)? }
+pub fn read_map(layers: content.layers.Layers, words: content.script.Vocabulary, files: content.script.terrain.DefaultMap, names: content.script.key_names.KeyNames) -> Vec<AdjacencyRule> needs { content.Reading } fails { content.Failure } {
+    let path = map_file(files, "adjacency_rules")?
+    let bytes = layers.read(path) catch { failure => fail content.map.movement.within(failure, path) }
+    parse(words, bytes, .Some(names)) catch { content.Failure { why, .. } => fail content.Failure.content("$path: $why") }
+}

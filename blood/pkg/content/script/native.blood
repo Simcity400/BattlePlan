@@ -105,7 +105,7 @@ pub struct Lexed {
 
 pub fn lex(bytes: [u8], mode: Mode) -> Lexed { sys.missing() }
 pub fn untraced<S>(field: Field) -> Shape<S> { sys.missing() }
-pub fn read<S>(bytes: [u8], mode: Mode, top: Top<S>, names: Option<content.script.key_names.KeyNames>, dispatch: (S, Field) -> Shape<S>) -> Read { sys.missing() }
+pub fn read<S>(bytes: [u8], mode: Mode, top: Top<S>, names: Option<view content.script.key_names.KeyNames>, dispatch: (S, Field) -> Shape<S>) -> Read { sys.missing() }
 pub fn Token.quoted(token: Token) -> bool { sys.missing() }
 pub fn Token.is_end(token: Token) -> bool { sys.missing() }
 pub fn Token.ends_block(token: Token) -> bool { sys.missing() }

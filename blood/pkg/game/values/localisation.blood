@@ -1,0 +1,20 @@
+/// The game's texts, as the parts that only look them up see them.
+namespace game.values.localisation
+
+/// A name in a text and what stands for it.
+@derive(Eq)
+pub struct Argument { pub name: str, pub text: str }
+
+/// What a text came to when its deferred names were left alone: the finished text, or why there is none.
+@derive(Eq)
+pub enum Filled { Done(str), Refused(str), Deferred(u64) }
+
+pub trait Lookup {
+    fn defines(texts: Self, key: str) -> bool
+    /// Why the texts do not give this key, although they know it.
+    fn withheld(texts: Self, key: str) -> Option<str>
+    fn is_empty(texts: Self) -> bool
+    fn localise(texts: Self, key: [u8]) -> str fails { game.Refused }
+    /// `Deferred(n)`: the text needs the n-th of `deferred`, which the caller has not worked out yet.
+    fn localise_texts(texts: Self, key: [u8], arguments: [Argument], deferred: [str]) -> Filled
+}

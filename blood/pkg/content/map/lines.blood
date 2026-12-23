@@ -1,0 +1,68 @@
+/// The straight lines along which the game measures the way from one province to the next.
+namespace content.map.lines
+
+/// The pixels from `a` to `b`, at most `capacity`, until `point` says no.
+@overflow(wrap)
+pub fn native_line(a: [i32; 2], b: [i32; 2], capacity: u64, point: ([i32; 2]) -> bool) {
+    let steep = wrapping_abs(b[0] - a[0]) < wrapping_abs(b[1] - a[1])
+    let (from, to) = if steep { ([a[1], a[0]], [b[1], b[0]]) } else { (a, b) }
+    if from[0] > to[0] {
+        let first = from
+        from = to
+        to = first
+    }
+    let dx = to[0] - from[0]
+    let dy = wrapping_abs(to[1] - from[1])
+    let step: i32 = if from[1] < to[1] { 1 } else { -1 }
+    let y = from[1]
+    let error: i32 = 0
+    let taken: u64 = 0
+    for x in from[0]..=to[0] {
+        if taken == capacity || !point(if steep { [y, x] } else { [x, y] }) { return }
+        taken += 1
+        error += dy
+        if error * 2 >= dx {
+            y += step
+            error -= dx
+        }
+    }
+}
+
+/// `b` moved once around the map if that is nearer to `a`.
+@overflow(wrap)
+pub fn unwrap_towards(a: [i32; 2], b: [i32; 2], width: i32) -> [i32; 2] {
+    if wrapping_abs(b[0] - a[0]) > width / 2 { [b[0] + (if a[0] < width / 2 { -width } else { width }), b[1]] } else { b }
+}
+
+/// The pixels from the middle of one province over the crossing to the middle of the other.
+pub fn route_points(a: [i32; 2], b: [i32; 2], crossing: [i32; 2], width: u64, height: u64, mut points: Vec<[i32; 2]>) fails { content.Failure } {
+    let capacity = width + height
+    points.clear()
+    native_line(a, crossing, capacity) { point =>
+        points.push(point)
+        true
+    }
+    if points.is_empty() { fail content.Failure.content("movement line has no source point") }
+    // The line may run either way; the crossing itself comes with the second line.
+    if points[0] == crossing { points.swap(0, points.len() - 1) }
+    points.truncate(points.len() - 1)
+    native_line(crossing, unwrap_towards(a, b, width.to_i32()), capacity) { point =>
+        points.push(point)
+        true
+    }
+    if points.len() > capacity { fail content.Failure.content("movement line exceeds native capacity") }
+}
+
+@overflow(wrap)
+pub fn midpoint(a: [i32; 2], b: [i32; 2], width: i32) -> [i32; 2] {
+    let x = if wrapping_abs(b[0] - a[0]) > width / 2 && b[0] > width / 2 { b[0] - width } else { b[0] }
+    [(x + a[0]) / 2, (b[1] + a[1]) / 2]
+}
+
+/// The sum of a way's costs as a distance; a sum the game's number cannot hold gives its largest.
+@overflow(wrap)
+pub fn native_distance_scale(sum: i64) -> i64 { if sum.to_u64() + 0x7fff_ffff_ffff_fffe <= 0xffff_ffff_ffff_fffc { sum * 100_000 / 300_000 } else { 0xffff_ffff } }
+
+/// As Rust's `wrapping_abs`: the least number stays itself.
+@overflow(wrap)
+pub fn wrapping_abs(x: i32) -> i32 { if x < 0 { -x } else { x } }

@@ -1,3 +1,23 @@
+/// The names of the continents.
 namespace content.map.continents
 
-pub fn names(input: [u8]) -> Vec<str> fails { content.Failure } { sys.missing() }
+/// The names in small letters, in the order that `definition.csv` counts them in from 1.
+pub fn names(words: content.script.Vocabulary, input: [u8]) -> Vec<str> fails { content.Failure } {
+    let read = content.script.native.read(words, input, .KeepMark, .File(0u8), .None, { _, field => if field.keyword_is("continents") { .RawList } else { .Skip } })
+    if read.unsettled is .Some(cause) { fail content.Failure.content("the continent file: ${cause.text()}") }
+    let names: Vec<str> = []
+    let any = false
+    for item in read.items {
+        if !item.keyword_is("continents") { continue }
+        any = true
+        let .Some(entries) = item.value.items() else { continue }
+        for entry in entries {
+            let said = entry.value.c_str() catch { refused => fail content.Failure.content("the continent file: ${refused.why()}") }
+            let name = std.text.ascii_lower_str(said)
+            if name.is_empty() || names.contains(name) { fail content.Failure.content("the continent file has an empty or duplicate continent") }
+            names.push(name)
+        }
+    }
+    if !any { fail content.Failure.content("the continent file has no continents list") }
+    names
+}
