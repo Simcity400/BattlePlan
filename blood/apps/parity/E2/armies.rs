@@ -15,6 +15,7 @@ use engine_native::{
     save_allocation_counters,
 };
 use engine_executable::modifier_keys;
+use engine_native_parts::cgame_date_layout;
 use engine_native_memory::{Memory, cpdx_array::Array, walk::{Buffer, Outcome}};
 use engine_trace::format::Kind;
 use std::{collections::HashMap, error::Error, io::Write as _};
@@ -245,6 +246,28 @@ fn commanders(memory: &Replayed, base: usize, state: usize, seed: u64) -> HashMa
         }
         for pointer in mine { if seed % 16 != 4 || draw(200) != 0 { put(&mut made, memory, pointer + corders_group_member::HOST_OFFSET + corders_group_member::ORDER_CACHE_DIRTY, &[1]) } }
     }
+    // Leaders on their way, and headquarters that still have to form.
+    let table = |rva| (engine_sites::at(base, rva).unwrap_or(0) as u64).to_le_bytes();
+    let now = engine_native_memory::read::<i32>(memory, state + engine_native::cgame_state::CURRENT_DATE + 8).unwrap_or(0);
+    put(&mut made, memory, state + engine_native::cgame_state::CURRENT_DATE, &table(cgame_date_layout::VTABLE_RVA));
+    put(&mut made, memory, state + engine_native::cgame_state::CURRENT_DATE + 8, &now.to_le_bytes());
+    for leader in leaders.iter().take(roots.len()) {
+        put(&mut made, memory, leader + 0xe84, &(draw(3) as i32).to_le_bytes());
+        put(&mut made, memory, leader + 0xea0, &table(cgame_date_layout::VTABLE_RVA));
+        put(&mut made, memory, leader + 0xea8, &(now + draw(400) as i32 - 50).to_le_bytes());
+        let formation = if draw(4) == 0 { 0 } else { roots[draw(roots.len() as u64) as usize].handle };
+        put(&mut made, memory, leader + carmy_leader::FORMATION_REFERENCE, &formation.to_le_bytes());
+    }
+    let templates: Vec<usize> = seeds.iter().filter_map(|seed| seed.standard_template).filter(|template| *template != 0).collect();
+    for root in &roots {
+        let template = templates[draw(templates.len() as u64) as usize];
+        let handle = engine_native_memory::read::<u64>(memory, template + 8).unwrap_or(0);
+        put(&mut made, memory, template + 0x190, &(draw(20_000) as i32).to_le_bytes());
+        put(&mut made, memory, root.pointer + 0x190, &handle.to_le_bytes());
+        put(&mut made, memory, root.pointer + 0x19a, &[draw(2) as u8]);
+    }
+    for (rva, value) in [(0x033e_1fb8, 14_i32), (0x033e_2024, 3)] { put(&mut made, memory, engine_sites::at(base, engine_sites::Rva(rva)).unwrap_or(0), &value.to_le_bytes()) }
+    for (rva, value) in [(0x033e_22a8, 1_000_000_000_i64), (0x033e_2338, 50_000 + 25_000 * (seed % 5) as i64)] { put(&mut made, memory, engine_sites::at(base, engine_sites::Rva(rva)).unwrap_or(0), &value.to_le_bytes()) }
     // Some divisions move, withdraw, are in exile, short of supply or badly organised.
     for division in &seeds {
         let pointer = division.pointer;
@@ -257,6 +280,14 @@ fn commanders(memory: &Replayed, base: usize, state: usize, seed: u64) -> HashMa
             let way: Vec<Vec<u8>> = (0..draw(6)).map(|_| (near + draw(40) as u32).to_le_bytes().to_vec()).collect();
             if way.is_empty() { put(&mut made, memory, pointer + at, &[0; 16]) } else { put_list(&mut made, memory, &mut room, pointer + at, 4, &way) }
         }
+    }
+    let mut battles = Vec::new();
+    cland_combat::walk_with(memory, base, state, &mut Vec::new(), &mut Vec::new(), &mut Vec::new(), |source| battles.push(source));
+    for battle in battles {
+        for at in [0x3c, 0x40, 0x44] { put(&mut made, memory, battle.pointer + at, &(draw(3_000) as i32 - 5).to_le_bytes()) }
+        put(&mut made, memory, battle.pointer + 0x98, &draw(1 << 40).to_le_bytes());
+        for at in [0xb0, 0xb8, 0xc0] { put(&mut made, memory, battle.pointer + at, &(draw(400_000) as i64 - 90_000).to_le_bytes()) }
+        for side in battle.sides { put(&mut made, memory, side + 8, &(draw(1 << 32) as u32).to_le_bytes()) }
     }
     let rule = |rva| engine_sites::at(base, rva).unwrap_or(0);
     let steps: Vec<Vec<u8>> = [10_000_i64, 30_000, 75_000, 90_000].map(|step| step.to_le_bytes().to_vec()).to_vec();
@@ -667,7 +698,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         while let Some(more) = next.take_if(|step| step.kind == MORE) { memory.apply(&more); next = reader.next()?; }
         if step.kind != Kind::GateClosed as u32 || step.what != 1 { continue }
         let state = step.long(0) as usize;
-        let mut text = format!("hour {}\n", step.hour);
+        let mut text = format!("hour {} {}\n", step.hour, engine_sites::after_strength(0));
         hour(&Damaged { inner: &memory, seed: 0, rate, made: &HashMap::new() }, base, state, step.hour, &mut text);
         to.write_all(text.as_bytes())?;
         for (address, len) in std::mem::take(&mut memory.told.borrow_mut().holes) { holes.insert((done, address, len)); }

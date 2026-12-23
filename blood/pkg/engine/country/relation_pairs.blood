@@ -21,6 +21,25 @@ priv struct PairWords {
     changed: str
 }
 
+priv const COUNTRIES_AT_ONCE: u32 = 64
+/// The countries in the next slots, and `slot` behind them. All of them are read before anything that they lead to.
+priv fn next_countries(countries: CountryReader, mut slot: u32) -> Vec<engine.memory.Country> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let end = std.num.min(countries.count(), slot + COUNTRIES_AT_ONCE)
+    let found: Vec<engine.memory.Country> = []
+    while slot < end {
+        if countries.at(slot)? is .Some(country) { found.push(country) }
+        slot += 1
+    }
+    found
+}
+/// Fails unless every part of every row could be read.
+priv fn expect_whole<Of>(rows: engine.memory.Gathered<Of>, why: str) fails { engine.memory.Refused } {
+    for i in 0..rows.len() { if !rows.is_whole(i) { return refused(why)? } }
+}
+/// What must be right about the diplomacy of a country before it is used.
+priv const DIPLOMACY_HEAD: engine.memory.Shape<engine.parts.DiplomacyStatus> = engine.memory.Shape.new([DIPLOMACY_TABLE.part(), engine.parts.DiplomacyStatus.COUNTRY.part(), engine.memory.Part { from: OWNED_RELATIONS.offset, length: 16 }])
+priv const DIPLOMACY_TABLE: engine.memory.Field<engine.parts.DiplomacyStatus, u64> = engine.memory.Field { offset: 0 }
+
 /// The countries at the ends of relations. Each is looked up once.
 pub struct RelationEnds {
     pub countries: CountryReader

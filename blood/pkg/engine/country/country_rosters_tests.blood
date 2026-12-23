@@ -229,3 +229,18 @@ test "a snapshot answers for its own game and nothing else" {
         assert !again.capture(0x1001)
     }
 }
+
+test "a country whose counters are carried over is not read" {
+    let world = peopled(2)
+    let first = provide { engine.memory.Memory.Recorded(world.made.image()), exe.sites.Sites.Synthetic(ROSTERS_HERE), engine.memory.Known.Nothing } { count_all()?.rows[0].clone() }
+    let holed = world.made.without(world.object(1) + Country.OWNED_STATES.offset, 1)
+    provide { engine.memory.Memory.Recorded(holed.image()), exe.sites.Sites.Synthetic(ROSTERS_HERE), engine.memory.Known.Nothing } {
+        assert why(try count_all()) == "country owned-state array unreadable or invalid"
+        let rows: Vec<CounterInputsRow> = []
+        let rosters = CounterRosters { capture_sent_expeditionaries: true }
+        let effects = EffectRosters {}
+        let countries = CountryReader.new(World.GAME_STATE)?
+        Country.walk_counter_inputs_carried(countries, mut rows, mut rosters, mut effects) { country, _, _ => if country.id == 1 { .Some(first.clone()) } else { .None } }?
+        assert rows.len() == 2 && rows[0] == first && rows[1].country == 2
+    }
+}

@@ -1,387 +1,387 @@
 /// The rows of the comparison as lines, each value in the order of `armies.rs`.
 namespace parity_e2
 
-impl Cells for engine.army.ArmyRow {
-    fn cells(value: engine.army.ArmyRow, mut out: str) {
-        value.id.cells(mut out)
-        value.roster_owner.cells(mut out)
-        value.logical_owner.cells(mut out)
-        value.expeditionary_owner.cells(mut out)
-        value.province.cells(mut out)
-        value.template.cells(mut out)
-        value.hit_points.cells(mut out)
-        value.organisation.cells(mut out)
-        value.orders_group.cells(mut out)
-        value.reveal_skip.cells(mut out)
-        value.theatre.cells(mut out)
+impl ArmyCells for engine.army.ArmyRow {
+    fn army_cells(value: engine.army.ArmyRow, mut out: str) {
+        value.id.army_cells(mut out)
+        value.roster_owner.army_cells(mut out)
+        value.logical_owner.army_cells(mut out)
+        value.expeditionary_owner.army_cells(mut out)
+        value.province.army_cells(mut out)
+        value.template.army_cells(mut out)
+        value.hit_points.army_cells(mut out)
+        value.organisation.army_cells(mut out)
+        value.orders_group.army_cells(mut out)
+        value.reveal_skip.army_cells(mut out)
+        value.theatre.army_cells(mut out)
     }
 }
-impl Cells for engine.army.IconInputsRow {
-    fn cells(value: engine.army.IconInputsRow, mut out: str) {
-        value.division.cells(mut out)
-        value.separate_counter.cells(mut out)
-        value.alternate_template.cells(mut out)
+impl ArmyCells for engine.army.IconInputsRow {
+    fn army_cells(value: engine.army.IconInputsRow, mut out: str) {
+        value.division.army_cells(mut out)
+        value.separate_counter.army_cells(mut out)
+        value.alternate_template.army_cells(mut out)
     }
 }
-impl Cells for engine.army.DivisionSeed {
-    fn cells(value: engine.army.DivisionSeed, mut out: str) {
-        value.pointer.cells(mut out)
-        value.division.cells(mut out)
-        value.country_ordinal.cells(mut out)
-        value.primary_vtable.cells(mut out)
-        value.secondary_vtable.cells(mut out)
-        value.handle.cells(mut out)
-        value.roster_owner.cells(mut out)
-        value.logical_owner.cells(mut out)
-        value.expeditionary_owner.cells(mut out)
-        value.location.cells(mut out)
-        value.standard_template.cells(mut out)
-        value.strength.cells(mut out)
-        value.organisation.cells(mut out)
-        value.orders_group.cells(mut out)
-        value.class.cells(mut out)
-        value.stat_block.cells(mut out)
+impl ArmyCells for engine.army.DivisionSeed {
+    fn army_cells(value: engine.army.DivisionSeed, mut out: str) {
+        value.pointer.army_cells(mut out)
+        value.division.army_cells(mut out)
+        value.country_ordinal.army_cells(mut out)
+        value.primary_vtable.army_cells(mut out)
+        value.secondary_vtable.army_cells(mut out)
+        value.handle.army_cells(mut out)
+        value.roster_owner.army_cells(mut out)
+        value.logical_owner.army_cells(mut out)
+        value.expeditionary_owner.army_cells(mut out)
+        value.location.army_cells(mut out)
+        value.standard_template.army_cells(mut out)
+        value.strength.army_cells(mut out)
+        value.organisation.army_cells(mut out)
+        value.orders_group.army_cells(mut out)
+        value.class.army_cells(mut out)
+        value.stat_block.army_cells(mut out)
         if value.ordinary_route is .Some(found) { all(mut out, found) } else { out.push(" -") }
         if value.alternate_route is .Some(found) { all(mut out, found) } else { out.push(" -") }
         if value.combat is .Some(found) { all(mut out, found) } else { out.push(" -") }
-        value.movement_numerator.cells(mut out)
-        value.movement_target.cells(mut out)
-        value.movement_source.cells(mut out)
-        value.naval_transfer_membership.cells(mut out)
-        value.retreat.cells(mut out)
-        value.strategic_redeployment.cells(mut out)
-        value.counter_attrition.cells(mut out)
-        value.entrenchment.cells(mut out)
-        value.entrenchment_cap.cells(mut out)
-        value.counter_supply_status.cells(mut out)
-        value.invalid_orders.cells(mut out)
-        value.strength_factor.cells(mut out)
-        value.model_number.cells(mut out)
+        value.movement_numerator.army_cells(mut out)
+        value.movement_target.army_cells(mut out)
+        value.movement_source.army_cells(mut out)
+        value.naval_transfer_membership.army_cells(mut out)
+        value.retreat.army_cells(mut out)
+        value.strategic_redeployment.army_cells(mut out)
+        value.counter_attrition.army_cells(mut out)
+        value.entrenchment.army_cells(mut out)
+        value.entrenchment_cap.army_cells(mut out)
+        value.counter_supply_status.army_cells(mut out)
+        value.invalid_orders.army_cells(mut out)
+        value.strength_factor.army_cells(mut out)
+        value.model_number.army_cells(mut out)
         if value.acclimatization is .Some(found) { all(mut out, found) } else { out.push(" -") }
-        value.map_entity.cells(mut out)
-        value.exiled.cells(mut out)
-        value.name_member.cells(mut out)
-        value.supply_grace_maximum.cells(mut out)
-        value.supply_grace_remaining.cells(mut out)
+        value.map_entity.army_cells(mut out)
+        value.exiled.army_cells(mut out)
+        value.name_member.army_cells(mut out)
+        value.supply_grace_maximum.army_cells(mut out)
+        value.supply_grace_remaining.army_cells(mut out)
         if value.manpower_values is .Some(found) { all(mut out, found) } else { out.push(" -") }
-        value.movement_priority.cells(mut out)
-        value.withdrawal.cells(mut out)
-        value.alternate_template.cells(mut out)
-        value.separate_counter.cells(mut out)
-        value.noncore_supply_bypass.cells(mut out)
-        value.out_of_supply_days.cells(mut out)
-        value.fuel.cells(mut out)
-        value.air_supply.cells(mut out)
-        value.theatre.cells(mut out)
-        value.queued_actions.cells(mut out)
-        value.experience.cells(mut out)
-        value.route_head.cells(mut out)
-        value.location_id.cells(mut out)
+        value.movement_priority.army_cells(mut out)
+        value.withdrawal.army_cells(mut out)
+        value.alternate_template.army_cells(mut out)
+        value.separate_counter.army_cells(mut out)
+        value.noncore_supply_bypass.army_cells(mut out)
+        value.out_of_supply_days.army_cells(mut out)
+        value.fuel.army_cells(mut out)
+        value.air_supply.army_cells(mut out)
+        value.theatre.army_cells(mut out)
+        value.queued_actions.army_cells(mut out)
+        value.experience.army_cells(mut out)
+        value.route_head.army_cells(mut out)
+        value.location_id.army_cells(mut out)
     }
 }
-impl Cells for engine.army.ArmyCamouflage {
-    fn cells(value: engine.army.ArmyCamouflage, mut out: str) {
-        value.category.cells(mut out)
+impl ArmyCells for engine.army.ArmyCamouflage {
+    fn army_cells(value: engine.army.ArmyCamouflage, mut out: str) {
+        value.category.army_cells(mut out)
     }
 }
-impl Cells for engine.army.StatusRow {
-    fn cells(value: engine.army.StatusRow, mut out: str) {
-        value.division.cells(mut out)
-        value.maximum_hit_points.cells(mut out)
-        value.maximum_organisation.cells(mut out)
+impl ArmyCells for engine.army.StatusRow {
+    fn army_cells(value: engine.army.StatusRow, mut out: str) {
+        value.division.army_cells(mut out)
+        value.maximum_hit_points.army_cells(mut out)
+        value.maximum_organisation.army_cells(mut out)
         match value.movement_organisation {
             .Some(.Some(known)) => all(mut out, known)
             _ => out.push(" -")
         }
-        value.entrenchment.cells(mut out)
-        value.entrenchment_cap.cells(mut out)
-        value.supply_ratio.cells(mut out)
-        value.supply_grace_maximum.cells(mut out)
-        value.supply_grace_remaining.cells(mut out)
-        value.attrition_value.cells(mut out)
-        value.attrition_threshold.cells(mut out)
-        value.attrition.cells(mut out)
-        value.exercising.cells(mut out)
-        value.has_order.cells(mut out)
-        value.invalid_orders.cells(mut out)
-        value.invalid_orders_reason.cells(mut out)
-        value.strength_factor.cells(mut out)
-        value.model_number.cells(mut out)
-        value.camouflage.cells(mut out)
-        value.weather_factor.cells(mut out)
-        value.move_flags.cells(mut out)
-        value.out_of_supply_days.cells(mut out)
+        value.entrenchment.army_cells(mut out)
+        value.entrenchment_cap.army_cells(mut out)
+        value.supply_ratio.army_cells(mut out)
+        value.supply_grace_maximum.army_cells(mut out)
+        value.supply_grace_remaining.army_cells(mut out)
+        value.attrition_value.army_cells(mut out)
+        value.attrition_threshold.army_cells(mut out)
+        value.attrition.army_cells(mut out)
+        value.exercising.army_cells(mut out)
+        value.has_order.army_cells(mut out)
+        value.invalid_orders.army_cells(mut out)
+        value.invalid_orders_reason.army_cells(mut out)
+        value.strength_factor.army_cells(mut out)
+        value.model_number.army_cells(mut out)
+        value.camouflage.army_cells(mut out)
+        value.weather_factor.army_cells(mut out)
+        value.move_flags.army_cells(mut out)
+        value.out_of_supply_days.army_cells(mut out)
         if value.border_combat_stats is .Some(found) { all(mut out, found) } else { out.push(" -") }
-        value.supply.cells(mut out)
-        value.supply_failure.cells(mut out)
+        value.supply.army_cells(mut out)
+        value.supply_failure.army_cells(mut out)
     }
 }
-impl Cells for engine.army.RetreatBanRow {
-    fn cells(value: engine.army.RetreatBanRow, mut out: str) {
-        value.division.cells(mut out)
-        value.owner.cells(mut out)
-        value.bans.cells(mut out)
+impl ArmyCells for engine.army.RetreatBanRow {
+    fn army_cells(value: engine.army.RetreatBanRow, mut out: str) {
+        value.division.army_cells(mut out)
+        value.owner.army_cells(mut out)
+        value.bans.army_cells(mut out)
     }
 }
-impl Cells for engine.army.ModelInputsRow {
-    fn cells(value: engine.army.ModelInputsRow, mut out: str) {
-        value.division.cells(mut out)
-        value.model_number.cells(mut out)
-        value.camouflage.cells(mut out)
-        value.exercising.cells(mut out)
+impl ArmyCells for engine.army.ModelInputsRow {
+    fn army_cells(value: engine.army.ModelInputsRow, mut out: str) {
+        value.division.army_cells(mut out)
+        value.model_number.army_cells(mut out)
+        value.camouflage.army_cells(mut out)
+        value.exercising.army_cells(mut out)
     }
 }
-impl Cells for engine.army.RetreatBans {
-    fn cells(value: engine.army.RetreatBans, mut out: str) {
-        value.leader.cells(mut out)
-        value.ordinary.cells(mut out)
-        value.alternate.cells(mut out)
+impl ArmyCells for engine.army.RetreatBans {
+    fn army_cells(value: engine.army.RetreatBans, mut out: str) {
+        value.leader.army_cells(mut out)
+        value.ordinary.army_cells(mut out)
+        value.alternate.army_cells(mut out)
         for terms in value.movement { all(mut out, terms) }
     }
 }
-impl Cells for engine.army.ArmyLeaderAttackStats {
-    fn cells(value: engine.army.ArmyLeaderAttackStats, mut out: str) {
-        value.leader.cells(mut out)
-        value.terrain.cells(mut out)
-        value.fort.cells(mut out)
-        value.river.cells(mut out)
-        value.snow.cells(mut out)
-        value.night.cells(mut out)
-        value.movement_terrain.cells(mut out)
+impl ArmyCells for engine.army.ArmyLeaderAttackStats {
+    fn army_cells(value: engine.army.ArmyLeaderAttackStats, mut out: str) {
+        value.leader.army_cells(mut out)
+        value.terrain.army_cells(mut out)
+        value.fort.army_cells(mut out)
+        value.river.army_cells(mut out)
+        value.snow.army_cells(mut out)
+        value.night.army_cells(mut out)
+        value.movement_terrain.army_cells(mut out)
     }
 }
-impl Cells for engine.army.UnitLeaderRow {
-    fn cells(value: engine.army.UnitLeaderRow, mut out: str) {
-        value.reference_type.cells(mut out)
-        value.id.cells(mut out)
-        value.character_type.cells(mut out)
-        value.character_id.cells(mut out)
-        value.category.cells(mut out)
-        value.experience.cells(mut out)
-        value.kind.cells(mut out)
-        value.skill_status.cells(mut out)
-        value.skill_valid.cells(mut out)
-        value.skill_level.cells(mut out)
-        value.skill_required_experience.cells(mut out)
-        value.skill_category.cells(mut out)
+impl ArmyCells for engine.army.UnitLeaderRow {
+    fn army_cells(value: engine.army.UnitLeaderRow, mut out: str) {
+        value.reference_type.army_cells(mut out)
+        value.id.army_cells(mut out)
+        value.character_type.army_cells(mut out)
+        value.character_id.army_cells(mut out)
+        value.category.army_cells(mut out)
+        value.experience.army_cells(mut out)
+        value.kind.army_cells(mut out)
+        value.skill_status.army_cells(mut out)
+        value.skill_valid.army_cells(mut out)
+        value.skill_level.army_cells(mut out)
+        value.skill_required_experience.army_cells(mut out)
+        value.skill_category.army_cells(mut out)
         all(mut out, value.components)
-        value.owner.cells(mut out)
-        value.captured.cells(mut out)
-        value.visibility_choice.cells(mut out)
-        value.template_visibility.cells(mut out)
-        value.exile_country.cells(mut out)
+        value.owner.army_cells(mut out)
+        value.captured.army_cells(mut out)
+        value.visibility_choice.army_cells(mut out)
+        value.template_visibility.army_cells(mut out)
+        value.exile_country.army_cells(mut out)
     }
 }
-impl Cells for engine.army.TraitRow {
-    fn cells(value: engine.army.TraitRow, mut out: str) {
-        value.leader_id.cells(mut out)
-        value.ordinal.cells(mut out)
-        value.token_id.cells(mut out)
-        value.definition_ordinal.cells(mut out)
-        value.token_start.cells(mut out)
-        value.token_len.cells(mut out)
+impl ArmyCells for engine.army.TraitRow {
+    fn army_cells(value: engine.army.TraitRow, mut out: str) {
+        value.leader_id.army_cells(mut out)
+        value.ordinal.army_cells(mut out)
+        value.token_id.army_cells(mut out)
+        value.definition_ordinal.army_cells(mut out)
+        value.token_start.army_cells(mut out)
+        value.token_len.army_cells(mut out)
     }
 }
-impl Cells for engine.army.TimedTrait {
-    fn cells(value: engine.army.TimedTrait, mut out: str) {
-        value.token_id.cells(mut out)
-        value.definition_ordinal.cells(mut out)
-        value.remaining_days.cells(mut out)
+impl ArmyCells for engine.army.TimedTrait {
+    fn army_cells(value: engine.army.TimedTrait, mut out: str) {
+        value.token_id.army_cells(mut out)
+        value.definition_ordinal.army_cells(mut out)
+        value.remaining_days.army_cells(mut out)
     }
 }
-impl Cells for engine.army.OrdersGroupRoot {
-    fn cells(value: engine.army.OrdersGroupRoot, mut out: str) {
-        value.pointer.cells(mut out)
-        value.handle.cells(mut out)
-        value.country.cells(mut out)
+impl ArmyCells for engine.army.OrdersGroupRoot {
+    fn army_cells(value: engine.army.OrdersGroupRoot, mut out: str) {
+        value.pointer.army_cells(mut out)
+        value.handle.army_cells(mut out)
+        value.country.army_cells(mut out)
     }
 }
-impl Cells for engine.army.PlanRow {
-    fn cells(value: engine.army.PlanRow, mut out: str) {
-        value.group.cells(mut out)
-        value.red.cells(mut out)
-        value.green.cells(mut out)
-        value.blue.cells(mut out)
-        value.alpha.cells(mut out)
-        value.primary_start.cells(mut out)
-        value.primary_len.cells(mut out)
-        value.fallback_start.cells(mut out)
-        value.fallback_len.cells(mut out)
-        value.name_start.cells(mut out)
-        value.name_len.cells(mut out)
+impl ArmyCells for engine.army.PlanRow {
+    fn army_cells(value: engine.army.PlanRow, mut out: str) {
+        value.group.army_cells(mut out)
+        value.red.army_cells(mut out)
+        value.green.army_cells(mut out)
+        value.blue.army_cells(mut out)
+        value.alpha.army_cells(mut out)
+        value.primary_start.army_cells(mut out)
+        value.primary_len.army_cells(mut out)
+        value.fallback_start.army_cells(mut out)
+        value.fallback_len.army_cells(mut out)
+        value.name_start.army_cells(mut out)
+        value.name_len.army_cells(mut out)
     }
 }
-impl Cells for engine.army.CounterInputsRow {
-    fn cells(value: engine.army.CounterInputsRow, mut out: str) {
-        value.group.cells(mut out)
-        value.withdrawing.cells(mut out)
-        value.hq_distance.cells(mut out)
-        value.leader_enroute_days.cells(mut out)
-        value.border_war_presence.cells(mut out)
-        value.invasion_source_distance.cells(mut out)
-        value.hq_nearest_front.cells(mut out)
+impl ArmyCells for engine.army.CounterInputsRow {
+    fn army_cells(value: engine.army.CounterInputsRow, mut out: str) {
+        value.group.army_cells(mut out)
+        value.withdrawing.army_cells(mut out)
+        value.hq_distance.army_cells(mut out)
+        value.leader_enroute_days.army_cells(mut out)
+        value.border_war_presence.army_cells(mut out)
+        value.invasion_source_distance.army_cells(mut out)
+        value.hq_nearest_front.army_cells(mut out)
     }
 }
-impl Cells for engine.army.MemberRow {
-    fn cells(value: engine.army.MemberRow, mut out: str) {
-        value.group.cells(mut out)
-        value.ordinal.cells(mut out)
-        value.unit.cells(mut out)
+impl ArmyCells for engine.army.MemberRow {
+    fn army_cells(value: engine.army.MemberRow, mut out: str) {
+        value.group.army_cells(mut out)
+        value.ordinal.army_cells(mut out)
+        value.unit.army_cells(mut out)
     }
 }
-impl Cells for engine.army.ChildRow {
-    fn cells(value: engine.army.ChildRow, mut out: str) {
-        value.group.cells(mut out)
-        value.ordinal.cells(mut out)
-        value.child.cells(mut out)
+impl ArmyCells for engine.army.ChildRow {
+    fn army_cells(value: engine.army.ChildRow, mut out: str) {
+        value.group.army_cells(mut out)
+        value.ordinal.army_cells(mut out)
+        value.child.army_cells(mut out)
     }
 }
-impl Cells for engine.army.MapCombatReference {
-    fn cells(value: engine.army.MapCombatReference, mut out: str) {
-        value.combat.cells(mut out)
-        value.kind.cells(mut out)
+impl ArmyCells for engine.army.MapCombatReference {
+    fn army_cells(value: engine.army.MapCombatReference, mut out: str) {
+        value.combat.army_cells(mut out)
+        value.kind.army_cells(mut out)
     }
 }
-impl Cells for engine.army.DivisionMaxima {
-    fn cells(value: engine.army.DivisionMaxima, mut out: str) {
-        value.pointer.cells(mut out)
-        value.organisation.cells(mut out)
-        value.strength.cells(mut out)
-        value.can_exfiltrate_from_coast.cells(mut out)
+impl ArmyCells for engine.army.DivisionMaxima {
+    fn army_cells(value: engine.army.DivisionMaxima, mut out: str) {
+        value.pointer.army_cells(mut out)
+        value.organisation.army_cells(mut out)
+        value.strength.army_cells(mut out)
+        value.can_exfiltrate_from_coast.army_cells(mut out)
     }
 }
-impl Cells for engine.army.SubUnitDefinitionRequirement {
-    fn cells(value: engine.army.SubUnitDefinitionRequirement, mut out: str) {
-        value.archetype.cells(mut out)
-        value.amount.cells(mut out)
+impl ArmyCells for engine.army.SubUnitDefinitionRequirement {
+    fn army_cells(value: engine.army.SubUnitDefinitionRequirement, mut out: str) {
+        value.archetype.army_cells(mut out)
+        value.amount.army_cells(mut out)
     }
 }
-impl Cells for engine.army.SubUnitDefinitionAttackStats {
-    fn cells(value: engine.army.SubUnitDefinitionAttackStats, mut out: str) {
+impl ArmyCells for engine.army.SubUnitDefinitionAttackStats {
+    fn army_cells(value: engine.army.SubUnitDefinitionAttackStats, mut out: str) {
         all(mut out, value.panel)
-        value.suppression.cells(mut out)
-        value.terrain.cells(mut out)
+        value.suppression.army_cells(mut out)
+        value.terrain.army_cells(mut out)
         all(mut out, value.river)
         all(mut out, value.fort)
-        value.snow.cells(mut out)
-        value.night.cells(mut out)
-        value.movement_terrain.cells(mut out)
+        value.snow.army_cells(mut out)
+        value.night.army_cells(mut out)
+        value.movement_terrain.army_cells(mut out)
         if value.movement is .Some(found) { all(mut out, found) } else { out.push(" -") }
-        value.fuel_rate.cells(mut out)
-        value.air_defense.cells(mut out)
+        value.fuel_rate.army_cells(mut out)
+        value.air_defense.army_cells(mut out)
     }
 }
-impl Cells for engine.army.MovementCombatSide {
-    fn cells(value: engine.army.MovementCombatSide, mut out: str) {
-        value.land.cells(mut out)
-        value.complete.cells(mut out)
+impl ArmyCells for engine.army.MovementCombatSide {
+    fn army_cells(value: engine.army.MovementCombatSide, mut out: str) {
+        value.land.army_cells(mut out)
+        value.complete.army_cells(mut out)
     }
 }
-impl Cells for engine.army.LandCombatRow {
-    fn cells(value: engine.army.LandCombatRow, mut out: str) {
-        value.id.cells(mut out)
-        value.province.cells(mut out)
-        value.duration.cells(mut out)
-        value.day.cells(mut out)
-        value.attacker_start.cells(mut out)
-        value.attacker_len.cells(mut out)
-        value.defender_start.cells(mut out)
-        value.defender_len.cells(mut out)
+impl ArmyCells for engine.army.LandCombatRow {
+    fn army_cells(value: engine.army.LandCombatRow, mut out: str) {
+        value.id.army_cells(mut out)
+        value.province.army_cells(mut out)
+        value.duration.army_cells(mut out)
+        value.day.army_cells(mut out)
+        value.attacker_start.army_cells(mut out)
+        value.attacker_len.army_cells(mut out)
+        value.defender_start.army_cells(mut out)
+        value.defender_len.army_cells(mut out)
     }
 }
-impl Cells for engine.army.LandCombatSource {
-    fn cells(value: engine.army.LandCombatSource, mut out: str) {
-        value.pointer.cells(mut out)
-        value.id.cells(mut out)
+impl ArmyCells for engine.army.LandCombatSource {
+    fn army_cells(value: engine.army.LandCombatSource, mut out: str) {
+        value.pointer.army_cells(mut out)
+        value.id.army_cells(mut out)
         all(mut out, value.sides)
-        value.attackers.cells(mut out)
-        value.defenders.cells(mut out)
-        value.provinces.cells(mut out)
+        value.attackers.army_cells(mut out)
+        value.defenders.army_cells(mut out)
+        value.provinces.army_cells(mut out)
     }
 }
-impl Cells for engine.army.ModifierContext {
-    fn cells(value: engine.army.ModifierContext, mut out: str) {
+impl ArmyCells for engine.army.ModifierContext {
+    fn army_cells(value: engine.army.ModifierContext, mut out: str) {
         for found in value.border_values { if found is .Some(known) { all(mut out, known) } else { out.push(" -") } }
     }
 }
-impl Cells for engine.army.CountrySetsRow {
-    fn cells(value: engine.army.CountrySetsRow, mut out: str) {
-        value.combat.cells(mut out)
-        value.indicator.cells(mut out)
+impl ArmyCells for engine.army.CountrySetsRow {
+    fn army_cells(value: engine.army.CountrySetsRow, mut out: str) {
+        value.combat.army_cells(mut out)
+        value.indicator.army_cells(mut out)
         all(mut out, value.flags)
         all(mut out, value.lens)
     }
 }
-impl Cells for engine.army.CombatTacticRow {
-    fn cells(value: engine.army.CombatTacticRow, mut out: str) {
-        value.country.cells(mut out)
-        value.tactic_id.cells(mut out)
-        value.token_len.cells(mut out)
+impl ArmyCells for engine.army.CombatTacticRow {
+    fn army_cells(value: engine.army.CombatTacticRow, mut out: str) {
+        value.country.army_cells(mut out)
+        value.tactic_id.army_cells(mut out)
+        value.token_len.army_cells(mut out)
     }
 }
-impl Cells for engine.army.WeightRow {
-    fn cells(value: engine.army.WeightRow, mut out: str) {
-        value.country.cells(mut out)
-        value.tactic_id.cells(mut out)
-        value.modifier_key.cells(mut out)
-        value.metadata_flags.cells(mut out)
-        value.metadata_gate.cells(mut out)
-        value.country_factor_raw.cells(mut out)
-        value.accumulator_raw.cells(mut out)
-        value.accumulator_entry_present.cells(mut out)
+impl ArmyCells for engine.army.WeightRow {
+    fn army_cells(value: engine.army.WeightRow, mut out: str) {
+        value.country.army_cells(mut out)
+        value.tactic_id.army_cells(mut out)
+        value.modifier_key.army_cells(mut out)
+        value.metadata_flags.army_cells(mut out)
+        value.metadata_gate.army_cells(mut out)
+        value.country_factor_raw.army_cells(mut out)
+        value.accumulator_raw.army_cells(mut out)
+        value.accumulator_entry_present.army_cells(mut out)
     }
 }
-impl Cells for engine.army.NameGroupMemberInputs {
-    fn cells(value: engine.army.NameGroupMemberInputs, mut out: str) {
-        value.kind.cells(mut out)
-        value.order.cells(mut out)
-        value.ordered.cells(mut out)
-        value.programmatic.cells(mut out)
-        value.custom.cells(mut out)
-        value.group.cells(mut out)
-        value.template.cells(mut out)
+impl ArmyCells for engine.army.NameGroupMemberInputs {
+    fn army_cells(value: engine.army.NameGroupMemberInputs, mut out: str) {
+        value.kind.army_cells(mut out)
+        value.order.army_cells(mut out)
+        value.ordered.army_cells(mut out)
+        value.programmatic.army_cells(mut out)
+        value.custom.army_cells(mut out)
+        value.group.army_cells(mut out)
+        value.template.army_cells(mut out)
     }
 }
-impl Cells for engine.army.AllocationCounters {
-    fn cells(value: engine.army.AllocationCounters, mut out: str) {
-        value.debug_current_ref_id.cells(mut out)
-        value.unit.cells(mut out)
-        value.order_index.cells(mut out)
-        value.front_index.cells(mut out)
-        value.theatre_index.cells(mut out)
-        value.theater_group_index.cells(mut out)
-        value.military_deployment_line_index.cells(mut out)
-        value.military_deployment_conveyor_index.cells(mut out)
-        value.equipment_variant_index.cells(mut out)
-        value.country_leader_index.cells(mut out)
-        value.navy_id.cells(mut out)
-        value.land_combat_id.cells(mut out)
-        value.multiplayer_random_count.cells(mut out)
+impl ArmyCells for engine.army.AllocationCounters {
+    fn army_cells(value: engine.army.AllocationCounters, mut out: str) {
+        value.debug_current_ref_id.army_cells(mut out)
+        value.unit.army_cells(mut out)
+        value.order_index.army_cells(mut out)
+        value.front_index.army_cells(mut out)
+        value.theatre_index.army_cells(mut out)
+        value.theater_group_index.army_cells(mut out)
+        value.military_deployment_line_index.army_cells(mut out)
+        value.military_deployment_conveyor_index.army_cells(mut out)
+        value.equipment_variant_index.army_cells(mut out)
+        value.country_leader_index.army_cells(mut out)
+        value.navy_id.army_cells(mut out)
+        value.land_combat_id.army_cells(mut out)
+        value.multiplayer_random_count.army_cells(mut out)
     }
 }
-impl Cells for engine.army.UnitSupplyInputsDemand {
-    fn cells(value: engine.army.UnitSupplyInputsDemand, mut out: str) {
-        value.count.cells(mut out)
-        value.value.cells(mut out)
+impl ArmyCells for engine.army.UnitSupplyInputsDemand {
+    fn army_cells(value: engine.army.UnitSupplyInputsDemand, mut out: str) {
+        value.count.army_cells(mut out)
+        value.value.army_cells(mut out)
     }
 }
-impl Cells for engine.army.UnitSupplyInputsOrigin {
-    fn cells(value: engine.army.UnitSupplyInputsOrigin, mut out: str) {
-        value.province.cells(mut out)
-        value.requested.cells(mut out)
-        value.received.cells(mut out)
+impl ArmyCells for engine.army.UnitSupplyInputsOrigin {
+    fn army_cells(value: engine.army.UnitSupplyInputsOrigin, mut out: str) {
+        value.province.army_cells(mut out)
+        value.requested.army_cells(mut out)
+        value.received.army_cells(mut out)
     }
 }
-impl Cells for engine.army.UnitSupplyInputs {
-    fn cells(value: engine.army.UnitSupplyInputs, mut out: str) {
-        value.asked.cells(mut out)
-        value.received.cells(mut out)
-        value.from_state.cells(mut out)
-        value.air_drops.cells(mut out)
-        value.disruption.cells(mut out)
-        value.division_demand.cells(mut out)
-        value.airplane_demand.cells(mut out)
-        value.ship_demand.cells(mut out)
-        value.origins_len.cells(mut out)
+impl ArmyCells for engine.army.UnitSupplyInputs {
+    fn army_cells(value: engine.army.UnitSupplyInputs, mut out: str) {
+        value.asked.army_cells(mut out)
+        value.received.army_cells(mut out)
+        value.from_state.army_cells(mut out)
+        value.air_drops.army_cells(mut out)
+        value.disruption.army_cells(mut out)
+        value.division_demand.army_cells(mut out)
+        value.airplane_demand.army_cells(mut out)
+        value.ship_demand.army_cells(mut out)
+        value.origins_len.army_cells(mut out)
     }
 }
