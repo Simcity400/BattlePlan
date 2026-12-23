@@ -272,13 +272,11 @@ struct Spool {
 
 impl Spool {
     fn create(cache_dir: &Path) -> io::Result<Self> {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let name = format!("fact-pack-{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        crate::disk_cache::clear_left_behind(cache_dir);
         let mut last = None;
-        for folder in [cache_dir.to_owned(), std::env::temp_dir()] {
-            let path = folder.join(&name);
-            match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path) {
-                Ok(file) => return Ok(Self { path, file: Arc::new(Mutex::new(file)), length: 0 }),
+        for folder in [cache_dir, &std::env::temp_dir()] {
+            match crate::disk_cache::create_temporary(folder) {
+                Ok((path, file)) => return Ok(Self { path, file: Arc::new(Mutex::new(file)), length: 0 }),
                 Err(error) => last = Some(error),
             }
         }
@@ -379,10 +377,7 @@ fn compress_chunks(
             return Ok((bytes, true));
         }
         let bytes = zstd::bulk::compress(raw, LEVEL)?;
-        let staged = path.with_extension(format!("{}.tmp", std::process::id()));
-        if std::fs::write(&staged, &bytes).is_ok() && std::fs::rename(&staged, &path).is_err() {
-            let _ = std::fs::remove_file(&staged);
-        }
+        let _ = crate::disk_cache::write_atomic(&path, &bytes);
         Ok((bytes, false))
     })
     .into_iter()

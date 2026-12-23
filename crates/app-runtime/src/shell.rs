@@ -3302,6 +3302,13 @@ impl Shell {
         }
     }
 
+    fn take_back_map(&mut self) {
+        if self.lent.take().is_some() {
+            self.map.take_back();
+            self.map_framed = f64::NEG_INFINITY;
+        }
+    }
+
     fn battle_map_options(&self) -> dashboard_core::protocol::MapOptions {
         let (country, country_slot) = self.app.map_observer();
         dashboard_core::protocol::MapOptions { country: country.map(str::to_owned), country_slot, fog: false, picker_hidden: true, ..Default::default() }
@@ -3376,6 +3383,9 @@ impl Shell {
             MapAt::Lend(lend) => Some(lend),
             _ => None,
         };
+        if lend.is_none() {
+            self.take_back_map();
+        }
         let surface = match at {
             MapAt::Page | MapAt::Lend(_) => Surface::Map(0),
             MapAt::PopOut { .. } => Surface::Map(1),
@@ -3409,19 +3419,16 @@ impl Shell {
                 (area, window_focused && !covered && self.app.input().focus() == Surface::Detail(lend.id), Some(lend.sample))
             }
             MapAt::Page => {
-                self.lent = None;
                 let area = pixels(self.central, self.pixels_per_point);
                 let area = embed::Area { x: area.x0 as u32, y: area.y0 as u32, width: area.width().max(1.0) as u32, height: area.height().max(1.0) as u32 };
                 self.map.options(&self.app.map_options());
-                (area, window_focused && !covered && self.app.input().focus() == Surface::Map(0), sample)
+                (area, window_focused && !covered && self.reached(self.app.input().focus()) == Surface::Map(0), sample)
             }
             MapAt::Tile { area, .. } => {
-                self.lent = None;
                 self.map.options(&self.app.map_options());
                 (area, window_focused && !covered && self.app.input().focus() == Surface::Map(2), sample)
             }
             MapAt::PopOut { area, pixels_per_point, focused } => {
-                self.lent = None;
                 map_ppp = pixels_per_point;
                 self.map.options(&self.app.map_options());
                 (area, focused, sample)
@@ -3960,6 +3967,12 @@ impl Shell {
 
     pub(crate) fn set_full_screen(&mut self, at: Option<FullScreen>) {
         if self.full_screen != at {
+            if at == Some(FullScreen::Main) {
+                self.route(egui::Event::PointerGone);
+                if let Some(left) = self.routing.hovered.take() {
+                    self.give(left, egui::Event::PointerGone);
+                }
+            }
             self.full_screen = at;
             self.routing.escape = None;
             if at.is_none() {
@@ -4437,7 +4450,7 @@ impl Shell {
     }
 
     fn details_shown(&self) -> bool {
-        matches!(self.app.page(), Location::Map | Location::Analytics) && self.app.campaigns().shown().is_some()
+        matches!(self.app.page(), Location::Map | Location::Analytics) && self.app.campaigns().shown().is_some() && self.full_screen != Some(FullScreen::Main)
     }
 
     fn battles_pass(&mut self, dt: f64) {
@@ -4875,7 +4888,7 @@ impl Shell {
 
     fn battle_key(&mut self, id: app_state::details::DetailId, key: egui::Key, modifiers: egui::Modifiers) {
         use egui::Key;
-        let focus = self.battles.get(id).and_then(|held| held.focus);
+        let focus = self.battles.get(id).and_then(|held| held.focus).and_then(|hit| self.battles.hit_of(id, crate::details::battle::key(hit)));
         if !self.window_key(id, key, modifiers, |shell, back| shell.battles.get_mut(id).is_some_and(|held| held.focus_next(back))) {
             match key {
                 Key::Enter | Key::Space if focus.is_some_and(crate::details::battle::presses) => {
@@ -4958,6 +4971,9 @@ impl Shell {
     }
 
     fn details_pass(&mut self, location: Location, dt: f64) {
+        if self.full_screen == Some(FullScreen::Main) {
+            return;
+        }
         let eps = scene_style::scroll_eps(self.pixels_per_point);
         let detail_reduced = self.look.reduced || !self.details_shown();
         let detail_scrolling = self.details.tick_scroll(dt as f32, detail_reduced, eps)
@@ -4989,6 +5005,10 @@ impl Shell {
         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
         let synced = self.details.sync(self.app.details(), view, &mut self.renderer, &cx, self.pixels_per_point, &self.reader_windows).and_then(|()| {
             let lent = self.lent.as_ref().map(|(id, _)| *id);
+            let map_away = match self.app.map_place() {
+                Some(MapSurface::PopOut) => Some(crate::map::IN_POPOUT),
+                _ => (!self.map.is_open()).then_some(crate::details::battle::MAP_WAITS),
+            };
             self.battles.set_reduced(self.look.reduced);
             self.battles.sync(
                 self.app.details(),
@@ -5000,7 +5020,7 @@ impl Shell {
                 self.pixels_per_point,
                 self.revision,
                 lent,
-                self.map.is_open(),
+                map_away,
                 &resolve_country,
                 country_rev,
             )
@@ -5042,10 +5062,13 @@ impl Shell {
     }
 
     pub(crate) fn unfinished_surfaces(&self) -> Vec<String> {
-        let mut out: Vec<String> = self.games.unfinished().chain(self.leaders.unfinished()).chain(self.reader_windows.unfinished()).chain(self.battles.unfinished()).map(str::to_owned).collect();
-        let art = self.leaders.wanted_art().into_iter().chain(self.details.wanted_art()).chain(self.battles.wanted_art()).filter(|(handle, size)| !widget_core::ArtAtlas::settled(&self.art, handle, *size)).count();
-        if art > 0 {
-            out.push(format!("{art} pictures in a window are loading"));
+        let mut out: Vec<String> = Vec::new();
+        if self.full_screen != Some(FullScreen::Main) {
+            out.extend(self.games.unfinished().chain(self.leaders.unfinished()).chain(self.reader_windows.unfinished()).chain(self.battles.unfinished()).map(str::to_owned));
+            let art = self.leaders.wanted_art().into_iter().chain(self.details.wanted_art()).chain(self.battles.wanted_art()).filter(|(handle, size)| !widget_core::ArtAtlas::settled(&self.art, handle, *size)).count();
+            if art > 0 {
+                out.push(format!("{art} pictures in a window are loading"));
+            }
         }
         if self.naval_hover_key.as_ref().is_some_and(|(_, key)| matches!(self.naval_hover.get(key), None | Some(app_state::details::Read::Loading))) {
             out.push("a naval battle's tooltip is being read".to_owned());
@@ -5766,7 +5789,15 @@ impl Shell {
         self.give(to, event);
     }
 
+    fn reached(&self, to: Surface) -> Surface {
+        match to {
+            Surface::Detail(_) if self.full_screen == Some(FullScreen::Main) => Surface::Map(0),
+            to => to,
+        }
+    }
+
     fn give(&mut self, to: Surface, event: egui::Event) {
+        let to = self.reached(to);
         if self.trace
             && let egui::Event::Key { key, pressed: true, .. } = &event
         {
@@ -7440,10 +7471,11 @@ impl Shell {
         let sharing = share.is_some();
         let run = move || {
             let shared = share.map(|share| share());
+            let unshared = shared.as_ref().and_then(|shared| shared.as_ref().err().cloned());
             let result = io::write(&published, &path, &document, &stop).and_then(|warning| match channel_write {
                 Some(write) => write().map(|shared_warning| warning.or(shared_warning)),
                 None => Ok(warning),
-            });
+            }).and_then(|warning| unshared.map_or(Ok(warning), Err));
             Done::Written { doc, token, destination, result, shared }
         };
         self.lane.push(crate::lane::Job {
@@ -7780,8 +7812,7 @@ fn nav(key: egui::Key) -> Option<widget_core::Nav> {
 
 impl Shell {
     fn games_pass(&mut self) {
-        use crate::details::game::Step;
-        self.games.close_gone(self.app.details(), &mut self.renderer);
+        self.follow_games();
         if let Some(service) = self.games.take_let_go().filter(|service| service.over_budget()) {
             self.pool.run(
                 move || {
@@ -7791,6 +7822,11 @@ impl Shell {
                 |_| Done::Held,
             );
         }
+    }
+
+    fn follow_games(&mut self) {
+        use crate::details::game::Step;
+        self.games.close_gone(self.app.details(), &mut self.renderer);
         let any_game_window = self.app.details().windows().iter().any(|window| self.games.kind(&window.endpoint).is_some());
         if !any_game_window && !self.games.keeps_any() {
             return;

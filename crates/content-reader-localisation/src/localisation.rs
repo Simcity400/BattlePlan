@@ -1810,20 +1810,7 @@ fn write_memo(
     }
     let checksum = *blake3::hash(&out).as_bytes();
     out.extend(checksum);
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let temporary = path.with_extension(format!(
-        "{}-{}.tmp",
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    std::fs::write(&temporary, &out)
-        .and_then(|()| std::fs::rename(&temporary, path))
-        .inspect_err(|_| {
-            let _ = std::fs::remove_file(&temporary);
-        })
+    content_reader_layers::disk_cache::write_atomic(path, &out)
 }
 
 fn decode_memo(

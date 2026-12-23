@@ -122,7 +122,6 @@ pub(super) fn prepare(
     recording_facts::set_cache_dir(folders.content_cache.clone());
     recorder_forms::local_cache::set_cache_root(folders.content_cache.join("form-cache"));
     content_reader_layers::set_hash_cache_dir(folders.content_cache.clone());
-    content_reader_layers::disk_cache::clear_after_ended_programs(platform::meter::ended);
     content_reader_layers::set_install_dirs(
         effective_folders.game.clone().unwrap_or_default(),
         effective_folders.user.clone().unwrap_or_default(),

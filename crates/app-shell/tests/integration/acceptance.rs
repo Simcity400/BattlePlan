@@ -825,6 +825,13 @@ fn a_window(known: &Value) -> Value {
     } } }))
 }
 
+pub(crate) fn a_battle(known: &Value) -> Value {
+    let mut open = a_window(known);
+    let window = &mut open["app"]["Details"]["Open"];
+    (window["endpoint"], window["subject"]) = (json!(app_shell::details::battle::LAND), json!("land:1:1@1.1"));
+    open
+}
+
 fn pixels(run: &Run, name: &str, [x0, y0, x1, y1]: [usize; 4]) -> Vec<[u8; 4]> {
     let shot = app_capture::Shot::read_png(&run.dir.join(format!("{name}.png"))).unwrap();
     let inside = 6;
@@ -1180,7 +1187,8 @@ fn a_dialog_dims_a_page_under_a_detail_window_once_and_the_wheel_over_the_window
     let folders = ["--game", game.as_str(), "--user", user.as_str()];
     let rest = || vec![frames(2), json!("settle"), frames(60)];
     let seen = |name: &str| vec![json!({ "snapshot": run.path(&format!("{name}.json")) }), json!({ "shot": run.path(&format!("{name}.png")) })];
-    let known = run.play(script([opened(&recording), rest(), seen("layout"), vec![app(json!({ "Go": "Map" }))], rest()]), &folders);
+    let large = || vec![json!({ "resize": [1920, 1080] }), frames(1)];
+    let known = run.play(script([large(), opened(&recording), rest(), seen("layout"), vec![app(json!({ "Go": "Map" }))], rest()]), &folders);
     let layout = run.snapshot("layout.json");
     let side = |snapshot: &Value, at: usize| snapshot["dashboard"]["widgets"][0]["shown"][at].as_f64().unwrap();
     let (x, y) = (side(&layout, 0) + 40.0, side(&layout, 1) + 60.0);
@@ -1188,8 +1196,8 @@ fn a_dialog_dims_a_page_under_a_detail_window_once_and_the_wheel_over_the_window
     let escape = || [vec![json!({ "key": { "name": "Escape" } })], rest()].concat();
     let wheel = || [vec![json!({ "wheel": { "x": x + 100.0, "y": y + 20.0, "dy": -400.0 } })], rest()].concat();
     run.play(script([
-        [opened(&recording), rest(), seen("page"), settings(), seen("dialog"), escape()].concat(),
-        [vec![a_window(&known)], rest(), vec![app(json!({ "Details": { "Resize": { "id": 1, "rect": { "x": x, "y": y, "w": 700.0, "h": 160.0 } } } }))], rest(), seen("window"), settings(), seen("window-dialog"), escape()].concat(),
+        [large(), opened(&recording), rest(), seen("page"), vec![a_battle(&known)], rest(), seen("battle"), settings(), vec![app(json!({ "Details": { "Close": 1 } })), frames(1)], seen("fading-dialog"), rest(), seen("dialog"), escape()].concat(),
+        [vec![a_window(&known)], rest(), vec![app(json!({ "Details": { "Resize": { "id": 2, "rect": { "x": x, "y": y, "w": 700.0, "h": 160.0 } } } }))], rest(), seen("window"), settings(), seen("window-dialog"), escape()].concat(),
         [vec![json!({ "press": "Go To Date" })], rest(), seen("menu"), wheel(), seen("menu-wheel"), escape()].concat(),
         [vec![json!({ "press": app_shell::arrange::EDIT })], rest(), seen("editing"), wheel(), seen("editing-wheel")].concat(),
     ]), &folders);
@@ -1207,7 +1215,11 @@ fn a_dialog_dims_a_page_under_a_detail_window_once_and_the_wheel_over_the_window
     assert_eq!(dialogs("window-dialog.json").len(), dialogs("dialog.json").len() + 1, "{:?}", dialogs("window-dialog.json"));
     const DITHER: u8 = 2;
     assert!(furthest("dialog", "page") > DITHER, "a dialog dims the page's scroll bar");
-    assert!(furthest("dialog", "window-dialog") <= DITHER, "and as much with a detail window on the page, not {} apart", furthest("dialog", "window-dialog"));
+    assert!(furthest("battle", "page") <= DITHER, "the battle window leaves the scroll bar free: {:?}", dialogs("battle.json"));
+    assert_eq!(dialogs("battle.json").len(), 1);
+    for name in ["window-dialog", "fading-dialog"] {
+        assert!(furthest("dialog", name) <= DITHER, "and as much with a detail window on the page or a battle window fading out: {name} is {} apart", furthest("dialog", name));
+    }
     for (before, after) in [("menu.json", "menu-wheel.json"), ("editing.json", "editing-wheel.json")] {
         assert_eq!(side(&run.snapshot(before), 1), side(&run.snapshot(after), 1), "the wheel over a detail window does not scroll the page under it: {after}");
     }
@@ -4742,6 +4754,29 @@ fn a_profile_whose_saved_folder_holds_its_data_still_opens_and_says_so() {
 }
 
 #[test]
+fn a_folder_that_cannot_be_shared_is_not_called_saved_and_is_not_lost_when_the_app_closes() {
+    app_shell::install();
+    let run = Run::new("unshared-folder");
+    let chosen = run.dir.join("elsewhere");
+    std::fs::create_dir_all(shared_folders(&run)).unwrap();
+    let steps = script([
+        past_first_run(),
+        vec![json!({ "press": "Settings" }), frames(2)],
+        type_folder("Paradox User Folder", &chosen.to_string_lossy()),
+        vec![frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("unshared.json") })],
+        vec![app(json!({ "Leave": "Close" })), frames(2), json!({ "snapshot": run.path("asked.json") })],
+        vec![json!({ "rename": [shared_folders(&run), run.dir.join("in the way")] }), app(json!({ "Leaving": "Save" })), frames(60)],
+    ]);
+    let end = run.play(steps, &[]);
+    let unshared = run.snapshot("unshared.json");
+    assert_eq!(unshared["app"]["writes"]["settings"]["state"], "failed", "{:#} {:?}", unshared["app"]["writes"], notices(&unshared));
+    let asked = run.snapshot("asked.json");
+    assert_eq!(asked["app"]["leaving"]["state"], "asking", "closing names it instead of losing it: {:#}", asked["app"]["leaving"]);
+    assert_eq!(end["app"]["leaving"]["state"], "going", "{:#}", end["app"]["leaving"]);
+    assert_eq!(shared(&run).user, Some(chosen), "saving again keeps the folder");
+}
+
+#[test]
 fn a_blocked_folder_identity_check_does_not_stop_the_next_input_turn() {
     app_shell::install();
     let run = Run::new("blocked-folder");
@@ -7885,6 +7920,25 @@ fn the_event_feed_files_ace_events_apart_and_lists_no_hidden_event_whoever_reads
         shown(&mut wrong, "once the results are worked out again");
     }
     assert!(wrong.is_empty(), "{} answers are wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+#[test]
+fn what_an_ended_program_left_half_written_in_the_app_s_folder_is_gone_after_the_next_start() {
+    app_shell::install();
+    let run = Run::new("cut-off-list");
+    let library = run.dir.join("library");
+    std::fs::create_dir_all(&library).unwrap();
+    synthetic_of(&library.join("alpha.battleplan"), b"campaign-alpha");
+    let mut ended = Command::new(battleplan()).arg("--help").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    ended.wait().unwrap();
+    let folder = run.data().join(platform::Layout::CURRENT.app_folder());
+    std::fs::create_dir_all(&folder).unwrap();
+    let (cut_off, other) = (folder.join(format!(".tmp.{}.3", ended.id())), folder.join(format!(".tmp.{}.3.txt", ended.id())));
+    std::fs::write(&cut_off, b"cut off").unwrap();
+    std::fs::write(&other, b"not ours").unwrap();
+    run.play(script([vec![frames(1), json!("settle"), frames(1)]]), &["--library", library.to_str().unwrap()]);
+    assert!(folder.join("library-index.json").exists(), "the library was listed and saved");
+    assert!(!cut_off.exists() && other.exists(), "only the half-written file is cleared away");
 }
 
 #[test]
