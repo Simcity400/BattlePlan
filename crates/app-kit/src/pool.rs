@@ -47,7 +47,7 @@ pub fn touched_on_frame() -> u64 {
 pub(crate) const PANICKED: &str = "a background job failed unexpectedly";
 pub(crate) const INJECTED: &str = "the script made this job fail";
 
-pub(crate) fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+pub fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
     let said = payload.downcast_ref::<&str>().map(|text| (*text).to_owned()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_default();
     format!("{PANICKED}: {said}")
 }
@@ -214,7 +214,7 @@ impl<D: Send + 'static> Pool<D> {
 
     pub fn run_apart(&self, name: &str, task: impl FnOnce() -> Option<D> + Send + 'static) {
         let (finished, ringer, wake, sent) = (self.finished.clone(), self.ringer.clone(), Arc::clone(&self.wake), Arc::clone(&self.sent));
-        let _ = std::thread::Builder::new().name(name.to_owned()).spawn(move || {
+        let _ = std::thread::Builder::new().name(name.to_owned()).stack_size(FRAME_STACK).spawn(move || {
             let Some(done) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task)).ok().flatten() else { return };
             sent.fetch_add(1, Ordering::Release);
             if finished.send(Some(done)).is_ok() {
@@ -225,6 +225,14 @@ impl<D: Send + 'static> Pool<D> {
     }
 
     pub fn run_each(&mut self, name: String, task: impl FnOnce(&mut dyn FnMut(D)) + Send + 'static) {
+        self.each(name, task, |pool, task| pool.push_task(task, true));
+    }
+
+    pub fn run_each_apart(&mut self, name: &str, task: impl FnOnce(&mut dyn FnMut(D)) + Send + 'static) {
+        self.each(name.to_owned(), task, |_, task| std::thread::Builder::new().name(name.to_owned()).stack_size(FRAME_STACK).spawn(move || drop(task())).is_ok());
+    }
+
+    fn each(&mut self, name: String, task: impl FnOnce(&mut dyn FnMut(D)) + Send + 'static, start: impl FnOnce(&Self, Task<D>) -> bool) {
         let (doing, id) = (Arc::clone(&self.doing), self.sent.load(Ordering::Relaxed) ^ (1 << 63));
         self.doing.lock().unwrap_or_else(PoisonError::into_inner).push((id, name));
         let (finished, ringer, wake, sent, active) = (self.finished.clone(), self.ringer.clone(), Arc::clone(&self.wake), Arc::clone(&self.sent), Arc::clone(&self.active_lanes));
@@ -247,7 +255,7 @@ impl<D: Send + 'static> Pool<D> {
             wake();
             None
         };
-        if !self.push_task(Box::new(guarded), true) {
+        if !start(self, Box::new(guarded)) {
             self.active_lanes.fetch_sub(1, Ordering::Relaxed);
             self.doing.lock().unwrap_or_else(PoisonError::into_inner).retain(|(queued, _)| *queued != id);
         }

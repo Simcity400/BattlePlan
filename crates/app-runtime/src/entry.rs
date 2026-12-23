@@ -11,27 +11,45 @@ pub const WAITING: &str = "waiting for the BattlePlan already running on this da
 const CLOSING_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 static DRIVER_VARIABLES: std::sync::Mutex<Vec<&str>> = std::sync::Mutex::new(Vec::new());
 
-fn disjoint(args: &Args, chosen: &platform::Folders, shared: &replay_settings::shared_folders::Store) -> Result<(Vec<std::path::PathBuf>, app_state::settings::Folders), String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NetworkFolders {
+    CheckedNow,
+    CheckedLater,
+}
+
+fn given_inside(roots: &[std::path::PathBuf], folder: &std::path::Path) -> Result<(), String> {
+    use crate::folder_answers::{ANSWERS_WITHIN, Answer, FOLDER_CHECK, holds_own_data, look, unanswered};
+    if !platform::network::over_network(folder) {
+        return holds_own_data(roots, folder).map_or(Ok(()), Err);
+    }
+    let (told, answer) = std::sync::mpsc::channel();
+    let (own, asked) = (roots.to_vec(), folder.to_owned());
+    let check = std::thread::Builder::new().name(FOLDER_CHECK.into()).spawn(move || drop(told.send(look(&own, &asked)))).map_err(|error| error.to_string())?;
+    let answer = answer.recv_timeout(ANSWERS_WITHIN).unwrap_or(Answer::Waiting);
+    if matches!(answer, Answer::Waiting | Answer::Unreached) {
+        return Err(format!("{} Connect its drive, or start BattlePlan without this folder.", unanswered(folder)));
+    }
+    check.join().map_err(|_| "The folder check stopped unexpectedly.".to_owned())?;
+    if let Answer::HoldsOwnData(why) = answer { Err(why) } else { Ok(()) }
+}
+
+fn disjoint(args: &Args, chosen: &platform::Folders, shared: &replay_settings::shared_folders::Store, network: NetworkFolders) -> Result<(Vec<std::path::PathBuf>, app_state::settings::Folders), String> {
+    use crate::folder_answers::{holds_own_data, named_over_own_data};
     use app_state::settings::Folders;
     let config = chosen.config().map_err(|error| error.to_string())?;
     let roots = vec![chosen.cache().map_err(|error| error.to_string())?, chosen.data().map_err(|error| error.to_string())?, config.clone()];
+    for given in [&args.game, &args.user, &args.library].into_iter().flatten() {
+        given_inside(&roots, given)?;
+    }
     let game = crate::io::read::<app_state::settings::Settings>(&crate::io::Documents::under(&config).settings).ok().flatten().and_then(|settings| settings.folders.game);
     let shared = shared.peek().unwrap_or_default();
-    let saved = Folders { game, user: shared.user, recordings: shared.recordings };
-    let session = Folders { game: args.game.clone(), user: args.user.clone(), recordings: args.library.clone() };
-    let holds = |folders: &Folders| {
-        let protection = crate::publish::Protection::of(Vec::new(), folders, &Folders::default());
-        roots.iter().find_map(|root| crate::publish::data_inside(root, &protection).err())
+    let aside = |folder: Option<std::path::PathBuf>| {
+        folder.filter(|folder| {
+            let later = network == NetworkFolders::CheckedLater && platform::network::over_network(folder);
+            if later { named_over_own_data(&roots, folder) } else { holds_own_data(&roots, folder) }.is_some()
+        })
     };
-    if let Some(why) = holds(&session) {
-        return Err(why);
-    }
-    let aside = |path: Option<std::path::PathBuf>, alone: fn(std::path::PathBuf) -> Folders| path.filter(|path| holds(&alone(path.clone())).is_some());
-    let set_aside = Folders {
-        game: aside(saved.game, |game| Folders { game: Some(game), ..Folders::default() }),
-        user: aside(saved.user, |user| Folders { user: Some(user), ..Folders::default() }),
-        recordings: aside(saved.recordings, |recordings| Folders { recordings: Some(recordings), ..Folders::default() }),
-    };
+    let set_aside = Folders { game: aside(game), user: aside(shared.user), recordings: aside(shared.recordings) };
     Ok((roots, set_aside))
 }
 
@@ -79,9 +97,9 @@ pub(crate) fn enter(chosen: platform::Folders) -> Result<&'static platform::Fold
     Ok(entered)
 }
 
-pub(crate) fn folders(args: &Args, chosen: &platform::Folders) -> Result<(Folders, app_state::settings::Folders), String> {
+pub(crate) fn folders(args: &Args, chosen: &platform::Folders, network: NetworkFolders) -> Result<(Folders, app_state::settings::Folders), String> {
     let shared = replay_settings::shared_folders::Store::in_folders(chosen).map_err(|error| error.to_string())?;
-    let (roots, set_aside) = disjoint(args, chosen, &shared)?;
+    let (roots, set_aside) = disjoint(args, chosen, &shared, network)?;
     let config = chosen.config().map_err(|error| error.to_string())?;
     if args.headless {
         crate::io::hold_instance(&config)?;
@@ -200,7 +218,7 @@ fn run(args: Args) -> Result<(), String> {
     };
     #[cfg(windows)]
     let recorder_folders = chosen.clone();
-    let (folders, set_aside) = dashboard_base::stamps::span("startup: folders", || folders(&args, enter(chosen)?))?;
+    let (folders, set_aside) = dashboard_base::stamps::span("startup: folders", || folders(&args, enter(chosen)?, NetworkFolders::CheckedLater))?;
     if cfg!(windows) || folders.explicit_data {
         keep_driver_shaders_in(&folders.data);
     }
