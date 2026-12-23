@@ -1,6 +1,6 @@
 """Writes the inputs of unit X5's comparison and the list of its cases. The same seed gives the same cases.
 
-usage: python cases.py GAME FOLDER KIND...     KIND: lz4 zstd png inflate picture jpeg wave ogg madeogg pixels encode
+usage: python cases.py GAME FOLDER KIND...     KIND: lz4 zstd png inflate picture jpeg wave ogg madeogg pixels encode memory
 GAME is a copy of the game. FOLDER gets the made files and KIND.tsv; it holds game content, so it lies outside the repository.
 A case is a line: kind, options, file, what to do to the file first (see `changed` in oracle/src/main.rs).
 """
@@ -44,7 +44,6 @@ def made(name, data):
     return path.as_posix()
 
 
-# Text that packs like the app's own rows: small numbers, repeats, noise.
 def sample(rng, size):
     kind = rng.randrange(6)
     if kind == 0: return rng.randbytes(size)
@@ -68,7 +67,6 @@ def lz4(rng):
     for size, path in rng.sample([f for f in files if f[0] < 3_000_000], 150): yield "lz4", "-", path, "-"
 
 
-# Level and window of every packer in the app, and whether it looks far back.
 EFFORTS = [(1, 15, ""), (1, 16, ""), (1, 17, ""), (6, 18, ""), (12, 18, ""), (12, 22, ",far"), (17, 20, ""), (19, 18, ""), (19, 23, "")]
 
 
@@ -371,7 +369,7 @@ def named_colours(rng, data):
         content = bytearray(struct.pack(">HBHBBBBBHHBHHBHH", 24, 13, 255, 3, ids[1], ids[0], ids[2], 0x80, 0, 0, 0, 1, 0, 0, 1, 0))
         if rng.random() < 0.3: content[rng.randrange(len(content))] ^= 1
         data[scan - 2:scan - 2] = b"\xff\xf8" + content
-    if rng.random() < 0.5:   # without the JFIF marker, Adobe's counts
+    if rng.random() < 0.5:
         app = next((at for kind, at in found if kind == 0xE0), None)
         if app: data[app - 1] = 0xE1
     return bytes(data)
@@ -435,7 +433,6 @@ def ogg(rng):
     for size, path in files:
         yield "ogg", "-", path, "-"
         yield "probe", "-", path, "-"
-        # The first part of the file, whole or damaged.
         for recipe in ["", *damage(rng, 200_000, 3)]: yield "ogg", "-", path, f"cut:{rng.randrange(8_000, 200_000)}" + (";" + recipe if recipe else "")
         for turn in range(3): yield "stream", "-", made(f"ogg/{Path(path).stem}-{turn}.ogg", sounds.twisted_ogg(rng, Path(path).read_bytes()[:rng.randrange(20_000, 150_000)])), "-"
 
@@ -453,7 +450,71 @@ def madeogg(rng):
             for recipe in damage(rng, len(data), 1): yield "ogg", "-", path, recipe
 
 
-CASES = {"zstd": zstd, "wave": wave, "ogg": ogg, "madeogg": madeogg, "jpeg": jpeg, "picture": picture, "pixels": pixels, "encode": encode, "lz4": lz4, "png": png_cases, "inflate": inflate}
+def memory(rng):
+    """One large file of each form, for memory.py; also a picture packed as tightly as deflate can, a thousand bytes in one,
+    and small files that claim to be large pictures. Needs Pillow."""
+    import io
+    from PIL import Image
+    def smooth(mode, width, height):
+        small = Image.frombytes(mode, (40, 30), rng.randbytes(1200 * len(mode)))
+        return small.resize((width, height), Image.BICUBIC)
+    def saved(name, image, kind, **options):
+        out = io.BytesIO()
+        image.save(out, kind, **options)
+        return made(f"memory/{name}", out.getvalue())
+    def largest(*endings): return max(game(*endings))[1]
+
+    yield "png", "expand,alpha", largest(".png"), "-"
+    yield "picture", "png", largest(".png"), "-"
+    yield "png", "check", largest(".png"), "-"
+    for color, depth, interlaced in [(6, 8, False), (2, 8, False), (0, 8, False), (6, 16, False), (3, 8, False), (6, 8, True)]:
+        path = made(f"memory/{color}-{depth}-{interlaced}.png", png(rng, 2000, 1500, color, depth, interlaced))
+        yield "png", "-", path, "-"
+        yield "picture", "png", path, "-"
+    rows = zlib.compress(bytes((2000 * 4 + 1) * 1500), 9)
+    yield "png", "-", made("memory/tight.png", b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2000, 1500, 8, 6, 0, 0, 0)) + chunk(b"IDAT", rows) + chunk(b"IEND", b"")), "-"
+    for interlaced in (0, 1):
+        head = chunk(b"IHDR", struct.pack(">IIBBBBB", 12000, 8000, 8, 6, 0, 0, interlaced))
+        yield "png", "-", made(f"memory/claims-{interlaced}.png", b"\x89PNG\r\n\x1a\n" + head + chunk(b"IDAT", zlib.compress(bytes(200_000))) + chunk(b"IEND", b"")), "-"
+
+    yield "picture", "tga", largest(".tga"), "-"
+    width, height = 2000, 1500
+    for kind, depth, about, bits in [(2, 32, 8, 0), (2, 24, 0x20, 0), (2, 16, 1, 0), (3, 8, 0, 0), (3, 16, 8, 0), (1, 8, 0, 24), (10, 32, 8, 0), (9, 8, 8, 32), (11, 8, 0x30, 0)]:
+        raw, count = depth // 8, width * height
+        head = struct.pack("<BBBHHBHHHHBB", 0, 1 if bits else 0, kind, 0, 256 if bits else 0, bits, 0, 0, width, height, depth, about)
+        table = rng.randbytes(256 * bits // 8)
+        if kind < 8: body = rng.randbytes(count * raw)
+        else: body = b"".join(bytes([255]) + rng.randbytes(raw) + bytes([127]) + rng.randbytes(128 * raw) for _ in range(count // 256 + 1))
+        yield "picture", "tga", made(f"memory/{kind}-{depth}-{about}.tga", head + table + body), "-"
+
+    yield "picture", "-", largest(".bmp"), "-"
+    for mode in ("RGB", "RGBA", "L"): yield "picture", "bmp", saved(f"{mode}.bmp", smooth(mode, 2000, 1500), "BMP"), "-"
+    yield "jpeg", "-", largest(".jpg"), "-"
+    for mode, options in [("RGB", {}), ("RGB", {"progressive": True}), ("RGB", {"subsampling": 0}), ("L", {}), ("CMYK", {})]:
+        yield "jpeg", "-", saved(f"{mode}-{'-'.join(options)}.jpg", smooth(mode, 2000, 1500), "JPEG", quality=90, **options), "-"
+
+    yield "wave", "-", largest(".wav"), "-"
+    for name, fmt, block in [("bytes", (1, 2, 44100, 88200, 2, 8), 2), ("long", (1, 2, 44100, 264600, 6, 24), 6), ("float", (3, 2, 44100, 352800, 8, 32), 8), ("ima", (0x11, 2, 44100, 0, 1024, 4), 1024), ("microsoft", (2, 2, 44100, 0, 1024, 4), 1024)]:
+        extra = b""
+        if name == "ima": extra = struct.pack("<HH", 2, 1017)
+        if name == "microsoft": extra = struct.pack("<HHH", 32, 1012, 7) + struct.pack("<14h", 256, 0, 512, -256, 0, 0, 192, 64, 240, 0, 460, -208, 392, -232)
+        if name == "ima": body = b"".join(b"\1\0\5\0\2\0\6\0" + rng.randbytes(1016) for _ in range(4000))
+        elif name == "microsoft": body = b"".join(b"\1\2" + rng.randbytes(1022) for _ in range(4000))
+        else: body = rng.randbytes(block * 1_000_000) if name != "float" else struct.pack("<f", 0.25) * 2_000_000
+        content = b"WAVE" + sounds.riff(b"fmt ", struct.pack("<HHIIHH", *fmt) + extra) + sounds.riff(b"data", body)
+        yield "wave", "-", made(f"memory/{name}.wav", b"RIFF" + struct.pack("<I", len(content)) + content), "-"
+    for kind in ("stream", "probe"): yield kind, "-", largest(".ogg"), "-"
+
+    raw = made("memory/smooth.rgba", struct.pack("<II", 1920, 1080) + smooth("RGBA", 1920, 1080).tobytes())
+    noise = made("memory/noise.rgba", struct.pack("<II", 1920, 1080) + rng.randbytes(1920 * 1080 * 4))
+    for path in (raw, noise):
+        for options in ("-", "fast", "fastest"): yield "pngwrite", options, path, "-"
+        yield "gif", "colours=256,frames=2", path, "-"
+        yield "webp", "quality=75,frames=2", path, "-"
+        yield "lz4", "-", path, "-"
+
+
+CASES = {"memory": memory, "zstd": zstd, "wave": wave, "ogg": ogg, "madeogg": madeogg, "jpeg": jpeg, "picture": picture, "pixels": pixels, "encode": encode, "lz4": lz4, "png": png_cases, "inflate": inflate}
 
 if __name__ == "__main__":
     for kind in KINDS:

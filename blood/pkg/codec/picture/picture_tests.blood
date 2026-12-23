@@ -26,3 +26,38 @@ test "small files read as the image crate reads them" {
         }
     }
 }
+
+/// A TGA file of 32-bit pixels, every one the same, in runs or one by one.
+priv fn large_tga(side: u64, packed: bool) -> Vec<u8> {
+    let file: Vec<u8> = Vec.filled(18, 0)
+    file[2] = if packed { 10 } else { 2 }
+    file[12] = side.to_u8()
+    file[13] = (side >> 8).to_u8()
+    file[14] = side.to_u8()
+    file[15] = (side >> 8).to_u8()
+    file[16] = 32
+    file[17] = 8
+    for _ in 0..if packed { side * side / 128 } else { side * side } {
+        if packed { file.push(255) }
+        file.push_bytes([1, 2, 3, 4])
+    }
+    file
+}
+
+test "a picture is held once" {
+    for packed in [false, true] {
+        let file = large_tga(512, packed)
+        let before = std.perf.heap_bytes()
+        let pixels = open(file, .Tga)?.rgba(file)?
+        let made = std.perf.heap_bytes() - before
+        assert pixels.len() == 512 * 512 * 4 && std.slice.eq(pixels[pixels.len() - 4..], [3, 2, 1, 4])
+        assert made < pixels.len() * 5 / 4
+    }
+    // Colours without an alpha in a PNG file.
+    let file = codec.png.write(512, 512, .Rgb, Vec.filled(512 * 512 * 3, 9u8), .Fastest, false)?
+    let before = std.perf.heap_bytes()
+    let pixels = open(file, .Png)?.rgba(file)?
+    let made = std.perf.heap_bytes() - before
+    assert pixels.len() == 512 * 512 * 4 && std.slice.eq(pixels[..4], [9, 9, 9, 255])
+    assert made < pixels.len() * 5 / 3
+}

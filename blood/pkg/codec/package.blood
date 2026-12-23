@@ -1,4 +1,7 @@
 /// Packed bytes, pictures and sound: what goes in and out of files, byte for byte as the Rust app's libraries do it.
+/// libs/libwebp.toml pins the source of libwebp that the Rust app's Cargo.lock pins, so that both pack a loop into the same
+/// file. native/webp_sse41.c holds its functions for processors with SSE4.1, which it chooses while it runs: they need a
+/// compiler flag that the other files must not have.
 Package {
     name: "codec"
     caps: []

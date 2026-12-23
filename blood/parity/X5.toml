@@ -1,13 +1,21 @@
-# What unit X5 compares. The Rust side asks the app's own libraries, not the app, so `blood.py compare` has no program for it:
-# blood/apps/parity/X5/oracle is that side, built inside a checkout of the reference commit.
-#
-#   oracle/build.sh CHECKOUT PROGRAMS                              builds x5-oracle
-#   python cases.py GAME WORK pixels; x5-oracle pixels WORK/pixels.tsv WORK/pixels        raw pixels for the encoders
-#   python cases.py GAME WORK lz4 zstd inflate png encode picture jpeg wave madeogg ogg   GAME is a copy of the game
-#   python compare.py x5-oracle X5 WORK lz4 zstd inflate png encode picture jpeg wave madeogg ogg
-#
-# Every input is a file of the game or made by cases.py; none comes from Blood code. An answer is the sizes and the SHA-256
-# of the bytes, pixels or samples, or the words of the refusal.
+how = """
+The Rust side asks the app's own libraries, not the app, so `blood.py compare` has no program for it:
+blood/apps/parity/X5/oracle is that side, built inside a checkout of the reference commit.
+
+  oracle/build.sh CHECKOUT PROGRAMS                              builds x5-oracle
+  python cases.py GAME WORK pixels; x5-oracle pixels WORK/pixels.tsv WORK/pixels        raw pixels for the encoders
+  python cases.py GAME WORK lz4 zstd inflate png encode picture jpeg wave madeogg ogg memory   GAME is a copy of the game
+  python compare.py x5-oracle X5 WORK lz4 zstd inflate png encode picture jpeg wave madeogg ogg memory
+  python memory.py x5-oracle X5 WORK
+
+Every input is a file of the game or made by cases.py; none comes from Blood code. An answer is the sizes and the SHA-256
+of the bytes, pixels or samples, or the words of the refusal.
+
+Two rules of the comparison. A damaged Vorbis stream can make sums that are no number (NaN): Rust leaves their bits open, so
+both sides write one NaN. Where the Rust library panics, Blood must refuse the file: this happens for PNG only (4 of 7,580),
+for a palette whose length is not a multiple of three.
+"""
+
 folders = ["pkg/codec/lz4", "pkg/codec/deflate", "pkg/codec/png", "pkg/codec/gif", "pkg/codec/webp", "pkg/codec/picture", "pkg/codec/jpeg", "pkg/codec/sound"]
 
 [[case]]
@@ -60,7 +68,7 @@ name = "ogg"
 kind = "bytes"
 what = "every Ogg Vorbis file of the game whole, its first part cut, damaged, and changed with its checksums put right"
 
-# Not a difference in what is heard or seen, but in how it is compared:
-# - A damaged Vorbis stream can make sums that are no number (NaN). Rust leaves their bits open, so both sides write one NaN.
-# - Where the Rust library panics, Blood must refuse the file. This happens for PNG only (4 of 7,580): a palette whose
-#   length is not a multiple of three.
+[[case]]
+name = "memory"
+kind = "bytes"
+what = "one large file of each form, compared like the others and once more by memory.py, which measures the most memory each side holds for it"

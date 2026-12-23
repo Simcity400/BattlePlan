@@ -54,9 +54,16 @@ priv fn answer(kind: str, options: str, move bytes: Vec<u8>) -> str needs { sys.
         "webp" => write_webp(bytes, options)?
         "wave" => pcm(codec.sound.decode_wave(bytes) catch { refusal => fail codec.Refused { why: refusal.text() } })
         "ogg" => {
-            let sound = codec.sound.decode_ogg(move bytes)?
-            plain(mut sound.samples)
-            pcm(sound)
+            let stream = codec.sound.Stream.open(move bytes)?
+            let whole = codec.sound.Pcm { rate: 0, channels: 0, format: .F32, samples: [] }
+            while stream.next()? is .Some(packet) {
+                whole.rate = packet.rate
+                whole.channels = packet.channels
+                whole.samples.append_copy(packet.samples)
+            }
+            if whole.channels == 0 { fail codec.Refused { why: "Ogg Vorbis stream without audio" } }
+            plain(mut whole.samples)
+            pcm(whole)
         }
         "probe" => {
             codec.sound.check_ogg(move bytes)?
@@ -101,11 +108,7 @@ priv fn option(options: str, name: str) -> Option<str> {
 }
 priv fn has(options: str, name: str) -> bool { option(options, name).is_some() }
 
-priv fn hash(bytes: [u8]) -> str {
-    let text = std.bytes.Bytes.new()
-    for byte in std.crypto.sha256(bytes) { text.push_hex(byte.to_u64(), 2, .Lower) }
-    text.to_str() ?? ""
-}
+priv fn hash(bytes: [u8]) -> str { hex(std.crypto.sha256(bytes)) }
 priv fn file(bytes: [u8]) -> str { "${bytes.len()} ${hash(bytes)}" }
 
 priv fn zstd(raw: [u8], options: str) -> str needs { codec.zstd.Library } fails { codec.Refused } {
@@ -214,16 +217,24 @@ priv fn frame(pixels: [u8], index: u64) -> Vec<u8> {
 
 priv fn write_gif(bytes: [u8], options: str) -> str fails { codec.Refused } {
     let writer = codec.gif.Writer.new(width_of(bytes).to_u16(), height_of(bytes).to_u16())
-    let file = std.bytes.Bytes.new()
+    let said = std.crypto.Sha256.new()
+    let length: u64 = 0
     for index in 0..number(option(options, "frames") ?? "") {
-        let rgba = frame(bytes[8..], index)
-        let colours = codec.gif.Colours.of(10, number(option(options, "colours") ?? ""), rgba)
-        let indices = [colours.nearest(rgba[i * 4..i * 4 + 4]).to_u8() for i in 0..rgba.len() / 4]
-        writer.add(3 + index.to_u16(), colours.rgb(), indices)?
-        file.push_bytes(writer.take())
+        add_frame(mut writer, frame(bytes[8..], index), index, number(option(options, "colours") ?? ""))?
+        let part = writer.take()
+        length += part.len()
+        said.update(part)
     }
-    file.push_bytes(writer.finish())
-    "${file.len()} ${hash(file)}"
+    let last = writer.finish()
+    said.update(last)
+    "${length + last.len()} ${hex(said.finish())}"
+}
+
+/// A function of its own, because a loop holds what its last turn made while it makes the next.
+priv fn add_frame(mut writer: codec.gif.Writer, rgba: [u8], index: u64, most: u64) fails { codec.Refused } {
+    let colours = codec.gif.Colours.of(10, most, rgba)
+    let indices: Vec<u8> = Vec.from_fn(rgba.len() / 4) { i => colours.nearest(rgba[i * 4..i * 4 + 4]).to_u8() }
+    writer.add(3 + index.to_u16(), colours.rgb(), indices)?
 }
 
 priv fn write_webp(bytes: [u8], options: str) -> str needs { codec.webp.Library } fails { codec.Refused } {
@@ -271,10 +282,22 @@ priv fn read_jpeg(bytes: [u8]) -> str fails { codec.Refused } {
     "${d.width} ${d.height} ${d.components} ${d.cmyk} ${hash(d.samples)}"
 }
 
-priv fn floats(samples: [f32]) -> Vec<u8> {
-    let bytes: Vec<u8> = Vec.with_capacity(samples.len() * 4)
-    for sample in samples { bytes.push_u32_le(sample.to_bits()) }
-    bytes
+/// In pieces, so that memory.py sees what the decoder holds and not a copy of ours.
+priv fn hash_floats(mut said: std.crypto.Sha256, samples: [f32]) {
+    let at: u64 = 0
+    while at < samples.len() {
+        let end = std.num.min(at + 4096, samples.len())
+        let bytes: Vec<u8> = Vec.with_capacity((end - at) * 4)
+        for sample in samples[at..end] { bytes.push_u32_le(sample.to_bits()) }
+        said.update(bytes)
+        at = end
+    }
+}
+
+priv fn hex(sum: [u8]) -> str {
+    let text = std.bytes.Bytes.new()
+    for byte in sum { text.push_hex(byte.to_u64(), 2, .Lower) }
+    text.to_str() ?? ""
 }
 
 /// A damaged Vorbis file can make sums that are no number. Rust leaves the bits of such a NaN open, so all count as one.
@@ -289,7 +312,9 @@ priv fn pcm(sound: codec.sound.Pcm) -> str {
         .S32 => "S32"
         .F32 => "F32"
     }
-    "${sound.rate} ${sound.channels} $format ${sound.samples.len()} ${hash(floats(sound.samples))}"
+    let said = std.crypto.Sha256.new()
+    hash_floats(mut said, sound.samples)
+    "${sound.rate} ${sound.channels} $format ${sound.samples.len()} ${hex(said.finish())}"
 }
 
 priv fn stream(move bytes: Vec<u8>) -> str needs { sys.maths.C, sys.maths.C64 } fails { codec.Refused } {
@@ -304,9 +329,7 @@ priv fn stream(move bytes: Vec<u8>) -> str needs { sys.maths.C, sys.maths.C64 } 
         head.push_str("${packet.rate} ${packet.channels} ${packet.samples.len()};")
         said.update(head.into_vec())
         plain(mut packet.samples)
-        said.update(floats(packet.samples))
+        hash_floats(mut said, packet.samples)
     }
-    let text = std.bytes.Bytes.new()
-    for byte in said.finish() { text.push_hex(byte.to_u64(), 2, .Lower) }
-    "$packets packets ${text.to_str() ?? ""}"
+    "$packets packets ${hex(said.finish())}"
 }

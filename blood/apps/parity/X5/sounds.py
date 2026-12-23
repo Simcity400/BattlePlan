@@ -96,7 +96,6 @@ def setup(rng, channels, short_exp, long_exp, odd=None, wild=False):
     """The setup packet, and how many modes it has with the ones that are long."""
     bits = Bits()
     for byte in b"\x05vorbis" if odd not in ("signature", "type") else (b"\x05vorbiz" if odd == "signature" else b"\x07vorbis"): bits.put(byte, 8)
-    # Books: some for scalars, some with rows. Book 0 can't be a residue's.
     plan = [(rng.choice([1, 2, 5, 16, 40, 200]), rng.choice([1, 1, 2, 3, 4]), 0) for _ in range(rng.randrange(2, 5))]
     plan += [(rng.choice([2, 9, 16, 81, 128, 300]), rng.choice([1, 2, 2, 3, 4, 4, 5, 8]), rng.choice([1, 1, 2])) for _ in range(rng.randrange(1, 5))]
     if rng.random() < 0.1: plan.append((rng.choice([3000, 6561]), 8, 1))
@@ -136,7 +135,6 @@ def setup(rng, channels, short_exp, long_exp, odd=None, wild=False):
                 for _ in range(1 << sub): bits.put(rng.choice([0, 1 + rng.choice(scalar), 1 + rng.randrange(len(plan))]) if odd != "floor book" else rng.randrange(len(plan) + 3), 8)
             bits.put(rng.randrange(4), 2)
             points = sum(sizes[s] for s in stretches)
-            # Now and then two points at the left edge.
             low = 0 if odd == "x" or rng.random() < 0.03 else 1
             width = max((points + 2).bit_length(), rng.choice([long_exp - 1, long_exp - 1, short_exp - 1, 15, 1]))
             bits.put(width, 4)
@@ -260,7 +258,6 @@ def vorbis_packets(rng, odd=None, wild=False, count=None, channels=None):
         bits.put(1 if rng.random() < 0.01 else 0, 1)
         bits.put(mode if rng.random() > 0.01 else rng.randrange(1 << (modes - 1).bit_length()), (modes - 1).bit_length())
         if long[mode]: bits.put(rng.randrange(4), 2)
-        # Often sound in the floors: a set bit follows.
         bits.put(rng.random() < 0.8, 1)
         noise = rng.randbytes(rng.choice([0, 1, 5, 40, 200, 700, 3000]))
         if rng.random() < 0.3: noise = bytes(b & rng.randrange(256) for b in noise)
@@ -297,16 +294,15 @@ def ogg(rng):
     odd = rng.choice(FAULTS + ["channels", "sizes", "rate", "no setup", "two setups", "order"] * 2) if rng.random() < 0.35 else None
     packets = vorbis_packets(rng, odd, wild=rng.random() < 0.15)
     serial = rng.choice([0, 1, 77, 0xFFFFFFFF, rng.randrange(1 << 32)])
-    if rng.random() < 0.3:   # positions that cut the start or the end
+    if rng.random() < 0.3:
         shift = rng.choice([-1000, -64, 64, 500, 100000, -(1 << 62), (1 << 63) - 1, -(1 << 63)])
         packets = [(d, max(-(1 << 63), min((1 << 63) - 1, p + shift)) if i > 2 else p, e) for i, (d, p, e) in enumerate(packets)]
-    if rng.random() < 0.4:   # padding at the end
+    if rng.random() < 0.4:
         d, p, e = packets[-1]
         packets[-1] = (d, max(-(1 << 63), p - rng.choice([1, 63, 200, 5000])), e)
     streams = [paged(rng, serial, packets, rng.choice([255, 255, 20, 3, 1]), last=rng.random() < 0.9)]
     for _ in range(rng.choice([0, 0, 0, 0, 1, 2])):
         streams.append(paged(rng, rng.choice([serial, 5, rng.randrange(1 << 32)]), other_packets(rng), 255))
-    # First pages come first, the rest is mixed.
     order = [s.pop(0) for s in streams if s]
     while any(streams): order.append(rng.choice([s for s in streams if s]).pop(0))
     pages = [data for _, data in order]
@@ -318,11 +314,11 @@ def ogg(rng):
     elif fault == 3: broken = bytearray(pages[at]); broken[rng.randrange(len(broken))] ^= 1 << rng.randrange(8); pages[at] = bytes(broken)
     elif fault == 4: pages.insert(at, rng.choice([b"OggS", b"Og", rng.randbytes(300), b"OggSOggS" * 9, bytes(70000)]))
     elif fault == 5 and at + 1 < len(pages): pages[at], pages[at + 1] = pages[at + 1], pages[at]
-    elif fault == 6:         # flags or a version that a page can't have
+    elif fault == 6:
         broken = bytearray(pages[at]); broken[rng.choice([4, 5])] ^= 1 << rng.randrange(8); broken[22:26] = bytes(4)
         broken[22:26] = struct.pack("<I", ogg_sum(broken)); pages[at] = bytes(broken)
     data = b"".join(pages)
-    if rng.random() < 0.12:  # another recording behind it
+    if rng.random() < 0.12:
         again = vorbis_packets(rng, count=rng.choice([2, 60]))
         data += b"".join(d for _, d in paged(rng, rng.choice([serial, 9]), again, 255))
     return data

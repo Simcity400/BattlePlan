@@ -6,18 +6,25 @@ struct Tga {
     height: u64
     /// Bytes of a pixel in the file.
     raw: u64
-    /// Bytes of a pixel once it is unpacked: grey, grey and alpha, or two kinds of colour.
-    wide: u64
     packed: bool
-    /// Two bytes hold five bits of each colour.
-    fives: bool
     description: u8
-    colours: Option<Colours>
+    pixel: Pixel
+    /// The colours that numbers stand for, as RGBA. The first is number `first`.
+    table: Vec<u8>
+    first: u64
     at: u64
 }
 
-/// A table of colours whose first is number `start`.
-struct Colours { start: u64, size: u64, bytes: Vec<u8> }
+/// What a pixel of the file is.
+@derive(Copy, Eq)
+enum Pixel {
+    Grey
+    GreyAlpha
+    /// Blue, green and red: five bits of each, or eight, or eight and as many of alpha.
+    Colour
+    /// The number of a colour in the table.
+    Number
+}
 
 /// Five bits of a colour as eight.
 const FIVE: [u8; 32] = [
@@ -61,94 +68,109 @@ fn open_tga(bytes: [u8]) -> Opened fails { Fault } {
         fail .Other("The encoder or decoder for Tga does not support the color type `Unknown($depth)`")
     }
     let _ = take(bytes, mut at, head[0].to_u64())?
-    let colours: Option<Colours> = .None
+    let colours: Vec<u8> = []
     if head[1] == 1 {
         if map_bits != 15 && map_bits != 16 && map_bits != 24 && map_bits != 32 { fail unsupported(.Tga, "Unsupported color map entry size") }
         let size = (map_bits.to_u64() + 7) >> 3
         let table = take(bytes, mut at, size * map_length) catch { _ => fail Fault.Other("unexpected end of file") }
-        if mapped { colours = .Some(Colours { start: map_start, size: if size == 2 { 3 } else { size }, bytes: if size == 2 { of_fives(table) } else { table.to_vec() } }) }
+        if mapped {
+            colours = Vec.filled(map_length * 4, 0)
+            for i in 0..map_length { put_colour(table, i * size, size, mut colours, i * 4) }
+        }
     }
     let tga = Tga {
-        width: width.to_u64(), height: height.to_u64(), raw: (depth.to_u64() + 7) >> 3, wide, packed: kind == 9 || kind == 10 || kind == 11
-        fives, description, colours: move colours, at
+        width: width.to_u64(), height: height.to_u64(), raw: (depth.to_u64() + 7) >> 3, packed: kind == 9 || kind == 10 || kind == 11
+        description, pixel: if mapped { .Number } else if coloured { .Colour } else if wide == 2 { .GreyAlpha } else { .Grey }
+        table: move colours, first: map_start, at
     }
     Opened { width: width.to_u32(), height: height.to_u32(), rgba8: wide == 4, total_bytes: width.to_u64() * height.to_u64() * wide, file: .Tga(Box.new(tga)) }
 }
 
-priv fn of_fives(pairs: [u8]) -> Vec<u8> {
-    let out: Vec<u8> = Vec.with_capacity(pairs.len() / 2 * 3)
-    for i in 0..pairs.len() / 2 {
-        let value = std.bytes.load_u16_le(pairs, 2 * i).to_u64()
-        out.push(FIVE[value & 31])
-        out.push(FIVE[value >> 5 & 31])
-        out.push(FIVE[value >> 10 & 31])
+/// A colour of `size` bytes as the file holds it, blue first, as RGBA.
+@inline
+priv fn put_colour(from: [u8], at: u64, size: u64, mut out: [u8], to: u64) {
+    if size == 2 {
+        let value = std.bytes.load_u16_le(from, at).to_u64()
+        out[to] = FIVE[value >> 10 & 31]
+        out[to + 1] = FIVE[value >> 5 & 31]
+        out[to + 2] = FIVE[value & 31]
+        out[to + 3] = 255
+        return
     }
-    out
+    out[to] = from[at + 2]
+    out[to + 1] = from[at + 1]
+    out[to + 2] = from[at]
+    out[to + 3] = if size == 4 { from[at + 3] } else { 255 }
 }
 
+/// The pixels as RGBA. Each goes from the file straight to its place, so that nothing else is held.
 fn Tga.decode(tga: Tga, bytes: [u8]) -> Vec<u8> fails { Fault } {
-    if tga.raw > tga.wide { fail unsupported(.Tga, "Color-mapped images with indices wider than color are not supported") }
     let at = tga.at
-    let size = tga.width * tga.height * tga.raw
-    let raw = if tga.packed { tga.unpack(bytes, mut at, size)? } else { take(bytes, mut at, size)?.to_vec() }
-    tga.turn(mut raw)
-    let pixels = if tga.colours is .Some(colours) { look_up(raw, tga.raw, colours)? } else if tga.fives { of_fives(raw) } else { raw.clone() }
-    if tga.wide == 1 { return from_grey(pixels) }
-    if tga.wide == 2 {
-        let out: Vec<u8> = Vec.with_capacity(pixels.len() * 2)
-        for i in 0..pixels.len() / 2 { push_pixel(mut out, pixels[2 * i], pixels[2 * i], pixels[2 * i], pixels[2 * i + 1]) }
-        return out
-    }
-    // The file has blue first.
-    let out: Vec<u8> = Vec.with_capacity(tga.width * tga.height * 4)
-    for i in 0..tga.width * tga.height {
-        let from = i * tga.wide
-        push_pixel(mut out, pixels[from + 2], pixels[from + 1], pixels[from], if tga.wide == 4 { pixels[from + 3] } else { 255 })
-    }
+    let count = tga.width * tga.height
+    let plain = if tga.packed { bytes[..0] } else { take(bytes, mut at, count * tga.raw)? }
+    let out: Vec<u8> = Vec.filled(count * 4, 0)
+    let known = if tga.packed { tga.unpack(bytes, mut out)? } else { tga.put(plain, 0, mut out) }
+    if !known { fail broken_file(.Tga, "Invalid color map index") }
     out
 }
 
-/// Runs of one pixel and runs of different ones.
-priv fn Tga.unpack(tga: Tga, bytes: [u8], mut at: u64, size: u64) -> Vec<u8> fails { Fault } {
-    let out = std.bytes.Bytes.with_capacity(size)
-    while out.len() < size {
+/// Runs of one pixel and runs of different ones. False when a number is not in the table, which the crate only sees after
+/// the last run.
+priv fn Tga.unpack(tga: Tga, bytes: [u8], mut out: [u8]) -> bool fails { Fault } {
+    let at = tga.at
+    let count = tga.width * tga.height
+    let known = true
+    let same: Vec<u8> = Vec.filled(128 * tga.raw, 0)
+    let done: u64 = 0
+    while done < count {
         let run = take_u8(bytes, mut at)?
-        let count = (run & 0x7f).to_u64() + 1
-        if run & 0x80 != 0 {
-            let pixel = take(bytes, mut at, tga.raw)?
-            for _ in 0..std.num.min(count, (size - out.len()) / tga.raw) { out.push_bytes(pixel) }
+        let length = std.num.min((run & 0x7f).to_u64() + 1, count - done)
+        let all = if run & 0x80 == 0 {
+            tga.put(take(bytes, mut at, length * tga.raw)?, done, mut out)
         } else {
-            out.push_bytes(take(bytes, mut at, std.num.min(count * tga.raw, size - out.len()))?)
+            let pixel = take(bytes, mut at, tga.raw)?
+            for i in 0..length { for j in 0..tga.raw { same[i * tga.raw + j] = pixel[j] } }
+            tga.put(same[..length * tga.raw], done, mut out)
         }
+        if !all { known = false }
+        done += length
     }
-    out.into_vec()
+    known
 }
 
-/// Puts the first row on top and the first pixel on the left.
-priv fn Tga.turn(tga: Tga, mut raw: [u8]) {
-    let row = tga.width * tga.raw
-    if tga.description & 0x20 == 0 {
-        for y in 0..tga.height / 2 {
-            for x in 0..row { std.slice.swap(mut raw, y * row + x, (tga.height - 1 - y) * row + x) }
-        }
-    }
-    if tga.description & 0x10 != 0 {
-        for y in 0..tga.height {
-            for x in 0..tga.width / 2 {
-                for i in 0..tga.raw { std.slice.swap(mut raw, y * row + x * tga.raw + i, y * row + (tga.width - 1 - x) * tga.raw + i) }
+/// Puts pixels, of which the first is number `from` in the file, where they belong: the first row on top and the first
+/// pixel on the left. False when a number is not in the table.
+priv fn Tga.put(tga: Tga, raw: [u8], from: u64, mut out: [u8]) -> bool {
+    let from_top = tga.description & 0x20 != 0
+    let from_left = tga.description & 0x10 == 0
+    let count = raw.len() / tga.raw
+    let known = true
+    let done: u64 = 0
+    while done < count {
+        let y = (from + done) / tga.width
+        let x = (from + done) % tga.width
+        let length = std.num.min(count - done, tga.width - x)
+        let row = (if from_top { y } else { tga.height - 1 - y }) * tga.width
+        for i in 0..length {
+            let to = (row + (if from_left { x + i } else { tga.width - 1 - x - i })) * 4
+            let at = (done + i) * tga.raw
+            match tga.pixel {
+                .Colour => put_colour(raw, at, tga.raw, mut out, to)
+                .Number => {
+                    let number = if tga.raw == 1 { raw[at].to_u64() } else { std.bytes.load_u16_le(raw, at).to_u64() }
+                    if number < tga.first || number - tga.first >= tga.table.len() / 4 {
+                        known = false
+                        continue
+                    }
+                    for j in 0..4u64 { out[to + j] = tga.table[(number - tga.first) * 4 + j] }
+                }
+                _ => {
+                    for j in 0..3u64 { out[to + j] = raw[at] }
+                    out[to + 3] = if tga.pixel == .GreyAlpha { raw[at + 1] } else { 255 }
+                }
             }
         }
+        done += length
     }
-}
-
-priv fn look_up(numbers: [u8], size: u64, colours: Colours) -> Vec<u8> fails { Fault } {
-    let out = std.bytes.Bytes.with_capacity(numbers.len() / size * colours.size)
-    for i in 0..numbers.len() / size {
-        let number = if size == 1 { numbers[i].to_u64() } else { std.bytes.load_u16_le(numbers, 2 * i).to_u64() }
-        if number < colours.start { fail broken_file(.Tga, "Invalid color map index") }
-        let from = (number - colours.start) * colours.size
-        if from + colours.size > colours.bytes.len() { fail broken_file(.Tga, "Invalid color map index") }
-        out.push_bytes(colours.bytes[from..from + colours.size])
-    }
-    out.into_vec()
+    known
 }

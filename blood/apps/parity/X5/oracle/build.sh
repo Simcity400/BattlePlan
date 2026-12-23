@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Builds the Rust side of unit X5: the app's own libraries behind the commands of blood/parity/X5.toml.
-# usage: build.sh CHECKOUT FOLDER_FOR_THE_PROGRAM   (CHECKOUT: the app at the reference commit)
 set -eu
 here=$(cd "$(dirname "$0")" && pwd); checkout=$(cd "$1" && pwd); out=$(mkdir -p "$2" && cd "$2" && pwd)
 mkdir -p "$checkout/crates/x5-oracle/src"

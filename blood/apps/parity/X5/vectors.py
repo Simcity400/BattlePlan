@@ -31,8 +31,7 @@ for source in ["lz4", "inflate", "png", "picture", "jpeg", "encode", "wave", "ma
         kind, options, path, recipe = line.split("\t")
         if kind not in WANTED or not Path(path).is_relative_to(FOLDER / "made") or answer == "panicked" or answer.startswith("0 "): continue
         refused = answer.startswith("refused")
-        # Answers of one sort only once: the refusals word for word, the rest by all but its last word.
-        if "e3b0c44298fc1c149afb" in answer: continue   # nothing decoded
+        if "e3b0c44298fc1c149afb" in answer: continue
         sort = (kind, options if kind in ("png", "picture", "pngwrite") else "", answer if refused else answer.split(" ")[:-1][-3:].__repr__())
         if sort in seen or sum(1 for s in seen if s[0] == kind and (kind != "picture" or s[1] == options) and seen[s] == refused) >= WANTED[kind][refused]: continue
         if Path(path).stat().st_size > MOST.get(kind, 400): continue

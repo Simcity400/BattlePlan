@@ -118,7 +118,9 @@ fn decode_adpcm(move bytes: Vec<u8>) -> Pcm fails { codec.Refused } {
     let channels = steps.channels
     if channels > 2 { fail Fault.Unsupported("adpcm: up to two channels are supported").refuse("WAVE", "unsupported WAVE codec") }
     let most = std.num.max(steps.frames, 1152) / steps.frames
-    let samples: Vec<f32> = []
+    // Room for every whole block, and for one more turn: a file that is cut short is given it before the cut is seen.
+    let left = std.num.min(end, source.bytes.len()).saturating_sub(source.at) / steps.block
+    let samples: Vec<f32> = Vec.with_capacity((left + most) * steps.frames * channels)
     let heard = false
     while source.at < source.bytes.len() {
         let blocks = std.num.min(end.saturating_sub(source.at) / steps.block, most)

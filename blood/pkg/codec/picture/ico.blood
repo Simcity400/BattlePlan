@@ -35,17 +35,17 @@ fn open_ico(bytes: [u8]) -> Opened fails { Fault } {
 }
 
 fn read_ico(bytes: [u8], entry: Entry, inside: File, width: u32, height: u32) -> Vec<u8> fails { Fault } {
-    let is_png = inside is .Png(_)
+    let is_png = inside is .Png { .. }
     if is_png && entry.length < 8 { fail broken_file(.Ico, "Entry specified a length that is shorter than PNG header!") }
     if side(entry.width) != std.num.min(width, 256) || side(entry.height) != std.num.min(height, 256) {
         let kind = if is_png { "PNG" } else { "BMP" }
         fail broken_file(.Ico, "Entry(${side(entry.width)}, ${side(entry.height)}) and $kind($width, $height) dimensions do not match!")
     }
     match inside {
-        .Png(from) => {
+        .Png { from, .. } => {
             let output = codec.png.output(bytes[from..], codec.png.Reading { expand: true, limit: std.u64.MAX }) catch { fault => fail from_png(fault) }
             if output.color != .Rgba || output.depth != 8 { fail broken_file(.Ico, "The PNG is not in RGBA format!") }
-            read_png(bytes[from..], std.u64.MAX)?
+            read_png(bytes[from..], std.u64.MAX, false)?
         }
         .Bmp(bmp) => {
             let at: u64 = 0

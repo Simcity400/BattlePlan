@@ -65,8 +65,9 @@ pub struct Opened {
     priv file: File
 }
 
-/// What the header said. A PNG file is read again from its start, `from` bytes into the file.
-enum File { Png(u64), Bmp(Box<Bmp>), Tga(Box<Tga>), Ico { entry: Entry, inside: Box<File> } }
+/// What the header said. A PNG file is read again from its start, `from` bytes into the file; `rgb` says that its pixels are
+/// eight-bit colours without an alpha.
+enum File { Png { from: u64, rgb: bool }, Bmp(Box<Bmp>), Tga(Box<Tga>), Ico { entry: Entry, inside: Box<File> } }
 
 /// Memory for the PNG reader, as the crate limits it. One inside an ICO file has no limit.
 priv const PNG_LIMIT: u64 = 536_870_912
@@ -91,7 +92,7 @@ fn open_png(bytes: [u8], from: u64, limit: u64) -> Opened fails { Fault } {
         .Rgba => 4
     }
     let total_bytes = output.width.to_u64() * output.height.to_u64() * samples * (output.depth >> 3).to_u64()
-    Opened { width: output.width, height: output.height, rgba8: output.color == .Rgba && output.depth == 8, total_bytes, file: .Png(from) }
+    Opened { width: output.width, height: output.height, rgba8: output.color == .Rgba && output.depth == 8, total_bytes, file: .Png { from, rgb: output.color == .Rgb && output.depth == 8 } }
 }
 
 fn from_png(fault: codec.png.Fault) -> Fault {
@@ -107,7 +108,7 @@ fn from_png(fault: codec.png.Fault) -> Fault {
 pub fn Opened.rgba(move opened: Opened, bytes: [u8]) -> Vec<u8> fails { Fault } {
     let Opened { width, height, file, .. } = move opened
     match move file {
-        .Png(from) => read_png(bytes[from..], PNG_LIMIT)?
+        .Png { from, rgb } => read_png(bytes[from..], PNG_LIMIT, rgb)?
         .Bmp(bmp) => {
             let end: u64 = 0
             bmp.view().decode(bytes, mut end)?
@@ -117,13 +118,13 @@ pub fn Opened.rgba(move opened: Opened, bytes: [u8]) -> Vec<u8> fails { Fault } 
     }
 }
 
-fn read_png(bytes: [u8], limit: u64) -> Vec<u8> fails { Fault } {
-    let picture = codec.png.read(bytes, codec.png.Reading { expand: true, limit }) catch { fault => fail from_png(fault) }
+/// `rgb` as in `File`: such rows get their alpha as they are read, so that the picture is held only once.
+fn read_png(bytes: [u8], limit: u64, rgb: bool) -> Vec<u8> fails { Fault } {
+    let picture = codec.png.read(bytes, codec.png.Reading { expand: true, alpha: rgb, limit }) catch { fault => fail from_png(fault) }
     let codec.png.Picture { color, depth, pixels, .. } = move picture
     if depth == 8 {
         return match color {
             .Rgba => pixels
-            .Rgb => with_alpha(pixels)
             .GrayscaleAlpha => {
                 let out: Vec<u8> = Vec.with_capacity(pixels.len() * 2)
                 for i in 0..pixels.len() / 2 { push_pixel(mut out, pixels[2 * i], pixels[2 * i], pixels[2 * i], pixels[2 * i + 1]) }
@@ -169,12 +170,6 @@ fn push_pixel(mut out: Vec<u8>, r: u8, g: u8, b: u8, a: u8) {
     out.push(g)
     out.push(b)
     out.push(a)
-}
-
-fn with_alpha(rgb: [u8]) -> Vec<u8> {
-    let out: Vec<u8> = Vec.with_capacity(rgb.len() / 3 * 4)
-    for i in 0..rgb.len() / 3 { push_pixel(mut out, rgb[3 * i], rgb[3 * i + 1], rgb[3 * i + 2], 255) }
-    out
 }
 
 fn from_grey(greys: [u8]) -> Vec<u8> {

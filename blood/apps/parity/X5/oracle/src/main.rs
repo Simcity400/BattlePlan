@@ -1,4 +1,3 @@
-//! What the app's own libraries answer, one line for each case. `x5-oracle answers CASES OUT`, `x5-oracle pixels LIST FOLDER`.
 #![allow(clippy::all, clippy::pedantic, dead_code, unused)]
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
@@ -29,13 +28,11 @@ fn floats(samples: &[f32]) -> Vec<u8> {
     samples.iter().flat_map(|s| s.to_bits().to_le_bytes()).collect()
 }
 
-/// A damaged Vorbis file can make sums that are no number. Rust leaves the bits of such a NaN open, so all count as one.
 fn plain(mut samples: Vec<f32>) -> Vec<f32> {
     for s in &mut samples { if s.is_nan() { *s = f32::from_bits(0x7fc0_0000) } }
     samples
 }
 
-/// `flip:AT:MASK`, `cut:LENGTH`, `add:BYTE:COUNT`, `fill:AT:COUNT:BYTE`, joined by `;`. Places count modulo the length.
 fn changed(mut bytes: Vec<u8>, recipe: &str) -> Vec<u8> {
     for step in recipe.split(';').filter(|s| !s.is_empty() && *s != "-") {
         let parts: Vec<&str> = step.split(':').collect();
@@ -137,7 +134,6 @@ fn png_write(bytes: &[u8], arg: &str) -> Result<String, String> {
     Ok(format!("{} {}", out.len(), hex(&out)))
 }
 
-/// Every frame is the same picture, turned upside down by its bytes when the frame's number is odd.
 fn frame(data: &[u8], index: usize) -> Vec<u8> {
     if index % 2 == 0 { data.to_vec() } else { data.chunks_exact(4).rev().flatten().copied().collect() }
 }
@@ -178,7 +174,6 @@ fn webp_write(bytes: &[u8], arg: &str) -> Result<String, String> {
     Ok(format!("{} {}", out.len(), hex(&out)))
 }
 
-/// As the ZIP reader asks for a member: sixteen KiB in, sixty-four out, until `size` bytes are there.
 fn inflate(bytes: &[u8], arg: &str) -> Result<String, String> {
     use miniz_oxide::{DataFormat, MZFlush, MZStatus, inflate::stream::{InflateState, inflate}};
     let size: usize = option(arg, "size").unwrap().parse().unwrap();
@@ -199,7 +194,6 @@ fn inflate(bytes: &[u8], arg: &str) -> Result<String, String> {
     Ok(format!("{} {} {}", out.len(), hex(&out), hex(calls.as_bytes())))
 }
 
-/// The app's own wrapper of libzstd, with room for the frame as `recording-format` makes it.
 fn zstd(raw: &[u8], arg: &str) -> Result<String, String> {
     use engine_allocation::zstd::{Compressor, Decompressor, bound};
     let level = option(arg, "level").unwrap().parse().unwrap();
@@ -209,7 +203,6 @@ fn zstd(raw: &[u8], arg: &str) -> Result<String, String> {
     c.disable_content_size().unwrap();
     let base = raw.len() / 3;
     let mut said = String::new();
-    // Twice, because the app keeps its compressors.
     for _ in 0..2 {
         let (mut out, want) = match option(arg, "way").unwrap() {
             "whole" => { let mut out = Vec::with_capacity(bound(raw.len())); c.compress_append(raw, &mut out).unwrap(); (out, raw) }
@@ -276,7 +269,6 @@ fn answers(cases: &str, out: &str) {
     }
 }
 
-/// Raw pixels for the encoders: width and height, then RGBA. The source is any picture that `image` or our JPEG reader reads.
 fn raw(list: &str, folder: &str) {
     std::fs::create_dir_all(folder).unwrap();
     for (index, line) in std::fs::read_to_string(list).unwrap().lines().enumerate() {

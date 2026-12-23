@@ -31,22 +31,16 @@ pub fn Stream.open(move bytes: Vec<u8>) -> Stream needs { sys.maths.C, sys.maths
     fail codec.Refused { why: "Ogg Vorbis stream without an audio track" }
 }
 
-/// The next packet, or none at the end.
+/// The next packet that can be decoded, or none at the end.
 pub fn Stream.next(mut stream: Stream) -> Option<Packet> needs { sys.maths.C } fails { codec.Refused } {
-    let samples: Vec<f32> = []
-    if !stream.play(mut samples)? { return .None }
-    .Some(Packet { rate: stream.vorbis.ident.rate, channels: stream.vorbis.ident.channels.to_u16(), samples })
-}
-
-/// Puts the samples of the next packet that can be decoded behind `samples`. False at the end.
-priv fn Stream.play(mut stream: Stream, mut samples: Vec<f32>) -> bool needs { sys.maths.C } fails { codec.Refused } {
     loop {
         let next = stream.ogg.next_packet() catch {
-            Fault.End => return false
+            Fault.End => return .None
             fault => fail fault.refuse(OGG, "unreadable Ogg Vorbis stream")
         }
-        let .Some(packet) = next else { return false }
+        let .Some(packet) = next else { return .None }
         if packet.serial != stream.serial { continue }
+        let samples: Vec<f32> = []
         let whole = try {
             stream.vorbis.decode(packet.bytes, packet.skipped, packet.padding, mut samples)?
             true
@@ -57,25 +51,14 @@ priv fn Stream.play(mut stream: Stream, mut samples: Vec<f32>) -> bool needs { s
         if !whole { continue }
         let ident = stream.vorbis.ident
         if ident.channels > 2 { fail codec.Refused { why: "unsupported Ogg Vorbis layout: ${ident.channels} channels at ${ident.rate} Hz" } }
-        return true
+        return .Some(Packet { rate: ident.rate, channels: ident.channels.to_u16(), samples })
     }
 }
-
-/// A whole Ogg Vorbis file.
-pub fn decode_ogg(move bytes: Vec<u8>) -> Pcm needs { sys.maths.C, sys.maths.C64 } fails { codec.Refused } {
-    let stream = Stream.open(move bytes)?
-    let samples: Vec<f32> = []
-    if !stream.play(mut samples)? { fail without_audio() }
-    while stream.play(mut samples)? {}
-    Pcm { rate: stream.vorbis.ident.rate, channels: stream.vorbis.ident.channels.to_u16(), format: .F32, samples }
-}
-priv fn without_audio() -> codec.Refused { codec.Refused { why: "Ogg Vorbis stream without audio" } }
 
 /// Reads an Ogg Vorbis file up to its first packet.
 pub fn check_ogg(move bytes: Vec<u8>) needs { sys.maths.C, sys.maths.C64 } fails { codec.Refused } {
     let stream = Stream.open(move bytes)?
-    let samples: Vec<f32> = []
-    if !stream.play(mut samples)? { fail without_audio() }
+    if stream.next()?.is_none() { fail codec.Refused { why: "Ogg Vorbis stream without audio" } }
 }
 
 /// A file with the streams that are mixed in it, ordered by their serial numbers.

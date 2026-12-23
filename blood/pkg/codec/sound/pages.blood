@@ -326,8 +326,9 @@ priv fn Logical.has_clock(l: Logical) -> bool { l.kind != .Vorbis || l.clock.is_
 /// Notes the first page with sound.
 fn Logical.note_start(mut l: Logical, pages: Pages, bytes: [u8]) {
     if l.start.is_some() || !l.has_clock() { return }
-    if !pages.header.last && l.clock is .Some(clock) {
-        clock.before = .None
+    if !pages.header.last && l.clock is .Some(known) {
+        // Counted from the start, beside the clock that goes on with the file.
+        let clock = Clock { before: .None, ..known }
         let end = pages.header.position.to_i64()
         let at = pages.body
         for length in pages.lengths {
