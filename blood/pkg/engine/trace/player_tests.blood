@@ -231,7 +231,7 @@ priv fn read_all(file: Vec<u8>) -> u64 fails { Halt } {
 }
 
 /// A capture; then a thread in a hook reads one stretch at once and, after another thread's event, a second one
-/// that has changed since the capture, one that was never read, and one that the game refuses.
+/// that has changed since the capture, one that was never read, and two that the game refuses, one of them new.
 priv fn trace_with_late_reads() -> Vec<u8> {
     let block: Vec<u8> = []
     push_step(mut block, 0, 102, -1, [], [], [])
@@ -244,13 +244,13 @@ priv fn trace_with_late_reads() -> Vec<u8> {
         engine.memory.Stretch { address: 0x7008, bytes: [0x80, 0, 0, 0, 0, 0, 0, 0] }
         engine.memory.Stretch { address: 0x8000, bytes: [7, 7] }
         engine.memory.Stretch { address: 0x9000, bytes: [5, 5] }
-    ], [(0x7020, 4)])
+    ], [(0x7020, 4), (0xa000, 8)])
     push_step(mut block, 3, 3, 100, [], [], [])
     push_step(mut block, 3, 101, 100, [], [
         engine.memory.Stretch { address: 0x7008, bytes: [0x80, 0, 0, 0, 0, 0, 0, 0] }
         engine.memory.Stretch { address: 0x8000, bytes: [7, 7] }
         engine.memory.Stretch { address: 0x9000, bytes: [5, 5] }
-    ], [(0x7020, 4)])
+    ], [(0x7020, 4), (0xa000, 8)])
     push_step(mut block, 4, 3, 100, [], [], [])
     file_of([block])
 }
@@ -285,10 +285,13 @@ test "a hook sees what its thread read late, the others only from there on" {
     }
 }
 
-test "a late read of others is a hole until its place" {
-    provide { Replayed(File.open(trace_with_late_reads())?) } {
-        for _ in 0u64..3 { let _ = Replay.next()? }
-        assert engine.memory.Memory.word(0x8000, 2) is .None
-        assert halt_text(try Replay.next()) == "not in the trace: 2 bytes at 0x8000, place 3, hour 100"
+test "a late read or refusal of others is a hole until its place" {
+    for (address, length) in [(0x8000u64, 2u64), (0xa000, 8)] {
+        provide { Replayed(File.open(trace_with_late_reads())?) } {
+            for _ in 0u64..3 { let _ = Replay.next()? }
+            assert engine.memory.Memory.word(address, length) is .None
+            assert Replay.told().refused == 0 && Replay.told().refused_earlier == 0
+            assert halt_text(try Replay.next()) == "not in the trace: $length bytes at 0x${std.text.fmt_hex_u64(address, 0)}, place 3, hour 100"
+        }
     }
 }
