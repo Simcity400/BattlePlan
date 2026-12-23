@@ -1,0 +1,20 @@
+/// The operating system, C's maths and the few things only C can do.
+Package {
+    name: "sys"
+    test_caps: [.Env, .Fs, .Scheduler]
+    ffi: Ffi {
+        symbols: [
+            "sys_*",
+            "sinf", "cosf", "tanf", "asinf", "acosf", "atanf", "atan2f", "expf", "exp2f", "logf", "log2f", "log10f", "powf",
+            "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "exp2", "log", "log2", "log10", "pow", "hypot",
+        ]
+        windows: Link {
+            c_sources: ["native/windows/maths.c", "native/windows/reads.c", "native/windows/threads.c"]
+            c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"]
+        }
+        linux: Link {
+            c_sources: ["native/linux/maths.c", "native/linux/reads.c", "native/linux/threads.c"]
+            c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"]
+        }
+    }
+}
