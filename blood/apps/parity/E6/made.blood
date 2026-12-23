@@ -10,8 +10,8 @@ fn push_fixed(words: exe.keywords.KeywordTables, mut out: str) needs { engine.me
             let wrong: u64 = 0
             for row in report.modifiers { if row.is_err() { wrong += 1 } }
             out.push("fixed ${report.static_token_maximum}")
-            report.is_verified().lined(mut out)
-            report.gap.lined(mut out)
+            report.is_verified().e6_cells(mut out)
+            report.gap.e6_cells(mut out)
             out.push(" ${report.modifiers.len()} $wrong\n")
             for token in report.tokens { say(mut out, "fixed word", token) }
             let failures = report.failures()
@@ -94,9 +94,9 @@ priv fn push_operation(at: u64, definition: u64, mut out: str) needs { engine.me
     let items = try engine.equipment.EquipmentVariantPool.entries(pool)
     let asked = try engine.equipment.EquipmentVariantPool.allocation_entries(pool)
     out.push("pool")
-    items.lined(mut out)
-    asked.lined(mut out)
-    (try engine.equipment.EquipmentVariantPool.model_selection(pool)).lined(mut out)
+    items.e6_cells(mut out)
+    asked.e6_cells(mut out)
+    (try engine.equipment.EquipmentVariantPool.model_selection(pool)).e6_cells(mut out)
     out.push("\n")
     for list in [items.ok(), asked.ok()] {
         let .Some(known) = list else { continue }
@@ -134,14 +134,14 @@ priv fn push_handles(variants: [u64], mut out: str) needs { engine.memory.Game }
         let known = identity.ok() ?? ((variant << 32) | 70)
         for handle in [known, known ^ (1u64 << 32)] {
             out.push("reference $handle")
-            (try engine.equipment.ReferenceRegistry.resolve(handle)).lined(mut out)
-            (try engine.equipment.ReferenceRegistry.entry_count(handle.to_u32())).lined(mut out)
-            (try scoped.resolve(handle)).lined(mut out)
+            (try engine.equipment.ReferenceRegistry.resolve(handle)).e6_cells(mut out)
+            (try engine.equipment.ReferenceRegistry.entry_count(handle.to_u32())).e6_cells(mut out)
+            (try scoped.resolve(handle)).e6_cells(mut out)
             out.push("\nreference held")
-            held.holds(handle).lined(mut out)
+            held.holds(handle).e6_cells(mut out)
             let found = try held.resolve(handle)
-            found.lined(mut out)
-            held.holds(handle).lined(mut out)
+            found.e6_cells(mut out)
+            held.holds(handle).e6_cells(mut out)
             out.push("\n")
         }
     }

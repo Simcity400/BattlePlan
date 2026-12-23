@@ -6,7 +6,7 @@ pub struct ShipAirCapacity {}
 
 /// Whether a module of the ship adds to its capacity, as the game last worked it out, and behind it whether that still
 /// holds.
-pub const ShipAirCapacity.MODULE_PREDICATE: engine.memory.Field<ShipAirCapacity, engine.memory.Place> = engine.memory.Field { offset: 0x801 }
+pub const ShipAirCapacity.MODULE_PREDICATE: engine.memory.Moved<ShipAirCapacity, engine.memory.Place> = engine.memory.Moved { original: 0x801 }
 /// The flag of a carrier that always has the greatest capacity.
 priv const GREATEST_CAPACITY: u64 = 0x80
 /// The module of a design is the second pointer of its entry, and the entries begin 8 bytes behind the first.
@@ -15,7 +15,7 @@ priv const MODULE_ENTRIES: u64 = engine.equipment.EquipmentVariant.MODULES.offse
 /// 1 without such a module, 2 with one, 3 for the greatest carriers.
 pub fn ShipAirCapacity.air_capacity_kind(pointer: u64, formation_flags: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
     if formation_flags & GREATEST_CAPACITY != 0 { return 3 }
-    let at = pointer.wrapping_add(exe.sites.after_strength(ShipAirCapacity.MODULE_PREDICATE.offset))
+    let at = the<ShipAirCapacity>(pointer).address_of(ShipAirCapacity.MODULE_PREDICATE.now())
     let .Some(holds) = engine.memory.read<u8>(at.wrapping_add(1)) else { fail engine.memory.Refused { why: "carrier capacity cache engagement unreadable" } }
     let kept: u8 = 0
     if holds != 0 {

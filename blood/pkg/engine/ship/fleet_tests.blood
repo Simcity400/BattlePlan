@@ -1,0 +1,237 @@
+namespace engine.ship
+
+priv const WORLD: u64 = 0x1000
+priv const ISLES: u64 = 0x4000
+priv const SQUADRON: u64 = 0x6000
+priv const GROUP: u64 = 0x7000
+priv const HULLS: [u64; 2] = [0x8000, 0x9000]
+priv const PORT: u64 = 0xa000
+priv const AREAS: u64 = 0xb300
+priv const FLEET_ID: u64 = (11 << 32) | 61
+priv const GROUP_ID: u64 = (11 << 32) | 51
+priv const ORDERS: u64 = GROUP + TaskForce.NAVAL_MISSION.offset
+
+/// One country with a fleet of one task force with two ships.
+priv fn one_fleet() -> MadeGame {
+    let made = MadeGame.new(0xc000)
+    made.put_list(WORLD + engine.world.GameState.COUNTRIES.offset, 0x3000, 4)
+    made.put_list(WORLD + engine.world.GameState.COUNTRY_LINKS.offset, 0x3100, 4)
+    made.put_list(WORLD + engine.world.GameState.PROVINCES.offset, 0x3200, 2)
+    made.put_u64(0x3008, ISLES)
+    made.put_u64(0x3018, ISLES)
+    made.put_u32(0x3104, 1)
+    made.put_u32(0x310c, 1)
+    made.put_u64(ISLES, engine.country.Country.VTABLE_RVA.at)
+    made.put_u32(ISLES + engine.country.Country.ID.offset, 3)
+    made.put_list(ISLES + engine.country.Country.FLEETS.offset, 0xb000, 1)
+    made.put_u64(0xb000, SQUADRON)
+    made.put_u64(SQUADRON, Fleet.VTABLE_RVA.at)
+    made.put_u64(SQUADRON + Fleet.HANDLE.offset, FLEET_ID)
+    made.put_u64(SQUADRON + Fleet.OWNER.offset, ISLES)
+    made.put_u64(SQUADRON + Fleet.HOME_BASE.offset, PORT)
+    made.put_list(SQUADRON + Fleet.TASK_FORCES.offset, 0xb100, 1)
+    made.put_u64(0xb100, GROUP)
+    made.put_u64(GROUP, TaskForce.VTABLE_RVA.at)
+    made.put_u64(GROUP + TaskForce.SECONDARY_BASE.offset, TaskForce.SECONDARY_VTABLE_RVA.at)
+    made.put_u64(GROUP + engine.army.Unit.HANDLE.offset, GROUP_ID)
+    made.put_u64(GROUP + TaskForce.FLEET.offset, SQUADRON)
+    made.put_u32(GROUP + engine.army.Unit.ROSTER_OWNER.offset, 1)
+    made.put_u32(GROUP + engine.army.Unit.LOGICAL_OWNER.offset, 3)
+    made.put_u64(GROUP + engine.army.Unit.LOCATION.offset, PORT)
+    made.put_u32(GROUP + TaskForce.MISSION.offset, 8)
+    made.put_list(GROUP + TaskForce.SHIPS.offset, 0xb200, 2)
+    for i in 0u64..2 {
+        let ship = HULLS[i]
+        made.put_u64(0xb200 + i * 8, ship)
+        made.put_u64(ship, Ship.VTABLE_RVA.at)
+        made.put_u64(ship + Ship.HANDLE.offset, ((i + 12) << 32) | 51)
+        made.put_i64(ship + Ship.STRENGTH.original, 0x1_1234_5678)
+        made.put_i64(ship + Ship.ORGANISATION.original, -7)
+        made.put_i64(ship + Ship.EXPERIENCE.original, std.i64.MAX)
+        made.put_i32(ship + Ship.CLASS_DATABASE_ID.offset, -5)
+        made.put_u32(ship + Ship.CATEGORY.offset, 10)
+        made.put_i32(ship + Ship.SUNK_CONVOYS.offset, -7)
+        made.put_u64(ship + Ship.TASK_FORCE.original, GROUP)
+    }
+    made.put_u64(0x3208, PORT)
+    made.put_u64(PORT, engine.world.Province.VTABLE_RVA.at)
+    made.put_u32(PORT + engine.world.Province.ID.offset, 1)
+    made
+}
+priv struct Counted { capture: FleetCapture, fleets: Vec<FleetRow>, tasks: Vec<TaskForceRow>, ships: Vec<ShipRow>, visited: Vec<(u64, u64)> }
+priv fn census_of(made: MadeGame) -> Counted {
+    let fleets: Vec<FleetRow> = []
+    let tasks: Vec<TaskForceRow> = []
+    let ships: Vec<ShipRow> = []
+    let visited: Vec<(u64, u64)> = []
+    let names: Vec<u8> = []
+    let capture = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        Fleet.walk_timed_with_names(WORLD, mut fleets, mut tasks, mut ships, { _ => 0u64 }, { pointer, mut row => visited.push((pointer, row.id)) }, mut names).capture
+    }
+    Counted { capture: move capture, fleets: move fleets, tasks: move tasks, ships: move ships, visited: move visited }
+}
+priv fn counts(fleets: u64, tasks: u64, ships: u64) -> FleetCapture { FleetCapture { fleets: .Rows(fleets), task_forces: .Rows(tasks), ships: .Rows(ships) } }
+
+test "census: references, owners and numbers with their signs" {
+    let made = one_fleet()
+    let found = census_of(made)
+    assert found.capture == counts(1, 1, 2)
+    assert found.fleets == [FleetRow { id: FLEET_ID, owner: 3, home_base: 1, leader: .None, name_start: 0, name_len: 0, name_known: false }].to_vec()
+    assert found.tasks == [TaskForceRow { id: GROUP_ID, fleet: FLEET_ID, roster_owner: 1, logical_owner: 3, expeditionary_owner: 0, province: 1, mission: 8, route_count: 0, combat_references: 0 }].to_vec()
+    let first = ShipRow { id: (12 << 32) | 51, task_force: GROUP_ID, strength: 0x1_1234_5678, organisation: -7, experience: std.i64.MAX, category: 10, sunk_convoys: -7, class_id: -5 }
+    assert found.ships[0] == first && found.ships[1].roster_ordinal == 1 && found.visited == [(HULLS[0], (12u64 << 32) | 51), (HULLS[1], (13 << 32) | 51)].to_vec()
+}
+
+test "census: a task force that another country lent keeps all its owners" {
+    let made = one_fleet()
+    made.put_u64(0x3010, 0x5000)
+    made.put_u32(0x3108, 2)
+    made.put_u64(0x5000, engine.country.Country.VTABLE_RVA.at)
+    made.put_u32(0x5000 + engine.country.Country.ID.offset, 2)
+    made.put_u32(GROUP + engine.army.Unit.ROSTER_OWNER.offset, 2)
+    made.put_u32(GROUP + engine.army.Unit.LOGICAL_OWNER.offset, 2)
+    made.put_u32(GROUP + engine.army.Unit.EXPEDITIONARY_OWNER.offset, 3)
+    let found = census_of(made)
+    assert found.capture == counts(1, 1, 2) && found.fleets[0].owner == 3
+    assert found.tasks[0].fleet == FLEET_ID && found.tasks[0].roster_owner == 2 && found.tasks[0].logical_owner == 2 && found.tasks[0].expeditionary_owner == 3
+    for ship in found.ships { assert ship.task_force == GROUP_ID }
+}
+
+test "census: a fleet without a base, a task force that is nowhere and one without ships are sound" {
+    let made = one_fleet()
+    made.put_u64(SQUADRON + Fleet.HOME_BASE.offset, 0)
+    made.put_u64(GROUP + engine.army.Unit.LOCATION.offset, 0)
+    made.put_list(GROUP + TaskForce.SHIPS.offset, 0, 0)
+    let found = census_of(made)
+    assert found.capture == counts(1, 1, 0) && found.fleets[0].home_base == 0 && found.tasks[0].province == 0
+    made.put_list(ISLES + engine.country.Country.FLEETS.offset, 0, 0)
+    assert census_of(made).capture == counts(0, 0, 0)
+}
+
+test "census: what is broken takes its own table away, and a broken link more" {
+    let made = one_fleet()
+    made.put_u64(SQUADRON + Fleet.HOME_BASE.offset, 1)
+    let homeless = census_of(made)
+    assert homeless.capture.fleets is .Unavailable(_) && homeless.capture.task_forces == .Rows(1) && homeless.capture.ships == .Rows(2)
+    made.put_u64(SQUADRON + Fleet.HOME_BASE.offset, 0)
+    made.put_u64(HULLS[1], 0)
+    let shipless = census_of(made)
+    assert shipless.capture.fleets == .Rows(1) && shipless.capture.task_forces == .Rows(1) && shipless.capture.ships is .Unavailable(_)
+    // Whoever goes along sees the ships before the broken one.
+    assert shipless.visited == [(HULLS[0], (12u64 << 32) | 51)].to_vec()
+    made.put_u64(GROUP + TaskForce.FLEET.offset, 0)
+    let orphan = census_of(made)
+    assert orphan.capture.fleets == .Rows(1) && orphan.capture.task_forces == .Unavailable("task force parent differs from fleet roster")
+}
+
+test "fuel: the walk for it needs neither leader nor mission" {
+    for mission in [0i32, 4, 8, -1] {
+        let made = one_fleet()
+        made.put_i32(GROUP + TaskForce.MISSION.offset, mission)
+        made.put_i64(GROUP + TaskForce.CURRENT_FUEL_USAGE.offset, -17)
+        made.take_away(SQUADRON + Fleet.LEADER.offset, 8)
+        made.take_away(GROUP + TaskForce.MISSION.offset, 4)
+        let rates: Vec<(u64, u32, Option<i64>)> = []
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let countries = engine.country.CountryReader.new(WORLD)?
+            Fleet.visit_fuel_task_forces(countries, { visit =>
+                if visit is .TaskForce(task, index) { rates.push((task.id, index, engine.memory.read<i64>(task.task + TaskForce.CURRENT_FUEL_USAGE.offset))) }
+            })?
+            assert (try Fleet.visit_task_forces(countries, { _ => () })).is_err()
+        }
+        let expected: Vec<(u64, u32, Option<i64>)> = [(GROUP_ID, 0, .Some(-17))]
+        assert rates == expected
+    }
+}
+
+/// The same fleet with a mission that bombards a region.
+priv fn with_orders() -> MadeGame {
+    let made = one_fleet()
+    made.put_u64(ORDERS, engine.parts.NavalMission.VTABLE_RVA.at)
+    made.put_u64(ORDERS + engine.parts.NavalMission.TASK_FORCE.offset, GROUP)
+    made.put_u8(ORDERS + engine.parts.NavalMission.IS_IN_REGIONS.offset, 255)
+    made.put_u8(ORDERS + MISSION_RUNNING_AWAY.offset, 1)
+    made.put_i32(ORDERS + engine.parts.NavalMission.ENGAGEMENT_RULE.offset, 3)
+    made.put_list(ORDERS + engine.parts.NavalMission.ACCESSIBLE_REGIONS.offset, AREAS, 5)
+    made.put_u64(ORDERS + engine.parts.NavalMission.BOMBARDMENT_REGION.offset, 0xb400)
+    made.put_u64(0xb400, engine.world.StrategicRegion.VTABLE_RVA.at)
+    made.put_u32(0xb400 + engine.world.StrategicRegion.ID.offset, 2)
+    made.put_list(WORLD + engine.world.GameState.STRATEGIC_REGIONS.offset, AREAS, 3)
+    made.put_u64(AREAS + 16, 0xb400)
+    made.put_u64(GROUP + TaskForce.REPAIR_PARENT.offset, (564 << 32) | 51)
+    made.put_i32(GROUP + TaskForce.DETACHED_ACTIVITY.offset, 2)
+    made.put_i32(GROUP + TaskForce.REPAIR_LAST_MISSION.offset, 7)
+    made.put_i64(GROUP + engine.army.Unit.RECEIVED_SUPPLY_RATIO.offset, 35_000)
+    for (i, bits) in [(0u64, 0x3f80_0000u32), (1, 0), (2, 0x8000_0000), (3, std.u32.MAX)] { made.put_u32(SQUADRON + Fleet.COLOR_COMPONENTS.offset + i * 4, bits) }
+    made.put_list(SQUADRON + Fleet.MISSION_REGIONS.offset, AREAS, 4)
+    made
+}
+priv fn counters_of(made: MadeGame, mut counters: FleetCounters) -> CounterWalk {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        Fleet.walk_counters<u64>(WORLD, mut counters, { _, _ => () }, { _ => 0u64 }, { _, _, _, _ => () })
+    }
+}
+
+test "counters: mission, colour bits, and the task forces of a fleet in their order" {
+    let made = with_orders()
+    let counters = FleetCounters {}
+    assert counters_of(made, mut counters) == CounterWalk { fleets: .Rows(1), task_forces: .Rows(1) } && counters.rosters == [GROUP_ID].to_vec()
+    assert counters.fleets == [FleetCounterRow { id: FLEET_ID, rgba: [0x3f80_0000, 0, 0x8000_0000, std.u32.MAX], mission_region_count: 4, start: 0, len: 1 }].to_vec()
+    let row = counters.task_forces[0].clone()
+    assert row.id == GROUP_ID && row.is_in_regions == 255 && row.running_away == 1 && row.engagement_rule == 3 && row.mission_region_count == 5 && row.bombardment_region == 2
+    assert row.repair_parent == (564 << 32) | 51 && row.detached_activity == 2 && row.repair_last_mission == 7 && row.received_supply_ratio == 35_000 && row.attached_headquarters == 0
+    let elsewhere = made.clone()
+    elsewhere.put_u64(AREAS + 16, 0)
+    assert counters_of(elsewhere, mut counters).task_forces == .Unavailable("bombardment region differs from registered slot")
+    for (at, value) in [(ORDERS, 1u64), (ORDERS + engine.parts.NavalMission.TASK_FORCE.offset, 0)] {
+        let forged = made.clone()
+        forged.put_u64(at, value)
+        assert counters_of(forged, mut counters).task_forces == .Unavailable("naval mission identity mismatch")
+    }
+}
+
+test "counters: supply and name are had without each other, and neither changes the rest" {
+    let made = with_orders()
+    made.put_text(GROUP + TASK_NAME.offset, "Navy")
+    made.put_i64(GROUP + engine.army.UnitSupplyInputs.ASKED.offset, 200_000)
+    made.put_i64(GROUP + engine.army.UnitSupplyInputs.RECEIVED.offset, 31_000)
+    made.put_i32(GROUP + engine.army.UnitSupplyInputs.SHIP_COUNT.offset, 2)
+    made.put_i64(GROUP + engine.army.UnitSupplyInputs.SHIP_DEMAND.offset, 200_000)
+    made.put_i64(GROUP + engine.army.UnitSupplyInputs.DISRUPTION.offset, -9)
+    made.put_list(GROUP + engine.army.UnitSupplyInputs.ORIGINS.offset, 0xb700, 2)
+    for (i, requested, received) in [(0u64, 3i64, 5i64), (1, -7, -11)] {
+        let origin = 0xb700 + i * engine.army.UnitSupplyInputsOrigin.STRIDE
+        made.put_i64(origin + engine.army.UnitSupplyInputsOrigin.REQUESTED.offset, requested)
+        made.put_i64(origin + engine.army.UnitSupplyInputsOrigin.RECEIVED.offset, received)
+        made.put_i32(origin + engine.army.UnitSupplyInputsOrigin.PROVINCE.offset, 13)
+    }
+    let whole = FleetCounters {}
+    assert counters_of(made, mut whole).task_forces == .Rows(1)
+    made.put_u64(GROUP + TASK_NAME.offset + 24, 1)
+    let nameless = FleetCounters {}
+    assert counters_of(made, mut nameless).task_forces == .Rows(1)
+    let one = whole.task_forces[0].clone()
+    let two = nameless.task_forces[0].clone()
+    assert one.name == .Some(engine.memory.Span { start: 0, length: 4 }) && whole.names[..4] == b"Navy"[..] && two.name.is_none()
+    if one.supply is .Some(supply) {
+        assert supply.asked == 200_000 && supply.received == 31_000 && supply.disruption == -9 && supply.ship_demand.count == 2 && supply.ship_demand.value == 200_000 && supply.origins_len == .Ok(2)
+    } else { assert false }
+    assert whole.supply_origins.len() == 2 && whole.supply_origins[1] == engine.army.UnitSupplyInputsOrigin { province: 13, requested: -7, received: -11 }
+    two.name = one.name
+    assert one == two
+}
+
+test "the regions of a fleet's mission rise and keep their repeats, and each is proved" {
+    let made = MadeGame.new(0x1000)
+    for (area, id) in [(0x400u64, 7u32), (0x600, 3)] {
+        made.put_u64(area, engine.world.StrategicRegion.VTABLE_RVA.at)
+        made.put_u32(area + engine.world.StrategicRegion.ID.offset, id)
+    }
+    for (i, area) in [(0u64, 0x400u64), (1, 0x600), (2, 0x400)] { made.put_u64(0x100 + i * 8, area) }
+    assert areas_of(made, engine.memory.List { data: 0x100, count: 3 }) == .Ok([3, 7, 7]) && areas_of(made, engine.memory.List {}) == .Ok([])
+    made.put_u64(0x400, 0)
+    assert is_refused(areas_of(made, engine.memory.List { data: 0x100, count: 3 }), "strategic region vtable mismatch")
+}
+priv fn areas_of(made: MadeGame, list: engine.memory.List) -> Result<Vec<u32>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { try Fleet.read_mission_regions(list) }
+}

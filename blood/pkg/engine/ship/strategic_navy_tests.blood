@@ -1,0 +1,57 @@
+namespace engine.ship
+
+/// Two countries with a navy each. The first may do something in the regions 18 and 699.
+priv fn navies() -> MadeGame {
+    let made = MadeGame.new(0x10000)
+    let state: u64 = 0x1000
+    made.put_list(state + engine.world.GameState.COUNTRIES.offset, 0x3000, 4)
+    made.put_u64(0x3000, std.u64.MAX)
+    made.put_list(state + engine.world.GameState.COUNTRY_LINKS.offset, 0x3100, 4)
+    for i in 0u32..4 { made.put_u32(0x3100 + i.to_u64() * 4, i) }
+    made.put_u64(state + engine.world.GameState.STRATEGIC_NAVY_MANAGER.offset, 0x6000)
+    made.put_u64(0x6000, StrategicNavyManager.VTABLE_RVA.at)
+    made.put_list(0x6000 + NAVY_LIST, 0x6100, 4)
+    for (slot, country, navy) in [(1u64, 0x4000u64, 0x7000u64), (2, 0x5000, 0x7400)] {
+        made.put_u64(0x3000 + slot * 8, country)
+        made.put_u64(country, engine.country.Country.VTABLE_RVA.at)
+        made.put_u32(country + engine.country.Country.ID.offset, slot.to_u32())
+        made.put_u64(0x6100 + slot * 8, navy)
+        made.put_u64(navy, StrategicNavy.VTABLE_RVA.at)
+        made.put_u64(navy + StrategicNavy.SECONDARY.offset, StrategicNavy.SECONDARY_VTABLE_RVA.at)
+        made.put_u32(navy + NAVY_OWNER, slot.to_u32())
+    }
+    made.put_list(0x7000 + NAVY_MODES, 0x8000, 700)
+    made.put_u8(0x8000 + 18, 1)
+    made.put_u8(0x8000 + 699, 2)
+    made
+}
+priv const NAVY_MODES: u64 = 0xb0
+
+priv fn modes(made: MadeGame) -> Result<Vec<AccessRow>, engine.memory.Refused> {
+    let rows: Vec<AccessRow> = []
+    let end = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        try StrategicNavy.access_modes_buffer(0x1000, mut rows)
+    }
+    match end {
+        .Ok(_) => .Ok(move rows)
+        .Err(refused) => .Err(refused.clone())
+    }
+}
+
+test "only modes that are not 0 become rows, by the region's number and the country's slot" {
+    let made = navies()
+    let expected = [AccessRow { country: 1, area: 18, mode: 1 }, AccessRow { country: 1, area: 699, mode: 2 }].to_vec()
+    assert modes(made) == .Ok(expected.clone())
+    // Whose navy it says it is does not count.
+    made.put_u32(0x7000 + NAVY_OWNER, 2)
+    made.put_u32(0x7400 + NAVY_OWNER, 1)
+    assert modes(made) == .Ok(expected)
+}
+
+test "a navy that is none takes the modes of all with it" {
+    for (at, value) in [(0x7400u64, 0u64), (0x6110, 0x7800)] {
+        let made = navies()
+        made.put_u64(at, value)
+        assert is_refused(modes(made), "navy identity mismatch")
+    }
+}

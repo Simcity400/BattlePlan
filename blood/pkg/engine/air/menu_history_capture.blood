@@ -18,7 +18,7 @@ priv const MenuHistory.WINDOW_SHAPE: engine.memory.Shape<engine.parts.LoopHistor
     part(engine.parts.LoopHistoryWindow.HISTORY, 8)
 ])
 priv const MenuHistory.RECORD_SHAPE: engine.memory.Shape<engine.parts.LoopHistoryRecordFields> = engine.memory.Shape.new([
-    engine.memory.Part { from: engine.parts.LoopHistoryRecordFields.VALUES, length: 16 }
+    engine.parts.LoopHistoryRecordFields.VALUES.span(engine.memory.List.HEADER)
     part(engine.parts.LoopHistoryRecordFields.HISTORY, 8)
 ])
 /// A list's element that holds an address.
@@ -135,7 +135,7 @@ priv fn MenuHistoryScratch.find_values(mut scratch: MenuHistoryScratch, historie
     let records = engine.memory.gather(scratch.records.clone(), MenuHistory.RECORD_SHAPE)
     for i in 0..records.len() {
         let history = scratch.owners[i].history
-        let values = list_in(records, i, engine.memory.Field<engine.parts.LoopHistoryRecordFields, engine.memory.List> { offset: engine.parts.LoopHistoryRecordFields.VALUES }, 8) ?? engine.memory.List {}
+        let values = list_in(records, i, engine.parts.LoopHistoryRecordFields.VALUES, 8) ?? engine.memory.List {}
         let owner = records.get(i, engine.parts.LoopHistoryRecordFields.HISTORY)
         if values.count.to_u64() == MenuHistory.CHANNELS && owner == .Some(histories[history]) { scratch.records[i] = values.data }
         else { scratch.refuse(history, MenuHistory.REFUSALS[5]) }

@@ -330,7 +330,7 @@ priv fn doctrine_contribution(task: u64, country: u64, definitions: engine.world
         let selector = doctrine.expect(DOCTRINE_SELECTOR, unreadable)?
         let modifier = doctrine.expect(DOCTRINE_MODIFIER, unreadable)?
         if nil != 0 { fail engine.memory.Refused { why: "ship organisation doctrine node invalid" } }
-        if before is .Some(last) && last >= selector { fail engine.memory.Refused { why: "ship organisation doctrine order invalid" } }
+        if before.is_some() && (before ?? 0) >= selector { fail engine.memory.Refused { why: "ship organisation doctrine order invalid" } }
         before = .Some(selector)
         let raw = organisation_values(organisation_part(modifier, ACCUMULATOR)?, definitions)?
         if raw != NOTHING {

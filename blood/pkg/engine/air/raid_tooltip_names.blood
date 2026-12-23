@@ -36,13 +36,13 @@ fn push_unit_name(army: Option<u64>, wing: Option<u64>, mut sink: OperandSink) n
     sink.push_flag(kind, game.values.raids.operands.WING_RESOLVED, wing.is_some())
     let reference: u64 = 0
     if army is .Some(unit) { reference = tip(unit, 0x32c)? }
-    else if wing is .Some(plane) { reference = tip(plane, exe.sites.after_strength(engine.parts.AirWing.RAID_REFERENCE.offset))? }
+    else if wing is .Some(plane) { reference = tip(plane, engine.parts.AirWing.RAID_REFERENCE.now().offset)? }
     else { return }
     sink.push(kind, game.values.raids.operands.UNIT_RAID_REFERENCE, reference.to_i64())
     let raid = engine.equipment.ReferenceRegistry.resolve(reference)?
     sink.push_flag(kind, game.values.raids.operands.UNIT_RAID_RESOLVED, raid.is_some())
     if army is .Some(unit) { push_member(tip(unit, 0x340)?, kind, game.values.raids.operands.NAME_GROUP, game.values.raids.operands.CUSTOM_NAME, .None, mut sink)? }
-    else if wing is .Some(plane) { push_name_or_reason(plane.wrapping_add(exe.sites.after_strength(engine.parts.AirWing.NAME.offset)), game.values.raids.operands.WING_NAME, mut sink) }
+    else if wing is .Some(plane) { push_name_or_reason(plane.wrapping_add(engine.parts.AirWing.NAME.now().offset), game.values.raids.operands.WING_NAME, mut sink) }
 }
 
 /// The ship that the raid starts from, and its name.
@@ -57,7 +57,7 @@ priv fn push_source_name(raid: u64, mut sink: OperandSink) needs { engine.memory
     sink.push_flag(game.values.raids.operands.NAME, game.values.raids.operands.SOURCE_SHIP_RESOLVED, ship.is_some())
     let .Some(pointer) = ship else { return }
     tip_table(pointer, engine.ship.Ship.VTABLE_RVA)?
-    let member: u64 = tip(pointer, exe.sites.after_strength(engine.ship.Ship.NAME_MEMBER.offset))?
+    let member: u64 = tip(pointer, engine.ship.Ship.NAME_MEMBER.now().offset)?
     push_member(member, game.values.raids.operands.SOURCE_NAME, game.values.raids.operands.SOURCE_NAME_GROUP, game.values.raids.operands.SOURCE_CUSTOM_NAME, .Some(game.values.raids.operands.SOURCE_CACHED_NAME), mut sink)?
 }
 
@@ -88,7 +88,7 @@ fn push_member(member: u64, kind: u32, group_kind: u32, custom_kind: u32, cached
         if design == 0 { design = commonest_design(tip(member, 0x40)?)? }
         if design == 0 { return }
         tip_table(design, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)?
-        group = tip(design, exe.sites.after_strength(DESIGN_NAMES))?
+        group = tip(design, engine.equipment.EquipmentVariantDesign.DIVISION_NAMES_GROUP.now().offset)?
     }
     if group == 0 { return }
     tip_table(group, engine.army.NameGroupMember.GROUP_VTABLE_RVA)?

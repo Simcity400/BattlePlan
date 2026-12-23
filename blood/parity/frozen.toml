@@ -1,0 +1,208 @@
+# The frozen reference set: the big answers that many units share, made ahead of them.
+# `python tools/blood.py compare frozen --rust-only` makes what is missing. A unit names the same words in its own file and
+# gets the kept answer; its `files` picks its own part of it.
+folders = []
+
+[[case]]
+name = "rows"
+kind = "bytes"
+rust = ["reference", "rows"]
+blood = ["rows"]
+
+[[case]]
+name = "content-vanilla"
+kind = "content"
+rust = ["reference", "content", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["content", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+
+[[case]]
+name = "content-modded"
+kind = "content"
+rust = ["reference", "content", "--game", "{game:modded}", "--user", "{user:modded}", "--cache", "{cache}"]
+blood = ["content", "--game", "{game:modded}", "--user", "{user:modded}", "--cache", "{cache}"]
+
+[[case]]
+name = "content-campaign"
+kind = "content"
+rust = ["reference", "content", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["content", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+
+[[case]]
+name = "content-vanilla-without-tables"
+kind = "content"
+rust = ["reference", "content", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}", "--tables", "off"]
+blood = ["content", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}", "--tables", "off"]
+
+[[case]]
+name = "digests-fixture6"
+kind = "digests"
+rust = ["reference", "digests", "{recording:fixture6}"]
+blood = ["digests", "{recording:fixture6}"]
+
+[[case]]
+name = "digests-fixture8"
+kind = "digests"
+rust = ["reference", "digests", "{recording:fixture8}"]
+blood = ["digests", "{recording:fixture8}"]
+
+[[case]]
+name = "digests-loads8"
+kind = "digests"
+rust = ["reference", "digests", "{recording:loads8}"]
+blood = ["digests", "{recording:loads8}"]
+
+[[case]]
+name = "digests-open8"
+kind = "digests"
+rust = ["reference", "digests", "{recording:open8}"]
+blood = ["digests", "{recording:open8}"]
+
+[[case]]
+name = "digests-lowest6"
+kind = "digests"
+rust = ["reference", "digests", "{recording:lowest6}"]
+blood = ["digests", "{recording:lowest6}"]
+
+[[case]]
+name = "digests-main7"
+kind = "digests"
+rust = ["reference", "digests", "{recording:main7}"]
+blood = ["digests", "{recording:main7}"]
+
+[[case]]
+name = "digests-joined7"
+kind = "digests"
+rust = ["reference", "digests", "{recording:joined7}"]
+blood = ["digests", "{recording:joined7}"]
+
+[[case]]
+name = "digests-made-packed"
+kind = "digests"
+rust = ["reference", "digests", "{recording:made-packed}"]
+blood = ["digests", "{recording:made-packed}"]
+
+[[case]]
+name = "digests-made-lz4"
+kind = "digests"
+rust = ["reference", "digests", "{recording:made-lz4}"]
+blood = ["digests", "{recording:made-lz4}"]
+
+[[case]]
+name = "digests-made-zstd"
+kind = "digests"
+rust = ["reference", "digests", "{recording:made-zstd}"]
+blood = ["digests", "{recording:made-zstd}"]
+
+[[case]]
+name = "digests-made-tight"
+kind = "digests"
+rust = ["reference", "digests", "{recording:made-tight}"]
+blood = ["digests", "{recording:made-tight}"]
+
+[[case]]
+name = "digests-made-extremes"
+kind = "digests"
+rust = ["reference", "digests", "{recording:made-extremes}"]
+blood = ["digests", "{recording:made-extremes}"]
+
+[[case]]
+name = "digests-uk8"
+kind = "digests"
+rust = ["reference", "digests", "{recording:uk8}"]
+blood = ["digests", "{recording:uk8}"]
+
+[[case]]
+name = "digests-long8"
+kind = "digests"
+rust = ["reference", "digests", "{recording:long8}"]
+blood = ["digests", "{recording:long8}"]
+
+[[case]]
+name = "digests-long6"
+kind = "digests"
+rust = ["reference", "digests", "{recording:long6}"]
+blood = ["digests", "{recording:long6}"]
+
+[[case]]
+name = "cells-fixture8"
+kind = "cells"
+rust = ["reference", "cells", "{recording:fixture8}", "--hours", "{hours:fixture8.300}"]
+blood = ["cells", "{recording:fixture8}", "--hours", "{hours:fixture8.300}"]
+
+[[case]]
+name = "cells-open8"
+kind = "cells"
+rust = ["reference", "cells", "{recording:open8}", "--hours", "{hours:open8.300}"]
+blood = ["cells", "{recording:open8}", "--hours", "{hours:open8.300}"]
+
+[[case]]
+name = "cells-uk8"
+kind = "cells"
+rust = ["reference", "cells", "{recording:uk8}", "--hours", "{hours:uk8.300}"]
+blood = ["cells", "{recording:uk8}", "--hours", "{hours:uk8.300}"]
+
+[[case]]
+name = "cells-long8"
+kind = "cells"
+rust = ["reference", "cells", "{recording:long8}", "--hours", "{hours:campaign.300}"]
+blood = ["cells", "{recording:long8}", "--hours", "{hours:campaign.300}"]
+
+[[case]]
+name = "cells-long6"
+kind = "cells"
+rust = ["reference", "cells", "{recording:long6}", "--hours", "{hours:campaign.300}"]
+blood = ["cells", "{recording:long6}", "--hours", "{hours:campaign.300}"]
+
+[[case]]
+name = "answers-fixture8-20"
+kind = "answers"
+rust = ["reference", "answers", "{recording:fixture8}", "--hours", "{hours:fixture8.20}", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["answers", "{recording:fixture8}", "--hours", "{hours:fixture8.20}", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+
+[[case]]
+name = "answers-main7-20"
+kind = "answers"
+rust = ["reference", "answers", "{recording:main7}", "--hours", "{hours:main7.20}", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["answers", "{recording:main7}", "--hours", "{hours:main7.20}", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+
+[[case]]
+name = "answers-joined7-20"
+kind = "answers"
+rust = ["reference", "answers", "{recording:joined7}", "--hours", "{hours:joined7.20}", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["answers", "{recording:joined7}", "--hours", "{hours:joined7.20}", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+
+[[case]]
+name = "answers-open8-20"
+kind = "answers"
+rust = ["reference", "answers", "{recording:open8}", "--hours", "{hours:open8.20}", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["answers", "{recording:open8}", "--hours", "{hours:open8.20}", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+
+[[case]]
+name = "answers-uk8-20"
+kind = "answers"
+rust = ["reference", "answers", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--game", "{game:uk}", "--user", "{user:uk}", "--cache", "{cache}"]
+blood = ["answers", "{recording:uk8}", "--hours", "{hours:uk8.20}", "--game", "{game:uk}", "--user", "{user:uk}", "--cache", "{cache}"]
+
+[[case]]
+name = "answers-long8-20"
+kind = "answers"
+rust = ["reference", "answers", "{recording:long8}", "--hours", "{hours:campaign.20}", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.20}", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+
+[[case]]
+name = "answers-long6-20"
+kind = "answers"
+rust = ["reference", "answers", "{recording:long6}", "--hours", "{hours:campaign.20}", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long6}", "--hours", "{hours:campaign.20}", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+
+[[case]]
+name = "answers-uk8"
+kind = "answers"
+rust = ["reference", "answers", "{recording:uk8}", "--hours", "{hours:uk8.300}", "--game", "{game:uk}", "--user", "{user:uk}", "--cache", "{cache}"]
+blood = ["answers", "{recording:uk8}", "--hours", "{hours:uk8.300}", "--game", "{game:uk}", "--user", "{user:uk}", "--cache", "{cache}"]
+
+[[case]]
+name = "answers-long8"
+kind = "answers"
+rust = ["reference", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
