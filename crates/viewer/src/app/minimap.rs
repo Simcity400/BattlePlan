@@ -338,6 +338,7 @@ impl Viewer {
                     self.picker.find.field.press(caret, time);
                 }
                 self.picker.find.rect = drawn.controls.iter().find(|placed| placed.control == PickerControl::Find(find_view::Control::Window)).map(|placed| placed.rect);
+                self.picker.find.opening = self.picker.find.rect.is_none();
                 out.drawn.sounds.append(&mut pane.sounds);
                 for (reason, count) in std::mem::take(&mut pane.refused) {
                     *out.drawn.refused.entry(reason).or_default() += count;
@@ -346,6 +347,7 @@ impl Viewer {
                 out.clicked.extend(drawn.clicked);
             }
             Err(error) => {
+                self.picker.find.opening = false;
                 refused.insert(error.to_string(), 1);
             }
         }

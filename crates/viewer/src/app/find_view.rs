@@ -67,6 +67,7 @@ pub(crate) struct FindState {
     pub window_refused: BTreeMap<String, usize>,
     pending: Option<Target>,
     reading: bool,
+    pub opening: bool,
     battle: Option<Battle>,
     pending_battle: Option<Battle>,
     focused: Option<u32>,
@@ -83,7 +84,7 @@ impl FindState {
     }
 
     pub fn reading(&self) -> bool {
-        self.open && self.reading
+        self.open && (self.reading || self.opening)
     }
 
     pub fn going(&self) -> bool {
@@ -106,6 +107,7 @@ impl FindState {
             self.close();
         } else {
             self.open = true;
+            self.opening = true;
             self.field.open(now);
             self.searched = None;
             self.results.clear();

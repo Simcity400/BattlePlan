@@ -1918,7 +1918,7 @@ impl Viewer {
         if self.zoom_moving || self.picker.find.going() {
             Some("The map is still moving to its place.")
         } else if !self.picker.hidden && self.picker.find.reading() {
-            Some("The map's search is still reading the names at this hour.")
+            Some("The map's search is still opening, or reading the names at this hour.")
         } else {
             None
         }
