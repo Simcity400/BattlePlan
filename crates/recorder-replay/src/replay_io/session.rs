@@ -888,6 +888,12 @@ impl Live {
         waiting
     }
 
+    pub fn has_more_to_read(&self, campaign: &str) -> bool {
+        self.campaigns
+            .get(campaign)
+            .is_none_or(|held| held.waiting.is_some() || held.error.is_some())
+    }
+
     pub fn unsaved(&self, campaign: &str) -> Option<Unsaved> {
         let held = self.campaigns.get(campaign)?;
         let undecided = held.waiting.is_some();

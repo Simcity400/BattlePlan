@@ -23,6 +23,15 @@ pub struct Fades {
 
 impl Fades {
     pub const NONE: Fades = Fades { enter: 0.0, exit: 0.0 };
+
+    fn at_pace(self, pace: Option<Fades>) -> Fades {
+        if self == Self::NONE { self } else { pace.unwrap_or(self) }
+    }
+
+    fn closer(self, drift: f32, dt: f32) -> f32 {
+        let whole = if drift < 0.0 { self.enter } else { self.exit };
+        if whole <= 0.0 { 0.0 } else { drift.signum() * (drift.abs() - dt / whole).max(0.0) }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -97,6 +106,14 @@ struct SlotState {
     queued: bool,
     seen: u64,
     parent: u16,
+    pace: Option<Fades>,
+    drift: f32,
+}
+
+impl SlotState {
+    fn opacity(&self) -> f32 {
+        (self.base.opacity + self.drift).clamp(0.0, 1.0)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -849,6 +866,8 @@ impl Scene {
         let mut seen = 0usize;
         let mut revived = false;
         let mut cancelled = false;
+        let paces: KeyMap<Fades> = build.paces.iter().copied().collect();
+        let pace_of = |key: Key| paces.get(&key).copied();
         for (key, t) in &build.slots {
             let Some(&idx) = self.slot_index.get(key) else {
                 missing += 1;
@@ -856,12 +875,18 @@ impl Scene {
                 continue;
             };
             let st = self.slots[usize::from(idx)].as_mut().expect("live slot");
+            st.pace = pace_of(*key);
             if !same_transform(&st.base, t) {
+                st.drift = if st.pace.is_some() && fades != Fades::NONE { st.drift + st.base.opacity - t.opacity } else { 0.0 };
                 st.base = *t;
                 self.dirty_slots.push(u32::from(idx));
+                if st.drift != 0.0 {
+                    queue(&mut self.moving, st, idx);
+                }
             }
             if st.exiting {
                 st.exiting = false;
+                let fades = fades.at_pace(st.pace);
                 if fades.enter > 0.0 {
                     st.rate = 1.0 / fades.enter;
                     queue(&mut self.moving, st, idx);
@@ -893,6 +918,7 @@ impl Scene {
             unseen -= 1;
             st.exiting = true;
             self.dirty_slots.push(i as u32);
+            let fades = fades.at_pace(st.pace);
             if fades.exit > 0.0 {
                 st.rate = -1.0 / fades.exit;
                 queue(&mut self.moving, st, i as u16);
@@ -920,7 +946,7 @@ impl Scene {
         if cancelled {
             let slots = &mut self.slots;
             self.moving.retain(|&i| match slots[usize::from(i)].as_mut() {
-                Some(st) if st.rate != 0.0 => true,
+                Some(st) if st.rate != 0.0 || st.drift != 0.0 => true,
                 Some(st) => {
                     st.queued = false;
                     false
@@ -931,12 +957,14 @@ impl Scene {
         if missing == 0 {
             return revived;
         }
-        let (fade, rate) = if fades.enter > 0.0 { (0.0, 1.0 / fades.enter) } else { (1.0, 0.0) };
         for (at, (key, t)) in build.slots.iter().enumerate() {
             if self.slot_map[at + 1] != 0 {
                 continue;
             }
-            let st = SlotState { key: *key, base: *t, nudge: Nudge::NONE, wave: None, fade, rate, exiting: false, queued: rate != 0.0, seen: generation, parent: 0 };
+            let pace = pace_of(*key);
+            let fades = fades.at_pace(pace);
+            let (fade, rate) = if fades.enter > 0.0 { (0.0, 1.0 / fades.enter) } else { (1.0, 0.0) };
+            let st = SlotState { key: *key, base: *t, nudge: Nudge::NONE, wave: None, fade, rate, exiting: false, queued: rate != 0.0, seen: generation, parent: 0, pace, drift: 0.0 };
             let idx = match self.slot_free.pop() {
                 Some(i) => {
                     self.slots[usize::from(i)] = Some(st);
@@ -1071,24 +1099,27 @@ impl Scene {
         let mut moving = std::mem::take(&mut self.moving);
         moving.retain(|&i| {
             let Some(st) = self.slots[usize::from(i)].as_mut() else { return false };
-            if st.rate == 0.0 {
+            if st.rate == 0.0 && st.drift == 0.0 {
                 st.queued = false;
                 return false;
             }
-            let before = st.fade >= 0.5;
-            st.fade = match dt {
-                Some(dt) => (st.fade + st.rate * dt).clamp(0.0, 1.0),
-                None if st.exiting => 0.0,
-                None => 1.0,
-            };
-            crossed |= before != (st.fade >= 0.5);
-            if (st.rate > 0.0 && st.fade >= 1.0) || (st.rate < 0.0 && st.fade <= 0.0) {
-                st.rate = 0.0;
-                st.queued = false;
+            st.drift = dt.zip(st.pace).map_or(0.0, |(dt, pace)| pace.closer(st.drift, dt));
+            if st.rate != 0.0 {
+                let before = st.fade >= 0.5;
+                st.fade = match dt {
+                    Some(dt) => (st.fade + st.rate * dt).clamp(0.0, 1.0),
+                    None if st.exiting => 0.0,
+                    None => 1.0,
+                };
+                crossed |= before != (st.fade >= 0.5);
+                if (st.rate > 0.0 && st.fade >= 1.0) || (st.rate < 0.0 && st.fade <= 0.0) {
+                    st.rate = 0.0;
+                }
+                any_dead |= st.exiting && st.fade <= 0.0;
             }
-            any_dead |= st.exiting && st.fade <= 0.0;
             self.dirty_slots.push(u32::from(i));
-            st.rate != 0.0
+            st.queued = st.rate != 0.0 || st.drift != 0.0;
+            st.queued
         });
         self.moving = moving;
         if crossed {
@@ -1219,6 +1250,11 @@ impl Scene {
         self.slots[usize::from(idx)].as_ref().map(|s| s.base)
     }
 
+    pub fn shown(&self, key: Key) -> Option<Transform> {
+        let idx = *self.slot_index.get(&key)?;
+        self.slots[usize::from(idx)].as_ref().map(|s| s.base.with_opacity(s.opacity()))
+    }
+
     pub fn set_fraction(&mut self, fraction: f32) {
         if self.fraction != fraction {
             self.fraction = fraction;
@@ -1240,7 +1276,7 @@ impl Scene {
 
     pub fn is_settled(&self) -> bool {
         self.numbers.settled() && self.moving.iter().all(|&i| {
-            self.slots[usize::from(i)].as_ref().is_none_or(|s| s.rate == 0.0)
+            self.slots[usize::from(i)].as_ref().is_none_or(|s| s.rate == 0.0 && s.drift == 0.0)
         })
     }
 
@@ -1249,7 +1285,7 @@ impl Scene {
             Some(st) => SlotRecord {
                 translate: [st.base.translate.x, st.base.translate.y],
                 scale: [st.base.scale.x, st.base.scale.y],
-                opacity: st.base.opacity * st.fade,
+                opacity: st.opacity() * st.fade,
                 wave: st.wave.map_or([0.0, 0.0], |w| [w.low, w.period]),
                 phase: st.wave.map_or(0.0, |w| w.phase),
                 nudge: st.nudge.by,

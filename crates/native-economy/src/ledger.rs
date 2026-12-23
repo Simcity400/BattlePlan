@@ -17,7 +17,7 @@ use crate::market::{self, BASE, FIXED5};
 
 pub static LEDGER: Descriptor = Descriptor {
     name: "economy.market-ledger",
-    version: 9,
+    version: 10,
     title: "Market ledger",
     shape: Shape::Log,
     key: "One occurrence for every market contract or request the recording saw, from its first event or the first hour it read the contract's terms, whichever came first, and amended across a load too by the game's contract or request id, which the save keeps; its child rows are the contract's dated events, and a Terms row for each design its terms list, born with the terms",
@@ -88,10 +88,10 @@ fn open(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
     Box::new(Ledger::new(facts))
 }
 
-pub(crate) const REQUEST_POSTED: &str = "Request posted";
-pub(crate) const CONTRACT_STARTED: &str = "Contract started";
-pub(crate) const CONTRACT_ENDED: &str = "Contract ended";
-pub(crate) const REQUEST_ENDED: &str = "Request ended";
+pub(crate) const REQUEST_POSTED: &str = "Request Posted";
+pub(crate) const CONTRACT_STARTED: &str = "Contract Started";
+pub(crate) const CONTRACT_ENDED: &str = "Contract Ended";
+pub(crate) const REQUEST_ENDED: &str = "Request Ended";
 pub const DELIVERY: &str = "Delivered";
 pub(crate) const PAYMENT: &str = "Payment";
 pub const UNAVAILABLE: &str = "Unavailable";
@@ -268,7 +268,7 @@ fn with_others(name: Cell, others: usize) -> Cell {
     if others == 0 {
         return name;
     }
-    let more = |text: &widget_data::Text| widget_data::Text::new(format!("{} +{others}", text.as_str()));
+    let more = |text: &widget_data::Text| widget_data::Text::new(format!("{}, {}", text.as_str(), widget_data::tooltip::more(others)));
     match name {
         Cell::Text(TextValue::Known(text)) => Cell::Text(more(&text).map_or(TextValue::Known(text), TextValue::Known)),
         Cell::Text(TextValue::Partial { text, reason, bound }) => match more(&text) {

@@ -34,7 +34,7 @@ impl Renderer<'_, '_, '_> {
         let database = self
             .context
             .content
-            .country_scorers
+            .country_scorers()
             .ok_or("country scorer content is unavailable")?;
 
         let Some(entries) = database.get(name)? else {

@@ -147,11 +147,10 @@ impl super::Shell {
             (simulator.sailing(), "a navy is still being read"),
             (simulator.running(), "battles are still being fought"),
             (simulator.searching().token.is_some(), "the search is still running"),
-            (self.stage.waiting(), "the battle window is still being drawn"),
-            (self.stage.delaying(), "the game’s own delay before a tooltip"),
         ]
         .into_iter()
         .filter_map(|(waiting, reason)| waiting.then_some(reason))
+        .chain(self.stage.unfinished())
         .collect()
     }
 

@@ -20,7 +20,6 @@ platform.workspace = true
 content-reader-layers.workspace = true
 content-reader-map.workspace = true
 content-reader-politics.workspace = true
-replay-settings.workspace = true
 playback-reader.workspace = true
 replay-files.workspace = true
 replay-recording.workspace = true
@@ -57,7 +56,6 @@ job-priority.workspace = true
 map-display-data.workspace = true
 playhead = { path = "../playhead" }
 engine-executable.workspace = true
-game-values.workspace = true
 content-reader-localisation.workspace = true
 content-reader-settings.workspace = true
 replay-data.workspace = true

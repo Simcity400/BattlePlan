@@ -246,7 +246,7 @@ impl ArcState {
     fn advance(&mut self, candidate: &Candidate, frame: Frame) {
         if self.arrived {
             self.arrival_deadline.get_or_insert(candidate.day + 6);
-            self.arc = if frame.steady {
+            self.arc = if frame.whole {
                 self.next_arc
             } else {
                 (self.arc + frame.delta * candidate.speed).clamp(0.0, self.next_arc)
@@ -258,7 +258,7 @@ impl ArcState {
         } else {
             self.arc = if self.route.is_empty() || self.sample_count == 0 {
                 0.0
-            } else if frame.steady {
+            } else if frame.whole {
                 1.0
             } else {
                 (self.arc + frame.delta * candidate.speed).clamp(candidate.min_arc, 1.0)

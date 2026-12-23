@@ -85,6 +85,14 @@ fn path_key(path: &Path) -> String {
         .map_or_else(|| text.clone(), str::to_owned)
 }
 
+pub fn folder_in(root: &Path, name: Option<&str>) -> PathBuf {
+    let plain = |name: &&str| {
+        let mut components = Path::new(name).components();
+        matches!(components.next(), Some(std::path::Component::Normal(_))) && components.next().is_none()
+    };
+    name.filter(plain).map_or_else(|| root.to_path_buf(), |name| root.join(name))
+}
+
 pub fn same_path(first: &Path, second: &Path) -> bool {
     if cfg!(windows) { path_key(first) == path_key(second) } else { first == second }
 }
@@ -183,6 +191,10 @@ impl RecorderSettings {
             });
         }
         chosen || self.chosen_names.len() != before
+    }
+
+    pub fn campaign_folder(&self, root: &Path, campaign: &str) -> PathBuf {
+        folder_in(root, self.campaigns.get(campaign).and_then(|choice| choice.folder.as_deref()))
     }
 
     pub fn records_campaign(&self, campaign: &str) -> bool {

@@ -1,12 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use recording::{At, Choices, Generation, Reader, links};
+use recording::{At, Choices, Generation, Reader, Refusal, links};
 use recording_format::{Hour, RecordingFile, RunDir};
 use replay_data::rows::{
     AirNavalPatrolHistoryRow, ClockRow, EQUIPMENT_DESTRUCTION_PARTIAL_REASON, EquipmentLossCoverageRow, NavalLossTotalRow,
     PoliticsCaptureCoverageRow, ProducedValueRow, ProductionCoverageRow, Recorded, TableId, tables,
 };
 use replay_frame::frame::{DecodedFrame, TableView};
+
+use crate::back::{NOT_ASSEMBLED, refused};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Reading {
@@ -113,14 +115,18 @@ impl Readings {
         let mut tables: Vec<_> = self.0.iter().flat_map(|reading| reading.tables().iter().copied()).collect();
         tables.sort_unstable_by_key(|table| table.index());
         tables.dedup();
-        let tables: Vec<_> = tables.into_iter().map(recording::TableId::from).collect();
+        let asked: Vec<_> = tables.iter().copied().map(recording::TableId::from).collect();
         let frame = |dir: &RunDir, hour| -> Result<DecodedFrame, String> {
             let alone = Choices { parents: BTreeMap::from([(dir.run, None)]) };
             let line = reader.line(u64::from(dir.run.0), &alone).map_err(|why| why.to_string())?;
             let at = At { revision: reader.revision(), line: line.id, hour };
             let mut batch = reader.batch(&Generation::new(0));
-            let slot = batch.rows(&at, &tables);
-            Ok(batch.run(None).take(slot).map_err(|why| format!("{why:?}"))?.into_frame())
+            let slot = batch.rows(&at, &asked);
+            let rows = batch.run(None).take(slot).map_err(|why| format!("{why:?}"))?;
+            match tables.iter().find_map(|&table| Some((table, rows.failure(table)?))) {
+                Some((table, why)) => Err(format!("{table:?} could not be read at hour {hour}: {why}")),
+                None => Ok(rows.into_frame()),
+            }
         };
         let before = frame(parent, hour - 1)?;
         let earlier = frame(parent, hour)?;
@@ -148,6 +154,16 @@ impl Readings {
         }).collect();
         Ok(Self(verified))
     }
+}
+
+pub(super) fn load_hour_follows(reader: &Reader, src: &RecordingFile, parent: &RunDir, child: &RunDir, hour: Hour, dataset: &str) -> Result<bool, Refusal> {
+    let unread = |why: String| refused(NOT_ASSEMBLED, format!("whether {dataset} runs on across the load at hour {hour} could not be read: {why}"));
+    if links::read_rereads(src, parent, child, hour).map_err(|why| unread(why.to_string()))? {
+        return Ok(true);
+    }
+    let mut requested = Readings::default();
+    requested.request(dataset);
+    Ok(requested.verified(reader, src, parent, child, hour).map_err(unread)?.covers(dataset))
 }
 
 fn same(a: &DecodedFrame, b: &DecodedFrame, table: TableId) -> bool {

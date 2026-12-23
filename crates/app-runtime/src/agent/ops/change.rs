@@ -519,7 +519,7 @@ impl Operator<'_> {
         use app_state::layout::Reads;
         use app_state::session::Campaign;
         self.carry_out(vec![AppEvent::Assign(placement, path.to_owned())])?;
-        self.without_drawing(|this| loop {
+        self.clock_held(|this| loop {
             let app = this.state_of();
             let slot = app.campaigns().holding(&path.to_owned()).and_then(|role| Some((role, app.campaigns().slot(role)?)));
             match slot {

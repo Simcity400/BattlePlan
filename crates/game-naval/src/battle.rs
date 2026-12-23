@@ -562,7 +562,8 @@ impl<'a> Battle<'a> {
                 might.organisation += member.hull.organisation;
                 might.full_organisation += member.hull.maximum_organisation;
             }
-            let (planes, fill) = self.air.presence(side, &self.members[side]);
+            let bonuses = self.sortie_bonuses(side);
+            let (planes, fill) = self.air.presence(side, &self.members[side], &bonuses);
             fleet.carrier_planes = planes;
             fleet.carrier_fill = fill;
             let standing = &mut self.standing[side];
@@ -608,7 +609,7 @@ impl<'a> Battle<'a> {
         }
     }
 
-    fn value(&self, side: usize, at: usize, factor: Factor) -> i64 {
+    pub(crate) fn value(&self, side: usize, at: usize, factor: Factor) -> i64 {
         let member = &self.members[side][at];
         let cover = self.standing[side].cover;
         let line = if member.phase.fighting() { self.ship(side, at).role.line() } else { None };
@@ -1034,7 +1035,8 @@ impl<'a> Battle<'a> {
         let average = if searchers > 0 { ratio(total, searchers * SCALE) } else { 0 };
         let average =
             if self.rules.submarine_search_factor > 0 { scaled(self.rules.submarine_search_factor, average) } else { average };
-        self.standing[side].search = average + self.air.submarine_search(side, &self.members[side]);
+        let bonuses = self.sortie_bonuses(side);
+        self.standing[side].search = average + self.air.submarine_search(side, &self.members[side], &bonuses);
         for at in 0..self.members[side].len() {
             self.acts(side, at, &enemy, &scene);
         }

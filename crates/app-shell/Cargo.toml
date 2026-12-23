@@ -92,6 +92,7 @@ webp-animation.workspace = true
 wgpu = "30.0.1"
 widget-bars.workspace = true
 widget-card.workspace = true
+widget-flow.workspace = true
 widget-heat.workspace = true
 widget-models.workspace = true
 widget-table.workspace = true
@@ -100,6 +101,7 @@ widget-timeline.workspace = true
 winit.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
+recorder-platform.workspace = true
 recorder-replay.workspace = true
 
 [lints]

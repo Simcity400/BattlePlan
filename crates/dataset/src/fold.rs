@@ -236,6 +236,10 @@ pub trait Fold: Send {
 
     fn series_only(&mut self) {}
 
+    fn series_inputs(&self) -> Option<&'static [usize]> {
+        None
+    }
+
     fn window(&self) -> Option<i32> {
         None
     }
@@ -1245,6 +1249,10 @@ impl<F: Fold> Fold for Lent<F> {
 
     fn series_only(&mut self) {
         self.fold.series_only();
+    }
+
+    fn series_inputs(&self) -> Option<&'static [usize]> {
+        self.fold.series_inputs()
     }
 
     fn window(&self) -> Option<i32> {

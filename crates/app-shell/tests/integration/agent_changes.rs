@@ -194,15 +194,46 @@ fn a_file_window_never_opens_and_takes_the_file_it_is_given() {
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), "mine", "a path that is refused is never written: {more:?}");
     }
     let made = root.path.join("made.json");
-    app.run(&["app", "click", "Export Theme: New Theme", "--file", made.to_str().unwrap()]);
+    let (_, exported) = cli(&root, &["app", "click", "Export Theme: New Theme", "--file", made.to_str().unwrap(), "--session", "default"]);
+    assert_eq!((&exported["ok"], &exported["warnings"], made.is_file()), (&json!(true), &Value::Null, true), "{exported}");
     assert!(std::fs::read_to_string(&made).unwrap().contains("battleplan-theme"));
 }
+
+const FIND_GUI: &str = r#"guiTypes = {
+	containerWindowType = {
+		name = "MapmodesInterface_Ingame"
+		position = { x = 0 y = 0 }
+		size = { width = 64 height = 16 }
+		buttonType = { name = "open_find_view_button" position = { x = 0 y = 0 } spriteType = "GFX_zz_counter" shortcut = "F" }
+	}
+	containerWindowType = {
+		name = "find_view_item"
+		size = { width = 160 height = 20 }
+		instantTextboxType = { name = "name" position = { x = 0 y = 0 } font = "zz_font" maxWidth = 160 maxHeight = 20 }
+	}
+	containerWindowType = {
+		name = "find_view"
+		position = { x = 20 y = 20 }
+		size = { width = 200 height = 160 }
+		editBoxType = { name = "to_find_text" position = { x = 0 y = 0 } size = { x = 160 y = 20 } font = "zz_font" text = "" }
+		containerWindowType = {
+			name = "results_window"
+			position = { x = 0 y = 24 }
+			size = { width = 200 height = 100 }
+			gridboxtype = { name = "results_grid_box" position = { x = 0 y = 0 } size = { width = 200 height = 100 } slotsize = { width = 160 height = 20 } max_slots_horizontal = 1 format = "UPPER_LEFT" }
+		}
+		buttonType = { name = "find_button" position = { x = 0 y = 130 } spriteType = "GFX_zz_counter" shortcut = "RETURN" }
+		buttonType = { name = "goto_home_button" position = { x = 40 y = 130 } spriteType = "GFX_zz_counter" }
+		buttonType = { name = "back_button" position = { x = 80 y = 130 } spriteType = "GFX_zz_counter" shortcut = "ESCAPE" }
+	}
+}
+"#;
 
 #[test]
 fn the_map_is_framed_read_and_moved_by_hand() {
     let session = common::map::Session::new("map-changes");
     let recording = session.folder.join("map.battleplan");
-    let game = common::map::world(&recording);
+    let game = common::map::world_with(&recording, &common::map::Variant { files: &[("interface/zz_find.gui", FIND_GUI)], ..Default::default() });
     session.open(&game, &recording);
     session.loaded(0, &[]);
     assert_eq!(unnamed(&session.ok(&["app", "ui", "--all", "--limit", "0"])), [""; 0], "everything on a map that takes a click has a name");
@@ -229,6 +260,24 @@ fn the_map_is_framed_read_and_moved_by_hand() {
     session.ok(&["app", "map", "--move", "16,16,60"]);
     let card = session.ok(&["app", "hover", "map:16,16"]);
     assert!(card["tooltip"]["title"].as_str().is_some_and(|title| !title.is_empty()), "the map's own card is read: {card}");
+    let landed = session.ok(&["app", "map", "--frame", "province:4"])["camera"].clone();
+    session.ok(&["app", "wait", "--seconds", "1"]);
+    let later = session.ok(&["app", "map"])["camera"].clone();
+    let apart = |side: &str| (landed[side].as_f64().unwrap() - later[side].as_f64().unwrap()).abs();
+    assert!(["x", "z", "height"].iter().all(|side| apart(side) < 0.5), "the reply waits until the map is there: {landed} then {later}");
+    session.ok(&["app", "settings", "--set", "keys.map.find=Shift+K", "--set", "map.frame_limit=30", "--set", "map.cityNames=off"]);
+    session.ok(&["app", "click", "map:32,32"]);
+    session.ok(&["app", "key", "shift+K"]);
+    let typed = session.ok(&["app", "type", "Zedland"]);
+    assert_eq!((&typed["pictured"], &typed["waiting"]), (&json!(true), &Value::Null), "a search waits for no names the map does not draw");
+    session.ok(&["app", "map", "--move", "20,20,40"]);
+    session.ok(&["app", "click", "Zedland", "--role", "button"]);
+    session.ok(&["app", "key", "shift+K"]);
+    session.ok(&["app", "show", "settings:about"]);
+    assert_eq!(session.cli(&["app", "type", "lost"])["error"]["code"], "ui.notFocused", "the map's search takes no typing from behind the settings");
+    session.ok(&["app", "show", "map"]);
+    session.ok(&["app", "type", "Bexmark"]);
+    session.ok(&["app", "key", "Escape"]);
     session.ok(&["app", "map", "--move", "32,32,60"]);
     session.ok(&["app", "click", "map:32,32", "--hold", "ctrl"]);
     let [before, ..] = camera();
@@ -253,6 +302,60 @@ fn the_map_is_framed_read_and_moved_by_hand() {
     let made = render(&["--layout", "corner", "--corner", "bottom-left", "--slot", "overview/1"]);
     assert_eq!(made["ok"], true, "{made}");
     assert!(picture.is_file());
+}
+
+#[test]
+fn a_reply_waits_until_the_window_it_opened_is_filled() {
+    let root = state_only("dossier");
+    let recording = root.path.join("leaders.battleplan");
+    dashboard_base::test_fixtures::fixture_leaders_recording(&recording, b"agent-dossier", &dashboard_base::test_fixtures::LEADERS_LOADED);
+    let app = Session(&root);
+    app.run(&["app", "open", recording.to_str().unwrap(), "--hour", "20"]);
+    let made = app.run(&["app", "page", "--new", "Commanders"]);
+    let page = made["page"]["id"].as_str().unwrap();
+    app.run(&["app", "page", page, "--add", "generals/default"]);
+    app.run(&["app", "show", &format!("page:{page}")]);
+    let in_the_window = || {
+        let listing = app.run(&["app", "ui", "--all", "--limit", "0"]);
+        let nodes = listing["nodes"].as_array().unwrap().iter().skip_while(|node| node["role"] != "dialog");
+        nodes.map(|node| format!("{} {} {}", node["role"], node["name"], node["box"])).collect::<Vec<_>>()
+    };
+    let opened = app.run(&["app", "click", "Varo Quill", "--state"]);
+    assert_eq!((opened["state"]["details"].as_array().map(Vec::len), &opened["pictured"]), (Some(1), &json!(true)), "{opened}");
+    let at_once = in_the_window();
+    app.run(&["app", "wait", "--seconds", "0.6"]);
+    assert_eq!(at_once, in_the_window(), "the dossier is complete when the click is answered");
+    assert!(at_once.iter().any(|node| node.contains("Commanding Since")), "{at_once:?}");
+}
+
+#[test]
+fn a_reply_waits_for_menus_and_leaves_the_campaigns_clock_where_it_was() {
+    let root = state_only("settling");
+    let app = Session(&root);
+    app.run(&["app", "settings", "--set", "appearance.motion=Full"]);
+    app.run(&["app", "open", root.recording().to_str().unwrap(), "--hour", "4"]);
+    app.run(&["app", "show", "page:overview"]);
+    let played = app.run(&["app", "playback", "--play", "--hours-per-second", "60", "--state"]);
+    let hour = |reply: &Value| reply["playhead"]["hour"].as_f64().unwrap();
+    assert_eq!((hour(&played), hour(&played["state"]), hour(&app.run(&["app", "playback"]))), (4.0, 4.0, 4.0), "the campaign plays only while an agent lets time run");
+    app.run(&["app", "hover", "at:400,400"]);
+    assert_eq!(hour(&app.run(&["app", "playback"])), 4.0, "pointing does not play on");
+    app.run(&["app", "playback", "--seek", "8", "--play", "--no-settle"]);
+    app.run(&["app", "wait", "--pictured"]);
+    assert_eq!(hour(&app.run(&["app", "playback"])), 8.0, "nor does waiting for the picture");
+    app.run(&["app", "wait", "--seconds", "0.2"]);
+    assert!(hour(&app.run(&["app", "playback"])) > 8.0, "and then it does");
+    app.run(&["app", "playback", "--pause"]);
+    let boxes = || {
+        let listing = app.run(&["app", "ui", "--all", "--limit", "0"]);
+        listing["nodes"].as_array().unwrap().iter().map(|node| format!("{} {} {}", node["role"], node["name"], node["box"])).collect::<Vec<_>>()
+    };
+    for step in [&["app", "widget", "1", "--menu", "settings"][..], &["app", "widget", "1", "--menu", "close"], &["app", "show", "settings:appearance"], &["app", "show", "settings:map"]] {
+        app.run(step);
+        let at_once = boxes();
+        app.run(&["app", "wait", "--seconds", "0.6"]);
+        assert_eq!(at_once, boxes(), "{step:?} is over when it is answered");
+    }
 }
 
 fn unnamed(listing: &Value) -> Vec<String> {
@@ -309,7 +412,6 @@ fn everything_that_takes_a_click_has_a_name_an_agent_can_find() {
         read(&place);
     }
     app.run(&["app", "show", "settings:map"]);
-    app.run(&["app", "wait", "--seconds", "1"]);
     let mut shown = std::collections::BTreeSet::new();
     for (_, label) in MAP_PAGES {
         app.run(&["app", "click", label]);
