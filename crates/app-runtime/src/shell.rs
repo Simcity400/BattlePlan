@@ -4750,6 +4750,10 @@ impl Shell {
         self.redraw = true;
     }
 
+    pub(crate) fn in_the_background(&mut self, name: &str, work: impl FnOnce() + Send + 'static) {
+        self.pool.run_each(name.to_owned(), move |_| work());
+    }
+
     fn walk_battle(&mut self, want: crate::details::battle::WantedRows) {
         let Some(role) = self.app.campaigns().shown_role() else { return };
         let Some(reader) = self.readers.get(&role).map(Arc::clone) else { return };

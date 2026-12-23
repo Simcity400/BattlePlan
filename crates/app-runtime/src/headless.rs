@@ -156,7 +156,7 @@ pub(crate) fn write_shot(shell: &Shell, shot: &app_capture::Shot, path: &Path) -
 }
 
 fn output_shot(shell: &Shell, shot: &app_capture::Shot, path: &Path) -> Result<(), String> {
-    crate::publish::publish(&shell.published, path, None, &crate::publish::never(), |out| shot.png_into(out)).map(|warning| unconfirmed(path, warning)).map_err(|why| format!("{}: {why}", path.display()))
+    crate::publish::publish(&shell.published, path, None, &crate::publish::never(), |out| shot.png_fast_into(out)).map(|warning| unconfirmed(path, warning)).map_err(|why| format!("{}: {why}", path.display()))
 }
 
 pub(crate) const POPOUT_SIZE: [u32; 2] = [640, 360];
