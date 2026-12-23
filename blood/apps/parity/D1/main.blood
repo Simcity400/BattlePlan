@@ -65,9 +65,11 @@ pub fn srgb(text: str) -> draw.style.Srgb8 {
     draw.style.Srgb8 { r: (n >> 16).to_u8(), g: (n >> 8).to_u8(), b: n.to_u8() }
 }
 pub fn number(text: str) -> u64 { std.num.parse_u64(text) ?? 0 }
-pub fn bits(x: f32) -> str {
+/// Neither language promises which NaN comes out, so there is one.
+pub fn bits(x: f32) -> str { word_text(if x.is_nan() { 0x7fc0_0000 } else { x.to_bits() }) }
+pub fn word_text(word: u32) -> str {
     let digits = "0123456789abcdef"
     let out: Vec<u8> = []
-    for i in 0..8 { out.push(digits.byte((x.to_bits() >> (28 - 4 * i).to_u32() & 15).to_u64())) }
+    for i in 0..8 { out.push(digits.byte((word >> (28 - 4 * i).to_u32() & 15).to_u64())) }
     std.text.from_utf8(out) ?? ""
 }
