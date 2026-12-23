@@ -19,5 +19,5 @@ pub fn GameScoreCountry.read_slot_zero(countries: engine.memory.List) -> Option<
     let pointer = need(if slot is .Some(at) { engine.memory.read<u64>(at) } else { .None }, "game score country slot zero pointer unreadable")?
     if pointer == 0 { return .None }
     GameScoreCountry.vtable(pointer, engine.country.Country.VTABLE_RVA, "game score country slot zero vtable mismatch")?
-    .Some(engine.memory.Country { pointer, canonical_slot: 0, id: GameScoreCountry.field<u32>(pointer, engine.country.Country.ID, "game score country slot zero identity unreadable")? })
+    .Some(engine.memory.Country { pointer, canonical_slot: 0, id: GameScoreCountry.field<u32>(pointer, engine.country.Country.ID.offset, "game score country slot zero identity unreadable")? })
 }
