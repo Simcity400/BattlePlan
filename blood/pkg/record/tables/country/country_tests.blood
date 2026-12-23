@@ -25,7 +25,7 @@ test "the flag of the viewed country is made from its rows" {
     party.country = 4
     party.id = 2
     party.token = std.bytes.of_str("communism")
-    let flag = viewed_country(local, links, countries, appearances, [politics.clone()], [party])?
+    let flag = viewed_country(local, links, countries, appearances, [politics], [party])?
     assert flag == FlagOperands { tag: "SPA", cosmetic: "SPA_red", original: .Some("SPR"), group: "communism" }
     assert (try viewed_country(local, links, countries, appearances, [politics], [])) is .Err(record.Invalid { why }) && why == "country 4 flag needs political parties ruling group 2"
     assert (try viewed_country(local, [], countries, appearances, [], [])) is .Err(record.Invalid { why }) && why == "the viewed country has no country links row"

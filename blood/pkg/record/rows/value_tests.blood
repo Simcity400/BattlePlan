@@ -75,7 +75,7 @@ test "nested values keep their order, and are refused when they are cut" {
     assert unknown is .Err(record.Invalid { why }) && why == "unknown field bits in compact struct"
 }
 
-@derive(Eq, Value)
+@derive(Copy, Eq, Value)
 struct Told { sure: Recorded<u8>, more: u8 }
 
 test "a field without a zero must stand in its struct" {

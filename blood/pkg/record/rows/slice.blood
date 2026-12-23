@@ -86,8 +86,8 @@ pub fn Slice.of_changed_owners<T: Row + std.Eq>(previous: [T], move rows: Vec<T>
     let changed: u64 = 0
     let kept: Vec<T> = []
     let place: u64 = 0
-    let Slice { rows, .. } = move whole
-    for row in move rows {
+    let Slice { rows: read_rows, .. } = move whole
+    for row in move read_rows {
         if changed < changes.changed.len() && changes.changed[changed].row == place {
             let key = Row.key(row)
             while gone < changes.gone.len() && changes.gone[gone].lt(key) {

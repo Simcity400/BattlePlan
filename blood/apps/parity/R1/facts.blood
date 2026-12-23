@@ -20,7 +20,7 @@ priv fn compare_lines(part: str, wanted: Vec<str>, got: str, mut out: std.bytes.
 fn compare_facts(folder: str, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
     let good = true
     for part in ["tables", "damage", "identities", "witnesses", "sums", "countries", "trees"] {
-        let text = std.sys.Fs.read_text("$folder/$part.rust") catch { _ => {
+        let text = std.sys.Fs.read_text("$folder/$part.rust") catch { std.sys.IoError { .. } | std.Malformed { .. } => {
             out.push_str("$part: not there\n")
             good = false
             continue
@@ -86,6 +86,7 @@ priv fn written(rows: record.tables.TableRows) -> str {
 }
 
 /// The two answers of ours that may differ from the Rust app's, counted.
+@derive(Copy)
 priv struct Apart {
     /// The Rust app stopped.
     stopped: u64 = 0
@@ -117,7 +118,7 @@ priv fn damage_facts(folder: str, lines: Vec<str>, mut summary: std.bytes.Bytes)
         out.push(name)
         let table: record.tables.Table = .Clock
         for id in 0..record.tables.TABLE_COUNT { if (record.tables.Table.of(id.to_u16()) ?? .Clock).name() == name { table = record.tables.Table.of(id.to_u16()) ?? .Clock } }
-        let given = try { take_vectors(std.sys.Fs.read("$folder/rows/$name.rows")?)? } catch { _ => {
+        let given = try { take_vectors(std.sys.Fs.read("$folder/rows/$name.rows")?)? } catch { std.sys.IoError { .. } | record.Invalid { .. } => {
             out.push("\tno rows\n")
             continue
         } }
@@ -279,8 +280,8 @@ priv fn exported<T: record.rows.Row>(folder: str, name: str) -> Vec<T> needs { s
 
 priv fn country_facts(folder: str, lines: Vec<str>) -> str needs { std.sys.Fs } {
     let out: str = ""
-    let inputs: Vec<record.tables.domains.politics.CountryStabilityInputRow> = exported(folder, "CountryStabilityInputs") catch { _ => return "no rows" }
-    let powers: Vec<record.tables.domains.politics.CountryCommandPowerRow> = exported(folder, "CountryCommandPower") catch { _ => return "no rows" }
+    let inputs: Vec<record.tables.domains.politics.CountryStabilityInputRow> = exported(folder, "CountryStabilityInputs") catch { std.sys.IoError { .. } | record.Invalid { .. } => return "no rows" }
+    let powers: Vec<record.tables.domains.politics.CountryCommandPowerRow> = exported(folder, "CountryCommandPower") catch { std.sys.IoError { .. } | record.Invalid { .. } => return "no rows" }
     for at in 0..inputs.len() {
         let row = inputs[at]
         let launch = powers.get_cloned(at)

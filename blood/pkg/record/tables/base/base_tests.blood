@@ -6,7 +6,7 @@ test "a template's grid is asked by column and row, and heard without its empty 
     assert grid.cell(1, 1) is .None && grid.cell(-1, 0) is .None
     let slot = TemplateSubunit { token: 5, local: 0, count: 1 }
     let empty = TemplateSubunit { token: 0, local: 0, count: 0 }
-    let slots = TemplateGrids { regiments: [slot.clone(), empty.clone()], support: [empty, slot.clone()], regimental_support: [slot] }.ambience_slots()
+    let slots = TemplateGrids { regiments: [slot, empty], support: [empty, slot], regimental_support: [slot] }.ambience_slots()
     assert slots.len() == 2
 }
 
