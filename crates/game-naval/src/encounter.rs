@@ -548,7 +548,7 @@ pub(crate) fn base_spotting(rules: &Rules, region: &Region, side: &Side<'_>, pre
 }
 
 fn search_factor(hunting: &Hunting, side: &Side<'_>, force: &TaskForce<'_>) -> i64 {
-    let radar = if side.radar > 0 { hunting.search_radar } else { 0 };
+    let radar = scaled(side.radar.clamp(0, SCALE), hunting.search_radar);
     let factor = hunting.search_base + radar + scaled(side.air_superiority, hunting.search_air);
     let factor = factor * 1_000;
     if force.supply < SCALE { scaled(factor, force.supply) } else { factor }
