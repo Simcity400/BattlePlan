@@ -209,7 +209,8 @@ fn TemplateUnits.category(mut units: TemplateUnits, unit: u64) -> i32 needs { en
 fn TemplateUnits.identify(mut units: TemplateUnits, unit: u64) -> SubunitCount needs { engine.memory.Game } fails { engine.memory.Refused } {
     units.look(unit)
     let known: view UnitIdentity = units.known.get_view(unit) ?? NO_UNIT
-    SubunitCount { width: known.width, token: kept(known.token)?, local: kept(known.is_local)?, count: 0 }
+    let width: Option<i64> = if known.width is .Some(wide) { .Some(wide) } else { .None }
+    SubunitCount { width, token: kept(known.token)?, local: kept(known.is_local)?, count: 0 }
 }
 /// The name of a definition, checked but not copied.
 fn TemplateUnits.name(mut units: TemplateUnits, unit: u64) -> engine.memory.TextAt needs { engine.memory.Game } fails { engine.memory.Refused } {

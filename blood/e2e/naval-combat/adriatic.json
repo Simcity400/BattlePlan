@@ -1,0 +1,25 @@
+{
+ "about": "A sea battle seen by a country that fights in it: screening, positioning, ships, commanders",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "1937.6.25.4", "--timeout", "600"],
+  ["app", "show", "map", "--timeout", "600"],
+  ["app", "settings", "--set", "map.fog=on"],
+  ["app", "click", "Header Country: Nationalist Spain (SPR)"],
+  ["app", "type", "Italy"],
+  ["app", "key", "Enter"],
+  ["app", "wait", "--seconds", "1"],
+  ["app", "map", "--move", "3010,1290,420", "--timeout", "120"],
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "marker"},
+  ["app", "click", "at:1191,330"],
+  ["app", "wait", "--seconds", "2"],
+  {"keep": "window"},
+  ["app", "hover", "at:700,450"],
+  {"keep": "ships-hovered"},
+  ["app", "hover", "at:640,350"],
+  {"keep": "value-hovered"}
+ ]
+}

@@ -1,18 +1,22 @@
+/// The aces of every country, `CAce`, with their names and the portraits that the game picks for them.
 namespace engine.air
 
 @derive(Copy)
 pub struct Ace {}
+/// Which portrait of its pool an ace has.
+const Ace.PORTRAIT_POOL_INDEX: engine.memory.Field<engine.parts.Ace, i32> = engine.memory.Field { offset: 0x154 }
 
 @derive(Copy, Eq)
 pub struct AceDeath { pub killer_ace: u64, pub killer_country: u32 }
 
-@derive(Eq)
-pub struct AcePortrait { pub cached: Option<TextRange>, pub culture: Option<TextRange>, pub fallback: Option<TextRange> }
+/// Where the names of the portraits lie: the ace's own, or for a country without portraits the one of its culture and
+/// one that every country can use.
+@derive(Copy, Eq)
+pub struct AcePortrait { pub cached: Option<engine.memory.Span> = .None, pub culture: Option<engine.memory.Span> = .None, pub fallback: Option<engine.memory.Span> = .None }
+@derive(Copy, Eq)
+pub struct AcePresentation { pub gender: u8, pub pool_index: i32, pub definition: Option<engine.memory.Span>, pub portrait: Option<AcePortrait> }
 
-@derive(Eq)
-pub struct AcePresentation { pub gender: u8, pub pool_index: i32, pub definition: Option<TextRange>, pub portrait: Option<AcePortrait> }
-
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct AceRow {
     pub id: u64
     pub country: u32
@@ -23,17 +27,152 @@ pub struct AceRow {
     pub handled: u8
     pub kill_type: u32
     pub death: Option<AceDeath>
-    pub name: TextRange
-    pub surname: TextRange
-    pub callsign: TextRange
+    pub name: engine.memory.Span
+    pub surname: engine.memory.Span
+    pub callsign: engine.memory.Span
     pub presentation: Option<AcePresentation>
 }
 
-@derive(Eq)
-pub struct NameWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
+/// Every ace. The texts go behind those in `names`.
+pub fn Ace.walk(game_state: u64, mut output: Vec<AceRow>, mut names: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let has_country = false
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        has_country = true
+        let owner: engine.memory.Object<engine.country.Country> = engine.memory.Object { address: country.pointer }
+        let unreadable = "ace roster pointer unreadable or null"
+        list_of(owner, engine.country.Country.ACES, 8, "ace roster unreadable or invalid")?.pointers(unreadable) { ordinal, pointer =>
+            if pointer == 0 { return refused(unreadable)? }
+            output.push(ace_row(engine.memory.Object { address: pointer }, country, ordinal, mut names)?)
+        }?
+    }
+    if !has_country { return refused("country table has no readable countries")? }
+}
 
-@derive(Copy, Eq)
-pub struct TextRange { pub start: u64, pub len: u64 }
+priv fn ace_row(ace: engine.memory.Object<engine.parts.Ace>, country: engine.memory.Country, ordinal: u32, mut names: Vec<u8>) -> AceRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let no_table = "ace vtable unreadable or mismatch"
+    let identity: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(ace.address, mut identity) { return refused(no_table)? }
+    if std.bytes.load_u64_le(identity, 0) != site(engine.parts.Ace.VTABLE_RVA, "module address overflow")? { return refused(no_table)? }
+    let id = std.bytes.load_u64_le(identity, engine.parts.Ace.REFERENCE.offset)
+    if id == 0 { return refused("non-null ace has null reference")? }
+    let why = "ace fields unreadable"
+    let aircraft_type_mask: u32 = field(ace, engine.parts.Ace.AIRCRAFT_TYPE_MASK, why)?
+    let owner = ace.expect(engine.parts.Ace.OWNER_COUNTRY, why)?
+    let assigned_wing = ace.expect(engine.parts.Ace.ASSIGNED_WING_REFERENCE, why)?
+    let headers: [[u8; 32]; 3] = [[0; 32]; 3]
+    let places = [engine.parts.Ace.NAME.offset, engine.parts.Ace.SURNAME.offset, engine.parts.Ace.CALLSIGN.offset]
+    for i in 0..3u64 { if !engine.memory.read_bytes(ace.address.wrapping_add(places[i]), mut headers[i]) { return refused(why)? } }
+    let alive = ace.expect(engine.parts.Ace.ALIVE, why)?
+    let kill_type: u32 = field(ace, engine.parts.Ace.KILL_TYPE, why)?
+    let handled: u8 = field(ace, engine.parts.Ace.HANDLED, why)?
+    if owner != country.pointer { return refused("ace owner differs from roster country")? }
+    if alive > 1 || handled > 1 { return refused("ace alive or handled flag invalid")? }
+    let death: Option<AceDeath> = .None
+    if alive == 0 {
+        let unknown = "dead ace killer fields unreadable"
+        death = .Some(AceDeath { killer_ace: field(ace, engine.parts.Ace.KILLER_ACE_REFERENCE, unknown)?, killer_country: field(ace, engine.parts.Ace.KILLER_COUNTRY, unknown)? })
+    }
+    let texts = [ace_text(headers[0], ace.address.wrapping_add(places[0]))?, ace_text(headers[1], ace.address.wrapping_add(places[1]))?, ace_text(headers[2], ace.address.wrapping_add(places[2]))?]
+    let shown = try ace_presentation(ace, country)
+    let spans: [engine.memory.Span; 3] = [engine.memory.Span { start: 0, length: 0 }; 3]
+    for i in 0..3u64 { spans[i] = push_ace_text(texts[i], headers[i], mut names)? }
+    let presentation: Option<AcePresentation> = .None
+    if shown is .Ok(found) { presentation = push_presentation(found, mut names) }
+    AceRow {
+        id, country: country.id, ordinal, aircraft_type_mask, assigned_wing, alive, handled, kill_type, death
+        name: spans[0], surname: spans[1], callsign: spans[2], presentation
+    }
+}
 
-pub fn Ace.count(game_state: u64) -> NameWalk needs { engine.memory.Game } { sys.missing() }
-pub fn AceRow.key(row: AceRow) -> u64 { sys.missing() }
+/// A text of an ace by its header, and whether it lies in the ace itself.
+@derive(Copy)
+priv struct AceText { source: u64, length: u64, is_inline: bool }
+priv fn ace_text(header: [u8; 32], address: u64) -> AceText fails { engine.memory.Refused } {
+    let length = std.bytes.load_u64_le(header, engine.memory.Text.LENGTH.offset)
+    let capacity = std.bytes.load_u64_le(header, engine.memory.Text.CAPACITY.offset)
+    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { return refused("ace name header invalid")? }
+    if capacity == engine.memory.Text.INLINE_CAPACITY {
+        if header[length] != 0 { return refused("ace inline name terminator invalid")? }
+        return AceText { source: address, length, is_inline: true }
+    }
+    let source = std.bytes.load_u64_le(header, 0)
+    if source == 0 { return refused("ace name pointer null or overflow")? }
+    if length > std.u64.MAX - source { return refused("ace name address overflow")? }
+    AceText { source, length, is_inline: false }
+}
+priv fn push_ace_text(text: AceText, header: [u8; 32], mut names: Vec<u8>) -> engine.memory.Span needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let start = names.len()
+    let why = "ace name bytes or terminator unreadable or invalid"
+    if text.is_inline { names.push_bytes(header[..text.length]) } else {
+        if engine.memory.read<u8>(text.source + text.length) != .Some(0) { return refused(why)? }
+        engine.memory.push_bytes(text.source, text.length, mut names, why)?
+    }
+    engine.memory.Span { start, length: text.length }
+}
+
+/// How the game shows an ace: the name of its kind, and the texts of its portrait.
+priv struct AceShown { gender: u8, pool_index: i32, definition: Option<engine.memory.TextAt>, portrait: Option<[Option<engine.memory.TextAt>; 3]> }
+
+priv fn ace_presentation(ace: engine.memory.Object<engine.parts.Ace>, country: engine.memory.Country) -> AceShown needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let why = "ace presentation operands unreadable"
+    let gender: u8 = field(ace, engine.parts.Ace.PORTRAIT_GENDER, why)?
+    let pool_index = ace.expect(Ace.PORTRAIT_POOL_INDEX, why)?
+    let kind: u64 = field(ace, engine.parts.Ace.TYPE_DEFINITION, why)?
+    let definition: Option<engine.memory.TextAt> = .None
+    if kind != 0 { definition = .Some(engine.memory.TextAt.read(kind.wrapping_add(engine.parts.Ace.TYPE_NAME.offset))?) }
+    let portrait: Option<[Option<engine.memory.TextAt>; 3]> = (try Ace.portrait_sources(country, gender, pool_index)).ok()
+    AceShown { gender, pool_index, definition, portrait }
+}
+/// Without the name of the kind, the portrait or its culture nothing is shown; a missing fallback is left out.
+priv fn push_presentation(shown: AceShown, mut names: Vec<u8>) -> Option<AcePresentation> needs { engine.memory.Game } {
+    let row = AcePresentation { gender: shown.gender, pool_index: shown.pool_index, definition: .None, portrait: .None }
+    if shown.definition is .Some(text) { row.definition = .Some(push_shown(text, mut names)?) }
+    if shown.portrait is .Some(texts) {
+        let portrait = AcePortrait {}
+        if texts[0] is .Some(text) { portrait.cached = .Some(push_shown(text, mut names)?) }
+        if texts[1] is .Some(text) { portrait.culture = .Some(push_shown(text, mut names)?) }
+        if texts[2] is .Some(text) { portrait.fallback = push_shown(text, mut names) }
+        row.portrait = .Some(portrait)
+    }
+    .Some(row)
+}
+priv fn push_shown(text: engine.memory.TextAt, mut names: Vec<u8>) -> Option<engine.memory.Span> needs { engine.memory.Game } {
+    let start = names.len()
+    if (try text.push_onto(mut names)).is_err() {
+        names.truncate(start)
+        return .None
+    }
+    .Some(engine.memory.Span { start, length: text.length })
+}
+
+/// The texts of the portrait that the game picks by `index`: from the country's pool, or if that is empty its culture
+/// and one of the pool that belongs to no country.
+pub fn Ace.portrait_sources(country: engine.memory.Country, gender: u8, index: i32) -> [Option<engine.memory.TextAt>; 3] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let no_gui = "ace GUI not available"
+    let gui = need(engine.memory.read<u64>(site(engine.parts.Gui.SINGLETON_RVA, "ace GUI singleton address overflow")?), no_gui)?
+    if gui == 0 { return refused(no_gui)? }
+    let table = engine.memory.read<u64>(gui)
+    if table.is_none() || table != exe.sites.at(engine.parts.GameGui.VTABLE_RVA) { return refused("ace GUI identity mismatch")? }
+    let at = if gender == 0 { engine.parts.Ace.GUI_MALE_PORTRAIT_POOLS.offset } else { engine.parts.Ace.GUI_FEMALE_PORTRAIT_POOLS.offset }
+    let pools = need(engine.memory.List.read(gui.wrapping_add(at), engine.memory.List.STRIDE), "ace country pools unreadable or invalid")?
+    let own = need(pools.element(country.canonical_slot, engine.memory.List.STRIDE), "ace country outside portrait pools")?
+    let pool = need(engine.memory.List.read(own, engine.memory.Text.STRIDE), "ace country portrait pool unreadable or invalid")?
+    if pool.count != 0 { return [picked_portrait(pool, index)?, .None, .None] }
+    let culture = engine.memory.TextAt.read(country.pointer.wrapping_add(engine.country.Country.GRAPHICAL_CULTURE_2D.offset))?
+    let fallback: Option<engine.memory.TextAt> = .None
+    if pools.element(0, engine.memory.List.STRIDE) is .Some(first) {
+        if engine.memory.List.read(first, engine.memory.Text.STRIDE) is .Some(shared) {
+            let picked = try picked_portrait(shared, index)
+            if picked is .Ok(text) { fallback = text }
+        }
+    }
+    [.None, .Some(culture), fallback]
+}
+priv fn picked_portrait(pool: engine.memory.List, index: i32) -> Option<engine.memory.TextAt> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pool.count == 0 { return .None }
+    let ordinal = index.to_i64() % pool.count.to_i64()
+    if ordinal < 0 { return refused("ace portrait index has negative native remainder")? }
+    .Some(engine.memory.TextAt.read(need(pool.element(ordinal.to_u32(), engine.memory.Text.STRIDE), "ace selected portrait address overflow")?)?)
+}

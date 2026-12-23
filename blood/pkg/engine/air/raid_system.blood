@@ -1,31 +1,117 @@
+/// All raids, `CRaidSystem`: for each country its raids, the kinds that it may plan and has used, and the targets that
+/// still rest.
 namespace engine.air
 
 @derive(Copy)
 pub struct RaidSystem {}
 
+/// A target of a kind of raid that its country may not raid again for `days`.
 @derive(Copy, Eq)
 pub struct CooldownRow { pub owner_slot: u32, pub ordinal: u32, pub raid_type: u32, pub scope: engine.world.RaidTargetRow, pub days: i32 }
 
-pub struct RaidSystemBuffers {
-    pub parents: Vec<engine.world.CountryRaidStatusRow>
-    pub type_tokens: Vec<u32>
-    pub instances: Vec<RaidInstanceRow>
-    pub show_for: Vec<u32>
-    pub cooldowns: Vec<CooldownRow>
-    pub type_memo: engine.world.TypeTokens
+/// The raids lie sorted by their key.
+pub struct RaidSystemRows {
+    pub parents: Vec<engine.world.CountryRaidStatusRow> = []
+    pub type_tokens: Vec<u32> = []
+    pub instances: Vec<RaidInstanceRow> = []
+    pub show_for: Vec<u32> = []
+    pub cooldowns: Vec<CooldownRow> = []
 }
 
+/// Raids and resting targets whose leader cannot be read are left out, and their tables say how many.
 @derive(Eq)
-pub struct RaidSystemWalk {
-    pub parents: engine.memory.Outcome
-    pub instances: engine.memory.Outcome
-    pub cooldowns: engine.memory.Outcome
-    pub type_tokens_len: u64
-    pub show_for_len: u64
-    pub required_type_tokens: u64
-    pub required_show_for: u64
-    pub refused_leaders: u32
+pub struct RaidSystemWalk { pub parents: engine.memory.Outcome, pub instances: engine.memory.Outcome, pub cooldowns: engine.memory.Outcome }
+
+priv struct RaidsLeftOut { instances: u32 = 0, cooldowns: u32 = 0 }
+
+/// Fills `rows` anew. `tokens` are the keywords of the kinds of raid; they are forgotten first.
+pub fn RaidSystem.walk(game_state: u64, mut rows: RaidSystemRows, mut tokens: engine.world.TypeTokens) -> RaidSystemWalk needs { engine.memory.Game } {
+    rows = RaidSystemRows {}
+    tokens.begin()
+    let left_out = RaidsLeftOut {}
+    let why: Option<str> = .None
+    let walked = try walk_raids(game_state, mut rows, mut tokens, mut left_out, mut why)
+    if walked is .Err(refused) {
+        rows = RaidSystemRows {}
+        let failed: engine.memory.Outcome = .Unavailable(refused.why.clone())
+        return RaidSystemWalk { parents: failed.clone(), instances: failed.clone(), cooldowns: failed }
+    }
+    if why.is_none() {
+        rows.instances.sort_by_key { row => row.key() }
+        for i in 1..rows.instances.len() { if rows.instances[i - 1].key() == rows.instances[i].key() { why = .Some("duplicate raid instance reference") } }
+    }
+    let instances = engine.memory.Outcome.counted(rows.instances.len(), left_out.instances)
+    if why is .Some(reason) {
+        rows.instances.clear()
+        instances = .Unavailable(reason.clone())
+    }
+    RaidSystemWalk { parents: .Rows(rows.parents.len()), instances, cooldowns: engine.memory.Outcome.counted(rows.cooldowns.len(), left_out.cooldowns) }
 }
 
-pub fn RaidSystem.required_type_tokens(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn RaidSystem.walk(game_state: u64, mut buffers: RaidSystemBuffers) -> RaidSystemWalk needs { engine.memory.Game } { sys.missing() }
+/// The object that has all raids.
+fn raid_roster(game_state: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let state: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: game_state }
+    let no_system = "raid system unreadable or null"
+    let system: engine.memory.Object<engine.parts.RaidSystem> = field(state, engine.world.GameState.RAID_SYSTEM, no_system)?
+    if system.address == 0 { return refused(no_system)? }
+    expect_table(system, engine.parts.RaidSystem.VTABLE_RVA, "module address overflow", "raid system vtable mismatch")?
+    list_of(system, engine.parts.RaidSystem.COUNTRY_STATUSES, engine.world.CountryRaidStatus.STRIDE, "raid parent array unreadable or invalid")?
+}
+
+/// `why` becomes the reason why the raids themselves are not known, while the rest goes on.
+priv fn walk_raids(game_state: u64, mut rows: RaidSystemRows, mut tokens: engine.world.TypeTokens, mut left_out: RaidsLeftOut, mut why: Option<str>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let roster = raid_roster(game_state)?
+    if roster.count == 0 { return }
+    let countries = engine.country.CountryReader.new(game_state)?
+    let bytes = engine.world.CountryRaidStatus.PARENT_BYTES
+    let records = Vec.zeroed_u8(PAGE.to_u64() * bytes)
+    for ordinal in 0..roster.count {
+        let at = (ordinal % PAGE).to_u64()
+        if at == 0 { engine.world.CountryRaidStatus.copy_parents(roster, ordinal, std.num.min(roster.count - ordinal, PAGE).to_u64(), mut records)? }
+        let (row, children) = engine.world.CountryRaidStatus.parse_row(records[at * bytes..(at + 1) * bytes], ordinal, countries)?
+        row.eligible_start = push_tokens(children.eligible, mut rows.type_tokens, mut tokens)?
+        row.eligible_len = children.eligible.count.to_u64()
+        row.used_start = push_tokens(children.used, mut rows.type_tokens, mut tokens)?
+        row.used_len = children.used.count.to_u64()
+        rows.parents.push(row)
+        push_cooldowns(children.cooldowns, ordinal, mut rows.cooldowns, mut tokens, mut left_out)?
+        if why.is_some() { continue }
+        let read = try push_instances(children.instances, ordinal, countries, mut rows, mut left_out)
+        if read is .Err(refused) { why = .Some(refused.why.clone()) }
+    }
+}
+
+priv fn push_tokens(kinds: engine.memory.List, mut to: Vec<u32>, mut tokens: engine.world.TypeTokens) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let start = to.len()
+    let first: u32 = 0
+    while first < kinds.count {
+        let count = std.num.min(kinds.count - first, PAGE)
+        let page: [u32; 64] = [0; 64]
+        engine.world.CountryRaidStatus.copy_type_tokens(kinds.window(first, count, 8)?, mut page[..count.to_u64()], mut tokens)?
+        for i in 0..count.to_u64() { to.push(page[i]) }
+        first += count
+    }
+    start
+}
+
+priv fn push_cooldowns(cooldowns: engine.memory.List, owner_slot: u32, mut to: Vec<CooldownRow>, mut tokens: engine.world.TypeTokens, mut left_out: RaidsLeftOut) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let bytes = engine.world.CountryRaidStatus.COOLDOWN_BYTES
+    let records = Vec.zeroed_u8(std.num.min(cooldowns.count, PAGE).to_u64() * bytes)
+    for ordinal in 0..cooldowns.count {
+        let at = (ordinal % PAGE).to_u64()
+        if at == 0 { engine.world.CountryRaidStatus.copy_cooldowns(cooldowns, ordinal, std.num.min(cooldowns.count - ordinal, PAGE).to_u64(), mut records)? }
+        let (raid_type, scope, days) = engine.world.CountryRaidStatus.parse_cooldown(records[at * bytes..(at + 1) * bytes], mut tokens)?
+        if scope.leader_refused { left_out.cooldowns += 1 } else { to.push(CooldownRow { owner_slot, ordinal, raid_type, scope, days }) }
+    }
+}
+
+priv fn push_instances(instances: engine.memory.List, parent_slot: u32, countries: engine.country.CountryReader, mut rows: RaidSystemRows, mut left_out: RaidsLeftOut) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let missing = "raid instance pointer unreadable or null"
+    instances.pointers(missing) { ordinal, address =>
+        if address == 0 { return refused(missing)? }
+        let (row, handles) = RaidInstance.read_row(address, parent_slot, ordinal, countries)?
+        row.show_for_start = rows.show_for.len()
+        handles.push_numbers(mut rows.show_for, "raid show-for handle unreadable")?
+        if row.target.leader_refused { left_out.instances += 1 } else { rows.instances.push(row) }
+    }?
+}

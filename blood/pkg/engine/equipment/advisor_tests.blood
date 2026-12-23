@@ -1,0 +1,53 @@
+namespace engine.equipment
+
+test "tooltip keys come in the order of the table, each behind its length" {
+    let made = Made.with(0x1000, 0x300)
+    let table = 0x1000 + TOOLTIP_KEYS.offset + 8
+    made.word(table, 0x2000)
+    made.half(table + 8, 2)
+    made.half(table + 12, 3)
+    made.room(0x2000, 4 * KEY_SLOT)
+    made.byte(0x2004, 1)
+    made.short_bytes(0x2008, [107u8, 0, 0xff])
+    // What an emptied place held does not count.
+    for i in 0..32u64 { made.byte(0x2000 + KEY_SLOT + 8 + i, 0xff) }
+    made.byte(0x2000 + 3 * KEY_SLOT + 4, 1)
+    made.room(0x3000, 32)
+    let long: Vec<u8> = Vec.filled(17, 120u8)
+    made.long_text(0x2000 + 3 * KEY_SLOT + 8, 0x3000, long)
+    for count in [2u32, 1] {
+        made.half(table + 8, count)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let bytes: Vec<u8> = [9]
+            let read = try Advisor.copy_tooltip_keys_buffer(0x1000, mut bytes)
+            if count == 1 {
+                assert is_refused(read, "advisor tooltip slot count differs from header") && bytes == [9u8]
+                continue
+            }
+            assert read.ok() == .Some(36) && bytes.len() == 37
+            assert bytes[1..9] == [3u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8] && bytes[9..12] == [107u8, 0u8, 0xffu8] && bytes[12] == 17 && bytes[20..37] == long.view_of()
+        }
+    }
+}
+
+test "the modifiers of an advisor keep their order and every byte" {
+    let made = Made.with(0x1000, 0x300)
+    made.room(0x4000, 9 * engine.parts.ModifierEntry.STRIDE)
+    made.list(0x1000 + Advisor.MODIFIER_ENTRIES.offset, 0x4000, 9)
+    for i in 0..9u64 {
+        made.half(0x4000 + i * engine.parts.ModifierEntry.STRIDE, i.to_u32() % 7)
+        made.amount(0x4008 + i * engine.parts.ModifierEntry.STRIDE, 0 - i.to_i64())
+    }
+    let expected: Vec<u8> = Vec.zeroed_u8(9 * engine.parts.ModifierEntry.STRIDE)
+    assert made_copy(made, 0x4000, mut expected)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let bytes: Vec<u8> = []
+        let entries = Advisor.modifier_entries(0x1000)?
+        assert Advisor.copy_modifier_entries(entries, mut bytes)? == expected.len() && bytes == expected
+    }
+    provide { engine.memory.Memory.Holed(move made, 0x4000 + 8 * engine.parts.ModifierEntry.STRIDE + 15, 1, false), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let bytes: Vec<u8> = []
+        let entries = Advisor.modifier_entries(0x1000)?
+        assert is_refused(try Advisor.copy_modifier_entries(entries, mut bytes), "advisor modifier cache entries unreadable") && bytes.is_empty()
+    }
+}
