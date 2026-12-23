@@ -425,7 +425,7 @@ priv fn read_vessel(vessel: engine.memory.Object<Ship>, force: engine.memory.Obj
     row.ship_class = naval(vessel, Ship.CLASS_DATABASE_ID)?
     row.subunit = naval(vessel, behind_strength(Ship.SUBUNIT_INDEX))?
     row.weather_factor = naval(vessel, Ship.WEATHER_FACTOR)?
-    row.fuel = [naval(force, TaskForce.FUEL)?, naval(force, TaskForce.FUEL_CAPACITY)?]
+    row.fuel = [naval(force, TaskForce.FUEL)?, naval(force, TaskForce.CURRENT_FUEL_USAGE)?]
     row.formation_flags = naval(vessel, behind_strength(Ship.FORMATION_FLAGS))?
     row.detection_base = naval(vessel, Ship.DETECTION_BASE)?
     row.air_detection_base = naval(vessel, Ship.AIR_DETECTION_BASE)?

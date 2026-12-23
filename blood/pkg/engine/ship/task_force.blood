@@ -17,8 +17,7 @@ pub const TaskForce.DETACHED_ACTIVITY: engine.memory.Field<TaskForce, i32> = eng
 pub const TaskForce.REPAIR_TARGET: engine.memory.Field<TaskForce, engine.memory.Place> = engine.memory.Field { offset: 0x4c0 }
 pub const TaskForce.REPAIR_LAST_MISSION: engine.memory.Field<TaskForce, i32> = engine.memory.Field { offset: 0x4f0 }
 pub const TaskForce.FUEL: engine.memory.Field<TaskForce, i64> = engine.memory.Field { offset: 0x4f8 }
-/// How much it wants when it has all.
-pub const TaskForce.FUEL_CAPACITY: engine.memory.Field<TaskForce, i64> = engine.memory.Field { offset: 0x500 }
+pub const TaskForce.CURRENT_FUEL_USAGE: engine.memory.Field<TaskForce, i64> = engine.memory.Field { offset: 0x500 }
 /// The doctrines that count for it, a tree by the kind of ship.
 pub const TaskForce.DOCTRINES: engine.memory.Field<TaskForce, engine.memory.Place> = engine.memory.Field { offset: 0x640 }
 pub const TaskForce.MODIFIER: engine.memory.Field<TaskForce, engine.memory.Place> = engine.memory.Field { offset: 0x658 }

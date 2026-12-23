@@ -59,12 +59,14 @@ pub fn StrategicNavy.registered_missions(navy: u64) -> u32 needs { engine.memory
     missions.count
 }
 
-/// The number that the game keeps for a navy in one strategic region.
+/// The numbers that the game keeps for a navy, one for each strategic region.
+priv fn regional_numbers(navy: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(numbers) = the<StrategicNavy>(navy).list(StrategicNavy.REGIONAL_OPERANDS, 8) else { fail engine.memory.Refused { why: "navy regional array invalid" } }
+    numbers
+}
 pub fn StrategicNavy.regional_operand(navy: u64, area: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
     StrategicNavy.authenticate(navy)?
-    let object: engine.memory.Object<StrategicNavy> = engine.memory.Object { address: navy }
-    let .Some(operands) = object.list(StrategicNavy.REGIONAL_OPERANDS, 8) else { fail engine.memory.Refused { why: "navy regional array invalid" } }
-    let .Some(at) = operands.element(area, 8) else { fail engine.memory.Refused { why: "navy regional operand outside array" } }
+    let at = element_or(regional_numbers(navy)?, area, 8, "navy regional operand outside array")?
     let .Some(operand) = engine.memory.read<i64>(at) else { fail engine.memory.Refused { why: "navy regional operand unreadable" } }
     operand
 }

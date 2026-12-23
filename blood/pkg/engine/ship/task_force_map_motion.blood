@@ -1,0 +1,106 @@
+/// Where every task force lies on the map, where it goes and when it can be there.
+namespace engine.ship
+
+/// The routes lie in the collector's list, the ordinary one from `ordinary_start` on and the other one behind it. A field
+/// with an `Option` is had without the others; `fresh` and `fresh_owner` are there when the hour is known.
+@derive(Eq)
+pub struct MapMotionRow {
+    pub id: u64
+    pub target: u32
+    pub combat_role: u8
+    pub ordinary_start: u64
+    pub ordinary_len: u64
+    pub alternate_len: u64
+    pub movement_numerator: Option<i64>
+    pub retreat: Option<u8>
+    pub withdrawal: Option<u8>
+    pub naval_transfer: Option<u8>
+    pub combat_links: Option<[u64; 2]>
+    pub fresh: Option<FreshEtaInputs>
+    pub logical_owner: u32
+    pub fresh_owner: Option<Result<engine.memory.Country, engine.memory.Refused>>
+}
+
+/// Collects the motion of one hour, and keeps for the next one what can be proved to stand.
+pub struct MapMotionCollector {
+    pub rows: Vec<MapMotionRow>
+    pub paths: Vec<u32>
+    priv state: u64
+    priv provinces: engine.memory.List
+    priv combats: engine.army.FirstCombatMemo
+    priv registry: engine.equipment.HeaderResolver
+    priv hour: Option<i32>
+    priv guard: Result<(), engine.memory.Refused>
+    priv why: Option<str>
+    priv eta: EtaMemo
+}
+pub fn MapMotionCollector.new() -> MapMotionCollector {
+    MapMotionCollector {
+        rows: [], paths: [], state: 0, provinces: engine.memory.List {}, combats: engine.army.FirstCombatMemo.new(), registry: engine.equipment.HeaderResolver.new()
+        hour: .None, guard: .Ok(()), why: .None, eta: new_eta()
+    }
+}
+
+/// Empties the rows for a new hour. Without `hour` no arrival is worked out. `guard` says why modifiers may not be read,
+/// if they may not. `world` stands for the world that provinces and terrains belong to, if it is known.
+pub fn MapMotionCollector.begin(mut collector: MapMotionCollector, state: u64, hour: Option<i32>, guard: Result<(), engine.memory.Refused>, world: Option<u64>) needs { engine.memory.Game } {
+    collector.rows.clear()
+    collector.paths.clear()
+    collector.state = state
+    collector.hour = hour
+    collector.guard = guard.clone()
+    collector.combats.clear()
+    collector.registry.clear()
+    begin_eta(mut collector.eta, state, world)
+    let provinces = the<engine.world.GameState>(state).list(engine.world.GameState.PROVINCES, 8) ?? engine.memory.List {}
+    collector.provinces = provinces
+    collector.why = if provinces.count < 2 { .Some("task-force motion province roster invalid") } else { .None }
+}
+/// Forgets what was kept from earlier hours.
+pub fn MapMotionCollector.forget(mut collector: MapMotionCollector) {
+    forget_world(mut collector.eta)
+    collector.eta.leaders.clear()
+    collector.eta.kept.clear()
+}
+
+/// Adds a task force. After the first one that is refused nothing more is read. `certify` answers how often the game
+/// wrote to an object, `fleets` how often to a fleet's leader, and both nothing for what is not watched.
+pub fn MapMotionCollector.visit(mut collector: MapMotionCollector, task: u64, id: u64, certify: u64 -> Option<(u64, u64)>, fleets: u64 -> Option<(u64, u64)>) needs { engine.memory.Game } {
+    if collector.why.is_some() { return }
+    let read = try push_motion(mut collector, task, id, certify, fleets)
+    if read is .Err(refused) { collector.why = .Some(refused.why.clone()) }
+}
+/// How many rows there are. `walk_error` says why the walk through the task forces failed, if it did.
+pub fn MapMotionCollector.finish(mut collector: MapMotionCollector, walk_error: Option<str>, certify: u64 -> Option<(u64, u64)>) -> engine.memory.Outcome {
+    let why = if walk_error.is_some() { walk_error.clone() } else { collector.why.clone() }
+    finish_eta(mut collector.eta, why.is_none(), certify)
+    if why is .Some(reason) {
+        collector.rows.clear()
+        collector.paths.clear()
+        return .Unavailable(reason.clone())
+    }
+    .Rows(collector.rows.len())
+}
+
+priv fn push_motion(mut collector: MapMotionCollector, task: u64, id: u64, certify: u64 -> Option<(u64, u64)>, fleets: u64 -> Option<(u64, u64)>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let logical_owner = the<engine.army.Unit>(task).expect(engine.army.Unit.LOGICAL_OWNER, "task-force logical owner unreadable")?
+    let motion = engine.army.Unit.read_map_motion(collector.state, collector.provinces, task, logical_owner, mut collector.combats)?
+    let (target, combat_role) = (motion.target, motion.combat_role)
+    let (ordinary, alternate) = (motion.ordinary, motion.alternate)
+    let ordinary_start = collector.paths.len()
+    ordinary.push_numbers(mut collector.paths, "unit ordinary route unreadable")?
+    alternate.push_numbers(mut collector.paths, "unit alternate route unreadable")?
+    let arrow = engine.army.Unit.read_movement_arrow_scalars(task)
+    let combat_links = (try engine.army.Unit.read_map_motion_combat_links(task, motion, mut collector.registry)).ok()
+    let row = MapMotionRow {
+        id, target, combat_role, ordinary_start, ordinary_len: ordinary.count.to_u64(), alternate_len: alternate.count.to_u64()
+        movement_numerator: arrow.numerator, retreat: arrow.retreat, withdrawal: arrow.withdrawal, naval_transfer: arrow.naval_transfer
+        combat_links, fresh: .None, logical_owner, fresh_owner: .None
+    }
+    if collector.hour is .Some(hour) {
+        let (inputs, owner) = read_eta(task, hour, collector.guard, mut collector.eta, certify, fleets)
+        row.fresh = .Some(move inputs)
+        row.fresh_owner = .Some(move owner)
+    }
+    collector.rows.push(move row)
+}

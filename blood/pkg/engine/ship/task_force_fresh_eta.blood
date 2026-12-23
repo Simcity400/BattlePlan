@@ -1,5 +1,10 @@
+/// How fast a task force can go and how far, worked out from what stands in the game now. The game keeps its own numbers
+/// from the last time it needed them, so the map could not tell when a task force arrives.
+///
+/// The sums are the game's own whole numbers: 100000 is one, and every sum wraps.
 namespace engine.ship
 
+/// Every number is had without the others.
 @derive(Eq)
 pub struct FreshEtaInputs {
     pub sample_hour: i32
@@ -11,15 +16,466 @@ pub struct FreshEtaInputs {
     pub strategic_redeployment: Result<u8, engine.memory.Refused>
 }
 
-@derive(Eq)
-pub struct HeldCensus {
-    pub receiver: u64
-    pub address: u64
-    pub keys: Vec<u32>
-    pub values: Vec<engine.memory.ModifierValue>
-    pub certificate: (u64, u64)
+/// In rising order. The first three come from every source, the others only from a country.
+priv const ETA_KEYS: [u32; 5] = [
+    game.values.modifier_keys.NAVAL_SPEED_FACTOR, game.values.modifier_keys.NAVAL_RANGE, game.values.modifier_keys.NAVAL_RANGE_FACTOR
+    game.values.modifier_keys.NAVY_WEATHER_PENALTY, game.values.modifier_keys.UNDERWAY_REPLENISHMENT_RANGE_FACTOR
+]
+priv const WEATHER_PENALTY: u64 = 3
+priv const UNDERWAY_RANGE: u64 = 4
+priv const NO_VALUES: [engine.memory.ModifierValue; 5] = [engine.memory.ModifierValue { raw: 0, present: false }; 5]
+
+/// The defines for a lack of fuel, for speed and for range, and for replenishment underway.
+priv const NO_FUEL_SPEED: exe.Rva = exe.Rva { at: 0x33df978 }
+priv const NO_FUEL_RANGE: exe.Rva = exe.Rva { at: 0x33dfa08 }
+priv const REPLENISHMENT_RANGE: exe.Rva = exe.Rva { at: 0x33dfbc0 }
+
+@derive(Copy)
+priv struct TaskStats {}
+priv const TaskStats.TERRAIN_CLASS: engine.memory.Field<TaskStats, i32> = engine.memory.Field { offset: 0x8 }
+priv const TaskStats.SPEED: engine.memory.Field<TaskStats, i64> = engine.memory.Field { offset: 0x1a8 }
+priv const TaskStats.RANGE: engine.memory.Field<TaskStats, i64> = engine.memory.Field { offset: TaskForceMission.STAT_RANGE.offset }
+
+/// Speed, range and range factor, each with the first reason why it cannot be had.
+priv struct Terms { values: [i64; 3], why: [Option<str>; 3] }
+priv fn no_terms() -> Terms { Terms { values: [0, 0, 0], why: [.None, .None, .None] } }
+priv fn add_terms(mut total: Terms, more: Terms) {
+    for i in 0u64..3 {
+        if total.why[i].is_some() { continue }
+        if more.why[i].is_some() { total.why[i] = more.why[i].clone() } else { total.values[i] = total.values[i].wrapping_add(more.values[i]) }
+    }
+}
+/// Refuses every term that is still good.
+priv fn refuse_terms(mut total: Terms, why: str) { for i in 0u64..3 { if total.why[i].is_none() { total.why[i] = .Some(why.clone()) } } }
+priv fn Terms.at(terms: Terms, i: u64) -> i64 fails { engine.memory.Refused } {
+    if terms.why[i] is .Some(why) { fail engine.memory.Refused { why: why.clone() } }
+    terms.values[i]
 }
 
-pub struct TaskForceFreshEtaCensuses { pub held: Vec<HeldCensus>, pub certify: (u64) -> Option<(u64, u64)>, pub log: Vec<HeldCensus> }
+/// What the task forces of an hour share, and what stands longer: by `world` as long as the caller names the same one,
+/// by certificate as long as the game wrote nothing to an object.
+priv struct EtaMemo {
+    state: u64
+    references: engine.equipment.ScopedResolver
+    countries: Option<engine.country.CountryReader>
+    weather: Option<engine.world.WeatherManagerReader>
+    ocean: Option<u64>
+    /// The values of accumulators, and whether they hold those that only countries have.
+    values: Map<(u64, bool), [engine.memory.ModifierValue; 5]>
+    weathers: Map<u32, u64>
+    fleets: Map<u64, Option<u64>>
+    operands: [Option<game.values.modifiers.Operands>; 5]
+    eligibility: Option<u32>
+    world: Option<u64>
+    /// The strategic region and the terrain by province.
+    locations: Map<u64, (u32, u64)>
+    classes: Map<(u64, u32), u64>
+    class_values: Map<u64, [engine.memory.ModifierValue; 5]>
+    leaders: Map<u64, KeptLeader>
+    kept: Map<(u64, u64, bool), KeptValues>
+    fresh: Map<(u64, u64, bool), KeptValues>
+}
+@derive(Copy)
+priv struct KeptLeader { leader: Option<u64>, of_fleet: (u64, u64), of_leader: (u64, u64) }
+@derive(Copy)
+priv struct KeptValues { values: [engine.memory.ModifierValue; 5], certificate: (u64, u64) }
 
-pub fn HeldCensus.identity(census: HeldCensus) -> (u64, u64, Vec<u32>) { sys.missing() }
+priv fn new_eta() -> EtaMemo {
+    EtaMemo {
+        state: 0, references: engine.equipment.ScopedResolver.new(), countries: .None, weather: .None, ocean: .None, values: Map.new(), weathers: Map.new(), fleets: Map.new()
+        operands: [.None; 5], eligibility: .None, world: .None, locations: Map.new(), classes: Map.new(), class_values: Map.new(), leaders: Map.new(), kept: Map.new(), fresh: Map.new()
+    }
+}
+priv fn begin_eta(mut memo: EtaMemo, state: u64, world: Option<u64>) {
+    memo.state = state
+    memo.references = engine.equipment.ScopedResolver.new()
+    memo.countries = .None
+    memo.weather = .None
+    memo.ocean = .None
+    memo.values.clear()
+    memo.weathers.clear()
+    memo.fleets.clear()
+    memo.eligibility = .None
+    memo.fresh.clear()
+    if world.is_none() || world != memo.world { forget_world(mut memo) }
+    memo.world = world
+}
+priv fn forget_world(mut memo: EtaMemo) {
+    memo.world = .None
+    memo.operands = [.None; 5]
+    memo.locations.clear()
+    memo.classes.clear()
+    memo.class_values.clear()
+}
+/// Keeps the values of this hour for the next one, those whose object the game has not written to since they were read.
+priv fn finish_eta(mut memo: EtaMemo, is_whole: bool, certify: u64 -> Option<(u64, u64)>) {
+    memo.kept.clear()
+    if is_whole { memo.fresh.for_each { key, read => if certify(key.1) == Option.Some(read.certificate) { memo.kept.insert(key, read) } } }
+    memo.fresh.clear()
+}
+
+priv const ETA: Words = Words { withheld: "fresh task-force module overflow", mismatch: "fresh task-force source identity mismatch" }
+/// A field of an object that must be there.
+priv fn eta_field<Of, T: engine.memory.Raw>(object: engine.memory.Object<Of>, field: engine.memory.Field<Of, T>) -> T needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if object.address == 0 { fail engine.memory.Refused { why: "fresh task-force address overflow or null" } }
+    object.expect(field, "fresh task-force operand unreadable")?
+}
+priv fn check_eta(object: u64, table: exe.Rva) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = site(table, ETA.withheld)?
+    if eta_field(the<NavalObject>(object), FIRST_WORD)? != expected { fail engine.memory.Refused { why: ETA.mismatch } }
+}
+priv fn eta_part(object: u64, offset: u64) -> u64 fails { engine.memory.Refused } {
+    if object == 0 || offset > std.u64.MAX - object { fail engine.memory.Refused { why: "fresh task-force source address overflow or null" } }
+    object + offset
+}
+priv fn eta_country(mut memo: EtaMemo, raw: u32) -> engine.memory.Country needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if memo.countries.is_none() { memo.countries = .Some(engine.country.CountryReader.new(memo.state)?) }
+    let .Some(countries) = memo.countries else { fail engine.memory.Refused { why: "fresh task-force operand unreadable" } }
+    countries.resolve(raw)?
+}
+
+/// `guard` refuses everything that modifiers change, when the caller could not prove how the game keeps them. `certify`
+/// answers for an object how often the game wrote to it, and `fleets` the same for a fleet's leader.
+priv fn read_eta(task: u64, sample_hour: i32, guard: Result<(), engine.memory.Refused>, mut memo: EtaMemo, certify: u64 -> Option<(u64, u64)>, fleets: u64 -> Option<(u64, u64)>) -> (FreshEtaInputs, Result<engine.memory.Country, engine.memory.Refused>) needs { engine.memory.Game } {
+    let unit = the<engine.army.Unit>(task)
+    let stats = try task_stats(unit)
+    let owner = try task_owner(unit, mut memo)
+    let inputs = FreshEtaInputs {
+        sample_hour
+        base_speed: try stat_of(stats, TaskStats.SPEED)
+        speed_modifier: .Ok(0)
+        terrain_class: try stat_of(stats, TaskStats.TERRAIN_CLASS)
+        modified_range: .Ok(0)
+        exiled: try eta_field(unit, UNIT_EXILED)
+        strategic_redeployment: try eta_field(unit, UNIT_REDEPLOYS)
+    }
+    if guard is .Err(refused) {
+        inputs.speed_modifier = .Err(refused.clone())
+        inputs.modified_range = .Err(refused.clone())
+        return (move inputs, owner)
+    }
+    let values = try owner_values(owner, mut memo, certify)
+    let terms = no_terms()
+    match values {
+        .Ok(known) => terms = common_terms(task, known, mut memo, certify, fleets)
+        .Err(refused) => refuse_terms(mut terms, refused.why)
+    }
+    let fuel = try fuel_share(task)
+    inputs.speed_modifier = try with_deficit(terms, 0, fuel, NO_FUEL_SPEED)
+    inputs.modified_range = try range_of(task, stats, terms, fuel, owner, values, mut memo)
+    (move inputs, owner)
+}
+priv const UNIT_EXILED: engine.memory.Field<engine.army.Unit, u8> = engine.memory.Field { offset: engine.army.Unit.EXILED.offset }
+priv const UNIT_REDEPLOYS: engine.memory.Field<engine.army.Unit, u8> = engine.memory.Field { offset: engine.army.Unit.STRATEGIC_REDEPLOYMENT.offset }
+
+priv fn task_stats(unit: engine.memory.Object<engine.army.Unit>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let stats = eta_field(unit, engine.army.Unit.STAT_BLOCK)?
+    check_eta(stats, engine.army.SubUnitDefinition.VTABLE_RVA)?
+    stats
+}
+priv fn known<T: std.Clone>(read: Result<T, engine.memory.Refused>) -> T from {} fails { engine.memory.Refused } {
+    match read {
+        .Ok(value) => value.clone()
+        .Err(refused) => fail refused.clone()
+    }
+}
+priv fn stat_of<T: engine.memory.Raw>(stats: Result<u64, engine.memory.Refused>, field: engine.memory.Field<TaskStats, T>) -> T needs { engine.memory.Game } fails { engine.memory.Refused } { eta_field(the<TaskStats>(known(stats)?), field)? }
+priv fn task_owner(unit: engine.memory.Object<engine.army.Unit>, mut memo: EtaMemo) -> engine.memory.Country needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let raw = eta_field(unit, engine.army.Unit.ROSTER_OWNER)?
+    eta_country(mut memo, raw)?
+}
+priv fn owner_values(owner: Result<engine.memory.Country, engine.memory.Refused>, mut memo: EtaMemo, certify: u64 -> Option<(u64, u64)>) -> [engine.memory.ModifierValue; 5] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let country = known(owner)?
+    certified_values(eta_part(country.pointer, COUNTRY_MODIFIER + ACCUMULATOR)?, country.pointer, true, mut memo, certify)?
+}
+
+/// The values of an accumulator, once an hour.
+priv fn hour_values(address: u64, is_country: bool, mut memo: EtaMemo) -> [engine.memory.ModifierValue; 5] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if memo.values.lookup((address, is_country)) is .Some(values) { return values }
+    let values = lookup_values(address, is_country)?
+    memo.values.insert((address, is_country), values)
+    values
+}
+priv fn lookup_values(address: u64, is_country: bool) -> [engine.memory.ModifierValue; 5] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let values = NO_VALUES
+    let count: u64 = if is_country { 5 } else { 3 }
+    engine.world.ModifierAccumulator.lookup_many_at(address, ETA_KEYS[..count], mut values[..count])?
+    values
+}
+/// The same for an accumulator inside `receiver`, taken over from the last hour when the game wrote nothing to it.
+priv fn certified_values(address: u64, receiver: u64, is_country: bool, mut memo: EtaMemo, certify: u64 -> Option<(u64, u64)>) -> [engine.memory.ModifierValue; 5] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if memo.values.lookup((address, is_country)) is .Some(values) { return values }
+    let key = (address, receiver, is_country)
+    let certificate = certify(receiver)
+    let values = NO_VALUES
+    let held = memo.kept.lookup(key)
+    if held is .Some(kept) && certificate == Option.Some(kept.certificate) { values = kept.values } else { values = lookup_values(address, is_country)? }
+    if certificate is .Some(now) { memo.fresh.insert(key, KeptValues { values, certificate: now }) }
+    memo.values.insert((address, is_country), values)
+    values
+}
+
+/// What the game says of a modifier, and what a value of it counts for.
+priv fn eta_value(i: u64, value: engine.memory.ModifierValue, mut memo: EtaMemo) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !value.present { return 0 }
+    if memo.operands[i].is_none() { memo.operands[i] = .Some(eta_operands(ETA_KEYS[i], mut memo.eligibility)?) }
+    let .Some(operands) = memo.operands[i] else { return 0 }
+    operands.effective(value.raw)
+}
+priv fn eta_operands(key: u32, mut eligibility: Option<u32>) -> game.values.modifiers.Operands needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = engine.memory.read<u64>(site(engine.world.ModifierDefinition.TABLE_RVA, "fresh task-force metadata root overflow")?) ?? 0
+    if table == 0 { fail engine.memory.Refused { why: "fresh task-force metadata root unreadable or null" } }
+    let definition = the<engine.world.ModifierDefinition>(table.wrapping_add(key.to_u64() * engine.world.ModifierDefinition.STRIDE))
+    let selector = eta_field(definition, engine.world.ModifierDefinition.FEATURE_SELECTOR)?
+    let eligibility_flags: u32 = 0
+    if selector != 0 {
+        if eligibility.is_none() { eligibility = .Some(feature_flags()?) }
+        eligibility_flags = eligibility ?? 0
+    }
+    let flags: u32 = 0
+    if selector == 0 || selector & eligibility_flags != 0 { flags = eta_field(definition, DEFINITION_FLAGS)? }
+    game.values.modifiers.Operands { flags, selector, eligibility_flags }
+}
+priv const DEFINITION_FLAGS: engine.memory.Field<engine.world.ModifierDefinition, u32> = engine.memory.Field { offset: engine.world.ModifierDefinition.FLAGS.offset }
+priv fn feature_flags() -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(callback) = engine.memory.read<u64>(site(engine.world.ModifierDefinition.ELIGIBILITY_CALLBACK_RVA, "fresh task-force metadata callback overflow")?) else { fail engine.memory.Refused { why: "fresh task-force metadata callback unreadable" } }
+    if callback == 0 { return 0 }
+    if exe.sites.at(engine.world.ModifierDefinition.ELIGIBILITY_FLAGS_GETTER_RVA) != .Some(callback) { fail engine.memory.Refused { why: "fresh task-force metadata callback unsupported" } }
+    let .Some(flags) = engine.memory.read<u32>(site(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA, "fresh task-force metadata feature flags overflow")?) else { fail engine.memory.Refused { why: "fresh task-force metadata feature flags unreadable" } }
+    flags
+}
+priv fn counted_terms(values: [engine.memory.ModifierValue; 5], mut memo: EtaMemo) -> Terms needs { engine.memory.Game } {
+    let terms = no_terms()
+    for i in 0u64..3 {
+        let read = try eta_value(i, values[i], mut memo)
+        match read {
+            .Ok(value) => terms.values[i] = value
+            .Err(refused) => terms.why[i] = .Some(refused.why.clone())
+        }
+    }
+    terms
+}
+
+/// Everything that counts for a task force but its fuel. What fails takes all three terms with it.
+priv fn common_terms(task: u64, of_country: [engine.memory.ModifierValue; 5], mut memo: EtaMemo, certify: u64 -> Option<(u64, u64)>, fleets: u64 -> Option<(u64, u64)>) -> Terms needs { engine.memory.Game } {
+    let total = counted_terms(of_country, mut memo)
+    let read = try add_sources(task, of_country, mut total, mut memo, certify, fleets)
+    if read is .Err(refused) { refuse_terms(mut total, refused.why) }
+    total
+}
+priv fn add_sources(task: u64, of_country: [engine.memory.ModifierValue; 5], mut total: Terms, mut memo: EtaMemo, certify: u64 -> Option<(u64, u64)>, fleets: u64 -> Option<(u64, u64)>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let location = eta_field(the<engine.army.Unit>(task), engine.army.Unit.LOCATION)?
+    if location != 0 { add_place(task, location, of_country, mut total, mut memo)? }
+    let fleet = eta_field(the<TaskForce>(task), TaskForce.FLEET)?
+    if fleet != 0 && fleet_admiral(fleet, mut memo, certify, fleets)? is .Some(leader) {
+        let values = certified_values(eta_part(leader, TaskForceMission.LEADER_MODIFIERS.offset)?, leader, false, mut memo, certify)?
+        add_terms(mut total, counted_terms(values, mut memo))
+    }
+    let .Some(officers) = the<TaskForce>(task).list(TaskForce.INFLUENCES, 8) else { fail engine.memory.Refused { why: "fresh task-force headquarters invalid" } }
+    let strongest = no_terms()
+    let read = try officers.pointers("fresh task-force headquarters unreadable") { _, officer =>
+        let terms = no_terms()
+        let one = try add_officer(officer, mut terms, mut memo)
+        for i in 0u64..3 {
+            if strongest.why[i].is_some() { continue }
+            if terms.why[i].is_some() { strongest.why[i] = terms.why[i].clone() } else { strongest.values[i] = std.num.max(strongest.values[i], terms.values[i]) }
+        }
+        one?
+    }
+    add_terms(mut total, strongest)
+    read?
+}
+
+/// The terrain below its ships, the weather, and what counts at the task force itself.
+priv fn add_place(task: u64, location: u64, of_country: [engine.memory.ModifierValue; 5], mut total: Terms, mut memo: EtaMemo) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (area, terrain) = place_of(location, mut memo)?
+    let of_terrain = no_terms()
+    let read = try add_terrain(task, terrain, mut of_terrain, mut memo)
+    add_terms(mut total, of_terrain)
+    read?
+    if !memo.weathers.contains(area) {
+        if memo.weather.is_none() { memo.weather = .Some(engine.world.WeatherManagerReader.new(memo.state)?) }
+        if memo.weather is .Some(weather) { memo.weathers.insert(area, weather.movement_record(area.to_i32(), true)?) }
+    }
+    let record = memo.weathers.lookup(area) ?? 0
+    if record != 0 {
+        let of_weather = counted_terms(hour_values(eta_part(record, engine.world.WeatherManagerRegionWeather.MODIFIERS.offset)?, false, mut memo)?, mut memo)
+        let penalty = try eta_value(WEATHER_PENALTY, of_country[WEATHER_PENALTY], mut memo)
+        match penalty {
+            .Ok(value) => {
+                let factor = std.num.clamp(ONE.wrapping_add(value), 0, ONE)
+                for i in 0u64..3 { of_weather.values[i] = scaled(of_weather.values[i], factor) }
+            }
+            .Err(refused) => refuse_terms(mut of_weather, refused.why)
+        }
+        add_terms(mut total, of_weather)
+    }
+    let own = eta_part(task, TaskForceMission.LOCAL_MODIFIERS.offset)?
+    let .Some(entries) = engine.memory.List.read(own, engine.parts.ModifierEntry.STRIDE) else { fail engine.memory.Refused { why: "modifier accumulator header unreadable or invalid" } }
+    if entries.count == 0 { return }
+    let values = NO_VALUES
+    engine.world.ModifierAccumulator.lookup_many_in(entries, ETA_KEYS[..3], mut values[..3])?
+    add_terms(mut total, counted_terms(values, mut memo))
+}
+
+/// The strategic region of a province and its terrain.
+priv fn place_of(location: u64, mut memo: EtaMemo) -> (u32, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if memo.locations.lookup(location) is .Some(found) { return found }
+    check_eta(location, engine.world.Province.VTABLE_RVA)?
+    let area = eta_field(the<engine.world.Province>(location), engine.world.Province.STRATEGIC_REGION)?
+    let .Some(id) = engine.world.StrategicRegion.id(area)? else { fail engine.memory.Refused { why: "fresh task-force location region absent" } }
+    let template = eta_field(the<engine.world.StrategicRegion>(area), engine.world.StrategicRegion.TEMPLATE)?
+    check_eta(template, engine.world.StrategicRegion.TEMPLATE_VTABLE_RVA)?
+    let terrain = template_terrain(template, mut memo.ocean)?
+    memo.locations.insert(location, (id, terrain))
+    (id, terrain)
+}
+
+priv fn roster_shape() -> engine.memory.Shape<Ship> needs { engine.memory.Game } { engine.memory.Shape.new([SHIP_TABLE.part(), behind_strength(Ship.TASK_FORCE).part(), Ship.CLASS_DATABASE_ID.part()]) }
+
+/// The mean of what the terrain does to each ship. Ships of one class mostly stand together, so each run of them is
+/// counted at once.
+priv fn add_terrain(task: u64, terrain: u64, mut total: Terms, mut memo: EtaMemo) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(ships) = the<TaskForce>(task).list(TaskForce.SHIPS, 8) else { fail engine.memory.Refused { why: "fresh task-force ship roster invalid" } }
+    let expected = site(Ship.VTABLE_RVA, ETA.withheld)?
+    let shape = roster_shape()
+    let class: u32 = 0
+    let count: i64 = 0
+    ships.pages("fresh task-force ship pointer unreadable") { _, page =>
+        let rows = engine.memory.gather(page.to_vec(), shape)
+        for row in 0..rows.len() {
+            if rows.object(row).address == 0 { fail engine.memory.Refused { why: "fresh task-force address overflow or null" } }
+            let unreadable = "fresh task-force operand unreadable"
+            let .Some(table) = rows.read(row, SHIP_TABLE) else { fail engine.memory.Refused { why: unreadable } }
+            if table != expected { fail engine.memory.Refused { why: ETA.mismatch } }
+            let .Some(parent) = rows.read(row, behind_strength(Ship.TASK_FORCE)) else { fail engine.memory.Refused { why: unreadable } }
+            if parent != task { fail engine.memory.Refused { why: "fresh task-force ship parent mismatch" } }
+            let .Some(of_ship) = rows.read(row, Ship.CLASS_DATABASE_ID) else { fail engine.memory.Refused { why: unreadable } }
+            if count > 0 && of_ship != class {
+                add_class(terrain, class, count, mut total, mut memo)?
+                count = 0
+            }
+            class = of_ship
+            count += 1
+        }
+    }?
+    if count > 0 { add_class(terrain, class, count, mut total, mut memo)? }
+    if ships.count == 0 { return }
+    for i in 0u64..3 {
+        if total.why[i].is_some() { continue }
+        let mean = try game.number.fraction(total.values[i], ships.count.to_i64() * ONE)
+        match mean {
+            .Ok(value) => total.values[i] = value
+            .Err(_) => total.why[i] = .Some("native fixed5 fraction traps")
+        }
+    }
+}
+priv fn add_class(terrain: u64, class: u32, count: i64, mut total: Terms, mut memo: EtaMemo) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !memo.classes.contains((terrain, class)) { memo.classes.insert((terrain, class), terrain_class(terrain, class)?.0) }
+    let address = eta_part(memo.classes.lookup((terrain, class)) ?? 0, ACCUMULATOR)?
+    if !memo.class_values.contains(address) { memo.class_values.insert(address, lookup_values(address, false)?) }
+    let terms = counted_terms(memo.class_values.lookup(address) ?? NO_VALUES, mut memo)
+    for i in 0u64..3 { terms.values[i] = terms.values[i].wrapping_mul(count) }
+    add_terms(mut total, terms)
+}
+
+/// The admiral of a fleet, `.None` for a fleet without one.
+priv fn fleet_admiral(fleet: u64, mut memo: EtaMemo, certify: u64 -> Option<(u64, u64)>, fleets: u64 -> Option<(u64, u64)>) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if memo.fleets.lookup(fleet) is .Some(known) { return known }
+    if memo.leaders.lookup(fleet) is .Some(kept) && fleets(fleet) == Option.Some(kept.of_fleet) && (kept.leader.is_none() || certify(kept.leader ?? 0) == Option.Some(kept.of_leader)) {
+        memo.fleets.insert(fleet, kept.leader)
+        return kept.leader
+    }
+    let of_fleet = fleets(fleet)
+    let of_leader: Option<(u64, u64)> = .Some((0, 0))
+    check_eta(fleet, Fleet.VTABLE_RVA)?
+    let reference = eta_field(the<Fleet>(fleet), Fleet.LEADER)?
+    let leader = memo.references.resolve(reference)?
+    if leader is .Some(admiral) {
+        of_leader = certify(admiral)
+        check_eta(admiral, engine.parts.NavyLeader.VTABLE_RVA)?
+        if eta_field(the<engine.parts.NavyLeader>(admiral), ADMIRAL_HANDLE)? != reference { fail engine.memory.Refused { why: "fresh task-force fleet leader reference mismatch" } }
+    }
+    memo.fleets.insert(fleet, leader)
+    if of_fleet is .Some(first) && of_leader is .Some(second) { memo.leaders.insert(fleet, KeptLeader { leader, of_fleet: first, of_leader: second }) }
+    else { let _ = memo.leaders.remove(fleet) }
+    leader
+}
+
+/// What an officer attached to the task force adds when he is an admiral.
+priv fn add_officer(officer: u64, mut total: Terms, mut memo: EtaMemo) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let commander = eta_field(the<TaskForceMission>(officer), TaskForceMission.HEADQUARTERS_COMMANDER)?
+    if commander == 0 { return }
+    let reference = eta_field(the<TaskForceMission>(commander), TaskForceMission.COMMANDER_CHARACTER)?
+    let .Some(character) = memo.references.resolve(reference)? else { return }
+    check_eta(character, engine.equipment.Character.VTABLE_RVA)?
+    if eta_field(the<engine.equipment.Character>(character), engine.equipment.Character.TYPE)? != reference { fail engine.memory.Refused { why: "fresh task-force commander character mismatch" } }
+    let leader = eta_field(the<TaskForceMission>(character), TaskForceMission.CHARACTER_UNIT_LEADER)?
+    if leader == 0 {
+        let named = eta_field(the<TaskForceMission>(character), TaskForceMission.CHARACTER_UNIT_LEADER_REFERENCE)?
+        let .Some(found) = memo.references.resolve(named)? else { return }
+        leader = found
+    }
+    if eta_field(the<TaskForceMission>(leader), TaskForceMission.UNIT_LEADER_KIND)? != NAVY_LEADER { return }
+    check_eta(leader, engine.parts.NavyLeader.VTABLE_RVA)?
+    for offset in TaskForceMission.UNIT_LEADER_SOURCES {
+        let field: engine.memory.Field<TaskForceMission, u64> = engine.memory.Field { offset }
+        let definition = eta_field(the<TaskForceMission>(leader), field)?
+        let values = hour_values(eta_part(definition, TaskForceMission.SOURCE_MODIFIERS.offset)?, false, mut memo)?
+        add_terms(mut total, counted_terms(values, mut memo))
+    }
+}
+
+/// How much of the fuel it needs a task force has.
+@overflow(wrap)
+priv fn fuel_share(task: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let wanted = eta_field(the<TaskForce>(task), TaskForce.CURRENT_FUEL_USAGE)?
+    if wanted < 1 { return ONE }
+    let fuel = eta_field(the<TaskForce>(task), TaskForce.FUEL)?
+    // The game takes a number at the very ends of the range for all it wants.
+    if fuel.to_u64() + 0x7fff_ffff_ffff_fffe >= 0xffff_ffff_ffff_fffd { return ONE }
+    std.num.clamp(fuel * ONE / wanted, 0, ONE)
+}
+/// A term with what the lack of fuel adds.
+@overflow(wrap)
+priv fn with_deficit(terms: Terms, i: u64, fuel: Result<i64, engine.memory.Refused>, define: exe.Rva) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let value = terms.at(i)?
+    let share = known(fuel)?
+    if share == ONE { return value }
+    value + (ONE - share) * eta_define(define)? / ONE
+}
+priv fn eta_define(place: exe.Rva) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(value) = engine.memory.read<i64>(site(place, "fresh task-force define address overflow")?) else { fail engine.memory.Refused { why: "fresh task-force define unreadable" } }
+    value
+}
+
+@overflow(wrap)
+priv fn range_of(task: u64, stats: Result<u64, engine.memory.Refused>, terms: Terms, fuel: Result<i64, engine.memory.Refused>, owner: Result<engine.memory.Country, engine.memory.Refused>, of_country: Result<[engine.memory.ModifierValue; 5], engine.memory.Refused>, mut memo: EtaMemo) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let base = stat_of(stats, TaskStats.RANGE)?
+    let additive = terms.at(1)?
+    let factor = with_deficit(terms, 2, fuel, NO_FUEL_RANGE)?
+    let underway = underway_range(task, known(owner)?, of_country, mut memo)?
+    (base + additive) * std.num.max(ONE + factor + underway, ONE / 10) / ONE
+}
+/// How much farther a task force gets that is replenished underway.
+@overflow(wrap)
+priv fn underway_range(task: u64, owner: engine.memory.Country, of_country: Result<[engine.memory.ModifierValue; 5], engine.memory.Refused>, mut memo: EtaMemo) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let mission = the<TaskForceMission>(task)
+    if eta_field(mission, TaskForceMission.UNDERWAY)? == 0 { return 0 }
+    let part = eta_field(mission, TaskForceMission.REPLENISHMENT)?
+    let whole = eta_field(mission, REPLENISHMENT_WANTED)?
+    let ratio = if whole == 0 { ONE } else { std.num.clamp(part.to_i64() * (ONE * ONE) / (whole.to_i64() * ONE), -ONE, ONE) }
+    let expeditionary = eta_field(the<engine.army.Unit>(task), engine.army.Unit.EXPEDITIONARY_OWNER)?
+    let host = owner
+    if expeditionary > 0 { host = eta_country(mut memo, expeditionary.to_u32())? }
+    let value = engine.memory.ModifierValue { raw: 0, present: false }
+    if host.pointer == owner.pointer { value = known(of_country)?[UNDERWAY_RANGE] }
+    else {
+        let one = [value]
+        engine.world.ModifierAccumulator.lookup_many_at(eta_part(host.pointer, COUNTRY_MODIFIER + ACCUMULATOR)?, ETA_KEYS[UNDERWAY_RANGE..], mut one)?
+        value = one[0]
+    }
+    let modifier = eta_value(UNDERWAY_RANGE, value, mut memo)?
+    (modifier + ONE) * eta_define(REPLENISHMENT_RANGE)? / ONE * ratio / ONE
+}
+priv const REPLENISHMENT_WANTED: engine.memory.Field<TaskForceMission, i32> = engine.memory.Field { offset: TaskForceMission.REPLENISHMENT.offset + 4 }
