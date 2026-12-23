@@ -7,7 +7,7 @@ use naval_loadout::spirits as country_spirits;
 use naval_setup::setup::{Design, Doctrine, Maker, Track};
 use recorded_content::RecordedStack;
 use recording::{Cell, ColumnId, Field, Generation, Point, Scalar, TableId};
-use replay_data::rows::{HiredAdvisorRow, List, Recorded, TableId as Table, VariantDesignState, tables};
+use replay_data::rows::{HiredAdvisorRow, List, Recorded, TableId as Table, VariantDesignState, VariantStatsRow, tables};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -213,6 +213,15 @@ fn maker(held: &Held<'_>, state: &VariantDesignState, name: &str, notes: &mut No
     Some(Maker { organisation, traits: traits.unwrap_or_default().into_iter().filter_map(|token| held.token(token)).collect() })
 }
 
+fn drawn(held: &Held<'_>, variant: u64, design: &Recorded<Arc<VariantDesignState>>) -> Vec<(u32, i64)> {
+    let cached = match design {
+        Recorded::Value(state) => state.stat_cache.as_slice(),
+        Recorded::NotRecorded => &[],
+    };
+    let apart = held.row::<tables::VariantStats>(u128::from(variant)).into_iter().flat_map(|row| VariantStatsRow::LANE_STATS.into_iter().zip(row.values));
+    cached.iter().map(|entry| (entry.index, entry.value)).chain(apart.filter_map(|(index, value)| Some((index, value?)))).collect()
+}
+
 pub fn design(held: &Held<'_>, variant: u64, notes: &mut Notes) -> Option<Design> {
     let row = held.row::<tables::VariantDefinitions>(u128::from(variant));
     let Some((row, hull)) = row.and_then(|row| Some((row, held.token(row.equipment_token)?))) else {
@@ -241,5 +250,7 @@ pub fn design(held: &Held<'_>, variant: u64, notes: &mut Notes) -> Option<Design
         hull,
         name,
         built_as: None,
+        apart: BTreeMap::new(),
+        drawn: drawn(held, variant, &row.design),
     })
 }

@@ -605,7 +605,7 @@ impl Simulator {
                 let nation = self.view.nation[side];
                 let Some(nation) = setup.sides[side].nations.get_mut(nation) else { return Outcome::refuse("Choose a country first.") };
                 design.name = nation.unused_name(&design.name);
-                nation.designs.push(design);
+                nation.designs.push(*design);
                 self.view.design[side] = nation.designs.len() - 1;
             }
         }
@@ -922,7 +922,7 @@ impl Simulator {
                 let side = usize::from(side.min(1));
                 let design: Option<Design> = self.setup.sides[side].nations.get(self.view.nation[side]).and_then(|nation| nation.designs.get(at)).cloned();
                 match design {
-                    Some(design) => Self::copied(&Shared::Design(design)),
+                    Some(design) => Self::copied(&Shared::Design(Box::new(design))),
                     None => Outcome::Ignored(Ignored::NotNow),
                 }
             }

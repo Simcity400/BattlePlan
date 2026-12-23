@@ -14,6 +14,10 @@ pub struct Design {
     pub maker: Option<Maker>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub built_as: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub apart: BTreeMap<String, i64>,
+    #[serde(skip)]
+    pub drawn: Vec<(u32, i64)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -10,7 +10,7 @@ const LARGEST: usize = 4 << 20;
 pub enum Shared {
     Battle(Box<Setup>),
     Fleet(Box<Side>),
-    Design(Design),
+    Design(Box<Design>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

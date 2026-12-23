@@ -91,7 +91,7 @@ fn side(held: &Side, catalogue: &Catalogue) -> Vec<Fact> {
 }
 
 fn design(held: &Design, catalogue: &Catalogue) -> Vec<Fact> {
-    let Design { name, hull: key, modules, upgrades, maker, built_as } = held;
+    let Design { name, hull: key, modules, upgrades, maker, built_as, apart, drawn: _ } = held;
     let hull = catalogue.hull(key);
     let mut out = vec![(format!("{name} Hull"), catalogue.named(key).to_owned())];
     if let Some(class) = built_as {
@@ -106,6 +106,7 @@ fn design(held: &Design, catalogue: &Catalogue) -> Vec<Fact> {
         let title = catalogue.upgrades.get(upgrade).map_or(upgrade, |held| &held.item.name);
         out.push((format!("{name}: {title}"), level.to_string()));
     }
+    out.extend(apart.iter().map(|(stat, value)| (format!("{name}: {} Bonus", catalogue.label(stat)), wording::fixed(*value))));
     if let Some(maker) = maker {
         let known = catalogue.designers.iter().find(|held| held.item.key == maker.organisation);
         out.push((format!("{name} Designer"), known.map_or(&maker.organisation, |held| &held.item.name).clone()));
