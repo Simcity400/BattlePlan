@@ -423,8 +423,8 @@ priv fn Parser.container_key(mut p: Parser, mut base: Base, mut own: Container) 
             p.size(mut base, word, mut own.peek_check_size)
             own.peek = true
         }
-        "orientation" => { own.orientation = Orientation.of_token(p.reader.native.value) ?? .UpperLeft }
-        "origo" => { own.origo = Orientation.of_token(p.reader.native.value) ?? .UpperLeft }
+        "orientation" => { own.orientation = Orientation.from_token(p.reader.native.value) ?? .UpperLeft }
+        "origo" => { own.origo = Orientation.from_token(p.reader.native.value) ?? .UpperLeft }
         "clipping" => { own.clipping = .Some(content.parser.read_bool(p.text()) ?? false) }
         "margin" => p.margin(mut base, word, mut own.margin)
         "background_margin" => p.margin(mut base, word, mut own.background_margin)
@@ -949,8 +949,8 @@ priv fn Parser.extended_scrollbar(mut p: Parser, mut base: Base) -> ExtendedScro
             "position" => p.position(mut base, word, mut own.position)
             "size" => p.size(mut base, word, mut own.size)
             "tilesize" => p.size(mut base, word, mut own.tile_size)
-            "orientation" => { own.orientation = Orientation.of_token(p.reader.native.value) ?? .UpperLeft }
-            "origo" => { own.origo = Orientation.of_token(p.reader.native.value) ?? .UpperLeft }
+            "orientation" => { own.orientation = Orientation.from_token(p.reader.native.value) ?? .UpperLeft }
+            "origo" => { own.origo = Orientation.from_token(p.reader.native.value) ?? .UpperLeft }
             "maxvalue" => p.set_fixed(mut own.max_value)
             "minvalue" => p.set_fixed(mut own.min_value)
             "stepsize" => p.set_fixed(mut own.step_size)

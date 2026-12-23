@@ -306,7 +306,7 @@ struct Value { kind: usize, text: String, number: i64 }
 impl Value {
     fn made(random: &mut Random) -> Self {
         let words = ["", "Berlin", "\u{e9}t\u{e9}", "a\0b", "ZZ", "x y z", "\u{4e2d}\u{6587}"];
-        let edges = [0, 1, -1, 999, 1000, -1000, 99_999, 100_000, 1_234_567, -7_654_321, 2_147_483_647, -2_147_483_648, 50_000, 149_999, 99_999_999, 123_456_789_012, i64::MIN, i64::MAX];
+        let edges = [0, 1, -1, 999, 1000, -1000, 99_999, 100_000, 1_234_567, -7_654_321, 2_147_483_647, -2_147_483_648, 50_000, 149_999, 99_999_999, 123_456_789_012, 100_000_000, -100_000_000, 99_999_999_999, 100_000_000_000, 1_000_000, 999_999, 1_000_000_000, 100_000_000_000_000, i64::MIN, i64::MAX];
         let number = if random.below(3) == 0 { edges[random.below(edges.len())] } else { (random.next() as i64) >> random.below(64) };
         Self { kind: random.below(4), text: words[random.below(words.len())].into(), number }
     }
@@ -1055,6 +1055,11 @@ fn shaders(stack: &ResolvedLayers, out: &mut String) {
 }
 
 fn indexed(d: &mut Dump, x: &content_reader_image::IndexedImage) { d.u32(x.width as u32); d.u32(x.height as u32); held(d, &x.indices); }
+fn described(fields: &[content_reader_parser::parser::Item], d: &mut Dump) {
+    use content_reader_mesh::particles::{RenderDescriptor, subsystem_capacity};
+    match RenderDescriptor::read(fields) { Ok(x) => { d.text(&x.texture); d.text(&x.shader); ints(d, &x.tiles.map(|x| x as i32)); yes(d, &[x.trail, x.billboard, x.local_space, x.invert]); d.0.push(x.sort as u8); d.text(&x.technique()); } Err(error) => d.text(&error.to_string()) }
+    match subsystem_capacity(fields) { Ok(x) => d.u32(x as u32), Err(error) => d.text(&error.to_string()) }
+}
 /// What no other kind reaches.
 fn rest(stack: &ResolvedLayers, out: &mut String) {
     use content_reader_key_names::key_name_products::{KeyNamesExt, key_names_source};
@@ -1095,6 +1100,38 @@ fn rest(stack: &ResolvedLayers, out: &mut String) {
     for name in aliases.keys() { let all = over.inherit(name).unwrap(); let shown = over.resolve_entity(name); out.push_str(&format!("alias {name} {:?} {:?} {} {} {:?}\n", all.mesh, all.default_state, all.states.len(), all.sources.len(), shown.map(|x| x.definition.name.clone()))); }
 
     let mut d = Dump::default();
+    for name in &names { d.maybe(view.resolve(name), |d, x| { d.text(&x.definition.name); d.f32(x.scale); }); }
+    out.push_str(&format!("resolved {}\n", d.shown()));
+    let index = mesh::MeshProducts::texture_index(stack).unwrap();
+    for (name, own) in roster.mesh_definitions().iter().step_by(23) {
+        let Ok(bytes) = stack.read_uncovered_path(own.file.as_bytes()) else { continue };
+        let Ok(model) = mesh::read(&bytes) else { continue };
+        let folder = own.file.rsplit_once('/').map_or("", |x| x.0);
+        for m in model.shapes.iter().flat_map(|shape| &shape.meshes).filter_map(|sub| sub.material.as_ref()) { for x in [&m.diffuse, &m.normal, &m.specular] { out.push_str(&format!("painted {name} {x} {}\n", index.resolve(folder, x).unwrap_or_else(|error| format!("!{error}")))); } }
+    }
+    // The first model on each fifth folder's movements, joint by joint.
+    for path in stack.descriptor_paths("gfx", &[".anim"]).unwrap().iter().step_by(90) {
+        let Ok(own) = mesh::read_animation_in(stack, &path.text()) else { continue };
+        for (name, body) in roster.mesh_definitions().iter().step_by(211) {
+            let Ok(bytes) = stack.read_uncovered_path(body.file.as_bytes()) else { continue };
+            let Ok(model) = mesh::read(&bytes) else { continue };
+            let (mut placed, mut memo, mut d) = (Vec::new(), Vec::new(), Dump::default());
+            let binding = mesh::PoseBinding::new(&model, &own);
+            for at in [0.0, 0.31] { let poses = own.sample(at, true); binding.sample_into(&poses[..poses.len() / 2 + 1], &mut placed, &mut memo); for x in &placed { d.transform(x); } }
+            out.push_str(&format!("bound {} {name} {}\n", path.text(), d.shown()));
+        }
+    }
+    for path in content_reader_mesh::particles::Catalog::read(stack).unwrap().assets() {
+        fn blocks(items: &[content_reader_parser::parser::Item], d: &mut Dump, count: &mut u32) {
+            for own in items { let Some(inner) = own.value.items() else { continue }; *count += 1; described(inner, d); blocks(inner, d, count); }
+        }
+        let Ok(file) = content_reader_parser::parser::parse(&path.read_uncovered(stack).unwrap()) else { continue };
+        let (mut d, mut count) = (Dump::default(), 0);
+        blocks(&file.items, &mut d, &mut count);
+        out.push_str(&format!("described {} {count} {}\n", path.text(), d.shown()));
+    }
+
+    let mut d = Dump::default();
     for (id, name) in map::province_terrains(&stack.read("map/definition.csv").unwrap()).unwrap() { d.u32(id); held(&mut d, &name); }
     out.push_str(&format!("terrains {}\n", d.shown()));
     let (kinds, files) = terrain::read(stack).unwrap();
@@ -1102,15 +1139,22 @@ fn rest(stack: &ResolvedLayers, out: &mut String) {
     let mut d = Dump::default();
     for from in 0..moves.records() as u32 { for own in moves.neighbour_records(from).into_iter().flatten() { ints(&mut d, &moves.neighbour_crossing(from, own.to).unwrap()); } d.maybe(moves.neighbour_crossing(from, from + 1), |d, x| ints(d, &x)); }
     out.push_str(&format!("crossings {}\n", d.shown()));
+    for id in [0, 1, 2, 3_000, 13_000, 20_000] { out.push_str(&format!("touches {id} {:?}\n", moves.neighbours(id))); }
+    let geometry = ProvinceGeometry::read(stack).unwrap();
+    let mut d = Dump::default();
+    for (id, at) in &geometry.centroids { d.u32(*id); ints(&mut d, at); }
+    out.push_str(&format!("geometry {} {} {}\n", geometry.width, geometry.height, d.shown()));
     let mut d = Dump::default();
     let stacks = positions::read_unit_stacks(stack).unwrap();
     for x in &stacks { d.u32(x.province); d.u32(x.kind as u32); d.floats(&[x.x, x.y, x.z, x.rotation, x.scale]); }
     out.push_str(&format!("unit stacks {} {}\n", stacks.len(), d.shown()));
     let provinces = map::load_definitions(stack).unwrap();
     let states = content_reader_states::states::read_with_diagnostics(stack, &defines, &provinces, &source);
-    if let Err(error) = &states { failed(out, "beside", error); }
+    match &states { Err(error) => failed(out, "beside", error), Ok(own) => for id in [0, 1, 42, 5_000] { out.push_str(&format!("one state {id} {:?}\n", own.0.get(id).map(|x| (x.id, x.provinces.len())))); } }
+    if let Ok(own) = content_reader_map::scripted_map_modes::read(stack) { for name in ["one", "two", "three"] { out.push_str(&format!("one mode {name} {:?}\n", own.get(name).map(|x| x.update_daily))); } }
+    if let Ok(own) = content_reader_wargoals::wargoals::read(stack, &source) { for name in [&b"take_state"[..], b"TAKE_STATE", b"nothing", b""] { out.push_str(&format!("one goal {} {:?}\n", name.escape_ascii(), own.find(name).map(|x| x.map(|x| x.escape_ascii().to_string())))); } }
     if let Ok((graph, _)) = ProvinceGraph::read(stack, &source) {
-        for (from, to) in [(22, 3016), (3016, 22), (1, 2)] { out.push_str(&format!("crossing {from} {to} {:?}\n", graph.crossing(from, to).map(|x| x.through))); }
+        for (from, to) in [(22, 3016), (3016, 22), (1, 2), (1, 4017), (99_999, 1)] { out.push_str(&format!("crossing {from} {to} {:?} {:?}\n", graph.crossing(from, to).map(|x| x.through), graph.distance(from, to))); }
         let mut members: std::collections::BTreeMap<u32, Vec<u32>> = states.iter().flat_map(|own| own.0.definitions()).map(|(id, own)| (*id, own.provinces.clone())).collect();
         for _ in 0..3 { match graph.neighbor_states(&members) { Ok(all) => for (id, list) in &all { out.push_str(&format!("beside {id} {list:?}\n")); }, Err(error) => failed(out, "beside", &error) } members.pop_first(); members.insert(if members.contains_key(&0) { 40_000 } else { 0 }, vec![1]); }
     }
@@ -1141,6 +1185,8 @@ fn rest(stack: &ResolvedLayers, out: &mut String) {
 
     for text in ["enabled = { a b \"c d\" e = f { g } } enabled = { z }", "enabled = x", "", "enabled = { a", "ENABLED={1}"] { let found = content_reader_sound::music::enabled_stations_with(Path::new("user"), |_| Ok(text.as_bytes().to_vec())); out.push_str(&format!("stations {}\n", found.map_or_else(|error| format!("!{}", one_line(&error.to_string())), |x| format!("{x:?}")))); }
     let own = sound::Defines::load(&defines).unwrap();
+    let battle = combat_sounds::BattleDefines::load(&defines).unwrap();
+    out.push_str(&format!("battle {} {:08x} {}\n", battle.effect, battle.falloff_default.to_bits(), battle.min_unit_count));
     for at in -5..60 { out.push_str(&format!("height {at} {:08x}\n", own.height_volume(at as f32 * 23.7).to_bits())); }
     for (line, count) in sound::Catalog::read(stack).unwrap().notes.entries() { out.push_str(&format!("sound note {count} {}\n", one_line(line))); }
     let ranges = content_reader_weather::weather::temperature_ranges(stack, |_, names| Ok(content_reader_script::modifiers::Identifiers { identifiers: names.iter().enumerate().map(|(at, name)| Ok((at != 1).then(|| format!("id_{name}")))).collect(), notes: vec!["one".into()] }));
