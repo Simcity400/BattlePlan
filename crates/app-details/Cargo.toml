@@ -31,6 +31,7 @@ dataset.workspace = true
 recording-line.workspace = true
 egui.workspace = true
 engine-executable.workspace = true
+game-base.workspace = true
 game-model.workspace = true
 native-land.workspace = true
 native-naval.workspace = true

@@ -317,7 +317,7 @@ pub fn build(look: &Look, shape: &Setup<'_>, options: &Options, parts: Parts, ho
     let mut b = BreakdownBuilder::new(hour, shape.form, look.label, parts.format);
     b.title(look.title).basis(shape.basis).hierarchy(shape.hierarchy)
         .labels(options.toggle_or(LABELS, true))
-        .legend(options.toggle_or(SHOW_LEGEND.name, false));
+        .legend(options.toggle_or(SHOW_LEGEND.name, false) || (shape.form == Form::Ring && !options.toggle_or(LABELS, true)));
     b.placed(crate::chart::legend_at(options)).hidden(&crate::chart::hidden(options));
     if let Some(unit) = look.unit {
         b.unit(unit);

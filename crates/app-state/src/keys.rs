@@ -527,7 +527,7 @@ impl Action {
             Action::FlyTurnRight => "Turn Right",
             Action::FlyClimb => "Climb",
             Action::FlyDive => "Dive",
-            Action::FlyFreeLook => "Center Camera",
+            Action::FlyFreeLook => "Centre Camera",
             Action::FlyView => "Chase Or Nose View",
         }
     }

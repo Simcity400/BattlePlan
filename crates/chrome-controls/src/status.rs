@@ -431,12 +431,17 @@ fn inline(ui: &mut Ui, look: &Look<'_>, id: Id, status: &Status<'_>, hooks: &Hoo
             });
             reason_line(ui, look, status, hooks.face);
             if status.action.is_some() || status.details.is_some() {
+                ui.add_space(c.popover_gap);
                 ui.horizontal(|ui| controls(ui, look, id, status, Size::Small, &mut out));
             }
             disclosed(ui, look, id, status, hooks, &mut out);
         });
     });
     out
+}
+
+pub fn busy(ui: &mut Ui, theme: Theme<'_>, side: f32, hooks: &Hooks<'_>) {
+    mark(ui, &Look { c: theme.chrome, frame: theme.frame, tokens: theme.tokens }, Tone::Busy, side, hooks);
 }
 
 pub fn status(ui: &mut Ui, theme: Theme<'_>, id: Id, status: &Status<'_>, layout: Layout, hooks: &Hooks<'_>) -> Option<Press> {

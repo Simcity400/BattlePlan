@@ -29,6 +29,7 @@ pub(crate) const SINKING_SPEC: Spec = Spec { endpoint: SINKING, size: SIZE, fit:
 
 pub const DAY: i32 = 24;
 pub(crate) const PLAY_SECONDS: f64 = 12.0;
+pub const PULSE_STEPS: u8 = 24;
 
 pub const LAND_TITLE: &str = "Land Battle";
 pub const NAVAL_TITLE: &str = "Naval Battle";
@@ -682,6 +683,7 @@ pub struct Held {
     pub view: Option<Box<dyn Picture>>,
     pub presented: Option<(i32, u64)>,
     pub note: Option<String>,
+    pub pulse: u8,
     pub notes: Vec<String>,
     pub pane_pointer: Option<[f32; 2]>,
     pub native: Option<[f32; 2]>,
@@ -745,6 +747,7 @@ impl Held {
             view: None,
             presented: None,
             note: None,
+            pulse: 0,
             notes: Vec::new(),
             pane_pointer: None,
             native: None,
@@ -914,6 +917,22 @@ impl Held {
             Some(_) => Some(crate::missing::BLANK_VALUE.to_owned()),
             None => self.note.clone(),
         }
+    }
+
+    pub fn game_busy(&self) -> bool {
+        self.battle_note().is_some_and(|note| note == crate::missing::BUSY || note == MAP_WAITS)
+    }
+
+    fn details_busy(&self) -> bool {
+        let details = match self.kind {
+            BattleKind::Land => matches!(self.land_course, land_battle::CourseState::Wanted | land_battle::CourseState::Loading),
+            BattleKind::Naval => matches!(self.naval_detail, naval_battle::DetailState::Wanted | naval_battle::DetailState::Loading),
+        };
+        details || matches!(self.rows, RowsState::Wanted | RowsState::Loading)
+    }
+
+    pub fn pulse_phase(&self) -> f32 {
+        f32::from(self.pulse) / f32::from(PULSE_STEPS)
     }
 
     pub fn hour_text(&self, hour: i32) -> String {
@@ -1190,6 +1209,7 @@ pub struct Style {
     pub naval: (f32, f32),
     pub motion: Motions,
     pub rise: f32,
+    pub pulse_seconds: f64,
 }
 
 impl Style {
@@ -1413,6 +1433,11 @@ impl Battles {
         !self.closing.is_empty() || self.held.values().any(Held::animating)
     }
 
+    pub fn loading(&self, tokens: &Tokens) -> Option<f64> {
+        let busy = !self.reduced && self.held.values().any(|held| held.game_busy() || held.details_busy());
+        busy.then(|| style(tokens).pulse_seconds / f64::from(PULSE_STEPS))
+    }
+
     pub fn set_reduced(&mut self, reduced: bool) {
         if reduced && !self.reduced {
             for held in self.held.values_mut().filter(|held| held.fading) {
@@ -1545,6 +1570,7 @@ impl Battles {
                 None => None,
             };
             let picture = held.view.as_ref().is_some_and(|view| view.cost().targets > 0) && held.battle_note().is_none();
+            held.pulse = if !self.reduced && (held.game_busy() || held.details_busy()) { (clock / style.pulse_seconds * f64::from(PULSE_STEPS)) as u64 as u8 % PULSE_STEPS } else { 0 };
             let (stamp, made) = {
                 let look = Look { title: &window.title, as_of: window.hour, held, map_note, picture, countries, country_revision, art };
                 let stamp = look.stamp(rect, revision);
@@ -1824,6 +1850,7 @@ impl Look<'_> {
         held.arranged.map(|arranged| [arranged.game.x0, arranged.game.y0, arranged.game.x1, arranged.game.y1, arranged.size.0, arranged.size.1].map(f32::to_bits)).hash(&mut hasher);
         self.map_note.hash(&mut hasher);
         self.picture.hash(&mut hasher);
+        held.pulse.hash(&mut hasher);
         held.reached.hash(&mut hasher);
         held.battle_note().hash(&mut hasher);
         held.land_course.hash_into(&mut hasher);

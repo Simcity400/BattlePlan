@@ -21,7 +21,7 @@ pub static INVENTORY: Descriptor = Descriptor {
         ColumnSpec::new("equipment", CellKind::Text, "The listed design's name, from the recording's own design definitions and localisation; not recorded with the reason when the recording does not name it").label("Equipment"),
         ColumnSpec::new("equipment-art", CellKind::Art, "The listed design's icon as the game picks it at the hour: the recorded icon, else the equipment's fallback sprites and graphics pools over the creator's recorded ruling party, culture, faction and capital continent; a named placeholder when no picture matches or a fact is not recorded").label("Equipment Icon"),
         ColumnSpec::new("amount", CellKind::Value, "Units listed on the market (recorded in hundred-thousandths)").label("On Market").decimals(5),
-        ColumnSpec::new("level", CellKind::Text, "The seller's price level for this design: Low, Normal or High; Normal when the seller lists no level for it, as the game prices it; not recorded for a level this app does not know").label("Price Level"),
+        ColumnSpec::new("level", CellKind::Text, "The seller's price level for this design: Low, Normal or High; Normal when the seller lists no level for it, as the game prices it; not recorded for a level this app does not know").label("Price"),
     ],
     cadence: Cadence::Hourly,
     content: true,

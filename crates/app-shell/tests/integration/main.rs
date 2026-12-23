@@ -52,6 +52,7 @@ mod export_dashboard;
 mod export_job;
 mod export_map;
 mod export_sinks;
+mod fact_windows;
 mod form_rows;
 mod game_clock;
 mod identity;

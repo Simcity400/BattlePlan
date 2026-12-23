@@ -40,7 +40,7 @@ fn summary(short: usize, any_missing: bool) -> Vec<widget_data::frame::Phrase> {
     match short {
         0 if any_missing => Vec::new(),
         0 => vec![Phrase::said("No Shortages")],
-        s => vec![Phrase::said(format!("{s} Short"))],
+        s => vec![Phrase::said(widget_data::format::counted(s, "Shortage", "Shortages"))],
     }
 }
 

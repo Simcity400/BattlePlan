@@ -38,12 +38,15 @@ impl Srgb8 {
         quantise(self.oklab().mix(other.oklab(), f64::from(amount.clamp(0.0, 1.0))).linear().map(|v| v.clamp(0.0, 1.0)))
     }
 
+    pub fn is_neutral(self) -> bool {
+        self.oklch().c < crate::generated::NEUTRAL_CHROMA_MIN
+    }
+
     pub fn with_hue_of(self, other: Self) -> Self {
-        let (own, hue) = (self.oklch(), other.oklch());
-        if hue.c < crate::generated::NEUTRAL_CHROMA_MIN {
+        if other.is_neutral() {
             return self;
         }
-        Oklch { h: hue.h, ..own }.srgb()
+        Oklch { h: other.oklch().h, ..self.oklch() }.srgb()
     }
 
     pub fn with_chroma(self, scale: f32) -> Self {

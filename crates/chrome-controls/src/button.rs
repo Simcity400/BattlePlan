@@ -24,11 +24,12 @@ pub struct Button<'a> {
     pub label: &'a str,
     pub leading: Option<Lead>,
     pub availability: Availability<'a>,
+    pub least: f32,
 }
 
 impl<'a> Button<'a> {
     pub const fn new(kind: Kind, size: Size, label: &'a str) -> Self {
-        Self { kind, size, label, leading: None, availability: Availability::Open }
+        Self { kind, size, label, leading: None, availability: Availability::Open, least: 0.0 }
     }
 
     pub const fn leading(self, icon: Icon) -> Self {
@@ -41,6 +42,10 @@ impl<'a> Button<'a> {
 
     pub const fn held(self, availability: Availability<'a>) -> Self {
         Self { availability, ..self }
+    }
+
+    pub const fn at_least(self, least: f32) -> Self {
+        Self { least, ..self }
     }
 }
 
@@ -59,7 +64,7 @@ pub fn press(ui: &mut Ui, c: &ChromeStyle, tokens: &Tokens, density: Density, bu
     let text = galley.size().x;
     let glyph = metrics::icon_button(c, density).glyph;
     let inset = button.leading.map_or(0.0, |_| glyph + c.edit_button_gap);
-    let width = (control.pad_x + inset + text + control.pad_x).max(control.height);
+    let width = (control.pad_x + inset + text + control.pad_x).max(control.height).max(button.least);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, control.height), if open { Sense::click() } else { Sense::hover() });
     let corner = radius(tokens, c.control_radius);
     let ring = focus::ring(&response);
@@ -76,7 +81,7 @@ pub fn press(ui: &mut Ui, c: &ChromeStyle, tokens: &Tokens, density: Density, bu
     if button.kind == Kind::Secondary {
         painter.rect_stroke(rect, corner, Stroke::new(c.control_stroke, shown(c.control_line)), StrokeKind::Inside);
     }
-    let mut left = rect.left() + control.pad_x;
+    let mut left = rect.center().x - f32::midpoint(inset + text, 0.0);
     if let Some(lead) = button.leading {
         let slot = Rect::from_center_size(egui::pos2(left + glyph / 2.0, rect.center().y), Vec2::splat(glyph));
         match lead {

@@ -1,6 +1,6 @@
 # 0802. Keep tray recording separate from panel and library work
 
-The recorder is a Windows tray process. Closing its native panel leaves the recording worker running. On new profiles, **With BattlePlan** is opt-in so opening a replay does not start automatic capture. Existing settings files that predate this switch keep their previous default. **Record my campaign** explicitly opens the panel, where Auto Record and Auto Save start enabled.
+The recorder is a Windows tray process. Closing its native panel leaves the recording worker running. On new profiles, **With BattlePlan** is opt-in so opening a replay does not start automatic capture. Existing settings files that predate this switch keep their previous default. **Record Campaign** explicitly opens the panel, where Auto Record and Auto Save start enabled.
 
 ## Keep the panel responsive while the game and the recorder are busy
 

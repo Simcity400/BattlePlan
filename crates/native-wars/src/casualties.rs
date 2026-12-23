@@ -16,13 +16,15 @@ use widget_models::bars::model::incomplete;
 
 pub(crate) const INCLUDE_UNKNOWN: OptionSpec = OptionSpec {
     name: "includeUnknown",
-    label: "Include Casualties From Unknown Attackers",
+    label: "Include Unknown Attackers",
     kind: OptionKind::Toggle { default: false },
 };
 
 pub const OPTIONS: &[OptionSpec] = &[INCLUDE_UNKNOWN, TOP, FOLLOW, COUNTRIES];
 pub(crate) const BUTTERFLY_OPTIONS: &[OptionSpec] = &[INCLUDE_UNKNOWN, TOP, FOLLOW, COUNTRIES, views::chart::RATIO];
 pub const COUNTRY_HEAD: &str = "Country";
+const TAKEN_HEAD: &str = "Taken";
+const DEALT_HEAD: &str = "Dealt";
 const READS: &[Read] = &[Read { dataset: &CASUALTY_TOTALS, params: &[] }];
 const NO_ROW: &str = "The recording holds no reading for this country at this hour.";
 const NO_NAME: &str = "This recording does not hold this name";
@@ -234,7 +236,7 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
     let labels = disambiguate_labels(&label_entries);
 
     let mut b = if butterfly {
-        let mut b = BarsBuilder::butterfly(hour, TAKEN.label, DEALT.label, Format::Integer);
+        let mut b = BarsBuilder::butterfly(hour, TAKEN_HEAD, DEALT_HEAD, Format::Integer);
         b.name_header(COUNTRY_HEAD);
         if options.toggle(views::chart::RATIO.name) {
             b.ratio(RatioTone::HigherIsBetter, views::chart::RATIO_DECIMALS);
@@ -242,7 +244,7 @@ fn project(butterfly: bool, options: &Options, state: &State, population: &Popul
         b.ordered_by(Head::Right);
         match options.count(TOP.name).filter(|_| chosen.is_empty()) {
             Some(n) => b.top(n).foot([widget_models::bars::top_by(n, DEALT.label)]),
-            None => b.foot([widget_models::bars::chosen_by(DEALT.label)]),
+            None => b.foot([widget_models::bars::ranked_by(!chosen.is_empty(), DEALT.label)]),
         };
         b
     } else {

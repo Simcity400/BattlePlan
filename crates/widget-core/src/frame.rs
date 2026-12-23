@@ -113,7 +113,8 @@ pub(crate) fn header_words(content: &FrameContent, l: &FrameLayout, body_heading
 pub(crate) fn said_once(scope: Option<Scope>, header: &[String], unit: Option<&str>) -> Option<Scope> {
     let scope = scope?;
     let said = |words: &str| {
-        header.iter().any(|said| said.eq_ignore_ascii_case(words))
+        header.iter().any(|said| said.eq_ignore_ascii_case(words) || said.rsplit_once(": ").is_some_and(|(_, last)| last.eq_ignore_ascii_case(words)))
+            || header.first().and_then(|title| title.strip_prefix(words)).is_some_and(|rest| rest.starts_with(' '))
             || unit.is_some_and(|unit| unit.eq_ignore_ascii_case(words) || unit.strip_suffix(words).is_some_and(|prefix| prefix.ends_with(' ')))
     };
     let phrases: Vec<Phrase> = scope
@@ -453,10 +454,18 @@ pub enum KeyStop {
     Body(u8),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Lights {
+    pub hover: Option<FrameControl>,
+    pub pressed: bool,
+    pub lit: bool,
+}
+
 #[derive(Clone, Copy)]
 pub struct FrameImpl {
     pub layout: fn(&FrameContent, f32, f32, bool, &Ctx<'_>) -> FrameLayout,
     pub marks: fn(&FrameContent, &FrameLayout, Option<FrameControl>, bool, bool, &Ctx<'_>, &mut Out<()>),
+    pub lights: fn(&FrameContent, &FrameLayout, Lights, &Ctx<'_>, &mut Out<()>),
     pub ring: fn(&FrameLayout, KeyStop, Option<Rect>, &Ctx<'_>, &mut Out<()>),
     pub tag: fn(Key, Rect, &str, &Ctx<'_>, &mut Out<()>),
     pub foot_word: fn(Key, Point, &ShapedText, &Ctx<'_>, &mut Out<()>),
@@ -496,6 +505,11 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
     out.with_frame_out(|frame_out| (f.marks)(content, l, hover, lit, reduced, cx, frame_out));
 }
 
+pub fn lights<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, lights: Lights, cx: &Ctx<'_>, out: &mut Out<T>) {
+    let f = FRAME_IMPL.get().expect("widget frame implementation was not registered; call widget_frame::install()");
+    out.with_frame_out(|frame_out| (f.lights)(content, l, lights, cx, frame_out));
+}
+
 pub fn tag<T: Hash + Clone>(key: Key, rect: Rect, tag: &str, cx: &Ctx<'_>, out: &mut Out<T>) {
     let f = FRAME_IMPL.get().expect("widget frame implementation was not registered; call widget_frame::install()");
     out.with_frame_out(|frame_out| (f.tag)(key, rect, tag, cx, frame_out));
@@ -508,6 +522,10 @@ pub fn foot_word<T: Hash + Clone>(key: Key, at: Point, text: &ShapedText, cx: &C
 
 pub fn row_rail<T: Hash + Clone, Row>(key: Key, area: Rect, scroll: f32, rows: &impl crate::Rows<Row>, cx: &Ctx<'_>, out: &mut Out<T>) {
     let end = crate::list::track(rows).end();
+    let area = match out.rail_edge {
+        Some((column, plate)) if (area.x1 - column).abs() <= cx.styles.frame.fit_slack => area.with_x(area.x0, plate),
+        _ => area,
+    };
     rail(key, crate::list::Rail::down(area, scroll, end, &cx.styles.frame), cx, out);
 }
 

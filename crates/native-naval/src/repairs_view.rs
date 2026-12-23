@@ -14,11 +14,11 @@ const MISSING: &str = "Repair ports were not recorded";
 
 fn summary(waiting: Option<i128>, used: Option<i128>, limit: Option<i128>) -> Option<String> {
     let mut parts = Vec::new();
-    if let Some(waiting) = waiting {
-        parts.push(format!("{waiting} waiting"));
+    if let Some(waiting) = waiting.filter(|&n| n > 0) {
+        parts.push(format!("{waiting} Waiting"));
     }
     if let (Some(used), Some(limit)) = (used, limit) {
-        parts.push(format!("{used}/{limit} yards in use"));
+        parts.push(format!("{used} Of {limit} Dockyards In Use"));
     }
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
@@ -49,8 +49,11 @@ pub fn table(options: &Options, state: &State, population: &Population, hour: i3
         b.title(&title);
         b.pane("queue", TextValue::Known(widget_data::Text::new(title).expect("a repair summary")), None);
     }
+    let parents: std::collections::HashSet<&str> = rows.iter().filter_map(|(_, under)| under.as_deref()).collect();
+    let idle = |row: usize, column: usize| number(t, row, column) == Some(0);
+    let rows: Vec<_> = rows.iter().filter(|(row, under)| under.is_some() || parents.contains(t.rows()[*row].key.as_str()) || !(idle(*row, c[8]) && number(t, *row, c[6]).is_none_or(|used| used == 0))).cloned().collect();
     if rows.is_empty() {
-        b.empty("No Repair Ports");
+        b.empty("No Repairs");
     }
     for (row, under) in rows {
         let on_port = |shown: Value| if under.is_some() { Value::NotApplicable(reason(ON_PORT)) } else { shown };

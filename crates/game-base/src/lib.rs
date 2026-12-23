@@ -6,6 +6,7 @@ pub mod fixed5;
 pub mod lexicon;
 pub mod modifiers;
 pub mod movement;
+pub mod naval_orders;
 pub mod naval_supremacy;
 pub mod place_names;
 pub mod raids;

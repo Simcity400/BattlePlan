@@ -326,16 +326,16 @@ class Design(unittest.TestCase):
     def test_a_built_in_theme_is_refused_by_name_unless_every_part_is_one_the_app_draws(self):
         with tempfile.TemporaryDirectory() as temp:
             root = self.copy(temp)
-            theme = lambda at, change: lambda t: change(t["themes"][at])
-            self.refused(root, "tokens.json", theme(1, lambda e: e["dark"]["colours"].update({"not-a-role": "#ffffff"})), "themes.poppy.dark.colours", "not-a-role")
-            self.refused(root, "tokens.json", theme(1, lambda e: e["light"]["series"].append("rgba(1,2,3,0.5)")), "themes.poppy.light.series", "opaque")
-            self.refused(root, "tokens.json", theme(1, lambda e: e["style"]["corners"].update(panel=29)), "themes.poppy.style.corners.panel", "roleMax")
-            self.refused(root, "tokens.json", theme(1, lambda e: e["style"].update(glass=101)), "themes.poppy.style.glass")
-            self.refused(root, "tokens.json", theme(1, lambda e: e["style"].update(pattern="stripes")), "themes.poppy.style.pattern")
-            self.refused(root, "tokens.json", theme(0, lambda e: e["style"].update(corners={"mark": 1, "chip": 1, "control": 1, "panel": 1, "overlay": 1, "round": "round"})), "themes.battleplan.style.corners", "radius roles")
-            self.refused(root, "tokens.json", theme(1, lambda e: e.update(kind="built-in")), "themes", "built-in")
-            self.refused(root, "tokens.json", lambda t: t["themes"][2].update(id="poppy"), "themes", "twice")
-            self.edit(root, "tokens.json", theme(1, lambda e: e["style"]["corners"].update(panel=28, chip="round")))
+            theme = lambda name, change: lambda t: change(next(e for e in t["themes"] if e["id"] == name))
+            self.refused(root, "tokens.json", theme("poppy", lambda e: e["dark"]["colours"].update({"not-a-role": "#ffffff"})), "themes.poppy.dark.colours", "not-a-role")
+            self.refused(root, "tokens.json", theme("poppy", lambda e: e["light"]["series"].append("rgba(1,2,3,0.5)")), "themes.poppy.light.series", "opaque")
+            self.refused(root, "tokens.json", theme("poppy", lambda e: e["style"]["corners"].update(panel=29)), "themes.poppy.style.corners.panel", "roleMax")
+            self.refused(root, "tokens.json", theme("poppy", lambda e: e["style"].update(glass=101)), "themes.poppy.style.glass")
+            self.refused(root, "tokens.json", theme("poppy", lambda e: e["style"].update(pattern="stripes")), "themes.poppy.style.pattern")
+            self.refused(root, "tokens.json", theme("battleplan", lambda e: e["style"].update(corners={"mark": 1, "chip": 1, "control": 1, "panel": 1, "overlay": 1, "round": "round"})), "themes.battleplan.style.corners", "radius roles")
+            self.refused(root, "tokens.json", theme("poppy", lambda e: e.update(kind="built-in")), "themes", "built-in")
+            self.refused(root, "tokens.json", theme("ember", lambda e: e.update(id="poppy")), "themes", "twice")
+            self.edit(root, "tokens.json", theme("poppy", lambda e: e["style"]["corners"].update(panel=28, chip="round")))
             self.assertEqual(run(root, "generate")[0], 0)
 
     def test_the_decimal_immediately_below_the_f32_overflow_midpoint_is_accepted(self):

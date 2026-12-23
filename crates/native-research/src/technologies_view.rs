@@ -8,7 +8,7 @@ use views::{Base, Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options,
 use widget_data::date::format_day;
 use widget_data::model::Valid;
 use widget_data::{Bound, Direction, Fixed, Format, Text, TextValue, Value};
-use widget_models::table::{Figure, TableBuilder, TableModel, Who};
+use widget_models::table::{Figure, TableBuilder, TableModel, TipLine, Who};
 
 use crate::active_research_view::FOLDERS_OPTION;
 use crate::history::{TECHNOLOGIES, lane_slot_index, run_tech_id, spot, Spot};
@@ -116,8 +116,7 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     let mut b = TableBuilder::new(hour);
     let who = b.who("technology", "Technology").pinned().id();
     let slot = b.figure("slot", "Slot", Format::Integer).priority(2).id();
-    let started_order = b.figure("sort:started", "Started", Format::Integer).hidden().keep().unsortable().id();
-    let started = b.text("started", "Started").sort_by(started_order).priority(1).id();
+    let started = b.date("started", "Started").priority(1).id();
     let order = b.figure("sort:completed", "Completed", Format::Integer).hidden().keep().unsortable().id();
     let completed = b.figure("completed", "Completed", Format::Progress).bars().sort_by(order).id();
     let days = b.figure("days", "Days", Format::Integer).priority(3).id();
@@ -147,10 +146,12 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
         let row = b.row(&r.key)
             .who(who, named)
             .value(slot, whole(i32::try_from(r.slot).unwrap_or(i32::MAX).saturating_add(1)))
-            .text(started, said(if r.before { format!("< {}", format_day(first)) } else { format_day(r.started) }))
-            .value(started_order, whole(r.started))
+            .date(started, if r.before { Value::NotApplicable(label(BEFORE_RECORDING)) } else { whole(r.started) })
             .value(order, whole(r.completed.unwrap_or(i32::MAX)));
-        let row = row.figure(completed, shown).value(days, r.days);
+        let mut row = row.figure(completed, shown).value(days, r.days);
+        if r.before {
+            row = row.tips(vec![TipLine::text("Started", said(format!("Before {}", format_day(first)))).of_column("started")]);
+        }
         if let Some(group) = group {
             row.group(group);
         }
@@ -174,9 +175,14 @@ fn summary(items: &[Researched], folders: &BTreeMap<u64, crate::research_view::F
     let mut b = TableBuilder::new(hour);
     let name = b.who("group", if by_slot { "Slot" } else { "Category" }).pinned().id();
     let done = b.figure("completed", "Completed", Format::Integer).short("Done").bars().keep().id();
-    let active = b.figure("active", "In Progress", Format::Integer).priority(2).id();
+    let active = b.figure("active", "In Progress", Format::Integer).short("Active").priority(2).id();
     let last = b.who("latest", "Last Completed").id();
-    let date = b.figure("date", "Date", Format::Date).priority(3).inapplicable("").id();
+    let date = b.date("date", "Date").priority(3).inapplicable("").id();
+    if by_slot {
+        b.noun("Slot", "Slots");
+    } else {
+        b.noun("Category", "Categories");
+    }
     b.sort(done, Direction::Descending);
     if groups.is_empty() {
         b.empty(EMPTY);
@@ -194,9 +200,9 @@ fn summary(items: &[Researched], folders: &BTreeMap<u64, crate::research_view::F
             if let Some(art) = art {
                 latest = latest.art(art);
             }
-            row.who(last, latest).value(date, whole(at));
+            row.who(last, latest).date(date, whole(at));
         } else {
-            row.who(last, Who::new(said("None".to_owned()))).value(date, Value::NotApplicable(label("No completed technology in this group")));
+            row.who(last, Who::new(said("None".to_owned()))).date(date, Value::NotApplicable(label("No completed technology in this group")));
         }
     }
     b.build().map_err(views::not_built)

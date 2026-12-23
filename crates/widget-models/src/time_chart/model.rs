@@ -803,6 +803,10 @@ fn gap_span_in(t: &Log, r: &Row) -> Option<GapSpan> {
 impl Model for TimeChartModel {
     type Delta = TimeChartDelta;
 
+    fn names_countries(&self) -> bool {
+        self.looks.names_countries()
+    }
+
     fn summary(&self) -> Option<&str> {
         self.spec.0.summary.as_deref()
     }

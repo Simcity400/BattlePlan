@@ -103,7 +103,7 @@ pub(super) fn draw(shell: &mut Shell, input: FrameInput, target: Option<&wgpu::T
         _ => {
             shell.take_back_map();
             shell.map.release_input();
-            if shell.battles.waiting(embed::BATTLE_WAITS) {
+            if shell.battles.waiting(crate::details::battle::MAP_WAITS) {
                 shell.map_settle(sample);
             }
         }

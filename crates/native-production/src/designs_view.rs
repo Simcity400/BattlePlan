@@ -9,7 +9,7 @@ use widget_data::model::{Cell, Valid};
 use widget_data::{Text, TextValue, Value};
 use widget_models::table::{MarkCell, TableBuilder, TableModel, TipLine, Who};
 
-use crate::designs::{COST, CURRENT, CUSTOMISABLE, DESIGN_ART, DESIGN_NAME, DESIGNS, EQUIPMENT, MIO, MIO_ART, RELIABILITY, SPEED, STATE, as_listed};
+use crate::designs::{COST, CURRENT, CUSTOMISABLE, DESIGN_ART, DESIGN_NAME, DESIGNS, EQUIPMENT, FAMILY, MIO, MIO_ART, RELIABILITY, SPEED, STATE, as_listed};
 use crate::organisations::{filter_country_rows, id_after_slot};
 
 pub const SHOW_ALL: OptionSpec = OptionSpec { name: "all", label: "Show All Equipment", kind: OptionKind::Toggle { default: false } };
@@ -42,12 +42,14 @@ fn designs_table<const SHIPS_ONLY: bool>(options: &Options, state: &State, _: &P
     let (name, art, equipment, state_col, customisable) = (column(DESIGN_NAME.key).map_err(views::not_recorded)?, column(DESIGN_ART.key).map_err(views::not_recorded)?, column(EQUIPMENT.key).map_err(views::not_recorded)?, column(STATE.key).map_err(views::not_recorded)?, column(CUSTOMISABLE.key).map_err(views::not_recorded)?);
     let (category, category_art, category_key) = (column(CATEGORY.key).map_err(views::not_recorded)?, column(CATEGORY_ART.key).map_err(views::not_recorded)?, column(CATEGORY_KEY.key).map_err(views::not_recorded)?);
     let (cost, reliability, speed) = (column(COST.key).map_err(views::not_recorded)?, column(RELIABILITY.key).map_err(views::not_recorded)?, column(SPEED.key).map_err(views::not_recorded)?);
+    let family = column(FAMILY.key).map_err(views::not_recorded)?;
     let absent = reason(ABSENT);
     let value = |row: usize, at: usize| t.cell(row, at).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()));
     let text = |row: usize, at: usize| match t.cell(row, at) {
         Cell::Text(text) => text.clone(),
         _ => TextValue::NotRecorded(absent.clone()),
     };
+    let type_of = |row: usize| if text(row, family).text().is_some() { family } else { equipment };
     let format = |at: usize| t.columns()[at].format.clone();
     let mut b = TableBuilder::new(hour);
     b.media_rows().noun("Design", "Designs");
@@ -80,6 +82,10 @@ fn designs_table<const SHIPS_ONLY: bool>(options: &Options, state: &State, _: &P
             }
         };
         let current = text(at, state_col).text().is_some_and(|state| state.as_str() == CURRENT);
+        let token = match Category::ORDER.get(order) {
+            Some(category) if category.lumps_types() => format!("{token}:{}", text(at, type_of(at)).text().map_or("", Text::as_str)),
+            _ => token,
+        };
         groups.entry((order, token)).or_default().push(Row { at, current, editable });
     }
     if let Some(why) = unknown {
@@ -89,8 +95,9 @@ fn designs_table<const SHIPS_ONLY: bool>(options: &Options, state: &State, _: &P
     let current = groups.values().map(Vec::len).sum::<usize>() - obsolete;
     let listed = || groups.values().flatten().map(|row| text(row.at, mio));
     let by_company = listed().filter(|name| matches!(name, TextValue::Known(_) | TextValue::Partial { .. })).count();
-    let editable = if all { format!(" \u{b7} {} Customisable", groups.values().flatten().filter(|row| row.editable).count()) } else { String::new() };
-    b.end_note(&format!("{current} Current \u{b7} {obsolete} Obsolete{editable} \u{b7} {by_company} By An MIO"));
+    let editable = if all { groups.values().flatten().filter(|row| row.editable).count() } else { 0 };
+    let counts = [(current, "Current"), (obsolete, "Obsolete"), (editable, "Customisable"), (by_company, "By MIOs")];
+    b.end_note(&counts.into_iter().filter(|(n, _)| *n > 0).map(|(n, word)| format!("{n} {word}")).collect::<Vec<_>>().join(" \u{b7} "));
     if groups.is_empty() {
         b.empty(if all { "No Designs" } else { "No Customisable Designs" });
     }
@@ -102,11 +109,13 @@ fn designs_table<const SHIPS_ONLY: bool>(options: &Options, state: &State, _: &P
             None => r.open(),
         };
     };
-    for ((_, token), rows) in &groups {
+    for ((order, token), rows) in &groups {
         let first = rows[0].at;
+        let lifted = Category::ORDER.get(*order).is_some_and(|category| category.lumps_types());
+        let (heading_name, heading_art) = if lifted { (type_of(first), art) } else { (category, category_art) };
         let group = format!("category:{token}");
-        let mut label = Who::new(text(first, category)).note(&format!("{} {CURRENT_WORD}", rows.iter().filter(|row| row.current).count()));
-        if let Cell::Art(a) = t.cell(first, category_art) {
+        let mut label = Who::new(text(first, heading_name)).note(&format!("{} {CURRENT_WORD}", rows.iter().filter(|row| row.current).count()));
+        if let Cell::Art(a) = t.cell(first, heading_art) {
             label = label.art(a.clone());
         }
         heading(&mut b, &group, label, None);

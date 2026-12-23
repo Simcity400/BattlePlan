@@ -15,6 +15,7 @@ use crate::organisations::{OrgColumns, known_text, lookup_organisation, spell_to
 pub const DESIGN_NAME: ColumnSpec = ColumnSpec::new(NAME.key, CellKind::Text, "The design's name at the hour, from the recording's own design definitions and localisation, or not recorded naming why");
 pub(crate) const DESIGN_ART: ColumnSpec = ColumnSpec::new(ART.key, CellKind::Art, "The design's icon as the game picks it at the hour: the recorded icon, else the equipment's fallback sprites and graphics pools; a named placeholder when no picture matches");
 pub const EQUIPMENT: ColumnSpec = ColumnSpec::new("equipment", CellKind::Text, "The design's underlying equipment type name from LexicalTokens and recorded localisation").label("Equipment");
+pub const FAMILY: ColumnSpec = ColumnSpec::new("family", CellKind::Text, "The equipment type the design's model belongs to (its archetype in the recorded equipment definitions), named by the recorded localisation; the model's own name when it has no archetype").label("Equipment Type");
 pub const CURRENT: &str = "Current";
 pub const STATE: ColumnSpec = ColumnSpec::new("state", CellKind::Text, "Whether the design is Current or Obsolete at this hour (VariantDefinitions.obsolete)").label("State");
 pub(crate) const CUSTOMISABLE: ColumnSpec = ColumnSpec::new("customisable", CellKind::Value, "One when the game lets the design be customised: the recording holds module (VariantModules) or upgrade (VariantUpgrades) rows for it; zero when it holds neither").label("Customisable");
@@ -36,11 +37,11 @@ pub(crate) fn as_listed(value: Value) -> Value {
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country that created the design, as world.countries shows it").label("Country");
 pub const FLAG: ColumnSpec = ColumnSpec::new("flag", CellKind::Art, "The flag of the country that created the design, as world.countries draws it");
 
-const COLUMNS: [ColumnSpec; 16] = [DESIGN_NAME, DESIGN_ART, EQUIPMENT, dataset::categories::FACTORY, dataset::categories::CATEGORY, dataset::categories::CATEGORY_ART, dataset::categories::CATEGORY_KEY, STATE, CUSTOMISABLE, COST, RELIABILITY, SPEED, MIO, MIO_ART, COUNTRY, FLAG];
+const COLUMNS: [ColumnSpec; 17] = [DESIGN_NAME, DESIGN_ART, EQUIPMENT, FAMILY, dataset::categories::FACTORY, dataset::categories::CATEGORY, dataset::categories::CATEGORY_ART, dataset::categories::CATEGORY_KEY, STATE, CUSTOMISABLE, COST, RELIABILITY, SPEED, MIO, MIO_ART, COUNTRY, FLAG];
 
 pub static DESIGNS: Descriptor = Descriptor {
     name: "production.designs",
-    version: 3,
+    version: 4,
     title: "Equipment designs",
     shape: Shape::Countries(dataset::Unplaced::OfNoCountry),
     key: "Creator country tag, holder slot and variant id (TAG#slot/variant); one row for every country-created equipment design at the hour",
@@ -116,6 +117,22 @@ pub(crate) fn equipment_type(names: &Names, lexical: &In<'_>, literal_col: usize
         Ok(None) => TextValue::NotRecorded(reason("This equipment type's name was not recorded")),
         Err(why) => TextValue::NotRecorded(reason(&why)),
     }
+}
+
+type Named = [TextValue; 2];
+
+fn equipment_and_family(names: &Names, definitions: &dataset::definitions::Definitions, lexical: &In<'_>, literal_col: usize, token_id: u32) -> Named {
+    let equipment = equipment_type(names, lexical, literal_col, token_id);
+    let archetype = match spell_token(lexical, literal_col, token_id) {
+        Ok(Some(spelled)) if token_id != 0 => definitions.equipment_archetype(&spelled),
+        _ => Ok(None),
+    };
+    let family = match archetype {
+        Ok(Some(archetype)) => names.text(&archetype),
+        Ok(None) => equipment.clone(),
+        Err(why) => TextValue::NotRecorded(reason(&why)),
+    };
+    [equipment, family]
 }
 
 fn table_columns() -> Vec<Column> {
@@ -488,7 +505,7 @@ impl EquipmentDesigns {
         orgs: &In<'_>,
         links: &In<'_>,
         speed_index: &Result<u32, String>,
-        equip_cache: &mut HashMap<u32, TextValue, KeyHash>,
+        equip_cache: &mut HashMap<u32, Named, KeyHash>,
         org_cache: &mut HashMap<u64, (TextValue, Option<Art>, bool), KeyHash>,
         country_slot: u32,
         variant: u64,
@@ -499,14 +516,14 @@ impl EquipmentDesigns {
         let key = u128::from(variant);
         let design = self.designs.design(at, holders, variant);
         let token_id = definitions.number(self.equipment_col, slot_row).unwrap_or(0) as u32;
-        let equipment = equip_cache
+        let [equipment, family] = equip_cache
             .entry(token_id)
-            .or_insert_with(|| equipment_type(&self.names, lexical, self.literal_col, token_id))
+            .or_insert_with(|| equipment_and_family(&self.names, &self.definitions, lexical, self.literal_col, token_id))
             .clone();
         let obsolete = extra.find(key).and_then(|s| extra.number(self.obsolete_col, s)).is_some_and(|v| v != 0);
         let state = known_text(if obsolete { "Obsolete" } else { CURRENT });
         let row_key = RowKey::new(format!("{}/{variant}", country.key.as_str()));
-        let mut cells = vec![design.name_cell(), design.art_cell(), Cell::Text(equipment)];
+        let mut cells = vec![design.name_cell(), design.art_cell(), Cell::Text(equipment), Cell::Text(family)];
         cells.extend(design.category_cells(&self.names));
         cells.push(Cell::Text(state));
         cells.push(Cell::Value(match &self.customised_err {
@@ -563,7 +580,7 @@ impl EquipmentDesigns {
         let stats = at.input(STATS);
         let (orgs, links) = (at.input(ORGS), at.input(LINKS));
         let (modules, upgrades) = (at.input(MODULES), at.input(UPGRADES));
-        let mut equip_cache: HashMap<u32, TextValue, KeyHash> = HashMap::with_hasher(KeyHash);
+        let mut equip_cache: HashMap<u32, Named, KeyHash> = HashMap::with_hasher(KeyHash);
         let mut org_cache: HashMap<u64, (TextValue, Option<Art>, bool), KeyHash> = HashMap::with_hasher(KeyHash);
         let prev_scripted = std::mem::take(&mut self.scripted_variants);
         self.variant_owner.clear();
@@ -904,7 +921,7 @@ impl EquipmentDesigns {
                 if !dirty_items.is_empty() {
                     for &(_, _, _, slot_row) in &dirty_items {
                         let token_id = definitions.number(self.equipment_col, slot_row).unwrap_or(0) as u32;
-                        equip_cache.entry(token_id).or_insert_with(|| equipment_type(&self.names, &lexical, self.literal_col, token_id));
+                        equip_cache.entry(token_id).or_insert_with(|| equipment_and_family(&self.names, &self.definitions, &lexical, self.literal_col, token_id));
                     }
                     let variant_slots: Vec<(u64, u32)> = dirty_items.iter().map(|&(_, _, v, s)| (v, s)).collect();
                     let resolved_designs = self.designs.design_batch_held_with_slots(at, holders, &variant_slots);
@@ -959,17 +976,18 @@ impl EquipmentDesigns {
                                             let Some(country) = holders.country(country_slot) else { continue };
                                             let key = u128::from(variant);
                                             let token_id = definitions_ref.number(equip_col, slot_row).unwrap_or(0) as u32;
-                                            let equipment = equip_cache_ref[&token_id].clone();
+                                            let [equipment, family] = equip_cache_ref[&token_id].clone();
                                             let extra_slot = extra_ref.find(key);
                                             let obsolete = extra_slot.and_then(|s| extra_ref.number(obsolete_col, s)).is_some_and(|v| v != 0);
                                             let state = if obsolete { obsolete_text_ref.clone() } else { current_text_ref.clone() };
                                             key_buf.clear();
                                             let _ = write!(&mut key_buf, "{}/{variant}", country.key.as_str());
                                             let row_key = RowKey::new(key_buf.as_str());
-                                            let mut cells = Vec::with_capacity(16);
+                                            let mut cells = Vec::with_capacity(COLUMNS.len());
                                             cells.push(design.name_cell());
                                             cells.push(design.art_cell());
                                             cells.push(Cell::Text(equipment));
+                                            cells.push(Cell::Text(family));
                                             match &design.category {
                                                 Ok(Some(cat)) => cells.extend(cat_cells_ref[cat].iter().cloned()),
                                                 Ok(None) => cells.extend(cat_none_ref.iter().cloned()),
@@ -1035,17 +1053,18 @@ impl EquipmentDesigns {
                             let Some(country) = holders.country(country_slot) else { continue };
                             let key = u128::from(variant);
                             let token_id = definitions.number(self.equipment_col, slot_row).unwrap_or(0) as u32;
-                            let equipment = equip_cache[&token_id].clone();
+                            let [equipment, family] = equip_cache[&token_id].clone();
                             let extra_slot = extra.find(key);
                             let obsolete = extra_slot.and_then(|s| extra.number(self.obsolete_col, s)).is_some_and(|v| v != 0);
                             let state = if obsolete { obsolete_text.clone() } else { current_text.clone() };
                             key_buf.clear();
                             let _ = write!(&mut key_buf, "{}/{variant}", country.key.as_str());
                             let row_key = RowKey::new(key_buf.as_str());
-                            let mut cells = Vec::with_capacity(16);
+                            let mut cells = Vec::with_capacity(COLUMNS.len());
                             cells.push(design.name_cell());
                             cells.push(design.art_cell());
                             cells.push(Cell::Text(equipment));
+                            cells.push(Cell::Text(family));
                             cells.extend(design.category_cells(&self.names));
                             cells.push(Cell::Text(state));
                             cells.push(Cell::Value(match &customised_err_val {
@@ -1113,15 +1132,16 @@ impl EquipmentDesigns {
             let upgrades_ref = &upgrades;
             let hour = at.hour;
             let designs_mut = &mut self.designs;
+            let content_ref = &*self.definitions;
             let ((built_equip, orgs_out), deferred_cust, resolved_designs) = std::thread::scope(|scope| {
                 let cust_handle = defer_cust.then(|| {
                     scope.spawn(|| (CustomisableKeys::from_input(modules_ref), CustomisableKeys::from_input(upgrades_ref)))
                 });
                 let org_handle = scope.spawn(|| {
-                    let mut local_equip: HashMap<u32, TextValue, KeyHash> = HashMap::with_hasher(KeyHash);
+                    let mut local_equip: HashMap<u32, Named, KeyHash> = HashMap::with_hasher(KeyHash);
                     for &(_, _, slot_row) in ordered_ref {
                         let token_id = definitions_in.number(equip_col, slot_row).unwrap_or(0) as u32;
-                        local_equip.entry(token_id).or_insert_with(|| equipment_type(names_ref, lexical_ref, literal_col, token_id));
+                        local_equip.entry(token_id).or_insert_with(|| equipment_and_family(names_ref, content_ref, lexical_ref, literal_col, token_id));
                     }
                     let unique_orgs: Vec<u64> = if stats_in.complete() {
                         let mut ids: Vec<u64> = Vec::new();
@@ -1264,17 +1284,18 @@ impl EquipmentDesigns {
                         let Some(country) = holders.country(country_slot) else { continue };
                         let key = u128::from(variant);
                         let token_id = definitions_ref.number(equip_col, slot_row).unwrap_or(0) as u32;
-                        let equipment = equip_cache_ref[&token_id].clone();
+                        let [equipment, family] = equip_cache_ref[&token_id].clone();
                         let extra_slot = extra_ref.find(key);
                         let obsolete = extra_slot.and_then(|s| extra_ref.number(obsolete_col, s)).is_some_and(|v| v != 0);
                         let state = if obsolete { obsolete_text.clone() } else { current_text.clone() };
                         key_buf.clear();
                         let _ = write!(&mut key_buf, "{}/{variant}", country.key.as_str());
                         let row_key = RowKey::new(key_buf.as_str());
-                        let mut cells = Vec::with_capacity(16);
+                        let mut cells = Vec::with_capacity(COLUMNS.len());
                         cells.push(design.name_cell());
                         cells.push(design.art_cell());
                         cells.push(Cell::Text(equipment));
+                        cells.push(Cell::Text(family));
                         match &design.category {
                             Ok(Some(cat)) => cells.extend(cat_cells_ref[cat].iter().cloned()),
                             Ok(None) => cells.extend(cat_none_ref.iter().cloned()),
@@ -1382,7 +1403,7 @@ impl EquipmentDesigns {
         let stats = at.input(STATS);
         let (orgs, links) = (at.input(ORGS), at.input(LINKS));
         let speed_index = self.speed_index();
-        let mut equip_cache: HashMap<u32, TextValue, KeyHash> = HashMap::default();
+        let mut equip_cache: HashMap<u32, Named, KeyHash> = HashMap::default();
         let mut org_cache: HashMap<u64, (TextValue, Option<Art>, bool), KeyHash> = HashMap::default();
         for &variant in dirty {
             self.unplaced.remove(&variant);

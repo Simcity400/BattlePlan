@@ -8,9 +8,9 @@ pub const HIDDEN: &str = "Hidden";
 pub const MORE: &str = "More";
 pub const FEWER: &str = "Fewer";
 
-pub fn more_label(folded: usize) -> String {
-    format!("+{folded} {MORE}")
-}
+pub use crate::tooltip::more as more_label;
+
+pub const JOINED: &str = " / ";
 
 pub fn is_more(id: &str) -> bool {
     id == MORE_ID
