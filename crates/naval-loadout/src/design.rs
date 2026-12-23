@@ -2,13 +2,13 @@ use crate::content::Content;
 use naval_setup::setup::Design;
 use crate::units::{StatList, UnitType};
 use content_reader_key_names::equipment::{DesignParts, Equipment, StatComponents, StatGroup};
-use content_reader_script::equipment_stats::{STAT_COUNT, category_mask, stat_index};
+use content_reader_script::equipment_stats::{STAT_COUNT, category_mask, stat_index, stat_metadata};
 use content_reader_script::modifiers::EquipmentBonus;
 use game_base::fixed5::SCALE;
 use game_naval::rules::Rules;
 use game_naval::ship::{Stat, Stats};
 use game_naval::targeting::Role;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const CONVOY: &str = "convoy";
 
@@ -123,6 +123,36 @@ pub fn compose(content: &Content, design: &Design, equipment_bonuses: &[Vec<(usi
     })
     .map_err(str::to_owned)?;
     Ok(Composed { stats: composed.stats })
+}
+
+pub fn apart(content: &Content, design: &Design, bonuses: &[Vec<(usize, i64)>], drawn: &[(u32, i64)]) -> Result<BTreeMap<String, i64>, String> {
+    let with = |more: Vec<(usize, i64)>| Ok::<_, String>(compose(content, design, &[bonuses, &[more]].concat())?.stats);
+    let (now, doubled) = (with(Vec::new())?, with((0..STAT_COUNT).map(|at| (at, SCALE)).collect())?);
+    let mut left: Vec<(usize, i64, i64)> = Vec::new();
+    for &(at, value) in drawn {
+        let at = usize::try_from(at).map_err(|error| error.to_string())?;
+        if let (Some(&held), Some(&more)) = (now.get(at), doubled.get(at))
+            && held != value
+            && held != more
+        {
+            let share = i128::from(value - held) * i128::from(SCALE) / i128::from(more - held);
+            left.push((at, value, i64::try_from(share).unwrap_or(0)));
+        }
+    }
+    let mut found = Vec::new();
+    for tidy in [SCALE / 100, SCALE / 1_000, 1] {
+        let near = |share: i64| (share + share.signum() * tidy / 2) / tidy * tidy;
+        let stats = with(left.iter().map(|&(at, _, share)| (at, near(share))).collect())?;
+        left.retain(|&(at, value, share)| {
+            let met = tidy == 1 || stats[at] == value;
+            if met {
+                found.push((at, near(share)));
+            }
+            !met
+        });
+    }
+    let names = stat_metadata()?;
+    Ok(found.into_iter().filter_map(|(at, share)| Some((names.get(at)?.0.to_owned(), share))).collect())
 }
 
 pub fn support_need(content: &Content, rules: &Rules, design: &Design, kind: &UnitType) -> Result<i64, String> {

@@ -136,6 +136,21 @@ fn one(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, held: &Design, width
             }
         });
     }
+    for (stat, value) in &held.apart {
+        let label = format!("{} Bonus", desk.catalogue.label(stat));
+        parts::noted_line(m, false, &label, "This design was drawn up with it.", |m| {
+            if let Some(to) = super::advanced::typed(m, id.with(("apart", stat.as_str())), &label, *value) {
+                changed(desk, place, None, |design| {
+                    design.apart.insert(stat.clone(), to);
+                });
+            }
+            if m.icon_button(id.with(("apart", stat.as_str(), "remove")), Icon::Close, &format!("Remove {label}"), false, Availability::Open).clicked() {
+                changed(desk, place, None, |design| {
+                    design.apart.remove(stat);
+                });
+            }
+        });
+    }
     designer(m, desk, place, (held, hull), id, width);
     stats(m, desk, place, held, width);
 }

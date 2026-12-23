@@ -211,11 +211,18 @@ impl super::Shell {
             }
             SimulatorEffect::TakeFleets { token, side, at, ids, branch, hour } => {
                 let reader = self.simulated_reader();
+                let Some(bench) = self.simulator.held() else {
+                    queue.push_back(AppEvent::Simulator(SimulatorEvent::Taken { token, result: Err(NOT_LOADED.into()) }));
+                    return;
+                };
                 self.pool.run_named(
                     "reading recorded fleets".into(),
                     move || {
                         let read = from_recording(reader.as_deref(), branch, |source| naval_record::side(source, hour, &ids)).flatten();
-                        let result = read.map(|held| Taken::Fleets { side, at, held: Box::new(held) });
+                        let result = read.map(|mut held| {
+                            bench.lab.settle_side(&mut held, &Default::default());
+                            Taken::Fleets { side, at, held: Box::new(held) }
+                        });
                         told(SimulatorEvent::Taken { token, result })
                     },
                     move |why| told(SimulatorEvent::Taken { token, result: Err(why) }),

@@ -144,7 +144,10 @@ impl Bonuses {
     }
 
     pub fn of_design(&self, content: &Content, design: &Design) -> Result<Vec<Vec<(usize, i64)>>, String> {
-        helped(content, design, &self.equipment.iter().collect::<Vec<_>>())
+        let mut bonuses = helped(content, design, &self.equipment.iter().collect::<Vec<_>>())?;
+        let own = design.apart.iter().map(|(stat, value)| Ok(stat_index(stat.as_bytes())?.map(|index| (index, *value))));
+        bonuses.push(own.collect::<Result<Vec<_>, String>>()?.into_iter().flatten().collect());
+        Ok(bonuses)
     }
 
     pub(crate) fn of_unit(&self, unit: &UnitType) -> StatList {
@@ -1056,6 +1059,8 @@ fn convoys(
         upgrades: BTreeMap::new(),
         maker: None,
         built_as: None,
+        apart: BTreeMap::new(),
+        drawn: Vec::new(),
     };
     let bonuses = held.nations.first().map(|nation| nation_bonuses(content, nation)).unwrap_or_default();
     let composed = bonuses.of_design(content, &design).and_then(|bonuses| compose(content, &design, &bonuses)).map_err(io::Error::other)?;

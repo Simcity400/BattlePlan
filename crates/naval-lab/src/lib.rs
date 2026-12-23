@@ -16,7 +16,8 @@ use engine_executable::executable_tables::{self, Tables};
 use game_naval::factors::Factor;
 use naval_loadout::assemble::nation_bonuses;
 use naval_loadout::content::Content;
-use naval_setup::setup::{OWN_BONUSES, Setup};
+use naval_loadout::design::apart;
+use naval_setup::setup::{OWN_BONUSES, Setup, Side};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
@@ -30,6 +31,8 @@ pub struct Lab {
 }
 
 const LEFT_FREE: usize = 2;
+
+type Totals = BTreeMap<String, BTreeMap<String, i64>>;
 
 impl Lab {
     pub fn open(game: &Path, user: &Path, cache: &Path) -> io::Result<Self> {
@@ -54,17 +57,27 @@ impl Lab {
         Ok(Self { layers, starts, content, tables, workers })
     }
 
-    pub fn settle(&self, setup: &mut Setup, recorded: &[BTreeMap<String, BTreeMap<String, i64>>; 2]) {
+    pub fn settle(&self, setup: &mut Setup, recorded: &[Totals; 2]) {
+        for (side, recorded) in setup.sides.iter_mut().zip(recorded) {
+            self.settle_side(side, recorded);
+        }
+    }
+
+    pub fn settle_side(&self, side: &mut Side, recorded: &Totals) {
         self.scoped(|| {
-            for (side, recorded) in setup.sides.iter_mut().zip(recorded) {
-                for nation in &mut side.nations {
-                    let Some(recorded) = recorded.get(&nation.tag) else { continue };
-                    let known = nation_bonuses(&self.content, nation).total();
-                    for &factor in Factor::ALL {
-                        let left = recorded.get(factor.name()).copied().unwrap_or(0) - known[factor];
-                        if left != 0 {
-                            nation.bonuses.entry(OWN_BONUSES.to_owned()).or_default().insert(factor.name().to_owned(), left);
-                        }
+            for nation in &mut side.nations {
+                let bonuses = nation_bonuses(&self.content, nation);
+                for design in &mut nation.designs {
+                    let drawn = std::mem::take(&mut design.drawn);
+                    let held = bonuses.of_design(&self.content, design).and_then(|held| apart(&self.content, design, &held, &drawn));
+                    design.apart = held.unwrap_or_default();
+                }
+                let Some(recorded) = recorded.get(&nation.tag) else { continue };
+                let known = bonuses.total();
+                for &factor in Factor::ALL {
+                    let left = recorded.get(factor.name()).copied().unwrap_or(0) - known[factor];
+                    if left != 0 {
+                        nation.bonuses.entry(OWN_BONUSES.to_owned()).or_default().insert(factor.name().to_owned(), left);
                     }
                 }
             }

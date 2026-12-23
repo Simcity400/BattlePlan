@@ -234,6 +234,7 @@ impl<'a> Search<'a> {
         let Some(hull) = self.catalogue.hull(&design.hull) else { return };
         let Some(slot) = chance.pick(&hull.slots) else { return };
         design.built_as = None;
+        design.apart.clear();
         if !slot.required && chance.often(12) {
             design.modules.remove(&slot.key);
         } else if let Some(module) = self.module(slot, &nation.technologies, chance) {

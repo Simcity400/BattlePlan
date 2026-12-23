@@ -194,6 +194,8 @@ impl<'a> Quarters<'a> {
             upgrades: made.upgrades.iter().map(|(upgrade, &level)| (upgrade.to_ascii_lowercase(), level)).filter(|(_, level)| *level > 0).collect(),
             maker: made.maker.as_ref().map(|maker| Maker { organisation: maker.clone(), traits: BTreeSet::new() }),
             built_as: None,
+            apart: BTreeMap::new(),
+            drawn: Vec::new(),
         }
     }
 
@@ -219,7 +221,7 @@ impl<'a> Quarters<'a> {
             notes.insert(format!("These files hold no {name} design for the {standard} hull, so its ships use the standard one"));
         }
         match planes::default_modules(self.content, hull) {
-            Ok(modules) => Ok(Some(Design { name, hull: lower(&hull.name), modules, upgrades: BTreeMap::new(), maker: None, built_as: None })),
+            Ok(modules) => Ok(Some(Design { name, hull: lower(&hull.name), modules, upgrades: BTreeMap::new(), maker: None, built_as: None, apart: BTreeMap::new(), drawn: Vec::new() })),
             Err(why) => {
                 notes.insert(format!("{name}: {why}"));
                 Ok(None)

@@ -113,7 +113,7 @@ impl Shelves<'_> {
             let (technology, year) = self.tree.source(&hull);
             let name = self.wording.name(&hull);
             let modules = default_modules(content, equipment)?;
-            let default = Design { name: name.clone(), hull: hull.clone(), modules, upgrades: BTreeMap::new(), maker: None, built_as: None };
+            let default = Design { name: name.clone(), hull: hull.clone(), modules, upgrades: BTreeMap::new(), maker: None, built_as: None, apart: BTreeMap::new(), drawn: Vec::new() };
             let unit = match design::unit(content, &default) {
                 Ok(unit) => unit,
                 Err(why) => {
