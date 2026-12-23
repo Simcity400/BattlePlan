@@ -225,12 +225,6 @@ pub mod winter {
         pub fn changed_pages(&self, previous: &Self) -> Vec<usize> {
             self.0.changed_pages_by(&previous.0, same)
         }
-        pub fn changed_page_indices<'a>(
-            &'a self,
-            previous: &'a Self,
-        ) -> impl Iterator<Item = usize> + 'a {
-            self.0.changed_page_indices_by(&previous.0, same)
-        }
     }
     impl std::ops::Deref for SnowFactors {
         type Target = Paged<Option<f32>>;

@@ -65,7 +65,6 @@ impl super::Viewer {
     pub(crate) fn ctrl_click(
         &mut self,
         document: &crate::document::Document,
-        frame: Option<&DecodedFrame>,
         ours: Option<u32>,
         province: u32,
         shift: bool,
@@ -81,7 +80,7 @@ impl super::Viewer {
         let kind = document.content.counters.kinds.get(&province).copied();
         let head = super::head_rows::head(super::live_of(&self.playhead_map));
         if self.held_clicks.is_empty()
-            && let Some(read) = self.head_rows.clicks(head, frame, |frame| ctrl_click_target(frame, &mode, province, kind, ours))
+            && let Some(read) = self.head_rows.clicks(head, |frame| ctrl_click_target(frame, &mode, province, kind, ours))
         {
             match read {
                 Err(why) => self.overlay_loading.push(format!("the Ctrl+click's country: {why}")),
@@ -91,7 +90,7 @@ impl super::Viewer {
             return true;
         }
         let ground = !(shift && !(self.unit_selection.units().is_empty() && self.fleet_selection.fleets().is_empty() && self.air_selection.wings().is_empty()));
-        self.click(document, super::held_clicks::Click::Observe { viewer: ours, province, mode, ground, shift }, frame, ctx);
+        self.click(document, super::held_clicks::Click::Observe { viewer: ours, province, mode, ground, shift }, ctx);
         true
     }
 

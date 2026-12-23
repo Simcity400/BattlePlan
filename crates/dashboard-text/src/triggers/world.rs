@@ -41,7 +41,7 @@ pub(crate) fn variable_values() -> Option<VariableValues> {
     VARIABLE_VALUES.with(|read| read.borrow().clone())
 }
 
-pub fn with_variable_values<T>(read: Option<VariableValues>, work: impl FnOnce() -> T) -> T {
+pub(crate) fn with_variable_values<T>(read: Option<VariableValues>, work: impl FnOnce() -> T) -> T {
     struct Restore(Option<VariableValues>);
     impl Drop for Restore {
         fn drop(&mut self) { VARIABLE_VALUES.replace(self.0.take()); }
@@ -74,7 +74,7 @@ impl std::ops::Deref for TemplateRef<'_> {
     }
 }
 
-pub struct PreparedOperand<'a, T> {
+pub(crate) struct PreparedOperand<'a, T> {
     value: OnceLock<T>,
     load: Option<OperandLoader<'a, T>>,
 }
@@ -111,12 +111,12 @@ impl<T> std::ops::Deref for PreparedOperand<'_, T> {
     }
 }
 
-pub(crate) type AuthoredStates<'a> = (
+pub type AuthoredStates<'a> = (
     &'a BTreeMap<u32, Vec<u32>>,
     &'a BTreeSet<u32>,
     Result<(), &'a str>,
 );
-pub(crate) trait PreparedContent: Send + Sync {
+pub trait PreparedContent: Send + Sync {
     fn country_tags(&self) -> Result<&TagIndex, &str>;
     fn ideas(&self) -> Result<&content_reader_politics::ideas::IdeaContent, &str>;
     fn mio_traits(&self) -> Result<&content_reader_military::mio_traits::Catalog, &str>;
@@ -708,15 +708,15 @@ pub struct World<'a> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ProjectScope {
+pub(crate) enum ProjectScope {
     Owner(u32),
     Country(u32),
 }
 
-pub type ProjectReads<'a> = &'a (dyn Fn(ProjectScope) -> Arc<AcceptedProjects> + Sync);
+pub(crate) type ProjectReads<'a> = &'a (dyn Fn(ProjectScope) -> Arc<AcceptedProjects> + Sync);
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct AcceptedProjects {
+pub(crate) struct AcceptedProjects {
     pub rows: BTreeMap<(u32, u32), replay_data::rows::ProjectRow>,
     pub owners: BTreeSet<u32>,
     pub slots: BTreeSet<u32>,
@@ -804,7 +804,7 @@ struct Placed {
     bodies: Vec<(PlacedFile, usize)>,
 }
 
-pub struct RoleVisible<'a>(RoleBody<'a>);
+pub(crate) struct RoleVisible<'a>(RoleBody<'a>);
 
 enum RoleBody<'a> {
     Content(&'a content_reader_script::triggers::Triggers),
@@ -890,7 +890,7 @@ impl LeaderRoles {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RecordedTemplate {
+pub(crate) struct RecordedTemplate {
     pub tag: u32,
     pub file: Vec<u8>,
     pub line: i32,
@@ -907,7 +907,7 @@ fn recorded_template(character: &CharacterRow) -> Option<RecordedTemplate> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LeaderVisibility {
+pub(crate) enum LeaderVisibility {
     Decided(Eval),
     Unconditioned,
     Conditioned(usize),
@@ -1747,7 +1747,7 @@ impl<'a> World<'a> {
         }
     }
 
-    pub fn with_accepted_projects(mut self, accepted: Option<ProjectReads<'a>>) -> Self {
+    pub(crate) fn with_accepted_projects(mut self, accepted: Option<ProjectReads<'a>>) -> Self {
         self.accepted_projects = accepted;
         self
     }

@@ -23,7 +23,7 @@ use crate::{CHILDREN, cells, form_name};
 
 mod feed;
 mod sifted;
-pub use feed::{feed_page, feed_page_cached};
+pub use feed::feed_page_cached;
 pub use sifted::sifted_page;
 
 pub const FILTER_NOT_STORED: &str = "log filter not stored";
@@ -972,10 +972,6 @@ fn births_extend(prev: &[(Stretch, Range<u64>)], next: &[(Stretch, Range<u64>)])
         }
     }
     Some(added)
-}
-
-pub fn page_with_cursor(reader: &Reader, line: &Line, generation: &Generation, form: &LogForm, hour: i32, ask: &Ask, prev: Option<&LogCursor>) -> Result<LogCursor, Refusal> {
-    page_with_cursor_shallow(reader, line, generation, form, hour, ask, prev, true)
 }
 
 fn check_companion_amended(

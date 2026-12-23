@@ -31,17 +31,6 @@ pub fn progress_figures_fixed5(progress: Option<(i64, Option<i64>)>, total_fixed
     }
 }
 
-pub fn progress_figures(progress: Option<(i64, Option<i64>)>, total_days: Option<f64>, paused: bool) -> ProgressFigures {
-    let total_fixed5 = total_days.and_then(|days| {
-        if !days.is_finite() || days <= 0.0 {
-            return None;
-        }
-        let scaled = (days * FIXED as f64).round();
-        (scaled.is_finite() && scaled > 0.0 && scaled <= i64::MAX as f64).then_some(scaled as i64)
-    });
-    progress_figures_fixed5(progress, total_fixed5, paused)
-}
-
 pub fn current_day(elapsed_days: u32, total_fixed5: i64) -> u32 {
     let ceil_total = if total_fixed5 <= 0 {
         1

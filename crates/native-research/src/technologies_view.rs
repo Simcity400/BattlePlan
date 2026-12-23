@@ -14,12 +14,12 @@ use crate::active_research_view::FOLDERS_OPTION;
 use crate::history::{TECHNOLOGIES, lane_slot_index, run_tech_id, spot, Spot};
 use crate::research_view::{CHOOSE, COMPLETED, IN_PROGRESS, Journal, NO_HOLDERS, NOT_HISTORY, PROGRESS_FORMAT, PROGRESS_UNREAD, clip_run_to_stints, day, first_observed, live_slots_for, replay_gains, resolve_viewer, tech_folders_map};
 
-pub const RESEARCHING: &str = "Researching";
+pub(crate) const RESEARCHING: &str = "Researching";
 const COMPLETED_WORD: &str = "Completed";
 const RESEARCHING_GROUP: &str = "researching";
 const COMPLETED_GROUP: &str = "completed";
 pub const BETWEEN_READS: &str = "The day this research began or was completed was not recorded exactly";
-pub const BEFORE_RECORDING: &str = "Before recording";
+pub(crate) const BEFORE_RECORDING: &str = "Before recording";
 const NO_OUTCOME: &str = "No outcome";
 const EMPTY: &str = "No Research Yet";
 const OPTIONS: &[OptionSpec] = &[COUNTRY, FOLDERS_OPTION];
@@ -207,7 +207,7 @@ fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid
     Ok(())
 }
 
-pub static TECHNOLOGIES_VIEW: View = View {
+pub(crate) static TECHNOLOGIES_VIEW: View = View {
     kind: "research",
     view: "technologies",
     title: "Research History",

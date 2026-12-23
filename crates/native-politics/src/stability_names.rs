@@ -1,7 +1,8 @@
+use crate::feed::partial;
 use dataset::Names;
 use dataset::definitions::{Definitions, IdeaName, IdeaNameQuery};
 use dataset::rows::reason;
-use widget_data::{Bound, Text, TextValue};
+use widget_data::{Text, TextValue};
 
 pub const IDEA: u8 = 1;
 pub const COUNTRY_LEADER: u8 = 2;
@@ -21,20 +22,20 @@ pub const REFUSED_LABEL: u8 = 13;
 pub const STABILITY: u8 = 0;
 pub const WAR_SUPPORT: u8 = 1;
 
-pub const SPIRIT_PREFIX: &str = "National spirit";
-pub const LEADER_PREFIX: &str = "Country leader";
-pub const IDEOLOGY_PREFIX: &str = "Ideology";
-pub const CLAMP_LABEL: &str = "Range Limit";
-pub const REMAINDER_LABEL: &str = "Other";
-pub const TOTAL_LABEL: &str = "Total";
+pub(crate) const SPIRIT_PREFIX: &str = "National spirit";
+pub(crate) const LEADER_PREFIX: &str = "Country leader";
+pub(crate) const IDEOLOGY_PREFIX: &str = "Ideology";
+pub(crate) const CLAMP_LABEL: &str = "Range Limit";
+pub(crate) const REMAINDER_LABEL: &str = "Other";
+pub(crate) const TOTAL_LABEL: &str = "Total";
 const SPIRIT_KIND: &str = "national_spirit";
 
-pub const UNREADABLE_LABEL: &str = "The game's label for this line could not be read as text when it was recorded";
-pub const LEADER_UNRECORDED: &str = "The country leader's character was not recorded";
-pub const ADVISOR_UNNAMED: &str = "The character in this advisor seat was not found in the recording, so the idea's game name is shown";
-pub const SCRIPTED_NAME: &str = "This idea's name is made by the game's scripts, which are not read here, so its game name is shown";
+pub(crate) const UNREADABLE_LABEL: &str = "The game's label for this line could not be read as text when it was recorded";
+pub(crate) const LEADER_UNRECORDED: &str = "The country leader's character was not recorded";
+pub(crate) const ADVISOR_UNNAMED: &str = "The character in this advisor seat was not found in the recording, so the idea's game name is shown";
+pub(crate) const SCRIPTED_NAME: &str = "This idea's name is made by the game's scripts, which are not read here, so its game name is shown";
 pub const NOT_UTF8: &str = "This name could not be read from the recording";
-pub const UNKNOWN_KIND: &str = "The line's kind is not one the old app named";
+pub(crate) const UNKNOWN_KIND: &str = "The line's kind is not one the old app named";
 
 const TERMS: [&[(&str, &str)]; 2] = [
     &[("base", "Base value"), ("popularity", "Party popularity"), ("war", "At war"), ("propaganda", "Enemy propaganda"), ("coastalProtection", "Coastal protection"), ("stabilityFactor", "Modifiers")],
@@ -71,13 +72,6 @@ fn known(text: &str) -> TextValue {
     Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason(NOT_UTF8)), TextValue::Known)
 }
 
-fn partial(text: &str, why: &str) -> TextValue {
-    match Text::new(text) {
-        Ok(text) => TextValue::Partial { text, reason: reason(why), bound: Bound::Partial },
-        Err(_) => TextValue::NotRecorded(reason(why)),
-    }
-}
-
 pub fn localised(names: &Names, key: &str) -> TextValue {
     names.text(key)
 }
@@ -89,7 +83,7 @@ fn spelled(bytes: Option<&[u8]>) -> Result<Option<&str>, &'static str> {
     }
 }
 
-pub fn term_label(measure: u8, term: &str) -> TextValue {
+pub(crate) fn term_label(measure: u8, term: &str) -> TextValue {
     TERMS[usize::from(measure.min(WAR_SUPPORT))].iter().find(|(id, _)| *id == term).map_or_else(|| known(term), |(_, label)| known(label))
 }
 
@@ -107,7 +101,7 @@ pub fn line_kind(kind: u8) -> &'static str {
     }
 }
 
-pub fn part_id(key: &Key<'_>) -> String {
+pub(crate) fn part_id(key: &Key<'_>) -> String {
     let identity = String::from_utf8_lossy(key.identity);
     match key.kind {
         TERM => format!("term:{identity}"),

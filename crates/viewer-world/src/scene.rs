@@ -889,7 +889,7 @@ impl PrebuiltScene {
             hand_over(scene.map(|scene| Self { trains, ..scene }));
         });
         if let Some(make) = make_trains {
-            crate::late_work::wait_while_held();
+            work.wait_while_held();
             make();
         }
     }
@@ -1202,7 +1202,7 @@ impl PrebuiltScene {
         })
     }
 
-    pub fn build_borders(
+    pub(crate) fn build_borders(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         samples: u32,
@@ -1615,7 +1615,7 @@ impl Scene {
         Ok(self.weather(device, queue, assets)?.set_prepared(prepared, continuity))
     }
 
-    pub fn warm_trains(
+    pub(crate) fn warm_trains(
         &mut self,
         assets: &Arc<viewer_rail::trains::TrainAssets>,
     ) -> io::Result<()> {
@@ -1630,7 +1630,7 @@ impl Scene {
         Ok(())
     }
 
-    pub fn warm_aircraft(
+    pub(crate) fn warm_aircraft(
         &mut self,
         assets: &Arc<viewer_aircraft::aircraft::AircraftAssets>,
     ) -> io::Result<()> {
@@ -1647,11 +1647,7 @@ impl Scene {
         Ok(())
     }
 
-    pub fn unit_gates(&self) -> Option<UnitGates> {
-        self.unit_gates
-    }
-
-    pub fn warm_unit_models(
+    pub(crate) fn warm_unit_models(
         &mut self,
         assets: ModelSet<'_>,
     ) -> io::Result<()> {
@@ -1665,7 +1661,7 @@ impl Scene {
         Ok(())
     }
 
-    pub fn warm_map_buildings(
+    pub(crate) fn warm_map_buildings(
         &mut self,
         assets: &MapBuildingAssets,
     ) -> io::Result<()> {
@@ -1676,7 +1672,7 @@ impl Scene {
         Ok(())
     }
 
-    pub fn warm_bridges(
+    pub(crate) fn warm_bridges(
         &mut self,
         bridges: &Bridges,
     ) -> io::Result<()> {
@@ -1687,7 +1683,7 @@ impl Scene {
         Ok(())
     }
 
-    pub fn warm_railways(
+    pub(crate) fn warm_railways(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -1705,7 +1701,7 @@ impl Scene {
         Ok(())
     }
 
-    pub fn warm_orders(
+    pub(crate) fn warm_orders(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -1784,21 +1780,21 @@ impl Scene {
         });
     }
 
-    pub fn set_air_ranges(&mut self, field: &viewer_aircraft::radar_symbols::Field) {
+    pub(crate) fn set_air_ranges(&mut self, field: &viewer_aircraft::radar_symbols::Field) {
         if let Some(pass) = &mut self.air_ranges {
             pass.set(field);
             pass.shown = true;
         }
     }
 
-    pub fn set_air_transfers(&mut self, field: &viewer_aircraft::radar_symbols::Field) {
+    pub(crate) fn set_air_transfers(&mut self, field: &viewer_aircraft::radar_symbols::Field) {
         if let Some(pass) = &mut self.air_transfers {
             pass.set(field);
             pass.shown = true;
         }
     }
 
-    pub fn set_radar(
+    pub(crate) fn set_radar(
         &mut self,
         field: &viewer_aircraft::radar_symbols::Field,
         shown: bool,
@@ -1811,7 +1807,7 @@ impl Scene {
         }
     }
 
-    pub fn warm_weather(
+    pub(crate) fn warm_weather(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -2005,7 +2001,7 @@ impl Scene {
         self.unit_history.advance_schedule(camera, size);
     }
 
-    pub fn cut_province_frame(&mut self, animation_time: f32) {
+    pub(crate) fn cut_province_frame(&mut self, animation_time: f32) {
         self.restore_province_frame();
         self.province_frame = self.unit_history.take_province_frame(animation_time);
     }
@@ -2016,11 +2012,11 @@ impl Scene {
         }
     }
 
-    pub fn set_raid_units(&mut self, raids: Vec<(usize, viewer_models::ModelInstance)>) {
+    pub(crate) fn set_raid_units(&mut self, raids: Vec<(usize, viewer_models::ModelInstance)>) {
         self.unit_history.set_raids(raids);
     }
 
-    pub fn set_player(
+    pub(crate) fn set_player(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -2104,7 +2100,7 @@ impl Scene {
             .map(drop)
     }
 
-    pub fn set_order_parts(
+    pub(crate) fn set_order_parts(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -2309,7 +2305,7 @@ impl Scene {
         Ok(())
     }
 
-    pub fn warm_added_sprawl(&mut self, device: &wgpu::Device) -> io::Result<()> {
+    pub(crate) fn warm_added_sprawl(&mut self, device: &wgpu::Device) -> io::Result<()> {
         if let Some(pass) = &mut self.sprawl {
             pass.warm_added(device, self.map_size, self.graphics.samples)?;
         }
@@ -3177,7 +3173,7 @@ impl Scene {
         !self.faction_highlight_regions.is_empty() || self.selection_outlined
     }
 
-    pub fn set_faction_highlight(
+    pub(crate) fn set_faction_highlight(
         &mut self,
         device: &wgpu::Device,
         plan: &FactionHighlight,
@@ -5511,7 +5507,7 @@ impl Scene {
         self.shadow.drawn()
     }
 
-    pub fn shadow_screen(&self) -> Option<viewer_gpu::shadow::Screen> {
+    pub(crate) fn shadow_screen(&self) -> Option<viewer_gpu::shadow::Screen> {
         self.shadow.screen()
     }
 
@@ -5846,7 +5842,7 @@ fn replace(
     Ok(true)
 }
 
-pub fn step_rail_fade(
+pub(crate) fn step_rail_fade(
     rail_fade: &mut viewer_rail::railways::RailFade,
     camera: &Camera,
     has_railways: bool,

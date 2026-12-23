@@ -34,7 +34,7 @@ pub trait CursorFacts {
     fn reveal_skip(&self, unit: &CommonUnit<'_>) -> Fact<bool>;
 }
 
-pub const TASK_FORCE_ENTRY_UNRECORDED: &str = "order cursor: a task force's province-entry inputs (fleet base, mission, navy range and theatres) are not recorded";
+pub(crate) const TASK_FORCE_ENTRY_UNRECORDED: &str = "order cursor: a task force's province-entry inputs (fleet base, mission, navy range and theatres) are not recorded";
 
 impl<W: CommonMoveWorld + ?Sized> Mover<'_, W> {
     pub fn order_cursor(

@@ -107,33 +107,13 @@ impl Definitions {
         Self::absent("the session's game facts are not packed yet")
     }
 
-    pub fn read_none() -> Self {
+    pub(crate) fn read_none() -> Self {
         Self::absent(UNDECLARED)
-    }
-
-    pub fn with_areas(mut self, areas: Result<Vec<i64>, String>) -> Self {
-        self.areas = areas;
-        self
     }
 
     pub fn with_define(mut self, define: Define, value: Result<i64, String>) -> Self {
         self.defines.retain(|(held, _)| (held.section, held.name) != (define.section, define.name));
         self.defines.push((define, value));
-        self
-    }
-
-    pub fn with_needs(mut self, needs: Result<SubUnitNeeds, String>) -> Self {
-        self.needs = needs;
-        self
-    }
-
-    pub fn with_regions(mut self, regions: Result<ProvinceRegions, String>) -> Self {
-        self.regions = regions;
-        self
-    }
-
-    pub fn with_temperature(mut self, temperature: Result<Arc<TemperatureContent>, String>) -> Self {
-        self.temperature = temperature;
         self
     }
 

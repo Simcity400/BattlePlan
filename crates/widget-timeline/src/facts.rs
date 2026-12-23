@@ -9,7 +9,7 @@ use widget_core::{Art, Formatted, Look, Shown, TextValue};
 
 use crate::model::{Gap, Kind, L, Opens, R, RUNS, SHAPES, SINCES, Shape, Since, TONES, TimelineModel, TimelineSpec, Tone, UNTILS, Until, kind_of, opens_of, pick, run_id};
 
-pub const STARTED_BY: &str = "It was first seen after a recording gap, so it started during the gap.";
+pub(crate) const STARTED_BY: &str = "It was first seen after a recording gap, so it started during the gap.";
 pub const ENDED_UNSEEN: &str = "It was last seen here, so it ended during the recording gap that follows.";
 pub const ONGOING: &str = "Ongoing";
 pub const NAME: &str = "Name";
@@ -23,7 +23,7 @@ pub const ON: &str = "On";
 pub const STATUS: &str = "Status";
 pub const SINCE: &str = "Since";
 pub const DURATION: &str = "Duration";
-pub const FACT_DETAIL: &str = "detail";
+pub(crate) const FACT_DETAIL: &str = "detail";
 
 fn fixed(text: &'static str) -> Reason {
     Reason::new(text).expect("a fixed reason")
@@ -134,7 +134,7 @@ impl LaneFacts<'_> {
         out.join(", ")
     }
 
-    pub fn names_day(&self, hour: i32) -> bool {
+    pub(crate) fn names_day(&self, hour: i32) -> bool {
         self.sub_days.iter().flatten().any(|&day| widget_core::date::same_day(day, hour))
     }
 
@@ -187,7 +187,7 @@ pub fn gap(g: &Gap, hour: i32) -> GapFacts<'_> {
     GapFacts { first: g.first, last: g.last.unwrap_or(hour).min(hour), open: g.last.is_none(), kind: g.kind, reason: &g.reason }
 }
 
-pub fn gaps_over(spec: &TimelineSpec, hour: i32, from: i32, to: i32) -> impl Iterator<Item = GapFacts<'_>> {
+pub(crate) fn gaps_over(spec: &TimelineSpec, hour: i32, from: i32, to: i32) -> impl Iterator<Item = GapFacts<'_>> {
     spec.gaps.iter().filter(|g| g.kind.is_gap()).map(move |g| gap(g, hour)).filter(move |g| g.first <= to && g.last >= from)
 }
 
@@ -273,19 +273,19 @@ fn in_part(t: &TextValue) -> bool {
     matches!(t, TextValue::Partial { .. })
 }
 
-pub fn fact_row(label: &str, t: &TextValue) -> TipRow {
+pub(crate) fn fact_row(label: &str, t: &TextValue) -> TipRow {
     let f = said(t, label);
     TipRow::new(label, if f.look == Look::Figure && !in_part(t) { TipValue::Text(f.drawn) } else { TipValue::of(&f) })
 }
 
-pub fn span_said(start: i32, last: Option<i32>) -> String {
+pub(crate) fn span_said(start: i32, last: Option<i32>) -> String {
     match last {
         Some(last) => format_date_range(start, last),
         None => format!("{SINCE} {}", format_day(start)),
     }
 }
 
-pub fn blank_said(status: &TextValue, (first, end): (i32, i32), hour: i32) -> String {
+pub(crate) fn blank_said(status: &TextValue, (first, end): (i32, i32), hour: i32) -> String {
     let span = span_said(first, (end <= hour).then(|| end.saturating_sub(1)));
     format!("{} \u{b7} {span}", said(status, STATUS).drawn)
 }
@@ -309,11 +309,11 @@ impl RunFacts<'_> {
         }
     }
 
-    pub fn start_shown(&self) -> Shown {
+    pub(crate) fn start_shown(&self) -> Shown {
         shown_of(&self.began())
     }
 
-    pub fn end_shown(&self) -> Shown {
+    pub(crate) fn end_shown(&self) -> Shown {
         shown_of(&self.ended())
     }
 
@@ -331,7 +331,7 @@ impl RunFacts<'_> {
         })
     }
 
-    pub fn label_said(&self) -> Option<Formatted> {
+    pub(crate) fn label_said(&self) -> Option<Formatted> {
         self.label.map(|l| said(l, LABEL))
     }
 

@@ -43,7 +43,7 @@ pub fn naval_base_frame(known: bool, foreign: bool, disclosed: bool, ships: bool
 
 pub use replay_derive::naval_repairs::country_list_contains;
 
-pub fn naval_base_ships(
+pub(crate) fn naval_base_ships(
     roster: &[u64],
     detail: impl FnOnce() -> Option<u8>,
     byte: impl Fn(u64) -> Option<u16>,
@@ -938,7 +938,7 @@ impl BaseIcons {
 
 const PROVINCE_STATUS: u32 = 1;
 
-pub fn air_base_hidden(map: &MapData, anchor: [f32; 3], vision: &Vision) -> bool {
+pub(crate) fn air_base_hidden(map: &MapData, anchor: [f32; 3], vision: &Vision) -> bool {
     let province = province_at(map, anchor);
     let controller = province.and_then(|province| vision.province_controller(province));
     matches!((province, controller), (Some(province), Some(controller)) if vision.sees_air_base(province, controller) == Some(false))
@@ -972,12 +972,12 @@ pub fn site_kind(kind: i32) -> usize {
     }
 }
 
-pub fn site_icon_states(frame: &DecodedFrame) -> io::Result<([BTreeSet<u32>; 3], bool)> {
+pub(crate) fn site_icon_states(frame: &DecodedFrame) -> io::Result<([BTreeSet<u32>; 3], bool)> {
     let bases = rows::<tables::AirBases>(frame)?;
     Ok((site_states_of(bases.rows().iter().map(|base| (base.state, base.kind))), bases.is_complete()))
 }
 
-pub fn site_states_of(bases: impl IntoIterator<Item = (Option<u32>, i32)>) -> [BTreeSet<u32>; 3] {
+pub(crate) fn site_states_of(bases: impl IntoIterator<Item = (Option<u32>, i32)>) -> [BTreeSet<u32>; 3] {
     let mut states: [BTreeSet<u32>; 3] = Default::default();
     for (state, kind) in bases {
         if let Some(state) = state {
@@ -1044,12 +1044,12 @@ pub fn strategic_locations(frame: &DecodedFrame) -> io::Result<StrategicLocation
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct RadarStates {
+pub(crate) struct RadarStates {
     pub shown: BTreeSet<u32>,
     pub notes: Vec<String>,
 }
 
-pub fn radar_states(frame: &DecodedFrame, ours: u32) -> io::Result<RadarStates> {
+pub(crate) fn radar_states(frame: &DecodedFrame, ours: u32) -> io::Result<RadarStates> {
     let coverage = rows::<tables::RadarCoverage>(frame)?;
     let held = match &coverage {
         Available::Unavailable { reason } => return Ok(radar_of(&RadarInputs { coverage: Err(reason), ..RadarInputs::empty(ours) })),
@@ -1078,7 +1078,7 @@ pub fn radar_states(frame: &DecodedFrame, ours: u32) -> io::Result<RadarStates> 
     }))
 }
 
-pub struct RadarInputs<'a> {
+pub(crate) struct RadarInputs<'a> {
     pub coverage: Result<(&'a [(u32, Option<u32>)], bool), &'a str>,
     pub link: &'a dyn Fn(u32) -> Option<u32>,
     pub members: &'a [(u32, u64)],
@@ -1094,7 +1094,7 @@ impl RadarInputs<'_> {
     }
 }
 
-pub fn radar_of(inputs: &RadarInputs<'_>) -> RadarStates {
+pub(crate) fn radar_of(inputs: &RadarInputs<'_>) -> RadarStates {
     let (groups, complete) = match inputs.coverage {
         Err(reason) => return RadarStates { shown: BTreeSet::new(), notes: radar_notes_of(Err(reason), 0, 0, &[]) },
         Ok(coverage) => coverage,
@@ -1268,7 +1268,7 @@ pub struct BaseValues {
     pub site_bases: Shards<(u32, i32), Vec<u64>>,
 }
 
-pub fn site_bases_of(bases: impl IntoIterator<Item = (u64, Option<u32>, i32)>) -> BTreeMap<(u32, i32), Vec<u64>> {
+pub(crate) fn site_bases_of(bases: impl IntoIterator<Item = (u64, Option<u32>, i32)>) -> BTreeMap<(u32, i32), Vec<u64>> {
     let mut out = BTreeMap::<_, Vec<_>>::new();
     for (id, state, kind) in bases {
         if let Some(state) = state {
@@ -1789,7 +1789,7 @@ pub struct AirBaseCount {
     pub foreign: Option<bool>,
 }
 
-pub fn air_base_frame(count: &AirBaseCount, detail: Option<bool>) -> u32 {
+pub(crate) fn air_base_frame(count: &AirBaseCount, detail: Option<bool>) -> u32 {
     let badge = match (count.shown, count.stationed, count.occupied, detail) {
         (true, Some(stationed), _, _) => stationed,
         (true, None, _, _) => false,
@@ -1808,7 +1808,7 @@ pub fn air_base_frame(count: &AirBaseCount, detail: Option<bool>) -> u32 {
         }
 }
 
-pub fn site_frame(count: &AirBaseCount) -> i32 {
+pub(crate) fn site_frame(count: &AirBaseCount) -> i32 {
     if !count.shown {
         3
     } else if count.occupied.unwrap_or(count.planes > 0) {
@@ -1818,7 +1818,7 @@ pub fn site_frame(count: &AirBaseCount) -> i32 {
     }
 }
 
-pub fn wings_per_site(
+pub(crate) fn wings_per_site(
     frame: &DecodedFrame,
     vision: &Vision,
 ) -> io::Result<BTreeMap<(u32, usize), AirBaseCount>> {
@@ -1860,7 +1860,7 @@ pub fn wings_per_site(
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct WingFields {
+pub(crate) struct WingFields {
     pub id: u64,
     pub owner: u32,
     pub country_override: i32,
@@ -1870,7 +1870,7 @@ pub struct WingFields {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct RegistrationFields {
+pub(crate) struct RegistrationFields {
     pub base: u64,
     pub slot: u32,
     pub capacity_raw: i64,
@@ -1878,14 +1878,14 @@ pub struct RegistrationFields {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct AirBaseFields {
+pub(crate) struct AirBaseFields {
     pub id: u64,
     pub state: Option<u32>,
     pub kind: i32,
     pub capacity: i32,
 }
 
-pub struct WingInputs<'a> {
+pub(crate) struct WingInputs<'a> {
     pub flags: &'a [(u32, u8)],
     pub flags_complete: bool,
     pub link: &'a dyn Fn(u32) -> Option<u32>,
@@ -1898,7 +1898,7 @@ pub struct WingInputs<'a> {
     pub ours: u32,
 }
 
-pub fn wings_of(inputs: &WingInputs<'_>) -> BTreeMap<(u32, usize), AirBaseCount> {
+pub(crate) fn wings_of(inputs: &WingInputs<'_>) -> BTreeMap<(u32, usize), AirBaseCount> {
     let mut flags: BTreeMap<u32, u8> = BTreeMap::new();
     for &(state, demilitarized) in inputs.flags {
         let flag = flags.entry(state).or_default();

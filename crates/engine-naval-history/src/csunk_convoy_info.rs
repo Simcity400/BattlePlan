@@ -1,7 +1,7 @@
 
 use engine_sites::Rva;
 pub const VTABLE_RVA: Rva = Rva(0x029f_0218);
-pub const READ_EXTENT: usize = 0x18;
+pub(crate) const READ_EXTENT: usize = 0x18;
 pub const MONTH: usize = 0x08;
 pub const CONVOYS: usize = 0x0c;
 pub const KILLER_COUNTRY: usize = 0x10;

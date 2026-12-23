@@ -493,7 +493,7 @@ fn disabled_depth() -> DepthStencilState {
     }
 }
 
-pub fn bind_depth(retained: &mut shader_scene::State) {
+pub(crate) fn bind_depth(retained: &mut shader_scene::State) {
     retained.stream.bind_depth_stencil(disabled_depth());
 }
 

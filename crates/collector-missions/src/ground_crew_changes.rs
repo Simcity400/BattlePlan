@@ -265,9 +265,6 @@ impl Hooks {
     /// `base` identifies the authenticated executable in this process. The caller owns these sites
     /// exclusively and restores the hooks and quiesces native calls before releasing code or unloading.
     pub unsafe fn new(_memory: &impl Memory, base: usize) -> Result<Self, String> {
-        if !cfg!(feature = "mission_changes") {
-            return Ok(Self { hooks: Vec::new() });
-        }
         let sites = [
             (
                 native::GROUND_CREWS_ENABLE_RVA,

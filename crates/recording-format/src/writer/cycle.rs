@@ -26,9 +26,9 @@ pub const PENDING: &str = "format.pending";
 
 pub const STOPPED: &str = "a cycle stopped before it was installed";
 
-pub const WINDOW_A_THREAD: usize = 4;
+pub(crate) const WINDOW_A_THREAD: usize = 4;
 
-pub const FREEZE_BLOCK: usize = 16 << 10;
+pub(crate) const FREEZE_BLOCK: usize = 16 << 10;
 
 const TAG: u64 = 1 << 62;
 
@@ -838,7 +838,6 @@ fn pipeline<T: Send, R: Send>(threads: usize, items: Vec<T>, work: impl Fn(T) ->
         for _ in 0..threads {
             let tell = tell.clone();
             scope.spawn(move || {
-                let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("compaction"), engine_allocation::labels::Kind::Seal);
                 loop {
                     let at = {
                         let mut held = lock();
@@ -2177,7 +2176,6 @@ impl<S: Sink> FileWriter<S> {
     }
 
     pub fn install(&mut self, mut image: Image) -> io::Result<Option<Revision>> {
-        let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("compaction"), engine_allocation::labels::Kind::Seal);
         let (from, dead) = (image.from, image.snapshot.length);
         if !self.at_rest() || self.sink.len() < dead || self.revision < image.snapshot.number {
             return Ok(None);
@@ -2398,7 +2396,6 @@ impl<S: Sink> FileWriter<S> {
     }
 
     pub fn settle(&mut self, chains: &[&str], floor: u64) -> io::Result<Option<Revision>> {
-        let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("compaction"), engine_allocation::labels::Kind::Seal);
         let settled = self.settled()?;
         let Some(moving) = settled.moving else { return Ok(None) };
         if moving.from < floor || !self.at_rest() || self.named_extent(PENDING).is_some() {

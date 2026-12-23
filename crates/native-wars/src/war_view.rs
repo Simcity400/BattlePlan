@@ -31,7 +31,7 @@ pub const INPUTS: [Input; 9] = [
     Input { table: TableId::LocalPlayer, columns: &["country", "observer_country"], keyed: false },
 ];
 
-pub const CELL_NOT_RECORDED: &str = "Not recorded because part of this war was not recorded";
+pub(crate) const CELL_NOT_RECORDED: &str = "Not recorded because part of this war was not recorded";
 
 #[derive(Clone, Copy)]
 struct Fields {
@@ -75,7 +75,7 @@ impl Fields {
 
 pub type RelationKey = (u32, u32, u32, u32, i32);
 
-pub fn relation_key(a: (u32, u32), b: (u32, u32), start: i32) -> RelationKey {
+pub(crate) fn relation_key(a: (u32, u32), b: (u32, u32), start: i32) -> RelationKey {
     let (first, second) = if a < b { (a, b) } else { (b, a) };
     (first.0, first.1, second.0, second.1, start)
 }

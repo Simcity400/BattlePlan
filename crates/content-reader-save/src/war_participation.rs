@@ -27,7 +27,7 @@ pub struct DeliveryHistory {
     pub industry_received: i64,
     pub fuel_received: i64,
 }
-pub fn parse_delivery_history(
+pub(crate) fn parse_delivery_history(
     owner: &[u8],
     target: &[u8],
     items: &[Item],

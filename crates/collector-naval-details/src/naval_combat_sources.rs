@@ -247,8 +247,7 @@ impl Captured {
     ) -> cprovince::DirectCombatsWalk {
         let home = self
             .home
-            .clone()
-            .filter(|_| province_combat_changes::CARRY);
+            .clone();
         let (Some(home), Some(changes)) = (home, changes) else {
             return cprovince::walk_direct_combats(
                 memory,

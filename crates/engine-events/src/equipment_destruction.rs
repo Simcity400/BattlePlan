@@ -92,7 +92,7 @@ pub const RETURN: Site = Site {
     rva: Rva(0x1ed0e8),
 };
 pub const RETURN_TARGET: Rva = Rva(0xed1b60);
-pub const DIVISION_FREE: Site = Site {
+pub(crate) const DIVISION_FREE: Site = Site {
     id: SiteId::DivisionFree,
     kind: SiteKind::Entry,
     name: "division_equipment_discard",
@@ -104,13 +104,13 @@ pub const QUEUE: Site = Site {
     name: "division_deletion_queue_scope",
     rva: Rva(0x1ed9b0),
 };
-pub const PARADROP: Site = Site {
+pub(crate) const PARADROP: Site = Site {
     id: SiteId::Paradrop,
     kind: SiteKind::Entry,
     name: "paradrop_disruption",
     rva: Rva(0xce7310),
 };
-pub const VOLUNTEER_TRANSFER: Site = Site {
+pub(crate) const VOLUNTEER_TRANSFER: Site = Site {
     id: SiteId::VolunteerTransfer,
     kind: SiteKind::Call {
         target: TRANSFER_TARGET,
@@ -118,7 +118,7 @@ pub const VOLUNTEER_TRANSFER: Site = Site {
     name: "volunteer_roster_transfer_tap",
     rva: Rva(0x15be8c3),
 };
-pub const EXILE_TRANSFER: Site = Site {
+pub(crate) const EXILE_TRANSFER: Site = Site {
     id: SiteId::ExileTransfer,
     kind: SiteKind::Call {
         target: TRANSFER_TARGET,
@@ -127,14 +127,14 @@ pub const EXILE_TRANSFER: Site = Site {
     rva: Rva(0x15aeb53),
 };
 pub const TRANSFER_TARGET: Rva = Rva(0x7582c0);
-pub const SET_EXILED: Site = Site {
+pub(crate) const SET_EXILED: Site = Site {
     id: SiteId::SetExiled,
     kind: SiteKind::Entry,
     name: "exile_equipment",
     rva: Rva(0xceb540),
 };
 pub const SCALE_TARGET: Rva = Rva(0x1096e40);
-pub const VOLUNTEER_RETURN_LOSS: Site = Site {
+pub(crate) const VOLUNTEER_RETURN_LOSS: Site = Site {
     id: SiteId::VolunteerReturnLoss,
     kind: SiteKind::Call {
         target: SCALE_TARGET,
@@ -142,7 +142,7 @@ pub const VOLUNTEER_RETURN_LOSS: Site = Site {
     name: "volunteer_return_equipment_tap",
     rva: Rva(0x15be600),
 };
-pub const CAPITULATION_ESCAPE_LOSS: Site = Site {
+pub(crate) const CAPITULATION_ESCAPE_LOSS: Site = Site {
     id: SiteId::CapitulationEscapeLoss,
     kind: SiteKind::Call {
         target: SCALE_TARGET,
@@ -150,7 +150,7 @@ pub const CAPITULATION_ESCAPE_LOSS: Site = Site {
     name: "capitulation_escape_equipment_tap",
     rva: Rva(0x72c3f8),
 };
-pub const SCRIPTED_EQUIPMENT_FRACTION: Site = Site {
+pub(crate) const SCRIPTED_EQUIPMENT_FRACTION: Site = Site {
     id: SiteId::ScriptedEquipmentFraction,
     kind: SiteKind::Call {
         target: SCALE_TARGET,
@@ -158,7 +158,7 @@ pub const SCRIPTED_EQUIPMENT_FRACTION: Site = Site {
     name: "scripted_division_equipment_fraction_tap",
     rva: Rva(0x4bade3),
 };
-pub const SCRIPTED_RESERVE_EQUIPMENT_FRACTION: Site = Site {
+pub(crate) const SCRIPTED_RESERVE_EQUIPMENT_FRACTION: Site = Site {
     id: SiteId::ScriptedReserveEquipmentFraction,
     kind: SiteKind::Call {
         target: SCALE_TARGET,
@@ -193,7 +193,7 @@ pub const MERGE: Site = Site {
     name: "division_merge_pools",
     rva: Rva(0x13f9fb0),
 };
-pub const HQ_RETURN: Site = Site {
+pub(crate) const HQ_RETURN: Site = Site {
     id: SiteId::HqReturn,
     kind: SiteKind::Call {
         target: RETURN_TARGET,
@@ -430,7 +430,7 @@ pub enum QueuedContext {
 pub const COMBAT_DELETION_RETURN: Rva = Rva(0x147fa46);
 pub const QUEUED_DELETE_RETURN: Rva = Rva(0x1ec994);
 pub const READ_CONTEXT_RETURN: Rva = Rva(0x25414d5);
-pub const DELETION_CAUSES: [(Rva, Cause); 15] = [
+pub(crate) const DELETION_CAUSES: [(Rva, Cause); 15] = [
     (COMBAT_DELETION_RETURN, Cause::DivisionDestroyed),
     (Rva(0x36d5e0), Cause::DivisionScripted),
     (Rva(0x36dc5e), Cause::DivisionScripted),
@@ -448,7 +448,7 @@ pub const DELETION_CAUSES: [(Rva, Cause); 15] = [
     (Rva(0x72b1c1), Cause::DivisionDeleted),
 ];
 pub const FAILED_CREATE_RETURN: Rva = Rva(0x36b420);
-pub const IGNORED_DELETIONS: [Rva; 4] = [
+pub(crate) const IGNORED_DELETIONS: [Rva; 4] = [
     Rva(0x74f24a),
     Rva(0x74f4fc),
     READ_CONTEXT_RETURN,
@@ -491,7 +491,7 @@ fn cause_of(causes: &[(Rva, Cause)], key: Option<Rva>) -> Cause {
     .unwrap_or(Cause::Unknown)
 }
 
-pub const QUEUED_DELETION_CAUSES: [(Rva, Cause); 7] = [
+pub(crate) const QUEUED_DELETION_CAUSES: [(Rva, Cause); 7] = [
     (Rva(0xce6806), Cause::DivisionOverrun),
     (Rva(0xce54a6), Cause::DivisionDeleted),
     (Rva(0xe65af8), Cause::DivisionDeleted),
@@ -602,7 +602,7 @@ pub fn land_cause(base: usize, return_address: usize) -> Cause {
     }
 }
 
-pub const AIR_CAUSES: [(Rva, Cause); 11] = [
+pub(crate) const AIR_CAUSES: [(Rva, Cause); 11] = [
     (Rva(0x11215b3), Cause::AirNuclear),
     (Rva(0xfe23c2), Cause::AirAccident),
     (Rva(0xcb8301), Cause::AirStrategic),
@@ -750,7 +750,7 @@ pub fn snapshot(
 ) -> Result<usize, &'static str> {
     snapshot_with_demand(memory, base, pool, rows, |_| ())
 }
-pub fn snapshot_with_demand(
+pub(crate) fn snapshot_with_demand(
     memory: &impl Memory,
     base: usize,
     pool: usize,
@@ -783,7 +783,7 @@ pub fn variant_amount(
 ) -> Result<i64, &'static str> {
     variant_amount_with_demand(memory, base, pool, variant, scratch, |_| ())
 }
-pub fn variant_amount_with_demand(
+pub(crate) fn variant_amount_with_demand(
     memory: &impl Memory,
     base: usize,
     pool: usize,

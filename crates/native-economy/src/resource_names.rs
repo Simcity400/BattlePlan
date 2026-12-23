@@ -7,7 +7,7 @@ use widget_data::model::{Cell, Column, RowKey};
 
 use crate::resource_defs::ResourceDefs;
 
-pub static RESOURCE_NAMES: Descriptor = Descriptor {
+pub(crate) static RESOURCE_NAMES: Descriptor = Descriptor {
     name: "economy.resource-names",
     version: 1,
     title: "Resource names",
@@ -35,7 +35,7 @@ pub fn row_key(id: u32) -> RowKey {
     RowKey::new(format!("r#{id}"))
 }
 
-pub struct ResourceNames {
+pub(crate) struct ResourceNames {
     shown: Shown<u32>,
     names: Arc<Names>,
     defs: ResourceDefs,

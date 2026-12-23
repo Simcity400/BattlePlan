@@ -37,7 +37,7 @@ pub struct Made {
     pub failure: Option<HeadFailureKind>,
 }
 
-pub fn lexical_tokens_unchanged(mirror: &Mirror, previous: &[replay_data::rows::LexicalTokenRow]) -> bool {
+pub(crate) fn lexical_tokens_unchanged(mirror: &Mirror, previous: &[replay_data::rows::LexicalTokenRow]) -> bool {
     if mirror.live_count() != previous.len() {
         return false;
     }
@@ -63,7 +63,7 @@ pub fn lexical_tokens_unchanged(mirror: &Mirror, previous: &[replay_data::rows::
     rows_iter.next().is_none()
 }
 
-pub fn sync_research_technologies(
+pub(crate) fn sync_research_technologies(
     mirror: &Mirror,
     previous: &mut Vec<replay_data::rows::ResearchTechnologyRow>,
     made: &mut Made,
@@ -394,7 +394,7 @@ pub fn sync_research_technologies(
     Ok(true)
 }
 
-pub fn build_lexical_tokens_parallel(
+pub(crate) fn build_lexical_tokens_parallel(
     mirror: &Mirror,
     made: &mut Made,
 ) -> io::Result<Option<Vec<replay_data::rows::LexicalTokenRow>>> {
@@ -475,7 +475,7 @@ pub fn build_lexical_tokens_parallel(
     Ok(Some(out))
 }
 
-pub fn lexical_token_ids(mirror: &Mirror, rows: &[replay_data::rows::LexicalTokenRow]) -> Option<(usize, Vec<u32>)> {
+pub(crate) fn lexical_token_ids(mirror: &Mirror, rows: &[replay_data::rows::LexicalTokenRow]) -> Option<(usize, Vec<u32>)> {
     let pages_id = mirror.text_pages_id();
     if pages_id == 0 || mirror.live_count() != rows.len() {
         return None;
@@ -497,7 +497,7 @@ pub fn lexical_token_ids(mirror: &Mirror, rows: &[replay_data::rows::LexicalToke
     rows_iter.next().is_none().then_some((pages_id, ids))
 }
 
-pub fn sync_lexical_tokens_cached(
+pub(crate) fn sync_lexical_tokens_cached(
     mirror: &Mirror,
     previous: &mut Vec<replay_data::rows::LexicalTokenRow>,
     cached: &mut Option<(usize, Vec<u32>)>,
@@ -573,7 +573,7 @@ pub fn sync_lexical_tokens_cached(
     Ok(ok)
 }
 
-pub fn sync_lexical_tokens(mirror: &Mirror, previous: &mut Vec<replay_data::rows::LexicalTokenRow>, made: &mut Made) -> io::Result<bool> {
+pub(crate) fn sync_lexical_tokens(mirror: &Mirror, previous: &mut Vec<replay_data::rows::LexicalTokenRow>, made: &mut Made) -> io::Result<bool> {
     use replay_data::rows::LexicalTokenRow;
     const MAX_DIRECT_TOKENS: usize = 262_144;
     let mut max_key = 0usize;
@@ -652,7 +652,7 @@ pub fn make(table: TableId, mirror: &Mirror, held: (&[Kind], u64), gap: bool, or
     make_of(table, mirror, held, gap, |_| true, order)
 }
 
-pub fn make_of(table: TableId, mirror: &Mirror, (kinds, declared): (&[Kind], u64), gap: bool, keep: impl Fn(u128) -> bool, order: &mut Vec<(u128, u32)>) -> (TableView, Made) {
+pub(crate) fn make_of(table: TableId, mirror: &Mirror, (kinds, declared): (&[Kind], u64), gap: bool, keep: impl Fn(u128) -> bool, order: &mut Vec<(u128, u32)>) -> (TableView, Made) {
     let mut made = Made::default();
     let status = if gap { Status::NotRecorded } else { mirror.status().unwrap_or(Status::NotRecorded) };
     let (view, failure) = make_rows(table, status, mirror.capture(), |_| mirror.reason().unwrap_or("unavailable for a reason the mirror does not hold").to_owned(), || rows(table, mirror, (kinds, declared), &keep, order, &mut made));
@@ -1477,7 +1477,7 @@ std::thread_local! {
     static IN_PARALLEL_VIEWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-pub struct ParallelViewsGuard(bool);
+pub(crate) struct ParallelViewsGuard(bool);
 
 impl ParallelViewsGuard {
     pub fn enter() -> Self {

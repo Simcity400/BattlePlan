@@ -16,12 +16,12 @@ fn main_bars(options: &Options, state: &dataset::State, beside: &Beside<'_>, hou
     mix(&MAIN_LOOK, options, state, beside, hour)
 }
 
-pub const BREAKDOWN_LOOK: Look = Look { measure: "Reserve Manpower", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };
+pub(crate) const BREAKDOWN_LOOK: Look = Look { measure: "Reserve Manpower", format: Format::Integer, decimals: 0, step: true, absent: ABSENT };
 
 const BREAKDOWN_PARTS: Parts = Parts { names: Names::Labels(&dataset::holders::HOLDERS), form: Form::Stacked, area: true, drawn: &[] };
 
 pub const HELD: &str = "Reserve Manpower Held";
-pub const NEGATIVE_ENTRIES: &str = "Negative Entries";
+pub(crate) const NEGATIVE_ENTRIES: &str = "Negative Entries";
 const BREAKDOWN_FACTS: &[Fact] = &[Fact { part: TOTAL, label: HELD, format: Format::Integer, decimals: 0 }, Fact { part: NEGATIVE, label: NEGATIVE_ENTRIES, format: Format::Integer, decimals: 0 }];
 
 fn breakdown(options: &Options, beside: &Beside<'_>) -> Lines {
@@ -58,7 +58,7 @@ const MAIN_LOOK: MixLook = MixLook {
     presence: &[TOTAL, NEGATIVE],
 };
 
-pub static MAIN: View = View {
+pub(crate) static MAIN: View = View {
     kind: "occupation-reserve-manpower",
     view: "main",
     title: "Occupation Reserve Manpower",

@@ -31,7 +31,7 @@ pub const AMOUNT: ColumnSpec = ColumnSpec::new(
 
 pub const COLUMNS: [ColumnSpec; 4] = [SLOT, MONTH, PART, AMOUNT];
 
-pub static MONTH_TOTALS: Descriptor = Descriptor {
+pub(crate) static MONTH_TOTALS: Descriptor = Descriptor {
     name: "production.spending-month-totals",
     version: 8,
     title: "Production spending of each month the recording has seen",

@@ -11,10 +11,10 @@ use views::series::part_key;
 use crate::factions::link;
 
 pub const ABSENT: &str = "The country holds no occupation reserve manpower from this source at this hour";
-pub const UNRECORDED_ENTRY: &str = "An occupation reserve manpower entry was not recorded at this hour";
+pub(crate) const UNRECORDED_ENTRY: &str = "An occupation reserve manpower entry was not recorded at this hour";
 pub const OVERFLOW: &str = "The occupation reserve manpower total does not fit a number the chart can show";
-pub const UNLINKED_SOURCE: u32 = u32::MAX;
-pub const NEGATIVE: u32 = u32::MAX - 1;
+pub(crate) const UNLINKED_SOURCE: u32 = u32::MAX;
+pub(crate) const NEGATIVE: u32 = u32::MAX - 1;
 pub const TOTAL: u32 = u32::MAX - 2;
 
 pub const MANPOWER: ColumnSpec = ColumnSpec::new(
@@ -25,7 +25,7 @@ pub const MANPOWER: ColumnSpec = ColumnSpec::new(
 .label("Reserve Manpower")
 .unit("Manpower");
 
-pub static OCCUPATION_RESERVE: Descriptor = Descriptor {
+pub(crate) static OCCUPATION_RESERVE: Descriptor = Descriptor {
     name: "wars.occupation-reserve",
     version: 3,
     title: "Occupation reserve manpower",
@@ -57,7 +57,7 @@ const SETTINGS_AT: usize = 1;
 const COUNTER_AT: usize = 2;
 const LINKS_AT: usize = 3;
 
-pub struct OccupationReserve {
+pub(crate) struct OccupationReserve {
     out: SeriesOut,
     source_col: usize,
     amount_col: usize,

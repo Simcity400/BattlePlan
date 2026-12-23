@@ -59,7 +59,7 @@ fn factory_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &m
     Ok(())
 }
 
-pub static DOCKYARD_MONTHS: View = View {
+pub(crate) static DOCKYARD_MONTHS: View = View {
     kind: "dockyard-spending",
     view: "months",
     title: "Dockyard Spending",
@@ -71,7 +71,7 @@ pub static DOCKYARD_MONTHS: View = View {
     program: Program::TimeChart(Stepping { project: dockyard, step: dockyard_step, trailing: views::chart::trailing }),
 };
 
-pub static FACTORY_MONTHS: View = View {
+pub(crate) static FACTORY_MONTHS: View = View {
     kind: "military-factory-spending",
     view: "months",
     title: FACTORY_TITLE,

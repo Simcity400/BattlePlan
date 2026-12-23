@@ -29,7 +29,7 @@ struct Staged {
     consumed: bool,
 }
 
-pub const RECEIPT_STORAGE: &str = "Event feed publication receipts need prepared storage";
+pub(crate) const RECEIPT_STORAGE: &str = "Event feed publication receipts need prepared storage";
 
 pub type Receipt = (u64, Option<bool>);
 
@@ -234,7 +234,7 @@ impl Snapshot {
         allocation::reserve_exact(&mut self.script_scopes, scopes)
             .map_err(|_| "event feed scope snapshot allocation failed")
     }
-    pub fn reserve_with_headroom(&mut self, demand: SealDemand) -> Result<(), &'static str> {
+    pub(crate) fn reserve_with_headroom(&mut self, demand: SealDemand) -> Result<(), &'static str> {
         let headroom = |value: usize, floor: usize| value.saturating_add((value / 4).max(floor));
         self.reserve(SealDemand {
             events: headroom(demand.events, 64),
@@ -492,7 +492,7 @@ impl Store {
             ..Default::default()
         });
     }
-    pub fn prepare_scripts(
+    pub(crate) fn prepare_scripts(
         &mut self,
         tokens: usize,
         scopes: usize,
@@ -518,14 +518,14 @@ impl Store {
         self.charge_storage();
         Ok(())
     }
-    pub fn script_capacity(&self) -> [usize; 3] {
+    pub(crate) fn script_capacity(&self) -> [usize; 3] {
         [
             self.script_tokens.len(),
             self.script_scopes.len(),
             self.scope_nodes.len(),
         ]
     }
-    pub fn restore_counts(&mut self, counts: EventFeedCounts) {
+    pub(crate) fn restore_counts(&mut self, counts: EventFeedCounts) {
         self.counts = counts;
         if counts.acquired != counts.settled || counts.failed > counts.settled {
             self.counts_valid = false;
@@ -535,7 +535,7 @@ impl Store {
     pub fn capacity(&self) -> usize {
         self.entries.capacity()
     }
-    pub fn entry_capacity_demand(&self) -> usize {
+    pub(crate) fn entry_capacity_demand(&self) -> usize {
         self.entries
             .len()
             .saturating_add(self.owner_controls)
@@ -547,21 +547,21 @@ impl Store {
     pub(crate) fn staged_demand(&self) -> usize {
         self.staged_demand
     }
-    pub fn decision_capacity_demand(&self) -> usize {
+    pub(crate) fn decision_capacity_demand(&self) -> usize {
         self.decisions.demand.max(self.decisions.capacity())
     }
-    pub fn decision_owner_demand(&self) -> usize {
+    pub(crate) fn decision_owner_demand(&self) -> usize {
         self.decisions
             .owner_demand
             .max(self.decisions.owner_capacity())
     }
-    pub fn decision_capacity(&self) -> usize {
+    pub(crate) fn decision_capacity(&self) -> usize {
         self.decisions.capacity()
     }
-    pub fn decision_owner_capacity(&self) -> usize {
+    pub(crate) fn decision_owner_capacity(&self) -> usize {
         self.decisions.owner_capacity()
     }
-    pub fn prepare_decisions_sized(&mut self, slots: usize, owners: usize) -> io::Result<()> {
+    pub(crate) fn prepare_decisions_sized(&mut self, slots: usize, owners: usize) -> io::Result<()> {
         self.decisions.prepare_sized(slots, owners)?;
         self.charge_storage();
         Ok(())
@@ -895,7 +895,7 @@ impl Store {
         .map(drop)
     }
 
-    pub fn script_known(
+    pub(crate) fn script_known(
         &mut self,
         memory: &impl Memory,
         base: usize,
@@ -1143,7 +1143,7 @@ impl Store {
         }
     }
 
-    pub fn script_window(
+    pub(crate) fn script_window(
         &mut self,
         generation: u64,
         frame: usize,
@@ -1166,7 +1166,7 @@ impl Store {
         }
     }
 
-    pub fn registered_instance(
+    pub(crate) fn registered_instance(
         &mut self,
         generation: u64,
         scope: usize,
@@ -1253,7 +1253,7 @@ impl Store {
 
     /// # Safety
     /// This call returned normally in the same world, with fresh guarded reads.
-    pub unsafe fn normal_returned(
+    pub(crate) unsafe fn normal_returned(
         &mut self,
         ticket: Ticket,
         generation: u64,
@@ -1333,7 +1333,7 @@ impl Store {
             .count() as u64
     }
 
-    pub fn world_returned(&mut self, ticket: Ticket) -> Result<(), Retained> {
+    pub(crate) fn world_returned(&mut self, ticket: Ticket) -> Result<(), Retained> {
         if self
             .entry(&ticket)
             .is_none_or(|entry| !matches!(entry.state, State::Pending | State::PublishedPending))
@@ -1355,7 +1355,7 @@ impl Store {
         Ok(())
     }
 
-    pub fn install_capacity(&mut self, spare: &mut Self) {
+    pub(crate) fn install_capacity(&mut self, spare: &mut Self) {
         if self.outstanding() == 0
             && spare.entries.capacity() >= self.entries.capacity()
             && spare.script_tokens.len() >= self.script_tokens.len()
@@ -1457,11 +1457,11 @@ impl Store {
             self.invalidate("Event feed hourly snapshot discarded before output");
         }
     }
-    pub fn receipt_room(&self) -> Option<usize> {
+    pub(crate) fn receipt_room(&self) -> Option<usize> {
         let len = self.publications.len();
         (len == self.publications.capacity()).then(|| len.saturating_mul(2).max(len + 1))
     }
-    pub fn install_receipts(&mut self, spare: &mut Vec<u64>) {
+    pub(crate) fn install_receipts(&mut self, spare: &mut Vec<u64>) {
         if self.publications.len() == self.publications.capacity()
             && spare.capacity() > self.publications.len()
         {
@@ -1470,7 +1470,7 @@ impl Store {
             std::mem::swap(&mut self.publications, spare);
         }
     }
-    pub fn unacknowledged(&self) -> usize {
+    pub(crate) fn unacknowledged(&self) -> usize {
         self.entries
             .iter()
             .filter(|entry| {
@@ -1487,7 +1487,7 @@ impl Store {
                 entry.publication.is_none() && (entry.fact() || entry.state == State::Failed)
             })
     }
-    pub fn detach_losses(&self) -> Result<DetachLosses, &'static str> {
+    pub(crate) fn detach_losses(&self) -> Result<DetachLosses, &'static str> {
         if self.outstanding() != 0 || self.retained.is_some() {
             return Err("Event feed owner has unsettled native ownership");
         }
@@ -1510,7 +1510,7 @@ impl Store {
         self.seal(output, boundary)
     }
     #[cfg(test)]
-    pub fn snapshot_with_registry<M: Memory>(
+    pub(crate) fn snapshot_with_registry<M: Memory>(
         &mut self,
         output: &mut Snapshot,
         boundary: OwnerBoundary,
@@ -1520,7 +1520,7 @@ impl Store {
         self.prepare_boundary(boundary, Some((memory, base)))?;
         self.seal(output, boundary)
     }
-    pub fn prepare_boundary<M: Memory>(
+    pub(crate) fn prepare_boundary<M: Memory>(
         &mut self,
         boundary: OwnerBoundary,
         registry: Option<(&M, usize)>,
@@ -1609,7 +1609,7 @@ impl Store {
         self.prepared = Some(boundary.generation);
         Ok(())
     }
-    pub fn seal_demand(&self) -> Result<SealDemand, &'static str> {
+    pub(crate) fn seal_demand(&self) -> Result<SealDemand, &'static str> {
         self.entries[self.unpublished_from..]
             .iter()
             .filter(|entry| entry.publication.is_none() && entry.fact())
@@ -1836,7 +1836,7 @@ pub struct Fact {
     pub cause: EventFeedCause,
 }
 
-pub struct ScriptFact {
+pub(crate) struct ScriptFact {
     pub source: EventFeedSource,
     pub actor: native::CountryIdentity,
     pub target: native::CountryIdentity,

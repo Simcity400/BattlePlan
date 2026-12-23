@@ -93,8 +93,6 @@ impl Installed {
     }
 
     fn recorded(root: &Path, files: &[(&str, &str)], prepare: impl FnOnce(&Path), carries_its_scripts: bool) -> Self {
-        use content_reader_layers::content::facts::{Source, write, write_manifest_only};
-
         app_shell::install();
         dashboard_base::test_fixtures::game::enter();
         let _ = std::fs::remove_dir_all(root);
@@ -104,8 +102,14 @@ impl Installed {
             std::fs::write(game.join(file), text).unwrap();
         }
         prepare(&game);
+        Self::of(&game, files, carries_its_scripts)
+    }
+
+    fn of(game: &Path, files: &[(&str, &str)], carries_its_scripts: bool) -> Self {
+        use content_reader_layers::content::facts::{Source, write, write_manifest_only};
+
         let user: Vec<(&str, &str)> = files.iter().copied().filter(|(file, _)| file.starts_with("user/")).collect();
-        let (options, identity) = dashboard_base::test_fixtures::game_folder(&game, &user);
+        let (options, identity) = dashboard_base::test_fixtures::game_folder(game, &user);
         let options = options.options;
         let gathered = content_reader_layers::gather(&content_reader_layers::GatherOptions {
             game_dir: options.game_dir.clone(),
@@ -124,8 +128,29 @@ impl Installed {
     }
 
     fn mount(&self) -> content_reader_layers::content::ResolvedContent {
+        self.mount_from(&self.options.game_dir)
+    }
+
+    fn mount_from(&self, game: &Path) -> content_reader_layers::content::ResolvedContent {
         let pack = content_reader_layers::content::facts::Pack::open(self.pack.clone(), 0, self.pack.len() as u64).unwrap();
-        content_reader_layers::playback(&self.identity, Ok(std::sync::Arc::new(pack)), &self.options).unwrap()
+        let options = content_reader_layers::content::ResolveOptions { game_dir: game.to_owned(), ..self.options.clone() };
+        content_reader_layers::playback(&self.identity, Ok(std::sync::Arc::new(pack)), &options).unwrap()
+    }
+
+    fn kept(&self, namespace: &str) -> Vec<PathBuf> {
+        content_reader_layers::disk_cache::flush_async();
+        let (mut folders, mut found) = (vec![self.options.cache_dir.join("map-cache")], Vec::new());
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).into_iter().flatten() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if folder.ends_with(namespace) {
+                    found.push(path);
+                }
+            }
+        }
+        found
     }
 }
 
@@ -453,6 +478,28 @@ fn a_page_that_is_open_without_the_game_and_when_it_returns_saves_nothing_incomp
 }
 
 #[test]
+fn an_open_page_that_is_held_keeps_its_content_when_the_game_folders_change_after_that() {
+    app_shell::install();
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-hold-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir_all(&root.0).unwrap();
+    let (recording, game, away) = (root.0.join("hold.battleplan"), root.0.join("game"), root.0.join("away"));
+    recorder::Campaign::relying_on_the_installation(&root.0).uninterrupted(&recording, 0..2);
+    let before = (away.clone(), away.join("user"));
+    content_reader_layers::set_install_dirs(before.0.clone(), before.1.clone());
+    let open = || app_details::io::open_watched_immediate_in(&recording, &Default::default(), Some(&root.0.join("cache")), || Ok(())).unwrap();
+    let ((opened, held), (_, free)) = (open(), open());
+    let months = |page: &app_details::io::Reader| page.native().facts(opened.branches[0].id).unwrap().definitions.define_i32("NGame", "COMBAT_LOG_MAX_MONTHS").ok();
+    assert_eq!((months(&held), months(&free)), (None, None), "the figure is the mod's to say");
+    held.native().hold_content(&before);
+    content_reader_layers::set_install_dirs(game.clone(), game.join("user"));
+    for page in [&held, &free] {
+        page.native().facts(opened.branches[0].id).unwrap().definitions.release_caches();
+    }
+    assert_eq!((months(&held), months(&free)), (None, Some(7)), "only the page that is not held takes the new folders");
+}
+
+#[test]
 fn a_design_shows_a_picture_that_only_the_installed_game_holds() {
     const PICTURE: &str = "gfx/interface/zz_kestrel.dds";
     app_shell::install();
@@ -636,9 +683,7 @@ fn a_file_still_being_written_is_never_read_as_the_file_it_was() {
                 let Err(error) = content.layers.admit_generation() else {
                     break content;
                 };
-                content_reader_layers::disk_cache::flush_async();
-                let kept = std::fs::read_dir(installed.options.cache_dir.join("map-cache/zz")).unwrap();
-                assert!(!kept.into_iter().any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with(write)), "{recording}, {write}: a mount that met a change saves nothing after it");
+                assert!(!installed.kept("zz").iter().any(|file| file.file_name().unwrap().to_string_lossy().starts_with(write)), "{recording}, {write}: a mount that met a change saves nothing after it");
                 drop(held);
                 assert!(error.to_string().contains("changed"), "{recording}, {write}: {error}");
                 outdated += 1;
@@ -706,7 +751,7 @@ fn a_mod_that_gains_or_loses_a_file_is_read_as_it_is_now() {
                 };
                 let before = if *held == Some("") { "the mod's" } else { "the game's" };
                 let apply = || NAMES.map(|name| apply(&root.0.join("game/mods/zz").join(folder), name));
-                let standing = installed.mount();
+                let mut standing = installed.mount();
                 let load = (when == "loading").then(|| standing.layers.enter_load());
                 if when != "listed" {
                     assert_eq!(read(&standing, "asked.dds"), before, "{case}: before");
@@ -732,6 +777,74 @@ fn a_mod_that_gains_or_loses_a_file_is_read_as_it_is_now() {
 }
 
 #[test]
+fn campaigns_with_other_versions_of_a_mod_each_keep_their_saved_data() {
+    use content_reader_layers::disk_cache;
+
+    const IDEAS: &str = "common/ideas/zz_ideas.txt";
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-saved-{}", std::process::id())));
+    let files = mod_files(&root.0);
+    let files = files.each_ref().map(|(file, text)| (*file, text.as_str()));
+    let old = Installed::new(&root.0, &files, |_| {});
+    let game = root.0.join("game");
+    let loaded = |campaign: &Installed, game: &Path| {
+        let content = campaign.mount_from(game);
+        let layers = &content.layers;
+        let place = layers.saved().unwrap().entry("derived", "map_regions");
+        let mut built = false;
+        let text = disk_cache::load_or_build_serde(Some(place), &layers.standing(), 1, disk_cache::Digest::of(layers.context_digest()), || {
+            built = true;
+            Ok(layers.read(IDEAS).map(|text| String::from_utf8(text.to_vec()).unwrap()).unwrap_or_default())
+        });
+        disk_cache::flush_async();
+        (text.unwrap(), built)
+    };
+
+    let (first, second) = ("ideas = { zz_a = { } }".to_owned(), "ideas = { zz_b = { } }".to_owned());
+    assert_eq!(loaded(&old, &game), (first, true));
+    let_the_file_clock_move_on(&root.0);
+    std::fs::write(game.join(MOD_IDEAS), &second).unwrap();
+    let new = Installed::of(&game, &files, false);
+    assert_eq!(loaded(&new, &game), (second.clone(), true), "a campaign on another version of the mod has its own");
+    assert_eq!(loaded(&old, &game), (second.clone(), true), "the mod was updated under the old campaign");
+    let nowhere = root.0.join("nowhere");
+    let without_the_game = loaded(&old, &nowhere).0;
+    assert_ne!(without_the_game, second, "a reader without the game has what it can read");
+    for _ in 0..2 {
+        assert_eq!(loaded(&new, &game), (second.clone(), false), "opened in turns, none builds again");
+        assert_eq!(loaded(&old, &game), (second.clone(), false));
+        assert_eq!(loaded(&old, &nowhere), (without_the_game.clone(), false));
+    }
+    let settled = |game: &Path| old.mount_from(game).layers.saved().unwrap().recorded_entry("localisation", "packed");
+    assert_eq!(settled(&nowhere), settled(&game), "what the recording settles on its own has one place, with the game and without it");
+}
+
+#[test]
+fn layers_of_no_recording_keep_one_file_that_the_next_one_replaces() {
+    const NAMES: &str = "mods/zz/localisation/english/zz_l_english.yml";
+    let text = |name: &str| format!("\u{feff}l_english:\n zz_bird:0 \"{name}\"\n");
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-recorder-{}", std::process::id())));
+    let (files, first) = (mod_files(&root.0), text("Kestrel"));
+    let files: Vec<(&str, &str)> = files.iter().map(|(file, text)| (*file, text.as_str())).chain([(NAMES, first.as_str())]).collect();
+    let installed = Installed::new(&root.0, &files, |_| {});
+    let cache = installed.options.cache_dir.clone();
+    let bird = || {
+        let options = content_reader_layers::GatherOptions { game_dir: installed.options.game_dir.clone(), user_dir: installed.options.user_dir.clone(), cache_dir: cache.clone(), dlc_order: Some(Vec::new()) };
+        let layers = content_reader_layers::gather(&options).unwrap().layers;
+        let names = content_reader_localisation::localisation::read_cached(&layers, "english", &cache).unwrap();
+        names.get("zz_bird").map(str::to_owned)
+    };
+    assert_eq!(bird().as_deref(), Some("Kestrel"));
+    let saved = installed.kept("localisation");
+    assert_eq!(saved, [cache.join("map-cache/localisation/packed.bin")]);
+    let before = std::fs::read(&saved[0]).unwrap();
+    let_the_file_clock_move_on(&root.0);
+    std::fs::write(root.0.join("game").join(NAMES), text("Kite")).unwrap();
+    assert_eq!(bird().as_deref(), Some("Kite"));
+    assert_eq!(installed.kept("localisation"), saved, "the mod's update adds no second file, since nothing would remove the first");
+    assert_ne!(std::fs::read(&saved[0]).unwrap(), before);
+}
+
+#[test]
 fn a_load_saves_nothing_until_its_end_has_stood() {
     const FOLDER: &str = "gfx/models/zz";
     let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-staged-{}", std::process::id())));
@@ -739,17 +852,13 @@ fn a_load_saves_nothing_until_its_end_has_stood() {
     let (in_game, in_mod) = (format!("{FOLDER}/asked.dds"), format!("mods/zz/{FOLDER}/other.dds"));
     let files: Vec<(&str, &str)> = files.iter().map(|(file, text)| (*file, text.as_str())).chain([(in_game.as_str(), "the game's"), (in_mod.as_str(), "the mod's")]).collect();
     let installed = Installed::new(&root.0, &files, |_| {});
-    let kept = |wanted: &str| {
-        content_reader_layers::disk_cache::flush_async();
-        let folder = std::fs::read_dir(installed.options.cache_dir.join("map-cache/zz"));
-        folder.into_iter().flatten().filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().ends_with(wanted)).count()
-    };
+    let kept = |wanted: &str| installed.kept("zz").iter().filter(|file| file.to_string_lossy().ends_with(wanted)).count();
     let build = |layers: &content_reader_layers::ResolvedLayers, name: &str| {
         layers.cached_content("zz", name, 1, |layers| Ok(String::from_utf8(layers.read_uncovered(&in_game)?.to_vec()).unwrap())).unwrap()
     };
     let beside = |layers: &content_reader_layers::ResolvedLayers, name: &str| std::thread::scope(|scope| scope.spawn(|| build(layers, name)).join().unwrap());
 
-    let content = installed.mount();
+    let mut content = installed.mount();
     let load = content.layers.enter_load();
     assert_eq!((build(&content.layers, "staged"), beside(&content.layers, "beside")), ("the game's".to_owned(), "the game's".to_owned()));
     assert_eq!(kept(".bin"), 0, "the load has not ended yet, on whatever thread it was built");
@@ -762,12 +871,64 @@ fn a_load_saves_nothing_until_its_end_has_stood() {
     assert_eq!(beside(&content.layers, "late"), "the mod's");
     assert_eq!(kept(""), 0, "a refused load leaves nothing behind, and its mount saves nothing more");
 
-    let content = installed.mount();
+    let mut content = installed.mount();
     let load = content.layers.enter_load();
     assert_eq!(build(&content.layers, "staged"), "the mod's", "and the next one does not find it");
     content.layers.end_load().unwrap();
     assert_eq!((kept(".bin"), kept("")), (1, 1), "a load that stood is saved");
     drop(load);
+}
+
+#[test]
+fn a_cancelled_load_takes_only_its_own_saves_with_it_and_a_late_one_of_a_good_load_is_kept() {
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-owners-{}", std::process::id())));
+    let files = mod_files(&root.0);
+    let installed = Installed::new(&root.0, &files.each_ref().map(|(file, text)| (*file, text.as_str())), |_| {});
+    let shared = installed.mount();
+    let save = |layers: &content_reader_layers::ResolvedLayers, name: &str| layers.cached_content("zz", name, 1, |_| Ok(name.to_owned())).unwrap();
+    let kept = || {
+        let mut names: Vec<String> = installed.kept("zz").iter().map(|file| file.file_name().unwrap().to_string_lossy().split('-').next().unwrap().to_owned()).collect();
+        names.sort();
+        names
+    };
+
+    let (mut cancelled, mut good) = (shared.clone(), shared.clone());
+    let load = cancelled.layers.enter_load();
+    save(&cancelled.layers, "cancelled");
+    save(&shared.layers, "inside");
+    std::thread::scope(|scope| scope.spawn(|| save(&shared.layers, "window")).join().unwrap());
+    assert_eq!(kept().last().map(String::as_str), Some("window"), "what a window saves beside the load does not wait for it");
+    let (hold, held) = std::sync::mpsc::channel::<()>();
+    let encoded = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let lazily = |layers: &content_reader_layers::ResolvedLayers, name: &str, encode: Box<dyn FnOnce() -> Option<Vec<u8>> + Send>| {
+        let key = content_reader_layers::disk_cache::Digest::of([1; 32]);
+        layers.cached_bytes_lazy("zz", name, 1, key, |_| Ok(()), |()| Some(encode), |_| None).unwrap();
+    };
+    let (start, started) = std::sync::mpsc::channel::<()>();
+    let slow = Box::new(move || {
+        start.send(()).unwrap();
+        held.recv().unwrap();
+        Some(Vec::new())
+    });
+    std::thread::scope(|scope| scope.spawn(|| lazily(&shared.layers, "slow", slow)).join().unwrap());
+    let seen = std::sync::Arc::clone(&encoded);
+    lazily(&cancelled.layers, "waiting", Box::new(move || {
+        seen.store(true, std::sync::atomic::Ordering::Release);
+        Some(Vec::new())
+    }));
+    started.recv().unwrap();
+    drop(load);
+    hold.send(()).unwrap();
+    save(&cancelled.layers, "after");
+    assert_eq!(kept(), ["slow", "window"], "the cancelled load leaves nothing, not even what its own thread saved through other layers, and takes nothing of other threads with it");
+    assert!(!encoded.load(std::sync::atomic::Ordering::Acquire), "what still waited is not even encoded");
+
+    let load = good.layers.enter_load();
+    save(&good.layers, "good");
+    good.layers.end_load().unwrap();
+    drop(load);
+    save(&good.layers, "late");
+    assert_eq!(kept(), ["good", "late", "slow", "window"], "a worker that finishes after a good load still saves");
 }
 
 #[test]
@@ -778,7 +939,7 @@ fn a_load_that_takes_the_files_as_they_stand_reads_what_is_there_and_saves_nothi
     let (in_game, in_mod) = (format!("{FOLDER}/asked.dds"), format!("mods/zz/{FOLDER}/other.dds"));
     let files: Vec<(&str, &str)> = files.iter().map(|(file, text)| (*file, text.as_str())).chain([(in_game.as_str(), "the game's"), (in_mod.as_str(), "the mod's")]).collect();
     let installed = Installed::new(&root.0, &files, |_| {});
-    let content = installed.mount();
+    let mut content = installed.mount();
     let saved = |layers: &content_reader_layers::ResolvedLayers| {
         layers.cached_content("zz", "stands", 1, |layers| Ok(String::from_utf8(layers.read_uncovered(&in_game)?.to_vec()).unwrap())).unwrap()
     };
@@ -791,11 +952,9 @@ fn a_load_that_takes_the_files_as_they_stand_reads_what_is_there_and_saves_nothi
     content.layers.admit_generation().expect("its end compares nothing");
     drop(load);
     assert!(content.layers.admit_generation().is_err(), "nothing else is opened on that mount");
-    content_reader_layers::disk_cache::flush_async();
-    assert!(!installed.options.cache_dir.join("map-cache/zz").exists(), "nothing of it is saved");
+    assert_eq!(installed.kept("zz").len(), 0, "nothing of it is saved");
     assert_eq!(saved(&installed.mount().layers), "the mod's");
-    content_reader_layers::disk_cache::flush_async();
-    assert!(installed.options.cache_dir.join("map-cache/zz").exists(), "as any other mount's is");
+    assert_eq!(installed.kept("zz").len(), 1, "as any other mount's is");
 }
 
 #[test]

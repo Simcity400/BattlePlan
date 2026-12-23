@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::source::FileSource;
-use crate::{Clock, Limits, OverlaySource, ReadAt, RecordingFile, RecordingSource, Refused, Threads, Wall};
+use crate::{Limits, OverlaySource, ReadAt, RecordingFile, RecordingSource, Refused, Threads, Wall};
 
 #[derive(Clone)]
 pub struct Reader {
@@ -90,12 +90,6 @@ impl Reader {
         };
         let query = self.query.replace_source(source.clone(), Some(threads));
         Ok(Self { query, primary, source })
-    }
-
-    pub fn open_clocked(file: Arc<dyn ReadAt + Send + Sync>, limits: Limits, clock: Arc<dyn Clock>) -> Result<Reader, Refused> {
-        let primary = Self::open_source(file)?;
-        let query = recording_query::Reader::new(primary.clone(), limits, clock, Threads::Global);
-        Ok(Self { query, primary: Some(Arc::clone(&primary)), source: primary })
     }
 
     #[doc(hidden)]

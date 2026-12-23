@@ -51,7 +51,7 @@ pub fn from_content_json(config_dir: &Path) -> Detected {
     }
 }
 
-pub fn parse_vdf_paths(text: &str) -> Vec<PathBuf> {
+pub(crate) fn parse_vdf_paths(text: &str) -> Vec<PathBuf> {
     let mut tokens = Vec::new();
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -107,7 +107,7 @@ pub fn parse_vdf_paths(text: &str) -> Vec<PathBuf> {
     out
 }
 
-pub fn game_in_steam_roots(roots: &[PathBuf]) -> Option<PathBuf> {
+pub(crate) fn game_in_steam_roots(roots: &[PathBuf]) -> Option<PathBuf> {
     let mut libraries = Vec::new();
     for root in roots {
         libraries.push(root.clone());

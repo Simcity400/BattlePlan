@@ -76,7 +76,7 @@ fn seed_of(registration: Registration) -> Seed {
     }
 }
 
-pub const CHAIN_ATTRIBUTES: u32 = 1 << 16;
+pub(crate) const CHAIN_ATTRIBUTES: u32 = 1 << 16;
 
 pub fn version_of_dataset(registration: Registration) -> u32 {
     let version = registration.descriptor().version;
@@ -93,7 +93,7 @@ pub fn kind_of(decl: &Decl, registration: Registration) -> FormKind {
     }
 }
 
-pub(crate) enum Writer {
+pub enum Writer {
     Chain { chain: Box<ChainWriter>, series: Option<SeriesWriter> },
     Charted(SeriesWriter),
     Series(SeriesWriter),
@@ -134,7 +134,7 @@ const DEF_SHED_MEMORY_BYTES: usize = 560 << 20;
 const WAVE_EMERGENCY_MEMORY_BYTES: usize = 640 << 20;
 const FREEZE_REPROBE_BATCHES: u8 = 16;
 
-pub(crate) struct Recorded {
+pub struct Recorded {
     pub(crate) decl: &'static Decl,
     pub(crate) registration: Registration,
     pub(crate) instance: Instance,
@@ -327,10 +327,6 @@ impl RecordedForms {
             spill: None,
             finalizing: false,
         }
-    }
-
-    pub fn keyed_tables(&self) -> Vec<RecordedTable> {
-        self.driver.keyed().collect()
     }
 
     pub fn written(&self) -> impl Iterator<Item = &str> + '_ {
@@ -1127,7 +1123,6 @@ impl Forms for RecordedForms {
                 hour.store,
                 datasets,
                 |dataset, at| {
-                    let owner = engine_allocation::labels::owner(dataset.name.split('?').next().unwrap_or(&dataset.name));
                     let mut thawed = false;
                     if let Folding::Frozen { next_wake, .. } = dataset.fold {
                         let stream_ckpt = dataset.needs_segment_checkpoint() && dataset::stream::segment_starts(hour.hour);
@@ -1149,7 +1144,6 @@ impl Forms for RecordedForms {
                         dataset.slept_hours = 0;
                         dataset.idle_hours = 0;
                         let carry_kept = dataset.carry.as_ref().filter(|c| !c.is_blind()).map(CarryWriter::kept);
-                        let _l = engine_allocation::labels::enter(owner, engine_allocation::labels::Kind::Operator);
                         if let Err(why) = dataset.fold.thaw(dataset.registration, &dataset.instance, facts, carry_kept) {
                             dataset.prepared.skipped = false;
                             dataset.prepared.fault = Some(why);
@@ -1159,12 +1153,10 @@ impl Forms for RecordedForms {
                     }
                     dataset.prepared.skipped = false;
                     {
-                        let _l = engine_allocation::labels::enter(owner, engine_allocation::labels::Kind::Operator);
                         let at_resumed = (*at).resuming();
                         dataset.fold.hour(if thawed { &at_resumed } else { at });
                     }
                     {
-                        let _l = engine_allocation::labels::enter(owner, engine_allocation::labels::Kind::Emit);
                         Self::prepare_step(dataset, hour.hour, hour.first, resumed_flag);
                     }
                     let unchanged = at.all_inputs_quiet()
@@ -1181,7 +1173,6 @@ impl Forms for RecordedForms {
                     if unchanged && dataset.fold.next_wake() != Some(i32::MIN) {
                         dataset.idle_hours = dataset.idle_hours.saturating_add(1);
                         if dataset.idle_hours >= dataset.freeze_after {
-                            let _l = engine_allocation::labels::enter(owner, engine_allocation::labels::Kind::Operator);
                             if dataset.fold.try_freeze() {
                                 dataset.idle_hours = 0;
                                 dataset.slept_hours = 0;
@@ -1205,8 +1196,6 @@ impl Forms for RecordedForms {
                     }
                 },
                 |dataset| {
-                    let owner = engine_allocation::labels::owner(dataset.name.split('?').next().unwrap_or(&dataset.name));
-                    let _l = engine_allocation::labels::enter(owner, engine_allocation::labels::Kind::Emit);
                     Self::commit_prepared(dataset, tables, hour.hour, hour.first)
                 },
                 || engaged.compute(hour),
@@ -1218,7 +1207,6 @@ impl Forms for RecordedForms {
                 hour.store,
                 |idx, at| {
                     let dataset = &mut datasets[idx];
-                    let owner = engine_allocation::labels::owner(dataset.name.split('?').next().unwrap_or(&dataset.name));
                     let mut thawed = false;
                     if let Folding::Frozen { next_wake, .. } = dataset.fold {
                         let stream_ckpt = dataset.needs_segment_checkpoint() && dataset::stream::segment_starts(hour.hour);
@@ -1234,7 +1222,6 @@ impl Forms for RecordedForms {
                         dataset.slept_hours = 0;
                         dataset.idle_hours = 0;
                         let carry_kept = dataset.carry.as_ref().filter(|c| !c.is_blind()).map(CarryWriter::kept);
-                        let _l = engine_allocation::labels::enter(owner, engine_allocation::labels::Kind::Operator);
                         if let Err(why) = dataset.fold.thaw(dataset.registration, &dataset.instance, facts, carry_kept) {
                             Self::withhold(dataset, tables, &why);
                             return Ok(());
@@ -1242,18 +1229,15 @@ impl Forms for RecordedForms {
                         thawed = true;
                     }
                     {
-                        let _l = engine_allocation::labels::enter(owner, engine_allocation::labels::Kind::Operator);
                         let at_resumed = (*at).resuming();
                         dataset.fold.hour(if thawed { &at_resumed } else { at });
                     }
                     {
-                        let _l = engine_allocation::labels::enter(owner, engine_allocation::labels::Kind::Emit);
                         Self::write(dataset, tables, hour.hour, hour.first)?;
                     }
                     if let Some(carry) = &mut dataset.carry
                         && !matches!(dataset.fold, Folding::Off)
                     {
-                        let _l = engine_allocation::labels::enter(owner, engine_allocation::labels::Kind::Publish);
                         carry.write(tables, &mut dataset.fold, hour.first || resumed_flag);
                     }
                     Ok(())
@@ -1354,7 +1338,6 @@ impl Forms for RecordedForms {
     }
 
     fn load(&mut self, saved: &[u8], committed: &RecordingFile) -> io::Result<()> {
-        let _lr = engine_allocation::labels::enter(engine_allocation::labels::owner("resume_forms"), engine_allocation::labels::Kind::Operator);
         self.current_run = None;
         self.last_ended = None;
         self.cached_reader = None;
@@ -1376,7 +1359,6 @@ impl Forms for RecordedForms {
             let idx = self.datasets.iter().position(|dataset| *dataset.name == *name).ok_or_else(|| save::invalid(format!("the derived forms saved {name}, which this build does not write")))?;
             let dataset = &mut self.datasets[idx];
             dataset.reset_hibernation();
-            let ds_owner = engine_allocation::labels::owner(dataset.name.split('?').next().unwrap_or(&dataset.name));
             dataset.tables = r
                 .list(|r| Ok((u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber)?, r.u8()? != 0)))
                 .map_err(save::codec)?;
@@ -1390,7 +1372,6 @@ impl Forms for RecordedForms {
             }
             dataset.withheld = None;
             {
-                let _l = engine_allocation::labels::enter(ds_owner, engine_allocation::labels::Kind::Emit);
                 dataset.writer = Self::writer(dataset);
                 match &mut dataset.writer {
                     Writer::Chain { chain, series } => {
@@ -1402,7 +1383,6 @@ impl Forms for RecordedForms {
                     Writer::Series(series) => series.load(&mut r).map_err(save::codec)?,
                     Writer::Charted(series) => {
                         series.load(&mut r).map_err(save::codec)?;
-                        let _lo = engine_allocation::labels::enter(ds_owner, engine_allocation::labels::Kind::Operator);
                         dataset.fold = Folding::open(dataset.registration, &dataset.instance, facts);
                         dataset.reseed = true;
                         continue;
@@ -1415,7 +1395,6 @@ impl Forms for RecordedForms {
                 dataset.reseed = matches!(dataset.writer, Writer::Chain { .. });
                 dataset.freeze_writer(spill.as_ref());
             }
-            let _lo = engine_allocation::labels::enter(ds_owner, engine_allocation::labels::Kind::Operator);
             let mut fold = Folding::open(dataset.registration, &dataset.instance, facts);
             let reach = fold.reach();
             let stopped = |why: String| save::invalid(format!("{} cannot be continued after a stop: {why}", dataset.name));
@@ -1425,7 +1404,6 @@ impl Forms for RecordedForms {
                     let records = save::records_of(&mut r).map_err(save::codec)?;
                     fold.import(&records).map_err(stopped)?;
                     if let Some(carry) = &mut dataset.carry {
-                        let _lp = engine_allocation::labels::enter(ds_owner, engine_allocation::labels::Kind::Publish);
                         carry.reaches(reach);
                         carry.resume(Some(&records));
                         dataset.reseed |= reach.is_some();
@@ -1457,11 +1435,9 @@ impl Forms for RecordedForms {
                 for (idx, reach, result) in results {
                     let open = result.map_err(save::invalid)?;
                     let dataset = &mut self.datasets[idx];
-                    let ds_owner = engine_allocation::labels::owner(dataset.name.split('?').next().unwrap_or(&dataset.name));
                     let stopped = |why: String| save::invalid(format!("{} cannot be continued after a stop: {why}", dataset.name));
                     let whole_imported = matches!(open.handed, carry::Handed::Whole(_));
                     {
-                        let _lo = engine_allocation::labels::enter(ds_owner, engine_allocation::labels::Kind::Operator);
                         match open.handed {
                             carry::Handed::Whole(records) => dataset.fold.import(&records).map_err(stopped)?,
                             carry::Handed::Kept(kept) => {
@@ -1471,14 +1447,12 @@ impl Forms for RecordedForms {
                         }
                     }
                     if let Some(carry) = &mut dataset.carry {
-                        let _lp = engine_allocation::labels::enter(ds_owner, engine_allocation::labels::Kind::Publish);
                         carry.reaches(reach);
                         carry.resume(Some(&open.written));
                         dataset.reseed |= reach.is_some();
                     }
                     drop(open.written);
                     if whole_imported {
-                        let _lo = engine_allocation::labels::enter(ds_owner, engine_allocation::labels::Kind::Operator);
                         dataset.fold.force_freeze_into(spill.as_ref());
                     }
                 }
@@ -1586,16 +1560,13 @@ impl Forms for RecordedForms {
                        freeze_threshold: usize,
                        spill: Option<&Arc<SpillStore>>|
          -> JobDone {
-            let _lw = engine_allocation::labels::enter(engine_allocation::labels::owner("fold_worker"), engine_allocation::labels::Kind::Operator);
             let result = (|| -> io::Result<()> {
                 let regs: Vec<Registration> = active.iter().map(|ds| ds.registration).collect();
                 let mut batch_driver = Driver::new_serial(&regs, facts);
                 let mut bs = {
-                    let _ls = engine_allocation::labels::enter(engine_allocation::labels::owner("fold_store"), engine_allocation::labels::Kind::Operator);
                     batch::BatchStore::new(batch_driver.tables(), if from > run_first { from - 1 } else { from })
                 };
                 let batch_chunks = {
-                    let _le = engine_allocation::labels::enter(engine_allocation::labels::owner("fold_extract"), engine_allocation::labels::Kind::Operator);
                     batch::extract_batch_with_prev(
                         recorded_file,
                         recorded_dir,
@@ -1614,8 +1585,6 @@ impl Forms for RecordedForms {
                     if ds.withheld.is_some() {
                         continue;
                     }
-                    let ds_owner = engine_allocation::labels::owner(ds.decl.name);
-                    let _lo = engine_allocation::labels::enter(ds_owner, engine_allocation::labels::Kind::Operator);
                     if let Err(why) = ds.thaw_writer(Some(recorded_file)) {
                         let mut ft = FormTables::from_lane(&mut lane);
                         Self::withhold(ds, &mut ft, &why);
@@ -1667,7 +1636,6 @@ impl Forms for RecordedForms {
                     let first = hour == run_first;
                     let resumed_hour = offset == 0 && was_resumed;
                     {
-                        let _ls = engine_allocation::labels::enter(engine_allocation::labels::owner("fold_store"), engine_allocation::labels::Kind::Operator);
                         bs.apply_hour(&batch_chunks, &mut cursors, &needed_vc, &lexicon, run_first, from, offset)?;
                     }
                     batch_driver.drive_batch_hour(
@@ -1681,8 +1649,6 @@ impl Forms for RecordedForms {
                                 ds.prepared.skipped = true;
                                 return Ok(());
                             }
-                            let ds_owner = engine_allocation::labels::owner(ds.decl.name);
-                            let _lo = engine_allocation::labels::enter(ds_owner, engine_allocation::labels::Kind::Operator);
                             let thawed_now = offset == 0 && !first && thawed_mask[local_idx];
                             if offset > 0
                                 && !first
@@ -1723,7 +1689,6 @@ impl Forms for RecordedForms {
                         },
                     )?;
                     {
-                        let _ll = engine_allocation::labels::enter(engine_allocation::labels::owner("fold_lane"), engine_allocation::labels::Kind::Seal);
                         let mut ft = FormTables::from_lane(&mut lane);
                         for ds in active.iter_mut() {
                             Self::commit_prepared(ds, &mut ft, hour, first)?;
@@ -1732,7 +1697,6 @@ impl Forms for RecordedForms {
                     }
                 }
                 {
-                    let _ll = engine_allocation::labels::enter(engine_allocation::labels::owner("fold_lane"), engine_allocation::labels::Kind::Seal);
                     lane.finish_batch(through);
                 }
                 drop(bs);

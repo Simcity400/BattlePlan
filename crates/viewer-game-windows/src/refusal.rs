@@ -6,7 +6,7 @@ use super::{
 use std::{collections::BTreeMap, sync::atomic::AtomicBool};
 use viewer_native_gui::native_gui::Assets;
 
-pub const POPUP: &str = "default_info_popup_window";
+pub(crate) const POPUP: &str = "default_info_popup_window";
 const TITLE: &str = "title";
 const DESCRIPTION: &str = "description";
 const OK: &str = "ok_button";

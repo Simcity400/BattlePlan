@@ -9,16 +9,16 @@ pub const LEDGER_VTABLE_RVA: Rva = Rva(0x029d_caa8);
 pub const FIRST: usize = 8;
 pub const SECOND: usize = 12;
 pub const EQUIPMENT_DAMAGE: usize = 0x10;
-pub const PROVINCE_CAPTURE: usize = 0x18;
+pub(crate) const PROVINCE_CAPTURE: usize = 0x18;
 pub const AIR_DAMAGE: usize = 0x20;
 pub const STRATEGIC_BOMBING: usize = 0x28;
-pub const SUNK_SHIPS: usize = 0x30;
+pub(crate) const SUNK_SHIPS: usize = 0x30;
 pub const SUNK_CONVOYS: usize = 0x38;
 pub const CASUALTIES: usize = 0x40;
 pub const UNKNOWN_CASUALTIES: usize = 0x48;
 pub const LEND_LEASE_SENT: usize = 0x50;
 pub const LEND_LEASE_RECEIVED: usize = 0x58;
-pub const CAPTURED_PROVINCES: usize = 0x60;
+pub(crate) const CAPTURED_PROVINCES: usize = 0x60;
 const SCORE_BYTES: usize = 0x60;
 const NODE_BYTES: usize = 0x20;
 const NODE_LEFT: usize = 0;
@@ -26,7 +26,7 @@ const NODE_PARENT: usize = 8;
 const NODE_RIGHT: usize = 0x10;
 const NODE_NIL: usize = 0x19;
 const NODE_KEY: usize = 0x1c;
-pub const SCORE_FIELDS: [usize; 10] = [
+pub(crate) const SCORE_FIELDS: [usize; 10] = [
     EQUIPMENT_DAMAGE,
     PROVINCE_CAPTURE,
     AIR_DAMAGE,
@@ -38,7 +38,7 @@ pub const SCORE_FIELDS: [usize; 10] = [
     LEND_LEASE_SENT,
     LEND_LEASE_RECEIVED,
 ];
-pub const ALL_SCORE_FIELDS: u16 = (1 << SCORE_FIELDS.len()) - 1;
+pub(crate) const ALL_SCORE_FIELDS: u16 = (1 << SCORE_FIELDS.len()) - 1;
 
 pub use game_values::war_participation::Scores;
 
@@ -141,7 +141,7 @@ pub fn read_changed_scores(
     Ok(())
 }
 
-pub fn read_captured_provinces(
+pub(crate) fn read_captured_provinces(
     memory: &impl Memory,
     ledger: usize,
     output: &mut Vec<i32>,

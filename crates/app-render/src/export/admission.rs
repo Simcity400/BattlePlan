@@ -2,7 +2,7 @@ use app_capture::capture::{check_admission_with_fallback, estimate_export, Admis
 use dashboard_core::protocol::MapGraphics;
 use video_export::{Backend, BackendChoice};
 
-pub const SMALLER_SHORT_SIDES: [u32; 3] = [1440, 1080, 720];
+pub(crate) const SMALLER_SHORT_SIDES: [u32; 3] = [1440, 1080, 720];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Asked {

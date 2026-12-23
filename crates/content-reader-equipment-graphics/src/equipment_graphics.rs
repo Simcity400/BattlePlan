@@ -195,7 +195,7 @@ fn eval_limit_items(
     Ok(true)
 }
 
-pub fn empty_scope_condition(
+pub(crate) fn empty_scope_condition(
     items: &[Item],
     has_dlc: impl Fn(&str) -> Option<bool>,
 ) -> io::Result<bool> {
@@ -356,7 +356,7 @@ impl Names {
         if !layers.shows_visual_mods() {
             let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
             hasher.update_str("equipment_graphics/names_bin/v1");
-            hasher.update_fixed(&layers.recorded_cache_digest());
+            hasher.update_recorded(layers);
             hasher.update_str(&continent_file);
             let (countries, continents, warning): (BTreeSet<String>, BTreeSet<String>, Option<String>) =
                 layers.cached_bytes_lazy(
@@ -540,7 +540,7 @@ impl Content {
     fn read(layers: &ResolvedLayers, names: &Names) -> io::Result<Self> {
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
         hasher.update_str("equipment_graphics/pools_bin/v2");
-        hasher.update_fixed(&layers.recorded_cache_digest());
+        hasher.update_recorded(layers);
         hasher.update_u8(u8::from(layers.shows_visual_mods()));
         for roster in [&names.countries, &names.continents] {
             hasher.update_u64(roster.len() as u64);

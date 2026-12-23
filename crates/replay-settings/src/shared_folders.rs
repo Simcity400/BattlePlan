@@ -96,7 +96,7 @@ struct RecorderFile {
     user_folder: Option<PathBuf>,
 }
 
-pub fn from_recorder(path: &Path) -> (SharedFolders, Vec<String>) {
+pub(crate) fn from_recorder(path: &Path) -> (SharedFolders, Vec<String>) {
     let mut warnings = Vec::new();
     let read = match fs::read(path) {
         Ok(bytes) => serde_json::from_slice::<RecorderFile>(&bytes).map_err(|error| error.to_string()),
@@ -205,7 +205,7 @@ impl Store {
         self.change_under(&EXIT, change)
     }
 
-    pub fn change_under<T>(&self, exit: &Exit, change: impl FnOnce(&mut SharedFolders) -> io::Result<T>) -> io::Result<Applied<SharedFolders, T>> {
+    pub(crate) fn change_under<T>(&self, exit: &Exit, change: impl FnOnce(&mut SharedFolders) -> io::Result<T>) -> io::Result<Applied<SharedFolders, T>> {
         exit.under_lock(&self.lock_path(), What::Change, |receipt| {
             let mut folders = self.migrate(receipt)?.folders;
             let result = change(&mut folders)?;

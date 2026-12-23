@@ -192,7 +192,7 @@ impl EngagedForm {
         self.begin_run_inner(begin, tables, true);
     }
 
-    pub fn begin_run_uncarried(&mut self, begin: &RunBegin<'_>, tables: &mut FormTables<'_>) {
+    pub(crate) fn begin_run_uncarried(&mut self, begin: &RunBegin<'_>, tables: &mut FormTables<'_>) {
         self.begin_run_inner(begin, tables, false);
     }
 

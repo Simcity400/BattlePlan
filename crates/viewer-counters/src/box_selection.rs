@@ -1,8 +1,8 @@
 use viewer_native_gui::counter_hovers::unit_hits::Kind;
 use viewer_runtime::unit_handle::Unit;
 
-pub const DRAG_START: f32 = 1.0;
-pub const MIN_EXTENT: f32 = 30.0;
+pub(crate) const DRAG_START: f32 = 1.0;
+pub(crate) const MIN_EXTENT: f32 = 30.0;
 
 pub const THEATRE_NOT_RECORDED: &str =
     "unit selection: units' theatres are not recorded, so a box or a model click takes no division or railway gun";

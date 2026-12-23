@@ -17,5 +17,3 @@ workspace = true
 [dependencies]
 serde = { workspace = true, features = ["derive"] }
 sha2.workspace = true
-
-[features]

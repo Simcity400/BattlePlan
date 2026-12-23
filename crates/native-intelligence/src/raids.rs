@@ -12,10 +12,10 @@ use views::series::part_key;
 use widget_data::model::{CodecError, Reader, Writer};
 
 pub const ABSENT: &str = "The country has no raid counted in this branch of the recording";
-pub const SINCE_BREAK: &str = "Raids in hours the recording did not read are not counted, so this is the least the country raided";
+pub(crate) const SINCE_BREAK: &str = "Raids in hours the recording did not read are not counted, so this is the least the country raided";
 
 pub const LAUNCHED: u32 = 0;
-pub const SUCCEEDED: u32 = 1;
+pub(crate) const SUCCEEDED: u32 = 1;
 
 pub static RAIDS: Descriptor = Descriptor {
     name: "intelligence.raids",

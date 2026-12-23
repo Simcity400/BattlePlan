@@ -247,11 +247,11 @@ impl StockMemory {
 }
 
 impl Stock {
-    pub fn coarsen_from(&mut self, src: &Stock, src_shift: u32, dst_shift: u32, branch_first: i32) {
+    pub(crate) fn coarsen_from(&mut self, src: &Stock, src_shift: u32, dst_shift: u32, branch_first: i32) {
         self.shut.coarsen_from(&src.shut, src_shift, dst_shift, branch_first);
     }
 
-    pub fn drop_active_state(&mut self) {
+    pub(crate) fn drop_active_state(&mut self) {
         self.open = None;
         self.kept.clear();
         self.form_cursor = None;

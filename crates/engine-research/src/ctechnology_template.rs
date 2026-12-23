@@ -30,7 +30,7 @@ pub fn copy_header(
     ))
 }
 
-pub struct DecodedHeader {
+pub(crate) struct DecodedHeader {
     pub database_index: i32,
     pub year: i32,
     pub max_level: i32,
@@ -39,7 +39,7 @@ pub struct DecodedHeader {
     pub source: usize,
 }
 
-pub fn decode_header(
+pub(crate) fn decode_header(
     pointer: usize,
     header: &[u8; HEADER_BYTES],
     handle: u32,
@@ -291,7 +291,7 @@ impl<'a> Dictionary<'a> {
         }
     }
 
-    pub fn begin_roster(&mut self) {
+    pub(crate) fn begin_roster(&mut self) {
         self.instance_generation = self.instance_generation.wrapping_add(1);
         if self.instance_generation == 0 {
             for entry in self.entries.iter_mut() {

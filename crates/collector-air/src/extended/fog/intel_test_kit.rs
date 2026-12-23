@@ -12,7 +12,7 @@ pub const C0: usize = 0x20000;
 pub const DIVISION: usize = 0x50000;
 const FLEET: usize = 0x58000;
 const TASK_FORCE: usize = 0x60000;
-pub const VIEWERS: usize = 0x70000;
+pub(crate) const VIEWERS: usize = 0x70000;
 
 fn put32(bytes: &mut [u8], at: usize, value: u32) {
     bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());

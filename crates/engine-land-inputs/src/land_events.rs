@@ -343,7 +343,7 @@ pub fn final_inputs(
     Ok(out)
 }
 #[derive(Clone, Copy)]
-pub struct NullTagPlan(engine_native_memory::msvc_string::Descriptor);
+pub(crate) struct NullTagPlan(engine_native_memory::msvc_string::Descriptor);
 impl NullTagPlan {
     pub fn country(memory: &impl Memory, base: usize, raw: u32) -> Result<Self, &'static str> {
         if raw == 0 {

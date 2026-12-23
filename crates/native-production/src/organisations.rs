@@ -391,7 +391,7 @@ impl DetailColumns {
     }
 }
 
-pub struct Organisations {
+pub(crate) struct Organisations {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     scripted: Arc<Scripted>,

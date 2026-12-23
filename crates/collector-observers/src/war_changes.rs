@@ -75,9 +75,6 @@ impl Site {
 static READS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
 pub fn forwarded(_site: Site) -> Option<Notification<'static>> {
-    if !cfg!(feature = "war_changes") {
-        return None;
-    }
     Some(WARS.notify(0))
 }
 
@@ -86,7 +83,7 @@ pub fn forwarder(family: Forwarder, enabled: bool) {
     let all = FORWARDERS
         .iter()
         .all(|enabled| enabled.load(Ordering::SeqCst));
-    WARS.set_enabled(cfg!(feature = "war_changes") && all);
+    WARS.set_enabled(all);
 }
 
 pub trait Changes: Sync {
@@ -124,7 +121,6 @@ pub fn record(counts: &Counts) {
 mod tests {
     use super::*;
 
-    #[cfg(feature = "war_changes")]
     #[test]
     fn every_forwarder_enables_and_each_forwarded_call_moves_the_token() {
         for family in Forwarder::ALL {

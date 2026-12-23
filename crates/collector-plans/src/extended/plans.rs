@@ -815,7 +815,7 @@ impl Captured {
         self.fronts = fronts;
     }
     #[cfg(any(test, feature = "test-support"))]
-    pub fn capture_fronts(&mut self, memory: &impl Memory, base: usize) -> u64 {
+    pub(crate) fn capture_fronts(&mut self, memory: &impl Memory, base: usize) -> u64 {
         self.fronts.capture(memory, base)
     }
     fn name(&self, (start, len): (usize, usize)) -> Vec<u8> {

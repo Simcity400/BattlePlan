@@ -8,10 +8,10 @@ use egui::{Id, Order, Ui, Vec2};
 use crate::chrome::Act;
 use crate::components::{self as kit_ui, Kit};
 
-pub use crate::popovers::{NO_COUNTRY_CHOICE, drafted, keep, option_control, popover_name};
+pub use crate::popovers::{drafted, keep, popover_name};
 
 pub const EDIT: &str = "Edit Layout";
-pub const SAVE_LAYOUT: &str = "Save Layout";
+pub(crate) const SAVE_LAYOUT: &str = "Save Layout";
 pub const DONE: &str = "Done";
 pub const DISCARD: &str = "Discard";
 pub const RESET: &str = "Reset";
@@ -30,21 +30,21 @@ pub const CONFIRM_RESET: &str = "Reset Layout";
 pub const ADD: &str = "Add";
 pub const FIND_VIEW: &str = "Find A Widget";
 pub const NAME: &str = "Name";
-pub const SAVE: &str = "Save";
+pub(crate) const SAVE: &str = "Save";
 pub const RESET_WIDGET: &str = "Reset Widget";
 pub const REMOVE: &str = "Remove Widget";
-pub const ADD_AS_WIDGET: &str = "Add As Widget";
+pub(crate) const ADD_AS_WIDGET: &str = "Add As Widget";
 pub const TITLE: &str = "Title";
 pub const ZOOM: &str = "Zoom";
 pub const MOVE_OR_RESIZE: &str = "Move or Resize";
 pub const MOVE: &str = "Move";
 pub const RESIZE: &str = "Resize";
-pub const FOLLOW_HEADER: &str = "Follow Header Country";
-pub const CLEAR_COUNTRY: &str = "Clear";
+pub(crate) const FOLLOW_HEADER: &str = "Follow Header Country";
+pub(crate) const CLEAR_COUNTRY: &str = "Clear";
 pub const EVERY_COUNTRY: &str = "Every Country";
-pub const CLEAR_COUNTRIES: &str = "Clear Selection";
+pub(crate) const CLEAR_COUNTRIES: &str = "Clear Selection";
 pub const CHOICES: &str = "Choices";
-pub const NOTHING_TO_CHOOSE: &str = "No Choices At This Hour";
+pub(crate) const NOTHING_TO_CHOOSE: &str = "No Choices At This Hour";
 const CANCELLED: &str = "drag cancelled";
 const TRAVEL: &str = "drag travel";
 const CARD: &str = "edit card";
@@ -534,8 +534,8 @@ fn edit_spot(ui: &mut Ui, kit: &Kit, app: &App, spots: &[Spot], mut grid: Grid, 
 
 const LIVE: &str = "live travel";
 const PLACEHOLDER: &str = "drop placeholder";
-pub const EDIT_AUTOSCROLL: &str = "edit autoscroll";
-pub const PAGE_SCROLL: &str = "page scroll";
+pub(crate) const EDIT_AUTOSCROLL: &str = "edit autoscroll";
+pub(crate) const PAGE_SCROLL: &str = "page scroll";
 
 fn page_scroll(ui: &Ui) -> f32 {
     ui.data(|data| data.get_temp::<f32>(Id::new(PAGE_SCROLL))).unwrap_or(0.0)
@@ -586,8 +586,8 @@ fn lifted(painter: &egui::Painter, kit: &Kit, live: egui::Rect, target: egui::Re
     painter.add(corner_mark(kit, live, true));
 }
 
-pub const GRID_REVEAL: &str = "grid reveal";
-pub fn over_edit_overlay(ctx: &egui::Context, at: egui::Pos2) -> bool {
+pub(crate) const GRID_REVEAL: &str = "grid reveal";
+pub(crate) fn over_edit_overlay(ctx: &egui::Context, at: egui::Pos2) -> bool {
     ctx.layer_id_at(at) == Some(egui::LayerId::new(Order::Middle, app_base::chrome_host::edit_overlay_id()))
 }
 const REVEAL: &str = "catalogue reveal";

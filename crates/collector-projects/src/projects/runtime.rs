@@ -1066,40 +1066,6 @@ impl Runtime {
         self.pending.len()
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn allocation_failure_fixture() -> Self {
-        let held = Held {
-            pending_raw: Some(Box::new(PendingRaw {
-                entries: vec![engine_scripts::cvariables::Row {
-                    name_start: 0,
-                    name_len: 1,
-                    value_raw: -1,
-                }],
-                names: vec![b'x'],
-                entries_len: 1,
-                seed: Some(7),
-            })),
-            variables_known: true,
-            freeze_pending: true,
-            queued: true,
-            ..Default::default()
-        };
-        let bytes = held.allocated_bytes();
-        Self {
-            heap_bytes: bytes,
-            held_len: 1,
-            by_owner: FastMap::from_iter([(
-                5_000,
-                OwnerBucket {
-                    entries: EntryList(vec![(9, held)]),
-                    heap_bytes: bytes,
-                },
-            )]),
-            pending: vec![(5_000, 9)],
-            ..Default::default()
-        }
-    }
-
     pub(super) fn allocated_bytes(&self) -> usize {
         self.by_owner.capacity() * (size_of::<u32>() + size_of::<OwnerBucket>())
             + self

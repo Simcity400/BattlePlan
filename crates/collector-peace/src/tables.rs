@@ -63,7 +63,7 @@ impl Captured {
     pub fn drain(&mut self, continuous: bool) {
         self.drained = crate::peace_settlements::drain(&mut self.storage, continuous);
     }
-    pub fn capture_bids(
+    pub(crate) fn capture_bids(
         &mut self,
         memory: &impl engine_native_memory::Memory,
         base: usize,

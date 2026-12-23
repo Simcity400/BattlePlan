@@ -54,7 +54,7 @@ impl Choices {
         self.density.unwrap_or_else(|| self.default_density(model))
     }
 
-    pub fn default_density(&self, model: &TableModel) -> Density {
+    pub(crate) fn default_density(&self, model: &TableModel) -> Density {
         self.inherited.density.unwrap_or(model.spec().density)
     }
 
@@ -62,11 +62,11 @@ impl Choices {
         self.bars.unwrap_or_else(|| self.default_bars(model))
     }
 
-    pub fn default_bars(&self, model: &TableModel) -> BarsMode {
+    pub(crate) fn default_bars(&self, model: &TableModel) -> BarsMode {
         self.inherited.bars.unwrap_or(model.spec().bars)
     }
 
-    pub fn default_ranks(&self, model: &TableModel) -> Ranks {
+    pub(crate) fn default_ranks(&self, model: &TableModel) -> Ranks {
         Choices { rank: None, ..self.clone() }.ranks(model)
     }
 
@@ -184,7 +184,7 @@ impl Choices {
         model.look(column).hideable && self.column(&model.columns()[column].key).shown == Some(true)
     }
 
-    pub fn kept_as(&self, key: &Arc<str>) -> Choices {
+    pub(crate) fn kept_as(&self, key: &Arc<str>) -> Choices {
         self.with_column(key, |c| c.shown = Some(true))
     }
 

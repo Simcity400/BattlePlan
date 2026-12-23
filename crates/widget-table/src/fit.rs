@@ -99,7 +99,7 @@ fn who_lead(model: &TableModel, column: usize, st: &TableStyle) -> f32 {
     if dot { st.status_dot + st.flag_gap } else { 0.0 }
 }
 
-pub fn rank_right(cx: &Ctx<'_>) -> f32 {
+pub(crate) fn rank_right(cx: &Ctx<'_>) -> f32 {
     cx.space(scene_style::SpaceRole::Xs) + cx.styles.ranked_row.rank_width
 }
 
@@ -894,7 +894,7 @@ fn give_way(sized: &mut [(usize, f32)], least: &[Option<f32>], over: f32) -> boo
     shrunk
 }
 
-pub fn draws_bar(model: &TableModel, choices: &Choices, column: usize, sorted: Option<usize>) -> bool {
+pub(crate) fn draws_bar(model: &TableModel, choices: &Choices, column: usize, sorted: Option<usize>) -> bool {
     let look = model.look(column);
     match choices.bars(model) {
         BarsMode::Off => false,

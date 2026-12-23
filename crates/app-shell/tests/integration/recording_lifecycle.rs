@@ -516,7 +516,7 @@ fn analytics_cut_off_when_a_program_ends_are_never_read_and_are_cleared_away() {
     std::fs::write(&of_an_ended_program, b"cut off").unwrap();
     std::fs::write(&of_a_running_program, b"being written").unwrap();
     content_reader_layers::disk_cache::clear_after_ended_programs(platform::meter::ended);
-    content_reader_layers::disk_cache::write_verified(&content.join("entry"), 1, content_reader_layers::disk_cache::Digest([7; 32]), b"whole").unwrap();
+    content_reader_layers::disk_cache::write_verified(&content.join("entry"), 1, content_reader_layers::disk_cache::Digest::of([7; 32]), b"whole").unwrap();
     assert!(!of_an_ended_program.exists(), "the map's cache clears away what an ended program left half-written");
     assert!(of_a_running_program.exists(), "and leaves what another program may still be writing");
 }

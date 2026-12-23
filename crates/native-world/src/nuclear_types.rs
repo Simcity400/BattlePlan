@@ -19,7 +19,7 @@ pub const NUKES: ColumnSpec = ColumnSpec::new("nukes", CellKind::Value, "Nuclear
     .label("Nuclear Weapons")
     .unit("Nukes");
 
-pub static NUCLEAR_TYPES: Descriptor = Descriptor {
+pub(crate) static NUCLEAR_TYPES: Descriptor = Descriptor {
     name: "world.nuclear-types",
     version: 1,
     title: "Nuclear arsenal mix by country",
@@ -88,7 +88,7 @@ fn decode_nuke_key(key: u128) -> (u32, u32) {
     ((key >> 32) as u32, key as u32)
 }
 
-pub struct NuclearTypes {
+pub(crate) struct NuclearTypes {
     names: Arc<Names>,
     seen: u64,
     shown: Shown<u32>,

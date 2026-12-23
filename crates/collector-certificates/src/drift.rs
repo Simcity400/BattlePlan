@@ -4,8 +4,6 @@ use engine_research::{
 };
 use std::{collections::HashMap, sync::Mutex};
 
-static TECH_ZSTD: engine_allocation::zstd::Holder =
-    engine_allocation::zstd::Holder::new("drift technologies");
 const TECH_PACKED_STRIDE: usize = 49;
 
 fn pack_technologies(
@@ -34,7 +32,7 @@ fn pack_technologies(
     }
     let ctx = match compressor {
         Some(ctx) => ctx,
-        None => compressor.insert(engine_allocation::zstd::Compressor::new(&TECH_ZSTD, -1).ok()?),
+        None => compressor.insert(engine_allocation::zstd::Compressor::new(-1).ok()?),
     };
     let bound = scratch
         .len()
@@ -69,7 +67,7 @@ fn unpack_technologies(
     let (ctx, raw) = match guard.as_mut() {
         Some(pair) => pair,
         None => {
-            let ctx = engine_allocation::zstd::Decompressor::new(&TECH_ZSTD)
+            let ctx = engine_allocation::zstd::Decompressor::new()
                 .map_err(|_| "technology decompression allocation failed")?;
             guard.insert((ctx, Vec::new()))
         }

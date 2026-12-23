@@ -15,7 +15,7 @@ pub fn take() -> Costs {
     COSTS.with(|costs| costs.replace(Costs::default()))
 }
 
-pub fn pointer_width_read() {
+pub(crate) fn pointer_width_read() {
     COSTS.with(|costs| {
         let mut value = costs.get();
         value.pointer_width_reads += 1;

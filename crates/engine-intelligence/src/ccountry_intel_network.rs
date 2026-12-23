@@ -23,19 +23,18 @@ pub const VTABLE_RVA: Rva = Rva(0x2a1_dcd8);
 pub const TARGET: usize = 0x08;
 pub const CONSTRUCTOR_RVA: Rva = Rva(0x125_ccf0);
 pub const LOCAL_NETWORK: usize = 0x10;
-pub const SUBNETWORKS_DATA: usize = 0x78;
+pub(crate) const SUBNETWORKS_DATA: usize = 0x78;
 #[cfg(test)]
-pub const SUBNETWORKS_COUNT: usize = 0x84;
+pub(crate) const SUBNETWORKS_COUNT: usize = 0x84;
 pub const STATIC_SOURCE_REFERENCE: usize = 0xa8;
-pub const COVERED_CORE_STATES: usize = 0xc0;
+pub(crate) const COVERED_CORE_STATES: usize = 0xc0;
 #[cfg(test)]
 pub const COVERED_CONTROLLED_STATES: usize = 0xc4;
 #[cfg(test)]
 pub const COVERED_WORTH: usize = 0xc8;
-pub const CONTROLLED_STRENGTH_SUM: usize = 0xd0;
+pub(crate) const CONTROLLED_STRENGTH_SUM: usize = 0xd0;
 #[cfg(test)]
 pub const CORE_STRENGTH_SUM: usize = 0xd8;
-pub const MAX_STATE_STRENGTH: usize = 0xe0;
 #[cfg(test)]
 pub const SAVE_RVA: usize = 0x0126_4170;
 
@@ -107,7 +106,7 @@ impl SummaryCache {
 }
 
 #[cfg(test)]
-pub fn walk_with_summaries(
+pub(crate) fn walk_with_summaries(
     memory: &impl Memory,
     base: usize,
     game_state: usize,

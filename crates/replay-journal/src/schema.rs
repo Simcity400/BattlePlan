@@ -2,7 +2,7 @@ use replay_columnar::state::Kind as Column;
 use replay_data::rows::{TABLE_COUNT, TableId};
 use std::io;
 
-pub const LAST_COMPLETE: [TableId; 3] = [TableId::Divisions, TableId::DivisionEquipmentDeletions, TableId::SunkShips];
+pub(crate) const LAST_COMPLETE: [TableId; 3] = [TableId::Divisions, TableId::DivisionEquipmentDeletions, TableId::SunkShips];
 
 pub fn keeps_last() -> [bool; TABLE_COUNT] {
     let mut keeps = [false; TABLE_COUNT];

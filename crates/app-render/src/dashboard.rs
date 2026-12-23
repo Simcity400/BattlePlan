@@ -23,9 +23,9 @@ use widget_core::body::Subject;
 use widget_core::{Body, Ctx, FrameContent, Intent, Panel};
 
 pub const ASSIGNED: &str = "This widget reads another campaign. The native dashboard shows one campaign’s figures at a time, so it waits until that campaign is the shown one.";
-pub const LATE_FRAMES: u64 = 1;
-pub const UPDATE_SHARE: f64 = 0.65;
-pub const AFTER_UPDATE_NS: u64 = 1_250_000;
+pub(crate) const LATE_FRAMES: u64 = 1;
+pub(crate) const UPDATE_SHARE: f64 = 0.65;
+pub(crate) const AFTER_UPDATE_NS: u64 = 1_250_000;
 pub const UNDRAWN: &str = "couldn’t be drawn";
 pub const NOT_BUILT: &str = "This widget’s family isn’t built in the native app yet. Its saved settings are retained.";
 
@@ -477,7 +477,7 @@ pub fn stack_owner(placement: PlacementId) -> Option<PlacementId> {
     app_base::stack::owner_of(placement).map(|(owner, _)| owner)
 }
 
-pub fn stack_bands(rects: &BTreeMap<PlacementId, Rect>) -> BTreeMap<PlacementId, f32> {
+pub(crate) fn stack_bands(rects: &BTreeMap<PlacementId, Rect>) -> BTreeMap<PlacementId, f32> {
     let mut below: BTreeMap<PlacementId, f32> = BTreeMap::new();
     for (placement, rect) in rects {
         let Some(owner) = stack_owner(*placement) else { continue };
@@ -1567,7 +1567,7 @@ impl Dashboard {
         (0..self.widgets.len()).filter_map(|at| Some((self.widgets[at].placement, self.drawn_by_at(at)?))).collect()
     }
 
-    pub fn drawn_by_at(&self, at: usize) -> Option<widget_core::drill::Into> {
+    pub(crate) fn drawn_by_at(&self, at: usize) -> Option<widget_core::drill::Into> {
         self.hosted(at)?.drilling().steps.pop().filter(|step| step.view.is_some())
     }
 
@@ -1961,7 +1961,7 @@ impl Export {
         Ok(Self { page, widgets, key: None, motion: (0.0, f32::INFINITY, false), posed: false, missing: Vec::new(), questions: Vec::new() })
     }
 
-    pub fn widget_ids(&self) -> Vec<WidgetId> {
+    pub(crate) fn widget_ids(&self) -> Vec<WidgetId> {
         self.widgets.iter().map(|widget| widget.id).collect()
     }
 

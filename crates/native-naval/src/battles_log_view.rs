@@ -124,7 +124,7 @@ fn status_cell(cells: &[Cell], chosen: Option<&Filter>) -> (Status, bool) {
     (Status { word, mark, tone }, false)
 }
 
-pub fn battles_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub(crate) fn battles_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
     let chosen = filter(options);
     let mut t = TableBuilder::log(hour, None);
@@ -201,7 +201,7 @@ pub fn battles_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     t.build().map_err(views::not_built)
 }
 
-pub static NAVAL_BATTLES: View = View {
+pub(crate) static NAVAL_BATTLES: View = View {
     kind: "naval-battles",
     view: "default",
     title: "Naval Battles",

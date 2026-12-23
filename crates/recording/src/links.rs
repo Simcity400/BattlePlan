@@ -149,7 +149,7 @@ impl Extent {
         self.recorded.get(at).is_some_and(|(first, _)| *first <= hour)
     }
 
-    pub fn recorded_before(&self, hour: Hour) -> Option<Hour> {
+    pub(crate) fn recorded_before(&self, hour: Hour) -> Option<Hour> {
         let at = self.recorded.partition_point(|(first, _)| *first < hour);
         at.checked_sub(1)
             .map(|at| self.recorded[at].1.min(hour - 1))

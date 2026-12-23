@@ -39,7 +39,7 @@ pub struct LicenseRow {
 pub const VTABLE_RVA: Rva = Rva(0x029e_d098);
 
 pub const LINES: usize = 0x58;
-pub const LINE_POINTER_STRIDE: usize = 0x08;
+pub(crate) const LINE_POINTER_STRIDE: usize = 0x08;
 pub const ORGANISATIONS: usize = 0x130;
 pub const POLICIES: usize = 0x148;
 pub const POLICY_VTABLE_RVA: Rva = Rva(0x029b_a5a8);
@@ -51,22 +51,22 @@ pub const CONSTRUCTION_POINTER_STRIDE: usize = 0x08;
 pub const LICENSES: usize = 0x198;
 pub const LICENSE_RECORDS: usize = 0x1c8;
 #[cfg(test)]
-pub const LICENSE_RECORDS_COUNT: usize = 0x1d4;
-pub const LICENSE_RECORD_STRIDE: usize = clicensed_production_status::POINTER_STRIDE;
-pub const LICENSE_POINTER_STRIDE: usize = 0x08;
+pub(crate) const LICENSE_RECORDS_COUNT: usize = 0x1d4;
+pub(crate) const LICENSE_RECORD_STRIDE: usize = clicensed_production_status::POINTER_STRIDE;
+pub(crate) const LICENSE_POINTER_STRIDE: usize = 0x08;
 pub const STOCKPILE_POOL: usize = 0x200;
 pub const STOCKPILE: usize = 0x220;
 pub const COUNTRY: usize = 0x2a8;
-pub const MILITARY_FACTORIES: usize = 0x2c8;
-pub const NAVAL_FACTORIES: usize = 0x328;
-pub const CIVILIAN_FACTORIES: usize = 0x388;
-pub const FACTORY_ENERGY_FACTOR: usize = 0x558;
-pub const CONSUMER_GOODS: usize = 0x448;
+pub(crate) const MILITARY_FACTORIES: usize = 0x2c8;
+pub(crate) const NAVAL_FACTORIES: usize = 0x328;
+pub(crate) const CIVILIAN_FACTORIES: usize = 0x388;
+pub(crate) const FACTORY_ENERGY_FACTOR: usize = 0x558;
+pub(crate) const CONSUMER_GOODS: usize = 0x448;
 pub const SPECIAL_PROJECTS: usize = 0x460;
 pub const LICENSED_PRODUCTION: usize = 0x478;
 pub const TRADE: usize = 0x490;
 pub const CONTRACT_PAYMENTS: usize = 0x4a8;
-pub const FACTORY_SPAN: usize = CONTRACT_PAYMENTS + civ_factory_consumer::SIZE - MILITARY_FACTORIES;
+pub(crate) const FACTORY_SPAN: usize = CONTRACT_PAYMENTS + civ_factory_consumer::SIZE - MILITARY_FACTORIES;
 
 pub fn manager(
     memory: &impl Memory,
@@ -113,7 +113,7 @@ pub fn country_pointer(
     usize::try_from(u64::from_le_bytes(owner)).map_err(|_| "production status country unreadable")
 }
 
-pub fn policies_header(
+pub(crate) fn policies_header(
     memory: &impl Memory,
     base: usize,
     country: engine_native_memory::country_identity::Country,
@@ -512,9 +512,9 @@ pub struct AvailableEquipmentRow {
     pub variant: u64,
 }
 
-pub const AVAILABLE_EQUIPMENT: usize = 0xa0;
+pub(crate) const AVAILABLE_EQUIPMENT: usize = 0xa0;
 pub const FOREIGN_EQUIPMENT: usize = 0xe8;
-pub const BEST_VARIANT_CANDIDATES: usize = 0xb8;
+pub(crate) const BEST_VARIANT_CANDIDATES: usize = 0xb8;
 
 pub fn count_available_equipment(memory: &impl Memory, base: usize, game_state: usize) -> Outcome {
     walk_available_equipment_buffer(memory, base, game_state, Buffer::Count)
@@ -1573,7 +1573,7 @@ mod tests {
 }
 const WAR_FACTORY_TEMPLATE_SLOTS: usize = 1024;
 
-pub struct WarFactoryTemplates {
+pub(crate) struct WarFactoryTemplates {
     keys: [usize; WAR_FACTORY_TEMPLATE_SLOTS],
     counted: [bool; WAR_FACTORY_TEMPLATE_SLOTS],
 }
@@ -1623,7 +1623,7 @@ impl WarFactoryTemplates {
     }
 }
 
-pub fn war_overview_factories(
+pub(crate) fn war_overview_factories(
     memory: &impl engine_native_memory::Memory,
     base: usize,
     countries: &crate::ccountry::Reader<'_, impl engine_native_memory::Memory>,

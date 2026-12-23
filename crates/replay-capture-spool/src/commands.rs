@@ -10,7 +10,7 @@ use std::{
 
 mod index;
 pub use index::{
-    ClockChange, ClockMeasurement, CountSeries, Counts, Index, Measurement, Timeline, clock_changes,
+    ClockChange, CountSeries, Counts, Index, Measurement, Timeline, clock_changes,
 };
 
 #[cfg(feature = "test-support")]
@@ -87,7 +87,7 @@ pub struct HotjoinCommand {
     pub sequence: u32,
 }
 
-pub fn clock_word(control: Control, paused: bool, speed: Option<i32>) -> String {
+pub(crate) fn clock_word(control: Control, paused: bool, speed: Option<i32>) -> String {
     match (control, speed) {
         (Control::Pause, _) if paused => "Paused".to_owned(),
         (Control::Pause, _) => "Unpaused".to_owned(),
@@ -132,7 +132,7 @@ pub struct LinePiece {
     pub load_session: Option<u64>,
 }
 
-pub fn command_hours(pieces: &[LinePiece]) -> Vec<(i32, i32)> {
+pub(crate) fn command_hours(pieces: &[LinePiece]) -> Vec<(i32, i32)> {
     pieces
         .iter()
         .enumerate()

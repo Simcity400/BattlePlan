@@ -113,7 +113,7 @@ impl CloseCoordinator {
     }
 
     #[cfg(windows)]
-    pub fn mark_global_pipe(&self) {
+    pub(crate) fn mark_global_pipe(&self) {
         self.serves_global_pipe.store(true, Ordering::Release);
     }
 
@@ -202,11 +202,11 @@ impl CloseCoordinator {
         self.push(CloseRequest::CheckDrafts { id, answer });
     }
 
-    pub fn retire_draft_checks(&self) {
+    pub(crate) fn retire_draft_checks(&self) {
         self.draft_query.fetch_add(1, Ordering::AcqRel);
     }
 
-    pub fn commit_session_end(&self) {
+    pub(crate) fn commit_session_end(&self) {
         self.exit.seal();
         self.committed.store(true, Ordering::Release);
         self.push(CloseRequest::ForceExit);
@@ -603,7 +603,7 @@ impl UpdateHost {
         Self { data_dir, wake, coordinator, backend, events: Arc::new(Mutex::new(VecDeque::new())), deferred_check: None, reopen: None }
     }
 
-    pub fn bind_interactive(&mut self, coordinator: Arc<CloseCoordinator>) {
+    pub(crate) fn bind_interactive(&mut self, coordinator: Arc<CloseCoordinator>) {
         coordinator.set_wake(Arc::clone(&self.wake));
         self.coordinator = Arc::clone(&coordinator);
         self.backend = Arc::new(ServiceBackend::new(self.data_dir.clone(), coordinator, true));

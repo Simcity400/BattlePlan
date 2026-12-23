@@ -30,7 +30,7 @@ const TOTAL_MISSING: &str = "Mine total was not recorded for this sea region";
 const PART_MISSING: &str = "Owner mine count was not recorded for this sea region";
 const REGION_NAME_ABSENT: &str = "This recording does not hold this region's name";
 const PICKED_NAME_ABSENT: &str = "The recording's sea regions do not name this region at this hour";
-pub const NO_MINEFIELDS: &str = "No Minefields";
+pub(crate) const NO_MINEFIELDS: &str = "No Minefields";
 pub const EVERY_COUNTRY: &str = "Every Country";
 pub const CHOSEN_COUNTRIES: &str = "Chosen Countries";
 
@@ -244,7 +244,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     Valid::new(model).map_err(views::not_built)
 }
 
-pub static MINEFIELDS: View = View {
+pub(crate) static MINEFIELDS: View = View {
     kind: "minefields",
     view: "default",
     title: "Minefields",

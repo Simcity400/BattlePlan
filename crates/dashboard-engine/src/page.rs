@@ -84,7 +84,7 @@ pub enum ExactState {
     Cancelled,
 }
 
-pub const ONE_SOURCE_TWO_HOURS: &str = "Two widgets of this export frame read one source at different hours";
+pub(crate) const ONE_SOURCE_TWO_HOURS: &str = "Two widgets of this export frame read one source at different hours";
 
 struct Exactly {
     generation: u64,
@@ -731,10 +731,6 @@ impl Page {
         self.snapping = self.widgets.iter().map(|w| w.placement().key).collect();
     }
 
-    pub fn snapping(&self) -> bool {
-        !self.snapping.is_empty()
-    }
-
     pub fn read(&mut self, store: &mut dyn Read, clock: &Clock) -> (usize, usize) {
         let requests = self.requests(clock);
         let mut delivered = 0;
@@ -979,7 +975,7 @@ impl Page {
         self.update_admitting(cx, clock, dt, fades, |_| true, out)
     }
 
-    pub fn update_admitting(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, out: impl FnMut(usize, Patch)) -> FrameStats {
+    pub(crate) fn update_admitting(&mut self, cx: &Ctx<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, out: impl FnMut(usize, Patch)) -> FrameStats {
         let motion = self.motion(clock);
         let budget = self.budget;
         self.update_with(cx, motion, dt, admit, out, |tasks, due, began| budgeted(tasks, budget, began, |task| task.run(cx, fades, due), |task| task.defer(cx)))

@@ -123,11 +123,6 @@ impl Watches {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn scientists_poisoned(&self) -> bool {
-        self.scientists.poisoned()
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
     pub fn poisoned(&self) -> bool {
         self.registry.poisoned()
     }

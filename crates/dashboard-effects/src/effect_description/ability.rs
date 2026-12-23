@@ -2,7 +2,7 @@
 use super::*;
 use content_reader_abilities::abilities::Definition;
 
-fn newline(text: &mut String) {
+pub(crate) fn newline(text: &mut String) {
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }

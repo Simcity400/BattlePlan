@@ -21,7 +21,7 @@ pub fn load(layers: &ResolvedLayers, map: [u32; 2], decode: Decode) -> io::Resul
         .map_err(refuse)
 }
 
-pub fn reads_snow_mud(compiled: &shader_pipeline::Compiled) -> bool {
+pub(crate) fn reads_snow_mud(compiled: &shader_pipeline::Compiled) -> bool {
     compiled
         .pixel
         .textures
@@ -74,8 +74,8 @@ pub struct Inputs<'a> {
     pub textures: [&'a wgpu::TextureView; 16],
 }
 
-pub const SNOW_MUD_SLOT: u32 = 9;
-pub const REFRACTION_SLOT: u32 = 5;
+pub(crate) const SNOW_MUD_SLOT: u32 = 9;
+pub(crate) const REFRACTION_SLOT: u32 = 5;
 pub const SHADOW_SLOT: u32 = 15;
 
 pub struct Water {

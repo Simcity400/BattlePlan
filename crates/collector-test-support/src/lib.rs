@@ -68,7 +68,7 @@ unsafe impl GlobalAlloc for FailingAllocator {
         unsafe { System.dealloc(allocation, layout) };
     }
 }
-pub struct NullGuard;
+pub(crate) struct NullGuard;
 impl NullGuard {
     pub fn new(ordinal: usize) -> Self {
         ATTEMPT.set(0);
@@ -83,18 +83,6 @@ impl Drop for NullGuard {
     }
 }
 
-pub fn per_call_ns(calls: usize, mut round: impl FnMut()) -> f64 {
-    round();
-    let mut times: Vec<f64> = (0..7)
-        .map(|_| {
-            let started = std::time::Instant::now();
-            round();
-            started.elapsed().as_nanos() as f64 / calls as f64
-        })
-        .collect();
-    times.sort_by(f64::total_cmp);
-    times[3]
-}
 /// Reserve the original test-thread stack before the harness starts.
 ///
 /// # Safety

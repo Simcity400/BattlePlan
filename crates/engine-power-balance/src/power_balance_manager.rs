@@ -1,7 +1,7 @@
 
 pub const RECORDS: usize = 0x08;
 #[cfg(test)]
-pub const RECORD_COUNT: usize = 0x14;
+pub(crate) const RECORD_COUNT: usize = 0x14;
 
 use engine_native_memory::{
     Memory,

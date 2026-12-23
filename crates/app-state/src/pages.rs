@@ -86,9 +86,9 @@ pub enum PagesEffect {
 
 impl Event for PagesEvent {}
 
-pub const KEEP_A_PAGE: &str = "Keep at least one page";
+pub(crate) const KEEP_A_PAGE: &str = "Keep at least one page";
 pub const NO_PAGE: &str = "That page no longer exists.";
-pub const NO_WIDGET: &str = "That widget is no longer on this layout.";
+pub(crate) const NO_WIDGET: &str = "That widget is no longer on this layout.";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct History {
@@ -179,7 +179,7 @@ impl Pages {
         &self.catalogue
     }
 
-    pub fn follow_widgets(&mut self, widgets: &crate::widget_defaults::WidgetDefaults) -> bool {
+    pub(crate) fn follow_widgets(&mut self, widgets: &crate::widget_defaults::WidgetDefaults) -> bool {
         if self.catalogue.widgets == *widgets {
             return false;
         }

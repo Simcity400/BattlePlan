@@ -111,7 +111,7 @@ impl Hooks {
     /// Attach owns the verified image and native patch publication lifetime.
     pub unsafe fn new(_memory: &impl Memory, base: usize) -> Result<Self, String> {
         let mut hooks = Vec::new();
-        if cfg!(feature = "faction_changes") {
+        {
             let mut located = [(0, [0; 16]); SITES];
             for ((site, _, _), slot) in MUTATIONS.iter().zip(&mut located) {
                 *slot = engine_sites::hook(base, site.rva)

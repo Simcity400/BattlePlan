@@ -141,7 +141,7 @@ fn free_views(camera: Camera, viewport: [u32; 2], slack: Slack) -> Vec<Camera> {
     views
 }
 
-pub fn seam_copies(x0: f32, x1: f32, width: f32) -> Vec<i32> {
+pub(crate) fn seam_copies(x0: f32, x1: f32, width: f32) -> Vec<i32> {
     if !(width > 0.0 && x0.is_finite() && x1.is_finite()) {
         return Vec::new();
     }

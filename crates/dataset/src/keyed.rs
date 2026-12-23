@@ -570,7 +570,7 @@ impl Keyed {
         self.row_heap = merged;
     }
 
-    pub fn compact_row_heap(&mut self) {
+    pub(crate) fn compact_row_heap(&mut self) {
         if self.keys.has_pending_told() {
             return;
         }

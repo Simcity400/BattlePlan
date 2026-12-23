@@ -28,7 +28,7 @@ const STATES: ColumnSpec = ColumnSpec::new(VALUE, CellKind::Value, "States contr
 
 const COLUMNS: [ColumnSpec; 8] = parts::columns(STATES);
 
-pub static TERRITORY_REGIONS: Descriptor = Descriptor {
+pub(crate) static TERRITORY_REGIONS: Descriptor = Descriptor {
     name: "world.territory-regions",
     version: 2,
     title: "Territory by strategic region",
@@ -241,7 +241,7 @@ impl TerritoryRegions {
         Self::for_measure(names, definitions, "states", "controlled")
     }
 
-    pub fn for_measure(names: Arc<Names>, definitions: Arc<Definitions>, measure: &str, rule: &str) -> Self {
+    pub(crate) fn for_measure(names: Arc<Names>, definitions: Arc<Definitions>, measure: &str, rule: &str) -> Self {
         let owned = rule == "owned";
         let meta = info(measure, if owned { "owned" } else { "controlled" });
         let (den_name, format) = if measure == "states" {

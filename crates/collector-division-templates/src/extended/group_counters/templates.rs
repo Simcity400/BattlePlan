@@ -249,7 +249,7 @@ impl Store {
     pub fn value(&self, group: u64) -> Option<Arc<TemplateHqContext>> {
         self.value_ref(group).cloned()
     }
-    pub fn value_ref(&self, group: u64) -> Option<&Arc<TemplateHqContext>> {
+    pub(crate) fn value_ref(&self, group: u64) -> Option<&Arc<TemplateHqContext>> {
         self.entries
             .binary_search_by_key(&group, |entry| entry.group)
             .ok()

@@ -2,7 +2,7 @@ use crate::camera::Camera;
 
 pub const TOLERANCE: f32 = 0.5;
 pub const HEIGHT_TOLERANCE: f32 = 0.1;
-pub const MAX_SHIFT_PIXELS: f32 = 0.3;
+pub(crate) const MAX_SHIFT_PIXELS: f32 = 0.3;
 
 pub fn coarse(camera: &Camera, viewport: [u32; 2]) -> bool {
     camera.free().is_none() && camera.height >= threshold_height(camera, viewport[1])
@@ -12,7 +12,7 @@ pub fn drawn(fine: u32, coarse: u32, at_coarse: bool) -> std::ops::Range<u32> {
     if at_coarse { fine..fine + coarse } else { 0..fine }
 }
 
-pub fn threshold_height(camera: &Camera, viewport_height: u32) -> f32 {
+pub(crate) fn threshold_height(camera: &Camera, viewport_height: u32) -> f32 {
     let tan = (camera.lens_for([viewport_height.max(1), viewport_height.max(1)]).fov_y * 0.5).tan();
     TOLERANCE / MAX_SHIFT_PIXELS * viewport_height as f32 / (2.0 * tan)
 }

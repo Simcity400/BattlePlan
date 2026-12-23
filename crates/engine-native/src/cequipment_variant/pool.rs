@@ -62,7 +62,7 @@ pub fn model_selection(
     model_selection_observed(memory, module_base, pool, &mut 0)
 }
 
-pub fn model_selection_observed(
+pub(crate) fn model_selection_observed(
     memory: &impl Memory,
     module_base: usize,
     pool: usize,

@@ -72,13 +72,13 @@ pub mod technology {
 pub mod resistance {
     pub const MAX_LEVEL: i64 = 10_000_000;
     pub const TARGET: u32 = 478;
-    pub const OCCUPIED_TARGET: u32 = 479;
+    pub(crate) const OCCUPIED_TARGET: u32 = 479;
     pub const DECAY: u32 = 480;
     pub const GROWTH: u32 = 481;
     pub const OCCUPIED_DECAY: u32 = 482;
     pub const OCCUPIED_GROWTH: u32 = 483;
-    pub const COMPLIANCE_GROWTH: u32 = 485;
-    pub const OCCUPIED_COMPLIANCE_GROWTH: u32 = 486;
+    pub(crate) const COMPLIANCE_GROWTH: u32 = 485;
+    pub(crate) const OCCUPIED_COMPLIANCE_GROWTH: u32 = 486;
     pub const COMPLIANCE_GAIN: u32 = 500;
     pub const NO_COMPLIANCE_GAIN: u32 = 501;
     pub const HOVER_KEYS: [(u32, u32); 6] = [

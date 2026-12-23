@@ -1007,12 +1007,12 @@ impl StatComponents {
         }
         Ok(())
     }
-    pub fn effective_reliability(&self) -> i64 {
+    pub(crate) fn effective_reliability(&self) -> i64 {
         let source = &self.values[RELIABILITY_STAT];
         let base = source.additive.wrapping_add(average_component(source));
         (source.multiplier.wrapping_add(100_000).wrapping_mul(base) / 100_000).clamp(0, 100_000)
     }
-    pub fn apply_reliability_scaling(
+    pub(crate) fn apply_reliability_scaling(
         &mut self,
         equipment: &super::Equipment,
     ) -> Result<(), &'static str> {

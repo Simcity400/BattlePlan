@@ -1,7 +1,7 @@
 
 use engine_sites::Rva;
 pub const STRIDE: usize = 0x20;
-pub const SOURCE_HANDLE: usize = 0x08;
+pub(crate) const SOURCE_HANDLE: usize = 0x08;
 pub const COUNTRY: usize = 0x10;
 pub const DAMAGE: usize = 0x18;
 

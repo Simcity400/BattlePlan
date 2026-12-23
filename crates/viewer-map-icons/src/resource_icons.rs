@@ -166,7 +166,7 @@ pub fn row_text(
     Ok(format!("{ICON}{STRIP}|{frame} {line}\n"))
 }
 
-pub fn anchor_provinces(
+pub(crate) fn anchor_provinces(
     members: &BTreeMap<u32, Vec<u32>>,
     centroid: &dyn Fn(u32) -> Option<[f32; 3]>,
     width: f32,
@@ -246,7 +246,7 @@ pub struct Laid {
 
 pub type HourIcons = Result<BTreeMap<u32, Result<Option<Laid>, String>>, String>;
 
-pub fn hour_icons(frame: &DecodedFrame, origins: &resource_origins::Content, localisation: &Localisation) -> HourIcons {
+pub(crate) fn hour_icons(frame: &DecodedFrame, origins: &resource_origins::Content, localisation: &Localisation) -> HourIcons {
     let hour = Hour::new(frame, origins)?;
     Ok(hour.states().map(|state| (state, laid(&hour, localisation, state))).collect())
 }

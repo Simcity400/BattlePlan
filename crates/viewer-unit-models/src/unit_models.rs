@@ -53,7 +53,7 @@ mod ships;
 mod retained_bridge;
 use model_selection::profile::{Stage, Stages};
 
-pub use ships::{Force, ForcePart, ResolvedHull, ResolvedRoster, ShipGround, ShipPlaces};
+pub use ships::{Force, ForcePart, ResolvedRoster, ShipGround, ShipPlaces};
 
 use crate::{
     camouflage,
@@ -75,7 +75,7 @@ use viewer_foundation::{
 };
 use viewer_runtime::unit_handle::Unit;
 
-pub const ENTITY_SUFFIX: &str = "_entity";
+pub(crate) const ENTITY_SUFFIX: &str = "_entity";
 
 #[derive(Clone, Copy, Debug)]
 pub enum ModelStatus<'a> {
@@ -158,13 +158,13 @@ impl<'a> Statuses<'a> {
     }
 }
 
-pub const TRANSPORT_KEY: &str = "transport";
+pub(crate) const TRANSPORT_KEY: &str = "transport";
 
-pub const INFANTRY_KEY: &str = "infantry";
+pub(crate) const INFANTRY_KEY: &str = "infantry";
 
-pub const PLACEHOLDER_ENTITY: &str = "test_object_entity";
+pub(crate) const PLACEHOLDER_ENTITY: &str = "test_object_entity";
 
-pub const RIG_RADIUS: f32 = 0.5;
+pub(crate) const RIG_RADIUS: f32 = 0.5;
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
@@ -178,7 +178,7 @@ fn entity_refusal(roster: &mesh::Roster, name: &str) -> Option<String> {
 }
 
 
-pub fn entity_name(prefix: &str, key: &str) -> String {
+pub(crate) fn entity_name(prefix: &str, key: &str) -> String {
     if prefix.is_empty() {
         format!("{key}{ENTITY_SUFFIX}")
     } else {
@@ -186,7 +186,7 @@ pub fn entity_name(prefix: &str, key: &str) -> String {
     }
 }
 
-pub fn entity_keys<'a>(key: &'a str, sprite: Option<&'a str>) -> Vec<&'a str> {
+pub(crate) fn entity_keys<'a>(key: &'a str, sprite: Option<&'a str>) -> Vec<&'a str> {
     let mut keys = vec![key];
     if let Some(sprite) = sprite
         && sprite != key
@@ -196,7 +196,7 @@ pub fn entity_keys<'a>(key: &'a str, sprite: Option<&'a str>) -> Vec<&'a str> {
     keys
 }
 
-pub fn entity_prefixes<'a>(
+pub(crate) fn entity_prefixes<'a>(
     cosmetic: Option<&'a str>,
     tag: Option<&'a str>,
     culture: Option<&'a str>,
@@ -474,7 +474,7 @@ enum LoadStack {
     Recorded,
 }
 
-pub const LAYER_OFF: &str = "model layer: unit models";
+pub(crate) const LAYER_OFF: &str = "model layer: unit models";
 
 impl UnitModelAssets {
     #[expect(clippy::too_many_arguments, reason = "the layers and decoder, the defines, the map and default map, and the warnings and refusals")]
@@ -685,7 +685,7 @@ impl UnitModelAssets {
         refusals
     }
 
-    pub fn bake_warnings(&self) -> Vec<String> {
+    pub(crate) fn bake_warnings(&self) -> Vec<String> {
         self.bake_warnings
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -753,7 +753,7 @@ impl UnitModelAssets {
         })
     }
 
-    pub fn aircraft_variant_model(
+    pub(crate) fn aircraft_variant_model(
         &self,
         frame: &DecodedFrame,
         limits: equipment_graphics::Limits<'_>,
@@ -797,7 +797,7 @@ impl UnitModelAssets {
         Ok(graphics_model(self, &hour, pair, None, country)?.map(|(_, name)| name))
     }
 
-    pub fn aircraft_geography(
+    pub(crate) fn aircraft_geography(
         &self,
         frame: &DecodedFrame,
     ) -> Result<equipment_countries::Prepared, String> {

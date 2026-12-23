@@ -1,3 +1,4 @@
+pub use crate::convoys::partial_region_name;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -12,7 +13,7 @@ use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown};
 use game_model::naval_supremacy::{check_roster_ordinals, control, is_idle, mission_ships_for_ledger, share};
 use replay_data::rows::{AirCountryRelationRow, NavalRegionControlRow, TableId};
 use widget_data::model::{Cell, Column, RowKey};
-use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_data::{Fixed, Format, NumberFormat, TextValue, Value};
 use crate::convoys::set_err;
 
 pub const COL_VIEWER: &str = "viewer";
@@ -20,25 +21,25 @@ pub const COL_REGION: &str = "region";
 pub const COL_NAME: &str = "name";
 pub const COL_FRIENDLY: &str = "friendly";
 pub const COL_ENEMY: &str = "enemy";
-pub const COL_RATIO_FRIENDLY: &str = "ratio_friendly";
-pub const COL_RATIO_ENEMY: &str = "ratio_enemy";
-pub const COL_OWN: &str = "own";
+pub(crate) const COL_RATIO_FRIENDLY: &str = "ratio_friendly";
+pub(crate) const COL_RATIO_ENEMY: &str = "ratio_enemy";
+pub(crate) const COL_OWN: &str = "own";
 pub const COL_SHARE: &str = "share";
-pub const COL_CONTROL: &str = "control";
-pub const COL_OWN_SHIPS: &str = "own_ships";
-pub const COL_ENEMY_SHIPS: &str = "enemy_ships";
+pub(crate) const COL_CONTROL: &str = "control";
+pub(crate) const COL_OWN_SHIPS: &str = "own_ships";
+pub(crate) const COL_ENEMY_SHIPS: &str = "enemy_ships";
 
 pub const ABSENT: &str = "Naval supremacy was not recorded for this country in this sea region at this hour";
-pub const EVERY_VIEWER_SHIPS: &str = "Ships on naval missions are counted only in the country's own sea regions";
-pub const CONTROL_OPERANDS_MISSING: &str = "Naval region control's operands were not recorded at this hour";
-pub const SHARE_OPERANDS_MISSING: &str = "Naval region share operands were not recorded at this hour";
-pub const OWN_MISSING: &str = "The viewer's own dominance score was not recorded at this hour";
+pub(crate) const EVERY_VIEWER_SHIPS: &str = "Ships on naval missions are counted only in the country's own sea regions";
+pub(crate) const CONTROL_OPERANDS_MISSING: &str = "Naval region control's operands were not recorded at this hour";
+pub(crate) const SHARE_OPERANDS_MISSING: &str = "Naval region share operands were not recorded at this hour";
+pub(crate) const OWN_MISSING: &str = "The viewer's own dominance score was not recorded at this hour";
 pub const NO_ACTIVITY: &str = "No naval activity";
 pub const UNSCALED: &str = "This figure is too large to show";
 pub const SHARE_OUT_OF_RANGE: &str = "The computed naval dominance share is outside 0..=100%";
-pub const LEDGER_TASK_FORCES_MISSING: &str = "Task forces on naval missions were not recorded at this hour";
-pub const REFUSAL_NOT_TEXT: &str = "Naval region control recorded a refusal that is not valid text";
-pub const ENEMY_TARGET_MISSING: &str = "An enemy relation's target country was not recorded at this hour";
+pub(crate) const LEDGER_TASK_FORCES_MISSING: &str = "Task forces on naval missions were not recorded at this hour";
+pub(crate) const REFUSAL_NOT_TEXT: &str = "Naval region control recorded a refusal that is not valid text";
+pub(crate) const ENEMY_TARGET_MISSING: &str = "An enemy relation's target country was not recorded at this hour";
 
 pub static SUPREMACY: Descriptor = Descriptor {
     name: "naval.supremacy",
@@ -112,13 +113,6 @@ pub fn row_key(viewer: u32, region: u32) -> RowKey {
         RowKey::new(format!("*>{region}"))
     } else {
         RowKey::new(format!("{viewer}>{region}"))
-    }
-}
-
-pub fn partial_region_name(region: u32, why: &str) -> TextValue {
-    match Text::new(format!("Region {region}")) {
-        Ok(text) => TextValue::Partial { text, reason: reason(why), bound: Bound::Partial },
-        Err(_) => TextValue::NotRecorded(reason(why)),
     }
 }
 

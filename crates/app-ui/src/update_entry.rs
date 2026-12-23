@@ -6,7 +6,7 @@ use crate::chrome::Act;
 use crate::components::{self as kit_ui, Kit};
 
 pub const CHECK: &str = "Check For Updates";
-pub const CHECKING: &str = "Checking For Updates";
+pub(crate) const CHECKING: &str = "Checking For Updates";
 pub const INSTALLING: &str = "Installing Update";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,14 +43,14 @@ impl Pill {
     }
 }
 
-pub fn download_name(version: &str, offer: Offer) -> String {
+pub(crate) fn download_name(version: &str, offer: Offer) -> String {
     match offer {
         Offer::Update => format!("Download Update {version}"),
         Offer::Downgrade => format!("Download {version}"),
     }
 }
 
-pub fn restart_name(version: &str, offer: Offer) -> String {
+pub(crate) fn restart_name(version: &str, offer: Offer) -> String {
     match offer {
         Offer::Update => format!("Restart To Update To {version}"),
         Offer::Downgrade => format!("Restart To Switch To {version}"),

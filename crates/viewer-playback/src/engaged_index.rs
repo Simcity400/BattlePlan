@@ -54,7 +54,7 @@ fn viewer_slot<F: Tables + ?Sized>(frame: &F, country: &Country, links: &BTreeMa
     Ok(slot)
 }
 
-pub struct EngagedIndex {
+pub(crate) struct EngagedIndex {
     pub shared: Arc<History>,
 }
 
@@ -129,7 +129,7 @@ impl Pass {
         self.fold_source(branch, hour, frame, load, restart, false, false);
     }
 
-    pub fn fold_source<F: Tables + ?Sized>(
+    pub(crate) fn fold_source<F: Tables + ?Sized>(
         &mut self,
         branch: BranchId,
         hour: Hour,

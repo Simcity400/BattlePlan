@@ -15,7 +15,7 @@ use super::{
 use content_reader_equipment_graphics::equipment_graphics::Candidate;
 use replay_country_names::equipment_countries::{self, ModelCountry};
 
-pub const LABEL_ORDERING: &str = "equipment model option labels unavailable";
+pub(crate) const LABEL_ORDERING: &str = "equipment model option labels unavailable";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Resolved {
@@ -41,7 +41,7 @@ pub struct Inputs<'a, 'b> {
     pub labels: &'a model_labels::Labels<'a>,
 }
 
-pub fn has_qualifying_requirements(
+pub(crate) fn has_qualifying_requirements(
     template: &DivisionTemplateIconRow,
     composition: &Template<'_>,
 ) -> bool {
@@ -333,7 +333,7 @@ fn model_country(
     model_selection::variant_country(variant, subunit, initial)
 }
 
-pub fn creator_operands<'a>(
+pub(crate) fn creator_operands<'a>(
     definition: &VariantDefinitionRow,
     links: &BTreeMap<u32, u32>,
     countries: &'a BTreeMap<u32, ModelCountry>,
@@ -367,7 +367,7 @@ pub fn creator_operands<'a>(
     ))
 }
 
-pub fn view_country_ref(frame: &DecodedFrame, slot: u32) -> Result<u32, String> {
+pub(crate) fn view_country_ref(frame: &DecodedFrame, slot: u32) -> Result<u32, String> {
     let countries = whole_rows::<tables::Countries>(frame)?;
     let mut matches = countries
         .iter()

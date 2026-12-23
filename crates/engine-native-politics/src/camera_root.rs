@@ -1,10 +1,10 @@
 
 use engine_native_memory::{Memory, read};
 
-pub const IDLER_CAMERA: usize = 0x760;
+pub(crate) const IDLER_CAMERA: usize = 0x760;
 pub const OWNER: usize = 0x8;
-pub const RENDER_VIEW_EYE: usize = 0x190;
-pub const EYE: usize = 0x680;
+pub(crate) const RENDER_VIEW_EYE: usize = 0x190;
+pub(crate) const EYE: usize = 0x680;
 pub const VIEWPORT: usize = 0x6c0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]

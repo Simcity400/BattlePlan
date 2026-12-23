@@ -585,7 +585,7 @@ pub fn run_directories(file: &RecordingFile) -> impl Iterator<Item = Result<RunD
 }
 
 impl File {
-    pub fn open_from_previous(previous: &File, read: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<File, Refused> {
+    pub(crate) fn open_from_previous(previous: &File, read: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<File, Refused> {
         let file = RecordingFile::open(read).map_err(refused)?;
         let held = file.revision();
         let revision = Revision { number: held.number, length: held.length, root: held.root };
@@ -640,12 +640,12 @@ impl File {
         Self::from_file(file)
     }
 
-    pub fn open_inline(read: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<File, Refused> {
+    pub(crate) fn open_inline(read: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<File, Refused> {
         let file = RecordingFile::open(read).map_err(refused)?;
         Self::from_file_inner(file, false, false)
     }
 
-    pub fn open_overlay(read: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<File, Refused> {
+    pub(crate) fn open_overlay(read: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<File, Refused> {
         let file = RecordingFile::open(read).map_err(refused)?;
         Self::from_file_inner(file, true, false)
     }

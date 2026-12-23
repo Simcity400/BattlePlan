@@ -43,7 +43,7 @@ pub const GAINED: ColumnSpec = ColumnSpec::new(
 .decimals(5)
 .unit("Points");
 
-pub const LOST_AT_CAP: ColumnSpec = ColumnSpec::new(
+pub(crate) const LOST_AT_CAP: ColumnSpec = ColumnSpec::new(
     "lost-at-cap",
     CellKind::Value,
     "Cumulative power lost at the cap since the country's first covered hour in the branch, across loads, in hundred-thousandths of a point; populated on the owner's whole row",
@@ -66,7 +66,7 @@ const COLUMNS: [ColumnSpec; 11] = {
     [base[0], base[1], base[2], base[3], base[4], base[5], base[6], base[7], LAST, GAINED, LOST_AT_CAP]
 };
 
-pub static POWER_SPENDING: Descriptor = Descriptor {
+pub(crate) static POWER_SPENDING: Descriptor = Descriptor {
     name: "politics.power-spending",
     version: 11,
     title: "Power spending",

@@ -1318,16 +1318,6 @@ pub fn unit_with_name_hinted(
     unit_with_name_capture_hint(memory, base, pointer, kind, registry, hint)
 }
 
-pub fn unit_with_name(
-    memory: &impl Memory,
-    base: usize,
-    pointer: usize,
-    kind: u32,
-    registry: Option<&mut Registry>,
-) -> Result<(Recipient, Result<StoredName, &'static str>, bool), &'static str> {
-    unit_with_name_capture_hint(memory, base, pointer, kind, registry, None)
-}
-
 fn unit_with_name_capture_hint(
     memory: &impl Memory,
     base: usize,
@@ -1642,7 +1632,7 @@ pub fn air_held_with_hinted(
     air_held_with_capture_hint(memory, base, pointer, container, consuming, held, registry, hint)
 }
 
-pub fn air_held_with(
+pub(crate) fn air_held_with(
     memory: &impl Memory,
     base: usize,
     pointer: usize,

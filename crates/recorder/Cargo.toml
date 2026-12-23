@@ -14,7 +14,6 @@ bench = false
 [features]
 default = ["oracle"]
 oracle = ["dep:recorder-movement-oracle"]
-memory-labels = ["replay-journal/memory-labels", "recorder-derive/memory-labels"]
 
 [dependencies]
 engine-native-memory.workspace = true

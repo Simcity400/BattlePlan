@@ -71,8 +71,6 @@ impl Changes for Observer {
     }
 }
 
-pub const CARRY: bool = cfg!(feature = "province_unit_changes");
-
 fn province_id(province: usize) -> Option<usize> {
     let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
     province
@@ -133,8 +131,7 @@ impl Hooks {
     pub unsafe fn new(_memory: &impl Memory, base: usize) -> Result<Self, &'static str> {
         let mut hooks = Vec::new();
         let mut located = [(0, [0; 16]); SITES];
-        if CARRY
-            && MUTATIONS.iter().zip(&mut located).all(|(site, slot)| {
+        if MUTATIONS.iter().zip(&mut located).all(|(site, slot)| {
                 collector_hooks::located_hook(base, site.rva)
                     .map(|code| *slot = code)
                     .is_ok()

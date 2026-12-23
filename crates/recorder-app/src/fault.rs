@@ -168,7 +168,7 @@ impl Notice {
         self.tone == Tone::Error
     }
 
-    pub fn with_details(mut self, more: &str) -> Self {
+    pub(crate) fn with_details(mut self, more: &str) -> Self {
         if more.trim().is_empty() {
             return self;
         }

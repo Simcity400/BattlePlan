@@ -115,7 +115,7 @@ pub trait CommonMoveWorld: MoveWorld {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MoveOptions {
+pub(crate) struct MoveOptions {
     pub transport_fallback: bool,
     pub retreat_bypass: bool,
     pub avoid_enemy: bool,
@@ -578,7 +578,7 @@ impl<W: CommonMoveWorld + ?Sized> Mover<'_, W> {
         self.selected_move(unit, to, options, text, content)
     }
 
-    pub fn selected_move(
+    pub(crate) fn selected_move(
         &self,
         unit: &CommonUnit<'_>,
         to: u32,
@@ -664,7 +664,7 @@ impl<W: CommonMoveWorld + ?Sized> Mover<'_, W> {
         world.selected_transport(unit, to, text, content)
     }
 
-    pub fn common_enter_message(
+    pub(crate) fn common_enter_message(
         &self,
         unit: &CommonUnit<'_>,
         to: u32,
@@ -772,7 +772,7 @@ impl<W: CommonMoveWorld + ?Sized> Mover<'_, W> {
         Ok(true)
     }
 
-    pub fn common_rule_verdict(
+    pub(crate) fn common_rule_verdict(
         &self,
         rule: &AdjacencyRule,
         owner: Country,

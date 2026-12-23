@@ -19,9 +19,9 @@ pub const STEADY: usize = BUFFERS;
 
 pub const AHEAD: usize = 2;
 
-pub const MAX_LIVE_FRAMES: usize = 32;
+pub(crate) const MAX_LIVE_FRAMES: usize = 32;
 
-pub const MAX_LIVE_BYTES: u64 = 768 * 1024 * 1024;
+pub(crate) const MAX_LIVE_BYTES: u64 = 768 * 1024 * 1024;
 
 pub(crate) const SURPLUS_CAP: usize = STEADY + 5;
 
@@ -272,7 +272,7 @@ impl FramePool {
         self.live_bytes.load(Ordering::Acquire)
     }
 
-    pub fn at_limit(&self) -> bool {
+    pub(crate) fn at_limit(&self) -> bool {
         self.at_limit_with(MAX_LIVE_FRAMES, MAX_LIVE_BYTES)
     }
 
@@ -692,13 +692,8 @@ impl FramePool {
         self.surplus_for(STEADY)
     }
 
-    pub fn surplus_for(&self, steady: usize) -> bool {
+    pub(crate) fn surplus_for(&self, steady: usize) -> bool {
         self.surplus_after_for(steady, SURPLUS_STREAK)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn ripen_surplus(&self) {
-        self.surplus_streak.store(SURPLUS_STREAK - 1, Ordering::Relaxed);
     }
 
 
@@ -730,7 +725,7 @@ impl FramePool {
     /// # Safety
     /// The caller must exclusively own an occupied slot in this pool, with no outstanding users,
     /// and may vacate it only once.
-    pub unsafe fn vacate(&self, index: usize) -> Box<Captured> {
+    pub(crate) unsafe fn vacate(&self, index: usize) -> Box<Captured> {
         let slot = self.slot(index);
         let frame = slot.frame.swap(ptr::null_mut(), Ordering::AcqRel);
         assert!(!frame.is_null(), "a vacated slot held a frame");
@@ -821,14 +816,14 @@ impl FramePool {
     /// # Safety
     /// Only the admitted producer may publish this installed slot to decode, with its initialized
     /// job ready and exclusively owned.
-    pub unsafe fn push_decode(&self, index: usize) {
+    pub(crate) unsafe fn push_decode(&self, index: usize) {
         self.enqueue(&self.decode, index);
     }
 
     /// # Safety
     /// Only the designated decoder may remove from this session's decode queue. It assumes
     /// responsibility for the slot until settlement.
-    pub unsafe fn pop_decode(&self) -> Option<usize> {
+    pub(crate) unsafe fn pop_decode(&self) -> Option<usize> {
         self.pop_from(&self.decode)
     }
 
