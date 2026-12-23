@@ -739,6 +739,7 @@ fn a_game_that_starts_ends_the_work_ahead_and_the_next_opening_finishes_it() {
     run_until(played.ahead(app_update::current_version()), &|| true).unwrap();
     assert!(!played.is_held(), "nothing begins while a game runs");
     run_until(played.ahead(app_update::current_version()), &|| played.is_held()).unwrap();
+    assert!(played.is_held(), "the pass had come to its first part when the game started");
     assert!(!replay::campaign::refresh_lock::is_active(&played.recording), "the campaign can be opened at once");
     assert_eq!(played.kept(), first, "what was finished stays, and no more is made");
     drop(held);
