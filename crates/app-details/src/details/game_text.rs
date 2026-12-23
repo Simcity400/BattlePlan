@@ -48,7 +48,7 @@ impl From<Description> for Described {
 pub struct Kept {
     reader: Weak<Reader>,
     content: u64,
-    text: Mutex<Option<Arc<Text>>>,
+    text: Arc<Mutex<Option<Arc<Text>>>>,
 }
 
 impl Kept {
@@ -71,12 +71,19 @@ impl Texts {
         self.0.retain(|kept| open.clone().any(|open| Arc::as_ptr(open) == kept.reader.as_ptr() && open.content_generation() == kept.content));
     }
 
+    pub fn rebind(&mut self, old: &Arc<Reader>, new: &Arc<Reader>) {
+        let content = old.content_generation();
+        for kept in self.0.iter_mut().filter(|kept| kept.reader.as_ptr() == Arc::as_ptr(old) && kept.content == content) {
+            *kept = Arc::new(Kept { reader: Arc::downgrade(new), content: new.content_generation(), text: Arc::clone(&kept.text) });
+        }
+    }
+
     pub fn of(&mut self, reader: &Arc<Reader>) -> Arc<Kept> {
         let content = reader.content_generation();
         if let Some(kept) = self.0.iter().find(|kept| kept.reader.as_ptr() == Arc::as_ptr(reader) && kept.content == content) {
             return Arc::clone(kept);
         }
-        let kept = Arc::new(Kept { reader: Arc::downgrade(reader), content, text: Mutex::default() });
+        let kept = Arc::new(Kept { reader: Arc::downgrade(reader), content, text: Arc::default() });
         self.0.push(Arc::clone(&kept));
         kept
     }

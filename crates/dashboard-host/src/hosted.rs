@@ -1392,6 +1392,10 @@ where
                 self.panel.set_opened(control);
                 Vec::new()
             }
+            Input::Opening(subject) => {
+                self.panel.set_opening(subject);
+                Vec::new()
+            }
             Input::Tab { .. } => Vec::new(),
         };
         let drilled = self.options.clone();

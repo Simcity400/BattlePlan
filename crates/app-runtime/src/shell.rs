@@ -984,13 +984,22 @@ impl ZoomWheel {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Opening {
+    placement: app_state::layout::PlacementId,
+    subject: u64,
+    id: app_state::details::DetailId,
+}
+
 #[derive(Default)]
 struct Routing {
     wheel: Option<(WheelOwner, u64)>,
     zoom: ZoomWheel,
     event: Option<egui::Event>,
     hovered: Option<Surface>,
-    opening: Option<(app_state::layout::PlacementId, Option<app_state::details::DetailId>)>,
+    opening: Option<Opening>,
+    marked: Option<(app_state::layout::PlacementId, u64)>,
+    pressed_beside: Option<app_state::details::DetailId>,
     pointer: Option<egui::Pos2>,
     keys: HashMap<u32, egui::Key>,
     chrome: Vec<egui::Event>,
@@ -2371,7 +2380,7 @@ impl Shell {
     fn with_chrome_shown<R>(&mut self, inputs: &ChromeInputs, then: impl FnOnce(&mut dyn ChromeHost, &crate::chrome::Shown<'_>) -> R) -> R {
         let ChromeInputs { export_encoder, export_summary, encoders, map, header, tooltips, row_choices, diagnostics, windows, aircraft_flags, .. } = inputs;
         let aircraft_view = self.aircraft.view(self.app.map().feedback().aircraft.as_ref(), aircraft_flags);
-        let opening = self.app.details().waiting().map(|window| format!("Opening {}", window.title));
+        let opening = self.app.details().waiting().or_else(|| self.app.details().window(self.routing.opening?.id)).map(|window| format!("Opening {}", window.title));
         let shown = crate::chrome::Shown {
             open_failure: crate::io::open_failure,
             export: crate::export::dialog::Shown {
@@ -3848,7 +3857,7 @@ impl Shell {
         let lent = self.lent.as_ref().map(|(id, _)| *id).filter(|_| shown);
         let page = analytics.then(|| self.central_pixels()).flatten();
         let ppp = self.pixels_per_point;
-        let order: Vec<app_state::details::DetailId> = if shown { self.app.details().windows().iter().map(|window| window.id).collect() } else { Vec::new() };
+        let order: Vec<app_state::details::DetailId> = if shown { self.app.details().visible().map(|window| window.id).collect() } else { Vec::new() };
         let mut slot: Option<&mut crate::map::MapView> = Some(&mut self.map);
         let map_pass: Option<(&mut dyn PreparedPass, _)> = match map_clip {
             Some(clip) if lent.is_none() => slot.take().map(|map| (map as &mut dyn PreparedPass, Some(clip))),
@@ -5333,7 +5342,6 @@ impl Shell {
 
     fn open_detail(&mut self, placement: Option<app_state::layout::PlacementId>, open: widget_core::family::Open) {
         let (endpoint, subject) = (open.endpoint.0.to_string(), open.subject.0.to_string());
-        self.routing.opening = placement.map(|placement| (placement, None));
         let Some(spec) = crate::details::spec(&endpoint).filter(|_| !self.withheld_details().contains(&endpoint.as_str())) else {
             self.post(About::NotBuilt(format!("detail:{endpoint}")), crate::details::not_built(&endpoint, &subject), Dismissal::ByUser);
             return;
@@ -5358,16 +5366,19 @@ impl Shell {
             app_state::details::Clock::Fixed => open.hour.or(pinned).or(playhead),
         }
         .unwrap_or(branch.extent.first);
-        if endpoint == crate::details::game::DIVISION
-            && let Some(existing) = crate::details::game::open_template(self.app.details(), &subject, hour)
-        {
+        let template = crate::details::game::open_template(self.app.details(), &subject, hour).filter(|_| endpoint == crate::details::game::DIVISION);
+        let dossier = placement.filter(|_| endpoint == crate::details::leaders::DETAIL).and_then(|p| Some((p, self.leaders.find_for_widget(self.app.details(), p)?)));
+        let asked = template.or(dossier.map(|(_, id)| id)).or_else(|| self.app.details().find(&endpoint, &subject, hour).map(|window| window.id));
+        self.end_waiting(|window| Some(window.id) != asked);
+        self.routing.pressed_beside = None;
+        let named = widget_core::family::subject_key(&subject);
+        if let Some(existing) = template {
+            self.routing.opening = placement.map(|placement| Opening { placement, subject: named, id: existing });
             self.act(AppEvent::Details(DetailsEvent::Raise(existing)));
             return;
         }
-        if endpoint == crate::details::leaders::DETAIL
-            && let Some(p) = placement
-            && let Some(existing) = self.leaders.find_for_widget(self.app.details(), p)
-        {
+        if let Some((p, existing)) = dossier {
+            self.routing.opening = Some(Opening { placement: p, subject: named, id: existing });
             self.leaders.switch_commander(existing, subject);
             self.act(AppEvent::Details(DetailsEvent::Raise(existing)));
             self.redraw = true;
@@ -5388,15 +5399,10 @@ impl Shell {
             (None, _) => crate::details::game::title(&endpoint).or_else(|| crate::details::reader::title(&endpoint)).map_or_else(|| subject.clone(), str::to_owned),
         };
         let opening = app_state::details::Opening { endpoint: endpoint.clone(), subject: subject.clone(), title, from, source, size: spec.size, fit: spec.fit, shown, hour, stamp: self.dashboard.generation(), parent: None, pauses: spec.pauses, clock };
-        self.end_waiting(|window| window.endpoint != endpoint || window.subject != subject);
+        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision);
+        self.dashboard.hover(None, &cx);
         self.act(AppEvent::Details(DetailsEvent::Open(opening)));
-        let opened = self.app.details().windows().iter().find(|window| window.endpoint == endpoint && window.subject == subject).map(|window| window.id);
-        self.routing.opening = placement.map(|placement| (placement, opened));
-        if crate::details::reader::hosted(&endpoint)
-            && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == endpoint && window.subject == subject && window.hour == hour)
-        {
-            self.details.adopt(window.id, Arc::new(crate::details::reader::busy(&window.title, hour)));
-        }
+        self.routing.opening = placement.zip(self.app.details().find(&endpoint, &subject, hour)).map(|(placement, window)| Opening { placement, subject: named, id: window.id });
         self.redraw = true;
     }
 
@@ -5406,26 +5412,33 @@ impl Shell {
         true
     }
 
+    fn ready(&self, window: &app_state::details::Window) -> bool {
+        self.details.ready(window) || self.battles.ready(window) || self.games.ready(window) || self.leaders.ready(window)
+    }
+
     fn see_windows(&mut self) {
-        if self.details_shown() {
-            let drawn = |id| self.details.facts(id).is_some() || self.battles.drawn(id) || self.games.drawn(id) || self.leaders.drawn(id);
-            let seen: Vec<_> = self.app.details().windows().iter().filter(|window| !window.seen && drawn(window.id)).map(|window| window.id).collect();
-            for id in seen {
-                self.act(AppEvent::Details(DetailsEvent::Seen { id, playing: false }));
-            }
-            if let Some(after) = self.battles.due().into_iter().chain(self.leaders.due()).min() {
-                self.due_for("a window that is still being read", after.as_secs_f64());
-            }
-        }
-        let Some((placement, id)) = self.routing.opening else { return };
-        if self.details_shown() && id.and_then(|id| self.app.details().window(id)).is_some_and(|window| !window.seen) {
+        if !self.details_shown() {
             return;
         }
-        self.routing.opening = None;
+        let seen: Vec<_> = self.app.details().windows().iter().filter(|window| !window.seen && self.ready(window)).map(|window| window.id).collect();
+        for id in seen {
+            self.act(AppEvent::Details(DetailsEvent::Seen { id, playing: false }));
+            self.redraw = true;
+        }
+        if let Some(after) = self.app.details().late_in() {
+            self.due_for("a window that is still being read", after);
+        }
+        self.routing.opening = self.routing.opening.filter(|opening| self.app.details().window(opening.id).is_some_and(|window| !window.seen || !self.ready(window)));
+        let now = self.routing.opening.map(|opening| (opening.placement, opening.subject));
+        if now == self.routing.marked {
+            return;
+        }
+        let before = std::mem::replace(&mut self.routing.marked, now);
         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision);
-        self.dashboard.hover(None, &cx);
-        if let Some(at) = self.dashboard.widgets().iter().position(|widget| widget.placement == placement) {
-            self.dashboard.input(at, &cx, dashboard_engine::Input::Leave);
+        for (placement, subject) in before.map(|(placement, _)| (placement, None)).into_iter().chain(now.map(|(placement, subject)| (placement, Some(subject)))) {
+            if let Some(at) = self.dashboard.widgets().iter().position(|widget| widget.placement == placement) {
+                self.dashboard.input(at, &cx, dashboard_engine::Input::Opening(subject));
+            }
         }
         self.redraw = true;
     }
@@ -5441,13 +5454,7 @@ impl Shell {
                 opening.hour = above.hour;
             }
         }
-        let hour = opening.hour;
         self.act(AppEvent::Details(DetailsEvent::Open(opening)));
-        if crate::details::reader::hosted(link.endpoint)
-            && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == link.endpoint && window.subject == link.subject && window.hour == hour)
-        {
-            self.details.adopt(window.id, Arc::new(crate::details::reader::busy(&window.title, hour)));
-        }
         self.redraw = true;
     }
 
@@ -5656,11 +5663,15 @@ impl Shell {
         if escape(&event) && self.end_waiting(|_| true) {
             return;
         }
+        let released = matches!(event, egui::Event::PointerButton { pressed: false, .. });
         if let egui::Event::PointerButton { pos, pressed: true, .. } = &event
-            && self.app.details().waiting().is_some()
-            && !matches!((self.surface_at(*pos, false), self.routing.opening), (Surface::Widget(over), Some((from, _))) if over == from)
+            && let Some(waiting) = self.app.details().waiting().map(|window| window.id)
         {
-            self.end_waiting(|_| true);
+            if matches!((self.surface_at(*pos, false), self.routing.opening), (Surface::Widget(over), Some(opening)) if over == opening.placement) {
+                self.routing.pressed_beside = Some(waiting);
+            } else {
+                self.end_waiting(|_| true);
+            }
         }
         if let egui::Event::PointerMoved(at) = &event {
             if !self.chrome.scrolling()
@@ -5721,6 +5732,9 @@ impl Shell {
                 self.drain([AppEvent::Input(input)].into());
                 self.routing.event = None;
             }
+        }
+        if released && let Some(beside) = self.routing.pressed_beside.take() {
+            self.end_waiting(|window| window.id == beside);
         }
         self.sync_widget_focus();
         self.sync_widget_open();
@@ -6972,6 +6986,7 @@ impl Shell {
 
     fn rebind_reader_caches(&mut self, role: Role, outgoing: Option<&Arc<Reader>>, new_reader: &Arc<Reader>) {
         let Some(outgoing) = outgoing else { return };
+        self.texts.rebind(outgoing, new_reader);
         let old_weak = Arc::downgrade(outgoing);
         let new_weak = Arc::downgrade(new_reader);
         if let Some((scope, _)) = self.countries.get_mut(&role)

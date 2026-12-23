@@ -351,6 +351,7 @@ pub enum Input {
     Tab { back: bool },
     Focus(bool),
     Opened(Option<widget_core::FrameControl>),
+    Opening(Option<u64>),
 }
 
 pub struct Placement {

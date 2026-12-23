@@ -113,6 +113,15 @@ impl Bench {
     }
 
     fn sync(&mut self) {
+        for _ in 0..4 {
+            self.lay_out();
+            if self.details.waiting().is_none() {
+                break;
+            }
+        }
+    }
+
+    fn lay_out(&mut self) {
         let view = self.details.viewport().expect("viewport");
         let px = Rect::new(view.x * self.ppp, view.y * self.ppp, view.right() * self.ppp, view.bottom() * self.ppp);
         let countries = |_: u32| None;
@@ -120,6 +129,7 @@ impl Bench {
         for (id, rect) in self.battles.take_resizes() {
             self.details.step(DetailsEvent::Resize { id, rect });
         }
+        crate::common::see(&mut self.details, |window| self.battles.ready(window));
     }
 }
 
@@ -164,6 +174,7 @@ fn a_battle_whose_attacker_country_is_not_recorded_says_data_missing_and_asks_fo
 fn two_battle_windows_play_their_own_clocks_and_neither_moves_the_other_or_the_campaign(bench: &mut Bench) {
     bench.reset(Area::new(0.0, 40.0, 1280.0, 760.0), 1.0);
     let first = bench.open(Some("ATT"));
+    bench.sync();
     let second_subject = battle::subject(&KEY.encode(), OccurrenceId { born: 100, id: 0 });
     let mut later = opening(battle::LAND, &second_subject);
     later.hour = 300;

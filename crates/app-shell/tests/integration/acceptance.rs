@@ -888,35 +888,113 @@ fn a_header_menu_lies_over_a_detail_window_and_takes_the_press_and_escape_before
 
 #[test]
 fn a_window_that_is_still_being_read_is_named_takes_no_key_and_is_shown_when_the_read_does_not_answer() {
+    use app_shell::details::{game, leaders, projects, reader};
     app_shell::install();
     let run = Run::new("window-waits");
     let recording = run.recording("campaign");
     let folders = ["--game", &run.path("no-game"), "--user", &run.path("no-user")];
     let known = run.play(script([opened(&recording), vec![app(json!({ "Go": "Map" }))], vec![frames(2), json!("settle"), frames(2)]]), &folders);
-    let mut open = a_window(&known);
-    let window = &mut open["app"]["Details"]["Open"];
-    (window["endpoint"], window["subject"], window["title"]) = (json!(app_shell::details::leaders::DETAIL), json!("1"), json!(app_shell::details::leaders::TITLE));
-    let seen = |name: &str| json!({ "snapshot": run.path(&format!("{name}.json")) });
+    let kinds = [leaders::DETAIL, reader::FACTION, projects::PROJECT, game::DESIGNER, game::ORGANISATION, game::EVENT, game::DIVISION];
+    let title = |kind: usize| game::title(kinds[kind]).or_else(|| reader::title(kinds[kind])).unwrap_or(leaders::TITLE);
+    let seen = |kind: usize, name: &str| json!({ "snapshot": run.path(&format!("{name}-{kind}.json")) });
     let escape = || vec![json!({ "key": { "name": "Escape" } }), frames(2)];
-    let late = u64::try_from(app_shell::details::PATIENCE.as_millis()).unwrap() + 200;
+    let late = (app_state::details::PATIENCE * 1000.0) as u64 + 200;
+    let each = (0..kinds.len()).flat_map(|kind| {
+        let mut open = a_window(&known);
+        let window = &mut open["app"]["Details"]["Open"];
+        (window["endpoint"], window["subject"], window["title"]) = (json!(kinds[kind]), json!("1"), json!(title(kind)));
+        [
+            vec![seen(kind, "before"), open.clone(), json!({ "frames": { "count": 1, "dt": 60.0 } }), frames(2), seen(kind, "waiting")],
+            escape(),
+            vec![seen(kind, "ended"), open.clone(), frames(3), json!({ "click": { "x": 640.0, "y": 60.0 } }), frames(2), seen(kind, "left")],
+            vec![open, json!({ "wait": late }), frames(3), seen(kind, "late")],
+            escape(),
+            vec![seen(kind, "closed")],
+        ]
+    });
+    run.play(script([opened(&recording), vec![app(json!({ "Go": "Map" })), frames(2), json!("settle"), frames(2), json!("hold-pool")]].into_iter().chain(each).chain([vec![json!("release-pool")]])), &folders);
+    for kind in 0..kinds.len() {
+        let state = |name: &str| {
+            let snapshot = run.snapshot(&format!("{name}-{kind}.json"));
+            let dialogs = snapshot["accessibility"].as_array().unwrap().iter().filter(|node| node["role"] == "Dialog").count();
+            (find(&snapshot, &format!("Opening {}", title(kind))).is_some(), dialogs, snapshot["focus"].as_str().unwrap().starts_with("Detail"))
+        };
+        let of = title(kind);
+        assert_eq!(state("before"), (false, 0, false), "{of}");
+        assert_eq!(state("waiting"), (true, 0, false), "{of} is named while nothing is seen of it, and the keyboard stays where it was, however long the app had slept before the press");
+        assert_eq!(state("ended"), (false, 0, false), "Escape ends the waiting for {of}");
+        assert_eq!(state("left"), (false, 0, false), "and so does a press elsewhere");
+        assert_eq!(state("late"), (false, 1, true), "a read that does not answer leaves nobody without {of}, and it has the keyboard");
+        assert_eq!(state("closed"), (false, 0, false), "{of} is closed by Escape");
+    }
+}
+
+#[test]
+fn the_row_of_an_awaited_window_stays_marked_without_the_pointer_and_a_press_beside_it_is_heard() {
+    use app_state::layout::{Cell, OptionValue, Share};
+    use replay_data::rows::{DivisionTemplateIconRow, DivisionTemplateRow, FactionMemberRow, FactionRow, Recorded, TableId, TableRows, TemplateSettings};
+    use replay_frame::frame::TableView;
+    app_shell::install();
+    let run = Run::unscaled("awaited-row");
+    let recording = run.dir.join("templates.battleplan");
+    const NAMES: [&str; 2] = ["Walkers", "Riders"];
+    const FACTION: &str = "Zenith Accord";
+    dashboard_base::test_fixtures::fixture_loads_with(&recording, dashboard_base::test_fixtures::CAMPAIGN, &[(0..24, 0)], &|_, frame| {
+        let templates = || (0u32..).zip(NAMES).map(|(at, name)| (at, u64::from(at) + 7, name));
+        let named = templates().map(|(_, template, name)| DivisionTemplateRow { template, owner: 701, name: name.as_bytes().to_vec(), ..Default::default() }).collect();
+        let set = templates().map(|(at, template, _)| DivisionTemplateIconRow { template, settings: Recorded::Value(Some(std::sync::Arc::new(TemplateSettings { roster_ordinal: at, ..Default::default() }))), ..Default::default() }).collect();
+        let factions = vec![FactionRow { id: 1, name: FACTION.as_bytes().to_vec(), ..Default::default() }];
+        let members = vec![FactionMemberRow { country: 701, faction: 1, ordinal: 0 }];
+        for (table, rows) in [(TableId::DivisionTemplates, TableRows::DivisionTemplates(named)), (TableId::DivisionTemplateIcons, TableRows::DivisionTemplateIcons(set)), (TableId::Factions, TableRows::Factions(factions)), (TableId::FactionMembers, TableRows::FactionMembers(members))] {
+            frame.tables[table.index()] = TableView::Complete(rows).into();
+        }
+    });
+    let recording = recording.to_string_lossy().into_owned();
+    let mut table = place_view("division-template", "default", 1, Cell { x: Share::ZERO, y: 0, w: Share::new(2, 3), h: 10 });
+    table.options.insert("country".into(), OptionValue::Country(Some("ZZA".into())));
+    let timeline = place_view("factions", "default", 2, Cell { x: Share::ZERO, y: 10, w: Share::new(2, 3), h: 10 });
+    pages_file(&run, &custom_page(vec![table, timeline]));
+    let folders = ["--game", &run.path("no-game"), "--user", &run.path("no-user")];
+    let rest = || vec![json!({ "resize": [1280, 1200] }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)];
+    let probe = run.play(script([opened(&recording), rest()]), &folders);
+    let place = |snapshot: &Value, role: &str, name: &str| -> [f64; 4] {
+        let nodes = widget(snapshot, if name == FACTION { 2 } else { 1 })["semantics"].clone();
+        let node = nodes.as_array().unwrap().iter().find(|node| node["role"] == role && node["name"].as_str().is_some_and(|said| said.contains(name))).unwrap_or_else(|| panic!("{name} is a {role} on the page: {nodes:#}"));
+        serde_json::from_value(node["shown"].clone()).unwrap()
+    };
+    let [walkers, riders] = NAMES.map(|name| place(&probe, "Row", name));
+    let rows = [walkers, riders, place(&probe, "ListItem", FACTION)];
+    let click = |[x0, y0, x1, y1]: [f64; 4]| vec![json!({ "click": { "x": f64::midpoint(x0, x1), "y": f64::midpoint(y0, y1) } }), frames(2), json!("leave"), frames(20)];
+    let seen = |name: &str| vec![json!({ "snapshot": run.path(&format!("{name}.json")) }), json!({ "shot": run.path(&format!("{name}.png")) })];
     let steps = script([
-        [opened(&recording), vec![json!("hold-pool"), seen("before"), open.clone(), frames(3), seen("waiting")], escape(), vec![seen("ended"), open.clone(), frames(3)]].concat(),
-        vec![json!({ "click": { "x": 640.0, "y": 60.0 } }), frames(2), seen("left"), open, json!({ "wait": late }), frames(2), seen("late")],
-        [escape(), vec![seen("closed"), json!("release-pool")]].concat(),
+        opened(&recording),
+        rest(),
+        seen("rest"),
+        vec![json!("hold-pool")],
+        click(rows[0]),
+        seen("first"),
+        click(rows[1]),
+        seen("second"),
+        click(rows[2]),
+        seen("third"),
+        click(rows[0]),
+        click(place(&probe, "ColumnHeader", "Template")),
+        seen("sorted"),
+        vec![json!("release-pool")],
     ]);
     run.play(steps, &folders);
-    let opening = format!("Opening {}", app_shell::details::leaders::TITLE);
-    let state = |name: &str| {
-        let snapshot = run.snapshot(&format!("{name}.json"));
-        let dialogs = snapshot["accessibility"].as_array().unwrap().iter().filter(|node| node["role"] == "Dialog").count();
-        (find(&snapshot, &opening).is_some(), dialogs, snapshot["focus"].as_str().unwrap().starts_with("Detail"))
+    let looks = |name: &str| rows.map(|row| pixels(&run, name, row.map(|side| side.round() as usize)));
+    let marked = |name: &str| {
+        let (now, before) = (looks(name), looks("rest"));
+        [0, 1, 2].map(|row| now[row] != before[row])
     };
-    assert_eq!(state("before"), (false, 0, false));
-    assert_eq!(state("waiting"), (true, 0, false), "it is named while nothing is seen of it, and the keyboard stays where it was");
-    assert_eq!(state("ended"), (false, 0, false), "Escape ends the waiting");
-    assert_eq!(state("left"), (false, 0, false), "and so does a press elsewhere");
-    assert_eq!(state("late"), (false, 1, true), "a read that does not answer leaves nobody without a window, and that one has the keyboard");
-    assert_eq!(state("closed"), (false, 0, false));
+    let opening = |name: &str| labels(&run.snapshot(&format!("{name}.json"))).iter().any(|label| label.starts_with("Opening "));
+    assert_eq!((marked("first"), opening("first")), ([true, false, false], true), "the pointer has left the table and the row is still marked");
+    assert_eq!((marked("second"), opening("second")), ([false, true, false], true), "the second row's press opens its own window, and the mark goes with it");
+    assert_eq!((marked("third"), opening("third")), ([false, false, true], true), "so does a row that is no table's");
+    assert!(!opening("sorted"), "a press beside the row ends the waiting");
+    let order = |name: &str| NAMES.map(|row| place(&run.snapshot(&format!("{name}.json")), "Row", row)[1]);
+    assert!(order("rest")[0] < order("rest")[1] && order("sorted")[0] > order("sorted")[1], "and sorts the table, as it says: {:?}", order("sorted"));
 }
 
 #[test]

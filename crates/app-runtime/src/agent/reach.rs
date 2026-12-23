@@ -485,6 +485,7 @@ reach!(INPUT: enum app_state::input::InputEvent {
 reach!(DETAILS: enum app_state::details::DetailsEvent {
     Open => Click("the row or the map object the window is about"),
     Seen => Inside(CLOCK),
+    Waited => Inside(CLOCK),
     Raise => Click("the window itself"),
     Retarget => Click("a name inside the window"),
     Drag => Command("app drag", "by"),

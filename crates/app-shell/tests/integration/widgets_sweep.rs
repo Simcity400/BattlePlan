@@ -3210,12 +3210,13 @@ fn comparison_headers_keep_tools_at_the_trailing_edge() {
 }
 
 #[test]
-fn the_row_that_opened_a_window_stays_marked_until_its_window_is_there() {
+fn the_row_whose_window_is_awaited_is_marked_wherever_the_pointer_goes_and_no_press_is_lost_to_it() {
     use scene_marks::{Fades, Point};
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use widget_core::{Body, Button, Clock, Ctx, FrameContent, Intent, Panel, Subject};
     use widget_table::{TableBuilder, TableFamily, Who};
 
+    app_shell::install();
     let mut table = TableBuilder::new(0);
     let name = table.who("name", "Name").id();
     for general in ["Rommel", "Zhukov"] {
@@ -3238,12 +3239,20 @@ fn the_row_that_opened_a_window_stays_marked_until_its_window_is_there() {
     let middle = |row: usize| Point::new(layout.panes[0].x + layout.panes[0].width / 2.0, layout.rows_top + layout.placed[row].top + layout.placed[row].height / 2.0);
     let (opened, at, beside) = (layout.placed[1].name.clone(), middle(1), middle(0));
     panel.press(&cx, at, Button::Primary);
-    assert!(matches!(panel.release(&cx, at, Button::Primary).as_slice(), [Intent::OpenDetail(_)]), "a press on the row opens its window");
-    assert_eq!(marked(&mut panel), std::slice::from_ref(&opened), "the row is marked at once");
+    let intents = panel.release(&cx, at, Button::Primary);
+    let [Intent::OpenDetail(open)] = intents.as_slice() else { panic!("a press on the row opens its window: {intents:?}") };
+    let subject = widget_core::family::subject_key(&open.subject.0);
+    assert!(marked(&mut panel).is_empty(), "the row knows of no window by itself");
+    panel.set_opening(Some(subject));
+    assert_eq!(marked(&mut panel), std::slice::from_ref(&opened));
     panel.pointer_move(&cx, beside);
-    assert_eq!(marked(&mut panel), std::slice::from_ref(&opened), "and stays so while the pointer goes over another");
+    assert_eq!(marked(&mut panel), std::slice::from_ref(&opened), "the mark stays while the pointer goes over another row");
     panel.pointer_leave(&cx);
-    assert!(marked(&mut panel).is_empty(), "the shell takes the mark away when the window is there");
+    assert_eq!(marked(&mut panel), std::slice::from_ref(&opened), "and when it leaves the table");
+    panel.press(&cx, beside, Button::Primary);
+    panel.set_opening(None);
+    assert!(marked(&mut panel).is_empty(), "it goes when the window is there");
+    assert!(matches!(panel.release(&cx, beside, Button::Primary).as_slice(), [Intent::OpenDetail(_)]), "and a press that was under way then is not lost");
 }
 
 #[test]

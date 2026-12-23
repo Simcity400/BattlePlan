@@ -198,6 +198,13 @@ impl Bench {
     }
 
     fn sync(&mut self, recording: Option<&Recording>, pages: &Pages) {
+        self.lay_out(recording, pages);
+        if self.details.waiting().is_some() {
+            self.lay_out(recording, pages);
+        }
+    }
+
+    fn lay_out(&mut self, recording: Option<&Recording>, pages: &Pages) {
         let view = self.details.viewport().expect("viewport");
         let px = Rect::new(view.x * self.ppp, view.y * self.ppp, view.right() * self.ppp, view.bottom() * self.ppp);
         let active = recording.map(|r| (r, &r.branches[0]));
@@ -217,6 +224,7 @@ impl Bench {
                 |window, held| plan_pin(&held.subject, window.clock == Clock::Playhead, held.hour, window.from, window_shown, active, pages),
             )
             .expect("commander dossier draws");
+        crate::common::see(&mut self.details, |window| self.leaders.ready(window));
     }
 }
 

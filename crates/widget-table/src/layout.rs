@@ -167,7 +167,6 @@ pub struct TableState {
     pub resizing: Option<Resize>,
     pub dragging: Option<SubjectDrag>,
     pub anchor: Option<Anchor>,
-    pub opening: Option<RowKey>,
     pub forms: Arc<fit::Held>,
 }
 
@@ -184,6 +183,10 @@ pub fn newest(model: &TableModel) -> Option<i32> {
 }
 
 impl TableState {
+    pub(crate) fn opens(&self, detail: Option<&crate::model::Detail>) -> bool {
+        detail.is_some_and(|detail| self.list.opens(&detail.subject))
+    }
+
     pub fn resize_column(&self) -> Option<&str> {
         match (&self.resizing, &self.list.hover) {
             (Some(drag), _) => Some(&drag.column),
@@ -2023,7 +2026,7 @@ fn feed_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
             p.hour = info.hour;
             p.name = cells::name_of(&info.name).spoken;
             let band = Rect::from_size(pane.x, 0.0, pane.width, p.height);
-            p.selected = (g.state.opening.as_ref() == Some(&l.key)).then_some(band);
+            p.selected = g.state.opens(info.detail.as_ref()).then_some(band);
             crate::feed::row_marks(model, g.order, (line, start, g.cued), hovered, band, g.state.choices.density(model), g.cx, (&mut p.marks, &mut p.areas, &mut p.said));
         }
         LineKind::Group(_) => {}
@@ -2142,7 +2145,7 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
             Some(opened) => opened.get(key).copied().unwrap_or(false),
             None => order::is_open(&model.rows, row, &g.state.open),
         }),
-        selected: g.state.opening.as_ref() == Some(key) || model.spec().emphasis && model.spec().followed.as_ref() == Some(key),
+        selected: g.state.opens(info.detail.as_ref()) || model.spec().emphasis && model.spec().followed.as_ref() == Some(key),
         hovered,
         pointed: list.hover.clone().filter(|t| t.is_action() && t.row() == Some(key)),
         focused,

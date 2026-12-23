@@ -158,6 +158,9 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
             subject_tools(model, l, state, &head_clips, cx, out);
         });
     }
+    if state.list.opening.is_some() {
+        out.group(Key::of(("table", "header opening")), drawn_stamp((l.chrome, state.list.opening)), |out| head_opening(model, l, state, &head_clips, cx, out));
+    }
     if let Some(more) = &l.more {
         more_columns(model, l, more, state.list.hover.as_ref() == Some(&TableTarget::Columns), cx, out);
     }
@@ -379,6 +382,18 @@ fn column_grips(model: &TableModel, l: &TableLayout, active: Option<&str>, clips
         let rect = Rect::from_size((x - width).round(), y, width, height);
         out.b.rect(Key::of(("table", "divider", pane, head.column)), rect, &RectStyle::fill(cx.ink(role)));
     }
+}
+
+fn head_opening(model: &TableModel, l: &TableLayout, state: &TableState, clips: &[(Rect, Rect)], cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
+    let st = &cx.styles.table;
+    for (i, head) in l.heads.iter().enumerate().filter(|(_, head)| state.opens(model.look(head.column).subject.as_ref().and_then(|subject| subject.detail.as_ref()))) {
+        let pane = i / l.fit.cols.len().max(1);
+        let clip = clips.get(pane).map_or(ClipId::WIDGET, |&(fixed, moving)| out.b.clip(if head.scrolled { moving } else { fixed }));
+        out.b.set_clip(clip);
+        let edge = Rect::new(head.rect.x0, head.rect.y1 - st.selected_edge, head.rect.x1, head.rect.y1);
+        out.b.rect(Key::of(("table", "head opening", pane, head.column)), edge, &RectStyle::fill(cx.ink(st.accent_mark)));
+    }
+    out.b.set_clip(ClipId::WIDGET);
 }
 
 fn head_cue(model: &TableModel, l: &TableLayout, state: &TableState, h: Rect, clips: &[(Rect, Rect)], cx: &Ctx<'_>, out: &mut Out<TableTarget>) {

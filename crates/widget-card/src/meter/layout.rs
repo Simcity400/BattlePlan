@@ -305,7 +305,7 @@ pub fn layout(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState,
         let head = facts[k].is_none();
         let shut = (head && foldable(t, &cols, i)).then(|| collapsed(key));
         let focused = state.list.keyboard && state.list.focus.as_ref().is_some_and(|f| f.row() == key);
-        let hovered = state.list.hover.as_ref().is_some_and(|h| h.row() == key);
+        let hovered = state.list.hover.as_ref().is_some_and(|h| h.row() == key) || state.list.opens(&key.0);
         let chip = chips.get(i).copied().flatten();
         let reused = before.and_then(|(pm, pn, same_next)| {
             let j = kept.iter().position(|p| &p.key == key)?;

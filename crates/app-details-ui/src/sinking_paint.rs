@@ -72,6 +72,7 @@ pub fn lay(
         SinkingState::Unlinked { summary, reason, retryable } => (summary.as_deref(), reason.as_str(), *retryable),
         SinkingState::Loading => {
             let shaped = text.shape(READING_SINKING, &body_style, Some(inner_w));
+            let line = c.battle_pane_pad_top + c.battle_detail_row_height + pad;
             b.text(
                 Key::of("sinking loading"),
                 Point::new(body.x0 + half(body.width() - shaped.width), widget_core::ctx::baseline(body.y0, body.height(), &shaped)),
@@ -88,7 +89,7 @@ pub fn lay(
                 bounds: body,
             });
             b.set_clip(ClipId::WIDGET);
-            return DetailsLaid { content_height: body.height(), retry_rect: None, nodes };
+            return DetailsLaid { content_height: line, retry_rect: None, nodes };
         }
         _ => {
             b.set_clip(ClipId::WIDGET);

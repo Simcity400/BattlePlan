@@ -32,7 +32,7 @@ pub(super) fn draw(shell: &mut Shell, input: FrameInput, target: Option<&wgpu::T
     shell.follow_rewritten();
     shell.dashboard.offer();
     let rested = shell.rested();
-    shell.drain([rested].into());
+    shell.drain([AppEvent::Details(DetailsEvent::Waited(dt)), rested].into());
     shell.drain(input.app.into());
     shell.routing.typed_key = None;
     shell.routing.shortcut_text = None;

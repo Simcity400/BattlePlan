@@ -119,6 +119,16 @@ pub struct Window {
     pub clock: Clock,
     #[serde(default)]
     pub seen: bool,
+    #[serde(skip)]
+    waited: f64,
+}
+
+pub const PATIENCE: f64 = 1.5;
+
+impl Window {
+    pub fn late(&self) -> bool {
+        !self.seen && self.waited >= PATIENCE
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -135,6 +145,8 @@ pub enum DetailsEvent {
     Open(Opening),
     #[serde(skip)]
     Seen { id: DetailId, playing: bool },
+    #[serde(skip)]
+    Waited(f64),
     Raise(DetailId),
     #[serde(skip)]
     Retarget { id: DetailId, subject: String },
@@ -217,6 +229,18 @@ impl Details {
         self.windows.iter().rev().find(|window| !window.seen)
     }
 
+    pub fn visible(&self) -> impl DoubleEndedIterator<Item = &Window> + Clone {
+        self.windows.iter().filter(|window| window.seen)
+    }
+
+    pub fn find(&self, endpoint: &str, subject: &str, hour: i32) -> Option<&Window> {
+        self.windows.iter().find(|window| window.endpoint == endpoint && window.subject == subject && (window.hour == hour || !window.seen))
+    }
+
+    pub fn late_in(&self) -> Option<f64> {
+        self.windows.iter().filter(|window| !window.seen && !window.late()).map(|window| PATIENCE - window.waited).reduce(f64::min)
+    }
+
     pub fn fits(&self, area: Area) -> Area {
         self.viewport.map_or(area, |viewport| fitted(area, viewport))
     }
@@ -267,7 +291,7 @@ impl Details {
         if !size_ok || opening.source.is_some_and(|source| !source.finite()) {
             return Outcome::refuse(NO_SUBJECT);
         }
-        if let Some(at) = self.windows.iter().position(|window| window.endpoint == opening.endpoint && window.subject == opening.subject && window.hour == opening.hour) {
+        if let Some(at) = self.find(&opening.endpoint, &opening.subject, opening.hour).and_then(|window| self.at(window.id)) {
             return self.raise(at);
         }
         let viewport = self.viewport.unwrap_or(Area::new(0.0, 0.0, opening.size.0, opening.size.1));
@@ -290,6 +314,7 @@ impl Details {
             pauses: opening.pauses,
             clock: opening.clock,
             seen: false,
+            waited: 0.0,
         });
         Outcome::none()
     }
@@ -324,6 +349,12 @@ impl Machine for Details {
         match event {
             DetailsEvent::Open(opening) => self.open(opening),
             DetailsEvent::Seen { id, playing } => self.see(id, playing),
+            DetailsEvent::Waited(seconds) => {
+                for window in self.windows.iter_mut().filter(|window| !window.seen) {
+                    window.waited += seconds;
+                }
+                Outcome::none()
+            }
             DetailsEvent::Retarget { id, subject } => {
                 if subject.is_empty() {
                     return Outcome::refuse(NO_SUBJECT);

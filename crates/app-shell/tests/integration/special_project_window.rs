@@ -108,6 +108,10 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     assert!(!Arc::ptr_eq(&owner, &texts.of(&other)), "another open campaign has its own");
     texts.keep([&whole, &other].into_iter());
     assert!(Arc::ptr_eq(&text, &texts.of(&whole).text(handle.facts()).unwrap()), "and coming back to the first finds what was kept");
+    let renewed = Arc::new(app_shell::io::open(&path, &app_state::session::Joins::new()).unwrap().1);
+    texts.rebind(&whole, &renewed);
+    texts.keep([&renewed, &other].into_iter());
+    assert!(Arc::ptr_eq(&text, &texts.of(&renewed).text(handle.facts()).unwrap()), "the reader that takes the open one's place, when its analytics arrive, takes what was kept too");
     let kept = Arc::downgrade(&text);
     drop((text, owner));
     texts.keep([&other].into_iter());

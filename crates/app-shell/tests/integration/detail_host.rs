@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use app_shell::access::{self, Window};
 use app_shell::chrome::Act;
+use app_shell::details::game::{self, Games, Step};
 use app_shell::details::{Host, Part};
 use app_state::details::{Area, DetailId, Details, DetailsEvent, Fit, Opening, Origin, Shown};
 use app_state::layout::PlacementId;
@@ -36,11 +37,11 @@ fn opening(subject: &str, source: Area) -> Opening {
     }
 }
 
-fn facts(members: usize) -> Arc<Tooltip> {
+fn facts(title: &str, members: usize) -> Arc<Tooltip> {
     let mut rows = vec![TipRow::new("Total", TipValue::Figure("1,234".into()))];
     rows.extend((0..members).map(|at| TipRow { indent: true, ..TipRow::new(format!("Country {at}"), TipValue::Figure(format!("{}", 100 - at))) }));
     rows.push(TipRow { indent: true, ..TipRow::new("Unknown partner", TipValue::NotRecorded) });
-    Arc::new(Tooltip::new("40 other partners", Some(48), rows, Rect::new(0.0, 0.0, 10.0, 10.0)))
+    Arc::new(Tooltip::new(title, Some(48), rows, Rect::new(0.0, 0.0, 10.0, 10.0)))
 }
 
 struct Bench {
@@ -87,7 +88,7 @@ impl Bench {
     fn open(&mut self, subject: &str, source: Area, members: usize) -> DetailId {
         self.details.step(DetailsEvent::Open(opening(subject, source)));
         let id = self.details.top().expect("opened").id;
-        self.host.adopt(id, facts(members));
+        self.host.replace(id, facts(&format!("{subject} partners"), members));
         id
     }
 
@@ -96,6 +97,7 @@ impl Bench {
         let px = Rect::new(view.x * self.ppp, view.y * self.ppp, view.right() * self.ppp, view.bottom() * self.ppp);
         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, 1);
         self.host.sync(&self.details, px, &mut self.renderer, &cx, self.ppp, &Default::default()).expect("windows draw");
+        crate::common::see(&mut self.details, |window| self.host.ready(window));
     }
 
     fn at(&self, x: f32, y: f32) -> Option<(DetailId, Part)> {
@@ -162,6 +164,8 @@ fn switching_subjects_releases_the_original_open_target(bench: &mut Bench) {
     let roster = TemplateShown { template: 2, hour: 48, stats: Vec::new() }.subject();
     bench.details.step(DetailsEvent::Retarget { id, subject: roster });
     assert_eq!(game::open_template(&bench.details, &dashboard(2), 48), Some(id));
+    assert_eq!(game::open_template(&bench.details, &dashboard(2), 49), Some(id), "the window that is still on its way is the one asked for, whatever the hour");
+    bench.details.step(DetailsEvent::Seen { id, playing: false });
     assert_eq!(game::open_template(&bench.details, &dashboard(2), 49), None);
     assert_eq!(game::open_template(&bench.details, &dashboard(1), 48), None);
     bench.details.step(DetailsEvent::Open(first));
@@ -272,7 +276,7 @@ fn only_loaded_links_are_actions(bench: &mut Bench) {
     let mut readers = Readers::default();
     let job = readers.follow(&bench.details).pop().unwrap();
     let link = projects::Link { endpoint: projects::TECHNOLOGY, subject: "tech".into(), title: "Technology".into(), hour: job.hour };
-    bench.host.adopt(job.id, facts(1));
+    bench.host.replace(job.id, facts("Project", 1));
     bench.sync();
     let access = |readers: &Readers| bench.host.access(&bench.details, bench.ppp, readers);
     let row = |windows: &[Window], id, at| {
@@ -287,42 +291,74 @@ fn only_loaded_links_are_actions(bench: &mut Bench) {
     assert_eq!(row(&windows, job.id, 0), (Role::ListItem, false));
 }
 
-#[test]
-fn a_game_window_larger_than_its_first_size_asks_for_its_picture_once() {
-    use app_shell::details::game::{self, Games, Job, Reply, Step};
-
-    let mut details = Details::default();
-    details.step(DetailsEvent::Shown(Some(shown())));
-    details.step(DetailsEvent::Viewport(Area::new(0.0, 40.0, 1920.0, 1000.0)));
-    details.step(DetailsEvent::Open(Opening { endpoint: game::DESIGNER.into(), fit: Fit::Centred, size: (960.0, 720.0), ..opening("design", Area::new(100.0, 100.0, 40.0, 20.0)) }));
-    let id = details.top().unwrap().id;
-    let mut games = Games::default();
-    let mut frame = |games: &mut Games| -> Vec<Box<Job>> {
-        let mut asked = Vec::new();
-        for step in games.follow(&details, 1.5, Some(("one campaign", "r1", 1)), None, &[]) {
-            match step {
-                Step::Compose(job) => asked.push(job),
-                Step::Resize { id, rect } => drop(details.step(DetailsEvent::Resize { id, rect })),
-                Step::Close(_) | Step::Move { .. } => {}
-            }
+fn game_frame(bench: &mut Bench, games: &mut Games) -> Vec<Box<game::Job>> {
+    let mut asked = Vec::new();
+    for step in games.follow(&bench.details, bench.ppp, Some(("one campaign", "r1", 1)), None, &[]) {
+        match step {
+            Step::Compose(job) => asked.push(job),
+            Step::Resize { id, rect } => drop(bench.details.step(DetailsEvent::Resize { id, rect })),
+            Step::Close(id) => drop(bench.details.step(DetailsEvent::Close(id))),
+            Step::Move { id, dx, dy } => drop(bench.details.step(DetailsEvent::Drag { id, dx, dy })),
         }
-        asked
-    };
-    let asked = frame(&mut games);
-    let [job] = asked.as_slice() else { panic!("the window asks for its picture") };
-    let gpu = &shared_gpu().map;
-    let picture = viewer_window_host::Composition::blank(&gpu.device, &gpu.queue, [1280, 720]).unwrap();
-    assert!(games.composed(Reply { id, epoch: job.epoch, hour: job.asked.hour, scale: job.view.scale, result: Ok(Arc::new(picture)) }));
-    for turn in 0..4 {
-        assert!(frame(&mut games).is_empty(), "frame {turn} after the answer asks for no other picture");
     }
-    let rect = details.window(id).unwrap().rect;
-    assert_eq!((rect.w, rect.h), (1280.0, 720.0), "the window is as large as its picture");
+    games.close_gone(&bench.details, &mut bench.renderer);
+    let view = bench.details.viewport().unwrap();
+    let px = Rect::new(view.x * bench.ppp, view.y * bench.ppp, view.right() * bench.ppp, view.bottom() * bench.ppp);
+    games.sync(&bench.details, px, &mut bench.renderer, &bench.tokens, &bench.styles, &*bench.text, bench.ppp, 1).unwrap();
+    crate::common::see(&mut bench.details, |window| games.ready(window));
+    asked
+}
+
+#[test]
+fn a_game_window_is_seen_once_its_picture_fits_it_and_is_not_there_for_anybody_before() {
+    app_shell::install();
+    let mut bench = Bench::new(Area::new(0.0, 40.0, 1920.0, 1000.0), 1.5);
+    let blank = {
+        let gpu = &bench.gpu.map;
+        Arc::new(viewer_window_host::Composition::blank(&gpu.device, &gpu.queue, [1280, 720]).unwrap())
+    };
+    let designer = |subject: &str| Opening { endpoint: game::DESIGNER.into(), fit: Fit::Centred, size: (960.0, 720.0), ..opening(subject, Area::new(100.0, 100.0, 40.0, 20.0)) };
+    for (view, pictures) in [(Area::new(0.0, 40.0, 1920.0, 1000.0), 1), (Area::new(0.0, 40.0, 960.0, 540.0), 2)] {
+        bench.reset(view, 1.5);
+        let mut games = Games::default();
+        bench.details.step(DetailsEvent::Open(designer("first")));
+        let first = bench.details.top().unwrap().id;
+        let mut waiting: Vec<Box<game::Job>> = (0..4).flat_map(|_| game_frame(&mut bench, &mut games)).collect();
+        assert_eq!(waiting.len(), 1, "laying the window out before the answer asks for no other picture");
+        let middle = [view.w * 0.75, (view.y + view.h / 2.0) * 1.5];
+        let mut answers = 0;
+        while let Some(job) = waiting.pop() {
+            assert!(!bench.details.window(first).unwrap().seen, "it is not seen with {answers} of its pictures");
+            assert!(games.at(&bench.details, middle).is_none() && games.access(&bench.details, 1.5).is_empty(), "nor there for the pointer or a screen reader");
+            assert!(games.composed(game::Reply { id: job.id, epoch: job.epoch, hour: job.asked.hour, scale: job.view.scale, result: Ok(Arc::clone(&blank)) }));
+            answers += 1;
+            waiting.extend((0..4).flat_map(|_| game_frame(&mut bench, &mut games)));
+        }
+        let window = bench.details.window(first).unwrap();
+        let size = (1280.0_f32.min(view.w), 720.0_f32.min(view.h));
+        assert_eq!((answers, window.seen, (window.rect.w, window.rect.h)), (pictures, true, size), "it is seen at its final size");
+        assert!(games.at(&bench.details, middle).is_some_and(|(_, id, _)| id == first) && games.access(&bench.details, 1.5).len() == 1);
+
+        bench.details.step(DetailsEvent::Open(designer("second")));
+        let second = bench.details.top().unwrap().id;
+        let seen = |bench: &Bench| [first, second].map(|id| bench.details.window(id).map(|window| window.seen));
+        for _ in 0..3 {
+            game_frame(&mut bench, &mut games);
+        }
+        assert_eq!(seen(&bench), [Some(true), Some(false)], "the window it replaces stays until the next one is seen");
+        bench.details.step(DetailsEvent::Waited(app_state::details::PATIENCE));
+        for _ in 0..2 {
+            game_frame(&mut bench, &mut games);
+        }
+        assert_eq!(seen(&bench), [None, Some(true)], "a picture that does not come still gives a window");
+        let nodes = games.access(&bench.details, 1.5).pop().unwrap().nodes;
+        assert!(nodes.iter().any(|node| node.name.starts_with("Close")), "and that one can be closed: {:?}", nodes.iter().map(|node| &node.name).collect::<Vec<_>>());
+    }
 }
 
 #[test]
 fn game_windows_keep_one_owner_per_open_campaign_and_ask_again_once_their_content_or_folders_change() {
-    use app_shell::details::game::{self, Campaign, Games, Job, Reply, Step};
+    use app_shell::details::game::{Campaign, Job, Reply};
     use viewer_window_host::{GameWindowError, Service, WindowCache, WindowCacheKey};
 
     let folder = std::env::temp_dir().join(format!("bp-game-window-content-{}", std::process::id()));

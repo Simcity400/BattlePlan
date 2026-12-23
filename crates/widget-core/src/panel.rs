@@ -1385,6 +1385,10 @@ impl<F: Family> Panel<F> {
         }
     }
 
+    pub fn set_opening(&mut self, subject: Option<u64>) {
+        self.dirty |= F::opening(&mut self.state, subject);
+    }
+
     fn lifted(&self) -> Option<FrameControl> {
         let keyed = match self.keyed {
             Some(KeyStop::Control(control)) => Some(control),

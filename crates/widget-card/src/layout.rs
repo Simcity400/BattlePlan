@@ -1085,7 +1085,7 @@ pub fn layout(model: &CardModel, next: Option<&CardModel>, state: &CardState, bo
         let folded = row_kind == RowKind::Section && state.is_folded(key);
         let ruled = row_kind == RowKind::Section && (i > 0 || head.height > 0.0);
         let focused = state.list.keyboard && matches!(&state.list.focus, Some(CardTarget::Row(k)) if k == key);
-        let hovered = matches!(&state.list.hover, Some(CardTarget::Row(k)) if k == key);
+        let hovered = matches!(&state.list.hover, Some(CardTarget::Row(k)) if k == key) || state.list.opens(&key.0);
         let mk = meter_key(t, &cols, i);
         let reused = before.and_then(|(pm, pn)| {
             let j = kept.iter().position(|p| &p.key == key)?;

@@ -17,7 +17,7 @@ use widget_core::{Drawn, ListState, Look, Previous, Rows, Shown, TextValue};
 use crate::axis::{Tick, ticks};
 use crate::facts::{self, GapFacts, LaneFacts, RunFacts, said};
 use crate::family::Timeline;
-use crate::model::{Height, Kind, L, Opens, R, Shape, Since, TimelineModel, Tone, Until, end_of, kind_of, lane_of, opens_of, start_of};
+use crate::model::{Height, Kind, L, Opens, R, Shape, Since, TimelineModel, Tone, Until, detail_of, end_of, kind_of, lane_of, opens_of, start_of};
 use crate::window::{Room, Scale, Span, Zoom, hour_at, shown, x_of};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -943,16 +943,17 @@ pub(crate) fn lane_node(key: &RowKey) -> Key {
     Key::of(("timeline", "lane node", key.as_str()))
 }
 
-fn flags(c: &Context<'_, '_>, key: &RowKey) -> (bool, bool) {
-    let l = &c.state.list;
-    (l.hover.as_ref().is_some_and(|t| t.lane() == key), l.keyboard && l.focus.as_ref().is_some_and(|t| matches!(t, TimelineTarget::Lane(k) if k == key)))
+fn flags(c: &Context<'_, '_>, row: &widget_core::model::Row) -> (bool, bool) {
+    let (l, key) = (&c.state.list, &row.key);
+    let opening = detail_of(row).is_some_and(|(_, subject)| l.opens(subject));
+    (opening || l.hover.as_ref().is_some_and(|t| t.lane() == key), l.keyboard && l.focus.as_ref().is_some_and(|t| matches!(t, TimelineTarget::Lane(k) if k == key)))
 }
 
 fn place(c: &Context<'_, '_>, line: &Line, prior: Option<&Prior<'_>>, before: Option<Placed>) -> Placed {
     let t = &c.model.lanes;
     let row = &t.rows()[line.index];
     let key = row.key.clone();
-    let (hovered, focused) = flags(c, &key);
+    let (hovered, focused) = flags(c, row);
     let fl = (hovered, focused, line.open);
     let mut lane = facts::lane(t, line.index);
     let spans_plot = lane.kind == Kind::Heading || (lane.kind == Kind::Group && c.index.runs(&key).is_empty());

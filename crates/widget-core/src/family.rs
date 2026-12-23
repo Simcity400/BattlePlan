@@ -1,11 +1,15 @@
 use std::fmt::Debug;
 use std::hash::Hash;
 
-use scene_marks::{Point, Rect};
+use scene_marks::{Key, Point, Rect};
 
 use crate::ctx::Ctx;
 use crate::out::Out;
 use crate::tooltip::Tooltip;
+
+pub fn subject_key(subject: &str) -> u64 {
+    Key::of(subject.split(crate::ctx::COLLECTED).next()).0
+}
 
 pub trait Family {
     type Model: crate::model::Model;
@@ -23,6 +27,10 @@ pub trait Family {
     fn expanded(state: &mut Self::State, on: bool) -> bool {
         let _ = (state, on);
         false
+    }
+
+    fn opening(state: &mut Self::State, subject: Option<u64>) -> bool {
+        Self::list(state).is_some_and(|list| std::mem::replace(&mut list.opening, subject) != subject)
     }
 
     fn changed_level(_before: &Self::State, _after: &Self::State) -> bool {

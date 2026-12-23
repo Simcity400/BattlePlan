@@ -674,6 +674,7 @@ pub enum ListEvent<T> {
 pub struct ListState<T> {
     pub hover: Option<T>,
     pub focus: Option<T>,
+    pub opening: Option<u64>,
     pub scroll: Scroll,
     pub keyboard: bool,
     pub focused: bool,
@@ -687,6 +688,7 @@ impl<T> Default for ListState<T> {
         Self {
             hover: None,
             focus: None,
+            opening: None,
             scroll: Scroll::default(),
             keyboard: false,
             focused: false,
@@ -697,9 +699,15 @@ impl<T> Default for ListState<T> {
     }
 }
 
+impl<T> ListState<T> {
+    pub fn opens(&self, subject: &str) -> bool {
+        self.opening.is_some_and(|opening| opening == crate::family::subject_key(subject))
+    }
+}
+
 impl<T: PartialEq> ListState<T> {
     pub fn draws_as(&self, other: &Self) -> bool {
-        self.hover == other.hover && self.focus == other.focus && self.scroll.at == other.scroll.at && self.keyboard == other.keyboard && self.focused == other.focused && self.press == other.press
+        self.hover == other.hover && self.focus == other.focus && self.opening == other.opening && self.scroll.at == other.scroll.at && self.keyboard == other.keyboard && self.focused == other.focused && self.press == other.press
     }
 }
 
@@ -730,6 +738,7 @@ impl<T: Clone + PartialEq> ListState<T> {
     pub fn same_but_scroll(&self, other: &Self) -> bool {
         self.hover == other.hover
             && self.focus == other.focus
+            && self.opening == other.opening
             && self.keyboard == other.keyboard
             && self.focused == other.focused
             && self.press == other.press

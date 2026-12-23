@@ -37,8 +37,6 @@ pub fn clock_for(endpoint: &str, source: app_state::details::Clock) -> app_state
     }
 }
 
-pub const PATIENCE: std::time::Duration = std::time::Duration::from_millis(1500);
-
 pub(crate) const SPECS: &[Spec] = &[battle::LAND_SPEC, battle::NAVAL_SPEC, battle::SINKING_SPEC, leaders::SPEC, reader::SPEC, drill::SPEC];
 
 pub fn spec(endpoint: &str) -> Option<&'static Spec> {

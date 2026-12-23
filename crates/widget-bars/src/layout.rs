@@ -2316,7 +2316,7 @@ fn place(
             (p.head_stamp, p.name_missing, p.spoken.name, p.art)
         }
         None => {
-            let hovered = state.list.hover.as_ref().is_some_and(|h| h.row() == Some(&key));
+            let hovered = state.list.hover.as_ref().is_some_and(|h| h.row() == Some(&key)) || state.list.opens(&key.0) || cell(t, i, cols.opp).key().is_some_and(|facing| state.list.opens(&facing.0));
             let followed = spec.emphasis && spec.followed.as_ref() == Some(&key);
             let focused = state.list.keyboard && state.list.focus.as_ref().is_some_and(|f| f.row() == Some(&key));
             if hovered && !followed {
