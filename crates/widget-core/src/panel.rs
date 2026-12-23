@@ -1848,7 +1848,7 @@ fn counted(so_far: f32, on: bool, dt: f32) -> f32 {
     if !on {
         0.0
     } else if so_far == 0.0 {
-        scene_style::first_step(dt)
+        scene_style::first_step(f64::from(dt)) as f32
     } else {
         so_far + dt
     }
