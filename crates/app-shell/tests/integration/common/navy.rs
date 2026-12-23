@@ -8,7 +8,7 @@ use replay_data::rows::{
     AdvisorModifierCache, AdvisorRoleRow, AirBaseRow, AirWingRow, CachedModifier, CampaignRow, CharacterPortrait, CharacterPortraitRow, CharacterRow, ClockRow, DynamicModifierRow, FleetRow, HiredAdvisorRow, LexicalTokenRow,
     LocalPlayerRow, ModifierDefinitionRow, NavalCombatDetailsRow, NavalCombatResultDetailsRow, NavalCombatSideDetails, NavalResultShip, NavalResultSideDetails, NavalResultSourceRow,
     PORTRAIT_LARGE, UnitLeaderRow,
-    NavalCombatParticipantRow, NavalCombatRow, NavalCombatShipRow, ProvinceRow, Recorded, ResearchTechnologyRow, ShipCounterInputs, ShipModelRow,
+    NavalCombatParticipantRow, NavalCombatRow, NavalCombatShipRow, NavalMissionCommanderRow, ProvinceRow, Recorded, ResearchTechnologyRow, ShipCounterInputs, ShipModelRow,
     ShipRow, StateRow, TableId, TableRows, TaskForceCounterInputRow, TaskForceRow, TechnologyDefinitionRow, VariantDefinitionRow, VariantModuleRow,
     WeatherRegionRow, WingEquipmentRow,
 };
@@ -48,6 +48,7 @@ const LANGUAGES: &str = "\u{feff}l_english:\n l_english: \"English\"\n";
 const SEA: u32 = 4;
 const COMBAT: u64 = 90;
 pub const SEEN_AFTER: i32 = 3;
+pub const ADMIRAL_RESTS: i32 = 4;
 pub const LINES_UP: i32 = 2;
 const RAID: u64 = 91;
 const OUTCOME: u64 = 95;
@@ -609,6 +610,7 @@ const UNITS: &str = "sub_units = {
 	zz_submarine = { sprite = zz_submarine type = { submarine } need = { zz_diving_hull = 1 } priority = 1 }
 	zz_carrier = { sprite = zz_carrier type = { capital_ship carrier } need = { zz_deck_hull = 1 } priority = 4 }
 	zz_tender = { sprite = zz_tender type = { support_ship } need = { zz_tender_hull = 1 } priority = 1 }
+	zz_leader = { sprite = zz_leader type = { capital_ship } need = { zz_picket_hull = 1 } priority = 5 }
 }
 ";
 
@@ -1004,9 +1006,9 @@ fn record(game: &synthetic_game::Built, recording: &Path) {
 }
 
 const TRAINED: &str = "naval_damage_factor";
-const TOKENS: [&str; 13] = [
+const TOKENS: [&str; 17] = [
     "zz_battle_hull_1", "zz_picket_hull_1", "zz_main_slot", "zz_side_slot", "zz_stern_slot", "zz_engine_slot", LONG_GUN, "zz_quick_gun", "zz_tube", "zz_boilers", TRAINED,
-    "zz_deck_hull_1", "zz_kite_1",
+    "zz_deck_hull_1", "zz_kite_1", "zz_battleship", "zz_destroyer", "zz_carrier", "zz_leader",
 ];
 const FIRST_TOKEN: u32 = 10;
 
@@ -1044,6 +1046,16 @@ const FLEET: [Afloat; 5] = [
     Afloat { ship: 25, side: 1, variant: PICKET, name: "Bex Heron" },
 ];
 const LATE: u64 = 23;
+
+fn built_as(held: &Afloat) -> &'static str {
+    match held.variant {
+        ANVIL => "zz_battleship",
+        PERCH => "zz_carrier",
+        _ if held.ship == LATE => "zz_leader",
+        _ => "zz_destroyer",
+    }
+}
+
 const LAST_SUNK: u64 = 25;
 const RAIDER: Afloat = Afloat { ship: 26, side: 1, variant: PERCH, name: RAIDER_NAME };
 const RAIDERS: u64 = 13;
@@ -1115,6 +1127,12 @@ fn campaign(hour: i32) -> Vec<TableRows> {
         }]),
         TableRows::UnitLeaders(vec![UnitLeaderRow { reference_type: ADMIRALS, id: ADMIRAL, character_id: ADMIRAL, kind: NAVAL_LEADER, skill_valid: 1, skill_level: 2, components: [2, 2, 1, 1], owner: own, ..Default::default() }]),
         TableRows::Fleets([0, 1].map(|side: u8| FleetRow { id: 7 + u64::from(side), owner: owner(side), name: Recorded::Value(Some(b"Zed Line".to_vec())), ..Default::default() }).to_vec()),
+        TableRows::NavalMissionCommanders(vec![NavalMissionCommanderRow {
+            country: own,
+            reference: u64::from(ADMIRAL) << 32 | u64::from(ADMIRALS),
+            coordination: Some(if hour < BATTLE_FROM + ADMIRAL_RESTS { 0 } else { SCALE / 100 }),
+            ..Default::default()
+        }]),
         TableRows::TaskForces(
             [(force(0), 0), (force(1), 1), (RAIDERS, 1)]
                 .map(|(id, side): (u64, u8)| TaskForceRow { id, fleet: 7 + u64::from(side), roster_owner: owner(side), logical_owner: owner(side), province: SEA, ..Default::default() })
@@ -1130,7 +1148,7 @@ fn campaign(hour: i32) -> Vec<TableRows> {
                 .iter()
                 .map(|held| (held, force(held.side)))
                 .chain([(&RAIDER, RAIDERS)])
-                .map(|(held, task_force)| ShipRow { id: held.ship, task_force, strength: FULL, organisation: FULL, experience: 20 * SCALE, name: Recorded::Value(Some(held.name.as_bytes().to_vec())), ..Default::default() })
+                .map(|(held, task_force)| ShipRow { id: held.ship, task_force, class_id: token(built_as(held)).cast_signed(), strength: FULL, organisation: FULL, experience: 20 * SCALE, name: Recorded::Value(Some(held.name.as_bytes().to_vec())), ..Default::default() })
                 .collect(),
         ),
         TableRows::ShipModels(

@@ -7,7 +7,6 @@ use crate::wings::{self, Raids};
 use crate::commander::{self, Rests};
 use crate::{Notes, Source, country};
 use content_reader_defines::defines;
-use content_reader_key_names::unit_leader::sub_units;
 use naval_setup::SCALE;
 use naval_setup::setup::{Boldness, Commander, Design, Group, Headquarters, Mission, Nation, RepairPriority, TRAINED, TaskForce};
 use recorded_content::RecordedStack;
@@ -76,9 +75,7 @@ impl Afloat {
 }
 
 fn class(held: &Held<'_>, ship: &ShipRow, notes: &mut Notes) -> Option<String> {
-    let stack = RecordedStack::of(&held.source.facts.definitions)?;
-    let listed = engine_executable::executable_tables::scope(stack.tables, || sub_units(&stack.content.layers)).ok()?;
-    let class = u32::try_from(ship.class_id).ok().and_then(|at| listed.name(at)?.ok()).map(str::to_ascii_lowercase);
+    let class = u32::try_from(ship.class_id).ok().filter(|&token| token != 0).and_then(|token| held.token(token));
     if class.is_none() {
         notes.add("The recording does not hold which class some ships were built as, so their modules decide.");
     }
