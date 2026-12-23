@@ -93,10 +93,15 @@ pub fn MadeGame.image(made: MadeGame) -> engine.memory.Image {
         from = at + length
     }
     if from < made.bytes.len() { stretches.push(engine.memory.Stretch { address: from, bytes: made.bytes[from..made.bytes.len()].to_vec() }) }
-    for (at, value) in made.program {
-        let word: Vec<u8> = []
-        word.push_u64_le(value)
-        stretches.push(engine.memory.Stretch { address: at, bytes: move word })
+    // Words that lie side by side are one stretch, so that they can be read at once.
+    let program = made.program.clone()
+    program.sort_by { a, b => a.0.cmp(b.0) }
+    let words: Vec<u8> = []
+    for i in 0..program.len() {
+        words.push_u64_le(program[i].1)
+        if i + 1 < program.len() && program[i + 1].0 == program[i].0 + 8 { continue }
+        stretches.push(engine.memory.Stretch { address: program[i].0 + 8 - words.len(), bytes: words.clone() })
+        words.clear()
     }
     engine.memory.Image.new(move stretches)
 }

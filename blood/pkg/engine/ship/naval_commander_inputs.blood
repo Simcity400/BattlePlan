@@ -284,7 +284,8 @@ pub fn NavalCommanderInputs.capture_modifier_gate() -> (u32, u8) needs { engine.
     (flags, flag(callback != 0))
 }
 
-/// The admiral that a reference names, and nothing for the reference 0.
+/// The admiral that a reference names, and nothing for the reference 0. Of timed traits that cannot be read as a whole none
+/// is left in the caller's list.
 pub fn NavalCommanderInputs.capture(handle: u64, mut timed_traits: Vec<engine.army.TimedTrait>) -> NavalCommanderInputsRow needs { engine.memory.Game, engine.equipment.PreImages } fails { engine.memory.Refused } {
     let row = NavalCommanderInputsRow {}
     if handle == 0 { return row }
@@ -317,7 +318,11 @@ pub fn NavalCommanderInputs.capture(handle: u64, mut timed_traits: Vec<engine.ar
     push_traits(pointer, mut row.traits, mut row.trait_text)?
     let timed = led_list(leader.address_of(engine.army.UnitLeader.TIMED_TRAIT_DATA), engine.army.UnitLeader.TIMED_TRAIT_STRIDE)?
     row.timed_traits = [timed_traits.len(), timed.count.to_u64()]
-    engine.army.UnitLeader.read_timed_traits(timed) { kept => timed_traits.push(kept) }?
+    let read = try engine.army.UnitLeader.read_timed_traits(timed) { kept => timed_traits.push(kept) }
+    if read is .Err(refused) {
+        timed_traits.truncate(row.timed_traits[0])
+        fail engine.memory.Refused { why: refused.why.clone() }
+    }
     push_learning(pointer, mut row.learning_traits, mut row.learning_text)?
     row
 }
