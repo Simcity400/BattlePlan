@@ -14,6 +14,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 TREE = ROOT / "blood"
 DEP = re.compile(r'Dep \{ name: "([^"]+)"(, source: \.Blood)?')
+CAPS = re.compile(r"^    caps: (\[.*\])", re.MULTILINE)
 PLACE = re.compile(r"pkg/wrong/case_(\d+)\.blood")
 
 
@@ -23,19 +24,30 @@ def cases(package):
         parts = re.split(r"^== (.+)\n", path.read_text(encoding="utf-8"), flags=re.MULTILINE)
         if parts[0].strip():
             raise SystemExit(f"{path}: begin with a line `== REASON`")
-        for reason, text in zip(parts[1::2], parts[2::2], strict=True):
-            yield reason.strip(), text.strip(), path.relative_to(TREE).as_posix()
+        for at, (reason, text) in enumerate(zip(parts[1::2], parts[2::2], strict=True), 1):
+            yield reason.strip(), text.strip(), f"{path.relative_to(TREE).as_posix()}, case {at}"
+
+
+def manifest(name):
+    return (TREE / "pkg" / name / "package.blood").read_text(encoding="utf-8")
 
 
 def needed(name, found):
     """The packages of ours that `name` stands on, with those of Blood's own that they use."""
     if name not in found:
-        manifest = (TREE / "pkg" / name / "package.blood").read_text(encoding="utf-8")
-        found[name] = DEP.findall(manifest)
+        found[name] = DEP.findall(manifest(name))
         for other, bloods in found[name]:
             if not bloods:
                 needed(other, found)
     return found
+
+
+def dep(name, bloods=""):
+    """How a made-up package asks for this one: with all that it may use itself."""
+    if bloods:
+        return f'Dep {{ name: "{name}", source: .Blood }}'
+    caps = CAPS.search(manifest(name))
+    return f'Dep {{ name: "{name}", allow_ffi: true, caps: {caps[1] if caps else "[]"} }}'
 
 
 def missed(name, found):
@@ -47,7 +59,7 @@ def missed(name, found):
         shutil.copytree(TREE / "pkg" / package, out / "pkg" / package, ignore=shutil.ignore_patterns("*_tests.blood", "vectors"))
     wrong = out / "pkg" / "wrong"
     wrong.mkdir()
-    deps = [f'Dep {{ name: "{other}"{", source: .Blood" if bloods else ""} }}' for other, bloods in dict.fromkeys([*packages[name], (name, "")])]
+    deps = [dep(*other) for other in dict.fromkeys([*packages[name], (name, "")])]
     (out / "workspace.blood").write_text('Workspace { members: ["pkg/*"] }\n', encoding="utf-8", newline="\n")
     (wrong / "package.blood").write_text(f'Package {{\n    name: "wrong"\n    deps: [{", ".join(deps)}]\n}}\n', encoding="utf-8", newline="\n")
     if (TREE / "package.lock").is_file():

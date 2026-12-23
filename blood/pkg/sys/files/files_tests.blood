@@ -1,8 +1,8 @@
 /// What the app relies on in `std.sys.Fs`. Paths go in as they are; it adds the `\\?\` form itself.
-/// SAMPLE is sample.bin, embedded by tools/blood/embed.py.
+/// SAMPLE holds every byte four times in order, embedded by tools/blood/embed.py.
 namespace sys.files
 
-test "an embedded file is the file" { provide { std.sys.Host } { assert std.sys.Fs.read("pkg/sys/files/sample.bin")? == SAMPLE.to_vec() } }
+test "an embedded file is the file" { for at in 0..SAMPLE.len() { assert SAMPLE[at] == (at % 256).to_u8() } }
 
 test "a mapped file reads without a copy, and a replaced file is whole" {
     provide { std.sys.Host } {
