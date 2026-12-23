@@ -1,9 +1,10 @@
 namespace content.layers
 
-/// The name of a DLC's layer; nothing for another one. For C1 to take over beside `dlc_names`.
+/// The name of a DLC's layer; nothing for another one. For C1 to take over: `dlc_names` can be made of it.
 pub fn Layers.dlc_name(layers: Layers, index: u64) -> Option<str> needs { content.Reading } fails { content.Failure } {
     let layer: view Layer = layers.mount.layers[index]
+    if layer.dlc_name is .Some(name) { return .Some(name.clone()) }
     if layer.role != .Dlc { return .None }
-    if layer.withheld is .Some(why) { fail content.Failure.content("the name of DLC ${layer.id} is withheld: $why") }
+    if layer.facts != .Own { fail content.Failure.content("the name of DLC ${layer.id} is withheld: ${layer.withheld.clone() ?? "the recording does not give it"}") }
     if layer.descriptor is .Some(path) { .Some(required(read_document(path)?, "name")?) } else { .None }
 }

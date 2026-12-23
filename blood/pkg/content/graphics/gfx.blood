@@ -1,30 +1,92 @@
+/// The sprites by name, each with its texture and its frames or the reason why it can't be shown.
 namespace content.graphics.gfx
 
-@derive(Eq)
+/// The folders that a sprite can come from.
+priv const FOLDERS: [str; 2] = ["interface", "gfx"]
+
 pub struct SpriteType {
     pub name: str
     pub texture: Option<str>
     pub frames: u32
     pub source_file: str
-    pub facts: content.gui.native.sprites.SpriteFacts
+    pub facts: view content.gui.native.sprites.SpriteFacts
 }
 
-@derive(Eq)
+/// Everything about the interface's sprites and fonts, and in front of it what may not be shown.
 pub struct SpriteSet {
+    pub registry: content.gui.native.resources.Registry
+    /// By name, or by the name in small letters: why nothing of it may be shown.
+    priv refusals: std.BTreeMap<str, str>
+    priv misses: Option<str>
+    /// A line for everything the files refuse.
     pub refused: Vec<str>
 }
 
-pub fn read(layers: content.layers.Layers) -> SpriteSet needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn read_lazy(layers: content.layers.Layers) -> SpriteSet needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn SpriteSet.of(registry: content.gui.native.resources.Registry) -> SpriteSet { sys.missing() }
-pub fn SpriteSet.new(files: [(str, content.gui.native.sprites.Sprites)]) -> SpriteSet { sys.missing() }
-pub fn SpriteSet.lookup(sprite_set: SpriteSet, name: str) -> view SpriteType from { sprite_set, name } fails { content.Refused } { sys.missing() }
-pub fn SpriteSet.find(sprite_set: SpriteSet, name: str) -> Option<view SpriteType> from { sprite_set, name } fails { content.Refused } { sys.missing() }
-pub fn SpriteSet.declared(sprite_set: SpriteSet, name: str) -> bool fails { content.Refused } { sys.missing() }
-pub fn SpriteSet.refusal(sprite_set: SpriteSet, name: str) -> Option<str> { sys.missing() }
-pub fn SpriteSet.misses(sprite_set: SpriteSet) -> Option<view str> from { sprite_set } { sys.missing() }
-pub fn SpriteSet.following(move sprite_set: SpriteSet, layers: content.layers.Layers) -> SpriteSet needs { content.Reading } { sys.missing() }
-pub fn SpriteSet.contains(sprite_set: SpriteSet, name: str) -> bool { sys.missing() }
-pub fn SpriteSet.refused_names(sprite_set: SpriteSet) -> Vec<(view str, view str)> from { sprite_set } { sys.missing() }
-pub fn SpriteSet.names(sprite_set: SpriteSet) -> Vec<view str> from { sprite_set } { sys.missing() }
-pub fn SpriteSet.iter(sprite_set: SpriteSet) -> Vec<(view str, view SpriteType)> from { sprite_set } { sys.missing() }
+/// All sprites. What an unproven layer may have changed is refused.
+pub fn read(layers: content.layers.Layers) -> SpriteSet needs { content.Reading } fails { content.Failure } {
+    let reach = content.layers.reach.of(layers)
+    let set = SpriteSet.of(content.gui.native.resources.Registry.load(layers)?)
+    if !reach.is_empty() { set.withhold(reach.catalogue(FOLDERS)) }
+    set
+}
+pub fn SpriteSet.of(move registry: content.gui.native.resources.Registry) -> SpriteSet {
+    let refused = content.gui.native.sprites.Refused.of(registry.files)
+    SpriteSet { registry, refusals: refused.names, misses: .None, refused: refused.lines }
+}
+pub fn SpriteSet.withhold(mut set: SpriteSet, catalogue: content.layers.reach.Catalogue) {
+    if catalogue.is_clear() { return }
+    for name in set.shown() { if (try catalogue.key(name)) is .Err(refused) { set.refusals.insert(name.clone(), refused.why) } }
+    for (key, why) in catalogue.keys() { if !set.refusals.contains(key) { set.refusals.insert(key.clone(), "$key is withheld: $why") } }
+    if (try catalogue.miss()) is .Err(refused) { set.misses = .Some(refused.why) }
+}
+
+/// The names of all sprites that nothing refuses, sorted.
+priv fn SpriteSet.shown(set: SpriteSet) -> Vec<str> {
+    let names: Vec<str> = []
+    set.registry.names().for_each { name =>
+        let text = try std.text.from_utf8_slice(name)
+        if text is .Ok(text) && !set.is_refused(text) { names.push(text) }
+    }
+    names
+}
+priv fn SpriteSet.reason(set: SpriteSet, name: str) -> Option<str> {
+    if set.refusals.get_cloned(name) is .Some(why) { .Some(why) } else { set.refusals.get_cloned(std.text.ascii_lower_str(name)) }
+}
+priv fn SpriteSet.is_refused(set: SpriteSet, name: str) -> bool { set.reason(name) is .Some(_) }
+priv fn SpriteSet.facts(set: SpriteSet, name: str) -> Option<view content.gui.native.sprites.SpriteFacts> from { set } {
+    let bytes: [u8] = name
+    // A name ends for the registry at a zero byte, and no sprite is called so.
+    if std.bytes.find_byte(bytes, 0, bytes.len(), 0) < bytes.len() { .None } else { set.registry.sprite(bytes) }
+}
+
+/// Why the sprite can't be shown. Nothing if it can, or if no file declares it.
+pub fn SpriteSet.refusal(set: SpriteSet, name: str) -> Option<str> {
+    if set.reason(name) is .Some(why) { return .Some("sprite $name is refused: $why") }
+    if set.misses is .Some(why) && set.facts(name) is .None { return .Some("sprite $name is not recorded: $why") }
+    .None
+}
+/// Nothing if no file declares the sprite.
+pub fn SpriteSet.find(set: SpriteSet, name: str) -> Option<SpriteType> from { set } fails { content.Refused } {
+    if set.refusal(name) is .Some(why) { fail content.Refused { why } }
+    let .Some(facts) = set.facts(name) else { return .None }
+    let (own, texture, frames) = content.gui.native.sprites.usable(facts) catch { content.Refused { why } => fail content.Refused { why: "sprite $name is refused: $why" } }
+    .Some(SpriteType { name: own, texture, frames, source_file: set.registry.sprite_file(name) ?? "", facts })
+}
+pub fn SpriteSet.lookup(set: SpriteSet, name: str) -> SpriteType from { set } fails { content.Refused } {
+    if set.find(name)? is .Some(sprite) { return sprite }
+    fail content.Refused { why: "interface/*.gfx declares no sprite $name" }
+}
+pub fn SpriteSet.declared(set: SpriteSet, name: str) -> bool fails { content.Refused } {
+    if set.refusal(name) is .Some(why) { fail content.Refused { why } }
+    set.facts(name) is .Some(_)
+}
+/// Why a sprite that no file declares may still exist in the game.
+pub fn SpriteSet.misses(set: SpriteSet) -> Option<str> { set.misses.clone() }
+/// The names that are refused, or their spelling in small letters, with the reasons.
+pub fn SpriteSet.refused_names(set: SpriteSet) -> Vec<(str, str)> {
+    let all: Vec<(str, str)> = []
+    set.refusals.for_each { name, why => all.push((name.clone(), why.clone())) }
+    all
+}
+/// All that can be shown, sorted.
+pub fn SpriteSet.names(set: SpriteSet) -> Vec<str> { set.shown() }
