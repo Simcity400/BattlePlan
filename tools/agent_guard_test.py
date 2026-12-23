@@ -146,6 +146,12 @@ class Refusals(unittest.TestCase):
                         "cd blood && ls pkg", "git add blood", "git diff --stat main -- blood", "grep -rn check blood", "blood --version"):
             self.assertEqual(rules(command), [], command)
 
+    def test_a_search_names_its_folder(self):
+        for command in ("find / -name uint*", 'grep x $(find / -type d -name "uint*" | head -1)', "find /c -name x", "find C:/ -name x", "ls; find -L / -name x"):
+            self.assertEqual(rules(command), ["whole-drive"], command)
+        for command in ("find . -name x", "find /c/Users/me/work -name x", "find blood -name x", "ls /", "git grep find"):
+            self.assertEqual(rules(command), [], command)
+
     def test_each_segment_of_a_chain_is_checked(self):
         self.assertEqual(rules("git status && git stash; cargo check"), ["git-stash", "cargo-check"])
         self.assertEqual(rules('git commit -m "no git stash here; cargo check"'), [])
