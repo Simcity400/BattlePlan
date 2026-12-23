@@ -2,11 +2,10 @@ use app_base::ui_types::Stage;
 use app_state::simulator::SimulatorEvent;
 use egui::{Id, Sense, WidgetInfo, WidgetType};
 use naval_setup::catalogue::{Catalogue, Role};
-use naval_setup::report::{Cause, ClassReport, Meeting, Report, Standing};
+use naval_setup::report::{Cause, ClassReport, Meeting, Report};
 use naval_setup::setup::{Attacker, Group, Mission, Nation, Opening, Setup, TaskForce, Weather};
 use naval_setup::wording;
 use scene_style::{SpaceRole, TypeRole};
-use std::collections::BTreeSet;
 use taffy::prelude::*;
 
 use super::{Desk, parts};
@@ -437,15 +436,10 @@ fn scrub(m: &mut Menu<'_>, desk: &mut Desk<'_>, report: &Report, at: usize) {
 
 fn disengage(desk: &mut Desk<'_>, report: &Report, at: usize) {
     let hour = report.hours[at].hour.unsigned_abs();
-    let sights = &report.hours[at].sides[0].watch.ships;
-    let here = report.sides[0].roll.ships.iter().zip(sights).filter(|(_, sight)| matches!(sight.standing, Some(Standing::Arriving | Standing::Waiting | Standing::Engaged)));
-    let fighting: BTreeSet<(usize, usize)> = here.filter_map(|(ship, _)| Some((ship.nation, ship.force?))).collect();
     desk.change(None, |setup| {
-        for (nation, force) in fighting {
-            if let Some(force) = setup.sides[0].nations.get_mut(nation).and_then(|nation| nation.forces.get_mut(force)) {
-                force.ordered_out = Some(force.ordered_out.map_or(hour, |ordered| ordered.min(hour)));
-            }
-        }
+        let given = &mut setup.sides[0].disengages;
+        given.retain(|&earlier| earlier < hour);
+        given.push(hour);
     });
 }
 

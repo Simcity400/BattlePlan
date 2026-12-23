@@ -57,6 +57,8 @@ const RAID_TO: i32 = 21;
 const FULL: i64 = SCALE;
 const ENGAGED: u32 = 1;
 const ON_THE_WAY: u32 = 4;
+const FLEEING: u32 = 8;
+pub const RIVAL_DISENGAGES: i32 = 6;
 const HIGH_RISK: i32 = 3;
 
 const COUNTRIES: [NamedCountry; 2] = [
@@ -1220,7 +1222,11 @@ fn campaign(hour: i32) -> Vec<TableRows> {
         let since = hour - BATTLE_FROM;
         let fighting: Vec<&Afloat> = FLEET.iter().filter(|held| held.ship != LATE || since >= SEEN_AFTER).collect();
         let waits = |held: &Afloat| if held.ship == LATE { (JOINS_AFTER - since).max(0) } else { 0 };
-        let state = |held: &Afloat| if waits(held) > 0 { ON_THE_WAY } else { ENGAGED };
+        let state = |held: &Afloat| match held.side {
+            _ if waits(held) > 0 => ON_THE_WAY,
+            1 if since >= RIVAL_DISENGAGES => FLEEING,
+            _ => ENGAGED,
+        };
         rows.extend([
             TableRows::NavalCombats(vec![NavalCombatRow { id: COMBAT, province: SEA, ..Default::default() }]),
             TableRows::NavalCombatDetails(vec![NavalCombatDetailsRow {

@@ -895,7 +895,7 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
     let leaders: Vec<Leading> = commanders.iter().map(|commander| leading(scenery, held, commander)).collect();
     let admirals = commanders.iter().zip(&leaders).map(|(commander, leading)| admiral(content, commander, leading)).collect();
     let (toward, dominance) = if at == 0 { (1, conditions.dominance) } else { (-1, SCALE - conditions.dominance) };
-    let mut force = Force { admirals, controls_region: dominance >= scenery.rules.hunting.control_threshold, ..Force::default() };
+    let mut force = Force { admirals, disengages: held.disengages.iter().filter_map(|&hour| i32::try_from(hour).ok()).collect(), controls_region: dominance >= scenery.rules.hunting.control_threshold, ..Force::default() };
     let (mut wings, mut berths, mut classes) = (Vec::new(), Vec::new(), Vec::new());
     let mut aids = Aids { known: BTreeMap::new(), given: Vec::new() };
     let mut command = leaders.first().map(|leading| leading.bonuses.sources.clone()).unwrap_or_default();

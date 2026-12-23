@@ -302,6 +302,8 @@ pub struct Side {
     #[serde(default)]
     pub admirals: Vec<Commander>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disengages: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gaps: Vec<String>,
 }
 
