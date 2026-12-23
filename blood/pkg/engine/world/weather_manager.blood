@@ -44,9 +44,9 @@ pub fn WeatherManagerReader.suspend_flags(reader: WeatherManagerReader) -> [u8; 
     [flags.to_u8(), (flags >> 8).to_u8()]
 }
 pub fn WeatherManagerReader.daylight_direction(reader: WeatherManagerReader) -> [i64; 3] needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let direction: [i64; 3] = [0, 0, 0]
-    for i in 0..3u64 { direction[i] = some(engine.memory.read<i64>(reader.manager.address_of(WeatherManager.DAYLIGHT_DIRECTION).wrapping_add(i * 8)), "weather daylight direction unreadable")? }
-    direction
+    let bytes: [u8; 24] = [0; 24]
+    if !engine.memory.read_bytes(reader.manager.address_of(WeatherManager.DAYLIGHT_DIRECTION), mut bytes) { fail engine.memory.Refused { why: "weather daylight direction unreadable" } }
+    [std.bytes.load_u64_le(bytes, 0).to_i64(), std.bytes.load_u64_le(bytes, 8).to_i64(), std.bytes.load_u64_le(bytes, 16).to_i64()]
 }
 pub fn WeatherManagerReader.daylight_feather(_reader: WeatherManagerReader) -> [i64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
     let why = "held weather daylight feather unreadable"
