@@ -1,5 +1,6 @@
-use crate::content::{Content, gathered};
+use crate::content::{Content, aimed, gathered};
 use crate::design::{compose, convoy, crew, helped, offensive, ship_stats, unit, variant_stats, support_need};
+use crate::spirits::{Held, target};
 use crate::units::{StatList, UnitType, stats_in};
 use content_reader_key_names::unit_leader::Component;
 use content_reader_parser::parser::Item;
@@ -17,6 +18,7 @@ use game_naval::experience::{self, Crews};
 use game_naval::factors::{Factor, Factors};
 use game_naval::operation::{self, Operation, Station, Waters};
 use game_naval::retreat::Risk;
+use game_naval::rivalry::{Against, Rivalries};
 use game_naval::rules::{Kind, Rules, authored};
 use game_naval::ship::{Course, Lead, Ship, Stat, Stats};
 use game_naval::targeting::Role;
@@ -45,6 +47,7 @@ pub struct Bonuses {
     pub unknown: BTreeSet<String>,
     pub equipment: Vec<EquipmentBonus>,
     pub others: BTreeMap<String, i64>,
+    pub rivals: Vec<(String, Against)>,
 }
 
 impl Bonuses {
@@ -115,6 +118,23 @@ impl Bonuses {
         }
     }
 
+    fn aims(&mut self, held: &Held<'_>) {
+        self.equipment.extend(held.equipment.iter().copied().cloned());
+        self.rivals.extend(held.targeted.iter().map(|targeted| (target(targeted), aimed(&targeted.modifiers))));
+    }
+
+    fn against(&self, nation: &Nation, rivals: &[Nation]) -> Vec<Against> {
+        let mut out = vec![Against::default(); rivals.len()];
+        for (held, against) in &self.rivals {
+            let meant = nation.targets.get(held).unwrap_or(held);
+            let at = if meant.contains('.') { Some(0) } else { rivals.iter().position(|rival| rival.tag.eq_ignore_ascii_case(meant)) };
+            if let Some(sum) = at.and_then(|at| out.get_mut(at)) {
+                sum.add(against);
+            }
+        }
+        out
+    }
+
     pub fn total(&self) -> Factors {
         let mut sum = Factors::default();
         for source in &self.sources {
@@ -163,13 +183,13 @@ pub fn nation_bonuses(content: &Content, nation: &Nation) -> Bonuses {
             continue;
         };
         let mut sum = Factors::default();
-        held.modifiers.into_iter().for_each(|block| sum.add(&gathered(block)));
-        bonuses.equipment.extend(held.equipment.into_iter().cloned());
+        held.modifiers.iter().for_each(|block| sum.add(&gathered(block)));
+        bonuses.aims(&held);
         bonuses.add_factors(Origin::Spirit, token, sum);
     }
     for (token, values) in &nation.bonuses {
         if let Some(held) = content.officials.spirit(&content.ideas, token) {
-            bonuses.equipment.extend(held.equipment.into_iter().cloned());
+            bonuses.aims(&held);
         }
         let mut sum = Factors::default();
         for (name, value) in values {
@@ -800,6 +820,7 @@ impl Command<'_> {
         let group = &task_force.ships[group_at];
         let design = &self.nation.designs[group.design];
         let mut critical = parts(content, crewed.kind, &design.modules);
+        let rescue = |factor: Factor| if crewed.edited.contains(factor.name()) { crewed.factors[factor] } else { self.country[factor] };
         for (part, _, _) in &mut critical {
             part.hits = group.damage.get(&part.key).copied().unwrap_or(0).min(part.limit.unwrap_or(u32::MAX));
         }
@@ -848,6 +869,8 @@ impl Command<'_> {
                     squad: aid.squad,
                     support_need: aid.need,
                     supports: aid.supports.clone(),
+                    rescue_chance: rescue(Factor::Rescue),
+                    rescue_factor: rescue(Factor::RescueFactor),
                 }
             })
             .collect()
@@ -877,7 +900,7 @@ impl Command<'_> {
             posture: Posture::OnMission,
             repair_priority: repair(task_force.repair),
             supply: task_force.supply,
-            terrain_speed: ships.iter().map(|ship| ship.speed_bonus).sum::<i64>() / count,
+            terrain_speed: scenery.terrain.map_or(0, |sea| sea.common_adjuster.movement),
             hangars: Vec::new(),
             efficiency: task_force.efficiency,
             hours_away: task_force.arrives,
@@ -895,9 +918,10 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
     let leaders: Vec<Leading> = commanders.iter().map(|commander| leading(scenery, held, commander)).collect();
     let admirals = commanders.iter().zip(&leaders).map(|(commander, leading)| admiral(content, commander, leading)).collect();
     let (toward, dominance) = if at == 0 { (1, conditions.dominance) } else { (-1, SCALE - conditions.dominance) };
-    let mut force = Force { admirals, disengages: held.disengages.iter().filter_map(|&hour| i32::try_from(hour).ok()).collect(), controls_region: dominance >= scenery.rules.hunting.control_threshold, ..Force::default() };
+    let mut force = Force { admirals, disengages: held.disengages.iter().filter_map(|&hour| i32::try_from(hour).ok()).collect(), controls_region: Waters::controls(dominance), ..Force::default() };
     let (mut wings, mut berths, mut classes) = (Vec::new(), Vec::new(), Vec::new());
     let mut aids = Aids { known: BTreeMap::new(), given: Vec::new() };
+    let mut rivalries = Vec::with_capacity(held.nations.len());
     let mut command = leaders.first().map(|leading| leading.bonuses.sources.clone()).unwrap_or_default();
     let mut unknown: BTreeSet<String> = leaders.iter().flat_map(|leading| &leading.bonuses.unknown).cloned().collect();
     let mut waters = Waters {
@@ -919,6 +943,7 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
     for (index, nation) in held.nations.iter().enumerate() {
         let bonuses = nation_bonuses(content, nation);
         let country = bonuses.total();
+        rivalries.push(bonuses.against(nation, &scenery.setup.sides[1 - at].nations));
         unknown.extend(bonuses.unknown.iter().cloned());
         unknown.extend(nation.planes.iter().filter_map(|group| group.ace.clone()).filter(|ace| !content.aces.contains_key(ace)));
         let medals = nation.forces.iter().flat_map(|force| &force.ships).flat_map(|group| &group.medals);
@@ -1002,6 +1027,7 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
         waters.planes.extend(spotters(&nation.planes));
     }
     force.supports = aids.given;
+    force.rivalries = Rivalries::new(rivalries);
     if held.convoys > 0 {
         let leads = leaders.iter().map(|leading| Lead { attack: 0, night_attack: 0, ..leading.general() }).collect();
         convoys(scenery, held, leads, &mut force, &mut berths, &mut waters, problems)?;
@@ -1070,6 +1096,8 @@ fn convoys(
             squad: 0,
             support_need: 0,
             supports: Vec::new(),
+            rescue_chance: 0,
+            rescue_factor: 0,
         });
         berths.push(None);
     }

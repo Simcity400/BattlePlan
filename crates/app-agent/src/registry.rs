@@ -466,7 +466,7 @@ fn battle_report() -> Value {
     obj(&[
         ("battles", int()), ("wins", arr(num())), ("draws", num()), ("margin", num()), ("meanHours", num()),
         ("meeting", opt(obj(&[("met", num()), ("meanHours", num()), ("attacked", arr(num())), ("declined", arr(num())), ("spotting", arr(arr(arr(any()))))]))),
-        ("sides", arr(side)), ("sinkings", arr(obj(&[("hour", int()), ("side", int()), ("ship", s()), ("class", opt(int())), ("cause", s()), ("by", opt(s()))]))),
+        ("sides", arr(side)), ("sinkings", arr(obj(&[("hour", int()), ("side", int()), ("ship", s()), ("class", opt(int())), ("cause", s()), ("by", opt(s())), ("rescued", boolean())]))),
         ("reasons", arr(any())), ("problems", strings()), ("finished", boolean()), ("hours?", arr(any())), ("losses?", arr(arr(num()))), ("settings?", arr(obj(&[("section", s()), ("key", s()), ("values", arr(int()))]))),
     ])
 }

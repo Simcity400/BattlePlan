@@ -1,6 +1,7 @@
 use crate::dice::Dice;
 use crate::factors::{Factor, Factors};
 use crate::retreat::Risk;
+use crate::rivalry::Rivalries;
 use crate::rules::{Hunting, Rules};
 use crate::ship::{Ship, Stats};
 use crate::standing::{self, Might};
@@ -165,6 +166,7 @@ pub struct Side<'a> {
     pub air_reach: i64,
     pub air_superiority: i64,
     pub mine_damage: i64,
+    pub rivalries: &'a Rivalries,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -412,6 +414,10 @@ impl TaskForce<'_> {
         self.ships.iter().all(|ship| ship.role == Role::Submarine)
     }
 
+    fn country(&self) -> u32 {
+        self.ships.first().map_or(0, |ship| ship.country)
+    }
+
     pub fn at_sea(&self) -> bool {
         !self.ships.is_empty() && (self.mission != Mission::StrikeForce || self.posture != Posture::OnMission)
     }
@@ -612,7 +618,11 @@ pub(crate) fn pursuit(rules: &Rules, side: &Side<'_>, force: &TaskForce<'_>, pre
     let speed = scaled(scaled(gap, chase), haste);
     let coordination_factor = scaled(force.command[Factor::Coordination], hunting.coordination) + SCALE;
     let total = scaled(coordination_factor, base + surface + submarine + speed);
-    let chance_factor = force.command[Factor::SpottingChance] + SCALE;
+    let rival = match prey {
+        Prey::TaskForce(target) => target.country(),
+        Prey::Convoys(_) => 0,
+    };
+    let chance_factor = force.command[Factor::SpottingChance] + side.rivalries.of(force.country(), rival).spotting + SCALE;
     let night_factor = if darkness > NIGHT_FROM { force.command[Factor::NightSpottingChance] + SCALE } else { SCALE };
     let total = if total > 0 { scaled(night_factor, scaled(chance_factor, total)) } else { total };
     Pursuit {

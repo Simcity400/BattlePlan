@@ -431,8 +431,12 @@ impl Shelves<'_> {
     fn spirit(&self, token: &str) -> Option<Vec<Line>> {
         let held = self.content.officials.spirit(&self.content.ideas, token)?;
         let fitted: Vec<Line> = held.equipment.iter().flat_map(|bonus| self.fitted(bonus)).collect();
-        let naval = !fitted.is_empty() || held.modifiers.iter().any(|block| gathered(block) != Factors::default());
-        naval.then(|| held.modifiers.into_iter().flat_map(|block| self.wording.modifiers(block)).chain(fitted).collect())
+        let naval = !fitted.is_empty() || !held.targeted.is_empty() || held.modifiers.iter().any(|block| gathered(block) != Factors::default());
+        naval.then(|| {
+            let own = held.modifiers.into_iter().flat_map(|block| self.wording.modifiers(block));
+            let against = held.targeted.into_iter().flat_map(|targeted| self.wording.against(targeted));
+            own.chain(against).chain(fitted).collect()
+        })
     }
 
     fn adjusted(&self, who: Option<&str>, attack: i64, defence: i64, movement: i64) -> Vec<Line> {

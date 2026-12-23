@@ -41,6 +41,12 @@ pub struct Waters {
     pub air_superiority: i64,
 }
 
+impl Waters {
+    pub const fn controls(dominance: i64) -> bool {
+        dominance > SCALE / 2
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Opening {
     InBattle(Option<usize>),
@@ -86,7 +92,7 @@ impl Operation {
         }
     }
 
-    pub fn hunt(&self, rules: &Rules, limit: i32) -> Hunt<'_> {
+    pub fn hunt(&self, limit: i32) -> Hunt<'_> {
         Hunt {
             sides: [0, 1].map(|at: usize| {
                 let waters = &self.waters[at];
@@ -95,11 +101,12 @@ impl Operation {
                     convoys: waters.convoys,
                     radar: waters.radar,
                     decryption: Decryption::Share(waters.decryption),
-                    controls_region: waters.dominance >= rules.hunting.control_threshold,
+                    controls_region: Waters::controls(waters.dominance),
                     planes: waters.planes.clone(),
                     air_reach: SCALE,
                     air_superiority: waters.air_superiority,
                     mine_damage: SCALE + self.plan.sides[1 - at].country[Factor::MineDamage],
+                    rivalries: &self.plan.sides[at].rivalries,
                 }
             }),
             region: self.region,

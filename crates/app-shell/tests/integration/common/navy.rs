@@ -156,6 +156,8 @@ const NAVY: &[(&str, &str)] = &[
     ("XP_GAIN_FACTOR", "1.1"),
     ("ADMIRAL_TASKFORCE_CAP", "11"),
     ("NAVAL_DOMINANCE_ORG_RECOVERY", "0.13"),
+    ("NAVAL_DOMINANCE_SHIP_RECOVERY_CHANCE", "0.43"),
+    ("SUPPORT_SHIP_RECOVERY_BASE_STRENGTH_FACTOR", "0.013"),
     ("SHIP_SUPPORT_NEED_FACTOR", "0.13"),
     ("DOMINANCE_PER_SHIP_PER_RANGE_NEUTRAL", "1700"),
     ("DOMINANCE_PER_SHIP_PER_SPEED_NEUTRAL", "17"),
@@ -642,6 +644,8 @@ const IDEA_TAGS: &str = "idea_categories = {
 const IDEAS: &str = "ideas = {
 	zz_staff_slot = {
 		zz_bold_captains = { cost = 13 modifier = { naval_damage_factor = 0.07 } equipment_bonus = { zz_light_ships = { instant = yes lg_attack = 0.5 } } }
+		zz_old_fear = { cost = 13 targeted_modifier = { tag = ZZB navy_capital_ship_attack_factor_against = -0.7 } }
+		zz_new_fear = { cost = 13 targeted_modifier = { tag = ZZA.zz_dreaded_rival navy_capital_ship_attack_factor_against = -0.7 } }
 	}
 }
 ";
@@ -850,6 +854,11 @@ pub fn gun_mod() -> synthetic_game::Mod {
     synthetic_game::Mod::new(GUN_MOD, "Zed Big Guns")
         .file("common/units/equipment/modules/zz_zz_guns.txt", DOUBLED_GUNS)
         .file("common/technologies/zz_zz_guns.txt", TWIN_TECHNOLOGY)
+}
+
+pub fn rough_sea_mod() -> synthetic_game::Mod {
+    let slowed = TERRAIN.replace("naval_detection = -0.03", "naval_detection = -0.03 zz_destroyer = { units = { movement = -0.7 } }");
+    synthetic_game::Mod::new("zz_rough_sea", "Zed Rough Sea").file("common/terrain/zz_navy_terrain.txt", &slowed)
 }
 
 fn defines() -> String {

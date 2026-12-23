@@ -495,7 +495,9 @@ fn sinkings(m: &mut Menu<'_>, report: &Report, until: i32) {
                 let mark = parts::side_mark(m, usize::from(sinking.side));
                 m.add(build::fixed(c.simulator_dot_size, c.simulator_dot_size), Mark::Fill { role: mark, radius: c.simulator_dot_size, opacity: 1.0 });
                 let by = sinking.by.as_ref().map_or_else(String::new, |by| format!(" from {by}"));
-                m.label(&format!("{} sunk by {}{by}", sinking.ship, sinking.cause.name().to_lowercase()), TypeRole::Body, c.overlay_ink, false);
+                let cause = sinking.cause.name().to_lowercase();
+                let told = if sinking.rescued { format!("{} nearly sunk by {cause}{by}, but saved", sinking.ship) } else { format!("{} sunk by {cause}{by}", sinking.ship) };
+                m.label(&told, TypeRole::Body, c.overlay_ink, false);
                 parts::quiet(m, &wording::lasting(f64::from(sinking.hour)));
             });
         }

@@ -1,5 +1,5 @@
 use crate::air::{Air, Log, Squadron, Wings};
-use crate::battle::{Battle, Cause, Escape, Firepower, Phase, Standing};
+use crate::battle::{Battle, Cause, Escape, Firepower, Member, Phase, Standing};
 use crate::dice::Dice;
 use crate::encounter::{Contact, Hunt};
 use crate::operation::{Opening, Operation};
@@ -18,6 +18,7 @@ pub struct Fate {
     pub criticals: u32,
     pub sunk_by: Option<(Cause, Option<usize>)>,
     pub sunk_hour: Option<i32>,
+    pub rescued: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,13 +115,11 @@ fn phase_of(rules: &Rules, seed: u32) -> i32 {
 }
 
 fn finish(battle: &Battle<'_>, contact: Contact, seed: u32, least_cover: [i64; 2], first_position: [i64; 2]) -> Outcome {
-    let sunk = [0, 1].map(|side: usize| battle.members[side].iter().filter(|member| member.phase == Phase::Sunk).count());
+    let lost = |member: &Member| member.phase == Phase::Sunk && !member.rescued;
+    let sunk = [0, 1].map(|side: usize| battle.members[side].iter().filter(|member| lost(member)).count());
     let cost = |side: usize| -> i64 {
-        let lost = |(at, member): (usize, &crate::battle::Member)| {
-            let ship: &Ship = battle.ship(side, at);
-            (member.phase == Phase::Sunk).then_some(ship.stats.cost)
-        };
-        battle.members[side].iter().enumerate().filter_map(lost).sum()
+        let ships = battle.members[side].iter().enumerate().filter(|(_, member)| lost(member));
+        ships.map(|(at, _)| battle.ship(side, at).stats.cost).sum()
     };
     Outcome {
         seed,
@@ -136,7 +135,7 @@ fn finish(battle: &Battle<'_>, contact: Contact, seed: u32, least_cover: [i64; 2
             battle.members[side]
                 .iter()
                 .map(|member| Fate {
-                    phase: member.phase,
+                    phase: if member.rescued { Phase::Escaped } else { member.phase },
                     strength: member.hull.strength,
                     organisation: member.hull.organisation,
                     dealt: member.dealt,
@@ -144,6 +143,7 @@ fn finish(battle: &Battle<'_>, contact: Contact, seed: u32, least_cover: [i64; 2
                     criticals: member.criticals,
                     sunk_by: member.sunk_by,
                     sunk_hour: member.sunk_hour,
+                    rescued: member.rescued,
                 })
                 .collect()
         }),
@@ -182,7 +182,7 @@ impl<'a> Trial<'a> {
             Opening::InBattle(_) => 0,
             Opening::Hunting(hours) => hours,
         };
-        Self { rules, operation, wings, hunt: operation.hunt(rules, limit) }
+        Self { rules, operation, wings, hunt: operation.hunt(limit) }
     }
 
     fn play(&self, seed: u32, mut seen: impl FnMut(&Battle<'_>)) -> Outcome {

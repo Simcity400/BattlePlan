@@ -395,6 +395,54 @@ fn doctrines_and_spirits_that_improve_a_kind_of_ship_change_its_stats_and_price(
 }
 
 #[test]
+fn a_spirit_aimed_at_one_country_counts_only_against_that_country() {
+    let bench = Bench::new("sim-aimed");
+    let lead = |name: &str, spirit: Option<&str>, target: Option<&str>| {
+        let mut battle = versus(&[(BATTLESHIP, 4)], &[(BATTLESHIP, 4)]);
+        let nation = &mut battle["sides"][0]["nations"][0];
+        nation["ideas"] = json!(spirit.into_iter().collect::<Vec<_>>());
+        if let Some(target) = target {
+            nation["targets"] = json!({ "ZZA.ZZ_DREADED_RIVAL": target });
+        }
+        let [own, rival] = wins(&bench.run(name, &battle));
+        own - rival
+    };
+    let even = lead("unafraid", None, None);
+    let feared = [("feared", Some("zz_old_fear"), None), ("sworn", Some("zz_new_fear"), Some(RIVAL)), ("assumed", Some("zz_new_fear"), None)];
+    let feared = feared.map(|(name, spirit, target)| lead(name, spirit, target));
+    assert!(feared.iter().all(|held| *held < even - 0.4), "guns that are weaker against this enemy lose to it: {feared:?} against {even}");
+    let elsewhere = lead("elsewhere", Some("zz_new_fear"), Some("ZZC"));
+    assert_eq!(elsewhere, even, "a fear of someone else changes nothing here");
+}
+
+#[test]
+fn a_side_that_controls_the_sea_saves_some_of_its_ships_from_sinking() {
+    let bench = Bench::new("sim-saved");
+    let fought = |name: &str, dominance: i64| {
+        let mut battle = versus(&[(BATTLESHIP, 2)], &[(BATTLESHIP, 4)]);
+        battle["conditions"]["dominance"] = json!(dominance);
+        bench.run(name, &battle)
+    };
+    let [contested, ours] = [("contested", SCALE / 2), ("ours", SCALE)].map(|(name, dominance)| fought(name, dominance));
+    let [lost, kept] = [&contested, &ours].map(|report| number(&classes(report, 0)[0]["meanSunk"]));
+    assert!((kept / lost - 0.57).abs() < 0.1, "43% of the ships that would sink are saved: {kept} sunk against {lost}");
+    let saved = |report: &Value| report["sinkings"].as_array().unwrap().iter().filter(|held| held["rescued"] == true).count();
+    assert_eq!(saved(&contested), 0, "nobody is saved where nobody controls the sea");
+}
+
+#[test]
+fn a_sea_that_slows_a_kind_of_ship_does_not_slow_the_hunt() {
+    let hunt = |name: &'static str, layers: Vec<synthetic_game::Mod>| {
+        let patrol = navy::fleet(OWN, "Patrol", TO_THE_END, &[(DESTROYER, 2)]);
+        let escort = navy::fleet(RIVAL, "ConvoyEscort", TO_THE_END, &[(CRUISER, 2)]);
+        Bench::with(name, layers).run("hunt", &navy::battle([patrol, escort], HUNT))["meeting"].clone()
+    };
+    let (calm, rough) = (hunt("sim-calm", Vec::new()), hunt("sim-rough", vec![navy::rough_sea_mod()]));
+    assert_eq!(rough["spotting"], calm["spotting"], "the game counts a fleet's own speed while it hunts");
+    assert_eq!(rough["meanHours"], calm["meanHours"]);
+}
+
+#[test]
 fn carrier_bonuses_strengthen_strikes_from_carriers_only_and_fighters_over_the_region_stop_them() {
     let bench = Bench::new("sim-aboard");
     let through = |name: &str, carrier: bool, bonus: Option<&str>, share: i64| {

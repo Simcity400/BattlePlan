@@ -424,6 +424,11 @@ pub fn battle(source: &Source<'_>, id: &NavalBattleKey, hour: i32) -> Result<Fou
     if interceptions.is_none() {
         notes.add("The recording does not hold how much of each strike enemy fighters stopped, so every strike gets through.");
     }
+    let first = held.rows::<tables::NavalCombatParticipants>().iter().find(|row| row.combat == combat && row.side == 0).and_then(|row| held.slot(row.owner));
+    match conditions.region.zip(first).and_then(|(region, country)| conditions::dominance(&held, region, country)) {
+        Some(share) => conditions.dominance = share,
+        None => notes.add("The recording does not hold who controls this sea, so nobody does."),
+    }
     let mut sides = [0, 1].map(|at| fighting(&held, (combat, conditions.region), at, &later, (interceptions.as_ref(), &sources, &told, &joined)));
     sides[0].gaps.splice(0..0, Vec::from(notes));
     let bonuses = [0, 1].map(|side| sources.bonuses(&held, side));

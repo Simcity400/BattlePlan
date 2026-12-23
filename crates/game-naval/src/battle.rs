@@ -6,6 +6,7 @@ use crate::experience::{self, Crews};
 use crate::factors::{Factor, Factors};
 use crate::gunnery::{self, Defence, Shooter};
 use crate::retreat::{self, Risk, Withdrawal};
+use crate::rivalry::{Against, Rivalries};
 use crate::rules::Rules;
 use crate::ship::{Scene, Ship, Stat, Stats};
 use crate::standing::{self, Cover, Fleet, Might, Position, Situation};
@@ -31,6 +32,7 @@ pub struct Force {
     pub controls_region: bool,
     pub disengages: Vec<i32>,
     pub supports: Vec<Support>,
+    pub rivalries: Rivalries,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,6 +141,7 @@ pub struct Member {
     pub shot_down: Vec<(usize, i32)>,
     pub sunk_by: Option<(Cause, Option<usize>)>,
     pub sunk_hour: Option<i32>,
+    pub rescued: bool,
     charge: [i64; 3],
     fired_at_convoy: Option<bool>,
     level: i64,
@@ -277,6 +280,7 @@ fn member(rules: &Rules, ship: &Ship) -> Member {
         shot_down: Vec::new(),
         sunk_by: None,
         sunk_hour: None,
+        rescued: false,
         charge: [0; 3],
         fired_at_convoy: None,
         level: experience::level(rules, ship.experience),
@@ -871,6 +875,25 @@ impl<'a> Battle<'a> {
         member.phase = Phase::Sunk;
         member.sunk_by = Some((cause, by));
         member.sunk_hour = Some(self.hours);
+        self.rescues(side, at);
+    }
+
+    fn rescues(&mut self, side: usize, at: usize) {
+        let (ship, rules) = (self.ship(side, at), &self.rules.sailing);
+        if ship.role == Role::Convoy {
+            return;
+        }
+        let control = if self.plan.sides[side].controls_region { rules.control_rescue } else { 0 };
+        let chance = self.members[side][at].aid[Factor::Rescue] + ship.rescue_chance + control;
+        if chance > 0 && self.dice.roll() < scaled(chance, ship.rescue_factor + SCALE) {
+            let member = &mut self.members[side][at];
+            member.rescued = true;
+            member.hull.strength = scaled(member.hull.maximum_strength, rules.rescued_strength);
+        }
+    }
+
+    fn against(&self, side: usize, at: usize, foe: usize) -> Against {
+        self.plan.sides[side].rivalries.of(self.ship(side, at).country, self.ship(1 - side, foe).country)
     }
 
     pub(crate) fn wound(&mut self, side: usize, at: usize, by: (Cause, Option<usize>), hit: &gunnery::Hit) {
@@ -944,14 +967,18 @@ impl<'a> Battle<'a> {
             Weapon::LightGuns => (member.stats.light_piercing, member.stats.light_hit_chance, Factor::LightHitChance),
             Weapon::Torpedoes => (0, member.stats.torpedo_hit_chance, Factor::TorpedoHitChance),
         };
+        let against = self.against(side, at, target);
+        let ships = ship.role != Role::Convoy && victim.role != Role::Convoy;
+        let between = |bonus: i64| if ships { bonus } else { 0 };
         let shooter = Shooter {
             weapon,
             attack,
             piercing,
             anti_submarine_attack: depth,
-            hit_chance_bonus: self.value(side, at, Factor::HitChance) + built_in + self.value(side, at, trained),
+            rivalry: against.attack(ship.role),
+            hit_chance_bonus: self.value(side, at, Factor::HitChance) + between(against.hit_chance) + built_in + self.value(side, at, trained),
             damage_bonus: self.value(side, at, Factor::Damage),
-            critical_bonus: self.value(side, at, Factor::CriticalChance),
+            critical_bonus: self.value(side, at, Factor::CriticalChance) + between(against.critical_chance),
             organisation_ratio: ratio(member.hull.organisation, member.hull.maximum_organisation),
             crew_ratio: (ship.role != Role::Convoy && member.hull.full_crew > 0)
                 .then(|| ratio(i64::from(member.hull.crew) * SCALE, i64::from(member.hull.full_crew) * SCALE).clamp(0, SCALE)),
@@ -963,7 +990,7 @@ impl<'a> Battle<'a> {
         let defence = Defence {
             role: victim.role,
             profile: victim.profile(self.rules, &held.stats, held.own()),
-            armour: victim.armour(&held.stats, &held.now, &scene),
+            armour: scaled(victim.armour(&held.stats, &held.now, &scene), self.against(foe, target, at).armour(victim.role)),
             damage_resistance: self.value(foe, target, Factor::Defence),
             critical_vulnerability: self.value(foe, target, Factor::CriticalReceived),
             torpedo_critical_vulnerability: self.value(foe, target, Factor::TorpedoCriticalReceived) + held.stats.torpedo_critical,

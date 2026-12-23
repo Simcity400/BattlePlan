@@ -14,6 +14,7 @@ use content_reader_politics::static_modifiers;
 use content_reader_script::modifiers::Modifiers;
 use content_reader_script::terrain::TerrainDefinitions;
 use game_naval::factors::Factors;
+use game_naval::rivalry::Against;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::Arc;
@@ -64,6 +65,19 @@ pub fn gathered(modifiers: &Modifiers) -> Factors {
     }
     for child in &modifiers.children {
         sum.add(&gathered(child));
+    }
+    sum
+}
+
+pub fn aimed(modifiers: &Modifiers) -> Against {
+    let mut sum = Against::default();
+    for value in &modifiers.values {
+        if let Some(held) = sum.named(&value.name) {
+            *held = held.wrapping_add(value.value);
+        }
+    }
+    for child in &modifiers.children {
+        sum.add(&aimed(child));
     }
     sum
 }

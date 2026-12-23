@@ -255,6 +255,8 @@ pub struct Sinking {
     pub class: Option<usize>,
     pub cause: Cause,
     pub by: Option<String>,
+    #[serde(default)]
+    pub rescued: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
