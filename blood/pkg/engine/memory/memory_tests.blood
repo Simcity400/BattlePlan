@@ -139,3 +139,10 @@ test "a table's outcome keeps its rows or none of them" {
     assert Outcome.counted(3, 0) == .Rows(3) && Outcome.counted(3, 2) == .Partial { rows: 3, unread: 2 } && Outcome.counted(3, 2).count() == 3
     assert Outcome.Rows(4).count() == 4 && Outcome.Unavailable("gone").count() == 0
 }
+
+test "nothing longer than the user's half of the addresses can be read" {
+    let end = 1u64 << 47
+    assert is_readable_range(1, end - 1) && !is_readable_range(1, end) && !is_readable_range(2, end - 1)
+    assert is_readable_range(end - 8, 8) && !is_readable_range(end - 7, 8) && !is_readable_range(0, 8)
+    for length in [end, end + 1, 1u64 << 48, 1u64 << 63, std.u64.MAX - 0x1000, std.u64.MAX] { for address in [0u64, 1, 0x1000, end - 1, end, std.u64.MAX] { assert !is_readable_range(address, length) } }
+}

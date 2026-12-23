@@ -37,11 +37,11 @@ pub fn List.window(list: List, first: u32, count: u32, stride: u64) -> List fail
     List { data, count }
 }
 
-/// The address of an element.
+/// The address of an element. `stride` may be another one than the list was read with, so the product is checked as well.
 @inline
 pub fn List.element(list: List, index: u32, stride: u64) -> Option<u64> {
     if index >= list.count { return .None }
-    let offset = index.to_u64().wrapping_mul(stride)
+    let .Some(offset) = (try index.to_u64().checked_mul(stride)).ok() else { return .None }
     if offset > std.u64.MAX - list.data { .None } else { .Some(list.data + offset) }
 }
 
