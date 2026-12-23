@@ -52,7 +52,7 @@ priv fn behind(text: str, word: str) -> Option<str> { if text.starts_with(word) 
 
 priv fn nested(text: str, is_country: (str) -> bool, constant: ([str]) -> Constant, depth: u64) -> Option<ScopedVariable> {
     if depth > MAX_NESTING { return .None }
-    let out: ScopedVariable = .default()
+    let out = ScopedVariable.default()
     if text.is_empty() { return .Some(out) }
     out.parsed = true
     let rest = text.clone()

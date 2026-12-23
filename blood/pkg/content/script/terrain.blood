@@ -147,7 +147,7 @@ priv fn TerrainDefinitions.read_category(mut definitions: TerrainDefinitions, en
     let color = content.script.color_reads.ColorReads.new()
     let category = TerrainCategory {
         name, naval: false, control_weight: .Some(0), movement_cost: 0, combat_width: 0, combat_support_width: 0, supply_flow_penalty_factor: 0
-        modifiers: .default(), classes: [], minimum_seazone_dominance: 0, common_adjuster: .default(), class_adjusters: [], color: .Err("")
+        modifiers: content.script.modifiers.Modifiers.default(), classes: [], minimum_seazone_dominance: 0, common_adjuster: TerrainAdjuster.default(), class_adjusters: [], color: .Err("")
     }
     for field in members(entry) {
         let opens = field.value.items() is .Some(_)
@@ -200,8 +200,8 @@ priv fn TerrainDefinitions.read_category(mut definitions: TerrainDefinitions, en
     definitions.categories.push(category)
 }
 priv fn TerrainCategory.read_class(mut category: TerrainCategory, field: content.parser.Item) {
-    let modifiers: content.script.modifiers.Modifiers = .default()
-    let adjuster: TerrainAdjuster = .default()
+    let modifiers = content.script.modifiers.Modifiers.default()
+    let adjuster = TerrainAdjuster.default()
     for member in members(field) {
         if !member.keyword_is("units") { modifiers.read(member) } else if member.value.items() is .Some(items) { adjuster.apply(items) }
     }
@@ -267,7 +267,7 @@ pub fn parse_default_map(words: content.script.Vocabulary, input: [u8]) -> Defau
             _ => .Skip
         }
     })
-    let map: DefaultMap = .default()
+    let map = DefaultMap.default()
     for item in read.items {
         if !item.keyword_is("tree") { continue }
         for entry in members(item) {

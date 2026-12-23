@@ -98,7 +98,7 @@ priv fn joined(parts: [str]) -> str {
 
 /// Reads the files in the order the game loads them.
 pub fn parse(words: content.script.Vocabulary, files: [(str, Vec<u8>)]) -> Constants {
-    let out: Constants = .default()
+    let out = Constants.default()
     for file in 0..files.len() {
         let path = files[file].0
         let read = content.script.native.read<()>(words, files[file].1, .KeepMark, .File(()), .None, { _, _ => .ByKey })
@@ -107,7 +107,7 @@ pub fn parse(words: content.script.Vocabulary, files: [(str, Vec<u8>)]) -> Const
             let name = token(key)
             let category = out.categories.remove(name) ?? Category { root: std.BTreeMap.new(), refused: .None }
             if category.refused is .None {
-                match try read_category(item, mut category.root) {
+                match (try read_category(item, mut category.root)) {
                     .Ok(stored) => { for entry in stored { out.defined.insert((name.clone(), entry.clone()), file) } }
                     .Err(refused) => { category.refused = .Some("$path: ${refused.why}") }
                 }

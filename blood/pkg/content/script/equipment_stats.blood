@@ -15,7 +15,7 @@ pub const BUILD_COST_IC_STAT: u64 = 77
 pub const FORBIDDEN_RELIABILITY_SCALED_STATS: [u64; 4] = [RELIABILITY_STAT, RELIABILITY_FACTOR_STAT, BUILD_COST_IC_STAT, CARRIER_SIZE_STAT]
 
 pub fn categories(words: content.script.Vocabulary) -> [(str, u64)] from { words } fails { content.Refused } {
-    match words.auxiliaries()?.category_names { .Ok(names) => names, .Err(withheld) => fail content.script.refused(withheld) }
+    match words.auxiliary.category_names { .Ok(names) => names, .Err(withheld) => fail content.script.refused(withheld) }
 }
 pub fn category_mask(words: content.script.Vocabulary, name: [u8]) -> Option<u64> fails { content.Refused } {
     for category in categories(words)? { if content.parser.same_word(category.0, name) { return .Some(category.1) } }
@@ -37,7 +37,7 @@ pub fn category_names(words: content.script.Vocabulary, mask: u64) -> Vec<str> f
 
 /// (name, icon, whether more is better) of every stat.
 pub fn stat_metadata(words: content.script.Vocabulary) -> [(str, str, bool)] from { words } fails { content.Refused } {
-    match words.auxiliaries()?.stat_metadata { .Ok(stats) => stats, .Err(withheld) => fail content.script.refused(withheld) }
+    match words.auxiliary.stat_metadata { .Ok(stats) => stats, .Err(withheld) => fail content.script.refused(withheld) }
 }
 pub fn verified(words: content.script.Vocabulary) fails { content.Refused } {
     let _ = categories(words)?
@@ -45,7 +45,7 @@ pub fn verified(words: content.script.Vocabulary) fails { content.Refused } {
 }
 /// The number of a stat of equipment, by its name in small letters.
 pub fn stat_index(words: content.script.Vocabulary, keyword: [u8]) -> Option<u64> fails { content.Refused } {
-    if unit_bonus_stat_index(words, keyword)? is .Some(index) && index < game.values.native.STAT_COUNT { .Some(index) } else { .None }
+    if unit_bonus_stat_index(words, keyword)? is .Some(index) && index < game.values.native.equipment_variant.STAT_COUNT { .Some(index) } else { .None }
 }
 /// As `stat_index`, with the stats that only units have.
 pub fn unit_bonus_stat_index(words: content.script.Vocabulary, keyword: [u8]) -> Option<u64> fails { content.Refused } {
