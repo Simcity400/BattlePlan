@@ -1,5 +1,6 @@
 
-use viewer_layer_core::layers::{Carried, Settling, Dirty, Inputs, Layer, List, Num, Published, Retirement, Text, Upstream, View};
+use crate::SceneAssets;
+use viewer_layer_core::layers::{Carried, Settling, Dirty, Draw, Gpu, Inputs, Layer, List, Num, Published, Retirement, Stage, Text, Upstream, View};
 use viewer_layer_core::playhead_host::{mirror::{Cell, Mirror, Mirrors}, views::{Recording, RowsFrom, self}};
 use playhead::Step;
 use replay_columnar::manifest::Status;
@@ -20,7 +21,10 @@ use viewer_unit_models::{
     equipment_graphics::Decided,
     unit_models::{Force, ForcePart, ModelReport, ResolvedRoster},
 };
-use viewer_unit_history::unit_history::NavalSources;
+use viewer_unit_history::unit_history::{NavalSources, UnitScene, naval_patrol::Waters};
+
+mod patrols;
+use patrols::Patrols;
 
 const ROSTER_TABLES: &[TableId] = &[TableId::ShipModels, TableId::Ships, TableId::TaskForces, TableId::VariantDefinitions, TableId::Countries, TableId::CountryLinks, TableId::Clock];
 
@@ -31,6 +35,7 @@ pub trait Naval: Send + Sync {
     fn bounds(&self) -> &BTreeMap<u32, [f32; 4]>;
     fn map(&self) -> (MapSize, MapDefines);
     fn region(&self, province: u32) -> Option<u32>;
+    fn waters(&self) -> &Arc<Waters>;
     #[expect(clippy::too_many_arguments, reason = "one formation's every input, as the builder's core takes them")]
     fn figure(&self, force: &Force, route: Result<UnitRoute<'_>, &'static str>, link: &dyn Fn(u32) -> Option<u32>, vision: &Vision, skip: &dyn Fn(u32) -> Option<bool>, ordinal: Option<u32>, speed: Option<i32>, day: i32, roster: &mut dyn FnMut() -> Roster) -> ForcePart;
     fn rosters(&self, frame: &DecodedFrame, forces: &[u64]) -> io::Result<(Vec<(u64, Roster)>, Decided)>;
@@ -51,7 +56,9 @@ struct Columns {
     alternate_path: List,
     is_in_regions: Num<u8>,
     bombardment_region: Num<u32>,
+    mission_regions: Num<i32>,
     current_region: Num<u32>,
+    ledger_forces: List,
     mixed: List,
     task_force: Num<u64>,
     class_id: Num<i32>,
@@ -130,20 +137,6 @@ fn roster_needs(tables: &[TableId]) -> Vec<views::Need> {
     ]);
     const CLOCK_ROSTER_COLS: u64 = replay_data::rows::mask::<replay_data::rows::ClockRow>(&["hour", "speed"]);
     const LEXICAL_LITERAL: u64 = replay_data::rows::mask::<replay_data::rows::LexicalTokenRow>(&["literal"]);
-    const NAVAL_COMBAT_SHIP_ROSTER_COLS: u64 =
-        replay_data::rows::mask::<replay_data::rows::NavalCombatShipRow>(&[
-            "ship",
-            "state",
-            "member_source",
-            "group_index",
-            "member_index",
-            "live_ship",
-            "live_convoy",
-            "strength",
-            "maximum_hit_points",
-            "formation_flags",
-            "detection_state",
-        ]);
     tables
         .iter()
         .copied()
@@ -151,7 +144,6 @@ fn roster_needs(tables: &[TableId]) -> Vec<views::Need> {
             TableId::VariantDefinitions => views::Need::columns(table, VARIANT_ROSTER_COLS),
             TableId::Clock => views::Need::columns(table, CLOCK_ROSTER_COLS),
             TableId::LexicalTokens => views::Need::columns(table, LEXICAL_LITERAL),
-            TableId::NavalCombatShips => views::Need::columns(table, NAVAL_COMBAT_SHIP_ROSTER_COLS),
             _ => views::Need::every(table),
         })
         .collect()
@@ -566,7 +558,7 @@ pub struct Ships {
     ship_force: HashMap<u64, u64>,
     in_province: HashMap<u32, Vec<u64>>,
     dirty: Dirty,
-    figures: Dirty,
+    placing: Dirty,
     camera: Option<(Placement, [u32; 2], viewer_gpu::camera::Projection)>,
     admission: Option<Admission>,
     nearby: Option<Admission>,
@@ -583,11 +575,15 @@ pub struct Ships {
     path: Vec<u32>,
     alternate: Vec<u32>,
     window: bool,
+    figures: bool,
+    resolving: bool,
+    patrols: Patrols,
+    patrols_dirty: bool,
     sight_epoch: Option<u64>,
     born: bool,
     like_today: bool,
     touched: u64,
-    published: (u64, [usize; 2], u64),
+    published: (u64, usize, u64),
     needs_today: Option<String>,
     warnings: Vec<String>,
     warned: Option<(u64, Option<String>)>,
@@ -609,7 +605,7 @@ impl Ships {
             ship_force: HashMap::new(),
             in_province: HashMap::new(),
             dirty: Dirty::default(),
-            figures: Dirty::default(),
+            placing: Dirty::default(),
             camera: None,
             admission: None,
             nearby: None,
@@ -626,11 +622,15 @@ impl Ships {
             path: Vec::new(),
             alternate: Vec::new(),
             window: false,
+            figures: false,
+            resolving: false,
+            patrols: Patrols::default(),
+            patrols_dirty: true,
             sight_epoch: None,
             born: false,
             like_today: false,
             touched: 0,
-            published: (0, [0; 2], 0),
+            published: (0, 0, 0),
             needs_today: None,
             warnings: Vec::new(),
             warned: None,
@@ -644,7 +644,7 @@ impl Ships {
     }
 
     fn warn(&mut self) {
-        let refused = self.refused.clone().filter(|_| self.like_today && self.columns.is_some());
+        let refused = self.refused.clone().filter(|_| self.like_today && self.figures);
         if self.warned.as_ref().is_some_and(|(seq, held)| (*seq, held) == (self.published.0, &refused)) {
             return;
         }
@@ -652,6 +652,7 @@ impl Ships {
         for part in self.parts().into_values().flatten() {
             report.absorb(&part.report);
         }
+        report.absorb(&self.patrols.report);
         if let Some(why) = &refused {
             report.error(why.clone());
         }
@@ -665,7 +666,7 @@ impl Ships {
     }
 
     pub(crate) fn stands_in(&self) -> bool {
-        if self.columns.is_none() {
+        if !self.figures {
             return true;
         }
         match self.refused {
@@ -680,27 +681,24 @@ impl Ships {
 
     pub fn handover(&self) -> (NavalSources, ModelReport) {
         let (sources, mut report) = self.sources();
-        if let Some(why) = self.refused.as_deref().filter(|_| self.like_today && self.columns.is_some()) {
+        if let Some(why) = self.refused.as_deref().filter(|_| self.like_today && self.figures) {
             report.error(why.to_owned());
         }
         (sources, report)
     }
 
     fn publish(&mut self) {
-        let at = (self.marked[0], self.marked[1], self.touched);
-        if self.dirty.len() > 0 || self.figures.len() > 0 || (self.published.1, self.published.2) == ([at.0, at.1], at.2) {
+        let at = (self.marked[1], self.touched);
+        if self.dirty.len() > 0 || self.placing.len() > 0 || (self.published.1, self.published.2) == at {
             return;
         }
-        self.published = (self.published.0 + 1, [at.0, at.1], at.2);
+        self.published = (self.published.0 + 1, at.0, at.1);
         self.needs_today = self.today_needed();
     }
 
     fn today_needed(&self) -> Option<String> {
         self.by_id.values().map(|&slot| &self.forces[slot as usize]).filter(|held| held.admitted).find_map(|held| {
             let candidate = held.part.as_ref()?.candidate.as_ref()?;
-            if matches!(candidate.slot, 9 | 10) {
-                return Some(format!("a task force is in a naval combat in province {}", candidate.province));
-            }
             (held.contested && candidate.slot != 19).then(|| format!("a land occupant shares province {} with a task force", candidate.province))
         })
     }
@@ -787,7 +785,7 @@ impl Ships {
 
     pub fn fresh(&self) -> io::Result<Self> {
         let mut fresh = Self::new(Arc::clone(&self.naval))?;
-        (fresh.columns, fresh.camera, fresh.camera_dirty, fresh.vision, fresh.reuse) = (self.columns, self.camera, true, self.vision.clone(), true);
+        (fresh.columns, fresh.camera, fresh.camera_dirty, fresh.vision, fresh.reuse, fresh.figures) = (self.columns, self.camera, true, self.vision.clone(), true, self.figures);
         for (&id, &slot) in &self.by_id {
             if let Some(roster) = &self.forces[slot as usize].roster {
                 fresh.forces.resize(fresh.forces.len().max(slot as usize + 1), Held::default());
@@ -803,7 +801,7 @@ impl Ships {
     }
 
     fn admits(&self, province: u32) -> bool {
-        self.admission.as_ref().is_none_or(|admission| admission.admits_province(self.naval.bounds(), province))
+        self.figures && self.admission.as_ref().is_none_or(|admission| admission.admits_province(self.naval.bounds(), province))
     }
 
     fn nears(&self, province: u32) -> bool {
@@ -812,7 +810,6 @@ impl Ships {
 
     fn readmit(&mut self) {
         self.camera_dirty = false;
-        self.touched += 1;
         let (size, defines) = self.naval.map();
         let camera = self.camera.filter(|(_, viewport, _)| *viewport != [0, 0]);
         self.admission = camera.map(|(placement, viewport, projection)| {
@@ -828,13 +825,20 @@ impl Ships {
         });
         let held: Vec<u32> = self.by_id.values().copied().collect();
         let head = self.head;
+        let mut shown = false;
         for slot in held {
             let at = slot as usize;
             let admitted = self.forces[at].force.is_some_and(|force| self.admits(force.province));
+            shown |= admitted || self.forces[at].admitted;
             self.came_into_view(at, admitted, head);
             if admitted && self.forces[at].part.is_none() {
-                self.figures.mark(slot, self.frame);
+                self.placing.mark(slot, self.frame);
             }
+        }
+        self.touched += u64::from(shown);
+        self.admit_patrols();
+        if !self.figures {
+            return;
         }
         let warming: Vec<u64> = self
             .by_id
@@ -851,6 +855,45 @@ impl Ships {
             self.marked[2] += 1;
             self.rosters.ask([id]);
         }
+    }
+
+    fn admit_patrols(&mut self) {
+        let (naval, nearby) = (&self.naval, self.nearby.as_ref());
+        let near = |province| nearby.is_none_or(|nearby| nearby.admits_province(naval.bounds(), province));
+        self.patrols.admit(naval.waters(), near);
+        let resolving = self.figures || !self.patrols.forces().is_empty();
+        if self.resolving == resolving {
+            return;
+        }
+        self.resolving = resolving;
+        self.rosters.set_open(resolving);
+        if !resolving {
+            for held in &mut self.forces {
+                (held.part, held.roster, held.asked) = (None, None, false);
+            }
+        }
+    }
+
+    fn settle_patrols(&mut self, mirrors: &Mirrors) {
+        if std::mem::take(&mut self.patrols_dirty) {
+            let ours = self.vision.as_ref().expect("a layer settles with a vision").1.ours();
+            self.patrols.read(mirrors, &self.columns(), ours);
+            self.admit_patrols();
+        }
+        for force in self.patrols.forces() {
+            let Some(held) = self.by_id.get(&force).map(|&slot| &mut self.forces[slot as usize]) else { continue };
+            if let Some(roster) = &held.roster {
+                self.patrols.take(force, roster);
+            } else if !held.asked {
+                held.asked = true;
+                self.marked[2] += 1;
+                self.rosters.ask([force]);
+            }
+        }
+    }
+
+    fn idle(&self) -> bool {
+        self.columns.is_none() || (!self.figures && !self.patrols.owed())
     }
 
     fn came_into_view(&mut self, at: usize, admitted: bool, head: Option<Hour>) {
@@ -881,9 +924,11 @@ impl Ships {
                 self.forces.resize(slot as usize + 1, Held::default());
             }
             let held = &mut self.forces[slot as usize];
-            (held.roster, held.asked) = (None, true);
-            self.marked[2] += 1;
-            self.rosters.ask([id]);
+            (held.roster, held.asked) = (None, self.resolving);
+            if self.resolving {
+                self.marked[2] += 1;
+                self.rosters.ask([id]);
+            }
             self.mark_force(slot);
         }
     }
@@ -911,11 +956,12 @@ impl Ships {
         self.by_id.clear();
         self.in_province.clear();
         self.dirty.clear();
-        self.figures.clear();
+        self.placing.clear();
         for held in &mut self.forces {
             (held.force, held.part, held.admitted) = (None, None, false);
         }
         self.camera_dirty = true;
+        self.patrols_dirty = true;
         self.statuses = mirrors.iter().filter_map(|mirror| mirror.status().map(|status| (mirror.table().index(), status))).collect();
         if let Some(forces) = mirrors.get(TableId::TaskForces) {
             for slot in forces.rows() {
@@ -993,10 +1039,12 @@ impl Ships {
             (self.forces[at].roster, self.forces[at].asked) = (None, false);
             self.rosters.forget(gone);
         }
+        let was_admitted = self.forces[at].admitted;
         let admitted = row.is_some_and(|force| force.province != 0 && self.admits(force.province));
         let head = self.head;
         self.came_into_view(at, admitted, head);
         let held = &mut self.forces[at];
+        self.touched += u64::from(admitted || was_admitted);
         (held.force, held.part) = (row, None);
         if admitted {
             if held.roster.is_none() && !held.asked {
@@ -1006,7 +1054,7 @@ impl Ships {
                     self.rosters.ask([force.id]);
                 }
             }
-            self.figures.mark(slot, self.frame);
+            self.placing.mark(slot, self.frame);
         }
     }
 
@@ -1064,12 +1112,15 @@ impl Ships {
             self.product_hour = self.standing().or(self.product_hour);
         }
         self.publish();
+        if self.patrols.stage(self.naval.waters()) {
+            self.warned = None;
+        }
         self.warn();
     }
 
     fn standing(&self) -> Option<Hour> {
         let head = self.head?;
-        let rows = self.rosters.answered().map_or(head, |answered| answered.min(head));
+        let rows = self.rosters.answered().filter(|_| self.resolving).map_or(head, |answered| answered.min(head));
         let mut stands = rows;
         for (force, at) in self.rosters.owed() {
             let Some(held) = self.by_id.get(&force).map(|&slot| &self.forces[slot as usize]).filter(|held| held.admitted) else { continue };
@@ -1082,7 +1133,7 @@ impl Ships {
     }
 
     fn marks(&self) -> usize {
-        self.dirty.len() + self.figures.len() + usize::from(self.all_dirty) + usize::from(self.rosters_dirty)
+        self.dirty.len() + self.placing.len() + usize::from(self.all_dirty) + usize::from(self.rosters_dirty)
     }
 
     fn waiting(&self) -> usize {
@@ -1106,7 +1157,9 @@ impl Ships {
                 self.like_today = self.vision.is_some();
             }
             self.dirty.clear();
-            self.figures.clear();
+            self.placing.clear();
+            self.patrols.clear();
+            self.patrols_dirty = true;
             return;
         }
         if self.refused.take().is_some() || renewed {
@@ -1127,7 +1180,7 @@ impl Ships {
         let day = mirrors.get(TableId::TaskForces).and_then(Mirror::head).map(|hour| (hour - 43_800_000) / 24);
         if day != self.day {
             self.day = day;
-            self.touched += 1;
+            self.touched += u64::from(self.forces.iter().any(|held| held.admitted));
             for part in self.forces.iter_mut().filter_map(|held| held.part.as_mut()) {
                 if let (Some(candidate), Some(day)) = (part.candidate.as_mut(), day) {
                     candidate.day = day;
@@ -1146,7 +1199,7 @@ impl Ships {
                     self.touched += u64::from(held.part.is_some());
                     held.part = None;
                     if held.admitted {
-                        self.figures.mark(slot, self.frame);
+                        self.placing.mark(slot, self.frame);
                     }
                 }
             }
@@ -1157,16 +1210,16 @@ impl Ships {
             Ok(())
         });
         self.dirty = dirty;
-        let mut figures = std::mem::take(&mut self.figures);
+        let mut placing = std::mem::take(&mut self.placing);
         let mut waiting = Vec::new();
-        let _ = figures.settle(|slot| {
+        let _ = placing.settle(|slot| {
             self.place(slot, mirrors);
             if self.forces.get(slot as usize).is_some_and(|held| held.admitted && held.part.is_none()) {
                 waiting.push(slot);
             }
             Ok(())
         });
-        self.figures = figures;
+        self.placing = placing;
         for slot in waiting {
             let held = &mut self.forces[slot as usize];
             if held.roster.is_none() && !held.asked {
@@ -1177,6 +1230,7 @@ impl Ships {
                 }
             }
         }
+        self.settle_patrols(mirrors);
     }
 
     fn take_vision(&mut self, upstream: &Upstream<'_>, mirrors: &Mirrors, always: bool) {
@@ -1221,7 +1275,21 @@ impl Ships {
     }
 }
 
-impl<S: viewer_layer_core::layers::Stage> viewer_layer_core::layers::Draw<S> for Ships {}
+impl<S: Stage> Draw<S> for Ships
+where
+    S::Scene: UnitScene,
+    S::Content: SceneAssets,
+{
+    fn upload(&mut self, gpu: &mut Gpu<'_, S>) -> io::Result<()> {
+        let models = gpu.content.unit_models();
+        if self.patrols.staged.is_some() && !gpu.whole && !models.is_ready() {
+            models.warm(|| {});
+            return Ok(());
+        }
+        let Some(patrols) = self.patrols.staged.take() else { return Ok(()) };
+        models.with_set(|set| gpu.scene.set_patrols(gpu.device, set, patrols))
+    }
+}
 
 impl Layer for Ships {
     fn retirement(&self) -> Option<Retirement> {
@@ -1239,7 +1307,10 @@ impl Layer for Ships {
             self.camera = camera;
             self.camera_dirty = true;
         }
-        Some(u64::from(view.camera.is_none_or(|camera| self.naval.drawn_at(camera.height))))
+        let figures = view.camera.is_none_or(|camera| self.naval.drawn_at(camera.height));
+        self.camera_dirty |= figures != self.figures;
+        self.figures = figures;
+        Some(0)
     }
 
     fn views(&mut self, store: &viewer_layer_core::playhead_host::views::Store) -> io::Result<()> {
@@ -1248,31 +1319,11 @@ impl Layer for Ships {
     }
 
     fn inputs(&mut self, view: &View, inputs: &mut Inputs<'_>) -> io::Result<()> {
-        let camera = view.camera.map(|camera| (camera, view.viewport, view.projection));
-        if camera != self.camera {
-            self.camera = camera;
-            self.camera_dirty = true;
-        }
-        let drawn = view.camera.is_none_or(|camera| self.naval.drawn_at(camera.height));
-        self.rosters.set_open(drawn);
-        if !drawn {
-            self.columns = None;
-            self.refused = Some("no ship model is drawn at this view".into());
-            self.forces = Vec::new();
-            self.by_id = BTreeMap::new();
-            self.ship_force = HashMap::new();
-            self.in_province = HashMap::new();
-            self.dirty = Dirty::default();
-            self.figures = Dirty::default();
-            self.touched += 1;
-            self.publish();
-            self.warn();
-            return Ok(());
-        }
+        self.placed(view);
         if self.window {
             inputs.after("vision");
         }
-        for table in [TableId::TaskForces, TableId::TaskForceMapMotion, TableId::TaskForceCounterInputs, TableId::TaskForceMissions, TableId::ProvinceUnitOrder, TableId::Ships, TableId::ShipModels, TableId::Countries, TableId::CountryLinks, TableId::Clock] {
+        for table in [TableId::TaskForces, TableId::TaskForceMapMotion, TableId::TaskForceCounterInputs, TableId::TaskForceMissions, TableId::NavalMissionLedgers, TableId::ProvinceUnitOrder, TableId::Ships, TableId::ShipModels, TableId::Countries, TableId::CountryLinks, TableId::Clock] {
             inputs.table(table, true)?;
         }
         let model = ["variant", "hull_sprite", "fallback_sprite", "model_number", "formation_flags", "counter"];
@@ -1297,7 +1348,9 @@ impl Layer for Ships {
             alternate_path: inputs.list(TableId::TaskForceMapMotion, "alternate_path")?,
             is_in_regions: inputs.number(TableId::TaskForceCounterInputs, "is_in_regions")?,
             bombardment_region: inputs.number(TableId::TaskForceCounterInputs, "bombardment_region")?,
+            mission_regions: inputs.number(TableId::TaskForceCounterInputs, "mission_region_count")?,
             current_region: inputs.number(TableId::TaskForceMissions, "current_region")?,
+            ledger_forces: inputs.list(TableId::NavalMissionLedgers, "task_forces")?,
             mixed: inputs.list(TableId::ProvinceUnitOrder, "mixed")?,
             task_force: inputs.number(TableId::Ships, "task_force")?,
             class_id: inputs.number(TableId::Ships, "class_id")?,
@@ -1340,6 +1393,8 @@ impl Layer for Ships {
     fn join(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
         timeline::mark(self.rosters.maker, Mark::JoinBegan);
         if self.window
+            && !self.idle()
+            && (self.figures || settling.strict())
             && let Some(hour) = mirrors.get(TableId::TaskForces).and_then(Mirror::head)
         {
             let answered = self.rosters.wait(hour, settling.waiting(Duration::from_secs(30)));
@@ -1385,6 +1440,7 @@ impl Layer for Ships {
                     let born: Vec<u64> = changes.inserted().keys().unwrap_or_default().iter().map(|&key| key as u64).collect();
                     self.born |= !born.is_empty();
                     born.into_iter().for_each(|id| self.stale_roster(mirrors, id));
+                    self.patrols_dirty |= any(&[columns.mission.column]);
                 }
                 TableId::TaskForceMapMotion => {
                     let read = [columns.target.column, columns.combat_role.column, columns.path.column, columns.alternate_path.column];
@@ -1393,8 +1449,10 @@ impl Layer for Ships {
                 TableId::TaskForceCounterInputs => {
                     let read = [columns.is_in_regions.column, columns.bombardment_region.column];
                     Self::by_force(changes, mirror, &read).into_iter().for_each(|id| self.mark_force_id(mirrors, id));
+                    self.patrols_dirty |= any(&[read[0], read[1], columns.mission_regions.column]);
                 }
                 TableId::TaskForceMissions => Self::by_force(changes, mirror, &[columns.current_region.column]).into_iter().for_each(|id| self.mark_force_id(mirrors, id)),
+                TableId::NavalMissionLedgers => self.patrols_dirty |= any(&[columns.ledger_forces.column]),
                 TableId::ProvinceUnitOrder => {
                     for province in Self::by_force(changes, mirror, &[columns.mixed.column]) {
                         let forces = self.in_province.get(&(province as u32)).cloned().unwrap_or_default();
@@ -1438,7 +1496,7 @@ impl Layer for Ships {
     }
 
     fn published(&self) -> Published {
-        if self.columns.is_none() || self.refused.as_deref().is_some_and(|why| why != "composing") {
+        if self.columns.is_none() || !self.figures || self.refused.as_deref().is_some_and(|why| why != "composing") {
             return Published::Current;
         }
         if self.waiting() > 0 {
@@ -1454,13 +1512,17 @@ impl Layer for Ships {
         }
     }
 
+    fn uploaded(&self) -> bool {
+        self.patrols.staged.is_none()
+    }
+
     fn made_at(&self, hour: Hour) -> bool {
-        !self.window || self.columns.is_none() || self.refused.as_deref().is_some_and(|why| why != "composing")
+        !self.window || self.idle() || self.refused.as_deref().is_some_and(|why| why != "composing")
             || (self.product_hour == Some(hour) && self.waiting() == 0 && self.rosters.shared.lock().made_at(hour))
     }
 
     fn held(&self) -> usize {
         let parts: usize = self.forces.iter().filter_map(|held| held.part.as_ref()).map(|part| std::mem::size_of::<ForcePart>() + part.candidate.as_ref().map_or(0, |candidate| candidate.route.capacity() * 4) + part.formation.as_ref().map_or(0, |formation| formation.roster.capacity() * std::mem::size_of::<viewer_unit_history::unit_history::naval::Hull>())).sum();
-        self.forces.capacity() * std::mem::size_of::<Held>() + parts + self.by_id.len() * 40 + self.ship_force.capacity() * 24 + self.in_province.capacity() * 40 + self.dirty.bytes() + self.figures.bytes()
+        self.forces.capacity() * std::mem::size_of::<Held>() + parts + self.by_id.len() * 40 + self.ship_force.capacity() * 24 + self.in_province.capacity() * 40 + self.dirty.bytes() + self.placing.bytes()
     }
 }

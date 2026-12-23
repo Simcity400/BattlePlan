@@ -230,14 +230,7 @@ pub struct EntityState {
     pub random_start: f32,
     pub propagate: Vec<(String, String)>,
     pub events: Vec<EntityEvent>,
-    pub naval_hitmiss_effects: Vec<NavalHitMissEffect>,
-    pub naval_hitmiss_error: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct NavalHitMissEffect {
-    pub time: f32,
-    pub kind: u32,
+    pub unsupported: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -250,76 +243,6 @@ pub struct EntityEvent {
     pub sound: Option<String>,
     pub keep_particle: bool,
     pub trigger_once: bool,
-}
-
-fn state_naval_hitmiss_effects(
-    items: &[parser::Item],
-) -> (Vec<NavalHitMissEffect>, Option<String>) {
-    let mut effects = Vec::new();
-    let mut error = None;
-    for data in items.iter().filter(|item| item.keyword_is("game_data")) {
-        let parser::Value::Block(fields) = &data.value else {
-            error.get_or_insert_with(|| "state game_data is not a native block".into());
-            continue;
-        };
-        for field in fields {
-            if !field.keyword_is("hitmiss_effect") {
-                if fully_consumed_literal(field) {
-                    continue;
-                }
-                error.get_or_insert_with(|| {
-                    format!(
-                        "state game_data has unexpected field {}",
-                        String::from_utf8_lossy(field.key.as_deref().unwrap_or_default())
-                    )
-                });
-                continue;
-            }
-            let parser::Value::Block(record) = &field.value else {
-                error.get_or_insert_with(|| "state hitmiss_effect is not a native block".into());
-                continue;
-            };
-            let mut effect = NavalHitMissEffect::default();
-            for member in record {
-                let time = member.keyword_is("time");
-                let kind = member.keyword_is("type");
-                if !time && !kind {
-                    if !fully_consumed_literal(member) {
-                        error.get_or_insert_with(|| {
-                            "state hitmiss_effect has an unsettled unknown member".into()
-                        });
-                    }
-                    continue;
-                }
-                let Some(value) = member.value.scalar() else {
-                    error.get_or_insert_with(|| {
-                        "state hitmiss_effect time/type has an unconsumed block".into()
-                    });
-                    continue;
-                };
-                if !member.quoted() && value.starts_with(b"@") {
-                    error.get_or_insert_with(|| {
-                        "state hitmiss_effect time/type needs an unresolved script variable".into()
-                    });
-                    continue;
-                }
-                if time {
-                    if let Some(value) = crt::scan_f32(value) {
-                        effect.time = value;
-                    }
-                } else {
-                    let value = parser::read_string(value);
-                    if value.eq_ignore_ascii_case(b"small") {
-                        effect.kind = 0;
-                    } else if value.eq_ignore_ascii_case(b"big") {
-                        effect.kind = 1;
-                    }
-                }
-            }
-            effects.push(effect);
-        }
-    }
-    (effects, error)
 }
 
 fn fully_consumed_literal(item: &parser::Item) -> bool {
@@ -1264,7 +1187,7 @@ impl Roster {
         let wire: WireRoster = layers.cached_serde(
             "mesh",
             "roster",
-            2,
+            3,
             key,
             |layers| {
                 let built = Self::read_uncached(layers)?;
@@ -1681,7 +1604,7 @@ impl Entities {
         roster
             .logged
             .extend(definition.states.iter().filter_map(|state| {
-                state.naval_hitmiss_error.as_ref().map(|reason| {
+                state.unsupported.as_ref().map(|reason| {
                     format!(
                         "{name} in {path}: state {:?} is unsupported: {reason}",
                         state.name
@@ -1965,10 +1888,9 @@ fn entity_definition(value: &parser::Value) -> Option<EntityDefinition> {
             let parser::Value::Block(block) = &item.value else {
                 return None;
             };
-            let (naval_hitmiss_effects, mut naval_hitmiss_error) =
-                state_naval_hitmiss_effects(block);
-            let name = state_text(block, "name", &mut naval_hitmiss_error);
-            let animation = state_text(block, "animation", &mut naval_hitmiss_error);
+            let mut unsupported = None;
+            let name = state_text(block, "name", &mut unsupported);
+            let animation = state_text(block, "animation", &mut unsupported);
             Some(EntityState {
                 name,
                 animation,
@@ -2012,8 +1934,7 @@ fn entity_definition(value: &parser::Value) -> Option<EntityDefinition> {
                         trigger_once: parser::read_bool_field(event, "trigger_once", false),
                     })
                     .collect(),
-                naval_hitmiss_effects,
-                naval_hitmiss_error,
+                unsupported,
             })
         })
         .collect();

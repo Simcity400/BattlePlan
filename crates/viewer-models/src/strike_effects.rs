@@ -322,7 +322,6 @@ impl Presentation {
         });
         let requests = Arc::new(vec![Request {
             time: 0.0,
-            phase_time: None,
             state: IMPACT_STATE.into(),
         }]);
         for active in self.active.values() {
@@ -331,7 +330,6 @@ impl Presentation {
                 active.key(),
                 Clock {
                     time: time - active.start,
-                    phase: None,
                     requests: Arc::clone(&requests),
                 },
             );

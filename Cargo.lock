@@ -11983,7 +11983,6 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "content-reader-map",
- "content-reader-mesh",
  "viewer-gpu",
  "viewer-models",
  "viewer-runtime",

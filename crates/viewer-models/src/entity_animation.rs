@@ -25,22 +25,13 @@ const DIRECT: u32 = 0x8000_0000;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Request {
     pub time: f32,
-    pub phase_time: Option<f32>,
     pub state: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Clock {
     pub time: f32,
-    pub phase: Option<Phase>,
     pub requests: Arc<Vec<Request>>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Phase {
-    pub time: f32,
-    pub root_advances_hidden: bool,
-    pub instance: ModelInstance,
 }
 
 pub fn named_stage(state: &str, intro: Option<&str>) -> u32 {
@@ -180,11 +171,7 @@ struct Playing {
     requested: String,
     clip: usize,
     start: f32,
-    event_time: f32,
-    phase_offset: f32,
     previous: Option<(usize, f32)>,
-    admitted_kept: BTreeMap<usize, f32>,
-    propagate: bool,
     random: Random,
     cycle: u64,
     completed: bool,
@@ -193,7 +180,6 @@ pub struct Player {
     nodes: Vec<Option<Playing>>,
     native_samples: Vec<Option<NativeSample>>,
     last: f32,
-    phase: Option<(f32, f32)>,
     requested: usize,
     direct_state: Option<u32>,
     kept: Vec<Kept>,
@@ -208,7 +194,7 @@ pub struct Player {
 struct EvaluationScratch {
     worlds: Vec<Vec<Transform>>,
     placements: Vec<Transform>,
-    states: Vec<Option<(usize, f32, u64, bool)>>,
+    states: Vec<Option<(usize, f32, u64)>>,
     nodes: Vec<NodeScratch>,
     memo: Vec<Option<Option<Transform>>>,
 }
@@ -312,7 +298,7 @@ fn event_key(
         actor: instance.animation_key(),
         node,
         state: playing.map_or((0, 0), |playing| {
-            (playing.clip, playing.event_time.to_bits())
+            (playing.clip, playing.start.to_bits())
         }),
         event,
     }
@@ -326,7 +312,7 @@ fn event_seed(
 ) -> u32 {
     let state = if instance.animation & DIRECT != 0 {
         playing.map_or(0, |playing| {
-            (playing.clip as u32).rotate_left(16) ^ playing.event_time.to_bits().rotate_left(3)
+            (playing.clip as u32).rotate_left(16) ^ playing.start.to_bits().rotate_left(3)
         }) ^ instance.animation_epoch.rotate_left(11)
     } else {
         0
@@ -341,10 +327,9 @@ fn keep_events(
     playing: &Playing,
     time: f32,
     instance: ModelInstance,
-    phase_time: Option<f32>,
 ) {
     let clip = &node.clips[playing.clip];
-    let elapsed = time - playing.start + playing.phase_offset;
+    let elapsed = time - playing.start;
     let length = duration(clip);
     for (ordinal, event) in clip.state.events.iter().enumerate() {
         if !event.keep_particle || event.particle.is_none() {
@@ -356,15 +341,8 @@ fn keep_events(
             elapsed
         };
         let event_time = (event.time - clip.state.start) / clip.state.speed;
-        let retained = if let Some(phase) = phase_time {
-            playing
-                .admitted_kept
-                .get(&ordinal)
-                .map(|origin| (phase - origin, *origin))
-        } else {
-            (clock >= event_time).then_some((clock - event_time, time - (clock - event_time)))
-        };
-        if let Some((age, origin)) = retained {
+        if clock >= event_time {
+            let age = clock - event_time;
             let mut definition = event.clone();
             definition.time = 0.;
             definition.trigger_once = false;
@@ -373,7 +351,7 @@ fn keep_events(
             kept.push(Kept {
                 source: index,
                 definition,
-                start: origin,
+                start: time - age,
                 end: age,
                 seed: event_seed(instance, index, ordinal, Some(playing)),
                 key: event_key(instance, index, ordinal, Some(playing)),
@@ -505,7 +483,6 @@ impl Player {
             nodes: (0..rig.nodes.len()).map(|_| None).collect(),
             native_samples: vec![None; rig.nodes.len()],
             last: -1.0,
-            phase: None,
             requested: 0,
             direct_state: None,
             kept: Vec::new(),
@@ -538,40 +515,12 @@ impl Player {
     pub fn evaluate_clock(
         &mut self,
         rig: &Rig,
-        instance: ModelInstance,
-        clock: &Clock,
-        palette: &mut [PaletteJoint],
-        events: &mut Vec<Event>,
-    ) {
-        self.evaluate_clock_inner(rig, instance, clock, palette, events, true);
-    }
-
-    pub fn advance_hidden(&mut self, rig: &Rig, clock: &Clock) {
-        if let Some(phase) = clock.phase {
-            self.evaluate_clock_inner(rig, phase.instance, clock, &mut [], &mut Vec::new(), false);
-        }
-    }
-
-
-    pub(crate) fn event_refusals(&self) -> &BTreeMap<String, usize> {
-        &self.event_refusals
-    }
-
-    fn evaluate_clock_inner(
-        &mut self,
-        rig: &Rig,
         mut instance: ModelInstance,
         clock: &Clock,
         palette: &mut [PaletteJoint],
         events: &mut Vec<Event>,
-        admitted: bool,
     ) {
-        if clock.time < self.last
-            || clock
-                .phase
-                .zip(self.phase)
-                .is_some_and(|(phase, (_, previous))| phase.time < previous)
-        {
+        if clock.time < self.last {
             *self = Self::new(rig);
         }
         self.event_refusals.clear();
@@ -581,50 +530,18 @@ impl Player {
         let initial = self
             .direct_state
             .unwrap_or_else(|| named_stage(&root.default, None) | DIRECT);
-        let mut cursor = self.phase.unwrap_or((0.0, 0.0));
-        self.phase = clock.phase.map(|_| cursor);
-        let native_flags = instance.native_flags;
-        instance.native_flags &= !8;
         instance.animation = initial;
         let mut discarded = Vec::new();
         if self.direct_state.is_none() {
-            self.evaluate_inner(
-                rig,
-                instance,
-                0.0,
-                palette,
-                &mut discarded,
-                admitted && clock.phase.is_none(),
-            );
+            self.evaluate_inner(rig, instance, 0.0, palette, &mut discarded);
             self.direct_state = Some(initial);
             discarded.clear();
         }
         for request in &clock.requests[self.requested..] {
-            if request.time > clock.time
-                || clock
-                    .phase
-                    .is_some_and(|phase| request.phase_time.is_some_and(|time| time > phase.time))
-            {
+            if request.time > clock.time {
                 break;
             }
-            if clock.phase.is_some() {
-                let phase_time = request.phase_time.unwrap_or(request.time);
-                self.offset_phase(
-                    rig,
-                    (phase_time - cursor.1) - (request.time - cursor.0),
-                    clock.phase.is_some_and(|phase| phase.root_advances_hidden),
-                );
-                cursor = (request.time, phase_time);
-                self.phase = Some(cursor);
-            }
-            self.evaluate_inner(
-                rig,
-                instance,
-                request.time,
-                palette,
-                &mut discarded,
-                admitted && clock.phase.is_none(),
-            );
+            self.evaluate_inner(rig, instance, request.time, palette, &mut discarded);
             let exists = root
                 .clips
                 .iter()
@@ -632,112 +549,22 @@ impl Player {
             let current = self.nodes[0]
                 .as_ref()
                 .map(|p| root.clips[p.clip].state.name.as_str());
-            if exists && (clock.phase.is_some() || current != Some(request.state.as_str())) {
+            if exists && current != Some(request.state.as_str()) {
                 if let Some(playing) = &mut self.nodes[0] {
                     playing.requested.clear();
                 }
                 instance.animation = named_stage(&request.state, None) | DIRECT;
-                instance.native_flags = if self.requested == 0 {
-                    native_flags
-                } else {
-                    native_flags & !8
-                };
                 self.direct_state = Some(instance.animation);
-                self.evaluate_inner(
-                    rig,
-                    instance,
-                    request.time,
-                    palette,
-                    &mut discarded,
-                    admitted && clock.phase.is_none(),
-                );
+                self.evaluate_inner(rig, instance, request.time, palette, &mut discarded);
             }
             self.requested += 1;
             discarded.clear();
         }
-        if let Some(phase) = clock.phase {
-            self.offset_phase(
-                rig,
-                (phase.time - cursor.1) - (clock.time - cursor.0),
-                phase.root_advances_hidden,
-            );
-            self.phase = Some((clock.time, phase.time));
-        }
-        instance.native_flags = native_flags & !8;
-        self.evaluate_inner(rig, instance, clock.time, palette, events, admitted);
-        if admitted && clock.phase.is_some() {
-            self.finish_phase(rig, instance, clock.time);
-        }
+        self.evaluate_inner(rig, instance, clock.time, palette, events);
     }
 
-    fn offset_phase(&mut self, rig: &Rig, extra: f32, root_advances: bool) {
-        for (index, playing) in self.nodes.iter_mut().enumerate() {
-            if let Some(playing) = playing
-                && ((index == 0 && root_advances)
-                    || played_animation(&rig.nodes[index], playing.clip))
-            {
-                playing.phase_offset += extra;
-            }
-        }
-    }
-
-    fn finish_phase(&mut self, rig: &Rig, instance: ModelInstance, time: f32) {
-        for (index, node) in rig.nodes.iter().enumerate().rev() {
-            let Some(playing) = &mut self.nodes[index] else {
-                continue;
-            };
-            let clip = &node.clips[playing.clip];
-            let age = time - playing.start + playing.phase_offset;
-            let played =
-                self.native_samples[index].filter(|sample| played_animation(node, sample.clip));
-            let finished = if let Some(sample) = played {
-                let actual = &node.clips[sample.clip];
-                let length = actual
-                    .animation
-                    .as_ref()
-                    .map_or(0.0, |animation| animation.duration());
-                clip_phase(actual, sample.age) >= length
-            } else {
-                age * clip.state.speed + clip.state.start >= duration(clip) * clip.state.speed
-            };
-            if clip.state.looping || !finished {
-                continue;
-            }
-            if clip.state.next_state.is_none() && chance_weight(clip) < 1 {
-                continue;
-            }
-            let next = clip.state.next_state.as_deref().unwrap_or(&clip.state.name);
-            let Some(next_clip) = pick(node, next, &mut playing.random, true) else {
-                continue;
-            };
-            if instance.animation & DIRECT != 0 {
-                keep_events(
-                    &mut self.kept,
-                    node,
-                    index,
-                    playing,
-                    time,
-                    instance,
-                    self.phase.map(|(_, phase)| phase),
-                );
-            }
-            playing.previous =
-                Some(played.map_or((playing.clip, age), |sample| (sample.clip, sample.age)));
-            playing.clip = next_clip;
-            playing.propagate = true;
-            playing.admitted_kept.clear();
-            playing.completed = false;
-            playing.start = time;
-            playing.event_time = self.phase.map_or(time, |(_, phase)| phase);
-            let range = node.clips[next_clip].state.random_start;
-            playing.phase_offset = if range > 0.0 {
-                playing.random.fraction() * range / node.clips[next_clip].state.speed
-            } else {
-                0.0
-            };
-            playing.cycle += 1;
-            self.evaluate_inner(rig, instance, time, &mut [], &mut Vec::new(), false);
-        }
+    pub(crate) fn event_refusals(&self) -> &BTreeMap<String, usize> {
+        &self.event_refusals
     }
 
     pub(super) fn native_actors(&self, rig: &Rig) -> Arc<[super::mesh_pose::Actor]> {
@@ -910,35 +737,6 @@ fn locals_of(
 }
 
 impl Player {
-    pub fn root_clip_phase(&self, rig: &Rig) -> f64 {
-        let Some((sample, root)) = self
-            .native_samples
-            .first()
-            .copied()
-            .flatten()
-            .zip(rig.nodes.first())
-        else {
-            return 0.0;
-        };
-        let clip = &root.clips[sample.clip];
-        if !played_animation(root, sample.clip) {
-            return 0.0;
-        }
-        let Some(animation) = &clip.animation else {
-            return 0.0;
-        };
-        if !animation.fps.is_finite() || animation.fps <= 0.0 || animation.samples == 0 {
-            return 0.0;
-        }
-        let duration =
-            f64::from(animation.samples.saturating_sub(1).max(1)) / f64::from(animation.fps);
-        let phase = f64::from(sample.age * clip.state.speed + clip.state.start);
-        if clip.state.looping {
-            phase.rem_euclid(duration)
-        } else {
-            phase.clamp(0.0, duration)
-        }
-    }
     pub fn evaluate(
         &mut self,
         rig: &Rig,
@@ -948,7 +746,7 @@ impl Player {
         events: &mut Vec<Event>,
     ) {
         self.event_refusals.clear();
-        self.evaluate_inner(rig, instance, time, palette, events, true);
+        self.evaluate_inner(rig, instance, time, palette, events);
     }
 
     fn evaluate_inner(
@@ -958,7 +756,6 @@ impl Player {
         time: f32,
         palette: &mut [PaletteJoint],
         events: &mut Vec<Event>,
-        admitted: bool,
     ) {
         self.pending_event = false;
         let event_start = events.len();
@@ -981,15 +778,14 @@ impl Player {
         placements.clear();
         states.clear();
         for (index, node) in rig.nodes.iter().enumerate() {
-            let timeline = self.phase.map_or(time, |(_, phase)| phase);
             if node.native.as_ref().is_some_and(|source| source.pdxmesh)
                 && let Some(sample) =
                     self.native_samples[index].filter(|sample| played_animation(node, sample.clip))
             {
-                self.native_samples[index] = Some(advance_sample(node, sample, timeline));
+                self.native_samples[index] = Some(advance_sample(node, sample, time));
             }
             let parent_state = node.parent.as_ref().and_then(|(parent, _, handle)| {
-                let (clip, age, cycle, entered) = states[*parent]?;
+                let (clip, age, cycle) = states[*parent]?;
                 let state = &rig.nodes[*parent].clips[clip].state;
                 let name = state
                     .propagate
@@ -997,13 +793,7 @@ impl Player {
                     .find(|(h, _)| h == handle)
                     .or_else(|| state.propagate.iter().find(|(h, _)| h == "all"))
                     .map_or(state.name.as_str(), |(_, name)| name.as_str());
-                Some((
-                    name.to_owned(),
-                    age,
-                    cycle,
-                    entered,
-                    age * state.speed + state.start,
-                ))
+                Some((name.to_owned(), age, cycle))
             });
             let requested = if index == 0 {
                 state_name(instance.animation).to_owned()
@@ -1017,7 +807,7 @@ impl Player {
             let exists = node.clips.iter().any(|c| c.state.name == requested);
             let chosen = if exists {
                 requested
-            } else if (self.phase.is_some() || node.native.is_some())
+            } else if node.native.is_some()
                 && index != 0
                 && let Some(playing) = &self.nodes[index]
             {
@@ -1043,11 +833,7 @@ impl Player {
                 }
                 (Some(_), None) => (true, chosen),
                 (None, playing) => (
-                    playing.as_ref().is_none_or(|p| p.requested != chosen)
-                        || (self.phase.is_some()
-                            && node.follows_parent
-                            && exists
-                            && parent_state.as_ref().is_some_and(|parent| parent.3)),
+                    playing.as_ref().is_none_or(|p| p.requested != chosen),
                     chosen,
                 ),
             };
@@ -1062,7 +848,6 @@ impl Player {
                         playing,
                         time,
                         instance,
-                        self.phase.map(|(_, phase)| phase),
                     );
                 }
                 let seed =
@@ -1077,37 +862,21 @@ impl Player {
                 } else {
                     self.nodes[index]
                         .as_ref()
-                        .map(|p| (p.clip, time - p.start + p.phase_offset))
+                        .map(|p| (p.clip, time - p.start))
                 };
                 self.nodes[index] = pick(
                     node,
                     &chosen,
                     &mut random,
-                    self.phase.is_some() || self.native_choice,
+                    self.native_choice,
                 )
                 .map(|clip| {
-                    let random_range = if index == 0
-                        && instance.native_flags & 8 != 0
-                        && instance.animation_phase > 0.0
-                    {
-                        instance.animation_phase
-                    } else if index == 0 && matches!(instance.animation, IDLE | DEFEND) {
+                    let random_range = if index == 0 && matches!(instance.animation, IDLE | DEFEND) {
                         5.0
                     } else {
                         node.clips[clip].state.random_start
                     };
-                    let random_range = if self.phase.is_some() {
-                        if random_range > 0.0 {
-                            random_range
-                        } else {
-                            0.0
-                        }
-                    } else {
-                        random_range
-                    };
-                    let phase = if self.phase.is_some() && random_range == 0.0 {
-                        0.0
-                    } else if previous.is_none()
+                    let phase = if previous.is_none()
                         && index == 0
                         && matches!(instance.animation, ATTACK | SUPPORT)
                     {
@@ -1115,9 +884,7 @@ impl Player {
                     } else {
                         random.fraction() * random_range
                     };
-                    let start = if self.phase.is_some() {
-                        time
-                    } else if previous.is_none()
+                    let start = if previous.is_none()
                         && instance.animation_epoch == 0
                         && !matches!(
                             instance.animation,
@@ -1137,15 +904,7 @@ impl Player {
                         requested: chosen,
                         clip,
                         start,
-                        event_time: self.phase.map_or(start, |(_, phase)| phase),
                         previous,
-                        admitted_kept: BTreeMap::new(),
-                        propagate: self.phase.is_some(),
-                        phase_offset: if self.phase.is_some() {
-                            phase / node.clips[clip].state.speed
-                        } else {
-                            0.0
-                        },
                         random,
                         cycle: 0,
                         completed: false,
@@ -1156,30 +915,14 @@ impl Player {
             let mut pose = std::mem::take(&mut worlds[index]);
             pose.clear();
             if let Some(playing) = &mut self.nodes[index] {
-                let entered = std::mem::take(&mut playing.propagate);
-                let mut age = time - playing.start + playing.phase_offset;
+                let mut age = time - playing.start;
                 if index == 0 && instance.animation == TRAIN {
                     age = instance.animation_phase + time;
                 }
-                let has_played = played_animation(node, playing.clip)
-                    || self.native_samples[index]
-                        .is_some_and(|sample| played_animation(node, sample.clip));
-                if admitted
-                    && node.follows_parent
-                    && let Some((_, parent_age, cycle, _, parent_phase)) = &parent_state
-                    && (self.phase.is_none() || !has_played)
-                {
-                    age = if self.phase.is_some() {
-                        let state = &node.clips[playing.clip].state;
-                        (*parent_phase - state.start) / state.speed
-                    } else {
-                        *parent_age
-                    };
-                    if self.phase.is_some() {
-                        playing.phase_offset = age - (time - playing.start);
-                    }
+                if node.follows_parent && let Some((_, parent_age, cycle)) = &parent_state {
+                    age = *parent_age;
                     playing.cycle = *cycle;
-                } else if admitted && self.phase.is_none() {
+                } else {
                     for _ in 0..128 {
                         let clip = &node.clips[playing.clip];
                         let length = duration(clip);
@@ -1204,16 +947,14 @@ impl Player {
                                 playing,
                                 playing.start + length,
                                 instance,
-                                None,
                             );
                         }
                         playing.previous = Some((playing.clip, length));
                         playing.clip = next_clip;
                         playing.start += length;
-                        playing.event_time = playing.start;
                         playing.cycle += 1;
                         playing.completed = true;
-                        age = time - playing.start + playing.phase_offset;
+                        age = time - playing.start;
                     }
                 }
                 let clip = &node.clips[playing.clip];
@@ -1223,27 +964,19 @@ impl Player {
                 } else {
                     playing.cycle
                 };
-                let mut local_age = if self.phase.is_some() && clip.animation.is_some() {
-                    (clip_phase(clip, age) - clip.state.start) / clip.state.speed
-                } else if clip.state.looping && length > 0.0 {
+                let mut local_age = if clip.state.looping && length > 0.0 {
                     age.rem_euclid(length)
                 } else {
                     age
                 };
                 let native_previous = playing.previous.and_then(|(old, old_age)| {
-                    let elapsed = self.phase.map_or(time - playing.start, |(_, phase)| {
-                        phase - playing.event_time
-                    });
+                    let elapsed = time - playing.start;
                     let blend = clip.state.blend;
                     let weight = if blend > 0.0 { elapsed / blend } else { 1.0 };
                     (weight < 1.0
                         && node.clips[old].animation.is_some()
                         && clip.animation.is_some())
-                    .then_some((
-                        old,
-                        old_age + if self.phase.is_some() { elapsed } else { 0.0 },
-                        weight,
-                    ))
+                    .then_some((old, old_age, weight))
                 });
                 let retained = (clip.animation.is_none()
                     && node.native.as_ref().is_some_and(|source| source.pdxmesh))
@@ -1251,11 +984,11 @@ impl Player {
                     self.native_samples[index].filter(|sample| played_animation(node, sample.clip))
                 })
                 .flatten()
-                .map(|sample| advance_sample(node, sample, timeline));
+                .map(|sample| advance_sample(node, sample, time));
                 let native = retained.unwrap_or(NativeSample {
                     clip: playing.clip,
                     age,
-                    time: timeline,
+                    time,
                     previous: native_previous,
                 });
                 if retained.is_some() {
@@ -1264,10 +997,6 @@ impl Player {
                         / clip.state.speed;
                 }
                 self.native_samples[index] = Some(native);
-                if !admitted {
-                    states.push(Some((playing.clip, local_age, cycle, entered)));
-                    continue;
-                }
                 let played = &node.clips[native.clip];
                 if pose_required {
                     let scratch = &mut nodes[index];
@@ -1305,13 +1034,9 @@ impl Player {
                         binding.sample_into(&scratch.locals, &mut pose, memo);
                     }
                 }
-                state_info = Some((playing.clip, local_age, cycle, entered));
+                state_info = Some((playing.clip, local_age, cycle));
             } else {
                 self.native_samples[index] = None;
-            }
-            if !admitted {
-                states.push(None);
-                continue;
             }
             let own = if pose_required {
                 if pose.is_empty() {
@@ -1371,7 +1096,7 @@ impl Player {
             } else {
                 Transform::IDENTITY
             };
-            if let Some((clip, age, _cycle, _entered)) = state_info {
+            if let Some((clip, age, _cycle)) = state_info {
                 let mut authored = node.clips[clip]
                     .state
                     .events
@@ -1397,7 +1122,7 @@ impl Player {
                         .map(|kept| {
                             (
                                 &kept.definition,
-                                self.phase.map_or(time, |(_, phase)| phase) - kept.start,
+                                time - kept.start,
                                 Some(kept.end),
                                 Some(kept.seed),
                                 Some(kept.key.clone()),
@@ -1408,20 +1133,7 @@ impl Player {
                 for (event_index, (event, age, emission_end, seed, key, kept)) in
                     authored.into_iter().enumerate()
                 {
-                    if self.phase.is_some()
-                        && event.trigger_once
-                        && emission_end.is_none()
-                        && let Some(playing) = &self.nodes[index]
-                        && time - playing.start > duration(&node.clips[clip])
-                        && (!self.native_samples[index]
-                            .is_some_and(|sample| played_animation(node, sample.clip))
-                            || node.clips[clip].state.looping)
-                    {
-                        continue;
-                    }
-                    let event_clock = if self.phase.is_some() && emission_end.is_none() {
-                        age
-                    } else if event.trigger_once {
+                    let event_clock = if event.trigger_once {
                         if instance.animation_epoch != 0
                             || matches!(
                                 instance.animation,
@@ -1431,7 +1143,7 @@ impl Player {
                         {
                             self.nodes[index]
                                 .as_ref()
-                                .map_or(age, |p| time - p.start + p.phase_offset)
+                                .map_or(age, |p| time - p.start)
                         } else {
                             time + instance.animation_phase
                         }
@@ -1495,25 +1207,11 @@ impl Player {
             worlds[index] = pose;
         }
         self.scratch = scratch;
-        if admitted
-            && events[event_start..]
+        if events[event_start..]
                 .iter()
                 .any(|event| rig.nodes[event.key.node].native.is_some())
         {
             self.resolve_events(rig, instance, event_start, events);
-        }
-        if admitted && let Some((_, phase)) = self.phase {
-            for event in &events[event_start..] {
-                if event.definition.keep_particle
-                    && event.definition.particle.is_some()
-                    && event.emission_end.is_none()
-                    && let Some(playing) = &mut self.nodes[event.key.node]
-                {
-                    playing
-                        .admitted_kept
-                        .insert(event.key.event, phase - event.age);
-                }
-            }
         }
     }
 
@@ -1618,7 +1316,7 @@ impl Player {
             Some(sample) => (sample.clip, sample.age),
             None => (
                 playing.clip,
-                self.last - playing.start + playing.phase_offset,
+                self.last - playing.start,
             ),
         };
         if !played_animation(node, clip) {
@@ -1639,7 +1337,7 @@ impl Player {
             Some(sample) => (sample.clip, sample.age),
             None => (
                 playing.clip,
-                self.last - playing.start + playing.phase_offset,
+                self.last - playing.start,
             ),
         };
         if !played_animation(node, clip) {

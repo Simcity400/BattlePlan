@@ -73,6 +73,7 @@ use viewer_counters::counters;
 use viewer_counters::counters::CounterContent;
 use viewer_counter_products::map::orders;
 use viewer_gpu::{province_geometry::ProvinceGeometry, ribbon_content::{OrderAssets, OrderField}};
+use viewer_unit_history::unit_history::naval_patrol::{Sea, Waters};
 use viewer_foundation::perspective;
 use viewer_foundation::tables::Limitations;
 use viewer_gpu::textures::IntelMap;
@@ -327,6 +328,24 @@ impl SceneContent {
     }
 }
 
+impl Content {
+    pub(crate) fn patrol_waters(&self) -> &Arc<Waters> {
+        self.patrol_waters.get_or_init(|| {
+            let Some(movement) = self.movement.as_deref() else { return Arc::default() };
+            let seas = self.counters.region_of.iter().filter_map(|(&province, &region)| {
+                movement.map.terrain(province).filter(|terrain| terrain.flags & 3 == 0)?;
+                Some((province, Sea {
+                    region,
+                    at: self.province_geometry.map_position(province)?,
+                    scale: self.counters.stack_scale(province, viewer_runtime::unit_rules::STANDSTILL),
+                    neighbours: movement.map.neighbour_records(province)?.map(|record| (record.to, record.crossing)).collect(),
+                }))
+            });
+            Arc::new(Waters::new(seas.collect()))
+        })
+    }
+}
+
 pub struct Content {
     loading: content_reader_layers::content::Loading,
     first_frame_reported: std::sync::atomic::AtomicBool,
@@ -402,6 +421,7 @@ pub struct Content {
     mission_memo: counters::MissionMemo,
     overlay_carry: counters::Carry,
     pub province_geometry_build: Duration,
+    patrol_waters: std::sync::OnceLock<Arc<Waters>>,
 }
 
 pub struct Hour<'a> {
@@ -3930,6 +3950,7 @@ impl Document {
                 mission_memo: Recent::new(),
                 overlay_carry: counters::Carry::default(),
                 province_geometry_build,
+                patrol_waters: std::sync::OnceLock::new(),
             };
             Ok(Self {
                 content: Arc::new(content),
@@ -4795,6 +4816,7 @@ impl<'a> Hour<'a> {
             let content = &self.counters;
             let definitions = &self.map.definitions;
             let etas = if land { self.etas()? } else { Arc::default() };
+            let waters = land.then(|| self.patrol_waters());
             lap("um_etas");
             let movement = self.movement.as_deref();
             let world = movement.map(
@@ -4844,6 +4866,7 @@ impl<'a> Hour<'a> {
                         missions: &missions,
                         region: &region,
                         scale: &|province, kind| content.stack_scale(province, kind),
+                        waters,
                     },
                     localisation: &self.names.localisation,
                 },

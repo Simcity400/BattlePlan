@@ -5661,7 +5661,6 @@ impl Scene {
                 .iter()
                 .map(|(reason, count)| format!("{reason} ({count})")),
         );
-        warnings.extend(self.unit_history.combat_warnings());
         for model in model_passes!(self).into_iter().flatten() {
             warnings.extend(model.refusal_lines(self.arena.frame()));
         }
@@ -5691,12 +5690,12 @@ impl Scene {
         view: &viewer_models::motion_view::MotionView,
         seconds: f32,
     ) -> f32 {
-        let mut next = f32::INFINITY;
+        let mut next = if self.graphics.unit_figures() && self.unit_history.sailing() { 0.0 } else { f32::INFINITY };
         if self.graphics.supply_trains()
             && self.train_fade.trains_visible()
             && let Some((_, assets, plan)) = &self.trains
         {
-            next = plan.next_arrival(assets, view, seconds);
+            next = next.min(plan.next_arrival(assets, view, seconds));
         }
         if self.graphics.aircraft()
             && viewer_aircraft::aircraft::draws(camera)
@@ -5969,6 +5968,20 @@ impl viewer_unit_history::unit_history::UnitScene for Scene {
             (field, steady),
             (self.map_size, self.graphics.samples),
         )
+    }
+
+    fn set_patrols(
+        &mut self,
+        device: &wgpu::Device,
+        assets: ModelSet<'_>,
+        patrols: viewer_unit_history::unit_history::naval_patrol::Sources,
+    ) -> io::Result<()> {
+        let pass = self.unit_models.get_or_insert_with(|| ModelPass::new(&assets.library(), "unit models"));
+        self.unit_gates = Some(assets.gates);
+        self.unit_history.set_patrols(patrols, Arc::clone(assets.bounds));
+        pass.grow(&assets.library());
+        self.unit_history.field_replaced();
+        pass.warm_added(device, self.map_size, self.graphics.samples)
     }
 }
 
