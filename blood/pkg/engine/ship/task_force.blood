@@ -100,7 +100,7 @@ priv fn task_force_row(rows: engine.memory.Gathered<engine.army.Unit>, row: u64,
     let .Some(route_count) = rows.read(row, engine.army.Unit.ORDINARY_ROUTE_COUNT) else { fail unreadable }
     let .Some(combat_references) = rows.read(row, engine.army.Unit.COMBAT_REFERENCE_COUNT) else { fail unreadable }
     let province = if location == 0 { 0 } else { province_id(mut provinces, location)? }
-    TaskForceRow { id, fleet, roster_owner, logical_owner, expeditionary_owner: expeditionary_owner.to_u32(), province, mission, route_count, combat_references }
+    TaskForceRow { id, fleet, roster_owner, logical_owner, expeditionary_owner, province, mission, route_count, combat_references }
 }
 
 /// Refuses a mission that is not the one of this task force.

@@ -85,15 +85,12 @@ pub fn MapMotionCollector.finish(mut collector: MapMotionCollector, walk_error: 
 priv fn push_motion(mut collector: MapMotionCollector, task: u64, id: u64, certify: u64 -> Option<(u64, u64)>, fleets: u64 -> Option<(u64, u64)>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let logical_owner = the<engine.army.Unit>(task).expect(engine.army.Unit.LOGICAL_OWNER, "task-force logical owner unreadable")?
     let motion = engine.army.Unit.read_map_motion(collector.state, collector.provinces, task, logical_owner, mut collector.combats)?
-    let (target, combat_role) = (motion.target, motion.combat_role)
-    let (ordinary, alternate) = (motion.ordinary, motion.alternate)
     let ordinary_start = collector.paths.len()
-    ordinary.push_numbers(mut collector.paths, "unit ordinary route unreadable")?
-    alternate.push_numbers(mut collector.paths, "unit alternate route unreadable")?
+    motion.push_paths(mut collector.paths)?
     let arrow = engine.army.Unit.read_movement_arrow_scalars(task)
-    let combat_links = (try engine.army.Unit.read_map_motion_combat_links(task, motion, mut collector.registry)).ok()
+    let combat_links = (try motion.combat_links(mut collector.registry)).ok()
     let row = MapMotionRow {
-        id, target, combat_role, ordinary_start, ordinary_len: ordinary.count.to_u64(), alternate_len: alternate.count.to_u64()
+        id, target: motion.target, combat_role: motion.combat_role, ordinary_start, ordinary_len: motion.ordinary.count.to_u64(), alternate_len: motion.alternate.count.to_u64()
         movement_numerator: arrow.numerator, retreat: arrow.retreat, withdrawal: arrow.withdrawal, naval_transfer: arrow.naval_transfer
         combat_links, fresh: .None, logical_owner, fresh_owner: .None
     }

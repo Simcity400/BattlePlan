@@ -110,8 +110,8 @@ priv fn forget_world(mut memo: EtaMemo) {
 /// Keeps the values of this hour for the next one, those whose object the game has not written to since they were read.
 priv fn finish_eta(mut memo: EtaMemo, is_whole: bool, certify: u64 -> Option<(u64, u64)>) {
     memo.kept.clear()
-    if is_whole { memo.fresh.for_each { key, read => if certify(key.1) == Option.Some(read.certificate) { memo.kept.insert(key, read) } } }
-    memo.fresh.clear()
+    let fresh = std.mem.replace(mut memo.fresh, Map.new())
+    if is_whole { fresh.for_each { key, read => if certify(key.1) == Option.Some(read.certificate) { memo.kept.insert(key, read) } } }
 }
 
 priv const ETA: Words = Words { withheld: "fresh task-force module overflow", mismatch: "fresh task-force source identity mismatch" }
@@ -173,9 +173,9 @@ priv fn task_stats(unit: engine.memory.Object<engine.army.Unit>) -> u64 needs { 
     check_eta(stats, engine.army.SubUnitDefinition.VTABLE_RVA)?
     stats
 }
-priv fn known<T: std.Clone>(read: Result<T, engine.memory.Refused>) -> T from {} fails { engine.memory.Refused } {
+priv fn known<T: std.Copy>(read: Result<T, engine.memory.Refused>) -> T fails { engine.memory.Refused } {
     match read {
-        .Ok(value) => value.clone()
+        .Ok(value) => value
         .Err(refused) => fail refused.clone()
     }
 }
@@ -467,7 +467,7 @@ priv fn underway_range(task: u64, owner: engine.memory.Country, of_country: Resu
     let ratio = if whole == 0 { ONE } else { std.num.clamp(part.to_i64() * (ONE * ONE) / (whole.to_i64() * ONE), -ONE, ONE) }
     let expeditionary = eta_field(the<engine.army.Unit>(task), engine.army.Unit.EXPEDITIONARY_OWNER)?
     let host = owner
-    if expeditionary > 0 { host = eta_country(mut memo, expeditionary.to_u32())? }
+    if expeditionary.to_i32() > 0 { host = eta_country(mut memo, expeditionary)? }
     let value = engine.memory.ModifierValue { raw: 0, present: false }
     if host.pointer == owner.pointer { value = known(of_country)?[UNDERWAY_RANGE] }
     else {

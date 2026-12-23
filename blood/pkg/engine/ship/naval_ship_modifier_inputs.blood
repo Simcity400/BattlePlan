@@ -259,7 +259,7 @@ priv const ProvinceWeather.NIGHT: engine.memory.Field<ProvinceWeather, i64> = en
 /// The relation of the task force's owner with the one who controls the province.
 priv fn relation_source(game: u64, task: u64, location: engine.memory.Object<engine.world.Province>, country: u32) -> Option<Source> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let expeditionary = naval(the<engine.army.Unit>(task), engine.army.Unit.EXPEDITIONARY_OWNER)?
-    let owner = if expeditionary > 0 { expeditionary.to_u32() } else { country }
+    let owner = if expeditionary.to_i32() > 0 { expeditionary } else { country }
     let countries = engine.country.CountryReader.new(game)?
     let holder = countries.resolve(owner)?
     let target = naval(location, engine.world.Province.CONTROLLER)?
