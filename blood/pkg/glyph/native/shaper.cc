@@ -25,6 +25,26 @@
 #include "hb-font.hh"
 #define roundf(x) _hb_roundf(x)
 
+// Forms that a font swaps in for some weights: harfrust does not look for them where every axis is at its usual place.
+#include "hb-ot-layout.hh"
+static void glyph_find_forms(hb_face_t *face, hb_tag_t table, const int *place, unsigned axes, unsigned *found) {
+  bool usual = true;
+  for (unsigned i = 0; i < axes; i++) usual = usual && !place[i];
+  if (usual) *found = HB_OT_LAYOUT_NO_VARIATIONS_INDEX;
+  else hb_ot_layout_table_find_feature_variations(face, table, place, axes, found);
+}
+#define hb_ot_layout_table_find_feature_variations glyph_find_forms
+#include "hb-ot-shape.hh"
+#undef hb_ot_layout_table_find_feature_variations
+
+// harfrust leaves the order of signs in a syllable that is built on a symbol, where HarfBuzz moves its vowels to the front.
+// The list of the syllables to put in order is the only place that asks for the flag of a kind of syllable.
+#include "hb-ot-shaper-use-machine.hh"
+static constexpr uint32_t glyph_flag(use_syllable_type_t kind) { return kind == use_symbol_cluster ? 0 : 1u << kind; }
+template <typename T> static constexpr uint32_t glyph_flag(T bit) { return 1u << (unsigned) bit; }
+#undef FLAG
+#define FLAG(x) (glyph_flag (x))
+
 #include "harfbuzz.cc"
 
 // The advance and the box of a glyph as harfrust takes them. A mark that the font cannot place itself goes by the box in the
