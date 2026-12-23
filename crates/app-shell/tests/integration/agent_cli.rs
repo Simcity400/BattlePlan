@@ -1544,6 +1544,33 @@ fn headless_widget_switches_restore_the_title_and_skip_settling() {
 }
 
 #[test]
+fn a_widget_read_right_after_a_choice_gives_no_old_values_and_does_not_say_it_has_settled() {
+    let root = state_only("widget-right-after");
+    let recording = root.recording();
+    ok(&root, &["app", "open", recording.to_str().unwrap(), "--session", "default"]);
+    let shown = ok(&root, &["app", "show", "page:economy", "--session", "default"]);
+    let mut chosen = 0;
+    for widget in shown["page"]["widgets"].as_array().unwrap() {
+        let number = widget["n"].as_u64().unwrap().to_string();
+        let read = |more: &[&str]| ok(&root, &[&["app", "widget", &number, "--session", "default", "--values"], more].concat());
+        if !read(&[])["options"].as_array().unwrap().iter().any(|option| option["name"] == "country") {
+            continue;
+        }
+        for country in ["country=ITA", "country=GER"] {
+            let now = read(&["--option", country, "--no-settle"]);
+            assert_eq!(now["settled"], false, "{country} was only just chosen: {now}");
+            if now["body"] == "waiting" {
+                assert_eq!(now["values"], json!([]), "{country}: the figures still shown answer another question");
+            }
+            chosen += 1;
+        }
+        let then = read(&["--option", "country=GER"]);
+        assert_eq!((&then["settled"], then["body"] == "waiting"), (&json!(true), false), "{then}");
+    }
+    assert!(chosen > 0, "the page holds a widget that shows one country");
+}
+
+#[test]
 fn playback_steps_use_the_whole_signed_distance_and_stop_at_branch_ends() {
     let root = state_only("step-distance");
     let recording = root.path.join("campaign.battleplan");

@@ -122,6 +122,7 @@ pub struct Page {
     window_sides: Vec<(SourceId, WindowSided)>,
     refilter_all: bool,
     budget: u64,
+    now: i32,
     frames: u64,
     pending: Vec<(u64, u64)>,
     snapping: Vec<u64>,
@@ -306,7 +307,7 @@ impl Page {
     pub fn new(placements: Vec<Placement>, extent: timeline::Span) -> Result<Self, ViewError> {
         let mut engine = Engine::new();
         engine.set_extent(extent);
-        let mut page = Self { exactly: None, hovers: Vec::new(), engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: std::collections::HashSet::new(), reduced: false, sides: Vec::new(), window_sides: Vec::new(), refilter_all: true, budget: u64::MAX, frames: 0, pending: Vec::new(), snapping: Vec::new(), costs: Vec::new(), admitted_at: Vec::new(), spawn: None, measure: None, analytics_updating: None };
+        let mut page = Self { exactly: None, hovers: Vec::new(), engine, widgets: Vec::new(), times: Vec::new(), due: Vec::new(), hidden: std::collections::HashSet::new(), reduced: false, sides: Vec::new(), window_sides: Vec::new(), refilter_all: true, budget: u64::MAX, now: 0, frames: 0, pending: Vec::new(), snapping: Vec::new(), costs: Vec::new(), admitted_at: Vec::new(), spawn: None, measure: None, analytics_updating: None };
         page.arrange(placements)?;
         Ok(page)
     }
@@ -322,7 +323,7 @@ impl Page {
             let back = back_pick(&placement, same.as_ref().map(|(w, _)| w.as_ref()));
             let (kept, left) = match same {
                 Some((w, time)) if std::ptr::eq(w.placement().view, placement.view) && w.placement().options.same_but(&placement.options, widget_core::legend_toggle::OPTION) => (Some((w, time)), None),
-                Some((w, _)) if w.placement().view.kind == placement.view.kind => (None, w.leave()),
+                Some((w, time)) if w.placement().view.kind == placement.view.kind => (None, w.leave(time, self.now)),
                 _ => (None, None),
             };
             let (mut widget, time) = match kept {
@@ -345,15 +346,12 @@ impl Page {
                     let time = TimeBind::Follow;
                     let source = self.engine.source_bound(instance, scope, time);
                     let hidden = self.hidden.contains(&placement.key);
-                    let mut widget = crate::hosted::make_host(placement, source);
-                    widget.view_mut().set_back_pick(back);
+                    let mut widget = self.host(placement, source);
+                    widget.own_view_mut().set_back_pick(back);
                     widget.follow(left);
                     if let Some(drilling) = carried {
                         widget.set_drilling(drilling);
                     }
-                    widget.set_spawn(self.spawn.clone());
-                    widget.set_measure(self.measure.clone());
-                    widget.set_analytics_updating(self.analytics_updating.clone());
                     if let Some(reading) = self.engine.held(source).filter(|_| !hidden) {
                         widget.offer(reading);
                     }
@@ -427,7 +425,7 @@ impl Page {
         if self.times[widget] == time {
             return;
         }
-        self.times[widget] = time;
+        let old_time = std::mem::replace(&mut self.times[widget], time);
         let old_source = self.widgets[widget].source();
         let instance = self.engine.instance(old_source).clone();
         let rect = self.widgets[widget].placement().rect;
@@ -448,14 +446,29 @@ impl Page {
                 self.engine.source_bound(inst, scope, bind(at))
             })
             .collect();
-        self.widgets[widget].reset_source(next_source);
-        self.widgets[widget].set_sides(next_sides);
-        let shown = !self.hidden.contains(&self.widgets[widget].placement().key);
-        if let Some(reading) = self.engine.held(next_source).filter(|_| shown) {
-            self.widgets[widget].offer(reading);
+        let &Placement { key, view, ref options, rect } = self.widgets[widget].placement();
+        let mut next = self.host(Placement { key, view, options: options.clone(), rect }, next_source);
+        next.succeed(&*self.widgets[widget]);
+        next.set_sides(next_sides);
+        if let Some(reading) = self.engine.held(next_source).filter(|_| !self.hidden.contains(&key)) {
+            next.offer(reading);
         }
+        let left = std::mem::replace(&mut self.widgets[widget], next).leave(old_time, self.now);
+        self.widgets[widget].follow(left);
         self.refilter_all = true;
         self.settle();
+    }
+
+    fn host(&self, placement: Placement, source: SourceId) -> Box<dyn Hosted> {
+        let mut widget = crate::hosted::make_host(placement, source);
+        widget.set_spawn(self.spawn.clone());
+        widget.set_measure(self.measure.clone());
+        widget.set_analytics_updating(self.analytics_updating.clone());
+        widget
+    }
+
+    pub fn showing(&self, widget: usize) -> crate::hosted::Showing<'_> {
+        self.widgets[widget].showing(self.times[widget])
     }
 
     pub fn time(&self, widget: usize) -> TimeBind {
@@ -593,6 +606,7 @@ impl Page {
     }
 
     pub fn frame(&mut self, clock: &Clock) -> PageFrame {
+        self.now = clock.position.floor() as i32;
         let frame = self.engine.frame(clock);
         self.due.extend(frame.due);
         PageFrame { requests: frame.requests }
@@ -1241,6 +1255,7 @@ impl Page {
         let mut tasks = Vec::with_capacity(self.widgets.len());
         for (index, widget) in self.widgets.iter_mut().enumerate().filter(|(_, w)| !self.hidden.contains(&w.placement().key)) {
             let source = widget.source();
+            widget.clock(self.now);
             for at in 0..widget.sides().len() {
                 if let Ok(i) = self.sides.binary_search_by_key(&widget.sides()[at], |(held, _)| *held) {
                     widget.beside(at, self.sides[i].1.sided.clone());

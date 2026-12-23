@@ -5367,7 +5367,8 @@ impl Shell {
         let Some((recording, branch)) = self.app.campaigns().shown() else { return };
         let shown = app_state::details::Shown { recording: recording.id.clone(), revision: recording.revision.clone(), branch: branch.id };
         let playhead = self.app.sample().map(|sample| sample.hour());
-        let source_time = placement.and_then(|p| self.app.pages().placement(p)).map(|p| p.time);
+        let left = placement.and_then(|p| self.dashboard.showing_of(p)).filter(|showing| !showing.answered).and_then(|showing| showing.hour);
+        let source_time = left.map(app_state::layout::TimeMode::Pin).or_else(|| placement.and_then(|p| self.app.pages().placement(p)).map(|p| p.time));
         let source_clock = match source_time {
             None | Some(app_state::layout::TimeMode::Follow) => app_state::details::Clock::Playhead,
             _ => app_state::details::Clock::Fixed,

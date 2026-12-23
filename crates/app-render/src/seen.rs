@@ -20,12 +20,12 @@ struct Widget {
 const HELD_BELOW: &str = "Go back to change this";
 
 impl Widget {
-    fn holds(&self, epoch: Option<u64>, rect: scene_marks::Rect, widget: &crate::dashboard::Widget, scale: (f32, f32)) -> bool {
-        self.epoch == epoch && self.placed(rect, widget, scale)
+    fn holds(&self, epoch: Option<u64>, rect: scene_marks::Rect, (title, name): (&str, &str), scale: (f32, f32)) -> bool {
+        self.epoch == epoch && self.placed(rect, (title, name), scale)
     }
 
-    fn placed(&self, rect: scene_marks::Rect, widget: &crate::dashboard::Widget, scale: (f32, f32)) -> bool {
-        self.rect == rect && self.title == widget.title && self.name == widget.name && self.scale == scale
+    fn placed(&self, rect: scene_marks::Rect, (title, name): (&str, &str), scale: (f32, f32)) -> bool {
+        self.rect == rect && self.title == title && self.name == name && self.scale == scale
     }
 }
 
@@ -123,17 +123,19 @@ impl Seen {
             live_count += 1;
             let epoch = dashboard.semantics_epoch(at);
             let shown = shown_rect(widget);
-            if self.widgets.get(&widget.placement).is_some_and(|held| held.holds(epoch, shown, widget, scale)) {
+            let (title, name) = dashboard.titles(at);
+            let (title, name) = (&*title, &*name);
+            if self.widgets.get(&widget.placement).is_some_and(|held| held.holds(epoch, shown, (title, name), scale)) {
                 continue;
             }
-            if defer_content && self.widgets.get(&widget.placement).is_some_and(|held| held.placed(shown, widget, scale)) {
+            if defer_content && self.widgets.get(&widget.placement).is_some_and(|held| held.placed(shown, (title, name), scale)) {
                 self.pending_access_sync = true;
                 continue;
             }
             if let Some(held) = self.widgets.get_mut(&widget.placement)
                 && held.epoch == epoch
-                && held.title == widget.title
-                && held.name == widget.name
+                && held.title == title
+                && held.name == name
                 && held.scale == scale
                 && (held.rect.width() - shown.width()).abs() <= 0.01
                 && (held.rect.height() - shown.height()).abs() <= 0.01
@@ -158,17 +160,17 @@ impl Seen {
                 continue;
             }
             let semantics = dashboard.semantics(at);
-            if let Some(held) = self.widgets.get_mut(&widget.placement).filter(|held| held.placed(shown, widget, scale) && held.semantics == semantics) {
+            if let Some(held) = self.widgets.get_mut(&widget.placement).filter(|held| held.placed(shown, (title, name), scale) && held.semantics == semantics) {
                 held.epoch = epoch;
                 continue;
             }
             self.rebuilt += 1;
             let rect = points(shown, ppp);
-            let view = app.pages().placement(widget.placement).and_then(|placed| crate::catalogue::find(&placed.view));
-            let (nodes, spoken) = crate::access::widget(&semantics, view.map(|view| view.family), view.map_or(widget.title.as_str(), |view| view.title));
-            let mut frame = Frame { placement: widget.placement.0, stamp: generation, revision: 0, title: widget.title.clone(), rect, nodes, spoken };
-            let controls = controls(&semantics, rect, &widget.title, ppp, header_height);
-            let prev = self.widgets.insert(widget.placement, Widget { epoch, rect: shown, title: widget.title.clone(), name: widget.name.clone(), scale, semantics, controls });
+            let view = dashboard.showing(at).map(|showing| showing.placement.view).or_else(|| app.pages().placement(widget.placement).and_then(|placed| crate::catalogue::find(&placed.view)));
+            let (nodes, spoken) = crate::access::widget(&semantics, view.map(|view| view.family), view.map_or(title, |view| view.title));
+            let mut frame = Frame { placement: widget.placement.0, stamp: generation, revision: 0, title: title.to_owned(), rect, nodes, spoken };
+            let controls = controls(&semantics, rect, title, ppp, header_height);
+            let prev = self.widgets.insert(widget.placement, Widget { epoch, rect: shown, title: title.to_owned(), name: name.to_owned(), scale, semantics, controls });
             if prev.as_ref().is_none_or(|p| {
                 let now = &self.widgets[&widget.placement];
                 p.rect != now.rect || p.name != now.name || p.controls != now.controls || p.scale.0 != now.scale.0

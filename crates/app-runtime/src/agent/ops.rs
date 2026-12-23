@@ -1157,7 +1157,9 @@ impl Operator<'_> {
         out.insert("options".into(), Value::Array(options));
         let beside = placed.as_ref().and_then(|placed| placed.reads.other_role(None)).and_then(|role| shell.app.campaigns().slot(role)?.path());
         out.insert("campaign".into(), json!(beside));
-        if values {
+        if values && shell.dashboard.showing(at).is_some_and(|showing| !showing.answered) {
+            out.insert("values".into(), Value::Array(Vec::new()));
+        } else if values {
             let semantics: Vec<Value> = shell.dashboard.semantics(at).iter().take(200).map(|node| json!({ "role": lower(&format!("{:?}", node.role)), "name": node.name, "hour": node.hour, "value": node.value.as_ref().map(|value| value.spoken.clone()) })).collect();
             out.insert("values".into(), Value::Array(semantics));
         }
@@ -1413,7 +1415,8 @@ impl Operator<'_> {
                 }
                 if events.is_empty() && beside.is_none() {
                     let mut read = self.widget_json(at, placement, request.flag("values"));
-                    read.insert("settled".into(), json!(true));
+                    let answered = self.frames.view().dashboard.showing(at).is_none_or(|showing| showing.answered);
+                    read.insert("settled".into(), json!(answered));
                     read.insert("pictured".into(), json!(self.pictured().0));
                     return Ok(Value::Object(read));
                 }

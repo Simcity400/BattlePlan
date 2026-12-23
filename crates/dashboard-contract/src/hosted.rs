@@ -6,7 +6,7 @@ use views::{Options, Side, View, WindowSide};
 use widget_core::panel::PanelView;
 use widget_core::{Body, Button, CountryChip, Ctx, Intent, Mods, Nav, Tooltip, ViewSwitch};
 
-use crate::core::{Content, Decision, Reading, SourceId};
+use crate::core::{Content, Decision, Reading, SourceId, TimeBind};
 
 pub type Spawn = Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
 
@@ -147,14 +147,21 @@ impl Default for Presentation {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct Showing<'a> {
+    pub placement: &'a Placement,
+    pub presentation: &'a Presentation,
+    pub time: TimeBind,
+    pub hour: Option<i32>,
+    pub answered: bool,
+}
+
 pub trait Hosted: Send {
     fn placement(&self) -> &Placement;
 
     fn source(&self) -> SourceId;
 
     fn place(&mut self, rect: Rect, source: SourceId);
-
-    fn reset_source(&mut self, source: SourceId);
 
     fn sides(&self) -> &[SourceId];
 
@@ -168,11 +175,15 @@ pub trait Hosted: Send {
 
     fn restyle(&mut self, presentation: &Presentation);
 
-    fn leave(self: Box<Self>) -> Option<Box<dyn Hosted>>;
+    fn showing(&self, time: TimeBind) -> Showing<'_>;
+
+    fn leave(self: Box<Self>, time: TimeBind, now: i32) -> Option<Box<dyn Hosted>>;
 
     fn follow(&mut self, before: Option<Box<dyn Hosted>>);
 
-    fn follows(&self) -> bool;
+    fn succeed(&mut self, old: &dyn Hosted);
+
+    fn clock(&mut self, now: i32);
 
     fn set_analytics_updating(&mut self, updating: Option<(Option<String>, String)>);
 
@@ -229,6 +240,8 @@ pub trait Hosted: Send {
     fn view_mut(&mut self) -> &mut dyn PanelView;
 
     fn own_view_mut(&mut self) -> &mut dyn PanelView;
+
+    fn own_panel(&self) -> &dyn Any;
 
     fn tooltip(&self) -> Option<Tooltip>;
 

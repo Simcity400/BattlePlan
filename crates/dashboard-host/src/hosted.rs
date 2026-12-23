@@ -2,10 +2,10 @@ use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use dashboard_contract::core::{Content, Decision, Reading, SourceId};
+use dashboard_contract::core::{Content, Decision, Reading, SourceId, TimeBind};
 use dashboard_contract::hosted::{
     self, Carried, Cost, DETACHED_JOBS, Detached, Handled, Hosted, Input, KEPT_JOBS, Measure, Outstanding, Placement,
-    Presentation, Shown, Sided, Spawn, UNSIDED, WindowSided, Work,
+    Presentation, Showing, Shown, Sided, Spawn, UNSIDED, WindowSided, Work,
 };
 use dashboard_contract::retire;
 use dataset::State;
@@ -336,6 +336,7 @@ pub struct Widget<P: Projection> {
     analytics_updating: Option<(Option<String>, String)>,
     not_up_to_date_reason: Option<String>,
     before: Option<Box<dyn Hosted>>,
+    left: Option<(TimeBind, i32)>,
 }
 
 fn undrilled<T>(before: &mut dyn Hosted, act: impl FnOnce(&mut dyn Hosted) -> T) -> T {
@@ -514,6 +515,7 @@ where
             analytics_updating: None,
             not_up_to_date_reason: None,
             before: None,
+            left: None,
         })
     }
 
@@ -750,7 +752,6 @@ where
                     (Body::Waiting, TimeChip::Reading { hour: decision.at, spinner: true }, None)
                 }
             },
-            None if self.pictured.is_some() && self.panel.model().is_some() && matches!(decision.body, Body::Loading { .. } | Body::Waiting | Body::Held { .. }) => self.hold(decision),
             None => {
                 self.clear();
                 match decision.body {
@@ -758,6 +759,13 @@ where
                     _ => (decision.body.clone(), decision.chip, None),
                 }
             }
+        }
+    }
+
+    fn retire_before(&mut self) {
+        if self.before.is_some() && !self.panel.loading() {
+            retire::drop_bg(self.before.take());
+            self.cut = true;
         }
     }
 
@@ -1023,14 +1031,25 @@ where
         }
     }
 
-    fn leave(mut self: Box<Self>) -> Option<Box<dyn Hosted>> {
+    fn showing(&self, time: TimeBind) -> Showing<'_> {
+        match self.before.as_ref() {
+            Some(before) => before.showing(time),
+            None => Showing { placement: &self.placement, presentation: &self.presentation, time: self.left.map_or(time, |(time, _)| time), hour: self.pictured, answered: self.left.is_none() },
+        }
+    }
+
+    fn leave(mut self: Box<Self>, time: TimeBind, now: i32) -> Option<Box<dyn Hosted>> {
+        self.drop_jobs();
         if self.before.is_some() {
             return self.before.take();
         }
         if self.panel.loading() {
             return None;
         }
-        self.drop_jobs();
+        self.left = Some((time, now));
+        if let (Body::Held { .. }, Some(since)) = (self.panel.body(), self.pictured) {
+            self.panel.stand_at(since);
+        }
         if let (Body::Picture, Some(since)) = (self.panel.body(), self.pictured) {
             let chip = TimeChip::Held { hour: since };
             self.chip = Some(chip);
@@ -1047,26 +1066,22 @@ where
         self.place(self.placement.rect, self.source);
     }
 
-    fn follows(&self) -> bool {
-        self.before.is_some()
+    fn succeed(&mut self, old: &dyn Hosted) {
+        if let Some(panel) = old.own_panel().downcast_ref::<Panel<P::Family>>() {
+            self.presentation = old.presentation().clone();
+            self.panel = panel.successor();
+            self.sync_drill();
+        }
     }
 
-    fn reset_source(&mut self, source: SourceId) {
-        self.drop_jobs();
-        self.source = source;
-        self.kept = None;
-        self.decision = None;
-        self.drawn = None;
-        self.next_ready = None;
-        self.spare = None;
-        self.spare_at = None;
-        self.retiring = None;
-        self.presented = None;
-        self.offered = true;
-        self.beside_at.fill(None);
-        self.beside_next.fill(None);
-        self.window_at.fill(None);
-        self.refused.fill(None);
+    fn clock(&mut self, now: i32) {
+        if let Some(before) = self.before.as_mut() {
+            before.clock(now);
+        } else if let (Some((_, left)), Some(since)) = (self.left, self.pictured)
+            && left != now
+        {
+            self.panel.stand_at(since);
+        }
     }
 
     fn sides(&self) -> &[SourceId] {
@@ -1103,6 +1118,7 @@ where
             let frame = self.framed(self.chip.or(self.panel.frame().time), busy);
             self.panel.set_body(body);
             self.panel.set_frame(frame);
+            self.retire_before();
         }
     }
 
@@ -1397,10 +1413,7 @@ where
         self.panel.set_hour(Some(decision.hour));
         self.panel.set_playback(decision.playback);
         self.decision = Some(decision);
-        if self.before.is_some() && !self.panel.loading() {
-            retire::drop_bg(self.before.take());
-            self.cut = true;
-        }
+        self.retire_before();
         built
     }
 
@@ -1419,7 +1432,8 @@ where
 
     fn pose(&mut self, cx: &Ctx<'_>, clock: widget_core::Clock, fades: Fades) -> bool {
         if let Some(before) = self.before.as_mut() {
-            return before.pose(cx, clock, fades);
+            let fraction = before.fraction();
+            return before.pose(cx, widget_core::Clock { fraction, playing: false, ..clock }, fades);
         }
         let cut = std::mem::take(&mut self.cut);
         let displaced = self.panel.recycle();
@@ -1502,6 +1516,10 @@ where
         &mut self.panel
     }
 
+    fn own_panel(&self) -> &dyn Any {
+        &self.panel
+    }
+
     fn tooltip(&self) -> Option<Tooltip> {
         if let Some(before) = self.before.as_ref() {
             return before.tooltip();
@@ -1518,11 +1536,11 @@ where
     }
 
     fn lookahead(&self) -> Option<i32> {
-        self.lookahead
+        self.before.as_ref().map_or(self.lookahead, |before| before.lookahead())
     }
 
     fn fraction(&self) -> f32 {
-        self.posed
+        self.before.as_ref().map_or(self.posed, |before| before.fraction())
     }
 
     fn work(&self) -> Work {

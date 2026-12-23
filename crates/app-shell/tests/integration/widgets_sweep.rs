@@ -4061,7 +4061,7 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use views::OptionValue;
     use widget_core::model::{Cell, Column, RowKey, Table};
-    use widget_core::{Body, Ctx, Fixed, Text, TextValue, Value};
+    use widget_core::{Body, CountryChip, Ctx, Fixed, Text, TextValue, Value};
 
     const NOW: i32 = 10;
     app_shell::install();
@@ -4085,6 +4085,12 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
         Placement { key: 0, view, options, rect: scene_marks::Rect::from_size(0.0, 0.0, 480.0, 320.0) }
     };
     let title = |choice: Choice| format!("Losses of {} by {}", choice.country, choice.source);
+    let headed = |title: String, country: &str| Presentation {
+        title: Some(title),
+        country: Some(CountryChip { label: country.into(), art: None, count: None, shown: None, pinned: false }),
+        ..Presentation::default()
+    };
+    let presented = |choice: Choice| headed(title(choice), choice.country);
     let mark = |choice: Choice| format!("Rifles of {}", choice.country);
     let content = |choice: Choice| {
         let columns = catalogue::view("equipment-losses", choice.view).unwrap().reads[0].dataset.columns;
@@ -4111,7 +4117,7 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
     };
     let choose = |page: &mut Page, choice: Choice| {
         page.arrange(vec![placement(choice)]).unwrap();
-        page.set_presentation(0, Presentation { title: Some(title(choice)), ..Presentation::default() });
+        page.set_presentation(0, presented(choice));
     };
     let frame = |page: &mut Page| -> Vec<Request> {
         let asked = page.requests(&clock);
@@ -4123,11 +4129,13 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
     let said = |page: &Page| {
         let view = page.hosted(0).view();
         assert!(view.scene().mark_count() > 0, "the widget is never empty");
-        (view.body().clone(), view.frame().title.clone(), view.semantics().into_iter().map(|node| node.name).collect::<Vec<_>>())
+        let nodes = view.semantics().into_iter().flat_map(|node| std::iter::once(node.name).chain(node.value.map(|value| value.spoken))).collect::<Vec<_>>();
+        (view.body().clone(), view.frame().title.clone(), nodes)
     };
+    let says = |page: &Page, words: &str| said(page).2.iter().any(|name| name.contains(words));
     let alone = |choice: Choice| {
         let mut page = Page::new(vec![placement(choice)], timeline::Span::new(0, 24).unwrap()).unwrap();
-        page.set_presentation(0, Presentation { title: Some(title(choice)), ..Presentation::default() });
+        page.set_presentation(0, presented(choice));
         let asked = frame(&mut page);
         assert!(!asked.is_empty() && answer(&mut page, asked, reading(choice)).iter().all(|taken| *taken));
         frame(&mut page);
@@ -4136,6 +4144,9 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
     let shows_only = |page: &Page, shown: Choice, others: &[Choice], when: &str| {
         let (body, drawn_title, names) = said(page);
         assert_eq!(drawn_title, title(shown), "{when}: the title belongs to the figures under it");
+        assert_eq!(page.hosted(0).view().frame().country.as_ref().unwrap().label, shown.country, "{when}: so does the country");
+        assert!(says(page, &shown.lost.to_string()), "{when}: {names:?}");
+        assert!(others.iter().all(|other| other.lost == shown.lost || !says(page, &other.lost.to_string())), "{when}: {names:?}");
         let marked = |names: &[String]| names.iter().any(|name| name.contains(&mark(shown)));
         assert_eq!(marked(&names), marked(&alone(shown).2), "{when}: {names:?}");
         assert!(!names.iter().any(|name| others.iter().any(|other| other.country != shown.country && name.contains(other.country))), "{when}: {names:?}");
@@ -4147,7 +4158,7 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
     let third = Choice { source: "combat-log", lost: 333, ..second };
     let fourth = Choice { view: "ring", country: "CCC", lost: 444, ..third };
     let mut page = Page::new(vec![placement(first)], timeline::Span::new(0, 24).unwrap()).unwrap();
-    page.set_presentation(0, Presentation { title: Some(title(first)), ..Presentation::default() });
+    page.set_presentation(0, presented(first));
     let asked = frame(&mut page);
     answer(&mut page, asked, reading(first));
     frame(&mut page);
@@ -4161,13 +4172,15 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
             asked.extend(frame(&mut page));
             let when = format!("frame {at} between {} and {}", title(old), title(new));
             assert_eq!(shows_only(&page, old, &[new], &when), Body::Held { since: NOW }, "{when}");
-            assert!(page.hosted(0).follows(), "{when}: the widget's own answer is still to come");
+            assert!(!page.showing(0).answered, "{when}: the widget's own answer is still to come");
+            assert_eq!((page.showing(0).hour, page.showing(0).placement.options.country("country")), (Some(NOW), Some(old.country)), "{when}: what is shown is one thing");
+            assert!(says(&page, "Live"), "{when}: the clock has not moved on from these figures");
         }
         assert!(!asked.is_empty(), "{} asks a question of its own", title(new));
         assert!(answer(&mut page, asked, reading(new)).iter().all(|taken| *taken));
         frame(&mut page);
         assert_eq!(said(&page), alone(new), "one frame after its answer, nothing of {} is left", title(old));
-        assert!(!page.hosted(0).follows());
+        assert!(page.showing(0).answered);
     }
 
     choose(&mut page, second);
@@ -4199,7 +4212,7 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
         answer(&mut page, asked, found.clone());
         frame(&mut page);
         let (body, drawn_title, names) = said(&page);
-        assert!(!page.hosted(0).follows() && !body.shows_picture() && !matches!(body, Body::Loading { .. }), "{found:?} is an answer too: {body:?}");
+        assert!(page.showing(0).answered && !body.shows_picture() && !matches!(body, Body::Loading { .. }), "{found:?} is an answer too: {body:?}");
         assert_eq!(drawn_title, title(choice));
         assert!(!names.iter().any(|name| name.contains("Rifles of")), "{names:?}");
     }
@@ -4208,14 +4221,48 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
     let asked = frame(&mut page);
     answer(&mut page, asked, reading(second));
     frame(&mut page);
-    page.set_time(0, TimeBind::Pin(4));
-    let asked = frame(&mut page);
-    assert_eq!(shows_only(&page, second, &[first], "another time was chosen"), Body::Held { since: NOW });
     let later = Choice { lost: 555, ..second };
+    page.set_time(0, TimeBind::Pin(4));
+    page.set_presentation(0, headed("Losses of the BBB Republic".into(), "BBB Republic"));
+    let asked = frame(&mut page);
+    assert_eq!(shows_only(&page, second, &[first, later], "another time was chosen, at which the country has another name"), Body::Held { since: NOW });
+    let showing = page.showing(0);
+    assert_eq!((showing.time, showing.hour, showing.answered), (TimeBind::Follow, Some(NOW), false), "a click on these figures means their hour");
+    assert_eq!(showing.presentation.title.as_deref(), Some(&*title(second)));
     assert!(!asked.is_empty());
     answer(&mut page, asked, Found::Reading { shows: 4, quality: timeline::Quality::Exact, content: content(later) });
     frame(&mut page);
-    assert_eq!(shows_only(&page, later, &[first], "the other time was read"), Body::Picture);
+    let (body, drawn_title, _) = said(&page);
+    assert_eq!((body, &*drawn_title), (Body::Picture, "Losses of the BBB Republic"));
+    assert!(says(&page, "555") && !says(&page, "222"), "the figures of the other time came with its name");
+    assert_eq!((page.showing(0).time, page.showing(0).hour, page.showing(0).answered), (TimeBind::Pin(4), Some(4), true));
+
+    let mut page = Page::new(vec![placement(first)], timeline::Span::new(0, 24).unwrap()).unwrap();
+    page.set_presentation(0, presented(first));
+    let asked = frame(&mut page);
+    answer(&mut page, asked, reading(first));
+    frame(&mut page);
+    choose(&mut page, second);
+    let at_rest = page.fraction(0);
+    let mut asked = Vec::new();
+    let playing = |step: u16| Clock { position: f64::from(NOW) + f64::from(step) * 0.05, speed: 3.0, playing: true, ..clock };
+    for step in 1..=180 {
+        let clock = playing(step);
+        asked.extend(page.requests(&clock));
+        page.update(&cx, &clock, 1.0 / 60.0, Fades { enter: 0.2, exit: 0.2 }, |_, _| {});
+        let when = format!("{:.2} s after the choice, while the campaign plays", f64::from(step) / 60.0);
+        assert_eq!(shows_only(&page, first, &[second], &when), Body::Held { since: NOW }, "{when}");
+        assert_eq!((page.showing(0).hour, page.fraction(0)), (Some(NOW), at_rest), "{when}: the old picture stands still");
+        let moved_on = clock.position >= f64::from(NOW + 1);
+        assert_eq!((says(&page, "Live"), says(&page, widget_core::frame::HELD)), (!moved_on, moved_on), "{when}: figures of an hour that has passed say so");
+    }
+    for request in asked {
+        let shows = request.hour;
+        page.deliver(Delivery { request, found: Found::Reading { shows, quality: timeline::Quality::Exact, content: content(second) } });
+    }
+    page.update(&cx, &playing(180), 1.0 / 60.0, Fades::NONE, |_, _| {});
+    assert_eq!(shows_only(&page, second, &[first], "answered while the campaign plays"), Body::Picture);
+    assert!(says(&page, "Live") && page.showing(0).answered);
 }
 
 #[test]
@@ -4437,7 +4484,7 @@ fn a_range_asked_again_shows_its_whole_total_from_before_until_both_ends_and_the
 }
 
 #[test]
-fn playback_keeps_the_whole_chooser_in_place_only_while_waiting_on_the_same_source() {
+fn playback_keeps_the_whole_chooser_in_place_and_another_time_keeps_it_until_answered() {
     use dashboard_engine::{Decision, Page, Placement};
     use widget_core::Body;
     use widget_core::body::{Action, Ask, Block};
@@ -4459,9 +4506,10 @@ fn playback_keeps_the_whole_chooser_in_place_only_while_waiting_on_the_same_sour
     host.apply(paused);
     assert_eq!(host.view().body(), &Body::Waiting);
     host.apply(ready);
-    host.reset_source(source);
-    host.apply(waiting);
-    assert_eq!(host.view().body(), &Body::Waiting);
+    page.set_time(0, dashboard_engine::TimeBind::Pin(4));
+    page.hosted_mut(0).apply(waiting);
+    assert_eq!(page.hosted(0).view().body(), &prompt, "another time keeps what was shown until it has its own answer");
+    assert!(!page.showing(0).answered);
 }
 
 #[test]

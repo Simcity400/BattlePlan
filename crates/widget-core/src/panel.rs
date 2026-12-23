@@ -449,6 +449,23 @@ impl<F: Family> Panel<F> {
         }
     }
 
+    pub fn successor(&self) -> Self {
+        let mut next = Self::new(FrameContent { time: None, busy: false, ..self.frame.clone() }, Subject { loading_label: None, ..self.subject.clone() }, self.size);
+        next.state.clone_from(&self.state);
+        next.drilling.clone_from(&self.drilling);
+        next.back_pick.clone_from(&self.back_pick);
+        (next.zoom, next.names, next.footers, next.opened) = (self.zoom, self.names, self.footers, self.opened);
+        (next.offering, next.plate, next.below, next.focused) = (self.offering, self.plate, self.below, self.focused);
+        next
+    }
+
+    pub fn stand_at(&mut self, hour: i32) {
+        if self.steady.is_none_or(|chip| matches!(chip, TimeChip::Live { .. } | TimeChip::Reading { .. })) {
+            self.steady = Some(TimeChip::Held { hour });
+            self.dirty = true;
+        }
+    }
+
     pub fn take_kept_moved(&mut self) -> bool {
         std::mem::take(&mut self.kept_moved)
     }
