@@ -344,6 +344,8 @@ def main(words):
         lines, code = play(WORK / "normal" / "collector.dll", WORK / "runs" / "cost", "measure")
         print("\n".join(lines))
         return code
+    if verb not in ("all", "quick", "variants"):
+        raise SystemExit(__doc__)
     quick = verb == "quick"
     wanted = ["normal"] if quick else ["normal", "generic"]
     with concurrent.futures.ThreadPoolExecutor(3) as pool:

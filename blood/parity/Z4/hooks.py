@@ -17,11 +17,11 @@ HERE = Path(__file__).resolve().parent / "hooks"
 ROOT = HERE.parents[3]
 TESTS = "bytes kinds throw wide unwind registers publish failures crash".split()
 BROKEN = {
-    "instructions.blood": ("bytes", "a displacement is taken for shorter than it is", "else if mode == 2 || bare { 4 }", "else if mode == 2 { 4 } else if bare { 3 }"),
-    "relocation.blood": ("bytes", "moved data is reached from the wrong end of its instruction", "near(m.to + code.len(), target)", "near(m.to + place, target)"),
-    "tap.blood": ("unwind", "Windows is told of two registers in each other's place", "[5, 3, 6, 7, 12, 13, 14, 15]", "[3, 5, 6, 7, 12, 13, 14, 15]"),
-    "hook.blood": ("kinds", "a jump tail is tapped while shadow stacks are on", "if flags & 1 != 0 {", "if flags & 2 != 0 {"),
-    "publication.blood": ("failures", "bytes that nobody expected are written over", "for h in hooks { if !holds(h, h.published) { return .ForeignBytes } }", "let _ = holds(hooks[0], hooks[0].published)"),
+    "instructions.blood": ("bytes", "moving a return that drops arguments", "'R' => 2", "'R' => 1"),
+    "relocation.blood": ("bytes", "moving a jump:", ".Jump(distance) => push_jump(mut code, m.target(end, distance)?)", ".Jump(distance) => push_jump(mut code, m.target(end, distance + 1)?)"),
+    "tap.blood": ("unwind", "Windows unwinds from", "[5, 3, 6, 7, 12, 13, 14, 15]", "[3, 5, 6, 7, 12, 13, 14, 15]"),
+    "hook.blood": ("kinds", "a jump tail is refused while shadow stacks are on", "if flags & 1 != 0 {", "if flags & 2 != 0 {"),
+    "publication.blood": ("failures", "one unexpected byte at one site stops the whole family", "for h in hooks { if !holds(h, h.published) { return .ForeignBytes } }", "let _ = holds(hooks[0], hooks[0].published)"),
 }
 CLANG = ["--target=x86_64-pc-windows-msvc"]
 
@@ -40,8 +40,9 @@ def build_dll(run, work, variant):
     source, log = work / variant / "src", work / f"build-{variant}.log"
     log.unlink(missing_ok=True)
     stage(run, source)
-    if variant in BROKEN:
-        run.edit(source / "pkg" / "collector" / "hook" / variant, BROKEN[variant][2:])
+    if variant == "broken":
+        for file, (_, _, right, wrong) in BROKEN.items():
+            run.edit(source / "pkg" / "collector" / "hook" / file, (right, wrong))
     env = {"BLOOD_CPU": "generic"} if variant == "generic" else {}
     return run.compile_dll(source, work / variant / "hooks_proof.dll", log, package="hooks_proof", **env) or run.failed(f"building the {variant} hooks", log)
 
@@ -115,13 +116,13 @@ def everything(run, variants=("normal", "generic"), tests=TESTS):
             if wrong := [line for line in lines if line.startswith(("FAIL", "NOT RUN"))]:
                 print(f"-- hooks, {name}\n" + "\n".join(wrong[:20]), flush=True)
     print(f"hooks: {counted['PASS']} PASS, {counted['FAIL']} FAIL, {counted['NOT RUN']} NOT RUN", flush=True)
-    noticed = [*concurrent.futures.ThreadPoolExecutor(2).map(lambda file: break_one(run, work, file), BROKEN)]
-    return counted["FAIL"] == 0 and all(noticed)
+    return counted["FAIL"] == 0 and broken(run, work)
 
 
-def break_one(run, work, file):
-    test, what, *_ = BROKEN[file]
-    if not build_dll(run, work, file):
+def broken(run, work):
+    """One build with a mistake in each file of the package: the check that knows of it must fail."""
+    if not build_dll(run, work, "broken"):
         return False
-    failed = [line for line in play(run, work, file, test)[1] if line.startswith("FAIL")]
-    return run.says(bool(failed), f"control hooks {file}: {what}; {test} {'fails: ' + failed[0][:160] if failed else 'does not notice'}")
+    failed = {test: [line for line in play(run, work, "broken", test)[1] if line.startswith("FAIL")] for test in {test for test, *_ in BROKEN.values()}}
+    noticed = [run.says(any(words in line for line in failed[test]), f"control hooks {file}: `{words}` fails in {test}") for file, (test, words, *_) in BROKEN.items()]
+    return all(noticed)
