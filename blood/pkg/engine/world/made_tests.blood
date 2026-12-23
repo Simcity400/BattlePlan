@@ -32,15 +32,28 @@ pub fn Made.put_text(mut made: Made, at: u64, text: str) {
     made.put_u64(at + 16, text.len())
     made.put_u64(at + 24, 15)
 }
+/// Of words that were put twice the last one counts.
 pub fn Made.image(made: Made) -> engine.memory.Image {
-    let stretches = [engine.memory.Stretch { address: stretch.address, bytes: stretch.bytes.clone() } for stretch in made.beside]
+    let stretches = made.words_beside()
     if made.bytes.len() > 0 { stretches.push(engine.memory.Stretch { address: made.base, bytes: made.bytes.clone() }) }
     engine.memory.Image.new(move stretches)
 }
+pub fn Made.words_beside(made: Made) -> Vec<engine.memory.Stretch> {
+    let joined = engine.memory.Image.joined([copied_stretch(stretch) for stretch in made.beside])
+    [copied_stretch(stretch) for stretch in joined.stretches()]
+}
+pub fn copied_stretch(stretch: engine.memory.Stretch) -> engine.memory.Stretch { engine.memory.Stretch { address: stretch.address, bytes: stretch.bytes.clone() } }
 /// The same, but the byte at `hole` cannot be read.
 pub fn Made.image_without(made: Made, hole: u64) -> engine.memory.Image {
+    let stretches = made.words_beside()
+    if hole < made.base || hole - made.base >= made.bytes.len() {
+        for i in 0..stretches.len() {
+            if hole >= stretches[i].address && hole - stretches[i].address < stretches[i].bytes.len() { stretches[i].bytes.truncate(hole - stretches[i].address) }
+        }
+        stretches.push(engine.memory.Stretch { address: made.base, bytes: made.bytes.clone() })
+        return engine.memory.Image.new(move stretches)
+    }
     let at = hole - made.base
-    let stretches = [engine.memory.Stretch { address: stretch.address, bytes: stretch.bytes.clone() } for stretch in made.beside]
     stretches.push(engine.memory.Stretch { address: made.base, bytes: made.bytes.view_of()[..at].to_vec() })
     stretches.push(engine.memory.Stretch { address: hole + 1, bytes: made.bytes.view_of()[at + 1..].to_vec() })
     engine.memory.Image.new(move stretches)
