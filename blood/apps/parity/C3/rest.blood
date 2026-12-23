@@ -163,21 +163,38 @@ fn map_rest(layers: content.layers.Layers, names: content.script.key_names.KeyNa
     }
     out.push_str("unit stacks ${stacks.len()} ${placed.shown()}\n")
     let provinces = content.map.load_definitions(layers)?
-    let (states, _) = content.map.states.read(layers, defines, provinces, names)?
+    let states = try content.map.states.read(layers, defines, provinces, names)
+    if states is .Err(failure) { failed(mut out, "beside", failure) }
     let graph = try content.map.province_graph.ProvinceGraph.read(layers, names)
     if graph is .Ok(own) {
         for (from, to) in [(22u32, 3016u32), (3016, 22), (1, 2)] { out.push_str("crossing $from $to ${if own.0.crossing(from, to) is .Some(x) { "Some(${x.through})" } else { "None" }}\n") }
         let members: std.BTreeMap<u32, Vec<u32>> = std.BTreeMap.new()
-        states.definitions().for_each { id, state => members.insert(id, state.provinces.clone()) }
+        if states is .Ok(known) { known.0.definitions().for_each { id, state => members.insert(id, state.provinces.clone()) } }
         for _ in 0..3 {
             let beside = try own.0.neighbor_states(members)
             match beside { .Ok(all) => all.for_each { id, list => out.push_str("beside $id ${numbers(list)}\n") }, .Err(failure) => failed(mut out, "beside", failure) }
             let ids = members.keys_cloned()
-            let _ = members.remove(ids[0])
+            if ids.len() > 0 { let _ = members.remove(ids[0]) }
             members.insert(if members.contains(0) { 40_000 } else { 0 }, [1])
         }
     }
-    let whole = content.map.load(layers, names)?
+    let whole = try content.map.load(layers, names)
+    match whole { .Ok(own) => told_map(layers, own, mut out), .Err(failure) => failed(mut out, "map", failure) }
+    let locations = try content.map.strategic_locations.read(layers, names)
+    if locations is .Ok(all) {
+        for name in ["naval_base", "rocket_site", "nothing", ""] {
+            let found = try all.naming(name)
+            out.push_str("naming $name ${match found { .Ok(list) => std.text.join([lossy(x) for x in list], " "), .Err(refused) => "!${refused.why}" }}\n")
+        }
+    }
+    let pictures = content.map.terrain_images.read_map_images(layers, files, content.image.Decode { force_pow2_textures: false })?
+    told_picture("terrain", pictures.terrain, mut out)
+    told_picture("heights", pictures.heightmap, mut out)
+    told_picture("rivers", pictures.rivers, mut out)
+    told_picture("trees", pictures.trees, mut out)
+    out.push_str("picture normal ${pictures.world_normal.width}x${pictures.world_normal.height} ${sha(pictures.world_normal.pixels)}\n")
+}
+fn told_map(layers: content.layers.Layers, whole: content.map.MapData, mut out: std.bytes.Bytes) needs { content.Reading } {
     let drawn = Dump.new()
     drawn.numbers([whole.width, whole.height])
     drawn.numbers(whole.province_ids)
@@ -195,19 +212,6 @@ fn map_rest(layers: content.layers.Layers, names: content.script.key_names.KeyNa
             out.push_str("railway neighbours ${own.shown()}\n")
         }
     }
-    let locations = try content.map.strategic_locations.read(layers, names)
-    if locations is .Ok(all) {
-        for name in ["naval_base", "rocket_site", "nothing", ""] {
-            let found = try all.naming(name)
-            out.push_str("naming $name ${match found { .Ok(list) => std.text.join([lossy(x) for x in list], " "), .Err(refused) => "!${refused.why}" }}\n")
-        }
-    }
-    let pictures = content.map.terrain_images.read_map_images(layers, files, content.image.Decode { force_pow2_textures: false })?
-    told_picture("terrain", pictures.terrain, mut out)
-    told_picture("heights", pictures.heightmap, mut out)
-    told_picture("rivers", pictures.rivers, mut out)
-    told_picture("trees", pictures.trees, mut out)
-    out.push_str("picture normal ${pictures.world_normal.width}x${pictures.world_normal.height} ${sha(pictures.world_normal.pixels)}\n")
 }
 fn told_picture(name: str, x: content.image.Indexed, mut out: std.bytes.Bytes) {
     let d = Dump.new()

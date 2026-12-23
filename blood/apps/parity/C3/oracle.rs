@@ -1107,17 +1107,19 @@ fn rest(stack: &ResolvedLayers, out: &mut String) {
     for x in &stacks { d.u32(x.province); d.u32(x.kind as u32); d.floats(&[x.x, x.y, x.z, x.rotation, x.scale]); }
     out.push_str(&format!("unit stacks {} {}\n", stacks.len(), d.shown()));
     let provinces = map::load_definitions(stack).unwrap();
-    let states = content_reader_states::states::read_with_diagnostics(stack, &defines, &provinces, &source).unwrap().0;
+    let states = content_reader_states::states::read_with_diagnostics(stack, &defines, &provinces, &source);
+    if let Err(error) = &states { failed(out, "beside", error); }
     if let Ok((graph, _)) = ProvinceGraph::read(stack, &source) {
         for (from, to) in [(22, 3016), (3016, 22), (1, 2)] { out.push_str(&format!("crossing {from} {to} {:?}\n", graph.crossing(from, to).map(|x| x.through))); }
-        let mut members: std::collections::BTreeMap<u32, Vec<u32>> = states.definitions().iter().map(|(id, own)| (*id, own.provinces.clone())).collect();
+        let mut members: std::collections::BTreeMap<u32, Vec<u32>> = states.iter().flat_map(|own| own.0.definitions()).map(|(id, own)| (*id, own.provinces.clone())).collect();
         for _ in 0..3 { match graph.neighbor_states(&members) { Ok(all) => for (id, list) in &all { out.push_str(&format!("beside {id} {list:?}\n")); }, Err(error) => failed(out, "beside", &error) } members.pop_first(); members.insert(if members.contains_key(&0) { 40_000 } else { 0 }, vec![1]); }
     }
-    let whole = map::load(stack, &source).unwrap();
+    match map::load(stack, &source) { Err(error) => failed(out, "map", &error), Ok(whole) => {
     let mut d = Dump::default();
     d.u32(whole.width); d.u32(whole.height); for &x in &whole.province_ids { d.u32(x); }
     out.push_str(&format!("map {} {} {}\n", whole.definitions.len(), whole.country_colors.use_overlord_color.len(), d.shown()));
     match railways::RailwayAdjacency::read_with_map(stack, &whole) { Err(error) => failed(out, "railway neighbours", &error), Ok(all) => { let mut d = Dump::default(); for id in 0..20_000 { d.maybe(all.neighbors(id), |d, list| for &x in list { d.u32(x); }); } out.push_str(&format!("railway neighbours {}\n", d.shown())); } }
+    } }
     if let Ok(all) = strategic_locations::read(stack, &source) { for name in ["naval_base", "rocket_site", "nothing", ""] { out.push_str(&format!("naming {name} {}\n", all.naming(name).map_or_else(|why| format!("!{why}"), |list| list.iter().map(|x| String::from_utf8_lossy(x).into_owned()).collect::<Vec<_>>().join(" ")))); } }
     let pictures = terrain_images::read_map_images(stack, &files, Default::default()).unwrap();
     for (name, x) in [("terrain", &pictures.terrain), ("heights", &pictures.heightmap), ("rivers", &pictures.rivers), ("trees", &pictures.trees)] { let mut d = Dump::default(); indexed(&mut d, x); out.push_str(&format!("picture {name} {}\n", d.shown())); }
