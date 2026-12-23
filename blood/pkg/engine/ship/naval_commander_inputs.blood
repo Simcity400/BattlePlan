@@ -1,3 +1,4 @@
+/// The admiral of a side in full: skills, traits, what they add, and how the game shows him.
 namespace engine.ship
 
 @derive(Copy)
@@ -19,59 +20,49 @@ pub struct CommanderPortraitModifier {
 @derive(Copy, Eq)
 pub struct CommanderPortraitTooltip { pub source: u8, pub bucket: u32, pub key: u32, pub text_start: u64, pub text_len: u64 }
 
+/// `character_state` is 0 without a character, 1 for one that is gone, 2 for one that is there. `character_role_source`
+/// is 1 when the character points at his leader and 2 when he only names him.
 @derive(Eq)
 pub struct NavalCommanderInputsPresentation {
-    pub character: u64
-    pub character_state: u8
-    pub character_country: u32
-    pub character_gender: u32
-    pub character_role_leader: u64
-    pub character_fallback_leader: u64
-    pub character_role_source: u8
-    pub fallback_text: [Vec<u8>; 3]
-    pub fallback_text_len: [u64; 3]
-    pub portraits: Vec<PortraitEntry>
-    pub portraits_len: u64
-    pub portrait_text: Vec<u8>
-    pub portrait_text_len: u64
-    pub role_traits: Vec<engine.army.CommanderTrait>
-    pub role_traits_len: u64
-    pub role_trait_text: Vec<u8>
-    pub role_trait_text_len: u64
+    pub character: u64 = 0
+    pub character_state: u8 = 0
+    pub character_country: u32 = 0
+    pub character_gender: u32 = 0
+    pub character_role_leader: u64 = 0
+    pub character_fallback_leader: u64 = 0
+    pub character_role_source: u8 = 0
+    pub fallback_text: [Vec<u8>; 3] = [[], [], []]
+    pub portraits: Vec<PortraitEntry> = []
+    pub portrait_text: Vec<u8> = []
+    pub role_traits: Vec<engine.army.CommanderTrait> = []
+    pub role_trait_text: Vec<u8> = []
 }
 
+/// Starts and lengths of texts point into the list of bytes beside them, those of `timed_traits` into the list of the
+/// buffers.
 @derive(Eq)
 pub struct NavalCommanderInputsRow {
-    pub commander: u64
-    pub country: u32
-    pub category: i32
-    pub experience: i64
-    pub skills: [i32; 5]
-    pub skill_definitions: [SkillDefinition; 5]
-    pub next_skill: SkillDefinition
-    pub name: Vec<u8>
-    pub name_len: u64
-    pub description: Vec<u8>
-    pub description_len: u64
-    pub presentation: NavalCommanderInputsPresentation
-    pub traits: Vec<engine.army.CommanderTrait>
-    pub traits_len: u64
-    pub trait_text: Vec<u8>
-    pub trait_text_len: u64
-    pub timed_traits: [u64; 2]
-    pub learning_traits: Vec<engine.army.CommanderLearningTrait>
-    pub learning_traits_len: u64
-    pub learning_text: Vec<u8>
-    pub learning_text_len: u64
-    pub learning_threshold: i64
-    pub modifiers: Vec<CommanderPortraitModifier>
-    pub modifiers_len: u64
-    pub modifier_feature_flags: u32
-    pub modifier_callback_kind: u8
-    pub tooltips: Vec<CommanderPortraitTooltip>
-    pub tooltips_len: u64
-    pub tooltip_text: Vec<u8>
-    pub tooltip_text_len: u64
+    pub commander: u64 = 0
+    pub country: u32 = 0
+    pub category: i32 = 0
+    pub experience: i64 = 0
+    pub skills: [i32; 5] = [0, 0, 0, 0, 0]
+    pub skill_definitions: [SkillDefinition; 5] = [NO_SKILL, NO_SKILL, NO_SKILL, NO_SKILL, NO_SKILL]
+    pub next_skill: SkillDefinition = NO_SKILL
+    pub name: Vec<u8> = []
+    pub description: Vec<u8> = []
+    pub presentation: NavalCommanderInputsPresentation = NavalCommanderInputsPresentation {}
+    pub traits: Vec<engine.army.CommanderTrait> = []
+    pub trait_text: Vec<u8> = []
+    pub timed_traits: [u64; 2] = [0, 0]
+    pub learning_traits: Vec<engine.army.CommanderLearningTrait> = []
+    pub learning_text: Vec<u8> = []
+    pub learning_threshold: i64 = 0
+    pub modifiers: Vec<CommanderPortraitModifier> = []
+    pub modifier_feature_flags: u32 = 0
+    pub modifier_callback_kind: u8 = 0
+    pub tooltips: Vec<CommanderPortraitTooltip> = []
+    pub tooltip_text: Vec<u8> = []
 }
 
 @derive(Copy, Eq)
@@ -79,11 +70,326 @@ pub struct PortraitEntry { pub role: u32, pub size: u32, pub is_set: u8, pub kin
 
 @derive(Copy, Eq)
 pub struct SkillDefinition { pub present: u8, pub valid: u8, pub level: i32, pub required_experience: i32, pub category: i32 }
+priv const NO_SKILL: SkillDefinition = SkillDefinition { present: 0, valid: 0, level: 0, required_experience: 0, category: 0 }
 
-pub fn NavalCommanderInputs.capture(handle: u64, mut timed_traits: Vec<engine.army.TimedTrait>, mut timed_len: u64) -> NavalCommanderInputsRow needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalCommanderInputs.capture_next_skill(level: i32, category: i32) -> SkillDefinition needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalCommanderInputs.capture_presentation(pointer: u64) -> NavalCommanderInputsPresentation needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NavalCommanderInputsPresentation.copied(presentation: NavalCommanderInputsPresentation) -> NavalCommanderInputsPresentation { sys.missing() }
-pub fn NavalCommanderInputsPresentation.allocated_bytes(presentation: NavalCommanderInputsPresentation) -> u64 { sys.missing() }
-pub fn NavalCommanderInputsRow.key(move row: NavalCommanderInputsRow) -> uint.U128 { sys.missing() }
-pub fn NavalCommanderInputsRow.allocated_bytes(row: NavalCommanderInputsRow) -> u64 { sys.missing() }
+/// An admiral, as far as every leader of units has the same fields.
+priv const LEADER_DESCRIPTION: u64 = 0x60
+priv const LEADER_FALLBACK_TEXTS: [u64; 3] = [0xc0, 0xe0, 0x100]
+/// Where an admiral keeps his four skills, in the order of `NavalCommanderInputsRow.skill_definitions`.
+priv const LEADER_SKILLS: [u64; 5] = [engine.army.UnitLeader.SKILL.offset, 0xf70, 0xf80, 0xf90, 0xfa0]
+priv const LEADER_SKILL_LEVELS: [u64; 4] = [engine.parts.NavyLeader.ATTACK.offset, engine.parts.NavyLeader.DEFENSE.offset, engine.parts.NavyLeader.MANEUVERING.offset, engine.parts.NavyLeader.COORDINATION.offset]
+priv const SKILL_ACCUMULATOR: u64 = 0x20
+priv const TRAIT_RELEVANT: engine.memory.Field<engine.parts.UnitLeaderTrait, u8> = engine.memory.Field { offset: 0xa74 }
+priv const CHARACTER_GENDER: engine.memory.Field<engine.equipment.Character, u32> = engine.memory.Field { offset: 0x70 }
+priv const CHARACTER_LEADER_REFERENCE: engine.memory.Field<engine.equipment.Character, u64> = engine.memory.Field { offset: 0xc8 }
+
+/// How far a leader has come with a trait that he is learning.
+@derive(Copy)
+priv struct Learning {}
+priv const Learning.TRAIT: engine.memory.Field<Learning, u64> = engine.memory.Field { offset: 0 }
+priv const Learning.EXPERIENCE: engine.memory.Field<Learning, i64> = engine.memory.Field { offset: 0x8 }
+priv const Learning.STRIDE: u64 = 16
+
+@derive(Copy)
+priv struct Portrait {}
+priv const Portrait.ROLE: engine.memory.Field<Portrait, u32> = engine.memory.Field { offset: 0 }
+priv const Portrait.SIZE: engine.memory.Field<Portrait, u32> = engine.memory.Field { offset: 0x4 }
+priv const Portrait.IS_SET: engine.memory.Field<Portrait, u8> = engine.memory.Field { offset: 0x8 }
+priv const Portrait.KIND: engine.memory.Field<Portrait, u32> = engine.memory.Field { offset: 0xc }
+priv const Portrait.TEXT: u64 = 0x10
+priv const Portrait.STRIDE: u64 = 0x38
+
+/// An accumulator with the texts that explain its values, a hash table 0x70 behind it.
+@derive(Copy)
+priv struct SkillTerm {}
+priv const SkillTerm.KEY: engine.memory.Field<SkillTerm, u32> = engine.memory.Field { offset: 0 }
+priv const SkillTerm.VALUE: engine.memory.Field<SkillTerm, i64> = engine.memory.Field { offset: 0x8 }
+priv const SkillTerm.STRIDE: u64 = 16
+priv const TOOLTIPS: u64 = 0x70
+@derive(Copy)
+priv struct Tooltip {}
+priv const Tooltip.KEY: engine.memory.Field<Tooltip, u32> = engine.memory.Field { offset: 0 }
+priv const Tooltip.DISTANCE: engine.memory.Field<Tooltip, u8> = engine.memory.Field { offset: 0x4 }
+priv const Tooltip.TEXT: u64 = 0x8
+priv const Tooltip.STRIDE: u64 = 0x28
+
+priv const NO_FIELD: str = "commander field unreadable or overflow"
+
+/// A field of a leader or of what belongs to him, of the type that the place needs.
+priv fn led<Of, Kept, T: engine.memory.Raw>(object: engine.memory.Object<Of>, field: engine.memory.Field<Of, Kept>) -> T needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(value) = engine.memory.read<T>(object.address_of(field)) else { fail engine.memory.Refused { why: NO_FIELD } }
+    value
+}
+priv fn led_table(object: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { led(the<NavalObject>(object), FIRST_WORD)? }
+
+/// Refuses an object whose method table is another one.
+priv fn check_led(object: u64, table: exe.Rva) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let found = led_table(object)?
+    if exe.sites.at(table) != .Some(found) { fail engine.memory.Refused { why: NO_FIELD } }
+}
+priv fn led_list(address: u64, stride: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(list) = engine.memory.List.read(address, stride) else { fail engine.memory.Refused { why: "commander array invalid" } }
+    list
+}
+/// Pushes the text at an address and answers how long it is.
+priv fn push_led_text(address: u64, mut to: Vec<u8>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header: [u8; 32] = [0; 32]
+    if !engine.memory.read_bytes(address, mut header) { fail engine.memory.Refused { why: NO_FIELD } }
+    let length = std.bytes.load_u64_le(header, engine.memory.Text.LENGTH.offset)
+    let capacity = std.bytes.load_u64_le(header, engine.memory.Text.CAPACITY.offset)
+    if capacity < engine.memory.Text.INLINE_CAPACITY || length > capacity || length >= 1u64 << 63 { fail engine.memory.Refused { why: "commander text header invalid" } }
+    let source = if capacity == engine.memory.Text.INLINE_CAPACITY { address } else { std.bytes.load_u64_le(header, 0) }
+    if source == 0 { fail engine.memory.Refused { why: "commander text unreadable" } }
+    let .Some(end) = engine.memory.read<u8>(source.wrapping_add(length)) else { fail engine.memory.Refused { why: NO_FIELD } }
+    if end != 0 { fail engine.memory.Refused { why: "commander text unreadable" } }
+    engine.memory.push_bytes(source, length, mut to, "commander text unreadable")?
+    length
+}
+
+/// The reference of a leader of any kind.
+priv fn leader_handle(leader: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let kinds = [engine.army.UnitLeader.VTABLE_RVA, engine.army.ArmyLeader.VTABLE_RVA, engine.parts.NavyLeader.VTABLE_RVA, engine.parts.OperativeLeader.VTABLE_RVA]
+    if exe.sites.which(led_table(leader)?, kinds).is_none() { fail engine.memory.Refused { why: "commander leader vtable mismatch" } }
+    let handle: u64 = led(the<engine.army.UnitLeader>(leader), engine.army.UnitLeader.TYPE)?
+    if handle.to_u32() != engine.army.UnitLeader.REFERENCE_TYPE || handle >> 32 == 0 { fail engine.memory.Refused { why: "commander leader reference invalid" } }
+    handle
+}
+
+/// Pushes the traits of a leader, whose names begin at 0 in `text`.
+priv fn push_traits(leader: u64, mut to: Vec<engine.army.CommanderTrait>, mut text: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let traits = led_list(the<engine.army.UnitLeader>(leader).address_of(engine.army.UnitLeader.TRAIT_DATA), 8)?
+    traits.pointers(NO_FIELD) { _, pointer =>
+        check_led(pointer, engine.parts.UnitLeaderTrait.VTABLE_RVA)?
+        let kept = the<engine.parts.UnitLeaderTrait>(pointer)
+        let token_start = text.len()
+        let token_len = push_led_text(kept.address_of(engine.parts.UnitLeaderTrait.TOKEN), mut text)?
+        to.push(engine.army.CommanderTrait {
+            token_id: led(kept, engine.parts.UnitLeaderTrait.TOKEN_ID)?
+            definition_ordinal: led(kept, engine.parts.UnitLeaderTrait.ORDINAL)?
+            kind: led(kept, engine.parts.UnitLeaderTrait.KIND)?
+            relevant: led(kept, TRAIT_RELEVANT)?
+            token_start, token_len
+        })
+    }?
+}
+
+/// Pushes the traits that a leader is learning, with what they cost him.
+priv fn push_learning(leader: u64, mut to: Vec<engine.army.CommanderLearningTrait>, mut text: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let learning = led_list(the<engine.army.UnitLeader>(leader).address_of(engine.army.UnitLeader.TRAIT_EXPERIENCE_DATA), Learning.STRIDE)?
+    for index in 0..learning.count {
+        let entry = the<Learning>(element_or(learning, index, Learning.STRIDE, "naval learning address overflow")?)
+        let pointer: u64 = led(entry, Learning.TRAIT)?
+        check_led(pointer, engine.parts.UnitLeaderTrait.VTABLE_RVA)?
+        let kept = the<engine.parts.UnitLeaderTrait>(pointer)
+        let token_start = text.len()
+        let token_len = push_led_text(kept.address_of(engine.parts.UnitLeaderTrait.TOKEN), mut text)?
+        to.push(engine.army.CommanderLearningTrait {
+            token_id: led(kept, engine.parts.UnitLeaderTrait.TOKEN_ID)?
+            definition_ordinal: led(kept, engine.parts.UnitLeaderTrait.ORDINAL)?
+            required_experience: led(kept, engine.parts.UnitLeaderTrait.REQUIRED_EXPERIENCE)?
+            experience: led(entry, Learning.EXPERIENCE)?
+            token_start, token_len
+        })
+    }
+}
+
+priv fn skill_definition(pointer: u64) -> SkillDefinition needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return NO_SKILL }
+    check_led(pointer, engine.parts.UnitLeaderSkill.VTABLE_RVA)?
+    let skill = the<engine.parts.UnitLeaderSkill>(pointer)
+    SkillDefinition {
+        present: 1
+        valid: led(skill, engine.parts.UnitLeaderSkill.VALID)?
+        level: led(skill, engine.parts.UnitLeaderSkill.LEVEL)?
+        required_experience: led(skill, engine.parts.UnitLeaderSkill.REQUIRED_EXPERIENCE)?
+        category: led(skill, engine.parts.UnitLeaderSkill.CATEGORY)?
+    }
+}
+
+/// The game's skills by the category of the leader, one list each.
+@derive(Copy)
+priv struct SkillDatabase {}
+priv const SkillDatabase.LISTS: u64 = 0xe8
+
+/// The skill above `level`. Past the last one the game gives the first.
+pub fn NavalCommanderInputs.capture_next_skill(level: i32, category: i32) -> SkillDefinition needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if category < 0 || category > 3 { fail engine.memory.Refused { why: "commander skill category invalid" } }
+    let database = led_table(site(NavalCommanderInputs.SKILL_DATABASE_RVA, "commander site withheld")?)?
+    let skills = led_list(database.wrapping_add(SkillDatabase.LISTS + category.to_u64() * engine.memory.List.STRIDE), 8)?
+    if skills.count == 0 { fail engine.memory.Refused { why: "commander skill database bound invalid" } }
+    let next = level.wrapping_add(1)
+    let index: u32 = if next > 0 && next.to_u32() < skills.count { next.to_u32() } else { 0 }
+    skill_definition(led_table(element_or(skills, index, 8, "commander skill index overflow")?)?)?
+}
+
+/// Pushes the modifiers of a skill and their texts. `source` is the skill's number.
+priv fn push_skill_terms(skill: u64, source: u8, mut row: NavalCommanderInputsRow) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let accumulator = skill.wrapping_add(SKILL_ACCUMULATOR)
+    let terms = led_list(accumulator, SkillTerm.STRIDE)?
+    let before: u32 = 0
+    for index in 0..terms.count {
+        let term = the<SkillTerm>(element_or(terms, index, SkillTerm.STRIDE, "commander modifier index overflow")?)
+        let id: u32 = led(term, SkillTerm.KEY)?
+        if id <= before { fail engine.memory.Refused { why: "commander modifier keys invalid" } }
+        before = id
+        let (metadata_flags, category_mask, feature_selector) = commander_metadata(id)?
+        row.modifiers.push(CommanderPortraitModifier { source, id, value: led(term, SkillTerm.VALUE)?, metadata_flags, category_mask, feature_selector })
+    }
+    let header: [u8; 17] = [0; 17]
+    if !engine.memory.read_bytes(accumulator.wrapping_add(TOOLTIPS), mut header) { fail engine.memory.Refused { why: NO_FIELD } }
+    let data = std.bytes.load_u64_le(header, 0)
+    let count = std.bytes.load_u32_le(header, 8)
+    let capacity = std.bytes.load_u32_le(header, 12)
+    if count > capacity { fail engine.memory.Refused { why: "commander tooltip capacity exceeded" } }
+    if data == 0 {
+        if count != 0 { fail engine.memory.Refused { why: "commander live tooltip has null storage" } }
+        return
+    }
+    let span = capacity.to_u64() + header[16].to_u64() + 1
+    if span > std.u32.MAX.to_u64() { fail engine.memory.Refused { why: "commander tooltip span overflow" } }
+    let seen: u32 = 0
+    for bucket in 0..span {
+        let entry = the<Tooltip>(data.wrapping_add(bucket * Tooltip.STRIDE))
+        let distance: u8 = led(entry, Tooltip.DISTANCE)?
+        if distance == 0 { continue }
+        if distance == 255 { fail engine.memory.Refused { why: "commander tooltip premature sentinel" } }
+        if seen == count { fail engine.memory.Refused { why: "commander tooltip occupied count mismatch" } }
+        seen += 1
+        let text_start = row.tooltip_text.len()
+        let text_len = push_led_text(entry.address.wrapping_add(Tooltip.TEXT), mut row.tooltip_text)?
+        row.tooltips.push(CommanderPortraitTooltip { source, bucket: bucket.to_u32(), key: led(entry, Tooltip.KEY)?, text_start, text_len })
+    }
+    if seen != count { fail engine.memory.Refused { why: "commander tooltip occupied count mismatch" } }
+}
+
+/// What the game says of a modifier: flags, the kinds of leaders it is shown for, the feature that it belongs to.
+priv fn commander_metadata(key: u32) -> (u32, u32, u32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = engine.memory.read<u64>(site(engine.world.ModifierDefinition.TABLE_RVA, "commander metadata root withheld")?) ?? 0
+    if table == 0 { fail engine.memory.Refused { why: "commander metadata root unreadable" } }
+    let at = table.wrapping_add((key.to_i32().to_i64() * engine.world.ModifierDefinition.STRIDE.to_i64()).to_u64())
+    let bytes: [u8; 12] = [0; 12]
+    if !engine.memory.read_bytes(at.wrapping_add(engine.world.ModifierDefinition.FLAGS.offset), mut bytes) { fail engine.memory.Refused { why: "commander metadata unreadable" } }
+    (std.bytes.load_u32_le(bytes, 0), std.bytes.load_u32_le(bytes, 4), std.bytes.load_u32_le(bytes, 8))
+}
+
+/// The features that the game asks for and whether it asks for them, 1 if by the function we know.
+pub fn NavalCommanderInputs.capture_modifier_gate() -> (u32, u8) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let callback_at = site(engine.world.ModifierDefinition.ELIGIBILITY_CALLBACK_RVA, "commander modifier callback withheld")?
+    let flags_at = site(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA, "commander modifier flags withheld")?
+    let .Some(callback) = engine.memory.read<u64>(callback_at) else { fail engine.memory.Refused { why: "commander modifier callback unreadable" } }
+    if callback != 0 && exe.sites.at(engine.world.ModifierDefinition.ELIGIBILITY_FLAGS_GETTER_RVA) != .Some(callback) {
+        fail engine.memory.Refused { why: "commander modifier callback unsupported" }
+    }
+    let .Some(flags) = engine.memory.read<u32>(flags_at) else { fail engine.memory.Refused { why: "commander modifier feature flags unreadable" } }
+    (flags, flag(callback != 0))
+}
+
+/// The admiral that a reference names, and nothing for the reference 0.
+pub fn NavalCommanderInputs.capture(handle: u64, mut timed_traits: Vec<engine.army.TimedTrait>) -> NavalCommanderInputsRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let row = NavalCommanderInputsRow {}
+    if handle == 0 { return row }
+    let .Some(pointer) = engine.equipment.ReferenceRegistry.resolve(handle)? else { fail engine.memory.Refused { why: "naval commander reference unresolved" } }
+    check_led(pointer, engine.parts.NavyLeader.VTABLE_RVA)?
+    if leader_handle(pointer)? != handle { fail engine.memory.Refused { why: "naval commander identity mismatch" } }
+    let leader = the<engine.army.UnitLeader>(pointer)
+    row.commander = handle
+    row.country = led(leader, engine.army.UnitLeader.OWNER)?
+    row.category = led(leader, engine.army.UnitLeader.CATEGORY)?
+    row.experience = led(leader, engine.army.UnitLeader.EXPERIENCE)?
+    row.learning_threshold = led_table(site(NavalCommanderInputs.LEARNING_THRESHOLD_RVA, "commander site withheld")?)?.to_i64()
+    let _ = push_led_text(leader.address_of(engine.army.UnitLeader.NAME), mut row.name)?
+    let (features, kind) = NavalCommanderInputs.capture_modifier_gate()?
+    row.modifier_feature_flags = features
+    row.modifier_callback_kind = kind
+    let _ = push_led_text(pointer.wrapping_add(LEADER_DESCRIPTION), mut row.description)?
+    row.presentation = NavalCommanderInputs.capture_presentation(pointer)?
+    for lane in 0u64..5 {
+        let definition = led_table(pointer.wrapping_add(LEADER_SKILLS[lane]))?
+        row.skill_definitions[lane] = skill_definition(definition)?
+        if definition != 0 { push_skill_terms(definition, lane.to_u8(), mut row)? }
+    }
+    row.skills[0] = row.skill_definitions[0].level
+    for lane in 0u64..4 {
+        let level: engine.memory.Field<engine.army.UnitLeader, i32> = engine.memory.Field { offset: LEADER_SKILL_LEVELS[lane] }
+        row.skills[lane + 1] = led(leader, level)?
+    }
+    row.next_skill = NavalCommanderInputs.capture_next_skill(row.skills[0], row.category)?
+    push_traits(pointer, mut row.traits, mut row.trait_text)?
+    let timed = led_list(leader.address_of(engine.army.UnitLeader.TIMED_TRAIT_DATA), engine.army.UnitLeader.TIMED_TRAIT_STRIDE)?
+    row.timed_traits = [timed_traits.len(), timed.count.to_u64()]
+    engine.army.UnitLeader.read_timed_traits(timed) { kept => timed_traits.push(kept) }?
+    push_learning(pointer, mut row.learning_traits, mut row.learning_text)?
+    row
+}
+
+/// The portraits of a character and the names of their pictures.
+priv struct Portraits { entries: Vec<PortraitEntry>, text: Vec<u8> }
+
+priv fn live_portraits(address: u64) -> Portraits needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let listed = led_list(address, Portrait.STRIDE)?
+    let portraits = Portraits { entries: [], text: [] }
+    for index in 0..listed.count {
+        let entry = the<Portrait>(element_or(listed, index, Portrait.STRIDE, "commander portrait address overflow")?)
+        let text_start = portraits.text.len()
+        let text_len = push_led_text(entry.address.wrapping_add(Portrait.TEXT), mut portraits.text)?
+        portraits.entries.push(PortraitEntry { role: led(entry, Portrait.ROLE)?, size: led(entry, Portrait.SIZE)?, is_set: led(entry, Portrait.IS_SET)?, kind: led(entry, Portrait.KIND)?, text_start, text_len })
+    }
+    portraits
+}
+/// The same from a copy that was made before the game began to change them.
+priv fn kept_portraits(image: engine.equipment.HolderImage) -> Portraits fails { engine.memory.Refused } {
+    let entries = image.entries()
+    let .Some(listed) = engine.memory.List.from_header(image.header, Portrait.STRIDE) else { fail engine.memory.Refused { why: "commander array invalid" } }
+    if listed.count.to_u64() != entries.len() { fail engine.memory.Refused { why: "character portrait pre-image incomplete" } }
+    let portraits = Portraits { entries: [], text: [] }
+    for index in 0..entries.len() {
+        let name = image.identity(index)?
+        let head = entries[index].head
+        portraits.entries.push(PortraitEntry {
+            role: std.bytes.load_u32_le(head, 0), size: std.bytes.load_u32_le(head, 4), is_set: head[8], kind: std.bytes.load_u32_le(head, 12)
+            text_start: portraits.text.len(), text_len: name.len()
+        })
+        portraits.text.push_bytes(name)
+    }
+    portraits
+}
+
+/// How the game shows a leader of any kind: as a character with portraits, or with the texts he brought himself.
+pub fn NavalCommanderInputs.capture_presentation(pointer: u64) -> NavalCommanderInputsPresentation needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let _ = leader_handle(pointer)?
+    let row = NavalCommanderInputsPresentation {}
+    row.character = led(the<engine.army.UnitLeader>(pointer), engine.army.UnitLeader.CHARACTER_TYPE)?
+    if row.character != 0 {
+        row.character_state = 1
+        if engine.equipment.ReferenceRegistry.resolve(row.character)? is .Some(character) { read_character(character, mut row)? }
+    }
+    if row.character_state != 2 {
+        for i in 0u64..3 { let _ = push_led_text(pointer.wrapping_add(LEADER_FALLBACK_TEXTS[i]), mut row.fallback_text[i])? }
+    }
+    row
+}
+
+priv fn read_character(pointer: u64, mut row: NavalCommanderInputsPresentation) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_led(pointer, engine.equipment.Character.VTABLE_RVA)?
+    let character = the<engine.equipment.Character>(pointer)
+    if row.character.to_u32() != game.values.native.character.REFERENCE_TYPE { fail engine.memory.Refused { why: "commander portrait character identity mismatch" } }
+    let handle: u64 = led(character, engine.equipment.Character.TYPE)?
+    if handle != row.character { fail engine.memory.Refused { why: "commander portrait character identity mismatch" } }
+    row.character_state = 2
+    row.character_country = led(character, engine.equipment.Character.COUNTRY)?
+    row.character_gender = led(character, CHARACTER_GENDER)?
+    let listed = character.address_of(engine.equipment.Character.PORTRAIT_DATA)
+    let live = try live_portraits(listed)
+    let portraits = engine.equipment.PortraitCache.settled(listed, live) { image => kept_portraits(image)? }?
+    row.portraits = portraits.entries.clone()
+    row.portrait_text = portraits.text.clone()
+    let leader: u64 = led(character, engine.equipment.Character.UNIT_LEADER)?
+    row.character_fallback_leader = led(character, CHARACTER_LEADER_REFERENCE)?
+    if leader != 0 { row.character_role_source = 1 }
+    else if engine.equipment.ReferenceRegistry.resolve(row.character_fallback_leader)? is .Some(named) {
+        leader = named
+        row.character_role_source = 2
+    } else { return }
+    row.character_role_leader = leader_handle(leader)?
+    push_traits(leader, mut row.role_traits, mut row.role_trait_text)?
+}

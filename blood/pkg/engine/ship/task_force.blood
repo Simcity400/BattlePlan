@@ -10,6 +10,12 @@ pub const TaskForce.REPAIR_TARGET: engine.memory.Field<TaskForce, engine.memory.
 pub const TaskForce.SECONDARY_BASE: engine.memory.Field<TaskForce, u64> = engine.memory.Field { offset: 0x10 }
 pub const TaskForce.SECONDARY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29dfae0 }
 pub fn TaskForce.task_fields() -> [(u64, u64); 30] { sys.missing() }
+pub const TaskForce.SHIPS: engine.memory.Field<TaskForce, engine.memory.List> = engine.memory.Field { offset: 0x348 }
+pub const TaskForce.FUEL: engine.memory.Field<TaskForce, i64> = engine.memory.Field { offset: 0x4f8 }
+pub const TaskForce.FUEL_CAPACITY: engine.memory.Field<TaskForce, i64> = engine.memory.Field { offset: 0x500 }
+pub const TaskForce.DOCTRINES: engine.memory.Field<TaskForce, engine.memory.Place> = engine.memory.Field { offset: 0x640 }
+pub const TaskForce.MODIFIER: engine.memory.Field<TaskForce, engine.memory.Place> = engine.memory.Field { offset: 0x658 }
+pub const TaskForce.INFLUENCES: engine.memory.Field<TaskForce, engine.memory.List> = engine.memory.Field { offset: 0x728 }
 pub const TaskForce.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29df900 }
 
 pub struct FleetLeaders { pub carried: u64, pub read: u64 }

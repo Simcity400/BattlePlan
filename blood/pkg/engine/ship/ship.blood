@@ -1,17 +1,41 @@
+/// A ship, as the game holds it.
 namespace engine.ship
 
 @derive(Copy)
 pub struct Ship {}
 
-pub const Ship.ACQUIRED_MANPOWER: engine.memory.Field<Ship, engine.memory.Place> = engine.memory.Field { offset: 0x808 }
-pub const Ship.CARRIER_AIR_BASE: engine.memory.Field<Ship, engine.memory.Place> = engine.memory.Field { offset: 0x730 }
-pub const Ship.EQUIPMENT_POOL: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: 0x40 }
-pub const Ship.FORMATION_FLAGS: engine.memory.Field<Ship, u8> = engine.memory.Field { offset: 0x628 }
 pub const Ship.HANDLE: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: 0x8 }
+pub const Ship.SUNK_CONVOYS: engine.memory.Field<Ship, i32> = engine.memory.Field { offset: 0x3c }
+pub const Ship.EQUIPMENT_POOL: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: 0x40 }
+pub const Ship.SUBUNIT_DEFINITION: engine.memory.Field<Ship, engine.memory.Place> = engine.memory.Field { offset: 0x80 }
+pub const Ship.CLASS_DATABASE_ID: engine.memory.Field<Ship, u32> = engine.memory.Field { offset: 0x88 }
+pub const Ship.DEFINITION_VALID: engine.memory.Field<Ship, u8> = engine.memory.Field { offset: 0x90 }
+pub const Ship.DEFINITION: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: 0x98 }
+pub const Ship.CATEGORY: engine.memory.Field<Ship, u32> = engine.memory.Field { offset: 0xe0 }
+pub const Ship.FALLBACK_SPRITE: engine.memory.Field<Ship, engine.memory.Text> = engine.memory.Field { offset: 0xe8 }
+pub const Ship.DETECTION_BASE: engine.memory.Field<Ship, i64> = engine.memory.Field { offset: 0x1b8 }
+pub const Ship.AIR_DETECTION_BASE: engine.memory.Field<Ship, i64> = engine.memory.Field { offset: 0x1e0 }
+pub const Ship.ANTI_AIR_BASE: engine.memory.Field<Ship, i64> = engine.memory.Field { offset: 0x218 }
+pub const Ship.ESCAPE_SPEED_BASE: engine.memory.Field<Ship, i64> = engine.memory.Field { offset: 0x228 }
+pub const Ship.WEATHER_FACTOR: engine.memory.Field<Ship, i64> = engine.memory.Field { offset: 0x270 }
+pub const Ship.BASE_ORGANISATION: engine.memory.Field<Ship, i64> = engine.memory.Field { offset: 0x300 }
+pub const Ship.MAXIMUM_STRENGTH: engine.memory.Field<Ship, i64> = engine.memory.Field { offset: 0x308 }
 pub const Ship.HANDLE_TYPE: u32 = 51
-pub const Ship.NAME_MEMBER: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: 0x818 }
-pub const Ship.TASK_FORCE: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: 0x728 }
 pub const Ship.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d4888 }
+/// Postern 1.20.2 moved these: read them through `behind_strength`.
+pub const Ship.SUBUNIT_INDEX: engine.memory.Field<Ship, u32> = engine.memory.Field { offset: 0x60c }
+pub const Ship.FORMATION_FLAGS: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: 0x628 }
+pub const Ship.STRENGTH: engine.memory.Field<Ship, i64> = engine.memory.Field { offset: 0x6f8 }
+pub const Ship.ORGANISATION: engine.memory.Field<Ship, i64> = engine.memory.Field { offset: 0x700 }
+pub const Ship.EXPERIENCE: engine.memory.Field<Ship, i64> = engine.memory.Field { offset: 0x708 }
+pub const Ship.TASK_FORCE: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: 0x728 }
+pub const Ship.CARRIER_AIR_BASE: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: 0x730 }
+pub const Ship.MODIFIER: engine.memory.Field<Ship, engine.memory.Place> = engine.memory.Field { offset: 0x740 }
+pub const Ship.ACQUIRED_MANPOWER: engine.memory.Field<Ship, i32> = engine.memory.Field { offset: 0x808 }
+pub const Ship.MODEL_NUMBER: engine.memory.Field<Ship, i32> = engine.memory.Field { offset: 0x810 }
+pub const Ship.NAME_MEMBER: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: 0x818 }
+pub const Ship.EXPERIENCE_OBJECT: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: 0x8f8 }
+pub const Ship.CRITICALS: engine.memory.Field<Ship, engine.memory.List> = engine.memory.Field { offset: 0x918 }
 
 pub struct ModelMemo {}
 
