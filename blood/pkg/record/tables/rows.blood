@@ -10,7 +10,10 @@ pub enum TableRows {
     Ships(Vec<record.tables.domains.naval.ShipRow>)
     StateBuildings(Vec<record.tables.domains.world.BuildingRow>)
     ProvinceBuildings(Vec<record.tables.domains.world.BuildingRow>)
+    DivisionTemplates(Vec<record.tables.base.DivisionTemplateRow>)
     SupplyNodes(Vec<record.tables.domains.land.SupplyNodeRow>)
+    NavalModifierTrees(Vec<record.tables.base.NavalModifierTreeRow>)
+    NavalModifierTreeSamples(Vec<record.tables.base.NavalModifierTreeSampleRow>)
     AirTransferInputs(Vec<record.tables.domains.world.AirTransferInputRow>)
     TagHolders(Vec<record.tables.derived.TagHolderRow>)
     ArmyTotals(Vec<record.tables.derived.ArmyTotalRow>)
@@ -120,7 +123,10 @@ pub fn Table.columns(table: Table) -> Vec<record.rows.Column> {
         .Ships => record.rows.Row.columns<record.tables.domains.naval.ShipRow>()
         .StateBuildings => record.rows.Row.columns<record.tables.domains.world.BuildingRow>()
         .ProvinceBuildings => record.rows.Row.columns<record.tables.domains.world.BuildingRow>()
+        .DivisionTemplates => record.rows.Row.columns<record.tables.base.DivisionTemplateRow>()
         .SupplyNodes => record.rows.Row.columns<record.tables.domains.land.SupplyNodeRow>()
+        .NavalModifierTrees => record.rows.Row.columns<record.tables.base.NavalModifierTreeRow>()
+        .NavalModifierTreeSamples => record.rows.Row.columns<record.tables.base.NavalModifierTreeSampleRow>()
         .AirTransferInputs => record.rows.Row.columns<record.tables.domains.world.AirTransferInputRow>()
         .TagHolders => record.rows.Row.columns<record.tables.derived.TagHolderRow>()
         .ArmyTotals => record.rows.Row.columns<record.tables.derived.ArmyTotalRow>()
@@ -232,7 +238,10 @@ pub fn Table.key_bits(table: Table) -> u64 {
         .Ships => record.rows.Row.key_bits<record.tables.domains.naval.ShipRow>()
         .StateBuildings => record.rows.Row.key_bits<record.tables.domains.world.BuildingRow>()
         .ProvinceBuildings => record.rows.Row.key_bits<record.tables.domains.world.BuildingRow>()
+        .DivisionTemplates => record.rows.Row.key_bits<record.tables.base.DivisionTemplateRow>()
         .SupplyNodes => record.rows.Row.key_bits<record.tables.domains.land.SupplyNodeRow>()
+        .NavalModifierTrees => record.rows.Row.key_bits<record.tables.base.NavalModifierTreeRow>()
+        .NavalModifierTreeSamples => record.rows.Row.key_bits<record.tables.base.NavalModifierTreeSampleRow>()
         .AirTransferInputs => record.rows.Row.key_bits<record.tables.domains.world.AirTransferInputRow>()
         .TagHolders => record.rows.Row.key_bits<record.tables.derived.TagHolderRow>()
         .ArmyTotals => record.rows.Row.key_bits<record.tables.derived.ArmyTotalRow>()
@@ -344,7 +353,10 @@ pub fn TableRows.empty(table: Table) -> TableRows {
         .Ships => .Ships([])
         .StateBuildings => .StateBuildings([])
         .ProvinceBuildings => .ProvinceBuildings([])
+        .DivisionTemplates => .DivisionTemplates([])
         .SupplyNodes => .SupplyNodes([])
+        .NavalModifierTrees => .NavalModifierTrees([])
+        .NavalModifierTreeSamples => .NavalModifierTreeSamples([])
         .AirTransferInputs => .AirTransferInputs([])
         .TagHolders => .TagHolders([])
         .ArmyTotals => .ArmyTotals([])
@@ -456,7 +468,10 @@ pub fn TableRows.table(rows: TableRows) -> Table {
         .Ships(_) => .Ships
         .StateBuildings(_) => .StateBuildings
         .ProvinceBuildings(_) => .ProvinceBuildings
+        .DivisionTemplates(_) => .DivisionTemplates
         .SupplyNodes(_) => .SupplyNodes
+        .NavalModifierTrees(_) => .NavalModifierTrees
+        .NavalModifierTreeSamples(_) => .NavalModifierTreeSamples
         .AirTransferInputs(_) => .AirTransferInputs
         .TagHolders(_) => .TagHolders
         .ArmyTotals(_) => .ArmyTotals
@@ -567,7 +582,10 @@ pub fn TableRows.len(rows: TableRows) -> u64 {
         .Ships(held) => held.len()
         .StateBuildings(held) => held.len()
         .ProvinceBuildings(held) => held.len()
+        .DivisionTemplates(held) => held.len()
         .SupplyNodes(held) => held.len()
+        .NavalModifierTrees(held) => held.len()
+        .NavalModifierTreeSamples(held) => held.len()
         .AirTransferInputs(held) => held.len()
         .TagHolders(held) => held.len()
         .ArmyTotals(held) => held.len()
@@ -679,7 +697,10 @@ pub fn TableRows.check(rows: TableRows) fails { record.Invalid } {
         .Ships(held) => record.rows.check_rows(held)?
         .StateBuildings(held) => record.rows.check_rows(held)?
         .ProvinceBuildings(held) => record.rows.check_rows(held)?
+        .DivisionTemplates(held) => record.rows.check_rows(held)?
         .SupplyNodes(held) => record.rows.check_rows(held)?
+        .NavalModifierTrees(held) => record.rows.check_rows(held)?
+        .NavalModifierTreeSamples(held) => record.rows.check_rows(held)?
         .AirTransferInputs(held) => record.rows.check_rows(held)?
         .TagHolders(held) => record.rows.check_rows(held)?
         .ArmyTotals(held) => record.rows.check_rows(held)?
@@ -791,7 +812,10 @@ pub fn TableRows.round(move rows: TableRows) -> TableRows fails { record.Invalid
         .Ships(held) => .Ships(rounded(move held)?)
         .StateBuildings(held) => .StateBuildings(rounded(move held)?)
         .ProvinceBuildings(held) => .ProvinceBuildings(rounded(move held)?)
+        .DivisionTemplates(held) => .DivisionTemplates(rounded(move held)?)
         .SupplyNodes(held) => .SupplyNodes(rounded(move held)?)
+        .NavalModifierTrees(held) => .NavalModifierTrees(rounded(move held)?)
+        .NavalModifierTreeSamples(held) => .NavalModifierTreeSamples(rounded(move held)?)
         .AirTransferInputs(held) => .AirTransferInputs(rounded(move held)?)
         .TagHolders(held) => .TagHolders(rounded(move held)?)
         .ArmyTotals(held) => .ArmyTotals(rounded(move held)?)
@@ -902,7 +926,10 @@ pub fn TableRows.put(rows: TableRows, mut out: std.bytes.Bytes) fails { record.I
         .Ships(held) => record.rows.put_rows(held, mut out)?
         .StateBuildings(held) => record.rows.put_rows(held, mut out)?
         .ProvinceBuildings(held) => record.rows.put_rows(held, mut out)?
+        .DivisionTemplates(held) => record.rows.put_rows(held, mut out)?
         .SupplyNodes(held) => record.rows.put_rows(held, mut out)?
+        .NavalModifierTrees(held) => record.rows.put_rows(held, mut out)?
+        .NavalModifierTreeSamples(held) => record.rows.put_rows(held, mut out)?
         .AirTransferInputs(held) => record.rows.put_rows(held, mut out)?
         .TagHolders(held) => record.rows.put_rows(held, mut out)?
         .ArmyTotals(held) => record.rows.put_rows(held, mut out)?
@@ -1013,7 +1040,10 @@ pub fn TableRows.take(table: Table, count: u64, bytes: [u8], mut at: u64) -> Tab
         .Ships => .Ships(record.rows.take_rows(count, bytes, mut at)?)
         .StateBuildings => .StateBuildings(record.rows.take_rows(count, bytes, mut at)?)
         .ProvinceBuildings => .ProvinceBuildings(record.rows.take_rows(count, bytes, mut at)?)
+        .DivisionTemplates => .DivisionTemplates(record.rows.take_rows(count, bytes, mut at)?)
         .SupplyNodes => .SupplyNodes(record.rows.take_rows(count, bytes, mut at)?)
+        .NavalModifierTrees => .NavalModifierTrees(record.rows.take_rows(count, bytes, mut at)?)
+        .NavalModifierTreeSamples => .NavalModifierTreeSamples(record.rows.take_rows(count, bytes, mut at)?)
         .AirTransferInputs => .AirTransferInputs(record.rows.take_rows(count, bytes, mut at)?)
         .TagHolders => .TagHolders(record.rows.take_rows(count, bytes, mut at)?)
         .ArmyTotals => .ArmyTotals(record.rows.take_rows(count, bytes, mut at)?)
@@ -1126,7 +1156,10 @@ pub fn TableRows.put_changes_from(rows: TableRows, old: TableRows, mut out: std.
         .Ships(held) => if old is .Ships(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
         .StateBuildings(held) => if old is .StateBuildings(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
         .ProvinceBuildings(held) => if old is .ProvinceBuildings(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .DivisionTemplates(held) => if old is .DivisionTemplates(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
         .SupplyNodes(held) => if old is .SupplyNodes(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .NavalModifierTrees(held) => if old is .NavalModifierTrees(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
+        .NavalModifierTreeSamples(held) => if old is .NavalModifierTreeSamples(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
         .AirTransferInputs(held) => if old is .AirTransferInputs(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
         .TagHolders(held) => if old is .TagHolders(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
         .ArmyTotals(held) => if old is .ArmyTotals(before) { record.rows.put_changes_from(held, before, mut out)? } else { other_table()? }
@@ -1237,7 +1270,10 @@ pub fn TableRows.take_changes_onto(move old: TableRows, bytes: [u8], mut at: u64
         .Ships(held) => .Ships(record.rows.take_changes_onto(move held, bytes, mut at)?)
         .StateBuildings(held) => .StateBuildings(record.rows.take_changes_onto(move held, bytes, mut at)?)
         .ProvinceBuildings(held) => .ProvinceBuildings(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .DivisionTemplates(held) => .DivisionTemplates(record.rows.take_changes_onto(move held, bytes, mut at)?)
         .SupplyNodes(held) => .SupplyNodes(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .NavalModifierTrees(held) => .NavalModifierTrees(record.rows.take_changes_onto(move held, bytes, mut at)?)
+        .NavalModifierTreeSamples(held) => .NavalModifierTreeSamples(record.rows.take_changes_onto(move held, bytes, mut at)?)
         .AirTransferInputs(held) => .AirTransferInputs(record.rows.take_changes_onto(move held, bytes, mut at)?)
         .TagHolders(held) => .TagHolders(record.rows.take_changes_onto(move held, bytes, mut at)?)
         .ArmyTotals(held) => .ArmyTotals(record.rows.take_changes_onto(move held, bytes, mut at)?)
@@ -1349,7 +1385,10 @@ pub fn TableRows.put_cells(rows: TableRows, row: u64, mask: u64, mut cells: reco
         .Ships(held) => cells_of(held, row, mask, mut cells)?
         .StateBuildings(held) => cells_of(held, row, mask, mut cells)?
         .ProvinceBuildings(held) => cells_of(held, row, mask, mut cells)?
+        .DivisionTemplates(held) => cells_of(held, row, mask, mut cells)?
         .SupplyNodes(held) => cells_of(held, row, mask, mut cells)?
+        .NavalModifierTrees(held) => cells_of(held, row, mask, mut cells)?
+        .NavalModifierTreeSamples(held) => cells_of(held, row, mask, mut cells)?
         .AirTransferInputs(held) => cells_of(held, row, mask, mut cells)?
         .TagHolders(held) => cells_of(held, row, mask, mut cells)?
         .ArmyTotals(held) => cells_of(held, row, mask, mut cells)?
@@ -1461,7 +1500,10 @@ pub fn TableRows.push_from_cells(move rows: TableRows, key: uint.U128, mask: u64
         .Ships(held) => .Ships(with_row(move held, key, mask, cells)?)
         .StateBuildings(held) => .StateBuildings(with_row(move held, key, mask, cells)?)
         .ProvinceBuildings(held) => .ProvinceBuildings(with_row(move held, key, mask, cells)?)
+        .DivisionTemplates(held) => .DivisionTemplates(with_row(move held, key, mask, cells)?)
         .SupplyNodes(held) => .SupplyNodes(with_row(move held, key, mask, cells)?)
+        .NavalModifierTrees(held) => .NavalModifierTrees(with_row(move held, key, mask, cells)?)
+        .NavalModifierTreeSamples(held) => .NavalModifierTreeSamples(with_row(move held, key, mask, cells)?)
         .AirTransferInputs(held) => .AirTransferInputs(with_row(move held, key, mask, cells)?)
         .TagHolders(held) => .TagHolders(with_row(move held, key, mask, cells)?)
         .ArmyTotals(held) => .ArmyTotals(with_row(move held, key, mask, cells)?)

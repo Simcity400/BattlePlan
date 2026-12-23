@@ -1,0 +1,70 @@
+/// Division templates and the breakdowns of ships' modifiers.
+namespace record.tables.base
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct DivisionTemplateRow {
+    @record.rows.Row(key_shift: 0) pub template: u64
+    pub owner: u32
+    pub name: Vec<u8>
+    pub unit_type: i32
+    pub name_key: record.rows.Recorded<Vec<u8>>
+}
+
+/// The battalion at a place of the grid. The game counts column by column, in 16 bits.
+@overflow(wrap)
+pub fn TemplateGrid.cell(grid: TemplateGrid, column: i16, row: i16) -> Option<TemplateCell> {
+    let place = grid.rows.to_i16() * column + row
+    if place < 0 || place.to_u64() >= grid.cells.len() { .None } else { .Some(grid.cells[place.to_u64()].clone()) }
+}
+
+/// The battalions that a division is heard and seen by: those of its line, then its support, without empty places.
+pub fn TemplateGrids.ambience_slots(grids: TemplateGrids) -> Vec<TemplateSubunit> {
+    let slots = [slot.clone() for slot in grids.regiments if slot.token != 0]
+    for slot in grids.support { if slot.token != 0 { slots.push(slot.clone()) } }
+    slots
+}
+
+/// Where one modifier of a ship comes from.
+@derive(Eq, record.rows.Value)
+pub struct NavalModifierKeyTree { pub key: u32, pub nodes: Vec<game.values.modifier_breakdown.Node> }
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 104, check: record.tables.base.check_naval_modifier_tree)
+pub struct NavalModifierTreeRow {
+    @record.rows.Row(key_shift: 96) pub kind: u8
+    @record.rows.Row(key_shift: 32) pub owner: u64
+    @record.rows.Row(key_shift: 0) pub sub: u32
+    @record.rows.Row(nested: true) pub trees: Vec<NavalModifierKeyTree>
+}
+
+priv fn check_naval_modifier_tree(row: NavalModifierTreeRow) fails { record.Invalid } { check_naval_trees(row.kind, row.trees)? }
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 120, check: record.tables.base.check_naval_modifier_tree_sample)
+pub struct NavalModifierTreeSampleRow {
+    @record.rows.Row(key_shift: 56) pub combat: u64
+    @record.rows.Row(key_shift: 48) pub side: u8
+    @record.rows.Row(key_shift: 16) pub battle_slot: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u16
+    pub scope: u8
+    pub kind: u8
+    pub owner: u64
+    pub sub: u32
+    @record.rows.Row(nested: true) pub trees: Vec<NavalModifierKeyTree>
+}
+
+priv fn check_naval_modifier_tree_sample(row: NavalModifierTreeSampleRow) fails { record.Invalid } {
+    if row.side > 1 { fail record.Invalid { why: "invalid naval tree sample side" } }
+    check_naval_trees(row.kind, row.trees)?
+}
+
+/// The source is known, and its modifiers rise, each with a whole tree.
+priv fn check_naval_trees(kind: u8, trees: [NavalModifierKeyTree]) fails { record.Invalid } {
+    if game.values.naval_modifier_trees.Kind.from_u8(kind) is .None { fail record.Invalid { why: "unknown naval modifier source kind" } }
+    for i in 0..trees.len() {
+        if i != 0 && trees[i - 1].key >= trees[i].key { fail record.Invalid { why: "naval modifier tree keys are not ascending" } }
+        if trees[i].nodes.is_empty() { fail record.Invalid { why: "naval modifier key tree is empty" } }
+        check_tree(trees[i].nodes)?
+    }
+}
