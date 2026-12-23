@@ -593,7 +593,7 @@ static void look_only() {
     r.inject();
     check(!r.wait_ready(20000) && r.wait_gone(), "asked only to look, it leaves by itself");
     std::string why = r.file(L"bin\\collector.error.txt"), progress = r.file(L"progress"), clock = " clock " + std::to_string(game_world.hour) + "\n";
-    check(has(why, "looked on only, as asked: 0 of " + std::to_string(HOOKS) + " sites are not as expected"), "every site is as expected: %s", why.c_str());
+    check(has(why, ("looked on only, as asked: 0 of " + std::to_string(HOOKS) + " sites are not as expected").c_str()), "every site is as expected: %s", why.c_str());
     size_t readings = 0;
     for (size_t at = progress.find(clock); at != std::string::npos; at = progress.find(clock, at + 1)) readings++;
     check(readings == 5 && has(progress, " look hourly 0x") && !has(progress, " install "), "it read the clock %zu times, and no hook was made", readings);
