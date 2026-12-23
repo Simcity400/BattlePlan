@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dashboard_live::live::{Ask, Counts, Generation, Live, OnReader, Refusal};
 use dataset::{Instance, Registration, State};
@@ -33,6 +33,7 @@ pub struct RowCounts {
 #[derive(Default)]
 struct Declared {
     fields: Fields,
+    found: Fields,
     counts: RowCounts,
 }
 
@@ -74,15 +75,15 @@ impl Handle {
     }
 
     pub(crate) fn at<'h>(&'h self, hours: &[i32], start: impl IntoIterator<Item = (TableId, u64)>) -> Rows<'h> {
-        let mut rows = Rows { handle: self, frames: hours.iter().map(|&hour| (hour, None)).collect(), needed: Fields::new(), found: Fields::new() };
-        start.into_iter().for_each(|(table, fields)| need(&mut rows.needed, table, fields));
-        rows
+        let mut needed = self.declared().found.clone();
+        start.into_iter().for_each(|(table, fields)| need(&mut needed, table, fields));
+        Rows { handle: self, frames: hours.iter().map(|&hour| (hour, None)).collect(), needed }
     }
 
     fn rows(&self, asked: &[(i32, Vec<(TableId, u64)>)]) -> Vec<Result<DecodedFrame, Missing>> {
         let (reader, line) = (self.on.reader(), self.on.line());
         {
-            let mut declared = self.declared.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut declared = self.declared();
             let before = declared.fields.clone();
             for &(table, fields) in asked.iter().flat_map(|(_, tables)| tables) {
                 need(&mut declared.fields, table, fields);
@@ -123,8 +124,12 @@ impl Handle {
             .collect()
     }
 
+    fn declared(&self) -> MutexGuard<'_, Declared> {
+        self.declared.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub fn row_counts(&self) -> RowCounts {
-        self.declared.lock().unwrap_or_else(PoisonError::into_inner).counts
+        self.declared().counts
     }
 
     pub fn facts(&self) -> &dataset::Facts {
@@ -144,7 +149,6 @@ pub(crate) struct Rows<'h> {
     handle: &'h Handle,
     frames: Vec<(i32, Option<DecodedFrame>)>,
     needed: Fields,
-    found: Fields,
 }
 
 impl Rows<'_> {
@@ -169,7 +173,7 @@ impl Rows<'_> {
                 }
                 for (table, fields) in missed {
                     need(&mut self.needed, table, fields);
-                    need(&mut self.found, table, fields);
+                    need(&mut self.handle.declared().found, table, fields);
                 }
             }
         }
@@ -177,10 +181,6 @@ impl Rows<'_> {
 
     pub(crate) fn look_once<T>(&mut self, look: impl FnMut(&DecodedFrame) -> T) -> Result<T, Missing> {
         self.look(look).pop().unwrap_or_else(|| Err(Missing::Refused(NOT_FINISHED.to_owned())))
-    }
-
-    pub(crate) fn found(&self) -> impl Iterator<Item = (TableId, u64)> + '_ {
-        self.found.iter().map(|(&table, &fields)| (table, fields))
     }
 
     fn fetch(&mut self, open: &[usize]) -> Vec<(usize, Missing)> {

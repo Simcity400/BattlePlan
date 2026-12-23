@@ -382,7 +382,7 @@ fn page(handle: &Handle, owner: Option<&Kept>, head: Shown, subject: &ProjectSub
     let content = content.as_deref().map_err(String::as_str);
     let mut now = handle.at(&[hour], whole(&WINDOW).chain(CORE));
     let first = now.look_once(|frame| first(frame, names, content, subject))?;
-    let other = first.as_ref().map(|first| Other { outputs: outputs(handle, now.found(), content, first, subject.slot), visible: visible(handle, content, &first.templated, subject.slot, hour) });
+    let other = first.as_ref().map(|first| Other { outputs: outputs(handle, content, first, subject.slot), visible: visible(handle, content, &first.templated, subject.slot, hour) });
     now.look_once(|frame| {
         let mut shown = head.clone();
         dossier(&mut shown, frame, names, content, first.as_ref().zip(other.as_ref()), subject);
@@ -482,7 +482,7 @@ fn attempts<'c>(frame: &DecodedFrame, names: &dataset::Names, listing: &[&Projec
         .collect()
 }
 
-fn outputs(handle: &Handle, found: impl Iterator<Item = (TableId, u64)>, content: Result<&Text, &str>, first: &First<'_>, slot: u32) -> Vec<Result<Iteration, String>> {
+fn outputs(handle: &Handle, content: Result<&Text, &str>, first: &First<'_>, slot: u32) -> Vec<Result<Iteration, String>> {
     let attempts = first.attempts.as_deref().unwrap_or_default();
     let mut out: Vec<Result<Iteration, String>> = attempts.iter().map(|attempt| Err(attempt.chosen.as_ref().err().cloned().unwrap_or_else(|| content.err().unwrap_or(NO_ROW).to_owned()))).collect();
     let Ok(content) = content else { return out };
@@ -492,7 +492,7 @@ fn outputs(handle: &Handle, found: impl Iterator<Item = (TableId, u64)>, content
     hours.dedup();
     let listing: Vec<&ProjectHistoryRow> = first.listing.iter().collect();
     let project = &first.project;
-    let read = handle.at(&hours, whole(&CHOICE).chain(CORE).chain(found)).look(|then| {
+    let read = handle.at(&hours, whole(&CHOICE).chain(CORE)).look(|then| {
         asked
             .iter()
             .filter(|(_, row, _)| row.date == then.hour)
