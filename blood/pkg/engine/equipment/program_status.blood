@@ -12,7 +12,7 @@ pub const ProgramStatus.PROGRAMS: engine.memory.Field<ProgramStatus, engine.memo
 pub const ProgramStatus.BREAKTHROUGH: engine.memory.Field<ProgramStatus, engine.memory.Place> = engine.memory.Field { offset: 0x50 }
 /// So many countries fit into one call of `ProgramStatus.read_batch`.
 pub const ProgramStatus.BATCH: u64 = 64
-priv const ProgramStatus.BLOCK: engine.memory.Shape<ProgramStatus> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 0x68 }])
+const ProgramStatus.BLOCK: engine.memory.Shape<ProgramStatus> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 0x68 }])
 
 /// A country with the start of its project status. `block` is missing where only the head could be read.
 @derive(Copy)

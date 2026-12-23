@@ -340,8 +340,10 @@ test "a kept portrait needs the same character, place, list, revision and scope"
 test "an image of portraits gives only what lies in its text" {
     let image = HolderImage.new([0; 16], [EntryImage { head: [0; 16], text: [1, 2] }, EntryImage { head: [0; 16], text: [2, 2] }, EntryImage { head: [0; 16], text: [std.u64.MAX, 1] }], [7, 8, 9])
     assert image.identity(0)? == [8u8, 9]
-    assert is_refused(try image.identity(1).len(), "character portrait pre-image outside its text") && is_refused(try image.identity(2).len(), "character portrait pre-image outside its text")
-    assert is_refused(try image.identity(3).len(), "character portrait pre-image entry outside its holder")
+    for (index, why) in [(1u64, "character portrait pre-image outside its text"), (2, "character portrait pre-image outside its text"), (3, "character portrait pre-image entry outside its holder")] {
+        let length = try { image.identity(index)?.len() }
+        assert is_refused(length, why)
+    }
 }
 
 test "a census is unchanged only after a whole pass over the same state" {

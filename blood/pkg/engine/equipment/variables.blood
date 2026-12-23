@@ -5,16 +5,16 @@ namespace engine.equipment
 @derive(Copy)
 pub struct Variables {}
 
-priv const Variables.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2853318 }
-priv const Variables.EMPTY_STORAGE_RVA: exe.Rva = exe.Rva { at: 0x30fd1a0 }
+const Variables.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2853318 }
+const Variables.EMPTY_STORAGE_RVA: exe.Rva = exe.Rva { at: 0x30fd1a0 }
 pub const Variables.SEED: engine.memory.Field<Variables, u32> = engine.memory.Field { offset: 0x8 }
-priv const Variables.STORAGE: engine.memory.Field<Variables, engine.memory.Place> = engine.memory.Field { offset: 0x18 }
+const Variables.STORAGE: engine.memory.Field<Variables, engine.memory.Place> = engine.memory.Field { offset: 0x18 }
 /// So many bytes from `STORAGE` on describe the table: where it lies, how many entries, the mask, the tail.
 pub const Variables.HEADER: u64 = 17
 /// So many stores are looked at together.
 pub const Variables.HEAD_BATCH: u64 = 64
 
-priv const Variables.HEADS: engine.memory.Shape<Variables> = engine.memory.Shape.new([
+const Variables.HEADS: engine.memory.Shape<Variables> = engine.memory.Shape.new([
     engine.memory.Part { from: 0, length: 8 }
     engine.memory.Part { from: 0x18, length: 17 }
     engine.memory.Part { from: 0x8, length: 4 }

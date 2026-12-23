@@ -5,10 +5,10 @@ namespace engine.equipment
 pub struct CharacterTemplate {}
 
 pub const CharacterTemplate.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a374d8 }
-priv const CharacterTemplate.TAG: engine.memory.Field<CharacterTemplate, u32> = engine.memory.Field { offset: 0x08 }
-priv const CharacterTemplate.SOURCE_FILE: engine.memory.Field<CharacterTemplate, engine.memory.Text> = engine.memory.Field { offset: 0x18 }
-priv const CharacterTemplate.SOURCE_LINE: engine.memory.Field<CharacterTemplate, i32> = engine.memory.Field { offset: 0x38 }
-priv const CharacterTemplate.GENERATED: engine.memory.Field<CharacterTemplate, u8> = engine.memory.Field { offset: 0x240 }
+const CharacterTemplate.TAG: engine.memory.Field<CharacterTemplate, u32> = engine.memory.Field { offset: 0x08 }
+const CharacterTemplate.SOURCE_FILE: engine.memory.Field<CharacterTemplate, engine.memory.Text> = engine.memory.Field { offset: 0x18 }
+const CharacterTemplate.SOURCE_LINE: engine.memory.Field<CharacterTemplate, i32> = engine.memory.Field { offset: 0x38 }
+const CharacterTemplate.GENERATED: engine.memory.Field<CharacterTemplate, u8> = engine.memory.Field { offset: 0x240 }
 
 @derive(Copy, Eq, Default)
 pub struct CharacterTemplateIdentity { pub tag: u32 = 0, pub line: i32 = 0, pub generated: u8 = 0 }
