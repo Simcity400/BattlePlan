@@ -4,34 +4,30 @@ namespace engine.equipment
 @derive(Copy)
 pub struct EquipmentVariantDesign {}
 
-/// Fields of the design that others read too. All of them lie behind the strength: read them through `exe.sites.after_strength`.
-pub const EquipmentVariantDesign.TERRAIN_ATTRITION: engine.memory.Field<EquipmentVariantDesign, u64> = engine.memory.Field { offset: 0x3a0 }
-pub const EquipmentVariantDesign.PARENT: engine.memory.Field<EquipmentVariantDesign, u64> = engine.memory.Field { offset: 0x3f8 }
-pub const EquipmentVariantDesign.DIVISION_NAMES_GROUP: engine.memory.Field<EquipmentVariantDesign, u64> = engine.memory.Field { offset: 0x480 }
-pub const EquipmentVariantDesign.DESIGN_TEAM_TRAITS: engine.memory.Field<EquipmentVariantDesign, i32> = engine.memory.Field { offset: 0x4b0 }
+/// Fields of the design that others read too.
+pub const EquipmentVariantDesign.TERRAIN_ATTRITION: engine.memory.Moved<EquipmentVariant, engine.memory.List> = engine.memory.Moved { original: 0x3a0 }
+pub const EquipmentVariantDesign.PARENT: engine.memory.Moved<EquipmentVariant, u64> = engine.memory.Moved { original: 0x3f8 }
+pub const EquipmentVariantDesign.DIVISION_NAMES_GROUP: engine.memory.Moved<EquipmentVariant, u64> = engine.memory.Moved { original: 0x480 }
+pub const EquipmentVariantDesign.DESIGN_TEAM_TRAITS: engine.memory.Moved<EquipmentVariant, i32> = engine.memory.Moved { original: 0x4b0 }
 
-priv const MISSION_GROUPS: engine.memory.Field<EquipmentVariant, engine.memory.List> = engine.memory.Field { offset: 0x370 }
-priv const MODULE_MISSION_EXCLUSIONS: engine.memory.Field<EquipmentVariant, engine.memory.List> = engine.memory.Field { offset: 0x388 }
-priv const TERRAIN_ATTRITION: engine.memory.Field<EquipmentVariant, engine.memory.List> = engine.memory.Field { offset: 0x3a0 }
-priv const NICHES: engine.memory.Field<EquipmentVariant, engine.memory.List> = engine.memory.Field { offset: 0x3b8 }
-priv const BUILD_COST: engine.memory.Field<EquipmentVariant, i64> = engine.memory.Field { offset: 0x3d0 }
-priv const BUILD_RESOURCES: engine.memory.Field<EquipmentVariant, engine.memory.List> = engine.memory.Field { offset: 0x3d8 }
-priv const PARENT: engine.memory.Field<EquipmentVariant, u64> = engine.memory.Field { offset: 0x3f8 }
-priv const MODULE_PRIORITY_SUM: engine.memory.Field<EquipmentVariant, i32> = engine.memory.Field { offset: 0x418 }
-priv const MAX_VERSION: engine.memory.Field<EquipmentVariant, u8> = engine.memory.Field { offset: 0x41d }
-priv const IS_FRAME: engine.memory.Field<EquipmentVariant, u8> = engine.memory.Field { offset: 0x41e }
-priv const MANPOWER: engine.memory.Field<EquipmentVariant, i32> = engine.memory.Field { offset: 0x420 }
-priv const AUTO_UPGRADED: engine.memory.Field<EquipmentVariant, u8> = engine.memory.Field { offset: 0x425 }
-priv const HIGHLIGHT: engine.memory.Field<EquipmentVariant, u8> = engine.memory.Field { offset: 0x426 }
-priv const CAN_UPGRADE_TYPE: engine.memory.Field<EquipmentVariant, u8> = engine.memory.Field { offset: 0x427 }
-priv const CAN_UPGRADE_VARIANT: engine.memory.Field<EquipmentVariant, u8> = engine.memory.Field { offset: 0x428 }
-priv const CAN_UPGRADE_MODULES: engine.memory.Field<EquipmentVariant, u8> = engine.memory.Field { offset: 0x429 }
-priv const PENDING_PARENT_VERSION: engine.memory.Field<EquipmentVariant, i16> = engine.memory.Field { offset: 0x42a }
-priv const ROLE_ICON_INDEX: engine.memory.Field<EquipmentVariant, i32> = engine.memory.Field { offset: 0x42c }
-priv const DIVISION_NAMES_GROUP: engine.memory.Field<EquipmentVariant, u64> = engine.memory.Field { offset: 0x480 }
-priv const DESIGN_TEAM: engine.memory.Field<EquipmentVariant, u64> = engine.memory.Field { offset: 0x488 }
-priv const DESIGN_TEAM_BONUS: engine.memory.Field<EquipmentVariant, engine.memory.List> = engine.memory.Field { offset: 0x498 }
-priv const DESIGN_TEAM_TRAITS: engine.memory.Field<EquipmentVariant, i32> = engine.memory.Field { offset: 0x4b0 }
+priv const MISSION_GROUPS: engine.memory.Moved<EquipmentVariant, engine.memory.List> = engine.memory.Moved { original: 0x370 }
+priv const MODULE_MISSION_EXCLUSIONS: engine.memory.Moved<EquipmentVariant, engine.memory.List> = engine.memory.Moved { original: 0x388 }
+priv const NICHES: engine.memory.Moved<EquipmentVariant, engine.memory.List> = engine.memory.Moved { original: 0x3b8 }
+priv const BUILD_COST: engine.memory.Moved<EquipmentVariant, i64> = engine.memory.Moved { original: 0x3d0 }
+priv const BUILD_RESOURCES: engine.memory.Moved<EquipmentVariant, engine.memory.List> = engine.memory.Moved { original: 0x3d8 }
+priv const MODULE_PRIORITY_SUM: engine.memory.Moved<EquipmentVariant, i32> = engine.memory.Moved { original: 0x418 }
+priv const MAX_VERSION: engine.memory.Moved<EquipmentVariant, u8> = engine.memory.Moved { original: 0x41d }
+priv const IS_FRAME: engine.memory.Moved<EquipmentVariant, u8> = engine.memory.Moved { original: 0x41e }
+priv const MANPOWER: engine.memory.Moved<EquipmentVariant, i32> = engine.memory.Moved { original: 0x420 }
+priv const AUTO_UPGRADED: engine.memory.Moved<EquipmentVariant, u8> = engine.memory.Moved { original: 0x425 }
+priv const HIGHLIGHT: engine.memory.Moved<EquipmentVariant, u8> = engine.memory.Moved { original: 0x426 }
+priv const CAN_UPGRADE_TYPE: engine.memory.Moved<EquipmentVariant, u8> = engine.memory.Moved { original: 0x427 }
+priv const CAN_UPGRADE_VARIANT: engine.memory.Moved<EquipmentVariant, u8> = engine.memory.Moved { original: 0x428 }
+priv const CAN_UPGRADE_MODULES: engine.memory.Moved<EquipmentVariant, u8> = engine.memory.Moved { original: 0x429 }
+priv const PENDING_PARENT_VERSION: engine.memory.Moved<EquipmentVariant, i16> = engine.memory.Moved { original: 0x42a }
+priv const ROLE_ICON_INDEX: engine.memory.Moved<EquipmentVariant, i32> = engine.memory.Moved { original: 0x42c }
+priv const DESIGN_TEAM: engine.memory.Moved<EquipmentVariant, u64> = engine.memory.Moved { original: 0x488 }
+priv const DESIGN_TEAM_BONUS: engine.memory.Moved<EquipmentVariant, engine.memory.List> = engine.memory.Moved { original: 0x498 }
 
 /// Everything of a design that its inner state is made from. `STATS` has one figure more in Postern 1.20.2.
 priv const DESIGN_PARTS: [engine.memory.Part; 7] = [
@@ -43,17 +39,13 @@ priv const DESIGN_PARTS: [engine.memory.Part; 7] = [
     engine.memory.Part { from: 0x425, length: 11 }
     engine.memory.Part { from: 0x480, length: 52 }
 ]
-struct DesignShape { original: engine.memory.Shape<EquipmentVariant>, updated: engine.memory.Shape<EquipmentVariant> }
-priv const DESIGN_SHAPE: DesignShape = design_shape()
-priv fn design_shape() -> DesignShape {
+const DESIGN_SHAPE: engine.memory.MovedShape<EquipmentVariant> = design_shape()
+priv fn design_shape() -> engine.memory.MovedShape<EquipmentVariant> {
     let original = DESIGN_PARTS.to_vec()
-    original.push(engine.memory.Part { from: 0x100, length: 78 * 8 })
-    let updated = behind(DESIGN_PARTS, 0x2f0)
-    updated.push(engine.memory.Part { from: 0x100, length: 79 * 8 })
-    DesignShape { original: engine.memory.Shape.new(original), updated: engine.memory.Shape.new(updated) }
-}
-fn DesignShape.current(shape: DesignShape) -> view engine.memory.Shape<EquipmentVariant> from { shape } needs { exe.sites.Sites } {
-    if exe.sites.Sites.is_postern_1_20_2() { shape.updated } else { shape.original }
+    let postern: Vec<engine.memory.Part> = [if part.from >= 0x2f0 { engine.memory.Part { from: part.from + 8, length: part.length } } else { part } for part in DESIGN_PARTS]
+    original.push(engine.memory.Part { from: EquipmentVariant.STATS.offset, length: 78 * 8 })
+    postern.push(engine.memory.Part { from: EquipmentVariant.STATS.offset, length: 79 * 8 })
+    engine.memory.MovedShape.both(engine.memory.Shape.new(original), engine.memory.Shape.new(postern))
 }
 
 /// The objects a design hangs on: its bonus sources, and the owner with his production status when it has named bonuses.
@@ -68,6 +60,7 @@ const BonusSource.TRAIT_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2867878 }
 const BonusSource.STATS: engine.memory.Field<BonusSource, engine.memory.List> = engine.memory.Field { offset: 0x40 }
 const BonusSource.TERRAIN: engine.memory.Field<BonusSource, engine.memory.List> = engine.memory.Field { offset: 0x58 }
 const BonusSource.IDEA: engine.memory.Field<BonusSource, u64> = engine.memory.Field { offset: 0x78 }
+priv const TRAIT_BONUS_SIZE: u64 = 0xa0
 const BonusSource.TRAIT_NAME: engine.memory.Field<BonusSource, engine.memory.Text> = engine.memory.Field { offset: 0x80 }
 @derive(Copy)
 struct NamedBonus {}
@@ -102,19 +95,19 @@ priv fn check_design_table(object: u64, table: exe.Rva, other: str) needs { engi
 /// A design whose fields were copied ahead.
 priv struct HeldDesign { rows: view engine.memory.Gathered<EquipmentVariant>, row: u64 }
 
-priv fn HeldDesign.field<T: engine.memory.Raw>(design: HeldDesign, field: engine.memory.Field<EquipmentVariant, T>) -> T needs { exe.sites.Sites } fails { engine.memory.Refused } { need(design.rows.get(design.row, moved(field)), FIELD_LOST)? }
+priv fn HeldDesign.field<T: engine.memory.Raw>(design: HeldDesign, field: engine.memory.Moved<EquipmentVariant, T>) -> T needs { exe.sites.Sites } fails { engine.memory.Refused } { need(design.rows.get(design.row, field.now()), FIELD_LOST)? }
 priv fn HeldDesign.list(design: HeldDesign, offset: u64, stride: u64) -> engine.memory.List fails { engine.memory.Refused } {
     need(engine.memory.List.from_header(need(design.rows.bytes(design.row, offset, engine.memory.List.HEADER), LIST_LOST)?, stride), LIST_LOST)?
 }
-priv fn HeldDesign.late_list(design: HeldDesign, field: engine.memory.Field<EquipmentVariant, engine.memory.List>, stride: u64) -> engine.memory.List needs { exe.sites.Sites } fails { engine.memory.Refused } { design.list(moved(field).offset, stride)? }
+priv fn HeldDesign.late_list(design: HeldDesign, field: engine.memory.Moved<EquipmentVariant, engine.memory.List>, stride: u64) -> engine.memory.List needs { exe.sites.Sites } fails { engine.memory.Refused } { design.list(field.now().offset, stride)? }
 
 /// The state, the industrial organisation behind it if there is one, and the objects it hangs on. `row` is the design's
 /// row in `rows`.
 priv fn read_design(variant: u64, rows: engine.memory.Gathered<EquipmentVariant>, row: u64, mut references: ScopedResolver) -> (game.values.equipment.VariantDesignState<game.values.equipment.VariantBonusSource>, Option<u64>, DesignSourceLinks) needs { engine.memory.Game } fails { engine.memory.Refused } {
     if !rows.is_whole(row) { return refuse("variant design fields unreadable")? }
     let design = HeldDesign { rows, row }
-    let parent = design.field(PARENT)?
-    let group = design.field(DIVISION_NAMES_GROUP)?
+    let parent = design.field(EquipmentVariantDesign.PARENT)?
+    let group = design.field(EquipmentVariantDesign.DIVISION_NAMES_GROUP)?
     let design_team = design.field(DESIGN_TEAM)?
     let parent_id: Option<u64> = if parent == 0 { .None } else { .Some(EquipmentVariantIdentity.identity(parent)?) }
     let names: Option<Vec<u8>> = .None
@@ -123,7 +116,7 @@ priv fn read_design(variant: u64, rows: engine.memory.Gathered<EquipmentVariant>
         names = .Some(design_text(engine.memory.Object<engine.army.NameGroup> { address: group }, engine.army.NameGroupMember.GROUP_KEY)?)
     }
     let exclusions = module_exclusions(design.late_list(MODULE_MISSION_EXCLUSIONS, 16)?)?
-    let terrain = design_amounts(design.late_list(TERRAIN_ATTRITION, 8)?, "variant design array entry unreadable")?
+    let terrain = design_amounts(design.late_list(EquipmentVariantDesign.TERRAIN_ATTRITION, 8)?, "variant design array entry unreadable")?
     let niches: Vec<u32> = []
     design.late_list(NICHES, 4)?.push_numbers(mut niches, "variant design array entry unreadable")?
     let resources = stat_entries(design.late_list(BUILD_RESOURCES, 16)?, .Resource)?
@@ -135,13 +128,13 @@ priv fn read_design(variant: u64, rows: engine.memory.Gathered<EquipmentVariant>
     let direct: Vec<u64> = []
     let bonus_sources: Vec<game.values.equipment.VariantBonusSource> = []
     design.list(EquipmentVariant.BONUS_SOURCES.offset, 8)?.pointers("variant bonus source unreadable") { _ordinal, pointer =>
-        let source = read_bonus_source(pointer)?
+        let source = EquipmentVariantDesign.read_bonus_source(pointer)?
         direct.push(pointer)
         bonus_sources.push(move source)
     }?
     let named_sources: Vec<game.values.equipment.VariantBonusSource> = []
     let provider = visit_named_sources(variant) { pointer, owner, handle =>
-        let source = read_named_source(pointer, owner, handle)?
+        let source = EquipmentVariantDesign.read_named_bonus_source(pointer, owner, handle)?
         named_sources.push(move source)
     }?
     let missions: Vec<game.values.equipment.VariantMissionStats> = []
@@ -173,7 +166,7 @@ priv fn read_design(variant: u64, rows: engine.memory.Gathered<EquipmentVariant>
         build_resources: move resources
         design_team
         design_team_serialized: organisation.is_some()
-        design_team_traits: design.field(DESIGN_TEAM_TRAITS)?
+        design_team_traits: design.field(EquipmentVariantDesign.DESIGN_TEAM_TRAITS)?
         design_team_bonus: move team_bonus
         named_bonuses: move named
         bonus_sources: move bonus_sources
@@ -240,8 +233,16 @@ priv fn module_exclusions(list: engine.memory.List) -> Vec<game.values.equipment
     exclusions
 }
 
+/// How many bytes such a bonus has, by its method table.
+pub fn EquipmentVariantDesign.bonus_source_size(pointer: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = need(engine.memory.read<u64>(pointer), FIELD_LOST)?
+    if table == need(exe.sites.at(BonusSource.SPECIFIC_VTABLE_RVA), DESIGN_LOST)? { return BonusSource.IDEA.offset }
+    if table == need(exe.sites.at(BonusSource.TRAIT_VTABLE_RVA), DESIGN_LOST)? { return TRAIT_BONUS_SIZE }
+    refuse("variant bonus source identity mismatch")?
+}
+
 /// A bonus of an idea, which has no name of its own, or of a trait.
-priv fn read_bonus_source(pointer: u64) -> game.values.equipment.VariantBonusSource needs { engine.memory.Game } fails { engine.memory.Refused } {
+pub fn EquipmentVariantDesign.read_bonus_source(pointer: u64) -> game.values.equipment.VariantBonusSource needs { engine.memory.Game } fails { engine.memory.Refused } {
     let bonus: engine.memory.Object<BonusSource> = engine.memory.Object { address: pointer }
     let table = need(engine.memory.read<u64>(pointer), FIELD_LOST)?
     let is_trait = table != need(exe.sites.at(BonusSource.SPECIFIC_VTABLE_RVA), DESIGN_LOST)?
@@ -263,7 +264,8 @@ priv fn read_bonus_source(pointer: u64) -> game.values.equipment.VariantBonusSou
     game.values.equipment.VariantBonusSource { named: .None, idea: move idea, idea_token, stats: move stats, terrain_attrition: move terrain, trait_name: move trait_name }
 }
 
-priv fn read_named_source(pointer: u64, owner: u32, handle: u32) -> game.values.equipment.VariantBonusSource needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// A bonus that a country has a name for.
+pub fn EquipmentVariantDesign.read_named_bonus_source(pointer: u64, owner: u32, handle: u32) -> game.values.equipment.VariantBonusSource needs { engine.memory.Game } fails { engine.memory.Refused } {
     let bonus: engine.memory.Object<NamedBonus> = engine.memory.Object { address: pointer }
     let name = design_text(bonus, NamedBonus.NAME)?
     let description = design_text(bonus, NamedBonus.DESCRIPTION)?

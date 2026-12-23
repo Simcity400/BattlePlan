@@ -140,10 +140,10 @@ priv const BUILDING_SHAPE: engine.memory.Shape<engine.world.Building> = engine.m
 priv const LEVEL_SHAPE: engine.memory.Shape<engine.world.Building> = engine.memory.Shape.new([engine.world.Building.LEVEL.part()])
 priv const TEMPLATE_SHAPE: engine.memory.Shape<engine.parts.BuildingTemplate> = engine.memory.Shape.new([
     engine.memory.Part { from: 0, length: 8 }
-    engine.memory.Part { from: 0x2f8, length: 4 }
-    engine.memory.Part { from: 0x2fc, length: 4 }
-    engine.memory.Part { from: 0x300, length: 4 }
-    engine.memory.Part { from: 0x30c, length: 4 }
+    engine.parts.BuildingTemplate.WAR_OVERVIEW_PRODUCTION[0].part()
+    engine.parts.BuildingTemplate.WAR_OVERVIEW_PRODUCTION[1].part()
+    engine.parts.BuildingTemplate.WAR_OVERVIEW_PRODUCTION[2].part()
+    engine.parts.BuildingTemplate.WAR_OVERVIEW_PRODUCTION[3].part()
 ])
 
 priv fn war_field<Of, T: engine.memory.Raw>(object: engine.memory.Object<Of>, field: engine.memory.Field<Of, T>) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } { object.expect(field, "war factory field unreadable or address overflow")? }
@@ -214,10 +214,7 @@ priv fn learn_templates(kinds: [u64], mut templates: WarFactoryTemplates) needs 
     for i in 0..rows.len() {
         if rows.get(i, table) != .Some(need(exe.sites.at(engine.parts.BuildingTemplate.VTABLE_RVA), "war factory template vtable address overflow")?) { return refuse("war factory vtable mismatch")? }
         let sum: i32 = 0
-        for offset in engine.parts.BuildingTemplate.WAR_OVERVIEW_PRODUCTION {
-            let field: engine.memory.Field<engine.parts.BuildingTemplate, i32> = engine.memory.Field { offset }
-            sum = sum.wrapping_add(rows.get(i, field) ?? 0)
-        }
+        for field in engine.parts.BuildingTemplate.WAR_OVERVIEW_PRODUCTION { sum = sum.wrapping_add(rows.get(i, field) ?? 0) }
         templates.counted.insert(rows.object(i).address, sum > 0)
     }
 }

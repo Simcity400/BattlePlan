@@ -16,11 +16,11 @@ pub struct HullVariantInputs {
 }
 
 priv const HULL_MODULE_COUNT: engine.memory.Field<engine.equipment.EquipmentVariant, i32> = engine.memory.Field { offset: 0xc4 }
-priv const HULL_UPGRADE_LEVELS: engine.memory.Field<engine.equipment.EquipmentVariant, i32> = engine.memory.Field { offset: 0x414 }
-priv const HULL_MODULE_PRIORITIES: engine.memory.Field<engine.equipment.EquipmentVariant, i32> = engine.memory.Field { offset: 0x418 }
-priv const HULL_ORGANISATION: engine.memory.Field<engine.equipment.EquipmentVariant, i32> = engine.memory.Field { offset: 0x4b0 }
+priv const HULL_UPGRADE_LEVELS: engine.memory.Moved<engine.equipment.EquipmentVariant, i32> = engine.memory.Moved { original: 0x414 }
+priv const HULL_MODULE_PRIORITIES: engine.memory.Moved<engine.equipment.EquipmentVariant, i32> = engine.memory.Moved { original: 0x418 }
+priv const HULL_ORGANISATION: engine.memory.Moved<engine.equipment.EquipmentVariant, i32> = engine.memory.Moved { original: 0x4b0 }
 /// The number of a kind of equipment in the game's list of them. The kind that stands for none has -1.
-priv const DEFINITION_INDEX: engine.memory.Field<engine.equipment.EquipmentType, i32> = engine.memory.Field { offset: 0x478 }
+priv const DEFINITION_INDEX: engine.memory.Moved<engine.equipment.EquipmentType, i32> = engine.memory.Moved { original: 0x478 }
 priv const DEFINITIONS: engine.memory.Field<engine.parts.EquipmentDatabase, engine.memory.List> = engine.memory.Field { offset: 0x68 }
 priv const NULL_DEFINITION_RVA: exe.Rva = exe.Rva { at: 0x33e75a8 }
 
@@ -61,14 +61,14 @@ priv fn read_hull(source: SelectedModelVariant) -> Option<HullVariantInputs> nee
     let handle = (try engine.equipment.EquipmentVariantIdentity.identity_from_header(table, identity)).ok()?
     let variant = the<engine.equipment.EquipmentVariant>(source.pointer)
     if handle != source.handle || variant.read(engine.equipment.EquipmentVariant.EQUIPMENT_TOKEN)? != source.token { return .None }
-    if variant.read(behind_strength(engine.equipment.EquipmentVariant.DEFINITION))? != source.definition { return .None }
+    if variant.read(engine.equipment.EquipmentVariant.DEFINITION.now())? != source.definition { return .None }
     .Some(HullVariantInputs {
         definition_index: definition_index(source)
         module_count: variant.read(HULL_MODULE_COUNT)
-        upgrade_level_sum: variant.read(behind_strength(HULL_UPGRADE_LEVELS))
-        module_priority_sum: variant.read(behind_strength(HULL_MODULE_PRIORITIES))
-        version: variant.read(behind_strength(engine.equipment.EquipmentVariant.VERSION))
-        organisation_marker: variant.read(behind_strength(HULL_ORGANISATION))
+        upgrade_level_sum: variant.read(HULL_UPGRADE_LEVELS.now())
+        module_priority_sum: variant.read(HULL_MODULE_PRIORITIES.now())
+        version: variant.read(engine.equipment.EquipmentVariant.VERSION.now())
+        organisation_marker: variant.read(HULL_ORGANISATION.now())
     })
 }
 
@@ -82,10 +82,10 @@ priv fn definition_index(source: SelectedModelVariant) -> Option<i32> needs { en
     let kind = the<engine.equipment.EquipmentType>(source.definition)
     if table != expected {
         if source.handle >> 32 == 0 || !is_null_definition(source.definition, table, source.token) { return .None }
-        let index = kind.read(behind_strength(DEFINITION_INDEX))?
+        let index = kind.read(DEFINITION_INDEX.now())?
         return if index == -1 { .Some(index) } else { .None }
     }
-    let index = kind.read(behind_strength(DEFINITION_INDEX))?
+    let index = kind.read(DEFINITION_INDEX.now())?
     if index <= 0 { return .None }
     let database = engine.memory.read<u64>(exe.sites.at(engine.parts.EquipmentDatabase.SINGLETON_RVA)?)?
     let of_database = exe.sites.at(engine.parts.EquipmentDatabase.VTABLE_RVA)?

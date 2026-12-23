@@ -1,0 +1,130 @@
+/// usage: parity_e3 GAME_FILE TRACE CAPTURES SEEDS RATE SHORT OUT
+/// `world.rs` says what is written. The reads that its side could not do lie in `holes.rust` beside OUT.
+namespace parity_e3
+
+struct Failure { text: str }
+
+struct HeldMap { id: u32, held: engine.world.StateInfrastructureMapHeld, proof: engine.world.StateInfrastructureMapProof }
+
+/// What is taken over from one hour to the next.
+struct Kept {
+    provinces: engine.world.ProvinceCapture
+    places: Vec<engine.world.ProvinceBuildingsLocation>
+    infrastructure: engine.world.StateInfrastructureMapCache
+    held: Vec<HeldMap>
+    inputs: engine.world.StateBuildingInputsKeys
+    named: engine.world.KeptNames
+    key: engine.world.NamedKey
+    memo: engine.world.DefinitionMemo
+    arena: engine.world.SnapshotArena
+    globals: Option<engine.world.StateGlobals>
+    hours: u64
+}
+fn Kept.new() -> Kept {
+    Kept {
+        provinces: engine.world.ProvinceCapture.new()
+        places: []
+        infrastructure: engine.world.StateInfrastructureMapCache.new()
+        held: []
+        inputs: engine.world.StateBuildingInputsKeys.new()
+        named: engine.world.KeptNames { rows: [], bytes: [] }
+        key: engine.world.NamedKey.new(std.bytes.of_str("stability_factor"))
+        memo: engine.world.DefinitionMemo.try_with_capacity(2_000)
+        arena: engine.world.SnapshotArena.vacant()
+        globals: .None
+        hours: 0
+    }
+}
+
+fn push_hour(base: u64, state: u64, mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+    push_clock(state, mut out)
+    push_threat(state, mut out)
+    push_weather(state, mut out)
+    let places = push_provinces(state, mut kept, mut out)
+    push_movement(base, state, places, mut out)
+    push_buildings(base, state, mut kept, mut out)
+    push_states(base, state, mut kept, mut out)
+    push_supply(state, mut out)
+    push_theatres(state, mut out)
+    push_definitions(mut kept, mut out)
+    push_modifiers(state, mut kept, mut out)
+    push_raids(state, mut out)
+    push_small(base, state, places, mut out)
+    kept.hours += 1
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 7 {
+            std.sys.Stdio.eprintln("usage: parity_e3 GAME_FILE TRACE CAPTURES SEEDS RATE SHORT OUT")
+            return 2
+        }
+        try {
+            compare(args)?
+            0
+        } catch {
+            Failure { text } => {
+                std.sys.Stdio.eprintln(text)
+                1
+            }
+        }
+    }
+}
+
+priv fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Failure } {
+    std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $path" } }
+}
+priv fn number(text: str) -> u64 fails { Failure } { std.num.parse_u64(text) ?? { fail Failure { text: "not a number: $text" } } }
+
+priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Failure } {
+    let captures = number(args[2])?
+    let seeds = number(args[3])?
+    let rate = number(args[4])?
+    let is_short = args[5] == "1"
+    let holes = holes_of(read_file(std.path.join(std.path.parent(args[6]) ?? "", "holes.rust"))?.into_str() ?? "", captures)
+    let recorded = read_file(args[1])?
+    let trace = engine.trace.File.open(move recorded) catch { halt => fail Failure { text: halt.text() } }
+    let base = trace.base
+    let game = read_file(args[0])?
+    let located = exe.sites.Located.from_file(game, exe.build.Identity.of(game).sha256, base) catch { exe.Withheld { reason, .. } => fail Failure { text: "the game was not located: $reason" } }
+    let words = exe.sites.FixedWords.Unknown
+    let kept = Kept.new()
+    let out = ""
+    let done: u64 = 0
+    provide { engine.trace.Replayed(move trace) } {
+        while done < captures {
+            let next = engine.trace.Replay.next() catch {
+                halt => {
+                    // The rows so far show where a read went astray.
+                    write_all(args[6], out)?
+                    fail Failure { text: halt.text() }
+                }
+            }
+            let .Some(step) = next else { fail Failure { text: "the trace has $done captures" } }
+            if step.kind != .GateClosed || step.what != 1 { continue }
+            let state = step.word(0) catch { halt => fail Failure { text: halt.text() } }
+            let own = ""
+            provide { Damaged(0, rate, holes[done]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+                push_hour(base, state, mut kept, mut own)
+            }
+            out.push("hour ${step.hour}\n")
+            out.push(if is_short { shortened(own) } else { own })
+            done += 1
+            if done < captures { continue }
+            // Goes to no other place after this, so that a read outside the trace is only refused.
+            let undamaged = try engine.trace.Replay.next()
+            if undamaged is .Err(halt) { std.sys.Stdio.eprintln(halt.text()) }
+            for seed in 1..=seeds {
+                let own = ""
+                provide { Damaged(seed, rate, holes[done - 1]), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+                    push_hour(base, state, mut kept, mut own)
+                }
+                out.push("seed $seed\n")
+                out.push(if is_short { shortened(own) } else { own })
+            }
+        }
+    }
+    write_all(args[6], out)?
+}
+priv fn write_all(path: str, out: str) needs { std.sys.Fs } fails { Failure } { std.sys.Fs.write(path, std.bytes.of_str(out)) catch { std.sys.IoError { .. } => fail Failure { text: "cannot write $path" } } }

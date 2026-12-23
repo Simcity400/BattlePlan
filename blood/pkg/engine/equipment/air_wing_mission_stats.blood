@@ -24,7 +24,7 @@ pub fn AirWingMissionStats.mission_stat_stride() -> u64 needs { exe.sites.Sites 
 pub fn AirWingMissionStats.mission_stat_index(wing: u64, mission: u32) -> i8 needs { engine.memory.Game } fails { MissionStatError } {
     if mission == 0 { return -1 }
     if mission.popcount() != 1 { fail .MultipleMissionBits }
-    let indexes = exe.sites.after_strength(engine.parts.AirWing.MISSION_STATS.offset) + engine.parts.AirWing.MISSION_STAT_INDEXES.offset
+    let indexes = engine.parts.AirWing.MISSION_STATS.now().offset + engine.parts.AirWing.MISSION_STAT_INDEXES.offset
     let .Some(index) = engine.memory.read<i8>(wing.wrapping_add(indexes + mission.trailing_zeros().to_u64())) else { fail .IndexUnreadable }
     index
 }
@@ -36,7 +36,7 @@ pub fn AirWingMissionStats.mission_stat_record(wing: u64, index: i8) -> u64 need
         return own
     }
     let stride = AirWingMissionStats.mission_stat_stride()
-    let .Some(roster) = engine.memory.List.read(wing.wrapping_add(exe.sites.after_strength(engine.parts.AirWing.MISSION_STATS.offset)), stride) else { fail .HeaderInvalid }
+    let .Some(roster) = engine.memory.List.read(wing.wrapping_add(engine.parts.AirWing.MISSION_STATS.now().offset), stride) else { fail .HeaderInvalid }
     if index < 0 { fail .IndexNegative }
     let .Some(record) = roster.element(index.to_u32(), stride) else { fail .IndexOutsideArray }
     record

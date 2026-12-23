@@ -130,7 +130,7 @@ priv fn member_details(pointer: u64, group: u64, combat: u64, side: u8, state: u
     engine.memory.Memory.hint(pointer, MEMBER_LENGTH)
     let object = the<engine.army.FexMember>(pointer)
     let member = member_row(pointer, group, combat, side)?
-    let damage = detail_list(pointer, engine.army.FexMember.DAMAGE_ENTRIES.offset, DAMAGE_ENTRY, "naval detail nested array invalid")?
+    let damage = detail_list(pointer, engine.army.FexMember.DAMAGE_ENTRIES, DAMAGE_ENTRY, "naval detail nested array invalid")?
     let air = [
         detail_list(pointer, MEMBER_AIR_HITS[0], 8, "naval detail nested array invalid")?
         detail_list(pointer, MEMBER_AIR_HITS[1], 8, "naval detail nested array invalid")?
@@ -194,11 +194,11 @@ priv fn read_live_ship(ship: u64, group: u64, state: u64, mut row: NavalMemberDe
     if exe.sites.at(Ship.VTABLE_RVA) != .Some(table) || naval(vessel, Ship.HANDLE)? != row.member.ship { fail engine.memory.Refused { why: "naval detail ship identity mismatch" } }
     row.live_ship = 1
     if row.member.state == ESCAPING { row.escape_speed_base = naval(vessel, Ship.ESCAPE_SPEED_BASE)? }
-    row.strength = naval(vessel, behind_strength(Ship.STRENGTH))?
-    row.organisation = naval(vessel, behind_strength(Ship.ORGANISATION))?
+    row.strength = naval(vessel, Ship.STRENGTH.now())?
+    row.organisation = naval(vessel, Ship.ORGANISATION.now())?
     row.base_organisation = naval(vessel, Ship.BASE_ORGANISATION)?
     row.maximum_hit_points = naval(vessel, Ship.MAXIMUM_STRENGTH)?
-    row.formation_flags = naval(vessel, behind_strength(Ship.FORMATION_FLAGS))?
+    row.formation_flags = naval(vessel, Ship.FORMATION_FLAGS.now())?
     let side = naval(the<engine.parts.FexGroup>(group), engine.parts.FexGroup.SIDE)?
     row.weapon_context = weapon_context(state, ship, side, mut buffers.weapons, mut buffers.memo)?
 }

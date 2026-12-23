@@ -70,3 +70,120 @@ test "a supply table keeps signed numbers and refuses what it cannot follow" {
     made.put_i32(0x134, -1)
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(HERE_TOO), engine.memory.Known.Nothing } { assert why(try supply_table(object(0x100), false)) == "movement supply hash header invalid" }
 }
+
+priv fn crossing(made: Made, target: u32) -> Result<Option<i64>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(HERE_TOO), engine.memory.Known.Nothing } {
+        try {
+            let countries = CountryReader.new(0x1000)?
+            Country.river_crossing_against_with(countries, countries.resolve(1)?, target)?
+        }
+    }
+}
+
+test "the modifier on rivers is found by any number of the other country, also of the reserved one" {
+    let made = two_countries()
+    made.bytes.resize_u8(0x2_0000, 0)
+    made.put_list(0x9000 + RelationStatus.MODIFIER_ACCUMULATOR.offset, 0xa000, 1)
+    made.put_32(0xa000, game.values.modifier_keys.RIVER_CROSSING_FACTOR_AGAINST)
+    made.put_i64(0xa008, -27_000)
+    for target in [2u32, 3] { assert crossing(made, target)? == .Some(-27_000) }
+    made.put_64(0x7800, 0x9000)
+    made.put_32(0x2100 + 3 * 4, 0)
+    for target in [0u32, std.u32.MAX, 3] { assert crossing(made, target)? == .Some(-27_000) }
+    assert crossing(made.with_64(0x7800, 0), 0)? == .None
+    assert crossing(made.with_64(0x3000 + Country.DIPLOMACY_STATUS.offset, 0), 2)? == .None
+    assert why(crossing(made.with_64(0x9000 + RelationStatus.DIPLOMACY_STATUS.offset, 0), 2)) == "movement relation matrix identity mismatch"
+}
+
+priv fn supplied(made: Made, area: u64) -> Result<bool, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(HERE_TOO), engine.memory.Known.Nothing } { try Country.has_core_supply_access(0x1000, 1, area) }
+}
+
+test "an area is supplied through a hub that the country's supply reaches" {
+    let made = two_countries()
+    made.bytes.resize_u8(0x2_0000, 0)
+    made.put_list(0x1000 + engine.world.GameState.PROVINCES.offset, 0xc000, 2)
+    made.put_64(0xc008, 0xd000)
+    made.put_table(0xd000, engine.world.Province.VTABLE_RVA)
+    made.put_32(0xd000 + engine.world.Province.ID.offset, 1)
+    made.put_table(0x1_1000, engine.parts.ControllerArea.VTABLE_RVA)
+    made.put_list(0x1_1000 + AREA_MEMBERS.offset, 0xc008, 1)
+    made.put_64(0x1000 + engine.world.GameState.SUPPLY_SYSTEM.offset, 0x1_6000)
+    made.put_64(0x1_6000, 0x29f_02b8)
+    made.put_64(0x1_6008, 0x29f_02e0)
+    made.put_list(0x1_6000 + engine.world.CountrySupplySystemWorld.COUNTRY_SYSTEM_DATA.offset, 0x1_7000, 4)
+    made.put_list(0x1_6000 + engine.world.CountrySupplySystemWorld.COUNTRY_COMPANION_DATA.offset, 0x1_8000, 4)
+    made.put_64(0x1_7008, 0x1_b000)
+    made.put_table(0x1_b000, engine.world.CountrySupplySystem.VTABLE_RVA)
+    made.put_table(0x1_b008, engine.world.CountrySupplySystem.SECONDARY_VTABLE_RVA)
+    made.put_64(0x1_b070, 0x1_6000)
+    made.put_64(0x1_b078, 0x3000)
+    let companion = 0x1_8000 + engine.parts.SupplyCompanion.STRIDE
+    made.put_64(0x1_b080, companion)
+    // The table of hubs has province 1 with -1, the country's table reaches it.
+    made.put_64(0x1000 + engine.world.GameState.STRATEGIC_NAVY_MANAGER.offset, 0x1_c000)
+    made.put_64(0x1_c028, 0x1_d000)
+    made.put_8(0x1_c038, 1)
+    made.put_8(0x1_d004, 1)
+    made.put_32(0x1_d008, 1)
+    made.put_i64(0x1_d010, -1)
+    made.put_64(companion + 0x28, 0x1_e000)
+    made.put_8(companion + 0x38, 1)
+    made.put_8(0x1_e000, 1)
+    made.put_32(0x1_e004, 1)
+    assert supplied(made, 0)? && supplied(made, 0x1_1000)?
+    assert !supplied(made.with_32(0x1_e008, std.u32.MAX), 0x1_1000)?
+    made.put_i32(0x1_e008, 2)
+    let without_hub = made.clone()
+    without_hub.put_8(0x1_d004, 0)
+    assert !supplied(without_hub, 0x1_1000)?
+    assert why(supplied(made.until(0x1_e009), 0x1_1000)) == UNREADABLE
+    assert why(supplied(made.with_64(0x1_b078, 0x5000), 0x1_1000)) != ""
+}
+
+test "the capital's area is the largest that the country controls, the first of two that are alike" {
+    let made = two_countries()
+    made.bytes.resize_u8(0x2_0000, 0)
+    made.put_list(0x1000 + engine.world.GameState.PROVINCES.offset, 0xc000, 4)
+    made.put_list(0x1000 + engine.world.GameState.STATES.offset, 0xc100, 2)
+    made.put_64(0xc108, 0xd000)
+    made.put_table(0xd000, engine.world.State.VTABLE_RVA)
+    made.put_32(0xd000 + engine.world.State.ID.offset, 1)
+    made.put_list(0xd000 + engine.world.State.PROVINCES.offset, 0xc200, 3)
+    made.put_i32(0x3000 + Country.CAPITAL.offset, 1)
+    for (id, province, area, count) in [(1u32, 0xe000u64, 0x1_1000u64, 8i32), (2, 0xf000, 0x1_2000, 8), (3, 0x1_0000, 0x1_3000, 20)] {
+        made.put_64(0xc000 + id.to_u64() * 8, province)
+        made.put_64(0xc200 + (id.to_u64() - 1) * 8, province)
+        made.put_table(province, engine.world.Province.VTABLE_RVA)
+        made.put_32(province + engine.world.Province.ID.offset, id)
+        made.put_32(province + engine.world.Province.CONTROLLER.offset, if id == 3 { 2 } else { 1 })
+        made.put_64(province + engine.world.Province.CONTROLLER_AREA.offset, area)
+        made.put_table(area, engine.parts.ControllerArea.VTABLE_RVA)
+        made.put_i32(area + AREA_PROVINCES.offset, count)
+    }
+    assert supplied(made, 0x1_1000)?
+    let larger = made.with_32(0x1_2000 + AREA_PROVINCES.offset, 9)
+    assert supplied(larger, 0x1_2000)?
+    assert why(supplied(larger, 0x1_1000)) != ""
+    assert why(supplied(made.with_32(0x1_2000 + AREA_PROVINCES.offset, std.u32.MAX), 0x1_1000)) == "movement controller area count negative"
+}
+
+test "a country that was read ahead is used once, and only for its own slot" {
+    let world = World.new(3, 0x1600)
+    for slot in 1u64..4 { world.made.put_64(world.object(slot) + Country.DIPLOMACY_STATUS.offset, if slot == 3 { 0 } else { slot * 0x100 }) }
+    provide { engine.memory.Memory.Recorded(world.made.image()), exe.sites.Sites.Synthetic(HERE_TOO), engine.memory.Known.Nothing } {
+        let countries = CountryReader.new(World.GAME_STATE)?
+        let hints: Vec<u64> = []
+        let ahead = CountryAhead.read(countries, 2, Country.DIPLOMACY_STATUS.offset) { target => hints.push(target) }
+        assert hints == [0x200] && ahead.is_some()
+        let (country, link) = CountryAhead.take(mut ahead, countries, 2)
+        assert country?.is_some() && link == .Some(0x200) && ahead.is_none()
+        let (again, no_link) = CountryAhead.take(mut ahead, countries, 2)
+        assert again?.is_some() && no_link.is_none()
+        let third = CountryAhead.read(countries, 3, Country.DIPLOMACY_STATUS.offset) { target => hints.push(target) }
+        assert hints == [0x200]
+        let (first, other_link) = CountryAhead.take(mut third, countries, 1)
+        assert first? == .Some(engine.memory.Country { pointer: world.object(1), canonical_slot: 1, id: 1 }) && other_link.is_none()
+        assert CountryAhead.read(countries, 4, 0) { _ => {} }.is_none()
+    }
+}

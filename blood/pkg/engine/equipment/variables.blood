@@ -86,6 +86,8 @@ impl VariableCarry for VariablesFresh {
 @derive(Copy)
 pub struct VariablesHead { priv table: u64 = 0, priv header: [u8; 17] = [0; 17], priv seed: u32 = 0, priv copied: u32 = 0, priv is_behind_memory: bool = false }
 
+/// Of a store that nobody has looked at.
+pub fn VariablesHead.new() -> VariablesHead { VariablesHead {} }
 pub fn VariablesHead.header(head: VariablesHead) -> [u8; 17] { head.header }
 pub fn VariablesHead.seed(head: VariablesHead) -> Option<u32> { if head.copied == 3 { .Some(head.seed) } else { .None } }
 /// The store, if this is one.

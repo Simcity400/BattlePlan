@@ -89,6 +89,7 @@ priv fn ProvinceCapture.walk_into(mut capture: ProvinceCapture, game_state: u64,
     store.state_marks.clear()
     store.modifier_marks.clear()
     if walked is .Err(refusal) {
+        if store.counts.full { store.counts.read = 0 }
         store.forget()
         capture.rows.clear()
         capture.areas.clear()
@@ -226,6 +227,8 @@ pub fn ProvinceCapture.refresh_carried_areas(mut capture: ProvinceCapture, keep:
         }
         first += batch.len()
     }
+    // The rows are copied from the store again before they stand for another hour.
+    if !places.is_empty() { capture.province_store.turn += 1 }
 }
 
 /// How many rows the last walk took over.

@@ -1,0 +1,168 @@
+namespace engine.country
+
+priv struct Statuses { walk: RelationStatusWalk, opinions: Vec<OpinionRow>, tuples: Vec<TupleRow> }
+/// Both tables, read by `lanes` shards.
+priv fn walked_statuses(made: Made, active: [bool; 2], lanes: u64) -> Statuses {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NO_SITES_MISSING), engine.memory.Known.Nothing } {
+        let opinions: Vec<OpinionRow> = []
+        let tuples: Vec<TupleRow> = []
+        let baseline = RelationStatusBaseline.new()
+        let shards: Vec<WalkShard> = []
+        let ready = try RelationStatus.prepare_shards(World.GAME_STATE, active, mut baseline, .None, { _ => true }, lanes, mut shards)
+        match move ready {
+            .Err(walk) => Statuses { walk, opinions, tuples }
+            .Ok(prepared) => {
+                for i in 0..prepared.shard_count { shards[i].capture() }
+                let walk = RelationStatus.finish_shards(move prepared, shards, mut opinions, mut tuples, mut baseline)
+                Statuses { walk, opinions, tuples }
+            }
+        }
+    }
+}
+priv fn walked_alike(made: Made) -> Statuses {
+    let one = walked_statuses(made, [true, true], 1)
+    for lanes in [2u64, 3, 9] {
+        let more = walked_statuses(made, [true, true], lanes)
+        assert more.walk == one.walk && more.opinions == one.opinions && more.tuples == one.tuples
+    }
+    one
+}
+
+test "only opinions that are not 0 and relations that are saved become rows" {
+    let made = Relations.new(3)
+    made.world.made.put_i32(made.status(1, 2) + RelationStatus.OPINION.offset, -100)
+    made.world.made.put_i32(made.status(2, 3) + RelationStatus.OPINION.offset, 60)
+    made.world.made.put_i32(made.status(3, 0) + RelationStatus.OPINION.offset, 7)
+    let market = made.relate(engine.parts.MarketAccessRightsRelation.VTABLE_RVA, .MarketAccessRightsRelation, 1, 3)
+    let guarantee = made.relate(engine.parts.GuaranteeRelation.VTABLE_RVA, .GuaranteeRelation, 1, 3)
+    made.world.made.put_i32(market + Relation.START_HOUR.offset, 100)
+    made.world.made.put_i32(market + Relation.END_HOUR.offset, -5)
+    made.world.made.put_8(market + Relation.CANCEL.offset, 0x80)
+    made.world.made.put_8(market + Relation.RETIRED.offset, 2)
+    let saved = made.status(1, 3) + RelationStatus.SERIALIZABLE_RELATIONS.offset
+    made.world.made.put_addresses(saved, [market, guarantee])
+    for owner in [1u64, 3] { made.own(owner, [market, guarantee]) }
+    let found = walked_alike(made.world.made)
+    assert found.walk == RelationStatusWalk { opinions: .Rows(2), tuples: .Rows(2) }
+    assert found.opinions == [OpinionRow { owner_country: 1, target_country: 2, opinion: -100 }, OpinionRow { owner_country: 2, target_country: 3, opinion: 60 }]
+    let kind = game.values.fixed_tokens.FixedToken.MarketAccessRightsRelation.id()
+    assert found.tuples[0] == TupleRow { owner_country: 1, target_country: 3, type_id: kind, ordinal: 0, first_country: 1, second_country: 3, start_hour: 100, end_hour: -5, cancel: 0x80, retired: 2 }
+    assert found.tuples[1].ordinal == 1 && found.tuples[1].type_id == game.values.fixed_tokens.FixedToken.GuaranteeRelation.id()
+    let alone = walked_statuses(made.world.made, [true, false], 1)
+    assert alone.walk == RelationStatusWalk { opinions: .Rows(2), tuples: .Rows(0) } && alone.tuples.is_empty()
+}
+
+test "wars and subjects are left out but keep their place" {
+    let made = Relations.new(3)
+    let war = made.relate(WarRelation.VTABLE_RVA, .WarRelation, 1, 3)
+    let guarantee = made.relate(engine.parts.GuaranteeRelation.VTABLE_RVA, .GuaranteeRelation, 1, 3)
+    let subject = made.relate(RelationSubject.VTABLE_RVA, .SubjectRelation, 1, 3)
+    let market = made.relate(engine.parts.MarketAccessRightsRelation.VTABLE_RVA, .MarketAccessRightsRelation, 1, 3)
+    let all = [war, guarantee, subject, market]
+    let saved = made.status(1, 3) + RelationStatus.SERIALIZABLE_RELATIONS.offset
+    made.world.made.put_addresses(saved, all)
+    for owner in [1u64, 3] { made.own(owner, all) }
+    let found = walked_alike(made.world.made)
+    assert [(row.type_id, row.ordinal) for row in found.tuples] == [(game.values.fixed_tokens.FixedToken.GuaranteeRelation.id(), 1u32), (game.values.fixed_tokens.FixedToken.MarketAccessRightsRelation.id(), 3u32)]
+    let broken = walked_alike(made.world.made.with_32(war + Relation.TYPE_ID.offset, 1))
+    assert broken.walk.tuples == .Unavailable("relation type word differs from its class")
+}
+
+test "memory that ends too early gives no rows at all" {
+    let made = Relations.new(3)
+    let matrix = made.world.made.get_64(made.diplomacy(3) + engine.parts.DiplomacyStatus.RELATIONS.offset)
+    for (address, length) in [(made.status(3, 3) + RelationStatus.OPINION.offset, 4u64), (matrix + 8, 8)] {
+        let found = walked_alike(made.world.made.without(address, length))
+        assert found.walk.opinions is .Unavailable(_)
+        assert found.walk.tuples is .Unavailable(_)
+        assert found.opinions.is_empty() && found.tuples.is_empty()
+    }
+}
+
+test "a relation is a row of the country that saves it, whichever end that is" {
+    let made = Relations.new(3)
+    let received = made.relate(engine.parts.GuaranteeRelation.VTABLE_RVA, .GuaranteeRelation, 2, 1)
+    let open = made.relate(engine.parts.GuaranteeRelation.VTABLE_RVA, .GuaranteeRelation, 1, 0)
+    let saved = made.status(2, 1) + RelationStatus.SERIALIZABLE_RELATIONS.offset
+    made.world.made.put_addresses(saved, [received])
+    made.own(1, [received, open])
+    made.own(2, [received])
+    let found = walked_statuses(made.world.made, [false, true], 1)
+    assert found.walk.tuples == .Rows(1) && found.tuples[0].owner_country == 2 && found.tuples[0].target_country == 1
+}
+
+/// Reads the opinions with what the hook saw since the last time.
+priv fn observed_opinions(made: Made, mut baseline: RelationStatusBaseline, token: (u64, u64), marks: [RelationStatusBaselineMark]) -> (engine.memory.Outcome, Vec<(u32, u32, i32)>) {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NO_SITES_MISSING), engine.memory.Known.Nothing } {
+        let opinions: Vec<OpinionRow> = []
+        let tuples: Vec<TupleRow> = []
+        let walk = RelationStatus.walk_with(World.GAME_STATE, mut opinions, mut tuples, [true, false], mut baseline, .Some(RelationStatusBaselineObservation { token, marks: .Some(marks.to_vec()) })) { _ => true }
+        (walk.opinions, [(row.owner_country, row.target_country, row.opinion) for row in opinions])
+    }
+}
+
+test "a later walk reads only what the hook has marked, until something else has changed" {
+    let made = Relations.new(3)
+    let opinion = RelationStatus.OPINION.offset
+    let baseline = RelationStatusBaseline.new()
+    let token = (1u64, 1u64)
+    made.world.made.put_i32(made.status(2, 2) + opinion, 5)
+    let (_, cold) = observed_opinions(made.world.made, mut baseline, token, [])
+    let (_, again) = observed_opinions(made.world.made, mut baseline, token, [])
+    assert cold == [(2, 2, 5)] && again == cold && baseline.counts().reused_owners == 3
+
+    // Nobody marked this change, so it is not seen.
+    let (_, unseen) = observed_opinions(made.world.made.with_32(made.status(1, 3) + opinion, 9), mut baseline, token, [])
+    assert unseen == cold
+
+    made.world.made.put_i32(made.status(1, 3) + opinion, 9)
+    made.world.made.put_i32(made.status(3, 1) + opinion, -4)
+    let first = RelationStatusBaselineMark { status: made.status(1, 3), diplomacy: made.diplomacy(1) }
+    let third = RelationStatusBaselineMark { status: made.status(3, 1), diplomacy: made.diplomacy(3) }
+    let (outcome, marked) = observed_opinions(made.world.made, mut baseline, token, [third, first, third])
+    assert outcome == .Rows(3) && marked == [(1, 3, 9), (2, 2, 5), (3, 1, -4)]
+    made.world.made.put_i32(made.status(2, 2) + opinion, 0)
+    let (_, ended) = observed_opinions(made.world.made, mut baseline, token, [RelationStatusBaselineMark { status: made.status(2, 2), diplomacy: made.diplomacy(2) }])
+    assert ended == [(1, 3, 9), (3, 1, -4)] && baseline.counts().marks == 4
+
+    // The matrix of country 2 lies elsewhere now: it is read whole.
+    let matrix = made.diplomacy(2) + engine.parts.DiplomacyStatus.RELATIONS.offset
+    let entries = [made.status(2, target) for target in 0u64..4]
+    made.world.made.put_addresses(matrix, entries)
+    made.world.made.put_i32(made.status(2, 1) + opinion, 6)
+    let (_, moved) = observed_opinions(made.world.made, mut baseline, token, [])
+    assert moved == [(1, 3, 9), (2, 1, 6), (3, 1, -4)]
+
+    // A mark that is not in the matrix of its owner: everything is read again, and that meets the broken status.
+    let stray = made.world.made.clone()
+    let fake = stray.alloc(0x340)
+    stray.put_table(fake, RelationStatus.VTABLE_RVA)
+    stray.put_64(fake + RelationStatus.DIPLOMACY_STATUS.offset, made.diplomacy(1))
+    stray.put_32(fake + RelationStatus.TARGET_COUNTRY.offset, 2)
+    stray.put_64(made.status(3, 3), 0)
+    let (broken, _) = observed_opinions(stray, mut baseline, token, [RelationStatusBaselineMark { status: fake, diplomacy: made.diplomacy(1) }])
+    assert broken == .Unavailable("relation status vtable mismatch")
+    assert baseline.counts().refused_observations == 1 && baseline.token().is_none()
+
+    made.world.made.put_i32(made.status(3, 3) + opinion, 2)
+    let (_, whole) = observed_opinions(made.world.made, mut baseline, token, [])
+    assert whole == [(1, 3, 9), (2, 1, 6), (3, 1, -4), (3, 3, 2)]
+    made.world.made.put_i32(made.status(1, 1) + opinion, 1)
+    let (_, same) = observed_opinions(made.world.made, mut baseline, token, [])
+    let (_, other_token) = observed_opinions(made.world.made, mut baseline, (1, 2), [])
+    assert same.len() == 4 && other_token.len() == 5
+}
+
+test "marks take their place among the opinions that are known" {
+    let baseline = RelationStatusBaseline.new()
+    let identity = OwnerIdentity { country: 0, id: 100, diplomacy: 0, matrix: engine.memory.List { data: 0, count: 5 } }
+    baseline.begin(World.GAME_STATE, true, 3)
+    baseline.record(1, identity, [HeldOpinion { slot: 2, target: 2, opinion: 5 }, HeldOpinion { slot: 4, target: 4, opinion: -3 }])
+    baseline.record(2, identity, [HeldOpinion { slot: 1, target: 1, opinion: 7 }])
+    baseline.updates.push((1, HeldOpinion { slot: 2, target: 2, opinion: 0 }))
+    baseline.updates.push((1, HeldOpinion { slot: 3, target: 30, opinion: 9 }))
+    baseline.replay(1, identity)
+    assert baseline.recorded().to_vec() == [HeldOpinion { slot: 3, target: 30, opinion: 9 }, HeldOpinion { slot: 4, target: 4, opinion: -3 }]
+    baseline.replay(2, identity)
+    assert baseline.recorded().to_vec() == [HeldOpinion { slot: 1, target: 1, opinion: 7 }]
+}

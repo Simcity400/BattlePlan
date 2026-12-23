@@ -91,11 +91,19 @@ priv fn walk_links(game_state: u64, mut output: Vec<RelationStatusLinkRow>, mut 
         let .Some(civil_war) = fields.get(i, Country.CIVIL_WAR_LINK) else { return refused(unreadable)? }
         if diplomacy == 0 { return refused("country diplomacy is null")? }
         let status = object<engine.parts.DiplomacyStatus>(diplomacy)
-        expect_table(status, engine.parts.DiplomacyStatus.VTABLE_RVA, NO_MODULE, "diplomacy vtable mismatch")?
-        if status.expect(engine.parts.DiplomacyStatus.COUNTRY, "country diplomacy unreadable")? != country.pointer { return refused("diplomacy country mismatch")? }
+        expect_own_diplomacy(status, country)?
         let has_ended_war = push_links(mut ends, country, status, mut output, hour)?
         push_war(country.id, rule, status, has_ended_war || civil_war != 0, mut wars, hour, mut walk, mut war_failure)
     }
+}
+
+priv const DIPLOMACY_HEAD: engine.memory.Shape<engine.parts.DiplomacyStatus> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 8 }, engine.parts.DiplomacyStatus.COUNTRY.part(), engine.memory.Part { from: OWNED_RELATIONS.offset, length: 16 }])
+/// Fails unless this is the diplomacy of the country. What cannot be read says so before what is wrong.
+priv fn expect_own_diplomacy(status: engine.memory.Object<engine.parts.DiplomacyStatus>, country: engine.memory.Country) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let head = engine.memory.gather([status.address], DIPLOMACY_HEAD)
+    if !head.is_whole(0) { return refused("country diplomacy unreadable")? }
+    expect_table(status, engine.parts.DiplomacyStatus.VTABLE_RVA, NO_MODULE, "diplomacy vtable mismatch")?
+    if head.get(0, engine.parts.DiplomacyStatus.COUNTRY) != .Some(country.pointer) { return refused("diplomacy country mismatch")? }
 }
 
 /// The war row of the reserved country. It is left out when that country cannot be read.
@@ -159,7 +167,7 @@ priv fn is_link(kind: u32) -> bool needs { exe.sites.Sites } {
 
 /// Pushes the rows of one country. Answers whether one of its wars has ended.
 priv fn push_links(mut ends: RelationEnds, country: engine.memory.Country, diplomacy: engine.memory.Object<engine.parts.DiplomacyStatus>, mut output: Vec<RelationStatusLinkRow>, hour: i32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let relations = owned_relations(diplomacy)?
+    let relations = owned_relations(diplomacy, OWNED_SHAPE)?
     let start = output.len()
     output.push(RelationStatusLinkRow { country: country.id, target: country.canonical_slot, links: 0, transport_subject: .Some(.Ok(TransportSubject { sample_hour: hour, complete_owner: true, target_raw: .None, subject: .None })) })
     let has_ended_war = false

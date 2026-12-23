@@ -134,7 +134,7 @@ priv const WORD_PIECE: u64 = 4096
 
 /// The table of the words.
 @derive(Copy, Eq)
-pub struct TokenNames { priv table: u64, priv maximum: u32 }
+pub struct TokenNames { table: u64, maximum: u32 }
 
 /// The table and the state it is in. `PdxLexer.unchanged` has to follow what is read through it.
 pub fn TokenNames.witnessed() -> (TokenNames, PreparedWitness) needs { engine.memory.Game } fails { engine.memory.Refused } {

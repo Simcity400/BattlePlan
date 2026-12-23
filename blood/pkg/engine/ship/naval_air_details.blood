@@ -43,7 +43,7 @@ priv const PLANE_DURATION: engine.memory.Field<engine.army.FexAir, i32> = engine
 priv const PLANE_NAVAL_HITS: u64 = 0x100
 priv const PLANE_AIR_HITS: [u64; 2] = [0x118, 0x130]
 priv const PLANE_LENGTH: u64 = 0x148
-priv const SUBUNIT_NUMBER: engine.memory.Field<engine.army.SubUnitDefinition, u32> = engine.memory.Field { offset: engine.army.SubUnitDefinition.DATABASE_INDEX.offset }
+priv const SUBUNIT_NUMBER: engine.memory.Moved<engine.army.SubUnitDefinition, u32> = engine.memory.Moved { original: engine.army.SubUnitDefinition.DATABASE_INDEX.offset }
 /// The kind of a wing that is gone.
 priv const NO_WING: u32 = 0xffff_ffff
 
@@ -104,7 +104,7 @@ priv fn wing_type(reference: u64) -> u32 needs { engine.memory.Game } fails { en
     let pool = naval(wing, engine.parts.AirWing.POOL)?
     if table_of(pool)? != site(engine.parts.AirWingPool.VTABLE_RVA, "naval air wing pool module overflow")? { fail engine.memory.Refused { why: "naval air wing pool identity mismatch" } }
     let definition = naval(the<engine.parts.AirWingPool>(pool), engine.parts.AirWingPool.DEFINITION)?
-    naval(the<engine.army.SubUnitDefinition>(definition), behind_strength(SUBUNIT_NUMBER))?
+    naval(the<engine.army.SubUnitDefinition>(definition), SUBUNIT_NUMBER.now())?
 }
 
 /// Pushes what the planes of a list did and suffered. `owner` is the group they belong to. For the planes of the whole

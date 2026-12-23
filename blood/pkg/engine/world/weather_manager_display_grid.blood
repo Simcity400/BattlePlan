@@ -2,15 +2,15 @@
 /// column and its last row, because the game leaves them as they are when it works the grid out again.
 namespace engine.world
 
-priv const WeatherManager.DISPLAY_REFRESH_INTERVAL: engine.memory.Field<WeatherManager, i64> = engine.memory.Field { offset: 0x300 }
+pub const WeatherManager.DISPLAY_REFRESH_INTERVAL: engine.memory.Field<WeatherManager, i64> = engine.memory.Field { offset: 0x300 }
 /// Changes whenever the grid was worked out anew.
-priv const WeatherManager.DISPLAY_REFRESH_IDENTITY: engine.memory.Field<WeatherManager, u64> = engine.memory.Field { offset: 0x340 }
-priv const WeatherManager.DISPLAY_GRID_SNOW: engine.memory.Field<WeatherManager, u64> = engine.memory.Field { offset: 0x388 }
-priv const WeatherManager.DISPLAY_GRID_MUD: engine.memory.Field<WeatherManager, u64> = engine.memory.Field { offset: 0x390 }
+pub const WeatherManager.DISPLAY_REFRESH_IDENTITY: engine.memory.Field<WeatherManager, u64> = engine.memory.Field { offset: 0x340 }
+pub const WeatherManager.DISPLAY_GRID_SNOW: engine.memory.Field<WeatherManager, u64> = engine.memory.Field { offset: 0x388 }
+pub const WeatherManager.DISPLAY_GRID_MUD: engine.memory.Field<WeatherManager, u64> = engine.memory.Field { offset: 0x390 }
 /// The cells that wait to be worked out.
-priv const WeatherManager.DISPLAY_WORK_QUEUE: engine.memory.Field<WeatherManager, u64> = engine.memory.Field { offset: 0x3a8 }
-priv const WeatherManager.DISPLAY_WORK_CAPACITY: engine.memory.Field<WeatherManager, i32> = engine.memory.Field { offset: 0x3b0 }
-priv const WeatherManager.DISPLAY_WORK_COUNT: engine.memory.Field<WeatherManager, i32> = engine.memory.Field { offset: 0x3b4 }
+pub const WeatherManager.DISPLAY_WORK_QUEUE: engine.memory.Field<WeatherManager, u64> = engine.memory.Field { offset: 0x3a8 }
+pub const WeatherManager.DISPLAY_WORK_CAPACITY: engine.memory.Field<WeatherManager, i32> = engine.memory.Field { offset: 0x3b0 }
+pub const WeatherManager.DISPLAY_WORK_COUNT: engine.memory.Field<WeatherManager, i32> = engine.memory.Field { offset: 0x3b4 }
 
 @derive(Copy, Eq)
 pub struct DisplayGrid {

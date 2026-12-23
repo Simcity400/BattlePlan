@@ -1,8 +1,8 @@
 /// The figures and the industrial organisation of every design, hour after hour.
 namespace engine.equipment
 
-priv const INDUSTRIAL_ORGANISATION: engine.memory.Field<EquipmentVariant, u64> = engine.memory.Field { offset: 0x488 }
-priv const ORGANISATION_TRAIT_COUNT: engine.memory.Field<EquipmentVariant, i32> = engine.memory.Field { offset: 0x4b0 }
+priv const INDUSTRIAL_ORGANISATION: engine.memory.Moved<EquipmentVariant, u64> = engine.memory.Moved { original: 0x488 }
+priv const ORGANISATION_TRAIT_COUNT: engine.memory.Moved<EquipmentVariant, i32> = engine.memory.Moved { original: 0x4b0 }
 
 /// What is known of one design of a batch.
 priv struct SlotStats {
@@ -85,7 +85,7 @@ priv fn withhold_all<B: StatWitness>(mut witness: B, why: str) { for lane in 0..
 
 /// Copies what the figures hang on. A design with a field that cannot be read is read field by field.
 priv fn read_slots(sources: [RegistryRow], sites: StatSites) -> Vec<SlotStats> needs { engine.memory.Game } {
-    let rows = engine.memory.gather([source.pointer() for source in sources], STAT_SHAPE.current())
+    let rows = engine.memory.gather([source.pointer() for source in sources], STAT_SHAPE.now())
     let slots: Vec<SlotStats> = []
     for i in 0..sources.len() {
         let raw: [i64; 10] = [0; 10]
@@ -150,7 +150,7 @@ priv fn check_slots(sources: [RegistryRow], mut slots: Vec<SlotStats>, mut sites
             definitions.push(meta.definition)
         }
     }
-    let kinds = engine.memory.gather(move definitions, TYPE_STAT_SHAPE.current())
+    let kinds = engine.memory.gather(move definitions, TYPE_STAT_SHAPE.now())
     for row in 0..wanted.len() {
         let i = wanted[row]
         let .Some(meta) = slots[i].meta else { continue }
@@ -205,11 +205,11 @@ priv fn still(table: Option<u64>, source: RegistryRow) needs { engine.memory.Mem
 
 priv fn read_organisation(source: RegistryRow, table: Option<u64>, mut row: EquipmentVariantOrganisation) needs { engine.memory.Game } fails { engine.memory.Refused, DesignChanged } {
     let variant: engine.memory.Object<EquipmentVariant> = engine.memory.Object { address: source.pointer() }
-    let _ = need(plus(variant.address, moved(ORGANISATION_TRAIT_COUNT).offset), DESIGN_LOST)?
-    let author = variant.read(moved(INDUSTRIAL_ORGANISATION))
-    let trait_count = variant.read(moved(ORGANISATION_TRAIT_COUNT))
+    let _ = need(plus(variant.address, ORGANISATION_TRAIT_COUNT.now().offset), DESIGN_LOST)?
+    let author = variant.read(INDUSTRIAL_ORGANISATION.now())
+    let trait_count = variant.read(ORGANISATION_TRAIT_COUNT.now())
     let header: [u8; 16] = [0; 16]
-    let has_header = engine.memory.read_bytes(variant.address_of(moved(ORGANISATION_BONUSES)), mut header)
+    let has_header = engine.memory.read_bytes(variant.address_of(ORGANISATION_BONUSES.now()), mut header)
     still(table, source)?
     let .Some(found_author) = author else { return refuse("design MIO fields unreadable")? }
     let .Some(found_count) = trait_count else { return refuse("design MIO fields unreadable")? }

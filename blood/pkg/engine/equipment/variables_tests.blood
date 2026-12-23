@@ -1,0 +1,154 @@
+namespace engine.equipment
+
+/// The hash table of `count` variables: its head at `address`, its 13 nodes and the end mark at `address + 0x100`.
+priv fn Made.store(mut made: Made, address: u64, count: u32) {
+    made.word(address, Variables.VTABLE_RVA.at)
+    made.word(address + Variables.STORAGE.offset, address + 0x100)
+    made.half(address + 0x20, count)
+    made.half(address + 0x24, 7)
+    made.byte(address + 0x28, 5)
+    made.byte(address + 0x100 + 13 * NODE_STRIDE + NODE_DISTANCE, 0xff)
+}
+/// A variable in the node `index` of that table. A long name lies at `address + 0x800`.
+priv fn Made.variable(mut made: Made, address: u64, index: u64, hash: u32, name: [u8], value: i64) {
+    let node = address + 0x100 + index * NODE_STRIDE
+    made.half(node, hash)
+    made.byte(node + NODE_DISTANCE, (index - (hash & 7).to_u64() + 1).to_u8())
+    if name.len() > 15 { made.long_text(node + NODE_KEY, address + 0x800, name) }
+    else {
+        made.put(node + NODE_KEY, name)
+        made.word(node + NODE_KEY + 0x10, name.len())
+        made.word(node + NODE_KEY + 0x18, 15)
+    }
+    made.amount(node + NODE_VALUE, value)
+}
+priv struct NamedValues { walk: VariablesNameWalk, rows: Vec<VariablesRow>, names: Vec<u8> }
+priv fn variables_of(made: Made) -> NamedValues {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<VariablesRow> = []
+        let names: Vec<u8> = []
+        let walk = Variables.walk(0x1_0000, mut rows, mut names)
+        NamedValues { walk: move walk, rows: move rows, names: move names }
+    }
+}
+
+test "variables keep the bytes of their names and their exact values" {
+    let made = Made.with(0x1_0000, 0x1000)
+    made.store(0x1_0000, 3)
+    made.variable(0x1_0000, 2, 2, [], std.i64.MIN)
+    made.variable(0x1_0000, 7, 7, [0xffu8, 0, 120], -100_001)
+    made.variable(0x1_0000, 8, 7, std.bytes.of_str("long_variable_key_bytes"), std.i64.MAX)
+    // What an emptied node held is no variable.
+    made.put(0x1_0100 + NODE_STRIDE + NODE_KEY, std.bytes.of_str("old"))
+    made.word(0x1_0100 + NODE_STRIDE + NODE_KEY + 0x10, 3)
+    made.word(0x1_0100 + NODE_STRIDE + NODE_KEY + 0x18, 15)
+    let read = variables_of(made)
+    assert read.walk == VariablesNameWalk { outcome: .Rows(3), bytes_len: 26, required_bytes: 26 }
+    assert read.names[..3] == [0xffu8, 0u8, 120u8] && read.names[3..26] == std.bytes.of_str("long_variable_key_bytes")
+    assert read.rows[0].value_raw == std.i64.MIN && read.rows[1].value_raw == -100_001 && read.rows[2].value_raw == std.i64.MAX && read.rows[0].name_len == 0
+}
+
+test "the count of variables, the distance of each and the end mark are checked" {
+    let made = Made.with(0x1_0000, 0x1000)
+    made.store(0x1_0000, 1)
+    made.variable(0x1_0000, 3, 3, std.bytes.of_str("x"), 7)
+    assert variables_of(made).walk.outcome == .Rows(1)
+    let node = 0x100 + 3 * NODE_STRIDE + NODE_DISTANCE
+    for (offset, wrong) in [(0x20u64, 0u8), (0x20, 2), (0x24, 6), (0x28, 4), (0x100 + 13 * NODE_STRIDE + NODE_DISTANCE, 0), (node, 2), (node, 0xff)] {
+        let broken = Made { rooms: made.rooms.clone() }
+        broken.byte(0x1_0000 + offset, wrong)
+        let read = variables_of(broken)
+        assert read.walk.outcome is .Unavailable(_)
+        assert read.rows.is_empty() && read.names.is_empty()
+    }
+}
+
+priv const SCOPE_STATE: u64 = 0x30_0000
+priv const SCOPE_GLOBALS: u64 = 0x31_0000
+priv const SCOPE_COUNTRY: u64 = 0x32_0000
+/// Global variables, those of country 1, of state 1 and of the characters 44 and 45, each with its own seed.
+priv fn scopes_made() -> Made {
+    let world = MadeWorld.new(2)
+    let made = move world.made
+    // The second slot leads to the first country too.
+    made.word(MADE_STATE + 0x3000 + 16, country_at(1))
+    made.half(MADE_STATE + 0x3800 + 8, 1)
+    made.half(country_at(1) + engine.country.Country.ID.offset, 2)
+    made.room(SCOPE_STATE, 0x1000)
+    made.room(SCOPE_STATE - 0x100, 16)
+    made.list(MADE_STATE + engine.world.GameState.STATES.offset, SCOPE_STATE - 0x100, 2)
+    made.word(SCOPE_STATE - 0x100 + 8, SCOPE_STATE)
+    made.word(SCOPE_STATE, engine.world.State.VTABLE_RVA.at)
+    made.half(SCOPE_STATE + engine.world.State.ID.offset, 1)
+    for (root, container, count) in [
+        (MADE_STATE + engine.world.GameState.GLOBAL_VARIABLES.offset, SCOPE_GLOBALS, 1u32)
+        (country_at(1) + engine.country.Country.VARIABLES.offset, SCOPE_COUNTRY, 2)
+        (SCOPE_STATE + engine.world.State.VARIABLES.offset, 0x33_0000u64, 0)
+    ] {
+        made.room(container, 0x1000)
+        made.store(container, count)
+        if count != 0 { made.variable(container, 0, 0, std.bytes.of_str("g"), if count == 1 { std.i64.MIN } else { std.i64.MAX }) }
+        if count == 2 { made.variable(container, 1, 1, [0xffu8, 0, 120], -100_001) }
+        made.word(root, container)
+    }
+    made.room(0x34_0000, 0x200)
+    made.word(MADE_STATE + engine.world.GameState.CHARACTER_MANAGER.offset, 0x34_0000)
+    made.word(0x34_0000, CharacterManager.VTABLE_RVA.at)
+    made.pointers(0x34_0000 + CharacterManager.HISTORICAL.offset, 0x34_0100, [0x35_0000u64, 0x36_0000])
+    for (at, id) in [(0x35_0000u64, 44u32), (0x36_0000, 45)] {
+        made.room(at, 0x1000)
+        made.word(at, Character.VTABLE_RVA.at)
+        made.half(at + Character.TYPE.offset, game.values.native.character.REFERENCE_TYPE)
+        made.half(at + Character.ID.offset, id)
+    }
+    made.store(0x35_0000 + Character.VARIABLES.offset, 1)
+    made.variable(0x35_0000 + Character.VARIABLES.offset, 0, 0, std.bytes.of_str("c"), 300_000)
+    made.word(0x36_0000 + Character.VARIABLES.offset, Variables.VTABLE_RVA.at)
+    made.word(0x36_0000 + Character.VARIABLES.offset + Variables.STORAGE.offset, Variables.EMPTY_STORAGE_RVA.at)
+    for (container, seed) in [(SCOPE_GLOBALS, 0u32), (SCOPE_COUNTRY, std.u32.MAX), (0x33_0000, 1), (0x35_0000 + Character.VARIABLES.offset, 0x8000_0000), (0x36_0000 + Character.VARIABLES.offset, 9)] {
+        made.half(container + Variables.SEED.offset, seed)
+    }
+    made
+}
+priv struct ScopedValues { walk: ScopeWalk, scopes: Vec<ScopeRow>, rows: Vec<VariablesRow>, names: Vec<u8> }
+priv fn scopes_read() -> ScopedValues needs { engine.memory.Game } {
+    let scopes: Vec<ScopeRow> = []
+    let rows: Vec<VariablesRow> = []
+    let names: Vec<u8> = []
+    let walk = Variables.walk_scopes_buffer(MADE_STATE, mut scopes, mut rows, mut names)
+    ScopedValues { walk: move walk, scopes: move scopes, rows: move rows, names: move names }
+}
+priv fn scopes_of(made: Made) -> ScopedValues {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { scopes_read() }
+}
+
+test "every scope keeps its own variables and its seed" {
+    let read = scopes_of(scopes_made())
+    assert read.walk == ScopeWalk { outcome: .Rows(5), entries_len: 4, required_entries: 4, bytes_len: 6, required_bytes: 6 }
+    let expected = [(VariablesScope.Global, 0u32), (VariablesScope.Country(2), std.u32.MAX), (VariablesScope.State(1), 1), (VariablesScope.Character(44), 0x8000_0000), (VariablesScope.Character(45), 9)]
+    for i in 0..5u64 { assert read.scopes[i].scope == expected[i].0 && read.scopes[i].seed == .Some(expected[i].1) }
+    assert read.scopes[2].entries_len == 0 && read.scopes[4].entries_len == 0
+    let values: Vec<i64> = [row.value_raw for row in read.rows]
+    let starts: Vec<u32> = [row.name_start for row in read.rows]
+    assert values == [std.i64.MIN, std.i64.MAX, -100_001i64, 300_000i64] && starts == [0u32, 1u32, 2u32, 5u32]
+    assert read.names == [103u8, 103u8, 0xffu8, 0u8, 120u8, 99u8]
+}
+
+test "a scope that is broken costs all of them, and counting needs no lists" {
+    let made = scopes_made()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let count = Variables.count_scopes(MADE_STATE)
+        assert count.required_entries == 4 && count.required_bytes == 6 && count.outcome.count() == 5
+    }
+    made.word(SCOPE_STATE + engine.world.State.VARIABLES.offset, 0)
+    let read = scopes_of(made)
+    assert said(read.walk.outcome) == "script variable scope root is null" && read.walk.entries_len == 0 && read.walk.bytes_len == 0 && read.scopes.is_empty()
+}
+
+test "a seed that cannot be read is no seed of 0" {
+    provide { engine.memory.Memory.Holed(scopes_made(), SCOPE_COUNTRY + Variables.SEED.offset, 4, false), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let read = scopes_read()
+        assert read.walk.outcome == .Rows(5) && read.walk.entries_len == 4
+        assert read.scopes[0].seed == .Some(0) && read.scopes[1].seed.is_none() && read.scopes[1].entries_len == 2 && read.rows[1].value_raw == std.i64.MAX && read.names.len() == 6
+    }
+}

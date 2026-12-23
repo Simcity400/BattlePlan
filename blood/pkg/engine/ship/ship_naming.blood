@@ -53,6 +53,6 @@ priv fn names_of(address: u64, member: Result<[u8; 170], engine.memory.Refused>,
 priv fn quiet_crew(ship: u64, quiet: () -> Option<(u64, u64)>) -> Option<u64> needs { engine.memory.Game } {
     let before = quiet()
     if before.is_none() { return .None }
-    let crew = the<Ship>(ship).read(behind_strength(SHIP_CREW))
+    let crew = the<Ship>(ship).read(SHIP_CREW.now())
     if quiet() == before { crew } else { .None }
 }

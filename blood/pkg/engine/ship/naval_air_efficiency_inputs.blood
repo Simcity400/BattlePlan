@@ -47,7 +47,7 @@ priv const TASK_MISSION: engine.memory.Field<TaskForce, i32> = engine.memory.Fie
 priv const COMBAT_WEATHER: engine.memory.Field<NavalCombat, u64> = engine.memory.Field { offset: 0xb0 }
 priv const COMBAT_NIGHT: engine.memory.Field<NavalCombat, i64> = engine.memory.Field { offset: 0xb8 }
 priv const BASE_CROWDING: engine.memory.Field<engine.parts.CountryAirContainer, i64> = engine.memory.Field { offset: 0xd8 }
-priv const WING_KILLS: engine.memory.Field<engine.parts.AirWing, engine.memory.List> = engine.memory.Field { offset: 0x9f8 }
+priv const WING_KILLS: engine.memory.Moved<engine.parts.AirWing, engine.memory.List> = engine.memory.Moved { original: 0x9f8 }
 priv const KILL: u64 = 16
 
 priv fn air_part(object: u64, offset: u64) -> u64 fails { engine.memory.Refused } {
@@ -100,7 +100,7 @@ pub fn NavalAirEfficiencyInputs.read(state: u64, plane: u64, group: u64, combat:
     check_table(carrier, Ship.VTABLE_RVA, AIR)?
     if naval(the<Ship>(carrier), Ship.HANDLE)? != host { fail engine.memory.Refused { why: "naval air carrier reference mismatch" } }
     row.source = 3
-    let task = naval(the<Ship>(carrier), behind_strength(Ship.TASK_FORCE))?
+    let task = naval(the<Ship>(carrier), Ship.TASK_FORCE.now())?
     check_table(task, TaskForce.VTABLE_RVA, AIR)?
     let owner = naval(the<engine.army.Unit>(task), engine.army.Unit.ROSTER_OWNER)?
     row.mission = naval(the<TaskForce>(task), TASK_MISSION)?
@@ -165,7 +165,7 @@ priv fn push_kills(plane: u64, mut to: Vec<WingKill>) -> [u64; 2] needs { engine
     for i in 0..wings.count {
         let wing = naval(the<NavalObject>(element_or(wings, i, 8, NO_AIR_ELEMENT)?), FIRST_WORD)?
         let .Some(primary) = NavalAirEfficiencyInputs.wing(wing)? else { continue }
-        let kills = naval_list(the<engine.parts.AirWing>(primary), behind_strength(WING_KILLS), KILL, NO_AIR_LIST)?
+        let kills = naval_list(the<engine.parts.AirWing>(primary), WING_KILLS.now(), KILL, NO_AIR_LIST)?
         let first: u32 = 0
         while first < kills.count {
             let some = std.num.min((kills.count - first).to_u64(), 1024 / KILL)
