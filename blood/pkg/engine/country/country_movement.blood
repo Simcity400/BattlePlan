@@ -1,0 +1,279 @@
+/// Who may move where: whether one country is a friend or an enemy of another, and whether an area is supplied from a
+/// country's own capital.
+namespace engine.country
+
+@derive(Copy, Eq)
+pub enum MovementRelation { Friendly, Enemy, Neither }
+
+priv const UNREADABLE: str = "movement country dependency unreadable or overflowed"
+priv const OTHER_OBJECT: str = "movement country dependency identity mismatch"
+priv const MOVEMENT_DIPLOMACY: DiplomacyWords = DiplomacyWords { unreadable: UNREADABLE, null: OTHER_OBJECT, withheld: OTHER_OBJECT, table: OTHER_OBJECT, owner_unreadable: UNREADABLE, owner: "movement diplomacy owner mismatch" }
+
+priv fn expect_movement<Of>(at: engine.memory.Object<Of>, table: exe.Rva) needs { engine.memory.Game } fails { engine.memory.Refused } { expect_table(at, table, OTHER_OBJECT, OTHER_OBJECT)? }
+priv fn pointers_of<Of, T>(at: engine.memory.Object<Of>, field: engine.memory.Field<Of, T>) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(list) = engine.memory.List.read(at.address_of(field), 8) else { return refused("movement country dependency array invalid")? }
+    list
+}
+priv fn pointer_in(list: engine.memory.List, index: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(address) = list.element(index, 8) else { return refused("movement country index outside array")? }
+    let .Some(pointer) = engine.memory.read<u64>(address) else { return refused(UNREADABLE)? }
+    pointer
+}
+
+/// What stands between a country and another one, or 0 when the game has nothing there.
+priv fn relation_to(countries: CountryReader, diplomacy: engine.memory.Object<engine.parts.DiplomacyStatus>, target: u32) -> engine.memory.Object<RelationStatus> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let slot: u32 = if target == 0 { 0 } else { countries.canonical(target)? }
+    let relation = object<RelationStatus>(pointer_in(pointers_of(diplomacy, engine.parts.DiplomacyStatus.RELATIONS)?, slot)?)
+    if relation.address == 0 { return relation }
+    expect_movement(relation, RelationStatus.VTABLE_RVA)?
+    if relation.expect(RelationStatus.DIPLOMACY_STATUS, UNREADABLE)? != diplomacy.address || !countries.is_same(relation.expect(RelationStatus.TARGET_COUNTRY, UNREADABLE)?, target)? {
+        return refused("movement relation matrix identity mismatch")?
+    }
+    relation
+}
+priv fn is_at_war(relation: engine.memory.Object<RelationStatus>) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let war = object<Relation>(relation.expect(RelationStatus.WAR_RELATION, UNREADABLE)?)
+    if war.address == 0 { return false }
+    expect_movement(war, WarRelation.VTABLE_RVA)?
+    if war.expect(Relation.TYPE_ID, UNREADABLE)? != exe.sites.fixed(.WarRelation) { return refused("movement war relation type mismatch")? }
+    war.expect(Relation.RETIRED, UNREADABLE)? == 0
+}
+
+/// How the troops of `owner_raw` stand to the country `target_raw`.
+pub fn Country.movement_relation_with(countries: CountryReader, owner_raw: u32, target_raw: u32) -> MovementRelation needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let owner = countries.resolve(owner_raw)?
+    if countries.is_same(owner.id, target_raw)? { return .Friendly }
+    let diplomacy = diplomacy_of(owner.pointer, MOVEMENT_DIPLOMACY)?
+    let relation = relation_to(countries, diplomacy, target_raw)?
+    if relation.address == 0 { return refused("movement friendly relation is null")? }
+    if is_at_war(relation)? { return if owner.id.to_i32() <= 0 { .Neither } else { .Enemy } }
+    if relation.expect(RelationStatus.MILITARY_ACCESS, UNREADABLE)? != 0 { return .Friendly }
+    let faction = diplomacy.expect(engine.parts.DiplomacyStatus.FACTION, UNREADABLE)?
+    if faction != 0 {
+        let target = diplomacy_of(movement_target(countries, target_raw)?, MOVEMENT_DIPLOMACY)?
+        if faction == target.expect(engine.parts.DiplomacyStatus.FACTION, UNREADABLE)? { return .Friendly }
+    }
+    let subject = object<Relation>(relation.expect(RelationStatus.SUBJECT_RELATION, UNREADABLE)?)
+    if subject.address == 0 || subject.expect(Relation.TYPE_ID, UNREADABLE)? != exe.sites.fixed(.SubjectRelation) { return .Neither }
+    expect_movement(subject, RelationSubject.VTABLE_RVA)?
+    let target = relation.expect(RelationStatus.TARGET_COUNTRY, UNREADABLE)?
+    if countries.is_same(subject.expect(Relation.FIRST_COUNTRY, UNREADABLE)?, target)? || countries.is_same(subject.expect(Relation.SECOND_COUNTRY, UNREADABLE)?, target)? { .Friendly } else { .Neither }
+}
+priv fn movement_target(countries: CountryReader, raw: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if raw != 0 { return countries.resolve(raw)?.pointer }
+    let nobody = object<Country>(countries.pointer_at(0)?)
+    expect_movement(nobody, Country.VTABLE_RVA)?
+    if nobody.expect(Country.ID, UNREADABLE)? != 0 { return refused("movement sentinel country identity mismatch")? }
+    nobody.address
+}
+
+pub fn Country.movement_friendly(state: u64, owner_raw: u32, target_raw: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { Country.movement_relation_with(CountryReader.new(state)?, owner_raw, target_raw)? == .Friendly }
+
+pub fn Country.movement_enemy(state: u64, owner_raw: u32, target_raw: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { Country.movement_enemy_with(CountryReader.new(state)?, owner_raw, target_raw)? }
+pub fn Country.movement_enemy_with(countries: CountryReader, owner_raw: u32, target_raw: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let owner = countries.resolve(owner_raw)?
+    if countries.is_same(owner.id, target_raw)? || owner.id.to_i32() <= 0 { return false }
+    let relation = relation_to(countries, diplomacy_of(owner.pointer, MOVEMENT_DIPLOMACY)?, target_raw)?
+    relation.address != 0 && is_at_war(relation)?
+}
+
+/// The modifier on crossing rivers against a country, if the relation to it has one.
+pub fn Country.river_crossing_against_with(countries: CountryReader, owner: engine.memory.Country, target_raw: u32) -> Option<i64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let diplomacy = object<engine.parts.DiplomacyStatus>(object<Country>(owner.pointer).expect(Country.DIPLOMACY_STATUS, UNREADABLE)?)
+    if diplomacy.address == 0 { return .None }
+    expect_movement(diplomacy, engine.parts.DiplomacyStatus.VTABLE_RVA)?
+    let slot = if target_raw.to_i32() <= 0 { 0 } else { countries.slot_or_reserved(target_raw)? }
+    let relation = object<RelationStatus>(pointer_in(pointers_of(diplomacy, engine.parts.DiplomacyStatus.RELATIONS)?, slot)?)
+    if relation.address == 0 { return .None }
+    expect_movement(relation, RelationStatus.VTABLE_RVA)?
+    if relation.expect(RelationStatus.DIPLOMACY_STATUS, UNREADABLE)? != diplomacy.address { return refused("movement relation matrix identity mismatch")? }
+    let value = engine.world.ModifierAccumulator.lookup_requested_at(relation.address_of(RelationStatus.MODIFIER_ACCUMULATOR), game.values.modifier_keys.RIVER_CROSSING_FACTOR_AGAINST)?
+    if value.present { .Some(value.raw) } else { .None }
+}
+
+/// A hash table of the game's supply with a number for each province.
+@derive(Copy)
+priv struct SupplyTable { data: u64, mask: u32, end: u64, is_wide: bool }
+@derive(Copy)
+priv struct SupplyOwner {}
+priv const SupplyOwner.DATA: engine.memory.Field<SupplyOwner, u64> = engine.memory.Field { offset: 0x28 }
+priv const SupplyOwner.MASK: engine.memory.Field<SupplyOwner, i32> = engine.memory.Field { offset: 0x34 }
+priv const SupplyOwner.MAX_DISTANCE: engine.memory.Field<SupplyOwner, u8> = engine.memory.Field { offset: 0x38 }
+
+/// `is_wide` says that a bucket holds a number of 64 bits, not one of 32.
+priv fn supply_table(at: engine.memory.Object<SupplyOwner>, is_wide: bool) -> SupplyTable needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if at.address == 0 { return refused("movement supply hash is null")? }
+    let data = at.expect(SupplyOwner.DATA, UNREADABLE)?
+    let mask = at.expect(SupplyOwner.MASK, UNREADABLE)?
+    let max_distance = at.expect(SupplyOwner.MAX_DISTANCE, UNREADABLE)?
+    if mask < 0 || (mask.to_u32() + 1) & mask.to_u32() != 0 || data == 0 { return refused("movement supply hash header invalid")? }
+    SupplyTable { data, mask: mask.to_u32(), end: mask.to_u64() + max_distance.to_u64() + 1, is_wide }
+}
+
+/// The game's own hash of a province's number. It wraps on purpose.
+@overflow(wrap)
+priv fn supply_hash(key: u32) -> u32 {
+    let first = (key ^ (key >> 16)) * 0x045d_9f3b
+    let second = (first ^ (first >> 16)) * 0x045d_9f3b
+    second ^ (second >> 16)
+}
+
+priv fn SupplyTable.lookup(table: SupplyTable, key: u32) -> Option<i64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let first = (supply_hash(key) & table.mask).to_u64()
+    let stride: u64 = if table.is_wide { 0x18 } else { 0x0c }
+    let distance: u64 = 1
+    loop {
+        let slot = first + distance - 1
+        if slot > table.end { return refused("movement supply hash probe outside allocation")? }
+        if slot * stride > std.u64.MAX - table.data { return refused("movement supply hash address overflow")? }
+        let bucket = table.data + slot * stride
+        if distance > expect_at<u8>(bucket, if table.is_wide { 4 } else { 0 })?.to_u64() { return .None }
+        if expect_at<u32>(bucket, if table.is_wide { 8 } else { 4 })? == key {
+            if slot == table.end { return .None }
+            return .Some(if table.is_wide { expect_at<i64>(bucket, 0x10)? } else { expect_at<i32>(bucket, 8)?.to_i64() })
+        }
+        if distance == 255 { return refused("movement supply hash probe distance overflow")? }
+        distance += 1
+    }
+}
+priv fn expect_at<T: engine.memory.Raw>(address: u64, offset: u64) -> T needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(value) = engine.memory.read<T>(address.wrapping_add(offset)) else { return refused(UNREADABLE)? }
+    value
+}
+
+/// The number of a province, whose object must be the one in the game's table.
+priv fn province_number(provinces: engine.memory.List, address: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let province = object<engine.world.Province>(address)
+    expect_movement(province, engine.world.Province.VTABLE_RVA)?
+    let id = province.expect(engine.world.Province.ID, UNREADABLE)?
+    if id == 0 || pointer_in(provinces, id)? != address { return refused("movement province identity mismatch")? }
+    id
+}
+
+priv const AREA_PROVINCES: engine.memory.Field<engine.parts.ControllerArea, i32> = engine.memory.Field { offset: engine.parts.ControllerArea.PROVINCE_COUNT.offset }
+priv const AREA_MEMBERS: engine.memory.Field<engine.parts.ControllerArea, engine.memory.List> = engine.memory.Field { offset: 0xb0 }
+
+/// The largest connected area that the country controls in the state of its capital. 0 is none.
+priv fn capital_area(game_state: u64, countries: CountryReader, owner: engine.memory.Country, provinces: engine.memory.List) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let capital = object<Country>(owner.pointer).expect(Country.CAPITAL, UNREADABLE)?
+    if capital == 0 { return 0 }
+    if capital < 0 { return refused("movement capital state is negative")? }
+    let states = pointers_of(object<engine.world.GameState>(game_state), engine.world.GameState.STATES)?
+    let state = object<engine.world.State>(pointer_in(states, capital.to_u32())?)
+    expect_movement(state, engine.world.State.VTABLE_RVA)?
+    if state.expect(engine.world.State.ID, UNREADABLE)? != capital.to_u32() { return refused("movement capital state identity mismatch")? }
+    let members = pointers_of(state, engine.world.State.PROVINCES)?
+    let best: u64 = 0
+    let best_count: i32 = 0
+    for i in 0..members.count {
+        let province = object<engine.world.Province>(pointer_in(members, i)?)
+        let _ = province_number(provinces, province.address)?
+        if !countries.is_same(owner.id, province.expect(engine.world.Province.CONTROLLER, UNREADABLE)?)? { continue }
+        let area = object<engine.parts.ControllerArea>(province.expect(engine.world.Province.CONTROLLER_AREA, UNREADABLE)?)
+        if area.address == 0 { continue }
+        expect_movement(area, engine.parts.ControllerArea.VTABLE_RVA)?
+        let count = area.expect(AREA_PROVINCES, UNREADABLE)?
+        if count < 0 { return refused("movement controller area count negative")? }
+        if count > best_count {
+            best = area.address
+            best_count = count
+        }
+    }
+    best
+}
+
+/// Answers the same question for many areas, and keeps what the answers share.
+pub struct CoreSupplyAccessCache {
+    priv state: u64
+    priv countries: view CountryReader
+    priv provinces: Result<engine.memory.List, engine.memory.Refused>
+    priv systems: Option<Result<engine.world.CountrySupplySystemWorldReader, engine.memory.Refused>>
+    priv anchors: Option<Result<u64, engine.memory.Refused>>
+    priv anchor_table: Option<Result<SupplyTable, engine.memory.Refused>>
+    priv owner: Option<OwnerSupply>
+}
+/// What is known about the country that was asked for last.
+priv struct OwnerSupply {
+    raw: u32
+    country: Result<engine.memory.Country, engine.memory.Refused>
+    capital_area: Result<u64, engine.memory.Refused>
+    companion: Option<Result<u64, engine.memory.Refused>> = .None
+    companion_table: Option<Result<SupplyTable, engine.memory.Refused>> = .None
+}
+
+pub fn CoreSupplyAccessCache.new(state: u64, countries: CountryReader) -> CoreSupplyAccessCache from { countries } needs { engine.memory.Game } {
+    let provinces = try pointers_of(object<engine.world.GameState>(state), engine.world.GameState.PROVINCES)
+    CoreSupplyAccessCache { state, countries, provinces, systems: .None, anchors: .None, anchor_table: .None, owner: .None }
+}
+
+/// Whether the area is supplied from the capital of `owner_raw`: it is the capital's own, or one of its provinces has
+/// a naval supply hub that the country's supply reaches.
+pub fn CoreSupplyAccessCache.has_access(mut cache: CoreSupplyAccessCache, owner_raw: u32, area: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if engine.memory.Known.core_supply_access(cache.state, owner_raw, area) is .Some(known) { return settled(known)? }
+    cache.read_access(owner_raw, area)?
+}
+priv fn CoreSupplyAccessCache.read_access(mut cache: CoreSupplyAccessCache, owner_raw: u32, area: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let kept = std.mem.replace(mut cache.owner, .None)
+    let owner = if kept is .Some(last) && last.raw == owner_raw { last } else { cache.owner_supply(owner_raw) }
+    let answer = try cache.is_supplied(mut owner, area)
+    cache.owner = .Some(owner)
+    settled(answer)?
+}
+priv fn CoreSupplyAccessCache.owner_supply(cache: CoreSupplyAccessCache, raw: u32) -> OwnerSupply needs { engine.memory.Game } {
+    let country = try cache.countries.resolve(raw)
+    let area = try capital_area_of(cache, country)
+    OwnerSupply { raw, country, capital_area: area }
+}
+priv fn capital_area_of(cache: CoreSupplyAccessCache, country: Result<engine.memory.Country, engine.memory.Refused>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let owner = settled(country)?
+    capital_area(cache.state, cache.countries, owner, settled(cache.provinces)?)?
+}
+
+priv fn CoreSupplyAccessCache.is_supplied(mut cache: CoreSupplyAccessCache, mut owner: OwnerSupply, area: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let country = settled(owner.country)?
+    let provinces = settled(cache.provinces)?
+    if area == settled(owner.capital_area)? { return true }
+    if area == 0 { return false }
+    let at = object<engine.parts.ControllerArea>(area)
+    expect_movement(at, engine.parts.ControllerArea.VTABLE_RVA)?
+    if cache.systems.is_none() { cache.systems = .Some(try engine.world.CountrySupplySystemWorldReader.new(cache.state)) }
+    if owner.companion.is_none() { owner.companion = .Some(try companion_of(cache.systems, country.canonical_slot)) }
+    let companion = kept(owner.companion)?
+    let members = pointers_of(at, AREA_MEMBERS)?
+    if cache.anchors.is_none() { cache.anchors = .Some(try object<engine.world.GameState>(cache.state).expect(engine.world.GameState.STRATEGIC_NAVY_MANAGER, UNREADABLE)) }
+    let anchors = kept(cache.anchors)?
+    if members.count == 0 { return false }
+    if cache.anchor_table.is_none() { cache.anchor_table = .Some(try supply_table(object(anchors), true)) }
+    for i in 0..members.count {
+        let id = province_number(provinces, pointer_in(members, i)?)?
+        let .Some(hub) = kept(cache.anchor_table)?.lookup(id)? else { continue }
+        if hub == 0 { continue }
+        if owner.companion_table.is_none() { owner.companion_table = .Some(try supply_table(object(companion), false)) }
+        if kept(owner.companion_table)?.lookup(id)? is .Some(reach) && reach >= 0 { return true }
+    }
+    false
+}
+/// An answer that was asked for before.
+priv fn kept<T: std.Copy>(answer: Option<Result<T, engine.memory.Refused>>) -> T fails { engine.memory.Refused } {
+    let .Some(result) = answer else { return refused("movement answer not asked for")? }
+    settled(result)?
+}
+
+priv const SUPPLY_COMPANION: engine.memory.Field<engine.world.CountrySupplySystem, u64> = engine.memory.Field { offset: engine.world.CountrySupplySystem.COMPANION.offset }
+priv fn companion_of(systems: Option<Result<engine.world.CountrySupplySystemWorldReader, engine.memory.Refused>>, slot: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    match systems {
+        .Some(.Ok(reader)) => {
+            let .Some(system) = reader.at(slot)? else { return refused("movement country supply is absent")? }
+            object<engine.world.CountrySupplySystem>(system.pointer).expect(SUPPLY_COMPANION, UNREADABLE)?
+        }
+        .Some(.Err(refusal)) => refused(refusal.why)?
+        .None => refused("movement country supply is absent")?
+    }
+}
+
+pub fn Country.has_core_supply_access(state: u64, owner_raw: u32, area: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if engine.memory.Known.core_supply_access(state, owner_raw, area) is .Some(known) { return settled(known)? }
+    let countries = CountryReader.new(state)?
+    let cache = CoreSupplyAccessCache.new(state, countries)
+    cache.read_access(owner_raw, area)?
+}
