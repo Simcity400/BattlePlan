@@ -80,6 +80,7 @@ priv fn read_hours(path: str) -> Vec<(u32, i32)> needs { std.sys.Fs } fails { Fa
 }
 
 /// One reply to make.
+@derive(Copy)
 priv struct Job { line: u64, dataset: u64, hour: i32 }
 
 priv fn answers(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks, facts.kit.Content, Unanswered } fails { Failed } {

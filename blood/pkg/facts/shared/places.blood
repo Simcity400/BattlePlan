@@ -24,6 +24,7 @@ const PLACE_READS: [facts.kit.Field; 17] = [
 ]
 
 /// A number of the game that may be recorded, recorded as absent, or not recorded at all.
+@derive(Copy)
 priv enum Told { Number(i32), Refused, NotRecorded }
 
 /// How a country looks to the picture picker. `ruling`: the token of the party in power; nothing when it is not known.

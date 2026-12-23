@@ -170,7 +170,7 @@ priv fn whole_percent(raw: Option<i64>) -> facts.kit.Figure {
 priv fn weekly(speed: Option<i64>, cost: Option<i64>) -> facts.kit.Figure {
     let (.Some(a_day), .Some(each)) = (speed, cost) else { return facts.kit.Figure.missing("Weekly output not recorded") }
     if each <= 0 { return facts.kit.Figure.missing("IC cost is not positive, so weekly output is not defined") }
-    let units = game.number.Wide.from_i64(a_day).wrapping_mul(game.number.Wide.from_i64(700_000)).checked_div(game.number.Wide.from_i64(each)) catch { _ => return facts.kit.Figure.missing(facts.kit.TOO_LARGE) }
+    let .Ok(units) = try game.number.Wide.from_i64(a_day).wrapping_mul(game.number.Wide.from_i64(700_000)).checked_div(game.number.Wide.from_i64(each)) else { return facts.kit.Figure.missing(facts.kit.TOO_LARGE) }
     facts.kit.Figure.of(units)
 }
 priv fn rank(priority: Option<i64>) -> facts.kit.Figure {
@@ -184,7 +184,7 @@ priv fn counted_since(hour: i32) -> str {
 priv fn produced(before: Option<Made>, now: Option<Made>, lost: Option<str>) -> facts.kit.Figure {
     let made = if before is .Some(earlier) { if now is .Some(later) { earlier.then(later) } else { earlier } } else if now is .Some(only) { only } else { return facts.kit.Figure.missing("Total output not recorded") }
     if !made.exact { return .None { remark: .NotRecorded, why: "Inexact output history", label: true } }
-    let units = made.units.to_i64() catch { _ => return facts.kit.Figure.missing(facts.kit.TOO_LARGE) }
+    let .Ok(units) = try made.units.to_i64() else { return facts.kit.Figure.missing(facts.kit.TOO_LARGE) }
     // Hours that were missed at a load count only against lines that an earlier run knew.
     let missed: Option<str> = if before is .Some(_) { lost } else { .None }
     if made.whole_life { return if missed is .Some(why) { .Incomplete { units, remark: .AtLeast, why } } else { .Known(units) } }

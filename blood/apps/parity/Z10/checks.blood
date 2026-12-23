@@ -23,19 +23,19 @@ fn check_held(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Readi
             }
         }
     }
-    std.sys.Stdio.write_out("${asked.only}: ${checked.hours} hours, ${checked.ends} other hours in which the answer holds, ${checked.wrong} of them wrong\n") catch { _ => () }
+    std.sys.Stdio.write_out("${asked.only}: ${checked.hours} hours, ${checked.ends} other hours in which the answer holds, ${checked.wrong} of them wrong\n") catch { std.sys.IoError { .. } => fail Failed { message: "nobody reads what is printed" } }
     if checked.wrong > 0 { fail Failed { message: "an answer does not hold as long as it says" } }
 }
 priv fn ends_agree(campaign: campaign.open.Campaign, line: u64, dataset: facts.all.Dataset, asked: (u32, i32)) -> (u64, u64) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
     let (run, hour) = asked
     if !campaign.lines[line].stretches.any({ held => held.run == run && held.first <= hour && hour <= held.last }) { return (0, 0) }
     let given: Vec<facts.kit.Answer> = []
-    campaign.answers(line, hour, [dataset], mut given) catch { _ => return (0, 1) }
+    campaign.answers(line, hour, [dataset], mut given) catch { record.hour.Gap { .. } => return (0, 1) }
     let (ends, wrong) = (0u64, 0u64)
     for other in [given[0].held.from, given[0].held.until.saturating_sub(1)] {
         if other == hour { continue }
         let alone: Vec<facts.kit.Answer> = []
-        campaign.answers(line, other, [dataset], mut alone) catch { _ => return (ends, wrong + 1) }
+        campaign.answers(line, other, [dataset], mut alone) catch { record.hour.Gap { .. } => return (ends, wrong + 1) }
         ends += 1
         if !alone[0].shows_the_same(given[0]) { wrong += 1 }
     }
@@ -95,7 +95,7 @@ fn weigh(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, s
         let (middle, high) = (raw.len() / 2, raw.len() * 95 / 100)
         said.push("one hour, $what: ${stored[middle]} bytes stored in the middle, ${stored[high]} at the 95th; unpacked ${raw[middle]} and ${raw[high]}\n")
     }
-    std.sys.Stdio.write_out(said) catch { _ => () }
+    std.sys.Stdio.write_out(said) catch { std.sys.IoError { .. } => fail Failed { message: "nobody reads what is printed" } }
 }
 priv fn all_sections(recording: record.file.Recording, tables: [facts.kit.Wanted]) -> Vec<record.file.Extent> {
     let extents: Vec<record.file.Extent> = []

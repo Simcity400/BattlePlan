@@ -21,9 +21,6 @@ pub trait Sweep {
     fn end(mut sweep: Self, through: i32)
 }
 
-/// Somebody does not want the findings any more.
-pub struct Stopped {}
-
 /// One column on its way through the run.
 priv struct Walk { table: u64, rows: u64, plane: u32, field: record.file.Field, changes: Changes, held: record.file.Plane }
 
@@ -43,7 +40,7 @@ pub fn sweep<S: Sweep>(recording: record.file.Recording, run: record.file.Run, m
         read_year(recording.container, run, tables, year, mut walks, mut unpacker)?
         let end = if year == years { through } else { (first.to_i64() + (year.to_i64() + 1) * record.file.HOURS_A_YEAR.to_i64() - 1).to_i32() }
         while hour <= end {
-            past.begin(hour, hour == first, hour == through)
+            past.begin(hour, first, through)
             while next_standing < standings.len() && standings[next_standing].0 <= hour {
                 past.stand(standings[next_standing].1, standings[next_standing].2)
                 next_standing += 1

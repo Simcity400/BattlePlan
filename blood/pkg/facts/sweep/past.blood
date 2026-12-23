@@ -20,6 +20,7 @@ pub fn Moves.all(moves: Moves) -> Vec<u32> {
 
 /// A cell that moved, as it stands on the other side of the change.
 priv struct Other { hour: i32, table: u32, plane: u32, row: u32, state: record.file.State, number: i64, bytes: Vec<u8> }
+@derive(Copy)
 priv struct OtherStand { hour: i32, table: u64, stand: facts.kit.Stand }
 priv const ALIVE: u32 = std.u32.MAX
 
@@ -107,13 +108,13 @@ priv fn put(mut plane: record.file.Plane, row: u64, state: record.file.State, nu
     if state == .Value && plane.kind == .Bytes { plane.set(row, state, 0, bytes) catch { _ => assert false } } else { plane.set(row, state, number, []) catch { _ => assert false } }
 }
 
-/// Goes to `hour`, in which nothing has moved yet.
-fn Past.begin(mut past: Past, hour: i32, whole: bool, last: bool) {
+/// Goes to `hour` of a run from `first` to `through`, in which nothing has moved yet.
+fn Past.begin(mut past: Past, hour: i32, first: i32, through: i32) {
     assert past.done == past.others.len()
     past.hour = hour
     past.tables.hour = hour
-    past.whole = whole
-    past.last = last
+    past.whole = hour == first
+    past.last = hour == through
     for moves in mut past.moves {
         moves.touched.clear()
         moves.died.clear()

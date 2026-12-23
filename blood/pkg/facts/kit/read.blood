@@ -28,7 +28,7 @@ priv fn table_of(on: record.file.Recording, kept: record.hour.Kept, wanted: Want
     for at in 0..wanted.fields.len() { if planes.columns[at].kind != wanted.fields[at].kind() { return TableAt.nothing(wanted.table, .Unavailable) } }
     let .Some(held) = on.run(run) else { return TableAt.nothing(wanted.table, .Unavailable) }
     let .Some(directory) = held.directory.table(.Recorded(wanted.table)) else { return TableAt.nothing(wanted.table, .Unavailable) }
-    let keys = on.keys_of(kept, directory) catch { _ => return TableAt.nothing(wanted.table, .Unavailable) }
+    let .Ok(keys) = try on.keys_of(kept, directory) else { return TableAt.nothing(wanted.table, .Unavailable) }
     let record.hour.Planes { alive, columns, .. } = move planes
     TableAt.with(wanted, stand, move keys, move alive, move columns)
 }

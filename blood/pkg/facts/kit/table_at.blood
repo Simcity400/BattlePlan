@@ -136,12 +136,9 @@ fn TableAt.nothing(table: u16, stand: Stand) -> TableAt {
     TableAt { stand, table, keys: [], by_key: [], alive: record.file.Plane.unrecorded(.Number, 0), planes: [], places: [] }
 }
 fn TableAt.with(wanted: Wanted, stand: Stand, move keys: Vec<record.file.Key>, move alive: record.file.Plane, move planes: Vec<record.file.Plane>) -> TableAt {
-    let places: Vec<u16> = []
-    for at in 0..wanted.fields.len() {
-        let column = wanted.fields[at].column.to_u64()
-        while places.len() <= column { places.push(NOWHERE) }
-        places[column] = at.to_u16()
-    }
+    let count = wanted.fields.len()
+    let places: Vec<u16> = [NOWHERE for _ in 0..if count == 0 { 0 } else { wanted.fields[count - 1].column.to_u64() + 1 }]
+    for at in 0..count { places[wanted.fields[at].column.to_u64()] = at.to_u16() }
     let by_key = order_of(keys)
     TableAt { stand, table: wanted.table, keys: move keys, by_key: move by_key, alive: move alive, planes: move planes, places: move places }
 }

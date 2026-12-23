@@ -269,7 +269,7 @@ priv fn Watch.look(mut watch: Watch, mut past: facts.sweep.Past, hour: i32, memo
     if !watch.whole {
         watch.whole = true
         watch.found.stretches.push(FoundStretch { first: hour, last: hour })
-        for at in 0..watch.live.len() { watch.live[at] = std.BTreeSet.new() }
+        for live in mut watch.live { live.clear() }
         watch.all = true
     }
     let held = facts.kit.held_slots(past.tables.at(facts.kit.TAG_HOLDERS))

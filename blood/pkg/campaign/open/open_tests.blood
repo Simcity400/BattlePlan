@@ -33,4 +33,6 @@ test "two lines share what they bring into a run only when they came the same wa
     let other = line([(0, 0, 89), (1, 90, 150)])
     assert came_the_same_way(short, long, 0) && came_the_same_way(short, long, 1)
     assert !came_the_same_way(short, other, 1) && !came_the_same_way(short, long, 2)
+    let all = [other, short, long]
+    assert twin_of(all, 2, 1) == .Some(1) && twin_of(all, 1, 1) is .None
 }

@@ -161,13 +161,13 @@ priv fn usable(entry: str) -> bool { !entry.is_empty() && !entry.contains("\0") 
 
 priv fn recorded_picture(variant: u64, active: i64, kind: i64, icon: [u8]) -> facts.kit.RecordedPicture {
     let entry = std.text.from_utf8_lossy(icon)
-    let kind = kind.to_u32()
-    if kind == 1 && entry == "." { return .Pool }
+    let entry_kind = kind.to_u32()
+    if entry_kind == 1 && entry == "." { return .Pool }
     if active.to_u8() == 0 { return .Inactive }
-    match kind {
+    match entry_kind {
         0 => .Sprite(entry)
         1 => .Path(entry)
-        _ => .Refused("variant $variant has an icon entry of unknown kind $kind")
+        _ => .Refused("variant $variant has an icon entry of unknown kind $entry_kind")
     }
 }
 

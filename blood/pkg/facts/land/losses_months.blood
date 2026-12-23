@@ -225,7 +225,7 @@ priv fn push_month(mut answer: facts.kit.Answer, mut archetypes: Map<str, Option
 priv fn figure_of(shown: Shown, amount: game.number.Wide) -> facts.kit.Figure {
     if shown.unknown != .Nothing { return facts.kit.Figure.missing(shown.unknown.text()) }
     if shown.quiet { return if shown.doubt.is_empty() { .Known(0) } else { facts.kit.Figure.missing(shown.doubt) } }
-    let units = amount.to_i64() catch { _ => return facts.kit.Figure.missing("An equipment loss amount was not recorded") }
+    let .Ok(units) = try amount.to_i64() else { return facts.kit.Figure.missing("An equipment loss amount was not recorded") }
     if shown.doubt.is_empty() { .Known(units) } else { .Incomplete { units, remark: .AtLeast, why: shown.doubt.clone() } }
 }
 /// Pieces of one equipment type go together, and so do all whose type is not known.

@@ -104,7 +104,7 @@ priv fn Campaign.enter(mut campaign: Campaign, shown: [facts.all.Dataset]) needs
     let leaving = Leaving { wanted: facts.kit.wanted(fields), read: [] }
     for line in 0..campaign.lines.len() {
         for stretch in 0..campaign.lines[line].stretches.len() {
-            let twin = (0..line).to_vec().view_of().find_index({ other => came_the_same_way(campaign.lines[other], campaign.lines[line], stretch) })
+            let twin = twin_of(campaign.lines, line, stretch)
             for dataset in shown {
                 let entry = if twin is .Some(other) { campaign.entry(campaign.lines[other].id, stretch, dataset) } else { campaign.entry_made(line, stretch, dataset, mut leaving) }
                 campaign.entries.push((EntryKey { line: campaign.lines[line].id, stretch, dataset }, entry))
@@ -112,6 +112,11 @@ priv fn Campaign.enter(mut campaign: Campaign, shown: [facts.all.Dataset]) needs
             leaving.read.clear()
         }
     }
+}
+/// An earlier line that came to the run the same way.
+fn twin_of(lines: [record.hour.Line], line: u64, stretch: u64) -> Option<u64> {
+    for other in 0..line { if came_the_same_way(lines[other], lines[line], stretch) { return .Some(other) } }
+    .None
 }
 /// Whether two lines reach the run at a place in both of them over the same hours of the same runs.
 fn came_the_same_way(a: record.hour.Line, b: record.hour.Line, stretch: u64) -> bool {
