@@ -9,7 +9,7 @@ use replay_data::rows::{
     LocalPlayerRow, ModifierDefinitionRow, NavalCombatDetailsRow, NavalCombatResultDetailsRow, NavalCombatSideDetails, NavalResultShip, NavalResultSideDetails, NavalResultSourceRow,
     PORTRAIT_LARGE, UnitLeaderRow,
     NavalCombatParticipantRow, NavalCombatRow, NavalCombatShipRow, NavalMissionCommanderRow, ProvinceRow, Recorded, ResearchTechnologyRow, ShipCounterInputs, ShipModelRow,
-    ShipRow, StateRow, TableId, TableRows, TaskForceCounterInputRow, TaskForceRow, TechnologyDefinitionRow, VariantDefinitionRow, VariantModuleRow,
+    ShipRow, StateRow, TableId, TableRows, TaskForceCounterInputRow, TaskForceRow, TechnologyDefinitionRow, VariantDefinitionRow, VariantModuleRow, VariantStatsRow,
     WeatherRegionRow, WingEquipmentRow,
 };
 use replay_frame::frame::{DecodedFrame, TableView};
@@ -644,8 +644,8 @@ const IDEA_TAGS: &str = "idea_categories = {
 const IDEAS: &str = "ideas = {
 	zz_staff_slot = {
 		zz_bold_captains = { cost = 13 modifier = { naval_damage_factor = 0.07 } equipment_bonus = { zz_light_ships = { instant = yes lg_attack = 0.5 } } }
-		zz_old_fear = { cost = 13 targeted_modifier = { tag = ZZB navy_capital_ship_attack_factor_against = -0.7 } }
-		zz_new_fear = { cost = 13 targeted_modifier = { tag = ZZA.zz_dreaded_rival navy_capital_ship_attack_factor_against = -0.7 } }
+		zz_old_fear = { cost = 13 picture = zz_bold_captains targeted_modifier = { tag = ZZB navy_capital_ship_attack_factor_against = -0.7 } }
+		zz_new_fear = { cost = 13 picture = zz_bold_captains targeted_modifier = { tag = ZZA.zz_dreaded_rival navy_capital_ship_attack_factor_against = -0.7 } }
 	}
 }
 ";
@@ -1029,6 +1029,7 @@ fn token(name: &str) -> u32 {
 }
 
 const ANVIL: u64 = 41;
+const ANVIL_COST: i64 = 4_428 * SCALE;
 const PICKET: u64 = 42;
 const BARE_PICKET: u64 = 43;
 const PERCH: u64 = 44;
@@ -1204,6 +1205,7 @@ fn campaign(hour: i32) -> Vec<TableRows> {
             .map(|(variant, source_ordinal, slot, module)| VariantModuleRow { variant, source_ordinal, slot: token(slot), definition_token: token(module), definition_active: 1 })
             .to_vec(),
         ),
+        TableRows::VariantStats(vec![VariantStatsRow { variant: ANVIL, values: std::array::from_fn(|lane| (lane == VariantStatsRow::BUILD_COST_IC).then_some(ANVIL_COST)), ..Default::default() }]),
     ];
     if hour > BATTLE_TO {
         let fate = |held: &Afloat| if held.ship == LAST_SUNK { b"Zed Hammer".to_vec() } else { Vec::new() };
