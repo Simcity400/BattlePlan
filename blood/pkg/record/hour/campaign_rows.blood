@@ -1,0 +1,43 @@
+/// One number for each row of a table over the whole campaign. In every run the rows are numbered anew, so whoever goes from
+/// one run to another compares by these.
+namespace record.hour
+
+pub struct CampaignRows {
+    /// The key of each row, in the order in which the runs first have them.
+    pub keys: Vec<record.file.Key>
+    priv runs: Vec<RunRows>
+}
+
+priv struct RunRows {
+    run: u32
+    /// The campaign's number of each row of the run.
+    rows: Vec<u32>
+}
+
+/// Reads the keys of a table in all runs. A run without the table has no rows.
+pub fn CampaignRows.of(on: record.file.Recording, kept: Kept, table: record.file.TableId) -> CampaignRows needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let numbers: Map<record.file.Key, u32> = Map.new()
+    let made = CampaignRows { keys: [], runs: [] }
+    for run in on.runs {
+        let .Some(held) = run.directory.table(table) else { continue }
+        let rows: Vec<u32> = Vec.with_capacity(held.keys.to_u64())
+        for key in on.keys_of(kept, held)? {
+            if numbers.get_cloned(key) is .Some(number) {
+                rows.push(number)
+                continue
+            }
+            let number = made.keys.len().to_u32()
+            numbers.insert(key, number)
+            made.keys.push(key)
+            rows.push(number)
+        }
+        made.runs.push(RunRows { run: run.directory.run, rows })
+    }
+    made
+}
+
+/// The campaign's number of each row that `run` has, by the row's number in the run.
+pub fn CampaignRows.in_run(rows: CampaignRows, run: u32) -> [u32] {
+    let .Some(at) = rows.runs.find_index({ held => held.run == run }) else { return [] }
+    rows.runs[at].rows
+}

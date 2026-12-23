@@ -18,20 +18,11 @@ pub fn Kept.keep(mut kept: Kept, on: record.file.Recording, columns: [record.fil
             let .Some(table) = run.directory.table(column.table) else { continue }
             for block in table.key_blocks { wanted.push(block.section.extent) }
             for field in [column.field, .Alive] {
-                if table.column(field) is .Some(held) { add_sections(held, mut wanted) }
+                if table.column(field) is .Some(held) { held.sections(mut wanted) }
             }
         }
     }
     on.container.fill(mut kept.shelf, move wanted)
-}
-
-/// A column whose directory cannot be read keeps nothing. Whoever asks for it is told why.
-priv fn add_sections(column: record.file.ColumnDirectory, mut wanted: Vec<record.file.Extent>) {
-    let _ = try {
-        column.each_held { _, parts =>
-            for part in parts { wanted.push(part.section.extent) }
-        }?
-    }
 }
 
 /// The sections that a read needs besides.

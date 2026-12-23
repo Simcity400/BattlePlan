@@ -92,6 +92,26 @@ test "steps lead to the values that a read gives, forwards and backwards" {
     }
 }
 
+test "a row has one number in all runs" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = opened()?
+        defer on.close()
+        let rows = CampaignRows.of(on, Kept.nothing(), .Recorded(200))?
+        assert rows.keys.len() == 30 && rows.in_run(9).is_empty()
+        for run in on.runs {
+            let .Some(table) = run.directory.table(.Recorded(200)) else { continue }
+            let keys = on.keys_of(Kept.nothing(), table)?
+            let numbers = rows.in_run(run.directory.run)
+            assert numbers.len() == keys.len() && keys.len() > 20
+            for row in 0..keys.len() { assert rows.keys[numbers[row].to_u64()] == keys[row] }
+        }
+        // The runs do not number their rows alike.
+        assert rows.in_run(1) != rows.in_run(2)
+    }
+}
+
 test "a step is refused where the table stands differently, and for rows that are picked by their value" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
@@ -107,5 +127,11 @@ test "a step is refused where the table stands differently, and for rows that ar
         assert !planes[1].step(over[1], 3_991, mut moved)
         assert planes[0].step(over[0], 3_999, mut moved) && planes[0].held.until == 4_000
         assert !planes[0].step(over[0], 4_000, mut moved)
+        // Over hours in which the table had no values it goes on, from where it stood the same.
+        let past = steps(on, Kept.nothing(), [stock(.All)], 1, 6_990, 7_020)
+        let there = read(on, Kept.nothing(), [stock(.All)], [record.file.RunHour { run: 1, hour: 6_990 }])
+        assert past[0].standings.len() == 3 && there[0].step(past[0], 7_015, mut moved) && there[0].held.from >= 7_010
+        let fresh = read(on, Kept.nothing(), [stock(.All)], [record.file.RunHour { run: 1, hour: 7_015 }])
+        for place in 0..fresh[0].len() { assert there[0].columns[0].same_cell(place, fresh[0].columns[0], place) }
     }
 }

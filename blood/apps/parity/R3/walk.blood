@@ -3,6 +3,7 @@
 namespace parity_r3
 
 /// Numbers that look like chance and are the same every time.
+@derive(Copy)
 struct Dice { state: u64 }
 
 @overflow(wrap)

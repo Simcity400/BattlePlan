@@ -108,19 +108,22 @@ pub fn Container.epochs_between(container: Container, column: ColumnDirectory, r
     places
 }
 
-/// Every epoch of a column in the order of its hours, once its pages are read.
-pub fn ColumnDirectory.each_held(column: ColumnDirectory, visit: (EpochEntry, [EpochPart]) -> () fails E) fails { Refused, E } {
+/// Adds every section that holds a part of the column. A page that is not held, or that can't be read, adds nothing: whoever
+/// asks for its hours is told why.
+pub fn ColumnDirectory.sections(column: ColumnDirectory, mut wanted: Vec<Extent>) {
     for page in column.held {
-        match page {
-            .Some(.Epochs(list)) => for entry in list.entries { visit(entry, list.parts_of(entry))? }
-            .Some(.Refused(refused)) => fail refused.clone()
-            .None => fail damaged("a year page", "was not read before it was needed")
-        }
+        if page is .Some(held) && held is .Epochs(list) { list.sections(mut wanted) }
     }
-    for entry in column.recent.entries { visit(entry, column.recent.parts_of(entry))? }
+    column.recent.sections(mut wanted)
 }
 
-/// A column of a run whose pages are to be read.
+priv fn EpochList.sections(list: EpochList, mut wanted: Vec<Extent>) {
+    for entry in list.entries {
+        for part in list.parts_of(entry) { wanted.push(part.section.extent) }
+    }
+}
+
+/// A table of a run whose pages are to be read.
 @derive(Copy)
 struct TableOfRun {
     run: u64

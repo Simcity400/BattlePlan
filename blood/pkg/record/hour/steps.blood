@@ -299,7 +299,8 @@ priv fn Steps.tell(steps: Steps, planes: Planes, to: i32) -> bool {
     if !planes.same_rows || planes.table != steps.start.table || planes.at.run != steps.start.at.run || planes.columns.len() != steps.columns.len() { return false }
     if planes.at.hour < first || planes.at.hour > steps.through || to < first || to > steps.through { return false }
     if !planes.standing.has_values() || planes.standing != steps.start.standing || planes.listed != steps.start.listed { return false }
-    steps.standing_at(planes.at.hour) == 0 && steps.standing_at(to) == 0
+    // In between it may have stood differently: the steps go on through those hours.
+    steps.standings[steps.standing_at(planes.at.hour)].standing == planes.standing && steps.standings[steps.standing_at(to)].standing == planes.standing
 }
 
 /// The number of the standing that holds at `hour`.
@@ -352,8 +353,9 @@ priv fn take_steps(mut plane: record.file.Plane, column: ColumnSteps, start: rec
 
 /// The hours around `hour` in which nothing changes, as far as the steps tell.
 priv fn Steps.held_at(steps: Steps, planes: Planes, hour: i32) -> Held {
-    // All of the stretch stands as its start does, up to where the next standing begins.
-    let held = Held { from: std.num.min(steps.start.held.from, steps.start.at.hour), until: if steps.standings.len() > 1 { std.num.min(steps.standings[1].from, steps.through.saturating_add(1)) } else { steps.through.saturating_add(1) } }
+    let at = steps.standing_at(hour)
+    let until = if at + 1 < steps.standings.len() { steps.standings[at + 1].from } else { std.i32.MAX }
+    let held = Held { from: steps.standings[at].from, until: std.num.min(until, steps.through.saturating_add(1)) }
     held = held.and(Held { from: planes.alive.since, until: planes.alive.until })
     if planes.read is .Some(read) { held = held.and(Held { from: read.since, until: read.until }) }
     for column in planes.columns { held = held.and(Held { from: column.since, until: column.until }) }
