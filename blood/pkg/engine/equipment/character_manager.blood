@@ -1,40 +1,175 @@
+/// The two lists of all characters, `CCharacterManager`: those of the history files, and those made since.
 namespace engine.equipment
 
 @derive(Copy)
 pub struct CharacterManager {}
 
 pub const CharacterManager.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2863228 }
+priv const CharacterManager.HISTORICAL: engine.memory.Field<CharacterManager, engine.memory.List> = engine.memory.Field { offset: 0x10 }
+priv const CharacterManager.DYNAMIC: engine.memory.Field<CharacterManager, engine.memory.List> = engine.memory.Field { offset: 0x28 }
 
-pub struct CharacterManagerCursor {}
-
-@derive(Copy)
+/// A character with the list it stands in, 0 or 1, and its place there.
+@derive(Copy, Eq)
 pub struct CharacterManagerEntry { pub pointer: u64, pub id: u32, pub country: u32, pub roster: u8, pub ordinal: u32 }
 
-pub struct CharacterManagerRoster {}
+@derive(Copy, Eq)
+pub struct CharacterManagerRoster { priv arrays: [engine.memory.List; 2], priv count: u32 }
 
-pub struct PortraitCensus {}
+pub fn CharacterManagerRoster.read(game_state: u64) -> CharacterManagerRoster needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let state: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: game_state }
+    let manager: engine.memory.Object<CharacterManager> = engine.memory.Object { address: state.read(engine.world.GameState.CHARACTER_MANAGER) ?? 0 }
+    if manager.address == 0 { return refuse("character manager unreadable or null")? }
+    check_table(manager.address, CharacterManager.VTABLE_RVA, "module address overflow", "character manager vtable mismatch")?
+    let invalid = "character roster unreadable or invalid"
+    let historical = need(manager.list(CharacterManager.HISTORICAL, 8), invalid)?
+    let dynamic = need(manager.list(CharacterManager.DYNAMIC, 8), invalid)?
+    if historical.count > std.u32.MAX - dynamic.count { return refuse("character roster count overflow")? }
+    CharacterManagerRoster { arrays: [historical, dynamic], count: historical.count + dynamic.count }
+}
+
+pub fn CharacterManagerRoster.count(roster: CharacterManagerRoster) -> u32 { roster.count }
+
+/// Each list with a roster of its own that has only this list.
+pub fn CharacterManagerRoster.sections(roster: CharacterManagerRoster) -> [(engine.memory.List, CharacterManagerRoster); 2] {
+    let none = engine.memory.List {}
+    let historical = roster.arrays[0]
+    let dynamic = roster.arrays[1]
+    [
+        (historical, CharacterManagerRoster { arrays: [historical, none], count: historical.count })
+        (dynamic, CharacterManagerRoster { arrays: [none, dynamic], count: dynamic.count })
+    ]
+}
+
+/// The list and the place in it that belong to a place in both.
+priv fn CharacterManagerRoster.place(roster: CharacterManagerRoster, index: u32) -> (u8, u32) {
+    if index < roster.arrays[0].count { (0u8, index) } else { (1u8, index - roster.arrays[0].count) }
+}
+
+/// The address of the character at a place, with its list and its place there.
+pub fn CharacterManagerRoster.pointer(roster: CharacterManagerRoster, index: u32) -> (u64, u8, u32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (list, ordinal) = roster.place(index)
+    let slot = roster.arrays[list.to_u64()].element(ordinal, 8)
+    let pointer = if slot is .Some(at) { engine.memory.read<u64>(at) ?? 0 } else { 0 }
+    if pointer == 0 { return refuse("character roster pointer unreadable or null")? }
+    (pointer, list, ordinal)
+}
+
+pub fn CharacterManagerRoster.at(roster: CharacterManagerRoster, index: u32) -> CharacterManagerEntry needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (pointer, list, ordinal) = roster.pointer(index)?
+    let (id, country) = Character.identity(pointer)?
+    CharacterManagerEntry { pointer, id, country, roster: list, ordinal }
+}
+
+/// The same without the country.
+pub fn CharacterManagerRoster.r#view(roster: CharacterManagerRoster, index: u32) -> CharacterView needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (pointer, list, ordinal) = roster.pointer(index)?
+    CharacterView.acquired(pointer, Character.identity_header(pointer)?, list, ordinal, .None)
+}
+
+/// Calls `visitor` with every character.
+pub fn CharacterManager.visit(game_state: u64, visitor: (CharacterManagerEntry) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let roster = CharacterManagerRoster.read(game_state)?
+    for index in 0..roster.count { visitor(roster.at(index)?)? }
+}
+
+priv const POINTER_PAGE: u32 = 32
+
+/// Walks a roster and reads 32 pointers at a time. The characters behind them are fetched ahead.
+pub struct CharacterManagerCursor {
+    priv roster: CharacterManagerRoster
+    priv index: u32
+    /// The pointers at hand, from the place `start` of the roster on.
+    priv start: u32
+    priv page: Vec<u64>
+    priv is_unreadable: bool
+}
+
+pub fn CharacterManagerRoster.cursor(roster: CharacterManagerRoster) -> CharacterManagerCursor { CharacterManagerCursor { roster, index: 0, start: 0, page: [], is_unreadable: false } }
+
+/// The next character, `.None` behind the last one.
+pub fn CharacterManagerCursor.next(mut cursor: CharacterManagerCursor) -> Option<CharacterView> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some((pointer, roster, ordinal)) = cursor.next_pointer()? else { return .None }
+    .Some(CharacterView.acquired(pointer, Character.identity_header(pointer)?, roster, ordinal, .None))
+}
+
+/// The address of the next character, not looked at.
+pub fn CharacterManagerCursor.next_occurrence(mut cursor: CharacterManagerCursor) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some((pointer, _, _)) = cursor.next_pointer()? else { return .None }
+    .Some(pointer)
+}
+
+priv fn CharacterManagerCursor.next_pointer(mut cursor: CharacterManagerCursor) -> Option<(u64, u8, u32)> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unreadable = "character roster pointers unreadable"
+    if cursor.is_unreadable { return refuse(unreadable)? }
+    if cursor.index == cursor.roster.count { return .None }
+    let (roster, ordinal) = cursor.roster.place(cursor.index)
+    if (cursor.index - cursor.start).to_u64() >= cursor.page.len() {
+        let list = cursor.roster.arrays[roster.to_u64()]
+        let count = std.num.min(list.count - ordinal, POINTER_PAGE).to_u64()
+        let address = need(list.element(ordinal, 8), "character roster pointer address overflow")?
+        let bytes: [u8; 256] = [0; 256]
+        cursor.start = cursor.index
+        cursor.page.clear()
+        if !engine.memory.read_bytes(address, mut bytes[..count * 8]) {
+            cursor.is_unreadable = true
+            return refuse(unreadable)?
+        }
+        for i in 0..count {
+            let character = std.bytes.load_u64_le(bytes, i * 8)
+            cursor.page.push(character)
+            engine.memory.Memory.hint(character, Character.VIEW_EXTENT)
+        }
+    }
+    let pointer = cursor.page[(cursor.index - cursor.start).to_u64()]
+    if pointer == 0 { return refuse("character roster pointer unreadable or null")? }
+    cursor.index += 1
+    .Some((pointer, roster, ordinal))
+}
 
 @derive(Copy, Eq)
 pub struct PortraitIdentity { pub pointer: u64, pub character: u32 }
 
-pub struct ViewPage {}
+/// Which characters there were in a pass, and whether they are the ones of the pass before.
+pub struct PortraitCensus {
+    priv rows: Vec<PortraitIdentity>
+    priv state: Option<u64>
+    priv is_complete: bool
+    priv is_unchanged: bool
+    priv written: u64
+    priv stamp: u64
+}
 
-pub fn CharacterManager.visit(game_state: u64, visitor: (CharacterManagerEntry) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn PortraitCensus.try_new(capacity: u64) -> PortraitCensus { sys.missing() }
-pub fn PortraitCensus.expect(mut census: PortraitCensus, count: u64) { sys.missing() }
-pub fn PortraitCensus.needs_growth(census: PortraitCensus) -> bool { sys.missing() }
-pub fn PortraitCensus.grow(mut census: PortraitCensus) { sys.missing() }
-pub fn PortraitCensus.allocated_bytes(census: PortraitCensus) -> u64 { sys.missing() }
-pub fn PortraitCensus.begin(mut census: PortraitCensus, state: u64) needs { exe.sites.Sites } { sys.missing() }
-pub fn PortraitCensus.push(mut census: PortraitCensus, row: PortraitIdentity) { sys.missing() }
-pub fn PortraitCensus.finish(mut census: PortraitCensus, count: u64) { sys.missing() }
-pub fn PortraitCensus.unchanged(census: PortraitCensus) -> bool { sys.missing() }
-pub fn PortraitCensus.stamp(census: PortraitCensus) -> u64 { sys.missing() }
-pub fn PortraitCensus.rows(census: PortraitCensus, state: u64) -> Option<[PortraitIdentity]> from { census } needs { exe.sites.Sites } { sys.missing() }
-pub fn CharacterManagerRoster.read(game_state: u64) -> CharacterManagerRoster needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CharacterManagerRoster.count(move roster: CharacterManagerRoster) -> u32 { sys.missing() }
-pub fn CharacterManagerRoster.sections(move roster: CharacterManagerRoster) -> [(engine.memory.List, CharacterManagerRoster); 2] { sys.missing() }
-pub fn CharacterManagerRoster.cursor(move roster: CharacterManagerRoster) -> CharacterManagerCursor { sys.missing() }
-pub fn CharacterManagerRoster.at(move roster: CharacterManagerRoster, index: u32) -> CharacterManagerEntry needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CharacterManagerRoster.r#view(move roster: CharacterManagerRoster, index: u32, required: [bool; 4]) -> CharacterView needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CharacterManagerRoster.pointer(move roster: CharacterManagerRoster, index: u32) -> (u64, u8, u32) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn PortraitCensus.new() -> PortraitCensus { PortraitCensus { rows: [], state: .None, is_complete: false, is_unchanged: false, written: 0, stamp: 0 } }
+pub fn PortraitCensus.allocated_bytes(census: PortraitCensus) -> u64 { census.rows.cap() * std.mem.size_of<PortraitIdentity>() }
+
+/// `stamp` names this pass. No other pass of any census may have the same one, and none may have 0.
+pub fn PortraitCensus.begin(mut census: PortraitCensus, state: u64, stamp: u64) {
+    census.is_unchanged = census.is_complete && census.state == .Some(state)
+    census.is_complete = false
+    census.state = .Some(state)
+    census.written = 0
+    census.stamp = stamp
+}
+pub fn PortraitCensus.push(mut census: PortraitCensus, row: PortraitIdentity) {
+    if census.written < census.rows.len() {
+        if census.rows[census.written] != row { census.is_unchanged = false }
+        census.rows[census.written] = row
+    } else {
+        census.is_unchanged = false
+        census.rows.push(row)
+    }
+    census.written += 1
+}
+/// Ends the pass. `count` is how many rows there should have been.
+pub fn PortraitCensus.finish(mut census: PortraitCensus, count: u64) {
+    census.is_complete = census.written == count
+    census.is_unchanged = census.is_unchanged && census.is_complete && census.rows.len() == count
+    census.rows.truncate(census.written)
+}
+
+pub fn PortraitCensus.unchanged(census: PortraitCensus) -> bool { census.is_complete && census.is_unchanged }
+pub fn PortraitCensus.stamp(census: PortraitCensus) -> u64 { census.stamp }
+/// The rows, if the last pass was one over this game state and reached its end.
+pub fn PortraitCensus.rows(census: PortraitCensus, state: u64) -> Option<[PortraitIdentity]> from { census } {
+    if census.is_complete && census.state == .Some(state) { .Some(census.rows.view_of()) } else { .None }
+}

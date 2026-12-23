@@ -1,0 +1,240 @@
+/// The figures and the industrial organisation of every design, hour after hour.
+namespace engine.equipment
+
+priv const INDUSTRIAL_ORGANISATION: engine.memory.Field<EquipmentVariant, u64> = engine.memory.Field { offset: 0x488 }
+priv const ORGANISATION_TRAIT_COUNT: engine.memory.Field<EquipmentVariant, i32> = engine.memory.Field { offset: 0x4b0 }
+
+/// What is known of one design of a batch.
+priv struct SlotStats {
+    raw: [i64; 10]
+    readable: [bool; 10]
+    meta: Option<StatMeta>
+    /// Why the design is not the one of the list any more.
+    changed: Option<str>
+    fingerprint: Option<VariantStatFingerprint>
+    is_carried: bool
+    values: [Option<i64>; 10]
+    refusals: [Option<str>; 10]
+}
+priv fn no_reasons() -> [Option<str>; 10] { [.None, .None, .None, .None, .None, .None, .None, .None, .None, .None] }
+priv fn SlotStats.refuse_all(mut slot: SlotStats, why: str) { for lane in 0..10u64 { slot.refusals[lane] = .Some(why.clone()) } }
+
+/// Brings `output` up to date: it holds the rows of the hour before, or none. A design that is no longer what the list
+/// says is left out. `witness` hears of every figure that is left empty.
+pub fn EquipmentVariant.walk_stats_carried<A: OrganisationCarry, B: StatWitness>(variants: [RegistryRow], mut output: Vec<StatsRow>, mut carry: A, mut witness: B) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    while output.len() < variants.len() { output.push(StatsRow { variant: 0, values: [.None; 10], organisation: EquipmentVariantOrganisation { author: 0, trait_count: 0, bonuses: [] } }) }
+    let sites = StatSites.locate()
+    let len: u64 = 0
+    let first: u64 = 0
+    while first < variants.len() {
+        let sources = variants[first..std.num.min(first + VARIANT_BATCH, variants.len())]
+        sites.dlc_mask = .None
+        sites.thrust_factor = .None
+        let before = try StatWitness.quiet(witness)
+        let slots = read_slots(sources, sites)
+        let refusal: Option<str> = if !sites.is_rebuild_located { .Some("variant stat rebuild site unlocated") } else if before is .Err(refused) { .Some(refused.why.clone()) } else { .None }
+        if refusal.is_none() && before is .Ok(token) {
+            carry_slots(sources, first, token, mut slots, mut sites, mut carry)
+            check_slots(sources, mut slots, mut sites)
+            let after = try StatWitness.quiet(witness)
+            if after is .Err(refused) { refusal = .Some(refused.why.clone()) }
+            else if after != before { refusal = .Some("variant stat writer crossed read") }
+        }
+        for i in 0..sources.len() {
+            let source = sources[i]
+            if slots[i].changed is .Some(why) {
+                withhold_all(mut witness, why)
+                continue
+            }
+            let is_fresh = OrganisationCarry.fresh(mut carry, len, source)?
+            let gone: Option<str> = .None
+            if is_fresh || output[len].variant != source.id { gone = refresh_organisation(source, sites, refusal.is_none(), mut output[len], witness)? }
+            if gone is .Some(why) {
+                output[len].variant = 0
+                output[len].organisation.author = 0
+                output[len].organisation.trait_count = 0
+                output[len].organisation.bonuses.clear()
+                withhold_all(mut witness, why)
+                continue
+            }
+            if refusal is .Some(why) {
+                withhold_all(mut witness, why)
+                output[len].values = [.None; 10]
+            } else {
+                for lane in 0..10u64 { if slots[i].refusals[lane] is .Some(why) { StatWitness.record_withheld(mut witness, lane, why) } }
+                output[len].values = slots[i].values
+            }
+            output[len].variant = source.id
+            OrganisationCarry.read(mut carry, len, source)
+            if refusal.is_none() && !slots[i].is_carried && is_clean(slots[i].refusals) && (try StatWitness.quiet(witness)) == before {
+                let known = std.mem.replace(mut slots[i].fingerprint, .None)
+                if move known is .Some(fingerprint) { OrganisationCarry.remember_stats(mut carry, len, source, move fingerprint, slots[i].raw, slots[i].readable, slots[i].values, slots[i].refusals) }
+            }
+            len += 1
+        }
+        first += sources.len()
+    }
+    output.truncate(len)
+}
+
+priv fn is_clean(refusals: [Option<str>; 10]) -> bool {
+    for lane in 0..10u64 { if refusals[lane].is_some() { return false } }
+    true
+}
+priv fn withhold_all<B: StatWitness>(mut witness: B, why: str) { for lane in 0..10u64 { StatWitness.record_withheld(mut witness, lane, why) } }
+
+/// Copies what the figures hang on. A design with a field that cannot be read is read field by field.
+priv fn read_slots(sources: [RegistryRow], sites: StatSites) -> Vec<SlotStats> needs { engine.memory.Game } {
+    let rows = engine.memory.gather([source.pointer() for source in sources], STAT_SHAPE.current())
+    let slots: Vec<SlotStats> = []
+    for i in 0..sources.len() {
+        let raw: [i64; 10] = [0; 10]
+        let readable: [bool; 10] = [false; 10]
+        for lane in 0..10u64 {
+            if rows.read(i, lane_field(lane)) is .Some(value) {
+                raw[lane] = value
+                readable[lane] = true
+            }
+        }
+        let copied = rows.bytes(i, 0, 16)
+        let head: Option<[u8; 16]> = .None
+        if copied is .Some(bytes) {
+            let own: [u8; 16] = [0; 16]
+            sys.bytes.copy(mut own, bytes)
+            head = .Some(own)
+        } else { head = read_live_head(sources[i].pointer()) }
+        let checked = try verify_live_head(sites.variant, head, sources[i].id, "variant identity changed before stat read")
+        let changed: Option<str> = if checked is .Err(refused) { .Some(refused.why.clone()) } else { .None }
+        slots.push(SlotStats { raw, readable, meta: StatMeta.read(rows, i), changed: move changed, fingerprint: .None, is_carried: false, values: [.None; 10], refusals: no_reasons() })
+    }
+    slots
+}
+
+priv fn read_live_head(pointer: u64) -> Option<[u8; 16]> needs { engine.memory.Memory } {
+    let head: [u8; 16] = [0; 16]
+    if engine.memory.read_bytes(pointer, mut head) { .Some(head) } else { .None }
+}
+/// Fails unless the design at hand is still the one with this handle.
+priv fn verify_live_head(table: Option<u64>, head: Option<[u8; 16]>, id: u64, changed: str) fails { engine.memory.Refused } {
+    let expected = need(table, "variant vtable site unlocated")?
+    if EquipmentVariantIdentity.identity_from_header(expected, need(head, "variant identity unreadable")?)? != id { return refuse(changed)? }
+}
+
+/// Takes over what stands from the hour before.
+priv fn carry_slots<A: OrganisationCarry>(sources: [RegistryRow], first: u64, before: QuietToken, mut slots: Vec<SlotStats>, mut sites: StatSites, mut carry: A) needs { engine.memory.Game } {
+    for i in 0..sources.len() {
+        if slots[i].changed.is_some() { continue }
+        let .Some(meta) = slots[i].meta else {
+            for lane in 0..10u64 { slots[i].refusals[lane] = .Some(if slots[i].readable[lane] { "variant stat metadata unreadable" } else { "variant stat lane unreadable" }) }
+            continue
+        }
+        let fingerprint = meta.fingerprint(mut sites)
+        let kept = OrganisationCarry.stats_carried(mut carry, first + i, sources[i], before, fingerprint, slots[i].raw, slots[i].readable)
+        slots[i].fingerprint = .Some(move fingerprint)
+        if move kept is .Some((values, refusals)) {
+            slots[i].is_carried = true
+            slots[i].values = values
+            slots[i].refusals = move refusals
+        }
+    }
+}
+
+/// Works out the figures of the others and compares them.
+priv fn check_slots(sources: [RegistryRow], mut slots: Vec<SlotStats>, mut sites: StatSites) needs { engine.memory.Game } {
+    let wanted: Vec<u64> = []
+    let definitions: Vec<u64> = []
+    for i in 0..slots.len() {
+        if slots[i].changed.is_some() || slots[i].is_carried { continue }
+        if slots[i].meta is .Some(meta) {
+            wanted.push(i)
+            definitions.push(meta.definition)
+        }
+    }
+    let kinds = engine.memory.gather(move definitions, TYPE_STAT_SHAPE.current())
+    for row in 0..wanted.len() {
+        let i = wanted[row]
+        let .Some(meta) = slots[i].meta else { continue }
+        let expected = try {
+            let kind = need(KindStats.read(kinds, row, meta.equipment_token, sites), UNVERIFIED)?
+            let reliability_bonuses = need(kind.reliability_bonuses, UNVERIFIED)?
+            let figures = worked_out(sources[i].pointer(), meta, kind, reliability_bonuses, mut sites)?
+            (move figures, meta.upgrades == 0 && meta.modules == 0 && reliability_bonuses == 0)
+        }
+        if expected is .Err(refused) {
+            slots[i].refuse_all(refused.why)
+            continue
+        }
+        let .Ok((figures, has_no_parts)) = move expected else { continue }
+        for lane in 0..10u64 {
+            if !slots[i].readable[lane] {
+                slots[i].refusals[lane] = .Some("variant stat lane unreadable")
+                continue
+            }
+            let checked = try verify_lane(mut sites, lane, slots[i].raw[lane], figures, meta, has_no_parts)
+            if checked is .Err(refused) { slots[i].refusals[lane] = .Some(refused.why.clone()) } else { slots[i].values[lane] = .Some(slots[i].raw[lane]) }
+        }
+    }
+}
+
+/// The design changed while its organisation was read.
+priv struct DesignChanged { why: str }
+
+/// Reads the organisation anew. Answers why the row has to go, if it has to. `is_watched` is false when the figures are
+/// withheld anyway.
+priv fn refresh_organisation<B: StatWitness>(source: RegistryRow, sites: StatSites, is_watched: bool, mut row: StatsRow, witness: B) -> Option<str> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    row.variant = 0
+    let before = try StatWitness.quiet(witness)
+    let read = try { read_organisation(source, sites.variant, mut row.organisation)? } catch {
+        DesignChanged { why } => return .Some(why.clone())
+        _ => ?
+    }
+    let _ = read
+    if !is_watched { return .None }
+    let after = try StatWitness.quiet(witness)
+    if before is .Err(refused) { return .Some(refused.why.clone()) }
+    if after is .Err(refused) { return .Some(refused.why.clone()) }
+    if before != after { return .Some("variant stat writer crossed read") }
+    .None
+}
+
+/// Looks whether the design is still the one it was, and answers why something else went wrong only if it is.
+priv fn still(table: Option<u64>, source: RegistryRow) needs { engine.memory.Memory } fails { DesignChanged } {
+    let checked = try verify_live_head(table, read_live_head(source.pointer()), source.id, "variant identity changed during organisation read")
+    if checked is .Err(refused) { fail DesignChanged { why: refused.why.clone() } }
+}
+
+priv fn read_organisation(source: RegistryRow, table: Option<u64>, mut row: EquipmentVariantOrganisation) needs { engine.memory.Game } fails { engine.memory.Refused, DesignChanged } {
+    let variant: engine.memory.Object<EquipmentVariant> = engine.memory.Object { address: source.pointer() }
+    let _ = need(plus(variant.address, moved(ORGANISATION_TRAIT_COUNT).offset), DESIGN_LOST)?
+    let author = variant.read(moved(INDUSTRIAL_ORGANISATION))
+    let trait_count = variant.read(moved(ORGANISATION_TRAIT_COUNT))
+    let header: [u8; 16] = [0; 16]
+    let has_header = engine.memory.read_bytes(variant.address_of(moved(ORGANISATION_BONUSES)), mut header)
+    still(table, source)?
+    let .Some(found_author) = author else { return refuse("design MIO fields unreadable")? }
+    let .Some(found_count) = trait_count else { return refuse("design MIO fields unreadable")? }
+    if !has_header { return refuse("design MIO fields unreadable")? }
+    let bonuses = need(engine.memory.List.from_header(header, 16), "design MIO bonus array invalid")?
+    row.bonuses.clear()
+    let page: [u8; 1024] = [0; 1024]
+    let first: u32 = 0
+    while first < bonuses.count {
+        let count = std.num.min(bonuses.count - first, 64)
+        let at = need(bonuses.element(first, 16), "design MIO bonus address overflow")?
+        let is_whole = engine.memory.read_bytes(at, mut page[..count.to_u64() * 16])
+        for i in 0..count.to_u64() {
+            if !is_whole { row.bonuses.push(read_bonus(at.wrapping_add(i * 16), table, source)?) }
+            else { row.bonuses.push(game.values.equipment.OrganisationBonus { key: std.bytes.load_u32_le(page, i * 16), value_raw: std.bytes.load_i64_le(page, i * 16 + 8) }) }
+        }
+        first += count
+    }
+    if bonuses.count > 0 { still(table, source)? }
+    row.author = found_author
+    row.trait_count = found_count
+}
+priv fn read_bonus(at: u64, table: Option<u64>, source: RegistryRow) -> game.values.equipment.OrganisationBonus needs { engine.memory.Memory } fails { engine.memory.Refused, DesignChanged } {
+    let key = engine.memory.read<u32>(at)
+    let value = engine.memory.read<i64>(at.wrapping_add(8))
+    if key.is_none() || value.is_none() { still(table, source)? }
+    game.values.equipment.OrganisationBonus { key: need(key, "design MIO bonus key unreadable")?, value_raw: need(value, "design MIO bonus value unreadable")? }
+}

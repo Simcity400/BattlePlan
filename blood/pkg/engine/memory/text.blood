@@ -21,15 +21,22 @@ pub fn Span.of(span: Span, bytes: [u8]) -> [u8] from { bytes } { bytes[span.star
 
 priv const PIECE: u64 = 4096
 
+/// Whether the zero behind `length` bytes at `source` is there. A length out of the game may lead past the last
+/// address, and the sum must not come back to one that can be read.
+priv fn is_ended(source: u64, length: u64) -> bool needs { Memory } {
+    length <= std.u64.MAX - source && engine.memory.read<u8>(source + length) == .Some(0)
+}
+
 /// Pushes `length` bytes from an address, or none of them. A length out of the game is not trusted: the list grows
 /// only as far as there is something to read.
 pub fn push_bytes(address: u64, length: u64, mut to: Vec<u8>, why: str) needs { Memory } fails { Refused } {
+    if length > std.u64.MAX - address { return refused(why)? }
     let before = to.len()
     let read: u64 = 0
     while read < length {
         let some = std.num.min(length - read, PIECE)
         to.resize_u8(before + read + some, 0)
-        if !Memory.copy(address.wrapping_add(read), mut to[before + read..]) {
+        if !Memory.copy(address + read, mut to[before + read..]) {
             to.truncate(before)
             fail Refused { why: why.clone() }
         }
@@ -63,7 +70,7 @@ priv fn push_text(address: u64, mut to: Vec<u8>) needs { Memory } fails { Refuse
         let .Some(pointer) = engine.memory.read<u64>(address) else { return refused("string pointer unreadable")? }
         source = pointer
     }
-    if engine.memory.read<u8>(source.wrapping_add(length)) != .Some(0) { return refused("string terminator unreadable or invalid")? }
+    if !is_ended(source, length) { return refused("string terminator unreadable or invalid")? }
     push_bytes(source, length, mut to, "string bytes unreadable")?
 }
 
@@ -80,8 +87,8 @@ pub fn TextAt.read(address: u64) -> TextAt needs { Memory } fails { Refused } {
 /// `header` is a copy of the 32 bytes at `address`.
 pub fn TextAt.from_header(address: u64, header: [u8; 32]) -> TextAt needs { Memory } fails { Refused } {
     let text = TextAt.unchecked(address, header, "string header invalid", "string heap pointer invalid")?
-    let end: Option<u8> = if text.is_inline { .Some(header[text.length]) } else { engine.memory.read<u8>(text.source.wrapping_add(text.length)) }
-    if end != .Some(0) { return refused("string terminator unreadable or invalid")? }
+    let ended = if text.is_inline { header[text.length] == 0 } else { is_ended(text.source, text.length) }
+    if !ended { return refused("string terminator unreadable or invalid")? }
     text
 }
 
@@ -168,6 +175,7 @@ pub fn Literal.from_header(address: u64, header: [u8; 32]) -> Literal fails { Re
 }
 pub fn Literal.source(literal: Literal) -> u64 { literal.text.source }
 pub fn Literal.check(literals: [Literal]) needs { Memory } fails { Refused } {
+    for literal in literals { let _ = if literal.text.is_inline { 0 } else { reach(literal.text.source, literal.length)? } }
     for literal in literals {
         if !literal.text.is_inline && engine.memory.read<u8>(literal.text.source.wrapping_add(literal.length)) != .Some(0) {
             return refused("character string terminator unreadable or invalid")?

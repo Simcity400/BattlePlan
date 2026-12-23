@@ -87,7 +87,18 @@ priv fn content_text(address: u64, unreadable: str, interior_nul: str) -> Vec<u8
 }
 
 priv fn link(node: engine.memory.Object<engine.memory.TreeNode>, which: engine.memory.Field<engine.memory.TreeNode, engine.memory.Object<engine.memory.TreeNode>>) -> engine.memory.Object<engine.memory.TreeNode> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    reachable(node, which.offset)?
     node.expect(which, "content pointer unreadable")?
+}
+/// A pointer out of the game may lie so high that a field of it lies nowhere.
+priv fn reachable(node: engine.memory.Object<engine.memory.TreeNode>, offset: u64) fails { engine.memory.Refused } {
+    if offset > std.u64.MAX - node.address { return refused("content address overflow")? }
+}
+/// 1 in the head node, 0 in any other.
+priv fn sentinel_mark(node: engine.memory.Object<engine.memory.TreeNode>) -> Option<u8> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if node.address == 0 { return .None }
+    reachable(node, engine.memory.TreeNode.NIL.offset)?
+    node.read(engine.memory.TreeNode.NIL)
 }
 
 /// The first node below `from`. `count` nodes are all there are.
@@ -108,7 +119,7 @@ priv fn push_contents(map: engine.memory.Object<ContentMap>, requested: Option<v
     let right = engine.memory.TreeNode.RIGHT
     let head = map.expect(ContentMap.HEAD, "content pointer unreadable")?
     let count = map.expect(ContentMap.COUNT, "content map count unreadable")?
-    if head.address == 0 || head.read(engine.memory.TreeNode.NIL) != .Some(1) { return refused("content map sentinel invalid or node limit exceeded")? }
+    if sentinel_mark(head)? != .Some(1) { return refused("content map sentinel invalid or node limit exceeded")? }
     let first = link(head, left)?
     let last = link(head, right)?
     let node = link(head, parent)?
@@ -122,7 +133,7 @@ priv fn push_contents(map: engine.memory.Object<ContentMap>, requested: Option<v
     let read: u64 = 0
     let before = head
     while node != head {
-        if node.address == 0 || node.read(engine.memory.TreeNode.NIL) != .Some(0) { return refused("content map node invalid")? }
+        if sentinel_mark(node)? != .Some(0) { return refused("content map node invalid")? }
         if read == count { return refused("content map has more nodes than declared")? }
         for side in [left, right] {
             let child = link(node, side)?

@@ -1,0 +1,336 @@
+/// What each order plans: its front, who carries it out, which orders come before and behind it, and its names.
+namespace engine.equipment
+
+priv const INVASION_SUBSCRIBER_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d8b80 }
+priv const INVASION_SUBSCRIBER: engine.memory.Field<OrderInstance, u64> = engine.memory.Field { offset: 0x08 }
+priv const INVASION_TRANSPORTS: engine.memory.Field<OrderInstance, i32> = engine.memory.Field { offset: 0x10 }
+
+@derive(Copy, Eq)
+pub struct ParadropPreparationTerms {
+    pub target: u32
+    pub country_term: i64
+    pub relation_term: Option<i64>
+    pub leader_term: Option<i64>
+    pub days_term: i64
+}
+@derive(Copy, Eq)
+pub struct ParadropPreparationInputs { pub progress: i64, pub terms: Option<ParadropPreparationTerms> }
+@derive(Copy, Eq)
+pub struct OrderExecutionInputs { pub route_is_ok: Option<u8>, pub paradrop: Option<ParadropPreparationInputs> }
+@derive(Copy, Eq)
+pub struct ParadropTransportModifiers { pub country_term: i64, pub commander_term: Option<i64> }
+@derive(Copy, Eq)
+pub struct DivisionOrderTransportInputs { pub naval_weight: Option<i64>, pub paradrop_eligible: Option<u8>, pub paradrop_modifiers: Option<ParadropTransportModifiers> }
+
+/// The plan of an order. The starts are places in the lists that the walk pushes onto, `names` in the order of
+/// `OrderInstance.NAME_STRINGS` with the start and the length of each.
+@derive(Eq)
+pub struct PlanRow {
+    pub owner_group: u64
+    pub instance: u32
+    pub front: u64
+    pub front_valid: u8
+    pub section: u32
+    pub segment_start: i32
+    pub segment_end: i32
+    pub blitz: u8
+    pub withdraw: u8
+    pub fallback: u8
+    pub virtual_order: u8
+    pub has_child: u8
+    pub child_fronts: Option<OrderInstanceChildFrontsInputs>
+    pub owner_override: u64
+    pub invasion_transports: Option<i32>
+    pub execution: Option<OrderExecutionInputs>
+    pub assigned_start: u64
+    pub assigned_len: u64
+    pub predecessors_start: u64
+    pub predecessors_len: u64
+    pub successors_start: u64
+    pub successors_len: u64
+    pub names: [(u64, u64); 6]
+}
+pub fn PlanRow.key(row: PlanRow) -> uint.U128 { order_key(row.owner_group, row.instance) }
+
+/// How many entries each list got.
+@derive(Eq)
+pub struct PlanWalk { pub outcome: engine.memory.Outcome, pub assigned: u64, pub links: u64, pub names: u64 }
+
+/// For each order in the order of the census: which of the new rows is its own.
+pub struct PlanOrder { rows: Vec<u32> = [] }
+pub fn PlanOrder.rows(order: PlanOrder) -> [u32] from { order } { order.rows.view_of() }
+pub fn PlanOrder.allocated_bytes(order: PlanOrder) -> u64 { order.rows.cap() * 4 }
+
+/// The addresses of the divisions that carry out the plans, one for each assigned handle.
+pub struct AssignedSources { pointers: Vec<u64> = [], failure: Option<str> = .None }
+pub fn AssignedSources.reset(mut sources: AssignedSources) {
+    sources.pointers.clear()
+    sources.failure = .None
+}
+pub fn AssignedSources.fail(mut sources: AssignedSources, reason: str) { sources.failure = .Some(reason.clone()) }
+pub fn AssignedSources.used(sources: AssignedSources) -> u64 { sources.pointers.len() }
+pub fn AssignedSources.pointers(sources: AssignedSources) -> [u64] from { sources } { sources.pointers.view_of() }
+pub fn AssignedSources.allocated_bytes(sources: AssignedSources) -> u64 { sources.pointers.cap() * 8 }
+pub fn AssignedSources.outcome(sources: AssignedSources) -> u64 fails { engine.memory.Refused } {
+    if sources.failure is .Some(why) { return refuse(why)? }
+    sources.pointers.len()
+}
+
+priv const PLAN_LOST: str = "plan field unreadable or address overflow"
+priv const NO_HOSTS: str = "plan assigned hosts require complete core plans"
+
+pub fn OrderInstance.plan_field<T: engine.memory.Raw>(pointer: u64, offset: u64) -> T needs { engine.memory.Game } fails { engine.memory.Refused } {
+    need(engine.memory.read<T>(need(plus(pointer, offset), PLAN_LOST)?), PLAN_LOST)?
+}
+
+/// Whether orders of this kind have names.
+priv fn is_named(order_type: i32) -> bool { order_type == OrderInstance.TYPE_MOVE || order_type == OrderInstance.TYPE_INVASION || order_type == OrderInstance.TYPE_PARADROP }
+
+priv const PLAN_SHAPE: engine.memory.Shape<OrderInstance> = engine.memory.Shape.new([
+    engine.memory.Part { from: 0, length: 0x40 }
+    engine.memory.Part { from: 0xa0, length: 8 }
+    engine.memory.Part { from: 0x118, length: 2 }
+    engine.memory.Part { from: 0x1e0, length: 0x40 }
+    engine.memory.Part { from: 0x244, length: 0x20 }
+    engine.memory.Part { from: 0x298, length: 2 }
+    engine.memory.Part { from: 0x370, length: 0x10 }
+])
+
+/// Pushes the plan of every order that the census has met, by group and number.
+pub fn OrderInstance.walk_plans_ordered_with_sources(groups: [engine.army.OrdersGroupRoot], visits: [OrderInstanceVisit], lists: SuccessorLists, source: engine.memory.Outcome, mut output: Vec<PlanRow>, mut assigned: Vec<u64>, mut links: Vec<u32>, mut names: Vec<u8>, mut order: PlanOrder, mut hosts: Option<AssignedSources>) -> PlanWalk needs { engine.memory.Game } {
+    let kept = std.mem.replace(mut hosts, .None)
+    let is_kept = kept.is_some()
+    let sources = move kept ?? AssignedSources {}
+    sources.reset()
+    order.rows.clear()
+    let assigned_before = assigned.len()
+    let links_before = links.len()
+    let names_before = names.len()
+    let rows: Vec<PlanRow> = []
+    let read = try push_plans(groups, visits, lists, source, mut rows, mut assigned, mut links, mut names, mut sources, mut order)
+    let answer = PlanWalk { outcome: .Rows(rows.len()), assigned: 0, links: 0, names: 0 }
+    if read is .Err(refused) {
+        assigned.truncate(assigned_before)
+        links.truncate(links_before)
+        names.truncate(names_before)
+        order.rows.clear()
+        sources.fail(NO_HOSTS)
+        answer.outcome = .Unavailable(refused.why.clone())
+    } else {
+        output.append_move(move rows)
+        answer.assigned = assigned.len() - assigned_before
+        answer.links = links.len() - links_before
+        answer.names = names.len() - names_before
+    }
+    if is_kept { hosts = .Some(move sources) }
+    answer
+}
+
+priv fn push_plans(groups: [engine.army.OrdersGroupRoot], visits: [OrderInstanceVisit], lists: SuccessorLists, source: engine.memory.Outcome, mut rows: Vec<PlanRow>, mut assigned: Vec<u64>, mut links: Vec<u32>, mut names: Vec<u8>, mut hosts: AssignedSources, mut order: PlanOrder) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Rows(expected) = source else { return refuse("plans require a complete army order census")? }
+    let live: u64 = 0
+    for visit in visits { if visit.pointer != 0 { live += 1 } }
+    if live != expected { return refuse("plan source census count mismatch")? }
+    let census = if lists.census().len() > 0 { lists.census().to_vec() } else { OrderInstance.census_orders(visits, census_of(visits, expected)) }
+    let nowhere = OrderInstance.plan_field<u64>(need(exe.sites.at(ReferenceRegistry.INVALID_REFERENCE_RVA), PLAN_LOST)?, 0)?
+    let first: u64 = 0
+    while first < census.len() {
+        let slots = census[first..std.num.min(first + OrderInstance.PLAN_BATCH, census.len())]
+        let orders = engine.memory.gather([visits[slot.to_u64()].pointer for slot in slots], PLAN_SHAPE)
+        for i in 0..slots.len() { hint_plan(orders, i) }
+        for i in 0..slots.len() {
+            let visit = visits[slots[i].to_u64()]
+            if visit.owner >= groups.len() { return refuse("plan owner absent from census")? }
+            rows.push(read_plan(orders, i, visit, groups[visit.owner], visits, nowhere, mut assigned, mut links, mut names, mut hosts)?)
+        }
+        first += slots.len()
+    }
+    let keys = [(rows[i].key(), i.to_u32()) for i in 0..rows.len()]
+    keys.sort_by { a, b => a.0.cmp(b.0) }
+    for i in 1..std.num.max(keys.len(), 1) { if keys[i - 1].0 == keys[i].0 { return refuse("duplicate plan order key")? } }
+    order.rows = Vec.filled(rows.len(), 0u32)
+    for place in 0..keys.len() { order.rows[keys[place].1.to_u64()] = place.to_u32() }
+    rows.sort_by { a, b => a.key().cmp(b.key()) }
+}
+
+/// Fetches ahead what a plan points at.
+priv fn hint_plan(orders: engine.memory.Gathered<OrderInstance>, row: u64) needs { engine.memory.Memory } {
+    for offset in [OrderInstance.PREDECESSOR_DATA.offset, OrderInstance.SUCCESSOR_DATA.offset, OrderInstance.ASSIGNED_MEMBER_DATA.offset] {
+        if orders.bytes(row, offset, 16) is .Some(header) && engine.memory.List.from_header(header, 8) is .Some(list) && list.count > 0 { engine.memory.Memory.hint(list.data, list.count.to_u64() * 8) }
+    }
+    if orders.get(row, OrderInstance.TYPE) is .Some(order_type) && is_named(order_type) { engine.memory.Memory.hint(orders.object(row).address.wrapping_add(0x120), 0xc0) }
+}
+
+/// A field of the copy, or of the order itself where the copy lacks it.
+priv fn plan_of<T: engine.memory.Raw>(orders: engine.memory.Gathered<OrderInstance>, row: u64, field: engine.memory.Field<OrderInstance, T>) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } { need(orders.read(row, field), PLAN_LOST)? }
+priv fn plan_list(orders: engine.memory.Gathered<OrderInstance>, row: u64, field: engine.memory.Field<OrderInstance, engine.memory.List>, why: str) -> engine.memory.List needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let copied = orders.bytes(row, field.offset, 16)
+    need(if copied is .Some(header) { engine.memory.List.from_header(header, 8) } else { orders.object(row).list(field, 8) }, why)?
+}
+
+priv fn read_plan(orders: engine.memory.Gathered<OrderInstance>, i: u64, visit: OrderInstanceVisit, group: engine.army.OrdersGroupRoot, visits: [OrderInstanceVisit], nowhere: u64, mut assigned: Vec<u64>, mut links: Vec<u32>, mut names: Vec<u8>, mut hosts: AssignedSources) -> PlanRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table: engine.memory.Field<OrderInstance, u64> = engine.memory.Field { offset: 0 }
+    let other = "plan order identity mismatch"
+    if orders.read(i, table) != .Some(need(exe.sites.at(OrderInstance.VTABLE_RVA), other)?) { return refuse(other)? }
+    if plan_of(orders, i, OrderInstance.OWNER)? != group.pointer { return refuse(other)? }
+    let front = plan_of(orders, i, FRONT_BINDING)?
+    let override_at = plan_of(orders, i, OWNER_OVERRIDE)?
+    let owner_override = if override_at == 0 { 0 } else { engine.army.OrdersGroup.plan_pointer_handle(override_at)? }
+    let instance = plan_of(orders, i, OrderInstance.ID)?
+    let section = plan_of(orders, i, FRONT_SECTION)?
+    let segment_start = plan_of(orders, i, SEGMENT_START)?
+    let segment_end = plan_of(orders, i, SEGMENT_END)?
+    let blitz = plan_of(orders, i, OrderInstance.MOVE_SPECIAL)?
+    let withdraw = plan_of(orders, i, WITHDRAW)?
+    let fallback = plan_of(orders, i, FALLBACK)?
+    let virtual_order = plan_of(orders, i, IS_VIRTUAL)?
+    let has_child = plan_of(orders, i, HAS_CHILD)?
+    if instance != visit.instance { return refuse("plan order census identity changed")? }
+    let predecessors_start = links.len()
+    push_neighbours(plan_list(orders, i, OrderInstance.PREDECESSOR_DATA, "plan graph header invalid")?, visit.owner, visits, mut links)?
+    let successors_start = links.len()
+    push_neighbours(plan_list(orders, i, OrderInstance.SUCCESSOR_DATA, "plan graph header invalid")?, visit.owner, visits, mut links)?
+    let links_end = links.len()
+    let order_type = plan_of(orders, i, OrderInstance.TYPE)?
+    let invasion_transports: Option<i32> = if order_type == OrderInstance.TYPE_INVASION { transports(orders, i) } else { .None }
+    let spans: [(u64, u64); 6] = [(0, 0); 6]
+    if is_named(order_type) {
+        for n in 0..6u64 {
+            let span = engine.memory.append_text(need(plus(visit.pointer, OrderInstance.NAME_STRINGS[n]), "plan name address overflow")?, mut names)?
+            spans[n] = (span.start, span.length)
+        }
+    }
+    let assigned_start = assigned.len()
+    push_assigned(plan_list(orders, i, OrderInstance.ASSIGNED_MEMBER_DATA, "plan assigned member header invalid")?, mut assigned, mut hosts)?
+    PlanRow {
+        owner_group: group.handle
+        instance
+        front
+        front_valid: if front == nowhere { 0 } else { 1 }
+        section
+        segment_start
+        segment_end
+        blitz
+        withdraw
+        fallback
+        virtual_order
+        has_child
+        child_fronts: .None
+        owner_override
+        invasion_transports
+        execution: .None
+        assigned_start
+        assigned_len: assigned.len() - assigned_start
+        predecessors_start
+        predecessors_len: successors_start - predecessors_start
+        successors_start
+        successors_len: links_end - successors_start
+        names: spans
+    }
+}
+
+/// How many ships an invasion needs, when the order watches for them.
+priv fn transports(orders: engine.memory.Gathered<OrderInstance>, row: u64) -> Option<i32> needs { engine.memory.Game } {
+    let expected = exe.sites.at(INVASION_SUBSCRIBER_VTABLE_RVA)
+    if expected.is_none() || orders.read(row, INVASION_SUBSCRIBER) != expected { return .None }
+    orders.read(row, INVASION_TRANSPORTS)
+}
+
+/// Pushes the numbers of the orders in a list, all of the same group.
+priv fn push_neighbours(list: engine.memory.List, owner: u64, visits: [OrderInstanceVisit], mut links: Vec<u32>) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    list.pointers("plan graph pointers unreadable") { _index, order =>
+        let slot = need(met(visits, order), "plan graph reference absent from owning census")?
+        if visits[slot].owner != owner { return refuse("plan graph reference absent from owning census")? }
+        links.push(visits[slot].instance)
+    }?
+}
+
+priv const DIVISION_SHAPE: engine.memory.Shape<engine.army.Army> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 0x20 }])
+
+/// Pushes the handles of the divisions that carry out an order. The list holds a part of each, not its start.
+priv fn push_assigned(list: engine.memory.List, mut assigned: Vec<u64>, mut hosts: AssignedSources) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let inside = engine.army.Unit.SCHEDULED_MEMBER.offset
+    let lost = "plan member null or unreadable"
+    list.pages(lost) { _first, page =>
+        let units = engine.memory.gather([if member > inside { member - inside } else { 0 } for member in page], DIVISION_SHAPE)
+        for i in 0..page.len() {
+            if page[i] == 0 { return refuse(lost)? }
+            if page[i] < inside { return refuse("plan member host underflow")? }
+            assigned.push(assigned_handle(units, i)?)
+            hosts.pointers.push(units.object(i).address)
+        }
+    }?
+}
+priv fn assigned_handle(units: engine.memory.Gathered<engine.army.Army>, row: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let other = "plan assigned division identity mismatch"
+    let table: engine.memory.Field<engine.army.Army, u64> = engine.memory.Field { offset: 0 }
+    if units.read(row, table) != .Some(need(exe.sites.at(engine.army.Army.VTABLE_RVA), other)?) { return refuse(other)? }
+    let second = need(units.read(row, engine.army.Army.SECONDARY_BASE), PLAN_LOST)?
+    if second != need(exe.sites.at(engine.army.Army.SECONDARY_VTABLE_RVA), "module overflow")? { return refuse(other)? }
+    let field: engine.memory.Field<engine.army.Army, u64> = engine.memory.Field { offset: engine.army.Unit.HANDLE.offset }
+    let handle = need(units.read(row, field), PLAN_LOST)?
+    if handle == 0 { return refuse("plan assigned division null handle")? }
+    handle
+}
+
+/// The plans of some of the groups. `orders` are the rows of the same part of the census. Every part's lists hold nothing
+/// but the part.
+pub struct PlanPart {
+    pub walk: PlanWalk
+    pub rows: Vec<PlanRow>
+    pub assigned: Vec<u64>
+    pub links: Vec<u32>
+    pub names: Vec<u8>
+    pub order: PlanOrder
+    pub hosts: Option<AssignedSources>
+    pub orders: Vec<OrderInstanceRow>
+}
+
+/// Joins parts whose groups follow each other. The answer is that of one walk over all of them.
+pub fn OrderInstance.stitch_plans(parts: [PlanPart], census: engine.memory.Outcome, mut output: Vec<PlanRow>, mut assigned: Vec<u64>, mut links: Vec<u32>, mut names: Vec<u8>, mut order: PlanOrder, mut hosts: Option<AssignedSources>) -> PlanWalk {
+    let kept = std.mem.replace(mut hosts, .None)
+    let is_kept = kept.is_some()
+    let sources = move kept ?? AssignedSources {}
+    sources.reset()
+    order.rows.clear()
+    let answer = PlanWalk { outcome: .Rows(0), assigned: 0, links: 0, names: 0 }
+    let stop: Option<str> = if census is .Rows(_) { .None } else { .Some("plans require a complete army order census") }
+    for part in parts { if stop.is_none() && part.walk.outcome is .Unavailable(why) { stop = .Some(why.clone()) } }
+    if stop is .Some(why) {
+        sources.fail(NO_HOSTS)
+        answer.outcome = .Unavailable(why.clone())
+    } else {
+        let before = output.len()
+        for part in parts {
+            join_plans(part, (output.len() - before).to_u32(), mut output, mut assigned, mut links, mut names, mut order)
+            answer.assigned += part.assigned.len()
+            answer.links += part.links.len()
+            answer.names += part.names.len()
+            if sources.failure.is_some() { continue }
+            if part.hosts is .Some(own) {
+                sources.pointers.append_copy(own.pointers)
+                if own.failure is .Some(why) { sources.fail(why) }
+            } else { sources.fail("plan assigned hosts unavailable") }
+        }
+        answer.outcome = .Rows(output.len() - before)
+    }
+    if is_kept { hosts = .Some(move sources) }
+    answer
+}
+
+priv fn join_plans(part: PlanPart, first: u32, mut output: Vec<PlanRow>, mut assigned: Vec<u64>, mut links: Vec<u32>, mut names: Vec<u8>, mut order: PlanOrder) {
+    for row in part.rows {
+        let moved_row = row.clone()
+        moved_row.assigned_start += assigned.len()
+        moved_row.predecessors_start += links.len()
+        moved_row.successors_start += links.len()
+        // An order without names has no place among them.
+        let named = OrderInstance.keyed_row(part.orders, .None, row.key(), { own => own.key() })
+        if named is .Ok(place) && is_named(part.orders[place].order_type) { for n in 0..6u64 { moved_row.names[n] = (row.names[n].0 + names.len(), row.names[n].1) } }
+        output.push(move moved_row)
+    }
+    for place in part.order.rows { order.rows.push(place + first) }
+    assigned.append_copy(part.assigned)
+    links.append_copy(part.links)
+    names.push_bytes(part.names)
+}

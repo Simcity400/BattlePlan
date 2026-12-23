@@ -1,9 +1,15 @@
+/// Fields that Postern 1.20.2 moved, for a pass that copies them from many objects.
 namespace engine.equipment
 
-@derive(Copy)
-pub struct Postern {}
+pub struct PosternLayout<Of> { priv original: engine.memory.Shape<Of>, priv updated: engine.memory.Shape<Of> }
 
-pub struct PosternLayout {}
-
-pub fn PosternLayout.new(original: [engine.memory.Part], updated: [engine.memory.Part], stride: u64) -> PosternLayout { sys.missing() }
-pub fn PosternLayout.current(layout: PosternLayout) -> view engine.memory.Shape<Postern> from { layout } { sys.missing() }
+/// `stride` is the size of a row, the same in both.
+pub fn PosternLayout.new<Of>(original: [engine.memory.Part], updated: [engine.memory.Part], stride: u64) -> PosternLayout<Of> {
+    let layout: PosternLayout<Of> = PosternLayout { original: engine.memory.Shape.new(original), updated: engine.memory.Shape.new(updated) }
+    assert layout.original.stride() == stride && layout.updated.stride() == stride
+    layout
+}
+/// The fields as the game at hand has them.
+pub fn PosternLayout.current<Of>(layout: PosternLayout<Of>) -> view engine.memory.Shape<Of> from { layout } needs { exe.sites.Sites } {
+    if exe.sites.Sites.is_postern_1_20_2() { layout.updated } else { layout.original }
+}

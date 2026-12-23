@@ -1,6 +1,16 @@
+/// The definition of an operation, `COperation`.
 namespace engine.equipment
 
 @derive(Copy)
 pub struct Operation {}
+priv const Operation.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29bcc48 }
+priv const Operation.TOKEN_ID: engine.memory.Field<Operation, u32> = engine.memory.Field { offset: 0x08 }
 
-pub fn Operation.definition(pointer: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// Its token.
+pub fn Operation.definition(pointer: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = need(exe.sites.at(Operation.VTABLE_RVA), "operation module address overflow")?
+    let head: [u8; 12] = [0; 12]
+    fill(pointer, mut head, "operation definition identity unreadable")?
+    if std.bytes.load_u64_le(head, 0) != expected { return refuse("operation definition vtable mismatch")? }
+    std.bytes.load_u32_le(head, Operation.TOKEN_ID.offset)
+}

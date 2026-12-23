@@ -1,0 +1,97 @@
+/// Made-up game memory for the tests of this folder. The program lies at 0, so that a site's address is its `Rva`.
+namespace engine.equipment
+
+struct Made { rooms: Vec<engine.memory.Stretch> }
+
+fn Made.new() -> Made { Made { rooms: [] } }
+/// Adds readable memory full of zeros.
+fn Made.room(mut made: Made, address: u64, length: u64) { made.rooms.push(engine.memory.Stretch { address, bytes: Vec.zeroed_u8(length) }) }
+fn Made.with(address: u64, length: u64) -> Made {
+    let made = Made.new()
+    made.room(address, length)
+    made
+}
+/// Where the bytes at an address lie: the room and the place in it.
+fn Made.place(made: Made, address: u64, length: u64) -> (u64, u64) {
+    for i in 0..made.rooms.len() {
+        let from = made.rooms[i].address
+        if address >= from && address - from + length <= made.rooms[i].bytes.len() { return (i, address - from) }
+    }
+    assert false
+    (0, 0)
+}
+fn Made.put(mut made: Made, address: u64, bytes: [u8]) {
+    let (room, at) = made.place(address, bytes.len())
+    for i in 0..bytes.len() { made.rooms[room].bytes[at + i] = bytes[i] }
+}
+fn Made.word(mut made: Made, address: u64, value: u64) {
+    let (room, at) = made.place(address, 8)
+    made.rooms[room].bytes.put_u64_le(at, value)
+}
+fn Made.amount(mut made: Made, address: u64, value: i64) { made.word(address, value.to_u64()) }
+fn Made.half(mut made: Made, address: u64, value: u32) {
+    let (room, at) = made.place(address, 4)
+    made.rooms[room].bytes.put_u32_le(at, value)
+}
+fn Made.number(mut made: Made, address: u64, value: i32) { made.half(address, value.to_u32()) }
+fn Made.short(mut made: Made, address: u64, value: i16) {
+    let (room, at) = made.place(address, 2)
+    made.rooms[room].bytes.put_u16_le(at, value.to_u16())
+}
+fn Made.byte(mut made: Made, address: u64, value: u8) { made.put(address, [value]) }
+/// A list whose capacity is its count.
+fn Made.list(mut made: Made, address: u64, data: u64, count: u32) {
+    made.word(address, data)
+    made.half(address + 8, count)
+    made.half(address + 12, count)
+}
+/// A list of pointers with its elements at `data`.
+fn Made.pointers(mut made: Made, address: u64, data: u64, values: [u64]) {
+    made.list(address, data, values.len().to_u32())
+    for i in 0..values.len() { made.word(data + i * 8, values[i]) }
+}
+/// A text that lies in the object itself, up to 15 bytes.
+fn Made.text(mut made: Made, address: u64, text: str) {
+    let bytes = std.bytes.of_str(text)
+    assert bytes.len() < 16
+    made.put(address, bytes)
+    made.word(address + 0x10, bytes.len())
+    made.word(address + 0x18, 15)
+}
+/// A text that lies at `data`.
+fn Made.long_text(mut made: Made, address: u64, data: u64, bytes: [u8]) {
+    made.word(address, data)
+    made.word(address + 0x10, bytes.len())
+    made.word(address + 0x18, std.num.max(bytes.len(), 16))
+    made.put(data, bytes)
+}
+/// Nothing can be read from `address` to the end of its room any more.
+fn Made.cut(mut made: Made, address: u64) {
+    let (room, at) = made.place(address, 0)
+    made.rooms[room].bytes.truncate(at)
+}
+fn Made.image(made: Made) -> engine.memory.Image { engine.memory.Image.new(made.rooms.clone()) }
+
+fn refusal(why: str) -> engine.memory.Refused { engine.memory.Refused { why: why.clone() } }
+fn is_refused<T>(result: Result<T, engine.memory.Refused>, why: str) -> bool { if result is .Err(refused) { refused.why == why } else { false } }
+
+/// A game with countries: slot 0 is empty, and the country in slot N has the number N and is its own first link.
+struct MadeWorld { made: Made, countries: u32 }
+const MADE_STATE: u64 = 0x10_0000
+const MADE_COUNTRY: u64 = 0x20_0000
+const MADE_COUNTRY_SIZE: u64 = 0x1700
+fn country_at(slot: u32) -> u64 { MADE_COUNTRY + slot.to_u64() * MADE_COUNTRY_SIZE }
+fn country(slot: u32) -> engine.memory.Country { engine.memory.Country { pointer: country_at(slot), canonical_slot: slot, id: slot } }
+fn MadeWorld.new(countries: u32) -> MadeWorld {
+    let made = Made.with(MADE_STATE, 0x4000)
+    made.room(country_at(0), (countries.to_u64() + 1) * MADE_COUNTRY_SIZE)
+    made.list(MADE_STATE + engine.world.GameState.COUNTRIES.offset, MADE_STATE + 0x3000, countries + 1)
+    made.list(MADE_STATE + engine.world.GameState.COUNTRY_LINKS.offset, MADE_STATE + 0x3800, countries + 1)
+    for slot in 1..=countries {
+        made.word(MADE_STATE + 0x3000 + slot.to_u64() * 8, country_at(slot))
+        made.half(MADE_STATE + 0x3800 + slot.to_u64() * 4, slot)
+        made.word(country_at(slot), engine.country.Country.VTABLE_RVA.at)
+        made.half(country_at(slot) + engine.country.Country.ID.offset, slot)
+    }
+    MadeWorld { made: move made, countries }
+}
