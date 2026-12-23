@@ -18,6 +18,7 @@ use video_export::{FrameKey, Work, WorkerCommand};
 
 const ROLE: &str = "BATTLEPLAN_EXPORT_JOB_TEST_ROLE";
 const PEAK: &str = "BATTLEPLAN_EXPORT_JOB_TEST_PEAK";
+const GATE: &str = "BATTLEPLAN_EXPORT_JOB_TEST_GATE";
 const REQUIRE: &str = "BATTLEPLAN_REQUIRE_ENCODERS";
 const SIZE: [u32; 2] = [320, 180];
 const ALPHA: &str = "alpha";
@@ -47,6 +48,7 @@ fn serve_all_but_the_test() -> i32 {
     open.resize(5 + length, 0);
     input.read_exact(&mut open[5..]).unwrap();
     if String::from_utf8_lossy(&open).contains(".probe.mp4") {
+        std::fs::File::open(std::env::var_os(GATE).unwrap()).unwrap().lock().unwrap();
         return 1;
     }
     i32::from(video_export::mf_worker::serve(std::io::Cursor::new(open).chain(input), std::io::stdout().lock()).is_err())
@@ -852,15 +854,11 @@ fn a_map_export_without_the_game_s_folders_accepts_zero_frames_and_ends_with_the
 
 #[test]
 fn a_video_whose_encoder_fails_its_test_while_frames_already_flow_ends_with_the_encoder_s_reason_and_leaves_nothing() {
-    #[derive(Default)]
-    struct Slow {
-        flowed: bool,
-    }
-    impl Watch for Slow {
+    struct FailOnceFramesFlow(Option<std::fs::File>);
+    impl Watch for FailOnceFramesFlow {
         fn at(&mut self, stage: Stage, frame: u64) {
             if (stage, frame) == (Stage::Encode, 1) {
-                self.flowed = true;
-                std::thread::sleep(std::time::Duration::from_secs(4));
+                self.0.take().unwrap().unlock().unwrap();
             }
         }
     }
@@ -880,14 +878,19 @@ fn a_video_whose_encoder_fails_its_test_while_frames_already_flow_ends_with_the_
     std::fs::write(&out, b"existing export bytes").unwrap();
     let gpu = app_shell::shell::Gpu::new(&viewer::embed::instance(), None, None).expect("offscreen graphics device");
     let (recording, reader) = admit(&path);
-    let mut recipe = gui(&job(&recording, Target::Page(PageId(ALPHA.into())), video(10, 39), &out), &document(), &recording, &reader).unwrap();
+    let two_minutes = ExportConfig { hours_per_second: 0.25, ..video(10, 39) };
+    let mut recipe = gui(&job(&recording, Target::Page(PageId(ALPHA.into())), two_minutes, &out), &document(), &recording, &reader).unwrap();
     recipe.inputs.backend = video_export::BackendChoice::MediaFoundation;
+    let gates = Scratch::new("test-refused-gate");
+    let gate_path = gates.0.join("gate");
+    let gate = std::fs::File::create(&gate_path).unwrap();
+    gate.lock().unwrap();
     let mut worker = worker();
-    worker.env = vec![(ROLE.into(), "mf-worker-that-fails-its-test".into())];
+    worker.env = vec![(ROLE.into(), "mf-worker-that-fails-its-test".into()), (GATE.into(), gate_path.into_os_string())];
     let (control, shared, gpu_device) = (Control::default(), published(&path), device(&gpu));
     let run = Run { recipe: &recipe, reader: &reader, device: &gpu_device, text: text(), art: None, published: &shared, worker: Some(worker), control: &control, work: Work { job: 60, generation: 1 } };
-    let mut slow = Slow::default();
-    match app_shell::export::run(&run, &mut slow) {
+    let mut watch = FailOnceFramesFlow(Some(gate));
+    match app_shell::export::run(&run, &mut watch) {
         Err(Stopped::Failed { why, fault, partial }) => {
             assert!(why.contains("the encoder worker exited before it started"), "{why}");
             assert_eq!(fault, app_shell::export::Fault::Encoder);
@@ -896,7 +899,7 @@ fn a_video_whose_encoder_fails_its_test_while_frames_already_flow_ends_with_the_
         Err(Stopped::Cancelled) => panic!("nobody cancelled the export"),
         Ok(done) => panic!("the export trusted an encoder that failed its test: {}", done.path.display()),
     }
-    assert!(slow.flowed, "the encoder already took frames when its test failed");
+    assert!(watch.0.is_none(), "the encoder already took frames when its test failed");
     assert_eq!(std::fs::read(&out).unwrap(), b"existing export bytes");
     assert_eq!(dir.names(), ["campaign.battleplan", "clip.mp4"], "no staged file, test file or sidecar is left");
 }
