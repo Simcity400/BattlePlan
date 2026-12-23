@@ -10,11 +10,11 @@ use std::path::Path;
 fn hex(bytes: &[u8]) -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() }
 fn sha(bytes: &[u8]) -> String { hex(&ExecutableIdentity::of(bytes).sha256) }
 
-/// The digest of the commands with the method table as the last word on their order. The Rust one sorts by name alone,
-/// and the raid commands share one name, so its order among them is that of an unstable sort.
+/// The digest of the commands with their place in the list as the last word on their order. The Rust one sorts by name
+/// alone, and the raid commands share one name, so its order among them is that of an unstable sort.
 fn commands_digest(table: &commands::CommandTables) -> [u8; 32] {
     let mut kinds: Vec<_> = table.kinds.iter().collect();
-    kinds.sort_by(|left, right| (&left.name, left.vtable).cmp(&(&right.name, right.vtable)));
+    kinds.sort_by(|left, right| left.name.cmp(&right.name));
     let mut bytes = Vec::new();
     for kind in kinds {
         bytes.extend((kind.name.len() as u32).to_le_bytes());
@@ -91,8 +91,8 @@ fn verified<T>(out: &mut String, name: &str, part: &Verified<T>, show: impl FnOn
     }
 }
 
-/// Every row of every table.
-fn everything(out: &mut String, tables: &ExecutableTables) {
+/// Every row of every table, and which classes are what for every `stride`th place that could hold a method table.
+fn everything(out: &mut String, tables: &ExecutableTables, stride: usize) {
     let _ = writeln!(out, "identity {} {}", tables.identity().size, hex(&tables.identity().sha256));
     verified(out, "keywords", &tables.keywords, |out, table| {
         for (id, name) in &table.names { let _ = writeln!(out, "{id} {name}"); }
@@ -105,20 +105,17 @@ fn everything(out: &mut String, tables: &ExecutableTables) {
         let _ = writeln!(out, "{:?} {:?}", table.by_id(0), table.by_id(u32::MAX));
     });
     verified(out, "registries", &tables.registries, |out, table| {
-        for i in 0..table.triggers.len() {
-            let (id, mask, reader) = table.trigger_classes[i];
+        for ((&(token, name), &(id, mask, reader)), &(own, key)) in table.triggers.iter().zip(&table.trigger_classes).zip(&table.trigger_key_readers) {
             let reader = match reader {
                 registries::TriggerReader::Assign => "assign".to_owned(),
                 registries::TriggerReader::Comparison => "comparison".to_owned(),
                 registries::TriggerReader::Body => "body".to_owned(),
                 registries::TriggerReader::Own(at) => format!("{at:#x}"),
             };
-            let _ = writeln!(out, "trigger {} {} {id} {mask:#x} {reader} {} {:#x}", table.triggers[i].0, table.triggers[i].1, table.trigger_key_readers[i].0, table.trigger_key_readers[i].1);
+            let _ = writeln!(out, "trigger {token} {name} {id} {mask:#x} {reader} {own} {key:#x}");
         }
-        for i in 0..table.effects.len() {
-            let (id, value, key) = table.effect_classes[i];
-            let (own, name, class) = table.effect_identities[i];
-            let _ = writeln!(out, "effect {} {} {id} {value:#x} {key:#x} {own} {name} {class:#x} {:?}", table.effects[i].0, table.effects[i].1, table.effect_class_name(class));
+        for ((&(token, word), &(id, value, key)), &(own, name, class)) in table.effects.iter().zip(&table.effect_classes).zip(&table.effect_identities) {
+            let _ = writeln!(out, "effect {token} {word} {id} {value:#x} {key:#x} {own} {name} {class:#x} {:?}", table.effect_class_name(class));
         }
         for class in [tables::effect_identity::CONTEXT, tables::effect_identity::SCRIPTED, 1] {
             let _ = writeln!(out, "context {class:#x} {:?}", table.effect_class_name(class));
@@ -155,7 +152,7 @@ fn everything(out: &mut String, tables: &ExecutableTables) {
             let _ = writeln!(out, "{:#x} {} {token} {target} {:#x}", kind.vtable, kind.name, commands::class_hash(&kind.name));
         }
         let mut seen = 0;
-        for class in (0x2790000..0x310d000).step_by(8) {
+        for class in (0x2790000..0x310d000).step_by(8 * stride) {
             let kinds: Vec<_> = commands::Object::ALL.iter().filter(|&&object| table.object(class, object)).map(|&object| object as u8).collect();
             if !kinds.is_empty() { seen += 1; let _ = writeln!(out, "object {class:#x} {kinds:?}"); }
         }
@@ -208,6 +205,47 @@ fn auxiliary_rows(out: &mut String, table: &auxiliary::AuxiliaryTables) {
     verified(out, "families", &table.category_families, |out, f| {
         let _ = writeln!(out, "{:#x} {:#x} {:#x} {:#x} {:#x} {:#x}", f.land, f.air, f.naval, f.ship_designer, f.tank_designer, f.plane_designer);
     });
+}
+
+/// A recorded form as it is read: what it means, and a digest of every row.
+fn reread(out: &mut String, bytes: &[u8]) {
+    match recorded::decode(bytes) {
+        Ok(read) => {
+            check(out, &read);
+            let mut rows = String::new();
+            everything(&mut rows, &read, 97);
+            let _ = writeln!(out, "  rows {}", sha(rows.as_bytes()));
+        }
+        Err(error) => { let _ = writeln!(out, "{error}"); }
+    }
+}
+
+/// Recorded forms in which the lists that belong together have different lengths, or three words the same number.
+fn uneven(out: &mut String, encoded: &[u8]) {
+    for list in 0..6 {
+        for part in [2, usize::MAX] {
+            let mut read = recorded::decode(encoded).unwrap();
+            let Ok(table) = &mut read.registries else { return };
+            match list {
+                0 => table.triggers.truncate(table.triggers.len() / part),
+                1 => table.trigger_classes.truncate(table.trigger_classes.len() / part),
+                2 => table.trigger_key_readers.truncate(table.trigger_key_readers.len() / part),
+                3 => table.effects.truncate(table.effects.len() / part),
+                4 => table.effect_classes.truncate(table.effect_classes.len() / part),
+                _ => table.effect_identities.truncate(table.effect_identities.len() / part),
+            }
+            let _ = write!(out, "shorter list {list}: ");
+            reread(out, &recorded::encode(&read));
+        }
+    }
+    for token in FixedToken::ALL.iter().step_by(9) {
+        let mut read = recorded::decode(encoded).unwrap();
+        let Ok(table) = &mut read.keywords else { return };
+        let Some(at) = table.names.iter().position(|row| row.0 == token.id()) else { continue };
+        for other in [at.saturating_sub(1), (at + 2).min(table.names.len() - 1)] { table.names[other].0 = token.id(); }
+        let _ = write!(out, "number {} three times: ", token.id());
+        reread(out, &recorded::encode(&read));
+    }
 }
 
 /// Places whose bytes the decoders look at: the words they find, the code that names them, and the method tables.
@@ -321,19 +359,18 @@ fn main() {
     let identity = ExecutableIdentity::of(&file);
     let decoded = tables::decode(identity.clone(), file.clone(), game);
     check(&mut out, &decoded);
-    everything(&mut out, &decoded);
+    everything(&mut out, &decoded, 1);
     let encoded = recorded::encode(&decoded);
     let again = recorded::decode(&encoded).unwrap();
     check(&mut out, &again);
     for at in (0..encoded.len()).step_by(encoded.len() / 200 + 1) {
         let mut damaged = encoded.clone();
         damaged[at] ^= 0x41;
-        let _ = match recorded::decode(&damaged) {
-            Ok(read) => writeln!(out, "recorded byte {at}: {}", sha(&recorded::encode(&read))),
-            Err(error) => writeln!(out, "recorded byte {at}: {error}"),
-        };
+        let _ = write!(out, "recorded byte {at}: ");
+        reread(&mut out, &damaged);
         if let Err(error) = recorded::decode(&encoded[..at]) { let _ = writeln!(out, "cut to {at}: {error}"); }
     }
+    uneven(&mut out, &encoded);
     let _ = writeln!(out, "{:?}", RecordedBuild { version: "1.2.3", identity: ExecutableIdentity::of(b"x") }.warning((&identity, None)));
     let _ = writeln!(out, "{:?}", RecordedBuild { version: "1.2.3", identity: ExecutableIdentity::of(b"x") }.warning((&identity, Some("9.9"))));
     let _ = writeln!(out, "{:?}", RecordedBuild { version: "1.2.3", identity: identity.clone() }.warning((&identity, None)));
