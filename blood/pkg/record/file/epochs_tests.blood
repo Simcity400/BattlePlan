@@ -1,0 +1,105 @@
+namespace record.file
+
+priv fn section_at(offset: u64) -> SectionRef { SectionRef { extent: Extent { offset, stored: 1, raw: 1, codec: .Packed, check: 0 }, slot: .None } }
+
+priv fn push_varint(mut out: Vec<u8>, value: u64) {
+    let left = value
+    while left >= 128 {
+        out.push((left & 127).to_u8() | 128)
+        left = left >> 7
+    }
+    out.push(left.to_u8())
+}
+
+/// Epochs of these hours, the last one still open, as a directory lists them. Each has one part with one change, whose section
+/// lies at the epoch's first hour.
+priv fn epochs(hours: [(i32, i32)]) -> EpochList fails { Refused } {
+    let raw: Vec<u8> = []
+    push_varint(mut raw, hours.len())
+    for i in 0..hours.len() {
+        let (first, last) = hours[i]
+        let span = (last - first).to_u64()
+        // The first hour, the span, whether it is closed, the keys, the changes and the parts.
+        for value in [2 * first.to_u64(), span, if i + 1 < hours.len() { 1u64 } else { 0u64 }, 3, 1, 1] { push_varint(mut raw, value) }
+        // The part: from the epoch's first hour to its last, one change, and an extent without a slot.
+        for value in [0u64, span, 1, first.to_u64(), 1, 1, 0] { push_varint(mut raw, value) }
+        raw.push_u64_le(0)
+        raw.push(0)
+    }
+    let c = Cursor.over(raw)
+    EpochList.read(mut c, .Compact)?
+}
+test "the epoch that closes in an hour answers for it, before the one that opens" {
+    let list = epochs([(0, 10), (10, 20), (25, 30)])?
+    let told = [(-1i32, -1i32), (0, 0), (9, 0), (10, 0), (11, 10), (20, 10), (21, -1), (25, 25), (30, 25), (31, -1)]
+    for (hour, first) in told {
+        let found = list.holding(hour)
+        assert (if found is .Some(entry) { entry.first } else { -1 }) == first
+    }
+}
+
+test "pages continue open epochs, and a year's page takes over its epochs" {
+    let list = epochs([(0, 10), (9_000, 9_100)])?
+    assert list.range_of_year(0, 0) == (0, 1) && list.range_of_year(0, 1) == (1, 2) && list.range_of_year(0, 2) == (2, 2)
+    let part = EpochPart { after: 9_100, through: 9_150, changes: 3, section: section_at(9_100) }
+    list.continue_open(9_000, .Some(part), 9_160, false)?
+    let entry = list.entries[1]
+    assert entry.last == 9_160 && !entry.closed && entry.changes == 4 && list.parts_of(entry).len() == 2 && list.parts_of(entry)[1] == part
+    list.stretch(9_170)
+    assert list.entries[1].last == 9_170 && list.entries[0].last == 10
+    list.continue_open(9_000, .None, 9_180, true)?
+    list.stretch(9_190)
+    assert list.entries[1].last == 9_180
+    assert (try list.continue_open(9_000, .None, 9_200, false)) is .Err(_)
+    list.drop_year(0, 0)
+    assert list.entries.len() == 1 && list.entries[0].first == 9_000 && list.parts_of(list.entries[0]).len() == 2
+}
+
+test "standings of a page follow the ones that are there" {
+    let held = made_table()
+    held.add_standing(StandingRun { from: 5, standing: .Complete })
+    held.add_standing(StandingRun { from: 9, standing: .Unavailable { reason: 1 } })
+    // The same again changes nothing.
+    held.add_standing(StandingRun { from: 12, standing: .Unavailable { reason: 1 } })
+    assert held.standings.len() == 2
+    // In the same hour the later one counts, and when it is the one before it, there was no change.
+    held.add_standing(StandingRun { from: 9, standing: .Truncated { missing: 2 } })
+    assert held.standings.len() == 2 && held.standings[1].standing == .Truncated { missing: 2 }
+    held.add_standing(StandingRun { from: 9, standing: .Complete })
+    assert held.standings.len() == 1 && held.standing_at(9) == .Complete
+}
+
+priv fn made_table() -> TableDirectory {
+    TableDirectory {
+        table: .Recorded(1), shape: .State, spatial: false, refresh: .Hourly, truncatable: false, capture: .Full, owner: .None, keys: 0, key_blocks: [], standings: [], columns: []
+        log_blocks: [], amendments: []
+    }
+}
+
+test "a search for the newest revision starts over when the file ends early, three times at most" {
+    let searches: u64 = 0
+    let found = try searched_again { =>
+        searches += 1
+        if searches < 4 { Result<Newest, Refused>.Err(.CutShort) } else { Result<Newest, Refused>.Err(.NoRevision) }
+    }
+    assert searches == 4 && found is .Err(.NoRevision)
+    searches = 0
+    let given_up = try searched_again { =>
+        searches += 1
+        Result<Newest, Refused>.Err(.CutShort)
+    }
+    assert searches == 4 && given_up is .Err(.CutShort)
+}
+
+test "a file that is shorter than it was ends a search early" {
+    let file = provide { std.sys.Host } { vector("revisions")? }
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("r", file)?
+        let fd = std.sys.Fs.open("r", .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        assert (try find_root(fd, file.len() + 500)) is .Err(.CutShort)
+        assert find_root(fd, file.len())?.footer.end == file.len() && newest_root(fd)?.damaged_roots == 0
+        let newest = newest_root(fd)?
+        assert holds_revision(fd, file.len(), newest.footer.digest)? && !holds_revision(fd, file.len(), (1, 2))?
+    }
+}

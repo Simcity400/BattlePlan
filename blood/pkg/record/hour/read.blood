@@ -187,7 +187,10 @@ priv fn plan(on: record.file.Recording, kept: Kept, wish: Wish, at: record.file.
     let planned = Plan { at, standing, held, sources, marks_reads, rows: table.keys.to_u64(), listed: .None, same_rows: true }
     match wish.rows {
         .All => ()
-        .Rows(rows) => planned.listed = .Some(rows.clone())
+        .Rows(rows) => {
+            for i in 1..rows.len() { assert rows[i - 1] < rows[i] }
+            planned.listed = .Some(rows.clone())
+        }
         .Between { first, last } => {
             let keys = on.keys_of(kept, table) catch { refused => return unreadable_at(at, .None, .Some(refused)) }
             planned.listed = .Some([row.to_u32() for row in 0..keys.len() if first <= keys[row] && keys[row] <= last])

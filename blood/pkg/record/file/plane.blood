@@ -97,8 +97,11 @@ fn Plane.step_number(mut plane: Plane, row: u64, step: i64) {
 @inline
 fn Plane.number_before(plane: Plane, row: u64) -> i64 { if plane.state(row) == .Value { plane.numbers[row] } else { 0 } }
 
-/// Turns a cell into one without a value.
-fn Plane.clear(mut plane: Plane, row: u64, state: State, reason: i64) {
+/// Gives a row this number.
+pub fn Plane.put_number(mut plane: Plane, row: u64, number: i64) { plane.clear(row, .Value, number) }
+
+/// Turns a cell into one without bytes: one without a value, or a number.
+pub fn Plane.clear(mut plane: Plane, row: u64, state: State, reason: i64) {
     plane.reach(row)
     plane.release(row)
     plane.states[row] = state
@@ -109,8 +112,8 @@ priv fn Plane.release(mut plane: Plane, row: u64) {
     if plane.kind == .Bytes && plane.states[row] == .Value { plane.dead += plane.spans[row].length.to_u64() }
 }
 
-/// Gives a row the bytes that `write` leaves at the end of the heap.
-fn Plane.put_bytes(mut plane: Plane, row: u64, value: [u8]) fails { Refused } {
+/// Gives a row these bytes.
+pub fn Plane.put_bytes(mut plane: Plane, row: u64, value: [u8]) fails { Refused } {
     plane.reach(row)
     plane.release(row)
     let span = span_at(plane.heap.len(), value.len())?

@@ -310,6 +310,21 @@ pub fn Line.read_within(line: Line, at: u64, low: i32, high: i32) -> Option<(i32
     if shown <= high && first <= last { .Some((first, last)) } else { .None }
 }
 
+/// The line the app opens with: the first one that shows the newest run with hours, or else the first that shows any.
+pub fn Histories.main(histories: Histories, choices: [Choice]) -> Option<Line> fails { NoLine } {
+    let newest: Option<u32> = .None
+    for run in histories.runs {
+        if run.last >= run.first { newest = .Some(run.run) }
+    }
+    let first: Option<Line> = .None
+    for branch in histories.branches(choices) {
+        let line = histories.line(branch.id, choices)?
+        if line.stretches.any({ stretch => newest == .Some(stretch.run) }) { return .Some(line) }
+        if first is .None && !line.stretches.is_empty() { first = .Some(line) }
+    }
+    first
+}
+
 /// The hours at which the line goes on from a save that was loaded.
 pub fn Histories.loads(histories: Histories, line: Line) -> Vec<i32> {
     let hours: Vec<i32> = []

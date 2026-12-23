@@ -9,13 +9,14 @@ pub fn Kept.nothing() -> Kept { Kept { shelf: record.file.Shelf.empty() } }
 /// The unpacked bytes it holds.
 pub fn Kept.bytes(kept: Kept) -> u64 { kept.shelf.raw_bytes() }
 
-/// Keeps every section that holds one of `columns` or the rows that are there, in all runs, and lets go of the others. The
+/// Keeps every section that holds one of `columns`, the rows that are there or their keys, in all runs, and lets go of the others. The
 /// recording's epochs must be held.
 pub fn Kept.keep(mut kept: Kept, on: record.file.Recording, columns: [record.file.Column]) needs { record.file.Reading, std.tasks.Tasks } {
     let wanted: Vec<record.file.Extent> = []
     for run in on.runs {
         for column in columns {
             let .Some(table) = run.directory.table(column.table) else { continue }
+            for block in table.key_blocks { wanted.push(block.section.extent) }
             for field in [column.field, .Alive] {
                 if table.column(field) is .Some(held) { add_sections(held, mut wanted) }
             }

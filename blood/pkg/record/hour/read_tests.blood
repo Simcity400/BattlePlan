@@ -1,0 +1,111 @@
+namespace record.hour
+
+/// Opens a recording of vectors/ that was put at "r", with all its epochs held.
+priv fn opened() -> record.file.Recording needs { record.file.Reading, std.tasks.Tasks } fails { record.file.NotOpened } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+    on.hold_epochs()
+    on
+}
+
+priv fn stock(rows: Which) -> Wish { Wish { table: .Recorded(200), fields: [.Value(0), .Value(2)], rows: rows.clone() } }
+
+/// Whether the rows of `some` are those of `all` with these numbers.
+priv fn are_rows(some: Planes, all: Planes, rows: [u32]) -> bool {
+    if some.len() != rows.len() || some.standing != all.standing { return false }
+    for place in 0..rows.len() {
+        let row = rows[place].to_u64()
+        if some.row(place) != rows[place] || some.shows(place) != all.shows(row) || !some.alive.same_cell(place, all.alive, row) { return false }
+        for i in 0..all.columns.len() {
+            if !some.columns[i].same_cell(place, all.columns[i], row) { return false }
+        }
+    }
+    true
+}
+
+test "some rows are read as all are, however they are named" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/extremes.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = opened()?
+        defer on.close()
+        // The table has 3,000 rows, so three chunks. The last row listed lies in the third, and nothing in the second.
+        let fields: Vec<record.file.Field> = [record.file.Field.Value(0), record.file.Field.Value(3), record.file.Field.Value(4)]
+        let every = Wish { table: .Recorded(200), fields: fields.clone(), rows: .All }
+        let nothing = Kept.nothing()
+        for hour in [0i32, 1, 123, 399] {
+            let at = [record.file.RunHour { run: on.runs[0].directory.run, hour }]
+            let all = read(on, nothing, [every.clone()], at)
+            assert all[0].len() == 3_000
+            let listed: Vec<u32> = [0, 7, 1_023, 2_048, 2_999]
+            let wishes = [
+                Wish { table: .Recorded(200), fields: fields.clone(), rows: .Rows(listed.clone()) }
+                Wish { table: .Recorded(200), fields: fields.clone(), rows: .Between { first: record.file.Key { high: 0, low: 1_020 }, last: record.file.Key { high: 0, low: 1_030 } } }
+                Wish { table: .Recorded(200), fields: fields.clone(), rows: .Equals { field: .Value(4), value: 2_040 } }
+                Wish { table: .Recorded(200), fields: fields.clone(), rows: .Rows([]) }
+            ]
+            let some = read(on, nothing, wishes, at)
+            assert are_rows(some[0], all[0], listed)
+            let between: Vec<u32> = [row.to_u32() for row in 1_020u64..1_031]
+            assert are_rows(some[1], all[0], between)
+            assert are_rows(some[3], all[0], [])
+            // Row 2040 holds its own number in some hours, and the least number of all plus its own in the others.
+            let own = all[0].columns[2].numbers[2_040] == 2_040
+            let holders: Vec<u32> = if own { [2_040] } else { [] }
+            assert are_rows(some[2], all[0], holders)
+            for planes in some { assert planes.held.holds(hour) }
+        }
+    }
+}
+
+test "steps lead to the values that a read gives, forwards and backwards" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = opened()?
+        defer on.close()
+        let nothing = Kept.nothing()
+        let (steps_taken, moved_cells) = (0u64, 0u64)
+        // Each stretch goes over the end of an epoch; the second also goes over the end of the run's year.
+        for (from, through) in [(1_150i32, 1_290i32), (9_740, 9_759), (9_773, 9_990)] {
+            let wishes = [stock(.All), stock(.Rows([2, 5, 21])), Wish { table: .Recorded(201), fields: [.Value(0), .Value(1)], rows: .All }]
+            let over = steps(on, nothing, wishes, 1, from, through)
+            let planes = read(on, nothing, wishes, [record.file.RunHour { run: 1, hour: from }])
+            for to in [from, through, from + 1, from + 2, through - 1, (from + through) / 2, through, from] {
+                let fresh = read(on, nothing, wishes, [record.file.RunHour { run: 1, hour: to }])
+                for i in 0..wishes.len() {
+                    if !fresh[i].standing.has_values() { continue }
+                    let moved = Moved.nothing()
+                    assert planes[i].step(over[i], to, mut moved)
+                    assert planes[i].at == fresh[i].at && planes[i].held.holds(to)
+                    for place in 0..fresh[i].len() {
+                        assert planes[i].alive.same_cell(place, fresh[i].alive, place)
+                        for c in 0..fresh[i].columns.len() { assert planes[i].columns[c].same_cell(place, fresh[i].columns[c], place) }
+                    }
+                    steps_taken += 1
+                    moved_cells += moved.columns[0].len()
+                }
+            }
+        }
+        assert steps_taken > 40 && moved_cells > 500
+    }
+}
+
+test "a step is refused where the table stands differently, and for rows that are picked by their value" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = opened()?
+        defer on.close()
+        let wishes = [stock(.All), stock(.Equals { field: .Value(1), value: 0 })]
+        // The table is truncated from hour 4,000 on.
+        let over = steps(on, Kept.nothing(), wishes, 1, 3_990, 4_010)
+        assert over[0].standings.len() == 2 && over[0].standings[1].from == 4_000
+        let planes = read(on, Kept.nothing(), wishes, [record.file.RunHour { run: 1, hour: 3_990 }])
+        let moved = Moved.nothing()
+        assert !planes[1].step(over[1], 3_991, mut moved)
+        assert planes[0].step(over[0], 3_999, mut moved) && planes[0].held.until == 4_000
+        assert !planes[0].step(over[0], 4_000, mut moved)
+    }
+}

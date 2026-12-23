@@ -76,7 +76,12 @@ pub fn Recording.newer(on: Recording, mut unpacker: Unpacker) -> Option<Recordin
     container.check_resume(mut unpacker) catch { refused => fail .File(refused) }
     let read = std.tasks.par_map(container.runs) { listed => try container.read_run_after(listed, on) }
     let runs: Vec<Run> = Vec.with_capacity(read.len())
-    for result in move read { runs.push((move result) catch { refused => fail .Contents(refused) }) }
+    for result in move read {
+        match move result {
+            .Ok(run) => runs.push(run)
+            .Err(refused) => fail .Contents(refused)
+        }
+    }
     container.check_facts() catch { refused => fail .Contents(refused) }
     let records = Records.none()
     if on.has_records { records = container.records(mut unpacker) catch { refused => fail .File(refused) } }

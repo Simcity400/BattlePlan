@@ -41,13 +41,19 @@ pub linear struct Container {
 /// Opens the newest whole revision of the recording at `path`, and counts the damaged ones behind it. Of its contents
 /// only the list of runs is read.
 pub fn Container.open(path: str, cells: Cells) -> Container needs { Reading } fails { Refused } {
+    let container = open_revision(path, cells)?
+    errdefer container.close()
+    container.runs = container.all_runs()?
+    container
+}
+
+priv fn open_revision(path: str, cells: Cells) -> Container needs { Reading } fails { Refused } {
     let fd = std.sys.Fs.open(path, .Read) catch { e => fail .Unopened { detail: os_error_text(e.kind) } }
     errdefer std.sys.Fs.close_quiet(move fd)
     let format = read_header(fd)?
     let Newest { footer, root: raw_root, damaged_roots } = newest_root(fd)?
     let root = Root.decode(raw_root)?
-    let runs = all_runs(fd, footer.end, root)?
-    Container { fd: move fd, path: path.clone(), format, cells, decoder: .Library, length: footer.end, root_bytes: footer.stored + FOOTER_BYTES, digest: footer.digest, damaged_roots, root, runs }
+    Container { fd: move fd, path: path.clone(), format, cells, decoder: .Library, length: footer.end, root_bytes: footer.stored + FOOTER_BYTES, digest: footer.digest, damaged_roots, root, runs: [] }
 }
 
 /// Whether the revision that was opened still ends where it did. The recorder may lay a recording anew while it is open here.
@@ -173,15 +179,15 @@ priv fn starts_like_a_header(header: [u8]) -> bool {
     whole.view_of().starts_with(header)
 }
 
-priv fn all_runs(fd: std.os.Fd, length: u64, root: Root) -> Vec<RunRef> needs { Reading } fails { Refused } {
-    let runs = if root.finished is .Some(extent) {
-        let unpacker = Unpacker.open()
+priv fn Container.all_runs(container: Container) -> Vec<RunRef> needs { Reading } fails { Refused } {
+    let runs = if container.root.finished is .Some(extent) {
+        let unpacker = container.unpacker()
         defer unpacker.close()
-        decode_run_list(read_section(fd, length, extent, mut unpacker)?)?
+        decode_run_list(container.section(extent, mut unpacker)?)?
     } else {
         []
     }
-    for run in root.open { runs.push(run.clone()) }
+    for run in container.root.open { runs.push(run.clone()) }
     runs.sort_by_key { run => run.run }
     runs
 }

@@ -16,7 +16,8 @@ mutate FILE SEED ROUNDS\n    hands damaged sections to the decoders
 repack FILE EVERY\n    packs every EVERYth zstd section anew and compares the bytes
 whole FILE recorded|everything ROUNDS [--own-zstd]\n    how long it takes to read all of it
 bench FILE HOURS COLUMNS ROUNDS [--own-zstd]\n    how long it takes to read columns at hours, straight from the file and from kept sections
-peek FILE RUN TABLE COLUMN ROW HOUR\n    the bytes of one cell"
+peek FILE RUN TABLE COLUMN ROW HOUR\n    the bytes of one cell
+With --out DIR behind it the answer goes into a file there."
 
 /// 0 when it printed an answer, 1 when the recording gives none, 2 when it was called wrongly.
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
@@ -38,8 +39,21 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
             }
         }
     }
+    if folder_in(options) is .Some(folder) && status == 0 {
+        // `tools/blood.py compare` asks for files with the names that the reference gives its own.
+        let name = if args[0] == "hours" { "cells" } else { args[0].clone() }
+        let _ = try { std.sys.Fs.create_dir(folder)? }
+        std.sys.Fs.write("$folder/$name.txt", out.view_of()) catch { std.sys.IoError { .. } => return 1 }
+        return 0
+    }
     std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return 1 }
     status
+}
+
+/// The folder behind `--out`.
+priv fn folder_in(options: Vec<str>) -> Option<str> {
+    let .Some(at) = options.find_index({ word => word == "--out" }) else { return .None }
+    options.get_cloned(at + 1)
 }
 
 priv fn run(command: str, path: str, options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
@@ -112,6 +126,7 @@ priv fn parse_digests(options: Vec<str>) -> DigestOptions fails { Failed } {
     while at < options.len() {
         match options[at] {
             "--own-zstd" => ()
+            "--out" => { at += 1 }
             "--as-written" => asked.cells = .AsWritten
             "--run" => {
                 asked.run = .Some(number_at(options, at + 1)?.to_u32())

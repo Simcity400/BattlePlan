@@ -101,7 +101,7 @@ priv fn ColumnDirectory.add_year(mut column: ColumnDirectory, run_first: i32, ye
 }
 
 /// Adds a standing, merging it with the one before when nothing changed.
-priv fn TableDirectory.add_standing(mut table: TableDirectory, run: StandingRun) {
+fn TableDirectory.add_standing(mut table: TableDirectory, run: StandingRun) {
     let count = table.standings.len()
     if count > 0 {
         let last = table.standings[count - 1]
