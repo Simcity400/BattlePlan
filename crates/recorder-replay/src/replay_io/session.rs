@@ -1209,7 +1209,9 @@ fn place_saved(held: &mut Campaign, replay_dir: &Path, campaign: &str, naming: N
         }
         return;
     }
-    follow_renamed(held, replay_dir, campaign);
+    if save_reached(held).is_some() {
+        follow_renamed(held, replay_dir, campaign);
+    }
     let saved = saved_stem(held, replay_dir, campaign, naming);
     let Some((_, writer, _)) = &mut held.writer else {
         return;

@@ -119,8 +119,8 @@ impl Campaign {
         Self { identity, pack }
     }
 
-    fn records(&self, hours: Range<i32>) -> Vec<Record> {
-        let mut records = dashboard_base::test_fixtures::records(1, hours.map(frame).collect());
+    fn records(&self, hours: impl IntoIterator<Item = i32>) -> Vec<Record> {
+        let mut records = dashboard_base::test_fixtures::records(1, hours.into_iter().map(frame).collect());
         let Record::SessionStart(session) = &mut records[0] else {
             unreachable!("a capture's records start with its session")
         };
@@ -169,27 +169,21 @@ impl Campaign {
         replay_live::fixtures::record_with_facts(path, recorder_derive::writers(), CAMPAIGN.as_bytes(), &[self.records(hours)], self.pack.clone()).expect("the uninterrupted recording is written with its game facts in hand, as the recorder writes it");
     }
 
-    pub fn interrupted(&self, path: &Path, runs: [Range<i32>; 2], meanwhile: &mut dyn FnMut()) {
-        let after = runs[0].len() - 1;
-        let mut records = dashboard_base::test_fixtures::records(1, runs.into_iter().flatten().map(frame).collect());
-        let Record::SessionStart(session) = &mut records[0] else {
-            unreachable!("a capture's records start with its session")
-        };
-        session.identity = self.identity.clone();
-        replay_live::fixtures::record_compacted_while_open(path, recorder_derive::writers(), CAMPAIGN.as_bytes(), &[records], Some(self.pack.clone()), after, meanwhile).expect("the recording is written to its end");
-    }
-
     #[cfg(windows)]
-    pub fn spool(&self, output: &Path, hours: Range<i32>, finished: bool) -> std::path::PathBuf {
+    pub fn spool(&self, output: &Path, hours: impl IntoIterator<Item = i32>, finished: bool) -> std::path::PathBuf {
         self.spool_in(output, "session-1", hours, finished, None)
     }
 
     #[cfg(windows)]
-    pub fn spool_in(&self, output: &Path, name: &str, hours: Range<i32>, finished: bool, game: Option<(u32, u64)>) -> std::path::PathBuf {
+    pub fn spool_in(&self, output: &Path, name: &str, hours: impl IntoIterator<Item = i32>, finished: bool, game: Option<(u32, u64)>) -> std::path::PathBuf {
         let session = output.join("sessions").join(name);
-        let first = hours.start;
+        let mut hours: Vec<i32> = hours.into_iter().collect();
         let paused = hours.is_empty();
-        let mut records = self.records(if paused { first..first + 1 } else { hours });
+        if paused {
+            hours.push(0);
+        }
+        let first = hours[0];
+        let mut records = self.records(hours);
         let mut start = dashboard_base::test_fixtures::session(1);
         start.identity = self.identity.clone();
         if let Some(game) = game {

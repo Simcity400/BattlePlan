@@ -86,8 +86,8 @@ pub fn posix_replace(source: &File, target: &[u16]) -> io::Result<bool> {
 }
 
 #[cfg(windows)]
-pub fn hold_alone(path: &Path) -> io::Result<File> {
-    OpenOptions::new().access_mode(GENERIC_READ | DELETE).share_mode(FILE_SHARE_READ).open(path)
+pub fn open_to_rename(path: &Path) -> io::Result<File> {
+    OpenOptions::new().access_mode(GENERIC_READ | DELETE).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).open(path)
 }
 
 #[cfg(windows)]
@@ -102,13 +102,8 @@ pub fn rename_held(held: &File, _from: &Path, to: &Path) -> io::Result<Option<io
 }
 
 #[cfg(unix)]
-pub fn hold_alone(path: &Path) -> io::Result<std::fs::File> {
-    let held = std::fs::File::open(path)?;
-    match held.try_lock() {
-        Ok(()) => Ok(held),
-        Err(std::fs::TryLockError::WouldBlock) => Err(io::ErrorKind::ResourceBusy.into()),
-        Err(std::fs::TryLockError::Error(error)) => Err(error),
-    }
+pub fn open_to_rename(path: &Path) -> io::Result<std::fs::File> {
+    std::fs::File::open(path)
 }
 
 #[cfg(unix)]

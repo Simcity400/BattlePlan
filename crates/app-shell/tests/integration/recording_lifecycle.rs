@@ -1,6 +1,7 @@
 use crate::common::{self, recorder, recovery};
 
 use std::cell::Cell;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use replay::campaign::recorded::Recorded;
@@ -142,38 +143,68 @@ fn a_collector_that_died_mid_hour_leaves_a_torn_spool_that_dev_finalize_recovers
 }
 
 #[test]
-fn a_recording_renamed_while_it_is_written_keeps_its_runs_linked_and_the_app_refuses_to_rename_it() {
-    use app_base::library_ops::{IN_USE, OTHER_CAMPAIGN, recording_of, rename};
+fn a_recording_renamed_while_it_is_written_keeps_its_runs_linked_and_its_name() {
+    use app_base::library_ops::{OTHER_CAMPAIGN, recording_of, rename};
     use app_details::native::campaign_held;
+    use recorder_replay::replay_io::{Live, Naming, is_unsaved_recording, locate, save_waiting};
 
     app_shell::install();
     let root = Folder::new("renamed-while-written");
     let campaign = recorder::Campaign::new(&root.0);
-    let at = |name: &str| root.recordings().join(format!("{name}.battleplan"));
-    let (left_alone, written, moved) = (at("left alone"), at("written"), at("renamed in Explorer"));
-    let (own, settings) = (recording_of(recorder::CAMPAIGN), root.0.join("settings.json"));
-    let runs = || [0..60, 90..120];
+    let own = recording_of(recorder::CAMPAIGN);
+    let found = |output: &Path| locate(output, recorder::CAMPAIGN).unwrap_or_else(|why| panic!("{why}")).expect("the campaign has a recording");
     let links = |path: &Path| {
         let file = replay::campaign::file::open_reading(path).unwrap();
         file.runs().iter().map(|run| file.run_dir(run.run).unwrap().start).collect::<Vec<_>>()
     };
+    let record = |name: &str, meanwhile: &mut dyn FnMut(usize, &mut Live, &Path, &Path)| {
+        let (output, settings) = (root.0.join(name), root.0.join(name).join("recorder-settings.json"));
+        let session = campaign.spool(&output, (0..60).chain(90..120), true);
+        let naming = Naming { localisation: None, settings: &settings, report: None };
+        let mut live = Live::new(recorder_derive::writers);
+        live.cadence(4, 1);
+        for (step, records) in [40, 40, 4, usize::MAX].into_iter().enumerate() {
+            let taken = Cell::new(0_usize);
+            let stop = || {
+                taken.set(taken.get().saturating_add(1));
+                taken.get() > records
+            };
+            live.advance(&session, &output, &|_: &str| true, naming, &stop).unwrap_or_else(|why| panic!("the recorder could not write the session's hours: {why}"));
+            meanwhile(step, &mut live, &output, &settings);
+        }
+        drop(live);
+        save_waiting(&output, recorder::CAMPAIGN, naming).unwrap_or_else(|why| panic!("{why}")).expect("the ended recording is there")
+    };
 
-    campaign.interrupted(&left_alone, runs(), &mut || {});
+    let left_alone = record("left alone", &mut |_, _, _, _| {});
     let expected = links(&left_alone);
     assert!(expected.len() == 2 && expected[1].join.is_some(), "the second run goes on from the first: {expected:?}");
 
-    let mut refused = None;
-    campaign.interrupted(&written, runs(), &mut || {
-        refused = Some(rename(&written, "by the app", &own, &settings, campaign_held));
-        std::fs::rename(&written, &moved).unwrap();
+    let ended = record("renamed", &mut |step, live, output, settings| {
+        let now = found(output);
+        assert!(!is_unsaved_recording(&now), "{}", now.display());
+        match step {
+            0 => {
+                assert_eq!(links(&now).len(), 1, "the first run is under way");
+                assert_eq!(rename(&now, "by the app", &recording_of("another"), settings, campaign_held), Err(OTHER_CAMPAIGN.to_owned()), "a file that holds another campaign than the row is not renamed");
+                let (renamed, _) = rename(&now, "by the app", &own, settings, campaign_held).expect("a campaign can be named while it is recorded");
+                assert_eq!((renamed.file_name(), now.exists()), (Some(OsStr::new("by the app.battleplan")), false));
+            }
+            1 => {
+                assert_eq!(links(&now), expected, "the run that began after the rename is linked");
+                live.game_saved(recorder::CAMPAIGN, 95);
+            }
+            2 => {
+                assert_eq!(now.file_name(), Some(OsStr::new("by the app.battleplan")), "the name holds when the game saves");
+                std::fs::rename(&now, output.join("in Explorer.battleplan")).unwrap();
+            }
+            _ => {}
+        }
     });
-    assert_eq!(refused, Some(Err(IN_USE.to_owned())), "the app leaves a recording alone while it is written");
-    assert_eq!(links(&moved), expected, "and one that was renamed all the same is written as if it had not been");
-
-    assert_eq!(rename(&moved, "by the app", &recording_of("another"), &settings, campaign_held), Err(OTHER_CAMPAIGN.to_owned()), "a file that holds another campaign than the row is not renamed");
-    let (renamed, _) = rename(&moved, "by the app", &own, &settings, campaign_held).expect("a recording nobody writes is renamed");
-    assert_eq!((renamed.file_name(), moved.exists()), (at("by the app").file_name(), false));
-    assert_eq!(links(&renamed), expected);
+    assert_eq!(ended.file_name(), Some(OsStr::new("in Explorer.battleplan")), "and the last one given holds when the recording ends");
+    assert_eq!(links(&ended), expected, "a recording renamed twice is written like one left alone");
+    let hours = |path: &Path| Recorded::open_path(path).unwrap().hour_span();
+    assert_eq!(hours(&ended), hours(&left_alone));
 }
 
 #[test]

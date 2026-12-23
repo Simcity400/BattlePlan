@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub use replay_settings::publication::hold_alone;
+pub use replay_settings::publication::open_to_rename;
 
 pub const EXTENSION: &str = "battleplan";
 const LOCK: &str = "recording-names.lock";
