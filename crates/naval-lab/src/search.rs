@@ -9,7 +9,7 @@ use game_naval::dice::Dice;
 use naval_setup::catalogue::{Catalogue, Role, Slot};
 use naval_setup::search::{Change, Found, Goal, Limits, Point, Progress, Request, Score};
 use naval_setup::wording;
-use naval_setup::setup::{Boldness, Design, Edit, Group, Mission, Nation, Opening, Setup, Side, TaskForce, Track};
+use naval_setup::setup::{Boldness, Commander, Design, Edit, Group, Mission, Nation, Opening, Setup, Side, TaskForce, Track};
 use rayon::prelude::*;
 use std::collections::BTreeSet;
 use std::io;
@@ -93,6 +93,27 @@ fn groups(side: &Side) -> Vec<(usize, usize, usize)> {
         }
     }
     held
+}
+
+fn leaders(side: &Side) -> impl Iterator<Item = &Commander> {
+    side.nations.iter().flat_map(|nation| &nation.forces).map(|force| force.admiral.as_ref().unwrap_or(&side.commander))
+}
+
+fn admirals(side: &Side) -> Vec<Commander> {
+    let mut held: Vec<Commander> = Vec::new();
+    for admiral in leaders(side) {
+        if !held.contains(admiral) {
+            held.push(admiral.clone());
+        }
+    }
+    held
+}
+
+fn succeed(side: &mut Side, was: &Commander, now: &Commander) {
+    let led = side.nations.iter_mut().flat_map(|nation| &mut nation.forces).filter_map(|force| force.admiral.as_mut());
+    for held in led.chain(std::iter::once(&mut side.commander)).filter(|held| *held == was) {
+        held.clone_from(now);
+    }
 }
 
 fn tidy(side: &mut Side) {
@@ -233,14 +254,17 @@ impl<'a> Search<'a> {
         let Some(design) = nation.designs.get_mut(design) else { return };
         let Some(hull) = self.catalogue.hull(&design.hull) else { return };
         let Some(slot) = chance.pick(&hull.slots) else { return };
-        design.built_as = None;
-        design.apart.clear();
+        let before = design.modules.clone();
         if !slot.required && chance.often(12) {
             design.modules.remove(&slot.key);
         } else if let Some(module) = self.module(slot, &nation.technologies, chance) {
             design.modules.insert(slot.key.clone(), module.clone());
             let needed = self.catalogue.modules.get(module).and_then(|held| held.technology.as_ref());
             self.learn(&mut nation.technologies, needed);
+        }
+        if design.modules != before {
+            design.built_as = None;
+            design.apart.clear();
         }
     }
 
@@ -372,20 +396,27 @@ impl<'a> Search<'a> {
     }
 
     fn promote(&self, side: &mut Side, chance: &mut Chance) {
+        let led = admirals(side);
+        let Some(was) = chance.pick(&led) else { return };
         let highest = self.request.limits.admiral_level;
-        let able: Vec<_> = self.request.admirals.iter().filter(|admiral| admiral.level <= highest).collect();
-        if chance.often(30)
-            && let Some(other) = chance.pick(&able)
-        {
-            side.commander = (*other).clone();
-            return;
+        let able: Vec<_> = self.request.admirals.iter().filter(|admiral| admiral.level <= highest && !led.contains(admiral)).collect();
+        let now = match chance.pick(&able) {
+            Some(&other) if chance.often(30) => other.clone(),
+            _ => self.trained(was, chance),
+        };
+        succeed(side, was, &now);
+    }
+
+    fn within_level(&self, side: &mut Side, chance: &mut Chance) {
+        for was in admirals(side).iter().filter(|admiral| admiral.level > self.request.limits.admiral_level) {
+            succeed(side, was, &self.trained(was, chance));
         }
-        let base = &self.request.setup.sides[self.at].commander;
-        let gained = (highest - base.level) * self.lab.skills_per_level();
-        let most = base.attack + base.defence + base.maneuvering + base.coordination + gained;
-        let held = &mut side.commander;
-        held.level = highest;
-        let mut skills = [held.attack, held.defence, held.maneuvering, held.coordination];
+    }
+
+    fn trained(&self, was: &Commander, chance: &mut Chance) -> Commander {
+        let highest = self.request.limits.admiral_level;
+        let mut skills = [was.attack, was.defence, was.maneuvering, was.coordination];
+        let most = skills.iter().sum::<i32>() + (highest - was.level) * self.lab.skills_per_level();
         let (from, to) = (chance.below(4), chance.below(4));
         if skills.iter().sum::<i32>() >= most && skills[from] > 1 && from != to {
             skills[from] -= 1;
@@ -398,7 +429,11 @@ impl<'a> Search<'a> {
         if skills.iter().sum::<i32>() < most {
             skills[to] += 1;
         }
-        [held.attack, held.defence, held.maneuvering, held.coordination] = skills;
+        while skills.iter().sum::<i32>() < most {
+            skills[chance.below(4)] += 1;
+        }
+        let [attack, defence, maneuvering, coordination] = skills;
+        Commander { level: highest, attack, defence, maneuvering, coordination, ..was.clone() }
     }
 
     fn inspire(&self, side: &mut Side, chance: &mut Chance) {
@@ -493,8 +528,8 @@ impl<'a> Search<'a> {
         for _ in 0..1 + chance.below(3) {
             chance.pick(&kinds)?(self, &mut side, chance);
         }
-        if free.admiral && side.commander.level > self.request.limits.admiral_level {
-            self.promote(&mut side, chance);
+        if free.admiral {
+            self.within_level(&mut side, chance);
         }
         tidy(&mut side);
         (side != *parent && self.fits(&mut side, chance) && self.experience(&side) <= self.request.limits.navy_experience).then_some(side)
@@ -508,7 +543,7 @@ impl<'a> Search<'a> {
         let role = |side: &Side, (nation, force, group): (usize, usize, usize)| {
             let nation = &side.nations[nation];
             let design = nation.designs.get(nation.forces[force].ships[group].design)?;
-            self.catalogue.hull(&design.hull).map(|hull| hull.role)
+            self.catalogue.role(design)
         };
         let mut held = Vec::new();
         for favoured in [Role::Screen, Role::Capital, Role::Submarine, Role::Carrier] {
@@ -596,16 +631,24 @@ impl<'a> Search<'a> {
                 note(format!("{}: Carrier Planes", force.name), stance(before), stance(force));
             }
         }
-        let (now, was) = (&side.commander, &base.commander);
-        note("Admiral".into(), was.name.clone(), now.name.clone());
-        for (what, before, after) in [
-            ("Admiral Level", was.level, now.level),
-            ("Admiral Attack", was.attack, now.attack),
-            ("Admiral Defence", was.defence, now.defence),
-            ("Admiral Maneuvering", was.maneuvering, now.maneuvering),
-            ("Admiral Coordination", was.coordination, now.coordination),
-        ] {
-            note(what.into(), before.to_string(), after.to_string());
+        let mut told: Vec<[&Commander; 2]> = Vec::new();
+        for pair in leaders(base).zip(leaders(side)).map(|(was, now)| [was, now]) {
+            if told.contains(&pair) {
+                continue;
+            }
+            told.push(pair);
+            let [was, now] = pair;
+            let who = if *was == base.commander { "Admiral".to_owned() } else { was.title().unwrap_or("Admiral").to_owned() };
+            note(who.clone(), was.name.clone(), now.name.clone());
+            for (what, before, after) in [
+                ("Level", was.level, now.level),
+                ("Attack", was.attack, now.attack),
+                ("Defence", was.defence, now.defence),
+                ("Maneuvering", was.maneuvering, now.maneuvering),
+                ("Coordination", was.coordination, now.coordination),
+            ] {
+                note(format!("{who} {what}"), before.to_string(), after.to_string());
+            }
         }
         changes
     }
@@ -698,8 +741,8 @@ impl Lab {
         if search.fits(&mut fitted, &mut chance) {
             waiting.insert(0, fitted);
         }
-        if request.free.admiral && base.commander.level > request.limits.admiral_level {
-            waiting.iter_mut().for_each(|side| search.promote(side, &mut chance));
+        if request.free.admiral {
+            waiting.iter_mut().for_each(|side| search.within_level(side, &mut chance));
         }
         let mut tried = 0;
         while tried < request.fleets && !stop.load(Ordering::Relaxed) {

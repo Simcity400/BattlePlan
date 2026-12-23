@@ -16,7 +16,7 @@ use game_naval::damage::Part;
 use game_naval::encounter::{self, AirMission, Convoys, Hangar, Posture, Region, SpottingPlanes};
 use game_naval::experience::{self, Crews};
 use game_naval::factors::{Factor, Factors};
-use game_naval::operation::{self, Operation, Station, Waters};
+use game_naval::operation::{self, Guidance, Operation, Station, Waters};
 use game_naval::retreat::Risk;
 use game_naval::rivalry::{Against, Rivalries};
 use game_naval::rules::{Kind, Rules, authored};
@@ -230,10 +230,6 @@ impl Leading {
         Lead { factors: self.total, attack: self.attack, night_attack: self.night_attack, rests: self.rests }
     }
 
-    fn at_first(&self) -> Factors {
-        if self.rests > 0 { Factors::default() } else { self.total }
-    }
-
     fn over(&self, kind: &UnitType) -> Lead {
         let mut lead = self.general();
         for (name, block, attack) in &self.units {
@@ -444,6 +440,7 @@ pub struct Assembled {
     pub berths: [Vec<Option<Berth>>; 2],
     pub classes: [Vec<Class>; 2],
     pub command: [Vec<Source>; 2],
+    pub leaders: [Vec<Vec<Source>>; 2],
     pub settings: Vec<(String, String, Vec<i64>)>,
     pub problems: Vec<String>,
     pub unknown: BTreeSet<String>,
@@ -539,6 +536,7 @@ struct Built {
     berths: Vec<Option<Berth>>,
     classes: Vec<Class>,
     command: Vec<Source>,
+    leaders: Vec<Vec<Source>>,
     waters: Waters,
     unknown: BTreeSet<String>,
 }
@@ -882,22 +880,26 @@ impl Command<'_> {
     fn station(&self, scenery: &Scenery<'_>, task_force: &TaskForce, ships: &[Ship], range: Range<usize>, seas: &[Factors]) -> Station {
         let content = scenery.content;
         let mines = operation::mine_share(scenery.rules, self.mines, ships, &self.country);
-        let leader = ships.first().and_then(|ship| ship.admiral).map_or_else(Factors::default, |admiral| self.leaders[admiral].at_first());
-        let mut command = self.country;
-        command.add(&leader);
-        command.add(&self.headquarters);
-        command.add_scaled(&scenery.weather, self.exposed());
-        command.add_scaled(&content.fixed("naval_mines_effect"), mines);
-        let count = i64::try_from(ships.len().max(1)).unwrap_or(1);
-        for sea in seas {
-            command.add_scaled(sea, SCALE / count);
-        }
-        let hit = SCALE + self.country[Factor::MineHitChance] + leader[Factor::MineHitChance];
-        let accidents = command[Factor::Accidents].max(0) * hit / SCALE;
+        let leading = ships.first().and_then(|ship| ship.admiral).map(|admiral| &self.leaders[admiral]);
+        let guidance = |leader: Factors| {
+            let mut command = self.country;
+            command.add(&leader);
+            command.add(&self.headquarters);
+            command.add_scaled(&scenery.weather, self.exposed());
+            command.add_scaled(&content.fixed("naval_mines_effect"), mines);
+            let count = i64::try_from(ships.len().max(1)).unwrap_or(1);
+            for sea in seas {
+                command.add_scaled(sea, SCALE / count);
+            }
+            let hit = SCALE + self.country[Factor::MineHitChance] + leader[Factor::MineHitChance];
+            let accidents = command[Factor::Accidents].max(0) * hit / SCALE;
+            Guidance { command, leader, mines: if mines > 0 { accidents * scenery.rules.mines.balance / SCALE } else { 0 } }
+        };
         Station {
             ships: range,
-            command,
-            leader,
+            rests: leading.map_or(0, |leading| leading.rests),
+            resting: guidance(Factors::default()),
+            led: guidance(leading.map_or_else(Factors::default, |leading| leading.total)),
             mission: mission(task_force.mission),
             risk: risk(task_force.risk),
             posture: Posture::OnMission,
@@ -908,7 +910,6 @@ impl Command<'_> {
             efficiency: task_force.efficiency,
             hours_away: task_force.arrives,
             lines_up: task_force.lines_up.and_then(|hours| i32::try_from(hours).ok()),
-            mines: if mines > 0 { accidents * scenery.rules.mines.balance / SCALE } else { 0 },
         }
     }
 }
@@ -925,7 +926,7 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
     let (mut wings, mut berths, mut classes) = (Vec::new(), Vec::new(), Vec::new());
     let mut aids = Aids { known: BTreeMap::new(), given: Vec::new() };
     let mut rivalries = Vec::with_capacity(held.nations.len());
-    let mut command = leaders.first().map(|leading| leading.bonuses.sources.clone()).unwrap_or_default();
+    let mut command = Vec::new();
     let mut unknown: BTreeSet<String> = leaders.iter().flat_map(|leading| &leading.bonuses.unknown).cloned().collect();
     let mut waters = Waters {
         stations: Vec::new(),
@@ -1035,7 +1036,8 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
         let leads = leaders.iter().map(|leading| Lead { attack: 0, night_attack: 0, ..leading.general() }).collect();
         convoys(scenery, held, leads, &mut force, &mut berths, &mut waters, problems)?;
     }
-    Ok(Built { force, wings, berths, classes, command, waters, unknown })
+    let leaders = leaders.into_iter().map(|leading| leading.bonuses.sources).collect();
+    Ok(Built { force, wings, berths, classes, command, leaders, waters, unknown })
 }
 
 fn convoys(
@@ -1192,6 +1194,7 @@ pub fn assemble(content: &Content, setup: &Setup) -> io::Result<Assembled> {
         berths: [first.berths, second.berths],
         classes: [first.classes, second.classes],
         command: [first.command, second.command],
+        leaders: [first.leaders, second.leaders],
         rules,
         settings,
         problems,

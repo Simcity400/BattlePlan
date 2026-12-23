@@ -547,8 +547,9 @@ impl Battle<'_> {
                 None => (air.here(side, at), Sortie { organisation: SCALE, flown: SCALE, ..Sortie::default() }),
             };
             let grounded = scaled(sortie.organisation, sortie.flown) < SCALE / 2;
+            let joined = self.air.wings.sides[side][flight.wings[0]].joins.filter(|_| aloft).or(flight.joined);
             for &wing in &flight.wings {
-                squadrons[wing] = Squadron { aloft, grounded, joined: flight.joined, sortie, ..squadrons[wing] };
+                squadrons[wing] = Squadron { aloft, grounded, joined, sortie, ..squadrons[wing] };
             }
         }
         squadrons

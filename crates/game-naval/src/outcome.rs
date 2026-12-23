@@ -1,5 +1,5 @@
 use crate::air::{Air, Log, Squadron, Wings};
-use crate::battle::{Battle, Cause, Escape, Firepower, Member, Phase, Standing};
+use crate::battle::{Battle, Cause, Command, Escape, Firepower, Member, Phase, Standing};
 use crate::dice::Dice;
 use crate::encounter::{Contact, Hunt};
 use crate::operation::{Opening, Operation};
@@ -63,8 +63,7 @@ pub struct Frame {
     pub squadrons: [Vec<Squadron>; 2],
     pub logs: [Vec<Log>; 2],
     pub rooms: [(i64, i64); 2],
-    pub skills: [[usize; 4]; 2],
-    pub commanders: [Option<usize>; 2],
+    pub commands: [Option<Command>; 2],
     pub firepower: [Firepower; 2],
 }
 
@@ -99,8 +98,7 @@ fn frame(battle: &Battle<'_>) -> Frame {
         squadrons: [0, 1].map(|side: usize| battle.squadrons(side)),
         logs: battle.air.logs.clone(),
         rooms: [0, 1].map(|side: usize| battle.room(side)),
-        skills: [0, 1].map(|side: usize| battle.skills(side)),
-        commanders: battle.commander,
+        commands: [0, 1].map(|side: usize| battle.command(side)),
         firepower: [0, 1].map(|side: usize| battle.firepower(side)),
     }
 }

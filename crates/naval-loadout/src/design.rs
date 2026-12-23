@@ -1,4 +1,5 @@
 use crate::content::Content;
+use naval_setup::catalogue::{ShipClass, sails_as};
 use naval_setup::setup::Design;
 use crate::units::{StatList, UnitType};
 use content_reader_key_names::equipment::{DesignParts, Equipment, StatComponents, StatGroup};
@@ -43,24 +44,35 @@ pub fn classes<'a>(content: &'a Content, hull: &Equipment) -> Vec<&'a UnitType> 
     content.units.types.values().filter(|unit| unit.needs.iter().any(|need| names.contains(need))).collect()
 }
 
+impl ShipClass for UnitType {
+    fn key(&self) -> &str {
+        &self.key
+    }
+
+    fn needs(&self) -> &BTreeSet<String> {
+        &self.needs_modules
+    }
+
+    fn screens(&self) -> bool {
+        self.role == Role::Screen
+    }
+
+    fn capital(&self) -> bool {
+        self.role == Role::Capital
+    }
+
+    fn priority(&self) -> i64 {
+        self.priority
+    }
+}
+
+pub fn makes_capital(content: &Content, module: &str) -> bool {
+    content.units.module_types.get(module).is_some_and(|held| held == "capital_ship")
+}
+
 pub fn unit<'a>(content: &'a Content, design: &Design) -> Result<&'a UnitType, String> {
     let classes = classes(content, hull(content, design)?);
-    if let Some(built) = design.built_as.as_ref().and_then(|key| classes.iter().find(|unit| unit.key.eq_ignore_ascii_case(key))) {
-        return Ok(built);
-    }
-    let fitted: BTreeSet<&str> = design.modules.values().map(String::as_str).collect();
-    let added = |kind: &str| fitted.iter().any(|&module| content.units.module_types.get(module).is_some_and(|held| held == kind));
-    let candidates: Vec<&UnitType> = classes
-        .into_iter()
-        .filter(|unit| unit.needs_modules.is_empty() || unit.needs_modules.iter().any(|module| fitted.contains(module.as_str())))
-        .collect();
-    let screens = candidates.iter().any(|unit| unit.role == Role::Screen);
-    let wanted = if screens && !added("capital_ship") { Some(Role::Screen) } else { None };
-    candidates
-        .into_iter()
-        .filter(|unit| wanted.is_none_or(|role| unit.role == role))
-        .max_by_key(|unit| (!unit.needs_modules.is_empty(), unit.role == Role::Capital, unit.priority))
-        .ok_or_else(|| format!("no ship type sails {}", design.hull))
+    sails_as(design, &classes, |module| makes_capital(content, module)).ok_or_else(|| format!("no ship type sails {}", design.hull))
 }
 
 pub struct Composed {

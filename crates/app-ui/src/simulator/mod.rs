@@ -26,7 +26,7 @@ use crate::icons::Icon;
 use crate::menu::build::Segments;
 use crate::menu::{Menu, build};
 
-pub use board::{COMPARE_THIS, NOBODY_LOOKING, NOT_DRAWN, PLAY, SEND_PATROLS, START_IN_BATTLE, WHOLE_ENCOUNTER};
+pub use board::{COMPARE_THIS, NOBODY_LOOKING, NOT_DRAWN, PLAY, SEND_PATROLS, SOME_LEFT_OUT, START_IN_BATTLE, WHOLE_ENCOUNTER};
 pub use compare::ALIKE;
 pub use search::{FIND, FLEETS_TO_TRY, USE_FLEET};
 

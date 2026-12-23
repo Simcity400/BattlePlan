@@ -554,13 +554,25 @@ impl Simulator {
 
     fn boarded(setup: &mut Setup, side: u8, at: Option<usize>, mut arrived: Side) {
         let held = &mut setup.sides[usize::from(side.min(1))];
-        match at {
-            Some(at) if at < held.nations.len() => held.nations.splice(at..=at, arrived.nations).for_each(drop),
-            Some(_) => {
-                held.nations.append(&mut arrived.nations);
-                held.admirals.append(&mut arrived.admirals);
+        if at.is_none() {
+            *held = arrived;
+            return;
+        }
+        if arrived.commander.title().is_some() {
+            for force in arrived.nations.iter_mut().flat_map(|nation| &mut nation.forces) {
+                force.admiral.get_or_insert_with(|| arrived.commander.clone());
             }
-            None => *held = arrived,
+        }
+        held.nations.append(&mut arrived.nations);
+        for admiral in arrived.admirals {
+            if !held.admirals.contains(&admiral) {
+                held.admirals.push(admiral);
+            }
+        }
+        for gap in arrived.gaps {
+            if !held.gaps.contains(&gap) {
+                held.gaps.push(gap);
+            }
         }
     }
 
