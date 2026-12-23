@@ -22,7 +22,7 @@ priv fn Token.operator(token: Token) -> content.parser.Operator {
 priv fn Token.refers(token: Token) -> bool { !token.quoted && token.kind != .Code && token.starts_with_at() }
 
 /// The token in a sentence for a person.
-priv fn Token.shown(token: Token) -> str {
+fn Token.shown(token: Token) -> str {
     match token.kind {
         .End => "the end of the file"
         .Quoted => "\"${lossy(token.text)}\""
@@ -38,7 +38,7 @@ pub fn fold_word(bytes: [u8]) -> str {
     let out: str = ""
     for byte in bytes {
         if byte >= 128 { return lossy(content.parser.lower(bytes)) }
-        std.text.push_char(mut out, content.parser.small(byte).to_u32())
+        std.text.push_char(mut out, std.text.Char(content.parser.small(byte).to_u32()))
     }
     out
 }
@@ -287,9 +287,6 @@ pub fn Shape.map<S, T>(move shape: Shape<S>, node: (S) -> T) -> Shape<T> {
         .Unsettled(why) => .Unsettled(why)
     }
 }
-
-/// A shape of a reader that names no blocks of its own.
-pub fn Shape.over<T: std.Copy>(move shape: Shape<()>, node: T) -> Shape<T> { shape.map({ _ => node }) }
 
 /// One field as the reader of its block sees it.
 @derive(Copy)
@@ -554,7 +551,7 @@ priv fn Reader.peek_kind(mut reader: Reader) -> content.parser.Kind {
 }
 pub fn Reader.peek_ends_block(mut reader: Reader) -> bool { reader.peek_kind() is .Close | .End }
 priv fn Reader.peek_is_operator(mut reader: Reader) -> bool { reader.peek_kind() is .Equals | .Less | .Greater }
-priv fn Reader.peek_is_keyword(mut reader: Reader, word: str) -> bool {
+fn Reader.peek_is_keyword(mut reader: Reader, word: str) -> bool {
     reader.look_ahead()
     reader.current.is_keyword(word)
 }
@@ -755,7 +752,7 @@ priv fn Reader.object_with_notes<S: std.Copy>(mut reader: Reader, given: Given, 
 }
 
 /// Takes the token that ends a block, if it comes next.
-priv fn Reader.at_loop_end(mut reader: Reader) -> bool {
+fn Reader.at_loop_end(mut reader: Reader) -> bool {
     if !reader.peek_ends_block() { return false }
     let _ = reader.advance()
     reader.settle_current()
@@ -834,7 +831,7 @@ priv fn Reader.field<S: std.Copy>(mut reader: Reader, given: Given, schema: S, d
     let contents = reader.apply(given, shape.under_own_key(), key, value, dispatch)
     .Some(content.parser.Item { key: .Some(stored_key), key_quoted, operator, value: contents, kind })
 }
-priv fn Shape.under_own_key<S>(move shape: Shape<S>) -> Shape<S> { if move shape is .ObjectAs(node, _) { .Object(node) } else { shape } }
+priv fn Shape.under_own_key<S>(move shape: Shape<S>) -> Shape<S> { match move shape { .ObjectAs(node, _) => .Object(node), shape => shape } }
 
 /// What the skipping reader leaves of a field.
 priv fn Reader.skipped(mut reader: Reader, value: Token) -> content.parser.Value {
@@ -1003,7 +1000,7 @@ priv fn Reader.trigger_body(mut reader: Reader, given: Given, top: content.scrip
 
 priv fn Reader.effect_keys(mut reader: Reader, given: Given, token: u32, key: Token, value: Token) -> content.parser.Value {
     if value.kind != .Open {
-        match try content.script.effect_keys.key_readers.requires_block(given.words, token) {
+        match (try content.script.effect_keys.key_readers.requires_block(given.words, token)) {
             .Ok(needed) => { if needed { return reader.effect_body(given, key, value) } }
             .Err(refused) => {
                 reader.refuse(key.line, "field ${key.shown()}: ${refused.why}")
@@ -1053,7 +1050,7 @@ priv fn Reader.by_key(mut reader: Reader, given: Given, key: Token, value: Token
     .Block(items)
 }
 
-priv fn unnamed(move value: content.parser.Value, kind: content.parser.Kind) -> content.parser.Item { content.parser.Item { key: .None, key_quoted: false, operator: .Equals, value, kind } }
+fn unnamed(move value: content.parser.Value, kind: content.parser.Kind) -> content.parser.Item { content.parser.Item { key: .None, key_quoted: false, operator: .Equals, value, kind } }
 priv fn entry(move token: Token) -> content.parser.Item {
     let Token { kind, text, .. } = move token
     unnamed(.Scalar(text), kind)

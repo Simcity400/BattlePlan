@@ -135,24 +135,24 @@ priv fn parse_token(text: str, number: bool, quoted: bool, is_country: (str) -> 
     if number { return .ZeroNumber(text.clone()) }
     if !quoted && Keyword.named(text) is .Some(keyword) { return .Keyword(keyword) }
     if text.starts_with(EVENT_TARGET) {
-        let rest: view str = text[EVENT_TARGET.len()..]
+        let rest = "${text[EVENT_TARGET.len()..]}"
         if find_byte(rest, '.') is .Some(at) {
-            let then: view str = rest[at + 1..]
+            let then = "${rest[at + 1..]}"
             return .EventTarget { name: "${rest[..at]}", then: .Some(Box.new(parse_token(then, false, false, is_country, is_character, is_keyword))) }
         }
         return .EventTarget { name: "$rest", then: .None }
     }
     if find_byte(text, ':') is .Some(at) {
-        let prefix: view str = text[..at]
-        if is_keyword(prefix) {
-            let prefix = content.script.native.fold_word(prefix)
+        let written = "${text[..at]}"
+        if is_keyword(written) {
+            let prefix = content.script.native.fold_word(written)
             let value: view str = text[at + 1..]
             if prefix != "scope" || content.parser.same_word(value, "faction") { return .Prefixed { prefix, value: "$value" } }
             return .Unknown(text.clone())
         }
     }
     if find_byte(text, '.') is .Some(at) && Keyword.named(text[..at]) is .Some(head) {
-        let rest: view str = text[at + 1..]
+        let rest = "${text[at + 1..]}"
         return .Chain { head, then: Box.new(parse_token(rest, false, false, is_country, is_character, is_keyword)) }
     }
     .Unknown(text.clone())

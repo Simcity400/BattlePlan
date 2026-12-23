@@ -46,6 +46,7 @@ pub struct Layers {
 }
 
 pub fn Mount.layers(mount: Mount) -> Layers from { mount } { Layers { mount, sees: .Recorded, notes: mount.notes, reads: .None, stop: .None, strict: false } }
+pub fn Layers.words(layers: Layers) -> view content.script.Vocabulary from { layers } { layers.mount.words }
 pub fn Layers.noting(layers: Layers, notes: Notebook) -> Layers from { layers, notes } { Layers { mount: layers.mount, sees: layers.sees, notes, reads: layers.reads, stop: layers.stop, strict: layers.strict } }
 pub fn Layers.logging(layers: Layers, reads: ReadLog) -> Layers from { layers, reads } { Layers { mount: layers.mount, sees: layers.sees, notes: layers.notes, reads: .Some(reads), stop: layers.stop, strict: layers.strict } }
 pub fn Layers.stopped_by(layers: Layers, stop: Stop) -> Layers from { layers, stop } { Layers { mount: layers.mount, sees: layers.sees, notes: layers.notes, reads: layers.reads, stop: .Some(stop), strict: layers.strict } }

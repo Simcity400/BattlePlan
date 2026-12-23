@@ -47,6 +47,8 @@ pub linear struct Mount {
     pub shown: Vec<Stack>
     pub shown_defines: Vec<Stack>
     pub notes: Notebook
+    /// The words and registries of the game's program; whoever mounts a recording's content sets them.
+    pub words: content.script.Vocabulary
     /// Readers may read files outside the identity; each is noted.
     pub reports_uncovered: bool
     /// What the installation has otherwise than the recording, and other lines for a person.

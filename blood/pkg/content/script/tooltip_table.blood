@@ -47,7 +47,7 @@ priv fn power_for(size: i32) -> u32 {
     power
 }
 
-priv fn TooltipTable.insert(mut table: TooltipTable, move key: str) { table.insert_hashed(content.parser.variable_hash(key), key) }
+fn TooltipTable.insert(mut table: TooltipTable, move key: str) { table.insert_hashed(content.parser.variable_hash(key), key) }
 
 priv fn TooltipTable.insert_hashed(mut table: TooltipTable, first_hash: u32, move first_key: str) {
     let hash = first_hash

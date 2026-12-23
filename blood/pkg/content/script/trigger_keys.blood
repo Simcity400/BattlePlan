@@ -22,10 +22,10 @@ pub struct TriggerNames {
 }
 
 /// Whether a key is a scope, as far as somebody can say.
-pub enum ScopeStep<E> {
+pub enum ScopeStep<W> {
     Scope(content.script.scopes.Scope)
     NotScope
-    Unknown(E)
+    Unknown(W)
 }
 pub enum Dispatch<C, T> {
     Coded
@@ -34,10 +34,10 @@ pub enum Dispatch<C, T> {
     Scripted(T)
     Absent
 }
-pub struct Dispatched<C, T, E> {
+pub struct Dispatched<C, T, W> {
     pub dispatch: Dispatch<C, T>
     /// Why the key may be a scope after all.
-    pub unless_scope: Option<E>
+    pub unless_scope: Option<W>
 }
 @derive(Copy)
 pub struct Key {
@@ -54,9 +54,9 @@ pub fn Key.of(item: content.parser.Item) -> Key from { item } {
 priv fn content.parser.Item.no_key(item: content.parser.Item) -> [u8] from { item } { [] }
 
 /// Finds what the key stands for, in the order the game asks: its own triggers, scopes, counts, scripted triggers.
-pub fn dispatch<C, T, E>(words: content.script.Vocabulary, key: Key, step: ([u8], bool) -> ScopeStep<E>, count: ([u8]) -> Option<C> fails F, scripted: ([u8]) -> Option<T>) -> Dispatched<C, T, E> fails { content.Refused, F } {
+pub fn dispatch<C, T, W>(words: content.script.Vocabulary, key: Key, step: ([u8], bool) -> ScopeStep<W>, count: ([u8]) -> Option<C> fails E, scripted: ([u8]) -> Option<T>) -> Dispatched<C, T, W> fails { content.Refused, E } {
     if key.keyword.len() > 0 && words.trigger(key.keyword)? is .Some(_) { return Dispatched { dispatch: .Coded, unless_scope: .None } }
-    let unless_scope: Option<E> = .None
+    let unless_scope: Option<W> = .None
     if key.opens {
         match step(key.text, key.quoted) {
             .Scope(target) => return Dispatched { dispatch: .Scope(target), unless_scope: .None }
@@ -75,7 +75,7 @@ pub fn CountTriggerNames.count_kind(names: CountTriggerNames, words: content.scr
     if names.resources.contains(folded) { return .Some(.Resource) }
     if names.resources_gap is .Some(gap) { fail content.Refused { why: "whether ${content.script.native.lossy(text)} names a resource is unknown: $gap" } }
     if names.is_ideology(text)? { return .Some(.Ideology) }
-    if words.auxiliary_error() is .Some(withheld) { fail content.Refused { why: "whether ${content.script.native.lossy(text)} names an equipment category is unknown: $withheld" } }
+    if words.auxiliary.equipment_categories is .Err(withheld) { fail content.Refused { why: "whether ${content.script.native.lossy(text)} names an equipment category is unknown: $withheld" } }
     let _ = words.registry()?
     if words.counts_equipment(content.script.native.fold_word(text)) { .Some(.Equipment) } else { .None }
 }
@@ -102,8 +102,7 @@ pub fn CountKind.text(kind: CountKind) -> str {
 
 /// The equipment that the category with this number stands for.
 pub fn equipment_category_mask(words: content.script.Vocabulary, token: u32) -> Option<u64> fails { content.Refused } {
-    if words.auxiliary_error() is .Some(withheld) { fail content.Refused { why: withheld } }
-    let .Ok(categories) = words.auxiliaries()?.equipment_categories else { return .None }
+    let categories = match words.auxiliary.equipment_categories { .Ok(categories) => categories, .Err(withheld) => fail content.script.refused(withheld) }
     let at = std.slice.partition_point(categories, { row => row.0 < token })
     if at < categories.len() && categories[at].0 == token { .Some(categories[at].1) } else { .None }
 }

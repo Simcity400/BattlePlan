@@ -319,7 +319,7 @@ pub fn gather(options: GatherOptions) -> (Mount, Gathered) needs { content.Readi
         mount_layers.push(match layers[at].role { .Dlc => .Some(.Dlc(layers[at].id.clone())), .Mod => .Some(.Mod(layers[at].id.clone())), _ => .None })
     }
     let recorded = stacked(layers)?
-    (Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), reports_uncovered: false, changed: [], lines: [] },
+    (Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), words: content.script.Vocabulary.none(), reports_uncovered: false, changed: [], lines: [] },
         Gathered { vanilla_hash, dlc, mods, language, order_notes, expected_mounts, mount_layers, mod_descriptors, withheld, withheld_causes })
 }
 

@@ -7,7 +7,7 @@ priv const MOST_OPERANDS: u64 = 127
 /// A token as the reader of sums stores it: braces and operators have no text there unless a field's reader saw them.
 priv fn sum_text(token: Token, shown: bool) -> Vec<u8> { if !shown && token.kind is .Equals | .Less | .Greater | .Open | .Close { [] } else { token.text.clone() } }
 
-priv fn Reader.math_expression(mut reader: Reader) -> content.parser.Value {
+fn Reader.math_expression(mut reader: Reader) -> content.parser.Value {
     let sum = Sum { failed: false, operands: 0 }
     reader.math_operand(mut sum)
 }

@@ -119,7 +119,7 @@ priv fn State.define<S>(mut state: State<S>, source: Source) {
         let _ = state.advance(source)
         value = state.current
     }
-    state.variables.insert(at, (hash, value))
+    state.variables.insert(at, (hash, value)) catch { std.NotFound {} => () }
 }
 priv fn State.key_operator_value<S>(mut state: State<S>, source: Source) -> content.script.native.Slots {
     while state.advance(source) {
@@ -245,7 +245,7 @@ priv fn State.note_name<S>(mut state: State<S>, source: Source, policy: Option<N
         .FirstExact => { if key == b"name" && state.stack[last].name is .None { state.stack[last].name = .Some(text ?? 0) } }
     }
 }
-priv fn State.enter<S>(mut state: State<S>, kind: FrameKind<S>) { state.stack.push(Frame { kind, name: .None }) }
+priv fn State.enter<S>(mut state: State<S>, move kind: FrameKind<S>) { state.stack.push(Frame { kind, name: .None }) }
 
 priv struct Frontier<S> {
     visited: std.BTreeMap<u64, Set<State<S>>>
@@ -257,10 +257,11 @@ priv struct Frontier<S> {
     count: u64
     exhausted: bool
 }
-priv fn add_state<S: std.Copy + std.Eq + std.Hash>(mut seen: std.BTreeMap<u64, Set<State<S>>>, state: State<S>) -> bool {
-    let bucket = seen.remove(state.next) ?? Set.new()
-    let is_new = bucket.insert(state.clone())
-    seen.insert(state.next, bucket)
+priv fn add_state<S: std.Copy + std.Eq + std.Hash>(mut seen: std.BTreeMap<u64, Set<State<S>>>, move state: State<S>) -> bool {
+    let place = state.next
+    let bucket = seen.remove(place) ?? Set.new()
+    let is_new = bucket.insert(state)
+    seen.insert(place, bucket)
     is_new
 }
 priv fn Frontier.retire_before<S>(mut frontier: Frontier<S>, place: u64) {
@@ -275,13 +276,15 @@ priv fn first_place<S>(seen: std.BTreeMap<u64, Set<State<S>>>) -> Option<u64> {
 /// Whether the ways that part here are new.
 priv fn Frontier.branch<S: std.Copy + std.Eq + std.Hash>(mut frontier: Frontier<S>, mut state: State<S>, source: Source) -> bool {
     state.prune(source)
-    add_state(mut frontier.branched, state)
+    let own = state.clone()
+    let is_new = add_state(mut frontier.branched, own)
+    is_new
 }
 /// Keeps the way for later. `ambiguous` counts it as work that only doubt makes.
 priv fn Frontier.follow<S: std.Copy + std.Eq + std.Hash>(mut frontier: Frontier<S>, source: Source, move state: State<S>, ambiguous: bool) {
     if frontier.exhausted { return }
     state.prune(source)
-    if !add_state(mut frontier.visited, state) { return }
+    if !add_state(mut frontier.visited, state.clone()) { return }
     frontier.states += 1
     if ambiguous { frontier.work += 1 }
     if frontier.states >= MOST_WORK || frontier.work >= MOST_WORK {
@@ -466,43 +469,40 @@ priv fn Frontier.take<S: std.Copy + std.Eq + std.Hash>(mut frontier: Frontier<S>
                 state.skip_block(source, false)
                 frontier.follow(source, state, false)
             }
-            .ByKey => {
-                if !frontier.branch(mut state, source) { return }
-                if opens && current_open {
-                    frontier.block_by_key(source, state, policy)
-                } else if opens {
-                    frontier.kept_brace(source, state, policy)
-                } else if current_open {
-                    frontier.one_or_block(source, state, policy)
-                } else {
-                    if tagged_open {
-                        let skipped = state.clone()
-                        skipped.note_name(source, policy, .None)
-                        let _ = skipped.advance(source)
-                        skipped.skip(source)
-                        frontier.follow(source, skipped, true)
-                    }
-                    state.note_name(source, policy, .Some(text))
-                    frontier.follow(source, state, false)
-                }
-            }
-            .Unsettled(_) => {
-                if !frontier.branch(mut state, source) { return }
-                if current_open {
-                    frontier.one_or_block(source, state, policy)
-                } else if opens {
-                    frontier.kept_brace(source, state, policy)
-                } else {
-                    state.note_name(source, policy, .Some(text))
-                    frontier.follow(source, state, false)
-                }
-            }
+            .ByKey => frontier.unknown_field(source, state, policy, true)
+            .Unsettled(_) => frontier.unknown_field(source, state, policy, false)
             _ => {
                 state.note_name(source, policy, if current_open { .None } else { .Some(text) })
                 if current_open { state.skip(source) }
                 frontier.follow(source, state, false)
             }
         }
+    }
+}
+
+/// Nobody knows how the game reads the field; `by_key` says that its reader at least takes a field.
+priv fn Frontier.unknown_field<S: std.Copy + std.Eq + std.Hash>(mut frontier: Frontier<S>, source: Source, move state: State<S>, policy: Option<NamePolicy>, by_key: bool) {
+    let opens = state.value.kind == .Open
+    let current_open = state.current.kind == .Open
+    let tagged_open = !opens && is_tag(source, state.value) && state.peek_kind(source) == .Open
+    if !frontier.branch(mut state, source) { return }
+    if by_key && opens && current_open {
+        frontier.block_by_key(source, state, policy)
+    } else if opens && !current_open {
+        frontier.kept_brace(source, state, policy)
+    } else if current_open {
+        frontier.one_or_block(source, state, policy)
+    } else {
+        if by_key && tagged_open {
+            let skipped = state.clone()
+            skipped.note_name(source, policy, .None)
+            let _ = skipped.advance(source)
+            skipped.skip(source)
+            frontier.follow(source, skipped, true)
+        }
+        let text = state.value.text
+        state.note_name(source, policy, .Some(text))
+        frontier.follow(source, state, false)
     }
 }
 

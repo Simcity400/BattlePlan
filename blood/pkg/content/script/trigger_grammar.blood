@@ -88,7 +88,7 @@ priv fn Shaper.shape_word(mut shaper: Shaper, node: Node, field: content.script.
             match reader {
                 .Only(_) => .Skip
                 .Native(address) => shaper.native_key(address, field, key)
-                .Refused(_) => match try shaper.words.trigger_name(token) {
+                .Refused(_) => match (try shaper.words.trigger_name(token)) {
                     .Ok(name) => refuse_reader(name ?? "$token")
                     .Err(refused) => .Unsettled(refused.why)
                 }
@@ -137,7 +137,7 @@ priv fn Shaper.trigger_field(mut shaper: Shaper, field: content.script.native.Fi
         .Invalid => .Skip
         .Unknown(why) => {
             if !field.opens() && !field.skips_block() { return .One }
-            match try shaper.words.registry() {
+            match (try shaper.words.registry()) {
                 .Err(refused) => .Reported {
                     kind: .Refused
                     report: "a trigger is read without its trigger readers, so what it decides is not known: ${refused.why}"
@@ -151,7 +151,7 @@ priv fn Shaper.trigger_field(mut shaper: Shaper, field: content.script.native.Fi
 
 /// The body of a trigger with keys of its own.
 priv fn Shaper.class(shaper: Shaper, token: u32, if_open: bool) -> content.script.native.Shape<Node> {
-    match try content.script.trigger_keys.key_reader(shaper.words, token) {
+    match (try content.script.trigger_keys.key_reader(shaper.words, token)) {
         .Ok(reader) => if if_open { .ObjectIfOpen(Node.Class(token, reader)) } else { .Body(Node.Class(token, reader)) }
         .Err(refused) => .Unsettled(refused.why)
     }
@@ -176,7 +176,7 @@ priv fn Shaper.own_value(shaper: Shaper, token: u32, address: u64, field: conten
 
 /// The value of one of a trigger's own keys.
 priv fn Shaper.body_value(shaper: Shaper, token: u32, field: content.script.native.Field, key: str) -> content.script.native.Shape<Node> {
-    let selector = match try shaper.words.fixed_of(token) { .Ok(selector) => selector, .Err(refused) => return .Unsettled(refused.why) }
+    let selector = match (try shaper.words.fixed_of(token)) { .Ok(selector) => selector, .Err(refused) => return .Unsettled(refused.why) }
     let .Some(trigger) = selector else { return .One }
     let opens = field.opens()
     match trigger {
