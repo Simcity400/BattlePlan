@@ -1,5 +1,5 @@
 pub const IN_POPOUT: &str = "In The Pop-Out Window";
-pub(crate) const IN_BATTLE: &str = "In The Battle Window";
+pub const IN_BATTLE: &str = "In The Battle Window";
 pub const IN_TILE: &str = "In Another Tile";
 pub const BRING_BACK: &str = "Bring Map Back";
 pub const LOADING_MAP: &str = "Loading Map";

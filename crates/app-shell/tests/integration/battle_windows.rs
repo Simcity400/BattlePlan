@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use app_shell::details::battle::{self, Battles, Country, Hit, Section, Side, SinkingResolution};
 use app_shell::details::battle_pane;
+use app_state::map::Borrow;
 use app_state::settings::BattleView;
 use app_shell::details::naval_battle;
 use app_state::details::{Area, DetailId, Details, DetailsEvent, Opening, Origin, Owner, Read, ReadKey, Reads, Shown};
@@ -241,7 +242,7 @@ impl Bench {
             _ => None,
         };
         self.battles
-            .sync(&self.details, px, &mut self.renderer, &self.tokens, &*self.text, &NoArt, self.ppp, 1, None, true, &resolve, 7)
+            .sync(&self.details, px, &mut self.renderer, &self.tokens, &*self.text, &NoArt, self.ppp, 1, None, None, &resolve, 7)
             .expect("sync battle windows");
         for (id, rect) in self.battles.take_resizes() {
             self.details.step(DetailsEvent::Resize { id, rect });
@@ -282,7 +283,7 @@ fn a_land_battle_shows_the_game_window_beside_its_details_and_the_result_only_on
     bench.battles.land_course_loaded(id, Ok(Some(sample_land_course())));
     bench.sync();
     bench.sync();
-    assert!(bench.battles.borrow_map(), "the game's window needs the campaign map on either side");
+    assert_eq!(bench.battles.borrow_map(&bench.details), Borrow::Read, "the game's window reads what the campaign map has loaded, and leaves the map where it is");
     assert!(bench.battles.lend(&bench.details).is_none(), "the Details side lends the map nowhere");
 
     let nodes = bench.nodes(id);
@@ -314,7 +315,7 @@ fn a_land_battle_shows_the_game_window_beside_its_details_and_the_result_only_on
 
     bench.battles.get_mut(id).unwrap().press(Hit::Side(Side::Map));
     bench.sync();
-    assert!(bench.battles.borrow_map() && bench.battles.lend(&bench.details).is_some(), "the Map side borrows the campaign map for the pane");
+    assert!(bench.battles.borrow_map(&bench.details) == Borrow::Show && bench.battles.lend(&bench.details).is_some(), "the Map side borrows the campaign map for the pane");
     assert_eq!(bench.battles.lend(&bench.details).unwrap().body, bench.battles.get(id).unwrap().pane().unwrap(), "the map fills the pane, never the game's window");
 
     let wide = bench.details.window(id).unwrap().rect;
@@ -325,7 +326,7 @@ fn a_land_battle_shows_the_game_window_beside_its_details_and_the_result_only_on
     assert!(bench.battles.get(id).unwrap().pane().is_none() && narrow.w < wide.w, "the panel button hides the pane and the window narrows");
     let game = bench.battles.get(id).unwrap().arranged.unwrap().game;
     assert!((narrow.x + (game.x0 + game.x1) / 2.0 - (wide.x + game.width() / 2.0)).abs() < 1.0, "the window stays centred on the battle");
-    assert!(bench.battles.borrow_map() && bench.battles.lend(&bench.details).is_none(), "a collapsed pane lends no map while the game's window keeps it");
+    assert!(bench.battles.borrow_map(&bench.details) == Borrow::Read && bench.battles.lend(&bench.details).is_none(), "a collapsed pane gives the map back while the game's window still reads from it");
     let held = bench.battles.get(id).unwrap();
     let saved = held.saved(&held.saved(&BattleView::default(), Hit::Panel).unwrap(), Hit::Side(Side::Map)).unwrap();
     assert!(saved.collapsed && saved.land == app_state::settings::BattleSide::Map, "the side and the collapse are saved");

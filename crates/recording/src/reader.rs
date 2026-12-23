@@ -32,7 +32,8 @@ impl Reader {
     }
 
     pub fn open_with(file: Arc<dyn ReadAt + Send + Sync>, limits: Limits, threads: Threads) -> Result<Reader, Refused> {
-        Ok(Self::open_with_overlays(Self::open_source(file)?, Vec::new(), limits, threads))
+        let source = if matches!(threads, Threads::Inline) { Arc::new(RecordingSource::open_inline(file)?) } else { Self::open_source(file)? };
+        Ok(Self::open_with_overlays(source, Vec::new(), limits, threads))
     }
 
     pub fn open_source(file: Arc<dyn ReadAt + Send + Sync>) -> Result<Arc<RecordingSource>, Refused> {

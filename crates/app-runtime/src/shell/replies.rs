@@ -414,8 +414,13 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
                 shell.redraw = true;
             }
         }
-        Done::LeaderDossier { id, ticket, result } => {
-            if shell.leaders.loaded(id, ticket, result) {
+        Done::LeaderDossier { id, ticket, arrivals, result } => {
+            let more_come = shell.more_results_come();
+            let changed = match result {
+                Ok(read) => shell.leaders.loaded(id, ticket, read),
+                Err(why) => shell.leaders.waits_for_results(id, ticket, arrivals, more_come) || shell.leaders.loaded(id, ticket, app_state::details::Read::Failed(why)),
+            };
+            if changed {
                 shell.redraw = true;
             }
         }

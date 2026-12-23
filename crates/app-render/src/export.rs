@@ -831,8 +831,8 @@ struct Painter {
 impl Painter {
     fn finished_warnings(&self, mut warnings: Vec<String>) -> Vec<String> {
         let notes = match &self.subject {
-            Subject::Map(map, page) => map.visual_mod_notes().into_iter().chain(page.iter().flat_map(|page| page.visual_mod_notes())).collect(),
-            Subject::Page(page) => page.visual_mod_notes(),
+            Subject::Map(map, page) => map.notes().into_iter().chain(page.iter().flat_map(|page| page.notes())).collect(),
+            Subject::Page(page) => page.notes(),
         };
         for note in notes {
             if !warnings.contains(&note) {
@@ -1053,8 +1053,8 @@ pub fn page_renderer(device: &Device, text: &Arc<TextSystem>, tokens: &Tokens, (
 }
 
 impl Page {
-    fn visual_mod_notes(&self) -> Vec<String> {
-        self.tiles.iter().flat_map(map::Surface::visual_mod_notes).collect()
+    fn notes(&self) -> Vec<String> {
+        self.tiles.iter().flat_map(map::Surface::notes).collect()
     }
 
     fn new(run: &Run<'_>, content: &Content, rects: &BTreeMap<PlacementId, Rect>, scale: f32) -> Result<Self, String> {

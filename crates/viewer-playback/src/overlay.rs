@@ -602,7 +602,7 @@ fn raid_request(side: &OverlayStep<'_>) -> (RaidAdmission, Option<viewer_layers_
 struct Tabled {
     branch: BranchId,
     hour: Hour,
-    rows: usize,
+    rows: u64,
     perspective: Choice,
     vision: usize,
     engaged: bool,
@@ -610,6 +610,8 @@ struct Tabled {
     labels: bool,
     need: Need,
 }
+
+type TabledRaids = (Option<Arc<viewer_raids::map::raids::RaidIcons>>, RaidAdmission);
 
 #[derive(Clone, Debug, PartialEq)]
 struct Laid {
@@ -1440,6 +1442,14 @@ enum LayOutcome {
     Refused(String),
 }
 
+struct Rows {
+    rows: Arc<DecodedFrame>,
+    made: u64,
+    stands: Hour,
+    seek: u64,
+    waited_from: Instant,
+}
+
 enum TablesBuilt {
     Ready,
     Missing(Vec<TableId>),
@@ -1478,7 +1488,7 @@ struct Maker {
     declared_left_out: Kinds,
     tables: Option<OverlayTables>,
     tabled: Option<Tabled>,
-    tabled_raids: Option<(Option<usize>, RaidAdmission)>,
+    tabled_raids: Option<TabledRaids>,
     tabled_count: u64,
     published_tables: Option<(u64, u64, Hour, Choice)>,
     laying: Option<(usize, Arc<Presentation>)>,
@@ -1546,7 +1556,7 @@ impl Maker {
             .filter(|&kind| self.left_out.has(kind) || (want.draws.has(kind) && published_kinds.has(kind)))
             .fold(Kinds::default(), Kinds::with);
         self.declare(need.shown, need.by_key, want.left.radar, want.ask.view.operatives, effective_left_out, interactive);
-        let (rows, stands, seek, waited_from) = self.rows_at(want, loading)?;
+        let Rows { rows, made: rows_made, stands, seek, waited_from } = self.rows_at(want, loading)?;
         timeline::mark(self.marks, Mark::Rows);
         note_us("overlay.rows_us", waited_from);
         timeline::mark(self.marks, Mark::BuildBegan);
@@ -1554,7 +1564,7 @@ impl Maker {
         let tabled = Tabled {
             branch: rows.branch,
             hour: rows.hour,
-            rows: Arc::as_ptr(&rows) as usize,
+            rows: rows_made,
             perspective: want.perspective.clone(),
             vision: Arc::as_ptr(&want.vision) as usize,
             engaged: want.engaged.as_deref().is_some_and(|index| index.covers(rows.branch, rows.hour)),
@@ -1562,12 +1572,10 @@ impl Maker {
             labels: want.labels,
             need,
         };
-        let raids_key = (
-            want.lay_ins.raids.as_ref().map(|icons| Arc::as_ptr(&**icons) as usize),
-            want.raid_admission,
-        );
+        let raids_key: TabledRaids = (want.lay_ins.raids.as_ref().map(|icons| Arc::clone(&**icons)), want.raid_admission);
         let status = if self.tabled.as_ref() == Some(&tabled) {
-            if self.tabled_raids != Some(raids_key) {
+            let same_raids = self.tabled_raids.as_ref().is_some_and(|(held, admission)| *admission == raids_key.1 && held.as_ref().map(Arc::as_ptr) == raids_key.0.as_ref().map(Arc::as_ptr));
+            if !same_raids {
                 if let Some(tables) = self.tables.as_mut() {
                     let raids = want.lay_ins.raids.as_ref().map(|icons| Arc::clone(&**icons)).unwrap_or_default();
                     let next = want.raid_admission.carry(raids, rows.branch, rows.hour, tables.ours());
@@ -1602,7 +1610,7 @@ impl Maker {
         Ok((stands, Some(made)))
     }
 
-    fn rows_at(&mut self, want: &Wanted, loading: &mut Vec<String>) -> Result<(Arc<DecodedFrame>, Hour, u64, Instant), Gave> {
+    fn rows_at(&mut self, want: &Wanted, loading: &mut Vec<String>) -> Result<Rows, Gave> {
         let started = Instant::now();
         let until = started + WHOLE;
         let (exact, hour) = (want.whole, want.hour);
@@ -1612,23 +1620,23 @@ impl Maker {
                 return Err(Gave::Superseded);
             }
             let held = self.rows.newest_seek().filter(|(_, _, seek)| want.raid_admission == RaidAdmission::Bounded || *seek == want.seek);
-            if let Some((rows, _, seek)) = &held {
+            if let Some((rows, made, seek)) = &held {
                 let stands = self.stands(rows);
                 let reached = if exact { rows.hour == hour } else { stands >= hour };
                 if reached && !exact && rows.hour > hour && self.superseded(want) {
                     return Err(Gave::Superseded);
                 }
                 if reached {
-                    return Ok((Arc::clone(rows), stands, *seek, started));
+                    return Ok(Rows { rows: Arc::clone(rows), made: *made, stands, seek: *seek, waited_from: started });
                 }
             }
             let tabled = self.tabled.as_ref().map(|tabled| tabled.hour);
             match waits(exact, self.superseded(want), held.as_ref().map(|(rows, _, _)| rows.hour), tabled) {
                 Waits::Rows => {}
                 Waits::Build => {
-                    let (rows, _, seek) = held.expect("the rows the ask is given up for");
+                    let (rows, made, seek) = held.expect("the rows the ask is given up for");
                     let stands = self.stands(&rows);
-                    return Ok((rows, stands, seek, started));
+                    return Ok(Rows { rows, made, stands, seek, waited_from: started });
                 }
                 Waits::Give => {
                     if !exact {
@@ -1784,7 +1792,7 @@ impl Maker {
         held.stop || held.want.as_ref().is_some_and(|newer| newer.generation != want.generation || newer.stamp > want.stamp)
     }
 
-    fn make_tables(&mut self, want: &Wanted, rows: &Arc<DecodedFrame>, tabled: &Tabled, raids_key: (Option<usize>, RaidAdmission), loading: &mut Vec<String>) -> TablesBuilt {
+    fn make_tables(&mut self, want: &Wanted, rows: &Arc<DecodedFrame>, tabled: &Tabled, raids_key: TabledRaids, loading: &mut Vec<String>) -> TablesBuilt {
         let at = crate::document::Hour::new(&self.content, rows, 0.0).with_air_rosters(Some(Arc::clone(&want.ask.rosters)));
         let raids = want.lay_ins.raids.as_ref().map(|icons| Arc::clone(&**icons)).unwrap_or_default();
         let mut spans = viewer_gpu::profiling::BuilderSpans::new(replay_frame::cpu::enabled());

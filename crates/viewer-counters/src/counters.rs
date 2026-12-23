@@ -2443,7 +2443,7 @@ impl CounterAssets {
     }
 }
 
-const COUNTER_GEO_CACHE_VERSION: u32 = 3;
+const COUNTER_GEO_CACHE_VERSION: u32 = 4;
 
 struct CounterGeoCache {
     anchors: Arc<BTreeMap<(u32, u32), [f32; 3]>>,
@@ -2593,12 +2593,16 @@ enum WireAnchor {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct CounterGeoWire {
+    #[serde(with = "content_reader_layers::blocks")]
     anchors: Vec<((u32, u32), [f32; 3])>,
+    #[serde(with = "content_reader_layers::blocks")]
     stack_scales: Vec<((u32, u32), f32)>,
     site_icons: [Vec<(u32, u32, WireAnchor)>; 4],
     air_base_first_provinces: Vec<((u32, usize), Option<u32>)>,
     building_records: Vec<((u32, String), [f32; 3])>,
+    #[serde(with = "content_reader_layers::blocks")]
     ports: Vec<(u32, [f32; 3])>,
+    #[serde(with = "content_reader_layers::blocks")]
     bounds: Vec<(u32, [f32; 4])>,
 }
 

@@ -21,21 +21,35 @@ pub enum WheelUnit {
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
-pub enum MapParts {
+pub enum MapWork {
+    Trains,
+    Layers,
+}
+
+impl MapWork {
+    fn gate(self) -> &'static viewer::embed::Gate {
+        match self {
+            Self::Trains => &viewer::embed::TRAINS,
+            Self::Layers => &viewer::embed::LAYERS,
+        }
+    }
+
+    pub fn has(self, seen: Seen) -> bool {
+        let now = self.gate().seen();
+        match seen {
+            Seen::Reached => now.reached,
+            Seen::Stopped => now.stopped,
+            Seen::Awaited => now.awaited,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Seen {
     Reached,
     Stopped,
     Awaited,
-}
-
-impl MapParts {
-    pub fn seen(self) -> bool {
-        let seen = viewer::embed::late_parts_seen();
-        match self {
-            Self::Reached => seen.reached,
-            Self::Stopped => seen.stopped,
-            Self::Awaited => seen.awaited,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -65,9 +79,10 @@ pub enum Step {
     HoldPool,
     HoldSaves,
     HoldPreviews,
-    HoldMapParts,
-    ReleaseMapParts,
-    UntilMapParts { seen: MapParts, seconds: f64 },
+    HoldMap(MapWork),
+    ReleaseMap(MapWork),
+    UntilMap { held: MapWork, seen: Seen, seconds: f64 },
+    SlowMapReads(u64),
     Scratch(PathBuf),
     OsClick(String),
     Rename([PathBuf; 2]),
@@ -139,7 +154,8 @@ fn allow(step: &Step, explicit_data: bool) -> Result<(), String> {
         Step::HoldPool | Step::ReleasePool => "hold-pool",
         Step::HoldSaves | Step::ReleaseSaves => "hold-saves",
         Step::HoldPreviews => "hold-previews",
-        Step::HoldMapParts | Step::ReleaseMapParts => "hold-map-parts",
+        Step::HoldMap(_) | Step::ReleaseMap(_) => "hold-map",
+        Step::SlowMapReads(_) => "slow-map-reads",
         Step::FailWrites(_) => "fail-writes",
         Step::UnconfirmWrites(_) => "unconfirm-writes",
         Step::FailJobs(_) => "fail-jobs",
@@ -225,8 +241,9 @@ pub fn shared(step: Step, shell: &mut crate::shell::Shell, app: &mut Vec<AppEven
         Step::HoldSaves => shell.hold_saves(true),
         Step::ReleaseSaves => shell.hold_saves(false),
         Step::HoldPreviews => shell.hold_previews(),
-        Step::HoldMapParts => viewer::embed::hold_late_parts(true),
-        Step::ReleaseMapParts => viewer::embed::hold_late_parts(false),
+        Step::HoldMap(work) => work.gate().hold(true),
+        Step::ReleaseMap(work) => work.gate().hold(false),
+        Step::SlowMapReads(milliseconds) => viewer::embed::slow_reads(milliseconds),
         Step::Rename([from, to]) => shell.rename(&from, &to)?,
         Step::ReplaceOnOpen(from) => shell.replace_on_open(from)?,
         Step::Scratch(folder) => shell.set_scratch(folder),

@@ -17,7 +17,7 @@ use crate::layout::{Catalogue, Change, GridMetrics, PagesDocument, PlacementId, 
 use crate::leaving::{Leave, Leaving, LeavingEffect, LeavingEvent, Prompt, Unsaved};
 use crate::library::{Edits, EditsEffect, EditsEvent, Job as EditJob, Library, LibraryEffect, LibraryEvent, Task};
 use crate::machine::{Ignored, Machine, Mint, Outcome, Refusal, Token};
-use crate::map::{Map, MapEffect, MapEvent, MapSetting, MapSurface, PopOut, PopOutEffect, PopOutEvent, Shows, Showing, ViewerChange, ViewerOptions};
+use crate::map::{Borrow, Map, MapEffect, MapEvent, MapSetting, MapSurface, PopOut, PopOutEffect, PopOutEvent, Shows, Showing, ViewerChange, ViewerOptions};
 use crate::notice::{restore, Notice, NoticeEvent, Notices, Restored};
 use crate::pages::{Pages, PagesEffect, PagesEvent};
 use crate::playback::{Playback, PlaybackEvent};
@@ -138,7 +138,7 @@ pub enum AppEvent {
     RecordingKey(bool),
     Details(DetailsEvent),
     #[serde(skip)]
-    MapBorrowed(bool),
+    MapBorrowed(Borrow),
     Visible(bool),
     Width(u32),
     Room([u32; 2]),
@@ -279,7 +279,7 @@ pub struct App {
     expanded: BTreeMap<crate::layout::PageId, PlacementId>,
     expanded_for: Option<RecordingId>,
     place: Option<MapSurface>,
-    borrowed: bool,
+    borrowed: Borrow,
     notices: Notices,
     files: FileJobs,
     paths: PathSyntax,
@@ -373,7 +373,7 @@ impl App {
             expanded: BTreeMap::new(),
             expanded_for: None,
             place: None,
-            borrowed: false,
+            borrowed: Borrow::None,
             notices: Notices::new(notices),
             files: FileJobs::default(),
             paths: start.paths,
@@ -649,7 +649,7 @@ impl App {
         }
     }
 
-    pub fn map_borrowed(&self) -> bool {
+    pub fn map_borrowed(&self) -> Borrow {
         self.borrowed
     }
 
@@ -776,14 +776,20 @@ impl App {
         };
         let mut items: std::collections::BTreeSet<Item> = self.pages.unsaved().into_iter().map(|(page, label)| Item::Page { page, label }).collect();
         items.extend(self.theme.unsaved().map(|name| Item::Theme { name: name.to_owned() }));
-        let writes = [(Settings::NAME, self.settings.status()), (PagesDocument::NAME, self.layouts.status()), (CampaignNotes::NAME, self.notes.status())];
+        let settings = if self.asked.is_some() { WriteStatus::Saving } else { self.settings.status() };
+        let writes = [(Settings::NAME, settings), (PagesDocument::NAME, self.layouts.status()), (CampaignNotes::NAME, self.notes.status())];
         items.extend(writes.into_iter().filter_map(|(document, status)| pending(status).map(|state| Item::Write { document, state })));
         let file = match self.files.state() {
-            crate::files::Files::Busy { job, .. } if self.files.saving() => Some((job, Pending::InFlight)),
-            crate::files::Files::Failed { job, .. } => Some((job, Pending::Failed)),
+            crate::files::Files::Busy { job, .. } if self.files.saving() => Some((crate::files::job_name(job), Pending::InFlight)),
+            crate::files::Files::Failed { job, .. } => Some((crate::files::job_name(job), Pending::Failed)),
             crate::files::Files::Busy { .. } | crate::files::Files::Idle => None,
         };
-        items.extend(file.map(|(job, state)| Item::File { job: crate::files::job_name(job), state }));
+        let edit = match self.edits.task() {
+            crate::library::Task::Running { job, .. } => Some((job.named(), Pending::InFlight)),
+            crate::library::Task::Failed { job, .. } => Some((job.named(), Pending::Failed)),
+            crate::library::Task::Idle | crate::library::Task::Warned { .. } => None,
+        };
+        items.extend(file.into_iter().chain(edit).map(|(job, state)| Item::File { job, state }));
         items.extend(match self.export.state() {
             Exporting::Running { .. } | Exporting::Saving { .. } => Some(Item::Export { failed: false }),
             Exporting::Failed { .. } => Some(Item::Export { failed: true }),
@@ -1097,7 +1103,7 @@ impl App {
             AppEvent::PopOut(event) => self.popout.step(event).map(AppEffect::PopOut),
             AppEvent::MapHere(id) => {
                 let on_page = self.page() == Location::Analytics && self.map_tiles().any(|tile| tile == id);
-                if !on_page || self.popout.open() || self.borrowed {
+                if !on_page || self.popout.open() || self.borrowed == Borrow::Show {
                     return Outcome::Ignored(Ignored::NotNow);
                 }
                 let page = self.pages.shown().clone();
@@ -1909,6 +1915,10 @@ impl App {
         for effect in effects {
             match effect {
                 LeavingEffect::Exit => out.push(AppEffect::Exit),
+                LeavingEffect::NotRestarted(open) => {
+                    let why = format!("{} {}. {}", crate::leaving::NOT_RESTARTED, open.unfinished(), crate::leaving::RESTART_LATER);
+                    self.notices.step(NoticeEvent::Raise(Notice::refusal("leaving", why)));
+                }
                 LeavingEffect::CancelExport => out.extend(self.export.step(ExportEvent::Cancel).effects().into_iter().map(AppEffect::Export)),
                 LeavingEffect::Restart => match self.update.step(UpdateEvent::Install) {
                     Outcome::Applied(effects) => out.extend(effects.into_iter().map(AppEffect::Update)),
@@ -2087,14 +2097,15 @@ impl App {
         if self.popout.open() {
             return Some(MapSurface::PopOut);
         }
-        let in_app = matches!(self.page(), Location::Map | Location::Analytics);
-        if in_app && self.borrowed {
-            return Some(MapSurface::Battle);
-        }
-        match self.page() {
+        let place = match self.page() {
             Location::Map => Some(MapSurface::Page),
             Location::Analytics => self.chosen.get(self.pages.shown()).copied().or_else(|| self.map_tiles().next()).map(MapSurface::Widget),
-            Location::Settings(_) => None,
+            Location::Settings(_) => return None,
+        };
+        match self.borrowed {
+            Borrow::None => place,
+            Borrow::Read => place.or(Some(MapSurface::Battle)),
+            Borrow::Show => Some(MapSurface::Battle),
         }
     }
 

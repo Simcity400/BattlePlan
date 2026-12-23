@@ -600,6 +600,7 @@ impl ApplicationHandler<AppEvent> for App {
 }
 
 fn main() {
+    content_reader_layers::disk_cache::clear_after_ended_programs(platform::meter::ended);
     let mut args = std::env::args_os().skip(1);
     if args.next().is_some_and(|first| first == "dev") {
         std::process::exit(i32::from(dev::run(args.collect())));
