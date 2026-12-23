@@ -214,7 +214,7 @@ pub fn mount_recorded(identity: Identity, move pack: Option<Pack>, missing: str,
     }
     let tables: Option<str> = if held.len() > 0 { if held[0].executable is .Err(reason) { .Some(reason.clone()) } else { .None } } else { .Some(why.clone()) }
     if tables is .Some(reason) { lines.push("The game's executable tables are withheld: $reason") }
-    Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), reports_uncovered: false, changed, lines, packs: move held, base_uncompared: uncompared }
+    Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), words: content.script.Vocabulary.none(), reports_uncovered: false, changed, lines, packs: move held, base_uncompared: uncompared }
 }
 
 /// The carried files beside the installed ones: the recording's facts, the installation's artwork.

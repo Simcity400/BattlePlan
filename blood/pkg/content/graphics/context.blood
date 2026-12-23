@@ -1,6 +1,35 @@
+/// On which continent a state lies, as the game decides it for the pictures and models of equipment.
 namespace content.graphics.equipment_graphics.context
 
-pub struct Content {}
+pub struct Content { priv continent_by_state: std.BTreeMap<u32, Option<str>> }
 
-pub fn Content.state_continent(content: Content, state: u32) -> Option<str> fails { content.Refused } { sys.missing() }
-pub fn Content.load(layers: content.layers.Layers, default_map: content.script.terrain.DefaultMap, provinces: std.BTreeMap<u32, content.map.ProvinceDefinition>, defines: content.sound.Defines) -> Content needs { content.Reading } fails { content.Failure } { sys.missing() }
+/// Nothing if no province of the state lies on a continent.
+pub fn Content.state_continent(own: Content, state: u32) -> Option<str> fails { content.Refused } {
+    if own.continent_by_state.get_view(state) is .Some(continent) { return if continent is .Some(name) { .Some(name.clone()) } else { .None } }
+    fail content.Refused { why: "capital state $state is absent from content" }
+}
+
+/// The first of the state's provinces that has a continent decides. The game looks no further than the first
+/// province at a coast.
+priv fn continent_of(provinces: [u32], definitions: std.BTreeMap<u32, content.map.ProvinceDefinition>, coastal: std.BTreeSet<u32>, continents: [str]) -> Option<str> {
+    for province in provinces {
+        if definitions.get_view(province) is .Some(definition) {
+            let number = definition.continent.to_u64()
+            if number > 0 && number <= continents.len() { return .Some(continents[number - 1].clone()) }
+        }
+        if coastal.contains(province) { break }
+    }
+    .None
+}
+
+pub fn Content.load(layers: content.layers.Layers, default_map: content.script.terrain.DefaultMap, provinces: std.BTreeMap<u32, content.map.ProvinceDefinition>, defines: content.defines_values.Defines, names: content.script.key_names.KeyNames) -> Content needs { content.Reading } fails { content.Failure } {
+    let continents = content.map.continents.names(layers.words(), layers.read(default_map.file("continent")?)?)?
+    let coastal: std.BTreeSet<u32> = std.BTreeSet.new()
+    for row in content.map.definition_rows(layers.read(default_map.file("definitions")?)?)? {
+        if row.coastal && row.kind() != .Some(content.map.ProvinceKind.Sea) { let _ = coastal.insert(row.id.to_u32()) }
+    }
+    let (states, _) = content.map.states.read(layers, defines, provinces, names)?
+    let continent_by_state: std.BTreeMap<u32, Option<str>> = std.BTreeMap.new()
+    states.definitions().for_each { id, state => continent_by_state.insert(id, continent_of(state.provinces, provinces, coastal, continents)) }
+    Content { continent_by_state }
+}

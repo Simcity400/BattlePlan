@@ -50,14 +50,15 @@ pub struct RecordingIndex {
     priv roster: Option<content.map.mesh.descriptors.Roster>
 }
 
-pub fn RecordingIndex.build(recorded: RecordedDesigns, recorded_layers: content.layers.Layers, localisation: Option<view content.texts.localisation.Localisation>) -> RecordingIndex needs { content.Reading, lua.Native, sys.maths.C } {
+/// `products` are the names of the recorded files without anything shown over them.
+pub fn RecordingIndex.build(recorded: RecordedDesigns, recorded_layers: content.layers.Layers, products: Result<content.names.key_name_products.KeyNameProducts, content.Failure>, localisation: Option<view content.texts.localisation.Localisation>) -> RecordingIndex needs { content.Reading, sys.maths.C } {
     let layers = recorded_layers.without_overlays() ?? recorded_layers
     let warnings: Vec<str> = recorded.warnings.clone()
-    let equipment = read_equipment(layers) catch { content.Failure { why, .. } => {
+    let equipment = equipment_of(products) catch { content.Failure { why, .. } => {
         warnings.push("Which names are aircraft cannot be told from equipment: the equipment database is refused ($why), so no aircraft is listed")
-        content.names.equipment.Database { equipment: [], misreads: [], lost: .None }
+        content.names.equipment.Database.new()
     } }
-    let pools = read_pools(layers, mut warnings) catch { content.Failure { why, .. } => {
+    let pools = read_pools(layers, products, mut warnings) catch { content.Failure { why, .. } => {
         warnings.push("Graphics pools are refused ($why), so no pool makes a name an aircraft's")
         content.graphics.equipment_graphics.Content.empty()
     } }
@@ -88,15 +89,22 @@ pub fn RecordingIndex.build(recorded: RecordedDesigns, recorded_layers: content.
     }
 }
 /// Every kind of equipment, or a refusal.
-priv fn read_equipment(layers: content.layers.Layers) -> content.names.equipment.Database needs { content.Reading, lua.Native } fails { content.Failure } {
-    // C2 is changing how the equipment takes the defines.
-    let _ = content.defines.read(layers)?
-    sys.missing()
+priv fn equipment_of(products: Result<content.names.key_name_products.KeyNameProducts, content.Failure>) -> content.names.equipment.Database fails { content.Failure } {
+    match products {
+        .Ok(products) => {
+            products.equipment.complete()?
+            products.equipment.clone()
+        }
+        .Err(failure) => fail failure.clone()
+    }
 }
-priv fn read_pools(layers: content.layers.Layers, mut warnings: Vec<str>) -> content.graphics.equipment_graphics.Content needs { content.Reading, lua.Native } fails { content.Failure } {
+priv fn read_pools(layers: content.layers.Layers, products: Result<content.names.key_name_products.KeyNameProducts, content.Failure>, mut warnings: Vec<str>) -> content.graphics.equipment_graphics.Content needs { content.Reading } fails { content.Failure } {
     let default_map = content.map.terrain.read_default_map(layers)?
     let names = content.graphics.equipment_graphics.Names.read(layers, default_map, mut warnings)?
-    content.graphics.equipment_graphics.Content.load(layers, names)?
+    match products {
+        .Ok(own) => content.graphics.equipment_graphics.Content.load(layers, names, .Some(own.names))?
+        .Err(_) => content.graphics.equipment_graphics.Content.load(layers, names, .None)?
+    }
 }
 
 /// The files that are shown now, in the language of the window.
@@ -165,9 +173,10 @@ pub fn installed_entries(recording: RecordingIndex, input: PresentationInput, in
     let there = false
     for at in 0..layers.count() { if layers.layer(at).id == installed_origin_id && layers.layer(at).visual_mod_name is .Some(_) { there = true } }
     if !there { return [] }
-    let equipment = read_equipment(layers)?
+    let products = try content.names.key_name_products.KeyNameProducts.read(layers, try content.defines.read(layers))
+    let equipment = equipment_of(products)?
     let warnings: Vec<str> = []
-    let pools = read_pools(layers, mut warnings)?
+    let pools = read_pools(layers, products, mut warnings)?
     layers.check_stop()?
     let roster = content.map.mesh.descriptors.Roster.read(layers)?
     let localisation = (try content.texts.localisation.read(layers, input.language)).ok()

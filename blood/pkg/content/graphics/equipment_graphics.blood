@@ -122,41 +122,20 @@ priv fn document(words: content.script.Vocabulary, bytes: [u8], names: Names, ke
     read.items
 }
 
-pub fn Content.load(layers: content.layers.Layers, names: Names) -> Content needs { content.Reading, lua.Native } fails { content.Failure } {
+/// `key_names` are the names of the same files' content. Without them, a file with a condition that uses one is refused.
+pub fn Content.load(layers: content.layers.Layers, names: Names, key_names: Option<view content.script.key_names.KeyNames>) -> Content needs { content.Reading } fails { content.Failure } {
     let paths = layers.directory_files(FOLDER, ".txt")?
-    let read = std.tasks.par_map(paths) { path => try read_file(layers, path, names, .None) }
-    // Few files name anything of the content, so its names are read only for those that do.
-    let missing = false
-    for one in read { if one is .Ok(items) && items is .None { missing = true } }
-    let more: Option<content.names.key_name_products.KeyNameProducts> = .None
-    if missing {
-        more = .Some(key_names(layers)?)
-    }
+    let read = std.tasks.par_map(paths) { path => try read_file(layers, path, names, key_names) }
     let made = Content.empty()
     for at in 0..paths.len() {
         let name = content.layers.display(paths[at])
-        let items: Vec<content.parser.Item> = match read[at] {
-            .Ok(found) => {
-                if found is .Some(items) { items.clone() } else if more is .Some(products) { read_file(layers, paths[at], names, .Some(products.names))? ?? [] } else { [] }
-            }
-            .Err(failure) => fail failure.clone()
-        }
+        let items = match read[at] { .Ok(items) => items.clone(), .Err(failure) => fail content.Failure { cause: failure.cause, why: "$name: ${failure.why}" } }
         made.add(items, names, name) catch { content.Failure { cause, why } => fail content.Failure { cause, why: "$name: $why" } }
     }
     made
 }
-priv fn key_names(layers: content.layers.Layers) -> content.names.key_name_products.KeyNameProducts needs { content.Reading, lua.Native } fails { content.Failure } {
-    // C2 is changing how `KeyNameProducts.read` takes the defines.
-    let _ = content.defines.read(layers)?
-    sys.missing()
-}
-/// Nothing for a file that needs the content's names.
-priv fn read_file(layers: content.layers.Layers, path: [u8], names: Names, key_names: Option<view content.script.key_names.KeyNames>) -> Option<Vec<content.parser.Item>> needs { content.Reading } fails { content.Failure } {
-    let bytes = layers.read_uncovered(path)?
-    .Some(document(layers.words(), bytes, names, key_names) catch { content.Failure { cause, why } => {
-        if key_names is .None { return .None }
-        fail content.Failure { cause, why: "${content.layers.display(path)}: $why" }
-    } })
+priv fn read_file(layers: content.layers.Layers, path: [u8], names: Names, key_names: Option<view content.script.key_names.KeyNames>) -> Vec<content.parser.Item> needs { content.Reading } fails { content.Failure } {
+    document(layers.words(), layers.read_uncovered(path)?, names, key_names)?
 }
 
 priv fn strings(value: content.parser.Value, fold: bool, mut out: Vec<str>) fails { content.Failure } {
