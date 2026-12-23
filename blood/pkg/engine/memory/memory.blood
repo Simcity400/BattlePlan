@@ -1,6 +1,6 @@
 /// The one way to read the running game. A reader says `needs { engine.memory.Game }` and never sees where the bytes
-/// come from: the collector provides `Memory.Live`, a test or a comparison `Memory.Recorded`, and `Memory.Traced`
-/// keeps what either of them answers.
+/// come from: the collector provides `Memory.Live`, a test `Memory.Recorded`, and a comparison plays a recorded run of the
+/// game with `engine.trace`.
 ///
 /// An address is a plain `u64` in a signature, named for what it points at. Inside a reader it is an
 /// `Object<Army>`, whose fields are `Field<Army, T>`, so that the offset of one class cannot be used on another.

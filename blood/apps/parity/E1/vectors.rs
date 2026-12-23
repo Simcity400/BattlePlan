@@ -113,26 +113,29 @@ fn texts(r: &mut Random, c: &mut Cases) {
     let (a, b) = (w.room(32), w.room(32)); let one = random_text(r); let two = if r.one_in(2) { one.clone() } else { random_text(r) };
     w.text(a, &one); w.text(b, &two); w.damage(r, 0);
     let (pa, pb) = (BASE + a, BASE + b); let (start, some) = (r.below(one.len() as u64 + 2) as usize, r.below(20) as usize);
-    let mut s = or(Owned::read(&w, pa, false), |t| hex(t.as_bytes()));
-    write!(s, " {}", or(<Text<256> as Value>::read(&w, pa, false), |t| hex(t.as_bytes()))).unwrap();
-    let d = Descriptor::read(&w, pa); let e = Descriptor::read(&w, pb);
+    compared(&w, pa, pb, start, some, c);
+}
+fn compared(w: &World, pa: usize, pb: usize, start: usize, some: usize, c: &mut Cases) {
+    let mut s = or(Owned::read(w, pa, false), |t| hex(t.as_bytes()));
+    write!(s, " {}", or(<Text<256> as Value>::read(w, pa, false), |t| hex(t.as_bytes()))).unwrap();
+    let d = Descriptor::read(w, pa); let e = Descriptor::read(w, pb);
     write!(s, " {}", or(d, |d| {
         let mut chunk = vec![0; some]; let mut whole = vec![0; d.len.min(100_000)];
-        format!("{} {:x?} {} {}", d.len, d.heap_payload(), or(d.copy_chunk(&w, start, &mut chunk), |()| hex(&chunk)), or(d.copy(&w, &mut whole), |()| hex(&whole)))
+        format!("{} {:x?} {} {}", d.len, d.heap_payload(), or(d.copy_chunk(w, start, &mut chunk), |()| hex(&chunk)), or(d.copy(w, &mut whole), |()| hex(&whole)))
     })).unwrap();
-    if let (Ok(d), Ok(e)) = (d, e) { write!(s, " {}", or(d.same_text(&e, &w), |v| v.to_string())).unwrap() }
+    if let (Ok(d), Ok(e)) = (d, e) { write!(s, " {}", or(d.same_text(&e, w), |v| v.to_string())).unwrap() }
     let mut arena = b"held".to_vec(); let mut used = 4;
-    let x = msvc_string::append(&w, pa, &mut arena, &mut used); let y = msvc_string::append(&w, pb, &mut arena, &mut used);
+    let x = msvc_string::append(w, pa, &mut arena, &mut used); let y = msvc_string::append(w, pb, &mut arena, &mut used);
     write!(s, " {} {} {}", or(x, |(a, b)| format!("{a}+{b}")), or(y, |(a, b)| format!("{a}+{b}")), hex(&arena[..used])).unwrap();
-    if let Some(h) = read::<[u8; 32]>(&w, pa) { write!(s, " {:x?}", msvc_string::heap_span(&h)).unwrap() }
-    match (Literal::read(&w, pa), Literal::read(&w, pb)) {
+    if let Some(h) = read::<[u8; 32]>(w, pa) { write!(s, " {:x?}", msvc_string::heap_span(&h)).unwrap() }
+    match (Literal::read(w, pa), Literal::read(w, pb)) {
         (Ok(p), Ok(q)) => {
-            write!(s, " {}", or(Literal::validate(&w, [&p, &q]), |()| "valid".into())).unwrap();
-            if p.len + q.len < 100_000 { let mut out = vec![0; p.len + q.len]; write!(s, " {}", or(Literal::copy_all(&w, [&p, &q], &mut out), |()| hex(&out))).unwrap() }
+            write!(s, " {}", or(Literal::validate(w, [&p, &q]), |()| "valid".into())).unwrap();
+            if p.len + q.len < 100_000 { let mut out = vec![0; p.len + q.len]; write!(s, " {}", or(Literal::copy_all(w, [&p, &q], &mut out), |()| hex(&out))).unwrap() }
         }
         (p, q) => write!(s, " {} {}", or(p, |p| p.len.to_string()), or(q, |q| q.len.to_string())).unwrap(),
     }
-    c.put(2, &w, &[pa as u64, pb as u64, start as u64, some as u64], &[], s);
+    c.put(2, w, &[pa as u64, pb as u64, start as u64, some as u64], &[], s);
 }
 
 fn tree(w: &mut World, r: &mut Random, count: usize, payload: usize) -> (usize, Vec<usize>) {
@@ -170,25 +173,28 @@ fn walked(w: &World, head: usize, size: u64, map: usize, c: &mut Cases) {
 }
 
 #[derive(Clone, Copy)]
-enum Chain { LeftDown, RightDown, LeftBelowRight, FirstIsLast, ParentsBeside }
-const CHAINS: [Chain; 5] = [Chain::LeftDown, Chain::RightDown, Chain::LeftBelowRight, Chain::FirstIsLast, Chain::ParentsBeside];
+enum Chain { LeftDown, RightDown, LeftBelowRight, FirstIsLast, ParentsBeside, Ring }
+const CHAINS: [Chain; 6] = [Chain::LeftDown, Chain::RightDown, Chain::LeftBelowRight, Chain::FirstIsLast, Chain::ParentsBeside, Chain::Ring];
 fn chain(w: &mut World, shape: Chain, count: usize, payload: usize) -> (usize, Vec<usize>) {
     let head = w.room(0x20 + payload); let n: Vec<usize> = (0..count).map(|_| w.room(0x20 + payload)).collect();
     let mut link = |from: usize, side: usize, to: usize| w.u64(from + side, (BASE + to) as u64);
     for &node in std::iter::once(&head).chain(&n) { for side in [0, 8, 16] { link(node, side, head) } }
     let (left, parent, right) = (0, 8, 16);
     for i in 1..count {
-        let down = match shape { Chain::LeftDown => left, Chain::LeftBelowRight if i > 1 => left, _ => right };
+        let down = match shape { Chain::LeftDown => left, Chain::LeftBelowRight | Chain::Ring if i > 1 => left, _ => right };
         if !matches!(shape, Chain::ParentsBeside) || i > 1 { link(n[i - 1], down, n[i]); link(n[i], parent, n[i - 1]) }
     }
     link(head, parent, n[0]);
-    let (first, last) = match shape { Chain::LeftDown => (n[count - 1], n[0]), Chain::RightDown => (n[0], n[count - 1]), Chain::LeftBelowRight => (n[0], n[1.min(count - 1)]), Chain::FirstIsLast | Chain::ParentsBeside => (n[count - 1], n[count - 1]) };
+    let (first, last) = match shape { Chain::LeftDown => (n[count - 1], n[0]), Chain::RightDown => (n[0], n[count - 1]), Chain::LeftBelowRight | Chain::Ring => (n[0], n[1.min(count - 1)]), Chain::FirstIsLast | Chain::ParentsBeside => (n[count - 1], n[count - 1]) };
     if matches!(shape, Chain::ParentsBeside) { link(n[0], left, n[count - 1]) }
+    if matches!(shape, Chain::Ring) && count > 1 { link(n[count - 1], left, n[1]); link(n[1], parent, n[count - 1]) }
     link(head, left, first); link(head, right, last);
     w.bytes[head + 0x19] = 1;
     (head, n)
 }
 fn chains(c: &mut Cases) {
+    let mut w = World { bytes: vec![], globals: vec![] }; let at = w.room(16 + 32); w.u64(at, 20); w.u64(at + 8, 31); w.text(at + 16, b"beside it");
+    compared(&w, BASE - 16, BASE + 16, 0, 4, c);
     for shape in CHAINS { for count in 1..7 { for declared in 0..8 {
         let mut w = World { bytes: vec![], globals: vec![] }; let map = w.room(16); let (head, nodes) = chain(&mut w, shape, count, 8);
         for (i, n) in nodes.iter().enumerate() { w.u64(n + 0x20, i as u64) }

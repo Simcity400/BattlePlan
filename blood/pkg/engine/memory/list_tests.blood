@@ -31,6 +31,9 @@ test "a window stays inside its list" {
     assert (try list.window(std.u32.MAX, 2, 8)).is_err()
     assert list.element(3, 8) == .Some(0x1018) && list.element(4, 8).is_none()
     assert List { data: std.u64.MAX - 4, count: 2 }.element(1, 8).is_none()
+    // A product that wraps to 0 is no address.
+    assert list.element(2, 1 << 63).is_none() && (try list.window(2, 1, 1 << 63)) is .Err(Refused { why: "array window address overflow" })
+    assert list.window(2, 0, 1 << 63)? == List { data: 0x1000, count: 0 }
 }
 
 test "numbers are copied whole or not at all" {
