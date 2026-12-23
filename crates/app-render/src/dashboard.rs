@@ -1177,13 +1177,15 @@ impl Dashboard {
     }
 
     pub fn tooltips(&self) -> Vec<(usize, widget_core::tooltip::Tooltip)> {
-        self.widgets.iter().enumerate().filter(|(_, widget)| !widget.hidden && !widget.excluded && !is_preview(widget.placement)).filter_map(|(at, widget)| {
-            let tip = match &widget.drawn {
-                Drawn::Alone(panel) => panel.tooltip()?.translate(widget.rect.x0, widget.rect.y0),
-                _ => self.hosted(at)?.tooltip()?,
-            };
-            Some((at, tip))
-        }).collect()
+        (0..self.widgets.len()).filter_map(|at| Some((at, self.tooltip(at)?))).collect()
+    }
+
+    pub fn tooltip(&self, at: usize) -> Option<widget_core::tooltip::Tooltip> {
+        let widget = self.widgets.get(at).filter(|widget| !widget.hidden && !widget.excluded && !is_preview(widget.placement))?;
+        match &widget.drawn {
+            Drawn::Alone(panel) => Some(panel.tooltip()?.translate(widget.rect.x0, widget.rect.y0)),
+            _ => self.hosted(at)?.tooltip(),
+        }
     }
 
     pub fn hovered_detail(&self, at: usize) -> Option<HoveredDetail> {

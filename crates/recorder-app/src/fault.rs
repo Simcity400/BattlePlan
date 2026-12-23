@@ -105,6 +105,7 @@ pub enum Problem {
     StoppedEarly,
     HoursNotRecorded,
     NotConnected,
+    NewFile,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
