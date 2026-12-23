@@ -1,0 +1,337 @@
+/// Where armies may go, over the maps that `units.rs` has written down.
+namespace parity_c5
+
+struct Ground { graph: content.map.province_graph.ProvinceGraph, geometry: content.map.province_geometry.ProvinceGeometry, members: std.BTreeMap<u32, Vec<u32>>, sea: std.BTreeSet<u32> }
+fn number(text: str) -> i64 { std.num.parse_i64(text) ?? 0 }
+fn small(text: str) -> u32 { number(text).to_u32() }
+fn rest(words: [str], from: u64) -> str { std.text.join(words[from..].to_vec(), " ") }
+fn maybe(text: str) -> Option<str> { if text == "-" { .None } else { .Some(text.clone()) } }
+fn triggers(count: i64) -> Vec<content.parser.Item> {
+    let all: Vec<content.parser.Item> = []
+    for _ in 0..count.to_u64() { all.push(content.parser.Item { key: .Some(b"a"), key_quoted: false, operator: .Equals, value: .Scalar(b"b"), kind: .Bare }) }
+    all
+}
+fn read_ground(path: str) -> Ground needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let ground = Ground { graph: content.map.province_graph.ProvinceGraph.default(), geometry: content.map.province_geometry.ProvinceGeometry.default(), members: std.BTreeMap.new(), sea: std.BTreeSet.new() }
+    for line in parity_c2.lines(path)? {
+        let word = line.split(" ")
+        match word[0] {
+            "size" => {
+                ground.geometry.width = number(word[1]).to_i32()
+                ground.geometry.height = number(word[2]).to_i32()
+            }
+            "at" => {
+                let id = small(word[1])
+                ground.geometry.centroids.insert(id, [number(word[2]).to_i32(), number(word[3]).to_i32()])
+                if number(word[4]) & 1 != 0 { let _ = ground.geometry.land.insert(id) }
+                if number(word[4]) & 2 != 0 { let _ = ground.geometry.lake.insert(id) }
+            }
+            "edges" => {
+                let edges: Vec<(u32, Option<i64>)> = []
+                for at in 2..word.len() {
+                    let parts = word[at].split(":")
+                    edges.push((small(parts[0]), if parts[1] == "-" { .None } else { .Some(number(parts[1])) }))
+                }
+                ground.graph.edges.insert(small(word[1]), edges)
+            }
+            "unavailable" => ground.graph.unavailable.insert((small(word[1]), small(word[2])), rest(word, 3))
+            "rule" => {
+                let provinces: Vec<u32> = []
+                if word[10] != "-" { for id in word[10].split(",") { provinces.push(small(id)) } }
+                ground.graph.rules.push(content.map.adjacency_rules.AdjacencyRule {
+                    name: word[1].clone()
+                    permissions: [small(word[2]).to_u8(), small(word[3]).to_u8(), small(word[4]).to_u8(), small(word[5]).to_u8()]
+                    required_provinces: provinces
+                    is_disabled: triggers(number(word[6]))
+                    disabled_reason: .Ok([])
+                    is_enemy: triggers(number(word[7]))
+                    is_friend: triggers(number(word[8]))
+                    is_neutral: triggers(number(word[9]))
+                    unsupported: maybe(rest(word, 11))
+                    icon: .Ok(.None)
+                })
+            }
+            "crossing" => ground.graph.crossings.insert((small(word[1]), small(word[2])), content.map.province_graph.Crossing { kind: small(word[3]).to_u8(), through: number(word[4]).to_i32(), rule: maybe(rest(word, 5)) })
+            _ => {
+                if number(word[2]) != 0 { let _ = ground.sea.insert(small(word[1])) }
+                let members: Vec<u32> = []
+                for id in word[3].split(",") { if !id.is_empty() { members.push(small(id)) } }
+                ground.members.insert(small(word[1]), members)
+            }
+        }
+    }
+    ground
+}
+
+fn show(answer: Result<bool, content.Refused>) -> str { match answer { .Ok(said) => if said { "1" } else { "0" }, .Err(refusal) => refused(refusal.why) } }
+fn verdict_name(verdict: content.map.adjacency_rules.Verdict) -> str { match verdict { .Contested => "Contested", .Enemy => "Enemy", .Friend => "Friend", .Neutral => "Neutral" } }
+fn reason_name(reason: content.units.unit_path.RuleReason) -> str {
+    match reason {
+        .Disabled => "Disabled"
+        .Contested(a, b) => "Contested($a, $b)"
+        .Held(verdict) => "Held(${verdict_name(verdict)})"
+        .Excluded(verdict) => "Excluded(${verdict_name(verdict)})"
+        .Enemy(country) => "Enemy($country)"
+        .NotEnemy => "NotEnemy"
+        .Friend(country) => "Friend($country)"
+        .NotFriendly => "NotFriendly"
+        .Neutral => "Neutral"
+        .NotNeutral => "NotNeutral"
+    }
+}
+fn show_reason(answer: Result<content.units.unit_path.RuleReason, content.Refused>, verdict: bool) -> str {
+    match answer {
+        .Ok(reason) => if verdict { "${reason_name(reason)} ${if reason.verdict() is .Some(own) { "Some(${verdict_name(own)})" } else { "None" }}" } else { reason_name(reason) }
+        .Err(refusal) => refused(refusal.why)
+    }
+}
+fn show_route(answer: Result<Vec<u32>, content.Refused>) -> str { match answer { .Ok(route) => numbers(route), .Err(refusal) => refused(refusal.why) } }
+
+fn make_army(mut random: Random, ids: [u32], world: World, friendly: bool) -> content.units.unit_path.Army {
+    let location = ids[random.below(ids.len())]
+    if random.below(200) == 0 { location = if random.below(2) == 0 { 0 } else { 99_999 } }
+    let combats: Vec<content.units.unit_path.ArmyCombat> = []
+    if random.below(4) == 0 {
+        for _ in 0..1 + random.below(2) {
+            let province = ids[random.below(ids.len())]
+            let land = random.below(4) > 0
+            let attacking = random.below(2) == 0
+            let defending = random.below(2) == 0
+            let attacker_locations: Vec<u32> = []
+            for _ in 0..random.below(3) { attacker_locations.push(ids[random.below(ids.len())]) }
+            let minimum_duration = random.below(2) == 0
+            combats.push(content.units.unit_path.ArmyCombat { province, land, attacking, defending, attacker_locations, minimum_duration })
+        }
+    }
+    let countries = world.countries.to_u64()
+    let owner = if friendly { content.units.unit_path.MoveWorld.controller(world, location) ?? 1 } else { 1 + random.below(countries).to_u32() }
+    let navy_country = 1 + random.below(countries).to_u32()
+    let orders_group = random.below(5)
+    let retreating = random.below(12) == 0
+    let naval_transfer = random.below(12) == 0
+    let exiled = random.below(8) == 0
+    let exfiltrates = random.below(8) == 0
+    let strengths: [i64; 4] = [0, 9_999, 10_000, 500_000]
+    let strength = strengths[random.below(4)]
+    let organisations: [i64; 4] = [0, 99_999, 100_000, 3_000_000]
+    let organisation = organisations[random.below(4)]
+    let route_first: Option<u32> = if random.below(3) == 0 { .Some(if combats.len() > 0 { combats[0].province } else { 7 }) } else { .None }
+    let no_retreat_defending = random.below(6) == 0
+    let no_retreat_attacking = random.below(6) == 0
+    content.units.unit_path.Army { location, owner, navy_country, orders_group, retreating, naval_transfer, exiled, exfiltrates, strength, organisation, route_first, combats, no_retreat_defending, no_retreat_attacking }
+}
+
+fn moves(mut out: std.bytes.Bytes, work: str, name: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let ground = read_ground("$work/map-$name.txt")?
+    let graph = content.units.unit_path.MoveGraph.new(ground.graph, ground.geometry)
+    let ids = ground.geometry.centroids.keys_cloned()
+    let land: Vec<u32> = []
+    let seas: Vec<u32> = []
+    for id in ids {
+        if ground.geometry.kind_flags(id) == Option.Some(1u8) { land.push(id) }
+        if ground.geometry.kind_flags(id) == Option.Some(0u8) { seas.push(id) }
+    }
+    let port: Map<u32, u32> = Map.new()
+    let harbours: Vec<u32> = []
+    ground.graph.edges.for_each { from, edges =>
+        if ground.geometry.kind_flags(from) == Option.Some(1u8) {
+            for edge in edges.view_of() {
+                if ground.geometry.kind_flags(edge.0) != Option.Some(0u8) { continue }
+                port.insert(from, edge.0)
+                harbours.push(from)
+                break
+            }
+        }
+    }
+    let random = Random { state: 0x5eed_0000_1111_2223 }
+    let places: Vec<u32> = []
+    for at in 0..ids.len() { if at % 37 == 0 { places.push(ids[at]) } }
+    places.push(0)
+    places.push(99_999)
+    for id in places { push_place(mut out, ground, graph, id) }
+    for turn in 0u64..60 {
+        let units: Vec<u64> = []
+        for at in 0u64..60 { units.push(at * 7 + 1) }
+        let world = World { seed: 1 + turn * 1_000_003, countries: ([3u32, 8, 20])[turn % 3], unknown: ([0u64, 0, 4000, 300, 25])[turn % 5], port: port.clone(), units }
+        push_rules(mut out, ground, world, turn)
+        push_reaches(mut out, ground, graph, world, turn, mut random, ids, land)
+        for _ in 0..40 { push_moves(mut out, ground, graph, world, turn, mut random, land, seas) }
+        push_ships(mut out, world, turn, mut random)
+    }
+    push_sea_ways(mut out, ground, port, harbours, ids, mut random)
+}
+
+fn push_place(mut out: std.bytes.Bytes, ground: Ground, graph: content.units.unit_path.MoveGraph, id: u32) {
+    let to: u32 = 5
+    if ground.graph.edges.get_view(id) is .Some(edges) { if edges.len() > 0 { to = edges[edges.len() - 1].0 } }
+    let is_land = try graph.selected_land(id)
+    let index = try graph.selected_neighbour_index(id, to)
+    let neighbour = try graph.selected_neighbour(id, to)
+    let shown_land = match is_land { .Ok(said) => yes(said), .Err(refusal) => refused(refusal.why) }
+    let shown_index = match index { .Ok(index) => if index is .Some(at) { "$at" } else { "-" }, .Err(refusal) => refused(refusal.why) }
+    let shown = match neighbour {
+        .Ok(found) => if found is .Some(found) { match found.through { .Ok(through) => some_u32(through), .Err(why) => refused(why) } } else { "-" }
+        .Err(refusal) => refused(refusal.why)
+    }
+    out.push_str("place $id | $shown_land | $shown_index | $shown\n")
+}
+fn push_rules(mut out: std.bytes.Bytes, ground: Ground, world: World, turn: u64) {
+    for at in 0..ground.graph.rules.len() {
+        for country in 1..=lesser(world.countries, 6) {
+            let own = try content.units.unit_path.relation(world, ground.graph.rules[at], country)
+            let common = try content.units.unit_path.selected.common_rule_relation(world, ground.graph.rules[at], country)
+            out.push_str("$turn rule $at $country | ${show_reason(own, true)} | ${show_reason(common, false)}\n")
+            out.push_str("$turn discloses $country | ${show(try content.units.unit_path.discloses(world, country, 1 + at.to_u32() % world.countries, at % 2 == 0))}\n")
+        }
+    }
+}
+fn push_reaches(mut out: std.bytes.Bytes, ground: Ground, graph: content.units.unit_path.MoveGraph, world: World, turn: u64, mut random: Random, ids: [u32], land: [u32]) {
+    let staying: Option<content.units.unit_path.Reachable> = .Some(graph.reachable(world, false))
+    let leaving: Option<content.units.unit_path.Reachable> = .Some(graph.reachable(world, true))
+    for _ in 0..6 {
+        let friendly = random.below(4) > 0
+        let anywhere = random.below(8) == 0
+        let army = if anywhere { make_army(mut random, ids, world, friendly) } else { make_army(mut random, land, world, friendly) }
+        let search = graph.search(army)
+        let answers = ""
+        for step in 0..40 {
+            let target = match random.below(4) {
+                0 => ids[random.below(ids.len())]
+                1 => army.location
+                2 => {
+                    let near: u32 = 3
+                    if ground.graph.edges.get_view(army.location) is .Some(edges) { near = edges[random.below(edges.len())].0 }
+                    near
+                }
+                _ => land[random.below(land.len())]
+            }
+            if step % 10 == 9 {
+                let more = random.below(400)
+                answers.push(" +${yes(graph.advance_by(world, army, mut search, more))}")
+            }
+            let avoid = random.below(3) == 0
+            let answer = if army.exfiltrates { try graph.army_reaches_resumed(world, army, target, avoid, mut search, mut leaving) } else { try graph.army_reaches_resumed(world, army, target, avoid, mut search, mut staying) }
+            answers.push(" ${show(answer)}")
+        }
+        out.push_str("$turn reach ${army.location} |$answers\n")
+    }
+}
+fn class_name(class: content.units.unit_path.CounterClass) -> str { match class { .Army => "Army", .Railway(handle) => "Railway($handle)", .TaskForce(handle) => "TaskForce($handle)" } }
+fn cursor_name(cursor: content.units.unit_path.selected.cursor.OrderCursor) -> str {
+    match cursor { .NoMove => "NoMove", .FriendlyMove => "FriendlyMove", .AttackMove => "AttackMove", .MoveToEnemyProvince => "MoveToEnemyProvince", .AddUnits => "AddUnits", .ChainMove => "ChainMove", .ChainMoveNaval => "ChainMoveNaval" }
+}
+fn push_moves(mut out: std.bytes.Bytes, ground: Ground, graph: content.units.unit_path.MoveGraph, world: World, turn: u64, mut random: Random, land: [u32], seas: [u32]) {
+    let friendly = random.below(4) > 0
+    let sea_unit = random.below(3) == 0
+    let army = if sea_unit { make_army(mut random, seas, world, friendly) } else { make_army(mut random, land, world, friendly) }
+    let class: content.units.unit_path.CounterClass = .Army
+    if sea_unit { class = .TaskForce(random.below(9)) } else if random.below(3) == 0 { class = .Railway(random.below(9)) }
+    let strategic = random.below(2) == 0
+    let local_option = random.below(2) == 0
+    let to = army.location
+    for _ in 0..random.below(14) { if ground.graph.edges.get_view(to) is .Some(edges) { if edges.len() > 0 { to = edges[random.below(edges.len())].0 } } }
+    let route = try graph.counter_route(world, army, army.location, to, content.units.unit_path.CounterRequest { class, strategic, local_option })
+    out.push_str("$turn route ${army.location} $to ${class_name(class)} | ${show_route(route)}\n")
+    let stop: Option<u32> = if random.below(3) == 0 { .Some(world.country(random.next())) } else { .None }
+    let sea = try graph.invasion_sea(world, army.location)
+    let landing = try graph.invasion_route(world, army, stop, army.location, to)
+    out.push_str("$turn landing ${army.location} $to | ${match sea { .Ok(sea) => some_u32(sea), .Err(refusal) => refused(refusal.why) }} | ${show_route(landing)}\n")
+    let is_gun = random.below(3) == 0
+    let handle = random.below(500)
+    let logical_owner_raw = raw(army.owner, random.next())
+    let counts: [u32; 5] = [0, 0, 1, 2, std.u32.MAX]
+    let combat_count = counts[random.below(5)]
+    let unit = content.units.unit_path.selected.CommonUnit { class: if is_gun { .RailwayGun } else { .Army }, handle, logical_owner_raw, combat_count, army }
+    let text = "before "
+    let moved = try content.units.unit_path.selected.selected_move_message(graph, world, unit, to, mut text, world, { mut text => walk(world, unit, to, mut text)? }, { mut text => sail(world, unit, to, mut text)? })
+    let path = try content.units.unit_path.selected.army_path(graph, world, unit, to)
+    let rails = try content.units.unit_path.selected.railway_path(graph, world, unit, to)
+    out.push_str("$turn selected ${army.location} $to | ${show(moved)} | ${one_line(text)} | ${show(path)} | ${show(rails)}\n")
+    for shift in [false, true] {
+        let viewer_raw = if random.below(2) == 0 { logical_owner_raw } else { 1 + random.below(world.countries.to_u64()).to_u32() }
+        let request = content.units.unit_path.selected.cursor.CursorRequest { viewer_raw, target: to, shift }
+        let cursor = if sea_unit && shift { try content.units.unit_path.selected.cursor.naval_cursor(graph, world, request, world) } else { try content.units.unit_path.selected.cursor.land_cursor(graph, world, request, unit, world) }
+        out.push_str("$turn pointer ${army.location} $to | ${match cursor { .Ok(cursor) => cursor_name(cursor), .Err(refusal) => refused(refusal.why) }}\n")
+    }
+}
+fn walk(world: World, unit: content.units.unit_path.selected.CommonUnit, to: u32, mut text: str) -> bool fails { content.Refused } {
+    text.push("<PATH>")
+    world.walks(unit, to)?
+}
+fn sail(world: World, unit: content.units.unit_path.selected.CommonUnit, to: u32, mut text: str) -> bool fails { content.Refused } {
+    text.push("<SHIPS>")
+    world.sails(unit, to)?
+}
+fn rust_reason(reason: content.units.unit_path.selected.transport.Reason) -> str {
+    match reason {
+        .NoTargetBase => "NoTargetBase"
+        .NoSourceBase => "NoSourceBase"
+        .DuringCombat => "DuringCombat"
+        .AlreadyActive => "AlreadyActive"
+        .NotEnough { available, required } => "NotEnough { available: $available, required: $required }"
+        .NoAccess => "NoAccess"
+        .NoSeaRoute => "NoSeaRoute"
+    }
+}
+fn unit_of(kind: u64, handle: u64) -> content.units.unit_path.selected.transport.Unit { if kind == 0 { .Army(handle) } else if kind == 1 { .RailwayGun(handle) } else { .Other } }
+fn push_ships(mut out: std.bytes.Bytes, world: World, turn: u64, mut random: Random) {
+    for at in 0u64..200 {
+        let ship = Ship { world, turn: at }
+        let answer = try content.units.unit_path.selected.transport.admit(unit_of(at % 3, at), at.to_u32() % 4, ship)
+        let shown = match answer { .Ok(answer) => match answer { .Allowed => "yes", .Rejected(reason) => "no ${rust_reason(reason)} ${reason.key()}" }, .Err(refusal) => refused(refusal.why) }
+        out.push_str("$turn ships $at | $shown\n")
+        let selection: Vec<content.units.unit_path.selected.transport.Unit> = []
+        for _ in 0..random.below(4) {
+            let handle = random.below(6)
+            selection.push(unit_of(random.below(3), handle))
+        }
+        let told = try content.units.unit_path.selected.transport.message(selection, at.to_u32() % 4, at % 2 == 0, ship, world)
+        let body: Vec<u8> = std.bytes.of_str(([ "", "text", "text\n" ])[at % 3])
+        if told is .Ok(outputs) {
+            content.units.unit_path.selected.transport.append_first(mut body, outputs)
+            content.units.unit_path.selected.transport.append_railway_second(mut body, outputs)
+        }
+        let shown = match told { .Ok(outputs) => "${one_line(std.text.from_utf8_lossy(outputs.primary))} / ${one_line(std.text.from_utf8_lossy(outputs.secondary))}", .Err(refusal) => refused(refusal.why) }
+        out.push_str("$turn message $at | $shown | ${one_line(std.text.from_utf8_lossy(body))}\n")
+    }
+}
+
+fn admits(turn: u64, rule: str) -> bool fails { content.Refused } {
+    let x = mixed(turn, 1, rule.len(), 0) % 9
+    if x == 0 { fail content.Refused { why: "$rule is unknown" } }
+    x % 2 == 0
+}
+fn push_sea_ways(mut out: std.bytes.Bytes, ground: Ground, port: Map<u32, u32>, harbours: [u32], ids: [u32], mut random: Random) {
+    let zone_of: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    ground.members.for_each { zone, provinces => for id in provinces.view_of() { zone_of.insert(id, zone) } }
+    let edges = content.units.naval_path.region_edges(ground.graph, ground.geometry, ground.members, zone_of)
+    edges.for_each { zone, ways =>
+        let all: Vec<str> = []
+        for way in ways.view_of() {
+            let rules: Vec<str> = []
+            for rule in way.rules { rules.push(some_text(rule)) }
+            all.push("${way.to} ${yes(way.unrestricted)} [${std.text.join(rules, ",")}]")
+        }
+        out.push_str("zone $zone | ${std.text.join(all, "; ")}\n")
+    }
+    let zones = ground.sea.to_vec_cloned()
+    for turn in 0u64..3_000 {
+        let from = zones[random.below(zones.len())]
+        let to = zones[random.below(zones.len())]
+        let answer = try content.units.naval_path.region_reaches(edges, ground.sea, from, to, { rule => admits(turn, rule)? })
+        out.push_str("zones $from $to | ${show(answer)}\n")
+    }
+    let ports: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    port.for_each { from, sea => ports.insert(from, sea) }
+    let distances = content.units.naval_path.Distances.new(ground.geometry, ports)
+    for _ in 0..120 {
+        let from = if random.below(4) == 0 { ids[random.below(ids.len())] } else { harbours[random.below(harbours.len())] }
+        let answers: Vec<str> = []
+        for _ in 0..60 {
+            let to = if random.below(3) == 0 { ids[random.below(ids.len())] } else { harbours[random.below(harbours.len())] }
+            let far = try distances.distance(ground.graph, ground.geometry, from, to)
+            answers.push(match far { .Ok(far) => "$far", .Err(refusal) => refused(refusal.why) })
+        }
+        out.push_str("far $from | ${std.text.join(answers, " ")}\n")
+    }
+}

@@ -1,0 +1,13 @@
+/// Our side of unit C5's comparison.
+Package {
+    name: "parity_c5"
+    entry: "parity_c5.main"
+    caps: [.Env, .Fs, .Stdio, .Scheduler]
+    deps: [
+        Dep { name: "content", caps: [.Fs, .Scheduler] }
+        Dep { name: "exe", caps: [.Fs, .Scheduler] }
+        Dep { name: "game" }
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "parity_c2", caps: [.Env, .Fs, .Stdio, .Scheduler] }
+    ]
+}

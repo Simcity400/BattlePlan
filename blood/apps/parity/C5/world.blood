@@ -1,0 +1,281 @@
+/// A made-up hour: every fact comes from the formula that `units.rs` has as well, and may be unknown.
+namespace parity_c5
+
+@overflow(wrap)
+fn mixed(seed: u64, kind: u64, a: u64, b: u64) -> u64 {
+    let x: u64 = seed ^ kind * 0x9e37_79b9_7f4a_7c15 ^ a * 0xbf58_476d_1ce4_e5b9 ^ b * 0x94d0_49bb_1331_11eb
+    x = (x ^ x >> 30) * 0xbf58_476d_1ce4_e5b9
+    x = (x ^ x >> 27) * 0x94d0_49bb_1331_11eb
+    x ^ x >> 31
+}
+
+struct World {
+    seed: u64
+    countries: u32
+    /// One fact of so many is unknown; 0 for none.
+    unknown: u64
+    port: Map<u32, u32>
+    units: Vec<u64>
+}
+fn World.fact(world: World, name: str, kind: u64, a: u64, b: u64) -> u64 fails { content.Refused } {
+    if world.unknown != 0 && mixed(world.seed ^ 77, kind, a, b) % world.unknown == 0 { fail content.Refused { why: "$name $a $b is unknown" } }
+    mixed(world.seed, kind, a, b)
+}
+/// True for `of` in 64.
+fn World.chance(world: World, name: str, kind: u64, a: u64, b: u64, of: u64) -> bool fails { content.Refused } { world.fact(name, kind, a, b)? % 64 < of }
+fn World.country(world: World, from: u64) -> u32 { 1 + (from % world.countries.to_u64()).to_u32() }
+fn lesser(a: u32, b: u32) -> u32 { if a < b { a } else { b } }
+fn greater(a: u32, b: u32) -> u32 { if a < b { b } else { a } }
+
+impl content.units.unit_path.MoveWorld for World {
+    fn path_friendly(world: World, owner: u32, target: u32) -> bool fails { content.Refused } { world.chance("friendly", 1, owner.to_u64(), target.to_u64(), 32)? }
+    fn at_war(world: World, a: u32, b: u32) -> bool fails { content.Refused } { a != b && world.chance("war", 2, lesser(a, b).to_u64(), greater(a, b).to_u64(), 8)? }
+    fn military_access(world: World, a: u32, b: u32) -> bool fails { content.Refused } { world.chance("access", 3, a.to_u64(), b.to_u64(), 40)? }
+    fn docking_rights(world: World, a: u32, b: u32) -> bool fails { content.Refused } { world.chance("docking", 4, a.to_u64(), b.to_u64(), 32)? }
+    fn subject_tie(world: World, a: u32, b: u32) -> bool fails { content.Refused } { world.chance("tie", 5, a.to_u64(), b.to_u64(), 16)? }
+    fn faction(world: World, country: u32) -> Option<u64> fails { content.Refused } {
+        let x = world.fact("faction", 6, country.to_u64(), 0)?
+        if x % 3 != 0 { .Some(x % 3) } else { .None }
+    }
+    fn overlord(world: World, country: u32) -> u32 fails { content.Refused } {
+        let x = world.fact("overlord", 7, country.to_u64(), 0)?
+        if x % 97 == 0 { country } else if x % 97 == 1 { 1 } else if country > 5 { country - 5 } else { 0 }
+    }
+    fn can_occupy_non_war(world: World, country: u32) -> bool fails { content.Refused } { world.chance("occupy", 8, country.to_u64(), 0, 32)? }
+    fn enemies(world: World, country: u32) -> Vec<u32> fails { content.Refused } {
+        let x = world.fact("enemies", 9, country.to_u64(), 0)?
+        let all: Vec<u32> = []
+        for at in 0..x % 4 { all.push(world.country(x >> (8 * at + 3))) }
+        all
+    }
+    fn controller(world: World, province: u32) -> u32 fails { content.Refused } { world.country(world.fact("controller", 10, (province / 60).to_u64(), 0)?) }
+    fn controller_raw_positive(world: World, province: u32) -> bool fails { content.Refused } { world.chance("controlled", 11, province.to_u64(), 0, 62)? }
+    fn state_owner(world: World, province: u32) -> u32 fails { content.Refused } { world.country(world.fact("owner", 12, (province / 60).to_u64(), 0)?) }
+    fn state_owner_raw_positive(world: World, province: u32) -> bool fails { content.Refused } { world.chance("owned", 13, province.to_u64(), 0, 62)? }
+    fn demilitarized(world: World, province: u32) -> bool fails { content.Refused } { world.chance("demilitarized", 14, province.to_u64(), 0, 1)? }
+    fn impassable(world: World, province: u32) -> bool fails { content.Refused } { world.chance("impassable", 15, province.to_u64(), 0, 1)? }
+    fn owner_area_missing(world: World, province: u32) -> bool fails { content.Refused } { world.chance("area", 16, province.to_u64(), 0, 1)? }
+    fn border_conflict(world: World, province: u32) -> bool fails { content.Refused } { world.chance("conflict", 17, province.to_u64(), 0, 2)? }
+    fn border_conflict_admits(world: World, province: u32, orders_group: u64) -> bool fails { content.Refused } { world.chance("admits", 18, province.to_u64(), orders_group, 32)? }
+    fn has_naval_base(world: World, province: u32) -> bool fails { content.Refused } { world.chance("base", 19, province.to_u64(), 0, 36)? }
+    fn naval_base_active(world: World, province: u32) -> bool fails { content.Refused } { world.chance("active", 20, province.to_u64(), 0, 52)? }
+    fn counter_rail_connected(world: World, from: u32, to: u32) -> bool fails { content.Refused } { world.chance("rail", 21, from.to_u64(), to.to_u64(), 60)? }
+    fn counter_railway_orders_group(world: World, handle: u64) -> u64 fails { content.Refused } { world.fact("group", 22, handle, 0)? % 5 }
+    fn counter_task_force_access(world: World, handle: u64, to: u32) -> bool fails { content.Refused } { world.chance("harbour", 23, handle, to.to_u64(), 60)? }
+    fn counter_task_force_submarine(world: World, handle: u64) -> bool fails { content.Refused } { world.chance("submarine", 24, handle, 0, 32)? }
+    fn counter_task_force_hostile_allows(world: World, handle: u64, to: u32) -> bool fails { content.Refused } { world.chance("hostile", 25, handle, to.to_u64(), 62)? }
+    fn port_sea(world: World, province: u32) -> u32 fails { content.Refused } {
+        let _ = world.fact("port", 26, province.to_u64(), 0)?
+        world.port.get_cloned(province) ?? 0
+    }
+    fn armies(world: World, province: u32) -> Vec<content.units.unit_path.Occupant> fails { content.Refused } {
+        let x = world.fact("armies", 27, province.to_u64(), 0)?
+        let all: Vec<content.units.unit_path.Occupant> = []
+        for at in 0..(x % 8).saturating_sub(5) {
+            let y = mixed(world.seed, 28, province.to_u64(), at)
+            all.push(content.units.unit_path.Occupant { owner: world.country(y), retreating: y >> 20 & 3 == 0, strength: (y >> 24 & 0xf_ffff).to_i64() - 100_000 })
+        }
+        all
+    }
+    fn land_combat(world: World, province: u32) -> bool fails { content.Refused } { world.chance("combat", 29, province.to_u64(), 0, 2)? }
+    fn strait_fleet(world: World, through: u32, owner: u32) -> content.units.unit_path.StraitFleet fails { content.Refused } {
+        match world.fact("fleet", 30, through.to_u64(), owner.to_u64())? % 5 { 0 => .Visible, 1 => .Unseen, _ => .None }
+    }
+    fn strategic_region(world: World, province: u32) -> Option<u32> { if mixed(world.seed, 31, province.to_u64(), 0) % 32 != 0 { .Some(province / 200) } else { .None } }
+    fn region_access(world: World, country: u32, area: u32) -> u8 fails { content.Refused } {
+        let modes: [u8; 8] = [0, 0, 0, 1, 2, 3, 0, 0]
+        modes[world.fact("zone", 32, country.to_u64(), area.to_u64())? % 8]
+    }
+    fn evaluate(world: World, triggers: [content.parser.Item], country: u32) -> bool fails { content.Refused } { world.chance("trigger", 33, triggers.len(), country.to_u64(), 24)? }
+    fn has_children(world: World, triggers: [content.parser.Item]) -> bool fails { content.Refused } {
+        let _ = world.fact("children", 34, triggers.len(), 0)?
+        triggers.len() > 0
+    }
+}
+
+/// A country as the game stores it: some numbers above 1000 stand for the same one.
+fn raw(country: u32, x: u64) -> u32 { if x % 4 == 0 { country + 1000 } else { country } }
+fn World.part(world: World, kind: u64, label: u32, value: u64) -> Result<u64, str> {
+    if world.unknown != 0 && mixed(world.seed, kind, label.to_u64(), 9) % (4 * world.unknown) == 0 { .Err("area part $kind of $label") } else { .Ok(value) }
+}
+fn as_u32(part: Result<u64, str>) -> Result<u32, str> { match part { .Ok(value) => .Ok(value.to_u32()), .Err(why) => .Err(why.clone()) } }
+fn as_i32(part: Result<u64, str>) -> Result<i32, str> { match part { .Ok(value) => .Ok(value.to_i32()), .Err(why) => .Err(why.clone()) } }
+
+impl content.units.unit_path.selected.CommonMoveWorld for World {
+    fn canonical_country(world: World, raw: u32) -> u32 fails { content.Refused } {
+        let _ = world.fact("canonical", 40, raw.to_u64(), 0)?
+        raw % 1000
+    }
+    fn actual_country_raw(world: World, country: u32) -> u32 fails { content.Refused } { raw(country, world.fact("actual", 41, country.to_u64(), 0)?) }
+    fn current_subject_access(world: World, receiver: u32, target: u32) -> bool fails { content.Refused } { world.chance("subject", 42, receiver.to_u64(), target.to_u64(), 16)? }
+    fn controller_raw(world: World, province: u32) -> u32 fails { content.Refused } {
+        let own = content.units.unit_path.MoveWorld.controller(world, province)?
+        raw(own, world.fact("controller raw", 43, province.to_u64(), 0)?)
+    }
+    fn state_owner_raw(world: World, province: u32) -> u32 fails { content.Refused } {
+        let x = world.fact("owner raw", 44, province.to_u64(), 0)?
+        if x % 31 == 0 { return 0 }
+        if x % 31 == 1 { return std.u32.MAX }
+        raw(content.units.unit_path.MoveWorld.state_owner(world, province)?, x >> 8)
+    }
+    fn province_state(world: World, province: u32) -> Option<u32> fails { content.Refused } { if world.fact("state", 45, province.to_u64(), 0)? % 16 != 0 { .Some(province / 10) } else { .None } }
+    fn controller_area_equal(world: World, from: u32, to: u32) -> bool fails { content.Refused } { world.chance("areas", 46, from.to_u64(), to.to_u64(), 16)? }
+    fn directed_war(world: World, receiver: u32, target: u32) -> bool fails { content.Refused } { receiver != target && world.chance("directed war", 47, receiver.to_u64(), target.to_u64(), 12)? }
+    fn owner_area_equal(world: World, from: u32, to: u32) -> bool fails { content.Refused } { world.chance("owner areas", 48, from.to_u64(), to.to_u64(), 32)? }
+    fn controller_area(world: World, province: u32) -> u32 fails { content.Refused } { (world.fact("controller area", 49, (province / 200).to_u64(), 0)? % 12).to_u32() }
+    fn area_node(world: World, label: u32) -> content.units.unit_path.selected.area.AreaNode fails { content.Refused } {
+        let x = world.fact("area node", 50, label.to_u64(), 0)?
+        let index = if x % 41 == 0 { std.u64.MAX } else if x % 41 == 1 { 50 } else { label.to_u64() }
+        let neighbors: Result<Vec<u32>, str> = .Ok([])
+        match world.part(54, label, x >> 12) {
+            .Ok(y) => {
+                let all: Vec<u32> = []
+                for at in 0..y % 5 { all.push((y >> (4 * at + 3)).to_u32() % 12) }
+                neighbors = .Ok(all)
+            }
+            .Err(why) => { neighbors = .Err(why.clone()) }
+        }
+        content.units.unit_path.selected.area.AreaNode { label, first_land_province: as_u32(world.part(51, label, x % 13_000)), nonsea_index: as_i32(world.part(52, label, index)), land_count: as_i32(world.part(53, label, x >> 8 & 7)), neighbors }
+    }
+    fn area_nonsea_count(world: World, label: u32) -> u32 fails { content.Refused } {
+        let _ = world.fact("nonsea", 55, label.to_u64(), 0)?
+        12
+    }
+    fn unit_exiled_raw(world: World, unit: content.units.unit_path.selected.CommonUnit) -> u8 fails { content.Refused } { if world.chance("exile", 56, unit.handle, 0, 16)? { 1 } else { 0 } }
+    fn railway_path_owner_admits(world: World, owner_raw: u32, controller_raw: u32, exiled: u8) -> bool fails { content.Refused } { world.chance("rail owner", 57, owner_raw.to_u64(), controller_raw.to_u64() * 2 + exiled.to_u64(), 56)? }
+    fn full_unit_combats(world: World, unit: content.units.unit_path.selected.CommonUnit) -> Vec<content.units.unit_path.selected.CommonCombat> fails { content.Refused } {
+        let x = world.fact("combats", 58, unit.handle, 0)?
+        let all: Vec<content.units.unit_path.selected.CommonCombat> = []
+        for at in 0..unit.combat_count.to_u64() + (if x % 23 == 0 { 1 } else { 0 }) { all.push(content.units.unit_path.selected.CommonCombat { combat: at, kind: (x >> 2 * at & 3).to_u8() }) }
+        all
+    }
+    fn combat_has_unit(world: World, combat: content.units.unit_path.selected.CommonCombat, unit: u64, attacking: bool) -> bool fails { content.Refused } { world.chance("combat unit", 59, combat.combat * 2 + (if attacking { 1 } else { 0 }), unit, 32)? }
+    fn combat_minimum_duration(world: World, combat: content.units.unit_path.selected.CommonCombat) -> bool fails { content.Refused } { world.chance("duration", 60, combat.combat, 0, 32)? }
+    fn unit_route_first(world: World, unit: content.units.unit_path.selected.CommonUnit) -> Option<u32> fails { content.Refused } {
+        let x = world.fact("route", 61, unit.handle, 0)?
+        if x % 3 != 0 { .Some((x >> 8).to_u32() % 13_000) } else { .None }
+    }
+    fn primary_path_combat(world: World, unit: content.units.unit_path.selected.CommonUnit, province: u32) -> bool fails { content.Refused } { world.chance("path combat", 62, unit.handle, province.to_u64(), 32)? }
+    fn province_units(world: World, province: u32) -> Vec<u64> fails { content.Refused } {
+        let x = world.fact("units", 63, province.to_u64(), 0)?
+        let from = (x >> 8) % 50
+        world.units[from..from + x % 4].to_vec()
+    }
+    fn army_occupant(world: World, handle: u64, province: u32) -> Option<content.units.unit_path.selected.NativeArmyOccupant> fails { content.Refused } {
+        let x = world.fact("occupant", 64, handle, province.to_u64())?
+        if x % 5 != 0 { .Some(content.units.unit_path.selected.NativeArmyOccupant { handle, logical_owner_raw: raw(world.country(x >> 8), x >> 40) }) } else { .None }
+    }
+    fn occupant_retreating(world: World, handle: u64) -> bool fails { content.Refused } { world.chance("retreating", 65, handle, 0, 16)? }
+    fn occupant_strength(world: World, handle: u64) -> i64 fails { content.Refused } { (world.fact("strength", 66, handle, 0)? % 200_000).to_i64() - 50_000 }
+    fn unit_orders_group(world: World, unit: content.units.unit_path.selected.CommonUnit) -> u64 fails { content.Refused } { world.fact("unit group", 67, unit.handle, 0)? % 5 }
+    fn ordered_enemy_raws(world: World, country: u32) -> Vec<u32> fails { content.Refused } {
+        let all: Vec<u32> = []
+        for enemy in content.units.unit_path.MoveWorld.enemies(world, country)? { all.push(raw(enemy, enemy.to_u64())) }
+        all
+    }
+    fn move_strength_threshold(world: World) -> i64 fails { content.Refused } {
+        let _ = world.fact("strength needed", 68, 0, 0)?
+        10_000
+    }
+    fn move_organisation_threshold(world: World) -> i64 fails { content.Refused } {
+        let _ = world.fact("organisation needed", 69, 0, 0)?
+        30_000
+    }
+    fn maximum_organisation(world: World, unit: content.units.unit_path.selected.CommonUnit) -> i64 fails { content.Refused } {
+        let all: [i64; 5] = [0, 6_000_000, -1, 1, std.i64.MIN]
+        all[world.fact("organisation", 70, unit.handle, 0)? % 5]
+    }
+    fn unit_exiled(world: World, unit: content.units.unit_path.selected.CommonUnit) -> bool fails { content.Refused } { world.chance("exile", 56, unit.handle, 0, 16)? }
+    fn unit_exfiltrates(world: World, unit: content.units.unit_path.selected.CommonUnit) -> bool fails { content.Refused } { world.chance("exfiltrates", 71, unit.handle, 0, 16)? }
+    fn unit_retreat_ban(world: World, unit: content.units.unit_path.selected.CommonUnit, attacking: bool) -> bool fails { content.Refused } { world.chance("ban", 72, unit.handle, if attacking { 1 } else { 0 }, 16)? }
+    fn railway_retreat_edge(world: World, source: u32, target: u32) -> bool fails { content.Refused } { world.chance("rail edge", 73, source.to_u64(), target.to_u64(), 58)? }
+    fn combat_attacker_at(world: World, combat: content.units.unit_path.selected.CommonCombat, target: u32) -> bool fails { content.Refused } { world.chance("attacker", 74, combat.combat, target.to_u64(), 16)? }
+    fn railway_cooldown(world: World, province: u32) -> Option<i32> fails { content.Refused } {
+        let x = world.fact("cooldown", 77, province.to_u64(), 0)?
+        if x % 4 == 0 { .Some((x >> 8 & 7).to_i32() - 2) } else { .None }
+    }
+    fn railway_accessible(world: World, province: u32) -> bool fails { content.Refused } { world.chance("rails", 78, province.to_u64(), 0, 40)? }
+}
+
+/// The ways over land and by sea of a selected unit, which `CommonMoveWorld` has in Rust.
+fn World.walks(world: World, unit: content.units.unit_path.selected.CommonUnit, target: u32) -> bool fails { content.Refused } { world.chance("path", 75, unit.handle, target.to_u64(), 32)? }
+fn World.sails(world: World, unit: content.units.unit_path.selected.CommonUnit, target: u32) -> bool fails { content.Refused } { world.chance("ships", 76, unit.handle, target.to_u64(), 32)? }
+
+impl content.units.unit_path.selected.CommonMoveText for World {
+    fn plain(texts: World, key: str) -> str fails { content.Refused } { "<$key>" }
+    fn state(texts: World, key: str, state: u32) -> str fails { content.Refused } { "<$key $state>" }
+    fn owner(texts: World, key: str, raw_owner: u32) -> str fails { content.Refused } { "<$key $raw_owner>" }
+    fn rule(texts: World, key: str, rule: content.map.adjacency_rules.AdjacencyRule) -> str fails { content.Refused } { "<$key ${rule.name}>" }
+    fn warning(texts: World, key: str, raw: i64) -> str fails { content.Refused } { "<$key $raw>" }
+    fn days(texts: World, key: str, days: i32) -> str fails { content.Refused } { "<$key $days>" }
+    fn transport_stock(texts: World, available: i32, required: i32) -> str fails { content.Refused } { "<$available of $required>" }
+    fn transport_risk(texts: World, risk: i64) -> str fails { content.Refused } {
+        let _ = texts.fact("risk text", 79, risk.to_u64(), 0)?
+        "<risk $risk\n\nmore>"
+    }
+    fn transport_description(texts: World, convoys: i32, icon: bool) -> str fails { content.Refused } { "<$convoys ${yes(icon)}>" }
+}
+impl content.units.unit_path.selected.cursor.CursorFacts for World {
+    fn queued_actions(facts: World, unit: content.units.unit_path.selected.CommonUnit) -> bool fails { content.Refused } { facts.chance("queued", 80, unit.handle, 0, 32)? }
+    fn route_end(facts: World, unit: content.units.unit_path.selected.CommonUnit, alternate: bool) -> Option<u32> fails { content.Refused } {
+        let x = facts.fact("route end", 81, unit.handle, if alternate { 1 } else { 0 })?
+        match x % 5 { 0 => .None, 1 => .Some(0), 2 => .Some(99_999), _ => .Some((x >> 8).to_u32() % 13_000) }
+    }
+    fn theatre_holds_area(facts: World, owner_raw: u32, area: u32) -> bool fails { content.Refused } { facts.chance("theatre", 82, owner_raw.to_u64(), area.to_u64(), 32)? }
+    fn truce(facts: World, receiver: u32, target: u32) -> bool fails { content.Refused } { facts.chance("truce", 83, receiver.to_u64(), target.to_u64(), 32)? }
+    fn roster_owner(facts: World, handle: u64, province: u32) -> u32 fails { content.Refused } {
+        let x = facts.fact("roster", 84, handle, province.to_u64())?
+        raw(facts.country(x), x >> 32)
+    }
+    fn state_provinces(facts: World, province: u32) -> Vec<u32> fails { content.Refused } {
+        let _ = facts.fact("provinces", 85, province.to_u64(), 0)?
+        let first = province / 10 * 10
+        [first, first + 1, first + 2, first + 3]
+    }
+    fn reveal_skip(facts: World, unit: content.units.unit_path.selected.CommonUnit) -> bool fails { content.Refused } { facts.chance("reveal", 86, unit.handle, 0, 32)? }
+    fn finds_path(facts: World, unit: content.units.unit_path.selected.CommonUnit, target: u32) -> bool fails { content.Refused } { facts.walks(unit, target)? }
+    fn finds_transport(facts: World, unit: content.units.unit_path.selected.CommonUnit, target: u32) -> bool fails { content.Refused } { facts.sails(unit, target)? }
+}
+
+struct Ship { world: view World, turn: u64 }
+/// The Rust side only says that a fact of these is unknown.
+fn known<T: std.Clone>(fact: Result<T, content.Refused>) -> T fails { content.Refused } { match fact { .Ok(value) => value.clone(), .Err(_) => fail content.Refused { why: "unknown" } } }
+fn Ship.chance(ship: Ship, kind: u64, of: u64) -> bool fails { content.Refused } { known(try ship.world.chance("s", kind, ship.turn, 0, of))? }
+fn Ship.fact(ship: Ship, kind: u64) -> u64 fails { content.Refused } { known(try ship.world.fact("s", kind, ship.turn, 0))? }
+impl content.units.unit_path.selected.transport.AdmissionInputs for Ship {
+    fn target_harbour(inputs: Ship) -> bool fails { content.Refused } { inputs.chance(90, 56)? }
+    fn source_land(inputs: Ship) -> bool fails { content.Refused } { inputs.chance(91, 48)? }
+    fn source_harbour(inputs: Ship) -> bool fails { content.Refused } { inputs.chance(92, 48)? }
+    fn coastal_special_template(inputs: Ship) -> bool fails { content.Refused } { inputs.chance(93, 32)? }
+    fn transfer(inputs: Ship) -> Option<content.units.unit_path.selected.transport.Transfer> fails { content.Refused } {
+        let x = inputs.fact(94)?
+        if x % 3 != 0 { return .None }
+        .Some(content.units.unit_path.selected.transport.Transfer { status: if x >> 8 & 15 == 0 { .Err("status") } else { .Ok(if x >> 12 & 3 == 0 { 1 } else { 0 }) }, source: if x >> 16 & 15 == 0 { .Err("source") } else { .Ok((x >> 20 & 3).to_u32()) } })
+    }
+    fn own_weight(inputs: Ship) -> i64 fails { content.Refused } { inputs.fact(95)?.to_i64() >> 44 }
+    fn available_convoys(inputs: Ship) -> i32 fails { content.Refused } { (inputs.fact(96)? % 12).to_i32() }
+    fn may_land(inputs: Ship) -> bool fails { content.Refused } { inputs.chance(97, 48)? }
+    fn sea_route(inputs: Ship) -> bool fails { content.Refused } { inputs.chance(98, 48)? }
+}
+fn number_of(unit: content.units.unit_path.selected.transport.Unit) -> u64 { match unit { .Army(handle) => handle, .RailwayGun(handle) => 1000 + handle, .Other => 5000 } }
+impl content.units.unit_path.selected.transport.MessageInputs for Ship {
+    fn target_base(inputs: Ship, target: u32) -> bool fails { content.Refused } { inputs.world.chance("message base", 100, target.to_u64(), inputs.turn, 60)? }
+    fn source(inputs: Ship, unit: content.units.unit_path.selected.transport.Unit) -> u32 fails { content.Refused } { (inputs.world.fact("message source", 101, number_of(unit), 0)? % 4).to_u32() }
+    fn same_area(inputs: Ship, source: u32, target: u32) -> bool fails { content.Refused } { inputs.world.chance("same area", 102, source.to_u64(), target.to_u64(), 32)? }
+    fn source_base(inputs: Ship, source: u32) -> bool fails { content.Refused } { inputs.world.chance("source base", 103, source.to_u64(), 0, 32)? }
+    fn admission(inputs: Ship, unit: content.units.unit_path.selected.transport.Unit, source: u32, target: u32) -> content.units.unit_path.selected.transport.Admission fails { content.Refused } {
+        let x = inputs.world.fact("admission", 104, number_of(unit), source.to_u64())?
+        if x % 4 == 0 { return .Allowed }
+        match (x >> 8) % 7 {
+            0 => .Rejected(.NoTargetBase)
+            1 => .Rejected(.NoSourceBase)
+            2 => .Rejected(.DuringCombat)
+            3 => .Rejected(.AlreadyActive)
+            4 => .Rejected(.NotEnough { available: 3, required: 9 })
+            5 => .Rejected(.NoAccess)
+            _ => .Rejected(.NoSeaRoute)
+        }
+    }
+    fn weight(inputs: Ship, unit: content.units.unit_path.selected.transport.Unit) -> i64 fails { content.Refused } { (inputs.world.fact("message weight", 105, number_of(unit), 0)? % 900_000).to_i64() - 100_000 }
+    fn risk(inputs: Ship, unit: content.units.unit_path.selected.transport.Unit, source: u32, target: u32, convoys: i32) -> i64 fails { content.Refused } { (inputs.world.fact("message risk", 106, source.to_u64(), target.to_u64())? % 5).to_i64() * convoys.to_i64() }
+}

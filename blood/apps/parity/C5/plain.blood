@@ -1,0 +1,165 @@
+/// What works on plain values: resources of a state, tokens, the list of aircraft.
+namespace parity_c5
+
+fn amount(mut random: Random) -> i64 {
+    let x = random.next().to_i64()
+    match random.below(8) { 0 => 0, 1 => x, 2 => -100_000, 3 => std.i64.MAX, 4 => x >> 32, _ => x >> 44 }
+}
+fn some_infrastructure(mut random: Random) -> Option<(i32, i64)> {
+    if random.below(3) == 0 { return .None }
+    let wide = random.next().to_i32()
+    let level = wide >> random.below(32).to_i32()
+    .Some((level, amount(mut random)))
+}
+fn unknown_building(building: u32, at: u64, grant: [Option<i64>]) -> Option<i64> fails { content.Refused } {
+    if building == 3 && at % 7 == 0 { fail content.Refused { why: "unknown" } }
+    grant[building.to_u64()]
+}
+fn push_state(mut out: std.bytes.Bytes, at: u64, mut random: Random) {
+    let stored: Option<[i64; 4]> = .None
+    if random.below(5) > 0 {
+        let values: [i64; 4] = [0, 0, 0, 0]
+        for place in 0u64..4 { values[place] = amount(mut random) }
+        stored = .Some(values)
+    }
+    let origin: Option<(Option<(i32, i64)>, bool)> = .None
+    if random.below(3) > 0 {
+        let infrastructure = some_infrastructure(mut random)
+        origin = .Some((infrastructure, random.below(2) == 0))
+    }
+    let template = amount(mut random)
+    let gate = random.below(2) == 0
+    let global = amount(mut random)
+    let first = amount(mut random)
+    let second = amount(mut random)
+    let bonuses: [i64; 2] = [first, second]
+    let grants = amount(mut random)
+    let operands = content.tables.state_resources.resource_operands(template, stored, gate, global, origin, bonuses, grants)
+    let total = content.tables.state_resources.state_resource_amount(operands)
+    let wanted = random.next().to_i32() >> 20
+    let infrastructure: Option<(i32, i64)> = if origin is .Some((own, _)) { own } else { .None }
+    out.push_str("$at state | ${content.tables.state_resources.base_amount(operands)} $total ${content.tables.state_resources.infrastructure_factor(infrastructure, first)}")
+    out.push_str(" | ${yes(content.tables.state_resources.resource_comparison(total, .Less, wanted))} ${yes(content.tables.state_resources.resource_comparison(total, .Greater, wanted))} ${yes(content.tables.state_resources.resource_comparison(total, .Equals, wanted))}\n")
+    let buildings: Vec<(u32, i16)> = []
+    for _ in 0..random.below(5) {
+        let building = random.below(4).to_u32()
+        let healthy = random.next().to_i16()
+        buildings.push((building, healthy >> random.below(14).to_i16()))
+    }
+    let overrides: Vec<content.tables.state_resources.Override> = []
+    for ordinal in 0..random.below(6) {
+        let building = random.below(4).to_u32()
+        let count = random.below(3).to_u32()
+        let resource = random.below(3).to_u32()
+        overrides.push(content.tables.state_resources.Override { ordinal: ordinal.to_u32(), building, count, resource, amount: amount(mut random) })
+    }
+    let one = amount(mut random)
+    let two = amount(mut random)
+    let grant: [Option<i64>; 4] = [.None, .Some(one), .Some(two), .Some(100_000)]
+    let answer = try content.tables.state_resources.building_grants_from(buildings, overrides, at.to_u32() % 3, { building => unknown_building(building, at, grant)? })
+    out.push_str("$at grants | ${match answer { .Ok(total) => "$total", .Err(refusal) => refused(refusal.why) }} | ${content.tables.fixed_round(total)}\n")
+}
+
+fn some_origin(mut random: Random) -> Option<content.aircraft.model.Origin> {
+    let x = random.below(6)
+    match x {
+        0 => .None
+        1 => .Some(.Game { dlc: .Some("Two") })
+        2 | 3 => .Some(.Game { dlc: .None })
+        _ => .Some(.Mod { id: "$x", name: "Mod ${random.below(2)}" })
+    }
+}
+fn show_origin(origin: content.aircraft.model.Origin) -> str { match origin { .Game { dlc } => "game ${some_text(dlc)}", .Mod { id, name } => "mod $id $name" } }
+fn pick(mut random: Random, words: [str]) -> str { words[random.below(words.len())].clone() }
+fn some_reference(mut random: Random, words: [str]) -> content.aircraft.model.Reference {
+    match random.below(5) {
+        0 => {
+            let bucket = pick(mut random, words)
+            let equipment = pick(mut random, words)
+            .Pool { bucket, equipment, file: pick(mut random, words) }
+        }
+        1 => {
+            let prefix: Option<str> = if random.below(2) == 0 { .Some(pick(mut random, words)) } else { .None }
+            .Ladder { key: pick(mut random, words), prefix }
+        }
+        2 => .Design { equipment: pick(mut random, words) }
+        3 => .CloneOf { of: pick(mut random, words) }
+        _ => .ClonedBy { by: pick(mut random, words) }
+    }
+}
+fn some_entries(mut random: Random, words: [str]) -> Vec<content.aircraft.model.AircraftEntry> {
+    let entries: Vec<content.aircraft.model.AircraftEntry> = []
+    for _ in 0..random.below(40) {
+        let references: Vec<content.aircraft.model.Reference> = []
+        for _ in 0..random.below(4) { references.push(some_reference(mut random, words)) }
+        let name = pick(mut random, words)
+        let titles: Vec<str> = []
+        for _ in 0..random.below(3) { titles.push(pick(mut random, words)) }
+        let variants: Vec<str> = []
+        for _ in 0..random.below(3) { variants.push(pick(mut random, words)) }
+        let refusal: Option<content.aircraft.model.Refusal> = .None
+        if random.below(3) == 0 {
+            let kind: content.aircraft.model.RefusalKind = match random.below(4) { 0 => .Unregistered, 1 => .Declaration, 2 => .NoGeometry, _ => .OutsideReplay }
+            refusal = .Some(content.aircraft.model.Refusal { kind, reason: "why" })
+        }
+        entries.push(content.aircraft.model.AircraftEntry { name, kind: .Entity, label: "", titles, variants, country: .None, references, refusal, origin: some_origin(mut random) })
+    }
+    entries
+}
+
+fn plain_values(mut out: std.bytes.Bytes, work: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let random = Random { state: 0x4242_4242_1357_2468 }
+    for at in 0u64..40_000 { push_state(mut out, at, mut random) }
+    let words: Vec<str> = []
+    for block in parity_c2.blocks("$work/spelled.bin")? { words.push(std.text.from_utf8_slice(block)?) }
+    for at in 0..words.len() { out.push_str("$at word | ${one_line(content.tables.fold_token(words[at]))} | ${one_line(content.aircraft.model.model_label(words[at]))}\n") }
+    for turn in 0..words.len().div_ceil(60) { push_turn(mut out, turn, words[turn * 60..std.num.min(turn * 60 + 60, words.len())], mut random) }
+}
+fn push_turn(mut out: std.bytes.Bytes, turn: u64, some: [str], mut random: Random) {
+    let keys = content.tables.table_access.TokenKeys.new(some)
+    let ambiguous: Vec<str> = []
+    for list in keys.ambiguous() { ambiguous.push(quoted_list(list)) }
+    out.push_str("$turn ambiguous | [${std.text.join(ambiguous, ", ")}]\n")
+    for word in some[..std.num.min(20, some.len())] {
+        for spelling in [word.clone(), game.text.upper(word), "${word}x"] {
+            let found = try keys.resolve(spelling)
+            let resolved = match found { .Ok(key) => if key is .Some(key) { one_line(key) } else { "-" }, .Err(refusal) => refused(refusal.why) }
+            out.push_str("$turn key | ${quoted_list(keys.keys(spelling))} | $resolved\n")
+        }
+    }
+    let stack_key: [u8; 32] = [7; 32]
+    let version = content.aircraft.model.PresentationVersion { recording_revision: "r", content_stack_key: stack_key, visual_mods: [], visual_revision: "v", language: "english" }
+    let available: Vec<content.aircraft.model.Origin> = []
+    for _ in 0..random.below(6) { if some_origin(mut random) is .Some(origin) { available.push(origin) } }
+    let entries = some_entries(mut random, some)
+    let index = content.aircraft.model.CatalogueIndex.new(version, entries, available, ["b", "a", "b"])
+    let origins: Vec<str> = []
+    for origin in index.origins() { origins.push(show_origin(origin)) }
+    out.push_str("$turn listed | ${index.len()} | ${std.text.join(origins, ", ")} | ${quoted_list(index.warnings())}\n")
+    for at in 0..index.len() {
+        let entry = index.entry(at)
+        let source = "-"
+        if entry.origin is .Some(origin) {
+            let (name, more) = origin.source_text()
+            source = "${show_origin(origin)} (${game.text.quoted(name)}, ${if more is .Some(more) { "Some(${game.text.quoted(more)})" } else { "None" }})"
+        }
+        out.push_str("$turn entry | ${one_line(entry.name)} | ${quoted_list(entry.also_titles())} | ${some_text(content.aircraft.model.country_tag(entry.references))} | $source\n")
+    }
+    for _ in 0..12 {
+        let query = if random.below(3) == 0 { "" } else { pick(mut random, some) }
+        let first = random.below(8).to_u32()
+        let count = random.below(6).to_u32()
+        let origin: Option<content.aircraft.model.OriginFilter> = match random.below(7) { 0 => .Some(.Game), 1 => .Some(.Modded), 2 => .Some(.Mod("4")), 3 => .Some(.Unknown), _ => .None }
+        let page = try index.page(content.aircraft.model.CatalogueQuery { query, first, count, origin })
+        out.push_str("$turn page | ${match page { .Ok(page) => show_page(page), .Err(refusal) => refused(refusal.why) }}\n")
+    }
+}
+fn show_page(page: content.aircraft.model.CataloguePage) -> str {
+    let names: Vec<str> = []
+    for entry in page.entries { names.push(one_line(entry.name)) }
+    let refusals: Vec<str> = []
+    for refusal in page.refusals { refusals.push("(${game.text.quoted(refusal.label)}, ${refusal.count})") }
+    let origins: Vec<str> = []
+    for origin in page.origins { origins.push("${show_origin(origin.origin)} ${origin.count}") }
+    "${page.matching} ${page.found} ${page.flyable} ${page.first} ${page.refused_count()} | ${std.text.join(names, "/")} | [${std.text.join(refusals, ", ")}] | ${std.text.join(origins, "/")}"
+}

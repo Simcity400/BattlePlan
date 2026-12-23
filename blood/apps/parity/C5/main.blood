@@ -1,0 +1,68 @@
+/// Writes our answers for unit C5 in the words of `oracle.rs`: the same inputs, the same line for each.
+namespace parity_c5
+
+/// usage: KIND WORK GAME OUT STACK NAMES
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 6 {
+        std.sys.Stdio.eprintln("usage: KIND WORK GAME OUT STACK NAMES")
+        return 2
+    }
+    let work = args[1].clone()
+    try {
+        let out = std.bytes.Bytes.new()
+        match args[0] {
+            "settings" => settings(mut out, parity_c2.vocabulary("${args[5]}/tables.txt")?, work, args[2])?
+            "documents" => documents(mut out, work)?
+            "pure" => plain_values(mut out, work)?
+            "moves" => moves(mut out, work, args[4])?
+            _ => {
+                std.sys.Stdio.eprintln("no comparison called ${args[0]}")
+                return 2
+            }
+        }
+        std.sys.Fs.write(args[3], std.bytes.Bytes.into_vec(move out))?
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("cannot read or write $path")
+            return 1
+        }
+        std.Malformed {} => {
+            std.sys.Stdio.eprintln("a list is not text")
+            return 1
+        }
+    }
+    0
+}
+
+/// The numbers of the oracle's own generator.
+struct Random { state: u64 }
+@overflow(wrap)
+fn Random.next(mut random: Random) -> u64 {
+    random.state = random.state ^ random.state << 13
+    random.state = random.state ^ random.state >> 7
+    random.state = random.state ^ random.state << 17
+    random.state * 0x2545_f491_4f6c_dd1d
+}
+fn Random.below(mut random: Random, n: u64) -> u64 { random.next() % n }
+
+fn yes(flag: bool) -> str { if flag { "true" } else { "false" } }
+fn one_line(text: str) -> str { parity_c2.one_line(text) }
+fn some_bool(value: Option<bool>) -> str { if value is .Some(value) { yes(value) } else { "-" } }
+fn some_i32(value: Option<i32>) -> str { if value is .Some(value) { "$value" } else { "-" } }
+fn some_u32(value: Option<u32>) -> str { if value is .Some(value) { "$value" } else { "-" } }
+fn some_text(value: Option<str>) -> str { if value is .Some(value) { value.clone() } else { "-" } }
+fn bits(value: f32) -> str { "${value.to_bits()}" }
+fn some_bits(value: Option<f32>) -> str { if value is .Some(value) { bits(value) } else { "-" } }
+fn refused(why: str) -> str { "!${one_line(why)}" }
+fn numbers(list: [u32]) -> str {
+    let all: Vec<str> = []
+    for one in list { all.push("$one") }
+    std.text.join(all, " ")
+}
+/// `{:?}` of a list of texts.
+fn quoted_list(texts: [str]) -> str {
+    let all: Vec<str> = []
+    for text in texts { all.push(game.text.quoted(text)) }
+    "[${std.text.join(all, ", ")}]"
+}

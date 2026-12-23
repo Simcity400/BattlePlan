@@ -1,0 +1,149 @@
+/// The game's settings.txt and pdx_settings.txt, its keys, and the map's saved settings.
+namespace parity_c5
+
+type Desktops = Vec<Result<content.settings.Desktop, str>>
+
+fn desktop(x: u32, y: u32, dpi: u32) -> Result<content.settings.Desktop, str> { .Ok(content.settings.Desktop { physical: [x, y], dpi: .Ok(dpi) }) }
+fn all_desktops() -> Vec<Vec<Result<content.settings.Desktop, str>>> {
+    [
+        []
+        [desktop(3840, 2160, 144)]
+        [desktop(1920, 1080, 96), desktop(2560, 1440, 120)]
+        [.Err("a monitor without a mode"), desktop(1280, 720, 96)]
+        [.Ok(content.settings.Desktop { physical: [1366, 768], dpi: .Err("no scale") }), desktop(5120, 1440, 97)]
+        [desktop(0, 1, 0), .Err("second"), desktop(800, 600, 480)]
+    ]
+}
+fn pair(value: [u32; 2]) -> str { "${value[0]}x${value[1]}" }
+fn some_pair(value: Option<[u32; 2]>) -> str { if value is .Some(value) { pair(value) } else { "-" } }
+fn some_point(value: Option<i32>) -> str { if value is .Some(value) { "Some($value)" } else { "None" } }
+
+fn show_keys(keys: content.settings.SettingsKeys) -> str {
+    let out = "${yes(keys.is_absent())} "
+    for name in ["language", "autosave", "hide_daynight_cycle", "counter_color_mode", "master_volume", "camera_tilt", "corner_scrolling", "graphics", "unknown_block", "force_pow2_textures"] {
+        let path: [str; 1] = [name]
+        let text = if keys.string_at(path) is .Some(text) { one_line(std.text.from_utf8_lossy(text)) } else { "-" }
+        out.push("${yes(keys.has(path))} ${some_bool(keys.bool_at(path))} ${some_i32(keys.i32_at(path))} ${some_bits(keys.f32_or_constructed(path, 7.5f32))} ${some_bool(keys.bool_or_constructed(path, true))} $text / ")
+    }
+    for names in [("graphics", "size"), ("graphics", "min_gui"), ("graphics", "gui_scale"), ("maprenderingoptions", "texture_quality")] {
+        let path: [str; 2] = [names.0, names.1]
+        let read = try keys.point_at(path)
+        let point = match read { .Ok(point) => "[${some_point(point[0])}, ${some_point(point[1])}]", .Err(refusal) => refused(refusal.why) }
+        out.push("${some_i32(keys.i32_at(path))} ${some_bits(keys.f32_or_constructed(path, 7.5f32))} $point / ")
+    }
+    let language = if keys.language() is .Some(language) { one_line(language) } else { "-" }
+    out.push("${yes(keys.force_pow2_textures())} ${yes(keys.texture_decode().force_pow2_textures)} $language")
+    out
+}
+fn show_display(display: content.settings.Display, desktops: Vec<Vec<Result<content.settings.Desktop, str>>>) -> str {
+    let clamps: Vec<str> = []
+    for clamp in display.clamps { clamps.push("${some_bits(clamp.gui_scale)} ${some_pair(clamp.size)} ${yes(clamp.borderless)}") }
+    let size = if display.size is .Some(size) { "${size[0]}x${size[1]}" } else { "-" }
+    let mode = match display.mode { .Fullscreen => "Fullscreen", .Windowed => "Windowed", .Borderless => "Borderless" }
+    let out = "[${std.text.join(clamps, ", ")}] $size ${pair(display.min_gui)} $mode ${display.display_index}"
+    for set in desktops {
+        let window = if display.window(set) is .Some((own, window)) { "${pair(own.physical)} ${match window { .Fullscreen => "Fullscreen", .Borderless => "Borderless", .Plain => "Plain" }}" } else { "-" }
+        let scaled = try display.screen_scale_result(set)
+        let scale = match scaled { .Ok(scale) => bits(scale), .Err(refusal) => refused(refusal.why) }
+        out.push(" | $window ${some_pair(display.frame(set))} ${some_bits(display.stretch(set))} $scale")
+        if set.len() > 0 && set[0] is .Ok(first) { out.push(" ${bits(display.effective_gui_scale(first))}") } else {}
+    }
+    for one in [([0u32, 0], 1.0f32), ([1920, 1080], 1.3f32), ([1024, 4096], 0.7f32), ([2560, 600], 0.0f32)] { out.push(" ${bits(display.interface_to_frame(one.0, one.1))}") }
+    out
+}
+fn show_audio(audio: content.settings.map_display.MapAudio) -> str {
+    "${bits(audio.master)} ${bits(audio.ambient)} ${bits(audio.units)} ${bits(audio.combat)} ${bits(audio.interface)} ${bits(audio.voice)} ${bits(audio.music)} ${bits(audio.gain(audio.units))}"
+}
+
+fn settings(mut out: std.bytes.Bytes, vocabulary: content.script.Vocabulary, work: str, game: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let .Ok(words) = vocabulary.keywords else { return }
+    let blocks = parity_c2.blocks("$work/settings.bin")?
+    let desktops = all_desktops()
+    for at in 0..blocks.len() / 3 {
+        let user = "$work/users/$at"
+        let keys = content.settings.SettingsKeys.read(words, blocks[at * 3 + 1])
+        let (options, unread) = content.settings.MapOptions.read(keys)
+        out.push_str("$at keys | ${show_keys(keys)}\n")
+        out.push_str("$at options | ${yes(options.day_night)} ${yes(options.allied_plans)} ${yes(options.country_counter_colours)} ${yes(options.nato_counters)} | ${one_line(std.text.join(unread, "; "))}\n")
+        out.push_str("$at audio | ${show_audio(content.settings.map_settings.game_audio(keys))} | ${bits(content.settings.map_settings.game_dev_master(keys))}\n")
+        let display = try content.settings.read_display(words, user)
+        out.push_str("$at display | ${match display { .Ok(display) => show_display(display, desktops), .Err(failure) => refused(failure.why) }}\n")
+        let file = try content.settings.read_keys(words, user)
+        out.push_str("$at file | ${match file { .Ok(keys) => show_keys(keys), .Err(failure) => refused(failure.why) }}\n")
+        let own = try content.settings.map_settings.read_game(words, user)
+        out.push_str("$at game | ${match own { .Ok(own) => "${std.json.encode(own.graphics)} ${std.json.encode(own.audio)}", .Err(failure) => refused(failure.why) }}\n")
+        if at % 25 == 0 {
+            let binds = try content.settings.keybinds.read_keybinds(game, user)
+            out.push_str("$at binds | ${match binds { .Ok(binds) => "${binds.named.len()} ${one_line(std.text.join(binds.notices, "; "))}", .Err(refusal) => refused(refusal.why) }}\n")
+        }
+    }
+    let binds = content.settings.keybinds.read_keybinds(game, "$work/users/0") catch { content.Refused { why } => {
+        out.push_str(refused(why))
+        return
+    } }
+    binds.named.for_each { name, bind => out.push_str("bind $name ${bind.file} ${quoted_list(bind.keys)}\n") }
+}
+
+fn show_part(flags: [bool]) -> str {
+    let out = ""
+    for flag in flags { out.push(if flag { "1" } else { "0" }) }
+    out
+}
+fn show_parts(map: content.settings.map_display.MapGraphics) -> str {
+    let own: [bool; 11] = [map.land_borders(), map.sea_borders(), map.demilitarized_zones(), map.strait_crossings(), map.rails(), map.railway_bridges(), map.supply_trains(), map.unit_figures(), map.aircraft(), map.plan_labels(), map.counter(map.land_counters)]
+    let missions: [bool; 8] = [map.air_mission(.Patrol), map.air_mission(.Reconnaissance), map.air_mission(.Support), map.air_mission(.Bombing), map.air_mission(.Combat), map.air_mission(.Kamikaze), map.air_mission(.Supply), map.air_mission(.Missile)]
+    let plans: [bool; 7] = [map.plan(.Front), map.plan(.Offensive), map.plan(.Movement), map.plan(.Invasion), map.plan(.Paradrop), map.plan(.Raid), map.plan(.TradeRoute)]
+    let texts: [bool; 7] = [map.map_text(.FakeDivisions), map.map_text(.RailwayGuns), map.map_text(.Bombardments), map.map_text(.Generals), map.map_text(.Paradrops), map.map_text(.Resistance), map.map_text(.Buildings)]
+    "${show_part(own)}${show_part(missions)}${show_part(plans)}${show_part(texts)}"
+}
+
+/// Of a file that is no right JSON only that it is refused.
+fn told(why: str) -> str { if why.contains(" at byte ") || why.contains("these are not map settings") { "!?" } else { "!$why" } }
+fn told_failure(answer: Result<content.settings.map_settings.Change, content.Failure>) -> str { match answer { .Ok(_) => "ok", .Err(failure) => told(failure.why) } }
+
+fn documents(mut out: std.bytes.Bytes, work: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let keys = ["$$global", "00ff", "00ff/widget/a", "00ff/widget/b/widget/c", "abcd", "abcd/widget/a"]
+    let texts = parity_c2.blocks("$work/saved.bin")?
+    for at in 0..texts.len() {
+        let file: Vec<u8> = texts[at].clone()
+        let store = content.settings.map_settings.Store.open("FILE", .Some(file.clone()), content.settings.map_settings.Game.constructed())
+        let checked = try store.check()
+        out.push_str("$at open | ${match checked { .Ok(_) => "ok", .Err(refusal) => told(refusal.why) }}\n")
+        for key in keys {
+            let shown = store.get(key)
+            out.push_str("$at get $key | ${std.json.encode(shown)} | ${show_parts(shown.graphics)}\n")
+        }
+        let key = keys[at % 6]
+        for setting in [content.settings.protocol.MapSetting.DayNight, content.settings.protocol.MapSetting.AlliedPlans, content.settings.protocol.MapSetting.Fog] {
+            let turned = try store.flipped(key, setting)
+            out.push_str("$at flipped | ${match turned { .Ok(settings) => std.json.encode(settings), .Err(refusal) => refused(refusal.why) }}\n")
+        }
+        let change = try store.flip("FILE", .Some(file.clone()), key, if at % 2 == 0 { .DayNight } else { .AlliedPlans })
+        let answer = told_failure(change)
+        if move change is .Ok(change) {
+            file = change.bytes.clone()
+            store.applied(change)
+        }
+        out.push_str("$at flip | $answer | ${store.generation()} ${one_line(std.text.from_utf8_lossy(file))}\n")
+        let settings = content.settings.map_display.CampaignMapSettings.default()
+        settings.graphics.samples = .Some([1u32, 2, 3, 8][at % 4])
+        let saved = try store.change("FILE", .Some(file.clone()), "abcd", settings)
+        let last = told_failure(saved)
+        if move saved is .Ok(change) {
+            file = change.bytes.clone()
+            store.applied(change)
+        }
+        out.push_str("$at save | $last | ${store.generation()} ${one_line(std.text.from_utf8_lossy(file))}\n")
+    }
+    let messages = parity_c2.blocks("$work/messages.bin")?
+    for at in 0..messages.len() {
+        let text = std.text.from_utf8_slice(messages[at])?
+        out.push_str("$at message | ${again<content.settings.protocol.ObservedCountry>(text)} | ${again<content.settings.protocol.FlyAircraftStatus>(text)} | ${again<content.settings.protocol.MapOptions>(text)}")
+        out.push_str(" | ${again<content.settings.protocol.MapModeChoice>(text)} | ${again<content.settings.protocol.MapToggle>(text)} | ${again<content.settings.protocol.CameraMode>(text)}\n")
+    }
+    out.push_str("default | ${std.json.encode(content.settings.protocol.MapOptions.default())}\n")
+}
+fn again<T: std.Json>(text: str) -> str {
+    let read = try std.json.decode<T>(text)
+    match read { .Ok(value) => std.json.encode(value), .Err(_) => "!" }
+}
