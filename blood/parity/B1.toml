@@ -1,0 +1,62 @@
+unit = "B1"
+covers = ["pkg/game", "pkg/sys/process", "pkg/sys/heap"]
+build = "python tools/cargo.py --local build --release -p game-model -p game-air -p game-land -p game-fuel -p map-keys -p weather-period -p timeline -p playback-clock -p unheld -p platform -p engine-reference-values"
+rust = "python blood/apps/parity/B1/reference.py OUT"
+blood = "python tools/blood.py run parity.b1.main -- OUT"
+compare = "python blood/apps/parity/B1/compare.py OUT"
+inputs = "every number is drawn by the Rust side and lies in OUT/PART.draws"
+
+[[case]]
+kind = "vectors"
+part = "time"
+what = "every hour of 1936 to 1950 as text and back, spans, playback clocks, weather periods; 187,522 lines"
+
+[[case]]
+kind = "vectors"
+part = "values"
+what = "all of game.values: fixed-point sums and texts, names, modifiers, movement, raids, railways, keys, fixed words, lists of the game's numbers, what a recording does not hold; 61,734 lines"
+
+[[case]]
+kind = "vectors"
+part = "land"
+what = "acclimatization; 8,000 lines"
+
+[[case]]
+kind = "vectors"
+part = "fuel"
+what = "wings, capacity, daily demand; 8,000 lines"
+
+[[case]]
+kind = "vectors"
+part = "air"
+what = "superiority, coalitions, assignments and whole made-up skies; 87,089 lines"
+
+[[case]]
+kind = "vectors"
+part = "model"
+what = "commanders, focuses, factions, elections, decisions, production, research, resources, losses, small models; 161,311 lines"
+
+[[case]]
+kind = "vectors"
+part = "battles"
+what = "battle links whole and damaged, land and naval battles by the hour; 211,506 lines"
+
+[[case]]
+kind = "vectors"
+part = "wars"
+what = "wars, sides, starts, ends, capitulations, casualties; 277,488 lines"
+
+[[case]]
+kind = "vectors"
+part = "peace"
+what = "peace deals, their moves, tallies and what they can't say; 103,314 lines"
+
+[[case]]
+kind = "vectors"
+part = "folders"
+what = "the app's folders from 13 forms of path; 132 lines on Windows, 133 on Linux with Rust's folder code built for Linux"
+
+[[allowed]]
+where = "game.model.naval_battle: fleet names and reasons with letters beyond ASCII"
+why = "naval_battle.rs escape_field writes each byte of a letter as a letter of its own, so the Rust app shows such names broken. We keep the letters. No case shows it, because the drawn names are ASCII; a test of game.model does."
+approved = false

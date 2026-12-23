@@ -1,9 +1,10 @@
 //! Made-up pieces of game memory, some of them damaged, and what the Rust readers answer for them.
-//! usage: vectors CASES ANSWERS COUNT
+//! usage: vectors CASES ANSWERS COUNT        made-up memory
+//!        vectors deploy MEMORY ANSWER       the DLC and mods of a real game, in the memory that traced.py wrote
 use engine_dlc::cdlc_manager as dlc;
 use engine_native_memory::{
     Memory, capture_text::{Owned, Value}, cpdx_array::{self, Array},
-    memory::{Gathered, RecordField, RecordLayout, SliceMemory, gather_records, packed_fields, packed_map, packed_stride},
+    memory::{Gathered, RecordField, RecordLayout, SliceMemory, gather_records, packed_fields, packed_map, packed_stride, postern_fields},
     msvc_string::{self, Descriptor, Literal, Text}, msvc_tree_node, pdx_robin_hood_table as table, read,
     read_plan::{Control, Hint, Outcome as End, PreparedPlan, Read},
     walk::{self, Buffer, Outcome},
@@ -236,6 +237,20 @@ fn rows(r: &mut Random, c: &mut Cases) {
     c.put(6, &w, &pointers.iter().map(|p| *p as u64).collect::<Vec<_>>(), &[], s);
 }
 
+/// What the readers of the DLC, the mods and the mounts answer, or nothing when it does not fit the space given here.
+fn deployment(w: &impl Memory) -> Option<String> {
+    let mut b: (Vec<Owned>, Vec<Owned>, Vec<dlc::Entry<Owned, Owned>>, Vec<dlc::Entry<Owned, Owned>>) = Default::default();
+    b.0.resize(200, Default::default()); b.1.resize(200, Default::default()); b.2.resize(200, Default::default()); b.3.resize(200, Default::default());
+    let o = dlc::prepare(w, 0, dlc::Buffers { dlc_filter_strings: &mut b.0, requested_mods: &mut b.1, dlcs: &mut b.2, mods: &mut b.3 });
+    if [o.dlc_filter_strings, o.requested_mods, o.dlcs, o.mods].iter().any(|o| matches!(o, Outcome::Truncated { .. })) { return None }
+    let show = |o: Outcome, rows: String| match o { Outcome::Unavailable { reason } => format!("!{reason} "), Outcome::Rows { len } => format!("{len}[{rows}] "), _ => unreachable!() };
+    let strings = |v: &[Owned], o: Outcome| v[..o.len()].iter().map(|t| hex(t.as_bytes()) + ",").collect::<String>();
+    let entries = |v: &[dlc::Entry<Owned, Owned>], o: Outcome| v[..o.len()].iter().map(|e| format!("{}:{}:{},", hex(e.name.as_bytes()), hex(e.descriptor.as_bytes()), e.reported_active)).collect::<String>();
+    let mut s = show(o.dlc_filter_strings, strings(&b.0, o.dlc_filter_strings)) + &show(o.requested_mods, strings(&b.1, o.requested_mods)) + &show(o.dlcs, entries(&b.2, o.dlcs)) + &show(o.mods, entries(&b.3, o.mods));
+    let mut m = vec![Owned::default(); 200]; let o = dlc::observe_search_path_owned(w, 0, &mut m, true); if matches!(o, Outcome::Truncated { .. }) { return None }
+    s += &show(o, strings(&m, o));
+    Some(s)
+}
 fn deployments(r: &mut Random, c: &mut Cases) {
     let mut w = World { bytes: vec![], globals: vec![] }; let manager = w.room(0x100);
     let name = |r: &mut Random, i: u64| match r.below(4) { 0 => format!("mod/ugc_{i}.mod"), 1 => format!("dlc/dlc{i:03}_a_rather_long_name/dlc{i:03}.dlc"), _ => format!("mod/m{i}.mod") }.into_bytes();
@@ -252,17 +267,7 @@ fn deployments(r: &mut Random, c: &mut Cases) {
     let list = w.room(mounts.len() * 8 + 8); for (i, m) in mounts.iter().enumerate() { let at = w.room(m.len() + 1); w.bytes[at..at + m.len()].copy_from_slice(m); w.u64(list + i * 8, (BASE + at) as u64) }
     w.damage(r, 0);
     w.globals = vec![(dlc::SINGLETON_RVA.0, if r.one_in(20) { 0 } else { (BASE + manager) as u64 }), (dlc::SEARCH_PATH_RVA.0, if r.one_in(20) { 0 } else { (BASE + list) as u64 })];
-    let mut b: (Vec<Owned>, Vec<Owned>, Vec<dlc::Entry<Owned, Owned>>, Vec<dlc::Entry<Owned, Owned>>) = Default::default();
-    b.0.resize(200, Default::default()); b.1.resize(200, Default::default()); b.2.resize(200, Default::default()); b.3.resize(200, Default::default());
-    let o = dlc::prepare(&w, 0, dlc::Buffers { dlc_filter_strings: &mut b.0, requested_mods: &mut b.1, dlcs: &mut b.2, mods: &mut b.3 });
-    if [o.dlc_filter_strings, o.requested_mods, o.dlcs, o.mods].iter().any(|o| matches!(o, Outcome::Truncated { .. })) { return }
-    let show = |o: Outcome, rows: String| match o { Outcome::Unavailable { reason } => format!("!{reason} "), Outcome::Rows { len } => format!("{len}[{rows}] "), _ => unreachable!() };
-    let strings = |v: &[Owned], o: Outcome| v[..o.len()].iter().map(|t| hex(t.as_bytes()) + ",").collect::<String>();
-    let entries = |v: &[dlc::Entry<Owned, Owned>], o: Outcome| v[..o.len()].iter().map(|e| format!("{}:{}:{},", hex(e.name.as_bytes()), hex(e.descriptor.as_bytes()), e.reported_active)).collect::<String>();
-    let mut s = show(o.dlc_filter_strings, strings(&b.0, o.dlc_filter_strings)) + &show(o.requested_mods, strings(&b.1, o.requested_mods)) + &show(o.dlcs, entries(&b.2, o.dlcs)) + &show(o.mods, entries(&b.3, o.mods));
-    let mut m = vec![Owned::default(); 200]; let o = dlc::observe_search_path_owned(&w, 0, &mut m, true); if matches!(o, Outcome::Truncated { .. }) { return }
-    s += &show(o, strings(&m, o));
-    c.put(7, &w, &[], &[], s);
+    if let Some(s) = deployment(&w) { c.put(7, &w, &[], &[], s) }
 }
 
 fn notations(r: &mut Random, c: &mut Cases) {
@@ -270,16 +275,60 @@ fn notations(r: &mut Random, c: &mut Cases) {
     let path: String = (0..r.below(7)).map(|_| PARTS[r.below(22) as usize]).collect();
     c.put(8, &World { bytes: vec![], globals: vec![] }, &[], &[path.as_bytes()], dlc::mount_notation(&path).map_or("none".into(), |p| format!("some {}", hex(p.as_bytes()))));
 }
+use engine_native_parts::cair_wing_layout as wing;
+const WING_SPANS: [(usize, usize); 8] = [(wing::POOL, 8), (wing::ELIGIBILITY_COUNTER, 8), (wing::PLANE_COUNT, 4), (wing::BASE_RANGE, 8), (wing::BASE_FUEL, 8), (wing::NAME, 32), (wing::COUNTRY_OVERRIDE, 8), (wing::RAID_REFERENCE, 8)];
+const WING_FIELDS: [RecordField; 8] = packed_fields(WING_SPANS);
+const WING_STRIDE: usize = packed_stride(WING_SPANS);
+const WINGS: RecordLayout<'static> = RecordLayout::new(&WING_FIELDS, WING_STRIDE).unwrap();
+const POSTERN_WINGS: RecordLayout<'static> = RecordLayout::new(&postern_fields(WING_FIELDS, wing::MAXIMUM_SPEED), WING_STRIDE).unwrap();
+/// Air wings as the builds before Postern 1.20.2 and that build keep them.
+fn wings(r: &mut Random, c: &mut Cases) {
+    let mut w = World { bytes: vec![], globals: vec![] }; let len = 0xa00 + r.below(0x400) as usize; let at = w.room(len); for i in 0..len { w.bytes[at + i] = r.next() as u8 }
+    let pointers: Vec<usize> = (0..1 + r.below(4)).map(|_| match r.below(9) { 0 => 0, 1 => usize::MAX - 0x700, _ => BASE + r.below(0x300) as usize }).collect();
+    let is_postern = r.one_in(2);
+    let answer = || {
+        let layout = if engine_sites::postern_1_20_2() { &POSTERN_WINGS } else { &WINGS };
+        let mut bytes = vec![0; pointers.len() * WING_STRIDE]; let mut whole = vec![false; pointers.len()]; gather_records(&w, &pointers, layout, &mut bytes, &mut whole);
+        let mut s = String::new();
+        for (row, &p) in pointers.iter().enumerate() {
+            if whole[row] {
+                let b = &bytes[row * WING_STRIDE..]; let four = |at: usize| i32::from_le_bytes(b[at..at + 4].try_into().unwrap()); let eight = |at: usize| i64::from_le_bytes(b[at..at + 8].try_into().unwrap());
+                write!(s, "{:x} {} {} {} {} {} {} {} {} {:x} ", eight(0), four(8), four(12), four(16), eight(20), eight(28), hex(&b[36..68]), four(68), four(72), eight(76)).unwrap();
+            }
+            let at = |offset: usize| p.checked_add(offset).filter(|_| p != 0);
+            write!(s, "{:?} {:?} {:?} | ", at(engine_sites::after_strength(wing::BASE_FUEL)).and_then(|a| read::<i64>(&w, a)), at(engine_sites::after_strength(wing::EXILE_COUNTRY)).and_then(|a| read::<i32>(&w, a)), at(wing::BASE_RANGE).and_then(|a| read::<i64>(&w, a))).unwrap();
+        }
+        s
+    };
+    let s = if is_postern { engine_sites::with_postern_1_20_2(answer) } else { answer() };
+    c.put(10, &w, &std::iter::once(is_postern as u64).chain(pointers.iter().map(|p| *p as u64)).collect::<Vec<_>>(), &[], s);
+}
 fn neighbours(r: &mut Random, c: &mut Cases) {
     let bytes: Vec<u8> = (0..engine_native_parts::province_neighbour::STRIDE).map(|_| r.next() as u8).collect();
     let n = engine_native_parts::province_neighbour::Record::decode(bytes[..].try_into().unwrap());
     c.put(9, &World { bytes: vec![], globals: vec![] }, &[], &[&bytes], format!("{} {} {} {} {} {}", n.id, n.crossing_kind, n.flag, n.distance, n.crossing[0], n.crossing[1]));
 }
 
+/// Pieces of a real game's memory: the address, the length and the bytes of each, in order of their addresses.
+struct Pieces(Vec<(usize, Vec<u8>)>);
+impl Memory for Pieces {
+    fn copy(&self, address: usize, to: &mut [u8]) -> bool {
+        let at = self.0.partition_point(|(from, _)| *from <= address);
+        at != 0 && SliceMemory { base: self.0[at - 1].0, bytes: &self.0[at - 1].1 }.copy(address, to)
+    }
+}
+fn traced(file: &[u8]) -> Pieces {
+    let word = |at: usize| u64::from_le_bytes(file[at..at + 8].try_into().unwrap()) as usize; let (mut at, mut pieces) = (0, vec![]);
+    while at < file.len() { let len = word(at + 8); pieces.push((word(at), file[at + 16..at + 16 + len].to_vec())); at += 16 + len }
+    Pieces(pieces)
+}
+
 fn main() {
-    let a: Vec<String> = std::env::args().collect(); let count: usize = a[3].parse().unwrap();
+    let a: Vec<String> = std::env::args().collect();
+    if a[1] == "deploy" { std::fs::write(&a[3], deployment(&traced(&std::fs::read(&a[2]).unwrap())).expect("more than fits") + "\n").unwrap(); return }
+    let count: usize = a[3].parse().unwrap();
     let mut r = Random(0x9e37_79b9_7f4a_7c15); let mut c = Cases { bytes: vec![], answers: String::new() };
-    for _ in 0..count { lists(&mut r, &mut c); texts(&mut r, &mut c); trees(&mut r, &mut c); hashes(&mut r, &mut c); plans(&mut r, &mut c); rows(&mut r, &mut c); deployments(&mut r, &mut c); notations(&mut r, &mut c); neighbours(&mut r, &mut c) }
+    for _ in 0..count { lists(&mut r, &mut c); texts(&mut r, &mut c); trees(&mut r, &mut c); hashes(&mut r, &mut c); plans(&mut r, &mut c); rows(&mut r, &mut c); deployments(&mut r, &mut c); notations(&mut r, &mut c); neighbours(&mut r, &mut c); wings(&mut r, &mut c) }
     std::fs::write(&a[1], &c.bytes).unwrap(); std::fs::write(&a[2], &c.answers).unwrap();
     let refused = c.answers.lines().filter(|l| l.contains('!')).count(); println!("{} cases, {} with a refusal", c.answers.lines().count(), refused);
 }

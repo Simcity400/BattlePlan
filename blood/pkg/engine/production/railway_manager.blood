@@ -3,7 +3,7 @@ namespace engine.production
 @derive(Copy)
 pub struct RailwayManager {}
 
-pub const RailwayManager.PROVINCE_BATCH: engine.memory.Field<RailwayManager, engine.memory.Place> = engine.memory.Field { offset: 0x40 }
+pub const RailwayManager.PROVINCE_BATCH: u64 = 64
 
 @derive(Eq)
 pub struct BuildingOutcomes { pub rows: RailwayManagerOutcomes, pub buildings: engine.memory.Outcome, pub required: u64 }
