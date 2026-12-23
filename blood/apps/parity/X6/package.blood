@@ -1,7 +1,26 @@
-/// The Blood side of what unit X6 compares: the x86 decoder and Lua. `oracle` holds the Rust side.
+/// The Blood side of what unit X6 compares: the x86 decoder and Lua. `oracle` holds the Rust side, and
+/// `parity/X6/compare.py` builds and runs both.
+///
+/// oracle/names.rs and oracle/tables.rs write pkg/x86/names.blood and tables.blood. For the tables they ask iced-x86 about
+/// each opcode in every context that can change the answer (oracle/probe.rs): for the old encodings 66, F3 or F2, REX.W
+/// and 67, for VEX and XOP pp, W and L, for EVEX pp, W, LL and b.
+///
+/// oracle/answers.rs makes the inputs and writes what iced-x86 says about them:
+///
+///     cases OUT                    every opcode in every context: 15 bytes and how many of them count
+///     noise OUT                    bytes to decode at every place, two thirds of them half prefixes and escapes
+///     section EXE OUT              the code section of a game build
+///     functions EXE OUT            where its functions begin and end, as pairs of u32 counted from the section's start
+///     facts                        what registers, sizes and mnemonics say about themselves, and the few codes with names
+///     test                         the digests that pkg/x86/x86_tests.blood expects
+///     hash|text cases|places FILE [FROM COUNT]
+///     hash|text walk FILE EXTENTS
+///
+/// oracle/lua.rs runs scripts in the Rust app's own `Defines` and tells what they left. oracle/lua.sh builds it inside that
+/// crate, because it reads private fields, and leaves the crate as it was.
 Package {
     name: "parity_x6"
     entry: "parity_x6.main"
     caps: [.Env, .Fs, .Stdio]
-    deps: [Dep { name: "x86" }]
+    deps: [Dep { name: "x86" }, Dep { name: "lua", allow_ffi: true }]
 }

@@ -19,12 +19,12 @@ priv fn stores(pairs: [(u32, u32)], rsp_pairs: u64) -> std.bytes.Bytes {
     code.push_byte(0xc3)
     code
 }
-priv fn decoded(bytes: [u8]) -> Result<FoldingTable, exe.Invalid> needs { std.tasks.Tasks } fails { exe.Invalid } {
+priv fn decoded(bytes: [u8]) -> Result<Table, exe.Invalid> needs { std.tasks.Tasks } fails { exe.Invalid } {
     let code = exe.synthetic_program.Code.new(0x1000)
     code.raw(bytes)
     let image = exe.synthetic_program.Synthetic.new()
     image.function(code)
-    try FoldingTable.decode(image.program()?)
+    try Table.decode(image.program()?)
 }
 test "the one run is read across both frame registers, and the first of two pairs counts" {
     let given = pairs(20)
@@ -55,7 +55,7 @@ test "short, broken, double or misshapen runs are refused" {
     }
 }
 test "pairs keep the game's rule and refuse what it would not fold to" {
-    let table = FoldingTable.from_pairs([(0xe9, 0x65), (0xe9, 0x45), (0x10ffff, 0x7e)])?
+    let table = Table.from_pairs([(0xe9, 0x65), (0xe9, 0x45), (0x10ffff, 0x7e)])?
     assert table.letters == [(0xe9, 0x65), (0x10ffff, 0x7e)]
-    for pair in [(0x7fu32, 0x41u32), (0xd800, 0x41), (0x110000, 0x41), (0xe9, 0x20), (0xe9, 0x100)] { assert (try FoldingTable.from_pairs([pair])).is_err() }
+    for pair in [(0x7fu32, 0x41u32), (0xd800, 0x41), (0x110000, 0x41), (0xe9, 0x20), (0xe9, 0x100)] { assert (try Table.from_pairs([pair])).is_err() }
 }

@@ -3,7 +3,7 @@ namespace engine.events
 @derive(Copy)
 pub struct DoctrineMutations {}
 
-pub const DoctrineMutations.DOMAINS: engine.memory.Field<DoctrineMutations, engine.memory.Place> = engine.memory.Field { offset: 0xb }
+pub const DoctrineMutations.DOMAINS: u64 = 11
 pub const DoctrineMutations.EFFECTIVE_GAIN_STORES: [exe.Rva; 2] = [exe.Rva { at: 0x104c825 }, exe.Rva { at: 0x104c82c }]
 pub fn DoctrineMutations.sites() -> [DoctrineMutationsSite; 16] { sys.missing() }
 

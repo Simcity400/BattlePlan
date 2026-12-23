@@ -3,7 +3,7 @@ namespace engine.projects
 @derive(Copy)
 pub struct AdvisorTokens {}
 
-pub const AdvisorTokens.HEADER: engine.memory.Field<AdvisorTokens, engine.memory.Place> = engine.memory.Field { offset: 0x19 }
+pub const AdvisorTokens.HEADER: u64 = 25
 
 @derive(Copy, Eq)
 pub struct AdvisorTokensRow { pub start: u64, pub len: u64 }

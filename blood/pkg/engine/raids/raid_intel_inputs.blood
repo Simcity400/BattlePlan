@@ -3,7 +3,7 @@ namespace engine.raids
 @derive(Copy)
 pub struct RaidIntelInputs {}
 
-pub const RaidIntelInputs.DEFENSE: engine.memory.Field<RaidIntelInputs, engine.memory.Place> = engine.memory.Field { offset: 0x1 }
+pub const RaidIntelInputs.DEFENSE: u64 = 1
 pub fn RaidIntelInputs.keys() -> [u32; 2] { sys.missing() }
 
 @derive(Copy)

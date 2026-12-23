@@ -33,7 +33,7 @@ priv fn registered(initializes: bool) -> Result<Vec<(u32, str)>, exe.Invalid> ne
     registration.ret()
     image.function(registration)
     image.put(TOKEN_INITIALIZER, [0x89, 0x11, 0x48, 0x8b, 0xc1, 0xc3])
-    image.put_u32(DATA, 17)
+    image.put_u32_le(DATA, 17)
     image.words(DATA + 4, "Synthetic")
     let program = image.program()?
     verify_token_initializer(program, TOKEN_INITIALIZER)?
@@ -85,8 +85,9 @@ test "a word is found in any case and up to its zero" {
 }
 test "fixed words and modifiers hold only where they are proven" {
     let unselected: game.values.fixed_tokens.FixedToken = .Unselected
-    let recorded = KeywordTables.synthetic([(unselected.id(), "synthetic_word")], [], false, [])
-    assert !recorded.proves(unselected)
+    assert !KeywordTables.recorded([(unselected.id(), "synthetic_word")], [], .None).proves(unselected)
+    let made_up = KeywordTables.synthetic([(unselected.id(), "synthetic_word")], [], false, [])
+    assert made_up.proves(unselected) && made_up.fixed(unselected)? == "synthetic_word" && (try made_up.fixed_modifiers()).is_err()
     let names = ["synthetic_modifier_$i" for i in 0u64..exe.build.FIXED_MODIFIER_GAP.to_u64()]
     let pinned = KeywordTables.synthetic([(unselected.id(), "synthetic_word")], names.clone(), true, [])
     assert pinned.proves(unselected) && pinned.fixed(unselected)? == "synthetic_word"

@@ -51,10 +51,10 @@ test "a rule's label has exactly the length it says" {
         let run = rules_with(RuleLayout {})
         let object = STACK + 0x80
         store(program, mut run, object, b"SYNTHETIC\0")?
-        store(program, mut run, object + 16, exe.machine.Chunk.of_number(9, 8).bytes[..8])?
-        store(program, mut run, object + 24, exe.machine.Chunk.of_number(15, 8).bytes[..8])?
+        store(program, mut run, object + 16, exe.machine.Chunk.from_number(9, 8).bytes[..8])?
+        store(program, mut run, object + 24, exe.machine.Chunk.from_number(15, 8).bytes[..8])?
         assert rule_text(program, run, object)? == "SYNTHETIC"
-        store(program, mut run, object + 16, exe.machine.Chunk.of_number(8, 8).bytes[..8])?
+        store(program, mut run, object + 16, exe.machine.Chunk.from_number(8, 8).bytes[..8])?
         assert (try rule_text(program, run, object)).is_err()
     }
 }

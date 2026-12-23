@@ -1,4 +1,3 @@
-// Writes pkg/x86/names.blood: the registers, instruction names and memory sizes of iced-x86, in its order.
 use iced_x86::*;
 use std::fmt::Write;
 
@@ -34,7 +33,6 @@ fn main() {
     enumeration(&mut out, "What a memory operand holds.", "Copy, Eq, std.arena.Ordinal", "u8", "MemorySize", &sizes.iter().map(|m| debug(m)).collect::<Vec<_>>());
     array(&mut out, "How many bytes each register holds.", "REGISTER_BYTES", "u16", &registers.iter().map(|r| r.size().to_string()).collect::<Vec<_>>(), 32);
     array(&mut out, "The place of each register among those of its kind.", "REGISTER_NUMBERS", "u8", &registers.iter().map(|r| r.number().to_string()).collect::<Vec<_>>(), 32);
-    array(&mut out, "The registers by their place in `Register`.", "REGISTERS", "Register", &registers.iter().map(|r| format!(".{r:?}")).collect::<Vec<_>>(), 16);
     array(&mut out, "The register that holds each register.", "FULL_REGISTERS", "Register", &registers.iter().map(|r| format!(".{:?}", r.full_register())).collect::<Vec<_>>(), 16);
     array(&mut out, "How many bytes each memory operand holds.", "MEMORY_BYTES", "u16", &sizes.iter().map(|m| m.size().to_string()).collect::<Vec<_>>(), 32);
     array(&mut out, "The text of each mnemonic.", "MNEMONIC_NAMES", "str", &mnemonics.iter().map(|m| format!("{:?}", debug(m))).collect::<Vec<_>>(), 12);

@@ -2,7 +2,9 @@
 namespace parity_x6
 
 priv const BASE: u64 = 0x140001000
+priv const BASE_OF_PROBES: u64 = 0x140000000
 priv const CHUNK: u64 = 1048576
+priv const REGISTERS: u64 = x86.Register.TMM7.index() + 1
 
 @overflow(wrap)
 priv fn mix(hash: u64, value: u64) -> u64 {
@@ -36,6 +38,8 @@ priv fn tell(mut told: Told, i: x86.Instruction) {
     n.push(i.op_count())
     for k in 0u64..5 { n.push(i.op_kind(k).index()) }
     for k in 0u64..5 { n.push(i.op_register(k).index()) }
+    assert i.op0_kind() == i.op_kind(0) && i.op1_kind() == i.op_kind(1)
+    assert i.op0_register() == i.op_register(0) && i.op1_register() == i.op_register(1)
     n.push(i.memory_base().index())
     n.push(i.memory_index().index())
     n.push(i.memory_index_scale())
@@ -108,6 +112,9 @@ priv fn push_list(mut out: std.bytes.Bytes, list: [u64]) {
 priv fn Tally.take(mut t: Tally, label: u64, bytes: [u8], ip: u64) -> u64 {
     let i = x86.decode(bytes, ip)
     tell(mut t.told, i)
+    // Each place asks about the next register, so that one yes too many shows as well.
+    let asked = x86.Register.of(t.total % REGISTERS)
+    assert i.is_invalid() || i.writes_register(asked) == t.told.registers.contains(asked.index())
     if t.as_text {
         t.out.push_u64(label)
         t.out.push_str(" ")
@@ -176,4 +183,42 @@ pub fn compare_x86(args: [str]) -> str needs { std.sys.Fs } fails { std.sys.IoEr
     }
     if !t.as_text { t.out.push_str("rest ${hex(t.hash)}\n${t.total} places, ${t.valid} instructions\n") }
     t.out.to_str() ?? ""
+}
+
+/// `facts`: what registers, sizes and mnemonics say about themselves, the few codes with names, and how a `Decoder` moves.
+pub fn compare_facts() -> str {
+    let out = ""
+    for n in 0..REGISTERS {
+        let r = x86.Register.of(n)
+        out.push("register $n ${r.size()} ${r.number()} ${r.full_register().index()} ${r.is_gpr()} ${r.is_gpr32()} ${r.is_gpr64()} ${r.is_xmm()}\n")
+    }
+    for n in 0..=x86.MemorySize.Broadcast512_2xBFloat16.index() { out.push("size $n ${x86.MemorySize.of(n).size()}\n") }
+    for n in 0..=x86.Mnemonic.Vsm4rnds4.index() { out.push("mnemonic $n ${x86.Mnemonic.of(n).name()}\n") }
+    for byte in 0u64..256 {
+        let i = x86.decode([0x48, byte.to_u8(), 5, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10], BASE_OF_PROBES)
+        out.push("code $byte ${i.code().is_moffs()} ${i.code() == x86.Code.RETNQ} ${i.code() == x86.Code.MOV_RM32_IMM32} ${i.code() == x86.Code.MOV_R64_IMM64}\n")
+        let moved = i.with_ip(0x123456789abc)
+        if !i.is_invalid() { out.push("moved ${moved.ip()} ${moved.next_ip()} ${moved.near_branch_target()} ${moved.memory_displacement64()}\n") }
+    }
+    let ret = x86.decode([0xc3], BASE_OF_PROBES)
+    let store = x86.decode([0xc7, 0, 1, 0, 0, 0], BASE_OF_PROBES)
+    out.push("code c3 ${ret.code() == x86.Code.RETNQ} ${store.code() == x86.Code.MOV_RM32_IMM32}\n")
+    let end = x86.Instruction.synthetic_return().with_ip(77)
+    out.push("return ${end.mnemonic().index()} ${end.flow_control().index()} ${end.op_count()} ${end.len()} ${end.ip()} ${if end.op0_register() == .None { "None" } else { "another" }}\n")
+    push_walk(mut out)
+    out
+}
+
+priv fn push_walk(mut out: str) {
+    let code: Vec<u8> = [0x90, 0xc3, 0x74, 5, 0x48, 0x8d, 0x0d, 1, 0, 0, 0, 0x06, 0x90, 0xe8]
+    let d = x86.Decoder.new(code, 0x1000)
+    let places: Vec<(u64, u64)> = [(4, 0x5000), (2, 0x1002), (0, 0), (13, 0x900d), (14, 0x900e)]
+    for place in places {
+        d.move_to(place.0, place.1)
+        let can = d.can_decode()
+        let i = d.decode()
+        let target = if i.is_invalid() { 0 } else { i.memory_displacement64() }
+        let next = if i.is_invalid() { 0 } else { i.next_ip() }
+        out.push("at ${place.0} $can ${i.is_invalid()} $target $next\n")
+    }
 }

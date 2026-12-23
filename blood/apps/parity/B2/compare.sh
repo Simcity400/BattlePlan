@@ -1,14 +1,26 @@
 #!/usr/bin/env bash
 # Compares both sides of unit B2: compare.sh OUT OUR_PROGRAM KIND GAME_FOLDER...
-# KIND is sites or tables. OUT holds the Rust programs that oracle/build.sh made and gets both sides' answers.
+# KIND is sites, tables, files (a game whose documentation is damaged) or synthetic (which takes no game folder).
+# OUT holds the Rust programs that oracle/build.sh made and gets both sides' answers.
 set -u
 out=$1 ours=$2 kind=$3; shift 3
-rust="$out/$kind"; [ -x "$rust" ] || rust="$rust.exe"
-failed=0 lines=0
+rust="$out/${kind/files/tables}"; [ -x "$rust" ] || rust="$rust.exe"
+failed=0 lines=0 files=; [ "$kind" = files ] && files=1
+if [ "$kind" = synthetic ]; then
+    mkdir -p "$out/made-rust" "$out/made-ours"
+    TMP="$out/made-rust" TEMP="$out/made-rust" "$rust" > "$out/synthetic.rust.txt"
+    TMP="$out/made-ours" TEMP="$out/made-ours" "$ours" synthetic > "$out/synthetic.ours.txt"; code=$?
+    count=$(wc -l < "$out/synthetic.rust.txt"); left=$(ls -A "$out/made-ours" | wc -l)
+    if [ "$code" = 0 ] && [ "$count" -gt 0 ] && [ "$left" = 0 ] && cmp "$out/synthetic.rust.txt" "$out/synthetic.ours.txt"; then echo "synthetic: $count lines compared, 0 differ"; exit 0; fi
+    echo "synthetic DIFFERS (ours ended with $code and left $left folders)"; diff "$out/synthetic.rust.txt" "$out/synthetic.ours.txt" | head -n 12 | cut -c1-300; exit 1
+fi
+[ "$kind" = sites ] && python "$(dirname "$0")/inputs.py" "$out"
 for game in "$@"; do
     name=$(basename "$game")
-    if [ "$kind" = sites ]; then inputs=("$out/keys.txt" "$out/plan.txt" "$game/hoi4.exe"); else inputs=("$out/plan-$name.txt" "$game"); [ -s "${inputs[0]}" ] || "$rust" plan "$game" > "${inputs[0]}"; fi
-    nice -n 10 "$rust" "${inputs[@]}" > "$out/$kind-$name.rust.txt" 2> "$out/$kind-$name.rust.err" &
+    if [ "$kind" = sites ]; then inputs=("$out/keys.txt" "$out/plan.txt" "$game/hoi4.exe")
+    elif [ "$kind" = files ]; then readarray -t inputs < <(python "$(dirname "$0")/damaged.py" "$out/damaged" "$game" | tr -d '\r')
+    else inputs=("$out/plan-$name.txt" "$game"); [ -s "${inputs[0]}" ] || "$rust" plan "$game" > "${inputs[0]}"; fi
+    nice -n 10 "$rust" ${files:+files} "${inputs[@]}" > "$out/$kind-$name.rust.txt" 2> "$out/$kind-$name.rust.err" &
     nice -n 10 "$ours" "$kind" "${inputs[@]}" > "$out/$kind-$name.ours.txt" 2> "$out/$kind-$name.ours.err"; code=$?
     wait
     # The Rust program also writes its own pinned identities; `parity_b2 pin` compares ours.
