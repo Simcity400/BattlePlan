@@ -1,0 +1,249 @@
+/// What happened on the map in an hour, by family.
+namespace record.tables.domains.events
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct MapEventIntelEntry {
+    pub country: u32
+    pub level: i8
+}
+
+@derive(Eq, record.rows.Value)
+pub struct MapEventUnitIntel {
+    pub owner: u32
+    pub anchor_province: u32
+    pub visibility_province: u32
+    pub fog: bool
+    pub intel: Vec<MapEventIntelEntry>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct MapEventCriticalBombardment {
+    pub province: u32
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct MapEventGeneralCapture {
+    pub owner: u32
+    pub captor: u32
+    pub province: u32
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct MapEventParadrop {
+    pub province: u32
+    pub country: u32
+    pub lost: bool
+    pub fog: bool
+}
+
+@derive(Eq, record.rows.Value)
+pub struct MapEventResistance {
+    pub province: u32
+    pub controller: u32
+    pub overlord: u32
+    pub key: Vec<u8>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct MapEventBuildingDamage {
+    pub building_type: u32
+    pub province: u32
+    pub controller: u32
+    pub reason: MapEventBuildingReason
+}
+
+@derive(Eq, record.rows.Value)
+pub struct MapEvent {
+    pub sequence: u64
+    pub hour: i32
+    pub payload: MapEventPayload
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 0, check: record.tables.domains.events.check_map_events)
+pub struct MapEventsRow {
+    pub epoch: u64
+    pub from_hour: i32
+    pub to_hour: i32
+    pub first_sequence: u64
+    pub next_sequence: u64
+    @record.rows.Row(nested: true) pub health: [MapEventFamilyHealth; 8]
+    @record.rows.Row(nested: true) pub events: Vec<MapEvent>
+}
+
+/// What the map shows for a moment. The order is the recorded number and the place in `MapEventsRow.health`.
+@derive(Copy, Eq, std.Ord, std.Hash, std.arena.Ordinal)
+pub enum MapEventFamily { FakeDivisionRevealed, RailwayGunOverrun, CriticalShoreBombardment, GeneralCaptured, ParadropLanding, ResistanceActivity, BuildingDamage, ScriptedMapRefresh }
+pub const MapEventFamily.COUNT: u64 = 8
+
+pub fn MapEventFamily.index(family: MapEventFamily) -> u64 { std.arena.Ordinal.index(family) }
+
+pub fn MapEventFamily.from_index(index: u8) -> MapEventFamily fails { record.Invalid } {
+    if index > 7 { fail record.Invalid { why: "unknown map event family" } }
+    std.arena.Ordinal.of(index.to_u64())
+}
+
+pub fn MapEventFamily.name(family: MapEventFamily) -> str {
+    match family {
+        .FakeDivisionRevealed => "fake_division_revealed"
+        .RailwayGunOverrun => "railway_gun_overrun"
+        .CriticalShoreBombardment => "critical_shore_bombardment"
+        .GeneralCaptured => "general_captured"
+        .ParadropLanding => "paradrop_landing"
+        .ResistanceActivity => "resistance_activity"
+        .BuildingDamage => "building_damage"
+        .ScriptedMapRefresh => "scripted_map_refresh"
+    }
+}
+
+/// Why events of a family may be missing: the bits of `MapEventFaults`.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum MapEventFault { Unavailable, Disabled, ObservationStart, Read, Capacity, Unwind, OutputLost, InFlight }
+
+pub fn MapEventFault.name(fault: MapEventFault) -> str {
+    match fault {
+        .Unavailable => "unavailable"
+        .Disabled => "disabled"
+        .ObservationStart => "observation start"
+        .Read => "read"
+        .Capacity => "capacity"
+        .Unwind => "unwind"
+        .OutputLost => "output lost"
+        .InFlight => "in flight"
+    }
+}
+
+@derive(Copy, Eq)
+pub struct MapEventFaults { pub bits: u16 }
+
+pub fn MapEventFaults.from_bits(bits: u16) -> MapEventFaults fails { record.Invalid } {
+    if bits > 0xff { fail record.Invalid { why: "map event faults have unknown bits" } }
+    MapEventFaults { bits }
+}
+
+pub fn MapEventFaults.is_empty(faults: MapEventFaults) -> bool { faults.bits == 0 }
+pub fn MapEventFaults.contains(faults: MapEventFaults, fault: MapEventFault) -> bool { (faults.bits >> std.arena.Ordinal.index(fault)) & 1 != 0 }
+pub fn MapEventFaults.insert(mut faults: MapEventFaults, fault: MapEventFault) { faults.bits |= 1u16 << std.arena.Ordinal.index(fault) }
+
+pub fn MapEventFaults.list(faults: MapEventFaults) -> Vec<MapEventFault> {
+    let held: Vec<MapEventFault> = []
+    for i in 0u64..8 { if (faults.bits >> i) & 1 != 0 { held.push(std.arena.Ordinal.of(i)) } }
+    held
+}
+
+/// Whether a family was watched the whole time.
+@derive(Copy, Eq)
+pub struct MapEventFamilyHealth { pub installed: bool, pub enabled: bool, pub complete: bool, pub faults: MapEventFaults, pub missed: u64 }
+
+pub fn MapEventFamilyHealth.check(health: MapEventFamilyHealth) fails { record.Invalid } {
+    if (health.enabled && !health.installed) || (health.complete && (!health.enabled || !health.faults.is_empty())) { fail record.Invalid { why: "map event family has inconsistent coverage" } }
+}
+
+impl record.rows.Value for MapEventFamilyHealth {
+    fn zero() -> MapEventFamilyHealth { MapEventFamilyHealth { installed: false, enabled: false, complete: false, faults: MapEventFaults { bits: 0 }, missed: 0 } }
+    fn least() -> u64 { 6 }
+    fn put(x: MapEventFamilyHealth, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        x.check()?
+        record.rows.Value.put(x.installed, mut out)?
+        record.rows.Value.put(x.enabled, mut out)?
+        record.rows.Value.put(x.complete, mut out)?
+        record.rows.Value.put(x.faults.bits, mut out)?
+        record.rows.Value.put(x.missed, mut out)?
+    }
+    fn take(bytes: [u8], mut at: u64) -> MapEventFamilyHealth fails { record.Invalid } {
+        let installed: bool = record.rows.Value.take(bytes, mut at)?
+        let enabled: bool = record.rows.Value.take(bytes, mut at)?
+        let complete: bool = record.rows.Value.take(bytes, mut at)?
+        let bits: u16 = record.rows.Value.take(bytes, mut at)?
+        let health = MapEventFamilyHealth { installed, enabled, complete, faults: MapEventFaults.from_bits(bits)?, missed: record.codec.take_handle(bytes, mut at)? }
+        health.check()?
+        health
+    }
+}
+
+/// Why a building lost or gained health, numbered from 1 as the game does.
+@derive(Copy, Eq, std.Ord, std.arena.Ordinal)
+pub enum MapEventBuildingReason { Bombed, Sabotaged, Collateral, Repaired, Scorched }
+
+pub fn MapEventBuildingReason.from_native(reason: u32) -> Option<MapEventBuildingReason> { if reason >= 1 && reason <= 5 { .Some(std.arena.Ordinal.of((reason - 1).to_u64())) } else { .None } }
+
+impl record.rows.Value for MapEventBuildingReason {
+    fn zero() -> MapEventBuildingReason { .Bombed }
+    fn put(x: MapEventBuildingReason, mut out: std.bytes.Bytes) fails { record.Invalid } { out.push_byte((std.arena.Ordinal.index(x) + 1).to_u8()) }
+    fn take(bytes: [u8], mut at: u64) -> MapEventBuildingReason fails { record.Invalid } {
+        let .Some(reason) = MapEventBuildingReason.from_native(record.codec.take_byte(bytes, mut at)?.to_u32()) else { fail record.Invalid { why: "unknown map event building reason" } }
+        reason
+    }
+}
+
+/// What an event of each family tells, in the order of `MapEventFamily`.
+@derive(Eq)
+pub enum MapEventPayload {
+    FakeDivisionRevealed(MapEventUnitIntel)
+    RailwayGunOverrun(MapEventUnitIntel)
+    CriticalShoreBombardment(MapEventCriticalBombardment)
+    GeneralCaptured(MapEventGeneralCapture)
+    ParadropLanding(MapEventParadrop)
+    ResistanceActivity(MapEventResistance)
+    BuildingDamage(MapEventBuildingDamage)
+    ScriptedMapRefresh(u32)
+}
+
+pub fn MapEventPayload.family(payload: MapEventPayload) -> MapEventFamily {
+    match payload {
+        .FakeDivisionRevealed(_) => .FakeDivisionRevealed
+        .RailwayGunOverrun(_) => .RailwayGunOverrun
+        .CriticalShoreBombardment(_) => .CriticalShoreBombardment
+        .GeneralCaptured(_) => .GeneralCaptured
+        .ParadropLanding(_) => .ParadropLanding
+        .ResistanceActivity(_) => .ResistanceActivity
+        .BuildingDamage(_) => .BuildingDamage
+        .ScriptedMapRefresh(_) => .ScriptedMapRefresh
+    }
+}
+
+impl record.rows.Value for MapEventPayload {
+    fn zero() -> MapEventPayload { .CriticalShoreBombardment(record.rows.Value.zero()) }
+    fn least() -> u64 { 2 }
+    fn put(x: MapEventPayload, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        out.push_byte(x.family().index().to_u8())
+        match x {
+            .FakeDivisionRevealed(own) | .RailwayGunOverrun(own) => record.rows.Value.put(own, mut out)?
+            .CriticalShoreBombardment(own) => record.rows.Value.put(own, mut out)?
+            .GeneralCaptured(own) => record.rows.Value.put(own, mut out)?
+            .ParadropLanding(own) => record.rows.Value.put(own, mut out)?
+            .ResistanceActivity(own) => record.rows.Value.put(own, mut out)?
+            .BuildingDamage(own) => record.rows.Value.put(own, mut out)?
+            .ScriptedMapRefresh(own) => record.rows.Value.put(own, mut out)?
+        }
+    }
+    fn take(bytes: [u8], mut at: u64) -> MapEventPayload fails { record.Invalid } {
+        match MapEventFamily.from_index(record.codec.take_byte(bytes, mut at)?)? {
+            .FakeDivisionRevealed => .FakeDivisionRevealed(record.rows.Value.take(bytes, mut at)?)
+            .RailwayGunOverrun => .RailwayGunOverrun(record.rows.Value.take(bytes, mut at)?)
+            .CriticalShoreBombardment => .CriticalShoreBombardment(record.rows.Value.take(bytes, mut at)?)
+            .GeneralCaptured => .GeneralCaptured(record.rows.Value.take(bytes, mut at)?)
+            .ParadropLanding => .ParadropLanding(record.rows.Value.take(bytes, mut at)?)
+            .ResistanceActivity => .ResistanceActivity(record.rows.Value.take(bytes, mut at)?)
+            .BuildingDamage => .BuildingDamage(record.rows.Value.take(bytes, mut at)?)
+            .ScriptedMapRefresh => .ScriptedMapRefresh(record.rows.Value.take(bytes, mut at)?)
+        }
+    }
+}
+
+pub fn MapEventsRow.health_of(row: MapEventsRow, family: MapEventFamily) -> MapEventFamilyHealth { row.health[family.index()] }
+
+/// Whether nothing lies between the two rows.
+pub fn MapEventsRow.continues(row: MapEventsRow, previous: MapEventsRow) -> bool {
+    row.epoch == previous.epoch && row.first_sequence == previous.next_sequence && row.from_hour == previous.to_hour
+}
+
+priv fn check_map_events(row: MapEventsRow) fails { record.Invalid } {
+    if row.from_hour > row.to_hour || row.first_sequence > row.next_sequence { fail record.Invalid { why: "map event interval boundaries reversed" } }
+    for health in row.health { health.check()? }
+    let before: u64 = 0
+    for event in row.events {
+        if event.sequence <= before || event.sequence >= row.next_sequence { fail record.Invalid { why: "map event outside its interval or out of order" } }
+        before = event.sequence
+    }
+}

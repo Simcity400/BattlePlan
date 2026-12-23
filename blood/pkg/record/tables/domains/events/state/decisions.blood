@@ -1,0 +1,313 @@
+/// What the game holds of a country's decisions, followed from one row of `EventFeedHistory` to the next.
+namespace record.tables.domains.events.state
+
+/// A decision or mission in one of the country's lists.
+@derive(Eq)
+pub struct RetainedDecision {
+    pub instance: u32
+    pub token: Vec<u8>
+    pub days: i32
+    pub lifecycle: i32
+    pub flags: u8
+    pub country_target: Option<u32>
+    pub numeric_target: Option<i32>
+}
+
+/// How often the description of a decision drew a random number.
+@derive(Eq)
+pub struct RetainedRandomCount { pub token: Vec<u8>, pub target: i32, pub count: i32 }
+
+/// A decision the country could take, of the first four lists.
+@derive(Eq, std.Ord)
+pub struct Candidate { pub container: u8, pub token: Vec<u8>, pub ordinal: u32, pub target: u32 }
+
+/// The game counts a list down in passes that it can cut short and begin again inside another.
+@derive(Copy, Eq)
+priv struct Pass { cursor: u64, limit: u64, grows: bool }
+
+/// `candidates` and `ignored` are in order, and so are `target_countries` by their number.
+@derive(Eq)
+pub struct DecisionState {
+    pub country: record.tables.domains.events.EventFeedCountry
+    pub random_counts: Vec<RetainedRandomCount>
+    pub candidates: Vec<Candidate>
+    pub ignored: Vec<Vec<u8>>
+    pub target_countries: Vec<record.tables.domains.events.EventFeedCountry>
+    priv members: Vec<Vec<RetainedDecision>>
+    priv passes: Vec<Vec<Pass>>
+    priv ready: bool
+    priv building: bool
+    priv baseline_hour: Option<i32>
+}
+
+priv const CONTAINERS: u64 = 6
+
+pub fn DecisionState.new(country: record.tables.domains.events.EventFeedCountry) -> DecisionState {
+    DecisionState {
+        country, random_counts: [], candidates: [], ignored: [], target_countries: [], members: Vec.filled(CONTAINERS, []), passes: Vec.filled(CONTAINERS, [])
+        ready: false, building: false, baseline_hour: .None
+    }
+}
+
+/// Whether everything since the last whole reading was seen, and no pass is under way.
+pub fn DecisionState.complete(state: DecisionState) -> bool {
+    for passes in state.passes { if !passes.is_empty() { return false } }
+    state.ready
+}
+
+/// One of the country's lists.
+pub fn DecisionState.members(state: DecisionState, container: u8) -> [RetainedDecision] from { state } fails { game.Refused } {
+    if !state.complete() { fail game.Refused { why: "decision owner has no completed baseline and writer/pass certificate" } }
+    if container >= 6 { fail game.Refused { why: "decision container differs" } }
+    state.members[container.to_u64()]
+}
+
+/// Something was missed: the lists can't be trusted until the next whole reading.
+priv fn DecisionState.gap(mut state: DecisionState) {
+    state.ready = false
+    for passes in mut state.passes { passes.clear() }
+}
+
+/// The same, unless the lists were read whole at `hour`.
+priv fn DecisionState.partial(mut state: DecisionState, hour: i32) { if state.baseline_hour != .Some(hour) { state.gap() } }
+
+/// Whether a pass over the list counts the decision down.
+priv fn counts_down(member: RetainedDecision, container: u8) -> bool {
+    let passing = member.flags & record.tables.domains.events.DecisionChange.PERMANENT == 0
+    match container {
+        1 => passing
+        2 => true
+        3 => match member.lifecycle {
+            0 | 2 => true
+            1 => member.days >= 0
+            4 => passing
+            _ => false
+        }
+        4 => match member.lifecycle {
+            1 => member.days >= 0
+            2 => passing
+            _ => false
+        }
+        5 => match member.lifecycle {
+            0 | 3 => true
+            1 => member.days >= 0
+            2 => passing
+            _ => false
+        }
+        _ => false
+    }
+}
+
+/// The pass over the list has come to `end`.
+priv fn DecisionState.advance(mut state: DecisionState, container: u8, end: u64) {
+    let n = container.to_u64()
+    if state.passes[n].is_empty() { return }
+    let last = state.passes[n].len() - 1
+    let pass = state.passes[n][last]
+    if end < pass.cursor { return }
+    if end > state.members[n].len() || (!pass.grows && end > pass.limit) {
+        state.gap()
+        return
+    }
+    for i in pass.cursor..end {
+        if counts_down(state.members[n][i], container) { state.members[n][i].days = state.members[n][i].days.wrapping_sub(1) }
+    }
+    state.passes[n][last].cursor = end
+}
+
+/// Takes a decision out: by putting the last in its place, or by moving the others up.
+priv fn DecisionState.erase_at(mut state: DecisionState, n: u64, at: u64, flags: u8) {
+    if flags & record.tables.domains.events.DecisionChange.SWAP != 0 { let _ = try state.members[n].swap_remove(at) } else { let _ = state.members[n].try_remove(at) }
+    if flags & record.tables.domains.events.DecisionChange.ITERATION == 0 || state.passes[n].is_empty() { return }
+    let last = state.passes[n].len() - 1
+    if at < state.passes[n][last].cursor { state.passes[n][last].cursor -= 1 }
+    if at < state.passes[n][last].limit { state.passes[n][last].limit -= 1 }
+}
+
+priv fn DecisionState.find(state: DecisionState, n: u64, instance: u32) -> Option<u64> {
+    for i in 0..state.members[n].len() { if state.members[n][i].instance == instance { return .Some(i) } }
+    .None
+}
+
+/// Follows one change. `token` names the decision, and `event` is the entry that the change stands in.
+priv fn DecisionState.apply(
+    mut state: DecisionState,
+    read_hour: i32,
+    event: record.tables.domains.events.EventFeedEvent,
+    script: record.tables.domains.events.EventFeedScript,
+    change: record.tables.domains.events.DecisionChange,
+    token: [u8],
+) fails { record.Invalid } {
+    state.country = event.actor
+    if script.token_unrecorded {
+        state.gap()
+        return
+    }
+    if event.target.reference.to_i32() > 0 { state.keep_target(event.target) }
+    let n = change.container.to_u64()
+    match change.operation {
+        .Baseline => {
+            state = DecisionState.new(event.actor)
+            state.building = true
+        }
+        .Ready => {
+            if !state.building { fail record.Invalid { why: "decision ready has no baseline" } }
+            state.building = false
+            state.ready = true
+            state.baseline_hour = .Some(read_hour)
+        }
+        .Invalidate => state.gap()
+        .Refused => {
+            state.gap()
+            state.building = false
+        }
+        .RandomSet => state.random_counts.push(RetainedRandomCount { token: token.to_vec(), target: change.ordinal.to_i32(), count: script.days ?? 0 })
+        .RandomIncrement => state.count_random(token, change.ordinal.to_i32())
+        .Rebuild => {}
+        .Candidate => state.candidate(token, event, script, change)
+        .Ignore if script.instance.is_none() => {
+            if change.flags & record.tables.domains.events.DecisionChange.IGNORED != 0 { insert_ordered(mut state.ignored, token.to_vec()) } else { remove_ordered(mut state.ignored, token.to_vec()) }
+        }
+        .PassBegin => {
+            if state.ready && state.members[n].len() != change.ordinal.to_u64() {
+                state.gap()
+                return
+            }
+            state.passes[n].push(Pass { cursor: 0, limit: change.ordinal.to_u64(), grows: change.container == record.tables.domains.events.DecisionChange.REMOVAL })
+        }
+        .PassEnd => {
+            if state.passes[n].is_empty() { return }
+            let pass = state.passes[n][state.passes[n].len() - 1]
+            state.advance(change.container, if pass.grows { state.members[n].len() } else { pass.limit })
+            let _ = state.passes[n].try_pop()
+        }
+        .Store => state.store(token, script, change)
+        .Erase | .Update | .PassCut | .Ignore => state.change_member(token, script, change)
+    }
+}
+
+/// Remembers which country stood behind a number.
+priv fn DecisionState.keep_target(mut state: DecisionState, country: record.tables.domains.events.EventFeedCountry) {
+    let at = state.target_countries.partition_point { own => own.reference < country.reference }
+    if at < state.target_countries.len() && state.target_countries[at].reference == country.reference {
+        state.target_countries[at] = country
+    } else {
+        insert_at(mut state.target_countries, at, country)
+    }
+}
+
+priv fn DecisionState.count_random(mut state: DecisionState, token: [u8], target: i32) {
+    for i in 0..state.random_counts.len() {
+        if state.random_counts[i].target == target && same_letters(state.random_counts[i].token, token) {
+            state.random_counts[i].count = state.random_counts[i].count.wrapping_add(1)
+            return
+        }
+    }
+    state.random_counts.push(RetainedRandomCount { token: token.to_vec(), target, count: 1 })
+}
+
+/// Equal but for upper and lower case of the plain letters.
+priv fn same_letters(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if small(a[i]) != small(b[i]) { return false } }
+    true
+}
+priv fn small(letter: u8) -> u8 { if letter >= 'A' && letter <= 'Z' { letter + 32 } else { letter } }
+
+priv fn DecisionState.store(mut state: DecisionState, token: [u8], script: record.tables.domains.events.EventFeedScript, change: record.tables.domains.events.DecisionChange) fails { record.Invalid } {
+    let .Some(instance) = script.instance else { fail record.Invalid { why: "decision member identity absent" } }
+    if change.flags & record.tables.domains.events.DecisionChange.MOVED != 0 {
+        for old in 0..CONTAINERS {
+            if state.find(old, instance) is .Some(at) {
+                state.erase_at(old, at, change.flags | record.tables.domains.events.DecisionChange.SWAP)
+                break
+            }
+        }
+    }
+    state.members[change.container.to_u64()].push(RetainedDecision {
+        instance
+        token: token.to_vec()
+        days: script.days ?? 0
+        lifecycle: script.lifecycle ?? 0
+        // Only these three say something about the decision, the others about the change.
+        flags: change.flags & 7
+        country_target: script.country_target
+        numeric_target: script.numeric_target
+    })
+}
+
+/// A change to a decision that is in the list already.
+priv fn DecisionState.change_member(mut state: DecisionState, token: [u8], script: record.tables.domains.events.EventFeedScript, change: record.tables.domains.events.DecisionChange) fails { record.Invalid } {
+    let .Some(instance) = script.instance else { fail record.Invalid { why: "decision member identity absent" } }
+    let n = change.container.to_u64()
+    if change.operation == .Erase && n == 0 && change.flags & record.tables.domains.events.DecisionChange.ALL != 0 {
+        let at: u64 = 0
+        while at < state.members[n].len() {
+            if state.members[n][at].token.view_of() != token {
+                at += 1
+                continue
+            }
+            state.erase_at(n, at, change.flags)
+            // The game looks from the beginning again.
+            at = 0
+        }
+        return
+    }
+    let place = if change.flags & record.tables.domains.events.DecisionChange.ORDINAL != 0 {
+        if change.ordinal.to_u64() < state.members[n].len() { .Some(change.ordinal.to_u64()) } else { .None }
+    } else { state.find(n, instance) }
+    let .Some(at) = place else {
+        if state.ready { state.gap() }
+        return
+    }
+    if change.operation == .PassCut {
+        state.advance(change.container, at)
+        if !state.passes[n].is_empty() {
+            let last = state.passes[n].len() - 1
+            state.passes[n][last].cursor = std.num.max(state.passes[n][last].cursor, at + 1)
+        }
+    }
+    if change.operation == .Erase {
+        state.erase_at(n, at, change.flags)
+        return
+    }
+    if script.days is .Some(days) { state.members[n][at].days = days }
+    if script.lifecycle is .Some(lifecycle) { state.members[n][at].lifecycle = lifecycle }
+    let ignored = record.tables.domains.events.DecisionChange.IGNORED
+    if change.operation == .Ignore {
+        state.members[n][at].flags = (state.members[n][at].flags & ~ignored) | (change.flags & ignored)
+    } else {
+        state.members[n][at].flags |= change.flags & record.tables.domains.events.DecisionChange.REMOVE_REQUESTED
+    }
+}
+
+/// A decision becomes possible or impossible, or all of a list go.
+priv fn DecisionState.candidate(
+    mut state: DecisionState,
+    token: [u8],
+    event: record.tables.domains.events.EventFeedEvent,
+    script: record.tables.domains.events.EventFeedScript,
+    change: record.tables.domains.events.DecisionChange,
+) {
+    if change.flags & record.tables.domains.events.DecisionChange.ALL != 0 {
+        if change.flags & record.tables.domains.events.DecisionChange.CLEAR_ALL_CANDIDATES != 0 { state.candidates.clear() } else { state.candidates.retain { own => own.container != change.container } }
+        return
+    }
+    let candidate = Candidate { container: change.container, token: token.to_vec(), ordinal: change.ordinal, target: script.country_target ?? event.actor.reference }
+    if change.flags & record.tables.domains.events.DecisionChange.REMOVE_REQUESTED != 0 { remove_ordered(mut state.candidates, candidate) } else { insert_ordered(mut state.candidates, candidate) }
+}
+
+/// Puts `x` into an ordered list, once.
+priv fn insert_ordered<T: std.Ord + std.Eq>(mut list: Vec<T>, move x: T) {
+    let at = list.partition_point { own => std.Ord.cmp(own, x) == .Less }
+    if at < list.len() && list[at] == x { return }
+    insert_at(mut list, at, x)
+}
+
+priv fn remove_ordered<T: std.Ord + std.Eq>(mut list: Vec<T>, move x: T) {
+    let at = list.partition_point { own => std.Ord.cmp(own, x) == .Less }
+    if at < list.len() && list[at] == x { let _ = list.try_remove(at) }
+}
+
+/// `at` lies inside the list or at its end, so there is always room.
+priv fn insert_at<T>(mut list: Vec<T>, at: u64, move x: T) { list.insert(at, x) catch { std.NotFound {} => assert false } }
