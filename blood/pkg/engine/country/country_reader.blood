@@ -22,18 +22,9 @@ priv enum ReservedAt { NotLooked, Nowhere, At { pointer: u64, is_sound: bool } }
 
 priv const OUTSIDE_LINKS: str = "country link unreadable or outside country table"
 
-/// A refusal in the place of any value.
-priv fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
-
-/// Fails unless the method table at the start of an object is the one that lies at `table` in the program.
-priv fn expect_table<Of>(object: engine.memory.Object<Of>, table: exe.Rva, withheld: str, mismatch: str) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let .Some(expected) = exe.sites.at(table) else { return refused(withheld)? }
-    if engine.memory.read<u64>(object.address) != .Some(expected) { return refused(mismatch)? }
-}
-
 pub fn CountryReader.new(game_state: u64) -> CountryReader needs { engine.memory.Game } fails { engine.memory.Refused } {
     if engine.memory.Known.countries(game_state) is .Some(lists) { return CountryReader.from_arrays(game_state, lists.arrays)? }
-    let game: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: game_state }
+    let game = object<engine.world.GameState>(game_state)
     let .Some(countries) = game.list(engine.world.GameState.COUNTRIES, 8) else { return refused("country array unreadable or invalid")? }
     let .Some(links) = game.list(engine.world.GameState.COUNTRY_LINKS, 4) else { return refused("country links unreadable or invalid")? }
     CountryReader.from_arrays(game_state, [countries, links])?
@@ -110,13 +101,12 @@ pub fn CountryReader.verify_canonical_pointer(reader: CountryReader, pointer: u6
 
 pub fn CountryReader.of_pointer(reader: CountryReader, pointer: u64) -> engine.memory.Country needs { engine.memory.Game } fails { engine.memory.Refused } {
     if pointer == 0 { return refused("country pointer is null")? }
-    let object: engine.memory.Object<Country> = engine.memory.Object { address: pointer }
-    let country = reader.resolve(object.expect(Country.ID, "country id unreadable")?)?
+    let country = reader.resolve(object<Country>(pointer).expect(Country.ID, "country id unreadable")?)?
     if country.pointer != pointer { return refused("country pointer differs from its canonical object")? }
     country
 }
 
-priv fn CountryReader.pointer_at(reader: CountryReader, slot: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+pub fn CountryReader.pointer_at(reader: CountryReader, slot: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
     let unreadable = "country pointer unreadable or outside country table"
     let .Some(address) = reader.countries.element(slot, 8) else { return refused(unreadable)? }
     let .Some(pointer) = engine.memory.read<u64>(address) else { return refused(unreadable)? }
@@ -137,12 +127,14 @@ pub fn CountryReader.link(reader: CountryReader, raw: u32) -> Option<u32> needs 
     if slot >= reader.countries.count { return refused(OUTSIDE_LINKS)? }
     .Some(slot)
 }
-priv fn CountryReader.canonical(reader: CountryReader, raw: u32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+pub fn CountryReader.canonical(reader: CountryReader, raw: u32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
     let .Some(slot) = reader.link(raw)? else { return refused(OUTSIDE_LINKS)? }
     slot
 }
+/// The slot that a number leads to, or the reserved country's for one that means nobody.
+pub fn CountryReader.slot_or_reserved(reader: CountryReader, raw: u32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { if raw == 0 { 0 } else { reader.link(raw)? ?? 0 } }
 /// Whether two numbers mean the same country.
-priv fn CountryReader.is_same(reader: CountryReader, a: u32, b: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+pub fn CountryReader.is_same(reader: CountryReader, a: u32, b: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
     a == b || (a != 0 && b != 0 && reader.canonical(a)? == reader.canonical(b)?)
 }
 
@@ -171,8 +163,12 @@ priv fn CountryReader.read_slot(reader: CountryReader, slot: u32, skips_reserved
 /// The number of the country at `pointer`. `vtable` is where the method table of a country lies.
 pub fn Country.identity(pointer: u64, vtable: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
     if engine.memory.read<u64>(pointer) != .Some(vtable) { return refused("country vtable mismatch")? }
-    let country: engine.memory.Object<Country> = engine.memory.Object { address: pointer }
-    country.expect(Country.ID, "country id unreadable")?
+    object<Country>(pointer).expect(Country.ID, "country id unreadable")?
+}
+
+/// Whether the country is where it was found. `table` is where the method table of a country lies.
+priv fn is_still(country: engine.memory.Country, table: u64) -> bool needs { engine.memory.Game } {
+    engine.memory.read<u64>(country.pointer) == .Some(table) && object<Country>(country.pointer).read(Country.ID) == .Some(country.id)
 }
 
 /// The reserved country, if this hour's capture has looked for it.
@@ -180,7 +176,7 @@ pub fn Country.cached_reserved_observation(game_state: u64) -> Option<engine.mem
 
 pub fn Country.read_reserved_observation(game_state: u64) -> engine.memory.ReservedCountry needs { engine.memory.Game } {
     if Country.cached_reserved_observation(game_state) is .Some(found) { return found }
-    let game: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: game_state }
+    let game = object<engine.world.GameState>(game_state)
     let .Some(countries) = game.list(engine.world.GameState.COUNTRIES, 8) else {
         return engine.memory.ReservedCountry.of(.Err(engine.memory.Refused { why: "reserved country table unreadable or invalid" }))
     }
@@ -196,7 +192,7 @@ pub fn Country.observe_reserved_from_array(countries: engine.memory.List) -> eng
 priv fn reserved_at(pointer: Option<u64>) -> engine.memory.Country needs { engine.memory.Game } fails { engine.memory.Refused } {
     let .Some(address) = pointer else { return refused("reserved country slot absent or unreadable")? }
     if address == 0 { return refused("reserved country slot is null")? }
-    let country: engine.memory.Object<Country> = engine.memory.Object { address }
+    let country = object<Country>(address)
     expect_table(country, Country.VTABLE_RVA, "reserved country module address overflow", "reserved country object identity mismatch")?
     if country.read(Country.ID) != .Some(0) { return refused("reserved country id is not zero")? }
     engine.memory.Country { pointer: address, canonical_slot: 0, id: 0 }
