@@ -1,0 +1,242 @@
+/// Makes on the card what a frame describes, and plays its passes.
+namespace z5
+
+/// The card's own objects, in the order of the scene's lists.
+pub linear struct Made {
+    buffers: Vec<wgpu.Buffer>
+    textures: Vec<wgpu.Texture>
+    views: Vec<wgpu.TextureView>
+    samplers: Vec<wgpu.Sampler>
+    modules: Vec<wgpu.ShaderModule>
+    layouts: Vec<wgpu.BindGroupLayout>
+    pipeline_layouts: Vec<wgpu.PipelineLayout>
+    groups: Vec<wgpu.BindGroup>
+    pipelines: Vec<wgpu.RenderPipeline>
+}
+
+priv fn mip_side(side: u32, mip: u32) -> u32 { std.num.max(side >> mip, 1) }
+priv fn blocks_along(side: u32, block: u32) -> u32 { (side + block - 1) / block }
+
+priv fn fill_texture(card: wgpu.Card, texture: wgpu.Texture, image: Image, texels: [u8]) needs { wgpu.Gpu } fails { UnknownWord, wgpu.CardFault } {
+    let (bytes, side) = block_of(image.format)?
+    let at: u64 = 0
+    for mip in 0..image.mips {
+        let columns = blocks_along(mip_side(image.size[0], mip), side)
+        let rows = blocks_along(mip_side(image.size[1], mip), side)
+        let size = wgpu.Extent { width: columns * side, height: rows * side, layers: image.size[2] }
+        let end = at + columns.to_u64() * bytes.to_u64() * rows.to_u64() * image.size[2].to_u64()
+        card.write_texture(wgpu.Texels { mip, ..wgpu.Texels.of(texture) }, texels[at..end], columns * bytes, rows, size)?
+        at = end
+    }
+}
+
+priv fn new_texture(card: wgpu.Card, image: Image, texels: [u8]) -> wgpu.Texture needs { wgpu.Gpu } fails { UnknownWord, wgpu.CardFault } {
+    let texture = card.new_texture(wgpu.TextureAsk {
+        size: wgpu.Extent { width: image.size[0], height: image.size[1], layers: image.size[2] }, dimension: texture_dimension(image.dimension)?
+        format: texture_format(image.format)?, mips: image.mips, samples: image.samples
+        usage: image.usage | if image.drawn { wgpu.TextureUsage.RENDER_ATTACHMENT } else { wgpu.TextureUsage.COPY_DST }
+    })?
+    if !image.drawn { fill_texture(card, texture, image, texels)? }
+    texture
+}
+
+priv fn new_view(card: wgpu.Card, texture: wgpu.Texture, view: View) -> wgpu.TextureView needs { wgpu.Gpu } fails { UnknownWord, wgpu.CardFault } {
+    card.new_view(texture, wgpu.ViewAsk {
+        format: texture_format(view.format)?, dimension: view_dimension(view.dimension)?, aspect: aspect(view.aspect)?
+        base_mip: view.base_mip, mips: view.mips, base_layer: view.base_layer, layers: view.layers
+    })?
+}
+
+priv fn new_sampler(card: wgpu.Card, state: SamplerState) -> wgpu.Sampler needs { wgpu.Gpu } fails { UnknownWord, wgpu.CardFault } {
+    card.new_sampler(wgpu.SamplerAsk {
+        address: [address(state.address[0])?, address(state.address[1])?, address(state.address[2])?]
+        mag: filter(state.mag)?, min: filter(state.min)?, mip: filter(state.mip)?, lod_min: state.lod_min, lod_max: state.lod_max
+        compare: compare(state.compare)?, anisotropy: state.anisotropy, border: border(state.border)?
+    })?
+}
+
+priv fn reads(slot: Slot) -> wgpu.Reads fails { UnknownWord } {
+    match slot.kind {
+        "uniform" => .Uniform { size: slot.size, moves: slot.dynamic }
+        "storage" => .Storage { size: slot.size, moves: slot.dynamic, written: true }
+        "read-only-storage" => .Storage { size: slot.size, moves: slot.dynamic, written: false }
+        "texture" => .Texture { sample: sample_type(slot.detail)?, dimension: view_dimension(slot.dimension)?, multisampled: false }
+        "sampler" => .Sampler(sampler_type(slot.detail)?)
+        _ => fail UnknownWord { word: slot.kind.clone() }
+    }
+}
+
+/// The layout of `slots`, which `made` keeps to give back.
+priv fn Made.layout(mut made: Made, card: wgpu.Card, slots: Vec<Slot>) -> wgpu.BindGroupLayout needs { wgpu.Gpu } fails { UnknownWord, wgpu.CardFault } {
+    let asked: Vec<wgpu.Slot> = []
+    for slot in slots { asked.push(wgpu.Slot { binding: slot.binding, visibility: slot.visibility, reads: reads(slot)? }) }
+    let layout = card.new_group_layout(asked)?
+    made.layouts.push(layout)
+    layout
+}
+
+priv fn Made.group(mut made: Made, card: wgpu.Card, group: Group) needs { wgpu.Gpu } fails { UnknownWord, wgpu.CardFault } {
+    let entries: Vec<wgpu.Entry> = []
+    for entry in group.entries {
+        let bound: wgpu.Bound = match entry.kind {
+            "buffer" => .Buffer(wgpu.Span { buffer: made.buffers[entry.at], at: entry.offset, len: entry.size })
+            "sampler" => .Sampler(made.samplers[entry.at])
+            "view" => .View(made.views[entry.at])
+            _ => fail UnknownWord { word: entry.kind.clone() }
+        }
+        entries.push(wgpu.Entry { binding: entry.binding, bound })
+    }
+    let layout = made.layout(card, group.layout)?
+    made.groups.push(card.new_group(layout, entries)?)
+}
+
+priv fn stencil(face: Stencil) -> wgpu.StencilFace fails { UnknownWord } {
+    wgpu.StencilFace { compare: compare(face.compare)?, fail_step: stencil_step(face.fail)?, depth_fail: stencil_step(face.depth_fail)?, pass: stencil_step(face.pass)? }
+}
+
+priv fn depth_state(depth: Depth) -> wgpu.DepthStencil fails { UnknownWord } {
+    wgpu.DepthStencil {
+        format: texture_format(depth.format)?, write: depth.write, compare: compare(depth.compare)?, front: stencil(depth.front)?, back: stencil(depth.back)?
+        read_mask: depth.read_mask, write_mask: depth.write_mask, bias: depth.bias, bias_slope: depth.bias_slope, bias_clamp: depth.bias_clamp
+    }
+}
+
+priv fn blend_part(part: BlendPart) -> wgpu.BlendPart fails { UnknownWord } {
+    wgpu.BlendPart { operation: blend_step(part.operation)?, source: blend_factor(part.source)?, destination: blend_factor(part.destination)? }
+}
+
+priv fn target(target: PipelineTarget) -> wgpu.ColorTarget fails { UnknownWord } {
+    let made = wgpu.ColorTarget { format: texture_format(target.format)?, mask: target.mask }
+    for blend in target.blend { made.blend = .Some(wgpu.Blend { color: blend_part(blend.color)?, alpha: blend_part(blend.alpha)? }) }
+    made
+}
+
+priv fn stream(buffer: VertexBuffer) -> wgpu.VertexStream fails { UnknownWord } {
+    let attributes: Vec<wgpu.VertexAttribute> = []
+    for a in buffer.attributes { attributes.push(wgpu.VertexAttribute { format: vertex_format(a.format)?, offset: a.offset, location: a.location }) }
+    wgpu.VertexStream { stride: buffer.stride, step: step_mode(buffer.step)?, attributes }
+}
+
+/// Line drawing, conservative drawing and shader constants have no place in the scene's passes yet.
+priv fn refuse_unported(pipeline: Pipeline) fails { UnknownWord } {
+    if pipeline.polygon != "fill" { fail UnknownWord { word: "polygon ${pipeline.polygon}" } }
+    if pipeline.conservative { fail UnknownWord { word: "conservative" } }
+    if pipeline.constants > 0 { fail UnknownWord { word: "constants" } }
+}
+
+priv fn Made.pipeline(mut made: Made, card: wgpu.Card, pipeline: Pipeline) needs { wgpu.Gpu } fails { UnknownWord, wgpu.CardFault } {
+    refuse_unported(pipeline)?
+    let groups: Vec<wgpu.BindGroupLayout> = []
+    for slots in pipeline.layout {
+        let layout = made.layout(card, slots)?
+        groups.push(layout)
+    }
+    let layout = card.new_layout(groups)?
+    made.pipeline_layouts.push(layout)
+    let streams: Vec<wgpu.VertexStream> = []
+    for buffer in pipeline.buffers { streams.push(stream(buffer)?) }
+    let targets: Vec<wgpu.ColorTarget> = []
+    for shape in pipeline.targets { targets.push(target(shape)?) }
+    let depth: Option<wgpu.DepthStencil> = .None
+    for state in pipeline.depth { depth = .Some(depth_state(state)?) }
+    made.pipelines.push(card.new_render_pipeline(wgpu.RenderAsk {
+        label: pipeline.label.clone(), layout, streams, targets, depth
+        vertex: wgpu.Stage { module: made.modules[pipeline.vertex_module], entry: pipeline.vertex_entry.clone() }
+        fragment: .Some(wgpu.Stage { module: made.modules[pipeline.fragment_module], entry: pipeline.fragment_entry.clone() })
+        topology: topology(pipeline.topology)?, strip_index: index_format(pipeline.strip)?, front_face: front_face(pipeline.front_face)?, cull: cull(pipeline.cull)?
+        unclipped_depth: pipeline.unclipped_depth, samples: pipeline.samples, sample_mask: pipeline.sample_mask, alpha_to_coverage: pipeline.alpha_to_coverage
+    })?)
+}
+
+pub fn Made.of(card: wgpu.Card, frame: Frame) -> Made needs { wgpu.Gpu } fails { UnknownWord, wgpu.CardFault } {
+    let scene: view Scene = frame.scene
+    let made = Made { buffers: [], textures: [], views: [], samplers: [], modules: [], layouts: [], pipeline_layouts: [], groups: [], pipelines: [] }
+    errdefer Made.release(move made)
+    for i in 0..scene.buffers.len() {
+        let block: view Block = scene.buffers[i]
+        let buffer = card.new_buffer(wgpu.BufferAsk { size: block.size, usage: block.usage | wgpu.BufferUsage.COPY_DST })?
+        made.buffers.push(buffer)
+        card.write(buffer, 0, frame.buffers[i])?
+    }
+    for i in 0..scene.textures.len() { made.textures.push(new_texture(card, scene.textures[i], frame.textures[i])?) }
+    for shape in scene.views { made.views.push(new_view(card, made.textures[shape.texture], shape)?) }
+    for state in scene.samplers { made.samplers.push(new_sampler(card, state)?) }
+    for text in frame.modules {
+        made.modules.push(match text {
+            .Wgsl(code) => card.new_wgsl("", code)?
+            .Spirv(words) => card.new_spirv("", words)?
+        })
+    }
+    for group in scene.groups { made.group(card, group)? }
+    for pipeline in scene.pipelines { made.pipeline(card, pipeline)? }
+    made
+}
+
+pub fn Made.release(move made: Made) needs { wgpu.Gpu } {
+    let Made { buffers, textures, views, samplers, modules, layouts, pipeline_layouts, groups, pipelines } = move made
+    for x in pipelines { x.release() }
+    for x in groups { x.release() }
+    for x in pipeline_layouts { x.release() }
+    for x in layouts { x.release() }
+    for x in modules { x.release() }
+    for x in samplers { x.release() }
+    for x in views { x.release() }
+    for x in textures { x.release() }
+    for x in buffers { x.release() }
+}
+
+priv fn color_of(parts: Vec<f64>) -> wgpu.Color { wgpu.Color { r: parts[0], g: parts[1], b: parts[2], a: parts[3] } }
+
+priv fn Made.colors(made: Made, pass: Pass) -> Vec<wgpu.ColorAttachment> fails { UnknownWord } {
+    let colors: Vec<wgpu.ColorAttachment> = []
+    for color in pass.color {
+        colors.push(wgpu.ColorAttachment { view: made.views[color.view], load: load_op(color.load)?, store: store_op(color.store)?, clear: color_of(color.clear) })
+    }
+    colors
+}
+
+priv fn Made.depth(made: Made, pass: Pass) -> Option<wgpu.DepthAttachment> fails { UnknownWord } {
+    for depth in pass.depth {
+        return .Some(wgpu.DepthAttachment {
+            view: made.views[depth.view], depth_load: load_op(depth.depth_load)?, depth_store: store_op(depth.depth_store)?, depth_clear: depth.depth_clear
+            stencil_load: load_op(depth.stencil_load)?, stencil_store: store_op(depth.stencil_store)?, stencil_clear: depth.stencil_clear
+        })
+    }
+    .None
+}
+
+priv fn Made.span(made: Made, command: Command) -> wgpu.Span { wgpu.Span { buffer: made.buffers[command.at], at: command.offset, len: command.size } }
+
+priv fn Made.play(made: Made, mut pass: wgpu.RenderPass, command: Command) needs { wgpu.Gpu } fails { UnknownWord } {
+    match command.kind {
+        "pipeline" => pass.set_pipeline(made.pipelines[command.at])
+        "group" => pass.set_group(command.slot, made.groups[command.at], command.offsets)
+        "blend" => pass.set_blend(color_of(command.color))
+        "stencil" => pass.set_stencil(command.reference)
+        "index" => pass.set_index(made.span(command), index_format(command.format)?)
+        "vertex" => pass.set_vertex(command.slot, made.span(command))
+        "draw" => pass.draw(command.count, command.instances, command.first, command.first_instance)
+        "draw_indexed" => pass.draw_indexed(command.count, command.instances, command.first, command.base, command.first_instance)
+        _ => fail UnknownWord { word: command.kind.clone() }
+    }
+}
+
+priv fn Made.record(made: Made, mut encoder: wgpu.Encoder, scene: Scene) needs { wgpu.Gpu } fails { UnknownWord } {
+    for pass in scene.passes {
+        let (colors, depth) = (made.colors(pass)?, made.depth(pass)?)
+        let drawing = encoder.render(pass.label, colors, depth)
+        defer wgpu.RenderPass.end(move drawing)
+        for command in pass.commands { made.play(mut drawing, command)? }
+    }
+}
+
+pub fn Made.draw(made: Made, mut card: wgpu.Card, scene: Scene) needs { wgpu.Gpu } fails { UnknownWord, wgpu.CardFault } {
+    let encoder = card.encoder()
+    let recorded = try made.record(mut encoder, scene)
+    let commands = encoder.finish()
+    if recorded is .Err(why) {
+        commands.discard()
+        fail why.clone()
+    }
+    let _ = card.send_one(move commands)?
+}

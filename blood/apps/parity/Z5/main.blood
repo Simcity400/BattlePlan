@@ -1,0 +1,197 @@
+/// `z5 known OUT`            draws a picture Blood knows and reads it back.
+/// `z5 captured FOLDER OUT`  draws the frame captured from the Rust viewer and compares every pixel.
+/// `z5 without FOLDER OUT PASS` does the same but leaves one pass out, and must find differences.
+/// `z5 nudged FOLDER OUT`    does the same with one bit of the camera changed, and must find differences.
+/// `z5 own FOLDER OUT GAME X,Y,Z,YAW,PITCH[,ROLL,FOV]` does the same with Blood's own inputs, each compared with the captured one.
+/// `z5 direct FOLDER OUT GAME X,Y,Z,YAW,PITCH[,ROLL,FOV] DXC` draws from Blood's own SPIR-V, one block at a time.
+/// `z5 shaders FOLDER GAME DXC`  makes the terrain's HLSL and SPIR-V and compares them with the captured text.
+/// `z5 faults OUT`          makes the card fail in every way it can be made to, and then draws the known picture.
+/// `z5 ring`                sends bytes through the upload ring from several tasks and reads them back.
+/// The adapter is the best one, or the one that `WGPU_ADAPTER_NAME` names a part of.
+namespace z5
+
+/// What two pictures of the same shape differ by.
+@derive(Copy)
+pub struct Difference {
+    pixels: u64 = 0
+    bytes: u64 = 0
+    largest: u64 = 0
+}
+
+pub fn difference(ours: [u8], theirs: [u8], pixel: u64) -> Difference {
+    let found = Difference {}
+    for at in 0..ours.len() / pixel {
+        let changed = false
+        for i in at * pixel..(at + 1) * pixel {
+            let gap = if ours[i] > theirs[i] { ours[i] - theirs[i] } else { theirs[i] - ours[i] }
+            if gap > 0 {
+                changed = true
+                found.bytes += 1
+                found.largest = std.num.max(found.largest, gap.to_u64())
+            }
+        }
+        if changed { found.pixels += 1 }
+    }
+    found
+}
+
+/// Draws the frame, saves each picture under `out` and says whether all of them equal the viewer's.
+pub fn draw_and_compare(mut card: wgpu.Card, frame: Frame, out: str) -> bool needs { wgpu.Gpu, std.sys.Stdio, std.sys.Fs } fails { UnknownWord, wgpu.CardFault, std.sys.IoError } {
+    let made = Made.of(card, frame)?
+    defer Made.release(move made)
+    made.draw(mut card, frame.scene)?
+    let same = true
+    for i in 0..frame.scene.textures.len() {
+        let image: view Image = frame.scene.textures[i]
+        if !image.drawn || image.format == DEPTH_FORMAT { continue }
+        let ours = card.read_texture(made.textures[i], texture_format(image.format)?, image.size[0], image.size[1])?
+        let found = difference(ours, frame.textures[i], block_of(image.format)?.0.to_u64())
+        let verdict = if found.pixels == 0 { "PASS" } else { "FAIL" }
+        std.sys.Stdio.write_out("$verdict ${image.format} ${image.size[0]}x${image.size[1]}: ${found.pixels} pixels differ (${found.bytes} bytes, by at most ${found.largest})\n")?
+        std.sys.Fs.write(std.path.join(out, "${image.format}.bin"), ours)?
+        same = same && found.pixels == 0
+    }
+    same
+}
+
+/// Names every pass of the viewer's frame that ours does not have.
+priv fn list_undrawn(folder: str, scene: Scene) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    for ran in passes_ran(folder)? {
+        if scene.passes.any(|pass: Pass| -> bool { pass.label == ran.label }) { continue }
+        let place = if ran.into_picture { "INTO THIS PICTURE" } else { "into a texture of its own" }
+        std.sys.Stdio.write_out("NOT DRAWN by Blood: the viewer's pass '${ran.label}', ${ran.commands} commands $place\n")?
+    }
+}
+
+priv fn run(args: Vec<str>) -> bool needs { shade.Compiling, CMath, Windows, wgpu.Gpu, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { UnknownWord, wgpu.CardFault, shade.ShaderFault, std.sys.IoError, std.Malformed, std.json.Bad, NoDefine, BadFile, NotFound, CopiesUnported } {
+    if args[0] == "shaders" { return shaders(args[1], args[2], args[3])? }
+    let card = wgpu.Card.open(ask())?
+    defer wgpu.Card.close(move card)
+    std.sys.Stdio.write_out("wgpu-native ${wgpu.version()} on ${card.name}\n")?
+    match args[0] {
+        "known" => draw_and_compare(mut card, known_frame(), args[1])?
+        "faults" => faults(mut card, args[1])?
+        "ring" => ring(mut card)?
+        "captured" => {
+            let captured = Frame.load(args[1])?
+            list_undrawn(args[1], captured.scene)?
+            draw_and_compare(mut card, captured, args[2])?
+        }
+        "without" => draw_and_compare(mut card, without(Frame.load(args[1])?, args[3])?, args[2])?
+        "nudged" => draw_and_compare(mut card, nudged(Frame.load(args[1])?)?, args[2])?
+        "own" => {
+            let captured = Frame.load(args[1])?
+            let ours = own_frame(shot_from(args[4])?, args[3], borrow_from(captured)?)?
+            let same = agree(ours, captured)?
+            list_undrawn(args[1], ours.scene)?
+            draw_and_compare(mut card, Frame { textures: with_reference(ours, captured), ..ours }, args[2])? && same
+        }
+        "direct" => {
+            let captured = Frame.load(args[1])?
+            let (vertex, pixel) = (terrain_spirv(args[3], args[5], .Vertex)?, terrain_spirv(args[3], args[5], .Pixel)?)
+            let ours = direct_frame(shot_from(args[4])?, args[3], borrow_from(captured)?.snow_and_mud, move vertex, move pixel)?
+            list_undrawn(args[1], ours.scene)?
+            draw_and_compare(mut card, Frame { textures: with_reference(ours, captured), ..ours }, args[2])?
+        }
+        _ => fail UnknownWord { word: args[0].clone() }
+    }
+}
+
+pub fn ask() -> wgpu.CardAsk needs { std.sys.Env } { wgpu.CardAsk { adapter: std.sys.Env.var("WGPU_ADAPTER_NAME") ?? "" } }
+
+/// The own frame's textures, with the captured pictures in the places it draws, to compare with.
+priv fn with_reference(ours: Frame, captured: Frame) -> Vec<Vec<u8>> {
+    let textures: Vec<Vec<u8>> = []
+    for i in 0..ours.textures.len() { textures.push(if ours.scene.textures[i].drawn { captured.textures[i].clone() } else { ours.textures[i].clone() }) }
+    textures
+}
+
+priv fn without(move frame: Frame, label: str) -> Frame fails { UnknownWord } {
+    let before = frame.scene.passes.len()
+    frame.scene.passes.retain(|pass: Pass| -> bool { pass.label != label })
+    if frame.scene.passes.len() == before { fail UnknownWord { word: "pass $label" } }
+    frame
+}
+
+/// The least change there is: the last bit of how far the camera's matrix moves the ground sideways.
+priv fn nudged(move frame: Frame) -> Frame fails { UnknownWord } {
+    let constants = bound(frame.scene, 0, 0)?
+    frame.buffers[constants][48] ^= 1
+    frame
+}
+
+/// The reference pictures' size, map and hour, with the camera's numbers from the command line.
+priv fn shot_from(camera: str) -> Shot fails { UnknownWord } {
+    let numbers: Vec<f32> = []
+    for part in camera.split(",") { numbers.push((std.num.parse_f64(part) catch { _ => fail UnknownWord { word: camera.clone() } }).to_f32()) }
+    if numbers.len() != 5 && numbers.len() != 7 { fail UnknownWord { word: camera.clone() } }
+    let level = Camera.free([numbers[0], numbers[1], numbers[2]], numbers[3], numbers[4])
+    let turned = if numbers.len() == 7 { level.through(numbers[5], numbers[6]) } else { level }
+    Shot { camera: turned, size: [1280, 720], map: [5632, 2048], hour: 60_759_600 }
+}
+
+/// One stage of the terrain's shader, ready for the card.
+priv fn terrain_spirv(game: str, library: str, stage: shade.Stage) -> Vec<u8> needs { shade.Compiling, std.sys.Fs } fails { shade.ShaderFault } {
+    let effect = shade.Effect.load(game, TERRAIN_SHADER)?
+    let hlsl = effect.hlsl(effect.technique(TERRAIN_TECHNIQUE)?, stage, shade.map_defines([5632, 2048]))?
+    shade.direct3d_numbers(shade.ShaderCompiler.open(library)?.compile(hlsl, shade.compiler_words(effect, stage))?)?
+}
+
+/// The two stages of the terrain's shader, from the game's files to the SPIR-V that comes out of the compiler.
+priv fn shaders(folder: str, game: str, library: str) -> bool needs { shade.Compiling, std.sys.Stdio, std.sys.Fs } fails { shade.ShaderFault, std.sys.IoError } {
+    let compiler = shade.ShaderCompiler.open(library)?
+    let effect = shade.Effect.load(game, TERRAIN_SHADER)?
+    let technique = effect.technique(TERRAIN_TECHNIQUE)?
+    let same = true
+    for stage in [shade.Stage.Vertex, shade.Stage.Pixel] {
+        let name = "$TERRAIN_TECHNIQUE-${if stage is .Vertex { "Vertex" } else { "Pixel" }}"
+        let hlsl = effect.hlsl(technique, stage, shade.map_defines([5632, 2048]))?
+        let words = shade.compiler_words(effect, stage)
+        same = same_bytes("$name HLSL", hlsl, std.sys.Fs.read(std.path.join(folder, "$name.hlsl"))?)? && same
+        same = same_bytes("$name compiler words", std.text.join(words, "\n"), std.sys.Fs.read(std.path.join(folder, "$name.args"))?)? && same
+        let spirv = compiler.compile(hlsl, words)?
+        same = same_bytes("$name SPIR-V", spirv, std.sys.Fs.read(std.path.join(folder, "$name.spv"))?)? && same
+        same = same_bytes("$name SPIR-V with Direct3D's numbers", shade.direct3d_numbers(spirv)?, std.sys.Fs.read(std.path.join(folder, "$name.patched.spv"))?)? && same
+    }
+    same
+}
+
+/// How many words a mode takes, itself included.
+priv fn least(args: Vec<str>) -> u64 {
+    if args.is_empty() { return 1 }
+    match args[0] {
+        "ring" => 1
+        "known" | "faults" => 2
+        "without" | "shaders" => 4
+        "own" => 5
+        "direct" => 6
+        _ => 3
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() < least(args) {
+        std.sys.Stdio.eprintln("z5 known OUT | faults OUT | ring | captured FOLDER OUT | without FOLDER OUT PASS | nudged FOLDER OUT | own FOLDER OUT GAME CAMERA | direct FOLDER OUT GAME CAMERA DXC | shaders FOLDER GAME DXC")
+        return 2
+    }
+    try {
+        provide { std.tasks.PoolTasks, shade.Loader, CMath, Windows, wgpu.Calls, wgpu.Memory, std.Unsafe } { provide { shade.Com } { if run(args)? { 0u8 } else { 1u8 } } }
+    } catch {
+        UnknownWord { word } => complain("nothing here is called $word")
+        wgpu.CardFault { why, .. } => complain(why)
+        shade.ShaderFault { why } => complain(why)
+        std.sys.IoError { path, .. } => complain("$path could not be read or written")
+        std.Malformed { at } => complain("a file is not text at byte $at")
+        NoDefine { name } => complain("the game's defines have no literal number called $name")
+        BadFile { what } => complain(what)
+        CopiesUnported { count } => complain("this camera sees $count copies of the map, and only one is drawn here")
+        NotFound {} => complain("the terrain definitions have no list called terrain")
+        std.json.Bad { at, .. } => complain("scene.json is not a scene at byte $at")
+    }
+}
+
+priv fn complain(what: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(what)
+    2
+}
