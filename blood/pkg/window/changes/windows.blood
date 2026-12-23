@@ -1,0 +1,78 @@
+namespace window.changes
+
+pub shareable extern service Windows {
+    fn open(@ptr path: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    fn close(handle: u64) -> i32 = "CloseHandle"
+    fn event(security: u64, by_hand: i32, set: i32, name: u64) -> u64 = "CreateEventW"
+    fn set_event(event: u64) -> i32 = "SetEvent"
+    fn reset_event(event: u64) -> i32 = "ResetEvent"
+    fn wait(count: u32, @ptr events: [u64], all: i32, milliseconds: u32) -> u32 = "WaitForMultipleObjects"
+    fn report(folder: u64, into: u64, bytes: u32, below: i32, what: u32, returned: u64, overlapped: u64, done: u64) -> i32 = "ReadDirectoryChangesW"
+    fn result(folder: u64, overlapped: u64, mut bytes: u32, wait: i32) -> i32 = "GetOverlappedResult"
+    fn cancel(folder: u64, overlapped: u64) -> i32 = "CancelIoEx"
+    fn allocate(flags: u32, bytes: u64) -> u64 = "GlobalAlloc"
+    fn free(memory: u64) -> u64 = "GlobalFree"
+    fn put(to: u64, @ptr from: [u64], bytes: u64) = "RtlMoveMemory"
+    fn last_error() -> u32 = "GetLastError"
+}
+
+/// `INVALID_HANDLE_VALUE`.
+const NONE: u64 = 0xffff_ffff_ffff_ffff
+/// Room for reports, after the 32 bytes of the `OVERLAPPED`. More than fits comes as "too much", which counts as a change.
+const REPORT: u32 = 16_384
+const OVERLAPPED: u64 = 32
+/// Names of files and folders, attributes, size, last write, creation and security.
+const EVERYTHING: u32 = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x40 | 0x100
+
+priv fn open_on_windows(folder: str) -> Watch needs { Windows } fails { Failed } {
+    // To list a folder, shared with everybody, only if it is there; opens folders, and lets calls go on by themselves.
+    let handle = Windows.open(window.win32.wide(folder), 0x1, 0x7, 0, 3, 0x4200_0000, 0)
+    if handle == NONE || handle == 0 { fail Failed { why: "Windows error ${Windows.last_error()}" } }
+    let (changed, stopped, room) = (Windows.event(0, 1, 0, 0), Windows.event(0, 1, 0, 0), Windows.allocate(0x40, OVERLAPPED + REPORT.to_u64()))
+    let watch = Watch { folder: folder.clone(), handle, changed, stopped, room }
+    if changed == 0 || stopped == 0 || room == 0 || !watch.arm() {
+        let why = "Windows error ${Windows.last_error()}"
+        watch.close_early()
+        fail Failed { why }
+    }
+    watch
+}
+
+priv fn Watch.close_early(move watch: Watch) needs { Windows } {
+    let Watch { handle, changed, stopped, room, .. } = move watch
+    close_on_windows(handle, changed, stopped, room)
+}
+
+/// Asks for the next report. It is written while nobody waits, so nothing between two calls of `next` is missed.
+priv fn Watch.arm(watch: Watch) -> bool needs { Windows } {
+    let _ = Windows.reset_event(watch.changed)
+    // `OVERLAPPED` without anything but its event.
+    Windows.put(watch.room, [0, 0, 0, watch.changed], OVERLAPPED)
+    Windows.report(watch.handle, watch.room + OVERLAPPED, REPORT, 1, EVERYTHING, 0, watch.room, 0) != 0
+}
+
+priv fn next_on_windows(watch: Watch) -> Option<Change> needs { Windows } {
+    let woken = Windows.wait(2, [watch.stopped, watch.changed], 0, 0xffff_ffff)
+    if woken != 1 { return .None }
+    let bytes: u32 = 0
+    if Windows.result(watch.handle, watch.room, mut bytes, 0) == 0 {
+        // 1022 says that too much happened to report. Anything else means that the folder went away.
+        if Windows.last_error() != 1022 {
+            let _ = Windows.reset_event(watch.changed)
+            return .Some(.Lost)
+        }
+    }
+    .Some(if watch.arm() { .Listing } else { .Lost })
+}
+
+priv fn close_on_windows(handle: u64, changed: u64, stopped: u64, room: u64) needs { Windows } {
+    if room != 0 {
+        // The report may still be on its way into the memory; wait until Windows is done with it.
+        let bytes: u32 = 0
+        if Windows.cancel(handle, room) != 0 { let _ = Windows.result(handle, room, mut bytes, 1) }
+    }
+    let _ = Windows.close(handle)
+    if changed != 0 { let _ = Windows.close(changed) }
+    if stopped != 0 { let _ = Windows.close(stopped) }
+    if room != 0 { let _ = Windows.free(room) }
+}

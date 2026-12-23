@@ -1,0 +1,48 @@
+namespace window.changes
+
+/// What the next change is, once something was done. The system may report one deed in more than one piece.
+priv fn settled(watch: Watch) -> Option<Change> needs { Windows, Linux, std.sys.Fs } { watch.next() }
+
+test "a watched folder tells of files, folders below it and its own end" {
+    provide { std.sys.Host, Windows, Linux } {
+        let room = std.r#test.TempDir.with_prefix("x7-changes")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let folder = "${room.path()}/recordings"
+        std.sys.Fs.make_dir_all("$folder/old")?
+        let watch = Watch.open(folder)?
+        defer watch.close()
+        std.sys.write_text("$folder/a.battleplan", "a")?
+        assert settled(watch) is .Some(.Listing)
+        std.sys.write_text("$folder/old/b.battleplan", "b")?
+        assert settled(watch) is .Some(.Listing)
+        std.sys.Fs.make_dir_all("$folder/new/deep")?
+        assert settled(watch) is .Some(.Listing)
+        watch.stopper().stop()
+        assert settled(watch) is .None
+    }
+}
+
+test "a folder that is not there cannot be watched" {
+    provide { std.sys.Host, Windows, Linux } {
+        let opened = try Watch.open("no/such/folder")
+        match move opened {
+            .Ok(watch) => { watch.close(); assert false }
+            .Err(Failed { why }) => assert why.len() > 0
+        }
+    }
+}
+
+test "the end of the folder is told" {
+    provide { std.sys.Host, Windows, Linux } {
+        let room = std.r#test.TempDir.with_prefix("x7-gone")?
+        defer std.r#test.TempDir.close_quiet(move room)
+        let folder = "${room.path()}/recordings"
+        std.sys.Fs.make_dir_all(folder)?
+        let watch = Watch.open(folder)?
+        defer watch.close()
+        std.sys.Fs.remove_tree(folder)?
+        let last = watch.next()
+        if last is .Some(.Listing) { last = watch.next() }
+        assert last is .Some(.Lost)
+    }
+}

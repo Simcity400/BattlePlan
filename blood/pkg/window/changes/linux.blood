@@ -1,0 +1,86 @@
+namespace window.changes
+
+pub shareable extern service Linux {
+    @target(os = "linux") fn open(flags: i32) -> i32 = "inotify_init1"
+    @target(os = "linux") fn add(list: i32, path: std.ffi.CStr, mask: u32) -> i32 = "inotify_add_watch"
+    @target(os = "linux") fn event(first: u32, flags: i32) -> i32 = "eventfd"
+    @target(os = "linux") fn tell(event: i32, add: u64) -> i32 = "eventfd_write"
+    @target(os = "linux") fn wait(mut files: [Waiting], milliseconds: i32) -> i32 = "poll"
+    @target(os = "linux") fn read(file: i32, mut into: [u8]) -> i64 = "read"
+    @target(os = "linux") fn close(file: i32) -> i32 = "close"
+    @target(os = "linux") fn error_at() -> Option<std.ffi.MutPtr<i32>> = "__errno_location"
+}
+
+/// `struct pollfd`.
+@repr(C) @derive(Copy)
+pub struct Waiting { file: i32, asked: i16, told: i16 }
+
+const CLOSE_WRITE: u32 = 0x8
+const MOVED_FROM: u32 = 0x40
+const MOVED_TO: u32 = 0x80
+const CREATE: u32 = 0x100
+const DELETE: u32 = 0x200
+const DELETE_SELF: u32 = 0x400
+const MOVE_SELF: u32 = 0x800
+const TOO_MUCH: u32 = 0x4000
+const FOLDER: u32 = 0x4000_0000
+const ONLY_FOLDERS: u32 = 0x0100_0000
+const WATCHED: u32 = CLOSE_WRITE | MOVED_FROM | MOVED_TO | CREATE | DELETE | DELETE_SELF | MOVE_SELF
+
+priv fn open_on_linux(folder: str) -> Watch needs { Linux, std.sys.Fs } fails { Failed } {
+    if !(std.os.target() is .Linux) { fail Failed { why: "not Linux" } }
+    // Closed in programs we start, and never waits when there is nothing to read.
+    let list = Linux.open(0x8_0000 | 0x800)
+    if list < 0 { fail Failed { why: "inotify gave no list" } }
+    let stopped = Linux.event(0, 0x8_0000 | 0x800)
+    let watch = Watch { folder: folder.clone(), handle: list.to_u64(), changed: 0, stopped: stopped.to_u64(), room: 0 }
+    if stopped < 0 || !watch.add_all(folder) {
+        let Watch { .. } = move watch
+        let _ = Linux.close(list)
+        if stopped >= 0 { let _ = Linux.close(stopped) }
+        fail Failed { why: "inotify cannot watch $folder" }
+    }
+    watch
+}
+
+/// Watches the folder and all below it. One that is watched already stays as it is; one that went away meanwhile is no loss.
+priv fn Watch.add_all(watch: Watch, folder: str) -> bool needs { Linux, std.sys.Fs } {
+    if !(std.os.target() is .Linux) { return false }
+    let waiting: Vec<str> = [folder.clone()]
+    let first = true
+    while (try waiting.pop()).ok() is .Some(next) {
+        let added = provide { std.mem.Arena } { Linux.add(watch.handle.to_i32(), (try std.ffi.CStr.from_str(next)).ok() ?? c"", WATCHED | ONLY_FOLDERS) }
+        if first && added < 0 { return false }
+        first = false
+        for entry in std.sys.Fs.list(next) ?? [] {
+            if entry.kind is .Dir { waiting.push("$next/${entry.name}") }
+        }
+    }
+    true
+}
+
+priv fn next_on_linux(watch: Watch) -> Option<Change> needs { Linux, std.sys.Fs } {
+    if !(std.os.target() is .Linux) { return .None }
+    loop {
+        // `POLLIN`.
+        let files: [Waiting; 2] = [Waiting { file: watch.stopped.to_i32(), asked: 1, told: 0 }, Waiting { file: watch.handle.to_i32(), asked: 1, told: 0 }]
+        // A signal ends the wait early; then there is nothing to read yet.
+        let _ = Linux.wait(mut files, -1)
+        if files[0].told != 0 { return .None }
+        let bytes: [u8; 16384] = [0; 16384]
+        let length = Linux.read(watch.handle.to_i32(), mut bytes)
+        if length <= 0 { continue }
+        let (at, all, lost): (u64, u32, bool) = (0, 0, false)
+        // Each event: which folder, what, a number that ties two halves of a rename, the length of the name, and the name.
+        while at + 16 <= length.to_u64() {
+            let what = std.bytes.load_u32_le(bytes, at + 4)
+            all |= what
+            if what & FOLDER != 0 && what & (CREATE | MOVED_TO) != 0 { all |= TOO_MUCH }
+            at += 16 + std.bytes.load_u32_le(bytes, at + 12).to_u64()
+        }
+        // A folder that came has folders in it perhaps, and after too much nobody knows what came.
+        if all & TOO_MUCH != 0 { lost = !watch.add_all(watch.folder) }
+        if lost { return .Some(.Lost) }
+        if all != 0 { return .Some(.Listing) }
+    }
+}
