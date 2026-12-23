@@ -1902,6 +1902,9 @@
                     "hour": {
                       "type": "integer"
                     },
+                    "rescued": {
+                      "type": "boolean"
+                    },
                     "ship": {
                       "type": "string"
                     },
@@ -1915,7 +1918,8 @@
                     "ship",
                     "class",
                     "cause",
-                    "by"
+                    "by",
+                    "rescued"
                   ],
                   "type": "object"
                 },
