@@ -60,7 +60,6 @@ class Stop(Exception):
     """A stop rule. Look first; don't try again."""
 
 
-# ---- the game's process, only ever read ----
 class Module(c.Structure):
     _fields_ = [("size", w.DWORD), ("module", w.DWORD), ("process", w.DWORD), ("a", w.DWORD), ("b", w.DWORD), ("base", c.c_void_p),
                 ("bytes", w.DWORD), ("handle", w.HMODULE), ("name", w.WCHAR * 256), ("path", w.WCHAR * 260)]
@@ -99,7 +98,7 @@ class Game:
     def __init__(self, process):
         self.k, self.u = windows()
         self.process, self.window = process, None
-        self.handle = self.k.OpenProcess(0x100411 | 0x40, False, process)  # SYNCHRONIZE, QUERY, READ, TERMINATE, DUP
+        self.handle = self.k.OpenProcess(0x100411 | 0x40, False, process)
         if not self.handle:
             raise OSError(c.get_last_error(), f"process {process} can't be opened")
 
@@ -210,7 +209,6 @@ def changes(before, after):
     return [tuple(one) for one in found]
 
 
-# ---- what our DLL leaves behind ----
 def date_of(hour):
     """The game's date of an hour, as it stands on the screen. A year has 365 days."""
     days, of_day = divmod(hour, 24)
@@ -259,7 +257,6 @@ def problems(frames, end):
         lost += frame["lost_before"]
         hours += not frame["loaded"]
         if last and frame["world"] == last["world"]:
-            # A world before its first update stands at the hour it was saved in.
             if frame["hour"] - last["hour"] - 1 != frame["lost_before"]:
                 wrong.append(f"hour {frame['hour']} follows {last['hour']}, with {frame['lost_before']} lost between them")
             if frame["campaign"] != last["campaign"]:
@@ -274,14 +271,12 @@ def problems(frames, end):
     return wrong
 
 
-# ---- one run ----
 class Run:
     def __init__(self, asked):
         self.asked, self.out = asked, Path(asked.out).resolve()
         self.env = {name: value for name, value in os.environ.items() if not name.startswith("BATTLEPLAN_TRACE")}
         user = self.out / "user"
         user.mkdir(parents=True, exist_ok=True)
-        # Today's programs must never reach the user's own data.
         self.env |= {"LOCALAPPDATA": str(user), "APPDATA": str(user), "BATTLEPLAN_CACHE": str(user / "cache")}
         self.result, self.sessions, self.bad = self.out / "result.txt", 0, 0
         self.game = self.clock = self.recorder = None
@@ -312,7 +307,6 @@ class Run:
     def cli(self, flavour):
         return str(self.programs(flavour) / "battleplan-cli.exe")
 
-    # -- the game --
     def launch(self):
         """A new game with a user folder of its own, straight into the save, paused."""
         staged = json.loads(self.powershell("bench_recorder.ps1", "-Save", self.asked.save, "-WorkRoot", self.asked.profiles, "-GameExe", self.asked.game,
@@ -405,7 +399,6 @@ class Run:
             self.powershell("smoke.ps1", "-Action", "Click", "-GameExe", self.asked.game, "-UserDirectory", self.profile, "-GameId", self.game.process,
                             "-X", x, "-Y", y, "-BinaryDirectory", self.programs("ship"))
             time.sleep(1.5)
-        # A load may keep the window from answering for longer than a stop rule allows.
         self.wait(until, max(seconds, 1000), words)
 
     def load(self, name, words):
@@ -426,7 +419,6 @@ class Run:
         self.expect(not new, f"and leaves no crash folder: {', '.join(one.name for one in new) or 'none'}", stop=True)
         self.game = None
 
-    # -- the recorder of today, with a DLL of ours or its own --
     def attach(self, flavour, fault=None, name=None):
         self.sessions += 1
         self.folder = self.out / "sessions" / f"{self.sessions:02} {name or flavour}"
@@ -495,13 +487,11 @@ class Run:
         self.expect(not wrong, f"each hour once or counted as lost: {'; '.join(wrong[:5]) or 'yes'}")
         played = [frame for frame in frames if not frame["loaded"]]
         if not stopped:
-            # The hour that was under way when the hooks went may be lost, and is counted then.
             self.expect(len(played) >= hours and end and end["lost"] <= 1 and end["stopped"] == 0 and not any(frame["lost_before"] for frame in frames), f"{len(played)} hours of {hours} asked for, none lost between them: {end}")
         moved = sum(len(frame["capitals"]) for frame in frames[1:] if not frame["loaded"])
         self.say(f"INFO {moved} capitals changed" + ("" if moved else ": nothing here shows that a change is never missed, so take a save with more war"))
         return frames, end
 
-    # -- the steps --
     def b1(self):
         self.say("== B1: look, and touch nothing")
         hour = self.now()["hour"]
@@ -590,7 +580,7 @@ class Run:
             self.detach()
             self.first_paused = self.records()[0][0]
         self.expect(self.attach("today"), "today's collector records", stop=True)
-        time.sleep(45)  # The first capture of a paused save is a full one.
+        time.sleep(45)
         self.play(DAY)
         subprocess.run([self.cli("today"), "dev", "detach", "--out", str(self.folder)], env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
         self.recorder.wait(600)
@@ -624,7 +614,6 @@ class Run:
         listed = subprocess.run([str(self.out / "parity_z4.exe"), "sites", self.asked.game, str(self.out / "hooks.def")], env=self.env, capture_output=True, text=True, timeout=900)
         self.sites = {name: int(place, 16) for name, place in re.findall(r"^(\w+) \(\w+\): 0x[0-9a-f]+ is (0x[0-9a-f]+),", listed.stdout, re.M)}
         self.expect(listed.returncode == 0 and len(self.sites) == 8, f"every hook of ours has its place in the game's file: {listed.stderr.strip() or len(self.sites)}", stop=True)
-        # Each line is one process of the game.
         for together in (("B1", "B2", "B3", "B4", "B5"), ("B6",), ("B7",), ("B8",)):
             wanted = [step for step in together if step in steps]
             if not wanted:
@@ -634,7 +623,6 @@ class Run:
                 if step == "B3":
                     self.b3("few", 1)
                 getattr(self, step.lower())()
-            # One quit after a detach is enough; the other games are simply ended.
             if self.game and "B5" in wanted:
                 self.quit("after a detach")
             self.end()
@@ -694,7 +682,7 @@ def play(asked):
         raise SystemExit(f"{run.result} is there already. Each run has a folder of its own: build into another, or move the result away.")
     try:
         run.play_all(steps)
-    except Exception as why:  # Whatever it is: nothing more is tried, and the result says so.
+    except Exception as why:
         run.bad += 1
         run.say(f"STOP {why if isinstance(why, Stop) else repr(why)}")
         run.say("Look at the session folder, the dump and the pictures before anything is tried again.")

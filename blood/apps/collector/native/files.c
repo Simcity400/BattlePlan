@@ -1,11 +1,7 @@
-/* The files the recorder of today reads: `status.json`, `not-continued.json`, `progress`, the failure witness and its
- * detail. Their names, their bytes and the way they are replaced are those of the Rust collector (status_file.rs,
- * progress.rs, terminal.rs and worker_panic.rs). All of it works after a trap and without a byte of memory. */
 #include "core.h"
 #include <stdio.h>
 #include <winioctl.h>
 
-/* `units` includes the zero at the end. The folder is <session>, without a backslash behind it. */
 static wchar_t *paths[2], *nexts[2];
 static u64 session, process_start;
 u32 core_session_at(const wchar_t *folder, u64 units, u64 id, u64 start) {
@@ -24,7 +20,6 @@ u32 core_session_at(const wchar_t *folder, u64 units, u64 id, u64 start) {
 }
 u32 core_has_session(void) { return paths[1] != NULL; }
 
-/* A file that somebody looks at just now can be busy for a moment. */
 enum { RETRY_MS = 250 };
 static int is_busy(DWORD why) { return why == ERROR_ACCESS_DENIED || why == ERROR_SHARING_VIOLATION; }
 static u32 write_once(const wchar_t *path, const void *bytes, size_t length) {
@@ -37,8 +32,6 @@ static u32 write_once(const wchar_t *path, const void *bytes, size_t length) {
     if (!whole) SetLastError(why);
     return whole;
 }
-/* Puts `next` in the place of `path` at once, also while somebody reads the old one. A drive that can't do it the new way
- * gets the old one. */
 static u32 replace_once(const wchar_t *next, const wchar_t *path) {
     static _Atomic(u32) unsupported;
     static __declspec(align(8)) uint8_t room[70000];
@@ -78,7 +71,6 @@ u32 core_file_write(u32 file, const uint8_t *text, size_t length) {
     return 1;
 }
 
-/* ---- progress ---- */
 static LARGE_INTEGER opened;
 void core_progress_opened(void) { QueryPerformanceCounter(&opened); }
 static u64 milliseconds(void) {
@@ -94,7 +86,6 @@ static size_t digits(char *out, u64 value) {
     for (size_t i = 0; i < n; i++) out[i] = back[n - 1 - i];
     return n;
 }
-/* One write, so lines of two threads don't mix. What doesn't fit is cut off, and the line still ends. */
 static void line(char *text, size_t room, const char *a, const char *b, const char *c, i64 count) {
     HANDLE file = (HANDLE)core_held(PROGRESS);
     DWORD written;
@@ -115,7 +106,6 @@ void core_step(const char *step, const char *more, i64 count) {
     line(text, sizeof text, step, more, NULL, count);
 }
 
-/* The same for words of Blood. A sign that would end the line early becomes a space. */
 void core_say(const uint8_t *text, size_t length, i64 count) {
     char words[160];
     size_t n = length < sizeof words ? length : sizeof words - 1;
@@ -132,12 +122,8 @@ void core_panicked(const char *what, const char *text) {
     if (!atomic_exchange(&has_panicked, 1)) core_join(panicked, sizeof panicked, message, NULL, NULL);
     line(whole, sizeof whole, "worker_panic ", message, NULL, -1);
 }
-/* The words of the first trap, or an empty text. */
 const char *core_first_panic(void) { return atomic_load(&has_panicked) ? panicked : ""; }
 
-/* ---- the failure witness ---- */
-/* Blood keeps the record ready, as everything stands after each hour: who we are, the campaign, the hour, and how far the
- * recording is written. Only the phase, the code and the checksum are added here. */
 __declspec(thread) u32 core_phase;
 enum { WITNESS_BYTES = 256, PHASE = 11, CODE = 12, CHECKSUM = 252, RESERVE = 1 };
 static uint8_t prepared[WITNESS_BYTES];
@@ -154,8 +140,6 @@ static u32 crc32(const uint8_t *bytes, size_t length) {
     for (size_t i = 0; i < length; i++) { crc ^= bytes[i]; for (int k = 0; k < 8; k++) crc = crc >> 1 ^ (crc & 1 ? 0xedb88320u : 0); }
     return ~crc;
 }
-/* No memory was left, so hours are missing that nobody may count on. The recorder sees this file at once, calls us off and
- * keeps what was written. Only the first failure is told. */
 void core_witness_failure(const char *what) {
     HANDLE file = (HANDLE)core_held(WITNESS), detail = (HANDLE)core_held(DETAIL);
     uint8_t record[WITNESS_BYTES];

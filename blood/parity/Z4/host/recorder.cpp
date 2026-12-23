@@ -27,7 +27,6 @@ static std::string utf8(const std::wstring &text) { std::string out(text.size() 
 static std::string quoted(const std::wstring &text) { std::string out = "\""; for (char c : utf8(text)) { if (c == '\\') out += '\\'; out += c; } return out + "\""; }
 static uint64_t process_start() { FILETIME created, a, b, c; GetProcessTimes(GetCurrentProcess(), &created, &a, &b, &c); return (uint64_t)created.dwHighDateTime << 32 | created.dwLowDateTime; }
 
-/* The bytes of `SessionStart` as the recorder of today encodes them, with a version, one DLC and one mod. */
 struct Bytes {
     std::string all;
     template <class T> void put(T value) { all.append((const char *)&value, sizeof value); }
@@ -61,7 +60,6 @@ void Recorder::prepare(Lies lies) {
     CreateDirectoryW(bin.c_str(), nullptr);
     for (const wchar_t *name : {L"collector.error.txt", L"collector.resident.txt", L"collector.cancel"}) DeleteFileW((bin + L"\\" + name).c_str());
     DeleteFileW((session + L"\\status.json").c_str());
-    /* Windows may hold on to the last copy for a moment after it was unloaded. */
     if (!wait_until([&] { return CopyFileW(dll.c_str(), (bin + L"\\collector.dll").c_str(), FALSE) != 0; })) { printf("FAIL the test can't copy the DLL: %lu\n", GetLastError()); ExitProcess(3); }
     uint64_t start = process_start() + lies.start, frequency;
     QueryPerformanceFrequency((LARGE_INTEGER *)&frequency);
@@ -111,7 +109,6 @@ static HMODULE find_module(HANDLE process, const std::wstring &path) {
     return nullptr;
 }
 
-/* In the other process. Finds LoadLibraryW where the game has it, not where this process has it. */
 int inject_from_outside(DWORD id, const wchar_t *path) {
     HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ | SYNCHRONIZE | PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION | PROCESS_VM_WRITE, FALSE, id);
     size_t size = (wcslen(path) + 1) * sizeof *path, written = 0;
@@ -127,7 +124,6 @@ int inject_from_outside(DWORD id, const wchar_t *path) {
     HANDLE thread = CreateRemoteThread(process, nullptr, 0, (LPTHREAD_START_ROUTINE)(theirs + (loader - (uint8_t *)owner)), remote, 0, nullptr);
     if (!thread || WaitForSingleObject(thread, 60000) != WAIT_OBJECT_0) return 3;
     VirtualFreeEx(process, remote, 0, MEM_RELEASE);
-    /* A DLL that refuses to load, or that left again at once, isn't here. */
     return find_module(process, path) ? 0 : 4;
 }
 bool Recorder::inject() {
@@ -220,12 +216,10 @@ Verdict judge(const Session &session) {
     uint64_t number = session.first_number;
     const Frame *last = nullptr;
     for (auto &f : session.frames) {
-        /* A world before its first update is no hour. */
         if (f.loaded) v.loaded++; else v.frames++;
         v.lost += f.lost_before;
         v.carried += f.carried;
         v.held += !f.placement;
-        /* Hours only go up, and exactly those in between are lost. */
         if (last && f.world == last->world && (f.hour <= last->hour || (uint64_t)(f.hour - last->hour - 1) != f.lost_before)) v.broken_hours++;
         last = &f;
         for (auto &r : f.changed) if (r.row < ROWS) rows[r.row] = r; else v.torn++;
@@ -260,7 +254,6 @@ Verdict judge(const Session &session) {
             v.holes += damage != (double)serial / 7 || accuracy != 0.75f || (int32_t)e.fields[3] != -(int32_t)(serial % 1000) || e.fields[4] != 0xffffffff00000006
                 || result != damage * 0.75f - (double)(serial % 1000) + (double)(5 + 0xffffffff00000006) + (double)serial + striker;
         }
-        /* Every strike that had returned when the hour ended is in this frame or an earlier one. */
         for (auto &[striker, serial] : strikes) v.holes += serial < hour->second.strikes[striker];
         for (auto &[row, name] : f.names) {
             v.names++;

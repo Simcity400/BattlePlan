@@ -1,5 +1,3 @@
-/* The parts of the "game" whose code must have a certain shape: places in the middle of a function, calls, a call through a
-   table, the one prologue that needs unwind data, and functions whose callers count on every register. */
 .intel_syntax noprefix
 .text
 
@@ -32,7 +30,6 @@
     .seh_endproc
 .endm
 
-/* int64_t game_enter_build(Fort *, int64_t amount): adds to a level in the middle of the function. */
 BEGIN game_enter_build
     SMALL
     mov rax, rdx
@@ -45,7 +42,6 @@ SITE game_build
     mov [rbx + 16], rcx
     DONE
 
-/* int64_t game_raze(Fort *, const int64_t *level): 40 53 41 57 48 83 EC 28 48 8B 02, as the land wipe begins. */
 BEGIN game_raze
     .byte 0x40, 0x53
     .seh_pushreg rbx
@@ -66,7 +62,6 @@ BEGIN game_raze
     ret
     .seh_endproc
 
-/* int64_t game_enter_drill(Fort *, int64_t amount): a five-byte call. */
 BEGIN game_enter_drill
     sub rsp, 0x28
     .seh_stackalloc 0x28
@@ -78,7 +73,6 @@ SITE game_drill
     .seh_endproc
     .fill 16, 1, 0xcc
 
-/* int64_t game_enter_repair(Fort *, int64_t amount, void *const *table): FF 90 disp32. */
 BEGIN game_enter_repair
     sub rsp, 0x28
     .seh_stackalloc 0x28
@@ -92,8 +86,6 @@ SITE game_repair
     .seh_endproc
     .fill 16, 1, 0xcc
 
-/* int64_t game_tribute(Country *, int64_t amount, uint64_t pause): its last act is a jump, so it isn't on the stack any more
-   while the work is done. */
 BEGIN game_tribute
     sub rsp, 0x28
     .seh_stackalloc 0x28
@@ -104,7 +96,6 @@ BEGIN game_tribute
     .seh_endproc
     .fill 16, 1, 0xcc
 
-/* void game_enter_reset(World *) */
 BEGIN game_enter_reset
     SMALL
 SITE game_world_reset
@@ -113,9 +104,6 @@ SITE game_world_reset
     call game_fill_world
     DONE
 
-/* Stores what a function finds in every register, into `Seen` at RCX. */
-#define SEEN_FLAGS 128
-#define SEEN_VECTORS 144
 .macro LOOK_AT_ALL
     mov [rcx + 8 * 0], rax
     mov [rcx + 8 * 1], rcx
@@ -147,7 +135,6 @@ BEGIN game_survey_work
     LOOK_AT_ALL
     .seh_endproc
 
-/* Fills every register, then calls. */
 .macro CALLER name
 BEGIN \name
     .irp register, rbx, rbp, rsi, rdi, r12, r13, r14, r15
@@ -198,11 +185,6 @@ SITE game_survey
     call game_survey_work
     CALLED
 
-/* From the hook proof: loads every register, the flags and all 256 bits of YMM0 to YMM15, crosses a site, and stores what it
-   finds behind it. The second one runs on a stack 8 bytes off. */
-#define STATE_FLAGS 128
-#define STATE_VECTORS 144
-#define STATE_FOUND 656
 .macro FULL_HOUSE name, site, frame
 BEGIN \name
     .irp register, rbx, rbp, rsi, rdi, r12, r13, r14, r15

@@ -14,7 +14,6 @@ extern void hooks_observe(const Registers *registers, Probe *probe);
 uint64_t hooks_originals[SHELLS];
 volatile LONG64 hooks_flights[SHELLS];
 
-/* The only frame of ours below the game's function. Blood runs before and after it, never above it. */
 uint64_t hooks_shell(Probe *probe, uint64_t caller, Game original, uint64_t second) {
     Flight flight = {0};
     uint64_t result = 0;
@@ -43,7 +42,6 @@ PLAIN_ENTRY(hooks_enter_assign, SHELL_ASSIGN)
 extern char hooks_enter_counted_inline[], hooks_leave_counted_inline[], hooks_enter_counted_call[], hooks_leave_counted_call[];
 extern char hooks_enter_indirect[], hooks_leave_indirect[], hooks_enter_push_frame[], hooks_leave_push_frame[];
 
-/* Where the hook at a site leads. */
 __declspec(dllexport) void hooks_landing(int shell, Landing *landing) {
     static void *const plain[] = {hooks_enter_inline, hooks_enter_distance, hooks_enter_branch, hooks_enter_leading_call, hooks_enter_call, hooks_enter_flag, hooks_enter_assign};
     static char *const stubs[][2] = {
@@ -57,7 +55,6 @@ __declspec(dllexport) void hooks_landing(int shell, Landing *landing) {
 }
 __declspec(dllexport) void hooks_bind(int shell, uint64_t original) { hooks_originals[shell] = original; }
 
-/* A tap's observer that ends in the game's exception, once Blood has returned. */
 __declspec(dllexport) void hooks_observe_and_raise(const Registers *registers, Probe *probe) {
     int finished = 0;
     hooks_observe(registers, probe);
@@ -76,7 +73,6 @@ void hooks_jump_tail(Registers *registers, const JumpTail *tail) {
     tail->observer(registers, tail->tag);
 }
 
-/* Whether the processor and Windows keep 256-bit registers. */
 uint8_t hooks_wide;
 BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID process_exit) {
     (void)module, (void)process_exit;

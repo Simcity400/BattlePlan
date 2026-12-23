@@ -11,7 +11,6 @@ extern uint8_t game_middle_site[], game_jumper_site[], game_short_jumper_site[],
 extern uint64_t game_table[];
 }
 
-/* The part of the "game" that may throw. */
 struct Cleanup { uint64_t &count; ~Cleanup() { count++; } };
 extern "C" __attribute__((noinline)) uint64_t game_body(Probe *probe) {
     Cleanup cleanup{probe->cleaned};

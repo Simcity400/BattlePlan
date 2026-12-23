@@ -1,5 +1,3 @@
-/* Reads every line of the joined hooks.def. Whoever includes this has said before what he makes of a kind of line; the
- * kinds he left out say nothing. */
 #ifndef FAMILY
 #define FAMILY(...)
 #endif

@@ -1,8 +1,6 @@
 """The controls: each breaks one mechanism of the core on purpose, and names the check that must then fail. `run.py controls`
 builds and runs them."""
 
-# name: (scenarios, words of the check that must fail in each, what is broken, [(file, old, new)...])
-# "crash" as the words: the process must die before the scenario has reached its end.
 CONTROLS = {
     "no-gate": ("play", "no value is torn", "writers don't wait at the gate", [
         ("native/shells.c", "while (depth == 0 && atomic_load_explicit(&core_gate, memory_order_acquire)) {", "while (0) {")]),
@@ -95,9 +93,8 @@ CONTROLS = {
     "keeps-handle": ("repeat", "no handle is left", "the reader's handle is never closed", [
         ("native/gate.c", "void core_reader_close(void) { if (reader) CloseHandle(reader); }", "void core_reader_close(void) {}")]),
 
-    # What the collector's own place in the repository added.
     "clears-the-upper-halves": ("kinds", "behind a tap the upper halves", "a tap's observer is called without the entry that keeps the upper halves", [
-        ("native/shells.c", "MIDDLE, core_keep_wide, NULL, site)", "MIDDLE, core_tapped, NULL, site)")]),
+        ("native/shells.c", "MIDDLE, core_keep_wide, site)", "MIDDLE, core_tapped, site)")]),
     "forgets-a-register": ("kinds", "a function whose hook jumps on finds every register", "an entry that jumps on doesn't put R10 back", [
         ("native/stubs.S", "    mov r10, [rsp + 0x48]\n", "")]),
     "frees-a-busy-call": ("inside-table", "the hook over that call stays while the call is under way", "the site of a call through a table changes while the call is under way", [
@@ -116,7 +113,7 @@ CONTROLS = {
         ("native/ledger.c", "atomic_exchange(&core_hour_waits, 0);\n    ReleaseSRWLockExclusive(&lock);\n    core_mark_everything();\n", "atomic_exchange(&core_hour_waits, 0);\n    ReleaseSRWLockExclusive(&lock);\n"),
         ("runtime.blood", "        collector.capture.forget()\n", "")]),
     "loads-through-the-gate": ("load-while-reading", "the load waits until the old world is read", "a hook that sees a load doesn't wait at the gate", [
-        ("native/core.h", "    VOIDS = WRITES | 16 ", "    VOIDS = 16 ")]),
+        ("native/core.h", "    VOIDS = WRITES | 16", "    VOIDS = 16 ")]),
     "counts-loads-as-hours": ("load", "each of", "a world before its first update counts as an hour", [
         ("native/ledger.c", "    frame->hours = !capture->loaded;\n", "    frame->hours = 1;\n")]),
     "misses-the-loaded-world": ("load", "frames show a world before its first update", "a loaded world is first read when its first hour is over", [

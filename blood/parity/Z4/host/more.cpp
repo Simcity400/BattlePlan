@@ -1,6 +1,3 @@
-/* What the collector's own place in the repository added to the proof: every kind of hook, another world, families that can't
- * be hooked, the files of the recorder of today, the reader's place among the processors, and a trap that Blood itself has no
- * way out of. */
 #include "scenarios.h"
 #include <algorithm>
 #include <random>
@@ -10,13 +7,10 @@ struct Seen { uint64_t general[16], flags, spare, vectors[16][2]; };
 static_assert(offsetof(Seen, vectors) == 144);
 extern "C" void game_enter_passage(Seen *), game_enter_survey(Seen *);
 
-/* ---- registers ---- */
-/* As kinds.S reads and writes it: the registers in the processor's own order, RSP included. */
 struct Registers { uint64_t general[16], flags, spare; uint64_t vectors[16][4]; };
 struct State { Registers given, found; };
 static_assert(offsetof(State, found) == 656);
-constexpr uint64_t FLAGS = 0xed7;   /* carry, parity, adjust, zero, sign, direction and overflow */
-/* Which of them differ behind the site: 1 general, 2 flags, 4 the lower halves of the vectors, 8 the upper halves. */
+constexpr uint64_t FLAGS = 0xed7;
 static int cross(void (*house)(void *)) {
     static State state;
     memset(&state, 0, sizeof state);
@@ -36,7 +30,6 @@ static int cross(void (*house)(void *)) {
 }
 static bool has_wide() { return IsProcessorFeaturePresent(PF_AVX_INSTRUCTIONS_AVAILABLE); }
 
-/* What the forts' hooks said, in the order of their numbers. */
 static size_t count_missing_works(const Session &s, size_t from) {
     size_t at = from, wrong = 0;
     for (auto &f : s.frames) for (auto &e : f.events) {
@@ -49,8 +42,6 @@ static size_t count_missing_works(const Session &s, size_t from) {
     return wrong + (truth.works.size() - at);
 }
 
-/* Every kind of line in hooks.def at work: a call, a call through a table, a place in the middle, a prologue with unwind data,
- * and entries that jump on. Each sees every call once with the right arguments, marks the right row, and changes no register. */
 static void kinds() {
     Recorder r(dll, folder);
     if (has_wide()) check(cross(game_enter_full_house) == 0 && cross(game_enter_full_house_odd) == 0, "unhooked, the test finds every register as it was");
@@ -65,12 +56,10 @@ static void kinds() {
     check(!(differ & 8), "behind a tap the upper halves of YMM0 to YMM15 are as they were, though the callback faulted and copied blocks");
     game_enter_passage(&passed);
     game_enter_survey(&surveyed);
-    /* The same function at the same depth of the stack: even RSP is equal, and RCX is where we asked for it. */
     bare.general[1] = passed.general[1]; over.general[1] = surveyed.general[1];
     check(!memcmp(&bare, &passed, sizeof bare), "a function whose hook jumps on finds every register, the flags and XMM0 to XMM15 as its caller left them");
     check(!memcmp(&over, &surveyed, sizeof over), "so does one whose hook lies over the call");
     for (int i = 0; i < 3; i++) play_hour();
-    /* What happens behind the last hour is in no frame. */
     quiet_hour();
     check(r.leave(), "called off, done and gone");
     check_left(r, nullptr);
@@ -89,7 +78,6 @@ static void kinds() {
     check_game();
 }
 
-/* The game throws through one of its calls that a hook lies over, plain or through a table. */
 static void kinds_throw(FortWork how, const char *name) {
     Recorder r(dll, folder);
     check(r.attach(), "ready");
@@ -111,8 +99,6 @@ static void kinds_throw(FortWork how, const char *name) {
     check_game();
 }
 
-/* Called off while a call through a table is under way. Our call there is a byte shorter than the game's, so the thread would
- * come back into the middle of an instruction if the game had its own again. */
 static void inside_table() {
     Recorder r(dll, folder);
     check(r.attach(), "ready");
@@ -134,7 +120,6 @@ static void inside_table() {
     check_game();
 }
 
-/* A place in the middle of a function is said to lie within a hooked writer. Once it doesn't. */
 static void stray() {
     Recorder r(dll, folder);
     check(r.attach(), "ready");
@@ -150,7 +135,6 @@ static void stray() {
     check_game();
 }
 
-/* A writer that ends in a jump is off the stack while the function it jumped into still works for it. */
 static void straggler_tail() {
     Recorder r(dll, folder);
     std::atomic<bool> go{false}, there{false};
@@ -174,20 +158,15 @@ static void straggler_tail() {
     check_game();
 }
 
-/* ---- another world ---- */
 static bool shows(const std::vector<Row> &rows, uint64_t save, int64_t (*saved)(uint64_t, uint32_t)) {
     for (uint32_t i = 0; i < rows.size(); i++) if (rows[i].stock != saved(save, i) || rows[i].mirror != -rows[i].stock) return false;
     return true;
 }
 static int64_t nothing(uint64_t, uint32_t) { return 0; }
-/* What the frames so far say of every row. */
 struct Told {
     std::vector<Row> stocks = std::vector<Row>(ROWS), forts = std::vector<Row>(FORTS);
     void add(const Frame &f) { for (auto &row : f.changed) stocks.at(row.row) = row; for (auto &row : f.forts) forts.at(row.row) = row; }
 };
-/* A save is loaded, three times: each time while the hour that ended last is still unread, and each time it is the save of
- * that very hour. First the world is filled anew, then a tap sees it emptied, then it is deleted. `asks`: the reader wants to
- * see a world before its first update, as the Rust collector does. */
 static void load(bool asks) {
     Recorder r(dll, folder);
     game_world.wants_loads = asks;
@@ -239,7 +218,6 @@ static void load(bool asks) {
         if (i && f.world == s.frames[i - 1].world) continue;
         firsts++;
         whole += !f.carried && !f.forts_carried;
-        /* The worlds are the one we came into, the save 2, an empty one, and the save 4. */
         if (firsts == 1) right++;
         else if (firsts == 3) right += shows(told.stocks, 0, nothing) && shows(told.forts, 0, nothing);
         else right += shows(told.stocks, firsts == 2 ? 2 : 4, saved_stock) && shows(told.forts, firsts == 2 ? 2 : 4, saved_level);
@@ -254,7 +232,6 @@ static void load(bool asks) {
     check_game();
 }
 
-/* A save is loaded while a capture reads the old world. */
 static void load_while_reading() {
     Recorder r(dll, folder);
     check(r.attach(), "ready");
@@ -277,7 +254,6 @@ static void load_while_reading() {
     check_game();
 }
 
-/* ---- families that can't be hooked ---- */
 static void refused_family() {
     Recorder r(dll, folder);
     strcpy_s(game_missing, "levy");
@@ -286,8 +262,6 @@ static void refused_family() {
     check(original.same(SET_STOCK) && original.same(GRANT) && original.same(LEVY) && original.same(RENAME) && !original.same(STRIKE) && !original.same(FORECAST), "its whole family stays out, and so do the names, which stand on it; the others stand");
     check(has(progress, "hook family stocks not installed: the game has no levy\n") && has(progress, "hook family names not installed: forwarder stocks not installed: the game has no levy\n"), "both are named, with the reason");
     check(has(status, "\"failed_hook_families\":[{\"family\":\"stocks\",\"site\":\"set_stock, grant, levy, tribute\",\"stage\":\"sentinel\",\"cause\":\"the game has no levy\",\"refusal\":\"hook family stocks not installed: the game has no levy\"},{\"family\":\"names\""), "in the status too, in the words of the Rust collector");
-    /* Without a crowd: nobody sees the writers of this family any more, so only what the game's own thread does within its
-     * batches can be read right. */
     for (int i = 0; i < 40; i++) { play_hour(); char name[] = "9/1 nobody hears this"; game_rename(&game_world.countries[4], name, sizeof name - 1); }
     check(r.leave(), "called off, done and gone");
     check_left(r, nullptr);
@@ -298,14 +272,12 @@ static void refused_family() {
     check(v.torn + v.stale + v.holes + v.numbers + v.broken_hours == 0 && v.frames >= 39 && v.carried == 0, "its table is read whole at each of %zu hours, and is right: %zu old values", v.frames, v.stale);
     check(carried > 30 && v.events > 0, "the other table is still carried (%zu), and the other hooks report", carried);
     check(known == 0 && v.names == 0, "the recording says that nobody listened for names");
-    /* A family that stands already goes again when one that it stands on can't be placed. */
     strcpy_s(game_missing, "survey");
     check(r.attach(), "ready although a function of the looks isn't there");
     check(original.same(FORECAST) && original.same(PASSAGE) && !original.same(SET_STOCK), "the forecasts, which stand on them, are taken out again");
     for (int i = 0; i < 10; i++) play_hour();
     check(r.leave(), "called off, done and gone");
     check_left(r, nullptr);
-    /* Without the batch's hook nobody sees when a batch is over. */
     strcpy_s(game_missing, "batch");
     truth.ends_with_update = true;
     check(r.attach(), "ready although the batch isn't there");
@@ -326,7 +298,6 @@ static void refused_family() {
     }
     check_game();
 }
-/* A family whose code can be hooked, but where a thread never leaves the bytes that change. */
 static void busy_family() {
     Recorder r(dll, folder);
     std::atomic<bool> stop{false};
@@ -345,7 +316,6 @@ static void busy_family() {
     ResumeThread(thread);
     stop = true;
     walker.join();
-    /* Where the thread stood nobody could walk its stack, so it counted as one that might be writing. */
     check(wait_until([&] { return r.look().admitted != 0; }), "captures may begin");
     for (int i = 0; i < 10; i++) play_hour();
     check(r.leave(), "called off, done and gone");
@@ -355,13 +325,11 @@ static void busy_family() {
     check_game();
 }
 
-/* ---- what the recorder reads ---- */
 static uint32_t crc32(const uint8_t *bytes, size_t length) {
     uint32_t crc = ~0u;
     for (size_t i = 0; i < length; i++) { crc ^= bytes[i]; for (int k = 0; k < 8; k++) crc = crc >> 1 ^ (crc & 1 ? 0xedb88320u : 0); }
     return ~crc;
 }
-/* 0: as the recorder prepared it. 1: a failure that `TerminalWitness::decode` accepts. -1: neither. */
 static int witness_of(const Recorder &r, uint8_t *phase) {
     std::string w = r.file(L"collector-failure.bin");
     if (w.size() != 256 || w.compare(0, 8, std::string("H4OOM\0\0\0", 8)) || w[8] != 1 || w[9]) return -1;
@@ -372,7 +340,6 @@ static int witness_of(const Recorder &r, uint8_t *phase) {
     if (!w[11] && !w[12]) return w[10] || w[13] ? -1 : 0;
     return w[11] >= 1 && w[11] <= 16 && w[12] >= 1 && w[12] <= 5 && !(w[13] & ~7) ? 1 : -1;
 }
-/* Lets the command line of today's app end the session, as it would after a crash of its own. RUST_CLI names it. */
 static bool finalize(const Recorder &r, const char *what) {
     wchar_t cli[MAX_PATH * 4];
     if (!GetEnvironmentVariableW(L"RUST_CLI", cli, ARRAYSIZE(cli))) { printf("NOT RUN today's app on %s: RUST_CLI names no program\n", what); return false; }
@@ -423,7 +390,6 @@ static void files() {
         check(has(completed, "\"drain_complete\": true") || has(completed, "\"drain_complete\":true"), "today's app ends the session: %s", completed.c_str());
     }
     DeleteFileW((r.session + L"\\completed.json").c_str());
-    /* Memory runs out: the witness says so, and today's app believes it. */
     check(r.attach(), "ready again");
     for (int i = 0; i < 5; i++) play_hour();
     refuse_all(r.module, 3);
@@ -435,7 +401,6 @@ static void files() {
     if (finalize(r, "a session without memory")) check(has(r.file(L"completed.json"), "allocation_failed"), "today's app reads the same: %s", r.file(L"completed.json").c_str());
 }
 
-/* The earlier recording of the campaign can't be continued. That is told by name, and is no failure. */
 static void not_continued() {
     Recorder r(dll, folder);
     uint8_t foreign[] = {4, 0, 0, 0, 0xfb, 0xff, 0xff, 0xff, 4, 0, 0, 0, 0, 0, 0, 0};
@@ -457,7 +422,6 @@ static void not_continued() {
     check_game();
 }
 
-/* Somebody or something changed a length in the middle of the recording. What lies behind it is not the rest of a crash. */
 static void damaged_length() {
     Recorder r(dll, folder);
     check(r.attach(), "ready");
@@ -488,7 +452,6 @@ static void damaged_length() {
     check_game();
 }
 
-/* ---- the reader's place, and exceptions ---- */
 static void cores() {
     Recorder r(dll, folder);
     ULONG length = 0;
@@ -541,7 +504,6 @@ static void exceptions() {
     check(r.leave(), "called off, done and gone");
     check(has(r.status(), "\"cpp_exceptions\":500,"), "the status counts the game's own exceptions while hooks stood, 500 of them, though none came near a hook");
     check_left(r, nullptr);
-    /* Exceptions all the time, also while the counter comes and goes. */
     bool left = true;
     std::atomic<bool> stop{false};
     std::vector<std::thread> throwers;
@@ -553,9 +515,6 @@ static void exceptions() {
     check_game();
 }
 
-/* ---- a trap that Blood has no way out of ---- */
-/* It comes on a thread of the game, in a hook, while Blood already handles a trap; or on our reader, with nothing of ours around
- * it. Blood's runtime would end the process. */
 static void broken_off(Place place) {
     Recorder r(dll, folder);
     Player player;
@@ -581,8 +540,6 @@ static void broken_off(Place place) {
     check_game();
 }
 
-/* What the first two runs in the real game ask for, over the option of today's recorder: only to look, and a trap of ours in
- * the callback of the 50th hour. */
 static void look_only() {
     Recorder r(dll, folder);
     for (int i = 0; i < 3; i++) play_hour();

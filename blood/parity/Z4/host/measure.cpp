@@ -1,9 +1,7 @@
-/* What one hooked call costs: the same calls without hooks and with them, on one thread and on four at once. */
 #include "recorder.h"
 #include <algorithm>
 
 static double now_ns() { LARGE_INTEGER t, f; QueryPerformanceCounter(&t); QueryPerformanceFrequency(&f); return (double)t.QuadPart * 1e9 / (double)f.QuadPart; }
-/* How much of the processor everything else uses, in percent. */
 static double load() {
     auto sum = [](FILETIME t) { return (double)((uint64_t)t.dwHighDateTime << 32 | t.dwLowDateTime); };
     FILETIME idle[2], kernel[2], user[2];
@@ -27,7 +25,6 @@ static void call_many(int kind, uint32_t thread) {
         if (kind == 3) game_batch(&commands);
     }
 }
-/* Nanoseconds for each call, the middle of many rounds. An hour in between takes the events away. */
 static double cost(int kind, int threads, bool hooked) {
     std::vector<double> rounds;
     for (int round = 0; round < ROUNDS; round++) {

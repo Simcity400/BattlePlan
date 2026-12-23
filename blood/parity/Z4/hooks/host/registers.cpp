@@ -1,7 +1,6 @@
 #include "host.h"
 #include <memory>
 
-/* As `game.S` reads and writes it: the registers in the processor's own order, RSP included. */
 struct Registers { uint64_t general[16], flags, spare; uint64_t vectors[16][4]; };
 struct State { Registers given, found; };
 static_assert(offsetof(Registers, vectors) == 144 && offsetof(State, found) == 656);
@@ -12,7 +11,6 @@ void game_middle(Probe *);
 extern uint8_t game_middle_site[], game_full_house_site[], game_full_house_odd_site[];
 }
 
-/* Carry, parity, adjust, zero, sign, direction and overflow set. */
 constexpr uint64_t FLAGS = 0xed7;
 
 struct Difference { bool general, flags, low, high; };
@@ -38,7 +36,6 @@ static Difference cross(void (*house)(State *)) {
 struct Samples { uint64_t count; double total, values[512], copy[512]; };
 struct Distant { uint64_t count, refused, from; };
 
-/* Taps the function in both stack alignments and adds up what the observer changed. */
 struct Tapped {
     Difference seen{};
     bool worked = true;
@@ -56,7 +53,6 @@ struct Tapped {
     bool narrow_intact() const { return worked && !seen.general && !seen.flags && !seen.low; }
 };
 
-/* The fastest of many short runs, so that other programs don't count. */
 static double nanoseconds_per_call() {
     constexpr int runs = 300, calls = 1000;
     static Probe probe;
@@ -72,7 +68,6 @@ static double nanoseconds_per_call() {
     return best * 1e9 / frequency.QuadPart / calls;
 }
 
-/* What a tap adds to one call of the game's function. */
 static double cost(Dll &dll, const char *observer, uint64_t tag) {
     Family family(dll);
     family.add(Site{"cost", Tap, -1, game_middle_site, nullptr}, dll.address(observer), tag);

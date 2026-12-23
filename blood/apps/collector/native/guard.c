@@ -1,10 +1,8 @@
-/* What catches Blood when it can't catch itself. */
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <windows.h>
 
-/* As in `publication.blood`. */
 typedef struct Hook Hook;
 typedef struct Stretch Stretch;
 typedef struct Thread { uint64_t handle, ip, sp; uint32_t id; int32_t priority; uint8_t held, raised; } Thread;
@@ -36,7 +34,6 @@ static uint32_t held(void *of) {
     h->outcome = hooks_held(h->hooks, h->count, h->code, h->stretches, h->threads, h->room, h->round);
     return !blood_cdylib_last_trap();
 }
-/* A trap skips the rest of the Blood call, and with it the part that starts the threads again. */
 uint32_t hooks_guarded(Hook *hooks, size_t count, const Stretch *code, size_t stretches, Thread *threads, size_t room, Round *round) {
     Held h = {hooks, count, code, stretches, threads, room, round, TRAPPED};
     core_gate_take();
@@ -51,18 +48,11 @@ uint32_t hooks_guarded(Hook *hooks, size_t count, const Stretch *code, size_t st
 typedef struct Registers { uint64_t values[16]; } Registers;
 typedef struct JumpTail { void (*observer)(const Registers *, uint64_t); uint64_t tag, target; } JumpTail;
 enum { RETURN_SLOT = 25 };
-/* A tap over a store and a jump: the bridge makes the jump by returning to its target. */
 void hooks_jump_tail(Registers *registers, const JumpTail *tail) {
     registers->values[RETURN_SLOT] = tail->target;
     tail->observer(registers, tail->tag);
 }
 
-/* Blood calls this instead of ending the process, when a trap comes while it handles another (`nested`), or where no call
- * of ours is there to go back to. What this thread held in Blood stays held, so nobody may go into Blood any more: C ends
- * the recording alone, and the hooks pass every call on. Then the thread goes back to the C frame that called Blood, and
- * the game's thread goes on into the game. A thread that has no such frame stops here for good.
- *
- * It throws nothing and allocates nothing, and the locks it takes are C's own, which nobody holds while he is in Blood. */
 __declspec(noreturn) void blood_cdylib_die(int32_t nested) {
     static const char stays[] = "a thread of the game or of ours broke off in the middle of Blood";
     const char *what = nested ? "a trap within a trap" : "a trap that nothing of ours stood around";

@@ -1,21 +1,16 @@
-/* The frame between the game and Blood, one for each line of hooks.def. Blood runs before and after the
- * game's function and is never on the stack while it runs, so a game exception crosses only C. */
 #include "core.h"
 #include <intrin.h>
 
-/* What a line says, for C and Blood. */
 typedef struct Rules {
     const char *name;
-    void *entry;                /* the shell, or the assembly in front of it */
+    void *entry;
     void **original;
-    void *before, *after;       /* the Blood callbacks; of a line that sees no end, `before` gets a Notice */
+    void *before, *after;
     u32 family, marks, duty, kind;
     u64 site;
 } Rules;
 static const Rules *rules_of(u32 hook);
 
-/* The gate looks at `inside` and a writer looks at the gate, each after its own store. The writer's side is
- * free: whoever closes the gate makes every processor finish its stores first (gate.c). */
 static __forceinline void writer_enters(Thread *t, u32 depth, u32 duty) {
     u32 deeper = (depth + 1) | (duty == BATCH || duty == HOUR ? 0 : HALFWAY);
     atomic_store_explicit(&t->inside, deeper, memory_order_relaxed);
@@ -29,15 +24,12 @@ static __forceinline void writer_enters(Thread *t, u32 depth, u32 duty) {
 }
 static __forceinline void writer_leaves(Thread *t, u32 depth) { atomic_store_explicit(&t->inside, depth, memory_order_release); }
 
-/* The first act of every hooked call, before anything can wait: from here on the DLL can't be unloaded. */
 static __forceinline void count_in(Call *call, u32 family) {
     Thread *t = core_own;
     if (t) bump(&t->entered[family]);
     else t = core_arrive(family);
     call->thread = t;
 }
-/* The last act. An exception skips it, and the count stays raised: Windows still walks our frame long after
- * our own clean-up is done. */
 static __forceinline void count_out(const Call *call, u32 family) { bump(&call->thread->left[family]); }
 
 static __forceinline void begin(Call *call) {
@@ -58,8 +50,6 @@ static __forceinline void before(Call *call, const Rules *rules) {
     if (rules->marks != MARKS_NO_MARKS) core_mark(rules->marks, call->row);
 }
 
-/* What `before` named is marked a second time, and what only `after` could name is marked now. Until here the
- * thread was inside a writer, so nobody has read in between. A row that nobody named is every row. */
 static __forceinline void after(Call *call, const Rules *rules) {
     i64 named = call->row;
     if (call->watched && atomic_load_explicit(&core_watching, memory_order_acquire)) {
@@ -76,8 +66,6 @@ static __forceinline void after(Call *call, const Rules *rules) {
     if (rules->duty == BATCH && call->depth == 0) core_batch_left();
 }
 
-/* The game threw through the shell. Its data may be half changed and `after` will never see it, so the
- * recording ends here. Everything is put right before Blood is asked for the words, by the first hook it passes. */
 extern u32 core_escaped(Call *call);
 static __declspec(noinline) void escaped(Call *call, const Rules *rules) {
     int first = core_stop(ESCAPED, rules->name, NULL);
@@ -88,8 +76,6 @@ static __declspec(noinline) void escaped(Call *call, const Rules *rules) {
     if (first) core_answer(core_escaped, call, rules->name);
 }
 
-/* A call whose end nobody tells us of, or a place in the middle of a function. What is marked here is written after we
- * are gone, so the function must lie within another that the gate waits for. */
 static void notice(const u64 *registers, u64 stack, const Rules *rules, u32 hook) {
     Notice n;
     Call *call = &n.call;
@@ -114,7 +100,6 @@ static void notice(const u64 *registers, u64 stack, const Rules *rules, u32 hook
     count_out(call, rules->family);
 }
 void core_noticed(const u64 *registers, u32 hook, u64 stack) { notice(registers, stack, rules_of(hook), hook); }
-/* The bridge's nine pushes and the return address lie between the registers and the game's stack. */
 enum { RETURN_SLOT = 25 };
 void core_tapped(const u64 *registers, u64 hook) { notice(registers, (u64)&registers[RETURN_SLOT], rules_of((u32)hook), (u32)hook); }
 
@@ -150,7 +135,6 @@ static __forceinline u64 bits_of_word(u64 value) { return value; }
 #define NAMES_7 NAMES_6, p6
 #define NAMES_8 NAMES_7, p7
 
-/* The Blood callbacks a line asks for. They come from doors.blood. */
 #define SAYS_BEFORE(name) extern u32 core_##name##_before(Call *);
 #define SAYS_AFTER(name) extern u32 core_##name##_after(Call *);
 #define SAYS_BOTH(name) SAYS_BEFORE(name) SAYS_AFTER(name)
@@ -162,13 +146,10 @@ static __forceinline u64 bits_of_word(u64 value) { return value; }
 #define ASKS_NOTICE(name) (void *)core_##name##_notice, NULL
 #define ASKS_NEITHER(name) NULL, NULL
 
-/* Of a call through a table: where it leads, as the assembly in front has read it for this thread. */
 __declspec(thread) u64 core_target;
-/* A site of the table is a position in the reference build, and how many of its bytes were checked, if not 16. */
 #define WITHIN(rva, bytes) ((u64)(rva) | (u64)(bytes) << 32)
 #define BY_NAME 0
 
-/* As `collector.hook.Kind`. */
 enum { INLINE = 0, PUSHES_FRAME = 2, OVER_CALL = 3, THROUGH_TABLE = 5, MIDDLE = 6 };
 
 #define SHELL(name, family, marks, duty, asks, kind, entry, site, type, count, types, find, caller_is) \
@@ -206,7 +187,6 @@ enum { INLINE = 0, PUSHES_FRAME = 2, OVER_CALL = 3, THROUGH_TABLE = 5, MIDDLE = 
 #define INDIRECT(name, family, marks, duty, asks, site, slot, type, count, types) \
     extern char core_pass_##name[]; \
     SHELL(name, family, marks, duty, asks, THROUGH_TABLE, core_pass_##name, site, type, count, types, core_target, 1)
-/* The lines that see no end. A write they tell of is over when nobody tells us, so it has to lie INSIDE a hooked writer. */
 #define NOTICED(name, family, marks, duty, asks, kind, entry, site) \
     _Static_assert((duty) == LOOKS || (duty) == INSIDE || (duty) == VOIDS, "this kind of line doesn't see the function's end"); \
     _Static_assert(MARKS_##marks == MARKS_NO_MARKS || (duty) == INSIDE, "a line that marks and sees no end is INSIDE a writer"); \
@@ -235,10 +215,8 @@ static const Rules *const all[] = {
 #include "lines.h"
 };
 static const Rules *rules_of(u32 hook) { return all[hook]; }
-/* They are placed in this order and taken out in the opposite one. */
 _Static_assert(HOOK_batch == HOOKS - 2 && HOOK_hourly == HOOKS - 1, "the batch and then the hourly update stand last");
 
-/* As in `native.blood`. */
 typedef struct Entry { u64 entry, site; u32 family, marks, duty, kind; } Entry;
 u32 core_hooks(void) { return HOOKS; }
 const char *core_hook(u32 hook, Entry *entry) {
@@ -248,8 +226,6 @@ const char *core_hook(u32 hook, Entry *entry) {
 }
 void core_bind(u32 hook, u64 original) { *all[hook]->original = (void *)original; }
 
-/* The families: what they are called in the status, why the recording can't do without one, if it can't, and which others
- * it stands on. One that can't be hooked takes with it those that stand on it. */
 typedef struct Family { const char *text, *essential; const u32 *needs; u32 needed; } Family;
 #undef OPTIONAL
 #define OPTIONAL NULL
@@ -268,14 +244,12 @@ u32 core_family_needs(u32 family, u32 other) {
     return 0;
 }
 
-/* The table each marked table's family is asked for, so that one without its hooks is read whole. */
 #define MARKS(name, family) FAMILY_##family,
 static const u32 marked_by[] = {
 #include "lines.h"
     FAMILIES
 };
 static _Atomic(u32) refused[FAMILIES];
-/* `family` goes without its hooks: nothing vouches for the rows of its tables. */
 void core_family_refuse(u32 family) {
     atomic_store(&refused[family], 1);
     for (u32 table = 0; table < MARKED_TABLES; table++) if (marked_by[table] == family) core_marks_blind(table);

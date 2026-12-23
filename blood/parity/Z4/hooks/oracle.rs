@@ -1,5 +1,3 @@
-//! Runs the tap generator of the Rust collector, unchanged, so that the Blood one can be compared with it.
-//! `hooks.py` cuts the functions out of `tap.rs`; the two below repeat what `Tap::new` does around them.
 #![allow(dead_code, clippy::all)]
 use std::slice;
 
@@ -57,19 +55,16 @@ fn patch(sentinel: &[u8; 16], distance: i32) -> Result<([u8; 16], usize), String
     Ok((patch, 15))
 }
 
-/// The replaced span, 0 for an epilogue, or -1 when the tap refuses.
 #[unsafe(no_mangle)]
 pub extern "C" fn oracle_span(code: *const [u8; 16]) -> i32 {
     instruction_span(unsafe { &*code }).map_or(-1, |span| span as i32)
 }
 
-/// Fills one page and answers the number of its unwind functions, or 0 when the tap refuses.
 #[unsafe(no_mangle)]
 pub extern "C" fn oracle_page(at: usize, observer: usize, tag: usize, site: usize, code: *const [u8; 16], page: *mut u8) -> u32 {
     build(at, observer, tag, site, unsafe { &*code }, unsafe { slice::from_raw_parts_mut(page, PAGE_BYTES) }).unwrap_or(0)
 }
 
-/// Fills the changed bytes and answers how many there are, or 0 when the tap refuses.
 #[unsafe(no_mangle)]
 pub extern "C" fn oracle_patch(code: *const [u8; 16], distance: i32, out: *mut [u8; 16]) -> usize {
     let Ok((bytes, len)) = patch(unsafe { &*code }, distance) else { return 0 };

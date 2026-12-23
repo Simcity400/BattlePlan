@@ -18,10 +18,8 @@ struct Originals {
     bool back() const { bool ok = true; for (size_t i = 0; i < sites.size(); i++) ok &= !memcmp(sites[i].at, bytes[i].data(), 16); return ok; }
 };
 
-/* Beats whenever a thread of the "game" gets anywhere. */
 static std::atomic<uint64_t> heartbeat;
 
-/* One thread of the "game", calling every hooked function and checking what comes back. */
 struct Caller {
     std::vector<Probe> probes{sites.size()};
     std::vector<Object> objects{sites.size()};
@@ -41,7 +39,6 @@ struct Caller {
     }
 };
 
-/* What the process looks like while it stands still, seen from inside the swap. */
 static volatile LONG heap_held, loader_held;
 static int stopped_with_heap, stopped_with_loader, moving;
 static int64_t first_stop, longest_stop;
@@ -60,8 +57,6 @@ static DWORD WINAPI timed_start(HANDLE thread) {
     return result;
 }
 
-/* On a busy computer a thread that waits for a processor while it holds the loader lock would keep it from
-   everyone else, so all who take a lock go before everyone else. In return they rest between two turns. */
 static void go_first(HANDLE thread) { SetThreadPriority(thread, THREAD_PRIORITY_TIME_CRITICAL); }
 static void hold_heap(std::atomic<bool> &stop) {
     go_first(GetCurrentThread());
@@ -108,7 +103,6 @@ void publish_under_load(Dll &dll) {
     std::vector<Caller> callers(threads);
     std::atomic<bool> stop{false};
     std::atomic<uint64_t> started{0};
-    /* A thread holds the loader lock while it starts, so all are up before the first swap stops anyone. */
     std::atomic<size_t> up{0};
     std::vector<std::thread> all;
     for (auto &caller : callers) all.emplace_back([&] { up++; while (!stop) caller.round(); });
@@ -145,7 +139,6 @@ void publish_under_load(Dll &dll) {
     check(started > 0, "%llu threads started and ended meanwhile", started.load());
     printf("     %d tries found a thread in the way; the longest stop took %.2f ms\n", busy, milliseconds(longest_stop));
 
-    /* With the hooks standing, every call is counted exactly once. */
     std::vector<Caller> exact(threads);
     std::vector<std::thread> workers;
     bool published = family.settle(true) == Done;
@@ -156,7 +149,6 @@ void publish_under_load(Dll &dll) {
     check(counted && family.settle(false) == Done && originals.back() && family.close() == 0, "with the hooks standing, %d threads' calls are all counted, then the family goes", threads);
 }
 
-/* A log of every function the DLL imports and calls, written by a thunk in front of each. */
 struct ImportLog {
     static constexpr int ROOM = 1 << 20;
     std::vector<const char *> names;
@@ -177,7 +169,6 @@ struct ImportLog {
             }
         }
     }
-    /* mov r11, &cursor; mov r10d, 1; lock xadd [r11], r10; mov r11, calls; mov dword [r11+r10*4], index; jmp original */
     void wrap(Bytes &at, ULONGLONG *slot, const char *name) {
         uint8_t code[] = {0x49, 0xbb, 0, 0, 0, 0, 0, 0, 0, 0, 0x41, 0xba, 1, 0, 0, 0, 0xf0, 0x4d, 0x0f, 0xc1, 0x13, 0x49, 0xbb, 0, 0, 0, 0, 0, 0, 0, 0, 0x43, 0xc7, 0x04, 0x93, 0, 0, 0, 0, 0xff, 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
         uint64_t cursor_at = (uint64_t)&cursor, calls_at = (uint64_t)calls.get(), original = *slot;
@@ -194,7 +185,6 @@ struct ImportLog {
         VirtualProtect(slot, 8, previous, &previous);
         at += 64;
     }
-    /* The functions called from the first stop to the last start. */
     std::set<std::string> while_stopped() const {
         uint64_t first = cursor, last = 0;
         for (uint64_t i = 0; i < cursor; i++) {
@@ -212,7 +202,7 @@ static void name_calls_while_stopped(Dll &dll) {
         "GetThreadId", "GetCurrentThreadId", "CloseHandle", "VirtualQuery", "ReadProcessMemory", "FlushInstructionCache", "GetLastError", "memset"};
     Family family(dll);
     for (auto &site : sites) family.add(site, dll.address("hooks_keep_lightly"), 0);
-    static ImportLog &log = *new ImportLog(dll.module); /* never freed: the DLL calls through it until the end */
+    static ImportLog &log = *new ImportLog(dll.module);
     bool ok = true;
     std::string list;
     for (bool publish : {true, false}) {
@@ -238,7 +228,6 @@ static BOOL WINAPI no_context(HANDLE, CONTEXT *) { SetLastError(ERROR_GEN_FAILUR
 static BOOLEAN WINAPI no_functions(RUNTIME_FUNCTION *, DWORD, DWORD64) { return FALSE; }
 static BOOLEAN WINAPI never_forget(RUNTIME_FUNCTION *) { return FALSE; }
 
-/* Threads that only count, to see whether everyone runs. */
 struct Runners {
     std::atomic<bool> stop{false};
     std::atomic<uint64_t> counts[4] = {};
@@ -322,7 +311,6 @@ static void fail_in_every_step(Dll &dll) {
     check(RtlLookupFunctionEntry(placed.bridge, &base, nullptr) != nullptr, "a bridge Windows won't forget stays mapped");
 }
 
-/* A thread we can put anywhere: it is stopped for good and only its context says where it is. */
 struct Parked {
     std::atomic<bool> stop{false};
     std::atomic<bool> up{false};
@@ -368,7 +356,6 @@ static void park_everywhere(Dll &dll) {
 static HANDLE entered, leave;
 static void wait_inside() { SetEvent(entered); WaitForSingleObject(leave, INFINITE); }
 
-/* A thread inside the game's function, below our frame. */
 static void restore_around_a_call(Dll &dll) {
     entered = CreateEventA(nullptr, FALSE, FALSE, nullptr);
     leave = CreateEventA(nullptr, FALSE, FALSE, nullptr);

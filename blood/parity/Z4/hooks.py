@@ -16,6 +16,13 @@ import subprocess
 HERE = Path(__file__).resolve().parent / "hooks"
 ROOT = HERE.parents[3]
 TESTS = "bytes kinds throw wide unwind registers publish failures crash".split()
+BROKEN = {
+    "instructions.blood": ("bytes", "a displacement is taken for shorter than it is", "else if mode == 2 || bare { 4 }", "else if mode == 2 { 4 } else if bare { 3 }"),
+    "relocation.blood": ("bytes", "moved data is reached from the wrong end of its instruction", "near(m.to + code.len(), target)", "near(m.to + place, target)"),
+    "tap.blood": ("unwind", "Windows is told of two registers in each other's place", "[5, 3, 6, 7, 12, 13, 14, 15]", "[3, 5, 6, 7, 12, 13, 14, 15]"),
+    "hook.blood": ("kinds", "a jump tail is tapped while shadow stacks are on", "if flags & 1 != 0 {", "if flags & 2 != 0 {"),
+    "publication.blood": ("failures", "bytes that nobody expected are written over", "for h in hooks { if !holds(h, h.published) { return .ForeignBytes } }", "let _ = holds(hooks[0], hooks[0].published)"),
+}
 CLANG = ["--target=x86_64-pc-windows-msvc"]
 
 
@@ -33,6 +40,8 @@ def build_dll(run, work, variant):
     source, log = work / variant / "src", work / f"build-{variant}.log"
     log.unlink(missing_ok=True)
     stage(run, source)
+    if variant in BROKEN:
+        run.edit(source / "pkg" / "collector" / "hook" / variant, BROKEN[variant][2:])
     env = {"BLOOD_CPU": "generic"} if variant == "generic" else {}
     return run.compile_dll(source, work / variant / "hooks_proof.dll", log, package="hooks_proof", **env) or run.failed(f"building the {variant} hooks", log)
 
@@ -42,7 +51,6 @@ def build_host(run, work):
     log.unlink(missing_ok=True)
     (work / "host").mkdir(parents=True, exist_ok=True)
     clang = shutil.which("clang++", path=run.environment()["PATH"])
-    # The probe that throws is the file of the Rust collector's own check, unchanged.
     for source in [*sorted((HERE / "host").glob("*.cpp")), HERE / "host" / "game.S", ROOT / "tools" / "tap-foreign-unwind" / "probe.cpp"]:
         out = work / "host" / f"{source.name}.obj"
         flags = ["-std=c++20", "-O2", "-fasync-exceptions", "-Wall", "-Wextra", "-Wno-missing-field-initializers", "-Wno-cast-function-type-mismatch"] if source.suffix == ".cpp" else []
@@ -53,13 +61,17 @@ def build_host(run, work):
 
 
 def build_oracle(run, work):
-    """The Rust collector's own maker of taps, cut out of its file. Without rustc there is none, and that is said."""
-    log, rustc = work / "build-oracle.log", shutil.which("rustc")
+    """The Rust collector's own maker of taps, cut out of its file and built once. Without rustc there is none, and that is
+    said."""
+    log, rustc, made = work / "build-oracle.log", shutil.which("rustc"), work / "oracle.dll"
+    tap = ROOT / "crates" / "collector-hooks" / "src" / "hook" / "tap.rs"
+    if made.is_file() and made.stat().st_mtime > max(tap.stat().st_mtime, (HERE / "oracle.rs").stat().st_mtime):
+        return True
     log.unlink(missing_ok=True)
-    (work / "oracle.dll").unlink(missing_ok=True)
+    made.unlink(missing_ok=True)
     if not rustc:
         return True
-    text = (ROOT / "crates" / "collector-hooks" / "src" / "hook" / "tap.rs").read_text(encoding="utf-8")
+    text = tap.read_text(encoding="utf-8")
     jump = re.search(r"^fn has_jump_tail.*?^}\n", text, re.M | re.S)[0]
     rest = text[text.index("pub fn instruction_span"):].split("#[cfg(test)]")[0]
     cut = work / "tap_functions.rs"
@@ -100,7 +112,16 @@ def everything(run, variants=("normal", "generic"), tests=TESTS):
         for name, lines in pool.map(lambda job: play(run, work, *job), [(variant, test) for test in tests for variant in variants]):
             for word in counted:
                 counted[word] += sum(line.startswith(word) for line in lines)
-            if wrong := [line for line in lines if line.startswith(("FAIL", "NOT RUN", "  "))]:
+            if wrong := [line for line in lines if line.startswith(("FAIL", "NOT RUN"))]:
                 print(f"-- hooks, {name}\n" + "\n".join(wrong[:20]), flush=True)
     print(f"hooks: {counted['PASS']} PASS, {counted['FAIL']} FAIL, {counted['NOT RUN']} NOT RUN", flush=True)
-    return counted["FAIL"] == 0
+    noticed = [*concurrent.futures.ThreadPoolExecutor(2).map(lambda file: break_one(run, work, file), BROKEN)]
+    return counted["FAIL"] == 0 and all(noticed)
+
+
+def break_one(run, work, file):
+    test, what, *_ = BROKEN[file]
+    if not build_dll(run, work, file):
+        return False
+    failed = [line for line in play(run, work, file, test)[1] if line.startswith("FAIL")]
+    return run.says(bool(failed), f"control hooks {file}: {what}; {test} {'fails: ' + failed[0][:160] if failed else 'does not notice'}")

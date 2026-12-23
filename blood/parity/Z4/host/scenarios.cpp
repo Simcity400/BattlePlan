@@ -1,4 +1,3 @@
-/* What can happen between the game, the recorder and the collector, each in a process of its own. */
 #include "scenarios.h"
 #include <algorithm>
 #include <compare>
@@ -30,7 +29,6 @@ void check_game() {
     check(truth.wrong == 0 && begun == cleaned, "the game got its own results from every call, and cleaned up after each of %lld", begun.load());
 }
 
-/* The plain way: a busy game, two recordings one after the other in one file. */
 static void play() {
     Recorder r(dll, folder);
     Crowd crowd;
@@ -58,7 +56,6 @@ static void play() {
     check_game();
 }
 
-/* No reader thread: each capture holds the game's thread, at a priority that must not stay. */
 static void held() {
     Recorder r(dll, folder);
     Player player;
@@ -85,7 +82,6 @@ static void held() {
     check_game();
 }
 
-/* A thread sits in the command batch while the hooks are placed, so nobody can say that every batch is seen. */
 static void unproved() {
     Recorder r(dll, folder);
     truth.ends_with_update = true;
@@ -108,8 +104,6 @@ static void unproved() {
     check_game();
 }
 
-/* A mistake of ours: Blood traps at one of its places. The game notices nothing, what was recorded stays, and
- * every later hour is lost by count. */
 static void trap(Place place, const char *error, bool reader) {
     Recorder r(dll, folder);
     Recorder::Lies lies;
@@ -144,15 +138,12 @@ static void trap(Place place, const char *error, bool reader) {
 }
 
 static const char *const OWN_THREAD = "the collector's own thread: trap";
-/* An hour in which nothing happens but `work`, inside the batch. */
 void quiet_hour(const std::function<void()> &work) {
     Commands nothing{[] {}, 0};
     Commands batch{[&] { game_hourly(&game_world, &nothing); work(); note_hour(); }, 1};
     game_batch(&batch);
 }
 
-/* Each step of the collector's own thread traps once, the first in the first session, the second in the second and
- * so on: while it prepares, while it places the hooks, and on its way out. */
 static void trap_steps() {
     bool told = true, out = true, right = true, again = true;
     int64_t steps = 0;
@@ -188,8 +179,6 @@ static void trap_steps() {
     check_game();
 }
 
-/* From one moment on every step of that thread traps, as when no memory is left. Nobody can take the hooks out any
- * more, so they pass every call on. C alone tells the recorder. */
 static void trap_for_good() {
     Recorder r(dll, folder);
     Crowd crowd(2);
@@ -221,8 +210,6 @@ template <class F> static void catching(Caught &caught, F call) {
     __try { catch_refused(caught, call); }
     __except (GetExceptionCode() == RAISED ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { caught.raised++; }
 }
-/* The game throws through our hooks after it changed a value: through one of three nested shells, two or all,
- * with a C++ exception or a plain one. */
 static void escape(Mood mood, int depth, bool trapping) {
     Recorder r(dll, folder);
     check(r.attach(), "ready");
@@ -261,7 +248,6 @@ static void escape(Mood mood, int depth, bool trapping) {
     check(truth.wrong == 0 && begun == cleaned, "the game got its own results, and cleaned up after each of %lld calls", begun.load());
 }
 
-/* Walks the stack from here to the thread's first frame, as Windows does for the next exception. */
 static __declspec(noinline) bool walks_to_the_start(HMODULE through) {
     CONTEXT context;
     RtlCaptureContext(&context);
@@ -278,7 +264,6 @@ static __declspec(noinline) bool walks_to_the_start(HMODULE through) {
     }
     return passed && !context.Rip;
 }
-/* A destructor of the game waits in the middle of an exception whose way led through our frame. */
 static std::atomic<bool> unwinding, go_on, walked;
 static HMODULE through;
 struct Slow { ~Slow() { unwinding = true; while (!go_on) Sleep(1); walked = walks_to_the_start(through); } };
@@ -301,7 +286,6 @@ static void passing() {
     check_game();
 }
 
-/* A game thread waits at the gate and gets no turn while the collector is called off. */
 static void parked() {
     Recorder r(dll, folder);
     Player player;
@@ -328,7 +312,6 @@ static void parked() {
     check_game();
 }
 
-/* The same, but the thread that threw has ended before anybody asks. It took its frames with it. */
 static void ended() {
     Recorder r(dll, folder);
     check(r.attach(), "ready");
@@ -339,8 +322,6 @@ static void ended() {
     check_game();
 }
 
-/* A writer whose call went wrong after it had changed a value nobody else touches: it threw, or our callback
- * for it trapped. Whatever the recording says from then on must not be the old value. */
 static void stale(bool throws) {
     Recorder r(dll, folder);
     check(r.attach(), "ready");
@@ -357,13 +338,9 @@ static void stale(bool throws) {
 }
 
 static __declspec(noinline) void sleep_over_old_words();
-/* A writer was in the middle of a change when its hook was placed, and stays there. The gate doesn't see it, nor does
- * any mark, so nothing may be read before it is out. `foreign`: it waits in generated code that Windows can't unwind,
- * with a word on the stack that looks like the way back into a function with a large frame. */
 static void straggler(bool foreign) {
     Recorder r(dll, folder);
     std::atomic<bool> go{false}, there{false};
-    /* push rdx; again: pause; cmp byte [rcx], 0; je again; pop rdx; ret */
     static const uint8_t code[] = {0x52, 0xf3, 0x90, 0x80, 0x39, 0, 0x74, 0xf9, 0x5a, 0xc3};
     void *page = VirtualAlloc(nullptr, sizeof code, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
     memcpy(page, code, sizeof code);
@@ -390,19 +367,14 @@ static void straggler(bool foreign) {
     check(v.torn == 0, "its half-done change was never read: %zu torn values", v.torn);
     check(v.stale == 0 && v.frames >= 9, "what it wrote unseen is in every one of the %zu frames", v.frames);
     check(has(r.status(), "\"batch_publication\":\"proven\""), "every batch is seen, so captures go on beside the game");
-    /* The last hour before that still stood in the game's memory, so it may be the first one read. */
     check(!s.frames.empty() && s.frames[0].hour >= out && s.frames[0].lost_before == (uint64_t)(s.frames[0].hour - first), "the hours until then are lost by count: the first frame has %llu before it", s.frames.empty() ? 0 : s.frames[0].lost_before);
     check(v.broken_hours + v.holes + v.numbers == 0 && s.hours == v.frames + s.lost, "each of %llu hours is a frame or counted as lost (%llu)", s.hours, s.lost);
     check_game();
 }
 
-/* Threads that must not keep captures waiting while the hooks go in: one sleeps for good after it has called a hooked
- * function, whose way back still lies on its stack in a place that nobody has written since; another begins a call of
- * one through the hook, right after that stands, and sleeps in the middle of it. */
 static std::atomic<int> asleep;
 static std::atomic<bool> awake;
 static __declspec(noinline) void sleep_over_old_words() {
-    /* As deep as the call was, and never written. */
     uint64_t old[500];
     uint64_t *volatile keep = old;
     asleep++;
@@ -427,7 +399,6 @@ static void sleeper() {
     while (!asleep) Sleep(1);
     size_t words = words_into((void *)game_hourly, old.native_handle());
     std::atomic<bool> stop{false};
-    /* Sleeps in one hooked call after the other. The first of them may begin before the hook stands, and ends soon. */
     std::thread busy([&] { std::function<void()> nap = [] { Sleep(20); }; while (!stop) { stock_does = &nap; set_stock(QUIET_ROW, 1, 0); } });
     bool ready = r.attach();
     Look l = r.look();
@@ -443,7 +414,6 @@ static void sleeper() {
     check_game();
 }
 
-/* There is no memory for a finished frame, once. Its hour is lost; the values it held must not be. */
 static void frame_memory() {
     Recorder r(dll, folder);
     check(r.attach(), "ready");
@@ -462,8 +432,6 @@ static void frame_memory() {
     check_game();
 }
 
-/* Two functions of the game with marks that `before` can't name a row for: of one the result names it, of the other
- * nothing does. */
 static void unnamed() {
     Recorder r(dll, folder);
     check(r.attach(), "ready");
@@ -485,7 +453,6 @@ static void unnamed() {
     check_game();
 }
 
-/* The hourly update runs in the middle of a writer, on the same thread, and an older hour is still unread. */
 static void within() {
     Recorder r(dll, folder);
     check(r.attach(), "ready");
@@ -505,7 +472,6 @@ static void within() {
     check_game();
 }
 
-/* An hour is still unread when the hourly hook goes, and the next update, which nobody sees, writes over it. */
 static void overrun() {
     Recorder r(dll, folder);
     check(r.attach(), "ready");
@@ -531,9 +497,6 @@ static void overrun() {
     check_game();
 }
 
-/* Two threads are in batches. A slow writer has kept hour N from being read. The first thread leaves its batch, shuts
- * the gate and asks the reader for N. Before that has seen every writer out, the second thread goes through the next
- * update, for it was in its batch already. Now N is gone, and the reader has N+1 before it. */
 static void double_hour() {
     constexpr int attempts = 5;
     Recorder r(dll, folder);
@@ -577,8 +540,6 @@ static void double_hour() {
     check_game();
 }
 
-/* Several threads are in batches at once, nested ones too, while the hours pass; called off at any moment. They begin
- * once the hooks stand: while they run, nobody could prove that every batch is seen. */
 static void crowded() {
     std::minstd_rand random(5);
     size_t frames = 0, wrong = 0;
@@ -621,8 +582,6 @@ static void crowded() {
     check_game();
 }
 
-/* A thread of the game ends itself in the middle of the hourly update, between the two halves of a change. No frame
- * may hold what it left. */
 static void exit_inside() {
     Recorder r(dll, folder);
     check(r.attach(), "ready");
@@ -645,7 +604,6 @@ static void exit_inside() {
     check(truth.wrong == 0, "the game got its own results from every other call");
 }
 
-/* Called off in the middle of an hourly update that outlasts the wait for the last hour. It began under our hook. */
 static void inside_update() {
     Recorder r(dll, folder);
     check(r.attach(), "ready");
@@ -669,8 +627,6 @@ static void inside_update() {
     check_game();
 }
 
-/* The recording is cut off in the middle of a long record, as by a power failure. The next session goes on behind the
- * last whole one, and is too short to cover what is left of the other. */
 static void cut() {
     Recorder r(dll, folder);
     for (int run = 0; run < 2; run++) {
@@ -693,14 +649,11 @@ static void cut() {
     check_game();
 }
 
-/* A thread stands at the first instruction of our code, where no count has seen it yet. */
 static void standing() {
     Recorder r(dll, folder);
     check(r.attach(), "ready");
     for (int i = 0; i < 10; i++) play_hour();
     r.settle();
-    /* A call under way keeps the DLL there until every hook is out and the other thread stands where it must be seen. While a
-     * hook over a call through a table stands, a thread in our code would already keep that hook in the game. */
     std::atomic<bool> stop{false}, go{false}, there{false};
     std::function<void()> wait = [&] { there = true; while (!go) Sleep(1); };
     std::thread caller([&] { stock_does = &wait; set_stock(QUIET_ROW, 1, 0); });
@@ -729,7 +682,6 @@ static void standing() {
     check_game();
 }
 
-/* A thread that began in our code has not ended. */
 static void lingering() {
     Recorder r(dll, folder);
     check(r.attach(), "ready");
@@ -762,7 +714,6 @@ static int threads() {
     return count;
 }
 
-/* Threads that Blood allocated and slept on end before, while and after the DLL goes. */
 static void ending() {
     constexpr int cycles = 25, early = 4, late = 12;
     bool ready = true, gone = true, registered = true, ran = true;
@@ -807,11 +758,9 @@ static void ending() {
     check(true, "no thread fell into memory that was gone");
 }
 
-/* A hundred times in one game, with its threads calling in all the time. */
 static void repeat() {
     constexpr int cycles = 100, settled = 20;
     bool ok = true;
-    /* One look at the memory says little while the game's own threads work, so the least of twenty counts. */
     size_t early = SIZE_MAX, late = SIZE_MAX;
     DWORD first_handles = 0;
     int first_threads = 0;
@@ -821,7 +770,6 @@ static void repeat() {
         ok &= r.attach();
         for (int i = 0; i < 5; i++) play_hour();
         ok = ok && r.leave() && r.file(L"bin\\collector.resident.txt").empty() && r.file(L"bin\\collector.error.txt").empty();
-        /* Reading a recording makes the test's own heap grow and shrink by megabytes, so later on the status has to do. */
         if (cycle < settled) {
             Recording all = read_recording(r.replay);
             ok &= all.whole && all.sessions.size() == 1 && all.sessions[0].ended && all.sessions[0].hours >= 5;
@@ -842,7 +790,6 @@ static void repeat() {
     check(original.same(), "the game has its own code back");
 }
 
-/* Sessions that must not begin. Each leaves its reason, no change in the game, and nothing in the way of the next. */
 static void refuse() {
     struct Case { const char *name, *error; Recorder::Lies lies; };
     Recorder::Lies other_start, other_process, bad_witness, cancelled, no_spool, no_phase, other_game, other_dll, other_boundary, sampler;
@@ -897,7 +844,6 @@ static void refuse() {
     check_game();
 }
 
-/* Hours whose memory can't be read are lost, and the next frame says how many. */
 static void unreadable() {
     Recorder r(dll, folder);
     check(r.attach(), "ready");
@@ -906,7 +852,6 @@ static void unreadable() {
     auto play_blind = [&](int hours) {
         for (int i = 0; i < hours; i++) {
             Commands update{[] {}, 0};
-            /* The countries lie elsewhere from the end of the batch to the start of the next. */
             Commands blind{[&] { game_world.countries = countries; game_hourly(&game_world, &update); truth.hours[game_world.hour] = truth.hours[game_world.hour - 1]; game_world.countries = (Country *)0x10000; }, 1};
             game_batch(&blind);
             Commands restore{[&] { game_world.countries = countries; }, 1};
@@ -926,7 +871,6 @@ static void unreadable() {
     check_game();
 }
 
-/* ---- memory that is refused ---- */
 static std::atomic<int64_t> asked, refuse_from, refuse_count, refused;
 static decltype(&HeapAlloc) real_alloc;
 static decltype(&HeapReAlloc) real_realloc;
@@ -935,7 +879,6 @@ static bool refuses() { int64_t n = ++asked - refuse_from; bool no = n >= 0 && n
 static LPVOID WINAPI poor_alloc(HANDLE heap, DWORD flags, SIZE_T size) { return refuses() ? nullptr : real_alloc(heap, flags, size); }
 static LPVOID WINAPI poor_realloc(HANDLE heap, DWORD flags, LPVOID old, SIZE_T size) { return refuses() ? nullptr : real_realloc(heap, flags, old, size); }
 static LPVOID WINAPI poor_reserve(HANDLE process, LPVOID at, SIZE_T size, DWORD type, DWORD protect) { return refuses() ? nullptr : real_reserve(process, at, size, type, protect); }
-/* Puts `with` in the place of one function that the DLL imports from Windows. */
 template <class F> static void replace_import(HMODULE module, const char *name, F with, F &was) {
     auto base = (uint8_t *)module;
     auto headers = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
@@ -953,7 +896,6 @@ template <class F> static void replace_import(HMODULE module, const char *name, 
     }
     check(false, "the DLL imports %s", name);
 }
-/* From the `from`th request on, `count` requests of the DLL for memory are refused. */
 static void refuse_memory(HMODULE module, int64_t from, int64_t count) {
     refused = 0;
     refuse_count = count;
@@ -963,12 +905,10 @@ static void refuse_memory(HMODULE module, int64_t from, int64_t count) {
     replace_import(module, "VirtualAllocEx", poor_reserve, real_reserve);
 }
 void refuse_all(HMODULE module, int64_t from) { refuse_memory(module, from, INT64_MAX / 2); }
-/* Events may be missing, but only where an hour is counted as lost or the recording stopped. */
 static size_t count_wrong(const Session &s, const Verdict &v) {
     bool says_so = s.lost || s.stopped || !s.ended;
     return v.torn + v.stale + v.broken_hours + (s.ended && s.hours != v.frames + s.lost) + (says_so ? 0 : v.holes + v.numbers);
 }
-/* One request of the DLL for memory is refused while it records, another one in each session. */
 static void poor() {
     constexpr int sessions = 30;
     size_t frames = 0, wrong = 0, met = 0;
@@ -978,7 +918,6 @@ static void poor() {
         truth.hours.clear();
         Crowd crowd(2);
         left &= r.attach();
-        /* Without memory for its record a thread can't be counted, and the DLL must stay. That is `poor-thread`. */
         for (auto &known : crowd.calls) wait_until([&] { return known > 100; });
         for (int i = 0; i < 4; i++) play_hour();
         refuse_memory(r.module, n, 1);
@@ -997,8 +936,6 @@ static void poor() {
     check(wrong == 0 && frames > 100, "none of their %zu frames is wrong, and every hour is a frame or counted as lost", frames);
     check_game();
 }
-/* There is no memory for the record of a thread that comes in for the first time. Nobody can count it, so the recording
- * stops and the DLL stays; the thread gets through all the same. */
 static void poor_thread() {
     Recorder r(dll, folder);
     check(r.attach(), "ready");
@@ -1015,7 +952,6 @@ static void poor_thread() {
     check_session(s, judge(s), 3);
     check_game();
 }
-/* The disk has room for only a part of a record. */
 static std::atomic<bool> full_disk;
 static decltype(&WriteFile) real_write;
 static BOOL WINAPI part_write(HANDLE file, LPCVOID bytes, DWORD size, LPDWORD written, LPOVERLAPPED how) {
@@ -1045,7 +981,6 @@ static void part_written() {
     check(all.whole && all.sessions.size() == 2 && all.sessions[1].first_number == all.sessions[0].next_number, "event numbers go on where the first one ended");
     check_game();
 }
-/* From one request on every one is refused, for good. */
 static void poor_for_good() {
     Recorder r(dll, folder);
     check(r.attach(), "ready");
@@ -1068,8 +1003,6 @@ static void poor_for_good() {
     check_game();
 }
 
-/* The unwind table of a whole program, the game's own if `HOI4_EXE` names it: which piece belongs to which function,
- * against a second reading of the table that is written differently. The file is mapped, never run. */
 static void functions() {
     wchar_t path[MAX_PATH * 4];
     if (!GetEnvironmentVariableW(L"HOI4_EXE", path, ARRAYSIZE(path))) { printf("NOT RUN the pieces of the real game's functions: HOI4_EXE names no file\n"); return; }
@@ -1111,9 +1044,6 @@ static void functions() {
     check(r.leave(), "called off, done and gone");
 }
 
-/* The process quits while a capture is under way, so its reader is gone and the gate still shut. Something that runs
- * after that calls a hooked function. It asks first whether the gate is open: a thread that waited there now would
- * wait for ever, and the process with it. */
 static Recorder *quitting;
 struct LateCall {
     bool armed = false;
@@ -1143,8 +1073,6 @@ static void quit_reading() {
     ExitProcess(failures != 0);
 }
 
-/* Another program is in the way: first it keeps the last status from being replaced, then it locks the place where the
- * recording goes on. */
 static void blocked() {
     Recorder r(dll, folder);
     check(r.attach(), "ready");
@@ -1171,7 +1099,6 @@ static void blocked() {
     check_game();
 }
 
-/* The game quits with the hooks in place. */
 static void quit() {
     Recorder r(dll, folder);
     Crowd crowd;
@@ -1181,8 +1108,6 @@ static void quit() {
     ExitProcess(7);
 }
 
-
-/* In a new process: goes on with the recording that had no end. */
 static void after_quit() {
     Recorder r(dll, folder, true);
     Recording before = read_recording(r.replay);
@@ -1201,7 +1126,6 @@ static void after_quit() {
 
 void measure(Recorder &r);
 
-/* A crash says where, and ends the process at once. */
 static LONG WINAPI crashed(EXCEPTION_POINTERS *what) {
     HMODULE module = nullptr;
     char name[MAX_PATH] = "no module";
@@ -1220,7 +1144,6 @@ int wmain(int argc, wchar_t **argv) {
     dll = argv[1];
     folder = argv[2];
     std::wstring what = argv[3];
-    /* A hang is a failure, and must not stay behind. */
     std::thread([patience = argc > 4 ? _wtoi(argv[4]) : 300] { Sleep(patience * 1000); printf("FAIL it hangs\n"); ExitProcess(124); }).detach();
     for (auto &s : more_scenarios) if (what == s.name) { s.run(); printf("END of %ls\n", s.name); return failures != 0; }
     const Scenario all[] = {

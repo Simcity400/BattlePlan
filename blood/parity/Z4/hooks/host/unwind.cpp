@@ -11,13 +11,10 @@ static bool step(CONTEXT &context) {
     return true;
 }
 
-/* R15 to R12, RDI, RSI, RBX and RBP, in the order the bridge pops them. */
 struct Kept { DWORD64 values[8]; bool operator==(const Kept &) const = default; };
 static Kept kept(const CONTEXT &c) { return {{c.R15, c.R14, c.R13, c.R12, c.Rdi, c.Rsi, c.Rbx, c.Rbp}}; }
 static void keep(CONTEXT &c, const Kept &k) { c.R15 = k.values[0]; c.R14 = k.values[1]; c.R13 = k.values[2]; c.R12 = k.values[3]; c.Rdi = k.values[4]; c.Rsi = k.values[5]; c.Rbx = k.values[6]; c.Rbp = k.values[7]; }
 
-/* `virtual_unwind_covers_partial_prologue_dynamic_frame_and_every_epilogue_boundary` of tap/tests.rs, on a
-   stack that looks the way the bridge would leave it at each instruction. */
 struct Bridge {
     uint64_t at;
     const Kept saved{{115, 114, 113, 112, 107, 106, 103, 105}};
@@ -81,7 +78,6 @@ static void walk_bridge(Dll &dll, const Site &site) {
     uint64_t continuation = functions[0].EndAddress;
     auto bridge = std::make_unique<Bridge>(placed.bridge);
     bridge->walk(epilogue, continuation);
-    /* Behind the replaced instructions: the flags pushed or not, the return address above them. */
     int last = continuation == functions[1].BeginAddress && functions[1].UnwindData == 552 ? 1 : 2;
     uint64_t completion = functions[last].BeginAddress, returning = functions[last].EndAddress, tail[4] = {0, 0xbacc, 0, 0};
     bool ok = bridge->ok;
@@ -96,7 +92,6 @@ static void walk_bridge(Dll &dll, const Site &site) {
     check(ok && forgotten, "%s: Windows unwinds from %d places in the bridge to the game, and forgets it afterwards", site.name, bridge->steps);
 }
 
-/* `push_frame_trampoline_unwinds_every_instruction_boundary_and_restores_its_span` of hook/tests.rs. */
 static void walk_frame(Dll &dll, const Site &site) {
     Family family(dll);
     Placed placed;

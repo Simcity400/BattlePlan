@@ -1,4 +1,3 @@
-/* As `apps/collector/native/guard.c`, without the recording that a trap ends there. */
 #include <stddef.h>
 #include <stdint.h>
 #include <windows.h>
@@ -12,7 +11,6 @@ enum { TRAPPED = 6 };
 extern uint32_t hooks_held(Hook *hooks, size_t count, const Stretch *code, size_t stretches, Thread *threads, size_t room, Round *round);
 extern int blood_cdylib_last_trap(void);
 
-/* A trap skips the rest of the Blood call, and with it the part that starts the threads again. */
 uint32_t hooks_guarded(Hook *hooks, size_t count, const Stretch *code, size_t stretches, Thread *threads, size_t room, Round *round) {
     uint32_t outcome = hooks_held(hooks, count, code, stretches, threads, room, round);
     if (!blood_cdylib_last_trap()) return outcome;
@@ -24,6 +22,5 @@ uint32_t hooks_guarded(Hook *hooks, size_t count, const Stretch *code, size_t st
     return TRAPPED;
 }
 
-/* The collector counts calls in the record of each thread. This test's shells count in the hook's own word. */
 uint32_t core_occupied(void) { return 0; }
 uint32_t core_family_inside(uint64_t owner) { (void)owner; return 0; }

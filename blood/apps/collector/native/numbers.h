@@ -1,4 +1,3 @@
-/* A number for every hook, by its line in hooks.def. Assembly reads this too, so it holds nothing but numbers. */
 #ifdef __ASSEMBLER__
 #define NUMBERED(name, ...) .equ HOOK_##name, next_hook; .set next_hook, next_hook + 1;
 .set next_hook, 0

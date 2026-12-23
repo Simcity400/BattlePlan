@@ -1,11 +1,8 @@
-/* Failures on purpose, so that a test can prove what a real one does. Only in a test's build. Idle, a place costs one load. */
 #include "core.h"
 
 enum { NOTHING, TRAP, WAIT, ALWAYS };
 static struct { _Atomic(u32) what, reached; _Atomic(i64) passes; } places[PLACES];
 
-/* The `pass`th time somebody comes to `place` from now on, it traps, or waits there until it is released.
- * ALWAYS answers yes to everybody. */
 __declspec(dllexport) void core_rehearse(u32 place, u32 what, i64 pass) {
     atomic_store(&places[place].reached, 0);
     atomic_store(&places[place].passes, pass);
@@ -14,10 +11,8 @@ __declspec(dllexport) void core_rehearse(u32 place, u32 what, i64 pass) {
 }
 __declspec(dllexport) u32 core_reached(u32 place) { return atomic_load(&places[place].reached); }
 
-/* For a test that watches while the DLL may leave: it can read this word without calling into the DLL. */
 #pragma comment(linker, "/EXPORT:core_stopped,DATA")
 
-/* How things stand, seen from the thread that asks. */
 typedef struct Look { u64 inside, gate, waiting, stopped, unread, admitted, callbacks_asked, callbacks_run; i64 reader_priority; u64 reader_sets; ULONG reader_set[64]; } Look;
 __declspec(dllexport) void core_look(Look *out) {
     void core_callbacks(u64 *asked, u64 *run);

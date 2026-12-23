@@ -1,5 +1,3 @@
-/* Frames for the hooks whose caller needs more than the C calling convention keeps. */
-#include "probe.h"
 .intel_syntax noprefix
 .text
 
@@ -19,8 +17,6 @@
 \name:
 .endm
 
-/* Counts from its first act to its last. An exception that crosses it leaves the count raised, for
-   Windows still walks this frame when our own cleanup is long done. */
 .macro COUNTED_CALL shell, lead
     lock inc qword ptr [rip + hooks_flights + 8 * \shell]
     mov r9, rdx
@@ -45,7 +41,6 @@ END \leave
 COUNTED_ENTRY hooks_enter_counted_inline, hooks_leave_counted_inline, SHELL_COUNTED_INLINE
 COUNTED_ENTRY hooks_enter_counted_call, hooks_leave_counted_call, SHELL_COUNTED_CALL
 
-/* The site was a six-byte call through the table in RAX; ours is five bytes long. */
 BEGIN hooks_enter_indirect
     sub rsp, 0x28
     .seh_stackalloc 0x28
@@ -54,7 +49,6 @@ BEGIN hooks_enter_indirect
     COUNTED_CALL SHELL_INDIRECT, 1
 END hooks_leave_indirect
 
-/* Looks, puts every volatile register and the flags back, and goes on into the game's function. */
 BEGIN hooks_enter_push_frame
     push rbp
     .seh_pushreg rbp
@@ -100,9 +94,6 @@ BEGIN hooks_enter_push_frame
     jmp qword ptr [rip + hooks_originals + 8 * SHELL_PUSH_FRAME]
 END hooks_leave_push_frame
 
-/* A tap's observer may stand between two 256-bit instructions of the game, but the bridge saves 128 bits.
-   Blood's old-CPU build has no wide code of its own; the C runtime's block copies and Windows' handling
-   of a fault do, and they clear the upper halves. This entry keeps all sixteen across the observer. */
 .macro WIDE_OBSERVER enter, observer
 BEGIN \enter
     sub rsp, 0x128

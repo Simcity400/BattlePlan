@@ -1,6 +1,3 @@
-/* What happened to each hour and each event. Every hour that ends is written or counted as lost, and every
- * event has a number that nothing ever gets again. All of it stays right when Blood traps, because Blood
- * never holds one of these locks and never touches a number. */
 #include "ledger.h"
 
 _Atomic(u32) core_stopped, core_watching;
@@ -12,7 +9,6 @@ void core_join(char *out, size_t room, const char *a, const char *b, const char 
     out[n] = 0;
 }
 
-/* Why the recording stopped. The first cause wins, and `core_stop` answers whether this was it. */
 static SRWLOCK words_lock = SRWLOCK_INIT;
 static char words[600];
 int core_stop(u32 cause, const char *what, const char *text) {
@@ -27,14 +23,11 @@ int core_stop(u32 cause, const char *what, const char *text) {
     if (cause == NO_MEMORY) core_witness_failure(what);
     return 1;
 }
-/* A refused request for memory is a trap like any other to Blood. The witness has to tell the two apart. */
 void core_trapped(const char *what) {
     if (!blood_cdylib_last_trap()) { core_stop(FAILED, what, NULL); return; }
     core_panicked(what, blood_last_trap_msg());
     if (core_stop(TRAPPED, what, blood_last_trap_msg()) && core_refused_bytes) core_witness_failure(what);
 }
-/* Blood's words: for what it is about to fail at while the recording is still RUNNING, or for the cause that
- * already stopped it. An earlier cause keeps its own. */
 void core_explain(u32 cause, const uint8_t *text, size_t length) {
     AcquireSRWLockExclusive(&words_lock);
     if (atomic_load(&core_stopped) == cause) {
@@ -44,7 +37,6 @@ void core_explain(u32 cause, const uint8_t *text, size_t length) {
     }
     ReleaseSRWLockExclusive(&words_lock);
 }
-/* Answers the cause, and its words up to `room` bytes. */
 u32 core_reason(uint8_t *out, size_t room, u64 *length) {
     AcquireSRWLockExclusive(&words_lock);
     size_t n = strlen(words);
@@ -56,29 +48,21 @@ u32 core_reason(uint8_t *out, size_t room, u64 *length) {
 
 static SRWLOCK lock = SRWLOCK_INIT;
 static struct { u64 ended, running, taken, settled, written, lost_to_load; i64 number; int open; } hours;
-/* Whether the hour that ended last still waits for a capture. Changed only with `lock` held, together with the hours,
- * so an hour is never taken twice and always is the one the numbers speak of. */
 _Atomic(u32) core_hour_waits;
 
-/* A number for the world the game has now. It goes up before and after the game throws one away or puts another in its
- * place, and never comes back, so nothing that was learnt about one world is ever taken for the other. The rules are those
- * of world_lifetime.rs. */
 static u64 world = 1, captured_world;
 
-/* The events since the last capture, oldest first. */
 typedef struct Block { struct Block *next; u32 taken, used; Event events[63]; } Block;
 static Block *oldest, *newest;
 static u64 events_waiting, next_number;
 
-/* The frames on their way to the file. `hours`: the hours it stands for, none if it shows a world before its first update. */
 typedef struct Frame { struct Frame *next; size_t length; u64 hours; uint8_t bytes[]; } Frame;
 static Frame *staged, *first, *last;
-static u64 hours_in_hand;               /* of the frame that the spool thread writes now */
+static u64 hours_in_hand;
 static CONDITION_VARIABLE arrived = CONDITION_VARIABLE_INIT;
 static int finishing;
 static HANDLE spool;
 
-/* Attach. `number` is the first one the recording has never used, `first_world` the same for worlds. */
 void core_number_from(u64 number, u64 first_world) { next_number = number; world = first_world ? first_world : 1; }
 u32 core_has_stopped(void) { return atomic_load(&core_stopped); }
 void core_watch(void) {
@@ -88,8 +72,6 @@ void core_watch(void) {
     atomic_store(&core_watching, 1);
 }
 
-/* The game has thrown its world away, or is about to. The hour that nobody has read yet went with it, and nothing that
- * was carried so far holds any more. Whoever calls this waited at the gate, so no capture is under way. */
 void core_world_void(void) {
     AcquireSRWLockExclusive(&lock);
     world++;
@@ -97,7 +79,6 @@ void core_world_void(void) {
     ReleaseSRWLockExclusive(&lock);
     core_mark_everything();
 }
-/* Whether no capture has seen this world yet. */
 u32 core_world_unread(void) {
     AcquireSRWLockExclusive(&lock);
     u32 unread = hours.open && world != captured_world;
@@ -105,8 +86,6 @@ u32 core_world_unread(void) {
     return unread;
 }
 
-/* The recorder's own work waits while the game updates an hour: the event `IDLE` is set whenever it doesn't. The
- * update writes over the hour before it. */
 u32 core_hour_begins(void) {
     AcquireSRWLockExclusive(&lock);
     u32 counted = hours.open;
@@ -118,7 +97,6 @@ u32 core_hour_begins(void) {
     ResetEvent((HANDLE)core_held(IDLE));
     return 1;
 }
-/* `number` is the game's own for the hour. Only while the game still has it can that hour be read. */
 void core_hour_ends(i64 number) {
     AcquireSRWLockExclusive(&lock);
     if (hours.open) { hours.running--; hours.ended++; hours.number = number; atomic_store(&core_hour_waits, 1); }
@@ -147,7 +125,6 @@ void core_event(Event *event) {
     ReleaseSRWLockExclusive(&lock);
     if (!kept) core_stop(NO_MEMORY, "an event", "no memory to keep it");
 }
-/* Moves the oldest events to `out`. Answers how many. */
 u64 core_events_take(Event *out, size_t room) {
     u64 taken = 0;
     AcquireSRWLockExclusive(&lock);
@@ -164,7 +141,6 @@ u64 core_events_take(Event *out, size_t room) {
     return taken;
 }
 
-/* For a capture that may read now: takes the hour that waits, or the world that nobody has read, or answers 0. */
 u32 core_capture(u32 placement, u32 loaded, Capture *out) {
     AcquireSRWLockExclusive(&lock);
     u32 waits = loaded ? world != captured_world : atomic_exchange(&core_hour_waits, 0);
@@ -173,7 +149,6 @@ u32 core_capture(u32 placement, u32 loaded, Capture *out) {
     ReleaseSRWLockExclusive(&lock);
     return waits;
 }
-/* A capture hands over its frame. It counts only once the whole capture succeeded. */
 u32 core_frame_stage(const uint8_t *bytes, size_t length) {
     Frame *frame = core_reach(AT_FRAME) ? NULL : core_zeroed(sizeof *frame + length);
     if (!frame) return 0;
@@ -183,8 +158,6 @@ u32 core_frame_stage(const uint8_t *bytes, size_t length) {
     staged = frame;
     return 1;
 }
-/* A capture that failed has taken marks and events with it, so no old value may be carried past it, and its
- * hour stays owed: the next frame, or the end of the recording, counts it as lost. */
 void core_frame_settle(u32 answer, const Capture *capture) {
     Frame *frame = staged;
     staged = NULL;
@@ -207,8 +180,6 @@ void core_frame_settle(u32 answer, const Capture *capture) {
     WakeConditionVariable(&arrived);
 }
 
-/* Blood shapes a record, C puts it into the file: whole, or the file stays as it was. The hour of a frame counts as
- * written from that moment, whatever becomes of the Blood call that asked for it. */
 u32 core_append(const uint8_t *record, size_t length, u32 is_frame) {
     HANDLE file = (HANDLE)core_held(RECORDING);
     LARGE_INTEGER nowhere = {0}, end;
@@ -240,13 +211,11 @@ static DWORD WINAPI run_spool(void *unused) {
         hours_in_hand = frame ? frame->hours : 0;
         ReleaseSRWLockExclusive(&lock);
         if (!frame) return 0;
-        /* Behind a frame that failed nothing is written: the file stays whole up to there. */
         broken = broken || !core_answer(write_frame, frame, "writing the recording");
         core_free(frame);
     }
 }
 u32 core_spool_start(void) { return (spool = core_thread(run_spool)) != NULL; }
-/* Writes what is waiting, then ends. */
 void core_spool_finish(void) {
     if (!spool) return;
     AcquireSRWLockExclusive(&lock);
@@ -258,7 +227,6 @@ void core_spool_finish(void) {
     spool = NULL;
 }
 
-/* From here on no hour and no event is ours. The hours still under way end after us, so they are lost too. */
 void core_close(void) {
     AcquireSRWLockExclusive(&lock);
     atomic_store(&core_watching, 0);
@@ -268,7 +236,6 @@ void core_close(void) {
     ReleaseSRWLockExclusive(&lock);
     core_mark_everything();
 }
-/* An hour without a written frame is lost, whatever the reason. */
 void core_account(Account *out) {
     AcquireSRWLockExclusive(&lock);
     *out = (Account){hours.ended, hours.ended - hours.written, events_waiting, next_number, world, hours.lost_to_load};

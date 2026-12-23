@@ -30,10 +30,10 @@ HERE = Path(__file__).resolve().parent
 TREE = HERE.parents[1]
 ROOT = TREE.parent
 sys.path[:0] = [str(HERE), str(ROOT / "tools" / "blood"), str(ROOT / "tools")]
-import controls  # noqa: E402
-import game  # noqa: E402
-import hooks  # noqa: E402
-import join  # noqa: E402
+import controls
+import game
+import hooks
+import join
 
 WORK = Path(os.environ.get("Z4_WORK") or TREE / "build" / "Z4")
 PACKAGES = ("collector", "engine", "exe", "game", "sys", "x86")
@@ -46,8 +46,7 @@ SCENARIOS = """play crowded held unproved unreadable within overrun double-hour 
     not-continued damaged-length cores exceptions trap-nested trap-nobody look-only trap-hour""".split()
 VARIANTS = {"normal": ("normal", {}), "generic": ("generic", {}), "scrubbed": ("normal", {"BLOOD_RT_SCRUB": "1"}), "guarded": ("normal", {"BLOOD_RT_GUARD": "1"})}
 SIDE_BY_SIDE = int(os.environ.get("Z4_JOBS", "5"))
-IDLE = 0x4000  # BELOW_NORMAL_PRIORITY_CLASS
-# The one hook of ours that no other family stands on.
+IDLE = 0x4000
 FEWER = next(line for line in (TREE / "pkg" / "collector" / "politics" / "hooks.def").read_text(encoding="utf-8").splitlines(True) if line.startswith("HOOK(set_capital,"))
 
 
@@ -86,7 +85,6 @@ def stage(flavour, to):
     """Writes the sources of one build. `ship` is the repository's own; `ship-few` has only the hooks that no recording can
     be without, for the first look at the real game; `ship-rehearsal` can also fail on purpose; `game` has the test's hooks,
     readers and recording instead of the real ones."""
-    # What the compiler has made so far stays, so that only what changed is built again.
     for old in to.iterdir() if to.is_dir() else ():
         if old.name != ".blood":
             shutil.rmtree(old) if old.is_dir() else old.unlink()
@@ -145,7 +143,6 @@ def compile_dll(source, out, log, package="collector_dll", **env):
     for _ in range(3):
         if run([str(toolchain() / "blood.exe"), "build", package, "--emit", "cdylib", "-o", str(out)], log, 5400, cwd=source, **env) == 0:
             return out.is_file()
-        # On a crowded computer the compiler gives up on clang before that has started.
         if "probe timed out" not in log.read_text(encoding="utf-8", errors="replace").splitlines()[-1]:
             return False
     return False
@@ -190,7 +187,6 @@ def play(dll, folder, scenario, patience=300, **env):
     folder.mkdir(parents=True)
     log = folder.with_suffix(".log")
     log.unlink(missing_ok=True)
-    # Blood writes to the error output on its own; kept apart, so that it can't run into a line of ours.
     with open(log, "wb") as out, open(folder.with_suffix(".err"), "wb") as err:
         started = subprocess.Popen([str(WORK / "host.exe"), str(dll), str(folder), scenario, str(patience)], stdout=out, stderr=err, env=apart(**env), creationflags=IDLE)
         try:
@@ -207,13 +203,11 @@ def judged(variant, scenario):
     folder = WORK / "runs" / f"{variant}-{scenario}"
     lines, code = play(WORK / build / "collector.dll", folder, scenario, **env)
     if scenario == "quit":
-        # It ends its own process on purpose, and the next one goes on behind it.
         lines.append("PASS the game quits with the hooks in place, with its own exit code" if code == 7 else f"FAIL the game quit with {code}")
         with open(folder.with_suffix(".log"), "wb") as out:
             done = subprocess.run([str(WORK / "host.exe"), str(WORK / build / "collector.dll"), str(folder), "after-quit"], stdout=out, stderr=subprocess.DEVNULL, env=apart(**env), timeout=400)
         lines += folder.with_suffix(".log").read_text(encoding="utf-8", errors="replace").replace("\r", "").splitlines()
         code = done.returncode
-    # A process that died may still answer 0, so the scenario has to say that it reached its end.
     if not any(line.startswith("END") for line in lines):
         lines.append(f"FAIL it died with {code} before its end")
     elif code and not any(line.startswith("FAIL") for line in lines):
@@ -226,7 +220,6 @@ def judged(variant, scenario):
 
 def scenarios(variants, names):
     jobs = [(variant, name) for name in names for variant in variants]
-    # The longest first, so that no lane is left alone with one at the end.
     jobs.sort(key=lambda job: job[1] not in ("repeat", "poor", "trap-steps", "crowded", "ending"))
     results, started = {}, time.monotonic()
     with concurrent.futures.ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
@@ -268,7 +261,6 @@ def control_lane(lane, names):
                 failed(f"building control {name}", log)
                 results.append(f"FAIL control {name} can't be built")
         print(results[-1], flush=True)
-        # What one control broke must not reach the next.
         for path, content in clean.items():
             if not path.is_file() or path.read_bytes() != content:
                 path.write_bytes(content)

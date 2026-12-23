@@ -1,6 +1,3 @@
-/* The frames that C can't write: the way back out of Blood, the entries of hooks that jump on into the game, and the
- * entry before every tap's observer. */
-#include "numbers.h"
 .intel_syntax noprefix
 .text
 
@@ -15,8 +12,6 @@
 \name:
 .endm
 
-/* u32 core_ask(function, argument, anchor): calls the function, and keeps in `anchor` where to come back to.
-   core_give_up(anchor) never returns: it makes the core_ask of this thread answer 0. */
 BEGIN core_ask
     .irp register, rbp, rbx, rsi, rdi, r12, r13, r14, r15
     push \register
@@ -60,8 +55,6 @@ BEGIN core_give_up
     jmp .Lback
     .seh_endproc
 
-/* Looks, puts every register and the flags back, and goes on into the game's function, of which it is never told the end.
-   The registers lie in the order of a tap's bridge. */
 .macro PASSING name, number
 BEGIN core_pass_\name
     push rbp
@@ -115,8 +108,6 @@ BEGIN core_pass_\name
     .seh_endproc
 .endm
 
-/* The site was a six-byte call through the table in RAX, and ours is five bytes long. The C shell learns the target from
-   the thread's own word, which it reads before anything else. A call may change RAX, R10 and R11. */
 .macro THROUGH_TABLE name, slot
     .p2align 4
     .globl core_pass_\name
@@ -129,15 +120,6 @@ core_pass_\name:
     jmp enter_\name
 .endm
 
-#define COUNTED(name, ...) PASSING name, HOOK_##name;
-#define COUNTED_CALL(name, ...) PASSING name, HOOK_##name;
-#define PUSH_FRAME(name, ...) PASSING name, HOOK_##name;
-#define INDIRECT(name, family, marks, duty, asks, site, slot, ...) THROUGH_TABLE name, slot;
-#include "lines.h"
-
-/* Every tap's observer. It may stand between two 256-bit instructions of the game, but the bridge saves 128 bits. Blood's
-   old-CPU build has no wide code of its own; the C runtime's block copies and Windows' handling of a fault do, and they
-   clear the upper halves. So all sixteen are kept here. AVX-512 state is not. */
 BEGIN core_keep_wide
     sub rsp, 0x128
     .seh_stackalloc 0x128

@@ -31,7 +31,6 @@ GAME uint64_t game_batch(Commands *commands) {
 }
 GAME void game_hourly(World *world, Commands *commands) {
     Cleanup cleanup;
-    /* Whatever hour is read from now on, it isn't the last one. */
     auto last = truth.hours.find(world->hour);
     if (last != truth.hours.end()) for (auto &c : countries) last->second.most.push_back((int64_t)c.stock);
     world->hour = world->hour + 1;
@@ -40,7 +39,6 @@ GAME void game_hourly(World *world, Commands *commands) {
 }
 GAME int64_t game_add_stock(Country *country, int64_t amount, uint64_t pause) {
     Cleanup cleanup;
-    /* Game threads that share a country take turns. */
     static std::atomic_flag busy[ROWS];
     if (stock_waits_for) while (!*stock_waits_for) YieldProcessor();
     stock_waits_for = nullptr;
@@ -54,7 +52,6 @@ GAME int64_t game_add_stock(Country *country, int64_t amount, uint64_t pause) {
     act_out(stock_mood, stock);
     return stock;
 }
-/* Only a tribute ends in this one. Were it `game_add_stock`, every writer's work would be watched because of the tribute. */
 extern "C" GAME int64_t game_pay(Country *country, int64_t amount, uint64_t pause) {
     Cleanup cleanup;
     return game_add_stock(country, amount, pause);
@@ -88,7 +85,6 @@ extern "C" GAME void game_fill_world(World *world) {
     for (uint32_t i = 0; i < world->count; i++) { world->countries[i].stock = 0; world->countries[i].mirror = 0; }
     for (uint32_t i = 0; i < world->fort_count; i++) { world->forts[i].level = 0; world->forts[i].mirror = 0; }
 }
-/* The hour stays, as when somebody loads the save of the hour he is in. */
 GAME uint64_t game_world_load(World *world, uint64_t save) {
     for (uint32_t i = 0; i < world->count; i++) { world->countries[i].stock = saved_stock(save, i); YieldProcessor(); world->countries[i].mirror = -saved_stock(save, i); }
     for (uint32_t i = 0; i < world->fort_count; i++) { world->forts[i].level = saved_level(save, i); world->forts[i].mirror = -saved_level(save, i); }
@@ -118,7 +114,6 @@ void note_hour() {
     truth.hours[game_world.hour] = std::move(hour);
 }
 
-/* What the game's own thread builds and tears down, each time through another kind of hook. */
 void build(FortWork how, uint32_t row, int64_t amount) {
     static void *table[0x90 / 8 + 1];
     table[0x90 / 8] = (void *)game_repair_work;

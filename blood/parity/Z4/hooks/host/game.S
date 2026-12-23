@@ -1,5 +1,3 @@
-/* The "game": functions whose first or middle instructions have the shapes the hooks must handle. */
-#include "../dll/native/probe.h"
 .intel_syntax noprefix
 .text
 
@@ -18,7 +16,6 @@
 \name:
 .endm
 
-/* A frame that keeps every nonvolatile register, with 0x48 bytes below it. */
 .macro ENTER
     .irp register, rbx, rbp, rsi, rdi, r12, r13, r14, r15
     push \register
@@ -49,7 +46,6 @@
     mov r14, 0x1107
     mov r15, 0x1108
 .endm
-/* Tells the probe in RCX what a tap here must see, and where its bridge must return to. */
 .macro EXPECT back
     .set slot, PROBE_KEPT
     .irp register, rbx, rbp, rsi, rdi, r12, r13, r14, r15
@@ -61,7 +57,6 @@
     mov [rcx + PROBE_BACK], rax
 .endm
 
-/* The prologue of the game's hourly update: 40 55 53 56 57 41 54 41 55 41 56 41 57 48 8D AC 24. */
 .macro HOURLY name
 BEGIN \name
     .byte 0x40, 0x55
@@ -109,7 +104,6 @@ HOURLY game_hourly_counted
     ret
 .endm
 
-/* Starts with an operand named by its distance, and an immediate behind that distance. */
 BEGIN game_distance
     cmp dword ptr [rip + game_switch], 3
     sete dl
@@ -118,7 +112,6 @@ BEGIN game_distance
     SMALL_BODY
     .seh_endproc
 
-/* Starts with a conditional branch. */
 BEGIN game_branch
     test rcx, rcx
     je .Lnobody
@@ -128,7 +121,6 @@ BEGIN game_branch
     ret
     .seh_endproc
 
-/* Starts with a call. */
 BEGIN game_leading_call
     call game_leaf
     mov [rcx + PROBE_OBJECT], rax
@@ -140,8 +132,6 @@ BEGIN game_leaf
     ret
     .seh_endproc
 
-/* Two functions of the game, byte for byte, that end with the fifth byte: `mark source removed` stores a flag
-   and `set_default_garrison_template` its second argument. Like there, they have no unwind data. */
 .macro WHOLE name, enter, code:vararg
     .p2align 4
     .globl \name
@@ -158,7 +148,6 @@ BEGIN \enter
 WHOLE game_mark_removed, game_enter_mark_removed, 0xc6, 0x41, 0x24, 0x01, 0xc3
 WHOLE game_set_garrison, game_enter_set_garrison, 0x48, 0x89, 0x51, 0x78, 0xc3
 
-/* The land wipe's prologue: 40 53 41 57 48 83 EC 58 48 8B 02. */
 BEGIN game_push_frame
     .byte 0x40, 0x53
     .seh_pushreg rbx
@@ -200,7 +189,6 @@ SITE \name\()_site
 CALLER game_caller
 CALLER game_counted_caller
 
-/* A six-byte call through a table: FF 90 disp32. */
 BEGIN game_dispatcher
     ENTER
     OWN_REGISTERS
@@ -210,7 +198,6 @@ SITE game_dispatcher_site
     .long INDIRECT_SLOT
     LEAVE
 
-/* Two plain loads: 48 8B 41 08 48 8B 11. */
 BEGIN game_middle
     ENTER
     OWN_REGISTERS
@@ -220,7 +207,6 @@ SITE game_middle_site
     mov rdx, [rcx]
     LEAVE
 
-/* A store and a jump: 44 89 63 28 E9 and 89 43 30 E9. The bridge returns to the jump's target. */
 .macro JUMPER name, store:vararg
 BEGIN \name
     ENTER
@@ -238,7 +224,6 @@ SITE \name\()_site
 JUMPER game_jumper, 0x44, 0x89, 0x63, 0x28
 JUMPER game_short_jumper, 0x89, 0x43, 0x30
 
-/* A store named by its distance: C7 05 disp32 imm32. */
 BEGIN game_storer
     ENTER
     OWN_REGISTERS
@@ -247,7 +232,6 @@ SITE game_storer_site
     mov dword ptr [rip + game_stored], 0x7152934b
     LEAVE
 
-/* A counter bump and a reload from the stack: FF 47 04 8B BC 24 disp32. */
 BEGIN game_reloader
     ENTER
     OWN_REGISTERS
@@ -260,7 +244,6 @@ SITE game_reloader_site
     mov [rcx + 48], rdi
     LEAVE
 
-/* The end of a function: 48 83 C4 30 5F E9 rel32 and padding. */
 BEGIN game_ender
     push rdi
     .seh_pushreg rdi
@@ -282,7 +265,6 @@ BEGIN game_ender_tail
     ret
     .seh_endproc
 
-/* Two stores with room for two taps, seven bytes apart: 48 89 54 01 08, 90 90, 48 89 54 01 10. */
 BEGIN game_neighbours
     .seh_endprologue
     xor eax, eax
@@ -295,11 +277,6 @@ SITE game_second_neighbour
     .seh_endproc
     .fill 16, 1, 0x90
 
-/* Loads every register, the flags and all 256 bits of YMM0 to YMM15, crosses a site, and stores what it
-   finds behind it. `State` is in `host.cpp`. The second one runs on a stack 8 bytes off. */
-#define STATE_FLAGS 128
-#define STATE_VECTORS 144
-#define STATE_FOUND 656
 .macro FULL_HOUSE name, frame
 BEGIN \name
     .irp register, rbx, rbp, rsi, rdi, r12, r13, r14, r15
@@ -374,8 +351,6 @@ SITE \name\()_site
 FULL_HOUSE game_full_house, 0x108
 FULL_HOUSE game_full_house_odd, 0x110
 
-/* `invoke` of tools/tap-foreign-unwind/runtime.rs: calls the driver with known values in every
-   nonvolatile register and writes down what is left of them. */
 BEGIN invoke
     .irp register, rbx, rbp, rsi, rdi, r12, r13, r14, r15
     push \register

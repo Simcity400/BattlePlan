@@ -8,7 +8,6 @@ void game_neighbours(uint64_t *, uint64_t);
 extern uint8_t game_push_frame_load[], game_first_neighbour[], game_second_neighbour[];
 extern uint32_t game_switch, game_stored;
 uint32_t invoke(uint32_t (*driver)(void (*)(void *), void *), void (*entry)(void *), void *argument, uint64_t *witness);
-/* tools/tap-foreign-unwind/probe.cpp, unchanged. */
 void tap_probe_raise_cpp();
 void tap_probe_raise_seh();
 uint32_t tap_probe_cpp(uintptr_t entry, void *probe);
@@ -18,7 +17,6 @@ using Driver = uint32_t (*)(void (*)(void *), void *);
 
 struct Snapshot { uint8_t bytes[16]; explicit Snapshot(const Site &site) { memcpy(bytes, site.at, 16); } bool same(const Site &site) const { return !memcmp(bytes, site.at, 16); } };
 
-/* What the game's own side must have done, hooked or not. */
 static bool game_is_right(const Site &site, const Probe &probe, const Object &object) {
     bool body = site.has_body();
     bool ok = probe.continued == 1 && probe.body == body && probe.cleaned == body && has_stored(site, probe);
@@ -33,7 +31,6 @@ static bool game_is_right(const Site &site, const Probe &probe, const Object &ob
     return ok;
 }
 
-/* Where the hook must believe it was called from. */
 static uint64_t expected_caller(const Site &site, const Probe &probe) {
     if (site.kind == Call || site.kind == CountedCall) return (uint64_t)site.at + 5;
     if (site.kind == IndirectCall) return (uint64_t)site.at + 6;
@@ -69,7 +66,6 @@ static void run_kind(Dll &dll, const Site &site) {
     check(alone && untouched && published && hooked && restored && after, "%s: 100 hooked calls seen with the game's own results, then the first bytes back (%d%d%d%d%d%d)", site.name, alone, untouched, published, hooked, restored, after);
 }
 
-/* Two taps whose identifying bytes overlap, published and restored in either order. */
 static void tap_neighbours(Dll &dll) {
     uint64_t counts[2] = {}, out[3];
     uint8_t before[32];
@@ -133,7 +129,6 @@ static const Case cases[] = {
     {"SEH", 3, (Driver)tap_probe_seh, tap_probe_raise_seh},
 };
 
-/* The checks of `Probe::run` in runtime.rs: handler, cleanup, nonvolatile registers, stack pointer, XMM6 to XMM15. */
 static bool outcome_is(Driver driver, uint32_t expected, void (*entry)(void *), Probe *probe) {
     uint64_t witness[30] = {};
     bool ok = invoke(driver, entry, probe, witness) == expected;
@@ -157,7 +152,6 @@ static bool passes(const Site &site, const Case &test, Probe &probe, Object &obj
 
 static bool is_counted(const Site &site) { return site.kind != Inline && site.kind != Call && site.kind != PushFrame; }
 
-/* Throws a thousand times at one stack depth, then checks who still owns what. */
 static void throw_through(Dll &dll, const Site &site, const char *observer) {
     auto probe = std::make_unique<Probe>();
     Object object;
@@ -175,7 +169,6 @@ static void throw_through(Dll &dll, const Site &site, const char *observer) {
     } else check(family.swap(false) == Done && before.same(site) && family.close() == 0, "%s: removed after the escapes", site.name);
 }
 
-/* A fault in the first instruction behind the moved prologue. */
 static uint32_t catch_fault(void (*entry)(void *), void *probe) {
     uint64_t at = 0;
     __try { entry(probe); return 1; }
@@ -205,7 +198,6 @@ void throw_through_the_wide_entry(Dll &dll) {
     for (auto &site : sites) if (site.kind == Tap) throw_through(dll, site, "hooks_keep_and_raise");
 }
 
-/* Control: the same throw through a bridge Windows knows nothing about. The process must not survive it. */
 void throw_without_unwind_data(Dll &dll) {
     auto &site = named_site("tap");
     Probe probe;

@@ -15,7 +15,6 @@ struct Oracle {
     }
 };
 
-/* LLVM's own disassembler, for the length of an instruction. */
 struct Disassembler {
     void *context = nullptr;
     size_t (*decode)(void *, const uint8_t *, uint64_t, uint64_t, char *, size_t) = nullptr;
@@ -27,14 +26,12 @@ struct Disassembler {
         decode = (decltype(decode))GetProcAddress(llvm, "LLVMDisasmInstruction");
         context = create("x86_64-pc-windows-msvc", nullptr, 0, nullptr, nullptr);
     }
-    /* LLVM counts a lock prefix as an instruction of its own. */
     size_t length(const uint8_t *code, size_t room, char *text, size_t size) const {
         size_t prefix = *code == 0xf0;
         return prefix + decode(context, code + prefix, room - prefix, 0, text, size);
     }
 };
 
-/* The parts of the installed game's executable that hold code. Read only. */
 struct Game {
     const uint8_t *file = nullptr;
     const IMAGE_SECTION_HEADER *sections = nullptr;
@@ -63,9 +60,6 @@ struct Game {
 struct Moved { const char *name; std::vector<uint8_t> original, expected; const char *why; };
 static std::vector<uint8_t> filled(std::vector<uint8_t> bytes) { bytes.resize(16, 0x90); return bytes; }
 
-/* Expected bytes laid out like those of `retour`, which the Rust collector uses, but for two things. With an
-   immediate behind a distance, retour 0.3.1 writes the new distance over the immediate. And it adds a jump
-   nobody reaches behind a jump through a register or memory. */
 static void compare_moves(Dll &dll) {
     constexpr uint64_t site = 0x140001000, to = 0x140200020;
     const std::vector<Moved> table = {
@@ -102,7 +96,6 @@ static void compare_moves(Dll &dll) {
     }
 }
 
-/* The spans and refusals `tap/tests.rs` states by hand. */
 static void compare_stated_spans(Dll &dll) {
     struct Row { std::vector<uint8_t> code; int span; };
     const std::vector<Row> rows = {
@@ -128,7 +121,6 @@ static void compare_stated_spans(Dll &dll) {
 
 struct Tally { uint64_t tried = 0, taken = 0, spans = 0, pages = 0, patches = 0; };
 
-/* Compares one candidate site: its span, its whole page and its patch. */
 static void compare_tap(Dll &dll, const Oracle &rust, const uint8_t *code, Tally &tally) {
     static thread_local uint8_t ours[4096], theirs[4096];
     char why[256];
@@ -151,7 +143,6 @@ static void report(const Tally &tally, const char *what) {
           what, tally.tried, tally.taken, tally.spans, tally.pages, tally.patches);
 }
 
-/* Bytes that start like something a tap might take: known first bytes, then anything. */
 static void compare_random_taps(Dll &dll, const Oracle &rust) {
     static const uint8_t starts[] = {0x01, 0x03, 0x0f, 0x29, 0x2b, 0x31, 0x33, 0x3b, 0x41, 0x44, 0x45, 0x48, 0x49, 0x4c, 0x4d, 0x63, 0x66, 0x80, 0x83, 0x85, 0x88, 0x89, 0x8b, 0x8d, 0x90, 0xb8, 0xba, 0xc6, 0xc7, 0xf3, 0xff, 0x11, 0x44, 0x48, 0x4f, 0x94, 0xb6, 0x05, 0x47, 0x43, 0x24, 0xcc};
     std::mt19937_64 random(1);
@@ -186,7 +177,6 @@ static void compare_game_taps(Dll &dll, const Oracle &rust, const Game &game) {
     report(tally, "every 61st byte of the game's code");
 }
 
-/* Every function of the game, up to the end of the bytes an inline hook would replace. */
 static void compare_game_functions(Dll &dll, const Game &game) {
     Disassembler llvm;
     if (!llvm.context) { check(false, "LLVM's disassembler isn't on the path"); return; }
