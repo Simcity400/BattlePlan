@@ -1,18 +1,128 @@
+/// Groups of equipment that content names together.
 namespace content.names.equipment.groups
 
 pub struct Groups {
+    priv groups: Vec<Group>
     pub misreads: Vec<str>
+    /// Where the reading had to stop.
     pub lost: Option<str>
 }
-
+@derive(Eq)
 pub struct Group {
+    priv token: content.parser.Token
     pub name: Vec<u8>
     pub description: Vec<u8>
     pub members: Vec<Vec<u8>>
 }
+/// The group's text key.
+pub fn Group.key(group: Group) -> [u8] from { group } { if group.description.len() == 0 { group.name } else { group.description } }
 
-pub fn Groups.load(layers: content.layers.Layers) -> Groups needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Groups.expand(groups: Groups, names: [[u8]]) -> Vec<Vec<u8>> fails { content.Refused } { sys.missing() }
-pub fn Groups.expand_into(groups: Groups, names: [[u8]], mut out: Vec<Vec<u8>>) fails { content.Refused } { sys.missing() }
-pub fn Groups.group(groups: Groups, member: [u8]) -> Option<view Group> from { groups, member } fails { content.Refused } { sys.missing() }
-pub fn Group.key(group: Group) -> [u8] from { group } { sys.missing() }
+@derive(Copy)
+priv enum Node { Top, Group }
+
+pub fn Groups.load(layers: content.layers.Layers) -> Groups needs { content.Reading } fails { content.Failure } {
+    let groups = Groups { groups: [], misreads: [], lost: .None }
+    for path in content.layers.script_files(layers, "common/equipment_groups/", ".txt")? {
+        groups.read_file(layers.words(), layers.read(path)?, std.text.from_utf8_lossy(path))
+        if groups.lost is .Some(_) { break }
+    }
+    groups
+}
+
+priv fn Groups.read_file(mut groups: Groups, words: content.script.Vocabulary, bytes: [u8], path: str) {
+    let declared: Vec<content.parser.Token> = []
+    for group in groups.groups { declared.push(group.token.clone()) }
+    let read = content.script.native.read<Node>(words, bytes, .KeepMark, .File(.Top), .None, { node, field =>
+        match node {
+            .Top => {
+                let token = content.parser.Token.c_str(field.key.text)
+                if declared.contains(token) {
+                    .Skip
+                } else {
+                    declared.push(token)
+                    .Object(Node.Group)
+                }
+            }
+            .Group => match field.word() { "icon" | "description" => .One, "equipment_type" => .List, _ => .Skip }
+        }
+    })
+    for misread in read.misreads { groups.misreads.push("$path ${misread.text()}") }
+    if read.unsettled is .Some(cause) {
+        groups.lost = .Some("$path ${cause.text()}")
+        return
+    }
+    for item in read.items {
+        let name: Vec<u8> = if item.key is .Some(key) { content.parser.c_string(key).to_vec() } else { [] }
+        let token = content.parser.Token.register(name)
+        if groups.find(token) is .Some(_) {
+            groups.misreads.push("$path: equipment group ${content.script.native.lossy(name)} is declared again, which the group reader reports and skips, keeping the first")
+            continue
+        }
+        let group = Group { token, name, description: [], members: [] }
+        if item.value.items() is .Some(fields) {
+            for field in fields {
+                if field.keyword_is("equipment_type") && field.value.items() is .Some(members) {
+                    for member in members { group.members.push(if member.value.scalar() is .Some(text) { text.to_vec() } else { [] }) }
+                } else if field.keyword_is("description") {
+                    group.description = field.value.read_string() ?? ['{']
+                }
+            }
+        }
+        groups.groups.push(group)
+    }
+}
+
+/// The equipment that the names stand for, groups opened.
+pub fn Groups.expand(groups: Groups, names: [Vec<u8>]) -> Vec<Vec<u8>> fails { content.Refused } {
+    let out: Vec<Vec<u8>> = []
+    groups.collect(names, mut out, [], false)?
+    out
+}
+/// As `expand`, with the names of the groups too.
+pub fn Groups.expand_inclusive(groups: Groups, names: [Vec<u8>]) -> Vec<Vec<u8>> fails { content.Refused } {
+    let out: Vec<Vec<u8>> = []
+    groups.collect(names, mut out, [], true)?
+    out
+}
+pub fn Groups.expand_into(groups: Groups, names: [Vec<u8>], mut out: Vec<Vec<u8>>) fails { content.Refused } { groups.collect(names, mut out, [], false)? }
+
+/// `around` are the groups that are open.
+priv fn Groups.collect(groups: Groups, members: [Vec<u8>], mut out: Vec<Vec<u8>>, around: [u64], named: bool) fails { content.Refused } {
+    for member in members {
+        let .Some(at) = groups.position(member)? else {
+            keep(mut out, member)
+            continue
+        }
+        for open in around {
+            if open != at { continue }
+            let names: Vec<str> = []
+            for group in around { names.push(content.script.native.lossy(groups.groups[group].name)) }
+            names.push(content.script.native.lossy(groups.groups[at].name))
+            fail content.Refused { why: "equipment groups ${std.text.join(names, " -> ")} contain each other; group expansion recurses into them with no guard, so the game would not return" }
+        }
+        if named { keep(mut out, member) }
+        let inside = around.to_vec()
+        inside.push(at)
+        groups.collect(groups.groups[at].members, mut out, inside, named)?
+    }
+}
+priv fn keep(mut out: Vec<Vec<u8>>, member: Vec<u8>) {
+    for seen in out { if content.parser.same_word(seen, member) { return } }
+    out.push(member.clone())
+}
+
+/// The group with this name.
+pub fn Groups.group(groups: Groups, member: [u8]) -> Option<view Group> from { groups } fails { content.Refused } { if groups.position(member)? is .Some(at) { .Some(groups.groups[at]) } else { .None } }
+priv fn Groups.find(groups: Groups, token: content.parser.Token) -> Option<u64> {
+    for at in 0..groups.groups.len() { if groups.groups[at].token == token { return .Some(at) } }
+    .None
+}
+priv fn Groups.position(groups: Groups, member: [u8]) -> Option<u64> fails { content.Refused } {
+    if groups.find(content.parser.Token.register(content.parser.c_string(member))) is .Some(at) { return .Some(at) }
+    for group in groups.groups {
+        if group.token.is_rejected() {
+            fail content.Refused { why: "equipment group ${content.script.native.lossy(group.name)} has a name that is empty or starts with a digit or `-`, token 0; member ${content.script.native.lossy(member)} names it when the lexer holds no token for that text, which depends on every name any reader registered" }
+        }
+    }
+    .None
+}

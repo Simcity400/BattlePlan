@@ -1,8 +1,170 @@
+/// Reads the triggers that the content writes itself: all, or one when somebody asks for it.
 namespace content.names.scripted_triggers
 
-pub struct LazyScriptedTriggers {}
+priv const FOLDER: str = "common/scripted_triggers/"
 
-pub fn read(layers: content.layers.Layers, defines: (content.layers.Layers) -> content.defines_values.Defines fails E) -> content.script.scripted_trigger_grammar.ScriptedTriggers needs { content.Reading } fails { content.Failure, E } { sys.missing() }
-pub fn read_descriptions(layers: content.layers.Layers, defines: (content.layers.Layers) -> content.defines_values.Defines fails E) -> content.script.scripted_trigger_grammar.ScriptedTriggers needs { content.Reading } fails { content.Failure, E } { sys.missing() }
-pub fn LazyScriptedTriggers.load(layers: content.layers.Layers, defines: (content.layers.Layers) -> content.defines_values.Defines fails E) -> LazyScriptedTriggers needs { content.Reading } fails { content.Failure, E } { sys.missing() }
-pub fn LazyScriptedTriggers.lookup(lazy_scripted_triggers: LazyScriptedTriggers, layers: content.layers.Layers, text: [u8]) -> Option<content.script.scripted_trigger_grammar.Template> needs { content.Reading } fails { content.Failure } { sys.missing() }
+/// All of them, as conditions.
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> content.script.scripted_trigger_grammar.ScriptedTriggers needs { content.Reading } fails { content.Failure } { read_all(layers, names, false)? }
+/// All of them, with the tooltips inside, for describing them.
+pub fn read_descriptions(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> content.script.scripted_trigger_grammar.ScriptedTriggers needs { content.Reading } fails { content.Failure } { read_all(layers, names, true)? }
+
+priv fn read_all(layers: content.layers.Layers, names: content.script.key_names.KeyNames, tooltip_bindings: bool) -> content.script.scripted_trigger_grammar.ScriptedTriggers needs { content.Reading } fails { content.Failure } {
+    let triggers = content.script.scripted_trigger_grammar.ScriptedTriggers.default()
+    let paths = content.layers.script_files(layers, FOLDER, ".txt")?
+    let named = std.tasks.par_map(paths) { path => try names_in(layers, path) }
+    for at in 0..paths.len() { match named[at] { .Ok(read) => triggers.apply_names(std.text.from_utf8_lossy(paths[at]), read), .Err(failure) => fail failure.clone() } }
+    let known: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    triggers.templates.for_each { folded, _ => let _ = known.insert(folded.clone()) }
+    let ordered = body_paths(layers)?
+    let bodies = std.tasks.par_map(ordered) { path => try bodies_in(layers, path, names, known) }
+    for at in 0..ordered.len() { match bodies[at] { .Ok(read) => triggers.apply_bodies(std.text.from_utf8_lossy(ordered[at]), read.clone(), tooltip_bindings), .Err(failure) => fail failure.clone() } }
+    triggers
+}
+priv fn names_in(layers: content.layers.Layers, path: Vec<u8>) -> content.script.native.Read needs { content.Reading } fails { content.Failure } { content.script.scripted_trigger_grammar.parse_names(layers.words(), layers.read(path)?) }
+priv fn bodies_in(layers: content.layers.Layers, path: Vec<u8>, names: content.script.key_names.KeyNames, known: std.BTreeSet<Vec<u8>>) -> content.script.native.Read needs { content.Reading } fails { content.Failure } {
+    let (read, _) = content.script.scripted_trigger_grammar.parse_bodies(layers.words(), layers.read(path)?, .Some(names), { name => known.contains(name) })
+    read
+}
+priv fn body_paths(layers: content.layers.Layers) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } { content.layers.load_order(FOLDER, b".txt", layers.listed(FOLDER, b".txt")?) }
+
+/// Where the body of a name stands: the last file that has it, its place there if that is sure, and how the first
+/// file writes the name.
+@derive(Eq)
+priv struct Place { file: u64, name: Vec<u8>, span: Option<(u64, u64)> }
+
+/// The names in a file with the places of their bodies.
+priv fn places_in(words: content.script.Vocabulary, bytes: [u8]) -> Vec<(Vec<u8>, Option<(u64, u64)>)> {
+    if top_level_spans(bytes) is .Some(spans) { return spans }
+    let found: Vec<(Vec<u8>, Option<(u64, u64)>)> = []
+    for item in content.script.scripted_trigger_grammar.parse_names(words, bytes).items {
+        let name: Vec<u8> = if item.key is .Some(key) { content.parser.c_string(key).to_vec() } else { [] }
+        found.push((name, .None))
+    }
+    found
+}
+priv fn is_blank(byte: u8) -> bool { byte is ' ' | '\t' | '\n' | '\r' | 12 }
+/// The place behind blanks and comments.
+priv fn after_blanks(bytes: [u8], from: u64) -> u64 {
+    let at = from
+    while at < bytes.len() && (is_blank(bytes[at]) || bytes[at] == '#') { at = if bytes[at] == '#' { std.bytes.find_byte(bytes, at, bytes.len(), '\n') } else { at + 1 } }
+    at
+}
+/// The place behind the block whose brace was the last byte, or nothing if it does not end.
+priv fn after_block(bytes: [u8], from: u64) -> Option<u64> {
+    let at = from
+    let depth: u64 = 1
+    let end = bytes.len()
+    while at < end && depth > 0 {
+        let byte = bytes[at]
+        if byte == '#' {
+            at = std.bytes.find_byte(bytes, at, end, '\n')
+        } else if byte == '"' {
+            at += 1
+            while at < end && bytes[at] != '"' { at += if bytes[at] == '\\' && at + 1 < end { 2 } else { 1 } }
+            if at >= end { return .None }
+            at += 1
+        } else {
+            if byte == '{' { depth += 1 } else if byte == '}' { depth -= 1 }
+            at += 1
+        }
+    }
+    if depth == 0 { .Some(at) } else { .None }
+}
+/// Every `name = { .. }` of a plain file. A file with anything else at its top, or with a variable, is not plain.
+priv fn top_level_spans(bytes: [u8]) -> Option<Vec<(Vec<u8>, Option<(u64, u64)>)>> {
+    let end = bytes.len()
+    if std.bytes.find_byte(bytes, 0, end, '@') < end { return .None }
+    let spans: Vec<(Vec<u8>, Option<(u64, u64)>)> = []
+    let at = after_blanks(bytes, if std.bytes.starts_with(bytes, b"\xef\xbb\xbf") { 3 } else { 0 })
+    while at < end {
+        let start = at
+        while at < end && !is_blank(bytes[at]) && !(bytes[at] is '=' | '{' | '}' | '#' | '"' | '<' | '>' | '!' | '?') {
+            if bytes[at] == 0 { return .None }
+            at += 1
+        }
+        if at == start { return .None }
+        let name = bytes[start..at].to_vec()
+        at = after_blanks(bytes, at)
+        if at >= end || bytes[at] != '=' { return .None }
+        at = after_blanks(bytes, at + 1)
+        if at >= end || bytes[at] != '{' { return .None }
+        let .Some(behind) = after_block(bytes, at + 1) else { return .None }
+        spans.push((name, .Some((start, behind))))
+        at = after_blanks(bytes, behind)
+    }
+    .Some(spans)
+}
+
+/// Finds the body of a name without reading the others.
+pub linear struct LazyScriptedTriggers {
+    priv paths: Vec<Vec<u8>>
+    priv index: Map<Vec<u8>, Place>
+    priv found: std.sync.Mutex<Map<Vec<u8>, Option<content.script.scripted_trigger_grammar.Template>>>
+}
+pub fn LazyScriptedTriggers.load(layers: content.layers.Layers) -> LazyScriptedTriggers needs { content.Reading } fails { content.Failure } {
+    let paths = body_paths(layers)?
+    let index = read_index(layers, paths)?
+    LazyScriptedTriggers { paths, index, found: std.sync.Mutex.new(Map.new()) }
+}
+pub fn LazyScriptedTriggers.close(move triggers: LazyScriptedTriggers) {
+    let LazyScriptedTriggers { found, .. } = move triggers
+    let _ = found.into_inner()
+}
+priv fn read_index(layers: content.layers.Layers, paths: [Vec<u8>]) -> Map<Vec<u8>, Place> needs { content.Reading } fails { content.Failure } {
+    let files = std.tasks.par_map(paths) { path => try places_of(layers, path) }
+    let index: Map<Vec<u8>, Place> = Map.new()
+    for file in 0..files.len() {
+        match files[file] {
+            .Ok(places) => {
+                for place in places {
+                    let folded = content.parser.lower(place.0)
+                    let name: Vec<u8> = if index.get_view(folded) is .Some(first) { first.name.clone() } else { place.0.clone() }
+                    index.insert(folded, Place { file, name, span: place.1 })
+                }
+            }
+            .Err(failure) => fail failure.clone()
+        }
+    }
+    index
+}
+priv fn places_of(layers: content.layers.Layers, path: Vec<u8>) -> Vec<(Vec<u8>, Option<(u64, u64)>)> needs { content.Reading } fails { content.Failure } { places_in(layers.words(), layers.read_uncovered(path)?) }
+
+/// The names of all of them, in small letters.
+pub fn names(layers: content.layers.Layers) -> std.BTreeSet<Vec<u8>> needs { content.Reading } fails { content.Failure } {
+    let names: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for name in read_index(layers, body_paths(layers)?)?.keys_view() { let _ = names.insert(name.clone()) }
+    names
+}
+
+/// The trigger of this name. Give every call the same layers and names.
+pub fn LazyScriptedTriggers.lookup(triggers: LazyScriptedTriggers, layers: content.layers.Layers, names: content.script.key_names.KeyNames, text: [u8]) -> Option<content.script.scripted_trigger_grammar.Template> needs { content.Reading } fails { content.Failure } {
+    let folded = content.parser.lower(content.parser.c_string(text))
+    let kept = triggers.found.with({ mut found => found.get_cloned(folded) })
+    if kept is .Some(template) { return template }
+    let template: Option<content.script.scripted_trigger_grammar.Template> = .None
+    if triggers.index.get_view(folded) is .Some(place) {
+        let path = triggers.paths[place.file].clone()
+        let bytes = layers.read(path)?
+        let one = content.script.scripted_trigger_grammar.ScriptedTriggers.default()
+        one.templates.insert(folded.clone(), content.script.scripted_trigger_grammar.Template { name: place.name.clone(), body: .Ok([]) })
+        one.apply_bodies(std.text.from_utf8_lossy(path), read_one(layers.words(), bytes, place.span, names, folded), false)
+        template = one.templates.remove(folded)
+    }
+    let result = template.clone()
+    triggers.found.with({ mut found => found.insert(folded.clone(), template.clone()) })
+    result
+}
+/// Reads the body alone where that gives the same as reading the file, first without the names of the content.
+priv fn read_one(words: content.script.Vocabulary, bytes: [u8], span: Option<(u64, u64)>, names: content.script.key_names.KeyNames, folded: Vec<u8>) -> content.script.native.Read {
+    let part = if span is .Some(span) && span.1 <= bytes.len() { bytes[span.0..span.1] } else { bytes }
+    let (plain, needs_names) = content.script.scripted_trigger_grammar.parse_bodies(words, part, .None, { name => name == folded })
+    if plain.unsettled is .None {
+        if !needs_names { return plain }
+        if span is .Some(_) {
+            let (read, _) = content.script.scripted_trigger_grammar.parse_bodies(words, part, .Some(names), { name => name == folded })
+            if read.unsettled is .None { return read }
+        }
+    }
+    let (whole, _) = content.script.scripted_trigger_grammar.parse_bodies(words, bytes, .Some(names), { name => name == folded })
+    whole
+}

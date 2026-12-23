@@ -1,3 +1,4 @@
+/// What equipment costs and can do, with its upgrades and modules, worked out as the game does.
 namespace content.names.equipment.design
 
 @derive(Eq)
@@ -60,7 +61,7 @@ pub struct StatGroup {
     pub unread: Vec<(u64, str)>
 }
 
-@derive(Eq, Hash, Default)
+@derive(Copy, Eq, Hash, Default)
 pub struct StatContribution {
     pub additive: i64
     pub average_sum: i64
@@ -136,19 +137,699 @@ pub struct MissionGroup {
     pub stats: Vec<(u64, i64)>
 }
 
-pub fn finished_stat(index: u64, parts: [StatContribution]) -> i64 { sys.missing() }
-pub fn ranked_lines(index: u64, positive: bool, sources: Vec<(str, StatContribution)>, after: Vec<(str, i64)>) -> Vec<(str, i64)> { sys.missing() }
-pub fn UpgradeXpRules.load(defines: content.defines_values.Defines) -> UpgradeXpRules fails { content.Failure } { sys.missing() }
-pub fn UpgradeXpRules.change(upgrade_xp_rules: UpgradeXpRules, definition: UpgradeDesign, source: u8, target: u8, licensed: bool) -> Result<i64, str> { sys.missing() }
-pub fn UpgradeXpRules.finish(upgrade_xp_rules: UpgradeXpRules, raw: i64, common: i64, family: i64, archetype: i64, licensed: bool) -> i64 { sys.missing() }
-pub fn ModuleDesign.conversion_from(module_design: ModuleDesign, source_name: [u8], source: ModuleDesign) -> Option<view ModuleConversion> from { module_design, source_name, source } { sys.missing() }
-pub fn ModuleXpRules.load(defines: content.defines_values.Defines) -> ModuleXpRules fails { content.Failure } { sys.missing() }
-pub fn ModuleXpRules.slot(module_xp_rules: ModuleXpRules, target: Option<(Vec<u8>, ModuleDesign)>, source: Option<(Vec<u8>, ModuleDesign)>, source_active: bool, module_modifier: i64) -> Result<i64, str> { sys.missing() }
-pub fn StatComponents.base(values: [i64; 78]) -> StatComponents { sys.missing() }
-pub fn StatComponents.applied(mut stat_components: StatComponents, additive: bool, index: u64, value: i64) fails { content.Refused } { sys.missing() }
-pub fn StatComponents.apply(mut stat_components: StatComponents, group: StatGroup, scale: i64) fails { content.Refused } { sys.missing() }
-pub fn StatComponents.apply_module(mut stat_components: StatComponents, group: StatGroup, equipment: content.names.equipment.Equipment) fails { content.Refused } { sys.missing() }
-pub fn StatComponents.finish_for(stat_components: StatComponents, equipment: content.names.equipment.Equipment) -> [i64; 78] fails { content.Refused } { sys.missing() }
-pub fn StatComponents.sources(parts: DesignParts, index: u64) -> Vec<(StatSource, StatContribution)> fails { content.Refused } { sys.missing() }
-pub fn StatComponents.compose(parts: DesignParts) -> ComposedStats fails { content.Refused } { sys.missing() }
-pub fn StatComponents.finish(stat_components: StatComponents) -> [i64; 78] { sys.missing() }
+priv const RELIABILITY: u64 = content.script.equipment_stats.RELIABILITY_STAT
+priv const CARRIER_SIZE: u64 = content.script.equipment_stats.CARRIER_SIZE_STAT
+priv const AIR_DEFENCE: u64 = 0x2f
+priv const AGILITY: u64 = 0x31
+priv const NAVAL_STRIKE_ATTACK: u64 = 0x34
+priv const NAVAL_STRIKE_TARGETTING: u64 = 0x35
+priv const MAXIMUM_SPEED: u64 = 0x3e
+priv const WEIGHT: u64 = 0x43
+priv const THRUST: u64 = 0x44
+priv const NAVAL_STRIKE_MISSION: u32 = 0x10
+priv const PORT_STRIKE_MISSION: u32 = 0x100
+priv const ARMAMENT_MISSIONS: u32 = 0x110
+/// Any armament is stronger than none.
+priv const WEAKEST_ARMAMENT: i64 = -0x53e2_d620_fb40
+priv const ONE: i64 = 100_000
+
+/// `a * b` as the game multiplies its fixed numbers: the product keeps its low half.
+@overflow(wrap)
+priv fn times(a: i64, b: i64) -> i64 { a * b / ONE }
+@overflow(wrap)
+priv fn plus(a: i64, b: i64) -> i64 { a + b }
+
+priv fn token(field: content.parser.Item) -> Vec<u8> { if field.value.scalar() is .Some(text) { content.parser.lower(content.parser.c_string(text)) } else { [] } }
+priv fn tokens_of(field: content.parser.Item) -> Vec<Vec<u8>> {
+    let .Some(items) = field.value.items() else { return [token(field)] }
+    let tokens: Vec<Vec<u8>> = []
+    for item in items { tokens.push(token(item)) }
+    tokens
+}
+fn key_of(field: content.parser.Item) -> Vec<u8> { if field.key is .Some(key) { content.parser.lower(content.parser.c_string(key)) } else { [] } }
+priv fn shown_key(field: content.parser.Item) -> str { if field.key is .Some(key) { content.script.native.lossy(content.parser.c_string(key)) } else { "" } }
+priv fn word_of(item: content.parser.Item) -> str { if item.keyword() is .Some(key) { content.script.native.fold_word(key) } else { "" } }
+
+/// The field's number, or what is written there instead.
+pub fn number(field: content.parser.Item) -> Result<i64, str> {
+    let .Some(text) = field.value.scalar() else { return .Err("${shown_key(field)} is not a number") }
+    if content.parser.script_fixed5(text) is .Some(value) { return .Ok(value) }
+    .Err("${shown_key(field)} = ${content.script.native.lossy(content.parser.c_string(text))} is not a number")
+}
+/// Puts the amounts of a block of resources into the pool; a later amount takes the place of an earlier one.
+pub fn read_resources(mut pool: Vec<(Vec<u8>, Result<i64, str>)>, block: content.parser.Item) {
+    let .Some(fields) = block.value.items() else { return }
+    for field in fields {
+        if field.key is .None { continue }
+        let name = key_of(field)
+        let known = false
+        for at in 0..pool.len() {
+            if pool[at].0 == name {
+                pool[at] = (name.clone(), number(field))
+                known = true
+                break
+            }
+        }
+        if !known { pool.push((name, number(field))) }
+    }
+}
+
+pub fn UpgradeDesign.read(fields: [content.parser.Item]) -> UpgradeDesign {
+    let result = UpgradeDesign { currency: .Land, r#linear: .None, resource_thresholds: [], max_level: .None, level_requirements: [] }
+    for field in fields {
+        match word_of(field) {
+            "cost" => {
+                let word = if field.value.scalar() is .Some(text) { content.script.native.fold_word(content.parser.c_string(text)) } else { "" }
+                match word {
+                    "land" => { result.currency = .Land }
+                    "naval" => { result.currency = .Naval }
+                    "air" => { result.currency = .Air }
+                    _ => ()
+                }
+            }
+            "resource_cost_thresholds" => { result.resource_thresholds = thresholds_of(field) }
+            "max_level" => {
+                result.max_level = .None
+                if field.value.scalar() is .Some(text) {
+                    let level = content.parser.decimal_i32(text)
+                    if level >= 0 && level <= 255 { result.max_level = .Some(level.to_u8()) }
+                }
+            }
+            "level_requirements" => { result.level_requirements = requirements_of(field) }
+            "linear_cost" => {
+                let costs: [Result<i64, str>; 2] = result.r#linear ?? [.Ok(0), .Ok(0)]
+                if field.value.items() is .Some(entries) {
+                    for entry in entries {
+                        if entry.keyword_is("cost_by_level") { costs[0] = number(entry) }
+                        if entry.keyword_is("cost_by_level_for_licensed_equipment") { costs[1] = number(entry) }
+                    }
+                }
+                result.r#linear = .Some(costs)
+            }
+            _ => ()
+        }
+    }
+    result
+}
+/// What the levels cost in resources, sorted by level.
+priv fn thresholds_of(field: content.parser.Item) -> Vec<(u8, Vec<(Vec<u8>, Result<i64, str>)>)> {
+    let levels: std.BTreeMap<u8, Vec<(Vec<u8>, Result<i64, str>)>> = std.BTreeMap.new()
+    if field.value.items() is .Some(entries) {
+        for level in entries {
+            let .Some(key) = level.key else { continue }
+            let number = content.parser.decimal_i32(key)
+            if !content.parser.number_token(key, false) || number < 1 || number > 255 { continue }
+            let pool: Vec<(Vec<u8>, Result<i64, str>)> = []
+            read_resources(mut pool, level)
+            levels.insert(number.to_u8(), pool)
+        }
+    }
+    levels.entries_cloned()
+}
+/// The technologies that the levels need, or what else they need.
+priv fn requirements_of(field: content.parser.Item) -> Vec<(u8, Result<Vec<Vec<u8>>, str>)> {
+    let found: Vec<(u8, Result<Vec<Vec<u8>>, str>)> = []
+    let .Some(entries) = field.value.items() else { return found }
+    for level in entries {
+        let number = if level.key is .Some(key) { content.parser.decimal_i32(key) } else { content.parser.decimal_i32("") }
+        if number < 0 || number > 255 { continue }
+        let techs: Vec<Vec<u8>> = []
+        let other: Option<str> = .None
+        if level.value.items() is .Some(items) {
+            for item in items {
+                if other is .Some(_) { break }
+                if item.keyword_is("has_tech") { techs.push(token(item)) } else { other = .Some("level $number needs ${if item.key is .Some(key) { content.script.native.lossy(key) } else { "" }}") }
+            }
+        }
+        found.push((number.to_u8(), if other is .Some(why) { .Err(why.clone()) } else { .Ok(techs) }))
+    }
+    found
+}
+
+pub fn UpgradeXpRules.load(defines: content.defines_values.Defines) -> UpgradeXpRules fails { content.Failure } {
+    UpgradeXpRules {
+        base: [defines.int32("NMilitary", "LAND_EQUIPMENT_BASE_COST")?, defines.int32("NMilitary", "NAVAL_EQUIPMENT_BASE_COST")?, defines.int32("NMilitary", "AIR_EQUIPMENT_BASE_COST")?]
+        ramp: [defines.int32("NMilitary", "LAND_EQUIPMENT_RAMP_COST")?, defines.int32("NMilitary", "NAVAL_EQUIPMENT_RAMP_COST")?, defines.int32("NMilitary", "AIR_EQUIPMENT_RAMP_COST")?]
+        licensed_factor: defines.fixed5("NProduction", "LICENSE_EQUIPMENT_UPGRADE_XP_FACTOR")?
+    }
+}
+/// What it costs to bring an upgrade from one level to another.
+@overflow(wrap)
+pub fn UpgradeXpRules.change(rules: UpgradeXpRules, definition: UpgradeDesign, source: u8, target: u8, licensed: bool) -> Result<i64, str> {
+    if definition.r#linear is .Some(costs) {
+        let steps = if source > target { source - target } else { target - source }
+        let which: u64 = if licensed { 1 } else { 0 }
+        return match costs[which] { .Ok(cost) => .Ok(steps.to_i64() * cost), .Err(why) => .Err(why.clone()) }
+    }
+    let currency: u64 = match definition.currency { .Land => 0, .Naval => 1, .Air => 2 }
+    let level = source.to_i32()
+    let to = target.to_i32()
+    let step: i32 = if level < to { 1 } else { -1 }
+    let cost: i64 = 0
+    while level != to {
+        let value: i32 = level * rules.ramp[currency] + rules.base[currency]
+        cost += value.to_i64() * ONE
+        level += step
+    }
+    .Ok(cost)
+}
+@overflow(wrap)
+pub fn UpgradeXpRules.finish(rules: UpgradeXpRules, raw: i64, common: i64, family: i64, archetype: i64, licensed: bool) -> i64 {
+    let factor = common + ONE + family + archetype
+    if licensed { factor = times(factor, rules.licensed_factor) }
+    times(raw, std.num.max(factor, 0))
+}
+/// What it costs to save a design.
+@overflow(wrap)
+pub fn module_save_xp(upgrade_xp: i64, module_xp: i64, licensed: bool, licensed_factor: i64, common: i64, family: i64, archetype: i64, template_discount: i64) -> i64 {
+    let slots = if licensed { times(module_xp, licensed_factor) } else { module_xp }
+    let cost = upgrade_xp + std.num.max(slots, 0)
+    let factor = common + ONE + family + archetype
+    if factor != ONE && cost > 0 { cost = std.num.max(times(cost, std.num.max(factor, 0)), ONE) }
+    times(cost, ONE - std.num.clamp(template_discount, 0, ONE))
+}
+
+pub fn ModuleDesign.read(words: content.script.Vocabulary, fields: [content.parser.Item]) -> ModuleDesign {
+    let result = ModuleDesign.default()
+    for field in fields {
+        match word_of(field) {
+            "allow_equipment_type" => { result.allow_types = content.names.equipment.category_list(words, field) }
+            "forbid_equipment_type" => { result.forbid_types = content.names.equipment.category_list(words, field) }
+            "forbid_equipment_type_exact_match" => { result.forbid_exact_types = content.names.equipment.category_list(words, field) }
+            "forbid_equipment_type_exact_match_for_category" => result.read_exact(words, field)
+            "allowed_module_categories" => result.read_allowed(field)
+            "forbid_module_categories" => { result.forbidden_categories = if field.value.items() is .Some(_) { tokens_of(field) } else { [] } }
+            "mission_type_stats" => {
+                let missions: Vec<Vec<u8>> = []
+                let inner: [content.parser.Item] = field.value.items() ?? fields[..0]
+                for limit in inner { if limit.keyword_is("limit") { for mission in tokens_of(limit) { missions.push(mission.clone()) } } }
+                result.mission_terms.push((missions, StatGroup.read(words, inner, false)))
+            }
+            "allow_mission_type" => { result.allow_missions = tokens_of(field) }
+            "manpower" => { result.manpower = .Some(number(field)) }
+            "category" => { result.category = token(field) }
+            "gui_category" => { result.gui_category = token(field) }
+            "parent" => { result.parent = token(field) }
+            "gfx" => { if field.value.scalar() is .Some(text) { result.gfx = content.parser.c_string(text).to_vec() } }
+            "xp_cost" => { result.xp_cost = .Some(number(field)) }
+            "dismantle_cost_ic" => { result.dismantle_cost_ic = .Some(number(field)) }
+            "build_cost_resources" => read_resources(mut result.build_resources, field)
+            "dismantle_cost_resources" => read_resources(mut result.dismantle_resources, field)
+            "can_convert_from" => result.conversions.push(conversion_of(field))
+            _ => ()
+        }
+    }
+    result
+}
+priv fn ModuleDesign.read_exact(mut design: ModuleDesign, words: content.script.Vocabulary, field: content.parser.Item) {
+    let .Some(entries) = field.value.items() else { return }
+    for entry in entries {
+        let category = key_of(entry)
+        let mask = content.names.equipment.category_list(words, entry)
+        let known = false
+        for at in 0..design.forbid_exact_for_category.len() {
+            if design.forbid_exact_for_category[at].0 == category {
+                design.forbid_exact_for_category[at] = (category.clone(), mask)
+                known = true
+                break
+            }
+        }
+        if !known { design.forbid_exact_for_category.push((category, mask)) }
+    }
+}
+priv fn ModuleDesign.read_allowed(mut design: ModuleDesign, field: content.parser.Item) {
+    let .Some(slots) = field.value.items() else { return }
+    for slot in slots {
+        let name = key_of(slot)
+        let .Some(categories) = slot.value.items() else { continue }
+        for category in categories {
+            let pair = (name.clone(), token(category))
+            if !design.allowed_module_categories.contains(pair) { design.allowed_module_categories.push(pair) }
+        }
+    }
+}
+priv fn conversion_of(field: content.parser.Item) -> ModuleConversion {
+    let conversion = ModuleConversion { module: [], category: [], cost_ic: .Ok(0), resources: [] }
+    let .Some(values) = field.value.items() else { return conversion }
+    for value in values {
+        match word_of(value) {
+            "module" => { conversion.module = token(value) }
+            "module_category" => { conversion.category = token(value) }
+            "convert_cost_ic" => { conversion.cost_ic = number(value) }
+            "convert_cost_resources" => read_resources(mut conversion.resources, value)
+            _ => ()
+        }
+    }
+    conversion
+}
+
+/// How the module is made from another one, if it can be.
+pub fn ModuleDesign.conversion_from(design: ModuleDesign, source_name: [u8], source: ModuleDesign) -> Option<view ModuleConversion> from { design } {
+    let by_category: Option<u64> = .None
+    for at in 0..design.conversions.len() {
+        if design.conversions[at].module.len() > 0 && content.parser.same_word(design.conversions[at].module, source_name) { return .Some(design.conversions[at]) }
+        if design.conversions[at].category == source.category { by_category = .Some(at) }
+    }
+    if by_category is .Some(at) { .Some(design.conversions[at]) } else { .None }
+}
+
+pub fn ModuleXpRules.load(defines: content.defines_values.Defines) -> ModuleXpRules fails { content.Failure } {
+    ModuleXpRules {
+        add: defines.fixed5("NProduction", "EQUIPMENT_MODULE_ADD_XP_COST")?
+        replace: defines.fixed5("NProduction", "EQUIPMENT_MODULE_REPLACE_XP_COST")?
+        convert: defines.fixed5("NProduction", "EQUIPMENT_MODULE_CONVERT_XP_COST")?
+        remove: defines.fixed5("NProduction", "EQUIPMENT_MODULE_REMOVE_XP_COST")?
+    }
+}
+/// A module with its name.
+@derive(Copy)
+pub struct Named { pub name: [u8], pub design: view ModuleDesign }
+/// What the change of one slot costs.
+@overflow(wrap)
+pub fn ModuleXpRules.slot(rules: ModuleXpRules, target: Option<Named>, source: Option<Named>, source_active: bool, module_modifier: i64) -> Result<i64, str> {
+    let usual = rules.add
+    let own: Option<Result<i64, str>> = .None
+    if target is .Some(target) {
+        if source_active && source is .Some(source) {
+            if content.parser.same_word(target.name, source.name) { return .Ok(0) }
+            usual = if target.design.conversion_from(source.name, source.design) is .Some(_) { rules.convert } else { rules.replace }
+        }
+        own = target.design.xp_cost.clone()
+    } else if source is .Some(source) {
+        usual = rules.remove
+        own = source.design.xp_cost.clone()
+    } else {
+        return .Ok(0)
+    }
+    match own ?? .Ok(usual) { .Ok(cost) => .Ok((module_modifier + ONE) * cost / ONE), .Err(why) => .Err(why.clone()) }
+}
+
+/// The terms of a block; `direct` ones that stand in no block of their own multiply.
+pub fn StatGroup.read(words: content.script.Vocabulary, fields: [content.parser.Item], direct: bool) -> StatGroup {
+    let result = StatGroup.default()
+    for at in 0..fields.len() {
+        let inner: [content.parser.Item] = fields[at].value.items() ?? fields[..0]
+        let unread = match word_of(fields[at]) {
+            "add_stats" => read_entries(words, mut result.add, inner)
+            "add_average_stats" => read_entries(words, mut result.average, inner)
+            "multiply_stats" => read_entries(words, mut result.multiply, inner)
+            _ => if direct { read_entries(words, mut result.multiply, fields[at..at + 1]) } else { [] }
+        }
+        for one in unread { result.unread.push(one.clone()) }
+    }
+    result
+}
+/// Adds the stats among the fields, and gives those that are no numbers.
+pub fn read_entries(words: content.script.Vocabulary, mut target: Vec<StatValue>, fields: [content.parser.Item]) -> Vec<(u64, str)> {
+    let unread: Vec<(u64, str)> = []
+    for field in fields {
+        let .Some(index) = content.names.equipment.stat_of(words, word_of(field)) else { continue }
+        match number(field) {
+            .Ok(value) => add_term(mut target, StatValue { index, value })
+            .Err(why) => unread.push((index, why.clone()))
+        }
+    }
+    unread
+}
+priv fn add_term(mut target: Vec<StatValue>, move term: StatValue) {
+    for held in mut target {
+        if held.index == term.index {
+            held.value = plus(held.value, term.value)
+            return
+        }
+    }
+    target.push(term)
+}
+priv fn find_term(terms: [StatValue], index: u64) -> Option<i64> {
+    for term in terms { if term.index == index { return .Some(term.value) } }
+    .None
+}
+priv fn term_of(terms: [StatValue], index: u64) -> i64 { find_term(terms, index) ?? 0 }
+/// The factor of a module's terms: 1 and what the equipment adds to it.
+priv fn factor_of(terms: [StatValue], index: u64) -> i64 { plus(term_of(terms, index), ONE) }
+priv fn StatGroup.touches(group: StatGroup, index: u64) -> bool { find_term(group.add, index) is .Some(_) || find_term(group.average, index) is .Some(_) || find_term(group.multiply, index) is .Some(_) }
+priv fn StatGroup.take_in(mut group: StatGroup, other: StatGroup) {
+    for term in other.add { add_term(mut group.add, term.clone()) }
+    for term in other.average { add_term(mut group.average, term.clone()) }
+    for term in other.multiply { add_term(mut group.multiply, term.clone()) }
+}
+
+@overflow(wrap)
+priv fn StatContribution.add(mut total: StatContribution, part: StatContribution) {
+    total.additive += part.additive
+    total.average_sum += part.average_sum
+    total.average_count += part.average_count
+    total.multiplier += part.multiplier
+}
+/// What a group gives to one stat, with its terms scaled.
+priv fn component(group: StatGroup, index: u64, add: i64, multiply: i64) -> StatContribution {
+    let part = StatContribution { additive: times(term_of(group.add, index), add), average_sum: 0, average_count: 0, multiplier: times(term_of(group.multiply, index), multiply) }
+    if find_term(group.average, index) is .Some(value) {
+        part.average_sum = times(add, value)
+        part.average_count = 1
+    }
+    part
+}
+/// The mean of the averaged terms, with the game's answer for sums beyond its numbers.
+@overflow(wrap)
+priv fn average_of(part: StatContribution) -> i64 {
+    if part.average_count <= 0 { return 0 }
+    if part.average_sum <= std.i64.MIN + 1 || part.average_sum == std.i64.MAX { return 0xffff_ffff }
+    part.average_sum * ONE / (part.average_count.to_i64() * ONE)
+}
+
+/// The stat from all that adds to it.
+@overflow(wrap)
+pub fn finished_stat(index: u64, parts: [StatContribution]) -> i64 {
+    let total = StatContribution.default()
+    for part in parts { total.add(part) }
+    let base = total.additive + average_of(total)
+    if index != CARRIER_SIZE { return times(total.multiplier + ONE, base) }
+    let value = base + total.multiplier
+    value - game.number.rem_euclid(value, ONE)
+}
+
+/// What each source gives to a stat, as the game lists it: by size, and equal sizes in the order of its hash table.
+@overflow(wrap)
+pub fn ranked_lines(index: u64, positive: bool, sources: [(str, StatContribution)], after: [(str, i64)]) -> Vec<(str, i64)> {
+    let sorted = sources.to_vec()
+    sorted.sort_by { a, b => std.bytes.cmp(a.0, b.0) }
+    let total = StatContribution.default()
+    for source in sorted { total.add(source.1) }
+    let base = total.additive + average_of(total)
+    if index == CARRIER_SIZE { base += total.multiplier }
+    let ranked: Vec<(str, i64)> = []
+    for source in sorted {
+        let part = source.1
+        let multiplied = if index == CARRIER_SIZE { part.multiplier } else { times(part.multiplier, base) }
+        let value = part.additive + average_of(part) + multiplied
+        if value != 0 { ranked.push((source.0.clone(), value)) }
+    }
+    for line in after { if line.1 != 0 { ranked.push((line.0.clone(), line.1)) } }
+    ranked.sort_by { a, b => a.1.cmp(b.1) }
+    if positive { ranked.reverse() }
+    let table = NameTable { buckets: 16, entries: [] }
+    for line in ranked { table.add(line.0, line.1) }
+    let lines: Vec<(str, i64)> = []
+    for entry in table.entries { lines.push((entry.name.clone(), entry.value)) }
+    lines
+}
+priv struct NameEntry { name: str, value: i64, hash: u64 }
+/// The order in which the game's hash table hands out its entries.
+priv struct NameTable { buckets: u64, entries: Vec<NameEntry> }
+@overflow(wrap)
+priv fn name_hash(name: [u8]) -> u64 {
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    for byte in name { hash = (hash ^ byte.to_u64()) * 0x0000_0100_0000_01b3 }
+    hash
+}
+priv fn NameTable.add(mut table: NameTable, name: str, value: i64) {
+    for held in mut table.entries {
+        if held.name == name {
+            held.value = plus(held.value, value)
+            return
+        }
+    }
+    if table.entries.len() + 1 > table.buckets {
+        table.buckets = if table.buckets < 512 { table.buckets * 8 } else { table.buckets * 2 }
+        for entry in move std.mem.replace(mut table.entries, []) { table.place(entry) }
+    }
+    table.place(NameEntry { name: name.clone(), value, hash: name_hash(name) })
+}
+priv fn NameTable.place(mut table: NameTable, move entry: NameEntry) {
+    let mask = table.buckets - 1
+    let at: u64 = 0
+    while at < table.entries.len() && table.entries[at].hash & mask != entry.hash & mask { at += 1 }
+    table.entries.insert(at, entry) catch { std.NotFound {} => () }
+}
+
+priv fn MissionGroup.stat(group: MissionGroup, index: u64) -> Option<i64> {
+    for held in group.stats { if held.0 == index { return .Some(held.1) } }
+    .None
+}
+priv fn MissionGroup.set(mut group: MissionGroup, index: u64, value: i64) {
+    for at in 0..group.stats.len() {
+        if group.stats[at].0 == index {
+            group.stats[at] = (index, value)
+            return
+        }
+    }
+    group.stats.push((index, value))
+}
+
+/// What missions add to the stats.
+@derive(Copy)
+priv struct Delta { index: u64, mission: u32, part: StatContribution }
+priv struct MissionDeltas { deltas: Vec<Delta> }
+priv struct Armament { category: Vec<u8>, members: Vec<(Vec<u8>, StatGroup)> }
+
+priv fn MissionDeltas.add(mut deltas: MissionDeltas, index: u64, mission: u32, part: StatContribution) {
+    for held in mut deltas.deltas {
+        if held.index == index && held.mission == mission {
+            held.part.add(part)
+            return
+        }
+    }
+    deltas.deltas.push(Delta { index, mission, part })
+}
+priv fn MissionDeltas.collect(mut deltas: MissionDeltas, mask: u32, group: StatGroup, equipment: content.names.equipment.Equipment) {
+    for bit in 0u32..32u32 {
+        let mission = mask & (1u32 << bit)
+        if mission == 0 { continue }
+        for term in group.multiply { deltas.add(term.index, mission, StatContribution { additive: 0, average_sum: 0, average_count: 0, multiplier: times(term.value, factor_of(equipment.module_multiply_stats_multiplier, term.index)) }) }
+        for term in group.add { deltas.add(term.index, mission, StatContribution { additive: times(term.value, factor_of(equipment.module_add_stats_multiplier, term.index)), average_sum: 0, average_count: 0, multiplier: 0 }) }
+        for term in group.average { deltas.add(term.index, mission, StatContribution { additive: 0, average_sum: times(factor_of(equipment.module_add_stats_multiplier, term.index), term.value), average_count: 1, multiplier: 0 }) }
+    }
+}
+priv fn file(mut armaments: Vec<Armament>, term: MissionTerm) {
+    for armament in mut armaments {
+        if armament.category == term.category {
+            armament.members.push((term.module.clone(), term.group.clone()))
+            return
+        }
+    }
+    armaments.push(Armament { category: term.category.clone(), members: [(term.module.clone(), term.group.clone())] })
+}
+/// Of several naval armaments only the strongest counts; the others are named.
+priv fn gather(raw: StatComponents, plane: ModularPlane, equipment: content.names.equipment.Equipment) -> (MissionDeltas, Vec<(Vec<u8>, u32)>) {
+    let deltas = MissionDeltas { deltas: [] }
+    let excluded: Vec<(Vec<u8>, u32)> = []
+    let naval: Vec<Armament> = []
+    let port: Vec<Armament> = []
+    for term in plane.missions {
+        if !plane.single_naval_armament || term.mask & ARMAMENT_MISSIONS == 0 || !term.group.touches(NAVAL_STRIKE_ATTACK) || !term.group.touches(NAVAL_STRIKE_TARGETTING) {
+            deltas.collect(term.mask, term.group, equipment)
+            continue
+        }
+        if term.mask & NAVAL_STRIKE_MISSION != 0 { file(mut naval, term) }
+        if term.mask & PORT_STRIKE_MISSION != 0 { file(mut port, term) }
+        if term.mask & ~ARMAMENT_MISSIONS != 0 { deltas.collect(term.mask & ~ARMAMENT_MISSIONS, term.group, equipment) }
+    }
+    deltas.arm(raw, NAVAL_STRIKE_MISSION, naval, equipment, mut excluded)
+    deltas.arm(raw, PORT_STRIKE_MISSION, port, equipment, mut excluded)
+    (deltas, excluded)
+}
+priv fn MissionDeltas.arm(mut deltas: MissionDeltas, raw: StatComponents, mission: u32, armaments: [Armament], equipment: content.names.equipment.Equipment, mut excluded: Vec<(Vec<u8>, u32)>) {
+    let chosen: Option<u64> = if armaments.len() == 1 { .Some(0) } else { .None }
+    let strongest = WEAKEST_ARMAMENT
+    if armaments.len() > 1 {
+        for at in 0..armaments.len() {
+            let merged = StatGroup.default()
+            for member in armaments[at].members { merged.take_in(member.1) }
+            let attack = armament_value(raw.values[NAVAL_STRIKE_ATTACK], merged, NAVAL_STRIKE_ATTACK, equipment)
+            let targetting = armament_value(raw.values[NAVAL_STRIKE_TARGETTING], merged, NAVAL_STRIKE_TARGETTING, equipment)
+            let score = times(targetting, attack)
+            if score > strongest {
+                strongest = score
+                chosen = .Some(at)
+            }
+        }
+    }
+    for at in 0..armaments.len() {
+        for member in armaments[at].members {
+            if chosen == .Some(at) { deltas.collect(mission, member.1, equipment) } else { exclude(mut excluded, member.0, mission) }
+        }
+    }
+}
+priv fn exclude(mut excluded: Vec<(Vec<u8>, u32)>, module: Vec<u8>, mission: u32) {
+    for at in 0..excluded.len() {
+        if excluded[at].0 == module {
+            excluded[at] = (module.clone(), excluded[at].1 | mission)
+            return
+        }
+    }
+    excluded.push((module.clone(), mission))
+}
+priv fn armament_value(base: StatContribution, merged: StatGroup, index: u64, equipment: content.names.equipment.Equipment) -> i64 {
+    let total = base
+    total.add(component(merged, index, factor_of(equipment.module_add_stats_multiplier, index), factor_of(equipment.module_multiply_stats_multiplier, index)))
+    times(plus(total.multiplier, ONE), plus(total.additive, average_of(total)))
+}
+/// The stats of each mission that differ, by stat and then by the first time the mission was met.
+priv fn MissionDeltas.groups(deltas: MissionDeltas, scaled: StatComponents) -> Vec<MissionGroup> {
+    let groups: Vec<MissionGroup> = []
+    for index in 0..scaled.values.len() {
+        for delta in deltas.deltas {
+            if delta.index != index || delta.part.additive == 0 && delta.part.average_count == 0 && delta.part.multiplier == 0 { continue }
+            let at: u64 = 0
+            while at < groups.len() && groups[at].mask != delta.mission { at += 1 }
+            if at == groups.len() { groups.push(MissionGroup { mask: delta.mission, stats: [] }) }
+            let total = scaled.values[index]
+            total.add(delta.part)
+            groups[at].stats.push((index, finish_stat(total, index)))
+        }
+    }
+    groups
+}
+
+@overflow(wrap)
+priv fn finish_stat(source: StatContribution, index: u64) -> i64 {
+    let value = source.additive + average_of(source)
+    if index != CARRIER_SIZE { return times(value, source.multiplier + ONE) }
+    let whole = value + source.multiplier
+    if whole % ONE == 0 { whole } else { (whole / ONE + if whole < 0 { -1i64 } else { 0i64 }) * ONE }
+}
+
+pub fn StatComponents.new() -> StatComponents { StatComponents { values: [StatContribution { additive: 0, average_sum: 0, average_count: 0, multiplier: 0 }; 78] } }
+pub fn StatComponents.base(values: [i64; 78]) -> StatComponents {
+    let components = StatComponents.new()
+    for index in 0..values.len() { components.values[index].additive = values[index] }
+    components
+}
+priv fn unknown_stat(what: str) -> content.Refused { content.Refused { why: "$what stat index outside native metadata" } }
+/// Adds a bonus to a stat.
+pub fn StatComponents.applied(mut components: StatComponents, words: content.script.Vocabulary, additive: bool, index: u64, value: i64) fails { content.Refused } {
+    if index == components.values.len() && words.auxiliary.stat_metadata is .Ok(stats) && stats.len() > index {
+        if value == 0 { return }
+        fail content.Refused { why: "max_strength_factor is valid only on sub-unit bonuses" }
+    }
+    if index >= components.values.len() { fail unknown_stat("applied equipment") }
+    if additive { components.values[index].additive = plus(components.values[index].additive, value) } else { components.values[index].multiplier = plus(components.values[index].multiplier, value) }
+}
+/// Adds a group so many times.
+pub fn StatComponents.apply(mut components: StatComponents, group: StatGroup, scale: i64) fails { content.Refused } {
+    for term in group.add {
+        if term.index >= components.values.len() { fail unknown_stat("equipment additive") }
+        components.values[term.index].additive = plus(components.values[term.index].additive, times(term.value, scale))
+    }
+    for term in group.multiply {
+        if term.index >= components.values.len() { fail unknown_stat("equipment multiplier") }
+        components.values[term.index].multiplier = plus(components.values[term.index].multiplier, times(term.value, scale))
+    }
+    for term in group.average {
+        if term.index >= components.values.len() { fail unknown_stat("equipment average") }
+        components.values[term.index].add(StatContribution { additive: 0, average_sum: times(term.value, scale), average_count: 1, multiplier: 0 })
+    }
+}
+/// Adds a module as this equipment takes it.
+pub fn StatComponents.apply_module(mut components: StatComponents, group: StatGroup, equipment: content.names.equipment.Equipment) fails { content.Refused } {
+    for term in group.add {
+        if term.index >= components.values.len() { fail unknown_stat("equipment additive") }
+        components.values[term.index].additive = plus(components.values[term.index].additive, times(factor_of(equipment.module_add_stats_multiplier, term.index), term.value))
+    }
+    for term in group.multiply {
+        if term.index >= components.values.len() { fail unknown_stat("equipment multiplier") }
+        components.values[term.index].multiplier = plus(components.values[term.index].multiplier, times(factor_of(equipment.module_multiply_stats_multiplier, term.index), term.value))
+    }
+    for term in group.average {
+        if term.index >= components.values.len() { fail unknown_stat("equipment average") }
+        components.values[term.index].add(StatContribution { additive: 0, average_sum: times(factor_of(equipment.module_add_stats_multiplier, term.index), term.value), average_count: 1, multiplier: 0 })
+    }
+}
+priv fn StatComponents.effective_reliability(components: StatComponents) -> i64 {
+    let source = components.values[RELIABILITY]
+    std.num.clamp(times(plus(source.multiplier, ONE), plus(source.additive, average_of(source))), 0, ONE)
+}
+priv fn StatComponents.apply_reliability(mut components: StatComponents, equipment: content.names.equipment.Equipment) fails { content.Refused } {
+    if equipment.scaled_by_reliability.len() == 0 { return }
+    let reliability = components.effective_reliability()
+    for term in equipment.scaled_by_reliability {
+        if term.index >= components.values.len() { fail unknown_stat("reliability-scaled equipment") }
+        components.values[term.index].additive = plus(components.values[term.index].additive, times(term.value, reliability))
+    }
+}
+pub fn StatComponents.finish_for(components: StatComponents, equipment: content.names.equipment.Equipment) -> [i64; 78] fails { content.Refused } {
+    let combined = components.clone()
+    combined.apply_reliability(equipment)?
+    combined.finish()
+}
+pub fn StatComponents.finish(components: StatComponents) -> [i64; 78] {
+    let stats: [i64; 78] = [0; 78]
+    for index in 0..stats.len() { stats[index] = finish_stat(components.values[index], index) }
+    stats
+}
+
+/// Whether a design team adds to the stat instead of multiplying it.
+priv fn adds_flat(index: u64) -> bool { index >= 0x25 && index <= 0x27 }
+priv fn upgrade_scale(level: u8) -> i64 { level.to_i64() * ONE }
+priv fn raw_of(words: content.script.Vocabulary, parts: DesignParts) -> StatComponents fails { content.Refused } {
+    let raw = StatComponents.base(parts.equipment.stats)
+    for bonus in parts.bonuses { for term in bonus { raw.applied(words, false, term.0, term.1)? } }
+    for term in parts.organisation { raw.applied(words, adds_flat(term.0), term.0, term.1)? }
+    for upgrade in parts.upgrades { raw.apply(upgrade.0, upgrade_scale(upgrade.1))? }
+    for group in parts.modules { raw.apply_module(group, parts.equipment)? }
+    raw
+}
+priv fn sum_of(terms: [(u64, i64)], index: u64) -> i64 {
+    let total: i64 = 0
+    for term in terms { if term.0 == index { total = plus(total, term.1) } }
+    total
+}
+/// What each part of a design gives to one stat.
+pub fn StatComponents.sources(words: content.script.Vocabulary, parts: DesignParts, index: u64) -> Vec<(StatSource, StatContribution)> fails { content.Refused } {
+    let sources: Vec<(StatSource, StatContribution)> = []
+    if index >= parts.equipment.stats.len() { return sources }
+    let nothing = StatContribution { additive: 0, average_sum: 0, average_count: 0, multiplier: 0 }
+    sources.push((.Equipment, StatContribution { additive: parts.equipment.stats[index], ..nothing }))
+    for at in 0..parts.bonuses.len() { sources.push((.Bonus(at), StatContribution { multiplier: sum_of(parts.bonuses[at], index), ..nothing })) }
+    let team = sum_of(parts.organisation, index)
+    sources.push((.DesignTeam, if adds_flat(index) { StatContribution { additive: team, ..nothing } } else { StatContribution { multiplier: team, ..nothing } }))
+    for at in 0..parts.upgrades.len() { sources.push((.Upgrade(at), component(parts.upgrades[at].0, index, upgrade_scale(parts.upgrades[at].1), upgrade_scale(parts.upgrades[at].1)))) }
+    for at in 0..parts.modules.len() { sources.push((.Module(at), component(parts.modules[at], index, factor_of(parts.equipment.module_add_stats_multiplier, index), factor_of(parts.equipment.module_multiply_stats_multiplier, index)))) }
+    let scaled = term_of(parts.equipment.scaled_by_reliability, index)
+    if index != RELIABILITY && scaled != 0 {
+        let value = times(scaled, raw_of(words, parts)?.effective_reliability())
+        if value != 0 { sources.push((.Reliability, StatContribution { additive: value, ..nothing })) }
+    }
+    sources
+}
+
+/// All stats of a design, and those that a mission changes.
+pub fn StatComponents.compose(words: content.script.Vocabulary, parts: DesignParts) -> ComposedStats fails { content.Refused } {
+    if parts.stat_count < game.values.native.equipment_variant.STAT_COUNT || parts.stat_count > game.values.native.equipment_variant.MAX_STAT_COUNT {
+        fail content.Refused { why: "the build's equipment stat count is outside the counts any supported build has" }
+    }
+    let raw = raw_of(words, parts)?
+    let scaled = raw.clone()
+    scaled.apply_reliability(parts.equipment)?
+    let stats = scaled.finish()
+    let missions: Vec<MissionGroup> = []
+    let excluded: Vec<(Vec<u8>, u32)> = []
+    if parts.modular_plane is .Some(plane) {
+        let (deltas, armaments) = gather(raw, plane, parts.equipment)
+        missions = deltas.groups(scaled)
+        excluded = armaments
+        let (thrust, weight, agility) = (stats[THRUST], stats[WEIGHT], stats[AGILITY])
+        if thrust > weight { stats[AGILITY] = with_thrust(agility, thrust, weight, plane.thrust_agility) }
+        for group in mut missions {
+            let own_thrust = group.stat(THRUST) ?? thrust
+            let own_weight = group.stat(WEIGHT) ?? weight
+            if own_thrust == thrust && own_weight == weight && group.stat(AGILITY) is .None { continue }
+            group.set(AGILITY, with_thrust(group.stat(AGILITY) ?? agility, own_thrust, own_weight, plane.thrust_agility))
+        }
+    }
+    let plane_floor = if parts.plane { ONE } else { std.i64.MIN }
+    for (index, floor) in [(AIR_DEFENCE, plane_floor), (AGILITY, plane_floor), (MAXIMUM_SPEED, 0i64), (RELIABILITY, 0i64)] {
+        stats[index] = std.num.max(stats[index], floor)
+        for group in mut missions { if group.stat(index) is .Some(held) { group.set(index, std.num.max(held, floor)) } }
+    }
+    if parts.committed {
+        stats[RELIABILITY] = std.num.min(stats[RELIABILITY], ONE)
+        for group in mut missions { if group.stat(RELIABILITY) is .Some(held) { group.set(RELIABILITY, std.num.min(held, ONE)) } }
+    }
+    let list: Vec<i64> = []
+    for index in 0..parts.stat_count { list.push(if index < stats.len() { stats[index] } else { 0 }) }
+    ComposedStats { stats: list, missions, excluded }
+}
+@overflow(wrap)
+priv fn with_thrust(agility: i64, thrust: i64, weight: i64, factor: i64) -> i64 { agility + times(thrust - weight, factor) }
