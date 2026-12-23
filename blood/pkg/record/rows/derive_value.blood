@@ -52,10 +52,12 @@ priv fn plan_value(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.R
     let read_mask = quote { $take_mask($bytes, mut $at, $count)? }
     let built = quote { $target { ..$taken } }
     let take = std.meta.let_expr(mut b, "held", u64_ty, read_mask, built)
-    std.meta.emit(b, [
+    // The quotes add to `b`, so they come before `emit` reads it.
+    let functions: Vec<std.meta.ImplFn> = [
         std.meta.ImplFn { name: "zero", overflow: .Default, body: quote { $target { ..$zeros } } },
         std.meta.ImplFn { name: "is_zero", overflow: .Default, body: is_zero },
         std.meta.ImplFn { name: "put", overflow: .Default, body: quote { $put_mask(mut $out, $mask); ..$puts; } },
         std.meta.ImplFn { name: "take", overflow: .Default, body: take },
-    ])
+    ]
+    std.meta.emit(b, functions)
 }
