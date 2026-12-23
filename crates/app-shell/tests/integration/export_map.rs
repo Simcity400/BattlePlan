@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use crate::common;
+use crate::common::map::{Session, Variant};
 
 use std::sync::Arc;
 
@@ -110,6 +111,27 @@ const NAMES_IN_THE_COLOUR_OF_THEIR_FADE: common::map::Drawn<'static> = common::m
     colour: "float4( ZZ_Alpha_Offset.x, ZZ_Alpha_Offset.x, 0.0f, 1.0f )",
     techniques: &["mapname"],
 };
+
+fn undrawn_city_sprawl(name: &'static str, types: &str) -> Vec<String> {
+    let session = Session::new(name);
+    let recording = session.folder.join("map.battleplan");
+    let cities = format!("types_source = \"{types}\"\n");
+    let files = [("common/defines/zz_city_sprawl.lua", "NDefines.NGraphics.CITY_SPRAWL_SHRINK_DISTANCE = 100000\n"), ("map/cities.txt", cities.as_str())];
+    let game = common::map::world_with(&recording, &Variant { files: &files, ..Variant::default() });
+    session.start(&game);
+    let picture = session.folder.join("map.png");
+    let made = session.cli(&["render", recording.to_str().unwrap(), "--target", "map", "--hour", "0", "--camera", "16,16,30", "--size", "640x360", "--out", picture.to_str().unwrap(), "--session", name]);
+    assert_eq!(made["ok"], true, "a picture is made with or without its city sprawl: {made:#}\nThe session's log ends:\n{}", session.log_tail());
+    assert!(picture.is_file(), "the picture was written: {made:#}");
+    made["warnings"].as_array().into_iter().flatten().filter_map(|warning| warning["message"].as_str()).filter(|message| message.starts_with("Map city sprawl not drawn")).map(str::to_owned).collect()
+}
+
+#[test]
+fn a_picture_of_the_map_names_the_city_sprawl_it_could_not_read_and_says_nothing_when_it_could() {
+    let unread = undrawn_city_sprawl("city-sprawl-unread", "map/default.map");
+    assert!(matches!(&unread[..], [only] if only.contains("map/default.map")), "one warning names the file that is no bitmap: {unread:#?}");
+    assert_eq!(undrawn_city_sprawl("city-sprawl-read", "map/trees.bmp"), [""; 0], "the same picture with a bitmap there has no such warning");
+}
 
 #[test]
 fn a_film_with_a_scripted_camera_starts_at_its_first_framing_and_not_over_the_whole_map() {
