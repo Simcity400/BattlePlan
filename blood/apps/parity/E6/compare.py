@@ -3,8 +3,9 @@ the game, and over the same memory with changed and missing words.
 
     python tools/cargo.py --local build --release -p trace-replay       (in the checkout RECORDER)
     python blood/apps/parity/E6/compare.py OUT GAME_FILE TRACE CAPTURES [--recorder DIR] [--seeds N] [--rate N] [--ship]
+    python blood/apps/parity/E6/compare.py OUT made GAMES [the same]
 
-GAME_FILE is the game's program, which is only read. TRACE is a packed trace of the recorder of unit Z6 and CAPTURES how many of
+`made` compares over GAMES made-up games with the objects that no recorded run holds. GAME_FILE is the game's program, which is only read. TRACE is a packed trace of the recorder of unit Z6 and CAPTURES how many of
 its hours are compared. RECORDER is a checkout with that recorder (branch blood/Z6-recorder), this one if left out. OUT gets the
 programs and both sides' answers. `--ship` builds the Blood side as it is shipped, `--only rust|blood` runs one side.
 """
@@ -21,7 +22,7 @@ here = Path(__file__).resolve().parent
 root = here.parents[3]
 options = argparse.ArgumentParser()
 options.add_argument("out", type=Path)
-options.add_argument("what", nargs=3, metavar=("GAME_FILE", "TRACE", "CAPTURES"))
+options.add_argument("what", nargs="+", help="GAME_FILE TRACE CAPTURES, or: made GAMES")
 options.add_argument("--recorder", type=Path, default=root)
 options.add_argument("--seeds", default="0")
 options.add_argument("--rate", default="20000")
@@ -31,8 +32,8 @@ options.add_argument("--built", type=Path, help="the Blood side, built already")
 options = options.parse_args()
 out = options.out.resolve()
 out.mkdir(parents=True, exist_ok=True)
-SOURCES = [here / "equipment.rs", here / "rows.rs"]
-CRATES = sorted({crate for path in SOURCES for crate in re.findall(r"\b(engine_\w+|game_values)::", path.read_text(encoding="utf-8"))}) + ["zstd"]
+SOURCES = [here / name for name in ("equipment.rs", "line.rs", "made.rs", "rows.rs")]
+CRATES = sorted({crate for path in SOURCES for crate in re.findall(r"\b(engine_\w+|game_values|game_base)::", path.read_text(encoding="utf-8"))}) + ["zstd"]
 
 
 def newest(folder, name, hint):
