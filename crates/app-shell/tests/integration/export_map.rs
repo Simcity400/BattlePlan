@@ -102,12 +102,26 @@ fn a_map_export_accepts_no_frame_while_its_picture_is_outstanding_and_names_what
     assert_eq!(map.export(view(), &nothing, MAP), Readiness::Failed(vec![Failed { placement: None, name: embed::NO_MAP_IN_FRAME.to_owned() }]));
 }
 
+const NAMES_IN_THE_COLOUR_OF_THEIR_FADE: common::map::Drawn<'static> = common::map::Drawn {
+    constants: "ConstantBuffer( 0, 0 )\n{\n\tfloat4x4 ZZ_ViewProjection;\n};\n\nConstantBuffer( 1, 32 )\n{\n\tfloat4 ZZ_Alpha_Offset;\n};\n\n",
+    inputs: "\tfloat3 vPosition : POSITION;\n\tfloat4 vColor : COLOR;\n",
+    position: "mul( ZZ_ViewProjection, float4( v.vPosition + v.vColor.xyz * 0.0f, 1.0f ) )",
+    samplers: "",
+    colour: "float4( ZZ_Alpha_Offset.x, ZZ_Alpha_Offset.x, 0.0f, 1.0f )",
+    techniques: &["mapname"],
+};
+
 #[test]
 fn a_map_film_made_twice_is_the_same_file_while_it_zooms_through_the_height_where_names_fade() {
     let session = common::map::Session::new("map-film-twice");
     let recording = session.folder.join("map.battleplan");
-    let names_fade_at = [("common/defines/zz_names.lua", "NDefines.NGraphics.DRAW_COUNTRY_NAMES_CUTOFF = 150\n")];
-    let game = common::map::world_with(&recording, &common::map::Variant { files: &names_fade_at, ..Default::default() });
+    let shaders = [NAMES_IN_THE_COLOUR_OF_THEIR_FADE.shader(), common::map::THE_SCENE_AS_IT_IS.shader()];
+    let files = [
+        ("common/defines/zz_names.lua", "NDefines.NGraphics.DRAW_COUNTRY_NAMES_CUTOFF = 150\n"),
+        ("gfx/FX/mapname.shader", shaders[0].as_str()),
+        ("gfx/FX/restorescene.shader", shaders[1].as_str()),
+    ];
+    let game = common::map::world_with(&recording, &common::map::Variant { files: &files, ..Default::default() });
     session.open(&game, &recording);
     session.loaded(0, &[]);
     let film = |name: &str| {
@@ -123,6 +137,9 @@ fn a_map_film_made_twice_is_the_same_file_while_it_zooms_through_the_height_wher
     let first = film("first.webp");
     let second = film("second.webp");
     assert!(first == second, "the same clip gave {} and {} bytes: something in it still follows the computer's clock", first.len(), second.len());
+    let brightest = |frame: webp_animation::Frame| frame.data().chunks_exact(4).filter(|pixel| pixel[2] < 60 && pixel[0].abs_diff(pixel[1]) < 40).map(|pixel| pixel[0]).max().unwrap_or(0);
+    let names: Vec<u8> = webp_animation::Decoder::new(&first).unwrap().into_iter().map(brightest).collect();
+    assert!(names[0] < 40 && names.iter().any(|name| (60..200).contains(name)) && names.last().is_some_and(|name| *name > 220), "the film shows names that fade in, or this test does not see them: {names:?}");
 }
 
 #[test]
@@ -139,4 +156,88 @@ fn a_film_with_a_scripted_camera_starts_at_its_first_framing_and_not_over_the_wh
     let fixed = film("fixed.gif", ["--camera", "16,16,60"]);
     assert!(fixed != film("whole.gif", ["--camera", "32,32,120"]), "the camera decides what the film shows");
     assert!(fixed == film("scripted.gif", ["--framing", "0:16,16,60"]), "one framing is a camera that stands still, from the first frame on");
+}
+
+const TOWN_FILES: [(&str, &str); 6] = [
+    ("history/states/1-zz_state.txt", "state = {\n\tid = 1\n\tname = \"STATE_1\"\n\tprovinces = { 1 2 }\n\thistory = { owner = ZZA }\n}\n"),
+    ("common/buildings/zz_town.txt", "buildings = {\n\tzz_town = {\n\t\tbase_cost = 1\n\t\tshow_on_map = 1\n\t\tshow_on_map_meshes = 1\n\t}\n}\n"),
+    ("map/buildings.txt", "1;zz_town;12.0;10.0;12.0;0.0;0\n1;zz_town;12.0;10.0;44.0;0.0;0\n"),
+    ("gfx/entities/zz_town.gfx", "objectTypes = {\n\tpdxmesh = {\n\t\tname = \"zz_town_mesh\"\n\t\tfile = \"gfx/models/zz_town.mesh\"\n\t\tscale = 1.0\n\t}\n}\n"),
+    ("gfx/entities/zz_town.asset", "entity = {\n\tname = \"building_zz_town\"\n\tpdxmesh = \"zz_town_mesh\"\n\tscale = 1.0\n}\n"),
+    ("common/defines/zz_town.lua", "NDefines.NGraphics.MAP_BUILDINGS_SHRINK_DISTANCE = 500\n"),
+];
+const TOWNS_IN_MAGENTA: common::map::Drawn<'static> = common::map::Drawn {
+    constants: "ConstantBuffer( 0, 0 )\n{\n\tfloat4x4 ZZ_ViewProjection;\n};\n\nConstantBuffer( 1, 32 )\n{\n\tfloat4x4 ZZ_World;\n};\n\n",
+    inputs: "\tfloat3 vPosition : POSITION;\n",
+    position: "mul( ZZ_ViewProjection, mul( ZZ_World, float4( v.vPosition, 1.0f ) ) )",
+    samplers: "",
+    colour: "float4( 1.0f, 0.0f, 1.0f, 1.0f )",
+    techniques: &["PdxMeshStandard", "PdxMeshStandardShadow", "PdxMeshColor", "PdxMeshColorShadow"],
+};
+
+fn flat_roof(side: f32) -> Vec<u8> {
+    fn property(out: &mut Vec<u8>, name: &str, kind: u8, values: &[[u8; 4]]) {
+        out.extend([b'!', name.len() as u8]);
+        out.extend(name.as_bytes());
+        out.push(kind);
+        out.extend((values.len() as u32).to_le_bytes());
+        out.extend(values.as_flattened());
+    }
+    fn text(out: &mut Vec<u8>, name: &str, value: &str) {
+        property(out, name, b's', &[]);
+        let at = out.len() - 4;
+        out[at] = 1;
+        out.extend((value.len() as u32 + 1).to_le_bytes());
+        out.extend(value.as_bytes());
+        out.push(0);
+    }
+    fn node(out: &mut Vec<u8>, depth: usize, name: &str) {
+        out.extend(std::iter::repeat_n(b'[', depth));
+        out.extend(name.as_bytes());
+        out.push(0);
+    }
+    let floats = |values: &[f32]| values.iter().map(|value| value.to_le_bytes()).collect::<Vec<_>>();
+    let mut out = b"@@b@".to_vec();
+    node(&mut out, 1, "object");
+    node(&mut out, 2, "roof");
+    node(&mut out, 3, "mesh");
+    property(&mut out, "p", b'f', &floats(&[-side, 1.0, -side, side, 1.0, -side, side, 1.0, side, -side, 1.0, side]));
+    property(&mut out, "n", b'f', &floats(&[0.0, 1.0, 0.0].repeat(4)));
+    property(&mut out, "ta", b'f', &floats(&[1.0, 0.0, 0.0, 1.0].repeat(4)));
+    property(&mut out, "u0", b'f', &floats(&[0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]));
+    property(&mut out, "tri", b'i', &[0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2].map(i32::to_le_bytes));
+    node(&mut out, 4, "aabb");
+    property(&mut out, "min", b'f', &floats(&[-side, 0.0, -side]));
+    property(&mut out, "max", b'f', &floats(&[side, 1.0, side]));
+    node(&mut out, 4, "material");
+    text(&mut out, "shader", "PdxMeshStandard");
+    for texture in ["diff", "n", "spec"] {
+        text(&mut out, texture, "railroad.dds");
+    }
+    out
+}
+
+#[test]
+fn a_town_stands_full_size_in_a_single_picture_and_from_a_films_first_frame_on() {
+    let session = common::map::Session::new("map-town");
+    let recording = session.folder.join("map.battleplan");
+    let shaders = [TOWNS_IN_MAGENTA.shader(), common::map::THE_SCENE_AS_IT_IS.shader()];
+    let files = [&TOWN_FILES[..], &[("gfx/FX/pdxmesh.shader", shaders[0].as_str()), ("gfx/FX/restorescene.shader", shaders[1].as_str())]].concat();
+    let roof = flat_roof(6.0);
+    let game = common::map::world_with(&recording, &common::map::Variant { files: &files, models: &[("gfx/models/zz_town.mesh", &roof)], town: Some("zz_town"), ..Default::default() });
+    let profile = session.profile(&game);
+    let made = |command: &str, name: &str, at: &[&str]| {
+        let out = session.folder.join(name);
+        let view = ["--camera", "32,32,120", "--size", "320x180", "--data", profile.to_str().unwrap(), "--out", out.to_str().unwrap()];
+        session.ok(&[&[command, recording.to_str().unwrap(), "--target", "map"][..], at, &view[..]].concat());
+        out
+    };
+    let town = |rgba: &[u8]| rgba.chunks_exact(4).filter(|pixel| pixel[0] > 180 && pixel[1] < 80 && pixel[2] > 180).count();
+    let film = std::fs::read(made("export", "town.webp", &["--from", "0", "--to", "3", "--speed", "2", "--fps", "10"])).unwrap();
+    let frames: Vec<usize> = webp_animation::Decoder::new(&film).unwrap().into_iter().map(|frame| town(frame.data())).collect();
+    let grown = frames.iter().copied().max().unwrap();
+    assert!(grown > 100, "the town is in the film: {frames:?}");
+    assert!(frames[0] * 10 >= grown * 9, "a film starts with the town as it stands, not with bare ground it grows out of: {frames:?}");
+    let still = town(&app_capture::Shot::read_png(&made("render", "town.png", &["--hour", "0"])).unwrap().rgba);
+    assert!(still * 10 >= grown * 9, "a single picture shows the town full size: {still} pixels of {grown}");
 }

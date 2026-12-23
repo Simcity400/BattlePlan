@@ -8,7 +8,7 @@ use replay_capture_spool::spool::Record;
 use replay_data::cadence::is_refresh;
 use replay_recording::identity::Verification;
 use replay_data::rows::{
-    AirSortieModifierMetadataRow, ArmyIconInputRow, CampaignRow, ClockRow, CountryCounterInputRow, CountryVisibilityRow, DivisionMovementRow, DivisionPanelStatsRow, DivisionRow, DivisionStatusRow, DivisionTemplateIconRow, DivisionTemplateRow,
+    AirSortieModifierMetadataRow, ArmyIconInputRow, BuildingRow, CampaignRow, ClockRow, CountryCounterInputRow, CountryVisibilityRow, DivisionMovementRow, DivisionPanelStatsRow, DivisionRow, DivisionStatusRow, DivisionTemplateIconRow, DivisionTemplateRow,
     FleetCounterInputRow, FleetRow, LandCombatDetailsRow, LandCombatRow, LandCombatSideRow, LandUnitOrderRow, LexicalTokenRow, LocalPlayerRow, MapEventFamily, MapEventFamilyHealth, MapEventsRow, PacketHour,
     ProvinceRow, ProvinceUnitOrderRow, RaidCountryRow, RaidPlayerAllowedTypeRow, Recorded, ReservedCountryIntelSample, ReservedCountryNamingRow, ReservedReverseVisibilityInputs, ReverseZeroVisibilityInputs, ShipCounterInputs, ShipModelRow, ShipRow, SimulationFeatureRow, StateFlagRow,
     StateRow, TableId, TableRows, TaskForceCounterInputRow, TaskForceMapMotionRow, TaskForceRow, TemplateSubunit, UnitIntelRow, WarRelationRow, WeatherRegionRow, ZeroSubjectInputs,
@@ -31,6 +31,7 @@ const SLOTS: usize = 9;
 const SEA: u32 = 4;
 const WALKERS: u32 = 10;
 const RAID_TYPE: u32 = 31;
+const TOWN: u32 = 41;
 const ZZA_TEMPLATE: u64 = 7;
 const ZZB_TEMPLATE: u64 = 8;
 const ATTACKER: u64 = 1;
@@ -58,12 +59,44 @@ pub const PANIC: &str = "panicked at";
 #[derive(Default)]
 pub struct Variant<'a> {
     pub files: &'a [(&'a str, &'a str)],
+    pub models: &'a [(&'a str, &'a [u8])],
+    pub town: Option<&'a str>,
     pub withheld: &'a [(synthetic_game::Part, &'a str)],
     pub unrecorded: Option<&'a str>,
     pub raid_cache: Option<&'a str>,
     pub truncated: Option<(TableId, i32, u32)>,
     pub unavailable: Option<(TableId, std::ops::RangeInclusive<i32>, &'a str)>,
 }
+
+pub struct Drawn<'a> {
+    pub constants: &'a str,
+    pub inputs: &'a str,
+    pub position: &'a str,
+    pub samplers: &'a str,
+    pub colour: &'a str,
+    pub techniques: &'a [&'a str],
+}
+
+impl Drawn<'_> {
+    pub fn shader(&self) -> String {
+        let Self { constants, inputs, position, samplers, colour, techniques } = self;
+        let techniques: String = techniques.iter().map(|name| format!("Effect {name}\n{{\n\tVertexShader = \"VertexShader\"\n\tPixelShader = \"PixelShader\"\n}}\n\n")).collect();
+        format!(
+            "{constants}VertexStruct VS_INPUT\n{{\n{inputs}}};\n\nVertexStruct VS_OUTPUT\n{{\n\tfloat4 vPosition : PDX_POSITION;\n}};\n\n\
+             VertexShader =\n{{\n\tMainCode VertexShader\n\t[[\n\t\tVS_OUTPUT main( const VS_INPUT v )\n\t\t{{\n\t\t\tVS_OUTPUT Out;\n\t\t\tOut.vPosition = {position};\n\t\t\treturn Out;\n\t\t}}\n\t]]\n}}\n\n\
+             PixelShader =\n{{\n{samplers}\tMainCode PixelShader\n\t[[\n\t\tfloat4 main( VS_OUTPUT v ) : PDX_COLOR\n\t\t{{\n\t\t\treturn {colour};\n\t\t}}\n\t]]\n}}\n\n{techniques}"
+        )
+    }
+}
+
+pub const THE_SCENE_AS_IT_IS: Drawn<'static> = Drawn {
+    constants: "",
+    inputs: "\tint4 vPosition : POSITION;\n",
+    position: "float4( float2( v.vPosition.xy ), 0.0f, 1.0f )",
+    samplers: "\tSamplers =\n\t{\n\t\tMainScene =\n\t\t{\n\t\t\tIndex = 0\n\t\t\tMagFilter = \"Point\"\n\t\t\tMinFilter = \"Point\"\n\t\t\tMipFilter = \"Point\"\n\t\t\tAddressU = \"Clamp\"\n\t\t\tAddressV = \"Clamp\"\n\t\t}\n\t}\n\n",
+    colour: "float4( MainScene_Texture.Load( int3( v.vPosition.xy, 0 ) ).rgb, 1.0f )",
+    techniques: &["RestoreBloom"],
+};
 
 pub fn world(recording: &Path) -> synthetic_game::Built {
     world_with(recording, &Variant::default())
@@ -78,7 +111,8 @@ pub fn world_with(recording: &Path, variant: &Variant<'_>) -> synthetic_game::Bu
         .with_map(&synthetic_game::Map::quarters())
         .file("common/units/zz_walkers.txt", SUB_UNITS)
         .file("interface/zz_walkers.gfx", UNIT_ICONS);
-    let game = variant.files.iter().fold(installation, |installation, &(path, contents)| installation.file(path, contents)).build();
+    let game = variant.files.iter().fold(installation, |installation, &(path, contents)| installation.file(path, contents));
+    let game = variant.models.iter().fold(game, |installation, &(path, contents)| installation.file(path, contents)).build();
     let executable = dashboard_base::test_fixtures::game::executable().words(synthetic_game::SETTINGS.iter().map(|(key, _)| *key)).executable(EXECUTABLE);
     let tables = variant.withheld.iter().fold(executable, |executable, &(part, reason)| executable.withhold(part, reason)).build();
     engine_executable::executable_tables::enter(Some(tables));
@@ -103,7 +137,7 @@ pub fn world_with(recording: &Path, variant: &Variant<'_>) -> synthetic_game::Bu
         |layers| content_reader_key_names::equipment_facts::gather(layers, content_reader_defines::defines::read),
     )
     .expect("the game facts of the synthetic map installation are packed");
-    let mut records = dashboard_base::test_fixtures::records(1, (0..HOURS).map(|hour| unavailable(truncated(raided(frame(hour), variant.raid_cache), variant.truncated), variant.unavailable.as_ref())).collect());
+    let mut records = dashboard_base::test_fixtures::records(1, (0..HOURS).map(|hour| unavailable(truncated(settled(raided(frame(hour), variant.raid_cache), variant.town), variant.truncated), variant.unavailable.as_ref())).collect());
     let Record::SessionStart(session) = &mut records[0] else {
         unreachable!("a capture's records start with its session")
     };
@@ -279,6 +313,20 @@ fn unavailable(mut frame: DecodedFrame, lost: Option<&(TableId, std::ops::RangeI
         && hours.contains(&frame.hour)
     {
         frame.tables[table.index()] = TableView::Unavailable { reason: (*reason).to_owned() }.into();
+    }
+    frame
+}
+
+fn settled(mut frame: DecodedFrame, town: Option<&str>) -> DecodedFrame {
+    let Some(town) = town else {
+        return frame;
+    };
+    for rows in [
+        TableRows::LexicalTokens(vec![LexicalTokenRow { token: WALKERS, literal: b"zz_walkers".to_vec() }, LexicalTokenRow { token: TOWN, literal: town.as_bytes().to_vec() }]),
+        TableRows::StateBuildings(vec![BuildingRow { location: 1, building_type: TOWN, country: ZZA, level: 1, healthy_level: 1, active: true, ..Default::default() }]),
+    ] {
+        let at = rows.table().index();
+        frame.tables[at] = TableView::Complete(rows).into();
     }
     frame
 }
