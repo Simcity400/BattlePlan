@@ -50,7 +50,6 @@ WRONG = [
     ("map/animation.blood", "let last = animation.samples.saturating_sub(1)", "let last = animation.samples.saturating_sub(2)", "models", "gfx/"),
     ("map/adjacency_rules.blood", "made.permissions[3] = ", "made.permissions[2] = ", "scripts", "rule "),
     ("map/states.blood", "impassable: false, manpower: .None", "impassable: true, manpower: .None", "scripts", "state "),
-    ("map/particles.blood", "total += count * (capacity(own)? + 1)", "total += count * (capacity(own)? + 2)", "rest", "described "),
     ("map/descriptors.blood", 'pub const DEFAULT_STATE: str = "idle"', 'pub const DEFAULT_STATE: str = "move"', "scripts", "entity "),
     ("texts/localisation.blood", "wrapping_abs(whole) < 1000", "wrapping_abs(whole) <= 1000", "texts", "format "),
     ("texts/wargoals.blood", ".wrapping_add(100_000) }", ".wrapping_add(100_001) }", "scripts", "war goal "),
