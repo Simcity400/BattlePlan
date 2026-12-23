@@ -6291,7 +6291,7 @@ fn a_change_in_the_recordings_folder_is_followed_without_listing_the_folder_agai
     assert_eq!(entries(&before), with_quiet(&[("alpha", "campaign-alpha"), ("bravo", "campaign-bravo"), ("older/charlie", "campaign-older/charlie")]));
     assert_eq!(entries(&written), with_quiet(&[("alpha", "campaign-alpha"), ("bravo", "campaign-other"), ("echo", "campaign-echo"), ("older/charlie", "campaign-older/charlie")]), "a recording that is being written keeps its campaign, one that was replaced has the new one");
     assert!(opened(&written) - opened(&before) < entries(&before).len() as u64, "and only what was written is opened: {} and {}", opened(&before), opened(&written));
-    assert_eq!(written["app"]["library"]["edit"], json!(app_base::library_ops::OTHER_CAMPAIGN), "a rename meant for the campaign that was there before is refused");
+    assert_eq!(written["app"]["library"]["edit"]["why"], json!(app_base::library_ops::OTHER_CAMPAIGN), "a rename meant for the campaign that was there before is refused");
 
     let mut moved = with_quiet(&[("alpha", "campaign-alpha"), ("delta", "campaign-delta"), ("echo", "campaign-echo"), ("newer/charlie", "campaign-older/charlie")]);
     moved[4].0 = "Quiet 00".into();
