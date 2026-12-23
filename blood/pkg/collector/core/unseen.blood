@@ -1,7 +1,8 @@
 /// Finds calls of the game's functions that were under way before their hooks stood. The gate can't see such a call and
 /// no mark tells of it, so no capture may read while a writer runs unseen.
 ///
-/// A call that came through its hook returns to our shell; any other frame of the function is an unseen one. A thread
+/// A call that came through its hook returns to our shell; any other frame of the function is an unseen one, unless its
+/// caller is a hooked function that was seen: then the gate waits for that one. A thread
 /// without one stays without: whatever it calls from then on is seen. So each thread is looked at by itself, and
 /// those that start later need no look.
 namespace collector.core
@@ -30,16 +31,25 @@ priv fn look_at(thread: u64, w: Watched) -> Unseen needs { Win, Core } {
     let in_batch = false
     loop {
         let at = Core.walk_at()
-        if at < w.ours.begin || at >= w.ours.end {
+        let writes = collector.hook.is_in(w.writers, at)
+        let batches = collector.hook.is_in(w.batch, at)
+        if at >= w.ours.begin && at < w.ours.end {
+            in_writer = false
+            in_batch = false
+        } else if writes || batches {
+            // One of them called the other. Whether the gate sees them hangs on who called the outer one.
+            in_writer = in_writer || writes
+            in_batch = in_batch || batches
+        } else {
             found.writer = found.writer || in_writer
             found.batch = found.batch || in_batch
+            in_writer = false
+            in_batch = false
         }
         if at == 0 { return found }
-        in_writer = collector.hook.is_in(w.writers, at)
-        in_batch = collector.hook.is_in(w.batch, at)
         if Core.walk_out() == 0 { break }
     }
-    found = Unseen { writer: in_writer, batch: in_batch }
+    found = Unseen { writer: found.writer || in_writer, batch: found.batch || in_batch }
     let word: u64 = 0
     while Core.walk_word(mut word) != 0 {
         found.writer = found.writer || collector.hook.is_in(w.writers, word)
