@@ -123,11 +123,16 @@ pub fn directory() -> PathBuf {
     local_data().join("recorder")
 }
 
+fn chosen_cache() -> Option<PathBuf> {
+    std::env::var_os("BATTLEPLAN_CACHE").filter(|path| !path.is_empty()).map(PathBuf::from)
+}
+
 pub fn cache_directory() -> PathBuf {
-    std::env::var_os("BATTLEPLAN_CACHE")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(directory)
+    chosen_cache().unwrap_or_else(directory)
+}
+
+pub fn content_cache_directory() -> PathBuf {
+    chosen_cache().or_else(|| platform::process().content_cache().ok()).unwrap_or_else(directory)
 }
 
 pub fn default_save_folder() -> PathBuf {

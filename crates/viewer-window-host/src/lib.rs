@@ -2072,6 +2072,32 @@ pub struct Composition {
 }
 
 impl Composition {
+    pub fn blank(device: &wgpu::Device, queue: &wgpu::Queue, logical_size: [u32; 2]) -> std::io::Result<Self> {
+        Ok(Self {
+            back_view: None,
+            needs_design_button: false,
+            design_edited: false,
+            batch: Batch::default(),
+            logical_size,
+            extent_origin: [0; 2],
+            textures: IconTextures::new(device, queue, &[])?,
+            lazy: LazyTextures::new(),
+            effects: Vec::new(),
+            title: None,
+            read_hour: None,
+            art_from_current_install: false,
+            art_label: None,
+            regions: Vec::new(),
+            warnings: Vec::new(),
+            text: Vec::new(),
+            placeholders: Vec::new(),
+            withheld: Vec::new(),
+            tooltip: Err(String::new()),
+            tooltip_defines: Err(String::new()),
+            _shown: Arc::new(()),
+        })
+    }
+
     pub fn cpu_bytes(&self) -> u64 {
         let quads = self.batch.quads.len() * std::mem::size_of::<Quad>();
         let regions = self.regions.len() * std::mem::size_of::<GameWindowRegion>();

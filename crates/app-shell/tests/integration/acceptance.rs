@@ -699,31 +699,58 @@ fn a_graphics_driver_that_fails_while_a_picture_is_fetched_is_started_anew_and_o
 }
 
 #[test]
+fn a_window_the_driver_refuses_is_tried_again_then_made_anew_and_given_up_only_after_a_while() {
+    use app_capture::present::{Refused, SET_UP_WITHIN, SurfaceState};
+    let mut window = SurfaceState::default();
+    let first = std::time::Duration::ZERO;
+    assert_eq!(window.refused(first), Refused::Again, "other work on the graphics card is no reason to give the picture up");
+    assert_eq!(window.refused(first + SET_UP_WITHIN / 2), Refused::Anew);
+    window.set_up();
+    assert_eq!(window.refused(first + SET_UP_WITHIN), Refused::Again, "a window that was set up starts from the beginning");
+    assert_eq!(window.refused(first + SET_UP_WITHIN * 2), Refused::End, "a window that is refused for good ends with its reason");
+}
+
+#[test]
+fn the_graphics_device_after_a_loss_is_never_taken_for_the_lost_one() {
+    let lost = app_shell::shell::Gpu::open_headless().unwrap();
+    let next = app_shell::shell::Gpu::open_after(&lost).unwrap();
+    assert!(next.device() != lost.device(), "what is kept for the lost device is not handed to the new one");
+    let third = app_shell::shell::Gpu::open_after(&next).unwrap();
+    assert!(third.device() != next.device());
+}
+
+#[test]
 fn a_popped_out_map_stays_open_when_the_graphics_device_is_lost() {
+    const LOSSES: u64 = 5;
     app_shell::install();
-    let run = Run::new("popped-lost");
-    let recording = run.recording("campaign");
-    let script_path = run.dir.join("popped.json");
-    let steps = script([vec![
-        json!({ "scratch": run.dir.to_string_lossy() }), frames(2), app(json!({ "Open": recording })), json!({ "until": { "label": app_shell::chrome::REPLAY, "frames": 600 } }),
-        app(json!({ "Go": "Map" })), frames(10), app(json!({ "PopOut": "Open" })), frames(120), json!({ "snapshot": run.path("before.json") }),
-        json!("device-lost"), frames(60), json!({ "snapshot": run.path("after.json") }), app(json!({ "Leave": "Close" })), frames(2),
-    ]]);
-    std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
-    let elsewhere = run.dir.join("elsewhere");
-    let mut command = Command::new(battleplan());
-    command.arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("640x400");
-    for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
-        command.env(name, &elsewhere);
+    let drivers: &[Option<&str>] = if cfg!(windows) { &[None, Some("dx12")] } else { &[None] };
+    for driver in drivers {
+        let run = Run::new(&format!("popped-lost-{}", driver.unwrap_or("usual")));
+        let recording = run.recording("campaign");
+        let script_path = run.dir.join("popped.json");
+        let steps = script([vec![
+            json!({ "scratch": run.dir.to_string_lossy() }), frames(2), app(json!({ "Open": recording })), json!({ "until": { "label": app_shell::chrome::REPLAY, "frames": 600 } }),
+            app(json!({ "Go": "Map" })), frames(10), app(json!({ "PopOut": "Open" })), frames(120), json!({ "snapshot": run.path("before.json") }), app(json!({ "Playback": "Toggle" })),
+        ], (0..LOSSES).flat_map(|_| [frames(6), json!("device-lost")]).collect(), vec![
+            frames(60), json!({ "snapshot": run.path("after.json") }), app(json!({ "Leave": "Close" })), frames(2),
+        ]]);
+        std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
+        let elsewhere = run.dir.join("elsewhere");
+        let mut command = Command::new(battleplan());
+        command.arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("640x400");
+        command.envs(driver.map(|driver| ("WGPU_BACKEND", driver)));
+        for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+            command.env(name, &elsewhere);
+        }
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "BattlePlan goes on with a new device and closes normally ({driver:?}): {}", said(&out));
+        let losses = ["before.json", "after.json"].map(|name| {
+            let seen = run.snapshot(name);
+            assert_eq!(seen["app"]["popout"]["state"], "open", "{driver:?}, {name}: {:#}", seen["app"]["popout"]);
+            seen["frames"]["deviceLosses"].as_u64().unwrap()
+        });
+        assert_eq!(losses[1], losses[0] + LOSSES, "{driver:?}: the device really was lost each time while the map was popped out");
     }
-    let out = command.output().unwrap();
-    assert!(out.status.success(), "BattlePlan goes on with a new device and closes normally: {}", said(&out));
-    let losses = ["before.json", "after.json"].map(|name| {
-        let seen = run.snapshot(name);
-        assert_eq!(seen["app"]["popout"]["state"], "open", "{name}: {:#}", seen["app"]["popout"]);
-        seen["frames"]["deviceLosses"].as_u64().unwrap()
-    });
-    assert_eq!(losses[1], losses[0] + 1, "the device really was lost while the map was popped out");
 }
 
 #[test]
@@ -743,6 +770,18 @@ fn a_device_lost_while_hidden_is_noticed_before_the_frame_is_skipped_and_the_win
     assert_ne!(lost["app"]["map"]["state"], "ready", "the map made on the lost device is gone: {:#}", lost["app"]["map"]);
     assert!(end["frames"]["drawn"].as_u64().unwrap() > lost["frames"]["drawn"].as_u64().unwrap(), "frames are drawn again on the new device");
     assert!(!end["dashboard"]["widgets"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn a_map_without_a_paradox_user_folder_does_not_ask_for_the_game_folder() {
+    app_shell::install();
+    let run = Run::new("map-without-user");
+    let (recording, game) = (run.recording("campaign"), run.dir.join("game"));
+    std::fs::create_dir_all(&game).unwrap();
+    std::fs::write(game.join("hoi4.exe"), b"").unwrap();
+    let failed = json!({ "until-snapshot": { "at": "/app/map/state", "is": "failed", "seconds": 60.0 } });
+    let end = run.play(script([vec![app(json!({ "Load": recording })), json!("settle"), app(json!({ "Go": "Map" })), failed, frames(2)]]), &["--game", game.to_str().unwrap()]);
+    assert_eq!(end["app"]["map"]["why"], dashboard_core::config::MISSING_USER, "the map names the folder that is missing: {:#}", end["app"]["map"]);
 }
 
 #[test]
@@ -894,6 +933,127 @@ fn a_header_menu_lies_over_a_detail_window_and_takes_the_press_and_escape_before
     assert!(!on("beside.json", ALL_MAP_SETTINGS), "a press on the window beside the menu closes the menu");
     window("beside.json");
     assert!(on("beside.json", BRING_BACK), "and does not reach the button under the window");
+}
+
+#[test]
+fn a_window_that_is_still_being_read_is_named_takes_no_key_and_is_shown_when_the_read_does_not_answer() {
+    use app_shell::details::{battle, game, leaders, projects, reader};
+    app_shell::install();
+    let run = Run::new("window-waits");
+    let recording = run.recording("campaign");
+    let folders = ["--game", &run.path("no-game"), "--user", &run.path("no-user")];
+    let known = run.play(script([opened(&recording), vec![app(json!({ "Go": "Map" }))], vec![frames(2), json!("settle"), frames(2)]]), &folders);
+    let kinds = [battle::LAND, battle::NAVAL, battle::SINKING, leaders::DETAIL, reader::FACTION, projects::PROJECT, game::DESIGNER, game::ORGANISATION, game::EVENT, game::DIVISION];
+    let title = |kind: usize| battle::title_for(kinds[kind]).or_else(|| game::title(kinds[kind])).or_else(|| reader::title(kinds[kind])).unwrap_or(leaders::TITLE);
+    let seen = |kind: usize, name: &str| json!({ "snapshot": run.path(&format!("{name}-{kind}.json")) });
+    let escape = || vec![json!({ "key": { "name": "Escape" } }), frames(2)];
+    let late = (app_state::details::PATIENCE * 1000.0) as u64 + 200;
+    let each = (0..kinds.len()).flat_map(|kind| {
+        let mut open = a_window(&known);
+        let window = &mut open["app"]["Details"]["Open"];
+        (window["endpoint"], window["subject"], window["title"]) = (json!(kinds[kind]), json!("1"), json!(title(kind)));
+        [
+            vec![seen(kind, "before"), open.clone(), json!({ "frames": { "count": 1, "dt": 60.0 } }), frames(2), seen(kind, "waiting")],
+            escape(),
+            vec![seen(kind, "ended"), open.clone(), frames(3), json!({ "click": { "x": 640.0, "y": 60.0 } }), frames(2), seen(kind, "left")],
+            vec![open, json!({ "wait": late }), frames(3), seen(kind, "late")],
+            escape(),
+            vec![seen(kind, "closed")],
+        ]
+    });
+    run.play(script([opened(&recording), vec![app(json!({ "Go": "Map" })), frames(2), json!("settle"), frames(2), json!("hold-pool")]].into_iter().chain(each).chain([vec![json!("release-pool")]])), &folders);
+    for kind in 0..kinds.len() {
+        let state = |name: &str| {
+            let snapshot = run.snapshot(&format!("{name}-{kind}.json"));
+            let dialogs = snapshot["accessibility"].as_array().unwrap().iter().filter(|node| node["role"] == "Dialog").count();
+            (find(&snapshot, &format!("Opening {}", title(kind))).is_some(), dialogs, snapshot["focus"].as_str().unwrap().starts_with("Detail"))
+        };
+        let of = title(kind);
+        assert_eq!(state("before"), (false, 0, false), "{of}");
+        assert_eq!(state("waiting"), (true, 0, false), "{of} is named while nothing is seen of it, and the keyboard stays where it was, however long the app had slept before the press");
+        assert_eq!(state("ended"), (false, 0, false), "Escape ends the waiting for {of}");
+        assert_eq!(state("left"), (false, 0, false), "and so does a press elsewhere");
+        assert_eq!(state("late"), (false, 1, true), "a read that does not answer leaves nobody without {of}, and it has the keyboard");
+        assert_eq!(state("closed"), (false, 0, false), "{of} is closed by Escape");
+    }
+}
+
+#[test]
+fn a_press_held_while_a_window_appears_still_does_what_it_says_and_the_window_takes_the_keyboard_after_it() {
+    use app_state::layout::{Cell, OptionValue, Share};
+    use replay_data::rows::{DivisionTemplateIconRow, DivisionTemplateRow, FactionMemberRow, FactionRow, Recorded, TableId, TableRows, TemplateSettings};
+    use replay_frame::frame::TableView;
+    app_shell::install();
+    let run = Run::unscaled("held-press");
+    let recording = run.dir.join("templates.battleplan");
+    const NAMES: [&str; 2] = ["Walkers", "Riders"];
+    const FACTION: &str = "Zenith Accord";
+    dashboard_base::test_fixtures::fixture_loads_with(&recording, dashboard_base::test_fixtures::CAMPAIGN, &[(0..24, 0)], &|_, frame| {
+        let templates = || (0u32..).zip(NAMES).map(|(at, name)| (at, u64::from(at) + 7, name));
+        let named = templates().map(|(_, template, name)| DivisionTemplateRow { template, owner: 701, name: name.as_bytes().to_vec(), ..Default::default() }).collect();
+        let set = templates().map(|(at, template, _)| DivisionTemplateIconRow { template, settings: Recorded::Value(Some(std::sync::Arc::new(TemplateSettings { roster_ordinal: at, ..Default::default() }))), ..Default::default() }).collect();
+        let factions = vec![FactionRow { id: 1, name: FACTION.as_bytes().to_vec(), ..Default::default() }];
+        let members = vec![FactionMemberRow { country: 701, faction: 1, ordinal: 0 }];
+        for (table, rows) in [(TableId::DivisionTemplates, TableRows::DivisionTemplates(named)), (TableId::DivisionTemplateIcons, TableRows::DivisionTemplateIcons(set)), (TableId::Factions, TableRows::Factions(factions)), (TableId::FactionMembers, TableRows::FactionMembers(members))] {
+            frame.tables[table.index()] = TableView::Complete(rows).into();
+        }
+    });
+    let recording = recording.to_string_lossy().into_owned();
+    let mut table = place_view("division-template", "default", 1, Cell { x: Share::ZERO, y: 0, w: Share::new(2, 3), h: 10 });
+    table.options.insert("country".into(), OptionValue::Country(Some("ZZA".into())));
+    let timeline = place_view("factions", "default", 2, Cell { x: Share::new(2, 3), y: 0, w: Share::new(1, 3), h: 10 });
+    pages_file(&run, &custom_page(vec![table, timeline]));
+    let folders = ["--game", &run.path("no-game"), "--user", &run.path("no-user")];
+    let rest = || vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(2)];
+    let probe = run.play(script([opened(&recording), rest()]), &folders);
+    let place = |placement: u64, role: &str, name: &str| -> [f64; 4] {
+        let nodes = widget(&probe, placement)["semantics"].clone();
+        let node = nodes.as_array().unwrap().iter().find(|node| node["role"] == role && node["name"].as_str().is_some_and(|said| said.contains(name))).unwrap_or_else(|| panic!("{name} is a {role} on the page: {nodes:#}"));
+        serde_json::from_value(node["shown"].clone()).unwrap()
+    };
+    let rows = NAMES.map(|name| place(1, "Row", name));
+    let at = |[x0, y0, x1, y1]: [f64; 4]| json!({ "x": f64::midpoint(x0, x1), "y": f64::midpoint(y0, y1) });
+    let seen = |name: &str| vec![json!({ "snapshot": run.path(&format!("{name}.json")) }), json!({ "shot": run.path(&format!("{name}.png")) })];
+    let title = app_shell::details::game::title(app_shell::details::game::DIVISION).unwrap();
+    let steps = script([
+        opened(&recording),
+        rest(),
+        seen("rest"),
+        vec![json!("hold-pool"), json!({ "click": at(rows[1]) }), frames(3), json!({ "click": at(place(2, "ListItem", FACTION)) }), frames(3)],
+        seen("replaced"),
+        vec![json!({ "key": { "name": "Escape" } }), frames(2)],
+        seen("given-up"),
+        vec![json!({ "click": at(rows[1]) }), json!({ "click": at(rows[1]) }), frames(3)],
+        seen("doubled"),
+        vec![json!({ "key": { "name": "Escape" } }), frames(2)],
+        vec![json!({ "click": at(rows[0]) }), frames(20)],
+        seen("waiting"),
+        vec![json!({ "down": at(rows[1]) }), frames(2), json!("release-pool"), json!({ "rest-until": { "label": title, "seconds": 60 } }), frames(3)],
+        seen("held"),
+        vec![json!("hold-pool"), json!({ "up": at(rows[1]) }), frames(3)],
+        seen("released"),
+        vec![json!({ "key": { "name": "Escape" } }), frames(2)],
+        seen("escaped"),
+        vec![json!("release-pool")],
+    ]);
+    run.play(steps, &folders);
+    let opening = |name: &str| labels(&run.snapshot(&format!("{name}.json"))).into_iter().find(|label| label.starts_with("Opening "));
+    let faction = app_shell::details::reader::title(app_shell::details::reader::FACTION).unwrap();
+    assert_eq!(opening("replaced"), Some(format!("Opening {faction}")), "the window asked for last is the one that is on its way");
+    assert_eq!(opening("given-up"), None, "and the one asked for before does not wait behind it");
+    assert_eq!(opening("doubled"), Some(format!("Opening {title}")), "a double click asks for the same window twice and does not cancel it");
+    let looks = |name: &str| rows.map(|row| pixels(&run, name, row.map(|side| side.round() as usize)));
+    let (before, waiting) = (looks("rest"), looks("waiting"));
+    assert_eq!([waiting[0] != before[0], waiting[1] != before[1]], [true, false], "the row under the pointer stays lit after the click, and only that one");
+    let state = |name: &str| {
+        let snapshot = run.snapshot(&format!("{name}.json"));
+        let dialogs = snapshot["accessibility"].as_array().unwrap().iter().filter(|node| node["role"] == "Dialog").count();
+        (find(&snapshot, &format!("Opening {title}")).is_some(), dialogs, snapshot["focus"].as_str().unwrap().starts_with("Detail"))
+    };
+    assert_eq!(state("waiting"), (true, 0, false));
+    assert_eq!(state("held"), (false, 1, false), "the window appears under the held button and leaves the keyboard where it is");
+    assert_eq!(state("released"), (true, 1, true), "the press opens the second row's window, and the first one has the keyboard now");
+    assert_eq!(state("escaped"), (false, 1, true), "Escape ends the waiting and leaves the first window");
 }
 
 #[test]
@@ -4831,6 +4991,67 @@ fn a_folder_that_cannot_be_shared_is_not_called_saved_and_is_not_lost_when_the_a
     assert_eq!(shared(&run).user, Some(chosen), "saving again keeps the folder");
 }
 
+#[cfg(windows)]
+#[test]
+fn a_folder_reached_over_the_network_that_holds_the_data_is_refused_when_chosen_and_set_aside_when_saved() {
+    use std::path::{Component, Prefix};
+    app_shell::install();
+    let run = Run::new("network-alias");
+    let mut parts = run.dir.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else { panic!("a test folder on a drive: {}", run.dir.display()) };
+    let (Prefix::Disk(drive) | Prefix::VerbatimDisk(drive)) = prefix.kind() else { panic!("a test folder on a drive: {}", run.dir.display()) };
+    let alias = Path::new(&format!(r"\\localhost\{}$\", char::from(drive))).join(parts.filter(|part| matches!(part, Component::Normal(_))).collect::<PathBuf>());
+    if !alias.is_dir() {
+        eprintln!("this computer does not share its own drives, so {} cannot be asked", alias.display());
+        return;
+    }
+    let answered = |at: &str, is: Value| vec![frames(2), json!({ "until-snapshot": { "at": at, "is": is, "seconds": 60.0 } }), json!("settle"), frames(2)];
+    let end = run.play(script([past_first_run(), vec![json!({ "press": "Settings" }), frames(2)], type_folder("Recordings Folder", &alias.to_string_lossy()), answered("/app/awaiting", json!([]))]), &[]);
+    assert_ne!(end["app"]["settings"]["folders"]["recordings"], json!(alias), "the folder is not taken: {:#}", end["app"]["settings"]["folders"]);
+    assert!(notices(&end).iter().any(|text| text.contains(app_shell::publish::DATA_INSIDE)), "it is refused by name: {:?}", notices(&end));
+
+    share_folders(&run, Some(&alias), None);
+    let end = run.play(script([answered("/app/library/state", json!("no-folder"))]), &[]);
+    assert!(notices(&end).iter().any(|text| text.contains(app_state::app::SET_ASIDE)), "the same folder, saved earlier, is set aside: {:?}", notices(&end));
+    assert_eq!((&end["app"]["library"]["state"], &end["library"]["watching"]), (&json!("no-folder"), &Value::Null), "and nothing is read from it");
+    assert_eq!(shared(&run).recordings, Some(alias), "the saved setting itself is left as it was");
+}
+
+#[test]
+fn a_saved_folder_found_to_hold_the_data_after_the_start_is_set_aside_then() {
+    app_shell::install();
+    let run = Run::new("set-aside-later");
+    let library = run.dir.join("library");
+    std::fs::create_dir_all(&library).unwrap();
+    share_folders(&run, Some(&library), None);
+    let rest = || vec![frames(2), json!("settle"), frames(1)];
+    let end = run.play(script([rest(), vec![json!({ "snapshot": run.path("used.json") }), app(json!({ "FolderAside": library }))], rest()]), &[]);
+    let used = run.snapshot("used.json");
+    assert_eq!((&used["app"]["library"]["state"], &used["library"]["watching"]), (&json!("listed"), &json!(library)), "the folder is used until its check answers");
+    let set_aside: Vec<String> = notices(&end).into_iter().filter(|text| text.contains(app_state::app::SET_ASIDE)).collect();
+    assert!(set_aside.len() == 1 && set_aside[0].contains("recordings folder") && set_aside[0].contains(&*library.to_string_lossy()), "the notice says which saved folder was set aside: {:?}", notices(&end));
+    assert_eq!((&end["app"]["library"]["state"], &end["library"]["watching"]), (&json!("no-folder"), &Value::Null), "nothing more is read from it");
+    assert_eq!(shared(&run).recordings, Some(library), "the saved setting itself is left as it was");
+}
+
+#[test]
+fn a_chosen_folder_that_is_refused_does_not_take_another_one_with_it() {
+    app_shell::install();
+    let run = Run::new("two-folders");
+    let library = run.dir.join("library");
+    std::fs::create_dir_all(&library).unwrap();
+    let end = run.play(script([
+        past_first_run(),
+        vec![json!({ "press": "Settings" }), frames(2), json!("hold-saves")],
+        type_folder("Paradox User Folder", &run.dir.to_string_lossy()),
+        type_folder("Recordings Folder", &library.to_string_lossy()),
+        vec![frames(2), json!("release-saves"), frames(1), json!("settle"), frames(2)],
+    ]), &[]);
+    let folders = &end["app"]["settings"]["folders"];
+    assert_eq!((&folders["user"], &folders["recordings"]), (&Value::Null, &json!(library)), "only the folder that holds the data is refused: {:?}", notices(&end));
+    assert!(notices(&end).iter().any(|text| text.starts_with(&*run.dir.to_string_lossy()) && text.contains(app_shell::publish::DATA_INSIDE)), "and the notice names it: {:?}", notices(&end));
+}
+
 #[test]
 fn a_blocked_folder_identity_check_does_not_stop_the_next_input_turn() {
     app_shell::install();
@@ -6065,6 +6286,193 @@ fn retrying_the_recreated_library_root_restores_recursive_notifications() {
     child.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
     let done = child.wait_with_output().unwrap();
     assert!(done.status.success(), "a recording added to the recreated root appears without another manual refresh: {}", String::from_utf8_lossy(&done.stderr));
+}
+
+struct OutsideChanges {
+    child: std::process::Child,
+    out: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl OutsideChanges {
+    fn start(run: &Run, library: &Path, name: &str, steps: Value) -> Self {
+        let (script_path, elsewhere) = (run.dir.join(name), run.dir.join("elsewhere"));
+        std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
+        let mut command = Command::new(battleplan());
+        command.arg("--headless").arg("--data").arg(run.data()).arg("--library").arg(library).arg("--game").arg(run.path("no-game")).arg("--user").arg(run.path("no-user")).arg("--script").arg(&script_path).arg("--size").arg("1280x800");
+        for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+            command.env(name, &elsewhere);
+        }
+        let mut child = command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let out = std::io::BufReader::new(child.stdout.take().unwrap());
+        Self { child, out }
+    }
+
+    fn at(&mut self, stage: &str, change: impl FnOnce()) {
+        use std::io::{BufRead, Write};
+        let mut line = String::new();
+        self.out.read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), stage);
+        change();
+        self.child.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
+    }
+
+    fn end(self) {
+        let done = self.child.wait_with_output().unwrap();
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    }
+}
+
+fn outside(stage: &str) -> Vec<Value> {
+    vec![json!({ "say": stage }), json!("wait-input")]
+}
+
+fn appears(label: &str) -> Value {
+    json!({ "rest-until": { "label": label, "seconds": 60.0 } })
+}
+
+fn becomes(at: &str, is: Value) -> Value {
+    json!({ "until-snapshot": { "at": at, "is": is, "seconds": 60.0 } })
+}
+
+fn campaign_hex(campaign: &str) -> String {
+    campaign.bytes().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn row_at(snapshot: &Value, label: &str) -> [f64; 4] {
+    rect(find(snapshot, label).unwrap_or_else(|| panic!("{label} is on screen: {:?}", labels(snapshot)))).unwrap()
+}
+
+fn point_at(row: [f64; 4]) -> Value {
+    json!({ "move": { "x": row[0].midpoint(row[2]), "y": row[1].midpoint(row[3]) } })
+}
+
+#[test]
+fn a_change_in_the_recordings_folder_is_followed_without_listing_the_folder_again() {
+    app_shell::install();
+    const QUIET: usize = 12;
+    let run = Run::new("folder-changes");
+    let library = run.dir.join("library");
+    let file = |name: &str| library.join(format!("{name}.battleplan"));
+    let id = campaign_hex;
+    std::fs::create_dir_all(library.join("older")).unwrap();
+    let quiet: Vec<String> = (0..QUIET).map(|at| format!("quiet {at:02}")).collect();
+    for name in ["alpha", "bravo", "older/charlie"].into_iter().chain(quiet.iter().map(String::as_str)) {
+        synthetic_of(&file(name), format!("campaign-{name}").as_bytes());
+    }
+    let settled = || vec![frames(2), json!("settle"), frames(2)];
+    let started = || [vec![json!({ "scratch": run.dir.to_string_lossy() }), app(json!({ "Go": "Map" }))], settled(), settled()].concat();
+    let shot = |name: &str| json!({ "snapshot": run.path(name) });
+
+    OutsideChanges::start(&run, &library, "probe.script.json", script([started(), vec![shot("probe.json")]])).end();
+    let third = row_at(&run.snapshot("probe.json"), "charlie");
+
+    let rename = json!({ "Edits": { "Do": { "Rename": { "recording": id("campaign-bravo"), "path": file("bravo"), "name": "renamed" } } } });
+    let mut app_running = OutsideChanges::start(&run, &library, "changes.script.json", script([
+        started(),
+        vec![shot("before.json")],
+        outside("written"),
+        vec![appears("echo"), becomes("/app/library/entries/1/id", json!(id("campaign-other")))],
+        settled(),
+        vec![app(rename)],
+        settled(),
+        vec![shot("written.json"), app(json!({ "Edits": "Dismiss" }))],
+        outside("changed"),
+        vec![appears("delta"), becomes("/app/library/entries/2/id", json!(id("campaign-second")))],
+        settled(),
+        vec![point_at(third), frames(3), shot("changed.json")],
+        outside("gone"),
+        vec![appears(app_shell::chrome::NO_LONGER_HERE)],
+        settled(),
+        vec![shot("held.json")],
+        outside("back"),
+        vec![appears("alpha")],
+        settled(),
+        vec![shot("back.json")],
+        outside("gone again"),
+        vec![appears(app_shell::chrome::NO_LONGER_HERE)],
+        settled(),
+        vec![json!({ "move": { "x": 640.0, "y": 1.0 } }), frames(3), shot("let-go.json")],
+    ]));
+    let mut recorder = None;
+    app_running.at("written", || {
+        use std::io::Write;
+        let mut writing = std::fs::File::options().append(true).open(file("alpha")).unwrap();
+        writing.write_all(&[0; 4096]).unwrap();
+        recorder = Some(writing);
+        synthetic_of(&file("bravo"), b"campaign-other");
+        synthetic_of(&file("echo"), b"campaign-echo");
+    });
+    app_running.at("changed", || {
+        drop(recorder.take());
+        std::fs::rename(library.join("older"), library.join("newer")).unwrap();
+        synthetic_of(&file("quiet 00"), b"campaign-quiet 00");
+        std::fs::rename(file("quiet 00"), file("Quiet 00")).unwrap();
+        synthetic_of(&file("echo"), b"campaign-second");
+        std::fs::remove_file(file("bravo")).unwrap();
+        synthetic_of(&file("delta"), b"campaign-delta");
+    });
+    app_running.at("gone", || std::fs::remove_file(file("alpha")).unwrap());
+    app_running.at("back", || synthetic_of(&file("alpha"), b"campaign-alpha"));
+    app_running.at("gone again", || std::fs::remove_file(file("alpha")).unwrap());
+    app_running.end();
+
+    let [before, written, changed, held, back, let_go] = ["before.json", "written.json", "changed.json", "held.json", "back.json", "let-go.json"].map(|name| run.snapshot(name));
+    let entries = |end: &Value| -> Vec<(String, String)> {
+        let named = |entry: &Value| Path::new(entry["path"].as_str().unwrap()).strip_prefix(&library).unwrap().with_extension("").to_string_lossy().replace('\\', "/");
+        end["app"]["library"]["entries"].as_array().unwrap().iter().map(|entry| (named(entry), entry["id"].as_str().unwrap().to_owned())).collect()
+    };
+    let with_quiet = |first: &[(&str, &str)]| -> Vec<(String, String)> { first.iter().map(|(name, campaign)| ((*name).to_owned(), id(campaign))).chain(quiet.iter().map(|name| (name.clone(), id(&format!("campaign-{name}"))))).collect() };
+    let opened = |end: &Value| end["library"]["opened"].as_u64().unwrap();
+    assert_eq!(entries(&before), with_quiet(&[("alpha", "campaign-alpha"), ("bravo", "campaign-bravo"), ("older/charlie", "campaign-older/charlie")]));
+    assert_eq!(entries(&written), with_quiet(&[("alpha", "campaign-alpha"), ("bravo", "campaign-other"), ("echo", "campaign-echo"), ("older/charlie", "campaign-older/charlie")]), "a recording that is being written keeps its campaign, one that was replaced has the new one");
+    assert!(opened(&written) - opened(&before) < entries(&before).len() as u64, "and only what was written is opened: {} and {}", opened(&before), opened(&written));
+    assert_eq!(written["app"]["library"]["edit"]["why"], json!(app_base::library_ops::OTHER_CAMPAIGN), "a rename meant for the campaign that was there before is refused");
+
+    let mut moved = with_quiet(&[("alpha", "campaign-alpha"), ("delta", "campaign-delta"), ("echo", "campaign-second"), ("newer/charlie", "campaign-older/charlie")]);
+    moved[4].0 = "Quiet 00".into();
+    assert_eq!(entries(&changed), moved, "a new recording, a renamed folder, a changed spelling and a deleted file are followed, and a file written just before its spelling changed stands there once");
+    assert!([&written, &changed, &held, &back, &let_go].iter().all(|end| end["library"]["lists"] == before["library"]["lists"]), "without listing the folder again");
+
+    let echo = row_at(&changed, "echo");
+    assert_eq!((row_at(&held, "echo"), row_at(&back, "echo")), (echo, echo), "a row stays where it is while the pointer is on the list");
+    assert!(find(&held, "alpha").is_none(), "but the recording that is gone can no longer be used");
+    assert_eq!(row_at(&back, "alpha"), row_at(&changed, "alpha"), "and has its old place when it is back");
+    assert!(row_at(&let_go, "echo")[1] < echo[1] && find(&let_go, app_shell::chrome::NO_LONGER_HERE).is_none(), "the gap closes when the pointer leaves");
+}
+
+#[test]
+fn a_pinned_recording_that_turns_up_does_not_push_the_rows_under_the_pointer_away() {
+    app_shell::install();
+    let run = Run::new("pins-arrive");
+    let library = run.dir.join("library");
+    let file = |name: &str| library.join(format!("{name}.battleplan"));
+    std::fs::create_dir_all(&library).unwrap();
+    for name in ["open", "middle"] {
+        synthetic_of(&file(name), format!("campaign-{name}").as_bytes());
+    }
+    let pin = |name: &str| app(json!({ "Note": { "Pin": [campaign_hex(&format!("campaign-{name}")), file(name), true] } }));
+    let settled = || vec![frames(2), json!("settle"), frames(2)];
+    let started = || [vec![json!({ "scratch": run.dir.to_string_lossy() }), app(json!({ "Load": file("open") })), json!("settle"), frames(1), pin("middle"), pin("early")], settled(), settled()].concat();
+    let shot = |name: &str| json!({ "snapshot": run.path(name) });
+
+    OutsideChanges::start(&run, &library, "probe.script.json", script([started(), vec![shot("probe.json")]])).end();
+    let middle = row_at(&run.snapshot("probe.json"), "middle");
+
+    let mut app_running = OutsideChanges::start(&run, &library, "pins.script.json", script([
+        started(),
+        vec![point_at(middle), frames(3), shot("before.json")],
+        outside("arrives"),
+        vec![becomes("/app/library/entries/0/id", json!(campaign_hex("campaign-early")))],
+        settled(),
+        vec![shot("held.json"), json!({ "move": { "x": 640.0, "y": 1.0 } }), frames(3), shot("let-go.json")],
+    ]));
+    app_running.at("arrives", || synthetic_of(&file("early"), b"campaign-early"));
+    app_running.end();
+
+    let [before, held, let_go] = ["before.json", "held.json", "let-go.json"].map(|name| run.snapshot(name));
+    assert_eq!(row_at(&before, "middle"), middle);
+    assert_eq!((row_at(&held, "middle"), find(&held, "early").is_none()), (middle, true), "the row under the pointer stays where it is");
+    assert!(row_at(&let_go, "early")[1] < row_at(&let_go, "middle")[1], "and the pinned recording takes its place above it when the pointer leaves");
 }
 
 #[test]
@@ -7923,6 +8331,36 @@ fn a_widget_showing_two_views_stacks_them_in_its_tile_by_weight_under_one_header
     assert!((share - weighed).abs() < 0.02, "each view keeps its least height and the race takes three quarters of the rest, by their weights: {share}, not {weighed}");
     let headers = labels(&probe).into_iter().filter(|label| label.starts_with("Configure ")).count();
     assert_eq!(headers, 1, "one header carries the widget's controls; the stacked view has none of its own");
+}
+
+#[test]
+fn a_widget_that_waits_counts_from_the_choice_and_not_from_the_rest_before_it() {
+    app_shell::install();
+    use app_state::layout::{Cell, Share};
+    let run = Run::new("waits-from-the-choice");
+    let recording = run.recording("campaign");
+    pages_file(&run, &custom_page(vec![place_view("factories", "race", 1, Cell { x: Share::ZERO, y: 0, w: Share::new(2, 3), h: 10 })]));
+    let opened_page = || [opened(&recording), vec![frames(2), json!("settle"), frames(2), json!("settle")]].concat();
+    let probe = run.play(script([opened_page()]), &[]);
+    let ((first, last), now) = (extent(&probe), probe["app"]["playback"]["hour"].as_i64().unwrap());
+    let other = if now == first { last } else { first };
+    let answered = run.play(
+        script([
+            opened_page(),
+            vec![json!({ "frames": { "count": 3, "dt": 1.0 } }), json!("hold-pool"), app(json!({ "Frames": { "Set": [1, { "Time": { "Pin": other } }] } }))],
+            vec![frames(18), json!({ "snapshot": run.path("asked.json") }), frames(30), json!({ "snapshot": run.path("waited.json") }), json!("release-pool"), frames(2), json!("settle"), frames(2)],
+        ]),
+        &[],
+    );
+    let state = |snapshot: &Value| {
+        let widget = widget(snapshot, 1);
+        let reads = widget["semantics"].as_array().unwrap().iter().any(|node| node["name"].as_str().is_some_and(|name| name.contains(": time, ") && name.ends_with(", reading")));
+        (widget["answered"].as_bool().unwrap(), reads)
+    };
+    assert_eq!(widget(&probe, 1)["body"], "picture");
+    assert_eq!(state(&run.snapshot("asked.json")), (false, false), "0.3 s after the choice nothing says yet that the widget reads, though the app had rested for three seconds before it");
+    assert_eq!(state(&run.snapshot("waited.json")), (false, true), "0.8 s after the choice the old picture says so");
+    assert_eq!(state(&answered), (true, false));
 }
 
 #[test]

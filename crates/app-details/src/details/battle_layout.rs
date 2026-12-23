@@ -89,6 +89,20 @@ fn narrow(kind: BattleKind, game: (f32, f32), viewport: (f32, f32), collapsed: b
     }
 }
 
+pub fn facts(kind: BattleKind, content_height: f32, viewport: (f32, f32), m: &Metrics) -> Arranged {
+    let size = (pane_width(kind, m).min(viewport.0), (m.header + content_height.ceil()).min(viewport.1));
+    Arranged {
+        size,
+        form: Form::Wide,
+        header: Rect::new(0.0, 0.0, size.0, m.header),
+        game: Rect::new(0.0, m.header, 0.0, m.header),
+        scale: 1.0,
+        pane: Some(Rect::new(0.0, m.header, size.0, size.1.max(m.header))),
+        stacked: false,
+        transport: Rect::new(0.0, size.1, size.0, size.1),
+    }
+}
+
 pub fn arrange(kind: BattleKind, game: (f32, f32), viewport: (f32, f32), share: f32, m: &Metrics) -> Arranged {
     let room = (viewport.0 - m.margin * 2.0, viewport.1 - m.margin * 2.0);
     if viewport.0 > m.narrow_at {

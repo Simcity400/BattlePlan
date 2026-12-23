@@ -1,6 +1,6 @@
 
 #[cfg(feature = "recording")]
-use replay::campaign::{file as live, recorded::is_development_build};
+use replay::campaign::{file as live, recorded::read_failed};
 #[cfg(feature = "recording")]
 use std::collections::BTreeMap;
 use std::{
@@ -29,8 +29,8 @@ fn at(path: &Path, error: io::Error) -> io::Error {
 #[cfg(feature = "recording")]
 pub fn campaign_of(path: &Path) -> io::Result<Option<Vec<u8>>> {
     match live::newest(path) {
-        Err(error) if is_development_build(&error) => Ok(None),
-        Err(error) => Err(at(path, error)),
+        Err(error) if read_failed(&error) => Err(at(path, error)),
+        Err(_) => Ok(None),
         Ok(newest) => Ok(newest.campaign.filter(|campaign| replay_data::witness::is_campaign_uuid(campaign))),
     }
 }
@@ -149,12 +149,10 @@ pub fn unsaved_recordings(folder: &Path) -> io::Result<BTreeMap<Vec<u8>, Result<
             .and_then(|stem| stem.to_str())
             .map(|stem| stem.as_bytes().to_ascii_lowercase())
             .filter(|stem| replay_data::witness::is_campaign_uuid(stem));
-        let header = match campaign_of(&path) {
-            Ok(header) => header.map(|campaign| campaign.to_ascii_lowercase()),
-            Err(error) => match uncommitted(&path) {
-                Ok(true) => name.clone(),
-                _ => return Err(error),
-            },
+        let header = if uncommitted(&path).map_err(|error| at(&path, error))? {
+            name.clone()
+        } else {
+            campaign_of(&path)?.map(|campaign| campaign.to_ascii_lowercase())
         };
         let own = header.is_some() && header == name;
         for campaign in [header, name.filter(|_| !own)].into_iter().flatten() {
@@ -376,6 +374,19 @@ impl NamesLock {
         let lock = Self::open(folder)?;
         lock.lock()?;
         Ok(Self { _held: lock })
+    }
+
+    pub fn while_free<T>(folder: &Path, work: impl FnOnce() -> T) -> io::Result<Option<T>> {
+        let lock = match OpenOptions::new().read(true).write(true).open(folder.join(LOCK)) {
+            Ok(lock) => lock,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Some(work())),
+            Err(error) => return Err(error),
+        };
+        match lock.try_lock() {
+            Ok(()) => Ok(Some(work())),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
+            Err(fs::TryLockError::Error(error)) => Err(error),
+        }
     }
 
     pub fn try_now(folder: &Path) -> io::Result<Option<Self>> {

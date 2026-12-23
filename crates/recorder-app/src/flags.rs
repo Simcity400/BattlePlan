@@ -71,7 +71,7 @@ impl FlagContent {
         let options = content_reader_layers::content::GatherOptions {
             game_dir,
             user_dir,
-            cache_dir: replay_settings::recorder_settings::cache_directory(),
+            cache_dir: replay_settings::recorder_settings::content_cache_directory(),
             dlc_order: None,
         };
         let content = content_reader_layers::content::gather_cancellable(&options, std::sync::Arc::default())?;

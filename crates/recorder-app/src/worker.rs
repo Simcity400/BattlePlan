@@ -53,6 +53,7 @@ struct Inner {
     unloading: bool,
     result: bool,
     sticky: Option<Notice>,
+    new_file: Option<controller::NotContinued>,
     trying: bool,
     loaded: Option<(String, i64)>,
     stop_asked: Option<Option<(String, i64)>>,
@@ -585,14 +586,18 @@ struct SessionAdmission<'a> {
 }
 
 impl SessionAdmission<'_> {
-    fn admit(&self, campaign: &str, recorded: bool) -> Result<(), Refusal> {
-        let pressed = self.manual && {
+    fn asked_for(&self, campaign: &str) -> bool {
+        self.manual && {
             let mut chosen = self.manual_campaign.borrow_mut();
             if chosen.is_none() {
                 *chosen = Some((self.first_loaded)().unwrap_or_else(|| campaign.to_owned()));
             }
             chosen.as_deref() == Some(campaign)
-        };
+        }
+    }
+
+    fn admit(&self, campaign: &str, recorded: bool) -> Result<(), Refusal> {
+        let pressed = self.asked_for(campaign);
         let Ok(settings) = RecorderSettings::load_from(self.settings) else {
             return Err(Refusal::Settings);
         };
@@ -665,7 +670,7 @@ impl Recorder {
                 let options = content_reader_layers::ResolveOptions {
                     game_dir,
                     user_dir,
-                    cache_dir: replay_settings::recorder_settings::cache_directory(),
+                    cache_dir: replay_settings::recorder_settings::content_cache_directory(),
                 };
                 FlagContent::load(&identity, &options)?
             }
@@ -1039,6 +1044,7 @@ impl Recorder {
                 if look.gone {
                     held = None;
                     handover = None;
+                    rerouted = false;
                     game = None;
                     attach.rest();
                     stopped = None;
@@ -1124,9 +1130,7 @@ impl Recorder {
                                 .take_if(|(_, campaign)| *campaign == loaded.campaign)
                                 .is_some()
                         });
-                    if std::mem::take(&mut rerouted) && loaded.is_none() && !manual {
-                        held = Some(Held::game(start));
-                    }
+                    rerouted &= loaded.is_none() && !manual;
                     if held
                         .as_ref()
                         .is_some_and(|held| held.released_by(loaded.as_ref(), &settings))
@@ -1143,7 +1147,7 @@ impl Recorder {
                         held = None;
                         self.update(app, Inner::stop_trying);
                     }
-                    if held.is_none() && (manual || wanted) {
+                    if held.is_none() && !rerouted && (manual || wanted) {
                         let started = loaded
                             .as_ref()
                             .map(|loaded| (loaded.campaign.clone(), loaded.load));
@@ -1378,7 +1382,8 @@ impl Recorder {
             Err(error) => return self.fail(app, &error, false),
         };
         let automatic = settings.record_every_campaign;
-        let opening = loaded.as_ref().map(|loaded| {
+        let playing = loaded.as_ref().filter(|_| !probe.is_some_and(Probe::at_the_main_menu));
+        let opening = playing.map(|loaded| {
             let recording = targets::recording(&target, &loaded.campaign);
             let bytes = recording
                 .as_ref()
@@ -1395,7 +1400,7 @@ impl Recorder {
             if !inner.trying {
                 inner.sticky = None;
             }
-            inner.loaded = opening.as_ref().map(|(loaded, ..)| (loaded.campaign.clone(), loaded.load));
+            inner.loaded = loaded.as_ref().map(|loaded| (loaded.campaign.clone(), loaded.load));
             inner.seen = false;
             inner.hours = 0;
             inner.earlier = None;
@@ -1483,6 +1488,7 @@ impl Recorder {
                     session.display()
                 );
                 writes_into.replace(target.to_path_buf());
+                self.update(app, |inner| inner.snapshot.phase = Phase::Connecting);
             }
             Stage::Restarting { reason } => {
                 println!(
@@ -1497,7 +1503,12 @@ impl Recorder {
             } => {
                 if !started.replace(true) {
                     let mut inner = self.lock();
-                    inner.sticky = None;
+                    let campaign = inner.snapshot.campaign.clone();
+                    inner.sticky = inner
+                        .new_file
+                        .take()
+                        .filter(|refused| campaign.is_none_or(|campaign| campaign == refused.campaign))
+                        .map(|refused| words::not_continued(&refused));
                     inner.trying = false;
                     inner.snapshot.trying = false;
                 }
@@ -1541,6 +1552,17 @@ impl Recorder {
         });
         if ended.rerouted {
             ended.handover = admission.handover.take();
+        }
+        if !self.control.stopping()
+            && let Some(refused) = result.as_ref().ok().and_then(|outcome| outcome.not_continued.as_ref())
+        {
+            let pressed = admission.asked_for(&refused.campaign);
+            if let Err(error) = self.goes_on(app, &root, refused, pressed) {
+                return self.fail(app, &error, false);
+            }
+            if pressed {
+                ended.handover = Some(refused.campaign.clone());
+            }
         }
         ended.last_load = last_load.into_inner();
         ended
@@ -1745,6 +1767,23 @@ impl Recorder {
         ended
     }
 
+    fn goes_on(&self, app: &Host, root: &Path, refused: &controller::NotContinued, pressed: bool) -> Result<(), String> {
+        let path = RecorderSettings::path();
+        let settings = RecorderSettings::load_from(&path).map_err(|error| format!("BattlePlan Recorder settings couldn’t be read: {error}"))?;
+        if !pressed && !settings.records_campaign(&refused.campaign) {
+            return Ok(());
+        }
+        if !refused.new_file {
+            return Err(refused.reason.clone());
+        }
+        if recorder::targets::goes_on_in(&path, root, &refused.folder, &refused.campaign)?.new_file {
+            eprintln!("Recording: campaign {} goes on in a new file: {}", refused.campaign, refused.reason);
+            self.lock().new_file = Some(refused.clone());
+            settings_used(app);
+        }
+        Ok(())
+    }
+
     fn observe_unload(&self, app: &Host, observation: controller::UnloadObservation) {
         self.update(app, |inner| inner.unloading = true);
         let app_copy = app.clone();
@@ -1772,7 +1811,8 @@ impl Recorder {
         let ended = Ended::failed(error, started);
         recordings_changed(app);
         self.update(app, |inner| {
-            let stopped = inner.stop_asked.is_some() && !started;
+            let left_the_menu = !inner.trying && inner.snapshot.phase == Phase::WaitingForCampaign && controller::game_left(error);
+            let stopped = inner.stop_asked.is_some() && !started || left_the_menu;
             let problem = (!stopped).then_some(problem);
             inner.capturing = false;
             inner.session = None;
@@ -1832,6 +1872,7 @@ fn loaded_live(mut live: snapshot::Live, loaded: Option<LoadedCampaign>) -> snap
     let Some(loaded) = loaded else { return live };
     if live.campaign.as_deref() != Some(loaded.campaign.as_str()) {
         live.campaign = Some(loaded.campaign);
+        live.first_hour = None;
         live.flag_keys = None;
     }
     live.hour = Some(loaded.hour);
@@ -1879,6 +1920,7 @@ fn fold_live(
         snapshot.name = name;
         snapshot.continued = recording.continued;
         snapshot.recording = recording.current.map(|path| path.display().to_string());
+        snapshot.first_hour = live.first_hour;
         snapshot.hour = live.hour.or(snapshot.hour);
         snapshot.saved_bytes = earlier;
         snapshot.spool_bytes = live.spool_bytes;

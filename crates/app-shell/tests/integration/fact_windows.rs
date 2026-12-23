@@ -71,7 +71,6 @@ fn facts(name: &str, hours: i32, at: i32, (endpoint, subject): (&str, &str), ext
         stamp: 1,
         parent: None,
         pauses: false,
-        playing: false,
         clock: Default::default(),
     }));
     let jobs = reader::Readers::default().follow(&details);

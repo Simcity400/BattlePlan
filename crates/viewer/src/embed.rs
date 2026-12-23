@@ -32,6 +32,12 @@ pub fn instance() -> wgpu::Instance {
     shader_pipeline::gpu::instance()
 }
 
+pub fn configure(surface: &wgpu::Surface<'_>, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> Result<(), String> {
+    let refused = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    surface.configure(device, config);
+    pollster::block_on(refused.pop()).map_or(Ok(()), |error| Err(error.to_string()))
+}
+
 pub fn drop_device(device: &wgpu::Device) {
     viewer_gpu::device_shared::drop_device(device);
     shader_pipeline::gpu::drop_device(device);
@@ -78,9 +84,15 @@ impl Gpu {
         Self::open_inner(make_surface, true)
     }
 
-    pub fn open_recycled() -> Result<Self, String> {
-        let (gpu, _) = Self::open_inner(|_| Ok(None), false)?;
-        Ok(gpu)
+    pub fn open_after(lost: &wgpu::Device) -> Result<Self, String> {
+        let (first, _) = Self::open_inner(|_| Ok(None), false)?;
+        if first.device != *lost {
+            return Ok(first);
+        }
+        let told_apart = Self::new(&first.instance, None)?;
+        let _held = shader_pipeline::gpu::device_lifecycle();
+        drop(first);
+        Ok(told_apart)
     }
 
     fn open_inner<F>(mut make_surface: F, share: bool) -> Result<(Self, Option<wgpu::Surface<'static>>), String>
@@ -197,9 +209,13 @@ impl Setup {
     }
 
     #[must_use]
-    pub fn folders(mut self, game: &Path, user: &Path) -> Self {
-        self.config.game_dir = game.to_path_buf();
-        self.config.user_dir = user.to_path_buf();
+    pub fn folders(mut self, game: Option<&Path>, user: Option<&Path>) -> Self {
+        if let Some(game) = game {
+            self.config.game_dir = game.to_path_buf();
+        }
+        if let Some(user) = user {
+            self.config.user_dir = user.to_path_buf();
+        }
         self
     }
 
