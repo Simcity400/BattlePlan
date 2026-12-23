@@ -3,6 +3,7 @@
 namespace glyph.fonts
 
 /// A settings file that is not sound, or a line in it that can't be followed. What stands before the line still counts.
+@derive(Copy)
 priv struct Unclear {}
 
 /// An element right below the root. `text` is `.None` when something else stands first in it.

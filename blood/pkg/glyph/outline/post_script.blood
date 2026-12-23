@@ -96,19 +96,12 @@ priv fn Waiting.pop_fixed(mut w: Waiting) -> i32 {
 priv struct Shares { count: u64, known: Vec<i32> }
 
 priv fn shares_of(store: [u8], list: u16, place: [i16]) -> Shares fails { Broken } {
-    if list >= u16_at(store, 6)? { fail Broken {} }
-    let at = u32_at(store, 8 + list.to_u64() * 4)?.to_u64()
-    if at == 0 { fail Broken {} }
-    let data = rest(store, at)?
-    let regions = rest(store, u32_at(store, 2)?.to_u64())?
-    let axes = u16_at(regions, 0)?.to_u64()
-    let areas = u16_at(regions, 2)?
-    let count = u16_at(data, 4)?.to_u64()
-    if (try part(data, 6, count * 2)).ok() is .None { count = 0 }
+    let data = changes_of(store, list)? ?? { fail Broken {} }
+    let (axes, areas) = regions_of(store)?
+    let count = listed(data)?
     let known: Vec<i32> = []
     for i in 0..count {
-        let area = u16_at(data, 6 + i * 2)?
-        let axis = if area < areas { (try part(regions, 4 + area.to_u64() * axes * 6, axes * 6)).ok() } else { Option<[u8]>.None }
+        let axis = if axes == 0 { Option<[u8]>.None } else { (try part(areas, u16_at(data, 6 + i * 2)?.to_u64() * axes, axes)).ok() }
         if axis is .Some(axis) { known.push(in_region(axis, place)) } else { break }
     }
     if known.len() < count && known.len() < 16 { fail Broken {} }
@@ -210,7 +203,7 @@ priv fn read_tens(bytes: [u8], mut at: u64) -> Tens fails { Broken } {
 
 /// The number as 16.16 and a power of ten beside it, which keeps the digits of a very small one.
 @overflow(wrap)
-priv fn Tens.scaled(tens: Tens) -> (i32, i32) fails { Broken } {
+priv fn scaled(tens: Tens) -> (i32, i32) fails { Broken } {
     if tens.limit is .Some(limit) { return (limit, 0) }
     if tens.digits == 0 { return (0, 0) }
     let number = tens.digits
@@ -244,7 +237,7 @@ priv struct Matrix { xx: i32, yx: i32, xy: i32, yy: i32, dx: i32, dy: i32, scale
 priv fn read_scaled(bytes: [u8], mut at: u64) -> (i32, i32) fails { Broken } {
     let first = u8_at(bytes, at)?
     at += 1
-    if first == 30 { return read_tens(bytes, mut at)?.scaled()? }
+    if first == 30 { return scaled(read_tens(bytes, mut at)?)? }
     let number = read_whole(bytes, mut at, first)?
     if number <= 0x7fff { return (wide(number), 0) }
     let digits: u64 = 10
@@ -555,7 +548,6 @@ priv struct Drawing {
 }
 
 priv fn post_script(font: Font, glyph: u32, size: f32, place: [i16], mut path: Path) fails { Broken } {
-    if font.hhea.len() == 0 || font.hmtx.len() == 0 { fail Broken {} }
     let second = (try read_book(font.cff2, true)).ok()
     let book = if second is .Some(_) { second ?? { fail Broken {} } } else { read_book(font.cff, false)? }
     let entries: Option<Entries> = if book.parts.count > 0 { Option.Some(read_entries(book.parts.get(book.part_of(glyph))?, .None, [])?) } else { .None }

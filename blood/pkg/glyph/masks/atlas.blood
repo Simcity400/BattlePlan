@@ -144,8 +144,7 @@ pub fn Atlas.release(mut atlas: Atlas, glyph: glyph.InkedGlyph) {
 pub fn Atlas.retry(mut atlas: Atlas, text: glyph.Text) needs { sys.maths.C, sys.maths.C64 } {
     if !atlas.room { return }
     atlas.room = false
-    let waiting = atlas.waiting.clone()
-    atlas.waiting.clear()
+    let waiting = std.mem.take(mut atlas.waiting)
     for one in waiting {
         let slot = atlas.slots.get_cloned(one) ?? { continue }
         if slot.users == 0 || slot.placed { continue }
@@ -160,17 +159,9 @@ pub fn Atlas.retry(mut atlas: Atlas, text: glyph.Text) needs { sys.maths.C, sys.
     }
 }
 
-pub fn Atlas.take_uploads(mut atlas: Atlas) -> Vec<AtlasUpload> {
-    let taken: Vec<AtlasUpload> = []
-    std.mem.swap(mut taken, mut atlas.uploads)
-    taken
-}
+pub fn Atlas.take_uploads(mut atlas: Atlas) -> Vec<AtlasUpload> { std.mem.take(mut atlas.uploads) }
 /// What changed in the table of glyphs, in order; a later line for the same glyph wins.
-pub fn Atlas.take_table(mut atlas: Atlas) -> Vec<(glyph.InkedGlyph, AtlasEntry)> {
-    let taken: Vec<(glyph.InkedGlyph, AtlasEntry)> = []
-    std.mem.swap(mut taken, mut atlas.table)
-    taken
-}
+pub fn Atlas.take_table(mut atlas: Atlas) -> Vec<(glyph.InkedGlyph, AtlasEntry)> { std.mem.take(mut atlas.table) }
 
 priv fn is_empty(mask: glyph.Mask) -> bool { mask.width == 0 || mask.height == 0 }
 

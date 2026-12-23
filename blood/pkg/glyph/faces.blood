@@ -110,7 +110,7 @@ priv fn Faces.listed(f: Faces, one: ListedFace) -> view glyph.fonts.Listed from 
 }
 
 /// Reads all installed fonts, once.
-pub fn Faces.need_installed(mut f: Faces) needs { std.sys.Env, std.sys.Fs } { if f.installed is .None { f.installed = .Some(glyph.fonts.Catalogue.over(glyph.fonts.list_installed())) } }
+pub fn Faces.need_installed(mut f: Faces) needs { glyph.fonts.Folders, std.sys.Env, std.sys.Fs } { if f.installed is .None { f.installed = .Some(glyph.fonts.Catalogue.over(glyph.fonts.list_installed())) } }
 
 /// The open file of a face at `path`, which is opened if nobody has.
 priv fn Faces.open_file(mut f: Faces, one: ListedFace, path: str) -> Option<u64> needs { std.sys.Fs } {
@@ -178,7 +178,7 @@ pub fn Faces.take(mut f: Faces, one: ListedFace) -> Option<u16> needs { std.sys.
 }
 
 /// The face that a theme's choice gives a family of texts at a weight. `.None` is Inter.
-pub fn Faces.first(mut f: Faces, choice: u32, family: TypeFamily, weight: u16) -> Option<u16> needs { std.sys.Env, std.sys.Fs } {
+pub fn Faces.first(mut f: Faces, choice: u32, family: TypeFamily, weight: u16) -> Option<u16> needs { glyph.fonts.Folders, std.sys.Env, std.sys.Fs } {
     if f.choices[choice.to_u64()].of(family) is .None { return .None }
     let key = Pick { choice, family, weight }
     if f.picked.get_cloned(key) is .Some(known) { return known }
@@ -196,13 +196,13 @@ pub fn Faces.first(mut f: Faces, choice: u32, family: TypeFamily, weight: u16) -
 }
 
 /// The face for a cluster of characters: the chosen one, else the one before it, else the first that has all of it.
-pub fn Faces.for_cluster(mut f: Faces, cluster: [u32], before: Option<u16>, first: Option<u16>) -> Option<u16> needs { std.sys.Env, std.sys.Fs } {
+pub fn Faces.for_cluster(mut f: Faces, cluster: [u32], before: Option<u16>, first: Option<u16>) -> Option<u16> needs { glyph.fonts.Folders, std.sys.Env, std.sys.Fs } {
     if first is .Some(face) && f.covers(face, cluster) { return .Some(face) }
     if before is .Some(face) && f.covers(face, cluster) { return .Some(face) }
     for part in 0..glyph.fonts.INTER_PARTS { if f.covers(part.to_u16(), cluster) { return .Some(part.to_u16()) } }
     f.stand_in(cluster)
 }
-pub fn Faces.for_character(mut f: Faces, c: u32, before: Option<u16>, first: Option<u16>) -> Option<u16> needs { std.sys.Env, std.sys.Fs } {
+pub fn Faces.for_character(mut f: Faces, c: u32, before: Option<u16>, first: Option<u16>) -> Option<u16> needs { glyph.fonts.Folders, std.sys.Env, std.sys.Fs } {
     if first is .Some(face) && f.covers(face, [c]) { return .Some(face) }
     if before is .Some(face) && f.covers(face, [c]) { return .Some(face) }
     if f.coverage.get_cloned(c) is .Some(known) { return known }
@@ -212,7 +212,7 @@ pub fn Faces.for_character(mut f: Faces, c: u32, before: Option<u16>, first: Opt
 }
 
 /// A face from outside Inter. As long as nobody has asked for all installed fonts, a few files that cover most scripts come first.
-priv fn Faces.stand_in(mut f: Faces, cluster: [u32]) -> Option<u16> needs { std.sys.Env, std.sys.Fs } {
+priv fn Faces.stand_in(mut f: Faces, cluster: [u32]) -> Option<u16> needs { glyph.fonts.Folders, std.sys.Env, std.sys.Fs } {
     if f.fonts == .BuiltIn {
         for i in 0..f.theme.stand_ins.len() {
             let one = ListedFace { list: .Theme, at: f.theme.stand_ins[i] }

@@ -6,7 +6,7 @@ Package {
     ffi: Ffi {
         symbols: ["hb_*", "glyph_*", "memcpy"]
         common: Link {
-            c_sources: ["native/shaper.cc", "native/processor.c"]
+            c_sources: ["native/shaper.cc", "native/processor.c", "native/folder.c"]
             include_dirs: ["native/harfbuzz/src"]
             c_flags: ["-w"]
         }

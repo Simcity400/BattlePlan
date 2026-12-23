@@ -40,7 +40,7 @@ fn located(font: &FontRef<'_>, weight: u32) -> Location {
 
 fn glyphs(font: &FontRef<'_>) -> u32 {
     use skrifa::raw::TableProvider;
-    u32::from(font.maxp().expect("maxp").num_glyphs())
+    font.maxp().map_or(0, |maxp| u32::from(maxp.num_glyphs()))
 }
 
 pub fn digests(path: &str, index: &str, level_name: &str, sizes: &str, weights: &str, out: &str) {
@@ -178,6 +178,74 @@ pub fn face(path: &str, index: &str, out: &str) {
             }
             writeln!(text, "advances {weight} {size:?} {:016x}", digest.0).expect("text");
         }
+    }
+    save(out, &text);
+}
+
+/// A font file with some bytes changed: mostly in the list of tables and in the heads of the tables, where it hurts.
+fn damaged(whole: &[u8], random: &mut crate::unicode::Random) -> Vec<u8> {
+    let mut file = whole.to_vec();
+    let word = |file: &[u8], at: usize| file.get(at..at + 4).map_or(0, |b| u64::from(u32::from_be_bytes(b.try_into().expect("four bytes"))));
+    for _ in 0..1 + random.below(6) {
+        let tables = u64::from(whole[4]) << 8 | u64::from(whole[5]);
+        let table = 12 + 16 * random.below(tables.max(1)) as usize;
+        let (start, len) = (word(whole, table + 8), word(whole, table + 12));
+        let at = match random.below(8) {
+            0 => random.below(12 + 16 * tables),
+            1..=4 => start + random.below(len.clamp(1, 60)),
+            _ => start + random.below(len.max(1)),
+        };
+        let value = match random.below(4) {
+            0 => 0,
+            1 => 255,
+            _ => random.below(256) as u8,
+        };
+        if let Some(byte) = file.get_mut(at as usize) {
+            *byte = value;
+        }
+    }
+    file
+}
+
+/// What is left of a font after damage: its measures, some characters, and the advances and outlines of some glyphs.
+pub fn damage(path: &str, index: &str, seed: &str, count: &str, out: &str) {
+    let whole = std::fs::read(path).expect("read the font");
+    let index = index.parse().expect("index");
+    let mut random = crate::unicode::Random(seed.parse().expect("seed"));
+    std::panic::set_hook(Box::new(|_| {}));
+    let mut text = String::new();
+    for _ in 0..count.parse::<u32>().expect("count") {
+        let file = damaged(&whole, &mut random);
+        let picks: Vec<u64> = (0..12).map(|_| random.next()).collect();
+        let line = std::panic::catch_unwind(|| {
+            let Ok(font) = FontRef::from_index(&file, index) else { return "refused".to_owned() };
+            let mut digest = Digest::new();
+            let m = font.metrics(Size::unscaled(), &Location::default());
+            digest.number(u32::from(m.units_per_em));
+            digest.number(m.ascent.to_bits());
+            digest.number(m.descent.to_bits());
+            let location = located(&font, 650);
+            let map = font.charmap();
+            for c in ['A', 'e', '9', '\u{e9}', '\u{416}', '\u{4e2d}', '\u{1f600}'] {
+                digest.number(map.map(c).map_or(u32::MAX, skrifa::GlyphId::to_u32));
+            }
+            let mut line = format!("{:016x}", digest.0);
+            let glyphs = u64::from(glyphs(&font));
+            let metrics = font.glyph_metrics(Size::new(13.0), &location);
+            for pick in &picks {
+                let glyph = GlyphId::new((pick % (glyphs + 2)) as u32);
+                let mut digest = Digest::new();
+                digest.number(metrics.advance_width(glyph).unwrap_or(-1.0).to_bits());
+                let mut pen = Lines(String::new());
+                if let Some(outline) = font.outline_glyphs().get(glyph) {
+                    let _ = outline.draw(DrawSettings::unhinted(Size::new(13.0), &location), &mut pen);
+                }
+                digest.bytes(pen.0.as_bytes());
+                write!(line, " {:08x}", digest.0 as u32).expect("text");
+            }
+            line
+        });
+        writeln!(text, "{}", line.unwrap_or_else(|_| "panic".to_owned())).expect("text");
     }
     save(out, &text);
 }
