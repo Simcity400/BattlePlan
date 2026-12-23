@@ -1,5 +1,5 @@
 use crate::spooling::campaign_name;
-use replay::campaign::recorded::{Cell, Recorded, Scalar, Span, read_failed, says_unreadable};
+use replay::campaign::recorded::{Cell, Recorded, Scalar, Span, holds_nothing_yet, read_failed, says_unreadable};
 use replay_files::recording_files;
 use replay_data::rows::{TableId, tables};
 use replay_frame::frame::TableView;
@@ -142,7 +142,7 @@ impl PreparedCampaigns {
                         break result.map_err(|error| NotContinued {
                             campaign: id.clone(),
                             reason: format!("{}: {error}", path.display()),
-                            new_file: !read_failed(&error),
+                            new_file: !read_failed(&error) && !holds_nothing_yet(&error),
                         });
                     }
                 }

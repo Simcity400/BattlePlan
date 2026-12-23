@@ -533,8 +533,10 @@ fn only_a_campaigns_own_unambiguous_unsaved_recording_stands_in_for_its_saved_on
     .unwrap();
     let mut prepared = PreparedCampaigns::load(&root, &session, |_| Ok(())).unwrap();
     assert!(prepared.take(id, &session).is_ok());
-    let error = prepared.take(other, &session).err().unwrap().to_string();
-    assert!(error.contains(&fresh.display().to_string()), "{error}");
+    let error = prepared.take(other, &session).err().unwrap();
+    let refused = NotContinued::of(&error).unwrap();
+    assert!(refused.reason.contains(&fresh.display().to_string()), "{refused}");
+    assert!(!refused.new_file, "a file without its first revision is still being written, or was interrupted: {refused}");
     fs::remove_dir_all(&root).unwrap();
 }
 

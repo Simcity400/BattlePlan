@@ -65,12 +65,16 @@ impl std::fmt::Display for NotSaved {
 
 impl std::error::Error for NotSaved {}
 
+fn refused_by_format(error: &io::Error) -> Option<&recording_format::Refused> {
+    error.get_ref()?.downcast_ref()
+}
+
 pub fn read_failed(error: &io::Error) -> bool {
-    let superseded = error
-        .get_ref()
-        .and_then(|inner| inner.downcast_ref::<recording_format::Refused>())
-        .is_some_and(|refused| matches!(refused, recording_format::Refused::Superseded { .. }));
-    superseded || error.kind() != io::ErrorKind::InvalidData
+    matches!(refused_by_format(error), Some(recording_format::Refused::Superseded { .. })) || error.kind() != io::ErrorKind::InvalidData
+}
+
+pub fn holds_nothing_yet(error: &io::Error) -> bool {
+    matches!(refused_by_format(error), Some(recording_format::Refused::NoRevision))
 }
 
 struct Upto {

@@ -966,12 +966,24 @@ struct Said {
     _goes_on: std::sync::mpsc::Sender<()>,
 }
 
+fn unless_done_in_time(late: impl FnOnce() + Send + 'static) -> std::sync::mpsc::Sender<()> {
+    const TOO_LONG: std::time::Duration = std::time::Duration::from_secs(180);
+    let (goes_on, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        if ended.recv_timeout(TOO_LONG) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            late();
+        }
+    });
+    goes_on
+}
+
 impl Said {
     fn of(says: std::io::PipeReader) -> Self {
-        const TOO_LONG: std::time::Duration = std::time::Duration::from_secs(180);
         let (tell, heard) = std::sync::mpsc::channel();
-        let (goes_on, ended) = std::sync::mpsc::channel();
         let late = tell.clone();
+        let goes_on = unless_done_in_time(move || {
+            let _ = late.send(Heard::TooLong);
+        });
         std::thread::spawn(move || {
             let mut lines = std::io::BufReader::new(says);
             let mut line = String::new();
@@ -979,11 +991,6 @@ impl Said {
                 let _ = tell.send(Heard::Line(std::mem::take(&mut line)));
             }
             let _ = tell.send(Heard::Ended);
-        });
-        std::thread::spawn(move || {
-            if ended.recv_timeout(TOO_LONG) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
-                let _ = late.send(Heard::TooLong);
-            }
         });
         Self { all: String::new(), heard, _goes_on: goes_on }
     }
@@ -1055,8 +1062,8 @@ impl<'a> PlayedCollector<'a> {
         recorder_platform::windows::Event::open(self.config[event].as_str().unwrap()).unwrap().set().unwrap();
     }
 
-    fn refuses_the_campaign(self) -> PathBuf {
-        let refused = serde_json::json!({ "campaign": recorder::CAMPAIGN, "reason": "its numbers are damaged", "new_file": true });
+    fn refuses(self, campaign: &str) -> PathBuf {
+        let refused = serde_json::json!({ "campaign": campaign, "reason": "its numbers are damaged", "new_file": true });
         std::fs::write(self.session.join(replay_data::witness::NOT_CONTINUED_FILE_NAME), refused.to_string()).unwrap();
         self.leaves()
     }
@@ -1101,11 +1108,17 @@ fn appears_in<T>(folder: &Path, mut look: impl FnMut() -> Option<T>) -> T {
     let watched = recorder_platform::windows::wide(folder.as_os_str());
     let changes = unsafe { FindFirstChangeNotificationW(watched.as_ptr(), 1, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE) };
     assert_ne!(changes, INVALID_HANDLE_VALUE);
+    let late = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let _goes_on = unless_done_in_time({
+        let late = std::sync::Arc::clone(&late);
+        move || late.store(true, std::sync::atomic::Ordering::Release)
+    });
     loop {
         if let Some(found) = look() {
             unsafe { FindCloseChangeNotification(changes) };
             return found;
         }
+        assert!(!late.load(std::sync::atomic::Ordering::Acquire), "{} keeps changing, but what is looked for doesn't appear", folder.display());
         assert_eq!(unsafe { WaitForSingleObject(changes, 60_000) }, WAIT_OBJECT_0, "nothing changed in {} for a minute", folder.display());
         assert_ne!(unsafe { FindNextChangeNotification(changes) }, 0);
     }
@@ -1155,7 +1168,7 @@ fn a_recording_that_cannot_start_saves_the_hours_of_an_earlier_try_keeps_trying_
 }
 
 #[test]
-fn hours_that_belong_in_another_recording_by_now_stay_in_their_session_and_nothing_is_decided() {
+fn hours_that_belong_in_another_recording_stay_in_their_session_even_when_dev_finalize_is_asked_to_save_them() {
     use replay_settings::recorder_settings::{NextLoad, RecorderSettings};
     app_shell::install();
     let root = Folder::new("belong-elsewhere");
@@ -1168,7 +1181,7 @@ fn hours_that_belong_in_another_recording_by_now_stay_in_their_session_and_nothi
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
     drop(RecorderSettings::update_at(&settings, |settings| settings.campaigns.entry(recorder::CAMPAIGN.to_owned()).or_default().next = NextLoad::NewFile).unwrap());
 
-    let game = a_process_named_as_the_game(&root);
+    let mut game = a_process_named_as_the_game(&root);
     let process = recorder_platform::windows::Process::open(game.process.0.id(), false).unwrap();
     let session = campaign.spool_in(&output, "session-1", HOURS..2 * HOURS, true, Some((process.pid, process.start_time)));
     std::fs::write(session.join("bin").join("collector.dll"), b"no longer in the game").unwrap();
@@ -1179,6 +1192,19 @@ fn hours_that_belong_in_another_recording_by_now_stay_in_their_session_and_nothi
     said.until("Verifying game");
 
     assert!(said.all.contains("nothing is decided about this session"), "{}", said.all);
+    game.process.0.kill().unwrap();
+    said.to_the_end();
+
+    let another = root.0.join("another");
+    let begun = replay_settings::publication::unsaved_path(&another, recorder::CAMPAIGN);
+    std::fs::create_dir_all(begun.parent().unwrap()).unwrap();
+    std::fs::write(&begun, &recording[..recording_format::header::HEADER_BYTES]).unwrap();
+    for (out, why) in [(&output, "nothing is decided about this session"), (&another, "Use that folder as --out")] {
+        let ran = recorder::command(&root.0).args(["dev", "finalize"]).arg(&session).arg("--out").arg(out).output().unwrap();
+        let reply = recorder::envelope(&ran);
+        assert!(reply["ok"] == false && reply["error"].to_string().contains(why), "{reply}");
+    }
+    assert_eq!(std::fs::read(&begun).unwrap(), recording[..recording_format::header::HEADER_BYTES], "a recording that was begun elsewhere is left alone");
     assert_eq!(held(&session.join(recorder::CAMPAIGN)), journal, "the journal is the same byte for byte");
     assert!(!session.join("completed.json").exists());
     assert_eq!(std::fs::read(&old).unwrap(), recording);
@@ -1239,7 +1265,7 @@ fn a_campaign_refused_in_the_game_goes_on_by_itself_in_one_new_file_at_every_lat
         let (mut recorder, mut said) = a_recorder_with_the_collector(&root, &a_module_that_does_nothing());
         let first = PlayedCollector::loaded_next(&output, &mut known, &process, &mut said);
         assert_eq!(first.records_into(), output.canonicalize().unwrap(), "no campaign is known yet, so the recorder starts in the root");
-        let refused = first.refuses_the_campaign();
+        let refused = first.refuses(recorder::CAMPAIGN);
         let second = PlayedCollector::loaded_next(&output, &mut known, &process, &mut said);
         assert!(!said.all.contains("Trying again"), "the refusal is no failed try: {}", said.all);
         assert_eq!(second.records_into(), beside(2).canonicalize().unwrap_or_default(), "start {start}: {}", said.all);
@@ -1261,7 +1287,7 @@ fn a_campaign_refused_in_the_game_goes_on_by_itself_in_one_new_file_at_every_lat
 }
 
 #[test]
-fn auto_save_leaves_the_earlier_recording_of_a_refused_campaign_alone() {
+fn after_a_refusal_auto_save_leaves_a_recording_alone_that_the_session_has_no_hours_of() {
     use ::recorder::controller;
     use recorder_platform::windows;
     const RECORDS: &str = "BATTLEPLAN_RECORDS_A_REFUSED_CAMPAIGN";
@@ -1290,7 +1316,7 @@ fn auto_save_leaves_the_earlier_recording_of_a_refused_campaign_alone() {
         };
         let outcome = controller::record(game, &recording, &controller::Control::new(), &unloads).unwrap();
         assert!(outcome.not_continued.is_some_and(|refused| refused.new_file));
-        assert_eq!(outcome.replays, Vec::<PathBuf>::new(), "nothing of a refused campaign is saved");
+        assert_eq!(outcome.replays, Vec::<PathBuf>::new(), "the session recorded nothing, so it saves nothing");
         return;
     }
     let root = Folder::new("refused-auto-save");
@@ -1317,7 +1343,7 @@ fn auto_save_leaves_the_earlier_recording_of_a_refused_campaign_alone() {
     let locate = || recorder_replay::replay_io::locate(&output, recorder::CAMPAIGN).unwrap_or_else(|why| panic!("{why}")).expect("the hours of the earlier session wait to be saved");
     let waiting = locate();
     let before = std::fs::read(&waiting).unwrap();
-    collector.refuses_the_campaign();
+    collector.refuses("the campaign loaded before this one");
     said.to_the_end();
     assert!(records.0.wait().unwrap().success(), "{}", said.all);
     assert_eq!(locate(), waiting, "Auto Save neither moves nor names it");

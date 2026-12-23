@@ -263,13 +263,10 @@ fn settle(
         }
         settled.insert(campaign, (unsaved, Some(waiting), false));
     }
-    if settling.save.load(Ordering::Acquire) {
+    if settling.save.load(Ordering::Acquire) && !NotContinued::noted(session) {
         let left = std::mem::take(&mut *locked(&settling.left));
-        let refused = NotContinued::read(session);
         for campaign in left {
-            if campaigns.contains(&campaign)
-                || refused.as_ref().is_some_and(|refused| refused.campaign == campaign)
-            {
+            if campaigns.contains(&campaign) {
                 continue;
             }
             if locked(&settling.loaded).as_ref() == Some(&campaign) {
@@ -897,15 +894,21 @@ pub struct CaptureOutcome {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotContinued {
+    pub folder: PathBuf,
     pub campaign: String,
     pub reason: String,
     pub new_file: bool,
 }
 
 impl NotContinued {
-    fn read(session: &Path) -> Option<Self> {
+    fn noted(session: &Path) -> bool {
+        session.join(replay_data::witness::NOT_CONTINUED_FILE_NAME).try_exists().unwrap_or(true)
+    }
+
+    fn read(session: &Path, folder: &Path) -> Option<Self> {
         let named = read_status(&session.join(replay_data::witness::NOT_CONTINUED_FILE_NAME))?;
         Some(Self {
+            folder: folder.to_owned(),
             campaign: named["campaign"].as_str()?.to_owned(),
             reason: named["reason"].as_str()?.to_owned(),
             new_file: named["new_file"].as_bool()?,
@@ -1222,6 +1225,11 @@ pub fn command(mut args: Vec<OsString>) -> Result<(), String> {
                     session.display()
                 ));
             }
+            let (config, _) = collector_config(&session)?;
+            let own = recording_folder(&config)?;
+            if !own.canonicalize().is_ok_and(|own| own == options.output) {
+                return Err(failure_text(&session, format!("its hours belong to {}. Use that folder as --out.", own.display())));
+            }
             let (process, expected) = ensure_finalizable(&session)?;
             let proc_game = process
                 .as_ref()
@@ -1231,6 +1239,12 @@ pub fn command(mut args: Vec<OsString>) -> Result<(), String> {
             let process_exited = CollectorPresence::observe(process.as_ref(), &dll).process_exited;
             let refresh = || CollectorPresence::wait(process.as_ref(), &dll);
             let _lock = finalization_lock(&options.output)?;
+            if replay_io::session_admissions(&session)?.is_some() {
+                let found = session.canonicalize().map_err(|error| failure_text(&session, error))?;
+                if let Some(why) = undecided_elsewhere(root_of(&found)?, &found, &options.output, &deciding_settings()?)? {
+                    return Err(failure_text(&session, why));
+                }
+            }
             let terminal = terminal_outcome(
                 &session,
                 expected.id,
@@ -1911,7 +1925,7 @@ fn record(options: Options) -> Result<(), String> {
                 ..
             }) if !CONSOLE.quitting() => {
                 let choices = options.output.join(CHOICES_FILE);
-                let goes_on = crate::targets::goes_on_in(&choices, &options.output, &into, &refused.campaign)?;
+                let goes_on = crate::targets::goes_on_in(&choices, &options.output, &refused.folder, &refused.campaign)?;
                 if goes_on.new_file {
                     println!("The earlier recording can't be continued and stays as it is: {}.", refused.reason);
                 }
@@ -2837,8 +2851,8 @@ pub(crate) fn capture(
     }
     let process_exited = process.handle.signaled()?;
     let spool_final = process_exited || done.handle.signaled()?;
-    let not_continued = NotContinued::read(&directory);
-    let refused = |campaign: &str| not_continued.as_ref().is_some_and(|refused| refused.campaign == campaign);
+    let not_continued = NotContinued::read(&directory, target);
+    let refusal_noted = NotContinued::noted(&directory);
     rerouted |= not_continued.as_ref().is_some_and(|refused| refused.new_file);
     HistoryRequest::retire_session(&directory, false, process_exited);
     print_status(&status_path);
@@ -2886,7 +2900,7 @@ pub(crate) fn capture(
     let recorded_here = replay_io::written_campaigns(&directory)?;
     decisions.retain(|campaign, &mut discard| {
         let here = recorded_here.contains(campaign);
-        if !here && !refused(campaign) {
+        if !here {
             settle_decision(output, target, campaign, discard, naming, settling.as_deref(), &mut outcome.issues);
         } else if discard {
             ahead.forget_save(campaign);
@@ -3067,7 +3081,7 @@ pub(crate) fn capture(
         target,
         &spooled,
         admitted,
-        &|campaign| !refused(campaign) && destination(campaign) == replay_io::Destination::Recording,
+        &|campaign| !refusal_noted && destination(campaign) == replay_io::Destination::Recording,
         naming,
     );
     outcome.issues.extend(blocked.values().cloned());
@@ -5199,17 +5213,30 @@ fn recording_folder(config: &Value) -> Result<&Path, String> {
         .ok_or_else(|| "collector configuration has no recording folder".to_owned())
 }
 
-fn undecided_elsewhere(output: &Path, directory: &Path, target: &Path, settings: &RecorderSettings) -> Result<Vec<String>, String> {
+fn deciding_settings() -> Result<RecorderSettings, String> {
+    RecorderSettings::load_from(&RecorderSettings::path())
+        .map_err(|error| format!("the recorder's settings could not be read, and they decide which loads are kept: {error}"))
+}
+
+fn kept_by_settings(settings: &RecorderSettings, directory: &Path, campaign: &str) -> bool {
+    settings.records_campaign(campaign)
+        || replay_io::first_asked_for(directory)
+            && replay_io::first_loaded_campaign(directory).is_none_or(|first| first == campaign)
+}
+
+fn undecided_elsewhere(output: &Path, directory: &Path, target: &Path, settings: &RecorderSettings) -> Result<Option<String>, String> {
     use replay_settings::recorder_settings::{NextLoad, same_path};
     let admissions = replay_io::session_admissions(directory)?.unwrap_or_default();
-    let mut written = replay_io::written_campaigns(directory)?;
-    written.retain(|campaign| {
+    let elsewhere = replay_io::written_campaigns(directory)?.into_iter().find(|campaign| {
         let new_file = settings.campaigns.get(campaign).is_some_and(|choice| choice.next == NextLoad::NewFile);
         !admissions.loads.contains_key(campaign)
             && !admissions.refused.keys().any(|(refused, _)| refused == campaign)
             && (new_file || !same_path(&settings.campaign_folder(output, campaign), target))
+            && kept_by_settings(settings, directory, campaign)
     });
-    Ok(written)
+    Ok(elsewhere.map(|campaign| {
+        format!("campaign {campaign} belongs in another recording, so nothing is decided about this session, and its hours stay in its folder")
+    }))
 }
 
 fn end_session(
@@ -5249,21 +5276,12 @@ fn end_session(
     let mut live = replay_io::Live::new(recorder_derive::writers);
     let mut admission = Admission::resume(directory, &target)?;
     if replay_io::session_admissions(directory)?.is_some() {
-        let settings = RecorderSettings::load_from(&RecorderSettings::path())
-            .map_err(|error| format!("the recorder's settings could not be read, and they decide which loads are kept: {error}"))?;
-        let first_asked_for = replay_io::first_asked_for(directory);
-        let recorded = |campaign: &str| {
-            settings.records_campaign(campaign)
-                || first_asked_for
-                    && replay_io::first_loaded_campaign(directory).is_none_or(|first| first == campaign)
-        };
-        if let Some(campaign) = undecided_elsewhere(output, directory, &target, &settings)?.into_iter().find(|campaign| recorded(campaign)) {
-            return Ok(Abandoned::Refused(format!(
-                "campaign {campaign} has another recording by now, so nothing is decided about this session, and its hours stay in its folder"
-            )));
+        let settings = deciding_settings()?;
+        if let Some(why) = undecided_elsewhere(output, directory, &target, &settings)? {
+            return Ok(Abandoned::Refused(why));
         }
         admission.check_journaled(&mut live, &|campaign, _| {
-            if recorded(campaign) {
+            if kept_by_settings(&settings, directory, campaign) {
                 return Ok(());
             }
             println!("{}: the hours of campaign {campaign} go into no recording ({}).", directory.display(), Refusal::Off.as_str());

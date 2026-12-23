@@ -1555,7 +1555,7 @@ impl Recorder {
             && let Some(refused) = result.as_ref().ok().and_then(|outcome| outcome.not_continued.as_ref())
         {
             let pressed = admission.asked_for(&refused.campaign);
-            if let Err(error) = self.goes_on(app, &root, &target, refused, pressed) {
+            if let Err(error) = self.goes_on(app, &root, refused, pressed) {
                 return self.fail(app, &error, false);
             }
             if pressed {
@@ -1765,7 +1765,7 @@ impl Recorder {
         ended
     }
 
-    fn goes_on(&self, app: &Host, root: &Path, refused_in: &Path, refused: &controller::NotContinued, pressed: bool) -> Result<(), String> {
+    fn goes_on(&self, app: &Host, root: &Path, refused: &controller::NotContinued, pressed: bool) -> Result<(), String> {
         let path = RecorderSettings::path();
         let settings = RecorderSettings::load_from(&path).map_err(|error| format!("BattlePlan Recorder settings couldn’t be read: {error}"))?;
         if !pressed && !settings.records_campaign(&refused.campaign) {
@@ -1774,7 +1774,7 @@ impl Recorder {
         if !refused.new_file {
             return Err(refused.reason.clone());
         }
-        if recorder::targets::goes_on_in(&path, root, refused_in, &refused.campaign)?.new_file {
+        if recorder::targets::goes_on_in(&path, root, &refused.folder, &refused.campaign)?.new_file {
             eprintln!("Recording: campaign {} goes on in a new file: {}", refused.campaign, refused.reason);
             self.lock().new_file = Some(refused.clone());
             settings_used(app);

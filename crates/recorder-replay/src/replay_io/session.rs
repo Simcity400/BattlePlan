@@ -8,7 +8,7 @@ use replay_recording::records::RecoveryNote;
 use replay::campaign::{Revision, file, recorded::{Recorded, Threads, Which}};
 use replay_live::{self as live, Admit, Applied, Asked, Committed, Compaction, FactsFile, Host, LiveWriter, Progress};
 use replay_journal::columnar_journal::{Journal, Source};
-use replay_settings::{packing::{Packing, Phase}, publication, recorder_settings::RecorderSettings};
+use replay_settings::{packing::{Packing, Phase}, publication, recorder_settings::{RecorderSettings, same_path}};
 use replay_files::recording_files::{self, NamesLock};
 use recorder_derive_framework::framework::Writers;
 use replay_columnar::{manifest::Status, store::Store};
@@ -676,12 +676,13 @@ impl Campaign {
             Err(error)
                 if error.kind() == std::io::ErrorKind::InvalidData
                     && is_unsaved_recording(&path)
-                    && writing.as_ref().is_some_and(|writing| writing.before.is_none())
+                    && writing.as_ref().is_some_and(|writing| {
+                        writing.checkpoint().is_none()
+                            && writing.target.as_deref().is_some_and(|target| same_path(target, replay_dir))
+                    })
                     && no_revision(&path)
-                    && replay_journal::columnar_journal::segments(&campaign_dir).is_ok_and(|held| {
-                        held.iter()
-                            .any(|(held, segment, _)| *held == capture && *segment == 0)
-                    }) =>
+                    && replay_journal::columnar_journal::segments(&campaign_dir)
+                        .is_ok_and(|held| held.first().is_some_and(|(capture, segment, _)| (*capture, *segment) == (0, 0))) =>
             {
                 fs::remove_file(&path).map_err(|error| failure(&path, error))?;
                 open()
@@ -1558,7 +1559,7 @@ fn finish_discard(campaign_dir: &Path, replay_dir: &Path, campaign: &str, own: O
     };
     let session_dir = campaign_dir.parent().ok_or_else(|| failure(campaign_dir, "no session folder"))?;
     let target = writing.discard_target(session_dir)?;
-    if !replay_settings::recorder_settings::same_path(&target, replay_dir) {
+    if !same_path(&target, replay_dir) {
         return Err(failure(replay_dir, format!("the discard belongs to {}; journal retained", target.display())));
     }
     let checkpoint = writing.checkpoint();
