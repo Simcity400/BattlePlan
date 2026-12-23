@@ -99,7 +99,7 @@ impl<T> Deferred<T> {
         if std::thread::Builder::new()
             .name("deferred-warm".into())
             .spawn(move || {
-                crate::worker_priority::enter(crate::worker_priority::Class::Refining);
+                crate::worker_priority::enter(crate::worker_priority::Class::Worker);
                 let _ = deferred.get();
                 wake();
             })

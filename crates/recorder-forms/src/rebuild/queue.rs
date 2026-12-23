@@ -203,7 +203,9 @@ impl TaskQueue {
 
     pub(super) fn follow_demand(&self, task: &BucketTask) {
         let awaited = self.state().awaited(task, &self.demand.now());
-        let _ = job_priority::worker(!awaited);
+        if job_priority::worker(!awaited).is_ok() && !awaited {
+            job_priority::lowest_thread();
+        }
     }
 
     pub(super) fn between_runs(&self, task: &BucketTask, tracker: &ProgressTracker) {

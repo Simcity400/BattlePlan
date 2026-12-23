@@ -11,7 +11,6 @@ pub enum Class {
     Playback,
     Frame,
     Worker,
-    Refining,
     Normal,
     Kept,
 }
@@ -22,14 +21,12 @@ impl Class {
             Self::Playback => "playback",
             Self::Frame => "frame",
             Self::Worker => "worker",
-            Self::Refining => "refining",
             Self::Normal => "normal",
             Self::Kept => "kept",
         }
     }
 
     fn level(self) -> i32 {
-        const LOWEST: i32 = -2;
         const BELOW_NORMAL: i32 = -1;
         const NORMAL: i32 = 0;
         const ABOVE_NORMAL: i32 = 1;
@@ -39,7 +36,6 @@ impl Class {
             Self::Frame => ABOVE_NORMAL,
             Self::Kept | Self::Normal => NORMAL,
             Self::Worker => BELOW_NORMAL,
-            Self::Refining => LOWEST,
         }
     }
 }
@@ -142,10 +138,6 @@ pub fn at_least(priority: Option<i32>, work: impl FnOnce()) {
     }
     let _ = priority;
     work();
-}
-
-pub fn lowest_priority() {
-    enter(Class::Refining);
 }
 
 pub(crate) fn normal_priority() {
