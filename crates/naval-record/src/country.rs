@@ -72,12 +72,16 @@ fn spirits(held: &Held<'_>, slot: u32, notes: &mut Notes, out: &mut BTreeMap<Str
     };
     for row in rows {
         let Some(token) = text(&row.token) else { continue };
-        match known.find(&token) {
-            Ok(Some(found)) if country_spirits::naval(found) && found.scoped_modifiers.len() == row.values.len() => {
-                out.insert(token, country_spirits::valued(found, |at, _| row.values[at]));
+        let values = match known.find(&token) {
+            Ok(Some(found)) if !country_spirits::naval(found) => continue,
+            Ok(Some(found)) => country_spirits::recorded(found, &row.values),
+            _ => None,
+        };
+        match values {
+            Some(values) => {
+                out.insert(token, values);
             }
-            Ok(Some(found)) if !country_spirits::naval(found) => {}
-            _ => notes.add(format!("The naval bonuses of {token} are left out because its definition does not match the recording.")),
+            None => notes.add(format!("The naval bonuses of {token} are left out because its definition does not match the recording.")),
         }
     }
 }
