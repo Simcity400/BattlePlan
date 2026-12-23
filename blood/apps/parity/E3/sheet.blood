@@ -2,22 +2,22 @@
 namespace parity_e3
 
 /// One value of a line. Nothing is `-`, a refusal `!why`, bytes are `x` and hexadecimal digits.
-trait Cells { fn cells(value: Self, mut out: str) }
-impl Cells for u8 { fn cells(value: u8, mut out: str) { out.push(" $value") } }
-impl Cells for u16 { fn cells(value: u16, mut out: str) { out.push(" $value") } }
-impl Cells for i16 { fn cells(value: i16, mut out: str) { out.push(" $value") } }
-impl Cells for u32 { fn cells(value: u32, mut out: str) { out.push(" $value") } }
-impl Cells for i32 { fn cells(value: i32, mut out: str) { out.push(" $value") } }
-impl Cells for u64 { fn cells(value: u64, mut out: str) { out.push(" $value") } }
-impl Cells for i64 { fn cells(value: i64, mut out: str) { out.push(" $value") } }
-impl Cells for bool { fn cells(value: bool, mut out: str) { out.push(if value { " 1" } else { " 0" }) } }
+trait Cells { fn put_world(value: Self, mut out: str) }
+impl Cells for u8 { fn put_world(value: u8, mut out: str) { out.push(" $value") } }
+impl Cells for u16 { fn put_world(value: u16, mut out: str) { out.push(" $value") } }
+impl Cells for i16 { fn put_world(value: i16, mut out: str) { out.push(" $value") } }
+impl Cells for u32 { fn put_world(value: u32, mut out: str) { out.push(" $value") } }
+impl Cells for i32 { fn put_world(value: i32, mut out: str) { out.push(" $value") } }
+impl Cells for u64 { fn put_world(value: u64, mut out: str) { out.push(" $value") } }
+impl Cells for i64 { fn put_world(value: i64, mut out: str) { out.push(" $value") } }
+impl Cells for bool { fn put_world(value: bool, mut out: str) { out.push(if value { " 1" } else { " 0" }) } }
 /// A reader that only says whether it could.
-impl Cells for () { fn cells(_value: (), mut out: str) { out.push(" 0") } }
-impl<T: Cells> Cells for Option<T> { fn cells(value: Option<T>, mut out: str) { if value is .Some(inner) { inner.cells(mut out) } else { out.push(" -") } } }
+impl Cells for () { fn put_world(_value: (), mut out: str) { out.push(" 0") } }
+impl<T: Cells> Cells for Option<T> { fn put_world(value: Option<T>, mut out: str) { if value is .Some(inner) { inner.put_world(mut out) } else { out.push(" -") } } }
 impl<T: Cells> Cells for Result<T, engine.memory.Refused> {
-    fn cells(value: Result<T, engine.memory.Refused>, mut out: str) {
+    fn put_world(value: Result<T, engine.memory.Refused>, mut out: str) {
         match value {
-            .Ok(inner) => inner.cells(mut out)
+            .Ok(inner) => inner.put_world(mut out)
             .Err(refused) => {
                 out.push(" !")
                 out.push(refused.why)
@@ -26,45 +26,45 @@ impl<T: Cells> Cells for Result<T, engine.memory.Refused> {
     }
 }
 impl<A: Cells, B: Cells> Cells for (A, B) {
-    fn cells(value: (A, B), mut out: str) {
-        value.0.cells(mut out)
-        value.1.cells(mut out)
+    fn put_world(value: (A, B), mut out: str) {
+        value.0.put_world(mut out)
+        value.1.put_world(mut out)
     }
 }
 impl<A: Cells, B: Cells, C: Cells> Cells for (A, B, C) {
-    fn cells(value: (A, B, C), mut out: str) {
-        value.0.cells(mut out)
-        value.1.cells(mut out)
-        value.2.cells(mut out)
+    fn put_world(value: (A, B, C), mut out: str) {
+        value.0.put_world(mut out)
+        value.1.put_world(mut out)
+        value.2.put_world(mut out)
     }
 }
 impl<A: Cells, B: Cells, C: Cells, D: Cells> Cells for (A, B, C, D) {
-    fn cells(value: (A, B, C, D), mut out: str) {
-        value.0.cells(mut out)
-        value.1.cells(mut out)
-        value.2.cells(mut out)
-        value.3.cells(mut out)
+    fn put_world(value: (A, B, C, D), mut out: str) {
+        value.0.put_world(mut out)
+        value.1.put_world(mut out)
+        value.2.put_world(mut out)
+        value.3.put_world(mut out)
     }
 }
 impl<A: Cells, B: Cells, C: Cells, D: Cells, E: Cells> Cells for (A, B, C, D, E) {
-    fn cells(value: (A, B, C, D, E), mut out: str) {
-        value.0.cells(mut out)
-        value.1.cells(mut out)
-        value.2.cells(mut out)
-        value.3.cells(mut out)
-        value.4.cells(mut out)
+    fn put_world(value: (A, B, C, D, E), mut out: str) {
+        value.0.put_world(mut out)
+        value.1.put_world(mut out)
+        value.2.put_world(mut out)
+        value.3.put_world(mut out)
+        value.4.put_world(mut out)
     }
 }
-impl Cells for engine.memory.List { fn cells(value: engine.memory.List, mut out: str) { out.push(" ${value.data} ${value.count}") } }
-impl Cells for engine.memory.Country { fn cells(value: engine.memory.Country, mut out: str) { out.push(" ${value.pointer} ${value.canonical_slot} ${value.id}") } }
+impl Cells for engine.memory.List { fn put_world(value: engine.memory.List, mut out: str) { out.push(" ${value.data} ${value.count}") } }
+impl Cells for engine.memory.Country { fn put_world(value: engine.memory.Country, mut out: str) { out.push(" ${value.pointer} ${value.canonical_slot} ${value.id}") } }
 impl Cells for engine.memory.ModifierValue {
-    fn cells(value: engine.memory.ModifierValue, mut out: str) {
-        value.raw.cells(mut out)
-        value.present.cells(mut out)
+    fn put_world(value: engine.memory.ModifierValue, mut out: str) {
+        value.raw.put_world(mut out)
+        value.present.put_world(mut out)
     }
 }
 impl Cells for engine.memory.Outcome {
-    fn cells(value: engine.memory.Outcome, mut out: str) {
+    fn put_world(value: engine.memory.Outcome, mut out: str) {
         match value {
             .Rows(rows) => out.push(" $rows")
             .Partial { rows, unread } => out.push(" $rows without $unread")
@@ -76,14 +76,14 @@ impl Cells for engine.memory.Outcome {
     }
 }
 
-fn add<T: Cells>(mut out: str, value: T) { value.cells(mut out) }
+fn add<T: Cells>(mut out: str, value: T) { value.put_world(mut out) }
 /// Several values of one line.
-fn all<T: Cells>(mut out: str, values: [T]) { for value in values { value.cells(mut out) } }
+fn all<T: Cells>(mut out: str, values: [T]) { for value in values { value.put_world(mut out) } }
 /// How many there are, and each of them.
 struct Every<T> { of: Vec<T> }
 fn every<T: std.Copy>(of: [T]) -> Every<T> { Every { of: of.to_vec() } }
 impl<T: Cells> Cells for Every<T> {
-    fn cells(value: Every<T>, mut out: str) {
+    fn put_world(value: Every<T>, mut out: str) {
         out.push(" ${value.of.len()} [")
         all(mut out, value.of)
         out.push(" ]")
@@ -91,12 +91,12 @@ impl<T: Cells> Cells for Every<T> {
 }
 struct Text { of: Vec<u8> }
 fn text(of: [u8]) -> Text { Text { of: of.to_vec() } }
-impl Cells for Text { fn cells(value: Text, mut out: str) { put_text(mut out, value.of) } }
+impl Cells for Text { fn put_world(value: Text, mut out: str) { put_text(mut out, value.of) } }
 
 /// A line of one value.
 fn say<T: Cells>(mut out: str, tag: str, value: T) {
     out.push(tag)
-    value.cells(mut out)
+    value.put_world(mut out)
     out.push("\n")
 }
 
