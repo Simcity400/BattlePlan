@@ -225,7 +225,7 @@ pub fn CatalogueIndex.entry_by_name(index: CatalogueIndex, name: str) -> Option<
 /// A page of the entries that hold the words and come from the source. The counts are of all of them.
 pub fn CatalogueIndex.page(index: CatalogueIndex, query: CatalogueQuery) -> CataloguePage fails { content.Refused } {
     if query.count == 0 { fail content.Refused { why: "An aircraft catalogue page needs at least one entry" } }
-    let trimmed: view str = game.text.trim(query.query)
+    let trimmed: str = game.text.trim(query.query).to_owned()
     let needle = game.text.lower(trimmed)
     let found: Vec<u64> = []
     for at in 0..index.entries.len() { if needle.is_empty() || index.entries[at].search.contains(needle) { found.push(at) } }
@@ -274,7 +274,8 @@ priv fn readable_name(name: str) -> str {
     let cut = true
     while cut {
         cut = false
-        let base = std.text.ascii_lower_str(name[..end])
+        let kept = "${name[..end]}"
+        let base = std.text.ascii_lower_str(kept)
         for suffix in ["_entity", "-entity", "_mesh", "-mesh"] {
             if !cut && base.ends_with(suffix) {
                 end -= suffix.len()
@@ -282,7 +283,8 @@ priv fn readable_name(name: str) -> str {
             }
         }
     }
-    let spaced = name[..end].replace("_", " ").replace("-", " ").replace(".", " ")
+    let spaced: str = ""
+    for c in name[..end].chars() { if c is '_' | '-' | '.' { spaced.push(" ") } else { std.text.push_char(mut spaced, std.text.Char(c)) } }
     let out = ""
     let words = game.text.words(spaced)
     for at in 0..words.len() {
@@ -296,7 +298,9 @@ pub fn model_label(name: str) -> str {
     if words.is_empty() { return "Model" }
     let at: u64 = 1
     while !words.is_char_boundary(at) { at += 1 }
-    "${game.text.upper(words[..at])}${words[at..]}"
+    let first = "${words[..at]}"
+    let rest = "${words[at..]}"
+    "${game.text.upper(first)}$rest"
 }
 pub fn primary_label(name: str, titles: [str]) -> str { if titles.len() > 0 { titles[0].clone() } else { model_label(name) } }
 

@@ -606,15 +606,17 @@ pub fn parse(words: content.script.Vocabulary, categories: [Vec<content.parser.I
     for name in declared {
         let why = unsupported_reason(out.unsupported, name)
         if !refused.contains(name) && why is .None { continue }
-        out.uncertain.push(UncertainType {
-            name: name.clone()
-            kind: if why is .Some(_) { .Unsupported } else { .Refused }
-            reason: if why is .Some(why) { "it cannot be read: $why" } else { "it is declared more than once" }
-            declarations: all_read(declarations, name)
-        })
+        out.uncertain.push(uncertain(name, why, declarations))
     }
     settle_all(mut out)
     out
+}
+priv fn uncertain(name: str, unread: Option<str>, declarations: [Declaration]) -> UncertainType {
+    let declared = all_read(declarations, name)
+    match unread {
+        .Some(why) => UncertainType { name: name.clone(), kind: .Unsupported, reason: "it cannot be read: $why", declarations: declared }
+        .None => UncertainType { name: name.clone(), kind: .Refused, reason: "it is declared more than once", declarations: declared }
+    }
 }
 priv fn place(names: [str], name: str) -> Option<u64> {
     for at in 0..names.len() { if content.parser.same_word(names[at], name) { return .Some(at) } }

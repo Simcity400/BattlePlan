@@ -1,14 +1,17 @@
+/// Which picture and which model a piece of equipment gets: the pools of the game's graphics folder, by country,
+/// faction, continent and for everybody.
 namespace content.graphics.equipment_graphics
 
-@derive(Eq)
-pub struct Candidate {
-    pub entity: str
-    pub weight: i64
-}
+priv const FOLDER: str = "gfx/interface/equipmentdesigner/graphic_db"
 
+@derive(Eq)
+pub struct Candidate { pub entity: str, pub weight: i64 }
+
+/// Whose equipment is asked for. A refusal of the continent refuses only what the continent decides.
 pub struct Context {
     pub equipment: str
     pub archetype: Option<str>
+    /// The equipment it was developed from, with that one's archetype.
     pub family: Option<(str, Option<str>)>
     pub subunit: Option<str>
     pub ideology: Option<str>
@@ -18,48 +21,484 @@ pub struct Context {
     pub capital_continent: Result<Option<str>, str>
 }
 
-pub struct Content {}
-
-pub struct Names {
-    pub countries: std.BTreeSet<str>
-    pub continents: std.BTreeSet<str>
-}
-
-@derive(Eq)
-pub struct PoolModel {
-    pub bucket: Bucket
-    pub equipment: str
-    pub file: str
-    pub model: str
-}
-
-@derive(Eq)
-pub struct SinglePlan {
-    pub branches: Vec<CandidateBranch>
-    pub ambiguity: Option<str>
-}
-
-@derive(Eq)
-pub struct CandidateBranch {
-    pub items: Vec<str>
-    pub truncated: bool
-}
-
+/// Whom a pool is for.
 @derive(Eq, Ord)
-pub enum Bucket {
-    Default
-    Country(str)
-    Faction(str)
-    Continent(str)
+pub enum Bucket { Default, Country(str), Faction(str), Continent(str) }
+pub fn Bucket.text(bucket: Bucket) -> str {
+    match bucket { .Default => "default", .Country(tag) => tag.clone(), .Faction(tag) => "FACTION_$tag", .Continent(name) => name.clone() }
+}
+/// `{:?}` of Rust, for refusals.
+priv fn Bucket.debug(bucket: Bucket) -> str {
+    match bucket {
+        .Default => "Default"
+        .Country(tag) => "Country(${game.text.quoted(tag)})"
+        .Faction(tag) => "Faction(${game.text.quoted(tag)})"
+        .Continent(name) => "Continent(${game.text.quoted(name)})"
+    }
 }
 
-pub fn Content.load(layers: content.layers.Layers, names: Names) -> Content needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Content.models(content: Content) -> Vec<PoolModel> { sys.missing() }
-pub fn Content.refusals(content: Content) -> Vec<(view str, str)> from { content } { sys.missing() }
-pub fn Content.lookup(content: Content, context: Context, has_dlc: (str) -> Option<bool>, entity_exists: (str) -> bool) -> Vec<Candidate> fails { content.Refused } { sys.missing() }
-pub fn Content.lookup_icon_plan(content: Content, context: Context, has_dlc: (str) -> Option<bool>) -> SinglePlan fails { content.Refused } { sys.missing() }
-pub fn Content.find_icon_known_continent<T>(content: Content, context: Context, has_dlc: (str) -> Option<bool>, accept: (str) -> Option<T> fails E) -> Option<T> fails { content.Refused, E } { sys.missing() }
-pub fn Content.relevant_icon_continents(content: Content, context: Context, has_dlc: (str) -> Option<bool>) -> Vec<str> { sys.missing() }
-pub fn Content.lookup_icon_branch(content: Content, context: Context, assumed_continent: Option<str>, has_dlc: (str) -> Option<bool>) -> CandidateBranch fails { content.Refused } { sys.missing() }
-pub fn Names.read(layers: content.layers.Layers, default_map: content.script.terrain.DefaultMap, mut warnings: Vec<str>) -> Names needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn SinglePlan.resolve(single_plan: SinglePlan, accept: (str) -> bool) -> Option<str> fails { content.Refused } { sys.missing() }
+@derive(Eq)
+pub struct PoolModel { pub bucket: Bucket, pub equipment: str, pub file: str, pub model: str }
+
+/// Weights are the game's fixed numbers; a weight of 0 for icons or models means the common one.
+priv struct Pool {
+    id: u64
+    weight: i64
+    models_weight: i64
+    icons_weight: i64
+    icons: Vec<str>
+    models: Vec<str>
+    /// In small letters; an empty list admits everybody.
+    subunits: Vec<str>
+    ideologies: Vec<str>
+    cultures: Vec<str>
+    limit: Vec<content.parser.Item>
+    file: str
+}
+@derive(Copy, Eq)
+priv enum Want { Icons, Models }
+priv fn Pool.items(pool: Pool, want: Want) -> [str] from { pool } { match want { .Icons => pool.icons, .Models => pool.models } }
+priv fn Pool.weight_for(pool: Pool, want: Want) -> i64 {
+    let own = match want { .Icons => pool.icons_weight, .Models => pool.models_weight }
+    if own == 0 { pool.weight } else { own }
+}
+priv fn accepts(allowed: [str], value: Option<str>) -> bool {
+    if allowed.len() == 0 { return true }
+    for own in allowed { if content.parser.same_word(own, value ?? "") { return true } }
+    false
+}
+priv fn Pool.matches(pool: Pool, context: Context) -> bool { accepts(pool.subunits, context.subunit) && accepts(pool.ideologies, context.ideology) && accepts(pool.cultures, context.culture) }
+
+/// The pools by their bucket and by the name of the equipment in small letters.
+pub struct Content { priv buckets: std.BTreeMap<Bucket, std.BTreeMap<str, Vec<Pool>>>, priv pool_count: u64 }
+pub fn Content.empty() -> Content { Content { buckets: std.BTreeMap.new(), pool_count: 0 } }
+
+/// The names that a pool's file may use for its buckets.
+pub struct Names { pub countries: std.BTreeSet<str>, pub continents: std.BTreeSet<str> }
+pub fn Names.read(layers: content.layers.Layers, default_map: content.script.terrain.DefaultMap, mut warnings: Vec<str>) -> Names needs { content.Reading } fails { content.Failure } {
+    let index = content.names.country_tags.country_tag_index(layers)?
+    if index.warning() is .Some(warning) { warnings.push(warning) }
+    let names = Names { countries: std.BTreeSet.new(), continents: std.BTreeSet.new() }
+    index.files.for_each { tag, _ => let _ = names.countries.insert(tag.clone()) }
+    for continent in content.map.continents.names(layers.words(), layers.read(default_map.file("continent")?)?)? { let _ = names.continents.insert(continent.clone()) }
+    names
+}
+priv fn Names.bucket(names: Names, key: [u8], default: bool) -> Option<Bucket> {
+    if default { return .Some(.Default) }
+    let name = std.text.from_utf8_slice(content.parser.c_string(key)) catch { std.Malformed {} => return .None }
+    let folded = content.parser.fold_token(name)
+    if name.len() == 3 {
+        if names.continents.contains(folded) { return .Some(.Continent(folded)) }
+        let tag = std.text.ascii_upper_str(name)
+        return if names.countries.contains(tag) { .Some(.Country(tag)) } else { .None }
+    }
+    if name.len() == 11 && name.starts_with("FACTION_") && !name[8..].contains("_") {
+        let tag = "${name[8..]}"
+        return .Some(.Faction(tag))
+    }
+    if names.continents.contains(folded) { .Some(.Continent(folded)) } else { .None }
+}
+
+@derive(Copy)
+priv enum Node { File, Bucket, Equipment, Pool }
+priv fn shape(node: Node, field: content.script.native.Field, names: Names) -> content.script.native.Shape<Node> {
+    match node {
+        .File => if names.bucket(field.key.text, field.keyword_is("default")) is .Some(_) { .Object(.Bucket) } else { .Skip }
+        .Bucket => .ObjectOrSkip(.Equipment)
+        .Equipment => if field.keyword_is("pool") { .ObjectOrSkip(.Pool) } else { .Skip }
+        .Pool => match field.word() {
+            "weight" | "models_weight" | "icons_weight" => .One
+            "models" | "icons" => if field.opens() { .RawList } else { .Skip }
+            "ideologies" | "cultures" | "sub_units" => .List
+            "limit" => .Trigger
+            _ => .Skip
+        }
+    }
+}
+/// The items of a file. Without the content's names a condition that uses one stops the reading.
+priv fn document(words: content.script.Vocabulary, bytes: [u8], names: Names, key_names: Option<view content.script.key_names.KeyNames>) -> Vec<content.parser.Item> fails { content.Failure } {
+    let read = content.script.native.read(words, bytes, .SkipMark, .File(Node.File), key_names, { node, field => shape(node, field, names) })
+    if read.unsettled is .Some(cause) { fail content.Failure.content(cause.text()) }
+    read.items
+}
+
+pub fn Content.load(layers: content.layers.Layers, names: Names) -> Content needs { content.Reading } fails { content.Failure } {
+    let paths = layers.directory_files(FOLDER, ".txt")?
+    let read = std.tasks.par_map(paths) { path => try read_file(layers, path, names, .None) }
+    // Few files name anything of the content, so its names are read only for those that do.
+    let missing = false
+    for one in read { if one is .Ok(items) && items is .None { missing = true } }
+    let more: Option<content.names.key_name_products.KeyNameProducts> = .None
+    if missing {
+        let products = content.names.key_name_products.KeyNameProducts.read(layers, { own => content.defines.read(own)? })?
+        more = .Some(products)
+    }
+    let made = Content.empty()
+    for at in 0..paths.len() {
+        let name = content.layers.display(paths[at])
+        let items: Vec<content.parser.Item> = match read[at] {
+            .Ok(found) => {
+                if found is .Some(items) { items.clone() } else if more is .Some(products) { read_file(layers, paths[at], names, .Some(products.names))? ?? [] } else { [] }
+            }
+            .Err(failure) => fail failure.clone()
+        }
+        made.add(items, names, name) catch { content.Failure { cause, why } => fail content.Failure { cause, why: "$name: $why" } }
+    }
+    made
+}
+/// Nothing for a file that needs the content's names.
+priv fn read_file(layers: content.layers.Layers, path: [u8], names: Names, key_names: Option<view content.script.key_names.KeyNames>) -> Option<Vec<content.parser.Item>> needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read_uncovered(path)?
+    .Some(document(layers.words(), bytes, names, key_names) catch { content.Failure { cause, why } => {
+        if key_names is .None { return .None }
+        fail content.Failure { cause, why: "${content.layers.display(path)}: $why" }
+    } })
+}
+
+priv fn strings(value: content.parser.Value, fold: bool, mut out: Vec<str>) fails { content.Failure } {
+    let .Block(items) = value else { fail content.Failure.content("equipment graphics value is not an ordinary block") }
+    for item in items {
+        let text = item.value.c_str() catch { refused => fail content.Failure.content("equipment graphics list: ${refused.why()}") }
+        out.push(if fold { content.parser.fold_token(text) } else { text })
+    }
+}
+/// Keeps what it had where the text is no number; a block counts as an empty text.
+priv fn fixed(value: content.parser.Value, mut slot: i64) {
+    let read = if value.scalar() is .Some(text) { content.parser.script_fixed5(text) } else { content.parser.script_fixed5("") }
+    if read is .Some(number) { slot = number }
+}
+
+priv fn Content.add(mut own: Content, items: [content.parser.Item], names: Names, file: str) fails { content.Failure } {
+    for root in items {
+        let key: Vec<u8> = root.key.clone() ?? []
+        let .Some(bucket) = names.bucket(key, root.keyword_is("default")) else { continue }
+        let definitions = own.buckets.remove(bucket) ?? std.BTreeMap.new()
+        if root.value.items() is .Some(kinds) {
+            for equipment in kinds {
+                let .Some(entries) = equipment.value.items() else { continue }
+                let name = content.parser.fold_token(key_of(equipment)?)
+                let pools: Vec<Pool> = definitions.remove(name) ?? []
+                for entry in entries {
+                    if !entry.keyword_is("pool") { continue }
+                    let .Some(fields) = entry.value.items() else { continue }
+                    let pool = read_pool(fields, own.pool_count, file)?
+                    if pool.models.len() > 0 || pool.icons.len() > 0 {
+                        own.pool_count += 1
+                        pools.push(pool)
+                    }
+                }
+                definitions.insert(name, pools)
+            }
+        }
+        own.buckets.insert(bucket, definitions)
+    }
+}
+priv fn read_pool(fields: [content.parser.Item], id: u64, file: str) -> Pool fails { content.Failure } {
+    let pool = Pool { id, weight: 100_000, models_weight: 0, icons_weight: 0, icons: [], models: [], subunits: [], ideologies: [], cultures: [], limit: [], file: file.clone() }
+    for field in fields {
+        if field.keyword_is("weight") {
+            fixed(field.value, mut pool.weight)
+        } else if field.keyword_is("models_weight") {
+            fixed(field.value, mut pool.models_weight)
+        } else if field.keyword_is("icons_weight") {
+            fixed(field.value, mut pool.icons_weight)
+        } else if field.keyword_is("icons") {
+            if field.value.items() is .Some(_) { strings(field.value, false, mut pool.icons)? }
+        } else if field.keyword_is("models") {
+            if field.value.items() is .Some(_) { strings(field.value, false, mut pool.models)? }
+        } else if field.keyword_is("sub_units") {
+            strings(field.value, true, mut pool.subunits)?
+        } else if field.keyword_is("ideologies") {
+            strings(field.value, true, mut pool.ideologies)?
+        } else if field.keyword_is("cultures") {
+            strings(field.value, true, mut pool.cultures)?
+        } else if field.keyword_is("limit") {
+            if field.value.items() is .Some(items) { for item in items { pool.limit.push(item.clone()) } }
+        }
+    }
+    pool
+}
+
+/// Every model of every pool.
+pub fn Content.models(own: Content) -> Vec<PoolModel> {
+    let out: Vec<PoolModel> = []
+    own.buckets.for_each { bucket, definitions => definitions.for_each { equipment, pools =>
+        for pool in pools.view_of() { for model in pool.models { out.push(PoolModel { bucket: bucket.clone(), equipment: equipment.clone(), file: pool.file.clone(), model: model.clone() }) } }
+    } }
+    out
+}
+/// The conditions that are not understood, each with its file.
+pub fn Content.refusals(own: Content) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    own.buckets.for_each { bucket, definitions => definitions.for_each { equipment, pools =>
+        for at in 0..pools.len() {
+            let subject = "${bucket.debug()} pool ${at + 1} of ${pools.len()} for $equipment"
+            let found: Vec<(str, str)> = []
+            let read = try unsupported_in(pools[at].limit, "", mut found)
+            if read is .Err(failure) {
+                out.push((pools[at].file.clone(), "$subject: ${failure.why}"))
+                continue
+            }
+            for one in found { out.push((pools[at].file.clone(), "$subject, limit ${one.1}: unsupported empty-scope predicate ${one.0}")) }
+        }
+    } }
+    out
+}
+
+/// A pool that counts, and its place in the order in which the game would take it.
+@derive(Copy)
+priv struct Ranked { pool: view Pool, rank: Rank }
+/// The heavier pool first; of equal ones the equipment's own before its family's, then by bucket, then as visited.
+@derive(Copy)
+priv struct Rank { weight: i64, context: u64, phase: u8, visit: u64 }
+priv fn Rank.cmp(a: Rank, b: Rank) -> Ordering {
+    if a.weight != b.weight { return b.weight.cmp(a.weight) }
+    if a.context != b.context { return a.context.cmp(b.context) }
+    if a.phase != b.phase { a.phase.cmp(b.phase) } else { a.visit.cmp(b.visit) }
+}
+
+/// The names under which the game looks: the equipment and its archetype, then the same of its family.
+priv fn Context.names(context: Context) -> Vec<(u64, str)> {
+    let names: Vec<(u64, str)> = [(0, content.parser.fold_token(context.equipment))]
+    if context.archetype is .Some(archetype) { names.push((0, content.parser.fold_token(archetype))) }
+    if context.family is .Some(family) {
+        if family.0 != context.equipment {
+            names.push((1, content.parser.fold_token(family.0)))
+            if family.1 is .Some(archetype) { names.push((1, content.parser.fold_token(archetype))) }
+        }
+    }
+    names
+}
+/// The buckets of the country, each with its phase. A continent that is refused is left out.
+priv fn Context.buckets(context: Context) -> Vec<(Bucket, u8)> {
+    let buckets: Vec<(Bucket, u8)> = []
+    if context.country is .Some(country) {
+        buckets.push((.Country(country.clone()), 0))
+        for tag in context.faction_tags { buckets.push((.Faction(tag.clone()), 0)) }
+        if context.capital_continent is .Ok(known) && known is .Some(continent) { buckets.push((.Continent(content.parser.fold_token(continent)), 1)) }
+    }
+    buckets.push((.Default, 2))
+    buckets
+}
+/// Why the continent is not known, where it matters.
+priv fn Context.unknown_continent(context: Context) -> Option<str> { if context.country is .Some(_) && context.capital_continent is .Err(why) { .Some(why.clone()) } else { .None } }
+
+/// The pools of these buckets that count, in the order the game visits them.
+priv fn Content.known_pools(own: Content, context: Context, buckets: [(Bucket, u8)], want: Want, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Vec<Ranked> from { own } fails { content.Refused } {
+    let found: Vec<Ranked> = []
+    let names = context.names()
+    let visit: u64 = 0
+    for place in 0u64..2 {
+        for bucket in buckets {
+            let .Some(definitions) = own.buckets.get_view(bucket.0) else { continue }
+            for name in names {
+                if name.0 != place { continue }
+                let .Some(pools) = definitions.get_view(name.1) else { continue }
+                let at = pools.len()
+                while at > 0 {
+                    at -= 1
+                    let pool: view Pool = pools[at]
+                    if pool.items(want).len() == 0 || !pool.matches(context) { continue }
+                    match holds(pool.id, pool.limit) {
+                        .Ok(said) => if said {
+                            found.push(Ranked { pool, rank: Rank { weight: pool.weight_for(want), context: place, phase: bucket.1, visit } })
+                            visit += 1
+                        }
+                        .Err(why) => fail content.Refused { why: "equipment graphics pool for ${context.spelled(name.1)} in ${pool.file}: $why" }
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+/// A name as it was asked for.
+priv fn Context.spelled(context: Context, folded: str) -> str {
+    let asked: Vec<str> = [context.equipment.clone()]
+    if context.archetype is .Some(archetype) { asked.push(archetype.clone()) }
+    if context.family is .Some(family) {
+        asked.push(family.0.clone())
+        if family.1 is .Some(archetype) { asked.push(archetype.clone()) }
+    }
+    for name in asked { if content.parser.same_word(name, folded) { return name.clone() } }
+    folded.clone()
+}
+
+/// The pools of one continent, and the first place from which on nobody knows what the game takes.
+priv struct OfContinent { pools: Vec<Ranked>, unknown_from: Option<Rank> }
+priv fn Content.of_continent(own: Content, context: Context, continent: Bucket, want: Want, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> OfContinent from { own } {
+    let pools: Vec<Ranked> = []
+    let unknown_from: Option<Rank> = .None
+    let visit: u64 = 0
+    if own.buckets.get_view(continent) is .Some(definitions) {
+        for name in context.names() {
+            let .Some(kept) = definitions.get_view(name.1) else { continue }
+            let at = kept.len()
+            while at > 0 {
+                at -= 1
+                let pool: view Pool = kept[at]
+                if pool.items(want).len() == 0 || !pool.matches(context) { continue }
+                let rank = Rank { weight: pool.weight_for(want), context: name.0, phase: 1, visit }
+                visit += 1
+                match holds(pool.id, pool.limit) {
+                    .Ok(said) => if said { pools.push(Ranked { pool, rank }) }
+                    .Err(_) => {
+                        let sooner = if unknown_from is .Some(first) { rank.cmp(first) == .Less } else { true }
+                        if sooner { unknown_from = .Some(rank) }
+                    }
+                }
+            }
+        }
+    }
+    OfContinent { pools, unknown_from }
+}
+/// The continents whose pools could count for the equipment.
+priv fn Content.relevant_continents(own: Content, context: Context, want: Want, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> Vec<str> {
+    let found: Vec<str> = []
+    for bucket in own.buckets.keys_cloned() {
+        let .Continent(name) = bucket else { continue }
+        let there = own.of_continent(context, bucket, want, holds)
+        if there.pools.len() > 0 || there.unknown_from is .Some(_) { found.push(name.clone()) }
+    }
+    found
+}
+
+/// The pools' items in the game's order, each once, as far as it is known.
+priv fn in_order(pools: [Ranked], want: Want, unknown_from: Option<Rank>) -> CandidateBranch {
+    let sorted: Vec<Ranked> = pools.to_vec()
+    sorted.sort_by { a, b => a.rank.cmp(b.rank) }
+    let items: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for one in sorted {
+        if unknown_from is .Some(limit) { if one.rank.cmp(limit) != .Less { break } }
+        let own = one.pool.items(want)
+        let at = own.len()
+        while at > 0 {
+            at -= 1
+            if seen.insert(own[at].clone()) { items.push(own[at].clone()) }
+        }
+    }
+    CandidateBranch { items, truncated: unknown_from is .Some(_) }
+}
+
+/// What to try, best first. A branch that is `truncated` may go on otherwise.
+@derive(Eq)
+pub struct CandidateBranch { pub items: Vec<str>, pub truncated: bool }
+/// One branch for each continent that would make a difference, and why it is not known which one is right.
+@derive(Eq)
+pub struct SinglePlan { pub branches: Vec<CandidateBranch>, pub ambiguity: Option<str> }
+
+/// The first item that is accepted, where all branches agree on it.
+pub fn SinglePlan.resolve(plan: SinglePlan, accept: (str) -> bool) -> Option<str> fails { content.Refused } {
+    let known: Map<str, bool> = Map.new()
+    let agreed: Option<Option<str>> = .None
+    for branch in plan.branches {
+        let found: Option<str> = .None
+        for item in branch.items {
+            if !known.contains(item) { known.insert(item.clone(), accept(item)) }
+            if known.get_cloned(item) ?? false {
+                found = .Some(item.clone())
+                break
+            }
+        }
+        let differs = if agreed is .Some(earlier) { earlier != found } else { false }
+        if differs || found is .None && branch.truncated { fail content.Refused { why: plan.ambiguity.clone() ?? "continent unknown" } }
+        agreed = .Some(found)
+    }
+    agreed ?? .None
+}
+
+priv fn Content.plan_single(own: Content, context: Context, want: Want, holds: (u64, [content.parser.Item]) -> Result<bool, str>) -> SinglePlan fails { content.Refused } {
+    let pools = own.known_pools(context, context.buckets(), want, holds)?
+    let .Some(why) = context.unknown_continent() else {
+        // Equal weights stay as they were visited, and an item may come twice.
+        pools.sort_by { a, b => b.rank.weight.cmp(a.rank.weight) }
+        let items: Vec<str> = []
+        for one in pools {
+            let own = one.pool.items(want)
+            let at = own.len()
+            while at > 0 {
+                at -= 1
+                items.push(own[at].clone())
+            }
+        }
+        return SinglePlan { branches: [CandidateBranch { items, truncated: false }], ambiguity: .None }
+    }
+    let branches: Vec<CandidateBranch> = [in_order(pools, want, .None)]
+    let ambiguous = false
+    for bucket in own.buckets.keys_cloned() {
+        if !(bucket is .Continent(_)) { continue }
+        let there = own.of_continent(context, bucket, want, holds)
+        if there.pools.len() == 0 && there.unknown_from is .None { continue }
+        let combined: Vec<Ranked> = pools.clone()
+        for at in 0..there.pools.len() { combined.push(there.pools[at].clone()) }
+        let branch = in_order(combined, want, there.unknown_from)
+        ambiguous = ambiguous || branch.truncated
+        if !branches.contains(branch) { branches.push(branch) }
+    }
+    ambiguous = ambiguous || branches.len() > 1
+    SinglePlan { branches, ambiguity: if ambiguous { .Some(why) } else { .None } }
+}
+
+/// The models of the equipment that exist, the best first.
+pub fn Content.lookup(own: Content, context: Context, has_dlc: (str) -> Option<bool>, entity_exists: (str) -> bool) -> Vec<Candidate> fails { content.Refused } {
+    own.lookup_with_limits(context, { _, items => dlc_limit(items, has_dlc) }, entity_exists)?
+}
+/// As `lookup`. `holds` answers for a pool, by its number, whether its conditions hold.
+pub fn Content.lookup_with_limits(own: Content, context: Context, holds: (u64, [content.parser.Item]) -> Result<bool, str>, entity_exists: (str) -> bool) -> Vec<Candidate> fails { content.Refused } {
+    let pools = own.known_pools(context, context.buckets(), .Models, holds)?
+    if context.unknown_continent() is .Some(why) { if own.relevant_continents(context, .Models, holds).len() > 0 { fail content.Refused { why: why.clone() } } }
+    pools.sort_by { a, b => b.rank.weight.cmp(a.rank.weight) }
+    let candidates: Vec<Candidate> = []
+    let seen: Set<str> = Set.new()
+    for one in pools {
+        let at = one.pool.models.len()
+        while at > 0 {
+            at -= 1
+            let entity = one.pool.models[at].clone()
+            if seen.insert(entity.clone()) && entity_exists(entity) { candidates.push(Candidate { entity, weight: one.rank.weight }) }
+        }
+    }
+    candidates
+}
+/// The model that a pool gives an aircraft, if one does that is `declared`.
+pub fn Content.aircraft_override(own: Content, context: Context, holds: (u64, [content.parser.Item]) -> Result<bool, str>, declared: (str) -> bool) -> Option<str> fails { content.Refused } {
+    own.plan_single(context, .Models, holds)?.resolve(declared)?
+}
+pub fn Content.lookup_icon_plan(own: Content, context: Context, has_dlc: (str) -> Option<bool>) -> SinglePlan fails { content.Refused } {
+    own.plan_single(context, .Icons, { _, items => dlc_limit(items, has_dlc) })?
+}
+/// The first picture that is accepted, for a country whose continent is known.
+pub fn Content.find_icon_known_continent<T>(own: Content, context: Context, has_dlc: (str) -> Option<bool>, accept: (str) -> Option<T> fails E) -> Option<T> fails { content.Refused, E } {
+    if context.capital_continent is .Err(_) { return .None }
+    let pools = own.known_pools(context, context.buckets(), .Icons, { _, items => dlc_limit(items, has_dlc) })?
+    pools.sort_by { a, b => b.rank.weight.cmp(a.rank.weight) }
+    for one in pools {
+        let at = one.pool.icons.len()
+        while at > 0 {
+            at -= 1
+            if accept(one.pool.icons[at])? is .Some(found) { return .Some(found) }
+        }
+    }
+    .None
+}
+/// The continents that could change the picture.
+pub fn Content.relevant_icon_continents(own: Content, context: Context, has_dlc: (str) -> Option<bool>) -> Vec<str> {
+    if context.country is .None { return [] }
+    own.relevant_continents(context, .Icons, { _, items => dlc_limit(items, has_dlc) })
+}
+/// The pictures as they would be with the capital on this continent.
+pub fn Content.lookup_icon_branch(own: Content, context: Context, assumed_continent: Option<str>, has_dlc: (str) -> Option<bool>) -> CandidateBranch fails { content.Refused } {
+    let buckets = context.buckets()
+    buckets.retain { bucket => bucket.1 != 1 }
+    let pools = own.known_pools(context, buckets, .Icons, { _, items => dlc_limit(items, has_dlc) })?
+    let unknown_from: Option<Rank> = .None
+    if assumed_continent is .Some(continent) {
+        if context.country is .Some(_) {
+            let there = own.of_continent(context, .Continent(content.parser.fold_token(continent)), .Icons, { _, items => dlc_limit(items, has_dlc) })
+            for at in 0..there.pools.len() { pools.push(there.pools[at].clone()) }
+            unknown_from = there.unknown_from
+        }
+    }
+    in_order(pools, .Icons, unknown_from)
+}

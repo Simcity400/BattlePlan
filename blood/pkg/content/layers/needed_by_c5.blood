@@ -1,4 +1,0 @@
-namespace content.layers
-
-/// Stands in until C2's commit 'content: the vocabulary belongs to the mount'.
-pub fn Layers.words(layers: Layers) -> view content.script.Vocabulary from { layers } { sys.missing() }
