@@ -1,0 +1,329 @@
+/// Stage C: the whole frame worked out from the game's files, a camera and an hour. The snow and mud map,
+/// which is in the recording, still comes from the capture. So does the WGSL of the terrain's shader in
+/// `own_frame`; `direct_frame` gives the card Blood's own SPIR-V and needs none.
+namespace z5
+
+pub struct Borrowed {
+    snow_and_mud: Picture
+    vertex: str
+    pixel: str
+}
+
+/// The viewer's own last pass, as `crates/viewer-scene-base/src/post_copy.wgsl` has it.
+const COPY_TEXT: str = r"@group(0) @binding(0) var scene: texture_2d<f32>;
+@group(0) @binding(1) var linear_clamp: sampler;
+
+struct FullScreen {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}
+
+@vertex
+fn vertex_main(@builtin(vertex_index) index: u32) -> FullScreen {
+    var out: FullScreen;
+    let x = f32((index << 1u) & 2u) * 2.0 - 1.0;
+    let y = f32(index & 2u) * 2.0 - 1.0;
+    out.position = vec4<f32>(x, y, 0.0, 1.0);
+    out.uv = vec2<f32>(x * 0.5 + 0.5, 0.5 - y * 0.5);
+    return out;
+}
+
+@fragment
+fn copy_main(input: FullScreen) -> @location(0) vec4<f32> {
+    return textureSampleLevel(scene, linear_clamp, input.uv, 0.0);
+}
+"
+
+const TERRAIN_SHADER: str = "pdxmap.shader"
+const TERRAIN_TECHNIQUE: str = "terrain_low_gfx"
+
+/// The texture slots the technique's pixel shader reads.
+const READ_SLOTS: [u32; 13] = [0, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15]
+const TILE_MAP_SLOT: u32 = 5
+const SNOW_SLOT: u32 = 7
+const SHADOW_SLOT: u32 = 12
+/// Shader slot, file and light of the textures that are files as they stand.
+const FILES: [(u32, str, Light); 7] = [
+    (0, "atlas0.dds", .Srgb), (2, "colormap_rgb_cityemissivemask_a.dds", .Srgb), (3, "snow_normal_rgb_diffuse_a.dds", .Linear), (4, "atlas_normal0.dds", .Linear),
+    (8, "citylights_rgb_snowmask_a_0.dds", .Srgb), (9, "mud_normal_rgb_spec_a_0.dds", .Linear), (13, "mud_diffuse_rgb_gloss_a_0.dds", .Srgb),
+]
+
+priv fn terrain_picture(game: str, slot: u32, snow_and_mud: Picture) -> Picture needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, BadFile, NotFound } {
+    for file in FILES {
+        if file.0 == slot { return Picture.from_dds(std.sys.Fs.read(std.path.join(game, "map/terrain/${file.1}"))?, file.2)? }
+    }
+    match slot {
+        TILE_MAP_SLOT => {
+            let terrain = Bitmap.decode(std.sys.Fs.read(std.path.join(game, "map/terrain.bmp"))?)?
+            terrain_ids(terrain, atlas_tiles(std.sys.Fs.read_text(std.path.join(game, "common/terrain/00_terrain.txt"))?)?)
+        }
+        SNOW_SLOT => snow_and_mud.clone()
+        SHADOW_SLOT => plain_picture("bgra8unorm", [0, 0, 255, 255])
+        _ => plain_picture("rgba8unorm-srgb", [0, 0, 0, 0])
+    }
+}
+
+priv fn view_of(texture: u64, format: str, mips: u32) -> View {
+    View { texture, format: format.clone(), dimension: "2d", base_mip: 0, mips, base_layer: 0, layers: 1, aspect: "all" }
+}
+
+priv fn Frame.add_picture(mut frame: Frame, move picture: Picture) {
+    let Picture { size, mips, format, texels } = picture
+    frame.scene.views.push(view_of(frame.scene.textures.len(), format, mips))
+    frame.scene.textures.push(Image { file: "", drawn: false, size: [size[0], size[1], 1], mips, samples: 1, dimension: "2d", format, usage: wgpu.TextureUsage.TEXTURE_BINDING })
+    frame.textures.push(move texels)
+}
+
+priv fn Frame.add_target(mut frame: Frame, size: [u32; 2], format: str) {
+    frame.scene.views.push(view_of(frame.scene.textures.len(), format, 1))
+    frame.scene.textures.push(Image { file: "", drawn: true, size: [size[0], size[1], 1], mips: 1, samples: 1, dimension: "2d", format: format.clone(), usage: wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_SRC })
+    frame.textures.push([])
+}
+
+priv fn Frame.add_buffer(mut frame: Frame, move bytes: Vec<u8>, usage: u64) -> u64 {
+    frame.scene.buffers.push(Block { file: "", size: bytes.len(), usage })
+    frame.buffers.push(move bytes)
+    frame.buffers.len() - 1
+}
+
+/// The game's words for a sampler in WebGPU's. Mips are never blended by a "none" or "point" filter.
+priv fn filter_word(word: str) -> str { if word == "linear" { "linear" } else { "nearest" } }
+
+priv fn address_word(word: str) -> str fails { UnknownWord } {
+    match word {
+        "wrap" => "repeat"
+        "clamp" => "clamp-to-edge"
+        "mirror" => "mirror-repeat"
+        _ => fail UnknownWord { word: "address $word" }
+    }
+}
+
+priv fn sampler_state(sampler: shade.EffectSampler) -> SamplerState fails { UnknownWord } {
+    if sampler.mag == "anisotropic" || sampler.min == "anisotropic" || sampler.mip == "anisotropic" { fail UnknownWord { word: "anisotropic" } }
+    let white = sampler.name == "ShadowMap" || sampler.name == "LightIndexMap"
+    SamplerState {
+        label: sampler.name.clone(), address: [address_word(sampler.u)?, address_word(sampler.v)?, "repeat"]
+        mag: filter_word(sampler.mag), min: filter_word(sampler.min), mip: filter_word(sampler.mip)
+        lod_min: sampler.least_level.to_f32(), lod_max: sampler.greatest_level.to_f32(), anisotropy: 1, compare: ""
+        border: if white { "OpaqueWhite" } else { "TransparentBlack" }
+    }
+}
+
+priv fn smooth(state: SamplerState) -> bool { state.mag == "linear" || state.min == "linear" || state.mip == "linear" }
+
+const FRAME_BYTES: u64 = 416
+
+priv fn slot(binding: u32, visibility: u64, kind: str, size: u64) -> Slot {
+    Slot { binding, visibility, kind: kind.clone(), dynamic: kind == "uniform", size, dimension: "", detail: "" }
+}
+
+const TABLE_BINDING: u32 = 28
+const HEIGHTS_BINDING: u32 = 29
+const BASES_BINDING: u32 = 30
+
+/// The frame for each stage, the blocks' rows, the batch's table, its heights and where they start.
+priv fn constant_slots() -> Vec<Slot> {
+    [
+        slot(shade.binding_of(0, .Vertex), wgpu.ShaderStage.VERTEX, "uniform", FRAME_BYTES), slot(shade.binding_of(0, .Pixel), wgpu.ShaderStage.FRAGMENT, "uniform", FRAME_BYTES)
+        slot(shade.binding_of(1, .Vertex), wgpu.ShaderStage.VERTEX, "read-only-storage", BLOCK_BYTES), slot(TABLE_BINDING, wgpu.ShaderStage.VERTEX | wgpu.ShaderStage.FRAGMENT, "uniform", TABLE_BYTES)
+        slot(HEIGHTS_BINDING, wgpu.ShaderStage.VERTEX, "read-only-storage", 4), slot(BASES_BINDING, wgpu.ShaderStage.VERTEX, "read-only-storage", 4)
+    ]
+}
+
+priv fn constant_entries(constants: u64, heights: u64, bases: u64, frame: Frame) -> Vec<Entry> {
+    [
+        Entry { binding: 0, kind: "buffer", at: constants, offset: 0, size: FRAME_BYTES }, Entry { binding: 1, kind: "buffer", at: constants, offset: 0, size: FRAME_BYTES }
+        Entry { binding: 2, kind: "buffer", at: constants, offset: 0, size: frame.buffers[constants].len() }, Entry { binding: TABLE_BINDING, kind: "buffer", at: constants, offset: 0, size: TABLE_BYTES }
+        Entry { binding: HEIGHTS_BINDING, kind: "buffer", at: heights, offset: 0, size: frame.buffers[heights].len() }, Entry { binding: BASES_BINDING, kind: "buffer", at: bases, offset: 0, size: frame.buffers[bases].len() }
+    ]
+}
+
+priv fn texture_slot(binding: u32, smooth: bool) -> Slot { Slot { dimension: "2d", detail: if smooth { "float" } else { "unfilterable-float" }, ..slot(binding, wgpu.ShaderStage.FRAGMENT, "texture", 0) } }
+priv fn sampler_slot(binding: u32, smooth: bool) -> Slot { Slot { detail: if smooth { "filtering" } else { "non-filtering" }, ..slot(binding, wgpu.ShaderStage.FRAGMENT, "sampler", 0) } }
+
+priv fn untouched() -> Stencil { Stencil { compare: "always", fail: "keep", depth_fail: "keep", pass: "keep" } }
+
+priv fn terrain_pipeline(layout: Vec<Vec<Slot>>) -> Pipeline {
+    Pipeline {
+        label: "gfx/FX/$TERRAIN_SHADER:$TERRAIN_TECHNIQUE", layout: layout.clone(), vertex_module: 0, vertex_entry: "main"
+        buffers: [VertexBuffer { stride: 8, step: "vertex", attributes: [Attribute { format: "sint16x4", offset: 0, location: 0 }] }]
+        fragment_module: 1, fragment_entry: "main", targets: [PipelineTarget { format: SCENE_FORMAT.clone(), mask: 15, blend: [] }]
+        topology: "triangle-list", strip: "", front_face: "ccw", cull: "back", polygon: "fill", unclipped_depth: false, conservative: false
+        depth: [Depth { format: DEPTH_FORMAT.clone(), write: true, compare: "less-equal", front: untouched(), back: untouched(), read_mask: 0, write_mask: 0, bias: 0, bias_slope: 0.0, bias_clamp: 0.0 }]
+        samples: 1, sample_mask: wgpu.EVERY_SAMPLE, alpha_to_coverage: false, constants: 0
+    }
+}
+
+priv fn copy_pipeline(layout: Vec<Slot>) -> Pipeline {
+    Pipeline {
+        label: "post copy", layout: [layout.clone()], vertex_module: 2, vertex_entry: "vertex_main", buffers: [], fragment_module: 2, fragment_entry: "copy_main"
+        targets: [PipelineTarget { format: OUTPUT_FORMAT.clone(), mask: 15, blend: [] }], cull: "none", depth: [], ..terrain_pipeline([])
+    }
+}
+
+const SCENE_FORMAT: str = "rgba16float"
+const DEPTH_FORMAT: str = "depth24plus-stencil8"
+const OUTPUT_FORMAT: str = "rgba8unorm"
+const SCENE_VIEW: u64 = 0
+const DEPTH_VIEW: u64 = 1
+const OUTPUT_VIEW: u64 = 2
+
+priv fn clear_to(view: u64) -> ColorTarget { ColorTarget { view, load: "clear", clear: [0.0, 0.0, 0.0, 1.0], store: "store", samples: 1 } }
+
+priv fn draw_batches(batches: Vec<Batch>, tables: Vec<u32>, groups: Vec<u64>) -> Vec<Command> {
+    let commands = [Command { kind: "pipeline" }, Command { kind: "blend", color: [1.0, 1.0, 1.0, 1.0] }, Command { kind: "vertex", size: 33_800 }, Command { kind: "pipeline" }]
+    for i in 0..batches.len() {
+        commands.push(Command { kind: "group", at: groups[i], offsets: [0, 0, tables[i]] })
+        if i == 0 {
+            commands.push(Command { kind: "group", slot: 1, at: 1 })
+            commands.push(Command { kind: "group", slot: 2, at: 2 })
+            commands.push(Command { kind: "index", at: 1, size: 49_152, format: "uint16" })
+        }
+        commands.push(Command { kind: "draw_indexed", count: 24_576, instances: batches[i].blocks.len().to_u32() })
+    }
+    commands
+}
+
+/// Water stands at this height in `gfx/FX/constants.fxh`.
+const WATER: f32 = 9.5
+
+@derive(Copy)
+pub struct CopiesUnported { count: u64 }
+
+/// What a camera shows of the ground.
+priv struct Land {
+    ground: Ground
+    constants: Vec<u8>
+}
+
+priv fn land(shot: Shot, game: str) -> Land needs { CMath, std.sys.Fs } fails { std.sys.IoError, std.Malformed, NoDefine, BadFile, CopiesUnported } {
+    let copies = copies(shot.camera, shot.size, shot.map)
+    if copies.len() > 1 { fail CopiesUnported { count: copies.len() } }
+    let blocks = cover(shot.camera, shot.size, shot.map, copies[0])
+    let heightmap = Bitmap.decode(std.sys.Fs.read(std.path.join(game, "map/heightmap.bmp"))?)?
+    let coarsest = blocks[blocks.len() - 1].step
+    Land { ground: ground(heightmap, Coast.of(heightmap, WATER, coarsest), blocks), constants: frame_constants(shot, Defines.load(game)?)? }
+}
+
+/// A frame with its three targets and the grid every block shares, and nothing else yet.
+priv fn bare_frame(size: [u32; 2], move modules: Vec<ShaderText>) -> Frame {
+    let scene = Scene { passes: [], pipelines: [], groups: [], samplers: [], views: [], textures: [], buffers: [], modules: ["terrain vertex", "terrain pixel", "post copy"] }
+    let frame = Frame { scene, buffers: [], textures: [], modules }
+    frame.add_target(size, SCENE_FORMAT)
+    frame.add_target(size, DEPTH_FORMAT)
+    frame.add_target(size, OUTPUT_FORMAT)
+    let _ = frame.add_buffer(grid_positions(), wgpu.BufferUsage.VERTEX)
+    let _ = frame.add_buffer(grid_indices(), wgpu.BufferUsage.INDEX)
+    frame
+}
+
+priv fn world_pass(size: [u32; 2], move commands: Vec<Command>) -> Pass {
+    Pass {
+        label: "map world", size: [size[0], size[1]], color: [clear_to(SCENE_VIEW)], commands
+        depth: [DepthTarget { view: DEPTH_VIEW, depth_load: "clear", depth_clear: 1.0, depth_store: "store", stencil_load: "clear", stencil_clear: 0, stencil_store: "store" }]
+    }
+}
+
+/// The frame the way the viewer draws it: one call for all blocks whose heights share a buffer.
+pub fn own_frame(shot: Shot, game: str, move borrowed: Borrowed) -> Frame needs { CMath, std.sys.Fs } fails { shade.ShaderFault, std.sys.IoError, std.Malformed, NoDefine, BadFile, NotFound, UnknownWord, CopiesUnported } {
+    let Borrowed { snow_and_mud, vertex, pixel } = borrowed
+    let Land { ground, constants } = land(shot, game)?
+    let Ground { stream, rims, bases, batches } = ground
+    let (constants, tables) = terrain_constants(constants, batches)
+    let frame = bare_frame(shot.size, [.Wgsl(move vertex), .Wgsl(move pixel), .Wgsl(COPY_TEXT.clone())])
+    let constants = frame.add_buffer(move constants, wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.STORAGE)
+    let first = frame.add_buffer(if batches[0].rims { rims.clone() } else { stream.clone() }, wgpu.BufferUsage.STORAGE)
+    let bases = frame.add_buffer(move bases, wgpu.BufferUsage.STORAGE)
+    let slots = constant_slots()
+    frame.scene.groups.push(Group { layout: slots.clone(), entries: constant_entries(constants, first, bases, frame) })
+    let layout: Vec<Vec<Slot>> = [slots.clone()]
+    layout.append_move(terrain_bindings(mut frame, game, snow_and_mud)?)
+    let groups: Vec<u64> = [0]
+    if batches.len() > 1 {
+        let second = frame.add_buffer(if batches[1].rims { move rims } else { move stream }, wgpu.BufferUsage.STORAGE)
+        frame.scene.groups.push(Group { layout: slots, entries: constant_entries(constants, second, bases, frame) })
+        groups.push(3)
+    }
+    frame.scene.pipelines.push(terrain_pipeline(layout))
+    frame.scene.passes.push(world_pass(shot.size, draw_batches(batches, tables, groups)))
+    add_copy(mut frame, shot.size)
+    frame
+}
+
+/// The same picture from Blood's own SPIR-V, which reads one block at a time: a call for each block, with
+/// its constants at an offset and its heights in a vertex buffer. No WGSL and no per-instance rewrite.
+pub fn direct_frame(shot: Shot, game: str, snow_and_mud: Picture, move vertex: Vec<u8>, move pixel: Vec<u8>) -> Frame needs { CMath, std.sys.Fs } fails { shade.ShaderFault, std.sys.IoError, std.Malformed, NoDefine, BadFile, NotFound, UnknownWord, CopiesUnported } {
+    let Land { ground, constants } = land(shot, game)?
+    let (constants, places) = separate_constants(constants, ground.batches)
+    let frame = bare_frame(shot.size, [.Spirv(move vertex), .Spirv(move pixel), .Wgsl(COPY_TEXT.clone())])
+    let constants = frame.add_buffer(move constants, wgpu.BufferUsage.UNIFORM)
+    let Ground { stream, rims, bases, batches } = ground
+    let stream = frame.add_buffer(move stream, wgpu.BufferUsage.VERTEX)
+    let rims = if rims.is_empty() { stream } else { frame.add_buffer(move rims, wgpu.BufferUsage.VERTEX) }
+    let slots: Vec<Slot> = [
+        slot(shade.binding_of(0, .Vertex), wgpu.ShaderStage.VERTEX, "uniform", FRAME_BYTES), slot(shade.binding_of(0, .Pixel), wgpu.ShaderStage.FRAGMENT, "uniform", FRAME_BYTES)
+        slot(shade.binding_of(1, .Vertex), wgpu.ShaderStage.VERTEX, "uniform", BLOCK_BYTES)
+    ]
+    let entries: Vec<Entry> = []
+    for slot in slots { entries.push(Entry { binding: slot.binding, kind: "buffer", at: constants, offset: 0, size: slot.size }) }
+    frame.scene.groups.push(Group { layout: slots.clone(), entries })
+    let layout: Vec<Vec<Slot>> = [slots]
+    layout.append_move(terrain_bindings(mut frame, game, snow_and_mud)?)
+    let heights = VertexBuffer { stride: 4, step: "vertex", attributes: [Attribute { format: "sint16x2", offset: 0, location: 1 }] }
+    let pipeline = terrain_pipeline(layout)
+    pipeline.buffers.push(heights)
+    frame.scene.pipelines.push(pipeline)
+    let commands = [Command { kind: "pipeline" }, Command { kind: "vertex", size: 33_800 }, Command { kind: "group", slot: 1, at: 1 }, Command { kind: "group", slot: 2, at: 2 }, Command { kind: "index", at: 1, size: 49_152, format: "uint16" }].to_vec()
+    let drawn: u64 = 0
+    for batch in batches {
+        for _ in batch.blocks {
+            commands.push(Command { kind: "group", offsets: [0, 0, places[drawn]] })
+            commands.push(Command { kind: "vertex", slot: 1, at: if batch.rims { rims } else { stream }, offset: std.bytes.load_u32_le(bases, drawn * 4).to_u64() * 4, size: CORNERS.to_u64() * 4 })
+            commands.push(Command { kind: "draw_indexed", count: 24_576, instances: 1 })
+            drawn += 1
+        }
+    }
+    frame.scene.passes.push(world_pass(shot.size, move commands))
+    add_copy(mut frame, shot.size)
+    frame
+}
+
+/// Adds the terrain's textures and samplers, slot by slot, and their two groups. Answers how the shader sees them.
+priv fn terrain_bindings(mut frame: Frame, game: str, snow_and_mud: Picture) -> Vec<Vec<Slot>> needs { std.sys.Fs } fails { shade.ShaderFault, std.sys.IoError, std.Malformed, BadFile, NotFound, UnknownWord } {
+    let effect = shade.Effect.load(game, TERRAIN_SHADER)?
+    let (textures, samplers): (Vec<Entry>, Vec<Entry>) = ([], [])
+    let (texture_slots, sampler_slots): (Vec<Slot>, Vec<Slot>) = ([], [])
+    for read in READ_SLOTS {
+        let binding = shade.binding_of(read, .Pixel)
+        let .Some(found) = effect.pixel.samplers.find_index({ sampler => sampler.slot == read }) else { fail UnknownWord { word: "texture slot $read" } }
+        let state = sampler_state(effect.pixel.samplers[found])?
+        texture_slots.push(texture_slot(binding, smooth(state)))
+        sampler_slots.push(sampler_slot(binding, smooth(state)))
+        textures.push(Entry { binding, kind: "view", at: frame.scene.views.len(), offset: 0, size: 0 })
+        samplers.push(Entry { binding, kind: "sampler", at: frame.scene.samplers.len(), offset: 0, size: 0 })
+        frame.scene.samplers.push(move state)
+        frame.add_picture(terrain_picture(game, read, snow_and_mud)?)
+    }
+    frame.scene.groups.push(Group { layout: texture_slots.clone(), entries: textures })
+    frame.scene.groups.push(Group { layout: sampler_slots.clone(), entries: samplers })
+    [move texture_slots, move sampler_slots]
+}
+
+/// The last pass: the scene as it stands, in eight bits.
+priv fn add_copy(mut frame: Frame, size: [u32; 2]) {
+    let layout: Vec<Slot> = [texture_slot(0, true), sampler_slot(1, true)]
+    let clamp = "clamp-to-edge"
+    frame.scene.samplers.push(SamplerState {
+        label: "post linear clamp", address: [clamp.clone(), clamp.clone(), clamp.clone()], mag: "linear", min: "linear", mip: "linear"
+        lod_min: 0.0, lod_max: 32.0, anisotropy: 1, compare: "", border: ""
+    })
+    let sampler = frame.scene.samplers.len() - 1
+    let entries: Vec<Entry> = [Entry { binding: 0, kind: "view", at: SCENE_VIEW, offset: 0, size: 0 }, Entry { binding: 1, kind: "sampler", at: sampler, offset: 0, size: 0 }]
+    frame.scene.groups.push(Group { layout: layout.clone(), entries })
+    frame.scene.pipelines.push(copy_pipeline(layout))
+    let group = frame.scene.groups.len() - 1
+    frame.scene.passes.push(Pass {
+        label: "post copy", size: [size[0], size[1]], color: [clear_to(OUTPUT_VIEW)], depth: []
+        commands: [Command { kind: "pipeline", at: 1 }, Command { kind: "group", at: group }, Command { kind: "draw", count: 3, instances: 1 }]
+    })
+}
