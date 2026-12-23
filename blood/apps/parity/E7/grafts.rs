@@ -42,7 +42,9 @@ impl<M: Memory> Memory for Grafted<'_, M> {
 
 pub struct Graft<'a, M> { pub memory: Grafted<'a, M>, base: usize, state: usize, r: Random, pub orders: Vec<[u64; 4]>,
     /// The country of the player whose order is made up at the moment.
-    actor: u32 }
+    actor: u32,
+    /// The wings of raids.
+    raiding: Vec<usize> }
 
 fn site(base: usize, rva: engine_sites::Rva) -> u64 { engine_sites::at(base, rva).map_or(1, |at| at as u64) }
 fn after(offset: usize) -> usize { engine_sites::after_strength(offset) }
@@ -207,11 +209,12 @@ fn keys() -> Vec<u32> {
     vec![
         AIR_DEFENCE_FACTOR, AIR_AGILITY_FACTOR, AIR_NIGHT_PENALTY, AIR_WEATHER_PENALTY, AIR_STRATEGIC_BOMBER_BOMBING_FACTOR, AIR_ACE_BONUSES_FACTOR, AIR_HOME_DEFENCE_FACTOR, AIR_POWER_PROJECTION_FACTOR,
         AIR_STRATEGIC_BOMBER_DEFENCE_FACTOR, AIR_STRATEGIC_BOMBER_NIGHT_PENALTY, AIR_CARRIER_NIGHT_PENALTY_REDUCTION_FACTOR, ACE_EFFECTIVENESS_FACTOR, AIR_MAXIMUM_SPEED_FACTOR,
+        AIR_RANGE_FACTOR, AIR_FUEL_CONSUMPTION_FACTOR, AIR_ATTACK_FACTOR,
     ]
 }
 
 pub fn graft<'a, M: Memory>(inner: &'a M, base: usize, state: usize, hour: i32, seed: u64, exe: &Classes) -> Graft<'a, M> {
-    let mut g = Graft { memory: Grafted { inner, objects: Vec::new(), changed: BTreeMap::new() }, base, state, r: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), orders: Vec::new(), actor: 0 };
+    let mut g = Graft { memory: Grafted { inner, objects: Vec::new(), changed: BTreeMap::new() }, base, state, r: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), orders: Vec::new(), actor: 0, raiding: Vec::new() };
     let countries = ccountry::Reader::new(inner, base, state).expect("the recorded run has countries");
     let known: Vec<Country> = (1..countries.count()).filter_map(|slot| countries.at(slot).ok().flatten()).collect();
     let mut roots = Vec::new();
@@ -306,6 +309,7 @@ fn building<M: Memory>(g: &mut Graft<'_, M>) -> usize {
     if all.is_empty() { 0 } else { g.r.pick(&all) }
 }
 
+const GROUP: u64 = 66;
 const ARMY: u64 = 70;
 const LEADER: u64 = 71;
 const TEMPLATE: u64 = 72;
@@ -439,6 +443,7 @@ fn figures<M: Memory>(g: &mut Graft<'_, M>, wing: usize) {
     for at in (0..3 * stride).step_by(8) { let value = g.r.raw(); g.i64(data + at, value) }
     for mission in 0..24 { let index = g.r.pick(&[0u8, 1, 2, 0xff]); g.u8(roster + 0x18 + mission, index) }
     g.modifiers(wing + 0x238, &keys());
+    g.raiding.push(wing);
 }
 fn target<M: Memory>(g: &mut Graft<'_, M>, at: usize) {
     match g.r.below(5) {
@@ -532,9 +537,16 @@ fn weather<M: Memory>(g: &mut Graft<'_, M>, areas: &[usize]) {
 
 /// Gives the wings on ships something to burn fuel for.
 fn fuel<M: Memory>(g: &mut Graft<'_, M>, wings: &[cair_wing::Source], areas: &[usize]) {
-    use engine_native_parts::air_mission as mission;
+    use engine_native_parts::{air_mission as mission, ccountry_air_container as container};
     let mut rows = Vec::new();
     let _ = cair_base::walk(g.memory.inner, g.base, g.state, &mut rows);
+    let manager = g.read(g.state + STRATEGIC_AIR_MANAGER);
+    for base in g.read_list(manager + 0xd8, 400) {
+        for container in g.read_list(base + cair_base::COUNTRY_CONTAINERS, 500) {
+            if container == 0 { continue }
+            for at in [container::FUEL_DEMAND_RAW, container::FUEL_ALLOCATED_RAW, container::CAPACITY_RAW] { let value = g.r.raw(); g.i64(container + at, value) }
+        }
+    }
     for wing in wings {
         if !rows.iter().any(|base| base.state.is_none() && base.id == wing.row.air_base) || g.r.one_in(4) { continue }
         let at = wing.pointer + 0x90;
@@ -565,9 +577,16 @@ fn flights<M: Memory>(g: &mut Graft<'_, M>, roots: &[usize], wings: &[cair_wing:
     let mut sent: BTreeMap<usize, BTreeMap<u32, Vec<u64>>> = BTreeMap::new();
     let table = site(g.base, mission::VTABLE_RVA);
     let wanted = keys();
+    let groups: Vec<(u64, usize)> = (1..4u64).map(|i| { let at = g.object(0x40, engine_native::corders_group::VTABLE_RVA); let handle = i << 32 | GROUP; g.u64(at + 8, handle); (handle, at) }).collect();
+    // The game no longer finds the last one.
+    g.registry(GROUP as u32, &groups[..2]);
+    for at in g.raiding.clone() { if !aces.is_empty() && !g.r.one_in(3) { let ace = g.r.pick(aces); g.u64(at + 0x2e8, ace) } }
     for _ in 0..90 {
         let wing = g.r.pick(wings);
         let at = wing.pointer;
+        let (own, foreign, lost, learnt, theatre, group, vetoed) =
+            (g.r.below(5000) as u32, g.r.pick(wings).row.owner, g.r.below(90) as u32, g.r.raw(), g.r.next(), if g.r.one_in(4) { 0 } else { g.r.pick(&groups).1 as u64 }, u8::from(g.r.one_in(8)));
+        g.u32(at + 0x80, own); g.u32(at + after(0x9c8), foreign); g.u32(at + 0x84, lost); g.i64(at + 0x218, learnt); g.u64(at + 0x40, theatre); g.u64(at + after(0x9b8), group); g.u8(at + 0x79, vetoed);
         if !aces.is_empty() && g.r.one_in(2) { let ace = g.r.pick(aces); g.u64(at + 0x2e8, ace) }
         if !raids.is_empty() && g.r.one_in(2) { let raid = g.r.pick(raids); g.u64(at + after(0xa2c), raid) }
         let handle = (0x7000 + g.r.below(7) as u64) << 32 | BASE;
