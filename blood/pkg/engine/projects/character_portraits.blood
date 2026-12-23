@@ -1,8 +1,18 @@
+/// The places of the program that change which portraits a character has.
 namespace engine.projects
 
 @derive(Copy)
 pub struct CharacterPortraits {}
 
-pub fn CharacterPortraits.mutations() -> [MutationSite; 6] { sys.missing() }
-
 pub struct MutationSite { pub name: str, pub rva: exe.Rva }
+
+pub fn CharacterPortraits.mutations() -> [MutationSite; 6] {
+    [
+        MutationSite { name: "assign_entry", rva: exe.Rva { at: 0x143aa50 } }
+        MutationSite { name: "copy_holder", rva: exe.Rva { at: 0x10238a0 } }
+        MutationSite { name: "construct", rva: exe.Rva { at: 0x1439f20 } }
+        MutationSite { name: "copy_construct", rva: exe.Rva { at: 0x345070 } }
+        MutationSite { name: "destroy", rva: exe.Rva { at: 0x1439f50 } }
+        MutationSite { name: "insert_range", rva: exe.Rva { at: 0x3bdd40 } }
+    ]
+}

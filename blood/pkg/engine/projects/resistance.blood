@@ -1,12 +1,268 @@
+/// The resistance and the compliance of a state, `CResistance`, which lies in the state itself.
 namespace engine.projects
 
+@derive(Copy)
+pub struct Resistance {}
+
+priv const RESISTANCE_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29faa20 }
+priv const RESISTANCE_TABLE: engine.memory.Field<Resistance, u64> = engine.memory.Field { offset: 0 }
+priv const RESISTANCE_STATE: engine.memory.Field<Resistance, u64> = engine.memory.Field { offset: 0x8 }
+priv const RESISTANCE_LEVEL: engine.memory.Field<Resistance, i64> = engine.memory.Field { offset: 0x10 }
+priv const RESISTANCE_SPEED: engine.memory.Field<Resistance, i64> = engine.memory.Field { offset: 0x18 }
+/// What the level goes towards, as long as nobody resists yet.
+priv const RESISTANCE_STORED_TARGET: engine.memory.Field<Resistance, i64> = engine.memory.Field { offset: 0x28 }
+/// The state that resistance comes over from, and how much.
+priv const RESISTANCE_FLOW_FROM: engine.memory.Field<Resistance, u64> = engine.memory.Field { offset: 0x30 }
+priv const RESISTANCE_FLOW: engine.memory.Field<Resistance, i64> = engine.memory.Field { offset: 0x38 }
+priv const RESISTANCE_COMPLIANCE: engine.memory.Field<Resistance, i64> = engine.memory.Field { offset: 0x40 }
+priv const RESISTANCE_COMPLIANCE_SPEED: engine.memory.Field<Resistance, i64> = engine.memory.Field { offset: 0x48 }
+/// The country that the people of the state hold to.
+priv const RESISTANCE_COUNTRY: engine.memory.Field<Resistance, u32> = engine.memory.Field { offset: 0x50 }
+priv const COMPLIANCE_EFFECT: engine.memory.Field<Resistance, Effect> = engine.memory.Field { offset: 0x58 }
+priv const RESISTANCE_EFFECT: engine.memory.Field<Resistance, Effect> = engine.memory.Field { offset: 0x118 }
+priv const RESISTANCE_ACTIVE: engine.memory.Field<Resistance, u8> = engine.memory.Field { offset: 0x208 }
+priv const RESISTANCE_DEFINITIONS: engine.memory.Field<Resistance, engine.memory.List> = engine.memory.Field { offset: 0x210 }
+priv const COMPLIANCE_DEFINITIONS: engine.memory.Field<Resistance, engine.memory.List> = engine.memory.Field { offset: 0x228 }
+priv const RESISTANCE_ADDED: engine.memory.Field<Resistance, engine.memory.List> = engine.memory.Field { offset: 0x258 }
+priv const RESISTANCE_GAIN_RATIO: engine.memory.Field<Resistance, i64> = engine.memory.Field { offset: 0x2d0 }
+
 @derive(Copy, Eq)
-pub struct ResistanceRow {
-    pub state: u32
-    pub country: u32
-    pub level: i64
-    pub speed: i64
-    pub compliance: i64
-    pub compliance_speed: i64
-    pub active: u8
+pub struct ResistanceRow { pub state: u32, pub country: u32, pub level: i64, pub speed: i64, pub compliance: i64, pub compliance_speed: i64, pub active: u8 }
+
+/// Reads the resistance of a state, once both are seen to be what they should.
+pub fn Resistance.read(source: engine.world.StateSource) -> ResistanceRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let state_table = site(engine.world.State.VTABLE_RVA, NO_MODULE)?
+    let resistance_table = site(RESISTANCE_VTABLE_RVA, NO_MODULE)?
+    let state = object<engine.world.State>(source.pointer)
+    if engine.memory.read<u64>(source.pointer) != .Some(state_table) { return refused("resistance state vtable mismatch or unreadable")? }
+    if state.expect(engine.world.State.ID, "resistance state id unreadable")? != source.id { return refused("resistance state id differs from slot")? }
+    let own = resistance_of(source.pointer)
+    let header: [u8; 32] = [0; 32]
+    if !engine.memory.read_bytes(own.address, mut header) { return refused("resistance header unreadable")? }
+    if std.bytes.load_u64_le(header, RESISTANCE_TABLE.offset) != resistance_table { return refused("resistance vtable mismatch")? }
+    if std.bytes.load_u64_le(header, RESISTANCE_STATE.offset) != source.pointer { return refused("resistance state backlink mismatch")? }
+    let unreadable = "resistance compliance or country unreadable"
+    let compliance = own.expect(RESISTANCE_COMPLIANCE, unreadable)?
+    let compliance_speed = own.expect(RESISTANCE_COMPLIANCE_SPEED, unreadable)?
+    let country = own.expect(RESISTANCE_COUNTRY, unreadable)?
+    let active = own.expect(RESISTANCE_ACTIVE, "resistance active byte unreadable")?
+    ResistanceRow { state: source.id, country, level: std.bytes.load_i64_le(header, RESISTANCE_LEVEL.offset), speed: std.bytes.load_i64_le(header, RESISTANCE_SPEED.offset), compliance, compliance_speed, active }
+}
+
+priv fn resistance_of(state: u64) -> engine.memory.Object<Resistance> { object(object<engine.world.State>(state).address_of(engine.world.State.RESISTANCE)) }
+
+/// The country with this number, or the reserved one for a number that means nobody.
+priv fn country_or_reserved(countries: engine.country.CountryReader, raw: u32) -> engine.memory.Country needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if raw == 0 || countries.link(raw)?.is_none() { countries.reserved()? } else { countries.resolve(raw)? }
+}
+
+/// What the map shows of the resistance in a state: `markers` names the definitions that are in force. `receivers` are the
+/// objects whose changes change them: the country that controls the state, the one that is occupied, the first one's
+/// occupation, and the country that this occupation is about.
+@derive(Eq)
+pub struct ResistanceMapIconsInputs { pub markers: Option<game.values.occupation.Markers>, pub controller: u32, pub receivers: [u64; 4] }
+
+@derive(Copy)
+pub struct ResistanceMapIcons {}
+
+/// In a `CCountryOccupationData`.
+priv const CORE_RESISTANCE_DEFINITIONS: engine.memory.Field<CountryOccupationData, engine.memory.List> = engine.memory.Field { offset: 0x58 }
+priv const CORE_COMPLIANCE_DEFINITIONS: engine.memory.Field<CountryOccupationData, engine.memory.List> = engine.memory.Field { offset: 0x70 }
+@derive(Copy)
+priv struct OccupationDefinition {}
+priv const DEFINITION_TABLE_RVA: exe.Rva = exe.Rva { at: 0x2a35550 }
+priv const DEFINITION_NAME: engine.memory.Field<OccupationDefinition, engine.memory.Text> = engine.memory.Field { offset: 0x10 }
+
+/// `row` is what `Resistance.read` says of the state.
+pub fn ResistanceMapIcons.read_inputs(game_state: u64, source: engine.world.StateSource, row: ResistanceRow) -> ResistanceMapIconsInputs needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if row.country.to_i32() <= 0 { return ResistanceMapIconsInputs { markers: .None, controller: 0, receivers: [0; 4] } }
+    if source.pointer == 0 { return refused("occupation map pointer invalid or overflow")? }
+    let own = resistance_of(source.pointer)
+    let controller = object<engine.world.State>(source.pointer).expect(engine.world.State.CONTROLLER, "occupation map controller unreadable")?
+    let countries = engine.country.CountryReader.new(game_state)?
+    let controlling = country_or_reserved(countries, controller)?
+    let occupied = country_or_reserved(countries, row.country)?
+    let holder = occupation_status(controlling.pointer)?
+    let entry = engine.memory.HashTable.find(object<CountryOccupationStatus>(holder).address_of(STATUS_COUNTRIES), countries.link(row.country)? ?? 0)?
+    let data: u64 = 0
+    if entry is .Some(found) {
+        let _ = check_data(holder, found, countries)?
+        data = found.value
+    }
+    let markers = game.values.occupation.Markers { stored_target: .None, core_country: .None, resistance: [], compliance: [] }
+    if row.level == 0 && row.compliance <= 0 { markers.stored_target = .Some(own.expect(RESISTANCE_STORED_TARGET, "occupation map stored target unreadable")?) }
+    push_definitions(own.address_of(RESISTANCE_DEFINITIONS), mut markers.resistance)?
+    if data != 0 { push_definitions(object<CountryOccupationData>(data).address_of(CORE_RESISTANCE_DEFINITIONS), mut markers.resistance)? }
+    push_definitions(own.address_of(COMPLIANCE_DEFINITIONS), mut markers.compliance)?
+    if data != 0 { push_definitions(object<CountryOccupationData>(data).address_of(CORE_COMPLIANCE_DEFINITIONS), mut markers.compliance)? }
+    let kept: u64 = 0
+    if data != 0 {
+        kept = object<CountryOccupationData>(data).expect(DATA_OCCUPIED_COUNTRY, "occupation map core scope pointer unreadable")?
+        let other = "occupation map core scope country identity mismatch"
+        if kept == 0 || engine.memory.read<u64>(kept) != .Some(site(engine.country.Country.VTABLE_RVA, other)?) { return refused(other)? }
+        markers.core_country = .Some(object<engine.country.Country>(kept).expect(engine.country.Country.ID, "occupation map core scope country id unreadable")?)
+    }
+    ResistanceMapIconsInputs { markers: .Some(move markers), controller, receivers: [controlling.pointer, occupied.pointer, holder, kept] }
+}
+
+/// Pushes the names of the definitions in the list at an address.
+priv fn push_definitions(address: u64, mut names: Vec<Vec<u8>>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = need(engine.memory.List.read(address, 8), "occupation map active-definition list unreadable or invalid")?
+    list.pointers("occupation map definition pointer unreadable") { _, definition =>
+        let other = "occupation map definition identity mismatch"
+        if definition == 0 || engine.memory.read<u64>(definition) != .Some(site(DEFINITION_TABLE_RVA, other)?) { return refused(other)? }
+        names.push(text_at(object<OccupationDefinition>(definition).address_of(DEFINITION_NAME))?)
+    }?
+}
+
+/// The modifiers that resistance or compliance puts on a state.
+@derive(Copy)
+priv struct Effect {}
+/// The list of the modifiers, and from there: how many other lists it was added up from, and how many texts of its own the
+/// game shows with it.
+priv const EFFECT_LIST: engine.memory.Field<Effect, engine.world.ModifierAccumulator> = engine.memory.Field { offset: 0x10 }
+priv const EFFECT_SOURCES_AT: u64 = 0x24
+priv const EFFECT_TOOLTIPS_AT: u64 = 0x78
+
+/// Something that adds to the target of resistance, with the name that the game shows for it.
+@derive(Eq)
+pub struct ResistanceAdded { pub value: i64, pub controller: i32, pub occupied: i32, pub localisation: Vec<u8> }
+@derive(Copy)
+priv struct Added {}
+priv const ADDED_STRIDE: u64 = 0x48
+priv const ADDED_VALUE: engine.memory.Field<Added, i64> = engine.memory.Field { offset: 0x10 }
+priv const ADDED_CONTROLLER: engine.memory.Field<Added, i32> = engine.memory.Field { offset: 0x1c }
+priv const ADDED_OCCUPIED: engine.memory.Field<Added, i32> = engine.memory.Field { offset: 0x20 }
+priv const ADDED_NAME: engine.memory.Field<Added, engine.memory.Text> = engine.memory.Field { offset: 0x28 }
+
+/// In a country's diplomacy.
+priv const EXILE_HOST: engine.memory.Field<engine.parts.DiplomacyStatus, i32> = engine.memory.Field { offset: 0x1f0 }
+priv const LEGITIMACY: engine.memory.Field<engine.parts.DiplomacyStatus, i64> = engine.memory.Field { offset: 0x1f8 }
+
+/// What the game's tooltip of a state's resistance is made of. `sources` are the lists of modifiers that count for it: those
+/// of the controlling country, of the state, of the relation between both countries, and of the occupied country.
+/// `receivers` are the objects whose changes change it: the state, both countries, the occupied one's diplomacy, the
+/// relation, the state's modifiers for each country, and the diplomacy of the host of its exiles. 0 is none. `effects` and
+/// `effect_extras` hold resistance first, then compliance.
+@derive(Eq)
+pub struct ResistanceHoverInputs {
+    pub resistance: ResistanceRow
+    pub controller: u32
+    pub exile_host: i32
+    pub legitimacy: i64
+    pub flow_from: u32
+    pub flow: i64
+    pub gain_ratio: i64
+    pub added: Vec<ResistanceAdded>
+    pub sources: [u64; 4]
+    pub receivers: [u64; 7]
+    pub effects: [Vec<(u32, i64)>; 2]
+    pub effect_extras: [game.values.occupation.EffectExtra; 2]
+}
+
+@derive(Copy)
+pub struct ResistanceHover {}
+
+priv const NO_HOVER_FIELD: str = "occupation hover field unreadable"
+/// A field of an object that must be there.
+priv fn hover<Of, T: engine.memory.Raw>(owner: engine.memory.Object<Of>, field: engine.memory.Field<Of, T>) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if owner.address == 0 { return refused("occupation hover pointer invalid or overflow")? }
+    owner.expect(field, NO_HOVER_FIELD)?
+}
+
+pub fn ResistanceHover.read_inputs(game_state: u64, source: engine.world.StateSource) -> ResistanceHoverInputs needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let row = Resistance.read(source)?
+    let nothing = game.values.occupation.EffectExtra { child_sources: 0, custom_tooltips: 0 }
+    let result = ResistanceHoverInputs { resistance: row, controller: 0, exile_host: 0, legitimacy: 0, flow_from: 0, flow: 0, gain_ratio: 0, added: [], sources: [0; 4], receivers: [source.pointer, 0, 0, 0, 0, 0, 0], effects: [[], []], effect_extras: [nothing, nothing] }
+    if row.active == 0 && row.country.to_i32() <= 0 { return result }
+    let state = object<engine.world.State>(source.pointer)
+    let own = resistance_of(source.pointer)
+    result.controller = hover(state, engine.world.State.CONTROLLER)?
+    let countries = engine.country.CountryReader.new(game_state)?
+    let controller = country_or_reserved(countries, result.controller)?
+    let occupied = country_or_reserved(countries, row.country)?
+    let other = "occupation hover diplomacy identity mismatch"
+    let diplomacy = hover_diplomacy(controller.pointer, other)?
+    let occupied_diplomacy = hover_diplomacy(occupied.pointer, other)?
+    result.exile_host = hover(occupied_diplomacy, EXILE_HOST)?
+    result.legitimacy = hover(occupied_diplomacy, LEGITIMACY)?
+    let host_diplomacy: u64 = 0
+    if result.exile_host > 0 { host_diplomacy = hover_diplomacy(country_or_reserved(countries, result.exile_host.to_u32())?.pointer, "occupation exile host diplomacy identity mismatch")?.address }
+    result.flow = hover(own, RESISTANCE_FLOW)?
+    result.gain_ratio = hover(own, RESISTANCE_GAIN_RATIO)?
+    if result.flow > 0 {
+        let from_state = hover(own, RESISTANCE_FLOW_FROM)?
+        if from_state != 0 {
+            let unlike = "occupation resistance flow state identity mismatch"
+            if engine.memory.read<u64>(from_state) != .Some(site(engine.world.State.VTABLE_RVA, unlike)?) { return refused(unlike)? }
+            result.flow_from = hover(object<engine.world.State>(from_state), engine.world.State.ID)?
+        }
+    }
+    push_added(own, mut result.added)?
+    let relation = hover_relation(diplomacy, row.country, countries)?
+    let modifiers = engine.parts.Country.MODIFIER_ACCUMULATOR
+    result.receivers = [source.pointer, controller.pointer, occupied.pointer, occupied_diplomacy.address, relation, state.address_of(engine.world.State.COUNTRY_MODIFIERS), host_diplomacy]
+    result.sources = [
+        object<engine.parts.Country>(controller.pointer).address_of(modifiers)
+        engine.world.State.country_modifier_accumulator(game_state, source.pointer, result.controller)?
+        if relation == 0 { 0 } else { object<engine.country.RelationStatus>(relation).address_of(engine.country.RelationStatus.MODIFIER_ACCUMULATOR) }
+        object<engine.parts.Country>(occupied.pointer).address_of(modifiers)
+    ]
+    let (resistance_effect, resistance_extra) = read_effect(own.part(RESISTANCE_EFFECT))?
+    let (compliance_effect, compliance_extra) = read_effect(own.part(COMPLIANCE_EFFECT))?
+    result.effects = [move resistance_effect, move compliance_effect]
+    result.effect_extras = [resistance_extra, compliance_extra]
+    result
+}
+
+/// The diplomacy of the country at `country`, which must name that country as its own.
+priv fn hover_diplomacy(country: u64, other: str) -> engine.memory.Object<engine.parts.DiplomacyStatus> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let diplomacy = object<engine.parts.DiplomacyStatus>(hover(object<engine.country.Country>(country), engine.country.Country.DIPLOMACY_STATUS)?)
+    if engine.memory.read<u64>(diplomacy.address) != .Some(site(engine.parts.DiplomacyStatus.VTABLE_RVA, other)?) { return refused(other)? }
+    if hover(diplomacy, engine.parts.DiplomacyStatus.COUNTRY)? != country { return refused(other)? }
+    diplomacy
+}
+
+priv fn push_added(own: engine.memory.Object<Resistance>, mut rows: Vec<ResistanceAdded>) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let list = need(own.list(RESISTANCE_ADDED, ADDED_STRIDE), "added resistance targets header unreadable")?
+    for i in 0..list.count {
+        let entry = object<Added>(list.data + i.to_u64() * ADDED_STRIDE)
+        let value = hover(entry, ADDED_VALUE)?
+        let controller = hover(entry, ADDED_CONTROLLER)?
+        let occupied = hover(entry, ADDED_OCCUPIED)?
+        rows.push(ResistanceAdded { value, controller, occupied, localisation: text_at(entry.address_of(ADDED_NAME))? })
+    }
+}
+
+/// The relation of the controlling country to the occupied one, 0 when they have none.
+priv fn hover_relation(diplomacy: engine.memory.Object<engine.parts.DiplomacyStatus>, occupied: u32, countries: engine.country.CountryReader) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let relations = need(diplomacy.list(engine.parts.DiplomacyStatus.RELATIONS, 8), "occupation hover relation matrix unreadable")?
+    let slot = countries.link(occupied)? ?? 0
+    let missing = "occupation hover relation slot unreadable"
+    let pointer = need(engine.memory.read<u64>(need(relations.element(slot, 8), missing)?), missing)?
+    if pointer == 0 { return 0 }
+    let relation = object<engine.country.RelationStatus>(pointer)
+    let other = "occupation relation identity mismatch"
+    if engine.memory.read<u64>(pointer) != .Some(site(engine.country.RelationStatus.VTABLE_RVA, other)?) { return refused(other)? }
+    if hover(relation, engine.country.RelationStatus.DIPLOMACY_STATUS)? != diplomacy.address { return refused(other)? }
+    if (countries.link(hover(relation, engine.country.RelationStatus.TARGET_COUNTRY)?)? ?? 0) != slot { return refused("occupation relation target mismatch")? }
+    pointer
+}
+
+/// The modifiers that count, with what they come to.
+priv fn read_effect(effect: engine.memory.Object<Effect>) -> (Vec<(u32, i64)>, game.values.occupation.EffectExtra) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = effect.address_of(EFFECT_LIST)
+    let sources = need(engine.memory.read<i32>(list.wrapping_add(EFFECT_SOURCES_AT)), NO_HOVER_FIELD)?
+    if sources < 0 { return refused("occupation effect child count invalid")? }
+    let tooltips = need(engine.memory.read<i32>(list.wrapping_add(EFFECT_TOOLTIPS_AT)), NO_HOVER_FIELD)?
+    if tooltips < 0 { return refused("occupation effect custom tooltip count invalid")? }
+    let raw: Vec<(u32, i64)> = []
+    engine.world.ModifierAccumulator.entries_at(list) { key, value => raw.push((key, value)) }?
+    let effects: Vec<(u32, i64)> = []
+    let definitions = engine.world.DefinitionMemo.try_with_capacity(raw.len())
+    for (key, value) in raw {
+        let (counted, flags) = engine.world.ModifierDefinition.effective_observed_memo(key, value, definitions)?
+        if flags.is_some() { effects.push((key, counted)) }
+    }
+    (move effects, game.values.occupation.EffectExtra { child_sources: sources.to_u32(), custom_tooltips: tooltips.to_u32() })
 }

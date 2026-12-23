@@ -1,12 +1,18 @@
+/// The facilities for special projects, `NProject::CProgram`: which project each works on, and with whom.
 namespace engine.projects
 
 @derive(Copy)
 pub struct Program {}
 
-@derive(Eq)
-pub struct NameWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64, pub required_candidates: u64 }
+priv const NO_PROGRAM: str = "program pointer unreadable or null"
 
-@derive(Eq)
+/// A place for a scientist and how long he has to stay. All of it is 0 in a place that is free.
+@derive(Copy, Eq)
+pub struct ProgramAssignment { pub scientist: u64, pub target: i32, pub current: i32, pub timed: u8 }
+
+/// `building` lies in the names, `assignments` and `details` in the lists of those. Either is missing when some of it could
+/// not be read.
+@derive(Copy, Eq)
 pub struct ProgramRow {
     pub id: u32
     pub owner: u32
@@ -14,16 +20,111 @@ pub struct ProgramRow {
     pub active_project: Option<u32>
     pub scientist: u64
     pub unread_rewards: i32
-    pub building_start: u64
-    pub building_len: u64
-    pub assignments_start: u64
-    pub assignments_count: u32
-    pub assignments_known: bool
-    pub details_start: u64
-    pub details_count: u32
-    pub details_known: bool
+    pub building: engine.memory.Span
+    pub assignments: Option<engine.memory.Span>
+    pub details: Option<engine.memory.Span>
 }
 
-pub fn Program.count(game_state: u64) -> NameWalk needs { engine.memory.Game } { sys.missing() }
-pub fn Program.walk(game_state: u64, mut candidates: Vec<u64>, mut output: Vec<ProgramRow>, mut names: Vec<u8>) -> NameWalk needs { engine.memory.Game } { sys.missing() }
-pub fn ProgramRow.key(row: ProgramRow) -> u64 { sys.missing() }
+pub struct Programs { pub rows: Vec<ProgramRow>, pub names: Vec<u8>, pub assignments: Vec<ProgramAssignment>, pub details: Vec<ProgramDetailsOperand> }
+pub fn Programs.new() -> Programs { Programs { rows: [], names: [], assignments: [], details: [] } }
+pub fn Programs.clear(mut programs: Programs) {
+    programs.rows.clear()
+    programs.names.clear()
+    programs.assignments.clear()
+    programs.details.clear()
+}
+
+/// Reads the facilities of all countries in the order of their numbers.
+pub fn Program.walk(game_state: u64, mut output: Programs) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let found: Vec<u64> = []
+    let is_any = false
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        is_any = true
+        let list = engine.equipment.ProgramStatus.programs(engine.equipment.ProgramStatus.from_country(country, countries)?)?
+        for i in 0..list.count { found.push(target(list.data + i.to_u64() * 8, NO_PROGRAM)?) }
+    }
+    if !is_any { return refused("program country roster contains no countries")? }
+    // A facility can stand in more than one list.
+    found.sort()
+    let rows: Vec<ProgramRow> = []
+    for i in 0..found.len() { if i == 0 || found[i] != found[i - 1] { rows.push(read_program(found[i], game_state, countries, mut output)?) } }
+    rows.sort_by { a, b => a.id.cmp(b.id) }
+    for i in 1..rows.len() { if rows[i - 1].id == rows[i].id { return refused("different program objects share an id")? } }
+    output.rows.append_move(move rows)
+}
+
+priv fn read_program(pointer: u64, game_state: u64, countries: engine.country.CountryReader, mut output: Programs) -> ProgramRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let row = read_program_head(pointer)?
+    let owner = countries.resolve(row.owner)?
+    row.building = push_building(object<engine.parts.Program>(pointer).address_of(engine.parts.Program.BUILDING), mut output.names)?
+    let own = try Program.assignments(pointer, row.scientist)
+    if own is .Ok(assignments) {
+        row.assignments = .Some(engine.memory.Span { start: output.assignments.len(), length: assignments.len() })
+        output.assignments.append_copy(assignments)
+        let scientists = [assignment.scientist for assignment in assignments]
+        let start = output.details.len()
+        if (try observe_program(game_state, pointer, row, owner, countries, scientists, mut output.details)).is_ok() { row.details = .Some(engine.memory.Span { start, length: output.details.len() - start }) }
+        else { output.details.truncate(start) }
+    }
+    row
+}
+
+priv fn read_program_head(pointer: u64) -> ProgramRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = site(engine.parts.Program.VTABLE_RVA, NO_MODULE)?
+    let program = object<engine.parts.Program>(pointer)
+    let head: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(pointer, mut head) { return refused("program identity unreadable")? }
+    if std.bytes.load_u64_le(head, 0) != table { return refused("program vtable mismatch")? }
+    if std.bytes.load_u32_le(head, engine.parts.Program.TYPE.offset) != engine.parts.Program.REFERENCE_TYPE { return refused("program reference type mismatch")? }
+    let id = std.bytes.load_u32_le(head, engine.parts.Program.ID.offset)
+    if id == 0 { return refused("program id is zero")? }
+    let unreadable = "program fields unreadable"
+    // The owner and the province side by side, and once more with the rewards behind them.
+    let place = need(engine.memory.read<u64>(program.address_of(engine.parts.Program.OWNER_PRIMARY)), unreadable)?
+    let copied_place = need(engine.memory.read<u64>(program.address_of(engine.parts.Program.OWNER_COPY)), unreadable)?
+    let unread_rewards = need(engine.memory.read<i32>(program.address_of(engine.parts.Program.UNREAD_PROTOTYPE_REWARDS)), unreadable)?
+    let scientist = need(engine.memory.read<u64>(program.address_of(engine.parts.Program.SCIENTIST_REFERENCE_TYPE)), unreadable)?
+    let is_active = need(engine.memory.read<u8>(program.address_of(engine.parts.Program.ACTIVE_FLAG)), unreadable)?
+    if place != copied_place { return refused("program owner or province copies mismatch")? }
+    if is_active > 1 { return refused("program active presence invalid")? }
+    let active_project: Option<u32> = if is_active == 0 { .None } else { .Some(program.expect(engine.parts.Program.ACTIVE_PROJECT_HANDLE, "program active project unreadable")?) }
+    ProgramRow { id, owner: place.to_u32(), province: (place >> 32).to_u32(), active_project, scientist, unread_rewards, building: engine.memory.Span { start: 0, length: 0 }, assignments: .None, details: .None }
+}
+
+/// Pushes the name of the kind of building.
+priv fn push_building(address: u64, mut names: Vec<u8>) -> engine.memory.Span needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let header: [u8; 32] = [0; 32]
+    if !engine.memory.read_bytes(address, mut header) { return refused("program fields unreadable")? }
+    let length = std.bytes.load_u64_le(header, engine.memory.Text.LENGTH.offset)
+    let capacity = std.bytes.load_u64_le(header, engine.memory.Text.CAPACITY.offset)
+    if capacity < engine.memory.Text.INLINE_CAPACITY || length > capacity { return refused("program building string header invalid")? }
+    let source = if capacity == engine.memory.Text.INLINE_CAPACITY { address } else { std.bytes.load_u64_le(header, engine.memory.Text.DATA.offset) }
+    if source == 0 { return refused("program building pointer invalid")? }
+    if length > std.u64.MAX - source { return refused("program building address overflow")? }
+    if engine.memory.read<u8>(source + length) != .Some(0) { return refused("program building terminator unreadable or invalid")? }
+    let start = names.len()
+    engine.memory.push_bytes(source, length, mut names, "program building bytes unreadable")?
+    engine.memory.Span { start, length }
+}
+
+/// The places for scientists of the facility at `program`: the leader's, whose handle is `leader`, and then those of his
+/// helpers.
+pub fn Program.assignments(program: u64, leader: u64) -> Vec<ProgramAssignment> needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let places = object<engine.parts.Program>(program)
+    let assignments: Vec<ProgramAssignment> = [read_assignment(places.address_of(engine.parts.Program.SCIENTIST_REFERENCE_TYPE), leader)?]
+    let helpers = need(places.list(engine.parts.Program.SUPPORTING_SCIENTISTS, engine.parts.Program.ASSIGNMENT_STRIDE), "supporting scientist collection invalid or unreadable")?
+    for i in 0..helpers.count {
+        let place = helpers.data + i.to_u64() * engine.parts.Program.ASSIGNMENT_STRIDE
+        assignments.push(read_assignment(place, need(engine.memory.read<u64>(place), "supporting scientist reference unreadable")?)?)
+    }
+    assignments
+}
+
+priv fn read_assignment(place: u64, scientist: u64) -> ProgramAssignment needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if scientist == 0 { return ProgramAssignment { scientist: 0, target: 0, current: 0, timed: 0 } }
+    let timer = need(engine.memory.read<u64>(place.wrapping_add(engine.parts.Program.ASSIGNMENT_TIMER.offset)), "program scientist timer unreadable")?
+    let timed = need(engine.memory.read<u8>(place.wrapping_add(engine.parts.Program.ASSIGNMENT_TIMED.offset)), "program scientist timer flag unreadable")?
+    ProgramAssignment { scientist, target: timer.to_i32(), current: (timer >> 32).to_i32(), timed }
+}

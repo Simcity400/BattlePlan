@@ -1,5 +1,37 @@
+/// How far a special project is, `NProject::CProjectStateMachine`: four states lie in it, and it points at the one it is in.
 namespace engine.projects
 
+@derive(Copy)
+struct ProjectStateMachine {}
+
+priv const MACHINE_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2aa8930 }
+priv const PROTOTYPE_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2aa88d8 }
+priv const SIMPLE_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2aa8880 }
+
+priv const MACHINE_TABLE: engine.memory.Field<ProjectStateMachine, u64> = engine.memory.Field { offset: 0 }
+priv const MACHINE_CURRENT: engine.memory.Field<ProjectStateMachine, u64> = engine.memory.Field { offset: 0x8 }
+priv const MACHINE_NOT_COMPLETED: engine.memory.Field<ProjectStateMachine, u8> = engine.memory.Field { offset: 0x10 }
+/// Where the states lie. The first is the one of the prototype.
+priv const STATES: [u64; 4] = [0x18, 0xe8, 0x168, 0x1e8]
+/// In each state: how far its phase is, how far it goes, and which state it is.
+priv const PHASE_PROGRESS: u64 = 0x48
+priv const PHASE_TARGET: u64 = 0x50
+priv const STATE_NUMBER: u64 = 0x78
+/// In the state of the prototype alone.
+priv const PROTOTYPE_PROGRESS: engine.memory.Field<ProjectStateMachine, i32> = engine.memory.Field { offset: 0xa0 }
+priv const PROTOTYPE_ITERATIONS: engine.memory.Field<ProjectStateMachine, i32> = engine.memory.Field { offset: 0xa4 }
+
+/// Everything but the phase of the state it is in.
+const ProjectStateMachine.FIELDS: engine.memory.Shape<ProjectStateMachine> = engine.memory.Shape.new([
+    engine.memory.Part { from: 0, length: 0x20 }
+    engine.memory.Part { from: 0x90, length: 0x18 }
+    engine.memory.Part { from: 0xe8, length: 8 }
+    engine.memory.Part { from: 0x160, length: 0x10 }
+    engine.memory.Part { from: 0x1e0, length: 0x10 }
+    engine.memory.Part { from: 0x260, length: 4 }
+])
+
+/// `current_offset` is where the state it is in lies.
 @derive(Copy, Eq)
 pub struct ProjectStateMachineState {
     pub current_offset: u32
@@ -9,4 +41,55 @@ pub struct ProjectStateMachineState {
     pub phase_target: i32
     pub prototype_progress: i32
     pub iterations: i32
+}
+
+/// Where the method tables lie.
+@derive(Copy)
+struct MachineSites { machine: u64, prototype: u64, simple: u64 }
+priv fn machine_sites() -> MachineSites needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    MachineSites { machine: site(MACHINE_VTABLE_RVA, NO_MODULE)?, prototype: site(PROTOTYPE_VTABLE_RVA, NO_MODULE)?, simple: site(SIMPLE_VTABLE_RVA, NO_MODULE)? }
+}
+
+/// Where the state lies that a machine is in, or the first one when it is in none of its own. What is wrong then is said
+/// by `machine_state`.
+priv fn current_state(copies: engine.memory.Gathered<ProjectStateMachine>, row: u64) -> u64 {
+    let machine = copies.object(row).address
+    let current = copies.get(row, MACHINE_CURRENT) ?? 0
+    for state in STATES { if machine.wrapping_add(state) == current && current >= machine { return current } }
+    machine.wrapping_add(STATES[0])
+}
+
+/// Reads how far the state of a machine is, progress then target.
+priv fn read_phase(state: u64) -> Option<(i64, i32)> needs { engine.memory.Memory } {
+    let bytes: [u8; 12] = [0; 12]
+    if state == 0 || !engine.memory.read_bytes(state.wrapping_add(PHASE_PROGRESS), mut bytes) { return .None }
+    .Some((std.bytes.load_i64_le(bytes, 0), std.bytes.load_i32_le(bytes, PHASE_TARGET - PHASE_PROGRESS)))
+}
+
+/// `phase` is that of `current_state`.
+priv fn machine_state(copies: engine.memory.Gathered<ProjectStateMachine>, row: u64, phase: (i64, i32), sites: MachineSites) -> ProjectStateMachineState fails { engine.memory.Refused } {
+    let machine = copies.object(row).address
+    if copies.get(row, MACHINE_TABLE) != .Some(sites.machine) { return refused("project state machine vtable mismatch")? }
+    let not_completed = copies.get(row, MACHINE_NOT_COMPLETED) ?? 0
+    if not_completed > 1 { return refused("project state completion flag invalid")? }
+    let current = copies.get(row, MACHINE_CURRENT) ?? 0
+    let is_own = false
+    for state in STATES { if current >= machine && current - machine == state { is_own = true } }
+    if !is_own { return refused("project current state outside machine")? }
+    let state_enums: [u32; 4] = [0; 4]
+    for i in 0..4 {
+        let table: engine.memory.Field<ProjectStateMachine, u64> = engine.memory.Field { offset: STATES[i] }
+        if copies.get(row, table) != .Some(if i == 0 { sites.prototype } else { sites.simple }) { return refused("project inline state vtable mismatch")? }
+        let number: engine.memory.Field<ProjectStateMachine, u32> = engine.memory.Field { offset: STATES[i] + STATE_NUMBER }
+        state_enums[i] = copies.get(row, number) ?? 0
+    }
+    ProjectStateMachineState {
+        current_offset: (current - machine).to_u32()
+        state_enums
+        not_completed
+        phase_progress: phase.0
+        phase_target: phase.1
+        prototype_progress: copies.get(row, PROTOTYPE_PROGRESS) ?? 0
+        iterations: copies.get(row, PROTOTYPE_ITERATIONS) ?? 0
+    }
 }

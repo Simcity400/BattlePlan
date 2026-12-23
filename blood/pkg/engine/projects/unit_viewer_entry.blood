@@ -1,15 +1,111 @@
+/// Which countries see a unit, and how well: every division, task force and railway gun keeps a list of them.
 namespace engine.projects
 
 @derive(Copy)
 pub struct UnitViewerEntry {}
 
-@derive(Copy, Eq)
-pub struct DivisionSource { pub pointer: u64, pub canonical: u32 }
-
-pub struct DivisionSources { pub entries: Vec<DivisionSource>, pub outcome: engine.memory.Outcome }
+/// The country that sees it, and how well.
+priv const VIEWER_STRIDE: u64 = 24
+priv const VIEWER_AT: u64 = 0x0
+priv const VIEWER_LEVEL_AT: u64 = 0x10
 
 @derive(Copy, Eq)
 pub struct UnitViewerEntryRow { pub unit: u64, pub ordinal: u32, pub viewer: u32, pub level: i8 }
 
-pub fn UnitViewerEntry.count(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn UnitViewerEntry.walk_with_divisions_buffer(game_state: u64, mut output: Vec<UnitViewerEntryRow>, divisions: Option<DivisionSources>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// A division and the slot of its country.
+@derive(Copy, Eq)
+pub struct DivisionSource { pub pointer: u64, pub canonical: u32 }
+
+/// How a list of units is named when it is broken.
+priv struct UnitWords { list: str, member: str }
+priv const DIVISIONS: UnitWords = UnitWords { list: "division roster unreadable or invalid", member: "division roster pointer unreadable or null" }
+priv const FLEETS: UnitWords = UnitWords { list: "fleet roster unreadable or invalid", member: "fleet roster pointer unreadable or null" }
+priv const TASK_FORCES: UnitWords = UnitWords { list: "task force roster unreadable or invalid", member: "task force roster pointer unreadable or null" }
+priv const RAILWAY_GUNS: UnitWords = UnitWords { list: "railway gun roster unreadable or invalid", member: "railway gun roster pointer unreadable or null" }
+
+/// Reads who sees each unit, country by country.
+pub fn UnitViewerEntry.walk(game_state: u64, mut output: Vec<UnitViewerEntryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        let owner = object<engine.country.Country>(country.pointer)
+        push_members(owner.address_of(engine.country.Country.DIVISIONS), engine.army.Army.VTABLE_RVA, DIVISIONS, mut output)?
+        push_others(owner, mut output)?
+    }
+}
+
+/// The same with the divisions at hand, which stand in the order of their countries.
+pub fn UnitViewerEntry.walk_with_divisions(game_state: u64, divisions: [DivisionSource], mut output: Vec<UnitViewerEntryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let next: u64 = 0
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        let own: Vec<u64> = []
+        while next < divisions.len() && divisions[next].canonical == country.canonical_slot {
+            own.push(divisions[next].pointer)
+            next += 1
+        }
+        if next < divisions.len() && divisions[next].canonical < country.canonical_slot { return refused("shared division census country order invalid")? }
+        let first: u64 = 0
+        while first < own.len() {
+            let end = std.num.min(first + engine.memory.PAGE, own.len())
+            push_units(own[first..end], engine.army.Army.VTABLE_RVA, DIVISIONS.member, mut output)?
+            first = end
+        }
+        push_others(object<engine.country.Country>(country.pointer), mut output)?
+    }
+    if next != divisions.len() { return refused("shared division census references an absent country")? }
+}
+
+/// The task forces and the railway guns of a country.
+priv fn push_others(owner: engine.memory.Object<engine.country.Country>, mut output: Vec<UnitViewerEntryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let fleets = need(owner.list(engine.country.Country.FLEETS, 8), FLEETS.list)?
+    fleets.pointers(FLEETS.member) { _, fleet =>
+        if fleet == 0 { return refused(FLEETS.member)? }
+        if engine.memory.read<u64>(fleet) != .Some(site(engine.ship.Fleet.VTABLE_RVA, NO_MODULE)?) { return refused("fleet vtable mismatch")? }
+        push_members(object<engine.ship.Fleet>(fleet).address_of(engine.ship.Fleet.TASK_FORCES), engine.ship.TaskForce.VTABLE_RVA, TASK_FORCES, mut output)?
+    }?
+    push_members(owner.address_of(engine.country.Country.RAILWAY_UNITS), engine.parts.RailwayGun.VTABLE_RVA, RAILWAY_GUNS, mut output)?
+}
+
+/// The units of the list at `address`. `class` is where the method table of such a unit lies.
+priv fn push_members(address: u64, class: exe.Rva, words: UnitWords, mut output: Vec<UnitViewerEntryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = need(engine.memory.List.read(address, 8), words.list)?
+    list.pages(words.member) { _, page => push_units(page, class, words.member, mut output)? }?
+}
+
+priv const VIEWED_TABLE: engine.memory.Field<engine.army.Unit, u64> = engine.memory.Field { offset: 0 }
+priv const VIEWED: engine.memory.Shape<engine.army.Unit> = engine.memory.Shape.new([VIEWED_TABLE.part(), engine.army.Unit.HANDLE.part(), engine.army.Unit.VIEWER_DATA.span(engine.memory.List.HEADER)])
+
+priv fn push_units(units: [u64], class: exe.Rva, null: str, mut output: Vec<UnitViewerEntryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = site(class, NO_MODULE)?
+    let copies = engine.memory.gather(units.to_vec(), VIEWED)
+    for i in 0..copies.len() { if viewers_of(copies, i) is .Some(viewers) { engine.memory.Memory.hint(viewers.data, viewers.count.to_u64() * VIEWER_STRIDE) } }
+    for i in 0..units.len() {
+        if units[i] == 0 { return refused(null)? }
+        if copies.read(i, VIEWED_TABLE) != .Some(table) { return refused("unit vtable mismatch or identity unreadable")? }
+        if !copies.is_whole(i) { return refused("unit handle or viewer vector header unreadable")? }
+        let unit = copies.get(i, engine.army.Unit.HANDLE) ?? 0
+        if unit == 0 { return refused("nonnull unit has a null reference handle")? }
+        push_viewers(unit, need(viewers_of(copies, i), "unit viewer vector header invalid")?, mut output)?
+    }
+}
+priv fn viewers_of(copies: engine.memory.Gathered<engine.army.Unit>, row: u64) -> Option<engine.memory.List> {
+    let .Some(header) = copies.bytes(row, engine.army.Unit.VIEWER_DATA.offset, engine.memory.List.HEADER) else { return .None }
+    engine.memory.List.from_header(header, VIEWER_STRIDE)
+}
+
+priv fn push_viewers(unit: u64, viewers: engine.memory.List, mut output: Vec<UnitViewerEntryRow>) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let bytes: [u8; 768] = [0; 768]
+    let first: u32 = 0
+    while first < viewers.count {
+        let count = std.num.min(viewers.count - first, 32)
+        let length = count.to_u64() * VIEWER_STRIDE
+        if !engine.memory.read_bytes(viewers.data + first.to_u64() * VIEWER_STRIDE, mut bytes[..length]) { return refused("unit viewer entry block unreadable")? }
+        for i in 0..count {
+            let at = i.to_u64() * VIEWER_STRIDE
+            output.push(UnitViewerEntryRow { unit, ordinal: first + i, viewer: std.bytes.load_u32_le(bytes, at + VIEWER_AT), level: bytes[at + VIEWER_LEVEL_AT].to_i8() })
+        }
+        first += count
+    }
+}

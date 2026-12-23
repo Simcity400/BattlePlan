@@ -1,11 +1,45 @@
+/// The flag above a province with a facility for special projects, as the map shows it.
 namespace engine.projects
 
 @derive(Copy)
 pub struct SpecialFacilityFlags {}
 
+/// In the game's `CGraphicalMap`.
+priv const PROVINCE_GRAPHICS_AT: u64 = 0x68
+/// In the graphics of a province.
+priv const FACILITY_FLAG_AT: u64 = 0x175b
+
 @derive(Copy, Eq)
 pub struct SpecialFacilityFlagsRow { pub province: u32, pub flag: u8 }
 
-pub fn SpecialFacilityFlags.count(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn SpecialFacilityFlags.walk(game_state: u64, mut output: Vec<SpecialFacilityFlagsRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn SpecialFacilityFlagsRow.key(row: SpecialFacilityFlagsRow) -> u64 { sys.missing() }
+/// Reads the flags that are shown.
+pub fn SpecialFacilityFlags.walk(game_state: u64, mut output: Vec<SpecialFacilityFlagsRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let graphics = province_graphics()?
+    let countries = engine.country.CountryReader.new(game_state)?
+    let table = site(engine.parts.Program.VTABLE_RVA, NO_MODULE)?
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        let programs = engine.equipment.ProgramStatus.programs(engine.equipment.ProgramStatus.from_country(country, countries)?)?
+        for i in 0..programs.count {
+            let program = target(programs.data + i.to_u64() * 8, NO_PROGRAM)?
+            if need(engine.memory.read<u64>(program), "program unreadable")? != table { return refused("program vtable mismatch")? }
+            let province = object<engine.parts.Program>(program).expect(engine.parts.Program.PROVINCE_PRIMARY, "program province unreadable")?
+            if province == 0 { continue }
+            let .Some(node_at) = graphics.element(province, 8) else { return refused("program province outside the province graphics")? }
+            let node = target(node_at, "province graphics node unreadable or null")?
+            let flag = need(engine.memory.read<u8>(node.wrapping_add(FACILITY_FLAG_AT)), "province facility flag unreadable")?
+            if flag != 0 { output.push(SpecialFacilityFlagsRow { province, flag }) }
+        }
+    }
+}
+
+/// The graphics of every province, by its number.
+priv fn province_graphics() -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let no_idler = "in-game idler unreadable or null"
+    let idler = object<engine.parts.InGameIdler>(target(site(engine.parts.InGameIdler.SINGLETON_A_RVA, no_idler)?, no_idler)?)
+    if engine.memory.read<u64>(idler.address) != .Some(site(engine.parts.InGameIdler.VTABLE_RVA, NO_MODULE)?) { return refused("in-game idler vtable mismatch")? }
+    let no_map = "graphical map unreadable or null"
+    let delegate = object<engine.parts.InGameIdler>(target(idler.address_of(engine.parts.InGameIdler.MAP_DELEGATE), no_map)?)
+    let map = target(delegate.address_of(engine.parts.InGameIdler.GRAPHICAL_MAP), no_map)?
+    need(engine.memory.List.read(map.wrapping_add(PROVINCE_GRAPHICS_AT), 8), "province graphics array unreadable or invalid")?
+}

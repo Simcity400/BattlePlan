@@ -1,10 +1,124 @@
+/// The breakthrough points of a country in each specialization, `NProject::CBreakthroughProgress`: a sorted map.
 namespace engine.projects
 
 @derive(Copy)
 pub struct BreakthroughProgress {}
 
+pub const BreakthroughProgress.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2aa49b0 }
+/// The head of the map, and how many entries it has.
+pub const BreakthroughProgress.TREE_HEADER: engine.memory.Field<BreakthroughProgress, u64> = engine.memory.Field { offset: 0x8 }
+/// The specialization and its points, side by side in a node.
+priv const NODE_ENTRY_AT: u64 = 0x1c
+
 @derive(Copy, Eq)
 pub struct BreakthroughProgressRow { pub owner: u32, pub specialization: u32, pub points: i32 }
 
-pub fn BreakthroughProgress.walk(game_state: u64, mut output: Vec<BreakthroughProgressRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn BreakthroughProgressRow.key(row: BreakthroughProgressRow) -> u64 { sys.missing() }
+/// Reads the points of every country, in the order of the specializations.
+pub fn BreakthroughProgress.walk(game_state: u64, mut output: Vec<BreakthroughProgressRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let table = site(BreakthroughProgress.VTABLE_RVA, "breakthrough vtable overflow")?
+    let is_any = false
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        is_any = true
+        let status = engine.equipment.ProgramStatus.from_country(country, countries)?
+        push_breakthroughs(object<engine.equipment.ProgramStatus>(status).address_of(engine.equipment.ProgramStatus.BREAKTHROUGH), table, country.id, mut output)?
+    }
+    if !is_any { return refused("breakthrough country roster contains no countries")? }
+}
+
+@derive(Copy)
+priv struct Links { left: u64, parent: u64, right: u64, is_nil: bool }
+
+priv fn read_links(node: u64) -> Links needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if node == 0 { return refused("breakthrough tree null link")? }
+    let bytes: [u8; 24] = [0; 24]
+    let unreadable = "breakthrough tree links unreadable"
+    if !engine.memory.read_bytes(node, mut bytes) { return refused(unreadable)? }
+    let nil = need(engine.memory.read<u8>(node.wrapping_add(engine.memory.TreeNode.NIL.offset)), unreadable)?
+    if nil > 1 { return refused("breakthrough tree nil flag invalid")? }
+    Links {
+        left: std.bytes.load_u64_le(bytes, engine.memory.TreeNode.LEFT.offset)
+        parent: std.bytes.load_u64_le(bytes, engine.memory.TreeNode.PARENT.offset)
+        right: std.bytes.load_u64_le(bytes, engine.memory.TreeNode.RIGHT.offset)
+        is_nil: nil != 0
+    }
+}
+/// The links of a node that must not be a map's head.
+priv fn read_inner(node: u64) -> Links needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let links = read_links(node)?
+    if links.is_nil { return refused("breakthrough tree reached foreign sentinel")? }
+    links
+}
+
+priv fn push_breakthroughs(address: u64, table: u64, owner: u32, mut output: Vec<BreakthroughProgressRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if engine.memory.read<u64>(address) != .Some(table) { return refused("breakthrough vtable unreadable or mismatched")? }
+    let fields: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(address.wrapping_add(BreakthroughProgress.TREE_HEADER.offset), mut fields) { return refused("breakthrough tree header unreadable")? }
+    let head = std.bytes.load_u64_le(fields, 0)
+    let count = std.bytes.load_u64_le(fields, 8)
+    if count > std.u32.MAX.to_u64() { return refused("breakthrough row count cannot be represented")? }
+    let sentinel = read_links(head)?
+    if !sentinel.is_nil { return refused("breakthrough tree sentinel is not nil")? }
+    if count == 0 {
+        if sentinel.left != head || sentinel.parent != head || sentinel.right != head { return refused("empty breakthrough tree has live links")? }
+        return
+    }
+    let root = read_links(sentinel.parent)?
+    if root.is_nil || root.parent != head { return refused("breakthrough root parent mismatch")? }
+    let current = sentinel.left
+    let previous: Option<i32> = .None
+    for ordinal in 0..count {
+        if current == head { return refused("breakthrough tree shorter than declared size")? }
+        let links = read_inner(current)?
+        let entry = need(engine.memory.read<u64>(current.wrapping_add(NODE_ENTRY_AT)), "breakthrough node payload unreadable")?
+        let specialization = entry.to_u32()
+        // The game compares them as signed numbers.
+        if previous is .Some(before) && before >= specialization.to_i32() { return refused("breakthrough keys duplicated or unordered")? }
+        previous = .Some(specialization.to_i32())
+        output.push(BreakthroughProgressRow { owner, specialization, points: (entry >> 32).to_i32() })
+        let last = current
+        current = successor(head, current, links)?
+        if ordinal + 1 == count && (current != head || sentinel.right != last) { return refused("breakthrough tree exceeds declared size or maximum differs")? }
+    }
+}
+
+/// Notices a chain of links that goes round: every so often it remembers a node and waits for it to come again.
+@derive(Copy)
+priv struct Chain { checkpoint: u64, power: u64, distance: u64 }
+priv fn visit(mut chain: Chain, node: u64) fails { engine.memory.Refused } {
+    chain.distance += 1
+    if node == chain.checkpoint { return refused("breakthrough tree link cycle")? }
+    if chain.distance == chain.power {
+        chain.checkpoint = node
+        chain.power = chain.power.saturating_mul(2)
+        chain.distance = 0
+    }
+}
+
+/// The node with the next key, or the head behind the last one. Each link is checked against the one back.
+priv fn successor(head: u64, node: u64, links: Links) -> u64 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let current = node
+    let chain = Chain { checkpoint: node, power: 1, distance: 0 }
+    if links.right != head {
+        let candidate = links.right
+        loop {
+            visit(mut chain, candidate)?
+            let child = read_inner(candidate)?
+            if child.parent != current { return refused("breakthrough child parent mismatch")? }
+            if child.left == head { return candidate }
+            current = candidate
+            candidate = child.left
+        }
+    }
+    let parent = links.parent
+    loop {
+        if parent == head { return head }
+        visit(mut chain, parent)?
+        let ancestor = read_inner(parent)?
+        if ancestor.left == current { return parent }
+        if ancestor.right != current { return refused("breakthrough parent child mismatch")? }
+        current = parent
+        parent = ancestor.parent
+    }
+}

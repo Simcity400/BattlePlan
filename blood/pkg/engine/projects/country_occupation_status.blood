@@ -1,19 +1,38 @@
+/// How a country rules what it occupies, `CCountryOccupationStatus`: its laws and garrisons, for each country it took land
+/// from and for each state.
 namespace engine.projects
 
 @derive(Copy)
 pub struct CountryOccupationStatus {}
 
-pub struct CountryOccupationStatusBuffersBuffer {
-    pub settings: Vec<CountryOccupationStatusRow>
-    pub laws: Vec<LawRow>
-    pub garrisons: Vec<StateGarrisonDataRow>
-    pub manpower: Vec<ManpowerRow>
-    pub reserve_manpower: Vec<ReserveManpowerRow>
-    pub names: Vec<u8>
-    pub equipment: Vec<StateGarrisonDataEquipmentRow>
-    pub group_laws: Vec<GroupLawRow>
-}
+priv const STATUS_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a00e18 }
+priv const STATUS_SECONDARY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a00e50 }
+priv const STATUS_PRIORITY: engine.memory.Field<CountryOccupationStatus, i32> = engine.memory.Field { offset: 0x8 }
+priv const STATUS_SECONDARY: engine.memory.Field<CountryOccupationStatus, u64> = engine.memory.Field { offset: 0x18 }
+/// The `CCountryOccupationData` of each country, by the slot of that country, and the same in the order of the game.
+priv const STATUS_COUNTRIES: engine.memory.Field<CountryOccupationStatus, engine.memory.HashTable> = engine.memory.Field { offset: 0x48 }
+priv const STATUS_ROSTER: engine.memory.Field<CountryOccupationStatus, engine.memory.List> = engine.memory.Field { offset: 0x60 }
+priv const STATUS_TEMPLATE: engine.memory.Field<CountryOccupationStatus, u64> = engine.memory.Field { offset: 0x78 }
+priv const STATUS_MANPOWER: engine.memory.Field<CountryOccupationStatus, engine.parts.ArmyManpowerValues> = engine.memory.Field { offset: 0x90 }
+priv const STATUS_DEFAULT_LAW: engine.memory.Field<CountryOccupationStatus, u64> = engine.memory.Field { offset: 0x118 }
 
+@derive(Copy)
+pub struct CountryOccupationData {}
+
+priv const DATA_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a00dc8 }
+/// The status that it belongs to.
+pub const CountryOccupationData.PARENT_STATUS: engine.memory.Field<CountryOccupationData, u64> = engine.memory.Field { offset: 0x8 }
+priv const DATA_OCCUPIED: engine.memory.Field<CountryOccupationData, u32> = engine.memory.Field { offset: 0x10 }
+priv const DATA_OCCUPIED_COUNTRY: engine.memory.Field<CountryOccupationData, u64> = engine.memory.Field { offset: 0x18 }
+priv const DATA_LAW: engine.memory.Field<CountryOccupationData, u64> = engine.memory.Field { offset: 0xa0 }
+/// Laws and garrisons of single states, by the number of the state, and the templates of their garrisons.
+priv const DATA_LAWS: engine.memory.Field<CountryOccupationData, engine.memory.HashTable> = engine.memory.Field { offset: 0xb0 }
+priv const DATA_TEMPLATE: engine.memory.Field<CountryOccupationData, u64> = engine.memory.Field { offset: 0xc8 }
+priv const DATA_GARRISONS: engine.memory.Field<CountryOccupationData, engine.memory.HashTable> = engine.memory.Field { offset: 0xd8 }
+priv const DATA_TEMPLATES: engine.memory.Field<CountryOccupationData, engine.memory.HashTable> = engine.memory.Field { offset: 0xf8 }
+
+/// What a country has set for all it occupies. The law's name lies in the names, the countries in `occupied`; a reason
+/// stands in the place of countries that could not be read.
 @derive(Eq)
 pub struct CountryOccupationStatusRow {
     pub country: u32
@@ -25,30 +44,333 @@ pub struct CountryOccupationStatusRow {
     pub occupied_reason: Option<str>
 }
 
+/// The law of a single state.
+@derive(Copy, Eq)
+pub struct LawRow { pub controller: u32, pub occupied: u32, pub state: u32, pub name_start: u64, pub name_len: u64 }
+
+/// The law for all states of one country. `present` is 0 where the country's default law counts.
+@derive(Copy, Eq)
+pub struct GroupLawRow { pub controller: u32, pub occupied: u32, pub scope_country: Option<u32>, pub present: u8, pub name_start: u64, pub name_len: u64 }
+
+/// People that wait to fill up garrisons.
+@derive(Copy, Eq)
+pub struct ReserveManpowerRow { pub country: u32, pub ordinal: u32, pub source_country: u32, pub amount: i32 }
+
+/// The template for the garrisons of a country, of what it took from another one, or of a state.
+@derive(Copy, Eq)
+pub struct TemplateSelection { pub country: u32, pub occupied: Option<u32>, pub state: Option<u32>, pub template: Option<u64> }
+
+pub struct OccupationTables {
+    pub settings: Vec<CountryOccupationStatusRow>
+    pub laws: Vec<LawRow>
+    pub group_laws: Vec<GroupLawRow>
+    pub garrisons: Vec<StateGarrisonDataRow>
+    pub manpower: Vec<ManpowerRow>
+    pub reserve_manpower: Vec<ReserveManpowerRow>
+    pub names: Vec<u8>
+    pub equipment: Vec<StateGarrisonDataEquipmentRow>
+    pub occupied: Vec<u32>
+}
+pub fn OccupationTables.new() -> OccupationTables { OccupationTables { settings: [], laws: [], group_laws: [], garrisons: [], manpower: [], reserve_manpower: [], names: [], equipment: [], occupied: [] } }
+
+/// How each table went. `fallback_law` is the name of the law that counts where no other does.
 @derive(Eq)
-pub struct CountryOccupationStatusWalk {
+pub struct OccupationOutcomes {
     pub settings: engine.memory.Outcome
     pub laws: engine.memory.Outcome
     pub group_laws: engine.memory.Outcome
     pub garrisons: engine.memory.Outcome
     pub manpower: engine.memory.Outcome
     pub reserve_manpower: engine.memory.Outcome
-    pub bytes_len: u64
-    pub required_bytes: u64
-    pub equipment_len: u64
-    pub required_equipment: u64
-    pub fallback_law: Option<(u64, u64)>
-    pub occupied_len: u64
-    pub required_occupied: u64
+    pub fallback_law: Option<engine.memory.Span>
 }
 
-@derive(Copy, Eq)
-pub struct ReserveManpowerRow { pub country: u32, pub ordinal: u32, pub source_country: u32, pub amount: i32 }
+/// A table that can fail by itself. The first reason counts, and it takes no more rows then.
+struct OccupationTable<R> { rows: Vec<R>, refusal: Option<str> }
+priv fn occupation_table<R>() -> OccupationTable<R> { OccupationTable { rows: [], refusal: .None } }
+fn OccupationTable.is_open<R>(table: OccupationTable<R>) -> bool { table.refusal.is_none() }
+fn OccupationTable.refuse<R>(mut table: OccupationTable<R>, why: str) { if table.refusal.is_none() { table.refusal = .Some(why.clone()) } }
+/// Hands the rows over to `output`, or none of them.
+priv fn OccupationTable.finish<R>(move table: OccupationTable<R>, mut output: Vec<R>) -> engine.memory.Outcome {
+    let OccupationTable { rows, refusal } = move table
+    if refusal is .Some(why) { return .Unavailable(why.clone()) }
+    let count = rows.len()
+    output.append_move(move rows)
+    .Rows(count)
+}
 
-@derive(Copy, Eq)
-pub struct TemplateSelection { pub country: u32, pub occupied: Option<u32>, pub state: Option<u32>, pub template: Option<u64> }
+/// All tables of the walk under way. The names are shared.
+struct OccupationWalk {
+    settings: OccupationTable<CountryOccupationStatusRow>
+    laws: OccupationTable<LawRow>
+    group_laws: OccupationTable<GroupLawRow>
+    garrisons: OccupationTable<StateGarrisonDataRow>
+    manpower: OccupationTable<ManpowerRow>
+    reserve_manpower: OccupationTable<ReserveManpowerRow>
+}
+/// Something that all rows below a country hang on is broken.
+priv fn OccupationWalk.refuse_countries(mut walk: OccupationWalk, why: str) {
+    walk.laws.refuse(why)
+    walk.group_laws.refuse(why)
+    walk.garrisons.refuse(why)
+    walk.manpower.refuse(why)
+}
+priv fn OccupationWalk.refuse_all(mut walk: OccupationWalk, why: str) {
+    walk.refuse_countries(why)
+    walk.settings.refuse(why)
+    walk.reserve_manpower.refuse(why)
+}
 
-pub fn CountryOccupationStatus.occupied_demand(state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryOccupationStatus.template_priority(country: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn CountryOccupationStatus.visit_template_selections(country: engine.memory.Country, countries: engine.country.CountryReader, visit: (TemplateSelection) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn CountryOccupationStatus.walk_with_occupied_buffer(game_state: u64, mut buffers: CountryOccupationStatusBuffersBuffer, mut occupied: Vec<u32>) -> CountryOccupationStatusWalk needs { engine.memory.Game } { sys.missing() }
+/// Reads all of it for every country.
+pub fn CountryOccupationStatus.walk(game_state: u64, mut output: OccupationTables) -> OccupationOutcomes needs { engine.memory.Game } {
+    let walk = OccupationWalk { settings: occupation_table(), laws: occupation_table(), group_laws: occupation_table(), garrisons: occupation_table(), manpower: occupation_table(), reserve_manpower: occupation_table() }
+    let fallback_law = (try push_fallback_law(mut output.names)).ok()
+    let read = try visit_countries(game_state, mut walk, mut output)
+    if read is .Err(refusal) { walk.refuse_all(refusal.why) }
+    sort_rows(mut walk)
+    let OccupationWalk { settings, laws, group_laws, garrisons, manpower, reserve_manpower } = move walk
+    OccupationOutcomes {
+        settings: OccupationTable.finish(move settings, mut output.settings)
+        laws: OccupationTable.finish(move laws, mut output.laws)
+        group_laws: OccupationTable.finish(move group_laws, mut output.group_laws)
+        garrisons: OccupationTable.finish(move garrisons, mut output.garrisons)
+        manpower: OccupationTable.finish(move manpower, mut output.manpower)
+        reserve_manpower: OccupationTable.finish(move reserve_manpower, mut output.reserve_manpower)
+        fallback_law
+    }
+}
+
+priv fn sort_rows(mut walk: OccupationWalk) {
+    walk.group_laws.rows.sort_by { a, b => a.controller.cmp(b.controller).then(a.occupied.cmp(b.occupied)) }
+    for i in 1..walk.group_laws.rows.len() {
+        let one = walk.group_laws.rows[i - 1]
+        let two = walk.group_laws.rows[i]
+        if one.controller == two.controller && one.occupied == two.occupied { walk.group_laws.refuse("duplicate occupied-country law") }
+    }
+    walk.laws.rows.sort_by { a, b => a.controller.cmp(b.controller).then(a.occupied.cmp(b.occupied)).then(a.state.cmp(b.state)) }
+    for i in 1..walk.laws.rows.len() {
+        let one = walk.laws.rows[i - 1]
+        let two = walk.laws.rows[i]
+        if one.controller == two.controller && one.occupied == two.occupied && one.state == two.state { walk.laws.refuse("duplicate occupation state law") }
+    }
+    walk.garrisons.rows.sort_by { a, b => a.state.cmp(b.state) }
+    for i in 1..walk.garrisons.rows.len() { if walk.garrisons.rows[i - 1].state == walk.garrisons.rows[i].state { walk.garrisons.refuse("duplicate state garrison") } }
+    walk.manpower.rows.sort_by { a, b => a.state.cmp(b.state).then(a.ordinal.cmp(b.ordinal)) }
+    for i in 1..walk.manpower.rows.len() {
+        let one = walk.manpower.rows[i - 1]
+        let two = walk.manpower.rows[i]
+        if one.state == two.state && one.ordinal == two.ordinal { walk.manpower.refuse("duplicate state garrison manpower entry") }
+    }
+}
+
+priv fn visit_countries(game_state: u64, mut walk: OccupationWalk, mut output: OccupationTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let states = try state_list(game_state)
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        match (try occupation_status(country.pointer)) {
+            .Err(refusal) => walk.refuse_all(refusal.why)
+            .Ok(status) => visit_status(status, country.id, countries, states, mut walk, mut output)
+        }
+    }
+}
+
+/// The game's states by their numbers. Slot 0 holds none.
+priv fn state_list(game_state: u64) -> engine.memory.List needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let states = need(object<engine.world.GameState>(game_state).list(engine.world.GameState.STATES, 8), "occupation state array invalid")?
+    if states.count < 2 { return refused("occupation state array has no state slots")? }
+    states
+}
+
+/// Where the occupation of the country at `country` lies.
+priv fn occupation_status(country: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = object<engine.country.Country>(country).expect(engine.country.Country.OCCUPATION_STATUS, "occupation status pointer unreadable")?
+    let other = "occupation status primary vtable mismatch"
+    if engine.memory.read<u64>(status) != .Some(site(STATUS_VTABLE_RVA, other)?) { return refused(other)? }
+    let secondary = "occupation status secondary vtable mismatch"
+    if object<CountryOccupationStatus>(status).read(STATUS_SECONDARY) != .Some(site(STATUS_SECONDARY_VTABLE_RVA, secondary)?) { return refused(secondary)? }
+    status
+}
+
+pub fn CountryOccupationStatus.template_priority(country: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    object<CountryOccupationStatus>(occupation_status(country)?).expect(STATUS_PRIORITY, "garrison reinforcement priority unreadable")?
+}
+
+priv fn visit_status(status: u64, country: u32, countries: engine.country.CountryReader, states: Result<engine.memory.List, engine.memory.Refused>, mut walk: OccupationWalk, mut output: OccupationTables) needs { engine.memory.Game } {
+    let own = object<CountryOccupationStatus>(status)
+    if walk.settings.is_open() {
+        match (try read_settings(own, country, mut output.names)) {
+            .Err(refusal) => walk.settings.refuse(refusal.why)
+            .Ok(row) => {
+                let before = output.occupied.len()
+                let read = try push_occupied(own, mut output.occupied)
+                if read is .Err(refusal) {
+                    output.occupied.truncate(before)
+                    row.occupied_reason = .Some(refusal.why.clone())
+                } else { row.occupied = .Some(engine.country.RosterSpan { start: before, count: output.occupied.len() - before }) }
+                walk.settings.rows.push(move row)
+            }
+        }
+    }
+    if walk.reserve_manpower.is_open() {
+        match (try read_manpower(own.address_of(STATUS_MANPOWER))) {
+            .Err(refusal) => walk.reserve_manpower.refuse(refusal.why)
+            .Ok(people) => for i in 0..people.len() { walk.reserve_manpower.rows.push(ReserveManpowerRow { country, ordinal: i.to_u32(), source_country: people[i].0, amount: people[i].1 }) }
+        }
+    }
+    let read = try engine.memory.HashTable.visit(own.address_of(STATUS_COUNTRIES)) { entry =>
+        let occupied = check_data(status, entry, countries)?
+        visit_data(OccupationScope { controller: country, occupied, data: entry.value }, states, mut walk, mut output)
+    }
+    if read is .Err(refusal) { walk.refuse_countries(refusal.why) }
+}
+
+/// What a country rules of another one's land.
+@derive(Copy)
+struct OccupationScope { controller: u32, occupied: u32, data: u64 }
+
+/// The number of the occupied country, once its data is seen to belong to the status at `parent`.
+priv fn check_data(parent: u64, entry: engine.memory.HashEntry, countries: engine.country.CountryReader) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let head: [u8; 20] = [0; 20]
+    if !engine.memory.read_bytes(entry.value, mut head) { return refused("occupation data identity unreadable")? }
+    if exe.sites.at(DATA_VTABLE_RVA) != .Some(std.bytes.load_u64_le(head, 0)) { return refused("occupation data vtable mismatch")? }
+    if std.bytes.load_u64_le(head, CountryOccupationData.PARENT_STATUS.offset) != parent { return refused("occupation data parent mismatch")? }
+    let occupied = std.bytes.load_u32_le(head, DATA_OCCUPIED.offset)
+    if countries.resolve(occupied)?.canonical_slot != entry.key { return refused("occupation bucket key differs from occupied country slot")? }
+    occupied
+}
+
+priv fn visit_data(scope: OccupationScope, states: Result<engine.memory.List, engine.memory.Refused>, mut walk: OccupationWalk, mut output: OccupationTables) needs { engine.memory.Game } {
+    if walk.group_laws.is_open() {
+        match (try read_group_law(scope, mut output.names)) {
+            .Ok(row) => walk.group_laws.rows.push(row)
+            .Err(refusal) => walk.group_laws.refuse(refusal.why)
+        }
+    }
+    if walk.laws.is_open() {
+        let read = try push_laws(scope, mut walk.laws.rows, mut output.names)
+        if read is .Err(refusal) { walk.laws.refuse(refusal.why) }
+    }
+    if walk.garrisons.is_open() || walk.manpower.is_open() {
+        let read = try visit_garrisons(scope, states, mut walk.garrisons, mut walk.manpower, mut output.equipment)
+        if read is .Err(refusal) {
+            walk.garrisons.refuse(refusal.why)
+            walk.manpower.refuse(refusal.why)
+        }
+    }
+}
+
+priv fn read_settings(status: engine.memory.Object<CountryOccupationStatus>, country: u32, mut names: Vec<u8>) -> CountryOccupationStatusRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let template = status.expect(STATUS_TEMPLATE, "garrison template pointer unreadable")?
+    let garrison_template: Option<u64> = .None
+    if template != 0 {
+        let other = "garrison template vtable mismatch"
+        if engine.memory.read<u64>(template) != .Some(site(engine.equipment.ReferencedDivisionTemplate.VTABLE_RVA, other)?) { return refused(other)? }
+        let reference = need(engine.memory.read<u64>(object<engine.equipment.ReferencedDivisionTemplate>(template).address_of(engine.equipment.ReferencedDivisionTemplate.TYPE)), "garrison template reference unreadable")?
+        if reference == 0 { return refused("garrison template reference is zero")? }
+        garrison_template = .Some(reference)
+    }
+    let law = status.expect(STATUS_DEFAULT_LAW, "default occupation law pointer unreadable")?
+    let name = if law == 0 { engine.memory.Span { start: 0, length: 0 } } else { push_law(law, mut names)? }
+    CountryOccupationStatusRow { country, garrison_template, default_law_present: if law == 0 { 0 } else { 1 }, law_start: name.start, law_len: name.length, occupied: .None, occupied_reason: .None }
+}
+
+/// Pushes the countries that this one has taken land from, in the order of the game.
+priv fn push_occupied(status: engine.memory.Object<CountryOccupationStatus>, mut occupied: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let roster = need(status.list(STATUS_ROSTER, 8), "occupied-country roster unreadable or invalid")?
+    roster.pointers("occupied-country roster pointer unreadable") { _, data =>
+        let head: [u8; 32] = [0; 32]
+        if !engine.memory.read_bytes(data, mut head) { return refused("occupied-country roster group unreadable")? }
+        if exe.sites.at(DATA_VTABLE_RVA) != .Some(std.bytes.load_u64_le(head, 0)) { return refused("occupied-country roster group vtable mismatch")? }
+        if std.bytes.load_u64_le(head, CountryOccupationData.PARENT_STATUS.offset) != status.address { return refused("occupied-country roster group parent mismatch")? }
+        let country: [u8; 12] = [0; 12]
+        if !engine.memory.read_bytes(std.bytes.load_u64_le(head, DATA_OCCUPIED_COUNTRY.offset), mut country) { return refused("occupied-country roster country unreadable")? }
+        if exe.sites.at(engine.country.Country.VTABLE_RVA) != .Some(std.bytes.load_u64_le(country, 0)) { return refused("occupied-country roster country vtable mismatch")? }
+        occupied.push(std.bytes.load_u32_le(country, engine.country.Country.ID.offset))
+    }?
+}
+
+/// The people in a list of the game: the country they come from, and how many.
+priv fn read_manpower(container: u64) -> Vec<(u32, i32)> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let other = "assigned manpower container vtable mismatch"
+    if engine.memory.read<u64>(container) != .Some(site(engine.parts.ArmyManpowerValues.VTABLE_RVA, other)?) { return refused(other)? }
+    let list = need(object<engine.parts.ArmyManpowerValues>(container).list(engine.parts.ArmyManpowerValues.DATA, engine.country.ManpowerValueEntry.STRIDE), "assigned manpower array invalid")?
+    let people: Vec<(u32, i32)> = []
+    for i in 0..list.count {
+        let entry = need(engine.memory.read<u64>(list.data + i.to_u64() * engine.country.ManpowerValueEntry.STRIDE), "assigned manpower entry unreadable")?
+        people.push((entry.to_u32(), (entry >> 32).to_i32()))
+    }
+    people
+}
+
+priv fn read_group_law(scope: OccupationScope, mut names: Vec<u8>) -> GroupLawRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let data = object<CountryOccupationData>(scope.data)
+    let law = data.expect(DATA_LAW, "occupied-country law pointer unreadable")?
+    let scope_country: Option<u32> = .None
+    if data.read(DATA_OCCUPIED_COUNTRY) is .Some(country) {
+        let table = exe.sites.at(engine.country.Country.VTABLE_RVA)
+        if table.is_some() && engine.memory.read<u64>(country) == table { scope_country = object<engine.country.Country>(country).read(engine.country.Country.ID) }
+    }
+    let name = if law == 0 { engine.memory.Span { start: 0, length: 0 } } else { push_law(law, mut names)? }
+    GroupLawRow { controller: scope.controller, occupied: scope.occupied, scope_country, present: if law == 0 { 0 } else { 1 }, name_start: name.start, name_len: name.length }
+}
+
+priv fn push_laws(scope: OccupationScope, mut rows: Vec<LawRow>, mut names: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    engine.memory.HashTable.visit(object<CountryOccupationData>(scope.data).address_of(DATA_LAWS)) { entry =>
+        let name = push_law(entry.value, mut names)?
+        rows.push(LawRow { controller: scope.controller, occupied: scope.occupied, state: entry.key, name_start: name.start, name_len: name.length })
+    }?
+}
+
+/// A law of occupation, `COccupationLaw`, and the list of all of them.
+@derive(Copy)
+priv struct OccupationLaw {}
+priv const LAW_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29bc290 }
+priv const LAW_NAME: engine.memory.Field<OccupationLaw, engine.memory.Text> = engine.memory.Field { offset: 0x10 }
+priv const LAWS_RVA: exe.Rva = exe.Rva { at: 0x33dd3e0 }
+/// In that list.
+priv const FALLBACK_LAW_AT: u64 = 0x48
+
+/// Pushes the name of the law that counts where no other does.
+priv fn push_fallback_law(mut names: Vec<u8>) -> engine.memory.Span needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let missing = "occupation-law database unavailable"
+    let laws = target(site(LAWS_RVA, missing)?, missing)?
+    push_law(target(laws.wrapping_add(FALLBACK_LAW_AT), "occupation-law database fallback unavailable")?, mut names)?
+}
+
+/// Pushes the name of a law.
+priv fn push_law(law: u64, mut names: Vec<u8>) -> engine.memory.Span needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if engine.memory.read<u64>(law) != .Some(site(LAW_VTABLE_RVA, NO_MODULE)?) { return refused("occupation law vtable mismatch")? }
+    let address = object<OccupationLaw>(law).address_of(LAW_NAME)
+    let header: [u8; 32] = [0; 32]
+    if !engine.memory.read_bytes(address, mut header) { return refused("occupation law string header unreadable")? }
+    let length = std.bytes.load_u64_le(header, engine.memory.Text.LENGTH.offset)
+    let capacity = std.bytes.load_u64_le(header, engine.memory.Text.CAPACITY.offset)
+    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { return refused("occupation law string header invalid")? }
+    let source = if capacity == engine.memory.Text.INLINE_CAPACITY { address } else { std.bytes.load_u64_le(header, engine.memory.Text.DATA.offset) }
+    if length > std.u64.MAX - source { return refused("occupation law string address overflow")? }
+    if engine.memory.read<u8>(source + length) != .Some(0) { return refused("occupation law string terminator unreadable or invalid")? }
+    let start = names.len()
+    engine.memory.push_bytes(source, length, mut names, "occupation law token bytes unreadable")?
+    engine.memory.Span { start, length }
+}
+
+/// Pushes which template the country uses for its garrisons: one row for the country itself, one for each country that it
+/// has taken land from, and one for each state with a template of its own.
+pub fn CountryOccupationStatus.push_template_selections(country: engine.memory.Country, countries: engine.country.CountryReader, mut output: Vec<TemplateSelection>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = object<CountryOccupationStatus>(occupation_status(country.pointer)?)
+    output.push(TemplateSelection { country: country.id, occupied: .None, state: .None, template: chosen_template(status.address_of(STATUS_TEMPLATE))? })
+    engine.memory.HashTable.visit(status.address_of(STATUS_COUNTRIES)) { entry =>
+        let occupied = check_data(status.address, entry, countries)?
+        push_state_selections(country.id, occupied, object(entry.value), mut output)?
+    }?
+}
+priv fn push_state_selections(country: u32, occupied: u32, data: engine.memory.Object<CountryOccupationData>, mut output: Vec<TemplateSelection>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    output.push(TemplateSelection { country, occupied: .Some(occupied), state: .None, template: chosen_template(data.address_of(DATA_TEMPLATE))? })
+    engine.memory.HashTable.visit(data.address_of(DATA_TEMPLATES)) { entry => output.push(TemplateSelection { country, occupied: .Some(occupied), state: .Some(entry.key), template: .Some(engine.equipment.ReferencedDivisionTemplate.identity(entry.value)?) }) }?
+}
+/// The handle of the template that the pointer at an address leads to.
+priv fn chosen_template(address: u64) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let template = need(engine.memory.read<u64>(address), "garrison template selection unreadable")?
+    if template == 0 { .None } else { .Some(engine.equipment.ReferencedDivisionTemplate.identity(template)?) }
+}

@@ -1,10 +1,16 @@
+/// The scientists that a country can choose from, and what they are good at.
 namespace engine.projects
 
 @derive(Copy)
 pub struct ScientistRoster {}
 
-pub struct ScientistRosterBuffers { pub scientists: Vec<ScientistRosterRow>, pub skills: Vec<SkillRow>, pub names: Vec<u8> }
+/// In the game's list of a country's scientists.
+priv const ROSTER_ENTRIES_AT: u64 = 0xa0
+/// In an entry of it.
+priv const ENTRY_CHARACTER_AT: u64 = 0x8
 
+/// `active`, `injury_days` and `template_visibility` are missing where they could not be read. `template_origin` is the file
+/// of the condition that shows the scientist, start and length in the names, and the line.
 @derive(Copy, Eq)
 pub struct ScientistRosterRow {
     pub country: u32
@@ -18,10 +24,113 @@ pub struct ScientistRosterRow {
     pub template_origin: Option<(u64, u64, u32)>
 }
 
-@derive(Eq)
-pub struct ScientistRosterWalk { pub scientists: engine.memory.Outcome, pub skills: engine.memory.Outcome }
-
 @derive(Copy, Eq)
 pub struct SkillRow { pub character: u32, pub ordinal: u32, pub token: u32, pub level: i32, pub experience_raw: i64 }
 
-pub fn ScientistRoster.walk_with_injury(game_state: u64, mut output: ScientistRosterBuffers, injury: bool) -> ScientistRosterWalk needs { engine.memory.Game } { sys.missing() }
+pub struct ScientistRosterTables { pub scientists: Vec<ScientistRosterRow>, pub skills: Vec<SkillRow>, pub names: Vec<u8> }
+pub fn ScientistRosterTables.new() -> ScientistRosterTables { ScientistRosterTables { scientists: [], skills: [], names: [] } }
+pub fn ScientistRosterTables.clear(mut tables: ScientistRosterTables) {
+    tables.scientists.clear()
+    tables.skills.clear()
+    tables.names.clear()
+}
+
+priv const NO_FIELD: str = "scientist field unreadable or address overflow"
+
+/// Reads the scientists of all countries, or none. Without `with_injury` neither injuries nor conditions are looked at.
+pub fn ScientistRoster.walk(game_state: u64, with_injury: bool, mut output: ScientistRosterTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let sites = RosterSites { character: site(engine.equipment.Character.VTABLE_RVA, NO_MODULE)?, scientist: site(engine.equipment.Scientist.VTABLE_RVA, NO_MODULE)? }
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        let roster = object<engine.country.Country>(country.pointer).expect(engine.country.Country.SCIENTIST_ROSTER, NO_FIELD)?
+        if roster == 0 { continue }
+        let entries = need(engine.memory.List.read(roster.wrapping_add(ROSTER_ENTRIES_AT), 8), "scientist roster vector unreadable or invalid")?
+        let missing = "scientist roster entry unreadable or null"
+        let first: u32 = 0
+        while first < entries.count {
+            let count = std.num.min((entries.count - first).to_u64(), 64)
+            let bytes = Vec.zeroed_u8(count * 8)
+            if !engine.memory.read_bytes(entries.data + first.to_u64() * 8, mut bytes) { return refused(missing)? }
+            let page = [std.bytes.load_u64_le(bytes, i * 8) for i in 0..count]
+            for entry in page { if entry == 0 { return refused(missing)? } }
+            push_scientists(page, country.id, first, sites, with_injury, mut output)?
+            first += count.to_u32()
+        }
+    }
+}
+
+/// Where the method tables of a character and of a scientist lie.
+@derive(Copy)
+priv struct RosterSites { character: u64, scientist: u64 }
+
+/// A scientist and the number of his character.
+@derive(Copy)
+priv struct Rostered { character: u32, scientist: u64 }
+
+/// `first` is the place of these entries in the country's list.
+priv fn push_scientists(entries: [u64], country: u32, first: u32, sites: RosterSites, with_injury: bool, mut output: ScientistRosterTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let characters: Vec<u64> = []
+    for entry in entries {
+        let character = need(engine.memory.read<u64>(entry.wrapping_add(ENTRY_CHARACTER_AT)), NO_FIELD)?
+        if character == 0 { return refused("scientist roster entry has a null character")? }
+        engine.memory.Memory.hint(character, engine.equipment.Character.VIEW_EXTENT)
+        characters.push(character)
+    }
+    let found: Vec<Rostered> = []
+    for character in characters { found.push(rostered_of(character, sites.character)?) }
+    for i in 0..found.len() { push_scientist(found[i], country, first + i.to_u32(), sites.scientist, with_injury, mut output)? }
+}
+
+priv fn rostered_of(character: u64, table: u64) -> Rostered needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let head: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(character, mut head) { return refused("scientist character identity unreadable")? }
+    if std.bytes.load_u64_le(head, 0) != table { return refused("scientist character vtable mismatch")? }
+    if std.bytes.load_u32_le(head, engine.equipment.Character.TYPE.offset) != game.values.native.character.REFERENCE_TYPE { return refused("scientist character handle type mismatch")? }
+    let id = std.bytes.load_u32_le(head, engine.equipment.Character.ID.offset)
+    if id == 0 { return refused("scientist character handle id is zero")? }
+    let scientist = object<engine.equipment.Character>(character).expect(engine.equipment.Character.SCIENTIST, NO_FIELD)?
+    if scientist == 0 { return refused("rostered scientist character has no scientist role")? }
+    engine.memory.Memory.hint(scientist, engine.equipment.Scientist.INJURY_DAYS.offset + 4)
+    Rostered { character: id, scientist }
+}
+
+priv fn push_scientist(found: Rostered, country: u32, ordinal: u32, table: u64, with_injury: bool, mut output: ScientistRosterTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let scientist = object<engine.equipment.Scientist>(found.scientist)
+    if engine.memory.read<u64>(found.scientist) != .Some(table) { return refused("scientist vtable mismatch")? }
+    let trait_count = scientist.expect(engine.equipment.Scientist.TRAIT_COUNT, NO_FIELD)?
+    let skills = need(scientist.list(engine.equipment.Scientist.SKILLS, engine.parts.ScientistSkillEntry.STRIDE), "scientist specialization vector unreadable or invalid")?
+    if trait_count < 0 { return refused("scientist trait count is negative")? }
+    let injury_days: Option<i32> = .None
+    let template_visibility: Option<u8> = .None
+    let template_origin: Option<(u64, u64, u32)> = .None
+    if with_injury {
+        injury_days = engine.memory.read<i32>(scientist.address_of(engine.equipment.Scientist.INJURY_DAYS))
+        let used = output.names.len()
+        let before = used
+        let shown = try engine.equipment.Scientist.visibility(found.scientist, mut output.names, mut used)
+        if shown is .Ok((state, origin)) {
+            template_visibility = .Some(state)
+            template_origin = origin
+        } else { used = before }
+        output.names.truncate(used)
+    }
+    output.scientists.push(ScientistRosterRow {
+        country
+        ordinal
+        character: found.character
+        trait_count
+        skill_count: skills.count.to_i32()
+        active: scientist.read(engine.equipment.Scientist.ACTIVE)
+        injury_days
+        template_visibility
+        template_origin
+    })
+    for i in 0..skills.count {
+        let entry = object<engine.parts.ScientistSkillEntry>(skills.data + i.to_u64() * engine.parts.ScientistSkillEntry.STRIDE)
+        let token = entry.expect(engine.parts.ScientistSkillEntry.TOKEN, NO_FIELD)?
+        let level = entry.expect(engine.parts.ScientistSkillEntry.LEVEL, NO_FIELD)?
+        let experience_raw = entry.expect(engine.parts.ScientistSkillEntry.EXPERIENCE, NO_FIELD)?
+        output.skills.push(SkillRow { character: found.character, ordinal: i, token, level, experience_raw })
+    }
+}

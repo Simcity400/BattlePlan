@@ -1,9 +1,24 @@
+/// The special projects of a country, `NProject::CProject`, and what each of them has finished.
 namespace engine.projects
 
 @derive(Copy)
 pub struct Project {}
 
-@derive(Eq)
+const Project.TABLE: engine.memory.Field<Project, u64> = engine.memory.Field { offset: 0 }
+const Project.TYPE: engine.memory.Field<Project, u32> = engine.memory.Field { offset: engine.parts.Project.TYPE.offset }
+const Project.ID: engine.memory.Field<Project, u32> = engine.memory.Field { offset: engine.parts.Project.ID.offset }
+const Project.DEFINITION_HANDLE: engine.memory.Field<Project, u32> = engine.memory.Field { offset: engine.parts.Project.DEFINITION_HANDLE.offset }
+const Project.OWNER: engine.memory.Field<Project, u32> = engine.memory.Field { offset: engine.parts.Project.OWNER.offset }
+/// Points inside the definition.
+const Project.DEFINITION: engine.memory.Field<Project, u64> = engine.memory.Field { offset: 0x20 }
+const Project.STATE_MACHINE: engine.memory.Field<Project, u64> = engine.memory.Field { offset: engine.parts.Project.STATE_MACHINE.offset }
+const Project.PROGRAM: engine.memory.Field<Project, u64> = engine.memory.Field { offset: engine.parts.Project.PROGRAM_REFERENCE_TYPE.offset }
+const Project.HISTORY: engine.memory.Field<Project, engine.memory.List> = engine.memory.Field { offset: engine.parts.Project.HISTORY.offset }
+/// Everything up to the end of the list of what was finished.
+const Project.HEAD: engine.memory.Shape<Project> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: engine.parts.Project.HISTORY.offset + engine.memory.List.HEADER }])
+
+/// `local_id` counts within the country, and `program_reference` is the handle of the facility at work on it.
+@derive(Copy, Eq)
 pub struct ProjectRow {
     pub source_pointer: u64
     pub owner: u32
@@ -14,8 +29,171 @@ pub struct ProjectRow {
     pub completed: u8
     pub state: ProjectStateMachineState
 }
+pub fn ProjectRow.key(row: ProjectRow) -> u64 { (row.owner.to_u64() << 32) | row.local_id.to_u64() }
 
-pub fn Project.count_with_history(game_state: u64) -> (engine.memory.Outcome, engine.memory.Outcome) needs { engine.memory.Game } { sys.missing() }
-pub fn Project.walk_with_history_countries(game_state: u64, selected: [engine.memory.Country], mut projects: Vec<ProjectRow>, mut histories: Vec<ProjectHistoryRow>) -> (engine.memory.Outcome, engine.memory.Outcome) needs { engine.memory.Game } { sys.missing() }
-pub fn Project.walk_with_history_selected(game_state: u64, mut projects: Vec<ProjectRow>, mut histories: Vec<ProjectHistoryRow>, select: (u32) -> bool) -> (engine.memory.Outcome, engine.memory.Outcome) needs { engine.memory.Game } { sys.missing() }
-pub fn ProjectRow.key(row: ProjectRow) -> u64 { sys.missing() }
+/// Projects and what they have finished. Either table can fail by itself.
+pub struct ProjectTables { pub projects: Vec<ProjectRow>, pub histories: Vec<ProjectHistoryRow> }
+pub fn ProjectTables.new() -> ProjectTables { ProjectTables { projects: [], histories: [] } }
+pub fn ProjectTables.clear(mut tables: ProjectTables) {
+    tables.projects.clear()
+    tables.histories.clear()
+}
+
+/// Reads the projects of the countries whose number `select` wants. Fails for both tables when a country cannot be walked.
+///
+/// `is_whole` puts the rows in order and refuses a table in which two are the same. Whoever reads a part of the countries
+/// on each thread leaves it out and does both when he has all of them: `ProjectTables.finish`.
+pub fn Project.walk(game_state: u64, select: u32 -> bool, is_whole: bool, mut output: ProjectTables) -> (engine.memory.Outcome, engine.memory.Outcome) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let reading = begin_projects()?
+    let countries = engine.country.CountryReader.new(game_state)?
+    let is_any = false
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        is_any = true
+        if select(country.id) { read_country(country, countries, mut reading)? }
+    }
+    if !is_any { return refused("project country roster contains no countries")? }
+    end_projects(move reading, is_whole, mut output)
+}
+
+/// The same for countries that are known already. No country, no rows.
+pub fn Project.walk_countries(game_state: u64, selected: [engine.memory.Country], is_whole: bool, mut output: ProjectTables) -> (engine.memory.Outcome, engine.memory.Outcome) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let reading = begin_projects()?
+    if selected.len() != 0 {
+        let countries = engine.country.CountryReader.new(game_state)?
+        for country in selected { read_country(country, countries, mut reading)? }
+    }
+    end_projects(move reading, is_whole, mut output)
+}
+
+/// Puts both tables in order. Answers what is wrong with the projects and with the histories.
+pub fn ProjectTables.finish(mut tables: ProjectTables) -> (Option<str>, Option<str>) {
+    tables.projects.sort_by { a, b => a.key().cmp(b.key()) }
+    tables.histories.sort_by { a, b => a.owner.cmp(b.owner).then(a.project.cmp(b.project)).then(a.ordinal.cmp(b.ordinal)) }
+    let project: Option<str> = .None
+    for i in 1..tables.projects.len() { if tables.projects[i - 1].key() == tables.projects[i].key() { project = .Some("duplicate country-local project id") } }
+    let history: Option<str> = .None
+    for i in 1..tables.histories.len() {
+        let one = tables.histories[i - 1]
+        let two = tables.histories[i]
+        if one.owner == two.owner && one.project == two.project && one.ordinal == two.ordinal { history = .Some("duplicate country-local project history row") }
+    }
+    (project, history)
+}
+
+/// A walk under way. A table with a refusal takes no more rows.
+priv struct Reading { tables: ProjectTables, project_refusal: Option<str>, history_refusal: Option<str>, table: u64, machines: MachineSites }
+
+priv fn begin_projects() -> Reading needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    let table = site(engine.parts.Project.VTABLE_RVA, "project vtable overflow")?
+    Reading { tables: ProjectTables.new(), project_refusal: .None, history_refusal: .None, table, machines: machine_sites()? }
+}
+priv fn end_projects(move reading: Reading, is_whole: bool, mut output: ProjectTables) -> (engine.memory.Outcome, engine.memory.Outcome) {
+    if is_whole {
+        let (project, history) = reading.tables.finish()
+        if reading.project_refusal.is_none() { reading.project_refusal = project }
+        if reading.history_refusal.is_none() { reading.history_refusal = history }
+    }
+    let Reading { tables, project_refusal, history_refusal, .. } = move reading
+    let ProjectTables { projects, histories } = move tables
+    (hand_over(move projects, project_refusal, mut output.projects), hand_over(move histories, history_refusal, mut output.histories))
+}
+/// Hands the rows over, or none of them.
+priv fn hand_over<R>(move rows: Vec<R>, refusal: Option<str>, mut output: Vec<R>) -> engine.memory.Outcome {
+    if refusal is .Some(why) { return .Unavailable(why.clone()) }
+    let count = rows.len()
+    output.append_move(move rows)
+    .Rows(count)
+}
+
+priv fn read_country(country: engine.memory.Country, countries: engine.country.CountryReader, mut reading: Reading) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pool = engine.equipment.ProjectPool.from_status(engine.equipment.ProgramStatus.from_country(country, countries)?)?
+    let first: u32 = 0
+    while first < pool.count {
+        let count = std.num.min(pool.count - first, 64)
+        let heads = engine.memory.gather_table(pool.data + first.to_u64() * engine.parts.Project.POOL_STRIDE, engine.parts.Project.POOL_STRIDE, count.to_u64(), Project.HEAD)
+        for i in 0..heads.len() { if !heads.is_whole(i) { return refused("project identity unreadable")? } }
+        check_projects(heads, country, countries, reading.table)?
+        if reading.project_refusal.is_none() {
+            let read = try push_projects(heads, reading.machines, mut reading.tables.projects)
+            if read is .Err(refusal) { reading.project_refusal = .Some(refusal.why.clone()) }
+        }
+        if reading.history_refusal.is_none() {
+            let read = try push_histories(heads, mut reading.tables.histories)
+            if read is .Err(refusal) { reading.history_refusal = .Some(refusal.why.clone()) }
+        }
+        first += count
+    }
+}
+
+/// Refuses what is not a project of this country.
+priv fn check_projects(heads: engine.memory.Gathered<Project>, country: engine.memory.Country, countries: engine.country.CountryReader, table: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let known_owner = country.id
+    for i in 0..heads.len() {
+        if heads.get(i, Project.TABLE) != .Some(table) { return refused("project vtable mismatch")? }
+        if heads.get(i, Project.TYPE) != .Some(game.values.native.project.REFERENCE_TYPE) { return refused("project reference type mismatch")? }
+        if heads.get(i, Project.ID) == .Some(0) { return refused("project local id is zero")? }
+        let owner = heads.get(i, Project.OWNER) ?? 0
+        if owner != known_owner {
+            if countries.resolve(owner)?.pointer != country.pointer { return refused("project pool owner mismatch")? }
+            known_owner = owner
+        }
+    }
+}
+
+priv fn push_projects(heads: engine.memory.Gathered<Project>, sites: MachineSites, mut rows: Vec<ProjectRow>) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    // Whether it was started and whether it is done, side by side.
+    let flags: Vec<u16> = []
+    for i in 0..heads.len() { flags.push(need(engine.memory.read<u16>(heads.object(i).address.wrapping_add(engine.parts.Project.STARTED.offset)), "project lifecycle unreadable")?) }
+    let machines = engine.memory.gather([heads.get(i, Project.STATE_MACHINE) ?? 0 for i in 0..heads.len()], ProjectStateMachine.FIELDS)
+    let unreadable = "project state machine unreadable"
+    for i in 0..machines.len() { if !machines.is_whole(i) { return refused(unreadable)? } }
+    let phases: Vec<(i64, i32)> = []
+    for i in 0..machines.len() { phases.push(need(read_phase(current_state(machines, i)), unreadable)?) }
+    for i in 0..heads.len() {
+        let started = flags[i].to_u8()
+        let completed = (flags[i] >> 8).to_u8()
+        if started > 1 || completed > 1 { return refused("project lifecycle flag invalid")? }
+        rows.push(ProjectRow {
+            source_pointer: heads.object(i).address
+            owner: heads.get(i, Project.OWNER) ?? 0
+            local_id: heads.get(i, Project.ID) ?? 0
+            definition_id: heads.get(i, Project.DEFINITION_HANDLE) ?? 0
+            program_reference: heads.get(i, Project.PROGRAM) ?? 0
+            started
+            completed
+            state: machine_state(machines, i, phases[i], sites)?
+        })
+    }
+}
+
+priv fn push_histories(heads: engine.memory.Gathered<Project>, mut rows: Vec<ProjectHistoryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let invalid = "project history array unreadable or invalid"
+    for i in 0..heads.len() {
+        let .Some(header) = heads.bytes(i, Project.HISTORY.offset, engine.memory.List.HEADER) else { return refused(invalid)? }
+        let list = need(engine.memory.List.from_header(header, HISTORY_STRIDE), invalid)?
+        let owner = heads.get(i, Project.OWNER) ?? 0
+        let project = heads.get(i, Project.ID) ?? 0
+        for ordinal in 0..list.count { rows.push(read_history(list.data + ordinal.to_u64() * HISTORY_STRIDE, owner, project, ordinal)?) }
+    }
+}
+
+/// How far inside the definition `Project.DEFINITION` points.
+priv const DEFINITION_INSIDE: u64 = 0x18
+priv const DEFINITION_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29bdee8 }
+/// From there on: the rewards that a prototype can give, each a pointer and something else.
+priv const DEFINITION_REWARDS: u64 = 0x358
+priv const DEFINITION_REWARD_STRIDE: u64 = 0x10
+
+/// Which of its definition's rewards a project offers, when the reward itself lies at `pending`.
+pub fn Project.pending_reward_ordinal(project: u64, pending: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let inside = target(object<Project>(project).address_of(Project.DEFINITION), "pending reward template unreadable")?
+    if inside < DEFINITION_INSIDE { return refused("pending reward template address invalid")? }
+    let mismatch = "pending reward template identity mismatch"
+    if engine.memory.read<u64>(inside - DEFINITION_INSIDE) != .Some(site(DEFINITION_VTABLE_RVA, mismatch)?) { return refused(mismatch)? }
+    let rewards = need(engine.memory.List.read(inside.wrapping_add(DEFINITION_REWARDS), DEFINITION_REWARD_STRIDE), "pending reward template roster invalid")?
+    for ordinal in 0..rewards.count {
+        if need(engine.memory.read<u64>(rewards.data + ordinal.to_u64() * DEFINITION_REWARD_STRIDE), "pending reward template occurrence unreadable")? == pending { return ordinal }
+    }
+    refused("pending reward object is absent from its template")?
+}

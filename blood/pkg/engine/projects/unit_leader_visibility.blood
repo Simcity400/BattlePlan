@@ -1,6 +1,31 @@
+/// The condition under which the game shows a commander.
 namespace engine.projects
 
 @derive(Copy)
 pub struct UnitLeaderVisibility {}
 
-pub fn UnitLeaderVisibility.visibility(leader: u64, character: u64, mut names: Vec<u8>, mut used: u64) -> (u8, Option<(u64, u64, u32)>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// What a character's template says of him as a commander.
+priv const ROLE_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a3a8a8 }
+priv const ROLE_VISIBLE_AT: u64 = 0x48
+/// In the template of a character.
+priv const TEMPLATE_ROLE_AT: u64 = 0x230
+
+/// 0 without a condition, 1 with one, 2 for one that always holds. With it the file that it stands in, start and length in
+/// `names`, and its line. `used` is how much of `names` counts.
+pub fn UnitLeaderVisibility.visibility(leader: u64, character: u64, mut names: Vec<u8>, mut used: u64) -> (u8, Option<(u64, u64, u32)>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unreadable = "unit leader visibility pointer unreadable"
+    let commander = object<engine.army.UnitLeader>(leader)
+    let role = commander.expect(engine.army.UnitLeader.VISIBILITY_CHOICE, unreadable)?
+    if role == 0 && commander.expect(engine.army.UnitLeader.TEMPLATE_VISIBILITY, "unit leader template link unreadable")? != 0 {
+        let template = object<engine.equipment.Character>(character).expect(engine.equipment.Character.TEMPLATE, unreadable)?
+        if template != 0 {
+            let mismatch = "character template identity mismatch"
+            if engine.memory.read<u64>(template) != .Some(site(engine.equipment.CharacterTemplate.VTABLE_RVA, mismatch)?) { return refused(mismatch)? }
+            role = need(engine.memory.read<u64>(template.wrapping_add(TEMPLATE_ROLE_AT)), unreadable)?
+        }
+    }
+    if role == 0 { return (0, .None) }
+    let mismatch = "unit leader role identity mismatch"
+    if engine.memory.read<u64>(role) != .Some(site(ROLE_VTABLE_RVA, mismatch)?) { return refused(mismatch)? }
+    engine.equipment.Scientist.visible_origin(role.wrapping_add(ROLE_VISIBLE_AT), mut names, mut used)?
+}

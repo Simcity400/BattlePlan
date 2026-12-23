@@ -1,6 +1,0 @@
-namespace engine.projects
-
-@derive(Copy)
-pub struct GarrisonEquipmentPool {}
-
-pub const GarrisonEquipmentPool.DATA: engine.memory.Field<GarrisonEquipmentPool, engine.memory.Place> = engine.memory.Field { offset: 0x8 }

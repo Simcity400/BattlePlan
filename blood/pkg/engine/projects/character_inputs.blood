@@ -1,24 +1,49 @@
+/// The traits of characters in each of their roles, and what operatives are made of.
 namespace engine.projects
 
 @derive(Copy)
 pub struct CharacterInputs {}
 
-pub const CharacterInputs.CENSUS_PAGE: u64 = 64
-pub const CharacterInputs.MAP_SENTINEL: u64 = 26
+/// The place a character is in: leader of a country, with his ideology, or advisor, with his place among them.
+@derive(Copy, Eq)
+pub enum CharacterInputsRole { CountryLeader(i32), Advisor(u32), Scientist }
 
-pub struct CensusWalk {}
+/// `ordinal` is the trait's place in the game's list, which a scientist's traits do not have.
+@derive(Copy, Eq)
+pub struct CharacterInputsTrait { pub token: u32, pub ordinal: Option<u32> }
 
-pub struct CharacterInputsBuffers {
+/// The traits of one role lie in `trait_values`. A role without traits has no row.
+@derive(Copy, Eq)
+pub struct TraitRow { pub character: u32, pub role: CharacterInputsRole, pub start: u64, pub len: u64 }
+
+@derive(Copy, Eq)
+pub struct CharacterInputsLeader { pub category: i32, pub owner: u32, pub skill_level: Option<i32> }
+
+/// `start` and `len` say which of `definitions` are his traits. The names lie in `bytes`; a reason stands in the place of
+/// one that could not be read. An operative whose object is gone has neither `leader` nor names.
+@derive(Eq)
+pub struct OperativeRow {
+    pub character: u32
+    pub reference: u64
+    pub leader: Option<CharacterInputsLeader>
+    pub start: u64
+    pub len: u64
+    pub name: Option<engine.memory.Span>
+    pub codename: Option<engine.army.NameGroupMemberInputs>
+    pub name_reason: Option<str>
+    pub codename_reason: Option<str>
+}
+
+pub struct CharacterInputsTables {
     pub traits: Vec<TraitRow>
     pub trait_values: Vec<CharacterInputsTrait>
     pub operatives: Vec<OperativeRow>
     pub definitions: Vec<u32>
     pub bytes: Vec<u8>
 }
+pub fn CharacterInputsTables.new() -> CharacterInputsTables { CharacterInputsTables { traits: [], trait_values: [], operatives: [], definitions: [], bytes: [] } }
 
-@derive(Copy, Eq)
-pub struct CharacterInputsLeader { pub category: i32, pub owner: u32, pub skill_level: Option<i32> }
-
+/// A character with his roles as somebody else has copied them: `leaders` and `advisors` are the first bytes of his maps.
 @derive(Copy, Eq)
 pub struct CharacterInputsOccupant {
     pub pointer: u64
@@ -29,53 +54,307 @@ pub struct CharacterInputsOccupant {
     pub operative: u64
 }
 
-@derive(Copy, Eq)
-pub enum CharacterInputsRole { CountryLeader(i32), Advisor(u32), Scientist }
-
-@derive(Copy, Eq)
-pub struct CharacterInputsTrait { pub token: u32, pub ordinal: Option<u32> }
-
-@derive(Eq)
-pub struct CharacterInputsWalk {
-    pub traits: engine.memory.Outcome
-    pub operatives: engine.memory.Outcome
-    pub required_trait_values: u64
-    pub required_definitions: u64
-    pub bytes_len: u64
-    pub required_bytes: u64
+/// Reads all characters. Traits and operatives can fail each by itself. After a failure the rows of that table are gone.
+pub fn CharacterInputs.walk(game_state: u64) -> (CharacterInputsTables, engine.memory.Outcome, engine.memory.Outcome) needs { engine.memory.Game } {
+    let walk = CensusWalk.new()
+    let read = try visit_roster(game_state, mut walk)
+    if read is .Err(refusal) {
+        walk.refuse_traits(refusal.why)
+        walk.refuse_operatives(refusal.why)
+    }
+    CensusWalk.finish(move walk)
 }
 
-@derive(Eq)
-pub struct OperativeRow {
-    pub character: u32
-    pub reference: u64
-    pub leader: Option<CharacterInputsLeader>
-    pub start: u64
-    pub len: u64
-    pub name: Option<(u64, u64)>
-    pub codename: Option<engine.army.NameGroupMemberInputs>
-    pub name_reason: Option<str>
-    pub codename_reason: Option<str>
-    pub codename_heap: [bool; 2]
+priv const ROLES_AT: u64 = engine.equipment.Character.LEADER_MAP_HEAD.offset
+/// The identity of a character, and all his roles.
+priv const OCCUPANT: engine.memory.Shape<engine.equipment.Character> = engine.memory.Shape.new([
+    engine.memory.Part { from: 0, length: 16 }
+    engine.memory.Part { from: ROLES_AT, length: engine.equipment.Character.OPERATIVE.offset + 8 - ROLES_AT }
+])
+priv const CHARACTER_TABLE: engine.memory.Field<engine.equipment.Character, u64> = engine.memory.Field { offset: 0 }
+
+priv fn visit_roster(game_state: u64, mut walk: CensusWalk) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = character_site(engine.equipment.Character.VTABLE_RVA)?
+    let roster = engine.equipment.CharacterManagerRoster.read(game_state)?
+    let unreadable = "character roster pointers unreadable"
+    for (list, _) in roster.sections() {
+        list.pages(unreadable) { _, page =>
+            for pointer in page { if pointer == 0 { return refused("character roster pointer unreadable or null")? } }
+            let copies = engine.memory.gather(page.to_vec(), OCCUPANT)
+            for i in 0..copies.len() { if !copies.is_whole(i) { return refused("character identity or role fields unreadable")? } }
+            for i in 0..copies.len() {
+                if copies.get(i, CHARACTER_TABLE) != .Some(table) || copies.get(i, engine.equipment.Character.TYPE) != .Some(game.values.native.character.REFERENCE_TYPE) { return refused("character vtable or reference type mismatch")? }
+            }
+            let occupants = [occupant_of(copies, i) for i in 0..copies.len()]
+            CensusWalk.hint(occupants)
+            for occupant in occupants {
+                walk.roles(occupant)
+                walk.scientist(occupant)
+                walk.operative(occupant)
+            }
+        }?
+    }
 }
 
-@derive(Copy, Eq)
-pub struct TraitRow { pub character: u32, pub role: CharacterInputsRole, pub start: u64, pub len: u64 }
+priv fn occupant_of(copies: engine.memory.Gathered<engine.equipment.Character>, row: u64) -> CharacterInputsOccupant {
+    let occupant = CharacterInputsOccupant {
+        pointer: copies.object(row).address
+        character: copies.get(row, engine.equipment.Character.ID) ?? 0
+        leaders: [0; 16]
+        advisors: [0; 16]
+        scientist: copies.get(row, engine.equipment.Character.SCIENTIST) ?? 0
+        operative: copies.get(row, engine.equipment.Character.OPERATIVE) ?? 0
+    }
+    if copies.bytes(row, engine.equipment.Character.LEADER_MAP_HEAD.offset, 16) is .Some(header) { sys.bytes.copy(mut occupant.leaders, header) }
+    if copies.bytes(row, engine.equipment.Character.ADVISOR_MAP_HEAD.offset, 16) is .Some(header) { sys.bytes.copy(mut occupant.advisors, header) }
+    occupant
+}
 
-pub fn CharacterInputs.count(game_state: u64) -> CharacterInputsWalk needs { engine.memory.Game } { sys.missing() }
-pub fn CharacterInputs.walk(game_state: u64, mut buffers: CharacterInputsBuffers) -> CharacterInputsWalk needs { engine.memory.Game } { sys.missing() }
-pub fn CensusWalk.new(mut buffers: CharacterInputsBuffers) -> CensusWalk { sys.missing() }
-pub fn CensusWalk.sentinels(mut walk: CensusWalk, headers: [[u8; 16]], mut output: [u8]) needs { engine.memory.Game } { sys.missing() }
-pub fn CensusWalk.roles(mut walk: CensusWalk, occupant: CharacterInputsOccupant, sentinels: [[u8; 26]; 2]) needs { engine.memory.Game } { sys.missing() }
-pub fn CensusWalk.carry(mut walk: CensusWalk, rows: [TraitRow], values: [CharacterInputsTrait]) { sys.missing() }
-pub fn CensusWalk.scientist(mut walk: CensusWalk, occupant: CharacterInputsOccupant) needs { engine.memory.Game } { sys.missing() }
-pub fn CensusWalk.operative(mut walk: CensusWalk, occupant: CharacterInputsOccupant) needs { engine.memory.Game } { sys.missing() }
-pub fn CensusWalk.resolve_operative(mut walk: CensusWalk, reference: u64) -> Option<Option<u64>> needs { engine.memory.Game } { sys.missing() }
-pub fn CensusWalk.operative_resolved(mut walk: CensusWalk, occupant: CharacterInputsOccupant, object: Option<u64>) needs { engine.memory.Game } { sys.missing() }
-pub fn CensusWalk.operatives_stored(walk: CensusWalk) -> u64 { sys.missing() }
-pub fn CensusWalk.last_operative(walk: CensusWalk, mut text: Vec<u8>) -> Option<(OperativeRow, [u32])> from { walk, text } { sys.missing() }
-pub fn CensusWalk.carry_operative(mut walk: CensusWalk, row: OperativeRow, definitions: [u32], text: [u8]) { sys.missing() }
-pub fn CensusWalk.stored(walk: CensusWalk) -> (u64, u64) { sys.missing() }
-pub fn CensusWalk.stored_since(walk: CensusWalk, r#from: (u64, u64)) -> ([TraitRow], [CharacterInputsTrait]) from { walk } { sys.missing() }
-pub fn CensusWalk.traits_complete(walk: CensusWalk) -> bool { sys.missing() }
-pub fn CensusWalk.finish(move walk: CensusWalk) -> CharacterInputsWalk { sys.missing() }
+/// Reads characters one after the other, for whoever has a list of them and may still have the rows of some.
+pub struct CensusWalk { priv tables: CharacterInputsTables, priv trait_refusal: Option<str>, priv operative_refusal: Option<str>, priv resolver: engine.equipment.HeaderResolver }
+
+pub fn CensusWalk.new() -> CensusWalk { CensusWalk { tables: CharacterInputsTables.new(), trait_refusal: .None, operative_refusal: .None, resolver: engine.equipment.HeaderResolver.new() } }
+
+/// The rows with how both tables went. The rows of a table that failed are gone.
+pub fn CensusWalk.finish(move walk: CensusWalk) -> (CharacterInputsTables, engine.memory.Outcome, engine.memory.Outcome) {
+    let CensusWalk { tables, trait_refusal, operative_refusal, .. } = move walk
+    let traits: engine.memory.Outcome = .Rows(tables.traits.len())
+    if trait_refusal is .Some(why) {
+        traits = .Unavailable(why.clone())
+        tables.traits.clear()
+        tables.trait_values.clear()
+    }
+    let operatives: engine.memory.Outcome = .Rows(tables.operatives.len())
+    if operative_refusal is .Some(why) {
+        operatives = .Unavailable(why.clone())
+        tables.operatives.clear()
+        tables.definitions.clear()
+        tables.bytes.clear()
+    }
+    (move tables, move traits, move operatives)
+}
+
+/// The first reason counts, and nothing more is read for the table.
+priv fn CensusWalk.refuse_traits(mut walk: CensusWalk, why: str) { if walk.trait_refusal.is_none() { walk.trait_refusal = .Some(why.clone()) } }
+priv fn CensusWalk.refuse_operatives(mut walk: CensusWalk, why: str) { if walk.operative_refusal.is_none() { walk.operative_refusal = .Some(why.clone()) } }
+
+/// The heads of these characters' maps will be read soon.
+pub fn CensusWalk.hint(occupants: [CharacterInputsOccupant]) needs { engine.memory.Memory } {
+    for occupant in occupants {
+        engine.memory.Memory.hint(std.bytes.load_u64_le(occupant.leaders, 0), 26)
+        engine.memory.Memory.hint(std.bytes.load_u64_le(occupant.advisors, 0), 26)
+    }
+}
+
+/// Reads his traits as leader of a country and as advisor.
+pub fn CensusWalk.roles(mut walk: CensusWalk, occupant: CharacterInputsOccupant) needs { engine.memory.Game } {
+    if walk.trait_refusal.is_some() { return }
+    let read = try push_role_traits(occupant, mut walk.tables)
+    if read is .Err(refusal) { walk.refuse_traits(refusal.why) }
+}
+pub fn CensusWalk.scientist(mut walk: CensusWalk, occupant: CharacterInputsOccupant) needs { engine.memory.Game } {
+    if walk.trait_refusal.is_some() || occupant.scientist == 0 { return }
+    let read = try push_scientist_traits(occupant, mut walk.tables)
+    if read is .Err(refusal) { walk.refuse_traits(refusal.why) }
+}
+/// Pushes rows that the caller still has. Their traits lie in `values`.
+pub fn CensusWalk.carry(mut walk: CensusWalk, rows: [TraitRow], values: [CharacterInputsTrait]) {
+    if walk.trait_refusal.is_some() { return }
+    for row in rows {
+        let start = walk.tables.trait_values.len()
+        for value in values[row.start..row.start + row.len] { walk.tables.trait_values.push(value) }
+        walk.tables.traits.push(TraitRow { character: row.character, role: row.role, start, len: row.len })
+    }
+}
+/// How many rows and traits there are.
+pub fn CensusWalk.stored(walk: CensusWalk) -> (u64, u64) { (walk.tables.traits.len(), walk.tables.trait_values.len()) }
+/// The rows since `before`, and all traits.
+pub fn CensusWalk.stored_since(walk: CensusWalk, before: (u64, u64)) -> ([TraitRow], [CharacterInputsTrait]) from { walk } { (walk.tables.traits.view_of()[before.0..], walk.tables.trait_values.view_of()) }
+pub fn CensusWalk.traits_complete(walk: CensusWalk) -> bool { walk.trait_refusal.is_none() }
+
+/// Reads what he is as an operative.
+pub fn CensusWalk.operative(mut walk: CensusWalk, occupant: CharacterInputsOccupant) needs { engine.memory.Game } {
+    if occupant.operative == 0 { return }
+    if walk.resolve_operative(occupant.operative) is .Some(found) { walk.operative_resolved(occupant, found) }
+}
+/// Where the operative with this handle lies, `.None` inside for one that is gone. Without an answer the table has failed.
+pub fn CensusWalk.resolve_operative(mut walk: CensusWalk, reference: u64) -> Option<Option<u64>> needs { engine.memory.Game } {
+    if walk.operative_refusal.is_some() { return .None }
+    match (try walk.resolver.resolve(reference)) {
+        .Ok(found) => .Some(found)
+        .Err(refusal) => {
+            walk.refuse_operatives(refusal.why)
+            .None
+        }
+    }
+}
+pub fn CensusWalk.operative_resolved(mut walk: CensusWalk, occupant: CharacterInputsOccupant, found: Option<u64>) needs { engine.memory.Game } {
+    if walk.operative_refusal.is_some() { return }
+    let read = try push_operative(occupant.character, occupant.operative, found, mut walk.tables)
+    if read is .Err(refusal) { walk.refuse_operatives(refusal.why) }
+}
+pub fn CensusWalk.operatives_stored(walk: CensusWalk) -> u64 { walk.tables.operatives.len() }
+
+/// An operative with his traits and his names, to be kept from one hour to the next.
+@derive(Eq)
+pub struct HeldOperative { priv row: OperativeRow, priv definitions: Vec<u32>, priv text: Vec<u8> }
+/// Whether both names were read. Only then he can be kept.
+pub fn HeldOperative.is_whole(held: HeldOperative) -> bool { held.row.name_reason.is_none() && held.row.codename_reason.is_none() }
+
+/// The operative that was read last.
+pub fn CensusWalk.last_operative(walk: CensusWalk) -> Option<HeldOperative> {
+    if walk.tables.operatives.len() == 0 { return .None }
+    let last = walk.tables.operatives[walk.tables.operatives.len() - 1]
+    let row = last.clone()
+    let text: Vec<u8> = []
+    move_names(last, walk.tables.bytes, mut row, mut text)
+    row.start = 0
+    .Some(HeldOperative { row: move row, definitions: walk.tables.definitions[last.start..last.start + last.len].to_vec(), text: move text })
+}
+pub fn CensusWalk.carry_operative(mut walk: CensusWalk, held: HeldOperative) {
+    if walk.operative_refusal.is_some() { return }
+    let row = held.row.clone()
+    move_names(held.row, held.text, mut row, mut walk.tables.bytes)
+    row.start = walk.tables.definitions.len()
+    for definition in held.definitions { walk.tables.definitions.push(definition) }
+    walk.tables.operatives.push(move row)
+}
+/// Copies the names of `source`, which lie in `text`, to the end of `bytes`, and lets `row` point there.
+priv fn move_names(source: OperativeRow, text: [u8], mut row: OperativeRow, mut bytes: Vec<u8>) {
+    if source.name is .Some(name) {
+        row.name = .Some(engine.memory.Span { start: bytes.len(), length: name.length })
+        bytes.push_bytes(name.of(text))
+    }
+    if source.codename is .Some(names) {
+        let custom: Option<[u8]> = if engine.army.NameGroupMember.custom_copied(names) { .Some(names.custom.of(text)) } else { .None }
+        row.codename = .Some(engine.army.NameGroupMember.carry_codename(names, names.group.of(text), custom, mut bytes))
+    }
+}
+
+priv fn character_site(place: exe.Rva) -> u64 needs { exe.sites.Sites } fails { engine.memory.Refused } { site(place, "character address overflow")? }
+
+/// A cursor over one of the maps of a character's roles.
+priv fn role_cursor(header: [u8; 16]) -> engine.memory.TreeCursor needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let (head, _) = engine.memory.TreeCursor.header(header)?
+    let sentinel: [u8; 26] = [0; 26]
+    if !engine.memory.read_bytes(head, mut sentinel) { return refused("character role map sentinel unreadable")? }
+    engine.memory.TreeCursor.from_parts(header, sentinel)?
+}
+
+priv fn push_role_traits(occupant: CharacterInputsOccupant, mut tables: CharacterInputsTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let trait_table = character_site(engine.parts.CountryLeader.TRAIT_VTABLE_RVA)?
+    let leaders = role_cursor(occupant.leaders)?
+    let advisors = role_cursor(occupant.advisors)?
+    if leaders.count() != 0 {
+        let table = character_site(engine.parts.CountryLeader.VTABLE_RVA)?
+        while leaders.advance()? is .Some(node) {
+            let entry = object<engine.parts.CharacterLeaderNode>(node)
+            let ideology = entry.expect(engine.parts.CharacterLeaderNode.IDEOLOGY, "country leader ideology unreadable")?
+            let role = entry.expect(engine.parts.CharacterLeaderNode.LEADER, "country leader ideology unreadable")?
+            if role == 0 { return refused("country leader role unreadable or null")? }
+            let leader = object<engine.parts.CountryLeader>(role)
+            let unreadable = "country leader role header unreadable"
+            let own_table = need(engine.memory.read<u64>(role), unreadable)?
+            if own_table != table || leader.expect(engine.parts.CountryLeader.CHARACTER, unreadable)? != occupant.pointer { return refused("country leader role vtable or character parent mismatch")? }
+            let list = need(leader.list(engine.parts.CountryLeader.TRAITS, 8), "country leader trait array unreadable or invalid")?
+            push_traits(list, trait_table, true, occupant.character, .CountryLeader(ideology), mut tables)?
+        }
+    }
+    if advisors.count() != 0 {
+        let table = character_site(engine.equipment.Advisor.VTABLE_RVA)?
+        let ordinal: u32 = 0
+        while advisors.advance()? is .Some(node) {
+            let role = target(object<engine.parts.CharacterAdvisorNode>(node).address_of(engine.parts.CharacterAdvisorNode.ADVISOR), "advisor role unreadable or null")?
+            let advisor = object<engine.equipment.Advisor>(role)
+            let unreadable = "advisor role fields unreadable"
+            let own_table = need(engine.memory.read<u64>(role), unreadable)?
+            if own_table != table || advisor.expect(engine.equipment.Advisor.CHARACTER, unreadable)? != occupant.pointer { return refused("advisor role vtable or character parent mismatch")? }
+            let list = need(advisor.list(engine.equipment.Advisor.TRAITS, 8), "advisor trait array unreadable or invalid")?
+            push_traits(list, trait_table, true, occupant.character, .Advisor(ordinal), mut tables)?
+            ordinal += 1
+        }
+    }
+}
+
+priv fn push_scientist_traits(occupant: CharacterInputsOccupant, mut tables: CharacterInputsTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if engine.memory.read<u64>(occupant.scientist) != .Some(character_site(engine.equipment.Scientist.VTABLE_RVA)?) { return refused("scientist vtable mismatch")? }
+    let list = need(object<engine.equipment.Scientist>(occupant.scientist).list(engine.equipment.Scientist.TRAIT_DATA, 8), "scientist trait array unreadable or invalid")?
+    push_traits(list, character_site(engine.equipment.Scientist.TRAIT_VTABLE_RVA)?, false, occupant.character, .Scientist, mut tables)?
+}
+
+/// `table` is where the method table of such a trait lies, `has_ordinal` whether it knows its place in the game's list.
+priv fn push_traits(list: engine.memory.List, table: u64, has_ordinal: bool, character: u32, role: CharacterInputsRole, mut tables: CharacterInputsTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if list.count == 0 { return }
+    let start = tables.trait_values.len()
+    list.pointers(NO_TRAITS) { _, pointer =>
+        if pointer == 0 { return refused(NULL_TRAIT)? }
+        let unreadable = "trait unreadable"
+        let head: [u8; 12] = [0; 12]
+        if !engine.memory.read_bytes(pointer, mut head) { return refused(unreadable)? }
+        let ordinal: Option<u32> = if has_ordinal { .Some(object<engine.parts.CountryLeader>(pointer).expect(engine.parts.CountryLeader.TRAIT_ORDINAL, unreadable)?) } else { .None }
+        if std.bytes.load_u64_le(head, 0) != table { return refused("trait vtable mismatch")? }
+        tables.trait_values.push(CharacterInputsTrait { token: std.bytes.load_u32_le(head, 8), ordinal })
+    }?
+    tables.traits.push(TraitRow { character, role, start, len: list.count.to_u64() })
+}
+priv const NO_TRAITS: str = "trait pointers unreadable"
+priv const NULL_TRAIT: str = "trait pointer null"
+
+/// `found` is where the operative with the handle `reference` lies.
+priv fn push_operative(character: u32, reference: u64, found: Option<u64>, mut tables: CharacterInputsTables) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let start = tables.definitions.len()
+    let .Some(pointer) = found else {
+        tables.operatives.push(OperativeRow { character, reference, leader: .None, start, len: 0, name: .None, codename: .None, name_reason: .None, codename_reason: .None })
+        return
+    }
+    let (kind, _, _) = engine.army.UnitLeader.identity(pointer)?
+    let operative = object<engine.army.UnitLeader>(pointer)
+    let unreadable = "operative unit leader fields unreadable"
+    let owner = operative.expect(engine.army.UnitLeader.OWNER, unreadable)?
+    let header: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(operative.address_of(engine.army.UnitLeader.TRAIT_DATA), mut header) { return refused(unreadable)? }
+    let skill = need(engine.memory.read<u64>(operative.address_of(engine.army.UnitLeader.SKILL)), unreadable)?
+    let category = operative.expect(engine.army.UnitLeader.CATEGORY, unreadable)?
+    let skill_level: Option<i32> = if skill == 0 { .None } else { .Some(level_of(skill)?) }
+    let traits = need(engine.memory.List.from_header(header, 8), "operative trait array invalid")?
+    let row = OperativeRow { character, reference, leader: .Some(CharacterInputsLeader { category, owner, skill_level }), start, len: traits.count.to_u64(), name: .None, codename: .None, name_reason: .None, codename_reason: .None }
+    read_names(pointer, kind, mut row, mut tables.bytes)
+    let table = character_site(engine.parts.UnitLeaderTrait.VTABLE_RVA)?
+    traits.pointers(NO_TRAITS) { _, one =>
+        if one == 0 { return refused(NULL_TRAIT)? }
+        let own_table = need(engine.memory.read<u64>(one), "operative trait unreadable")?
+        let ordinal = need(engine.memory.read<u32>(object<engine.parts.UnitLeaderTrait>(one).address_of(engine.parts.UnitLeaderTrait.ORDINAL)), "operative trait unreadable")?
+        if own_table != table { return refused("operative trait vtable mismatch")? }
+        tables.definitions.push(ordinal)
+    }?
+    tables.operatives.push(move row)
+}
+
+/// Fills in the names, or why there are none.
+priv fn read_names(pointer: u64, kind: u8, mut row: OperativeRow, mut bytes: Vec<u8>) needs { engine.memory.Game } {
+    let before = bytes.len()
+    match (try engine.army.UnitLeader.read_name(pointer, mut bytes)) {
+        .Ok(name) => row.name = .Some(name)
+        .Err(refusal) => {
+            row.name_reason = .Some(refusal.why.clone())
+            bytes.truncate(before)
+        }
+    }
+    if !engine.army.UnitLeader.has_codename(kind) { return }
+    let behind_name = bytes.len()
+    match (try engine.army.UnitLeader.read_codename(pointer, mut bytes)) {
+        .Ok(codename) => row.codename = .Some(codename)
+        .Err(refusal) => {
+            row.codename_reason = .Some(refusal.why.clone())
+            bytes.truncate(behind_name)
+        }
+    }
+}
+
+priv fn level_of(skill: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unreadable = "operative skill unreadable"
+    let table = need(engine.memory.read<u64>(skill), unreadable)?
+    let level = object<engine.parts.UnitLeaderSkill>(skill).expect(engine.parts.UnitLeaderSkill.LEVEL, unreadable)?
+    if exe.sites.which(table, [engine.parts.UnitLeaderSkill.VTABLE_RVA, engine.parts.NullUnitLeaderSkill.VTABLE_RVA]).is_none() { return refused("operative skill vtable mismatch")? }
+    level
+}

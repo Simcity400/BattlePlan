@@ -1,8 +1,29 @@
+/// The garrison of an occupied state, `CStateGarrisonData`: the people and the equipment that it has and wants.
 namespace engine.projects
 
-@derive(Copy, Eq)
-pub struct ManpowerRow { pub controller: u32, pub occupied: u32, pub state: u32, pub ordinal: u32, pub source_country: u32, pub amount: i32 }
+@derive(Copy)
+priv struct StateGarrisonData {}
+priv const GARRISON_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a00d78 }
+/// The state, and behind it the `CCountryOccupationData` that has this garrison.
+priv const GARRISON_STATE: engine.memory.Field<StateGarrisonData, u64> = engine.memory.Field { offset: 0x50 }
+priv const GARRISON_PARENT: engine.memory.Field<StateGarrisonData, u64> = engine.memory.Field { offset: 0x58 }
+priv const GARRISON_FLAG: engine.memory.Field<StateGarrisonData, u8> = engine.memory.Field { offset: 0x60 }
+priv const GARRISON_MANPOWER: engine.memory.Field<StateGarrisonData, engine.parts.ArmyManpowerValues> = engine.memory.Field { offset: 0x68 }
+priv const GARRISON_REQUIRED_MANPOWER: engine.memory.Field<StateGarrisonData, i32> = engine.memory.Field { offset: 0x88 }
+priv const GARRISON_EQUIPMENT: engine.memory.Field<StateGarrisonData, engine.equipment.EquipmentVariantPool> = engine.memory.Field { offset: 0x90 }
+priv const GARRISON_REQUIRED_EQUIPMENT: engine.memory.Field<StateGarrisonData, GarrisonEquipmentPool> = engine.memory.Field { offset: 0xd0 }
+priv const GARRISON_STRENGTH: engine.memory.Field<StateGarrisonData, i64> = engine.memory.Field { offset: 0xf0 }
+priv const GARRISON_REQUIRED: engine.memory.Field<StateGarrisonData, i64> = engine.memory.Field { offset: 0xf8 }
 
+/// How much of each kind of equipment a garrison wants: the kind and the amount, 16 bytes each.
+@derive(Copy)
+pub struct GarrisonEquipmentPool {}
+priv const REQUIRED_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2807538 }
+pub const GarrisonEquipmentPool.DATA: engine.memory.Field<GarrisonEquipmentPool, engine.memory.List> = engine.memory.Field { offset: 0x8 }
+priv const REQUIRED_STRIDE: u64 = 0x10
+
+/// `equipment` says which of the equipment rows are its own, start and count. A reason stands in the place of equipment
+/// that could not be read.
 @derive(Eq)
 pub struct StateGarrisonDataRow {
     pub controller: u32
@@ -14,4 +35,130 @@ pub struct StateGarrisonDataRow {
     pub serialized_flag: u8
     pub equipment: Option<(u64, u64)>
     pub equipment_failure: Option<str>
+}
+
+@derive(Copy, Eq)
+pub struct ManpowerRow { pub controller: u32, pub occupied: u32, pub state: u32, pub ordinal: u32, pub source_country: u32, pub amount: i32 }
+
+/// A kind of equipment that a garrison wants. `required_lookup_raw` is what it wants of the archetype itself.
+@derive(Copy, Eq)
+pub struct StateGarrisonDataEquipmentRow {
+    pub equipment_token: u32
+    pub archetype_token: u32
+    pub archetype_active: u8
+    pub required_raw: i64
+    pub required_lookup_raw: i64
+    pub allocated_raw: i64
+    pub weight_raw: i64
+}
+
+/// Reads the garrisons of what a country rules of another one's land. Fails for both tables when a garrison is not the one
+/// of its state.
+priv fn visit_garrisons(scope: OccupationScope, states: Result<engine.memory.List, engine.memory.Refused>, mut garrisons: OccupationTable<StateGarrisonDataRow>, mut manpower: OccupationTable<ManpowerRow>, mut equipment: Vec<StateGarrisonDataEquipmentRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let known_states = settled(states)?
+    engine.memory.HashTable.visit(object<CountryOccupationData>(scope.data).address_of(DATA_GARRISONS)) { entry =>
+        let garrison = object<StateGarrisonData>(entry.value)
+        check_garrison(garrison, scope.data, entry.key, known_states)?
+        if garrisons.is_open() {
+            match (try read_garrison(garrison, scope, entry.key, mut equipment)) {
+                .Ok(row) => garrisons.rows.push(move row)
+                .Err(refusal) => garrisons.refuse(refusal.why)
+            }
+        }
+        if manpower.is_open() {
+            match (try read_manpower(garrison.address_of(GARRISON_MANPOWER))) {
+                .Ok(people) => for i in 0..people.len() { manpower.rows.push(ManpowerRow { controller: scope.controller, occupied: scope.occupied, state: entry.key, ordinal: i.to_u32(), source_country: people[i].0, amount: people[i].1 }) }
+                .Err(refusal) => manpower.refuse(refusal.why)
+            }
+        }
+    }?
+}
+
+/// Refuses what is not the garrison of this state below `parent`.
+priv fn check_garrison(garrison: engine.memory.Object<StateGarrisonData>, parent: u64, number: u32, states: engine.memory.List) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let other = "state garrison vtable mismatch"
+    if engine.memory.read<u64>(garrison.address) != .Some(site(GARRISON_VTABLE_RVA, other)?) { return refused(other)? }
+    let state = garrison.expect(GARRISON_STATE, "state garrison references unreadable")?
+    if garrison.expect(GARRISON_PARENT, "state garrison references unreadable")? != parent { return refused("state garrison parent mismatch")? }
+    if number == 0 { return refused("occupation state id is zero")? }
+    let listed = need(engine.memory.read<u64>(need(states.element(number, 8), "occupation state slot unreadable")?), "occupation state slot unreadable")?
+    let unlike = "occupation state vtable mismatch"
+    if engine.memory.read<u64>(listed) != .Some(site(engine.world.State.VTABLE_RVA, unlike)?) { return refused(unlike)? }
+    if object<engine.world.State>(listed).read(engine.world.State.ID) != .Some(number) { return refused("occupation state id differs from slot")? }
+    if listed != state { return refused("state garrison pointer differs from its state slot")? }
+}
+
+priv fn read_garrison(garrison: engine.memory.Object<StateGarrisonData>, scope: OccupationScope, state: u32, mut equipment: Vec<StateGarrisonDataEquipmentRow>) -> StateGarrisonDataRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unreadable = "state garrison scalars unreadable"
+    let row = StateGarrisonDataRow {
+        controller: scope.controller
+        occupied: scope.occupied
+        state
+        required_manpower: garrison.expect(GARRISON_REQUIRED_MANPOWER, unreadable)?
+        strength_ratio: garrison.expect(GARRISON_STRENGTH, unreadable)?
+        garrison_required: garrison.expect(GARRISON_REQUIRED, unreadable)?
+        serialized_flag: garrison.expect(GARRISON_FLAG, unreadable)?
+        equipment: .None
+        equipment_failure: .None
+    }
+    let before = equipment.len()
+    let read = try push_garrison_equipment(garrison, mut equipment)
+    if read is .Err(refusal) {
+        equipment.truncate(before)
+        row.equipment_failure = .Some(refusal.why.clone())
+    } else { row.equipment = .Some((before, equipment.len() - before)) }
+    row
+}
+
+priv const NO_OPERAND: str = "garrison equipment operand unreadable"
+
+priv fn push_garrison_equipment(garrison: engine.memory.Object<StateGarrisonData>, mut rows: Vec<StateGarrisonDataEquipmentRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pool = garrison.part(GARRISON_REQUIRED_EQUIPMENT)
+    let other = "garrison required equipment pool vtable mismatch"
+    if engine.memory.read<u64>(pool.address) != .Some(site(REQUIRED_VTABLE_RVA, other)?) { return refused(other)? }
+    let wanted = need(pool.list(GarrisonEquipmentPool.DATA, REQUIRED_STRIDE), "garrison required equipment array invalid or unreadable")?
+    if wanted.count == 0 { return }
+    let allocations = engine.equipment.EquipmentVariantPool.allocation_entries(garrison.address_of(GARRISON_EQUIPMENT))?
+    for i in 0..wanted.count {
+        let (kind_at, required_raw) = wanted_at(wanted, i)?
+        check_kind(kind_at)?
+        let kind = object<engine.equipment.EquipmentType>(kind_at)
+        let archetype = object<engine.equipment.EquipmentType>(kind.expect(engine.equipment.EquipmentType.ARCHETYPE.now(), NO_OPERAND)?)
+        check_kind(archetype.address)?
+        let archetype_active = archetype.expect(engine.equipment.EquipmentType.ACTIVE, NO_OPERAND)?
+        let number = archetype.expect(engine.equipment.EquipmentType.ARCHETYPE_ID.now(), NO_OPERAND)?
+        let allocated_raw = allocated_of(allocations, number)?
+        let required_lookup_raw = if archetype_active == 0 { 0 } else { wanted_of(wanted, archetype.address)? }
+        let equipment_token = kind.expect(engine.equipment.EquipmentType.TOKEN, NO_OPERAND)?
+        let archetype_token = archetype.expect(engine.equipment.EquipmentType.TOKEN, NO_OPERAND)?
+        let weight_raw = kind.expect(engine.equipment.EquipmentType.BUILD_COST_IC.now(), NO_OPERAND)?
+        rows.push(StateGarrisonDataEquipmentRow { equipment_token, archetype_token, archetype_active, required_raw, required_lookup_raw, allocated_raw, weight_raw })
+    }
+}
+
+/// A kind of equipment and how much of it is wanted.
+priv fn wanted_at(wanted: engine.memory.List, index: u32) -> (u64, i64) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let entry: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(wanted.data + index.to_u64() * REQUIRED_STRIDE, mut entry) { return refused("garrison requirement entry unreadable")? }
+    (std.bytes.load_u64_le(entry, 0), std.bytes.load_i64_le(entry, 8))
+}
+/// How much is wanted of the kind at `kind`, 0 when it is not in the list.
+priv fn wanted_of(wanted: engine.memory.List, kind: u64) -> i64 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    for i in 0..wanted.count {
+        let (own, amount) = wanted_at(wanted, i)?
+        if own == kind { return amount }
+    }
+    0
+}
+/// How much is on its way of the archetype with this number. The list is in the order of the numbers.
+priv fn allocated_of(allocations: engine.memory.List, number: i32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for i in 0..allocations.count {
+        let row = engine.equipment.AllocationEquipmentRow.read(allocations.data + i.to_u64() * engine.equipment.AllocationEquipmentRow.STRIDE, i)?
+        if number <= row.archetype_id { return if number == row.archetype_id { row.amount_raw } else { 0 } }
+    }
+    0
+}
+priv fn check_kind(pointer: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let other = "garrison equipment type vtable mismatch"
+    if engine.memory.read<u64>(pointer) != .Some(site(engine.equipment.EquipmentType.VTABLE_RVA, other)?) { return refused(other)? }
 }
