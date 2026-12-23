@@ -1,0 +1,553 @@
+/// Characters, advisors, leaders, players and portraits.
+namespace engine.politics
+
+priv const PEOPLE_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+priv const GAME: u64 = engine.country.World.GAME_STATE
+priv const ACTIVE: u64 = 0x10
+priv const RETIRED: u64 = 0x28
+priv const AVAILABLE_ADVISORS: u64 = 0x40
+priv const APPOINTED_ADVISORS: u64 = 0x58
+
+/// Two countries with their characters: two advisors in office in the first, one in the second.
+struct People { world: engine.country.World, objects: Vec<u64>, lists: Vec<u64>, advisors: Vec<u64>, characters: Vec<u64> }
+priv fn text_of(text: str) -> Vec<u8> { std.bytes.of_str(text) }
+fn put_name(mut made: engine.country.Made, at: u64, name: [u8]) {
+    if name.len() <= 15 { made.put_text(at, name) } else {
+        let heap = made.alloc(name.len() + 1)
+        made.put(heap, name)
+        made.put_64(at, heap)
+        made.put_64(at + 16, name.len())
+        made.put_64(at + 24, 31)
+    }
+}
+fn put_character(mut made: engine.country.Made, number: u32) -> u64 {
+    let character = made.alloc(0x100)
+    made.put_table(character, engine.equipment.Character.VTABLE_RVA)
+    made.put_32(character + engine.equipment.Character.TYPE.offset, game.values.native.character.REFERENCE_TYPE)
+    made.put_32(character + engine.equipment.Character.ID.offset, number)
+    character
+}
+fn put_advisor(mut made: engine.country.Made, character: u64, idea: str, slot: str) -> u64 {
+    let advisor = made.alloc(0x200)
+    made.put_table(advisor, engine.equipment.Advisor.VTABLE_RVA)
+    made.put_64(advisor + engine.equipment.Advisor.CHARACTER.offset, character)
+    put_name(mut made, advisor + engine.equipment.Advisor.IDEA_TOKEN.offset, text_of(idea))
+    put_name(mut made, advisor + engine.equipment.Advisor.SLOT.offset, text_of(slot))
+    advisor
+}
+fn put_country_characters(mut world: engine.country.World, country: u64) -> u64 {
+    let object = world.made.alloc(0x100)
+    world.made.put_64(world.object(country) + engine.country.Country.CHARACTERS.offset, object)
+    world.made.put_table(object, engine.country.CountryRosters.VTABLE_RVA)
+    world.made.put_64(object + engine.country.CountryRosters.OWNER.offset, world.object(country))
+    object
+}
+fn People.new() -> People {
+    let world = engine.country.World.new(2, 0x1100)
+    let people = People { world, objects: [], lists: [], advisors: [], characters: [] }
+    for country in 1u64..=2 { people.objects.push(put_country_characters(mut people.world, country)) }
+    for (number, idea, slot) in [(1482u32, "GER_hjalmar_schacht_idea", "political_advisor"), (1451, "GER_theorist", "theorist"), (4365, "army_chief_x", "army_chief")] {
+        let character = put_character(mut people.world.made, number)
+        people.characters.push(character)
+        people.advisors.push(put_advisor(mut people.world.made, character, idea, slot))
+    }
+    for (country, first, count) in [(0u64, 0u64, 2u64), (1, 2, 1)] {
+        let list = people.world.made.alloc(16)
+        for i in 0..count { people.world.made.put_64(list + i * 8, people.advisors[first + i]) }
+        people.world.made.put_list(people.objects[country] + APPOINTED_ADVISORS, list, count.to_u32())
+        people.lists.push(list)
+    }
+    people
+}
+
+struct Advisors { rows: Vec<CountryCharactersRow>, text: Vec<u8> }
+fn Advisors.idea(found: Advisors, i: u64) -> Vec<u8> { found.text.slice(found.rows[i].idea_start, found.rows[i].idea_start + found.rows[i].idea_len) }
+fn Advisors.slot(found: Advisors, i: u64) -> Vec<u8> { found.text.slice(found.rows[i].slot_start, found.rows[i].slot_start + found.rows[i].slot_len) }
+priv fn appointed_in(made: engine.country.Made) -> Advisors fails { engine.memory.Refused } {
+    let found = Advisors { rows: [], text: [] }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PEOPLE_HERE), engine.memory.Known.Nothing } { CountryCharacters.walk(GAME, mut found.rows, mut found.text)? }
+    found
+}
+/// The advisors to choose from, of the countries whose number has this rest.
+priv fn available_in(made: engine.country.Made, parts: u32, part: u32) -> Advisors fails { engine.memory.Refused } {
+    let found = Advisors { rows: [], text: [] }
+    let fresh = CountryCharactersFresh {}
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PEOPLE_HERE), engine.memory.Known.Nothing } {
+        CountryCharacters.walk_available_carried(GAME, mut found.rows, mut found.text, mut fresh) { country => country % parts == part }?
+    }
+    found
+}
+
+test "advisors in office keep their order and their exact texts" {
+    let found = appointed_in(People.new().world.made)?
+    let who = [(row.country, row.ordinal, row.character) for row in found.rows]
+    assert who == [(1, 0, 1482), (1, 1, 1451), (2, 0, 4365)]
+    assert found.idea(0) == text_of("GER_hjalmar_schacht_idea")
+    assert found.slot(0) == text_of("political_advisor")
+    assert found.idea(1) == text_of("GER_theorist")
+    assert found.slot(2) == text_of("army_chief")
+}
+
+test "advisors to choose from have their own order, and their slots are not read" {
+    let people = People.new()
+    let list = people.world.made.alloc(16)
+    people.world.made.put_64(list, people.advisors[1])
+    people.world.made.put_64(list + 8, people.advisors[0])
+    people.world.made.put_list(people.objects[0] + AVAILABLE_ADVISORS, list, 2)
+    people.world.made.put_list(people.objects[1] + AVAILABLE_ADVISORS, people.lists[1], 1)
+    for advisor in people.advisors { people.world.made.put_64(advisor + engine.equipment.Advisor.SLOT.offset + 16, std.u64.MAX) }
+    let found = available_in(people.world.made, 1, 0)?
+    let who = [(row.country, row.ordinal, row.character, row.slot_len) for row in found.rows]
+    assert who == [(1, 0, 1451, 0), (1, 1, 1482, 0), (2, 0, 4365, 0)]
+    assert engine.country.why(try available_in(people.world.made.with_64(list, 0), 1, 0)) == "available advisor pointer null"
+}
+
+test "the advisors of some countries are those that a walk over all countries gives them" {
+    let world = engine.country.World.new(30, 0x1100)
+    for country in 1u32..=30 {
+        let object = put_country_characters(mut world, country.to_u64())
+        let character = put_character(mut world.made, country + 30)
+        let list = world.made.alloc(8)
+        let advisor = put_advisor(mut world.made, character, "idea", "")
+        world.made.put_64(list, advisor)
+        world.made.put_list(object + AVAILABLE_ADVISORS, list, 1)
+    }
+    let whole = available_in(world.made, 1, 0)?
+    assert (whole.rows.len(), whole.text.len(), whole.rows[29].country, whole.rows[29].character) == (30, 120, 30, 60)
+    let covered: u64 = 0
+    for part in 0u32..24 {
+        let some = available_in(world.made, 24, part)?
+        let expected = [(row.country, row.ordinal, row.character) for row in whole.rows if row.country % 24 == part]
+        let found = [(row.country, row.ordinal, row.character) for row in some.rows]
+        assert found == expected
+        for i in 0..some.rows.len() { assert some.idea(i) == text_of("idea") }
+        covered += found.len()
+    }
+    assert covered == 30
+}
+
+test "a country without characters or with an empty list has no advisors" {
+    let people = People.new()
+    people.world.made.put_64(people.world.object(1) + engine.country.Country.CHARACTERS.offset, 0)
+    people.world.made.put_list(people.objects[1] + APPOINTED_ADVISORS, 0, 0)
+    assert appointed_in(people.world.made)?.rows.is_empty()
+}
+
+test "an advisor whose objects do not agree refuses the table" {
+    let people = People.new()
+    let made = people.world.made.clone()
+    for (address, value) in [
+        (people.objects[0], 1u64), (people.objects[1] + engine.country.CountryRosters.OWNER.offset, people.world.object(1)), (people.lists[0] + 8, 0), (people.advisors[1], 7),
+        (people.advisors[1] + engine.equipment.Advisor.CHARACTER.offset, 0), (people.characters[2], 7), (people.objects[0] + APPOINTED_ADVISORS, 0x900_0000), (people.lists[1], 0x900_0000)
+    ] { assert (try appointed_in(made.with_64(address, value))) is .Err(_) }
+    assert (try appointed_in(made.with_32(people.characters[0] + engine.equipment.Character.ID.offset, 0))) is .Err(_)
+    assert (try appointed_in(made.with_32(people.objects[1] + APPOINTED_ADVISORS + 12, 5))) is .Err(_)
+    let heap = made.get_64(people.advisors[0] + engine.equipment.Advisor.IDEA_TOKEN.offset)
+    made.put_8(heap + "GER_hjalmar_schacht_idea".len(), 0x21)
+    assert (try appointed_in(made)) is .Err(_)
+}
+
+/// The active characters of the first country with an empty record between them, and one retired of the second.
+priv fn recorded() -> People {
+    let people = People.new()
+    let active = people.world.made.alloc(48)
+    people.world.made.put_64(active, people.characters[1])
+    people.world.made.put(active + 8, [1, 0, 1, 0])
+    people.world.made.put_64(active + 32, people.characters[0])
+    people.world.made.put_list(people.objects[0] + ACTIVE, active, 3)
+    let retired = people.world.made.alloc(16)
+    people.world.made.put_64(retired, people.characters[0])
+    people.world.made.put_list(people.objects[1] + RETIRED, retired, 1)
+    people
+}
+priv struct Records { active: Vec<ActiveRow>, retired: Vec<ActiveRow>, ends: [engine.memory.Outcome; 2] }
+priv fn records_in(made: engine.country.Made) -> Records {
+    let active: Vec<ActiveRow> = []
+    let retired: Vec<ActiveRow> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PEOPLE_HERE), engine.memory.Known.Nothing } {
+        let ends = CountryCharacters.walk_records(GAME, mut active, mut retired)
+        Records { active, retired, ends }
+    }
+}
+
+test "records keep their order and the empty ones, and retired characters stand beside the active ones" {
+    let found = records_in(recorded().world.made)
+    assert found.ends == [.Rows(3), .Rows(1)]
+    assert found.active == [ActiveRow { country: 1, ordinal: 0, character: .Some(1451) }, ActiveRow { country: 1, ordinal: 1, character: .None }, ActiveRow { country: 1, ordinal: 2, character: .Some(1482) }]
+    assert found.retired == [ActiveRow { country: 2, ordinal: 0, character: .Some(1482) }]
+}
+
+test "a list of retired characters that cannot be read costs only its own table" {
+    let people = recorded()
+    let found = records_in(people.world.made.with_32(people.objects[1] + RETIRED + 12, 5))
+    assert found.ends[0] == .Rows(3)
+    assert found.ends[1] is .Unavailable(_)
+    assert found.retired.is_empty()
+    let neither = records_in(people.world.made.with_64(people.objects[1], 1))
+    assert neither.ends[0] is .Unavailable(_) && neither.ends[1] is .Unavailable(_)
+}
+
+/// A manager with characters in both of its lists.
+struct Managed { made: engine.country.Made, manager: u64, characters: Vec<u64> }
+fn Managed.new() -> Managed {
+    let made = engine.country.Made.new(GAME, 0x1000)
+    let manager = made.alloc(0x40)
+    made.put_64(GAME + engine.world.GameState.CHARACTER_MANAGER.offset, manager)
+    made.put_table(manager, engine.equipment.CharacterManager.VTABLE_RVA)
+    let characters: Vec<u64> = []
+    for (number, country) in [(900u32, 0u32), (22, 7)] {
+        let character = put_character(mut made, number)
+        made.put_32(character + engine.equipment.Character.COUNTRY.offset, country)
+        let head = made.alloc(0x40)
+        made.put_64(character + engine.equipment.Character.LEADER_MAP_HEAD.offset, head)
+        for offset in [0u64, 8, 16] { made.put_64(head + offset, head) }
+        made.put_8(head + 0x19, 1)
+        let list = made.alloc(8)
+        made.put_64(list, character)
+        made.put_list(manager + 0x10 + characters.len() * 0x18, list, 1)
+        characters.push(character)
+    }
+    Managed { made, manager, characters }
+}
+/// Hangs a tree with one role or two on a character: the second lies left of the first.
+fn Managed.put_roles(mut managed: Managed, character: u64, roles: [(i32, u64)]) {
+    let head = managed.made.get_64(character + engine.equipment.Character.LEADER_MAP_HEAD.offset)
+    managed.made.put_64(character + engine.equipment.Character.LEADER_MAP_SIZE.offset, roles.len())
+    let nodes: Vec<u64> = []
+    for (ideology, role) in roles {
+        let node = managed.made.alloc(engine.parts.CharacterLeaderNode.SIZE)
+        managed.made.put_i32(node + engine.parts.CharacterLeaderNode.IDEOLOGY.offset, ideology)
+        managed.made.put_64(node + engine.parts.CharacterLeaderNode.LEADER.offset, role)
+        nodes.push(node)
+    }
+    let last = nodes[nodes.len() - 1]
+    managed.made.put_64(head, last)
+    managed.made.put_64(head + 8, nodes[0])
+    managed.made.put_64(head + 16, nodes[0])
+    for i in 0..nodes.len() {
+        managed.made.put_64(nodes[i], if i + 1 < nodes.len() { nodes[i + 1] } else { head })
+        managed.made.put_64(nodes[i] + 8, if i == 0 { head } else { nodes[i - 1] })
+        managed.made.put_64(nodes[i] + 16, head)
+    }
+}
+fn Managed.leader(mut managed: Managed, character: u64) -> u64 {
+    let role = managed.made.alloc(0x150)
+    managed.made.put_table(role, engine.parts.CountryLeader.VTABLE_RVA)
+    managed.made.put_64(role + engine.parts.CountryLeader.CHARACTER.offset, character)
+    role
+}
+priv fn leaders_of(made: engine.country.Made) -> Vec<CountryLeaderRow> fails { engine.memory.Refused } {
+    let rows: Vec<CountryLeaderRow> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PEOPLE_HERE), engine.memory.Known.Nothing } { CountryLeader.walk(GAME, mut rows)? }
+    rows
+}
+
+test "a character leads each of its ideologies, in their order" {
+    let managed = Managed.new()
+    let first = managed.leader(managed.characters[0])
+    let second = managed.leader(managed.characters[0])
+    managed.put_roles(managed.characters[0], [(3, first), (-7, second)])
+    let rows = leaders_of(managed.made)?
+    let ideologies = [(row.character, row.country, row.ideology) for row in rows]
+    assert ideologies == [(900, 0, -7), (900, 0, 3)]
+    assert (try leaders_of(managed.made.with_64(second + engine.parts.CountryLeader.CHARACTER.offset, managed.characters[1]))) is .Err(_)
+    let head = managed.made.get_64(managed.characters[0] + engine.equipment.Character.LEADER_MAP_HEAD.offset)
+    let root = managed.made.get_64(head + 8)
+    assert (try leaders_of(managed.made.with_64(root + 8, root))) is .Err(_)
+}
+
+test "a leader whose present ideology cannot be read keeps its row" {
+    let managed = Managed.new()
+    let role = managed.leader(managed.characters[0])
+    managed.put_roles(managed.characters[0], [(-7, role)])
+    let field = role + engine.parts.CountryLeader.CURRENT_IDEOLOGY.offset
+    let lost = leaders_of(managed.made.without(field, 8))?[0].clone()
+    assert (lost.character, lost.ideology, lost.current_ideology) == (900, -7, .None)
+    assert lost.current_ideology_failure == .Some("country leader current ideology pointer unreadable")
+    let none = leaders_of(managed.made)?[0].clone()
+    assert (none.current_ideology, none.current_ideology_failure) == (.Some(.None), .None)
+    let ideology = managed.made.alloc(16)
+    managed.made.put_64(field, ideology)
+    managed.made.put_table(ideology, engine.parts.CountryLeader.IDEOLOGY_VTABLE_RVA)
+    let some = leaders_of(managed.made)?[0].clone()
+    assert (some.current_ideology, some.current_ideology_failure) == (.Some(.Some(0)), .None)
+}
+
+test "the game's empty ideology keeps its number" {
+    let managed = Managed.new()
+    let role = managed.leader(managed.characters[0])
+    let ideology = managed.made.alloc(16)
+    managed.made.put_64(role + engine.parts.CountryLeader.CURRENT_IDEOLOGY.offset, ideology)
+    managed.made.put_32(ideology + 8, 0xffff_fffe)
+    for table in [engine.parts.CountryLeader.NULL_IDEOLOGY_VTABLE_RVA.at, engine.parts.CountryLeader.IDEOLOGY_VTABLE_RVA.at, 0x1234u64] {
+        managed.made.put_64(ideology, table)
+        provide { engine.memory.Memory.Recorded(managed.made.image()), exe.sites.Sites.Synthetic(PEOPLE_HERE), engine.memory.Known.Nothing } {
+            let found = try CountryLeader.current_ideology(role)
+            if table == 0x1234 { assert engine.country.why(found) == "country leader current ideology vtable mismatch" } else { assert found == .Ok(.Some(0xffff_fffe)) }
+        }
+    }
+}
+
+/// Changes and their numbers as a hook would report them. `moves_on` is the reading after which the number grows.
+struct Watch { is_on: bool, number: std.cell.Cell<u64>, moves_on: std.cell.Cell<u64> }
+impl engine.equipment.PortraitCacheChanges for Watch {
+    fn revision(own: Watch, _array: u64) -> Option<(u64, u64)> {
+        if !own.is_on { return .None }
+        if own.moves_on.get() > 0 {
+            own.moves_on.set(own.moves_on.get() - 1)
+            if own.moves_on.get() == 0 { own.number.set(own.number.get() + 1) }
+        }
+        .Some((1u64, own.number.get()))
+    }
+}
+fn Watch.new(number: u64) -> Watch { Watch { is_on: true, number: std.cell.Cell.new(number), moves_on: std.cell.Cell.new(0u64) } }
+struct Album { rows: Vec<PortraitRow>, entries: Vec<CharacterPortraitEntryRow>, cache: engine.equipment.PortraitCache }
+fn Album.new() -> Album { Album { rows: [], entries: [], cache: engine.equipment.PortraitCache.new() } }
+priv fn take_portraits(made: engine.country.Made, mut album: Album, watch: Watch) fails { engine.memory.Refused } {
+    album.rows.clear()
+    album.cache.counts = engine.equipment.PortraitCacheCounts {}
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PEOPLE_HERE), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+        CharacterPortraits.walk_portraits(GAME, mut album.rows, mut album.entries, PortraitWalk {}, .None, mut album.cache, watch)?
+    }
+}
+fn put_portraits(mut made: engine.country.Made, character: u64, portraits: [(u32, u8, str)]) -> u64 {
+    let list = made.alloc(portraits.len() * CharacterPortraitEntry.STRIDE)
+    made.put_list(character + engine.equipment.Character.PORTRAIT_DATA.offset, list, portraits.len().to_u32())
+    for i in 0..portraits.len() {
+        let at = list + i * CharacterPortraitEntry.STRIDE
+        made.put_32(at, 2)
+        made.put_32(at + 4, portraits[i].0)
+        made.put_8(at + 8, portraits[i].1)
+        made.put_32(at + 12, 1)
+        put_name(mut made, at + CharacterPortraitEntry.IDENTITY.offset, text_of(portraits[i].2))
+    }
+    list
+}
+
+layer engine.equipment.PreImages.One(array: u64, held: view engine.equipment.HolderImage): engine.equipment.PreImages {
+    fn image(at: u64) -> Option<Result<engine.equipment.HolderImage, engine.memory.Refused>> { if at == array { .Some(.Ok(held.to_owned())) } else { .None } }
+}
+
+test "characters stand in the order of their numbers, and their portraits in the game's" {
+    let managed = Managed.new()
+    let _ = put_portraits(mut managed.made, managed.characters[0], [(1, 255, "a.dds"), (0, 255, "b.dds")])
+    let album = Album.new()
+    take_portraits(managed.made, mut album, Watch.new(1))?
+    assert album.rows == [PortraitRow { character: 22, portraits: [2, 0] }, PortraitRow { character: 900, portraits: [0, 2] }]
+    assert album.entries == [
+        CharacterPortraitEntryRow { category: 2, size: 1, is_set: 255, kind: 1, identity: text_of("a.dds") }
+        CharacterPortraitEntryRow { category: 2, size: 0, is_set: 255, kind: 1, identity: text_of("b.dds") }
+    ]
+    let field = managed.characters[0] + engine.equipment.Character.PORTRAIT_DATA.offset
+    assert (try take_portraits(managed.made.with_32(field + 12, 129), mut album, Watch.new(1))) is .Err(_)
+    // A list that a hook has kept a copy of is taken from the copy.
+    let header: [u8; 16] = [0; 16]
+    header[1] = 0x10
+    header[8] = 1
+    header[12] = 1
+    let head: [u8; 16] = [3, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]
+    let image = engine.equipment.HolderImage.new(header, [engine.equipment.EntryImage { head, text: [0, 5] }], text_of("c.dds"))
+    let fresh = Album.new()
+    provide { engine.memory.Memory.Recorded(managed.made.image()), exe.sites.Sites.Synthetic(PEOPLE_HERE), engine.memory.Known.Nothing, engine.equipment.PreImages.One(field, image) } {
+        CharacterPortraits.walk_portraits(GAME, mut fresh.rows, mut fresh.entries, PortraitWalk {}, .None, mut fresh.cache, Watch.new(1))?
+    }
+    assert fresh.rows[1] == PortraitRow { character: 900, portraits: [0, 1] }
+    assert fresh.entries == [CharacterPortraitEntryRow { category: 3, size: 1, is_set: 1, kind: 0, identity: text_of("c.dds") }]
+}
+
+test "any number of characters fits a census and its portraits" {
+    let count: u64 = 3_000
+    let made = engine.country.Made.new(GAME, 0)
+    let first = made.alloc(engine.equipment.Character.PORTRAIT_DATA.offset + count * 16)
+    let census = engine.equipment.PortraitCensus.new()
+    census.begin(GAME, 1)
+    for i in 0..count { census.push(engine.equipment.PortraitIdentity { pointer: first + i * 16, character: i.to_u32() + 1 }) }
+    census.finish(count)
+    let album = Album.new()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PEOPLE_HERE), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+        CharacterPortraits.walk_portraits(GAME, mut album.rows, mut album.entries, PortraitWalk {}, .Some(census), mut album.cache, Watch.new(1))?
+    }
+    assert (album.rows.len(), album.rows[count - 1].character) == (count, 3_000)
+}
+
+test "portraits are kept only while nothing has changed them" {
+    let managed = Managed.new()
+    let list = put_portraits(mut managed.made, managed.characters[0], [(1, 1, "")])
+    let album = Album.new()
+    let watch = Watch.new(1)
+    take_portraits(managed.made, mut album, watch)?
+    let expected = album.entries.clone()
+    // The portraits themselves are not read again.
+    take_portraits(managed.made.without(list, 1), mut album, watch)?
+    assert album.cache.counts.reused_entries == 1
+    assert album.entries == expected
+    managed.made.put_8(list + 8, 7)
+    watch.number.set(2)
+    take_portraits(managed.made, mut album, watch)?
+    assert (album.entries[0].is_set, album.cache.counts.reused_entries) == (7, 0)
+    managed.made.put_8(list + 8, 9)
+    watch.number.set(3)
+    assert (try take_portraits(managed.made.without(list, 1), mut album, watch)) is .Err(_)
+    take_portraits(managed.made, mut album, watch)?
+    assert (album.entries[0].is_set, album.cache.counts.reused_entries) == (9, 0)
+    watch.moves_on.set(2)
+    assert engine.country.why(try take_portraits(managed.made, mut album, watch)) == "character portrait mutated during acquisition"
+    watch.is_on = false
+    assert (try take_portraits(managed.made.without(list, 1), mut album, watch)) is .Err(_)
+    assert album.cache.counts.reused_entries == 0
+}
+
+test "a portrait that is cut off anywhere is refused" {
+    let made = engine.country.Made.new(GAME, 0)
+    let entry = made.alloc(CharacterPortraitEntry.STRIDE)
+    made.put(entry, [1, 0, 0, 0, 1, 0, 0, 0, 255, 0, 0, 0, 1])
+    put_name(mut made, entry + CharacterPortraitEntry.IDENTITY.offset, [0xff, 0, 0x61])
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PEOPLE_HERE), engine.memory.Known.Nothing } {
+        assert CharacterPortraitEntry.read(entry)? == CharacterPortraitEntryRow { category: 1, size: 1, is_set: 255, kind: 1, identity: [0xff, 0, 0x61] }
+        assert (try CharacterPortraitEntry.read(0)) is .Err(_)
+        assert (try CharacterPortraitEntry.read(std.u64.MAX - 47)) is .Err(_)
+    }
+    for (length, capacity) in [(16u64, 15u64), (257, 511)] {
+        let wrong = made.with_64(entry + CharacterPortraitEntry.IDENTITY.offset + 16, length).with_64(entry + CharacterPortraitEntry.IDENTITY.offset + 24, capacity)
+        provide { engine.memory.Memory.Recorded(wrong.image()), exe.sites.Sites.Synthetic(PEOPLE_HERE), engine.memory.Known.Nothing } { assert (try CharacterPortraitEntry.read(entry)) is .Err(_) }
+    }
+    for hole in 0..CharacterPortraitEntry.STRIDE {
+        provide { engine.memory.Memory.Recorded(made.without(entry + hole, 1).image()), exe.sites.Sites.Synthetic(PEOPLE_HERE), engine.memory.Known.Nothing } { assert (try CharacterPortraitEntry.read(entry)) is .Err(_) }
+    }
+}
+
+/// A session with players whose keys are their places.
+struct Session { made: engine.country.Made, players: u64, texts: u64 }
+fn Session.new(count: u32) -> Session {
+    let made = engine.country.Made.new(GAME, 0x1000)
+    let players = made.alloc(count.to_u64() * engine.equipment.Human.STRIDE + 8)
+    let texts = made.alloc(0x1000)
+    made.put_list(GAME + engine.world.GameState.PLAYER_RECORDS.offset, players, count)
+    let session = Session { made, players, texts }
+    for index in 0..count { session.player(index, index.to_i32(), 0, 0, [], []) }
+    session
+}
+fn Session.place(session: Session, index: u32) -> u64 { session.players + index.to_u64() * engine.equipment.Human.STRIDE }
+fn Session.player(mut session: Session, index: u32, key: i32, country: u32, flags: u8, account: [u8], name: [u8]) {
+    let at = session.place(index)
+    session.made.put_table(at, engine.equipment.Human.VTABLE_RVA)
+    session.made.put_i32(at + engine.equipment.Human.PLAYER_KEY.offset, key)
+    session.made.put_32(at + engine.equipment.Human.COUNTRY_TAG.offset, country)
+    session.made.put_8(at + Human.FLAGS.offset, flags)
+    session.text(at + engine.equipment.Human.PLATFORM_USER.offset, account, session.texts + index.to_u64() * 0x100)
+    session.text(at + engine.equipment.Human.NAME.offset, name, session.texts + index.to_u64() * 0x100 + 0x80)
+}
+fn Session.text(mut session: Session, at: u64, text: [u8], heap: u64) {
+    session.made.put(at, Vec.zeroed_u8(32))
+    session.made.put_64(at + 16, text.len())
+    session.made.put_64(at + 24, if text.len() <= 15 { 15 } else { text.len() })
+    if text.len() > 15 { session.made.put_64(at, heap) }
+    let to = if text.len() <= 15 { at } else { heap }
+    session.made.put(to, text)
+    session.made.put_8(to + text.len(), 0)
+}
+struct Players { rows: Vec<HumanRow>, names: Vec<u8> }
+priv fn players_in(made: engine.country.Made, decided: Option<Vec<bool>>) -> Players fails { engine.memory.Refused } {
+    let found = Players { rows: [], names: [] }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PEOPLE_HERE), engine.memory.Known.Nothing } {
+        if decided is .Some(unset) { Human.walk_decided(GAME, mut found.rows, mut found.names, unset)? } else { Human.walk(GAME, mut found.rows, mut found.names)? }
+    }
+    found
+}
+priv fn all_players(made: engine.country.Made) -> Players fails { engine.memory.Refused } { players_in(made, .None)? }
+
+test "players keep the game's numbers and the exact bytes of their names" {
+    let session = Session.new(3)
+    let name = [0u8, 255, 128, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77]
+    session.player(0, std.i32.MIN, 0, 0xff, text_of("same user"), name)
+    session.player(1, -2, std.u32.MAX, 0, text_of("same user"), name)
+    session.player(2, std.i32.MAX, std.u32.MAX, 9, [], text_of("123456789012345"))
+    let found = all_players(session.made)?
+    let numbers = [(row.id, row.country, row.flags) for row in found.rows]
+    assert numbers == [(std.i32.MIN, 0, 255), (-2, std.u32.MAX, 0), (std.i32.MAX, std.u32.MAX, 9)]
+    for row in found.rows[..2] { assert found.names.slice(row.name_start, row.name_start + row.name_len) == name }
+    assert found.names.len() == 16 + 16 + 15
+    assert found.names.slice(32, 47) == text_of("123456789012345")
+}
+
+test "a key that stands there twice or is not one refuses the players" {
+    let session = Session.new(3)
+    session.player(0, 1, 1, 0, [], [])
+    session.player(1, 2, 1, 0, [], [])
+    session.player(2, 2, 1, 0, [], [])
+    assert engine.country.why(try all_players(session.made)) == "duplicate native player key"
+    session.player(2, -1, 0, 0, [], [])
+    assert engine.country.why(try all_players(session.made)) == "live player has invalid native key -1"
+}
+
+test "a broken list of players is not an empty one" {
+    let session = Session.new(2)
+    let list = GAME + engine.world.GameState.PLAYER_RECORDS.offset
+    for (offset, value) in [(8u64, -1i32), (12, -1), (12, 3)] { assert engine.country.why(try all_players(session.made.with_32(list + offset, value.to_u32()))) == "live player roster unreadable or invalid" }
+    assert (try all_players(session.made.with_64(list, 0))) is .Err(_)
+    assert engine.country.why(try all_players(session.made.with_64(session.place(1), 0))) == "player vtable unreadable or mismatch"
+}
+
+test "each field of a player that cannot be read has its own reason" {
+    let session = Session.new(2)
+    session.player(1, 1, 2, 9, text_of("user"), Vec.filled(16, 0x78u8))
+    let at = session.place(1)
+    for (hole, reason) in [
+        (at + 4, "player vtable unreadable or mismatch"), (at + engine.equipment.Human.PLAYER_KEY.offset + 2, "player key unreadable"), (at + engine.equipment.Human.COUNTRY_TAG.offset + 2, "player country unreadable"),
+        (at + Human.FLAGS.offset, "player flags unreadable"), (at + engine.equipment.Human.NAME.offset + 20, "player name unreadable"),
+        (at + engine.equipment.Human.PLATFORM_USER.offset + 20, "player account name unreadable"), (session.texts + 0x188, "player string bytes unreadable")
+    ] { assert engine.country.why(try all_players(session.made.without(hole, 1))) == reason }
+}
+
+test "a name that the game took from the account counts as not set" {
+    let session = Session.new(4)
+    session.player(0, 1, 1, 1, text_of("Account"), text_of("Account"))
+    session.player(1, 2, 1, 1, text_of("account"), text_of("Account"))
+    session.player(2, 3, 2, 0, text_of("an-account-name-on-the-heap"), text_of("an-account-name-on-the-heap"))
+    session.player(3, 4, 2, 0, text_of("an-account-name-on-the-heap"), text_of("an-account-name-on-the-heaq"))
+    let found = all_players(session.made)?
+    let lengths = [row.name_len for row in found.rows]
+    assert lengths == [0, 7, 0, 27]
+    assert found.names == text_of("Accountan-account-name-on-the-heaq")
+    assert players_in(session.made, .Some([true, false, true, false]))?.names == found.names
+    assert engine.country.why(try players_in(session.made, .Some([true]))) == "player account name unreadable"
+}
+
+/// A game whose table of countries has empty slots and one country twice.
+priv struct Counted { made: engine.country.Made, list: u64 }
+priv fn counted() -> Counted {
+    let made = engine.country.Made.new(GAME, 0x1000)
+    let numbers: Vec<u64> = []
+    for number in [7u32, 2, 4, 5] {
+        let country = made.alloc(0x20)
+        made.put_table(country, engine.country.Country.VTABLE_RVA)
+        made.put_32(country + engine.country.Country.ID.offset, number)
+        numbers.push(country)
+    }
+    let table = made.alloc(64)
+    let links = made.alloc(32)
+    let slots: Vec<(u64, u32)> = [(0, 0), (numbers[0], 1), (numbers[1], 2), (0, 0), (numbers[2], 4), (numbers[3], 5), (0, 0), (numbers[0], 1)]
+    for i in 0..slots.len() {
+        made.put_64(table + i * 8, slots[i].0)
+        made.put_32(links + i * 4, slots[i].1)
+    }
+    made.put_list(GAME + engine.world.GameState.COUNTRIES.offset, table, 8)
+    made.put_list(GAME + engine.world.GameState.COUNTRY_LINKS.offset, links, 8)
+    let counts = made.alloc(8)
+    made.put(counts, [0, 255, 0, 91, 128, 127, 0, 66])
+    made.put_list(GAME + engine.world.GameState.HUMAN_STATUS.offset, counts, 6)
+    Counted { made, list: GAME + engine.world.GameState.HUMAN_STATUS.offset }
+}
+priv fn controllers_in(made: engine.country.Made) -> Vec<ControllerRow> fails { engine.memory.Refused } {
+    let rows: Vec<ControllerRow> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PEOPLE_HERE), engine.memory.Known.Nothing } { Human.walk_controllers(GAME, mut rows)? }
+    rows
+}
+
+test "the number of players of a country stands at its own slot and has a sign" {
+    let counted = counted()
+    assert controllers_in(counted.made)? == [ControllerRow { country: 7, count: -1 }, ControllerRow { country: 2, count: 0 }, ControllerRow { country: 4, count: -128 }, ControllerRow { country: 5, count: 127 }]
+    assert all_players(counted.made)?.rows.is_empty()
+    assert engine.country.why(try controllers_in(counted.made.with_32(counted.list + 12, 5))) == "human controller count unreadable or outside array"
+    assert engine.country.why(try controllers_in(counted.made.with_32(counted.list + 12, std.u32.MAX))) == "human controller array unreadable or invalid"
+}

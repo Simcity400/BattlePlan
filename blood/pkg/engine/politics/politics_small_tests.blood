@@ -1,0 +1,294 @@
+/// Autonomy, factions, the lists of countries and the numbers from the defines.
+namespace engine.politics
+
+priv const SMALL_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+priv const STATE: u64 = engine.country.World.GAME_STATE
+
+/// A subject whose number is not its place in the table, with scores that have no ratio, and three names.
+struct Subject { made: engine.country.Made, diplomacy: u64, status: u64 }
+priv fn autonomous() -> Subject {
+    let world = engine.country.World.new(2, 0x1100)
+    let country = world.object(1)
+    let made = world.made
+    let table = made.get_64(STATE + engine.world.GameState.COUNTRIES.offset)
+    let links = made.get_64(STATE + engine.world.GameState.COUNTRY_LINKS.offset)
+    made.put_64(table + 16, country)
+    made.put_32(links + 8, 1)
+    made.put_32(country + engine.country.Country.ID.offset, 2)
+    let diplomacy = made.alloc(0x400)
+    let status = made.alloc(0x80)
+    made.put_64(country + engine.country.Country.DIPLOMACY_STATUS.offset, diplomacy)
+    made.put_table(diplomacy, engine.parts.DiplomacyStatus.VTABLE_RVA)
+    made.put_64(diplomacy + engine.parts.DiplomacyStatus.COUNTRY.offset, country)
+    made.put_64(diplomacy + engine.parts.DiplomacyStatus.CURRENT_AUTONOMY_STATUS.offset, status)
+    made.put_table(status, engine.parts.CurrentAutonomyStatus.VTABLE_RVA)
+    made.put_64(status + engine.parts.CurrentAutonomyStatus.SUBJECT_COUNTRY.offset, country)
+    made.put_i64(status + 0x08, std.i64.MIN)
+    made.put_i64(status + 0x38, std.i64.MAX)
+    made.put_i64(status + 0x48, 0x1_0000_0001)
+    made.put_32(status + 0x60, std.u32.MAX)
+    for (offset, name) in [(0x28u64, 0x61u8), (0x30, 0xff), (0x40, 0x63)] {
+        let definition = made.alloc(0x40)
+        made.put_64(status + offset, definition)
+        made.put_text(definition + engine.parts.AutonomyStateDefinition.NAME.offset, [name])
+    }
+    Subject { made, diplomacy, status }
+}
+priv struct Autonomies { rows: Vec<CurrentAutonomyStatusRow>, names: Vec<u8> }
+priv fn autonomies_in(made: engine.country.Made) -> Autonomies fails { engine.memory.Refused } {
+    let found = Autonomies { rows: [], names: [] }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SMALL_HERE), engine.memory.Known.Nothing } { CurrentAutonomyStatus.walk(STATE, mut found.rows, mut found.names)? }
+    found
+}
+
+test "a subject has the game's scores and up to three names" {
+    let subject = autonomous()
+    let found = autonomies_in(subject.made)?
+    assert found.rows == [CurrentAutonomyStatusRow {
+        subject: 2
+        score: std.i64.MIN
+        lower_score: std.i64.MAX
+        upper_score: 0x1_0000_0001
+        last_modified_bits: std.u32.MAX
+        state: engine.country.RelationSubjectName { start: 0, len: 1 }
+        previous: .Some(engine.country.RelationSubjectName { start: 1, len: 1 })
+        next: .Some(engine.country.RelationSubjectName { start: 2, len: 1 })
+    }]
+    assert found.names == [0x61, 0xff, 0x63]
+    let last = autonomies_in(subject.made.with_64(subject.status + 0x30, 0).with_64(subject.status + 0x40, 0))?
+    assert (last.rows[0].previous, last.rows[0].next) == (.None, .None)
+    assert last.names == [0x61]
+}
+
+test "a country without a status is no subject, and a status that does not agree refuses the table" {
+    let subject = autonomous()
+    assert autonomies_in(subject.made.with_64(subject.diplomacy + engine.parts.DiplomacyStatus.CURRENT_AUTONOMY_STATUS.offset, 0))?.rows.is_empty()
+    for (address, value) in [(subject.status, 1u64), (subject.status + engine.parts.CurrentAutonomyStatus.SUBJECT_COUNTRY.offset, 0), (subject.status + 0x28, 0), (subject.status + 0x40, 0x1234_5678)] { assert (try autonomies_in(subject.made.with_64(address, value))) is .Err(_) }
+}
+
+test "a faction's programmes and rules stand in the game's order, also twice" {
+    let made = engine.country.Made.new(STATE, 0)
+    let faction = made.alloc(0xb00)
+    let programs = faction + FactionProgramStatus.STATUS.offset
+    let handles = made.alloc(32)
+    let expected = [0u64, 0x8000_ffff_1234_5678, 17, 17]
+    for i in 0..expected.len() { made.put_64(handles + i * 8, expected[i]) }
+    made.put_64(programs, 0x29e2b08)
+    made.put_list(programs + 8, handles, 4)
+    let rules = faction + FactionRuleStatus.STATUS.offset
+    let rule = made.alloc(0x20)
+    let list = made.alloc(24)
+    made.put_64(rule, 0x2797ee8)
+    made.put_32(rule + 8, 49321)
+    for i in 0u64..3 { made.put_64(list + i * 8, rule) }
+    made.put_64(rules, 0x2a9bb58)
+    made.put_64(rules + 8, faction)
+    made.put_list(rules + 0x58, list, 3)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SMALL_HERE), engine.memory.Known.Nothing } {
+        let references: Vec<u64> = []
+        FactionProgramStatus.read_into(faction, mut references)?
+        assert references == expected
+        let selected: Vec<u32> = []
+        FactionRuleStatus.read_into(faction, mut selected)?
+        assert selected == [49321, 49321, 49321]
+    }
+    provide { engine.memory.Memory.Recorded(made.with_64(rules + 8, 99).image()), exe.sites.Sites.Synthetic(SMALL_HERE), engine.memory.Known.Nothing } {
+        let selected: Vec<u32> = []
+        assert (try FactionRuleStatus.read_into(faction, mut selected)) is .Err(_)
+    }
+}
+
+/// A faction with seats for advisors, each of its own country.
+struct Seats { made: engine.country.Made, faction: u64, status: u64, slots: u64 }
+priv fn seated(count: u32) -> Seats {
+    let made = engine.country.Made.new(STATE, 0)
+    let faction = made.alloc(0xb00)
+    let status = faction + FactionUpgradeStatus.STATUS.offset
+    let slots = made.alloc(count.to_u64() * FactionUpgradeStatus.SLOT_STRIDE)
+    made.put_64(status, 0x2a387d0)
+    made.put_64(faction + engine.country.Faction.UPGRADE_STATUS_FACTION.offset, faction)
+    made.put_list(status + FactionUpgradeStatus.SLOTS.offset, slots, count)
+    for ordinal in 0..count {
+        let slot = slots + ordinal.to_u64() * FactionUpgradeStatus.SLOT_STRIDE
+        made.put_32(slot + 8, ordinal + 1)
+        made.put_table(slot + 0x10, engine.parts.GameDate.VTABLE_RVA)
+        made.put_i32(slot + 0x10 + engine.parts.GameDate.DATE_BASE.offset, -17)
+        made.put_table(slot + 0x10 + engine.parts.GameDate.PERSISTENT_BASE.offset, engine.parts.GameDate.PERSISTENT_VTABLE_RVA)
+        for modifier in [slot + 0x28, slot + 0xe8] {
+            made.put_table(modifier, engine.world.Modifier.VTABLE_RVA)
+            made.put_text(modifier + engine.world.Modifier.DISPLAY_NAME.offset, [])
+        }
+    }
+    Seats { made, faction, status, slots }
+}
+
+test "a seat is read without the seats before it, and what it held before is gone" {
+    let seats = seated(3)
+    let chosen = seats.slots + 2 * FactionUpgradeStatus.SLOT_STRIDE
+    let entries = seats.made.alloc(32)
+    for (i, raw) in [(0u64, -91i64), (1, 0)] {
+        seats.made.put_32(entries + i * 16, 1739)
+        seats.made.put_i64(entries + i * 16 + 8, raw)
+    }
+    seats.made.put_list(chosen + 0xe8 + engine.world.Modifier.ACCUMULATOR.offset, entries, 2)
+    seats.made.put_text(chosen + 0xe8 + engine.world.Modifier.DISPLAY_NAME.offset, [0x78, 0, 0xff])
+    let made = seats.made.without(seats.slots, 2 * FactionUpgradeStatus.SLOT_STRIDE)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SMALL_HERE), engine.memory.Known.Nothing } {
+        let status = FactionUpgradeStatus.authenticate(seats.faction)?
+        let slots = status.slots()?
+        let slot = FactionUpgradeStatusSlot.new()
+        for _ in 0..2 {
+            status.slot_into(slots, 2, mut slot)?
+            assert (slot.owner_country, slot.advisor_character, slot.spymaster_change_hour) == (3, .None, -17)
+            assert slot.modifier.name == [0x78, 0, 0xff]
+            assert slot.modifier.entries == [engine.world.ModifierEntry { key: 1739, raw: -91 }, engine.world.ModifierEntry { key: 1739, raw: 0 }]
+            assert slot.spymaster.name.is_empty() && slot.spymaster.entries.is_empty()
+        }
+        assert (try status.slot_into(slots, 3, mut slot)) is .Err(_)
+        assert (try status.slot_into(slots, 0, mut slot)) is .Err(_)
+    }
+}
+
+test "a faction's status, its dates and its modifiers must be what they say" {
+    let seats = seated(1)
+    for address in [seats.status, seats.faction + engine.country.Faction.UPGRADE_STATUS_FACTION.offset] {
+        provide { engine.memory.Memory.Recorded(seats.made.with_64(address, 123).image()), exe.sites.Sites.Synthetic(SMALL_HERE), engine.memory.Known.Nothing } { assert (try FactionUpgradeStatus.authenticate(seats.faction)) is .Err(_) }
+    }
+    for offset in [0x10u64, 0x10 + engine.parts.GameDate.PERSISTENT_BASE.offset, 0x28, 0xe8] {
+        provide { engine.memory.Memory.Recorded(seats.made.with_64(seats.slots + offset, 123).image()), exe.sites.Sites.Synthetic(SMALL_HERE), engine.memory.Known.Nothing } {
+            let status = FactionUpgradeStatus.authenticate(seats.faction)?
+            let slot = FactionUpgradeStatusSlot.new()
+            assert (try status.slot_into(status.slots()?, 0, mut slot)) is .Err(_)
+        }
+    }
+}
+
+/// The 16 bytes at an address are others when they are read for the second time.
+layer ChangedHeader(at: u64): engine.memory.Memory needs { engine.memory.Memory } {
+    let was_read: std.cell.Cell<bool> = std.cell.Cell.new(false)
+    fn word(address: u64, width: u64) -> Option<u64> { engine.memory.Memory.word(address, width) }
+    fn copy(address: u64, mut to: [u8]) -> bool {
+        if !engine.memory.Memory.copy(address, mut to) { return false }
+        if address == at && to.len() == 16 {
+            if was_read.get() { to[8] ^= 1 }
+            was_read.set(true)
+        }
+        true
+    }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 { engine.memory.Memory.rows(objects, parts, stride, mut to) }
+}
+
+/// Three lists of countries, the second of them empty.
+struct Tags { made: engine.country.Made, outer: u64, lists: u64, members: u64 }
+priv fn tagged() -> Tags {
+    let made = engine.country.Made.new(STATE, 0x1000)
+    let outer = STATE + 0x988
+    let lists = made.alloc(3 * engine.memory.List.STRIDE)
+    let members = made.alloc(24)
+    for (i, member) in [(0u64, 0u32), (1, 7), (2, 7), (3, std.u32.MAX), (4, 9), (5, 1)] { made.put_32(members + i * 4, member) }
+    made.put_list(outer, lists, 3)
+    made.put_list(lists, members, 4)
+    made.put_list(lists + 2 * engine.memory.List.STRIDE, members + 16, 2)
+    Tags { made, outer, lists, members }
+}
+priv struct TagLists { buckets: Vec<OriginalTagListsBucket>, members: Vec<u32> }
+priv fn tags_in(made: engine.country.Made, changed: u64) -> TagLists fails { engine.memory.Refused } {
+    let found = TagLists { buckets: [], members: [] }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SMALL_HERE), engine.memory.Known.Nothing } {
+        provide { ChangedHeader(changed) } { OriginalTagLists.capture(STATE, mut found.buckets, mut found.members)? }
+    }
+    found
+}
+
+test "every list of countries keeps its order and its repetitions" {
+    let tags = tagged()
+    let found = tags_in(tags.made, 0)?
+    assert found.members == [0, 7, 7, std.u32.MAX, 9, 1]
+    assert found.buckets == [OriginalTagListsBucket { start: 0, len: 4 }, OriginalTagListsBucket { start: 4, len: 0 }, OriginalTagListsBucket { start: 4, len: 2 }]
+}
+
+test "no lists at all are fine, and a broken list is not" {
+    let tags = tagged()
+    let none = tags.made.clone()
+    none.put_list(tags.outer, 0, 0)
+    assert tags_in(none, 0)?.buckets.is_empty()
+    for address in [tags.outer, tags.lists + engine.memory.List.STRIDE] { assert engine.country.why(try tags_in(tags.made.with_32(address + 8, std.u32.MAX), 0)) == "original-tag array header invalid" }
+}
+
+test "lists that change while they are read are refused" {
+    let tags = tagged()
+    for address in [tags.outer, tags.lists, tags.lists + 2 * engine.memory.List.STRIDE] { assert engine.country.why(try tags_in(tags.made, address)) == "original-tag array header changed or unreadable" }
+    provide { engine.memory.Memory.Recorded(tags.made.image()), exe.sites.Sites.Synthetic(SMALL_HERE), engine.memory.Known.Nothing } {
+        let buckets: Vec<OriginalTagListsBucket> = []
+        let members: Vec<u32> = []
+        assert (try OriginalTagLists.capture(0, mut buckets, mut members)) is .Err(_)
+        assert (try OriginalTagLists.capture(std.u64.MAX, mut buckets, mut members)) is .Err(_)
+    }
+}
+
+/// A table with the reserved country, one country in two slots and another one.
+struct Roster { made: engine.country.Made, table: u64, links: u64, reserved: u64, first: u64, second: u64 }
+priv fn rostered() -> Roster {
+    let made = engine.country.Made.new(STATE, 0x1000)
+    let table = made.alloc(32)
+    let links = made.alloc(40)
+    let objects: Vec<u64> = []
+    for number in [0u32, 7, 9] {
+        let country = made.alloc(0x20)
+        made.put_table(country, engine.country.Country.VTABLE_RVA)
+        made.put_32(country + engine.country.Country.ID.offset, number)
+        objects.push(country)
+    }
+    for (slot, object) in [(0u64, 0u64), (1, 1), (2, 1), (3, 2)] { made.put_64(table + slot * 8, objects[object]) }
+    for (raw, slot) in [(1u64, 1u32), (2, 1), (7, 1), (3, 3), (9, 3)] { made.put_32(links + raw * 4, slot) }
+    made.put_list(STATE + engine.world.GameState.COUNTRIES.offset, table, 4)
+    made.put_list(STATE + engine.world.GameState.COUNTRY_LINKS.offset, links, 10)
+    Roster { made, table, links, reserved: objects[0], first: objects[1], second: objects[2] }
+}
+priv fn roster_in(made: engine.country.Made, state: u64, changed: u64) -> Vec<u32> fails { engine.memory.Refused } {
+    let output: Vec<u32> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SMALL_HERE), engine.memory.Known.Nothing } {
+        provide { ChangedHeader(changed) } { CountryRoster.capture(state, mut output)? }
+    }
+    output
+}
+
+test "every slot of the table has the number of its country" {
+    let roster = rostered()
+    assert roster_in(roster.made, STATE, 0)? == [0, 7, 7, 9]
+    assert roster_in(roster.made.with_64(roster.table + 16, roster.reserved), STATE, 0)? == [0, 7, 0, 9]
+}
+
+test "a slot without a country, or with a number that leads elsewhere, refuses the table" {
+    let roster = rostered()
+    assert (try roster_in(roster.made.with_64(roster.table + 16, roster.second).with_32(roster.links + 8, 0), STATE, 0)) is .Err(_)
+    assert engine.country.why(try roster_in(roster.made.with_64(roster.table + 16, 0), STATE, 0)) == "country-array roster pointer unreadable or null"
+    assert (try roster_in(roster.made.with_64(roster.reserved, 0), STATE, 0)) is .Err(_)
+    assert (try roster_in(roster.made.with_32(roster.reserved + engine.country.Country.ID.offset, 1), STATE, 0)) is .Err(_)
+    assert engine.country.why(try roster_in(roster.made.without(roster.first + engine.country.Country.ID.offset, 4), STATE, 0)) == "country id unreadable"
+}
+
+test "a table that changes while it is read is refused" {
+    let roster = rostered()
+    assert engine.country.why(try roster_in(roster.made, STATE, STATE + engine.world.GameState.COUNTRIES.offset)) == "country-array header changed or unreadable"
+    for state in [0u64, std.u64.MAX] { assert (try roster_in(roster.made, state, 0)) is .Err(_) }
+}
+
+test "a define that cannot be read costs only itself" {
+    let sites = [0x33e1140u64, 0x33e11d8, 0x33e3278, 0x33e1520, 0x29cfa30, 0x29cfa28]
+    let values = [0i64, std.i64.MIN, std.i64.MAX, -1, 1, 80_000]
+    for lost in 0..sites.len() {
+        let stretches: Vec<engine.memory.Stretch> = []
+        for i in 0..sites.len() {
+            if i == lost { continue }
+            let bytes: Vec<u8> = []
+            bytes.push_u64_le(values[i].to_u64())
+            stretches.push(engine.memory.Stretch { address: sites[i], bytes })
+        }
+        provide { engine.memory.Memory.Recorded(engine.memory.Image.new(stretches)), exe.sites.Sites.Synthetic(SMALL_HERE), engine.memory.Known.Nothing } {
+            let found = PoliticalRuntimeScalars.capture(17)
+            assert found.sample_hour == 17
+            for i in 0..sites.len() { if i == lost { assert found.values[i] is .Err(_) } else { assert found.values[i] == .Ok(values[i]) } }
+        }
+    }
+}
