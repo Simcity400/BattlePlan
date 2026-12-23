@@ -460,6 +460,7 @@ dependencies = [
  "dataset",
  "egui",
  "game-model",
+ "job-priority",
  "map-keys",
  "platform",
  "playback-clock",
@@ -10813,6 +10814,7 @@ version = "0.1.0"
 dependencies = [
  "color_quant",
  "gif",
+ "job-priority",
  "libc",
  "serde",
  "webp-animation",

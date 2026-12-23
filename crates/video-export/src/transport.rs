@@ -17,8 +17,8 @@ pub(crate) fn hidden_command(path: &Path) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        use windows::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW};
+        cmd.creation_flags(CREATE_NO_WINDOW.0 | if job_priority::is_background_thread() { BELOW_NORMAL_PRIORITY_CLASS.0 } else { 0 });
     }
     cmd
 }
@@ -393,7 +393,7 @@ fn spawn_writer(
     recycle: mpsc::SyncSender<Vec<u8>>,
     written: Arc<AtomicU64>,
 ) -> io::Result<JoinHandle<Option<io::Error>>> {
-    thread::Builder::new().name("encoder-child-input".to_owned()).spawn(move || {
+    thread::Builder::new().name("encoder-child-input".to_owned()).spawn(job_priority::as_caller(move || {
         for frame in frames {
             if let Err(error) = stdin.write_all(&frame) {
                 return Some(error);
@@ -402,7 +402,7 @@ fn spawn_writer(
             let _ = recycle.try_send(frame);
         }
         stdin.flush().err()
-    })
+    }))
 }
 
 fn drain_stderr(pipe: std::process::ChildStderr, lines: Option<mpsc::Sender<String>>) -> JoinHandle<String> {

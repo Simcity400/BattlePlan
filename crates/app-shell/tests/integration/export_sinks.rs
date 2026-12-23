@@ -1,7 +1,7 @@
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, atomic::{AtomicBool, Ordering}},
     time::Duration,
 };
 
@@ -89,6 +89,38 @@ fn convert(device: &wgpu::Device, queue: &wgpu::Queue, converter: &Nv12Converter
 
 fn wake() -> Arc<dyn Fn() + Send + Sync> {
     Arc::new(|| {})
+}
+
+#[test]
+fn frames_are_read_back_on_one_thread_while_another_one_keeps_submitting_to_the_same_device() {
+    struct Ended<'a>(&'a AtomicBool);
+    impl Drop for Ended<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    const SIZE: [u32; 2] = [64, 64];
+    let gpu = gpu();
+    let (device, queue) = (&gpu.map.device, &gpu.map.queue);
+    let target = upload(device, queue, &pattern(64, 64, None), SIZE, wgpu::TextureFormat::Rgba8Unorm);
+    let converter = Nv12Converter::new(device, queue, SIZE, wgpu::TextureFormat::Rgba8Unorm).unwrap();
+    let mut slot = ReadbackSlot::for_nv12(device, SIZE, wake()).unwrap();
+    let ended = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !ended.load(Ordering::Acquire) {
+                queue.submit(std::iter::empty::<wgpu::CommandBuffer>());
+            }
+        });
+        let _ended = Ended(&ended);
+        let mut planes = Vec::new();
+        for index in 0..1_000 {
+            converter.submit_readback(device, queue, target.texture(), &mut slot, FrameKey::screen(index)).unwrap();
+            while let ReadbackPoll::Pending { .. } = slot.poll_bytes_into(device, PollMode::Finite(Duration::from_micros(1)), &mut planes).unwrap() {}
+        }
+    });
+    assert_eq!(slot.accepted_count(), 1_000, "every frame came back");
 }
 
 #[test]
@@ -381,9 +413,9 @@ fn a_webp_loop_that_slowly_darkens_stays_close_to_what_was_drawn_and_a_still_one
     };
     let film = |frames: &[Vec<u8>], quality: f32| -> Vec<Vec<u8>> {
         let (mut file, stop) = (Vec::new(), AtomicBool::new(false));
-        let mut encoder = Encoder::new(&mut file, SIZE, 10, Encoding::Webp { quality, frame_bytes: None }).unwrap();
+        let mut encoder = Encoder::new(&mut file, SIZE, 10, Encoding::Webp { quality, frame_bytes: None }, 0).unwrap();
         for frame in frames {
-            encoder.push_rgba(frame, &stop).unwrap();
+            encoder.push_rgba(Arc::new(frame.clone()), &stop).unwrap();
         }
         encoder.finish(&stop).unwrap();
         let decoded: Vec<(i32, Vec<u8>)> = webp_animation::Decoder::new(&file).unwrap().into_iter().map(|frame| (frame.timestamp(), frame.data().to_vec())).collect();
@@ -410,5 +442,43 @@ fn a_webp_loop_that_slowly_darkens_stays_close_to_what_was_drawn_and_a_still_one
         }
         let seen = film(&still, quality);
         assert!(seen.iter().all(|frame| *frame == seen[0]), "quality {quality}: nothing moves, so every frame shows the first");
+    }
+}
+
+fn moving(size: [u32; 2], at: u32) -> Vec<u8> {
+    let [width, height] = size;
+    (0..height)
+        .flat_map(|y| (0..width).map(move |x| (x, y)))
+        .flat_map(|(x, y)| {
+            let inside = (at * 5..at * 5 + 14).contains(&x) && (8..24).contains(&y);
+            let [r, g, b] = if inside { [220, 40, 60] } else { [(x * 3) as u8, (y * 4) as u8, 90] };
+            [r, g, b, 255]
+        })
+        .collect()
+}
+
+#[test]
+fn a_gif_is_the_same_file_on_every_number_of_threads() {
+    use video_export::loops::{Encoder, Encoding, GIF_THREADS};
+
+    const SIZE: [u32; 2] = [64, 48];
+    let written = |frames: &[Vec<u8>], colours, threads| {
+        let mut file = Vec::new();
+        let (stop, mut encoder) = (AtomicBool::new(false), Encoder::new(&mut file, SIZE, 15, Encoding::Gif { colours }, threads).unwrap());
+        for frame in frames {
+            encoder.push_rgba(Arc::new(frame.clone()), &stop).unwrap();
+        }
+        let bytes = encoder.finish(&stop).unwrap();
+        assert_eq!(bytes, file.len() as u64);
+        file
+    };
+    for shown in [&[0][..], &[0, 1], &[0, 0, 1, 2, 3, 3, 4, 4, 5, 6, 7, 8, 8]] {
+        let frames: Vec<Vec<u8>> = shown.iter().map(|&at| moving(SIZE, at)).collect();
+        for colours in [256, 64] {
+            let alone = written(&frames, colours, 0);
+            for threads in 1..=GIF_THREADS {
+                assert!(written(&frames, colours, threads) == alone, "{} frames in {colours} colours are another file on {threads} threads", frames.len());
+            }
+        }
     }
 }
