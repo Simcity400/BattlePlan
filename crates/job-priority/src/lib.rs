@@ -607,6 +607,49 @@ impl JobPriority {
     }
 }
 
+static OUT_OF_THE_WAY: AtomicBool = AtomicBool::new(false);
+
+pub fn stay_out_of_the_way() -> std::io::Result<()> {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentProcess, IDLE_PRIORITY_CLASS, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
+            ProcessPowerThrottling, SetPriorityClass, SetProcessInformation,
+        };
+        if SetPriorityClass(GetCurrentProcess(), IDLE_PRIORITY_CLASS) == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let efficient = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            StateMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        };
+        SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, (&raw const efficient).cast(), size_of_val(&efficient) as u32);
+    }
+    OUT_OF_THE_WAY.store(true, Ordering::Release);
+    leave_the_disk();
+    Ok(())
+}
+
+pub fn notice_at_once() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    }
+}
+
+fn leave_the_disk() {
+    #[cfg(windows)]
+    if OUT_OF_THE_WAY.load(Ordering::Acquire) {
+        unsafe {
+            use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
+            SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Caller {
     job: JobPriority,
@@ -640,6 +683,7 @@ impl Caller {
             use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
             SetThreadPriority(GetCurrentThread(), self.priority);
         }
+        leave_the_disk();
     }
 }
 
