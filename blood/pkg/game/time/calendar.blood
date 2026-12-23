@@ -1,0 +1,103 @@
+/// The game's calendar: hours counted from one fixed hour, 365 days a year, no leap years.
+namespace game.time
+
+/// Hour 1 of 1 January of year 0.
+pub const HOUR_EPOCH: i32 = 43_800_000
+pub const MONTH_LENGTHS: [i32; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+pub const MONTH_NAMES: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+pub const HOURS_PER_DAY: i32 = 24
+pub const DAYS_PER_YEAR: i32 = 365
+pub const DAYS_PER_WEEK: i32 = 7
+pub const MONTHS_PER_QUARTER: u8 = 3
+pub const QUARTERS_PER_YEAR: u8 = 4
+
+/// Month and day count from 1. The hour runs from 1 to 24, as the game shows it.
+@derive(Copy, Eq, Ord, Hash)
+pub struct GameDate { pub year: i32, pub month: u8, pub day: u8, pub hour: u8 }
+
+/// The days before a month, which counts from 0.
+priv fn days_before(month: u64) -> i32 {
+    let days: i32 = 0
+    for at in 0..month { days += MONTH_LENGTHS[at] }
+    days
+}
+
+/// `.None` before year 0.
+pub fn game_date(engine_hour: i32) -> Option<GameDate> {
+    if engine_hour < HOUR_EPOCH { return .None }
+    let elapsed = engine_hour - HOUR_EPOCH
+    let days = elapsed / HOURS_PER_DAY
+    let year = days / DAYS_PER_YEAR
+    let day = days - year * DAYS_PER_YEAR
+    let month: u64 = 0
+    while day >= MONTH_LENGTHS[month] {
+        day -= MONTH_LENGTHS[month]
+        month += 1
+    }
+    .Some(GameDate { year, month: month.to_u8() + 1, day: day.to_u8() + 1, hour: (elapsed - days * HOURS_PER_DAY).to_u8() + 1 })
+}
+
+/// `.None` for a date that does not exist or lies past the last hour an `i32` can count.
+pub fn engine_hour(date: GameDate) -> Option<i32> {
+    let GameDate { year, month, day, hour } = date
+    if year < 0 || month < 1 || month > 12 || day < 1 || hour < 1 || hour > 24 { return .None }
+    if day.to_i32() > MONTH_LENGTHS[month.to_u64() - 1] { return .None }
+    let days = year.to_i64() * DAYS_PER_YEAR.to_i64() + days_before(month.to_u64() - 1).to_i64() + day.to_i64() - 1
+    game.number.fit_i32(HOUR_EPOCH.to_i64() + days * HOURS_PER_DAY.to_i64() + hour.to_i64() - 1)
+}
+
+pub fn first_hour_of_month(year: i32, month: u8) -> Option<i32> { engine_hour(GameDate { year, month, day: 1, hour: 1 }) }
+
+/// Months since January of year 0. Hours before it count backwards.
+pub fn month_index(engine_hour: i32) -> i32 {
+    let days = game.number.div_euclid(engine_hour.to_i64() - HOUR_EPOCH.to_i64(), HOURS_PER_DAY.to_i64())
+    let year = game.number.div_euclid(days, DAYS_PER_YEAR.to_i64())
+    let day = game.number.rem_euclid(days, DAYS_PER_YEAR.to_i64())
+    let month: u64 = 0
+    while month < 11 && day >= MONTH_LENGTHS[month].to_i64() {
+        day -= MONTH_LENGTHS[month].to_i64()
+        month += 1
+    }
+    game.number.fit_i32(year * 12 + month.to_i64()) ?? (if year < 0 { std.i32.MIN } else { std.i32.MAX })
+}
+
+/// The game's own way to the month, from 0: before year 0 it answers January, and its hours wrap.
+pub fn month_zero_based(engine_hour: i32) -> i32 {
+    let day = engine_hour.wrapping_sub(HOUR_EPOCH) / HOURS_PER_DAY % DAYS_PER_YEAR - MONTH_LENGTHS[0]
+    let month: u64 = 0
+    while day >= 0 && month < 11 {
+        month += 1
+        day -= MONTH_LENGTHS[month]
+    }
+    month.to_i32()
+}
+pub fn month_bucket(engine_hour: i32) -> i32 {
+    let years = engine_hour.wrapping_sub(HOUR_EPOCH) / (HOURS_PER_DAY * DAYS_PER_YEAR)
+    month_zero_based(engine_hour).wrapping_add(years.wrapping_mul(12))
+}
+
+pub fn month_first_hour(index: i32) -> i32 {
+    let year = game.number.div_euclid(index.to_i64(), 12)
+    let month = game.number.rem_euclid(index.to_i64(), 12).to_u64()
+    let hour = HOUR_EPOCH.to_i64() + (year * DAYS_PER_YEAR.to_i64() + days_before(month).to_i64()) * HOURS_PER_DAY.to_i64()
+    game.number.fit_i32(hour) ?? (if hour < 0 { std.i32.MIN } else { std.i32.MAX })
+}
+pub fn month_last_hour(index: i32) -> i32 { month_first_hour(index.saturating_add(1)).saturating_sub(1) }
+/// The year, and the month from 1.
+pub fn month_year(index: i32) -> (i32, u8) {
+    (game.number.div_euclid(index.to_i64(), 12).to_i32(), game.number.rem_euclid(index.to_i64(), 12).to_u8() + 1)
+}
+
+/// The month from 1; nothing for any other number.
+pub fn month_name(month: u8) -> str { if month >= 1 && month <= 12 { MONTH_NAMES[month.to_u64() - 1].clone() } else { "" } }
+pub fn month_abbreviation(month: u8) -> str {
+    let name = month_name(month)
+    if name.len() < 3 { "" } else { "${name[..3]}" }
+}
+
+/// The first and the last month of a year, as `month_index` counts them. Wraps far outside any campaign.
+pub fn year_months(year: i32) -> (i32, i32) {
+    let first = year.wrapping_mul(12)
+    (first, first.wrapping_add(11))
+}
+pub fn year_in_century(year: i32) -> i32 { game.number.rem_euclid_i32(year, 100) }

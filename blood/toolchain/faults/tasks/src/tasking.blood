@@ -1,0 +1,121 @@
+/// Work on threads. Every function returns 0 when the result is right.
+namespace tasking
+
+struct Bad { n: u64 }
+struct Row { n: u64, name: str, log: Vec<u64> }
+priv fn rows(n: u64) -> Vec<Row> { [Row { n: i, name: "a row with a name that is long enough $i", log: [i, i + 1] } for i in 0..n] }
+
+pub fn map_order() -> u64 needs { std.tasks.Tasks } {
+    let wrong: u64 = 0
+    for n in [0u64, 1, 2, 3, 15, 16, 17, 100, 1000, 10007] {
+        let v: Vec<u64> = [i * 3 for i in 0..n]
+        let w = std.tasks.par_map(v, { x => x + 1 })
+        if w.len() != n { wrong += 1 }
+        for i in 0..w.len() { if w[i] != i * 3 + 1 { wrong += 1 } }
+    }
+    wrong
+}
+pub fn map_owned() -> u64 needs { std.tasks.Tasks } {
+    let v = rows(3000)
+    let w = std.tasks.par_map(v, { r => Row { n: r.n * 2, name: "${r.name}!", log: r.log.map { x => x * 2 } } })
+    let wrong: u64 = 0
+    for i in 0..3000u64 { if w[i].n != i * 2 || w[i].name != "a row with a name that is long enough $i!" || w[i].log[1] != 2 * i + 2 || v[i].log[1] != i + 1 { wrong += 1 } }
+    wrong
+}
+pub fn map_dynamic() -> u64 needs { std.tasks.Tasks } {
+    let wrong: u64 = 0
+    for c in [1u64, 2, 7, 64, 5000] {
+        let v = rows(3000)
+        let w = std.tasks.par_map_dynamic(v, c, { r => { let t: u64 = 0; for i in 0..r.n % 97 { t += i }; "${r.n}:$t" } })
+        for i in 0..3000u64 { let k = i % 97; let t = if k == 0 { 0 } else { k * (k - 1) / 2 }; if w[i] != "$i:$t" { wrong += 1 } }
+    }
+    wrong
+}
+pub fn chunks() -> u64 needs { std.tasks.Tasks } {
+    let wrong: u64 = 0
+    for n in [0u64, 1, 5, 100, 4097] {
+        for c in [1u64, 3, 64, 5000] {
+            let v: Vec<u64> = Vec.filled(n, 1)
+            std.tasks.par_for_chunks_mut(mut v.slice_mut(0, n), c, { at, mut part => for i in 0..part.len() { part[i] += at * c + i } })
+            for i in 0..n { if v[i] != i + 1 { wrong += 1 } }
+        }
+    }
+    wrong
+}
+pub fn counter() -> u64 needs { std.tasks.Tasks } {
+    let n = std.sync.Atomic.new(0u64)
+    let v: Vec<u64> = [i for i in 0..100000u64]
+    std.tasks.par_for(v, { _ => { let _ = n.fetch_add(1, .Relaxed) } })
+    if n.load(.Relaxed) == 100000 { 0 } else { 1 }
+}
+pub fn locked() -> u64 needs { std.tasks.Tasks } {
+    let m = std.sync.Mutex.new(0u64)
+    let v: Vec<u64> = [i for i in 0..20000u64]
+    std.tasks.par_for(v, { x => add_to(m, x) })
+    if std.sync.Mutex.into_inner(move m) == 20000 * 19999 / 2 { 0 } else { 1 }
+}
+pub fn locked_push() -> u64 needs { std.tasks.Tasks } {
+    let m: std.sync.Mutex<Vec<u64>> = std.sync.Mutex.new([])
+    let v: Vec<u64> = [i for i in 0..20000u64]
+    std.tasks.par_for(v, { x => push_to(m, x) })
+    let l = std.sync.Mutex.into_inner(move m)
+    l.sort()
+    let wrong: u64 = if l.len() == 20000 { 0 } else { 1 }
+    for i in 0..l.len() { if l[i] != i { wrong += 1 } }
+    wrong
+}
+pub fn channel_all_arrive() -> u64 needs { std.tasks.Tasks } {
+    let wrong: u64 = 0
+    for cap in [0u64, 1, 2, 64] {
+        let ch: std.sync.Channel<u64> = std.sync.Channel.new(cap)
+        let sum = std.sync.Atomic.new(0u64)
+        let count = std.sync.Atomic.new(0u64)
+        scope {
+            let r1 = fork { drain(ch, sum, count) }
+            let r2 = fork { drain(ch, sum, count) }
+            let s1 = fork { feed(ch, 0, 5000) }
+            let s2 = fork { feed(ch, 5000, 10000) }
+            std.tasks.Task.join_ok(move s1)
+            std.tasks.Task.join_ok(move s2)
+            std.sync.Channel.close(ch)
+            std.tasks.Task.join_ok(move r1)
+            std.tasks.Task.join_ok(move r2)
+        }
+        std.sync.Channel.release(move ch)
+        if count.load(.SeqCst) != 10000 || sum.load(.SeqCst) != 10000 * 9999 / 2 { wrong += 1 }
+    }
+    wrong
+}
+priv fn feed(ch: std.sync.Channel<u64>, a: u64, b: u64) { for i in a..b { let _ = ch.send(i) } }
+priv fn drain(ch: std.sync.Channel<u64>, sum: std.sync.Atomic<u64>, count: std.sync.Atomic<u64>) { loop { let x = try { ch.recv()? } catch { _ => return }; let _ = sum.fetch_add(x, .SeqCst); let _ = count.fetch_add(1, .SeqCst) } }
+pub fn join_values() -> u64 needs { std.tasks.Tasks } {
+    let wrong: u64 = 0
+    for round in 0..200u64 {
+        let v = rows(4)
+        let (a, b, c) = all { v[0].name.len() + round, sum_to(round * 50), raised(v[3], round) }
+        if a != v[0].name.len() + round || b != sum_to(round * 50) || c[1] != 4 + round { wrong += 1 }
+    }
+    wrong
+}
+priv fn sum_to(n: u64) -> u64 { let t: u64 = 0; for i in 0..n { t += i }; t }
+pub fn failure_reaches() -> u64 needs { std.tasks.Tasks } {
+    let wrong: u64 = 0
+    for round in 0..100u64 {
+        let got = try { let (a, b) = all { sum_to(round), broken(round)? }; a + b } catch { Bad { n } => 1000000 + n }
+        if got != 1000000 + round { wrong += 1 }
+    }
+    wrong
+}
+priv fn broken(n: u64) -> u64 fails { Bad } { fail Bad { n } }
+pub fn fork_limit() -> u64 needs { std.tasks.Tasks } {
+    let n = std.sync.Atomic.new(0u64)
+    scope(max_concurrency = 3) { for i in 0..500u64 { let t = fork { let _ = n.fetch_add(i, .SeqCst) }; std.tasks.Task.join_ok(move t) } }
+    if n.load(.SeqCst) == 500 * 499 / 2 { 0 } else { 1 }
+}
+/// A plain number written inside a fork: does the write reach the outer local?
+/// The parent edits a value a running fork reads.
+pub fn parent_edits_number() -> u64 needs { std.tasks.Tasks } { let n: u64 = 1; let r: u64 = 0; scope { let t = fork { n }; n = 9; r = std.tasks.Task.join_ok(move t) }; if r == 1 { 0 } else { r } }
+
+priv fn add_to(m: std.sync.Mutex<u64>, x: u64) { m.with { mut n => n += x } }
+priv fn push_to(m: std.sync.Mutex<Vec<u64>>, x: u64) { m.with { mut l => l.push(x) } }
+priv fn raised(r: Row, by: u64) -> Vec<u64> { r.log.map { x => x + by } }

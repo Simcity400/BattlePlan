@@ -1,0 +1,36 @@
+/// What a program does when the stack runs out, on the main thread and on a worker, and when it
+/// ends in other unusual ways. None of them may look like success.
+namespace stack
+
+enum List { Nil, Cons(u64, Box<List>) }
+struct Bad { n: u64 }
+@inline(never)
+priv fn deep(n: u64, k: u64) -> u64 { if n == 0 { return k }; let a: [u64; 16] = [n; 16]; a[k % 16] = deep(n - 1, k); a[k % 16] + a[(k + 1) % 16] % 2 }
+@inline(never)
+priv fn wide(k: u64) -> u64 { let a: [u64; 400000] = [k; 400000]; a[k] = 5; a[k + 1] + a[k] }
+priv fn chain(n: u64) -> List { let l = List.Nil; for i in 0..n { l = List.Cons(i, Box.new(move l)) }; l }
+priv fn sum(l: List) -> u64 { match l { .Nil => 0, .Cons(n, rest) => n % 2 + sum(rest.view()) } }
+priv fn trap(k: u64) -> u64 { let v: Vec<u64> = [1]; v[k] }
+priv fn failing(k: u64) -> u64 fails { Bad } { if k == 1 { fail Bad { n: 3 } }; k }
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { Bad } {
+    let args = std.os.args()
+    let at = std.num.parse_u64(args[0]) ?? 0
+    let k: u64 = args.len()
+    let got: u64 = 0
+    match at {
+        0 => got = deep(100000000, k),
+        1 => provide { std.tasks.PoolTasks } { let v: Vec<u64> = [1, 2, 3, 4, 5, 6, 7, 8]; got = std.tasks.par_map(v, { x => deep(100000000 + x, x) })[0] },
+        2 => got = wide(k),
+        3 => { let l = chain(3000000); got = 1; if l is .Nil { got = 2 } },
+        4 => { let l = chain(3000000); let m = l.clone(); got = 1; if m is .Nil { got = 2 } },
+        5 => got = sum(chain(3000000)),
+        6 => provide { std.tasks.PoolTasks } { let v: Vec<u64> = [1, 2, 3, 4, 5, 6, 7, 8]; got = std.tasks.par_map(v, { x => trap(x) })[0] },
+        7 => provide { std.tasks.PoolTasks } { scope { let t = fork { trap(k) }; got = std.tasks.Task.join_ok(move t) } },
+        8 => got = failing(k)?,
+        9 => { let v: Vec<u8> = Vec.with_capacity(1099511627776000); got = v.len() },
+        10 => { let v: Vec<u8> = Vec.filled(200000000000, 1); got = v.len() },
+        _ => got = 7,
+    }
+    std.sys.Stdio.write_out("returned $got\n") ?? ()
+    0
+}

@@ -1,0 +1,12 @@
+/// Who joined and who left a faction.
+namespace game.model.factions
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Member { pub country: u32, pub faction: u64 }
+@derive(Copy, Eq, Ord, Hash)
+pub struct MembershipChange { pub country: u32, pub faction: u64, pub joined: bool }
+
+/// The members of factions that exist, sorted by country. A country named twice keeps its last faction.
+pub fn active_membership(members: [Member], factions: Set<u64>) -> Vec<Member> { sys.missing() }
+/// The changes between two such lists, sorted.
+pub fn membership_changes(before: [Member], now: [Member]) -> Vec<MembershipChange> { sys.missing() }
