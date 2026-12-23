@@ -20,6 +20,7 @@ Settings lie beside the tickets in the repository's shared Git folder, for all i
 the environment comes before a setting:
     from    the folder `setup` installs the compiler of blood/toolchain/pin.toml from
     warm    the worktree whose store a new one starts from
+    boat    the script that runs check, lint and test on another computer; HERE=1 in front of a command keeps it here
     quiet   the file that stops everybody while it exists
     heavy, card   how many of each may run at once
 
@@ -57,7 +58,7 @@ EXE, LIBRARY = (".exe", ".dll") if os.name == "nt" else ("", ".so")
 PARTS = (f"blood{EXE}", f"bdev{EXE}", "std-store")
 PASSED_ON = {"bench", "cache", "check", "guide", "lint", "load", "map", "pkg", "profile", "run", "show", "test"}
 PROGRAMS = {"battleplan": "battleplan", "cli": "battleplan-cli", "recorder": "battleplan-recorder", "collector": "collector"}
-SETTINGS = {"from": "", "warm": "", "quiet": "", "heavy": "2", "card": "2"}
+SETTINGS = {"from": "", "warm": "", "boat": "", "quiet": "", "heavy": "2", "card": "2"}
 FREE_FLOOR = 60 * 2 ** 30
 WIDE = re.compile(rb"\tv\w+\s.*%[xyz]mm|\tvzero")
 
@@ -119,7 +120,7 @@ def toolchain():
 
 def environment(folder, **more):
     limits = {} if "timing" in tickets.held() else {"BLOOD_JOBS": "4", "BLOOD_THREADS": "4"}
-    return {"BLOOD_JOBSERVER_SLOTS": "12", "BLOOD_CACHE_MAX_GB": "40", **limits, **os.environ, "BLOOD_STD_STORE": str(folder / "std-store"),
+    return {"BLOOD_JOBSERVER_SLOTS": "12", "BLOOD_CACHE_MAX_GB": "0", **limits, **os.environ, "BLOOD_STD_STORE": str(folder / "std-store"),
             "PATH": os.pathsep.join([str(folder), os.environ.get("PATH", "")]), **more}
 
 
@@ -376,7 +377,11 @@ def main(argv):
         if command in OWN:
             code = OWN[command](arguments)
         elif command in PASSED_ON:
-            code = compiler(command, arguments)
+            code = 75
+            if command in ("check", "lint", "test") and not os.environ.get("HERE") and (elsewhere := setting("boat")):
+                code = subprocess.call([sys.executable, elsewhere, command, *located(arguments)], cwd=ROOT)
+            if code == 75:
+                code = compiler(command, arguments)
         else:
             code = hook(command, arguments)
     except (Refused, RuntimeError, OSError) as refusal:
