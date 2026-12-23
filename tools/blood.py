@@ -20,7 +20,7 @@ Settings lie beside the tickets in the repository's shared Git folder, for all i
 the environment comes before a setting:
     from    the folder `setup` installs the compiler of blood/toolchain/pin.toml from
     warm    the worktree whose store a new one starts from
-    boat    the script that runs check, lint and test on another computer; HERE=1 in front of a command keeps it here
+    boat    the script that runs check, lint, test and build on another computer; HERE=1 in front of a command keeps it here
     quiet   the file that stops everybody while it exists
     heavy, card   how many of each may run at once
 
@@ -57,6 +57,7 @@ TREE = ROOT / "blood"
 EXE, LIBRARY = (".exe", ".dll") if os.name == "nt" else ("", ".so")
 PARTS = (f"blood{EXE}", f"bdev{EXE}", "std-store")
 PASSED_ON = {"bench", "cache", "check", "guide", "lint", "load", "map", "pkg", "profile", "run", "show", "test"}
+ELSEWHERE = {"build", "check", "lint", "test"}
 PROGRAMS = {"battleplan": "battleplan", "cli": "battleplan-cli", "recorder": "battleplan-recorder", "collector": "collector"}
 SETTINGS = {"from": "", "warm": "", "boat": "", "quiet": "", "heavy": "2", "card": "2"}
 FREE_FLOOR = 60 * 2 ** 30
@@ -144,6 +145,10 @@ def kind(command, arguments):
 
 
 def compiler(command, arguments, needs=None, **more):
+    if command in ELSEWHERE and needs is None and not os.environ.get("HERE") and (script := setting("boat")):
+        code = subprocess.call([sys.executable, script, command, *located(arguments)], cwd=TREE, env={**os.environ, **more})
+        if code != 75:
+            return code
     folder = toolchain()
     with ticket([needs or kind(command, arguments)], " ".join([command, *arguments])):
         return tickets.run([str(folder / PARTS[0]), command, *located(arguments)], environment(folder, **more), cwd=TREE)
@@ -377,11 +382,7 @@ def main(argv):
         if command in OWN:
             code = OWN[command](arguments)
         elif command in PASSED_ON:
-            code = 75
-            if command in ("check", "lint", "test") and not os.environ.get("HERE") and (elsewhere := setting("boat")):
-                code = subprocess.call([sys.executable, elsewhere, command, *located(arguments)], cwd=ROOT)
-            if code == 75:
-                code = compiler(command, arguments)
+            code = compiler(command, arguments)
         else:
             code = hook(command, arguments)
     except (Refused, RuntimeError, OSError) as refusal:
