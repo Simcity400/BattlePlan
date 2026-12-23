@@ -552,23 +552,30 @@ fn run_library(pool: &mut Pool<Done>, folders: &Folders, answers: &crate::folder
         gate.iter().for_each(released);
         let mut answered = false;
         let mut say = |told: Told| {
-            answered |= matches!(told, Told::Listed(_) | Told::Looked(_));
+            answered |= !matches!(told, Told::Shown(_));
             emit(match told {
                 Told::Shown(shelf) => Done::LibraryShown { token, shelf },
                 Told::Listed(result) => Done::Listed { token, born: result.is_ok().then(|| crate::watch::born(&folder)).flatten(), result },
-                Told::Looked(shelf) => Done::Looked { token, shelf },
-                Told::Read(entries) => Done::App(Box::new(AppEvent::Library(LibraryEvent::Read { folder: folder.clone(), entries }))),
+                Told::Looked(shelf, reading) => Done::Looked { token, shelf, reading },
             });
         };
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &effect {
-            LibraryEffect::List { folder, remembered, .. } => list(folder, made_when_needed, *remembered, &cache, &mut say),
+            LibraryEffect::List { folder, remembered, elsewhere, .. } => list(folder, made_when_needed, *remembered, elsewhere, &cache, &mut say),
             LibraryEffect::Look { folder, shelf, moved, .. } => look(folder, shelf, moved, &cache, &mut say),
         }));
-        if let (Err(panic), false) = (ran, answered) {
-            emit(match effect {
-                LibraryEffect::List { .. } => Done::Listed { token, born: None, result: Err(crate::pool::panic_text(panic.as_ref())) },
-                LibraryEffect::Look { shelf, .. } => Done::Looked { token, shelf },
-            });
+        match ran {
+            Ok(still) => still.map(|still| -> crate::pool::Afterwards<Done> {
+                Box::new(move |emit| still.tell(&mut |read| emit(Done::App(Box::new(AppEvent::Library(LibraryEvent::Read { folder: folder.clone(), read }))))))
+            }),
+            Err(panic) => {
+                if !answered {
+                    emit(match effect {
+                        LibraryEffect::List { .. } => Done::Listed { token, born: None, result: Err(crate::pool::panic_text(panic.as_ref())) },
+                        LibraryEffect::Look { shelf, .. } => Done::Looked { token, shelf, reading: Default::default() },
+                    });
+                }
+                None
+            }
         }
     });
 }
@@ -588,8 +595,8 @@ pub enum Done {
     FeedCounts { key: (Role, usize, u64), result: Result<Option<Arc<[(Arc<str>, u64)]>>, String> },
     CachesReleased(Vec<usize>),
     LibraryShown { token: Token, shelf: Arc<Shelf> },
-    Listed { token: Token, born: Option<std::time::SystemTime>, result: Result<Arc<Shelf>, String> },
-    Looked { token: Token, shelf: Arc<Shelf> },
+    Listed { token: Token, born: Option<std::time::SystemTime>, result: Result<(Arc<Shelf>, std::collections::BTreeSet<PathBuf>), String> },
+    Looked { token: Token, shelf: Arc<Shelf>, reading: std::collections::BTreeSet<PathBuf> },
     App(Box<AppEvent>),
     Flags(Result<app_state::library::Flags, String>),
     Written { doc: Doc, token: Token, destination: PathBuf, result: Result<Option<String>, String>, shared: Option<Result<shared_folders::Shared, String>> },
@@ -1706,6 +1713,7 @@ impl Shell {
                     Err(RecvTimeoutError::Disconnected) => std::mem::take(&mut left).into_iter().for_each(|folder| say(folder, FolderFound::Refused("The folder could not be checked. The earlier folder stays in use.".into()))),
                 }
             }
+            None
         });
     }
 
@@ -1986,6 +1994,8 @@ impl Shell {
         if let Some(changes) = self.watcher.as_ref().map(crate::watch::Watcher::changes) {
             self.refreshes += u64::from(changes.missed);
             self.moved.extend(changes.moved);
+            let shelf = self.app.library().shelf();
+            self.moved.extend(changes.written.into_iter().filter(|path| shelf.is_none_or(|shelf| !shelf.knows(path))));
         }
         if let Some(why) = self.watcher.as_ref().and_then(crate::watch::Watcher::failure) {
             self.post(About::Fact(WATCHER.into()), why, Dismissal::ByUser);
@@ -3311,6 +3321,7 @@ impl Shell {
                 gate.iter().for_each(released);
                 let watched = std::panic::AssertUnwindSafe(|| if folder.is_dir() { crate::watch::watch(&folder, wake).map(Some) } else { Ok(None) });
                 emit(Done::Watching { result: std::panic::catch_unwind(watched).unwrap_or_else(|panic| Err(crate::pool::panic_text(panic.as_ref()))), folder });
+                None
             });
         }
     }

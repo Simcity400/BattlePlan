@@ -6184,6 +6184,7 @@ fn a_change_in_the_recordings_folder_is_followed_without_listing_the_folder_agai
     let started = || [vec![json!({ "scratch": run.dir.to_string_lossy() }), app(json!({ "Go": "Map" }))], settled(), settled()].concat();
     let shot = |name: &str| json!({ "snapshot": run.path(name) });
     let appears = |label: &str| json!({ "rest-until": { "label": label, "seconds": 60.0 } });
+    let becomes = |at: &str, is: Value| json!({ "until-snapshot": { "at": at, "is": is, "seconds": 60.0 } });
     let ask = |stage: &str| vec![json!({ "say": stage }), json!("wait-input")];
 
     let probe = launch("probe.script.json", script([started(), vec![shot("probe.json")]])).wait_with_output().unwrap();
@@ -6195,7 +6196,7 @@ fn a_change_in_the_recordings_folder_is_followed_without_listing_the_folder_agai
         started(),
         vec![shot("before.json")],
         ask("written"),
-        vec![appears("echo")],
+        vec![appears("echo"), becomes("/app/library/entries/1/id", json!(id("campaign-other")))],
         settled(),
         vec![app(rename)],
         settled(),
@@ -6217,11 +6218,13 @@ fn a_change_in_the_recordings_folder_is_followed_without_listing_the_folder_agai
     };
     let go = |child: &mut std::process::Child| child.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
     reached("written");
-    std::fs::File::options().append(true).open(file("alpha")).unwrap().write_all(&[0; 4096]).unwrap();
+    let mut recorder = std::fs::File::options().append(true).open(file("alpha")).unwrap();
+    recorder.write_all(&[0; 4096]).unwrap();
     synthetic_of(&file("bravo"), b"campaign-other");
     synthetic_of(&file("echo"), b"campaign-echo");
     go(&mut child);
     reached("changed");
+    drop(recorder);
     std::fs::rename(library.join("older"), library.join("newer")).unwrap();
     std::fs::rename(file("quiet 00"), file("Quiet 00")).unwrap();
     std::fs::remove_file(file("bravo")).unwrap();
@@ -6241,7 +6244,7 @@ fn a_change_in_the_recordings_folder_is_followed_without_listing_the_folder_agai
     let with_quiet = |first: &[(&str, &str)]| -> Vec<(String, String)> { first.iter().map(|(name, campaign)| ((*name).to_owned(), id(campaign))).chain(quiet.iter().map(|name| (name.clone(), id(&format!("campaign-{name}"))))).collect() };
     let opened = |end: &Value| end["library"]["opened"].as_u64().unwrap();
     assert_eq!(entries(&before), with_quiet(&[("alpha", "campaign-alpha"), ("bravo", "campaign-bravo"), ("older/charlie", "campaign-older/charlie")]));
-    assert_eq!(entries(&written), with_quiet(&[("alpha", "campaign-alpha"), ("bravo", "campaign-other"), ("echo", "campaign-echo"), ("older/charlie", "campaign-older/charlie")]), "a recording that grew keeps its campaign, one that was replaced has the new one");
+    assert_eq!(entries(&written), with_quiet(&[("alpha", "campaign-alpha"), ("bravo", "campaign-other"), ("echo", "campaign-echo"), ("older/charlie", "campaign-older/charlie")]), "a recording that is being written keeps its campaign, one that was replaced has the new one");
     assert!(opened(&written) - opened(&before) < entries(&before).len() as u64, "and only what was written is opened: {} and {}", opened(&before), opened(&written));
     assert_eq!(written["app"]["library"]["edit"], json!(app_base::library_ops::OTHER_CAMPAIGN), "a rename meant for the campaign that was there before is refused");
 

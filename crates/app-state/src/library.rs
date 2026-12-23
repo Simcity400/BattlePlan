@@ -16,6 +16,14 @@ pub struct Entry {
     pub unread: Option<String>,
 }
 
+pub type Stamp = (u64, u128);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Read {
+    pub entry: Entry,
+    pub stamp: Option<Stamp>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Shelf {
     entries: Vec<Entry>,
@@ -52,8 +60,8 @@ impl Shelf {
         &self.unread
     }
 
-    pub fn same_rows(&self, other: &Self) -> bool {
-        self.unread == other.unread && self.labels == other.labels && self.entries.iter().map(|entry| &entry.path).eq(other.entries.iter().map(|entry| &entry.path))
+    pub fn knows(&self, path: &Path) -> bool {
+        self.holding(path).is_some_and(|entry| !entry.id.0.is_empty())
     }
 
     pub fn label(&self, at: usize) -> &str {
@@ -121,7 +129,8 @@ pub enum Listing {
 pub struct Library {
     state: Listing,
     looking: Option<Token>,
-    moved: BTreeMap<PathBuf, Option<Entry>>,
+    moved: BTreeMap<PathBuf, Option<Read>>,
+    reading: BTreeSet<PathBuf>,
     mint: Mint,
 }
 
@@ -136,20 +145,20 @@ pub enum LibraryEvent {
     #[serde(skip)]
     Moved(BTreeSet<PathBuf>),
     #[serde(skip)]
-    Read { folder: PathBuf, entries: Vec<Entry> },
+    Read { folder: PathBuf, read: Vec<Read> },
     #[serde(skip)]
     Reading { token: Token, shelf: Arc<Shelf> },
     #[serde(skip)]
-    Listed { token: Token, shelf: Arc<Shelf> },
+    Listed { token: Token, shelf: Arc<Shelf>, reading: BTreeSet<PathBuf> },
     #[serde(skip)]
-    Looked { token: Token, shelf: Arc<Shelf> },
+    Looked { token: Token, shelf: Arc<Shelf>, reading: BTreeSet<PathBuf> },
     NotListed { token: Token, why: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LibraryEffect {
-    List { token: Token, folder: PathBuf, remembered: bool },
-    Look { token: Token, folder: PathBuf, shelf: Arc<Shelf>, moved: BTreeMap<PathBuf, Option<Entry>> },
+    List { token: Token, folder: PathBuf, remembered: bool, elsewhere: BTreeSet<PathBuf> },
+    Look { token: Token, folder: PathBuf, shelf: Arc<Shelf>, moved: BTreeMap<PathBuf, Option<Read>> },
 }
 
 impl Event for LibraryEvent {
@@ -165,7 +174,7 @@ pub const UNREAD: &str = "Couldn’t read the recordings folder.";
 
 impl Default for Library {
     fn default() -> Self {
-        Library { state: Listing::NoFolder, looking: None, moved: BTreeMap::new(), mint: Mint::default() }
+        Library { state: Listing::NoFolder, looking: None, moved: BTreeMap::new(), reading: BTreeSet::new(), mint: Mint::default() }
     }
 }
 
@@ -203,10 +212,13 @@ impl Library {
     fn read(&mut self, folder: PathBuf, entries: Arc<Shelf>) -> Outcome<LibraryEffect> {
         let token = self.mint.next();
         let remembered = entries.is_empty();
+        if self.folder() != Some(&folder) {
+            self.reading.clear();
+        }
         self.looking = None;
         self.moved.clear();
         self.state = Listing::Reading { folder: folder.clone(), entries, token, then: Then::Done };
-        Outcome::one(LibraryEffect::List { token, folder, remembered })
+        Outcome::one(LibraryEffect::List { token, folder, remembered, elsewhere: self.reading.clone() })
     }
 
     fn look(&mut self) -> Outcome<LibraryEffect> {
@@ -274,18 +286,20 @@ impl Machine for Library {
                 self.moved.extend(moved.into_iter().map(|path| (path, None)));
                 self.look()
             }
-            (_, LibraryEvent::Read { folder, entries }) => {
+            (_, LibraryEvent::Read { folder, read }) => {
                 if self.folder() != Some(&folder) {
                     return Outcome::Ignored(Ignored::Stale);
                 }
-                for entry in entries {
-                    self.moved.entry(entry.path.clone()).or_insert(Some(entry));
+                for read in read {
+                    self.reading.remove(&read.entry.path);
+                    self.moved.entry(read.entry.path.clone()).or_insert(Some(read));
                 }
                 self.look()
             }
-            (Listing::Listed { entries, .. }, LibraryEvent::Looked { shelf, .. }) => {
+            (Listing::Listed { entries, .. }, LibraryEvent::Looked { shelf, reading, .. }) => {
                 *entries = shelf;
                 self.looking = None;
+                self.reading.extend(reading);
                 self.look()
             }
             (Listing::Reading { entries, .. }, LibraryEvent::Reading { shelf, .. }) => {
@@ -294,8 +308,9 @@ impl Machine for Library {
             }
             (_, LibraryEvent::Refresh) => self.reread(),
             (Listing::Failed { .. }, LibraryEvent::Retry) => self.reread(),
-            (Listing::Reading { folder, then, .. }, LibraryEvent::Listed { shelf, .. }) => {
+            (Listing::Reading { folder, then, .. }, LibraryEvent::Listed { shelf, reading, .. }) => {
                 let (folder, then) = (folder.clone(), *then);
+                self.reading = reading.into_iter().filter(|path| !matches!(self.moved.get(path), Some(Some(_)))).collect();
                 match then {
                     Then::Again => self.read(folder, shelf),
                     Then::Done => {

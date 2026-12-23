@@ -77,6 +77,7 @@ pub struct Pool<D: Send + 'static> {
     clock: platform::wait::Monotonic,
 }
 
+pub type Afterwards<D> = Box<dyn FnOnce(&mut dyn FnMut(D)) + Send>;
 type Task<D> = Box<dyn FnOnce() -> Option<D> + Send>;
 
 pub const BACKGROUND: &str = "a background job";
@@ -225,14 +226,14 @@ impl<D: Send + 'static> Pool<D> {
     }
 
     pub fn run_each(&mut self, name: String, task: impl FnOnce(&mut dyn FnMut(D)) + Send + 'static) {
-        self.each(name, true, task, |pool, task| pool.push_task(task, true));
+        self.each(name, true, |emit| { task(emit); None }, |pool, task| pool.push_task(task, true));
     }
 
-    pub fn run_each_apart(&mut self, name: &str, counted: bool, task: impl FnOnce(&mut dyn FnMut(D)) + Send + 'static) {
+    pub fn run_each_apart(&mut self, name: &str, counted: bool, task: impl FnOnce(&mut dyn FnMut(D)) -> Option<Afterwards<D>> + Send + 'static) {
         self.each(name.to_owned(), counted, task, |_, task| std::thread::Builder::new().name(name.to_owned()).stack_size(FRAME_STACK).spawn(move || drop(task())).is_ok());
     }
 
-    fn each(&mut self, name: String, counted: bool, task: impl FnOnce(&mut dyn FnMut(D)) + Send + 'static, start: impl FnOnce(&Self, Task<D>) -> bool) {
+    fn each(&mut self, name: String, counted: bool, task: impl FnOnce(&mut dyn FnMut(D)) -> Option<Afterwards<D>> + Send + 'static, start: impl FnOnce(&Self, Task<D>) -> bool) {
         let (doing, id) = (Arc::clone(&self.doing), self.sent.load(Ordering::Relaxed) ^ (1 << 63));
         if counted {
             self.doing.lock().unwrap_or_else(PoisonError::into_inner).push((id, name));
@@ -249,12 +250,15 @@ impl<D: Send + 'static> Pool<D> {
                     sent.fetch_sub(1, Ordering::Release);
                 }
             };
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || task(&mut emit)));
+            let afterwards = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| task(&mut emit))).ok().flatten();
             doing.lock().unwrap_or_else(PoisonError::into_inner).retain(|(running, _)| *running != id);
             active.fetch_sub(u64::from(counted), Ordering::AcqRel);
             let _ = finished.send(None);
             ringer.ring();
             wake();
+            if let Some(afterwards) = afterwards {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| afterwards(&mut emit)));
+            }
             None
         };
         if !start(self, Box::new(guarded)) {

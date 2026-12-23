@@ -1,7 +1,8 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use notify::Watcher as _;
 
@@ -10,12 +11,14 @@ use crate::pool::off_frame;
 #[derive(Debug)]
 enum Change {
     Moved(PathBuf),
+    Written(PathBuf),
     Missed,
 }
 
 #[derive(Debug, Default)]
 pub struct Changes {
     pub moved: BTreeSet<PathBuf>,
+    pub written: BTreeSet<PathBuf>,
     pub missed: bool,
 }
 
@@ -34,6 +37,41 @@ pub fn born(folder: &Path) -> Option<std::time::SystemTime> {
 
 pub const ROOT_GONE: &str = "The recordings folder was removed, so it is no longer watched; it is watched again after the next listing that finds it";
 
+const PAUSE: Duration = Duration::from_secs(2);
+
+#[cfg(windows)]
+fn being_written(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::{Foundation::ERROR_SHARING_VIOLATION, Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ}};
+    let opened = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE).open(path);
+    opened.is_err_and(|error| error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32))
+}
+
+#[cfg(not(windows))]
+fn being_written(_: &Path) -> bool {
+    false
+}
+
+fn follow_writing(written: &Receiver<PathBuf>, paused: impl Fn(PathBuf)) {
+    let mut last: BTreeMap<PathBuf, Instant> = BTreeMap::new();
+    loop {
+        match written.recv_timeout(if last.is_empty() { Duration::MAX } else { PAUSE }) {
+            Ok(path) => {
+                last.insert(path, Instant::now());
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        last.retain(|path, at| {
+            let goes_on = at.elapsed() < PAUSE || being_written(path);
+            if !goes_on {
+                paused(path.clone());
+            }
+            goes_on
+        });
+    }
+}
+
 fn told(folder: &Path, event: notify::Event) -> Vec<Change> {
     use notify::event::{AccessKind, AccessMode, ModifyKind};
     if event.need_rescan() || event.paths.iter().any(|path| path == folder) && !matches!(event.kind, notify::EventKind::Modify(ModifyKind::Any | ModifyKind::Metadata(_)) | notify::EventKind::Access(_)) {
@@ -42,7 +80,7 @@ fn told(folder: &Path, event: notify::Event) -> Vec<Change> {
     match event.kind {
         notify::EventKind::Create(_) | notify::EventKind::Remove(_) | notify::EventKind::Any | notify::EventKind::Modify(ModifyKind::Name(_)) => event.paths.into_iter().map(Change::Moved).collect(),
         notify::EventKind::Modify(ModifyKind::Any | ModifyKind::Other) | notify::EventKind::Access(AccessKind::Close(AccessMode::Write)) => {
-            event.paths.into_iter().filter(|path| crate::publish::is_recording_name(path)).map(Change::Moved).collect()
+            event.paths.into_iter().filter(|path| crate::publish::is_recording_name(path)).map(Change::Written).collect()
         }
         notify::EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Metadata(_)) | notify::EventKind::Access(_) | notify::EventKind::Other => Vec::new(),
     }
@@ -55,6 +93,9 @@ impl Watcher {
             match change {
                 Change::Moved(path) => {
                     out.moved.insert(path);
+                }
+                Change::Written(path) => {
+                    out.written.insert(path);
                 }
                 Change::Missed => out.missed = true,
             }
@@ -80,6 +121,10 @@ pub fn watch(folder: &Path, wake: Arc<dyn Fn() + Send + Sync>) -> Result<Watcher
     let (sent, changes) = mpsc::channel();
     let failure = Arc::new(Mutex::new(None));
     let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (wrote, written) = mpsc::channel();
+    let (paused, woken) = (sent.clone(), Arc::clone(&wake));
+    let follows = move || follow_writing(&written, |path| if paused.send(Change::Moved(path)).is_ok() { woken() });
+    std::thread::Builder::new().name("battleplan library writing".into()).spawn(follows).map_err(|error| format!("Couldn’t watch the recordings folder for changes: {error}"))?;
     let (failed, gone, root) = (Arc::clone(&failure), Arc::clone(&lost), folder.to_owned());
     let mut inner = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         let changed = match event {
@@ -95,6 +140,11 @@ pub fn watch(folder: &Path, wake: Arc<dyn Fn() + Send + Sync>) -> Result<Watcher
                 told(&root, event)
             }
         };
+        for change in &changed {
+            if let Change::Written(path) = change {
+                let _ = wrote.send(path.clone());
+            }
+        }
         if changed.into_iter().fold(false, |heard, change| sent.send(change).is_ok() || heard) {
             wake();
         }

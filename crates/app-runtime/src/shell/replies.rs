@@ -140,7 +140,7 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
             shell.startup_listing &= shelf.is_empty() && !unanswered;
             shell.step(AppEvent::Library(LibraryEvent::Reading { token, shelf }), &mut queue);
         }
-        Done::Looked { token, shelf } => shell.step(AppEvent::Library(LibraryEvent::Looked { token, shelf }), &mut queue).map_or((), drop),
+        Done::Looked { token, shelf, reading } => shell.step(AppEvent::Library(LibraryEvent::Looked { token, shelf, reading }), &mut queue).map_or((), drop),
         Done::Listed { token, born, result } => {
             dashboard_base::stamps::first("library: ready");
             shell.startup_listing = false;
@@ -154,7 +154,7 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
                 }
             }
             let event = match result {
-                Ok(shelf) => LibraryEvent::Listed { token, shelf },
+                Ok((shelf, reading)) => LibraryEvent::Listed { token, shelf, reading },
                 Err(why) => {
                     if let Some(folder) = shell.app.library().folder() {
                         shell.answers.doubt(folder);
