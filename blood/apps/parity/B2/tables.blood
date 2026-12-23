@@ -76,11 +76,11 @@ priv fn keyword_rows(mut out: str, table: exe.keywords.KeywordTables) {
     }
     match (try table.fixed_modifiers()) { .Ok(names) => { out.push("fixed modifiers ${names.len()}\n") }, .Err(refusal) => { out.push("fixed modifiers ${refusal.why}\n") } }
     for word in ["Always", "LIMIT", "tag\0rest", "no such word", "", "\u{e9}"] {
-        let lowered = if table.static_keyword(word) is .Some((id, name)) { "Some(($id, ${game.text.quoted(name)}))" } else { "None" }
-        out.push("${game.text.quoted(word)} ${maybe_number(table.id(word))} $lowered\n")
+        out.push("${game.text.quoted(word)} ${maybe_number(table.id(word))} ${maybe_keyword(table.static_keyword(word))}\n")
     }
     out.push("${maybe_text(owned(table.by_id(0)))} ${maybe_text(owned(table.by_id(std.u32.MAX)))}\n")
 }
+priv fn maybe_keyword(value: Option<(u32, str)>) -> str { if value is .Some((id, name)) { "Some(($id, ${game.text.quoted(name)}))" } else { "None" } }
 priv fn owned(value: Option<view str>) -> Option<str> { if value is .Some(text) { .Some(text.to_owned()) } else { .None } }
 
 priv fn shortest(a: u64, b: u64, c: u64) -> u64 { std.num.min(a, std.num.min(b, c)) }
@@ -196,19 +196,19 @@ priv fn program_rows(mut out: str, file: [u8]) needs { std.tasks.Tasks } fails {
 }
 
 /// A recorded form as it is read: what it means, and a digest of every row.
-priv fn reread(mut out: str, bytes: [u8]) {
+priv fn reread(mut out: str, bytes: [u8], stride: u32) {
     match (try exe.tables.Tables.from_recorded(bytes)) {
         .Ok(read) => {
             check(mut out, read)
             let rows = ""
-            everything(mut rows, read, 97)
+            everything(mut rows, read, stride)
             out.push("  rows ${sha(rows)}\n")
         }
         .Err(refusal) => { out.push("${refusal.why}\n") }
     }
 }
 
-/// Recorded forms in which the lists that belong together have different lengths, or three words the same number.
+/// Recorded forms in which the lists that belong together have different lengths, or three words or classes the same number.
 priv fn uneven(mut out: str, encoded: [u8]) fails { exe.Invalid } {
     let whole = exe.tables.Tables.from_recorded(encoded)?
     let .Ok(registries) = try whole.registries.get_view() else { return }
@@ -226,7 +226,7 @@ priv fn uneven(mut out: str, encoded: [u8]) fails { exe.Invalid } {
             let read = whole.clone()
             read.registries = exe.Part.of(move table)
             out.push("shorter list $list: ")
-            reread(mut out, read.encode())
+            reread(mut out, read.encode(), 97)
         }
     }
     let .Ok(keywords) = try whole.keywords.get_view() else { return }
@@ -238,12 +238,35 @@ priv fn uneven(mut out: str, encoded: [u8]) fails { exe.Invalid } {
         let at: u64 = 0
         while at < names.len() && names[at].0 != id { at += 1 }
         if at == names.len() { continue }
-        names[at.saturating_sub(1)].0 = id
-        names[std.num.min(at + 2, names.len() - 1)].0 = id
+        let words: Vec<str> = []
+        for other in [at.saturating_sub(1), at, std.num.min(at + 2, names.len() - 1)] {
+            names[other].0 = id
+            words.push(names[other].1.clone())
+        }
         let read = whole.clone()
         read.keywords = exe.Part.of(exe.keywords.KeywordTables.recorded(move names, keywords.modifier_names.clone(), .Some(whole.identity)))
+        let encoded = read.encode()
+        let again = exe.tables.Tables.from_recorded(encoded)?
+        if (try again.keywords.get_view()) is .Ok(table) {
+            for word in words { out.push("${game.text.quoted(word)} ${maybe_keyword(table.static_keyword(word))}\n") }
+        }
         out.push("number $id three times: ")
-        reread(mut out, read.encode())
+        reread(mut out, encoded, 97)
+    }
+    let .Ok(commands) = try whole.commands.get_view() else { return }
+    let left: u64 = 3
+    for at in 1..commands.objects.len() - 2 {
+        let (before, own, after) = (commands.objects[at - 1].1, commands.objects[at].1, commands.objects[at + 2].1)
+        if left == 0 || before == own || own == after || before == after { continue }
+        left -= 1
+        let objects = commands.objects.clone()
+        let class = objects[at].0
+        objects[at - 1].0 = class
+        objects[at + 2].0 = class
+        let read = whole.clone()
+        read.commands = exe.Part.of(exe.commands.CommandTables { kinds: commands.kinds.clone(), objects })
+        out.push("class ${hexadecimal(class.to_u64())} three times: ")
+        reread(mut out, read.encode(), 1)
     }
 }
 
@@ -261,7 +284,7 @@ pub fn tables(plan: [Vec<u64>], file: [u8], documentation: Result<str, str>) -> 
         let damaged = encoded.clone()
         damaged[at] = damaged[at] ^ 0x41
         out.push("recorded byte $at: ")
-        reread(mut out, damaged)
+        reread(mut out, damaged, 97)
         if (try exe.tables.Tables.from_recorded(encoded.view_of()[..at])) is .Err(refusal) { out.push("cut to $at: ${refusal.why}\n") }
         at += encoded.len() / 200 + 1
     }
