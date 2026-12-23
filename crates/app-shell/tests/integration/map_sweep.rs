@@ -647,16 +647,17 @@ fn a_paused_map_follows_the_wheel_and_keeps_what_it_shows_while_its_buildings_ar
 
     const BUILDINGS_BELOW: f64 = 30.0;
     const WATER: f64 = 9.5;
-    let define = format!("NDefines.NGraphics.MAP_BUILDINGS_SHRINK_DISTANCE = {BUILDINGS_BELOW}\nNDefines.NGraphics.CITY_SPRAWL_SHRINK_DISTANCE = 1\nNDefines.NGraphics.CAMERA_ZOOM_SPEED = 20\n");
+    let define = format!("NDefines.NGraphics.MAP_BUILDINGS_SHRINK_DISTANCE = {BUILDINGS_BELOW}\nNDefines.NGraphics.CITY_SPRAWL_SHRINK_DISTANCE = 1\nNDefines.NGraphics.CAMERA_ZOOM_SPEED = 20\nNDefines.NFrontend.CAMERA_INTERPOLATION_SPEED = 1000000\n");
     let variant = common::map::Variant { files: &[("common/defines/zz_buildings.lua", &define)], ..Default::default() };
     let run = Scripted::run_with("held-buildings", &variant, |folder| {
         let seen = |name: &str| vec![json!({ "snapshot": folder.join(name).to_string_lossy() })];
         let frames = |count: u32| vec![json!({ "frames": { "count": count, "dt": 1.0 / 60.0 } })];
         let wheel = |lines: f64| vec![json!({ "wheel": { "x": 640.0, "y": 360.0, "dy": lines, "unit": "line" } })];
-        let whole = || vec![json!({ "until-snapshot": { "at": "/map/unfinished", "is": [], "seconds": 60.0 } })];
-        let zoom = |lines: f64| [std::iter::repeat_with(|| [wheel(lines), frames(3)].concat()).take(20).flatten().collect(), frames(60)].concat();
+        let waits_for = |why: Value| vec![json!({ "until-snapshot": { "at": "/map/unfinished", "is": why, "seconds": 60.0 } })];
+        let whole = || waits_for(json!([]));
+        let zoom = |lines: f64| std::iter::repeat_with(|| [wheel(lines), frames(2)].concat()).take(20).flatten().collect::<Vec<_>>();
         let hold = || vec![json!({ "hold-map": "buildings" })];
-        let while_held = |work: &str| {
+        let while_held = |work: &str, why: &str| {
             [
                 zoom(1.0),
                 vec![json!({ "until-map": { "held": "buildings", "seen": "reached", "seconds": 60.0 } })],
@@ -664,7 +665,7 @@ fn a_paused_map_follows_the_wheel_and_keeps_what_it_shows_while_its_buildings_ar
                 wheel(-1.0),
                 frames(2),
                 seen(&format!("{work}-next.json")),
-                frames(60),
+                waits_for(json!([why])),
                 seen(&format!("{work}-held.json")),
                 vec![json!({ "release-map": "buildings" })],
                 whole(),
@@ -680,12 +681,12 @@ fn a_paused_map_follows_the_wheel_and_keeps_what_it_shows_while_its_buildings_ar
             whole(),
             frames(10),
             seen("opened.json"),
-            while_held("read"),
+            while_held("read", "the models of the buildings are still being read"),
             zoom(-1.0),
             whole(),
             seen("away.json"),
             hold(),
-            while_held("built"),
+            while_held("built", "the layers are late"),
         ]
         .concat()
     });
@@ -704,7 +705,6 @@ fn a_paused_map_follows_the_wheel_and_keeps_what_it_shows_while_its_buildings_ar
         let [near, next, held, whole] = ["near", "next", "held", "whole"].map(|at| map(&format!("{work}-{at}.json")));
         assert!(height(&near) < limit, "{work}: the wheel brings the camera down past that height while the buildings are held: {near:#}\n{}", run.told());
         assert!(height(&next) > height(&near), "{work}: a wheel step moves the camera within two frames: {near:#} and {next:#}\n{}", run.told());
-        assert_ne!(held["unfinished"], json!([]), "{work}: the picture is not called whole without its buildings: {held:#}");
         assert_eq!(held["drawn"]["orders"], true, "{work}: the orders stay on the map meanwhile: {held:#}\n{}", run.told());
         assert_eq!(height(&held), height(&whole), "{work}: both pictures are drawn from the same place");
         assert_eq!(beside_buildings(&held), beside_buildings(&whole), "{work}: nothing but the buildings was missing: {held:#}\n{}", run.told());
