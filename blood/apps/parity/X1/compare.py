@@ -1,23 +1,31 @@
 """X1's comparison: what pkg/wgpu makes of a card against what the wgpu crate and the app's own rules make of it.
 
     python compare.py --program X1 --oracle X1-ORACLE --out DIR [--card NAME/BACKEND ...] [--quick]
+        [--z5 Z5 --reference DIR --game DIR --compiler DXC]
 
 Each --card is a part of the adapter's name and vulkan, dx12 or gl; without one the card the app itself would take. Both
 programs run there with the same environment. --quick leaves out the runs with freed memory overwritten and guarded.
-The cases come from cases.py, which knows nothing of either side.
+The cases come from cases.py, which knows nothing of either side. With --z5 the frames that the capturing viewer wrote
+(--reference as for Z5's run.py) are drawn as well: by the oracle, by z5 from the same inputs, and by z5 from SPIR-V of its
+own. All must be equal on every card, and on the one of the capture they are the unmodified viewer's file.
 """
 import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 HERE = Path(__file__).resolve().parent
 PACKAGE = HERE.parents[2] / "pkg" / "wgpu"
 KINDS = ["buffer", "texture", "texture view", "sampler", "shader module", "bind group layout", "pipeline layout", "bind group", "compute pipeline"]
+# Z5's scenes (blood/apps/parity/Z5/run.py): the free camera of each.
+SCENES = {"europe": "3150,420,1200,0,-60", "siberia": "3900,420,1330,0,-60", "slant": "2600,420,1400,90,-32,0,24", "wall": "4560,401,1120,0,-60"}
 FAILED = []
+HOME = Path(tempfile.gettempdir()) / "x1-home"
 
 
 def say(passed, what):
@@ -26,9 +34,11 @@ def say(passed, what):
         FAILED.append(what)
 
 
-def run(program, *words, **more):
-    done = subprocess.run([str(program), *map(str, words)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1200, env={**os.environ, **more})
-    if done.returncode not in (0, 1) or done.stderr.strip():
+def run(program, *words, ends=False, **more):
+    # Nothing the Rust side may want to keep belongs to the user's own folders.
+    homes = {name: str(HOME) for name in ("LOCALAPPDATA", "APPDATA", "BATTLEPLAN_CACHE")}
+    done = subprocess.run([str(program), *map(str, words)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1200, env={**os.environ, **homes, **more})
+    if not ends and (done.returncode not in (0, 1) or done.stderr.strip()):
         print(f"  {program.stem} {' '.join(map(str, words))}: exit {done.returncode} {done.stderr.strip()[:600]}")
     return done
 
@@ -73,7 +83,7 @@ def compare_cases(theirs, ours, where):
 
 
 def same_lines(where, theirs, ours, keep=lambda line: True):
-    its, mine = ([line for line in done.stdout.splitlines() if keep(line)] for done in (theirs, ours))
+    its, mine = ([line for line in told.splitlines() if keep(line)] for told in (theirs.stdout, ours.stdout))
     for a, b in zip(its, mine):
         if a != b:
             print(f"  theirs {a}\n  ours   {b}")
@@ -99,9 +109,15 @@ def on_card(ask, card, plans):
     compare_cases(answers(out / "theirs"), answers(out / "ours"), where)
     for line in same_lines(f"{where}: the card's own words", run(ask.oracle, "card", **env), run(ask.program, "card", **env)):
         print(f"  {line}")
-    print("  " + "\n  ".join(same_lines(f"{where}: memory", run(ask.oracle, "memory", **env), run(ask.program, "memory", **env))))
-    its = run(ask.oracle, "cache", plans, out / "theirs" / "cache.bin", **env)
-    print("  " + "\n  ".join(same_lines(f"{where}: the store of pipelines", its, run(ask.program, "cache", plans, out / "ours" / "cache.bin", **env))))
+    # The one thing ours leaves out on purpose is wgpu's check of indirect draws, which has a buffer of its own.
+    its = run(ask.oracle, "memory", **env, WGPU_VALIDATION_INDIRECT_CALL="0")
+    print("  " + "\n  ".join(same_lines(f"{where}: memory", its, run(ask.program, "memory", **env))))
+    its, mine = run(ask.oracle, "cache", plans, out / "theirs" / "cache.bin", **env), run(ask.program, "cache", plans, out / "ours" / "cache.bin", **env)
+    print(f"  theirs {its.stdout.splitlines()}\n  ours   {mine.stdout.splitlines()}")
+    for told in (its, mine):
+        # NVIDIA's packed code differs by some bytes from program to program; below it has to serve both.
+        told.stdout = re.sub(r"\b" + (re.findall(r"cache filled (\d+)", told.stdout) or ["none"])[0] + r"\b", "ALL", told.stdout)
+    same_lines(f"{where}: the store of pipelines", its, mine)
     if "cache none" not in its.stdout:
         told = run(ask.program, "kept", plans, out / "theirs" / "cache.bin", **env).stdout.split()
         size = (out / "theirs" / "cache.bin").stat().st_size
@@ -113,6 +129,8 @@ def on_card(ask, card, plans):
         checks(f"{where}: pictures in a window", window)
     checks(f"{where}: work that is still running", run(ask.program, "wait", **env))
     checks(f"{where}: words that name nothing", run(ask.program, "asks", **env))
+    if ask.z5:
+        pictures(ask, where, env, out)
     if not ask.quick:
         for memory in ("BLOOD_RT_SCRUB", "BLOOD_RT_GUARD"):
             (out / memory).mkdir(exist_ok=True)
@@ -122,6 +140,33 @@ def on_card(ask, card, plans):
             for mode in ("asks", "window", "wait"):
                 done = run(ask.program, mode, **env, **{memory: "1"})
                 say(done.returncode == 0 or "NOTE" in done.stdout, f"{where}, {mode} with {memory}: exit {done.returncode}")
+
+
+def pictures(ask, where, env, out):
+    for scene, camera in SCENES.items():
+        inputs, found = ask.reference / "capture" / f"{scene}-inputs", {}
+        for side, program, words in (("theirs", ask.oracle, ("frame", inputs, "OUT")), ("ours", ask.z5, ("captured", inputs, "OUT")),
+                                     ("direct", ask.z5, ("direct", inputs, "OUT", ask.game, camera, ask.compiler))):
+            # The Great Wall is a model, which `direct` does not draw yet.
+            if (scene, side) == ("wall", "direct"):
+                continue
+            folder = out / side / scene
+            shutil.rmtree(folder, ignore_errors=True)
+            folder.mkdir(parents=True)
+            # z5 compares with the pictures of the capture's own card, which another card need not draw.
+            run(program, *(folder if word == "OUT" else word for word in words), **env)
+            found[side] = {path.name: path.read_bytes() for path in folder.glob("*.bin")}
+        for side in found:
+            if side == "theirs":
+                continue
+            apart = {name: sum(a != b for a, b in zip(data, found[side].get(name, b""))) for name, data in found["theirs"].items()}
+            say(len(found["theirs"]) == 2 and found[side] == found["theirs"], f"{where}: {scene} {side}: bytes that differ {apart} of {[len(data) for data in found['theirs'].values()]}")
+        viewer = (ask.reference / "first" / f"{scene}.rgba16f").read_bytes()
+        same = found["theirs"].get("rgba16float.bin") == viewer
+        if "RTX 5090" in where and "dx12" not in where:
+            say(same, f"{where}: {scene}: the oracle's scene is the unmodified viewer's file")
+        else:
+            print(f"  {scene} on this card is {'the same as' if same else 'not the same as'} on the capture's")
 
 
 def choice(ask, plans):
@@ -136,21 +181,26 @@ def main():
     parser = argparse.ArgumentParser()
     for name in ("program", "oracle", "out"):
         parser.add_argument(f"--{name}", type=lambda text: Path(text).resolve(), required=True)
+    for name in ("z5", "reference", "game", "compiler"):
+        parser.add_argument(f"--{name}", type=lambda text: Path(text).resolve())
     parser.add_argument("--card", action="append")
     parser.add_argument("--quick", action="store_true")
     ask = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
-    ask.out.mkdir(parents=True, exist_ok=True)
+    global HOME
+    HOME = ask.out / "home"
+    HOME.mkdir(parents=True, exist_ok=True)
     for library in (PACKAGE / "lib").glob("*wgpu_native.*"):
         if library.suffix in (".dll", ".so"):
-            shutil.copy2(library, ask.program.parent)
+            for program in (ask.program, ask.z5) if ask.z5 else (ask.program,):
+                shutil.copy2(library, program.parent)
     for script, what in ((HERE.parent / "Z5" / "numbers.py", "the word lists stand in the header's order"), (HERE / "abi.py", "every record lies as the header says")):
         say(subprocess.run([sys.executable, str(script), str(PACKAGE)]).returncode == 0, what)
     plans = ask.out / "plans.json"
     subprocess.run([sys.executable, str(HERE / "cases.py"), str(plans)], check=True)
     choice(ask, plans)
     for kind in KINDS:
-        done = run(ask.program, "stale", kind)
+        done = run(ask.program, "stale", kind, ends=True)
         say(done.returncode not in (0, 1, 2) and f"a {kind} was used after its release" in done.stderr, f"a released {kind} ends the program and is named")
     for card in ask.card or [""]:
         on_card(ask, card, plans)

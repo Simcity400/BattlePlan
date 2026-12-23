@@ -31,7 +31,8 @@ pub fn RenderPipeline.release(pipeline: RenderPipeline) needs { Gpu } { Calls.re
 pub fn ComputePipeline.release(pipeline: ComputePipeline) needs { Gpu } { Calls.release_compute_pipeline(pipeline) }
 pub fn QuerySet.release(set: QuerySet) needs { Gpu } { Calls.release_queries(set) }
 
-/// What the program made and has not released, as `2 buffer, 1 texture`; empty when that is nothing.
+/// What the program made and has not released, as `2 buffer, 1 texture`; empty when that is nothing. An open card counts
+/// the one pipeline cache it may keep.
 pub fn held_objects() -> str needs { Gpu } {
     let names = CText.none()
     Calls.held_objects(mut names)

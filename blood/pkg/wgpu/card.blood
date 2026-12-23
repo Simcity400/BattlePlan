@@ -173,8 +173,8 @@ pub fn Card.lacks(card: Card) -> Vec<str> {
     missing
 }
 
-/// Takes up what `Card.pipelines` gave an earlier run, before anything is drawn. What another driver or card made is left
-/// out without an error, so save it with `about` and give it only to the same card.
+/// Takes up what `Card.pipelines` gave an earlier run, before anything is drawn. What an older driver made is left out
+/// without a word. What another card made is a failure, and the store stays as it was: save it with `about`.
 pub fn Card.recall(mut card: Card, held: [u8]) needs { Gpu } fails { CardFault } {
     if !card.has(Feature.PIPELINE_CACHE) { return }
     let room = Room.open()

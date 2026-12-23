@@ -126,6 +126,11 @@ pub fn Surface.present(mut surface: Surface, card: Card) needs { Gpu } fails { C
     if status != SUCCESS { fail CardFault { why: "The window did not take its picture" } }
 }
 
+/// Asks the driver to keep the card's clocks up, or to let them go again, and answers whether it has such a switch: only
+/// NVIDIA's has, with Vulkan. A drag after a rest is slow without it. The first time takes some milliseconds, and each
+/// `configure` turns it off.
+pub fn Surface.keep_awake(mut surface: Surface, card: Card, on: bool) -> bool needs { Gpu } { Calls.keep_awake(surface.raw, card.device, if on { 1 } else { 0 }) != 0 }
+
 pub fn Surface.close(move surface: Surface) needs { Gpu } {
     let Surface { raw } = move surface
     Calls.release_surface(raw)

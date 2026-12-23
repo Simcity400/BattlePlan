@@ -7,6 +7,11 @@ priv fn bit(on: bool) -> u32 { if on { 1 } else { 0 } }
 /// Refuses words that name nothing, for which the library would end the program.
 priv fn known(named: bool, what: str) fails { CardFault } { if !named { fail CardFault { why: "$what names nothing" } } }
 
+/// AMD's cards say they draw into this format, WebGPU says none does, and wgpu 30 ends the program over the difference.
+priv fn drawable(format: TextureFormat) fails { CardFault } {
+    if format == .Rgb9E5Ufloat { fail CardFault { why: "Nothing can be drawn in the format Rgb9E5Ufloat" } }
+}
+
 pub struct BufferAsk {
     pub label: str = ""
     pub size: u64
@@ -53,6 +58,7 @@ pub struct TextureAsk {
 pub fn Card.new_texture(card: Card, ask: TextureAsk) -> Texture needs { Gpu } fails { CardFault } {
     known(ask.usage & ~TextureUsage.KNOWN == 0, "The usage of texture '${ask.label}'")?
     known(ask.format != .Undefined && !ask.view_formats.contains(.Undefined), "A format of texture '${ask.label}'")?
+    if ask.usage & TextureUsage.RENDER_ATTACHMENT != 0 { drawable(ask.format)? }
     let room = Room.open()
     defer Room.close(move room)
     let texture = Calls.create_texture(card.device, CTextureDescriptor {
@@ -374,6 +380,7 @@ priv fn Card.cached(card: Card, mut room: Room) -> u64 needs { Gpu } {
 
 pub fn Card.new_render_pipeline(card: Card, ask: RenderAsk) -> RenderPipeline needs { Gpu } fails { CardFault } {
     known(ask.is_known(), "A word of pipeline '${ask.label}'")?
+    for target in ask.targets { drawable(target.format)? }
     let room = Room.open()
     defer Room.close(move room)
     let next = card.cached(mut room)

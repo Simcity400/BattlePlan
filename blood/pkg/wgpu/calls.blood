@@ -637,6 +637,7 @@ pub shareable extern service Calls {
     priv fn configure_surface(surface: CSurface, configuration: CSurfaceConfiguration) = "wgpuSurfaceConfigure";
     priv fn acquire(surface: CSurface, mut given: CSurfaceTexture) = "wgpuSurfaceGetCurrentTexture";
     priv fn present(surface: CSurface) -> u32 = "wgpuSurfacePresent";
+    priv fn keep_awake(surface: CSurface, device: CDevice, on: u32) -> u32 = "wgpuSurfaceKeepAwake";
     priv fn shows_in(adapter: CAdapter, surface: CSurface) -> u32 = "wgpuAdapterIsSurfaceSupported";
     priv fn offers(surface: CSurface, adapter: CAdapter, mut offer: CSurfaceCapabilities) -> u32 = "wgpuSurfaceGetCapabilities";
     priv fn free_offers(move offer: CSurfaceCapabilities) = "wgpuSurfaceCapabilitiesFreeMembers";

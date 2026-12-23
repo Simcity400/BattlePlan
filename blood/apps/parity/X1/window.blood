@@ -22,23 +22,24 @@ priv fn open_window() -> Option<wgpu.Window> needs { Windows } {
     if std.os.target() is .Windows {
         let instance = Windows.module(0)
         let window = Windows.create(0, DIALOG_CLASS, 0, POPUP, 0, 0, 320, 200, 0, 0, instance, 0)
-        return if window == 0 { .None } else { .Some(.Windows { instance, window }) }
+        if window == 0 { .None } else { .Some(.Windows { instance, window }) }
+    } else {
+        let display = Windows.open_display(0)
+        if display == 0 { return .None }
+        let window = Windows.create_simple(display, Windows.root(display), 0, 0, 320, 200, 0, 0, 0)
+        let _ = Windows.flush(display, 0)
+        .Some(.X11 { display, window })
     }
-    let display = Windows.open_display(0)
-    if display == 0 { return .None }
-    let window = Windows.create_simple(display, Windows.root(display), 0, 0, 320, 200, 0, 0, 0)
-    let _ = Windows.flush(display, 0)
-    .Some(.X11 { display, window })
 }
 
-priv fn close_window(window: wgpu.Window) needs { Windows } {
-    match window {
-        .Windows { window, .. } => { let _ = Windows.destroy(window) }
-        .X11 { display, window } => {
+priv fn close_window(shown: wgpu.Window) needs { Windows } {
+    if std.os.target() is .Windows {
+        if shown is .Windows { window, .. } { let _ = Windows.destroy(window) }
+    } else {
+        if shown is .X11 { display, window } {
             let _ = Windows.destroy_simple(display, window)
             let _ = Windows.close_display(display)
         }
-        .Wayland { .. } => ()
     }
 }
 
@@ -95,6 +96,11 @@ priv fn pictures(mut marks: Marks, mut card: wgpu.Card, mut surface: wgpu.Surfac
         let answer = try show(mut card, mut surface, wgpu.SurfaceAsk { present, ..ask })
         marks.mark(answer is .Err(_), "${present_word(present)}, which is not offered, is refused")?
     }
+    surface.configure(card, ask)?
+    let (up, down) = (surface.keep_awake(card, true), surface.keep_awake(card, false))
+    // The one maker whose driver has the switch, and only with Vulkan.
+    let has_switch = card.about.vendor == 0x10de && card.about.backend == .Vulkan
+    marks.mark(up == has_switch && down == has_switch, "the switch that keeps the card awake: on $up, off $down")?
     let nothing = try surface.configure(card, wgpu.SurfaceAsk { format: .Undefined, ..ask })
     marks.mark(nothing is .Err(_), "a window in no format is refused")?
 }
@@ -133,11 +139,12 @@ pub fn window(ask: wgpu.CardAsk) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdi
     let (card, surface) = wgpu.Card.open_for(ask, place)?
     defer wgpu.Card.close(move card)
     defer wgpu.Surface.close(move surface)
+    let own = wgpu.held_objects()
     let offer = surface.offer(card)?
     offered(card, offer)?
     pictures(mut marks, mut card, mut surface, offer)?
     rules(mut marks)?
     let held = wgpu.held_objects()
-    marks.mark(held.is_empty(), "nothing was left on the card: $held")?
+    marks.mark(held == own, "nothing was left on the card but its own $held")?
     marks.failed == 0
 }

@@ -291,7 +291,7 @@ SHOW_DEPTH = FULL + """@group(0) @binding(0) var held: texture_depth_2d;
 def show_depth(job, texture, format):
     """Depth cannot always be copied, so a shader reads it."""
     size = job.plan["textures"][texture]["size"]
-    view = job.view(texture, format, aspect="depth-only" if "stencil" in format else "all")
+    view = job.view(texture, format.removesuffix("-stencil8"), aspect="depth-only" if "stencil" in format else "all")
     layout, group = job.group([({"kind": "texture", "sample": "depth", "dimension": "2d"}, {"kind": "view", "at": view})])
     shown = job.texture(size, "r32float")
     pipeline = job.render(job.module(SHOW_DEPTH), [layout], [target("r32float")])
@@ -419,12 +419,12 @@ def samples():
         job = Job(f"samples-{count}-{mask:x}-{cover}")
         many, one = job.texture([16, 16, 1], samples=count), job.texture([16, 16, 1])
         pipeline = job.render(job.module(edge), samples=count, sample_mask=mask, alpha_to_coverage=cover)
-        joined = job.view(one)
-        job.draw(job.view(many), [at("pipeline", pipeline), do("draw", 3, 1, 0, 0)], clear=(0.0, 0.1, 0.8, 1.0), resolve=joined if count > 1 else None)
+        joined, seen = job.view(one), job.view(many)
+        job.draw(seen, [at("pipeline", pipeline), do("draw", 3, 1, 0, 0)], clear=(0.0, 0.1, 0.8, 1.0), resolve=joined if count > 1 else None)
         job.keep(one if count > 1 else many, 4)
         if count == 4:
             out = job.answer(16 * 16 * 4 * 16)
-            layout, group = job.group([({"kind": "texture", "sample": "unfilterable-float", "dimension": "2d", "multisampled": True}, {"kind": "view", "at": 0}),
+            layout, group = job.group([({"kind": "texture", "sample": "unfilterable-float", "dimension": "2d", "multisampled": True}, {"kind": "view", "at": seen}),
                                        ({"kind": "written", "size": 16}, {"kind": "buffer", "at": out})], "compute")
             job.step("compute", commands=[at("pipeline", job.compute(job.module(load), [layout])), at("group", group), do("dispatch", 16, 16, 4)])
 
@@ -467,6 +467,9 @@ def formats():
         if "float" not in format or format in ("rg11b10ufloat", "rgb9e5ufloat"):
             load_all(job, job.view(held), [5, 3, 1], kind)
         job.keep(held, size)
+        # AMD's cards would draw it, and wgpu itself ends the Rust program over that. Ours refuses it (asks.blood).
+        if format == "rgb9e5ufloat":
+            continue
         job = Job(f"draw-{format}")
         value = {"f32": "vec4<f32>(0.3, 0.55, 0.8, 0.25)", "u32": "vec4<u32>(200u, 3u, 77u, 2u)", "i32": "vec4<i32>(-100, 3, 77, -2)"}[kind]
         picture = job.texture([3, 2, 1], format, "copy-src render")
@@ -658,14 +661,14 @@ def bindings():
     one = Job("workgroup-memory")
     out = one.answer(256)
     layout, group = one.group([({"kind": "written", "size": 4}, {"kind": "buffer", "at": out})], "compute")
-    text = """var<workgroup> shared: array<u32, 2048>;
+    text = """var<workgroup> room: array<u32, 2048>;
 @group(0) @binding(0) var<storage, read_write> out: array<u32>;
 @compute @workgroup_size(16) fn work(@builtin(local_invocation_index) at: u32, @builtin(workgroup_id) group: vec3<u32>) {
     var sum = 0u;
-    for (var i = at; i < 2048u; i += 16u) { sum |= shared[i]; }
+    for (var i = at; i < 2048u; i += 16u) { sum |= room[i]; }
     out[group.x * 16u + at] = sum + 1u;
     workgroupBarrier();
-    for (var i = at; i < 2048u; i += 16u) { shared[i] = 0xdeadbeefu; }
+    for (var i = at; i < 2048u; i += 16u) { room[i] = 0xdeadbeefu; }
 }
 """
     commands = [at("pipeline", one.compute(one.module(text), [layout])), at("group", group)]
@@ -763,7 +766,7 @@ def refusals():
     for name, usage, size in (("vertices-and-more", "vertex", 3), ("empty", "vertex", 0)):
         Job(f"buffer-{name}").buffer(usage, size=size)
     for name, more in (("strip-for-a-list", {"strip": "uint16"}), ("three-samples", {"samples": 3}), ("nine-targets", {"targets": [target()] * 9}), ("wrong-target", {"targets": [target("rgba8uint")]}),
-                       ("no-entry", {"vertex": "nobody"}), ("blend-of-whole-numbers", {"targets": [target("rgba32float", blend={"color": part("one", "one"), "alpha": part()})]}),
+                       ("no-entry", {"vertex": "nobody"}), ("blend-of-wide-floats", {"targets": [target("rgba32float", blend={"color": part("one", "one"), "alpha": part()})]}),
                        ("coverage-of-one", {"alpha_to_coverage": True}), ("unclipped", {"unclipped": True}), ("depth-of-colours", {"depth": depth_state("rgba8unorm")}),
                        ("depth-of-stencil", {"depth": depth_state("stencil8")}), ("stream-too-wide", {"streams": [{"stride": 4096, "step": "vertex", "attributes": []}]}),
                        ("stream-between-words", {"streams": [{"stride": 6, "step": "vertex", "attributes": [{"format": "uint8x2", "offset": 1, "shaderLocation": 0}]}]}),

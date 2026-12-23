@@ -190,6 +190,8 @@ fn CLimits.wanted(most: CLimits) -> CLimits {
 priv fn limits_of(adapter: CAdapter) -> CLimits needs { Gpu } {
     let limits = LIMITS
     let _ = Calls.adapter_limits(adapter, mut limits)
+    // wgpu's check of indirect draws, which the Rust app has on and we have off, counts bytes in 32 bits.
+    limits.buffer_size = std.num.min(limits.buffer_size, std.u32.MAX.to_u64())
     limits
 }
 

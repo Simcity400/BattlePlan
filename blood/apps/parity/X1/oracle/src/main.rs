@@ -2,6 +2,7 @@
 use std::{borrow::Cow, error::Error, fs, io::Write as _, path::Path};
 use viewer_gpu::gpu_contract::{self, AdapterCandidate};
 
+mod frame;
 mod plan;
 use plan::{Bound, Case, Command, Step};
 
@@ -57,6 +58,26 @@ fn stages(words: &[String]) -> wgpu::ShaderStages {
     })
 }
 
+fn sample_type(word: &str) -> wgpu::TextureSampleType {
+    match word {
+        "float" => wgpu::TextureSampleType::Float { filterable: true },
+        "unfilterable-float" => wgpu::TextureSampleType::Float { filterable: false },
+        "depth" => wgpu::TextureSampleType::Depth,
+        "sint" => wgpu::TextureSampleType::Sint,
+        "uint" => wgpu::TextureSampleType::Uint,
+        _ => panic!("no sample type {word}"),
+    }
+}
+
+fn sampler_type(word: &str) -> wgpu::SamplerBindingType {
+    match word {
+        "filtering" => wgpu::SamplerBindingType::Filtering,
+        "non-filtering" => wgpu::SamplerBindingType::NonFiltering,
+        "comparison" => wgpu::SamplerBindingType::Comparison,
+        _ => panic!("no sampler type {word}"),
+    }
+}
+
 fn slot(slot: &plan::Slot) -> wgpu::BindGroupLayoutEntry {
     let buffer = |ty| wgpu::BindingType::Buffer { ty, has_dynamic_offset: slot.moves, min_binding_size: std::num::NonZeroU64::new(slot.size) };
     wgpu::BindGroupLayoutEntry {
@@ -67,14 +88,7 @@ fn slot(slot: &plan::Slot) -> wgpu::BindGroupLayoutEntry {
             "storage" => buffer(wgpu::BufferBindingType::Storage { read_only: true }),
             "written" => buffer(wgpu::BufferBindingType::Storage { read_only: false }),
             "texture" => wgpu::BindingType::Texture {
-                sample_type: match slot.sample.as_str() {
-                    "float" => wgpu::TextureSampleType::Float { filterable: true },
-                    "unfilterable-float" => wgpu::TextureSampleType::Float { filterable: false },
-                    "depth" => wgpu::TextureSampleType::Depth,
-                    "sint" => wgpu::TextureSampleType::Sint,
-                    "uint" => wgpu::TextureSampleType::Uint,
-                    word => panic!("no sample type {word}"),
-                },
+                sample_type: sample_type(&slot.sample),
                 view_dimension: slot.dimension.unwrap(),
                 multisampled: slot.multisampled,
             },
@@ -88,12 +102,7 @@ fn slot(slot: &plan::Slot) -> wgpu::BindGroupLayoutEntry {
                 format: slot.format.unwrap(),
                 view_dimension: slot.dimension.unwrap(),
             },
-            "sampler" => wgpu::BindingType::Sampler(match slot.sampler.as_str() {
-                "filtering" => wgpu::SamplerBindingType::Filtering,
-                "non-filtering" => wgpu::SamplerBindingType::NonFiltering,
-                "comparison" => wgpu::SamplerBindingType::Comparison,
-                word => panic!("no sampler type {word}"),
-            }),
+            "sampler" => wgpu::BindingType::Sampler(sampler_type(&slot.sampler)),
             word => panic!("no binding {word}"),
         },
         count: None,
@@ -484,7 +493,7 @@ fn cached(card: &Card, sheet: &plan::Sheet, cache: &wgpu::PipelineCache) {
         let module = card.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(code)) });
         let layout = card.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[], immediate_size: 0 });
         if at % 2 == 0 {
-            card.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            let _ = card.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: None,
                 layout: Some(&layout),
                 module: &module,
@@ -493,7 +502,7 @@ fn cached(card: &Card, sheet: &plan::Sheet, cache: &wgpu::PipelineCache) {
                 cache: Some(cache),
             });
         } else {
-            card.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            let _ = card.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: None,
                 layout: Some(&layout),
                 vertex: wgpu::VertexState { module: &module, entry_point: Some("corners"), compilation_options: Default::default(), buffers: &[] },
@@ -524,6 +533,14 @@ fn cache(card: &Card, plans: &Path, out: &Path) -> Answer<()> {
         card.device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor { label: None, data, fallback: true })
     };
     let size = |cache: &wgpu::PipelineCache| cache.get_data().map_or(0, |data| data.len());
+    let given = |data: &[u8]| {
+        let scope = card.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let made = make(Some(data));
+        match pollster::block_on(scope.pop()) {
+            Some(error) => format!("refused: {}", error.to_string().trim().lines().last().unwrap().trim()),
+            None => size(&made).to_string(),
+        }
+    };
     println!("cache new {}", size(&make(None)));
     let filled = make(None);
     cached(card, &sheet, &filled);
@@ -532,8 +549,11 @@ fn cache(card: &Card, plans: &Path, out: &Path) -> Answer<()> {
     println!("cache again {}", size(&make(Some(&data))));
     let mut damaged = data.clone();
     damaged[20] ^= 0x40;
-    println!("cache damaged {}", size(&make(Some(&damaged))));
-    println!("cache cut {}", size(&make(Some(&data[..10]))));
+    println!("cache of another card {}", given(&damaged));
+    println!("cache cut {}", given(&data[..10]));
+    let mut other = data.clone();
+    *other.last_mut().unwrap() ^= 0x40;
+    println!("cache damaged at its end {}", given(&other));
     fs::write(out, data)?;
     Ok(())
 }
@@ -573,7 +593,8 @@ fn offers(card: &Card, surface: &wgpu::Surface<'_>) {
     let word = |format: &wgpu::TextureFormat| serde_json::to_string(format).unwrap().replace(['"', '-'], "");
     println!("window formats {}", offered.formats.iter().map(word).collect::<Vec<_>>().join(" "));
     println!("window presents {}", offered.present_modes.iter().map(|mode| format!("{mode:?}")).collect::<Vec<_>>().join(" "));
-    println!("window usages {}", offered.usages.bits());
+    // What lies above is wgpu's own and has no word in webgpu.h.
+    println!("window usages {}", offered.usages.bits() & 0x1f);
     println!("window format {}", egui_wgpu::preferred_framebuffer_format(&offered.formats).map_or("none".to_owned(), |format| word(&format)));
 }
 
@@ -632,6 +653,7 @@ fn main() -> Answer<()> {
         "card" => told(&card),
         "cases" => cases(&card, path(1), path(2))?,
         "cache" => cache(&card, path(1), path(2))?,
+        "frame" => frame::draw(&card, path(1), path(2))?,
         "memory" => memory(&card),
         word => return Err(format!("no command {word}").into()),
     }

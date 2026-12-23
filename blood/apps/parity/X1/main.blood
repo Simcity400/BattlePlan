@@ -24,6 +24,7 @@ priv fn sheet_of(path: str) -> Sheet needs { std.sys.Fs } fails { std.sys.IoErro
 priv fn cases(mut card: wgpu.Card, sheet: Sheet, out: str) -> bool needs { wgpu.Gpu, std.sys.Stdio, std.sys.Fs } fails { Unknown, std.sys.IoError } {
     let (words, bytes): (str, Vec<u8>) = ("", [])
     let kept: u64 = 0
+    let own = wgpu.held_objects()
     for case in sheet.cases {
         let refused = ""
         let found: Vec<u8> = run_case(mut card, case, sheet.shaders) catch {
@@ -36,7 +37,7 @@ priv fn cases(mut card: wgpu.Card, sheet: Sheet, out: str) -> bool needs { wgpu.
         words.push(if refused.is_empty() { "${case.name} drew ${found.len()}\n" } else { "${case.name} refused ${std.json.encode(refused)}\n" })
         bytes.append_copy(found)
         let held = wgpu.held_objects()
-        if !held.is_empty() {
+        if held != own {
             kept += 1
             say("FAIL ${case.name} left $held")?
         }

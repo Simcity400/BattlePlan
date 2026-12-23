@@ -1,4 +1,5 @@
 """Builds the Rust side of unit X1 inside a checkout of the app at the reference commit, and leaves the checkout as it was.
+The Windows program is built on Boat, like all Rust of the port.
 
     python build.py CHECKOUT FOLDER_FOR_THE_PROGRAM
 """
@@ -22,11 +23,12 @@ try:
         assert opened.count(b"pub(crate) " + name) == 1
         opened = opened.replace(b"pub(crate) " + name, b"pub " + name)
     contract.write_bytes(opened)
-    subprocess.run([sys.executable, "tools/cargo.py", "--local", "build", "--release", "-p", "x1-oracle"], cwd=checkout,
-                   env={**os.environ, "CARGO_INCREMENTAL": "0"}, check=True)
     out.mkdir(parents=True, exist_ok=True)
-    program = "x1-oracle.exe" if os.name == "nt" else "x1-oracle"
-    shutil.copy2(checkout / "target" / "release" / program, out / program)
+    if os.name == "nt":
+        subprocess.run([sys.executable, "tools/boat.py", "build", "--release", "-p", "x1-oracle", "--bin", "x1-oracle", "--out", str(out)], cwd=checkout, check=True)
+    else:
+        subprocess.run([sys.executable, "tools/cargo.py", "--local", "build", "--release", "-p", "x1-oracle"], cwd=checkout, check=True)
+        shutil.copy2(checkout / "target" / "release" / "x1-oracle", out / "x1-oracle")
 finally:
     shutil.rmtree(crate, ignore_errors=True)
     contract.write_bytes(kept)

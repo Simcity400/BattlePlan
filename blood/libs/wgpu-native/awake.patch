@@ -1,0 +1,170 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index accc230..3bb9170 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1204,6 +1204,7 @@ dependencies = [
+ name = "wgpu-native"
+ version = "0.0.0"
+ dependencies = [
++ "ash",
+  "bindgen",
+  "bitflags",
+  "log",
+diff --git a/Cargo.toml b/Cargo.toml
+index 5e3cca3..d869130 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -123,6 +123,7 @@ version = "1"
+ optional = true
+ 
+ [dependencies]
++ash = { version = "0.38", default-features = false }
+ raw-window-handle = "0.6.0"
+ paste = "1"
+ log = "0.4"
+diff --git a/ffi/wgpu.h b/ffi/wgpu.h
+index 125f3bc..679aafc 100644
+--- a/ffi/wgpu.h
++++ b/ffi/wgpu.h
+@@ -1573,6 +1573,12 @@ extern "C"
+ 
+     WGPUBool wgpuAdapterIsSurfaceSupported(WGPUAdapter adapter, WGPUSurface surface);
+ 
++    /**
++     * Asks the driver to keep the card's clocks up while this window's surface is configured, or to let them go again.
++     * False where there is no such switch: only NVIDIA's Vulkan driver has one. Ask again after wgpuSurfaceConfigure.
++     */
++    WGPUBool wgpuSurfaceKeepAwake(WGPUSurface surface, WGPUDevice device, WGPUBool on);
++
+     /** False where the backend cannot say. Otherwise free the report with @ref wgpuAllocatorReportFreeMembers. */
+     WGPUBool wgpuDeviceGetAllocatorReport(WGPUDevice device, WGPUAllocatorReport *report);
+     void wgpuAllocatorReportFreeMembers(WGPUAllocatorReport report);
+diff --git a/src/awake.rs b/src/awake.rs
+new file mode 100644
+index 0000000..6c39c6b
+--- /dev/null
++++ b/src/awake.rs
+@@ -0,0 +1,84 @@
++//! Keeps an NVIDIA card's clocks up on demand: VK_NV_low_latency2 with its boost, on the program's own Vulkan device and
++//! its window's own swapchain. Who never asks pays for the names of two extensions.
++use ash::{khr, nv, vk};
++use std::ffi::CStr;
++use wgc::id;
++
++const LOW_LATENCY: &CStr = nv::low_latency2::NAME;
++const PRESENT_ID: &CStr = khr::present_id::NAME;
++
++type Vulkan = hal::api::Vulkan;
++
++/// Opens the device as wgpu does, with the switch's extensions where the card has them.
++pub(crate) fn request_device(
++    context: &crate::Context,
++    adapter: id::AdapterId,
++    desc: &wgc::device::DeviceDescriptor<'_>,
++) -> Result<(id::DeviceId, id::QueueId), wgc::instance::RequestDeviceError> {
++    // A device that is opened by hand is not asked whether its card can do all this. wgpu's own way then says what it can't.
++    let allowed = context
++        .adapter_features(adapter)
++        .contains(desc.required_features)
++        && desc
++            .required_limits
++            .check_limits(&context.adapter_limits(adapter));
++    let opened = unsafe { context.adapter_as_hal::<Vulkan>(adapter) }
++        .filter(|_| allowed)
++        .and_then(|held| {
++            let known = held.physical_device_capabilities();
++            if !known.supports_extension(LOW_LATENCY) || !known.supports_extension(PRESENT_ID) {
++                return None;
++            }
++            let more = Box::new(|args: hal::vulkan::CreateDeviceCallbackArgs<'_, '_, '_>| {
++                for name in [LOW_LATENCY, PRESENT_ID] {
++                    if !args.extensions.contains(&name) {
++                        args.extensions.push(name);
++                    }
++                }
++            });
++            unsafe {
++                held.open_with_callback(
++                    desc.required_features,
++                    &desc.required_limits,
++                    &desc.memory_hints,
++                    Some(more),
++                )
++            }
++            .ok()
++        });
++    if let Some(opened) = opened {
++        let made =
++            unsafe { context.create_device_from_hal(adapter, opened.into(), desc, None, None) };
++        if made.is_ok() {
++            return made;
++        }
++    }
++    context.adapter_request_device(adapter, desc, None, None)
++}
++
++/// Turns the switch on the swapchain a window has now. A new configuration makes a new swapchain, which begins without it.
++/// Whether the driver took it.
++pub(crate) fn set(
++    context: &crate::Context,
++    surface: id::SurfaceId,
++    device: id::DeviceId,
++    on: bool,
++) -> bool {
++    let Some(held) = (unsafe { context.device_as_hal::<Vulkan>(device) }) else {
++        return false;
++    };
++    if !held.enabled_device_extensions().contains(&LOW_LATENCY) {
++        return false;
++    }
++    let swapchain = unsafe { context.surface_as_hal::<Vulkan>(surface) }
++        .and_then(|held| held.raw_native_swapchain());
++    let switch =
++        nv::low_latency2::Device::new(held.shared_instance().raw_instance(), held.raw_device());
++    let mode = vk::LatencySleepModeInfoNV::default()
++        .low_latency_mode(on)
++        .low_latency_boost(on)
++        .minimum_interval_us(0);
++    swapchain.is_some_and(|swapchain| {
++        unsafe { switch.set_latency_sleep_mode(swapchain, Some(&mode)) }.is_ok()
++    })
++}
+diff --git a/src/lib.rs b/src/lib.rs
+index 1bd40ab..3167557 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -33,6 +33,7 @@ use wgt::error::{ErrorType, WebGpuError};
+ use crate::conv::map_primitive_state;
+ use crate::places::Handle;
+ 
++mod awake;
+ pub mod conv;
+ pub mod logging;
+ mod places;
+@@ -983,7 +984,7 @@ pub unsafe extern "C" fn wgpuAdapterRequestDevice(
+         ),
+     };
+ 
+-    let result = context.adapter_request_device(adapter_id, &desc, None, None);
++    let result = awake::request_device(context, adapter_id, &desc);
+     match result {
+         Ok((device_id, queue_id)) => {
+             let device_impl = Arc::new_cyclic(|device| {
+@@ -3348,6 +3349,17 @@ pub unsafe extern "C" fn wgpuAllocatorReportFreeMembers(report: native::WGPUAllo
+     }
+ }
+ 
++#[no_mangle]
++pub unsafe extern "C" fn wgpuSurfaceKeepAwake(
++    surface: native::WGPUSurface,
++    device: native::WGPUDevice,
++    on: native::WGPUBool,
++) -> native::WGPUBool {
++    let surface = surface.as_ref().expect("invalid surface");
++    let device = device.as_ref().expect("invalid device");
++    awake::set(&device.context, surface.id, device.id, on != 0).into()
++}
++
+ // QuerySet methods
+ 
+ #[no_mangle]

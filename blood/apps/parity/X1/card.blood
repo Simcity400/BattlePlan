@@ -57,6 +57,16 @@ priv fn compile(card: wgpu.Card, sheet: Sheet) needs { wgpu.Gpu } fails { wgpu.C
     }
 }
 
+/// How large the store is that comes of `data`, or the last line of why there is none.
+priv fn given(mut card: wgpu.Card, data: [u8]) -> str needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let answer = try card.recall(data)
+    if answer is .Err(fault) {
+        let lines = [game.text.trim(line).to_owned() for line in fault.why.split("\n") if !game.text.trim(line).is_empty()]
+        return "refused: ${lines[lines.len() - 1]}"
+    }
+    "${card.pipelines()?.len()}"
+}
+
 pub fn cache(mut card: wgpu.Card, sheet: Sheet, out: str) needs { wgpu.Gpu, std.sys.Stdio, std.sys.Fs } fails { wgpu.CardFault, std.sys.IoError } {
     if !card.has(wgpu.Feature.PIPELINE_CACHE) {
         say("cache none")?
@@ -70,10 +80,11 @@ pub fn cache(mut card: wgpu.Card, sheet: Sheet, out: str) needs { wgpu.Gpu, std.
     say("cache again ${card.pipelines()?.len()}")?
     let damaged = data.clone()
     damaged[20] ^= 0x40
-    card.recall(damaged)?
-    say("cache damaged ${card.pipelines()?.len()}")?
-    card.recall(data[..10])?
-    say("cache cut ${card.pipelines()?.len()}")?
+    say("cache of another card ${given(mut card, damaged)?}")?
+    say("cache cut ${given(mut card, data[..10])?}")?
+    let other = data.clone()
+    other[data.len() - 1] ^= 0x40
+    say("cache damaged at its end ${given(mut card, other)?}")?
     std.sys.Fs.write(out, data)?
 }
 

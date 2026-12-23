@@ -62,6 +62,7 @@ priv fn asks_of_pipelines(mut marks: Marks, card: wgpu.Card) needs { wgpu.Gpu, s
     let plain = try drawn(card, PICTURE, .Some(depth), .Vertex, .Float32x4, 1)
     marks.mark(plain is .Ok(_), "a pipeline of known words is taken")?
     marks.refused("a picture of no format", try drawn(card, wgpu.ColorTarget { format: .Undefined }, .None, .Vertex, .Float32x4, 1), NOTHING)?
+    marks.refused("a target of shared exponents", try drawn(card, wgpu.ColorTarget { format: .Rgb9E5Ufloat }, .None, .Vertex, .Float32x4, 1), "Nothing can be drawn")?
     marks.refused("a mask of five channels", try drawn(card, wgpu.ColorTarget { mask: 31, ..PICTURE }, .None, .Vertex, .Float32x4, 1), NOTHING)?
     marks.refused("depth of no format", try drawn(card, PICTURE, .Some(wgpu.DepthStencil { format: .Undefined, ..depth }), .Vertex, .Float32x4, 1), NOTHING)?
     marks.refused("depth written where there is only stencil", try drawn(card, PICTURE, .Some(wgpu.DepthStencil { format: .Stencil8, ..depth }), .Vertex, .Float32x4, 1), "wgpuDeviceCreateRenderPipeline")?
@@ -89,12 +90,13 @@ priv fn recorded(card: wgpu.Card, load: wgpu.LoadOp, store: wgpu.StoreOp, index:
 pub fn asks(ask: wgpu.CardAsk) -> bool needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
     let card = wgpu.Card.open(ask)?
     defer wgpu.Card.close(move card)
-    let marks = Marks {}
+    let (marks, own) = (Marks {}, wgpu.held_objects())
     let size = wgpu.Extent { width: 4, height: 4 }
     marks.refused("a buffer for no use there is", try { card.new_buffer(wgpu.BufferAsk { size: 16, usage: 1u64 << 20 })?.release() }, NOTHING)?
     marks.refused("a texture for no use there is", try { card.new_texture(wgpu.TextureAsk { size, format: .Rgba8Unorm, usage: 1u64 << 20 })?.release() }, NOTHING)?
     marks.refused("a texture of no format", try { card.new_texture(wgpu.TextureAsk { size, format: .Undefined, usage: 4 })?.release() }, NOTHING)?
     marks.refused("a texture seen in no format", try { card.new_texture(wgpu.TextureAsk { size, format: .Rgba8Unorm, usage: 4, view_formats: [.Undefined] })?.release() }, NOTHING)?
+    marks.refused("a picture of shared exponents", try { card.new_texture(wgpu.TextureAsk { size, format: .Rgb9E5Ufloat, usage: wgpu.TextureUsage.RENDER_ATTACHMENT })?.release() }, "Nothing can be drawn")?
     marks.refused("a query of no kind", try { card.new_queries(.Undefined, 4)?.release() }, NOTHING)?
     marks.refused("no queries at all", try { card.new_queries(.Occlusion, 0)?.release() }, "wgpuDeviceCreateQuerySet")?
     marks.refused("a sampler of no anisotropy", try { card.new_sampler(wgpu.SamplerAsk { anisotropy: 0 })?.release() }, "wgpuDeviceCreateSampler")?
@@ -108,7 +110,7 @@ pub fn asks(ask: wgpu.CardAsk) -> bool needs { wgpu.Gpu, std.sys.Stdio } fails {
     marks.refused("a pass that ends in no way", try recorded(card, .Clear, .Undefined, .Uint16), "wgpuCommandEncoderBeginRenderPass")?
     marks.refused("indices of no width", try recorded(card, .Clear, .Store, .Undefined), "wgpuRenderPassEncoderSetIndexBuffer")?
     let held = wgpu.held_objects()
-    marks.mark(held.is_empty(), "nothing was left on the card: $held")?
+    marks.mark(held == own, "nothing was left on the card but its own $held")?
     timed(mut marks, ask)?
     marks.failed == 0
 }
