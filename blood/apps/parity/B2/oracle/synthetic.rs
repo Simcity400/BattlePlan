@@ -38,8 +38,8 @@ fn show(name: &str, made: Executable) {
     println!("  recognised {}", tables.recognised());
     if let Ok(keywords) = &tables.keywords {
         println!("  modifiers {}", keywords.fixed_modifiers().map_or_else(|error| error.to_string(), |names| names.len().to_string()));
-        for token in FixedToken::ALL.iter().step_by(7) {
-            println!("  {:#x} {} {}", token.id(), keywords.by_id(token.id()).unwrap_or("-"), keywords.fixed(*token).map_or_else(|error| error.to_string(), str::to_owned));
+        for token in FixedToken::ALL {
+            println!("  {:#x} {} {} {}", token.id(), keywords.by_id(token.id()).unwrap_or("-"), keywords.proves(*token), keywords.fixed(*token).map_or_else(|error| error.to_string(), str::to_owned));
         }
     }
     if let Ok(cursors) = &tables.cursors { println!("  cursors {}", cursors.slots.len()); }
@@ -64,6 +64,7 @@ fn main() {
     show("empty", Executable::empty());
     let tokens: Vec<FixedToken> = FixedToken::ALL.iter().copied().step_by(3).collect();
     show("fixed", Executable::fixed_layout(&tokens).unproven(tokens[0]).unproven(tokens[30]));
+    show("made up", Executable::empty().keyword(FixedToken::Unselected.id(), "made_up").keyword(FixedToken::ALL[7].id(), "other"));
     show("pinned only", Executable::empty().modifiers(["a", "b"]).pinned());
     show("unproven only", Executable::empty().unproven(FixedToken::ALL[1]));
     let rich = || Executable::empty().executable(b"game").version("9.9.9").keyword(7, "Seven").words(["army", "ARMY", "navy", "Seven"]).keyword(0x20_0000, "far").word("after_far")

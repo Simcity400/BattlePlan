@@ -85,8 +85,9 @@ test "a word is found in any case and up to its zero" {
 }
 test "fixed words and modifiers hold only where they are proven" {
     let unselected: game.values.fixed_tokens.FixedToken = .Unselected
-    let recorded = KeywordTables.synthetic([(unselected.id(), "synthetic_word")], [], false, [])
-    assert !recorded.proves(unselected)
+    assert !KeywordTables.recorded([(unselected.id(), "synthetic_word")], [], .None).proves(unselected)
+    let made_up = KeywordTables.synthetic([(unselected.id(), "synthetic_word")], [], false, [])
+    assert made_up.proves(unselected) && made_up.fixed(unselected)? == "synthetic_word" && (try made_up.fixed_modifiers()).is_err()
     let names = ["synthetic_modifier_$i" for i in 0u64..exe.build.FIXED_MODIFIER_GAP.to_u64()]
     let pinned = KeywordTables.synthetic([(unselected.id(), "synthetic_word")], names.clone(), true, [])
     assert pinned.proves(unselected) && pinned.fixed(unselected)? == "synthetic_word"
