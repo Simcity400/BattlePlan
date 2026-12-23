@@ -1,6 +1,3 @@
-//! Made-up pieces of game memory, some of them damaged, and what the Rust readers answer for them.
-//! usage: vectors CASES ANSWERS COUNT        made-up memory
-//!        vectors deploy MEMORY ANSWER       the DLC and mods of a real game, in the memory that traced.py wrote
 use engine_dlc::cdlc_manager as dlc;
 use engine_native_memory::{
     Memory, capture_text::{Owned, Value}, cpdx_array::{self, Array},
@@ -23,7 +20,6 @@ impl Random {
     fn one_in(&mut self, n: u64) -> bool { self.below(n) == 0 }
 }
 
-/// Memory at `BASE`, and a few globals of the program.
 struct World { bytes: Vec<u8>, globals: Vec<(usize, u64)> }
 impl Memory for World {
     fn copy(&self, address: usize, to: &mut [u8]) -> bool {
@@ -40,7 +36,6 @@ impl World {
     }
     fn u64(&mut self, at: usize, v: u64) { self.bytes[at..at + 8].copy_from_slice(&v.to_le_bytes()) }
     fn u32(&mut self, at: usize, v: u32) { self.bytes[at..at + 4].copy_from_slice(&v.to_le_bytes()) }
-    /// A string object at `at` whose text may lie elsewhere.
     fn text(&mut self, at: usize, text: &[u8]) {
         if text.len() <= 15 { self.bytes[at..at + 16].fill(0); self.bytes[at..at + text.len()].copy_from_slice(text); self.u64(at + 24, 15) }
         else { let heap = self.room(text.len() + 1); self.bytes[heap..heap + text.len()].copy_from_slice(text); self.u64(at, (BASE + heap) as u64); self.u64(at + 24, (text.len() + text.len() / 2) as u64) }
@@ -93,11 +88,12 @@ fn lists(r: &mut Random, c: &mut Cases) {
     w.damage(r, 0);
     let stride = [8u64, 4, 24, 0, 1 << 40][r.below(5) as usize] as usize;
     let (first, some, index) = (r.below(count as u64 + 3) as u32, r.below(count as u64 + 3) as u32, r.below(count as u64 + 2) as u32);
+    let other = if r.one_in(6) { [8, 1 << 47, 1 << 61, 1 << 62, usize::MAX / 3][r.below(5) as usize] } else { stride };
     let a = Array::read(&w, BASE + head, stride);
     let mut s = array(a);
     if let Some(a) = a {
-        write!(s, " {}", or(a.slice(first, some, stride), |a| array(Some(a)))).unwrap();
-        write!(s, " {}", a.element(index, stride).map_or("none".into(), |v| format!("{v:x}"))).unwrap();
+        write!(s, " {}", or(a.slice(first, some, other), |a| array(Some(a)))).unwrap();
+        write!(s, " {}", a.element(index, other).map_or("none".into(), |v| format!("{v:x}"))).unwrap();
         if a.count < 100_000 {
             let mut out = vec![0u32; a.count as usize];
             write!(s, " {}", or(cpdx_array::copy_u32s(&w, a, &mut out, "numbers"), |()| format!("{out:?}").replace(' ', ""))).unwrap();
@@ -109,7 +105,7 @@ fn lists(r: &mut Random, c: &mut Cases) {
         let end = walk::pointers(&w, a, Buffer::Growing(&mut rows), |slot, p| if p & 0xff == 0x78 { Err("row") } else { Ok((slot, p)) });
         match end { Outcome::Rows { len } => write!(s, " {len}{}", rows[..len].iter().take(200).map(|(a, b)| format!("({a},{b:x})")).collect::<String>()).unwrap(), Outcome::Unavailable { reason } => write!(s, " !{reason}").unwrap(), Outcome::Truncated { .. } => panic!() }
     }
-    c.put(1, &w, &[(BASE + head) as u64, stride as u64, first as u64, some as u64, index as u64], &[], s);
+    c.put(1, &w, &[(BASE + head) as u64, stride as u64, first as u64, some as u64, index as u64, other as u64], &[], s);
 }
 
 fn texts(r: &mut Random, c: &mut Cases) {
@@ -156,17 +152,60 @@ fn trees(r: &mut Random, c: &mut Cases) {
     let mut w = World { bytes: vec![], globals: vec![] };
     let map = w.room(16); let count = r.below(14) as usize; let (head, nodes) = tree(&mut w, r, count, 8);
     for (i, n) in nodes.iter().enumerate() { w.u64(n + 0x20, i as u64 * 3) }
-    w.u64(map, (BASE + head) as u64); w.u64(map + 8, count as u64 + if r.one_in(10) { r.below(3) } else { 0 });
+    let off = |r: &mut Random| match r.below(24) { 0 => count as u64 + 1, 1 => count as u64 + 2, 2 | 3 => (count as u64).saturating_sub(1), 4 => u64::MAX / 8 + r.below(3), _ => count as u64 };
+    let (declared, size) = (off(r), off(r));
+    w.u64(map, (BASE + head) as u64); w.u64(map + 8, declared);
     w.damage(r, 0);
-    let size = count as u64 + if r.one_in(8) { 1 } else { 0 };
+    walked(&w, head, size, map, c);
+}
+fn walked(w: &World, head: usize, size: u64, map: usize, c: &mut Cases) {
     let mut seen = String::new();
-    let end = msvc_tree_node::walk_set(&w, BASE + head, size, |e| format!("{e:?}"), |v| { write!(seen, "{v},").unwrap(); if v == 27 { Err("stop".to_string()) } else { Ok(()) } });
+    let end = msvc_tree_node::walk_set(w, BASE + head, size, |e| format!("{e:?}"), |v| { write!(seen, "{v},").unwrap(); if v == 27 { Err("stop".to_string()) } else { Ok(()) } });
     let mut s = format!("{seen}{}", match end { Ok(()) => ".".into(), Err(e) => format!("!{e}") });
-    match msvc_tree_node::Cursor::read(&w, BASE, map) {
+    match msvc_tree_node::Cursor::read(w, BASE, map) {
         Err(why) => write!(s, " !{why}").unwrap(),
-        Ok(mut cursor) => { write!(s, " {} ", cursor.count()).unwrap(); loop { match cursor.next(&w) { Ok(Some(p)) => write!(s, "{p:x},").unwrap(), Ok(None) => { s.push('.'); break } Err(why) => { write!(s, "!{why}").unwrap(); break } } } }
+        Ok(mut cursor) => { write!(s, " {} ", cursor.count()).unwrap(); loop { match cursor.next(w) { Ok(Some(p)) => write!(s, "{p:x},").unwrap(), Ok(None) => { s.push('.'); break } Err(why) => { write!(s, "!{why}").unwrap(); break } } } }
     }
-    c.put(3, &w, &[(BASE + head) as u64, size, (BASE + map) as u64], &[], s);
+    c.put(3, w, &[(BASE + head) as u64, size, (BASE + map) as u64], &[], s);
+}
+
+#[derive(Clone, Copy)]
+enum Chain { LeftDown, RightDown, LeftBelowRight, FirstIsLast, ParentsBeside }
+const CHAINS: [Chain; 5] = [Chain::LeftDown, Chain::RightDown, Chain::LeftBelowRight, Chain::FirstIsLast, Chain::ParentsBeside];
+fn chain(w: &mut World, shape: Chain, count: usize, payload: usize) -> (usize, Vec<usize>) {
+    let head = w.room(0x20 + payload); let n: Vec<usize> = (0..count).map(|_| w.room(0x20 + payload)).collect();
+    let mut link = |from: usize, side: usize, to: usize| w.u64(from + side, (BASE + to) as u64);
+    for &node in std::iter::once(&head).chain(&n) { for side in [0, 8, 16] { link(node, side, head) } }
+    let (left, parent, right) = (0, 8, 16);
+    for i in 1..count {
+        let down = match shape { Chain::LeftDown => left, Chain::LeftBelowRight if i > 1 => left, _ => right };
+        if !matches!(shape, Chain::ParentsBeside) || i > 1 { link(n[i - 1], down, n[i]); link(n[i], parent, n[i - 1]) }
+    }
+    link(head, parent, n[0]);
+    let (first, last) = match shape { Chain::LeftDown => (n[count - 1], n[0]), Chain::RightDown => (n[0], n[count - 1]), Chain::LeftBelowRight => (n[0], n[1.min(count - 1)]), Chain::FirstIsLast | Chain::ParentsBeside => (n[count - 1], n[count - 1]) };
+    if matches!(shape, Chain::ParentsBeside) { link(n[0], left, n[count - 1]) }
+    link(head, left, first); link(head, right, last);
+    w.bytes[head + 0x19] = 1;
+    (head, n)
+}
+fn chains(c: &mut Cases) {
+    for shape in CHAINS { for count in 1..7 { for declared in 0..8 {
+        let mut w = World { bytes: vec![], globals: vec![] }; let map = w.room(16); let (head, nodes) = chain(&mut w, shape, count, 8);
+        for (i, n) in nodes.iter().enumerate() { w.u64(n + 0x20, i as u64) }
+        w.u64(map, (BASE + head) as u64); w.u64(map + 8, declared);
+        walked(&w, head, declared, map, c);
+        if declared < 6 {
+            let mut w = World { bytes: vec![], globals: vec![] }; let manager = w.room(0x100); let (head, nodes) = chain(&mut w, shape, count, CONTENT);
+            for offset in [0xa0, 0xb0] { w.u64(manager + offset, (BASE + head) as u64); w.u64(manager + offset + 8, declared) }
+            for (i, n) in nodes.iter().enumerate() { w.text(n + 0x40 + 0x48, format!("mod/m{i}.mod").as_bytes()); w.text(n + 0x40 + 8, format!("Name {i}").as_bytes()) }
+            deployed(w, manager, manager + 0x20, 0, c);
+        }
+    } } }
+    for cut in (0x48..=0xc0).step_by(8) {
+        let mut w = World { bytes: vec![], globals: vec![] }; let (head, _) = chain(&mut w, Chain::LeftDown, 1, CONTENT); let manager = w.room(cut);
+        for offset in [0xa0, 0xb0] { if offset + 8 <= cut { w.u64(manager + offset, (BASE + head) as u64) } }
+        for withheld in 0..3 { deployed(World { bytes: w.bytes.clone(), globals: vec![] }, manager, head + 0x40, withheld, c) }
+    }
 }
 
 fn mix(v: u32) -> u32 { (v ^ (v >> 16)).wrapping_mul(0x045d_9f3b) }
@@ -202,8 +241,13 @@ fn plans(r: &mut Random, c: &mut Cases) {
         let n = if r.one_in(8) { n } else { n.min(len.saturating_sub(from)).min(size.saturating_sub(to)) };
         reads.push(Read { address: if r.one_in(60) { 0 } else { BASE + from }, destination_offset: to, len: n });
         if from + n <= len && to + n <= size { shadow[to..to + n].copy_from_slice(&w.bytes[from..from + n]) }
-        for _ in 0..r.below(3) { let k = r.below(9) as usize; let o = r.below((size - k) as u64) as usize; checks.push(Control { after_reads: if r.one_in(30) { 99 } else { reads.len() }, offset: o, len: k, expected_offset: expected.len() }); expected.extend_from_slice(&shadow[o..o + k]); if r.one_in(8) && k > 0 { *expected.last_mut().unwrap() ^= 1 } }
-        if r.one_in(3) { hints.push(Hint { after_reads: reads.len(), address: BASE, len: 8 }) }
+        for _ in 0..r.below(3) { let k = r.below(9) as usize; let o = r.below((size - k) as u64) as usize; checks.push(Control { after_reads: match r.below(60) { 0 | 1 => 99, 2 => r.below(reads.len() as u64) as usize, _ => reads.len() }, offset: o, len: k, expected_offset: expected.len() }); expected.extend_from_slice(&shadow[o..o + k]); if r.one_in(8) && k > 0 { *expected.last_mut().unwrap() ^= 1 } }
+        if r.one_in(3) { hints.push(match r.below(40) {
+            0 => Hint { after_reads: r.below(reads.len() as u64 + 2) as usize, address: BASE, len: 8 },
+            1 => Hint { after_reads: reads.len(), address: BASE, len: [(1 << 47) + 1, 1 << 48, 1 << 63, usize::MAX][r.below(4) as usize] },
+            2 => Hint { after_reads: reads.len(), address: 0, len: r.below(2) as usize },
+            _ => Hint { after_reads: reads.len(), address: BASE, len: 8 },
+        }) }
     }
     numbers.push(reads.len() as u64); for x in &reads { numbers.extend([x.address as u64, x.destination_offset as u64, x.len as u64]) }
     numbers.push(checks.len() as u64); for x in &checks { numbers.extend([x.after_reads as u64, x.offset as u64, x.len as u64, x.expected_offset as u64]) }
@@ -213,7 +257,6 @@ fn plans(r: &mut Random, c: &mut Cases) {
         None => "none".to_string(),
         Some(p) => {
             let mut out = vec![0xccu8; size]; let end = w.execute_read_plan(&p, &mut out);
-            // the bytes of the read that failed are in any state
             match end { Some(End::Complete) => format!("complete {}", hex(&out)), Some(End::ControlChanged { completed_reads }) => format!("changed {completed_reads} {}", hex(&out)), Some(End::ReadFailed { completed_reads }) => format!("unreadable {completed_reads}"), None => "short".into() }
         }
     };
@@ -237,7 +280,6 @@ fn rows(r: &mut Random, c: &mut Cases) {
     c.put(6, &w, &pointers.iter().map(|p| *p as u64).collect::<Vec<_>>(), &[], s);
 }
 
-/// What the readers of the DLC, the mods and the mounts answer, or nothing when it does not fit the space given here.
 fn deployment(w: &impl Memory) -> Option<String> {
     let mut b: (Vec<Owned>, Vec<Owned>, Vec<dlc::Entry<Owned, Owned>>, Vec<dlc::Entry<Owned, Owned>>) = Default::default();
     b.0.resize(200, Default::default()); b.1.resize(200, Default::default()); b.2.resize(200, Default::default()); b.3.resize(200, Default::default());
@@ -251,6 +293,12 @@ fn deployment(w: &impl Memory) -> Option<String> {
     s += &show(o, strings(&m, o));
     Some(s)
 }
+const CONTENT: usize = 0x20 + 0x298 + 8;
+fn deployed(mut w: World, manager: usize, list: usize, withheld: u64, c: &mut Cases) {
+    w.globals = vec![(dlc::SINGLETON_RVA.0, (BASE + manager) as u64), (dlc::SEARCH_PATH_RVA.0, (BASE + list) as u64)];
+    let answer = match withheld { 1 => engine_sites::with_synthetic_withheld(dlc::SEARCH_PATH_RVA, || deployment(&w)), 2 => engine_sites::with_synthetic_withheld(dlc::SINGLETON_RVA, || deployment(&w)), _ => deployment(&w) };
+    c.put(7, &w, &[withheld], &[], answer.expect("fits"));
+}
 fn deployments(r: &mut Random, c: &mut Cases) {
     let mut w = World { bytes: vec![], globals: vec![] }; let manager = w.room(0x100);
     let name = |r: &mut Random, i: u64| match r.below(4) { 0 => format!("mod/ugc_{i}.mod"), 1 => format!("dlc/dlc{i:03}_a_rather_long_name/dlc{i:03}.dlc"), _ => format!("mod/m{i}.mod") }.into_bytes();
@@ -260,14 +308,14 @@ fn deployments(r: &mut Random, c: &mut Cases) {
         for (i, t) in texts.iter().enumerate() { w.text(data + i * 32, t) }
     }
     for offset in [0xa0, 0xb0] {
-        let count = r.below(6) as usize; let (head, nodes) = tree(&mut w, r, count, 0x20 + 0x298 + 8); w.u64(manager + offset, (BASE + head) as u64); w.u64(manager + offset + 8, count as u64);
+        let count = r.below(6) as usize; let (head, nodes) = tree(&mut w, r, count, CONTENT); w.u64(manager + offset, (BASE + head) as u64); w.u64(manager + offset + 8, match r.below(30) { 0 => count as u64 + 1, 1 => (count as u64).saturating_sub(1), _ => count as u64 });
         for (i, n) in nodes.iter().enumerate() { let v = n + 0x40; let d = name(r, i as u64); w.text(v + 0x48, &d); w.text(v + 8, format!("Name {i}").as_bytes()); w.bytes[v + 0x298] = r.below(3) as u8 }
     }
     let mounts: Vec<Vec<u8>> = (0..r.below(5)).map(|i| format!("C:/game/dlc/{i}{}/", "x".repeat(r.below(30) as usize)).into_bytes()).collect();
     let list = w.room(mounts.len() * 8 + 8); for (i, m) in mounts.iter().enumerate() { let at = w.room(m.len() + 1); w.bytes[at..at + m.len()].copy_from_slice(m); w.u64(list + i * 8, (BASE + at) as u64) }
     w.damage(r, 0);
     w.globals = vec![(dlc::SINGLETON_RVA.0, if r.one_in(20) { 0 } else { (BASE + manager) as u64 }), (dlc::SEARCH_PATH_RVA.0, if r.one_in(20) { 0 } else { (BASE + list) as u64 })];
-    if let Some(s) = deployment(&w) { c.put(7, &w, &[], &[], s) }
+    if let Some(s) = deployment(&w) { c.put(7, &w, &[0], &[], s) }
 }
 
 fn notations(r: &mut Random, c: &mut Cases) {
@@ -281,7 +329,6 @@ const WING_FIELDS: [RecordField; 8] = packed_fields(WING_SPANS);
 const WING_STRIDE: usize = packed_stride(WING_SPANS);
 const WINGS: RecordLayout<'static> = RecordLayout::new(&WING_FIELDS, WING_STRIDE).unwrap();
 const POSTERN_WINGS: RecordLayout<'static> = RecordLayout::new(&postern_fields(WING_FIELDS, wing::MAXIMUM_SPEED), WING_STRIDE).unwrap();
-/// Air wings as the builds before Postern 1.20.2 and that build keep them.
 fn wings(r: &mut Random, c: &mut Cases) {
     let mut w = World { bytes: vec![], globals: vec![] }; let len = 0xa00 + r.below(0x400) as usize; let at = w.room(len); for i in 0..len { w.bytes[at + i] = r.next() as u8 }
     let pointers: Vec<usize> = (0..1 + r.below(4)).map(|_| match r.below(9) { 0 => 0, 1 => usize::MAX - 0x700, _ => BASE + r.below(0x300) as usize }).collect();
@@ -309,7 +356,6 @@ fn neighbours(r: &mut Random, c: &mut Cases) {
     c.put(9, &World { bytes: vec![], globals: vec![] }, &[], &[&bytes], format!("{} {} {} {} {} {}", n.id, n.crossing_kind, n.flag, n.distance, n.crossing[0], n.crossing[1]));
 }
 
-/// Pieces of a real game's memory: the address, the length and the bytes of each, in order of their addresses.
 struct Pieces(Vec<(usize, Vec<u8>)>);
 impl Memory for Pieces {
     fn copy(&self, address: usize, to: &mut [u8]) -> bool {
@@ -328,6 +374,7 @@ fn main() {
     if a[1] == "deploy" { std::fs::write(&a[3], deployment(&traced(&std::fs::read(&a[2]).unwrap())).expect("more than fits") + "\n").unwrap(); return }
     let count: usize = a[3].parse().unwrap();
     let mut r = Random(0x9e37_79b9_7f4a_7c15); let mut c = Cases { bytes: vec![], answers: String::new() };
+    chains(&mut c);
     for _ in 0..count { lists(&mut r, &mut c); texts(&mut r, &mut c); trees(&mut r, &mut c); hashes(&mut r, &mut c); plans(&mut r, &mut c); rows(&mut r, &mut c); deployments(&mut r, &mut c); notations(&mut r, &mut c); neighbours(&mut r, &mut c); wings(&mut r, &mut c) }
     std::fs::write(&a[1], &c.bytes).unwrap(); std::fs::write(&a[2], &c.answers).unwrap();
     let refused = c.answers.lines().filter(|l| l.contains('!')).count(); println!("{} cases, {} with a refusal", c.answers.lines().count(), refused);

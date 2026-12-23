@@ -53,7 +53,10 @@ priv fn answers(move bytes: Vec<u8>) -> Vec<u8> needs { std.sys.Fs } {
         let blobs: Vec<Vec<u8>> = []
         for _ in 0..c.number() { blobs.push(c.blob()) }
         stretches.push(engine.memory.Stretch { address: 0x1_0000, bytes: blobs[0].clone() })
-        let game = exe.sites.Synthetic { is_postern_1_20_2: kind == 10 && numbers[0] == 1 }
+        let withheld: Option<exe.Rva> = .None
+        if kind == 7 && numbers[0] == 1 { withheld = .Some(engine.deploy.SearchPath.ROOT_RVA) }
+        if kind == 7 && numbers[0] == 2 { withheld = .Some(engine.deploy.ContentManager.SINGLETON_RVA) }
+        let game = exe.sites.Synthetic { is_postern_1_20_2: kind == 10 && numbers[0] == 1, withheld }
         provide { engine.memory.Memory.Recorded(engine.memory.Image.new(move stretches)), exe.sites.Sites.Synthetic(game), engine.memory.Known.Nothing } {
             match kind {
                 1 => lists(numbers, mut out)

@@ -31,10 +31,8 @@ import sys
 
 here = Path(__file__).resolve().parent
 root = here.parents[3]
-# Every constant of these folders is compared by E1. The owner of another folder compares his own with his readers.
 WHOLE = ("memory", "parts", "deploy")
 WIDTH = {"u8": 1, "i8": 1, "u16": 2, "i16": 2, "u32": 4, "i32": 4, "u64": 8, "i64": 8, "List": 16, "Text": 32}
-# How a quote names a type that it does not write out.
 SPELLED = {"u64": r"\bu64\b|le64|u64_at|pointer\(", "u32": r"\bu32\b|le32|u32_at|dword", "i64": r"\bi64\b|i64_at", "i32": r"\bi32\b|i32_at",
            "u8": r"\bu8\b|0_u8; 1|len: 1\b|, 1\)", "List": r"\b[Aa]rray\b|_array\(|\bvector\(|cpdx_array", "Text": r"Descriptor|Literal|text|literal|string|token|name"}
 KIND = r"(?:engine\.memory\.)?(Field|Moved)"
@@ -134,7 +132,6 @@ class Package:
                 before = text[begin:found.start()]
                 name = re.match(r"\s*const ([\w.]+):", before)
                 if of is None:
-                    # A part of a record has its type where the record is declared.
                     member = re.search(r"(\w+): $", before)
                     typed = [*(re.finditer(rf"\b{member[1]}: {TYPED}", text) if member else re.finditer(TYPED, before))]
                     of, holds = (typed[-1][2], typed[-1][3]) if typed and typed[-1][1] == kind else (None, "")
@@ -228,7 +225,6 @@ def main():
         if (offset, name) not in starts.get(of, ()):
             continue
         for place, other in sorted(starts[of]):
-            # A list's own capacity and count lie inside it.
             inside = holds == "List" and place in (offset + 8, offset + 12) and re.search(r"COUNT$|CAPACITY$|LEN$", other)
             if offset < place < offset + WIDTH.get(holds, 0) and not inside and (name, other) not in words["over"]:
                 wrong.append(f"{name}, {holds} at {offset:#x}, runs over {other} at {place:#x}")
