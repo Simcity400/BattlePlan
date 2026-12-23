@@ -1,0 +1,83 @@
+/// How much of the computer this process takes and may take.
+namespace sys.process
+
+pub shareable extern service Native {
+    /// Linux keeps a thread's level at 0: lowering it needs no right, but raising it again would.
+    fn level() -> i32 = "sys_thread_level"
+    fn set_level(level: i32) -> i32 = "sys_thread_set_level"
+    /// The processors the thread may run on, as bits, and their group.
+    fn processors(mut mask: u64, mut group: u32) -> i32 = "sys_thread_processors"
+    fn set_processors(mask: u64, group: u32) -> i32 = "sys_thread_set_processors"
+    /// Those of the whole process. Where Windows has more than one group of them, as many bits as there are processors.
+    fn process_processors() -> u64 = "sys_process_processors"
+    fn one_group() -> i32 = "sys_one_group"
+    /// The processors of each core of a group, one word a core. Answers how many cores there are.
+    fn cores(group: u32, mut masks: [u64]) -> u64 = "sys_cores"
+    /// Private bytes, their peak, the working set and its private part. Process 0 is this one. An older Windows does not
+    /// know the private part; then it is the whole.
+    fn memory(process: u64, mut out: [u64]) -> i32 = "sys_process_memory"
+    fn available_memory() -> u64 = "sys_available_memory"
+    fn thread_ns() -> u64 = "sys_thread_ns"
+    fn process_ns() -> u64 = "sys_process_ns"
+    /// The processor's own count of this thread's cycles, and the counter it is measured with. 0 where there is none.
+    fn thread_cycles() -> u64 = "sys_thread_cycles"
+    fn cycle_counter() -> u64 = "sys_cycle_counter"
+    /// On Linux the number of the process and, above it, a descriptor that keeps the number from passing on.
+    /// 0 when the process can't be opened; then `gone` says whether that is because it ended.
+    fn open(pid: u32, mut gone: i32) -> u64 = "sys_process_open"
+    fn is_alive(process: u64) -> i32 = "sys_process_alive"
+    fn close(process: u64) = "sys_process_close"
+}
+
+/// Bytes.
+@derive(Copy, Eq, Default)
+pub struct Memory { pub private: u64, pub peak_private: u64, pub working_set: u64, pub private_working_set: u64 }
+
+priv fn memory_of(process: u64) -> Option<Memory> needs { Native } {
+    let words: [u64; 4] = [0; 4]
+    if Native.memory(process, mut words) == 0 { return .None }
+    .Some(Memory { private: words[0], peak_private: words[1], working_set: words[2], private_working_set: words[3] })
+}
+/// All zero when the system does not say.
+pub fn memory() -> Memory needs { Native } { memory_of(0) ?? Memory { private: 0, peak_private: 0, working_set: 0, private_working_set: 0 } }
+pub fn available_memory() -> Option<u64> needs { Native } {
+    let bytes = Native.available_memory()
+    if bytes > 0 { .Some(bytes) } else { .None }
+}
+/// The processor time of this thread and of the whole process, in the system's coarse steps.
+pub fn thread_ns() -> u64 needs { Native } { Native.thread_ns() }
+pub fn process_ns() -> u64 needs { Native } { Native.process_ns() }
+/// Whether a process has ended. One that may not be opened counts as running.
+pub fn ended(pid: u32) -> bool needs { Native } {
+    let gone: i32 = 0
+    let process = Native.open(pid, mut gone)
+    if process == 0 { return gone != 0 }
+    let alive = Native.is_alive(process) != 0
+    Native.close(process)
+    !alive
+}
+
+/// A moment on the clock and on the processor's own counter. `main` takes one first of all.
+@derive(Copy)
+pub struct Anchor { priv wall: u64, priv counter: u64 }
+pub fn Anchor.now() -> Anchor needs { Native, std.sys.Clock } { Anchor { wall: std.sys.Clock.now(), counter: Native.cycle_counter() } }
+
+/// Processor time in fine steps, from the thread's own cycles. One for the whole program, made once and passed on: it
+/// counts every cycle a thread ever used, so another length of a cycle would move all of the past.
+@derive(Copy)
+pub struct Meter { priv ns_per_cycle: Option<f64> }
+/// Works out the length of a cycle from the time since the anchor. Sleeps the rest when that is not yet a millisecond.
+pub fn Anchor.meter(anchor: Anchor) -> Meter needs { Native, std.sys.Clock } {
+    if anchor.counter == 0 { return Meter { ns_per_cycle: .None } }
+    let now = Anchor.now()
+    while now.wall < anchor.wall + 1_000_000 {
+        std.sys.Clock.sleep(std.time.Duration { ns: (anchor.wall + 1_000_000 - now.wall).to_i64() })
+        now = Anchor.now()
+    }
+    let cycles = std.num.max(now.counter.saturating_sub(anchor.counter), 1)
+    Meter { ns_per_cycle: .Some((now.wall - anchor.wall).to_f64() / cycles.to_f64()) }
+}
+/// Never less than the reading before on the same thread. Where there are no cycles (Linux), the system's own time is fine enough.
+pub fn Meter.thread_ns(meter: Meter) -> u64 needs { Native } {
+    if meter.ns_per_cycle is .Some(length) { (Native.thread_cycles().to_f64() * length).to_u64() } else { Native.thread_ns() }
+}

@@ -1,0 +1,126 @@
+/// Numbers that the game itself uses for its kinds, flags, scales and sizes.
+namespace game.values.native.equipment_variant
+
+pub const REFERENCE_TYPE: u32 = 70
+pub const STAT_COUNT: u64 = 78
+pub const MAX_STAT_COUNT: u64 = 79
+pub const MAX_STRENGTH_FACTOR_NATIVE: u64 = 62
+
+namespace game.values.native.orders_group
+
+pub const REFERENCE_TYPE: u32 = 53
+
+namespace game.values.native.equipment_type
+
+pub const PLANE_MASK: u64 = 0x0000_001f_0037_fc00
+pub const TANK_MASK: u64 = 0x0000_0040_8000_003c
+pub const SHIP_MASK: u64 = 0x0000_0080_0040_03c1
+pub const TRAIN_MASK: u64 = 0x0000_0000_8000_0000
+
+namespace game.values.native.character
+
+pub const REFERENCE_TYPE: u32 = 73
+
+namespace game.values.native.project
+
+pub const REFERENCE_TYPE: u32 = 86
+
+namespace game.values.native.raid
+
+pub const REFERENCE_TYPE: u32 = 84
+
+namespace game.values.native.reference_registry
+
+pub const HASH_MULTIPLIER: u64 = 0x4963_1a45
+
+namespace game.values.native.dlc_feature
+
+pub const EQUIPMENT_LOSSES_MASK: u32 = 0x0000_0002
+pub const MAN_THE_GUNS: u32 = 0x0000_0010
+pub const NO_STEP_BACK: u32 = 0x0000_0080
+pub const BY_BLOOD_ALONE: u32 = 0x0000_0100
+pub const ARMS_AGAINST_TYRANNY: u32 = 0x400
+pub const THUNDER_AT_OUR_GATES: u32 = 0x0002_0000
+
+namespace game.values.native.fuel_status
+
+pub const QUANTITY_SCALE: i64 = 32_768
+pub const MODIFIER_SCALE: i64 = 100_000
+pub const HISTORY_RING_ENTRIES: u32 = 24
+
+namespace game.values.native.province
+
+pub const LAND_FLAG: u8 = 1
+pub const LAKE_FLAG: u8 = 2
+
+namespace game.values.native.province_buildings
+
+pub const PROVINCE_FLAG: u32 = 1
+pub const STATE_FLAG: u32 = 2
+
+namespace game.values.native.land_combat
+
+pub const DIVISION_CLASS: u32 = 0
+pub const TASK_FORCE_CLASS: u32 = 1
+pub const RAILWAY_GUN_CLASS: u32 = 13
+pub const SKILL_HOVER_KEYS: [u32; 2] = [0x5f, 0x60]
+
+namespace game.values.native.technology
+
+pub const CLASSIFIER_COMPLETED: u32 = 4
+
+namespace game.values.native.resistance
+
+pub const MAX_LEVEL: i64 = 10_000_000
+pub const TARGET: u32 = 478
+pub const OCCUPIED_TARGET: u32 = 479
+pub const DECAY: u32 = 480
+pub const GROWTH: u32 = 481
+pub const OCCUPIED_DECAY: u32 = 482
+pub const OCCUPIED_GROWTH: u32 = 483
+pub const COMPLIANCE_GROWTH: u32 = 485
+pub const OCCUPIED_COMPLIANCE_GROWTH: u32 = 486
+pub const COMPLIANCE_GAIN: u32 = 500
+pub const NO_COMPLIANCE_GAIN: u32 = 501
+pub const HOVER_KEYS: [(u32, u32); 6] = [(TARGET, OCCUPIED_TARGET), (GROWTH, OCCUPIED_GROWTH), (DECAY, OCCUPIED_DECAY), (COMPLIANCE_GROWTH, OCCUPIED_COMPLIANCE_GROWTH), (COMPLIANCE_GAIN, 0), (NO_COMPLIANCE_GAIN, 0)]
+
+namespace game.values.native.country
+
+pub const AIR_MODIFIER_KEYS: [u32; 10] = [game.values.modifier_keys.AIR_INTERCEPT_DETECTION, game.values.modifier_keys.AIR_SUPERIORITY_DETECTION, game.values.modifier_keys.AIR_HOME_DEFENCE_FACTOR, game.values.modifier_keys.AIR_POWER_PROJECTION_FACTOR, game.values.modifier_keys.AIR_VOLUNTEER_CAPACITY, game.values.modifier_keys.AIR_STRATEGIC_BOMBER_NIGHT_PENALTY, game.values.modifier_keys.AIR_NIGHT_PENALTY, game.values.modifier_keys.AIR_WEATHER_PENALTY, game.values.modifier_keys.AIR_CARRIER_NIGHT_PENALTY_REDUCTION_FACTOR, game.values.modifier_keys.AIR_FUEL_CONSUMPTION_FACTOR]
+pub const AIR_COMBAT_MODIFIER_KEYS: [u32; 7] = [game.values.modifier_keys.AIR_SUPERIORITY_EFFICIENCY, game.values.modifier_keys.AIR_INTERCEPT_EFFICIENCY, game.values.modifier_keys.AIR_CAS_EFFICIENCY, game.values.modifier_keys.AIR_NAV_EFFICIENCY, game.values.modifier_keys.AIR_ATTACK_FACTOR, game.values.modifier_keys.AIR_DEFENCE_FACTOR, game.values.modifier_keys.AIR_STRATEGIC_BOMBER_DEFENCE_FACTOR]
+pub const RECRUITMENT_MODIFIER_KEYS: [u32; 4] = [game.values.modifier_keys.MOBILIZATION_SPEED, game.values.modifier_keys.CONSCRIPTION, game.values.modifier_keys.CONSCRIPTION_FACTOR, game.values.modifier_keys.NON_CORE_MANPOWER]
+
+namespace game.values.native.naval_missions
+
+pub const RAIDING: u32 = 3
+pub const ESCORT: u32 = 4
+pub const COUNTRY_KEYS: [u32; 12] = [game.values.modifier_keys.NAVAL_COORDINATION, game.values.modifier_keys.NAVAL_SPEED_FACTOR, game.values.modifier_keys.NAVAL_DETECTION, game.values.modifier_keys.SPOTTING_CHANCE, game.values.modifier_keys.NAVAL_RANGE, game.values.modifier_keys.NAVAL_RANGE_FACTOR, game.values.modifier_keys.CONVOY_RAIDING_EFFICIENCY_FACTOR, game.values.modifier_keys.NIGHT_SPOTTING_CHANCE, game.values.modifier_keys.CONVOY_ESCORT_EFFICIENCY, game.values.modifier_keys.NAVY_VISIBILITY, game.values.modifier_keys.NAVY_WEATHER_PENALTY, game.values.modifier_keys.UNDERWAY_REPLENISHMENT_RANGE_FACTOR]
+
+namespace game.values.native.army_attrition
+
+pub const KEYS: [u32; 10] = [game.values.modifier_keys.ATTRITION, game.values.modifier_keys.WINTER_ATTRITION_FACTOR, game.values.modifier_keys.WINTER_ATTRITION, game.values.modifier_keys.HEAT_ATTRITION, game.values.modifier_keys.HEAT_ATTRITION_FACTOR, game.values.modifier_keys.UNIT_UPKEEP_ATTRITION_FACTOR, game.values.modifier_keys.OUT_OF_SUPPLY_FACTOR, game.values.modifier_keys.SPECIAL_FORCES_OUT_OF_SUPPLY_FACTOR, game.values.modifier_keys.ATTRITION_FOR_CONTROLLER, game.values.modifier_keys.ENEMY_ATTRITION]
+
+namespace game.values.native.production_line
+
+pub const KIND_MILITARY: u8 = 0
+pub const KIND_NAVAL: u8 = 1
+pub const KIND_SHIP_REFIT: u8 = 2
+pub const KIND_RAILWAY_GUN: u8 = 3
+
+namespace game.values.native.air_loss
+
+pub const FAMILY_BASES: [u32; 13] = [0, 3, 10, 17, 24, 30, 40, 44, 51, 58, 65, 71, 81]
+
+namespace game.values.native.air_history
+
+pub const WINDOW_SUM_LIMIT: i64 = 0x53e2_d620_fb40
+pub const DAILY_WINDOW_CAPACITY: u32 = 30
+pub const FIELD_COUNT: u32 = 89
+
+namespace game.values.native.production_modifiers
+
+pub const KEYS: [u32; 11] = [game.values.modifier_keys.LINE_CHANGE_PRODUCTION_EFFICIENCY_FACTOR, game.values.modifier_keys.OUT_OF_POWER_IMPACT_FACTOR, game.values.modifier_keys.PRODUCTION_FACTORY_MAX_EFFICIENCY_FACTOR, game.values.modifier_keys.PRODUCTION_FACTORY_EFFICIENCY_GAIN_FACTOR, game.values.modifier_keys.PRODUCTION_FACTORY_START_EFFICIENCY_FACTOR, game.values.modifier_keys.INDUSTRIAL_CAPACITY_FACTORY, game.values.modifier_keys.INDUSTRIAL_CAPACITY_FACTORY_POWERED, game.values.modifier_keys.INDUSTRIAL_CAPACITY_DOCKYARD, game.values.modifier_keys.INDUSTRIAL_CAPACITY_DOCKYARD_POWERED, game.values.modifier_keys.EQUIPMENT_CONVERSION_SPEED, game.values.modifier_keys.REFIT_SPEED]
+
+namespace game.values.native.naval_modifiers
+
+pub const KEYS: [u32; 10] = [game.values.modifier_keys.SORTIE_EFFICIENCY, game.values.modifier_keys.NAVAL_RETREAT_SPEED_AFTER_INITIAL_COMBAT, game.values.modifier_keys.NAVAL_ENEMY_POSITIONING_IN_INITIAL_ATTACK, game.values.modifier_keys.NAVAL_RETREAT_SPEED, game.values.modifier_keys.SUB_RETREAT_SPEED, game.values.modifier_keys.CONVOY_RETREAT_SPEED, game.values.modifier_keys.POSITIONING, game.values.modifier_keys.SCREENING_WITHOUT_SCREENS, game.values.modifier_keys.FIGHTER_SORTIE_EFFICIENCY, game.values.modifier_keys.NAVAL_TORPEDO_COOLDOWN_FACTOR]
