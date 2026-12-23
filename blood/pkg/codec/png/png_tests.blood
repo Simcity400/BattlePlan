@@ -1,0 +1,44 @@
+namespace codec.png
+
+test "small files read as the png crate reads them" {
+    provide { std.sys.Host } {
+        for case in codec.small("png")? {
+            let words = case.options.split(",")
+            let how = Reading {
+                expand: words.contains("expand"), alpha: words.contains("alpha"), strip_16: words.contains("strip"), limit: 67_108_864
+                ignore_texts: words.contains("notexts"), buffered: words.contains("buffered")
+            }
+            try {
+                if words.contains("header") {
+                    let h = header(case.bytes, how)?
+                    assert case.answer == "${h.width} ${h.height} ${h.color.name()} ${h.depth} ${h.interlaced}"
+                } else if words.contains("check") {
+                    check(case.bytes, how)?
+                    assert case.answer == "whole"
+                } else {
+                    let p = read(case.bytes, how)?
+                    assert case.answer.starts_with("${p.width} ${p.height} ${p.color.name()} ${p.depth} ${p.row_bytes} ") && case.gives(p.pixels)
+                }
+            } catch {
+                Fault.Io(why) => assert case.refused("io $why")
+                Fault.Format(why) => assert case.refused("format $why")
+                Fault.Parameter(why) => assert case.refused("parameter $why")
+                Fault.Limits => assert case.refused("limits")
+            }
+        }
+    }
+}
+
+test "written files are the png crate's" {
+    provide { std.sys.Host } {
+        for case in codec.small("pngwrite")? {
+            let words = case.options.split(",")
+            let width = std.bytes.load_u32_le(case.bytes, 0)
+            let height = std.bytes.load_u32_le(case.bytes, 4)
+            let packing: Packing = if words.contains("fast") { .Fast } else if words.contains("fastest") { .Fastest } else { .Balanced }
+            let color: Color = if words.contains("rgb") { .Rgb } else { .Rgba }
+            let pixels = [case.bytes[i] for i in 8..case.bytes.len() if color == .Rgba || i % 4 != 3]
+            assert case.gives(write(width, height, color, pixels, packing, words.contains("srgb"))?)
+        }
+    }
+}

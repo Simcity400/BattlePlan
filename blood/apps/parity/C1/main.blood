@@ -16,6 +16,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             "pictures" => provide { sys.maths.C } { pictures(args[1], mut out)? }
             "cursors" => cursors(args[1], mut out)?
             "mounts" => provide { std.tasks.PoolTasks, codec.zstd.Library } { mounts(args[1], mut out)? }
+            "defines" => provide { lua.Native } { defines(args[1], mut out)? }
+            "visual" => provide { std.tasks.PoolTasks, codec.zstd.Library } { visual(args[1], mut out)? }
+            "recorded" => provide { std.tasks.PoolTasks, codec.zstd.Library } { recorded(args[1], mut out)? }
             "packs" => provide { std.tasks.PoolTasks, codec.zstd.Library } { packs(args[1], mut out)? }
             _ => {
                 std.sys.Stdio.eprintln("no comparison called ${args[0]}")
@@ -530,6 +533,7 @@ fn listed(paths: Vec<Vec<u8>>) -> str {
 }
 fn told_paths(result: Result<Vec<Vec<u8>>, content.Failure>) -> str { match result { .Ok(paths) => listed(paths), .Err(failure) => refusal(failure) } }
 fn told_bytes(result: Result<Vec<u8>, content.Failure>) -> str { match result { .Ok(bytes) => sha16(bytes), .Err(failure) => refusal(failure) } }
+fn told_refusal(result: Result<(), content.Refused>) -> str { match result { .Ok(_) => "-", .Err(refused) => refused.why.clone() } }
 fn told_layer(layer: Option<u64>) -> str { if layer is .Some(layer) { "Some($layer)" } else { "None" } }
 
 fn mounts(list: str, mut out: std.bytes.Bytes) needs { content.Reading } fails { std.sys.IoError, std.Malformed } {
@@ -560,6 +564,9 @@ fn mounted(layers: content.layers.Layers, found: content.layers.Gathered, reques
     for name in found.mod_descriptors { out.push_str("descriptor $name\n") }
     for (at, why) in found.withheld { out.push_str("withheld $at ${unsystem(why)}\n") }
     for (at, why) in found.withheld_causes { out.push_str("cause $at ${unsystem(why)}\n") }
+    answers(layers, requests, step, mut out)
+}
+fn answers(layers: content.layers.Layers, requests: Vec<str>, step: u64, mut out: std.bytes.Bytes) needs { content.Reading } {
     let effective = try layers.effective_paths()
     let whole: str = match effective {
         .Ok(paths) => {
@@ -652,7 +659,7 @@ fn one_pack(path: str, length: u64, mut out: std.bytes.Bytes) needs { content.Re
         let parts = line.split("\t")
         let layer = std.num.parse_u64(parts[0]) ?? 0
         let path = unhex(parts[1])
-        let text: str = if pack.layers[layer].find(path) is .Some((_, file)) {
+        let text: str = if pack.layers[layer].withheld is .Some(why) { "!game facts of ${pack.layers[layer].id} are withheld: $why" } else if pack.layers[layer].find(path) is .Some((_, file)) {
             let read = try pack.read(file)
             match read { .Ok(bytes) => sha16(bytes), .Err(failure) => "!${failure.why}" }
         } else {
@@ -661,4 +668,276 @@ fn one_pack(path: str, length: u64, mut out: std.bytes.Bytes) needs { content.Re
         out.push_str("file $layer ${std.text.from_utf8_lossy(path)} | $text\n")
     }
     pack.close()
+}
+
+fn recorded(list: str, mut out: std.bytes.Bytes) needs { content.Reading } fails { std.sys.IoError, std.Malformed } {
+    let work = std.path.parent(list.replace("\\", "/")) ?? "."
+    let requests = std.sys.Fs.read_text("$work/requests.list")?.lines()
+    for line in std.sys.Fs.read_text(list)?.lines() {
+        out.push_str("== $line\n")
+        let parts = line.split("\t")
+        let told = try one_recorded(parts, work, std.sys.Fs.stat(parts[0])?.len, requests, mut out)
+        if told is .Err(failure) { out.push_str("refused ${unsystem(failure.why)}\n") }
+    }
+}
+/// Every `step`th id from `from` on.
+fn nth(ids: content.layers.Roster, step: u64, from: u64) -> content.layers.Roster {
+    let (dlc, mods): (Vec<str>, Vec<str>) = ([], [])
+    for at in 0..ids.dlc.len() { if at >= from && (at - from) % step == 0 { dlc.push(ids.dlc[at].clone()) } }
+    for at in 0..ids.mods.len() { if at >= from && (at - from) % step == 0 { mods.push(ids.mods[at].clone()) } }
+    content.layers.Roster { dlc, mods }
+}
+fn one_recorded(parts: Vec<str>, work: str, length: u64, requests: Vec<str>, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    let opened = try content.layers.Pack.open(.At { path: parts[0].clone(), offset: 0 }, length)
+    match move opened {
+        .Ok(pack) => with_pack(parts, work, move pack, requests, mut out)?
+        .Err(_) => out.push_str("no pack\n")
+    }
+}
+fn with_pack(parts: Vec<str>, work: str, move pack: content.layers.Pack, requests: Vec<str>, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    let nothing: content.layers.Roster = content.layers.Roster { dlc: [], mods: [] }
+    let ids = nothing.clone()
+    let identity = content.layers.Identity { exe_hash: pack.exe_hash, vanilla_hash: pack.vanilla_hash, dlc: [], mods: [], loaded: content.layers.Loaded { unproven: nothing.clone(), absent: nothing.clone(), order: nothing.clone(), shadowed: nothing.clone() } }
+    for layer in pack.layers {
+        if layer.role == .Dlc {
+            ids.dlc.push(layer.id.clone())
+            identity.dlc.push(content.layers.Dlc { id: layer.id.clone(), hash: layer.hash, declared_checksum: .None })
+        }
+        if layer.role == .Mod {
+            ids.mods.push(layer.id.clone())
+            identity.mods.push(content.layers.Mod { id: layer.id.clone(), display_name: "Mod ${layer.id}", declared_version: "", hash: layer.hash })
+        }
+    }
+    let given = true
+    match parts[3] {
+        "build" => identity.exe_hash = [9u8; 32]
+        "none" => given = false
+        "dlc" => identity.dlc.reverse()
+        "mods" => { let _ = try identity.mods.pop() }
+        "absent" => identity.loaded.absent = nth(ids, 2, 0)
+        "unproven" => {
+            identity.loaded.unproven = nth(ids, 2, 0)
+            identity.loaded.shadowed = nth(ids, 4, 0)
+        }
+        "order" => {
+            identity.loaded.order = ids.clone()
+            identity.loaded.order.dlc.reverse()
+            identity.loaded.order.mods.reverse()
+        }
+        "short" => {
+            identity.loaded.absent = nth(ids, 2, 0)
+            identity.loaded.order = nth(ids, 2, 1)
+            identity.loaded.order.dlc.reverse()
+            identity.loaded.order.mods.reverse()
+        }
+        _ => ()
+    }
+    let options = content.layers.ResolveOptions { game_dir: parts[1].clone(), user_dir: parts[2].clone(), cache_dir: "$work/cache" }
+    let mount = if given {
+        content.layers.mount_recorded(identity, .Some(move pack), "", options)?
+    } else {
+        pack.close()
+        content.layers.mount_recorded(identity, .None, "this recording has no game facts", options)?
+    }
+    for line in mount.lines { out.push_str("line ${unsystem(line)}\n") }
+    for one in mount.changed { out.push_str("changed ${one.text()} ${hex(one.recorded)} ${hex(one.installed)}\n") }
+    let same = try mount.as_recorded()
+    let same_text: str = match same { .Ok(_) => "yes", .Err(refused) => unsystem(refused.why) }
+    out.push_str("as recorded $same_text\n")
+    let layers = mount.layers()
+    for at in 0..layers.count() {
+        let layer: view content.layers.Layer = layers.layer(at)
+        let role: str = match layer.role { .Vanilla => "Vanilla", .Builtin => "Builtin", .UserDirectory => "UserDirectory", .Dlc => "Dlc", .Mod => "Mod", .AboveMods => "AboveMods", .Visual => "Visual" }
+        out.push_str("layer $at $role ${layer.id} | ${unsystem(layer.name())} | ${unsystem(layer.art_unmounted.clone() ?? "-")} | ${unsystem(layer.unproven.clone() ?? "-")}\n")
+    }
+    let names = try layers.dlc_names()
+    let names_text: str = match names {
+        .Ok(names) => {
+            let all: Vec<str> = []
+            names.for_each { name => all.push(quoted(name)) }
+            "{${std.text.join(all, ", ")}}"
+        }
+        .Err(failure) => refusal(failure)
+    }
+    out.push_str("dlc names $names_text\n")
+    out.push_str("language ${if layers.recorded_language() is .Some(name) { "Some(${quoted(name)})" } else { "None" }} carried ${layers.all_carried()}\n")
+    let paths: Vec<Vec<u8>> = []
+    for (path, layer) in layers.unproven_paths() {
+        let one = path.clone()
+        for byte in std.bytes.of_str(" $layer") { one.push(byte) }
+        paths.push(one)
+    }
+    out.push_str("unproven ${listed(paths)}\n")
+    let reach = content.layers.reach.of(layers)
+    let asked: Vec<Vec<str>> = [["common"], ["common/ideas"], ["common/ideas/*"], ["events/", "interface"], ["localisation"], ["common/defines"], ["gfx"], ["history/states"]]
+    for folders in asked {
+        let catalogue = reach.catalogue(folders)
+        let keys: Vec<Vec<u8>> = []
+        for (key, why) in catalogue.keys() { keys.push(std.bytes.of_str("$key=$why")) }
+        out.push_str("reach ${quoted_list(folders)} ${catalogue.is_clear()} | ${told_refusal(try catalogue.whole())} | ${told_refusal(try catalogue.miss())} | ${told_refusal(try catalogue.key("Ideas"))} | ${listed(keys)}\n")
+    }
+    let copies: Vec<Vec<u8>> = []
+    for (above, under, path) in reach.text_copies() {
+        let one = std.bytes.of_str("$above $under ")
+        for byte in path { one.push(byte) }
+        copies.push(one)
+    }
+    out.push_str("copies ${listed(copies)}\n")
+    for miss in reach.text_misses() {
+        let text: str = match miss { .File { path, layer, why } => "$layer ${std.text.from_utf8_lossy(path)} $why", .Folder { why } => why.clone() }
+        out.push_str("miss $text\n")
+    }
+    answers(layers, requests, std.num.parse_u64(parts[4]) ?? 1, mut out)
+    mount.reports_uncovered = true
+    let telling = mount.layers()
+    for path in ["hoi4.exe", "gfx/units/tank.dds", "music/m.asset"] { out.push_str("reported $path ${told_bytes(try telling.read(path))}\n") }
+    let _ = mount.close()
+}
+
+fn joined_floats(values: Vec<f64>) -> str {
+    let all: Vec<str> = []
+    for value in values { all.push("${value.to_bits()}") }
+    std.text.join(all, ",")
+}
+fn push_result(mut out: std.bytes.Bytes, result: Result<str, content.Failure>) {
+    out.push_str(" | ")
+    match result { .Ok(text) => out.push_str(text), .Err(failure) => push_failure(mut out, failure) }
+}
+fn floats_of(d: content.defines_values.Defines, section: str, name: str) -> str fails { content.Failure } { joined_floats(d.numbers(section, name)?) }
+fn lists_of(d: content.defines_values.Defines, section: str, name: str) -> str fails { content.Failure } {
+    let all: Vec<str> = []
+    for list in d.number_lists(section, name)? { all.push(joined_floats(list)) }
+    std.text.join(all, ";")
+}
+fn array_of(d: content.defines_values.Defines, section: str, name: str) -> str fails { content.Failure } {
+    let all: Vec<str> = []
+    for value in d.fixed5_array(section, name)? { all.push("$value") }
+    "[${std.text.join(all, ", ")}]"
+}
+fn number_of(d: content.defines_values.Defines, section: str, name: str) -> str fails { content.Failure } { "${d.number(section, name)?.to_bits()}" }
+fn int_of(d: content.defines_values.Defines, section: str, name: str) -> str fails { content.Failure } { "${d.int32(section, name)?}" }
+fn bool_of(d: content.defines_values.Defines, section: str, name: str) -> str fails { content.Failure } { "${d.boolean(section, name)?}" }
+fn text_of(d: content.defines_values.Defines, section: str, name: str) -> str fails { content.Failure } { quoted(d.text(section, name)?) }
+fn strings_of(d: content.defines_values.Defines, section: str, name: str) -> str fails { content.Failure } { quoted_list(d.strings(section, name)?) }
+fn fixed_of(d: content.defines_values.Defines, section: str, name: str) -> str fails { content.Failure } { "${d.fixed5(section, name)?}" }
+
+fn show_defines(d: content.defines_values.Defines, asked: Vec<str>, mut out: std.bytes.Bytes) {
+    for line in asked {
+        let parts = line.split("\t")
+        let (section, name) = (parts[0].clone(), parts[1].clone())
+        out.push_str("$section.$name")
+        push_result(mut out, try number_of(d, section, name))
+        push_result(mut out, try int_of(d, section, name))
+        push_result(mut out, try bool_of(d, section, name))
+        push_result(mut out, try text_of(d, section, name))
+        push_result(mut out, try floats_of(d, section, name))
+        push_result(mut out, try lists_of(d, section, name))
+        push_result(mut out, try strings_of(d, section, name))
+        push_result(mut out, try fixed_of(d, section, name))
+        push_result(mut out, try array_of(d, section, name))
+        out.push_byte('\n')
+    }
+}
+fn defines(list: str, mut out: std.bytes.Bytes) needs { std.sys.Fs, lua.Native } fails { std.sys.IoError, std.Malformed } {
+    let asked = std.sys.Fs.read_text("$list.names")?.lines()
+    let held: Vec<content.defines_values.Defines> = []
+    for line in std.sys.Fs.read_text(list)?.lines() {
+        out.push_str("== $line\n")
+        let files: Vec<(str, Vec<u8>)> = []
+        for path in line.split("\t") { files.push((path.clone(), std.sys.Fs.read(path)?)) }
+        let read = try content.defines_values.Defines.load(files)
+        match move read {
+            .Err(failure) => {
+                out.push_str("refused ")
+                push_line_text(mut out, failure.why)
+                out.push_byte('\n')
+            }
+            .Ok(own) => {
+                show_defines(own, asked, mut out)
+                held.push(own)
+            }
+        }
+    }
+    for a in 0..held.len() {
+        for b in 0..held.len() {
+            out.push_str("== $a with the graphics of $b\n")
+            let made = try held[a].with_graphics_of(held[b])
+            match made {
+                .Ok((own, kept)) => {
+                    out.push_str("kept ${quoted_list(kept)}\n")
+                    show_defines(own, asked, mut out)
+                }
+                .Err(failure) => {
+                    out.push_str("refused ")
+                    push_line_text(mut out, failure.why)
+                    out.push_byte('\n')
+                }
+            }
+        }
+    }
+    let random = Random { state: 3 }
+    for turn in 0u64..20000 {
+        let value = std.f64.from_bits(0)
+        if turn % 2 == 0 {
+            value = std.f64.from_bits(random.next())
+        } else {
+            let whole = random.next().to_i64()
+            let places = random.below(60)
+            value = (whole >> places.to_i64()).to_f64() / 100000.0
+        }
+        out.push_str("fixed ${value.to_bits()} ${if content.defines_values.fixed5(value) is .Some(raw) { "$raw" } else { "none" }}\n")
+    }
+}
+
+fn show_plan(mut out: std.bytes.Bytes, plan: content.layers.visual.Plan) {
+    let all: Vec<str> = []
+    for choice in plan.order { all.push("(${quoted(choice.id)}, ${quoted(choice.name)})") }
+    out.push_str("order [${std.text.join(all, ", ")}]\n")
+    for warning in plan.warnings { out.push_str("warning ${unsystem(warning)} | ${unsystem(content.layers.visual.not_shown_reason(warning, "mod/nowhere.mod") ?? "-")}\n") }
+}
+fn visual(list: str, mut out: std.bytes.Bytes) needs { content.Reading } fails { std.sys.IoError, std.Malformed } {
+    let work = std.path.parent(list.replace("\\", "/")) ?? "."
+    let requests = std.sys.Fs.read_text("$work/requests.list")?.lines()
+    for line in std.sys.Fs.read_text(list)?.lines() {
+        out.push_str("== $line\n")
+        let told = try one_visual(line.split("\t"), work, requests, mut out)
+        if told is .Err(failure) { out.push_str("refused ${unsystem(failure.why)}\n") }
+    }
+}
+fn one_visual(parts: Vec<str>, work: str, requests: Vec<str>, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: parts[0].clone(), user_dir: parts[1].clone(), cache_dir: "$work/cache", dlc_order: .None })?
+    let told = try picks(mut mount, parts, work, requests, mut out)
+    let _ = mount.close()
+    if told is .Err(failure) { fail failure.clone() }
+}
+fn picks(mut mount: content.layers.Mount, parts: Vec<str>, work: str, requests: Vec<str>, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    let options = content.layers.ResolveOptions { game_dir: parts[0].clone(), user_dir: parts[2].clone(), cache_dir: "$work/cache" }
+    let go = content.layers.Stop.new()
+    for one in content.layers.visual.installed(options, go)? { out.push_str("installed ${one.id} | ${unsystem(one.name)} | ${one.recorded_id} | ${unsystem(one.source)} | ${unsystem(one.problem.clone() ?? "-")}\n") }
+    let recorded: Vec<content.layers.visual.RecordedMod> = []
+    for text in parts[4].split(",") {
+        if text == "" { continue }
+        let halves = text.split("=")
+        recorded.push(content.layers.visual.RecordedMod { id: halves[0].clone(), name: halves[1].clone() })
+    }
+    for pick in parts[3].split(";") {
+        let selected: Vec<content.layers.visual.Choice> = []
+        for id in pick.split(",") { if id != "" { selected.push(content.layers.visual.Choice { id: id.clone(), name: "name of $id" }) } }
+        out.push_str("pick $pick\n")
+        show_plan(mut out, content.layers.visual.plan(options, selected, recorded, go)?)
+        let shown = content.layers.visual.apply(mut mount, options, selected, recorded, go)?
+        show_plan(mut out, shown)
+        let layers = mount.layers()
+        let presentation = layers.presentation()
+        out.push_str("shows ${layers.shows_visual_mods()} ${presentation.shows_visual_mods()} ${quoted_list(presentation.visual_mod_names())}\n")
+        answers(presentation, requests, 1, mut out)
+        if layers.presentation_defines() is .Some(defines) { answers(defines, requests, 1, mut out) }
+        out.push_str("below ${presentation.without_overlays() is .Some(_)}\n")
+        for name in ["interface/main.gui", "gfx/flags/GER.tga"] {
+            let art = layers.artwork(name, { own => try own.read(name) })
+            out.push_str("artwork $name ${told_bytes(art)} ${presentation.supplied_by_visual_mod(name)}\n")
+        }
+        let failing = layers.artwork("a picture", { own => if own.shows_visual_mods() { .Err(content.Failure { cause: .System, why: "broken in the mod" }) } else { try own.read("interface/main.gui") } })
+        out.push_str("failing ${told_bytes(failing)}\n")
+    }
 }

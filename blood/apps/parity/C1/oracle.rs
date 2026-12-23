@@ -2,6 +2,7 @@
 //! reference checkout and sets its answers beside those of `main.blood`, line by line.
 use content_reader_image::{bmp, cursor, native, resample, rgba, tga};
 use content_reader_layers::{self as layers, content::{ArtFileRead, ArtFileSource, MountLayer}, script_files, textures};
+use content_reader_define_values::Defines;
 use content_reader_parser::{crt::{self, Scanned}, fields, fixed5, parser::{self, Item, Value, decimal::Decimal}, tokens::Token};
 use content_reader_save_core::SavedDate;
 use sha2::{Digest as _, Sha256};
@@ -291,7 +292,11 @@ fn mounts(list: &str) -> String {
         for name in &found.mod_descriptors { writeln!(out, "descriptor {name}").unwrap(); }
         for (at, why) in &found.withheld { writeln!(out, "withheld {at} {}", unsystem(why)).unwrap(); }
         for (at, why) in &found.withheld_causes { writeln!(out, "cause {at} {}", unsystem(why)).unwrap(); }
-        let stack = &found.layers;
+        answers(&mut out, &found.layers, work, step);
+    }
+    out
+}
+fn answers(out: &mut String, stack: &layers::ResolvedLayers, work: &Path, step: usize) {
         writeln!(out, "effective | {}", refused(stack.effective_paths().map(|paths| paths.map(|(path, layer)| [path, format!(" {layer}").as_bytes()].concat()).collect::<Vec<_>>()), listed)).unwrap();
         let shown: Vec<Vec<u8>> = stack.art_paths().map(<[u8]>::to_vec).collect();
         writeln!(out, "art | {}", listed(shown.clone())).unwrap();
@@ -322,6 +327,67 @@ fn mounts(list: &str) -> String {
         let mut lines = Vec::new();
         layers::content::diagnostics::observe(|| stack.read_uncovered("launcher.txt").ok()).1.append_to(&mut lines);
         writeln!(out, "told | {lines:?}").unwrap();
+}
+/// Recorded stacks: a pack, an installation and what the game was seen to load.
+fn recorded(list: &str) -> String {
+    use content_reader_layers::content::facts::Pack;
+    use replay_identity::{Dlc, Identity, Loaded, Mod, Roster, Verification};
+    let work = Path::new(list).parent().unwrap();
+    let mut out = String::new();
+    for line in lines(list) {
+        let parts: Vec<&str> = line.split('\t').collect();
+        writeln!(out, "== {line}").unwrap();
+        let bytes = fs::read(parts[0]).unwrap();
+        let length = bytes.len() as u64;
+        let Ok(pack) = Pack::open(std::sync::Arc::new(bytes), 0, length) else { writeln!(out, "no pack").unwrap(); continue };
+        let of = |role| pack.layers.iter().filter(move |layer| layer.role == role);
+        let mut identity = Identity {
+            game_version: "1".into(), exe_hash: pack.exe_hash, exe_size: 1, vanilla_hash: pack.vanilla_hash,
+            dlc: of(layers::LayerRole::Dlc).map(|layer| Dlc { id: layer.id.clone(), hash: layer.hash, declared_checksum: None }).collect(),
+            mods: of(layers::LayerRole::Mod).map(|layer| Mod { id: layer.id.clone(), display_name: format!("Mod {}", layer.id), declared_version: String::new(), hash: layer.hash }).collect(),
+            coverage_policy: 1, language: pack.language.clone(), recorder_version: "1".into(), collector_hash: [1; 32], verification: Verification::Unchecked,
+        };
+        let ids = Roster { dlc: identity.dlc.iter().map(|dlc| dlc.id.clone()).collect(), mods: identity.mods.iter().map(|one| one.id.clone()).collect() };
+        let nth = |step: usize, from: usize| Roster { dlc: ids.dlc.iter().skip(from).step_by(step).cloned().collect(), mods: ids.mods.iter().skip(from).step_by(step).cloned().collect() };
+        let mut facts = Ok(std::sync::Arc::new(pack));
+        let mut loaded = Loaded::default();
+        match parts[3] {
+            "exact" => {}
+            "build" => identity.exe_hash = [9; 32],
+            "none" => facts = Err("this recording has no game facts".to_owned()),
+            "dlc" => identity.dlc.reverse(),
+            "mods" => { identity.mods.pop(); }
+            "absent" => loaded.absent = nth(2, 0),
+            "unproven" => { loaded.unproven = nth(2, 0); loaded.shadowed = nth(4, 0); }
+            "order" => { loaded.order = ids.clone(); loaded.order.dlc.reverse(); loaded.order.mods.reverse(); }
+            "short" => { loaded.absent = nth(2, 0); loaded.order = nth(2, 1); loaded.order.dlc.reverse(); loaded.order.mods.reverse(); }
+            other => panic!("no variant called {other}"),
+        }
+        if loaded != Loaded::default() { identity.verification = Verification::Partial { reason: "seen".into(), launcher: Roster::default(), memory: Roster::default(), loaded }; }
+        let options = layers::ResolveOptions { game_dir: parts[1].into(), user_dir: parts[2].into(), cache_dir: work.join("cache") };
+        let found = match layers::playback(&identity, facts, &options) { Ok(found) => found, Err(error) => { writeln!(out, "refused {}", unsystem(&error.to_string())).unwrap(); continue } };
+        // The tables of the executable are unit B2's.
+        for note in found.notes.iter().filter(|note| !note.contains("tables cannot be read") && !note.contains("another executable's")) { writeln!(out, "line {}", unsystem(note)).unwrap(); }
+        for one in &found.changed { writeln!(out, "changed {one} {} {}", hex(&one.recorded), hex(&one.installed)).unwrap(); }
+        writeln!(out, "as recorded {}", match found.as_recorded() { Ok(()) => "yes".into(), Err(why) => unsystem(&why) }).unwrap();
+        for (at, layer) in found.layers.layers.iter().enumerate() {
+            writeln!(out, "layer {at} {:?} {} | {} | {} | {}", layer.role, layer.id, one_line(layer.display_name().unwrap_or("-")), unsystem(layer.art_unmounted().unwrap_or("-")), unsystem(found.layers.unproven_layer(at).unwrap_or("-"))).unwrap();
+        }
+        writeln!(out, "dlc names {}", refused(found.layers.dlc_names(), |names| format!("{names:?}"))).unwrap();
+        writeln!(out, "language {:?} carried {}", found.layers.recorded_language(), found.layers.all_carried()).unwrap();
+        writeln!(out, "unproven {}", listed(found.layers.unproven_paths().into_iter().map(|(path, layer)| [path.as_slice(), format!(" {layer}").as_bytes()].concat()))).unwrap();
+        let reach = found.layers.unproven_reach();
+        for folders in [&["common"][..], &["common/ideas"], &["common/ideas/*"], &["events/", "interface"], &["localisation"], &["common/defines"], &["gfx"], &["history/states"]] {
+            let catalogue = reach.catalogue(folders);
+            let told = |result: Result<(), String>| result.err().unwrap_or_else(|| "-".into());
+            writeln!(out, "reach {folders:?} {} | {} | {} | {} | {}", catalogue.is_clear(), told(catalogue.whole()), told(catalogue.miss()), told(catalogue.key("Ideas")),
+                { let keys: Vec<Vec<u8>> = catalogue.keys().map(|(key, why)| format!("{key}={why}").into_bytes()).collect(); listed(keys) }).unwrap();
+        }
+        writeln!(out, "copies {}", listed(reach.text_copies().iter().map(|(a, b, path)| [format!("{a} {b} ").as_bytes(), path].concat()))).unwrap();
+        for miss in reach.text_misses() { match miss { layers::content::reach::TextMiss::File { path, layer, why } => writeln!(out, "miss {layer} {} {why}", String::from_utf8_lossy(path)), layers::content::reach::TextMiss::Folder { why } => writeln!(out, "miss {why}") }.unwrap(); }
+        answers(&mut out, &found.layers, work, parts[4].parse().unwrap());
+        let _ = found.layers.report_uncovered_reads();
+        for path in ["hoi4.exe", "gfx/units/tank.dds", "music/m.asset"] { writeln!(out, "reported {path} {}", refused(found.layers.read(path), |bytes| sha(&bytes)[..16].into())).unwrap(); }
     }
     out
 }
@@ -348,16 +414,22 @@ fn cut_packs(recordings: &[String], out: &Path) {
 }
 /// A small pack with what no recording has: names that come twice, or twice but for their case, an archive among the
 /// layers, layers that are withheld, files over several chunks, and lists that contradict themselves.
+const MADE: [&[u8]; 10] = [b"common/defines/x.lua", b"localisation/english/t.yml", b"common/a.txt", b"common/A.txt", b"common/a.txt", b"events/B.txt", b"Events/b.txt", b"common/\xe4.txt", b"interface/c.gui", b"common/a.txt"];
 fn made_pack(r: &mut Random, turn: usize) -> Vec<u8> {
     fn framed(out: &mut Vec<u8>, bytes: &[u8]) { put(out, bytes) }
-    let files: Vec<Vec<u8>> = (0..9).map(|at| (0..r.below(700)).map(|byte| (byte * (at + 3)) as u8).collect()).collect();
+    let files: Vec<Vec<u8>> = (0..9).map(|at| match at % 3 {
+        // What a file defines counts when it is withheld: keys to a depth, and what `name`, `id`, `token` and `alias` say.
+        0 => format!("Ideas = {{ country = {{ Idea_{at}_{turn} = {{ name = \"Named_{at}\" ID = {at} token = tok{at} alias = {{ One{at} two x = y }} deep = {{ deeper = {{ deepest = 1 }} }} }} }} }}\nNDefines.X{at} = 5\nif a == b then c{at} = 1").into_bytes(),
+        1 => format!("Top{at} = {{ alias = \"line\nbreak\" name = {{ a = b C{at} }} }} # comment = 1\nlocal Word_{at} = {{ Inner = 1 }}").into_bytes(),
+        _ => (0..r.below(700)).map(|byte| (byte * (at + 3)) as u8).collect(),
+    }).collect();
     let all: Vec<u8> = files.concat();
     let mut manifest = Vec::new();
     manifest.extend_from_slice(&(if turn == 50 { 3_u32 } else { 1 + (turn % 5 == 4) as u32 }).to_le_bytes());
     manifest.extend_from_slice(&[7; 32]);
     manifest.extend_from_slice(&[8; 32]);
     framed(&mut manifest, if turn == 51 { b"\xff" } else { b"l_german" });
-    let names: [&[u8]; 8] = [b"common/a.txt", b"common/A.txt", b"common/a.txt", b"events/B.txt", b"Events/b.txt", b"common/\xe4.txt", b"interface/c.gui", b"common/a.txt"];
+    let names = MADE;
     let layers = 1 + r.below(5);
     manifest.extend_from_slice(&(layers as u32).to_le_bytes());
     for at in 0..layers {
@@ -373,7 +445,8 @@ fn made_pack(r: &mut Random, turn: usize) -> Vec<u8> {
         if named == 1 { framed(&mut manifest, "Näme".as_bytes()); }
         if r.below(6) == 0 { manifest.push(1); framed(&mut manifest, b"nobody proved it"); continue }
         manifest.push(0);
-        let count = r.below(12);
+        // A pack that only names the installed files holds none.
+        let count = if turn % 5 == 4 { 0 } else { r.below(12) };
         manifest.extend_from_slice(&(count as u32).to_le_bytes());
         for _ in 0..count { framed(&mut manifest, names[r.below(names.len())]); manifest.extend_from_slice(&(r.below(if turn == 53 { 30 } else { 9 }) as u32).to_le_bytes()); }
     }
@@ -422,11 +495,14 @@ fn packs(list: &str) -> String {
             mods: of(layers::LayerRole::Mod).map(|layer| replay_identity::Mod { id: layer.id.clone(), display_name: layer.id.clone(), declared_version: String::new(), hash: layer.hash }).collect(),
             coverage_policy: 1, language: pack.language.clone(), recorder_version: "1".into(), collector_hash: [1; 32], verification: replay_identity::Verification::Unchecked,
         };
+        let backed = pack.is_install_backed();
         let options = layers::ResolveOptions { game_dir: PathBuf::new(), user_dir: PathBuf::new(), cache_dir: PathBuf::new() };
         let stack = match layers::playback(&identity, Ok(pack), &options) { Ok(found) => found.layers, Err(_) => continue };
         // A pack without files has no list. Which file each request means is an input for the other side, so it lies in a file of its own.
         let mut asked = String::new();
-        let found: Vec<(Vec<u8>, usize)> = match stack.effective_paths() { Ok(paths) => paths.map(|(path, layer)| (path.to_vec(), layer)).collect(), Err(_) => continue };
+        let mut found: Vec<(Vec<u8>, usize)> = stack.effective_paths().map(|paths| paths.map(|(path, layer)| (path.to_vec(), layer)).collect()).unwrap_or_default();
+        // Every name in every layer, also where another layer or another spelling covers it.
+        if !backed { for layer in 0..stack.layers.len() { for name in MADE { found.push((name.to_vec(), layer)); } } }
         for (at, (path, layer)) in found.iter().enumerate() {
             let mut path = path.clone();
             if at % 3 == 1 { path.make_ascii_uppercase(); }
@@ -435,6 +511,68 @@ fn packs(list: &str) -> String {
             writeln!(out, "file {layer} {} | {}", String::from_utf8_lossy(&path), match stack.read_copy(*layer, &path) { Ok(bytes) => sha(&bytes)[..16].to_owned(), Err(error) if error.kind() == std::io::ErrorKind::NotFound => "none".into(), Err(error) => format!("!{error}") }).unwrap();
         }
         fs::write(format!("{path}.asked"), asked).unwrap();
+    }
+    out
+}
+
+/// Groups of scripts: each line a name, then the files. Every define that a text names is asked for in every way.
+fn defines(list: &str) -> String {
+    let mut out = String::new();
+    let mut held: Vec<Defines> = Vec::new();
+    let asked: Vec<(String, String)> = lines(&format!("{list}.names")).iter().map(|line| line.split_once('\t').map(|(a, b)| (a.to_owned(), b.to_owned())).unwrap()).collect();
+    let show = |out: &mut String, defines: &Defines| {
+        let floats = |values: Vec<f64>| values.iter().map(|value| value.to_bits().to_string()).collect::<Vec<_>>().join(",");
+        for (section, name) in &asked {
+            writeln!(out, "{section}.{name} | {} | {} | {} | {} | {} | {} | {} | {} | {}", failed(defines.number(section, name), |value| value.to_bits().to_string()), failed(defines.int32(section, name), |value| value.to_string()), failed(defines.boolean(section, name), |value| value.to_string()), failed(defines.text(section, name), |value| format!("{value:?}")),
+                failed(defines.numbers(section, name), floats), failed(defines.number_lists(section, name), |lists| lists.into_iter().map(floats).collect::<Vec<_>>().join(";")), failed(defines.strings(section, name), |texts| format!("{texts:?}")), failed(defines.fixed5(section, name), |value| value.to_string()), failed(defines.fixed5_array(section, name), |values| format!("{values:?}"))).unwrap();
+        }
+    };
+    for line in lines(list) {
+        writeln!(out, "== {line}").unwrap();
+        let defines = Defines::new().unwrap();
+        let read = line.split('\t').try_for_each(|path| defines.load(path, &fs::read(path).unwrap()));
+        if let Err(error) = read { writeln!(out, "refused {}", one_line(&error.to_string())).unwrap(); continue }
+        show(&mut out, &defines);
+        held.push(defines);
+    }
+    for a in 0..held.len() { for b in 0..held.len() {
+        writeln!(out, "== {a} with the graphics of {b}").unwrap();
+        match held[a].with_graphics_of(&held[b]) { Ok((made, kept)) => { writeln!(out, "kept {kept:?}").unwrap(); show(&mut out, &made); } Err(error) => writeln!(out, "refused {}", one_line(&error.to_string())).unwrap() }
+    } }
+    let mut r = Random(3);
+    for turn in 0..20_000 { let value = if turn % 2 == 0 { f64::from_bits(r.next()) } else { (r.next() as i64 >> r.below(60)) as f64 / 100_000.0 }; writeln!(out, "fixed {} {}", value.to_bits(), content_reader_define_values::fixed5(value).map_or("none".into(), |value| value.to_string())).unwrap(); }
+    out
+}
+
+/// Visual mods over a stack: what is installed, and what each selection shows.
+fn visual(list: &str) -> String {
+    use content_reader_layers::content::visual::{self, Choice, RecordedMod};
+    let work = Path::new(list).parent().unwrap();
+    let mut out = String::new();
+    let go = std::sync::atomic::AtomicBool::new(false);
+    for line in lines(list) {
+        let parts: Vec<&str> = line.split('\t').collect();
+        writeln!(out, "== {line}").unwrap();
+        let mut stack = layers::gather(&layers::GatherOptions { game_dir: parts[0].into(), user_dir: parts[1].into(), cache_dir: work.join("cache"), dlc_order: None }).unwrap().layers;
+        let options = layers::ResolveOptions { game_dir: parts[0].into(), user_dir: parts[2].into(), cache_dir: work.join("cache") };
+        let installed = visual::installed(&options, &go).unwrap();
+        for one in &installed { writeln!(out, "installed {} | {} | {} | {} | {}", one.id, one_line(&one.name), one.recorded_id, unsystem(&one.source), unsystem(one.problem.as_deref().unwrap_or("-"))).unwrap(); }
+        let recorded: Vec<RecordedMod> = parts[4].split(',').filter(|text| !text.is_empty()).map(|text| { let (id, name) = text.split_once('=').unwrap(); RecordedMod { id: id.into(), name: name.into() } }).collect();
+        for pick in parts[3].split(';') {
+            let selected: Vec<Choice> = pick.split(',').filter(|id| !id.is_empty()).map(|id| Choice { id: id.into(), name: format!("name of {id}") }).collect();
+            writeln!(out, "pick {pick}").unwrap();
+            let show = |out: &mut String, plan: &visual::Plan| { writeln!(out, "order {:?}", plan.order.iter().map(|choice| (&choice.id, &choice.name)).collect::<Vec<_>>()).unwrap(); for warning in &plan.warnings { writeln!(out, "warning {} | {}", unsystem(warning), unsystem(visual::not_shown_reason(warning, "mod/nowhere.mod").unwrap_or("-"))).unwrap(); } };
+            show(&mut out, &visual::plan(&options, &selected, &recorded, &go).unwrap());
+            show(&mut out, &visual::apply(&mut stack, &options, &selected, &recorded, &go).unwrap());
+            writeln!(out, "shows {} {} {:?}", stack.shows_visual_mods(), stack.presentation().shows_visual_mods(), stack.presentation().visual_mod_names()).unwrap();
+            answers(&mut out, stack.presentation(), work, 1);
+            if let Some(defines) = stack.presentation_defines() { answers(&mut out, defines, work, 1); }
+            let below = stack.presentation().without_overlays();
+            writeln!(out, "below {}", below.is_some()).unwrap();
+            for name in ["interface/main.gui", "gfx/flags/GER.tga"] { writeln!(out, "artwork {name} {} {}", refused(stack.artwork(name, |layers| layers.read(name)), |bytes| sha(&bytes)[..16].into()), stack.presentation().supplied_by_visual_mod(name)).unwrap(); }
+            let failing = stack.artwork("a picture", |layers| if layers.shows_visual_mods() { Err(std::io::Error::other("broken in the mod")) } else { layers.read("interface/main.gui") });
+            writeln!(out, "failing {}", refused(failing, |bytes| sha(&bytes)[..16].into())).unwrap();
+        }
     }
     out
 }
@@ -451,6 +589,9 @@ fn main() {
         "cut-packs" => return cut_packs(&args[2..], Path::new(&args[1])),
         "mounts" => mounts(&args[1]),
         "packs" => packs(&args[1]),
+        "recorded" => recorded(&args[1]),
+        "defines" => defines(&args[1]),
+        "visual" => visual(&args[1]),
         other => panic!("no comparison called {other}"),
     };
     fs::write(&args[2], text).unwrap();

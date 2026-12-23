@@ -1,11 +1,13 @@
 namespace parity_x6
 
-/// See `compare_x86` and `compare_lua` for the arguments.
+/// See `compare_x86`, `compare_facts` and `compare_lua` for the arguments.
 pub fn main() -> u8 {
     provide { std.sys.Host, lua.Native } {
         let args = std.os.args()
         let text = if args[0] == "lua" {
             compare_lua(args) catch { std.sys.IoError { .. } | std.Malformed { .. } => return 2 }
+        } else if args[0] == "facts" {
+            compare_facts()
         } else {
             compare_x86(args) catch { std.sys.IoError { .. } => return 2 }
         }

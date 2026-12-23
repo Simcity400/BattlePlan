@@ -62,7 +62,8 @@ put(mods / "whole/descriptor.mod", 'name="Whole"\n')
 put(mods / "replacing/events/y.txt", "y")
 put(mods / "replacing/common/ideas/only.txt", "only")
 put(mods / "none/readme.txt", "nothing that counts")
-archive(mods / "stored.zip", [("common/ideas/stored.txt", "stored"), ("events/X.txt", "X of the archive"), ("interface/s.gui", "s")])
+archive(mods / "stored.zip", [("common/ideas/stored.txt", "stored"), ("events/z.txt", "z of the archive"), ("interface/s.gui", "s")])
+archive(mods / "clash.zip", [("events/X.txt", "X of the archive")])
 archive(mods / "packed.zip", [("common/packed.txt", "packed " * 9000), ("history/states/1-One.txt", "one of the archive")], compression=zipfile.ZIP_DEFLATED)
 whole = (mods / "packed.zip").read_bytes()
 put(mods / "cut.zip", whole[: len(whole) // 2])
@@ -110,19 +111,89 @@ descriptor(broken, "bytes.mod", "Bytes", "")
 put(broken / "mod/bytes.mod", b'name="B\xffytes"\npath="' + path_of("none").encode() + b'"\n')
 put(broken / "common/loose.txt", "the player's own")
 
+clash = user("clash", ["mod/clash.mod"])
+descriptor(clash, "clash.mod", "Clash", f'archive="{path_of("clash.zip")}"\n')
+
 ordered = user("ordered", [f"mod/{name}.mod" for name in ("a", "b", "c", "d", "e", "f", "g")])
 for name, needs in {"a": '"C"', "b": "", "c": '"D"', "d": "", "e": '"F" "Unknown"', "f": '"E"', "g": '"A" "B"'}.items():
     put(mods / f"order_{name}/common/ideas/{name}.txt", name)
     put(mods / f"order_{name}/common/shared.txt", name)
     descriptor(ordered, f"{name}.mod", name.upper(), f'path="{path_of("order_" + name)}"\n' + (f"dependencies={{ {needs} }}\n" if needs else ""))
-list_text = "".join(f"{which}\t{folder}\t{'7' if which == game else '1'}\n" for which, folder in ((game, work / "vanilla"), (game, campaign), (small, work / "vanilla"), (small, broken), (small, ordered)))
+list_text = "".join(f"{which}\t{folder}\t{'7' if which == game else '1'}\n" for which, folder in ((game, work / "vanilla"), (game, campaign), (small, work / "vanilla"), (small, broken), (small, clash), (small, ordered)))
 (work.parent / "stacks.list").write_text(list_text.replace("\\", "/"), encoding="utf-8")
 requests = [
     "common/ideas/a.txt", "COMMON/Ideas/A.TXT", "common//ideas/a.txt", "/common/ideas/a.txt", "common/ideas/a.txt/", "common\\ideas\\a.txt", "common/./ideas/a.txt", "common/ideas/../ideas/a.txt", "common/ideas/a.txt.", "common/ideas/a.txt ",
     "common/ideas", "common/ideas/", "", ".", "..", "common/ideas/none.txt", "common/ideas/B.txt", "common/ideas/b.txt", "common/ideas/readme.md", "common/ideas/deep/c.txt", "common/ideas/new.txt", "common/ideas/only.txt",
-    "common/ideas/stored.txt", "common/Ideas/Stored.txt", "events/x.txt", "events/X.txt", "events/y.txt", "interface/main.gui", "Interface/main.gui", "interface/core.gfx", "interface/tweaker.gui", "INTERFACE/Tweaker.gui", "gfx/flags/GER.tga", "gfx/flags/ger.tga",
+    "common/ideas/stored.txt", "common/Ideas/Stored.txt", "events/x.txt", "events/X.txt", "events/y.txt", "events/z.txt", "interface/main.gui", "Interface/main.gui", "interface/core.gfx", "interface/tweaker.gui", "INTERFACE/Tweaker.gui", "gfx/flags/GER.tga", "gfx/flags/ger.tga",
     "gfx/units/tank.dds", "GFX/units/Tank.dds", "gfx/units/tank.asset", "gfx/loadingscreens/load_1.dds", "sound/s.asset", "sound/deep/t.asset", "music/m.asset", "launcher.txt", "hoi4.exe", "common/three.txt", "common/Three.txt", "gfx/interface/three.dds",
     "notes/readme.txt", "empty", "empty/", "common/packed.txt", "history/states/1-One.txt", "common/off.txt", "common/relative.txt", "common/loose.txt", "common/shared.txt", "common/ideas/ten.txt", "interface/ten.gfx", "map/terrain/colormap.dds", "map/default.map",
     "map/provinces.bmp", "common/defines/00_defines.lua", "gfx/flags/ENG.tga", "gfx/flags/medium/GER.tga", "common/ideas/a.txt:stream", "common/ideas/a.txt$word", "common/ideas/stored.txt$word", "C:/x", "common/ideas/ä.txt",
 ]
 (work.parent / "requests.list").write_text("".join(x + "\n" for x in requests), encoding="utf-8", newline="\n")
+
+# A recorded stack: pack, game folder, user folder, what differs, and every how manyth file is read.
+packs = work.parent
+rows = [("pack-0.bin", game, campaign, "exact", 5), ("pack-0.bin", "", "", "exact", 40), ("pack-0.bin", small, work / "vanilla", "unproven", 40), ("pack-0.bin", small, broken, "order", 40), ("pack-1.bin", game, "L:/battleplan-blood/stacks/uk", "exact", 9),
+        ("pack-1.bin", small, broken, "exact", 1), ("pack-1.bin", "", "", "none", 9)]
+rows += [(f"pack-made-{at}.bin", folder, who, how, 1) for at in range(50) for folder, who, how in [(small, ordered, ["exact", "build", "none", "dlc", "mods", "absent", "unproven", "order", "short"][at % 9])]]
+(packs / "recorded.list").write_text("".join("\t".join(str(x).replace("\\", "/") for x in (packs / name, *rest)) + "\n" for name, *rest in rows), encoding="utf-8", newline="\n")
+
+# Define scripts: the game's, the mod's, and made ones with every kind of value a define can and can't have.
+import re
+
+scripts = work / "defines"
+put(scripts / "odd.lua", """NDefines = { NGame = { WHOLE = 7, PART = 1.5, YES = true, TEXT = "a\\nb", LIST = { 1, 2, 3.25 }, LISTS = { { 1, 2 }, { 3 } }, WORDS = { "x", "y" }, MIXED = { 1, "x" }, HUGE = 1e300, NAN = 0/0, LOW = -9223372036854775808, F = print, BYTES = "\\255", KEYED = { b = 1, a = 2, [10] = 3 } },
+NGraphics = { A = 1, B = "text", ONLY_HERE = 4, LIST = { 5, 6 } }, NInterface = { X = 1 }, NMapMode = 3 }
+setmetatable(NDefines.NGame, { __index = { THROUGH = 11 } })""")
+put(scripts / "changes.lua", """NDefines.NGraphics.A = "now a text"
+NDefines.NGraphics.NEW = 9
+NDefines.NGraphics.ONLY_HERE = nil
+NDefines.NGraphics[2] = 5
+NDefines.NInterface = nil
+NDefines.NMapIcons = { NEW = { 1, 2 } }
+NDefines.NGame.PART = NDefines.NGame.PART * 2""")
+put(scripts / "broken.lua", "NDefines = { NGame = { A = 1 }")
+put(scripts / "fails.lua", "NDefines.NNothing.X = 1")
+put(scripts / "endless.lua", "NDefines = {} while true do end")
+put(scripts / "hides.lua", "NDefines = {} pcall(function() while true do end end)")
+put(scripts / "none.lua", "x = 1")
+put(scripts / "function.lua", "NDefines = { NGraphics = { F = function() end } }")
+put(scripts / "graphics.lua", "NDefines.NGraphics.F = 1")
+vanilla = sorted((game / "common/defines").glob("*.lua"))
+of_mod = sorted((mod / "common/defines").glob("*.lua"))
+groups = [vanilla, vanilla + of_mod, [scripts / "odd.lua"], [scripts / "odd.lua", scripts / "changes.lua"], *([scripts / f"{name}.lua"] for name in ("broken", "fails", "endless", "hides", "none", "function"))]
+(packs / "defines.list").write_text("".join("\t".join(str(x).replace("\\", "/") for x in group) + "\n" for group in groups), encoding="utf-8", newline="\n")
+names = []
+for path in [*vanilla, *of_mod, *scripts.glob("*.lua")]:
+    section = "NGame"
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if found := re.match(r"\s*(N[A-Za-z]+)\s*=\s*\{", line): section = found.group(1)
+        names += [(section, name) for name in re.findall(r"\b([A-Z][A-Z0-9_]+)\s*=", line)]
+        names += re.findall(r"NDefines\.(\w+)\.(\w+)", line)
+names += [("NGame", "THROUGH"), ("NGraphics", "B"), ("NGraphics", "2"), ("NNothing", "X"), ("NInterface", "X"), ("NMapIcons", "NEW"), ("NMapMode", "X")]
+(packs / "defines.list.names").write_text("".join(f"{a}\t{b}\n" for a, b in dict.fromkeys(names)), encoding="utf-8", newline="\n")
+
+# Visual mods: a stack, the user folder whose mods are offered, the selections, and the recorded mods by id and name.
+put(mods / "look/interface/main.gui", "gui of the look")
+put(mods / "look/gfx/flags/ger.tga", "flag of the look")
+put(mods / "look/gfx/units/tank.dds", "tank of the look")
+put(mods / "look/common/ideas/a.txt", "a visual mod shows no ideas")
+put(mods / "look/common/defines/look.lua", "NDefines.NGraphics.X = 1")
+put(mods / "look/events/x.txt", "nor events")
+put(mods / "map/map/provinces.bmp", "another map")
+put(mods / "map/gfx/flags/ENG.tga", "flag of the map mod")
+put(small / "map/provinces.bmp", "the map")
+archive(mods / "look.zip", [("interface/main.gui", "gui of the archive"), ("Interface/Tweaker.gui", "tweaker of the archive"), ("gfx/flags/GER.tga", "flag of the archive"), ("map/provinces.bmp", "the map")])
+looks = user("looks")
+descriptor(looks, "look.mod", "Look", f'path="{path_of("look")}"\n')
+descriptor(looks, "zip.mod", "Zip", f'archive="{path_of("look.zip")}"\nreplace_path="gfx/flags"\nreplace_path="common/ideas"\ndependencies={{ "Look" }}\n')
+descriptor(looks, "map.mod", "Map", f'path="{path_of("map")}"\n')
+descriptor(looks, "twin.mod", "Look", f'path="{path_of("whole")}"\n')
+descriptor(looks, "same.mod", "Same folder", f'path="{path_of("look")}"\n')
+descriptor(looks, "loop.mod", "Loop", f'path="{path_of("none")}"\ndependencies={{ "Loop" }}\n')
+descriptor(looks, "nowhere.mod", "Nowhere", f'path="{path_of("nowhere")}"\n')
+descriptor(looks, "bad.mod", "Bad", "tags={ ")
+descriptor(looks, "empty.mod", None, f'path="{path_of("replacing")}"\n')
+looked = ["mod/look.mod", "mod/zip.mod", "mod/zip.mod,mod/look.mod", "mod/look.mod,mod/zip.mod,mod/map.mod,mod/gone.mod,mod/nowhere.mod,mod/bad.mod,mod/loop.mod,mod/same.mod", "mod/look.mod,mod/twin.mod", "mod/empty.mod", ""]
+rows = [(small, work / "vanilla", looks, ";".join(looked), ""), (small, ordered, looks, ";".join(looked[:4]), "9=Look,zip.mod=Zip"), (small, ordered, ordered, "mod/a.mod;mod/b.mod,mod/g.mod", ""), (small, work / "vanilla", broken, "mod/whole.mod,mod/replacing.mod,mod/stored.mod,mod/cut.mod,mod/twice.mod,mod/locked.mod", "")]
+(packs / "visual.list").write_text("".join("\t".join(str(x).replace("\\", "/") for x in row) + "\n" for row in rows), encoding="utf-8", newline="\n")

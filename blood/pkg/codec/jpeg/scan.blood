@@ -1,0 +1,579 @@
+namespace codec.jpeg
+
+/// Bytes of the arithmetic decoder's states: 64 for each of 16 tables of means, then 256 for each of 16 of the others.
+const STATS: u64 = 16 * 64 + 16 * 256
+priv const DC_STATS: u64 = 64
+priv const AC_STATS: u64 = 1024
+
+/// jaricom.c: how likely the less likely bit is, and the next states.
+priv const ARITAB: [u32; 114] = [
+    0x5A1D0181, 0x2586020E, 0x11140310, 0x080B0412, 0x03D80514, 0x01DA0617, 0x00E50719, 0x006F081C,
+    0x0036091E, 0x001A0A21, 0x000D0B23, 0x00060C09, 0x00030D0A, 0x00010D0C, 0x5A7F0F8F, 0x3F251024,
+    0x2CF21126, 0x207C1227, 0x17B91328, 0x1182142A, 0x0CEF152B, 0x09A1162D, 0x072F172E, 0x055C1830,
+    0x04061931, 0x03031A33, 0x02401B34, 0x01B11C36, 0x01441D38, 0x00F51E39, 0x00B71F3B, 0x008A203C,
+    0x0068213E, 0x004E223F, 0x003B2320, 0x002C0921, 0x5AE125A5, 0x484C2640, 0x3A0D2741, 0x2EF12843,
+    0x261F2944, 0x1F332A45, 0x19A82B46, 0x15182C48, 0x11772D49, 0x0E742E4A, 0x0BFB2F4B, 0x09F8304D,
+    0x0861314E, 0x0706324F, 0x05CD3330, 0x04DE3432, 0x040F3532, 0x03633633, 0x02D43734, 0x025C3835,
+    0x01F83936, 0x01A43A37, 0x01603B38, 0x01253C39, 0x00F63D3A, 0x00CB3E3B, 0x00AB3F3D, 0x008F203D,
+    0x5B1241C1, 0x4D044250, 0x412C4351, 0x37D84452, 0x2FE84553, 0x293C4654, 0x23794756, 0x1EDF4857,
+    0x1AA94957, 0x174E4A48, 0x14244B48, 0x119C4C4A, 0x0F6B4D4A, 0x0D514E4B, 0x0BB64F4D, 0x0A40304D,
+    0x583251D0, 0x4D1C5258, 0x438E5359, 0x3BDD545A, 0x34EE555B, 0x2EAE565C, 0x299A575D, 0x25164756,
+    0x557059D8, 0x4CA95A5F, 0x44D95B60, 0x3E225C61, 0x38245D63, 0x32B45E63, 0x2E17565D, 0x56A860DF,
+    0x4F466165, 0x47E56266, 0x41CF6367, 0x3C3D6468, 0x375E5D63, 0x52316669, 0x4C0F676A, 0x4639686B,
+    0x415E6367, 0x56276AE9, 0x50E76B6C, 0x4B85676D, 0x55976D6E, 0x504F6B6F, 0x5A106FEE, 0x55226D70,
+    0x59EB6FF0, 0x5A1D7171,
+]
+
+/// A Huffman table ready to decode with.
+priv struct Codes { most: [i32; 18], offsets: [i32; 17], look_size: [u8; 256], look_value: [u8; 256], values: [u8; 256] }
+
+priv fn undefined(number: u64) -> codec.Refused { refused("Huffman table 0x${hex(number, 2)} was not defined") }
+
+priv fn codes_of(defined: Option<HuffmanSizes>, for_means: bool, number: u64) -> Codes fails { codec.Refused } {
+    let .Some(table) = defined else { fail undefined(number) }
+    let bogus = "Bogus Huffman table definition"
+    let codes = Codes { most: [0; 18], offsets: [0; 17], look_size: [0; 256], look_value: [0; 256], values: table.values }
+    let place: u64 = 0
+    let next: u32 = 0
+    let begun = false
+    for size in 1..17u64 {
+        let count = table.counts[size].to_u64()
+        if place + count > 256 { fail refused(bogus) }
+        if begun { next <<= 1 }
+        codes.offsets[size] = place.to_i32() - next.to_i32()
+        if count > 0 { begun = true }
+        for _ in 0..count {
+            if size <= 8 {
+                let first = (next << (8 - size).to_u32()).to_u64()
+                for look in first..std.num.min(first + (1u64 << (8 - size)), 256) {
+                    codes.look_size[look] = size.to_u8()
+                    codes.look_value[look] = table.values[place]
+                }
+            }
+            next += 1
+            place += 1
+        }
+        if next.to_i64() >= 1i64 << size.to_i64() && count > 0 { fail refused(bogus) }
+        codes.most[size] = if count > 0 { next.to_i32() - 1 } else { -1 }
+    }
+    codes.most[17] = 0xfffff
+    if for_means { for i in 0..place { if table.values[i] > 15 { fail refused(bogus) } } }
+    codes
+}
+
+fn Jpeg.start_scan(mut j: Jpeg) fails { codec.Refused } {
+    if j.scan.len() == 1 {
+        let only = j.scan[0]
+        j.components[only].group_width = 1
+        j.components[only].group_height = 1
+    } else {
+        let blocks: u64 = 0
+        for index in j.scan {
+            j.components[index].group_width = j.components[index].h
+            j.components[index].group_height = j.components[index].v
+            blocks += j.components[index].h * j.components[index].v
+        }
+        if blocks > 10 { fail refused("Sampling factors too large for interleaved scan") }
+    }
+    for index in j.scan {
+        if j.components[index].has_quant { continue }
+        let number = j.components[index].quant_number
+        if number >= 4 { fail refused("Quantization table 0x${hex(number, 2)} was not defined") }
+        let .Some(table) = j.quant_tables[number] else { fail refused("Quantization table 0x${hex(number, 2)} was not defined") }
+        j.components[index].quant = table
+        j.components[index].has_quant = true
+    }
+    if j.progressive {
+        let range = if j.ss == 0 { j.se == 0 } else { j.se >= j.ss && j.se <= j.last_coefficient && j.scan.len() == 1 }
+        if !range || (j.ah != 0 && j.ah - 1 != j.al) || j.al > 13 { fail j.bad_progression() }
+        for index in j.scan {
+            for k in j.ss..=j.se { j.known_bits[index * 64 + k.to_u64()] = j.al }
+        }
+    }
+    if j.arith {
+        for index in j.scan {
+            if j.scans_means() && j.components[index].dc_table >= 16 { fail refused("Arithmetic table 0x{:02x} was not defined") }
+            if j.scans_others() && j.components[index].ac_table >= 16 { fail refused("Arithmetic table was not defined") }
+        }
+    }
+    j.reset_decoder()
+    j.insufficient = false
+    j.restarts_to_go = j.restart_interval
+}
+
+/// Whether the scan holds the first bits of the blocks' means.
+priv fn Jpeg.scans_means(j: Jpeg) -> bool { !j.progressive || (j.ss == 0 && j.ah == 0) }
+priv fn Jpeg.scans_others(j: Jpeg) -> bool { if j.progressive { j.ss != 0 } else { j.last_coefficient != 0 } }
+
+priv fn Jpeg.reset_decoder(mut j: Jpeg) {
+    j.last_dc = [0; 4]
+    if j.arith {
+        for index in j.scan {
+            if j.scans_means() {
+                let from = j.components[index].dc_table * DC_STATS
+                for i in from..from + 64 { j.stats[i] = 0 }
+            }
+            if j.scans_others() {
+                let from = AC_STATS + j.components[index].ac_table * 256
+                for i in from..from + 256 { j.stats[i] = 0 }
+            }
+        }
+        j.dc_context = [0; 4]
+        j.c = 0
+        j.a = 0
+        j.ct = -16
+    } else {
+        j.eobrun = 0
+        j.held = 0
+        j.bits_left = 0
+    }
+}
+
+priv fn Jpeg.restart(mut j: Jpeg, data: [u8]) {
+    j.read_restart(data)
+    j.reset_decoder()
+    if !j.arith && j.unread_marker == 0 { j.insufficient = false }
+    j.restarts_to_go = j.restart_interval
+}
+
+/// A block of the group at hand: the number of its component in the scan, and where its coefficients begin.
+@derive(Copy)
+priv struct Block { of: u64, component: u64, at: u64 }
+
+fn Jpeg.decode_scan(mut j: Jpeg, data: [u8]) fails { codec.Refused } {
+    let means: Vec<Option<Codes>> = [.None, .None, .None, .None]
+    let others: Vec<Option<Codes>> = [.None, .None, .None, .None]
+    if !j.arith {
+        for index in j.scan {
+            if j.scans_means() {
+                let number = j.components[index].dc_table
+                if number >= 4 { fail undefined(number) }
+                means[number] = .Some(codes_of(j.dc_tables[number], true, number)?)
+            }
+            if j.scans_others() {
+                let number = j.components[index].ac_table
+                if number >= 4 { fail undefined(number) }
+                others[number] = .Some(codes_of(j.ac_tables[number], false, number)?)
+            }
+        }
+    }
+    let rows = (j.height + j.max_v * j.block_size - 1) / (j.max_v * j.block_size)
+    let columns = (j.width + j.max_h * j.block_size - 1) / (j.max_h * j.block_size)
+    if j.scan.len() == 1 {
+        rows = j.components[j.scan[0]].height_in_blocks
+        columns = j.components[j.scan[0]].width_in_blocks
+    }
+    let blocks: Vec<Block> = []
+    for row in 0..rows {
+        for column in 0..columns {
+            blocks.clear()
+            for of in 0..j.scan.len() {
+                let component = j.scan[of]
+                let c = j.components[component]
+                for y in 0..c.group_height {
+                    for x in 0..c.group_width { blocks.push(Block { of, component, at: ((row * c.group_height + y) * c.stride + column * c.group_width + x) * 64 }) }
+                }
+            }
+            if j.arith { j.decode_arith(data, blocks) } else { j.decode_huffman(data, blocks, means, others) }
+        }
+    }
+    if !j.arith { j.bits_left = 0 }
+}
+
+@inline
+priv fn Jpeg.put(mut j: Jpeg, block: Block, k: u64, value: i32) { j.components[block.component].coefficients[block.at + j.order[k].to_u64()] = value.to_i16() }
+@inline
+priv fn Jpeg.at(j: Jpeg, block: Block, k: u64) -> i32 { j.components[block.component].coefficients[block.at + j.order[k].to_u64()].to_i32() }
+
+priv fn Jpeg.fill(mut j: Jpeg, data: [u8], wanted: i32) {
+    if j.unread_marker == 0 {
+        while j.bits_left < 25 {
+            let c = j.byte(data)
+            if c == 0xff {
+                while c == 0xff { c = j.byte(data) }
+                if c != 0 {
+                    j.unread_marker = c
+                    break
+                }
+                c = 0xff
+            }
+            j.held = j.held << 8 | c.to_u32()
+            j.bits_left += 8
+        }
+        if j.unread_marker == 0 { return }
+    }
+    // The data has ended: zeros take the place of what is missing.
+    if wanted > j.bits_left {
+        j.insufficient = true
+        j.held <<= (25 - j.bits_left).to_u32()
+        j.bits_left = 25
+    }
+}
+
+@inline
+priv fn Jpeg.bits(mut j: Jpeg, data: [u8], count: i32) -> i32 {
+    if j.bits_left < count { j.fill(data, count) }
+    j.bits_left -= count
+    (j.held >> j.bits_left.to_u32() & ((1u32 << count.to_u32()) - 1)).to_i32()
+}
+
+/// A number of `size` bits, in which those below the middle stand for negative ones.
+@inline
+priv fn Jpeg.signed(mut j: Jpeg, data: [u8], size: i32) -> i32 {
+    let x = j.bits(data, size)
+    if x < 1i32 << (size - 1) { x - (1i32 << size) + 1 } else { x }
+}
+
+priv fn Jpeg.symbol(mut j: Jpeg, data: [u8], codes: Codes) -> i32 {
+    let size: u64 = 9
+    if j.bits_left < 8 {
+        j.fill(data, 0)
+        if j.bits_left < 8 { size = 1 }
+    }
+    if size == 9 {
+        let look = (j.held >> (j.bits_left - 8).to_u32() & 0xff).to_u64()
+        if codes.look_size[look] != 0 {
+            j.bits_left -= codes.look_size[look].to_i32()
+            return codes.look_value[look].to_i32()
+        }
+    }
+    let code = j.bits(data, size.to_i32())
+    while code > codes.most[size] {
+        code = code << 1 | j.bits(data, 1)
+        size += 1
+    }
+    if size > 16 { return 0 }
+    codes.values[((code + codes.offsets[size]) & 0xff).to_u64()].to_i32()
+}
+
+priv fn Jpeg.decode_huffman(mut j: Jpeg, data: [u8], blocks: [Block], means: [Option<Codes>], others: [Option<Codes>]) {
+    if j.restart_interval != 0 && j.restarts_to_go == 0 { j.restart(data) }
+    if j.progressive && j.ah != 0 && j.ss == 0 {
+        for block in blocks {
+            if j.bits(data, 1) != 0 {
+                let value = j.at(block, 0) | 1i32 << j.al
+                j.put(block, 0, value)
+            }
+        }
+    } else if !j.insufficient {
+        if !j.progressive || j.ss == 0 {
+            for block in blocks { j.decode_first(data, block, means, others) }
+        } else if j.ah == 0 {
+            j.decode_others(data, blocks[0], others)
+        } else {
+            j.refine_others(data, blocks[0], others)
+        }
+    }
+    j.restarts_to_go = j.restarts_to_go.wrapping_sub(1)
+}
+
+/// The mean of a block and, when the file isn't progressive, all of the others.
+priv fn Jpeg.decode_first(mut j: Jpeg, data: [u8], block: Block, means: [Option<Codes>], others: [Option<Codes>]) {
+    let c = j.components[block.component]
+    let dc_table = c.dc_table
+    let ac_table = c.ac_table
+    let .Some(codes) = means[dc_table] else { return }
+    let size = j.symbol(data, codes)
+    if size != 0 {
+        let step = j.signed(data, size)
+        j.last_dc[block.of] = j.last_dc[block.of].wrapping_add(step)
+    }
+    let value = j.last_dc[block.of]
+    if j.progressive {
+        j.put(block, 0, value << j.al)
+        return
+    }
+    j.put(block, 0, value)
+    if j.last_coefficient == 0 { return }
+    let .Some(codes) = others[ac_table] else { return }
+    let k: u64 = 1
+    while k <= j.last_coefficient.to_u64() {
+        let symbol = j.symbol(data, codes)
+        if symbol & 15 != 0 {
+            k += (symbol >> 4).to_u64()
+            let value = j.signed(data, symbol & 15)
+            j.put(block, k, value)
+        } else {
+            if symbol >> 4 != 15 { break }
+            k += 15
+        }
+        k += 1
+    }
+}
+
+priv fn Jpeg.decode_others(mut j: Jpeg, data: [u8], block: Block, others: [Option<Codes>]) {
+    if j.eobrun > 0 {
+        j.eobrun -= 1
+        return
+    }
+    let .Some(codes) = others[j.components[block.component].ac_table] else { return }
+    let k = j.ss.to_u64()
+    while k <= j.se.to_u64() {
+        let symbol = j.symbol(data, codes)
+        let run = symbol >> 4
+        if symbol & 15 != 0 {
+            k += run.to_u64()
+            let value = j.signed(data, symbol & 15)
+            j.put(block, k, value << j.al)
+        } else {
+            if run != 15 {
+                if run != 0 { j.eobrun = (1u32 << run.to_u32()) + j.bits(data, run).to_u32() - 1 }
+                break
+            }
+            k += 15
+        }
+        k += 1
+    }
+}
+
+/// One more bit for a coefficient that isn't zero.
+priv fn Jpeg.refine(mut j: Jpeg, data: [u8], block: Block, k: u64) {
+    let value = j.at(block, k)
+    let bit = 1i32 << j.al
+    if j.bits(data, 1) != 0 && value & bit == 0 { j.put(block, k, if value >= 0 { value + bit } else { value - bit }) }
+}
+
+priv fn Jpeg.refine_others(mut j: Jpeg, data: [u8], block: Block, others: [Option<Codes>]) {
+    let .Some(codes) = others[j.components[block.component].ac_table] else { return }
+    let bit = 1i32 << j.al
+    let last = j.se.to_u64()
+    let k = j.ss.to_u64()
+    let eobrun = j.eobrun
+    while eobrun == 0 {
+        let symbol = j.symbol(data, codes)
+        let run = symbol >> 4
+        let value: i32 = 0
+        if symbol & 15 != 0 {
+            value = if j.bits(data, 1) != 0 { bit } else { 0 - bit }
+        } else if run != 15 {
+            eobrun = 1u32 << run.to_u32()
+            if run != 0 { eobrun = eobrun + j.bits(data, run).to_u32() }
+            break
+        }
+        loop {
+            if j.at(block, k) != 0 {
+                j.refine(data, block, k)
+            } else {
+                run -= 1
+                if run < 0 { break }
+            }
+            k += 1
+            if k > last { break }
+        }
+        if value != 0 { j.put(block, k, value) }
+        k += 1
+        if k > last { break }
+    }
+    if eobrun != 0 {
+        while k <= last {
+            if j.at(block, k) != 0 { j.refine(data, block, k) }
+            k += 1
+        }
+        eobrun -= 1
+    }
+    j.eobrun = eobrun
+}
+
+/// One bit from the arithmetic decoder, with the state at `place`.
+@overflow(wrap)
+priv fn Jpeg.arith_bit(mut j: Jpeg, data: [u8], place: u64) -> i32 {
+    while j.a < 0x8000 {
+        j.ct -= 1
+        if j.ct < 0 {
+            let next: i32 = 0
+            if j.unread_marker == 0 {
+                next = j.byte(data).to_i32()
+                if next == 0xff {
+                    while next == 0xff { next = j.byte(data).to_i32() }
+                    if next == 0 {
+                        next = 0xff
+                    } else {
+                        j.unread_marker = next.to_u8()
+                        next = 0
+                    }
+                }
+            }
+            j.c = j.c << 8 | next
+            j.ct += 8
+            if j.ct < 0 {
+                j.ct += 1
+                if j.ct == 0 { j.a = 0x8000 }
+            }
+        }
+        j.a <<= 1
+    }
+    let state = if place == STATS { 113u8 } else { j.stats[place] }
+    let entry = ARITAB[(state & 0x7f).to_u64()]
+    let after_less = (entry & 0xff).to_u8()
+    let after_more = (entry >> 8 & 0xff).to_u8()
+    let less = (entry >> 16).to_i32()
+    let bit = (state >> 7).to_i32()
+    j.a -= less
+    // C shifts by the lowest five bits of a count, and the count may be negative.
+    let limit = j.a << (j.ct & 31)
+    let next = state
+    if j.c >= limit {
+        j.c -= limit
+        if j.a < less {
+            next = state & 0x80 ^ after_more
+        } else {
+            next = state & 0x80 ^ after_less
+            bit ^= 1
+        }
+        j.a = less
+    } else if j.a < 0x8000 {
+        if j.a < less {
+            next = state & 0x80 ^ after_less
+            bit ^= 1
+        } else {
+            next = state & 0x80 ^ after_more
+        }
+    }
+    if place != STATS { j.stats[place] = next }
+    bit
+}
+
+/// How far a mean lies from the one before, or none when the data is broken.
+priv fn Jpeg.arith_mean(mut j: Jpeg, data: [u8], of: u64, table: u64) -> Option<i32> {
+    let stats = table * DC_STATS
+    let context = j.dc_context[of]
+    if j.arith_bit(data, stats + context) == 0 {
+        j.dc_context[of] = 0
+        return .Some(0)
+    }
+    let sign = j.arith_bit(data, stats + context + 1)
+    let st = context + 2 + sign.to_u64()
+    let m = j.arith_bit(data, stats + st)
+    if m != 0 {
+        st = 20
+        while j.arith_bit(data, stats + st) != 0 {
+            m <<= 1
+            if m == 0x8000 {
+                j.ct = -1
+                return .None
+            }
+            st += 1
+        }
+    }
+    let side: u64 = if sign != 0 { 4 } else { 0 }
+    j.dc_context[of] = if m < (1i32 << j.arith_dc_l[table].to_i32()) >> 1 { 0 } else if m > (1i32 << j.arith_dc_u[table].to_i32()) >> 1 { 12 + side } else { 4 + side }
+    .Some(j.arith_rest(data, m, stats + st + 14, sign))
+}
+
+/// The lower bits of a number whose highest is `m`, and its sign.
+priv fn Jpeg.arith_rest(mut j: Jpeg, data: [u8], highest: i32, place: u64, sign: i32) -> i32 {
+    let v = highest
+    let m = highest >> 1
+    while m != 0 {
+        if j.arith_bit(data, place) != 0 { v |= m }
+        m >>= 1
+    }
+    if sign != 0 { -1 - v } else { v + 1 }
+}
+
+priv fn Jpeg.arith_other(mut j: Jpeg, data: [u8], table: u64, k: i32, from: u64) -> Option<i32> {
+    let stats = AC_STATS + table * 256
+    let sign = j.arith_bit(data, STATS)
+    let st = from + 2
+    let m = j.arith_bit(data, stats + st)
+    if m != 0 && j.arith_bit(data, stats + st) != 0 {
+        m <<= 1
+        st = if k <= j.arith_ac_k[table].to_i32() { 189 } else { 217 }
+        while j.arith_bit(data, stats + st) != 0 {
+            m <<= 1
+            if m == 0x8000 {
+                j.ct = -1
+                return .None
+            }
+            st += 1
+        }
+    }
+    .Some(j.arith_rest(data, m, stats + st + 14, sign))
+}
+
+priv fn Jpeg.decode_arith(mut j: Jpeg, data: [u8], blocks: [Block]) {
+    if j.restart_interval != 0 {
+        if j.restarts_to_go == 0 { j.restart(data) }
+        j.restarts_to_go = j.restarts_to_go.wrapping_sub(1)
+    }
+    if j.progressive && j.ah != 0 && j.ss == 0 {
+        for block in blocks {
+            if j.arith_bit(data, STATS) != 0 {
+                let value = j.at(block, 0) | 1i32 << j.al
+                j.put(block, 0, value)
+            }
+        }
+        return
+    }
+    if j.ct == -1 { return }
+    if j.progressive && j.ss != 0 {
+        if j.ah == 0 { let _ = j.arith_others(data, blocks[0], j.ss, j.se, j.al) } else { j.arith_refine(data, blocks[0]) }
+        return
+    }
+    for block in blocks {
+        let table = j.components[block.component].dc_table
+        let .Some(step) = j.arith_mean(data, block.of, table) else { return }
+        j.last_dc[block.of] = j.last_dc[block.of].wrapping_add(step)
+        let value = j.last_dc[block.of] << (if j.progressive { j.al } else { 0 })
+        j.put(block, 0, value)
+        if !j.progressive && j.last_coefficient != 0 {
+            let last = j.last_coefficient
+            if !j.arith_others(data, block, 1, last, 0) { return }
+        }
+    }
+}
+
+/// The coefficients from `first` to `last`. False when the data is broken.
+priv fn Jpeg.arith_others(mut j: Jpeg, data: [u8], block: Block, first: i32, last: i32, shift: i32) -> bool {
+    let table = j.components[block.component].ac_table
+    let stats = AC_STATS + table * 256
+    let k = first - 1
+    while k < last {
+        let st = 3 * k.to_u64()
+        if j.arith_bit(data, stats + st) != 0 { return true }
+        loop {
+            k += 1
+            if j.arith_bit(data, stats + st + 1) != 0 { break }
+            st += 3
+            if k >= last {
+                j.ct = -1
+                return false
+            }
+        }
+        let .Some(value) = j.arith_other(data, table, k, st) else { return false }
+        j.put(block, k.to_u64(), value << shift)
+    }
+    true
+}
+
+priv fn Jpeg.arith_refine(mut j: Jpeg, data: [u8], block: Block) {
+    let table = j.components[block.component].ac_table
+    let stats = AC_STATS + table * 256
+    let bit = 1i32 << j.al
+    let known = j.se
+    while known > 0 && j.at(block, known.to_u64()) == 0 { known -= 1 }
+    let k = j.ss - 1
+    loop {
+        let st = 3 * k.to_u64()
+        if k >= known && j.arith_bit(data, stats + st) != 0 { return }
+        loop {
+            k += 1
+            let value = j.at(block, k.to_u64())
+            if value != 0 {
+                if j.arith_bit(data, stats + st + 2) != 0 { j.put(block, k.to_u64(), if value < 0 { value - bit } else { value + bit }) }
+                break
+            }
+            if j.arith_bit(data, stats + st + 1) != 0 {
+                let negative = j.arith_bit(data, STATS) != 0
+                j.put(block, k.to_u64(), if negative { 0 - bit } else { bit })
+                break
+            }
+            st += 3
+            if k >= j.se {
+                j.ct = -1
+                return
+            }
+        }
+        if k >= j.se { return }
+    }
+}
