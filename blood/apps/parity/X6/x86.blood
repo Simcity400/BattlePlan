@@ -37,6 +37,8 @@ priv fn tell(mut told: Told, i: x86.Instruction) {
     n.push(i.op_count())
     for k in 0u64..5 { n.push(i.op_kind(k).index()) }
     for k in 0u64..5 { n.push(i.op_register(k).index()) }
+    assert i.op0_kind() == i.op_kind(0) && i.op1_kind() == i.op_kind(1)
+    assert i.op0_register() == i.op_register(0) && i.op1_register() == i.op_register(1)
     n.push(i.memory_base().index())
     n.push(i.memory_index().index())
     n.push(i.memory_index_scale())
