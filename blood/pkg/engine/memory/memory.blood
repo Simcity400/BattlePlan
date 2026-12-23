@@ -32,9 +32,14 @@ pub struct Part { pub from: u64, pub length: u64 }
 @derive(Eq)
 pub struct Refused { pub why: str }
 
-/// The end of a table that is captured beside others: how many rows it has, or why it has none.
+/// The end of a table that is captured beside others: all its rows, or why it has none. `Partial` is a table whose
+/// reader left out `unread` objects for a reason, such as an operative whose state makes no sense. The recording says so,
+/// so a reader never turns it into `Rows`.
 @derive(Eq)
-pub enum Outcome { Rows(u64), Unavailable(str) }
+pub enum Outcome { Rows(u64), Partial { rows: u64, unread: u32 }, Unavailable(str) }
+
+/// `rows` rows were read and `unread` objects were left out.
+pub fn Outcome.counted(rows: u64, unread: u32) -> Outcome { if unread == 0 { .Rows(rows) } else { .Partial { rows, unread } } }
 
 /// The rows since `before`, or none of them when the reader failed.
 pub fn Outcome.of<T>(result: Result<(), Refused>, mut rows: Vec<T>, before: u64) -> Outcome {
@@ -46,7 +51,13 @@ pub fn Outcome.of<T>(result: Result<(), Refused>, mut rows: Vec<T>, before: u64)
         }
     }
 }
-pub fn Outcome.count(outcome: Outcome) -> u64 { if outcome is .Rows(count) { count } else { 0 } }
+pub fn Outcome.count(outcome: Outcome) -> u64 {
+    match outcome {
+        .Rows(rows) => rows
+        .Partial { rows, .. } => rows
+        .Unavailable(_) => 0
+    }
+}
 
 /// Addresses above this belong to the system or to nobody. Windows does not say where a fault up there was.
 priv const USER_END: u64 = 1 << 47

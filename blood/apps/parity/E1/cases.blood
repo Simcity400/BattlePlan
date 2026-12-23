@@ -25,7 +25,7 @@ priv fn dump(bytes: [u8]) -> str {
 }
 /// What `{:x?}` writes for an optional number.
 priv fn some(n: Option<u64>) -> str { if n is .Some(v) { "Some(${hex(v)})" } else { "None" } }
-priv fn list(l: Option<engine.memory.List>) -> str { if l is .Some(l) { "${hex(l.data)}+${l.count}" } else { "none" } }
+priv fn list(read: Option<engine.memory.List>) -> str { if read is .Some(l) { "${hex(l.data)}+${l.count}" } else { "none" } }
 
 fn lists(n: [u64], mut out: str) needs { engine.memory.Game } {
     let stride = n[1]
@@ -234,6 +234,7 @@ fn deployments(mut out: str) needs { engine.memory.Game } {
 priv fn ended(outcome: engine.memory.Outcome, rows: str) -> str {
     match outcome {
         .Rows(count) => "$count[$rows] "
+        .Partial { rows: count, unread } => "$count of ${count + unread.to_u64()}[$rows] "
         .Unavailable(why) => "!$why "
     }
 }
