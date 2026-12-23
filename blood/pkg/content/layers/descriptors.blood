@@ -25,13 +25,39 @@ pub fn mod_id_key(id: str) -> str {
 pub fn same_mod_id(a: str, b: str) -> bool { mod_id_key(a) == mod_id_key(b) }
 /// Whether the id is one name and no path.
 pub fn layer_id_is_valid(id: str) -> bool {
-    if std.text.trim(id) == "" || id == "." || id == ".." { return false }
+    if game.text.trim(id) == "" || id == "." || id == ".." { return false }
     for c in id.chars() { if c < 32 || c >= 127 && c < 160 || c == 47 || c == 92 || c == 58 { return false } }
     true
 }
 
-/// Absolute without links, for something that is there. The mark for long paths is left out.
-priv fn canonical(path: str) -> str needs { std.sys.Fs } fails { content.Failure } {
+/// Absolute, without links and in the letters of the disk, for something that is there. The mark for long paths is left out.
+priv fn canonical(path: str) -> str needs { std.sys.Fs } fails { content.Failure } { as_listed(resolved(path)?) }
+/// The same for a path that comes from a listing of such a folder: only a link leads to other letters.
+priv fn canonical_listed(path: str) -> str needs { std.sys.Fs } fails { content.Failure } {
+    let real = resolved(path)?
+    if real == path { real } else { as_listed(real) }
+}
+/// Windows takes a name in any case and in its short form, and `resolve` keeps it as it was given.
+priv fn as_listed(path: str) -> str needs { std.sys.Fs } {
+    if !(std.os.target() is .Windows) { return path.clone() }
+    let parts = path.split("\\")
+    let shared = path.starts_with("\\\\")
+    let own = if shared { "" } else { std.text.ascii_upper_str(parts[0]) }
+    for at in 1..parts.len() {
+        if parts[at] == "" && !shared { continue }
+        let name = parts[at].clone()
+        if !(shared && at < 4) {
+            let entries = std.sys.Fs.list("$own\\") ?? []
+            if !entries.any({ entry => entry.name == name }) && (try stamp_of("$own\\$name")) is .Ok(wanted) {
+                for entry in entries { if (try stamp_of("$own\\${entry.name}")) is .Ok(found) && found.identity == wanted.identity && found.volume == wanted.volume { name = entry.name.clone() } }
+            }
+        }
+        own.push("\\$name")
+    }
+    if parts.len() == 2 && parts[1] == "" { own.push("\\") }
+    own
+}
+priv fn resolved(path: str) -> str needs { std.sys.Fs } fails { content.Failure } {
     let _ = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { kind, .. } => fail system(kind) }
     plain(std.sys.Fs.resolve(path) catch { std.sys.IoError { kind, .. } => fail system(kind) })
 }
@@ -97,7 +123,9 @@ priv fn described(move id: str, path: str, base: str, is_mod: bool) -> Described
     }
     if !is_mod && replaced.len() > 0 { fail content.Failure.invalid("DLC replace_path is not supported by this coverage policy") }
     let layer = new_layer(if is_mod { .Mod } else { .Dlc }, id, source)
-    layer.descriptor_digest = .Some(if is_mod { portable_digest(document, replaced) } else { std.crypto.sha256(bytes) })
+    let read = std.crypto.sha256(bytes)
+    layer.descriptor_digest = .Some(if is_mod { portable_digest(document, replaced) } else { read })
+    layer.descriptor_read = .Some(read)
     layer.descriptor = .Some(path.clone())
     let name = quietly(document, "name")
     if name != "" { layer.display_name = .Some(name) }

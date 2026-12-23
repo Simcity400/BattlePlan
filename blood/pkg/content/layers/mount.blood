@@ -36,9 +36,11 @@ pub struct Layer {
     priv inventory: Inventory
     /// The digest of the descriptor that counts: for a mod only what it says to the game, not where it lies.
     priv descriptor_digest: Option<[u8; 32]>
+    /// The digest of the whole descriptor when it was read.
+    priv descriptor_read: Option<[u8; 32]>
 }
 priv fn new_layer(role: LayerRole, move id: str, move source: LayerSource) -> Layer {
-    Layer { role, id, source, descriptor: .None, replace_paths: [], display_name: .None, art_unmounted: .None, visual_mod_name: .None, unproven: .None, withheld: .None, dlc_name: .None, facts: .Own, pack_at: .None, inventory: empty_inventory(), descriptor_digest: .None }
+    Layer { role, id, source, descriptor: .None, replace_paths: [], display_name: .None, art_unmounted: .None, visual_mod_name: .None, unproven: .None, withheld: .None, dlc_name: .None, facts: .Own, pack_at: .None, inventory: empty_inventory(), descriptor_digest: .None, descriptor_read: .None }
 }
 /// How the layer is called when a person reads it.
 pub fn Layer.name(layer: Layer) -> str { layer.display_name.clone() ?? (layer.visual_mod_name.clone() ?? layer.id.clone()) }
@@ -78,6 +80,8 @@ pub linear struct Mount {
     pub packs: Vec<Pack>
     /// The installed game itself was not compared with the recording's.
     pub base_uncompared: bool
+    /// How much was read to compare or to name the content.
+    pub hashed: HashStats
 }
 pub fn Mount.close(move mount: Mount) -> Notes {
     let Mount { notes, packs, .. } = move mount

@@ -125,6 +125,10 @@ priv fn installed_source(wanted: Wanted, game_dir: str, descriptors: Vec<str>, m
 /// Mounts what a recording was made with. `pack` holds the files it carries; `missing` says why there is none.
 /// What can't be had is named in the mount's lines and refused when somebody reads it.
 pub fn mount_recorded(identity: Identity, move pack: Option<Pack>, missing: str, options: ResolveOptions) -> Mount needs { content.Reading } fails { content.Failure } {
+    let unsaved = Unsaved.new()
+    mount_recorded_with(identity, move pack, missing, options, mut unsaved)?
+}
+pub fn mount_recorded_with(identity: Identity, move pack: Option<Pack>, missing: str, options: ResolveOptions, mut unsaved: Unsaved) -> Mount needs { content.Reading } fails { content.Failure } {
     let game_dir = (try canonical(options.game_dir)).ok() ?? ""
     let user_dir = (try canonical(options.user_dir)).ok() ?? ""
     let nowhere = joined(options.cache_dir, "art-not-installed")
@@ -195,7 +199,12 @@ pub fn mount_recorded(identity: Identity, move pack: Option<Pack>, missing: str,
 
     let changed: Vec<ChangedLayer> = []
     let uncompared = false
-    if install_backed { uncompared = !compare_installed(mut layers, identity, game_dir, mut changed, mut lines) }
+    let hashed = HashStats {}
+    if install_backed {
+        let book = open_book(options.cache_dir, mut unsaved)
+        uncompared = !compare_installed(mut layers, identity, game_dir, mut changed, mut lines, mut book)
+        hashed = close_book(move book, game_dir, user_dir, mut unsaved)
+    }
     let failed = try follow(mut layers, identity.loaded, mut lines)
     let stacks = if failed is .Err(failure) { Result<Stack, content.Failure>.Err(failure.clone()) } else { try stacked(layers, all_of(layers), false) }
     let recorded = match move stacks {
@@ -214,7 +223,7 @@ pub fn mount_recorded(identity: Identity, move pack: Option<Pack>, missing: str,
     }
     let tables: Option<str> = if held.len() > 0 { if held[0].executable is .Err(reason) { .Some(reason.clone()) } else { .None } } else { .Some(why.clone()) }
     if tables is .Some(reason) { lines.push("The game's executable tables are withheld: $reason") }
-    Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), reports_uncovered: false, changed, lines, packs: move held, base_uncompared: uncompared }
+    Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), reports_uncovered: false, changed, lines, packs: move held, base_uncompared: uncompared, hashed }
 }
 
 /// The carried files beside the installed ones: the recording's facts, the installation's artwork.
@@ -233,13 +242,13 @@ priv fn with_carried(installed: Inventory, carried: Vec<(Vec<u8>, u32, bool)>) -
         }
     }
     for member in members { if member.covered { covers += 1 } }
-    Inventory { members, at, archive: installed.archive.clone(), covers }
+    Inventory { members, at, archive: installed.archive.clone(), covers, stamp: installed.stamp }
 }
 
 /// Compares every installed file with the recording's hashes. False if the base game could not be compared.
-priv fn compare_installed(mut layers: Vec<Layer>, identity: Identity, game_dir: str, mut changed: Vec<ChangedLayer>, mut lines: Vec<str>) -> bool needs { content.Reading } {
+priv fn compare_installed(mut layers: Vec<Layer>, identity: Identity, game_dir: str, mut changed: Vec<ChangedLayer>, mut lines: Vec<str>, mut book: HashBook) -> bool needs { content.Reading } {
     let compared = false
-    if game_dir != "" && GameExecutable.find(game_dir) is .Some(.Windows(path)) && (try digest_of(path)) is .Ok(digest) {
+    if game_dir != "" && GameExecutable.find(game_dir) is .Some(.Windows(path)) && (try book_file(mut book, path)) is .Ok(digest) {
         check_hash(mut changed, "Game", "hoi4.exe", digest, identity.exe_hash)
         compared = true
     }
@@ -253,11 +262,12 @@ priv fn compare_installed(mut layers: Vec<Layer>, identity: Identity, game_dir: 
         }
         let descriptor: Option<(str, [u8; 32])> = .None
         if layers[index].descriptor is .Some(path) && (try whole_file(path)) is .Ok(bytes) {
-            layers[index].descriptor_digest = .Some(std.crypto.sha256(bytes))
+            layers[index].descriptor_read = .Some(std.crypto.sha256(bytes))
+            layers[index].descriptor_digest = layers[index].descriptor_read
             if layers[index].role == .Mod && (try portable_of(bytes)) is .Ok(digest) { layers[index].descriptor_digest = .Some(digest) }
             descriptor = .Some((last_name(path), layers[index].descriptor_digest ?? [0u8; 32]))
         }
-        let digested = try digest_layer(mut layers[index])
+        let digested = try digest_layer(mut layers[index], mut book)
         match digested {
             .Ok(digest) => match layers[index].role {
                 .Vanilla => {

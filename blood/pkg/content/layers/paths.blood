@@ -126,4 +126,7 @@ priv fn folder_of(path: str) -> str {
     if name.len() == path.len() { "" } else { cut(path, 0, path.len() - name.len() - 1) }
 }
 /// A path as a person writes it: Windows' mark for long paths is no part of it.
-priv fn plain(path: str) -> str { if path.starts_with("\\\\?\\") { cut(path, 4, path.len()) } else { path.clone() } }
+priv fn plain(path: str) -> str {
+    if path.starts_with("\\\\?\\UNC\\") { return "\\\\${cut(path, 8, path.len())}" }
+    if path.starts_with("\\\\?\\") { cut(path, 4, path.len()) } else { path.clone() }
+}

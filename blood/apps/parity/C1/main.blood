@@ -19,6 +19,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             "defines" => provide { lua.Native } { defines(args[1], mut out)? }
             "visual" => provide { std.tasks.PoolTasks, codec.zstd.Library } { visual(args[1], mut out)? }
             "recorded" => provide { std.tasks.PoolTasks, codec.zstd.Library } { recorded(args[1], mut out)? }
+            "hashes" => provide { std.tasks.PoolTasks, codec.zstd.Library } { hashes(args[1], mut out)? }
             "packs" => provide { std.tasks.PoolTasks, codec.zstd.Library } { packs(args[1], mut out)? }
             _ => {
                 std.sys.Stdio.eprintln("no comparison called ${args[0]}")
@@ -312,7 +313,7 @@ fn readings(mut out: std.bytes.Bytes, name: str, bytes: [u8]) {
 fn grammar(list: str, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let random = Random { state: 77 }
     let damage: [u8] = "{}=<>\"#\\\0 \n"
-    for path in std.sys.Fs.read_text(list)?.lines() {
+    for path in lines_of(list)? {
         let bytes = std.sys.Fs.read(path)?
         let n = bytes.len()
         readings(mut out, path, bytes)
@@ -434,11 +435,11 @@ fn views(mut out: std.bytes.Bytes, name: str, bytes: [u8]) needs { sys.maths.C }
     out.push_byte('\n')
 }
 fn textures(list: str, mut out: std.bytes.Bytes) needs { std.sys.Fs, sys.maths.C } fails { std.sys.IoError, std.Malformed } {
-    for path in std.sys.Fs.read_text(list)?.lines() { views(mut out, path, std.sys.Fs.read(path)?) }
+    for path in lines_of(list)? { views(mut out, path, std.sys.Fs.read(path)?) }
 }
 fn pictures(list: str, mut out: std.bytes.Bytes) needs { std.sys.Fs, sys.maths.C } fails { std.sys.IoError, std.Malformed } {
     let random = Random { state: 99 }
-    for path in std.sys.Fs.read_text(list)?.lines() {
+    for path in lines_of(list)? {
         let bytes = std.sys.Fs.read(path)?
         if !path.ends_with(".dds") && !path.ends_with(".tga") { views(mut out, path, bytes) }
         if bytes.len() < 8 || bytes.len() > 200_000 { continue }
@@ -461,7 +462,7 @@ fn push_cursor(mut out: std.bytes.Bytes, cursor: content.image.Cursor) {
 }
 fn cursors(list: str, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let random = Random { state: 5 }
-    for path in std.sys.Fs.read_text(list)?.lines() {
+    for path in lines_of(list)? {
         let whole = std.sys.Fs.read(path)?
         for turn in 0u64..20 {
             let bytes = whole.clone()
@@ -538,8 +539,8 @@ fn told_layer(layer: Option<u64>) -> str { if layer is .Some(layer) { "Some($lay
 
 fn mounts(list: str, mut out: std.bytes.Bytes) needs { content.Reading } fails { std.sys.IoError, std.Malformed } {
     let work = std.path.parent(list.replace("\\", "/")) ?? "."
-    let requests = std.sys.Fs.read_text("$work/requests.list")?.lines()
-    for line in std.sys.Fs.read_text(list)?.lines() {
+    let requests = lines_of("$work/requests.list")?
+    for line in lines_of(list)? {
         let parts = line.split("\t")
         out.push_str("== ${parts[0]} ${parts[1]}\n")
         let told = try stack(parts, "$work/cache", requests, mut out)
@@ -626,7 +627,7 @@ fn answers(layers: content.layers.Layers, requests: Vec<str>, step: u64, mut out
 }
 
 fn packs(list: str, mut out: std.bytes.Bytes) needs { content.Reading } fails { std.sys.IoError, std.Malformed } {
-    for path in std.sys.Fs.read_text(list)?.lines() {
+    for path in lines_of(list)? {
         out.push_str("== $path\n")
         let told = try one_pack(path, std.sys.Fs.stat(path)?.len, mut out)
         if told is .Err(failure) { out.push_str("refused ${failure.why}\n") }
@@ -655,7 +656,7 @@ fn one_pack(path: str, length: u64, mut out: std.bytes.Bytes) needs { content.Re
         out.push_str("layer $role ${layer.id} ${layer.archive} ${hex(layer.hash)} ${quoted_list(replaced)} $name $files\n")
     }
     let asked = std.sys.Fs.read_text("$path.asked") ?? ""
-    for line in asked.lines() {
+    for line in owned_lines(asked) {
         let parts = line.split("\t")
         let layer = std.num.parse_u64(parts[0]) ?? 0
         let path = unhex(parts[1])
@@ -672,8 +673,8 @@ fn one_pack(path: str, length: u64, mut out: std.bytes.Bytes) needs { content.Re
 
 fn recorded(list: str, mut out: std.bytes.Bytes) needs { content.Reading } fails { std.sys.IoError, std.Malformed } {
     let work = std.path.parent(list.replace("\\", "/")) ?? "."
-    let requests = std.sys.Fs.read_text("$work/requests.list")?.lines()
-    for line in std.sys.Fs.read_text(list)?.lines() {
+    let requests = lines_of("$work/requests.list")?
+    for line in lines_of(list)? {
         out.push_str("== $line\n")
         let parts = line.split("\t")
         let told = try one_recorded(parts, work, std.sys.Fs.stat(parts[0])?.len, requests, mut out)
@@ -839,9 +840,9 @@ fn show_defines(d: content.defines_values.Defines, asked: Vec<str>, mut out: std
     }
 }
 fn defines(list: str, mut out: std.bytes.Bytes) needs { std.sys.Fs, lua.Native } fails { std.sys.IoError, std.Malformed } {
-    let asked = std.sys.Fs.read_text("$list.names")?.lines()
+    let asked = lines_of("$list.names")?
     let held: Vec<content.defines_values.Defines> = []
-    for line in std.sys.Fs.read_text(list)?.lines() {
+    for line in lines_of(list)? {
         out.push_str("== $line\n")
         let files: Vec<(str, Vec<u8>)> = []
         for path in line.split("\t") { files.push((path.clone(), std.sys.Fs.read(path)?)) }
@@ -897,8 +898,8 @@ fn show_plan(mut out: std.bytes.Bytes, plan: content.layers.visual.Plan) {
 }
 fn visual(list: str, mut out: std.bytes.Bytes) needs { content.Reading } fails { std.sys.IoError, std.Malformed } {
     let work = std.path.parent(list.replace("\\", "/")) ?? "."
-    let requests = std.sys.Fs.read_text("$work/requests.list")?.lines()
-    for line in std.sys.Fs.read_text(list)?.lines() {
+    let requests = lines_of("$work/requests.list")?
+    for line in lines_of(list)? {
         out.push_str("== $line\n")
         let told = try one_visual(line.split("\t"), work, requests, mut out)
         if told is .Err(failure) { out.push_str("refused ${unsystem(failure.why)}\n") }
@@ -940,4 +941,15 @@ fn picks(mut mount: content.layers.Mount, parts: Vec<str>, work: str, requests: 
         let failing = layers.artwork("a picture", { own => if own.shows_visual_mods() { .Err(content.Failure { cause: .System, why: "broken in the mod" }) } else { try own.read("interface/main.gui") } })
         out.push_str("failing ${told_bytes(failing)}\n")
     }
+}
+
+/// The lines of a list that the oracle or `stacks.py` wrote.
+fn lines_of(path: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(path)?
+    owned_lines(text)
+}
+priv fn owned_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in game.text.lines(text) { out.push(line.to_owned()) }
+    out
 }
