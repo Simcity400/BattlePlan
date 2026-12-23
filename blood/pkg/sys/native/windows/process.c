@@ -6,41 +6,13 @@
 #include <intrin.h>
 
 int32_t sys_thread_level(void) { return GetThreadPriority(GetCurrentThread()); }
-int32_t sys_thread_set_level(int32_t level) { return SetThreadPriority(GetCurrentThread(), level); }
+uint32_t sys_thread_set_level(int32_t level) { return SetThreadPriority(GetCurrentThread(), level) ? 0 : GetLastError(); }
 
-int32_t sys_thread_processors(uint64_t *mask, uint32_t *group) {
-    GROUP_AFFINITY held = {0};
-    if (!GetThreadGroupAffinity(GetCurrentThread(), &held)) return 0;
-    *mask = held.Mask;
-    *group = held.Group;
-    return 1;
-}
-int32_t sys_thread_set_processors(uint64_t mask, uint32_t group) {
-    GROUP_AFFINITY wanted = {.Mask = mask, .Group = (WORD)group};
-    return SetThreadGroupAffinity(GetCurrentThread(), &wanted, NULL);
-}
 uint64_t sys_process_processors(void) {
     DWORD_PTR process = 0, system = 0;
     if (GetProcessAffinityMask(GetCurrentProcess(), &process, &system) && process) return process;
     DWORD count = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
     return count >= 64 ? UINT64_MAX : ((uint64_t)1 << count) - 1;
-}
-int32_t sys_one_group(void) { return GetActiveProcessorGroupCount() == 1; }
-uint64_t sys_cores(uint32_t group, uint64_t *masks, size_t room) {
-    DWORD length = 0;
-    GetLogicalProcessorInformationEx(RelationProcessorCore, NULL, &length);
-    uint8_t *bytes = length ? HeapAlloc(GetProcessHeap(), 0, length) : NULL;
-    uint64_t count = 0;
-    if (bytes && GetLogicalProcessorInformationEx(RelationProcessorCore, (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)bytes, &length)) {
-        for (DWORD at = 0; at < length;) {
-            const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *core = (const void *)(bytes + at);
-            for (WORD i = 0; i < core->Processor.GroupCount; i++)
-                if (core->Processor.GroupMask[i].Group == group && count < room) masks[count++] = core->Processor.GroupMask[i].Mask;
-            at += core->Size;
-        }
-    }
-    if (bytes) HeapFree(GetProcessHeap(), 0, bytes);
-    return count;
 }
 
 int32_t sys_process_memory(uint64_t process, uint64_t *out, size_t room) {
