@@ -1,9 +1,27 @@
+/// The research that a faction shares, `CTechnologySharingFaction`.
 namespace engine.equipment
 
 @derive(Copy)
 pub struct TechnologySharingFaction {}
+priv const TechnologySharingFaction.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2ac66b8 }
+priv const TechnologySharingFaction.BASE: engine.memory.Field<TechnologySharingFaction, i64> = engine.memory.Field { offset: 0x10 }
+priv const TechnologySharingFaction.COUNTRIES: engine.memory.Field<TechnologySharingFaction, engine.memory.List> = engine.memory.Field { offset: 0x18 }
+priv const TechnologySharingFaction.BONUSES: engine.memory.Field<TechnologySharingFaction, engine.memory.List> = engine.memory.Field { offset: 0x30 }
+priv const TechnologySharingFaction.OWNER: engine.memory.Field<TechnologySharingFaction, u64> = engine.memory.Field { offset: 0x48 }
 
-@derive(Eq)
+@derive(Eq, Default)
 pub struct TechnologySharingFactionSnapshot { pub base_raw: i64, pub countries: Vec<u32>, pub bonuses: Vec<i64> }
 
-pub fn TechnologySharingFaction.read_into(faction: u64, status: u64, mut output: TechnologySharingFactionSnapshot) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// Puts what `status` holds into `output` in place of what was there.
+pub fn TechnologySharingFaction.read_into(faction: u64, status: u64, mut output: TechnologySharingFactionSnapshot) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_table(status, TechnologySharingFaction.VTABLE_RVA, "faction research sharing vtable address overflow", "faction research sharing status vtable mismatch")?
+    let sharing: engine.memory.Object<TechnologySharingFaction> = engine.memory.Object { address: status }
+    if sharing.read(TechnologySharingFaction.OWNER) != .Some(faction) { return refuse("faction research sharing owner mismatch")? }
+    output.base_raw = sharing.expect(TechnologySharingFaction.BASE, "faction research sharing base unreadable")?
+    let countries = need(sharing.list(TechnologySharingFaction.COUNTRIES, 4), "faction research sharing countries unreadable or invalid")?
+    output.countries.clear()
+    countries.push_numbers(mut output.countries, "faction sharing country reference unreadable")?
+    let bonuses = need(sharing.list(TechnologySharingFaction.BONUSES, 8), "faction research sharing bonuses unreadable or invalid")?
+    output.bonuses.clear()
+    bonuses.pointers("faction research sharing bonus unreadable") { _ordinal, bonus => output.bonuses.push(bonus.to_i64()) }?
+}
