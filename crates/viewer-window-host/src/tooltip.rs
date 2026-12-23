@@ -10,7 +10,7 @@ use viewer_native_gui::{
     native_resources::{DEFAULT_SPRITE_EFFECT, GuiResources},
     native_text::Font,
     sprites::{Batch, SpriteSheet},
-    tooltip_state::{Explicit, TooltipPosition},
+    tooltip_state::TooltipPosition,
 };
 
 const FALLBACK: &[u8] = b"defaultTextBox";
@@ -20,6 +20,7 @@ const NO_COUNTRIES: &str = "a tooltip of a game window names no country flag";
 pub struct TooltipArt {
     element: Element,
     icons: BTreeMap<Vec<u8>, (SpriteInfo, Option<SpriteSheet>)>,
+    flags: BTreeMap<String, Texture>,
     font: Option<(Vec<u8>, Font)>,
     sprite: Option<SpriteInfo>,
     sheet: Option<SpriteSheet>,
@@ -28,11 +29,13 @@ pub struct TooltipArt {
     text_effect: Result<Effect, String>,
     sprite_effect: Result<Effect, String>,
     localisation: Arc<Localisation>,
+    wrap: f32,
 }
 
 pub struct Tip {
     pub batch: Batch,
     pub size: [u32; 2],
+    wrap: f32,
 }
 
 impl TooltipArt {
@@ -48,6 +51,7 @@ impl TooltipArt {
         let name = element.name_bytes();
         Ok(Self {
             icons: BTreeMap::new(),
+            flags: BTreeMap::new(),
             font: gui.font(&text.font).map(|font| (text.font.clone(), font.clone())),
             sprite: gui.sprite(name),
             sheet: Sheets::sheet(gui, name).cloned(),
@@ -56,6 +60,7 @@ impl TooltipArt {
             text_effect: gui.text_effect(),
             sprite_effect: gui.effect(DEFAULT_SPRITE_EFFECT),
             localisation,
+            wrap: text.max_width as f32,
             element,
         })
     }
@@ -69,6 +74,11 @@ impl TooltipArt {
         self
     }
 
+    pub fn with_flags(mut self, flags: BTreeMap<String, Texture>) -> Self {
+        self.flags = flags;
+        self
+    }
+
     pub fn assets(guis: &native::Guis, localisation: &Localisation) -> native_gui::Assets {
         guis.template(text_sprites::TOOLTIP)
             .or_else(|| guis.template(FALLBACK))
@@ -77,7 +87,7 @@ impl TooltipArt {
     }
 
     pub fn bake(&self, text: &str) -> Result<Tip, String> {
-        let layout = text_sprites::tooltip(self, text, 0.0, false).map_err(|refusals| refusals.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))?;
+        let layout = text_sprites::tooltip(self, text, 0.0, !self.flags.is_empty()).map_err(|refusals| refusals.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))?;
         let failed: Vec<String> = layout
             .diagnostics
             .iter()
@@ -95,18 +105,13 @@ impl TooltipArt {
         }
         let mut batch = Batch::default();
         native_gui::draw(&layout, [0, 0], self, &mut batch).map_err(|refusal| refusal.to_string())?;
-        Ok(Tip { batch, size: [width, height] })
+        Ok(Tip { batch, size: [width, height], wrap: self.wrap })
     }
 }
 
 impl Tip {
-    pub fn placed(&self, screen: [f32; 2], pointer: Option<[f32; 2]>, region: [f32; 4], margins: [i32; 4]) -> [f32; 2] {
-        let [x, y, _, height] = region;
-        let position = match pointer {
-            Some(point) => TooltipPosition { point, anchor: None },
-            None => TooltipPosition { point: [x, y], anchor: Some(Explicit::At { at: [x, y + height], below: true }) },
-        };
-        position.placed(self.size.map(|side| side as f32), screen, margins, 0.0)
+    pub fn placed(&self, position: TooltipPosition, screen: [f32; 2], margins: [i32; 4]) -> [f32; 2] {
+        position.placed(self.size.map(|side| side as f32), screen, margins, self.wrap)
     }
 }
 
@@ -144,6 +149,15 @@ impl Resources for TooltipArt {
 
     fn text_flag(&self, _tag: &str) -> Result<Option<Texture>, String> {
         Err(NO_COUNTRIES.to_owned())
+    }
+
+    fn resolved_text_flag(&self, key: &[u8]) -> Result<Option<Texture>, String> {
+        Ok(std::str::from_utf8(key).ok().and_then(|key| self.flags.get(key)).copied())
+    }
+
+    fn resolved_text_flag_key(&self, text: &[char]) -> Option<usize> {
+        let starts = |key: &&String| key.chars().count() <= text.len() && key.chars().zip(text).all(|(a, b)| a == *b);
+        self.flags.keys().filter(starts).map(|key| key.chars().count()).max()
     }
 
     fn gui_type(&self, name: &[u8]) -> Option<&Element> {

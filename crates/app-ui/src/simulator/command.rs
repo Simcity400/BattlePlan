@@ -9,6 +9,7 @@ use crate::icons::Icon;
 use crate::menu::{Kind as Mark, Menu, build};
 
 pub(crate) const NO_ADMIRAL: &str = "No Admiral";
+const UNNAMED_ADMIRAL: &str = "Unnamed Admiral";
 pub(crate) const ADD_HEADQUARTERS: &str = "Add Headquarters";
 pub(crate) const NO_HEADQUARTERS: &str = "An admiral at a headquarters helps every ship of this country in range.";
 pub(crate) const NONE_LISTED: &str = "Choose a fleet with its own admirals, or set the skills below.";
@@ -24,7 +25,13 @@ pub fn edit(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, width: f32) {
         parts::wrapped(m, m.kit.space(SpaceRole::Xl), |m| {
             let mut skill = |m: &mut Menu<'_>, name: &str, value: i32, span: wording::Span, set: fn(&mut Commander, i32)| {
                 if let Some(to) = parts::stepped(m, id.with(name), name, name, f64::from(value), span) {
-                    desk.change(Some(id.with(name)), |setup| set(&mut setup.sides[side].commander, to as i32));
+                    desk.change(Some(id.with(name)), |setup| {
+                        let admiral = &mut setup.sides[side].commander;
+                        set(admiral, to as i32);
+                        if admiral.name.is_empty() {
+                            UNNAMED_ADMIRAL.clone_into(&mut admiral.name);
+                        }
+                    });
                 }
             };
             skill(m, "Level", held.level, wording::LEVEL, |admiral, to| admiral.level = to);
@@ -132,7 +139,11 @@ fn roster(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, held: &Commander, 
             }
             let mut options: Vec<(Option<usize>, String)> = vec![(None, NO_ADMIRAL.to_owned())];
             options.extend(admirals.iter().enumerate().map(|(at, admiral)| (Some(at), format!("{} · {}", admiral.name, admiral.level))));
-            let current = admirals.iter().position(|admiral| admiral.name == held.name);
+            let mut current = admirals.iter().position(|admiral| admiral.name == held.name);
+            if current.is_none() && !held.name.is_empty() {
+                current = Some(admirals.len());
+                options.push((current, held.name.clone()));
+            }
             m.row(0.0, |m| {
                 if let Some(to) = parts::select(m, id.with("choose"), "Admiral", &current, &options) {
                     desk.change(None, |setup| {

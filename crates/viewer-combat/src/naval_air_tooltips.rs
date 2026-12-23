@@ -231,7 +231,7 @@ pub(super) fn plane_hover(
 }
 
 #[expect(clippy::too_many_arguments, reason = "the planes, their presentations, the hour's penalty and the text resources")]
-pub(super) fn group_hover(
+pub fn group_hover(
     planes: &[&NavalCombatPlane],
     presentations: &[(String, String)],
     efficiency_suffixes: &[String],
@@ -267,7 +267,7 @@ pub(super) fn group_hover(
     Ok(text)
 }
 
-pub(super) fn carrier_org_suffix(
+pub fn carrier_org_suffix(
     final_efficiency: i64,
     organisation_ratio: i64,
     loc: &Localisation,
@@ -307,7 +307,7 @@ pub(super) fn carrier_org_suffix(
     Ok(text)
 }
 
-pub(super) fn efficiency_prefix(
+pub fn efficiency_prefix(
     plane: &NavalCombatPlane,
     sortie_efficiency: i64,
     base: i64,
@@ -403,7 +403,7 @@ pub(super) fn efficiency_prefix(
     displayable(icons, text)
 }
 
-pub(super) fn screening_line(
+pub fn screening_line(
     value: i64,
     loc: &Localisation,
     icons: &dyn TextIcons,

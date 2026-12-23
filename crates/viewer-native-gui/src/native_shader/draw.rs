@@ -91,6 +91,10 @@ pub struct Bake {
 }
 
 impl Quad {
+    pub fn set_clock(&mut self, seconds: f32) {
+        self.constants[SPRITE_TIME as usize / 4] = self.constants[SPRITE_ANIMATION_TIME as usize / 4] + seconds;
+    }
+
     pub(crate) fn projected_constants(&self, viewport: [u32; 2]) -> Vec<f32> {
         let mut constants = self.constants.clone();
         let matrix = Matrix::from_cols_array(constants[..16].try_into().unwrap());

@@ -4,7 +4,7 @@ pub mod search;
 pub mod simulate;
 mod conditions;
 mod enemies;
-mod formats;
+pub mod formats;
 mod planes;
 mod research;
 mod wings;

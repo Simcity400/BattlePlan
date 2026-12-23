@@ -206,6 +206,8 @@ pub struct Track {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AirGroup {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<u64>,
     pub planes: i32,
     pub fighter: bool,
     pub carrier: bool,
@@ -229,6 +231,8 @@ pub struct AirGroup {
     pub night_penalty: i64,
     #[serde(default = "whole", skip_serializing_if = "all")]
     pub getting_through: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub let_in: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub joins: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

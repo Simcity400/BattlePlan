@@ -461,7 +461,7 @@ fn battle_report() -> Value {
     ]);
     let side = obj(&[
         ("cost", num()), ("meanLost", num()), ("lostRange", arr(num())), ("meanPlanesLost", num()), ("meanSunk", num()), ("meanConvoysSunk", num()), ("classes", arr(class)), ("dealt", arr(num())), ("command", terms()),
-        ("positioning", arr(arr(any()))), ("leastScreening", num()), ("firstPositioning", num()), ("wings", arr(obj(&[("name", s()), ("icons", strings())]))), ("convoy", s()),
+        ("positioning", arr(arr(any()))), ("leastScreening", num()), ("firstPositioning", num()), ("wings", arr(obj(&[("name", s()), ("nation", int()), ("icons", strings())]))), ("convoy", s()),
     ]);
     obj(&[
         ("battles", int()), ("wins", arr(num())), ("draws", num()), ("margin", num()), ("meanHours", num()),
@@ -890,7 +890,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             args: vec![Arg::flag("fields", Kind::List, "only these lists (all of them is large)"), MODS, READ_AT],
             actions: &[],
             result: || {
-                let lists = ["countries?", "hulls?", "planes?", "designers?", "technologies?", "grandDoctrines?", "tracks?", "subdoctrines?", "spirits?", "traits?", "terrains?", "parts?", "enemies?"].map(|list| (list, arr(any())));
+                let lists = ["countries?", "hulls?", "planes?", "designers?", "technologies?", "grandDoctrines?", "tracks?", "subdoctrines?", "spirits?", "traits?", "terrains?", "parts?", "medals?", "aces?", "enemies?"].map(|list| (list, arr(any())));
                 let battle = obj(&[("startHour", int()), ("endHour", int()), ("region", s()), ("sides", arr(strings())), ("ships", arr(int())), ("sunk", arr(int())), ("convoys", boolean())]);
                 let fleet = obj(&[("id", int()), ("tag", s()), ("country", s()), ("name", s()), ("mission", opt(s())), ("ships", int()), ("region", opt(s()))]);
                 let recorded = obj(&[("branch", int()), ("hour", int()), ("fleets", arr(fleet)), ("battles", arr(battle))]);

@@ -23,6 +23,7 @@ pub struct Bench {
     pub lab: Lab,
     pub art: viewer_window_host::Art,
     pub pictures: Mutex<super::stage::Pictures>,
+    pub phrases: std::sync::OnceLock<Result<naval_hovers::Phrases, String>>,
     pub catalogue: Held<Catalogue>,
 }
 
@@ -70,7 +71,7 @@ pub fn open(folders: &Folders, reader: Option<&Reader>) -> Result<Bench, String>
     };
     let catalogue = lab.catalogue().map_err(|error| error.to_string())?;
     let art = super::stage::art(&lab, folders, &catalogue.content);
-    Ok(Bench { lab, art, pictures: Mutex::default(), catalogue: Held::new(catalogue) })
+    Ok(Bench { lab, art, pictures: Mutex::default(), phrases: std::sync::OnceLock::new(), catalogue: Held::new(catalogue) })
 }
 
 pub(crate) const NO_RECORDING: &str = "Open a campaign to use its fleets and battles.";
@@ -147,6 +148,7 @@ impl super::Shell {
             (simulator.running(), "battles are still being fought"),
             (simulator.searching().token.is_some(), "the search is still running"),
             (self.stage.waiting(), "the battle window is still being drawn"),
+            (self.stage.delaying(), "the game’s own delay before a tooltip"),
         ]
         .into_iter()
         .filter_map(|(waiting, reason)| waiting.then_some(reason))

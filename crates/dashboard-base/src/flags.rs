@@ -398,6 +398,15 @@ pub struct Image {
 }
 
 impl Image {
+    pub fn lit(mut self, light: i8) -> Self {
+        for pixel in self.rgba.chunks_exact_mut(4) {
+            for value in &mut pixel[..3] {
+                *value = value.saturating_add_signed(light);
+            }
+        }
+        self
+    }
+
     pub fn sized(self, [width, height]: [u32; 2]) -> Self {
         if (self.width, self.height) == (width, height) {
             return self;

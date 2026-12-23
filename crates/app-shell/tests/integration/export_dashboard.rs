@@ -161,7 +161,7 @@ impl Loader for Stub {
     fn template(&self, _: u16, _: Option<&str>, _: u32) -> Result<Image, Unavailable> {
         none("templates")
     }
-    fn shield(&self, _: &str, _: FlagPlace) -> Result<Image, Unavailable> {
+    fn shield(&self, _: &str, _: FlagPlace, _: i8) -> Result<Image, Unavailable> {
         none("shields")
     }
 }

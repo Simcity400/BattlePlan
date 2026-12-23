@@ -71,8 +71,8 @@ impl Interceptions {
         (Some(last) != self.hours.last().copied()).then_some(last + 1)
     }
 
-    pub fn getting_through(&self, defines: &Defines, wing: u64, from: i32) -> Option<i64> {
-        let Some(stopped) = self.wings.get(&wing) else { return Some(SCALE) };
+    pub fn getting_through(&self, defines: &Defines, wing: u64, joins: i32, leaves: Option<i32>) -> Option<[i64; 2]> {
+        let Some(stopped) = self.wings.get(&wing) else { return Some([SCALE; 2]) };
         let fixed = |key| defines.fixed5("NAir", key).ok();
         let [defence, attack, speed] = [
             fixed("DISRUPTION_DEFENCE_DEFENCE_FACTOR")?,
@@ -87,8 +87,11 @@ impl Interceptions {
             (SCALE - stopped * SCALE / STOPS_ALL).clamp(LEAST, SCALE)
         };
         let last = self.hours.last().copied()?;
-        let flown = self.hours.range(from.min(last)..).map(|hour| stopped.get(hour).map_or(SCALE, share));
+        let from = joins.min(last);
+        let reaching = |hour: &i32| stopped.get(hour).map_or(SCALE, share);
+        let flown = self.hours.range(from..leaves.unwrap_or(i32::MAX).max(from + 1)).map(reaching);
         let (through, hours) = flown.fold((0, 0), |(through, hours), share| (through + share, hours + 1));
-        Some(through / hours)
+        let first = self.hours.range(from..).next().map(reaching)?;
+        Some([first, if hours > 0 { through / hours } else { first }])
     }
 }

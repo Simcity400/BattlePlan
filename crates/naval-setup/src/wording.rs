@@ -284,7 +284,7 @@ pub fn attacker(attacker: Attacker, names: [&str; 2]) -> String {
 pub fn part(name: &str) -> &'static str {
     match name {
         "base" => "Starting Value",
-        "command" => "Admiral, Research And Doctrine",
+        "command" => "Admiral, Doctrine, Sea And Weather",
         "initial_defence" => "Enemy Admiral’s Opening",
         "escort" => "Escorting In Your Waters",
         "detection" => "Better Detection",

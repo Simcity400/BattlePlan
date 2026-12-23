@@ -266,7 +266,7 @@ pub trait ChromeHost: PreparedPass {
     fn has_menus(&self) -> bool;
     fn build_page(&self, cx: &widget_core::Ctx<'_>, s: f32) -> Option<(scene_marks::Build, Vec<(Arc<str>, scene_marks::ArtSize)>)>;
     fn drawn_bounds(&self) -> Option<scene_marks::Rect>;
-    fn stage(&self) -> Option<(scene_marks::Rect, scene_marks::Rect)>;
+    fn stage(&self) -> Option<crate::ui_types::StagePlace>;
     fn campaign_flag(&self) -> Option<widget_data::art::Art>;
     fn build_menus(&self, cx: &widget_core::Ctx<'_>, s: f32) -> (scene_marks::Build, Vec<(Arc<str>, scene_marks::ArtSize)>);
     fn probe_frame(&self, cx: &widget_core::Ctx<'_>, s: f32, tier: scene_style::GlassTier) -> Vec<(FramePlane, scene_marks::Build)>;

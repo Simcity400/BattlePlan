@@ -187,7 +187,7 @@ impl Defines {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Parts {
+pub struct Parts {
     pub base: i64,
     pub duration: i64,
     pub modifiers: i64,

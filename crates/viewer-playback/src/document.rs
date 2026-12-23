@@ -456,6 +456,30 @@ impl std::ops::Deref for Content {
     }
 }
 
+struct NamedFlags;
+
+fn named_flag<T>() -> Result<T, String> {
+    Err("a hover in this window names its flags itself".to_owned())
+}
+
+impl viewer_native_gui::native_flags::FlagSource for NamedFlags {
+    fn tag_slot(&self, _tag: &[u8]) -> Result<Option<u32>, String> {
+        named_flag()
+    }
+
+    fn first_tag_slot(&self) -> Result<u32, String> {
+        named_flag()
+    }
+
+    fn atlas_len(&self, _small: bool) -> Result<i32, String> {
+        named_flag()
+    }
+
+    fn atlas_record(&self, _small: bool, _index: i32) -> Result<viewer_native_gui::native_flags::FlagRecord, String> {
+        named_flag()
+    }
+}
+
 impl Content {
     pub fn draw_game_tooltip(&self, batch: &mut Batch, value: &str, point: TooltipPosition, viewport: [u32; 2], extent: [f32; 2], time: f32) -> io::Result<BTreeMap<String, usize>> {
         let Ok(defines) = &self.icons.combat.tooltip_defines else {
@@ -467,7 +491,7 @@ impl Content {
             gui: &self.icons.counters.gui,
             guis: windows.guis(),
             localisation: &self.names.localisation,
-            flags: None,
+            flags: Some(GuiFlags { source: &NamedFlags, small: &self.icons.counters.flags, large: &self.icons.counters.large_flags }),
             physical_viewport: Some(viewport.map(|side| side as i32)),
             portrait_textures: Some(&portrait_textures),
         };

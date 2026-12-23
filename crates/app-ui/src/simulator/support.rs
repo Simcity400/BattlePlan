@@ -122,7 +122,7 @@ fn stats(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: (usize, usize), row: usiz
             let options = [(true, wording::RECORDED.to_owned()), (false, wording::FIRST_CHANCE.to_owned())];
             m.labelled_noted("Joins", "When this wing enters the battle, and when it stops attacking.", |m| {
                 if let Some(false) = parts::select(m, id.with("joins"), "Joins", &true, &options) {
-                    changed(desk, place, None, |nation| (nation.planes[row].joins, nation.planes[row].leaves) = (None, None));
+                    changed(desk, place, None, |nation| (nation.planes[row].joins, nation.planes[row].leaves, nation.planes[row].let_in) = (None, None, None));
                 }
             });
         }
@@ -130,7 +130,7 @@ fn stats(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: (usize, usize), row: usiz
     if !group.fighter {
         m.labelled_noted("Getting Through", "The share of a strike that enemy fighters over the region do not stop.", |m| {
             if let Some(to) = parts::percent(m, id.with("through"), "Getting Through", group.getting_through) {
-                changed(desk, place, Some(id.with("through")), |nation| nation.planes[row].getting_through = to);
+                changed(desk, place, Some(id.with("through")), |nation| (nation.planes[row].getting_through, nation.planes[row].let_in) = (to, None));
             }
         });
     }

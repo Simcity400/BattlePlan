@@ -147,7 +147,7 @@ fn force(held: &TaskForce, designs: &[Design], catalogue: &Catalogue) -> Vec<Fac
 }
 
 fn wing(held: &AirGroup, catalogue: &Catalogue) -> Vec<Fact> {
-    let AirGroup { name, planes, fighter, carrier, patrol, surface_detection, submarine_detection, equipment: _, aboard, strike_attack, strike_targeting, air_attack, air_defence, agility, speed, night_penalty, getting_through, joins, leaves, ace } = held;
+    let AirGroup { name, planes, fighter, carrier, patrol, surface_detection, submarine_detection, equipment: _, aboard, strike_attack, strike_targeting, air_attack, air_defence, agility, speed, night_penalty, getting_through, let_in, joins, leaves, ace, identity: _ } = held;
     let stats = [strike_attack, strike_targeting, air_attack, air_defence, agility, speed, surface_detection, submarine_detection];
     let role = wording::wing(*carrier, *patrol, *fighter);
     vec![
@@ -156,7 +156,7 @@ fn wing(held: &AirGroup, catalogue: &Catalogue) -> Vec<Fact> {
         (format!("{name} Stats"), stats.map(|value| wording::fixed(*value)).join(" / ")),
         (format!("{name} Ace"), ace.as_deref().map_or(NONE, |ace| catalogue.named(ace)).to_owned()),
         (format!("{name} Night Flying"), share(-*night_penalty)),
-        (format!("{name} Getting Through"), share(*getting_through)),
+        (format!("{name} Getting Through"), let_in.map_or_else(|| share(*getting_through), |joining| format!("{}, {} when joining", share(*getting_through), share(joining)))),
         (
             format!("{name} Joins"),
             joins.map_or_else(

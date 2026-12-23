@@ -106,6 +106,7 @@ pub fn group(database: &Database, defines: &Defines, name: &str, key: &str, modu
     };
     Ok(AirGroup {
         name: name.to_owned(),
+        identity: None,
         planes: 0,
         fighter,
         carrier: flies_from_carriers(database, equipment),
@@ -122,6 +123,7 @@ pub fn group(database: &Database, defines: &Defines, name: &str, key: &str, modu
         speed: stat("maximum_speed")?,
         night_penalty: stat("night_penalty")?,
         getting_through: SCALE,
+        let_in: None,
         joins: None,
         leaves: None,
         ace: None,

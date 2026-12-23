@@ -223,7 +223,7 @@ fn commander_bonuses(content: &Content, commander: &Commander, terrain: &str) ->
 }
 
 fn admiral(content: &Content, commander: &Commander) -> Admiral {
-    if commander.name.is_empty() && commander.token.is_none() {
+    if *commander == Commander::default() {
         return Admiral::default();
     }
     let skills = &content.leaders.skills;
@@ -509,7 +509,7 @@ fn wing(group: &AirGroup, (nation, at): (u32, u32), planes: i32, (carrier, base)
         let flown = percent(value, bonus);
         if base.is_some() { percent(flown, country[aboard]) } else { flown }
     };
-    let arriving = if carrier.is_some() { SCALE } else { group.getting_through };
+    let arriving = if carrier.is_some() { SCALE } else { group.let_in.unwrap_or(group.getting_through) };
     let after_dark = |factor: Factor| percent(scenery.content.fixed("night")[factor], group.night_penalty);
     let through = |value: i64| value * group.getting_through / SCALE * arriving / SCALE;
     let ace = group.ace.as_ref().and_then(|ace| scenery.content.aces.get(ace)).map(gathered).unwrap_or_default();
@@ -517,6 +517,7 @@ fn wing(group: &AirGroup, (nation, at): (u32, u32), planes: i32, (carrier, base)
     let agility = group.agility.wrapping_mul(scenery.rules.strike_agility) / SCALE;
     Wing {
         name: group.name.clone(),
+        identity: group.identity,
         design: at,
         country: nation,
         kind: kind(group, at, scenery.content),
@@ -843,7 +844,9 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
     };
     force.setting.add(&scenery.weather);
     if let Some(category) = scenery.terrain {
-        force.setting.add(&gathered(&category.modifiers));
+        let factors = gathered(&category.modifiers);
+        force.setting.add(&factors);
+        command.push(Source { origin: Origin::Terrain, key: conditions.terrain.clone(), factors });
     }
     for (index, nation) in held.nations.iter().enumerate() {
         let bonuses = nation_bonuses(content, nation);

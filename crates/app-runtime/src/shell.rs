@@ -2913,7 +2913,7 @@ impl Shell {
             match self.art.loader() {
                 Some(loader) => {
                     let (art, failed) = (Arc::clone(art), Arc::clone(art));
-                    self.pool.run(move || Done::HeaderShield { source, size, result: loader.shield(&art, FlagPlace::TopBar).map(|image| crate::shield_flag::fit(image, size)).map_err(|unavailable| unavailable.reason), art }, move |why| Done::HeaderShield { source, art: failed, size, result: Err(why) });
+                    self.pool.run(move || Done::HeaderShield { source, size, result: loader.shield(&art, FlagPlace::TopBar, 0).map(|image| crate::shield_flag::fit(image, size)).map_err(|unavailable| unavailable.reason), art }, move |why| Done::HeaderShield { source, art: failed, size, result: Err(why) });
                 }
                 None if self.art.without_folders() => {
                     if let Some(why) = self.art.trouble() {
@@ -3888,7 +3888,7 @@ impl Shell {
             _ => None,
         };
         let place = self.chrome.stage().filter(|_| self.app.page() == Location::Simulator);
-        let mut stage = self.stage.pass(place, ppp, size);
+        let (mut stage, mut stage_tip) = self.stage.pass(place, ppp, size);
         let map_pass = map_pass.or_else(|| stage.as_mut().map(|(pass, clip)| (pass as &mut dyn PreparedPass, Some(*clip))));
         let battle_panes = if shown { self.battles.panes(self.app.details(), size, lent) } else { Vec::new() };
         let mut passes: Vec<(app_state::details::DetailId, Pass<'_>)> = Vec::new();
@@ -3921,7 +3921,7 @@ impl Shell {
         let mut game_tip_of: BTreeMap<app_state::details::DetailId, (&mut crate::details::game::TipPass<'_>, PixelClip)> = game_tips.iter_mut().map(|(id, pass, body)| (*id, (pass, *body))).collect();
         let mut pass_of: BTreeMap<app_state::details::DetailId, &mut Pass<'_>> = passes.iter_mut().map(|(id, pass)| (*id, pass)).collect();
         let mut lent_of = lent_pass.as_mut();
-        let mut panes = Vec::new();
+        let mut panes: Vec<Pane<'_>> = stage_tip.as_mut().map(|(pass, clip)| Pane::Tip(pass, *clip)).into_iter().collect();
         for id in order {
             if let Some((_, widget, clip)) = windows.iter().find(|(window, ..)| *window == id) {
                 panes.push(Pane::Rows(*widget, *clip));

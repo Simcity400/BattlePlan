@@ -98,7 +98,7 @@ fn research_years(layers: &ResolvedLayers) -> io::Result<BTreeMap<String, i32>> 
 }
 
 fn medals(layers: &ResolvedLayers) -> io::Result<BTreeMap<String, Medal>> {
-    let held = Medals::load(layers, &|_| Some(true))?.definitions.into_iter().filter(|medal| gathered(&medal.ship) != Factors::default());
+    let held = Medals::load(layers, &|_| Some(true))?.definitions.into_iter();
     Ok(held.map(|medal| (String::from_utf8_lossy(&medal.name).into_owned(), medal)).collect())
 }
 
@@ -115,7 +115,6 @@ fn aces(layers: &ResolvedLayers) -> io::Result<BTreeMap<String, Modifiers>> {
             aces.insert(String::from_utf8_lossy(&name.folded()).into_owned(), effect);
         }
     }
-    aces.retain(|_, effect| gathered(effect) != Factors::default());
     Ok(aces)
 }
 

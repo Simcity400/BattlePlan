@@ -1,6 +1,6 @@
-pub(crate) type Format = (&'static str, &'static str, u32, i32);
+pub type Format = (&'static str, &'static str, u32, i32);
 
-pub(crate) const MODIFIERS: [Format; 91] = [
+pub const MODIFIERS: [Format; 91] = [
     ("carrier_capacity_penalty_reduction", "MODIFIER_CARRIER_CAPACITY_PENALTY_REDUCTION", 1, 1),
     ("carrier_night_traffic", "MODIFIER_CARRIER_NIGHT_TRAFFIC", 3, 2),
     ("carrier_sortie_hours_delay", "MODIFIER_CARRIER_SORTIE_HOURS_DELAY", 2, 0),

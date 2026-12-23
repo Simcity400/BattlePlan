@@ -17,9 +17,9 @@ pub fn style(catalogue: &Catalogue, place: FlagPlace) -> Result<ShieldStyle, Str
     Ok(style)
 }
 
-pub fn compose(style: &ShieldStyle, layers: &content_reader_layers::ResolvedLayers, flags: &Flags, handle: &str) -> Result<Image, Unavailable> {
+pub fn compose(style: &ShieldStyle, layers: &content_reader_layers::ResolvedLayers, flags: &Flags, handle: &str, light: i8) -> Result<Image, Unavailable> {
     let refused = Unavailable::new;
-    let flag = flags.load_in(handle, style.sets())?;
+    let flag = flags.load_in(handle, style.sets())?.lit(light);
     let plain = Rgba8Image { width: flag.width, height: flag.height, pixels: flag.rgba };
     let drawn = style.draw(layers, &[&plain], false).map_err(|error| refused(error.to_string()))?;
     let name = format!("{} {}", style.shield().name(), flag.name);

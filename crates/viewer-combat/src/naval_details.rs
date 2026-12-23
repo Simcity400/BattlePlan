@@ -222,6 +222,7 @@ fn push_air_entry(
     }
     values.insert("icon".into(), air_icon_widget(name, side));
     set_hover(&mut values, "icon", hover, None);
+    values.entry("icon".into()).or_default().tooltip_anchor = super::TooltipAnchor::NavalWindow;
     if let Some(label) = label {
         let count_key = if side == 0 { "desc_left" } else { "desc_right" };
         text(&mut values, count_key, label);

@@ -204,6 +204,9 @@ pub(super) fn draw(shell: &mut Shell, input: FrameInput, target: Option<&wgpu::T
     if let Some(after) = shell.games.due() {
         shell.due_for("game window tooltip", after.as_secs_f64());
     }
+    if let Some(after) = shell.stage.due() {
+        shell.due_for("battle window tooltip", after.as_secs_f64());
+    }
     shell.passes.end(Pass::Details);
     dashboard_base::stamps::first_span("first paint: frame scenes", || {
         shell.paint_frame(dt);

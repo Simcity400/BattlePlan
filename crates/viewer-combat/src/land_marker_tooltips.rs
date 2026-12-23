@@ -103,7 +103,7 @@ fn seen(
     Ok(text)
 }
 
-pub(super) fn outlook(
+pub fn outlook(
     icons: &dyn TextIcons,
     loc: &Localisation,
     scores: [i64; 2],

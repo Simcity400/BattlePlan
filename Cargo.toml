@@ -86,6 +86,7 @@ dashboard-contract = { path = "crates/dashboard-contract" }
 native-world = { path = "crates/native-world" }
 native-diplomacy = { path = "crates/native-diplomacy" }
 native-land = { path = "crates/native-land" }
+naval-hovers = { path = "crates/naval-hovers" }
 naval-lab = { path = "crates/naval-lab" }
 naval-loadout = { path = "crates/naval-loadout" }
 naval-record = { path = "crates/naval-record" }

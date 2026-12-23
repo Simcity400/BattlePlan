@@ -7,6 +7,7 @@ pub struct Panel {
     pass: SpritePass,
     arena: shader_pipeline::gpu::Arena,
     pixels: [u32; 2],
+    lit: Option<(usize, bool, f32)>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -42,6 +43,7 @@ impl Panel {
             pass,
             arena: shader_pipeline::gpu::Arena::new(device),
             pixels: [0; 2],
+            lit: None,
         })
     }
 
@@ -55,7 +57,12 @@ impl Panel {
             self.pass = renderer(device, queue, self.pass.format(), &composition)?;
         }
         self.composition = composition;
+        self.lit = None;
         Ok(())
+    }
+
+    pub fn light(&mut self, lit: Option<(&str, bool, f32)>) {
+        self.lit = lit.and_then(|(path, down, seconds)| Some((self.composition.lights.iter().position(|light| light.path == path)?, down, seconds)));
     }
 
     pub fn composition(&self) -> &Arc<Composition> {
@@ -84,7 +91,8 @@ impl Panel {
         let scale = normalize_scale(scale);
         let pixels = surface_pixels(self.composition.logical_size, scale)?;
         self.pass.sync(device, queue);
-        self.pass.upload(device, queue, &self.arena, &self.composition.batch, pixels, scale);
+        let lit = self.lit.map(|(at, down, seconds)| self.composition.lights[at].on(&self.composition.batch, down, seconds));
+        self.pass.upload(device, queue, &self.arena, lit.as_ref().unwrap_or(&self.composition.batch), pixels, scale);
         self.pixels = pixels;
         let made = self.pass.bake_buffers();
         refused_draws(&self.pass)?;

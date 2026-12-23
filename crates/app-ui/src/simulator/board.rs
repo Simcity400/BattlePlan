@@ -363,7 +363,7 @@ fn watch(m: &mut Menu<'_>, desk: &mut Desk<'_>, report: &Report, size: egui::Vec
     }
     let at = hour_shown(m, desk, report);
     parts::card(m, |m| {
-        stage(m, desk, size);
+        stage(m, desk, report.hours[at].hour, size);
         crate::settings_page::hairline(m, true);
         transport(m, desk, report, at);
         sinkings(m, report, report.hours[at].hour);
@@ -433,9 +433,21 @@ fn scrub(m: &mut Menu<'_>, desk: &mut Desk<'_>, report: &Report, at: usize) {
     });
 }
 
-fn stage(m: &mut Menu<'_>, desk: &mut Desk<'_>, room: egui::Vec2) {
+fn disengage(desk: &mut Desk<'_>, hour: i32) {
+    let hour = hour.max(1);
+    let order = hour.unsigned_abs();
+    desk.change(None, |setup| {
+        for force in setup.sides[0].nations.iter_mut().flat_map(|nation| &mut nation.forces) {
+            if force.arrives <= hour && (force.ordered_out == 0 || force.ordered_out > order) {
+                force.ordered_out = order;
+            }
+        }
+    });
+}
+
+fn stage(m: &mut Menu<'_>, desk: &mut Desk<'_>, hour: i32, room: egui::Vec2) {
     let c = m.kit.c;
-    let (size, said) = match desk.stage {
+    let (size, said, tip, disengages) = match desk.stage {
         Stage::Setting => {
             m.boxed(Style { align_items: AlignItems::CENTER, justify_content: JustifyContent::CENTER, size: taffy::Size { width: auto(), height: length((room.y - c.simulator_stage_reserve_height).max(0.0)) }, ..build::column(0.0) }, parts::spinner);
             return;
@@ -447,13 +459,23 @@ fn stage(m: &mut Menu<'_>, desk: &mut Desk<'_>, room: egui::Vec2) {
             }
             return;
         }
-        Stage::Shown { size, said } => (*size, said),
+        Stage::Shown { size, said, tip, disengages } => (*size, said, tip, *disengages),
     };
     let tall = ((room.y - c.simulator_stage_reserve_height) / size[1]).max(c.simulator_stage_least_ratio / m.ctx().pixels_per_point());
     let scale = (room.x / size[0]).min(tall).min(1.0);
     m.boxed(Style { justify_content: JustifyContent::CENTER, ..build::row(0.0) }, |m| {
-        let (response, ()) = m.hit(super::stage(), Look::Bare, Sense::hover(), build::fixed(size[0] * scale, size[1] * scale), |_, _| {});
+        let (response, ()) = m.hit(super::stage(), Look::Bare, Sense::click(), build::fixed(size[0] * scale, size[1] * scale), |_, _| {});
         response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, said));
+        m.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_label(said.as_str());
+            match tip {
+                Some(tip) => node.set_value(tip.as_str()),
+                None => node.clear_value(),
+            }
+        });
+        if response.clicked() && disengages {
+            disengage(desk, hour);
+        }
     });
 }
 
