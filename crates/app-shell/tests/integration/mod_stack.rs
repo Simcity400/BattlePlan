@@ -1056,7 +1056,14 @@ fn after_a_game_update_the_map_loads_and_one_state_is_left_which_another_campaig
         panic!("{what}: {:#?}\n{}", states(), session.log_tail());
     };
     let has_models = |files: &BTreeMap<PathBuf, std::time::SystemTime>| files.keys().any(|file| file.extension() == Some(OsStr::new("bin")) && file.parent().is_some_and(|folder| folder.ends_with("mesh")));
-    let stop = || session.ok(&["session", "stop", "--all"]);
+    let stop = || {
+        session.ok(&["session", "stop", "--all"]);
+        for lock in below(&session.folder).into_keys().filter(|file| file.parent().is_some_and(|folder| folder.ends_with("stacks/.locks"))) {
+            let used_by_the_session = std::fs::File::options().write(true).open(lock).unwrap();
+            used_by_the_session.lock().unwrap();
+            used_by_the_session.unlock().unwrap();
+        }
+    };
     let (first, second) = (session.folder.join("first.battleplan"), session.folder.join("second.battleplan"));
     let game = world(&first);
     another_campaign(&second, &game);
@@ -1079,11 +1086,12 @@ fn after_a_game_update_the_map_loads_and_one_state_is_left_which_another_campaig
     std::fs::write(game.game_dir.join("gfx").join("interface").join("zz_new_with_the_update.dds"), "an update's new picture").unwrap();
     session.open(&game, &first);
     session.loaded(0, &[]);
-    until("the state from before the update goes", &|| !old.exists());
-    until("the map's data is saved for the files installed now", &|| states().values().any(has_models));
+    until("one state is left, with the data of the files installed now", &|| {
+        let saved = states();
+        saved.len() == 1 && saved.iter().all(|(state, files)| state != *old && has_models(files))
+    });
     stop();
     let updated = states();
-    assert_eq!(updated.len(), 1, "one state is left: {updated:#?}");
 
     session.open(&game, &second);
     session.loaded(0, &[]);
