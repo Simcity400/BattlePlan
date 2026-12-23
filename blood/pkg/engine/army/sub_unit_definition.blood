@@ -105,7 +105,7 @@ pub fn SubUnitDefinition.stage_division_maxima(pointers: [u64], mut out: Vec<Res
     }
 }
 pub fn SubUnitDefinition.division_maxima(stats: u64) -> DivisionMaxima needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let block: engine.memory.Object<SubUnitDefinition> = engine.memory.Object { address: stats }
+    let block = object<SubUnitDefinition>(stats)
     maxima_of(stats, block.read(SubUnitDefinition.VTABLE), block.read(SubUnitDefinition.MAXIMUM_ORGANISATION), block.read(SubUnitDefinition.MAXIMUM_STRENGTH), block.read(exfiltrates()))?
 }
 priv fn maxima_of(stats: u64, vtable: Option<u64>, organisation: Option<i64>, strength: Option<i64>, exfiltrates: Option<u8>) -> DivisionMaxima needs { exe.sites.Sites } fails { engine.memory.Refused } {
@@ -120,7 +120,7 @@ priv fn maxima_of(stats: u64, vtable: Option<u64>, organisation: Option<i64>, st
 /// A division's defense, soft attack and hard attack.
 priv fn division_combat_stats(stats: u64) -> [i64; 3] needs { engine.memory.Game } fails { engine.memory.Refused } {
     let expected = site(SubUnitDefinition.VTABLE_RVA, "division combat stat module overflow")?
-    let block: engine.memory.Object<SubUnitDefinition> = engine.memory.Object { address: stats }
+    let block = object<SubUnitDefinition>(stats)
     if stats == 0 || block.read(SubUnitDefinition.VTABLE) != .Some(expected) { return refused("division combat stat block identity mismatch")? }
     let unreadable = "division border combat stats unreadable"
     let defense = block.expect(SubUnitDefinition.DEFENSE, unreadable)?
@@ -198,10 +198,10 @@ pub fn SubUnitDefinition.category_of(bytes: [u8; 13]) -> i32 {
 
 /// How much a terrain changes a unit's speed: its battalions' part and the terrain's own.
 pub fn SubUnitDefinition.movement_terrain(stats: u64, terrain: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let block: engine.memory.Object<SubUnitDefinition> = engine.memory.Object { address: stats }
+    let block = object<SubUnitDefinition>(stats)
     if stats == 0 || !block.is_at(SubUnitDefinition.VTABLE_RVA) { return refused("movement stat block identity mismatch")? }
     let unreadable = "movement stat operand unreadable"
-    let place: engine.memory.Object<engine.parts.TerrainType> = engine.memory.Object { address: terrain }
+    let place = object<engine.parts.TerrainType>(terrain)
     let vtable = place.expect(TERRAIN_VTABLE, unreadable)?
     if vtable != site(engine.parts.TerrainType.VTABLE_RVA, "terrain vtable overflow")? { return refused("movement terrain identity mismatch")? }
     let index = place.expect(engine.parts.TerrainType.DATABASE_INDEX, unreadable)?
@@ -211,7 +211,7 @@ pub fn SubUnitDefinition.movement_terrain(stats: u64, terrain: u64) -> i64 needs
     let .Some(entry) = entry else { return refused("movement terrain index outside stat cache")? }
 
     let expected = site(SubUnitDefinition.UNIT_ADJUSTER_VTABLE_RVA, "adjuster vtable overflow")?
-    let mine: engine.memory.Object<UnitAdjuster> = engine.memory.Object { address: entry }
+    let mine = object<UnitAdjuster>(entry)
     let theirs = place.part(TERRAIN_ADJUSTER)
     let mismatch = "movement terrain adjuster identity mismatch"
     if mine.expect(UnitAdjuster.VTABLE, unreadable)? != expected { return refused(mismatch)? }
@@ -248,7 +248,7 @@ pub struct SubUnitDefinitionAttackStats {
 
 /// `maxima` spares two reads when they are those of the same sums.
 pub fn SubUnitDefinition.capture_attack_stats(stats: u64, maxima: Option<DivisionMaxima>) -> SubUnitDefinitionAttackStats needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let block: engine.memory.Object<SubUnitDefinition> = engine.memory.Object { address: stats }
+    let block = object<SubUnitDefinition>(stats)
     if stats == 0 || !block.is_at(SubUnitDefinition.VTABLE_RVA) { return refused("movement stat block identity mismatch")? }
     // From the attack at night to the header of the terrain list.
     let span: [u8; 200] = [0; 200]

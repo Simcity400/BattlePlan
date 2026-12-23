@@ -32,11 +32,11 @@ pub struct MovementCombatSide { pub land: bool, pub complete: Result<(), engine.
 /// Pushes the attackers of a battle, on land or at sea, or none of them.
 pub fn LandCombat.movement_combat_side(combat: u64, mut attackers: Vec<u64>) -> MovementCombatSide needs { engine.memory.Game } fails { engine.memory.Refused } {
     let unreadable = "movement combat field unreadable"
-    let battle: engine.memory.Object<LandCombat> = engine.memory.Object { address: combat }
+    let battle = object<LandCombat>(combat)
     let vtable: Option<u64> = .Some(battle.expect(LandCombat.VTABLE, unreadable)?)
     let land = vtable == exe.sites.at(LandCombat.VTABLE_RVA) || vtable == exe.sites.at(engine.parts.LandBorderWarCombat.VTABLE_RVA)
     if !land && vtable != exe.sites.at(engine.ship.NavalCombat.VTABLE_RVA) { return refused("movement combat identity mismatch")? }
-    let side: engine.memory.Object<LandCombatant> = engine.memory.Object { address: battle.expect(LandCombat.ATTACKER, unreadable)? }
+    let side = object<LandCombatant>(battle.expect(LandCombat.ATTACKER, unreadable)?)
     let table: Option<u64> = .Some(side.expect(SIDE_VTABLE, unreadable)?)
     let is_side = table == exe.sites.at(LandCombatant.VTABLE_RVA) || table == exe.sites.at(engine.parts.LandBorderWarCombatant.VTABLE_RVA) || table == exe.sites.at(engine.ship.NavalCombatant.VTABLE_RVA)
     if !is_side || side.expect(LandCombatant.COMBAT, unreadable)? != combat { return refused("movement combat side identity mismatch")? }
@@ -48,7 +48,7 @@ priv const SIDE_VTABLE: engine.memory.Field<LandCombatant, u64> = engine.memory.
 /// What a land battle adds to its attackers' speed. A battle at sea has no such number.
 pub fn LandCombat.movement_combat_word(combat: u64, land: bool) -> Option<i64> needs { engine.memory.Game } fails { engine.memory.Refused } {
     if !land { return .None }
-    let battle: engine.memory.Object<LandCombat> = engine.memory.Object { address: combat }
+    let battle = object<LandCombat>(combat)
     .Some(battle.expect(LandCombat.MOVEMENT_MODIFIER, "movement combat modifier unreadable")?)
 }
 
@@ -113,7 +113,7 @@ pub fn LandCombat.visit_units(source: LandCombatSource, members: Option<LandComb
     let reader = source.reader()
     let .Some(border) = reader.class(source.pointer)? else { return refused("land units source is naval")? }
     if !source.is_header(reader.header(source.pointer, border)?) { return refused("land units source changed")? }
-    let battle: engine.memory.Object<LandCombat> = engine.memory.Object { address: source.pointer }
+    let battle = object<LandCombat>(source.pointer)
     let roles: [[engine.memory.List; 2]; 2] = [[engine.memory.List {}; 2]; 2]
     for side in 0..2 {
         let pointer = reader.field(battle, if side == 0 { LandCombat.ATTACKER } else { LandCombat.DEFENDER })?
@@ -129,7 +129,7 @@ pub fn LandCombat.visit_units(source: LandCombatSource, members: Option<LandComb
         let waiting: u64 = 0
         for ordinal in 0..units.count {
             let (unit, handle) = reader.participant(members, side, units, ordinal)?
-            let location: engine.memory.Object<Unit> = engine.memory.Object { address: unit }
+            let location = object<Unit>(unit)
             let province = reader.province_id(reader.field(location, Unit.LOCATION)?)?
             let is_committed = holds(committed, unit)
             let is_reserve = holds(reserves, unit)
@@ -160,10 +160,10 @@ pub fn LandCombat.read_modifiers_context(source: LandCombatSource) -> ModifierCo
     let reader = source.reader()
     let .Some(border) = reader.class(source.pointer)? else { return refused("land modifiers source is naval")? }
     if !source.is_header(reader.header(source.pointer, border)?) { return refused("land modifiers source changed")? }
-    let battle: engine.memory.Object<LandCombat> = engine.memory.Object { address: source.pointer }
+    let battle = object<LandCombat>(source.pointer)
     let context = ModifierContext {}
     for side in 0..2 {
-        let fighter: engine.memory.Object<LandCombatant> = engine.memory.Object { address: reader.field(battle, if side == 0 { LandCombat.ATTACKER } else { LandCombat.DEFENDER })? }
+        let fighter = object<LandCombatant>(reader.field(battle, if side == 0 { LandCombat.ATTACKER } else { LandCombat.DEFENDER })?)
         if border {
             context.border_values[side] = .Some([reader.field(fighter, LandCombatant.BORDER_MODIFIER)?, reader.field(fighter, LandCombatant.BORDER_DIG_IN_FACTOR)?, reader.field(fighter, LandCombatant.BORDER_TERRAIN_FACTOR)?])
         }
@@ -225,7 +225,7 @@ pub fn LandCombat.walk_members(game_state: u64, mut rows: Vec<LandCombatRow>, mu
 /// `identify` answers a participant's handle. `visit` gets the addresses and the handles of the battle's participants.
 priv fn walk_battles(game_state: u64, mut rows: Vec<LandCombatRow>, mut participants: Vec<u64>, mut pointers: Vec<u64>, identify: u64 -> u64 fails E, visit: (LandCombatSource, [u64], [u64]) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
     let battles = registry(game_state)?
-    let state: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: game_state }
+    let state = object<engine.world.GameState>(game_state)
     let .Some(provinces) = state.list(engine.world.GameState.PROVINCES, 8) else { return refused("province array unreadable or invalid")? }
     let reader = LandCombatReader { provinces }
     for index in 0..battles.count {
@@ -277,7 +277,7 @@ pub fn LandCombatReader.province_id(reader: LandCombatReader, pointer: u64) -> u
 }
 priv fn LandCombatReader.registered_province(reader: LandCombatReader, pointer: u64, mismatch: str) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
     reader.vtable(pointer, 0, engine.world.Province.VTABLE_RVA)?
-    let province: engine.memory.Object<engine.world.Province> = engine.memory.Object { address: pointer }
+    let province = object<engine.world.Province>(pointer)
     let id = reader.field(province, engine.world.Province.ID)?
     if id == 0 || reader.element(reader.provinces, id)? != pointer { return refused(mismatch)? }
     id
@@ -299,7 +299,7 @@ pub fn LandCombatReader.vtable(_reader: LandCombatReader, pointer: u64, offset: 
 }
 /// Whether a battle on land is a border war. `.None` for a battle at sea.
 pub fn LandCombatReader.class(reader: LandCombatReader, pointer: u64) -> Option<bool> needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let battle: engine.memory.Object<LandCombat> = engine.memory.Object { address: pointer }
+    let battle = object<LandCombat>(pointer)
     let vtable = reader.field(battle, LandCombat.VTABLE)?
     let class = exe.sites.which(vtable, [LandCombat.VTABLE_RVA, engine.parts.LandBorderWarCombat.VTABLE_RVA, engine.ship.NavalCombat.VTABLE_RVA])
     if class == .Some(LandCombat.VTABLE_RVA) { return .Some(false) }
@@ -332,7 +332,7 @@ pub fn LandCombatReader.row(reader: LandCombatReader, pointer: u64, id: u64) -> 
 /// The participants of a side.
 pub fn LandCombatReader.side(reader: LandCombatReader, pointer: u64, combat: u64, border_war: bool, attacker: u8) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
     reader.vtable(pointer, 0, if border_war { engine.parts.LandBorderWarCombatant.VTABLE_RVA } else { LandCombatant.VTABLE_RVA })?
-    let side: engine.memory.Object<LandCombatant> = engine.memory.Object { address: pointer }
+    let side = object<LandCombatant>(pointer)
     if reader.field(side, LandCombatant.COMBAT)? != combat { return refused("land combat side parent mismatch")? }
     if reader.field(side, LandCombatant.IS_ATTACKER)? != attacker { return refused("land combat side discriminator mismatch")? }
     let .Some(units) = side.list(LandCombatant.UNITS, 8) else { return refused("land combat participant vector unreadable or invalid")? }
