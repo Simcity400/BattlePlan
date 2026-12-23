@@ -248,6 +248,567 @@ pub struct ExcludedState {
     pub reasons: Vec<str>
 }
 
-pub fn parse(input: [u8]) -> Save fails { content.Failure } { sys.missing() }
-pub fn PartialMapMembership.state_is_excluded(partial_map_membership: PartialMapMembership, id: u32) -> bool { sys.missing() }
-pub fn PartialMapMembership.contains_province(partial_map_membership: PartialMapMembership, id: u32) -> bool { sys.missing() }
+pub fn parse(input: [u8]) -> Save fails { content.Failure } { content.save.countries.SaveDocument.read(input)?.parse()? }
+
+pub fn PartialMapMembership.state_is_excluded(partial_map_membership: PartialMapMembership, id: u32) -> bool { partial_map_membership.excluded_states.contains(id) }
+pub fn PartialMapMembership.contains_province(partial_map_membership: PartialMapMembership, id: u32) -> bool { partial_map_membership.provinces.contains(id) }
+
+priv fn convoy_equipment(country: Fields) -> Option<Vec<EquipmentAmount>> fails { content.Failure } {
+    let .Some(convoys) = country.block("convoys")? else { return .None }
+    let equipment = convoys.required_block("equipment")?
+    let list: Vec<EquipmentAmount> = []
+    for at in equipment.places("equipment") {
+        let entry = equipment.inside(at)?
+        let id = entry.required_block("id")?
+        list.push(EquipmentAmount { id: id.required_int("id")?, id_type: id.required_int("type")?, amount: entry.required_decimal("amount")? })
+    }
+    .Some(list)
+}
+priv fn naval_region_access(navy: Option<Fields>) -> Option<Vec<(u32, u8)>> fails { content.Failure } {
+    let .Some(navy) = navy else { return .None }
+    let .Some(values) = navy.block("per_region_access")? else { return .Some([]) }
+    let keyed = false
+    for item in values.items { keyed = keyed || item.key is .Some(_) }
+    if values.len() % 2 != 0 || keyed { fail invalid("per_region_access is not a flat list of region and mode pairs") }
+    let pairs: Vec<(u32, u8)> = []
+    for at in 0..values.len() / 2 {
+        let area: u32 = values.int_at(at * 2)?
+        let mode: u8 = values.int_at(at * 2 + 1)?
+        pairs.push((area, mode))
+    }
+    .Some(pairs)
+}
+priv fn regional_convoy_efficiency(navy: Option<Fields>) -> Option<std.BTreeMap<u32, content.parser.Decimal>> fails { content.Failure } {
+    let .Some(navy) = navy else { return .None }
+    let efficiencies: std.BTreeMap<u32, content.parser.Decimal> = std.BTreeMap.new()
+    let .Some(records) = navy.block("regional_convoys")? else { return .Some(efficiencies) }
+    if records.len() == 0 { fail invalid("regional_convoys lacks its record count") }
+    records.unnamed(0, "regional_convoys does not lead with its record count")?
+    let count: u64 = records.int_at(0)?
+    for at in 1..records.len() {
+        records.unnamed(at, "a regional convoy record is keyed")?
+        let fields = records.inside(at)?
+        let area: u32 = fields.required_int("index")?
+        if fields.required_block("data")?.decimal("efficiency")? is .Some(efficiency) { insert_unique(mut efficiencies, area, efficiency, "regional_convoys repeats a region")? }
+    }
+    if records.len() - 1 > count { fail invalid("regional_convoys holds more records than its count") }
+    .Some(efficiencies)
+}
+priv fn naval_mines(navy: Option<Fields>) -> Option<std.BTreeMap<u32, content.parser.Decimal>> fails { content.Failure } {
+    let .Some(navy) = navy else { return .None }
+    let .Some(values) = navy.block("per_region_mines")? else { return .None }
+    let mines: std.BTreeMap<u32, content.parser.Decimal> = std.BTreeMap.new()
+    for pair in 0..values.len() / 2 {
+        let at = pair * 2
+        if values.items[at].key is .Some(_) || values.items[at + 1].key is .Some(_) { fail invalid("per_region_mines holds keyed items") }
+        let area: u32 = values.int_at(at)?
+        let amount = values.decimal_at(at + 1)?
+        if area == 0 || amount.raw <= 0 { fail invalid("per_region_mines region or amount invalid") }
+        insert_unique(mut mines, area, amount, "per_region_mines region or amount invalid")?
+    }
+    if values.len() % 2 != 0 { fail invalid("per_region_mines has an unmatched region") }
+    .Some(mines)
+}
+priv fn volunteer_permissions(items: Fields) -> Vec<VolunteerPermission> fails { content.Failure } {
+    let list: Vec<VolunteerPermission> = []
+    for at in items.places("received_air_volunteer_permission") {
+        let fields = items.inside(at)?
+        list.push(VolunteerPermission { tag: fields.required("tag")?, count: fields.required_int("count")? })
+    }
+    list
+}
+priv fn country_of(tag: [u8], items: Fields) -> Country fails { content.Failure } {
+    let empty = Fields { items: [] }
+    let politics = items.block("politics")? ?? empty
+    let major = items.flag("major")?
+    let cosmetic_tag = items.bytes("cosmetic_tag")?
+    let original_tag = items.bytes("original_tag")?
+    let political_power = politics.decimal("political_power")?
+    let command_power = items.decimal("command_power")?
+    let stability = items.decimal("stability")?
+    let war_support = items.decimal("war_support")?
+    let manpower = items.block("manpower")? ?? empty
+    let manpower_residual: i32 = manpower.int("current")? ?? 0
+    let recruitment_ratio: Option<i64> = manpower.int("ratio")?
+    let exile_manpower: Option<i32> = manpower.int("exile_manpower")?
+    let exile_manpower_cap: Option<i32> = manpower.int("max_exile_manpower")?
+    let convoys = convoy_equipment(items)?
+    let instances_counter: Option<u32> = items.int("instances_counter")?
+    let permissions = volunteer_permissions(items)?
+    let navy = items.block("strategic_navy")?
+    let mines = naval_mines(navy)?
+    let access = naval_region_access(navy)?
+    let efficiency = regional_convoy_efficiency(navy)?
+    let cores = items.integers("cores")?
+    let claims = items.integers("claims")?
+    let civil_war_targets: Vec<Vec<u8>> = []
+    for at in items.places("civil_war_target") { civil_war_targets.push(items.scalar_at(at)?.to_vec()) }
+    let stability_terms = StabilityTerms {
+        propaganda_stability_penalty: items.decimal("propaganda_stability_penalty")?
+        coastal_protection_ratio: items.decimal("coastal_protection_ratio")?
+        being_bombed_support_penalty: items.decimal("being_bombed_support_penalty")?
+        heroes_dying_war_support_penalty: items.decimal("heroes_dying_war_support_penalty")?
+        convoy_raiding_war_support_penalty: items.decimal("convoy_raiding_war_support_penalty")?
+        propaganda_war_support_penalty: items.decimal("propaganda_war_support_penalty")?
+    }
+    Country {
+        tag: tag.to_vec()
+        major
+        cosmetic_tag
+        original_tag
+        political_power
+        command_power
+        stability
+        war_support
+        manpower_residual
+        recruitment_ratio
+        exile_manpower
+        exile_manpower_cap
+        convoy_equipment: convoys
+        instances_counter
+        volunteer_permissions: permissions
+        naval_mines: mines
+        naval_region_access: access
+        regional_convoy_efficiency: efficiency
+        stability_terms
+        refresh: items.int("refresh")?
+        cores
+        claims
+        civil_war_targets
+    }
+}
+
+/// When a relation began and ends. `what` names it in a refusal.
+priv struct Period { start: Option<content.parser.GameDate>, end: Option<content.parser.GameDate>, cancel: bool }
+priv fn period_of(items: Fields, what: str) -> Period fails { content.Failure } {
+    let cancel = items.boolean("cancel")?
+    if cancel is .Some(false) { fail invalid("$what explicitly saves cancel=no; native writer omits an unset cancel flag") }
+    let cancelled = cancel is .Some(_)
+    let start = items.game_date("start_date")?
+    if cancelled == start is .Some(_) { fail invalid("$what must save start_date exactly when cancel is unset") }
+    let end = items.game_date("end_date")?
+    if start is .Some(first) && end is .Some(last) && last.engine_hour()? <= first.engine_hour()? { fail invalid("$what saves end_date only when it is after start_date") }
+    Period { start, end, cancel: cancelled }
+}
+priv fn ledger(items: Fields, key: str) -> Option<content.save.war_participation.Ledger> fails { content.Failure } {
+    if items.block(key)? is .Some(inside) { .Some(content.save.war_participation.parse(inside.items)?) } else { .None }
+}
+priv fn war_relation(roster_owner: [u8], target: [u8], items: Fields) -> WarRelation fails { content.Failure } {
+    let period = period_of(items, "war relation")?
+    let ours = ledger(items, "war_score_first_vs_second")?
+    let theirs = ledger(items, "war_score_second_vs_first")?
+    WarRelation {
+        participation: [ours, theirs]
+        first_goals: content.save.war_goals.references(items, "first_wargoals")?
+        second_goals: content.save.war_goals.references(items, "second_wargoals")?
+        roster_owner: roster_owner.to_vec()
+        target: target.to_vec()
+        first: items.required("first")?
+        second: items.required("second")?
+        start_date: period.start
+        end_date: period.end
+        cancel: period.cancel
+        first_casualties: items.required_int("first_casualties")?
+        second_casualties: items.required_int("second_casualties")?
+        first_unknown_casualties: items.required_int("first_unknown_casualties")?
+        second_unknown_casualties: items.required_int("second_unknown_casualties")?
+        first_was_instigator: items.required_boolean("first_was_instigator")?
+    }
+}
+priv fn relation_tuple(owner: [u8], target: [u8], kind: [u8], ordinal: u32, items: Fields) -> RelationTuple fails { content.Failure } {
+    let period = period_of(items, "relation")?
+    RelationTuple { owner: owner.to_vec(), target: target.to_vec(), kind: kind.to_vec(), ordinal, first: items.required("first")?, second: items.required("second")?, start_date: period.start, end_date: period.end, cancel: period.cancel }
+}
+priv fn intel_records(items: Fields) -> Vec<CountryIntelRecord> fails { content.Failure } {
+    let records: Vec<CountryIntelRecord> = []
+    for at in 0..items.len() {
+        items.unnamed(at, "country intel list must be positional")?
+        let lanes: [i64; 4] = [0, 0, 0, 0]
+        let seen: [bool; 4] = [false, false, false, false]
+        let entries = items.inside(at)?
+        for place in 0..entries.len() {
+            let entry = entries.items[place]
+            let lane: u64 = if entry.has_key(b"civilian") { 0 } else if entry.has_key(b"army") { 1 } else if entry.has_key(b"navy") { 2 } else if entry.has_key(b"airforce") { 3 } else { fail invalid("country intel record has an unexpected field") }
+            if seen[lane] { fail invalid("country intel record repeats a lane") }
+            seen[lane] = true
+            let raw = entries.decimal_at(place)?.raw
+            if raw == 0 { fail invalid("country intel record saves a zero lane; the native writer omits it") }
+            lanes[lane] = raw
+        }
+        records.push(CountryIntelRecord { civilian: lanes[0], army: lanes[1], navy: lanes[2], air: lanes[3] })
+    }
+    records
+}
+
+priv fn faction_of(items: Fields) -> Faction fails { content.Failure } {
+    let id = items.required_handle("id", "faction lacks its typed id")?
+    let members: Vec<Vec<u8>> = []
+    if items.block("members")? is .Some(list) {
+        for at in 0..list.len() {
+            list.unnamed(at, "faction members must be an ordinary list of tags")?
+            let tag = list.scalar_at(at)?.to_vec()
+            if tag.len() == 0 { fail invalid("faction member has an empty country tag") }
+            if members.contains(tag) { fail invalid("duplicate country tag in saved faction members") }
+            members.push(tag)
+        }
+    }
+    let color: Option<Vec<i64>> = .None
+    if items.block("color")? is .Some(list) {
+        let parts: Vec<i64> = []
+        for at in 0..list.len() {
+            list.unnamed(at, "saved faction colour has a keyed entry")?
+            parts.push(list.int_at(at)?)
+        }
+        color = .Some(parts)
+    }
+    let goals = content.save.faction_goals.parse(items)?
+    let companions = content.save.faction_companions.parse(items)?
+    Faction {
+        goals
+        companions
+        id
+        name: items.bytes("name")?
+        members
+        icon: items.bytes("icon")?
+        template: items.bytes("template")?
+        color
+        color_overridden: items.boolean("is_color_overridden")?
+        theatres: faction_theatres(items)?
+        advisor_slots: faction_advisors(items)?
+    }
+}
+priv fn faction_advisors(items: Fields) -> Vec<Option<Vec<u8>>> fails { content.Failure } {
+    let advisors: Vec<Option<Vec<u8>>> = []
+    let .Some(upgrades) = items.block("upgrades")? else { return advisors }
+    let .Some(slots) = upgrades.block("slots")? else { return advisors }
+    if slots.len() == 0 { fail invalid("faction upgrade writer emits advisor slots only for a nonzero count") }
+    for at in 0..slots.len() {
+        slots.unnamed(at, "faction advisor slots must be anonymous blocks")?
+        advisors.push(slots.inside(at)?.bytes("advisor")?)
+    }
+    advisors
+}
+priv fn faction_theatres(items: Fields) -> Vec<FactionTheatre> fails { content.Failure } {
+    let theatres: Vec<FactionTheatre> = []
+    let .Some(pings) = items.block("pings")? else { return theatres }
+    for item in pings.items { if !item.has_key(b"regions") { fail invalid("faction pings has a field other than regions") } }
+    let .Some(areas) = pings.block("regions")? else { return theatres }
+    for at in 0..areas.len() {
+        areas.unnamed(at, "faction theatres must be an ordinary list")?
+        let theatre = areas.inside(at)?
+        theatres.push(FactionTheatre { name: theatre.bytes("name")?, tag: theatre.bytes("tag")?, commander: theatre.handle("commander")?, regions: theatre.integers("ids")?, countries: theatre.tags("countries")?, hidden: theatre.tags("hidden")? })
+    }
+    theatres
+}
+priv fn players_of(root: Fields) -> Vec<Player> fails { content.Failure } {
+    let list: Vec<Player> = []
+    let .Some(players) = root.block("player_countries")? else { return list }
+    for at in 0..players.len() {
+        let country = players.filled_key_at(at, "saved player lacks country key")?.to_vec()
+        let entry = players.inside(at)?
+        list.push(Player { country, country_leader: entry.needed_flag("country_leader", "saved player lacks country_leader")?, id: entry.int("id")? ?? -1 })
+    }
+    list
+}
+priv fn allocation_counters(root: Fields) -> AllocationCounters fails { content.Failure } {
+    AllocationCounters {
+        debug_current_ref_id: root.required_int("debug_current_ref_id")?
+        unit: root.required_int("unit")?
+        order_index: root.required_int("order_index")?
+        front_index: root.required_int("front_index")?
+        theatre_index: root.required_int("theatre_index")?
+        theater_group_index: root.required_int("theater_group_index")?
+        military_deployment_line_index: root.required_int("military_deployment_line_index")?
+        military_deployment_conveyor_index: root.required_int("military_deployment_conveyor_index")?
+        equipment_variant_index: root.required_int("equipment_variant_index")?
+        country_leader_index: root.required_int("country_leader_index")?
+        navy_id: root.required_int("navy_id")?
+        land_combat_id: root.required_int("land_combat_id")?
+        multiplayer_random_count: root.required_int("multiplayer_random_count")?
+    }
+}
+priv fn state_of(id: u32, state: Fields) -> State fails { content.Failure } {
+    let owner = state.bytes("owner")?
+    let controller = state.bytes("controller")?
+    let demilitarized = state.boolean("demilitarized")?
+    let is_border_conflict = state.boolean("is_border_conflict")?
+    let name = state.bytes("name")?
+    let category = state.bytes("state_category")?
+    let manpower_available: Option<i32> = .None
+    let manpower_locked: Option<i32> = .None
+    let population: Option<Option<i32>> = .None
+    if state.block("manpower_pool")? is .Some(pool) {
+        manpower_available = .Some(pool.required_int("available")?)
+        manpower_locked = pool.int("locked")?
+        population = .Some(pool.int("total")?)
+    }
+    let strategic_locations: Vec<(Vec<u8>, u32)> = []
+    if state.block("strategic_region_data")? is .Some(list) {
+        for at in 0..list.len() {
+            let pair = list.inside(at)?
+            if pair.len() != 2 { fail invalid("saved strategic location is not one location and province") }
+            if list.items[at].key is .Some(_) || pair.items[0].key is .Some(_) || pair.items[1].key is .Some(_) { fail invalid("saved strategic location has a keyed entry") }
+            let location = pair.scalar_at(0)?.to_vec()
+            if location.len() == 0 { fail invalid("saved strategic location lacks its location") }
+            let province: i32 = pair.int_at(1)?
+            strategic_locations.push((location, province.to_u32()))
+        }
+    }
+    State { id, owner, controller, demilitarized, is_border_conflict, manpower_available, manpower_locked, population, category, name, strategic_locations, contested_owners: state.words("contested_owners", "contested owner entry has a key")? ?? [] }
+}
+
+/// What each country saves for itself and `parse_items` gathers in tables of all.
+priv struct Gathered {
+    countries: std.BTreeMap<Vec<u8>, Country>
+    divisions: std.BTreeMap<u64, content.save.units.Division>
+    railway_guns: std.BTreeMap<u64, content.save.units.RailwayGun>
+    template_owners: std.BTreeMap<u64, Vec<u8>>
+    fleets: std.BTreeMap<u64, content.save.units.Fleet>
+    task_forces: std.BTreeMap<u64, content.save.units.TaskForce>
+    ships: std.BTreeMap<u64, content.save.units.Ship>
+    army_orders: std.BTreeMap<(u64, u32), content.save.units.ArmyOrder>
+    plans: content.save.plans.Tables
+    war_relations: Vec<WarRelation>
+    war_goals: std.BTreeMap<u64, content.save.war_goals.WarGoal>
+    wargoal_countries: std.BTreeMap<Vec<u8>, content.save.war_goals.CountryInventory>
+    war_pairs: std.BTreeSet<(Vec<u8>, Vec<u8>)>
+    relation_opinions: Vec<RelationOpinion>
+    delivery_histories: Vec<content.save.war_participation.DeliveryHistory>
+    relation_tuples: Vec<RelationTuple>
+    intel: std.BTreeMap<Vec<u8>, Vec<CountryIntelRecord>>
+}
+priv fn Gathered.units(mut all: Gathered, tag: [u8], units: Fields) fails { content.Failure } {
+    let name = std.text.from_utf8_lossy(tag)
+    for at in units.places("railway_gun") {
+        let gun = content.save.units.parse_railway_gun(tag, units.inside(at)?) catch { content.Failure { why, .. } => fail invalid("country $name railway gun: $why") }
+        insert_unique(mut all.railway_guns, gun.id, gun, "duplicate full railway gun handle across saved rosters")?
+    }
+    for at in units.places("division") {
+        let division = content.save.units.parse_division(tag, units.inside(at)?) catch { content.Failure { why, .. } => fail invalid("country $name division: $why") }
+        insert_unique(mut all.divisions, division.id, division, "duplicate full division handle across saved rosters")?
+    }
+    for at in units.places("fleet") {
+        let fields = units.inside(at)?
+        let fleet = content.save.units.parse_fleet(tag, fields)?
+        for place in fields.places("task_force") {
+            let task = fields.inside(place)?
+            let force = content.save.units.parse_task_force(tag, fleet.id, task)?
+            let count: u64 = 0
+            for own in task.places("ship") {
+                let ship = content.save.units.parse_ship(force.id, ordinal(count, "ship roster exceeds u32")?, task.inside(own)?)?
+                count += 1
+                insert_unique(mut all.ships, ship.id, ship, "duplicate full ship handle in save")?
+            }
+            insert_unique(mut all.task_forces, force.id, force, "duplicate full task force handle in save")?
+        }
+        insert_unique(mut all.fleets, fleet.id, fleet, "duplicate full fleet handle in save")?
+    }
+}
+/// The relations of a country with one other.
+priv fn Gathered.relations(mut all: Gathered, tag: [u8], target: [u8], record: Fields) fails { content.Failure } {
+    let what = "country ${std.text.from_utf8_lossy(tag)} relation ${std.text.from_utf8_lossy(target)}"
+    if record.value("war_relation")? is .Some(value) {
+        let war = war_relation(tag, target, block_of(value)?) catch { content.Failure { why, .. } => fail invalid("$what: $why") }
+        if !all.war_pairs.insert((war.first.clone(), war.second.clone())) { fail invalid("duplicate ordered war relation pair in save") }
+        all.war_relations.push(war)
+    }
+    if record.value("lend_lease_to_allies_history")? is .Some(value) {
+        let history = content.save.war_participation.parse_delivery_history(tag, target, block_of(value)?) catch { content.Failure { why, .. } => fail invalid("$what: $why") }
+        all.delivery_histories.push(history)
+    }
+    if record.value("cached_sum")? is .Some(value) {
+        let sum = scalar(value)?
+        let cached_sum: i32 = integer(sum) catch { content.Failure { why, .. } => fail invalid("$what: $why") }
+        all.relation_opinions.push(RelationOpinion { owner: tag.to_vec(), target: target.to_vec(), cached_sum })
+    }
+    let next: u32 = 0
+    for item in record.items {
+        let .Some(kind) = item.key else { continue }
+        if item.value is .Block(inside) {
+            let fields = Fields { items: inside }
+            if fields.value("first")? is .None || fields.value("second")? is .None { continue }
+            let this = next
+            next += 1
+            // These two have tables of their own.
+            if kind.view_of() == b"war_relation" || kind.view_of() == b"puppet" { continue }
+            let tuple = relation_tuple(tag, target, kind, this, fields) catch { content.Failure { why, .. } => fail invalid("$what: $why") }
+            all.relation_tuples.push(tuple)
+        }
+    }
+}
+priv fn Gathered.country(mut all: Gathered, tag: [u8], items: Fields) fails { content.Failure } {
+    let name = std.text.from_utf8_lossy(tag)
+    content.save.war_goals.objects(items, mut all.war_goals)?
+    all.wargoal_countries.insert(tag.to_vec(), content.save.war_goals.inventory(items)?)
+    for at in items.places("division_template_id") { insert_unique(mut all.template_owners, items.handle_at(at)?, tag.to_vec(), "duplicate template handle across country rosters")? }
+    content.save.units.parse_orders(tag, items, mut all.army_orders)?
+    all.plans.country(items)?
+    let country = country_of(tag, items) catch { content.Failure { why, .. } => fail invalid("country $name: $why") }
+    insert_unique(mut all.countries, tag.to_vec(), country, "duplicate country tag in save")?
+    if items.block("units")? is .Some(units) { all.units(tag, units)? }
+    if items.block("diplomacy")? is .Some(diplomacy) && diplomacy.block("active_relations")? is .Some(relations) {
+        for at in 0..relations.len() {
+            let target = relations.filled_key_at(at, "active relation has no target country tag")?
+            all.relations(tag, target, relations.inside(at)?)?
+        }
+    }
+    if items.block("intel")? is .Some(intel) && intel.value("intel")? is .Some(value) {
+        let records = intel_records(block_of(value)?) catch { content.Failure { why, .. } => fail invalid("country $name intel: $why") }
+        if records.len() == 0 { fail invalid("save writes an intel list only for a positive count") }
+        insert_unique(mut all.intel, tag.to_vec(), records, "duplicate country intel list in save")?
+    }
+}
+
+/// Everything of a save; `countries` says which of its countries count.
+pub fn parse_items(root: Fields, countries: content.save.countries.CountriesView) -> Save fails { content.Failure } {
+    let date = root.required_date("date")?
+    let campaign_id = root.required("game_unique_id")?
+    let version = root.required("version")?
+    let seed: i32 = root.required_int("game_unique_seed")?
+    let counters = allocation_counters(root)?
+    let all = Gathered {
+        countries: std.BTreeMap.new()
+        divisions: std.BTreeMap.new()
+        railway_guns: std.BTreeMap.new()
+        template_owners: std.BTreeMap.new()
+        fleets: std.BTreeMap.new()
+        task_forces: std.BTreeMap.new()
+        ships: std.BTreeMap.new()
+        army_orders: std.BTreeMap.new()
+        plans: content.save.plans.Tables.new()
+        war_relations: []
+        war_goals: std.BTreeMap.new()
+        wargoal_countries: std.BTreeMap.new()
+        war_pairs: std.BTreeSet.new()
+        relation_opinions: []
+        delivery_histories: []
+        relation_tuples: []
+        intel: std.BTreeMap.new()
+    }
+    countries.require()?
+    for index in 0..countries.len() {
+        let tag = filled_key(countries.at(index), "country has no tag")?
+        all.country(tag, block_of(countries.at(index).value)?)?
+    }
+    let factions: std.BTreeMap<u64, Faction> = std.BTreeMap.new()
+    for at in root.places("faction") {
+        let faction = faction_of(root.inside(at)?)?
+        insert_unique(mut factions, faction.id, faction, "duplicate full faction handle in save")?
+    }
+    let land_combats: std.BTreeMap<u64, content.save.units.LandCombat> = std.BTreeMap.new()
+    let naval_combats: std.BTreeMap<u64, content.save.units.NavalCombat> = std.BTreeMap.new()
+    let naval_combat_participants: std.BTreeMap<(u64, u8, u32), content.save.units.NavalCombatParticipant> = std.BTreeMap.new()
+    if root.block("combat")? is .Some(combats) {
+        for at in 0..combats.len() {
+            let border_war = combats.items[at].has_key(b"border_war_combat")
+            if !border_war && !combats.items[at].has_key(b"land_combat") { continue }
+            let combat = content.save.units.parse_land_combat(combats.inside(at)?, border_war)?
+            insert_unique(mut land_combats, combat.id, combat, "duplicate full land combat handle in save")?
+        }
+        for at in combats.places("naval_combat") {
+            let combat = content.save.units.parse_naval_combat(combats.inside(at)?, mut naval_combat_participants)?
+            insert_unique(mut naval_combats, combat.id, combat, "duplicate full naval combat handle in save")?
+        }
+    }
+    let states: std.BTreeMap<u32, State> = std.BTreeMap.new()
+    let saved_states = root.required_block("states")?
+    for at in 0..saved_states.len() {
+        let id: u32 = integer(saved_states.key_at(at, "state has no id")?)?
+        insert_unique(mut states, id, state_of(id, saved_states.inside(at)?)?, "duplicate state id in save")?
+    }
+    let provinces: std.BTreeMap<u32, ProvinceOverride> = std.BTreeMap.new()
+    let saved_provinces = root.required_block("provinces")?
+    for at in 0..saved_provinces.len() {
+        let id: u32 = integer(saved_provinces.key_at(at, "province has no id")?)?
+        let province = saved_provinces.inside(at)?
+        let own = ProvinceOverride { id, name: province.bytes("name")?, owner: province.bytes("owner")?, controller: province.bytes("controller")?, victory_points: province.int("victory_points")?, strategic_locations: province.tokens("strategic_province_location")? }
+        insert_unique(mut provinces, id, own, "duplicate province id in save")?
+    }
+    let equipment_definitions: std.BTreeMap<(u32, u32), Vec<u8>> = std.BTreeMap.new()
+    if root.block("equipments")? is .Some(equipments) {
+        for at in 0..equipments.len() {
+            let definition = equipments.filled_key_at(at, "saved equipment has no definition key")?.to_vec()
+            let handle = equipments.inside(at)?.required_block("id")?
+            let id: u32 = handle.required_int("id")?
+            let kind: u32 = handle.required_int("type")?
+            insert_unique(mut equipment_definitions, (id, kind), definition, "duplicate typed equipment id in save")?
+        }
+    }
+    let division_templates = content.save.units.parse_division_templates(root)?
+    let country_naval_launch = content.save.naval_launch.read(root.required_block("countries")?)?
+    let faction_accounts = content.save.faction_accounts.parse(root)?
+    let player = root.bytes("player")?
+    let players = players_of(root)?
+    let naval_management = content.save.naval_management.read(countries) catch { failure => fail within("naval management save tables", failure) }
+    let air_wings = content.save.units.parse_air_wings(root)?
+    let saved_event_targets = content.save.saved_event_targets.read(root)?
+    let air = content.save.air.read(root, countries) catch { failure => fail within("air save tables", failure) }
+    let characters = content.save.characters.read(root, countries) catch { failure => fail within("characters save tables", failure) }
+    let combat_log = content.save.combat_log.parse(root.items) catch { failure => fail within("combat log save tables", failure) }
+    let construction = content.save.construction.read(root, countries) catch { failure => fail within("construction save tables", failure) }
+    let economy = content.save.economy.read(root, countries) catch { failure => fail within("economy save tables", failure) }
+    let governance = content.save.governance.read(root, countries) catch { failure => fail within("governance save tables", failure) }
+    let intel = content.save.intel.read(root, countries) catch { failure => fail within("intel save tables", failure) }
+    let naval_history = content.save.naval_history.read(root, countries) catch { failure => fail within("naval history save tables", failure) }
+    let production = content.save.production.read(root, countries) catch { failure => fail within("production save tables", failure) }
+    let projects = content.save.projects.read(root, countries) catch { failure => fail within("projects save tables", failure) }
+    let session = content.save.session.parse(root.items) catch { failure => fail within("session save tables", failure) }
+    let weather = content.save.weather.parse(root.items) catch { failure => fail within("weather save tables", failure) }
+    let counter_inputs = content.save.counter_inputs.read(countries) catch { failure => fail within("counter inputs save tables", failure) }
+    let country_rosters = content.save.country_rosters.read(countries) catch { failure => fail within("country rosters save tables", failure) }
+    let naval_missions = content.save.naval_missions.read(countries) catch { failure => fail within("naval missions save tables", failure) }
+    Save {
+        date
+        campaign_id
+        version
+        seed
+        counters
+        countries: all.countries
+        country_emissions: .None
+        states
+        provinces
+        divisions: all.divisions
+        railway_guns: all.railway_guns
+        division_templates
+        division_template_owners: all.template_owners
+        war_relations: all.war_relations
+        war_goals: all.war_goals
+        wargoal_countries: all.wargoal_countries
+        relation_opinions: all.relation_opinions
+        war_delivery_histories: all.delivery_histories
+        relation_tuples: all.relation_tuples
+        country_intel: all.intel
+        country_naval_launch
+        factions
+        faction_accounts
+        player
+        players
+        land_combats
+        fleets: all.fleets
+        naval_management
+        task_forces: all.task_forces
+        ships: all.ships
+        army_orders: all.army_orders
+        plans: all.plans
+        air_wings
+        naval_combats
+        naval_combat_participants
+        equipment_definitions
+        saved_event_targets
+        air
+        characters
+        combat_log
+        construction
+        economy
+        governance
+        intel
+        naval_history
+        production
+        projects
+        session
+        weather
+        counter_inputs
+        country_rosters
+        naval_missions
+    }
+}

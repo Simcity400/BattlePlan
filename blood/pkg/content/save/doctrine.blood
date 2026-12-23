@@ -56,3 +56,91 @@ pub struct DoctrineLeaderMastery {
     pub leader: (u32, u32)
     pub mastery: content.parser.Decimal
 }
+
+/// The blocks of the list `key`, none of which may have a key.
+priv fn entries(fields: content.save.Fields, key: str) -> content.save.Fields from { fields } fails { content.Failure } { fields.block(key)? ?? content.save.Fields { items: [] } }
+priv fn entry(list: content.save.Fields, at: u64, key: str) -> content.save.Fields from { list } fails { content.Failure } {
+    list.unnamed(at, "$key entry must be anonymous")?
+    list.inside(at)?
+}
+priv fn emitted(fields: content.save.Fields, key: str) -> Vec<u8> fails { content.Failure } { content.save.needed(fields.bytes(key)?, "missing doctrine $key")? }
+priv fn amount(fields: content.save.Fields, key: str) -> content.parser.Decimal fails { content.Failure } { content.save.needed(fields.decimal(key)?, "missing doctrine $key")? }
+
+pub fn folders(fields: content.save.Fields) -> Vec<DoctrineFolder> fails { content.Failure } {
+    let list = entries(fields, "folder")?
+    let all: Vec<DoctrineFolder> = []
+    for at in 0..list.len() {
+        let inside = entry(list, at, "folder")?
+        let folder = emitted(inside, "folder")?
+        let grand_doctrine = inside.bytes("grand_doctrine")?
+        let tracks: Vec<DoctrineTrack> = []
+        let saved = entries(inside, "tracks")?
+        for place in 0..saved.len() { tracks.push(track_of(entry(saved, place, "tracks")?)?) }
+        all.push(DoctrineFolder { folder, grand_doctrine, tracks, completed_subdoctrines: inside.words("completed_subdoctrines", "completed subdoctrine must be an unkeyed token")? ?? [] })
+    }
+    all
+}
+priv fn track_of(fields: content.save.Fields) -> DoctrineTrack fails { content.Failure } {
+    let sub_doctrine = fields.bytes("sub_doctrine")?
+    let rewards: i32 = fields.required_int("rewards")?
+    let mastery = amount(fields, "mastery")?
+    let mastery_bank = amount(fields, "mastery_bank")?
+    let daily_mastery = amount(fields, "daily_mastery")?
+    let leaders_daily_mastery: Vec<DoctrineLeaderMastery> = []
+    let saved = entries(fields, "leaders_daily_mastery")?
+    for at in 0..saved.len() {
+        let inside = entry(saved, at, "leaders_daily_mastery")?
+        let .Some(reference) = inside.block("leader")? else { fail content.save.invalid("missing doctrine leader") }
+        let id: u32 = reference.required_int("id")?
+        let kind: u32 = reference.required_int("type")?
+        leaders_daily_mastery.push(DoctrineLeaderMastery { leader: (id, kind), mastery: amount(inside, "mastery")? })
+    }
+    DoctrineTrack { sub_doctrine, rewards, mastery, mastery_bank, daily_mastery, leaders_daily_mastery }
+}
+pub fn cost_reductions(fields: content.save.Fields) -> Vec<Option<DoctrineCostReduction>> fails { content.Failure } {
+    let list = entries(fields, "cost_reduction")?
+    let all: Vec<Option<DoctrineCostReduction>> = []
+    for at in 0..list.len() {
+        let inside = entry(list, at, "cost_reduction")?
+        if inside.len() == 0 {
+            all.push(.None)
+        } else {
+            all.push(.Some(DoctrineCostReduction { uses: inside.required_int("uses")?, name: emitted(inside, "name")?, cost_factor: amount(inside, "cost_factor")?, folder: emitted(inside, "folder")? }))
+        }
+    }
+    all
+}
+pub fn mastery_grants(fields: content.save.Fields) -> Vec<Option<DoctrineMasteryGrant>> fails { content.Failure } {
+    let list = entries(fields, "daily_mastery")?
+    let all: Vec<Option<DoctrineMasteryGrant>> = []
+    for at in 0..list.len() {
+        let inside = entry(list, at, "daily_mastery")?
+        if inside.len() == 0 { all.push(.None) } else { all.push(.Some(mastery_grant(inside)?)) }
+    }
+    all
+}
+priv fn mastery_grant(fields: content.save.Fields) -> DoctrineMasteryGrant fails { content.Failure } {
+    let .Some(filter) = fields.block("relevant_tracks")? else { fail content.save.invalid("missing doctrine relevant_tracks") }
+    DoctrineMasteryGrant {
+        name: fields.bytes("name")?
+        relevant_tracks: DoctrineTrackFilter {
+            track: filter.bytes("track")?
+            folder: filter.bytes("folder")?
+            grand_doctrine: filter.bytes("grand_doctrine")?
+            sub_doctrine: filter.bytes("sub_doctrine")?
+            track_index: filter.int("track_index")?
+        }
+        daily_mastery: amount(fields, "daily_mastery")?
+        bonus: amount(fields, "bonus")?
+        days: fields.required_int("days")?
+    }
+}
+pub fn equipment_bonuses(fields: content.save.Fields) -> Vec<DoctrineEquipmentBonus> fails { content.Failure } {
+    let list = entries(fields, "equipment_bonus")?
+    let all: Vec<DoctrineEquipmentBonus> = []
+    for at in 0..list.len() {
+        let inside = entry(list, at, "equipment_bonus")?
+        all.push(DoctrineEquipmentBonus { id: inside.required("id")?, index: inside.required_int("index")?, equipment_bonus: inside.required_int("equipment_bonus")? })
+    }
+    all
+}

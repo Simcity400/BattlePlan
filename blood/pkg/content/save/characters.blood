@@ -124,5 +124,246 @@ pub struct ScientistSkill {
     pub experience: Option<content.parser.Decimal>
 }
 
-pub fn Manager.loaded(manager: Manager) -> Manager { sys.missing() }
-pub fn Character.survives_load(character: Character) -> bool { sys.missing() }
+/// The characters as they are after the save is loaded: those without a name are gone, the others move up.
+pub fn Manager.loaded(manager: Manager) -> Manager {
+    let order = manager.characters.entries_cloned()
+    order.sort_by { a, b => (a.1.roster, a.1.ordinal, a.0).cmp((b.1.roster, b.1.ordinal, b.0)) }
+    let next: [u32; 2] = [0, 0]
+    let characters: std.BTreeMap<u64, Character> = std.BTreeMap.new()
+    for entry in move order {
+        let (id, character) = entry
+        if !character.survives_load() { continue }
+        let roster = character.roster.to_u64()
+        character.ordinal = next[roster]
+        next[roster] += 1
+        characters.insert(id, character)
+    }
+    let unit_leaders: std.BTreeMap<u64, UnitLeader> = std.BTreeMap.new()
+    manager.unit_leaders.for_each { id, leader => if characters.contains(leader.character) { unit_leaders.insert(id, leader.clone()) } }
+    Manager { characters, unit_leaders }
+}
+pub fn Character.survives_load(character: Character) -> bool { character.name is .Some(name) && name.len() > 0 }
+
+priv fn statuses(country: content.save.Fields, key: str) -> Vec<CharacterStatus> fails { content.Failure } {
+    let list: Vec<CharacterStatus> = []
+    let .Some(characters) = country.block("characters")? else { return list }
+    for at in characters.places(key) {
+        let fields = characters.inside(at)?
+        list.push(CharacterStatus { character: fields.required_handle("character", "character_status lacks its character")?, advisor: fields.boolean("advisor")?, unit_leader: fields.boolean("unit_leader")? })
+    }
+    list
+}
+priv fn appointed(country: content.save.Fields) -> Vec<AppointedAdvisor> fails { content.Failure } {
+    let advisors: Vec<AppointedAdvisor> = []
+    let .Some(characters) = country.block("characters")? else { return advisors }
+    let .Some(list) = characters.block("appointed_advisors")? else { return advisors }
+    for at in 0..list.len() {
+        list.unnamed(at, "appointed advisor entries are anonymous blocks")?
+        let fields = list.inside(at)?
+        let slot = content.save.needed(fields.bytes("slot")?, "appointed advisor lacks its slot")?
+        advisors.push(AppointedAdvisor { slot, character: fields.required_handle("character", "appointed advisor lacks its character")? })
+    }
+    if advisors.len() == 0 { fail content.save.invalid("character writer emits appointed_advisors only for a nonzero count") }
+    advisors
+}
+priv fn portraits_of(items: content.save.Fields) -> Option<Vec<Portrait>> fails { content.Failure } {
+    let .Some(categories) = items.block("portraits")? else { return .None }
+    let list: Vec<Portrait> = []
+    for at in 0..categories.len() {
+        let category = categories.key_at(at, "portrait category missing")?
+        let sizes = categories.inside(at)?
+        for place in 0..sizes.len() {
+            let size = sizes.key_at(place, "portrait size missing")?.to_vec()
+            list.push(Portrait { category: category.to_vec(), size, identity: sizes.scalar_at(place)?.to_vec() })
+        }
+    }
+    .Some(list)
+}
+/// The pictures of every leader in this entry, however deep it stands.
+priv fn leader_portraits(item: content.parser.Item, mut found: std.BTreeMap<u64, [Vec<u8>; 3]>) fails { content.Failure } {
+    if item.value is .Block(inside) {
+        let children = content.save.Fields { items: inside }
+        if (item.has_key(b"field_marshal") || item.has_key(b"corps_commander") || item.has_key(b"navy_leader") || item.has_key(b"operative")) && children.value("id")? is .Some(own) && own is .Block(_) {
+            let id = children.object_id()?
+            let pictures: [Vec<u8>; 3] = [children.bytes("portrait_path")? ?? [], children.bytes("picture")? ?? [], children.bytes("gfx")? ?? []]
+            content.save.insert_unique(mut found, id, pictures, "duplicate serialized leader portrait identity")?
+        }
+        for child in children.items { leader_portraits(child, mut found)? }
+    }
+}
+
+priv fn traits_of(items: content.save.Fields) -> Vec<Vec<u8>> fails { content.Failure } { items.words("traits", "leader traits must be an ordinary ordered token list")? ?? [] }
+priv fn scientist_of(items: content.save.Fields) -> Scientist fails { content.Failure } {
+    let skills: Vec<ScientistSkill> = []
+    let saved = items.required_block("skills")?
+    for at in 0..saved.len() {
+        let name = saved.key_at(at, "saved scientist specialization lacks its definition name")?.to_vec()
+        let fields = saved.inside(at)?
+        let level: Option<i32> = fields.int("level")?
+        let experience = fields.decimal("experience")?
+        if level is .Some(own) && own <= 0 || experience is .Some(amount) && amount.raw <= 0 { fail content.save.invalid("skill writer omits every nonpositive specialization level and experience") }
+        skills.push(ScientistSkill { name, level, experience })
+    }
+    let injury_days: Option<i32> = items.int("is_scientist_injured")?
+    let active = items.flag("is_assigned")?
+    Scientist { active, injury_days, traits: items.words("traits", "scientist traits must be an ordinary ordered token list")?, skills }
+}
+priv fn trait_amounts(items: content.save.Fields, key: str, why: str) -> Vec<TraitExperience> fails { content.Failure } {
+    let list: Vec<TraitExperience> = []
+    let .Some(saved) = items.block(key)? else { return list }
+    for at in 0..saved.len() {
+        let token = saved.key_at(at, why)?.to_vec()
+        list.push(TraitExperience { token, experience: saved.decimal_at(at)? })
+    }
+    list
+}
+priv fn unit_leader(character: u64, category: i32, items: content.save.Fields) -> UnitLeader fails { content.Failure } {
+    let at_sea = category == 2
+    let attack: i32 = items.int("attack_skill")? ?? 0
+    let defense: i32 = items.int("defense_skill")? ?? 0
+    let third: i32 = items.int(if at_sea { "maneuvering_skill" } else { "planning_skill" })? ?? 0
+    let fourth: i32 = items.int(if at_sea { "coordination_skill" } else { "logistics_skill" })? ?? 0
+    let trait_experience = trait_amounts(items, "in_progress", "trait progress lacks its token")?
+    let timed_traits: Vec<TimedTrait> = []
+    if items.block("traits_to_remove")? is .Some(saved) {
+        for at in 0..saved.len() {
+            let token = saved.key_at(at, "timed trait lacks its token")?.to_vec()
+            timed_traits.push(TimedTrait { token, days: saved.int_at(at)? })
+        }
+    }
+    let id = items.object_id()?
+    let name = items.bytes("name")?
+    let skill: i32 = items.required_int("skill")?
+    let experience = items.decimal("experience")? ?? content.save.zero()
+    let own_traits = traits_of(items)?
+    let trait_factors = trait_amounts(items, "trait_xp_factor", "trait XP factor lacks its token")?
+    let captured = items.bytes("captured")? is .Some(said) && said.view_of() == b"yes"
+    UnitLeader {
+        id
+        character
+        category
+        name
+        skill
+        experience
+        components: [attack, defense, third, fourth]
+        traits: own_traits
+        trait_experience
+        trait_factors
+        timed_traits
+        captured
+        government_in_exile_tag: items.bytes("government_in_exile_tag")?
+    }
+}
+priv fn country_leaders_of(fields: content.save.Fields) -> Vec<CountryLeader> fails { content.Failure } {
+    let leaders: Vec<CountryLeader> = []
+    let .Some(roles) = fields.block("country_leaders")? else { return leaders }
+    for at in 0..roles.len() {
+        if !roles.items[at].has_key(b"country_leader") { fail content.save.invalid("country leader roster contains an unsupported entry") }
+        let role = roles.inside(at)?
+        let id: Option<i32> = role.int("id")?
+        if id is .Some(-1) { fail content.save.invalid("country leader writer omits an id of -1") }
+        let ideology = role.required("ideology")?
+        leaders.push(CountryLeader { ideology, id, traits: traits_of(role)? })
+    }
+    leaders
+}
+priv fn advisors_of(fields: content.save.Fields) -> Vec<Advisor> fails { content.Failure } {
+    let advisors: Vec<Advisor> = []
+    let .Some(roles) = fields.block("advisors")? else { return advisors }
+    for at in 0..roles.len() {
+        if !roles.items[at].has_key(b"advisor") { fail content.save.invalid("advisor roster contains an unsupported entry") }
+        let role = roles.inside(at)?
+        advisors.push(Advisor { slot: role.bytes("slot")?, idea: role.bytes("idea_token")?, traits: traits_of(role)? })
+    }
+    advisors
+}
+priv fn character_of(id: u64, roster: u8, ordinal: u64, fields: content.save.Fields) -> Character fails { content.Failure } {
+    let country_leaders = country_leaders_of(fields)?
+    let advisors = advisors_of(fields)?
+    let portraits = portraits_of(fields)?
+    let place = content.save.ordinal(ordinal, "character ordinal exceeds u32")?
+    let token = content.save.needed(fields.bytes("token")?, "character lacks token")?
+    let template = fields.bytes("template")?
+    let gender = fields.bytes("gender")?
+    let flags: Option<Vec<content.save.intel.Flag>> = .None
+    if fields.block("flags")? is .Some(inside) {
+        let list = content.save.intel.parse_flags(inside)?
+        if list.len() == 0 { fail content.save.invalid("character writer emits flags only for a positive count") }
+        flags = .Some(list)
+    }
+    let variables: Option<content.save.intel.Variables> = .None
+    if fields.block("variables")? is .Some(inside) { variables = .Some(content.save.intel.parse_variables(inside)?) }
+    let name = fields.bytes("name")?
+    let country = fields.bytes("country")?
+    let scientist: Option<Scientist> = .None
+    if fields.block("scientist")? is .Some(inside) { scientist = .Some(scientist_of(inside)?) }
+    Character { gender, portraits, id, roster, ordinal: place, token, template, flags, variables, name, country, country_leaders, advisors, scientist, operative: fields.handle("operative")? }
+}
+priv fn manager_of(items: content.save.Fields) -> Manager fails { content.Failure } {
+    let manager = Manager { characters: std.BTreeMap.new(), unit_leaders: std.BTreeMap.new() }
+    for roster in 0u8..2 {
+        let .Some(saved) = items.block(if roster == 0 { "historical" } else { "dynamic" })? else { continue }
+        for ordinal in 0..saved.len() {
+            if !saved.items[ordinal].has_key(b"character") { fail content.save.invalid("character roster contains an unsupported entry") }
+            let fields = saved.inside(ordinal)?
+            let id = fields.object_id()?
+            content.save.insert_unique(mut manager.characters, id, character_of(id, roster, ordinal, fields)?, "duplicate full character handle across native rosters")?
+            let has_leader = false
+            let roles: [str; 3] = ["field_marshal", "corps_commander", "navy_leader"]
+            for category in 0..roles.len() {
+                let .Some(value) = fields.value(roles[category])? else { continue }
+                if has_leader { fail content.save.invalid("character serializes more than one unit leader role") }
+                has_leader = true
+                let leader = unit_leader(id, category.to_i32(), content.save.block_of(value)?)?
+                content.save.insert_unique(mut manager.unit_leaders, leader.id, leader, "duplicate full unit leader handle")?
+            }
+        }
+    }
+    manager
+}
+priv fn ability_of(items: content.save.Fields) -> Ability fails { content.Failure } {
+    let leader = items.handle("leader")?
+    let num_units: Option<i32> = items.int("num_units")?
+    let (led, counted) = (leader is .Some(_), num_units is .Some(_))
+    if led != counted { fail content.save.invalid("active ability must save num_units exactly when its caster is nonnull") }
+    let cost = items.decimal("cost")?
+    if cost is .Some(amount) && amount.raw <= 0 { fail content.save.invalid("active ability saves allocated cost only when positive") }
+    Ability {
+        token: content.save.needed(items.bytes("id")?, "active ability lacks id")?
+        start_date: items.required_date("start_date")?
+        country: items.bytes("country")?
+        leader
+        num_units
+        strategic_region: items.int("strategic_region")?
+        cost
+    }
+}
+
+pub fn read(root: content.save.Fields, countries: content.save.countries.CountriesView) -> Pack fails { content.Failure } {
+    let portraits: std.BTreeMap<u64, [Vec<u8>; 3]> = std.BTreeMap.new()
+    for at in 0..root.len() {
+        if countries.is_root(at) {
+            for index in 0..countries.len() { leader_portraits(countries.at(index), mut portraits)? }
+        } else {
+            leader_portraits(root.items[at], mut portraits)?
+        }
+    }
+    let manager: Option<Manager> = .None
+    if root.block("character_manager")? is .Some(inside) { manager = .Some(manager_of(inside)?) }
+    let abilities: std.BTreeMap<Vec<u8>, Vec<Ability>> = std.BTreeMap.new()
+    let appointed_advisors: std.BTreeMap<Vec<u8>, Vec<AppointedAdvisor>> = std.BTreeMap.new()
+    let character_status: std.BTreeMap<Vec<u8>, Vec<CharacterStatus>> = std.BTreeMap.new()
+    let retired_character_status: std.BTreeMap<Vec<u8>, Vec<CharacterStatus>> = std.BTreeMap.new()
+    countries.require()?
+    for index in 0..countries.len() {
+        let tag = content.save.any_key(countries.at(index), "ability country lacks a tag")?.to_vec()
+        let fields = content.save.block_of(countries.at(index).value)?
+        let rows: Vec<Ability> = []
+        for at in fields.places("active_ability") { rows.push(ability_of(fields.inside(at)?)?) }
+        appointed_advisors.insert(tag.clone(), appointed(fields)?)
+        character_status.insert(tag.clone(), statuses(fields, "character_status")?)
+        retired_character_status.insert(tag.clone(), statuses(fields, "retired_character_status")?)
+        content.save.insert_unique(mut abilities, tag, rows, "duplicate country in ability roster")?
+    }
+    Pack { portraits, manager, abilities, appointed_advisors, character_status, retired_character_status }
+}

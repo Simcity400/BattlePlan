@@ -184,11 +184,11 @@ pub struct SavedRoute {
 
 /// The resources that the game's files give each state, by state and resource: the place in the file and the amount.
 @derive(Eq)
-pub struct PartialBaseResources { pub states: std.BTreeSet<u32>, pub rows: std.BTreeMap<(u32, Vec<u8>), (u32, i64)> }
+pub struct BaseResources { pub states: std.BTreeSet<u32>, pub rows: std.BTreeMap<(u32, Vec<u8>), (u32, i64)> }
 
 /// The base resources of every state that `membership` knows.
-pub fn PartialBaseResources.from_states(states: content.map.states.States, membership: content.save.PartialMapMembership) -> PartialBaseResources fails { content.Failure } {
-    let known = PartialBaseResources { states: std.BTreeSet.new(), rows: std.BTreeMap.new() }
+pub fn BaseResources.from_states(states: content.map.states.States, membership: content.save.PartialMapMembership) -> BaseResources fails { content.Failure } {
+    let known = BaseResources { states: std.BTreeSet.new(), rows: std.BTreeMap.new() }
     for id in membership.known_states.to_vec_cloned() {
         let .Some(state) = states.get(id) else { fail content.save.invalid("known template exists") }
         if !known.states.insert(state.id) { fail content.save.invalid("duplicate base resource state history") }

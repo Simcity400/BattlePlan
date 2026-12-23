@@ -124,3 +124,210 @@ pub struct Damage {
     pub cause: u32
     pub amount: content.parser.Decimal
 }
+
+/// Which of the 89 numbers of a row of the yearly statistics are kept, in this order.
+pub const STATISTIC_CHANNELS: [u64; 24] = [0, 1, 2, 3, 10, 17, 24, 36, 37, 38, 39, 40, 41, 42, 43, 44, 51, 58, 65, 77, 78, 79, 80, 81]
+
+/// A text that must be there but may be empty.
+priv fn literal(items: content.save.Fields, name: str) -> Vec<u8> fails { content.Failure } { content.save.needed(items.bytes(name)?, "missing serialized air string $name")? }
+priv fn flag(items: content.save.Fields, name: str) -> bool fails { content.Failure } { items.needed_flag(name, "missing serialized air boolean")? }
+/// 32 bits, written with or without a sign.
+priv fn word(items: content.save.Fields, name: str) -> u32 fails { content.Failure } {
+    let value: i64 = items.required_int(name)?
+    if value < std.i32.MIN.to_i64() || value > std.u32.MAX.to_i64() { fail content.save.invalid("air word exceeds native 32 bits") }
+    value.to_u32()
+}
+priv fn nullable_handle(fields: content.save.Fields, key: str) -> Option<u64> fails { content.Failure } {
+    if fields.value(key)? is .Some(value) { .Some(content.save.null_permitted_handle(value)?) } else { .None }
+}
+
+priv fn air_base(fields: content.save.Fields) -> AirBase fails { content.Failure } {
+    let state: Option<u32> = fields.int("state")?
+    let host = nullable_handle(fields, "carrier")?
+    let (on_land, on_ship) = (state is .Some(_), host is .Some(_))
+    if on_land == on_ship { fail content.save.invalid("air base must serialize exactly one state or carrier anchor") }
+    let id = fields.object_id()?
+    let capacity: i32 = fields.required_int("capacity")?
+    let kind: i32 = fields.required_int("base")?
+    let containers: Vec<AirBaseCountry> = []
+    for at in fields.places("countries") {
+        let inside = fields.inside(at)?
+        containers.push(AirBaseCountry { country: inside.required("country")?, fuel_demand: inside.decimal("fuel_consumption")? ?? content.save.zero(), fuel_allocated: inside.decimal("received")? ?? content.save.zero() })
+    }
+    AirBase { id, state, host, capacity, kind, containers }
+}
+priv fn ace(country: [u8], ordinal: u32, fields: content.save.Fields) -> Ace fails { content.Failure } {
+    let id = fields.object_id()?
+    let modifier = fields.bytes("modifier")?
+    let female = fields.flag("is_female")?
+    let portrait: i32 = fields.required_int("portrait")?
+    let alive = fields.boolean("alive")? ?? true
+    let handled = fields.flag("handled")?
+    let kill_type: u32 = 0
+    if fields.value("kill_type")? is .Some(_) { kill_type = word(fields, "kill_type")? }
+    let killer_ace = nullable_handle(fields, "killer_name")? ?? 0
+    Ace {
+        id
+        country: country.to_vec()
+        ordinal
+        modifier
+        female
+        portrait
+        alive
+        handled
+        kill_type
+        killer_ace
+        killer_country: fields.bytes("killer_country")?
+        name: literal(fields, "name")?
+        surname: literal(fields, "surname")?
+        callsign: fields.bytes("callsign")?
+    }
+}
+priv fn equipment_pool(fields: content.save.Fields) -> EquipmentPool fails { content.Failure } {
+    let entries: Vec<Equipment> = []
+    let zero = false
+    for at in fields.places("equipment") {
+        let entry = fields.inside(at)?
+        let variant = entry.required_handle("id", "air equipment lacks typed id")?
+        let amount = content.save.needed(entry.decimal("amount")?, "air equipment lacks amount")?
+        zero = zero || amount.raw == 0
+        entries.push(Equipment { variant, amount })
+    }
+    let allow_zero = flag(fields, "allow_zero_entries")?
+    if !allow_zero && zero { fail content.save.invalid("zero air equipment entry contradicts native save omission rule") }
+    EquipmentPool { entries, allow_zero }
+}
+priv fn wing(pool_type: [u8], fields: content.save.Fields) -> Wing fails { content.Failure } {
+    Wing {
+        id: fields.object_id()?
+        pool_type: pool_type.to_vec()
+        name: fields.bytes("name")?
+        accidents: fields.int("air_accidents")?
+        experience: content.save.needed(fields.decimal("experience")?, "air wing lacks experience")?
+        equipment: equipment_pool(fields.required_block("equipment")?)?
+        ace: fields.handle("ace")?
+        raid: fields.handle("raid_instance")?
+    }
+}
+priv fn damage_of(fields: content.save.Fields, name: str) -> Vec<Damage> fails { content.Failure } {
+    let list: Vec<Damage> = []
+    for at in fields.places(name) {
+        let entry = fields.inside(at)?
+        let cause = word(entry, "type")?
+        list.push(Damage { cause, amount: content.save.needed(entry.decimal("value")?, "air damage lacks value")? })
+    }
+    list
+}
+priv fn combat_record(side: u8, fields: content.save.Fields) -> CombatRecord fails { content.Failure } {
+    let sent = damage_of(fields, "sender")?
+    let received = damage_of(fields, "receiver")?
+    CombatRecord {
+        side
+        date: fields.required_int("time")?
+        wing_id: fields.required_int("id")?
+        classification: flag(fields, "ground_attack")?
+        planes: fields.required_int("count")?
+        mission_mask: word(fields, "mission")?
+        selection: flag(fields, "destination")?
+        attributed_country: literal(fields, "tag")?
+        equipment: equipment_pool(fields.required_block("equipment")?)?
+        damage: [sent, received]
+    }
+}
+priv fn combat_area(country: [u8], id: u32, fields: content.save.Fields) -> Region fails { content.Failure } {
+    let entries: Vec<CombatRecord> = []
+    for at in fields.places("friend") { entries.push(combat_record(0, fields.inside(at)?)?) }
+    for at in fields.places("enemy") { entries.push(combat_record(1, fields.inside(at)?)?) }
+    Region { country: country.to_vec(), r#region: id, owner: literal(fields, "tag")?, entries }
+}
+
+priv const FIELDS: u64 = 89
+/// The rows of a ring of statistics as one list of numbers, or none if it holds nothing yet.
+priv fn history_rows(ring: content.save.Fields, rows: u64, why: str) -> Option<Vec<i64>> fails { content.Failure } {
+    let .Some(data) = ring.block("data")? else { return .None }
+    if data.len() != rows * FIELDS { fail content.save.invalid(why.clone()) }
+    let numbers: Vec<i64> = Vec.with_capacity(data.len())
+    for at in 0..data.len() {
+        data.unnamed(at, "air history data must be an ordered scalar array")?
+        numbers.push(data.decimal_at(at)?.raw)
+    }
+    .Some(numbers)
+}
+priv fn yearly(country: [u8], id: u32, fields: content.save.Fields) -> Statistics fails { content.Failure } {
+    let annual = fields.required_block("history_queue")?.required_block("2")?
+    let capacity: u32 = annual.required_int("max_elements")?
+    let year_slot: u32 = annual.required_int("offset")?
+    if capacity != 5 || year_slot >= capacity { fail content.save.invalid("air annual history has invalid native capacity or cursor") }
+    let year_window_wrapped = flag(annual, "is_full")?
+    let channels: [i64; 24] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    if history_rows(annual, 5, "air annual history data does not contain five 89-field rows")? is .Some(numbers) {
+        for at in 0u64..24 { channels[at] = numbers[year_slot.to_u64() * FIELDS + STATISTIC_CHANNELS[at]] }
+    }
+    Statistics { country: country.to_vec(), r#region: id, year_slot, year_window_wrapped, channels }
+}
+priv fn one_row(numbers: Option<Vec<i64>>, slot: u32) -> [i64; 89] {
+    let row = std.mem.zeroed<[i64; 89]>()
+    if numbers is .Some(numbers) { for at in 0..FIELDS { row[at] = numbers[slot.to_u64() * FIELDS + at] } }
+    row
+}
+priv fn daily(country: [u8], id: u32, fields: content.save.Fields) -> Option<DailyStatistics> fails { content.Failure } {
+    let .Some(ring) = fields.required_block("history_queue")?.block("0")? else { return .None }
+    let capacity: u32 = ring.required_int("max_elements")?
+    let current_slot: u32 = ring.required_int("offset")?
+    if capacity != 30 || current_slot >= capacity { fail content.save.invalid("air daily history has invalid native capacity or cursor") }
+    let wrapped = flag(ring, "is_full")?
+    let previous_slot = (current_slot + capacity - 1) % capacity
+    let numbers = history_rows(ring, 30, "air daily history data does not contain thirty 89-field rows")?
+    .Some(DailyStatistics { country: country.to_vec(), r#region: id, current_slot, wrapped, previous_fields: one_row(numbers, previous_slot), current_fields: one_row(numbers, current_slot) })
+}
+
+pub fn read(root: content.save.Fields, countries: content.save.countries.CountriesView) -> Pack fails { content.Failure } {
+    let pack = Pack { bases: [], aces: [], wings: [], regions: [], statistics: [], daily_statistics: [], daily_errors: [], ground_crews: [] }
+    for index in 0..countries.len() {
+        let tag = content.save.any_key(countries.at(index), "air ace country lacks tag")?
+        let country = content.save.block_of(countries.at(index).value)?
+        for at in country.places("strategic_region_data") {
+            let fields = country.inside(at)?
+            pack.ground_crews.push(GroundCrews { country: tag.to_vec(), r#region: fields.required_int("strategic_region")?, enabled: fields.flag("more_ground_crews_enabled")? })
+        }
+        let count: u64 = 0
+        for at in country.places("ace") {
+            pack.aces.push(ace(tag, content.save.ordinal(count, "air ace ordinal exceeds u32")?, country.inside(at)?)?)
+            count += 1
+        }
+    }
+    let .Some(air) = root.block("strategic_air")? else { return pack }
+    for at in 0..air.len() {
+        let tag = air.key_at(at, "strategic air entry lacks key")?
+        let fields = air.inside(at)?
+        if tag == b"air_base" || tag == b"rocket_site" || tag == b"gun_emplacement" {
+            pack.bases.push(air_base(fields)?)
+            continue
+        }
+        for place in fields.places("air_wing_pool") {
+            let pool = fields.inside(place)?
+            let pool_type = literal(pool, "definition")?
+            for own in pool.places("air_wings") { pack.wings.push(wing(pool_type, pool.inside(own)?)?) }
+        }
+        if fields.block("combat_history")? is .Some(history) {
+            for place in 0..history.len() {
+                let id: u32 = content.save.integer(history.key_at(place, "air combat region lacks id")?)?
+                pack.regions.push(combat_area(tag, id, history.inside(place)?)?)
+            }
+        }
+        if fields.block("history")? is .Some(history) {
+            for place in 0..history.len() {
+                let id: u32 = content.save.integer(history.key_at(place, "air statistics region lacks id")?)?
+                let inside = history.inside(place)?
+                pack.statistics.push(yearly(tag, id, inside)?)
+                let days = try daily(tag, id, inside)
+                match move days {
+                    .Ok(.Some(own)) => pack.daily_statistics.push(own)
+                    .Ok(.None) => {}
+                    .Err(failure) => pack.daily_errors.push("${std.text.from_utf8_lossy(tag)} region $id: ${failure.why}")
+                }
+            }
+        }
+    }
+    pack
+}

@@ -178,3 +178,299 @@ pub struct Context {
     pub scientist: Option<u32>
     pub state: Option<u32>
 }
+
+/// Refuses a list unless each of its entries is a block without a key. All of them are looked at before any is read.
+priv fn check_anonymous(items: content.save.Fields) fails { content.Failure } {
+    for at in 0..items.len() {
+        items.unnamed(at, "expected anonymous saved array entry")?
+        let _ = items.inside(at)?
+    }
+}
+priv fn own_id(items: content.save.Fields) -> u64 fails { content.Failure } { items.required_handle("id", "project object lacks typed id")? }
+priv fn scalars(items: Option<content.save.Fields>) -> Vec<Vec<u8>> fails { content.Failure } {
+    let list: Vec<Vec<u8>> = []
+    let .Some(items) = items else { return list }
+    for at in 0..items.len() {
+        items.unnamed(at, "keyed entry in a saved scalar list")?
+        list.push(items.scalar_at(at)?.to_vec())
+    }
+    list
+}
+
+priv fn assignment(fields: content.save.Fields) -> ScientistAssignment fails { content.Failure } {
+    let timer = fields.block("delayed_unassigned_scientist")? ?? content.save.Fields { items: [] }
+    ScientistAssignment { scientist: fields.handle("scientist")? ?? 0, target: timer.int("target")? ?? 0, current: timer.int("current")? ?? 0, timed: timer.flag("timed")? }
+}
+priv fn program_of(items: content.save.Fields) -> Program fails { content.Failure } {
+    let lead = items.required_block("scientist")?
+    let assignments: Vec<ScientistAssignment> = [assignment(lead)?]
+    if items.block("supportive_scientist")? is .Some(others) {
+        check_anonymous(others)?
+        for at in 0..others.len() { assignments.push(assignment(others.inside(at)?)?) }
+    }
+    Program {
+        id: own_id(items)?
+        country: items.bytes("country")?
+        province: items.required_int("province")?
+        active_project: items.bytes("project")?
+        scientist: lead.handle("scientist")?
+        building: content.save.needed(items.bytes("building")?, "program lacks building")?
+        unread_rewards: items.required_int("unread_prototype_rewards")?
+        assignments
+    }
+}
+priv fn bits(items: content.save.Fields, key: str) -> Option<u32> fails { content.Failure } {
+    let number: Option<i32> = items.int(key)?
+    if number is .Some(number) { .Some(number.to_u32()) } else { .None }
+}
+priv fn context_of(items: content.save.Fields) -> Context fails { content.Failure } {
+    Context { province: items.required_int("province")?, progress: items.required_int("progress")?, character: items.handle("character")?, country: bits(items, "country")?, scientist: bits(items, "scientist")?, state: bits(items, "state")? }
+}
+priv fn project_of(definition: [u8], items: content.save.Fields) -> Project fails { content.Failure } {
+    let progress = items.required_block("progress")?
+    let prototype = progress.required_block("prototype_state")?
+    let stopping = progress.required_block("stopping_state")?
+    let history: Vec<History> = []
+    if items.block("history")? is .Some(saved) {
+        check_anonymous(saved)?
+        for at in 0..saved.len() {
+            let entry = saved.inside(at)?
+            history.push(History { reward: entry.required("prototype_reward")?, option: entry.required("option")?, date: entry.required_date("date")?, context: context_of(entry.required_block("context")?)? })
+        }
+    }
+    let pending_reward = items.bytes("multiple_choice")?
+    let variables = content.save.intel.parse_variables(items.block("variables")? ?? content.save.Fields { items: [] })?
+    Project {
+        id: own_id(items)?
+        definition: definition.to_vec()
+        program: items.handle("program")?
+        started: items.needed_flag("start", "project lacks start")?
+        completed: items.needed_flag("completed", "project lacks completed")?
+        current_state: progress.required_int("current_state")?
+        prototype_phase_progress: prototype.required_decimal("phase_progress")?
+        prototype_progress: prototype.required_int("project_progress")?
+        iterations: prototype.required_int("iterations")?
+        stopping_phase_progress: stopping.required_decimal("phase_progress")?
+        history
+        pending_reward
+        variables
+    }
+}
+priv fn status_of(items: content.save.Fields) -> ProgramStatus fails { content.Failure } {
+    let status = ProgramStatus { programs: std.BTreeMap.new(), program_order: [], projects: std.BTreeMap.new(), breakthroughs: std.BTreeMap.new() }
+    for at in items.places("program") {
+        let program = program_of(items.inside(at)?)?
+        status.program_order.push(program.id)
+        if status.programs.get_view(program.id) is .Some(previous) && previous != program { fail content.save.invalid("conflicting duplicate project program") }
+        status.programs.insert(program.id, program)
+    }
+    let projects = items.required_block("project_pool")?.required_block("project")?
+    for at in 0..projects.len() {
+        let definition = projects.key_at(at, "project lacks definition token")?
+        let project = project_of(definition, projects.inside(at)?)?
+        content.save.insert_unique(mut status.projects, project.id, project, "duplicate project full handle within country pool")?
+    }
+    let breakthroughs = items.required_block("breakthrough")?
+    for at in 0..breakthroughs.len() {
+        let specialization = breakthroughs.key_at(at, "breakthrough lacks specialization token")?.to_vec()
+        content.save.insert_unique(mut status.breakthroughs, specialization, breakthroughs.int_at(at)?, "duplicate breakthrough specialization")?
+    }
+    status
+}
+
+/// The place of a word among `words`, or the refusal `why`.
+priv fn place_of(word: [u8], words: [str], why: str) -> u64 fails { content.Failure } {
+    for at in 0..words.len() { if std.bytes.of_str(words[at]).view_of() == word { return at } }
+    fail content.save.invalid(why.clone())
+}
+priv fn raid_source(items: content.save.Fields) -> RaidSource fails { content.Failure } {
+    let kind = place_of(items.required("type")?, ["air_base", "rocket_site", "naval_base", "carrier", "submarine", "building"], "unknown saved raid source kind")?
+    let building = items.block("building")?
+    let province: Option<u32> = items.int("province")?
+    let ship = items.handle("ship")?
+    let country = items.bytes("tag")?
+    let (building_template, building_location) = building_place(building)?
+    RaidSource { kind: kind.to_u32(), province, ship, country, building_template, building_location }
+}
+priv fn building_place(building: Option<content.save.Fields>) -> (Option<Vec<u8>>, Option<i64>) fails { content.Failure } {
+    let .Some(building) = building else { return (.None, .None) }
+    let template = building.required("template")?
+    let location: i64 = building.required_int("location")?
+    (.Some(template), .Some(location))
+}
+priv fn raid_target(items: Option<content.save.Fields>) -> RaidTarget fails { content.Failure } {
+    let .Some(items) = items else { return RaidTarget { province: .None, state: .None, leader_province: .None, building_template: .None, building_location: .None, leader: .None } }
+    let building = items.block("building")?
+    let province: Option<u32> = items.int("province")?
+    let state: Option<u32> = items.int("state")?
+    let leader_province: Option<u32> = items.int("leader_province")?
+    let (building_template, building_location) = building_place(building)?
+    RaidTarget { province, state, leader_province, building_template, building_location, leader: items.handle("leader")? }
+}
+priv fn target_statuses(items: content.save.Fields) -> Vec<RaidTargetStatus> fails { content.Failure } {
+    let statuses: Vec<RaidTargetStatus> = []
+    for at in 0..items.len() {
+        let item = items.items[at]
+        if item.has_key(b"next_state") || item.has_key(b"existing_target_num") || item.has_key(b"detectable_target_num") || item.has_key(b"next_target") { continue }
+        if !item.has_key(b"target") { fail content.save.invalid("unknown entry in saved raids.targets") }
+        let fields = items.inside(at)?
+        for own in fields.items {
+            let known = own.has_key(b"existing_target_num") || own.has_key(b"detectable_target_num") || own.has_key(b"valid") || own.has_key(b"dynamic") || own.has_key(b"target") || own.has_key(b"detected")
+            if !known { fail content.save.invalid("unknown entry in a saved raid target status") }
+        }
+        let valid = fields.flag("valid")?
+        let target = raid_target(fields.block("target")?)?
+        let detected: Vec<u8> = []
+        for byte in scalars(fields.block("detected")?)? { detected.push(content.save.integer(byte)?) }
+        statuses.push(RaidTargetStatus { valid, target, detected })
+    }
+    statuses
+}
+priv fn raid_of(items: content.save.Fields) -> Raid fails { content.Failure } {
+    let phase: u64 = 0
+    if items.bytes("phase")? is .Some(word) { phase = 1 + place_of(word, ["ASSEMBLING", "PREPARING", "PREPARED", "IN_PROGRESS", "ENDED"], "unknown saved raid phase")? }
+    let outcome: u64 = 0
+    if items.bytes("outcome")? is .Some(word) { outcome = 1 + place_of(word, ["FAILURE", "LIMITED_SUCCESS", "SUCCESS", "CRITICAL_SUCCESS", "CANCELED"], "unknown saved raid outcome")? }
+    let target: Option<RaidTarget> = .None
+    if items.block("target")? is .Some(inside) { target = .Some(raid_target(.Some(inside))?) }
+    let unit = items.block("unit")? ?? content.save.Fields { items: [] }
+    let army = unit.handle("army")?
+    let air_wing = unit.handle("air_wing")?
+    let equipment = content.save.production.pool(items, "equipment")?
+    let nukes: i32 = items.int("nukes")? ?? 0
+    let end_date = items.saved_date("end_date")?
+    let victim_country = items.bytes("victim_country")?
+    let preparation_hours: i32 = items.int("prep_time")? ?? 0
+    let travelled = items.decimal("distance")?
+    let raid_type = items.bytes("type")?
+    let detected = items.bytes("detected")? is .Some(word) && word.view_of() == b"yes"
+    let id = own_id(items)?
+    let show_for = scalars(items.block("show_for")?)?
+    let source: Option<RaidSource> = .None
+    if items.block("raid_source")? is .Some(inside) { source = .Some(raid_source(inside)?) }
+    Raid { id, phase: phase.to_i32(), outcome: outcome.to_i32(), show_for, source, raid_type, detected, target, army, air_wing, travelled, preparation_hours, equipment, nukes, end_date, victim_country }
+}
+priv fn raids_of(items: content.save.Fields) -> Vec<RaidCountry> fails { content.Failure } {
+    let countries: Vec<RaidCountry> = []
+    let ids: Set<u64> = Set.new()
+    let .Some(saved) = items.block("countries")? else { return countries }
+    check_anonymous(saved)?
+    for at in 0..saved.len() {
+        let fields = saved.inside(at)?
+        let instances: Vec<Raid> = []
+        if fields.block("raid_instance")? is .Some(list) {
+            check_anonymous(list)?
+            for place in 0..list.len() {
+                let raid = raid_of(list.inside(place)?)?
+                if !ids.insert(raid.id) { fail content.save.invalid("duplicate full raid handle") }
+                instances.push(raid)
+            }
+        }
+        let cooldowns: Vec<RaidCooldown> = []
+        if fields.block("target_cooldowns")? is .Some(list) {
+            check_anonymous(list)?
+            for place in 0..list.len() {
+                let cooldown = list.inside(place)?
+                let raid_type = cooldown.required("type")?
+                let days: i32 = cooldown.required_int("cooldown")?
+                cooldowns.push(RaidCooldown { raid_type, target: raid_target(cooldown.block("target")?)?, days })
+            }
+        }
+        countries.push(RaidCountry {
+            ordinal: content.save.ordinal(at, "raid parent ordinal overflow")?
+            country: fields.bytes("tag")?
+            instances
+            used_types: scalars(fields.block("used_types")?)?
+            cooldowns
+        })
+    }
+    countries
+}
+
+priv fn peace_bid(items: content.save.Fields) -> PeaceBid fails { content.Failure } {
+    let actions: Vec<PeaceAction> = []
+    if items.block("actions")? is .Some(saved) {
+        for at in 0..saved.len() {
+            let token = saved.key_at(at, "peace action lacks token")?.to_vec()
+            let fields = saved.inside(at)?
+            let flags: [bool; 4] = [fields.flag("demilitarized_zone")?, fields.flag("war_reparation")?, fields.flag("resource_rights")?, fields.flag("dismantle_industry")?]
+            actions.push(PeaceAction {
+                token
+                name: fields.bytes("name")?
+                taker: fields.bytes("taker")?
+                giver: fields.bytes("giver")?
+                negotiator: fields.bytes("negotiator")?
+                status: fields.required_int("status")?
+                cost: fields.required_int("cost")?
+                state: fields.int("state")?
+                flags
+                puppet: fields.bytes("puppet")?
+                liberate: fields.bytes("liberate")?
+                ship: fields.handle("ship")?
+                ratio: fields.decimal("ratio")?
+            })
+        }
+    }
+    PeaceBid { country: items.bytes("country")?, actions }
+}
+priv fn conferences_of(items: content.save.Fields) -> std.BTreeMap<u64, Conference> fails { content.Failure } {
+    let conferences: std.BTreeMap<u64, Conference> = std.BTreeMap.new()
+    let ordinal: u64 = 0
+    for at in items.places("active_peace") {
+        let fields = items.inside(at)?
+        let history_turns: std.BTreeMap<Vec<u8>, i32> = std.BTreeMap.new()
+        let bids: std.BTreeMap<Vec<u8>, Vec<PeaceBid>> = std.BTreeMap.new()
+        let bid_countries: Vec<Vec<u8>> = []
+        if fields.block("history")? is .Some(countries) {
+            for place in 0..countries.len() {
+                let tag = countries.key_at(place, "peace history lacks country tag")?.to_vec()
+                let turns: Vec<PeaceBid> = []
+                let saved = countries.inside(place)?
+                for index in 0..saved.len() {
+                    if !saved.items[index].has_key(b"bidding") { fail content.save.invalid("unknown peace history entry") }
+                    turns.push(peace_bid(saved.inside(index)?)?)
+                }
+                if turns.len() > std.i32.MAX.to_u64() { fail content.save.invalid("peace bidding count overflow") }
+                content.save.insert_unique(mut history_turns, tag.clone(), turns.len().to_i32(), "duplicate peace history country")?
+                bid_countries.push(tag.clone())
+                bids.insert(tag, turns)
+            }
+        }
+        let id = own_id(fields)?
+        let conference = Conference { id, ordinal: content.save.ordinal(ordinal, "peace ordinal overflow")?, finalized: fields.flag("completed")?, history_turns, bids, bid_countries }
+        content.save.insert_unique(mut conferences, id, conference, "duplicate full peace conference handle")?
+        ordinal += 1
+    }
+    conferences
+}
+
+pub fn read(root: content.save.Fields, countries: content.save.countries.CountriesView) -> Pack fails { content.Failure } {
+    countries.require()?
+    let held: std.BTreeMap<Vec<u8>, Country> = std.BTreeMap.new()
+    for index in 0..countries.len() {
+        let tag = content.save.any_key(countries.at(index), "project country lacks tag")?.to_vec()
+        let items = content.save.block_of(countries.at(index).value)?
+        let nukes: Option<Vec<Nuke>> = .None
+        if items.block("nukes")? is .Some(saved) {
+            check_anonymous(saved)?
+            let list: Vec<Nuke> = []
+            for at in 0..saved.len() {
+                let nuke = saved.inside(at)?
+                list.push(Nuke { amount: nuke.required_decimal("amount")?, ready: nuke.required_int("nukes_ready")? })
+            }
+            nukes = .Some(list)
+        }
+        let status: Option<ProgramStatus> = .None
+        if items.block("program_status")? is .Some(inside) { status = .Some(status_of(inside)?) }
+        content.save.insert_unique(mut held, tag, Country { nukes, status }, "duplicate project country")?
+    }
+    let raids: Option<Vec<RaidCountry>> = .None
+    let raid_targets: Option<Vec<RaidTargetStatus>> = .None
+    if root.block("raids")? is .Some(saved) {
+        raids = .Some(raids_of(saved)?)
+        if saved.block("targets")? is .Some(targets) { raid_targets = .Some(target_statuses(targets)?) }
+    }
+    let conferences: Option<std.BTreeMap<u64, Conference>> = .None
+    if root.block("peace_conference")? is .Some(saved) { conferences = .Some(conferences_of(saved)?) }
+    Pack { countries: held, raids, raid_targets, conferences }
+}

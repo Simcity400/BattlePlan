@@ -177,3 +177,282 @@ pub struct DecisionRandomItem {
     pub count: i32
     pub target: i32
 }
+
+priv const EMPTY: content.save.Fields = content.save.Fields { items: [] }
+
+/// A text that must be there but may be empty.
+priv fn literal(items: content.save.Fields, key: str) -> Vec<u8> fails { content.Failure } { content.save.needed(items.bytes(key)?, "missing governance $key")? }
+priv fn list(items: content.save.Fields, key: str) -> Vec<Vec<u8>> fails { content.Failure } { items.words(key, "governance list contains a keyed element")? ?? [] }
+priv fn fixed_list(items: content.save.Fields, key: str) -> Vec<content.parser.Decimal> fails { content.Failure } {
+    let numbers: Vec<content.parser.Decimal> = []
+    for word in list(items, key)? { numbers.push(content.parser.Decimal.parse(word)?) }
+    numbers
+}
+/// The values of every entry with this key.
+priv fn repeated(items: content.save.Fields, key: str) -> Vec<Vec<u8>> fails { content.Failure } {
+    let words: Vec<Vec<u8>> = []
+    for at in items.places(key) { words.push(items.scalar_at(at)?.to_vec()) }
+    words
+}
+
+priv fn politics_of(items: content.save.Fields) -> Politics fails { content.Failure } {
+    let parties: std.BTreeMap<Vec<u8>, content.parser.Decimal> = std.BTreeMap.new()
+    let leaders: std.BTreeMap<Vec<u8>, Vec<PartyLeader>> = std.BTreeMap.new()
+    let names: std.BTreeMap<Vec<u8>, PartyName> = std.BTreeMap.new()
+    if items.block("parties")? is .Some(saved) {
+        for at in 0..saved.len() {
+            let token = saved.key_at(at, "party lacks token")?.to_vec()
+            let fields = saved.inside(at)?
+            let popularity = fields.required_decimal("popularity")?
+            leaders.insert(token.clone(), party_leaders(fields)?)
+            names.insert(token.clone(), party_name(fields)?)
+            content.save.insert_unique(mut parties, token, popularity, "duplicate political party token")?
+        }
+    }
+    let ideas = list(items, "ideas")?
+    let timed_ideas: Vec<TimedIdea> = []
+    for at in 0..items.len() {
+        if !items.items[at].keyword_is("timed_idea") { continue }
+        let fields = items.inside(at)?
+        timed_ideas.push(TimedIdea { token: fields.required("idea")?, days: fields.required_int("days")? })
+    }
+    Politics {
+        parties
+        leaders
+        names
+        ideas
+        timed_ideas
+        ruling_party: items.bytes("ruling_party")?
+        last_election: items.saved_date("last_election")?
+        election_frequency: items.int("election_frequency")?
+        elections_allowed: items.boolean("elections_allowed")?
+    }
+}
+priv fn party_name(items: content.save.Fields) -> PartyName fails { content.Failure } {
+    let default = items.boolean("default")?
+    let name = items.bytes("name")?
+    let long_name = items.bytes("long_name")?
+    if default is .Some(false) {
+        if name is .Some(short) && long_name is .Some(long) { return PartyName { default, keys: .Some((short.clone(), long.clone())) } }
+        fail content.save.invalid("party writer emits name and long_name whenever default is false")
+    }
+    if name is .Some(_) || long_name is .Some(_) { fail content.save.invalid("party writer emits name and long_name only when default is false") }
+    PartyName { default, keys: .None }
+}
+priv fn party_leaders(items: content.save.Fields) -> Vec<PartyLeader> fails { content.Failure } {
+    let leaders: Vec<PartyLeader> = []
+    let .Some(entries) = items.block("country_leader")? else { return leaders }
+    if entries.len() == 0 { fail content.save.invalid("party writer emits country_leader only for a nonzero leader count") }
+    for at in 0..entries.len() {
+        entries.unnamed(at, "party country leader entry must be anonymous")?
+        let fields = entries.inside(at)?
+        let .Some(character) = fields.value("character")? else { fail content.save.invalid("party country leader lacks character") }
+        let handle = content.save.null_permitted_handle(character)?
+        leaders.push(PartyLeader { ideology: fields.required("ideology")?, character: ((handle >> 32).to_u32(), handle.to_u32()) })
+    }
+    leaders
+}
+
+priv fn focus_of(items: content.save.Fields) -> Focus fails { content.Failure } {
+    let completed: Vec<CompletedFocus> = []
+    for at in items.places("completed") {
+        match items.items[at].value {
+            .Scalar(token) => completed.push(CompletedFocus { token: token.clone(), originator: .None })
+            .Block(pair) if pair.len() == 2 && pair[0].key is .None && pair[1].key is .None => {
+                let inside = content.save.Fields { items: pair }
+                let token = inside.scalar_at(1)?.to_vec()
+                completed.push(CompletedFocus { token, originator: .Some(inside.scalar_at(0)?.to_vec()) })
+            }
+            _ => fail content.save.invalid("completed focus must be a token or originator/token pair")
+        }
+    }
+    Focus { current: items.bytes("current")?, continuous: items.bytes("current_continuous")?, progress: items.decimal("progress")?, paused: items.boolean("paused")?, completed }
+}
+
+priv fn raw_or_zero(items: content.save.Fields, key: str) -> i64 fails { content.Failure } { if items.decimal(key)? is .Some(amount) { amount.raw } else { 0 } }
+priv fn research_of(items: content.save.Fields) -> Research fails { content.Failure } {
+    let technologies: Vec<(Vec<u8>, Technology)> = []
+    if items.block("technologies")? is .Some(saved) {
+        for at in 0..saved.len() {
+            let token = saved.key_at(at, "technology lacks token")?.to_vec()
+            let fields = saved.inside(at)?
+            technologies.push((token, Technology { level: fields.int("level")?, progress: fields.decimal("research_points")?, ahead_reduction: fields.decimal("ahead_reduction")? }))
+        }
+    }
+    let slots: Vec<ResearchSlot> = []
+    if items.block("slots")? is .Some(saved) {
+        for at in 0..saved.len() {
+            let technology = saved.key_at(at, "research slot lacks token")?.to_vec()
+            let fields = saved.inside(at)?
+            slots.push(ResearchSlot { technology, points: fields.decimal("points")?, used_saved_points: fields.decimal("used_saved_points")?, points_factor: fields.decimal("points_factor")? })
+        }
+    }
+    let grants: Vec<ResearchGrant> = []
+    for at in items.places("limited_use_bonus") { grants.push(research_grant(false, items.inside(at)?)?) }
+    for at in items.places("limited_use_cost_reduction_bonus") { grants.push(research_grant(true, items.inside(at)?)?) }
+    Research { technologies, slots, next_bonus_id: items.int("next_bonus_id")?, grants }
+}
+priv fn research_grant(cost: bool, fields: content.save.Fields) -> ResearchGrant fails { content.Failure } {
+    let id: Option<i32> = fields.int("id")?
+    ResearchGrant {
+        cost
+        id: content.save.needed(id, "research grant lacks ID")?
+        name: literal(fields, "name")?
+        uses: fields.int("uses")? ?? 0
+        claims: fields.int("claim")? ?? 0
+        speed_raw: raw_or_zero(fields, "bonus")?
+        ahead_raw: raw_or_zero(fields, "ahead_reduction")?
+        cost_raw: raw_or_zero(fields, "cost_reduction")?
+        technologies: repeated(fields, "technology")?
+        categories: repeated(fields, "category")?
+    }
+}
+
+/// The state of a decision by its place among the names the game writes for it.
+priv fn lifecycle_of(fields: content.save.Fields, targeted: bool) -> i32 fails { content.Failure } {
+    let token = fields.required("state")?
+    let names: [str; 5] = if targeted { ["available", "completed", "re_enable_cooldown", "failed", "aborted"] } else { ["active", "completed", "failed", "aborted", "re_enable_cooldown"] }
+    for at in 0..names.len() { if std.bytes.of_str(names[at]) == token { return at.to_i32() } }
+    fail content.save.invalid("unserialized decision lifecycle token")
+}
+priv fn decisions_in(items: content.save.Fields, key: str, timed: bool, targeted: bool) -> Vec<Decision> fails { content.Failure } {
+    let decisions: Vec<Decision> = []
+    for at in items.places(key) {
+        let fields = items.inside(at)?
+        let lifecycle: Option<i32> = if timed { .Some(lifecycle_of(fields, targeted)?) } else { .None }
+        let target: Option<Target> = .None
+        if targeted {
+            let token = fields.required("target")?
+            if token[0] >= '0' && token[0] <= '9' || token[0] == '-' || token[0] == '+' {
+                let number: i32 = content.save.integer(token)?
+                target = .Some(.Numeric(number.to_u32()))
+            } else {
+                target = .Some(.Country(token))
+            }
+        }
+        let token = literal(fields, "decision")?
+        let days: i32 = fields.required_int("days")?
+        let ignore: Option<bool> = if targeted { .Some(fields.needed_flag("ignore", "missing governance boolean")?) } else { .None }
+        decisions.push(Decision { token, days, lifecycle, target, ignore })
+    }
+    decisions
+}
+pub fn parse_decisions(items: content.save.Fields) -> Decisions fails { content.Failure } {
+    let enabling = decisions_in(items, "decision_to_re_enable", false, false)?
+    let removing = decisions_in(items, "decision_to_remove", false, false)?
+    let timed = decisions_in(items, "active_timed_decision", true, false)?
+    let targeted = decisions_in(items, "active_targeted_decision", true, true)?
+    let both = decisions_in(items, "active_targeted_timed_decision", true, true)?
+    let taken = list(items, "decisions_taken")?
+    let random_items: Vec<DecisionRandomItem> = []
+    for at in items.places("random_item") {
+        let fields = items.inside(at)?
+        random_items.push(DecisionRandomItem { token: literal(fields, "decision")?, count: fields.required_int("count")?, target: fields.required_int("target")? })
+    }
+    Decisions { taken, containers: [enabling, removing, timed, targeted, both], random_items }
+}
+pub fn parse_dynamic_modifiers(outer: content.save.Fields) -> Vec<DynamicModifier> fails { content.Failure } {
+    let modifiers: Vec<DynamicModifier> = []
+    let .Some(items) = outer.block("dynamic_modifier")? else { return modifiers }
+    for at in items.places("modifier") {
+        let fields = items.inside(at)?
+        modifiers.push(DynamicModifier {
+            token: literal(fields, "modifier")?
+            scope_country: fields.bytes("tag")?
+            scope_state: fields.int("state")?
+            days: fields.int("days")?
+            enabled: fields.needed_flag("enabled", "missing governance boolean")?
+            values: fixed_list(fields, "value")?
+        })
+    }
+    modifiers
+}
+priv fn power_balance(items: content.save.Fields) -> PowerBalance fails { content.Failure } {
+    let overrides: Vec<PowerBalanceOverride> = []
+    if items.block("sides")? is .Some(sides) {
+        for at in 0..sides.len() {
+            sides.unnamed(at, "power-balance side must be anonymous")?
+            let fields = sides.inside(at)?
+            overrides.push(PowerBalanceOverride { side: content.save.needed(fields.bytes("id")?, "power-balance side lacks id")?, gfx: content.save.needed(fields.bytes("gfx")?, "power-balance side lacks gfx")? })
+        }
+    }
+    PowerBalance {
+        template: literal(items, "template")?
+        value: items.required_decimal("value")?
+        left: content.save.needed(items.bytes("left_side")?, "missing left side")?
+        right: content.save.needed(items.bytes("right_side")?, "missing right side")?
+        trending: content.save.needed(items.bytes("trending_side")?, "missing trending side")?
+        countries: list(items, "countries")?
+        overrides
+        modifiers: repeated(items, "modifier")?
+    }
+}
+
+priv fn country_of(fields: content.save.Fields) -> Country fails { content.Failure } {
+    let capital: Option<i32> = fields.int("capital")?
+    let original_capital: Option<i32> = fields.int("original_capital")?
+    let politics: Option<Politics> = .None
+    if fields.block("politics")? is .Some(inside) { politics = .Some(politics_of(inside)?) }
+    let focus_tree = fields.bytes("focus_tree")?
+    let focus: Option<Focus> = .None
+    if fields.block("focus")? is .Some(inside) { focus = .Some(focus_of(inside)?) }
+    let research: Option<Research> = .None
+    if fields.block("technology")? is .Some(inside) { research = .Some(research_of(inside)?) }
+    let decisions: Option<Decisions> = .None
+    if fields.block("decision_status")? is .Some(inside) { decisions = .Some(parse_decisions(inside)?) }
+    let dynamic_modifiers = parse_dynamic_modifiers(fields)?
+    Country { capital, original_capital, politics, focus_tree, focus, research, decisions, dynamic_modifiers, preferred_tactic: fields.int("preferred_tactic")? }
+}
+priv fn doctrine_status(items: content.save.Fields) -> Vec<DoctrineStatus> fails { content.Failure } {
+    let statuses: Vec<DoctrineStatus> = []
+    let countries = items.block("countries")? ?? EMPTY
+    for at in 0..countries.len() {
+        countries.unnamed(at, "doctrine country status must be anonymous")?
+        let fields = countries.inside(at)?
+        let enable_tactic: Vec<i32> = []
+        if fields.block("enable_tactic")? is .Some(tactics) {
+            for place in 0..tactics.len() {
+                tactics.unnamed(place, "enable_tactic contains a keyed element")?
+                enable_tactic.push(tactics.int_at(place)?)
+            }
+        }
+        statuses.push(DoctrineStatus {
+            country: fields.bytes("country")?
+            enable_tactic
+            folders: content.save.governance.doctrine.folders(fields)?
+            cost_reductions: content.save.governance.doctrine.cost_reductions(fields)?
+            daily_mastery: content.save.governance.doctrine.mastery_grants(fields)?
+            equipment_bonuses: content.save.governance.doctrine.equipment_bonuses(fields)?
+        })
+    }
+    statuses
+}
+pub fn read(root: content.save.Fields, countries: content.save.countries.CountriesView) -> Pack fails { content.Failure } {
+    countries.require()?
+    let held: std.BTreeMap<Vec<u8>, Country> = std.BTreeMap.new()
+    for index in 0..countries.len() {
+        let tag = content.save.any_key(countries.at(index), "governance country lacks tag")?.to_vec()
+        content.save.insert_unique(mut held, tag, country_of(content.save.block_of(countries.at(index).value)?)?, "duplicate governance country")?
+    }
+    let tech_sharing: Vec<TechSharing> = []
+    for at in root.places("tech_sharing_group") {
+        let fields = root.inside(at)?
+        let group = TechSharing { token: literal(fields, "id")?, countries: list(fields, "countries")?, bonuses: fixed_list(fields, "bonuses")? }
+        if group.countries.len() != group.bonuses.len() { fail content.save.invalid("technology-sharing member/bonus lengths differ") }
+        tech_sharing.push(group)
+    }
+    let power_balances: Option<Vec<PowerBalance>> = .None
+    if root.block("power_balance")? is .Some(manager) {
+        let balances: Vec<PowerBalance> = []
+        if manager.block("power_balances")? is .Some(saved) {
+            for at in 0..saved.len() {
+                saved.unnamed(at, "power balance must be anonymous")?
+                balances.push(power_balance(saved.inside(at)?)?)
+            }
+        }
+        power_balances = .Some(balances)
+    }
+    let doctrine: Option<Vec<DoctrineStatus>> = .None
+    if root.block("doctrine")? is .Some(inside) { doctrine = .Some(doctrine_status(inside)?) }
+    Pack { countries: held, tech_sharing, power_balances, doctrine }
+}
