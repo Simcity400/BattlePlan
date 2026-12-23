@@ -1,6 +1,7 @@
-# What unit X6 compares. `python blood/parity/X6/compare.py` runs it: the Rust side asks the libraries iced-x86 and mlua
-# themselves, not the app, so `blood.py compare` has no program for it yet.
+unit = "X6"
 folders = ["pkg/x86", "pkg/lua"]
+compare = "python blood/parity/X6/compare.py --game GAME --mod MOD --work DIR"
+reference = "the libraries iced-x86 and mlua themselves, and the Rust app's Defines, so `blood.py compare` has no program for it"
 
 [[allowed]]
 part = "lua"
