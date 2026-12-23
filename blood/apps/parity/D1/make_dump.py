@@ -15,7 +15,7 @@ TUPLES = {"ColourRoles", "Scale", "Seen"}
 LISTS = {"Span"}
 # What Rust calls the same type.
 NAMES = {"SwitchSize": "Switch", "ControlSize": "Control", "SegmentSize": "Segment", "IconButtonSize": "IconButton", "RowSize": "Row", "SliderSize": "Slider", "KeycapSize": "Keycap", "MenuSize": "Menu", "ChipSize": "Metrics", "PageMeasures": "Measures"}
-WANTED = ["SwitchSize", "ControlSize", "SegmentSize", "IconButtonSize", "RowSize", "SliderSize", "KeycapSize", "MenuSize", "ChipSize", "PageMeasures", "Part", "ColourRole", "ChromeStyle", "Vec<ColourRole>", "Option<str>", "Option<f32>", "[f32; 3]", "[f64; 3]", "[u32; 4]", "(f32, f32)", "Vec<Srgb8>", "Option<Spring>", "Option<Motion>", "Tokens", "Theme", "FamilyStyles", "Backdrop", "GlassRecipe", "GateReport", "Follower", "Hsv"]
+WANTED = ["Vec<BuiltInTheme>", "SwitchSize", "ControlSize", "SegmentSize", "IconButtonSize", "RowSize", "SliderSize", "KeycapSize", "MenuSize", "ChipSize", "PageMeasures", "Part", "ColourRole", "ChromeStyle", "Vec<ColourRole>", "Option<str>", "Option<f32>", "[f32; 3]", "[f64; 3]", "[u32; 4]", "(f32, f32)", "Vec<Srgb8>", "Option<Spring>", "Option<Motion>", "Tokens", "Theme", "FamilyStyles", "Backdrop", "GlassRecipe", "GateReport", "Follower", "Hsv"]
 
 
 def split(text):

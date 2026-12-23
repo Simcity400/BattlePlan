@@ -5,9 +5,6 @@ namespace draw.marks
 pub struct ArtId { pub number: u32 = 0 }
 @derive(Copy, Eq, Hash)
 pub struct RampId { pub number: u8 = 0 }
-@derive(Copy, Eq, Hash)
-pub struct LensId { pub number: u8 = 0 }
-pub fn LensId.of_face(role: draw.style.LensFaceRole) -> LensId { LensId { number: role.at().to_u8() } }
 
 /// Which corners of a box are square.
 @derive(Copy, Eq)
@@ -104,19 +101,6 @@ pub struct Shadow { pub dx: f32, pub dy: f32, pub blur: f32, pub spread: f32, pu
 pub enum GlassSource { Backdrop, Live }
 @derive(Copy, Eq)
 pub struct Glass { pub tint: Rgba, pub flat_tint: Rgba, pub highlight: Rgba, pub edge: Rgba, pub edge_width: f32, pub blur: f32, pub source: GlassSource }
-/// What several layers of glass and paint do to the light behind them, as one.
-@derive(Copy, Eq)
-pub struct Through { pub saturation: f32, pub gain: f32, pub wash: [f32; 3] }
-pub fn Through.then(t: Through, saturation: f32, brightness: f32, fill: Rgba) -> Through {
-    let a = fill.a().to_f32() / 255.0
-    let luma = 0.2126f32 * t.wash[0] + 0.7152f32 * t.wash[1] + 0.0722f32 * t.wash[2]
-    let top = [fill.r().to_f32() / 255.0, fill.g().to_f32() / 255.0, fill.b().to_f32() / 255.0]
-    let wash: [f32; 3] = [0.0, 0.0, 0.0]
-    for i in 0..3 { wash[i] = top[i] * a + (1.0 - a) * brightness * (luma + (t.wash[i] - luma) * saturation) }
-    Through { saturation: t.saturation * saturation, gain: (1.0 - a) * brightness * t.gain, wash }
-}
-@derive(Copy, Eq)
-pub struct LensGlass { pub lens: LensId, pub flat_tint: Rgba, pub frost: f32, pub through: Through, pub refracts: bool, pub lift: f32, pub fade: f32, pub source: GlassSource }
 
 /// The flag for a mark that moves; one that does not has nothing in `f`.
 priv fn moving(a: [f32; 4], f: [f32; 4]) -> ([f32; 4], u8) { if a[0] == f[0] && a[1] == f[1] && a[2] == f[2] && a[3] == f[3] { ([0.0, 0.0, 0.0, 0.0], 0) } else { (f, TWO_STATE) } }
@@ -330,17 +314,6 @@ pub fn Out.glass_surface(mut out: Out, key: Key, rect: Rect, material: draw.styl
     push_mark(mut out, Mark {
         a: rect.to_list(), f: [std.f32.from_bits(Rgba.from_colour(material.highlight).bits), std.f32.from_bits(Rgba.from_colour(material.edge).bits), if source is .Live { 1.0 } else { 0.0 }, material.blur.max(0.0)],
         b: [material.radius, material.edge_width, material.saturation, std.f32.from_bits(packed)], kind: GLASS, color: Rgba.from_colour(material.tint).bits, color2: Rgba.from_colour(material.flat_tint).bits,
-    })
-}
-pub fn Out.lens(mut out: Out, key: Key, rect: Rect, radius: f32, glass: LensGlass) {
-    begin_shape(mut out, key)
-    let packed = pack_lens(glass.lens.number, glass.refracts)
-    let frost = glass.frost.max(0.0)
-    let t = glass.through
-    let wash = Rgba.of((t.wash[0].clamp(0.0, 1.0) * 255.0).round().to_u8(), (t.wash[1].clamp(0.0, 1.0) * 255.0).round().to_u8(), (t.wash[2].clamp(0.0, 1.0) * 255.0).round().to_u8(), 255)
-    let live: f32 = if glass.source is .Live { 1.0 } else { 0.0 }
-    push_mark(mut out, Mark {
-        a: rect.to_list(), f: [glass.lift, std.f32.from_bits(pack_halves(frost, t.gain)), live, frost], b: [radius, glass.fade.clamp(0.0, 1.0), t.saturation, std.f32.from_bits(packed)], kind: GLASS, color: wash.bits, color2: glass.flat_tint.bits,
     })
 }
 

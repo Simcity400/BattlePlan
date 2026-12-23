@@ -67,12 +67,6 @@ pub struct Material {
     pub shadow: [ShadowLayer; 2]
 }
 pub fn Material.inner_radius(material: Material, inset: f32) -> f32 { (material.radius - inset).max(0.0) }
-/// The encoded colour that shows where `backdrop` lies behind the glass.
-pub fn Material.composite(material: Material, backdrop: [f64; 3]) -> [f64; 3] needs { sys.maths.C64 } {
-    let held = held_in(saturated(backdrop, material.saturation.to_f64()), [material.window[0].to_f64(), material.window[1].to_f64()])
-    tinted(held, material.tint)
-}
-
 @derive(Copy, Eq)
 pub struct Ellipse { pub centre: [f32; 2], pub radii: [f32; 2] }
 @derive(Copy, Eq)
@@ -106,20 +100,6 @@ pub struct LiquidGlass {
     pub flat: Colour
 }
 pub fn LiquidGlass.face(lens: LiquidGlass, role: LensFaceRole) -> LensFace { lens.faces[role.at()] }
-/// The fill at a place of the button, from 0 to 1 each way.
-pub fn LiquidGlass.fill_at(lens: LiquidGlass, role: LensFaceRole, uv: [f32; 2]) -> Colour {
-    let face = lens.faces[role.at()]
-    let (e, stops) = (lens.fill, lens.fill_stops)
-    let t = ((uv[0] - e.centre[0]) / e.radii[0]).hypot((uv[1] - e.centre[1]) / e.radii[1])
-    let k = ((t - stops[0]) / (stops[1] - stops[0]).max(1e-3f32)).clamp(0.0, 1.0).to_f64()
-    let (ai, ao) = (packed_alpha(face.fill.alpha), packed_alpha(face.fill_edge.alpha))
-    let (inner, outer) = (face.fill.srgb.encoded(), face.fill_edge.srgb.encoded())
-    let alpha = ai + (ao - ai) * k
-    if alpha <= 0.0 { return face.fill.with_alpha(0.0) }
-    let srgb = stored({ i => (inner[i] * ai + (outer[i] * ao - inner[i] * ai) * k) / alpha })
-    Colour { srgb, alpha: alpha.to_f32() }
-}
-
 @derive(Copy, Eq)
 pub struct FrostDesign { pub blur: f32, pub saturation: [f32; 2], pub brightness: [f32; 2] }
 @derive(Copy, Eq)

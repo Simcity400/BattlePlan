@@ -712,8 +712,7 @@ priv fn Sheet.settle_clips(mut sheet: Sheet, same: bool) {
             if !sheet.states[i].exiting { continue }
             let base = clips.len()
             let added: Vec<u64> = []
-            let fits = true
-            for p in sheet.states[i].pool {
+            let fits = for p in sheet.states[i].pool {
                 let old = sheet.marks[p.to_u64()].clip.to_u64()
                 if old == 0 || moved[old] != 0 { continue }
                 let rect = sheet.clips[old - 1]
@@ -727,11 +726,8 @@ priv fn Sheet.settle_clips(mut sheet: Sheet, same: bool) {
                     at.insert(clip_bits(rect), id)
                     added.push(old)
                     moved[old] = id
-                } else {
-                    fits = false
-                    break
-                }
-            }
+                } else { break false }
+            } else { true }
             if !fits {
                 for c in base..clips.len() { let _ = at.remove(clip_bits(clips[c])) }
                 clips.truncate(base)

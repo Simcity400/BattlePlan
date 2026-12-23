@@ -1,0 +1,735 @@
+/// Reads the design source while the app runs, for a developer who restyles it (`--dev-styles`). It takes what the
+/// generator takes and says by name what it does not; parts this build holds compiled in are named as stale.
+namespace draw.style
+
+pub struct NotRead { pub why: str }
+/// What a developer is told where a value alone is not enough.
+pub const REBUILD: str = "this needs `python tools/design.py generate` and a rebuild"
+
+priv const LIVE_SECTIONS: [str; 21] = [
+    "themeInputs", "colour", "series", "sequential", "diverging", "type", "typeMinSize", "space", "grid", "controlDensity", "radius", "stroke", "focusRing", "blur", "lens", "glass", "elevation", "motion", "spring", "followers", "themes",
+]
+priv const MODE_NAMES: [str; 2] = ["dark", "light"]
+
+/// The design in tokens.json and family-styles.json, and the names of the parts that need a rebuild.
+pub fn Design.read(tokens: str, styles: str) -> (Design, Vec<str>) needs { sys.maths.C64 } fails { NotRead } {
+    let given = parse(tokens, "tokens.json")?
+    let families = parse(styles, "family-styles.json")?
+    let compiled = parse(compiled_tokens(), "the built-in tokens.json")?
+    let stale: Vec<str> = []
+    let sections = sorted_keys(object(given, "tokens.json")?)
+    for key in sorted_keys(compiled) { if !has(sections, key) { sections.push(key.clone()) } }
+    sections.sort()
+    for key in sections { if !has(LIVE_SECTIONS, key) && !is_same_at(given, compiled, [key.clone()]) { stale.push(key.clone()) } }
+    given = pinned(move given, compiled, mut stale)
+    let _ = object(families, "family-styles.json")?
+    let input_table = object(field(given, "themeInputs", "tokens.json")?, "tokens.json themeInputs")?
+    let inputs = [read_mode_inputs(input_table, .Dark)?, read_mode_inputs(input_table, .Light)?]
+    let sources = read_colours(given)?
+    let order = [resolve_order(sources[0], "dark")?, resolve_order(sources[1], "light")?]
+    let series = read_palettes(given, "series", SERIES_SLOTS, SERIES_SLOTS)?
+    let sequential = read_palettes(given, "sequential", 2, RENDERER_RAMP_STOPS)?
+    let diverging = read_palettes(given, "diverging", 2, RENDERER_RAMP_STOPS)?
+    let strokes = entries(given, "stroke", StrokeRole.NAMES)?
+    let stroke_sizes: Vec<f32> = []
+    for i in 0..strokes.len() {
+        let at = "tokens.json stroke.${StrokeRole.ALL[i].name()}"
+        let device: Option<bool> = if entry(given, "stroke", i).get_view("device") is .Some(held) { held.as_bool() } else { .None }
+        if device != .Some(STROKE_DEVICE[i]) { stale.push("$at.device") }
+        stroke_sizes.push(size(field(entry(given, "stroke", i), "value", at)?, at)?)
+    }
+    let themes = read_themes(given, inputs)?
+    let sequential_keep = read_sequential_keep(given)?
+    let type_specs = read_type_specs(given)?
+    let space_sizes = read_sizes(given, "space", SpaceRole.NAMES)?
+    let blur_sizes = read_sizes(given, "blur", BlurRole.NAMES)?
+    let elevations = read_elevations(given)?
+    let motions = read_motions(given)?
+    let spring = positive(field(object(field(given, "spring", "tokens.json")?, "tokens.json spring")?, "omegaSettle", "tokens.json spring")?, "tokens.json spring.omegaSettle")?
+    let _ = entries(given, "followers", FollowerRole.NAMES)?
+    let followers = read_followers(field(given, "followers", "tokens.json")?)?
+    let type_min_size = size(field(given, "typeMinSize", "tokens.json")?, "tokens.json typeMinSize")?
+    let grid = read_grid(given)?
+    let control_density = read_control_density(given)?
+    let focus_ring = read_focus_ring(given)?
+    let glass = read_glass(given)?
+    let glass_finish = read_glass_finish(given)?
+    let lens = read_lens(given)?
+    let family_styles = read_families(families, GLASS_SPECS[0].tint)?
+    let appearance = Appearance.of(themes[0].style, .Smooth)
+    let design = Design {
+        inputs, sources, order, series: move series, sequential: move sequential, diverging: move diverging, sequential_keep, gate: GATE.clone(), type_specs, type_min_size, space: Space.from_roles { role => space_sizes[role.at()] },
+        blur: Blurs.from_roles { role => blur_sizes[role.at()] }, stroke: Strokes.from_roles { role => stroke_sizes[role.at()] }, elevations, motions, spring, followers, grid, control_density, focus_ring, glass, glass_finish, lens,
+        themes: move themes, families: family_styles, appearance, built: [],
+    }
+    for i in 0..2 {
+        let made = try Theme.custom(design, inputs[i])
+        if made is .Err(error) { fail NotRead { why: "the ${MODE_NAMES[i]} theme: ${error.text()}" } }
+        if made is .Ok(theme) { design.built.push(theme.clone()) }
+    }
+    (move design, move stale)
+}
+
+// JSON, with the name of the place in every refusal.
+
+priv fn parse(text: str, name: str) -> std.json.Value fails { NotRead } {
+    let read = try std.json.Value.parse(text)
+    if read is .Err(bad) { fail NotRead { why: "$name: $bad" } }
+    read.ok() ?? .Null
+}
+priv fn refuse(why: str) fails { NotRead } { fail NotRead { why: why.clone() } }
+priv fn object(v: std.json.Value, at: str) -> view std.json.Value from { v } fails { NotRead } {
+    if !v.is_object() { fail NotRead { why: "$at: expected an object" } }
+    v
+}
+priv fn items(v: std.json.Value, at: str) -> view std.json.Value from { v } fails { NotRead } {
+    if !v.is_array() { fail NotRead { why: "$at: expected a list" } }
+    v
+}
+priv fn field(table: std.json.Value, key: str, at: str) -> view std.json.Value from { table } fails { NotRead } {
+    let .Some(value) = table.get_view(key) else { fail NotRead { why: "$at.$key: missing" } }
+    value
+}
+priv fn words(v: std.json.Value, at: str) -> str fails { NotRead } {
+    let .Some(text) = v.as_str() else { fail NotRead { why: "$at: expected text, got ${shown_value(v)}" } }
+    text
+}
+priv fn has(list: [str], text: str) -> bool {
+    for item in list { if item == text { return true } }
+    false
+}
+priv fn copy_at(table: std.json.Value, key: str) -> Option<std.json.Value> { (try table.get(key)).ok() }
+/// The text under a key, or nothing.
+priv fn word_at(table: std.json.Value, key: str) -> str { if table.get_view(key) is .Some(v) { v.as_str() ?? "" } else { "" } }
+priv fn sorted_keys(table: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if table is .Object { keys, .. } { for i in 0..keys.len() { out.push(keys.get(i).clone()) } }
+    out.sort()
+    out
+}
+priv fn number_text(v: std.json.Value, at: str) -> str fails { NotRead } {
+    if !v.is_number() { fail NotRead { why: "$at: expected a number, got ${shown_value(v)}" } }
+    v.encode()
+}
+priv fn real(v: std.json.Value, at: str) -> f32 fails { NotRead } {
+    let .Some(out) = (try std.num.parse_f32(number_text(v, at)?)).ok() else { fail NotRead { why: "$at: ${shown_value(v)} is too large" } }
+    if !out.is_finite() { fail NotRead { why: "$at: ${shown_value(v)} is too large" } }
+    out
+}
+priv fn size(v: std.json.Value, at: str) -> f32 fails { NotRead } {
+    let out = real(v, at)?
+    if !(out >= 0.0) { fail NotRead { why: "$at: ${shown_value(v)} is below 0; a size is 0 or above" } }
+    out
+}
+priv fn positive(v: std.json.Value, at: str) -> f32 fails { NotRead } {
+    let out = real(v, at)?
+    if !(out > 0.0) { fail NotRead { why: "$at: ${shown_value(v)} is not above 0" } }
+    out
+}
+priv fn bounded(v: std.json.Value, at: str, low: f32, high: Option<f32>) -> f32 fails { NotRead } {
+    let out = real(v, at)?
+    let fits = if high is .Some(most) { out <= most } else { true }
+    if !(out >= low && fits) {
+        let top = "any"
+        if high is .Some(most) { top = display(most) }
+        fail NotRead { why: "$at: ${shown_value(v)} is outside ${display(low)} to $top" }
+    }
+    out
+}
+priv fn display(x: f32) -> str {
+    let out = ""
+    game.text.push_display_f32(mut out, x)
+    out
+}
+priv fn whole(v: std.json.Value, at: str) -> u32 fails { NotRead } {
+    let .Some(n) = v.as_u64() else { fail NotRead { why: "$at: ${shown_value(v)} is not a whole number" } }
+    if n > std.u32.MAX.to_u64() { fail NotRead { why: "$at: ${shown_value(v)} is not a whole number" } }
+    n.to_u32()
+}
+priv fn flag(v: std.json.Value, at: str) -> bool fails { NotRead } {
+    let .Some(on) = v.as_bool() else { fail NotRead { why: "$at: true or false" } }
+    on
+}
+/// The place of a name in a list of roles.
+priv fn named(names: [str], wanted: str, at: str) -> u64 fails { NotRead } {
+    for i in 0..names.len() { if names[i] == wanted { return i } }
+    fail NotRead { why: "$at: \"$wanted\" names nothing; a new name $REBUILD" }
+}
+priv fn colour_role(v: std.json.Value, at: str) -> ColourRole fails { NotRead } { ColourRole.ALL[named(ColourRole.NAMES, words(v, at)?, at)?] }
+
+// What the generated readers of families and followers call.
+
+pub fn check_keys(table: std.json.Value, at: str, keys: [str], has_notes: bool) fails { NotRead } {
+    for key in sorted_keys(table) { if !has(keys, key) && !(has_notes && (key == "role" || key == "use")) { refuse("$at.$key: a new key; $REBUILD")? } }
+    for key in keys { if table.get_view(key) is .None { refuse("$at.$key: missing; removing a key $REBUILD")? } }
+}
+pub fn check_families(styles: std.json.Value, names: [str]) fails { NotRead } {
+    for key in sorted_keys(styles) { if !has(names, key) { refuse("family-styles.json $key: a new family; $REBUILD")? } }
+}
+pub fn family_table(styles: std.json.Value, name: str) -> view std.json.Value from { styles } fails { NotRead } { object(field(styles, name, "family-styles.json")?, "family-styles.json $name")? }
+pub fn follower_table(list: std.json.Value, role: str) -> view std.json.Value from { list } fails { NotRead } {
+    for i in 0..list.len() { if list.at_view(i) is .Some(entry) && word_at(entry, "role") == role { return entry } }
+    fail NotRead { why: "tokens.json followers.$role: missing" }
+}
+pub fn read_real(table: std.json.Value, key: str, at: str) -> f32 fails { NotRead } { real(field(table, key, at)?, "$at.$key")? }
+pub fn read_whole(table: std.json.Value, key: str, at: str) -> u32 fails { NotRead } { whole(field(table, key, at)?, "$at.$key")? }
+pub fn read_flag(table: std.json.Value, key: str, at: str) -> bool fails { NotRead } { flag(field(table, key, at)?, "$at.$key")? }
+pub fn read_role(table: std.json.Value, key: str, at: str, names: [str]) -> u64 fails { NotRead } { named(names, words(field(table, key, at)?, "$at.$key")?, "$at.$key")? }
+pub fn read_colour(table: std.json.Value, key: str, at: str) -> ColourRole fails { NotRead } {
+    let value = field(table, key, at)?
+    colour_role(if value.get_view("role") is .Some(role) { role } else { value }, "$at.$key")?
+}
+pub fn read_word(table: std.json.Value, key: str, at: str, options: Vec<str>) -> u64 fails { NotRead } {
+    let word = words(field(table, key, at)?, "$at.$key")?
+    for i in 0..options.len() { if options[i] == word { return i } }
+    fail NotRead { why: "$at.$key: \"$word\" is not one of ${std.text.join(options, ", ")}" }
+}
+/// Number `i` of a list of `count`.
+pub fn read_item(table: std.json.Value, key: str, at: str, count: u64, i: u64) -> f32 fails { NotRead } {
+    let list = field(table, key, at)?
+    if !list.is_array() || list.len() != count { refuse("$at.$key: give a list of $count numbers")? }
+    let .Some(item) = list.at_view(i) else { return 0.0 }
+    real(item, "$at.$key")?
+}
+pub fn read_density(table: std.json.Value, key: str, at: str) -> ByDensity fails { NotRead } {
+    let place = "$at.$key"
+    let sizes = object(field(table, key, at)?, place)?
+    ByDensity { compact: size(field(sizes, "compact", place)?, "$place.compact")?, normal: size(field(sizes, "normal", place)?, "$place.normal")?, comfortable: size(field(sizes, "comfortable", place)?, "$place.comfortable")? }
+}
+
+// Parts that the widgets' code holds compiled in.
+
+priv fn is_same_at(a: std.json.Value, b: std.json.Value, path: [str]) -> bool { value_text(a, path) == value_text(b, path) }
+/// What lies at a path; empty when nothing does.
+priv fn value_text(root: std.json.Value, path: [str]) -> str {
+    let at = root.clone()
+    for key in path {
+        let .Some(next) = copy_at(at, key) else { return "" }
+        at = next.clone()
+    }
+    shown_value(at)
+}
+/// A value as one line of JSON with the keys of every table in order.
+priv fn shown_value(v: std.json.Value) -> str {
+    if v.is_array() {
+        let list: Vec<str> = []
+        for i in 0..v.len() { if v.at_view(i) is .Some(item) { list.push(shown_value(item)) } }
+        return "[${std.text.join(list, ",")}]"
+    }
+    if !v.is_object() { return v.encode() }
+    let list: Vec<str> = []
+    for key in sorted_keys(v) { if v.get_view(key) is .Some(item) { list.push("\"$key\":${shown_value(item)}") } }
+    "{${std.text.join(list, ",")}}"
+}
+/// The tokens with those parts as this build has them; each that differs is named in `stale`.
+priv fn pinned(move tokens: std.json.Value, compiled: std.json.Value, mut stale: Vec<str>) -> std.json.Value {
+    let paths: Vec<Vec<str>> = [["focusRing", "colour"], ["glass", "saturation"], ["glass", "legible"], ["glass", "backdrop"], ["lens", "veil", "fill"], ["lens", "veil", "inks"]]
+    for surface in GlassSurface.NAMES { for key in ["tint", "flatTint", "blur"] { paths.push(["glass", "surfaces", surface.clone(), key.clone()]) } }
+    for face in LensFaceRole.NAMES { for key in ["fill", "fillEdge", "opacity", "inks"] { paths.push(["lens", "faces", face.clone(), key.clone()]) } }
+    let out = move tokens
+    for path in paths {
+        if is_same_at(out, compiled, path) { continue }
+        stale.push(std.text.join(path, "."))
+        let kept: Option<std.json.Value> = .None
+        if value_text(compiled, path) != "" {
+            let at = compiled.clone()
+            for key in path { if copy_at(at, key) is .Some(next) { at = next.clone() } }
+            kept = .Some(move at)
+        }
+        out = with_value(out, path, 0, kept)
+    }
+    out
+}
+/// `v` with the value at a path put in or taken out, where the tables on the way are there.
+priv fn with_value(v: std.json.Value, path: [str], depth: u64, value: Option<std.json.Value>) -> std.json.Value {
+    let .Object { keys, .. } = v else { return v.clone() }
+    let members: Vec<(str, std.json.Value)> = []
+    let found = false
+    for i in 0..keys.len() {
+        let key = keys.get(i).clone()
+        let held = copy_at(v, key) ?? .Null
+        if key != path[depth] { members.push((move key, move held)); continue }
+        found = true
+        if depth + 1 < path.len() { members.push((move key, with_value(held, path, depth + 1, value))) } else if value is .Some(new) { members.push((move key, new.clone())) }
+    }
+    if !found && depth + 1 == path.len() && value is .Some(new) { members.push((path[depth].clone(), new.clone())) }
+    sys.json.object(move members)
+}
+
+// The sections of tokens.json.
+
+/// The entries of a section, which list its roles in order.
+priv fn entries(t: std.json.Value, key: str, names: [str]) -> Vec<str> fails { NotRead } {
+    let at = "tokens.json $key"
+    let list = items(field(t, key, "tokens.json")?, at)?
+    let roles: Vec<str> = []
+    for i in 0..list.len() { if list.at_view(i) is .Some(item) { roles.push(word_at(object(item, at)?, "role")) } }
+    let same = roles.len() == names.len()
+    if same { for i in 0..names.len() { if roles[i] != names[i] { same = false; break } } }
+    if !same { refuse("$at: the roles changed; adding, removing or reordering a role $REBUILD")? }
+    roles
+}
+priv fn entry(t: std.json.Value, key: str, i: u64) -> view std.json.Value from { t } { if t.get_view(key) is .Some(list) && list.at_view(i) is .Some(item) { item } else { t } }
+priv fn read_sizes(t: std.json.Value, key: str, names: [str]) -> Vec<f32> fails { NotRead } {
+    let roles = entries(t, key, names)?
+    let out: Vec<f32> = []
+    for i in 0..roles.len() {
+        let at = "tokens.json $key.${roles[i]}"
+        out.push(size(field(entry(t, key, i), "value", at)?, at)?)
+    }
+    out
+}
+
+priv fn rgb(text: str, at: str) -> Colour fails { NotRead } {
+    if text.starts_with("#") && text.len() == 7 {
+        let .Some(srgb) = (try Srgb8.from_hex(text)).ok() else { fail NotRead { why: "$at: \"$text\" is not #rrggbb" } }
+        return Colour.opaque(srgb)
+    }
+    if !(text.starts_with("rgba(") && text.ends_with(")")) { refuse("$at: \"$text\" is not #rrggbb or rgba(r,g,b,a)")? }
+    let inner = "${text[5..text.len() - 1]}"
+    let given = [item.trim() for item in inner.split(",")]
+    if given.len() != 4 { refuse("$at: \"$text\" is not rgba(r,g,b,a)")? }
+    let .Some(alpha) = (try std.num.parse_f32(given[3])).ok() else { fail NotRead { why: "$at: \"$text\" has no alpha" } }
+    if !(alpha >= 0.0 && alpha <= 1.0) { refuse("$at: \"$text\" has an alpha outside 0 to 1")? }
+    let bytes: [u8; 3] = [0, 0, 0]
+    for i in 0..3 {
+        let n = (try std.num.parse_u64(given[i])).ok() ?? 256
+        if n > 255 { refuse("$at: \"$text\" has a channel outside 0 to 255")? }
+        bytes[i] = n.to_u8()
+    }
+    Colour { srgb: Srgb8 { r: bytes[0], g: bytes[1], b: bytes[2] }, alpha }
+}
+priv fn opaque(v: std.json.Value, at: str) -> Srgb8 fails { NotRead } {
+    let c = rgb(words(v, at)?, at)?
+    if c.alpha != 1.0 { refuse("$at: this colour is opaque")? }
+    c.srgb
+}
+priv fn input_of(name: str) -> Option<Input> { match name { "canvas" => .Some(.Canvas), "accent" => .Some(.Accent), "glow" => .Some(.Glow), _ => .None } }
+priv fn read_mode_inputs(table: std.json.Value, mode: Mode) -> ThemeInputs fails { NotRead } {
+    let name = MODE_NAMES[mode.index()].clone()
+    let at = "tokens.json themeInputs.$name"
+    read_inputs(object(field(table, name, at)?, at)?, mode, at)?
+}
+priv fn read_inputs(table: std.json.Value, mode: Mode, at: str) -> ThemeInputs fails { NotRead } {
+    ThemeInputs {
+        mode, canvas: opaque(field(table, "canvas", at)?, "$at.canvas")?, accent: opaque(field(table, "accent", at)?, "$at.accent")?, glow: opaque(field(table, "glow", at)?, "$at.glow")?,
+        contrast: real(field(table, "contrast", at)?, "$at.contrast")?,
+    }
+}
+priv fn read_palettes(t: std.json.Value, key: str, least: u64, most: u64) -> [Vec<Srgb8>; 2] fails { NotRead } {
+    let block = object(field(t, key, "tokens.json")?, "tokens.json $key")?
+    let dark = read_palette(block, "dark", "tokens.json $key.dark", least, most)?
+    let light = read_palette(block, "light", "tokens.json $key.light", least, most)?
+    if dark.len() != light.len() { refuse("tokens.json $key: dark and light need the same number of colours")? }
+    [move dark, move light]
+}
+priv fn read_palette(block: std.json.Value, mode: str, at: str, least: u64, most: u64) -> Vec<Srgb8> fails { NotRead } {
+    let list = items(field(block, mode, at)?, at)?
+    let out: Vec<Srgb8> = []
+    for i in 0..list.len() { if list.at_view(i) is .Some(item) { out.push(opaque(item, at)?) } }
+    if out.len() < least || out.len() > most { refuse("$at: ${out.len()} colours; changing the count to outside $least to $most $REBUILD")? }
+    out
+}
+priv fn read_sequential_keep(t: std.json.Value) -> Keep fails { NotRead } {
+    let .Some(block) = t.get_view("sequential") else { return .Fixed }
+    let .Some(spec) = block.get_view("derive") else { return .Fixed }
+    let keep = word_at(spec, "keep")
+    if keep == "fixed" { return .Fixed }
+    if input_of(word_at(spec, "from")) is .Some(from) {
+        if keep == "offset" { return .Offset(.Input(from)) }
+        if keep == "hue" { return .Hue(.Input(from)) }
+    }
+    fail NotRead { why: "tokens.json sequential.derive: keep fixed, or offset or hue from a theme input" }
+}
+
+/// `=name`, `=ramp.step`, each perhaps with `/alpha`.
+priv struct Reference { name: str, step: Option<str>, alpha: Option<str> }
+priv fn reference(text: str) -> Option<Reference> {
+    if !text.starts_with("=") { return .None }
+    let rest = "${text[1..]}"
+    let alpha: Option<str> = .None
+    if (try rest.find("/")).ok() is .Some(i) { alpha = .Some("${rest[i + 1..]}"); rest = "${rest[..i]}" }
+    let step: Option<str> = .None
+    if (try rest.find(".")).ok() is .Some(i) { step = .Some("${rest[i + 1..]}"); rest = "${rest[..i]}" }
+    if rest.is_empty() || !(rest.byte(0) >= 'a' && rest.byte(0) <= 'z') { return .None }
+    for i in 0..rest.len() {
+        let c = rest.byte(i)
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') { return .None }
+    }
+    if step is .Some(digits) {
+        if digits.is_empty() { return .None }
+        for i in 0..digits.len() { if digits.byte(i) < '0' || digits.byte(i) > '9' { return .None } }
+    }
+    .Some(Reference { name: move rest, step: move step, alpha: move alpha })
+}
+priv fn read_alpha(text: Option<str>, at: str) -> Option<f32> fails { NotRead } {
+    let .Some(given) = text else { return .None }
+    let alpha = (try std.num.parse_f32(given)).ok() ?? -1.0f32
+    if !(alpha >= 0.0 && alpha <= 1.0) { refuse("$at: alpha $given is not a number from 0 to 1")? }
+    .Some(alpha)
+}
+priv fn role_named(name: str, at: str) -> ColourRole fails { NotRead } { ColourRole.ALL[named(ColourRole.NAMES, name, at)?] }
+
+priv fn read_colours(t: std.json.Value) -> [[Source; 97]; 2] fails { NotRead } {
+    let _ = entries(t, "colour", ColourRole.NAMES)?
+    let panel: Vec<Vec<str>> = [["glass", "surfaces", "panel", "tint"], ["glass", "surfaces", "panel", "flatTint"], ["glass", "backdrop", "canvas"]]
+    for path in panel {
+        if !value_text(t, path).starts_with("\"") { refuse("tokens.json ${std.text.join(path, ".")}: missing")? }
+    }
+    let out: [[Source; 97]; 2] = COLOUR_SOURCES
+    for m in 0..2 { for i in 0..97 { out[m][i] = read_source(t, entry(t, "colour", i), i, MODE_NAMES[m])? } }
+    out
+}
+priv fn read_source(t: std.json.Value, entry: std.json.Value, i: u64, mode: str) -> Source fails { NotRead } {
+    let at = "tokens.json colour.${ColourRole.ALL[i].name()}.$mode"
+    let value = words(field(entry, mode, at)?, at)?
+    let spec = copy_at(entry, "derive")
+    if spec is .Some(held) && held.is_object() {
+        let by_mode = true
+        for key in sorted_keys(held) { if key != "dark" && key != "light" { by_mode = false } }
+        if by_mode { spec = copy_at(held, mode) }
+    }
+    if value.starts_with("=") {
+        let .Some(to) = reference(value) else { fail NotRead { why: "$at: \"$value\" is not a reference" } }
+        if to.step is .Some(step) {
+            if to.name != "sequential" && to.name != "diverging" { refuse("$at: \"$value\" names nothing")? }
+            let .Some(n) = (try std.num.parse_u64(step)).ok() else { fail NotRead { why: "$at: $step is not a step" } }
+            let steps: u64 = if t.get_view(to.name) is .Some(block) && block.get_view("dark") is .Some(list) && list.is_array() { list.len() } else { 0 }
+            if n < 1 || n > steps { refuse("$at: ${to.name} has steps 1 to $steps")? }
+            return .Ramp { ramp: if to.name == "sequential" { .Sequential } else { .Diverging }, step: n - 1 }
+        }
+        if input_of(to.name) is .Some(input) { return .Input { input, alpha: read_alpha(to.alpha, at)? } }
+        let role = role_named(to.name, at)?
+        if spec is .Some(rule) && rule.get_view("floor") is .Some(floor) {
+            let alpha = read_alpha(to.alpha, at)?
+            return .Floored { role, alpha, floor: read_floor(floor, at)? }
+        }
+        return .Role { role, alpha: read_alpha(to.alpha, at)? }
+    }
+    let literal = rgb(value, at)?
+    let .Some(rule) = spec else { fail NotRead { why: "$at: a literal role needs a derive rule" } }
+    let _ = object(rule, at)?
+    let from = word_at(rule, "from")
+    let keep: Keep = match word_at(rule, "keep") {
+        "fixed" => .Fixed
+        "offset" => .Offset(read_anchor(from, at)?)
+        "hue" => .Hue(read_anchor(from, at)?)
+        _ => fail NotRead { why: "$at: keep is fixed, offset or hue" }
+    }
+    let floor: Option<Floor> = .None
+    if rule.get_view("floor") is .Some(given) { floor = .Some(read_floor(given, at)?) }
+    let contrast: Option<Ends> = .None
+    if entry.get_view("contrast") is .Some(ends) && ends.get_view(mode) is .Some(pair) {
+        let _ = items(pair, at)?
+        contrast = .Some(Ends { soft: read_end(pair, 0, at)?, strong: read_end(pair, 1, at)? })
+    }
+    .Literal { srgb: literal.srgb, alpha: literal.alpha, rule: Rule { keep, floor, contrast } }
+}
+priv fn read_end(pair: std.json.Value, i: u64, at: str) -> Colour fails { NotRead } {
+    let .Some(end) = pair.at_view(i) else { fail NotRead { why: "$at.contrast: give two colours" } }
+    rgb(words(end, at)?, at)?
+}
+priv fn read_anchor(from: str, at: str) -> Anchor fails { NotRead } {
+    if input_of(from) is .Some(input) { return .Input(input) }
+    if from == "neutral" { return .Neutral }
+    .Role(role_named(from, at)?)
+}
+priv fn read_floor(spec: std.json.Value, at: str) -> Floor fails { NotRead } {
+    let .Some(named_on) = spec.get_view("on") else { fail NotRead { why: "$at.floor.on: missing" } }
+    let on: FloorOn = match words(named_on, at)? { "calm" => .Calm, "panels" => .Panels, other => .Role(role_named(other, at)?) }
+    let .Some(ratio) = spec.get_view("ratio") else { fail NotRead { why: "$at.floor.ratio: missing" } }
+    let .Some(least) = (try std.num.parse_f64(number_text(ratio, at)?)).ok() else { fail NotRead { why: "$at: ${ratio.encode()} is not a number this field can hold" } }
+    Floor { ratio: least, on }
+}
+
+priv fn read_type_specs(t: std.json.Value) -> [TypeSpec; 32] fails { NotRead } {
+    let roles = entries(t, "type", TypeRole.NAMES)?
+    let out: [TypeSpec; 32] = TYPE_SPECS
+    for i in 0..32 {
+        let at = "tokens.json type.${roles[i]}"
+        let e = entry(t, "type", i)
+        let given = words(field(e, "tracking", at)?, at)?
+        let tracking: f32 = 0.0
+        if given != "0" {
+            let em: Option<f32> = if given.ends_with("em") { (try std.num.parse_f32(given[..given.len() - 2])).ok() } else { .None }
+            let .Some(held) = em else { fail NotRead { why: "$at.tracking: give 0 or a number of em, as -0.02em" } }
+            tracking = held
+        }
+        let weight = whole(field(e, "weight", at)?, at)?
+        if weight > 65535 { refuse("$at.weight: too large")? }
+        let px = size(field(e, "size", at)?, at)?
+        let line = size(field(e, "line", at)?, at)?
+        let .Some(tabular) = field(e, "tabular", at)?.as_bool() else { fail NotRead { why: "$at.tabular: true or false" } }
+        out[i] = TypeSpec { size: px, line, weight: weight.to_u16(), tracking, tabular }
+    }
+    out
+}
+
+priv fn read_elevations(t: std.json.Value) -> [[[ShadowSpec; 2]; 11]; 2] fails { NotRead } {
+    let _ = entries(t, "elevation", ElevationRole.NAMES)?
+    let out: [[[ShadowSpec; 2]; 11]; 2] = ELEVATIONS
+    for r in 0..11 {
+        for m in 0..2 {
+            let at = "tokens.json elevation.${ElevationRole.ALL[r].name()}.${MODE_NAMES[m]}"
+            let text = words(field(entry(t, "elevation", r), MODE_NAMES[m], at)?, at)?
+            let layers: Vec<ShadowSpec> = []
+            // Commas inside `rgba(..)` part nothing.
+            let (depth, from): (i32, u64) = (0, 0)
+            for i in 0..=text.len() {
+                let c: u8 = if i < text.len() { text.byte(i) } else { ',' }
+                if c == '(' { depth += 1 } else if c == ')' { depth -= 1 } else if c == ',' && (depth == 0 || i == text.len()) {
+                    layers.push(read_shadow("${text[from..i]}".trim(), at)?)
+                    from = i + 1
+                }
+            }
+            if layers.len() != 2 { refuse("$at: changing the number of shadow layers $REBUILD")? }
+            out[m][r] = [layers[0], layers[1]]
+        }
+    }
+    out
+}
+priv fn read_shadow(text: str, at: str) -> ShadowSpec fails { NotRead } {
+    let start = (try text.find("rgba(")).ok()
+    if start is .None { for i in 0..text.len() { if text.byte(i) == ' ' { start = .Some(i + 1) } } }
+    let .Some(split) = start else { fail NotRead { why: "$at: \"$text\" is not 'x y blur [spread] colour'" } }
+    let v: Vec<f32> = []
+    for word in "${text[..split]}".split(" ") {
+        if word.is_empty() { continue }
+        let digits = if word.ends_with("px") { "${word[..word.len() - 2]}" } else { word.clone() }
+        let .Some(x) = (try std.num.parse_f32(digits)).ok() else { fail NotRead { why: "$at: \"$text\" is not 'x y blur [spread] colour'" } }
+        v.push(x)
+    }
+    let colour = "${text[split..]}".trim()
+    let ink: ShadowInk = .Literal(Colour.TRANSPARENT)
+    if reference(colour) is .Some(to) {
+        if to.step is .Some(_) { refuse("$at: \"$colour\": a shadow names a colour role, not a ramp step")? }
+        let role = role_named(to.name, at)?
+        ink = .Role { role, alpha: read_alpha(to.alpha, at)? }
+    } else { ink = .Literal(rgb(colour, at)?) }
+    if v.len() != 3 && v.len() != 4 { refuse("$at: \"$text\" is not 'x y blur [spread] colour'")? }
+    ShadowSpec { x: v[0], y: v[1], blur: v[2], spread: if v.len() == 4 { v[3] } else { 0.0 }, ink }
+}
+
+priv fn read_motions(t: std.json.Value) -> Motions fails { NotRead } {
+    let roles = entries(t, "motion", MotionRole.NAMES)?
+    let spring = SPRING_OMEGA_SETTLE
+    if t.get_view("spring") is .Some(held) && held.get_view("omegaSettle") is .Some(settle) { spring = (try std.num.parse_f32(settle.encode())).ok() ?? spring }
+    let out: Vec<Motion> = []
+    for i in 0..roles.len() {
+        let at = "tokens.json motion.${roles[i]}"
+        let e = entry(t, "motion", i)
+        let given = words(field(e, "easing", at)?, at)?
+        let easing: Easing = .None
+        if given == "spring(critical)" { easing = .Spring(spring) } else if given != "none" {
+            if !(given.starts_with("cubic-bezier(") && given.ends_with(")")) { refuse("$at: easing is none, spring(critical) or cubic-bezier(x1, y1, x2, y2)")? }
+            let v: Vec<f32> = []
+            for part in "${given[13..given.len() - 1]}".split(",") {
+                let .Some(x) = (try std.num.parse_f32(part.trim())).ok() else { fail NotRead { why: "$at: \"$given\" is not cubic-bezier(x1, y1, x2, y2)" } }
+                v.push(x)
+            }
+            if v.len() != 4 { refuse("$at: a cubic-bezier takes four numbers")? }
+            easing = .CubicBezier(CubicBezier { x1: v[0], y1: v[1], x2: v[2], y2: v[3] })
+        }
+        out.push(Motion { duration_ms: whole(field(e, "ms", at)?, at)?, easing })
+    }
+    Motions.from_roles { role => out[role.at()] }
+}
+
+priv fn read_themes(t: std.json.Value, inputs: [ThemeInputs; 2]) -> Vec<BuiltInTheme> fails { NotRead } {
+    let _ = entries(t, "radius", RadiusRole.NAMES)?
+    let corners: Option<std.json.Value> = .None
+    if t.get_view("appearance") is .Some(a) { corners = copy_at(a, "corners") }
+    let .Some(setting) = corners else { fail NotRead { why: "tokens.json appearance.corners: missing" } }
+    let role_max = real(field(setting, "roleMax", "tokens.json appearance.corners")?, "tokens.json appearance.corners.roleMax")?
+    let corner_scale = real(field(setting, "reference", "tokens.json appearance.corners")?, "tokens.json appearance.corners.reference")?
+    let listed = items(field(t, "themes", "tokens.json")?, "tokens.json themes")?
+    let same = listed.len() == BUILT_IN_THEMES.len()
+    if same { for i in 0..listed.len() { if listed.at_view(i) is .Some(value) && word_at(value, "id") != BUILT_IN_THEMES[i].id { same = false } } }
+    if !same { refuse("tokens.json themes: the themes changed; adding, removing or reordering a theme $REBUILD")? }
+    let out: Vec<BuiltInTheme> = []
+    for i in 0..listed.len() { if listed.at_view(i) is .Some(value) { out.push(read_theme(t, value, inputs, role_max, corner_scale)?) } }
+    for i in 0..out.len() { if (out[i].kind is .BuiltIn) != (i == 0) { refuse("tokens.json themes: the built-in theme comes first and only once")? } }
+    out
+}
+priv fn read_theme(t: std.json.Value, value: std.json.Value, inputs: [ThemeInputs; 2], role_max: f32, corner_scale: f32) -> BuiltInTheme fails { NotRead } {
+    let e = object(value, "tokens.json themes")?
+    let id = words(field(e, "id", "tokens.json themes")?, "tokens.json themes")?
+    let at = "tokens.json themes.$id"
+    let kind_word = words(field(e, "kind", at)?, "$at.kind")?
+    let kind: ThemeKind = match kind_word { "built-in" => .BuiltIn, "palette" => .Palette, "signature" => .Signature, _ => fail NotRead { why: "$at.kind: \"$kind_word\" is not built-in, palette or signature" } }
+    let built_in = kind is .BuiltIn
+    let sat = "$at.style"
+    let st = object(field(e, "style", at)?, sat)?
+    let backdrop: BackdropStyle = match style_word(st, "backdrop", sat, ["ambient", "solid", "image", "clear"], "ambient, solid, image or clear")? { 0 => .Ambient, 1 => .Solid, 2 => .Image, _ => .Clear }
+    let pattern: Pattern = match style_word(st, "pattern", sat, ["none", "grid", "grain", "contours", "scanlines"], "none, grid, grain, contours or scanlines")? { 0 => .None, 1 => .Grid, 2 => .Grain, 3 => .Contours, _ => .Scanlines }
+    let panels: PanelStyle = match style_word(st, "panels", sat, ["glass", "flat", "outlined"], "glass, flat or outlined")? { 0 => .Glass, 1 => .Flat, _ => .Outlined }
+    let radii: Vec<f32> = []
+    for r in 0..6 {
+        let name = RadiusRole.ALL[r].name()
+        let short = "${name["radius-".len()..]}"
+        let place = if built_in { "tokens.json radius.$name" } else { "$sat.corners.$short" }
+        let given = if built_in { field(entry(t, "radius", r), "value", place)?.to_owned() } else { field(object(field(st, "corners", sat)?, sat)?, short, sat)?.to_owned() }
+        if (given.as_str() ?? "") == "round" { radii.push(ROUND); continue }
+        let v = size(given, place)?
+        radii.push(if built_in && v > role_max { ROUND } else { v })
+    }
+    let fat = "$sat.fonts"
+    let fonts = object(field(st, "fonts", sat)?, sat)?
+    let name = words(field(e, "name", at)?, "$at.name")?
+    let mood = words(field(e, "mood", at)?, "$at.mood")?
+    let dark = read_half(e, built_in, inputs[0], "$at.dark", "dark")?
+    let light = read_half(e, built_in, inputs[1], "$at.light", "light")?
+    let glass = real(field(st, "glass", sat)?, "$sat.glass")?
+    let titles = words(field(fonts, "titles", fat)?, "$fat.titles")?
+    let text = words(field(fonts, "text", fat)?, "$fat.text")?
+    let figures = words(field(fonts, "figures", fat)?, "$fat.figures")?
+    BuiltInTheme {
+        id, name, mood, kind, halves: [move dark, move light], style: ThemeStyle { backdrop, pattern, panels, glass, corners: Corners { scale: corner_scale, radii: Radii.from_roles { role => radii[role.at()] } } }, fonts: ThemeFonts { titles, text, figures },
+    }
+}
+priv fn style_word(st: std.json.Value, key: str, at: str, options: [str], listed: str) -> u64 fails { NotRead } {
+    let word = words(field(st, key, at)?, "$at.$key")?
+    for i in 0..options.len() { if options[i] == word { return i } }
+    fail NotRead { why: "$at.$key: \"$word\" is not $listed" }
+}
+priv fn read_half(e: std.json.Value, built_in: bool, inputs: ThemeInputs, at: str, mode: str) -> ThemeHalf fails { NotRead } {
+    if built_in { return ThemeHalf { inputs, colours: [], series: [] } }
+    let h = object(field(e, mode, at)?, at)?
+    let table = object(field(h, "colours", at)?, at)?
+    let colours: Vec<(ColourRole, Colour)> = []
+    for name in sorted_keys(table) {
+        let place = "$at.colours.$name"
+        let colour = rgb(words(field(table, name, at)?, place)?, place)?
+        colours.push((role_named(name, place)?, colour))
+    }
+    let list = items(field(h, "series", at)?, at)?
+    let series: Vec<Srgb8> = []
+    for i in 0..list.len() { if list.at_view(i) is .Some(item) { series.push(opaque(item, "$at.series")?) } }
+    if series.len() > SERIES_SLOTS { refuse("$at.series: ${series.len()} colours; the palette has $SERIES_SLOTS slots")? }
+    ThemeHalf { inputs: read_inputs(h, inputs.mode, at)?, colours: move colours, series: move series }
+}
+
+priv fn read_grid(t: std.json.Value) -> Grid fails { NotRead } {
+    let at = "tokens.json grid"
+    let g = object(field(t, "grid", "tokens.json")?, at)?
+    Grid { row: size(field(g, "row", at)?, "$at.row")?, gap: size(field(g, "gap", at)?, "$at.gap")?, least: size(field(g, "least", at)?, "$at.least")? }
+}
+priv fn read_control_density(t: std.json.Value) -> f32 fails { NotRead } {
+    let at = "tokens.json controlDensity"
+    let d = object(field(t, "controlDensity", "tokens.json")?, at)?
+    let choice = words(field(d, "choice", at)?, "$at.choice")?
+    let scales = object(field(d, "scale", at)?, "$at.scale")?
+    let names: Vec<str> = ["compact", "normal", "comfortable"]
+    let v: Vec<f32> = []
+    for name in names { v.push(positive(field(scales, name, "$at.scale")?, "$at.scale.$name")?) }
+    if !(v[0] <= v[1] && v[1] <= v[2]) { refuse("$at.scale: give compact <= normal <= comfortable")? }
+    for i in 0..3 { if names[i] == choice { return v[i] } }
+    fail NotRead { why: "$at.choice: \"$choice\" is not one of ${std.text.join(names, ", ")}" }
+}
+priv fn read_focus_ring(t: std.json.Value) -> FocusRingDesign fails { NotRead } {
+    let at = "tokens.json focusRing"
+    let f = object(field(t, "focusRing", "tokens.json")?, at)?
+    for key in ["width", "rowRadius", "offset", "gap"] { let _ = field(f, key, at)? }
+    FocusRingDesign {
+        width: StrokeRole.ALL[read_role(f, "width", at, StrokeRole.NAMES)?], offset: read_real(f, "offset", at)?, gap: read_real(f, "gap", at)?, row_radius: RadiusRole.ALL[read_role(f, "rowRadius", at, RadiusRole.NAMES)?],
+        colour: ColourRole.ALL[read_role(f, "colour", at, ColourRole.NAMES)?], gap_colour: ColourRole.ALL[read_role(f, "gapColour", at, ColourRole.NAMES)?],
+    }
+}
+/// A number for each mode, from 0 to 4.
+priv fn read_modes(table: std.json.Value, key: str, at: str) -> [f32; 2] fails { NotRead } {
+    let place = "$at.$key"
+    let pair = object(field(table, key, at)?, place)?
+    [bounded(field(pair, "dark", place)?, "$place.dark", 0.0, .Some(4.0))?, bounded(field(pair, "light", place)?, "$place.light", 0.0, .Some(4.0))?]
+}
+priv fn read_glass(t: std.json.Value) -> [GlassSpec; 4] fails { NotRead } {
+    let at = "tokens.json glass"
+    let g = object(field(t, "glass", "tokens.json")?, at)?
+    let surfaces = object(field(g, "surfaces", at)?, "$at.surfaces")?
+    for name in sorted_keys(surfaces) { if !has(GlassSurface.NAMES, name) { refuse("$at.surfaces.$name: a new surface; $REBUILD")? } }
+    let out: [GlassSpec; 4] = GLASS_SPECS
+    for surface in GlassSurface.ALL {
+        let sat = "$at.surfaces.${surface.name()}"
+        let spec = object(field(surfaces, surface.name(), "$at.surfaces")?, sat)?
+        for key in ["saturation", "rim", "solid"] { let _ = field(spec, key, sat)? }
+        out[surface.at()] = GlassSpec {
+            tint: ColourRole.ALL[surface_role(spec, "tint", sat, ColourRole.NAMES)?], flat_tint: ColourRole.ALL[surface_role(spec, "flatTint", sat, ColourRole.NAMES)?], blur: BlurRole.ALL[surface_role(spec, "blur", sat, BlurRole.NAMES)?],
+            saturation: read_modes(spec, "saturation", sat)?, rim: bounded(field(spec, "rim", sat)?, "$sat.rim", 0.0, .Some(1.0))?, solid: flag(field(spec, "solid", sat)?, "$sat.solid")?,
+            radius: RadiusRole.ALL[surface_role(spec, "radius", sat, RadiusRole.NAMES)?], elevation: ElevationRole.ALL[surface_role(spec, "elevation", sat, ElevationRole.NAMES)?],
+        }
+    }
+    out
+}
+/// A role of a surface; an unknown one is told by the surface alone.
+priv fn surface_role(spec: std.json.Value, key: str, at: str, names: [str]) -> u64 fails { NotRead } { named(names, words(field(spec, key, at)?, "$at.$key")?, at)? }
+priv fn read_glass_finish(t: std.json.Value) -> GlassFinish fails { NotRead } {
+    let at = "tokens.json glass"
+    let g = field(t, "glass", "tokens.json")?
+    GlassFinish {
+        highlight: ColourRole.ALL[read_role(g, "highlight", at, ColourRole.NAMES)?], edge: ColourRole.ALL[read_role(g, "edge", at, ColourRole.NAMES)?], edge_width: StrokeRole.ALL[read_role(g, "edgeWidth", at, StrokeRole.NAMES)?],
+        grain: bounded(field(g, "grain", at)?, "$at.grain", 0.0, .Some(3.9f32))?,
+    }
+}
+
+priv fn read_pair(table: std.json.Value, key: str, at: str, above_zero: bool) -> [f32; 2] fails { NotRead } {
+    let place = "$at.$key"
+    let list = items(field(table, key, place)?, place)?
+    if list.len() == 2 && list.at_view(0) is .Some(a) && list.at_view(1) is .Some(b) { return if above_zero { [positive(a, place)?, positive(b, place)?] } else { [real(a, place)?, real(b, place)?] } }
+    fail NotRead { why: "$place: give two numbers" }
+}
+priv fn read_ellipse(table: std.json.Value, at: str) -> Ellipse fails { NotRead } { Ellipse { centre: read_pair(table, "centre", at, false)?, radii: read_pair(table, "radii", at, true)? } }
+priv fn lens_role(table: std.json.Value, key: str, at: str, names: [str]) -> u64 fails { NotRead } {
+    let place = "$at.$key"
+    named(names, words(field(table, key, place)?, place)?, place)?
+}
+priv fn lens_layer(face: std.json.Value, key: str, at: str) -> Option<ColourRole> fails { NotRead } { if face.get_view(key) is .Some(_) { .Some(ColourRole.ALL[lens_role(face, key, at, ColourRole.NAMES)?]) } else { .None } }
+priv fn lens_part(lens: std.json.Value, key: str) -> view std.json.Value from { lens } fails { NotRead } { object(field(lens, key, "tokens.json lens")?, "tokens.json lens.$key")? }
+priv fn lens_size(table: std.json.Value, key: str, at: str) -> f32 fails { NotRead } { size(field(table, key, at)?, "$at.$key")? }
+priv fn lens_unit(table: std.json.Value, key: str, at: str, most: f32) -> f32 fails { NotRead } { bounded(field(table, key, at)?, "$at.$key", 0.0, .Some(most))? }
+priv fn read_lens(t: std.json.Value) -> LensDesign fails { NotRead } {
+    let at = "tokens.json lens"
+    let g = object(field(t, "lens", "tokens.json")?, at)?
+    let fill = lens_part(g, "fill")?
+    let stops = read_pair(fill, "stops", "$at.fill", false)?
+    if !(0.0 <= stops[0] && stops[0] < stops[1]) { refuse("$at.fill.stops: give two stops from 0, lowest first")? }
+    let sheen = lens_part(g, "sheen")?
+    let spec = lens_part(g, "specular")?
+    let bevel = lens_part(g, "bevel")?
+    let bend = lens_part(g, "refraction")?
+    let bend_at = "$at.refraction"
+    let refraction = Refraction { fraction: bounded(field(bend, "fraction", bend_at)?, "$bend_at.fraction", 0.0, .None)?, min: lens_size(bend, "min", bend_at)?, max: lens_size(bend, "max", bend_at)? }
+    if refraction.min > refraction.max { refuse("$bend_at.min: ${display(refraction.min)} is above $bend_at.max (${display(refraction.max)})")? }
+    let frost = lens_part(g, "frost")?
+    let hover = lens_part(g, "hover")?
+    let veil = lens_part(g, "veil")?
+    let faces = lens_part(g, "faces")?
+    for name in sorted_keys(faces) { if !has(LensFaceRole.NAMES, name) { refuse("$at.faces.$name: a new face; $REBUILD")? } }
+    let out: [FaceDesign; 4] = LENS.faces
+    for role in LensFaceRole.ALL {
+        let place = "$at.faces.${role.name()}"
+        let f = object(field(faces, role.name(), "$at.faces")?, place)?
+        let inks = items(field(f, "inks", place)?, "$place.inks")?
+        let .Some(ink) = inks.at_view(0) else { fail NotRead { why: "$place.inks: empty; a face names the inks drawn on it" } }
+        out[role.at()] = FaceDesign {
+            fill: ColourRole.ALL[lens_role(f, "fill", place, ColourRole.NAMES)?], fill_edge: ColourRole.ALL[lens_role(f, "fillEdge", place, ColourRole.NAMES)?],
+            opacity: if f.get_view("opacity") is .Some(value) { bounded(value, "$place.opacity", 0.0, .Some(1.0))? } else { 1.0 },
+            lit: lens_layer(f, "lit", place)?, shade: lens_layer(f, "shade", place)?, ring: lens_layer(f, "ring", place)?, glow: lens_layer(f, "glow", place)?, sheen: lens_layer(f, "sheen", place)?,
+            ink: colour_role(ink, "$place.inks")?, shadow: ElevationRole.ALL[lens_role(f, "shadow", place, ElevationRole.NAMES)?],
+        }
+    }
+    let (sp, fr, ho, ve) = ("$at.specular", "$at.frost", "$at.hover", "$at.veil")
+    LensDesign {
+        fill: read_ellipse(fill, "$at.fill")?, fill_stops: stops, sheen: read_ellipse(sheen, "$at.sheen")?, sheen_reach: positive(field(sheen, "reach", "$at.sheen")?, "$at.sheen.reach")?,
+        specular: LensSpecular { offset: read_real(spec, "offset", sp)?, spread: read_real(spec, "spread", sp)?, blur: lens_size(spec, "blur", sp)?, ring: lens_size(spec, "ring", sp)?, glow: lens_size(spec, "glow", sp)? },
+        bevel: Bevel { fraction: lens_unit(bevel, "fraction", "$at.bevel", 0.5)?, min: lens_size(bevel, "min", "$at.bevel")? }, refraction,
+        frost: FrostDesign { blur: lens_size(frost, "blur", fr)?, saturation: read_modes(frost, "saturation", fr)?, brightness: read_modes(frost, "brightness", fr)? }, faces: out,
+        hover: HoverDesign {
+            glow: ColourRole.ALL[lens_role(hover, "glow", ho, ColourRole.NAMES)?], lift: read_modes(hover, "lift", ho)?, shadow: ElevationRole.ALL[lens_role(hover, "shadow", ho, ElevationRole.NAMES)?],
+            press_scale: positive(field(hover, "pressScale", ho)?, "$ho.pressScale")?, press_lift: lens_unit(hover, "pressLift", ho, 4.0)?,
+        },
+        veil: VeilDesign {
+            fill: ColourRole.ALL[lens_role(veil, "fill", ve, ColourRole.NAMES)?], blur: lens_size(veil, "blur", ve)?, saturation: lens_unit(veil, "saturation", ve, 4.0)?, brightness: lens_unit(veil, "brightness", ve, 4.0)?,
+            fade: lens_unit(veil, "fade", ve, 1.0)?, reach: lens_size(veil, "reach", ve)?,
+        },
+        flat: ColourRole.ALL[lens_role(g, "flat", at, ColourRole.NAMES)?],
+    }
+}

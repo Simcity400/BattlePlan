@@ -2,9 +2,9 @@
 namespace parity_d1
 
 /// How many inputs each kind of case has; -1 when the first input says so.
-priv const INPUTS: [(str, u64); 40] = [
+priv const INPUTS: [(str, u64); 38] = [
     ("hex", 1), ("contrast", 2), ("luminance", 1), ("neutral", 1), ("hue_of", 2), ("chroma", 2), ("srgb_mixed", 3), ("linear", 1), ("delta_e", 3), ("mixed", 5), ("over", 4), ("oklab", 2), ("pack", 1), ("hsv", 1),
-    ("hsv_srgb", 3), ("lift", 3), ("picture", 3), ("progress", 2), ("spring", 1), ("step", 5), ("glide", 6), ("list_glide", 4), ("ramp", 3), ("floored", 2), ("steps", 2), ("fill_at", 4), ("composite", 3), ("theme", 2),
+    ("hsv_srgb", 3), ("lift", 3), ("picture", 3), ("progress", 2), ("spring", 1), ("step", 5), ("glide", 6), ("list_glide", 4), ("ramp", 3), ("floored", 2), ("steps", 2), ("theme", 2),
     ("gate", 2), ("tokens", 3), ("styles", 3), ("backdrop", 3), ("glass", 3), ("rescaled", 3), ("probing", 3), ("appearance", 10), ("custom", 5), ("overridden", 0), ("palette", 0), ("names", 0),
 ]
 
@@ -89,12 +89,6 @@ priv fn answer(design: draw.style.Design, looks: [draw.style.Tokens], name: str,
             put_vec_srgb8(mut out, marks.steps(case.colour(1)))
             out.push(" ")
             put_vec_srgb8(mut out, marks.steps_beside(case.colour(1)))
-        }
-        "fill_at" => {
-            for role in draw.style.LensFaceRole.ALL { if role.name() == case.words[1] { put_colour(mut out, looks[case.mode(0).index()].lens.fill_at(role, [case.f32(2), case.f32(3)])) } }
-        }
-        "composite" => {
-            for surface in draw.style.GlassSurface.ALL { if surface.name() == case.words[1] { put_f64_3(mut out, looks[case.mode(0).index()].material(surface).composite(case.colour(2).encoded())) } }
         }
         "theme" | "gate" | "tokens" | "styles" | "backdrop" | "glass" | "rescaled" | "probing" => shipped_theme(design, name, case, mut out)
         "appearance" => {

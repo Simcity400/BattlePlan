@@ -1,24 +1,28 @@
-/// `parity_d1 REFERENCE OUT`: for each file of cases in the folder REFERENCE, writes a file of the same name with our answers.
+/// `parity_d1 REFERENCE --out OUT`: for each file of cases in the folder REFERENCE, writes a file of the same name with our answers.
 namespace parity_d1
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
-    if args.len() != 2 {
-        std.sys.Stdio.eprintln("usage: parity_d1 REFERENCE OUT")
+    if args.len() != 3 || args[1] != "--out" {
+        std.sys.Stdio.eprintln("usage: parity_d1 REFERENCE --out OUT")
         return 2
     }
     provide { sys.maths.C, sys.maths.C64 } {
         try {
-            std.sys.Fs.make_dir_all(args[1])?
-            answer_file("${args[0]}/style.txt", "${args[1]}/style.txt") { cases, mut out => style_answers(cases, mut out) }?
-            answer_file("${args[0]}/marks.in", "${args[1]}/marks.txt") { script, mut out => marks_answers(script, mut out) }?
+            std.sys.Fs.make_dir_all(args[2])?
+            answer_file("${args[0]}/style.txt", "${args[2]}/style.txt") { cases, mut out => style_answers(cases, mut out) }?
+            answer_file("${args[0]}/marks.in", "${args[2]}/marks.txt") { script, mut out => marks_answers(script, mut out) }?
             provide { glyph.shape.HarfBuzz, glyph.fill.Processor } {
                 let text = glyph.Text.open(.BuiltIn)
                 defer text.close()
-                answer_file("${args[0]}/controls.txt", "${args[1]}/controls.txt") { cases, mut out => control_answers(cases, mut out, text) }?
+                answer_file("${args[0]}/controls.txt", "${args[2]}/controls.txt") { cases, mut out => control_answers(cases, mut out, text) }?
             }
-            answer_file("${args[0]}/keys.txt", "${args[1]}/keys.txt") { cases, mut out => key_answers(cases, mut out) }?
-            answer_file("${args[0]}/motion.txt", "${args[1]}/motion.txt") { cases, mut out => motion_answers(cases, mut out) }?
+            answer_file("${args[0]}/geometry.txt", "${args[2]}/geometry.txt") { cases, mut out => geometry_answers(cases, mut out) }?
+            let tokens = std.sys.Fs.read_text("${args[0]}/tokens.json")?
+            let styles = std.sys.Fs.read_text("${args[0]}/family-styles.json")?
+            answer_file("${args[0]}/live.txt", "${args[2]}/live.txt") { cases, mut out => live_answers(cases, tokens, styles, mut out) }?
+            answer_file("${args[0]}/keys.txt", "${args[2]}/keys.txt") { cases, mut out => key_answers(cases, mut out) }?
+            answer_file("${args[0]}/motion.txt", "${args[2]}/motion.txt") { cases, mut out => motion_answers(cases, mut out) }?
             0
         } catch {
             std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("cannot read or write $path"); 1 }

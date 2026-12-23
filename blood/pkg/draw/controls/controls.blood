@@ -76,7 +76,7 @@ pub fn floating_surface(mut out: draw.marks.Out, p: Paint, key: draw.marks.Key, 
         m.window = [0.0 + (m.window[0] - 0.0) * o, 1.0 + (m.window[1] - 1.0) * o]
         m.grain *= o
         m.rim *= o
-        for i in 0..m.shadow.len() { m.shadow[i].colour.alpha *= o }
+        for layer in mut m.shadow { layer.colour.alpha *= o }
     }
     out.glass_surface(key, rect, m, .Live)
 }

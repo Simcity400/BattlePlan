@@ -94,15 +94,13 @@ priv fn settle_number(mut sheet: Sheet, m: u64, s: u64, step: ClockStep) {
     let .Some(change) = sheet.numbers.fades.remove(key) else { return }
     let first = sheet.next[0]
     change.ink = Rgba { bits: first.color }
-    for i in 0..change.outgoing.len() {
-        let mark = change.outgoing[i]
+    for mark in mut change.outgoing {
         mark.slot = first.slot
         mark.clip = first.clip
         mark.flags = first.flags
         mark.a[0] = first.a[0]
         mark.a[1] = first.a[1]
         if first.flags & TWO_STATE != 0 { mark.f = [first.f[0], first.f[1], mark.a[2], mark.a[3]] }
-        change.outgoing[i] = mark
         sheet.next.push(mark)
     }
     sheet.numbers.fades.insert(key, move change)

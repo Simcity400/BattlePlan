@@ -63,7 +63,7 @@ class Blood:
         return name, "\n".join(self.out).rstrip() + "\n"
 
     def files(self):
-        return dict([self.file("roles.blood", self.roles), self.file("tokens_design.blood", self.design), self.file("themes_design.blood", self.themes), self.file("families.blood", self.families)])
+        return dict([self.file("reads.blood", self.reads), self.file("roles.blood", self.roles), self.file("tokens_design.blood", self.design), self.file("themes_design.blood", self.themes), self.file("families.blood", self.families)])
 
     def enum(self, name, doc, notes=()):
         cases = self.gen.enums[name]
@@ -72,7 +72,7 @@ class Blood:
         self.w(f"pub enum {name} {{ {', '.join(cases.values())} }}")
         self.w(f"pub const {name}.ALL: [{name}; {len(cases)}] = [{', '.join('.' + case for case in cases.values())}]")
         for const, values in (("NAMES", list(cases)), *notes):
-            self.w(f"priv const {name}.{const}: [str; {len(cases)}] = [")
+            self.w(f"{'pub' if const == 'NAMES' else 'priv'} const {name}.{const}: [str; {len(cases)}] = [")
             for value in values:
                 self.w(f"    {json.dumps(value, ensure_ascii=False)},")
             self.w("]")
@@ -152,6 +152,69 @@ class Blood:
         self.w("    }")
         self.w("}")
         self.w()
+
+    # reading the design source while the app runs
+
+    def reads(self):
+        """What `Design.read` needs of the schema: the source this build holds, and each family's and follower's keys."""
+        text = self.d.compact(self.t)
+        self.w("priv const COMPILED_TOKENS: str = " + json.dumps(text, ensure_ascii=False).replace("$", "\\$"))
+        self.w("pub fn compiled_tokens() -> str { COMPILED_TOKENS.clone() }")
+        self.w()
+        for owner, name, struct, declared, label in self.readers():
+            keys = [key for key in declared if self.gen.kind_of(owner, key) != "panel-tint"]
+            tint = "" if label else ", panel_tint: ColourRole"
+            self.w(f"pub fn read_{name}(table: std.json.Value, at: str{tint}) -> {struct} fails {{ NotRead }} {{")
+            self.w(f"    check_keys(table, at, [{', '.join(json.dumps(key) for key in keys)}], {'true' if label else 'false'})?")
+            self.w(f"    {struct} {{")
+            for key in declared:
+                self.w(f"        {self.d.snake(key)}: {self.read_key(owner, key, self.d.pascal(name))},")
+            self.w("    }")
+            self.w("}")
+        self.w(f"pub fn read_followers(list: std.json.Value) -> Followers fails {{ NotRead }} {{")
+        self.w("    Followers {")
+        for entry in self.t["followers"]:
+            role = entry["role"]
+            self.w(f"        {self.d.snake(role)}: read_{self.d.snake(role)}(follower_table(list, {json.dumps(role)})?, \"tokens.json followers.{role}\")?,")
+        self.w("    }")
+        self.w("}")
+        families = list(self.s)
+        self.w("pub fn read_families(styles: std.json.Value, panel_tint: ColourRole) -> FamilyStyles fails { NotRead } {")
+        self.w(f"    check_families(styles, [{', '.join(json.dumps(family) for family in families)}])?")
+        self.w("    FamilyStyles {")
+        for family in families:
+            self.w(f"        {self.d.snake(family)}: read_{self.d.snake(family)}(family_table(styles, {json.dumps(family)})?, \"family-styles.json {family}\", panel_tint)?,")
+        self.w("    }")
+        self.w("}")
+
+    def readers(self):
+        for family in self.s:
+            yield family, self.d.snake(family), self.d.pascal(family) + "Style", self.gen.schema["families"][family], False
+        for entry in self.t["followers"]:
+            role = entry["role"]
+            yield f"followers.{role}", self.d.snake(role), self.d.pascal(role), self.gen.schema["followers"][role], True
+
+    def read_key(self, owner, key, prefix):
+        kind = self.gen.kind_of(owner, key)
+        k = json.dumps(key)
+        if kind == "panel-tint":
+            return "panel_tint"
+        if isinstance(kind, dict) and "list" in kind:
+            return "[" + ", ".join(f"read_item(table, {k}, at, {kind['length']}, {i})?" for i in range(kind["length"])) + "]"
+        if isinstance(kind, dict):
+            words = kind["keyword"]
+            cases = "".join(f"{i} => .{self.d.pascal(word)}, " for i, word in enumerate(words[:-1]))
+            return f"match read_word(table, {k}, at, [{', '.join(json.dumps(word) for word in words)}])? {{ {cases}_ => .{self.d.pascal(words[-1])} }}"
+        base = kind.partition(":")[0]
+        if base == "ramp":
+            return f"if read_word(table, {k}, at, [\"sequential\", \"diverging\"])? == 0 {{ .Sequential }} else {{ .Diverging }}"
+        if base == "colour":
+            return f"read_colour(table, {k}, at)?"
+        if base in self.d.ROLE_KINDS:
+            enum = self.d.ROLE_KINDS[base]
+            return f"{enum}.ALL[read_role(table, {k}, at, {enum}.NAMES)?]"
+        reader = {"density": "read_density", "bool": "read_flag", "ms": "read_whole", "count": "read_whole"}.get(base, "read_real")
+        return f"{reader}(table, {k}, at)?"
 
     # the design's values
 
@@ -469,7 +532,6 @@ class Blood:
                 if words:
                     self.w("@derive(Copy, Eq, Hash, std.arena.Ordinal)")
                     self.w(f"pub enum {kind} {{ {', '.join(d.pascal(word) for word in words)} }}")
-            self.w("@derive(Copy)")
             self.w(f"pub struct {struct} {{")
             for name, kind, *_ in fields:
                 self.w(f"    pub {name}: {kind}")
@@ -489,7 +551,6 @@ class Blood:
             self.w("}")
             self.w()
         self.w("/// The sizes, inks and rules of every kind of widget and of the app's own bars and menus.")
-        self.w("@derive(Copy)")
         self.w(f"pub struct FamilyStyles {{ {', '.join(f'pub {name}: {struct}' for name, struct, _ in structs)} }}")
         self.w("pub const FamilyStyles.DESIGN: FamilyStyles = FamilyStyles {")
         for name, struct, _ in structs:
@@ -503,8 +564,8 @@ class Blood:
         self.w("    }")
         self.w("}")
         self.w("/// The radii that follow a radius role, times what the theme made of that role.")
-        self.w("pub fn FamilyStyles.cornered(styles: FamilyStyles, by: RadiusRole -> f32) -> FamilyStyles {")
-        self.w("    let out = styles")
+        self.w("pub fn FamilyStyles.cornered(move styles: FamilyStyles, by: RadiusRole -> f32) -> FamilyStyles {")
+        self.w("    let out = move styles")
         for at, role in self.gen.schema["cornered"]["fields"].items():
             family, _, key = at.partition(".")
             self.w(f"    out.{d.snake(family)}.{d.snake(key)} *= by({self.role('RadiusRole', role)})")

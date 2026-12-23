@@ -69,7 +69,7 @@ pub fn ThemeError.text(error: ThemeError) -> str {
     match error {
         .ContrastOutOfRange { contrast, min, max } => "contrast ${shown(contrast)} is outside ${shown_f64(min)} to ${shown_f64(max)}"
         .FloorUnreachable { role, ratio, on } => {
-            let place = match on { .CalmPanel => "the calm panel".clone(), .EveryPanel => "every panel surface".clone(), .Role(held) => held.name() }
+            let place = match on { .CalmPanel => "the calm panel", .EveryPanel => "every panel surface", .Role(held) => held.name() }
             "${role.name()} cannot reach ${shown(ratio)}:1 on $place from these inputs"
         }
         .TextBelowGate { name, ratio, min } => "$name is ${two(ratio)}:1 at its worst where it is drawn, below ${shown(min)}:1 for text"

@@ -82,9 +82,7 @@ pub fn Slot.riding(slot: Slot, parent: Slot) -> Slot {
 
 // The last word of a glass mark.
 priv const MATERIAL_BIT: u32 = 0x8000_0000
-priv const LENS_BIT: u32 = 0x4000_0000
 priv const SOLID_BIT: u32 = 0x0080_0000
-priv const REFRACTS_BIT: u32 = 0x0000_0100
 
 pub fn pack_glass(window: [f32; 2], rim: f32, solid: bool, grain: f32) -> u32 {
     let low = (window[0].clamp(0.0, 1.0) * 255.0).round().to_u32()
@@ -92,19 +90,4 @@ pub fn pack_glass(window: [f32; 2], rim: f32, solid: bool, grain: f32) -> u32 {
     let edge = (rim.clamp(0.0, 1.0) * 127.0).round().to_u32()
     let noise = (grain * 16.0).round().clamp(0.0, 63.0).to_u32()
     MATERIAL_BIT | low | high << 8 | edge << 16 | (if solid { SOLID_BIT } else { 0 }) | noise << 24
-}
-pub fn pack_lens(lens: u8, refracts: bool) -> u32 { MATERIAL_BIT | LENS_BIT | lens.to_u32() | (if refracts { REFRACTS_BIT } else { 0 }) }
-/// Which lens a packed glass is, if it is one.
-pub fn lens_of(packed: u32) -> Option<u8> { if packed & (MATERIAL_BIT | LENS_BIT) == MATERIAL_BIT | LENS_BIT { .Some((packed & 0xff).to_u8()) } else { .None } }
-/// Two numbers as half floats in one word. Too small ones are 0, and too large ones the largest.
-pub fn pack_halves(low: f32, high: f32) -> u32 { half(low) | half(high) << 16 }
-priv fn half(v: f32) -> u32 {
-    let bits = v.to_bits()
-    let sign = bits >> 16 & 0x8000
-    let exponent = (bits >> 23 & 0xff).to_i32() - 112
-    let mantissa = bits & 0x7f_ffff
-    if exponent <= 0 { return sign }
-    if exponent >= 31 { return sign | 0x7c00 }
-    let rounded = (exponent.to_u32() << 10 | mantissa >> 13) + (mantissa >> 12 & 1)
-    sign | std.num.min(rounded, 0x7bff)
 }

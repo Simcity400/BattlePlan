@@ -5,7 +5,7 @@ namespace draw.style
 @derive(Copy, Eq, Hash, std.arena.Ordinal)
 pub enum ColourRole { SurfaceCanvas, BackdropGlowA, BackdropGlowB, ScrimLight, BackdropPattern, GlassPanel, GlassPanelFlat, GlassChrome, GlassChromeFlat, GlassOverlay, GlassOverlayFlat, GlassHighlight, GlassEdge, PanelRim, PanelRimTop, PanelOutline, MenuPlate, FillControl, FillControlHover, FillPress, HeaderChip, HeaderChipHover, MenuControl, MenuControlSelected, MenuSwitch, SwitchOn, FillControlSelected, SegmentOutline, RowHover, RowSelected, Hairline, HairlineStrong, MenuControlLine, MenuSwitchLine, Grid, Axis, BarTrack, Playhead, Crosshair, TextPrimary, TextSecondary, TextTertiary, TextOnAccent, Accent, AccentInk, AccentSoft, FocusRing, Positive, Negative, TextNegative, WindowClose, WindowCloseInk, Warning, TextPositive, TextWarning, Missing, MissingHatch, MissingFill, DataMeasure, DataTrack, MarkRing, StateGood, StateCaution, StateBad, SoftTint, FillTint, FillShade, FillInkDark, FillInkLight, ArtPlate, LensFill, LensFillEdge, LensFillStrong, LensFillStrongEdge, LensLit, LensShade, LensRing, LensGlow, LensSheen, LensTint, LensTintEdge, LensTintInk, LensTintLit, LensTintShade, LensTintRing, LensTintGlow, LensTintSheen, LensTintShadow, LensProminent, LensProminentInk, LensProminentLit, LensProminentShade, LensProminentSheen, LensProminentShadow, LensHoverGlow, LensVeil, LensFlat }
 pub const ColourRole.ALL: [ColourRole; 97] = [.SurfaceCanvas, .BackdropGlowA, .BackdropGlowB, .ScrimLight, .BackdropPattern, .GlassPanel, .GlassPanelFlat, .GlassChrome, .GlassChromeFlat, .GlassOverlay, .GlassOverlayFlat, .GlassHighlight, .GlassEdge, .PanelRim, .PanelRimTop, .PanelOutline, .MenuPlate, .FillControl, .FillControlHover, .FillPress, .HeaderChip, .HeaderChipHover, .MenuControl, .MenuControlSelected, .MenuSwitch, .SwitchOn, .FillControlSelected, .SegmentOutline, .RowHover, .RowSelected, .Hairline, .HairlineStrong, .MenuControlLine, .MenuSwitchLine, .Grid, .Axis, .BarTrack, .Playhead, .Crosshair, .TextPrimary, .TextSecondary, .TextTertiary, .TextOnAccent, .Accent, .AccentInk, .AccentSoft, .FocusRing, .Positive, .Negative, .TextNegative, .WindowClose, .WindowCloseInk, .Warning, .TextPositive, .TextWarning, .Missing, .MissingHatch, .MissingFill, .DataMeasure, .DataTrack, .MarkRing, .StateGood, .StateCaution, .StateBad, .SoftTint, .FillTint, .FillShade, .FillInkDark, .FillInkLight, .ArtPlate, .LensFill, .LensFillEdge, .LensFillStrong, .LensFillStrongEdge, .LensLit, .LensShade, .LensRing, .LensGlow, .LensSheen, .LensTint, .LensTintEdge, .LensTintInk, .LensTintLit, .LensTintShade, .LensTintRing, .LensTintGlow, .LensTintSheen, .LensTintShadow, .LensProminent, .LensProminentInk, .LensProminentLit, .LensProminentShade, .LensProminentSheen, .LensProminentShadow, .LensHoverGlow, .LensVeil, .LensFlat]
-priv const ColourRole.NAMES: [str; 97] = [
+pub const ColourRole.NAMES: [str; 97] = [
     "surface-canvas",
     "backdrop-glow-a",
     "backdrop-glow-b",
@@ -314,7 +314,7 @@ pub fn ColourRole.usage(role: ColourRole) -> str { ColourRole.USAGES[role.at()].
 @derive(Copy, Eq, Hash, std.arena.Ordinal)
 pub enum TypeRole { FigureHero, FigureTotal, FigureLarge, Title, Ui, Body, BodyStrong, Figure, FigureStrong, Data, DataStrong, Label, LabelStrong, LabelFigure, Micro, Key, Rank, ShellBrand, ShellCampaign, ShellCaption, ShellSection, ShellNav, ShellNavCurrent, ShellNavChild, ShellNavChildCurrent, ShellPill, ShellChip, ShellSpeed, ShellTick, ShellTickMajor, ShellDay, ShellYear }
 pub const TypeRole.ALL: [TypeRole; 32] = [.FigureHero, .FigureTotal, .FigureLarge, .Title, .Ui, .Body, .BodyStrong, .Figure, .FigureStrong, .Data, .DataStrong, .Label, .LabelStrong, .LabelFigure, .Micro, .Key, .Rank, .ShellBrand, .ShellCampaign, .ShellCaption, .ShellSection, .ShellNav, .ShellNavCurrent, .ShellNavChild, .ShellNavChildCurrent, .ShellPill, .ShellChip, .ShellSpeed, .ShellTick, .ShellTickMajor, .ShellDay, .ShellYear]
-priv const TypeRole.NAMES: [str; 32] = [
+pub const TypeRole.NAMES: [str; 32] = [
     "type-figure-hero",
     "type-figure-total",
     "type-figure-large",
@@ -401,7 +401,7 @@ pub fn TypeScale.from_roles(value: TypeRole -> glyph.TypeStyle) -> TypeScale {
 @derive(Copy, Eq, Hash, std.arena.Ordinal)
 pub enum SpaceRole { Hair, Xs, Sm, Md, Lg, Xl, Xxl, Xxxl }
 pub const SpaceRole.ALL: [SpaceRole; 8] = [.Hair, .Xs, .Sm, .Md, .Lg, .Xl, .Xxl, .Xxxl]
-priv const SpaceRole.NAMES: [str; 8] = [
+pub const SpaceRole.NAMES: [str; 8] = [
     "space-hair",
     "space-xs",
     "space-sm",
@@ -440,7 +440,7 @@ pub fn Space.from_roles(value: SpaceRole -> f32) -> Space {
 @derive(Copy, Eq, Hash, std.arena.Ordinal)
 pub enum RadiusRole { Mark, Chip, Control, Panel, Overlay, Round }
 pub const RadiusRole.ALL: [RadiusRole; 6] = [.Mark, .Chip, .Control, .Panel, .Overlay, .Round]
-priv const RadiusRole.NAMES: [str; 6] = [
+pub const RadiusRole.NAMES: [str; 6] = [
     "radius-mark",
     "radius-chip",
     "radius-control",
@@ -475,7 +475,7 @@ pub fn Radii.from_roles(value: RadiusRole -> f32) -> Radii {
 @derive(Copy, Eq, Hash, std.arena.Ordinal)
 pub enum StrokeRole { Hairline, Axis, Series, SeriesFocus, SeriesRest, AreaEdge, RibbonEdge, Focus, Hatch }
 pub const StrokeRole.ALL: [StrokeRole; 9] = [.Hairline, .Axis, .Series, .SeriesFocus, .SeriesRest, .AreaEdge, .RibbonEdge, .Focus, .Hatch]
-priv const StrokeRole.NAMES: [str; 9] = [
+pub const StrokeRole.NAMES: [str; 9] = [
     "stroke-hairline",
     "stroke-axis",
     "stroke-series",
@@ -516,7 +516,7 @@ pub fn Strokes.from_roles(value: StrokeRole -> f32) -> Strokes {
 @derive(Copy, Eq, Hash, std.arena.Ordinal)
 pub enum BlurRole { Panel, Chrome, Overlay, BackdropBake }
 pub const BlurRole.ALL: [BlurRole; 4] = [.Panel, .Chrome, .Overlay, .BackdropBake]
-priv const BlurRole.NAMES: [str; 4] = [
+pub const BlurRole.NAMES: [str; 4] = [
     "blur-panel",
     "blur-chrome",
     "blur-overlay",
@@ -547,7 +547,7 @@ pub fn Blurs.from_roles(value: BlurRole -> f32) -> Blurs {
 @derive(Copy, Eq, Hash, std.arena.Ordinal)
 pub enum ElevationRole { Panel, Chrome, Overlay, Tip, Lifted, Modal, LiftedRow, Lens, LensHover, LensTint, LensProminent }
 pub const ElevationRole.ALL: [ElevationRole; 11] = [.Panel, .Chrome, .Overlay, .Tip, .Lifted, .Modal, .LiftedRow, .Lens, .LensHover, .LensTint, .LensProminent]
-priv const ElevationRole.NAMES: [str; 11] = [
+pub const ElevationRole.NAMES: [str; 11] = [
     "elevation-panel",
     "elevation-chrome",
     "elevation-overlay",
@@ -592,7 +592,7 @@ pub fn Elevations.from_roles(value: ElevationRole -> [ShadowLayer; 2]) -> Elevat
 @derive(Copy, Eq, Hash, std.arena.Ordinal)
 pub enum MotionRole { Instant, Hover, HoverOut, Press, Control, Digit, Settle, OverlayIn, OverlayOut, Enter, Exit, Page, Sidebar, Layout, Widen, Split, Axis, Slide, Fold, Scroll }
 pub const MotionRole.ALL: [MotionRole; 20] = [.Instant, .Hover, .HoverOut, .Press, .Control, .Digit, .Settle, .OverlayIn, .OverlayOut, .Enter, .Exit, .Page, .Sidebar, .Layout, .Widen, .Split, .Axis, .Slide, .Fold, .Scroll]
-priv const MotionRole.NAMES: [str; 20] = [
+pub const MotionRole.NAMES: [str; 20] = [
     "motion-instant",
     "motion-hover",
     "motion-hover-out",
@@ -655,7 +655,7 @@ pub fn Motions.from_roles(value: MotionRole -> Motion) -> Motions {
 @derive(Copy, Eq, Hash, std.arena.Ordinal)
 pub enum GlassSurface { Panel, Chrome, Overlay, Window }
 pub const GlassSurface.ALL: [GlassSurface; 4] = [.Panel, .Chrome, .Overlay, .Window]
-priv const GlassSurface.NAMES: [str; 4] = [
+pub const GlassSurface.NAMES: [str; 4] = [
     "panel",
     "chrome",
     "overlay",
@@ -671,7 +671,7 @@ pub fn GlassSurface.name(role: GlassSurface) -> str { GlassSurface.NAMES[role.at
 @derive(Copy, Eq, Hash, std.arena.Ordinal)
 pub enum LensFaceRole { Plain, Strong, Tint, Prominent }
 pub const LensFaceRole.ALL: [LensFaceRole; 4] = [.Plain, .Strong, .Tint, .Prominent]
-priv const LensFaceRole.NAMES: [str; 4] = [
+pub const LensFaceRole.NAMES: [str; 4] = [
     "plain",
     "strong",
     "tint",
@@ -687,7 +687,7 @@ pub fn LensFaceRole.name(role: LensFaceRole) -> str { LensFaceRole.NAMES[role.at
 @derive(Copy, Eq, Hash, std.arena.Ordinal)
 pub enum FollowerRole { RankFollower, RankCue, AxisFollower, BarFollower }
 pub const FollowerRole.ALL: [FollowerRole; 4] = [.RankFollower, .RankCue, .AxisFollower, .BarFollower]
-priv const FollowerRole.NAMES: [str; 4] = [
+pub const FollowerRole.NAMES: [str; 4] = [
     "rank-follower",
     "rank-cue",
     "axis-follower",

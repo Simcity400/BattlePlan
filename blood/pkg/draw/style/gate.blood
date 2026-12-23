@@ -179,8 +179,7 @@ pub fn MarkGround.steps(ground: MarkGround, base: Srgb8) -> Vec<Srgb8> needs { s
     let out: Vec<Srgb8> = []
     for l in at {
         let step = ground.floored(Oklch { l, ..lch }.srgb())
-        let is_new = true
-        for held in out { if !(distance(held, step, .Normal) >= ground.apart) { is_new = false; break } }
+        let is_new = for held in out { if !(distance(held, step, .Normal) >= ground.apart) { break false } } else { true }
         if is_new { out.push(step) }
     }
     out

@@ -39,7 +39,7 @@ pub struct Design {
 /// The design this program was built with. Its two themes pass the gate, or it could not have been built.
 pub fn Design.built_in() -> Design needs { sys.maths.C64 } {
     let design = Design {
-        inputs: [DARK_INPUTS, LIGHT_INPUTS], sources: COLOUR_SOURCES, order: [resolve_order(COLOUR_SOURCES[0]), resolve_order(COLOUR_SOURCES[1])],
+        inputs: [DARK_INPUTS, LIGHT_INPUTS], sources: COLOUR_SOURCES, order: [built_in_order(0), built_in_order(1)],
         series: [SERIES[0].to_vec(), SERIES[1].to_vec()], sequential: [SEQUENTIAL[0].to_vec(), SEQUENTIAL[1].to_vec()], diverging: [DIVERGING[0].to_vec(), DIVERGING[1].to_vec()], sequential_keep: SEQUENTIAL_KEEP,
         gate: GATE.clone(), type_specs: TYPE_SPECS, type_min_size: TYPE_MIN_SIZE, space: SPACE, blur: BLUR, stroke: STROKE, elevations: ELEVATIONS, motions: MOTIONS, spring: SPRING_OMEGA_SETTLE, followers: FOLLOWERS,
         grid: GRID, control_density: CONTROL_DENSITY_SCALE, focus_ring: FOCUS_RING, glass: GLASS_SPECS, glass_finish: GLASS_FINISH, lens: LENS, themes: [theme.clone() for theme in BUILT_IN_THEMES],
@@ -87,20 +87,28 @@ priv fn dependencies(source: Source) -> Vec<ColourRole> {
     out.sort_by { a, b => a.name().cmp(b.name()) }
     out
 }
+priv fn built_in_order(mode: u64) -> [ColourRole; 97] {
+    // `tools/design.py` has refused a circle.
+    resolve_order(COLOUR_SOURCES[mode], "") catch { NotRead { .. } => { assert false; return ColourRole.ALL } }
+}
 /// The roles in the order of the design, each after those it depends on, and those by name.
-pub fn resolve_order(sources: [Source; 97]) -> [ColourRole; 97] {
+pub fn resolve_order(sources: [Source; 97], mode: str) -> [ColourRole; 97] fails { NotRead } {
     let order: Vec<ColourRole> = []
-    let done: [bool; 97] = [false; 97]
-    for role in ColourRole.ALL { visit(sources, role, mut order, mut done, 0) }
-    let out: [ColourRole; 97] = [.SurfaceCanvas; 97]
+    // 0 for a role not looked at, 1 for one on the way, 2 for one that is done.
+    let state: [u8; 97] = [0; 97]
+    for role in ColourRole.ALL { visit(sources, role, mode, mut order, mut state)? }
+    let out: [ColourRole; 97] = ColourRole.ALL
     for i in 0..97 { out[i] = order[i] }
     out
 }
-priv fn visit(sources: [Source; 97], role: ColourRole, mut order: Vec<ColourRole>, mut done: [bool; 97], depth: u64) {
-    if done[role.at()] { return }
-    // A circle would be deeper than there are roles.
-    assert depth <= 97
-    for on in dependencies(sources[role.at()]) { visit(sources, on, mut order, mut done, depth + 1) }
-    done[role.at()] = true
+priv fn visit(sources: [Source; 97], role: ColourRole, mode: str, mut order: Vec<ColourRole>, mut state: [u8; 97]) fails { NotRead } {
+    if state[role.at()] == 2 { return }
+    if state[role.at()] == 1 { fail NotRead { why: "tokens.json colour: roles depend on each other in a cycle in $mode through ${role.name()}" } }
+    state[role.at()] = 1
+    for on in dependencies(sources[role.at()]) {
+        if on == role { fail NotRead { why: "tokens.json colour.${role.name()}: a role cannot derive from itself" } }
+        visit(sources, on, mode, mut order, mut state)?
+    }
+    state[role.at()] = 2
     order.push(role)
 }

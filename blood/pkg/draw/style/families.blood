@@ -3,7 +3,6 @@ namespace draw.style
 
 @derive(Copy, Eq, Hash, std.arena.Ordinal)
 pub enum FrameControlsOrder { CountryViewTime, ViewCountryTime, TimeViewCountry }
-@derive(Copy)
 pub struct FrameStyle {
     pub header_height: f32
     pub header_pad_left: f32
@@ -414,7 +413,6 @@ priv fn frame_at(design: FrameStyle, scale: Scale, control_density: f32) -> Fram
     }
 }
 
-@derive(Copy)
 pub struct DateAxisStyle {
     pub year_step_ratios: [f32; 6]
     pub month_step_ratios: [f32; 3]
@@ -439,7 +437,6 @@ priv fn date_axis_at(design: DateAxisStyle, scale: Scale) -> DateAxisStyle {
     }
 }
 
-@derive(Copy)
 pub struct DateChipStyle {
     pub font: TypeRole
     pub height: f32
@@ -478,7 +475,6 @@ priv fn date_chip_at(design: DateChipStyle, scale: Scale) -> DateChipStyle {
     }
 }
 
-@derive(Copy)
 pub struct RankedRowStyle {
     pub rank_width: f32
     pub rank_cue_width: f32
@@ -500,7 +496,6 @@ priv fn ranked_row_at(design: RankedRowStyle, scale: Scale) -> RankedRowStyle {
     }
 }
 
-@derive(Copy)
 pub struct LegendStyle {
     pub row_height: f32
     pub entry_gap: f32
@@ -554,7 +549,6 @@ priv fn legend_at(design: LegendStyle, scale: Scale) -> LegendStyle {
     }
 }
 
-@derive(Copy)
 pub struct MissingStyle {
     pub stub_width: f32
     pub gap: f32
@@ -589,7 +583,6 @@ priv fn missing_at(design: MissingStyle, scale: Scale) -> MissingStyle {
     }
 }
 
-@derive(Copy)
 pub struct TableStyle {
     pub name_lines_count: u32
     pub compact_min_columns_count: u32
@@ -964,7 +957,6 @@ priv fn table_at(design: TableStyle, scale: Scale, control_density: f32) -> Tabl
     }
 }
 
-@derive(Copy)
 pub struct TimeChartStyle {
     pub x_axis_height: f32
     pub plot_pad_top: f32
@@ -1302,7 +1294,6 @@ priv fn time_chart_at(design: TimeChartStyle, scale: Scale) -> TimeChartStyle {
 pub enum BarsColour { Entity }
 @derive(Copy, Eq, Hash, std.arena.Ordinal)
 pub enum BarsValuePlacement { Auto, Outside, Inside }
-@derive(Copy)
 pub struct BarsStyle {
     pub pad_x: f32
     pub pad_top: f32
@@ -1624,7 +1615,6 @@ priv fn bars_at(design: BarsStyle, scale: Scale) -> BarsStyle {
     }
 }
 
-@derive(Copy)
 pub struct BreakdownStyle {
     pub wide_min: f32
     pub list_max_width: f32
@@ -1896,7 +1886,6 @@ priv fn breakdown_at(design: BreakdownStyle, scale: Scale) -> BreakdownStyle {
     }
 }
 
-@derive(Copy)
 pub struct HeatMatrixStyle {
     pub wide_min: f32
     pub medium_min: f32
@@ -2040,7 +2029,6 @@ priv fn heat_matrix_at(design: HeatMatrixStyle, scale: Scale) -> HeatMatrixStyle
     }
 }
 
-@derive(Copy)
 pub struct HeatLanesStyle {
     pub wide_min: f32
     pub medium_min: f32
@@ -2145,7 +2133,6 @@ priv fn heat_lanes_at(design: HeatLanesStyle, scale: Scale) -> HeatLanesStyle {
     }
 }
 
-@derive(Copy)
 pub struct MeterStyle {
     pub pad_x: f32
     pub pad_top: f32
@@ -2306,7 +2293,6 @@ priv fn meter_at(design: MeterStyle, scale: Scale) -> MeterStyle {
     }
 }
 
-@derive(Copy)
 pub struct TimelineStyle {
     pub lane_height: f32
     pub lane_height_compact: f32
@@ -2495,7 +2481,6 @@ priv fn timeline_at(design: TimelineStyle, scale: Scale) -> TimelineStyle {
     }
 }
 
-@derive(Copy)
 pub struct FlowStyle {
     pub label_width_min: f32
     pub name_min_width: f32
@@ -2614,7 +2599,6 @@ priv fn flow_at(design: FlowStyle, scale: Scale) -> FlowStyle {
     }
 }
 
-@derive(Copy)
 pub struct CardStyle {
     pub hero_rows_count: u32
     pub hero_split_least_count: u32
@@ -3072,7 +3056,6 @@ priv fn card_at(design: CardStyle, scale: Scale) -> CardStyle {
     }
 }
 
-@derive(Copy)
 pub struct UpgradesStyle {
     pub owned_badge_overhang_ratio: f32
     pub owned_check_inset_ratio: f32
@@ -3280,7 +3263,6 @@ priv fn upgrades_at(design: UpgradesStyle, scale: Scale) -> UpgradesStyle {
 
 @derive(Copy, Eq, Hash, std.arena.Ordinal)
 pub enum ChromeTooltipAlign { Cursor, Above, Below }
-@derive(Copy)
 pub struct ChromeStyle {
     pub button_height: f32
     pub stack_grab: f32
@@ -5736,7 +5718,6 @@ priv fn chrome_at(design: ChromeStyle, scale: Scale, control_density: f32) -> Ch
 }
 
 /// The sizes, inks and rules of every kind of widget and of the app's own bars and menus.
-@derive(Copy)
 pub struct FamilyStyles { pub frame: FrameStyle, pub date_axis: DateAxisStyle, pub date_chip: DateChipStyle, pub ranked_row: RankedRowStyle, pub legend: LegendStyle, pub missing: MissingStyle, pub table: TableStyle, pub time_chart: TimeChartStyle, pub bars: BarsStyle, pub breakdown: BreakdownStyle, pub heat_matrix: HeatMatrixStyle, pub heat_lanes: HeatLanesStyle, pub meter: MeterStyle, pub timeline: TimelineStyle, pub flow: FlowStyle, pub card: CardStyle, pub upgrades: UpgradesStyle, pub chrome: ChromeStyle }
 pub const FamilyStyles.DESIGN: FamilyStyles = FamilyStyles {
     frame: FrameStyle.DESIGN,
@@ -5782,8 +5763,8 @@ pub fn FamilyStyles.at(design: FamilyStyles, scale: Scale, control_density: f32)
     }
 }
 /// The radii that follow a radius role, times what the theme made of that role.
-pub fn FamilyStyles.cornered(styles: FamilyStyles, by: RadiusRole -> f32) -> FamilyStyles {
-    let out = styles
+pub fn FamilyStyles.cornered(move styles: FamilyStyles, by: RadiusRole -> f32) -> FamilyStyles {
+    let out = move styles
     out.date_chip.radius *= by(.Chip)
     out.breakdown.swatch_radius *= by(.Mark)
     out.breakdown.bar_radius *= by(.Mark)

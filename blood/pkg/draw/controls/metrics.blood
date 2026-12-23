@@ -153,7 +153,8 @@ pub struct PageMeasures {
     pub header: f32
 }
 pub fn PageMeasures.of(tokens: draw.style.Tokens, styles: draw.style.FamilyStyles) -> PageMeasures {
-    let (c, f) = (styles.chrome, styles.frame)
+    let c = styles.chrome
+    let f = styles.frame
     PageMeasures {
         page_turn: tokens.motion.page.seconds(), page_turn_hold: (c.page_turn_hold_ms.to_f64() / 1000.0).to_f32(), wheel_gesture_ms: c.wheel_gesture_ms.to_u64(),
         frame_states: [f.loading_label_delay_ms.to_f64() / 1000.0, f.held_badge_delay_ms.to_f64() / 1000.0, f.held_dim_ms.to_f64() / 1000.0], usage_refresh: c.usage_refresh_ms.to_f64() / 1000.0,

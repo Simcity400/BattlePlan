@@ -10,6 +10,291 @@ priv fn put_u16(mut out: str, x: u16) { out.push("$x") }
 priv fn put_u32(mut out: str, x: u32) { out.push("$x") }
 priv fn put_u64(mut out: str, x: u64) { out.push("$x") }
 priv fn put_i32(mut out: str, x: i32) { out.push("$x") }
+pub fn put_themekind(mut out: str, x: draw.style.ThemeKind) {
+    match x {
+        .BuiltIn => out.push("BuiltIn")
+        .Palette => out.push("Palette")
+        .Signature => out.push("Signature")
+    }
+}
+pub fn put_mode(mut out: str, x: draw.style.Mode) {
+    match x {
+        .Dark => out.push("Dark")
+        .Light => out.push("Light")
+    }
+}
+pub fn put_srgb8(mut out: str, x: draw.style.Srgb8) {
+    out.push("Srgb8 { ")
+    out.push("r: ")
+    put_u8(mut out, x.r)
+    out.push(", g: ")
+    put_u8(mut out, x.g)
+    out.push(", b: ")
+    put_u8(mut out, x.b)
+    out.push(" }")
+}
+pub fn put_themeinputs(mut out: str, x: draw.style.ThemeInputs) {
+    out.push("ThemeInputs { ")
+    out.push("mode: ")
+    put_mode(mut out, x.mode)
+    out.push(", canvas: ")
+    put_srgb8(mut out, x.canvas)
+    out.push(", accent: ")
+    put_srgb8(mut out, x.accent)
+    out.push(", glow: ")
+    put_srgb8(mut out, x.glow)
+    out.push(", contrast: ")
+    put_f32(mut out, x.contrast)
+    out.push(" }")
+}
+pub fn put_colourrole(mut out: str, x: draw.style.ColourRole) {
+    match x {
+        .SurfaceCanvas => out.push("SurfaceCanvas")
+        .BackdropGlowA => out.push("BackdropGlowA")
+        .BackdropGlowB => out.push("BackdropGlowB")
+        .ScrimLight => out.push("ScrimLight")
+        .BackdropPattern => out.push("BackdropPattern")
+        .GlassPanel => out.push("GlassPanel")
+        .GlassPanelFlat => out.push("GlassPanelFlat")
+        .GlassChrome => out.push("GlassChrome")
+        .GlassChromeFlat => out.push("GlassChromeFlat")
+        .GlassOverlay => out.push("GlassOverlay")
+        .GlassOverlayFlat => out.push("GlassOverlayFlat")
+        .GlassHighlight => out.push("GlassHighlight")
+        .GlassEdge => out.push("GlassEdge")
+        .PanelRim => out.push("PanelRim")
+        .PanelRimTop => out.push("PanelRimTop")
+        .PanelOutline => out.push("PanelOutline")
+        .MenuPlate => out.push("MenuPlate")
+        .FillControl => out.push("FillControl")
+        .FillControlHover => out.push("FillControlHover")
+        .FillPress => out.push("FillPress")
+        .HeaderChip => out.push("HeaderChip")
+        .HeaderChipHover => out.push("HeaderChipHover")
+        .MenuControl => out.push("MenuControl")
+        .MenuControlSelected => out.push("MenuControlSelected")
+        .MenuSwitch => out.push("MenuSwitch")
+        .SwitchOn => out.push("SwitchOn")
+        .FillControlSelected => out.push("FillControlSelected")
+        .SegmentOutline => out.push("SegmentOutline")
+        .RowHover => out.push("RowHover")
+        .RowSelected => out.push("RowSelected")
+        .Hairline => out.push("Hairline")
+        .HairlineStrong => out.push("HairlineStrong")
+        .MenuControlLine => out.push("MenuControlLine")
+        .MenuSwitchLine => out.push("MenuSwitchLine")
+        .Grid => out.push("Grid")
+        .Axis => out.push("Axis")
+        .BarTrack => out.push("BarTrack")
+        .Playhead => out.push("Playhead")
+        .Crosshair => out.push("Crosshair")
+        .TextPrimary => out.push("TextPrimary")
+        .TextSecondary => out.push("TextSecondary")
+        .TextTertiary => out.push("TextTertiary")
+        .TextOnAccent => out.push("TextOnAccent")
+        .Accent => out.push("Accent")
+        .AccentInk => out.push("AccentInk")
+        .AccentSoft => out.push("AccentSoft")
+        .FocusRing => out.push("FocusRing")
+        .Positive => out.push("Positive")
+        .Negative => out.push("Negative")
+        .TextNegative => out.push("TextNegative")
+        .WindowClose => out.push("WindowClose")
+        .WindowCloseInk => out.push("WindowCloseInk")
+        .Warning => out.push("Warning")
+        .TextPositive => out.push("TextPositive")
+        .TextWarning => out.push("TextWarning")
+        .Missing => out.push("Missing")
+        .MissingHatch => out.push("MissingHatch")
+        .MissingFill => out.push("MissingFill")
+        .DataMeasure => out.push("DataMeasure")
+        .DataTrack => out.push("DataTrack")
+        .MarkRing => out.push("MarkRing")
+        .StateGood => out.push("StateGood")
+        .StateCaution => out.push("StateCaution")
+        .StateBad => out.push("StateBad")
+        .SoftTint => out.push("SoftTint")
+        .FillTint => out.push("FillTint")
+        .FillShade => out.push("FillShade")
+        .FillInkDark => out.push("FillInkDark")
+        .FillInkLight => out.push("FillInkLight")
+        .ArtPlate => out.push("ArtPlate")
+        .LensFill => out.push("LensFill")
+        .LensFillEdge => out.push("LensFillEdge")
+        .LensFillStrong => out.push("LensFillStrong")
+        .LensFillStrongEdge => out.push("LensFillStrongEdge")
+        .LensLit => out.push("LensLit")
+        .LensShade => out.push("LensShade")
+        .LensRing => out.push("LensRing")
+        .LensGlow => out.push("LensGlow")
+        .LensSheen => out.push("LensSheen")
+        .LensTint => out.push("LensTint")
+        .LensTintEdge => out.push("LensTintEdge")
+        .LensTintInk => out.push("LensTintInk")
+        .LensTintLit => out.push("LensTintLit")
+        .LensTintShade => out.push("LensTintShade")
+        .LensTintRing => out.push("LensTintRing")
+        .LensTintGlow => out.push("LensTintGlow")
+        .LensTintSheen => out.push("LensTintSheen")
+        .LensTintShadow => out.push("LensTintShadow")
+        .LensProminent => out.push("LensProminent")
+        .LensProminentInk => out.push("LensProminentInk")
+        .LensProminentLit => out.push("LensProminentLit")
+        .LensProminentShade => out.push("LensProminentShade")
+        .LensProminentSheen => out.push("LensProminentSheen")
+        .LensProminentShadow => out.push("LensProminentShadow")
+        .LensHoverGlow => out.push("LensHoverGlow")
+        .LensVeil => out.push("LensVeil")
+        .LensFlat => out.push("LensFlat")
+    }
+}
+pub fn put_colour(mut out: str, x: draw.style.Colour) {
+    out.push("Colour { ")
+    out.push("srgb: ")
+    put_srgb8(mut out, x.srgb)
+    out.push(", alpha: ")
+    put_f32(mut out, x.alpha)
+    out.push(" }")
+}
+pub fn put_colourrole_colour(mut out: str, x: (draw.style.ColourRole, draw.style.Colour)) {
+    out.push("(")
+    put_colourrole(mut out, x.0)
+    out.push(", ")
+    put_colour(mut out, x.1)
+    out.push(")")
+}
+pub fn put_vec_colourrole_colour(mut out: str, x: Vec<(draw.style.ColourRole, draw.style.Colour)>) {
+    out.push("[")
+    for i in 0..x.len() {
+        if i > 0 { out.push(", ") }
+        put_colourrole_colour(mut out, x[i])
+    }
+    out.push("]")
+}
+pub fn put_vec_srgb8(mut out: str, x: Vec<draw.style.Srgb8>) {
+    out.push("[")
+    for i in 0..x.len() {
+        if i > 0 { out.push(", ") }
+        put_srgb8(mut out, x[i])
+    }
+    out.push("]")
+}
+pub fn put_themehalf(mut out: str, x: draw.style.ThemeHalf) {
+    out.push("ThemeHalf { ")
+    out.push("inputs: ")
+    put_themeinputs(mut out, x.inputs)
+    out.push(", colours: ")
+    put_vec_colourrole_colour(mut out, x.colours)
+    out.push(", series: ")
+    put_vec_srgb8(mut out, x.series)
+    out.push(" }")
+}
+pub fn put_themehalf_2(mut out: str, x: [draw.style.ThemeHalf; 2]) {
+    out.push("[")
+    for i in 0..2 {
+        if i > 0 { out.push(", ") }
+        put_themehalf(mut out, x[i])
+    }
+    out.push("]")
+}
+pub fn put_backdropstyle(mut out: str, x: draw.style.BackdropStyle) {
+    match x {
+        .Ambient => out.push("Ambient")
+        .Solid => out.push("Solid")
+        .Image => out.push("Image")
+        .Clear => out.push("Clear")
+    }
+}
+pub fn put_pattern(mut out: str, x: draw.style.Pattern) {
+    match x {
+        .None => out.push("None")
+        .Grid => out.push("Grid")
+        .Grain => out.push("Grain")
+        .Contours => out.push("Contours")
+        .Scanlines => out.push("Scanlines")
+    }
+}
+pub fn put_panelstyle(mut out: str, x: draw.style.PanelStyle) {
+    match x {
+        .Glass => out.push("Glass")
+        .Flat => out.push("Flat")
+        .Outlined => out.push("Outlined")
+    }
+}
+pub fn put_radii(mut out: str, x: draw.style.Radii) {
+    out.push("Radii { ")
+    out.push("mark: ")
+    put_f32(mut out, x.mark)
+    out.push(", chip: ")
+    put_f32(mut out, x.chip)
+    out.push(", control: ")
+    put_f32(mut out, x.control)
+    out.push(", panel: ")
+    put_f32(mut out, x.panel)
+    out.push(", overlay: ")
+    put_f32(mut out, x.overlay)
+    out.push(", round: ")
+    put_f32(mut out, x.round)
+    out.push(" }")
+}
+pub fn put_corners(mut out: str, x: draw.style.Corners) {
+    out.push("Corners { ")
+    out.push("scale: ")
+    put_f32(mut out, x.scale)
+    out.push(", radii: ")
+    put_radii(mut out, x.radii)
+    out.push(" }")
+}
+pub fn put_themestyle(mut out: str, x: draw.style.ThemeStyle) {
+    out.push("ThemeStyle { ")
+    out.push("backdrop: ")
+    put_backdropstyle(mut out, x.backdrop)
+    out.push(", pattern: ")
+    put_pattern(mut out, x.pattern)
+    out.push(", panels: ")
+    put_panelstyle(mut out, x.panels)
+    out.push(", glass: ")
+    put_f32(mut out, x.glass)
+    out.push(", corners: ")
+    put_corners(mut out, x.corners)
+    out.push(" }")
+}
+pub fn put_themefonts(mut out: str, x: draw.style.ThemeFonts) {
+    out.push("ThemeFonts { ")
+    out.push("titles: ")
+    put_str(mut out, x.titles)
+    out.push(", text: ")
+    put_str(mut out, x.text)
+    out.push(", figures: ")
+    put_str(mut out, x.figures)
+    out.push(" }")
+}
+pub fn put_builtintheme(mut out: str, x: draw.style.BuiltInTheme) {
+    out.push("BuiltInTheme { ")
+    out.push("id: ")
+    put_str(mut out, x.id)
+    out.push(", name: ")
+    put_str(mut out, x.name)
+    out.push(", mood: ")
+    put_str(mut out, x.mood)
+    out.push(", kind: ")
+    put_themekind(mut out, x.kind)
+    out.push(", halves: ")
+    put_themehalf_2(mut out, x.halves)
+    out.push(", style: ")
+    put_themestyle(mut out, x.style)
+    out.push(", fonts: ")
+    put_themefonts(mut out, x.fonts)
+    out.push(" }")
+}
+pub fn put_vec_builtintheme(mut out: str, x: Vec<draw.style.BuiltInTheme>) {
+    out.push("[")
+    for i in 0..x.len() {
+        if i > 0 { out.push(", ") }
+        put_builtintheme(mut out, x[i])
+    }
+    out.push("]")
+}
 pub fn put_switchsize(mut out: str, x: draw.controls.SwitchSize) {
     out.push("Switch { ")
     out.push("width: ")
@@ -168,107 +453,6 @@ pub fn put_f32_f32(mut out: str, x: (f32, f32)) {
     out.push(", ")
     put_f32(mut out, x.1)
     out.push(")")
-}
-pub fn put_colourrole(mut out: str, x: draw.style.ColourRole) {
-    match x {
-        .SurfaceCanvas => out.push("SurfaceCanvas")
-        .BackdropGlowA => out.push("BackdropGlowA")
-        .BackdropGlowB => out.push("BackdropGlowB")
-        .ScrimLight => out.push("ScrimLight")
-        .BackdropPattern => out.push("BackdropPattern")
-        .GlassPanel => out.push("GlassPanel")
-        .GlassPanelFlat => out.push("GlassPanelFlat")
-        .GlassChrome => out.push("GlassChrome")
-        .GlassChromeFlat => out.push("GlassChromeFlat")
-        .GlassOverlay => out.push("GlassOverlay")
-        .GlassOverlayFlat => out.push("GlassOverlayFlat")
-        .GlassHighlight => out.push("GlassHighlight")
-        .GlassEdge => out.push("GlassEdge")
-        .PanelRim => out.push("PanelRim")
-        .PanelRimTop => out.push("PanelRimTop")
-        .PanelOutline => out.push("PanelOutline")
-        .MenuPlate => out.push("MenuPlate")
-        .FillControl => out.push("FillControl")
-        .FillControlHover => out.push("FillControlHover")
-        .FillPress => out.push("FillPress")
-        .HeaderChip => out.push("HeaderChip")
-        .HeaderChipHover => out.push("HeaderChipHover")
-        .MenuControl => out.push("MenuControl")
-        .MenuControlSelected => out.push("MenuControlSelected")
-        .MenuSwitch => out.push("MenuSwitch")
-        .SwitchOn => out.push("SwitchOn")
-        .FillControlSelected => out.push("FillControlSelected")
-        .SegmentOutline => out.push("SegmentOutline")
-        .RowHover => out.push("RowHover")
-        .RowSelected => out.push("RowSelected")
-        .Hairline => out.push("Hairline")
-        .HairlineStrong => out.push("HairlineStrong")
-        .MenuControlLine => out.push("MenuControlLine")
-        .MenuSwitchLine => out.push("MenuSwitchLine")
-        .Grid => out.push("Grid")
-        .Axis => out.push("Axis")
-        .BarTrack => out.push("BarTrack")
-        .Playhead => out.push("Playhead")
-        .Crosshair => out.push("Crosshair")
-        .TextPrimary => out.push("TextPrimary")
-        .TextSecondary => out.push("TextSecondary")
-        .TextTertiary => out.push("TextTertiary")
-        .TextOnAccent => out.push("TextOnAccent")
-        .Accent => out.push("Accent")
-        .AccentInk => out.push("AccentInk")
-        .AccentSoft => out.push("AccentSoft")
-        .FocusRing => out.push("FocusRing")
-        .Positive => out.push("Positive")
-        .Negative => out.push("Negative")
-        .TextNegative => out.push("TextNegative")
-        .WindowClose => out.push("WindowClose")
-        .WindowCloseInk => out.push("WindowCloseInk")
-        .Warning => out.push("Warning")
-        .TextPositive => out.push("TextPositive")
-        .TextWarning => out.push("TextWarning")
-        .Missing => out.push("Missing")
-        .MissingHatch => out.push("MissingHatch")
-        .MissingFill => out.push("MissingFill")
-        .DataMeasure => out.push("DataMeasure")
-        .DataTrack => out.push("DataTrack")
-        .MarkRing => out.push("MarkRing")
-        .StateGood => out.push("StateGood")
-        .StateCaution => out.push("StateCaution")
-        .StateBad => out.push("StateBad")
-        .SoftTint => out.push("SoftTint")
-        .FillTint => out.push("FillTint")
-        .FillShade => out.push("FillShade")
-        .FillInkDark => out.push("FillInkDark")
-        .FillInkLight => out.push("FillInkLight")
-        .ArtPlate => out.push("ArtPlate")
-        .LensFill => out.push("LensFill")
-        .LensFillEdge => out.push("LensFillEdge")
-        .LensFillStrong => out.push("LensFillStrong")
-        .LensFillStrongEdge => out.push("LensFillStrongEdge")
-        .LensLit => out.push("LensLit")
-        .LensShade => out.push("LensShade")
-        .LensRing => out.push("LensRing")
-        .LensGlow => out.push("LensGlow")
-        .LensSheen => out.push("LensSheen")
-        .LensTint => out.push("LensTint")
-        .LensTintEdge => out.push("LensTintEdge")
-        .LensTintInk => out.push("LensTintInk")
-        .LensTintLit => out.push("LensTintLit")
-        .LensTintShade => out.push("LensTintShade")
-        .LensTintRing => out.push("LensTintRing")
-        .LensTintGlow => out.push("LensTintGlow")
-        .LensTintSheen => out.push("LensTintSheen")
-        .LensTintShadow => out.push("LensTintShadow")
-        .LensProminent => out.push("LensProminent")
-        .LensProminentInk => out.push("LensProminentInk")
-        .LensProminentLit => out.push("LensProminentLit")
-        .LensProminentShade => out.push("LensProminentShade")
-        .LensProminentSheen => out.push("LensProminentSheen")
-        .LensProminentShadow => out.push("LensProminentShadow")
-        .LensHoverGlow => out.push("LensHoverGlow")
-        .LensVeil => out.push("LensVeil")
-        .LensFlat => out.push("LensFlat")
-    }
 }
 pub fn put_chipsize(mut out: str, x: draw.controls.ChipSize) {
     out.push("Metrics { ")
@@ -2295,24 +2479,6 @@ pub fn put_u32_4(mut out: str, x: [u32; 4]) {
     }
     out.push("]")
 }
-pub fn put_srgb8(mut out: str, x: draw.style.Srgb8) {
-    out.push("Srgb8 { ")
-    out.push("r: ")
-    put_u8(mut out, x.r)
-    out.push(", g: ")
-    put_u8(mut out, x.g)
-    out.push(", b: ")
-    put_u8(mut out, x.b)
-    out.push(" }")
-}
-pub fn put_vec_srgb8(mut out: str, x: Vec<draw.style.Srgb8>) {
-    out.push("[")
-    for i in 0..x.len() {
-        if i > 0 { out.push(", ") }
-        put_srgb8(mut out, x[i])
-    }
-    out.push("]")
-}
 pub fn put_spring(mut out: str, x: draw.style.Spring) {
     out.push("Spring { ")
     out.push("omega: ")
@@ -2364,24 +2530,10 @@ pub fn put_option_motion(mut out: str, x: Option<draw.style.Motion>) {
         out.push(")")
     } else { out.push("None") }
 }
-pub fn put_mode(mut out: str, x: draw.style.Mode) {
-    match x {
-        .Dark => out.push("Dark")
-        .Light => out.push("Light")
-    }
-}
 pub fn put_scale(mut out: str, x: draw.style.Scale) {
     out.push("Scale(")
     put_f32(mut out, x.factor)
     out.push(")")
-}
-pub fn put_colour(mut out: str, x: draw.style.Colour) {
-    out.push("Colour { ")
-    out.push("srgb: ")
-    put_srgb8(mut out, x.srgb)
-    out.push(", alpha: ")
-    put_f32(mut out, x.alpha)
-    out.push(" }")
 }
 pub fn put_colour_97(mut out: str, x: [draw.style.Colour; 97]) {
     out.push("[")
@@ -2604,22 +2756,6 @@ pub fn put_grid(mut out: str, x: draw.style.Grid) {
     put_f32(mut out, x.least)
     out.push(" }")
 }
-pub fn put_radii(mut out: str, x: draw.style.Radii) {
-    out.push("Radii { ")
-    out.push("mark: ")
-    put_f32(mut out, x.mark)
-    out.push(", chip: ")
-    put_f32(mut out, x.chip)
-    out.push(", control: ")
-    put_f32(mut out, x.control)
-    out.push(", panel: ")
-    put_f32(mut out, x.panel)
-    out.push(", overlay: ")
-    put_f32(mut out, x.overlay)
-    out.push(", round: ")
-    put_f32(mut out, x.round)
-    out.push(" }")
-}
 pub fn put_strokes(mut out: str, x: draw.style.Strokes) {
     out.push("Strokes { ")
     out.push("hairline: ")
@@ -2819,38 +2955,6 @@ pub fn put_u8_4(mut out: str, x: [u8; 4]) {
         put_u8(mut out, x[i])
     }
     out.push("]")
-}
-pub fn put_corners(mut out: str, x: draw.style.Corners) {
-    out.push("Corners { ")
-    out.push("scale: ")
-    put_f32(mut out, x.scale)
-    out.push(", radii: ")
-    put_radii(mut out, x.radii)
-    out.push(" }")
-}
-pub fn put_panelstyle(mut out: str, x: draw.style.PanelStyle) {
-    match x {
-        .Glass => out.push("Glass")
-        .Flat => out.push("Flat")
-        .Outlined => out.push("Outlined")
-    }
-}
-pub fn put_backdropstyle(mut out: str, x: draw.style.BackdropStyle) {
-    match x {
-        .Ambient => out.push("Ambient")
-        .Solid => out.push("Solid")
-        .Image => out.push("Image")
-        .Clear => out.push("Clear")
-    }
-}
-pub fn put_pattern(mut out: str, x: draw.style.Pattern) {
-    match x {
-        .None => out.push("None")
-        .Grid => out.push("Grid")
-        .Grain => out.push("Grain")
-        .Contours => out.push("Contours")
-        .Scanlines => out.push("Scanlines")
-    }
 }
 pub fn put_chartmotion(mut out: str, x: draw.style.ChartMotion) {
     match x {
@@ -3183,20 +3287,6 @@ pub fn put_tokens(mut out: str, x: draw.style.Tokens) {
     put_markground(mut out, x.marks)
     out.push(", partner: ")
     put_partner(mut out, x.partner)
-    out.push(" }")
-}
-pub fn put_themeinputs(mut out: str, x: draw.style.ThemeInputs) {
-    out.push("ThemeInputs { ")
-    out.push("mode: ")
-    put_mode(mut out, x.mode)
-    out.push(", canvas: ")
-    put_srgb8(mut out, x.canvas)
-    out.push(", accent: ")
-    put_srgb8(mut out, x.accent)
-    out.push(", glow: ")
-    put_srgb8(mut out, x.glow)
-    out.push(", contrast: ")
-    put_f32(mut out, x.contrast)
     out.push(" }")
 }
 pub fn put_f32_2_4(mut out: str, x: [[f32; 2]; 4]) {
