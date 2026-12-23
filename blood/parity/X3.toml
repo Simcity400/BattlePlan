@@ -6,42 +6,42 @@
 #
 # --fonts: the installed fonts and HarfBuzz 14.3.1's test/ and perf/. --texts: the game's localisation and crates/.
 # --unicode: NormalizationTest.txt (17.0.0), BidiTest.txt and BidiCharacterTest.txt (16.0.0) from unicode.org.
-# No input comes from our side. The Rust side's glyphs are taken for processors with and without fused multiply-add.
+# wrong.py puts a wrong value into each folder and checks that it is found. No input comes from our side. The Rust side's glyphs are taken for processors with and without fused multiply-add.
 
 [[case]]
 kind = "vectors"
 part = "faces"
-what = "18 built-in fonts: units, line, axes at 17 weights, every character, advances, outlines at 2 sizes and 3 weights"
+what = "18 built-in fonts: units, line, axes at 17 weights, every character, advances, outlines at 2 sizes and 3 weights; 52,210 lines"
 
 [[case]]
 kind = "vectors"
 part = "masks"
-what = "every glyph of every built-in font, 9 to 48 px in quarter steps, weights 300 to 800, both inks, both kinds of processor"
+what = "every glyph of every built-in font, 9 to 48 px in quarter steps, weights 300 to 800, both inks, both kinds of processor; about 34 million masks behind 86,664 digests"
 
 [[case]]
 kind = "vectors"
 part = "fonts"
-what = "the same for every other font: TrueType, CFF, CFF2, collections, variation selectors, and masks at two sizes"
+what = "the same for every other font: TrueType, CFF, CFF2, collections, variation selectors, and masks at two sizes; 1,805 files, 8,980,472 lines"
 
 [[case]]
 kind = "vectors"
 part = "names"
-what = "families in order, the face for 14 weights, stand-ins, Chinese, Japanese and Korean, the font with equal numerals"
+what = "families in order, the face for 14 weights, stand-ins, Chinese, Japanese and Korean, the font with equal numerals; on Linux also 19 kinds of fontconfig settings (settings.sh)"
 
 [[case]]
 kind = "vectors"
 part = "split"
-what = "NFC, clusters, directions and visual order of random texts and of Unicode's own test files"
+what = "NFC, clusters, directions and visual order of random texts and of Unicode's own test files; 882,723 texts"
 
 [[case]]
 kind = "vectors"
 part = "lay"
-what = "every glyph, place and box of whole lines, cut and uncut, with built-in and with installed fonts"
+what = "every glyph, place and box of whole lines, cut and uncut, with built-in and with installed fonts; the game's localisation, the app's wording, numbers, random texts, letters with marks"
 
 [[case]]
 kind = "vectors"
 part = "atlas"
-what = "uploads, table and counts of an atlas whose cells run out, after every step"
+what = "uploads, table and counts of an atlas whose cells run out, after every step; 30,000 steps"
 
 [[case]]
 kind = "vectors"
