@@ -1,11 +1,12 @@
 use app_state::simulator::SimulatorEvent;
 use egui::Id;
 use naval_setup::SCALE;
-use naval_setup::setup::{Boldness, Group, Mission, Nation, RepairPriority, Setup, TaskForce};
+use naval_setup::setup::{Boldness, Commander, Group, Mission, Nation, RepairPriority, Setup, TaskForce};
 use naval_setup::wording;
 use scene_style::{SpaceRole, TypeRole};
 use taffy::prelude::*;
 
+use super::command::NO_ADMIRAL;
 use super::{Desk, parts};
 use crate::components::{Availability, Kind, Size};
 use crate::icons::Icon;
@@ -84,7 +85,7 @@ fn fresh(count: usize) -> TaskForce {
         fuel: SCALE,
         supply: SCALE,
         arrives: 0,
-        led: true,
+        admiral: None,
         lines_up: None,
         leaving: false,
         ordered_out: None,
@@ -171,7 +172,22 @@ fn orders(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, held: &TaskForce,
     });
 }
 
+fn admiral(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, held: &TaskForce, id: Id) {
+    let admirals = &desk.setup.sides[place.0].admirals;
+    let mut options: Vec<(Option<Commander>, String)> = vec![(None, wording::SIDE_ADMIRAL.to_owned()), (Some(Commander::default()), NO_ADMIRAL.to_owned())];
+    options.extend(admirals.iter().map(|admiral| (Some(admiral.clone()), format!("{} · {}", admiral.name, admiral.level))));
+    if let Some(admiral) = held.admiral.as_ref().filter(|_| options.iter().all(|(known, _)| *known != held.admiral)) {
+        options.push((held.admiral.clone(), format!("{} · {}", admiral.title().unwrap_or(NO_ADMIRAL), admiral.level)));
+    }
+    m.labelled_noted("Admiral", "The highest-level admiral here commands the battle.", |m| {
+        if let Some(to) = parts::select(m, id.with("admiral"), "Task Force Admiral", &held.admiral, &options) {
+            changed(desk, place, None, |force| force.admiral = to);
+        }
+    });
+}
+
 fn state(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, held: &TaskForce, id: Id) {
+    admiral(m, desk, place, held, id);
     let mut share = |m: &mut Menu<'_>, name: &str, value: i64, set: fn(&mut TaskForce, i64)| {
         m.labelled(name, |m| {
             if let Some(to) = parts::percent(m, id.with(name), name, value) {
@@ -203,7 +219,6 @@ fn state(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, held: &TaskForce, 
         });
     };
     order(m, "Leaving The Region", "Sailing for another region, which costs organisation every hour.", held.leaving, |force, to| force.leaving = to);
-    order(m, "Under This Admiral", "Its ships teach this side’s admiral as they fight.", held.led, |force, to| force.led = to);
     order(m, "Ordered Out", "Its ships turn to flee at an hour you choose, not when the game’s rules say so.", held.ordered_out.is_some(), |force, to| force.ordered_out = to.then_some(0));
     if let Some(hours) = held.ordered_out {
         m.labelled("Ordered Out After", |m| {

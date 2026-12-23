@@ -63,6 +63,7 @@ pub struct Frame {
     pub logs: [Vec<Log>; 2],
     pub rooms: [(i64, i64); 2],
     pub skills: [[usize; 4]; 2],
+    pub commanders: [Option<usize>; 2],
     pub firepower: [Firepower; 2],
 }
 
@@ -98,6 +99,7 @@ fn frame(battle: &Battle<'_>) -> Frame {
         logs: battle.air.logs.clone(),
         rooms: [0, 1].map(|side: usize| battle.room(side)),
         skills: [0, 1].map(|side: usize| battle.skills(side)),
+        commanders: battle.commander,
         firepower: [0, 1].map(|side: usize| battle.firepower(side)),
     }
 }

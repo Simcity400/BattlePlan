@@ -9,6 +9,9 @@ const LARGEST_FLEET: i64 = 200;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Admiral {
+    pub level: i32,
+    pub effect: Factors,
+    pub gained: Factors,
     pub experience: i64,
     pub costs: Vec<i64>,
     pub skills: [usize; 4],
@@ -40,25 +43,24 @@ impl Admiral {
         scaled(spread, scaled(ratio(lessons.fighting * SCALE, fleet * SCALE), rules.command.gain))
     }
 
-    pub(crate) fn learns(&mut self, rules: &Rules, lessons: Lessons, bonuses: &Factors, dice: &mut Dice) -> Option<Factors> {
+    pub(crate) fn learns(&mut self, rules: &Rules, lessons: Lessons, country: &Factors, dice: &mut Dice) {
         if self.costs.is_empty() {
-            return None;
+            return;
         }
-        let hourly = scaled(bonuses[Factor::LeaderExperienceGain] + SCALE, rules.command.hourly);
+        let bonus = country[Factor::LeaderExperienceGain] + self.effect[Factor::LeaderExperienceGain];
+        let hourly = scaled(bonus + SCALE, rules.command.hourly);
         self.experience += scaled(hourly, self.attention(rules, lessons));
-        let mut change = None;
         while self.costs.first().is_some_and(|&cost| cost < self.experience) {
             self.experience -= self.costs.remove(0);
-            let gained = change.get_or_insert_with(Factors::default);
+            self.level += 1;
             for _ in 0..rules.command.picks {
-                self.improves(rules, gained, dice);
+                self.improves(rules, dice);
             }
         }
         self.experience += scaled(lessons.from_ships, rules.command.from_ships);
-        change
     }
 
-    fn improves(&mut self, rules: &Rules, gained: &mut Factors, dice: &mut Dice) {
+    fn improves(&mut self, rules: &Rules, dice: &mut Dice) {
         let open = [0, 1, 2, 3].map(|skill: usize| {
             let weight = (rules.command.weights.get(skill).copied().unwrap_or(0) + self.weights[skill]).max(LEAST_WEIGHT);
             if self.skills[skill] + 1 < self.grades[skill].len() { weight } else { 0 }
@@ -74,9 +76,11 @@ impl Admiral {
             *weight > 0 && drawn <= passed
         });
         let Some(skill) = picked else { return };
-        let grades = &self.grades[skill];
-        gained.add_scaled(&grades[self.skills[skill]], -SCALE);
+        let (was, now) = (self.grades[skill][self.skills[skill]], self.grades[skill][self.skills[skill] + 1]);
         self.skills[skill] += 1;
-        gained.add(&grades[self.skills[skill]]);
+        for held in [&mut self.effect, &mut self.gained] {
+            held.add_scaled(&was, -SCALE);
+            held.add(&now);
+        }
     }
 }

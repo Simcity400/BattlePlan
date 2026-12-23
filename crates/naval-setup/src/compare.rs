@@ -112,7 +112,7 @@ fn design(held: &Design, catalogue: &Catalogue) -> Vec<Fact> {
 }
 
 fn force(held: &TaskForce, designs: &[Design], catalogue: &Catalogue) -> Vec<Fact> {
-    let TaskForce { name, mission, risk, stance, fuel, supply, arrives, lines_up, repair, efficiency, led, leaving, ordered_out, identity: _, ships } = held;
+    let TaskForce { name, mission, risk, stance, fuel, supply, arrives, lines_up, repair, efficiency, admiral, leaving, ordered_out, identity: _, ships } = held;
     let stance = wording::STANCES.get(usize::from(*stance)).copied().unwrap_or_default();
     let mut out = vec![
         (format!("{name}: Mission"), mission.name().to_owned()),
@@ -122,7 +122,7 @@ fn force(held: &TaskForce, designs: &[Design], catalogue: &Catalogue) -> Vec<Fac
         (format!("{name}: Supply"), share(*supply)),
         (format!("{name}: Mission Efficiency"), share(*efficiency)),
         (format!("{name}: Hours Away"), arrives.to_string()),
-        (format!("{name}: Under This Admiral"), on(*led)),
+        (format!("{name}: Admiral"), admiral.as_ref().map_or(wording::SIDE_ADMIRAL, |admiral| admiral.title().unwrap_or(NONE)).to_owned()),
         (format!("{name}: Lines Up"), lines_up.map_or_else(|| wording::GAME_RULES.into(), |hours| format!("{hours} hours after it arrives"))),
         (format!("{name}: Leaving The Region"), on(*leaving)),
         (format!("{name}: Ordered Out After"), ordered_out.map_or_else(|| "Never".into(), |hours| format!("{hours} hours"))),

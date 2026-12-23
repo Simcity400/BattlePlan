@@ -26,8 +26,7 @@ pub struct Force {
     pub ships: Vec<Ship>,
     pub country: Factors,
     pub setting: Factors,
-    pub leader: Factors,
-    pub admiral: Admiral,
+    pub admirals: Vec<Admiral>,
     pub controls_region: bool,
     pub supports: Vec<Support>,
 }
@@ -145,15 +144,37 @@ pub struct Member {
     harm: Factors,
     aid: Factors,
     pub now: Factors,
+    own: Option<Factors>,
     pub stats: Stats,
 }
 
 impl Member {
-    fn suffers(&mut self) {
-        self.now = self.base;
-        self.now.add(&self.aid);
-        let effect = SCALE + self.now[Factor::CriticalEffect];
-        self.now.add_scaled(&self.harm, effect);
+    fn serves(&mut self, battle: &Factors, own: Option<&Factors>) {
+        let under = |admiral: &Factors| {
+            let mut sum = self.base;
+            sum.add(&self.aid);
+            sum.add(admiral);
+            sum.add_scaled(&self.harm, SCALE + sum[Factor::CriticalEffect]);
+            sum
+        };
+        (self.now, self.own) = (under(battle), own.map(under));
+    }
+
+    fn feels(&mut self, change: &Factors, share: i64) {
+        for held in std::iter::once(&mut self.now).chain(&mut self.own) {
+            held.add_scaled(change, share);
+        }
+    }
+
+    fn breaks(&mut self, harm: &Factors) {
+        self.harm.add(harm);
+        for held in std::iter::once(&mut self.now).chain(&mut self.own) {
+            held.add_scaled(harm, SCALE + held[Factor::CriticalEffect]);
+        }
+    }
+
+    pub fn own(&self) -> &Factors {
+        self.own.as_ref().unwrap_or(&self.now)
     }
 }
 
@@ -199,8 +220,9 @@ pub struct Battle<'a> {
     pub hours: i32,
     pub members: [Vec<Member>; 2],
     pub standing: [Standing; 2],
-    leaders: [Factors; 2],
-    admirals: [Admiral; 2],
+    admirals: [Vec<Admiral>; 2],
+    present: [Vec<usize>; 2],
+    pub commander: [Option<usize>; 2],
     candidates: [Vec<Option<Candidate>>; 2],
     options: Vec<(usize, i64)>,
     pub air: crate::air::Air<'a>,
@@ -235,7 +257,6 @@ fn hull(ship: &Ship) -> Hull {
 }
 
 fn member(rules: &Rules, ship: &Ship) -> Member {
-    let base = ship.factors;
     let hull = hull(ship);
     let mut harm = Factors::default();
     for (part, effect) in hull.parts.iter().zip(&ship.part_factors) {
@@ -255,10 +276,11 @@ fn member(rules: &Rules, ship: &Ship) -> Member {
         charge: [0; 3],
         fired_at_convoy: None,
         level: experience::level(rules, ship.experience),
-        base,
+        base: ship.unled(),
         harm,
         aid: Factors::default(),
-        now: base,
+        now: ship.factors,
+        own: None,
         stats: ship.condition(&ship.parts),
     }
 }
@@ -284,8 +306,9 @@ impl<'a> Battle<'a> {
             dice,
             hours: 0,
             members,
-            leaders: [0, 1].map(|side: usize| plan.sides[side].leader),
-            admirals: [0, 1].map(|side: usize| plan.sides[side].admiral.clone()),
+            admirals: [0, 1].map(|side: usize| plan.sides[side].admirals.clone()),
+            present: Default::default(),
+            commander: [None; 2],
             standing: Default::default(),
             candidates,
             options: Vec::new(),
@@ -293,9 +316,12 @@ impl<'a> Battle<'a> {
         };
         for side in 0..2 {
             battle.supports(side);
-            for (member, ship) in battle.members[side].iter_mut().zip(&plan.sides[side].ships) {
-                member.suffers();
-                member.hull.maximum_organisation = ship.maximum_organisation(&member.stats, &member.now);
+            for at in 0..plan.sides[side].ships.len() {
+                let ship = &plan.sides[side].ships[at];
+                let lead = battle.lead(side, at, ship.admiral);
+                let member = &mut battle.members[side][at];
+                member.serves(&lead, None);
+                member.hull.maximum_organisation = ship.maximum_organisation(&member.stats, member.own());
                 member.hull.organisation = scaled(member.hull.maximum_organisation, ship.organisation_ratio);
             }
         }
@@ -372,8 +398,8 @@ impl<'a> Battle<'a> {
         let gained = if member.phase == Phase::Engaged {
             0
         } else {
-            let share = SCALE + member.stats.morale + control + member.now[Factor::MoraleFactor];
-            scaled(rules.recovery + member.now[Factor::Morale], share).max(0)
+            let share = SCALE + member.stats.morale + control + member.own()[Factor::MoraleFactor];
+            scaled(rules.recovery + member.own()[Factor::Morale], share).max(0)
         };
         member.hull.sails(gained, cost, rules.least_organisation);
     }
@@ -442,7 +468,45 @@ impl<'a> Battle<'a> {
     }
 
     pub fn skills(&self, side: usize) -> [usize; 4] {
-        self.admirals[side].skills
+        self.commander[side].map_or([0; 4], |at| self.admirals[side][at].skills)
+    }
+
+    fn effect(&self, side: usize) -> Factors {
+        self.commander[side].map_or_else(Factors::default, |at| self.admirals[side][at].effect)
+    }
+
+    fn lead(&self, side: usize, at: usize, admiral: Option<usize>) -> Factors {
+        let mut sum = Factors::default();
+        if let Some(admiral) = admiral {
+            sum.add(&self.ship(side, at).leads[admiral].factors);
+            sum.add(&self.admirals[side][admiral].gained);
+        }
+        sum
+    }
+
+    fn takes_command(&mut self, side: usize) {
+        let ships = self.plan.sides[side].ships.iter().zip(&self.members[side]);
+        let there = ships.filter(|(_, member)| !matches!(member.phase, Phase::Away | Phase::Escaped | Phase::Sunk));
+        let there: Vec<Option<usize>> = there.map(|(ship, _)| ship.admiral).collect();
+        if there.is_empty() {
+            return;
+        }
+        let present = &mut self.present[side];
+        let mut at = 0;
+        while let Some(&held) = present.get(at) {
+            if there.contains(&Some(held)) {
+                at += 1;
+            } else {
+                present.swap_remove(at);
+            }
+        }
+        for admiral in there.into_iter().flatten() {
+            if !present.contains(&admiral) {
+                present.push(admiral);
+            }
+        }
+        let level = |at: usize| self.admirals[side][at].level;
+        self.commander[side] = present.iter().copied().reduce(|best, next| if level(next) > level(best) { next } else { best });
     }
 
     pub fn darkness(&self) -> i64 {
@@ -480,7 +544,7 @@ impl<'a> Battle<'a> {
         let ships = self.plan.sides[side].ships.iter().zip(&self.members[side]);
         let guns = ships
             .filter(|(ship, member)| ship.role != Role::Convoy && !matches!(member.phase, Phase::Sunk | Phase::Away))
-            .map(|(ship, member)| ship.anti_air(&member.stats, &member.now))
+            .map(|(ship, member)| ship.anti_air(&member.stats, member.own()))
             .sum();
         scaled(guns, self.rules.fleet_anti_air)
     }
@@ -490,6 +554,7 @@ impl<'a> Battle<'a> {
         let mut sum = Firepower { anti_air: scaled(self.fleet_anti_air(side), self.standing[side].position.value), ..Firepower::default() };
         let shooting = |member: &Member| matches!(member.phase, Phase::Engaged | Phase::Escaping);
         for (ship, member) in self.plan.sides[side].ships.iter().zip(&self.members[side]).filter(|(_, member)| shooting(member)) {
+            let scene = self.led(side, ship, &scene);
             let attack = |weapon| ship.attack(self.rules, &member.stats, &member.now, weapon, &scene);
             sum.light_guns += attack(Weapon::LightGuns);
             sum.heavy_guns += attack(Weapon::HeavyGuns);
@@ -504,9 +569,15 @@ impl<'a> Battle<'a> {
         let pride = force.ships.iter().zip(&self.members[side]).any(|(ship, member)| ship.pride && member.phase.fighting());
         Scene {
             darkness: self.darkness(),
-            pride_attack: if pride { self.leaders[side][Factor::PrideAttack] } else { 0 },
-            pride_defence: if pride { self.leaders[side][Factor::PrideDefence] } else { 0 },
+            admiral_attack: 0,
+            pride_attack: if pride { self.effect(side)[Factor::PrideAttack] } else { 0 },
+            pride_defence: if pride { self.effect(side)[Factor::PrideDefence] } else { 0 },
         }
+    }
+
+    fn led(&self, side: usize, ship: &Ship, scene: &Scene) -> Scene {
+        let lead = self.commander[side].and_then(|at| ship.leads.get(at));
+        Scene { admiral_attack: lead.map_or(0, |lead| lead.attack + scaled(lead.night_attack, scene.darkness)), ..*scene }
     }
 
     fn survey(&mut self) {
@@ -514,14 +585,20 @@ impl<'a> Battle<'a> {
         let weather = self.plan.weather_change(self.hours);
         for side in 0..2 {
             self.supports(side);
-            for (member, ship) in self.members[side].iter_mut().zip(&self.plan.sides[side].ships) {
-                member.suffers();
+            self.takes_command(side);
+            for at in 0..self.members[side].len() {
+                let ship = self.ship(side, at);
+                let commander = self.commander[side];
+                let battle = self.lead(side, at, commander);
+                let own = (ship.role != Role::Convoy && ship.admiral != commander).then(|| self.lead(side, at, ship.admiral));
+                let member = &mut self.members[side][at];
+                member.serves(&battle, own.as_ref());
                 if let Some(weather) = weather {
-                    member.now.add_scaled(weather, ship.exposure);
+                    member.feels(weather, ship.exposure);
                 }
                 if ship.role != Role::Convoy {
-                    member.now.add_scaled(&self.plan.night, darkness);
-                    member.hull.maximum_organisation = ship.maximum_organisation(&member.stats, &member.now);
+                    member.feels(&self.plan.night, darkness);
+                    member.hull.maximum_organisation = ship.maximum_organisation(&member.stats, member.own());
                     member.hull.organisation = member.hull.organisation.min(member.hull.maximum_organisation);
                 }
             }
@@ -543,7 +620,7 @@ impl<'a> Battle<'a> {
                 }
                 if ship.role != Role::Convoy {
                     let planes = self.air.aboard(side, at, ship);
-                    fleet.surface_detection += ship.surface_detection(&member.stats, &member.now)
+                    fleet.surface_detection += ship.surface_detection(&member.stats, member.own())
                         + scaled(planes, member.stats.carrier_surface_detection);
                 }
                 let rate = |weapon| {
@@ -571,6 +648,7 @@ impl<'a> Battle<'a> {
             standing.might = might;
             standing.fleet = fleet;
         }
+        let effects = [self.effect(0), self.effect(1)];
         for side in 0..2 {
             let enemy = 1 - side;
             let force = &self.plan.sides[side];
@@ -580,7 +658,7 @@ impl<'a> Battle<'a> {
                 setting.add(weather);
             }
             let mut command = setting;
-            command.add(&self.leaders[side]);
+            command.add(&effects[side]);
             let position = standing::position(
                 self.rules,
                 &Situation {
@@ -588,7 +666,7 @@ impl<'a> Battle<'a> {
                     enemy: &self.standing[enemy].fleet,
                     command: &command,
                     setting: &setting,
-                    enemy_leader: &self.leaders[enemy],
+                    enemy_leader: &effects[enemy],
                     defender: side != self.attacker,
                     hours: self.hours,
                     escort: self.escort[side],
@@ -730,7 +808,7 @@ impl<'a> Battle<'a> {
         let withdrawal = Withdrawal {
             decision_bonus: if convoy { 0 } else { self.value(side, at, Factor::RetreatChance) },
             later_decision_bonus: if convoy { 0 } else { self.value(side, at, Factor::LaterRetreatChance) },
-            enemy_factor: self.leaders[1 - side][Factor::EnemyRetreatChance],
+            enemy_factor: self.commander[1 - side].map_or(0, |at| self.admirals[1 - side][at].effect[Factor::EnemyRetreatChance]),
         };
         retreat::decides(self.rules, withdrawal, self.hours, &mut self.dice)
     }
@@ -756,7 +834,7 @@ impl<'a> Battle<'a> {
                     speed += self.value(side, at, Factor::LaterRetreatSpeed);
                 }
             }
-            ship.speed(rules, &member.stats, &member.now)
+            ship.speed(rules, &member.stats, member.own())
         };
         let ship_speed = scaled(knots, rules.speed_to_escape) / 100;
         let unseen = match member.revealed {
@@ -782,11 +860,10 @@ impl<'a> Battle<'a> {
         member.criticals += u32::from(hit.critical);
         if let Some(part) = hit.part {
             if let Some(harm) = ship.part_factors.get(part) {
-                member.harm.add(harm);
-                member.now.add_scaled(harm, SCALE + member.now[Factor::CriticalEffect]);
+                member.breaks(harm);
             }
             member.stats = ship.condition(&member.hull.parts);
-            member.hull.rebuilt(member.stats.of(Stat::Strength), member.stats.reliability, ship.maximum_organisation(&member.stats, &member.now));
+            member.hull.rebuilt(member.stats.of(Stat::Strength), member.stats.reliability, ship.maximum_organisation(&member.stats, member.own()));
         }
         let sunk = member.hull.sunk();
         if let Some(shooter) = shooter {
@@ -800,6 +877,7 @@ impl<'a> Battle<'a> {
 
     fn fires(&mut self, side: usize, at: usize, enemy: &Sighting, scene: &Scene) {
         let ship = self.ship(side, at);
+        let scene = &self.led(side, ship, scene);
         let foe = 1 - side;
         for weapon in Weapon::ALL {
             let (stats, now) = (self.members[side][at].stats, self.members[side][at].now);
@@ -863,7 +941,7 @@ impl<'a> Battle<'a> {
         let scene = self.scene(foe);
         let defence = Defence {
             role: victim.role,
-            profile: victim.profile(self.rules, &held.stats, &held.now),
+            profile: victim.profile(self.rules, &held.stats, held.own()),
             armour: victim.armour(&held.stats, &held.now, &scene),
             damage_resistance: self.value(foe, target, Factor::Defence),
             critical_vulnerability: self.value(foe, target, Factor::CriticalReceived),
@@ -890,7 +968,7 @@ impl<'a> Battle<'a> {
     fn search(&self, side: usize, at: usize) -> Search {
         Search {
             enemy_detection: self.standing[1 - side].search,
-            visibility: self.ship(side, at).visibility(&self.members[side][at].stats, &self.members[side][at].now),
+            visibility: self.ship(side, at).visibility(&self.members[side][at].stats, self.members[side][at].own()),
             positioning: self.standing[side].position.value,
         }
     }
@@ -921,13 +999,14 @@ impl<'a> Battle<'a> {
     fn learns(&mut self) {
         let crowd = [0, 1].map(|side: usize| self.members[side].iter().filter(|member| member.phase != Phase::Away).count());
         for side in 0..2 {
-            let mut lessons = Lessons::default();
+            let mut lessons = vec![Lessons::default(); self.admirals[side].len()];
             for at in 0..self.members[side].len() {
-                let role = self.ship(side, at).role;
+                let (role, admiral) = (self.ship(side, at).role, self.ship(side, at).admiral);
                 let phase = self.members[side][at].phase;
-                let led = self.ship(side, at).led && role != Role::Convoy;
-                lessons.fighting += i64::from(led && !matches!(phase, Phase::Away | Phase::Escaped | Phase::Sunk));
-                lessons.lost += i64::from(led && phase == Phase::Sunk);
+                if let Some(admiral) = admiral {
+                    lessons[admiral].fighting += i64::from(!matches!(phase, Phase::Away | Phase::Escaped | Phase::Sunk));
+                    lessons[admiral].lost += i64::from(phase == Phase::Sunk);
+                }
                 if role == Role::Convoy || !phase.fighting() {
                     continue;
                 }
@@ -937,7 +1016,9 @@ impl<'a> Battle<'a> {
                     Some(convoy) => experience::fired(self.rules, (crowd[side], crowd[1 - side]), convoy, &member.base),
                     None => experience::flown(self.rules, sorties, &member.base),
                 };
-                lessons.from_ships += if led { gained.admiral } else { 0 };
+                if let Some(admiral) = admiral {
+                    lessons[admiral].from_ships += gained.admiral;
+                }
                 member.hull.experience = (member.hull.experience + gained.crew).min(SCALE);
                 let level = experience::level(self.rules, member.hull.experience);
                 if level != member.level {
@@ -947,20 +1028,15 @@ impl<'a> Battle<'a> {
                     member.level = level;
                 }
             }
-            let mut bonuses = self.plan.sides[side].country;
-            bonuses.add(&self.leaders[side]);
-            if let Some(gained) = self.admirals[side].learns(self.rules, lessons, &bonuses, &mut self.dice) {
-                self.leaders[side].add(&gained);
-                for member in &mut self.members[side] {
-                    member.base.add(&gained);
-                }
+            for &admiral in &self.present[side] {
+                self.admirals[side][admiral].learns(self.rules, lessons[admiral], &self.plan.sides[side].country, &mut self.dice);
             }
         }
     }
 
     fn wears(&mut self, side: usize, at: usize) {
         let member = &mut self.members[side][at];
-        let attrition = member.now[Factor::Attrition];
+        let attrition = member.own()[Factor::Attrition];
         if attrition <= 0 {
             return;
         }
@@ -1024,7 +1100,7 @@ impl<'a> Battle<'a> {
         for (at, (ship, member)) in self.plan.sides[side].ships.iter().zip(&self.members[side]).enumerate() {
             if member.phase.fighting() && ship.role != Role::Convoy {
                 let planes = self.air.aboard(side, at, ship);
-                let found = ship.submarine_detection(&member.stats, &member.now)
+                let found = ship.submarine_detection(&member.stats, member.own())
                     + scaled(planes, member.stats.carrier_submarine_detection);
                 if found > 0 {
                     total += found;
