@@ -3385,7 +3385,7 @@ fn an_unreadable_theme_imports_previews_and_saves_as_it_was_set() {
     draft["id"] = json!("theme-9");
     draft["name"] = json!("Draft");
     draft["dark"]["series"] = json!({ "0": "#101820", "1": "#101820" });
-    draft["dark"]["colours"] = json!({ "text-primary": draft["dark"]["canvas"], "accent": "rgba(16,24,32,0.25)" });
+    draft["dark"]["colours"] = json!({ "text-primary": draft["dark"]["canvas"], "accent": "rgba(16,24,32,0.25)", "table-hover": "#445566" });
     let create = || vec![json!({ "press": CREATE_THEME }), frames(2), json!("settle"), frames(2)];
     let end = run.play(script([
         vec![frames(1), start(json!({ "ImportTheme": { "from": glaring.to_string_lossy() } })), frames(1), json!("settle"), json!({ "until": { "label": INSPECT, "frames": 120 } }), frames(2), json!({ "snapshot": run.path("glaring.json.seen") })],
@@ -3396,7 +3396,7 @@ fn an_unreadable_theme_imports_previews_and_saves_as_it_was_set() {
     ]), &[]);
     let (glaring, draft) = (run.snapshot("glaring.json.seen"), run.snapshot("draft.json"));
     assert_eq!(glaring["fileFailure"].as_str().unwrap_or(""), "", "a dark theme on a white canvas is imported");
-    assert_eq!(draft["themeInUse"]["id"], "theme-9", "the page behind the editor uses the draft");
+    assert_eq!(draft["themeInUse"]["id"], "theme-9", "the page behind the editor uses the draft, though it names a colour older versions drew");
     for seen in [&glaring, &draft, &end] {
         assert_eq!(notices(seen), Vec::<String>::new(), "nothing is said against it");
     }

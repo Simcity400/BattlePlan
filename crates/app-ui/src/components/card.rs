@@ -468,6 +468,9 @@ impl<'a> Card<'a> {
             } else {
                 m.boxed(grow(column(0.0)), |m| {
                     m.wrapped(&row_.label, role, ink);
+                    if face.count.is_some() {
+                        return self.value(m, &face, hour.as_deref());
+                    }
                     self.words(m, &face, c.tooltip_value_lines_count as usize);
                     if let Some(hour) = &hour {
                         m.text(hour, TypeRole::Label, c.overlay_quiet_ink);

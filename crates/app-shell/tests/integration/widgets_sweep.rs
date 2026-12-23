@@ -1963,6 +1963,34 @@ fn ship_designs_filters_by_country_and_links_to_the_recorded_ships() {
 }
 
 #[test]
+fn a_new_agency_is_compared_before_it_has_an_upgrade_or_an_operative() {
+    use app_shell::catalogue;
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    use widget_core::{Fixed, Text, TextValue, Value};
+
+    let view = catalogue::find(&ViewRef { kind: "agency-comparison".into(), view: "default".into() }).unwrap();
+    let views::Program::Stamped(views::Stamped::Table(project)) = view.program else { panic!("expected an agency table") };
+    let schema = view.reads[0].dataset.columns;
+    let mut table = Table::new(schema.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let mut row = vec![Cell::Empty; schema.len()];
+    for (key, cell) in [
+        ("agency", Cell::Text(TextValue::Known(Text::new("Zed Bureau").unwrap()))),
+        ("defense", Cell::Text(TextValue::Known(Text::new("1.0").unwrap()))),
+        ("defense-level", Cell::Value(Value::known(Fixed::from(1)))),
+        ("maximum", Cell::Value(Value::known(Fixed::from(1)))),
+        ("active", Cell::Value(Value::known(Fixed::from(0)))),
+        ("upgrades", Cell::Value(Value::known(Fixed::from(0)))),
+    ] {
+        row[table.column(key).unwrap()] = cell;
+    }
+    table.push(RowKey::from("ZZA#7"), row).unwrap();
+    let state = dataset::State::new(table);
+    let options = catalogue::options(view, &BTreeMap::new()).unwrap();
+    let model = project(&options, &state, &state.population, &views::Beside::NONE, 0).unwrap();
+    assert_eq!((0..model.rows.len()).map(|row| model.rows.key(row).as_str()).collect::<Vec<_>>(), ["ZZA#7"]);
+}
+
+#[test]
 fn equipment_losses_keep_factory_and_dockyard_costs_separate() {
     use app_shell::catalogue;
     use app_state::layout::OptionValue;

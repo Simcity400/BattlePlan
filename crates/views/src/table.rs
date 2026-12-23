@@ -391,11 +391,11 @@ fn built(look: &TableLook, adds: Adds<'_>, options: &Options, state: &State, pop
             });
         }
         b.emphasis(options.emphasis());
-        let figures: Vec<usize> = columns.iter().filter_map(|c| match c {
+        let figures: Option<Vec<usize>> = columns.iter().filter(|c| !matches!(c, Column::Key(..))).map(|c| match c {
             Column::Figure(at, _) | Column::Track(at, _) | Column::OutOf { value: at, .. } => Some(*at),
             _ => None,
         }).collect();
-        let found = contenders(options, t, &figures);
+        let found = contenders(options, t, &figures.unwrap_or_default());
         (found.rows, found.missing)
     } else {
         ((0..t.len()).collect(), Vec::new())

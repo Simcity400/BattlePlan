@@ -292,7 +292,7 @@ fn first_line(text: &TextValue) -> Option<&str> {
 fn shared_words(lines: &[&str]) -> usize {
     let Some((first, rest)) = lines.split_first() else { return 0 };
     let same = first.char_indices().find(|&(at, letter)| rest.iter().any(|line| line.get(at..).is_none_or(|line| !line.starts_with(letter)))).map_or(first.len(), |(at, _)| at);
-    first[..same].rfind(char::is_whitespace).map_or(0, |space| space + 1)
+    first[..same].char_indices().rfind(|(_, letter)| letter.is_whitespace()).map_or(0, |(at, space)| at + space.len_utf8())
 }
 
 fn graded(names: &Names, key: &str, grade: i64) -> TextValue {

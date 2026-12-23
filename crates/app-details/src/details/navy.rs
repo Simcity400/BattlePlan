@@ -172,9 +172,9 @@ pub fn read(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip, St
     let mut tasks: Vec<usize> = of(m::TASK_FORCE).collect();
     tasks.sort_by_key(|&task| Reverse(amount(table, task, m::SHIPS)));
     for task in tasks {
-        let key = int_at(table, task, m::FLEET_OF).map(|fleet| m::fleet_key(slot, fleet as u64));
-        let at = fleets.iter().position(|(fleet, _)| fleet.map(|fleet| &table.rows()[fleet].key) == key.as_ref()).unwrap_or_else(|| {
-            fleets.push((None, Force::default()));
+        let owner = int_at(table, task, m::FLEET_OF).and_then(|fleet| table.position(&m::fleet_key(slot, fleet as u64)));
+        let at = fleets.iter().position(|(fleet, _)| *fleet == owner).unwrap_or_else(|| {
+            fleets.push((owner, Force::default()));
             fleets.len() - 1
         });
         let mut force = Force { ships: amount(table, task, m::SHIPS), ..Force::default() };

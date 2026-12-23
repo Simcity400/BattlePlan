@@ -21,9 +21,9 @@ const TEXT: &str = "\u{feff}l_english:
  NAVAL_MISSION_NAME_CONVOY_RAIDING:0 \"Zed Raids\"
  SHIP_ENGAGEMENT_BUTTON_AGGRESSIVENESS_1:0 \"Zed Shyly\"
  SHIP_ENGAGEMENT_BUTTON_AGGRESSIVENESS_4:0 \"Zed Boldly\"
- NAVY_REPAIR_POLICY_1:0 \"Mending rank - Little.\\nZed explains.\"
- NAVY_REPAIR_POLICY_2:0 \"Mending rank - Some.\\nZed explains.\"
- NAVY_REPAIR_POLICY_3:0 \"Mending rank - Plenty.\\nZed explains.\"
+ NAVY_REPAIR_POLICY_1:0 \"Mending rank -\u{a0}Little.\\nZed explains.\"
+ NAVY_REPAIR_POLICY_2:0 \"Mending rank -\u{a0}Some.\\nZed explains.\"
+ NAVY_REPAIR_POLICY_3:0 \"Mending rank -\u{a0}Plenty.\\nZed explains.\"
 ";
 
 struct Folder(PathBuf);
@@ -88,7 +88,7 @@ fn mixed(row: &TipRow) -> Vec<(&str, u64)> {
 
 #[test]
 fn a_fleet_window_lists_each_task_force_once_under_its_fleet_with_its_mission_engagement_and_ships() {
-    let (fleet, raiders, idle) = (11, 21, 22);
+    let (fleet, raiders, idle, late) = (11, 21, 22, 23);
     let named = |id, rule, name: &[u8]| TaskForceCounterInputRow { task_force: id, engagement_rule: rule, name: Recorded::Value(Some(name.to_vec())), ..Default::default() };
     let class = |task_force, ordinal, sub_unit, amount| NavalTaskForceCompositionRow { task_force, kind: 1, ordinal, sub_unit, role: 1, definition: -1, amount };
     let facts = facts("fleet", 2, 1, (app_shell::details::drill::NAVY, "ZZA#7"), &|_| {
@@ -97,14 +97,16 @@ fn a_fleet_window_lists_each_task_force_once_under_its_fleet_with_its_mission_en
             TableRows::TaskForces(vec![
                 TaskForceRow { id: raiders, fleet, roster_owner: 701, logical_owner: 701, mission: 3, ..Default::default() },
                 TaskForceRow { id: idle, roster_owner: 701, logical_owner: 701, ..Default::default() },
+                TaskForceRow { id: late, roster_owner: 701, logical_owner: 701, ..Default::default() },
             ]),
-            TableRows::TaskForceCounterInputs(vec![named(raiders, 3, b"1st Zed Flotilla"), named(idle, 0, b"2nd Zed Flotilla")]),
-            TableRows::Ships([raiders, raiders, raiders, idle].into_iter().zip(31..).map(|(task_force, id)| ShipRow { id, task_force, ..Default::default() }).collect()),
+            TableRows::TaskForceCounterInputs(vec![named(raiders, 3, b"1st Zed Flotilla"), named(idle, 0, b"2nd Zed Flotilla"), named(late, 0, b"3rd Zed Flotilla")]),
+            TableRows::Ships([raiders, raiders, raiders, idle, late].into_iter().zip(31..).map(|(task_force, id)| ShipRow { id, task_force, ..Default::default() }).collect()),
             TableRows::NavalRepairTaskForces(vec![
                 NavalRepairTaskForceRow { task_force: raiders, repair_mode: 3, repair_split: 1, ..Default::default() },
                 NavalRepairTaskForceRow { task_force: idle, repair_mode: 5, ..Default::default() },
+                NavalRepairTaskForceRow { task_force: late, repair_mode: 5, ..Default::default() },
             ]),
-            TableRows::NavalTaskForceComposition(vec![class(raiders, 0, 1, 2), class(raiders, 1, 2, 1), class(idle, 0, 2, 1)]),
+            TableRows::NavalTaskForceComposition(vec![class(raiders, 0, 1, 2), class(raiders, 1, 2, 1), class(idle, 0, 2, 1), class(late, 0, 2, 1)]),
             TableRows::NavalRepairCountries(vec![NavalRepairCountryRow { country: 701, max_factories_for_repair: 0, max_allowed_dockyards_to_repair: 5, num_used_dockyards: 1 }]),
         ]
     });
@@ -114,20 +116,21 @@ fn a_fleet_window_lists_each_task_force_once_under_its_fleet_with_its_mission_en
     assert_eq!(
         rows,
         [
-            ("4 Ships", format!("1 / 5 {}", navy::DOCKYARDS)),
+            ("5 Ships", format!("1 / 5 {}", navy::DOCKYARDS)),
             (navy::TASK_FORCE, navy::SHIPS.to_owned()),
             ("Zed Home Fleet", String::new()),
             ("1st Zed Flotilla", "3".to_owned()),
             (navy::SPLITS, String::new()),
-            (navy::UNASSIGNED, String::new()),
+            (navy::UNASSIGNED, "2".to_owned()),
             ("2nd Zed Flotilla", "1".to_owned()),
+            ("3rd Zed Flotilla", "1".to_owned()),
         ],
         "each task force has one row under its fleet, another only for orders that are set, and a fleet of one task force does not repeat its ships"
     );
     assert_eq!(facts.rows[3].cells, ["Zed Raids", "Zed Boldly", "Plenty"], "its mission, engagement rule and repair priority, in the game's words");
     assert_eq!(facts.rows[6].cells, ["Zed Waits", "Zed Shyly", ""], "a setting the game has no words for is blank, never its raw key");
     assert_eq!(mixed(&facts.rows[3]), [("Zed Cutter", 2), ("Zed Lugger", 1)]);
-    assert_eq!(mixed(&facts.rows[0]), [("Zed Cutter", 2), ("Zed Lugger", 2)], "the country's ships by class add up its task forces");
+    assert_eq!(mixed(&facts.rows[0]), [("Zed Cutter", 2), ("Zed Lugger", 3)], "the country's ships by class add up its task forces");
     assert_eq!(facts.rows[3].mix[1].paint, facts.rows[0].mix[1].paint, "a class keeps one colour through the window");
 }
 
