@@ -155,3 +155,17 @@ test "the parties of a subject keep the reserved country and the largest number"
         assert found.parties is .Some(_)
     }
 }
+
+test "a first party that cannot be read decides nothing when the second one is the reserved country" {
+    let reserved = reserved_world()
+    let made = reserved.made
+    made.world.made.put_32(reserved.other + Relation.SECOND_COUNTRY.offset, 0)
+    made.world.made.put_64(made.status(1, 0) + RelationStatus.SUBJECT_RELATION.offset, reserved.other)
+    let holed = made.world.made.without(reserved.other + Relation.FIRST_COUNTRY.offset, 4)
+    let found = sides_of(holed, made.country(1))?.inputs.zero_subject?
+    assert found.parties == .Some([.None, .Some(0)])
+    provide { exe.sites.Sites.Synthetic(NO_SITES_MISSING) } {
+        assert found.read_refusal() == .Some("slot-0 subject first party unreadable")
+        assert ZeroSubjectInputs.none().read_refusal() == .None
+    }
+}
