@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use content_reader_key_names::characters::ScientistVisibilityTemplate;
 use dashboard_base::catalogue::Catalogue;
@@ -10,6 +10,8 @@ use dashboard_text::triggers::{Eval, Evaluator, Scope, Scopes};
 use replay_data::rows::TableId;
 use replay_frame::frame::DecodedFrame;
 
+use crate::io::Reader;
+
 pub const NO_CONTENT: &str = "the recording holds no content facts to describe effects from";
 
 type Templates = Result<Arc<Vec<ScientistVisibilityTemplate>>, String>;
@@ -18,7 +20,7 @@ pub struct Text {
     pub catalogue: Arc<Catalogue>,
     pub projects: Result<Arc<content_reader_military::special_projects::Catalog>, String>,
     tables: Option<engine_executable::executable_tables::Tables>,
-    templates: Mutex<BTreeMap<String, Templates>>,
+    templates: Mutex<BTreeMap<String, Arc<Vec<ScientistVisibilityTemplate>>>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -40,6 +42,57 @@ impl From<Description> for Described {
             Vec::new()
         });
         Self { runs, withheld: description.refusals }
+    }
+}
+
+#[derive(Default)]
+pub struct Kept(Mutex<Option<Arc<Text>>>);
+
+impl Kept {
+    pub fn text(&self, facts: &dataset::Facts) -> Result<Arc<Text>, String> {
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(text) = kept.as_ref().filter(|text| text.is_current() && text.is_whole()) {
+            return Ok(Arc::clone(text));
+        }
+        let text = of(facts)?;
+        *kept = Some(Arc::clone(&text));
+        Ok(text)
+    }
+}
+
+struct Open {
+    reader: Weak<Reader>,
+    content: u64,
+    kept: Arc<Kept>,
+}
+
+impl Open {
+    fn is(&self, reader: &Arc<Reader>) -> bool {
+        self.reader.as_ptr() == Arc::as_ptr(reader) && self.content == reader.content_generation()
+    }
+}
+
+#[derive(Default)]
+pub struct Texts(Vec<Open>);
+
+impl Texts {
+    pub fn keep<'a>(&mut self, open: impl Iterator<Item = &'a Arc<Reader>> + Clone) {
+        self.0.retain(|held| open.clone().any(|reader| held.is(reader)));
+    }
+
+    pub fn rebind(&mut self, old: &Arc<Reader>, new: &Arc<Reader>) {
+        for held in self.0.iter_mut().filter(|held| held.is(old) && held.content == new.content_generation()) {
+            held.reader = Arc::downgrade(new);
+        }
+    }
+
+    pub fn of(&mut self, reader: &Arc<Reader>) -> Arc<Kept> {
+        if let Some(held) = self.0.iter().find(|held| held.is(reader)) {
+            return Arc::clone(&held.kept);
+        }
+        let kept = Arc::default();
+        self.0.push(Open { reader: Arc::downgrade(reader), content: reader.content_generation(), kept: Arc::clone(&kept) });
+        kept
     }
 }
 
@@ -94,6 +147,14 @@ pub fn scoped<T>(text: &Text, run: impl FnOnce() -> T) -> T {
 }
 
 impl Text {
+    fn is_current(&self) -> bool {
+        self.catalogue.content.layers.admit_generation().is_ok()
+    }
+
+    fn is_whole(&self) -> bool {
+        scoped(self, || self.projects.is_ok() && self.catalogue.scripted_content().is_ok())
+    }
+
     fn described(&self, frame: &DecodedFrame, slot: u32, source: &str, describe: impl FnOnce(&Context<'_, '_>) -> Description) -> Described {
         let catalogue = &self.catalogue;
         let made = engine_executable::executable_tables::scope(self.tables, || -> Result<Description, String> {
@@ -162,16 +223,14 @@ impl Text {
 
     fn templates(&self, path: &str) -> Templates {
         let mut held = self.templates.lock().unwrap_or_else(PoisonError::into_inner);
-        held.entry(path.to_owned())
-            .or_insert_with(|| {
-                self.catalogue
-                    .content
-                    .layers
-                    .read(path)
-                    .map_err(|why| format!("Scientist visibility: {path}: {why}"))
-                    .and_then(|bytes| content_reader_key_names::characters::parse_scientist_visibility_templates(&bytes).map(Arc::new).map_err(|why| format!("Scientist visibility: {path}: {why}")))
-            })
-            .clone()
+        if let Some(read) = held.get(path) {
+            return Ok(Arc::clone(read));
+        }
+        let failed = |why: std::io::Error| format!("Scientist visibility: {path}: {why}");
+        let bytes = self.catalogue.content.layers.read(path).map_err(failed)?;
+        let read = Arc::new(content_reader_key_names::characters::parse_scientist_visibility_templates(&bytes).map_err(failed)?);
+        held.insert(path.to_owned(), Arc::clone(&read));
+        Ok(read)
     }
 
     pub fn visible(&self, world: &DecodedFrame, slot: u32, character: u32, path: &str, line: u32) -> Result<bool, String> {

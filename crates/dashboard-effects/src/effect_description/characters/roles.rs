@@ -513,10 +513,8 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
         };
         let token = String::from_utf8_lossy(token).to_ascii_lowercase();
         let catalogue = self
-            .character_content()?
-            .catalogue
-            .as_ref()
-            .map_err(Clone::clone)?;
+            .sources()?
+            .characters()?;
         let roles = catalogue.leader_roles(&token)?;
         if !catalogue.template_has_unconditional_startup(&token) {
             return Err(format!(
@@ -798,10 +796,8 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
             replay_data::rows::Recorded::NotRecorded
         ) {
             let catalogue = self
-                .character_content()?
-                .catalogue
-                .as_ref()
-                .map_err(Clone::clone)?;
+                .sources()?
+                .characters()?;
             let idea_token = std::str::from_utf8(&advisor.idea)
                 .map_err(|_| "advisor idea token is not UTF-8")?;
             let built = crate::identity::built_template_in(&character, self.character_lexical().ok());
@@ -1036,10 +1032,8 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
             let token = std::str::from_utf8(self.char_token_text(token)?)
                 .map_err(|_| "faction template token is not UTF-8")?;
             let bound = self
-                .character_content()?
-                .factions
-                .as_ref()
-                .map_err(Clone::clone)?
+                .sources()?
+                .faction_templates()?
                 .get(token)?
                 .ok_or_else(|| format!("faction template {token} is absent from recorded content"))?
                 .clone();

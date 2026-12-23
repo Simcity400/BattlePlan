@@ -29,7 +29,7 @@ const NO_NAME: &str = "The recording holds no name for this country.";
 
 pub const BETWEEN: OptionSpec = OptionSpec {
     name: "between",
-    label: "With Chosen Countries, Show",
+    label: "Chosen Countries Show",
     kind: OptionKind::Choice {
         choices: &[("touching", "Their Casualties With Anyone"), ("between", "Only Casualties Between Them")],
         default: "touching",

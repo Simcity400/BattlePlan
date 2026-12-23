@@ -520,10 +520,10 @@ pub(super) fn prewarm(
                 {
                     let (walked, fast): (Vec<_>, Vec<_>) = asks.into_iter().partition(|(inst, _)| recorder_forms::decl::written_of(inst.name()).is_some_and(|d| d.walked));
                     if !fast.is_empty() && !cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                        let _ = live.deliver(&fast, &wanted);
+                        let _ = live.deliver_ahead(&fast, &wanted);
                     }
                     if !walked.is_empty() && !cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                        let _ = live.deliver(&walked, &wanted);
+                        let _ = live.deliver_ahead(&walked, &wanted);
                     }
                     completed = !cancel.load(std::sync::atomic::Ordering::Relaxed);
                 }

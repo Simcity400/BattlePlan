@@ -721,9 +721,9 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
     map_settings(&ctx, kit, shown, acts);
     crate::chrome::failed_saves_over(&ctx, kit, shown.app, acts);
     let dt = if frame.look.hovered != look.hovered { 0.0 } else { ctx.input(|i| i.stable_dt) };
-    let duration = std::time::Duration::from_millis(u64::from(c.side_glow_ms)).as_secs_f32();
-    let rate = if kit.reduced || duration <= 0.0 { 1.0 } else { dt / duration };
-    if look.step_glow(&glowing, rate) {
+    let motion = &kit.tokens.motion;
+    let rates = [motion.hover, motion.hover_out].map(|motion| if kit.reduced || motion.duration_ms == 0 { 1.0 } else { dt / motion.seconds() });
+    if look.step_glow(&glowing, rates) {
         ctx.request_repaint();
     }
     frame.look = look;
@@ -1101,7 +1101,7 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
                 let span = app_ref.campaigns().shown().and_then(|(recording, _)| {
                     let first = recording.branches.iter().map(|branch| branch.extent.first).min()?;
                     let last = recording.branches.iter().map(|branch| branch.extent.last).max()?;
-                    Some(format!("{} to {}", widget_core::date::format_date_time(first), widget_core::date::format_date_time(last)))
+                    Some(format!("{} \u{2013} {}", widget_core::date::format_day(first), widget_core::date::format_day(last)))
                 });
                 let head = crate::chrome::DetailsHead { flag: chip.and_then(|chip| chip.flag.clone()), name: chip.map_or("", |chip| chip.title.as_str()), span };
                 let kit = kit.compact();

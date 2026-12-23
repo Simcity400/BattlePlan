@@ -52,7 +52,6 @@ pub fn draw(out: &mut Out<TimelineTarget>, key: Key, marks: &[Mark], cx: &Ctx<'_
 
 fn paint(out: &mut Out<TimelineTarget>, at: Key, m: &Mark, cx: &Ctx<'_>) {
     match m {
-        Mark::Band(rect) => widget_core::paint::band(out, at, *rect, cx.styles.timeline.hover_band, cx),
         Mark::Rect { rect, radius, ink } => out.b.rect(at, *rect, &RectStyle::fill(*ink).radius(*radius)),
         Mark::Outline { rect, radius, ink } => out.b.rect(at, *rect, &widget_core::paint::outline_in(cx, *ink, *radius)),
         Mark::Hatch { rect, radius } => out.b.hatch(at, *rect, &hatch(cx, *radius)),
@@ -124,7 +123,10 @@ pub fn marks(model: &TimelineModel, l: &TimelineLayout, _state: &TimelineState, 
         let lane = p.key.as_str();
         let y = geo.rows_top + p.top - l.scroll;
         out.b.set_clip(lanes_clip);
-        out.moving(Moving { key: k("head", lane), x: 0.0, y: p.top, offset: geo.rows_top - l.scroll, glide: false, axis: None, opacity: 1.0 });
+        let slot = out.moving(Moving { key: k("head", lane), x: 0.0, y: p.top, offset: geo.rows_top - l.scroll, glide: false, axis: None, opacity: 1.0 });
+        if let Some(rect) = p.lit {
+            widget_core::paint::hover_band(out, k("lit", lane), (k("head", lane), slot), rect, cx.styles.timeline.hover_band, cx);
+        }
         let head = k("head group", lane);
         out.group(head, p.head_stamp, |out| draw(out, head.child("marks"), &p.head, cx));
         if p.kind == Kind::Heading {

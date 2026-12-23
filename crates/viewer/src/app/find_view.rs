@@ -66,6 +66,8 @@ pub(crate) struct FindState {
     pub refused: BTreeMap<String, usize>,
     pub window_refused: BTreeMap<String, usize>,
     pending: Option<Target>,
+    reading: bool,
+    pub opening: bool,
     battle: Option<Battle>,
     pending_battle: Option<Battle>,
     focused: Option<u32>,
@@ -79,6 +81,14 @@ impl FindState {
 
     pub fn results(&self) -> Vec<String> {
         self.results.iter().map(|(_, text, _)| text.clone()).collect()
+    }
+
+    pub fn reading(&self) -> bool {
+        self.open && (self.reading || self.opening)
+    }
+
+    pub fn going(&self) -> bool {
+        self.pending.is_some() || self.pending_battle.is_some()
     }
 
     pub fn names(&self) -> Vec<String> {
@@ -97,6 +107,7 @@ impl FindState {
             self.close();
         } else {
             self.open = true;
+            self.opening = true;
             self.field.open(now);
             self.searched = None;
             self.results.clear();
@@ -334,6 +345,7 @@ impl Viewer {
         }
         let head = head_rows::head(live_of(&self.playhead_map));
         let Some(ours) = self.shown_vision().ok().map(|vision| vision.ours()) else {
+            self.picker.find.reading = self.playhead_map.as_ref().is_none_or(|side| side.on_screen().is_none());
             return;
         };
         let drawn = live_of(&self.playhead_map).and_then(|side| side.products().labels.as_ref());
@@ -342,6 +354,7 @@ impl Viewer {
             let (key, labels) = key_of(frame, ours, drawn);
             (held != Some(key)).then(|| (key, build(document, frame, ours, labels.as_deref().map_err(|why| *why))))
         });
+        let missing = read.is_none();
         if let Some(Some((key, built))) = read {
             let find = &mut self.picker.find;
             if let Err(why) = &built {
@@ -350,7 +363,11 @@ impl Viewer {
             find.index = Some((key, built));
             find.generation += 1;
         }
-        self.picker.find.search();
+        let playing = self.playing;
+        let find = &mut self.picker.find;
+        let index = find.index.as_ref();
+        find.reading = if playing { index.is_none() } else { missing || index.is_some_and(|(key, _)| key.labels == Err(LABELS_LOADING)) };
+        find.search();
     }
 
     fn battle_centre(&mut self, document: &Document, camera_x: f32) -> Option<[f32; 2]> {

@@ -31,7 +31,7 @@ pub(crate) mod ship_details;
 pub(crate) mod variant_workers;
 use engine_native_memory::memory::LiveMemory;
 pub(crate) use presentation::{
-    FinalInputsDispatch, PresentationDispatch, PresentationFanIn, PresentationInputs,
+    ClosedInputs, FinalInputsDispatch, PresentationDispatch, PresentationFanIn, PresentationInputs,
 };
 use serde::Serialize;
 use ship_details::ShipDetailsDispatch;

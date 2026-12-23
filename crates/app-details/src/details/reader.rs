@@ -51,15 +51,6 @@ pub fn busy(title: &str, hour: i32) -> Tooltip {
     Tooltip::new(title, Some(hour), vec![TipRow::new("", TipValue::Pending)], NOWHERE)
 }
 
-pub(super) fn unread(label: &str, why: &str) -> TipRow {
-    crate::missing::met(label, why, None);
-    TipRow::new(label, TipValue::NotRecorded)
-}
-
-pub(super) fn refused(label: &str, _name: &str) -> TipRow {
-    TipRow::new(label, TipValue::NotApplicable)
-}
-
 pub(super) fn heading(label: &str) -> TipRow {
     TipRow::new(label, TipValue::Text(String::new())).strong()
 }
@@ -205,6 +196,7 @@ pub struct Job {
     pub subject: String,
     pub hour: i32,
     pub handle: Option<Arc<Handle>>,
+    pub owner: Option<Arc<super::game_text::Kept>>,
 }
 
 struct Held {
@@ -239,7 +231,7 @@ impl Readers {
             self.next += 1;
             let (handle, links) = self.held.remove(&window.id).map_or((None, Vec::new()), |held| (held.handle, held.links));
             self.held.insert(window.id, Held { hour: window.hour, ticket: self.next, waiting: true, handle: handle.clone(), links });
-            jobs.push(Job { id: window.id, ticket: self.next, endpoint: window.endpoint.clone(), subject: window.subject.clone(), hour: window.hour, handle });
+            jobs.push(Job { id: window.id, ticket: self.next, endpoint: window.endpoint.clone(), subject: window.subject.clone(), hour: window.hour, handle, owner: None });
         }
         jobs
     }
@@ -256,6 +248,10 @@ impl Readers {
 
     pub fn link(&self, id: DetailId, row: usize) -> Option<&super::projects::Link> {
         self.held.get(&id)?.links.iter().find(|(at, _)| *at == row).map(|(_, link)| link)
+    }
+
+    pub fn opening(&self) -> bool {
+        self.held.values().any(|held| held.waiting && held.handle.is_none())
     }
 
     pub fn unfinished(&self) -> impl Iterator<Item = &'static str> + '_ {
@@ -277,7 +273,7 @@ pub fn run(job: &Job, branch: impl FnOnce() -> Result<Arc<Live>, String>) -> Ran
     };
     match handle {
         Ok(handle) if super::projects::kind(&job.endpoint).is_some() => {
-            let (facts, links) = super::projects::read(&handle, &job.endpoint, &job.subject, job.hour);
+            let (facts, links) = super::projects::read(&handle, job.owner.as_deref(), &job.endpoint, &job.subject, job.hour);
             (Some(handle), facts, links)
         }
         Ok(handle) => {

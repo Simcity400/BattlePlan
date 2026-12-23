@@ -335,7 +335,7 @@ impl Renderer<'_, '_, '_> {
         let resources = self
             .context
             .content
-            .resources
+            .resources()
             .ok_or_else(|| self.content_gap("resources"))?;
         self.withheld("resources", resource)?;
         let mut matched = resources

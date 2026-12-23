@@ -1641,7 +1641,7 @@ impl SpritePass {
             uploads.reset();
             let before = uploads.written_bytes();
             self.upload_changed(device, queue, &uploads, batch, size, ui_scale, keeps, current);
-            self.note_waiting(arena);
+            self.note_waiting(arena, uploads.waiting_draw());
             uploads.flush(queue);
             self.written += uploads.written_bytes() - before;
             let order = &self.scratch.order;
@@ -2248,7 +2248,10 @@ impl SpritePass {
                         }
                     }
                 }
-                Err(_) if self.take_waiting() => self.waited = true,
+                Err(_) if self.take_waiting() => {
+                    self.waited = true;
+                    arena.draw_waited(|| gui_refusal(native));
+                }
                 Err(reason) => {
                     if self.logged.insert(reason.clone()) {
                         eprintln!("{reason}");
@@ -2683,11 +2686,11 @@ impl SpritePass {
         prepared
     }
 
-    fn note_waiting(&mut self, arena: &shader_pipeline::gpu::Arena) {
+    fn note_waiting(&mut self, arena: &shader_pipeline::gpu::Arena, name: Option<String>) {
         if !self.waited {
             return;
         }
-        arena.request_frame();
+        arena.draw_waited(|| name.unwrap_or_else(|| "a part of the map's interface".to_owned()));
         let reason = if shader_pipeline::gpu::builds_under_way() == 0 {
             "a GUI draw waited for a pipeline no build was making"
         } else {

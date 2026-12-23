@@ -22,6 +22,7 @@ struct Inner {
     current: usize,
     frame: u64,
     needs_frame: bool,
+    waiting_draw: Option<String>,
     recent: Vec<Recent>,
     last: [Option<Recent>; super::CONSTANT_BINDINGS],
     vertices: Vec<Recent>,
@@ -72,6 +73,18 @@ impl Arena {
 
     pub fn request_frame(&self) {
         self.inner.borrow_mut().needs_frame = true;
+    }
+
+    pub fn draw_waited(&self, name: impl FnOnce() -> String) {
+        self.request_frame();
+        if self.inner.borrow().waiting_draw.is_none() {
+            let name = name();
+            self.inner.borrow_mut().waiting_draw = Some(name);
+        }
+    }
+
+    pub fn waiting_draw(&self) -> Option<String> {
+        self.inner.borrow().waiting_draw.clone()
     }
 
     pub fn needs_frame(&self) -> bool {
@@ -134,7 +147,7 @@ impl Arena {
         }
         inner.current = 0;
         inner.frame += 1;
-        inner.needs_frame = false;
+        (inner.needs_frame, inner.waiting_draw) = (false, None);
         inner.recent.clear();
         inner.last.fill(None);
         inner.vertices.clear();

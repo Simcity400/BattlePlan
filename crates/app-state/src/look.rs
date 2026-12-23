@@ -90,6 +90,8 @@ pub fn parse_colour(text: &str) -> Result<Colour, String> {
     }
 }
 
+const RETIRED_COLOUR: &str = "table-hover";
+
 pub fn role_named(name: &str) -> Option<ColourRole> {
     ColourRole::ALL.into_iter().find(|role| role.name() == name)
 }
@@ -250,7 +252,7 @@ pub fn inputs(half: &ThemeHalf, mode: Mode) -> Result<(ThemeInputs, Overrides), 
     let input = |key: &str, text: &str| Srgb8::from_hex(text.trim()).map_err(|_| format!("its {key} is “{text}”, which isn’t a #rrggbb colour"));
     let inputs = ThemeInputs { mode, canvas: input("background", &half.canvas)?, accent: input("accent", &half.accent)?, glow: input("glow", &half.glow)?, contrast: f32::from(half.contrast) };
     let mut overrides = Overrides::default();
-    for (name, text) in &half.colours {
+    for (name, text) in half.colours.iter().filter(|(name, _)| *name != RETIRED_COLOUR) {
         let role = role_named(name).ok_or_else(|| format!("it names “{name}”, which isn’t a colour BattlePlan draws"))?;
         overrides.colours.push((role, parse_colour(text).map_err(|why| format!("its {name}: {why}"))?));
     }

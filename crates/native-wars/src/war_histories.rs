@@ -330,7 +330,7 @@ fn project_wars(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32
         b.trailing(hours);
     }
     if wars.is_empty() && !fought {
-        b.empty(Text::new("No matching wars for this country").expect("a fixed label"));
+        b.empty(Text::new("No Matching Wars").expect("a fixed label"));
     } else if wars.is_empty() {
         empty(&mut b, dark, gaps.is_empty());
     }

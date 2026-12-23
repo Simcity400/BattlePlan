@@ -1,104 +1,70 @@
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::io;
+use std::mem::{Discriminant, discriminant};
 use std::sync::Arc;
 
+use dataset::fold::Seed;
 use dataset::level::{Held, Population, RECORDED};
 use dataset::stream::{Dark, Decoder};
-use dataset::{Facts, Instance, Registration};
+use dataset::{Facts, Instance, Registration, fold};
 use recording::{At, Cell, ColumnId, Field, Generation, Line, Moves, Reader, Refusal, RunId, Standing, Stood, TableId};
 use replay_columnar::manifest::Status;
+use replay_columnar::store::Store;
 use replay_data::rows::TableId as RecordedTable;
 
-use crate::back::{NOT_ASSEMBLED, Work, apply_move_cell, ask_tables, fill, refused, store, took};
+use crate::back::{NOT_ASSEMBLED, Took, Work, apply_move_cell, ask_tables, fill, refused, store, took};
 use crate::drive::{Driver, Folding, GAP};
 use crate::windows::Timeline;
 
 const CHUNK_HOURS: i32 = 2048;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum PieceKind {
-    Gap,
-    Read(RunId, Vec<u8>),
-}
-
 struct Piece {
     first: i32,
     last: i32,
-    kind: PieceKind,
+    run: Option<RunId>,
+    kinds: Vec<Option<Discriminant<Standing>>>,
 }
 
-fn standing_tag(stood: &Stood) -> Option<u8> {
-    match stood {
-        Stood::Gap(_) => None,
-        Stood::NotHeld { .. } => Some(1),
-        Stood::Held { standing, .. } => Some(match standing {
-            Standing::Complete => 2,
-            Standing::Truncated { .. } => 3,
-            Standing::NotRecorded(_) => 4,
-            Standing::Unavailable(_) => 5,
-            Standing::Withheld(_) => 6,
-        }),
-    }
-}
-
-fn standing_run(stood: &Stood) -> Option<RunId> {
+fn run_of(stood: &Stood) -> Option<RunId> {
     match stood {
         Stood::Held { run, .. } | Stood::NotHeld { run } => Some(*run),
         Stood::Gap(_) => None,
     }
 }
 
-fn readable_tag(tag: u8) -> bool {
-    tag == 2 || tag == 3
+fn kind_of(stood: &Stood) -> Option<Discriminant<Standing>> {
+    match stood {
+        Stood::Held { standing, .. } => Some(discriminant(standing)),
+        Stood::NotHeld { .. } | Stood::Gap(_) => None,
+    }
 }
 
-fn intersect_standings(standings: &[recording::Standings]) -> Vec<Piece> {
-    if standings.is_empty() {
-        return Vec::new();
-    }
+fn readable(stood: &Stood) -> bool {
+    matches!(stood, Stood::Held { standing: Standing::Complete | Standing::Truncated { .. }, .. })
+}
+
+fn pieces_of(standings: &[recording::Standings], over_a_period: bool) -> Vec<Piece> {
     let mut at = vec![0usize; standings.len()];
     let mut out: Vec<Piece> = Vec::new();
     loop {
-        let mut first = i32::MIN;
-        let mut last = i32::MAX;
-        let mut run_id: Option<RunId> = None;
-        let mut is_gap = false;
-        let mut tags = Vec::with_capacity(standings.len());
-        for (i, s) in standings.iter().enumerate() {
-            let Some(run) = s.runs.get(at[i]) else {
-                return out;
-            };
-            first = first.max(run.first);
-            last = last.min(run.last);
-            match standing_tag(&run.stood) {
-                None => is_gap = true,
-                Some(tag) => {
-                    tags.push(tag);
-                    if run_id.is_none() {
-                        run_id = standing_run(&run.stood);
-                    }
-                }
-            }
+        let mut held = Vec::with_capacity(standings.len());
+        for (table, &at) in standings.iter().zip(&at) {
+            let Some(run) = table.runs.get(at) else { return out };
+            held.push(run);
         }
+        let Some(first) = held.iter().map(|run| run.first).max() else { return out };
+        let Some(last) = held.iter().map(|run| run.last).min() else { return out };
         if first <= last {
-            let kind = if is_gap {
-                PieceKind::Gap
-            } else {
-                PieceKind::Read(run_id.unwrap_or(RunId(0)), tags)
-            };
-            if let Some(prev) = out.last_mut()
-                && prev.last.checked_add(1) == Some(first)
-                && prev.kind == kind
-            {
-                prev.last = last;
-            } else {
-                out.push(Piece { first, last, kind });
+            let run = held.iter().map(|run| run_of(&run.stood)).collect::<Option<Vec<_>>>().and_then(|runs| runs.first().copied());
+            let kinds = if over_a_period && run.is_some() { held.iter().map(|run| kind_of(&run.stood)).collect() } else { Vec::new() };
+            match out.last_mut() {
+                Some(before) if before.last.checked_add(1) == Some(first) && before.run == run && before.kinds == kinds => before.last = last,
+                _ => out.push(Piece { first, last, run, kinds }),
             }
         }
-        for (i, s) in standings.iter().enumerate() {
-            if s.runs[at[i]].last == last {
-                at[i] += 1;
-            }
+        for (at, run) in at.iter_mut().zip(&held) {
+            *at += usize::from(run.last == last);
         }
     }
 }
@@ -134,7 +100,144 @@ fn drain_series(fold: &mut Folding, decoder: &mut Decoder, population: &mut Popu
     Ok(population.hour(hour, &records))
 }
 
-#[expect(clippy::too_many_arguments, reason = "chunk evaluation requires reader, line, generation, dataset, facts, bounds, warmup and cancellation token")]
+type Tables = Vec<(RecordedTable, Vec<usize>, bool)>;
+
+fn looks_back(registration: Registration, instance: &Instance, fold: &Folding) -> Result<(i32, bool), Refusal> {
+    match (fold.reach(), registration.seed()) {
+        (Some(reach), _) => Ok((i32::try_from(reach).unwrap_or(i32::MAX), true)),
+        (None, Seed::Hour) => Ok((0, false)),
+        (None, Seed::HourBefore) => Ok((1, false)),
+        (None, _) => Err(refused(NOT_ASSEMBLED, format!("{instance} is made of earlier hours and does not say how many"))),
+    }
+}
+
+fn series_tables(registration: Registration, fold: &Folding, facts: &Facts) -> Tables {
+    let chosen = match fold {
+        Folding::Chain(fold) => fold.series_inputs(),
+        _ => None,
+    };
+    let Some(chosen) = chosen else {
+        return Driver::new_serial(&[registration], facts).tables().to_vec();
+    };
+    let mut tables: Tables = Vec::with_capacity(chosen.len());
+    for input in chosen.iter().map(|&at| &registration.inputs()[at]) {
+        let columns = input.columns.iter().map(|name| fold::column(input.table, name));
+        match tables.iter_mut().find(|(table, ..)| *table == input.table) {
+            Some((_, held, keyed)) => {
+                held.extend(columns);
+                *keyed |= input.keyed;
+            }
+            None => tables.push((input.table, columns.collect(), input.keyed)),
+        }
+    }
+    for (_, columns, _) in &mut tables {
+        columns.sort_unstable();
+        columns.dedup();
+    }
+    tables
+}
+
+struct Event {
+    hour: i32,
+    table: usize,
+    column: Option<usize>,
+    key: u128,
+    cell: Cell<'static>,
+}
+
+struct Load<'r> {
+    hour: i32,
+    table: usize,
+    took: Took<'r>,
+}
+
+fn load(store: &mut Store, (table, columns, _): &(RecordedTable, Vec<usize>, bool), took: &Took<'_>, placed: &mut HashMap<u128, u32>, first: bool) -> io::Result<()> {
+    let index = table.index();
+    for (_, slot) in placed.drain() {
+        store.table(index)?.delete(slot)?;
+    }
+    let mut work = Work::default();
+    fill(store, index, columns, took, &mut Vec::new(), first, &mut work)?;
+    if let Some(state) = store.table_state(index) {
+        placed.extend(state.live().ones().filter_map(|slot| Some((state.key(slot)?, slot))));
+    }
+    Ok(())
+}
+
+fn apply(store: &mut Store, index: usize, event: &Event, placed: &mut HashMap<u128, u32>) -> io::Result<()> {
+    match event.column {
+        None if matches!(event.cell, Cell::Absent) => {
+            if let Some(slot) = placed.remove(&event.key) {
+                store.table(index)?.delete(slot)?;
+            }
+        }
+        None => {
+            if let Entry::Vacant(place) = placed.entry(event.key) {
+                place.insert(store.table(index)?.insert(event.key)?);
+            }
+        }
+        Some(column) => {
+            if let Some(&slot) = placed.get(&event.key) {
+                let kind = store.kinds(index)[column];
+                apply_move_cell(store, index, column, kind, slot, &event.cell)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+struct Following<'a> {
+    tables: &'a Tables,
+    store: Store,
+    driver: Driver,
+    fold: Folding,
+    decoder: Decoder,
+    population: Population,
+    bytes: Vec<u8>,
+    emit_first: i32,
+    initial: Option<BTreeMap<u64, Held>>,
+    deltas: Vec<(i32, Vec<(u64, Held)>)>,
+}
+
+impl Following<'_> {
+    fn wake(&self, after: i32, through: i32) -> Option<i32> {
+        let own = self.fold.next_wake().filter(|&wake| wake != i32::MIN && wake > after && wake <= through);
+        own.into_iter().chain(self.driver.next_identity(after, through)).min()
+    }
+
+    fn begin(&mut self, hour: i32) -> io::Result<()> {
+        self.store.begin_hour(hour, &[])?;
+        for (table, ..) in self.tables {
+            if let Some(status) = self.store.table_state(table.index()).map(|state| state.status()).filter(|status| matches!(status, Status::Complete | Status::Truncated { .. })) {
+                self.store.status(table.index(), status, false, None, false)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn fold(&mut self, hour: i32, first: bool) -> Result<(), Refusal> {
+        if self.initial.is_none() && hour > self.emit_first && !first {
+            self.initial = Some(self.population.state.clone());
+        }
+        self.store.settle();
+        self.driver.hour(hour, first, &self.store, &mut [&mut self.fold]).map_err(assembled)?;
+        let changes = drain_series(&mut self.fold, &mut self.decoder, &mut self.population, &mut self.bytes, hour, first).map_err(|why| refused(NOT_ASSEMBLED, why))?;
+        if hour >= self.emit_first {
+            if self.initial.is_none() {
+                self.initial = Some(self.population.state.clone());
+            } else if !changes.is_empty() {
+                self.deltas.push((hour, changes));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn assembled(err: io::Error) -> Refusal {
+    refused(NOT_ASSEMBLED, format!("series window could not assemble: {err}"))
+}
+
+#[expect(clippy::too_many_arguments, reason = "chunk evaluation requires reader, line, generation, dataset, facts, bounds and cancellation token")]
 fn run_chunk(
     reader: &Reader,
     line: &Line,
@@ -142,55 +245,33 @@ fn run_chunk(
     registration: Registration,
     instance: &Instance,
     facts: &Facts,
-    seed_first: i32,
+    first: i32,
     emit_first: i32,
     last: i32,
-    tags: &[u8],
+    (tables, standings): (&Tables, &[recording::Standings]),
     expected: u64,
 ) -> Result<Option<ChunkOut>, Refusal> {
     if generation.load() != expected {
         return Ok(None);
     }
-    let first = seed_first;
     let at = |hour: i32| At { revision: reader.revision(), line: line.id, hour };
-    let mut driver = Driver::new_serial(&[registration], facts);
+    let driver = Driver::new_serial(&[registration], facts);
     let mut fold = Folding::open(registration, instance, facts);
     fold.set_series_only();
-    let tables: Vec<(RecordedTable, Vec<usize>, bool)> = driver.tables().to_vec();
-    let assembled = |err: io::Error| refused(NOT_ASSEMBLED, format!("series window could not assemble: {err}"));
-
-    let mut local_store = store().map_err(assembled)?;
-    local_store.begin_run(first);
-    for table in driver.keyed() {
-        local_store.index(table.index());
-    }
-    let mut slots: Vec<Vec<u32>> = vec![Vec::new(); tables.len()];
-    let mut work = Work::default();
-
-    let mut move_specs: Vec<(usize, Option<usize>)> = Vec::new();
     let mut batch = reader.batch(generation);
     batch.follow(recording::Follow::Own);
-    let first_asks = ask_tables(&mut batch, &at(first), &tables);
-    let mut move_slots = Vec::new();
-    if last > first {
-        let first_at = at(first);
-        let last_at = at(last);
-        for (t_idx, (table, cols, _)) in tables.iter().enumerate() {
-            let tag = registration
-                .inputs()
-                .iter()
-                .position(|inp| inp.table == *table)
-                .and_then(|pos| tags.get(pos).copied())
-                .unwrap_or(2);
-            if !readable_tag(tag) {
+    let (mut asked, mut moving) = (Vec::new(), Vec::new());
+    for (table, (spec, standings)) in tables.iter().zip(standings).enumerate() {
+        let runs = &standings.runs[standings.runs.partition_point(|run| run.last < first)..];
+        for run in runs.iter().take_while(|run| run.first <= last) {
+            let (from, through) = (run.first.max(first), run.last.min(last));
+            asked.push((from, table, ask_tables(&mut batch, &at(from), std::slice::from_ref(spec))));
+            if from == through || !readable(&run.stood) {
                 continue;
             }
-            let tid = TableId::from(*table);
-            move_slots.push(batch.moves(&first_at, &last_at, ColumnId { table: tid, field: Field::Alive }));
-            move_specs.push((t_idx, None));
-            for &col in cols {
-                move_slots.push(batch.moves(&first_at, &last_at, ColumnId { table: tid, field: Field::Value(col as u16) }));
-                move_specs.push((t_idx, Some(col)));
+            for column in std::iter::once(None).chain(spec.1.iter().copied().map(Some)) {
+                let field = column.map_or(Field::Alive, |column| Field::Value(column as u16));
+                moving.push((table, column, batch.moves(&at(from), &at(through), ColumnId { table: TableId::from(spec.0), field })));
             }
         }
     }
@@ -198,304 +279,63 @@ fn run_chunk(
     if generation.load() != expected {
         return Ok(None);
     }
-    let first_read = took(&mut answers, first_asks)?;
-    local_store.begin_hour(first, &[]).map_err(assembled)?;
-    for (t_idx, ((table, declared, _), read)) in tables.iter().zip(&first_read).enumerate() {
-        fill(&mut local_store, table.index(), declared, read, &mut slots[t_idx], true, &mut work).map_err(assembled)?;
+    let mut loads: Vec<Load<'_>> = Vec::with_capacity(asked.len());
+    for (hour, table, asks) in asked {
+        loads.extend(took(&mut answers, asks)?.into_iter().map(|took| Load { hour, table, took }));
     }
-    local_store.settle();
-    driver.hour(first, true, &mut local_store, &mut [&mut fold]).map_err(assembled)?;
-    local_store.clear_run_first();
-
-    let mut decoder = Decoder::default();
-    let mut population = Population::default();
-    let mut bytes = Vec::new();
-    let _ = drain_series(&mut fold, &mut decoder, &mut population, &mut bytes, first, true)
-        .map_err(|why| refused(NOT_ASSEMBLED, why))?;
-    let mut initial = (first >= emit_first).then(|| population.state.clone());
-    let mut deltas: Vec<(i32, Vec<(u64, Held)>)> = Vec::new();
-
-    if last <= first {
-        return Ok(Some(ChunkOut::Data {
-            first: emit_first,
-            initial: initial.unwrap_or_else(|| population.state.clone()),
-            deltas,
-        }));
-    }
-
-    let mut move_events: Vec<(i32, usize, Option<usize>, u128, Cell<'static>)> = Vec::new();
-    let mut is_whole = vec![false; tables.len()];
-    for ((t_idx, col), slot) in move_specs.into_iter().zip(move_slots) {
-        if is_whole[t_idx] {
-            let _ = answers.take(slot);
-            continue;
-        }
+    loads.sort_by_key(|load| load.hour);
+    let mut events: Vec<Event> = Vec::new();
+    for (table, column, slot) in moving {
         match answers.take(slot)? {
-            Moves::Set(set) => {
-                for (hour, key, cell) in set {
-                    if hour > first && hour <= last {
-                        move_events.push((hour, t_idx, col, key, cell));
-                    }
-                }
-            }
-            Moves::Whole(_) => {
-                is_whole[t_idx] = true;
-            }
+            Moves::Set(set) => events.extend(set.into_iter().map(|(hour, key, cell)| Event { hour, table, column, key, cell })),
+            Moves::Whole(why) => return Err(refused(NOT_ASSEMBLED, format!("{instance}: {:?} between hours {first} and {last} is not told change by change: {why:?}", tables[table].0))),
         }
     }
+    events.sort_unstable_by_key(|event| (event.hour, event.table, event.column.is_some(), event.key));
 
-    let whole_indices: Vec<usize> = (0..tables.len()).filter(|&i| is_whole[i]).collect();
-    if !whole_indices.is_empty() {
-        move_events.retain(|e| !is_whole[e.1]);
-        move_events.sort_unstable_by_key(|&(hour, t_idx, col, key, _)| (hour, t_idx, col.is_some(), key));
-        let mut key_to_slot: Vec<HashMap<u128, u32>> = tables
-            .iter()
-            .enumerate()
-            .map(|(t_idx, (table, ..))| {
-                let mut map = HashMap::new();
-                if !is_whole[t_idx]
-                    && let Some(state) = local_store.table_state(table.index())
-                {
-                    for slot in state.live().ones() {
-                        if let Some(key) = state.key(slot) {
-                            map.insert(key, slot);
-                        }
-                    }
-                }
-                map
-            })
-            .collect();
-        let whole_spec: Vec<(RecordedTable, Vec<usize>, bool)> = whole_indices.iter().map(|&i| tables[i].clone()).collect();
-        const FALLBACK_CHUNK: i32 = 32;
-        let mut cur = first + 1;
-        let mut mv_idx = 0usize;
-        while cur <= last {
+    let mut store = store().map_err(assembled)?;
+    store.begin_run(first);
+    for table in driver.keyed() {
+        store.index(table.index());
+    }
+    let mut placed: Vec<HashMap<u128, u32>> = tables.iter().map(|_| HashMap::new()).collect();
+    let mut following = Following { tables, store, driver, fold, decoder: Decoder::default(), population: Population::default(), bytes: Vec::new(), emit_first, initial: None, deltas: Vec::new() };
+    following.store.begin_hour(first, &[]).map_err(assembled)?;
+    let mut loads = loads.into_iter().peekable();
+    while let Some(next) = loads.next_if(|load| load.hour == first) {
+        load(&mut following.store, &tables[next.table], &next.took, &mut placed[next.table], true).map_err(assembled)?;
+    }
+    following.fold(first, true)?;
+    following.store.clear_run_first();
+
+    let mut events = events.iter().peekable();
+    let mut before = first;
+    loop {
+        let next = events.peek().map(|event| event.hour).into_iter().chain(loads.peek().map(|load| load.hour)).min();
+        let until = next.map_or(last, |hour| hour - 1);
+        while let Some(wake) = following.wake(before, until) {
             if generation.load() != expected {
                 return Ok(None);
             }
-            let end = (cur + FALLBACK_CHUNK - 1).min(last);
-            let mut batch = reader.batch(generation);
-            batch.follow(recording::Follow::Own);
-            let asks: Vec<_> = (cur..=end).map(|h| (h, ask_tables(&mut batch, &at(h), &whole_spec))).collect();
-            let mut answers = batch.run(None);
-            for (h, table_asks) in asks {
-                let read = took(&mut answers, table_asks)?;
-                local_store.begin_hour(h, &[]).map_err(assembled)?;
-                for (t_idx, (table, ..)) in tables.iter().enumerate() {
-                    if !is_whole[t_idx]
-                        && let Some(st) = local_store.table_state(table.index())
-                    {
-                        let status = st.status();
-                        if matches!(status, Status::Complete | Status::Truncated { .. }) {
-                            local_store.status(table.index(), status, false, None, false).map_err(assembled)?;
-                        }
-                    }
-                }
-                while mv_idx < move_events.len() && move_events[mv_idx].0 == h {
-                    let (_, t_idx, col, key, ref cell) = move_events[mv_idx];
-                    let tidx = tables[t_idx].0.index();
-                    match col {
-                        None => {
-                            if matches!(cell, Cell::Absent) {
-                                if let Some(slot) = key_to_slot[t_idx].remove(&key) {
-                                    local_store.table(tidx).map_err(assembled)?.delete(slot).map_err(assembled)?;
-                                }
-                            } else if let std::collections::hash_map::Entry::Vacant(e) = key_to_slot[t_idx].entry(key) {
-                                let slot = local_store.table(tidx).map_err(assembled)?.insert(key).map_err(assembled)?;
-                                e.insert(slot);
-                            }
-                        }
-                        Some(col_id) => {
-                            if let Some(&slot) = key_to_slot[t_idx].get(&key) {
-                                let kind = local_store.kinds(tidx)[col_id];
-                                apply_move_cell(&mut local_store, tidx, col_id, kind, slot, cell).map_err(assembled)?;
-                            }
-                        }
-                    }
-                    mv_idx += 1;
-                }
-                for (&t_idx, rd) in whole_indices.iter().zip(&read) {
-                    let (table, declared, _) = &tables[t_idx];
-                    fill(&mut local_store, table.index(), declared, rd, &mut slots[t_idx], false, &mut work).map_err(assembled)?;
-                }
-                local_store.settle();
-                driver.hour(h, false, &mut local_store, &mut [&mut fold]).map_err(assembled)?;
-                let changes = drain_series(&mut fold, &mut decoder, &mut population, &mut bytes, h, false)
-                    .map_err(|why| refused(NOT_ASSEMBLED, why))?;
-                if h >= emit_first {
-                    if initial.is_none() {
-                        initial = Some(population.state.clone());
-                        if h > emit_first && !changes.is_empty() {
-                            deltas.push((h, changes));
-                        }
-                    } else if !changes.is_empty() {
-                        deltas.push((h, changes));
-                    }
-                }
-            }
-            cur = end + 1;
+            following.begin(wake).map_err(assembled)?;
+            following.fold(wake, false)?;
+            before = wake;
         }
-        return Ok(Some(ChunkOut::Data {
-            first: emit_first,
-            initial: initial.unwrap_or_else(|| population.state.clone()),
-            deltas,
-        }));
-    }
-
-    let mut key_to_slot: Vec<HashMap<u128, u32>> = tables
-        .iter()
-        .map(|(table, ..)| {
-            let mut map = HashMap::new();
-            if let Some(state) = local_store.table_state(table.index()) {
-                for slot in state.live().ones() {
-                    if let Some(key) = state.key(slot) {
-                        map.insert(key, slot);
-                    }
-                }
-            }
-            map
-        })
-        .collect();
-
-    move_events.sort_unstable_by_key(|&(hour, t_idx, col, key, _)| (hour, t_idx, col.is_some(), key));
-
-    let mut idx = 0;
-    let mut last_hour = first;
-    let step_wakes = |limit: i32,
-                      last_hour: &mut i32,
-                      local_store: &mut replay_columnar::store::Store,
-                      driver: &mut Driver,
-                      fold: &mut Folding,
-                      decoder: &mut Decoder,
-                      population: &mut Population,
-                      bytes: &mut Vec<u8>,
-                      initial: &mut Option<BTreeMap<u64, Held>>,
-                      deltas: &mut Vec<(i32, Vec<(u64, Held)>)>|
-     -> Result<bool, Refusal> {
-        loop {
-            if generation.load() != expected {
-                return Ok(false);
-            }
-            let Some(wake) = fold.next_wake() else { break };
-            if wake == i32::MIN || wake <= *last_hour || wake > limit || wake > last {
-                break;
-            }
-            local_store.begin_hour(wake, &[]).map_err(assembled)?;
-            for (table, ..) in &tables {
-                if let Some(st) = local_store.table_state(table.index()) {
-                    let status = st.status();
-                    if matches!(status, Status::Complete | Status::Truncated { .. }) {
-                        local_store.status(table.index(), status, false, None, false).map_err(assembled)?;
-                    }
-                }
-            }
-            if initial.is_none() && wake > emit_first {
-                *initial = Some(population.state.clone());
-            }
-            local_store.settle();
-            driver.hour(wake, false, local_store, &mut [fold]).map_err(assembled)?;
-            let changes = drain_series(fold, decoder, population, bytes, wake, false)
-                .map_err(|why| refused(NOT_ASSEMBLED, why))?;
-            if wake >= emit_first {
-                if initial.is_none() {
-                    *initial = Some(population.state.clone());
-                } else if !changes.is_empty() {
-                    deltas.push((wake, changes));
-                }
-            }
-            *last_hour = wake;
-        }
-        Ok(true)
-    };
-    while idx < move_events.len() {
+        let Some(hour) = next else { break };
         if generation.load() != expected {
             return Ok(None);
         }
-        let hour = move_events[idx].0;
-        if hour > i32::MIN
-            && !step_wakes(
-                hour - 1,
-                &mut last_hour,
-                &mut local_store,
-                &mut driver,
-                &mut fold,
-                &mut decoder,
-                &mut population,
-                &mut bytes,
-                &mut initial,
-                &mut deltas,
-            )?
-        {
-            return Ok(None);
+        following.begin(hour).map_err(assembled)?;
+        while let Some(next) = loads.next_if(|load| load.hour == hour) {
+            load(&mut following.store, &tables[next.table], &next.took, &mut placed[next.table], false).map_err(assembled)?;
         }
-        local_store.begin_hour(hour, &[]).map_err(assembled)?;
-        for (table, ..) in &tables {
-            if let Some(st) = local_store.table_state(table.index()) {
-                let status = st.status();
-                if matches!(status, Status::Complete | Status::Truncated { .. }) {
-                    local_store.status(table.index(), status, false, None, false).map_err(assembled)?;
-                }
-            }
+        while let Some(event) = events.next_if(|event| event.hour == hour) {
+            apply(&mut following.store, tables[event.table].0.index(), event, &mut placed[event.table]).map_err(assembled)?;
         }
-        while idx < move_events.len() && move_events[idx].0 == hour {
-            let (_, t_idx, col, key, ref cell) = move_events[idx];
-            let tidx = tables[t_idx].0.index();
-            match col {
-                None => {
-                    if matches!(cell, Cell::Absent) {
-                        if let Some(slot) = key_to_slot[t_idx].remove(&key) {
-                            local_store.table(tidx).map_err(assembled)?.delete(slot).map_err(assembled)?;
-                        }
-                    } else if let std::collections::hash_map::Entry::Vacant(e) = key_to_slot[t_idx].entry(key) {
-                        let slot = local_store.table(tidx).map_err(assembled)?.insert(key).map_err(assembled)?;
-                        e.insert(slot);
-                    }
-                }
-                Some(col_id) => {
-                    if let Some(&slot) = key_to_slot[t_idx].get(&key) {
-                        let kind = local_store.kinds(tidx)[col_id];
-                        apply_move_cell(&mut local_store, tidx, col_id, kind, slot, cell).map_err(assembled)?;
-                    }
-                }
-            }
-            idx += 1;
-        }
-        if initial.is_none() && hour > emit_first {
-            initial = Some(population.state.clone());
-        }
-        local_store.settle();
-        driver.hour(hour, false, &mut local_store, &mut [&mut fold]).map_err(assembled)?;
-        let changes = drain_series(&mut fold, &mut decoder, &mut population, &mut bytes, hour, false)
-            .map_err(|why| refused(NOT_ASSEMBLED, why))?;
-        if hour >= emit_first {
-            if initial.is_none() {
-                initial = Some(population.state.clone());
-            } else if !changes.is_empty() {
-                deltas.push((hour, changes));
-            }
-        }
-        last_hour = hour;
+        following.fold(hour, false)?;
+        before = hour;
     }
-    if !step_wakes(
-        last,
-        &mut last_hour,
-        &mut local_store,
-        &mut driver,
-        &mut fold,
-        &mut decoder,
-        &mut population,
-        &mut bytes,
-        &mut initial,
-        &mut deltas,
-    )? {
-        return Ok(None);
-    }
-
-    Ok(Some(ChunkOut::Data {
-        first: emit_first,
-        initial: initial.unwrap_or_else(|| population.state.clone()),
-        deltas,
-    }))
+    Ok(Some(ChunkOut::Data { first: emit_first, initial: following.initial.unwrap_or(following.population.state), deltas: following.deltas }))
 }
 
 #[expect(clippy::too_many_arguments, reason = "live series windowing takes reader, line, generation, dataset, facts, hour bounds and expected generation")]
@@ -510,31 +350,17 @@ pub fn timeline(
     through: i32,
     expected: u64,
 ) -> Result<Option<Vec<(i32, Vec<(u64, Held)>)>>, Refusal> {
-    timeline_with_warmup(reader, line, generation, registration, instance, facts, from, through, 0, expected)
-}
-
-#[expect(clippy::too_many_arguments, reason = "live series windowing with warmup takes reader, line, generation, dataset, facts, hour bounds, warmup hours and expected generation")]
-pub fn timeline_with_warmup(
-    reader: &Reader,
-    line: &Line,
-    generation: &Generation,
-    registration: Registration,
-    instance: &Instance,
-    facts: &Facts,
-    from: i32,
-    through: i32,
-    warmup: i32,
-    expected: u64,
-) -> Result<Option<Vec<(i32, Vec<(u64, Held)>)>>, Refusal> {
     if from > through {
         return Ok(Some(Vec::new()));
     }
     let head = line.stretches.first().map_or(from, |s| s.first);
-    let scan_from = if warmup > 0 { from.saturating_sub(warmup).max(head) } else { from };
-    let inputs = registration.inputs();
+    let fold = Folding::open(registration, instance, facts);
+    let (look_back, over_a_period) = looks_back(registration, instance, &fold)?;
+    let scan_from = if look_back > 0 { from.saturating_sub(look_back).max(head) } else { from };
+    let tables = series_tables(registration, &fold, facts);
     let standings: Vec<recording::Standings> = {
         let mut batch = reader.batch(generation);
-        let slots: Vec<_> = inputs.iter().map(|inp| batch.standings(line, TableId::from(inp.table), scan_from..=through)).collect();
+        let slots: Vec<_> = tables.iter().map(|&(table, ..)| batch.standings(line, TableId::from(table), scan_from..=through)).collect();
         let mut answers = batch.run(None);
         let mut out = Vec::with_capacity(slots.len());
         for slot in slots {
@@ -545,41 +371,25 @@ pub fn timeline_with_warmup(
     if generation.load() != expected {
         return Ok(None);
     }
-    let pieces = intersect_standings(&standings);
-    let mut tasks: Vec<(i32, i32, i32, Option<Vec<u8>>)> = Vec::new();
-    for piece in pieces {
-        if piece.last < from {
+    let threads = i32::try_from(job_priority::usable_processors()).unwrap_or(i32::MAX).max(1);
+    let hours = CHUNK_HOURS.max((through - scan_from) / threads.saturating_mul(2));
+    let mut tasks: Vec<(i32, i32, i32, bool)> = Vec::new();
+    for piece in pieces_of(&standings, over_a_period).into_iter().filter(|piece| piece.last >= from) {
+        let mut next = piece.first.max(from);
+        if piece.run.is_none() {
+            tasks.push((next, next, piece.last, false));
             continue;
         }
-        let p_emit_first = piece.first.max(from);
-        match piece.kind {
-            PieceKind::Gap => tasks.push((p_emit_first, p_emit_first, piece.last, None)),
-            PieceKind::Read(_, tags) => {
-                let mut cur = p_emit_first;
-                while cur <= piece.last {
-                    let end = (cur + CHUNK_HOURS - 1).min(piece.last);
-                    let seed = if warmup > 0 { cur.saturating_sub(warmup).max(piece.first) } else { cur };
-                    tasks.push((seed, cur, end, Some(tags.clone())));
-                    cur = end + 1;
-                }
-            }
+        while next <= piece.last {
+            let end = next.saturating_add(hours - 1).min(piece.last);
+            tasks.push((next.saturating_sub(look_back).max(piece.first), next, end, true));
+            next = end + 1;
         }
     }
 
-    let results: Vec<Result<Option<ChunkOut>, Refusal>> = if tasks.len() > 1 {
-        reader.spread(tasks, |(seed, emit_first, last, tags)| match tags {
-            None => Ok(Some(ChunkOut::Gap(emit_first))),
-            Some(tags) => run_chunk(reader, line, generation, registration, instance, facts, seed, emit_first, last, &tags, expected),
-        })
-    } else {
-        tasks
-            .into_iter()
-            .map(|(seed, emit_first, last, tags)| match tags {
-                None => Ok(Some(ChunkOut::Gap(emit_first))),
-                Some(tags) => run_chunk(reader, line, generation, registration, instance, facts, seed, emit_first, last, &tags, expected),
-            })
-            .collect()
-    };
+    let results: Vec<Result<Option<ChunkOut>, Refusal>> = reader.spread(tasks, |(seed, emit_first, last, read)| {
+        if read { run_chunk(reader, line, generation, registration, instance, facts, seed, emit_first, last, (&tables, &standings), expected) } else { Ok(Some(ChunkOut::Gap(emit_first))) }
+    });
 
     let mut out = Timeline::default();
     for res in results {

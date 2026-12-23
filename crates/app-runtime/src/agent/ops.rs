@@ -28,6 +28,7 @@ pub trait Frames {
         true
     }
     fn set_drawing(&mut self, _on: bool) {}
+    fn hold_clock(&mut self, _on: bool) {}
     fn draw_once(&mut self) -> Result<(), String> {
         self.turn(0.0, Vec::new(), Vec::new())
     }
@@ -481,6 +482,10 @@ impl Operator<'_> {
     }
 
     pub(super) fn pictured(&self) -> (bool, Vec<Value>) {
+        self.pictured_since(None)
+    }
+
+    fn pictured_since(&self, asked: Option<i32>) -> (bool, Vec<Value>) {
         let shell = self.frames.view();
         if shell.app.page() == Location::Simulator {
             let waiting: Vec<Value> = shell.simulator_waits().into_iter().map(|reason| json!({ "widget": 0, "title": "Simulator", "reason": reason })).collect();
@@ -491,7 +496,8 @@ impl Operator<'_> {
         }
         let Some(sample) = crate::measure::playhead(shell) else { return (false, Vec::new()) };
         let hour = sample.hour();
-        let census = crate::measure::census(shell, |shown| shown == hour);
+        let caught_up = |shown: i32| shown == hour || (sample.playing && asked.is_some_and(|asked| (asked..=hour).contains(&shown)));
+        let census = crate::measure::census(shell, caught_up);
         let waiting: Vec<Value> = census
             .widgets
             .iter()
@@ -512,6 +518,9 @@ impl Operator<'_> {
             pictured = false;
             waiting.push(json!({ "widget": 0, "title": "Analytics", "reason": app_details::native::ANALYTICS_UPDATING }));
         }
+        let windows = shell.windows_awaited(self.frames.window());
+        pictured &= windows.is_empty();
+        waiting.extend(windows.into_iter().map(|reason| json!({ "widget": 0, "title": "Window", "reason": reason })));
         (pictured, waiting)
     }
 
@@ -531,7 +540,7 @@ impl Operator<'_> {
         }
         let timeout = request.number("timeout").unwrap_or(10.0);
         let deadline = Instant::now() + Duration::from_secs_f64(timeout);
-        self.without_drawing(|this| loop {
+        self.clock_held(|this| loop {
             let shown = this.frames.view().map.mode_shown();
             let ready = this.frames.view().map.report_ready();
             if shown.as_deref() == Some(token) && ready {
@@ -548,7 +557,7 @@ impl Operator<'_> {
     fn loaded_map_report(&mut self, request: &Request) -> Result<Value, Failure> {
         let timeout = request.number("timeout").unwrap_or(10.0);
         let deadline = Instant::now() + Duration::from_secs_f64(timeout);
-        self.without_drawing(|this| loop {
+        self.clock_held(|this| loop {
             let report = this.map_report();
             if report["loaded"] == true || Instant::now() >= deadline {
                 return Ok(report);
@@ -592,6 +601,13 @@ impl Operator<'_> {
         out
     }
 
+    fn clock_held<T>(&mut self, body: impl FnOnce(&mut Self) -> T) -> T {
+        self.frames.hold_clock(true);
+        let out = self.without_drawing(body);
+        self.frames.hold_clock(false);
+        out
+    }
+
     fn draw_once(&mut self) -> Result<(), Failure> {
         if self.cancel.load(Ordering::Acquire) {
             return Err(super::cancelled());
@@ -622,29 +638,41 @@ impl Operator<'_> {
         let default_timeout = if self.frames.view().analytics_updating() { 60.0 } else { 10.0 };
         let timeout = Duration::from_secs_f64(request.number("timeout").unwrap_or(default_timeout));
         let deadline = Instant::now() + timeout;
-        self.without_drawing(|this| {
+        self.clock_held(|this| {
             this.turn(0.0, Vec::new(), Vec::new())?;
+            let asked = this.frames.view().app.sample().map(|sample| sample.hour());
+            let mut ready_before = false;
             loop {
-                let (pictured, waiting) = this.pictured();
+                let (pictured, waiting) = this.pictured_since(asked);
                 let shell = this.frames.view();
                 let scrolling = shell.any_scrolling();
                 let expanding = shell.app.page() == Location::Analytics && shell.chrome.expansion().is_some_and(|frame| {
                     shell.app.expanded() != Some(frame.placement) || frame.grow < 1.0 || frame.others > 0.0
                 });
-                let moving = scrolling || expanding;
-                if pictured && !moving {
+                let gliding = shell.map_settling();
+                let opening = shell.chrome.moving();
+                let moving = scrolling || expanding || opening || gliding.is_some();
+                let ready = pictured && !moving;
+                if ready && (ready_before || !this.window_open()) {
                     return Ok(Settled { settled: true, pictured: true, waiting: Vec::new() });
                 }
-                if !pictured && !scrolling && let Some(why) = this.map_closed() {
+                ready_before = ready;
+                if !pictured && !moving && let Some(why) = this.map_closed() {
                     return Ok(Settled { settled: true, pictured: false, waiting: vec![json!({ "widget": 0, "title": "Map", "reason": why })] });
                 }
-                if Instant::now() >= deadline {
+                if !ready && Instant::now() >= deadline {
                     let mut waiting = waiting;
                     if scrolling {
                         waiting.push(json!({ "widget": 0, "title": "Scroll", "reason": "Scrolling is still settling." }));
                     }
                     if expanding {
                         waiting.push(json!({ "widget": 0, "title": "Analytics", "reason": "The widget is still expanding or restoring." }));
+                    }
+                    if opening {
+                        waiting.push(json!({ "widget": 0, "title": "BattlePlan", "reason": "A menu or bar is still opening or closing." }));
+                    }
+                    if let Some(why) = gliding {
+                        waiting.push(json!({ "widget": 0, "title": "Map", "reason": why }));
                     }
                     return Ok(Settled { settled: true, pictured: false, waiting });
                 }
@@ -654,6 +682,10 @@ impl Operator<'_> {
                 }
             }
         })
+    }
+
+    fn window_open(&self) -> bool {
+        !self.frames.view().app.details().windows().is_empty()
     }
 
     pub(super) fn breathe(&self) {
@@ -796,7 +828,7 @@ impl Operator<'_> {
         }
         if file.asked && file.path.is_none() {
             context.memory_mut(|memory| *memory = before);
-            self.run_for(0.2)?;
+            self.clock_held(|this| this.run_for(0.2))?;
             return Err(Failure::usage("ui.needsFile", "That opens a file window, which an agent can't use.").hint("Give the file or folder with `app click TARGET --file PATH`."));
         }
         if let Some(path) = file.path.filter(|_| !file.asked) {
@@ -812,12 +844,16 @@ impl Operator<'_> {
         loop {
             let shell = self.frames.view();
             let Some(file) = shell.agent_file.as_ref().filter(|file| file.asked) else { return Ok(()) };
-            let Some(path) = file.path.clone().filter(|_| file.refused.is_none()) else { return Ok(()) };
+            let working = file.job && matches!(shell.app.files().state(), Files::Busy { .. });
+            if file.answers_due == 0 && !working && (file.path.is_none() || file.refused.is_some()) {
+                return Ok(());
+            }
+            let path = file.path.clone().unwrap_or_default();
             let slot = shell.app.campaigns().holding(&path).and_then(|role| shell.app.campaigns().slot(role));
             let refused = shell.app.notices().about(&app_state::notice::About::Fact(app_state::app::FOLDER_REFUSED.into())).map(|notice| notice.text.clone());
             let chosen = file.folder.is_none_or(|folder| folder.get(shell.app.settings().value()) == Some(&path));
             let ended = match (shell.app.files().state(), slot.map(app_state::session::Slot::state)) {
-                _ if !file.taken => None,
+                _ if file.answers_due > 0 => None,
                 (Files::Busy { .. }, _) if file.job => None,
                 (Files::Failed { why, .. }, _) if file.job => Some(Err(why.clone())),
                 (_, Some(Campaign::Opening { .. })) => None,
@@ -1426,10 +1462,7 @@ impl Operator<'_> {
                     out.insert("framed".into(), json!(text));
                 }
                 if moving {
-                    self.turn(0.0, Vec::new(), Vec::new())?;
-                    for _ in 0..30 {
-                        self.turn(1.0 / 60.0, Vec::new(), Vec::new())?;
-                    }
+                    self.frames.shell().map_changed();
                 }
                 let settled = if moving || mode.is_some() {
                     self.settle(request)?
@@ -1451,16 +1484,19 @@ impl Operator<'_> {
                 self.reach(&target)?;
                 self.turn(0.0, Vec::new(), vec![egui::Event::PointerMoved(target.at)])?;
                 let frames = (HOVER_SECONDS * 20.0) as usize;
-                for _ in 0..frames {
-                    self.turn(0.05, Vec::new(), Vec::new())?;
-                    if !self.tooltip().is_null() {
-                        break;
+                self.clock_held(|this| {
+                    for _ in 0..frames {
+                        this.turn(0.05, Vec::new(), Vec::new())?;
+                        if !this.tooltip().is_null() {
+                            break;
+                        }
                     }
-                }
+                    Ok(())
+                })?;
                 out.insert("target".into(), target.said);
                 let tooltip = self.tooltip();
                 let on_map = tooltip.is_null() && map_on_page(self.frames.view()) && self.frames.view().central.contains(target.at);
-                out.insert("tooltip".into(), if on_map { self.map_card(request)? } else { tooltip });
+                out.insert("tooltip".into(), if on_map { self.clock_held(|this| this.map_card(request))? } else { tooltip });
             }
             "app click" => {
                 self.steady(request)?;
@@ -1478,7 +1514,9 @@ impl Operator<'_> {
                 self.by_hand(request, |this| {
                     this.holding(held, |this| {
                         let clicked = (0..clicks).try_for_each(|_| {
+                            this.frames.shell().draw_map_next();
                             this.turn(0.0, Vec::new(), vec![egui::Event::PointerMoved(at), press(at, button, held, true)])?;
+                            this.frames.shell().draw_map_next();
                             this.turn(0.0, Vec::new(), vec![press(at, button, held, false)])
                         });
                         if clicked.is_err() {
@@ -1510,8 +1548,7 @@ impl Operator<'_> {
             }
             "app type" => {
                 self.hands_off()?;
-                let shell = self.frames.view();
-                if !shell.app.input().typing() && !(shell.map.typing() && matches!(shell.app.input().focus(), app_state::input::Surface::Map(_))) {
+                if !self.frames.view().typing() {
                     return Err(Failure::usage("ui.notFocused", "No text field has the focus, so nothing was typed.").hint("`app click` a field first."));
                 }
                 self.turn(0.0, Vec::new(), vec![egui::Event::Text(request.str("text").unwrap_or_default().to_owned())])?;
@@ -1591,25 +1628,31 @@ impl Operator<'_> {
             return Ok(json!({ "met": true, "waitedSeconds": started.elapsed().as_secs_f64() }));
         }
         let deadline = Instant::now() + Duration::from_secs_f64(timeout);
-        self.without_drawing(|this| loop {
+        let pictured = request.flag("pictured");
+        let mut asked = None;
+        let mut met_before = false;
+        let wait = |this: &mut Self| loop {
+            asked = asked.or_else(|| this.frames.view().app.sample().map(|sample| sample.hour()));
             let met = match (request.str("shown"), request.str("gone"), request.flag("pictured")) {
                 (Some(name), _, _) => this.listing().iter().any(|node| node.visible && node.name == name),
                 (_, Some(name), _) => !this.listing().iter().any(|node| node.name == name),
-                (_, _, true) => this.pictured().0,
+                (_, _, true) => this.pictured_since(asked).0,
                 _ => return Err(Failure::internal("`app wait` was asked for nothing")),
             };
-            if met {
+            if met && (!pictured || met_before || !this.window_open()) {
                 return Ok(json!({ "met": true, "waitedSeconds": started.elapsed().as_secs_f64() }));
             }
-            if request.flag("pictured") && let Some(why) = this.map_closed() {
+            met_before = met;
+            if !met && pictured && let Some(why) = this.map_closed() {
                 return Err(Failure::usage("map.notOpen", why).hint("`app show analytics` leaves the map; `app state --fields map` says what it is."));
             }
-            if Instant::now() >= deadline {
+            if !met && Instant::now() >= deadline {
                 return Err(Failure::timeout(format!("The condition wasn't met within {timeout} seconds.")).details(json!({ "waiting": this.pictured().1 })));
             }
             this.turn(1.0 / 60.0, vec![AppEvent::Tick(0.0)], Vec::new())?;
             this.breathe();
-        })
+        };
+        if pictured { self.clock_held(wait) } else { self.without_drawing(wait) }
     }
 }
 

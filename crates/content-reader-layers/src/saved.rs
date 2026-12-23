@@ -13,12 +13,23 @@ const RECORDED: &str = "recorded";
 const INSTALLED: &str = "installed-";
 const NONE: &str = "none";
 
+pub(crate) type InUse = Arc<Lock>;
+
+#[derive(Debug)]
+pub(crate) struct Lock(File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct SavedIn {
     recorded: PathBuf,
     installed: PathBuf,
     outdated: Vec<PathBuf>,
-    in_use: Option<Arc<File>>,
+    in_use: Option<InUse>,
 }
 
 pub(crate) struct InstalledFiles {
@@ -37,7 +48,7 @@ impl SavedIn {
         let name = files.map_or_else(|| NONE.to_owned(), |files| format!("{}-{}", tag(files.digest), game.as_deref().unwrap_or(NONE)));
         let installed = stack.join(format!("{INSTALLED}{name}"));
         let lock = lock_of(&installed).ok()?;
-        let in_use = match lock.try_lock_shared() {
+        let in_use = match lock.0.try_lock_shared() {
             Ok(()) => Some(Arc::new(lock)),
             Err(TryLockError::Error(error)) if means_no_locks(&error) => None,
             Err(_) => return None,
@@ -63,7 +74,7 @@ impl SavedIn {
         if key.of_recording { self.recorded_entry(namespace, &name) } else { self.entry(namespace, &name) }
     }
 
-    pub(crate) fn in_use(&self) -> Option<Arc<File>> {
+    pub(crate) fn in_use(&self) -> Option<InUse> {
         self.in_use.clone()
     }
 
@@ -75,12 +86,12 @@ impl SavedIn {
     }
 }
 
-fn lock_of(state: &Path) -> io::Result<File> {
+fn lock_of(state: &Path) -> io::Result<Lock> {
     let stack = state.parent().expect("a state lies in its stack");
     let locks = stack.with_file_name(LOCKS);
     fs::create_dir_all(&locks)?;
     let slot = blake3::hash(format!("{}/{}", named(stack), named(state)).as_bytes()).to_hex();
-    OpenOptions::new().create(true).truncate(false).write(true).open(locks.join(&slot[..3]))
+    OpenOptions::new().create(true).truncate(false).write(true).open(locks.join(&slot[..3])).map(Lock)
 }
 
 fn means_no_locks(error: &io::Error) -> bool {
@@ -99,7 +110,7 @@ fn remove_unused(state: &Path) {
         return;
     }
     let Ok(lock) = lock_of(state) else { return };
-    if lock.try_lock().is_err() {
+    if lock.0.try_lock().is_err() {
         return;
     }
     for namespace in folders(state) {

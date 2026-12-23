@@ -558,8 +558,7 @@ fn window_state(
     eframe::egui_wgpu::RenderState,
     crate::renderer_host::WindowSurface,
 )> {
-    let (state, surface) = crate::host::driver::map_device(Some(window)).map_err(io::Error::other)?;
-    let surface = surface.ok_or_else(|| io::Error::other("The map’s window gave no surface"))?;
+    let (state, surface) = crate::host::driver::map_device(window).map_err(io::Error::other)?;
     crate::renderer_host::bind(&state);
     Ok((state, crate::renderer_host::WindowSurface::new(surface)))
 }
@@ -676,6 +675,7 @@ pub(crate) fn measure(
     }
     let scene = viewer.scene.as_mut().unwrap();
     scene.settle_builds(schedule.complete_models);
+    scene.settle_growth(schedule.complete_models);
     scene.settle_poses(schedule.complete_models);
     viewer.playing = !schedule.paused;
     viewer.speed = schedule.paced.unwrap_or(1440.0);
@@ -696,7 +696,6 @@ pub(crate) fn measure(
         frames: 1,
         index: 0,
         paced: schedule.paced.is_some(),
-        video: None,
     });
     let ctx = egui::Context::default();
     ctx.set_theme(egui::Theme::Dark);

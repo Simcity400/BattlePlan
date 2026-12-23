@@ -31,7 +31,8 @@ use content_art::{
 };
 use dashboard_text::metadata::link_slot;
 use content_reader_layers::content::ResolvedContent;
-use dashboard_effects::effect_description::{Content, Context, MioText, mio_text};
+use dashboard_effects::ScriptedEffects as _;
+use dashboard_effects::effect_description::{Context, MioText, mio_text};
 use content_reader_parser::parser::Item;
 use dashboard_text::organisation_quote;
 use dashboard_text::scripted_text::{EventScopes, ScriptedContent, ScriptedText};
@@ -820,12 +821,16 @@ impl<'a> Loc<'a> {
             Ok(scripted) => scripted,
             Err(why) => return vec![Err(why.clone())],
         };
+        let effects = match scripted.content().effects() {
+            Ok(effects) => effects,
+            Err(why) => return vec![Err(why)],
+        };
         let context = Context::new(
             scripted,
             self.localisation,
             0,
             "industrial organisation window",
-            Content::default(),
+            effects.view(None),
         );
         mio_text(text, &context, &self.scopes)
     }

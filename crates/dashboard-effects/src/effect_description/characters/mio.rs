@@ -37,10 +37,8 @@ impl Renderer<'_, '_, '_> {
             let organisation = std::str::from_utf8(organisation)
                 .map_err(|_| "industrial organisation template is not UTF-8")?;
             let catalogue = self
-                .character_content()?
-                .mio_traits
-                .as_ref()
-                .map_err(Clone::clone)?;
+                .sources()?
+                .mio_traits()?;
             if let Some(trait_) = catalogue.trait_definition(organisation, token)? {
                 let owner = if row.owner == 0 {
                     0

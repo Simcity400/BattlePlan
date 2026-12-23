@@ -364,7 +364,7 @@ fn capture(options: Options) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let exe = tables.identity().clone();
     let version = tables.version.clone().map_err(|e| e.to_string())?;
-    let base = crate::game_sites::module_base(&process, pid)?;
+    let base = process.image_base()?;
     crate::game_sites::locate(&process.path, base)?
         .layouts()
         .map_err(|withheld| format!("the ship-name witness is withheld: {withheld}"))?;

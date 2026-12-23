@@ -1299,118 +1299,112 @@ impl PreparedOverlay {
         } = &mut *views;
         label_view.set_cleaning(cleaning);
         let owner_profile = viewer_gpu::profiling::FrameOwners::new();
-        let (counters, other) = std::thread::scope(|scope| {
-            let counters_handle = scope.spawn(job_priority::carry(|| {
-                let _span = viewer_gpu::profiling::span("d_counters");
-                owner_profile.measure("counters", || {
-                    icons.draw_branched(&inputs, time, owner_profile, naval, pings, bases, land_combats)
-                })
-            }));
-            let other = owner_profile.measure("other", || {
-                    let portrait_textures = |name: &[u8]| assets.operative_portrait_texture(name);
-                    let gui = GuiAssets {
-                        gui: &assets.gui,
-                        guis: windows.guis(),
-                        localisation,
-                        flags: flags.as_ref().map(|source| GuiFlags {
-                            source,
-                            small: &assets.flags,
-                            large: &assets.large_flags,
-                        }),
-                        physical_viewport: Some(logical),
-                        portrait_textures: Some(&portrait_textures),
-                    };
-                    let context = &Context {
-                        resources: &gui,
-                        windows: &windows,
-                        viewport: logical,
-                        time: Some(time),
-                    };
-                    let (_, labels_owner) = owner_profile.measure("labels", || {
-                        let _span = viewer_gpu::profiling::span("d_labels");
-                        labels.draw_scheduled(context, &dirty, pointed_province, label_view);
-                    });
-                    let modes_profile = viewer_gpu::profiling::span("d_modes");
-                    let (raid_quads, raids_owner) = owner_profile.measure("raids", || {
-                        let mut raid_batch = Batch::default();
-                        let mut raid_hits = Vec::new();
-                        let mut raid_report = native_raids.report.clone();
-                        native_raids.draw(
-                            context,
-                            raid_priority,
-                            raid_view,
-                            &mut raid_batch,
-                            &mut raid_hits,
-                            &mut raid_report,
-                            raid_details.as_ref(),
-                            raid_hovered,
-                        );
-                        (raid_batch, raid_hits, raid_report)
-                    });
-                    let (intel_quads, intel_owner) = owner_profile.measure("intel", || {
-                        let mut intel_batch = Batch::default();
-                        let mut intel_hits = Vec::new();
-                        let mut intel_report = native_intel.report.clone();
-                        native_intel.draw(
-                            intel_assets,
-                            context,
-                            raid_priority,
-                            intel_view,
-                            &mut intel_batch,
-                            &mut intel_hits,
-                            &mut intel_report,
-                        );
-                        (intel_batch, intel_hits, intel_report)
-                    });
-                    let ((mut mode_icons, mut refused), resources_owner) =
-                        owner_profile.measure("resources", || {
-                            let mut mode_icons = Batch::default();
-                            let resource_report =
-                                resource_icons.draw(context, resources, &mut mode_icons);
-                            (mode_icons, resource_report.refused)
-                        });
-                    let (_, occupation_owner) = owner_profile.measure("occupation", || {
-                        let occupation_report = occupation_icons.draw(
-                            context,
-                            occupation,
-                            &mut mode_icons,
-                            occupation_hits,
-                        );
-                        for (reason, count) in occupation_report.refused {
-                            *refused.entry(reason).or_default() += count;
-                        }
-                    });
-                    let (_, adjacency_owner) = owner_profile.measure("adjacency", || {
-                        for (reason, count) in &adjacency_icons.report {
-                            *refused.entry(reason.clone()).or_default() += count;
-                        }
-                        adjacency_icons.draw_with_hits(
-                            context,
-                            adjacency_priority,
-                            adjacency_rules,
-                            &mut mode_icons,
-                            &mut refused,
-                            adjacency_hits,
-                        );
-                    });
-                    drop(modes_profile);
-                    (
-                        (
-                            (raid_quads, intel_quads),
-                            (mode_icons, refused),
-                        ),
-                        [
-                            labels_owner,
-                            raids_owner,
-                            intel_owner,
-                            resources_owner,
-                            occupation_owner,
-                            adjacency_owner,
-                        ],
-                    )
+        let counters = {
+            let _span = viewer_gpu::profiling::span("d_counters");
+            owner_profile.measure("counters", || icons.draw_branched(&inputs, time, owner_profile, naval, pings, bases, land_combats))
+        };
+        let other = owner_profile.measure("other", || {
+            let portrait_textures = |name: &[u8]| assets.operative_portrait_texture(name);
+            let gui = GuiAssets {
+                gui: &assets.gui,
+                guis: windows.guis(),
+                localisation,
+                flags: flags.as_ref().map(|source| GuiFlags {
+                    source,
+                    small: &assets.flags,
+                    large: &assets.large_flags,
+                }),
+                physical_viewport: Some(logical),
+                portrait_textures: Some(&portrait_textures),
+            };
+            let context = &Context {
+                resources: &gui,
+                windows: &windows,
+                viewport: logical,
+                time: Some(time),
+            };
+            let (_, labels_owner) = owner_profile.measure("labels", || {
+                let _span = viewer_gpu::profiling::span("d_labels");
+                labels.draw_scheduled(context, &dirty, pointed_province, label_view);
+            });
+            let modes_profile = viewer_gpu::profiling::span("d_modes");
+            let (raid_quads, raids_owner) = owner_profile.measure("raids", || {
+                let mut raid_batch = Batch::default();
+                let mut raid_hits = Vec::new();
+                let mut raid_report = native_raids.report.clone();
+                native_raids.draw(
+                    context,
+                    raid_priority,
+                    raid_view,
+                    &mut raid_batch,
+                    &mut raid_hits,
+                    &mut raid_report,
+                    raid_details.as_ref(),
+                    raid_hovered,
+                );
+                (raid_batch, raid_hits, raid_report)
+            });
+            let (intel_quads, intel_owner) = owner_profile.measure("intel", || {
+                let mut intel_batch = Batch::default();
+                let mut intel_hits = Vec::new();
+                let mut intel_report = native_intel.report.clone();
+                native_intel.draw(
+                    intel_assets,
+                    context,
+                    raid_priority,
+                    intel_view,
+                    &mut intel_batch,
+                    &mut intel_hits,
+                    &mut intel_report,
+                );
+                (intel_batch, intel_hits, intel_report)
+            });
+            let ((mut mode_icons, mut refused), resources_owner) =
+                owner_profile.measure("resources", || {
+                    let mut mode_icons = Batch::default();
+                    let resource_report =
+                        resource_icons.draw(context, resources, &mut mode_icons);
+                    (mode_icons, resource_report.refused)
                 });
-            let counters = counters_handle.join().expect("counters draw panicked");
-            (counters, other)
+            let (_, occupation_owner) = owner_profile.measure("occupation", || {
+                let occupation_report = occupation_icons.draw(
+                    context,
+                    occupation,
+                    &mut mode_icons,
+                    occupation_hits,
+                );
+                for (reason, count) in occupation_report.refused {
+                    *refused.entry(reason).or_default() += count;
+                }
+            });
+            let (_, adjacency_owner) = owner_profile.measure("adjacency", || {
+                for (reason, count) in &adjacency_icons.report {
+                    *refused.entry(reason.clone()).or_default() += count;
+                }
+                adjacency_icons.draw_with_hits(
+                    context,
+                    adjacency_priority,
+                    adjacency_rules,
+                    &mut mode_icons,
+                    &mut refused,
+                    adjacency_hits,
+                );
+            });
+            drop(modes_profile);
+            (
+                (
+                    (raid_quads, intel_quads),
+                    (mode_icons, refused),
+                ),
+                [
+                    labels_owner,
+                    raids_owner,
+                    intel_owner,
+                    resources_owner,
+                    occupation_owner,
+                    adjacency_owner,
+                ],
+            )
         });
         let (counters, counters_owner) = counters;
         let ((other, other_owners), other_owner) = other;
@@ -1651,10 +1645,6 @@ impl Content {
 
     pub fn audio(&self) -> Option<&Arc<viewer_audio::Source>> {
         self.audio.try_get()?.as_ref()
-    }
-
-    pub fn ensure_audio(&self) -> Option<&Arc<viewer_audio::Source>> {
-        self.audio.get().as_ref()
     }
 
     pub(crate) fn deferred_audio_content(

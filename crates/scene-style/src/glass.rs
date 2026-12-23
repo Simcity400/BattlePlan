@@ -109,7 +109,6 @@ pub struct Material {
     pub blur: f32,
     pub saturation: f32,
     pub window: [f32; 2],
-    pub legible: bool,
     pub rim: f32,
     pub grain: f32,
     pub highlight: Colour,

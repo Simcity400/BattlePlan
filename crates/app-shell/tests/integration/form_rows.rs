@@ -187,3 +187,182 @@ fn walkdir(root: &Path) -> Vec<PathBuf> {
     }
     out
 }
+
+#[test]
+fn a_dashboard_answer_stepped_from_another_hour_of_a_finished_recording_is_the_answer_read_afresh_and_no_fold_starts_over_to_make_it() {
+    use dashboard_engine::live::{Ask, Generation};
+    use dataset::Registration;
+
+    let _readers = common::recording_readers();
+    let folder = Folder(std::env::temp_dir().join(format!("bp-stepped-answers-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&folder.0);
+    std::fs::create_dir_all(&folder.0).unwrap();
+    let path = folder.0.join("rich.battleplan");
+    common::rich::recording(&path, b"stepped-answers");
+    let control = OpenControl { cache_root: Some(folder.0.join("cache")), ..OpenControl::default() };
+    let (opened, _) = app_shell::native::Native::open_with(&path, app_shell::native::campaign(&path).unwrap(), &app_state::session::Joins::new(), &control).unwrap();
+    let live = opened.native.live(opened.recording.branches[0].id).unwrap();
+    let (_, first, last) = live.reader().stretches()[0];
+    assert!(last - first >= 8, "the recording's first stretch holds hours {first} to {last}");
+    let ahead = [first + 2, first + 3, first + 4, first + 7, last];
+    let hours: Vec<Hour> = ahead.into_iter().chain([last - 1, first + 3, first + 4, first + 2, last]).collect();
+    let generation = Generation::new(0);
+    let logged = |registration: Registration| registration.inputs().iter().any(|input| replay_data::rows::LOGS.contains(&input.table));
+    let (mut answers, mut started_over) = (0usize, Vec::new());
+    for registration in catalogue::datasets().filter(|registration| !logged(*registration)) {
+        let instance = registration.descriptor().instance(registration.descriptor().defaults());
+        let read = |live: &dashboard_engine::Live, hour: Hour| {
+            live.answer(&[Ask { instance: instance.clone(), at: live.at(hour) }], &generation).remove(0).map(|answer| (answer.state, answer.standing)).map_err(|why| format!("{why:?}"))
+        };
+        for (at, &hour) in hours.iter().enumerate() {
+            let before = live.reader().counts().work.rebuilt;
+            let stepped = read(&live, hour);
+            assert_eq!(stepped, read(&live.apart(), hour), "{instance} at hour {hour}, reached from {:?}: the answer read afresh", at.checked_sub(1).map(|at| hours[at]));
+            answers += usize::from(stepped.is_ok());
+            if at < ahead.len() && live.reader().counts().work.rebuilt > before {
+                started_over.push(format!("{instance} at hour {hour}"));
+            }
+        }
+    }
+    let work = live.reader().counts().work;
+    assert!(answers >= 200 && work.stepped >= 100, "{answers} answers, {} of their folds stepped", work.stepped);
+    assert!(started_over.is_empty(), "a fold already held at an earlier hour started over: {started_over:?}");
+}
+
+fn losses_of_two_countries(path: &Path) -> Vec<Hour> {
+    use replay_data::rows::{CombatLogEquipmentRow, CombatLogStateRow, EquipmentDestructionCause, EquipmentDestructionCoverage, EquipmentDestructionRow, SunkShipsRow, TableId, TableRows, VariantDefinitionRow};
+    use replay_frame::frame::TableView;
+
+    const HOURS: Hour = 30;
+    const COUNTRIES: [u32; 2] = [701, 801];
+    const DESIGN: u64 = (4 << 32) | 0x46;
+    dashboard_base::test_fixtures::fixture_loads_with(path, b"losses-of-two", &[(0..HOURS, 0)], &|hour, frame| {
+        let logged = COUNTRIES.map(|country| CombatLogEquipmentRow { country, group: 1, variant: 4, amount_raw: 100_000 * i64::from(hour + 1), ..Default::default() });
+        let destroyed = COUNTRIES.map(|country| EquipmentDestructionRow { country, cause: EquipmentDestructionCause::Attrition, variant: DESIGN, amount_raw: 100_000, coverage: EquipmentDestructionCoverage::Complete.into(), unavailable_reason: String::new().into() });
+        for (table, rows) in [
+            (TableId::VariantDefinitions, TableRows::VariantDefinitions(vec![VariantDefinitionRow { id: DESIGN, creator_link: COUNTRIES[0], origin_link: COUNTRIES[0], ..Default::default() }])),
+            (TableId::CombatLogEquipment, TableRows::CombatLogEquipment(logged.to_vec())),
+            (TableId::CombatLogState, TableRows::CombatLogState(vec![CombatLogStateRow { viewing_country_raw: 0, prune_observed: 1 }])),
+            (TableId::EquipmentDestruction, TableRows::EquipmentDestruction(destroyed.to_vec())),
+            (TableId::SunkShips, TableRows::SunkShips(vec![SunkShipsRow::default()])),
+            (TableId::SunkConvoys, TableRows::SunkConvoys(Vec::new())),
+            (TableId::LendLeaseEquipment, TableRows::LendLeaseEquipment(Vec::new())),
+        ] {
+            frame.tables[table.index()] = TableView::Complete(rows).into();
+            frame.metrics.table_ns[table.index()] = 1;
+        }
+    });
+    (1..HOURS - 1).collect()
+}
+
+#[test]
+fn one_country_of_a_table_is_answered_from_the_whole_table_when_that_is_asked_beside_it_being_made_or_already_held() {
+    use dashboard_engine::live::{Ask, Generation, Live};
+    use dataset::{Instance, Registration, Shape, Unplaced};
+
+    let _readers = common::recording_readers();
+    let folder = Folder(std::env::temp_dir().join(format!("bp-rows-beside-whole-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&folder.0);
+    std::fs::create_dir_all(&folder.0).unwrap();
+    let formed = |name: &str| recorder_forms::decl::written().any(|(decl, _)| decl.name == name && decl.not_live.is_none());
+    let mut by_country: Vec<(Registration, Unplaced)> = Vec::new();
+    for registration in catalogue::datasets().filter(|registration| registration.chain() && !formed(registration.name())) {
+        match registration.descriptor().shape {
+            Shape::Countries(unplaced) => by_country.push((registration, unplaced)),
+            _ => assert!(!catalogue::read_by_rows(registration.name()), "a view asks {} for one country, so it declares whose the rows are that it cannot place", registration.name()),
+        }
+    }
+    let (linked, losses) = (folder.0.join("linked.battleplan"), folder.0.join("losses.battleplan"));
+    let steps = common::columns::recording(&linked, &by_country.iter().map(|&(registration, _)| registration).collect::<Vec<_>>());
+    let recordings = [(&linked, steps.iter().flat_map(|step| [step.before, step.after]).collect()), (&losses, losses_of_two_countries(&losses))];
+    let mut unchecked: std::collections::BTreeMap<String, Vec<String>> = by_country.iter().flat_map(|(registration, _)| recorder_forms::instances(registration.descriptor())).map(|whole| (whole.to_string(), Vec::new())).collect();
+    let mut checked = std::collections::BTreeSet::new();
+    for (path, hours) in &recordings {
+        let hours: &Vec<Hour> = hours;
+        let (early, late) = (hours[1], hours[hours.len() - 2]);
+        let control = OpenControl { cache_root: Some(folder.0.join("cache")), ..OpenControl::default() };
+        let (opened, _) = app_shell::native::Native::open_with(path, app_shell::native::campaign(path).unwrap(), &app_state::session::Joins::new(), &control).unwrap();
+        let live = opened.native.live(opened.recording.branches[0].id).unwrap();
+        let generation = Generation::new(0);
+        let read = |live: &Live, instance: &Instance, hour: i32, generation: &Generation| {
+            live.answer(&[Ask { instance: instance.clone(), at: live.at(hour) }], generation).remove(0).map(|answer| (answer.state, answer.standing)).map_err(|why| format!("{why:?}"))
+        };
+        let built = |live: &Live| live.reader().counts().work.built;
+        let read_new = |instance: &Instance, hour: i32| {
+            let new = live.apart();
+            let answer = read(&new, instance, hour, &generation);
+            assert!(built(&new) >= 1, "{instance}: the answer compared with is made by a fold begun for it");
+            answer
+        };
+        let mut nothing = |whole: &Instance, why: String| {
+            if let Some(said) = unchecked.get_mut(&whole.to_string()) {
+                said.push(why);
+            }
+        };
+        for &(registration, unplaced) in &by_country {
+            for whole in recorder_forms::instances(registration.descriptor()) {
+                let shown = match read_new(&whole, late) {
+                    Ok(shown) => shown,
+                    Err(why) => {
+                        nothing(&whole, format!("refused: {why}"));
+                        continue;
+                    }
+                };
+                let countries: std::collections::BTreeSet<&str> = shown.0.table.rows().iter().filter_map(|row| row.key.as_str().split('/').find(|part| part.contains('#'))).filter(|country| !country.starts_with('#')).collect();
+                let Some(&first) = countries.first() else {
+                    nothing(&whole, format!("no row of any country: {:?}", shown.0.missing));
+                    continue;
+                };
+                let population = &shown.0.population;
+                let shareable = unplaced == Unplaced::OfNoCountry || (population.unplaced == 0 && population.refused.is_none() && population.breakdown.is_none());
+                let holding = live.apart();
+                for &hour in hours.iter().filter(|&&hour| hour < late) {
+                    let _ = read(&holding, &whole, hour, &generation);
+                }
+                assert_eq!(read(&holding, &whole, late, &generation), Ok(shown.clone()), "{whole} at hour {late}, reached step by step: the answer of a fold begun for it");
+                let tag = |country: &str| country.split_once('#').unwrap().0.to_owned();
+                let asked = countries.iter().flat_map(|country| [(format!("{}#", tag(country)), true), (format!("{country}#"), false)]).chain([("QQQ#".to_owned(), false)]);
+                for (rows, by_tag) in asked {
+                    let (only, held) = (whole.clone().only(&rows), built(&holding));
+                    let alone = read_new(&only, late);
+                    assert!(rows == "QQQ#" || alone.as_ref().is_ok_and(|(state, _)| !state.table.rows().is_empty()), "{only} at hour {late}: a country with rows in the whole table has them when it is asked for alone");
+                    assert_eq!(read(&holding, &only, late, &generation), alone, "{only} at hour {late}: asked while the whole table is held, it is the answer read by itself");
+                    assert_eq!(built(&holding) == held, by_tag && shareable, "{only}: the whole table held answers a country asked for by its tag, and nothing else");
+                    assert_eq!(read(&holding, &only, early, &generation), read_new(&only, early), "{only} at hour {early}, the other end of a range, where the whole table is not held");
+                }
+                let only = whole.clone().only(&format!("{}#", tag(first)));
+                let (alone, begun) = (read_new(&only, late), {
+                    let new = live.apart();
+                    let _ = read(&new, &whole, late, &generation);
+                    built(&new)
+                });
+                let ask = |instance: &Instance| Ask { instance: instance.clone(), at: live.at(late) };
+                for asks in [[ask(&only), ask(&whole)], [ask(&whole), ask(&only)]] {
+                    let beside = live.apart();
+                    let at = asks.iter().position(|ask| ask.instance == only).unwrap();
+                    let mut answers: Vec<_> = beside.answer(&asks, &generation).into_iter().map(|answer| answer.map(|answer| (answer.state, answer.standing)).map_err(|why| format!("{why:?}"))).collect();
+                    assert_eq!(answers.remove(at), alone, "{only} asked beside the whole table is the answer read by itself");
+                    assert_eq!(answers.remove(0), Ok(shown.clone()), "{whole} reads the same with {only} beside it");
+                    assert_eq!(built(&beside) == begun, shareable, "{whole} asked with {only} beside it");
+                }
+                let (meanwhile, left) = (live.apart(), Generation::new(0));
+                std::thread::scope(|scope| {
+                    let making = scope.spawn(|| read(&meanwhile, &whole, late, &generation));
+                    while meanwhile.reader().making() == 0 && !making.is_finished() {
+                        std::hint::spin_loop();
+                    }
+                    let leaving = scope.spawn(|| read(&meanwhile, &only, late, &left));
+                    left.move_to(1);
+                    assert_eq!(read(&meanwhile, &only, late, &generation), alone, "{only} asked while the whole table is being made is the answer read by itself");
+                    let left = leaving.join().unwrap();
+                    assert!(left == alone || left.as_ref().is_err_and(|why| why == "Cancelled"), "{only}: a question nobody waits for any more ends there: {left:?}");
+                    assert_eq!(making.join().unwrap(), Ok(shown.clone()));
+                });
+                assert_eq!(built(&meanwhile) == begun, shareable, "{only}: asked while the whole table is being made");
+                checked.insert(whole.to_string());
+            }
+        }
+    }
+    unchecked.retain(|whole, _| !checked.contains(whole));
+    assert!(unchecked.is_empty(), "these tables can be asked for one country, but no recording gives them anything to share, so nothing was checked:\n{unchecked:#?}");
+}

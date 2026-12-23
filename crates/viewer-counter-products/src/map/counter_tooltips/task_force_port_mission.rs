@@ -464,10 +464,7 @@ fn status(
     };
     let mut text = localise(context.loc, status.key(), &[])?;
     if explain {
-        let key = format!(
-            "SHIP_ENGAGEMENT_BUTTON_AGGRESSIVENESS_{}",
-            input.engagement_rule.wrapping_add(1)
-        );
+        let key = game_base::naval_orders::engagement_name(input.engagement_rule);
         let setting = localise(context.loc, &key, &[])?;
         let setting = localise(context.loc, &setting, &[])?;
         text.push('\n');

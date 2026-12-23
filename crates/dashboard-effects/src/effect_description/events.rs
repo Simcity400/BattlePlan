@@ -187,7 +187,7 @@ impl Renderer<'_, '_, '_> {
         let database = self
             .context
             .content
-            .decisions
+            .decisions()
             .ok_or("decision content is unread")?;
         let Some(definition) = database.decision(id)? else {
             return Ok(String::new());
@@ -300,7 +300,7 @@ impl Renderer<'_, '_, '_> {
         let database = self
             .context
             .content
-            .decisions
+            .decisions()
             .ok_or("decision content is unread")?;
         let Some(definition) = database.decision(id)? else {
             return Ok(String::new());

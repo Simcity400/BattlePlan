@@ -134,6 +134,13 @@ fn known_text(text: &str, missing: &str) -> TextValue {
     }
 }
 
+pub(crate) fn capitalised(text: TextValue) -> TextValue {
+    let TextValue::Known(known) = &text else { return text };
+    let mut letters = known.as_str().chars();
+    let started: String = letters.next().into_iter().flat_map(char::to_uppercase).chain(letters).collect();
+    Text::new(started).map_or(text, TextValue::Known)
+}
+
 fn partial_text(text: &str, why: &str) -> TextValue {
     match Text::new(text) {
         Ok(t) => TextValue::Partial { text: t, reason: reason(why), bound: Bound::Partial },

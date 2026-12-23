@@ -18,7 +18,6 @@ mod peace;
 mod roles;
 mod scientists;
 mod traits;
-pub(super) use content::CharacterContent;
 
 impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
     pub(super) fn char_native_text(
@@ -402,10 +401,8 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
         }
         let group =
             std::str::from_utf8(&name.group).map_err(|_| format!("{field} group is not UTF-8"))?;
-        self.character_content()?
-            .name_groups
-            .as_ref()
-            .map_err(Clone::clone)?
+        self.sources()?
+            .raid_name_groups()?
             .name(group, name.order, name.ordered != 0)
     }
 }

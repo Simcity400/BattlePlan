@@ -425,7 +425,7 @@ pub fn swatch(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, colour:
 
 pub fn samples(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, colours: &[Color], radius: f32) {
     let rim = p.line();
-    b.rect(key, rect, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(rim, p.ink(p.c.divider_line)));
+    b.rect(key, rect, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(rim, p.ink(p.c.control_line)));
     let inner = rect.inset(rim);
     let width = inner.width() / colours.len().max(1) as f32;
     for (at, colour) in colours.iter().enumerate() {

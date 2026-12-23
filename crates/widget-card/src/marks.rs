@@ -2,7 +2,7 @@ use scene_marks::{AreaPaint, ClipId, Color, Key, Node, Rect, RectStyle, Role};
 use widget_core::art::art;
 use widget_core::ctx::Ctx;
 use widget_core::out::{Eased, Moving, Out, Slide};
-use widget_core::paint::{band, focus_ring};
+use widget_core::paint::{focus_ring, hover_band};
 
 use crate::draw::Mark;
 use crate::layout::{CardLayout, CardState, CardTarget, Ids, flag_group, head_slot, profile_group};
@@ -91,10 +91,12 @@ pub fn marks(model: &CardModel, l: &CardLayout, _state: &CardState, cx: &Ctx<'_>
         }
         for h in &head.heroes {
             let target = CardTarget::Hero(h.key.clone());
+            if h.hovered && !h.focused && crate::tooltip(model, l, &target).is_some_and(|tip| tip.adds()) {
+                let slot = out.b.select_slot(head_slot());
+                hover_band(out, h.ids.marks.child("lit"), (head_slot(), slot), h.rect, cx.styles.card.hover_band, cx);
+                out.b.select_slot(head_slot());
+            }
             out.group(h.ids.group, h.stamp, |out| {
-                if h.hovered && !h.focused && crate::tooltip(model, l, &target).is_some_and(|tip| tip.adds()) {
-                    band(out, h.ids.marks.child("hover"), h.rect, cx.styles.card.hover_band, cx);
-                }
                 if h.focused {
                     focus_ring(out, h.ids.marks.child("focus"), h.rect, cx);
                 }
@@ -118,13 +120,13 @@ pub fn marks(model: &CardModel, l: &CardLayout, _state: &CardState, cx: &Ctx<'_>
     let inset = cx.hairline();
     out.members(model.rows.rows().iter().map(|r| Ids::row(&r.key).slot));
     for p in &l.visible {
-        let _ = out.slide(Slide::row(p.ids.slot, p.slot.top, offset));
+        let slot = out.slide(Slide::row(p.ids.slot, p.slot.top, offset));
+        let row = Rect::new(p.slot.x0, 0.0, p.slot.x1, p.slot.height);
+        if p.hovered && !p.focused {
+            let fill = if p.slot.height > inset + inset { Rect::new(row.x0, inset, row.x1, p.slot.height - inset) } else { row };
+            hover_band(out, p.ids.marks.child("lit"), (p.ids.slot, slot), fill, cx.styles.card.hover_band, cx);
+        }
         out.group(p.ids.group, p.stamp, |out| {
-            let row = Rect::new(p.slot.x0, 0.0, p.slot.x1, p.slot.height);
-            if p.hovered && !p.focused {
-                let fill = if p.slot.height > inset + inset { Rect::new(row.x0, inset, row.x1, p.slot.height - inset) } else { row };
-                band(out, p.ids.marks.child("hover"), fill, cx.styles.card.hover_band, cx);
-            }
             if p.focused {
                 focus_ring(out, p.ids.marks.child("focus"), row, cx);
             }

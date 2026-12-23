@@ -384,7 +384,7 @@ impl Fold for Repairs {
                 }
             }
         }
-        let structural = self.refused || holders_changed || designs.all || places || [BASES, REPAIR_BASES, QUEUE, REPAIR_COUNTRIES].into_iter().any(moved);
+        let structural = self.refused || holders_changed || designs.all || places || [LINKS, BASES, REPAIR_BASES, QUEUE, REPAIR_COUNTRIES].into_iter().any(moved);
         let variants_dirty = !self.waiting.is_empty() && !designs.variants.is_empty();
         let all = structural || variants_dirty || (!self.waiting.is_empty() && self.ships.changed(at, &self.waiting, &self.forces));
         if self.refused {

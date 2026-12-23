@@ -200,7 +200,6 @@ fn build_chrome(gpu: &app_shell::shell::Gpu, text: &TextSystem, size: [u32; 2], 
         grid: GridMetrics { row: styled.logical.grid.row, gap: styled.logical.grid.gap, least: styled.logical.grid.least },
     });
     let unavailable = BTreeMap::new();
-    let draft_refused = app_shell::settings_page::DraftRefused::default();
     let game = app_shell::map_settings::GameSettings::default();
     let mods = app_shell::map_mods::Mods::default();
     let shown = Shown {
@@ -226,7 +225,6 @@ fn build_chrome(gpu: &app_shell::shell::Gpu, text: &TextSystem, size: [u32; 2], 
         map_still: None,
         header: None,
         diagnostics: None,
-        draft_refused: &draft_refused,
         detail: None,
         icon_menu: None,
         fonts: None,

@@ -228,6 +228,10 @@ impl EndLabel {
     pub(crate) fn colour_leader(&self) -> bool {
         self.value_only || self.art.as_ref().is_some_and(|art| !art.is_flag())
     }
+
+    pub(crate) fn swatches(&self) -> usize {
+        if self.sample.is_some() && self.also.is_empty() { 0 } else { 1 + self.also.len() }
+    }
 }
 
 fn named(before: Option<&EndLabel>, name: &str, room: f32, strong: bool) -> Option<ShapedText> {
@@ -407,9 +411,8 @@ fn legend_readings(model: &TimeChartModel, entries: &[LegendEntry], room: f32, c
             return Vec::new();
         }
         let name = cx.shape(&entry.label, TypeRole::BodyStrong, None);
-        let said = said_last(model, &RowKey(id.clone()));
-        let value = said.as_ref().map_or(widget_core::missing::BLANK_VALUE, |v| v.text.drawn.as_str());
-        let value = cx.shape(value, TypeRole::FigureTotal, None);
+        let Some(said) = said_last(model, &RowKey(id.clone())).filter(|said| !said.text.drawn.is_empty()) else { return Vec::new() };
+        let value = cx.shape(&said.text.drawn, TypeRole::FigureTotal, None);
         let width = cx.styles.table.media_art_w + st.swatch_gap + name.width.max(value.width).ceil();
         if width > left {
             return Vec::new();
@@ -803,8 +806,8 @@ fn ties(labels: Vec<EndLabel>, held: &[RowKey], widest: f32, steady: impl Fn(&Ro
         let calm_value = members.iter().find(|m| m.strong == calm).map_or_else(|| cx.shape(&members[0].drawn, value_font(calm), None).width, |m| m.value.width);
         let joined = members.iter().map(|m| m.full_name.as_str()).collect::<Vec<_>>().join(" \u{b7} ");
         let sample = if members[0].sample.is_some() { st.end_label_sample + st.end_label_inner_gap } else { 0.0 };
-        let merged = if members[0].art.is_some() {
-            members.iter().all(|m| m.name.is_none()).then(|| (None, st.end_label_art * n + sample + value_w))
+        let merged = if let Some(art) = &members[0].art {
+            (art.is_flag() && members.iter().all(|m| m.name.is_none())).then(|| (None, st.end_label_art * n + sample + value_w))
         } else {
             let calm_name = cx.shape(&joined, name_font(calm), None);
             let fits = swatch_w * n + sample + calm_name.width + st.end_label_inner_gap + calm_value <= widest;
@@ -916,7 +919,7 @@ pub fn foot(model: &TimeChartModel, state: &ChartState) -> widget_core::frame::F
     use widget_core::frame::{Foot, Phrase, Scope, Total};
     let spec = model.spec();
     if spec.months.is_some() {
-        return Foot::total(crate::months::total(model, state.drill, window_of(model, state.zoom)));
+        return Foot::total(crate::months::total(model, state.drill, window_of(model, state.zoom)).filter(|_| model.keys().len() > 0));
     }
     let unit = spec.unit.as_deref();
     let line_unit = unit.map(|unit| match spec.measure.strip_suffix(unit) {
@@ -1073,7 +1076,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let headline = spec.headline_fact.as_ref().filter(|_| in_view).and_then(|label| {
         let (fact, value) = model.fact_at("", model.hour()).into_iter().find(|(fact, _)| fact.label == *label)?;
         let text = widget_core::format::format_value(&value, &fact.format, &Default::default()).ok()?;
-        cx.fit_entire(&text.drawn, TypeRole::FigureStrong, body.width())
+        cx.fit_entire(&format!("{} {}", fact.label, text.drawn), TypeRole::FigureStrong, body.width())
     });
     if spec.end_labels && in_view && spec.months.is_none() && !compact_stack {
         let lone = keys.iter().filter(|k| !matches!(model.role(k), Role::Tail | Role::Part)).count() == 1;
@@ -1174,10 +1177,16 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         (LegendAt::Bottom, Some(bottom)) => body.with_y(body.y0, bottom),
         _ => body,
     };
-    let side_w = cx.styles.legend.side_width.min(body.width());
+    let side_w = if placed == LegendAt::Side {
+        let named: Vec<LegendEntry> = model.listed().filter(|k| model.role(k) != Role::Tail).map(|k| LegendEntry::new(name_of(model.name(k)).drawn, scene_marks::Color::TRANSPARENT)).collect();
+        widget_core::paint::legend_side_width(&named, cx).min(body.width())
+    } else {
+        0.0
+    };
     let side_gap = cx.styles.legend.entry_gap;
     let legend_space = if placed == LegendAt::Side { (side_w, body.height()) } else { (body.width(), body.height()) };
-    let pattern_key: Vec<LegendEntry> = unread_key.then(|| months::unread_entry(cx)).into_iter().chain(if paints.paired { stroke_key(model, cx) } else { Vec::new() }).collect();
+    let strokes_named = spec.end_labels && in_view && spec.months.is_none() && widget_core::natural::page(&cx.styles.frame, (body.width(), body.height())) && labels.len() as f32 * (st.end_label_height + st.end_label_gap) <= body.height();
+    let pattern_key: Vec<LegendEntry> = unread_key.then(|| months::unread_entry(cx)).into_iter().chain(if paints.paired && !strokes_named { stroke_key(model, cx) } else { Vec::new() }).collect();
     let legend_for = |keys: &[RowKey]| -> (Vec<ChartTarget>, Vec<LegendEntry>, f32, Option<Shown>) {
         let all: Vec<&RowKey> = keys.iter().filter(|k| model.role(k) != Role::Tail).collect();
         let n = all.len();
@@ -1225,7 +1234,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         };
         let most = widget_core::paint::legend_lines(placed, fold_h, cx);
         let short = (spec.months.is_some() && narrow).then(|| usize::try_from(st.month_legend_narrow_count).unwrap_or(usize::MAX).max(1));
-        let mut entries = widget_core::paint::legend_fold(entries, fold_w, widget_core::paint::Fold { lines: most, open: state.legend_open, named: usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX) }, short, None, placed, cx);
+        let mut entries = widget_core::paint::legend_fold(entries, fold_w, widget_core::paint::Fold { lines: most, open: state.legend_open }, short, None, placed, cx);
         for entry in &mut entries {
             entry.size = None;
         }
@@ -1243,10 +1252,14 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let labels_name = spec.end_labels && in_view && spec.months.is_none() && !compact_stack;
     let page = widget_core::natural::page(&cx.styles.frame, (body.width(), body.height()));
     let ends_early = |k: &RowKey| model.role(k) != Role::Tail && seen_in(model, k, form, window) && !seen_in(model, k, form, (window.1, window.1));
-    let series_legend = spec.legend || !labels_name || model.listed().any(|k| model.hidden(k)) || (page && form == Form::Lines && keys.iter().any(ends_early));
+    let idle = |k: &RowKey| model.art(k).is_some_and(widget_core::Art::is_flag) && !followed(model, k) && !drawn_in(model, k, window);
+    let keyable = |k: &RowKey| model.role(k) != Role::Part && !name_of(model.name(k)).drawn.is_empty() && ((form == Form::Lines && !idle(k)) || model.role(k) == Role::Ceiling || model.hidden(k) || drawn_in(model, k, window));
+    let several = model.listed().filter(|k| keyable(k)).nth(1).is_some();
+    let series_legend = (spec.legend && (several || spec.months.is_none())) || (!labels_name && several) || model.listed().any(|k| model.hidden(k)) || (page && form == Form::Lines && keys.iter().any(ends_early));
+    let keys_every = series_legend && (spec.legend || !labels_name);
     let shows_legend = stacked.interactive() && (series_legend || !pattern_key.is_empty());
     let legend_inputs = |s: &ChartState| (s.line.clone(), s.legend_open);
-    let listed: Vec<RowKey> = if shows_legend && series_legend { model.listed().filter(|k| model.role(k) != Role::Part && (form == Form::Lines || model.role(k) == Role::Ceiling || model.hidden(k) || drawn_in(model, k, window))).cloned().collect() } else { Vec::new() };
+    let listed: Vec<RowKey> = if shows_legend && series_legend { model.listed().filter(|k| keyable(k) && (spec.legend || !labels_name || model.hidden(k) || ends_early(k))).cloned().collect() } else { Vec::new() };
     let keyed_alike = |e: &[LegendEntry]| e.iter().filter_map(|e| e.id.as_deref()).eq(listed.iter().filter(|k| model.role(k) != Role::Tail).map(RowKey::as_str));
     let metrics = state.expanded && !compact_stack && body.height() >= cx.styles.frame.tile_height && in_view && form == Form::Lines && spec.months.is_none() && placed != LegendAt::Side
         && listed.iter().any(|k| model.art(k).is_some_and(|a| !a.is_flag()));
@@ -1284,7 +1297,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let lifted = full.y1 - body.y1;
     let axis_top = axis_top - lifted;
     let bottom = bottom - lifted;
-    let fit = |top: f32| capacity((top - f32::midpoint(st.end_label_height, 0.0), bottom.max(top + 1.0) + st.end_label_overhang), st.end_label_height, st.end_label_gap);
+    let fit = |top: f32, overhang: f32| capacity((top - f32::midpoint(st.end_label_height, 0.0), bottom.max(top + 1.0) + overhang), st.end_label_height, st.end_label_gap);
     let strip = if headline.is_some() {
         cx.ty(TypeRole::FigureStrong).line_height + st.rule_label_gap
     } else if spec.ruled && !markers_all.is_empty() {
@@ -1293,26 +1306,30 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         0.0
     };
     let top = body.y0 + if placed == LegendAt::Top || !shown_legend { legend_h } else { 0.0 } + lead + strip;
-    let room = fit(top);
-    let keyed = stacked.shared_legend || (series_legend && shown_legend && legend_hidden.is_none());
+    let room = fit(top, st.end_label_overhang);
+    let keyed = stacked.shared_legend || (keys_every && shown_legend && legend_hidden.is_none());
     let swatch_w = cx.styles.legend.swatch + cx.styles.legend.swatch_gap;
     let icons = labels.iter().all(|label| model.art(&label.key).is_some_and(|art| !art.is_flag() && !widget_core::art::missing(art, cx)));
     for label in &mut labels {
         label.art = model.art(&label.key).filter(|a| a.is_flag() || icons).cloned();
-        if keyed && form == Form::Lines && !label.art.as_ref().is_some_and(widget_core::Art::is_flag) {
+        let flagged = label.art.as_ref().is_some_and(widget_core::Art::is_flag);
+        if label.art.is_some() && !flagged {
+            label.sample = None;
+        }
+        if keyed && form == Form::Lines && !flagged {
             label.value_only = label.art.is_none();
             if !label.value_only {
                 label.width += st.end_label_art;
-                label.sample = None;
             }
             continue;
         }
         label.unshown = label.art.as_ref().and_then(|a| widget_core::art::unshown(a, cx));
-        label.width += if label.art.is_some() { st.end_label_art } else { swatch_w };
+        label.width += if label.art.is_some() { st.end_label_art } else { swatch_w * label.swatches() as f32 };
         if label.sample.is_some() {
             label.width += st.end_label_sample + st.end_label_inner_gap;
         }
-        if label.art.is_none() || form == Form::Lines || !(small || keyed) {
+        let dotted = keyed && label.art.is_none() && form != Form::Lines;
+        if !dotted && (label.art.is_none() || form == Form::Lines || !(small || keyed)) {
             let before = prior.as_ref().filter(|p| p.extends).and_then(|p| p.layout.labels.iter().find(|e| e.key == label.key));
             let font = if label.strong { st.end_label_focus_font } else { st.end_label_font };
             let name = named(before, &label.full_name, f32::INFINITY, label.strong).unwrap_or_else(|| cx.shape(&label.full_name, font, None));
@@ -1321,6 +1338,14 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         }
     }
     let flagged_name = |l: &EndLabel| l.name.is_some() && l.art.as_ref().is_some_and(widget_core::Art::is_flag);
+    let column = labels.iter().map(|l| l.width).fold(st.end_label_offset + st.end_label_pad, |widest, width| widest.max(st.end_label_offset + width + st.end_label_pad));
+    if form == Form::Lines && labels.len() > room && column > body.width() * st.end_label_max_ratio {
+        for l in labels.iter_mut().filter(|l| l.art.is_some() && !flagged_name(l)) {
+            if let Some(n) = l.name.take() {
+                l.width -= n.width + st.end_label_inner_gap;
+            }
+        }
+    }
     let flagged_names: Vec<&str> = labels.iter().filter(|l| flagged_name(l)).map(|l| l.full_name.as_str()).collect();
     let mut least = cx.least_widths(&flagged_names, st.end_label_font).into_iter();
     let widest = labels.iter().map(|l| if flagged_name(l) { l.width - l.name.as_ref().map_or(0.0, |n| n.width) + least.next().unwrap_or(0.0) } else { l.width }).fold(0.0f32, f32::max);
@@ -1338,8 +1363,8 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         labels = ties(labels, &state.labels, widest_column, |k| spec.emphasis && followed(model, k), cx);
     }
     let label_order: Vec<RowKey> = labels.iter().flat_map(|l| std::iter::once(&l.key).chain(&l.with)).cloned().collect();
-    let mut missing: Vec<RowKey> = if series_legend { Vec::new() } else { keys.iter().filter(|k| model.role(k) != Role::Tail && !labels.iter().any(|l| l.key == **k || l.with.contains(k)) && seen_in(model, k, form, window)).cloned().collect() };
-    let keep = if labels.len() + missing.len() <= room { labels.len() } else if series_legend { room } else { room.saturating_sub(1) };
+    let mut missing: Vec<RowKey> = if keys_every { Vec::new() } else { keys.iter().filter(|k| model.role(k) != Role::Tail && !labels.iter().any(|l| l.key == **k || l.with.contains(k)) && seen_in(model, k, form, window)).cloned().collect() };
+    let keep = if labels.len() + missing.len() <= room { labels.len() } else if keys_every { room } else { fit(top, 0.0).saturating_sub(1) };
     if labels.len() > keep {
         let mut order: Vec<_> = labels.iter().enumerate().map(|(i, label)| {
             let selected = (lit(model, state).is_some_and(|k| *k == label.key || label.with.contains(k)), followed(model, &label.key));
@@ -1368,14 +1393,15 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         missing.extend(dropped.into_iter().flat_map(|l| std::iter::once(l.key).chain(l.with)));
         missing.sort_by_key(|k| at(k));
     }
-    let more_text = (!series_legend && !missing.is_empty() && room > 0).then(|| {
+    missing.retain(|k| !name_of(model.name(k)).drawn.is_empty() && !(shown_legend && listed.contains(k)));
+    let more_text = (!keys_every && !missing.is_empty() && room > 0).then(|| {
         let text = widget_core::paint::more_label(missing.len());
         prior.as_ref().and_then(|p| p.layout.label_more.as_ref()).filter(|m| m.keys.len() == missing.len()).map_or_else(|| cx.shape(&text, st.end_label_font, None), |m| m.text.clone())
     });
     let named = labels.iter().map(|l| l.width - l.value.width).fold(0.0f32, f32::max);
     let labelled = !labels.is_empty();
     let flags_named = labels.iter().any(flagged_name);
-    let flagged_only = labels.iter().all(|l| l.value_only || l.art.is_some());
+    let flagged_only = labels.iter().all(|l| l.value_only || l.art.as_ref().is_some_and(|art| art.is_flag() || l.name.is_none()));
     let keep = if flagged_only { cx.styles.frame.time_plot_least.max((body.width() * cx.styles.frame.plot_least_ratio).floor()) } else { cx.styles.frame.time_plot_least };
     let column_for = |value: f32| {
         if !labelled {
@@ -1495,7 +1521,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     }
     let mut label_lane = (top - f32::midpoint(st.end_label_height, 0.0), plot.y1 + st.end_label_overhang);
     let label_more = more_text.map(|text| {
-        let rect = Rect::new(label_x, label_lane.1 - st.end_label_height, (label_x + text.width).min(body.x1), label_lane.1);
+        let rect = Rect::new(label_x, plot.y1 - st.end_label_height, (label_x + text.width).min(body.x1), plot.y1);
         label_lane.1 = rect.y0 - st.end_label_gap;
         let stamp = prior.as_ref().and_then(|p| p.layout.label_more.as_ref()).filter(|m| m.rect == rect && m.keys == missing && m.text == text).map_or_else(Stamp::fresh, |m| m.stamp);
         LabelMore { keys: missing, text, rect, stamp }

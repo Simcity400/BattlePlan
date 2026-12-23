@@ -16,6 +16,7 @@ use super::{
 use content_reader_gui::gui::native::{self, Element};
 use content_reader_key_names::{equipment::Database as EquipmentDatabase, resources::Resources as ResourceDatabase, unit_leader::needs::counter_sprites};
 use content_reader_localisation::localisation::{Argument, Localisation, plain_text};
+use dashboard_effects::ScriptedEffects as _;
 use dashboard_text::{
     catalogue::CachedResult,
     subunit_requirements::{Content as SubUnitSheets, Definition, Sheet, Sources},
@@ -1553,13 +1554,8 @@ fn shut_tooltip(localisation: &Localisation, hint: &Hint, sources: &Result<Vec<S
 fn brigade_sources(art: &Art, frame: &DecodedFrame, localisation: &Localisation, country: u32) -> Result<Vec<String>, String> {
     let name = modifier_name(frame, DesignCountryModifierRow::BRIGADE_HEIGHT).map_err(|why| format!("{NO_DOCTRINE_SOURCES}: {why}"))?;
     let scripted = super::industrial_organisation::cached_scripted_content(&art.layers, &art.content, &art.language).map_err(|why| format!("{NO_DOCTRINE_SOURCES}: {why}"))?;
-    let doctrines = art
-        .layers
-        .derived::<CachedResult<content_reader_military::doctrines::Database>>()
-        .get_or_init(|| content_reader_military::doctrines::read(&art.layers))
-        .map_err(|why| format!("{NO_DOCTRINE_SOURCES}: {why}"))?;
     let text = dashboard_text::scripted_text::ScriptedText::new(frame, localisation, &scripted, 0);
-    let content = dashboard_effects::effect_description::Content { doctrines: Some(doctrines.as_ref()), ..Default::default() };
+    let content = scripted.effects().map_err(|why| format!("{NO_DOCTRINE_SOURCES}: {why}"))?.view(None);
     let context = dashboard_effects::effect_description::Context::new(&text, localisation, country, "division designer window", content);
     let mut refused = BTreeMap::new();
     let listed = dashboard_effects::effect_description::doctrine_modifier_sources(&context, country, &name, &mut refused)?;

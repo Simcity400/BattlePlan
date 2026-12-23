@@ -29,13 +29,13 @@ BattlePlan is in early alpha, so expect bugs.
 | Windows x64 | Run the setup `.exe`, choose your shortcuts, then select **Finish** to open BattlePlan | BattlePlan and BattlePlan Recorder |
 | Linux x86-64 (Experimental and playback only)| Make the `.AppImage` executable and run it, or install the `.deb` with apt | Replay and analysis, plus the command-line tool |
 
-On first launch, review the game, Paradox user and recordings folders, then choose **Get started**. Use the button beside a folder to choose a different location. You can change these later in **Settings → Folders**.
+On first launch, review the game, Paradox user and recordings folders, then choose **Get Started**. Use the button beside a folder to choose a different location. You can change these later in **Settings → Folders**.
 
 You need your own copy of HOI4 to record and to see the map and game artwork. You can explore a shared recording in Analytics before setting up the game folders.
 
 ## Record a campaign
 
-1. On Windows, choose **Record my campaign** in BattlePlan or open **BattlePlan Recorder** directly.
+1. On Windows, choose **Record Campaign** in BattlePlan or open **BattlePlan Recorder** directly.
 2. Load a campaign in HOI4. **Auto Record** is on by default. Click the tray icon to check the campaign flag, in-game date and recording status. For a manual start, turn off **Auto Record** and press **Record** when ready.
 3. **Auto Save** saves the replay when you load another campaign or exit HOI4. To watch sooner, press **Stop**, then **Save**. Choose **Watch** on the saved campaign.
 
@@ -51,7 +51,7 @@ You can continue the same recording the next time you load the campaign. If you 
 
 ## Watch a replay
 
-Choose **Open a replay…**, drop a `.battleplan` file into BattlePlan, or select a recording in **Archive**. HOI4 can be closed. On your next visit BattlePlan resumes the last campaign, branch and hour unless you open another file.
+Choose **Open A Replay**, drop a `.battleplan` file into BattlePlan, or select a recording in **Archive**. HOI4 can be closed. On your next visit BattlePlan resumes the last campaign, branch and hour unless you open another file.
 
 - Use the playback controls to pause, change speed or jump to a recorded hour.
 - To switch branches, select **Main Branches** or the current branch name in the top bar.

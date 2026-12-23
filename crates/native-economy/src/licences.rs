@@ -272,7 +272,7 @@ impl Licences {
         self.refused = Some(why.to_string());
     }
 
-    fn sync_line_mods(&mut self, mods: &In<'_>) -> bool {
+    fn sync_line_mods(&mut self, mods: &In<'_>, lines: &In<'_>) -> bool {
         if !mods.complete() {
             let was = self.mod_licensed_loaded;
             self.mod_licensed.clear();
@@ -294,7 +294,7 @@ impl Licences {
         let mut relevant = false;
         for &(_, key) in mods.deleted() {
             if let Some(prev) = self.mod_licensed.remove(&key)
-                && prev != Some(false)
+                && (prev != Some(false) || !lines.deleted().iter().any(|&(_, line)| line == key))
             {
                 relevant = true;
             }
@@ -530,7 +530,7 @@ impl Fold for Licences {
         let line_mods = at.input(LINE_MODS);
         let mods = at.input(MODIFIERS);
         let lines = at.input(LINES);
-        let mod_relevant = self.sync_line_mods(&line_mods);
+        let mod_relevant = self.sync_line_mods(&line_mods, &lines);
         self.sync_outputs(&mods);
         let lines_relevant = if !lines.complete() || !line_mods.complete() || lines.whole || lines.moved {
             !lines.quiet() || lines.whole || lines.moved

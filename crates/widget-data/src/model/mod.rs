@@ -91,6 +91,10 @@ pub trait Model: Sized {
     fn summary(&self) -> Option<&str> {
         None
     }
+
+    fn names_countries(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -2,9 +2,8 @@
 mod convoys;
 mod geometry;
 
-pub(crate) use convoys::presentation_counter;
 pub use convoys::{
-    ConvoyDefines, ConvoyLine,
+    ConvoyDefines, ConvoyLine, ConvoyStart,
     convoys_shown,
 };
 pub(crate) use convoys::ConvoyFleet;

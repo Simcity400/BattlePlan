@@ -26,6 +26,10 @@ const FIELD: &str = "to_find_text";
 const GRID: &str = "results_window/results_grid_box";
 const RESULTS: &str = "results_window";
 
+pub fn results_refused(refused: &BTreeMap<String, usize>) -> bool {
+    refused.keys().any(|why| why.contains(RESULTS) || why.contains(ITEM))
+}
+
 const CARET_SHOWN: f32 = 0.5;
 const CARET_PERIOD: f32 = 1.0;
 

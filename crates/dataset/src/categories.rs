@@ -66,6 +66,10 @@ impl Category {
         }
     }
 
+    pub const fn lumps_types(self) -> bool {
+        matches!(self, Self::OtherShips)
+    }
+
     pub fn of_token(token: &str) -> Result<Self, String> {
         Self::ORDER
             .into_iter()

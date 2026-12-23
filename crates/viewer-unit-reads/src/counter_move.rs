@@ -1257,6 +1257,8 @@ pub struct MovementFrame {
     pub clock_speed: Option<i32>,
     pub speeds: [f32; 2],
     pub steady: bool,
+    pub film: bool,
+    pub starts: bool,
 }
 
 impl MovementFrame {
@@ -1274,7 +1276,7 @@ impl MovementFrame {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct RenderDelta {
     times: [f32; 32],
     next: usize,
@@ -1295,6 +1297,7 @@ pub type SharedMovement = Arc<Mutex<MovementHistory>>;
 #[derive(Debug, Default)]
 pub struct MovementHistory {
     frame: Option<MovementFrame>,
+    before: Option<Before>,
     render: RenderDelta,
     delta: f32,
     frames: u64,
@@ -1305,6 +1308,13 @@ pub struct MovementHistory {
     layouts: std::collections::HashMap<u64, HandedLayout>,
     continuity: u64,
     largest_glide: f32,
+}
+
+#[derive(Debug)]
+struct Before {
+    last: Option<(f32, i32)>,
+    render: RenderDelta,
+    units: BTreeMap<Unit, Moving>,
 }
 
 #[derive(Debug)]
@@ -1362,7 +1372,7 @@ impl Placements {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Moving {
     shown: Arc<Movement>,
     current: Arc<Movement>,
@@ -1493,6 +1503,7 @@ impl MovementHistory {
 
     pub fn clear(&mut self) -> u64 {
         self.frame = None;
+        self.before = None;
         self.units.clear();
         self.placed.clear();
         self.continuity += 1;
@@ -1535,10 +1546,23 @@ impl MovementHistory {
         let frame_hour = frame.hour;
         let steady = frame.steady;
         let clock_missing = frame.clock_speed.is_none();
-        let (previous_time, previous_hour) = match self.frame.replace(frame) {
-            Some(previous) => (Some(previous.time), Some(previous.hour)),
-            None => (None, None),
+        let starts = frame.starts;
+        let film = frame.film;
+        let last = self.frame.replace(frame).map(|previous| (previous.time, previous.hour));
+        let last = match self.before.take().filter(|_| film && last.is_some_and(|(time, _)| time == frame_time_now)) {
+            Some(before) => {
+                self.render.clone_from(&before.render);
+                self.units.clone_from(&before.units);
+                let last = before.last;
+                self.before = Some(before);
+                last
+            }
+            None => {
+                self.before = film.then(|| Before { last, render: self.render.clone(), units: self.units.clone() });
+                last
+            }
         };
+        let (previous_time, previous_hour) = last.unzip();
         self.prune_layouts();
         self.frames += 1;
         self.largest_glide = 0.0;
@@ -1547,7 +1571,7 @@ impl MovementHistory {
         if steady || previous_time.is_some_and(|previous| frame_time_now < previous) {
             self.units.clear();
             self.placed.clear();
-        } else if clock_missing {
+        } else if starts || clock_missing {
             self.units.clear();
         } else if let Some(previous) = previous_hour.filter(|&previous| previous != frame_hour) {
             self.units.retain(|_, state| state.hour == previous);
@@ -1569,14 +1593,14 @@ impl MovementHistory {
     }
 
     pub fn sample(&mut self, unit: Unit, position: &Position) -> Option<Drawn> {
-        let (hour, clock, speeds) = {
+        let (hour, clock, speeds, starts) = {
             let frame = self.frame.as_ref().filter(|frame| !frame.steady)?;
-            (frame.hour, frame.clock_speed?, frame.speeds)
+            (frame.hour, frame.clock_speed?, frame.speeds, frame.starts)
         };
         let input = position.movement.as_ref()?;
         let state = match self.units.entry(unit) {
             Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) if input.moves() => entry.insert(Moving::new(input, hour)),
+            Entry::Vacant(entry) if input.moves() => entry.insert(Moving { arc: if starts { SETTLED_ARC } else { 0.0 }, ..Moving::new(input, hour) }),
             Entry::Vacant(_) => return None,
         };
         let (day, fastest) = (game_day(hour), clock >= 4);

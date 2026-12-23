@@ -7,6 +7,7 @@ use replay_frame::rows::Field as RowField;
 
 use crate::batch::Ctx;
 use crate::reader::unreadable;
+use crate::rows::Made;
 use crate::source::LogRows;
 use crate::{At, Cell, Hour, Kind, LogAt, Refusal, Scalar, Standing, TableId};
 
@@ -56,7 +57,7 @@ fn field<'a>(table: replay_frame::rows::TableId, kinds: &[Kind], cell: &'a Cell<
     value_field(kind, value, |_| bytes, format).map(|read| check_table_field(table, column, read))
 }
 
-pub(crate) fn view(ctx: &Ctx<'_>, at: &At, table: TableId, recorded: replay_frame::rows::TableId, kinds: &[Kind], standing: &Standing) -> Result<TableView, Refusal> {
+pub(crate) fn view(ctx: &Ctx<'_>, at: &At, table: TableId, recorded: replay_frame::rows::TableId, kinds: &[Kind], standing: &Standing) -> Result<Made, Refusal> {
     let log = appended(ctx, at, table)?;
     let mut order: Vec<(u128, usize)> = log.rows.iter().enumerate().map(|(index, row)| (row.key, index)).collect();
     order.sort_unstable();
@@ -69,10 +70,10 @@ pub(crate) fn view(ctx: &Ctx<'_>, at: &At, table: TableId, recorded: replay_fram
         field(recorded, kinds, cell, column, format)
     });
     Ok(match made {
-        Err(error) => TableView::Unavailable { reason: error.to_string() },
+        Err(error) => error.into(),
         Ok(rows) => match standing {
-            Standing::Truncated { missing } => TableView::Truncated { rows, missing: *missing },
-            _ => TableView::Complete(rows),
+            Standing::Truncated { missing } => TableView::Truncated { rows, missing: *missing }.into(),
+            _ => TableView::Complete(rows).into(),
         },
     })
 }

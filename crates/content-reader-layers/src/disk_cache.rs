@@ -325,7 +325,7 @@ pub(crate) fn create_temporary(folder: &Path) -> io::Result<(PathBuf, fs::File)>
     }
 }
 
-fn write_atomic_with(path: &Path, load: Option<(&Staged, Option<Arc<fs::File>>)>, fill: impl FnOnce(&mut fs::File) -> io::Result<()>) -> io::Result<()> {
+fn write_atomic_with(path: &Path, load: Option<(&Staged, Option<crate::saved::InUse>)>, fill: impl FnOnce(&mut fs::File) -> io::Result<()>) -> io::Result<()> {
     let Some(parent) = path.parent() else {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "cache path has no parent"));
     };
@@ -355,7 +355,7 @@ pub struct Standing {
     pub(crate) changes: Vec<Arc<OnceLock<String>>>,
     pub(crate) stale: Arc<AtomicBool>,
     pub(crate) load: Option<Arc<Staged>>,
-    pub(crate) in_use: Option<Arc<fs::File>>,
+    pub(crate) in_use: Option<crate::saved::InUse>,
 }
 
 impl Standing {
@@ -374,7 +374,7 @@ pub(crate) struct Staged {
 struct Waiting {
     tmp: PathBuf,
     path: PathBuf,
-    _in_use: Option<Arc<fs::File>>,
+    _in_use: Option<crate::saved::InUse>,
 }
 
 #[derive(Debug)]
@@ -399,7 +399,7 @@ impl Staged {
         matches!(*self.stage(), Stage::Refused)
     }
 
-    fn place(&self, tmp: PathBuf, path: &Path, in_use: Option<Arc<fs::File>>) -> io::Result<()> {
+    fn place(&self, tmp: PathBuf, path: &Path, in_use: Option<crate::saved::InUse>) -> io::Result<()> {
         match &mut *self.stage() {
             Stage::Loading(held) => {
                 held.push(Waiting { tmp, path: path.to_owned(), _in_use: in_use });
@@ -443,7 +443,7 @@ impl Staged {
 }
 
 enum WriteJob {
-    Save { path: PathBuf, load: Option<Arc<Staged>>, in_use: Option<Arc<fs::File>>, framed: Box<dyn FnOnce() -> Option<Framed> + Send> },
+    Save { path: PathBuf, load: Option<Arc<Staged>>, in_use: Option<crate::saved::InUse>, framed: Box<dyn FnOnce() -> Option<Framed> + Send> },
     Run(Box<dyn FnOnce() + Send>),
     Flush(mpsc::SyncSender<()>),
 }

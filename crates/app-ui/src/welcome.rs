@@ -18,7 +18,7 @@ pub const DROP_HINT: &str = "Or drop a .battleplan file here.";
 pub const FIND_GAME: &str = "Find Game";
 pub const BROWSE: &str = "Browse";
 pub const CHANGE: &str = "Change";
-pub const GET_STARTED: &str = "Get started";
+pub const GET_STARTED: &str = "Get Started";
 const GAME_MISSING: &str = "Choose a folder to see the map and game artwork.";
 const USER_MISSING: &str = "Choose a folder to load your mods.";
 const RECORDINGS_UNREAD: &str = "Can’t read this folder. Choose another one.";
@@ -136,10 +136,13 @@ fn checklist(ui: &mut Ui, kit: &Kit, app: &App, id: egui::Id, width: f32, acts: 
     let c = &kit.c;
     let ctx = ui.ctx().clone();
     let availability = kit_ui::Availability::held_if(app.folders_asked().is_some(), "Checking folders…");
-    let button = |ui: &mut Ui, kind, size, label: &str| {
-        let control = chrome_controls::Button::new(kind, size, label).held(availability);
+    let button = |ui: &mut Ui, kind, size, label: &str, least: f32| {
+        let control = chrome_controls::Button::new(kind, size, label).held(availability).at_least(least);
         chrome_controls::press(ui, c, &kit.tokens, kit.density, &control)
     };
+    let widest = id.with("widest action");
+    let least = ctx.data(|data| data.get_temp::<f32>(widest)).unwrap_or(0.0);
+    let mut most = 0.0_f32;
     let edge = Stroke::new(c.control_stroke, kit.ink(c.divider_line));
     let pad = kit.space(SpaceRole::Lg);
     let gap = kit.space(SpaceRole::Md);
@@ -170,7 +173,8 @@ fn checklist(ui: &mut Ui, kit: &Kit, app: &App, id: egui::Id, width: f32, acts: 
                 let action = if found { CHANGE } else { row.find };
                 ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(pad);
-                    let button = button(ui, Kind::Secondary, Size::Small, action);
+                    let button = button(ui, Kind::Secondary, Size::Small, action, least);
+                    most = most.max(button.rect.width());
                     if button.clicked() {
                         acts.push(Act::PickFolder(row.folder));
                     }
@@ -197,12 +201,16 @@ fn checklist(ui: &mut Ui, kit: &Kit, app: &App, id: egui::Id, width: f32, acts: 
             }
         }
     });
+    if most > least {
+        ctx.data_mut(|data| data.insert_temp(widest, most));
+        ctx.request_repaint();
+    }
     if let Some(notice) = app.notices().about(&app_state::notice::About::Fact(app_state::app::FOLDER_REFUSED.into())) {
         ui.add_space(gap);
         ui.add(egui::Label::new(kit.text(notice.text.as_str(), TypeRole::Label, c.error_ink)).wrap());
     }
     ui.add_space(kit.space(SpaceRole::Xxl));
-    if button(ui, Kind::Primary, Size::Regular, GET_STARTED).clicked() {
+    if button(ui, Kind::Primary, Size::Regular, GET_STARTED, 0.0).clicked() {
         acts.push(reviewed(app));
     }
 }
