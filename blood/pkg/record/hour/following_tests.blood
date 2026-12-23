@@ -201,7 +201,10 @@ test "a recording that was written anew is told by name and opened again" {
         let on = record.file.Recording.open("r", mut unpacker)?
         defer on.close()
         assert on.container.still_holds()
-        std.sys.Fs.write("r", rewritten)?
+        // In the same file, as the recorder does it.
+        let again = std.sys.Fs.open("r", .Truncate)?
+        defer std.sys.Fs.close_quiet(move again)
+        std.sys.Fs.write_all(again, rewritten)?
         assert !on.container.still_holds()
         let planes = read(on, Kept.nothing(), [stocks()], [record.file.RunHour { run: 1, hour: 5_000 }])
         let .Unreadable(damage) = planes[0].standing else { assert false; return }

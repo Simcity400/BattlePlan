@@ -89,7 +89,8 @@ priv fn digest_state(recording: record.file.Recording, kept: record.hour.Kept, w
         for plane in planes.columns { counted.add(words, hashes, plane) }
         return .Ok(counted)
     }
-    if planes.standing is .Unreadable(damage) { return .Err(damage.told_of("the table", planes.at.hour)) }
+    // Where no epoch holds the hour, the reference counts no cells.
+    if planes.standing is .Unreadable(damage) && damage.why is .Some(_) { return .Err(damage.told_of("the table", planes.at.hour)) }
     let .Some(run) = recording.run(planes.at.run) else { return .Err("no such run") }
     for column in table.columns {
         let found = recording.container.epoch_at(column, run.directory.first, planes.at.hour, mut unpacker) catch { refused => return .Err(refused.text()) }

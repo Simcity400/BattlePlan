@@ -43,7 +43,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
         // `tools/blood.py compare` asks for files with the names that the reference gives its own.
         let name = if args[0] == "hours" { "cells" } else { args[0].clone() }
         let _ = try { std.sys.Fs.create_dir(folder)? }
-        std.sys.Fs.write("$folder/$name.txt", out.view_of()) catch { std.sys.IoError { .. } => return 1 }
+        std.sys.Fs.write("$folder/$name.txt", out.into_vec()) catch { std.sys.IoError { .. } => return 1 }
         return 0
     }
     std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return 1 }
