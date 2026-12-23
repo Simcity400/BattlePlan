@@ -1219,7 +1219,7 @@ fn place_saved(held: &mut Campaign, replay_dir: &Path, campaign: &str, naming: N
         return;
     }
     if held.writer.is_none() {
-        let Some(hour) = save_reached(held) else { return };
+        let Some(hour) = save_reached(held).filter(|_| held.observed.span.is_some()) else { return };
         held.game_saved = None;
         let placed = NamesLock::wait(replay_dir)
             .map_err(|error| failure(replay_dir, error))

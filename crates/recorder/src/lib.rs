@@ -10,6 +10,7 @@ use recorder_platform::directories;
 mod player_commands;
 pub mod recording;
 mod ship_name_witness;
+pub mod targets;
 use recorder_platform::windows;
 use recorder_replay::replay_io;
 use recorder_sizes::sizes;

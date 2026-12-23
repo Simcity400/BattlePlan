@@ -809,7 +809,7 @@ impl LiveWriter {
         let file = open_for_writing(&held(), &self.wrote.path)?;
         let recording = match writable_revision(&file) {
             Ok(recording) => recording,
-            Err(recording_format::Refused::NoRevision) => {
+            Err(recording_format::Refused::NoRevision) if !newest_kept => {
                 drop(file);
                 fs::remove_file(&self.wrote.path)?;
                 return Ok(());

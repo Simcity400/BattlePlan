@@ -14,7 +14,7 @@ pub use recorder_platform::games::{
 };
 
 pub use crate::recording::{
-    CaptureOutcome, Control, Omission, Refusal, SetAside, Stage, Stop, Undiscarded,
+    CaptureOutcome, Control, NotContinued, Omission, Refusal, SetAside, Stage, Stop, Undiscarded,
     UnloadObservation, Waiting, WaitingCampaign, WaitingLock, WaitingName, WaitingNames,
     end_abandoned_sessions, lock_waiting, session_folders, waiting_campaigns, waiting_folder,
 };
