@@ -3,32 +3,133 @@ namespace content.layers
 
 /// The whole file, from the topmost layer that has it. Fails for a file that the recording's identity
 /// does not cover, unless the mount reports such reads.
-pub fn Layers.read(layers: Layers, path: [u8]) -> Vec<u8> needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Layers.read(layers: Layers, path: [u8]) -> Vec<u8> needs { content.Reading } fails { content.Failure } { read_told(layers, path, false)?.bytes }
 /// As `read`, also for a file that the identity does not cover; the read is noted.
-pub fn Layers.read_uncovered(layers: Layers, path: [u8]) -> Vec<u8> needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Layers.read_uncovered(layers: Layers, path: [u8]) -> Vec<u8> needs { content.Reading } fails { content.Failure } { read_told(layers, path, true)?.bytes }
+
+priv struct Read { hit: Hit, bytes: Vec<u8> }
+
+/// Reads and tells the read log how it went.
+priv fn read_told(layers: Layers, request: [u8], uncovered: bool) -> Read needs { content.Reading } fails { content.Failure } {
+    if layers.stop is .Some(stop) { stop.check()? }
+    let .Some(path) = sanitize(request) else { fail not_found(request) }
+    let read = try read_found(layers, path, uncovered)
+    if layers.reads is .Some(log) {
+        match read {
+            .Ok(found) => log.add(ContentRead { path: path.clone(), layer: .Some(found.hit.layer), outcome: .Bytes { length: found.bytes.len(), digest: std.crypto.sha256(found.bytes) } })
+            .Err(failure) => log.add(ContentRead { path: path.clone(), layer: .None, outcome: .Error(failure.clone()) })
+        }
+    }
+    match move read { .Ok(found) => found, .Err(failure) => fail failure }
+}
+priv fn read_found(layers: Layers, path: [u8], uncovered: bool) -> Read needs { content.Reading } fails { content.Failure } {
+    let found = find(layers, path)?
+    let .Some(hit) = found else {
+        if uncovered { note_uncovered(layers, path) }
+        fail not_found(path)
+    }
+    let layer: view Layer = layers.mount.layers[hit.layer]
+    let own = layer.is_overlay()
+    let outside = !own && !covered(hit.path)
+    if outside && !uncovered && !layers.mount.reports_uncovered {
+        fail content.Failure.invalid("content file is outside recorded coverage policy $COVERAGE_POLICY and this reader does not report uncovered reads: ${display(hit.path)}")
+    }
+    let bytes = load(layer, hit)?
+    if layer.visual_mod_name is .Some(name) { layers.notes.add { mut notes => notes.overlay_path(name, hit.path) } }
+    if outside || uncovered && !own { note_uncovered(layers, path) }
+    Read { hit, bytes }
+}
+priv fn note_uncovered(layers: Layers, path: [u8]) { if !covered(path) { layers.notes.add { mut notes => notes.uncovered_path(COVERAGE_POLICY, path) } } }
+
 /// `.None` for a file that is not there.
-pub fn Layers.open_request(layers: Layers, path: [u8]) -> Option<Vec<u8>> needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Layers.open_request(layers: Layers, path: [u8]) -> Option<Vec<u8>> needs { content.Reading } fails { content.Failure } {
+    let read = try layers.read(path)
+    match move read { .Ok(bytes) => .Some(bytes), .Err(failure) => if failure.cause == .NotFound { .None } else { fail failure } }
+}
 /// The first bytes, and how long the file is.
-pub fn Layers.read_prefix(layers: Layers, path: [u8], limit: u64) -> (Vec<u8>, u64) needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Layers.read_prefix(layers: Layers, path: [u8], limit: u64) -> (Vec<u8>, u64) needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read(path)?
+    let length = bytes.len()
+    bytes.truncate(limit)
+    (bytes, length)
+}
 /// Hands a large file on piece by piece.
-pub fn Layers.read_pieces(layers: Layers, path: [u8], piece: ([u8]) -> () fails E) needs { content.Reading } fails { content.Failure, E } { sys.missing() }
+pub fn Layers.read_pieces(layers: Layers, path: [u8], piece: ([u8]) -> () fails E) needs { content.Reading } fails { content.Failure, E } {
+    let bytes = layers.read(path)?
+    piece(bytes)?
+}
 /// Several files at once, in the order asked.
-pub fn Layers.read_paths(layers: Layers, paths: [Vec<u8>]) -> Vec<Result<Vec<u8>, content.Failure>> needs { content.Reading } { sys.missing() }
+pub fn Layers.read_paths(layers: Layers, paths: [Vec<u8>]) -> Vec<Result<Vec<u8>, content.Failure>> needs { content.Reading } { std.tasks.par_map(paths) { path => try layers.read(path) } }
 /// Reads several files at once and hands each to `f`; the answers keep the order asked. `uncovered`
 /// allows files that the identity does not cover.
-pub fn Layers.scan_paths<T: std.Portable>(layers: Layers, paths: [Vec<u8>], uncovered: bool, f: (u64, [u8]) -> T) -> Vec<T> needs { content.Reading } fails { content.Failure } { sys.missing() }
-/// A file of one layer although another may cover it.
-pub fn Layers.read_copy(layers: Layers, layer: u64, path: [u8]) -> Vec<u8> needs { content.Reading } fails { content.Failure } { sys.missing() }
-/// A file of a layer that the game did not prove it loaded.
-pub fn Layers.read_unproven(layers: Layers, layer: u64, path: [u8]) -> Vec<u8> needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Layers.scan_paths<T: std.Portable>(layers: Layers, paths: [Vec<u8>], uncovered: bool, f: (u64, [u8]) -> T) -> Vec<T> needs { content.Reading } fails { content.Failure } {
+    let out: Vec<T> = []
+    // A piece at a time, so that the files of a large folder are not all held at once.
+    let from: u64 = 0
+    while from < paths.len() {
+        let to = std.num.min(from + 256, paths.len())
+        let read = std.tasks.par_map(paths[from..to]) { path => try read_told(layers, path, uncovered) }
+        for at in 0..read.len() {
+            match read[at] { .Ok(one) => out.push(f(from + at, one.bytes)), .Err(failure) => fail failure.clone() }
+        }
+        from = to
+    }
+    out
+}
 
-pub fn Layers.has(layers: Layers, path: [u8]) -> bool needs { content.Reading } fails { content.Failure } { sys.missing() }
+/// A file of one layer although another may cover it.
+pub fn Layers.read_copy(layers: Layers, layer: u64, path: [u8]) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
+    if layer >= layers.mount.layers.len() { fail content.Failure.invalid("no such layer") }
+    let own: view Layer = layers.mount.layers[layer]
+    let .Some(hit) = find_in(own, layer, path, content.parser.lower(path))? else { fail not_found(path) }
+    load(own, hit)?
+}
+/// A file of a layer that the game did not prove it loaded.
+pub fn Layers.read_unproven(layers: Layers, layer: u64, path: [u8]) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
+    if layers.unproven_layer(layer) is .None { fail content.Failure.invalid("not a layer the game did not prove") }
+    layers.read_copy(layer, path)?
+}
+
+pub fn Layers.has(layers: Layers, request: [u8]) -> bool needs { content.Reading } fails { content.Failure } {
+    let .Some(path) = sanitize(request) else { return false }
+    let found = try find(layers, path)
+    if layers.reads is .Some(log) {
+        match found {
+            .Ok(hit) => log.add(ContentRead { path: path.clone(), layer: if hit is .Some(hit) { .Some(hit.layer) } else { .None }, outcome: .Probe(hit is .Some(_)) })
+            .Err(failure) => log.add(ContentRead { path: path.clone(), layer: .None, outcome: .Error(failure.clone()) })
+        }
+    }
+    match found { .Ok(hit) => hit is .Some(_), .Err(failure) => fail failure.clone() }
+}
 /// The layer that answers for the path, counted from the bottom.
-pub fn Layers.layer_index(layers: Layers, path: [u8]) -> Option<u64> needs { content.Reading } { sys.missing() }
-pub fn Layers.locate_uncovered(layers: Layers, path: [u8]) -> Option<u64> needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Layers.uncovered_from_base(layers: Layers, path: [u8]) -> bool needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Layers.layer_index(layers: Layers, request: [u8]) -> Option<u64> needs { content.Reading } {
+    let .Some(path) = sanitize(request) else { return .None }
+    let found = find(layers, path) ?? .None
+    if found is .Some(hit) { .Some(hit.layer) } else { .None }
+}
+pub fn Layers.locate_uncovered(layers: Layers, request: [u8]) -> Option<u64> needs { content.Reading } fails { content.Failure } {
+    let .Some(path) = sanitize(request) else { return .None }
+    let found = find(layers, path)?
+    if found is .Some(hit) {
+        if !layers.is_overlay_layer(hit.layer) { note_uncovered(layers, path) }
+        return .Some(hit.layer)
+    }
+    note_uncovered(layers, path)
+    .None
+}
+pub fn Layers.uncovered_from_base(layers: Layers, request: [u8]) -> bool needs { content.Reading } fails { content.Failure } {
+    let .Some(path) = sanitize(request) else { fail not_found(request) }
+    let found = find(layers, path)?
+    found is .Some(hit) && hit.layer == 0
+}
 /// Whether the hash of the file that answers is part of the recording's identity, name included.
-pub fn Layers.stamped(layers: Layers, path: [u8]) -> bool needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Layers.stamped(layers: Layers, request: [u8]) -> bool needs { content.Reading } fails { content.Failure } {
+    let .Some(path) = sanitize(request) else { return false }
+    let found = find(layers, path)?
+    let .Some(hit) = found else { return false }
+    let layer: view Layer = layers.mount.layers[hit.layer]
+    !layer.is_overlay() && covered(hit.path) && hit.member is .Some(_)
+}
 
 /// Where artwork comes from. A layer that is not installed may have had the file: then nobody knows.
 @derive(Eq)
@@ -43,51 +144,312 @@ pub enum ArtFileRead {
     Unmounted { layer: u64, reason: str }
     Missing
 }
-pub fn Layers.art_file_source(layers: Layers, path: [u8]) -> ArtFileSource needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Layers.read_art_file(layers: Layers, path: [u8]) -> ArtFileRead needs { content.Reading } fails { content.Failure } { sys.missing() }
+/// The topmost layer above `answered` that is not at hand and may hold the file.
+priv fn unmounted_above(layers: Layers, answered: Option<u64>, path: [u8]) -> Option<(u64, str)> {
+    let lower = content.parser.lower(path)
+    let stack = stack_of(layers)
+    let at = stack.at.len()
+    while at > 0 {
+        at -= 1
+        let index = stack.at[at]
+        if answered is .Some(own) && index == own { return .None }
+        let layer: view Layer = layers.mount.layers[index]
+        if hides(layers, layer, lower) { continue }
+        if layer.art_unmounted is .Some(why) { return .Some((index, why.clone())) }
+        for replaced in layer.replace_paths { if hidden_by(lower, content.parser.lower(replaced)) { return .None } }
+    }
+    .None
+}
+pub fn Layers.art_file_source(layers: Layers, request: [u8]) -> ArtFileSource needs { content.Reading } fails { content.Failure } {
+    let .Some(path) = sanitize(request) else { return .Missing }
+    if layers.unproven_answer(path) is .Some((layer, why)) { return .Unmounted { layer, reason: "its art is withheld: $why" } }
+    let found = find(layers, path)?
+    if unmounted_above(layers, if found is .Some(hit) { .Some(hit.layer) } else { .None }, path) is .Some((layer, reason)) { return .Unmounted { layer, reason } }
+    if found is .Some(hit) { .Mounted { layer: hit.layer, path: hit.path.clone() } } else { .Missing }
+}
+pub fn Layers.read_art_file(layers: Layers, request: [u8]) -> ArtFileRead needs { content.Reading } fails { content.Failure } {
+    match layers.art_file_source(request)? {
+        .Missing => .Missing
+        .Unmounted { layer, reason } => .Unmounted { layer, reason: reason.clone() }
+        .Mounted { layer, path } => {
+            let read = read_told(layers, request, true)?
+            .Mounted { layer, path: path.clone(), bytes: read.bytes }
+        }
+    }
+}
 
 /// Every file a reader can see, sorted by its path in small letters, with the layer that answers.
-pub fn Layers.effective_paths(layers: Layers) -> Vec<(view Vec<u8>, u64)> from { layers } fails { content.Failure } { sys.missing() }
+pub fn Layers.effective_paths(layers: Layers) -> Vec<(Vec<u8>, u64)> fails { content.Failure } {
+    refuse_listing(layers, "")?
+    seen_paths(layers)
+}
+priv fn seen_paths(layers: Layers) -> Vec<(Vec<u8>, u64)> {
+    let stack = stack_of(layers)
+    let out: Vec<(Vec<u8>, u64)> = Vec.with_capacity(stack.effective.len())
+    for one in stack.effective { if layers.sees != .Base || one.layer == 0 { out.push((layers.mount.layers[one.layer].inventory.members[one.member].path.clone(), one.layer)) } }
+    out
+}
 /// As `effective_paths`, but without a refusal where facts of the game are withheld: those paths are left out.
-pub fn Layers.art_paths(layers: Layers) -> Vec<view Vec<u8>> from { layers } { sys.missing() }
+pub fn Layers.art_paths(layers: Layers) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for (path, _) in move seen_paths(layers) { out.push(path) }
+    out
+}
+/// Nobody can list the facts of a layer that is withheld.
+priv fn refuse_listing(layers: Layers, prefix: [u8]) fails { content.Failure } {
+    let lower = content.parser.lower(prefix)
+    if !(covered_lower(lower) || lower.len() == 0 || below(lower, "gfx") || std.bytes.starts_with(lower, "gfx/")) { return }
+    for index in stack_of(layers).at { if layers.mount.layers[index].withheld is .Some(why) { fail content.Failure.invalid("game facts of ${layers.mount.layers[index].id} are withheld: $why") } }
+}
+
 /// The files whose path begins with `prefix` and ends with `suffix`, sorted. Letters may differ in case.
-pub fn Layers.listed(layers: Layers, prefix: [u8], suffix: [u8]) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Layers.listed(layers: Layers, prefix: [u8], suffix: [u8]) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } {
+    refuse_listing(layers, prefix)?
+    let start = content.parser.lower(prefix)
+    let end = content.parser.lower(suffix)
+    let found = std.BTreeSet.new<Vec<u8>>()
+    let masked: Set<Vec<u8>> = Set.new()
+    let hidden: Vec<(Vec<u8>, bool)> = []
+    let stack = stack_of(layers)
+    let at = stack.at.len()
+    while at > 0 {
+        at -= 1
+        let layer: view Layer = layers.mount.layers[stack.at[at]]
+        for member in layer.inventory.members {
+            if !member.covered { continue }
+            let lower = content.parser.lower(member.path)
+            if !std.bytes.starts_with(lower, start) || !std.bytes.ends_with(lower, end) { continue }
+            if withholds_fact(layer, member.path) {
+                let _ = masked.insert(lower)
+                continue
+            }
+            if !masked.contains(lower) && !hides(layers, layer, lower) && !hidden_above(layers, hidden, lower) { let _ = found.insert(member.path.clone()) }
+        }
+        for path in layer.replace_paths { hidden.push((content.parser.lower(path), layer.is_overlay())) }
+    }
+    let out: Vec<Vec<u8>> = []
+    found.for_each { path => out.push(path.clone()) }
+    out
+}
+/// A visual mod hides only what it may show itself.
+priv fn hidden_above(layers: Layers, hidden: Vec<(Vec<u8>, bool)>, lower: [u8]) -> bool {
+    for (folder, by_overlay) in hidden { if hidden_by(lower, folder) && (!by_overlay || overlay_shows(layers, lower)) { return true } }
+    false
+}
+/// What a visual mod may show: how things look, and the defines where they were asked for.
+priv fn overlay_shows(layers: Layers, lower: [u8]) -> bool {
+    for root in ["gfx", "interface", "localisation", "map/terrain", "map/world_normal.dds", "map/world_normal.tga", "map/world_normal.bmp"] { if below(lower, root) { return true } }
+    layers.sees == .PresentationDefines && below(lower, "common/defines")
+}
+/// Whether the layer has nothing to say about the path.
+priv fn hides(layers: Layers, layer: Layer, lower: [u8]) -> bool { layer.is_overlay() && !overlay_shows(layers, lower) }
+
+/// Whether a path is artwork rather than a fact of the game, by where it lies and how it ends.
+priv fn is_art(lower: [u8]) -> bool {
+    if below(lower, "gfx") { return !(std.bytes.ends_with(lower, ".gfx") || std.bytes.ends_with(lower, ".asset") || std.bytes.ends_with(lower, ".txt")) }
+    if below(lower, "map/terrain") || std.bytes.starts_with(lower, "map/world_normal.") { return true }
+    let at = lower.len()
+    while at > 0 && !(lower[at - 1] is '/' | '.') { at -= 1 }
+    if at == 0 || lower[at - 1] != '.' { return false }
+    for ending in ["dds", "tga", "png", "jpg", "jpeg", "mesh", "anim", "fnt", "ttf", "otf", "fx", "fxh", "shader", "wav", "ogg", "mp3", "cur", "ani", "ico", "psd", "pdn", "bik", "webm", "mp4"] {
+        if content.parser.same_word(lower[at..], ending) { return true }
+    }
+    false
+}
+/// Whether the layer has the path, but nobody may rely on it.
+priv fn withholds_fact(layer: Layer, path: [u8]) -> bool { layer.unproven is .Some(_) && covered(path) && !is_art(content.parser.lower(path)) }
+
+/// The files of one layer below a folder with one of the endings, sorted by path.
+priv fn files_below(layer: Layer, folder: [u8], endings: Vec<Vec<u8>>) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } {
+    let found: Vec<Vec<u8>> = []
+    let walked = layer.source is .Archive(_)
+    for root in COVERED { walked = walked || below(folder, root) }
+    walked = walked || below(folder, "gfx")
+    if walked {
+        for member in layer.inventory.members { if fits(member.path, folder, endings) { found.push(member.path.clone()) } }
+    } else if layer.source is .Folder(root) && layer.withheld is .None {
+        let own: Vec<Found> = []
+        let places: Vec<str> = [root.clone()]
+        let names: Vec<str> = [""]
+        for part in std.text.from_utf8_lossy(folder).split("/") {
+            let (next, next_names): (Vec<str>, Vec<str>) = ([], [])
+            for at in 0..places.len() {
+                for name in matching(places[at], part, .Dir)? {
+                    next.push(joined(places[at], name))
+                    next_names.push(if names[at] == "" { name.clone() } else { "${names[at]}/$name" })
+                }
+            }
+            places = next
+            names = next_names
+        }
+        for at in 0..places.len() { walk(places[at], names[at], mut own)? }
+        for file in own { if fits(file.below, folder, endings) { found.push(file.below.clone()) } }
+        found.sort_by { a, b => std.slice.cmp(a, b) }
+    }
+    if !layer.is_overlay() {
+        let seen: Set<Vec<u8>> = Set.new()
+        for path in found { if !seen.insert(content.parser.lower(path)) { fail content.Failure.invalid("layer holds case-ambiguous paths: ${display(path)}") } }
+    }
+    found
+}
+priv fn fits(path: [u8], folder: [u8], endings: Vec<Vec<u8>>) -> bool {
+    let lower = content.parser.lower(path)
+    if !below(lower, folder) { return false }
+    for ending in endings { if std.bytes.ends_with(lower, ending) { return true } }
+    false
+}
+
 /// The files below a folder with one of these endings (`.gfx`), lower layers first, then by path: the
 /// order in which the game reads its descriptors.
-pub fn Layers.descriptor_paths(layers: Layers, folder: [u8], extensions: [str]) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Layers.descriptor_paths(layers: Layers, folder: [u8], extensions: [str]) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } {
+    for ending in extensions { if !ending.starts_with(".") || ending.len() < 2 || ending.contains("/") { fail content.Failure.invalid("descriptor extension must be a dot and a suffix") } }
+    files_ending(layers, folder, extensions)?
+}
+priv fn files_ending(layers: Layers, folder: [u8], extensions: [str]) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } {
+    let folder = content.parser.lower(normalize_path(folder)?)
+    refuse_listing(layers, folder)?
+    let endings: Vec<Vec<u8>> = []
+    for ending in extensions { endings.push(content.parser.lower(ending)) }
+    let stack = stack_of(layers)
+    let listings: Vec<Vec<Vec<u8>>> = []
+    // The paths of each listing: in small letters for a folder, as they are for an archive.
+    let known: Vec<Set<Vec<u8>>> = []
+    for index in stack.at {
+        let layer: view Layer = layers.mount.layers[index]
+        let listing = files_below(layer, folder, endings)?
+        let own: Set<Vec<u8>> = Set.new()
+        for path in listing { let _ = own.insert(if layer.source is .Archive(_) { path.clone() } else { content.parser.lower(path) }) }
+        listings.push(listing)
+        known.push(own)
+    }
+    let seen: Set<Vec<u8>> = Set.new()
+    let hidden: Vec<(Vec<u8>, bool)> = []
+    let files: Vec<(u64, Vec<u8>)> = []
+    let at = stack.at.len()
+    while at > 0 {
+        at -= 1
+        let layer: view Layer = layers.mount.layers[stack.at[at]]
+        for path in listings[at] {
+            let lower = content.parser.lower(path)
+            if hides(layers, layer, lower) || hidden_above(layers, hidden, lower) || !seen.insert(path.clone()) { continue }
+            let .Some(answering) = answering(layers, known, path, lower) else { fail content.Failure.invalid("listed file ${display(path)} answers no lookup") }
+            if !withholds_fact(layers.mount.layers[stack.at[answering]], path) { files.push((answering, path.clone())) }
+        }
+        for path in layer.replace_paths { hidden.push((content.parser.lower(path), layer.is_overlay())) }
+    }
+    files.sort_by { a, b => a.0.cmp(b.0).then(std.slice.cmp(a.1, b.1)) }
+    let out: Vec<Vec<u8>> = []
+    for (_, path) in move files { out.push(path) }
+    out
+}
+/// The place in the stack that answers a request for exactly this path.
+priv fn answering(layers: Layers, known: Vec<Set<Vec<u8>>>, path: Vec<u8>, lower: Vec<u8>) -> Option<u64> {
+    let stack = stack_of(layers)
+    let at = stack.at.len()
+    while at > 0 {
+        at -= 1
+        let layer: view Layer = layers.mount.layers[stack.at[at]]
+        if hides(layers, layer, lower) { continue }
+        if known[at].contains(if layer.source is .Archive(_) { path } else { lower }) { return .Some(at) }
+        for replaced in layer.replace_paths { if hidden_by(lower, content.parser.lower(replaced)) { return .None } }
+    }
+    .None
+}
 /// The files of one folder, not of those in it, sorted by name.
-pub fn Layers.directory_files(layers: Layers, folder: [u8], suffix: str) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Layers.directory_files(layers: Layers, folder: [u8], suffix: str) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } {
+    let folder = normalize_path(folder)?
+    let files: Vec<Vec<u8>> = []
+    for path in files_ending(layers, folder, [std.text.from_utf8_lossy(content.parser.lower(suffix))])? {
+        if path.len() > folder.len() + 1 && path[folder.len()] == '/' && content.parser.same_word(path[..folder.len()], folder) && std.bytes.find_byte(path, folder.len() + 1, path.len(), '/') == path.len() && std.bytes.ends_with(path, suffix) { files.push(path.clone()) }
+    }
+    let from = folder.len() + 1
+    files.sort_by { a, b => std.slice.cmp(a[from..], b[from..]) }
+    files
+}
 
-pub fn Layers.count(layers: Layers) -> u64 { sys.missing() }
-pub fn Layers.layer(layers: Layers, index: u64) -> view Layer from { layers } { sys.missing() }
-pub fn Layers.covered(layers: Layers, path: [u8]) -> bool { sys.missing() }
-pub fn Layers.dlc_names(layers: Layers) -> std.BTreeSet<str> needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Layers.count(layers: Layers) -> u64 { layers.mount.layers.len() }
+pub fn Layers.layer(layers: Layers, index: u64) -> view Layer from { layers } { layers.mount.layers[index] }
+pub fn Layers.covered(layers: Layers, path: [u8]) -> bool { content.layers.covered(path) }
+pub fn Layers.dlc_names(layers: Layers) -> std.BTreeSet<str> needs { content.Reading } fails { content.Failure } {
+    let names = std.BTreeSet.new<str>()
+    for index in stack_of(layers).at {
+        let layer: view Layer = layers.mount.layers[index]
+        if layer.role != .Dlc { continue }
+        if layer.withheld is .Some(why) { fail content.Failure.content("the name of DLC ${layer.id} is withheld: $why") }
+        if layer.descriptor is .Some(path) { let _ = names.insert(required(read_document(path)?, "name")?) }
+    }
+    names
+}
 /// The language the recording was made in, if it carries its game files.
 pub fn Layers.recorded_language(layers: Layers) -> Option<view str> from { layers } { sys.missing() }
-pub fn Layers.shows_visual_mods(layers: Layers) -> bool { sys.missing() }
-pub fn Layers.supplied_by_visual_mod(layers: Layers, path: [u8]) -> bool needs { content.Reading } { sys.missing() }
-pub fn Layers.is_overlay_layer(layers: Layers, layer: u64) -> bool { sys.missing() }
-pub fn Layers.visual_mod_names(layers: Layers) -> Vec<str> { sys.missing() }
-pub fn Layers.reads_visual_defines(layers: Layers) -> bool { sys.missing() }
+pub fn Layers.shows_visual_mods(layers: Layers) -> bool {
+    for index in stack_of(layers).at { if layers.mount.layers[index].is_overlay() { return true } }
+    false
+}
+pub fn Layers.supplied_by_visual_mod(layers: Layers, path: [u8]) -> bool needs { content.Reading } { layers.shows_visual_mods() && layers.layer_index(path) is .Some(layer) && layers.is_overlay_layer(layer) }
+pub fn Layers.is_overlay_layer(layers: Layers, layer: u64) -> bool { layer < layers.mount.layers.len() && layers.mount.layers[layer].is_overlay() }
+pub fn Layers.visual_mod_names(layers: Layers) -> Vec<str> {
+    let names: Vec<str> = []
+    for index in stack_of(layers).at { if layers.mount.layers[index].visual_mod_name is .Some(name) { names.push(name.clone()) } }
+    names
+}
+pub fn Layers.reads_visual_defines(layers: Layers) -> bool { layers.sees == .PresentationDefines }
 /// Every layer's facts come from the recording itself, not from an installation.
 pub fn Layers.all_carried(layers: Layers) -> bool { sys.missing() }
 
 /// Names everything these layers can answer: equal digests, equal answers.
-pub fn Layers.context_digest(layers: Layers) -> [u8; 32] { sys.missing() }
+pub fn Layers.context_digest(layers: Layers) -> [u8; 32] {
+    let hash = std.hash.Blake3.new()
+    hash.update(stack_of(layers).context)
+    hash.update(if layers.sees == .Base { b"base" } else { b"all " })
+    hash.finish()
+}
 /// As `context_digest`, and which artwork is shown and named.
-pub fn Layers.art_stack_key(layers: Layers) -> [u8; 32] needs { content.Reading } { sys.missing() }
+pub fn Layers.art_stack_key(layers: Layers) -> [u8; 32] needs { content.Reading } {
+    let hash = std.hash.Blake3.new()
+    hash.update(layers.context_digest())
+    hash.update(if layers.strict { b"strict " } else { b"usually" })
+    for index in stack_of(layers).at {
+        push_field(mut hash, layers.mount.layers[index].name())
+        push_field(mut hash, layers.mount.layers[index].art_unmounted.clone() ?? "")
+    }
+    if layers.presentation().sees != layers.sees { hash.update(layers.presentation().context_digest()) }
+    hash.finish()
+}
 
 /// Why the game did not prove that it loaded the layer.
-pub fn Layers.unproven_layer(layers: Layers, layer: u64) -> Option<view str> from { layers } { sys.missing() }
-pub fn Layers.unproven_paths(layers: Layers) -> Vec<(Vec<u8>, u64)> { sys.missing() }
-pub fn Layers.unproven_answer(layers: Layers, path: [u8]) -> Option<(u64, str)> needs { content.Reading } { sys.missing() }
+pub fn Layers.unproven_layer(layers: Layers, layer: u64) -> Option<view str> from { layers } {
+    if layer < layers.mount.layers.len() && layers.mount.layers[layer].unproven is .Some(why) { .Some(why) } else { .None }
+}
+pub fn Layers.unproven_paths(layers: Layers) -> Vec<(Vec<u8>, u64)> {
+    let out: Vec<(Vec<u8>, u64)> = []
+    for index in stack_of(layers).at { for member in layers.mount.layers[index].inventory.members { if member.covered && withholds_fact(layers.mount.layers[index], member.path) { out.push((member.path.clone(), index)) } } }
+    out
+}
+pub fn Layers.unproven_answer(layers: Layers, path: [u8]) -> Option<(u64, str)> needs { content.Reading } {
+    for index in stack_of(layers).at { if layers.mount.layers[index].unproven is .Some(_) { return sys.missing() } }
+    .None
+}
 
 /// Fails if somebody asked these reads to stop.
 pub fn Layers.check_stop(layers: Layers) fails { content.Failure } { if layers.stop is .Some(stop) { stop.check()? } }
 
 /// Artwork that a visual mod may spoil: reads it with the mods and, if that fails, from the recorded
 /// files, and notes that.
-pub fn Layers.artwork<T>(layers: Layers, name: str, load: (Layers) -> T fails E) -> T needs { content.Reading } fails { content.Failure, E } { sys.missing() }
+pub fn Layers.artwork<T>(layers: Layers, name: str, load: (Layers) -> Result<T, content.Failure>) -> Result<T, content.Failure> needs { content.Reading } {
+    let shown = layers.presentation()
+    if !shown.shows_visual_mods() { return load(layers) }
+    let first = load(shown)
+    if layers.strict { return first }
+    match move first {
+        .Ok(value) => .Ok(value)
+        .Err(failure) => {
+            let recorded = load(Layers { sees: .RecordedOnly, ..layers })
+            if recorded is .Ok(_) { layers.note_overlay_refusal("$name (${failure.why})") }
+            recorded
+        }
+    }
+}
 
 /// The key of something that is not shown at all, with nothing to put in its place.
 pub fn Layers.note_refused(layers: Layers, move key: str) { layers.notes.add { mut notes => let _ = notes.refused.insert(key.clone()) } }
