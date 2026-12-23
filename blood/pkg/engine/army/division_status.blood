@@ -1,0 +1,328 @@
+/// What the counters and the panel of a division say of its state: its strength, supply, orders, training and climate.
+///
+/// `StatusPlan` holds what several divisions share. `StatusPart` reads the rows of a stretch of divisions, so that
+/// several threads can share an hour, and `DivisionStatus.join` puts the parts together.
+namespace engine.army
+
+pub const StatusRow.MOVE_EXILED: u8 = 1
+pub const StatusRow.MOVE_CAN_EXFILTRATE_FROM_COAST: u8 = 2
+pub const StatusRow.MOVE_NONCORE_SUPPLY_BYPASS: u8 = 4
+pub const StatusRow.MOVE_NONCORE_AIR: u8 = 8
+/// The supply from the air could not be read.
+pub const StatusRow.MOVE_NONCORE_AIR_REFUSED: u8 = 64
+
+/// `movement_organisation` is the organisation and its maximum of a division whose attack is slowed by the lack of it,
+/// `.Some(.None)` for any other, and `.None` where it is not known.
+@derive(Eq)
+pub struct StatusRow {
+    pub division: u64
+    pub maximum_hit_points: i64
+    pub maximum_organisation: i64
+    pub movement_organisation: Option<Option<[i64; 2]>>
+    pub entrenchment: i64
+    pub entrenchment_cap: i64
+    pub supply_ratio: i64
+    pub supply_grace_maximum: i64
+    pub supply_grace_remaining: i64
+    pub attrition_value: i64
+    pub attrition_threshold: i64
+    pub attrition: u8
+    pub exercising: u8
+    pub has_order: u8
+    pub invalid_orders: u8
+    pub invalid_orders_reason: Option<i32>
+    pub strength_factor: i64
+    pub model_number: i32
+    pub camouflage: Option<ArmyCamouflage>
+    pub weather_factor: Option<i64>
+    pub move_flags: u8
+    pub out_of_supply_days: Option<i32>
+    /// Defense, soft attack and hard attack, for a division in a border war.
+    pub border_combat_stats: Option<[i64; 3]>
+    pub supply: Option<UnitSupplyInputs>
+    /// Where its origins begin in the list of all.
+    pub supply_origins_start: u64
+    pub supply_failure: Option<UnitSupplyInputsFailure>
+}
+
+priv const COUNTER_ATTRITION_THRESHOLD_RVA: exe.Rva = exe.Rva { at: 0x033e_0008 }
+
+/// The most strength and organisation of every division, and from which attrition on its country's divisions suffer.
+pub struct StatusPlan {
+    priv units: Vec<PlannedUnit>
+    /// What is wrong with the division behind the last one in `units`.
+    priv failure: Option<str>
+}
+@derive(Copy)
+priv struct PlannedUnit { maxima: DivisionMaxima, attrition_threshold: i64 }
+
+/// What a pass has read for the threshold of attrition.
+priv struct AttritionMemo {
+    define: Option<Result<i64, engine.memory.Refused>>
+    flags: Option<Result<u32, engine.memory.Refused>>
+    thresholds: Map<u64, i64>
+}
+
+/// `held` are maxima that are known already, by the places of the seeds. They count only for the same sums.
+pub fn StatusPlan.read(state: u64, seeds: [DivisionSeed], source: engine.memory.Outcome, held: [Option<DivisionMaxima>]) -> StatusPlan needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if source is .Unavailable(why) { return refused(why)? }
+    if source.count() != seeds.len() { return refused("division status source length invalid")? }
+    let countries = engine.country.CountryReader.new(state)?
+    let memo = AttritionMemo { define: .None, flags: .None, thresholds: Map.new() }
+    let plan = StatusPlan { units: [], failure: .None }
+    let first: u64 = 0
+    while first < seeds.len() && plan.failure.is_none() {
+        let some = std.num.min(seeds.len() - first, 64)
+        let unread = [i for i in first..first + some if held_maxima(seeds[i], held, i).is_none() && is_division(seeds[i])]
+        let pointers: Vec<u64> = [seeds[i].stat_block ?? 0 for i in unread]
+        let read: Vec<Result<DivisionMaxima, engine.memory.Refused>> = []
+        SubUnitDefinition.stage_division_maxima(pointers, mut read)
+        let next: u64 = 0
+        for i in first..first + some {
+            let staged: Option<Result<DivisionMaxima, engine.memory.Refused>> = .None
+            if next < unread.len() && unread[next] == i {
+                staged = .Some(read[next].clone())
+                next += 1
+            }
+            let unit = try planned(countries, seeds[i], held_maxima(seeds[i], held, i), staged, mut memo)
+            match unit {
+                .Ok(found) => plan.units.push(found)
+                .Err(refusal) => {
+                    plan.failure = .Some(refusal.why.clone())
+                    break
+                }
+            }
+        }
+        first += some
+    }
+    plan
+}
+/// The maxima of a division, `.None` for one that the plan does not have.
+pub fn StatusPlan.maxima(plan: StatusPlan, index: u64) -> Option<DivisionMaxima> { if index < plan.units.len() { .Some(plan.units[index].maxima) } else { .None } }
+
+priv fn is_division(seed: DivisionSeed) -> bool needs { exe.sites.Sites } { seed.primary_vtable.is_some() && seed.primary_vtable == exe.sites.at(Army.VTABLE_RVA) && seed.division != 0 && seed.handle == .Some(seed.division) && seed.stat_block.is_some() }
+priv fn held_maxima(seed: DivisionSeed, held: [Option<DivisionMaxima>], index: u64) -> Option<DivisionMaxima> {
+    if index >= held.len() { return .None }
+    let maxima = held[index]?
+    if seed.stat_block == .Some(maxima.pointer) { .Some(maxima) } else { .None }
+}
+
+priv fn planned(countries: engine.country.CountryReader, seed: DivisionSeed, held: Option<DivisionMaxima>, staged: Option<Result<DivisionMaxima, engine.memory.Refused>>, mut memo: AttritionMemo) -> PlannedUnit needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let changed = "division status source identity changed"
+    if seed.primary_vtable.is_none() || seed.primary_vtable != exe.sites.at(Army.VTABLE_RVA) { return refused(changed)? }
+    if known(seed.handle, PRESENTATION)? != seed.division || seed.division == 0 { return refused(changed)? }
+    let stats = known(seed.stat_block, PRESENTATION)?
+    let maxima = if held is .Some(found) { found } else if staged is .Some(read) { settled(read.clone())? } else { SubUnitDefinition.division_maxima(stats)? }
+    let lent = known(seed.expeditionary_owner, PRESENTATION)?
+    let owner = if lent.to_i32() > 0 { lent } else { known(seed.roster_owner, PRESENTATION)? }
+    let threshold = attrition_threshold(countries.resolve(owner)?.pointer, mut memo)?
+    let _ = known(seed.orders_group, PRESENTATION)?
+    PlannedUnit { maxima, attrition_threshold: threshold }
+}
+
+/// From how much attrition on the divisions of a country suffer. The sums wrap as the game's do.
+priv fn attrition_threshold(country: u64, mut memo: AttritionMemo) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if memo.thresholds.lookup(country) is .Some(kept) { return kept }
+    let key = game.values.modifier_keys.UNIT_UPKEEP_ATTRITION_FACTOR
+    let factor: i64 = 0
+    let is_present = false
+    engine.world.ModifierAccumulator.entries_at(country.wrapping_add(engine.parts.Country.MODIFIER_ACCUMULATOR.offset)) { found, raw => if found == key {
+        factor = raw
+        is_present = true
+    } }?
+    if is_present {
+        if memo.flags.is_none() { memo.flags = .Some(try attrition_flags(key)) }
+        if settled(memo.flags.clone() ?? .Ok(0))? & game.values.modifiers.CLAMP_MAXIMUM != 0 { factor = std.num.clamp(factor, 0, 100_000) }
+    }
+    if memo.define.is_none() { memo.define = .Some(try rule<i64>(COUNTER_ATTRITION_THRESHOLD_RVA)) }
+    let share = std.num.max(factor.wrapping_add(100_000), 0)
+    let threshold = share.wrapping_mul(settled(memo.define.clone() ?? .Ok(0))?) / 100_000
+    memo.thresholds.insert(country, threshold)
+    threshold
+}
+/// The flags of the modifier. One that hangs on a feature of the game would need a call into it.
+priv fn attrition_flags(key: u32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = rule<u64>(engine.world.ModifierDefinition.TABLE_RVA)?
+    if table == 0 { return refused("attrition metadata null or overflow")? }
+    let definition = object<engine.world.ModifierDefinition>(table.wrapping_add(key.to_u64() * engine.world.ModifierDefinition.STRIDE))
+    if definition.expect(engine.world.ModifierDefinition.FEATURE_SELECTOR, PRESENTATION)? != 0 { return refused("attrition modifier needs unproved feature callback")? }
+    presented<u32>(definition.address.wrapping_add(engine.world.ModifierDefinition.FLAGS.offset))?
+}
+
+/// The rows of a stretch of divisions. A part is kept from hour to hour: it remembers which divisions have orders.
+pub struct StatusPart {
+    priv rows: Vec<StatusRow>
+    priv origins: Vec<UnitSupplyInputsOrigin>
+    priv failure: Option<str>
+    /// How many readings for the movement of its divisions were refused.
+    pub organisation_refused: u64
+    priv orders: MembershipCache
+}
+
+pub fn StatusPart.new() -> StatusPart { StatusPart { rows: [], origins: [], failure: .None, organisation_refused: 0, orders: MembershipCache.new() } }
+pub fn StatusPart.fail(mut part: StatusPart, why: str) {
+    part.failure = .Some(why.clone())
+    part.organisation_refused = 0
+}
+
+/// Reads the divisions from `first` to `end` of `plan` and `seeds`. `experience` holds what is known of it already, and
+/// `wants_supply` whose supply is read, each by the places of the seeds; without the latter it is everybody's.
+pub fn StatusPart.capture(
+    mut part: StatusPart, state: u64, seeds: [DivisionSeed], first: u64, end: u64, plan: StatusPlan, experience: [Option<i64>], wants_supply: Option<[bool]>
+) needs { engine.memory.Game, MembershipSignals } {
+    part.rows.clear()
+    part.origins.clear()
+    part.failure = .None
+    part.organisation_refused = 0
+    let read = try read_rows(mut part, state, seeds, first, end, plan, experience)
+    if read is .Err(refusal) {
+        part.failure = .Some(refusal.why.clone())
+        return
+    }
+    read_supply(seeds[first..end], first, wants_supply, mut part)
+    read_movement_organisation(state, seeds[first..end], mut part)
+}
+
+priv fn read_rows(mut part: StatusPart, state: u64, seeds: [DivisionSeed], first: u64, end: u64, plan: StatusPlan, experience: [Option<i64>]) needs { engine.memory.Game, MembershipSignals } fails { engine.memory.Refused } {
+    if first > end || end > seeds.len() { return refused("division status part range invalid")? }
+    let some = seeds[first..std.num.max(first, std.num.min(end, plan.units.len()))]
+    let orders = part.orders.has_orders(some)
+    let countries = engine.country.CountryReader.new(state)?
+    let exercise = new_exercise_memo()
+    let climate = new_climate_memo()
+    for i in 0..some.len() {
+        let held: Option<i64> = if first + i < experience.len() { experience[first + i] } else { .None }
+        part.rows.push(status_row(state, countries, some[i], plan.units[first + i], settled(orders[i].clone())?, held, mut exercise, mut climate)?)
+    }
+    if end > plan.units.len() { return refused(plan.failure ?? "division status part range invalid")? }
+}
+
+priv fn status_row(
+    state: u64, countries: engine.country.CountryReader, seed: DivisionSeed, unit: PlannedUnit, has_order: bool, held_experience: Option<i64>
+    mut exercise: ExerciseMemo, mut climate: ClimateMemo
+) -> StatusRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let attrition_value = known(seed.counter_attrition, PRESENTATION)?
+    let entrenchment = known(seed.entrenchment, PRESENTATION)?
+    let entrenchment_cap = known(seed.entrenchment_cap, PRESENTATION)?
+    let supply_ratio = known(seed.counter_supply_status, PRESENTATION)?
+    let supply_grace_maximum = known(seed.supply_grace_maximum, "division maximum supply grace unreadable")?
+    let supply_grace_remaining = known(seed.supply_grace_remaining, "division remaining supply grace unreadable")?
+    let invalid_orders = known(seed.invalid_orders, PRESENTATION)?
+    let strength_factor = known(seed.strength_factor, PRESENTATION)?
+    let is_exiled = known(seed.exiled, PRESENTATION)? != 0
+    let is_bypassing = known(seed.noncore_supply_bypass, PRESENTATION)? != 0
+    let model_number = known(seed.model_number, PRESENTATION)?
+    let camouflage: Option<ArmyCamouflage> = .None
+    let weather_factor: Option<i64> = .None
+    if (try climate_of(seed)) is .Ok(found) {
+        camouflage = (try camouflage_of(found, mut climate)).ok()
+        weather_factor = (try weather_factor_of(found, mut climate)).ok()
+    }
+    let (maximum_hit_points, maximum_organisation) = unit.maxima.effective()
+    let training: Option<Result<u8, engine.memory.Refused>> = if seed.selected is .Some(selected) { selected.training.clone() } else { .None }
+    let is_training = training_of(seed.orders_group ?? 0, training, mut exercise)? != 0
+    let exercising = is_training && is_exercising(state, countries, seed, held_experience, .Some(maximum_hit_points), mut exercise)?
+    let move_flags: u8 = 0
+    if is_exiled { move_flags |= StatusRow.MOVE_EXILED }
+    if unit.maxima.can_exfiltrate_from_coast != 0 { move_flags |= StatusRow.MOVE_CAN_EXFILTRATE_FROM_COAST }
+    if is_bypassing { move_flags |= StatusRow.MOVE_NONCORE_SUPPLY_BYPASS }
+    if seed.air_supply is .Some(supply) { if supply > 0 { move_flags |= StatusRow.MOVE_NONCORE_AIR } } else { move_flags |= StatusRow.MOVE_NONCORE_AIR_REFUSED }
+    StatusRow {
+        division: seed.division
+        maximum_hit_points
+        maximum_organisation
+        movement_organisation: .None
+        entrenchment
+        entrenchment_cap
+        supply_ratio
+        supply_grace_maximum
+        supply_grace_remaining
+        attrition_value
+        attrition_threshold: unit.attrition_threshold
+        attrition: flag(unit.attrition_threshold < attrition_value)
+        exercising: flag(exercising)
+        has_order: flag(has_order)
+        invalid_orders
+        invalid_orders_reason: if invalid_orders != 0 { object<Unit>(seed.pointer).read(Unit.INVALID_ORDERS_REASON) } else { .None }
+        strength_factor
+        model_number
+        camouflage
+        weather_factor
+        move_flags
+        out_of_supply_days: seed.out_of_supply_days
+        border_combat_stats: .None
+        supply: .None
+        supply_origins_start: 0
+        supply_failure: .Some(.Unreadable)
+    }
+}
+
+priv fn read_supply(seeds: [DivisionSeed], first: u64, wants_supply: Option<[bool]>, mut part: StatusPart) needs { engine.memory.Game } {
+    let wanted: Vec<u64> = []
+    for i in 0..seeds.len() {
+        let is_wanted = if wants_supply is .Some(asked) { first + i >= asked.len() || asked[first + i] } else { true }
+        if is_wanted { wanted.push(i) }
+    }
+    let pointers: Vec<u64> = [seeds[i].pointer for i in wanted]
+    let units: Vec<UnitSupplyCapture> = []
+    UnitSupplyInputs.capture_units(pointers, mut units, mut part.origins)
+    for i in 0..wanted.len() {
+        part.rows[wanted[i]].supply_origins_start = units[i].origins_start
+        match units[i].inputs {
+            .Ok(inputs) => {
+                part.rows[wanted[i]].supply = .Some(inputs)
+                part.rows[wanted[i]].supply_failure = inputs.origins_len.err()
+            }
+            .Err(failure) => part.rows[wanted[i]].supply_failure = .Some(failure)
+        }
+    }
+}
+
+/// The state of every division, in the order of the seeds.
+pub struct DivisionStatus { pub rows: Vec<StatusRow>, priv origins: Vec<UnitSupplyInputsOrigin>, priv sums: Vec<u64>, priv places: Map<u64, u64> }
+
+/// The parts have to follow one another and hold every division of the plan. The first that failed refuses all.
+pub fn DivisionStatus.join(plan: StatusPlan, parts: [StatusPart]) -> DivisionStatus fails { engine.memory.Refused } {
+    let status = DivisionStatus { rows: [], origins: [], sums: [unit.maxima.pointer for unit in plan.units], places: Map.new() }
+    for part in parts {
+        if part.failure is .Some(why) { return refused(why)? }
+        let shift = status.origins.len()
+        for row in part.rows {
+            status.places.insert(row.division, status.rows.len())
+            status.rows.push(StatusRow { supply_origins_start: row.supply_origins_start + shift, ..row.clone() })
+        }
+        status.origins.append_copy(part.origins)
+    }
+    if plan.failure is .Some(why) { return refused(why)? }
+    if status.rows.len() != plan.units.len() { return refused("division status parts incomplete")? }
+    status
+}
+
+/// All divisions on this thread.
+pub fn DivisionStatus.capture(state: u64, seeds: [DivisionSeed], source: engine.memory.Outcome, held: [Option<DivisionMaxima>], experience: [Option<i64>]) -> DivisionStatus needs { engine.memory.Game, MembershipSignals } fails { engine.memory.Refused } {
+    let plan = StatusPlan.read(state, seeds, source, held)?
+    let part = StatusPart.new()
+    part.capture(state, seeds, 0, seeds.len(), plan, experience, .None)
+    DivisionStatus.join(plan, [part])?
+}
+
+/// The row of a division. `position` is where it is expected.
+pub fn DivisionStatus.place(status: DivisionStatus, position: u64, division: u64) -> Option<u64> {
+    if position < status.rows.len() && status.rows[position].division == division { .Some(position) } else { status.places.lookup(division) }
+}
+/// The provinces from which a division is supplied, when they are known.
+pub fn DivisionStatus.supply_origins(status: DivisionStatus, row: StatusRow) -> Option<[UnitSupplyInputsOrigin]> from { status } {
+    let .Some(inputs) = row.supply else { return .None }
+    let .Ok(length) = inputs.origins_len else { return .None }
+    if row.supply_origins_start + length > status.origins.len() { return .None }
+    .Some(status.origins.view_of()[row.supply_origins_start..row.supply_origins_start + length])
+}
+
+/// Fills in the numbers of the divisions that fight in border wars.
+pub fn DivisionStatus.capture_border_stats(mut status: DivisionStatus, divisions: [u64]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if status.places.len() != status.rows.len() { return refused("border division status census duplicates a handle")? }
+    for division in divisions {
+        let .Some(place) = status.places.lookup(division) else { return refused("demanded border army absent from division census")? }
+        status.rows[place].border_combat_stats = .Some(division_combat_stats(status.sums[place])?)
+    }
+}

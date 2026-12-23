@@ -18,5 +18,13 @@ priv fn site(site: exe.Rva, why: str) -> u64 needs { exe.sites.Sites } fails { e
 
 priv fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
 
+/// What an earlier reading came to, as if it were read now.
+priv fn settled<T>(move result: Result<T, engine.memory.Refused>) -> T fails { engine.memory.Refused } {
+    match move result {
+        .Ok(value) => value
+        .Err(refusal) => fail refusal
+    }
+}
+
 /// The game's own flags are bytes, and the recording keeps them as they are.
 priv fn flag(is_set: bool) -> u8 { if is_set { 1 } else { 0 } }

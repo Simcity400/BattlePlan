@@ -39,6 +39,7 @@ pub struct ForwardZeroObservation {
     priv first_party: Option<Result<u32, engine.memory.Refused>> = .None
     priv second_party: Option<Result<u32, engine.memory.Refused>> = .None
 }
+pub fn ForwardZeroObservation.new() -> ForwardZeroObservation { ForwardZeroObservation {} }
 
 /// Whether the parties say that the first one could not be read while the second one is the reserved country.
 pub fn ZeroSubjectInputs.read_refusal(inputs: ZeroSubjectInputs) -> Option<str> needs { exe.sites.Sites } {
