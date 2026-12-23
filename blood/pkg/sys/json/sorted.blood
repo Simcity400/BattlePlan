@@ -1,0 +1,80 @@
+/// What serde writes for a `BTreeMap` and a `BTreeSet`: keys and items in order. `std.Map` keeps the order
+/// in which keys came, and `std.BTreeMap` and `std.BTreeSet` have no JSON form.
+namespace sys.json
+
+@derive(Eq)
+pub struct Sorted<K, V> { pub map: std.BTreeMap<K, V> }
+@derive(Eq)
+pub struct SortedSet<T> { pub set: std.BTreeSet<T> }
+
+/// `BTreeMap::from([..])`.
+pub fn sorted<K: std.Ord, V>(move pairs: Vec<(K, V)>) -> Sorted<K, V> {
+    let map = std.BTreeMap.new<K, V>()
+    for (key, value) in move pairs { map.insert(move key, move value) }
+    Sorted { map }
+}
+
+/// For `skip_serializing_if = "BTreeMap::is_empty"`: the field is an `Option` with `omit_empty: true`.
+pub fn filled<K, V>(move map: Sorted<K, V>) -> Option<Sorted<K, V>> { if map.map.is_empty() { .None } else { .Some(move map) } }
+
+/// A type whose value can be the key of an object.
+pub trait Key {
+    fn text(key: Self) -> str from {}
+    fn parse(text: str) -> Option<Self> from {}
+}
+impl Key for str { fn text(key: str) -> str { key.clone() } fn parse(text: str) -> Option<str> { .Some(text.clone()) } }
+impl Key for u32 { fn text(key: u32) -> str { "$key" } fn parse(text: str) -> Option<u32> { (try std.json.decode<u32>(text)).ok() } }
+impl Key for u64 { fn text(key: u64) -> str { "$key" } fn parse(text: str) -> Option<u64> { (try std.json.decode<u64>(text)).ok() } }
+impl Key for i32 { fn text(key: i32) -> str { "$key" } fn parse(text: str) -> Option<i32> { (try std.json.decode<i32>(text)).ok() } }
+
+/// For an enum without values: the key is the name that `std.Json` writes.
+pub fn name_of<T: std.Json>(key: T) -> str { (try std.json.decode<str>(std.json.encode(key))).ok() ?? "" }
+pub fn named<T: std.Json>(text: str) -> Option<T> { (try std.json.decode<T>(std.json.encode(text))).ok() }
+
+impl<K: Key + std.Ord, V: std.Json> std.Json for Sorted<K, V> {
+    fn to_json(x: Sorted<K, V>, mut out: [u8], mut at: u64) {
+        let first = true
+        std.json.put(mut out, mut at, "{")
+        x.map.for_each { key, value =>
+            if !first { std.json.put(mut out, mut at, ",") }
+            first = false
+            std.json.put_str(mut out, mut at, Key.text(key))
+            std.json.put(mut out, mut at, ":")
+            std.Json.to_json(value, mut out, mut at)
+        }
+        std.json.put(mut out, mut at, "}")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Sorted<K, V> fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Sorted<K, V> fails { std.json.Bad } {
+        let start = at
+        let read: Map<str, V> = std.Json.from_json_at(bytes, mut at, depth)?
+        let map = std.BTreeMap.new<K, V>()
+        for (text, value) in move read.into_entries() {
+            let .Some(key) = Key.parse<K>(text) else { fail std.json.Bad { at: start, field: .Some(text), expected: "a key of this map", found: .Str } }
+            map.insert(move key, move value)
+        }
+        Sorted { map }
+    }
+    fn absent() -> Sorted<K, V> fails { std.json.Bad } { fail std.json.Bad { at: 0, field: .None, expected: "an object", found: .Missing } }
+}
+
+impl<T: std.Json + std.Ord> std.Json for SortedSet<T> {
+    fn to_json(x: SortedSet<T>, mut out: [u8], mut at: u64) {
+        let first = true
+        std.json.put(mut out, mut at, "[")
+        x.set.for_each { item =>
+            if !first { std.json.put(mut out, mut at, ",") }
+            first = false
+            std.Json.to_json(item, mut out, mut at)
+        }
+        std.json.put(mut out, mut at, "]")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> SortedSet<T> fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> SortedSet<T> fails { std.json.Bad } {
+        let items: Vec<T> = std.Json.from_json_at(bytes, mut at, depth)?
+        let set = std.BTreeSet.new<T>()
+        for item in move items { let _ = set.insert(move item) }
+        SortedSet { set }
+    }
+    fn absent() -> SortedSet<T> fails { std.json.Bad } { fail std.json.Bad { at: 0, field: .None, expected: "a list", found: .Missing } }
+}

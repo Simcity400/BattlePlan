@@ -1,0 +1,77 @@
+/// pkg/sys/vectors/exact32.tsv and exact64.tsv: neighbours x and y as bits, then what Rust answers in the order below.
+namespace sys.maths
+
+priv fn bits(cell: str) -> u64 {
+    let at: u64 = 0
+    std.bytes.parse_u64(cell, 16, mut at) ?? 0
+}
+
+test "exact maths equals Rust's in single precision" {
+    let lines = (provide { std.sys.Host } { std.sys.Fs.read_text("pkg/sys/vectors/exact32.tsv")? }).lines()
+    assert lines.len() == 826
+    for line in lines {
+        let cells = line.split("\t")
+        let x = std.f32.from_bits(bits(cells[0]).to_u32())
+        let y = std.f32.from_bits(bits(cells[1]).to_u32())
+        let answers = [
+            x.sqrt(), x.fma(y, 1.0), x.round(), x.floor(), x.ceil(), x.trunc(), x.fract(), x.rem_euclid(y), x.signum(), x.hypot(y)
+            powi(x, 5), powi(x, 3), powi(x, 2), powi(x, -3), to_radians(x), to_degrees(x)
+        ]
+        assert cells.len() == answers.len() + 2
+        for i in 0..answers.len() {
+            let want = std.f32.from_bits(bits(cells[i + 2]).to_u32())
+            assert answers[i].to_bits() == want.to_bits() || (answers[i].is_nan() && want.is_nan())
+        }
+    }
+}
+
+test "exact maths equals Rust's in double precision" {
+    let lines = (provide { std.sys.Host } { std.sys.Fs.read_text("pkg/sys/vectors/exact64.tsv")? }).lines()
+    assert lines.len() == 1570
+    for line in lines {
+        let cells = line.split("\t")
+        let x = std.f64.from_bits(bits(cells[0]))
+        let y = std.f64.from_bits(bits(cells[1]))
+        let answers = [
+            x.sqrt(), x.fma(y, 1.0), x.round(), x.floor(), x.ceil(), x.trunc(), x.fract(), x.rem_euclid(y), x.signum()
+            powi_f64(x, 5), powi_f64(x, 3), powi_f64(x, 2), powi_f64(x, -3), to_radians_f64(x), to_degrees_f64(x)
+        ]
+        assert cells.len() == answers.len() + 2
+        for i in 0..answers.len() {
+            let want = std.f64.from_bits(bits(cells[i + 2]))
+            assert answers[i].to_bits() == want.to_bits() || (answers[i].is_nan() && want.is_nan())
+        }
+    }
+}
+
+priv fn near(got: f64, want: f64, most: f64) -> bool { (got - want).abs() <= most * std.f64.max(want.abs(), 1.0) }
+
+/// The last bits are the runtime's own, so a file of them would hold for one computer only. Blood's own maths is within
+/// a few of them: that shows that every name reaches the function it says.
+test "every name reaches its own C function" {
+    provide { C, C64 } {
+        for x in [0.0625f64, 0.3, 0.5, 0.71, 0.99] {
+            let y: f64 = 1.75
+            let wide = [
+                (C64.sin(x), x.sin()), (C64.cos(x), x.cos()), (C64.tan(x), x.tan()), (C64.asin(x), x.asin()), (C64.acos(x), x.acos()), (C64.atan(x), x.atan()), (C64.atan2(x, y), x.atan2(y)), (C64.exp(x), x.exp()), (C64.exp2(x), x.exp2())
+                (C64.ln(x), x.ln()), (C64.log2(x), x.log2()), (C64.log10(x), x.log10()), (C64.pow(x, y), x.pow(y)), (C64.cbrt(x), x.cbrt()), (C64.hypot(x, y), x.hypot(y))
+            ]
+            for (got, want) in wide { assert near(got, want, 1e-14) }
+            let (a, b) = (x.to_f32(), y.to_f32())
+            let u = a.to_f64()
+            let single = [
+                (C.sin(a), u.sin()), (C.cos(a), u.cos()), (C.tan(a), u.tan()), (C.asin(a), u.asin()), (C.acos(a), u.acos()), (C.atan(a), u.atan()), (C.atan2(a, b), u.atan2(y)), (C.exp(a), u.exp()), (C.exp2(a), u.exp2())
+                (C.ln(a), u.ln()), (C.log2(a), u.log2()), (C.log10(a), u.log10()), (C.pow(a, b), u.pow(y)), (C.cbrt(a), u.cbrt())
+            ]
+            for (got, want) in single { assert near(got.to_f64(), want, 1e-6) }
+        }
+    }
+}
+
+test "maths runs on every thread" {
+    provide { C, std.tasks.PoolTasks } {
+        let angles = [i.to_f32() * 0.01 for i in 0u32..5000]
+        let sines = std.tasks.par_map(angles) { angle => C.sin(angle) }
+        for i in 0..angles.len() { assert sines[i].to_bits() == C.sin(angles[i]).to_bits() }
+    }
+}

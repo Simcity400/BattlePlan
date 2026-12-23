@@ -1,0 +1,14 @@
+/// pkg/game/vectors/euclid.tsv: a, b, `a.rem_euclid(b)`, `a.div_euclid(b)`.
+namespace game.number
+
+test "whole-number remainders equal Rust's for every sign" {
+    let text = provide { std.sys.Host } { std.sys.Fs.read_text("pkg/game/vectors/euclid.tsv")? }
+    let lines = text.lines()
+    assert lines.len() == 274
+    for line in lines {
+        let cells = line.split("\t")
+        let a = std.text.parse_i64(cells[0])?
+        let b = std.text.parse_i64(cells[1])?
+        assert "${rem_euclid(a, b)}" == cells[2] && "${div_euclid(a, b)}" == cells[3]
+    }
+}
