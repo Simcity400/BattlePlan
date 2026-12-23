@@ -1,10 +1,15 @@
 //! What the Rust app's own code answers for unit C5. `compare.py` builds it against the libraries of the
 //! reference checkout and sets its answers beside those of `main.blood`, line by line.
+mod content;
 mod pure;
 mod settings;
 mod units;
 
 use content_reader_layers::{self as layers, ResolvedLayers};
+/// Its crate is not among the reference's libraries; its one file finds here what it uses.
+#[path = "../../../../crates/content-reader-province-area/src/province_area.rs"]
+mod province_area;
+use content_reader_map::{province_geometry, terrain};
 use content_reader_script::scope_tables;
 use engine_executable::executable_tables;
 use std::{fmt::Write as _, fs, path::Path};
@@ -64,6 +69,7 @@ fn main() {
             "documents" => settings::documents(&mut out, work),
             "pure" => pure::answers(&mut out, work),
             "moves" => units::answers(&mut out, work, name),
+            "content" => content::answers(&mut out, &stack(work, game, name), &work.join("stacks").join(name)),
             _ => panic!("no such comparison"),
         })).unwrap().join().unwrap();
     });

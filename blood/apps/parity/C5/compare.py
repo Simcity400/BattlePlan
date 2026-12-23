@@ -4,7 +4,7 @@ runs it and the Blood program on the same inputs and shows where the first lines
 usage: compare.py --rust BUILD_DIR --names DIR --work DIR --game GAME [--blood PROGRAM] [KIND[:STACK] ...]
 BUILD_DIR is target/release/build of the checkout of blood-reference. DIR of --names is unit C2's work folder: the
 game's tables and the names of each stack's content, as its oracle writes them, and `stacks` with the user folders
-`vanilla` and `campaign`. KIND: settings documents pure moves
+`vanilla` and `campaign`. KIND: settings documents pure moves content
 """
 import argparse
 import itertools
@@ -15,10 +15,11 @@ import subprocess
 
 HERE = Path(__file__).parent
 CRATES = [
-    "aircraft_catalogue", "content_reader_defines", "content_reader_key_names", "content_reader_layers", "content_reader_map", "content_reader_naval_path", "content_reader_parser",
-    "content_reader_regions", "content_reader_script", "content_reader_settings", "content_reader_unit_path", "dashboard_core", "dashboard_tables", "engine_executable", "platform", "serde_json",
+    "aircraft_catalogue", "content_reader_abilities", "content_reader_defines", "content_reader_equipment_graphics", "content_reader_focus", "content_reader_key_names", "content_reader_layers",
+    "content_reader_map", "content_reader_naval_combat_defines", "content_reader_naval_path", "content_reader_parser", "content_reader_raids", "content_reader_regions",
+    "content_reader_script", "content_reader_settings", "content_reader_state_categories", "content_reader_unit_path", "dashboard_core", "dashboard_tables", "engine_executable", "platform", "serde_json", "sha2",
 ]
-KINDS = ["settings", "documents", "pure", "moves", "moves:vanilla-odd", "moves:campaign", "moves:campaign-odd"]
+KINDS = ["settings", "documents", "pure", "moves", "moves:vanilla-odd", "moves:campaign", "moves:campaign-odd", "content", "content:campaign"]
 
 
 def oracle(build, work):

@@ -109,7 +109,7 @@ pub fn inputs(work: &Path, layers: &ResolvedLayers, name: &str) {
 // --- a made-up hour -----------------------------------------------------------------------------------------------
 
 /// A number for the fact `kind` of `a` and `b`; `moves.blood` has the same formula.
-fn mixed(seed: u64, kind: u64, a: u64, b: u64) -> u64 {
+pub fn mixed(seed: u64, kind: u64, a: u64, b: u64) -> u64 {
     let mut x = seed ^ kind.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ a.wrapping_mul(0xbf58_476d_1ce4_e5b9) ^ b.wrapping_mul(0x94d0_49bb_1331_11eb);
     x = (x ^ x >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     x = (x ^ x >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);
