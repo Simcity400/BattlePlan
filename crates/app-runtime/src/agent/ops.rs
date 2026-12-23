@@ -106,8 +106,52 @@ pub struct Memory {
     shots: u64,
 }
 
+pub struct Picture {
+    shot: app_capture::Shot,
+    region: Option<[f32; 4]>,
+    ppp: f32,
+    edge: u32,
+    path: PathBuf,
+    generation: u64,
+    inline: bool,
+    beside: bool,
+}
+
+impl Picture {
+    fn pack(self) -> Result<Value, Failure> {
+        let failed = |error: std::io::Error| Failure::failed("write.failed", format!("{}: {error}", self.path.display()));
+        let shot = match self.region {
+            Some(region) => crop(&self.shot, region, self.ppp)?,
+            None => self.shot,
+        };
+        let shot = shrink(shot, self.edge);
+        let mut bytes = Vec::new();
+        shot.png_fast_into(&mut bytes).map_err(failed)?;
+        content_reader_layers::disk_cache::write_atomic(&self.path, &bytes).map_err(failed)?;
+        let mut out = json!({ "path": self.path, "size": [shot.width, shot.height], "bytes": bytes.len(), "generation": self.generation });
+        if self.inline {
+            out["png"] = json!(base64(&bytes));
+        }
+        Ok(out)
+    }
+
+    pub fn packed_into(self, mut reply: Reply) -> Reply {
+        let beside = self.beside;
+        reply.result = reply.result.and_then(|mut value| {
+            let shot = self.pack()?;
+            if !beside {
+                return Ok(shot);
+            }
+            value["shot"] = shot;
+            Ok(value)
+        });
+        reply
+    }
+}
+
 pub struct Operator<'a> {
     pub frames: &'a mut dyn Frames,
+    pub picture: Option<Picture>,
     memory: Memory,
     cancel: Arc<AtomicBool>,
     warnings: Vec<Warning>,
@@ -126,7 +170,7 @@ impl<'a> Operator<'a> {
     }
 
     pub fn with(frames: &'a mut dyn Frames, memory: Memory) -> Self {
-        Operator { frames, memory, cancel: Arc::default(), warnings: Vec::new() }
+        Operator { frames, picture: None, memory, cancel: Arc::default(), warnings: Vec::new() }
     }
 
     pub(crate) fn into_memory(self) -> Memory {
@@ -708,7 +752,7 @@ impl Operator<'_> {
             out.insert("ui".into(), self.ui(None, None, None, None, false, 150, 0)?);
         }
         if request.flag("shot") {
-            out.insert("shot".into(), self.shot_of(None, 0, false)?);
+            self.shoot(None, 0, false, false, true)?;
         }
         Ok(Value::Object(out))
     }
@@ -1023,25 +1067,16 @@ impl Operator<'_> {
         Ok(out)
     }
 
-    fn shot_of(&mut self, region: Option<[f32; 4]>, edge: u32, popout: bool) -> Result<Value, Failure> {
+    fn shoot(&mut self, region: Option<[f32; 4]>, edge: u32, popout: bool, inline: bool, beside: bool) -> Result<(), Failure> {
         self.draw_once()?;
         let ppp = self.frames.view().pixels_per_point;
         let shot = if popout { self.frames.popout_shot() } else { self.frames.shot().map(|shot| Some((shot, ppp))) };
         let shot = shot.map_err(|why| if popout && self.frames.window() { Failure::refused("window.popoutUnsupported", why) } else { Failure::failed("gpu.lost", why) })?;
         let (shot, ppp) = shot.ok_or_else(|| Failure::usage("popout.none", crate::headless::NO_POPOUT_TO_SHOOT))?;
-        let shot = match region {
-            Some(region) => crop(&shot, region, ppp)?,
-            None => shot,
-        };
-        let shot = shrink(shot, edge);
-        let out = self.frames.out();
-        std::fs::create_dir_all(&out).map_err(|error| Failure::failed("write.failed", error.to_string()))?;
         self.memory.shots += 1;
-        let path = out.join(format!("shot-{:04}.png", self.memory.shots));
-        let mut bytes = Vec::new();
-        shot.png_into(&mut bytes).map_err(|error| Failure::failed("write.failed", error.to_string()))?;
-        std::fs::write(&path, &bytes).map_err(|error| Failure::failed("write.failed", format!("{}: {error}", path.display())))?;
-        Ok(json!({ "path": path, "size": [shot.width, shot.height], "bytes": bytes.len(), "generation": self.memory.generation }))
+        let path = self.frames.out().join(format!("shot-{:04}.png", self.memory.shots));
+        self.picture = Some(Picture { shot, region, ppp, edge, path, generation: self.memory.generation, inline, beside });
+        Ok(())
     }
 
     fn page_and_number(&self, text: &str) -> Result<Option<(app_state::layout::PageId, app_state::layout::Placement)>, Failure> {
@@ -1692,12 +1727,7 @@ impl App for Operator<'_> {
                 };
                 region.and_then(|region| {
                     let edge = request.int("maxEdge").or_else(|| request.int("max-edge")).map_or(0, |edge| u32::try_from(edge.max(0)).unwrap_or(u32::MAX));
-                    let mut shot = self.shot_of(region, edge, popout)?;
-                    if request.flag("inline") {
-                        let bytes = std::fs::read(shot["path"].as_str().unwrap_or_default()).map_err(|error| Failure::failed("write.failed", error.to_string()))?;
-                        shot["png"] = json!(base64(&bytes));
-                    }
-                    Ok(shot)
+                    self.shoot(region, edge, popout, request.flag("inline"), false).map(|()| Value::Null)
                 })
             }
             "app wait" => self.wait(request),
@@ -1725,6 +1755,9 @@ impl App for Operator<'_> {
         reply.session = Some(self.frames.session());
         reply.warnings.append(&mut self.warnings);
         reply.warnings.extend(unheld);
-        reply
+        match self.picture.take_if(|_| !self.frames.window()) {
+            Some(picture) => picture.packed_into(reply),
+            None => reply,
+        }
     }
 }
