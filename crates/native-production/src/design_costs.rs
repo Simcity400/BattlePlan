@@ -127,6 +127,11 @@ impl DesignCosts {
         self.rescan = true;
     }
 
+    pub(crate) fn read_build_costs_only(&mut self, at: &Hour<'_>, stats: usize) {
+        let mut changed = Changed::default();
+        self.read_build_costs(at, stats, &mut changed);
+    }
+
     fn read_build_costs(&mut self, at: &Hour<'_>, stats: usize, changed: &mut Changed) {
         let stats = at.input(stats);
         if !stats.complete() {

@@ -2,7 +2,8 @@ use crate::common;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Command;
+use std::sync::OnceLock;
 
 use app_state::layout::{Catalogue, Cell, PageId, PagesDocument, PlacementId, Share, ViewRef};
 use serde_json::{Value, json};
@@ -18,7 +19,7 @@ const SHOWN: usize = 40;
 
 type Seen = BTreeMap<(String, usize, usize), (String, Vec<String>)>;
 
-struct Dir(PathBuf);
+struct Dir(PathBuf, OnceLock<common::served::Served>);
 
 impl Dir {
     fn command(&self) -> Command {
@@ -34,6 +35,7 @@ impl Dir {
 
 impl Drop for Dir {
     fn drop(&mut self) {
+        drop(self.1.take());
         let _ = self.command().args(["session", "stop", "--all"]).output();
         if !std::thread::panicking() {
             let _ = std::fs::remove_dir_all(&self.0);
@@ -47,19 +49,19 @@ struct Sheet {
     views: Vec<(u32, String)>,
 }
 
-fn cli(root: &Dir, args: &[&str]) -> (Output, Value) {
-    let mut all = args.to_vec();
+fn cli(root: &Dir, args: &[&str]) -> Value {
     if args[0] == "app" {
-        all.extend(["--session", SESSION]);
+        return root.1.get_or_init(|| common::served::Served::start(root.command())).ask(&[args, &["--session", SESSION]].concat());
     }
-    let output = root.command().args(&all).output().expect("the program starts");
-    let reply = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{all:?} did not reply with one JSON envelope: {e}\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)));
-    (output, reply)
+    let output = root.command().args(args).output().expect("the program starts");
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{args:?} did not reply with one JSON envelope: {e}\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)));
+    assert_eq!(output.status.success(), reply["ok"] == true, "{args:?} ended with {}, against its reply: {reply}", output.status);
+    reply
 }
 
 fn ok(root: &Dir, args: &[&str]) -> Value {
-    let (output, reply) = cli(root, args);
-    assert!(output.status.success() && reply["ok"] == true, "{args:?} did not succeed: {reply}");
+    let reply = cli(root, args);
+    assert!(reply["ok"] == true, "{args:?} did not succeed: {reply}");
     let defs = app_agent::registry::defs();
     app_agent::validate::check(&reply, &json!({ "$ref": "#/$defs/Envelope" }), &defs).unwrap_or_else(|why| panic!("{args:?}: the reply breaks the envelope schema: {why}"));
     let command = app_agent::registry::find(reply["command"].as_str().unwrap()).unwrap();
@@ -383,6 +385,85 @@ fn chart_icons_stay_with_their_legend_labels_readings_and_hover_values() {
 }
 
 #[test]
+fn a_split_chart_draws_only_the_countries_that_fit_keeps_the_followed_one_and_counts_the_rest() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::model::Paint;
+    use widget_core::{Ctx, Family, Fixed, Format, Value};
+    use widget_time_chart::{ChartState, ChartTarget, Role, TimeChart, TimeChartBuilder, Who};
+
+    let countries: Vec<String> = (1..=12).map(|at| format!("Country {at}")).collect();
+    let mut chart = TimeChartBuilder::lines(0, 48, "Factories", Format::Integer);
+    chart.split(true).follow(&countries[11]);
+    for (at, country) in countries.iter().enumerate() {
+        let count = 120 - 10 * at as i32;
+        chart.line(country, Who::named(country, Paint::Series(0))).reading(0, Value::known(Fixed::from(count)));
+        for part in ["Military", "Civilian"] {
+            chart.line(&format!("{country}/{part}"), Who::named(part, Paint::Series(1)).role(Role::Part)).reading(0, Value::known(Fixed::from(count / 2)));
+        }
+    }
+    let model = chart.build().unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    for (width, height, whole) in [(260.0, 110.0, false), (300.0, 180.0, false), (420.0, 240.0, false), (640.0, 130.0, false), (900.0, 420.0, true)] {
+        let body = scene_marks::Rect::from_size(0.0, 0.0, width, height);
+        let layout = TimeChart::layout(&model, None, &ChartState::default(), body, &cx, None);
+        let panels = &layout.panels.as_ref().unwrap().panels;
+        for (at, panel) in panels.iter().enumerate() {
+            assert!(panel.plot.height() >= styles.time_chart.panel_plot_min_height && panel.plot.y1 <= body.y1, "{width}x{height}: {:?}", panel.plot);
+            for other in &panels[at + 1..] {
+                assert!(panel.plot.x1 <= other.plot.x0 || panel.plot.y1 <= other.head.y0, "{width}x{height}: {:?} meets {:?}", panel.key, other.key);
+            }
+        }
+        assert!(panels.iter().any(|panel| panel.key.as_str() == countries[11]), "{width}x{height}: the followed country is always drawn");
+        assert!(panels.len() == 1 || panels[0].key.as_str() == countries[0], "{width}x{height}: the largest country leads");
+        let folded = layout.label_more.as_ref().map_or(0, |more| more.keys.len());
+        assert_eq!((panels.len() + folded, folded == 0), (countries.len(), whole), "{width}x{height}: every country is drawn or counted");
+        if let Some(more) = &layout.label_more {
+            assert!(panels.iter().all(|panel| more.rect.x0 >= panel.plot.x1 || more.rect.y0 >= panel.plot.y1), "{width}x{height}: the count has its own place");
+            assert_eq!(widget_time_chart::tooltip(&model, &layout, &ChartTarget::LabelMore).unwrap().rows.len(), folded, "{width}x{height}: hovering the count names the rest");
+        }
+    }
+}
+
+#[test]
+fn a_narrow_table_gives_up_its_least_important_columns_before_it_cuts_a_name_short() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Ctx, Family, Fixed, Format, Text, TextValue, Value};
+    use widget_table::{TableBuilder, TableFamily};
+
+    let mut table = TableBuilder::new(0);
+    let name = table.text("name", "Equipment").pinned().id();
+    let figures: Vec<_> = ["Factories", "Efficiency", "Output", "Produced", "Lost"].iter().enumerate().map(|(at, label)| table.figure(label, label, Format::Integer).priority(at as u16).id()).collect();
+    for (key, count) in [("Infantry Equipment", 120_000), ("Infantry Fighting Vehicle", 4_500)] {
+        let row = table.row(key).text(name, TextValue::Known(Text::new(key).unwrap()));
+        figures.iter().fold(row, |row, &figure| row.value(figure, Value::known(Fixed::from(count))));
+    }
+    let model = table.build().unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let whole = cx.text.width("Infantry Fighting Vehicle", &cx.ty(styles.table.name_font));
+    let fit = |width: f32| TableFamily::layout(&model, None, &Default::default(), scene_marks::Rect::from_size(0.0, 0.0, width, 200.0), &cx, None).fit;
+    assert!(fit(900.0).hidden.is_empty(), "a wide table shows every column");
+    for width in 340..900 {
+        let fit = fit(width as f32);
+        let (x0, x1) = fit.cols[0].inner();
+        assert!(fit.hidden.is_empty() || fit.content <= fit.room + styles.frame.fit_slack, "at {width} hiding a column leaves the table inside its room");
+        assert!(fit.cols.len() <= 3 || whole - (x1 - x0) < styles.table.column_min_width, "at {width} a table with columns to spare never cuts a name short: {} of {whole}", x1 - x0);
+    }
+    for width in [360.0, 400.0, 440.0] {
+        let fit = fit(width);
+        let (x0, x1) = fit.cols[0].inner();
+        assert!(whole - (x1 - x0) < styles.table.column_min_width, "at {width} the longest name keeps its room: {} of {whole}", x1 - x0);
+        let shown: Vec<usize> = fit.cols.iter().map(|col| col.column).collect();
+        assert!(shown.len() >= 3 && shown.is_sorted() && fit.hidden.iter().all(|hidden| shown.iter().all(|shown| shown < hidden)), "at {width} the least important columns go first: {shown:?}");
+    }
+}
+
+#[test]
 fn chart_end_labels_draw_the_name_and_number_on_one_baseline() {
     use scene_marks::{Fades, Key};
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
@@ -661,7 +742,7 @@ fn civilian_ic_banks_the_recorded_power_changes_separately_from_factory_counts()
     use replay_data::rows::{CountryFactoriesRow, TableId, TableRows, sample_extended_table};
     use replay_frame::frame::TableView;
 
-    let root = Dir(std::env::temp_dir().join(format!("battleplan-civilian-ic-{}", std::process::id())));
+    let root = Dir(std::env::temp_dir().join(format!("battleplan-civilian-ic-{}", std::process::id())), OnceLock::new());
     std::fs::create_dir_all(&root.0).unwrap();
     let recording = root.0.join("civilian.battleplan");
     let files = [("common/defines/zz_factories.lua", "NDefines = { NProduction = { BASE_FACTORY_SPEED = 3, POWERED_FACTORY_SPEED = 7 } }")];
@@ -773,6 +854,67 @@ fn civilian_ic_keeps_project_diagnostics_and_rows_across_background_reads() {
 }
 
 #[test]
+fn air_factory_months_only_confirm_zero_when_the_whole_month_was_recorded() {
+    use widget_core::date::first_hour_of_month;
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    use widget_core::{Bound, Fixed, Text, TextValue, Value};
+
+    app_shell::install();
+    let view = catalogue::view("military-factory-spending", "months").unwrap();
+    let views::Program::TimeChart(chart) = view.program else { panic!("expected a spending chart") };
+    let options = view.options([
+        ("country".into(), views::OptionValue::Country(Some("AAA".into()))),
+        ("scope".into(), views::OptionValue::Choice("air".into())),
+    ]).unwrap();
+    let first = first_hour_of_month(1942, 12).unwrap();
+    let january = first_hour_of_month(1943, 1).unwrap();
+    let hour = january + 24;
+    let read = dataset::chart_read::Read::assembled(0, i64::from(first), Default::default(), BTreeMap::new(), first, hour);
+    let window = views::Window::new(views::Base::Series(Box::new(read)), first, hour, vec![]);
+    let slice = views::Slice { window, through: hour };
+    let table = |index: usize| Table::new(view.reads[index].dataset.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let number = |n: i32| Cell::Value(Value::known(Fixed::from(n)));
+    let mut holders = table(1);
+    let mut holder = vec![Cell::Empty; holders.columns().len()];
+    holder[holders.column("tag").unwrap()] = Cell::Text(TextValue::Known(Text::new("AAA").unwrap()));
+    holder[holders.column("slot").unwrap()] = number(1);
+    holder[holders.column("first").unwrap()] = number(first);
+    holders.push(RowKey::new(format!("AAA#1@{first}")), holder).unwrap();
+    let country = views::Side::Read(dataset::State::new(holders).into());
+    let why = dataset::rows::reason("The first hour was only partly recorded");
+    for amount in [Value::Zero, Value::partial(Fixed::ZERO, why.clone(), Bound::AtLeast), Value::NotRecorded(why)] {
+        let complete = amount.is_zero();
+        let mut totals = table(2);
+        let mut month = vec![Cell::Empty; totals.columns().len()];
+        month[totals.column("slot").unwrap()] = number(1);
+        month[totals.column("month").unwrap()] = number(1942 * 12 + 11);
+        month[totals.column("amount").unwrap()] = Cell::Value(amount.clone());
+        totals.push(RowKey::from("s1/m23315/"), month).unwrap();
+        let project = |table| {
+            let sides = [country.clone(), views::Side::Read(dataset::State::new(table).into())];
+            (chart.project)(&options, &slice, &views::Beside::new(view.beside(), &sides), hour).unwrap()
+        };
+        let model = project(totals.clone());
+        let expected = if complete { "No Air Military Factory IC" } else { "No Air Military Factory IC Recorded" };
+        assert_eq!(model.spec().empty.as_ref().unwrap().label(), expected);
+        assert_eq!(model.spec().months.as_ref().unwrap().quiet.is_some(), complete);
+
+        let mut next = vec![Cell::Empty; totals.columns().len()];
+        next[totals.column("slot").unwrap()] = number(1);
+        next[totals.column("month").unwrap()] = number(1943 * 12);
+        next[totals.column("part").unwrap()] = Cell::Text(TextValue::Known(Text::new("new").unwrap()));
+        next[totals.column("amount").unwrap()] = number(50);
+        totals.push(RowKey::from("s1/m23316/new"), next).unwrap();
+        let series = project(totals);
+        let reading = series.answer(&RowKey::from("new"), january - 1);
+        let Some(widget_time_chart::Answer::At { value, .. } | widget_time_chart::Answer::Listed { value, .. }) = reading else {
+            panic!("expected a December reading, got {reading:?}");
+        };
+        assert_eq!(value, amount);
+    }
+}
+
+#[test]
 fn military_factory_ring_uses_recorded_ic_when_one_domain_is_missing() {
     use dataset::categories::{CATEGORY, CATEGORY_KEY, Category};
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
@@ -822,6 +964,16 @@ fn military_factory_ring_uses_recorded_ic_when_one_domain_is_missing() {
     let exact = Value::known(Fixed::from(100));
     assert_eq!(build(exact.clone(), Value::Zero).spec.0.whole, exact);
     assert_eq!(build(missing.clone(), missing.clone()).spec.0.whole, missing);
+    for (scope, label) in [("air", "No Air Military Factory IC"), ("land", "No Land Military Factory IC"), ("all", "No Military Factory IC")] {
+        let selected = view.options([
+            ("country".into(), views::OptionValue::Country(Some("ZZA".into()))),
+            ("scope".into(), views::OptionValue::Choice(scope.into())),
+        ]).unwrap();
+        let state = spending(Value::Zero);
+        let sides = [views::Side::Read(spending(if scope == "all" { Value::Zero } else { exact.clone() }).into())];
+        let empty = project(&selected, &state, &state.population, &views::Beside::new(view.beside(), &sides), 0).unwrap();
+        assert_eq!(empty.spec.0.empty.as_ref().unwrap().label(), label);
+    }
     let text = scene_text::TextSystem::bundled_only();
     let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
     let styles = FamilyStyles::at(Scale::ONE);
@@ -871,6 +1023,59 @@ fn a_country_ring_keeps_its_labels_beside_mixed_precision_ic_totals() {
             assert!(drawn("share") && !drawn("arc label"), "{part} should show its percentage once beside the amount");
         }
     }
+}
+
+#[test]
+fn equipment_losses_keep_ring_shares_when_a_merge_credits_equipment() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Ctx, Family, Fixed, Format, Value};
+    use widget_heat::breakdown::{Breakdown, BreakdownBuilder, BreakdownState, Form, Mark, Step, Who};
+
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 560.0, 260.0);
+    let amount = |n: i32| Value::known(Fixed::from(n));
+    let layout = |total, hidden: &[std::sync::Arc<str>], path| {
+        let mut ring = BreakdownBuilder::new(0, Form::Ring, "Lost", Format::Integer);
+        ring.whole(amount(total)).unit("IC").hidden(hidden);
+        ring.part("combat", Who::plain("In Combat"), amount(80));
+        ring.child("combat", "tanks", Who::plain("Heavy Tank"), amount(60));
+        ring.child("combat", "guns", Who::plain("Artillery"), amount(20));
+        ring.part("attrition", Who::plain("By Attrition"), amount(20));
+        ring.child("attrition", "tanks", Who::plain("Heavy Tank"), amount(15));
+        ring.child("attrition", "guns", Who::plain("Artillery"), amount(10));
+        ring.child("attrition", "credit", Who::plain("Credit"), amount(-5));
+        ring.part("merge", Who::plain("Division Merges"), amount(-10));
+        let model = ring.build().unwrap();
+        let state = BreakdownState { path, ..Default::default() };
+        Breakdown::layout(&model, None, &state, body, &cx, None)
+    };
+    let root = layout(90, &[], vec![]);
+    assert_eq!(root.level.whole, amount(90));
+    let combat = &root.level.parts[0];
+    assert_eq!(combat.share, Some(0.8));
+    assert_eq!(combat.own[0].share, Some(0.6));
+    assert_eq!(combat.own[0].within, Some(0.75));
+    assert_eq!(root.level.parts[1].share, Some(0.2));
+    let tanks = &root.level.parts[1].own[0];
+    assert_eq!(tanks.within, Some(0.6));
+    assert_eq!(tanks.share, Some(0.12));
+    assert_eq!(root.level.parts[2].share, None);
+    for cause in ["combat", "attrition"] {
+        assert!(root.picture.iter().any(|m| matches!(m, Mark::Text { key, .. } if *key == scene_marks::Key::of(("breakdown", "share", cause)))));
+    }
+    let filtered = layout(90, &["attrition".into()], vec![]);
+    assert_eq!(filtered.level.whole, amount(70));
+    assert_eq!(filtered.level.parts[0].share, Some(1.0));
+    assert_eq!(filtered.level.parts[0].own[0].share, Some(0.75));
+    let drilled = layout(90, &[], vec![Step::Row("combat".into())]);
+    assert_eq!(drilled.level.parts[0].share, Some(0.75));
+    let adjusted = layout(90, &[], vec![Step::Row("attrition".into())]);
+    assert_eq!(adjusted.level.whole, amount(20));
+    assert_eq!(adjusted.level.parts[0].share, Some(0.6));
+    assert!(layout(80, &[], vec![]).level.base.is_none(), "a signed sum exceeding the total still has no valid base");
 }
 
 #[test]
@@ -974,6 +1179,209 @@ fn drilled_headers_single_named_loss_stays_visible_through_a_chain_of_categories
         assert_eq!(layout.level.parts.len(), 1);
         assert!(layout.picture.iter().any(|mark| matches!(mark, Mark::Said { name, value, .. } if name.ends_with("Convoys") && value.contains("Dockyard IC"))));
     }
+
+    let mut builder = BreakdownBuilder::new(0, Form::Ring, "Lost", Format::Integer);
+    builder.whole(Value::known(Fixed::from(2400))).unit("IC");
+    builder.part("combat", Who::plain("Combat"), amount.clone());
+    builder.part("destruction-garrison", Who::plain("Resistance Attacks On Garrisons"), amount.clone());
+    builder.child("destruction-garrison", "rifles", Who::plain("Infantry Equipment"), amount.clone());
+    builder.child(&child_key("destruction-garrison", "rifles"), "design", Who::plain("Rifle Design"), amount.clone());
+    let model = builder.build().unwrap();
+    let pinned = Breakdown::rooted(&BreakdownState::default(), &["r:destruction-garrison".into(), "n:Resistance Attacks On Garrisons".into()]);
+    let layout = Breakdown::layout(&model, None, &pinned, body, &cx, None);
+    assert!(layout.missing_root.is_none());
+    assert_eq!(layout.level.whole, amount);
+    assert_eq!(layout.level.parts.len(), 1);
+    assert!(layout.picture.iter().any(|mark| matches!(mark, Mark::Said { name, .. } if name.ends_with("Rifle Design"))));
+}
+
+#[test]
+fn army_casualties_keep_the_combat_log_total_and_drill_only_into_the_selected_year() {
+    use dataset::log::Occurrence;
+    use dataset::log_read::{Page, Row};
+    use widget_core::date::first_hour_of_month;
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    use widget_core::{Bound, Fixed, Text, TextValue, Value};
+    use widget_table::{FlagList, TableCell};
+
+    app_shell::install();
+    let view = catalogue::view("army-casualties", "default").unwrap();
+    let views::Program::Table(project) = view.program else { panic!("expected the campaign casualty table") };
+    let table = |i: usize| Table::new(view.reads[i].dataset.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let word = |s: &str| Cell::Text(TextValue::Known(Text::new(s).unwrap()));
+    let number = |n: i32| Cell::Value(Value::known(Fixed::from(n)));
+    let start = first_hour_of_month(1942, 11).unwrap();
+    let jan = first_hour_of_month(1943, 1).unwrap();
+    let hour = jan + 24;
+    let mut holders = table(1);
+    for (slot, tag) in [(1, "AAA"), (2, "BBB"), (3, "CCC")] {
+        let mut row = vec![Cell::Empty; holders.columns().len()];
+        for (key, value) in [("tag", word(tag)), ("name", word(tag)), ("slot", number(slot)), ("first", number(start))] {
+            row[holders.column(key).unwrap()] = value;
+        }
+        holders.push(RowKey::new(format!("{tag}#{slot}@{start}")), row).unwrap();
+    }
+    let sides = [views::Side::Read(dataset::State::new(holders).into())];
+    let log = table(2);
+    let mut cells = vec![Cell::Empty; log.columns().len()];
+    cells[log.column("date").unwrap()] = Cell::Int(i64::from(jan - 1));
+    cells[log.column("attackers").unwrap()] = word("2,3");
+    cells[log.column("defenders").unwrap()] = word("1");
+    let occurrence = Occurrence { id: 1, born: jan, index: vec![], cells, children: vec![], amended: None };
+    let page = Page {
+        hour, ask: Default::default(), total: 1, bounded: false,
+        rows: vec![Row { position: 0, occurrence }], gaps: vec![], light: None, cost: Default::default(),
+    };
+    let window = views::Window::new(views::Base::Log(Box::new(page)), start, hour, vec![]);
+    let windows = [views::WindowSide::Read(views::Slice { window, through: hour })];
+    let beside = views::Beside::with_windows(&view.reads[1..2], &sides, &view.reads[2..], &windows);
+    let add_loss = |losses: &mut Table, month, cause: Option<&str>, amount| {
+        let mut row = vec![Cell::Empty; losses.columns().len()];
+        row[losses.column("slot").unwrap()] = number(1);
+        row[losses.column("month").unwrap()] = number(month);
+        row[losses.column("part").unwrap()] = cause.map_or(Cell::Empty, word);
+        row[losses.column("amount").unwrap()] = Cell::Value(amount);
+        losses.push(RowKey::new(format!("{month}/{}", cause.unwrap_or_default())), row).unwrap();
+    };
+    let mut losses = table(0);
+    let december = 1942 * 12 + 11;
+    for (month, cause, amount) in [(december - 1, "ground", 25), (december, "ground", 70), (december, "air", 5), (december + 1, "air", 20)] {
+        add_loss(&mut losses, month, Some(cause), Value::known(Fixed::from(amount)));
+    }
+    let options = view.options([("country".into(), views::OptionValue::Country(Some("AAA".into())))]).unwrap();
+    let read = |state: &dataset::State, options: &views::Options| project(options, state, &state.population, &beside, hour).unwrap();
+    let state = dataset::State::new(losses.clone());
+    let campaign = read(&state, &options);
+    let summary = campaign.spec().summary.as_ref().unwrap();
+    assert_eq!(summary.total.exact(), Some(Fixed::from(120)));
+    assert_eq!((summary.first, summary.last), (start, hour));
+    let into = campaign.row_drill(0).unwrap();
+    let drilled = options.drilled(Some(views::Drilled { path: into.ids.clone(), root: 0, label: None }));
+    let year = read(&state, &drilled);
+    let summary = year.spec().summary.as_ref().unwrap();
+    assert_eq!((summary.first, summary.last), (start, jan - 1));
+    assert_eq!(summary.total.exact(), Some(Fixed::from(100)));
+    assert_eq!(year.len(), 2);
+    assert!(year.row_drill(1).is_none());
+    assert_eq!(year.rows().cell(1, year.column("lost").unwrap()).value().unwrap().exact(), Some(Fixed::from(75)));
+    let TableCell::Flags(FlagList::Listed(flags, _)) = year.rows().cell(1, year.column("opponents").unwrap()) else { panic!("expected recorded opponents") };
+    assert_eq!(flags.len(), 2);
+    assert!(flags.iter().all(|flag| flag.note.as_ref().unwrap().as_str() == "1 recorded battle"));
+
+    add_loss(&mut losses, december - 2, None, Value::NotRecorded(dataset::rows::reason("No combat log")));
+    let partial = read(&dataset::State::new(losses), &drilled);
+    assert!(partial.rows().cell(0, partial.column("lost").unwrap()).value().unwrap().measured().is_none());
+    assert_eq!(partial.spec().summary.as_ref().unwrap().total, Value::partial(Fixed::from(100), dataset::rows::reason("No combat log"), Bound::AtLeast));
+
+    let why = dataset::rows::reason("Only battles involving players were recorded");
+    let lower_bound = |n| Value::partial(Fixed::from(n), why.clone(), Bound::AtLeast);
+    let mut incomplete = table(0);
+    add_loss(&mut incomplete, december - 1, None, Value::NotRecorded(why.clone()));
+    for (cause, count) in [("ground", 100), ("air", 0), ("navy", 0)] {
+        add_loss(&mut incomplete, december, Some(cause), lower_bound(count));
+    }
+    let state = dataset::State::new(incomplete);
+    let campaign = read(&state, &options);
+    assert_eq!(campaign.spec().summary.as_ref().unwrap().total, lower_bound(100));
+    assert_eq!(campaign.rows().cell(0, campaign.column("lost").unwrap()).value(), Some(&lower_bound(100)));
+    let model = read(&state, &drilled);
+    let summary = model.spec().summary.as_ref().unwrap();
+    assert_eq!(summary.total, lower_bound(100));
+    assert_eq!(summary.parts[1].value, Value::NotRecorded(why.clone()));
+    let column = model.column("lost").unwrap();
+    assert_eq!(model.rows().cell(0, column).value(), Some(&Value::NotRecorded(why.clone())));
+    let TableCell::Figure(lost) = model.rows().cell(1, column) else { panic!("expected casualties") };
+    assert_eq!(lost.value, lower_bound(100));
+    assert_eq!(lost.split[0].share, Fixed::from(1));
+    assert_eq!(model.rows().cell(1, model.column("share").unwrap()).value(), Some(&Value::partial(Fixed::from(1), why, Bound::Partial)));
+
+    let mut quiet = table(0);
+    add_loss(&mut quiet, december - 1, None, Value::Zero);
+    let model = read(&dataset::State::new(quiet), &drilled);
+    assert!(matches!(model.rows().cell(0, model.column("share").unwrap()).value(), Some(Value::NotApplicable(_))));
+}
+
+#[test]
+fn yearly_loss_bars_keep_recorded_months_and_mark_incomplete_totals() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Ctx, Family, Fixed, Format, Input, Intent, Nav, Value, date::first_hour_of_month, model::Paint};
+    use widget_time_chart::{ChartState, ChartTarget, Darkness, TimeChart, TimeChartBuilder, Who};
+
+    let hour = |year, month| first_hour_of_month(year, month).unwrap();
+    let mut builder = TimeChartBuilder::stacked(hour(1939, 1), hour(1943, 1) - 1, "Losses", Format::Integer);
+    builder.months(true).by_year(true);
+    builder.gap(hour(1941, 5), Some(hour(1941, 6) - 1), Darkness::Gap, "Recording interrupted");
+    let missing = Value::NotRecorded("No combat log".into());
+    for (i, name) in ["Ground", "Air"].into_iter().enumerate() {
+        let mut line = builder.line(name, Who::named(name, Paint::Series(i as u8)));
+        for year in 1939..=1942 {
+            for month in 1..=12 {
+                let value = match (year, month, name) {
+                    (1939, 1, "Ground") => Value::known(Fixed::from(30_000)),
+                    (1939, 3, "Ground") => Value::known(Fixed::from(6_182)),
+                    (1939 | 1940, _, _) => missing.clone(),
+                    (1941, 1, "Air") => Value::known(Fixed::from(45)),
+                    (1941, 5, _) => continue,
+                    _ => Value::Zero,
+                };
+                line = line.reading(hour(year, month), value);
+            }
+        }
+    }
+    let model = builder.build().unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 560.0, 310.0);
+    let layout = |drill| TimeChart::layout(&model, None, &ChartState { drill, ..Default::default() }, body, &cx, None);
+    let years = layout(None);
+    let bars = years.months.as_ref().unwrap();
+    assert_eq!(bars.totals.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["36,182+", "45+", "0"]);
+    assert_eq!(bars.cols[0].extent().1, 36_182.0);
+    assert!(!bars.cols[1].drawn());
+    assert!(bars.cols[2].lower_bound());
+    assert!(bars.cols[3].total().unwrap().is_zero());
+    let key = |nav| Input::Key { nav, mods: Default::default(), time_ms: 0 };
+    let (home, spoken) = TimeChart::reduce(&model, &years, &ChartState::default(), &key(Nav::Home), &cx);
+    assert!(matches!(spoken.as_slice(), [Intent::Announce(text)] if text == "Total, 1939: 36,182 or more"));
+    let (_, spoken) = TimeChart::reduce(&model, &years, &home, &key(Nav::Down), &cx);
+    assert!(matches!(spoken.as_slice(), [Intent::Announce(text)] if text == "Ground, 1939: 36,182 or more"));
+    let zoom = ChartState { zoom: Some(widget_time_chart::Zoom::Window(hour(1939, 1), hour(1942, 1) - 1)), ..Default::default() };
+    let zoomed = TimeChart::layout(&model, None, &zoom, body, &cx, None);
+    let (_, spoken) = TimeChart::reduce(&model, &zoomed, &zoom, &key(Nav::End), &cx);
+    assert!(matches!(spoken.as_slice(), [Intent::Announce(text)] if text == "Total, 1941: 45 or more"));
+    let tip = widget_time_chart::tooltip(&model, &years, &ChartTarget::Hour(hour(1939, 12))).unwrap().lines();
+    for label in ["Total", "Ground"] {
+        assert_eq!(tip.iter().find(|row| row.label == label).unwrap().figure(), Some("36,182+"));
+    }
+    let tip = widget_time_chart::tooltip(&model, &years, &ChartTarget::Hour(hour(1941, 12))).unwrap().lines();
+    assert!(tip.iter().all(|row| row.label != "Ground"));
+    assert_eq!(tip.iter().find(|row| row.label == "Air").unwrap().figure(), Some("45+"));
+    let months = layout(Some(1939)).months.unwrap();
+    assert_eq!(months.cols[0].parts[0].value.exact(), Some(Fixed::from(30_000)));
+    assert!(months.cols[0].lower_bound());
+    assert!(!months.cols[1].drawn());
+    assert!(months.cols[2].drawn());
+    assert!(layout(Some(1941)).months.unwrap().cols[4].dark.is_some());
+
+    let mut quiet = TimeChartBuilder::stacked(hour(1939, 1), hour(1940, 1) - 1, "Losses", Format::Integer);
+    quiet.months(true).by_year(true).quiet_months(bars.cols[0].month, bars.cols[0].last);
+    let quiet = quiet.build().unwrap();
+    let empty = TimeChart::layout(&quiet, None, &ChartState::default(), body, &cx, None);
+    let (_, spoken) = TimeChart::reduce(&quiet, &empty, &ChartState::default(), &key(Nav::Home), &cx);
+    assert!(spoken.is_empty());
+
+    let mut single = TimeChartBuilder::stacked(hour(1939, 1), hour(1940, 2), "Losses", Format::Integer);
+    single.months(true).by_year(true);
+    single.line("Ground", Who::named("Ground", Paint::Series(0)))
+        .reading(hour(1939, 1), Value::known(Fixed::from(10)))
+        .reading(hour(1940, 1), Value::Zero)
+        .reading(hour(1940, 2), missing);
+    let single = single.build().unwrap();
+    let years = TimeChart::layout(&single, None, &ChartState::default(), body, &cx, None);
+    let tip = widget_time_chart::tooltip(&single, &years, &ChartTarget::Hour(hour(1940, 2))).unwrap().lines();
+    assert_eq!(tip.iter().find(|row| row.label == "Total").unwrap().figure(), Some("0+"));
 }
 
 #[test]
@@ -995,14 +1403,20 @@ fn drilled_headers_months_use_a_fresh_scale_for_each_selected_year() {
             line = line.reading(hour(year, month), Value::known(Fixed::from(if year == 1938 { 10 } else { 300 })));
         }
     }
+    line.reading(hour(1940, 1), Value::known(Fixed::from(42)));
     let model = builder.build().unwrap();
     let body = scene_marks::Rect::from_size(0.0, 0.0, 840.0, 500.0);
-    let axis = |drill| TimeChart::layout(&model, None, &ChartState { drill, ..Default::default() }, body, &cx, None).domain;
-    let annual = axis(None);
-    let quiet = axis(Some(1938));
+    let layout = |drill| TimeChart::layout(&model, None, &ChartState { drill, ..Default::default() }, body, &cx, None);
+    let years = layout(None);
+    let months = years.months.as_ref().unwrap();
+    assert!(months.cols.last().unwrap().open);
+    assert_eq!(months.slot_title(months.slots.last().unwrap()), "1940");
+    assert_eq!(months.totals.last().unwrap().text, "42");
+    let annual = years.domain;
+    let quiet = layout(Some(1938)).domain;
     assert!(quiet.target.1 < annual.target.1);
     assert_ne!(quiet.key, annual.key);
-    assert_ne!(quiet.key, axis(Some(1939)).key);
+    assert_ne!(quiet.key, layout(Some(1939)).domain.key);
 }
 
 #[test]
@@ -1301,14 +1715,15 @@ fn one_country_production_counts_new_units_and_separates_rework_costs() {
     use game_model::production_detail::{DesignRow, PURPOSE_CONVERTED, PURPOSE_NEW, PURPOSE_REFIT, encode_design_rows};
     use widget_core::model::{Cell, Column, RowKey, Table};
     use widget_core::{Fixed, Text, TextValue, Value};
+    use widget_models::breakdown::col;
 
     let view = |kind: &str| catalogue::find(&ViewRef { kind: kind.into(), view: "country".into() }).unwrap();
     let schema = view("equipment-produced").reads[0].dataset.columns;
     let mut table = Table::new(schema.iter().map(|c| Column::new(c.key, c.label)).collect());
     let named = |name: &str| Cell::Text(TextValue::Known(Text::new(name).unwrap()));
-    for holder in ["C/AAA#1", "C/BBB#2"] {
+    for (holder, flags) in [("C/AAA#1", 3), ("C/BBB#2", 3), ("C/CCC#3", 7)] {
         let mut row = vec![Cell::Empty; schema.len()];
-        row[table.column("flags").unwrap()] = Cell::Value(Value::known(Fixed::from(3)));
+        row[table.column("flags").unwrap()] = Cell::Value(Value::known(Fixed::from(flags)));
         table.push(RowKey::from(holder), row).unwrap();
     }
     let line = |purpose, units, cost: i64| DesignRow { purpose, units, spent: Some(cost * 100_000), ..DesignRow::default() };
@@ -1334,35 +1749,84 @@ fn one_country_production_counts_new_units_and_separates_rework_costs() {
         types.push(RowKey::new(format!("t#{token}")), vec![named(key), Cell::Art(dataset::art::sprite(key, key))]).unwrap();
     }
     let sides = [views::Side::Read(dataset::State::new(types).into())];
+    let ring = catalogue::find(&ViewRef { kind: "equipment-produced".into(), view: "ring".into() }).unwrap();
+    let views::Program::Stamped(views::Stamped::Breakdown(project_ring)) = ring.program else { panic!("expected a production ring") };
+    let ring_for = |tag: &str, scope: &str| {
+        let options = catalogue::options(ring, &BTreeMap::from([
+            ("country".into(), OptionValue::Country(Some(tag.into()))),
+            ("scope".into(), OptionValue::Choice(scope.into())),
+        ])).unwrap();
+        project_ring(&options, &state, &state.population, &views::Beside::new(ring.beside(), &sides), 0).unwrap()
+    };
+    for (scope, total, figures) in [
+        ("air", 15, vec![(15, 3), (15, 3)]),
+        ("land", 107, vec![(107, 10), (47, 4), (60, 6)]),
+    ] {
+        let model = ring_for("AAA", scope);
+        assert_eq!(model.spec.0.whole.exact(), Some(Fixed::from(total)));
+        assert_eq!(model.spec.0.count_label.as_deref(), Some("New Units"));
+        let rows = &model.rows;
+        let parent = rows.column(col::PARENT).unwrap();
+        let ic = rows.column(col::VALUE).unwrap();
+        let count = rows.column(col::COUNT).unwrap();
+        assert_eq!(rows.len(), figures.len());
+        for (row, (spent, units)) in figures.into_iter().enumerate() {
+            assert_eq!(rows.cell(row, parent).key(), (row > 0).then_some(&rows.rows()[0].key));
+            assert_eq!(rows.cell(row, ic).value().unwrap().exact(), Some(Fixed::from(spent)));
+            assert_eq!(rows.cell(row, count).value().unwrap().exact(), Some(Fixed::from(units)));
+        }
+    }
+    assert_eq!(ring_for("AAA", "all").spec.0.whole.exact(), Some(Fixed::from(122)));
+    let table_for = |kind: &str, tag: &str, scope: Option<&str>, sides: &[views::Side]| {
+        let view = view(kind);
+        let views::Program::Stamped(views::Stamped::Table(project)) = view.program else { panic!("expected a production table") };
+        let mut given = BTreeMap::from([("country".into(), OptionValue::Country(Some(tag.into())))]);
+        if let Some(scope) = scope {
+            given.insert("scope".into(), OptionValue::Choice(scope.into()));
+        }
+        let options = catalogue::options(view, &given).unwrap();
+        project(&options, &state, &state.population, &views::Beside::new(view.beside(), sides), 0).unwrap()
+    };
     for (kind, scope, expected, designs, archetype) in [
         ("equipment-produced", Some("land"), [10, 107, 7], 2, "tank"),
         ("equipment-produced", Some("air"), [3, 15, 0], 1, "wing"),
         ("ships-produced", None, [1, 120, 20], 1, "hull"),
     ] {
-        let view = view(kind);
-        let views::Program::Stamped(views::Stamped::Table(project)) = view.program else { panic!("expected a production table") };
-        let mut options = BTreeMap::from([("country".into(), OptionValue::Country(Some("AAA".into())))]);
-        if let Some(scope) = scope {
-            options.insert("scope".into(), OptionValue::Choice(scope.into()));
-        }
-        let options = catalogue::options(view, &options).unwrap();
-        let beside = views::Beside::new(view.beside(), &sides);
-        let model = project(&options, &state, &state.population, &beside, 0).unwrap();
+        let model = table_for(kind, "AAA", scope, &sides);
         assert_eq!(model.rows.len(), 1 + designs);
         let col = model.column("type").unwrap();
-        let icon = |row| match model.rows.cell(row, col) {
-            widget_table::TableCell::Who(who) => who.art.as_ref(),
+        let label = |row| match model.rows.cell(row, col) {
+            widget_table::TableCell::Who(who) => who,
             _ => panic!("expected an equipment row"),
         };
-        assert_eq!(icon(0), Some(&dataset::art::sprite(archetype, archetype)));
-        assert_eq!(icon(1), Some(&dataset::art::sprite("design", "Design")));
-        let missing = project(&options, &state, &state.population, &views::Beside::NONE, 0).unwrap();
+        assert!(model.rows.info(0).branch);
+        let count = if designs == 1 { "1 Design" } else { "2 Designs" };
+        assert_eq!(label(0).sub.as_ref().and_then(TextValue::text).map(Text::as_str), Some(count));
+        assert_eq!(label(0).art.as_ref(), Some(&dataset::art::sprite(archetype, archetype)));
+        for row in 1..=designs {
+            assert_eq!(model.rows.info(row).parent.as_ref(), Some(model.rows.key(0)));
+            assert_eq!(label(row).art.as_ref(), Some(&dataset::art::sprite("design", "Design")));
+        }
+        let missing = table_for(kind, "AAA", scope, &[]);
         assert!(matches!(missing.rows.cell(0, col), widget_table::TableCell::Who(who) if who.art.is_none()));
         let actual = ["new", "spent", "rework"].map(|key| {
             let col = model.rows.columns().iter().position(|c| c.key.as_ref() == key).unwrap();
             model.rows.cell(0, col).value().unwrap().exact().unwrap()
         });
         assert_eq!(actual, expected.map(Fixed::from));
+    }
+    for (kind, tag, scope, expected) in [
+        ("equipment-produced", "BBB", Some("air"), "No Air Equipment Produced"),
+        ("equipment-produced", "CCC", Some("air"), "No Air Production Recorded"),
+        ("equipment-produced", "CCC", Some("land"), "No Land Production Recorded"),
+        ("ships-produced", "BBB", None, "No Ships Produced"),
+    ] {
+        let model = table_for(kind, tag, scope, &[]);
+        assert_eq!(model.spec.0.empty.as_ref().unwrap().message.as_ref(), expected);
+        if let Some(scope) = scope {
+            let ring = ring_for(tag, scope);
+            assert_eq!(ring.spec.0.empty.as_ref().unwrap().label(), expected);
+        }
     }
 }
 
@@ -1557,18 +2021,32 @@ fn equipment_losses_distinguish_an_unread_interval_from_zero() {
     use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
     let why = dataset::rows::reason("The first hour was only partly recorded");
-    for (kind, expected) in [
-        ("equipment-losses", Value::NotRecorded(why.clone())),
-        ("air-equipment-losses", Value::NotRecorded(why.clone())),
-        ("naval-equipment-losses", Value::Zero),
+    for (kind, scope, nothing, expected) in [
+        ("equipment-losses", None, "No Equipment Losses", Value::NotRecorded(why.clone())),
+        ("equipment-losses", Some("land"), "No Land Equipment Losses", Value::NotRecorded(why.clone())),
+        ("equipment-losses", Some("air"), "No Air Equipment Losses", Value::NotRecorded(why.clone())),
+        ("air-equipment-losses", None, "No Air Equipment Losses", Value::NotRecorded(why.clone())),
+        ("naval-equipment-losses", None, "No Naval Equipment Losses", Value::Zero),
     ] {
         let view = catalogue::find(&ViewRef { kind: kind.into(), view: "ring".into() }).unwrap();
         let views::Program::Stamped(views::Stamped::Breakdown(project)) = view.program else { panic!("expected a loss breakdown") };
-        let options = catalogue::options(view, &BTreeMap::from([("country".into(), OptionValue::Country(Some("AAA".into())))])).unwrap();
+        let mut given = BTreeMap::from([("country".into(), OptionValue::Country(Some("AAA".into())))]);
+        if let Some(scope) = scope {
+            given.insert("scope".into(), OptionValue::Choice(scope.into()));
+        }
+        let options = catalogue::options(view, &given).unwrap();
         let mut table = Table::new(view.reads[0].dataset.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
         let mut row = vec![Cell::Empty; table.columns().len()];
-        row[table.column(dataset::parts::VALUE).unwrap()] = Cell::Value(Value::NotRecorded(why.clone()));
+        let value = table.column(dataset::parts::VALUE).unwrap();
+        row[value] = Cell::Value(Value::Zero);
         table.push(RowKey::from("AAA#1"), row.clone()).unwrap();
+        let state = dataset::State::new(table);
+        let empty = project(&options, &state, &state.population, &views::Beside::NONE, 0).unwrap();
+        assert_eq!(empty.spec.0.whole, Value::Zero);
+        assert_eq!(empty.spec.0.empty.as_ref().unwrap().label(), nothing);
+        let mut table = state.table;
+        row[value] = Cell::Value(Value::NotRecorded(why.clone()));
+        table.set(0, value, row[value].clone());
         table.push(RowKey::from("AAA#1/~destruction-unread"), row).unwrap();
         if kind == "air-equipment-losses" {
             let mut land = vec![Cell::Empty; table.columns().len()];
@@ -1581,6 +2059,8 @@ fn equipment_losses_distinguish_an_unread_interval_from_zero() {
         let state = dataset::State::new(table);
         let model = project(&options, &state, &state.population, &views::Beside::NONE, 0).unwrap();
         assert_eq!(model.spec.0.whole, expected, "{kind}");
+        let label = if expected.is_absent() { format!("{nothing} Recorded") } else { nothing.to_owned() };
+        assert_eq!(model.spec.0.empty.as_ref().unwrap().label(), label);
     }
 }
 
@@ -1631,6 +2111,10 @@ fn equipment_losses_keep_ship_pins_and_incomplete_naval_totals() {
     assert!(layout.missing_root.is_none());
     assert_eq!(layout.level.depth, 1);
     assert_eq!(layout.level.parts.len(), 2);
+
+    let absent = Breakdown::rooted(&BreakdownState::default(), &["r:sunk-convoys".into(), "n:Sunk Convoys".into()]);
+    let layout = Breakdown::layout(&model, None, &absent, body, &cx, None);
+    assert_eq!(layout.missing_root.as_deref(), Some("No Data for Sunk Convoys"));
 }
 
 #[test]
@@ -2195,6 +2679,52 @@ fn expanded_clock_groups_the_readings_and_restores_the_custom_scale() {
     panel.set_plate(Some(Plate::Whole));
     panel.rebuild(&cx, Fades::NONE);
     assert!(panel.layout().unwrap().head.playback.is_none());
+}
+
+#[test]
+fn active_research_shows_a_separate_bank_for_each_slot_using_the_recorded_limit() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_card::{Card, CardState, Mark, meter::row::Mark as MeterMark, named};
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    use widget_core::{Ctx, Family, Fixed, Value};
+
+    let view = app_shell::catalogue::find(&ViewRef { kind: "active-research".into(), view: "default".into() }).unwrap();
+    let views::Program::Card(project) = view.program else { panic!("expected research cards") };
+    let options = view.options([("country".into(), views::OptionValue::Country(Some("ZZA".into())))]).unwrap();
+    let mut table = Table::new(view.reads[0].dataset.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let number = |n: i32| Cell::Value(Value::known(Fixed::from(n)));
+    for (slot, days, limit) in [(0, 8, number(8)), (1, 8, number(8)), (2, 2, number(8)), (3, 4, Cell::Empty)] {
+        let mut row = vec![Cell::Empty; table.columns().len()];
+        row[table.column("slot").unwrap()] = number(slot);
+        row[table.column("banked-days").unwrap()] = number(days);
+        row[table.column("bank-limit").unwrap()] = limit;
+        if slot == 2 {
+            row[table.column("status").unwrap()] = Cell::Text(named("Researching"));
+            row[table.column("name").unwrap()] = Cell::Text(named("Test Technology"));
+            row[table.column("progress").unwrap()] = number(50);
+            row[table.column("days-left").unwrap()] = number(11);
+        } else {
+            row[table.column("status").unwrap()] = Cell::Text(named("Idle"));
+        }
+        table.push(RowKey::new(format!("ZZA#1/s/{slot}")), row).unwrap();
+    }
+    let state = dataset::State::new(table);
+    let card = project(&options, &state, &state.population, &views::Beside::NONE, 48).unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 520.0, 400.0);
+    let layout = Card::layout(&card, None, &CardState::default(), body, &cx, None);
+    assert_eq!(layout.visible.len(), 5);
+    let expected = [("Test Technology", Some(0.5)), ("2 / 8 Days Banked", Some(0.25)), ("Slot 1", Some(1.0)), ("Slot 2", Some(1.0)), ("4 Days Banked", None)];
+    for (row, (label, fraction)) in layout.visible.iter().zip(expected) {
+        assert!(row.spoken.spoken.contains(label), "{}", row.spoken.spoken);
+        let meter = row.marks.iter().find_map(|m| if let Mark::Meter(row) = m { Some(row) } else { None }).unwrap();
+        let track = meter.marks.iter().find_map(|m| if let MeterMark::Track { rect, .. } = m { Some(*rect) } else { None }).unwrap();
+        let fill = meter.marks.iter().find_map(|m| if let MeterMark::Fill { rect, .. } = m { Some(rect.from.width()) } else { None });
+        assert_eq!(fill, fraction.map(|f| track.width() * f), "{label}");
+    }
 }
 
 #[test]
@@ -4107,13 +4637,15 @@ fn every_widget_view_draws_something_real_in_every_size_and_says_the_same_as_las
         "Every widget kind needs exactly one row in CATEGORIES in crates/app-base/src/catalogue.rs, in the group it belongs to, carrying its icon, its time choices and any view order, and every default page tile must name a real view. A kind without a row is not offered at all:\n  {}",
         unplaced.join("\n  ")
     );
-    let root = Dir(std::env::temp_dir().join(format!("battleplan-widgets-sweep-{}", std::process::id())));
+    let root = Dir(std::env::temp_dir().join(format!("battleplan-widgets-sweep-{}", std::process::id())), OnceLock::new());
     let _ = std::fs::remove_dir_all(&root.0);
     std::fs::create_dir_all(&root.0).unwrap();
     let recording = root.0.join("rich.battleplan");
     let (first, hours) = common::rich::recording(&recording, b"widgets-sweep");
     let at = [first + hours / 2, first + hours - 1];
     let catalogue = app_shell::catalogue::build();
+    let unexplained: BTreeSet<&str> = catalogue.views.iter().map(|entry| entry.view.kind.as_str()).filter(|kind| app_base::about::widget(kind).is_none()).collect();
+    assert!(unexplained.is_empty(), "every widget says what it shows; these do not: {unexplained:?}");
     let views: Vec<ViewRef> = catalogue.views.iter().filter(|entry| !entry.map).map(|entry| entry.view.clone()).collect();
     let (document, sheets) = laid_out(&catalogue, &views);
     let profile = root.0.join("profile");
@@ -4130,7 +4662,7 @@ fn every_widget_view_draws_something_real_in_every_size_and_says_the_same_as_las
         ok(&root, &["app", "playback", "--seek", &hour.to_string(), "--timeout", "120"]);
         for sheet in &sheets {
             ok(&root, &["app", "show", &format!("page:{}", sheet.id), "--timeout", "60"]);
-            let (_, waited) = cli(&root, &["app", "wait", "--pictured", "--timeout", "60"]);
+            let waited = cli(&root, &["app", "wait", "--pictured", "--timeout", "60"]);
             if waited["ok"] != true {
                 let waiting = waited["error"]["details"]["waiting"].as_array().into_iter().flatten();
                 let names: Vec<String> = waiting.map(|w| sheet.views.iter().find(|(n, _)| w["widget"] == *n).map_or_else(|| w["title"].to_string(), |(_, name)| name.clone())).collect();

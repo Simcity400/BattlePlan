@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::log::{Filter, Occurrence};
 use dataset::log_read::Page;
 use dataset::rows::reason;
-use views::common::{COUNTRIES, COUNTRY, FOLLOW};
+use views::common::{COUNTRIES, COUNTRY, FOLLOW, MULTIPLE, ONE_COUNTRY, SINGLE};
 use views::log::LogProgram;
 use views::series::{Holding, LABELS, Labels};
 use views::table::kinds;
@@ -53,12 +53,11 @@ pub const KINDS: [(OptionSpec, &str); 19] = [
     (switch(kinds::GUARANTEED, "Guaranteed", true), "Guaranteed"),
 ];
 
-const ONE_COUNTRY: OptionSpec = switch("oneCountry", "Single Country", false);
 const OPTIONS: &[OptionSpec] = &[
     views::log::SEARCH,
     ONE_COUNTRY,
-    OptionSpec { kind: COUNTRY.kind.shown_when(views::When::on(ONE_COUNTRY.name)), ..COUNTRY },
-    OptionSpec { kind: COUNTRIES.kind.shown_when(views::When::off(ONE_COUNTRY.name)), ..COUNTRIES },
+    SINGLE,
+    MULTIPLE,
     OptionSpec { label: "World News As", kind: FOLLOW.kind.shown_when(views::When::off(ONE_COUNTRY.name)), ..FOLLOW },
     KINDS[0].0,
     KINDS[1].0,
@@ -179,6 +178,10 @@ impl FeedEntry {
 
     pub fn source(&self) -> usize {
         self.source
+    }
+
+    pub fn parts(&self) -> (usize, &'static str, i32, Option<u64>, Option<u64>, Option<&str>) {
+        (self.source, self.kind, self.hour, self.actor, self.target, self.dispatch.as_deref())
     }
 
     pub fn from_parts(source: usize, kind: &'static str, hour: i32, actor: Option<u64>, target: Option<u64>, dispatch: Option<Arc<str>>) -> Self {

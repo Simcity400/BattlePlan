@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use widget_core::hash::HashSet;
 
 use scene_marks::{Point, Rect, ShapedText};
 use widget_core::{Art, paint};
@@ -141,7 +141,7 @@ fn paint_label(c: &Cx<'_, '_>, label: Label<'_>, rect: Rect, dial: Rect, marks: 
 
 pub(super) fn draw<'a>(c: &Cx<'_, '_>, room: Rect, dial: Rect, mut slices: Vec<Slice<'a>>, layout: &mut BreakdownLayout, marks: &mut Vec<Mark>) -> HashSet<&'a Piece> {
     let st = &c.cx.styles.breakdown;
-    let mut shares = HashSet::new();
+    let mut shares = HashSet::default();
     for s in c.level.parts.iter().flat_map(|p| std::iter::once(p).chain(&p.own)) {
         let p = &s.piece;
         layout.entries.push(Entry { piece: p.clone(), name: s.name.clone(), span: (0.0, 0.0) });

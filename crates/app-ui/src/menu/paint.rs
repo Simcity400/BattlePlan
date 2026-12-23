@@ -424,6 +424,12 @@ impl Painter<'_> {
                     let kit = at.kit();
                     chrome_controls::scene::keycap_face(&mut out.b, &chrome_controls::scene::Paint { opacity: kit.opacity * opacity, ..kit }, key, rect, *lit);
                 }
+                Kind::Line(line) => {
+                    let paint = crate::frame::track::LinePaint { cx: self.cx, c, s: self.s, dim: 1.0, opacity: at.opacity, clip: clip.unwrap_or(ClipId::WIDGET) };
+                    let tl = placed.rect.translate(at.origin.0, at.origin.1);
+                    paint.track(out, line, tl);
+                    paint.knob(out, line, tl);
+                }
                 Kind::Thumb { at: position, live } => chrome_controls::scene::slider(&mut out.b, &at.kit(), key, rect, *position, live.painted(at.p.cx.tokens.motion.hover)),
             }
             if clip.is_some() {

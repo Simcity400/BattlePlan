@@ -30,10 +30,25 @@ fn refused(name: &'static str, detail: String) -> Refusal {
 pub enum Windowed {
     Walked(&'static dataset::Dataset),
     Chart(CountrySeries),
+    SeriesRows(Registration, i32),
+    BattleDetails(Registration),
     Form(Registration),
     Log(&'static Decl, Registration),
     Raw(Registration),
     Spans(Registration),
+}
+
+fn series_rows_warmup(instance: &Instance) -> i32 {
+    if instance.name() == "production.produced" {
+        match instance.params.get("measure").unwrap_or("day") {
+            "week" => 7 * 24 + 7 * 24 + 1,
+            "month" => 31 * 24 + 7 * 24 + 1,
+            "total" => 0,
+            _ => 24 + 7 * 24 + 1,
+        }
+    } else {
+        0
+    }
 }
 
 fn celled(registration: Registration, series: Option<CountrySeries>) -> Option<CountrySeries> {
@@ -60,14 +75,17 @@ pub fn windowed(registered: fn(&str) -> Option<Registration>, series: SeriesOf, 
             }
             (Some(Kind::Log), None) => Err(refused(NOT_LIVE, format!("{instance} is a log, read as a page of its occurrences, and the view asked for no page"))),
             (Some(Kind::History), None) => Ok(Windowed::Spans(registration)),
+            (Some(Kind::Series), None) if !recorder_forms::is_stored_instance(instance) => Ok(Windowed::SeriesRows(registration, series_rows_warmup(instance))),
             (Some(Kind::Series), None) => Ok(Windowed::Form(registration)),
             (Some(Kind::History | Kind::Series), Some(_)) => Err(refused(NOT_LIVE, format!("{instance} is not a log, and the view asked for a page of one"))),
+            (None, None) if registration.streams() == Some(Kind::Series) && !recorder_forms::is_stored_instance(instance) => Ok(Windowed::SeriesRows(registration, series_rows_warmup(instance))),
             (None, None) if registration.streams() == Some(Kind::Series) => Ok(Windowed::Form(registration)),
             (None, _) => Err(refused(NOT_LIVE, format!("{instance} is read at an hour, not as a window"))),
         },
         Route::Rows => match celled(registration, series(instance)).filter(|_| scope.log.is_none()) {
             Some(series) => Ok(Windowed::Chart(series)),
             None => match (stream, recorder_forms::decl::written_of(name), &scope.log) {
+                (Some(Kind::Series), Some(_), None) if !recorder_forms::is_stored_instance(instance) => Ok(Windowed::SeriesRows(registration, series_rows_warmup(instance))),
                 (Some(Kind::Series), Some(_), None) => Ok(Windowed::Form(registration)),
                 (Some(Kind::History), Some(_), None) => Ok(Windowed::Spans(registration)),
                 (Some(Kind::Log), Some(decl), Some(_)) if matches!(decl.shape, recorder_forms::decl::Shape::Counts) => Ok(Windowed::Raw(registration)),
@@ -75,12 +93,23 @@ pub fn windowed(registered: fn(&str) -> Option<Registration>, series: SeriesOf, 
                     back::names_resolve(decl, registration).map_err(refusal)?;
                     Ok(Windowed::Log(decl, registration))
                 }
+                (Some(Kind::Log), None, Some(_)) if name == "land.battle-details" => Ok(Windowed::BattleDetails(registration)),
                 (Some(Kind::Log), _, None) => Err(refused(NOT_LIVE, format!("{instance} is a log, read as a page of its occurrences, and the view asked for no page"))),
                 (Some(Kind::History | Kind::Series), Some(_), Some(_)) => Err(refused(NOT_LIVE, format!("{instance} is not a log, and the view asked for a page of one"))),
+                (Some(Kind::Series), None, None) if matches!(registration.seed(), Seed::Hour | Seed::HourBefore) => {
+                    Ok(Windowed::SeriesRows(registration, i32::from(registration.seed() == Seed::HourBefore)))
+                }
                 (Some(_), _, _) => Err(refused(
                     OUTPUT_NOT_STORED,
                     format!("{instance} is charted from its stream's output, which the recording does not store, so its windows are not read from this recording format"),
                 )),
+                (None, Some(_), None) if registration.chain() && registration.streams() == Some(Kind::Series) && !recorder_forms::is_stored_instance(instance) => {
+                    Ok(Windowed::SeriesRows(registration, series_rows_warmup(instance)))
+                }
+                (None, Some(_), None) if registration.chain() && registration.streams() == Some(Kind::Series) => Ok(Windowed::Form(registration)),
+                (None, None, None) if registration.chain() && registration.streams() == Some(Kind::Series) && matches!(registration.seed(), Seed::Hour | Seed::HourBefore) => {
+                    Ok(Windowed::SeriesRows(registration, i32::from(registration.seed() == Seed::HourBefore)))
+                }
                 (None, _, None) if registration.chain() && registration.streams() == Some(Kind::Series) => Ok(Windowed::Form(registration)),
                 (None, _, _) => Err(refused(NOT_LIVE, format!("{instance} is not read live as a window"))),
             },
@@ -804,6 +833,80 @@ impl FromReader<'_> {
     }
 }
 
+const SHUT_VERSION: u32 = 2;
+
+fn shut_cache_key(on: &OnReader, instance: &Instance, version: u32, shift: u32, buckets: &Range<i64>) -> Vec<u8> {
+    let rev = recorder_forms::local_cache::reader_identity(on.reader());
+    let line = on.line();
+    let name = instance.to_string();
+    let mut key = Vec::with_capacity(96 + line.stretches.len() * 12 + name.len());
+    key.extend_from_slice(&SHUT_VERSION.to_le_bytes());
+    key.extend_from_slice(&rev.number.to_le_bytes());
+    key.extend_from_slice(&rev.length.to_le_bytes());
+    key.extend_from_slice(&rev.root);
+    key.extend_from_slice(&line.id.0.to_le_bytes());
+    key.extend_from_slice(&(line.stretches.len() as u32).to_le_bytes());
+    for stretch in line.stretches.iter() {
+        key.extend_from_slice(&stretch.run.0.to_le_bytes());
+        key.extend_from_slice(&stretch.first.to_le_bytes());
+        key.extend_from_slice(&stretch.last.to_le_bytes());
+    }
+    key.extend_from_slice(&version.to_le_bytes());
+    key.extend_from_slice(&(name.len() as u32).to_le_bytes());
+    key.extend_from_slice(name.as_bytes());
+    key.extend_from_slice(&shift.to_le_bytes());
+    key.extend_from_slice(&buckets.start.to_le_bytes());
+    key.extend_from_slice(&buckets.end.to_le_bytes());
+    key.extend_from_slice(&recording_facts::content_told(on.facts()));
+    key.push(u8::from(on.facts().show_hidden));
+    key
+}
+
+fn encode_shut_chunks(shut: &ShutChunks) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(64 + shut.coverage.len() * 16 + shut.chunks.len() * 256);
+    out.extend_from_slice(&u32::try_from(shut.coverage.len()).ok()?.to_le_bytes());
+    for cov in &shut.coverage {
+        out.extend_from_slice(&cov.hours.to_le_bytes());
+        out.extend_from_slice(&cov.recorded.to_le_bytes());
+        out.extend_from_slice(&cov.unrecorded.to_le_bytes());
+        out.extend_from_slice(&cov.gap.to_le_bytes());
+    }
+    out.extend_from_slice(&u32::try_from(shut.chunks.len()).ok()?.to_le_bytes());
+    for (first, chunk) in &shut.chunks {
+        out.extend_from_slice(&first.to_le_bytes());
+        chunk.encode_bytes(&mut out)?;
+    }
+    Some(out)
+}
+
+fn decode_shut_chunks(bytes: &[u8]) -> Option<ShutChunks> {
+    let mut pos = 0usize;
+    let take = |pos: &mut usize, len: usize| -> Option<&[u8]> {
+        let end = pos.checked_add(len)?;
+        let slice = bytes.get(*pos..end)?;
+        *pos = end;
+        Some(slice)
+    };
+    let cov_count = usize::try_from(u32::from_le_bytes(take(&mut pos, 4)?.try_into().ok()?)).ok()?;
+    let mut coverage = Vec::with_capacity(cov_count.min((bytes.len().saturating_sub(pos)) / 16));
+    for _ in 0..cov_count {
+        coverage.push(Coverage {
+            hours: u32::from_le_bytes(take(&mut pos, 4)?.try_into().ok()?),
+            recorded: u32::from_le_bytes(take(&mut pos, 4)?.try_into().ok()?),
+            unrecorded: u32::from_le_bytes(take(&mut pos, 4)?.try_into().ok()?),
+            gap: u32::from_le_bytes(take(&mut pos, 4)?.try_into().ok()?),
+        });
+    }
+    let chunk_count = usize::try_from(u32::from_le_bytes(take(&mut pos, 4)?.try_into().ok()?)).ok()?;
+    let mut chunks = Vec::with_capacity(chunk_count.min((bytes.len().saturating_sub(pos)) / 12));
+    for _ in 0..chunk_count {
+        let first = i64::from_le_bytes(take(&mut pos, 8)?.try_into().ok()?);
+        let chunk = dataset::closed::ClosedChunk::decode_bytes(bytes, &mut pos)?;
+        chunks.push((first, Arc::new(chunk)));
+    }
+    (pos == bytes.len()).then_some(ShutChunks { chunks, coverage })
+}
+
 impl Buckets for FromReader<'_> {
     fn span(&self) -> Span {
         self.span
@@ -820,14 +923,32 @@ impl Buckets for FromReader<'_> {
         if !span.contains(from) {
             return Err(format!("{} asked a window outside its line", self.cells.instance));
         }
+        let cache_key = (buckets.end - buckets.start >= 4)
+            .then(|| self.on.rows_in().map(|dir| (dir, shut_cache_key(self.on, &self.cells.instance, self.cells.series.descriptor.version, shift, &buckets))))
+            .flatten();
+        if let Some((dir, ref key)) = cache_key
+            && let Some(raw) = recorder_forms::local_cache::read_verified_blob(dir, "shut", key)
+            && let Some(hit) = decode_shut_chunks(&raw)
+        {
+            self.on.counted(2, 0, 0);
+            return Ok(Some(hit));
+        }
         let Some(timeline) = self.timeline(from, through)? else { return Ok(None) };
         self.on.counted(2, 0, 0);
         if !going() {
             return Ok(None);
         }
         let chunks = chart_read::closed_chunks_of(span, from, &timeline, shift, buckets.clone(), true).map_err(|why| format!("{} could not be read: {why}", self.cells.instance))?;
+        let range = buckets.clone();
         let coverage = coverages_of(&timeline, span, shift, buckets);
-        Ok(Some(ShutChunks { chunks, coverage }))
+        let shut = ShutChunks { chunks, coverage };
+        if let Some((dir, key)) = cache_key
+            && key == shut_cache_key(self.on, &self.cells.instance, self.cells.series.descriptor.version, shift, &range)
+            && let Some(encoded) = encode_shut_chunks(&shut)
+        {
+            recorder_forms::local_cache::write_verified_blob(dir, "shut", &key, &encoded);
+        }
+        Ok(Some(shut))
     }
 
     fn hours(&mut self, from: i32, through: i32) -> Result<Walked, String> {
@@ -845,7 +966,7 @@ pub fn log(on: &OnReader, decl: &'static Decl, registration: Registration, insta
     let ask = log_ask.ask();
     let form = forms::log_form(on.reader(), decl, registration, instance, on.facts()).map_err(refusal)?;
     let cursor = match &log_ask.feed_kinds {
-        Some(kinds) => forms::feed_page(on.reader(), on.line(), generation, &form, hour, (&ask, kinds), prev),
+        Some(kinds) => forms::feed_page_cached(on.reader(), on.line(), generation, &form, hour, (&ask, kinds), prev, on.rows_in()),
         None => forms::page_with_cursor_shallow(on.reader(), on.line(), generation, &form, hour, &ask, prev, !log_ask.shallow),
     }.map_err(refusal)?;
     on.counted(4, 0, 0);
@@ -990,6 +1111,38 @@ fn raw_counted(on: &OnReader, name: &str, lit_hours: &[(i32, i32)], filter: &dat
     Ok(Some(total))
 }
 
+fn raw_division_event_matches(filter: &dataset::log::Filter, row: &recording::LogRow, cells: &[recording::Cell<'_>]) -> bool {
+    static COLS: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+    let &(slot_col, killer_col) = COLS.get_or_init(|| {
+        (
+            dataset::fold::column(replay_data::rows::TableId::DivisionEvents, "slot"),
+            dataset::fold::column(replay_data::rows::TableId::DivisionEvents, "killer_slot"),
+        )
+    });
+    let slot_of = |col: usize| -> Option<u64> {
+        let cell = cells.get(col)?;
+        let val = number(cell)?;
+        let slot = u32::try_from(val).ok()?;
+        (slot != replay_data::rows::TagHolderRow::NONE).then(|| u64::from(slot))
+    };
+    let kind = (row.key >> 96) as u8;
+    let class = u64::from(kind != replay_data::rows::DivisionEventRow::CREATED);
+    match filter.column {
+        4 => {
+            let owner = slot_of(slot_col);
+            let killer = slot_of(killer_col);
+            filter.values().iter().any(|&v| owner == Some(v) || killer == Some(v))
+        }
+        10 => filter.values().contains(&class),
+        11 => {
+            let owner = slot_of(slot_col);
+            let killer = slot_of(killer_col);
+            filter.values().iter().any(|&v| owner.is_some_and(|s| s * 2 + class == v) || killer.is_some_and(|s| s * 2 + class == v))
+        }
+        _ => true,
+    }
+}
+
 fn raw_filtered(on: &OnReader, registration: Registration, instance: &Instance, hour: i32, ask: &dataset::log_read::Ask, filter: Option<&dataset::log::Filter>, generation: &Generation, prev: Option<&RawLogCursor>) -> Result<RawLogCursor, Refusal> {
     let (reader, line) = (on.reader(), on.line());
     let name = instance.to_string();
@@ -1051,10 +1204,11 @@ fn raw_filtered(on: &OnReader, registration: Registration, instance: &Instance, 
     let mut rank = 0u64;
     let mut folded: BTreeSet<i32> = BTreeSet::new();
     let at = |hour: i32| recording::At { revision: reader.revision(), line: line.id, hour };
+    let stop_at = counted.map(|total| wanted.end.min(total));
     'scan: for (stretch, rows) in lit.iter().rev() {
         let mut end = rows.end;
         while end > rows.start {
-            if counted.is_some() && rank >= wanted.end {
+            if stop_at.is_some_and(|limit| rank >= limit) {
                 break 'scan;
             }
             let start = end.saturating_sub(RAW_SCANNED).max(rows.start);
@@ -1062,12 +1216,28 @@ fn raw_filtered(on: &OnReader, registration: Registration, instance: &Instance, 
                 let mut batch = reader.batch(generation);
                 batch.follow(recording::Follow::Own);
                 let slot = batch.log(&at(stretch.last.min(hour)), log, start..end);
-                taken(&name, batch.run(None).take(slot))?.rows.iter().map(|row| row.born).filter(|born| !folded.contains(born)).collect()
+                let log_read = taken(&name, batch.run(None).take(slot))?;
+                let filter_divisions = source == replay_data::rows::TableId::DivisionEvents && filter.is_some();
+                if filter_divisions {
+                    let f = filter.expect("filter checked");
+                    let mut matched = Vec::new();
+                    for idx in 0..log_read.rows.len() {
+                        if let Some((row, cells)) = log_read.row(idx)
+                            && !folded.contains(&row.born)
+                            && raw_division_event_matches(f, row, cells)
+                        {
+                            matched.push(row.born);
+                        }
+                    }
+                    matched
+                } else {
+                    log_read.rows.iter().map(|row| row.born).filter(|born| !folded.contains(born)).collect()
+                }
             };
             hours.sort_unstable_by(|a, b| b.cmp(a));
             hours.dedup();
             for chunk in hours.chunks(RAW_FOLDED) {
-                if counted.is_some() && rank >= wanted.end {
+                if stop_at.is_some_and(|limit| rank >= limit) {
                     break 'scan;
                 }
                 folded.extend(chunk.iter().copied());
@@ -1327,4 +1497,102 @@ pub fn raw_log(on: &OnReader, registration: Registration, instance: &Instance, s
     let first = span.first();
     let window = Window::new(Base::Log(Box::new(cursor.page.clone())), first, hour, Vec::new());
     Ok((Charted { first, last: hour, shift: 0, slice: Slice { window, through: hour }, coverage: Vec::new() }, cursor))
+}
+
+pub struct FromSeriesRows<'a> {
+    pub on: &'a OnReader,
+    pub registration: Registration,
+    pub instance: &'a Instance,
+    pub span: Span,
+    pub warmup: i32,
+    pub generation: &'a Generation,
+    pub expected: u64,
+}
+
+impl FromSeriesRows<'_> {
+    fn timeline(&self, from: i32, through: i32) -> Result<Option<Vec<(i32, Vec<(u64, Held)>)>>, String> {
+        match recorder_forms::series_rows::timeline_with_warmup(
+            self.on.reader(),
+            self.on.line(),
+            self.generation,
+            self.registration,
+            self.instance,
+            self.on.facts(),
+            from,
+            through,
+            self.warmup,
+            self.expected,
+        ) {
+            Ok(out) => Ok(out),
+            Err(recording::Refusal::Cancelled | recording::Refusal::Late | recording::Refusal::Superseded) => Ok(None),
+            Err(other) => Err(format!("{} could not be read: {}", self.instance, told(&other))),
+        }
+    }
+}
+
+impl Buckets for FromSeriesRows<'_> {
+    fn span(&self) -> Span {
+        self.span
+    }
+
+    fn closed(&mut self, shift: u32, buckets: Range<i64>, going: &dyn Fn() -> bool) -> Result<Option<ShutChunks>, String> {
+        if buckets.is_empty() {
+            return Ok(Some(ShutChunks::default()));
+        }
+        let span = self.span;
+        let start = |bucket: i64| i32::try_from(bucket_start(bucket, shift)).unwrap_or(i32::MAX).max(span.first());
+        let through = start(buckets.end) - 1;
+        let from = start(buckets.start);
+        if !span.contains(from) {
+            return Err(format!("{} asked a window outside its line", self.instance));
+        }
+        let cache_key = (buckets.end - buckets.start >= 4)
+            .then(|| self.on.rows_in().map(|dir| (dir, shut_cache_key(self.on, self.instance, recorder_forms::version_of_dataset(self.registration), shift, &buckets))))
+            .flatten();
+        if let Some((dir, ref key)) = cache_key
+            && let Some(raw) = recorder_forms::local_cache::read_verified_blob(dir, "shut", key)
+            && let Some(hit) = decode_shut_chunks(&raw)
+        {
+            self.on.counted(2, 0, 0);
+            return Ok(Some(hit));
+        }
+        let Some(timeline) = self.timeline(from, through)? else {
+            return Ok(None);
+        };
+        self.on.counted(2, 0, 0);
+        if !going() {
+            return Ok(None);
+        }
+        let chunks = chart_read::closed_chunks_of(span, from, &timeline, shift, buckets.clone(), true).map_err(|why| format!("{} could not be read: {why}", self.instance))?;
+        let range = buckets.clone();
+        let coverage = coverages_of(&timeline, span, shift, buckets);
+        let shut = ShutChunks { chunks, coverage };
+        if let Some((dir, key)) = cache_key
+            && key == shut_cache_key(self.on, self.instance, recorder_forms::version_of_dataset(self.registration), shift, &range)
+            && let Some(encoded) = encode_shut_chunks(&shut)
+        {
+            recorder_forms::local_cache::write_verified_blob(dir, "shut", &key, &encoded);
+        }
+        Ok(Some(shut))
+    }
+
+    fn hours(&mut self, from: i32, through: i32) -> Result<Walked, String> {
+        let Some(timeline) = self.timeline(from, through)? else {
+            return Err(format!("{} was cancelled", self.instance));
+        };
+        self.on.counted(2, 0, 0);
+        let (first, hours, _) = chart_read::walked_of(&timeline, from, through);
+        Ok(Walked { first, hours })
+    }
+}
+
+pub fn battle_details_log(on: &OnReader, registration: Registration, instance: &Instance, scope: &Scope, hour: i32, generation: &Generation, span: Span) -> Result<Charted, Refusal> {
+    let Some(ask) = scope.log.as_ref().map(views::LogAsk::ask) else {
+        return Err(refused(NOT_LIVE, format!("{instance} is a log, read as a page of its occurrences, and the view asked for no page")));
+    };
+    let page = recorder_forms::battle_details::page(on.reader(), on.line(), generation, registration, instance, on.facts(), hour, &ask).map_err(refusal)?;
+    on.counted(4, 0, 0);
+    let first = span.first();
+    let window = Window::new(Base::Log(Box::new(page)), first, hour, Vec::new());
+    Ok(Charted { first, last: hour, shift: 0, slice: Slice { window, through: hour }, coverage: Vec::new() })
 }

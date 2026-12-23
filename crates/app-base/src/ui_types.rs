@@ -276,6 +276,15 @@ pub struct ExportPreview {
     pub hour: i32,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct TileFacts {
+    pub placement: PlacementId,
+    pub table: Option<widget_models::table::Menu>,
+    pub held: Vec<widget_data::HeldOption>,
+    pub drawn_view: Option<widget_data::ViewDrawn>,
+    pub names_countries: bool,
+}
+
 #[derive(Default)]
 pub struct ExportShown<'a> {
     pub preview: Option<ExportPreview>,
@@ -287,6 +296,8 @@ pub struct ExportShown<'a> {
     pub need: Option<&'a Result<crate::export_plan::Need, String>>,
     pub countries: &'a [crate::header::Country],
     pub thumbs: &'a [(app_state::export::KeyFraming, egui::TextureId)],
+    pub facts: Vec<&'a TileFacts>,
+    pub choices: Option<&'a RowChoices>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

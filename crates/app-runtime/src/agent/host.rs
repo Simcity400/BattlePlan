@@ -66,7 +66,53 @@ fn options(args: Vec<OsString>) -> Result<Options, String> {
     Ok(out)
 }
 
+#[cfg(windows)]
+fn log_crashes() {
+    use std::io::Write;
+    use windows_sys::Win32::Foundation::{EXCEPTION_ACCESS_VIOLATION, HMODULE};
+    use windows_sys::Win32::Storage::FileSystem::WriteFile;
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE};
+    use windows_sys::Win32::System::Diagnostics::Debug::{EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS, SetUnhandledExceptionFilter};
+    use windows_sys::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW};
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+
+    unsafe extern "system" fn crashed(info: *const EXCEPTION_POINTERS) -> i32 {
+        let mut text = [0_u8; 1024];
+        let mut out = std::io::Cursor::new(&mut text[..]);
+        // SAFETY: Windows calls the filter with a valid record; the module lookups only write the locals given, and the text stays on this stack because the heap may be what broke.
+        unsafe {
+            let record = &*(*info).ExceptionRecord;
+            let address = record.ExceptionAddress;
+            let (mut module, mut name): (HMODULE, _) = (std::ptr::null_mut(), [0_u16; 260]);
+            GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, address.cast(), &raw mut module);
+            let length = if module.is_null() { 0 } else { GetModuleFileNameW(module, name.as_mut_ptr(), name.len() as u32) as usize };
+            let _ = write!(out, "battleplan-cli session-host: crashed with exception {:#x} at ", record.ExceptionCode as u32);
+            for c in char::decode_utf16(name[..length.min(name.len())].iter().copied()) {
+                let _ = write!(out, "{}", c.unwrap_or('?'));
+            }
+            let _ = write!(out, "+{:#x}", (address as usize).wrapping_sub(module as usize));
+            if record.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && record.NumberParameters >= 2 {
+                let doing = match record.ExceptionInformation[0] {
+                    0 => "reading",
+                    8 => "running",
+                    _ => "writing",
+                };
+                let _ = write!(out, ", {doing} {:#x}", record.ExceptionInformation[1]);
+            }
+            let _ = writeln!(out, " (thread {})", GetCurrentThreadId());
+            let length = out.position() as u32;
+            let mut written = 0;
+            WriteFile(GetStdHandle(STD_ERROR_HANDLE), text.as_ptr(), length, &raw mut written, std::ptr::null_mut());
+        }
+        EXCEPTION_CONTINUE_SEARCH
+    }
+    // SAFETY: the filter is a plain function that lives as long as the process.
+    unsafe { SetUnhandledExceptionFilter(Some(crashed)) };
+}
+
 pub fn main(args: Vec<OsString>) -> u8 {
+    #[cfg(windows)]
+    log_crashes();
     let options = match options(args) {
         Ok(options) => options,
         Err(why) => {
@@ -74,6 +120,7 @@ pub fn main(args: Vec<OsString>) -> u8 {
             return 2;
         }
     };
+    crate::entry::keep_driver_shaders_in(&sessions::shared_cache(&options.agent));
     let folder = sessions::folder(&options.agent, &options.id);
     let mut held = sessions::hold(&folder);
     for _ in 0..20 {
@@ -163,11 +210,11 @@ impl Frames for Headless {
         self.driver.shot_region(&self.shell, clip)
     }
 
-    fn popout_shot(&mut self) -> Result<Option<app_capture::Shot>, String> {
+    fn popout_shot(&mut self) -> Result<Option<(app_capture::Shot, f32)>, String> {
         if self.driver.popout.is_none() {
             return Ok(None);
         }
-        self.driver.popout_shot(&self.shell).map(Some)
+        self.driver.popout_shot(&self.shell).map(|shot| Some((shot, self.shell.pixels_per_point)))
     }
 
     fn drawing(&self) -> bool {
@@ -229,8 +276,12 @@ struct Serving {
 }
 
 impl Serving {
+    fn busy(&self) -> bool {
+        self.relays != 0 || self.active.is_some()
+    }
+
     fn stop_if_idle(&mut self) -> bool {
-        if self.stopping || self.relays != 0 || self.active.is_some() {
+        if self.stopping || self.busy() {
             return false;
         }
         self.stopping = true;
@@ -266,7 +317,10 @@ fn serve(mut listener: Listener, asks: Sender<Option<Call>>, serving: Arc<Mutex<
             let mut stream = stream;
             while let Ok(Some(frame)) = channel::read_frame(&mut stream) {
                 match frame["control"].as_str() {
-                    Some("ping") => drop(channel::write_frame(&mut stream, &json!({ "pong": true }))),
+                    Some("ping") => {
+                        let busy = serving.lock().unwrap_or_else(PoisonError::into_inner).busy();
+                        drop(channel::write_frame(&mut stream, &json!({ "pong": true, "busy": busy })));
+                    }
                     Some("stop" | "stopIfIdle") => {
                         let stopping = {
                             let mut serving = serving.lock().unwrap_or_else(PoisonError::into_inner);
@@ -345,6 +399,7 @@ fn host(options: &Options, keep: &Arc<AtomicBool>) -> Result<(), Unhosted> {
     let gpu_json = json!({ "adapter": info.name, "backend": format!("{:?}", info.backend).to_lowercase(), "software": info.device_type == wgpu::DeviceType::Cpu });
     let woken = Woken::default();
     let mut shell = Shell::new(gpu, folders, &overrides, options.size, options.scale, woken.wake())?;
+    shell.agent_file = Some(crate::shell::AgentFile::default());
     let driver = Driver::new(&shell, options.size, options.scale, woken, instance);
     if let Some(scheme) = &options.scheme {
         let chosen = match scheme.as_str() {

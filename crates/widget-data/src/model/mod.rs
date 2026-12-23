@@ -106,6 +106,11 @@ impl<M: Model> Valid<M> {
         Ok(Valid(model))
     }
 
+    pub fn checked<E>(model: M, check: impl FnOnce(&M) -> Result<(), E>) -> Result<Valid<M>, E> {
+        check(&model)?;
+        Ok(Valid(model))
+    }
+
     pub fn apply(&mut self, delta: &M::Delta) -> Result<(), DeltaError> {
         self.0.admits(delta).map_err(DeltaError::Refused)?;
         self.0.change(delta)

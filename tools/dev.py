@@ -122,7 +122,7 @@ def capture_guard(command, work):
     if {"battleplan-recorder", "battleplan-recorder.exe"} & names:
         raise RuntimeError("the tray recorder writes to its configured save folder: run it by hand, not through dev.py")
     if GONE & names:
-        raise RuntimeError("battleplan-recorder-cli.exe is gone: run `battleplan-cli dev …` (standalone recording is `battleplan-cli dev record --out DIR --confirm`)")
+        raise RuntimeError("battleplan-recorder-cli.exe is gone: run `battleplan-cli dev …` (standalone recording is `battleplan-cli dev record --out DIR`)")
     recorder_cli = standalone_recorder(listed)
     if not recorder_cli and "smoke.ps1" not in names:
         return
@@ -365,7 +365,7 @@ def widgets_task(args, build=None):
         profile = folder / "profile"
         profile.mkdir()
         environment = app_loop.environment(exe.parent, {**os.environ, "APPDATA": str(profile), "LOCALAPPDATA": str(profile), "BATTLEPLAN_AGENT_DIR": str(folder / "agent")})
-        command = [str(exe), "dev", "widgets", recording, "--out", str(out), "--confirm", "--progress", *extra]
+        command = [str(exe), "dev", "widgets", recording, "--out", str(out), "--progress", *extra]
         job = machine.OwnedJob()
         ran = time.monotonic()
         try:

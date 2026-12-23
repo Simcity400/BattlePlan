@@ -12,7 +12,7 @@ Format 1 embedded every derived analytics form (~200 form groups), its companion
 
 ### 1. Format 2 (`FORMAT = 2`, superseded by [Format 3](1449-format-3-compact-recordings.md))
 
-- Bump `recording_format::FORMAT` from `1` to `2` under `BPRECORD`. Pre-release Format 1 files (`format < FORMAT`) are refused by name as `Refused::DevelopmentBuild`.
+- Bump `recording_format::FORMAT` from `1` to `2` under `BPRECORD`. Pre-release Format 1 files (`format < FORMAT`) are refused by name as `Refused::OlderFormat`.
 - Raw recorded table schemas remain monotonic extensions of `schema-v1.json` (`recording-schema` CI check).
 - Every recorded fact remains strictly lossless at exact hourly resolution.
 
@@ -27,7 +27,7 @@ Format 1 embedded every derived analytics form (~200 form groups), its companion
 ### 3. Raw-only `.battleplan` files + persistent, lazy local sidecar cache
 
 - **Raw-only recording**: `LiveWriter` uses `NoForms`, writing only raw `TableId::Recorded(_)` tables, `Root.facts`, `recorder.records`, lexicons, and `derived: false` recorder marks (`recorder.reads`, `recorder.timings`). Derived forms and `Carry` tables are never embedded in `.battleplan` files, eliminating derived-form overhead during live recording and keeping finalization fast.
-- **Content-addressed local cache (`LocalFormCache`)**: Derived forms live in per-recording directories under `%LOCALAPPDATA%\BattlePlan\form-cache\<root_digest_hex>\` on Windows (`$XDG_CACHE_HOME/battleplan/form-cache/<root_digest_hex>/` on Unix, overridable via `BATTLEPLAN_FORM_CACHE`), keyed by the verified 16-byte BLAKE3 root digest in `RecordingFile::revision().root` and LRU-evicted at a 2 GiB cap (`BATTLEPLAN_FORM_CACHE_MAX_BYTES`).
+- **Content-addressed local cache (`LocalFormCache`)**: Derived forms live in per-recording directories under `%LOCALAPPDATA%\BattlePlan\viewer\form-cache\<fingerprint>\` on Windows (`$XDG_CACHE_HOME/battleplan/viewer/form-cache/<fingerprint>/` on Unix, overridable via `BATTLEPLAN_FORM_CACHE`), where the fingerprint hashes the cache version and the recording's identity (`RecordingFile::identity().root`), and LRU-evicted at a 2 GiB cap (`BATTLEPLAN_FORM_CACHE_MAX_BYTES`). The cache version (`CACHE_VERSION` in `local_cache.rs`) goes up when what every derivation shares changes its answers; a dataset's own change bumps only that dataset. Folders of an earlier version are never read again and leave with the LRU.
 - **Overlay reading (`OverlaySource`)**: `recording::OverlaySource` merges the primary `.battleplan` file with any number of cached `.form` shard files in memory, remapping overlay `FormId`s cleanly and shifting overlay lexicon `StringId`s at decode time so overlays are independently buildable and collision-free. `.battleplan` files are never mutated on open—read-only and shared files receive identical persistent caching.
 - **Priority-scheduled, incremental streaming build**:
   - Desktop (`Shell`) opens recordings immediately, loads any already-cached `.form` overlays, prioritizes the form groups required by the active page's visible widgets (and `map.engaged` when a map is visible), and attaches each `.form` shard live via `attach_overlay_paths` as its bucket finishes so widgets pop in progressively.

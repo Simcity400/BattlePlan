@@ -19,6 +19,7 @@ pub const USER_QUIET: Duration = Duration::from_secs(2);
 
 pub type Step<'a> = dyn FnMut(&mut Shell, f64, Vec<AppEvent>, Vec<egui::Event>) -> Result<(), String> + 'a;
 pub type Shoot<'a> = dyn FnMut(&mut Shell) -> Result<app_capture::Shot, String> + 'a;
+pub type ShootPopout<'a> = dyn FnMut(&mut Shell) -> Result<Option<(app_capture::Shot, f32)>, String> + 'a;
 
 #[derive(Default)]
 pub struct Agents {
@@ -100,9 +101,10 @@ pub struct Live<'a> {
     pub shell: &'a mut Shell,
     pub step: &'a mut Step<'a>,
     pub shoot: &'a mut Shoot<'a>,
+    pub shoot_popout: &'a mut ShootPopout<'a>,
     pub size: [u32; 2],
     pub scale: f32,
-    pub user_active: bool,
+    pub user_active: &'a dyn Fn() -> bool,
     pub lease: bool,
 }
 
@@ -123,8 +125,8 @@ impl Frames for Live<'_> {
         (self.shoot)(self.shell)
     }
 
-    fn popout_shot(&mut self) -> Result<Option<app_capture::Shot>, String> {
-        Err("The popped-out map is a window of its own; shoot the main window instead.".to_owned())
+    fn popout_shot(&mut self) -> Result<Option<(app_capture::Shot, f32)>, String> {
+        (self.shoot_popout)(self.shell)
     }
 
     fn resize(&mut self, _size: [u32; 2], _scale: Option<f32>) -> Result<(), String> {
@@ -152,7 +154,7 @@ impl Frames for Live<'_> {
     }
 
     fn user_active(&self) -> bool {
-        self.user_active
+        (self.user_active)()
     }
 
     fn lease(&self) -> bool {
@@ -195,11 +197,8 @@ pub fn stopped() -> Failure {
 pub fn admit(agents: &mut Agents, request: &Request, value: &Value) -> Result<(), Failure> {
     let handoff = request.command.name == "app open" && value["handoff"].as_bool() == Some(true);
     let agent = value["agent"].as_str().unwrap_or("agent").to_owned();
-    if handoff || !request.command.needs_confirm(true, &request.args) {
+    if handoff || !request.command.changes_the_app(&request.args) {
         return Ok(());
-    }
-    if !request.flag("confirm") {
-        return Err(super::confirm_refusal(request.command, request));
     }
     if agents.stopped {
         return Err(stopped());

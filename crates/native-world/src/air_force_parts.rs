@@ -72,7 +72,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::CountryDeployedManpower, columns: &["air"], keyed: true },
         Input { table: TableId::VariantStats, columns: &[COST], keyed: true },
     ],
-    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Series, dataset::form::Carry::Local, dataset::form::Served::Windows)),
+    stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: true,
     open: |instance, facts| fold::lent(AirForceParts::new(facts, instance), facts, DATASET.inputs),
@@ -242,6 +242,7 @@ pub struct AirForceParts {
     unplaced: Option<(u32, Option<Reason>)>,
     incomplete: BTreeMap<u32, Arc<str>>,
     series: dataset::stream_out::SeriesOut,
+    series_only: bool,
 }
 
 impl AirForceParts {
@@ -286,6 +287,7 @@ impl AirForceParts {
             unplaced: None,
             incomplete: BTreeMap::new(),
             series: dataset::stream_out::SeriesOut::new(crate::air_force::ABSENT),
+            series_only: false,
         }
     }
 
@@ -802,6 +804,9 @@ impl Fold for AirForceParts {
         }
         self.series.begin(at.hour);
         self.series_hour(&totals, &lookups, &touched, all);
+        if self.series_only {
+            return;
+        }
         let why = held.holding().refused().cloned().or_else(|| (!totals.complete()).then(|| totals.refused("Air force totals are")));
         if let Some(why) = why {
             if !self.refused || self.shown.missing() != Some(why.as_str()) {
@@ -861,8 +866,10 @@ impl Fold for AirForceParts {
     }
 
     fn gap(&mut self, why: &str) {
+        let series_only = self.series_only;
         let mut shown = std::mem::replace(&mut self.shown, Shown::new(Vec::new()));
         *self = AirForceParts::with_facts(Arc::clone(&self.names), Arc::clone(&self.definitions), self.measured, self.owner == 1);
+        self.series_only = series_only;
         shown.clear();
         shown.reset(columns(&AIR_FORCE_PARTS));
         shown.populate(Population::default());
@@ -871,11 +878,19 @@ impl Fold for AirForceParts {
         self.refused = true;
     }
 
+    fn series_only(&mut self) {
+        self.series_only = true;
+    }
+
     fn table(&self) -> &dyn dataset::ShownOut {
         &self.shown
     }
 
     fn table_mut(&mut self) -> &mut dyn dataset::ShownOut {
         &mut self.shown
+    }
+
+    fn next_wake(&self) -> Option<i32> {
+        None
     }
 }

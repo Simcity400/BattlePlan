@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use widget_core::hash::HashMap;
 use std::sync::Arc;
 
 use scene_marks::{Color, Point, Rect, ShapedText, Stamp, Tween};
@@ -758,7 +758,7 @@ pub fn layout(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState,
         other => other,
     };
     let st = &cx.styles.heat_lanes;
-    let seen_lanes: Option<std::collections::HashSet<RowKey>> = previous.as_ref().filter(|p| !p.model.lanes.is_empty()).map(|p| p.model.lanes.rows().iter().map(|r| r.key.clone()).collect());
+    let seen_lanes: Option<widget_core::hash::HashSet<RowKey>> = previous.as_ref().filter(|p| !p.model.lanes.is_empty()).map(|p| p.model.lanes.rows().iter().map(|r| r.key.clone()).collect());
     let index = Index::of(model, previous.as_ref().map(|p| (&p.layout.index, p.model)));
     let census = match &previous {
         Some(p) if p.model.runs == model.runs && p.model.spec == model.spec && p.model.lanes == model.lanes && p.model.hour == model.hour => p.layout.census.clone(),
@@ -832,7 +832,7 @@ pub fn layout(model: &LanesModel, next: Option<&LanesModel>, state: &LanesState,
     let frame = Frame { model, next, next_index, geo: &geo, census: &census, series: &series };
     let mut chrome = Stamp::fresh();
     let mut overlay = Stamp::fresh();
-    let mut old: HashMap<RowKey, PlacedLane> = HashMap::new();
+    let mut old: HashMap<RowKey, PlacedLane> = HashMap::default();
     let mut prior: Option<(&LanesModel, bool)> = None;
     let mut prev_index: Option<Index> = None;
     let mut was: Option<(bool, Option<crate::lanes::scores::Detail>, DrillMotion, bool)> = None;

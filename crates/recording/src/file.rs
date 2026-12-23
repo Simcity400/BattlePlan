@@ -1,15 +1,15 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::ops::{Range, RangeInclusive};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
 
 use recording_format::cell::OPTIONAL_NONE;
 use recording_format::ids::year_of;
 use recording_format::{AmendEntry, Birth, ColumnKind, FormDecl, FormKind, LogBlockEntry, RecordingFile, RunDir, Shape, TableDir};
 
 use crate::{FactPack, Pack};
-use crate::source::{ABSENT, Changes, MISSING, Plane, UNRECORDED, Undo, VALUE, Words};
+use crate::source::{ABSENT, Changes, CompactEpoch, MISSING, Plane, UNRECORDED, Undo, VALUE, Width, Words, width};
 use crate::source::{
     Amendment, Chunks, Cursor, Epoch, EpochEntry, Lexicon, LogRows, Mark, Marks, Parent, RunInfo, Segment, Source, TableInfo, YearPage, capture_of, kind_of,
 };
@@ -20,8 +20,133 @@ const LOG_BLOCK_CACHE_CAP: usize = 64;
 const LOG_BLOCK_CACHE_BYTES: usize = 4 << 20;
 const AMENDMENT_CACHE_CAP: usize = 64;
 const AMENDMENT_CACHE_BYTES: usize = 2 << 20;
+const COMPACT_EPOCH_CACHE_CAP: usize = 2048;
+const COMPACT_EPOCH_CACHE_BYTES: usize = 48 << 20;
+const COMPACT_EPOCH_MAX_ENTRY_BYTES: usize = 3 << 20;
 
 type BlockKey = (RunId, TableId, u64);
+type CompactKey = (RunId, TableId, Field, Hour);
+
+struct CompactEntry {
+    epoch: Arc<CompactEpoch>,
+    bytes: usize,
+    stamp: AtomicU64,
+}
+
+#[derive(Default)]
+struct CompactCache {
+    entries: HashMap<CompactKey, CompactEntry>,
+    seen: HashSet<CompactKey>,
+    aborted: HashSet<CompactKey>,
+    bytes: usize,
+    clock: AtomicU64,
+}
+
+impl CompactCache {
+    fn get(&self, key: CompactKey) -> Option<Arc<CompactEpoch>> {
+        let entry = self.entries.get(&key)?;
+        let tick = self.clock.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        entry.stamp.store(tick, Ordering::Relaxed);
+        Some(Arc::clone(&entry.epoch))
+    }
+
+    fn is_hot(&self, key: CompactKey) -> bool {
+        self.seen.contains(&key) && !self.aborted.contains(&key)
+    }
+
+    fn note_seen(&mut self, key: CompactKey) {
+        if !self.aborted.contains(&key) {
+            self.seen.insert(key);
+        }
+    }
+
+    fn note_aborted(&mut self, key: CompactKey) {
+        self.seen.remove(&key);
+        self.aborted.insert(key);
+    }
+
+    fn insert(&mut self, key: CompactKey, epoch: Arc<CompactEpoch>) {
+        let size = epoch.bytes();
+        if size > COMPACT_EPOCH_MAX_ENTRY_BYTES || size > COMPACT_EPOCH_CACHE_BYTES {
+            self.aborted.insert(key);
+            self.seen.remove(&key);
+            return;
+        }
+        if let Some(prev) = self.entries.remove(&key) {
+            self.bytes = self.bytes.saturating_sub(prev.bytes);
+        }
+        while !self.entries.is_empty()
+            && (self.entries.len() >= COMPACT_EPOCH_CACHE_CAP || self.bytes.saturating_add(size) > COMPACT_EPOCH_CACHE_BYTES)
+        {
+            let Some(&victim) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.stamp.load(Ordering::Relaxed))
+                .map(|(k, _)| k)
+            else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&victim) {
+                self.bytes = self.bytes.saturating_sub(removed.bytes);
+                self.seen.remove(&victim);
+            }
+        }
+        let tick = self.clock.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        self.bytes = self.bytes.saturating_add(size);
+        self.entries.insert(key, CompactEntry { epoch, bytes: size, stamp: AtomicU64::new(tick) });
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.entries.shrink_to_fit();
+        self.seen.clear();
+        self.seen.shrink_to_fit();
+        self.aborted.clear();
+        self.aborted.shrink_to_fit();
+        self.bytes = 0;
+    }
+}
+
+fn compact_map(column: ColumnId, kind: Kind, run_first: Hour) -> Option<recording_format::CompactMap> {
+    if column.field == Field::Alive {
+        return Some(recording_format::CompactMap::Alive(run_first));
+    }
+    match kind {
+        Kind::OptionalI32 | Kind::OptionalU32 => Some(recording_format::CompactMap::Optional32),
+        Kind::OptionalI64 | Kind::OptionalU64 => None,
+        _ => match width(kind) {
+            Width::One => Some(recording_format::CompactMap::Plain(1)),
+            Width::Two => Some(recording_format::CompactMap::Plain(2)),
+            Width::Four => Some(recording_format::CompactMap::Plain(4)),
+            Width::Eight => Some(recording_format::CompactMap::Plain(8)),
+            Width::Var => None,
+        },
+    }
+}
+
+fn compact_vals_to_words(vals: recording_format::CompactVals) -> Words {
+    match vals {
+        recording_format::CompactVals::One(v) => Words::One(v),
+        recording_format::CompactVals::Two(v) => Words::Two(v),
+        recording_format::CompactVals::Four(v) => Words::Four(v),
+        recording_format::CompactVals::Eight(v) => Words::Eight(v),
+    }
+}
+
+fn raw_to_compact(kind: Kind, raw: recording_format::RawCompactEpoch) -> CompactEpoch {
+    CompactEpoch::new(
+        kind,
+        raw.first,
+        raw.last,
+        raw.keys_count,
+        compact_vals_to_words(raw.snap_vals),
+        raw.snap_states,
+        raw.hour_offsets,
+        raw.keys,
+        compact_vals_to_words(raw.xor_vals),
+        raw.xor_states,
+    )
+}
 
 fn log_rows_bytes(rows: &recording_format::LogRows) -> usize {
     let planes: usize = rows
@@ -195,6 +320,7 @@ pub struct File {
     log_blocks_flight: SingleFlight<recording_format::LogRows>,
     amendments: Mutex<BlockLru<recording_format::Amendments>>,
     amendments_flight: SingleFlight<recording_format::Amendments>,
+    compact_epochs: RwLock<CompactCache>,
     release_gen: AtomicU64,
 }
 
@@ -504,29 +630,108 @@ impl File {
             log_blocks_flight: SingleFlight::default(),
             amendments: Mutex::new(BlockLru::default()),
             amendments_flight: SingleFlight::default(),
+            compact_epochs: RwLock::new(CompactCache::default()),
             release_gen: AtomicU64::new(0),
         })
     }
 
     pub fn open(read: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<File, Refused> {
         let file = RecordingFile::open(read).map_err(refused)?;
+        Self::from_file(file)
+    }
+
+    pub fn open_overlay(read: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<File, Refused> {
+        let file = RecordingFile::open(read).map_err(refused)?;
+        Self::from_file_inner(file, true)
+    }
+
+    pub fn from_file(file: RecordingFile) -> Result<File, Refused> {
+        Self::from_file_inner(file, false)
+    }
+
+    fn from_file_inner(file: RecordingFile, overlay: bool) -> Result<File, Refused> {
         let held = file.revision();
         let revision = Revision { number: held.number, length: held.length, root: held.root };
         let forms = &file.root().forms;
-        let mut runs = Vec::with_capacity(file.runs().len());
-        let mut dirs = Vec::with_capacity(file.runs().len());
-        let mut lexicon_lens = Vec::with_capacity(file.runs().len());
-        for dir in run_directories(&file) {
-            let dir = dir?;
-            let lexicon = file.lexicon(&dir).map_err(refused)?;
-            lexicon_lens.push(u32::try_from(lexicon.len()).unwrap_or(u32::MAX));
-            runs.push(run_info(&dir, &lexicon, forms));
-            dirs.push(dir);
+        let listed_runs = file.runs();
+        let (mut runs, dirs, lexicon_lens) = if !overlay && listed_runs.len() >= 2 {
+            let file_ref = &file;
+            let loaded: Result<Vec<(RunInfo, RunDir, u32)>, Refused> = std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(listed_runs.len());
+                for &listed in listed_runs {
+                    handles.push(scope.spawn(move || -> Result<(RunInfo, RunDir, u32), Refused> {
+                        let dir = file_ref.run_dir(listed.run).map_err(refused)?;
+                        let lexicon = file_ref.lexicon(&dir).map_err(refused)?;
+                        let lex_len = u32::try_from(lexicon.len()).unwrap_or(u32::MAX);
+                        let info = run_info(&dir, &lexicon, forms);
+                        Ok((info, dir, lex_len))
+                    }));
+                }
+                let mut out = Vec::with_capacity(handles.len());
+                for handle in handles {
+                    out.push(handle.join().expect("run directory loader panicked")?);
+                }
+                Ok(out)
+            });
+            let loaded = loaded?;
+            let mut runs = Vec::with_capacity(loaded.len());
+            let mut dirs = Vec::with_capacity(loaded.len());
+            let mut lexicon_lens = Vec::with_capacity(loaded.len());
+            for (info, dir, lex_len) in loaded {
+                runs.push(info);
+                dirs.push(dir);
+                lexicon_lens.push(lex_len);
+            }
+            (runs, dirs, lexicon_lens)
+        } else {
+            let mut runs = Vec::with_capacity(listed_runs.len());
+            let mut dirs = Vec::with_capacity(listed_runs.len());
+            let mut lexicon_lens = Vec::with_capacity(listed_runs.len());
+            for dir in run_directories(&file) {
+                let dir = dir?;
+                let lexicon = file.lexicon(&dir).map_err(refused)?;
+                lexicon_lens.push(u32::try_from(lexicon.len()).unwrap_or(u32::MAX));
+                runs.push(run_info(&dir, &lexicon, forms));
+                dirs.push(dir);
+            }
+            (runs, dirs, lexicon_lens)
+        };
+        if !overlay {
+            if runs.len() >= 2 {
+                let file_ref = &file;
+                let runs_ref = &runs;
+                let dirs_ref = &dirs;
+                let flags: Vec<(Option<bool>, Vec<bool>)> = std::thread::scope(|scope| {
+                    let mut handles = Vec::with_capacity(runs_ref.len());
+                    for at in 0..runs_ref.len() {
+                        handles.push(scope.spawn(move || {
+                            let child = &dirs_ref[at];
+                            let rereads = |parent: &Parent| {
+                                let found = runs_ref.binary_search_by_key(&parent.run, |held| held.id).ok();
+                                found.is_some_and(|parent_at| crate::links::rereads(file_ref, &dirs_ref[parent_at], child, parent.hour))
+                            };
+                            let parent = runs_ref[at].parent.as_ref().map(rereads);
+                            let candidates: Vec<bool> = runs_ref[at].candidates.iter().map(rereads).collect();
+                            (parent, candidates)
+                        }));
+                    }
+                    handles.into_iter().map(|h| h.join().expect("mark_rereads worker panicked")).collect()
+                });
+                for (run, (parent, candidates)) in runs.iter_mut().zip(flags) {
+                    if let (Some(held), Some(rereads)) = (run.parent.as_mut(), parent) {
+                        held.rereads = rereads;
+                    }
+                    for (held, rereads) in run.candidates.iter_mut().zip(candidates) {
+                        held.rereads = rereads;
+                    }
+                }
+            } else {
+                for at in 0..runs.len() {
+                    mark_rereads(&file, &mut runs, &dirs, at);
+                }
+            }
         }
-        for at in 0..runs.len() {
-            mark_rereads(&file, &mut runs, &dirs, at);
-        }
-        let facts = facts(&file)?;
+        let facts = if overlay { Facts::default() } else { facts(&file)? };
         Ok(File {
             file: Arc::new(file),
             revision,
@@ -538,6 +743,7 @@ impl File {
             log_blocks_flight: SingleFlight::default(),
             amendments: Mutex::new(BlockLru::default()),
             amendments_flight: SingleFlight::default(),
+            compact_epochs: RwLock::new(CompactCache::default()),
             release_gen: AtomicU64::new(0),
         })
     }
@@ -1562,8 +1768,61 @@ impl File {
         }
         let run_first = self.dir(run)?.start.first;
         let mut sink = Points { convert: Convert { kind, alive: column.field == Field::Alive, run_first, reason_offset }, wanted, hour, at: 0, held: vec![Cell::Absent; wanted.len()] };
-        self.file.epoch_into_chunks_upto(entry, chunks.first..chunks.end, hour, &mut sink).map_err(|error| damaged_epoch(error, &info.title, entry.first))?;
+        self.file.seek_epoch_into(entry, chunks.first..chunks.end, hour, &mut sink).map_err(|error| damaged_epoch(error, &info.title, entry.first))?;
         Ok(sink.held)
+    }
+
+    pub(crate) fn seek_plane_shifted(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks, hour: Hour, plane: &mut Plane, reason_offset: u32) -> io::Result<bool> {
+        let info = self.info(run, column.table)?;
+        let kind = info.kind(column.field).ok_or_else(|| io::Error::other(format!("{:?} has no column {:?}", column.table, column.field)))?;
+        if entry.parts.is_empty() {
+            fill_unrecorded(plane, entry.keys as usize);
+            return Ok(true);
+        }
+        let run_first = self.dir(run)?.start.first;
+        let convert = Convert { kind, alive: column.field == Field::Alive, run_first, reason_offset };
+        let mut sink = PlaneSink { convert: &convert, plane, undo: None };
+        self.file
+            .seek_epoch_into(entry, chunks.first..chunks.end, hour, &mut sink)
+            .map_err(|error| damaged_epoch(error, &info.title, entry.first))?;
+        Ok(true)
+    }
+
+    pub(crate) fn seek_bundle_planes_shifted(
+        &self,
+        run: RunId,
+        requests: &[(ColumnId, &EpochEntry, Chunks, Hour)],
+        planes: &mut [&mut Plane],
+        reason_offset: u32,
+    ) -> io::Result<bool> {
+        if requests.len() < 2 {
+            return Ok(false);
+        }
+        let run_first = self.dir(run)?.start.first;
+        let mut converts: Vec<Convert> = Vec::with_capacity(requests.len());
+        let mut file_reqs: Vec<(&EpochEntry, std::ops::Range<u32>, Hour)> = Vec::with_capacity(requests.len());
+        let mut first_title: Option<Arc<str>> = None;
+        for &(column, entry, chunks, hour) in requests {
+            if entry.parts.is_empty() {
+                return Ok(false);
+            }
+            let info = self.info(run, column.table)?;
+            if first_title.is_none() {
+                first_title = Some(Arc::clone(&info.title));
+            }
+            let kind = info.kind(column.field).ok_or_else(|| io::Error::other(format!("{:?} has no column {:?}", column.table, column.field)))?;
+            converts.push(Convert { kind, alive: column.field == Field::Alive, run_first, reason_offset });
+            file_reqs.push((entry, chunks.first..chunks.end, hour));
+        }
+        let mut sinks: Vec<PlaneSink<'_>> = converts
+            .iter()
+            .zip(planes.iter_mut())
+            .map(|(convert, plane)| PlaneSink { convert, plane: &mut **plane, undo: None })
+            .collect();
+        let title = first_title.as_deref().unwrap_or("bundle");
+        self.file
+            .seek_bundle_epochs_into(&file_reqs, &mut sinks)
+            .map_err(|error| damaged_epoch(error, title, requests[0].1.first))
     }
 
     pub(crate) fn cursor_shifted(&self, run: RunId, column: ColumnId, entry: &EpochEntry, plane: &mut Plane, reuse: Option<Box<dyn Cursor>>, skip_snapshot: bool, reason_offset: u32) -> io::Result<Box<dyn Cursor>> {
@@ -1723,6 +1982,143 @@ impl Source for File {
         self.cursor_shifted(run, column, entry, plane, reuse, skip_snapshot, 0)
     }
 
+    fn seek_plane(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks, hour: Hour, plane: &mut Plane) -> io::Result<bool> {
+        self.seek_plane_shifted(run, column, entry, chunks, hour, plane, 0)
+    }
+
+    fn seek_bundle_planes(&self, run: RunId, requests: &[(ColumnId, &EpochEntry, Chunks, Hour)], planes: &mut [&mut Plane]) -> io::Result<bool> {
+        self.seek_bundle_planes_shifted(run, requests, planes, 0)
+    }
+
+    fn compact_cached(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> Option<Arc<CompactEpoch>> {
+        if chunks != Chunks::ALL || entry.parts.is_empty() {
+            return None;
+        }
+        let key = (run, column.table, column.field, entry.first);
+        self.compact_epochs.read().unwrap_or_else(PoisonError::into_inner).get(key)
+    }
+
+    fn is_compact_hot(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> bool {
+        if chunks != Chunks::ALL || entry.parts.is_empty() {
+            return false;
+        }
+        let key = (run, column.table, column.field, entry.first);
+        self.compact_epochs.read().unwrap_or_else(PoisonError::into_inner).is_hot(key)
+    }
+
+    fn note_compact_seen(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) {
+        if chunks != Chunks::ALL || entry.parts.is_empty() {
+            return;
+        }
+        let key = (run, column.table, column.field, entry.first);
+        let already = {
+            let cache = self.compact_epochs.read().unwrap_or_else(PoisonError::into_inner);
+            cache.seen.contains(&key) || cache.aborted.contains(&key)
+        };
+        if !already {
+            self.compact_epochs.write().unwrap_or_else(PoisonError::into_inner).note_seen(key);
+        }
+    }
+
+    fn build_compact_epoch(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> io::Result<Option<Arc<CompactEpoch>>> {
+        if chunks != Chunks::ALL || entry.parts.is_empty() {
+            return Ok(None);
+        }
+        let key = (run, column.table, column.field, entry.first);
+        {
+            let cache = self.compact_epochs.read().unwrap_or_else(PoisonError::into_inner);
+            if let Some(hit) = cache.get(key) {
+                return Ok(Some(hit));
+            }
+            if cache.aborted.contains(&key) {
+                return Ok(None);
+            }
+        }
+        let info = self.info(run, column.table)?;
+        let Some(kind) = info.kind(column.field) else {
+            return Ok(None);
+        };
+        let run_first = self.dir(run)?.start.first;
+        let Some(map) = compact_map(column, kind, run_first) else {
+            return Ok(None);
+        };
+        let gen_before = self.release_gen.load(Ordering::Acquire);
+        let built = self
+            .file
+            .build_compact_epoch(entry, map)
+            .map_err(|error| damaged_epoch(error, &info.title, entry.first))?;
+        match built {
+            Some(raw) => {
+                let arc = Arc::new(raw_to_compact(kind, raw));
+                let mut cache = self.compact_epochs.write().unwrap_or_else(PoisonError::into_inner);
+                if self.release_gen.load(Ordering::Acquire) == gen_before {
+                    cache.insert(key, Arc::clone(&arc));
+                }
+                Ok(Some(arc))
+            }
+            None => {
+                self.compact_epochs.write().unwrap_or_else(PoisonError::into_inner).note_aborted(key);
+                Ok(None)
+            }
+        }
+    }
+
+    fn build_bundle_compact_epochs(&self, run: RunId, requests: &[(ColumnId, &EpochEntry, Chunks)]) -> io::Result<Option<Vec<Option<Arc<CompactEpoch>>>>> {
+        if requests.len() < 2 {
+            return Ok(None);
+        }
+        let run_first = self.dir(run)?.start.first;
+        let mut kinds = Vec::with_capacity(requests.len());
+        let mut file_reqs: Vec<(&EpochEntry, recording_format::CompactMap)> = Vec::with_capacity(requests.len());
+        let mut first_title: Option<Arc<str>> = None;
+        for &(column, entry, chunks) in requests {
+            if chunks != Chunks::ALL || entry.parts.is_empty() {
+                return Ok(None);
+            }
+            let info = self.info(run, column.table)?;
+            if first_title.is_none() {
+                first_title = Some(Arc::clone(&info.title));
+            }
+            let Some(kind) = info.kind(column.field) else {
+                return Ok(None);
+            };
+            let Some(map) = compact_map(column, kind, run_first) else {
+                return Ok(None);
+            };
+            kinds.push(kind);
+            file_reqs.push((entry, map));
+        }
+        let gen_before = self.release_gen.load(Ordering::Acquire);
+        let title = first_title.as_deref().unwrap_or("bundle");
+        let Some(raws) = self
+            .file
+            .build_bundle_compact_epochs(&file_reqs)
+            .map_err(|error| damaged_epoch(error, title, requests[0].1.first))?
+        else {
+            return Ok(None);
+        };
+        let mut out = Vec::with_capacity(raws.len());
+        let mut cache = self.compact_epochs.write().unwrap_or_else(PoisonError::into_inner);
+        let keep = self.release_gen.load(Ordering::Acquire) == gen_before;
+        for ((&(column, entry, _), kind), raw_opt) in requests.iter().zip(kinds).zip(raws) {
+            let key = (run, column.table, column.field, entry.first);
+            match raw_opt {
+                Some(raw) => {
+                    let arc = Arc::new(raw_to_compact(kind, raw));
+                    if keep {
+                        cache.insert(key, Arc::clone(&arc));
+                    }
+                    out.push(Some(arc));
+                }
+                None => {
+                    cache.note_aborted(key);
+                    out.push(None);
+                }
+            }
+        }
+        Ok(Some(out))
+    }
+
     fn keys(&self, run: RunId, table: TableId) -> io::Result<Vec<Key>> {
         let (_, held) = self.table(run, table)?;
         Ok(self.file.keys(held)?.into_keys())
@@ -1828,16 +2224,19 @@ impl Source for File {
     fn cache_bytes(&self) -> usize {
         self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner).bytes
             + self.amendments.lock().unwrap_or_else(PoisonError::into_inner).bytes
+            + self.compact_epochs.read().unwrap_or_else(PoisonError::into_inner).bytes
     }
 
     fn cache_cap_bytes(&self) -> usize {
-        LOG_BLOCK_CACHE_BYTES + AMENDMENT_CACHE_BYTES
+        LOG_BLOCK_CACHE_BYTES + AMENDMENT_CACHE_BYTES + COMPACT_EPOCH_CACHE_BYTES
     }
 
     fn release_inactive_caches(&self) {
         self.release_gen.fetch_add(1, Ordering::AcqRel);
         self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.amendments.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.compact_epochs.write().unwrap_or_else(PoisonError::into_inner).clear();
+        self.file.clear_bundle_cache();
     }
 }
 

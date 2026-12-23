@@ -107,6 +107,7 @@ const INPUTS: [Input; 9] = [
     fold::LINKS,
 ];
 const DESIGN_TABLES: usize = 4;
+const LAST_DESIGN: u32 = designs::DESIGN | ((designs::DESIGN >> 1) - 1);
 const LINKS_AT: usize = DESIGN_TABLES + designs::INPUTS.len();
 
 pub static DATASET: StreamDataset = StreamDataset {
@@ -514,30 +515,61 @@ impl Produced {
         Ok(factory)
     }
 
-    fn factory_held(&mut self, slot: u32, factory: Factory, lexical: &In<'_>) -> Point {
-        let (mut sum, mut any, mut lower): (i128, bool, Option<Arc<str>>) = (0, false, None);
-        for token in self.tokens_of(slot).into_iter().filter(|&token| token != WHOLE && !is_design(token)) {
+    fn types_of(&self, slot: u32) -> BTreeSet<u32> {
+        let types = |id| [(id, 0)..=(id, designs::DESIGN - 1), (id, LAST_DESIGN + 1)..=(id, u32::MAX)];
+        self.aliases
+            .ids_of_slot(&self.holding, slot)
+            .flat_map(types)
+            .flat_map(|range| self.readings.range(range.clone()).map(|(&(_, token), _)| token).chain(self.bank.banked_range(range).map(|(&(_, token), _)| token)))
+            .filter(|&token| token != WHOLE)
+            .collect()
+    }
+
+    fn factories_held(&mut self, slot: u32, lexical: &In<'_>) -> [Point; FACTORY_TOTALS.len()] {
+        if !self.holding.held(slot) {
+            return FACTORY_TOTALS.map(|_| Point::Absent);
+        }
+        let mut totals = FACTORY_TOTALS.map(|_| (0_i128, false, None::<Arc<str>>));
+        let mut missing = FACTORY_TOTALS.map(|_| None::<Reading>);
+        for token in self.types_of(slot) {
             let placed = self.factory_of(lexical, token);
-            match (placed, self.held(slot, token)) {
-                (_, Point::Absent) | (Ok(None), _) => {}
-                (Ok(Some(of)), _) if of != factory => {}
-                (Err(_), Point::Held(_)) => {
-                    lower.get_or_insert_with(|| Arc::from(UNPLACED_TYPE));
+            let Point::Held(reading) = self.held(slot, token) else { continue };
+            let of = match placed {
+                Ok(None) => continue,
+                Ok(Some(of)) => of,
+                Err(_) => {
+                    for (_, _, lower) in &mut totals {
+                        lower.get_or_insert_with(|| Arc::from(UNPLACED_TYPE));
+                    }
+                    continue;
                 }
-                (Ok(Some(_)), Point::Held(Reading::Value(value))) => (sum, any) = (sum + i128::from(value), true),
-                (Ok(Some(_)), Point::Held(Reading::AtLeast(value, why))) => {
-                    (sum, any) = (sum + i128::from(value), true);
-                    lower.get_or_insert(why);
+            };
+            for (at, _) in FACTORY_TOTALS.iter().enumerate().filter(|(_, (_, factory))| *factory == of) {
+                let (sum, any, lower) = &mut totals[at];
+                match &reading {
+                    Reading::Value(value) => (*sum, *any) = (*sum + i128::from(*value), true),
+                    Reading::AtLeast(value, why) => {
+                        (*sum, *any) = (*sum + i128::from(*value), true);
+                        lower.get_or_insert_with(|| Arc::clone(why));
+                    }
+                    Reading::Missing(_) => {
+                        missing[at].get_or_insert_with(|| reading.clone());
+                    }
                 }
-                (Ok(Some(_)), Point::Held(missing @ Reading::Missing(_))) => return Point::Held(missing),
             }
         }
-        let Ok(total) = i64::try_from(sum) else { return Point::Held(Reading::Missing(Arc::from(unknown_reason(ProducedValueRow::OUT_OF_RANGE)))) };
-        match lower {
-            Some(why) => Point::Held(Reading::AtLeast(total, why)),
-            None if any => Point::Held(Reading::Value(total)),
-            None => Point::Absent,
-        }
+        std::array::from_fn(|at| {
+            if let Some(missing) = missing[at].take() {
+                return Point::Held(missing);
+            }
+            let (sum, any, lower) = &mut totals[at];
+            let Ok(total) = i64::try_from(*sum) else { return Point::Held(Reading::Missing(Arc::from(unknown_reason(ProducedValueRow::OUT_OF_RANGE)))) };
+            match lower.take() {
+                Some(why) => Point::Held(Reading::AtLeast(total, why)),
+                None if *any => Point::Held(Reading::Value(total)),
+                None => Point::Absent,
+            }
+        })
     }
 
     fn rekey(&mut self, slots: &BTreeSet<u32>, hour: i32) {
@@ -761,10 +793,8 @@ impl Stream for Produced {
                     current.insert(key_of(slot, token), if self.holding.held(slot) { self.held(slot, token) } else { Point::Absent });
                 }
                 if !self.units {
-                    for (token, factory) in FACTORY_TOTALS {
-                        let point = if self.holding.held(slot) { self.factory_held(slot, factory, &lexical) } else { Point::Absent };
-                        current.insert(key_of(slot, token), point);
-                    }
+                    let points = self.factories_held(slot, &lexical);
+                    current.extend(FACTORY_TOTALS.iter().zip(points).map(|(&(token, _), point)| (key_of(slot, token), point)));
                 }
             }
             let gone: Vec<u64> = self.out.keys().filter(|key| !current.contains_key(key)).collect();
@@ -778,10 +808,8 @@ impl Stream for Produced {
                     current.insert(key_of(slot, token), if self.holding.held(slot) { self.held(slot, token) } else { Point::Absent });
                 }
                 if !self.units {
-                    for (token, factory) in FACTORY_TOTALS {
-                        let point = if self.holding.held(slot) { self.factory_held(slot, factory, &lexical) } else { Point::Absent };
-                        current.insert(key_of(slot, token), point);
-                    }
+                    let points = self.factories_held(slot, &lexical);
+                    current.extend(FACTORY_TOTALS.iter().zip(points).map(|(&(token, _), point)| (key_of(slot, token), point)));
                 }
             }
             let mut factory_slots: BTreeSet<u32> = BTreeSet::new();
@@ -799,10 +827,8 @@ impl Stream for Produced {
                 }
             }
             for slot in factory_slots {
-                for (token, factory) in FACTORY_TOTALS {
-                    let point = if self.holding.held(slot) { self.factory_held(slot, factory, &lexical) } else { Point::Absent };
-                    current.insert(key_of(slot, token), point);
-                }
+                let points = self.factories_held(slot, &lexical);
+                current.extend(FACTORY_TOTALS.iter().zip(points).map(|(&(token, _), point)| (key_of(slot, token), point)));
             }
         }
         if self.measure == Measure::Total {

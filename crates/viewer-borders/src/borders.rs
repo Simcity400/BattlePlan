@@ -538,38 +538,56 @@ fn build_with_limit(
         return Err(invalid("a border chunk must hold at least two points"));
     }
     let traced = trace(map, classify, water)?;
+    let prepare_all = |polylines: &[Polyline]| -> Vec<Vec<PreparedRun>> {
+        if polylines.len() < 32 {
+            return polylines
+                .iter()
+                .map(|polyline| prepare_polyline(polyline, heights, width, limit))
+                .collect();
+        }
+        let threads = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(12)
+            .min(polylines.len());
+        let chunk_size = polylines.len().div_ceil(threads);
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for chunk in polylines.chunks(chunk_size) {
+                handles.push(scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|polyline| prepare_polyline(polyline, heights, width, limit))
+                        .collect::<Vec<_>>()
+                }));
+            }
+            handles
+                .into_iter()
+                .flat_map(|handle| handle.join().expect("border polyline worker panicked"))
+                .collect()
+        })
+    };
+    let prepared_visible = prepare_all(&traced.polylines);
+    let prepared_hidden = prepare_all(&traced.hidden);
     let mut meshes: Vec<BorderMesh> = BorderClass::ALL.iter().map(|&class| BorderMesh::new(class)).collect();
     let mut longest_run = 0_usize;
-    for polyline in &traced.polylines {
-        let strip = smooth(&polyline.points, polyline.wide);
-        if strip.len() < 2 {
+    for (polyline, runs) in traced.polylines.iter().zip(prepared_visible) {
+        if runs.is_empty() {
             continue;
         }
-        emit(
+        append_prepared(
             polyline,
-            &strip,
-            heights,
-            width,
+            runs,
             limit,
             &mut meshes[polyline.class.bucket()],
             &mut longest_run,
         );
     }
     let mut hidden = BorderMesh::new(BorderClass::Province);
-    for polyline in &traced.hidden {
-        let strip = smooth(&polyline.points, polyline.wide);
-        if strip.len() < 2 {
+    for (polyline, runs) in traced.hidden.iter().zip(prepared_hidden) {
+        if runs.is_empty() {
             continue;
         }
-        emit(
-            polyline,
-            &strip,
-            heights,
-            width,
-            limit,
-            &mut hidden,
-            &mut longest_run,
-        );
+        append_prepared(polyline, runs, limit, &mut hidden, &mut longest_run);
     }
     let mut indices = Vec::with_capacity(longest_run.saturating_sub(1) * 6);
     for segment in 0..longest_run.saturating_sub(1) {
@@ -584,15 +602,22 @@ fn build_with_limit(
     ))
 }
 
-fn emit(
+struct PreparedRun {
+    take: usize,
+    fine: Vec<Vertex>,
+    coarse: Vec<Vertex>,
+}
+
+fn prepare_polyline(
     polyline: &Polyline,
-    strip: &[[f32; 2]],
     heights: &HeightField,
     width: f32,
     limit: usize,
-    mesh: &mut BorderMesh,
-    longest_run: &mut usize,
-) {
+) -> Vec<PreparedRun> {
+    let strip = smooth(&polyline.points, polyline.wide);
+    if strip.len() < 2 {
+        return Vec::new();
+    }
     let closed = polyline.closed;
     let total = strip.len();
     let run_points = limit / 2;
@@ -606,43 +631,66 @@ fn emit(
         }
         start += take - 1;
     }
-    let kept = coarse_points(strip, closed, heights, &runs);
+    let kept = coarse_points(&strip, closed, heights, &runs);
     let coarse: Vec<[f32; 2]> = kept.iter().map(|&index| strip[index]).collect();
     let mut first_kept = 0_usize;
-    let mut vertices = mesh.vertices.lock().unwrap_or_else(|e| e.into_inner());
+    let mut out = Vec::with_capacity(runs.len());
     for (start, take) in runs {
-        let chunk = vertices.chunks.last().map(Vec::len).unwrap_or(0);
-        if (chunk + take * 2 > limit && chunk > 0) || vertices.chunks.is_empty() {
-            vertices.chunks.push(Vec::new());
-        }
-        let count = vertices.chunks.len();
-        vertices.coarse_chunks.resize_with(count, Vec::new);
-        let at = vertices.chunks.len() - 1;
-        let base_vertex = vertices.chunks[at].len() as u32;
+        let mut fine = Vec::with_capacity(take * 2);
         for index in start..start + take {
-            rails(strip, index, index, closed, heights, width, &mut vertices.chunks[at]);
+            rails(&strip, index, index, closed, heights, width, &mut fine);
         }
         let last_kept = first_kept
             + kept[first_kept..]
                 .iter()
                 .position(|&index| index == start + take - 1)
                 .expect("run ends are kept");
-        let coarse_base_vertex = vertices.coarse_chunks[at].len() as u32;
+        let mut coarse_verts = Vec::with_capacity((last_kept - first_kept + 1) * 2);
         for at_coarse in first_kept..=last_kept {
-            rails(&coarse, at_coarse, kept[at_coarse], closed, heights, width, &mut vertices.coarse_chunks[at]);
+            rails(&coarse, at_coarse, kept[at_coarse], closed, heights, width, &mut coarse_verts);
         }
+        out.push(PreparedRun {
+            take,
+            fine,
+            coarse: coarse_verts,
+        });
+        first_kept = last_kept;
+    }
+    out
+}
+
+fn append_prepared(
+    polyline: &Polyline,
+    runs: Vec<PreparedRun>,
+    limit: usize,
+    mesh: &mut BorderMesh,
+    longest_run: &mut usize,
+) {
+    let mut vertices = mesh.vertices.lock().unwrap_or_else(|e| e.into_inner());
+    for run in runs {
+        let chunk = vertices.chunks.last().map(Vec::len).unwrap_or(0);
+        if (chunk + run.fine.len() > limit && chunk > 0) || vertices.chunks.is_empty() {
+            vertices.chunks.push(Vec::new());
+        }
+        let count = vertices.chunks.len();
+        vertices.coarse_chunks.resize_with(count, Vec::new);
+        let at = vertices.chunks.len() - 1;
+        let base_vertex = vertices.chunks[at].len() as u32;
+        vertices.chunks[at].extend_from_slice(&run.fine);
+        let coarse_base_vertex = vertices.coarse_chunks[at].len() as u32;
+        let coarse_vertex_count = run.coarse.len() as u32;
+        vertices.coarse_chunks[at].extend_from_slice(&run.coarse);
         mesh.draws.push(BorderDraw {
             province_a: polyline.province_a,
             province_b: polyline.province_b,
             chunk: at as u32,
             base_vertex,
-            vertex_count: (take * 2) as u32,
-            index_count: ((take - 1) * 6) as u32,
+            vertex_count: run.fine.len() as u32,
+            index_count: ((run.take - 1) * 6) as u32,
             coarse_base_vertex,
-            coarse_vertex_count: ((last_kept - first_kept + 1) * 2) as u32,
+            coarse_vertex_count,
         });
-        *longest_run = (*longest_run).max(take);
-        first_kept = last_kept;
+        *longest_run = (*longest_run).max(run.take);
     }
     mesh.chunk_count = vertices.chunks.len();
 }

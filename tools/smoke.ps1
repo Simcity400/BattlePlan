@@ -1240,7 +1240,7 @@ public static class SmokeAtomicLock {
         $selectionWritten = $true
         Stage 'launch-and-attach'
         $script:smokeStatusPath=$null
-        $recorderRun=Launch-Tool $recorder @('dev','record','--once','--out',$recordRoot,'--user-dir',$userPath,'--confirm') 'record'
+        $recorderRun=Launch-Tool $recorder @('dev','record','--once','--out',$recordRoot,'--user-dir',$userPath) 'record'
         $launch=& $driver -CaptureRoot $CaptureRoot -InputShimDir $InputShimDir -BinaryDirectory $bin -Action Launch -Out $output -GameExe $gamePath -UserDirectory $userPath -ContinueLastSave -ExpectedSave $ExpectedSave -Foreground:$Foreground
         $game=Get-Process -Id $launch.GameId
         $null=$game.Handle

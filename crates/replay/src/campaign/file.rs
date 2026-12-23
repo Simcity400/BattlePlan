@@ -305,8 +305,12 @@ pub fn holds_no_revision(path: &Path) -> bool {
     reading(path).is_ok_and(|file| matches!(RecordingFile::open(Arc::new(file)), Err(recording_format::Refused::NoRevision)))
 }
 
+pub fn open_pooled(file: File) -> io::Result<Arc<dyn ReadAt + Send + Sync>> {
+    Ok(Arc::new(PooledFile::from_file(file)?))
+}
+
 pub fn open_reading(path: &Path) -> io::Result<RecordingFile> {
-    let read: Arc<dyn ReadAt + Send + Sync> = Arc::new(reading(path)?);
+    let read = open_pooled(reading(path)?)?;
     Ok(RecordingFile::open(read)?)
 }
 
@@ -344,6 +348,7 @@ pub fn prefix(file: File, revision: Revision) -> io::Result<Option<RecordingFile
 pub struct Newest {
     pub revision: Revision,
     pub saved: Option<Revision>,
+    pub identity: Option<Revision>,
     pub campaign: Option<Vec<u8>>,
     pub damaged_roots: usize,
 }
@@ -366,9 +371,17 @@ pub fn intact_newest(path: &Path) -> io::Result<Newest> {
 }
 
 pub(super) fn newest_in(recording: &RecordingFile) -> io::Result<Newest> {
-    let campaign = match recording_writer::caller_state(recording)? {
-        Some(caller) => ResumeState::decode(&caller)?.campaign_named()?,
-        None => None,
+    let (saved, campaign) = match recording_writer::caller_state(recording)? {
+        Some(caller) => {
+            let state = ResumeState::decode(&caller)?;
+            let saved = match state.saved {
+                Saved::No => None,
+                Saved::This => Some(recording.revision()),
+                Saved::Earlier(revision) => Some(revision),
+            };
+            (saved, state.campaign_named()?)
+        }
+        None => (None, None),
     };
-    Ok(Newest { revision: recording.revision(), saved: saved_revision(recording)?, campaign, damaged_roots: recording.damaged_roots() })
+    Ok(Newest { revision: recording.revision(), saved, identity: saved.map(|saved| recording.identity_of(saved)), campaign, damaged_roots: recording.damaged_roots() })
 }

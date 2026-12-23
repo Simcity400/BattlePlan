@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use widget_data::hash::{HashMap, HashSet, HashSetExt};
 use std::sync::Arc;
 
 use widget_data::model::{Cell, Column, Darkness, DeltaError, Log, LogDelta, Model, Refusal, RowKey, Spec, Table, TableDelta, Valid};
@@ -243,7 +243,7 @@ fn check_log<T: Spanned>(log: &Log<T>, column: &str, each: impl Fn(&RowKey, &T, 
     if keys != [column] {
         return Err(Refusal::new(WRONG_COLUMNS));
     }
-    let mut last: HashMap<&RowKey, Lane> = HashMap::new();
+    let mut last: HashMap<&RowKey, Lane> = HashMap::default();
     let mut latest = None;
     for row in log.rows() {
         let Some(run) = row.cells.first() else { return Err(Refusal::new(WRONG_COLUMNS)) };
@@ -289,7 +289,7 @@ fn admits_appended<T: Spanned>(
     if let Err(e) = log.check(delta) {
         return Some(Err(Refusal::new(e.to_string())));
     }
-    let mut lasts: HashMap<RowKey, Lane> = HashMap::new();
+    let mut lasts: HashMap<RowKey, Lane> = HashMap::default();
     for (key, _, run) in &delta.cells {
         let old = log.row(key).and_then(|r| r.cells.first())?;
         let is_last = last_of(log, old.lane()).is_some_and(|(k, _)| k == key);

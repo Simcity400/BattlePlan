@@ -420,6 +420,309 @@ impl ClosedChunk {
         std::mem::size_of::<Self>() + recorded + storage + extras
     }
 
+    pub fn encode_bytes(&self, out: &mut Vec<u8>) -> Option<()> {
+        fn intern<'a>(text: &'a str, strings: &mut Vec<&'a str>, ids: &mut HashMap<&'a str, u32>) -> Option<u32> {
+            if let Some(&id) = ids.get(text) {
+                return Some(id);
+            }
+            let id = u32::try_from(strings.len()).ok()?;
+            strings.push(text);
+            ids.insert(text, id);
+            Some(id)
+        }
+        fn collect_held<'a>(held: &'a Held, strings: &mut Vec<&'a str>, ids: &mut HashMap<&'a str, u32>) -> Option<()> {
+            match held {
+                Held::Absent | Held::Value(_) => Some(()),
+                Held::Missing(s) | Held::AtLeast(_, s) => intern(s, strings, ids).map(|_| ()),
+                Held::Dark(Dark::Gap(s) | Dark::Blind(s)) => intern(s, strings, ids).map(|_| ()),
+            }
+        }
+        fn collect_dark<'a>(dark: &'a Option<Dark>, strings: &mut Vec<&'a str>, ids: &mut HashMap<&'a str, u32>) -> Option<()> {
+            match dark {
+                None => Some(()),
+                Some(Dark::Gap(s) | Dark::Blind(s)) => intern(s, strings, ids).map(|_| ()),
+            }
+        }
+        fn put_held(out: &mut Vec<u8>, held: &Held, ids: &HashMap<&str, u32>) {
+            match held {
+                Held::Absent => out.push(0),
+                Held::Value(v) => {
+                    out.push(1);
+                    out.extend_from_slice(&v.to_le_bytes());
+                }
+                Held::Missing(s) => {
+                    out.push(2);
+                    out.extend_from_slice(&ids[s.as_ref()].to_le_bytes());
+                }
+                Held::Dark(Dark::Gap(s)) => {
+                    out.push(3);
+                    out.extend_from_slice(&ids[s.as_ref()].to_le_bytes());
+                }
+                Held::Dark(Dark::Blind(s)) => {
+                    out.push(4);
+                    out.extend_from_slice(&ids[s.as_ref()].to_le_bytes());
+                }
+                Held::AtLeast(v, s) => {
+                    out.push(5);
+                    out.extend_from_slice(&v.to_le_bytes());
+                    out.extend_from_slice(&ids[s.as_ref()].to_le_bytes());
+                }
+            }
+        }
+        fn put_dark(out: &mut Vec<u8>, dark: &Option<Dark>, ids: &HashMap<&str, u32>) {
+            match dark {
+                None => out.push(0),
+                Some(Dark::Gap(s)) => {
+                    out.push(1);
+                    out.extend_from_slice(&ids[s.as_ref()].to_le_bytes());
+                }
+                Some(Dark::Blind(s)) => {
+                    out.push(2);
+                    out.extend_from_slice(&ids[s.as_ref()].to_le_bytes());
+                }
+            }
+        }
+        fn put_sum(out: &mut Vec<u8>, sum: &Sum) {
+            out.push(sum.flags);
+            out.extend_from_slice(&sum.first.to_le_bytes());
+            out.extend_from_slice(&sum.last.to_le_bytes());
+            out.extend_from_slice(&sum.min.to_le_bytes());
+            out.extend_from_slice(&sum.max.to_le_bytes());
+            out.extend_from_slice(&sum.partial_min.to_le_bytes());
+            out.extend_from_slice(&sum.partial_max.to_le_bytes());
+        }
+
+        let mut strings: Vec<&str> = Vec::new();
+        let mut ids: HashMap<&str, u32> = HashMap::new();
+        for (_, _, bucket) in self.recorded.iter() {
+            collect_held(&bucket.end, &mut strings, &mut ids)?;
+            if let Some(reason) = &bucket.reason {
+                intern(reason, &mut strings, &mut ids)?;
+            }
+            collect_dark(&bucket.dark, &mut strings, &mut ids)?;
+        }
+        for extra in self.extras.iter() {
+            collect_held(&extra.end_held, &mut strings, &mut ids)?;
+            if let Some(reason) = &extra.reason {
+                intern(reason, &mut strings, &mut ids)?;
+            }
+            collect_dark(&extra.dark, &mut strings, &mut ids)?;
+        }
+
+        out.push(self.len);
+        out.extend_from_slice(&u32::try_from(strings.len()).ok()?.to_le_bytes());
+        for text in &strings {
+            out.extend_from_slice(&u32::try_from(text.len()).ok()?.to_le_bytes());
+            out.extend_from_slice(text.as_bytes());
+        }
+        out.extend_from_slice(&u32::try_from(self.recorded.len()).ok()?.to_le_bytes());
+        for (start, end, bucket) in self.recorded.iter() {
+            out.push(*start);
+            out.push(*end);
+            put_sum(out, &bucket.sum);
+            put_held(out, &bucket.end, &ids);
+            match &bucket.reason {
+                None => out.push(0),
+                Some(reason) => {
+                    out.push(1);
+                    out.extend_from_slice(&ids[reason.as_ref()].to_le_bytes());
+                }
+            }
+            put_dark(out, &bucket.dark, &ids);
+        }
+        match &self.storage {
+            ChunkStorage::Inline(data) => {
+                out.push(0);
+                let keys_raw = data.encode_keys();
+                let body_raw = data.encode_body();
+                out.extend_from_slice(&u32::try_from(data.keys.len()).ok()?.to_le_bytes());
+                out.extend_from_slice(&u32::try_from(data.runs.len()).ok()?.to_le_bytes());
+                out.extend_from_slice(&u32::try_from(data.full_sums.len()).ok()?.to_le_bytes());
+                out.extend_from_slice(&u32::try_from(keys_raw.len()).ok()?.to_le_bytes());
+                out.extend_from_slice(&keys_raw);
+                out.extend_from_slice(&u32::try_from(body_raw.len()).ok()?.to_le_bytes());
+                out.extend_from_slice(&body_raw);
+            }
+            ChunkStorage::Compressed { key_count, run_count, full_count, keys_raw_len, body_raw_len, keys_zstd, body_zstd, .. } => {
+                out.push(1);
+                out.extend_from_slice(&key_count.to_le_bytes());
+                out.extend_from_slice(&run_count.to_le_bytes());
+                out.extend_from_slice(&full_count.to_le_bytes());
+                out.extend_from_slice(&keys_raw_len.to_le_bytes());
+                out.extend_from_slice(&body_raw_len.to_le_bytes());
+                out.extend_from_slice(&u32::try_from(keys_zstd.len()).ok()?.to_le_bytes());
+                out.extend_from_slice(keys_zstd);
+                out.extend_from_slice(&u32::try_from(body_zstd.len()).ok()?.to_le_bytes());
+                out.extend_from_slice(body_zstd);
+            }
+        }
+        out.extend_from_slice(&u32::try_from(self.extras.len()).ok()?.to_le_bytes());
+        for extra in self.extras.iter() {
+            out.extend_from_slice(&extra.key.to_le_bytes());
+            out.push(extra.start);
+            out.push(extra.end);
+            put_held(out, &extra.end_held, &ids);
+            match &extra.reason {
+                None => out.push(0),
+                Some(reason) => {
+                    out.push(1);
+                    out.extend_from_slice(&ids[reason.as_ref()].to_le_bytes());
+                }
+            }
+            put_dark(out, &extra.dark, &ids);
+        }
+        Some(())
+    }
+
+    pub fn decode_bytes(bytes: &[u8], pos: &mut usize) -> Option<Self> {
+        fn take<'a>(bytes: &'a [u8], pos: &mut usize, len: usize) -> Option<&'a [u8]> {
+            let end = pos.checked_add(len)?;
+            let slice = bytes.get(*pos..end)?;
+            *pos = end;
+            Some(slice)
+        }
+        fn take_u32(bytes: &[u8], pos: &mut usize) -> Option<u32> {
+            Some(u32::from_le_bytes(take(bytes, pos, 4)?.try_into().ok()?))
+        }
+        fn take_i64(bytes: &[u8], pos: &mut usize) -> Option<i64> {
+            Some(i64::from_le_bytes(take(bytes, pos, 8)?.try_into().ok()?))
+        }
+        fn take_held(bytes: &[u8], pos: &mut usize, strings: &[Arc<str>]) -> Option<Held> {
+            match take(bytes, pos, 1)?[0] {
+                0 => Some(Held::Absent),
+                1 => Some(Held::Value(take_i64(bytes, pos)?)),
+                2 => Some(Held::Missing(Arc::clone(strings.get(usize::try_from(take_u32(bytes, pos)?).ok()?)?))),
+                3 => Some(Held::Dark(Dark::Gap(Arc::clone(strings.get(usize::try_from(take_u32(bytes, pos)?).ok()?)?)))),
+                4 => Some(Held::Dark(Dark::Blind(Arc::clone(strings.get(usize::try_from(take_u32(bytes, pos)?).ok()?)?)))),
+                5 => {
+                    let v = take_i64(bytes, pos)?;
+                    let s = Arc::clone(strings.get(usize::try_from(take_u32(bytes, pos)?).ok()?)?);
+                    Some(Held::AtLeast(v, s))
+                }
+                _ => None,
+            }
+        }
+        fn take_dark(bytes: &[u8], pos: &mut usize, strings: &[Arc<str>]) -> Option<Option<Dark>> {
+            match take(bytes, pos, 1)?[0] {
+                0 => Some(None),
+                1 => Some(Some(Dark::Gap(Arc::clone(strings.get(usize::try_from(take_u32(bytes, pos)?).ok()?)?)))),
+                2 => Some(Some(Dark::Blind(Arc::clone(strings.get(usize::try_from(take_u32(bytes, pos)?).ok()?)?)))),
+                _ => None,
+            }
+        }
+        fn take_sum(bytes: &[u8], pos: &mut usize) -> Option<Sum> {
+            let flags = take(bytes, pos, 1)?[0];
+            Some(Sum {
+                first: take_i64(bytes, pos)?,
+                last: take_i64(bytes, pos)?,
+                min: take_i64(bytes, pos)?,
+                max: take_i64(bytes, pos)?,
+                partial_min: take_i64(bytes, pos)?,
+                partial_max: take_i64(bytes, pos)?,
+                flags,
+            })
+        }
+
+        let len = take(bytes, pos, 1)?[0];
+        let str_count = usize::try_from(take_u32(bytes, pos)?).ok()?;
+        let mut strings = Vec::with_capacity(str_count.min(bytes.len() / 4));
+        for _ in 0..str_count {
+            let slen = usize::try_from(take_u32(bytes, pos)?).ok()?;
+            let text = std::str::from_utf8(take(bytes, pos, slen)?).ok()?;
+            strings.push(Arc::from(text));
+        }
+        let rec_count = usize::try_from(take_u32(bytes, pos)?).ok()?;
+        let mut recorded = Vec::with_capacity(rec_count.min((bytes.len().saturating_sub(*pos)) / 50));
+        for _ in 0..rec_count {
+            let start = take(bytes, pos, 1)?[0];
+            let end = take(bytes, pos, 1)?[0];
+            let sum = take_sum(bytes, pos)?;
+            let end_held = take_held(bytes, pos, &strings)?;
+            let reason = match take(bytes, pos, 1)?[0] {
+                0 => None,
+                1 => Some(Arc::clone(strings.get(usize::try_from(take_u32(bytes, pos)?).ok()?)?)),
+                _ => return None,
+            };
+            let dark = take_dark(bytes, pos, &strings)?;
+            recorded.push((start, end, Bucket { sum, end: end_held, reason, dark }));
+        }
+        let storage = match take(bytes, pos, 1)?[0] {
+            0 => {
+                let key_count = usize::try_from(take_u32(bytes, pos)?).ok()?;
+                let run_count = usize::try_from(take_u32(bytes, pos)?).ok()?;
+                let full_count = usize::try_from(take_u32(bytes, pos)?).ok()?;
+                let keys_len = usize::try_from(take_u32(bytes, pos)?).ok()?;
+                let keys_raw = take(bytes, pos, keys_len)?;
+                let body_len = usize::try_from(take_u32(bytes, pos)?).ok()?;
+                let body_raw = take(bytes, pos, body_len)?;
+                let expected_body = (key_count + 1).checked_mul(4)?.checked_add(run_count.checked_mul(11)?)?.checked_add(full_count.checked_mul(49)?)?;
+                if keys_raw.len() != key_count.checked_mul(8)? || body_raw.len() != expected_body {
+                    return None;
+                }
+                let keys = ChunkData::decode_keys(keys_raw, key_count);
+                let data = ChunkData::decode_body(keys, body_raw, key_count, run_count, full_count);
+                ChunkStorage::Inline(Arc::new(data))
+            }
+            1 => {
+                let key_count = take_u32(bytes, pos)?;
+                let run_count = take_u32(bytes, pos)?;
+                let full_count = take_u32(bytes, pos)?;
+                let keys_raw_len = take_u32(bytes, pos)?;
+                let body_raw_len = take_u32(bytes, pos)?;
+                let kc = usize::try_from(key_count).ok()?;
+                let rc = usize::try_from(run_count).ok()?;
+                let fc = usize::try_from(full_count).ok()?;
+                let expected_keys = kc.checked_mul(8)?;
+                let expected_body = kc
+                    .checked_add(1)?
+                    .checked_mul(4)?
+                    .checked_add(rc.checked_mul(11)?)?
+                    .checked_add(fc.checked_mul(49)?)?;
+                if usize::try_from(keys_raw_len).ok()? != expected_keys
+                    || usize::try_from(body_raw_len).ok()? != expected_body
+                {
+                    return None;
+                }
+                let kz_len = usize::try_from(take_u32(bytes, pos)?).ok()?;
+                let keys_zstd = take(bytes, pos, kz_len)?.to_vec().into_boxed_slice();
+                let bz_len = usize::try_from(take_u32(bytes, pos)?).ok()?;
+                let body_zstd = take(bytes, pos, bz_len)?.to_vec().into_boxed_slice();
+                ChunkStorage::Compressed {
+                    id: NEXT_CHUNK_ID.fetch_add(1, Ordering::Relaxed),
+                    key_count,
+                    run_count,
+                    full_count,
+                    keys_raw_len,
+                    body_raw_len,
+                    keys_zstd,
+                    body_zstd,
+                }
+            }
+            _ => return None,
+        };
+        let extra_count = usize::try_from(take_u32(bytes, pos)?).ok()?;
+        let mut extras = Vec::with_capacity(extra_count.min((bytes.len().saturating_sub(*pos)) / 12));
+        for _ in 0..extra_count {
+            let key = u64::from_le_bytes(take(bytes, pos, 8)?.try_into().ok()?);
+            let start = take(bytes, pos, 1)?[0];
+            let end = take(bytes, pos, 1)?[0];
+            let end_held = take_held(bytes, pos, &strings)?;
+            let reason = match take(bytes, pos, 1)?[0] {
+                0 => None,
+                1 => Some(Arc::clone(strings.get(usize::try_from(take_u32(bytes, pos)?).ok()?)?)),
+                _ => return None,
+            };
+            let dark = take_dark(bytes, pos, &strings)?;
+            extras.push(ExtraRun { key, start, end, end_held, reason, dark });
+        }
+        Some(Self {
+            len,
+            recorded: recorded.into_boxed_slice(),
+            storage,
+            extras: extras.into_boxed_slice(),
+        })
+    }
+
     fn data(&self) -> Arc<ChunkData> {
         match &self.storage {
             ChunkStorage::Inline(data) => Arc::clone(data),
@@ -433,12 +736,40 @@ impl ClosedChunk {
                         return Arc::clone(&cache.entries[pos].3);
                     }
                 }
-                let keys_raw = decompress_bytes(keys_zstd, *keys_raw_len as usize).unwrap_or_default();
-                let keys = ChunkData::decode_keys(&keys_raw, *key_count as usize);
-                drop(keys_raw);
-                let body_raw = decompress_bytes(body_zstd, *body_raw_len as usize).unwrap_or_default();
-                let decoded = Arc::new(ChunkData::decode_body(keys, &body_raw, *key_count as usize, *run_count as usize, *full_count as usize));
-                drop(body_raw);
+                let kc = *key_count as usize;
+                let rc = *run_count as usize;
+                let fc = *full_count as usize;
+                let expected_keys = kc.checked_mul(8);
+                let expected_body = kc
+                    .checked_add(1)
+                    .and_then(|n| n.checked_mul(4))
+                    .and_then(|a| rc.checked_mul(11).and_then(|b| a.checked_add(b)))
+                    .and_then(|a| fc.checked_mul(49).and_then(|b| a.checked_add(b)));
+                let decoded = match (expected_keys, expected_body) {
+                    (Some(ek), Some(eb)) if ek == *keys_raw_len as usize && eb == *body_raw_len as usize => {
+                        match (decompress_bytes(keys_zstd, ek), decompress_bytes(body_zstd, eb)) {
+                            (Some(keys_raw), Some(body_raw)) if keys_raw.len() == ek && body_raw.len() == eb => {
+                                let keys = ChunkData::decode_keys(&keys_raw, kc);
+                                drop(keys_raw);
+                                let data = ChunkData::decode_body(keys, &body_raw, kc, rc, fc);
+                                drop(body_raw);
+                                Arc::new(data)
+                            }
+                            _ => Arc::new(ChunkData {
+                                keys: Box::new([]),
+                                offsets: Box::new([0]),
+                                runs: Box::new([]),
+                                full_sums: Box::new([]),
+                            }),
+                        }
+                    }
+                    _ => Arc::new(ChunkData {
+                        keys: Box::new([]),
+                        offsets: Box::new([0]),
+                        runs: Box::new([]),
+                        full_sums: Box::new([]),
+                    }),
+                };
                 let bytes = decoded.bytes();
                 let mut cache = DECOMPRESSED_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(pos) = cache.entries.iter().position(|(cid, ..)| *cid == *id) {

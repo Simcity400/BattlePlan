@@ -1,6 +1,8 @@
 use foldhash::fast::FixedState;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
+
+use crate::hash::{HashSet, HashSetExt};
 
 type KeyIndex = HashMap<RowKey, usize, FixedState>;
 
@@ -43,7 +45,7 @@ impl<C> Clone for RowCells<C> {
 
 impl<C> Default for RowCells<C> {
     fn default() -> Self {
-        Self(Arc::from([]))
+        Self(Arc::default())
     }
 }
 
@@ -120,12 +122,19 @@ impl<C> Row<C> {
 pub struct Table<C = Cell> {
     columns: Arc<[Column]>,
     rows: Vec<Row<C>>,
-    index: OnceLock<KeyIndex>,
+    index: OnceLock<Arc<KeyIndex>>,
+}
+
+fn own(index: &mut OnceLock<Arc<KeyIndex>>) -> Option<&mut KeyIndex> {
+    if index.get().is_some_and(|held| Arc::strong_count(held) > 1) {
+        *index = OnceLock::new();
+    }
+    index.get_mut().and_then(Arc::get_mut)
 }
 
 impl<C: Clone> Clone for Table<C> {
     fn clone(&self) -> Self {
-        Self { columns: Arc::clone(&self.columns), rows: self.rows.clone(), index: OnceLock::new() }
+        Self { columns: Arc::clone(&self.columns), rows: self.rows.clone(), index: self.index.clone() }
     }
 }
 
@@ -137,7 +146,7 @@ impl Table {
 
 impl<C> Default for Table<C> {
     fn default() -> Self {
-        Self { columns: Arc::from([]), rows: Vec::new(), index: OnceLock::new() }
+        Self { columns: Arc::default(), rows: Vec::new(), index: OnceLock::new() }
     }
 }
 
@@ -171,8 +180,9 @@ impl<C> Table<C> {
     }
 
     fn key_index(&self) -> &KeyIndex {
-        self.index.get_or_init(|| Self::build_index(&self.rows))
+        self.index.get_or_init(|| Arc::new(Self::build_index(&self.rows)))
     }
+
 
     pub fn columns(&self) -> &[Column] {
         &self.columns
@@ -211,10 +221,10 @@ impl<C> Table<C> {
         if cells.len() != self.columns.len() {
             return Err(TableError::Width);
         }
-        if self.index.get().is_none() {
-            let _ = self.index.set(Self::build_index(&self.rows));
+        if own(&mut self.index).is_none() {
+            self.index = OnceLock::from(Arc::new(Self::build_index(&self.rows)));
         }
-        let index = self.index.get_mut().expect("index initialized");
+        let index = own(&mut self.index).expect("index initialized");
         if index.contains_key(&key) {
             return Err(TableError::DuplicateKey);
         }
@@ -245,10 +255,8 @@ impl<C> Table<C> {
     }
 
     fn reindex(&mut self) {
-        if let Some(index) = self.index.get_mut() {
-            index.clear();
-            index.reserve(self.rows.len());
-            index.extend(self.rows.iter().enumerate().map(|(i, r)| (r.key.clone(), i)));
+        if own(&mut self.index).is_some() {
+            self.index = OnceLock::from(Arc::new(Self::build_index(&self.rows)));
         }
     }
 }
@@ -353,7 +361,7 @@ impl<C: Clone> Table<C> {
         let first_changed = removed.first().copied().unwrap_or(usize::MAX).min(inserted.first().map_or(usize::MAX, |&(pos, _)| pos));
         let edits = removed.len() + inserted.len();
         if edits.saturating_mul(edits) <= self.rows.len() {
-            if let Some(index) = self.index.get_mut() {
+            if let Some(index) = own(&mut self.index) {
                 for &at in removed {
                     if let Some(row) = self.rows.get(at) {
                         index.remove(&row.key);
@@ -369,7 +377,7 @@ impl<C: Clone> Table<C> {
                 let pos = pos.min(self.rows.len());
                 self.rows.insert(pos, row);
             }
-            if let Some(index) = self.index.get_mut() {
+            if let Some(index) = own(&mut self.index) {
                 let from = first_changed.min(self.rows.len());
                 for (i, row) in self.rows.iter().enumerate().skip(from) {
                     index.insert(row.key.clone(), i);
@@ -378,7 +386,7 @@ impl<C: Clone> Table<C> {
             return;
         }
         if first_changed > 0 && first_changed <= self.rows.len() {
-            if let Some(index) = self.index.get_mut() {
+            if let Some(index) = own(&mut self.index) {
                 for &at in removed {
                     if let Some(row) = self.rows.get(at) {
                         index.remove(&row.key);
@@ -404,7 +412,7 @@ impl<C: Clone> Table<C> {
                 next.push(added);
             }
             self.rows = next;
-            if let Some(index) = self.index.get_mut() {
+            if let Some(index) = own(&mut self.index) {
                 for (i, row) in self.rows.iter().enumerate().skip(first_changed) {
                     index.insert(row.key.clone(), i);
                 }

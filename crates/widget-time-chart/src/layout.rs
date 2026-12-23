@@ -866,7 +866,7 @@ fn since(model: &TimeChartModel) -> Option<String> {
     (from > 0 && from < model.covered()).then(|| widget_core::date::game_date(model.hour_of(from)).map(|d| format!("{} {SINCE} {}", name_of(model.name(held)).drawn, widget_core::date::format_date(d))))?
 }
 
-fn followed(model: &TimeChartModel, key: &RowKey) -> bool {
+pub(crate) fn followed(model: &TimeChartModel, key: &RowKey) -> bool {
     let Some(selected) = &model.spec().followed else { return false };
     if selected == key {
         return true;
@@ -1162,7 +1162,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 prior_years.clone_from(&m.cols);
             }
             let monthly = m.months.unwrap_or(m.cols);
-            month_before = Some(months::Before { slots: if same { m.slots } else { Vec::new() }, labels: m.labels, stamps, so_far: m.so_far, totals: m.totals });
+            month_before = Some(months::Before { slots: if same { m.slots } else { Vec::new() }, labels: m.labels, stamps, totals: m.totals });
             reuse.then_some((monthly, hour))
         });
         let monthly = months::columns(model, shown, &month_colours, kept);

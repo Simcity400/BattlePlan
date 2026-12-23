@@ -15,9 +15,9 @@ pub const PITCH: &str = "Record your campaigns and replay every hour of the war.
 #[cfg(not(windows))]
 pub const PITCH: &str = "Replay your campaigns and follow the war hour by hour.";
 pub const DROP_HINT: &str = "Or drop a .battleplan file here.";
-pub const FIND_GAME: &str = "Find Game…";
-pub const BROWSE: &str = "Browse…";
-pub const CHANGE: &str = "Change…";
+pub const FIND_GAME: &str = "Find Game";
+pub const BROWSE: &str = "Browse";
+pub const CHANGE: &str = "Change";
 pub const GET_STARTED: &str = "Get Started";
 const GAME_MISSING: &str = "Choose a folder to see the map and game artwork.";
 const USER_MISSING: &str = "Choose a folder to load your mods.";

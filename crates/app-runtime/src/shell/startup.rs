@@ -289,7 +289,11 @@ pub(super) fn assemble(
     }
     let reduced = look.reduced;
     let map_wake = Arc::clone(&wake);
-    let mut map = crate::map::MapView::new(Arc::new(move |_: Duration| map_wake()));
+    let mut map = crate::map::MapView::new(Arc::new(move |delay: Duration| {
+        if delay.is_zero() {
+            map_wake();
+        }
+    }));
     map.restyle(&styled.logical, &styled.logical_styles, reduced);
     let mut chrome = dashboard_base::stamps::span("startup: chrome", || crate::chrome::new_chrome(gpu.device(), gpu.format, &styled.logical, &styled.logical_styles, reduced));
     let (tokens, styles, mode) = (styled.tokens, styled.styles, look.mode);
@@ -427,7 +431,7 @@ pub(super) fn assemble(
         export_preview_worker: None,
         export_preview_gen: 0,
         export_preview_render_ms: None,
-        paused_analytics_for_export: false,
+        paused_analytics: false,
         backdrop_pixels: Vec::new(),
         main_rect: None,
         map_still: None,
@@ -482,6 +486,8 @@ pub(super) fn assemble(
         groups: BTreeMap::new(),
         groups_asked: std::collections::BTreeSet::new(),
         choice_rows: BTreeMap::new(),
+        export_rows: BTreeMap::new(),
+        export_facts: Vec::new(),
         replace_on_open: None,
         scratch: None,
         watch_failed: None,
@@ -523,6 +529,7 @@ pub(super) fn assemble(
         full_screen: None,
         agent: None,
         agent_stop: false,
+        agent_file: None,
         agent_refresh: BTreeMap::new(),
         overlaying: None,
         popout_central: egui::Rect::ZERO,

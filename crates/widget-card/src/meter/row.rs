@@ -99,7 +99,7 @@ impl Widths {
         let mut named = facts.clone().filter(|f| f.pair.or(f.name).is_some()).peekable();
         let flags = named.peek().is_some() && named.all(|f| flagged_name(f).is_some());
         let st = &cx.styles.meter;
-        let least = |names: Vec<String>| cx.least_widths(&names.iter().map(String::as_str).collect::<Vec<_>>(), st.name_font).into_iter().fold(0.0f32, f32::max);
+        let least = |names: Vec<String>| cx.least_widest(&names, st.name_font);
         let flagged: Vec<String> = facts.clone().filter_map(|f| flagged_name(f).map(|n| text_of(n, "Name").drawn)).collect();
         let owners: Vec<String> = facts.clone().filter(|f| f.pair.is_some() && f.picture.is_some_and(Art::is_flag)).filter_map(|f| f.name.map(|n| text_of(n, "Name").drawn)).collect();
         let owner = owners.iter().map(|n| cx.text.width(n, &cx.ty(st.name_font))).fold(0.0f32, f32::max);

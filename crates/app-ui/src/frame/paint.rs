@@ -2,14 +2,14 @@ use std::sync::Arc;
 
 use scene_controls::Kind as Button;
 use scene_controls::paint::{Live, button_face};
-use scene_marks::{ArtSize, Build, ClipId, Color, Hatch, Key, Point, Rect, RectStyle, Shadow, ShapedText, SlotId, Transform};
+use scene_marks::{ArtSize, Build, ClipId, Color, Key, Point, Rect, RectStyle, Shadow, ShapedText, SlotId, Transform};
 use scene_style::{ChromeStyle, ColourRole, GlassSurface, GlassTier, ShadowLayer, TypeRole};
 use widget_core::Ctx;
-use widget_core::date::Part;
 use widget_core::out::Out;
 
 use super::layout::{Hover, Ink, Kind, Laid, Placed, Zone};
-use super::line::{self, Scale, View};
+use super::line::{self, View};
+use super::track::{Line, LineLook, LinePaint};
 use super::{Ctl, Look, Model, Timeline, half, mid};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -139,6 +139,16 @@ impl Painter<'_> {
     fn line_dim(&self) -> f32 {
         let dim = self.model.timeline.as_ref().map_or(0.0, |timeline| timeline.dim);
         1.0 - (1.0 - self.c.line_edit_opacity) * dim
+    }
+
+    fn line_paint(&self) -> LinePaint<'_> {
+        LinePaint { cx: self.cx, c: self.c, s: self.s, dim: self.line_dim(), opacity: 1.0, clip: ClipId::WIDGET }
+    }
+
+    fn line(&self, timeline: &Timeline) -> Line {
+        let lit = |ctl: Option<Ctl>| ctl == Some(Ctl::Date);
+        let look = LineLook { hover: self.look.line_hover, scrubbing: self.look.scrubbing, hovered: lit(self.look.hovered), pressed: lit(self.look.pressed), ring: lit(self.look.focused) || self.look.focused == Some(Ctl::Timeline), trimming: None };
+        Line { timeline: timeline.clone(), view: self.view.unwrap_or_else(|| View::whole(timeline.extent)), look }
     }
 
     fn dimmed_with_line(&self, at: usize) -> bool {
@@ -507,7 +517,7 @@ impl Painter<'_> {
                     self.divider(&mut out.b, Key::of("main-rule"), rule);
                 }
                 if let (Some(timeline), Some(rect)) = (&self.model.timeline, self.laid.line) {
-                    self.track(&mut out, timeline, rect);
+                    self.line_paint().track(&mut out, &self.line(timeline), rect);
                 } else if let Some(rect) = self.laid.line {
                     let c = self.c;
                     let y = rect.y0 + c.line_base_y;
@@ -520,7 +530,7 @@ impl Painter<'_> {
             }
             Plane::BarGlass => {
                 if let (Some(timeline), Some(rect)) = (&self.model.timeline, self.laid.line) {
-                    self.knob(&mut out, timeline, rect);
+                    self.line_paint().knob(&mut out, &self.line(timeline), rect);
                 }
             }
             _ => {}
@@ -558,246 +568,6 @@ impl Painter<'_> {
         };
         let line = Rect::new(rect.x1 - stroke, rect.y0, rect.x1, rect.y1);
         out.b.rect(Key::of("rail"), self.r(line), &RectStyle::fill(self.colour(self.c.shell_focus_tint)));
-    }
-
-    fn track(&self, out: &mut Out<()>, timeline: &Timeline, tl: Rect) {
-        let c = self.c;
-        let view = self.view.unwrap_or_else(|| View::whole(timeline.extent));
-        let geometry = Geometry::of(c, tl, view, timeline.drawn);
-        let lr = |x0: f32, y0: f32, x1: f32, y1: f32| self.r(Rect::new(tl.x0 + x0, tl.y0 + y0, tl.x0 + x1, tl.y0 + y1));
-        let snap = |x: f32| (x * self.s).round() / self.s;
-        let base = c.line_base_y;
-        let (left, right, px) = (geometry.left, geometry.right, geometry.playhead);
-        let scale = geometry.scale;
-        let dim = self.line_dim();
-        let (quiet, faint, track) = (faded(self.ink(Ink::Quiet), dim), faded(self.ink(Ink::Faint), dim), faded(self.colour(c.shell_track), dim));
-        let load = faded(self.colour(c.line_load_dot_ink), dim);
-        let thin = half(c.line_track_height);
-        let mut spans: Vec<(f32, f32)> = Vec::new();
-        let mut from = left;
-        let mut gaps: Vec<(f32, f32)> = timeline.gaps.iter().map(|&(a, z)| (scale.x(a), scale.x(z))).filter(|&(a, z)| z >= left && a <= right).collect();
-        gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for &(g0, g1) in &gaps {
-            spans.push((from, g0 - c.line_gap_clear));
-            from = g1 + c.line_gap_clear;
-        }
-        spans.push((from, right));
-        let played = faded(self.colour(c.shell_accent_tint), c.line_played_opacity * dim);
-        for (k, &(a, z)) in spans.iter().enumerate() {
-            for (layer, (end, colour)) in [(z, track), (z.min(px), played)].into_iter().enumerate() {
-                let (x0, x1) = (a.max(left), end.min(right));
-                if x1 - x0 > 0.0 {
-                    out.b.rect(Key::of(("bar", k, layer)), lr(x0, base - thin, x1, base + thin), &RectStyle::fill(colour).radius(thin * self.s));
-                }
-            }
-        }
-        let gap_half = half(c.line_gap_height);
-        for (k, &(g0, g1)) in gaps.iter().enumerate() {
-            let (h0, h1) = (g0.max(left), g1.min(right).max(g0.max(left) + c.line_mark_width));
-            out.b.hatch(
-                Key::of(("gap", k)),
-                lr(h0, base - gap_half, h1, base + gap_half),
-                &Hatch { pitch: c.line_hatch_pitch * self.s, width: c.line_hatch_stroke * self.s, radius: c.line_hatch_radius * self.s, line: self.colour(c.shell_hatch), ground: Color::TRANSPARENT },
-            );
-        }
-        let dot = half(c.line_load_dot_size);
-        for (k, (at, _)) in timeline.loads.iter().enumerate() {
-            let x = snap(scale.x(*at));
-            if x < left || x > right {
-                continue;
-            }
-            let y = base - c.line_load_dot_rise;
-            out.b.rect(Key::of(("load", k)), lr(x - dot, y - dot, x + dot, y + dot), &RectStyle::fill(load).radius(dot * self.s));
-        }
-        let ticks = out.b.clip(lr(left - 1.0, 0.0, right + 1.0, c.line_height - c.line_strip_inset - c.line_strip_height));
-        out.b.set_clip(ticks);
-        let axis = &self.cx.styles.date_axis;
-        let ladder = widget_core::date_axis::ladder(axis);
-        let level = scale.label_step(&ladder, axis.tick_gap, |text| self.shape(text, c.line_tick_font, None).width / self.s);
-        let month = line::Step::new(line::Unit::Month, 1);
-        let (level, parent) = match level.parent(&ladder) {
-            Some(parent) => (level, Some(parent)),
-            None if level.unit == line::Unit::Day => {
-                let wide = self.shape(&line::major(level, view.from), c.line_tick_major_font, None).width / self.s;
-                if month.hours() * f64::from(scale.width) / view.span() >= f64::from(wide + axis.tick_gap) { (level, Some(month)) } else { (month, month.parent(&ladder)) }
-            }
-            None => (level, None),
-        };
-        let minor = scale.minor_step(level, &ladder, axis.min_mark_spacing);
-        let margin = view.span() * f64::from(c.line_edge_ratio);
-        let (from, to) = (view.from - margin, view.to + margin);
-        let majors = parent.map_or_else(Vec::new, |p| line::boundaries(p, from, to));
-        let labels = line::boundaries(level, from, to);
-        let minors = minor.map_or_else(Vec::new, |m| line::boundaries(m, from, to));
-        let key = |h: f64| h.round() as i64;
-        let major_set: std::collections::HashSet<i64> = majors.iter().map(|&h| key(h)).collect();
-        let label_set: std::collections::HashSet<i64> = labels.iter().map(|&h| key(h)).collect();
-        let in_gap = |h: f64| timeline.gaps.iter().any(|&(a, z)| h > a && h < z);
-        let mut n = 0usize;
-        let mut tick = |b: &mut scene_marks::SceneBuilder, h: f64, length: f32, (on, off): (f32, f32), width: f32| {
-            let x = scale.x(h);
-            let played = x <= px;
-            let alpha = if played { on } else { off } * if in_gap(h) { c.line_gap_tick_opacity } else { 1.0 };
-            let colour = if played { quiet } else { faint };
-            let x0 = snap(x) - half(width);
-            b.rect(Key::of(("tick", n)), lr(x0, base - c.line_tick_inset - length, x0 + width, base - c.line_tick_inset), &RectStyle::fill(faded(colour, alpha)));
-            n += 1;
-        };
-        for &h in &minors {
-            if !label_set.contains(&key(h)) && !major_set.contains(&key(h)) {
-                tick(&mut out.b, h, c.line_minor_tick, (c.line_minor_played_opacity, c.line_minor_opacity), c.line_tick_width);
-            }
-        }
-        for &h in &labels {
-            if !major_set.contains(&key(h)) {
-                tick(&mut out.b, h, c.line_mid_tick, (c.line_mid_played_opacity, c.line_mid_opacity), c.line_tick_width);
-            }
-        }
-        for &h in &majors {
-            tick(&mut out.b, h, c.line_major_tick, (c.line_major_played_opacity, c.line_major_opacity), c.line_major_tick_width);
-        }
-        let mut taken: Vec<(f32, f32)> = Vec::new();
-        let mut put = |b: &mut scene_marks::SceneBuilder, text: String, x: f32, major: bool, anchor_left: bool| {
-            let role = if major { c.line_tick_major_font } else { c.line_tick_font };
-            let shaped = self.shape(&text, role, None);
-            let w = shaped.width / self.s;
-            let a = (if anchor_left { x } else { x - half(w) }).clamp(left, (right - w).max(left));
-            if !taken.iter().all(|&(c0, d0)| a + w < c0 - c.line_label_spacing || a > d0 + c.line_label_spacing) {
-                return;
-            }
-            taken.push((a, a + w));
-            let colour = if major && x <= px { quiet } else { faint };
-            let o = (tl.x0 + a, tl.y0 + c.line_label_y);
-            b.text(Key::of(("label", taken.len())), Point::new((o.0 * self.s).round(), (o.1 * self.s).round()), &shaped, colour);
-        };
-        for &h in &majors {
-            put(&mut out.b, line::major(level, h), scale.x(h), true, false);
-        }
-        if let Some(p) = parent {
-            let before = line::boundaries(p, (view.from - p.hours() * f64::from(c.line_label_reach_ratio)).max(timeline.extent.first), view.from);
-            let before = if before.is_empty() { vec![timeline.extent.first] } else { before };
-            if let Some(&h) = before.last()
-                && scale.x(h) < left + c.line_gap_clear
-            {
-                put(&mut out.b, line::major(level, h), left, true, true);
-            }
-        }
-        for &h in &labels {
-            if !major_set.contains(&key(h)) {
-                put(&mut out.b, line::label(level, h), scale.x(h), false, false);
-            }
-        }
-        out.b.set_clip(ClipId::WIDGET);
-        let zoomed = ((1.0 - view.span() / timeline.extent.span()) * f64::from(c.line_strip_fade_ratio)).clamp(0.0, 1.0) as f32;
-        if c.show_timeline_strip && zoomed > f32::EPSILON {
-            let y = c.line_height - c.line_strip_inset;
-            let whole = Scale { left, width: right - left, view: View::whole(timeline.extent) };
-            out.b.rect(Key::of("strip"), lr(left, y, right, y + c.line_strip_height), &RectStyle::fill(faded(track, zoomed)).radius(c.line_strip_radius * self.s));
-            let (a, z) = (whole.x(view.from), whole.x(view.to).max(whole.x(view.from) + c.line_strip_min_width));
-            let reach = half(c.line_head_reach);
-            out.b.rect(Key::of("strip-view"), lr(a, y - reach, z, y + c.line_strip_height + reach), &RectStyle::fill(faded(faint, zoomed)).radius((half(c.line_strip_height) + reach) * self.s));
-            let x = whole.x(timeline.drawn);
-            out.b.rect(Key::of("strip-head"), lr(x - half(c.line_head_width), y - c.line_head_reach, x + half(c.line_head_width), y + c.line_strip_height + c.line_head_reach), &RectStyle::fill(faded(self.colour(c.shell_accent_tint), zoomed)));
-        }
-    }
-
-    fn knob(&self, out: &mut Out<()>, timeline: &Timeline, tl: Rect) {
-        let c = self.c;
-        let view = self.view.unwrap_or_else(|| View::whole(timeline.extent));
-        let geometry = Geometry::of(c, tl, view, timeline.drawn);
-        let rect = geometry.knob_rect(c, tl);
-        let dim = self.line_dim();
-        let live = Live { hovered: self.look.hovered == Some(Ctl::Date), pressed: self.look.pressed == Some(Ctl::Date), ..Live::default() };
-        if geometry.on {
-            let x = tl.x0 + geometry.playhead;
-            let stem = Rect::new(x - half(c.line_head_width), rect.y1, x + half(c.line_head_width), tl.y0 + c.line_base_y + half(c.line_track_height) + c.line_head_reach);
-            out.b.rect(Key::of("knob-stem"), self.r(stem), &RectStyle::fill(faded(self.colour(c.shell_accent_tint), dim)));
-        }
-        button_face(&mut out.b, &self.kit(), Key::of("knob"), self.r(rect), c.line_knob_radius * self.s, Button::Primary, live);
-        if self.look.focused == Some(Ctl::Timeline) || self.look.focused == Some(Ctl::Date) {
-            chrome_controls::scene::ring(&mut out.b, &self.kit(), Key::of("knob"), self.r(rect), c.line_knob_radius * self.s, false);
-        }
-        if dim < 1.0 {
-            let r = self.r(rect);
-            out.b.rect(Key::of("knob-dim"), r, &RectStyle::fill(faded(self.colour(ColourRole::GlassChromeFlat), 1.0 - dim)).radius(c.line_knob_radius * self.s));
-        }
-        let ink = faded(self.ink(Ink::Tint), dim);
-        let hour = timeline.position.floor() as i32;
-        let font = |part: Part| if part == Part::Year { c.line_year_font } else { c.line_day_font };
-        let space = self.shape("0 0", c.line_day_font, None).width - self.shape("00", c.line_day_font, None).width;
-        let Some(slots) = widget_core::date::date_slots(hour, true, false, space, |part, text| self.shape(text, font(part), None).width) else { return };
-        let r = self.r(rect);
-        let gap = c.line_date_gap * self.s - space;
-        let total = slots.width + gap;
-        let sliding = geometry.knob == geometry.playhead && (timeline.playing || timeline.drawn != timeline.position);
-        let centre = if sliding { r.centre().x } else { r.centre().x.round() };
-        for placed in &slots.parts {
-            let t = self.shape(&placed.text, font(placed.part), None);
-            let (at, ink) = if placed.part == Part::Year { (placed.x + gap, faded(ink, c.line_year_opacity)) } else { (placed.x, ink) };
-            let baseline = (mid(r.y0, r.y1) + half(t.ascent - t.descent)).round();
-            let key = Key::of(("knob-date", placed.part as u8));
-            let origin = Point::new(centre + (at - half(total)).round(), baseline);
-            if sliding {
-                out.b.sliding_text(key, origin, &t, ink);
-            } else {
-                out.b.text(key, origin, &t, ink);
-            }
-        }
-        if let Some(hx) = self.look.line_hover.filter(|_| !self.look.scrubbing) {
-            let tip_x = hx.clamp(geometry.left, geometry.right);
-            let gx = ((tl.x0 + tip_x) * self.s).round() / self.s;
-            let ghost = Rect::new(gx - half(c.line_ghost_width), tl.y0 + c.line_base_y - c.line_major_tick - c.line_tick_inset, gx + half(c.line_ghost_width), tl.y0 + c.line_base_y + c.line_major_tick);
-            out.b.rect(Key::of("ghost"), self.r(ghost), &RectStyle::fill(faded(self.ink(Ink::Faint), dim)));
-            let h = geometry.scale.hour(tip_x);
-            let text = if timeline.gaps.iter().any(|&(a, z)| h > a && h < z) {
-                crate::missing::RECORDING_GAP.to_owned()
-            } else {
-                widget_core::date::format_date_time(h.floor() as i32)
-            };
-            let shaped = self.shape(&text, c.line_tick_major_font, None);
-            let w = shaped.width / self.s + c.line_tip_pad_x + c.line_tip_pad_x;
-            let x0 = (tl.x0 + tip_x - half(w)).clamp(tl.x0, tl.x1 - w);
-            let (before, after) = (rect.x0 - c.line_tip_gap - w, rect.x1 + c.line_tip_gap);
-            let x0 = if x0 > before && x0 < after {
-                let ahead = tl.x0 + tip_x >= mid(rect.x0, rect.x1);
-                if (ahead && after + w <= tl.x1) || before < tl.x0 { after } else { before }
-            } else {
-                x0
-            };
-            let tip = Rect::new(x0, rect.y0, x0 + w, rect.y1);
-            button_face(&mut out.b, &self.kit(), Key::of("tip"), self.r(tip), c.line_knob_radius * self.s, Button::Secondary, Live::default());
-            let t = self.r(tip);
-            let baseline = (mid(t.y0, t.y1) + half(shaped.ascent - shaped.descent)).round();
-            out.b.text(Key::of("tip-text"), Point::new((t.x0 + c.line_tip_pad_x * self.s).round(), baseline), &shaped, self.ink(Ink::Text));
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Geometry {
-    pub left: f32,
-    pub right: f32,
-    pub playhead: f32,
-    pub knob: f32,
-    pub on: bool,
-    pub scale: Scale,
-}
-
-impl Geometry {
-    pub fn of(c: &ChromeStyle, tl: Rect, view: View, position: f64) -> Geometry {
-        let w = tl.width();
-        let (left, right) = (c.line_pad, (w - c.line_pad).max(c.line_pad));
-        let scale = Scale { left, width: right - left, view };
-        let playhead = scale.x(position);
-        let on = playhead >= left - half(1.0) && playhead <= right + half(1.0);
-        let reach = half(c.line_knob_width) + c.line_knob_inset;
-        let knob = playhead.clamp(reach, (w - reach).max(reach));
-        Geometry { left, right, playhead, knob, on, scale }
-    }
-
-    pub fn knob_rect(&self, c: &ChromeStyle, tl: Rect) -> Rect {
-        let kx = tl.x0 + self.knob;
-        Rect::new(kx - half(c.line_knob_width), tl.y0 + c.line_knob_top, kx + half(c.line_knob_width), tl.y0 + c.line_knob_top + c.line_knob_height)
     }
 
 }

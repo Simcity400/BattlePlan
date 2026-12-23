@@ -212,6 +212,8 @@ pub struct Counting {
     told_last_ctx: Option<Option<Vec<u8>>>,
     tally_ready: bool,
     tally_dirty: bool,
+    moved: BTreeSet<(u32, u32)>,
+    touched: Option<Vec<(u32, u32)>>,
     cached_tally: Tally,
     holding_ver: u64,
     repair_rates_ready: bool,
@@ -337,6 +339,8 @@ impl Counting {
             told_last_ctx: None,
             tally_ready: false,
             tally_dirty: true,
+            moved: BTreeSet::new(),
+            touched: None,
             cached_tally: BTreeMap::new(),
             holding_ver: u64::MAX,
             repair_rates_ready: false,
@@ -621,6 +625,7 @@ impl Counting {
             self.remove_contrib(key, id, part, old);
         }
         let (id, part, next) = self.contrib_of(key, definitions);
+        self.moved.insert((id, part));
         if next != Contrib::Ignored {
             self.add_contrib(key, id, part, next.clone());
             self.contribs.insert(key, (id, part, next));
@@ -652,32 +657,30 @@ impl Counting {
         self.tally_ready = true;
     }
 
-    fn build_tally(&self) -> Tally {
+    fn tally(&self, counted: impl Iterator<Item = (u32, u32)>, unresolved: impl Iterator<Item = (u32, u32)>, repaired: impl Iterator<Item = u32>) -> Tally {
+        let places = |id| self.holding.slots_of_id(id).filter(|&slot| self.holding.held(slot));
         let mut accs: BTreeMap<(u32, u32), Acc> = BTreeMap::new();
-        for &(id, part) in self.id_counts.keys() {
+        for (id, part) in counted {
             let sum = self.id_sums.get(&(id, part)).copied().unwrap_or(0);
-            let err = self.id_errs.get(&(id, part)).and_then(|m| m.values().next()).cloned();
-            for slot in self.holding.slots_of_id(id).filter(|&slot| self.holding.held(slot)) {
+            let err = self.id_errs.get(&(id, part)).and_then(|errs| errs.values().next());
+            for slot in places(id) {
                 let acc = accs.entry((slot, part)).or_default();
                 acc.sum += sum;
-                if let Some(why) = &err {
+                if let Some(why) = err {
                     acc.why.get_or_insert_with(|| Arc::clone(why));
                 }
             }
         }
-        for &(id, part) in self.id_unres.keys() {
-            for slot in self.holding.slots_of_id(id).filter(|&slot| self.holding.held(slot)) {
+        for (id, part) in unresolved {
+            for slot in places(id) {
                 accs.entry((slot, part)).or_default().add(Err(Arc::from(UNRESOLVED)));
             }
         }
         if self.scope == Scope::Dockyards {
-            for (&id, sum) in self.repairs.iter() {
-                for slot in self.holding.slots_of_id(id).filter(|&slot| self.holding.held(slot)) {
-                    let amount = match (&self.repairs_all, sum) {
-                        (Some(why), _) => Err(Arc::clone(why)),
-                        (None, sum) => sum.clone(),
-                    };
-                    accs.entry((slot, REPAIR)).or_default().add(amount);
+            for id in repaired {
+                let Some(sum) = self.repairs.get(&id) else { continue };
+                for slot in places(id) {
+                    accs.entry((slot, REPAIR)).or_default().add(self.repairs_all.as_ref().map_or_else(|| sum.clone(), |why| Err(Arc::clone(why))));
                 }
             }
             for acc in accs.iter_mut().filter(|((_, part), _)| *part == REPAIR).map(|(_, acc)| acc) {
@@ -687,11 +690,38 @@ impl Counting {
         accs.into_iter().map(|(key, acc)| (key, acc.amount())).collect()
     }
 
-    fn count_repairs(&mut self, rates: &In<'_>) -> bool {
+    fn retally(&mut self) -> bool {
+        let moved = std::mem::take(&mut self.moved);
+        if std::mem::take(&mut self.tally_dirty) {
+            self.cached_tally = self.tally(self.id_counts.keys().copied(), self.id_unres.keys().copied(), self.repairs.keys().copied());
+            self.touched = None;
+            return true;
+        }
+        let places: BTreeSet<(u32, u32)> = moved.iter().flat_map(|&(id, part)| self.holding.slots_of_id(id).map(move |slot| (slot, part))).filter(|&(slot, _)| self.holding.held(slot)).collect();
+        let sharing: BTreeSet<(u32, u32)> = places.iter().flat_map(|&(slot, part)| self.holding.ids_of_slot(slot).map(move |id| (id, part))).collect();
+        let counted = sharing.iter().copied().filter(|pair| self.id_counts.contains_key(pair));
+        let unresolved = sharing.iter().copied().filter(|pair| self.id_unres.contains_key(pair));
+        let repaired = sharing.iter().filter(|&&(_, part)| part == REPAIR).map(|&(id, _)| id);
+        let mut now = self.tally(counted, unresolved, repaired);
+        for place in &places {
+            match now.remove(place) {
+                Some(amount) => self.cached_tally.insert(*place, amount),
+                None => self.cached_tally.remove(place),
+            };
+        }
+        self.touched = Some(places.into_iter().collect());
+        !moved.is_empty()
+    }
+
+    pub fn touched(&self) -> Option<&[(u32, u32)]> {
+        self.touched.as_deref()
+    }
+
+    fn count_repairs(&mut self, rates: &In<'_>) {
         if !rates.complete() {
-            let changed = self.repairs_all.is_none();
+            self.tally_dirty |= self.repairs_all.is_none();
             self.repairs_all.get_or_insert_with(|| Arc::from(REPAIRS_LOST));
-            return changed;
+            return;
         }
         let mut cache_changed = false;
         if !self.repair_rates_ready || rates.whole || rates.moved {
@@ -738,34 +768,46 @@ impl Counting {
                 }
             }
         }
-        let mut changed = false;
-        let lost: Vec<u32> = self.repairs.iter().filter(|(id, sum)| !self.repair_total_ids.contains(*id) && sum.is_ok()).map(|(&id, _)| id).collect();
-        for id in lost {
-            self.repairs.insert(id, Err(Arc::from(REPAIRS_LOST)));
-            changed = true;
-        }
-        for &(id, rate) in &self.repair_totals {
-            if matches!((self.repairs.get(&id), rate), (Some(Err(_)), _) | (Some(Ok(_)), Some(0))) {
-                continue;
+        if cache_changed {
+            let lost: Vec<u32> = self.repairs.iter().filter(|(id, sum)| !self.repair_total_ids.contains(*id) && sum.is_ok()).map(|(&id, _)| id).collect();
+            for id in lost {
+                self.repairs.insert(id, Err(Arc::from(REPAIRS_LOST)));
+                self.moved.insert((id, REPAIR));
             }
-            let prev = self.repairs.get(&id).cloned();
+        }
+        self.add_repairs(1);
+    }
+
+    fn add_repairs(&mut self, hours: u32) {
+        for &(id, rate) in &self.repair_totals {
+            let first = match (self.repairs.get(&id), rate) {
+                (Some(Err(_)), _) | (Some(Ok(_)), Some(0)) => continue,
+                (held, _) => held.is_none(),
+            };
             let sum = self.repairs.get_or_insert_with(id, || Ok(0));
-            match (sum.as_mut(), rate) {
+            let moved = match (sum.as_mut(), rate) {
                 (Ok(total), Some(rate)) => {
                     let before = rounded(*total);
-                    *total += i128::from(rate);
-                    if prev.is_none() || rounded(*total) != before {
-                        changed = true;
-                    }
+                    *total += i128::from(rate) * i128::from(hours);
+                    first || rounded(*total) != before
                 }
                 (Ok(_), None) => {
                     *sum = Err(Arc::from(REPAIRS_LOST));
-                    changed = true;
+                    true
                 }
-                (Err(_), _) => {}
+                (Err(_), _) => false,
+            };
+            if moved {
+                self.moved.insert((id, REPAIR));
             }
         }
-        changed
+    }
+
+    pub fn repeat_repairs(&mut self, hours: u32) {
+        if hours == 0 || self.scope != Scope::Dockyards || self.repairs_all.is_some() || !self.repair_rates_ready {
+            return;
+        }
+        self.add_repairs(hours);
     }
 
     pub fn hour(&mut self, at: &Hour<'_>) -> Result<(&Tally, bool), widget_data::missing::Missing> {
@@ -790,8 +832,8 @@ impl Counting {
             self.tally_dirty = true;
         }
         let counted = self.repairs_counted.take() == Some(at.hour);
-        if self.scope == Scope::Dockyards && !rebuilding && !counted && self.count_repairs(&at.input(RATES)) {
-            self.tally_dirty = true;
+        if self.scope == Scope::Dockyards && !rebuilding && !counted {
+            self.count_repairs(&at.input(RATES));
         }
         if let Some(why) = self.holding.refused() {
             let why = why.clone();
@@ -837,18 +879,11 @@ impl Counting {
                     }
                 }
             }
-            if !dirty_keys.is_empty() {
-                for key in dirty_keys {
-                    self.update_key(key, &definitions);
-                }
-                self.tally_dirty = true;
+            for key in dirty_keys {
+                self.update_key(key, &definitions);
             }
         }
-        let changed = self.tally_dirty;
-        if changed {
-            self.cached_tally = self.build_tally();
-            self.tally_dirty = false;
-        }
+        let changed = self.retally();
         Ok((&self.cached_tally, changed))
     }
 
@@ -1060,16 +1095,26 @@ impl Stream for Months {
             }
             Ok(changed) => {
                 self.out.lit();
-                if changed || self.was_dark || at.fresh {
-                    self.was_dark = false;
+                let whole = std::mem::take(&mut self.was_dark) || at.fresh;
+                if changed || whole {
                     let tally = self.counting.cached_tally();
-                    let live: BTreeSet<u64> = tally.keys().map(|&(slot, part)| part_key(u64::from(slot), part)).collect();
-                    let gone: Vec<u64> = self.out.keys().filter(|key| !live.contains(key)).collect();
-                    for key in gone {
-                        self.out.gone(key);
-                    }
                     let short = self.counting.short();
-                    for (&(slot, part), amount) in tally {
+                    let places = match self.counting.touched().filter(|_| !whole) {
+                        Some(places) => places.to_vec(),
+                        None => {
+                            let live: BTreeSet<u64> = tally.keys().map(|&(slot, part)| part_key(u64::from(slot), part)).collect();
+                            let gone: Vec<u64> = self.out.keys().filter(|key| !live.contains(key)).collect();
+                            for key in gone {
+                                self.out.gone(key);
+                            }
+                            tally.keys().copied().collect()
+                        }
+                    };
+                    for (slot, part) in places {
+                        let Some(amount) = tally.get(&(slot, part)) else {
+                            self.out.gone(part_key(u64::from(slot), part));
+                            continue;
+                        };
                         let reading = match (amount, short.as_ref().filter(|_| part != REPAIR)) {
                             (Ok(value), Some(why)) => Reading::AtLeast(*value, Arc::clone(why)),
                             (Ok(value), None) => Reading::Value(*value),

@@ -25,13 +25,23 @@ struct Gpu {
 
 impl Gpu {
     fn new(window: &Arc<Window>) -> Result<Self, String> {
-        let backends = wgpu::Backends::DX12 | wgpu::Backends::VULKAN;
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle() }.with_env());
-        let surface = instance.create_surface(Arc::clone(window)).map_err(|error| format!("The panel couldn’t draw in its window: {error}"))?;
-        let ask = |fallback: bool| {
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::LowPower, force_fallback_adapter: fallback, compatible_surface: Some(&surface), apply_limit_buckets: false }))
+        let open = |backends: wgpu::Backends| {
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle() }.with_env());
+            let surface = instance.create_surface(Arc::clone(window)).map_err(|error| format!("The panel couldn’t draw in its window: {error}"))?;
+            Ok::<_, String>((instance, surface))
         };
-        let adapter = ask(true).or_else(|_| ask(false)).map_err(|error| format!("No graphics adapter can draw the panel: {error}"))?;
+        let ask = |instance: &wgpu::Instance, surface: &wgpu::Surface<'static>, fallback: bool| {
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::LowPower, force_fallback_adapter: fallback, compatible_surface: Some(surface), apply_limit_buckets: false }))
+        };
+        let direct = open(wgpu::Backends::DX12).ok().and_then(|(instance, surface)| Some((ask(&instance, &surface, true).or_else(|_| ask(&instance, &surface, false)).ok()?, surface)));
+        let (adapter, surface) = match direct {
+            Some(found) => found,
+            None => {
+                let (instance, surface) = open(wgpu::Backends::DX12 | wgpu::Backends::VULKAN)?;
+                let adapter = ask(&instance, &surface, true).or_else(|_| ask(&instance, &surface, false)).map_err(|error| format!("No graphics adapter can draw the panel: {error}"))?;
+                (adapter, surface)
+            }
+        };
         let descriptor = wgpu::DeviceDescriptor { label: Some("recorder panel"), required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()), ..Default::default() };
         let (device, queue) = pollster::block_on(adapter.request_device(&descriptor)).map_err(|error| format!("Couldn’t use the graphics device: {error}"))?;
         let format = egui_wgpu::preferred_framebuffer_format(&surface.get_capabilities(&adapter).formats).map_err(|error| format!("The panel couldn’t draw in its window: {error}"))?;

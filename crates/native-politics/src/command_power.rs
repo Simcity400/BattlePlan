@@ -57,7 +57,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     kind: Kind::Series,
     seed: Seed::HourBefore,
     open: |_, _| Box::new(CommandPower::new()),
-    stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Total, dataset::form::Carry::Local, dataset::form::Served::Windows)),
+    stored: dataset::Stored::Nothing,
 };
 
 fn read_number(rows: &In<'_>, column: usize, row: u32, missing: &str) -> Reading {

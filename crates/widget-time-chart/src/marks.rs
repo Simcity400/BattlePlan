@@ -311,13 +311,10 @@ fn month_marks(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, cx: &Ct
             }
         }
     });
-    let notes = [("month-so-far", 0, m.so_far.as_ref())].into_iter().chain(m.totals.iter().enumerate().map(|(i, t)| ("month-total", i, Some(t))));
-    for (key, i, note) in notes {
-        if let Some(note) = note {
-            let y = (l.y_px(note.value) - st.month_so_far_gap).max(l.plot.y0 - st.plot_pad_top + note.shaped.ascent).round();
-            let at = Point::new((note.centre - f32::midpoint(note.shaped.width, 0.0)).max(l.plot.x0).round(), y);
-            out.b.text(Key::of((l.stacked.ns, key, i)), at, &note.shaped, cx.ink(st.month_so_far_ink));
-        }
+    for (i, total) in m.totals.iter().enumerate() {
+        let y = (l.y_px(total.value) - st.month_so_far_gap).max(l.plot.y0 - st.plot_pad_top + total.shaped.ascent).round();
+        let at = Point::new((total.centre - f32::midpoint(total.shaped.width, 0.0)).max(l.plot.x0).round(), y);
+        out.b.text(Key::of((l.stacked.ns, "month-total", i)), at, &total.shaped, cx.ink(st.month_so_far_ink));
     }
     legend_entries(out, l, cx);
     month_semantics(model, l, m, out);
@@ -371,6 +368,13 @@ fn month_semantics(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, out
     }
     let Some(h) = &l.hover else { return };
     let Some(s) = m.slot_of(h.hour) else { return };
+    let point = Node::new(Key::of((l.stacked.ns, "point")), Role::Point, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)).parent(chart);
+    if m.drills() {
+        let Some(total) = m.cols[s.cols.0].total() else { return };
+        let figure = crate::facts::formatted(&total, model);
+        out.node(point.name(m.slot_title(s)).value(figure.drawn, figure.spoken).hour(m.hour_of(s)));
+        return;
+    }
     let key = h.nearest.clone().or_else(|| l.lines.first().map(|x| x.key.clone()));
     if let Some(key) = key
         && let Some(said) = crate::facts::said_at(model, &key, m.hour_of(s))
@@ -378,7 +382,7 @@ fn month_semantics(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, out
         let who = l.line(&key).map_or_else(String::new, |x| x.spoken.name.clone());
         let when = if s.folded() { crate::months::span_title(&m.cols[s.cols.0], &m.cols[s.cols.1], m.columns) } else { crate::months::title(&m.cols[s.cols.0], m.columns) };
         let (printed, spoken) = said.node();
-        out.node(Node::new(Key::of((l.stacked.ns, "point")), Role::Point, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)).parent(chart).name(format!("{who}, {when}")).value(printed, spoken).hour(said.at));
+        out.node(point.name(format!("{who}, {when}")).value(printed, spoken).hour(said.at));
     }
 }
 
@@ -573,12 +577,7 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
         }
     }
     if let Some(more) = l.label_more.as_ref().filter(|_| cx.styles.time_chart.show_end_labels) {
-        out.group(Key::of((l.stacked.ns, "g", "label-more")), more.stamp, |out| {
-            out.still();
-            out.owned(ChartTarget::LabelMore, label_reach(cx), |out| {
-                out.b.text(Key::of((l.stacked.ns, "label-more")), Point::new(more.rect.x0.round(), baseline(more.rect.y0, more.rect.height(), &more.text)), &more.text, cx.ink(cx.styles.legend.ink));
-            });
-        });
+        more_marks(l, more, cx, out);
     }
     legend_entries(out, l, cx);
     if let Some(h) = &l.hover {
@@ -753,6 +752,15 @@ fn label_x(e: &EndLabel, cx: &Ctx<'_>) -> (f32, f32) {
 fn label_baseline(e: &EndLabel, cx: &Ctx<'_>) -> f32 {
     let height = cx.styles.time_chart.end_label_height;
     baseline(-f32::midpoint(height, 0.0), height, e.name.as_ref().unwrap_or(&e.value))
+}
+
+pub(crate) fn more_marks(l: &ChartLayout, more: &crate::layout::LabelMore, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+    out.group(Key::of((l.stacked.ns, "g", "label-more")), more.stamp, |out| {
+        out.still();
+        out.owned(ChartTarget::LabelMore, label_reach(cx), |out| {
+            out.b.text(Key::of((l.stacked.ns, "label-more")), Point::new(more.rect.x0.round(), baseline(more.rect.y0, more.rect.height(), &more.text)), &more.text, cx.ink(cx.styles.legend.ink));
+        });
+    });
 }
 
 fn label_reach(cx: &Ctx<'_>) -> Reach {

@@ -79,7 +79,7 @@ impl<'a> Status<'a> {
 
 fn plain(text: &str) -> bool {
     let bare = text.trim().trim_end_matches(['.', '!', '?']);
-    let dotted = bare.as_bytes().windows(2).any(|pair| pair[0] == b'.' && pair[1].is_ascii_alphanumeric());
+    let dotted = bare.as_bytes().windows(2).any(|pair| pair[0] == b'.' && pair[1].is_ascii_alphabetic());
     bare.chars().next().is_some_and(char::is_uppercase) && bare.contains(' ') && !bare.contains(['\\', '/', ':', '(', ')', '[', ']']) && !dotted
 }
 

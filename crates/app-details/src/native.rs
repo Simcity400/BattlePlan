@@ -27,8 +27,27 @@ pub fn campaign(path: &Path) -> std::io::Result<RecordingId> {
 }
 
 pub fn saved_identity(path: &Path) -> std::io::Result<Vec<u8>> {
-    let saved = replay::campaign::file::newest(path)?.saved.ok_or_else(|| std::io::Error::other("the recording holds no saved revision yet, so it has no key"))?;
+    let saved = replay::campaign::file::newest(path)?.identity.ok_or_else(|| std::io::Error::other("the recording holds no saved revision yet, so it has no key"))?;
     Ok(recording_line::revision_identity(recording_line::Revision { number: saved.number, length: saved.length, root: saved.root }))
+}
+
+pub fn campaign_of(recorded: &Recorded) -> RecordingId {
+    hex(&recorded.campaign_id)
+}
+
+pub fn origin(recorded: &Recorded) -> String {
+    let mut hash = blake3::Hasher::new();
+    match recorded.cursors.first() {
+        Some(cursor) => {
+            hash.update(&cursor.session.to_le_bytes());
+            hash.update(&cursor.capture.to_le_bytes());
+            hash.update(cursor.source.as_bytes());
+        }
+        None => {
+            hash.update(&recording_line::revision_identity(recorded.reader().revision()));
+        }
+    }
+    hash.finalize().to_hex().to_string()
 }
 
 fn hex(bytes: &[u8]) -> RecordingId {
@@ -48,6 +67,7 @@ pub struct Native {
     map: Mutex<Option<Result<Arc<playback_frames::on_reader::OnReader>, String>>>,
     commands: OnceLock<Arc<recording_facts::commands::Records>>,
     forms: Option<PathBuf>,
+    header_cache: Mutex<HashMap<u64, Option<Arc<crate::header_cache::CachedBranchHeader>>>>,
 }
 
 pub struct Opened {
@@ -276,6 +296,7 @@ impl Native {
             map: Mutex::new(map),
             commands,
             forms: self.forms.clone(),
+            header_cache: Mutex::new(self.header_cache.lock().unwrap_or_else(PoisonError::into_inner).clone()),
         })
     }
 
@@ -285,31 +306,24 @@ impl Native {
             Some(root) => recorder_forms::local_cache::recording_dir_in(root, file),
             None => recorder_forms::local_cache::recording_dir(file),
         });
-        if hex(&recorded.campaign_id) != campaign {
+        if campaign_of(&recorded) != campaign {
             return Err(crate::io::CHANGED_WHILE_OPENING.to_owned());
         }
         let withheld = recording_facts::unverified(&recorded.identity, recorded.sessions.iter().map(|session| &session.identity));
-        let identity = recording_line::revision_identity(recorded.reader().revision());
+        let identity = recording_line::revision_identity(recorded.reader().file().map_or(recorded.reader().revision(), |file| {
+            let held = file.identity();
+            recording_line::Revision { number: held.number, length: held.length, root: held.root }
+        }));
         let (choices, chosen_runs) = chosen(recorded.reader(), joins)?;
         let branches = branches(&recorded, &choices)?;
         let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
         let main = branches.iter().find(|branch| branch.main).map(|branch| branch.id);
         let revision = blake3::hash(&identity).to_hex().to_string();
-        let origin = match recorded.cursors.first() {
-            Some(cursor) => {
-                let mut hash = blake3::Hasher::new();
-                hash.update(&cursor.session.to_le_bytes());
-                hash.update(&cursor.capture.to_le_bytes());
-                hash.update(cursor.source.as_bytes());
-                hash.finalize().to_hex().to_string()
-            }
-            None => revision.clone(),
-        };
-        let recording = Recording { id: campaign, origin: origin.into_boxed_str(), revision, path: path.to_owned(), name, branches, notices: notices(&recorded, &views), map_levels: Box::default() };
+        let recording = Recording { id: campaign, origin: origin(&recorded).into_boxed_str(), revision, path: path.to_owned(), name, branches, notices: notices(&recorded, &views), map_levels: Box::default() };
         let tables = recording_facts::Scope::of(recorded.reader());
         let recorded = Arc::new(recorded);
         OPEN.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&recorded));
-        Ok(Opened { native: Native { recorded, views, choices, main, withheld, tables, lives: Mutex::default(), show_hidden: SHOW_HIDDEN.load(Ordering::Relaxed), memberships: Mutex::default(), map: Mutex::new(None), commands: OnceLock::new(), forms }, recording, identity, choices: chosen_runs })
+        Ok(Opened { native: Native { recorded, views, choices, main, withheld, tables, lives: Mutex::default(), show_hidden: SHOW_HIDDEN.load(Ordering::Relaxed), memberships: Mutex::default(), map: Mutex::new(None), commands: OnceLock::new(), forms, header_cache: Mutex::default() }, recording, identity, choices: chosen_runs })
     }
 
     pub fn reader(&self) -> &Reader {
@@ -389,6 +403,10 @@ impl Native {
         self.release_caches(true);
         self.lives.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.memberships.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.header_cache.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        if let Some(dir) = &self.forms {
+            crate::header_cache::clear_dir(dir);
+        }
         *self.map.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
@@ -425,7 +443,7 @@ impl Native {
     pub fn window_live(&self, branch: u64) -> Result<Arc<Live>, String> {
         let shared = self.live(branch)?;
         let on = shared.reader();
-        let own = Arc::new(OnReader::new(on.reader().clone(), on.line().clone(), on.facts().clone()));
+        let own = Arc::new(OnReader::new(on.reader().clone(), on.line().clone(), on.facts().clone()).keeping_rows_of(on));
         Ok(Arc::new(Live::on_reader(own, catalogue::dataset, catalogue::recorded_series)))
     }
 
@@ -491,10 +509,68 @@ impl Native {
         }
     }
 
+    fn header_cache_key(&self, branch: u64) -> Option<([u8; 32], &Path)> {
+        let dir = self.forms.as_deref()?;
+        let file = self.reader().file()?;
+        if !file.root().open.is_empty() {
+            return None;
+        }
+        let has_session_facts = self.reader().facts().slice(recording_facts::SESSION_FACTS).is_some();
+        if !has_session_facts {
+            return None;
+        }
+        let key = crate::header_cache::key_digest(
+            file.identity().root,
+            branch,
+            &self.choices,
+            &self.recorded.identity.language,
+            self.withheld.as_deref(),
+            has_session_facts,
+        );
+        Some((key, dir))
+    }
+
+    pub(crate) fn cached_branch_header(&self, branch: u64) -> Option<Arc<crate::header_cache::CachedBranchHeader>> {
+        let map = self.header_cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = map.get(&branch) {
+            return entry.clone();
+        }
+        drop(map);
+        let loaded = self
+            .header_cache_key(branch)
+            .and_then(|(key, dir)| crate::header_cache::load(dir, branch, &key))
+            .map(Arc::new);
+        let mut map = self.header_cache.lock().unwrap_or_else(PoisonError::into_inner);
+        map.insert(branch, loaded.clone());
+        loaded
+    }
+
+    pub(crate) fn save_branch_header(&self, branch: u64, header: crate::header_cache::CachedBranchHeader) {
+        let Some((key, dir)) = self.header_cache_key(branch) else { return };
+        let header = Arc::new(header);
+        crate::header_cache::save(dir, branch, &key, &header);
+        self.header_cache.lock().unwrap_or_else(PoisonError::into_inner).insert(branch, Some(header));
+    }
+
     fn make_live(&self, branch: u64) -> Result<(Arc<Live>, dataset::Facts), String> {
         let reader = self.reader().clone();
         let line = reader.line(branch, &self.choices).map_err(|refused| format!("Couldn’t read the recording’s history {branch}: {refused}"))?;
-        let mut facts = dashboard_base::stamps::span("open: recorded facts", || dashboard_base::products::equipment_icon::recorded_pictures(dashboard_live::facts::of(&reader, &line, Some(&self.recorded.identity), self.withheld.as_deref(), self.commands())));
+        let cached = self.cached_branch_header(branch);
+        let (cached_tenures, cached_identities) = match cached.as_deref() {
+            Some(header) => (Some(header.tenures.clone()), Some(header.identities.clone())),
+            None => (None, None),
+        };
+        let mut facts = dashboard_base::stamps::span("open: recorded facts", || {
+            dashboard_base::products::equipment_icon::recorded_pictures(dashboard_live::facts::of_cached(
+                &reader,
+                &line,
+                Some(&self.recorded.identity),
+                self.withheld.as_deref(),
+                self.commands(),
+                cached_tenures,
+                cached_identities,
+            ))
+        });
         facts.definitions.hold_caches();
         facts.show_hidden = self.show_hidden;
         let on = Arc::new(OnReader::new(reader, line, facts.clone()).keeping_rows_in(self.forms.clone()));

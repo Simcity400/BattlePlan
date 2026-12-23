@@ -203,8 +203,8 @@ fn the_map_of_a_synthetic_game_shows_the_same_hours_modes_and_provinces_as_last_
 }
 
 fn counts(session: &Session) -> (u64, u64, u64, u64) {
-    let (output, reply) = session.cli(&["app", "state", "--debug"]);
-    assert!(output.status.success() && reply["ok"] == true, "the debug snapshot was not written: {reply:#}");
+    let reply = session.cli(&["app", "state", "--debug"]);
+    assert!(reply["ok"] == true, "the debug snapshot was not written: {reply:#}");
     let path = reply["result"]["path"].as_str().expect("the reply names the snapshot");
     let snapshot: Value = serde_json::from_slice(&std::fs::read(path).unwrap_or_else(|e| panic!("{path} could not be read: {e}"))).expect("the snapshot is JSON");
     let count = |part: &str, name: &str| snapshot[part][name].as_u64().unwrap_or_else(|| panic!("the snapshot has no {part}.{name}: {:#}", snapshot[part]));
@@ -245,4 +245,71 @@ fn leaving_the_map_parks_it_coming_back_shows_it_again_and_the_dashboard_stays_a
     session.ok(&["app", "click", "Close map"]);
     let (opened, _, destroyed, _) = counts(&session);
     assert_eq!(destroyed, opened, "unloading the recording ends the map parked behind the dashboard");
+}
+
+#[test]
+fn map_scrub_dwell_then_advance_shows_the_new_hour_without_releasing() {
+    use serde_json::json;
+
+    let folder = std::env::temp_dir().join(format!("battleplan-scrub-dwell-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(folder.join("elsewhere")).unwrap();
+    let recording = folder.join("map.battleplan");
+    let game = common::map::world(&recording);
+    let data = folder.join("data");
+    let before_dwell = folder.join("before-dwell.json");
+    let after_advance = folder.join("after-advance.json");
+    let end = folder.join("end.json");
+    let script_path = folder.join("script.json");
+    let steps = json!([
+        { "scratch": folder.to_string_lossy() },
+        { "app": { "Load": recording.to_string_lossy() } },
+        "settle",
+        { "measure": { "name": "map_load" } },
+        { "app": { "Go": "Map" } },
+        { "until-pictured": { "name": "map_load", "seconds": 60.0 } },
+        { "measure": { "name": "scrub_10" } },
+        { "app": { "Playback": { "ScrubBegin": 10.0 } } },
+        { "until-pictured": { "name": "scrub_10", "seconds": 30.0 } },
+        { "snapshot": before_dwell.to_string_lossy() },
+        { "frames": { "count": 2, "dt": 0.1 } },
+        { "measure": { "name": "scrub_14" } },
+        { "app": { "Playback": { "ScrubMove": 14.0 } } },
+        { "until-pictured": { "name": "scrub_14", "seconds": 30.0 } },
+        { "snapshot": after_advance.to_string_lossy() },
+        { "app": { "Playback": "ScrubEnd" } },
+        "settle",
+        { "frames": { "count": 2, "dt": 1.0 / 60.0 } },
+    ]);
+    std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
+    let elsewhere = folder.join("elsewhere");
+    let mut command = std::process::Command::new(common::battleplan());
+    command
+        .arg("--headless")
+        .arg("--data")
+        .arg(&data)
+        .arg("--game")
+        .arg(&game.game_dir)
+        .arg("--user")
+        .arg(&game.user_dir)
+        .arg("--script")
+        .arg(&script_path)
+        .arg("--snapshot")
+        .arg(&end)
+        .arg("--size")
+        .arg("1280x720");
+    for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+        command.env(name, &elsewhere);
+    }
+    command.env("BATTLEPLAN_BUNDLED_FONTS", "1");
+    command.env("BATTLEPLAN_TEST_SHADER_CACHE", std::env::temp_dir().join("battleplan-test-shaders"));
+    command.env("BATTLEPLAN_HEADLESS_NO_DRAW", "1");
+    let out = command.output().unwrap();
+    assert!(out.status.success(), "headless scrub-dwell run failed: {}", String::from_utf8_lossy(&out.stderr));
+    let before: Value = serde_json::from_slice(&std::fs::read(&before_dwell).unwrap()).unwrap();
+    let after: Value = serde_json::from_slice(&std::fs::read(&after_advance).unwrap()).unwrap();
+    assert_eq!(before["map"]["showing"]["shown"]["hour"].as_i64(), Some(10), "initial drag reached hour 10: {:#}", before["map"]);
+    assert_eq!(after["app"]["playback"]["state"].as_str(), Some("scrubbing"), "scrub stayed active across dwell and advance: {:#}", after["app"]["playback"]);
+    assert_eq!(after["map"]["showing"]["shown"]["hour"].as_i64(), Some(14), "map advanced to hour 14 after dwell without releasing: {:#}", after["map"]);
+    let _ = std::fs::remove_dir_all(&folder);
 }

@@ -53,6 +53,12 @@ fn assemble(content: &Result<Arc<Recorded>, Arc<str>>, identities: Identities) -
     }
 }
 
+pub fn content_told(facts: &Facts) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    facts.definitions.digest(&mut hash);
+    *hash.finalize().as_bytes()
+}
+
 pub fn facts(pack: Option<(u32, Arc<Vec<u8>>)>, identity: Option<&Identity>, withheld: Option<&str>) -> Facts {
     facts_from_slice(pack.map(|(fmt, bytes)| (fmt, FactSlice::Bytes(bytes))), identity, withheld)
 }
@@ -99,7 +105,24 @@ impl Localised {
 }
 
 pub fn on_reader(reader: &Reader, line: &Line, session: Option<&Identity>, withheld: Option<&str>) -> (Facts, Localised) {
+    on_reader_with_tenures(reader, line, session, withheld, None)
+}
+
+pub fn on_reader_with_tenures(
+    reader: &Reader,
+    line: &Line,
+    session: Option<&Identity>,
+    withheld: Option<&str>,
+    cached_tenures: Option<Tenures>,
+) -> (Facts, Localised) {
     let content = content(reader.facts().slice(SESSION_FACTS), session, withheld).map(recorded);
-    let facts = Facts { tenures: Arc::new(crate::tenures(reader, line)), ..assemble(&content, Identities::unavailable(NO_IDENTITIES)) };
+    let tenures = match cached_tenures {
+        Some(tenures) => tenures,
+        None => {
+            let (reader, line) = (reader.clone(), line.clone());
+            Tenures::later(move || recording::run_inline(|| crate::tenures(&reader, &line)))
+        }
+    };
+    let facts = Facts { tenures: Arc::new(tenures), ..assemble(&content, Identities::unavailable(NO_IDENTITIES)) };
     (facts, Localised(content))
 }

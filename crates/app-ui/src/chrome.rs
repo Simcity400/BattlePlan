@@ -28,11 +28,12 @@ pub const COVERED_BY_DIALOG: &str = "an open dialog";
 pub const COVERED_BY_OVERLAY: &str = "an open menu or panel";
 pub const NOTICES: &str = "Notices";
 pub const NO_LIBRARY: &str = NO_LIBRARY_FOLDER;
-pub const OPEN_REPLAY: &str = "Open Replay…";
+pub const OPEN_REPLAY: &str = "Open A Replay";
 #[cfg(windows)]
 pub const RECORD_CAMPAIGN: &str = "Record Campaign";
 pub const CHOOSE_FOLDER: &str = "Choose Folder";
 pub const PLAY: &str = "Play";
+pub const REPLAY: &str = "Play From Start";
 pub const PAUSE: &str = "Pause";
 pub const COPY_DETAILS: &str = "Copy Details";
 pub const CLOSE_DETAILS: &str = "Close";
@@ -183,6 +184,8 @@ pub struct Chrome {
     seen: crate::kept::Seen,
     work: crate::kept::Work,
     primitives: Vec<egui::ClippedPrimitive>,
+    base: usize,
+    base_painted: bool,
     screen: Option<egui_wgpu::ScreenDescriptor>,
     fresh: bool,
     textures: egui::TexturesDelta,
@@ -242,6 +245,8 @@ impl Chrome {
             seen: Default::default(),
             work: Default::default(),
             primitives: Vec::new(),
+            base: 0,
+            base_painted: false,
             screen: None,
             fresh: false,
             textures: Default::default(),
@@ -485,8 +490,8 @@ impl Chrome {
             nodes.extend(playhead.moved(timeline));
         }
         work.nodes = u32::try_from(nodes.len()).unwrap_or(u32::MAX);
-        let accesskit_update = (!nodes.is_empty()).then(|| egui::accesskit::TreeUpdate { nodes, tree: None, tree_id: egui::accesskit::TreeId::ROOT, focus: held.focus });
-        if let Some(update) = &accesskit_update {
+        let mut accesskit_update = (!nodes.is_empty()).then(|| egui::accesskit::TreeUpdate { nodes, tree: None, tree_id: egui::accesskit::TreeId::ROOT, focus: held.focus });
+        if let Some(update) = &mut accesskit_update {
             mirror.apply(update);
         }
         *fresh = true;
@@ -603,6 +608,7 @@ impl Chrome {
         let mut page_moving = false;
         let mut page_moved = false;
         let eps = scene_style::scroll_eps(pixels_per_point * zoom);
+        let mut base_shapes = 0;
         let output = self.ctx.run_ui(raw, |ui| {
             let app = shown.app;
             if moving {
@@ -686,6 +692,10 @@ impl Chrome {
                 if crate::arrange::editing(app).is_none() && !shell_frame.motion.grow.moving() {
                     if !matches!(app.frames(), app_state::frame::Frames::Open { .. }) && shown.icon_menu.is_none() && !kit_ui::any_popover_open(&ctx) {
                         crate::popovers::header_tooltips(&ctx, &kit, app, shown.spots, &chooser, shown.pointer);
+                        if shown.tooltips.is_empty() {
+                            let over_page = |at: &egui::Pos2| central.contains(*at) && !shown.details.iter().any(|window| window.rect.contains(*at));
+                            crate::popovers::about_tooltip(&ctx, &kit, app, shown.spots, shown.pointer.filter(over_page));
+                        }
                     }
                     for (at, (tip, place)) in shown.tooltips.iter().enumerate() {
                         kit_ui::tooltip(&ctx, &kit, app_base::chrome_host::tooltip_id(at), tip, *place, shown.pointer);
@@ -703,7 +713,7 @@ impl Chrome {
                 crate::details::aircraft::popover(&ctx, &kit, camera, aircraft, shown.header.map_or(&[][..], |header| &header.list[..]), &mut acts);
             }
             let size = crate::export::dialog::match_view(crate::export::dialog::job_of(app).map(|job| &job.target), shown.spots, view.size()) * pixels_per_point * zoom;
-            crate::export::dialog::draw(&ctx, &kit, app, &shown.export, Some([size.x.round() as u32, size.y.round() as u32]), &mut acts);
+            crate::export::dialog::draw(&ctx, &kit, app, &shown.export, Some([size.x.round() as u32, size.y.round() as u32]), shown.unavailable, &mut acts);
             if let Some(text) = shown.announcement {
                 let status = ui.new_child(egui::UiBuilder::new().id_salt("widget announcement").max_rect(egui::Rect::from_min_size(central.min, egui::Vec2::ZERO)));
                 ctx.accesskit_node_builder(status.unique_id(), |node| {
@@ -734,6 +744,7 @@ impl Chrome {
             self.previews = crate::add_widgets::previews(&ctx, &kit, &self.menus, shown.map_still);
             crate::menu::host::cover(&ctx, &kit, &self.menus);
             crate::menu::modal::after_frame(&ctx);
+            base_shapes = crate::kept::base_shapes(&ctx);
         });
         self.model = Some(model);
         self.spotlight = crate::menu::host::spotted(&self.ctx);
@@ -780,14 +791,25 @@ impl Chrome {
         let ppp = output.pixels_per_point;
         let repaint = output.viewport_output.get(&egui::ViewportId::ROOT).map(|root| root.repaint_delay).filter(|delay| *delay < std::time::Duration::MAX).map(|delay| delay.as_secs_f64());
         let animated = crate::kept::has_animated(&self.ctx);
-        let kept_pieces = match crate::kept::split(&self.ctx, shapes) {
+        let kept_pieces = match crate::kept::split(&self.ctx, shapes, base_shapes) {
             Ok(split) => {
                 let mut primitives = Vec::new();
                 let mut pieces = Vec::new();
                 let now = crate::kept::Now::of(shown.app.sample(), self.time);
-                let mut statics = split.statics.into_iter();
+                let mut statics = split.statics.into_iter().enumerate();
+                let mut lay = |primitives: &mut Vec<egui::ClippedPrimitive>, (at, mut shapes): (usize, Vec<egui::epaint::ClippedShape>)| {
+                    if at == split.base.0 {
+                        let above = shapes.split_off(split.base.1);
+                        primitives.extend(self.ctx.tessellate(shapes, ppp));
+                        self.base = primitives.len();
+                        shapes = above;
+                    }
+                    primitives.extend(self.ctx.tessellate(shapes, ppp));
+                };
                 for (piece, clip, drawn_shapes) in split.pieces {
-                    primitives.extend(self.ctx.tessellate(statics.next().unwrap_or_default(), ppp));
+                    if let Some(part) = statics.next() {
+                        lay(&mut primitives, part);
+                    }
                     let start = primitives.len();
                     primitives.extend(self.ctx.tessellate(drawn_shapes.iter().cloned().map(|shape| egui::epaint::ClippedShape { clip_rect: clip, shape }).collect(), ppp));
                     let drawn = piece.draw(&self.ctx, now);
@@ -799,25 +821,30 @@ impl Chrome {
                     }
                     pieces.push(crate::kept::KeptPiece { piece, clip, shapes: drawn_shapes, range: start..primitives.len(), node: drawn.node });
                 }
-                for rest in statics {
-                    primitives.extend(self.ctx.tessellate(rest, ppp));
+                for part in statics {
+                    lay(&mut primitives, part);
                 }
-                Some((primitives, pieces))
+                Some((primitives, pieces, split.base.0))
             }
-            Err(all) => {
-                self.primitives = self.ctx.tessellate(all, ppp);
+            Err((mut below, base)) => {
+                let above = below.split_off(base);
+                self.primitives = self.ctx.tessellate(below, ppp);
+                self.base = self.primitives.len();
+                self.primitives.extend(self.ctx.tessellate(above, ppp));
                 None
             }
         };
         self.textures.append(output.textures_delta);
         self.screen = Some(egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: ppp });
         self.fresh = true;
-        if let Some((primitives, pieces)) = kept_pieces {
+        if let Some((primitives, pieces, base_pieces)) = kept_pieces {
             if keepable {
                 self.primitives.clear();
                 self.kept = Some(crate::kept::Kept {
                     inputs: crate::kept::Inputs::of(shown, frame),
                     primitives,
+                    base: self.base,
+                    base_pieces,
                     pieces,
                     nodes,
                     region,
@@ -895,7 +922,7 @@ impl Chrome {
             }));
             if shown.full_screen {
                 let sample = shown.app.sample();
-                let transport = sample.map(|sample| crate::frame::Transport { playing: sample.playing, can_play: sample.playing || shown.app.playback().extent().is_some_and(|extent| sample.hour() < extent.last), open: true, speed: shown.app.playback().speed().label(), speed_name: shown.app.speed_surface().speed_name(), speed_open: false, paused_by: 0.0, speed_was: None, steps: speed_steps(shown.app, shown.app.speed_scale().level_of(shown.app.chosen_speed()).map_or(0.0, f32::from)) });
+                let transport = sample.map(|sample| crate::frame::Transport { playing: sample.playing, can_play: shown.app.playback().can_play(), replays: shown.app.playback().replays_from().is_some(), open: true, speed: shown.app.playback().speed().label(), speed_name: shown.app.speed_surface().speed_name(), speed_open: false, paused_by: 0.0, speed_was: None, steps: speed_steps(shown.app, shown.app.speed_scale().level_of(shown.app.chosen_speed()).map_or(0.0, f32::from)) });
                 let timeline = timeline_of(shown.app, |position| position, 0.0);
                 let overlay_shown = crate::overlay::Shown { app: shown.app, transport: transport.as_ref(), timeline: timeline.as_ref(), camera: crate::overlay::Shown::camera_of(shown.map), pop_out: true, map_inputs: &shown.map_inputs };
                 overlay.show(&ctx, &kit, &overlay_shown, &mut acts);
@@ -905,6 +932,7 @@ impl Chrome {
         });
         self.kept = None;
         self.primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
+        self.base = 0;
         self.textures.append(output.textures_delta);
         self.screen = Some(egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: output.pixels_per_point });
         self.fresh = true;
@@ -926,10 +954,29 @@ impl Chrome {
     }
 
     pub fn render(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
-        if std::mem::take(&mut self.fresh)
-            && let Some(screen) = &self.screen
-        {
-            let primitives = self.kept.as_ref().map_or(&self.primitives, |kept| &kept.primitives);
+        if self.fresh {
+            self.paint(encoder, target, false);
+            self.fresh = false;
+            self.base_painted = false;
+        }
+        for id in self.textures.free.drain() {
+            self.renderer.free_texture(&id);
+        }
+    }
+
+    pub fn render_base(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
+        if self.fresh {
+            self.paint(encoder, target, true);
+            self.base_painted = true;
+        }
+    }
+
+    fn paint(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, base_only: bool) {
+        if let Some(screen) = &self.screen {
+            let (primitives, base) = match self.kept.as_mut() {
+                Some(kept) => (&mut kept.primitives, kept.base),
+                None => (&mut self.primitives, self.base),
+            };
             let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("chrome"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -943,10 +990,18 @@ impl Chrome {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            self.renderer.render(&mut pass.forget_lifetime(), primitives, screen);
-        }
-        for id in self.textures.free.drain() {
-            self.renderer.free_texture(&id);
+            let mut pass = pass.forget_lifetime();
+            if base_only {
+                self.renderer.render(&mut pass, &primitives[..base], screen);
+            } else if self.base_painted {
+                let clips: Vec<egui::Rect> = primitives[..base].iter_mut().map(|primitive| std::mem::replace(&mut primitive.clip_rect, egui::Rect::ZERO)).collect();
+                self.renderer.render(&mut pass, primitives, screen);
+                for (primitive, clip) in primitives.iter_mut().zip(clips) {
+                    primitive.clip_rect = clip;
+                }
+            } else {
+                self.renderer.render(&mut pass, primitives, screen);
+            }
         }
     }
 }
@@ -974,12 +1029,16 @@ impl app_base::draw_pass::PreparedPass for Chrome {
     ) {
         Chrome::render(self, encoder, target);
     }
+
+    fn render_base(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
+        Chrome::render_base(self, encoder, target);
+    }
 }
 
 impl app_base::chrome_host::ChromeHost for Chrome {
     fn timeline_span(&self) -> Option<playback_clock::Extent> {
         let timeline = self.model.as_ref()?.timeline.as_ref()?;
-        let view = self.frame.goal(timeline);
+        let view = self.frame.zoom.goal(timeline);
         Some(playback_clock::Extent { first: view.from.floor() as i32, last: view.to.ceil() as i32 })
     }
 
@@ -1139,15 +1198,12 @@ impl app_base::chrome_host::ChromeHost for Chrome {
     fn build_frame(&mut self, cx: &widget_core::Ctx<'_>, dt: f64, reduced: bool, s: f32, tier: scene_style::GlassTier) -> Option<app_base::chrome_host::BuiltFrame> {
         use crate::frame::paint::{Painter, Plane};
         let c = self.kit.c;
-        let keep = if reduced || dt <= 0.0 { 0.0 } else { (-dt * f64::from(c.line_ease_ratio)).exp() };
-        let follow = (f64::from(c.line_follow_ahead_ratio), f64::from(c.line_follow_behind_ratio));
-        let least = f64::from(c.line_zoom_min_hours_count);
         let timeline = self.model.as_ref().and_then(|model| model.timeline.clone());
-        let easing = timeline.as_ref().is_some_and(|timeline| self.frame.ease(timeline, keep, least, follow, f64::from(c.line_snap_ratio))) || self.frame.motion.moving();
+        let easing = timeline.as_ref().is_some_and(|timeline| self.frame.zoom.ease(timeline, &c, dt, reduced)) || self.frame.motion.moving();
         let (Some(laid), Some(model)) = (self.frame.laid.clone(), self.model.as_ref()) else {
             return None;
         };
-        let view = model.timeline.as_ref().map(|timeline| self.frame.view(timeline));
+        let view = model.timeline.as_ref().map(|timeline| self.frame.zoom.view(timeline));
         let painter = Painter { laid: &laid, model, look: &self.frame.look, view, cx, c: &c, s, tier, reduced, time: self.time };
         let loading = !reduced && laid.loading_upgrade;
         let peeking = laid.floating();
@@ -1204,7 +1260,7 @@ impl app_base::chrome_host::ChromeHost for Chrome {
         let (Some(laid), Some(model)) = (self.frame.laid.clone(), self.model.as_ref()) else {
             return Vec::new();
         };
-        let view = model.timeline.as_ref().map(|timeline| self.frame.view(timeline));
+        let view = model.timeline.as_ref().map(|timeline| self.frame.zoom.view(timeline));
         let painter = Painter { laid: &laid, model, look: &self.frame.look, view, cx, c: &c, s, tier, reduced: self.kit.reduced, time: self.time };
         Plane::ALL.iter().map(|&plane| (frame_plane(plane), painter.build(plane).0)).collect()
     }
@@ -1749,19 +1805,31 @@ fn timeline_of(app: &App, drawn: impl Fn(f64) -> f64, dim: f32) -> Option<crate:
     let extent = app.playback().extent()?;
     let sample = app.sample();
     let (first, last) = (f64::from(extent.first), f64::from(extent.last));
-    let half = f64::midpoint(1.0, 0.0);
     let position = sample.map_or(first, |sample| sample.position).clamp(first, last);
     Some(crate::frame::Timeline {
         extent: crate::frame::line::Extent { first, last },
         position,
         drawn: drawn(position).clamp(first, last),
-        gaps: branch.gaps.iter().map(|gap| ((f64::from(gap.first) - half).max(first), (f64::from(gap.last) + half).min(last))).collect(),
-        loads: branch.fork.into_iter().chain(branch.joins.iter().map(|join| join.at)).map(|hour| (f64::from(hour), loaded_a_save(hour))).collect(),
+        gaps: timeline_gaps(branch.gaps.iter().map(|gap| (gap.first, gap.last)), (first, last)),
+        loads: timeline_loads(branch.fork.into_iter().chain(branch.joins.iter().map(|join| join.at))),
         enabled: sample.is_some() && last > first,
         playing: sample.is_some_and(|sample| sample.playing),
         dim,
         key: timeline_key(role, branch.id),
+        clock: false,
+        trim: None,
+        bands: Vec::new(),
+        framings: Vec::new(),
     })
+}
+
+pub(crate) fn timeline_gaps(gaps: impl Iterator<Item = (i32, i32)>, (first, last): (f64, f64)) -> Vec<(f64, f64)> {
+    let half = f64::midpoint(1.0, 0.0);
+    gaps.map(|(from, to)| ((f64::from(from) - half).max(first), (f64::from(to) + half).min(last))).collect()
+}
+
+pub(crate) fn timeline_loads(loads: impl Iterator<Item = i32>) -> Vec<(f64, String)> {
+    loads.map(|hour| (f64::from(hour), loaded_a_save(hour))).collect()
 }
 
 fn frame_tools(shown: &Shown<'_>) -> Option<crate::frame::Tools> {
@@ -1846,7 +1914,7 @@ pub(crate) fn shell_model(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, scr
         playing: sample.is_some_and(|sample| sample.playing),
         speed: app.playback().speed().label(),
         position: sample.map(|sample| sample.position),
-        follow: sample.is_some_and(|sample| sample.playing) || frame.look.scrubbing,
+        follow: sample.is_some_and(|sample| sample.playing) || frame.look.scrubbing || matches!(app.playback(), app_state::playback::Playback::Scrubbing { .. }),
         editing: crate::arrange::editing(app).is_some(),
         level: f32::from(app.speed_scale().level_of(app.chosen_speed()).unwrap_or(0)),
         surface: u8::from(app.speed_surface() == app_state::speeds::Surface::Map),
@@ -1951,12 +2019,10 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
     let breadcrumb = side.as_ref().is_none_or(Side::floating).then(|| place_names(app)).flatten();
     let sample = app.sample();
     let transport = open.then(|| {
-        let (first, last) = app.playback().extent().map_or((0, 0), |extent| (extent.first, extent.last));
-        let hour = sample.map_or(first, |sample| sample.hour());
-        let playing = sample.is_some_and(|sample| sample.playing);
         Transport {
-            playing,
-            can_play: sample.is_some() && (playing || hour < last),
+            playing: sample.is_some_and(|sample| sample.playing),
+            can_play: app.playback().can_play(),
+            replays: app.playback().replays_from().is_some(),
             open: sample.is_some(),
             speed: app.playback().speed().label(),
             speed_name: app.speed_surface().speed_name(),
@@ -2625,10 +2691,10 @@ pub fn map_failure<'a>(app: &App, why: &'a str) -> (kit_ui::Status<'a>, Act) {
     let recovery = crate::map::recovery(folders.game.is_some() && folders.user.is_some(), why);
     if recovery == crate::map::Recovery::Folders {
         if app.session().game.is_none() && (folders.game.is_none() || why.contains(dashboard_core::config::MISSING_GAME)) {
-            return (chrome_controls::status::failure(crate::map::COULD_NOT_OPEN, "Find Game…", why), Act::PickFolder(Folder::Game));
+            return (chrome_controls::status::failure(crate::map::COULD_NOT_OPEN, "Find Game", why), Act::PickFolder(Folder::Game));
         }
         if app.session().user.is_none() && (folders.user.is_none() || why.contains(dashboard_core::config::MISSING_USER)) {
-            return (chrome_controls::status::failure(crate::map::COULD_NOT_OPEN, "Browse…", why), Act::PickFolder(Folder::User));
+            return (chrome_controls::status::failure(crate::map::COULD_NOT_OPEN, "Browse", why), Act::PickFolder(Folder::User));
         }
     }
     let act = match recovery {

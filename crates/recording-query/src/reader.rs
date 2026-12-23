@@ -481,3 +481,113 @@ impl Inner {
         Ok(Arc::new(KeyMap::new(self.source.keys(run, table)?)))
     }
 }
+
+impl Reader {
+    pub fn warm_directory(&self, line: &Line, columns: &[(TableId, crate::Field)], cancel: &std::sync::atomic::AtomicBool) {
+        use rayon::prelude::*;
+        use std::sync::atomic::Ordering;
+
+        if line.stretches.len() <= 1 || columns.is_empty() || cancel.load(Ordering::Acquire) {
+            return;
+        }
+        let dir_cap = self.inner.cache.cap() / 4;
+        if self.inner.cache.directory() >= dir_cap {
+            return;
+        }
+
+        let mut tables: Vec<TableId> = columns.iter().map(|&(t, _)| t).collect();
+        tables.sort_unstable();
+        tables.dedup();
+
+        let mut missing_keys: Vec<(RunId, TableId)> = Vec::new();
+        let mut missing_pages: Vec<(RunId, ColumnId, u32)> = Vec::new();
+        {
+            let view = self.inner.cache.read();
+            for stretch in line.stretches.iter() {
+                if cancel.load(Ordering::Acquire) {
+                    return;
+                }
+                let run = stretch.run;
+                let Some(run_info) = self.inner.source.runs().iter().find(|r| r.id == run) else { continue };
+                for &table in &tables {
+                    if run_info.table(table).is_none() {
+                        continue;
+                    }
+                    if view.get(&Item::Keys { run, table }).is_none() {
+                        missing_keys.push((run, table));
+                    }
+                }
+                for &(table, field) in columns {
+                    let Some(tinfo) = run_info.table(table) else { continue };
+                    if tinfo.years == 0 || tinfo.kind(field).is_none() {
+                        continue;
+                    }
+                    let column = ColumnId { table, field };
+                    let y0 = run_info.year_of(stretch.first).min(tinfo.years - 1);
+                    let y1 = run_info.year_of(stretch.last).min(tinfo.years - 1);
+                    for year in y0..=y1 {
+                        if let Some(actual) = self.inner.source.latest_year_at(run, column, year)
+                            && view.get(&Item::Page { run, column, year: actual }).is_none()
+                        {
+                            missing_pages.push((run, column, actual));
+                        }
+                    }
+                }
+            }
+        }
+        if missing_keys.is_empty() && missing_pages.is_empty() {
+            return;
+        }
+        missing_keys.sort_unstable();
+        missing_keys.dedup();
+        missing_pages.sort_unstable();
+        missing_pages.dedup();
+
+        let staged = std::sync::atomic::AtomicU64::new(self.inner.cache.directory());
+        let (decoded_pages, decoded_keys): (Vec<(Item, Held, u64)>, Vec<(Item, Held, u64)>) = self.inner.threads.run(|| {
+            rayon::join(
+                || {
+                    missing_pages
+                        .par_iter()
+                        .with_max_len(4)
+                        .filter_map(|&(run, column, year)| {
+                            if cancel.load(Ordering::Acquire) || staged.load(Ordering::Relaxed) >= dir_cap {
+                                return None;
+                            }
+                            let decoded = self.inner.decode_page(run, column, year).ok()?;
+                            let bytes = decoded.held() as u64;
+                            if staged.fetch_add(bytes, Ordering::Relaxed).saturating_add(bytes) > dir_cap {
+                                return None;
+                            }
+                            Some((Item::Page { run, column, year }, Held::Page(decoded), bytes))
+                        })
+                        .collect()
+                },
+                || {
+                    missing_keys
+                        .par_iter()
+                        .with_max_len(2)
+                        .filter_map(|&(run, table)| {
+                            if cancel.load(Ordering::Acquire) || staged.load(Ordering::Relaxed) >= dir_cap {
+                                return None;
+                            }
+                            let decoded = self.inner.decode_keys(run, table).ok()?;
+                            let bytes = decoded.held() as u64;
+                            if staged.fetch_add(bytes, Ordering::Relaxed).saturating_add(bytes) > dir_cap {
+                                return None;
+                            }
+                            Some((Item::Keys { run, table }, Held::Keys(decoded), bytes))
+                        })
+                        .collect()
+                },
+            )
+        });
+        let mut to_cache = Vec::with_capacity(decoded_pages.len() + decoded_keys.len());
+        to_cache.extend(decoded_pages);
+        to_cache.extend(decoded_keys);
+        if !to_cache.is_empty() && !cancel.load(Ordering::Acquire) {
+            self.inner.cache.insert_many(to_cache);
+        }
+        engine_allocation::collect();
+    }
+}

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use widget_data::hash::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -208,7 +208,7 @@ fn holders(table: &Table, key: &RowKey, qualified: &mut Option<HashMap<Arc<str>,
         return vec![at];
     }
     let index = qualified.get_or_insert_with(|| {
-        let mut index: HashMap<Arc<str>, Vec<usize>> = HashMap::new();
+        let mut index: HashMap<Arc<str>, Vec<usize>> = HashMap::default();
         for (i, row) in table.rows().iter().enumerate() {
             if let Some((tag, _)) = row.key.as_str().split_once('#') {
                 index.entry(Arc::from(tag)).or_default().push(i);
@@ -228,7 +228,7 @@ fn choose(bind: &Bind, table: &Table) -> Chosen {
     if bind.nothing.is_some() {
         return Chosen { picks: Vec::new(), followed: None };
     }
-    let mut seen: std::collections::HashSet<&RowKey> = std::collections::HashSet::new();
+    let mut seen: widget_data::hash::HashSet<&RowKey> = widget_data::hash::HashSet::default();
     let requested: Vec<&RowKey> = bind.only.iter().flatten().chain(bind.followed.as_ref()).filter(|key| seen.insert(*key)).collect();
     let mut qualified = None;
     let mut rows: Vec<usize> = Vec::new();
@@ -452,7 +452,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
     let mut nothing: Option<widget_data::body::Empty> = None;
     let chosen = choose(bind, table);
     let follow = chosen.followed.clone();
-    let absent: std::collections::HashSet<RowKey> = chosen
+    let absent: widget_data::hash::HashSet<RowKey> = chosen
         .picks
         .iter()
         .filter_map(|p| match p {

@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use scene_style::Density;
 use widget_data::model::{Column, DeltaError, Log, LogDelta, Model, Paint, RowKey, Spec, Table, TableDelta};
@@ -162,7 +162,7 @@ impl Look {
             visibility: Visibility::Default,
             led: false,
             short: None,
-            widest: Arc::from([]),
+            widest: Arc::default(),
             unit: None,
             tone: Tone::Plain,
             balance: kind == Kind::TwoWay,
@@ -284,6 +284,22 @@ pub struct Empty {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SummaryPart {
+    pub label: Arc<str>,
+    pub paint: Paint,
+    pub value: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Summary {
+    pub first: i32,
+    pub last: i32,
+    pub unit: Arc<str>,
+    pub total: Value,
+    pub parts: Vec<SummaryPart>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TableSpec {
     pub looks: Arc<[Look]>,
     pub sort: Option<(u16, Direction)>,
@@ -306,6 +322,7 @@ pub struct TableSpec {
     pub refused: Option<widget_data::missing::Missing>,
     pub end_note: Option<Arc<str>>,
     pub title: Option<Arc<str>>,
+    pub summary: Option<Arc<Summary>>,
     pub paged: Option<Paged>,
     pub noun: Option<(Arc<str>, Arc<str>)>,
     pub foot_unit: Option<Arc<str>>,
@@ -325,7 +342,7 @@ pub struct Paged {
 impl Default for TableSpec {
     fn default() -> Self {
         Self {
-            looks: Arc::from([]),
+            looks: Arc::default(),
             sort: None,
             order: Order::Sorted,
             ranks: Ranks::Off,
@@ -335,23 +352,24 @@ impl Default for TableSpec {
             media: None,
             head: true,
             top: None,
-            groups: Arc::from([]),
-            panes: Arc::from([]),
+            groups: Arc::default(),
+            panes: Arc::default(),
             log: None,
-            gaps: Arc::from([]),
+            gaps: Arc::default(),
             followed: None,
             emphasis: true,
-            warnings: Arc::from([]),
+            warnings: Arc::default(),
             empty: None,
             refused: None,
             end_note: None,
             title: None,
+            summary: None,
             paged: None,
             noun: None,
             foot_unit: None,
             drill: None,
             total: None,
-            counts: Arc::from([]),
+            counts: Arc::default(),
             picks: None,
             stored: None,
         }
@@ -466,6 +484,17 @@ pub struct Collect {
 }
 
 impl RowInfo {
+    pub fn sits_like(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.parent == other.parent
+            && (self.branch, self.open, self.group, self.pane, self.total) == (other.branch, other.open, other.group, other.pane, other.total)
+            && (self.live, self.hour, self.reveal, self.fold) == (other.live, other.hour, other.reveal, other.fold)
+    }
+
+    pub fn draws_like(&self, other: &Self) -> bool {
+        self.sits_like(other) && self.muted == other.muted && self.detail == other.detail && self.country == other.country && self.band == other.band && self.collect == other.collect
+    }
+
     pub fn named(name: TextValue) -> Self {
         Self {
             name,
@@ -483,7 +512,7 @@ impl RowInfo {
             country: None,
             tip_title: None,
             tip_note: None,
-            tips: Arc::from([]),
+            tips: Arc::default(),
             band: None,
             collect: None,
             fold: None,
@@ -556,6 +585,61 @@ pub struct Figure {
     pub format: Option<Format>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub struct Extras {
+    pub of: Option<Value>,
+    pub bar: Option<Value>,
+    pub sort: Option<Value>,
+    pub paint: Option<Paint>,
+    pub note: Option<Text>,
+    pub prefix: Option<Text>,
+    pub art: Option<Art>,
+    pub split: Arc<[Segment]>,
+    pub tips: Arc<[TipLine]>,
+    pub tip_label: Option<Arc<str>>,
+    pub alert: bool,
+    pub strong: bool,
+    pub note_tone: Tone,
+    pub mark: Option<Tone>,
+    pub band: Option<Band>,
+    pub format: Option<Format>,
+}
+
+static NO_EXTRAS: LazyLock<Extras> = LazyLock::new(Extras::default);
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FigureCell {
+    pub value: Value,
+    extras: Option<Box<Extras>>,
+}
+
+impl FigureCell {
+    pub fn of(value: Value) -> Self {
+        Self { value, extras: None }
+    }
+
+    pub(super) fn qualified(self, by: impl Fn(Value) -> Value) -> Self {
+        let extras = self.extras.map(|extras| Box::new(Extras { of: extras.of.map(&by), ..*extras }));
+        Self { value: by(self.value), extras }
+    }
+}
+
+impl std::ops::Deref for FigureCell {
+    type Target = Extras;
+
+    fn deref(&self) -> &Extras {
+        self.extras.as_deref().unwrap_or(&NO_EXTRAS)
+    }
+}
+
+impl From<Figure> for FigureCell {
+    fn from(figure: Figure) -> Self {
+        let Figure { value, of, bar, sort, paint, note, prefix, art, split, tips, tip_label, alert, strong, note_tone, mark, band, format } = figure;
+        let extras = Extras { of, bar, sort, paint, note, prefix, art, split, tips, tip_label, alert, strong, note_tone, mark, band, format };
+        Self { value, extras: (extras != *NO_EXTRAS).then(|| Box::new(extras)) }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BandPart {
     Single,
@@ -598,8 +682,8 @@ impl Figure {
             note: None,
             prefix: None,
             art: None,
-            split: Arc::from([]),
-            tips: Arc::from([]),
+            split: Arc::default(),
+            tips: Arc::default(),
             tip_label: None,
             alert: false,
             strong: false,
@@ -783,7 +867,7 @@ pub enum TableCell {
     Info(Box<RowInfo>),
     #[default]
     Blank,
-    Figure(Box<Figure>),
+    Figure(FigureCell),
     Text(TextValue, Option<Text>),
     Who(Box<Who>),
     Flags(FlagList),
@@ -805,7 +889,7 @@ pub enum SortKey<'a> {
 }
 
 impl TableCell {
-    pub fn figure(&self) -> Option<&Figure> {
+    pub fn figure(&self) -> Option<&FigureCell> {
         match self {
             TableCell::Figure(f) => Some(f),
             _ => None,
@@ -1051,6 +1135,12 @@ impl TableModel {
         self
     }
 
+    pub fn row_drill(&self, row: usize) -> Option<&widget_data::drill::Into> {
+        let drill = self.spec().drill.as_ref()?;
+        let key = self.rows.key(row).as_str();
+        drill.part(key).filter(|_| self.column(key).is_none())
+    }
+
     pub fn totalled(mut self, total: widget_data::frame::Total) -> Self {
         self.spec.0.total = Some(total);
         self
@@ -1254,7 +1344,7 @@ impl TableModel {
     }
 
     fn check_rows(&self, r: &StoreDelta) -> Result<(), super::valid::Invalid> {
-        use std::collections::HashMap;
+        use widget_data::hash::HashMap;
         let (spec, columns) = (&self.spec.0, self.rows.columns());
         let none: &[widget_data::model::Row<TableCell>] = &[];
         let (cells, appended, dropped) = match r {

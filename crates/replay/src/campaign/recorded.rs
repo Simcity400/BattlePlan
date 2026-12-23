@@ -25,7 +25,7 @@ use std::{
     sync::Arc,
 };
 
-pub use recording::{Changed, Field, release_scratch};
+pub use recording::{Cell, Changed, Field, Scalar, read_on_the_calling_thread, release_scratch};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Which {
@@ -72,7 +72,7 @@ pub fn is_development_build(error: &io::Error) -> bool {
     error
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<recording_format::Refused>())
-        .is_some_and(|refused| matches!(refused, recording_format::Refused::DevelopmentBuild))
+        .is_some_and(|refused| matches!(refused, recording_format::Refused::DevelopmentBuild | recording_format::Refused::OlderFormat { .. }))
 }
 
 struct Upto {
@@ -209,13 +209,20 @@ impl Recorded {
             file::require_intact(&recording)?;
         }
         let newest = file::newest_in(&recording)?;
-        drop(recording);
         let revision = match which {
             Which::Newest | Which::IntactNewest => newest.revision,
             Which::Saved => newest.saved.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, NotSaved))?,
         };
-        let held: Arc<dyn ReadAt + Send + Sync> = Arc::new(Upto { file, length: revision.length });
-        let mut recorded = Self::read_in(held, newest.campaign.clone().unwrap_or_default(), threads, newest.damaged_roots, overlays)?;
+        let (primary, known_saved) = if recording.revision() == revision && file.len().ok() == Some(revision.length) {
+            let primary = Reader::source_from_file(recording).map_err(|refused| io::Error::new(io::ErrorKind::InvalidData, refused))?;
+            (primary, Some(newest.saved))
+        } else {
+            drop(recording);
+            let held: Arc<dyn ReadAt + Send + Sync> = Arc::new(Upto { file, length: revision.length });
+            let primary = Reader::open_source(held).map_err(|refused| io::Error::new(io::ErrorKind::InvalidData, refused))?;
+            (primary, None)
+        };
+        let mut recorded = Self::read_in(primary, newest.campaign.clone().unwrap_or_default(), threads, newest.damaged_roots, known_saved, overlays)?;
         if recorded.revision != revision {
             return Err(invalid_static("the recording changed while it was opened"));
         }
@@ -270,22 +277,26 @@ impl Recorded {
     }
 
     pub fn from_bytes(bytes: Vec<u8>, campaign_id: Vec<u8>) -> io::Result<Self> {
-        Self::read_in(Arc::new(bytes), campaign_id, Threads::Global, 0, |_| Vec::new())
+        let primary = Reader::open_source(Arc::new(bytes)).map_err(|refused| io::Error::new(io::ErrorKind::InvalidData, refused))?;
+        Self::read_in(primary, campaign_id, Threads::Global, 0, None, |_| Vec::new())
     }
 
     fn read_in(
-        held: Arc<dyn ReadAt + Send + Sync>,
+        primary: Arc<RecordingSource>,
         campaign_id: Vec<u8>,
         threads: Threads,
         damaged_roots: usize,
+        known_saved: Option<Option<Revision>>,
         overlays: impl FnOnce(&RecordingFile) -> Vec<Arc<RecordingSource>>,
     ) -> io::Result<Self> {
-        let primary = Reader::open_source(held).map_err(|refused| io::Error::new(io::ErrorKind::InvalidData, refused))?;
         let overlays = overlays(primary.recording_file());
         let reader = Reader::open_with_overlays(primary, overlays, Limits::ASSIGNED, threads);
         let file = reader.file().ok_or_else(|| invalid_static("the reader opened no recording file"))?;
         let revision = file.revision();
-        let saved = file::saved_revision(file)?;
+        let saved = match known_saved {
+            Some(saved) => saved,
+            None => file::saved_revision(file)?,
+        };
         let (records, runs) = file::read_records(file)?;
         let replay_recording::records::Records { sessions, branches, mut gaps, mut controls, notes, cursors, stops } = records;
         let first = sessions.first().ok_or_else(|| invalid_static("the recording names no session"))?;
@@ -516,6 +527,55 @@ impl Recorded {
                 Some(Err(refused)) => Err(refusal(refused)),
             })
             .collect()
+    }
+
+    fn held(&self, span: &Span, table: TableId) -> io::Result<Option<(&Line, recording::TableId)>> {
+        let line = self.lines.get(&span.run.0).ok_or_else(|| invalid_static("the span names a run the reader does not hold"))?;
+        let id = recording::TableId::from(table);
+        Ok((replay_data::scope::records(self.capture_mode, table) && self.reader.run_holds(span.run, id)).then_some((line, id)))
+    }
+
+    pub fn log_keys(&self, span: &Span, table: TableId, mut seen: impl FnMut(recording::Key)) -> io::Result<()> {
+        const PAGE: u64 = 4_096;
+        let Some((line, id)) = self.held(span, table)? else { return Ok(()) };
+        let at = At { revision: self.reader.revision(), line: line.id, hour: span.last_hour };
+        let mut next = 0;
+        loop {
+            let mut batch = self.reader.batch(&self.generation);
+            let page = batch.log(&at, id, next..next + PAGE);
+            let rows = batch.run(None).take(page).map_err(refusal)?.rows;
+            let Some(last) = rows.last() else { return Ok(()) };
+            next = last.row + 1;
+            rows.iter().for_each(|row| seen(row.key));
+        }
+    }
+
+    pub fn column_cells(&self, span: &Span, table: TableId, column: u16, mut seen: impl FnMut(&recording::Cell<'_>)) -> io::Result<()> {
+        let Some((line, id)) = self.held(span, table)? else { return Ok(()) };
+        let column = recording::ColumnId { table: id, field: Field::Value(column) };
+        let at = |hour| At { revision: self.reader.revision(), line: line.id, hour };
+        let mut pieces: Vec<(Hour, Hour)> = (span.first_hour..=span.last_hour)
+            .step_by(recording_format::HOURS_A_YEAR as usize)
+            .map(|first| (first, first.saturating_add(recording_format::HOURS_A_YEAR - 1).min(span.last_hour)))
+            .collect();
+        while let Some((first, last)) = pieces.pop() {
+            let mut batch = self.reader.batch(&self.generation);
+            let (start, moves) = (batch.column(&at(first), column, recording::Keys::All), batch.moves(&at(first), &at(last), column));
+            let mut answers = batch.run(None);
+            let start = answers.take(start).map_err(refusal)?;
+            match answers.take(moves).map_err(refusal)? {
+                recording::Moves::Set(moves) => {
+                    start.values.iter().for_each(|(_, cell)| seen(&cell));
+                    moves.iter().for_each(|(_, _, cell)| seen(cell));
+                }
+                recording::Moves::Whole(_) if first < last => {
+                    let middle = first + (last - first) / 2;
+                    pieces.extend([(middle + 1, last), (first, middle)]);
+                }
+                recording::Moves::Whole(_) => return Err(invalid_static("a recorded hour cannot be read on its own")),
+            }
+        }
+        Ok(())
     }
 
     pub fn into_history(self) -> io::Result<CampaignHistory> {

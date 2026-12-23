@@ -1,4 +1,5 @@
 pub mod back;
+pub mod battle_details;
 pub mod cache;
 pub mod carry;
 pub mod cells;
@@ -8,12 +9,15 @@ mod drive;
 pub mod engaged;
 pub mod local_cache;
 pub mod logs;
+pub mod monthly;
 pub mod named;
 pub mod rebuild;
 pub mod recorded;
 mod rewind;
 pub mod rows;
+pub mod run_carry;
 mod save;
+pub mod series_rows;
 pub mod streams;
 pub mod windows;
 
@@ -40,13 +44,25 @@ pub const TABLE: &str = "#table";
 pub const CHILDREN: &str = "#children";
 pub const COUNTS: &str = "#counts";
 
+pub fn is_stored_instance(instance: &Instance) -> bool {
+    match instance.name() {
+        "production.produced" => instance.params.get("measure").unwrap_or("day") == "total",
+        _ => true,
+    }
+}
+
 pub fn instances(descriptor: &'static Descriptor) -> Vec<Instance> {
     let mut chosen: Vec<Vec<(&'static str, &'static str)>> = vec![Vec::new()];
     for param in descriptor.params {
         let choices = if param.choices.is_empty() { std::slice::from_ref(&param.default) } else { param.choices };
         chosen = chosen.into_iter().flat_map(|given| choices.iter().map(move |&choice| given.iter().copied().chain([(param.name, choice)]).collect())).collect();
     }
-    chosen.into_iter().filter_map(|given| descriptor.params(given).ok()).map(|params| descriptor.instance(params)).collect()
+    chosen
+        .into_iter()
+        .filter_map(|given| descriptor.params(given).ok())
+        .map(|params| descriptor.instance(params))
+        .filter(is_stored_instance)
+        .collect()
 }
 
 pub fn form_name(instance: &Instance) -> String {
@@ -55,7 +71,7 @@ pub fn form_name(instance: &Instance) -> String {
 
 fn seed_of(registration: Registration) -> Seed {
     match registration.seed() {
-        FoldSeed::BranchStart => Seed::Branch,
+        FoldSeed::BranchStart | FoldSeed::RunCarried => Seed::Branch,
         FoldSeed::Hour | FoldSeed::RunStart | FoldSeed::HourBefore => Seed::Run,
     }
 }
@@ -140,11 +156,11 @@ pub(crate) struct Recorded {
 }
 
 impl Recorded {
-    fn needs_segment_checkpoint(&self) -> bool {
+    pub(crate) fn needs_segment_checkpoint(&self) -> bool {
         matches!(self.writer, Writer::Series(_) | Writer::Charted(_) | Writer::History(_) | Writer::Chain { series: Some(_), .. })
     }
 
-    fn has_history_began_last(&self) -> bool {
+    pub(crate) fn has_history_began_last(&self) -> bool {
         matches!(&self.writer, Writer::History(history) if history.has_began_last())
     }
 
@@ -714,8 +730,9 @@ impl RecordedForms {
         Ok(())
     }
 
-    pub(crate) fn write(dataset: &mut Recorded, tables: &mut FormTables<'_>, hour: Hour, first: bool) -> io::Result<()> {
+    pub(crate) fn write(dataset: &mut Recorded, tables: &mut FormTables<'_>, hour: Hour, first: bool) -> io::Result<bool> {
         let Recorded { fold, writer, bytes, name, decl, reseed, .. } = &mut *dataset;
+        let mut quiet = true;
         let fault = match (fold, writer) {
             (Folding::Chain(fold), Writer::Charted(series)) => {
                 fold.settle();
@@ -724,19 +741,29 @@ impl RecordedForms {
                 }
                 let fault = fold.fault().map(str::to_owned);
                 match (fault, fold.series()) {
-                    (Some(why), _) => Some(format!("{} stopped at hour {hour}: {why}", decl.name)),
+                    (Some(why), _) => {
+                        quiet = false;
+                        Some(format!("{} stopped at hour {hour}: {why}", decl.name))
+                    }
                     (None, Some(out)) => {
                         bytes.clear();
                         out.take(bytes);
-                        if first || std::mem::take(reseed) {
+                        let reseeded = std::mem::take(reseed);
+                        if first || reseeded {
                             bytes.clear();
                             out.seed(bytes);
                             series.restart();
                         }
+                        if !bytes.is_empty() || reseeded || first {
+                            quiet = false;
+                        }
                         series.hour(tables, hour, bytes, name)?;
                         None
                     }
-                    (None, None) => Some(format!("{} stopped at hour {hour}: its fold charts no series", decl.name)),
+                    (None, None) => {
+                        quiet = false;
+                        Some(format!("{} stopped at hour {hour}: its fold charts no series", decl.name))
+                    }
                 }
             }
             (Folding::Chain(fold), Writer::Chain { chain, series }) => {
@@ -746,7 +773,10 @@ impl RecordedForms {
                     chain.delta_buf().reset = true;
                 }
                 match fold.fault() {
-                    Some(why) => Some(format!("{} stopped at hour {hour}: {why}", decl.name)),
+                    Some(why) => {
+                        quiet = false;
+                        Some(format!("{} stopped at hour {hour}: {why}", decl.name))
+                    }
                     None => {
                         if first || hour.rem_euclid(24) == 23 {
                             fold.settle_day();
@@ -755,6 +785,7 @@ impl RecordedForms {
                         let keys = fold.keys().map(|keyed| chain::Keys { keyed, changed: &rekeyed });
                         let labels = || fold.labels();
                         chain.hour(tables, fold.shown_view(), keys, &labels, changed || reseeded, first)?;
+                        let mut series_bytes = false;
                         if let (Some(series), Some(out)) = (series.as_mut(), fold.series()) {
                             bytes.clear();
                             out.take(bytes);
@@ -765,7 +796,11 @@ impl RecordedForms {
                             if reseeded {
                                 series.restart();
                             }
+                            series_bytes = !bytes.is_empty();
                             series.hour(tables, hour, bytes, name)?;
+                        }
+                        if changed || reseeded || !rekeyed.is_empty() || series_bytes {
+                            quiet = false;
                         }
                         chain.fault().map(|why| format!("{} stopped at hour {hour}: {why}", decl.name))
                     }
@@ -779,6 +814,9 @@ impl RecordedForms {
                     bytes.clear();
                     stream.seed(bytes);
                 }
+                if !bytes.is_empty() || reseeded {
+                    quiet = false;
+                }
                 if let (true, Writer::Series(series)) = (reseeded, &mut *writer) {
                     series.restart();
                 }
@@ -787,11 +825,25 @@ impl RecordedForms {
                     Writer::History(history) => history.hour(tables, hour, bytes, name)?,
                     Writer::Log(log) => {
                         log.hour(tables, hour, bytes, stream.keys_mut().map(|keys| &*keys))?;
-                        stream.closed(&mut |born: i32, id: u64| log.close(born, id));
+                        let mut any_closed = false;
+                        stream.closed(&mut |born: i32, id: u64| {
+                            any_closed = true;
+                            log.close(born, id);
+                        });
+                        if any_closed {
+                            quiet = false;
+                        }
                     }
                     Writer::Counts(counts) => {
                         counts.hour(tables, hour, bytes)?;
-                        stream.closed(&mut |born: i32, id: u64| counts.close(born, id));
+                        let mut any_closed = false;
+                        stream.closed(&mut |born: i32, id: u64| {
+                            any_closed = true;
+                            counts.close(born, id);
+                        });
+                        if any_closed {
+                            quiet = false;
+                        }
                     }
                     Writer::Chain { .. } | Writer::Charted(_) | Writer::Frozen { .. } | Writer::Withheld => {}
                 }
@@ -800,9 +852,10 @@ impl RecordedForms {
             _ => None,
         };
         if let Some(why) = fault {
+            quiet = false;
             Self::withhold(dataset, tables, &why);
         }
-        Ok(())
+        Ok(quiet)
     }
 }
 
@@ -903,6 +956,9 @@ impl Forms for RecordedForms {
                     }
                     if outcome.is_err() {
                         dataset.fold = Folding::open(dataset.registration, &dataset.instance, facts);
+                        if matches!(dataset.writer, Writer::Charted(_)) {
+                            dataset.fold.set_series_only();
+                        }
                         dataset.reseed = false;
                     }
                     if let Some(carry) = &mut dataset.carry {
@@ -911,6 +967,9 @@ impl Forms for RecordedForms {
                 } else {
                     dataset.reseed = false;
                     dataset.fold = Folding::open(dataset.registration, &dataset.instance, facts);
+                    if matches!(dataset.writer, Writer::Charted(_)) {
+                        dataset.fold.set_series_only();
+                    }
                     if let Some(carry) = dataset.carry.as_mut() {
                         carry.reaches(dataset.fold.reach());
                         let outcome = if is_carried { Err(carry::NO_STATE.to_owned()) } else { Ok(()) };

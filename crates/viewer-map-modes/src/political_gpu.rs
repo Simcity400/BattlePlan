@@ -424,6 +424,10 @@ pub struct View {
 }
 
 impl View {
+    pub fn province_ids_buffer(&self) -> (wgpu::Buffer, u32, u32, bool) {
+        let p = self.base.strategic.params;
+        (self.base.strategic.ids.clone(), p.width, p.height, p.packed_ids != 0)
+    }
     pub fn new(base: Arc<Static>, device: &wgpu::Device, queue: &wgpu::Queue) -> io::Result<Self> {
         base.registry().views += 1;
         let mut view = Self {
@@ -865,14 +869,17 @@ impl Kernel {
             "field_seed",
         ]
         .map(|entry| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(entry),
-                layout: Some(&pipeline_layout),
-                module: &module,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache: None,
-            })
+            shader_pipeline::gpu::create_compute_pipeline(
+                device,
+                &wgpu::ComputePipelineDescriptor {
+                    label: Some(entry),
+                    layout: Some(&pipeline_layout),
+                    module: &module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    cache: None,
+                },
+            )
         });
         let outputs_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("political texture outputs"),
@@ -893,14 +900,17 @@ impl Kernel {
             immediate_size: 0,
         });
         let texture_pipeline = |entry| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(entry),
-                layout: Some(&textures),
-                module: &module,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache: None,
-            })
+            shader_pipeline::gpu::create_compute_pipeline(
+                device,
+                &wgpu::ComputePipelineDescriptor {
+                    label: Some(entry),
+                    layout: Some(&textures),
+                    module: &module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    cache: None,
+                },
+            )
         };
         let texture_pipelines = ["field_top", "field_bottom", "field_both"].map(texture_pipeline);
         let seeded_texture_pipelines =
@@ -1365,7 +1375,6 @@ impl PoliticalGpu {
             && regions.country_of.len() >= self.mapping.len()
         {
             let mut changed_provs = Vec::new();
-            let mut too_many = false;
             for (province, (&old, &new)) in self
                 .source_keys
                 .iter()
@@ -1374,13 +1383,9 @@ impl PoliticalGpu {
             {
                 if old != new {
                     changed_provs.push(province);
-                    if changed_provs.len() > 512 {
-                        too_many = true;
-                        break;
-                    }
                 }
             }
-            if !too_many {
+            if changed_provs.len().saturating_mul(2) < self.mapping.len() {
                 let mut changed_keys = Vec::new();
                 for (&key, &slot) in &self.keys {
                     if slot != 0 && rgb(regions.country_color(key)) != self.regions[slot].color {

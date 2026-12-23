@@ -193,6 +193,88 @@ pub fn plane_bytes(count: usize) -> usize {
     count.div_ceil(4)
 }
 
+#[inline]
+pub fn plane_all_zero(plane: &[u8], start: usize, len: usize) -> bool {
+    if len == 0 {
+        return true;
+    }
+    let end = start + len;
+    let mut i = start;
+    if i & 3 != 0 {
+        let b = plane[i >> 2];
+        let rem = (4 - (i & 3)).min(end - i);
+        let shift = (i & 3) * 2;
+        let mask = ((1u16 << (rem * 2)) - 1) as u8;
+        if (b >> shift) & mask != 0 {
+            return false;
+        }
+        i += rem;
+        if i == end {
+            return true;
+        }
+    }
+    let mut byte_idx = i >> 2;
+    let full_bytes = end >> 2;
+    while byte_idx + 8 <= full_bytes {
+        if u64::from_le_bytes(plane[byte_idx..byte_idx + 8].try_into().unwrap()) != 0 {
+            return false;
+        }
+        byte_idx += 8;
+    }
+    while byte_idx < full_bytes {
+        if plane[byte_idx] != 0 {
+            return false;
+        }
+        byte_idx += 1;
+    }
+    let tail = end & 3;
+    if tail != 0 {
+        let mask = ((1u16 << (tail * 2)) - 1) as u8;
+        if plane[full_bytes] & mask != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+#[inline]
+pub fn plane_count_carries(plane: &[u8], start: usize, len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let end = start + len;
+    let mut i = start;
+    let mut non_carries = 0usize;
+    if i & 3 != 0 {
+        let b = plane[i >> 2];
+        let rem = (4 - (i & 3)).min(end - i);
+        let shift = (i & 3) * 2;
+        let mask = (((1u16 << (rem * 2)) - 1) as u8) & 0xAA;
+        non_carries += ((b >> shift) & mask).count_ones() as usize;
+        i += rem;
+        if i == end {
+            return len - non_carries;
+        }
+    }
+    let mut byte_idx = i >> 2;
+    let full_bytes = end >> 2;
+    while byte_idx + 8 <= full_bytes {
+        let w = u64::from_le_bytes(plane[byte_idx..byte_idx + 8].try_into().unwrap());
+        non_carries += (w & 0xAAAA_AAAA_AAAA_AAAA).count_ones() as usize;
+        byte_idx += 8;
+    }
+    while byte_idx < full_bytes {
+        non_carries += (plane[byte_idx] & 0xAA).count_ones() as usize;
+        byte_idx += 1;
+    }
+    let tail = end & 3;
+    if tail != 0 {
+        let mask = (((1u16 << (tail * 2)) - 1) as u8) & 0xAA;
+        non_carries += (plane[full_bytes] & mask).count_ones() as usize;
+    }
+    len - non_carries
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Bytes<'a> {
     bytes: &'a [u8],
@@ -224,6 +306,7 @@ impl<'a> Bytes<'a> {
         Refused::damaged("a section", format!("ends inside {what}"))
     }
 
+    #[inline(always)]
     pub fn u8(&mut self) -> Result<u8, Refused> {
         let byte = *self.bytes.get(self.at).ok_or_else(|| Self::short("a byte"))?;
         self.at += 1;
@@ -235,6 +318,7 @@ impl<'a> Bytes<'a> {
         Ok(u64::from_le_bytes(raw.try_into().map_err(|_| Self::short("a number"))?))
     }
 
+    #[inline(always)]
     pub fn raw(&mut self, count: usize) -> Result<&'a [u8], Refused> {
         let end = self.at.checked_add(count).filter(|&end| end <= self.bytes.len()).ok_or_else(|| Self::short("a byte run"))?;
         let bytes = &self.bytes[self.at..end];
@@ -242,21 +326,435 @@ impl<'a> Bytes<'a> {
         Ok(bytes)
     }
 
+    #[inline(always)]
     pub fn blob(&mut self) -> Result<&'a [u8], Refused> {
         let count = self.count()?;
         self.raw(count)
     }
 
+    #[inline(always)]
     pub fn varint(&mut self) -> Result<u64, Refused> {
-        let mut value = 0u64;
-        let mut shift = 0u32;
+        let rest = &self.bytes[self.at..];
+        let &first = rest.first().ok_or_else(|| Self::short("a byte"))?;
+        if first < 0x80 {
+            self.at += 1;
+            return Ok(u64::from(first));
+        }
+        if let Some(&second) = rest.get(1)
+            && second < 0x80
+        {
+            self.at += 2;
+            return Ok(u64::from(first & 0x7f) | (u64::from(second) << 7));
+        }
+        self.at += 1;
+        self.varint_slow(first)
+    }
+
+    #[inline(always)]
+    pub fn skip_varint(&mut self) -> Result<(), Refused> {
+        let rest = &self.bytes[self.at..];
+        let &first = rest.first().ok_or_else(|| Self::short("a byte"))?;
+        if first < 0x80 {
+            self.at += 1;
+            return Ok(());
+        }
+        if let Some(&second) = rest.get(1)
+            && second < 0x80
+        {
+            self.at += 2;
+            return Ok(());
+        }
+        self.at += 1;
+        self.skip_varint_slow()
+    }
+
+    #[inline]
+    pub fn skip_varints(&mut self, mut count: usize) -> Result<(), Refused> {
+        let bytes = self.bytes;
+        let len = bytes.len();
+        let mut pos = self.at;
+        while count >= 8 && pos + 8 <= len {
+            let word = u64::from_le_bytes(bytes[pos..pos + 8].try_into().unwrap());
+            let term = !word & 0x8080_8080_8080_8080;
+            let done = term.count_ones() as usize;
+            if done == 8 {
+                pos += 8;
+                count -= 8;
+                continue;
+            }
+            if done > 0 && done <= count {
+                let last_term_byte = 7 - ((term.leading_zeros() as usize) >> 3);
+                pos += last_term_byte + 1;
+                count -= done;
+                continue;
+            }
+            let b0 = bytes[pos];
+            if b0 < 0x80 {
+                pos += 1;
+            } else if bytes[pos + 1] < 0x80 {
+                pos += 2;
+            } else {
+                self.at = pos + 1;
+                self.skip_varint_slow()?;
+                pos = self.at;
+            }
+            count -= 1;
+        }
+        while count > 0 {
+            if pos + 8 <= len {
+                let word = u64::from_le_bytes(bytes[pos..pos + 8].try_into().unwrap());
+                let term = !word & 0x8080_8080_8080_8080;
+                let done = term.count_ones() as usize;
+                if done > 0 && done <= count {
+                    let last_term_byte = 7 - ((term.leading_zeros() as usize) >> 3);
+                    pos += last_term_byte + 1;
+                    count -= done;
+                    continue;
+                }
+            }
+            let b0 = *bytes.get(pos).ok_or_else(|| Self::short("a byte"))?;
+            if b0 < 0x80 {
+                pos += 1;
+            } else if let Some(&b1) = bytes.get(pos + 1)
+                && b1 < 0x80
+            {
+                pos += 2;
+            } else {
+                self.at = pos + 1;
+                self.skip_varint_slow()?;
+                pos = self.at;
+            }
+            count -= 1;
+        }
+        self.at = pos;
+        Ok(())
+    }
+
+    #[inline]
+    pub fn sum_zigzags(&mut self, mut count: usize) -> Result<i64, Refused> {
+        let bytes = self.bytes;
+        let len = bytes.len();
+        let mut pos = self.at;
+        let mut acc = 0i64;
+        while count > 0 {
+            if count >= 8 && pos + 8 <= len {
+                let word = u64::from_le_bytes(bytes[pos..pos + 8].try_into().unwrap());
+                if (word & 0x8080_8080_8080_8080) == 0 {
+                    if word != 0 {
+                        let arr = word.to_le_bytes();
+                        acc = acc
+                            .wrapping_add(unzig(u64::from(arr[0])))
+                            .wrapping_add(unzig(u64::from(arr[1])))
+                            .wrapping_add(unzig(u64::from(arr[2])))
+                            .wrapping_add(unzig(u64::from(arr[3])))
+                            .wrapping_add(unzig(u64::from(arr[4])))
+                            .wrapping_add(unzig(u64::from(arr[5])))
+                            .wrapping_add(unzig(u64::from(arr[6])))
+                            .wrapping_add(unzig(u64::from(arr[7])));
+                    }
+                    pos += 8;
+                    count -= 8;
+                    continue;
+                }
+            }
+            let b0 = *bytes.get(pos).ok_or_else(|| Self::short("a byte"))?;
+            let raw = if b0 < 0x80 {
+                pos += 1;
+                u64::from(b0)
+            } else if let Some(&b1) = bytes.get(pos + 1)
+                && b1 < 0x80
+            {
+                pos += 2;
+                u64::from(b0 & 0x7f) | (u64::from(b1) << 7)
+            } else {
+                self.at = pos + 1;
+                let v = self.varint_slow(b0)?;
+                pos = self.at;
+                v
+            };
+            acc = acc.wrapping_add(unzig(raw));
+            count -= 1;
+        }
+        self.at = pos;
+        Ok(acc)
+    }
+
+    #[inline]
+    pub fn sum_d2_zigzags(&mut self, mut count: usize) -> Result<i64, Refused> {
+        let bytes = self.bytes;
+        let len = bytes.len();
+        let mut pos = self.at;
+        let mut acc = 0i64;
+        let mut prev_d1 = 0i64;
+        while count > 0 {
+            if count >= 8 && pos + 8 <= len {
+                let word = u64::from_le_bytes(bytes[pos..pos + 8].try_into().unwrap());
+                if (word & 0x8080_8080_8080_8080) == 0 {
+                    if word == 0 {
+                        acc = acc.wrapping_add(prev_d1.wrapping_mul(8));
+                    } else {
+                        for b in word.to_le_bytes() {
+                            prev_d1 = prev_d1.wrapping_add(unzig(u64::from(b)));
+                            acc = acc.wrapping_add(prev_d1);
+                        }
+                    }
+                    pos += 8;
+                    count -= 8;
+                    continue;
+                }
+            }
+            let b0 = *bytes.get(pos).ok_or_else(|| Self::short("a byte"))?;
+            let raw = if b0 < 0x80 {
+                pos += 1;
+                u64::from(b0)
+            } else if let Some(&b1) = bytes.get(pos + 1)
+                && b1 < 0x80
+            {
+                pos += 2;
+                u64::from(b0 & 0x7f) | (u64::from(b1) << 7)
+            } else {
+                self.at = pos + 1;
+                let v = self.varint_slow(b0)?;
+                pos = self.at;
+                v
+            };
+            prev_d1 = prev_d1.wrapping_add(unzig(raw));
+            acc = acc.wrapping_add(prev_d1);
+            count -= 1;
+        }
+        self.at = pos;
+        Ok(acc)
+    }
+
+    #[inline]
+    pub fn sum_zigzags_scaled(&mut self, mut count: usize, scale: i128, what: &'static str, err: &'static str) -> Result<i64, Refused> {
+        let bytes = self.bytes;
+        let len = bytes.len();
+        let mut pos = self.at;
+        let mut acc = 0i64;
+        let fast_1b = i128::from(i64::MAX) / scale >= 64;
+        while count > 0 {
+            if fast_1b && count >= 8 && pos + 8 <= len {
+                let word = u64::from_le_bytes(bytes[pos..pos + 8].try_into().unwrap());
+                if (word & 0x8080_8080_8080_8080) == 0 {
+                    if word != 0 {
+                        let arr = word.to_le_bytes();
+                        let s = unzig(u64::from(arr[0]))
+                            .wrapping_add(unzig(u64::from(arr[1])))
+                            .wrapping_add(unzig(u64::from(arr[2])))
+                            .wrapping_add(unzig(u64::from(arr[3])))
+                            .wrapping_add(unzig(u64::from(arr[4])))
+                            .wrapping_add(unzig(u64::from(arr[5])))
+                            .wrapping_add(unzig(u64::from(arr[6])))
+                            .wrapping_add(unzig(u64::from(arr[7])));
+                        acc = acc.wrapping_add(s);
+                    }
+                    pos += 8;
+                    count -= 8;
+                    continue;
+                }
+            }
+            let b0 = *bytes.get(pos).ok_or_else(|| Self::short("a byte"))?;
+            let raw = if b0 < 0x80 {
+                pos += 1;
+                u64::from(b0)
+            } else if let Some(&b1) = bytes.get(pos + 1)
+                && b1 < 0x80
+            {
+                pos += 2;
+                u64::from(b0 & 0x7f) | (u64::from(b1) << 7)
+            } else {
+                self.at = pos + 1;
+                let v = self.varint_slow(b0)?;
+                pos = self.at;
+                v
+            };
+            let v = unzig(raw);
+            if !(fast_1b && raw < 0x80) {
+                i128::from(v)
+                    .checked_mul(scale)
+                    .and_then(|p| i64::try_from(p).ok())
+                    .ok_or_else(|| Refused::damaged(what, err))?;
+            }
+            acc = acc.wrapping_add(v);
+            count -= 1;
+        }
+        self.at = pos;
+        Ok(acc.wrapping_mul(scale as i64))
+    }
+
+    #[inline]
+    pub fn sum_d2_zigzags_scaled(&mut self, mut count: usize, scale: i128, what: &'static str, err: &'static str) -> Result<i64, Refused> {
+        let bytes = self.bytes;
+        let len = bytes.len();
+        let mut pos = self.at;
+        let mut acc = 0i64;
+        let mut prev_d1 = 0i64;
+        let limit = (i128::from(i64::MAX) / scale).min(i128::from(i64::MAX)) as i64;
+        let safe_bound = limit.saturating_sub(8 * 64);
+        while count > 0 {
+            if count >= 8 && pos + 8 <= len {
+                let word = u64::from_le_bytes(bytes[pos..pos + 8].try_into().unwrap());
+                if (word & 0x8080_8080_8080_8080) == 0 {
+                    if word == 0 {
+                        acc = acc.wrapping_add(prev_d1.wrapping_mul(8));
+                        pos += 8;
+                        count -= 8;
+                        continue;
+                    }
+                    if prev_d1.unsigned_abs() <= safe_bound as u64 && safe_bound > 0 {
+                        for b in word.to_le_bytes() {
+                            prev_d1 = prev_d1.wrapping_add(unzig(u64::from(b)));
+                            acc = acc.wrapping_add(prev_d1);
+                        }
+                        pos += 8;
+                        count -= 8;
+                        continue;
+                    }
+                }
+            }
+            let b0 = *bytes.get(pos).ok_or_else(|| Self::short("a byte"))?;
+            let raw = if b0 < 0x80 {
+                pos += 1;
+                u64::from(b0)
+            } else if let Some(&b1) = bytes.get(pos + 1)
+                && b1 < 0x80
+            {
+                pos += 2;
+                u64::from(b0 & 0x7f) | (u64::from(b1) << 7)
+            } else {
+                self.at = pos + 1;
+                let v = self.varint_slow(b0)?;
+                pos = self.at;
+                v
+            };
+            prev_d1 = prev_d1.wrapping_add(unzig(raw));
+            i128::from(prev_d1)
+                .checked_mul(scale)
+                .and_then(|p| i64::try_from(p).ok())
+                .ok_or_else(|| Refused::damaged(what, err))?;
+            acc = acc.wrapping_add(prev_d1);
+            count -= 1;
+        }
+        self.at = pos;
+        Ok(acc.wrapping_mul(scale as i64))
+    }
+
+    #[inline]
+    pub fn count_hours_le(
+        &mut self,
+        mut count: usize,
+        base_h: i64,
+        max_h: i64,
+        upto: i64,
+        what: &'static str,
+        order_err: &'static str,
+    ) -> Result<u32, Refused> {
+        let bytes = self.bytes;
+        let len = bytes.len();
+        let mut pos = self.at;
+        let mut prev_h = base_h;
+        let mut prev_hd = 1i64;
+        let mut apply = 0u32;
+        while count > 0 {
+            if count >= 8 && pos + 8 <= len {
+                let word = u64::from_le_bytes(bytes[pos..pos + 8].try_into().unwrap());
+                if word == 0
+                    && prev_hd > 0
+                    && let Some(step8) = prev_hd.checked_mul(8)
+                    && let Some(end_h) = prev_h.checked_add(step8)
+                    && end_h <= max_h
+                {
+                    if end_h <= upto {
+                        apply += 8;
+                    } else if prev_h < upto {
+                        apply += ((upto - prev_h) / prev_hd) as u32;
+                    }
+                    prev_h = end_h;
+                    pos += 8;
+                    count -= 8;
+                    continue;
+                }
+                if (word & 0x8080_8080_8080_8080) == 0 {
+                    for b in word.to_le_bytes() {
+                        let hdd = unzig(u64::from(b));
+                        let hd = prev_hd.checked_add(hdd).ok_or_else(|| Refused::damaged(what, "names an hour out of range"))?;
+                        let h_i64 = prev_h.checked_add(hd).ok_or_else(|| Refused::damaged(what, "names an hour out of range"))?;
+                        if h_i64 <= prev_h || h_i64 > max_h {
+                            return Err(Refused::damaged(what, order_err));
+                        }
+                        prev_h = h_i64;
+                        prev_hd = hd;
+                        apply += u32::from(h_i64 <= upto);
+                    }
+                    pos += 8;
+                    count -= 8;
+                    continue;
+                }
+            }
+            let b0 = *bytes.get(pos).ok_or_else(|| Self::short("a byte"))?;
+            let raw = if b0 < 0x80 {
+                pos += 1;
+                u64::from(b0)
+            } else if let Some(&b1) = bytes.get(pos + 1)
+                && b1 < 0x80
+            {
+                pos += 2;
+                u64::from(b0 & 0x7f) | (u64::from(b1) << 7)
+            } else {
+                self.at = pos + 1;
+                let v = self.varint_slow(b0)?;
+                pos = self.at;
+                v
+            };
+            let hdd = unzig(raw);
+            let hd = prev_hd.checked_add(hdd).ok_or_else(|| Refused::damaged(what, "names an hour out of range"))?;
+            let h_i64 = prev_h.checked_add(hd).ok_or_else(|| Refused::damaged(what, "names an hour out of range"))?;
+            if h_i64 <= prev_h || h_i64 > max_h {
+                return Err(Refused::damaged(what, order_err));
+            }
+            prev_h = h_i64;
+            prev_hd = hd;
+            apply += u32::from(h_i64 <= upto);
+            count -= 1;
+        }
+        self.at = pos;
+        Ok(apply)
+    }
+
+    #[inline(never)]
+    fn skip_varint_slow(&mut self) -> Result<(), Refused> {
+        let bytes = self.bytes;
+        let mut pos = self.at;
+        for shift in 1..10u32 {
+            let byte = *bytes.get(pos).ok_or_else(|| Self::short("a varint"))?;
+            pos += 1;
+            if byte < 0x80 {
+                if shift == 9 && byte > 1 {
+                    return Err(Refused::damaged("a section", "holds a varint past 64 bits"));
+                }
+                self.at = pos;
+                return Ok(());
+            }
+        }
+        Err(Refused::damaged("a section", "holds a varint past 64 bits"))
+    }
+
+    #[inline(never)]
+    fn varint_slow(&mut self, first: u8) -> Result<u64, Refused> {
+        let bytes = self.bytes;
+        let mut pos = self.at;
+        let mut value = u64::from(first & 0x7f);
+        let mut shift = 7u32;
         loop {
-            let byte = self.u8()?;
+            let byte = *bytes.get(pos).ok_or_else(|| Self::short("a byte"))?;
+            pos += 1;
             if shift == 63 && byte > 1 {
                 return Err(Refused::damaged("a section", "holds a number wider than 64 bits"));
             }
             value |= u64::from(byte & 0x7f) << shift;
             if byte & 0x80 == 0 {
+                self.at = pos;
                 return Ok(value);
             }
             shift += 7;
@@ -287,14 +785,17 @@ impl<'a> Bytes<'a> {
         }
     }
 
+    #[inline(always)]
     pub fn varint_u32(&mut self) -> Result<u32, Refused> {
         u32::try_from(self.varint()?).map_err(|_| Refused::damaged("a section", "holds a count wider than 32 bits"))
     }
 
+    #[inline(always)]
     pub fn count(&mut self) -> Result<usize, Refused> {
         Ok(self.varint_u32()? as usize)
     }
 
+    #[inline(always)]
     pub fn zigzag(&mut self) -> Result<i64, Refused> {
         Ok(unzig(self.varint()?))
     }

@@ -10,7 +10,7 @@ pub fn run(args: Vec<OsString>) -> u8 {
     let name = format!("dev {tool}");
     let options = if args.first().is_some_and(|first| first == "record") { &args[1..] } else { &args[..] };
     let reply = if tool == "record" && recorder::recording::record_output(options).is_ok_and(|output| output.is_none()) {
-        Reply::failed(Failure::usage("dev.outRequired", "Standalone recording writes only into --out, so --out is required.").hint("battleplan-cli dev record --out DIR --confirm"))
+        Reply::failed(Failure::usage("dev.outRequired", "Standalone recording writes only into --out, so --out is required.").hint("battleplan-cli dev record --out DIR"))
     } else {
         match recorder::recording::command(args) {
             Ok(()) => Reply::ok(serde_json::json!({ "exitCode": 0 })),

@@ -183,13 +183,7 @@ fn zoomed_pair(cx: &Ctx<'_>, zoom: Scaled) -> Option<(scene_style::Tokens, scene
     }
     let base = cx.tokens.scale.factor();
     let scale = scene_style::Scale::new(base * zoom.space).ok()?;
-    let theme = scene_style::Theme::built_in(cx.tokens.mode).with_appearance(&cx.tokens.appearance);
-    let mut tokens = scene_style::Tokens::resolve(&theme, scene_style::Scale::new(base * zoom.ty).ok()?).typed(cx.tokens.typography);
-    tokens.colour = cx.tokens.colour;
-    tokens.marks = cx.tokens.marks;
-    tokens.series = cx.tokens.series.clone();
-    tokens.sequential = cx.tokens.sequential.clone();
-    tokens.diverging = cx.tokens.diverging.clone();
+    let tokens = cx.tokens.rescaled(scene_style::Scale::new(base * zoom.ty).ok()?);
     let mut styles = scene_style::FamilyStyles::at(scale);
     styles.frame.rail_width = cx.styles.frame.rail_width;
     styles.frame.rail_gap = cx.styles.frame.rail_gap;
@@ -989,7 +983,7 @@ impl<F: Family> Panel<F> {
         }
         let (targets, live) = (self.out.target_count(), self.scene.hit_key_count());
         if targets > live + live {
-            let live: std::collections::HashSet<Key> = self.scene.hit_keys().collect();
+            let live: widget_data::hash::HashSet<Key> = self.scene.hit_keys().collect();
             self.out.retain_targets(|k| live.contains(k));
         }
         let column = self.column(cx);

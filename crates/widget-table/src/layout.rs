@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use widget_core::hash::HashMap;
 use std::sync::Arc;
 
 use scene_marks::{Color, Point, Rect, ShapedText, Stamp, Tween};
@@ -461,7 +462,7 @@ pub fn foot(model: &TableModel, state: &TableState) -> widget_core::frame::Foot 
 fn foot_with_top(model: &TableModel, state: &TableState, top: Option<u32>, headed: bool) -> widget_core::frame::Foot {
     use widget_core::frame::{Foot, Phrase, Scope};
     let spec = model.spec();
-    if model.is_empty() || crate::feed::of(model).is_some() {
+    if model.is_empty() || crate::feed::of(model).is_some() || spec.summary.is_some() {
         return Foot::total(spec.total.clone());
     }
     let rows = if spec.picks.is_some() {
@@ -540,17 +541,18 @@ fn with_descendants(model: &TableModel, rows: &[usize]) -> Vec<usize> {
         return out;
     }
     let shown = order::shown_rows(store, model.hour);
-    let mut children: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); store.len()];
     for row in (0..store.len()).filter(|&row| shown.as_ref().is_none_or(|s| s[row])) {
         if let Some(parent) = store.info(row).parent.as_ref().and_then(|key| store.position(key)) {
-            children.entry(parent).or_default().push(row);
+            children[parent].push(row);
         }
     }
-    let mut seen: std::collections::HashSet<usize> = rows.iter().copied().collect();
+    let mut seen = vec![false; store.len()];
+    rows.iter().for_each(|&row| seen[row] = true);
     let mut stack = rows.to_vec();
     while let Some(row) = stack.pop() {
-        for &child in children.get(&row).into_iter().flatten() {
-            if seen.insert(child) {
+        for &child in &children[row] {
+            if !std::mem::replace(&mut seen[child], true) {
                 out.push(child);
                 stack.push(child);
             }
@@ -609,6 +611,7 @@ pub struct TableLayout {
     pub fitted_foot: Option<widget_core::frame::Foot>,
     pub measured: Vec<usize>,
     pub fitted: Vec<usize>,
+    pub names: fit::Names,
     pub panes: Vec<PaneGeo>,
     pub head: Option<Rect>,
     pub heads: Vec<Head>,
@@ -1002,14 +1005,19 @@ fn scaled(model: &TableModel, c: &Col) -> bool {
     c.bars || matches!(model.look(c.column).kind, Kind::Track | Kind::Share | Kind::TwoWay | Kind::Shaded)
 }
 
+fn chosen_open(defaults: &BTreeMap<RowKey, bool>, chosen: &BTreeMap<RowKey, bool>) -> BTreeMap<RowKey, bool> {
+    defaults.iter().map(|(key, &open)| (key.clone(), chosen.get(key).copied().unwrap_or(open))).collect()
+}
+
 pub(crate) fn stacked_subjects(model: &TableModel, cx: &Ctx<'_>) -> bool {
     let subjects = model.spec().looks.iter().filter(|look| look.subject.is_some());
     subjects.clone().any(|look| look.bars) || subjects.count() > cx.styles.table.subject_inline_count as usize
 }
 
-pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, TableFamily>>) -> TableLayout {
+pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState, body: Rect, cx: &Ctx<'_>, mut previous: Option<Previous<'_, TableFamily>>) -> TableLayout {
     let st = &cx.styles.table;
     let spec = model.spec();
+    let mut names = previous.as_mut().map(|p| std::mem::take(&mut p.layout.names)).unwrap_or_default();
     let (before, mut old) = match previous {
         Some(Previous { model: pm, next: pn, state: ps, body: pb, layout }) if same_frame(pm, model) && ps.choices == state.choices => (Some(Before { model: pm, next: pn, state: ps, body: pb }), Some(layout)),
         _ => (None, None),
@@ -1035,19 +1043,19 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
     } else {
         st.column_head_height
     };
-    let whole_fits = |m: &TableModel, body: Rect| {
-        let base = row_height(m, &state.choices, st);
-        let rows: f32 = (0..m.len()).map(|r| if m.rows.info(r).parent.is_some() { st.child_row_height } else { base }).sum();
+    let whole_fits = |body: Rect| {
+        let base = row_height(model, &state.choices, st);
+        let rows: f32 = (0..model.len()).map(|r| if model.rows.info(r).parent.is_some() { st.child_row_height } else { base }).sum();
         state.choices.opened && head_height + rows <= body.height()
     };
-    let opened = |m: &TableModel, families: &Families, open: &BTreeMap<RowKey, bool>, every: bool| -> BTreeMap<RowKey, bool> {
-        let (adds, draws) = (families.adding(m), families.drawing(m));
-        let folds = (0..m.len()).filter(|&r| matches!(m.rows.info(r).fold, Some(widget_models::table::Fold::More(_)))).map(|r| (m.rows.key(r).clone(), open.get(m.rows.key(r)).copied().unwrap_or(false)));
-        (0..m.len()).filter(|&r| m.rows.info(r).branch).map(|r| (m.rows.key(r).clone(), open.get(m.rows.key(r)).copied().unwrap_or(m.spec().log.is_none() && ((every && draws[r]) || adds[r])))).chain(folds).collect()
+    let opened = |every: bool| -> BTreeMap<RowKey, bool> {
+        let (adds, draws) = (families.adding(model), if every { families.drawing(model) } else { vec![false; model.len()] });
+        let folds = (0..model.len()).filter(|&r| matches!(model.rows.info(r).fold, Some(widget_models::table::Fold::More(_)))).map(|r| (model.rows.key(r).clone(), false));
+        (0..model.len()).filter(|&r| model.rows.info(r).branch).map(|r| (model.rows.key(r).clone(), spec.log.is_none() && (draws[r] || adds[r]))).chain(folds).collect()
     };
-    let defaults = (page || state.choices.opened).then(|| Arc::new(opened(model, &families, &BTreeMap::new(), whole_fits(model, body))));
-    let opened_now = defaults.as_ref().map(|defaults| defaults.iter().map(|(key, &open)| (key.clone(), state.open.get(key).copied().unwrap_or(open))).collect::<BTreeMap<RowKey, bool>>());
-    let opened_before = before.as_ref().filter(|b| page_of(b.body) || b.state.choices.opened).map(|b| opened(b.model, &Families::of(b.model), &b.state.open, whole_fits(b.model, b.body)));
+    let defaults = (page || state.choices.opened).then(|| Arc::new(opened(whole_fits(body))));
+    let opened_now = defaults.as_ref().map(|defaults| chosen_open(defaults, &state.open));
+    let opened_before = before.as_ref().zip(old.as_ref().and_then(|o| o.opened.as_ref())).map(|(b, defaults)| chosen_open(defaults, &b.state.open));
     let expanded: &BTreeMap<RowKey, bool> = if feed.is_some() { &shut } else { opened_now.as_ref().unwrap_or(&state.open) };
     let order = match (&before, old.as_mut()) {
         (Some(b), Some(o)) => order::kept(model, order::wanted(model, &state.sort), expanded, b.model, if feed.is_some() { &shut } else { opened_before.as_ref().unwrap_or(&b.state.open) }, std::mem::take(&mut o.order)),
@@ -1088,7 +1096,7 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
     let stacked = match old.as_ref() {
         Some(o) if fit_reused => o.stacked,
         _ if pane_count > 1 && feed.is_none() && (state.choices.opened || (spec.head && spec.narrow == crate::model::NarrowMode::Hide)) => {
-            let beside = fit::fit(model, (side_w - cue_room(model, &fitted, cx), 0.0), sorted, (&fitted, if spec.log.is_some() { &measured } else { &fitted }), (&state.choices, &state.forms), cx);
+            let beside = fit::fit(model, (side_w - cue_room(model, &fitted, cx), 0.0), sorted, (&fitted, if spec.log.is_some() { &measured } else { &fitted }), (&state.choices, &state.forms), &mut names, cx);
             let whole = heads_whole(model, &beside, sorted, cx) && (!state.choices.opened || (beside.hidden.is_empty() && beside.natural <= beside.room));
             side_fit = whole.then_some(beside);
             !whole
@@ -1099,7 +1107,7 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
 
     let noticed = notice(model, &order);
     widget_core::states::withhold(&spec.warnings, Some(model.hour));
-    let mut y = body.y0;
+    let mut y = body.y0 + crate::summary::height(model, body, cx);
     let notice = noticed.map(|words| {
         let r = Rect::new(body.x0, y, body.x1, y + st.gap_row_height);
         y += st.gap_row_height;
@@ -1161,7 +1169,7 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
         _ if feed.is_some() => fit::Fit { room: pane_w, natural: pane_w, content: pane_w, ..Default::default() },
         (Some(o), _) if fit_reused => std::mem::take(&mut o.fit),
         (_, Some(beside)) => beside,
-        _ => fit::fit(model, (pane_w - cue_room(model, &fitted, cx), if title_row.is_some() { 0.0 } else { more_room(model, &state.choices, cx) }), sorted, (&fitted, if spec.log.is_some() { &measured } else { &fitted }), (&state.choices, &state.forms), cx),
+        _ => fit::fit(model, (pane_w - cue_room(model, &fitted, cx), if title_row.is_some() { 0.0 } else { more_room(model, &state.choices, cx) }), sorted, (&fitted, if spec.log.is_some() { &measured } else { &fitted }), (&state.choices, &state.forms), &mut names, cx),
     };
     let fit = if feed.is_some() || fit_reused { fit } else { names_beside_flags(model, fit, (&fitted, sorted), cx) };
     let taller = fit.stacked_log || (feed.is_none() && spec.media.is_none() && names_cut(model, &fit, &fitted, cx));
@@ -1456,6 +1464,7 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
         fitted_foot,
         measured,
         fitted,
+        names,
         panes,
         head,
         heads,
@@ -1641,7 +1650,7 @@ pub fn opens(model: &TableModel, row: usize, cx: &Ctx<'_>) -> bool {
 }
 
 pub fn row_acts(model: &TableModel, row: usize, cx: &Ctx<'_>) -> bool {
-    opens(model, row, cx)
+    opens(model, row, cx) || model.row_drill(row).is_some()
 }
 
 fn any_acts(model: &TableModel, rows: &[usize], cx: &Ctx<'_>) -> bool {
@@ -1763,7 +1772,8 @@ pub(crate) fn cues_room(model: &TableModel, rows: &[usize], cx: &Ctx<'_>) -> f32
 }
 
 pub(crate) fn actions_room(model: &TableModel, rows: &[usize], cx: &Ctx<'_>) -> f32 {
-    rows.iter().map(|&row| actions_width(model, row, cx)).fold(0.0, f32::max)
+    let buttons = if rows.iter().any(|&row| model.rows.info(row).collect.is_some()) { action_width(cx) } else { 0.0 };
+    if any_acts(model, rows, cx) { buttons.max(widget_core::paint::drill_cue_width(cx)) } else { buttons }
 }
 
 pub(crate) fn acts_in(model: &TableModel, columns: impl IntoIterator<Item = usize>) -> Option<usize> {
@@ -1939,8 +1949,9 @@ fn place_line(g: &Step<'_, '_>, was: Option<&mut Was<'_>>, pane: &PaneGeo, line:
     };
     let prow = q.row.unwrap_or(row);
     let (now, before) = ((&model.rows, row), (&w.model.rows, prow));
-    let whole = unchanged(now, before, None);
-    if !whole && !unchanged(now, before, Some(&[INFO])) {
+    let titled = model.rows.key(row) == w.model.rows.key(prow) && model.rows.info(row).draws_like(w.model.rows.info(prow));
+    let whole = titled && model.rows.cells(row).get(INFO + 1..) == w.model.rows.cells(prow).get(INFO + 1..);
+    if !titled {
         row_own(g, &rcx, line, &mut p);
         for (ci, c) in g.fit.cols.iter().enumerate() {
             p.outs.push(cell_out(g, &rcx, line, ci, c));
@@ -1969,7 +1980,9 @@ fn place_line(g: &Step<'_, '_>, was: Option<&mut Was<'_>>, pane: &PaneGeo, line:
             }
         }
     }
-    q.stamp = row_stamp(now, before, q.stamp, context);
+    if !(whole && context) {
+        q.stamp = Stamp::fresh();
+    }
     q.line = line;
     q.top = top;
     q.held = false;
@@ -2001,14 +2014,6 @@ fn unchanged(now: (&Store, usize), before: (&Store, usize), columns: Option<&[us
             let (x, y) = (now.0.cells(now.1), before.0.cells(before.1));
             now.0.key(now.1) == before.0.key(before.1) && columns.map_or(x == y, |cs| cs.iter().all(|&c| x.get(c) == y.get(c)))
         }
-    }
-}
-
-fn row_stamp(now: (&Store, usize), before: (&Store, usize), kept: Stamp, context: bool) -> Stamp {
-    match (now.0, before.0) {
-        (Store::Keyed(a), Store::Keyed(b)) => stamp::row_stamp((a, now.1), Some(((b, before.1), kept)), None, context),
-        _ if context && unchanged(now, before, None) => kept,
-        _ => Stamp::fresh(),
     }
 }
 
@@ -2155,7 +2160,7 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
         unranked: g.fit.rank_w > 0.0 && g.order.unranked.is_some() && l.level == 1 && !info.total,
         next_rank,
         level: l.level,
-        open: (info.branch && g.families.kids.get(row).copied().unwrap_or(false)).then(|| match g.opened {
+        open: (info.branch && g.families.opens(row)).then(|| match g.opened {
             Some(opened) => opened.get(key).copied().unwrap_or(false),
             None => order::is_open(&model.rows, row, &g.state.open),
         }),
@@ -2263,12 +2268,31 @@ fn telling(model: &TableModel, column: usize) -> bool {
 #[derive(Default)]
 struct Families {
     parent: Vec<Option<usize>>,
-    kids: Vec<bool>,
+    children: Vec<Vec<usize>>,
     shown: Vec<bool>,
-    shared: Vec<bool>,
-    printed: Vec<String>,
+    printed: Vec<std::cell::OnceCell<String>>,
+    alike: Vec<std::cell::OnceCell<bool>>,
     columns: usize,
     name: Option<usize>,
+}
+
+fn reports(cell: &TableCell) -> bool {
+    use crate::model::{FlagList, Icons};
+    let value = |v: &widget_core::Value| matches!(v, widget_core::Value::NotRecorded(_) | widget_core::Value::Partial { .. });
+    let text = |t: &widget_core::TextValue| matches!(t, widget_core::TextValue::NotRecorded(_) | widget_core::TextValue::Partial { .. });
+    let who = |w: &crate::model::Who| text(&w.name) || w.sub.as_ref().is_some_and(text);
+    match cell {
+        TableCell::Info(_) | TableCell::Blank | TableCell::Action(_) | TableCell::Mark(_) => false,
+        TableCell::Figure(f) => value(&f.value) || f.of.as_ref().is_some_and(value),
+        TableCell::Text(t, _) => text(t),
+        TableCell::Who(w) => who(w),
+        TableCell::Status(s) => text(&s.word),
+        TableCell::Hour(v) | TableCell::Flags(FlagList::Absent(v)) | TableCell::Icons(Icons::Absent(v)) => value(v),
+        TableCell::WinRate(w) => value(&w.won) || value(&w.lost),
+        TableCell::Pair(p) => value(&p.a) || value(&p.b),
+        TableCell::Flags(FlagList::Listed(list, partial)) => partial.is_some() || list.iter().any(who),
+        TableCell::Icons(Icons::Listed(list, partial)) => partial.is_some() || list.iter().any(|icon| icon.detail.as_ref().is_some_and(text)),
+    }
 }
 
 impl Families {
@@ -2281,43 +2305,44 @@ impl Families {
         let columns = model.columns().len();
         let visible = order::shown_rows(&model.rows, model.hour);
         let shown: Vec<bool> = (0..rows).map(|row| visible.as_ref().is_none_or(|v| v[row])).collect();
-        let mut kin = vec![false; rows];
-        for (row, p) in parent.iter().enumerate() {
+        let mut children = vec![Vec::new(); rows];
+        for (row, p) in parent.iter().enumerate().filter(|&(row, _)| shown[row]) {
             if let Some(p) = *p {
-                kin[row] = true;
-                kin[p] = true;
-            }
-        }
-        let printed: Vec<String> = (0..rows * columns)
-            .map(|at| {
-                let (row, column) = (at / columns, at % columns);
-                if !kin[row] || column == crate::model::INFO {
-                    return String::new();
-                }
-                if let TableCell::Hour(hour) = model.rows.cell(row, column)
-                    && let Some(day) = cells::day_of(hour)
-                {
-                    return day;
-                }
-                crate::facts::compose(model, row, column, None).items().iter().map(|item| item.text().drawn.as_str()).collect::<Vec<_>>().join(" ")
-            })
-            .collect();
-        let mut kids = vec![false; rows];
-        let mut shared = vec![true; rows * columns];
-        for (row, p) in parent.iter().enumerate() {
-            let Some(p) = *p else { continue };
-            if !shown[row] {
-                continue;
-            }
-            kids[p] = true;
-            for column in 0..columns {
-                if printed[row * columns + column] != printed[p * columns + column] {
-                    shared[p * columns + column] = false;
-                }
+                children[p].push(row);
             }
         }
         let name = (crate::model::INFO + 1..columns).find(|&column| matches!(model.look(column).kind, Kind::Who | Kind::Text));
-        Self { parent, kids, shown, shared, printed, columns, name }
+        let families = Self { parent, children, shown, printed: vec![std::cell::OnceCell::new(); rows * columns], alike: vec![std::cell::OnceCell::new(); rows * columns], columns, name };
+        let mut related: Vec<bool> = families.parent.iter().map(Option::is_some).collect();
+        families.parent.iter().flatten().for_each(|&p| related[p] = true);
+        for row in (0..rows).filter(|&row| related[row]) {
+            for column in (0..columns).filter(|&column| reports(model.rows.cell(row, column))) {
+                families.said(model, row, column);
+            }
+        }
+        families
+    }
+
+    fn said(&self, model: &TableModel, row: usize, column: usize) -> &str {
+        self.printed[row * self.columns + column].get_or_init(|| {
+            if column == crate::model::INFO {
+                return String::new();
+            }
+            if let TableCell::Hour(hour) = model.rows.cell(row, column)
+                && let Some(day) = cells::day_of(hour)
+            {
+                return day;
+            }
+            crate::facts::compose(model, row, column, None).items().iter().map(|item| item.text().drawn.as_str()).collect::<Vec<_>>().join(" ")
+        })
+    }
+
+    fn opens(&self, row: usize) -> bool {
+        self.children.get(row).is_some_and(|children| !children.is_empty())
+    }
+
+    fn shared(&self, model: &TableModel, parent: usize, column: usize) -> bool {
+        *self.alike[parent * self.columns + column].get_or_init(|| self.children[parent].iter().all(|&child| self.said(model, child, column) == self.said(model, parent, column)))
     }
 
     fn repeats(&self, model: &TableModel, row: usize, column: usize) -> bool {
@@ -2325,14 +2350,14 @@ impl Families {
         if !telling(model, column) || self.name == Some(column) {
             return false;
         }
-        let said = |row: usize| self.printed[row * self.columns + column].as_str();
+        let said = |row: usize| self.said(model, row, column);
         let filler = |text: &str| text.is_empty() || text == crate::facts::NONE;
-        let named = matches!(model.look(column).kind, Kind::Text | Kind::Status) && self.name.is_some_and(|name| name != column && said(row) == self.printed[row * self.columns + name]);
+        let named = matches!(model.look(column).kind, Kind::Text | Kind::Status) && self.name.is_some_and(|name| name != column && said(row) == self.said(model, row, name));
         let (cell, above) = (model.rows.cell(row, column), model.rows.cell(p, column));
         let unread = cell.unrecorded().is_some() || cell.shown_values().any(|v| matches!(v, widget_core::Value::NotRecorded(_) | widget_core::Value::Pending(_)));
         let ditto = model.spec().log.is_some() && !said(row).is_empty() && said(row) == said(p);
         let unfit = !cell.applies() && model.look(column).kind.numeric() && said(row) == crate::facts::NONE;
-        self.shared[p * self.columns + column] || ditto || unfit || (filler(said(row)) && !unread && !filler(said(p))) || (!cell.applies() && above.applies()) || named
+        ditto || unfit || (filler(said(row)) && !unread && !filler(said(p))) || (!cell.applies() && above.applies()) || named || self.shared(model, p, column)
     }
 
     fn adding(&self, model: &TableModel) -> Vec<bool> {
@@ -2351,7 +2376,7 @@ impl Families {
     }
 
     fn drawing(&self, model: &TableModel) -> Vec<bool> {
-        let named = |row: usize| self.name.is_some_and(|name| !matches!(self.printed[row * self.columns + name].as_str(), "" | crate::facts::NONE));
+        let named = |row: usize| self.name.is_some_and(|name| !matches!(self.said(model, row, name), "" | crate::facts::NONE));
         let mut draws = vec![false; model.len()];
         for (row, p) in self.parent.iter().enumerate() {
             let Some(p) = *p else { continue };
@@ -2454,7 +2479,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
     }
     let placed = cells::place(&mut cc, &g.fit.cols);
     let CellCx { mut marks, mut areas, partial, sub_whole, .. } = cc;
-    if (!tree_cell || r.open.is_none()) && g.families.repeats(model, row, c.column) {
+    if (!tree_cell || r.open.is_none()) && r.quiet.get(ci).copied().unwrap_or(false) {
         marks.retain(Mark::is_shown);
     }
     areas.insert(0, (TableTarget::Cell(l.key.clone(), model.columns()[c.column].key.clone()), cell_rect));

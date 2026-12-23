@@ -52,6 +52,9 @@ fn loaded<'a, T>(from: &dyn Holder, held: &'a Loaded<T>, load: impl FnOnce() -> 
     held.get_or_init(|| {
         let _loading = from.loading_guard();
         let result = load();
+        if let Err(why) = &result {
+            from.unread(why);
+        }
         drop(_loading);
         from.release_if_unheld();
         result
@@ -116,6 +119,7 @@ pub trait Holder {
     fn names(&self) -> Result<Arc<NameLists>, String>;
     fn events(&self) -> Result<Arc<LazyEvents>, String>;
     fn refused(&self, _why: &str, _token: &str) {}
+    fn unread(&self, _why: &str) {}
     fn release_if_unheld(&self) {}
     fn loading_guard(&self) -> Option<content_reader_layers::content::Loading> {
         None
@@ -1197,6 +1201,9 @@ impl Decoded {
                     .map(Arc::new)
                     .map_err(|error| format!("The recording's interface definitions are unreadable: {error}"))
             })();
+            if let Err(why) = &built {
+                from.unread(why);
+            }
             drop(_loading);
             from.release_if_unheld();
             built
@@ -2351,11 +2358,7 @@ mod source {
 
         fn event_hidden(&self, token: &str) -> Result<bool, String> {
             self.withheld_key(super::EVENTS, token)?;
-            let hidden = self.decoded().event_hidden(&*self.content, token)?;
-            if !hidden {
-                self.found(super::EVENTS, self.decoded().event(&*self.content, token))?;
-            }
-            Ok(hidden)
+            self.decoded().event_hidden(&*self.content, token)
         }
 
         fn ace_event(&self, token: &str) -> Result<bool, String> {
@@ -2535,10 +2538,13 @@ mod source {
 
         fn digest(&self, hash: &mut Hasher) {
             let language = self.content.language();
-            hash.update(b"recording-facts/definitions/v1");
+            hash.update(b"recording-facts/definitions/v2");
             hash.update(&(language.len() as u64).to_le_bytes());
             hash.update(language.as_bytes());
-            hash.update(&self.content.pack_digest());
+            self.content.each_unread(|why| {
+                hash.update(&(why.len() as u64).to_le_bytes());
+                hash.update(why.as_bytes());
+            });
         }
     }
 }

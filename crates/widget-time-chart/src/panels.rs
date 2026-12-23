@@ -14,7 +14,7 @@ use widget_core::{Art, Domain, Out, Projection};
 use crate::axis::value_axis;
 use crate::paints::Paints;
 use crate::facts::{centre, known_over, name_of, said_at};
-use crate::layout::{ChartLayout, ChartState, ChartTarget, HoverPlace, Stamps, axis_key, shift_for, window_of};
+use crate::layout::{ChartLayout, ChartState, ChartTarget, HoverPlace, LabelMore, Stamps, axis_key, shift_for, window_of};
 use crate::model::{AxisRule, Form, Role, Scale, TimeChartModel};
 
 pub const OTHER: &str = "Other";
@@ -101,6 +101,10 @@ fn date_label(hour: i32, yearly: bool) -> String {
     if yearly { widget_core::date::year_tick(d.year) } else { widget_core::date::month_tick(d.month, Some(d.year)).unwrap_or_else(|| widget_core::date::year_tick(d.year)) }
 }
 
+fn held(room: f32, least: f32, gap: f32) -> usize {
+    (((room + gap) / (least + gap)).floor() as usize).max(1)
+}
+
 #[expect(clippy::too_many_lines, reason = "the split layout places the legend, every panel's head, stack, total and dates from one set of measurements")]
 pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'_>, before: Option<ChartLayout>, jump: bool) -> ChartLayout {
     let st = &cx.styles.time_chart;
@@ -122,16 +126,32 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
     let area = Rect::new(body.x0, body.y0 + st.plot_pad_top, body.x1, body.y1 - st.panel_axis_height);
     let window = window_of(model, state.zoom);
     let head = model.covered().saturating_sub(1);
-    let order: Vec<(RowKey, f32)> = {
+    let mut order: Vec<(RowKey, f32)> = {
         let mut ranked: Vec<(RowKey, f32)> = totals.iter().map(|k| (k.clone(), model.trace(k).and_then(|t| level(&t.bucket(0, head))).unwrap_or(f32::NEG_INFINITY))).collect();
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
         ranked
     };
     let n = order.len().max(1);
-    let cols = usize::try_from(if body.width() >= st.panel_narrow_width { st.panel_column_count } else { st.panel_narrow_count }).unwrap_or(1).clamp(1, n);
-    let rows = n.div_ceil(cols);
+    let wide = usize::try_from(st.panel_column_count).unwrap_or(1).max(1);
+    let least_width = (st.panel_narrow_width - (wide - 1) as f32 * st.panel_gap) / wide as f32;
+    let (most_cols, most_rows) = (held(area.width(), least_width, st.panel_gap), held(area.height(), st.panel_head_height + st.panel_plot_min_height, st.panel_row_gap));
+    let resting = if body.width() >= st.panel_narrow_width { wide } else { usize::try_from(st.panel_narrow_count).unwrap_or(1) };
+    let cols = n.div_ceil(most_rows).min(most_cols).max(resting).clamp(1, n);
+    let slots = cols * most_rows;
+    let unshown: Vec<RowKey> = if n > slots {
+        let room = slots.saturating_sub(1).max(1);
+        if let Some(at) = order.iter().position(|(key, _)| crate::layout::followed(model, key)).filter(|&at| at >= room) {
+            order[..=at].rotate_right(1);
+            order[..room].rotate_left(1);
+        }
+        order.split_off(room).into_iter().map(|(key, _)| key).collect()
+    } else {
+        Vec::new()
+    };
+    let rows = n.min(slots).div_ceil(cols);
     let pw = ((area.width() - (cols - 1) as f32 * st.panel_gap) / cols as f32).max(1.0);
     let ph = ((area.height() - (rows - 1) as f32 * st.panel_row_gap) / rows as f32).max(st.panel_head_height + 1.0);
+    let place_of = |i: usize| ((area.x0 + (i % cols) as f32 * (pw + st.panel_gap)).round(), (area.y0 + (i / cols) as f32 * (ph + st.panel_row_gap)).round());
     let (w0, w1) = window;
     let span = (w1 - w0).max(1.0);
     let shift = shift_for(span / (pw / st.panel_sample_gap).max(1.0)).max(model.floor());
@@ -198,9 +218,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
     let end_hour = model.hour_of(head);
     let mut panels = Vec::with_capacity(sampled.len());
     for (i, (key, offsets, stacks)) in sampled.into_iter().enumerate() {
-        let (c, r) = (i % cols, i / cols);
-        let x0 = (area.x0 + c as f32 * (pw + st.panel_gap)).round();
-        let y0 = (area.y0 + r as f32 * (ph + st.panel_row_gap)).round();
+        let (x0, y0) = place_of(i);
         let head_rect = Rect::new(x0, y0, x0 + pw, y0 + st.panel_head_height);
         let plot = Rect::new(x0, head_rect.y1, x0 + pw, y0 + ph);
         let art = model.art(&key).cloned();
@@ -231,6 +249,13 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         })
         .collect();
     let place = PanelsPlace { layers: layers.into_iter().map(|(l, _)| l).collect(), entries, legend: legend_rect, placed, panels, top, top_label, dates, window };
+    let label_more = (!unshown.is_empty()).then(|| {
+        let text = cx.shape(&widget_core::paint::more_label(unshown.len()), st.end_label_font, Some(pw));
+        let (x0, y0) = place_of(place.panels.len());
+        let rect = Rect::new(x0, y0, x0 + text.width, y0 + st.panel_head_height);
+        let stamp = before.as_ref().and_then(|b| b.label_more.as_ref()).filter(|m| m.rect == rect && m.keys == unshown && m.text == text).map_or_else(Stamp::fresh, |m| m.stamp);
+        LabelMore { keys: unshown, text, rect, stamp }
+    });
     let plot = Rect::new(area.x0, area.y0, area.x1, area.y1);
     let hover = hover(model, state, &place);
     let playback = crate::layout::playback_in(model, state, window);
@@ -295,7 +320,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         label_order: Vec::new(),
         label_x: plot.x1,
         label_lane: (plot.y0, plot.y1),
-        label_more: None,
+        label_more,
         gaps: Vec::new(),
         unread: None,
         markers: Vec::new(),
@@ -364,7 +389,7 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, p: &PanelsPlace, cx: &Ctx<
         legend_at(out, Key::of(("tc", "panel-legend")), p.legend, &p.entries, None, p.placed, cx);
         out.still();
         let (grid, base) = (cx.ink(st.grid), cx.ink(st.baseline));
-        for (i, (q, (slot, layers))) in p.panels.iter().zip(&slots).enumerate() {
+        for (q, (slot, layers)) in p.panels.iter().zip(&slots) {
             let k = Key::of(("tc", "panel-marks", q.key.as_str()));
             out.b.select_slot(*slot);
             for (n, v) in [p.top, f32::midpoint(p.top, 0.0)].into_iter().enumerate() {
@@ -398,7 +423,7 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, p: &PanelsPlace, cx: &Ctx<
             }
             out.b.text(k.child("name"), Point::new(x.round(), baseline(q.head.y0, q.head.height(), &q.name)), &q.name, cx.ink(st.panel_name_ink));
             out.b.text(k.child("total"), Point::new(q.total_at.x.round(), (q.total_at.y + q.total.ascent).round()), &q.total, cx.ink(st.value_ink));
-            if i % usize::try_from(st.panel_column_count).unwrap_or(1).max(1) == 0 || q.plot.x0 <= p.panels[0].plot.x0 {
+            if q.plot.x0 <= p.panels[0].plot.x0 {
                 out.b.text(k.child("top"), Point::new((q.plot.x0 + 1.0).round(), (q.plot.y0 + p.top_label.ascent + 1.0).round()), &p.top_label, cx.ink(st.tick_ink));
             }
             if let Some((_, at)) = l.playback {
@@ -420,7 +445,12 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, p: &PanelsPlace, cx: &Ctx<
             }
         });
     }
-    let name = format!("{}: {} countries", model.spec().measure, p.panels.len());
+    if let Some(more) = &l.label_more {
+        crate::marks::more_marks(l, more, cx, out);
+    }
+    let unshown = l.label_more.as_ref().map_or(0, |more| more.keys.len());
+    let shown = if unshown > 0 { format!("{} of {}", p.panels.len(), p.panels.len() + unshown) } else { p.panels.len().to_string() };
+    let name = format!("{}: {shown} countries", model.spec().measure);
     let chart = out.node(Node::new(Key::of(("tc", "chart")), NodeRole::Chart, l.plot).name(name).hour(l.hour));
     for q in &p.panels {
         out.node(Node::new(Key::of(("tc", "panel-node", q.key.as_str())), NodeRole::Series, q.plot).parent(chart).name(name_of(model.name(&q.key)).spoken));

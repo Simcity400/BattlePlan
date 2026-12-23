@@ -86,6 +86,7 @@ pub enum Step {
     Catalogue(PathBuf),
     #[serde(skip_deserializing)]
     Input(Vec<egui::Event>),
+    Surfaced { name: String, seconds: f64 },
 }
 
 fn app_event<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Box<AppEvent>, D::Error> {

@@ -65,17 +65,10 @@ impl Sum {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Lines {
-    all: Sum,
-    without_refits: Sum,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-struct Rocket {
-    units: i128,
-    exact: bool,
-    spent: i128,
+struct Unknown {
+    lines: Option<u8>,
+    rockets: Option<u8>,
+    rocket_world: bool,
 }
 
 fn reason(code: Option<i64>) -> u8 {
@@ -112,13 +105,25 @@ pub struct Tables<'a> {
     pub countries: In<'a>,
 }
 
+#[derive(Default)]
+struct Affected {
+    owners: BTreeSet<u32>,
+    handles: BTreeMap<u32, BTreeSet<u32>>,
+}
+
+impl Affected {
+    fn design(&mut self, owner: u32, variant: u64) {
+        self.handles.entry(owner).or_default().insert((variant >> 32) as u32);
+    }
+}
+
 pub struct Designs {
     units: bool,
     refits: bool,
     columns: Columns,
     totals: BTreeMap<u32, BTreeSet<u128>>,
     rockets: BTreeMap<u32, BTreeSet<u128>>,
-    held: BTreeMap<u32, BTreeSet<u32>>,
+    held: BTreeMap<u32, BTreeMap<u32, Reading>>,
     rocket_world: Option<bool>,
     rockets_dropped: bool,
     run_unknown: Option<(Option<u8>, Option<u8>)>,
@@ -148,30 +153,30 @@ impl Designs {
         self.stale = true;
     }
 
-    fn index(index: &mut BTreeMap<u32, BTreeSet<u128>>, input: &In<'_>, owner_of: fn(u128) -> Option<u32>, whole: bool, affected: &mut BTreeSet<u32>) {
+    fn index(index: &mut BTreeMap<u32, BTreeSet<u128>>, input: &In<'_>, design_of: fn(u128) -> Option<(u32, u64)>, whole: bool, affected: &mut Affected) {
         if whole {
             index.clear();
             for (_, key) in input.rows() {
-                if let Some(owner) = owner_of(key) {
+                if let Some((owner, _)) = design_of(key) {
                     index.entry(owner).or_default().insert(key);
                 }
             }
             return;
         }
         for &(_, key) in input.deleted() {
-            let Some(owner) = owner_of(key) else { continue };
+            let Some((owner, variant)) = design_of(key) else { continue };
             if let Some(keys) = index.get_mut(&owner) {
                 keys.remove(&key);
                 if keys.is_empty() {
                     index.remove(&owner);
                 }
             }
-            affected.insert(owner);
+            affected.design(owner, variant);
         }
         for (_, key) in input.touched() {
-            let Some(owner) = owner_of(key) else { continue };
+            let Some((owner, variant)) = design_of(key) else { continue };
             index.entry(owner).or_default().insert(key);
-            affected.insert(owner);
+            affected.design(owner, variant);
         }
     }
 
@@ -184,11 +189,11 @@ impl Designs {
         let rocket_world = t.rockets.complete() && t.rockets.find(0).is_some();
         let whole = listing || self.stale || self.rocket_world != Some(rocket_world);
         self.rocket_world = Some(rocket_world);
-        let mut affected: BTreeSet<u32> = BTreeSet::new();
-        Self::index(&mut self.totals, &t.totals, |key| Some((key >> 72) as u32), whole || t.totals.whole, &mut affected);
+        let mut affected = Affected::default();
+        Self::index(&mut self.totals, &t.totals, |key| Some(((key >> 72) as u32, (key >> 8) as u64)), whole || t.totals.whole, &mut affected);
         let rockets_whole = whole || t.rockets.whole || !t.rockets.complete() || self.rockets_dropped;
         if t.rockets.complete() {
-            Self::index(&mut self.rockets, &t.rockets, |key| Some((key >> 64) as u32).filter(|&owner| owner != 0 && key as u64 != 0), rockets_whole, &mut affected);
+            Self::index(&mut self.rockets, &t.rockets, |key| Some(((key >> 64) as u32, key as u64)).filter(|&(owner, variant)| owner != 0 && variant != 0), rockets_whole, &mut affected);
         } else {
             self.rockets.clear();
         }
@@ -198,11 +203,11 @@ impl Designs {
             match (key >> 8) as u32 {
                 Coverage::RUN => all = true,
                 owner => {
-                    affected.insert(owner);
+                    affected.owners.insert(owner);
                 }
             }
         }
-        affected.extend(t.countries.touched().into_iter().chain(t.countries.deleted().iter().copied()).map(|(_, key)| key as u32));
+        affected.owners.extend(t.countries.touched().into_iter().chain(t.countries.deleted().iter().copied()).map(|(_, key)| key as u32));
         let run_unknown = (self.unknown_from(&t.coverage, Coverage::RUN, Coverage::LINES, hour), self.unknown_from(&t.coverage, Coverage::RUN, Coverage::ROCKET, hour));
         all |= self.run_unknown.replace(run_unknown) != Some(run_unknown);
         if all {
@@ -214,12 +219,37 @@ impl Designs {
         {
             self.wakes.remove(&(from, owner));
             self.wake_at.remove(&owner);
-            affected.insert(owner);
+            affected.owners.insert(owner);
         }
         self.stale = false;
-        let owners: BTreeSet<u32> = if all { self.totals.keys().chain(self.rockets.keys()).chain(self.held.keys()).copied().collect() } else { affected };
-        for owner in owners {
-            let now = if t.countries.find(u128::from(owner)).is_some() { self.of(t, owner, rocket_world, hour) } else { BTreeMap::new() };
+        if all {
+            affected.owners = self.totals.keys().chain(self.rockets.keys()).chain(self.held.keys()).copied().collect();
+        }
+        let unknown = |this: &Self, owner| Unknown {
+            lines: run_unknown.0,
+            rockets: this.unknown_from(&t.coverage, owner, Coverage::ROCKET, hour).or(run_unknown.1),
+            rocket_world,
+        };
+        for (&owner, handles) in affected.handles.iter().filter(|(owner, _)| !affected.owners.contains(*owner)) {
+            let listed = t.countries.find(u128::from(owner)).is_some();
+            let unknown = unknown(self, owner);
+            for &handle in handles {
+                let Some(part) = design_part(u64::from(handle) << 32) else { continue };
+                let now = self.latest(owner, handle).filter(|_| listed).and_then(|variant| self.of(t, owner, variant, &unknown));
+                if self.held.get(&owner).and_then(|held| held.get(&part)) != now.as_ref() {
+                    out.push(((owner, part), now));
+                }
+            }
+        }
+        for ((owner, part), now) in &out {
+            let held = self.held.entry(*owner).or_default();
+            match now {
+                Some(reading) => held.insert(*part, reading.clone()),
+                None => held.remove(part),
+            };
+        }
+        for owner in affected.owners {
+            let now = if t.countries.find(u128::from(owner)).is_some() { self.all_of(t, owner, &unknown(self, owner)) } else { BTreeMap::new() };
             if let Some(from) = self.wake_at.remove(&owner) {
                 self.wakes.remove(&(from, owner));
             }
@@ -228,11 +258,11 @@ impl Designs {
                 self.wakes.insert((from, owner));
             }
             let was = self.held.remove(&owner).unwrap_or_default();
-            out.extend(was.iter().filter(|part| !now.contains_key(part)).map(|&part| ((owner, part), None)));
+            out.extend(was.keys().filter(|part| !now.contains_key(part)).map(|&part| ((owner, part), None)));
+            out.extend(now.iter().map(|(&part, reading)| ((owner, part), Some(reading.clone()))));
             if !now.is_empty() {
-                self.held.insert(owner, now.keys().copied().collect());
+                self.held.insert(owner, now);
             }
-            out.extend(now.into_iter().map(|(part, reading)| ((owner, part), Some(reading))));
         }
         out
     }
@@ -250,52 +280,54 @@ impl Designs {
         (from <= i64::from(hour)).then(|| reason(coverage.number(self.columns.spending_reason, slot)))
     }
 
-    fn of(&self, t: &Tables<'_>, owner: u32, rocket_world: bool, hour: i32) -> BTreeMap<u32, Reading> {
+    fn latest(&self, owner: u32, handle: u32) -> Option<u64> {
+        let (first, last) = (u128::from(handle) << 32, u128::from(handle) << 32 | u128::from(u32::MAX));
+        let owned = u128::from(owner);
+        let line = self.totals.get(&owner).and_then(|keys| keys.range(owned << 72 | first << 8..=owned << 72 | last << 8 | 0xff).next_back()).map(|&key| (key >> 8) as u64);
+        let rocket = self.rockets.get(&owner).and_then(|keys| keys.range(owned << 64 | first..=owned << 64 | last).next_back()).map(|&key| key as u64);
+        line.max(rocket)
+    }
+
+    fn all_of(&self, t: &Tables<'_>, owner: u32, unknown: &Unknown) -> BTreeMap<u32, Reading> {
+        let lines = self.totals.get(&owner).into_iter().flatten().map(|&key| (key >> 8) as u64);
+        let rockets = self.rockets.get(&owner).into_iter().flatten().map(|&key| key as u64);
+        let variants: BTreeSet<u64> = lines.chain(rockets).collect();
+        variants.into_iter().filter_map(|variant| Some((design_part(variant)?, self.of(t, owner, variant, unknown)?))).collect()
+    }
+
+    fn of(&self, t: &Tables<'_>, owner: u32, variant: u64, unknown: &Unknown) -> Option<Reading> {
         let c = &self.columns;
-        let mut lines: BTreeMap<u64, Lines> = BTreeMap::new();
-        for &key in self.totals.get(&owner).into_iter().flatten() {
+        let lines_first = u128::from(owner) << 72 | u128::from(variant) << 8;
+        let mut lines: Option<Sum> = None;
+        for &key in self.totals.get(&owner).into_iter().flat_map(|keys| keys.range(lines_first..=lines_first | 0xff)) {
             let Some(slot) = t.totals.find(key) else { continue };
-            let (variant, purpose) = ((key >> 8) as u64, key as u8);
-            let (units, inexact, spent) = (t.totals.number(c.units, slot), t.totals.number(c.inexact, slot).unwrap_or(1) > 0, t.totals.number(c.spent, slot));
-            let design = lines.entry(variant).or_insert(Lines { all: Sum::ZERO, without_refits: Sum::ZERO });
-            design.all.add(units, inexact, spent);
-            if purpose != OutputPurpose::Refit.raw() {
-                design.without_refits.add(units, inexact, spent);
+            let sum = lines.get_or_insert(Sum::ZERO);
+            if self.refits || key as u8 != OutputPurpose::Refit.raw() {
+                sum.add(t.totals.number(c.units, slot), t.totals.number(c.inexact, slot).unwrap_or(1) > 0, t.totals.number(c.spent, slot));
             }
         }
-        let mut rockets: BTreeMap<u64, Vec<Rocket>> = BTreeMap::new();
-        for &key in self.rockets.get(&owner).into_iter().flatten() {
-            let Some(slot) = t.rockets.find(key) else { continue };
-            let units = t.rockets.number(c.rocket_units, slot);
-            let exact = units.is_some() && t.rockets.number(c.rocket_exact, slot) == Some(1);
-            let spent = t.rockets.number(c.rocket_spent, slot).unwrap_or(0);
-            rockets.entry(key as u64).or_default().push(Rocket { units: i128::from(units.unwrap_or(0)), exact, spent: i128::from(spent) });
+        let rocket_key = u128::from(owner) << 64 | u128::from(variant);
+        let rocket = self.rockets.get(&owner).filter(|keys| keys.contains(&rocket_key)).and_then(|_| t.rockets.find(rocket_key));
+        if lines.is_none() && rocket.is_none() {
+            return None;
         }
-        let lines_unknown = self.unknown_from(&t.coverage, Coverage::RUN, Coverage::LINES, hour);
-        let rocket_unknown = self.unknown_from(&t.coverage, owner, Coverage::ROCKET, hour).or_else(|| self.unknown_from(&t.coverage, Coverage::RUN, Coverage::ROCKET, hour));
-        let variants: BTreeSet<u64> = lines.keys().chain(rockets.keys()).copied().collect();
-        let mut out = BTreeMap::new();
-        for variant in variants {
-            let Some(part) = design_part(variant) else { continue };
-            let made = match (lines_unknown, lines.get(&variant)) {
-                (Some(why), _) => Amount::Unknown(why),
-                (None, Some(design)) => if self.refits { design.all } else { design.without_refits }.amount(self.units),
-                (None, None) => Amount::Known(0),
-            };
-            let launched = match (rocket_world, rocket_unknown) {
-                (false, _) => Amount::Unknown(Row::ROCKET_TABLE_UNAVAILABLE),
-                (true, Some(why)) => Amount::Unknown(why),
-                (true, None) => rockets.get(&variant).into_iter().flatten().fold(Amount::Known(0), |sum, rocket| {
-                    sum.plus(match (self.units, rocket.exact) {
-                        (true, false) => Amount::Unknown(Row::ROCKET_INPUT_INEXACT),
-                        (true, true) => Amount::Known(rocket.units),
-                        (false, _) => Amount::Known(rocket.spent),
-                    })
-                }),
-            };
-            out.insert(part, self.reading(made.plus(launched)));
-        }
-        out
+        let made = match unknown.lines {
+            Some(why) => Amount::Unknown(why),
+            None => lines.map_or(Amount::Known(0), |sum| sum.amount(self.units)),
+        };
+        let launched = match (unknown.rocket_world, unknown.rockets) {
+            (false, _) => Amount::Unknown(Row::ROCKET_TABLE_UNAVAILABLE),
+            (true, Some(why)) => Amount::Unknown(why),
+            (true, None) => rocket.map_or(Amount::Known(0), |slot| {
+                let units = t.rockets.number(c.rocket_units, slot);
+                match (self.units, units.filter(|_| t.rockets.number(c.rocket_exact, slot) == Some(1))) {
+                    (true, None) => Amount::Unknown(Row::ROCKET_INPUT_INEXACT),
+                    (true, Some(units)) => Amount::Known(i128::from(units)),
+                    (false, _) => Amount::Known(i128::from(t.rockets.number(c.rocket_spent, slot).unwrap_or(0))),
+                }
+            }),
+        };
+        Some(self.reading(made.plus(launched)))
     }
 
     fn reading(&self, amount: Amount) -> Reading {

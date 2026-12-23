@@ -3,7 +3,7 @@ use crate::common;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -78,7 +78,7 @@ fn pauses_and_speed_keep_earlier_changes_and_coverage_when_playback_resumes() {
 
 #[test]
 fn every_dataset_answers_and_answers_the_same_as_last_time() {
-    let root = std::env::temp_dir().join(format!("battleplan-datasets-sweep-{}", std::process::id()));
+    let root = sweep_root();
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).expect("the sweep's temp folder is created");
     let recording = root.join("rich.battleplan");
@@ -97,6 +97,14 @@ fn every_dataset_answers_and_answers_the_same_as_last_time() {
     assert!(unread.is_empty(), "listed datasets not read at hours {at:?}: {unread:?}");
     let failed: Vec<String> = sections.iter().filter_map(|(title, body)| failure(body).map(|why| format!("{}: {why}", title_of(title)))).collect();
     assert!(failed.is_empty(), "{} reads failed; the document is at {}:\n{}", failed.len(), written.display(), failed.join("\n"));
+    let unsaid: Vec<String> = sections.iter().filter_map(|(title, body)| {
+        let log = &body["result"];
+        let returned = log["occurrences"].as_array()?.len() as u64;
+        let counted = log["count"].as_u64().or_else(|| log["count"]["atLeast"].as_u64())?;
+        let hidden = log["hidden"]["count"].as_u64().unwrap_or(0);
+        (log["truncated"] == false && counted != returned + hidden).then(|| format!("{}: counts {counted}, returns {returned} and says {hidden} are hidden", title_of(title)))
+    }).collect();
+    assert!(unsaid.is_empty(), "a log leaves out occurrences without saying so:\n{}", unsaid.join("\n"));
     let valued: BTreeSet<&str> = sections.iter().filter(|(_, body)| holds_value(body)).map(|((name, _, _), _)| name.as_str()).collect();
     println!("{} of {} datasets returned at least one row with a recorded value", valued.len(), names.len());
 
@@ -279,13 +287,17 @@ fn differences(expected: &str, actual: &str) -> String {
     format!("{} datasets differ from the golden: {}\n{}", names.len(), names.join(", "), shown.join("\n"))
 }
 
+fn sweep_root() -> PathBuf {
+    std::env::temp_dir().join(format!("battleplan-datasets-sweep-{}", std::process::id()))
+}
+
 fn cli<I, S>(args: I) -> Output
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
     let mut command = Command::new(common::battleplan());
-    command.env("BATTLEPLAN_CLI_SHIM", "1");
+    command.env("BATTLEPLAN_CLI_SHIM", "1").env(recorder_forms::local_cache::FORM_CACHE_ENV, sweep_root().join("form-cache"));
     command.args(args).output().expect("the program starts")
 }
 
@@ -314,15 +326,15 @@ fn form_declarations() -> String {
 }
 
 fn form_groups() -> String {
-    let mut groups = recorder_forms::cache::expected_groups();
+    let mut groups: Vec<_> = recorder_forms::cache::expected_groups().iter().collect();
     groups.sort_by(|a, b| a.name.cmp(&b.name));
     let mut text = String::new();
     for group in groups {
         text.push_str(&format!("{} version {}{}\n", group.name, group.version, if group.branch_carried { ", carried across a branch" } else { "" }));
-        for form in group.mandatory {
+        for form in &group.mandatory {
             text.push_str(&format!("  {form}\n"));
         }
-        for form in group.optional {
+        for form in &group.optional {
             text.push_str(&format!("  {form} (optional)\n"));
         }
     }
@@ -356,4 +368,66 @@ fn every_dataset_form_is_declared_as_last_time() {
 #[test]
 fn every_form_group_and_version_is_the_same_as_last_time() {
     kept_as_before("form-groups.txt", &form_groups());
+}
+
+fn spelled_out(value: &Value, reasons: &Value) -> Value {
+    match value {
+        Value::Object(state) => state.iter().map(|(name, said)| (name.clone(), said.as_u64().and_then(|at| reasons.get(usize::try_from(at).ok()?)).unwrap_or(said).clone())).collect::<Map<_, _>>().into(),
+        Value::Array(cells) => cells.iter().map(|cell| spelled_out(cell, reasons)).collect(),
+        plain => plain.clone(),
+    }
+}
+
+#[test]
+fn a_range_reads_what_each_hour_alone_reads_when_only_the_stats_of_a_design_changed() {
+    use replay_data::rows::{Recorded, TableId, TableRows, VariantDefinitionRow, VariantDesignState, VariantStatEntry, VariantStatsRow};
+    use replay_frame::frame::TableView;
+
+    const DESIGNS: u64 = 200;
+    const CAPITAL_SHIP: u64 = 0x40;
+    const SPEEDS: [i64; 2] = [20, 25];
+    const SHIP: &str = "ZZA#7/1";
+
+    let _readers = common::recording_readers();
+    let folder = sweep_root().join("design-stats");
+    std::fs::create_dir_all(&folder).expect("the test folder is made");
+    let path = folder.join("designs.battleplan");
+    dashboard_base::test_fixtures::fixture_loads_with(&path, dashboard_base::test_fixtures::CAMPAIGN, &[(0..6, 0)], &|hour, frame| {
+        let speed = SPEEDS[usize::from(hour >= 3)];
+        let stat_cache: Vec<_> = VariantStatsRow::cache_stats_for(VariantStatsRow::BASE_STAT_COUNT).map(|index| VariantStatEntry { index, value: if index == 33 { speed * 100_000 } else { 100_000 } }).collect();
+        let still = std::sync::Arc::new(VariantDesignState::default());
+        let designs = (1..=DESIGNS).map(|id| VariantDefinitionRow {
+            id,
+            equipment_token: 10,
+            creator_link: 701,
+            origin_link: 701,
+            classifier_flags: if id == 1 { CAPITAL_SHIP } else { 0 },
+            display_name: b"Striders".to_vec(),
+            design: Recorded::Value(if id == 1 { std::sync::Arc::new(VariantDesignState { stat_cache: stat_cache.clone(), ..Default::default() }) } else { std::sync::Arc::clone(&still) }),
+            ..Default::default()
+        });
+        for (table, rows) in [
+            (TableId::VariantDefinitions, TableRows::VariantDefinitions(designs.collect())),
+            (TableId::VariantStats, TableRows::VariantStats((1..=DESIGNS).map(|variant| VariantStatsRow { variant, ..Default::default() }).collect())),
+        ] {
+            frame.tables[table.index()] = TableView::Complete(rows).into();
+            frame.metrics.table_ns[table.index()] = 1;
+        }
+    });
+    let read = |dataset: &str, asked: &[&str]| -> Vec<Value> {
+        let reply = envelope(&cli(["data", "read"].map(OsStr::new).into_iter().chain([path.as_os_str(), OsStr::new(dataset)]).chain(asked.iter().map(OsStr::new)).chain(["--limit", "0"].map(OsStr::new))));
+        assert_eq!(reply["ok"], true, "{dataset} is read with {asked:?}: {reply}");
+        let result = &reply["result"];
+        result["readings"].as_array().expect("a table's readings").iter().map(|reading| spelled_out(&reading["rows"], &result["reasons"])).collect()
+    };
+    let every_design = read("production.designs", &["--hour", "1", "--columns", "speed"]).remove(0);
+    assert_eq!(every_design.as_array().map(Vec::len), usize::try_from(DESIGNS).ok(), "every design is shown");
+    let speeds = ["1", "4"].map(|hour| read("production.designs", &["--hour", hour, "--keys", SHIP, "--columns", "speed"])[0][0][2].clone());
+    assert_eq!(speeds, SPEEDS.map(Value::from), "the ship's speed at each hour alone");
+    for dataset in ["production.designs", "production.design-stats"] {
+        let alone = ["1", "2", "3", "4"].map(|hour| read(dataset, &["--hour", hour, "--keys", SHIP]).remove(0));
+        assert_ne!(alone[0], alone[3], "{dataset} shows the stats that changed");
+        assert_eq!(read(dataset, &["--from", "1", "--to", "4", "--keys", SHIP]), alone, "{dataset} over a range");
+    }
+    let _ = std::fs::remove_dir_all(&folder);
 }

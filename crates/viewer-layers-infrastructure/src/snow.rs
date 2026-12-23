@@ -3,7 +3,7 @@ mod fold;
 
 use viewer_layer_core::{layers::{Settling, Due, Fed, Gpu, Inputs, Layer, List, Num, Published, Stage, Upstream, View}, owned::{Shape, Table}};
 use viewer_layer_core::playhead_host::mirror::{Mirror, Mirrors};
-use fold::Fold;
+use fold::{Fold, SnowGpuState};
 use map_snow::{Refresh, SnowCells, SnowMud, Summary, winter::Winter};
 use playhead::Step;
 use replay_data::{Hour, rows::TableId};
@@ -182,6 +182,7 @@ struct Figures {
 trait Target {
     fn takes_parts(&self, grid: &SnowMud, continuity: Continuity) -> bool;
     fn whole(&mut self, grid: &Arc<SnowMud>, continuity: Continuity) -> io::Result<()>;
+    fn gpu_provinces(&mut self, cells: &SnowCells, state: &SnowGpuState, continuity: Continuity) -> io::Result<bool>;
     fn begin(&mut self, grid: &SnowMud, continuity: Continuity) -> io::Result<()>;
     fn rect(&mut self, grid: &SnowMud, rows: Range<u32>, columns: Range<u32>) -> io::Result<()>;
     fn finish(&mut self, grid: &Arc<SnowMud>, continuity: Continuity) -> io::Result<()>;
@@ -197,6 +198,20 @@ impl<S: Stage<Scene = viewer_world::scene::Scene>> Target for OnScene<'_, '_, S>
     fn whole(&mut self, grid: &Arc<SnowMud>, continuity: Continuity) -> io::Result<()> {
         let gpu = &mut *self.0;
         gpu.scene.set_hour_layers(gpu.device, gpu.queue, viewer_world::scene::HourLayers { snow_mud: Some((grid, continuity)), ..Default::default() })
+    }
+
+    fn gpu_provinces(&mut self, cells: &SnowCells, state: &SnowGpuState, continuity: Continuity) -> io::Result<bool> {
+        let gpu = &mut *self.0;
+        gpu.scene.set_snow_mud_gpu(
+            gpu.device,
+            gpu.queue,
+            cells,
+            &state.provinces_lut,
+            state.edges.as_deref(),
+            &state.factors,
+            state.refresh,
+            continuity,
+        )
     }
 
     fn begin(&mut self, grid: &SnowMud, continuity: Continuity) -> io::Result<()> {
@@ -264,12 +279,14 @@ impl Columns {
 enum Job {
     Reset { epoch: u64, table: Option<Box<Table>>, columns: Columns, stamp: Option<Hour> },
     Step { epoch: u64, step: Arc<Step> },
+    StepMirror { epoch: u64, steps: Vec<Arc<Step>>, table: Option<Box<Table>> },
 }
 
 struct Made {
     epoch: u64,
     stamp: Option<Hour>,
     grid: Result<Option<Arc<SnowMud>>, String>,
+    gpu_state: Option<Arc<SnowGpuState>>,
     changed: Changed,
     refused: Option<String>,
     marked: [u64; 3],
@@ -281,6 +298,7 @@ fn superseded(next: Option<&Job>, epoch: u64, due: &Due) -> bool {
     match next {
         Some(Job::Reset { .. }) => true,
         Some(Job::Step { epoch: of, step }) => *of == epoch && due.reached(step.last()),
+        Some(Job::StepMirror { epoch: of, steps, .. }) => *of == epoch && steps.last().is_some_and(|step| due.reached(step.last())),
         None => false,
     }
 }
@@ -292,9 +310,11 @@ fn run(content: Arc<Content>, jobs: Receiver<Job>, made: landed::Sender<Made>, d
         let mut queue: VecDeque<Job> = std::iter::once(job).chain(jobs.try_iter()).collect();
         let mut started = Instant::now();
         while let Some(job) = queue.pop_front() {
+            let mut release_after = false;
             match job {
                 Job::Reset { epoch: next, table, columns, stamp } => {
                     epoch = next;
+                    release_after = !matches!(queue.front(), Some(Job::Step { .. }));
                     let table = table.map(|table| *table);
                     match &mut work {
                         Some((fold, prev_table, reported, prev_stamp)) => {
@@ -310,7 +330,7 @@ fn run(content: Arc<Content>, jobs: Receiver<Job>, made: landed::Sender<Made>, d
                 }
                 Job::Step { epoch: of, step } if of == epoch => {
                     let Some((fold, table, _, stamp)) = &mut work else { continue };
-                    *stamp = (*stamp).max(Some(step.last()));
+                    *stamp = Some(step.last());
                     if let Some(table) = table {
                         if step.gap() {
                             table.gap();
@@ -325,20 +345,51 @@ fn run(content: Arc<Content>, jobs: Receiver<Job>, made: landed::Sender<Made>, d
                         continue;
                     }
                 }
-                Job::Step { .. } => continue,
+                Job::StepMirror { epoch: of, steps, table } if of == epoch => {
+                    let Some((fold, prev_table, _, stamp)) = &mut work else { continue };
+                    *prev_table = table.map(|table| *table);
+                    for step in &steps {
+                        *stamp = Some(step.last());
+                        if let Some(table) = prev_table.as_mut() {
+                            if step.gap() {
+                                table.gap();
+                            } else if let Some(changes) = step.table(TableId::WeatherProvinces.index())
+                                && table.touches(changes)
+                            {
+                                fold.apply_changes(changes, table);
+                            }
+                        }
+                    }
+                    drop(steps);
+                    if superseded(queue.front(), epoch, &due) {
+                        if prev_table.as_ref().is_some_and(Table::is_mirror) {
+                            *prev_table = None;
+                        }
+                        continue;
+                    }
+                    release_after = true;
+                }
+                Job::Step { .. } | Job::StepMirror { .. } => continue,
             }
             let Some((fold, table, reported, stamp)) = &mut work else { continue };
             fold.settle(table.as_ref());
-            let (grid, changed) = match fold.grid() {
-                Ok((grid, Some(cells))) => (Ok(grid), Changed::of_cells(&cells, content.cells.dimensions()[0].max(1))),
-                Ok((grid, None)) => (Ok(grid), Changed::Unknown),
-                Err(error) => (Err(error.to_string()), Changed::Unknown),
+            let (grid, gpu_state, changed) = if let Some(gpu_state) = fold.gpu_state() {
+                (Ok(None), Some(gpu_state), Changed::default())
+            } else {
+                match fold.grid() {
+                    Ok((grid, Some(cells))) => (Ok(grid), None, Changed::of_cells(&cells, content.cells.dimensions()[0].max(1))),
+                    Ok((grid, None)) => (Ok(grid), None, Changed::Unknown),
+                    Err(error) => (Err(error.to_string()), None, Changed::Unknown),
+                }
             };
             let held = fold.held() + table.as_ref().map_or(0, Table::bytes);
             let now = fold.marked();
             let marked = std::array::from_fn(|at| now[at] - reported[at]);
             *reported = now;
-            let sent = Made { epoch, stamp: *stamp, grid, changed, refused: fold.refused(), marked, held, ns: started.elapsed().as_nanos() as u64 };
+            if release_after && table.as_ref().is_some_and(Table::is_mirror) {
+                *table = None;
+            }
+            let sent = Made { epoch, stamp: *stamp, grid, gpu_state, changed, refused: fold.refused(), marked, held, ns: started.elapsed().as_nanos() as u64 };
             if made.send(sent).is_err() {
                 return;
             }
@@ -352,9 +403,12 @@ pub struct Snow {
     columns: Option<Columns>,
     jobs: Option<Sender<Job>>,
     made: Option<landed::Receiver<Made>>,
+    pending_table: Option<Option<Box<Table>>>,
     epoch: u64,
     fed: Fed<Made>,
     grid: Result<Option<Arc<SnowMud>>, String>,
+    gpu_state: Option<Arc<SnowGpuState>>,
+    shown_gpu: Option<Arc<SnowGpuState>>,
     landed_summary: Option<Landed<Summary>>,
     refused: Option<String>,
     marked: [u64; 3],
@@ -376,9 +430,12 @@ impl Snow {
             columns: None,
             jobs: None,
             made: None,
+            pending_table: None,
             epoch: 0,
             fed: Fed::default(),
             grid: Ok(None),
+            gpu_state: None,
+            shown_gpu: None,
             landed_summary: None,
             refused: None,
             marked: [0; 3],
@@ -419,14 +476,23 @@ impl Snow {
     }
 
     pub fn factors(&self) -> Vec<Option<f32>> {
+        if let Some(state) = &self.gpu_state {
+            return state.factors.to_vec();
+        }
         self.drawn().and_then(|grid| grid.post_factors.as_ref()).map_or_else(Vec::new, |factors| factors.to_vec())
     }
 
     pub fn refresh(&self) -> Option<Refresh> {
+        if let Some(state) = &self.gpu_state {
+            return state.refresh;
+        }
         self.drawn().and_then(|grid| grid.refresh)
     }
 
     pub fn summary(&self) -> Option<Summary> {
+        if let Some(state) = &self.gpu_state {
+            return Some(state.summary);
+        }
         self.drawn().map(|grid| grid.summary)
     }
 
@@ -449,9 +515,20 @@ impl Snow {
 
 
     fn take(&mut self, made: Landed<Made>) {
-        self.landed_summary = made.as_ref().map(|made| made.grid.as_ref().ok().and_then(Option::as_deref).map(|grid| grid.summary)).transpose();
+        self.landed_summary = made
+            .as_ref()
+            .map(|made| {
+                made.gpu_state
+                    .as_ref()
+                    .map(|s| s.summary)
+                    .or_else(|| made.grid.as_ref().ok().and_then(Option::as_deref).map(|grid| grid.summary))
+            })
+            .transpose();
         let made = made.into_inner();
-        if let Ok(Some(grid)) = &made.grid {
+        if made.gpu_state.is_some() {
+            self.figures.grids += 1;
+            self.owed = Changed::default();
+        } else if let Ok(Some(grid)) = &made.grid {
             self.figures.grids += 1;
             self.figures.bands += made.changed.bands(grid.height) as u64;
             self.figures.unknown += u64::from(made.changed == Changed::Unknown);
@@ -459,7 +536,7 @@ impl Snow {
         } else {
             self.owed = Changed::Unknown;
         }
-        (self.grid, self.refused, self.worker_held) = (made.grid, made.refused, made.held);
+        (self.grid, self.gpu_state, self.refused, self.worker_held) = (made.grid, made.gpu_state, made.refused, made.held);
         for (held, made) in self.marked.iter_mut().zip(made.marked) {
             *held += made;
         }
@@ -468,6 +545,7 @@ impl Snow {
     }
 
     fn exchange(&mut self, wait: bool) {
+        self.pending_table = None;
         if let Some(receive) = self.made.take() {
             loop {
                 let made = if wait && !self.fed.arrived() { receive.recv().ok() } else { receive.try_recv().ok() };
@@ -486,6 +564,27 @@ impl Snow {
     }
 
     fn push(&mut self, target: &mut dyn Target) -> io::Result<()> {
+        if let Some(state) = self.gpu_state.clone() {
+            let started = Instant::now();
+            if self.uploaded() {
+                self.spent[2] += started.elapsed().as_nanos() as u64;
+                return Ok(());
+            }
+            let Ok(content) = &self.content else {
+                self.spent[2] += started.elapsed().as_nanos() as u64;
+                return Ok(());
+            };
+            let continuity = if self.reset { Continuity::Reset } else { Continuity::Continue };
+            if target.gpu_provinces(&content.cells, &state, continuity)? {
+                self.shown_gpu = Some(state);
+                self.shown = None;
+                self.reset = false;
+                self.parting = None;
+                self.owed = Changed::default();
+            }
+            self.spent[2] += started.elapsed().as_nanos() as u64;
+            return Ok(());
+        }
         let grid = match &self.grid {
             Err(why) => return Err(io::Error::other(why.clone())),
             Ok(grid) => grid.clone(),
@@ -496,6 +595,7 @@ impl Snow {
             return Ok(());
         };
         let pushed = self.push_grid(target, &grid);
+        self.shown_gpu = None;
         self.spent[2] += started.elapsed().as_nanos() as u64;
         pushed
     }
@@ -608,21 +708,28 @@ impl Layer for Snow {
             (self.jobs, self.made) = (Some(jobs), Some(made));
         }
         self.epoch += 1;
+        self.pending_table = None;
         self.fed.compose(mirrors.get(TableId::WeatherProvinces).and_then(Mirror::head));
         let table = mirrors.get_arc(TableId::WeatherProvinces).map(|mirror| Box::new(Table::from_arc(mirror, columns.shape())));
         if let Some(jobs) = &self.jobs {
             let _ = jobs.send(Job::Reset { epoch: self.epoch, table, columns, stamp: None });
         }
-        if self.shown.is_none() {
+        if self.shown.is_none() && self.shown_gpu.is_none() {
             (self.reset, self.owed, self.parting) = (true, Changed::Unknown, None);
+        } else {
+            self.reset = true;
+            self.parting = None;
         }
         self.exchange(true);
         Ok(())
     }
 
-    fn apply_with(&mut self, step: &Step, _mirrors: &Mirrors, _upstream: &Upstream<'_>) {
-        if self.columns.is_some() {
+    fn apply_with(&mut self, step: &Step, mirrors: &Mirrors, _upstream: &Upstream<'_>) {
+        if let Some(columns) = self.columns {
             self.fed.applied(step);
+            if self.pending_table.is_none() {
+                self.pending_table = Some(mirrors.get_arc(TableId::WeatherProvinces).map(|mirror| Box::new(Table::from_arc(mirror, columns.shape()))));
+            }
         }
     }
 
@@ -633,6 +740,7 @@ impl Layer for Snow {
     fn void_ahead(&mut self, mirrors: &Mirrors, _kept: Option<Hour>) {
         let (Some(columns), Some(jobs)) = (self.columns, &self.jobs) else { return };
         self.epoch += 1;
+        self.pending_table = None;
         self.fed.void();
         let table = mirrors.get_arc(TableId::WeatherProvinces).map(|mirror| Box::new(Table::from_arc(mirror, columns.shape())));
         let _ = jobs.send(Job::Reset { epoch: self.epoch, table, columns, stamp: self.fed.applied_hour() });
@@ -641,9 +749,20 @@ impl Layer for Snow {
     fn ahead(&mut self, steps: &[Arc<Step>]) {
         let started = Instant::now();
         if let Some(jobs) = &self.jobs {
-            for step in self.fed.hand(steps) {
-                let _ = jobs.send(Job::Step { epoch: self.epoch, step: Arc::clone(step) });
+            let handed: Vec<Arc<Step>> = self.fed.hand(steps).into_iter().cloned().collect();
+            if !handed.is_empty() {
+                if let Some(table) = self.pending_table.take() {
+                    let _ = jobs.send(Job::StepMirror { epoch: self.epoch, steps: handed, table });
+                } else {
+                    for step in handed {
+                        let _ = jobs.send(Job::Step { epoch: self.epoch, step });
+                    }
+                }
+            } else {
+                self.pending_table = None;
             }
+        } else {
+            self.pending_table = None;
         }
         self.spent[0] += started.elapsed().as_nanos() as u64;
     }
@@ -656,6 +775,9 @@ impl Layer for Snow {
     }
 
     fn uploaded(&self) -> bool {
+        if let Some(state) = &self.gpu_state {
+            return self.shown_gpu.as_ref().is_some_and(|shown| Arc::ptr_eq(shown, state)) && !self.reset;
+        }
         match (&self.grid, &self.shown) {
             (Ok(Some(grid)), Some(shown)) => Arc::ptr_eq(grid, shown) && self.owed.run_in([grid.width, grid.height], self.in_view.as_ref()).is_none(),
             (Ok(Some(_)), None) => false,

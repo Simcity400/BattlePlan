@@ -524,6 +524,8 @@ pub struct Viewer {
     drawn_options: Option<dashboard_core::protocol::MapOptions>,
     hover: Option<String>,
     tooltip: Option<String>,
+    card: Option<String>,
+    tooltip_waits: Option<&'static str>,
     tooltip_delay_ms: Option<f32>,
     map_warnings: Vec<String>,
     pub(crate) diagnostics: bool,
@@ -824,31 +826,39 @@ pub(crate) fn load_scene_in_order(
     parts_stop: &content_reader_layers::stop::Stop,
 ) -> std::io::Result<()> {
     let _startup = crate::perf_log::StartupSpan::new("scene");
-    let maker = std::cell::OnceCell::new();
-    let startup_parts = [
+    let maker = std::sync::OnceLock::new();
+    let wanted_parts = [
         graphics.rails().then_some(Part::Railways),
         graphics.weather.then_some(Part::Weather),
         graphics.supply_trains().then_some(Part::Trains),
-    ].into_iter().flatten().collect::<Vec<_>>();
+    ];
+    let startup_parts = std::sync::OnceLock::new();
     let built = engine_executable::executable_tables::scope(document.tables, || {
-        viewer_world::scene::parts::build_in_order(
-            || {
-                let mut scene = first_scene(device, queue, document, graphics, workers, false)?;
-                scene.expect_parts(&startup_parts);
-                let _ = maker.set(scene.maker());
-                Ok(scene)
-            },
+        let mut scene = first_scene(device, queue, document, graphics, workers, false)?;
+        let missing: Vec<Part> = wanted_parts
+            .into_iter()
+            .flatten()
+            .filter(|&part| !scene.has_part(part))
+            .collect();
+        scene.expect_parts(&missing);
+        let _ = maker.set(scene.maker());
+        let _ = startup_parts.set(missing);
+        let parts = startup_parts.get().map_or(&[][..], Vec::as_slice);
+        viewer_world::scene::parts::build_parallel(
+            || Ok(scene),
             show_first,
-            &startup_parts,
+            parts,
             |part| {
-                let _entered = parts_stop.enter();
-                content_reader_layers::stop::check()?;
-                let _stage = viewer_runtime::load_record::stage(part.name());
-                let maker = maker.get().expect("the first scene made the maker");
-                let prepared = late_input(document, part)
-                    .and_then(|input| maker.prepare(device, queue, input))
-                    .map_err(|error| error.to_string());
-                Ok((part, prepared))
+                engine_executable::executable_tables::scope(document.tables, || {
+                    let _entered = parts_stop.enter();
+                    content_reader_layers::stop::check()?;
+                    let _stage = viewer_runtime::load_record::stage(part.name());
+                    let maker = maker.get().expect("the first scene made the maker");
+                    let prepared = late_input(document, part)
+                        .and_then(|input| maker.prepare(device, queue, input))
+                        .map_err(|error| error.to_string());
+                    Ok((part, prepared))
+                })
             },
             show,
         )
@@ -917,6 +927,7 @@ fn first_scene(
     let has_political = scene.has_political();
     let has_rivers = scene.has_rivers();
     let has_orders = scene.has_orders();
+    let maker = scene.maker();
     let mut apply = |name: &'static str, input: SceneInput<'_>| {
         content_reader_layers::stop::check()?;
         let _stage = stage(name);
@@ -932,27 +943,40 @@ fn first_scene(
     if !has_map_frame {
         apply("scene.map_frame", SceneInput::SetMapFrame(&document.frame_assets))?;
     }
-    if !has_borders {
-        apply(
-            "scene.borders",
-            SceneInput::SetBorders {
-                assets: &document.border_assets,
-                meshes: &document.border_meshes,
-                straits: &document.straits,
-            },
-        )?;
-    }
-    if !has_political {
-        apply(
-            "scene.political",
-            SceneInput::WarmPolitical {
-                map: &document.map,
-                strategic_regions: &document.strategic_regions,
-                field: &document.map_defines.gradient_field,
-                cache: &document.political_gpu,
-            },
-        )?;
-    }
+    let late = |name: &'static str, part: Part| {
+        content_reader_layers::stop::check()?;
+        let _stage = stage(name);
+        maker.prepare(device, queue, late_input(document, part)?)
+    };
+    let beside = std::thread::scope(|scope| -> std::io::Result<_> {
+        let beside = [
+            (!warm_zoom_gated && !has_rivers).then_some(("scene.rivers", Part::Rivers)),
+            (!warm_zoom_gated && !has_orders).then_some(("scene.orders", Part::Orders)),
+        ]
+        .map(|wanted| wanted.map(|(name, part)| content_reader_layers::parallel::spawn(scope, move || late(name, part))));
+        if !has_borders {
+            apply(
+                "scene.borders",
+                SceneInput::SetBorders {
+                    assets: &document.border_assets,
+                    meshes: &document.border_meshes,
+                    straits: &document.straits,
+                },
+            )?;
+        }
+        if !has_political {
+            apply(
+                "scene.political",
+                SceneInput::WarmPolitical {
+                    map: &document.map,
+                    strategic_regions: &document.strategic_regions,
+                    field: &document.map_defines.gradient_field,
+                    cache: &document.political_gpu,
+                },
+            )?;
+        }
+        beside.into_iter().flatten().map(content_reader_layers::parallel::join).collect::<std::io::Result<Vec<_>>>()
+    })?;
     if warm_zoom_gated {
         apply("scene.sprawl", SceneInput::SetSprawl(document.sprawl.try_load()?))?;
         apply("scene.trains", SceneInput::WarmTrains(document.trains.try_load()?))?;
@@ -968,20 +992,9 @@ fn first_scene(
             "scene.weather",
             SceneInput::WarmWeather(Arc::clone(document.weather_effects.try_load()?)),
         )?;
-    } else {
-        let maker = (!has_rivers || !has_orders).then(|| scene.maker());
-        if let Some(maker) = &maker {
-            if !has_rivers {
-                content_reader_layers::stop::check()?;
-                let _stage = stage("scene.rivers");
-                scene.install(maker.prepare(device, queue, late_input(document, Part::Rivers)?)?);
-            }
-            if !has_orders {
-                content_reader_layers::stop::check()?;
-                let _stage = stage("scene.orders");
-                scene.install(maker.prepare(device, queue, late_input(document, Part::Orders)?)?);
-            }
-        }
+    }
+    for prepared in beside {
+        scene.install(prepared);
     }
     content_reader_layers::stop::check()?;
     {
@@ -1232,6 +1245,8 @@ impl Viewer {
             drawn_options: None,
             hover: None,
             tooltip: None,
+            card: None,
+            tooltip_waits: None,
             tooltip_delay_ms: None,
             map_warnings: Vec::new(),
             diagnostics: options.diagnostics,
@@ -1836,7 +1851,14 @@ impl Viewer {
     }
 
     pub(crate) fn set_scrubbing(&mut self, scrubbing: bool) {
+        let was = self.scrubbing;
         self.scrubbing = scrubbing;
+        if let Some(side) = &self.playhead_map {
+            side.clock().set_scrubbing(scrubbing);
+            if was && !scrubbing {
+                side.wake();
+            }
+        }
     }
 
     pub(crate) fn set_tile(&mut self, tile: bool) {
@@ -1931,9 +1953,11 @@ impl Viewer {
         let sought = generation_changed || jumped;
         let playing = sample.playing || self.scrubbing;
         let speed = if self.scrubbing { 1.0 } else { sample.hours_per_second };
+        side.clock().set_scrubbing(self.scrubbing);
         let before = side.clock().epoch();
         let epoch = side.clock().follow(sample.position, playing, speed, Instant::now(), sought);
         if sought || epoch != before {
+            side.wake();
             hosted.generations.push((epoch, sample.generation));
             hosted.reader = Some(sample.generation);
             self.animation_seek = true;
@@ -2676,7 +2700,7 @@ impl Viewer {
 
     fn scripts_owed(&self) -> bool {
         self.playhead.is_some_and(|head| self.live_map().is_some_and(|side| {
-            side.has_campaign_scripts() && (!(self.playing || self.scrubbing) || self.saves_a_frame() || side.scripts_still())
+            side.has_campaign_scripts() && (!(self.playing || self.scrubbing) || self.saves_a_frame() || (!self.scrubbing && side.scripts_still()))
                 && !self.scripts_picture_matches(side, head.hour)
         }))
     }
@@ -2763,6 +2787,20 @@ impl Viewer {
         let furthest = self.live_map().and_then(|side| side.on_screen()).filter(|on| on.loading()).and_then(|on| on.furthest);
         let pending = self.scene.iter().flat_map(|scene| scene.pending_parts()).map(|part| part.name());
         furthest.into_iter().chain(pending).collect()
+    }
+
+    pub(crate) fn has_province(&self, id: u32) -> bool {
+        self.document.as_ref().is_some_and(|document| document.province_geometry.centroid(id).is_some())
+    }
+
+    pub(crate) fn card(&self) -> Option<(&str, bool)> {
+        let text = self.card.as_deref()?;
+        Some((text, self.combat.tooltip_whole() && !text.contains(viewer_counter_products::map::province_tooltips::READING)))
+    }
+
+    pub(crate) fn surface_waits(&self) -> impl Iterator<Item = &'static str> + '_ {
+        let art = self.document.as_ref().is_some_and(|document| document.icons.lazy.busy());
+        self.tooltip_waits.into_iter().chain(art.then_some("the map's flags and pictures are loading"))
     }
 
     pub(crate) fn place_camera(&mut self, placement: Placement) {
@@ -4904,33 +4942,7 @@ impl Viewer {
                 let presentation = Arc::clone(&self.counter_view.presentation);
                 let side = self.playhead_map.as_mut().expect("the map's side is open");
                 let settle_saved = saved && (stepped.is_some() || !(side.has_lagging_buildings() || side.has_lagging_scripts()));
-                let window = if for_export {
-                    Some(side.window_blocking())
-                } else {
-                    match (stepped, live_ask) {
-                        (Some((view, crate::playhead_host::Head::Stepped(hour), overlay_ask, combat_ask)), _) => {
-                            side.ask(view, crate::playhead_host::Head::Stepped(hour), overlay_ask, combat_ask);
-                            side.stepped_window(hour)
-                        }
-                        (_, Some((view, at @ crate::playhead_host::Head::Sample(hour, playing), overlay_ask, combat_ask))) => {
-                            let serial = side.ask_serial(view, at, overlay_ask, combat_ask);
-                            let settled = side.on_screen().is_some_and(|on| {
-                                !on.composing && on.drawn == Some(hour) && (playing || on.epoch == side.clock().epoch())
-                            });
-                            let wait = if settled || (playing && !self.scrubbing) || (drawing && camera_moving) {
-                                Duration::ZERO
-                            } else if !playing && !self.scrubbing && !camera_moving {
-                                Duration::from_millis(45)
-                            } else {
-                                Duration::from_millis(4)
-                            };
-                            side.window_for(serial, wait)
-                        }
-                        _ => side.window(),
-                    }
-                };
-                laps.lap("refresh_window_poll");
-                if let Some(mut window) = { window } {
+                let mut consume = |mut window: viewer_playback::side::Window<'_>, laps: &mut Laps| {
                     if settle_saved && window.side().failure().is_none() {
                         let hour = window.side().last_frame().head;
                         unsettled = settle_models(window.side_mut(), hour, Duration::from_secs(120))
@@ -4957,17 +4969,57 @@ impl Viewer {
                         }
                     }
                     window.take(viewer_playback::side::Wants { warnings: wanted, highlight: self.highlight_wanted });
-                    withdrawn = window.take_overlay_withdrawal();
+                    if window.take_overlay_withdrawal() {
+                        withdrawn = true;
+                        installed = None;
+                    }
                     if let Some(made) = window.take_overlay() {
                         let made = made.into_inner();
                         if !Arc::ptr_eq(&presentation, &made.on) {
                             presentation.take_memory(&made.on);
                         }
+                        withdrawn = false;
                         installed = Some(made);
                     }
                     if let Some(made) = window.take_combat() {
                         self.combat.offer(made.into_inner());
                     }
+                };
+                let window = if for_export {
+                    Some(side.window_blocking())
+                } else {
+                    match (stepped, live_ask) {
+                        (Some((view, crate::playhead_host::Head::Stepped(hour), overlay_ask, combat_ask)), _) => {
+                            side.ask(view, crate::playhead_host::Head::Stepped(hour), overlay_ask, combat_ask);
+                            side.stepped_window(hour)
+                        }
+                        (_, Some((view, at @ crate::playhead_host::Head::Sample(hour, playing), overlay_ask, combat_ask))) => {
+                            if self.scrubbing
+                                && let Some(ready) = side.window()
+                            {
+                                consume(ready, &mut laps);
+                            }
+                            let serial = side.ask_serial(view, at, overlay_ask, combat_ask);
+                            let settled = side.on_screen().is_some_and(|on| {
+                                !on.composing && on.drawn == Some(hour) && (playing || on.epoch == side.clock().epoch())
+                            });
+                            let wait = if settled || (playing && !self.scrubbing) || (!self.scrubbing && drawing && camera_moving) {
+                                Duration::ZERO
+                            } else if self.scrubbing {
+                                Duration::from_millis(10)
+                            } else if !playing && !camera_moving {
+                                Duration::from_millis(45)
+                            } else {
+                                Duration::from_millis(2)
+                            };
+                            side.window_for(serial, wait)
+                        }
+                        _ => side.window(),
+                    }
+                };
+                laps.lap("refresh_window_poll");
+                if let Some(window) = { window } {
+                    consume(window, &mut laps);
                 }
                 if installed.is_none()
                     && !withdrawn
@@ -6163,7 +6215,7 @@ impl Viewer {
         let held = self.overlay_frame.clone().zip(self.overlay_tables.clone());
         if held.is_none() {
             self.rendered = None;
-            if live_of(&self.playhead_map).is_none_or(|side| side.products().overlay_coming()) {
+            if !self.scrubbing && live_of(&self.playhead_map).is_none_or(|side| side.products().overlay_coming()) {
                 let picture = self.waiting_overlay_picture(self.scene.as_ref().map(|scene| scene.generation()));
                 if picture.is_some() {
                     self.place_picture();
@@ -7098,6 +7150,7 @@ impl Viewer {
                 self.counter_view.hovered,
             );
             self.tooltip = None;
+            let card = self.card.take();
             self.tooltip_delay_ms = document
                 .icons
                 .combat
@@ -7145,6 +7198,7 @@ impl Viewer {
                             |province| format!("province:{province}"),
                         ),
                 );
+                self.card = card.filter(|held| held == text).or_else(|| Some(text.to_owned()));
                 let first = additions.quads.len();
                 let view = self.text_scale.tooltip(anchor, extent);
                 let refused = match self.prepared_overlay.as_ref() {
@@ -7208,9 +7262,16 @@ impl Viewer {
                 None => Some("its quads were not drawn into this frame".to_owned()),
                 Some(drawn) => drawn.missing(),
             };
-            if tooltip_misses != document.icons.counters.gui.window_art_misses() {
+            self.tooltip_waits = if tooltip_misses != document.icons.counters.gui.window_art_misses() {
                 additions.quads.clear();
-            }
+                Some("the map's tooltip is loading its pictures")
+            } else if interface && self.graphics.tooltips && self.combat.tooltip_waits() {
+                Some("the game's own delay before a tooltip")
+            } else if self.card.is_some() && self.prepared_overlay.is_none() {
+                Some("the map's tooltip has no overlay to be drawn in")
+            } else {
+                self.card().is_some_and(|(_, whole)| !whole).then_some("the map's tooltip is being read")
+            };
             if interface {
                 additions.quads.extend(viewer_combat::picker::stacked_quads(picker_drawn, drawn));
                 if let Some(confirmation) = confirmation_drawn {
@@ -7895,7 +7956,7 @@ impl Viewer {
             hud,
         };
         let mut frame = Frame { drag_box: box_stroke, over: Some(over), corner: self.corner, ..Frame::empty(rect, self.overlay_style) };
-        if !self.dashboard_map && self.exported.is_none() {
+        if !self.dashboard_map && !self.scrubbing && self.exported.is_none() {
             self.ask_live(document);
         }
         let overlay_fresh = match &now {
@@ -7968,6 +8029,10 @@ impl Viewer {
 
     pub(crate) fn camera_mode(&self) -> (CameraMode, bool) {
         (self.camera_mode, self.free_overlays)
+    }
+
+    pub(crate) fn drawn_from(&self) -> Option<Placement> {
+        self.camera
     }
 
     pub(crate) fn placed(&self) -> Option<Placement> {

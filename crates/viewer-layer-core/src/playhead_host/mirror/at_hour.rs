@@ -49,6 +49,10 @@ impl<'t> Touched<'t> {
     pub fn of(alive: &'t AliveAt<'_>, columns: &'t [ColumnAt<'_>], since: Hour) -> Self {
         Self { alive: alive.keys.touched_since(since), columns: columns.iter().map(|column| column.values.touched_since(since)).collect() }
     }
+
+    pub fn all(columns: usize) -> Self {
+        Self { alive: None, columns: vec![None; columns] }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -323,6 +327,7 @@ impl Mirror {
             watched,
             live: Bits::default(),
             keys: keyed.then(Vec::new),
+            keymap: None,
             index: OnceLock::new(),
             text,
             texts: MirrorTexts::default(),
@@ -377,7 +382,12 @@ impl Mirror {
     fn empty_rows(&mut self) {
         self.rows_from = None;
         self.live.0.iter_mut().for_each(|word| *word = 0);
+        self.keymap = None;
         self.index.take();
+    }
+
+    pub(crate) fn set_keymap(&mut self, keymap: recording::KeyMapRef) {
+        self.keymap = Some(keymap);
     }
 
     pub(crate) fn fill_gap(&mut self, hour: Hour) {
@@ -453,21 +463,19 @@ impl Mirror {
         touched: &Touched<'_>,
         from: Hour,
         hour: Hour,
+        same_stretch: bool,
         names: &std::sync::RwLock<Names>,
         marks: &mut Marks,
     ) -> io::Result<(Changes, Visited)> {
-        self.step_with(kinds, alive, columns, touched, from, hour, marks, |f| {
-            let mut guard = names.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let res = f(&mut guard);
-            let _ = guard.seal();
-            res
-        })
+        self.step_with(kinds, alive, columns, touched, from, hour, same_stretch, marks, StepNames::Shared(names))
     }
 
-    pub(crate) fn step(&self, kinds: &[Kind], alive: &AliveAt<'_>, columns: &[ColumnAt<'_>], touched: &Touched<'_>, from: Hour, hour: Hour, names: &mut Names, marks: &mut Marks) -> io::Result<(Changes, Visited)> {
-        self.step_with(kinds, alive, columns, touched, from, hour, marks, |f| f(names))
+    #[expect(clippy::too_many_arguments, reason = "the table's kinds, its answers at the hour, what each lane move touched, the span and the text and mark tables are one step")]
+    pub(crate) fn step(&self, kinds: &[Kind], alive: &AliveAt<'_>, columns: &[ColumnAt<'_>], touched: &Touched<'_>, from: Hour, hour: Hour, same_stretch: bool, names: &mut Names, marks: &mut Marks) -> io::Result<(Changes, Visited)> {
+        self.step_with(kinds, alive, columns, touched, from, hour, same_stretch, marks, StepNames::Exclusive(names))
     }
 
+    #[expect(clippy::too_many_arguments, reason = "the table's kinds, its answers at the hour, what each lane move touched, the span and the text and mark tables are one step")]
     fn step_with(
         &self,
         kinds: &[Kind],
@@ -476,8 +484,9 @@ impl Mirror {
         touched: &Touched<'_>,
         from: Hour,
         hour: Hour,
+        same_stretch: bool,
         marks: &mut Marks,
-        mut with_names: impl FnMut(&mut dyn FnMut(&mut Names) -> io::Result<()>) -> io::Result<()>,
+        mut step_names: StepNames<'_>,
     ) -> io::Result<(Changes, Visited)> {
         let mut made = Changes::made(self.table, hour);
         let mut visited = Visited { held: self.live.count() as u64, ..Visited::default() };
@@ -487,12 +496,22 @@ impl Mirror {
         if columns.len() != self.columns.len() || touched.columns.len() != columns.len() {
             return Err(io::Error::other(format!("{:?} was answered {} columns for the {} it holds", self.table(), columns.len(), self.columns.len())));
         }
+        if !same_stretch && self.keymap.is_none() && self.keys.is_none() {
+            return Err(io::Error::other("cross-stretch step requires a prior keymap"));
+        }
         let sampled = sampled_hour(columns.first().and_then(|column| column.sampled));
         if sampled != self.status.1 {
             made.restate(self.status.0, sampled);
         }
         marks.clear();
         let slots = alive.keys.ordinals().max(self.live.0.len() * 64) as u32;
+        let backward = hour < from;
+        let old_key_of = |ordinal: u32| -> Option<Key> {
+            self.keys
+                .as_ref()
+                .and_then(|k| k.get(ordinal as usize).copied())
+                .or_else(|| self.keymap.as_ref().and_then(|km| km.key(ordinal)))
+        };
         let liveness = |ordinal: u32, made: &mut Changes, marks: &mut Marks| {
             let now = alive.keys.born(ordinal);
             let was = self.live.get(ordinal as usize);
@@ -502,9 +521,18 @@ impl Mirror {
                     made.born(hour, ordinal, key);
                     marks.mark(ordinal, key);
                 }
-                (true, None, Some(key)) => made.died(hour, ordinal, key),
-                (true, Some(Born::At(at)), Some(key)) if at > from => {
-                    made.died(hour, ordinal, key);
+                (true, None, _) => {
+                    if let Some(old_k) = old_key_of(ordinal).or(key) {
+                        made.died(hour, ordinal, old_k);
+                    }
+                }
+                (true, Some(Born::At(at)), Some(key)) if same_stretch && !backward && at > from => {
+                    made.died(hour, ordinal, old_key_of(ordinal).unwrap_or(key));
+                    made.born(hour, ordinal, key);
+                    marks.mark(ordinal, key);
+                }
+                (true, Some(_), Some(key)) if (!same_stretch || backward) && old_key_of(ordinal).is_some_and(|old_k| old_k != key) => {
+                    made.died(hour, ordinal, old_key_of(ordinal).unwrap_or(key));
                     made.born(hour, ordinal, key);
                     marks.mark(ordinal, key);
                 }
@@ -523,32 +551,138 @@ impl Mirror {
             }
             None => {
                 visited.rows += u64::from(slots);
-                for ordinal in 0..slots {
-                    liveness(ordinal, &mut made, marks);
+                let total_u32 = slots as usize;
+                let new_km = alive.keys.key_map();
+                let same_key_prefix = if self.keys.is_none() {
+                    self.keymap.as_ref().map_or(0, |km| km.same_keys_prefix(&new_km))
+                } else {
+                    0
+                };
+                if let Some(st) = alive.keys.raw_states()
+                    && (!same_stretch || backward || alive.keys.raw_born_u32().is_some() || alive.keys.raw_born_u64().is_some())
+                {
+                    let fast_n = total_u32.min(st.len());
+                    let live_words = &self.live.0;
+                    let born32 = alive.keys.raw_born_u32();
+                    let born64 = alive.keys.raw_born_u64();
+                    let opened = alive.keys.opened();
+                    let old_keys = self.keys.as_deref();
+                    let mut at = 0usize;
+                    while at + 8 <= fast_n {
+                        let word = live_words.get(at >> 6).copied().unwrap_or(0);
+                        let byte = ((word >> (at & 63)) & 0xFF) as u8;
+                        let s8 = &st[at..at + 8];
+                        if byte == 0 {
+                            if s8[0] != STATE_VALUE
+                                && s8[1] != STATE_VALUE
+                                && s8[2] != STATE_VALUE
+                                && s8[3] != STATE_VALUE
+                                && s8[4] != STATE_VALUE
+                                && s8[5] != STATE_VALUE
+                                && s8[6] != STATE_VALUE
+                                && s8[7] != STATE_VALUE
+                            {
+                                at += 8;
+                                continue;
+                            }
+                        } else if byte == 0xFF && s8 == [STATE_VALUE; 8] {
+                            if same_stretch && !backward {
+                                let no_reborn = if let Some(b32) = born32
+                                    && b32.len() >= at + 8
+                                {
+                                    b32[at..at + 8].iter().all(|&w| {
+                                        let h = w as i32;
+                                        h <= opened || h <= from
+                                    })
+                                } else if let Some(b64) = born64
+                                    && b64.len() >= at + 8
+                                {
+                                    b64[at..at + 8].iter().all(|&w| {
+                                        let h = w as u32 as i32;
+                                        h <= opened || h <= from
+                                    })
+                                } else {
+                                    false
+                                };
+                                if no_reborn {
+                                    at += 8;
+                                    continue;
+                                }
+                            } else if at + 8 <= same_key_prefix {
+                                at += 8;
+                                continue;
+                            } else if let Some(ok) = old_keys
+                                && ok.len() >= at + 8
+                                && new_km.matches_keys_8(at, &ok[at..at + 8])
+                            {
+                                at += 8;
+                                continue;
+                            }
+                        }
+                        for ord in at..at + 8 {
+                            liveness(ord as u32, &mut made, marks);
+                        }
+                        at += 8;
+                    }
+                    for ord in at..total_u32 {
+                        liveness(ord as u32, &mut made, marks);
+                    }
+                } else {
+                    for ordinal in 0..slots {
+                        liveness(ordinal, &mut made, marks);
+                    }
                 }
             }
         }
+        let total_ord = alive.keys.ordinals();
         for ((column, answer), touched) in self.columns.iter().zip(columns).zip(&touched.columns) {
             let shape = shape(kinds.get(column.index).copied());
             let mut written = Written::made(column.index, kinds.get(column.index).copied().unwrap_or(Kind::U64));
             if shape == Shape::Text {
-                with_names(&mut |names: &mut Names| {
-                    let mut put = |ordinal: u32, compare: bool| -> io::Result<()> {
+                let mut needs_write: Vec<u32> = Vec::new();
+                let mut wrote_any_ro = false;
+                let mut check_ro = |names: &Names| -> io::Result<()> {
+                    let check_one = |visited: &mut Visited, written: &mut Written, wrote_any_ro: &mut bool, needs_write: &mut Vec<u32>, ordinal: u32, compare: bool| -> io::Result<()> {
                         visited.cells += 1;
                         let cell = answer.values.at(ordinal);
-                        let value = match &cell {
-                            Read::Value(Scalar::Bytes(bytes)) => Value::Text(names.id(bytes)),
-                            Read::Value(scalar) => Value::Number(bits(scalar)),
-                            Read::Missing(_) => Value::Missing,
-                            Read::Unrecorded | Read::Absent => Value::Unrecorded,
-                        };
-                        if !(compare && column.holds(ordinal as usize, &value)) {
-                            written.put(ordinal, value)?;
+                        match &cell {
+                            Read::Value(Scalar::Bytes(bytes)) => {
+                                let at = ordinal as usize;
+                                if compare
+                                    && at < column.cells.len()
+                                    && column.standing(at).is_none()
+                                    && names.get(column.cells.raw(at) as u32) == Some(bytes.as_ref())
+                                {
+                                    return Ok(());
+                                }
+                                if let Some(id) = names.find(bytes.as_ref()) {
+                                    written.put(ordinal, Value::Text(id))?;
+                                    *wrote_any_ro = true;
+                                } else {
+                                    needs_write.push(ordinal);
+                                }
+                            }
+                            Read::Value(scalar) => {
+                                let value = Value::Number(bits(scalar));
+                                if !(compare && column.holds(ordinal as usize, &value)) {
+                                    written.put(ordinal, value)?;
+                                }
+                            }
+                            Read::Missing(_) => {
+                                if !(compare && column.holds(ordinal as usize, &Value::Missing)) {
+                                    written.put(ordinal, Value::Missing)?;
+                                }
+                            }
+                            Read::Unrecorded | Read::Absent => {
+                                if !(compare && column.holds(ordinal as usize, &Value::Unrecorded)) {
+                                    written.put(ordinal, Value::Unrecorded)?;
+                                }
+                            }
                         }
                         Ok(())
                     };
                     for &(ordinal, _) in &marks.rows {
-                        put(ordinal, false)?;
+                        check_one(&mut visited, &mut written, &mut wrote_any_ro, &mut needs_write, ordinal, false)?;
                     }
                     let live = |ordinal: u32| alive.keys.born(ordinal).is_some() && !marks.marked(ordinal);
                     match touched {
@@ -557,21 +691,124 @@ impl Mirror {
                             seen.sort_unstable();
                             seen.dedup();
                             for ordinal in seen {
-                                put(ordinal, true)?;
+                                check_one(&mut visited, &mut written, &mut wrote_any_ro, &mut needs_write, ordinal, true)?;
                             }
                         }
                         None => {
-                            for ordinal in (0..alive.keys.ordinals() as u32).filter(|&ordinal| live(ordinal)) {
-                                put(ordinal, true)?;
+                            if column.missing.is_none()
+                                && column.unrecorded.is_none()
+                                && !answer.values.has_read_mask()
+                                && let Some(RawPlane::Bytes(raw)) = answer.values.raw_plane()
+                            {
+                                let n = total_ord.min(column.cells.len());
+                                let alive_states = alive.keys.raw_states();
+                                let no_marks = marks.rows.is_empty();
+                                visited.cells += n as u64;
+                                if let (Cells::W4(held_ids), Some(alive_st)) = (&column.cells, alive_states)
+                                    && alive_st.len() >= n
+                                {
+                                    for at in 0..n {
+                                        if alive_st[at] != STATE_VALUE || (!no_marks && marks.marked(at as u32)) {
+                                            continue;
+                                        }
+                                        let ordinal = at as u32;
+                                        match raw.state(at) {
+                                            STATE_VALUE => {
+                                                let bytes = raw.bytes(at);
+                                                if names.get(held_ids[at]) == Some(bytes) {
+                                                    continue;
+                                                }
+                                                if let Some(id) = names.find(bytes) {
+                                                    written.put(ordinal, Value::Text(id))?;
+                                                    wrote_any_ro = true;
+                                                } else {
+                                                    needs_write.push(ordinal);
+                                                }
+                                            }
+                                            STATE_MISSING => written.put(ordinal, Value::Missing)?,
+                                            _ => written.put(ordinal, Value::Unrecorded)?,
+                                        }
+                                    }
+                                } else {
+                                    for at in 0..n {
+                                        let ordinal = at as u32;
+                                        if !live(ordinal) {
+                                            continue;
+                                        }
+                                        match raw.state(at) {
+                                            STATE_VALUE => {
+                                                let bytes = raw.bytes(at);
+                                                if names.get(column.cells.raw(at) as u32) == Some(bytes) {
+                                                    continue;
+                                                }
+                                                if let Some(id) = names.find(bytes) {
+                                                    written.put(ordinal, Value::Text(id))?;
+                                                    wrote_any_ro = true;
+                                                } else {
+                                                    needs_write.push(ordinal);
+                                                }
+                                            }
+                                            STATE_MISSING => written.put(ordinal, Value::Missing)?,
+                                            _ => written.put(ordinal, Value::Unrecorded)?,
+                                        }
+                                    }
+                                }
+                                for at in n..total_ord {
+                                    let ordinal = at as u32;
+                                    if live(ordinal) {
+                                        check_one(&mut visited, &mut written, &mut wrote_any_ro, &mut needs_write, ordinal, true)?;
+                                    }
+                                }
+                            } else {
+                                for ordinal in (0..total_ord as u32).filter(|&ordinal| live(ordinal)) {
+                                    check_one(&mut visited, &mut written, &mut wrote_any_ro, &mut needs_write, ordinal, true)?;
+                                }
                             }
                         }
                     }
-                    write_column(&mut made, written.clone(), shape, names);
+                    if needs_write.is_empty() {
+                        if wrote_any_ro || !written.is_empty() {
+                            write_column(&mut made, written.clone(), shape, names);
+                        } else {
+                            made.written(written.clone());
+                        }
+                    }
                     Ok(())
-                })?;
+                };
+                match &mut step_names {
+                    StepNames::Shared(lock) => {
+                        {
+                            let guard = lock.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+                            check_ro(&guard)?;
+                        }
+                        if !needs_write.is_empty() {
+                            let mut guard = lock.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+                            for ordinal in needs_write {
+                                if let Read::Value(Scalar::Bytes(bytes)) = answer.values.at(ordinal) {
+                                    let id = guard.id(bytes.as_ref());
+                                    written.put(ordinal, Value::Text(id))?;
+                                }
+                            }
+                            let _ = guard.seal();
+                            write_column(&mut made, written, shape, &guard);
+                        }
+                    }
+                    StepNames::Exclusive(names) => {
+                        check_ro(names)?;
+                        if !needs_write.is_empty() {
+                            for ordinal in needs_write {
+                                if let Read::Value(Scalar::Bytes(bytes)) = answer.values.at(ordinal) {
+                                    let id = names.id(bytes.as_ref());
+                                    written.put(ordinal, Value::Text(id))?;
+                                }
+                            }
+                            write_column(&mut made, written, shape, names);
+                        }
+                    }
+                }
                 continue;
             }
-            let mut put = |ordinal: u32, compare: bool| -> io::Result<()> {
+            let put_one = |visited: &mut Visited, written: &mut Written, ordinal: u32, compare: bool| -> io::Result<()> {
                 visited.cells += 1;
                 let cell = answer.values.at(ordinal);
                 let value = match (&cell, shape) {
@@ -588,7 +825,7 @@ impl Mirror {
                 Ok(())
             };
             for &(ordinal, _) in &marks.rows {
-                put(ordinal, false)?;
+                put_one(&mut visited, &mut written, ordinal, false)?;
             }
             let live = |ordinal: u32| alive.keys.born(ordinal).is_some() && !marks.marked(ordinal);
             match touched {
@@ -597,12 +834,366 @@ impl Mirror {
                     seen.sort_unstable();
                     seen.dedup();
                     for ordinal in seen {
-                        put(ordinal, true)?;
+                        put_one(&mut visited, &mut written, ordinal, true)?;
                     }
                 }
                 None => {
-                    for ordinal in (0..alive.keys.ordinals() as u32).filter(|&ordinal| live(ordinal)) {
-                        put(ordinal, true)?;
+                    let mut fast_done = false;
+                    if shape == Shape::List
+                        && !answer.values.has_read_mask()
+                        && let (Cells::Lists(held_lists), Some(RawPlane::Bytes(raw))) = (&column.cells, answer.values.raw_plane())
+                    {
+                        let n = total_ord.min(held_lists.len());
+                        let has_standing = column.missing.is_some() || column.unrecorded.is_some();
+                        let alive_states = alive.keys.raw_states();
+                        let no_marks = marks.rows.is_empty();
+                        visited.cells += n as u64;
+                        for at in 0..n {
+                            let s = raw.state(at);
+                            if s == STATE_VALUE
+                                && (!has_standing || column.standing(at).is_none())
+                                && held_lists[at].as_slice() == raw.bytes(at)
+                            {
+                                continue;
+                            }
+                            let is_live = if let Some(st) = alive_states
+                                && at < st.len()
+                            {
+                                st[at] == STATE_VALUE && (no_marks || !marks.marked(at as u32))
+                            } else {
+                                live(at as u32)
+                            };
+                            if !is_live {
+                                continue;
+                            }
+                            let ordinal = at as u32;
+                            match s {
+                                STATE_VALUE => written.put(ordinal, Value::List(raw.bytes(at)))?,
+                                STATE_MISSING => {
+                                    if !has_standing || column.standing(at) != Some(super::Cell::Missing) {
+                                        written.put(ordinal, Value::Missing)?;
+                                    }
+                                }
+                                _ => {
+                                    if !has_standing || column.standing(at) != Some(super::Cell::Unrecorded) {
+                                        written.put(ordinal, Value::Unrecorded)?;
+                                    }
+                                }
+                            }
+                        }
+                        for at in n..total_ord {
+                            let ordinal = at as u32;
+                            if live(ordinal) {
+                                put_one(&mut visited, &mut written, ordinal, true)?;
+                            }
+                        }
+                        fast_done = true;
+                    }
+                    if !fast_done
+                        && shape == Shape::Number
+                        && !answer.values.has_read_mask()
+                        && let Some(raw) = answer.values.raw_plane()
+                    {
+                        let n = total_ord.min(column.cells.len());
+                        let has_standing = column.missing.is_some() || column.unrecorded.is_some();
+                        let alive_states = alive.keys.raw_states();
+                        let no_marks = marks.rows.is_empty();
+                        let fast_live = |at: usize| -> bool {
+                            if let Some(st) = alive_states
+                                && at < st.len()
+                            {
+                                st[at] == STATE_VALUE && (no_marks || !marks.marked(at as u32))
+                            } else {
+                                live(at as u32)
+                            }
+                        };
+                        match (&column.cells, raw) {
+                            (Cells::W1(held), RawPlane::U8 { states, values, is_bool }) if states.len() >= n && values.len() >= n => {
+                                visited.cells += n as u64;
+                                let mut at = 0usize;
+                                if !has_standing && !is_bool {
+                                    while at + 8 <= n {
+                                        if states[at..at + 8] == [STATE_VALUE; 8] && held[at..at + 8] == values[at..at + 8] {
+                                            at += 8;
+                                            continue;
+                                        }
+                                        let end = at + 8;
+                                        while at < end {
+                                            let s = states[at];
+                                            let v = values[at];
+                                            if !(s == STATE_VALUE && held[at] == v) && fast_live(at) {
+                                                let ordinal = at as u32;
+                                                match s {
+                                                    STATE_VALUE => written.put(ordinal, Value::Number(u64::from(v)))?,
+                                                    STATE_MISSING => written.put(ordinal, Value::Missing)?,
+                                                    _ => written.put(ordinal, Value::Unrecorded)?,
+                                                }
+                                            }
+                                            at += 1;
+                                        }
+                                    }
+                                }
+                                while at < n {
+                                    let s = states[at];
+                                    let v = if is_bool { u8::from(values[at] != 0) } else { values[at] };
+                                    if !(s == STATE_VALUE && held[at] == v && (!has_standing || column.standing(at).is_none())) && fast_live(at) {
+                                        let ordinal = at as u32;
+                                        match s {
+                                            STATE_VALUE => written.put(ordinal, Value::Number(u64::from(v)))?,
+                                            STATE_MISSING => {
+                                                if !has_standing || column.standing(at) != Some(super::Cell::Missing) {
+                                                    written.put(ordinal, Value::Missing)?;
+                                                }
+                                            }
+                                            _ => {
+                                                if !has_standing || column.standing(at) != Some(super::Cell::Unrecorded) {
+                                                    written.put(ordinal, Value::Unrecorded)?;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    at += 1;
+                                }
+                                for at in n..total_ord {
+                                    let ordinal = at as u32;
+                                    if live(ordinal) {
+                                        put_one(&mut visited, &mut written, ordinal, true)?;
+                                    }
+                                }
+                                fast_done = true;
+                            }
+                            (Cells::W2(held), RawPlane::U16 { states, values }) if states.len() >= n && values.len() >= n => {
+                                visited.cells += n as u64;
+                                let mut at = 0usize;
+                                if !has_standing {
+                                    while at + 8 <= n {
+                                        if states[at..at + 8] == [STATE_VALUE; 8] && held[at..at + 8] == values[at..at + 8] {
+                                            at += 8;
+                                            continue;
+                                        }
+                                        let end = at + 8;
+                                        while at < end {
+                                            let s = states[at];
+                                            let v = values[at];
+                                            if !(s == STATE_VALUE && held[at] == v) && fast_live(at) {
+                                                let ordinal = at as u32;
+                                                match s {
+                                                    STATE_VALUE => written.put(ordinal, Value::Number(u64::from(v)))?,
+                                                    STATE_MISSING => written.put(ordinal, Value::Missing)?,
+                                                    _ => written.put(ordinal, Value::Unrecorded)?,
+                                                }
+                                            }
+                                            at += 1;
+                                        }
+                                    }
+                                }
+                                while at < n {
+                                    let s = states[at];
+                                    let v = values[at];
+                                    if !(s == STATE_VALUE && held[at] == v && (!has_standing || column.standing(at).is_none())) && fast_live(at) {
+                                        let ordinal = at as u32;
+                                        match s {
+                                            STATE_VALUE => written.put(ordinal, Value::Number(u64::from(v)))?,
+                                            STATE_MISSING => {
+                                                if !has_standing || column.standing(at) != Some(super::Cell::Missing) {
+                                                    written.put(ordinal, Value::Missing)?;
+                                                }
+                                            }
+                                            _ => {
+                                                if !has_standing || column.standing(at) != Some(super::Cell::Unrecorded) {
+                                                    written.put(ordinal, Value::Unrecorded)?;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    at += 1;
+                                }
+                                for at in n..total_ord {
+                                    let ordinal = at as u32;
+                                    if live(ordinal) {
+                                        put_one(&mut visited, &mut written, ordinal, true)?;
+                                    }
+                                }
+                                fast_done = true;
+                            }
+                            (Cells::W4(held), RawPlane::U32 { states, values }) if states.len() >= n && values.len() >= n => {
+                                visited.cells += n as u64;
+                                let mut at = 0usize;
+                                if !has_standing {
+                                    while at + 8 <= n {
+                                        if states[at..at + 8] == [STATE_VALUE; 8] && held[at..at + 8] == values[at..at + 8] {
+                                            at += 8;
+                                            continue;
+                                        }
+                                        let end = at + 8;
+                                        while at < end {
+                                            let s = states[at];
+                                            let v = values[at];
+                                            if !(s == STATE_VALUE && held[at] == v) && fast_live(at) {
+                                                let ordinal = at as u32;
+                                                match s {
+                                                    STATE_VALUE => written.put(ordinal, Value::Number(u64::from(v)))?,
+                                                    STATE_MISSING => written.put(ordinal, Value::Missing)?,
+                                                    _ => written.put(ordinal, Value::Unrecorded)?,
+                                                }
+                                            }
+                                            at += 1;
+                                        }
+                                    }
+                                }
+                                while at < n {
+                                    let s = states[at];
+                                    let v = values[at];
+                                    if !(s == STATE_VALUE && held[at] == v && (!has_standing || column.standing(at).is_none())) && fast_live(at) {
+                                        let ordinal = at as u32;
+                                        match s {
+                                            STATE_VALUE => written.put(ordinal, Value::Number(u64::from(v)))?,
+                                            STATE_MISSING => {
+                                                if !has_standing || column.standing(at) != Some(super::Cell::Missing) {
+                                                    written.put(ordinal, Value::Missing)?;
+                                                }
+                                            }
+                                            _ => {
+                                                if !has_standing || column.standing(at) != Some(super::Cell::Unrecorded) {
+                                                    written.put(ordinal, Value::Unrecorded)?;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    at += 1;
+                                }
+                                for at in n..total_ord {
+                                    let ordinal = at as u32;
+                                    if live(ordinal) {
+                                        put_one(&mut visited, &mut written, ordinal, true)?;
+                                    }
+                                }
+                                fast_done = true;
+                            }
+                            (Cells::W8(held), RawPlane::U64 { states, values }) if states.len() >= n && values.len() >= n => {
+                                visited.cells += n as u64;
+                                let mut at = 0usize;
+                                if !has_standing {
+                                    while at + 8 <= n {
+                                        if states[at..at + 8] == [STATE_VALUE; 8] && held[at..at + 8] == values[at..at + 8] {
+                                            at += 8;
+                                            continue;
+                                        }
+                                        let end = at + 8;
+                                        while at < end {
+                                            let s = states[at];
+                                            let v = values[at];
+                                            if !(s == STATE_VALUE && held[at] == v) && fast_live(at) {
+                                                let ordinal = at as u32;
+                                                match s {
+                                                    STATE_VALUE => written.put(ordinal, Value::Number(v))?,
+                                                    STATE_MISSING => written.put(ordinal, Value::Missing)?,
+                                                    _ => written.put(ordinal, Value::Unrecorded)?,
+                                                }
+                                            }
+                                            at += 1;
+                                        }
+                                    }
+                                }
+                                while at < n {
+                                    let s = states[at];
+                                    let v = values[at];
+                                    if !(s == STATE_VALUE && held[at] == v && (!has_standing || column.standing(at).is_none())) && fast_live(at) {
+                                        let ordinal = at as u32;
+                                        match s {
+                                            STATE_VALUE => written.put(ordinal, Value::Number(v))?,
+                                            STATE_MISSING => {
+                                                if !has_standing || column.standing(at) != Some(super::Cell::Missing) {
+                                                    written.put(ordinal, Value::Missing)?;
+                                                }
+                                            }
+                                            _ => {
+                                                if !has_standing || column.standing(at) != Some(super::Cell::Unrecorded) {
+                                                    written.put(ordinal, Value::Unrecorded)?;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    at += 1;
+                                }
+                                for at in n..total_ord {
+                                    let ordinal = at as u32;
+                                    if live(ordinal) {
+                                        put_one(&mut visited, &mut written, ordinal, true)?;
+                                    }
+                                }
+                                fast_done = true;
+                            }
+                            (Cells::W4(held), RawPlane::Opt32 { states, values }) if states.len() >= n && values.len() >= n => {
+                                visited.cells += n as u64;
+                                let mut at = 0usize;
+                                if !has_standing {
+                                    while at + 8 <= n {
+                                        if states[at..at + 8] == [STATE_VALUE; 8]
+                                            && held[at] == values[at] as u32
+                                            && held[at + 1] == values[at + 1] as u32
+                                            && held[at + 2] == values[at + 2] as u32
+                                            && held[at + 3] == values[at + 3] as u32
+                                            && held[at + 4] == values[at + 4] as u32
+                                            && held[at + 5] == values[at + 5] as u32
+                                            && held[at + 6] == values[at + 6] as u32
+                                            && held[at + 7] == values[at + 7] as u32
+                                        {
+                                            at += 8;
+                                            continue;
+                                        }
+                                        let end = at + 8;
+                                        while at < end {
+                                            let s = states[at];
+                                            let v = values[at] as u32;
+                                            if !(s == STATE_VALUE && held[at] == v) && fast_live(at) {
+                                                let ordinal = at as u32;
+                                                match s {
+                                                    STATE_VALUE => written.put(ordinal, Value::Number(u64::from(v)))?,
+                                                    STATE_MISSING => written.put(ordinal, Value::Missing)?,
+                                                    _ => written.put(ordinal, Value::Unrecorded)?,
+                                                }
+                                            }
+                                            at += 1;
+                                        }
+                                    }
+                                }
+                                while at < n {
+                                    let s = states[at];
+                                    let v = values[at] as u32;
+                                    if !(s == STATE_VALUE && held[at] == v && (!has_standing || column.standing(at).is_none())) && fast_live(at) {
+                                        let ordinal = at as u32;
+                                        match s {
+                                            STATE_VALUE => written.put(ordinal, Value::Number(u64::from(v)))?,
+                                            STATE_MISSING => {
+                                                if !has_standing || column.standing(at) != Some(super::Cell::Missing) {
+                                                    written.put(ordinal, Value::Missing)?;
+                                                }
+                                            }
+                                            _ => {
+                                                if !has_standing || column.standing(at) != Some(super::Cell::Unrecorded) {
+                                                    written.put(ordinal, Value::Unrecorded)?;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    at += 1;
+                                }
+                                for at in n..total_ord {
+                                    let ordinal = at as u32;
+                                    if live(ordinal) {
+                                        put_one(&mut visited, &mut written, ordinal, true)?;
+                                    }
+                                }
+                                fast_done = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if !fast_done {
+                        for ordinal in (0..total_ord as u32).filter(|&ordinal| live(ordinal)) {
+                            put_one(&mut visited, &mut written, ordinal, true)?;
+                        }
                     }
                 }
             }
@@ -896,6 +1487,7 @@ impl Mirror {
         let sampled = sampled_hour(columns.first().and_then(|column| column.sampled));
         self.status = (Status::Complete, sampled);
         (self.gap, self.head, self.rows_from) = (false, Some(hour), Some(hour));
+        self.keymap = Some(alive.keys.key_map());
         let words = slots.div_ceil(64);
         if self.live.0.len() < words {
             self.live.0.resize(words, 0);
@@ -1121,6 +1713,7 @@ impl Mirror {
         prev: Option<&Mirror>,
     ) -> Vec<(usize, Vec<u32>)> {
         (self.gap, self.head, self.rows_from) = (false, Some(hour), Some(hour));
+        self.keymap = Some(alive.keys.key_map());
         let slots = alive.keys.ordinals();
         let words = slots.div_ceil(64);
         self.live.0.clear();
@@ -1512,6 +2105,11 @@ impl PendingFill {
 enum NamesAccess<'a> {
     Mut(&'a mut Names),
     ReadOnly(&'a Names),
+}
+
+enum StepNames<'a> {
+    Shared(&'a std::sync::RwLock<Names>),
+    Exclusive(&'a mut Names),
 }
 
 #[inline]

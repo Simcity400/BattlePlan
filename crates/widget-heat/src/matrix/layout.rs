@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use widget_core::hash::HashMap;
 use std::sync::Arc;
 
 use scene_marks::{Color, Rect, ShapedText, Stamp, Tween};
@@ -188,8 +189,8 @@ pub struct MatrixLayout {
     pub next_sums: Option<Sums>,
     pub shown: Option<Arc<MatrixModel>>,
     pub order: Vec<RowKey>,
-    pub entered_rows: std::collections::HashSet<RowKey>,
-    pub entered_columns: std::collections::HashSet<Arc<str>>,
+    pub entered_rows: widget_core::hash::HashSet<RowKey>,
+    pub entered_columns: widget_core::hash::HashSet<Arc<str>>,
     pub grow: Option<Rect>,
     pub shrink: Option<(RowKey, Arc<str>, Rect)>,
     pub drilled: Option<Box<Drilled>>,
@@ -442,7 +443,7 @@ fn measure_head(
 impl Sums {
     fn of(model: &MatrixModel, cx: &Ctx<'_>) -> Sums {
         let mut s = Sums { tally: Tally::default(), art_rows: 0, names: BTreeMap::new(), margins: BTreeMap::new(), margins_full: BTreeMap::new(), rests: BTreeMap::new(), rests_full: BTreeMap::new(), rested: 0, art_cols: has_art(&model.columns, |c| c) };
-        let mut margin_cache: HashMap<String, u32> = HashMap::new();
+        let mut margin_cache: HashMap<String, u32> = HashMap::default();
         for i in 0..model.rows.len() {
             s.tally.row(model, i, true);
             let hm = measure_head(model, i, cx, &mut margin_cache);
@@ -1131,7 +1132,7 @@ fn drilled(model: &MatrixModel, state: &MatrixState, body: Rect, cx: &Ctx<'_>, p
 
 fn active_targets(model: &MatrixModel) -> Option<MatrixModel> {
     let absent = model.rows.column(col::ABSENT)?;
-    let mut targets = std::collections::HashSet::new();
+    let mut targets = widget_core::hash::HashSet::default();
     for row in model.rows.rows() {
         if !matches!(row.cells[absent].entry(), Some(crate::matrix::model::Entry::Value(Value::Zero | Value::NotApplicable(_)))) {
             return None;
@@ -1165,8 +1166,8 @@ pub fn layout(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSta
     });
     let was_drilled = was_drilled.or_else(|| previous.as_ref().filter(|p| p.layout.drilled.is_none()).and_then(|p| p.layout.shrink.clone()).map(|(r, c, bar)| (bar, (r, c))));
     let drill = drilled(model, state, body, cx, previous.as_mut());
-    let seen_rows: Option<std::collections::HashSet<RowKey>> = previous.as_ref().filter(|p| !p.layout.order.is_empty()).map(|p| p.layout.order.iter().cloned().collect());
-    let seen_columns: Option<std::collections::HashSet<Arc<str>>> = previous.as_ref().filter(|p| !p.layout.order.is_empty()).map(|p| p.layout.model(p.model).columns.rows().iter().map(|r| r.key.0.clone()).collect());
+    let seen_rows: Option<widget_core::hash::HashSet<RowKey>> = previous.as_ref().filter(|p| !p.layout.order.is_empty()).map(|p| p.layout.order.iter().cloned().collect());
+    let seen_columns: Option<widget_core::hash::HashSet<Arc<str>>> = previous.as_ref().filter(|p| !p.layout.order.is_empty()).map(|p| p.layout.model(p.model).columns.rows().iter().map(|r| r.key.0.clone()).collect());
     let held_order = state.order.as_ref().and_then(|o| reordered(model, o)).or_else(|| previous.as_ref().filter(|_| !state.dragging()).and_then(|p| held_ties(model, &p.layout.order, p.layout.geo.margin_compact, cx)));
     let sparse = (body.width() < cx.styles.frame.compact_width && model.spec.0.axes.is_some() && model.spec.0.margin.is_none())
         .then(|| active_targets(held_order.as_ref().unwrap_or(model))).flatten();
@@ -1247,7 +1248,7 @@ pub fn layout(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSta
     let compact: Vec<bool> = vec![shortened; slots.len()];
     let form = cell_form(m, rows_window, &slots);
     let ctx = Context { geo, slots: slots.clone(), compact: compact.clone(), form };
-    let mut old: HashMap<RowKey, PlacedRow> = HashMap::new();
+    let mut old: HashMap<RowKey, PlacedRow> = HashMap::default();
     let mut stamps = (Stamp::fresh(), Stamp::fresh(), Stamp::fresh());
     let mut keep_ctx = false;
     let mut prev_model = None;
@@ -1382,8 +1383,8 @@ fn squared_fit(base: &MatrixModel, whole: &Census, geo: &Geo, state: &MatrixStat
         return None;
     }
     let least = cx.styles.heat_matrix.square_least_count as usize;
-    let mut head_cache: HashMap<RowKey, HeadMeasure> = HashMap::new();
-    let mut margin_cache: HashMap<String, u32> = HashMap::new();
+    let mut head_cache: HashMap<RowKey, HeadMeasure> = HashMap::default();
+    let mut margin_cache: HashMap<String, u32> = HashMap::default();
     let mut fit = |n: usize| -> Option<Squared> {
         let model = squared(base, n)?;
         let sums = Sums::of_squared(&model, cx, &mut head_cache, &mut margin_cache);

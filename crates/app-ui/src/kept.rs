@@ -263,6 +263,13 @@ pub fn piece(ui: &egui::Ui, piece: Piece, now: Now) {
 pub struct Split {
     pub statics: Vec<Vec<ClippedShape>>,
     pub pieces: Vec<(Piece, Rect, Vec<Shape>)>,
+    pub base: (usize, usize),
+}
+
+pub fn base_shapes(ctx: &egui::Context) -> usize {
+    let mut layers = vec![egui::LayerId::background()];
+    layers.extend(ctx.memory(|memory| memory.layer_ids().filter(|layer| layer.order == egui::Order::Background && *layer != egui::LayerId::background()).collect::<Vec<_>>()));
+    ctx.graphics(|graphics| layers.iter().filter_map(|layer| graphics.get(*layer)).map(|list| list.all_entries().len()).sum())
 }
 
 pub fn has_animated(ctx: &egui::Context) -> bool {
@@ -277,14 +284,20 @@ pub fn take_animated(ctx: &egui::Context) -> bool {
         .is_some_and(|recorded| recorded.pass == pass && recorded.pieces.iter().any(|(piece, _, _)| matches!(piece, Piece::Spinner(_))))
 }
 
-pub fn split(ctx: &egui::Context, shapes: Vec<ClippedShape>) -> Result<Split, Vec<ClippedShape>> {
+pub fn split(ctx: &egui::Context, shapes: Vec<ClippedShape>, base: usize) -> Result<Split, (Vec<ClippedShape>, usize)> {
     let pass = ctx.cumulative_pass_nr().saturating_sub(1);
     let recorded = ctx.data_mut(|data| data.remove_temp::<Recorded>(recorded_id())).filter(|recorded| recorded.pass == pass).unwrap_or_default();
     let mut statics = vec![Vec::new()];
     let mut pieces: Vec<(Piece, Rect, Vec<Shape>)> = Vec::new();
     let mut sound = recorded.pieces.iter().all(|(_, _, bare)| *bare);
+    let total = shapes.len();
+    let mut cut = None;
     let mut shapes = shapes.into_iter();
-    while let Some(shape) = shapes.next() {
+    loop {
+        if cut.is_none() && total - shapes.len() >= base {
+            cut = Some((pieces.len(), statics.last().map_or(0, Vec::len)));
+        }
+        let Some(shape) = shapes.next() else { break };
         let next = pieces.len();
         if matches!(shape.shape, Shape::Noop) && shape.clip_rect == marker(next) && next < recorded.pieces.len() {
             let (piece, count, _) = &recorded.pieces[next];
@@ -299,17 +312,22 @@ pub fn split(ctx: &egui::Context, shapes: Vec<ClippedShape>) -> Result<Split, Ve
             last.push(shape);
         }
     }
+    let base = cut.unwrap_or_default();
     if sound && pieces.len() == recorded.pieces.len() {
-        Ok(Split { statics, pieces })
+        Ok(Split { statics, pieces, base })
     } else {
         let mut all: Vec<ClippedShape> = Vec::new();
+        let mut before = 0;
         for (at, part) in statics.into_iter().enumerate() {
+            if at == base.0 {
+                before = all.len() + base.1;
+            }
             all.extend(part);
             if let Some((_, clip, shapes)) = pieces.get(at) {
                 all.extend(shapes.iter().cloned().map(|shape| ClippedShape { clip_rect: *clip, shape }));
             }
         }
-        Err(all)
+        Err((all, before))
     }
 }
 
@@ -350,7 +368,7 @@ struct Header {
     flag: Option<Result<egui::TextureId, String>>,
     campaign_flag: Option<egui::TextureId>,
     shield: Option<crate::shield_flag::Shield>,
-    list: Arc<[crate::header::Country]>,
+    has_list: bool,
 }
 
 impl Header {
@@ -365,7 +383,7 @@ impl Header {
             flag: flag.clone(),
             campaign_flag: *campaign_flag,
             shield: *shield,
-            list: Arc::clone(list),
+            has_list: !list.is_empty(),
         }
     }
 
@@ -378,7 +396,7 @@ impl Header {
             && self.flag == header.flag
             && self.campaign_flag == header.campaign_flag
             && self.shield == header.shield
-            && (Arc::ptr_eq(&self.list, &header.list) || self.list == header.list)
+            && self.has_list == !header.list.is_empty()
     }
 }
 
@@ -423,8 +441,26 @@ pub struct Inputs {
     pointer: Option<Pos2>,
     announcement: Option<String>,
     recording: Option<usize>,
-    export: (Option<app_base::ui_types::ExportPreview>, Option<(u64, f64)>, Option<String>),
+    export: ExportSeen,
     map_access: Option<(Vec<(NodeId, Node)>, Option<egui::accesskit::Tree>, u32)>,
+}
+
+struct ExportSeen {
+    preview: Option<app_base::ui_types::ExportPreview>,
+    counts: Option<(u64, f64)>,
+    encoder: Option<String>,
+    facts: Vec<app_base::ui_types::TileFacts>,
+    choices: Option<crate::arrange::RowChoices>,
+}
+
+impl ExportSeen {
+    fn of(shown: &app_base::ui_types::ExportShown<'_>) -> Self {
+        Self { preview: shown.preview, counts: shown.counts, encoder: shown.encoder.map(str::to_owned), facts: shown.facts.iter().map(|facts| (*facts).clone()).collect(), choices: shown.choices.cloned() }
+    }
+
+    fn same(&self, shown: &app_base::ui_types::ExportShown<'_>) -> bool {
+        self.preview == shown.preview && self.counts == shown.counts && self.encoder.as_deref() == shown.encoder && self.facts.iter().eq(shown.facts.iter().copied()) && self.choices.as_ref() == shown.choices
+    }
 }
 
 impl Inputs {
@@ -462,7 +498,7 @@ impl Inputs {
             map_access: _,
             map_ring,
             details,
-            aircraft: _,
+            aircraft,
             recording: _,
             export: _,
             map_inputs: _,
@@ -474,7 +510,26 @@ impl Inputs {
             full_screen: _,
             agent,
         } = shown;
-        agent.is_none() && app.page() == app_state::app::Location::Analytics && !matches!(app.frames(), app_state::frame::Frames::Open { .. }) && tooltips.is_empty() && row_choices.is_none() && cells.is_none() && detail.is_none() && icon_menu.is_none() && map_ring.is_none() && details.is_empty() && uses.is_empty() && inspected.is_none()
+        let live_map_motion = app.page() == app_state::app::Location::Map
+            && matches!(shown.map, Some(app_state::map::MapView::Ready { .. }))
+            && shown.map_refused.is_none()
+            && shown.map_loading.is_none()
+            && !shown.full_screen
+            && (matches!(app.playback(), app_state::playback::Playback::Scrubbing { .. })
+                || app.sample().is_some_and(|sample| sample.playing));
+        agent.is_none()
+            && (app.page() == app_state::app::Location::Analytics || live_map_motion)
+            && aircraft.as_ref().is_none_or(|a| !a.open)
+            && !matches!(app.frames(), app_state::frame::Frames::Open { .. })
+            && tooltips.is_empty()
+            && row_choices.is_none()
+            && cells.is_none()
+            && detail.is_none()
+            && icon_menu.is_none()
+            && map_ring.is_none()
+            && details.is_empty()
+            && uses.is_empty()
+            && inspected.is_none()
     }
 
     pub fn of(shown: &Shown<'_>, frame: Frame) -> Self {
@@ -497,7 +552,7 @@ impl Inputs {
             pointer: shown.pointer,
             announcement: shown.announcement.map(str::to_owned),
             recording: shown.recording.as_ref().map(|reader| reader.reader_id),
-            export: (shown.export.preview, shown.export.counts, shown.export.encoder.map(str::to_owned)),
+            export: ExportSeen::of(&shown.export),
             map_access: map_tree(shown.map_access.as_ref()),
         }
     }
@@ -525,7 +580,7 @@ impl Inputs {
             && self.pointer == shown.pointer
             && self.announcement.as_deref() == shown.announcement
             && self.recording == shown.recording.as_ref().map(|reader| reader.reader_id)
-            && self.export == (shown.export.preview, shown.export.counts, shown.export.encoder.map(str::to_owned))
+            && self.export.same(&shown.export)
             && map_tree_same(self.map_access.as_ref(), shown.map_access.as_ref())
     }
 }
@@ -554,6 +609,8 @@ pub fn glyphs(shapes: &[Shape]) -> impl Iterator<Item = Glyph> + '_ {
 pub struct Kept {
     pub inputs: Inputs,
     pub primitives: Vec<ClippedPrimitive>,
+    pub base: usize,
+    pub base_pieces: usize,
     pub pieces: Vec<KeptPiece>,
     pub nodes: HashMap<egui::Id, Node>,
     pub region: Option<Node>,
@@ -577,6 +634,9 @@ impl Kept {
         let range = self.pieces[at].range.clone();
         let grown = primitives.len() as isize - range.len() as isize;
         self.primitives.splice(range.clone(), primitives);
+        if at < self.base_pieces {
+            self.base = (self.base as isize + grown) as usize;
+        }
         let end = (range.end as isize + grown) as usize;
         self.pieces[at].range = range.start..end;
         self.pieces[at].shapes = shapes;
@@ -625,13 +685,12 @@ pub struct Mirror {
 }
 
 impl Mirror {
-    pub fn apply(&mut self, update: &TreeUpdate) {
+    pub fn apply(&mut self, update: &mut TreeUpdate) {
         let mut moved = false;
         if let Some(tree) = &update.tree {
             moved |= self.root != Some(tree.root);
             self.root = Some(tree.root);
         }
-        self.focus = Some(update.focus);
         for (id, node) in &update.nodes {
             match self.nodes.get_mut(id) {
                 Some(held) if held == node => {}
@@ -648,6 +707,12 @@ impl Mirror {
         if moved {
             self.sweep();
         }
+        if !self.nodes.contains_key(&update.focus)
+            && let Some(root) = self.root
+        {
+            update.focus = root;
+        }
+        self.focus = Some(update.focus);
     }
 
     fn sweep(&mut self) {

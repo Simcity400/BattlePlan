@@ -17,8 +17,9 @@ impl Scope {
     }
 
     pub fn sliced(pack: FactSlice) -> Result<Scope, String> {
+        let key = pack.identity_key();
         let length = pack.len();
-        let pack = Pack::open(Arc::new(SlicePackSource(pack)) as Arc<dyn PackSource>, 0, length).map_err(|error| format!("the recording's game facts cannot be read: {error}"))?;
+        let pack = Pack::open_shared(key, Arc::new(SlicePackSource(pack)) as Arc<dyn PackSource>, 0, length).map_err(|error| format!("the recording's game facts cannot be read: {error}"))?;
         pack.tables().map(|tables| Scope(Some(tables)))
     }
 

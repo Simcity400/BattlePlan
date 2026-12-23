@@ -4,7 +4,7 @@ use super::{
     global::{self, Global, Source},
     kind,
 };
-use crate::{layers::{Due, Fed, Published}, owned::{Shape, Standing, Table, Tables}, playhead_host::mirror::Mirrors};
+use crate::{layers::{Due, Fed, Published}, owned::{Shape, Standing, Tables}, playhead_host::mirror::Mirrors};
 use playhead::Step;
 use replay_columnar::manifest::Status;
 use replay_data::{Hour, rows::TableId};
@@ -36,8 +36,9 @@ impl Beside {
 
 #[expect(clippy::large_enum_variant, reason = "a reset is sent only when the worker starts a new epoch, and its fields move straight into the worker")]
 enum Job {
-    Reset { epoch: u64, tables: Box<Tables>, status_only: Vec<(TableId, Standing)>, kinds: BTreeMap<TableId, Option<Status>>, columns: Columns, choice: Choice, stamp: Option<Hour>, answers: u64 },
+    Reset { epoch: u64, tables: Box<Tables>, status_only: Vec<(TableId, Standing)>, kinds: BTreeMap<TableId, Option<Status>>, columns: Columns, choice: Choice, stamp: Option<Hour>, answers: u64, keep_tables: bool },
     Step { epoch: u64, step: Arc<Step> },
+    StepMirrors { epoch: u64, steps: Vec<Arc<Step>>, tables: Box<Tables>, status_only: Vec<(TableId, Standing)> },
 }
 
 struct Made {
@@ -120,7 +121,7 @@ impl Work {
 
     fn step(&mut self, step: &Step) {
         self.frame += 1;
-        self.stamp = self.stamp.max(Some(step.last()));
+        self.stamp = Some(step.last());
         if step.gap() {
             self.tables.gap();
             self.status_only.iter_mut().for_each(|(_, standing)| standing.gap());
@@ -141,10 +142,11 @@ impl Work {
             if let Some((_, standing)) = self.status_only.iter_mut().find(|(held, _)| *held == table) {
                 standing.step(changes);
             }
-            let Some(held) = self.tables.get_mut(table) else { continue };
-            let Some(delta) = held.step(changes) else { continue };
+        }
+        let deltas = self.tables.step_parallel(step);
+        for (table, delta) in deltas {
+            let Some(held) = self.tables.get(table) else { continue };
             self.reread |= global::READ.contains(&table);
-            let held: &Table = held;
             self.sources += self.fold.apply(table, &delta, held, &self.columns, frame);
             if table == TableId::Provinces {
                 for &key in delta.deleted().keys().unwrap_or_default().iter().chain(delta.inserted().keys().unwrap_or_default()) {
@@ -169,6 +171,62 @@ impl Work {
         if mem::take(&mut self.in_gap) {
             self.fold.mark_all(frame);
             (self.reread, self.controllers_all) = (true, true);
+        }
+    }
+
+    fn step_with_mirrors(&mut self, steps: &[Arc<Step>], tables: Tables, status_only: Vec<(TableId, Standing)>) {
+        self.tables = tables;
+        self.status_only = status_only;
+        for step in steps {
+            self.frame += 1;
+            self.stamp = Some(step.last());
+            if step.gap() {
+                self.tables.gap();
+                self.status_only.iter_mut().for_each(|(_, standing)| standing.gap());
+                self.in_gap = true;
+                continue;
+            }
+            let frame = self.frame;
+            let mut status_changed = Vec::new();
+            for changes in step.tables() {
+                let table = TableId::ALL[changes.table()];
+                if let Some((status, _)) = changes.status()
+                    && let Some(held) = self.kinds.get_mut(&table)
+                    && *held != kind(Some(status))
+                {
+                    *held = kind(Some(status));
+                    status_changed.push(table);
+                }
+                if let Some(held) = self.tables.get(table)
+                    && held.touches(changes)
+                {
+                    self.reread |= global::READ.contains(&table);
+                    self.sources += self.fold.apply_changes(table, changes, held, &self.columns, frame);
+                    if table == TableId::Provinces {
+                        for &key in changes.deleted().keys().unwrap_or_default().iter().chain(changes.inserted().keys().unwrap_or_default()) {
+                            self.controllers_dirty.insert(key as u32);
+                        }
+                        for written in changes.columns().iter().filter(|written| written.column() == self.columns.controller.column) {
+                            self.controllers_dirty.extend(written.slots().iter().filter_map(|&slot| held.key(slot)).map(|key| key as u32));
+                        }
+                    }
+                }
+            }
+            for table in status_changed {
+                self.reread |= global::READ.contains(&table) || global::STATUSES.contains(&table);
+                self.controllers_all |= table == TableId::Provinces;
+                if let Some(held) = self.tables.get(table) {
+                    self.sources += self.fold.status_changed(table, held, frame);
+                }
+            }
+            let beside = Beside::of(&self.tables, &self.status_only);
+            let moved = beside.statuses.iter().any(|(table, &status)| kind(self.beside.statuses.get(table).copied().flatten()) != kind(status));
+            self.reread |= moved || beside.refusals != self.beside.refusals;
+            self.beside = beside;
+            if mem::take(&mut self.in_gap) {
+                self.fold.mark_all(frame);
+                (self.reread, self.controllers_all) = (true, true);
+            }
         }
     }
 
@@ -204,15 +262,15 @@ impl Work {
         let same = global == self.global;
         if !same {
             self.fold.touch_all();
-        }
-        let moved = if same { None } else { global.moved_terms(&self.global) };
-        let relations = !same && (&global.fog_relations, &global.relations) != (&self.global.fog_relations, &self.global.relations);
-        match moved {
-            Some(part) => {
-                self.rebuilds[part] += 1;
-                self.fold.mark_all(frame);
+            let moved = global.moved_terms(&self.global);
+            let relations = (&global.fog_relations, &global.relations) != (&self.global.fog_relations, &self.global.relations);
+            match moved {
+                Some(part) => {
+                    self.rebuilds[part] += 1;
+                    self.fold.mark_all(frame);
+                }
+                None => self.fold.global_changed(frame, relations),
             }
-            None => self.fold.global_changed(frame, relations),
         }
         self.controllers_all |= self.fresh || global.links != self.global.links;
         let changed = (!same || self.fresh).then(|| global.clone());
@@ -225,23 +283,47 @@ impl Work {
         let rows = self.tables.get(TableId::Provinces).filter(|rows| rows.complete());
         if mem::take(&mut self.controllers_all) {
             self.controllers_dirty.clear();
-            let mut max_prov = self.controllers.len();
-            let mut whole = Vec::new();
-            if let Some(rows) = rows {
-                whole.reserve(rows.slots());
-                for slot in rows.rows() {
-                    if let (Some(key), Some(raw)) = (rows.key(slot), rows.number(self.columns.controller, slot).value())
-                        && let Some(&controller) = self.global.links.get(&raw)
-                    {
-                        let p = key as u32;
-                        if (p as usize) >= max_prov {
-                            max_prov = p as usize + 1;
-                        }
-                        whole.push((p, controller));
-                    }
+            let max_link = self
+                .global
+                .links
+                .keys()
+                .copied()
+                .filter(|&k| k < 8192)
+                .max()
+                .map_or(0, |m| m as usize + 1);
+            let mut link_dense = vec![NONE; max_link];
+            for (&raw, &slot) in self.global.links.iter() {
+                if (raw as usize) < max_link {
+                    link_dense[raw as usize] = slot;
                 }
             }
+            let link_of = |raw: u32| -> Option<u32> {
+                let idx = raw as usize;
+                if idx < link_dense.len() {
+                    let s = link_dense[idx];
+                    (s != NONE).then_some(s)
+                } else {
+                    self.global.links.get(&raw).copied()
+                }
+            };
+            let mut max_prov = self.controllers.len();
             if self.fresh {
+                let mut whole = Vec::new();
+                if let Some(rows) = rows {
+                    whole.reserve(rows.slots());
+                    let ctrl_col = rows.resolve_number(self.columns.controller);
+                    for slot in rows.rows() {
+                        if let (Some(key), Some(raw)) = (rows.key(slot), ctrl_col.get(slot).value())
+                            && let Some(controller) = link_of(raw)
+                        {
+                            let p = key as u32;
+                            if (p as usize) >= max_prov {
+                                max_prov = p as usize + 1;
+                            }
+                            whole.push((p, controller));
+                        }
+                    }
+                }
                 self.controllers.clear();
                 self.controllers.resize(max_prov, NONE);
                 for &(p, controller) in &whole {
@@ -250,14 +332,27 @@ impl Work {
                 return (Some(whole), Vec::new());
             }
             let mut next = vec![NONE; max_prov];
-            for &(p, controller) in &whole {
-                next[p as usize] = controller;
+            if let Some(rows) = rows {
+                let ctrl_col = rows.resolve_number(self.columns.controller);
+                for slot in rows.rows() {
+                    if let (Some(key), Some(raw)) = (rows.key(slot), ctrl_col.get(slot).value())
+                        && let Some(controller) = link_of(raw)
+                    {
+                        let p = key as usize;
+                        if p >= next.len() {
+                            next.resize(p + 1, NONE);
+                        }
+                        next[p] = controller;
+                    }
+                }
             }
+            max_prov = next.len().max(self.controllers.len());
             let mut changed = Vec::new();
             let old_len = self.controllers.len();
+            let new_len = next.len();
             for p in 0..max_prov {
                 let old = if p < old_len { self.controllers[p] } else { NONE };
-                let cur = next[p];
+                let cur = if p < new_len { next[p] } else { NONE };
                 if old != cur {
                     changed.push((p as u32, (cur != NONE).then_some(cur)));
                 }
@@ -426,6 +521,7 @@ fn superseded(next: Option<&Job>, epoch: u64, due: &Due) -> bool {
     match next {
         Some(Job::Reset { .. }) => true,
         Some(Job::Step { epoch: of, step }) => *of == epoch && due.reached(step.last()),
+        Some(Job::StepMirrors { epoch: of, steps, .. }) => *of == epoch && steps.last().is_some_and(|step| due.reached(step.last())),
         _ => false,
     }
 }
@@ -438,11 +534,14 @@ fn run(content: Arc<Content>, jobs: Receiver<Job>, made: viewer_runtime::landed:
         while let Some(job) = queue.pop_front() {
             let mut old_work: Option<Work> = None;
             let product = match job {
-                Job::Reset { epoch: next, tables, status_only, kinds, columns, choice, stamp, answers } => {
+                Job::Reset { epoch: next, tables, status_only, kinds, columns, choice, stamp, answers, keep_tables } => {
                     epoch = next;
                     let mut next_work = Work::new(*tables, status_only, kinds, columns, choice);
                     (next_work.stamp, next_work.answered) = (stamp, answers);
                     let product = next_work.make(&content, epoch);
+                    if !keep_tables && !matches!(queue.front(), Some(Job::Step { .. })) {
+                        next_work.tables.release_mirrors();
+                    }
                     old_work = work.replace(next_work);
                     product
                 }
@@ -456,7 +555,20 @@ fn run(content: Arc<Content>, jobs: Receiver<Job>, made: viewer_runtime::landed:
                     }
                     if gap { work.unchanged(epoch) } else { work.make(&content, epoch) }
                 }
-                Job::Step { .. } => continue,
+                Job::StepMirrors { epoch: of, steps, tables, status_only } if of == epoch => {
+                    let Some(work) = &mut work else { continue };
+                    work.step_with_mirrors(&steps, *tables, status_only);
+                    let gap = steps.last().is_some_and(|step| step.gap());
+                    drop(steps);
+                    if superseded(queue.front(), epoch, &due) {
+                        work.tables.release_mirrors();
+                        continue;
+                    }
+                    let product = if gap { work.unchanged(epoch) } else { work.make(&content, epoch) };
+                    work.tables.release_mirrors();
+                    product
+                }
+                Job::Step { .. } | Job::StepMirrors { .. } => continue,
             };
             if made.send(product).is_err() {
                 return;
@@ -471,6 +583,7 @@ pub(super) struct Folder {
     jobs: Mutex<Option<Sender<Job>>>,
     made: Mutex<Option<viewer_runtime::landed::Receiver<Made>>>,
     shapes: Vec<Shape>,
+    pending_mirrors: Option<(Box<Tables>, Vec<(TableId, Standing)>)>,
     epoch: u64,
     fed: Fed<Made>,
     kept: VecDeque<Arc<Step>>,
@@ -503,6 +616,7 @@ impl Folder {
             jobs: Mutex::new(None),
             made: Mutex::new(None),
             shapes: Vec::new(),
+            pending_mirrors: None,
             epoch: 0,
             fed: Fed::default(),
             kept: VecDeque::new(),
@@ -548,15 +662,16 @@ impl Folder {
         (self.asked, self.arrived, self.answered, self.asked_at) = (0, 0, 0, None);
         (self.global, self.controllers_whole, self.controllers) = (None, None, Vec::new());
         self.kept.clear();
-        self.start(mirrors, columns, choice, None);
+        self.pending_mirrors = None;
+        self.start(mirrors, columns, choice, None, false);
     }
 
-    fn start(&mut self, mirrors: &Mirrors, columns: &Columns, choice: &Choice, stamp: Option<Hour>) {
+    fn start(&mut self, mirrors: &Mirrors, columns: &Columns, choice: &Choice, stamp: Option<Hour>, keep_tables: bool) {
         let tables = Box::new(Tables::from_mirrors(mirrors, &self.shapes));
         let status_only = global::STATUS_ONLY.iter().filter_map(|&table| Some((table, Standing::of(mirrors.get(table)?)))).collect();
         let kinds = self.shapes.iter().map(|shape| shape.table).chain(global::STATUS_ONLY).filter_map(|table| Some((table, kind(mirrors.get(table)?.status())))).collect();
         if let Some(jobs) = self.jobs.get_mut().unwrap_or_else(PoisonError::into_inner) {
-            let _ = jobs.send(Job::Reset { epoch: self.epoch, tables, status_only, kinds, columns: *columns, choice: choice.clone(), stamp, answers: self.asked });
+            let _ = jobs.send(Job::Reset { epoch: self.epoch, tables, status_only, kinds, columns: *columns, choice: choice.clone(), stamp, answers: self.asked, keep_tables });
         }
     }
 
@@ -570,8 +685,10 @@ impl Folder {
         self.asked += 1;
         self.epoch += 1;
         self.shapes = shapes_for(columns, choice.fog);
+        self.pending_mirrors = None;
         self.fed.restart();
-        self.start(mirrors, columns, choice, self.fed.applied_hour());
+        let keep_tables = !self.kept.is_empty();
+        self.start(mirrors, columns, choice, self.fed.applied_hour(), keep_tables);
         if let Some(jobs) = self.jobs.get_mut().unwrap_or_else(PoisonError::into_inner) {
             for step in &self.kept {
                 let _ = jobs.send(Job::Step { epoch: self.epoch, step: Arc::clone(step) });
@@ -581,24 +698,49 @@ impl Folder {
 
     pub(super) fn void(&mut self, mirrors: &Mirrors, columns: &Columns, choice: &Choice) {
         self.kept.clear();
+        self.pending_mirrors = None;
         self.fed.void();
         self.restart(mirrors, columns, choice);
     }
 
     pub(super) fn hand(&mut self, steps: &[Arc<Step>]) {
-        let Some(jobs) = self.jobs.get_mut().unwrap_or_else(PoisonError::into_inner).as_ref() else { return };
+        let Some(jobs) = self.jobs.get_mut().unwrap_or_else(PoisonError::into_inner).as_ref() else {
+            self.pending_mirrors = None;
+            return;
+        };
         let through = self.fed.through();
+        let mut handed = Vec::new();
         for step in self.fed.hand(steps) {
-            let _ = jobs.send(Job::Step { epoch: self.epoch, step: Arc::clone(step) });
-            if through.is_none_or(|through| step.last() > through) {
+            if through.is_none_or(|through| step.last() != through) {
                 self.kept.push_back(Arc::clone(step));
             }
+            handed.push(Arc::clone(step));
+        }
+        if !handed.is_empty() {
+            if let Some((tables, status_only)) = self.pending_mirrors.take() {
+                let _ = jobs.send(Job::StepMirrors { epoch: self.epoch, steps: handed, tables, status_only });
+            } else {
+                for step in handed {
+                    let _ = jobs.send(Job::Step { epoch: self.epoch, step });
+                }
+            }
+        } else {
+            self.pending_mirrors = None;
+        }
+    }
+
+    pub(super) fn applied_with(&mut self, step: &Step, mirrors: &Mirrors) {
+        self.applied(step);
+        if self.pending_mirrors.is_none() && !self.shapes.is_empty() {
+            let tables = Box::new(Tables::from_mirrors(mirrors, &self.shapes));
+            let status_only = global::STATUS_ONLY.iter().filter_map(|&table| Some((table, Standing::of(mirrors.get(table)?)))).collect();
+            self.pending_mirrors = Some((tables, status_only));
         }
     }
 
     pub(super) fn applied(&mut self, step: &Step) {
         self.fed.applied(step);
-        while self.kept.front().is_some_and(|kept| kept.last() <= step.last()) {
+        while self.kept.front().is_some_and(|kept| kept.delivery_id() <= step.delivery_id()) {
             self.kept.pop_front();
         }
     }
@@ -612,6 +754,7 @@ impl Folder {
     }
 
     pub(super) fn exchange(&mut self, wait: bool) {
+        self.pending_mirrors = None;
         if let Some(receive) = self.made.get_mut().unwrap_or_else(PoisonError::into_inner).as_ref() {
             loop {
                 let caught_up = self.fed.arrived() && self.arrived >= self.asked;
@@ -717,8 +860,12 @@ impl Folder {
         &self.notes
     }
 
-    pub(super) fn province_bytes(&self) -> BTreeMap<u32, u8> {
-        self.present.iter().map(|&id| (id, self.bytes[id as usize])).collect()
+    pub(super) fn held_and_bytes(&self) -> (Vec<bool>, Vec<u8>) {
+        (self.held.clone(), self.bytes.clone())
+    }
+
+    pub(super) fn byte_of_if_present(&self, province: u32) -> Option<u8> {
+        self.held.get(province as usize).copied().unwrap_or(false).then(|| self.bytes[province as usize])
     }
 
     pub(super) fn bytes_copy(&self) -> (Vec<u32>, Vec<u8>) {

@@ -279,6 +279,10 @@ fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &Ta
         }
         TableTarget::Row(k) | TableTarget::Cell(k, _) => {
             let Some(row) = model.rows.position(k) else { return };
+            if let Some(into) = model.row_drill(row) {
+                intents.push(Intent::Drill(into.clone()));
+                return;
+            }
             let info = model.rows.info(row);
             if info.fold.is_some() {
                 unfold(model, s, row);
@@ -567,6 +571,17 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
     }
     let row = model.rows.position(key)?;
     let info = model.rows.info(row);
+    if let TableTarget::Cell(_, key) = target
+        && let Some(column) = model.column(key)
+        && let TableCell::Flags(crate::model::FlagList::Listed(flags, _)) = model.rows().cell(row, column)
+        && flags.iter().any(|who| who.note.is_some())
+    {
+        let lines = flags.iter().map(|who| {
+            let value = who.note.as_ref().map_or_else(String::new, |note| note.as_str().to_owned());
+            TipRow::new(name_of(&who.name).drawn, TipValue::Text(value)).label_icon(who.art.as_ref())
+        }).collect();
+        return Some(Tooltip::new(model.columns()[column].label.to_string(), None, lines, anchor));
+    }
     if let TableTarget::Cell(_, key) = target
         && let Some(column) = model.column(key)
         && let TableCell::Icons(crate::model::Icons::Listed(icons, _)) = model.rows().cell(row, column)

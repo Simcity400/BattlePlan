@@ -5,7 +5,7 @@ use dataset::categories::{Category, Factory};
 use dataset::parts::{ART, NAME, VALUE};
 use dataset::rows::reason;
 use replay_data::rows::EquipmentDomain;
-use views::breakdown::{self, LABELS_ON_BAR, LABELS_ON_RING, Look, Part, Parts, Setup};
+use views::breakdown::{self, LABELS_ON_BAR, LABELS_ON_RING, Look, Part, Setup};
 use views::common::COUNTRY;
 use views::{Choose, Family, OptionKind, OptionSpec, Options, Param, Program, Read, View, When};
 use widget_models::breakdown::{BreakdownModel, Form, Who, child_key};
@@ -14,7 +14,7 @@ use widget_data::{Bound, Fixed, Format, NumberFormat, TextValue, Value};
 
 use crate::losses::{IC, LOSSES, SOURCE, UNREAD_COMBAT_LOG, UNREAD_DESTRUCTION};
 use crate::produced_view::{self, COUNT};
-use crate::spending_views::{CATEGORY_NOT_RECORDED, Cat, categories_of, category_of};
+use crate::spending_views::{CATEGORY_NOT_RECORDED, Cat, categories_of, category_of, production_parts};
 
 pub const SCOPE: OptionSpec = OptionSpec {
     name: "scope",
@@ -33,8 +33,8 @@ pub const LAND_SOURCE: OptionSpec = OptionSpec {
         .shown_when(When::one_of(SCOPE.name, &["all", "land"])),
 };
 
-const READS: &[Read] = &[Read { dataset: &LOSSES, params: &[(SOURCE.name, Param::Option(LAND_SOURCE.name))] }];
-const FIXED_READS: &[Read] = &[Read { dataset: &LOSSES, params: &[(SOURCE.name, Param::Fixed(SOURCE.default))] }];
+const READS: &[Read] = &[Read { dataset: &LOSSES, params: &[(SOURCE.name, Param::Option(LAND_SOURCE.name)), ("rows", Param::Owned(COUNTRY.name))] }];
+const FIXED_READS: &[Read] = &[Read { dataset: &LOSSES, params: &[(SOURCE.name, Param::Fixed(SOURCE.default)), ("rows", Param::Owned(COUNTRY.name))] }];
 const CHOOSE: &str = "Choose a country to see its equipment losses.";
 const NONE: &str = "Equipment losses hold no country";
 const EQUIPMENT: Look = Look::country("Equipment Losses", "Lost", CHOOSE, NONE).unit("IC").nothing("No Equipment Losses");
@@ -228,8 +228,13 @@ fn project(look: Look, scope: Option<EquipmentDomain>, form: Form, options: &Opt
     };
     let look = if by_units { look.unit(UNITS) } else { look };
     let format = if by_units { Format::Integer } else { Format::Number(NumberFormat::new(0)) };
-    let mut out = Parts::new(format, whole);
-    out.parts = parts;
+    let nothing = match scope {
+        Some(EquipmentDomain::Air) => "No Air Equipment Losses",
+        Some(EquipmentDomain::Land) => "No Land Equipment Losses",
+        Some(EquipmentDomain::Naval) => "No Naval Equipment Losses",
+        None => "No Equipment Losses",
+    };
+    let mut out = production_parts(format, whole, parts, nothing);
     out.count_label = (!by_units).then_some((UNITS, Some(AVERAGE_COST)));
     let hierarchy = if by_cause { "cause" } else { "branch" };
     let basis = format!("{tag}:{scope:?}:{}:{}", options.choice(LAND_SOURCE.name), options.choice(COUNT.name));

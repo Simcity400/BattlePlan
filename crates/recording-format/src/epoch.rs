@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use crate::bits::{Bytes, Out, plane_bytes};
+use crate::bits::{Bytes, Out, plane_all_zero, plane_bytes, plane_count_carries};
 use crate::cell::{Cell, ColumnKind, State, Value, reason_of, reason_slot};
 use crate::envelope::{SectionKind, open_section};
 use crate::ids::{HOURS_A_DAY, Hour, Ordinal};
@@ -10,6 +10,8 @@ use crate::refused::Refused;
 pub use recording_index::{ALL_CHUNKS, CHUNK, ChunkRange, chunks_of};
 
 const BATCH: usize = 4 * CHUNK;
+
+type FastMap<K, V> = HashMap<K, V, foldhash::fast::FixedState>;
 
 const VALUE: u8 = State::Value as u8;
 const ABSENT: u8 = State::Absent as u8;
@@ -418,7 +420,7 @@ fn write_snapshot_nums(out: &mut Out, dense: &[i64]) -> u8 {
 fn write_snapshot_bytes_chunk(part: &mut Out, flag_pos: usize, nums: &[i64], vals: &[(&[u8], usize)]) {
     let total_raw: usize = vals.iter().map(|&(s, _)| s.len()).sum();
     if vals.len() >= 4 && total_raw >= 32 {
-        let mut seen: HashMap<&[u8], u32> = HashMap::with_capacity(vals.len());
+        let mut seen: FastMap<&[u8], u32> = FastMap::with_capacity_and_hasher(vals.len(), Default::default());
         let mut unique: Vec<&[u8]> = Vec::with_capacity(vals.len());
         let mut dict_expanded = 0usize;
         for &(slice, _) in vals {
@@ -811,7 +813,7 @@ fn cell_of<'a>(kind: ColumnKind, state: u8, number: i64, heap: &'a [u8], spans: 
 }
 
 #[derive(Debug)]
-struct Prior {
+pub(crate) struct Prior {
     kind: ColumnKind,
     numbers: Vec<i64>,
     states: Vec<u8>,
@@ -2618,6 +2620,1648 @@ impl EpochCursor<Vec<u8>> {
     }
 }
 
+pub(crate) fn decode_snapshot_into<S: EpochSink + ?Sized>(
+    kind: ColumnKind,
+    snapshot_raw: &[u8],
+    keys: usize,
+    filter: Option<&ChunkRange>,
+    sink: &mut S,
+) -> Result<Option<Prior>, Refused> {
+    let mut prior = Prior { kind, ..Prior::new() };
+    let mut snapshot = Bytes::new(snapshot_raw);
+    prior.decode_snapshot_chunks(&mut snapshot, keys, filter)?;
+    snapshot.finish("an epoch's snapshot")?;
+    if sink.provides_prior() {
+        prior.emit_snapshot_owned(keys, sink)?;
+        Ok(None)
+    } else {
+        prior.emit_snapshot(keys, sink)?;
+        Ok(Some(prior))
+    }
+}
+
+pub(crate) fn prior_number_from<S: EpochSink + ?Sized>(prior: Option<&Prior>, sink: &S, ord: Ordinal) -> Option<i64> {
+    match prior {
+        Some(p) => {
+            let at = ord as usize;
+            (at < p.states.len() && p.states[at] == VALUE).then(|| p.numbers[at])
+        }
+        None => sink.prior_number(ord),
+    }
+}
+
+pub(crate) fn update_prior_numbers(prior: &mut Option<Prior>, ordinals: &[Ordinal], states: &[u8], values: &[i64]) {
+    let Some(p) = prior.as_mut() else { return };
+    for ((&ord, &st), &val) in ordinals.iter().zip(states).zip(values) {
+        let at = ord as usize;
+        if at >= p.numbers.len() {
+            p.numbers.resize(at + 1, 0);
+            p.states.resize(at + 1, ABSENT);
+        }
+        p.states[at] = st;
+        p.numbers[at] = val;
+    }
+}
+
+fn prior_bytes_from<'a, S: EpochSink + ?Sized>(prior: Option<&'a Prior>, sink: &'a S, ord: Ordinal) -> &'a [u8] {
+    match prior {
+        Some(p) => {
+            let at = ord as usize;
+            if at < p.states.len() && p.states[at] == VALUE {
+                let (s, l) = p.spans.get(p.numbers[at] as usize).copied().unwrap_or((0, 0));
+                &p.heap[s as usize..(s + l) as usize]
+            } else {
+                &[]
+            }
+        }
+        None => sink.prior_bytes(ord).unwrap_or(&[]),
+    }
+}
+
+fn update_prior_bytes(prior: &mut Option<Prior>, ord: Ordinal, st: u8, num: i64, bytes: Option<&[u8]>) {
+    let Some(p) = prior.as_mut() else { return };
+    let at = ord as usize;
+    if at >= p.numbers.len() {
+        p.numbers.resize(at + 1, 0);
+        p.states.resize(at + 1, ABSENT);
+    }
+    if p.states[at] == VALUE {
+        let (_, old_len) = p.spans.get(p.numbers[at] as usize).copied().unwrap_or((0, 0));
+        p.dead = p.dead.saturating_add(old_len as usize);
+    }
+    if let Some(data) = bytes {
+        let begin = p.heap.len() as u32;
+        p.heap.extend_from_slice(data);
+        p.spans.push((begin, data.len() as u32));
+        p.numbers[at] = (p.spans.len() - 1) as i64;
+        p.states[at] = VALUE;
+    } else {
+        p.numbers[at] = num;
+        p.states[at] = st;
+    }
+    if p.dead >= 64 * 1024 && p.dead.saturating_mul(2) > p.heap.len() {
+        p.compact();
+    }
+}
+
+#[derive(Default)]
+struct SeekScratch {
+    key_counts: Vec<(Ordinal, usize)>,
+    states_out: Vec<u8>,
+    reasons_out: Vec<i64>,
+    dict_blob: Vec<u8>,
+    dict_spans: Vec<(u32, u32)>,
+    cur_buf: Vec<u8>,
+    next_buf: Vec<u8>,
+    xor_lens: Vec<usize>,
+}
+
+thread_local! {
+    static SEEK_SCRATCH: std::cell::Cell<SeekScratch> = std::cell::Cell::new(SeekScratch::default());
+}
+
+fn skip_fbm_edit(cb: &mut Bytes<'_>) -> Result<(), Refused> {
+    let _ = cb.count()?;
+    let _ = cb.count()?;
+    let _ = cb.blob()?;
+    Ok(())
+}
+
+fn apply_sparse_patch_in_place(
+    cb: &mut Bytes<'_>,
+    cur: &mut Vec<u8>,
+    scratch: &mut Vec<u8>,
+    bad: impl Fn(&'static str) -> Refused,
+) -> Result<(), Refused> {
+    let tag = cb.u8()?;
+    match tag {
+        0 => {
+            let runs = cb.count()?;
+            let mut pos = 0usize;
+            for _ in 0..runs {
+                let skip = cb.count()?;
+                pos = pos.checked_add(skip).ok_or_else(|| bad("skips past end of value"))?;
+                let data = cb.blob()?;
+                let end = pos.checked_add(data.len()).ok_or_else(|| bad("writes past end of value"))?;
+                if end > cur.len() {
+                    return Err(bad("writes past end of value"));
+                }
+                cur[pos..end].copy_from_slice(data);
+                pos = end;
+            }
+        }
+        1 => {
+            let keep_front = cb.count()?;
+            let keep_back = cb.count()?;
+            let middle = cb.blob()?;
+            let old_len = cur.len();
+            if keep_front.checked_add(keep_back).is_none_or(|sum| sum > old_len) {
+                return Err(bad("keeps more of a value than it held"));
+            }
+            if keep_front == 0 && keep_back == 0 {
+                cur.clear();
+                cur.extend_from_slice(middle);
+            } else if keep_front + middle.len() + keep_back == old_len {
+                cur[keep_front..keep_front + middle.len()].copy_from_slice(middle);
+            } else {
+                scratch.clear();
+                scratch.extend_from_slice(&cur[..keep_front]);
+                scratch.extend_from_slice(middle);
+                scratch.extend_from_slice(&cur[old_len - keep_back..]);
+                std::mem::swap(cur, scratch);
+            }
+        }
+        2 => {
+            scratch.clear();
+            let ops = cb.count()?;
+            let mut prev_pos = 0i64;
+            for _ in 0..ops {
+                let code = cb.varint()?;
+                let len = usize::try_from(code >> 1).map_err(|_| bad("op length overflow"))?;
+                if scratch.len().checked_add(len).is_none_or(|n| n > MAX_VDICT_BYTES) {
+                    return Err(bad("patch output exceeds size limit"));
+                }
+                if (code & 1) == 0 {
+                    scratch.extend_from_slice(cb.raw(len)?);
+                } else {
+                    let delta = cb.zigzag()?;
+                    if delta < 0 {
+                        return Err(bad("rewinds prior copy cursor"));
+                    }
+                    let src_i64 = prev_pos.checked_add(delta).ok_or_else(|| bad("copy offset overflow"))?;
+                    let src = usize::try_from(src_i64).map_err(|_| bad("copy offset negative"))?;
+                    let end = src.checked_add(len).ok_or_else(|| bad("copy range overflow"))?;
+                    if end > cur.len() {
+                        return Err(bad("copies past end of prior value"));
+                    }
+                    scratch.extend_from_slice(&cur[src..end]);
+                    prev_pos = i64::try_from(end).map_err(|_| bad("copy cursor overflow"))?;
+                }
+            }
+            std::mem::swap(cur, scratch);
+        }
+        _ => return Err(bad("names an unknown sparse patch tag")),
+    }
+    Ok(())
+}
+
+fn skip_sparse_patch(cb: &mut Bytes<'_>, bad: impl Fn(&'static str) -> Refused) -> Result<(), Refused> {
+    let tag = cb.u8()?;
+    match tag {
+        0 => {
+            let runs = cb.count()?;
+            for _ in 0..runs {
+                let _ = cb.count()?;
+                let _ = cb.blob()?;
+            }
+        }
+        1 => {
+            let _ = cb.count()?;
+            let _ = cb.count()?;
+            let _ = cb.blob()?;
+        }
+        2 => {
+            let ops = cb.count()?;
+            for _ in 0..ops {
+                let code = cb.varint()?;
+                let len = usize::try_from(code >> 1).map_err(|_| bad("sparse copy length overflow"))?;
+                if (code & 1) == 0 {
+                    let _ = cb.raw(len)?;
+                } else {
+                    let _ = cb.zigzag()?;
+                }
+            }
+        }
+        _ => return Err(bad("names an unknown sparse patch tag")),
+    }
+    Ok(())
+}
+
+fn seek_run_into<S: EpochSink + Sync + ?Sized>(
+    raw: &[u8],
+    kind: ColumnKind,
+    head: PartHead,
+    filter: Option<&ChunkRange>,
+    upto: Hour,
+    prior: &mut Option<Prior>,
+    sink: &mut S,
+) -> Result<(), Refused> {
+    let bad = |detail: &'static str| Refused::damaged("an epoch's change run", detail);
+    if head.count == 0 || upto <= head.after {
+        return Ok(());
+    }
+    let mut bytes = Bytes::new(&raw[head.start..]);
+    let mode = bytes.u8()?;
+    match mode {
+        RUN_HOUR_MAJOR => {
+            let mut run = Run::default();
+            run.parse(raw, kind, head, filter)?;
+            let ord_range = filter.map(|r| (r.start as usize * CHUNK, r.end.saturating_mul(CHUNK as u32) as usize));
+            let mut scratch = CURSOR_SCRATCH.take();
+            let mut local_prior = prior.take().unwrap_or_else(|| Prior { kind, ..Prior::new() });
+            let mut decoded = 0u64;
+            let mut result = Ok(());
+            while run.groups.get(run.group).is_some_and(|&(hour, _)| hour <= upto) {
+                result = decode_group(0, &mut run, &mut local_prior, &mut scratch, &mut decoded, upto, ord_range, sink);
+                if result.is_err() {
+                    break;
+                }
+            }
+            CURSOR_SCRATCH.set(scratch);
+            if !sink.provides_prior() {
+                *prior = Some(local_prior);
+            }
+            result
+        }
+        RUN_KEY_MAJOR_D1 | RUN_KEY_MAJOR_D2 | RUN_KEY_MAJOR_HOUR_DELTA | RUN_KEY_MAJOR_D1_SCALED | RUN_KEY_MAJOR_D2_SCALED => {
+            if kind != ColumnKind::Number {
+                return Err(bad("uses key-major layout on a non-number column"));
+            }
+            let use_d2 = mode == RUN_KEY_MAJOR_D2 || mode == RUN_KEY_MAJOR_D2_SCALED;
+            let use_hour_delta = mode == RUN_KEY_MAJOR_HOUR_DELTA;
+            let scale = if mode == RUN_KEY_MAJOR_D1_SCALED || mode == RUN_KEY_MAJOR_D2_SCALED {
+                let s = bytes.varint()?;
+                if s <= 1 {
+                    return Err(bad("holds an invalid key-major value scale"));
+                }
+                Some(i128::from(s))
+            } else {
+                None
+            };
+            let num_chunks = bytes.count()?;
+            let mut meta = Vec::with_capacity(num_chunks.min(bytes.remaining()));
+            let mut total = 0usize;
+            for _ in 0..num_chunks {
+                let c_count = bytes.count()?;
+                let c_len = bytes.count()?;
+                total = total.checked_add(c_count).ok_or_else(|| bad("overflows change count"))?;
+                meta.push((c_count, c_len));
+            }
+            if total != head.count {
+                return Err(bad("holds another number of changes than its entry"));
+            }
+            let mut chunks_to_decode: Vec<(usize, usize, &[u8])> = Vec::with_capacity(num_chunks);
+            for (chunk_idx, &(c_count, c_len)) in meta.iter().enumerate() {
+                let slice = bytes.raw(c_len)?;
+                if c_count == 0 {
+                    if !slice.is_empty() {
+                        return Err(bad("has bytes in an empty chunk"));
+                    }
+                    continue;
+                }
+                if let Some(range) = filter
+                    && !(range.start as usize..range.end as usize).contains(&chunk_idx)
+                {
+                    continue;
+                }
+                chunks_to_decode.push((chunk_idx, c_count, slice));
+            }
+            type ParChunkOut = (Vec<Ordinal>, Vec<u8>, Vec<i64>, Vec<bool>);
+            let decode_chunk = |chunk_idx: usize, c_count: usize, slice: &[u8]| -> Result<ParChunkOut, Refused> {
+                let mut cb = Bytes::new(slice);
+                let active_keys = cb.count()?;
+                let base_ord = chunk_idx
+                    .checked_mul(CHUNK)
+                    .and_then(|v| Ordinal::try_from(v).ok())
+                    .ok_or_else(|| bad("names a chunk out of range"))?;
+                let mut key_counts = Vec::with_capacity(active_keys.min(c_count).min(cb.remaining()));
+                let mut ord = base_ord;
+                let mut key_total = 0usize;
+                for j in 0..active_keys {
+                    let delta = cb.varint_u32()?;
+                    ord = if j == 0 {
+                        base_ord.checked_add(delta).ok_or_else(|| bad("names a key out of range"))?
+                    } else {
+                        ord.checked_add(delta).ok_or_else(|| bad("names a key out of range"))?
+                    };
+                    if (ord - base_ord) as usize >= CHUNK {
+                        return Err(bad("names a key outside its chunk"));
+                    }
+                    let kcnt = cb.count()?;
+                    if kcnt == 0 {
+                        return Err(bad("names an active key with no changes"));
+                    }
+                    key_total = key_total.checked_add(kcnt).ok_or_else(|| bad("overflows chunk count"))?;
+                    key_counts.push((ord, kcnt));
+                }
+                if key_total != c_count {
+                    return Err(bad("holds another number of chunk changes than its header"));
+                }
+                let c_marked = cb.u8()? != 0;
+                let c_plane = if c_marked { cb.raw(plane_bytes(c_count))? } else { &[] };
+                if !c_marked && !use_hour_delta {
+                    let after_i64 = i64::from(head.after);
+                    let through_i64 = i64::from(head.through);
+                    let upto_i64 = i64::from(upto);
+                    let mut apply_counts = Vec::with_capacity(key_counts.len());
+                    let mut last_applied_key = 0usize;
+                    let mut any_applied = false;
+                    for (ki, &(_, kcnt)) in key_counts.iter().enumerate() {
+                        let apply_cnt = cb.count_hours_le(
+                            kcnt,
+                            after_i64,
+                            through_i64,
+                            upto_i64,
+                            "an epoch",
+                            "holds a change outside its part or out of hour order",
+                        )? as usize;
+                        if apply_cnt > 0 {
+                            any_applied = true;
+                            last_applied_key = ki;
+                        }
+                        apply_counts.push(apply_cnt);
+                    }
+                    if !any_applied {
+                        return Ok((Vec::new(), Vec::new(), Vec::new(), Vec::new()));
+                    }
+                    let mut out_ords = Vec::with_capacity(last_applied_key + 1);
+                    let mut out_states = Vec::with_capacity(last_applied_key + 1);
+                    let mut out_vals = Vec::with_capacity(last_applied_key + 1);
+                    let mut out_is_delta = Vec::with_capacity(last_applied_key + 1);
+                    if !use_d2 && scale.is_none() {
+                        for (&(kord, kcnt), &apply_cnt) in key_counts[..=last_applied_key].iter().zip(&apply_counts[..=last_applied_key]) {
+                            if apply_cnt > 0 {
+                                let cur_val = cb.sum_zigzags(apply_cnt)?;
+                                if kcnt > apply_cnt {
+                                    cb.skip_varints(kcnt - apply_cnt)?;
+                                }
+                                out_ords.push(kord);
+                                out_states.push(VALUE);
+                                out_vals.push(cur_val);
+                                out_is_delta.push(true);
+                            } else {
+                                cb.skip_varints(kcnt)?;
+                            }
+                        }
+                    } else if use_d2 && scale.is_none() {
+                        for (&(kord, kcnt), &apply_cnt) in key_counts[..=last_applied_key].iter().zip(&apply_counts[..=last_applied_key]) {
+                            if apply_cnt > 0 {
+                                let cur_val = cb.sum_d2_zigzags(apply_cnt)?;
+                                if kcnt > apply_cnt {
+                                    cb.skip_varints(kcnt - apply_cnt)?;
+                                }
+                                out_ords.push(kord);
+                                out_states.push(VALUE);
+                                out_vals.push(cur_val);
+                                out_is_delta.push(true);
+                            } else {
+                                cb.skip_varints(kcnt)?;
+                            }
+                        }
+                    } else if let Some(s) = scale {
+                        for (&(kord, kcnt), &apply_cnt) in key_counts[..=last_applied_key].iter().zip(&apply_counts[..=last_applied_key]) {
+                            if apply_cnt > 0 {
+                                let cur_val = if use_d2 {
+                                    cb.sum_d2_zigzags_scaled(apply_cnt, s, "an epoch's change run", "scaled key-major delta overflows i64")?
+                                } else {
+                                    cb.sum_zigzags_scaled(apply_cnt, s, "an epoch's change run", "scaled key-major delta overflows i64")?
+                                };
+                                if kcnt > apply_cnt {
+                                    cb.skip_varints(kcnt - apply_cnt)?;
+                                }
+                                out_ords.push(kord);
+                                out_states.push(VALUE);
+                                out_vals.push(cur_val);
+                                out_is_delta.push(true);
+                            } else {
+                                cb.skip_varints(kcnt)?;
+                            }
+                        }
+                    }
+                    return Ok((out_ords, out_states, out_vals, out_is_delta));
+                }
+                if c_marked && !use_hour_delta {
+                    let after_i64 = i64::from(head.after);
+                    let through_i64 = i64::from(head.through);
+                    let upto_i64 = i64::from(upto);
+                    let mut apply_counts = Vec::with_capacity(key_counts.len());
+                    let mut last_applied_key = 0usize;
+                    let mut any_applied = false;
+                    for (ki, &(_, kcnt)) in key_counts.iter().enumerate() {
+                        let apply_cnt = cb.count_hours_le(
+                            kcnt,
+                            after_i64,
+                            through_i64,
+                            upto_i64,
+                            "an epoch",
+                            "holds a change outside its part or out of hour order",
+                        )? as usize;
+                        if apply_cnt > 0 {
+                            any_applied = true;
+                            last_applied_key = ki;
+                        }
+                        apply_counts.push(apply_cnt);
+                    }
+                    if !any_applied {
+                        return Ok((Vec::new(), Vec::new(), Vec::new(), Vec::new()));
+                    }
+                    let mut out_ords = Vec::with_capacity(last_applied_key + 1);
+                    let mut out_states = Vec::with_capacity(last_applied_key + 1);
+                    let mut out_vals = Vec::with_capacity(last_applied_key + 1);
+                    let mut out_is_delta = Vec::with_capacity(last_applied_key + 1);
+                    let mut pos = 0usize;
+                    for (&(kord, kcnt), &apply_cnt) in key_counts[..=last_applied_key].iter().zip(&apply_counts[..=last_applied_key]) {
+                        if apply_cnt == 0 {
+                            let to_skip = plane_count_carries(c_plane, pos, kcnt);
+                            if to_skip > 0 {
+                                cb.skip_varints(to_skip)?;
+                            }
+                            pos += kcnt;
+                            continue;
+                        }
+                        if plane_all_zero(c_plane, pos, apply_cnt) {
+                            let cur_val = match (use_d2, scale) {
+                                (false, None) => cb.sum_zigzags(apply_cnt)?,
+                                (true, None) => cb.sum_d2_zigzags(apply_cnt)?,
+                                (false, Some(s)) => cb.sum_zigzags_scaled(apply_cnt, s, "an epoch's change run", "scaled key-major delta overflows i64")?,
+                                (true, Some(s)) => cb.sum_d2_zigzags_scaled(apply_cnt, s, "an epoch's change run", "scaled key-major delta overflows i64")?,
+                            };
+                            if kcnt > apply_cnt {
+                                let to_skip = plane_count_carries(c_plane, pos + apply_cnt, kcnt - apply_cnt);
+                                if to_skip > 0 {
+                                    cb.skip_varints(to_skip)?;
+                                }
+                            }
+                            out_ords.push(kord);
+                            out_states.push(VALUE);
+                            out_vals.push(cur_val);
+                            out_is_delta.push(true);
+                            pos += kcnt;
+                            continue;
+                        }
+                        let mut cur_st = VALUE;
+                        let mut cur_val = 0i64;
+                        let mut is_delta = true;
+                        let mut prev_d1 = 0i64;
+                        for j in 0..apply_cnt {
+                            let st = (c_plane[(pos + j) / 4] >> (((pos + j) % 4) * 2)) & 3;
+                            let val = if carries(st) {
+                                let raw_v = cb.zigzag()?;
+                                if st == VALUE {
+                                    let d1_unscaled = if use_d2 {
+                                        let d1 = prev_d1.wrapping_add(raw_v);
+                                        prev_d1 = d1;
+                                        d1
+                                    } else {
+                                        raw_v
+                                    };
+                                    if let Some(s) = scale {
+                                        i128::from(d1_unscaled)
+                                            .checked_mul(s)
+                                            .and_then(|v| i64::try_from(v).ok())
+                                            .ok_or_else(|| bad("scaled key-major delta overflows i64"))?
+                                    } else {
+                                        d1_unscaled
+                                    }
+                                } else {
+                                    prev_d1 = 0;
+                                    raw_v
+                                }
+                            } else {
+                                prev_d1 = 0;
+                                0
+                            };
+                            if st == VALUE && cur_st == VALUE {
+                                cur_val = cur_val.wrapping_add(val);
+                            } else {
+                                cur_val = val;
+                                cur_st = st;
+                                is_delta = false;
+                            }
+                        }
+                        if kcnt > apply_cnt {
+                            let to_skip = plane_count_carries(c_plane, pos + apply_cnt, kcnt - apply_cnt);
+                            if to_skip > 0 {
+                                cb.skip_varints(to_skip)?;
+                            }
+                        }
+                        out_ords.push(kord);
+                        out_states.push(cur_st);
+                        out_vals.push(cur_val);
+                        out_is_delta.push(is_delta);
+                        pos += kcnt;
+                    }
+                    return Ok((out_ords, out_states, out_vals, out_is_delta));
+                }
+                if !c_marked && use_hour_delta {
+                    let mut spans: Vec<Option<i64>> = Vec::with_capacity(key_counts.len());
+                    let mut last_applied_key = 0usize;
+                    let mut any_applied = false;
+                    for (ki, &(_, kcnt)) in key_counts.iter().enumerate() {
+                        let mut prev_h = i64::from(head.after);
+                        let mut prev_hd = 1i64;
+                        let mut first_h = 0i64;
+                        let mut last_h: Option<i64> = None;
+                        for j in 0..kcnt {
+                            let hdd = cb.zigzag()?;
+                            let hd = prev_hd.checked_add(hdd).ok_or_else(|| bad("names an hour out of range"))?;
+                            let h_i64 = prev_h.checked_add(hd).ok_or_else(|| bad("names an hour out of range"))?;
+                            let h = Hour::try_from(h_i64).map_err(|_| bad("names an hour out of range"))?;
+                            if h <= head.after || h > head.through || h_i64 <= prev_h {
+                                return Err(bad("holds a change outside its part or out of hour order"));
+                            }
+                            prev_h = h_i64;
+                            prev_hd = hd;
+                            if j == 0 {
+                                first_h = h_i64;
+                            }
+                            if h <= upto {
+                                last_h = Some(h_i64);
+                            }
+                        }
+                        if let Some(lh) = last_h {
+                            any_applied = true;
+                            last_applied_key = ki;
+                            spans.push(Some(lh - first_h));
+                        } else {
+                            spans.push(None);
+                        }
+                    }
+                    if !any_applied {
+                        return Ok((Vec::new(), Vec::new(), Vec::new(), Vec::new()));
+                    }
+                    let mut out_ords = Vec::with_capacity(last_applied_key + 1);
+                    let mut out_states = Vec::with_capacity(last_applied_key + 1);
+                    let mut out_vals = Vec::with_capacity(last_applied_key + 1);
+                    let mut out_is_delta = Vec::with_capacity(last_applied_key + 1);
+                    for (&(kord, _), &span) in key_counts[..=last_applied_key].iter().zip(&spans[..=last_applied_key]) {
+                        if let Some(dh) = span {
+                            let v0 = cb.zigzag()?;
+                            out_ords.push(kord);
+                            out_states.push(VALUE);
+                            out_vals.push(v0.wrapping_add(dh));
+                            out_is_delta.push(true);
+                        } else {
+                            cb.skip_varint()?;
+                        }
+                    }
+                    return Ok((out_ords, out_states, out_vals, out_is_delta));
+                }
+                let mut hours_out = Vec::with_capacity(c_count.min(cb.remaining()));
+                let mut states_out = Vec::with_capacity(c_count.min(cb.remaining()));
+                let mut ci = 0usize;
+                let mut last_applied_key = 0usize;
+                let mut any_applied = false;
+                for (ki, &(_, kcnt)) in key_counts.iter().enumerate() {
+                    let mut prev_h = i64::from(head.after);
+                    let mut prev_hd = 1i64;
+                    for _ in 0..kcnt {
+                        let hdd = cb.zigzag()?;
+                        let hd = prev_hd.checked_add(hdd).ok_or_else(|| bad("names an hour out of range"))?;
+                        let h_i64 = prev_h.checked_add(hd).ok_or_else(|| bad("names an hour out of range"))?;
+                        let h = Hour::try_from(h_i64).map_err(|_| bad("names an hour out of range"))?;
+                        if h <= head.after || h > head.through || h_i64 <= prev_h {
+                            return Err(bad("holds a change outside its part or out of hour order"));
+                        }
+                        prev_h = h_i64;
+                        prev_hd = hd;
+                        hours_out.push(h);
+                        if h <= upto {
+                            any_applied = true;
+                            last_applied_key = ki;
+                        }
+                        let st = if c_marked { (c_plane[ci / 4] >> ((ci % 4) * 2)) & 3 } else { VALUE };
+                        states_out.push(st);
+                        ci += 1;
+                    }
+                }
+                if !any_applied {
+                    return Ok((Vec::new(), Vec::new(), Vec::new(), Vec::new()));
+                }
+                let mut out_ords = Vec::with_capacity(last_applied_key + 1);
+                let mut out_states = Vec::with_capacity(last_applied_key + 1);
+                let mut out_vals = Vec::with_capacity(last_applied_key + 1);
+                let mut out_is_delta = Vec::with_capacity(last_applied_key + 1);
+                let mut pos = 0usize;
+                for &(kord, kcnt) in &key_counts[..=last_applied_key] {
+                    let key_hours = &hours_out[pos..pos + kcnt];
+                    let apply_cnt = key_hours.partition_point(|&h| h <= upto);
+                    let mut cur_st = VALUE;
+                    let mut cur_val = 0i64;
+                    let mut is_delta = true;
+                    let mut prev_d1 = 0i64;
+                    let mut prev_val_h: Option<i64> = None;
+                    for j in 0..kcnt {
+                        let st = states_out[pos + j];
+                        if j < apply_cnt {
+                            let val = if use_hour_delta {
+                                if st == VALUE {
+                                    let h_i64 = i64::from(key_hours[j]);
+                                    let v = match prev_val_h {
+                                        Some(ph) => h_i64 - ph,
+                                        None => cb.zigzag()?,
+                                    };
+                                    prev_val_h = Some(h_i64);
+                                    v
+                                } else if carries(st) {
+                                    prev_val_h = None;
+                                    cb.zigzag()?
+                                } else {
+                                    prev_val_h = None;
+                                    0
+                                }
+                            } else if carries(st) {
+                                let raw_v = cb.zigzag()?;
+                                if st == VALUE {
+                                    let d1_unscaled = if use_d2 {
+                                        let d1 = prev_d1.wrapping_add(raw_v);
+                                        prev_d1 = d1;
+                                        d1
+                                    } else {
+                                        raw_v
+                                    };
+                                    if let Some(s) = scale {
+                                        i128::from(d1_unscaled)
+                                            .checked_mul(s)
+                                            .and_then(|v| i64::try_from(v).ok())
+                                            .ok_or_else(|| bad("scaled key-major delta overflows i64"))?
+                                    } else {
+                                        d1_unscaled
+                                    }
+                                } else {
+                                    prev_d1 = 0;
+                                    raw_v
+                                }
+                            } else {
+                                prev_d1 = 0;
+                                0
+                            };
+                            if st == VALUE && cur_st == VALUE {
+                                cur_val = cur_val.wrapping_add(val);
+                            } else {
+                                cur_val = val;
+                                cur_st = st;
+                                is_delta = false;
+                            }
+                        } else if use_hour_delta {
+                            if st == VALUE {
+                                if prev_val_h.is_none() {
+                                    cb.skip_varint()?;
+                                }
+                                prev_val_h = Some(i64::from(key_hours[j]));
+                            } else if carries(st) {
+                                prev_val_h = None;
+                                cb.skip_varint()?;
+                            } else {
+                                prev_val_h = None;
+                            }
+                        } else if carries(st) {
+                            cb.skip_varint()?;
+                        }
+                    }
+                    if apply_cnt > 0 {
+                        out_ords.push(kord);
+                        out_states.push(cur_st);
+                        out_vals.push(cur_val);
+                        out_is_delta.push(is_delta);
+                    }
+                    pos += kcnt;
+                }
+                Ok((out_ords, out_states, out_vals, out_is_delta))
+            };
+            let results: Result<Vec<ParChunkOut>, Refused> = if chunks_to_decode.len() >= 2 && head.count >= 8_192 && crate::allow_inner_par(head.count, 200_000) {
+                use rayon::prelude::*;
+                chunks_to_decode
+                    .par_iter()
+                    .map(|&(chunk_idx, c_count, slice)| decode_chunk(chunk_idx, c_count, slice))
+                    .collect()
+            } else {
+                chunks_to_decode
+                    .iter()
+                    .map(|&(chunk_idx, c_count, slice)| decode_chunk(chunk_idx, c_count, slice))
+                    .collect()
+            };
+            for (ords, states, mut vals, is_delta) in results? {
+                if ords.is_empty() {
+                    continue;
+                }
+                for i in 0..ords.len() {
+                    if is_delta[i]
+                        && let Some(p) = prior_number_from(prior.as_ref(), sink, ords[i])
+                    {
+                        vals[i] = p.wrapping_add(vals[i]);
+                    }
+                }
+                update_prior_numbers(prior, &ords, &states, &vals);
+                sink.numbers(upto, &ords, &states, &vals)?;
+            }
+            Ok(())
+        }
+        RUN_KEY_MAJOR_BYTES => {
+            if kind != ColumnKind::Bytes {
+                return Err(bad("uses key-major bytes layout on a non-bytes column"));
+            }
+            let sub = bytes.u8()?;
+            let bytes_mode = match sub {
+                BYTES_KM_FBM => BytesEditMode::KmFbm,
+                BYTES_KM_VDICT => BytesEditMode::KmVdict,
+                BYTES_KM_TXOR => BytesEditMode::KmTxor,
+                BYTES_KM_SPARSE => BytesEditMode::KmSparse,
+                _ => return Err(bad("names an unknown key-major bytes codec")),
+            };
+            let mut sc = SEEK_SCRATCH.take();
+            let result = (|| -> Result<(), Refused> {
+                sc.dict_blob.clear();
+                sc.dict_spans.clear();
+                if bytes_mode == BytesEditMode::KmVdict {
+                    let dict_len = bytes.count()?;
+                    sc.dict_spans.reserve(dict_len.min(bytes.remaining()));
+                    let mut prev_span: (u32, u32) = (0, 0);
+                    for _ in 0..dict_len {
+                        let lcp = bytes.count()?;
+                        let suffix = bytes.blob()?;
+                        if lcp > prev_span.1 as usize {
+                            return Err(bad("front-codes past previous dictionary entry"));
+                        }
+                        let entry_len = lcp.checked_add(suffix.len()).ok_or_else(|| bad("dictionary entry exceeds 4 GiB"))?;
+                        if sc.dict_blob.len().checked_add(entry_len).is_none_or(|n| n > MAX_VDICT_BYTES) {
+                            return Err(bad("dictionary exceeds size limit"));
+                        }
+                        let start = u32::try_from(sc.dict_blob.len()).map_err(|_| bad("dictionary exceeds 4 GiB"))?;
+                        if lcp > 0 {
+                            let ps = prev_span.0 as usize;
+                            sc.dict_blob.extend_from_within(ps..ps + lcp);
+                        }
+                        sc.dict_blob.extend_from_slice(suffix);
+                        let len = u32::try_from(entry_len).map_err(|_| bad("dictionary entry exceeds 4 GiB"))?;
+                        prev_span = (start, len);
+                        sc.dict_spans.push(prev_span);
+                    }
+                }
+                let num_chunks = bytes.count()?;
+                let mut meta = Vec::with_capacity(num_chunks.min(bytes.remaining()));
+                let mut total = 0usize;
+                for _ in 0..num_chunks {
+                    let c_count = bytes.count()?;
+                    let c_len = bytes.count()?;
+                    total = total.checked_add(c_count).ok_or_else(|| bad("overflows change count"))?;
+                    meta.push((c_count, c_len));
+                }
+                if total != head.count {
+                    return Err(bad("holds another number of changes than its entry"));
+                }
+                let mut chunks_to_decode: Vec<(usize, usize, &[u8])> = Vec::with_capacity(num_chunks);
+                for (chunk_idx, &(c_count, c_len)) in meta.iter().enumerate() {
+                    let slice = bytes.raw(c_len)?;
+                    if c_count == 0 {
+                        if !slice.is_empty() {
+                            return Err(bad("has bytes in an empty chunk"));
+                        }
+                        continue;
+                    }
+                    if let Some(range) = filter
+                        && !(range.start as usize..range.end as usize).contains(&chunk_idx)
+                    {
+                        continue;
+                    }
+                    chunks_to_decode.push((chunk_idx, c_count, slice));
+                }
+                if chunks_to_decode.len() >= 2 && head.count >= 8_192 && crate::allow_inner_par(head.count, 200_000) {
+                    use rayon::prelude::*;
+                    let dict_spans = &sc.dict_spans;
+                    let prior_ref = prior.as_ref();
+                    let sink_ref: &S = &*sink;
+                    type ChunkBytesOut = (Vec<(Ordinal, u8, i64, usize, usize)>, Vec<u8>);
+                    let results: Result<Vec<ChunkBytesOut>, Refused> = chunks_to_decode
+                        .par_iter()
+                        .map(|&(chunk_idx, c_count, slice)| {
+                            let mut cb = Bytes::new(slice);
+                            let active_keys = cb.count()?;
+                            let base_ord = chunk_idx
+                                .checked_mul(CHUNK)
+                                .and_then(|v| Ordinal::try_from(v).ok())
+                                .ok_or_else(|| bad("names a chunk out of range"))?;
+                            let mut key_counts = Vec::with_capacity(active_keys.min(c_count).min(cb.remaining()));
+                            let mut ord = base_ord;
+                            let mut key_total = 0usize;
+                            for j in 0..active_keys {
+                                let delta = cb.varint_u32()?;
+                                if j > 0 && delta == 0 {
+                                    return Err(bad("names duplicate keys in a chunk"));
+                                }
+                                ord = if j == 0 {
+                                    base_ord.checked_add(delta).ok_or_else(|| bad("names a key out of range"))?
+                                } else {
+                                    ord.checked_add(delta).ok_or_else(|| bad("names a key out of range"))?
+                                };
+                                if (ord - base_ord) as usize >= CHUNK {
+                                    return Err(bad("names a key outside its chunk"));
+                                }
+                                let kcnt = cb.count()?;
+                                if kcnt == 0 {
+                                    return Err(bad("names an active key with no changes"));
+                                }
+                                key_total = key_total.checked_add(kcnt).ok_or_else(|| bad("overflows chunk count"))?;
+                                key_counts.push((ord, kcnt));
+                            }
+                            if key_total != c_count {
+                                return Err(bad("holds another number of chunk changes than its header"));
+                            }
+                            let c_marked = cb.u8()? != 0;
+                            let c_plane = if c_marked { cb.raw(plane_bytes(c_count))? } else { &[] };
+                            if c_count > cb.remaining() {
+                                return Err(bad("counts more chunk changes than its bytes can hold"));
+                            }
+                            let mut states_out = Vec::with_capacity(c_count);
+                            let mut reasons_out = Vec::new();
+                            let mut value_events = 0usize;
+                            for ci in 0..c_count {
+                                let st = if c_marked { (c_plane[ci / 4] >> ((ci % 4) * 2)) & 3 } else { VALUE };
+                                states_out.push(st);
+                                if st == VALUE {
+                                    value_events += 1;
+                                } else if st == State::Missing as u8 {
+                                    reasons_out.push(cb.zigzag()?);
+                                }
+                            }
+                            let after_i64 = i64::from(head.after);
+                            let through_i64 = i64::from(head.through);
+                            let upto_i64 = i64::from(upto);
+                            let mut apply_counts = Vec::with_capacity(key_counts.len());
+                            let mut last_applied_key = 0usize;
+                            let mut any_applied = false;
+                            for (ki, &(_, kcnt)) in key_counts.iter().enumerate() {
+                                let apply_cnt = cb.count_hours_le(
+                                    kcnt,
+                                    after_i64,
+                                    through_i64,
+                                    upto_i64,
+                                    "an epoch",
+                                    "holds a change outside its part or out of hour order",
+                                )? as usize;
+                                if apply_cnt > 0 {
+                                    any_applied = true;
+                                    last_applied_key = ki;
+                                }
+                                apply_counts.push(apply_cnt);
+                            }
+                            if !any_applied {
+                                return Ok((Vec::new(), Vec::new()));
+                            }
+                            let mut entries = Vec::with_capacity(last_applied_key + 1);
+                            let mut blob = Vec::new();
+                            let mut cur_buf = Vec::new();
+                            let mut next_buf = Vec::new();
+                            match bytes_mode {
+                                BytesEditMode::KmVdict => {
+                                    let dict_len = dict_spans.len();
+                                    let mut pos = 0usize;
+                                    let mut ri = 0usize;
+                                    for (&(kord, kcnt), &apply_cnt) in key_counts[..=last_applied_key].iter().zip(&apply_counts[..=last_applied_key]) {
+                                        if !c_marked {
+                                            if apply_cnt > 0 {
+                                                let mut prev_id = 0i64;
+                                                let mut final_dict = 0usize;
+                                                for _ in 0..apply_cnt {
+                                                    let delta = cb.zigzag()?;
+                                                    let did = prev_id.checked_add(delta).ok_or_else(|| bad("dictionary id overflow"))?;
+                                                    let idx = usize::try_from(did).ok().filter(|&i| i < dict_len).ok_or_else(|| bad("names a dictionary entry out of range"))?;
+                                                    prev_id = did;
+                                                    final_dict = idx;
+                                                }
+                                                if kcnt > apply_cnt {
+                                                    cb.skip_varints(kcnt - apply_cnt)?;
+                                                }
+                                                let (ds, dl) = dict_spans[final_dict];
+                                                entries.push((kord, VALUE, 0, ds as usize, dl as usize));
+                                            } else {
+                                                cb.skip_varints(kcnt)?;
+                                            }
+                                            pos += kcnt;
+                                            continue;
+                                        }
+                                        let mut prev_id = 0i64;
+                                        let mut final_st = ABSENT;
+                                        let mut final_dict = 0usize;
+                                        let mut final_reason = 0i64;
+                                        for j in 0..kcnt {
+                                            let st = states_out[pos + j];
+                                            if st == VALUE {
+                                                if j < apply_cnt {
+                                                    let delta = cb.zigzag()?;
+                                                    let did = prev_id.checked_add(delta).ok_or_else(|| bad("dictionary id overflow"))?;
+                                                    let idx = usize::try_from(did).ok().filter(|&i| i < dict_len).ok_or_else(|| bad("names a dictionary entry out of range"))?;
+                                                    prev_id = did;
+                                                    final_st = VALUE;
+                                                    final_dict = idx;
+                                                } else {
+                                                    cb.skip_varint()?;
+                                                }
+                                            } else if st == State::Missing as u8 {
+                                                let r = reasons_out[ri];
+                                                ri += 1;
+                                                if j < apply_cnt {
+                                                    final_st = st;
+                                                    final_reason = r;
+                                                }
+                                            } else if j < apply_cnt {
+                                                final_st = st;
+                                            }
+                                        }
+                                        if apply_cnt > 0 {
+                                            if final_st == VALUE {
+                                                let (ds, dl) = dict_spans[final_dict];
+                                                entries.push((kord, VALUE, 0, ds as usize, dl as usize));
+                                            } else {
+                                                entries.push((kord, final_st, final_reason, 0, 0));
+                                            }
+                                        }
+                                        pos += kcnt;
+                                    }
+                                }
+                                BytesEditMode::KmFbm => {
+                                    let mut pos = 0usize;
+                                    let mut ri = 0usize;
+                                    for (&(kord, kcnt), &apply_cnt) in key_counts[..=last_applied_key].iter().zip(&apply_counts[..=last_applied_key]) {
+                                        let mut final_st = ABSENT;
+                                        let mut final_reason = 0i64;
+                                        if apply_cnt > 0 {
+                                            cur_buf.clear();
+                                            cur_buf.extend_from_slice(prior_bytes_from(prior_ref, sink_ref, kord));
+                                        }
+                                        for j in 0..kcnt {
+                                            let st = states_out[pos + j];
+                                            if st == VALUE {
+                                                if j < apply_cnt {
+                                                    let keep_front = cb.count()?;
+                                                    let keep_back = cb.count()?;
+                                                    let middle = cb.blob()?;
+                                                    let old_len = cur_buf.len();
+                                                    if keep_front.checked_add(keep_back).is_none_or(|sum| sum > old_len) {
+                                                        return Err(bad("keeps more of a value than it held"));
+                                                    }
+                                                    if keep_front == 0 && keep_back == 0 {
+                                                        cur_buf.clear();
+                                                        cur_buf.extend_from_slice(middle);
+                                                    } else if keep_front == 0 && middle.is_empty() {
+                                                        cur_buf.copy_within(old_len - keep_back..old_len, 0);
+                                                        cur_buf.truncate(keep_back);
+                                                    } else if keep_back == 0 {
+                                                        cur_buf.truncate(keep_front);
+                                                        cur_buf.extend_from_slice(middle);
+                                                    } else if keep_front + middle.len() + keep_back == old_len {
+                                                        cur_buf[keep_front..keep_front + middle.len()].copy_from_slice(middle);
+                                                    } else {
+                                                        next_buf.clear();
+                                                        next_buf.extend_from_slice(&cur_buf[..keep_front]);
+                                                        next_buf.extend_from_slice(middle);
+                                                        next_buf.extend_from_slice(&cur_buf[old_len - keep_back..]);
+                                                        std::mem::swap(&mut cur_buf, &mut next_buf);
+                                                    }
+                                                    final_st = VALUE;
+                                                } else {
+                                                    skip_fbm_edit(&mut cb)?;
+                                                }
+                                            } else if st == State::Missing as u8 {
+                                                let r = reasons_out[ri];
+                                                ri += 1;
+                                                if j < apply_cnt {
+                                                    cur_buf.clear();
+                                                    final_st = st;
+                                                    final_reason = r;
+                                                }
+                                            } else if j < apply_cnt {
+                                                cur_buf.clear();
+                                                final_st = st;
+                                            }
+                                        }
+                                        if apply_cnt > 0 {
+                                            if final_st == VALUE {
+                                                let s = blob.len();
+                                                blob.extend_from_slice(&cur_buf);
+                                                entries.push((kord, VALUE, 0, s, cur_buf.len()));
+                                            } else {
+                                                entries.push((kord, final_st, final_reason, 0, 0));
+                                            }
+                                        }
+                                        pos += kcnt;
+                                    }
+                                }
+                                BytesEditMode::KmSparse => {
+                                    let mut pos = 0usize;
+                                    let mut ri = 0usize;
+                                    for (&(kord, kcnt), &apply_cnt) in key_counts[..=last_applied_key].iter().zip(&apply_counts[..=last_applied_key]) {
+                                        let mut final_st = ABSENT;
+                                        let mut final_reason = 0i64;
+                                        if apply_cnt > 0 {
+                                            cur_buf.clear();
+                                            cur_buf.extend_from_slice(prior_bytes_from(prior_ref, sink_ref, kord));
+                                        }
+                                        for j in 0..kcnt {
+                                            let st = states_out[pos + j];
+                                            if st == VALUE {
+                                                if j < apply_cnt {
+                                                    apply_sparse_patch_in_place(&mut cb, &mut cur_buf, &mut next_buf, bad)?;
+                                                    final_st = VALUE;
+                                                } else {
+                                                    skip_sparse_patch(&mut cb, bad)?;
+                                                }
+                                            } else if st == State::Missing as u8 {
+                                                let r = reasons_out[ri];
+                                                ri += 1;
+                                                if j < apply_cnt {
+                                                    cur_buf.clear();
+                                                    final_st = st;
+                                                    final_reason = r;
+                                                }
+                                            } else if j < apply_cnt {
+                                                cur_buf.clear();
+                                                final_st = st;
+                                            }
+                                        }
+                                        if apply_cnt > 0 {
+                                            if final_st == VALUE {
+                                                let s = blob.len();
+                                                blob.extend_from_slice(&cur_buf);
+                                                entries.push((kord, VALUE, 0, s, cur_buf.len()));
+                                            } else {
+                                                entries.push((kord, final_st, final_reason, 0, 0));
+                                            }
+                                        }
+                                        pos += kcnt;
+                                    }
+                                }
+                                BytesEditMode::KmTxor => {
+                                    let tags = cb.raw(value_events)?;
+                                    let mut xor_lens = Vec::new();
+                                    let mut len_counts = [0usize; MAX_TXOR_LEN + 1];
+                                    for &t in tags {
+                                        match t {
+                                            0 => {
+                                                let ln = cb.count()?;
+                                                if ln == 0 || ln > MAX_TXOR_LEN {
+                                                    return Err(bad("names an invalid txor length"));
+                                                }
+                                                xor_lens.push(ln);
+                                                len_counts[ln] += 1;
+                                            }
+                                            1 => {}
+                                            _ => return Err(bad("names an unknown txor tag")),
+                                        }
+                                    }
+                                    let mut plane_slices: [&[u8]; MAX_TXOR_LEN + 1] = [&[]; MAX_TXOR_LEN + 1];
+                                    for (ln, &cnt) in len_counts.iter().enumerate() {
+                                        if cnt > 0 {
+                                            let bytes_need = ln.checked_mul(cnt).ok_or_else(|| bad("txor plane overflow"))?;
+                                            plane_slices[ln] = cb.raw(bytes_need)?;
+                                        }
+                                    }
+                                    let mut len_cursor = [0usize; MAX_TXOR_LEN + 1];
+                                    let mut xi = 0usize;
+                                    let mut ti = 0usize;
+                                    let mut pos = 0usize;
+                                    let mut ri = 0usize;
+                                    for (&(kord, kcnt), &apply_cnt) in key_counts[..=last_applied_key].iter().zip(&apply_counts[..=last_applied_key]) {
+                                        let mut final_st = ABSENT;
+                                        let mut final_reason = 0i64;
+                                        if apply_cnt > 0 {
+                                            cur_buf.clear();
+                                            cur_buf.extend_from_slice(prior_bytes_from(prior_ref, sink_ref, kord));
+                                        }
+                                        for j in 0..kcnt {
+                                            let st = states_out[pos + j];
+                                            if st == VALUE {
+                                                let t = tags[ti];
+                                                ti += 1;
+                                                if t == 0 {
+                                                    let ln = xor_lens[xi];
+                                                    xi += 1;
+                                                    let item_idx = len_cursor[ln];
+                                                    len_cursor[ln] = item_idx + 1;
+                                                    if j < apply_cnt {
+                                                        if ln != cur_buf.len() {
+                                                            return Err(bad("xor length differs from prior value"));
+                                                        }
+                                                        let cnt = len_counts[ln];
+                                                        let planes = plane_slices[ln];
+                                                        for b in 0..ln {
+                                                            cur_buf[b] ^= planes[b * cnt + item_idx];
+                                                        }
+                                                        final_st = VALUE;
+                                                    }
+                                                } else {
+                                                    let lit = cb.blob()?;
+                                                    if j < apply_cnt {
+                                                        cur_buf.clear();
+                                                        cur_buf.extend_from_slice(lit);
+                                                        final_st = VALUE;
+                                                    }
+                                                }
+                                            } else if st == State::Missing as u8 {
+                                                let r = reasons_out[ri];
+                                                ri += 1;
+                                                if j < apply_cnt {
+                                                    cur_buf.clear();
+                                                    final_st = st;
+                                                    final_reason = r;
+                                                }
+                                            } else if j < apply_cnt {
+                                                cur_buf.clear();
+                                                final_st = st;
+                                            }
+                                        }
+                                        if apply_cnt > 0 {
+                                            if final_st == VALUE {
+                                                let s = blob.len();
+                                                blob.extend_from_slice(&cur_buf);
+                                                entries.push((kord, VALUE, 0, s, cur_buf.len()));
+                                            } else {
+                                                entries.push((kord, final_st, final_reason, 0, 0));
+                                            }
+                                        }
+                                        pos += kcnt;
+                                    }
+                                }
+                                BytesEditMode::Inline | BytesEditMode::Dict => unreachable!(),
+                            }
+                            Ok((entries, blob))
+                        })
+                        .collect();
+                    let is_vdict = bytes_mode == BytesEditMode::KmVdict;
+                    for (entries, blob) in results? {
+                        let src: &[u8] = if is_vdict { &sc.dict_blob } else { &blob };
+                        for (kord, final_st, final_reason, s, len) in entries {
+                            match State::from_bits(final_st) {
+                                State::Value => {
+                                    let data = &src[s..s + len];
+                                    update_prior_bytes(prior, kord, VALUE, 0, Some(data));
+                                    sink.change(upto, kord, Cell::Value(Value::Bytes(data)))?;
+                                }
+                                State::Missing => {
+                                    update_prior_bytes(prior, kord, final_st, final_reason, None);
+                                    sink.change(upto, kord, Cell::Missing(reason_of(final_reason)))?;
+                                }
+                                State::Unrecorded => {
+                                    update_prior_bytes(prior, kord, final_st, 0, None);
+                                    sink.change(upto, kord, Cell::Unrecorded)?;
+                                }
+                                State::Absent => {
+                                    update_prior_bytes(prior, kord, final_st, 0, None);
+                                    sink.change(upto, kord, Cell::Absent)?;
+                                }
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
+                for &(chunk_idx, c_count, slice) in &chunks_to_decode {
+                    let mut cb = Bytes::new(slice);
+                    let active_keys = cb.count()?;
+                    let base_ord = chunk_idx
+                        .checked_mul(CHUNK)
+                        .and_then(|v| Ordinal::try_from(v).ok())
+                        .ok_or_else(|| bad("names a chunk out of range"))?;
+                    sc.key_counts.clear();
+                    sc.key_counts.reserve(active_keys.min(c_count).min(cb.remaining()));
+                    let mut ord = base_ord;
+                    let mut key_total = 0usize;
+                    for j in 0..active_keys {
+                        let delta = cb.varint_u32()?;
+                        if j > 0 && delta == 0 {
+                            return Err(bad("names duplicate keys in a chunk"));
+                        }
+                        ord = if j == 0 {
+                            base_ord.checked_add(delta).ok_or_else(|| bad("names a key out of range"))?
+                        } else {
+                            ord.checked_add(delta).ok_or_else(|| bad("names a key out of range"))?
+                        };
+                        if (ord - base_ord) as usize >= CHUNK {
+                            return Err(bad("names a key outside its chunk"));
+                        }
+                        let kcnt = cb.count()?;
+                        if kcnt == 0 {
+                            return Err(bad("names an active key with no changes"));
+                        }
+                        key_total = key_total.checked_add(kcnt).ok_or_else(|| bad("overflows chunk count"))?;
+                        sc.key_counts.push((ord, kcnt));
+                    }
+                    if key_total != c_count {
+                        return Err(bad("holds another number of chunk changes than its header"));
+                    }
+                    let c_marked = cb.u8()? != 0;
+                    let c_plane = if c_marked { cb.raw(plane_bytes(c_count))? } else { &[] };
+                    if c_count > cb.remaining() {
+                        return Err(bad("counts more chunk changes than its bytes can hold"));
+                    }
+                    sc.states_out.clear();
+                    sc.reasons_out.clear();
+                    let mut value_events = 0usize;
+                    if c_marked {
+                        sc.states_out.reserve(c_count);
+                        for ci in 0..c_count {
+                            let st = (c_plane[ci / 4] >> ((ci % 4) * 2)) & 3;
+                            sc.states_out.push(st);
+                            if st == VALUE {
+                                value_events += 1;
+                            } else if st == State::Missing as u8 {
+                                sc.reasons_out.push(cb.zigzag()?);
+                            }
+                        }
+                    } else {
+                        value_events = c_count;
+                    }
+                    let after_i64 = i64::from(head.after);
+                    let through_i64 = i64::from(head.through);
+                    let upto_i64 = i64::from(upto);
+                    let mut apply_counts = Vec::with_capacity(sc.key_counts.len());
+                    let mut last_applied_key = 0usize;
+                    let mut any_applied = false;
+                    for (ki, &(_, kcnt)) in sc.key_counts.iter().enumerate() {
+                        let apply_cnt = cb.count_hours_le(
+                            kcnt,
+                            after_i64,
+                            through_i64,
+                            upto_i64,
+                            "an epoch",
+                            "holds a change outside its part or out of hour order",
+                        )? as usize;
+                        if apply_cnt > 0 {
+                            any_applied = true;
+                            last_applied_key = ki;
+                        }
+                        apply_counts.push(apply_cnt);
+                    }
+                    if !any_applied {
+                        continue;
+                    }
+                    match bytes_mode {
+                        BytesEditMode::KmVdict => {
+                            let dict_len = sc.dict_spans.len();
+                            let mut pos = 0usize;
+                            let mut ri = 0usize;
+                            for (&(kord, kcnt), &apply_cnt) in sc.key_counts[..=last_applied_key].iter().zip(&apply_counts[..=last_applied_key]) {
+                                let mut prev_id = 0i64;
+                                let mut final_st = ABSENT;
+                                let mut final_dict = 0usize;
+                                let mut final_reason = 0i64;
+                                if !c_marked {
+                                    for _ in 0..apply_cnt {
+                                        let delta = cb.zigzag()?;
+                                        let did = prev_id.checked_add(delta).ok_or_else(|| bad("dictionary id overflow"))?;
+                                        let idx = usize::try_from(did).ok().filter(|&i| i < dict_len).ok_or_else(|| bad("names a dictionary entry out of range"))?;
+                                        prev_id = did;
+                                        final_st = VALUE;
+                                        final_dict = idx;
+                                    }
+                                    if kcnt > apply_cnt {
+                                        cb.skip_varints(kcnt - apply_cnt)?;
+                                    }
+                                } else {
+                                    for j in 0..apply_cnt {
+                                        let st = sc.states_out[pos + j];
+                                        if st == VALUE {
+                                            let delta = cb.zigzag()?;
+                                            let did = prev_id.checked_add(delta).ok_or_else(|| bad("dictionary id overflow"))?;
+                                            let idx = usize::try_from(did).ok().filter(|&i| i < dict_len).ok_or_else(|| bad("names a dictionary entry out of range"))?;
+                                            prev_id = did;
+                                            final_st = VALUE;
+                                            final_dict = idx;
+                                        } else if st == State::Missing as u8 {
+                                            let r = sc.reasons_out[ri];
+                                            ri += 1;
+                                            final_st = st;
+                                            final_reason = r;
+                                        } else {
+                                            final_st = st;
+                                        }
+                                    }
+                                    if kcnt > apply_cnt {
+                                        let mut val_skip = 0usize;
+                                        for j in apply_cnt..kcnt {
+                                            let st = sc.states_out[pos + j];
+                                            if st == VALUE {
+                                                val_skip += 1;
+                                            } else if st == State::Missing as u8 {
+                                                ri += 1;
+                                            }
+                                        }
+                                        if val_skip > 0 {
+                                            cb.skip_varints(val_skip)?;
+                                        }
+                                    }
+                                }
+                                if apply_cnt > 0 {
+                                    match State::from_bits(final_st) {
+                                        State::Value => {
+                                            let (ds, dl) = sc.dict_spans[final_dict];
+                                            let data = &sc.dict_blob[ds as usize..(ds + dl) as usize];
+                                            update_prior_bytes(prior, kord, VALUE, 0, Some(data));
+                                            sink.change(upto, kord, Cell::Value(Value::Bytes(data)))?;
+                                        }
+                                        State::Missing => {
+                                            update_prior_bytes(prior, kord, final_st, final_reason, None);
+                                            sink.change(upto, kord, Cell::Missing(reason_of(final_reason)))?;
+                                        }
+                                        State::Unrecorded => {
+                                            update_prior_bytes(prior, kord, final_st, 0, None);
+                                            sink.change(upto, kord, Cell::Unrecorded)?;
+                                        }
+                                        State::Absent => {
+                                            update_prior_bytes(prior, kord, final_st, 0, None);
+                                            sink.change(upto, kord, Cell::Absent)?;
+                                        }
+                                    }
+                                }
+                                pos += kcnt;
+                            }
+                        }
+                        BytesEditMode::KmFbm => {
+                            let mut pos = 0usize;
+                            let mut ri = 0usize;
+                            for (&(kord, kcnt), &apply_cnt) in sc.key_counts[..=last_applied_key].iter().zip(&apply_counts[..=last_applied_key]) {
+                                let mut final_st = ABSENT;
+                                let mut final_reason = 0i64;
+                                if apply_cnt > 0 {
+                                    sc.cur_buf.clear();
+                                    sc.cur_buf.extend_from_slice(prior_bytes_from(prior.as_ref(), sink, kord));
+                                }
+                                for j in 0..kcnt {
+                                    let st = if c_marked { sc.states_out[pos + j] } else { VALUE };
+                                    if st == VALUE {
+                                        if j < apply_cnt {
+                                            let keep_front = cb.count()?;
+                                            let keep_back = cb.count()?;
+                                            let middle = cb.blob()?;
+                                            let old_len = sc.cur_buf.len();
+                                            if keep_front.checked_add(keep_back).is_none_or(|sum| sum > old_len) {
+                                                return Err(bad("keeps more of a value than it held"));
+                                            }
+                                            if keep_front == 0 && keep_back == 0 {
+                                                sc.cur_buf.clear();
+                                                sc.cur_buf.extend_from_slice(middle);
+                                            } else if keep_front == 0 && middle.is_empty() {
+                                                sc.cur_buf.copy_within(old_len - keep_back..old_len, 0);
+                                                sc.cur_buf.truncate(keep_back);
+                                            } else if keep_back == 0 {
+                                                sc.cur_buf.truncate(keep_front);
+                                                sc.cur_buf.extend_from_slice(middle);
+                                            } else if keep_front + middle.len() + keep_back == old_len {
+                                                sc.cur_buf[keep_front..keep_front + middle.len()].copy_from_slice(middle);
+                                            } else {
+                                                sc.next_buf.clear();
+                                                sc.next_buf.extend_from_slice(&sc.cur_buf[..keep_front]);
+                                                sc.next_buf.extend_from_slice(middle);
+                                                sc.next_buf.extend_from_slice(&sc.cur_buf[old_len - keep_back..]);
+                                                std::mem::swap(&mut sc.cur_buf, &mut sc.next_buf);
+                                            }
+                                            final_st = VALUE;
+                                        } else {
+                                            skip_fbm_edit(&mut cb)?;
+                                        }
+                                    } else if st == State::Missing as u8 {
+                                        let r = sc.reasons_out[ri];
+                                        ri += 1;
+                                        if j < apply_cnt {
+                                            sc.cur_buf.clear();
+                                            final_st = st;
+                                            final_reason = r;
+                                        }
+                                    } else if j < apply_cnt {
+                                        sc.cur_buf.clear();
+                                        final_st = st;
+                                    }
+                                }
+                                if apply_cnt > 0 {
+                                    match State::from_bits(final_st) {
+                                        State::Value => {
+                                            update_prior_bytes(prior, kord, VALUE, 0, Some(&sc.cur_buf));
+                                            sink.change(upto, kord, Cell::Value(Value::Bytes(&sc.cur_buf)))?;
+                                        }
+                                        State::Missing => {
+                                            update_prior_bytes(prior, kord, final_st, final_reason, None);
+                                            sink.change(upto, kord, Cell::Missing(reason_of(final_reason)))?;
+                                        }
+                                        State::Unrecorded => {
+                                            update_prior_bytes(prior, kord, final_st, 0, None);
+                                            sink.change(upto, kord, Cell::Unrecorded)?;
+                                        }
+                                        State::Absent => {
+                                            update_prior_bytes(prior, kord, final_st, 0, None);
+                                            sink.change(upto, kord, Cell::Absent)?;
+                                        }
+                                    }
+                                }
+                                pos += kcnt;
+                            }
+                        }
+                        BytesEditMode::KmSparse => {
+                            let mut pos = 0usize;
+                            let mut ri = 0usize;
+                            for (&(kord, kcnt), &apply_cnt) in sc.key_counts[..=last_applied_key].iter().zip(&apply_counts[..=last_applied_key]) {
+                                let mut final_st = ABSENT;
+                                let mut final_reason = 0i64;
+                                if apply_cnt > 0 {
+                                    sc.cur_buf.clear();
+                                    sc.cur_buf.extend_from_slice(prior_bytes_from(prior.as_ref(), sink, kord));
+                                }
+                                for j in 0..kcnt {
+                                    let st = if c_marked { sc.states_out[pos + j] } else { VALUE };
+                                    if st == VALUE {
+                                        if j < apply_cnt {
+                                            apply_sparse_patch_in_place(&mut cb, &mut sc.cur_buf, &mut sc.next_buf, bad)?;
+                                            final_st = VALUE;
+                                        } else {
+                                            skip_sparse_patch(&mut cb, bad)?;
+                                        }
+                                    } else if st == State::Missing as u8 {
+                                        let r = sc.reasons_out[ri];
+                                        ri += 1;
+                                        if j < apply_cnt {
+                                            sc.cur_buf.clear();
+                                            final_st = st;
+                                            final_reason = r;
+                                        }
+                                    } else if j < apply_cnt {
+                                        sc.cur_buf.clear();
+                                        final_st = st;
+                                    }
+                                }
+                                if apply_cnt > 0 {
+                                    match State::from_bits(final_st) {
+                                        State::Value => {
+                                            update_prior_bytes(prior, kord, VALUE, 0, Some(&sc.cur_buf));
+                                            sink.change(upto, kord, Cell::Value(Value::Bytes(&sc.cur_buf)))?;
+                                        }
+                                        State::Missing => {
+                                            update_prior_bytes(prior, kord, final_st, final_reason, None);
+                                            sink.change(upto, kord, Cell::Missing(reason_of(final_reason)))?;
+                                        }
+                                        State::Unrecorded => {
+                                            update_prior_bytes(prior, kord, final_st, 0, None);
+                                            sink.change(upto, kord, Cell::Unrecorded)?;
+                                        }
+                                        State::Absent => {
+                                            update_prior_bytes(prior, kord, final_st, 0, None);
+                                            sink.change(upto, kord, Cell::Absent)?;
+                                        }
+                                    }
+                                }
+                                pos += kcnt;
+                            }
+                        }
+                        BytesEditMode::KmTxor => {
+                            let tags = cb.raw(value_events)?;
+                            sc.xor_lens.clear();
+                            let mut len_counts = [0usize; MAX_TXOR_LEN + 1];
+                            for &t in tags {
+                                match t {
+                                    0 => {
+                                        let ln = cb.count()?;
+                                        if ln == 0 || ln > MAX_TXOR_LEN {
+                                            return Err(bad("names an invalid txor length"));
+                                        }
+                                        sc.xor_lens.push(ln);
+                                        len_counts[ln] += 1;
+                                    }
+                                    1 => {}
+                                    _ => return Err(bad("names an unknown txor tag")),
+                                }
+                            }
+                            let mut plane_slices: [&[u8]; MAX_TXOR_LEN + 1] = [&[]; MAX_TXOR_LEN + 1];
+                            for (ln, &cnt) in len_counts.iter().enumerate() {
+                                if cnt > 0 {
+                                    let bytes_need = ln.checked_mul(cnt).ok_or_else(|| bad("txor plane overflow"))?;
+                                    plane_slices[ln] = cb.raw(bytes_need)?;
+                                }
+                            }
+                            let mut len_cursor = [0usize; MAX_TXOR_LEN + 1];
+                            let mut xi = 0usize;
+                            let mut ti = 0usize;
+                            let mut pos = 0usize;
+                            let mut ri = 0usize;
+                            for (&(kord, kcnt), &apply_cnt) in sc.key_counts[..=last_applied_key].iter().zip(&apply_counts[..=last_applied_key]) {
+                                let mut final_st = ABSENT;
+                                let mut final_reason = 0i64;
+                                if apply_cnt > 0 {
+                                    sc.cur_buf.clear();
+                                    sc.cur_buf.extend_from_slice(prior_bytes_from(prior.as_ref(), sink, kord));
+                                }
+                                for j in 0..kcnt {
+                                    let st = if c_marked { sc.states_out[pos + j] } else { VALUE };
+                                    if st == VALUE {
+                                        let t = tags[ti];
+                                        ti += 1;
+                                        if t == 0 {
+                                            let ln = sc.xor_lens[xi];
+                                            xi += 1;
+                                            let item_idx = len_cursor[ln];
+                                            len_cursor[ln] = item_idx + 1;
+                                            if j < apply_cnt {
+                                                if ln != sc.cur_buf.len() {
+                                                    return Err(bad("xor length differs from prior value"));
+                                                }
+                                                let cnt = len_counts[ln];
+                                                let planes = plane_slices[ln];
+                                                for b in 0..ln {
+                                                    sc.cur_buf[b] ^= planes[b * cnt + item_idx];
+                                                }
+                                                final_st = VALUE;
+                                            }
+                                        } else {
+                                            let lit = cb.blob()?;
+                                            if j < apply_cnt {
+                                                sc.cur_buf.clear();
+                                                sc.cur_buf.extend_from_slice(lit);
+                                                final_st = VALUE;
+                                            }
+                                        }
+                                    } else if st == State::Missing as u8 {
+                                        let r = sc.reasons_out[ri];
+                                        ri += 1;
+                                        if j < apply_cnt {
+                                            sc.cur_buf.clear();
+                                            final_st = st;
+                                            final_reason = r;
+                                        }
+                                    } else if j < apply_cnt {
+                                        sc.cur_buf.clear();
+                                        final_st = st;
+                                    }
+                                }
+                                if apply_cnt > 0 {
+                                    match State::from_bits(final_st) {
+                                        State::Value => {
+                                            update_prior_bytes(prior, kord, VALUE, 0, Some(&sc.cur_buf));
+                                            sink.change(upto, kord, Cell::Value(Value::Bytes(&sc.cur_buf)))?;
+                                        }
+                                        State::Missing => {
+                                            update_prior_bytes(prior, kord, final_st, final_reason, None);
+                                            sink.change(upto, kord, Cell::Missing(reason_of(final_reason)))?;
+                                        }
+                                        State::Unrecorded => {
+                                            update_prior_bytes(prior, kord, final_st, 0, None);
+                                            sink.change(upto, kord, Cell::Unrecorded)?;
+                                        }
+                                        State::Absent => {
+                                            update_prior_bytes(prior, kord, final_st, 0, None);
+                                            sink.change(upto, kord, Cell::Absent)?;
+                                        }
+                                    }
+                                }
+                                pos += kcnt;
+                            }
+                        }
+                        BytesEditMode::Inline | BytesEditMode::Dict => unreachable!(),
+                    }
+                }
+                Ok(())
+            })();
+            SEEK_SCRATCH.set(sc);
+            result
+        }
+        _ => Err(bad("names an unknown change run mode")),
+    }
+}
+
+pub(crate) fn seek_epoch_part0<S: EpochSink + Sync + ?Sized>(
+    raw: &[u8],
+    filter: Option<&ChunkRange>,
+    upto: Hour,
+    sink: &mut S,
+) -> Result<(ColumnKind, Hour, Hour, usize, usize, Option<Prior>), Refused> {
+    let mut bytes = open_section(SectionKind::Epoch, raw)?;
+    let kind = ColumnKind::from_tag(bytes.u8()?).ok_or_else(|| Refused::damaged("an epoch", "names an unknown column kind"))?;
+    let first = bytes.hour()?;
+    let span = bytes.varint_u32()?;
+    let through = Hour::try_from(i64::from(first) + i64::from(span)).map_err(|_| Refused::damaged("an epoch", "ends out of range"))?;
+    let keys = bytes.count()?;
+    let count = bytes.count()?;
+    let snapshot_bytes = bytes.count()?;
+    if keys > snapshot_bytes.saturating_mul(CHUNK).saturating_add(CHUNK) || count > bytes.remaining().saturating_mul(8) {
+        return Err(Refused::damaged("an epoch", "counts more keys or changes than its bytes can hold"));
+    }
+    let snapshot_raw = bytes.raw(snapshot_bytes)?;
+    let head = PartHead { start: bytes.at(), after: first, through, count };
+    sink.begin(kind, first, through, keys, count)?;
+    let mut prior = decode_snapshot_into(kind, snapshot_raw, keys, filter, sink)?;
+    seek_run_into(raw, kind, head, filter, upto, &mut prior, sink)?;
+    Ok((kind, first, through, keys, count, prior))
+}
+
+pub(crate) fn seek_epoch_part_n<S: EpochSink + Sync + ?Sized>(
+    raw: &[u8],
+    expected_kind: ColumnKind,
+    prev_through: Hour,
+    filter: Option<&ChunkRange>,
+    upto: Hour,
+    prior: &mut Option<Prior>,
+    sink: &mut S,
+) -> Result<(Hour, usize), Refused> {
+    let mut bytes = open_section(SectionKind::EpochPart, raw)?;
+    let part_kind = ColumnKind::from_tag(bytes.u8()?).ok_or_else(|| Refused::damaged("an epoch's part", "names an unknown column kind"))?;
+    let after = bytes.hour()?;
+    let span = bytes.varint_u32()?;
+    let through = Hour::try_from(i64::from(after) + i64::from(span)).map_err(|_| Refused::damaged("an epoch's part", "ends out of range"))?;
+    let count = bytes.count()?;
+    if part_kind != expected_kind || after != prev_through || count > bytes.remaining().saturating_mul(8) {
+        return Err(Refused::damaged("an epoch's part", format!("does not continue from hour {prev_through}")));
+    }
+    let head = PartHead { start: bytes.at(), after, through, count };
+    sink.part(after, through, count)?;
+    seek_run_into(raw, expected_kind, head, filter, upto, prior, sink)?;
+    Ok((through, count))
+}
+
 pub fn decode_parts_streaming<S: EpochSink + ?Sized>(
     part_count: usize,
     upto: Hour,
@@ -2748,14 +4392,95 @@ impl EpochSink for EpochBuild {
     }
 }
 
+const FAR: i32 = i32::MIN;
+
+#[derive(Clone, Debug, Default)]
+struct Deltas {
+    near: Vec<i32>,
+    far: Vec<i64>,
+}
+
+impl Deltas {
+    fn push(&mut self, delta: i64) {
+        match i32::try_from(delta) {
+            Ok(near) if near != FAR => self.near.push(near),
+            _ => {
+                self.near.push(FAR);
+                self.far.push(delta);
+            }
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = i64> + '_ {
+        let mut far = self.far.iter().copied();
+        self.near.iter().map(move |&near| if near == FAR { far.next().expect("a far delta per mark") } else { i64::from(near) })
+    }
+
+    fn truncate(&mut self, count: usize) {
+        self.near.truncate(count);
+        self.far.truncate(self.near.iter().filter(|&&near| near == FAR).count());
+    }
+
+    fn append(&mut self, later: Deltas) {
+        self.near.extend(later.near);
+        self.far.extend(later.far);
+    }
+
+    fn memory_bytes(&self) -> usize {
+        self.near.capacity() * size_of::<i32>() + self.far.capacity() * size_of::<i64>()
+    }
+}
+
+impl FromIterator<i64> for Deltas {
+    fn from_iter<I: IntoIterator<Item = i64>>(deltas: I) -> Self {
+        let mut far = Vec::new();
+        let near = deltas
+            .into_iter()
+            .map(|delta| match i32::try_from(delta) {
+                Ok(near) if near != FAR => near,
+                _ => {
+                    far.push(delta);
+                    FAR
+                }
+            })
+            .collect();
+        Self { near, far }
+    }
+}
+
+fn in_key_order<T: Copy>(keys: &[Ordinal], events: Vec<T>) -> Vec<T> {
+    if keys.is_sorted() {
+        return events;
+    }
+    let most = keys.iter().copied().max().unwrap_or(0) as usize;
+    if most > keys.len().saturating_mul(4).max(4096) {
+        let mut order: Vec<u32> = (0..keys.len() as u32).collect();
+        order.sort_by_key(|&at| keys[at as usize]);
+        return order.into_iter().map(|at| events[at as usize]).collect();
+    }
+    let mut next = vec![0_u32; most + 2];
+    for &key in keys {
+        next[key as usize + 1] += 1;
+    }
+    for at in 1..next.len() {
+        next[at] += next[at - 1];
+    }
+    let mut ordered = events.clone();
+    for (&key, event) in keys.iter().zip(events) {
+        let at = &mut next[key as usize];
+        ordered[*at as usize] = event;
+        *at += 1;
+    }
+    ordered
+}
+
 #[derive(Clone, Debug)]
 pub struct ChangeRun {
     first: Hour,
     groups: Vec<(Hour, u32)>,
     keys: Vec<Ordinal>,
-    states: Vec<u8>,
-    marked: bool,
-    numbers: Vec<i64>,
+    marked: Option<Vec<u8>>,
+    numbers: Deltas,
     edits: Out,
 }
 
@@ -3003,19 +4728,23 @@ fn encode_sparse_patch(prev: &[u8], next: &[u8], fbm_slice: &[u8], scratch: &mut
 
 impl ChangeRun {
     pub fn new(first: Hour) -> ChangeRun {
-        ChangeRun { first, groups: Vec::new(), keys: Vec::new(), states: Vec::new(), marked: false, numbers: Vec::new(), edits: Out::new() }
+        ChangeRun { first, groups: Vec::new(), keys: Vec::new(), marked: None, numbers: Deltas::default(), edits: Out::new() }
     }
 
     pub(crate) fn memory_bytes(&self) -> usize {
         self.groups.capacity() * size_of::<(Hour, u32)>()
             + self.keys.capacity() * size_of::<Ordinal>()
-            + self.states.capacity()
-            + self.numbers.capacity() * 8
+            + self.marked.as_ref().map_or(0, Vec::capacity)
+            + self.numbers.memory_bytes()
             + self.edits.bytes.capacity()
     }
 
     pub fn first(&self) -> Hour {
         self.first
+    }
+
+    fn state(&self, at: usize) -> u8 {
+        self.marked.as_ref().map_or(VALUE, |states| states[at])
     }
 
     pub fn len(&self) -> usize {
@@ -3060,8 +4789,12 @@ impl ChangeRun {
         }
         self.keys.push(key);
         let state = cell.state() as u8;
-        self.marked |= state != VALUE;
-        self.states.push(state);
+        if state != VALUE {
+            self.marked.get_or_insert_with(|| vec![VALUE; self.keys.len() - 1]);
+        }
+        if let Some(states) = &mut self.marked {
+            states.push(state);
+        }
         let (number, delta_cost) = match (cell, prior) {
             (Cell::Value(Value::Number(now)), Cell::Value(Value::Number(before))) => (now.wrapping_sub(before), crate::close::CloseRule::NUMBER_BYTES),
             (Cell::Value(Value::Number(now)), _) => (now, crate::close::CloseRule::NUMBER_BYTES),
@@ -3101,14 +4834,13 @@ impl ChangeRun {
             }
             let mut entries = vec![(0 as Hour, VALUE, 0i64); count];
             let mut idx = 0usize;
-            let mut ni = 0usize;
+            let mut numbers = self.numbers.iter();
             for &(hour, held) in &self.groups {
                 for _ in 0..held {
                     let k = self.keys[idx] as usize;
-                    let st = self.states[idx];
+                    let st = self.state(idx);
                     let val = if carries(st) {
-                        let v = self.numbers[ni];
-                        ni += 1;
+                        let v = numbers.next().expect("a number per carrying change");
                         v
                     } else {
                         0
@@ -3136,13 +4868,12 @@ impl ChangeRun {
             }
             let mut flat = Vec::with_capacity(count);
             let mut idx = 0usize;
-            let mut ni = 0usize;
+            let mut numbers = self.numbers.iter();
             for &(hour, held) in &self.groups {
                 for _ in 0..held {
-                    let st = self.states[idx];
+                    let st = self.state(idx);
                     let val = if carries(st) {
-                        let v = self.numbers[ni];
-                        ni += 1;
+                        let v = numbers.next().expect("a number per carrying change");
                         v
                     } else {
                         0
@@ -3345,14 +5076,13 @@ impl ChangeRun {
     pub(crate) fn extract_numeric_events(&self) -> Vec<(Ordinal, Hour, u8, i64)> {
         let mut events = Vec::with_capacity(self.keys.len());
         let mut idx = 0usize;
-        let mut ni = 0usize;
+        let mut numbers = self.numbers.iter();
         for &(hour, held) in &self.groups {
             for _ in 0..held {
                 let ord = self.keys[idx];
-                let st = self.states[idx];
+                let st = self.state(idx);
                 let val = if carries(st) {
-                    let v = self.numbers[ni];
-                    ni += 1;
+                    let v = numbers.next().expect("a number per carrying change");
                     v
                 } else {
                     0
@@ -3361,7 +5091,7 @@ impl ChangeRun {
                 idx += 1;
             }
         }
-        events
+        in_key_order(&self.keys, events)
     }
 
     fn encode_key_major_bytes(&self, snapshot: Option<(&[u8], usize)>, out: &mut Out) -> bool {
@@ -3375,8 +5105,8 @@ impl ChangeRun {
         let mut fbm_spans: Vec<(u32, u32)> = Vec::new();
         {
             let mut er = Bytes::new(&self.edits.bytes);
-            for &st in &self.states {
-                if st == VALUE {
+            for at in 0..self.keys.len() {
+                if self.state(at) == VALUE {
                     let start = er.at();
                     let (Ok(_), Ok(_), Ok(_)) = (er.count(), er.count(), er.blob()) else {
                         return false;
@@ -3395,15 +5125,14 @@ impl ChangeRun {
 
         let mut flat: Vec<(Ordinal, Hour, u8, i64, u32, u32)> = Vec::with_capacity(count);
         let mut idx = 0usize;
-        let mut ni = 0usize;
+        let mut numbers = self.numbers.iter();
         let mut fi = 0usize;
         for &(hour, held) in &self.groups {
             for _ in 0..held {
                 let ord = self.keys[idx];
-                let st = self.states[idx];
+                let st = self.state(idx);
                 let val = if carries(st) {
-                    let v = self.numbers[ni];
-                    ni += 1;
+                    let v = numbers.next().expect("a number per carrying change");
                     v
                 } else {
                     0
@@ -3419,7 +5148,7 @@ impl ChangeRun {
                 idx += 1;
             }
         }
-        flat.sort_by_key(|&(ord, hour, ..)| (ord, hour));
+        let flat = in_key_order(&self.keys, flat);
 
         let mut key_spans: Vec<(Ordinal, usize, usize)> = Vec::new();
         let mut pos = 0usize;
@@ -3451,7 +5180,7 @@ impl ChangeRun {
 
         let mut sub_codec = BYTES_KM_FBM;
         let mut vdict_sorted: Vec<Vec<u8>> = Vec::new();
-        let mut vdict_index: HashMap<Vec<u8>, u32> = HashMap::new();
+        let mut vdict_index: FastMap<Vec<u8>, u32> = FastMap::default();
         let mut sparse_scratch = SparseScratch::new();
         let mut sparse_cache = Out::new();
         let mut sparse_spans: Vec<(u32, u32)> = Vec::new();
@@ -3466,7 +5195,7 @@ impl ChangeRun {
             let mut fbm_bytes = 0usize;
             let mut sparse_est_bytes = 0usize;
             let mut vdict_alive = true;
-            let mut vdict_set: HashMap<Vec<u8>, ()> = HashMap::new();
+            let mut vdict_set: FastMap<Vec<u8>, ()> = FastMap::default();
             let mut vdict_raw_bytes = 0usize;
             let mut cur_buf = Vec::new();
             let mut next_buf = Vec::new();
@@ -3834,24 +5563,24 @@ impl ChangeRun {
             at += held as usize;
         }
         out.pack_varint(&deltas);
-        if self.marked {
+        if let Some(states) = &self.marked {
             out.u8(1);
-            out.plane(&self.states);
+            out.plane(states);
         } else {
             out.u8(0);
         }
-        let packed_size = Out::pack_signed_size(&self.numbers);
-        let d1_size = Out::zigzag_varint_size(&self.numbers);
-        if kind == ColumnKind::Number && !self.numbers.is_empty() {
-            let mut d2_nums = Vec::with_capacity(self.numbers.len());
-            let mut prev: HashMap<Ordinal, i64> = HashMap::new();
-            let mut ni = 0usize;
+        let deltas: Vec<i64> = self.numbers.iter().collect();
+        let packed_size = Out::pack_signed_size(&deltas);
+        let d1_size = Out::zigzag_varint_size(&deltas);
+        if kind == ColumnKind::Number && !deltas.is_empty() {
+            let mut d2_nums = Vec::with_capacity(deltas.len());
+            let mut prev: FastMap<Ordinal, i64> = FastMap::default();
+            let mut numbers = self.numbers.iter();
             for i in 0..self.keys.len() {
-                let st = self.states[i];
+                let st = self.state(i);
                 let ord = self.keys[i];
                 if carries(st) {
-                    let v = self.numbers[ni];
-                    ni += 1;
+                    let v = numbers.next().expect("a number per carrying change");
                     if st == VALUE {
                         let entry = prev.entry(ord).or_insert(0);
                         let d2 = v.wrapping_sub(*entry);
@@ -3871,17 +5600,17 @@ impl ChangeRun {
                 out.pack_zigzag_varint(&d2_nums);
             } else if d1_size < packed_size {
                 out.u8(NUM_VARINT_D1);
-                out.pack_zigzag_varint(&self.numbers);
+                out.pack_zigzag_varint(&deltas);
             } else {
                 out.u8(NUM_PACKED);
-                out.pack_signed(&self.numbers);
+                out.pack_signed(&deltas);
             }
         } else if d1_size < packed_size {
             out.u8(NUM_VARINT_D1);
-            out.pack_zigzag_varint(&self.numbers);
+            out.pack_zigzag_varint(&deltas);
         } else {
             out.u8(NUM_PACKED);
-            out.pack_signed(&self.numbers);
+            out.pack_signed(&deltas);
         }
         if kind == ColumnKind::Bytes {
             self.encode_edits(out);
@@ -3893,14 +5622,10 @@ impl ChangeRun {
             out.u8(EDITS_INLINE);
             return;
         }
-        let value_edits = if self.marked {
-            self.states.iter().filter(|&&s| s == VALUE).count()
-        } else {
-            self.keys.len()
-        };
+        let value_edits = self.marked.as_ref().map_or(self.keys.len(), |states| states.iter().filter(|&&s| s == VALUE).count());
         if value_edits >= 4 {
             let mut reader = Bytes::new(&self.edits.bytes);
-            let mut dict_map: HashMap<&[u8], u64> = HashMap::new();
+            let mut dict_map: FastMap<&[u8], u64> = FastMap::default();
             let mut dict: Vec<&[u8]> = Vec::new();
             let mut ids = Vec::with_capacity(value_edits);
             let mut fronts = Vec::with_capacity(value_edits);
@@ -4465,10 +6190,9 @@ pub(crate) fn stored_run(raw: &[u8]) -> Result<StoredRun, Refused> {
     let mut parsed = Run::default();
     parsed.parse(raw, kind, PartHead { start, after, through, count }, None)?;
     let groups = parsed.groups.iter().map(|&(hour, held)| (hour, held as u32)).collect();
-    let keys = parsed.ordinals.clone();
-    let states = if parsed.planed { parsed.states.clone() } else { vec![VALUE; count] };
-    let marked = parsed.planed;
-    let numbers = parsed.numbers.clone();
+    let keys = std::mem::take(&mut parsed.ordinals);
+    let marked = parsed.planed.then(|| std::mem::take(&mut parsed.states));
+    let numbers = parsed.numbers.iter().copied().collect();
     let edits = match parsed.bytes_mode {
         BytesEditMode::Inline => Out { bytes: std::mem::take(&mut parsed.edits) },
         BytesEditMode::Dict => {
@@ -4499,7 +6223,7 @@ pub(crate) fn stored_run(raw: &[u8]) -> Result<StoredRun, Refused> {
             let mode = parsed.bytes_mode;
             for i in 0..count {
                 let k = keys[i] as usize;
-                let st = states[i];
+                let st = marked.as_ref().map_or(VALUE, |states| states[i]);
                 if k >= prior.numbers.len() {
                     prior.numbers.resize(k + 1, 0);
                     prior.states.resize(k + 1, ABSENT);
@@ -4538,7 +6262,7 @@ pub(crate) fn stored_run(raw: &[u8]) -> Result<StoredRun, Refused> {
             expanded
         }
     };
-    Ok(StoredRun { kind, after, through, run: ChangeRun { first: after, groups, keys, states, marked, numbers, edits } })
+    Ok(StoredRun { kind, after, through, run: ChangeRun { first: after, groups, keys, marked, numbers, edits } })
 }
 
 impl ChangeRun {
@@ -4550,8 +6274,8 @@ impl ChangeRun {
         let keep = self.len() - count as usize;
         if kind == ColumnKind::Bytes {
             let mut edits = Bytes::new(&self.edits.bytes);
-            for &state in &self.states[..keep] {
-                if state == VALUE {
+            for at in 0..keep {
+                if self.state(at) == VALUE {
                     edits.count()?;
                     edits.count()?;
                     edits.blob()?;
@@ -4561,17 +6285,57 @@ impl ChangeRun {
         }
         self.groups.pop();
         self.keys.truncate(keep);
-        self.states.truncate(keep);
-        self.numbers.truncate(self.states.iter().filter(|&&state| carries(state)).count());
+        if let Some(states) = &mut self.marked {
+            states.truncate(keep);
+        }
+        self.numbers.truncate(self.marked.as_ref().map_or(keep, |states| states.iter().filter(|&&state| carries(state)).count()));
         Ok(true)
     }
 
     pub(crate) fn append(&mut self, later: ChangeRun) {
+        let held = self.keys.len();
         self.groups.extend(later.groups);
         self.keys.extend(later.keys);
-        self.states.extend(later.states);
-        self.marked |= later.marked;
-        self.numbers.extend(later.numbers);
+        if self.marked.is_some() || later.marked.is_some() {
+            let states = self.marked.get_or_insert_with(|| vec![VALUE; held]);
+            match later.marked {
+                Some(later) => states.extend(later),
+                None => states.resize(self.keys.len(), VALUE),
+            }
+        }
+        self.numbers.append(later.numbers);
         self.edits.bytes.extend(later.edits.bytes);
     }
+}
+
+pub(crate) struct ParsedNumberPart {
+    pub through: Hour,
+    pub count: usize,
+    pub groups: Vec<(Hour, usize)>,
+    pub ordinals: Vec<Ordinal>,
+    pub states: Option<Vec<u8>>,
+    pub numbers: Vec<i64>,
+}
+
+pub(crate) fn parse_number_part_n(raw: &[u8], prev_through: Hour) -> Result<ParsedNumberPart, Refused> {
+    let mut bytes = open_section(SectionKind::EpochPart, raw)?;
+    let part_kind = ColumnKind::from_tag(bytes.u8()?).ok_or_else(|| Refused::damaged("an epoch's part", "names an unknown column kind"))?;
+    let after = bytes.hour()?;
+    let span = bytes.varint_u32()?;
+    let through = Hour::try_from(i64::from(after) + i64::from(span)).map_err(|_| Refused::damaged("an epoch's part", "ends out of range"))?;
+    let count = bytes.count()?;
+    if part_kind != ColumnKind::Number || after != prev_through || count > bytes.remaining().saturating_mul(8) {
+        return Err(Refused::damaged("an epoch's part", format!("does not continue from hour {prev_through}")));
+    }
+    let head = PartHead { start: bytes.at(), after, through, count };
+    let mut run = Run::default();
+    run.parse(raw, ColumnKind::Number, head, None)?;
+    Ok(ParsedNumberPart {
+        through,
+        count,
+        groups: run.groups,
+        ordinals: run.ordinals,
+        states: run.planed.then_some(run.states),
+        numbers: run.numbers,
+    })
 }

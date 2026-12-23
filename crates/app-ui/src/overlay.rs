@@ -11,7 +11,7 @@ use crate::chrome::{Act, WindowAsk};
 use crate::components::{self as kit_ui, AnchorRect, Kit, PopoverAlign, PopoverScope};
 use crate::frame::half;
 use crate::frame::line::{Extent, View};
-use crate::frame::paint::Geometry;
+use crate::frame::track::Geometry;
 use crate::icons::Icon;
 use crate::menu::{Look, Menu, build};
 
@@ -345,7 +345,7 @@ impl Overlay {
         let c = m.kit.c;
         let transport = shown.transport;
         let playing = transport.is_some_and(|t| t.playing);
-        let label = if playing { crate::chrome::PAUSE } else { crate::chrome::PLAY };
+        let label = transport.map_or(crate::chrome::PLAY, crate::frame::Transport::play_label);
         if ghost(m, plate_id().with("play"), if playing { Icon::Pause } else { Icon::Play }, label, false, transport.is_some_and(|t| t.can_play)).clicked() {
             app(acts, AppEvent::Playback(PlaybackEvent::Toggle));
         }
@@ -560,7 +560,7 @@ pub struct Scrub<'a> {
 impl Scrub<'_> {
     pub fn geometry(&self, position: f64) -> Geometry {
         let rail = scene_marks::Rect::new(self.rect.left(), self.rect.top(), self.rect.right(), self.rect.bottom());
-        Geometry::of(self.c, rail, View::whole(self.extent), position)
+        Geometry::of(self.c, rail, View::whole(self.extent), position, self.c.line_knob_width)
     }
 
     pub fn hour_at(&self, x: f32) -> f64 {

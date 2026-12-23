@@ -160,12 +160,21 @@ impl Cycle {
         let hour = sweep.hour();
         let n = self.pending.min(limit);
         let rows: Vec<usize> = (0..n).map(|i| (self.cursor + i) % self.len).collect();
+        let empty_eval = Arc::new((hour, (Ok(Vec::new()), Eval::False)));
         let mut touched = BTreeSet::new();
         for (at, (evaluation, held)) in rows.iter().zip(sweep.evaluate(&rows)) {
+            let is_empty = matches!(&evaluation, (Ok(shown), Eval::False) if shown.is_empty());
             let row = self.row_mut(*at);
-            row.kept = Some(Arc::new((hour, evaluation)));
+            let was_none = row.kept.is_none();
+            row.kept = Some(if is_empty {
+                Arc::clone(&empty_eval)
+            } else {
+                Arc::new((hour, evaluation))
+            });
             row.held = held;
-            touched.extend(row.province);
+            if !(was_none && is_empty) {
+                touched.extend(row.province);
+            }
         }
         for province in touched {
             let rows = self.provinces[&province].rows.clone();

@@ -20,6 +20,7 @@ pub enum Seed {
     HourBefore,
     RunStart,
     BranchStart,
+    RunCarried,
 }
 
 #[derive(Clone, Copy)]
@@ -233,12 +234,14 @@ pub trait Fold: Send {
 
     fn shed(&mut self) {}
 
+    fn series_only(&mut self) {}
+
     fn window(&self) -> Option<i32> {
         None
     }
 
     fn next_wake(&self) -> Option<i32> {
-        Some(i32::MIN)
+        if self.pure_snapshot() { None } else { Some(i32::MIN) }
     }
 
     fn labels(&self) -> Vec<(Arc<str>, crate::keyed::NameKey)> {
@@ -256,6 +259,16 @@ pub trait Fold: Send {
     fn direct_snapshot(&self) -> bool {
         false
     }
+
+    fn advance_constant_hours(&mut self, _hours: u32) {}
+
+    fn sparse_run_tables(&self) -> &'static [TableId] {
+        &[]
+    }
+
+    fn sparse_hour(&mut self, _at: &Hour<'_>) {}
+
+    fn reset_for_run(&mut self) {}
 }
 
 #[derive(Clone, Copy)]
@@ -297,6 +310,10 @@ impl<'a> Hour<'a> {
 
     pub fn whole(self) -> Self {
         Self { fresh: true, ..self }
+    }
+
+    pub fn with_fresh(self, fresh: bool) -> Self {
+        Self { fresh, ..self }
     }
 
     pub fn projecting(self, fields: &'a [Vec<usize>]) -> Self {
@@ -379,6 +396,13 @@ pub struct In<'a> {
     field_mask: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Raw<'a> {
+    Nothing,
+    Number(i64),
+    Bytes(&'a [u8]),
+}
+
 impl<'a> In<'a> {
     fn written(&self) -> impl Iterator<Item = &'a Vec<u32>> + use<'a> {
         let fields = self.fields;
@@ -455,6 +479,14 @@ impl<'a> In<'a> {
         self.src.rows()
     }
 
+    pub fn len(&self) -> usize {
+        self.src.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     pub fn touched(&self) -> Vec<(u32, u128)> {
         let mut slots: Vec<u32> = self.src.inserted().iter().chain(self.written().flatten()).copied().collect();
         slots.sort_unstable();
@@ -486,8 +518,26 @@ impl<'a> In<'a> {
         }
     }
 
-    pub fn number(&self, column: usize, slot: u32) -> Option<i64> {
+    fn fits(&self, column: usize, wanted: impl Fn(Kind) -> bool, what: &str) {
+        if cfg!(debug_assertions) {
+            self.kind(column, wanted, what);
+        } else {
+            self.declared(column);
+        }
+    }
+
+    pub fn raw(&self, column: usize, slot: u32) -> Raw<'a> {
         self.declared(column);
+        let bytes = match self.src.kinds()[column] {
+            Kind::Bytes => self.src.text(column, slot),
+            Kind::U32List | Kind::U64List | Kind::Opaque => self.src.list(column, slot),
+            _ => return self.src.number(column, slot).map_or(Raw::Nothing, Raw::Number),
+        };
+        bytes.map_or(Raw::Nothing, Raw::Bytes)
+    }
+
+    pub fn number(&self, column: usize, slot: u32) -> Option<i64> {
+        self.fits(column, |kind| !matches!(kind, Kind::Bytes | Kind::U32List | Kind::U64List | Kind::Opaque), "a number");
         self.src.number(column, slot)
     }
 
@@ -497,12 +547,12 @@ impl<'a> In<'a> {
     }
 
     pub fn text(&self, column: usize, slot: u32) -> Option<&'a [u8]> {
-        self.declared(column);
+        self.fits(column, |kind| kind == Kind::Bytes, "text");
         self.src.text(column, slot)
     }
 
     pub fn find_text_icase_keys(&self, column: usize, targets: &[&[u8]]) -> Vec<u128> {
-        self.declared(column);
+        self.fits(column, |kind| kind == Kind::Bytes, "text");
         self.src.find_text_icase_keys(column, targets)
     }
 
@@ -1019,6 +1069,10 @@ impl Holders {
         self.countries.contains_key(&slot).then_some(slot)
     }
 
+    pub fn shows(&self, slot: u32, only: Option<&str>) -> bool {
+        only.is_none_or(|prefix| self.country(slot).is_some_and(|country| country.key.as_str().starts_with(prefix) || prefix.strip_suffix('#') == Some(country.key.as_str())))
+    }
+
     pub fn vacant(&self, slot: u32) -> bool {
         self.holding.held(slot) && !self.countries.contains_key(&slot)
     }
@@ -1189,6 +1243,10 @@ impl<F: Fold> Fold for Lent<F> {
         self.fold.shed();
     }
 
+    fn series_only(&mut self) {
+        self.fold.series_only();
+    }
+
     fn window(&self) -> Option<i32> {
         self.fold.window()
     }
@@ -1211,6 +1269,19 @@ impl<F: Fold> Fold for Lent<F> {
 
     fn direct_snapshot(&self) -> bool {
         self.fold.direct_snapshot()
+    }
+
+    fn sparse_run_tables(&self) -> &'static [TableId] {
+        self.fold.sparse_run_tables()
+    }
+
+    fn sparse_hour(&mut self, at: &Hour<'_>) {
+        self.fold.sparse_hour(at);
+    }
+
+    fn reset_for_run(&mut self) {
+        self.own = None;
+        self.fold.reset_for_run();
     }
 }
 

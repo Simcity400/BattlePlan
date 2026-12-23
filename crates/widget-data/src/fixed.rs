@@ -72,14 +72,30 @@ impl fmt::Debug for Fixed {
     }
 }
 
-const fn pow10(exp: u8) -> i128 {
-    let mut value = 1_i128;
-    let mut at = 0;
-    while at < exp {
-        value *= 10;
+const POWERS: usize = MAX_SCALE as usize + 1;
+
+const TENS: [i128; POWERS] = {
+    let mut tens = [1_i128; POWERS];
+    let mut at = 1;
+    while at < POWERS {
+        tens[at] = tens[at - 1] * TEN;
         at += 1;
     }
-    value
+    tens
+};
+
+const TENS_F64: [f64; POWERS] = {
+    let mut tens = [1.0; POWERS];
+    let mut at = 1;
+    while at < POWERS {
+        tens[at] = TENS[at] as f64;
+        at += 1;
+    }
+    tens
+};
+
+const fn pow10(exp: u8) -> i128 {
+    TENS[exp as usize]
 }
 
 const fn pow5(exp: u8) -> i128 {
@@ -278,7 +294,7 @@ impl Fixed {
     }
 
     pub fn trunc(self) -> i128 {
-        self.units() / pow10(self.scale)
+        if self.scale == 0 { self.units() } else { self.units() / pow10(self.scale) }
     }
 
     pub fn abs(self) -> Result<Fixed, Overflow> {
@@ -290,7 +306,8 @@ impl Fixed {
     }
 
     pub fn approx_f64(self) -> f64 {
-        self.units() as f64 / pow10(self.scale) as f64
+        let units = self.units();
+        i64::try_from(units).map_or(units as f64, |units| units as f64) / TENS_F64[usize::from(self.scale)]
     }
 
     pub fn plotted(self) -> f32 {
@@ -328,15 +345,11 @@ impl Fixed {
         let fraction = (units % unit) * pow10(MAX_SCALE - self.scale);
         (units / unit, fraction)
     }
-
-    pub(crate) fn magnitude_digits(self) -> String {
-        self.units().unsigned_abs().to_string()
-    }
 }
 
 impl Ord for Fixed {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.split().cmp(&other.split())
+        if self.scale == other.scale { self.units().cmp(&other.units()) } else { self.split().cmp(&other.split()) }
     }
 }
 
@@ -348,7 +361,7 @@ impl PartialOrd for Fixed {
 
 impl fmt::Display for Fixed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let digits = self.magnitude_digits();
+        let digits = self.units().unsigned_abs().to_string();
         let scale = usize::from(self.scale);
         if self.units() < 0 {
             f.write_str("-")?;

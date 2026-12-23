@@ -247,7 +247,7 @@ group = "linux"
 tier = "check"
 toolchain = "python"
 base = true
-inputs = ["crates/app-agent/schema-v2.json", "tools/check-agent-schema.py"]
+inputs = ["crates/app-agent/schema-v3.json", "tools/check-agent-schema.py"]
 command = ["{python}", "tools/check-agent-schema.py", "--against", "{base}"]
 
 [[job]]
@@ -344,9 +344,9 @@ archive = ["cargo", "nextest", "archive", "--archive-file", "{archive}", "--targ
 command = ["cargo", "nextest", "run", "--archive-file", "{archive}", "--workspace-remap", ".", "--profile", "hosted", "--no-fail-fast", "--no-tests=fail", "{packages}"]
 report = "target/nextest/hosted/junit.xml"
 shards = 1
-partition = { package = "app-shell", count = 3 }
+partition = { package = "app-shell", count = 2 }
 warm = ["cargo", "test", "--no-run", "--target", "x86_64-pc-windows-msvc", "{packages}"]
-widen = [".config/nextest.toml", ".github/actions/xwin/**", "tools/linux-setup.sh", "tools/release_cache.py"]
+widen = [".config/nextest.toml", ".github/actions/xwin/**", "tools/linux-setup.sh", "tools/ci-setup.sh", "tools/release_cache.py"]
 
 [[job]]
 name = "rust-linux"
@@ -360,7 +360,7 @@ report = "target/nextest/hosted/junit.xml"
 shards = 1
 partition = { package = "app-shell", count = 1 }
 warm = ["cargo", "test", "--tests", "--no-run", "--no-fail-fast", "{packages}"]
-widen = [".config/nextest.toml", "tools/linux-setup.sh"]
+widen = [".config/nextest.toml", "tools/linux-setup.sh", "tools/ci-setup.sh"]
 
 [[job]]
 name = "rust-linux-clippy"
@@ -375,4 +375,4 @@ command = ["{python}", "tools/check-clippy.py", "--against", "{base}", "--", "ca
 ci-only = true
 shards = 1
 warm = ["cargo", "clippy", "--all-targets", "--keep-going", "--no-deps", "{packages}"]
-widen = ["tools/linux-setup.sh"]
+widen = ["tools/linux-setup.sh", "tools/ci-setup.sh"]

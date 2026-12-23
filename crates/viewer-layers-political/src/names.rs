@@ -232,7 +232,8 @@ impl Placers {
     fn new(atlas: &Arc<dyn Atlas>) -> Self {
         let queue: Arc<(Mutex<(VecDeque<Placing>, bool)>, Condvar)> = Arc::default();
         let (sender, done) = mpsc::channel();
-        let threads = (0..PLACERS)
+        let workers = viewer_runtime::parallel::usable_processors().clamp(2, PLACERS);
+        let threads = (0..workers)
             .filter_map(|_| {
                 let (held, atlas, sender) = (Arc::clone(&queue), Arc::clone(atlas), sender.clone());
                 thread::Builder::new().name("names placement".into()).spawn(move || {
@@ -245,7 +246,10 @@ impl Placers {
     }
 
     fn place(&self, atlas: &dyn Atlas, jobs: Vec<Placing>) -> Vec<Placed> {
-        if self.threads.is_empty() {
+        if jobs.is_empty() {
+            return Vec::new();
+        }
+        if jobs.len() == 1 || self.threads.is_empty() {
             return jobs.into_iter().map(|job| placing(atlas, job)).collect();
         }
         let count = jobs.len();
@@ -325,12 +329,15 @@ pub struct Latency {
 struct Model {
     content: Arc<dyn Atlas>,
     defined: Vec<u32>,
+    defined_bits: Vec<u64>,
     columns: Columns,
     tables: Tables,
     refused: Option<String>,
     slot_of: Vec<u32>,
     links: HashMap<u32, u32>,
+    link_slot: Vec<u32>,
     natives: BTreeSet<(u32, u32)>,
+    slot_native: Vec<u32>,
     native_slot: HashMap<u32, u32>,
     operands: BTreeMap<u32, Result<Operands, String>>,
     areas: BTreeMap<u32, Area>,
@@ -339,7 +346,6 @@ struct Model {
     places: BTreeSet<u32>,
     kept_marks: u64,
     controller_of: Vec<u32>,
-    by_controller: HashMap<u32, BTreeSet<u32>>,
     link_raws: BTreeSet<u32>,
     country_natives: BTreeSet<u32>,
     every_operand: bool,
@@ -367,15 +373,27 @@ struct Made {
 
 impl Model {
     fn new(content: Arc<dyn Atlas>, columns: Columns, tables: Tables) -> Self {
+        let defined = content.provinces();
+        let max_def = defined.last().copied().unwrap_or(0) as usize;
+        let mut defined_bits = vec![0u64; (max_def + 1).div_ceil(64)];
+        for &id in &defined {
+            let idx = id as usize;
+            if idx / 64 < defined_bits.len() {
+                defined_bits[idx >> 6] |= 1u64 << (idx & 63);
+            }
+        }
         Self {
-            defined: content.provinces(),
+            defined,
+            defined_bits,
             content,
             columns,
             tables,
             refused: Some("composing".into()),
             slot_of: Vec::new(),
             links: HashMap::new(),
+            link_slot: Vec::new(),
             natives: BTreeSet::new(),
+            slot_native: Vec::new(),
             native_slot: HashMap::new(),
             operands: BTreeMap::new(),
             areas: BTreeMap::new(),
@@ -384,7 +402,6 @@ impl Model {
             places: BTreeSet::new(),
             kept_marks: 0,
             controller_of: Vec::new(),
-            by_controller: HashMap::new(),
             link_raws: BTreeSet::new(),
             country_natives: BTreeSet::new(),
             every_operand: false,
@@ -446,18 +463,8 @@ impl Model {
                 continue;
             }
             let controller = next_ctrl[at];
-            let ruler = self.controller_of[at];
-            if ruler != controller {
-                self.controller_of[at] = controller;
-                if let Some(set) = self.by_controller.get_mut(&ruler) {
-                    set.remove(&id);
-                    if set.is_empty() {
-                        self.by_controller.remove(&ruler);
-                    }
-                }
-                self.by_controller.entry(controller).or_default().insert(id);
-            }
-            let slot = if controller > 0 { self.links.get(&controller).map_or(0, |&slot| slot + 1) } else { 0 };
+            self.controller_of[at] = controller;
+            let slot = if controller > 0 { self.link_of(controller).map_or(0, |slot| slot + 1) } else { 0 };
             let held = self.slot_of[at];
             if held == slot {
                 continue;
@@ -493,7 +500,6 @@ impl Model {
         self.provinces.clear();
         self.operand_slots.clear();
         self.places.clear();
-        self.by_controller.clear();
         self.link_raws.clear();
         self.country_natives.clear();
         self.statuses = NAMING.iter().filter_map(|&table| self.tables.get(table).and_then(Table::status).map(|status| (table.index(), status))).collect();
@@ -519,13 +525,15 @@ impl Model {
             Some(slot) => self.links.insert(raw, slot),
             None => self.links.remove(&raw),
         };
+        self.set_link_dense(raw, new);
         if old == new {
             return;
         }
-        let ruled: Vec<u32> = self.by_controller.get(&raw).into_iter().flatten().copied().collect();
-        ruled.into_iter().for_each(|id| {
-            self.provinces.mark(id, self.frame);
-        });
+        for (id, &ctrl) in self.controller_of.iter().enumerate() {
+            if ctrl == raw {
+                self.provinces.mark(id as u32, self.frame);
+            }
+        }
         self.mark_followers(&[old, new]);
     }
 
@@ -548,21 +556,86 @@ impl Model {
         };
         if let Some(old) = old {
             self.natives.remove(&(old, native));
+            self.refresh_slot_native(old);
         }
         if let Some(new) = new {
             self.natives.insert((new, native));
+            self.refresh_slot_native(new);
         }
         self.mark_followers(&[old, new]);
         self.texts_dirty = true;
     }
 
+    #[inline]
+    fn set_link_dense(&mut self, raw: u32, canonical: Option<u32>) {
+        let idx = raw as usize;
+        if idx < 8192 {
+            if let Some(slot) = canonical {
+                if idx >= self.link_slot.len() {
+                    self.link_slot.resize(idx + 1, u32::MAX);
+                }
+                self.link_slot[idx] = slot;
+            } else if idx < self.link_slot.len() {
+                self.link_slot[idx] = u32::MAX;
+            }
+        }
+    }
+
+    #[inline]
+    fn link_of(&self, raw: u32) -> Option<u32> {
+        let idx = raw as usize;
+        if idx < self.link_slot.len() {
+            let s = self.link_slot[idx];
+            (s != u32::MAX).then_some(s)
+        } else if idx < 8192 {
+            None
+        } else {
+            self.links.get(&raw).copied()
+        }
+    }
+
+    fn rebuild_slot_native(&mut self) {
+        self.slot_native.clear();
+        for &(slot, native) in &self.natives {
+            let idx = slot as usize;
+            if idx < 4096 {
+                if idx >= self.slot_native.len() {
+                    self.slot_native.resize(idx + 1, u32::MAX);
+                }
+                self.slot_native[idx] = native;
+            }
+        }
+    }
+
+    fn refresh_slot_native(&mut self, slot: u32) {
+        let idx = slot as usize;
+        if idx < 4096 {
+            let max_native = self.natives.range((slot, 0)..=(slot, u32::MAX)).next_back().map_or(u32::MAX, |&(_, n)| n);
+            if max_native != u32::MAX && idx >= self.slot_native.len() {
+                self.slot_native.resize(idx + 1, u32::MAX);
+            }
+            if idx < self.slot_native.len() {
+                self.slot_native[idx] = max_native;
+            }
+        }
+    }
+
     fn read_links(&mut self) {
         let column = self.columns.link_slot;
         self.links.clear();
+        self.link_slot.clear();
         if let Some(links) = self.tables.get(TableId::CountryLinks) {
             for slot in links.rows() {
                 if let (Some(key), Some(canonical)) = (links.key(slot), links.number(column, slot).value()) {
-                    self.links.insert(key as u32, canonical);
+                    let raw = key as u32;
+                    self.links.insert(raw, canonical);
+                    let idx = raw as usize;
+                    if idx < 8192 {
+                        if idx >= self.link_slot.len() {
+                            self.link_slot.resize(idx + 1, u32::MAX);
+                        }
+                        self.link_slot[idx] = canonical;
+                    }
                 }
             }
         }
@@ -572,6 +645,7 @@ impl Model {
         let column = self.columns.country_slot;
         self.natives.clear();
         self.native_slot.clear();
+        self.slot_native.clear();
         if let Some(countries) = self.tables.get(TableId::Countries) {
             for slot in countries.rows() {
                 if let (Some(key), Some(canonical)) = (countries.key(slot), countries.number(column, slot).value()) {
@@ -580,10 +654,27 @@ impl Model {
                 }
             }
         }
+        self.rebuild_slot_native();
     }
 
+    #[inline]
     fn by_slot(&self, slot: u32) -> Option<u32> {
-        self.natives.range((slot, 0)..=(slot, u32::MAX)).next_back().map(|&(_, native)| native)
+        let idx = slot as usize;
+        if idx < self.slot_native.len() {
+            let n = self.slot_native[idx];
+            (n != u32::MAX).then_some(n)
+        } else if idx < 4096 {
+            None
+        } else {
+            self.natives.range((slot, 0)..=(slot, u32::MAX)).next_back().map(|&(_, native)| native)
+        }
+    }
+
+    #[inline]
+    fn is_defined(&self, id: u32) -> bool {
+        let idx = id as usize;
+        let word = idx >> 6;
+        word < self.defined_bits.len() && (self.defined_bits[word] & (1u64 << (idx & 63))) != 0
     }
 
     fn country_tag(&self, native: u32) -> Result<Vec<u8>, String> {
@@ -610,22 +701,13 @@ impl Model {
 
     fn settle_province(&mut self, id: u32) {
         let at = id as usize;
-        if at >= self.slot_of.len() || self.defined.binary_search(&id).is_err() {
+        if at >= self.slot_of.len() || !self.is_defined(id) {
             return;
         }
         let provinces = self.tables.get(TableId::Provinces).expect("the core is read");
         let controller = provinces.slot(u128::from(id)).and_then(|row| provinces.number(self.columns.controller, row).value()).unwrap_or(0);
-        let ruler = std::mem::replace(&mut self.controller_of[at], controller);
-        if ruler != controller {
-            if let Some(set) = self.by_controller.get_mut(&ruler) {
-                set.remove(&id);
-                if set.is_empty() {
-                    self.by_controller.remove(&ruler);
-                }
-            }
-            self.by_controller.entry(controller).or_default().insert(id);
-        }
-        let slot = if controller > 0 { self.links.get(&controller).map_or(0, |&slot| slot + 1) } else { 0 };
+        self.controller_of[at] = controller;
+        let slot = if controller > 0 { self.link_of(controller).map_or(0, |slot| slot + 1) } else { 0 };
         let held = self.slot_of[at];
         if held == slot {
             return;
@@ -782,24 +864,37 @@ impl Model {
         times
     }
 
-    fn step(&mut self, step: &Step) {
-        self.stamp = self.stamp.max(Some(step.last()));
-        if step.gap() {
-            self.tables.gap();
-            return;
+    fn settle_placing_only(&mut self, placers: &Placers) -> Vec<u64> {
+        self.frame += 1;
+        if self.refused.is_some() {
+            return Vec::new();
         }
+        self.kept_marks = 0;
+        let mut jobs: Vec<Placing> = std::mem::take(&mut self.places).into_iter().filter_map(|slot| self.placing(slot)).collect();
+        jobs.sort_unstable_by(|a, b| b.members.len().cmp(&a.members.len()));
+        let mut times = Vec::with_capacity(jobs.len());
+        for done in placers.place(&*self.content, jobs) {
+            times.push(done.ns);
+            if let Some(area) = self.areas.get_mut(&done.slot) {
+                area.placed = done.placed;
+                area.placed_as = Some((done.tag, done.shown));
+                self.owe(done.slot);
+            }
+        }
+        times
+    }
+
+    fn mark_step(&mut self, step: &Step) {
         let columns = self.columns;
         for changes in step.tables() {
             let table = TableId::ALL[changes.table()];
-            let Some(held) = self.tables.get_mut(table) else { continue };
-            let _ = held.step(changes);
+            let Some(held) = self.tables.get(table) else { continue };
             if NAMING.contains(&table)
                 && let Some((status, _)) = changes.status()
                 && self.statuses.insert(changes.table(), status).map(class) != Some(class(status))
             {
                 self.every_operand = true;
             }
-            let held = self.tables.get(table).expect("kept");
             let lives = changes.deleted().keys().unwrap_or_default().iter().chain(changes.inserted().keys().unwrap_or_default()).copied();
             let wanted: &[usize] = match table {
                 TableId::Provinces => &[columns.controller.column],
@@ -829,6 +924,28 @@ impl Model {
         }
     }
 
+    fn step(&mut self, step: &Step) {
+        self.stamp = Some(step.last());
+        if step.gap() {
+            self.tables.gap();
+            return;
+        }
+        let _ = self.tables.step_parallel(step);
+        self.mark_step(step);
+    }
+
+    fn step_with_mirrors(&mut self, steps: &[Arc<Step>], tables: Tables) {
+        self.tables = tables;
+        for step in steps {
+            self.stamp = Some(step.last());
+            if step.gap() {
+                self.tables.gap();
+                continue;
+            }
+            self.mark_step(step);
+        }
+    }
+
     fn mark_native(&mut self, native: u32) {
         if let Some(&slot) = self.native_slot.get(&native)
             && self.operand_slots.mark(slot, self.frame)
@@ -854,7 +971,6 @@ impl Model {
             + self.provinces.bytes()
             + self.operand_slots.bytes()
             + self.controller_of.capacity() * 4
-            + self.by_controller.values().map(|set| set.len() * 8 + 48).sum::<usize>()
     }
 }
 
@@ -921,8 +1037,9 @@ impl NamingRows for TableRows<'_> {
 }
 
 enum Job {
-    Reset { epoch: u64, tables: Box<Tables>, columns: Columns, stamp: Option<Hour>, placing: bool },
+    Reset { epoch: u64, tables: Box<Tables>, columns: Columns, stamp: Option<Hour>, placing: bool, keep_tables: bool },
     Step { epoch: u64, step: Arc<Step> },
+    StepMirrors { epoch: u64, steps: Vec<Arc<Step>>, tables: Box<Tables> },
     Placing(bool),
 }
 
@@ -930,6 +1047,7 @@ fn superseded(next: Option<&Job>, epoch: u64, due: &Due) -> bool {
     match next {
         Some(Job::Reset { .. }) => true,
         Some(Job::Step { epoch: of, step }) => *of == epoch && due.reached(step.last()),
+        Some(Job::StepMirrors { epoch: of, steps, .. }) => *of == epoch && steps.last().is_some_and(|step| due.reached(step.last())),
         Some(Job::Placing(_)) | None => false,
     }
 }
@@ -942,9 +1060,11 @@ fn run(content: Arc<dyn Atlas>, jobs: mpsc::Receiver<Job>, made: landed::Sender<
     while let Ok(job) = jobs.recv() {
         let mut queue: VecDeque<Job> = std::iter::once(job).chain(jobs.try_iter()).collect();
         while let Some(job) = queue.pop_front() {
+            let mut release_after = false;
             match job {
-                Job::Reset { epoch: next, tables, columns, stamp, placing: drawn } => {
+                Job::Reset { epoch: next, tables, columns, stamp, placing: drawn, keep_tables } => {
                     (epoch, placing) = (next, drawn);
+                    release_after = !keep_tables && !matches!(queue.front(), Some(Job::Step { .. }));
                     match &mut model {
                         Some(existing) => existing.reset_tables(*tables, columns, stamp),
                         None => {
@@ -962,17 +1082,37 @@ fn run(content: Arc<dyn Atlas>, jobs: mpsc::Receiver<Job>, made: landed::Sender<
                         continue;
                     }
                 }
-                Job::Placing(drawn) => {
-                    placing = drawn;
-                    if !drawn || model.is_none() {
+                Job::StepMirrors { epoch: of, steps, tables } if of == epoch => {
+                    let Some(model) = &mut model else { continue };
+                    model.step_with_mirrors(&steps, *tables);
+                    drop(steps);
+                    if superseded(queue.front(), epoch, &due) {
+                        model.tables.release_mirrors();
                         continue;
                     }
+                    release_after = true;
                 }
-                Job::Step { .. } => continue,
+                Job::Placing(drawn) => {
+                    placing = drawn;
+                    if !drawn {
+                        continue;
+                    }
+                    let Some(model) = &mut model else { continue };
+                    let placed = model.settle_placing_only(&placers);
+                    if made.send(model.made(epoch, placed)).is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                Job::Step { .. } | Job::StepMirrors { .. } => continue,
             }
             let Some(model) = &mut model else { continue };
             let placed = model.settle(&placers, placing);
-            if made.send(model.made(epoch, placed)).is_err() {
+            let out = model.made(epoch, placed);
+            if release_after {
+                model.tables.release_mirrors();
+            }
+            if made.send(out).is_err() {
                 return;
             }
         }
@@ -987,6 +1127,7 @@ pub struct Names {
     warned: Option<Vec<String>>,
     jobs: Option<mpsc::Sender<Job>>,
     made: Option<landed::Receiver<Made>>,
+    pending_tables: Option<Box<Tables>>,
     epoch: u64,
     fed: Fed<Made>,
     applied_at: VecDeque<(Hour, u64)>,
@@ -1030,6 +1171,7 @@ impl Names {
             areas: BTreeMap::new(),
             jobs: None,
             made: None,
+            pending_tables: None,
             epoch: 0,
             fed: Fed::default(),
             applied_at: VecDeque::new(),
@@ -1072,6 +1214,7 @@ impl Names {
     fn leave(&mut self) {
         (self.areas, self.unsent, self.unsent_held, self.applied_at) = Default::default();
         self.warned = None;
+        self.pending_tables = None;
         (self.drawn, self.landed_drawn, self.made_token, self.drawn_stale, self.sent, self.worker_held) = (nothing(), None, None, false, None, 0);
         self.epoch += 1;
         self.fed.compose(None);
@@ -1093,13 +1236,12 @@ impl Names {
         self.epoch += 1;
         self.fed.compose(mirrors.get(TableId::Provinces).and_then(Mirror::head));
         self.applied_at.clear();
-        let tables = Box::new(Tables::from_mirrors(mirrors, &columns.shapes()));
-        if let Some(jobs) = &self.jobs {
-            let _ = jobs.send(Job::Reset { epoch: self.epoch, tables, columns, stamp: None, placing: self.placing });
-        }
+        self.pending_tables = None;
         let through = self.fed.through();
         let again: Vec<Arc<Step>> = self.kept.iter().filter(|step| step.epoch() == self.last_epoch && through.is_none_or(|through| step.last() > through)).cloned().collect();
+        let tables = Box::new(Tables::from_mirrors(mirrors, &columns.shapes()));
         if let Some(jobs) = &self.jobs {
+            let _ = jobs.send(Job::Reset { epoch: self.epoch, tables, columns, stamp: None, placing: self.placing, keep_tables: !again.is_empty() });
             for step in self.fed.hand(&again) {
                 let _ = jobs.send(Job::Step { epoch: self.epoch, step: Arc::clone(step) });
             }
@@ -1223,6 +1365,7 @@ impl Names {
     }
 
     fn exchange(&mut self, wait: ExchangeWait) {
+        self.pending_tables = None;
         if let Some(receive) = &self.made {
             let deadline = match wait {
                 ExchangeWait::Bounded(limit) => Some(Instant::now() + limit),
@@ -1464,6 +1607,11 @@ impl Layer for Names {
             Kind::Countries => {
                 self.fed.applied(step);
                 self.applied_at.push_back((step.last(), self.frame));
+                if self.pending_tables.is_none()
+                    && let Some(columns) = self.columns
+                {
+                    self.pending_tables = Some(Box::new(Tables::from_mirrors(mirrors, &columns.shapes())));
+                }
             }
             Kind::Whole => {
                 if let Some(modes) = &mut self.modes {
@@ -1484,20 +1632,36 @@ impl Layer for Names {
             return;
         }
         self.kept.clear();
+        self.pending_tables = None;
         self.epoch += 1;
         self.fed.void();
         let tables = Box::new(Tables::from_mirrors(mirrors, &columns.shapes()));
-        let _ = jobs.send(Job::Reset { epoch: self.epoch, tables, columns, stamp: self.fed.applied_hour(), placing: self.placing });
+        let _ = jobs.send(Job::Reset { epoch: self.epoch, tables, columns, stamp: self.fed.applied_hour(), placing: self.placing, keep_tables: false });
     }
 
     fn ahead(&mut self, steps: &[Arc<Step>]) {
-        let Some(jobs) = &self.jobs else { return };
+        let Some(jobs) = &self.jobs else {
+            self.pending_tables = None;
+            return;
+        };
         let through = self.fed.through();
+        let mut handed = Vec::new();
         for step in self.fed.hand(steps) {
-            let _ = jobs.send(Job::Step { epoch: self.epoch, step: Arc::clone(step) });
             if through.is_none_or(|through| step.last() > through) {
                 self.kept.push_back(Arc::clone(step));
             }
+            handed.push(Arc::clone(step));
+        }
+        if !handed.is_empty() {
+            if let Some(tables) = self.pending_tables.take() {
+                let _ = jobs.send(Job::StepMirrors { epoch: self.epoch, steps: handed, tables });
+            } else {
+                for step in handed {
+                    let _ = jobs.send(Job::Step { epoch: self.epoch, step });
+                }
+            }
+        } else {
+            self.pending_tables = None;
         }
     }
 

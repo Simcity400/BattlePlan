@@ -250,6 +250,10 @@ impl Hover {
         self.texts.back()
     }
 
+    fn unfinished(&self) -> bool {
+        self.posted.as_ref().is_some_and(|(key, frame)| !self.texts.iter().any(|made| made.complete && made.frame == *frame && made.key.shows_for(key)))
+    }
+
     fn made_at(&self, key: &Key, branch: BranchId, hour: Hour) -> bool {
         self.texts.iter().any(|made| made.complete && (made.branch, made.hour) == (branch, hour) && made.key.shows_for(key))
     }
@@ -379,6 +383,7 @@ impl HoverRows {
             .filter_map(|family| {
                 let hover = &self.hovers[family as usize];
                 hover.loading.reason(&format!("the {} hover", family.name())).or_else(|| hover.pending.map(|hour| format!("the {} hover: loading: its text at hour {hour}", family.name())))
+                    .or_else(|| (!self.playing && hover.unfinished()).then(|| format!("the {} hover: loading: the rest of its text", family.name())))
             })
             .map(|reason| (reason, 1))
             .collect()
@@ -537,7 +542,7 @@ impl Worker {
         let shared = Arc::new(Shared::default());
         let working = Arc::clone(&shared);
         let handle = std::thread::Builder::new().name(format!("{} hover", family.name())).spawn(move || {
-            viewer_runtime::worker_priority::background_priority();
+            viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Normal);
             run(&working);
         })?;
         drop(handle);

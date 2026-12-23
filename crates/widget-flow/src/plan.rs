@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use widget_core::hash::HashMap;
 
 use widget_core::model::RowKey;
 use widget_core::value::Reason;
@@ -162,13 +162,13 @@ pub fn fold(m: &FlowModel, cols: &Cols, ix: &Index, reads: &[EntryRead], limit: 
 }
 
 fn linked(m: &FlowModel, cols: &Cols, entries: &[Entry]) -> Vec<Link> {
-    let mut of: HashMap<&RowKey, usize> = HashMap::new();
+    let mut of: HashMap<&RowKey, usize> = HashMap::default();
     for (p, e) in entries.iter().enumerate() {
         for k in &e.members {
             of.insert(k, p);
         }
     }
-    let mut grouped: HashMap<(usize, usize), Vec<RowKey>> = HashMap::new();
+    let mut grouped: HashMap<(usize, usize), Vec<RowKey>> = HashMap::default();
     for r in m.edges.rows() {
         let (Some(a), Some(b)) = (r.cells[cols.from].key(), r.cells[cols.to].key()) else { continue };
         if let (Some(&pa), Some(&pb)) = (of.get(a), of.get(b)) {
@@ -306,20 +306,23 @@ impl Sizes {
     }
 }
 
-fn scaled(v: Fixed, scale: f64, min: f32) -> f32 {
-    if v <= Fixed::ZERO {
+fn scaled(amount: f64, scale: f64, min: f32) -> f32 {
+    if amount <= 0.0 {
         return 0.0;
     }
-    let px = (v.approx_f64() * scale) as f32;
+    let px = (amount * scale) as f32;
     if px.is_finite() { px.max(min) } else { min }
 }
 
-fn link_extent(v: &Value, scale: f64, s: &Sizes) -> LinkGeo {
-    match v {
-        v => match v.measured() {
-            Some(x) => LinkGeo { band: scaled(x, scale, s.min), ..LinkGeo::default() },
-            None => LinkGeo { stub: true, ..LinkGeo::default() },
-        },
+struct Amounts {
+    entries: Vec<Option<f64>>,
+    links: Vec<Option<f64>>,
+}
+
+impl Amounts {
+    fn of(r: &Reading) -> Self {
+        let amount = |v: &Value| v.measured().map(Fixed::approx_f64);
+        Amounts { entries: r.entries.iter().map(|e| amount(&e.figure)).collect(), links: r.links.iter().map(amount).collect() }
     }
 }
 
@@ -336,28 +339,35 @@ struct NodeHeight {
     total: Option<f32>,
 }
 
+#[derive(Default)]
 struct Heights {
     nodes: Vec<NodeHeight>,
     links: Vec<LinkGeo>,
+    attached: Vec<(f32, f32)>,
+    measured: Vec<(f32, f32)>,
 }
 
-fn heights(plan: &Plan, r: &Reading, scale: f64, s: &Sizes) -> Heights {
-    let links: Vec<LinkGeo> = r.links.iter().map(|v| link_extent(v, scale, s)).collect();
-    let mut attached = vec![(0.0f32, 0.0f32); plan.entries.len()];
-    let mut measured = vec![(0.0f32, 0.0f32); plan.entries.len()];
-    for (l, g) in plan.links.iter().zip(&links) {
-        let e = extent_of(g, s);
-        attached[l.at.0].1 += e;
-        attached[l.at.1].0 += e;
-        measured[l.at.0].1 += g.band;
-        measured[l.at.1].0 += g.band;
-    }
-    let nodes = plan
-        .entries
-        .iter()
-        .zip(&r.entries)
-        .zip(attached.iter().zip(&measured))
-        .map(|((e, read), (&(inward, outward), &(known_in, known_out)))| {
+impl Heights {
+    fn at(&mut self, plan: &Plan, amounts: &Amounts, scale: f64, s: &Sizes) -> &Self {
+        let Heights { nodes, links, attached, measured } = self;
+        for sums in [&mut *attached, &mut *measured] {
+            sums.clear();
+            sums.resize(plan.entries.len(), (0.0, 0.0));
+        }
+        links.clear();
+        links.extend(amounts.links.iter().map(|amount| match amount {
+            Some(amount) => LinkGeo { band: scaled(*amount, scale, s.min), ..LinkGeo::default() },
+            None => LinkGeo { stub: true, ..LinkGeo::default() },
+        }));
+        for (l, g) in plan.links.iter().zip(&*links) {
+            let e = extent_of(g, s);
+            attached[l.at.0].1 += e;
+            attached[l.at.1].0 += e;
+            measured[l.at.0].1 += g.band;
+            measured[l.at.1].0 += g.band;
+        }
+        nodes.clear();
+        nodes.extend(plan.entries.iter().zip(&amounts.entries).zip(attached.iter().zip(&*measured)).map(|((e, amount), (&(inward, outward), &(known_in, known_out)))| {
             let (flows, known) = match e.side {
                 Side::Left => (outward, known_out),
                 Side::Right => (inward, known_in),
@@ -366,15 +376,15 @@ fn heights(plan: &Plan, r: &Reading, scale: f64, s: &Sizes) -> Heights {
             if e.side == Side::Centre {
                 return NodeHeight { height: flows.max(s.min), solid: known, flows, known, total: None };
             }
-            let total = read.figure.measured().map(|v| scaled(v, scale, s.min));
+            let total = amount.map(|amount| scaled(amount, scale, s.min));
             let height = match total {
                 Some(t) => t.max(flows),
                 None => flows.max(s.missing),
             };
             NodeHeight { height, solid: total.unwrap_or(0.0), flows, known, total }
-        })
-        .collect();
-    Heights { nodes, links }
+        }));
+        self
+    }
 }
 
 fn busiest_side(plan: &Plan) -> usize {
@@ -405,11 +415,11 @@ fn extent(plan: &Plan, h: &Heights, s: &Sizes) -> f32 {
     (left + gaps(nl)).max(right + gaps(nr)).max(centre)
 }
 
-pub fn most(plan: &Plan, r: &Reading) -> f64 {
+fn most(plan: &Plan, amounts: &Amounts) -> f64 {
     let mut left = 0.0f64;
     let mut right = 0.0f64;
-    for (e, read) in plan.entries.iter().zip(&r.entries) {
-        let v = read.figure.measured().map_or(0.0, |v| v.approx_f64().max(0.0));
+    for (e, amount) in plan.entries.iter().zip(&amounts.entries) {
+        let v = amount.map_or(0.0, |v| v.max(0.0));
         match e.side {
             Side::Left => left += v,
             Side::Right => right += v,
@@ -419,10 +429,10 @@ pub fn most(plan: &Plan, r: &Reading) -> f64 {
     left.max(right)
 }
 
-fn thinned(plan: &Plan, r: &Reading, viewport: f32, s: &Sizes) -> Sizes {
-    let floor = |min: f32| {
+fn thinned(plan: &Plan, amounts: &Amounts, heights: &mut Heights, viewport: f32, s: &Sizes) -> Sizes {
+    let mut floor = |min: f32| {
         let sizes = Sizes { min, ..*s };
-        extent(plan, &heights(plan, r, 0.0, &sizes), &sizes)
+        extent(plan, heights.at(plan, amounts, 0.0, &sizes), &sizes)
     };
     let labels = floor(0.0);
     let target = if labels < viewport { f32::midpoint(labels, viewport) } else { labels };
@@ -438,19 +448,21 @@ fn thinned(plan: &Plan, r: &Reading, viewport: f32, s: &Sizes) -> Sizes {
 }
 
 pub fn geometry(plan: &Plan, r: &Reading, viewport: f32, s: &Sizes) -> Geo {
-    let s = &thinned(plan, r, viewport, s);
-    let floor = extent(plan, &heights(plan, r, 0.0, s), s);
+    let amounts = Amounts::of(r);
+    let mut heights = Heights::default();
+    let s = &thinned(plan, &amounts, &mut heights, viewport, s);
+    let floor = extent(plan, heights.at(plan, &amounts, 0.0, s), s);
     let n = busiest_side(plan);
     let per_node = s.label + (s.node_max - s.label).max(0.0) * (1.0 - 1.0 / n as f32);
     let sparse = n as f32 * per_node + (n - 1) as f32 * s.gap;
     let available = viewport.min(sparse).max(floor);
-    let most = most(plan, r);
+    let most = most(plan, &amounts);
     let mut scale = 0.0f64;
     if most > 0.0 {
         let (mut low, mut high) = (0.0f64, f64::from(available.max(0.0)) / most);
         for _ in 0..u32::BITS {
             let middle = f64::midpoint(low, high);
-            if extent(plan, &heights(plan, r, middle, s), s) <= available {
+            if extent(plan, heights.at(plan, &amounts, middle, s), s) <= available {
                 low = middle;
             } else {
                 high = middle;
@@ -458,7 +470,7 @@ pub fn geometry(plan: &Plan, r: &Reading, viewport: f32, s: &Sizes) -> Geo {
         }
         scale = low;
     }
-    place(plan, &heights(plan, r, scale, s), s, scale)
+    place(plan, heights.at(plan, &amounts, scale, s), s, scale)
 }
 
 fn place(plan: &Plan, h: &Heights, s: &Sizes, scale: f64) -> Geo {

@@ -111,6 +111,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
     let table_rect = Rect::new(l.body.x0, l.head.map_or(l.rows_top, |h| h.y0), l.body.x1, rows_bottom);
     let title = spec.title.as_deref().unwrap_or("Table");
     out.clock(model.hour);
+    crate::summary::draw(model, l.body, cx, out);
     let tree = (0..model.len()).any(|row| model.rows.info(row).branch);
     let (before, after) = spec.paged.map_or((0, 0), |p| (p.newer, p.older));
     let rows = u32::try_from(before.saturating_add(l.nav.len() as u64).saturating_add(after)).unwrap_or(u32::MAX);

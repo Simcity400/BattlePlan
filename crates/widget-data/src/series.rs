@@ -1,4 +1,4 @@
-use scene_style::{Palette, Srgb8, Tokens};
+use scene_style::{Palette, Seen, Srgb8, Tokens};
 
 use crate::model::Paint;
 
@@ -36,7 +36,7 @@ pub struct SeriesColours<'t> {
     tokens: &'t Tokens,
     held: Vec<usize>,
     recorded: Vec<scene_marks::Color>,
-    fixed: Vec<(Srgb8, Srgb8)>,
+    fixed: Vec<((Srgb8, Srgb8), (Seen, Seen))>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,7 +95,7 @@ impl<'t> SeriesColours<'t> {
     fn fits_at(&self, at: usize) -> bool {
         let (ramp, partner) = (self.ramp(), self.partner());
         let apart = |h: usize| ramp.apart(h, at) && partner.is_none_or(|p| p.apart(h, at));
-        let clear = |&(here, there): &(Srgb8, Srgb8)| ramp.apart_from(at, here) && partner.is_none_or(|p| p.apart_from(at, there));
+        let clear = |&(_, (here, there)): &((Srgb8, Srgb8), (Seen, Seen))| ramp.apart_from(at, here) && partner.is_none_or(|p| p.apart_from(at, there));
         !self.held.contains(&at) && self.held.iter().all(|&h| apart(h)) && self.fixed.iter().all(clear)
     }
 
@@ -109,8 +109,8 @@ impl<'t> SeriesColours<'t> {
             let drawn = crate::model::cell::floored(c, self.tokens);
             let partner = crate::model::cell::shown_on(c, &self.tokens.partner.marks, &self.tokens.appearance);
             let drawn = (Srgb8::new(drawn.r(), drawn.g(), drawn.b()), Srgb8::new(partner.r(), partner.g(), partner.b()));
-            if !self.fixed.contains(&drawn) {
-                self.fixed.push(drawn);
+            if !self.fixed.iter().any(|(held, _)| *held == drawn) {
+                self.fixed.push((drawn, (Seen::of(drawn.0), Seen::of(drawn.1))));
             }
         }
     }

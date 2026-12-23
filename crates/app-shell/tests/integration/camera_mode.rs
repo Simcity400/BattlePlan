@@ -361,6 +361,23 @@ fn toolbar_and_f12_order_and_viewer_escape_stay_synchronised_with_generation_gua
     assert!(button_id(&chrome, OVERLAYS).is_none(), "returning to Map hides Overlays");
 }
 
+#[test]
+fn occupation_starts_in_resistance_mode_and_keeps_the_campaign_map_choice_separate() {
+    app_shell::install();
+    let (mut app, _, _) = ready_map_app();
+    app.step(AppEvent::Map(MapSurface::Page, MapEvent::Mode("terrain".into())));
+    app.step(AppEvent::Pages(PagesEvent::Show(app_state::layout::PageId("occupation".into()))));
+    app.step(AppEvent::Go(Location::Analytics));
+    let tile = app.map_place().unwrap();
+    assert!(matches!(tile, MapSurface::Widget(_)));
+    assert_eq!(app.map_options().map_mode.as_deref(), Some("resistance"));
+    app.step(AppEvent::Map(tile, MapEvent::Mode("compliance".into())));
+    app.step(AppEvent::Go(Location::Map));
+    assert_eq!(app.map_options().map_mode.as_deref(), Some("terrain"));
+    app.step(AppEvent::Go(Location::Analytics));
+    assert_eq!(app.map_options().map_mode.as_deref(), Some("compliance"));
+}
+
 fn camera_mode_and_overlays_work_while_paused_and_while_playing_without_disrupting_the_clock() {
     app_shell::install();
     let (mut app, token, _) = ready_map_app();
@@ -557,7 +574,7 @@ fn the_map_settings_popover_holds_the_seven_switches_and_all_map_settings_and_wr
         "exactly the eight switches, in order"
     );
     assert!(node_by_label(&chrome, "Map Interface Scale").is_some(), "Map Interface Scale slider is shown");
-    assert!(button_id(&chrome, ALL_MAP_SETTINGS).is_some(), "then All Map Settings…");
+    assert!(button_id(&chrome, ALL_MAP_SETTINGS).is_some(), "then All Map Settings");
     for gone in ["Anti-aliasing", "Counters Shown For", "Advanced", "Sound", "Visual Mods", "Shadows"] {
         assert!(node_by_label(&chrome, gone).is_none(), "{gone} lives only in Settings › Map");
     }
@@ -585,7 +602,7 @@ fn the_map_settings_popover_holds_the_seven_switches_and_all_map_settings_and_wr
     assert!(button_id(&chrome, ALL_MAP_SETTINGS).is_some(), "the popover stays open after a switch");
     let all = click_node(&chrome, ALL_MAP_SETTINGS);
     let acts = run_chrome(&mut chrome, &app, None, vec![all]);
-    assert!(acts.iter().any(|act| matches!(act, Act::App(event) if **event == AppEvent::Go(Location::Settings(app_state::app::Section::Map(app_state::app::MapPage::Graphics))))), "All Map Settings… opens Settings on Map: {acts:?}");
+    assert!(acts.iter().any(|act| matches!(act, Act::App(event) if **event == AppEvent::Go(Location::Settings(app_state::app::Section::Map(app_state::app::MapPage::Graphics))))), "All Map Settings opens Settings on Map: {acts:?}");
     let _ = run_chrome(&mut chrome, &app, None, Vec::new());
     assert!(button_id(&chrome, ALL_MAP_SETTINGS).is_none(), "and closes the popover");
 }
@@ -943,7 +960,7 @@ fn full_screen_enters_from_its_button_and_f11_and_the_overlay_shows_at_the_top_e
     run_chrome_full(&mut chrome, &app, None, Vec::new(), true);
     run_chrome_full(&mut chrome, &app, None, Vec::new(), true);
     let exit = button_id(&chrome, EXIT_FULL_SCREEN).expect("the top edge brings the overlay with Exit Full Screen");
-    for label in [app_shell::chrome::PLAY, app_shell::map_gear::MAP_SETTINGS, FLY, app_shell::chrome::UNMUTE] {
+    for label in [app_shell::chrome::REPLAY, app_shell::map_gear::MAP_SETTINGS, FLY, app_shell::chrome::UNMUTE] {
         assert!(button_id(&chrome, label).is_some(), "the overlay holds {label}");
     }
     assert!(chrome.tree().iter().any(|node| node.role == "Slider" && node.label.as_deref() == Some(app_shell::overlay::CAMPAIGN_TIMELINE)), "and the compact scrubber, a slider named Campaign Timeline");

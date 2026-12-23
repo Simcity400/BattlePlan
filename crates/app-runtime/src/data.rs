@@ -1,6 +1,7 @@
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -26,6 +27,7 @@ pub const UNREADABLE: &str = "cannot be read";
 pub const PAGE: u32 = 256;
 pub const SERIES_ROW: &str = "A series row holds one measure; its other measure columns are null.";
 
+pub const HELD_BACK: &str = "The game never shows these to a player, so they are left out unless hidden content is asked for";
 const NO_NAME: &str = "This dataset holds no name column, so its rows are named by their key only.";
 
 pub fn when(text: &str) -> Result<i32, Failure> {
@@ -321,6 +323,7 @@ pub struct Ask {
     pub keys: Vec<String>,
     pub sort: Option<String>,
     pub desc: bool,
+    pub found: RefCell<BTreeSet<usize>>,
 }
 
 pub struct Header {
@@ -360,7 +363,14 @@ impl Ask {
     }
 
     fn keeps_key(&self, key: &str) -> bool {
-        self.keys.is_empty() || self.keys.iter().any(|wanted| key == wanted || key.strip_prefix(wanted.as_str()).is_some_and(|rest| rest.starts_with('#') || rest.starts_with(':')))
+        let held: Vec<usize> = self.keys.iter().enumerate().filter(|(_, wanted)| key == *wanted || key.strip_prefix(wanted.as_str()).is_some_and(|rest| rest.starts_with('#') || rest.starts_with(':'))).map(|(at, _)| at).collect();
+        self.found.borrow_mut().extend(&held);
+        self.keys.is_empty() || !held.is_empty()
+    }
+
+    fn unmatched(&self, cut: bool) -> Vec<String> {
+        let found = self.found.borrow();
+        self.keys.iter().enumerate().filter(|(at, _)| !cut && !found.contains(at)).map(|(_, key)| key.clone()).collect()
     }
 
     fn keeps_column(&self, key: &str) -> bool {
@@ -381,7 +391,7 @@ fn header(instance: &Instance, ask: &Ask, header: &Header) -> Map<String, Value>
     out
 }
 
-fn check_selection(instance: &Instance, ask: &Ask) -> Result<(), Failure> {
+pub fn check_selection(instance: &Instance, ask: &Ask) -> Result<(), Failure> {
     let specs = reading_specs(instance.descriptor);
     for wanted in &ask.columns {
         if !specs.iter().any(|spec| spec.key == wanted || (spec.family && wanted.starts_with(spec.key))) {
@@ -439,10 +449,11 @@ impl TablePage {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StreamSummary {
     pub readings: usize,
     pub rows: usize,
+    pub unmatched: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -480,6 +491,10 @@ pub fn read_paged(store: &mut dyn Reads, instance: &Instance, ask: &Ask, head: &
     out.insert("truncated".into(), json!(cut));
     if cut {
         out.insert("next".into(), json!(format!("r{}", page_ask.end())));
+    }
+    let unmatched = ask.unmatched(cut);
+    if !unmatched.is_empty() {
+        out.insert("unmatchedKeys".into(), json!(unmatched));
     }
     Ok(Value::Object(out))
 }
@@ -788,6 +803,7 @@ fn log_paged(store: &mut dyn Reads, instance: &Instance, ask: &Ask, page_ask: Pa
     let columns: Vec<(usize, &ColumnSpec)> = instance.descriptor.columns.iter().enumerate().filter(|(_, spec)| ask.keeps_column(spec.key)).collect();
     let cells = |all: &[Cell], reasons: &mut Reasons| columns.iter().map(|(at, _)| all.get(*at).map_or(Value::Null, |found| cell(found, reasons))).collect::<Vec<_>>();
     let mut occurrences = Vec::new();
+    let mut hidden = 0;
     let mut at = bounds.start_pos;
     while at < bounds.end_pos {
         let end = at.saturating_add(u64::from(PAGE)).min(bounds.end_pos);
@@ -796,6 +812,7 @@ fn log_paged(store: &mut dyn Reads, instance: &Instance, ask: &Ask, page_ask: Pa
         let read = log_page(store, instance, to, bounds.total - end, limit, bounds.generation)?;
         let mut rows: Vec<&dataset::log_read::Row> = read.rows.iter().filter(|row| row.position >= at && row.position < end).collect();
         rows.sort_by_key(|row| row.position);
+        hidden += (end - at).saturating_sub(rows.len() as u64);
         for row in rows {
             let o = &row.occurrence;
             let children: Vec<Value> = o.children.iter().map(|child| json!({ "hour": child.hour, "date": date(child.hour), "cells": cells(&child.cells, reasons) })).collect();
@@ -809,6 +826,9 @@ fn log_paged(store: &mut dyn Reads, instance: &Instance, ask: &Ask, page_ask: Pa
     out.insert("occurrences".into(), Value::Array(occurrences));
     out.insert("gaps".into(), log_gaps_json(&bounds.gaps, reasons));
     out.insert("count".into(), count);
+    if hidden > 0 {
+        out.insert("hidden".into(), json!({ "count": hidden, "reason": reasons.index(HELD_BACK) }));
+    }
     Ok(bounds.cut)
 }
 
@@ -962,6 +982,7 @@ pub fn stream_json(
             open_json_array(&mut writer, &mut comma, "occurrences").map_err(|e| StreamError::MidStream(write_failure(e)))?;
 
             let mut first_item = true;
+            let mut hidden = 0;
             let mut at = bounds.start_pos;
             while at < bounds.end_pos {
                 let chunk_end = at.saturating_add(u64::from(PAGE)).min(bounds.end_pos);
@@ -970,6 +991,7 @@ pub fn stream_json(
                 let read = log_page(store, instance, to, bounds.total - chunk_end, limit, bounds.generation).map_err(StreamError::MidStream)?;
                 let mut rows: Vec<&dataset::log_read::Row> = read.rows.iter().filter(|row| row.position >= at && row.position < chunk_end).collect();
                 rows.sort_by_key(|row| row.position);
+                hidden += (chunk_end - at).saturating_sub(rows.len() as u64);
                 for row in rows {
                     let o = &row.occurrence;
                     let children: Vec<Value> = o.children.iter().map(|child| json!({ "hour": child.hour, "date": date(child.hour), "cells": cells(&child.cells, &mut reasons) })).collect();
@@ -988,6 +1010,9 @@ pub fn stream_json(
             let gaps_val = log_gaps_json(&bounds.gaps, &mut reasons);
             write_json_field(&mut writer, &mut comma, "gaps", &gaps_val, pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
             write_json_field(&mut writer, &mut comma, "count", &count_val, pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            if hidden > 0 {
+                write_json_field(&mut writer, &mut comma, "hidden", &json!({ "count": hidden, "reason": reasons.index(HELD_BACK) }), pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            }
             bounds.cut
         }
         Shape::History => {
@@ -1028,6 +1053,10 @@ pub fn stream_json(
         }
     };
 
+    summary.unmatched = ask.unmatched(cut);
+    if !summary.unmatched.is_empty() {
+        write_json_field(&mut writer, &mut comma, "unmatchedKeys", &json!(summary.unmatched), pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+    }
     write_stream_tail(&mut writer, &mut comma, reasons, cut, end, envelope, pretty).map_err(|e| StreamError::MidStream(write_failure(e)))?;
     writer.flush().map_err(|e| StreamError::MidStream(write_failure(e)))?;
     Ok(summary)
@@ -1089,7 +1118,7 @@ pub fn stream_csv(
     let end = page_ask.end();
     let date_text = |hour: i32| date(hour).unwrap_or_else(|| "not a date".to_owned());
 
-    match instance.descriptor.shape {
+    let cut = match instance.descriptor.shape {
         Shape::Table | Shape::Series => {
             let descriptor = instance.descriptor;
             let (columns, tables) = table_readings(store, instance, ask, page_ask, progress).map_err(StreamError::BeforeOutput)?;
@@ -1161,12 +1190,14 @@ pub fn stream_csv(
                     break;
                 }
             }
+            page.cut
         }
         Shape::Log => {
             let to = ask.to;
             let mut bounds = log_bounds(store, instance, ask, page_ask).map_err(StreamError::BeforeOutput)?;
             let columns: Vec<(usize, &ColumnSpec)> = instance.descriptor.columns.iter().enumerate().filter(|(_, spec)| ask.keeps_column(spec.key)).collect();
             writeln!(writer, "record,position,born,id,hour,date,column,value,state").map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            let mut hidden = 0;
             let mut at = bounds.start_pos;
             while at < bounds.end_pos {
                 let chunk_end = at.saturating_add(u64::from(PAGE)).min(bounds.end_pos);
@@ -1175,6 +1206,7 @@ pub fn stream_csv(
                 let read = log_page(store, instance, to, bounds.total - chunk_end, limit, bounds.generation).map_err(StreamError::MidStream)?;
                 let mut rows: Vec<&dataset::log_read::Row> = read.rows.iter().filter(|row| row.position >= at && row.position < chunk_end).collect();
                 rows.sort_by_key(|row| row.position);
+                hidden += (chunk_end - at).saturating_sub(rows.len() as u64);
                 for row in rows {
                     let o = &row.occurrence;
                     let born_date = date_text(o.born);
@@ -1207,6 +1239,10 @@ pub fn stream_csv(
                 (count.to_string(), "atLeast: Some hours asked were not recorded, so occurrences born in them are not known".to_owned())
             };
             writeln!(writer, "count,*,*,*,{to},{},occurrences,{},{}", csv_field(&date_text(to)), csv_field(&shown), csv_field(&st)).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            if hidden > 0 {
+                writeln!(writer, "hidden,*,*,*,{to},{},occurrences,{hidden},{}", csv_field(&date_text(to)), csv_field(&format!("notShown: {HELD_BACK}"))).map_err(|e| StreamError::MidStream(write_failure(e)))?;
+            }
+            bounds.cut
         }
         Shape::History => {
             let (runs, gaps) = history_slice(store, instance, ask).map_err(StreamError::BeforeOutput)?;
@@ -1227,8 +1263,10 @@ pub fn stream_csv(
                 let st = format!("notRecorded: {}", gap.reason.as_str());
                 writeln!(writer, "{},*,*,*,{},{},{last_str},{},*,*,{}", darkness_name(gap.kind), gap.first, csv_field(&date_text(gap.first)), csv_field(&last_date), csv_field(&st)).map_err(|e| StreamError::MidStream(write_failure(e)))?;
             }
+            stop < total
         }
-    }
+    };
+    summary.unmatched = ask.unmatched(cut);
     writer.flush().map_err(|e| StreamError::MidStream(write_failure(e)))?;
     Ok(summary)
 }
@@ -1372,6 +1410,9 @@ pub fn csv(value: &Value, out: &mut dyn Write) -> io::Result<()> {
             }
             let (count, state) = csv_cell(&value["count"], &reasons);
             writeln!(out, "count,*,*,*,{},{},occurrences,{},{}", value["asOf"]["hour"], csv_field(&date_of(&value["asOf"]["date"])), csv_field(&count), csv_field(&state))?;
+            if let Some(hidden) = value["hidden"]["count"].as_u64() {
+                writeln!(out, "hidden,*,*,*,{},{},occurrences,{hidden},{}", value["asOf"]["hour"], csv_field(&date_of(&value["asOf"]["date"])), csv_field(&format!("notShown: {HELD_BACK}")))?;
+            }
         }
         Some("runs") => {
             writeln!(out, "record,key,lane,id,start,start_date,end,end_date,held_before,unseen,state")?;
@@ -1392,7 +1433,8 @@ pub fn csv(value: &Value, out: &mut dyn Write) -> io::Result<()> {
 }
 
 pub fn outside(hour: i32, branch: u64, span: timeline::Span) -> Failure {
-    Failure::usage("hour.outside", format!("Hour {} {OUTSIDE} (history {branch}), which holds hours {} to {}.", dated(hour), dated(span.first()), dated(span.last()))).details(json!({ "first": time(span.first()), "last": time(span.last()) }))
+    let failure = Failure::usage("hour.outside", format!("Hour {} {OUTSIDE} (history {branch}), which holds hours {} to {}.", dated(hour), dated(span.first()), dated(span.last()))).details(json!({ "first": time(span.first()), "last": time(span.last()) }));
+    if date(hour).is_none() { failure.hint("A bare number is a game hour; write a date as YEAR.MONTH.DAY, such as 1939.9.1.") } else { failure }
 }
 
 pub fn joins(texts: &[String]) -> Result<BTreeMap<u64, u64>, Failure> {
@@ -1426,7 +1468,7 @@ impl Unopened {
 
     fn refused(refused: Option<&recording_format::Refused>) -> Self {
         match refused {
-            Some(recording_format::Refused::DevelopmentBuild) => Unopened::DevelopmentBuild,
+            Some(recording_format::Refused::DevelopmentBuild | recording_format::Refused::OlderFormat { .. }) => Unopened::DevelopmentBuild,
             Some(recording_format::Refused::NewerFormat { .. }) => Unopened::NewerFormat,
             _ => Unopened::Unreadable,
         }

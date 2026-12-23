@@ -9,7 +9,7 @@ use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Param, Popu
 use widget_models::breakdown::{BreakdownModel, Detail, DetailCell, DetailColumn, DetailRow, DetailTable, Form, PATH, Who};
 use widget_data::model::{Cell, Paint, RowKey, Valid};
 use widget_data::tooltip::Tone;
-use widget_data::{Bound, OptionHold, TextValue, Value};
+use widget_data::{Bound, Format, OptionHold, TextValue, Value};
 
 use crate::civilian_use::{self, CIVILIAN_USE};
 use crate::construction::CONSTRUCTION;
@@ -37,6 +37,15 @@ const REPAIR_NONE: &str = "The recording holds no dockyard repairs for";
 pub const FACTORY_TITLE: &str = "Military Factory IC";
 pub const DOCKYARD_TITLE: &str = "Dockyard Spending";
 pub const BUILDING_TITLE: &str = "Civilian Factory IC";
+pub(crate) const NO_DOCKYARD_SPENDING: &str = "No Dockyard Spending";
+
+pub(crate) fn no_factory_ic(scope: &str) -> &'static str {
+    match scope {
+        "air" => "No Air Military Factory IC",
+        "land" => "No Land Military Factory IC",
+        _ => "No Military Factory IC",
+    }
+}
 
 const FACTORY: Look = Look::country(FACTORY_TITLE, "Used", FACTORY_CHOOSE, "The recording holds no military factory IC for").unit("IC").nothing("No Military Factory IC");
 const DOCKYARD: Look = Look::country(DOCKYARD_TITLE, "Used", DOCKYARD_CHOOSE, "The recording holds no dockyard spending for").unit("IC").nothing("No Dockyard Spending");
@@ -45,19 +54,19 @@ const BUILDING: Look = Look::country(BUILDING_TITLE, "Used", BUILDING_CHOOSE, "T
 const CONSTRUCTION_IC: Look = Look::country(BUILDING_TITLE, "Used", BUILDING_CHOOSE, "The recording holds no construction spending for").unit("IC").nothing("No Construction Spending");
 
 pub(crate) const FACTORY_READS: &[Read] = &[
-    Read { dataset: &SPENDING, params: &[("scope", Param::Choice { option: "scope", map: &[("air", "air")], otherwise: "land" })] },
-    Read { dataset: &SPENDING, params: &[("scope", Param::Fixed("air"))] },
+    Read { dataset: &SPENDING, params: &[("scope", Param::Choice { option: "scope", map: &[("air", "air")], otherwise: "land" }), ("rows", Param::Owned(COUNTRY.name))] },
+    Read { dataset: &SPENDING, params: &[("scope", Param::Fixed("air")), ("rows", Param::Owned(COUNTRY.name))] },
     Read { dataset: &LINES, params: &[("rows", Param::Owned(COUNTRY.name))] },
     Read { dataset: &CONVERSION_LINES, params: &[] },
-    Read { dataset: &SPENDING, params: &[("scope", Param::Choice { option: "scope", map: &[("air", "air")], otherwise: "land" }), ("at", Param::RangeStart)] },
-    Read { dataset: &SPENDING, params: &[("scope", Param::Fixed("air")), ("at", Param::RangeStart)] },
+    Read { dataset: &SPENDING, params: &[("scope", Param::Choice { option: "scope", map: &[("air", "air")], otherwise: "land" }), ("rows", Param::Owned(COUNTRY.name)), ("at", Param::RangeStart)] },
+    Read { dataset: &SPENDING, params: &[("scope", Param::Fixed("air")), ("rows", Param::Owned(COUNTRY.name)), ("at", Param::RangeStart)] },
 ];
 pub(crate) const DOCKYARD_READS: &[Read] = &[
-    Read { dataset: &SPENDING, params: &[("scope", Param::Fixed("dockyard-purposes"))] },
+    Read { dataset: &SPENDING, params: &[("scope", Param::Fixed("dockyard-purposes")), ("rows", Param::Owned(COUNTRY.name))] },
     Read { dataset: &REPAIRS, params: &[] },
     Read { dataset: &LINES, params: &[("rows", Param::Owned(COUNTRY.name))] },
     Read { dataset: &dataset::refit_history::REFIT_HISTORY, params: &[] },
-    Read { dataset: &SPENDING, params: &[("scope", Param::Fixed("dockyard-purposes")), ("at", Param::RangeStart)] },
+    Read { dataset: &SPENDING, params: &[("scope", Param::Fixed("dockyard-purposes")), ("rows", Param::Owned(COUNTRY.name)), ("at", Param::RangeStart)] },
     Read { dataset: &REPAIRS, params: &[("at", Param::RangeStart)] },
 ];
 
@@ -528,6 +537,15 @@ fn owner_of(state: &State, parts: &Parts) -> String {
     parts.whole_row.and_then(|r| state.table.rows().get(r)).map(|r| r.key.as_str().to_owned()).unwrap_or_default()
 }
 
+pub(crate) fn production_parts(format: Format, whole: Value, parts: Vec<Part>, nothing: &str) -> Parts {
+    let mut out = Parts::new(format, whole);
+    if parts.is_empty() {
+        out.empty = Some(if out.whole.is_zero() { nothing.to_owned() } else { format!("{nothing} Recorded") });
+    }
+    out.parts = parts;
+    out
+}
+
 pub fn factory(form: Form, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     let scope = options.choice(SCOPE.name);
     let count = options.toggle_or(COUNT_CONVERSIONS.name, true);
@@ -559,8 +577,7 @@ pub fn factory(form: Form, options: &Options, state: &State, beside: &Beside<'_>
     let mut details = Vec::new();
     let moves = if at_start(options, beside, &SPENDING, 0).is_some() { Moves { read: true, by_type: HashMap::new() } } else { conversion_moves(beside, &owner) };
     attach(&mut parts, false, &lines, &moves, &mut details);
-    let mut out = Parts::new(breakdown::decimals(options, &IC_DECIMALS), whole_of(&parts, whole));
-    out.parts = parts;
+    let mut out = production_parts(breakdown::decimals(options, &IC_DECIMALS), whole_of(&parts, whole), parts, no_factory_ic(scope));
     out.details = details;
     out.holds = vec![hold(&COUNT_CONVERSIONS, crate::produced_view::NOTHING_CONVERTS, open)];
     let basis = format!("{}:{scope}:{count}", options.country(COUNTRY.name).unwrap_or(""));
@@ -599,8 +616,7 @@ pub fn dockyard(form: Form, options: &Options, state: &State, beside: &Beside<'_
     let mut details = Vec::new();
     let moves = if at_start(options, beside, &SPENDING, 0).is_some() { Moves { read: true, by_type: HashMap::new() } } else { refit_moves(beside, &owner) };
     attach(&mut parts, true, &line_rows(beside, &owner), &moves, &mut details);
-    let mut out = Parts::new(breakdown::decimals(options, &IC_DECIMALS), whole_of(&parts, built.whole));
-    out.parts = parts;
+    let mut out = production_parts(breakdown::decimals(options, &IC_DECIMALS), whole_of(&parts, built.whole), parts, NO_DOCKYARD_SPENDING);
     out.details = details;
     out.holds = vec![hold(&COUNT_REFITS, crate::produced_view::NOTHING_REFITS, open)];
     let basis = format!("{tag}:{count}");

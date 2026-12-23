@@ -276,19 +276,26 @@ pub(super) struct Share {
 
 pub(super) fn shares(model: &BreakdownModel, layout: &BreakdownLayout, s: &Shown) -> Vec<Share> {
     let mut shares = Vec::new();
-    if let Some(whole) = whole_share(model, layout, s) {
-        shares.push(Share { of: share_of(OVER_WHOLE), name: None, figure: facts::share_text(whole) });
-    }
     let level = &layout.level;
     let parent = parent_of(layout, &s.piece);
-    if let Some(share) = s.share
-        && level.base.is_some()
-        && over_level(model, layout).as_ref() != OVER_WHOLE
-        && (parent.is_none() || layout.dial.is_some())
-    {
-        let name = if level.other.is_some() { Some(level::OTHER.to_owned()) } else { level.parent.map(|i| level::plain_name(&model.rows, i)) };
-        if let Some(name) = name {
-            shares.push(Share { of: share_of(over_level(model, layout)), name: Some(name), figure: facts::share_text(share) });
+    let over = over_level(model, layout);
+    let adjusted = layout.form == Form::Ring && level.base.is_some()
+        && (level.base != level::amount(&level.whole) || parent.is_some_and(|p| p.own.iter().any(|child| child.value.is_below_zero())));
+    if adjusted && let Some(share) = s.share {
+        shares.push(Share { of: share_of(over), name: Some("Ring".to_owned()), figure: facts::share_text(share) });
+    } else {
+        if let Some(whole) = whole_share(model, layout, s) {
+            shares.push(Share { of: share_of(OVER_WHOLE), name: None, figure: facts::share_text(whole) });
+        }
+        if let Some(share) = s.share
+            && level.base.is_some()
+            && over.as_ref() != OVER_WHOLE
+            && (parent.is_none() || layout.dial.is_some())
+        {
+            let name = if level.other.is_some() { Some(level::OTHER.to_owned()) } else { level.parent.map(|i| level::plain_name(&model.rows, i)) };
+            if let Some(name) = name {
+                shares.push(Share { of: share_of(over), name: Some(name), figure: facts::share_text(share) });
+            }
         }
     }
     if let Some(parent) = parent && let Some(within) = s.within {

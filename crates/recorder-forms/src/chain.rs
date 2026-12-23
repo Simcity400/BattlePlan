@@ -105,6 +105,7 @@ struct Hour<'t> {
     table: &'t mut StateTable,
     written: HashSet<Key, FastHash>,
     doomed: Vec<Key>,
+    word_buf: Vec<u8>,
 }
 
 impl Hour<'_> {
@@ -114,12 +115,15 @@ impl Hour<'_> {
             self.written.insert(key);
         }
         let ordinal = self.table.born(key);
-        match cells::split(cell) {
+        match cells::split_into(cell, &mut self.word_buf) {
             Some((number, status)) => {
                 self.table.set(ordinal, total_number(0), FileCell::number(number));
-                self.table.set(ordinal, total_status(0), FileCell::bytes(&status));
+                self.table.set(ordinal, total_status(0), FileCell::bytes(status));
             }
-            None => self.table.set(ordinal, total_status(0), FileCell::bytes(&cells::word(cell))),
+            None => {
+                cells::word_into(cell, &mut self.word_buf);
+                self.table.set(ordinal, total_status(0), FileCell::bytes(&self.word_buf));
+            }
         }
     }
 
@@ -153,8 +157,8 @@ impl Hour<'_> {
         self.doomed.extend(columns.iter().flatten().chain(&key).map(|&column| cell_key(id, column)));
     }
 
-    fn settle(self) {
-        for key in self.doomed {
+    fn settle(self, written_out: &mut HashSet<Key, FastHash>, doomed_out: &mut Vec<Key>, word_out: &mut Vec<u8>) {
+        for &key in &self.doomed {
             if self.written.contains(&key) {
                 continue;
             }
@@ -162,6 +166,12 @@ impl Hour<'_> {
                 self.table.died(ordinal);
             }
         }
+        *written_out = self.written;
+        written_out.clear();
+        *doomed_out = self.doomed;
+        doomed_out.clear();
+        *word_out = self.word_buf;
+        word_out.clear();
     }
 }
 
@@ -244,6 +254,8 @@ pub(crate) struct ChainWriter {
     delta: Changed,
     pack_buf: Vec<u8>,
     cell_buf: Vec<Cell>,
+    written_buf: HashSet<Key, FastHash>,
+    doomed_buf: Vec<Key>,
 }
 
 pub(crate) type Labels<'f> = dyn Fn() -> Vec<(Arc<str>, NameKey)> + 'f;
@@ -256,7 +268,7 @@ pub(crate) struct Keys<'k> {
 impl ChainWriter {
     pub(crate) fn new(cells: u32, attrs: u32, totals: bool, descriptor: &'static Descriptor, decl: &'static Decl) -> ChainWriter {
         let key = crate::named::naming_of(decl.name).and_then(crate::named::Naming::key).map(column_id);
-        ChainWriter { cells, attrs, totals, descriptor, decl, columns: Vec::new(), key, row_ranks: Vec::new(), row_ids: Vec::new(), fault: None, delta: Changed::default(), pack_buf: Vec::new(), cell_buf: Vec::new() }
+        ChainWriter { cells, attrs, totals, descriptor, decl, columns: Vec::new(), key, row_ranks: Vec::new(), row_ids: Vec::new(), fault: None, delta: Changed::default(), pack_buf: Vec::new(), cell_buf: Vec::new(), written_buf: HashSet::with_hasher(FastHash), doomed_buf: Vec::new() }
     }
 
     fn cached_row_id(&self, state: &ShownView<'_>, at: usize) -> Option<Key> {
@@ -367,9 +379,11 @@ impl ChainWriter {
                 if !self.totals {
                     self.rekey_packed(tables, &state, keys.as_ref());
                 } else {
-                    let mut hour = Hour { table: tables.state(self.cells), written: HashSet::with_hasher(FastHash), doomed: Vec::new() };
+                    self.written_buf.clear();
+                    self.doomed_buf.clear();
+                    let mut hour = Hour { table: tables.state(self.cells), written: std::mem::take(&mut self.written_buf), doomed: std::mem::take(&mut self.doomed_buf), word_buf: std::mem::take(&mut self.pack_buf) };
                     self.rekey(&mut hour, &state, keys.as_ref(), &[]);
-                    hour.settle();
+                    hour.settle(&mut self.written_buf, &mut self.doomed_buf, &mut self.pack_buf);
                 }
             }
             return Ok(());
@@ -381,8 +395,33 @@ impl ChainWriter {
     fn rekey_packed(&mut self, tables: &mut FormTables<'_>, state: &ShownView<'_>, keys: Option<&Keys<'_>>) {
         let (Some(_), Some(keys)) = (self.key, keys) else { return };
         let table = tables.state(self.cells);
-        let any_hit = keys.changed.iter().any(|rk| table.ordinal(row_id(rk.as_str())).is_some_and(|o| table.is_alive(o)));
-        if !any_hit {
+        let mut live_ids: HashSet<Key, FastHash> = HashSet::with_hasher(FastHash);
+        for rk in keys.changed {
+            let id = row_id(rk.as_str());
+            if table.ordinal(id).is_some_and(|o| table.is_alive(o)) {
+                live_ids.insert(id);
+            }
+        }
+        if live_ids.is_empty() {
+            return;
+        }
+        if self.row_ids.len() == state.len() {
+            let mut matched = Vec::with_capacity(live_ids.len());
+            for (at, &id) in self.row_ids.iter().enumerate() {
+                if live_ids.contains(&id) {
+                    matched.push((at, id));
+                }
+            }
+            for (at, id) in matched {
+                if let Some(rkey) = state.row_key_str(at) {
+                    let name_key = keys.keyed.get_bytes_str(&rkey);
+                    state.with_cells(at, &mut self.cell_buf, |cells| {
+                        pack_row_with(&mut self.pack_buf, &rkey, name_key.as_deref(), &self.columns, cells);
+                    });
+                    let ordinal = table.born(id);
+                    table.set(ordinal, PACKED_ROW, FileCell::bytes(&self.pack_buf));
+                }
+            }
             return;
         }
         let mut changed: HashSet<&str, FastHash> = HashSet::with_capacity_and_hasher(keys.changed.len(), FastHash);
@@ -577,18 +616,47 @@ impl ChainWriter {
         }
         if let (Some(_), Some(keys)) = (self.key, keys)
             && !keys.changed.is_empty()
-            && keys.changed.iter().any(|rk| {
-                let id = row_id(rk.as_str());
-                inserted_set.contains(&id) || table.ordinal(id).is_some_and(|o| table.is_alive(o))
-            })
         {
-            let mut changed: HashSet<&str, FastHash> = HashSet::with_capacity_and_hasher(keys.changed.len(), FastHash);
-            changed.extend(keys.changed.iter().map(RowKey::as_str));
-            state.for_each_row(|at, rkey, _| {
-                if at < self.row_ranks.len() && changed.contains(rkey) {
-                    dirty.push(at);
+            let mut extra_ids: HashSet<Key, FastHash> = HashSet::with_hasher(FastHash);
+            let mut cell_dirty_ids: Option<HashSet<Key, FastHash>> = None;
+            for rk in keys.changed {
+                let id = row_id(rk.as_str());
+                if inserted_set.contains(&id) {
+                    continue;
                 }
-            });
+                if !table.ordinal(id).is_some_and(|o| table.is_alive(o)) {
+                    continue;
+                }
+                let already = cell_dirty_ids.get_or_insert_with(|| {
+                    let mut set = HashSet::with_capacity_and_hasher(dirty.len(), FastHash);
+                    for &at in &dirty {
+                        if let Some(existing_id) = self.row_ids.get(at).copied().filter(|&x| x != 0) {
+                            set.insert(existing_id);
+                        } else if let Some(rkey) = state.row_key_str(at) {
+                            set.insert(row_id(&rkey));
+                        }
+                    }
+                    set
+                });
+                if !already.contains(&id) {
+                    extra_ids.insert(id);
+                }
+            }
+            if !extra_ids.is_empty() {
+                if self.row_ids.len() == self.row_ranks.len() {
+                    for (at, &id) in self.row_ids.iter().enumerate() {
+                        if extra_ids.contains(&id) {
+                            dirty.push(at);
+                        }
+                    }
+                } else {
+                    state.for_each_row(|at, rkey, _| {
+                        if at < self.row_ranks.len() && extra_ids.contains(&row_id(rkey)) {
+                            dirty.push(at);
+                        }
+                    });
+                }
+            }
         }
         dirty.sort_unstable();
         dirty.dedup();
@@ -630,12 +698,14 @@ impl ChainWriter {
             |id| table.ordinal(cell_key(id, ROW)).is_some_and(|o| table.is_alive(o)),
             |id| removed_ids.push(id),
         )?;
-        let mut hour = Hour { table, written: HashSet::with_hasher(FastHash), doomed: Vec::new() };
+        self.written_buf.clear();
+        self.doomed_buf.clear();
+        let mut hour = Hour { table, written: std::mem::take(&mut self.written_buf), doomed: std::mem::take(&mut self.doomed_buf), word_buf: std::mem::take(&mut self.pack_buf) };
         for &id in &removed_ids {
             hour.kill_row(id, &self.columns, self.key);
         }
         let Some((relabel, _)) = updated else {
-            hour.settle();
+            hour.settle(&mut self.written_buf, &mut self.doomed_buf, &mut self.pack_buf);
             return Ok(());
         };
         if self.row_ranks.len() != state.len() {
@@ -690,7 +760,7 @@ impl ChainWriter {
             }
         }
         self.rekey(&mut hour, state, keys, &delta.inserted);
-        hour.settle();
+        hour.settle(&mut self.written_buf, &mut self.doomed_buf, &mut self.pack_buf);
         Ok(())
     }
 
@@ -774,7 +844,9 @@ impl ChainWriter {
             }
             return Ok(());
         }
-        let mut hour = Hour { table: tables.state(self.cells), written: HashSet::with_hasher(FastHash), doomed: Vec::new() };
+        self.written_buf.clear();
+        self.doomed_buf.clear();
+        let mut hour = Hour { table: tables.state(self.cells), written: std::mem::take(&mut self.written_buf), doomed: std::mem::take(&mut self.doomed_buf), word_buf: std::mem::take(&mut self.pack_buf) };
         let existing = hour.table.keys() as u32;
         for ordinal in 0..existing {
             if hour.table.is_alive(ordinal)
@@ -817,7 +889,7 @@ impl ChainWriter {
                 }
             });
         }
-        hour.settle();
+        hour.settle(&mut self.written_buf, &mut self.doomed_buf, &mut self.pack_buf);
         Ok(())
     }
 
