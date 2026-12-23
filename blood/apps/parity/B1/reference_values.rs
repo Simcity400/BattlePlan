@@ -73,7 +73,7 @@ pub fn time(r: &mut Draws, o: &mut String) {
                 5 => { clock.pause(); Ok(()) }
                 6 | 7 => { clock.play(); Ok(()) }
                 8 => clock.set_speed(position / 1e6),
-                _ => { clock.advance(r.below(100_000) as f64 / 997.0); Ok(()) }
+                _ => { clock.advance(if r.one_in(6) { [0.0, -1.0, f64::NAN, f64::INFINITY, 1e308][r.below(5) as usize] } else { r.below(100_000) as f64 / 997.0 }); Ok(()) }
             };
             l!(o, "step", step, answer.map_err(|refused| refused.0), show(clock.sample()), clock.extent().map(|extent| (extent.first, extent.last)));
         }

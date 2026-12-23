@@ -12,7 +12,7 @@
 [[case]]
 kind = "vectors"
 part = "time"
-what = "every hour of 1936 to 1950 as text and back, spans, playback clocks, weather periods; 188,122 lines"
+what = "every hour of 1936 to 1950 as text and back, spans, playback clocks, weather periods; 187,522 lines"
 
 [[case]]
 kind = "vectors"

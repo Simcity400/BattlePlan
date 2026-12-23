@@ -57,6 +57,7 @@ priv fn position(mut r: Draws, extent: game.time.Extent) -> f64 {
 priv const SPEEDS: [f64; 11] = [1.0, 0.0, -1.0, 24.0, 1e-7, std.f64.NAN, std.f64.INFINITY, 7.5, 1e300, 168.0, 0.3333333333333333]
 priv fn ends(extent: Option<game.time.Extent>) -> Option<(i32, i32)> { if extent is .Some(own) { .Some((own.first, own.last)) } else { .None } }
 
+priv const ODD_TIMES: [f64; 5] = [0.0, -1.0, std.f64.NAN, std.f64.INFINITY, 1e308]
 priv fn clocks(mut r: Draws, mut o: str) {
     for _ in 0..600 {
         let speed = SPEEDS[r.below(11)]
@@ -86,7 +87,7 @@ priv fn clocks(mut r: Draws, mut o: str) {
                 5 => clock.pause()
                 6 | 7 => clock.play()
                 8 => answer = try clock.set_speed(place / 1e6)
-                _ => clock.advance(r.below(100_000).to_f64() / 997.0)
+                _ => clock.advance(if r.one_in(6) { ODD_TIMES[r.below(5)] } else { r.below(100_000).to_f64() / 997.0 })
             }
             let sample: Option<((u64, f64, bool), (f64, u64, i32))> = if clock.sample() is .Some(s) { .Some(((s.branch, s.position, s.playing), (s.hours_per_second, s.generation, s.hour()))) } else { .None }
             o.push("step $step ${p(answer)} ${p(sample)} ${p(ends(clock.extent()))}\n")
