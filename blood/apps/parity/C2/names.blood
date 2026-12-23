@@ -1,0 +1,231 @@
+/// Our answers for `names.rs`: what a mounted stack defines and names.
+namespace parity_c2
+
+fn asked_lines(path: str) -> Vec<str> needs { std.sys.Fs } fails { content.Failure } { lines(path) catch { std.sys.IoError { .. } | std.Malformed { .. } => fail content.Failure.not_found("cannot read $path") } }
+fn asked_blocks(path: str) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { content.Failure } { blocks(path) catch { std.sys.IoError { .. } => fail content.Failure.not_found("cannot read $path") } }
+
+fn t(bytes: [u8]) -> str { one_line(std.text.from_utf8_lossy(bytes)) }
+fn all<T>(list: [T], show: (T) -> str) -> str {
+    let parts: Vec<str> = []
+    for one in list { parts.push(show(one)) }
+    std.text.join(parts, ",")
+}
+fn ts(list: [Vec<u8>]) -> str { all(list, { one => t(one) }) }
+fn ss(list: [str]) -> str { all(list, { one => one_line(one) }) }
+fn amount(value: Result<i64, str>) -> str { match value { .Ok(value) => "$value", .Err(why) => "!${one_line(why)}" } }
+fn some_amount(value: Option<Result<i64, str>>) -> str { if value is .Some(value) { amount(value) } else { "-" } }
+fn some_t(value: Option<Vec<u8>>) -> str { if value is .Some(value) { t(value) } else { "-" } }
+fn some_line(value: Option<str>) -> str { if value is .Some(value) { one_line(value) } else { "-" } }
+fn some_int(value: Option<i64>) -> str { if value is .Some(value) { "$value" } else { "-" } }
+fn some_i32(value: Option<i32>) -> str { if value is .Some(value) { "$value" } else { "-" } }
+fn some_u32(value: Option<u32>) -> str { if value is .Some(value) { "$value" } else { "-" } }
+fn some_u64(value: Option<u64>) -> str { if value is .Some(value) { "$value" } else { "-" } }
+fn some_items(value: Option<Vec<content.parser.Item>>) -> str { if value is .Some(items) { show_items(items) } else { "-" } }
+fn items_or(value: Result<Vec<content.parser.Item>, str>) -> str { match value { .Ok(items) => show_items(items), .Err(why) => "!${one_line(why)}" } }
+fn some_gap(gap: Option<view content.parser.Gap>) -> str { if gap is .Some(gap) { gap.text() } else { "-" } }
+fn pool(pool: [(Vec<u8>, Result<i64, str>)]) -> str { all(pool, { one => "${t(one.0)}=${amount(one.1)}" }) }
+fn terms(terms: [content.names.equipment.design.StatValue]) -> str { all(terms, { term => "${term.index}:${term.value}" }) }
+fn unread(terms: [(u64, str)]) -> str { all(terms, { one => "${one.0}:${one_line(one.1)}" }) }
+fn show_group(group: content.names.equipment.design.StatGroup) -> str { "+${terms(group.add)} ~${terms(group.average)} *${terms(group.multiply)} ?${unread(group.unread)}" }
+fn refused(why: str) -> str { "!${one_line(why)}" }
+
+fn float(value: f64) -> str {
+    let out = ""
+    game.text.push_debug(mut out, value)
+    out
+}
+fn floats(values: [f64]) -> str { all(values, { value => float(value) }) }
+fn defines(mut out: std.bytes.Bytes, own: content.defines_values.Defines, work: str) needs { std.sys.Fs } fails { content.Failure } {
+    for line in asked_lines("$work/defines.list")? {
+        let p = cut(line, 2)
+        let (section, name) = (p[0].clone(), p[1].clone())
+        let number = match (try own.number(section, name)) { .Ok(v) => float(v), .Err(failure) => refused(failure.why) }
+        let whole = match (try own.int32(section, name)) { .Ok(v) => "$v", .Err(failure) => refused(failure.why) }
+        let flag = match (try own.boolean(section, name)) { .Ok(v) => yes(v), .Err(failure) => refused(failure.why) }
+        let text = match (try own.text(section, name)) { .Ok(v) => one_line(v), .Err(failure) => refused(failure.why) }
+        let numbers = match (try own.numbers(section, name)) { .Ok(v) => floats(v), .Err(failure) => refused(failure.why) }
+        let number_lists = match (try own.number_lists(section, name)) { .Ok(v) => all(v, { v => "[${floats(v)}]" }), .Err(failure) => refused(failure.why) }
+        let strings = match (try own.strings(section, name)) { .Ok(v) => ss(v), .Err(failure) => refused(failure.why) }
+        let fixed = match (try own.fixed5(section, name)) { .Ok(v) => "$v", .Err(failure) => refused(failure.why) }
+        let fixed_list = match (try own.fixed5_array(section, name)) { .Ok(v) => all(v, { v => "$v" }), .Err(failure) => refused(failure.why) }
+        out.push_str("define $line | $number | $whole | $flag | $text | $numbers | $number_lists | $strings | $fixed | $fixed_list\n")
+    }
+}
+
+fn show_flag(known: Option<bool>) -> str { if known is .Some(known) { "Some(${yes(known)})" } else { "None" } }
+fn names_text(mut out: std.bytes.Bytes, names: content.script.key_names.KeyNames) {
+    let set = [
+        ("scripted", names.scripted.to_vec_cloned()), ("scripted-effect", names.scripted_effects.to_vec_cloned()), ("building", names.counts.buildings.to_vec_cloned()), ("ideology", names.counts.ideologies.to_vec_cloned()), ("ideology-type", names.counts.ideology_types.to_vec_cloned()),
+        ("resource", names.counts.resources.to_vec_cloned()), ("country", names.countries.to_vec_cloned()), ("alias", names.aliases.to_vec_cloned()), ("character", names.characters.to_vec_cloned()), ("terrain", names.effects.terrains.to_vec_cloned()), ("equipment", names.effects.equipment.to_vec_cloned()),
+        ("upgrade", names.effects.equipment_upgrades.to_vec_cloned()), ("modifier", names.effects.modifiers.to_vec_cloned()), ("early-modifier", names.effects.early_modifiers.to_vec_cloned())
+    ]
+    for one in set { for name in one.1 { out.push_str("${one.0} ${hex(name)}\n") } }
+    names.counts.provincial.for_each { name, known => out.push_str("provincial ${hex(name)} ${show_flag(known)}\n") }
+    names.province_buildings.for_each { name, known => out.push_str("province-building ${hex(name)} ${show_flag(known)}\n") }
+    let gaps = [("ideologies", names.counts.ideologies_gap.clone()), ("resources", names.counts.resources_gap.clone()), ("terrains", names.effects.terrains_gap.clone()), ("equipment", names.effects.equipment_gap.clone()), ("upgrades", names.effects.equipment_upgrades_gap.clone()), ("modifiers", names.effects.modifiers_gap.clone()), ("early-modifiers", names.effects.early_modifiers_gap.clone())]
+    for one in gaps { if one.1 is .Some(gap) { out.push_str("gap ${one.0} ${one_line(gap)}\n") } }
+    if names.template_columns is .Some(columns) { out.push_str(match columns { .Ok(c) => "columns ${c[0]} ${c[1]} ${c[2]}\n", .Err(why) => "columns !$why\n" }) }
+}
+
+fn show_building(b: content.names.buildings.BuildingType) -> str {
+    let flags = std.text.join([bit(b.always_shown), bit(b.drawn_at_distance), bit(b.disable_grow_animation), bit(b.need_detection), bit(b.anti_air), bit(b.infrastructure), bit(b.shares_slots), bit(b.supply_node), bit(b.is_port), bit(b.naval_headquarter), bit(b.only_costal), bit(b.has_destroyed_mesh), bit(b.air_base), bit(b.gun_emplacement), bit(b.radar), bit(b.only_display_if_exists)], "")
+    let numbers = "${b.show_on_map_meshes} ${b.air_defence} ${b.land_fort} ${b.naval_fort} ${b.icon_frame} ${b.state_max} ${b.rocket_launch_capacity}"
+    let texts = "${some_t(b.group_by)} ${some_line(b.tooltip_refused)} ${some_line(b.spawn_point)} ${some_line(b.raid_refused)}"
+    let lists = "${ss(b.specializations)} | ${ts(b.exclusive_with)} | ${ss(b.specialization)} | ${ss(b.tags)} | ${all(b.local_resources, { one => "${one.0}=${one.1}" })} | ${b.special_icon}"
+    let names = "${b.slot_name()} ${yes(b.provincial())} ${b.destroyed_entity_name()} ${ss(b.entity_names())}"
+    "${b.name} $flags $numbers ${some_i32(b.show_on_map)} ${some_u32(b.province_max)} ${b.detecting_intel_type} | $texts | $lists | ${show_items(b.dlc_allowed)} | ${show_items(b.state_modifiers)} | $names"
+}
+fn flags_of(f: content.names.buildings.FactoryFlags) -> str { "${f.military_production} ${f.naval_production} ${f.general_production} ${f.rocket_production}" }
+fn kinds(list: [content.names.buildings.BuildingType]) -> str { all(list, { c => c.name.clone() }) }
+fn show_buildings(mut out: std.bytes.Bytes, title: str, b: content.names.buildings.Buildings, own: content.defines_values.Defines) {
+    b.types.for_each { name, kind =>
+        let most = match (try kind.base_maximum(own)) { .Ok(v) => "$v", .Err(failure) => refused(failure.why) }
+        out.push_str("$title $name | ${show_building(kind)} | $most | ${all([-1i32, 0, 1, 3, 7, 15, 99], { level => "${kind.variant_for_level(level, 15)}" })}\n")
+        let slot = if b.slot(name) is .Some(slot) { match slot { .Bucket(s) => "bucket ${s.name}", .Ambiguous(s) => "ambiguous ${s.name}" } } else { "-" }
+        let token = match (try b.by_token(std.text.ascii_upper_str(name))) { .Ok(found) => if found is .Some(found) { found.name.clone() } else { "-" }, .Err(failure) => refused(failure.why) }
+        out.push_str("$title slot $name | $slot | ${kinds(b.slot_candidates(name))} | $token\n")
+    }
+    b.spawn_points.for_each { name, s =>
+        let slot = if b.slot(name) is .Some(slot) { yes(slot is .Bucket(_)) } else { "-" }
+        out.push_str("$title spawn $name | ${s.name} ${s.max} ${s.meshes} ${yes(s.provincial)} ${yes(s.is_port)} | ${kinds(b.slot_candidates(name))} | $slot\n")
+    }
+    b.repeated_types.for_each { name, repeats => for repeat in repeats.view_of() { out.push_str("$title repeat $name | ${show_building(repeat)}\n") } }
+    let buckets: Vec<str> = []
+    b.buckets.for_each { name, bucket => buckets.push("$name=$bucket") }
+    let flags: Vec<str> = []
+    b.factory_flags.for_each { name, f => flags.push("$name=${flags_of(f)} ${yes(f.military())}${yes(f.naval())}${yes(f.civilian())}${yes(f.rocket())}") }
+    let infrastructure = match (try b.infrastructure()) { .Ok(found) => if found is .Some(found) { found.name.clone() } else { "-" }, .Err(why) => refused(why.why) }
+    out.push_str("$title rest | ${ss(b.declaration_order)} | ${std.text.join(b.ambiguous_slots.to_vec_cloned(), ",")} | ${std.text.join(buckets, ",")} | ${std.text.join(flags, ",")} | ${std.text.join(b.ambiguous_factory_types.to_vec_cloned(), ",")} | $infrastructure\n")
+}
+
+fn notes(mut out: std.bytes.Bytes, title: str, notes: [content.parser.Diagnostic]) { for note in notes { out.push_str("$title note | ${kind_name(note.kind)} ${one_line(note.text)}\n") } }
+fn ideology_name(found: Result<Option<view content.names.ideologies.Ideology>, content.parser.Gap>) -> str { match found { .Ok(one) => if one is .Some(one) { one.token.clone() } else { "-" }, .Err(gap) => refused(gap.text()) } }
+fn nth_resource(resources: content.names.resources.Resources, token: str, nth: u32) -> str { match (try resources.declaration(token, nth)) { .Ok(found) => if found is .Some(found) { some_u32(found.icon_frame) } else { "-" }, .Err(gap) => refused(gap.text()) } }
+fn small_names(mut out: std.bytes.Bytes, layers: content.layers.Layers, own: content.defines_values.Defines, names: content.script.key_names.KeyNames) needs { content.Reading } fails { content.Failure } {
+    let (ideologies, warnings) = content.names.ideologies.read(layers)?
+    notes(mut out, "ideology", warnings)
+    let (groups, gap) = ideologies.groups()
+    out.push_str("ideologies ${groups.len()} | ${some_gap(gap)}\n")
+    for one in groups {
+        let color = match one.color { .Ok(c) => "${c[0].to_bits()},${c[1].to_bits()},${c[2].to_bits()},${c[3].to_bits()}", .Err(why) => refused(why) }
+        let frame = match (try ideologies.frame(one.token)) { .Ok(frame) => some_u32(frame), .Err(why) => refused(why.why) }
+        out.push_str("ideology ${one.token} | $color | ${ss(one.types)} | $frame | ${ideology_name(try ideologies.get(std.text.ascii_upper_str(one.token)))}\n")
+        for kind in one.types { out.push_str("ideology type $kind | ${ideology_name(try ideologies.group_of(kind))}\n") }
+    }
+    let (resources, warnings) = content.names.resources.read(layers)?
+    notes(mut out, "resource", warnings)
+    out.push_str("resources ${resources.numbered().len()} | ${some_gap(resources.gap())}\n")
+    for one in resources.declarations {
+        out.push_str("resource ${one.token} | ${some_u32(one.icon_frame)} | ${nth_resource(resources, one.token, 0)},${nth_resource(resources, one.token, 1)},${nth_resource(resources, one.token, 2)}\n")
+    }
+    let (modifiers, warnings) = content.names.modifier_definitions.read(layers)?
+    notes(mut out, "modifier", warnings)
+    for one in modifiers.iter() {
+        let same = modifiers.get(std.text.ascii_upper_str(one.token)) is .Some(two) && two == one
+        out.push_str("modifier ${one.token} | ${one.flags} ${one.precision} ${one.postfix} ${maybe(one.postfix_key())} ${yes(same)}\n")
+    }
+    match (try content.names.country_tags.country_tag_index(layers)) {
+        .Ok(index) => {
+            index.files.for_each { tag, file => out.push_str("tag $tag | ${one_line(file)}\n") }
+            out.push_str("tags | ${some_line(index.warning())}\n")
+        }
+        .Err(failure) => out.push_str("tags | !${failure.why}\n")
+    }
+    match (try content.names.country_tags.read_definitions(layers)) {
+        .Ok(tags) => tags.for_each { tag, own => out.push_str("tag definition $tag | ${one_line(own.file)} ${yes(own.dynamic)}\n") }
+        .Err(failure) => out.push_str("tag definitions | !${failure.why}\n")
+    }
+    let aliases = content.names.tag_aliases.read(layers, names)?
+    aliases.entries.for_each { key, entry =>
+        let one: view content.names.tag_aliases.TagAlias = entry.1
+        let variable = if one.variable is .Some(variable) { "${match variable.0 { .Variable => "Variable", .EventTarget => "EventTarget", .GlobalEventTarget => "GlobalEventTarget" }} ${t(variable.1)}" } else { "-" }
+        let head = "${some_t(one.original_tag)} ${one.original_tag_assignments} | ${ts(one.targets)} | $variable | ${some_t(one.fallback)} | ${show_items(one.limit)} | ${some_items(one.score)}"
+        out.push_str("alias ${t(key)} ${entry.0} | $head | ${ss(one.unported)} | ${yes(one.targets_read)} ${some_line(one.refused)} ${yes(one.checks_all())} ${yes(one.scored() is .Some(_))}\n")
+    }
+    out.push_str("aliases | ${ss(aliases.unknown)} | ${yes(aliases.get("xyz") is .Some(_))}\n")
+    let factories = match (try content.names.buildings.read_factory_flags(layers)) { .Ok(flags) => if flags is .Some(flags) { all(flags, { one => "${one.0}=${flags_of(one.1)}" }) } else { "-" }, .Err(failure) => refused(failure.why) }
+    out.push_str("factories | $factories\n")
+    match (try content.names.unit_leader.division_experience.DivisionExperience.read(own)) {
+        .Ok(levels) => for value in [std.i64.MIN, std.i64.MIN + 1, -1, 0, 1, 9_999, 10_000, 25_000, 29_999, 30_000, 74_999, 75_000, 89_000, 90_000, 99_999, 100_000, 100_001, 1i64 << 60, std.i64.MAX] {
+            let progress = levels.progress(value)
+            out.push_str("experience $value | ${progress.level} ${progress.next_level_fraction} ${progress.combat_bonus}\n")
+        }
+        .Err(failure) => out.push_str("experience | !${failure.why}\n")
+    }
+}
+
+fn show_template(one: content.script.scripted_trigger_grammar.Template) -> str { "${t(one.name)} ${items_or(one.body)}" }
+fn scripted(mut out: std.bytes.Bytes, layers: content.layers.Layers, names: content.script.key_names.KeyNames) needs { content.Reading } fails { content.Failure } {
+    content.names.scripted_effects.read(layers, names)?.bodies.for_each { name, body => out.push_str("effect ${t(name)} | ${items_or(body)}\n") }
+    let found = content.names.scripted_triggers.read(layers, names)?
+    let asked: Vec<Vec<u8>> = []
+    found.templates.for_each { key, one =>
+        asked.push(key.clone())
+        out.push_str("trigger ${t(key)} | ${show_template(one)}\n")
+    }
+    out.push_str("triggers | ${short(std.text.join(found.logged, "; "))}\n")
+    let described = content.names.scripted_triggers.read_descriptions(layers, names)?
+    described.templates.for_each { key, one => out.push_str("described ${t(key)} | ${show_template(one)}\n") }
+    out.push_str("described | ${short(std.text.join(described.logged, "; "))}\n")
+    asked.reverse()
+    asked.push(std.bytes.of_str("no_such_trigger"))
+    let lazy = content.names.scripted_triggers.LazyScriptedTriggers.load(layers)?
+    for name in asked {
+        let answer = match (try lazy.lookup(layers, names, std.text.ascii_upper_str(std.text.from_utf8_lossy(name)))) { .Ok(one) => if one is .Some(one) { show_template(one) } else { "-" }, .Err(failure) => refused(failure.why) }
+        out.push_str("lookup ${t(name)} | $answer\n")
+    }
+    lazy.close()
+}
+
+fn lists_of(own: [Vec<content.parser.Item>]) -> str { short(all(own, { items => show_items(items) })) }
+fn show_event(one: content.events.Event) -> str {
+    let turn = one.id.len()
+    let title = try one.deterministic_title_key({ items =>
+        turn += 1
+        if turn % 4 == 3 { .Err("nobody knows") } else { .Ok((turn + items.len()) % 2 == 0) }
+    })
+    let description = match (try one.sole_description_key()) { .Ok(key) => if key is .Some(key) { t(key) } else { "-" }, .Err(why) => refused(why.why) }
+    let sole = match (try one.sole_title_key()) { .Ok(key) => if key is .Some(key) { t(key) } else { "-" }, .Err(why) => refused(why.why) }
+    let settled = match title { .Ok(own) => "${some_t(own.key)} ${maybe(own.unsettled)}", .Err(why) => refused(why.why) }
+    let recipients = all(one.original_recipient_only, { own => if own is .Some(own) { yes(own) } else { "-" } })
+    let head = "${t(one.id)} ${one.source} ${t(one.picture)} ${yes(one.hidden)} | ${show_items(one.titles)} | ${show_items(one.descriptions)} | ${lists_of(one.option_triggers)} | $recipients | ${show_items(one.immediate)} | ${lists_of(one.options)}"
+    "$head | ${ts(one.option_names)} ${some_line(one.refused)} | $description $sole $settled"
+}
+fn events(mut out: std.bytes.Bytes, layers: content.layers.Layers, names: content.script.key_names.KeyNames, work: str) needs { content.Reading } fails { content.Failure } {
+    let ids = asked_blocks("$work/events.bin")?
+    let options = asked_blocks("$work/options.bin")?
+    let found = content.events.LazyEvents.new()
+    for id in ids { out.push_str("hidden ${t(id)} | ${match (try found.is_hidden(layers, names, id)) { .Ok(v) => yes(v), .Err(why) => refused(why.why) }}\n") }
+    for id in ids { out.push_str("event ${t(id)} | ${match (try found.get(layers, names, id)) { .Ok(one) => show_event(one), .Err(why) => refused(why.why) }}\n") }
+    for name in options { out.push_str("option ${t(name)} | ${match (try found.options(layers, names, name)) { .Ok(own) => all(own, { one => "${t(one.0.id)} ${one.1}" }), .Err(why) => refused(why.why) }}\n") }
+    found.close()
+    let aces = content.events.on_actions.AceEvents.load(layers, names)?
+    out.push_str("aces | ${ts(aces.ids.to_vec_cloned())} | ${ss(aces.refusals)}\n")
+    for id in ids { if (try std.text.from_utf8_slice(id)) is .Ok(text) && aces.holds(text) { out.push_str("ace $text\n") } }
+}
+
+fn named_stack(mut out: std.bytes.Bytes, move words: content.script.Vocabulary, work: str, game_dir: str, stack: str) needs { content.Reading, lua.Native } fails { content.Failure } {
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: game_dir.clone(), user_dir: "$work/stacks/$stack", cache_dir: "$work/cache", dlc_order: .None })?
+    mount.words = words
+    let done = try told(mut out, mount.layers(), work)
+    let _ = mount.close()
+    match done { .Ok(_) => (), .Err(failure) => fail failure.clone() }
+}
+fn told(mut out: std.bytes.Bytes, layers: content.layers.Layers, work: str) needs { content.Reading, lua.Native } fails { content.Failure } {
+    let own = content.defines.read(layers)?
+    defines(mut out, own, work)?
+    let products = content.names.key_name_products.KeyNameProducts.read(layers, .Ok(own.clone()))?
+    let names: view content.script.key_names.KeyNames = products.names
+    names_text(mut out, names)
+    if names.sub_units is .Some(units) { for line in show_units(units).split("\n") { if !line.is_empty() { out.push_str("unit | ${short(line)}\n") } } }
+    small_names(mut out, layers, own, names)?
+    if products.buildings is .Some(buildings) { show_buildings(mut out, "building", buildings, own) }
+    show_buildings(mut out, "alone", content.names.buildings.read(layers, names)?, own)
+    scripted(mut out, layers, names)?
+    equipment(mut out, layers.words(), products.equipment, own, names)?
+    groups(mut out, layers, products.equipment, work)?
+    commanders(mut out, layers, products.equipment, names)?
+    people(mut out, layers, names)?
+    odd_people(mut out, layers.words(), work, names)?
+    events(mut out, layers, names, work)?
+}

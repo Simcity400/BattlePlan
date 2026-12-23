@@ -1,0 +1,212 @@
+/// Our answers for `names.rs`: equipment, its modules and what goes together.
+namespace parity_c2
+
+fn limit(one: content.names.equipment.validity.ModuleCountLimit) -> str {
+    let key = match one.key { .Category(name) => "category ${t(name)}", .Module(name) => "module ${t(name)}" }
+    "$key ${match one.operator { .Equals => "Equals", .Less => "Less", .Greater => "Greater" }} ${one.count}"
+}
+fn show_design(one: content.names.equipment.design.ModuleDesign) -> str {
+    let conversions = all(one.conversions, { c => "${t(c.module)}/${t(c.category)}/${amount(c.cost_ic)}/${pool(c.resources)}" })
+    let missions = all(one.mission_terms, { own => "[${ts(own.0)}] ${show_group(own.1)}" })
+    let head = "${t(one.category)} ${t(one.parent)} ${t(one.gui_category)} ${t(one.gfx)} | ${some_amount(one.xp_cost)} ${some_amount(one.dismantle_cost_ic)} ${some_amount(one.manpower)} | ${pool(one.build_resources)} | ${pool(one.dismantle_resources)} | $conversions"
+    let types = "${one.allow_types} ${one.forbid_types} ${one.forbid_exact_types} ${all(one.forbid_exact_for_category, { own => "${t(own.0)}=${own.1}" })}"
+    "$head | $types | ${all(one.allowed_module_categories, { own => "${t(own.0)}=${t(own.1)}" })} | ${ts(one.forbidden_categories)} | $missions | ${ts(one.allow_missions)}"
+}
+fn problem(one: content.names.equipment.validity.ModuleProblem) -> str {
+    match one {
+        .RequiredEmpty { slot } => "empty ${t(slot)}"
+        .ForbiddenBy { slot, category, module } => "forbidden ${t(slot)} ${t(category)} ${t(module)}"
+        .NotAllowedInSlot { slot, category } => "not allowed ${t(slot)} ${t(category)}"
+        .MissingDependency { slot, category, providers } => "missing ${t(slot)} ${t(category)} ${all(providers, { own => "${t(own.0)}+${t(own.1)}" })}"
+        .Count { limit: own, actual } => "count ${limit(own)} $actual"
+    }
+}
+fn show_part(one: content.names.equipment.design.StatContribution) -> str { "${one.additive}/${one.average_sum}/${one.average_count}/${one.multiplier}" }
+fn pairs(own: [(Vec<u8>, Vec<u8>)]) -> str { all(own, { one => "${t(one.0)}=${t(one.1)}" }) }
+
+fn show_equipment(database: content.names.equipment.Database, at: u64) -> str {
+    let e: view content.names.equipment.Equipment = database.equipment[at]
+    let flags = std.text.join([bit(e.is_archetype), bit(e.supply_truck), bit(e.carrier_capable), bit(e.is_buildable), bit(e.duplicate)], "")
+    let slots: Vec<str> = []
+    for slot in 0..e.module_slots.len() { slots.push("${t(e.module_slots[slot])}:${yes(e.module_slot_rules[slot].required)}:${ts(e.module_slot_rules[slot].categories)}:${t(e.module_slot_rules[slot].gfx)}") }
+    let head = "$at ${t(e.name)} | $flags ${some_u64(e.archetype)} ${e.parent} ${e.family} ${e.category} ${e.module_category} ${e.allowed_types} ${database.category(e)} ${database.primary_category(e)} | ${some_u64(database.get(e.name))} | ${pairs(e.default_modules)} | ${std.text.join(slots, ";")}"
+    let lists = "${all(e.module_count_limits, { one => limit(one) })} | ${ts(e.upgrades)} | ${ts(e.can_convert_from)}"
+    let names = "${t(e.type_override)} ${t(e.interface_category)} ${t(e.sprite)} ${t(e.model)} ${t(e.variant_name)} ${t(e.derived_variant_name)} | ${e.visual_level} ${e.air_map_icon_frame} ${e.visual_tech_level_addition} ${e.model_priority} ${e.depth}"
+    let factors = "${terms(e.module_add_stats_multiplier)} | ${terms(e.module_multiply_stats_multiplier)} | ${terms(e.scaled_by_reliability)} | ${unread(e.unread_terms)} | ${all(e.unread_multipliers, { one => "${if one.0 == .Add { "Add" } else { "Multiply" }}:${one.1}:${one_line(one.2)}" })}"
+    let name = match (try e.name_str()) { .Ok(name) => name.clone(), .Err(why) => refused(why.why()) }
+    "$head | $lists | $names | ${all(e.stats, { v => "$v" })} | $factors | ${some_amount(e.manpower)} ${some_amount(e.naval_dominance_factor)} | ${pool(e.resources)} | ${ts(e.off_sheet)} | $name"
+}
+
+fn designer(one: Option<content.names.equipment.families.ModularDesigner>) -> str { if one is .Some(one) { match one { .Ship => "ship", .Tank => "tank", .Plane => "plane" } } else { "-" } }
+fn equipment(mut out: std.bytes.Bytes, words: content.script.Vocabulary, database: content.names.equipment.Database, own: content.defines_values.Defines, names: content.script.key_names.KeyNames) fails { content.Failure } {
+    out.push_str("database ${database.equipment.len()} | ${some_line(database.lost)} | ${short(std.text.join(database.misreads, "; "))}\n")
+    for at in 0..database.misreads.len() { out.push_str("misread $at | ${one_line(database.misreads[at])}\n") }
+    let modules = database.all_module_designs()
+    for at in 0..database.equipment.len() {
+        out.push_str("equipment ${show_equipment(database, at)}\n")
+        fits(mut out, words, database, at)
+        composed(mut out, words, database, at)
+    }
+    let rules = content.names.equipment.design.ModuleXpRules.load(own)?
+    for at in 0..modules.len() {
+        let one = modules[at]
+        let name = t(one.name.view_of())
+        let conditions = if database.module_conditions(one.name.view_of()) is .Some(conditions) { "${some_items(conditions.limit)} | ${show_items(conditions.allowed)}" } else { "missing" }
+        let spelling = if database.module(one.name.view_of()) is .Some(spelling) { t(spelling) } else { "missing" }
+        out.push_str("module $name | ${show_design(one.design)} | ${show_group(one.stats)} | $spelling ${some_u64(database.module_category(one.name.view_of()))} | $conditions\n")
+        let other = modules[(at + 1) % modules.len()]
+        let made = if one.design.conversion_from(other.name.view_of(), other.design) is .Some(c) { "${amount(c.cost_ic)} ${pool(c.resources)}" } else { "-" }
+        let costs: Vec<str> = []
+        for ask in [(true, true, true), (true, true, false), (true, false, true), (false, true, true), (false, false, true)] {
+            let to: Option<content.names.equipment.design.Named> = if ask.0 { .Some(content.names.equipment.design.Named { name: one.name.view_of(), design: one.design }) } else { .None }
+            let from: Option<content.names.equipment.design.Named> = if ask.1 { .Some(content.names.equipment.design.Named { name: other.name.view_of(), design: other.design }) } else { .None }
+            costs.push(amount(rules.slot(to, from, ask.2, 7_000)))
+        }
+        out.push_str("refit $name | $made | ${std.text.join(costs, ",")}\n")
+    }
+    let rules = content.names.equipment.design.UpgradeXpRules.load(own)?
+    let finished: Vec<str> = []
+    for one in [(0i64, 0i64, false), (1_234_567, 5_000, true), (-300_000, -200_000, false), (700_000, -99_000, true)] { finished.push("${rules.finish(one.0, one.1, -2_000, 1_000, one.2)} ${content.names.equipment.design.module_save_xp(one.0, 300_000, one.2, 150_000, one.1, 1, 2, one.1)}") }
+    out.push_str("rules | ${all(rules.base, { v => "$v" })} ${all(rules.ramp, { v => "$v" })} ${rules.licensed_factor} | ${std.text.join(finished, ",")}\n")
+    for name in names.effects.equipment_upgrades.to_vec_cloned() {
+        let .Some(one) = database.upgrade_design(name) else { continue }
+        let .Some(stats) = database.upgrade_stats(name) else { continue }
+        let currency = match one.currency { .Land => "land", .Naval => "naval", .Air => "air" }
+        let costs = if one.r#linear is .Some(costs) { "${amount(costs[0])},${amount(costs[1])}" } else { "-" }
+        let most = if one.max_level is .Some(level) { "$level" } else { "-" }
+        let changes: Vec<str> = []
+        for ask in [(0u8, 1u8, false), (1, 5, true), (5, 2, false), (3, 3, true)] { changes.push(amount(rules.change(one, ask.0, ask.1, ask.2))) }
+        let levels = "${all(one.resource_thresholds, { own => "${own.0}:${pool(own.1)}" })} | ${all(one.level_requirements, { own => "${own.0}:${match own.1 { .Ok(names) => ts(names), .Err(why) => refused(why) }}" })}"
+        out.push_str("upgrade ${t(name)} | $currency $costs $most | $levels | ${show_group(stats)} | ${std.text.join(changes, ",")}\n")
+    }
+    for name in ["cas", "AIR_SUPERIORITY", "naval_bomber", "port_strike", "nothing", "strategic_bomber", "training"] { out.push_str("mission $name | ${match (try content.names.equipment.mission_mask(words, name)) { .Ok(v) => "$v", .Err(why) => refused(why.why) }}\n") }
+    let families = content.names.equipment.families.category_families(words) catch { content.Refused { why } => fail content.Failure.content(why) }
+    for bit in 0u32..64 {
+        let modular = if bit < 32 { match (try content.names.equipment.families.modular_categories(words, 1u32 << bit)) { .Ok(v) => "$v", .Err(why) => refused(why.why) } } else { "-" }
+        out.push_str("family $bit | $modular | ${designer(families.modular_designer(1u64 << bit, std.u32.MAX))} ${designer(families.modular_designer(1u64 << bit, 0))} ${yes(families.has_modular_designer(1u64 << bit))}\n")
+    }
+    for name in ["infantry_equipment_1", "INFANTRY_EQUIPMENT_1", "railway_gun_equipment_1", "nothing"] {
+        let asked: Vec<str> = []
+        for known in [Result<bool, str>.Ok(true), Result<bool, str>.Ok(false), Result<bool, str>.Err("unsure")] { asked.push(match (try database.technology_child(name, known)) { .Ok(one) => if one is .Some(one) { t(one.name) } else { "-" }, .Err(why) => refused(why.why) }) }
+        out.push_str("technology $name | ${std.text.join(asked, ",")}\n")
+    }
+}
+
+fn fits(mut out: std.bytes.Bytes, words: content.script.Vocabulary, database: content.names.equipment.Database, at: u64) {
+    let e: view content.names.equipment.Equipment = database.equipment[at]
+    let modules = database.all_module_designs()
+    let name = std.text.from_utf8_lossy(e.name)
+    let rework: Vec<str> = []
+    let asked: Vec<game.values.equipment.ReworkTarget> = [
+        .Archetype
+        .Design { parent: .Some(true), shared_ship_root: .Some(true), domestic: .Some(true) }
+        .Design { parent: .Some(true), shared_ship_root: .None, domestic: .Some(false) }
+        .Design { parent: .None, shared_ship_root: .Some(false), domestic: .None }
+    ]
+    for target in asked { rework.push(match (try database.reworkable(words, name, target)) { .Ok(answer) => if answer is .Some(answer) { yes(answer) } else { "-" }, .Err(why) => refused(why.why) }) }
+    let own = try database.default_modules(e)
+    let line = match (try database.lineage(e)) {
+        .Ok(line) => {
+            let names: Vec<str> = []
+            for one in line { names.push(t(one.name)) }
+            std.text.join(names, ",")
+        }
+        .Err(why) => refused(why.why)
+    }
+    out.push_str("fit $name | ${match own { .Ok(own) => pairs(own), .Err(why) => refused(why.why) }} | $line | ${std.text.join(rework, ",")}\n")
+    let rows: Vec<Vec<(Vec<u8>, Vec<u8>)>> = [match own { .Ok(own) => own.clone(), .Err(_) => [] }, [], [], []]
+    for slot in 0..e.module_slots.len() {
+        for nth in 0u64..2 {
+            let module: Vec<u8> = if modules.is_empty() || (slot + nth) % 5 == 4 { [] } else { modules[(at * 7 + slot * 3 + nth * 11) % modules.len()].name.to_owned() }
+            rows[nth + 1].push((e.module_slots[slot].clone(), module))
+        }
+        let fitting: Vec<Vec<u8>> = []
+        for one in modules { if e.module_slot_rules[slot].categories.contains(one.design.category) { fitting.push(one.name.to_owned()) } }
+        rows[3].push((e.module_slots[slot].clone(), if fitting.is_empty() { [] } else { fitting[(at + slot) % fitting.len()].clone() }))
+    }
+    for nth in 0..rows.len() {
+        if nth > 0 && rows[nth].is_empty() { continue }
+        let assignments: Vec<content.names.equipment.validity.Assignment> = []
+        for row in 0..rows[nth].len() { assignments.push(content.names.equipment.validity.Assignment { slot: rows[nth][row].0.clone(), module: rows[nth][row].1.clone(), active: row % 4 != 3 }) }
+        let roles = ""
+        for bit in 0u32..64 { if (try database.role_permitted(e, assignments, 1u64 << bit)) is .Ok(allowed) { roles.push(if allowed { "1" } else { "0" }) } }
+        if roles.len() != 64 { roles = match (try database.role_permitted(e, assignments, 1)) { .Ok(allowed) => yes(allowed), .Err(why) => refused(why.why) } }
+        let valid = match (try database.validate_modules(e, assignments)) { .Ok(valid) => "${ss(valid.failures)} ${all(valid.problems, { one => problem(one) })}", .Err(why) => refused(why.why) }
+        out.push_str("modules $name $nth | $roles | $valid\n")
+    }
+}
+
+fn composed(mut out: std.bytes.Bytes, words: content.script.Vocabulary, database: content.names.equipment.Database, at: u64) {
+    let e: view content.names.equipment.Equipment = database.equipment[at]
+    let name = t(e.name)
+    let own: Vec<(Vec<u8>, Vec<u8>)> = match (try database.default_modules(e)) { .Ok(own) => own.clone(), .Err(_) => [] }
+    let modules: Vec<content.names.equipment.design.StatGroup> = []
+    let missions: Vec<content.names.equipment.design.MissionTerm> = []
+    for one in own {
+        if database.module_stats(one.1) is .Some(stats) { modules.push(stats.to_owned()) }
+        if database.module_design(one.1) is .Some(design) {
+            for term in design.mission_terms {
+                let mask: u32 = 0
+                for mission in term.0 { if (try content.names.equipment.mission_mask(words, mission)) is .Ok(bits) { mask = mask | bits } }
+                missions.push(content.names.equipment.design.MissionTerm { module: one.1.clone(), category: design.category.clone(), mask, group: term.1.clone() })
+            }
+        }
+    }
+    let upgrades: Vec<(content.names.equipment.design.StatGroup, u8)> = []
+    for level in 0..e.upgrades.len() { if database.upgrade_stats(e.upgrades[level]) is .Some(stats) { upgrades.push((stats.to_owned(), ((level + at) % 6).to_u8())) } }
+    let plane: Option<content.names.equipment.design.ModularPlane> = if at % 3 > 0 { .Some(content.names.equipment.design.ModularPlane { thrust_agility: 50_000, single_naval_armament: at % 2 == 0, missions }) } else { .None }
+    let parts = content.names.equipment.design.DesignParts {
+        equipment: e.to_owned(), stat_count: 78 + at % 3, bonuses: [[(at % 78, 5_000), (3, -2_500)], [(at * 3 % 78, 12_000)]], organisation: [(0x25, 1_000), (5, 2_000)]
+        upgrades, modules, plane: at % 2 == 0, modular_plane: plane, committed: at % 4 < 2
+    }
+    let told = match (try content.names.equipment.design.StatComponents.compose(words, parts)) {
+        .Ok(own) => {
+            let missions = all(own.missions, { one => "${one.mask}:${all(one.stats, { v => "${v.0}=${v.1}" })}" })
+            "${all(own.stats, { v => "$v" })} | $missions | ${all(own.excluded, { one => "${t(one.0)}:${one.1}" })}"
+        }
+        .Err(why) => refused(why.why)
+    }
+    out.push_str("composed $name | $told\n")
+    let lines = ""
+    for index in 0u64..80 {
+        match (try content.names.equipment.design.StatComponents.sources(words, parts, index)) {
+            .Ok(sources) => {
+                let own: Vec<content.names.equipment.design.StatContribution> = []
+                let named: Vec<(str, content.names.equipment.design.StatContribution)> = []
+                for one in sources {
+                    own.push(one.1)
+                    named.push((match one.0 { .Equipment => "equipment", .Bonus(at) => "bonus $at", .DesignTeam => "team", .Upgrade(at) => "upgrade $at", .Module(at) => "module $at", .Reliability => "reliability" }, one.1))
+                }
+                let ranked = content.names.equipment.design.ranked_lines(index, at % 2 == 0, named, [("last", 77)])
+                lines.push("$index ${all(named, { one => "${one.0} ${show_part(one.1)}" })} = ${content.names.equipment.design.finished_stat(index, own)} > ${all(ranked, { one => "${one.0} ${one.1}" })}\n")
+            }
+            .Err(why) => lines.push("$index !${why.why}\n")
+        }
+    }
+    out.push_str("sources $name | ${short(lines)}\n")
+    let raw = content.names.equipment.design.StatComponents.base(e.stats)
+    let applied: Vec<str> = []
+    for ask in [(true, 4u64, 900i64), (false, 78, 0), (false, 78, 1), (true, 90, 1)] { applied.push(match (try raw.applied(words, ask.0, ask.1, ask.2)) { .Ok(_) => "ok", .Err(why) => refused(why.why) }) }
+    for group in parts.modules {
+        let _ = try raw.apply(group, 60_000)
+        let _ = try raw.apply_module(group, e)
+    }
+    let finished = match (try raw.finish_for(e)) { .Ok(own) => sha(all(own, { v => "$v" })), .Err(why) => refused(why.why) }
+    out.push_str("raw $name | ${std.text.join(applied, ",")} | ${sha(all(raw.values, { one => show_part(one) }))} | ${sha(all(raw.finish(), { v => "$v" }))} | $finished\n")
+    out.push_str("unread $name | ${all(parts.modules, { group => all(e.unread_multipliers_for(group), { one => "${one.0}:${one.1}" }) })}\n")
+}
+
+fn groups(mut out: std.bytes.Bytes, layers: content.layers.Layers, database: content.names.equipment.Database, work: str) needs { content.Reading } fails { content.Failure } {
+    let groups = content.names.equipment.groups.Groups.load(layers)?
+    out.push_str("groups | ${ss(groups.misreads)} | ${some_line(groups.lost)}\n")
+    for line in asked_lines("$work/groups.list")? {
+        let name = std.bytes.of_str(line)
+        let members: Vec<Vec<u8>> = match (try groups.expand([name.clone()])) { .Ok(own) => own.clone(), .Err(_) => [] }
+        let found = match (try groups.group(name)) { .Ok(one) => if one is .Some(one) { "${t(one.name)} ${t(one.description)} ${t(one.key())} ${ts(one.members)}" } else { "-" }, .Err(why) => refused(why.why) }
+        let expanded = match (try groups.expand([name.clone(), std.bytes.of_str("extra")])) { .Ok(own) => ts(own), .Err(why) => refused(why.why) }
+        let inclusive = match (try groups.expand_inclusive([name.clone()])) { .Ok(own) => ts(own), .Err(why) => refused(why.why) }
+        let admitted: Vec<str> = []
+        for at in 0..database.equipment.len() { if database.group_admits(layers.words(), members, at) { admitted.push("$at") } }
+        out.push_str("group $line | $found | $expanded | $inclusive | ${std.text.join(admitted, ",")}\n")
+    }
+}
