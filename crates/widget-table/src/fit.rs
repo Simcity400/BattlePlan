@@ -975,6 +975,7 @@ struct Measures<'a, 'b> {
     leads: Memo<(), f32>,
     totals: Memo<(), f32>,
     flagged: Memo<(), bool>,
+    lined: Memo<(), bool>,
     samples: Memo<(), Option<String>>,
     heads: Memo<(), f32>,
     days: Memo<(), std::rc::Rc<Dates>>,
@@ -1022,6 +1023,7 @@ impl<'a, 'b> Measures<'a, 'b> {
             leads: Memo::default(),
             totals: Memo::default(),
             flagged: Memo::default(),
+            lined: Memo::default(),
             samples: Memo::default(),
             heads: Memo::default(),
             days: Memo::default(),
@@ -1136,7 +1138,7 @@ impl<'a, 'b> Measures<'a, 'b> {
 
     fn starved(&self, c: usize, width: f32) -> f32 {
         let st = &self.cx.styles.table;
-        let lined = self.placed.iter().any(|&row| matches!(self.model.rows.cell(row, c), TableCell::Who(who) if who.sub.is_some()));
+        let lined = memo(&self.lined, c, (), || self.placed.iter().any(|&row| matches!(self.model.rows.cell(row, c), TableCell::Who(who) if who.sub.is_some())));
         let widest = self.words(c, Words::Name);
         let room = width - (self.name_width(c) - widest);
         let whole = !lined && widest <= room * st.name_lines_count as f32;

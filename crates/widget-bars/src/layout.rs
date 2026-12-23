@@ -1800,8 +1800,9 @@ fn sample_value_width(t: &Table, col: Option<usize>, rows: &[usize], sample: usi
 
 fn drawn_width(g: &Geo, t: &Table, col: Option<usize>, rows: &[usize], role: TypeRole, cx: &Ctx<'_>) -> f32 {
     let Some(c) = col else { return 0.0 };
-    let (format, style) = (&t.columns()[c].format, cx.ty(role));
-    rows.iter().filter_map(|&i| t.cell(i, c).value()).map(|v| cx.text.width(&g.figure(v, format).drawn, &style)).fold(0.0, f32::max)
+    let format = &t.columns()[c].format;
+    let shown: Vec<String> = rows.iter().filter_map(|&i| t.cell(i, c).value()).map(|v| g.figure(v, format).drawn).collect();
+    cx.text.widest(shown.iter().map(String::as_str), &cx.ty(role))
 }
 
 fn widest_value(t: &Table, col: Option<usize>, rows: &[usize], short: bool, role: TypeRole, cx: &Ctx<'_>) -> f32 {
@@ -1968,8 +1969,12 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
             let labels = cols.name.is_some_and(|c| rows.iter().copied().any(|i| !matches!(t.cell(i, c), Cell::Empty)));
             g.show_readout = w >= st.stacked_readout_min_width && any_readout;
             g.forms = column_forms(t, cols, rows, g.short);
-            let whole_w = drawn_width(&g, t, cols.whole, rows, st.share_total_font, cx);
-            g.readout_w = if g.show_readout { st.stacked_readout.max(readout_width(t, cols, rows, cx).max(whole_w).ceil()) } else { 0.0 };
+            g.readout_w = if g.show_readout {
+                let whole_w = drawn_width(&g, t, cols.whole, rows, st.share_total_font, cx);
+                st.stacked_readout.max(readout_width(t, cols, rows, cx).max(whole_w).ceil())
+            } else {
+                0.0
+            };
             g.readout_x = right - g.readout_w;
             let plot_end = g.readout_x - if g.show_readout { st.name_gap } else { 0.0 };
             if labels {
@@ -2116,7 +2121,9 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
         held_to_reading_width(&mut g, st.track_max_width);
     }
     g.names = FlagSet::all(cx.names && !flags_alone && split_least.map_or(flag_least <= g.name_w, |(left, right)| left <= g.name_w && right <= g.right_name_w));
-    g.forms = column_forms(t, cols, rows, g.short);
+    if !matches!(spec.form, Form::Net | Form::Shares | Form::Stacked) {
+        g.forms = column_forms(t, cols, rows, g.short);
+    }
     g.tips = !reading;
     g
 }
