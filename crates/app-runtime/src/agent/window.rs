@@ -186,8 +186,12 @@ pub fn answer(agents: &mut Agents, mut live: Live<'_>, call: Call) {
     let progress = |value| call.progress(value);
     let mut ctx = super::Ctx { progress: &progress, cancel: &call.cancel, local: Some(&mut operator), started: None };
     let reply = super::execute(&request, &mut ctx);
+    let picture = operator.picture.take();
     agents.memory = operator.into_memory();
-    finish(&call, reply);
+    match picture {
+        Some(picture) => live.shell.in_the_background("an agent's picture", move || finish(&call, picture.packed_into(reply))),
+        None => finish(&call, reply),
+    }
 }
 
 pub fn stopped() -> Failure {

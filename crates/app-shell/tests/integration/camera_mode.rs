@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use app_shell::chrome::{Act, Chrome, FailureDetail, Shown};
 use app_shell::input::{Routed, code, key_released, route};
@@ -637,6 +638,109 @@ fn keys_move_and_toggle_in_the_map_settings_popover_and_esc_hands_focus_back_to_
 }
 
 #[test]
+fn a_hover_card_is_measured_again_only_when_something_in_it_changes() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use app_shell::components::{CardPlace, tooltip};
+    use scene_marks::{ShapedText, TextMeasure};
+    use scene_style::TypeStyle;
+    use widget_core::{TipRow, TipValue, Tooltip};
+
+    struct Counted(&'static scene_text::TextSystem, Arc<AtomicUsize>);
+
+    impl TextMeasure for Counted {
+        fn shape(&self, text: &str, style: &TypeStyle, max_width: Option<f32>) -> ShapedText {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.shape(text, style, max_width)
+        }
+
+        fn width(&self, text: &str, style: &TypeStyle) -> f32 {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            self.0.width(text, style)
+        }
+    }
+
+    app_shell::install();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let restyle = |chrome: &mut Chrome, (mode, scale): (Mode, f32)| {
+        let scale = Scale::new(scale).unwrap();
+        chrome.restyle(&Tokens::resolve(Theme::built_in(mode), scale), &FamilyStyles::at(scale), true);
+    };
+    let window = |look: (Mode, f32)| {
+        let mut chrome = offscreen_chrome();
+        chrome.measure_with(Arc::new(Counted(bundled_text(), Arc::clone(&asked))));
+        restyle(&mut chrome, look);
+        chrome
+    };
+    let within = egui::Rect::from_min_max(egui::pos2(10.0, 10.0), egui::pos2(1190.0, 890.0));
+    let row = egui::Rect::from_min_max(egui::pos2(20.0, 180.0), egui::pos2(220.0, 204.0));
+    let draw = |chrome: &Chrome, tip: &Tooltip, size: egui::Vec2, anchor: egui::Rect, pointer: egui::Pos2| {
+        let screen = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
+        let place = CardPlace { anchor, within, hole: None, label: None };
+        let mut output = chrome.context().run_ui(screen, |ui| tooltip(ui.ctx(), chrome.kit(), egui::Id::new("counted card"), tip, place, Some(pointer)));
+        output.textures_delta.clear();
+        let sheets = app_shell::menu::sheets(chrome.context());
+        assert_eq!(sheets.len(), 1, "one card is drawn");
+        (sheets[0].laid.items.clone(), sheets[0].laid.size, sheets[0].origin)
+    };
+    let settled = |chrome: &Chrome, tip: &Tooltip, size: egui::Vec2, anchor: egui::Rect, pointer: egui::Pos2| {
+        draw(chrome, tip, size, anchor, pointer);
+        draw(chrome, tip, size, anchor, pointer)
+    };
+    let line = |name: String, value: String| TipRow::new(name, TipValue::Figure(value));
+    let marked = scene_marks::Rect::new(20.0, 180.0, 220.0, 204.0);
+    let card = |unit: &str, hour: i32, amount: u32| Tooltip::new(format!("{unit} In The Field"), Some(hour), (0..12).map(|at| line(format!("{unit} Of The Army Number {at}"), format!("{},{amount}00", at + 1))).collect(), marked);
+
+    let mut chrome = window((Mode::Dark, 1.0));
+    let mut size = egui::vec2(1200.0, 900.0);
+    let names = Tooltip::naming_all((0..200).map(|at| line(format!("Hidden Column {at}"), String::new())).collect(), marked);
+    for tip in [names, card("Divisions", 60_759_360, 5)] {
+        settled(&chrome, &tip, size, row, row.center());
+        let before = asked.load(Ordering::Relaxed);
+        for frame in 0..60_u8 {
+            draw(&chrome, &tip, size, row, egui::pos2(24.0 + f32::from(frame) * 3.0, 190.0));
+        }
+        assert_eq!(asked.load(Ordering::Relaxed) - before, 0, "texts measured in 60 frames of a mouse moving along one row, for a card of {} rows", tip.rows.len());
+    }
+
+    let mut look = (Mode::Dark, 1.0);
+    let mut tip = card("Divisions", 60_759_360, 5);
+    let mut shown = settled(&chrome, &tip, size, row, row.center());
+    for what in ["a figure", "the hour", "the language", "the window's width", "the window's height", "the scale", "the theme", "the typeface"] {
+        match what {
+            "a figure" => tip = card("Divisions", 60_759_360, 6),
+            "the hour" => tip = card("Divisions", 60_759_367, 6),
+            "the language" => tip = card("Divisionen", 60_759_367, 6),
+            "the window's width" => size.x = 240.0,
+            "the window's height" => size.y = 200.0,
+            "the scale" => look.1 = 1.5,
+            "the theme" => look.0 = Mode::Light,
+            _ => chrome.refont(&Default::default()),
+        }
+        if matches!(what, "the scale" | "the theme") {
+            restyle(&mut chrome, look);
+        }
+        let before = asked.load(Ordering::Relaxed);
+        let kept = settled(&chrome, &tip, size, row, row.center());
+        assert!(asked.load(Ordering::Relaxed) > before, "{what} changed, and nothing was measured");
+        assert_eq!(kept, settled(&window(look), &tip, size, row, row.center()), "{what} changed, and the card differs from one a new window draws");
+        assert_eq!(shown == kept, matches!(what, "the theme" | "the typeface"), "{what} changed, and this is the card from before");
+        shown = kept;
+    }
+
+    let (chrome, size) = (window((Mode::Dark, 1.0)), egui::vec2(1200.0, 900.0));
+    let column = egui::Rect::from_min_max(egui::pos2(100.0, 100.0), egui::pos2(110.0, 400.0));
+    let (inside, above) = (egui::pos2(105.0, 200.0), egui::pos2(105.0, 60.0));
+    let (wide, narrow) = (card("Divisions", 60_759_360, 66), card("Divisions", 60_759_360, 6));
+    let (_, widest, _) = settled(&chrome, &wide, size, column, inside);
+    let (_, held, _) = settled(&chrome, &narrow, size, column, inside);
+    assert_eq!(held.0, widest.0, "a card along a chart keeps its width for a slightly narrower one");
+    let left = settled(&chrome, &narrow, size, column, above);
+    assert!(left.1.0 < held.0, "and gives it up when the mouse leaves the column");
+    assert_eq!(left, settled(&window((Mode::Dark, 1.0)), &narrow, size, column, above), "as in a new window");
+}
+
+#[test]
 fn closing_a_menu_releases_focus_and_reopening_reverses_the_fade() {
     app_shell::install();
     use app_shell::map_gear::{FOG_OF_WAR, MAP_SETTINGS, popover_id};
@@ -808,7 +912,7 @@ fn playing_page(entries: usize, added_pages: usize) -> App {
         })
         .expect("the library folder is listed");
     let listed = (0..entries).map(|at| Entry { id: RecordingId(format!("campaign-{at}")), path: PathBuf::from(format!("/recordings/campaign-{at}.battleplan")), name: format!("Campaign {at}"), unread: None }).collect();
-    app.step(AppEvent::Library(LibraryEvent::Listed { token: listing, entries: listed }));
+    app.step(AppEvent::Library(LibraryEvent::Listed { token: listing, reading: Default::default(), shelf: Arc::new(app_state::library::Shelf::new(listed, Path::new("/recordings"))) }));
     let loaded = app.step(AppEvent::Load(PathBuf::from("/recordings/alpha.battleplan"))).effects();
     let (role, token) = loaded
         .iter()

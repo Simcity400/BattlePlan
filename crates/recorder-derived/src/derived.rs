@@ -99,7 +99,7 @@ fn content(
             Some(directory) => directory,
             None => crate::directories::resolve_user_directory().map_err(io::Error::other)?,
         },
-        cache_dir: crate::directories::cache_directory(),
+        cache_dir: crate::directories::content_cache_directory(),
     };
     engine_executable::executable_tables::initialize(&options.game_dir)?;
     let resolved = content_reader_layers::resolve(identity, &options)?.exact()?;

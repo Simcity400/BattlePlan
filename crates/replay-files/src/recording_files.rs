@@ -376,6 +376,19 @@ impl NamesLock {
         Ok(Self { _held: lock })
     }
 
+    pub fn while_free<T>(folder: &Path, work: impl FnOnce() -> T) -> io::Result<Option<T>> {
+        let lock = match OpenOptions::new().read(true).write(true).open(folder.join(LOCK)) {
+            Ok(lock) => lock,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Some(work())),
+            Err(error) => return Err(error),
+        };
+        match lock.try_lock() {
+            Ok(()) => Ok(Some(work())),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
+            Err(fs::TryLockError::Error(error)) => Err(error),
+        }
+    }
+
     pub fn try_now(folder: &Path) -> io::Result<Option<Self>> {
         let lock = Self::open(folder)?;
         match lock.try_lock() {

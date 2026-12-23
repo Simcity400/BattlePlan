@@ -47,7 +47,7 @@ pub fn open_template(details: &Details, subject: &str, hour: i32) -> Option<Deta
 
     let requested = TemplateShown::of(subject)?.template;
     details.windows().iter().rev()
-        .find(|window| window.endpoint == DIVISION && window.hour == hour
+        .find(|window| window.endpoint == DIVISION && (window.hour == hour || !window.seen)
             && TemplateShown::of(&window.subject).is_some_and(|shown| shown.template == requested))
         .map(|window| window.id)
 }
@@ -228,22 +228,8 @@ impl TipClock {
     }
 }
 
-pub(crate) fn handovers(details: &Details, kind_of: impl Fn(&str) -> bool) -> Vec<(DetailId, DetailId, (f32, f32))> {
-    let windows = details.windows();
-    let mut out = Vec::new();
-    for (at, newer) in windows.iter().enumerate().rev() {
-        if !kind_of(&newer.endpoint) || out.iter().any(|(old, _, _): &(DetailId, DetailId, (f32, f32))| *old == newer.id) {
-            continue;
-        }
-        let newest = windows[at + 1..].iter().all(|window| window.endpoint != newer.endpoint);
-        if !newest {
-            continue;
-        }
-        for older in windows[..at].iter().filter(|window| window.endpoint == newer.endpoint && window.id < newer.id) {
-            out.push((older.id, newer.id, (older.rect.x - newer.rect.x, older.rect.y - newer.rect.y)));
-        }
-    }
-    out
+fn replaced<'a>(details: &'a Details, by: &'a Window) -> impl DoubleEndedIterator<Item = &'a Window> {
+    details.windows().iter().filter(move |window| window.endpoint == by.endpoint && window.id < by.id)
 }
 
 #[derive(Clone)]
@@ -269,7 +255,6 @@ pub struct Reply {
 
 pub enum Step {
     Compose(Box<Job>),
-    Close(DetailId),
     Move { id: DetailId, dx: f32, dy: f32 },
     Resize { id: DetailId, rect: Area },
 }
@@ -309,10 +294,12 @@ pub struct Held {
     asked: Option<Asking>,
     started_over: u8,
     answered: Option<(u64, i32)>,
-    pub shown: Option<Shown>,
+    shown: Option<Shown>,
     note: Option<String>,
     refused: Option<String>,
     unnamed: bool,
+    whole: bool,
+    pictured: bool,
     pub failed: Option<String>,
     pub focus: Option<Hit>,
     pub keys: bool,
@@ -416,6 +403,8 @@ impl Held {
             note: Some(READING.to_owned()),
             refused: None,
             unnamed: false,
+            whole: false,
+            pictured: false,
             failed: None,
             focus: None,
             keys: false,
@@ -450,12 +439,16 @@ impl Held {
         self.shown.as_ref().and_then(|shown| shown.composition.read_hour).or_else(|| self.answered.map(|(_, hour)| hour))
     }
 
+    pub fn picture(&self) -> Option<&Shown> {
+        self.shown.as_ref().filter(|_| self.pictured)
+    }
+
     pub fn composition(&self) -> Option<&Arc<Composition>> {
-        self.shown.as_ref().map(|shown| &shown.composition)
+        self.picture().map(|shown| &shown.composition)
     }
 
     pub fn regions(&self) -> &[GameWindowRegion] {
-        self.shown.as_ref().map_or(&[][..], |shown| shown.composition.regions.as_slice())
+        self.picture().map_or(&[][..], |shown| shown.composition.regions.as_slice())
     }
 
     pub fn view(&self) -> &View {
@@ -572,7 +565,8 @@ impl Held {
     }
 
     pub fn note(&self) -> Option<&str> {
-        self.failed.as_deref().or(self.note.as_deref())
+        let fitting = (self.shown.is_some() && !self.pictured).then_some(READING);
+        self.failed.as_deref().or(self.note.as_deref()).or(fitting)
     }
 
     pub fn named(&self) -> bool {
@@ -587,7 +581,7 @@ impl Held {
         if self.failed.is_some() {
             return self.failed.as_deref();
         }
-        (self.shown.is_none() && self.unnamed).then(|| self.refused.as_deref()).flatten()
+        self.shown.is_none().then_some(self.refused.as_deref()).flatten()
     }
 
     fn changed(&mut self) {
@@ -608,7 +602,7 @@ impl Held {
     }
 
     pub fn own_close(&self) -> bool {
-        self.unnamed().is_some()
+        self.picture().is_none() || self.failed.is_some()
     }
 
     pub fn drags(&self, hit: Hit) -> bool {
@@ -854,7 +848,7 @@ impl Held {
     }
 
     pub fn tip(&self) -> Option<(usize, &Arc<Tip>, [f32; 2])> {
-        let shown = self.shown.as_ref()?;
+        let shown = self.picture()?;
         let (at, Ok(tip)) = shown.tip.as_ref()? else { return None };
         if shown.tip_panel.as_ref().is_some_and(|panel| panel.failed.is_some()) {
             return None;
@@ -949,7 +943,7 @@ impl Held {
     }
 
     fn origin(&self) -> Option<([i32; 2], f32)> {
-        let shown = self.shown.as_ref()?;
+        let shown = self.picture()?;
         let [x, y] = panel_origin(self.body()?, shown.composition.logical_size, shown.scale);
         Some(([x as i32, y as i32], shown.scale))
     }
@@ -993,9 +987,9 @@ pub(crate) fn snug(logical: [u32; 2], rect: Area, viewport: Option<Area>) -> Opt
     ((rect.w - w).abs() >= 1.0 || (rect.h - h).abs() >= 1.0).then(|| Area { x: (rect.x + (rect.w - w) / 2.0).round(), y: (rect.y + (rect.h - h) / 2.0).round(), w, h })
 }
 
-pub fn fit(logical: [u32; 2], body: Rect, ppp: f32) -> f32 {
-    let [w, h] = logical.map(|side| (side as f32 * ppp).max(1.0));
-    ppp * (body.width() / w).min(body.height() / h).min(1.0)
+pub(crate) fn fit(logical: [u32; 2], rect: Area, ppp: f32) -> f32 {
+    let [w, h] = logical.map(|side| side.max(1) as f32);
+    ppp * (rect.w / w).min(rect.h / h).min(1.0)
 }
 
 pub struct Laid {
@@ -1119,6 +1113,14 @@ impl Games {
         self.held.contains_key(&id)
     }
 
+    pub fn ready(&self, window: &Window) -> bool {
+        self.held.get(&window.id).is_some_and(|held| held.widget.is_some())
+    }
+
+    pub fn replaced(&self, details: &Details, by: DetailId) -> Vec<DetailId> {
+        details.window(by).filter(|window| self.kind(&window.endpoint).is_some()).map(|window| replaced(details, window).map(|old| old.id).collect()).unwrap_or_default()
+    }
+
     pub fn get(&self, id: DetailId) -> Option<&Held> {
         self.held.get(&id)
     }
@@ -1155,11 +1157,6 @@ impl Games {
     pub fn follow(&mut self, details: &Details, ppp: f32, shown: Option<(&str, &str, u64)>, frames: Option<&dyn Fn() -> Arc<Frames>>, designs: &[CustomDesign]) -> Vec<Step> {
         let mut steps = Vec::new();
         let open: Vec<&Window> = details.windows().iter().filter(|window| self.kind(&window.endpoint).is_some()).collect();
-        let kinds = self.kinds;
-        for (old, new, (dx, dy)) in handovers(details, |endpoint| kinds.iter().any(|kind| kind.spec.endpoint == endpoint)) {
-            steps.push(Step::Close(old));
-            steps.push(Step::Move { id: new, dx, dy });
-        }
         let Some((recording, revision, branch)) = shown else { return steps };
         for window in open {
             let Some(kind) = self.kind(&window.endpoint) else { continue };
@@ -1192,11 +1189,23 @@ impl Games {
             {
                 held.frames = Some(made());
             }
-            if let Some(rect) = held.shown.as_ref().and_then(|shown| snug(shown.composition.logical_size, window.rect, details.viewport())) {
+            let logical = held.shown.as_ref().map(|shown| shown.composition.logical_size);
+            let old = replaced(details, window).next_back().filter(|_| !window.seen);
+            let place = old.map_or(window.rect, |old| old.rect);
+            let rect = logical.and_then(|logical| snug(logical, place, details.viewport())).unwrap_or(place);
+            if rect != window.rect {
                 steps.push(Step::Resize { id: window.id, rect });
+                if old.is_some_and(|old| (rect.w, rect.h) == (old.rect.w, old.rect.h)) {
+                    let fitted = details.fits(rect);
+                    steps.push(Step::Move { id: window.id, dx: rect.x - fitted.x, dy: rect.y - fitted.y });
+                }
             }
-            let scale = held.shown.as_ref().zip(held.body()).map_or(ppp, |(shown, body)| fit(shown.composition.logical_size, body, ppp));
-            let Some((epoch, hour, scale, refused)) = held.wanted(scale) else { continue };
+            let scale = logical.map_or(ppp, |logical| fit(logical, rect, ppp));
+            let wanted = held.wanted(scale);
+            held.pictured |= held.shown.as_ref().is_some_and(|shown| (shown.scale - scale).abs() < f32::EPSILON);
+            let naming = wanted.as_ref().is_some_and(|(.., refused)| refused.is_some()) || held.asked.as_ref().is_some_and(|asked| asked.naming);
+            held.whole = held.pictured || held.failed.is_some() || held.shown.is_none() && held.refused.is_some() && !naming;
+            let Some((epoch, hour, scale, refused)) = wanted else { continue };
             let cancel = Arc::new(AtomicBool::new(false));
             held.asked = Some(Asking { epoch, hour, scale, cancel: Arc::clone(&cancel), naming: refused.is_some() });
             steps.push(Step::Compose(Box::new(Job {
@@ -1357,7 +1366,7 @@ impl Games {
         self.viewport = Some(viewport);
         for window in details.windows() {
             let Some(held) = self.held.get_mut(&window.id) else { continue };
-            if window.endpoint == EVENT && held.answered.is_none() {
+            if held.widget.is_none() && !held.whole && window.withheld() {
                 continue;
             }
             let rect = super::host::pixels(window.rect, ppp);
@@ -1405,7 +1414,7 @@ impl Games {
             Some(hit) => hit,
             None => Hit::Body,
         };
-        topmost(details, px, self.viewport, &self.held, |_, held| (held.shown.is_some() || held.unnamed().is_some()).then_some(held.rect), hit)
+        topmost(details, px, self.viewport, &self.held, |_, held| Some(held.rect), hit)
     }
 
     pub fn hit_of(&self, id: DetailId, key: Key) -> Option<Hit> {
@@ -1418,7 +1427,7 @@ impl Games {
 
     pub fn panes<'a>(&'a mut self, details: &Details, size: [u32; 2]) -> Vec<Pane<'a>> {
         let viewport = self.viewport;
-        let order: Vec<DetailId> = details.windows().iter().map(|window| window.id).collect();
+        let order: Vec<DetailId> = details.visible().map(|window| window.id).collect();
         let mut held: BTreeMap<DetailId, &'a mut Held> = self.held.iter_mut().map(|(id, held)| (*id, held)).collect();
         let mut out = Vec::new();
         for id in order {
@@ -1456,8 +1465,7 @@ impl Games {
 
     pub fn access(&self, details: &Details, ppp: f32) -> Vec<crate::access::Window> {
         details
-            .windows()
-            .iter()
+            .visible()
             .filter_map(|window| {
                 let held = self.held.get(&window.id)?;
                 let laid = held.laid.as_ref()?;
@@ -1503,6 +1511,7 @@ impl Games {
             held.scene = Scene::new();
             held.front_scene = Scene::new();
             held.shown = None;
+            held.pictured = false;
             held.note = Some(READING.to_owned());
             held.restart();
         }
@@ -1589,7 +1598,7 @@ fn stamp(window: &Window, held: &Held, rect: Rect, revision: u64, ppp: f32) -> u
     held.tip_refused().hash(&mut hasher);
     held.note().hash(&mut hasher);
     held.unnamed().hash(&mut hasher);
-    held.shown.as_ref().map(|shown| (Arc::as_ptr(&shown.composition) as usize, shown.scale.to_bits())).hash(&mut hasher);
+    held.picture().map(|shown| (Arc::as_ptr(&shown.composition) as usize, shown.scale.to_bits())).hash(&mut hasher);
     hasher.finish()
 }
 

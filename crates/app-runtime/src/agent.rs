@@ -197,7 +197,7 @@ fn limit(request: &Request, default: usize) -> usize {
 
 fn library_list(request: &Request) -> Result<Value, Failure> {
     let folder = library_folder(request)?;
-    let entries = crate::io::list(&folder).map_err(|why| Failure::failed("library.unreadable", why))?;
+    let entries = crate::library::entries_of(&folder).map_err(|why| Failure::failed("library.unreadable", why))?;
     let after = data::cursor(request.str("after"))?;
     let take = limit(request, 100);
     let end = if take == 0 { entries.len() } else { after.saturating_add(take).min(entries.len()) };

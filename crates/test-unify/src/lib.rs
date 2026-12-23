@@ -1,1 +1,1 @@
-//! Dev-only feature union; see tools/check-feature-unification.py. It has no code.
+//! Dev-only feature union, kept by hand in Cargo.toml. It has no code.

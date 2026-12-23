@@ -781,7 +781,14 @@ fn analytics_cut_off_when_a_program_ends_are_never_read_and_are_cleared_away() {
     std::fs::create_dir_all(&lists).unwrap();
     let cut_off_list = lists.join(format!(".tmp.{}.3", other.id()));
     std::fs::write(&cut_off_list, b"cut off").unwrap();
-    assert_eq!(app_shell::io::list_cached(&root.recordings(), false, &lists).unwrap().len(), 1);
+    let mut listed = 0;
+    let still = app_details::library::list(&root.recordings(), false, false, &Default::default(), &lists, &mut |told| {
+        if let app_details::library::Told::Listed(all) = told {
+            listed = all.unwrap().0.len();
+        }
+    });
+    assert!(still.is_none(), "every file answered");
+    assert_eq!(listed, 1);
     assert!(!cut_off_list.exists(), "and so does the saved library list");
     assert_eq!(within(&lists).len(), 1, "which leaves nothing beside itself");
 }
@@ -1145,12 +1152,6 @@ fn a_recording_that_cannot_start_saves_the_hours_of_an_earlier_try_keeps_trying_
     said.until("Verifying game");
     assert!(earlier.join("completed.json").is_file(), "the earlier try is ended before the next one goes on");
     assert!(paused.join("completed.json").is_file() && !paused.join("bin").exists(), "a try that failed while the game was paused holds no hour, so it bars nothing and leaves nothing");
-    let saved = recorder_replay::replay_io::locate(&output, recorder::CAMPAIGN).unwrap_or_else(|why| panic!("{why}")).expect("the earlier try's hours are in a recording");
-    let span = {
-        let _serial = common::recording_readers();
-        Recorded::open_newest(&saved).expect("the earlier try's recording opens").hour_span()
-    };
-    assert_eq!(span, Some((0, HOURS - 1)), "every hour of the earlier try is kept, though it failed before anyone decided on its campaign");
 
     for (tried, wait) in ["in 5 s", "in 10 s", "in 20 s"].into_iter().enumerate() {
         let line = said.until("Trying again");
@@ -1165,6 +1166,13 @@ fn a_recording_that_cannot_start_saves_the_hours_of_an_earlier_try_keeps_trying_
     let rest = said.to_the_end();
     assert!(!recorder.0.wait().unwrap().success(), "a recorder that recorded nothing of its one game says so: {rest}");
     assert!(!rest.contains("Trying again"), "nothing is tried once the game has ended: {rest}");
+
+    let saved = recorder_replay::replay_io::locate(&output, recorder::CAMPAIGN).unwrap_or_else(|why| panic!("{why}")).expect("the earlier try's hours are in a recording");
+    let span = {
+        let _serial = common::recording_readers();
+        Recorded::open_newest(&saved).expect("the earlier try's recording opens").hour_span()
+    };
+    assert_eq!(span, Some((0, HOURS - 1)), "every hour of the earlier try is kept, though it failed before anyone decided on its campaign");
 }
 
 #[test]

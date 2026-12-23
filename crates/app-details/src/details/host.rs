@@ -45,8 +45,8 @@ pub fn pixels(area: app_state::details::Area, ppp: f32) -> Rect {
 }
 
 impl Host {
-    pub fn adopt(&mut self, id: DetailId, facts: Arc<Tooltip>) {
-        self.facts.entry(id).or_insert(facts);
+    pub fn ready(&self, window: &Window) -> bool {
+        self.shown.contains_key(&window.id)
     }
 
     pub fn facts(&self, id: DetailId) -> Option<&Arc<Tooltip>> {
@@ -77,6 +77,9 @@ impl Host {
         self.focused.retain(|id, _| open.iter().any(|window| window.id == *id));
         self.titles.retain(|id, _| open.iter().any(|window| window.id == *id));
         for window in open {
+            if window.late && super::reader::hosted(&window.endpoint) {
+                self.facts.entry(window.id).or_insert_with(|| Arc::new(super::reader::busy(&window.title, window.hour)));
+            }
             let Some(facts) = self.facts.get(&window.id).cloned() else { continue };
             let mut rect = pixels(window.rect, ppp);
             let shown = match self.shown.entry(window.id) {
@@ -130,7 +133,7 @@ impl Host {
     }
 
     pub fn order(&self, details: &Details, size: [u32; 2]) -> Vec<(DetailId, WidgetId, PixelClip)> {
-        details.windows().iter().filter_map(|window| self.shown.get(&window.id).and_then(|shown| clip_of(seen(self.viewport, shown.rect)?, size).map(|clip| (window.id, shown.widget, clip)))).collect()
+        details.visible().filter_map(|window| self.shown.get(&window.id).and_then(|shown| clip_of(seen(self.viewport, shown.rect)?, size).map(|clip| (window.id, shown.widget, clip)))).collect()
     }
 
     pub fn at(&self, details: &Details, px: [f32; 2]) -> Option<(usize, DetailId, Part)> {
@@ -207,8 +210,7 @@ impl Host {
     pub fn access(&self, details: &Details, ppp: f32, readers: &super::reader::Readers) -> Vec<crate::access::Window> {
         use egui::accesskit::Role;
         details
-            .windows()
-            .iter()
+            .visible()
             .filter_map(|window| {
                 let shown = self.shown.get(&window.id)?;
                 let laid = shown.laid.as_ref()?;

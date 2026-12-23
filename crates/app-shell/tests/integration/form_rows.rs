@@ -314,7 +314,7 @@ fn one_country_of_a_table_is_answered_from_the_whole_table_when_that_is_asked_be
                     continue;
                 };
                 let population = &shown.0.population;
-                let shareable = unplaced == Unplaced::OfNoCountry || (population.unplaced == 0 && population.refused.is_none() && population.breakdown.is_none());
+                let shareable = population.breakdown.is_none() && (unplaced == Unplaced::OfNoCountry || (population.unplaced == 0 && population.refused.is_none()));
                 let holding = live.apart();
                 for &hour in hours.iter().filter(|&&hour| hour < late) {
                     let _ = read(&holding, &whole, hour, &generation);
