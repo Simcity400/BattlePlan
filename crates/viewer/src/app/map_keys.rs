@@ -13,6 +13,7 @@ use viewer_combat::{
 pub(crate) struct MapKeys {
     pub focus: Focus,
     pub stops: Vec<Stop>,
+    pub stops_changed: bool,
     pub ring: bool,
     pub queued: Vec<(Target, bool)>,
     announced: Option<String>,
@@ -172,7 +173,10 @@ impl Viewer {
             }
             .unwrap_or_else(|| super::hover_report::describe(Some(control), None).unwrap_or_default())
         };
-        self.map_keys.stops = viewer_combat::focus::order(placed, window, &self.picker.stack, name);
+        let stops = viewer_combat::focus::order(placed, window, &self.picker.stack, name);
+        let buttons = |stops: &[Stop]| stops.iter().filter(|stop| matches!(stop.target, Target::Picker(_))).map(|stop| (stop.target.clone(), stop.rect)).collect::<Vec<_>>();
+        self.map_keys.stops_changed = buttons(&stops) != buttons(&self.map_keys.stops);
+        self.map_keys.stops = stops;
         let selected = self.map_mode.token();
         let toggles = self.picker_toggles();
         let four = self.head_rows.four_buttons(super::head_rows::head(super::live_of(&self.playhead_map)), document);
