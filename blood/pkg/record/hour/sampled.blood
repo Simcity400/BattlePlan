@@ -48,7 +48,7 @@ pub struct Sampling {
     priv sliced: bool
 }
 
-/// Reads the notes of a run. A recording that was made before the recorder kept them has none.
+/// Reads the notes of a run, once for all questions about it. A recording that was made before the recorder kept them has none.
 pub fn record.file.Recording.read_marks(on: record.file.Recording, run: record.file.Run, mut unpacker: record.file.Unpacker) -> Option<ReadMarks> needs { record.file.Reading } fails { record.file.Refused } {
     let .Some(form) = on.container.root.forms.find_index({ form => form.name == READS }) else { return .None }
     if form > std.u16.MAX.to_u64() { fail record.file.damaged("the recorder's read marks", "name a form past the last") }
@@ -130,9 +130,8 @@ priv fn back(marks: TableMarks, from: i32, step: i32, floor: i32) -> Option<i32>
 
 priv fn sampled_from(last: Option<i32>) -> SampledAt { if last is .Some(hour) { .Hour(hour) } else { .Unread } }
 
-/// When a table was read as of `hour`. `floor` is the first hour whose values its run read, and `slices` the cells of
-/// `SLICE_READS` at the hour with the keys of its rows, where the run has them.
-pub fn sampling(table: record.file.TableDirectory, marks: Option<view ReadMarks>, hour: i32, floor: i32) -> Sampling {
+/// When a table was read as of `hour`, by its rule and the notes. `floor` is the first hour whose values its run read.
+pub fn sampling(table: record.file.TableDirectory, marks: Option<ReadMarks>, hour: i32, floor: i32) -> Sampling {
     let slot: i32 = if table.refresh is .Daily { slot } { (slot % PERIOD.to_u32()).to_i32() } else { 0 }
     let sliced = table.refresh == .Sliced
     let made = Sampling { read: true, whole: false, last: .Some(hour), sampled: .Hour(hour), slots: [], slices: .None, hour, sliced }
@@ -173,12 +172,12 @@ pub fn sampling(table: record.file.TableDirectory, marks: Option<view ReadMarks>
     made
 }
 
-/// When a table was read as of an hour that `line` gives to one of its runs.
-pub fn record.file.Recording.sampled(on: record.file.Recording, kept: Kept, id: record.file.TableId, at: record.file.RunHour, floor: i32, mut unpacker: record.file.Unpacker) -> Option<Sampling> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+/// When a table was read as of an hour, with the `marks` of the hour's run and `floor`, the first hour whose values that run
+/// read on the line that is asked (`Stretch.read_from`).
+pub fn record.file.Recording.sampled(on: record.file.Recording, kept: Kept, marks: Option<ReadMarks>, id: record.file.TableId, at: record.file.RunHour, floor: i32) -> Option<Sampling> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let .Some(run) = on.run(at.run) else { return .None }
     let .Some(table) = run.directory.table(id) else { return .None }
-    let marks = on.read_marks(run, mut unpacker)?
-    let made = if marks is .Some(held) { sampling(table, .Some(held), at.hour, floor) } else { sampling(table, .None, at.hour, floor) }
+    let made = sampling(table, marks, at.hour, floor)
     if !made.sliced { return .Some(made) }
     let .Recorded(number) = id else { return .Some(made) }
     let .Some(reads) = run.directory.table(SLICE_READS) else { return .Some(made) }

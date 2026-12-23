@@ -10,6 +10,8 @@ pub fn tell_tables(path: str, hours: str) -> std.bytes.Bytes needs { record.file
     defer recording.close()
     let histories = record.hour.Histories.of(recording, mut unpacker)
     let out = std.bytes.Bytes.new()
+    let marks: Option<record.hour.ReadMarks> = .None
+    let marks_of: Option<u32> = .None
     for at in asked {
         let line = histories.line(at.run.to_u64(), []) catch { refused => fail Failed { message: refused.text() } }
         let there = line.place(at.hour) is .At(held) && held.run == at.run
@@ -19,13 +21,17 @@ pub fn tell_tables(path: str, hours: str) -> std.bytes.Bytes needs { record.file
             continue
         }
         let floor = line.stretches[line.stretch_at(at.hour) ?? 0].read_from
-        tell_standings(mut out, recording, run, at, floor, mut unpacker) catch { refused => fail told(refused) }
+        if marks_of != .Some(at.run) {
+            marks = recording.read_marks(run, mut unpacker) catch { refused => fail told(refused) }
+            marks_of = .Some(at.run)
+        }
+        tell_standings(mut out, recording, run, marks, at, floor, mut unpacker) catch { refused => fail told(refused) }
         tell_logs(mut out, recording, run, at)
     }
     out
 }
 
-priv fn tell_standings(mut out: std.bytes.Bytes, recording: record.file.Recording, run: record.file.Run, at: record.file.RunHour, floor: i32, mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+priv fn tell_standings(mut out: std.bytes.Bytes, recording: record.file.Recording, run: record.file.Run, marks: Option<record.hour.ReadMarks>, at: record.file.RunHour, floor: i32, mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let kept = record.hour.Kept.nothing()
     let count = record.file.recorded_tables()
     let wishes = [record.hour.Wish { table: .Recorded(id.to_u16()), fields: [], rows: .All } for id in 0..count]
@@ -45,8 +51,8 @@ priv fn tell_standings(mut out: std.bytes.Bytes, recording: record.file.Recordin
         }
         if held.shape == .Log { rows = recording.born_by(held, at.hour, true, mut unpacker)? - recording.born_by(held, at.hour, false, mut unpacker)? }
         out.push_str("$head ${standing_text(planes[id].standing, name, at.hour, rows)}\n")
-        let .Some(sampled) = recording.sampled(kept, table, at, floor, mut unpacker)? else { continue }
-        out.push_str("$head ${sampled_text(held.refresh, sampled, at.hour, recording.read_marks(run, mut unpacker)? is .Some(_))}\n")
+        let .Some(sampled) = recording.sampled(kept, marks, table, at, floor)? else { continue }
+        out.push_str("$head ${sampled_text(held.refresh, sampled, at.hour, marks is .Some(_))}\n")
     }
 }
 
