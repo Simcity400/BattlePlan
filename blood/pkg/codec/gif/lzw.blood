@@ -1,0 +1,88 @@
+namespace codec.gif
+
+priv const MOST_CODES: u64 = 4096
+priv const SLOTS: u64 = 16_384
+
+/// The codes of runs that were seen, as `weezl` 0.1.12 hands them out: a run is another run and one byte more.
+priv struct Runs {
+    /// Run and byte in one number, plus one; 0 is free.
+    keys: Vec<u32>
+    codes: Vec<u16>
+    /// How many runs begin with each run.
+    longer: Vec<u8>
+    count: u64
+}
+
+priv fn Runs.find(runs: Runs, run: u64, byte: u8) -> u64 {
+    let key = (run << 8 | byte.to_u64()) + 1
+    let at = (key * 0x9e37) & (SLOTS - 1)
+    while runs.keys[at] != 0 && runs.keys[at].to_u64() != key { at = (at + 1) & (SLOTS - 1) }
+    at
+}
+
+priv fn Runs.clear(mut runs: Runs, first: u64) {
+    std.slice.fill(mut runs.keys, 0)
+    std.slice.fill(mut runs.longer, 0)
+    runs.count = first
+}
+
+/// The size of the shortest codes in one byte, then the bytes in LZW's codes.
+fn pack_codes(data: [u8]) -> Vec<u8> {
+    let most: u8 = 0
+    for byte in data { most = std.num.max(most, byte) }
+    let least: u32 = 2
+    while (1u64 << least.to_u64()) <= most.to_u64() { least += 1 }
+    let clear = 1u64 << least.to_u64()
+    let out = std.bytes.Bytes.with_capacity(data.len() / 4 + 16)
+    out.push_byte(least.to_u8())
+    let held: u64 = 0
+    let bits: u32 = 0
+    let size = least + 1
+    put_code(mut out, mut held, mut bits, clear, size)
+    let runs = Runs { keys: Vec.filled(SLOTS, 0), codes: Vec.filled(SLOTS, 0), longer: Vec.filled(MOST_CODES, 0), count: clear + 2 }
+    let run = clear
+    for byte in data {
+        if run == clear {
+            run = byte.to_u64()
+            continue
+        }
+        let at = runs.find(run, byte)
+        if runs.keys[at] != 0 {
+            run = runs.codes[at].to_u64()
+            continue
+        }
+        // The seventeenth run that begins like this one gets a code but is forgotten: weezl then changes its table.
+        if runs.longer[run] != 16 {
+            runs.keys[at] = ((run << 8 | byte.to_u64()) + 1).to_u32()
+            runs.codes[at] = runs.count.to_u16()
+        }
+        if runs.longer[run] < 17 { runs.longer[run] += 1 }
+        runs.count += 1
+        put_code(mut out, mut held, mut bits, run, size)
+        run = byte.to_u64()
+        if runs.count > (1u64 << size.to_u64()) && size < 12 { size += 1 }
+        if runs.count > MOST_CODES {
+            put_code(mut out, mut held, mut bits, clear, size)
+            runs.clear(clear + 2)
+            size = least + 1
+        }
+    }
+    if run != clear {
+        put_code(mut out, mut held, mut bits, run, size)
+        if runs.count > (1u64 << size.to_u64()) - 1 && size < 12 { size += 1 }
+    }
+    put_code(mut out, mut held, mut bits, clear + 1, size)
+    if bits != 0 { out.push_byte(held.to_u8()) }
+    out.into_vec()
+}
+
+@inline
+priv fn put_code(mut out: std.bytes.Bytes, mut held: u64, mut bits: u32, code: u64, size: u32) {
+    held |= code << bits.to_u64()
+    bits += size
+    while bits >= 8 {
+        out.push_byte(held.to_u8())
+        held >>= 8
+        bits -= 8
+    }
+}

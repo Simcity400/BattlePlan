@@ -1,0 +1,37 @@
+/// Ogg Vorbis and WAVE files: samples and refusals of the Rust app, which reads them with symphonia 0.6.1 and its own
+/// WAVE reader.
+namespace codec.sound
+
+/// How a file stores its samples.
+@derive(Copy, Eq)
+pub enum Format { U8, S16, S32, F32 }
+
+/// A whole sound. The samples of its channels take turns.
+pub struct Pcm { pub rate: u32, pub channels: u16, pub format: Format, pub samples: Vec<f32> }
+
+/// Samples in each channel.
+pub fn Pcm.frames(pcm: Pcm) -> u64 { sys.missing() }
+
+/// Left and right at one moment.
+pub fn Pcm.frame(pcm: Pcm, index: u64) -> [f32; 2] { sys.missing() }
+
+/// Why a WAVE file can't be read.
+@derive(Eq)
+pub enum Refusal {
+    NotWave
+    Truncated
+    MissingFormat
+    MissingData
+    FormatAfterData
+    ExtensibleHeader
+    Subtype(Vec<u8>)
+    Encoding { tag: u16, bits: u16 }
+    BlockAlign { block: u16, channels: u16, bits: u16 }
+    Adpcm(str)
+    Channels(u16)
+    Rate(u32)
+}
+
+pub fn Refusal.text(refusal: Refusal) -> str { sys.missing() }
+
+pub fn decode_wave(bytes: [u8]) -> Pcm fails { Refusal } { sys.missing() }
