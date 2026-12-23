@@ -1,7 +1,8 @@
 // Calls of Windows that no Linux program reaches: every one stands behind a question for the system. Blood still names them,
 // so the linker wants to find them; a build says when one is missing here. The last lines are the same for Linux on Windows.
+#include <stdio.h>
 #include <stdlib.h>
-#define NOT_HERE(name) long name(void) { abort(); }
+#define NOT_HERE(name) long name(void) { fputs("" #name " belongs to another system\n", stderr); abort(); }
 #ifndef _WIN32
 NOT_HERE(AppendMenuW)
 NOT_HERE(CancelIoEx)
@@ -85,15 +86,16 @@ NOT_HERE(ShowWindow)
 NOT_HERE(TrackPopupMenuEx)
 NOT_HERE(UpdateLayeredWindowIndirect)
 NOT_HERE(WaitForMultipleObjects)
-NOT_HERE(GetTickCount64)
 NOT_HERE(WinHttpCloseHandle)
 NOT_HERE(WinHttpConnect)
 NOT_HERE(WinHttpOpen)
 NOT_HERE(WinHttpOpenRequest)
 NOT_HERE(WinHttpQueryHeaders)
+NOT_HERE(WinHttpQueryOption)
 NOT_HERE(WinHttpReadData)
 NOT_HERE(WinHttpReceiveResponse)
 NOT_HERE(WinHttpSendRequest)
+NOT_HERE(WinHttpSetCredentials)
 NOT_HERE(WinHttpSetOption)
 NOT_HERE(WinHttpSetTimeouts)
 NOT_HERE(accesskit_windows_subclassing_adapter_new)

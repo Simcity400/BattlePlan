@@ -1,0 +1,180 @@
+/// The proxy that the environment names, read as the Rust app's library (ureq 3.6) reads it.
+namespace window.download
+
+@derive(Copy)
+pub enum Kind { Http, Https, Socks4, Socks4a, Socks5, Socks5h }
+
+pub struct Proxy { pub kind: Kind, pub host: str, pub port: u16, pub name: Option<str>, pub word: Option<str> }
+
+/// The first of these that is an address counts.
+pub fn proxy_of(given: [Option<str>]) -> Option<Proxy> {
+    for one in given { if one is .Some(address) && taken_as_proxy(address) is .Some(proxy) { return .Some(proxy) } }
+    .None
+}
+
+/// Whether a host is reached without the proxy: `*`, `*.end`, `.end`, `start*`, `start.` or the whole name. Blanks belong to
+/// the entry.
+pub fn goes_past(entries: str, host: str) -> bool {
+    let host = std.bytes.of_str(host)
+    for entry in entries.split(",") {
+        let held = std.bytes.of_str(entry)
+        let size = held.len()
+        if size == 0 { continue }
+        if size == 1 && held[0] == '*' { return true }
+        let (from, to): (u64, u64) = (if held[0] == '*' { 1 } else { 0 }, if held[0] != '*' && held[0] != '.' && held[size - 1] == '*' { size - 1 } else { size })
+        let part = held[from..to]
+        if part.len() > host.len() { continue }
+        let fits = if held[0] == '*' || held[0] == '.' { same(part, host[host.len() - part.len()..]) } else if to < size || held[size - 1] == '.' { same(part, host[0..part.len()]) } else { same(part, host) }
+        if fits { return true }
+    }
+    false
+}
+
+/// The same but for the size of ASCII letters.
+priv fn same(one: [u8], other: [u8]) -> bool {
+    if one.len() != other.len() { return false }
+    for i in 0..one.len() { if small(one[i]) != small(other[i]) { return false } }
+    true
+}
+
+priv fn small(byte: u8) -> u8 { if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte } }
+
+priv fn taken_as_proxy(address: str) -> Option<Proxy> {
+    if address.len() > 65534 || address == "*" { return .None }
+    let bytes = std.bytes.of_str(address)
+    let (kind, start): (Kind, u64) = (.Http, 0)
+    let named = (try address.find("://")).ok()
+    if named is .Some(at) {
+        let .Some(found) = kind_of(bytes[0..at]) else { return .None }
+        kind = found
+        start = at + 3
+    }
+    let .Some(size) = authority(bytes[start..]) else { return .None }
+    let end = start + size
+    // Without a kind nothing may follow; with one, a path is passed over.
+    if named.is_none() && end != bytes.len() { return .None }
+    let asked = false
+    for i in end..bytes.len() {
+        if bytes[i] == '#' { break }
+        if bytes[i] == '?' { asked = true }
+        if !in_path(bytes[i], asked) { return .None }
+    }
+    let sign: Option<u64> = .None
+    for i in start..end { if bytes[i] == '@' { sign = .Some(i) } }
+    let (name, word): (Option<str>, Option<str>) = (.None, .None)
+    let from = start
+    if sign is .Some(at) {
+        let colon = at
+        for i in start..at { if bytes[i] == ':' { colon = i; break } }
+        let .Some(plain) = decoded(bytes[start..colon]) else { return .None }
+        name = .Some(plain)
+        if colon < at {
+            let .Some(plain) = decoded(bytes[colon + 1..at]) else { return .None }
+            word = .Some(plain)
+        }
+        from = at + 1
+    }
+    let until = from
+    let bracket = until < end && bytes[until] == '['
+    while until < end && (if bracket { bytes[until] != ']' } else { bytes[until] != ':' }) { until += 1 }
+    if bracket { until += 1 }
+    .Some(Proxy { kind, host: "${address[from..until]}", port: port_after(bytes[start..end]) ?? usual_port(kind), name, word })
+}
+
+priv fn kind_of(name: [u8]) -> Option<Kind> {
+    let known: [(str, Kind)] = [("http", .Http), ("https", .Https), ("socks4", .Socks4), ("socks4a", .Socks4a), ("socks", .Socks5), ("socks5", .Socks5), ("socks5h", .Socks5h)]
+    for (word, kind) in known { if same(name, std.bytes.of_str(word)) { return .Some(kind) } }
+    .None
+}
+
+priv fn usual_port(kind: Kind) -> u16 { match kind { .Http => 80, .Https => 443, _ => 1080 } }
+
+/// What follows the last colon, if it is a number of a port.
+priv fn port_after(authority: [u8]) -> Option<u16> {
+    let from = 0
+    for i in 0..authority.len() { if authority[i] == ':' { from = i + 1 } }
+    if from == 0 { return .None }
+    if from + 1 < authority.len() && authority[from] == '+' { from += 1 }
+    if from == authority.len() { return .None }
+    let port: u32 = 0
+    for i in from..authority.len() {
+        if authority[i] < '0' || authority[i] > '9' { return .None }
+        port = port * 10 + (authority[i] - '0').to_u32()
+        if port > 65535 { return .None }
+    }
+    .Some(port.to_u16())
+}
+
+/// Where name, host and port end, or `.None` when they are not written as they may be.
+priv fn authority(bytes: [u8]) -> Option<u64> {
+    let (colons, opened, closed, percent, end): (u64, bool, bool, bool, u64) = (0, false, false, false, bytes.len())
+    let sign: Option<u64> = .None
+    if end == 0 { return .None }
+    for i in 0..bytes.len() {
+        let byte = bytes[i]
+        if byte == '/' || byte == '?' || byte == '#' { end = i; break }
+        if byte == '%' { percent = true }
+        else if byte == ':' { if colons == 8 { return .None }; colons += 1 }
+        else if byte == '[' { if percent || opened { return .None }; opened = true }
+        else if byte == ']' {
+            if !opened || closed { return .None }
+            closed = true
+            colons = 0
+            percent = false
+        } else if byte == '@' {
+            sign = .Some(i)
+            colons = 0
+            percent = false
+        } else if !in_authority(byte) { return .None }
+    }
+    if end == 0 || opened != closed || colons > 1 || percent { return .None }
+    if sign is .Some(at) && at + 1 == end { return .None }
+    .Some(end)
+}
+
+priv fn in_authority(byte: u8) -> bool {
+    byte > 0x20 && byte < 0x7f && !(byte == '"' || byte == '<' || byte == '>' || byte == '\\' || byte == '^' || byte == '`' || byte == '{' || byte == '|' || byte == '}')
+}
+
+priv fn in_path(byte: u8, asked: bool) -> bool {
+    if byte <= 0x20 || byte == 0x7f || byte == '<' || byte == '>' { return false }
+    if asked { byte != '"' } else { byte != '`' }
+}
+
+/// `%` and two digits stand for a byte. `.None` when no text comes of it.
+priv fn decoded(text: [u8]) -> Option<str> {
+    let (out, at): (std.bytes.Bytes, u64) = (std.bytes.Bytes.new(), 0)
+    while at < text.len() {
+        if text[at] == '%' && at + 2 < text.len() && digit(text[at + 1]) is .Some(high) && digit(text[at + 2]) is .Some(low) {
+            out.push_byte(high * 16 + low)
+            at += 3
+        } else {
+            out.push_byte(text[at])
+            at += 1
+        }
+    }
+    (try out.to_str()).ok()
+}
+
+priv fn digit(byte: u8) -> Option<u8> {
+    let byte = small(byte)
+    if byte >= '0' && byte <= '9' { .Some(byte - '0') } else if byte >= 'a' && byte <= 'f' { .Some(byte - 'a' + 10) } else { .None }
+}
+
+/// Where one request goes: straight on, the way the system says, or through a proxy.
+priv enum Way { Straight, System, Through(Proxy) }
+
+priv fn way_to(host: str) -> Way needs { std.sys.Env } fails { Failed } {
+    let given: Vec<Option<str>> = [std.sys.Env.var(name) for name in ["ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]]
+    let .Some(proxy) = proxy_of(given) else { return .System }
+    if goes_past(past(), host) { return .Straight }
+    match proxy.kind {
+        // The Rust app says that it can't use these, and goes straight on.
+        .Socks4 | .Socks5 => .Straight
+        .Socks4a | .Socks5h => { fail .Unreachable { why: "the proxy ${proxy.host} speaks SOCKS, which is not supported" } }
+        _ => .Through(proxy)
+    }
+}
+
+/// The hosts that need no proxy.
+priv fn past() -> str needs { std.sys.Env } { std.sys.Env.var("NO_PROXY") ?? (std.sys.Env.var("no_proxy") ?? "") }

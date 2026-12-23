@@ -37,8 +37,14 @@ pub struct Transfer {
     priv address: str
     priv agent: str
     priv accept: str
-    priv within: u32
+    /// Milliseconds, 0 for as many as it takes.
+    priv within: u64
     priv plain: bool
+    /// `http://host:port`; empty for none, which also keeps libcurl from asking the environment itself.
+    priv through: str
+    priv name: Option<str>
+    priv word: Option<str>
+    priv leads: str
     priv status: u32
     priv length: Option<u64>
     priv over: bool
@@ -52,22 +58,30 @@ priv fn go(number: u64) needs { Curl } {
     if std.os.target() is .Linux { let _ = Curl.call(number, number, 1, 1, Curl.step()) }
 }
 
-priv fn open_on_linux(wanted: Wanted, place: Place) -> Answer needs { Curl } fails { Failed } {
+priv fn open_on_linux(wanted: Wanted, address: str, way: Way, until: u64) -> Answer needs { Curl, std.sys.Clock } fails { Failed } {
+    let within = left(until)?
     let came = match std.hot.try_box_new_shared(Vec.new<u8>()) { .Ok(number) => number, .Err(_) => 0 }
     let transfer = Transfer {
-        library: 0, easy: 0, multi: 0, headers: 0, came, deed: .Begin, address: wanted.address.clone(), agent: wanted.agent.clone()
-        accept: wanted.accept.clone(), within: wanted.within, plain: !place.secure, status: 0, length: .None, over: false, why: ""
+        library: 0, easy: 0, multi: 0, headers: 0, came, deed: .Begin, address: address.clone(), agent: wanted.agent.clone()
+        accept: wanted.accept.clone(), within, plain: wanted.plain_loopback, through: "", name: .None, word: .None, leads: ""
+        status: 0, length: .None, over: false, why: ""
+    }
+    // A Linux desktop has no proxy settings that the Rust app would ask for.
+    if way is .Through(proxy) {
+        transfer.through = "${if proxy.kind is .Https { "https" } else { "http" }}://${proxy.host}:${proxy.port}"
+        transfer.name = proxy.name.clone()
+        transfer.word = proxy.word.clone()
     }
     let number = match std.hot.try_box_new_shared(move transfer) { .Ok(number) => number, .Err(_) => 0 }
     if number == 0 || came == 0 { fail .Unreachable { why: "too many downloads" } }
     go(number)
-    let (status, length, why) = std.hot.with_box(number) { held: Transfer => (held.status, held.length, held.why.clone()) }
+    let (status, length, leads, why) = std.hot.with_box(number) { held: Transfer => (held.status, held.length, held.leads.clone(), held.why.clone()) }
     // What came before it broke off is an answer still; reading on says that it broke off.
     if !why.is_empty() && std.hot.with_box(came, { held: Vec<u8> => held.is_empty() }) {
         end_on_linux(number)
         fail .Unreachable { why }
     }
-    Answer { status, length, handles: [number, 0, 0], until: 0, read: 0 }
+    Answer { status, length, leads, handles: [number, 0, 0], until, read: 0 }
 }
 
 priv fn read_on_linux(answer: Answer, mut into: Vec<u8>) -> u64 needs { Curl } fails { Failed } {
@@ -131,6 +145,16 @@ priv fn Transfer.begin(mut transfer: Transfer) needs { Curl, Easy, std.Unsafe } 
         transfer.why = "libcurl is not installed"
         return
     }
+    let needed: [std.ffi.CStr] = [
+        c"curl_easy_cleanup", c"curl_easy_getinfo", c"curl_easy_init", c"curl_easy_setopt", c"curl_easy_strerror", c"curl_multi_add_handle"
+        c"curl_multi_cleanup", c"curl_multi_info_read", c"curl_multi_init", c"curl_multi_perform", c"curl_multi_poll"
+        c"curl_multi_remove_handle", c"curl_slist_append", c"curl_slist_free_all"
+    ]
+    for name in needed { if Curl.find(transfer.library, name) == 0 {
+        transfer.why = "this libcurl is too old"
+        transfer.library = 0
+        return
+    } }
     transfer.easy = Easy.make(transfer.at(c"curl_easy_init"))
     transfer.multi = Easy.make(transfer.at(c"curl_multi_init"))
     let (easy, set) = (transfer.easy, transfer.at(c"curl_easy_setopt"))
@@ -139,12 +163,17 @@ priv fn Transfer.begin(mut transfer: Transfer) needs { Curl, Easy, std.Unsafe } 
         // libcurl copies these two.
         let _ = Easy.set_text(set, easy, 10002, window.sdl.text(transfer.address))
         let _ = Easy.set_text(set, easy, 10018, window.sdl.text(transfer.agent))
+        // The proxy, no exception from it, and who we are there.
+        let _ = Easy.set_text(set, easy, 10004, window.sdl.text(transfer.through))
+        let _ = Easy.set_text(set, easy, 10177, c"")
+        if transfer.name is .Some(name) { let _ = Easy.set_text(set, easy, 10175, window.sdl.text(name)) }
+        if transfer.word is .Some(word) { let _ = Easy.set_text(set, easy, 10176, window.sdl.text(word)) }
     }
-    // HTTPS is 2 and HTTP is 1, for the address and for where it leads.
+    // HTTPS is 2 and HTTP is 1. We follow redirects ourselves.
     let allowed: u64 = if transfer.plain { 3 } else { 2 }
     let options: Vec<(u64, u64)> = [
-        (10023, transfer.headers), (181, allowed), (182, allowed), (52, 1), (68, 10), (99, 1), (78, CONNECT.to_u64())
-        (19, 1), (20, STALLED.to_u64()), (13, transfer.within.to_u64()), (20011, Curl.gives().raw()), (10001, transfer.came)
+        (10023, transfer.headers), (181, allowed), (52, 0), (99, 1), (78, CONNECT.to_u64())
+        (19, 1), (20, STALLED.to_u64()), (155, transfer.within), (20011, Curl.gives().raw()), (10001, transfer.came)
     ]
     for (option, value) in options { let _ = Easy.set(set, easy, option, value) }
     let _ = Easy.join(transfer.at(c"curl_multi_add_handle"), transfer.multi, easy)
@@ -156,6 +185,9 @@ priv fn Transfer.begin(mut transfer: Transfer) needs { Curl, Easy, std.Unsafe } 
     value = -1
     let _ = Easy.ask(ask, easy, 0x60_000f, mut value)
     if value >= 0 { transfer.length = .Some(value.to_u64()) }
+    value = 0
+    let _ = Easy.ask(ask, easy, 0x10_001f, mut value)
+    transfer.leads = window.sdl.text_at(value.to_u64())
 }
 
 /// Goes on until something came or it is over.

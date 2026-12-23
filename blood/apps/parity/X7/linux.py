@@ -4,6 +4,7 @@ Starts an X server and a window manager (openbox) that nobody sees, sends both p
 xdotool, and prints what differs: `keys` compares every event, `shapes` what the X server holds of the window in each state,
 `grab` how a press on our own title bar or corner moves and resizes it,
 `hold` how far a held pointer was pulled, `copy` what another program is given when it pastes a file. `wayland` drags the window under weston.
+`proxies` and `fetch` are the downloads, as in compare.py.
 Needs Xvfb, openbox, xdotool, xprop, xwininfo, xclip and weston.
 """
 import difflib
@@ -14,6 +15,9 @@ import subprocess
 import sys
 import threading
 import time
+
+import fetch
+import proxies
 
 DISPLAY = ":77"
 MOVED = ["after a move the pointer is where it was in the window: True", "size 690x440"]
@@ -308,6 +312,12 @@ def wayland(program):
     return out
 
 
+def settings(program):
+    path = "/tmp/x7 settings.txt"
+    proxies.main(path)
+    return run(program, "proxies", path).splitlines()
+
+
 def main(arguments):
     blood, rust, work = arguments[0], arguments[1], Path(arguments[2])
     wanted = arguments[3:]
@@ -320,10 +330,14 @@ def main(arguments):
     time.sleep(1)
     compared = differ = count = 0
     try:
-        for name, case in [("keys", keys), ("shapes", shapes), ("grab", grab), ("hold", hold), ("copy", copy), ("wayland", wayland)]:
+        for name, case in [("keys", keys), ("shapes", shapes), ("grab", grab), ("hold", hold), ("copy", copy), ("wayland", wayland), ("proxies", settings), ("fetch", None)]:
             if wanted and name not in wanted:
                 continue
-            left, right = case(rust) if case is not wayland else list(MOVED), case(blood)
+            if name == "fetch":
+                left = fetch.WANTED
+                right = subprocess.run([sys.executable, str(Path(fetch.__file__)), blood, rust], capture_output=True, text=True).stdout.splitlines()
+            else:
+                left, right = case(rust) if case is not wayland else list(MOVED), case(blood)
             for side, lines in (("rust", left), ("blood", right)):
                 (work / f"{name}.{side}.txt").write_text("\n".join(lines))
             wrong = [line for line in difflib.unified_diff(left, right, "rust", "blood", lineterm="", n=0) if not line.startswith(("---", "+++", "@@"))]

@@ -19,6 +19,7 @@ egui.workspace = true
 egui-winit = { version = "0.36.2", default-features = false, features = ["accesskit", "clipboard"] }
 winit.workspace = true
 arboard = { version = "3.6.1", default-features = false }
+ureq = { version = "3.6", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 rfd.workspace = true

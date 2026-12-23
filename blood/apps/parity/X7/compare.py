@@ -10,6 +10,9 @@ import shutil
 import subprocess
 import sys
 
+import fetch
+import proxies
+
 HERE = Path(__file__).resolve().parent
 PYTHON = [sys.executable]
 FULL = {"full screen", "full screen from maximised", "maximised again"}
@@ -19,12 +22,13 @@ ALLOWED = [
     ("shapes, popout", "three steps around full screen", "winit leaves the first row empty and cuts the last, and covers only the free part of the screen when the window was maximised; ours covers the screen and comes back maximised"),
     ("overlay", "styles and both paints", "winit's set_visible takes the layered style away that the app has just given its window, so Windows refuses each of the app's paints (error 87); the Rust lines are read as what its source asks for"),
     ("tray", "one more line at the end", "ours takes the icon away; the Rust program of the comparison ends without doing so"),
+    ("fetch", "a detour above the root", "the Rust library gives up; ours goes to the root, as the standard says and libcurl does"),
     ("reader", "class name, password as dots, a combo box that can be opened", "SDL's window class and the newer AccessKit of its C library"),
 ]
 
 
 def printed(command):
-    ran = subprocess.run(command, capture_output=True, timeout=120)
+    ran = subprocess.run(command, capture_output=True, timeout=300)
     return ran.stdout.decode("utf-8", "replace").replace("\r\n", "\n").splitlines()
 
 
@@ -87,6 +91,9 @@ def cases(work):
     (pick / "folder").mkdir(parents=True, exist_ok=True)
     (pick / "there.json").write_text("{}")
     (pick / "film.txt").write_text("x")
+    settings = str(work / "settings.txt")
+    proxies.main(settings)
+    yield "proxies", [], ["proxies", settings], ["proxies", settings], None
     hidden = [*PYTHON, str(HERE / "apart.py")]
     yield "keys", [*PYTHON, str(HERE / "drive.py"), str(HERE / "keys.txt")], ["keys"], ["keys"], None
     yield "shapes", hidden, ["shapes"], ["shapes"], shapes
@@ -105,7 +112,7 @@ def cases(work):
     yield "reader", [*PYTHON, str(HERE / "reader.py")], ["speak", str(HERE / "tree.txt")], ["speak", str(HERE / "tree.txt")], reader
 
 
-def beside_c(work, blood):
+def beside_c(work, _, blood):
     """The numbers and sizes of the bindings against the C headers themselves."""
     libraries = HERE.parents[2] / "pkg" / "window" / "native"
     built = work / "headers.exe"
@@ -114,15 +121,15 @@ def beside_c(work, blood):
     return printed([str(built)]), printed([blood, "headers"])
 
 
-def into_a_file(work, blood):
+def into_a_file(work, _, blood):
     """What the device would get, which SDL writes to a file: every sample as it was put in."""
     wanted = ["part of a frame: refused", "waiting: true lost: false", "played", "44100 of 44100 samples as put in, 0 bytes of anything else after them"]
     return wanted, [line for line in printed([blood, "sound", str(work / "noise.raw")]) if " | " not in line]
 
 
-def fetched(work, blood):
-    """Downloads from a server on this computer; `fetch.py` knows what each must bring."""
-    return ["fetch: 11 addresses, 0 differ"], printed([*PYTHON, str(HERE / "fetch.py"), blood])
+def fetched(_, rust, blood):
+    """Downloads from a server on this computer, and what a proxy on it is asked."""
+    return fetch.WANTED, printed([*PYTHON, str(HERE / "fetch.py"), blood, rust])
 
 
 def main(arguments):
@@ -135,7 +142,7 @@ def main(arguments):
     for name, runner, ours, theirs, even in [("headers", beside_c, None, None, None), ("sound", into_a_file, None, None, None), ("fetch", fetched, None, None, None), *cases(work)]:
         if wanted and name.split(",")[0] not in wanted:
             continue
-        sides = runner(work, blood) if callable(runner) else [printed([*runner, rust, *theirs]), printed([*runner, blood, *ours])]
+        sides = runner(work, rust, blood) if callable(runner) else [printed([*runner, rust, *theirs]), printed([*runner, blood, *ours])]
         for side, lines in zip(("rust", "blood"), sides):
             (work / f"{re.sub(r'[^a-z0-9]+', '-', name.lower())}.{side}.txt").write_text("\n".join(lines), encoding="utf-8")
         left, right = (even(lines) if even else lines for lines in sides)

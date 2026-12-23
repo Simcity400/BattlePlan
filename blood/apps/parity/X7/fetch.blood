@@ -1,7 +1,8 @@
 namespace parity_x7
 
 /// Fetches an address and says what came. `cut` stands for any reason the content did not come whole.
-priv fn fetch(address: str) -> u8 needs { window.System, window.Downloads, std.sys.Env, std.sys.Stdio } {
+priv fn fetch(address: str) needs { window.System, window.Downloads, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    say("-- $address")
     let opened = try window.download.Answer.open(window.download.Wanted { address: address.clone(), agent: "x7-test/1", accept: "application/json", plain_loopback: true })
     match move opened {
         .Err(.Unreachable { why }) => say("unreachable: $why")
@@ -22,6 +23,22 @@ priv fn fetch(address: str) -> u8 needs { window.System, window.Downloads, std.s
             say("${content.len()} bytes, sum $sum")
             answer.close()
         }
+    }
+}
+
+/// Each line of the file: ALL_PROXY, HTTPS_PROXY, HTTP_PROXY, NO_PROXY and a host, with tabs between them and `-` for a name that
+/// is not set. Says which proxy counts and whether the host is reached without it.
+priv fn proxies(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let text = (try std.sys.Fs.read_text(path)).ok() ?? ""
+    for line in text.split("\n") {
+        let parts: Vec<str> = ["$part" for part in line.split("\t")]
+        if parts.len() != 5 { continue }
+        let given: Vec<Option<str>> = [if part == "-" { .None } else { .Some("$part") } for part in parts[0..3]]
+        let past = if parts[3] == "-" { "" } else { "${parts[3]}" }
+        if window.download.proxy_of(given) is .Some(proxy) {
+            let kind = match proxy.kind { .Http => "Http", .Https => "Https", .Socks4 => "Socks4", .Socks4a => "Socks4A", .Socks5 => "Socks5", .Socks5h => "Socks5h" }
+            say("$kind ${proxy.host} ${proxy.port} ${proxy.name ?? "(none)"} ${proxy.word ?? "(none)"} ${window.download.goes_past(past, parts[4])}")
+        } else { say("none") }
     }
     0
 }

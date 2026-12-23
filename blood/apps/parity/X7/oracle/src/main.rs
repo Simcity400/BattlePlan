@@ -539,6 +539,29 @@ fn icons(folder: &str) {
     }
 }
 
+/// As `x7 proxies`.
+fn proxies(path: &str) {
+    const NAMES: [&str; 4] = ["ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"];
+    for line in std::fs::read_to_string(path).unwrap().split('\n') {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() != 5 {
+            continue;
+        }
+        for (name, given) in NAMES.iter().zip(&parts) {
+            // SAFETY: this program has one thread here.
+            unsafe { if *given == "-" { std::env::remove_var(name) } else { std::env::set_var(name, given) } }
+        }
+        match ureq::Proxy::try_from_env() {
+            Some(proxy) => println!(
+                "{:?} {} {} {} {} {}",
+                proxy.protocol(), proxy.host(), proxy.port(), proxy.username().unwrap_or("(none)"), proxy.password().unwrap_or("(none)"),
+                proxy.is_no_proxy(&format!("https://{}/", parts[4]).parse().unwrap())
+            ),
+            None => println!("none"),
+        }
+    }
+}
+
 fn main() {
     let what = std::env::args().nth(1).unwrap_or_default();
     #[cfg(windows)]
@@ -571,6 +594,17 @@ fn main() {
         }
         #[cfg(not(target_os = "linux"))]
         arboard::Clipboard::new().unwrap().set().file_list(&[path]).unwrap();
+        return;
+    }
+    if what == "proxies" {
+        return proxies(&std::env::args().nth(2).unwrap());
+    }
+    if what == "through" {
+        // As the client of crates/app-update/src/http.rs, but over plain HTTP: ureq asks a proxy for that the same way.
+        let agent = ureq::Agent::config_builder().http_status_as_error(false).proxy(ureq::Proxy::try_from_env()).build().new_agent();
+        for address in std::env::args().skip(2) {
+            println!("{}", agent.get(&address).call().map_or("unreachable".into(), |answer| format!("status {}", answer.status().as_u16())));
+        }
         return;
     }
     if what == "names" {

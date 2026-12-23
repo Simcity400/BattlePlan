@@ -20,7 +20,7 @@ Package {
             "CreateEventW", "SetEvent", "ResetEvent", "WaitForMultipleObjects", "ReadDirectoryChangesW", "GetOverlappedResult", "CancelIoEx",
             "RtlMoveMemory",
             "inotify_init1", "inotify_add_watch", "eventfd", "eventfd_write", "poll", "read", "close", "__errno_location", "realpath", "free",
-            "WinHttp*", "GetTickCount64", "bsearch", "dlopen", "dlsym",
+            "WinHttp*", "bsearch", "dlopen", "dlsym",
             "ImmAssociateContextEx", "DwmSetWindowAttribute", "RegGetValueW",
         ]
         common: Link { c_sources: ["native/elsewhere.c"], c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"] }

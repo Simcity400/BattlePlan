@@ -25,26 +25,53 @@ pub enum Failed {
 const CONNECT: u32 = 30
 const STALLED: u32 = 60
 
+/// How often a server may send us on, as in the Rust app.
+const DETOURS: u32 = 10
+
 /// A server's answer whose content still has to be read. It belongs to one task.
 pub linear struct Answer {
     pub status: u32
     /// How many bytes the server says will come.
     pub length: Option<u64>
+    /// Where the server sends us on to, as it says it.
+    priv leads: str
     /// On Windows session, connection and request; on Linux the number of the transfer.
     priv handles: [u64; 3]
+    /// The nanosecond by which all must be there; 0 for none.
     priv until: u64
     priv read: u64
 }
 
-/// Follows redirects. Any status is an answer.
-pub fn Answer.open(wanted: Wanted) -> Answer needs { Http, Curl, window.win32.Win32, std.sys.Env } fails { Failed } {
-    let .Some(place) = taken_apart(wanted.address) else { fail .Unreachable { why: "${wanted.address} is no address" } }
-    if !place.secure && !(wanted.plain_loopback && place.here()) { fail .Unreachable { why: "only HTTPS is allowed" } }
-    if std.os.target() is .Windows { open_on_windows(wanted, place)? } else { open_on_linux(wanted, place)? }
+/// Follows redirects; any other status is an answer. Every address on the way must be allowed, and each host gets the proxy
+/// that is meant for it.
+pub fn Answer.open(wanted: Wanted) -> Answer needs { Http, Curl, window.win32.Win32, std.sys.Env, std.sys.Clock } fails { Failed } {
+    let address = wanted.address.clone()
+    let until: u64 = if wanted.within == 0 { 0 } else { std.sys.Clock.now() + wanted.within.to_u64() * 1_000_000_000 }
+    for _ in 0..DETOURS + 1 {
+        let .Some(place) = taken_apart(address) else { fail .Unreachable { why: "$address is no address" } }
+        if !place.secure && !(wanted.plain_loopback && place.here()) { fail .Unreachable { why: "only HTTPS is allowed" } }
+        let way = way_to(place.host)?
+        let answer = if std.os.target() is .Windows { open_on_windows(wanted, place, way, until)? } else { open_on_linux(wanted, address, way, until)? }
+        if answer.status < 300 || answer.status > 399 || answer.status == 304 { return answer }
+        let (status, next) = (answer.status, led_to(place, answer.leads))
+        answer.close()
+        let .Some(next) = next else { fail .Unreachable { why: "it answered $status without saying where to go" } }
+        address = next
+    }
+    fail .Unreachable { why: "it sends us on and on" }
+}
+
+/// How many milliseconds are left, 0 for as many as it takes.
+priv fn left(until: u64) -> u64 needs { std.sys.Clock } fails { Failed } {
+    if until == 0 { return 0 }
+    let now = std.sys.Clock.now()
+    if now >= until { fail .Unreachable { why: "it took too long" } }
+    (until - now) / 1_000_000 + 1
 }
 
 /// Appends what came and says how much; 0 at the end.
-pub fn Answer.read(mut answer: Answer, mut into: Vec<u8>) -> u64 needs { Http, Curl, window.win32.Win32 } fails { Failed } {
+pub fn Answer.read(mut answer: Answer, mut into: Vec<u8>) -> u64 needs { Http, Curl, window.win32.Win32, std.sys.Clock } fails { Failed } {
+    if answer.until != 0 && std.sys.Clock.now() >= answer.until { fail .CutOff { why: "it took too long" } }
     let bytes = if std.os.target() is .Windows { read_on_windows(answer, mut into)? } else { read_on_linux(answer, mut into)? }
     answer.read += bytes
     // WinHTTP takes a connection that closed too early for the end.
@@ -60,11 +87,12 @@ pub fn Answer.close(move answer: Answer) needs { Http, Curl } {
 /// An address: `https://host:port/path`.
 priv struct Place { secure: bool, host: str, port: u16, path: str }
 
-priv fn Place.here(place: Place) -> bool { place.host == "127.0.0.1" || place.host == "localhost" || place.host == "[::1]" }
+priv fn Place.here(place: Place) -> bool { place.host == "127.0.0.1" || place.host == "[::1]" || same(std.bytes.of_str(place.host), std.bytes.of_str("localhost")) }
 
 priv fn taken_apart(address: str) -> Option<Place> {
-    let secure = address.starts_with("https://")
-    if !secure && !address.starts_with("http://") { return .None }
+    let bytes = std.bytes.of_str(address)
+    let secure = bytes.len() >= 8 && same(bytes[0..8], std.bytes.of_str("https://"))
+    if !secure && !(bytes.len() >= 7 && same(bytes[0..7], std.bytes.of_str("http://"))) { return .None }
     let rest = if secure { "${address[8..]}" } else { "${address[7..]}" }
     // What follows `#` is not for the server.
     let sent = "${rest[0..rest.find("#") ?? rest.len()]}"
@@ -83,4 +111,24 @@ priv fn taken_apart(address: str) -> Option<Place> {
         host = "${host[0..colon]}"
     }
     if host.is_empty() { .None } else { .Some(Place { secure, host, port, path }) }
+}
+
+/// Where `said` leads from an address: a whole address, one without its scheme, a path, or one beside the last.
+priv fn led_to(place: Place, said: str) -> Option<str> {
+    if said.is_empty() { return .None }
+    if (try said.find("://")).ok() is .Some(at) && !said[0..at].contains("/") && !said[0..at].contains("?") && !said[0..at].contains("#") { return .Some(said.clone()) }
+    let scheme = if place.secure { "https" } else { "http" }
+    if said.starts_with("//") { return .Some("$scheme:$said") }
+    let server = "$scheme://${place.host}:${place.port}"
+    if said.starts_with("/") { return .Some("$server$said") }
+    let path = "${place.path[0..place.path.find("?") ?? place.path.len()]}"
+    let folders: Vec<str> = []
+    for part in path.split("/") { folders.push("$part") }
+    let _ = (try folders.pop()).ok()
+    for part in said.split("/") {
+        if part == "." { continue }
+        // Above the root is the root.
+        if part != ".." { folders.push("$part") } else if folders.len() > 1 { let _ = (try folders.pop()).ok() }
+    }
+    .Some("$server${std.text.join(folders, "/")}")
 }
