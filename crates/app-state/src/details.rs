@@ -260,10 +260,10 @@ impl Details {
         let Some(at) = self.at(id) else { return Outcome::Ignored(Ignored::Stale) };
         let back = self.windows[at].from;
         let ids = self.family(id);
-        let paused = self.windows.iter().any(|window| window.pauses);
+        let paused = self.windows.iter().any(|window| window.pauses && window.seen);
         self.windows.retain(|window| !ids.contains(&window.id));
         let mut out = vec![DetailsEffect::Closed { ids, back }];
-        if self.lease && paused && !self.windows.iter().any(|window| window.pauses) {
+        if self.lease && paused && !self.windows.iter().any(|window| window.pauses && window.seen) {
             self.lease = false;
             out.push(DetailsEffect::Resume);
         }

@@ -297,7 +297,6 @@ fn game_frame(bench: &mut Bench, games: &mut Games) -> Vec<Box<game::Job>> {
         match step {
             Step::Compose(job) => asked.push(job),
             Step::Resize { id, rect } => drop(bench.details.step(DetailsEvent::Resize { id, rect })),
-            Step::Close(id) => drop(bench.details.step(DetailsEvent::Close(id))),
             Step::Move { id, dx, dy } => drop(bench.details.step(DetailsEvent::Drag { id, dx, dy })),
         }
     }
@@ -306,6 +305,10 @@ fn game_frame(bench: &mut Bench, games: &mut Games) -> Vec<Box<game::Job>> {
     let px = Rect::new(view.x * bench.ppp, view.y * bench.ppp, view.right() * bench.ppp, view.bottom() * bench.ppp);
     games.sync(&bench.details, px, &mut bench.renderer, &bench.tokens, &bench.styles, &*bench.text, bench.ppp, 1).unwrap();
     crate::common::see(&mut bench.details, |window| games.ready(window));
+    let replaced: Vec<_> = bench.details.visible().flat_map(|window| games.replaced(&bench.details, window.id)).collect();
+    for old in replaced {
+        bench.details.step(DetailsEvent::Close(old));
+    }
     asked
 }
 
@@ -339,16 +342,31 @@ fn a_game_window_is_seen_once_its_picture_fits_it_and_is_not_there_for_anybody_b
         assert_eq!((answers, window.seen, (window.rect.w, window.rect.h)), (pictures, true, size), "it is seen at its final size");
         assert!(games.at(&bench.details, middle).is_some_and(|(_, id, _)| id == first) && games.access(&bench.details, 1.5).len() == 1);
 
+        bench.details.step(DetailsEvent::Drag { id: first, dx: 40.0, dy: 25.0 });
+        let place = bench.details.window(first).unwrap().rect;
+        let visible = |bench: &Bench| bench.details.visible().map(|window| (window.id, window.rect)).collect::<Vec<_>>();
         bench.details.step(DetailsEvent::Open(designer("second")));
         let second = bench.details.top().unwrap().id;
-        let seen = |bench: &Bench| [first, second].map(|id| bench.details.window(id).map(|window| window.seen));
+        let (mut asked, mut swapped) = (0, false);
+        for frame in 0..10 {
+            for job in game_frame(&mut bench, &mut games) {
+                asked += 1;
+                assert!(games.composed(game::Reply { id: job.id, epoch: job.epoch, hour: job.asked.hour, scale: job.view.scale, result: Ok(Arc::clone(&blank)) }));
+            }
+            swapped |= visible(&bench) == [(second, place)];
+            assert_eq!(visible(&bench), [(if swapped { second } else { first }, place)], "in frame {frame} there is one of them, at the same place");
+        }
+        assert_eq!((asked, swapped), (pictures, true), "the new one takes the old one's place when its picture fits");
+
+        bench.details.step(DetailsEvent::Open(designer("third")));
+        let third = bench.details.top().unwrap().id;
         for _ in 0..3 {
             game_frame(&mut bench, &mut games);
         }
-        assert_eq!(seen(&bench), [Some(true), Some(false)], "the window it replaces stays until the next one is seen");
-        bench.details.step(DetailsEvent::Late(second));
+        assert_eq!(visible(&bench), [(second, place)], "the window it replaces stays until the next one is seen");
+        bench.details.step(DetailsEvent::Late(third));
         let asked: Vec<_> = (0..2).flat_map(|_| game_frame(&mut bench, &mut games)).collect();
-        assert_eq!((seen(&bench), asked.len()), ([None, Some(true)], 0), "a picture that does not come still gives a window");
+        assert_eq!((visible(&bench), asked.len()), (vec![(third, place)], 0), "a picture that does not come still gives a window");
         let nodes = |games: &Games| games.access(&bench.details, 1.5).pop().unwrap().nodes;
         let loading = |games: &Games| nodes(games).iter().any(|node| node.value.as_deref() == Some(game::READING));
         assert!(loading(&games) && nodes(&games).iter().any(|node| node.name.starts_with("Close")), "it says that it is loading and can be closed");
@@ -367,7 +385,7 @@ fn a_game_window_opened_while_time_plays_is_seen_with_its_first_whole_answer_and
     for (view, refused, late, answers) in [(large, false, false, 1), (small, false, false, 2), (large, true, false, 1), (small, false, true, 2)] {
         bench.reset(view, 1.5);
         let mut games = Games::default();
-        let opening = Opening { endpoint: game::DESIGNER.into(), fit: Fit::Centred, size: (960.0, 720.0), clock: app_state::details::Clock::Playhead, ..opening("playing", Area::new(100.0, 100.0, 40.0, 20.0)) };
+        let opening = Opening { endpoint: game::ORGANISATION.into(), fit: Fit::Centred, size: (960.0, 720.0), clock: app_state::details::Clock::Playhead, ..opening("playing", Area::new(100.0, 100.0, 40.0, 20.0)) };
         let mut hour = opening.hour;
         bench.details.step(DetailsEvent::Open(opening));
         let id = bench.details.top().unwrap().id;
@@ -386,12 +404,14 @@ fn a_game_window_opened_while_time_plays_is_seen_with_its_first_whole_answer_and
                 break;
             }
             for job in std::mem::replace(&mut under_way, asked) {
-                let result = if refused { Err(viewer_window_host::GameWindowError::Refused("no such design".into())) } else { Ok(Arc::clone(&blank)) };
+                let result = if refused { Err(viewer_window_host::GameWindowError::Refused("no such organisation".into())) } else { Ok(Arc::clone(&blank)) };
                 assert!(games.composed(game::Reply { id: job.id, epoch: job.epoch, hour: job.asked.hour, scale: job.view.scale, result }) && job.asked.hour < hour, "every answer is of an hour that has passed");
                 given += 1;
             }
         }
         assert_eq!(given, answers, "the first whole answer is enough");
+        let said = games.access(&bench.details, 1.5).pop().unwrap().nodes.into_iter().filter_map(|node| node.value).collect::<Vec<_>>();
+        assert_eq!(said.iter().any(|value| value == "no such organisation"), refused, "a refusal says why, also for an hour that has passed: {said:?}");
     }
 }
 

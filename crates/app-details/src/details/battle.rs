@@ -1095,6 +1095,14 @@ impl Held {
         self.scene.opacity()
     }
 
+    fn answered(&self) -> bool {
+        match self.sinking {
+            naval_battle::SinkingState::Loading => false,
+            naval_battle::SinkingState::Unlinked { .. } => true,
+            naval_battle::SinkingState::None | naval_battle::SinkingState::Linked { .. } => !matches!(self.link, Link::Wanted | Link::Asked),
+        }
+    }
+
     fn drawn_in(&self, window: &Window) -> bool {
         window.seen || self.settled
     }
@@ -1425,11 +1433,6 @@ impl Battles {
         self.held.values().any(|held| held.clock.as_ref().is_some_and(Local::playing))
     }
 
-    pub fn opening(&self) -> bool {
-        let unlinked = |held: &Held| matches!(held.link, Link::Wanted | Link::Asked);
-        self.animating() || self.held.values().any(|held| unlinked(held) || held.wants_view() && !held.failed && held.presented.is_none())
-    }
-
     pub fn animating(&self) -> bool {
         !self.closing.is_empty() || self.held.values().any(Held::animating)
     }
@@ -1520,9 +1523,6 @@ impl Battles {
         for window in details.windows() {
             let Some(held) = self.held.get_mut(&window.id) else { continue };
             let rect = super::host::pixels(window.rect, ppp);
-            if held.widget.is_none() && held.sinking_window && matches!(held.sinking, naval_battle::SinkingState::Loading) && window.withheld() {
-                continue;
-            }
             let share = held.pane_share(&style.motion, self.reduced, clock);
             held.fold_springs(&style.motion, self.reduced, clock);
             let room = (viewport.width(), viewport.height());
@@ -1607,7 +1607,7 @@ impl Battles {
                 held.fading = !held.scene.is_settled();
                 renderer.apply(widget, &held.scene.patch()).map_err(|why| why.to_string())?;
             }
-            held.settled |= !held.resizing && facts.is_none_or(|height| height == held.content_height);
+            held.settled |= (held.answered() || window.late) && !held.resizing && facts.is_none_or(|height| height == held.content_height);
         }
         let out = style.motion.get(MotionRole::OverlayOut);
         let mut kept = Vec::new();

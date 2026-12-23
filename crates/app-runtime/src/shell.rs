@@ -993,7 +993,7 @@ struct Routing {
     hovered: Option<Surface>,
     awaited: BTreeMap<app_state::details::DetailId, f64>,
     dismissing: Option<app_state::details::DetailId>,
-    arrived: Option<app_state::details::DetailId>,
+    arrived: bool,
     pointer: Option<egui::Pos2>,
     keys: HashMap<u32, egui::Key>,
     chrome: Vec<egui::Event>,
@@ -1331,6 +1331,7 @@ fn zoom(app: &App) -> f32 {
 
 
 const MAP_FRAMES_TO_LIST: u8 = 3;
+const OPENING: &str = "a window is still opening";
 
 pub(crate) fn frame_wait(limit: Option<u16>, since: f64) -> Option<f64> {
     let interval = 1.0 / f64::from(limit?);
@@ -4499,9 +4500,6 @@ impl Shell {
         for want in self.battles.follow_rows() {
             self.walk_battle(want);
         }
-        for (id, rect) in self.battles.take_resizes() {
-            self.act(AppEvent::Details(DetailsEvent::Resize { id, rect }));
-        }
         self.battle_art.extend(self.battles.take_freed_art());
         for want in self.battles.follow_backdrops() {
             self.draw_backdrop(want);
@@ -5084,7 +5082,7 @@ impl Shell {
             self.due_for("battle motion", 1.0 / 60.0);
             self.redraw = true;
         }
-        for (id, rect) in self.leaders.take_resizes() {
+        for (id, rect) in self.leaders.take_resizes().into_iter().chain(self.battles.take_resizes()) {
             self.act(AppEvent::Details(DetailsEvent::Resize { id, rect }));
             self.redraw = true;
         }
@@ -5102,6 +5100,7 @@ impl Shell {
             if art > 0 {
                 out.push(format!("{art} pictures in a window are loading"));
             }
+            out.extend(self.app.details().waiting().map(|_| OPENING.to_owned()));
         }
         if self.naval_hover_key.as_ref().is_some_and(|(_, key)| matches!(self.naval_hover.get(key), None | Some(app_state::details::Read::Loading))) {
             out.push("a naval battle's tooltip is being read".to_owned());
@@ -5123,8 +5122,8 @@ impl Shell {
         if !self.details_shown() {
             Vec::new()
         } else if clock_runs_on && playing {
-            let opening = self.battles.opening() || self.games.opening() || self.leaders.opening() || self.reader_windows.opening();
-            opening.then(|| "a window is still opening".to_owned()).into_iter().collect()
+            let opening = self.app.details().waiting().is_some() || self.battles.animating();
+            opening.then(|| OPENING.to_owned()).into_iter().collect()
         } else {
             self.windows_unfinished()
         }
@@ -5399,7 +5398,6 @@ impl Shell {
             app_state::details::Clock::Fixed => open.hour.or(pinned).or(playhead),
         }
         .unwrap_or(branch.extent.first);
-        self.routing.dismissing = None;
         if endpoint == crate::details::game::DIVISION
             && let Some(existing) = crate::details::game::open_template(self.app.details(), &subject, hour)
         {
@@ -5448,6 +5446,7 @@ impl Shell {
     }
 
     fn give_up_waiting(&mut self, but: Option<app_state::details::DetailId>) {
+        self.routing.dismissing = None;
         if let Some(waiting) = self.app.details().waiting().map(|window| window.id).filter(|id| Some(*id) != but) {
             self.act(AppEvent::Details(DetailsEvent::Close(waiting)));
         }
@@ -5466,7 +5465,12 @@ impl Shell {
         for (id, ready, late) in unseen {
             if ready {
                 self.act(AppEvent::Details(DetailsEvent::Seen { id, playing: false }));
-                self.routing.arrived = Some(id);
+                if self.app.details().window(id).is_some_and(|window| window.seen) {
+                    self.routing.arrived = true;
+                    for old in self.games.replaced(self.app.details(), id) {
+                        self.act(AppEvent::Details(DetailsEvent::Close(old)));
+                    }
+                }
                 self.redraw = true;
             } else if !late {
                 let due = *self.routing.awaited.entry(id).or_insert(self.time + app_state::details::PATIENCE);
@@ -5478,9 +5482,10 @@ impl Shell {
                 }
             }
         }
-        if self.app.input().holder(crate::input::POINTER).is_none()
-            && let Some(id) = self.routing.arrived.take()
-            && self.app.details().window(id).is_some()
+        let front = self.app.details().visible().next_back().map(|window| window.id);
+        if let Some(id) = front
+            && self.app.input().holder(crate::input::POINTER).is_none()
+            && std::mem::take(&mut self.routing.arrived)
         {
             self.drain([AppEvent::Input(InputEvent::Focus(Surface::Detail(id)))].into());
             self.sync_widget_focus();
@@ -8072,7 +8077,6 @@ impl Shell {
         );
         for step in steps {
             match step {
-                Step::Close(id) => self.act(AppEvent::Details(DetailsEvent::Close(id))),
                 Step::Move { id, dx, dy } => self.act(AppEvent::Details(DetailsEvent::Drag { id, dx, dy })),
                 Step::Resize { id, rect } => self.act(AppEvent::Details(DetailsEvent::Resize { id, rect })),
                 Step::Compose(job) => self.compose_game(*job),

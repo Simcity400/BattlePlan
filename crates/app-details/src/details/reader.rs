@@ -259,10 +259,6 @@ impl Readers {
         self.held.get(&id)?.links.iter().find(|(at, _)| *at == row).map(|(_, link)| link)
     }
 
-    pub fn opening(&self) -> bool {
-        self.held.values().any(|held| held.waiting && held.handle.is_none())
-    }
-
     pub fn unfinished(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.held.values().filter(|held| held.waiting).map(|_| "a detail pane is being read")
     }

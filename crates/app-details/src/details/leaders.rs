@@ -663,6 +663,7 @@ impl Leaders {
         for held in self.held.values_mut() {
             held.widget = None;
             held.drawn = None;
+            held.scene.reset_sent();
         }
     }
 
@@ -720,10 +721,6 @@ impl Leaders {
             held.drawn = None;
         }
         accepted
-    }
-
-    pub fn opening(&self) -> bool {
-        self.held.iter().any(|(id, held)| matches!(showing(&self.reads, held, *id), None | Some(Read::Loading)))
     }
 
     pub fn unfinished(&self) -> impl Iterator<Item = &'static str> + '_ {

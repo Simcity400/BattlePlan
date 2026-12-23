@@ -890,14 +890,14 @@ fn a_header_menu_lies_over_a_detail_window_and_takes_the_press_and_escape_before
 
 #[test]
 fn a_window_that_is_still_being_read_is_named_takes_no_key_and_is_shown_when_the_read_does_not_answer() {
-    use app_shell::details::{game, leaders, projects, reader};
+    use app_shell::details::{battle, game, leaders, projects, reader};
     app_shell::install();
     let run = Run::new("window-waits");
     let recording = run.recording("campaign");
     let folders = ["--game", &run.path("no-game"), "--user", &run.path("no-user")];
     let known = run.play(script([opened(&recording), vec![app(json!({ "Go": "Map" }))], vec![frames(2), json!("settle"), frames(2)]]), &folders);
-    let kinds = [leaders::DETAIL, reader::FACTION, projects::PROJECT, game::DESIGNER, game::ORGANISATION, game::EVENT, game::DIVISION];
-    let title = |kind: usize| game::title(kinds[kind]).or_else(|| reader::title(kinds[kind])).unwrap_or(leaders::TITLE);
+    let kinds = [battle::LAND, battle::NAVAL, battle::SINKING, leaders::DETAIL, reader::FACTION, projects::PROJECT, game::DESIGNER, game::ORGANISATION, game::EVENT, game::DIVISION];
+    let title = |kind: usize| battle::title_for(kinds[kind]).or_else(|| game::title(kinds[kind])).or_else(|| reader::title(kinds[kind])).unwrap_or(leaders::TITLE);
     let seen = |kind: usize, name: &str| json!({ "snapshot": run.path(&format!("{name}-{kind}.json")) });
     let escape = || vec![json!({ "key": { "name": "Escape" } }), frames(2)];
     let late = (app_state::details::PATIENCE * 1000.0) as u64 + 200;
@@ -976,6 +976,9 @@ fn a_press_held_while_a_window_appears_still_does_what_it_says_and_the_window_ta
         seen("replaced"),
         vec![json!({ "key": { "name": "Escape" } }), frames(2)],
         seen("given-up"),
+        vec![json!({ "click": at(rows[1]) }), json!({ "click": at(rows[1]) }), frames(3)],
+        seen("doubled"),
+        vec![json!({ "key": { "name": "Escape" } }), frames(2)],
         vec![json!({ "click": at(rows[0]) }), frames(20)],
         seen("waiting"),
         vec![json!({ "down": at(rows[1]) }), frames(2), json!("release-pool"), json!({ "rest-until": { "label": title, "seconds": 60 } }), frames(3)],
@@ -991,6 +994,7 @@ fn a_press_held_while_a_window_appears_still_does_what_it_says_and_the_window_ta
     let faction = app_shell::details::reader::title(app_shell::details::reader::FACTION).unwrap();
     assert_eq!(opening("replaced"), Some(format!("Opening {faction}")), "the window asked for last is the one that is on its way");
     assert_eq!(opening("given-up"), None, "and the one asked for before does not wait behind it");
+    assert_eq!(opening("doubled"), Some(format!("Opening {title}")), "a double click asks for the same window twice and does not cancel it");
     let looks = |name: &str| rows.map(|row| pixels(&run, name, row.map(|side| side.round() as usize)));
     let (before, waiting) = (looks("rest"), looks("waiting"));
     assert_eq!([waiting[0] != before[0], waiting[1] != before[1]], [true, false], "the row under the pointer stays lit after the click, and only that one");

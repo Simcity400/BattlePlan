@@ -227,6 +227,11 @@ fn opening_a_battle_while_the_campaign_plays_pauses_it_and_only_the_last_close_r
     assert!(details.step(DetailsEvent::Seen { id: second, playing: false }).effects().is_empty(), "a second window does not pause twice");
     assert!(!details.step(DetailsEvent::Close(first)).effects().contains(&DetailsEffect::Resume), "closing one battle cannot resume under another");
     assert!(details.step(DetailsEvent::Close(second)).effects().contains(&DetailsEffect::Resume), "the last owned close resumes");
+    details.step(DetailsEvent::Open(opening(battle::LAND, &subject)));
+    let third = details.top().unwrap().id;
+    details.step(DetailsEvent::Seen { id: third, playing: true });
+    details.step(DetailsEvent::Open(opening(battle::NAVAL, "combat:8:90@90.0")));
+    assert!(details.step(DetailsEvent::Close(third)).effects().contains(&DetailsEffect::Resume), "a battle that nobody has seen yet holds no pause");
     assert_eq!(app_shell::details::spec(battle::LAND).map(|spec| (spec.fit, spec.pauses)), Some((app_state::details::Fit::Centred, true)));
 }
 

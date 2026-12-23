@@ -217,11 +217,20 @@ impl Bench {
     }
 
     fn open_land(&mut self, as_of: i32) -> DetailId {
+        let want = self.ask_land(as_of);
+        self.link_land(&want)
+    }
+
+    fn ask_land(&mut self, as_of: i32) -> battle::Wanted {
         let subject = battle::subject(&LAND_KEY.encode(), OccurrenceId { born: 100, id: 0 });
         self.details.step(DetailsEvent::Open(opening(battle::LAND, &subject, battle::LAND_TITLE, as_of)));
         let id = self.details.top().expect("opened").id;
         let wanted = self.battles.follow(&self.details, &mut self.renderer, &BattleView::default());
-        let want = wanted.into_iter().find(|w| w.id == id).expect("link wanted");
+        wanted.into_iter().find(|w| w.id == id).expect("link wanted")
+    }
+
+    fn link_land(&mut self, want: &battle::Wanted) -> DetailId {
+        let id = want.id;
         let mut read = |hour: i32, ask: Ask| {
             Ok(Page { hour, ask, total: 1, bounded: false, rows: vec![land_link_row()], gaps: Vec::new(), light: None, cost: Default::default() })
         };
@@ -652,6 +661,20 @@ fn a_sunk_ship_whose_read_does_not_answer_says_so_in_a_window_with_room_for_it(b
     assert!(line.height() >= 16.0 && line.y1 <= window.h, "the line has its room inside the window, also when the graphics device was replaced meanwhile: {line:?} in {window:?}");
 }
 
+fn a_battle_is_there_once_it_is_known_which_one_it_is(bench: &mut Bench) {
+    bench.reset();
+    let want = bench.ask_land(200);
+    bench.sync();
+    assert_eq!(bench.details.waiting().map(|window| window.id), Some(want.id), "it neither pauses nor takes the keyboard before");
+    assert!(bench.battles.panes(&bench.details, [1600, 1000], None).is_empty() && bench.battles.access(&bench.details, 1.0).is_empty());
+    let id = bench.link_land(&want);
+    let place = bench.settled(id);
+    for _ in 0..3 {
+        bench.lay_out();
+        assert_eq!(bench.details.window(id).unwrap().rect, place, "it stays where it was first seen");
+    }
+}
+
 fn a_battle_in_a_narrow_view_at_a_fractional_scale_is_seen_and_comes_to_rest(bench: &mut Bench) {
     bench.reset();
     bench.ppp = 0.9;
@@ -728,6 +751,7 @@ fn battle_windows_cover_land_naval_sinking_hover_retry_and_fade() {
     sinking_window_starts_at_sinking_hour_when_linked_and_keeps_own_facts_when_unlinked(&mut bench);
     a_window_of_facts_fits_a_narrow_view_and_the_keyboard_visits_only_what_it_has(&mut bench);
     a_sunk_ship_whose_read_does_not_answer_says_so_in_a_window_with_room_for_it(&mut bench);
+    a_battle_is_there_once_it_is_known_which_one_it_is(&mut bench);
     a_battle_in_a_narrow_view_at_a_fractional_scale_is_seen_and_comes_to_rest(&mut bench);
     naval_hover_read_enriches_tooltip_and_rejects_late_replies_after_hover_moves();
     a_closed_battle_window_keeps_drawing_while_it_fades_and_then_leaves_the_renderer(&mut bench);

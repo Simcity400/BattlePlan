@@ -228,29 +228,8 @@ impl TipClock {
     }
 }
 
-pub(crate) struct Handover {
-    old: DetailId,
-    new: DetailId,
-    by: (f32, f32),
-    seen: bool,
-}
-
-pub(crate) fn handovers(details: &Details, kind_of: impl Fn(&str) -> bool) -> Vec<Handover> {
-    let windows = details.windows();
-    let mut out = Vec::new();
-    for (at, newer) in windows.iter().enumerate().rev() {
-        if !kind_of(&newer.endpoint) || out.iter().any(|handed: &Handover| handed.old == newer.id) {
-            continue;
-        }
-        let newest = windows[at + 1..].iter().all(|window| window.endpoint != newer.endpoint);
-        if !newest {
-            continue;
-        }
-        for older in windows[..at].iter().filter(|window| window.endpoint == newer.endpoint && window.id < newer.id) {
-            out.push(Handover { old: older.id, new: newer.id, by: (older.rect.x - newer.rect.x, older.rect.y - newer.rect.y), seen: newer.seen });
-        }
-    }
-    out
+fn replaced<'a>(details: &'a Details, by: &'a Window) -> impl DoubleEndedIterator<Item = &'a Window> {
+    details.windows().iter().filter(move |window| window.endpoint == by.endpoint && window.id < by.id)
 }
 
 #[derive(Clone)]
@@ -276,7 +255,6 @@ pub struct Reply {
 
 pub enum Step {
     Compose(Box<Job>),
-    Close(DetailId),
     Move { id: DetailId, dx: f32, dy: f32 },
     Resize { id: DetailId, rect: Area },
 }
@@ -603,7 +581,7 @@ impl Held {
         if self.failed.is_some() {
             return self.failed.as_deref();
         }
-        (self.shown.is_none() && self.unnamed).then(|| self.refused.as_deref()).flatten()
+        self.shown.is_none().then_some(self.refused.as_deref()).flatten()
     }
 
     fn changed(&mut self) {
@@ -1139,6 +1117,10 @@ impl Games {
         self.held.get(&window.id).is_some_and(|held| held.widget.is_some())
     }
 
+    pub fn replaced(&self, details: &Details, by: DetailId) -> Vec<DetailId> {
+        details.window(by).filter(|window| self.kind(&window.endpoint).is_some()).map(|window| replaced(details, window).map(|old| old.id).collect()).unwrap_or_default()
+    }
+
     pub fn get(&self, id: DetailId) -> Option<&Held> {
         self.held.get(&id)
     }
@@ -1175,13 +1157,6 @@ impl Games {
     pub fn follow(&mut self, details: &Details, ppp: f32, shown: Option<(&str, &str, u64)>, frames: Option<&dyn Fn() -> Arc<Frames>>, designs: &[CustomDesign]) -> Vec<Step> {
         let mut steps = Vec::new();
         let open: Vec<&Window> = details.windows().iter().filter(|window| self.kind(&window.endpoint).is_some()).collect();
-        let kinds = self.kinds;
-        for Handover { old, new, by: (dx, dy), seen } in handovers(details, |endpoint| kinds.iter().any(|kind| kind.spec.endpoint == endpoint)) {
-            if seen {
-                steps.push(Step::Close(old));
-            }
-            steps.push(Step::Move { id: new, dx, dy });
-        }
         let Some((recording, revision, branch)) = shown else { return steps };
         for window in open {
             let Some(kind) = self.kind(&window.endpoint) else { continue };
@@ -1215,11 +1190,17 @@ impl Games {
                 held.frames = Some(made());
             }
             let logical = held.shown.as_ref().map(|shown| shown.composition.logical_size);
-            let settled = logical.and_then(|logical| snug(logical, window.rect, details.viewport()));
-            if let Some(rect) = settled {
+            let old = replaced(details, window).next_back().filter(|_| !window.seen);
+            let place = old.map_or(window.rect, |old| old.rect);
+            let rect = logical.and_then(|logical| snug(logical, place, details.viewport())).unwrap_or(place);
+            if rect != window.rect {
                 steps.push(Step::Resize { id: window.id, rect });
+                if old.is_some() {
+                    let fitted = details.fits(rect);
+                    steps.push(Step::Move { id: window.id, dx: rect.x - fitted.x, dy: rect.y - fitted.y });
+                }
             }
-            let scale = logical.map_or(ppp, |logical| fit(logical, settled.unwrap_or(window.rect), ppp));
+            let scale = logical.map_or(ppp, |logical| fit(logical, rect, ppp));
             let wanted = held.wanted(scale);
             held.pictured |= held.shown.as_ref().is_some_and(|shown| (shown.scale - scale).abs() < f32::EPSILON);
             let naming = wanted.as_ref().is_some_and(|(.., refused)| refused.is_some()) || held.asked.as_ref().is_some_and(|asked| asked.naming);
@@ -1359,10 +1340,6 @@ impl Games {
 
     pub fn waiting(&self) -> bool {
         self.held.values().any(|held| held.asked.is_some())
-    }
-
-    pub fn opening(&self) -> bool {
-        self.held.values().any(|held| held.shown.is_none() && held.refused.is_none() && held.failed.is_none())
     }
 
     pub fn unfinished(&self) -> impl Iterator<Item = &'static str> + '_ {

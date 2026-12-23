@@ -922,7 +922,7 @@ impl App {
         match back {
             Origin::Widget { placement, .. } if self.pages.placement(placement).is_some() => Surface::Widget(placement),
             Origin::Widget { .. } if self.location == Location::Analytics => Surface::Dashboard,
-            Origin::Detail { id, .. } if self.details.window(id).is_some() => Surface::Detail(id),
+            Origin::Detail { id, .. } if self.details.window(id).is_some_and(|window| window.seen) => Surface::Detail(id),
             Origin::Map if self.location == Location::Map => Surface::Map(0),
             Origin::Widget { .. } | Origin::Detail { .. } | Origin::Map | Origin::Chrome => Surface::Chrome,
         }
