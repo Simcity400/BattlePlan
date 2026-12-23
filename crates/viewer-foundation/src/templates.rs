@@ -281,10 +281,9 @@ impl TypeAtlas {
 
     fn declared(sprites: &SpriteSet) -> (BTreeSet<String>, Vec<String>) {
         let mut declared: BTreeSet<String> = sprites
-            .iter()
-            .map(|(name, _)| name)
+            .names()
             .filter(|name| Self::wanted(name))
-            .cloned()
+            .map(str::to_owned)
             .collect();
         let mut refused = Vec::new();
         for (name, reason) in sprites.refused_names() {
