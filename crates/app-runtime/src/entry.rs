@@ -285,7 +285,7 @@ fn work_ahead(arguments: Vec<OsString>) -> u8 {
     let [version, recording] = &arguments[..] else { return 2 };
     let Ok(cache) = dashboard_core::config::Config::content_cache_dir_in(&platform::Folders::from_env()) else { return 1 };
     let forms = cache.join("form-cache");
-    if version != app_update::version() || !forms.is_dir() {
+    if version != app_update::current_version() || !forms.is_dir() {
         return 0;
     }
     let (game, user) = crate::agent::resolved_install_dirs(None);
@@ -293,10 +293,10 @@ fn work_ahead(arguments: Vec<OsString>) -> u8 {
     content_reader_layers::set_hash_cache_dir(cache);
     content_reader_layers::set_install_dirs(game, user);
     let recording = std::path::PathBuf::from(recording);
-    let opened = recording.clone();
+    let waiting = replay::campaign::refresh_lock::Waiting::on(&recording);
     std::thread::spawn(move || {
         job_priority::notice_at_once();
-        while !replay::campaign::refresh_lock::is_wanted(&opened) {
+        while !waiting.is_somebody() {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         std::process::exit(0);
@@ -310,8 +310,7 @@ fn work_ahead(arguments: Vec<OsString>) -> u8 {
     }
 }
 
-pub const WORK_AHEAD: &str = "work-ahead";
-const COMMANDS: [(&str, bool, Command); 2] = [(video_export::mf_worker::WORKER_ARG, false, encoder_worker), (WORK_AHEAD, false, work_ahead)];
+const COMMANDS: [(&str, bool, Command); 2] = [(video_export::mf_worker::WORKER_ARG, false, encoder_worker), ("work-ahead", false, work_ahead)];
 
 pub(crate) fn is_agent_command(first: &std::ffi::OsStr) -> bool {
     let Some(first) = first.to_str() else { return false };

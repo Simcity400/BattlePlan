@@ -79,11 +79,13 @@ fn pass(host: &Host, root: &Path, played: Option<SystemTime>, stop: &AtomicBool)
     let saved = |path: &PathBuf| std::fs::metadata(path).and_then(|held| held.modified()).ok();
     let mut files: Vec<PathBuf> = saved_files(root, true).0;
     files.sort_by_cached_key(|path| std::cmp::Reverse(saved(path)));
-    let app = std::env::current_exe().map(|recorder| recorder.with_file_name(REPLAY_EXECUTABLE)).unwrap_or_default();
-    let ended = || stop.load(Ordering::Acquire) || ahead::on_battery();
-    for path in files.iter().filter(|path| played.is_some_and(|played| saved(path) >= Some(played))) {
-        if let Err(error) = ahead::work_ahead(&app, app_update::version(), path, &ended) {
-            eprintln!("{}'s analytics are not worked out ahead: {error}", path.display());
+    let app = std::env::current_exe().map(|recorder| recorder.with_file_name(REPLAY_EXECUTABLE)).ok().filter(|app| app.is_file());
+    if let (Some(app), Some(played)) = (app, played) {
+        let ended = || stop.load(Ordering::Acquire) || ahead::on_battery();
+        for path in files.iter().filter(|path| saved(path) >= Some(played)) {
+            if let Err(error) = ahead::run_until(ahead::command(&app, app_update::current_version(), path), &ended) {
+                eprintln!("{}'s analytics are not worked out ahead: {error}", path.display());
+            }
         }
     }
     for path in files {

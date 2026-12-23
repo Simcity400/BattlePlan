@@ -260,13 +260,13 @@ fn refresh_locked(path: &Path, control: &OpenControl, opened: Option<Arc<Recorde
     let mut shown = opened.as_deref().map_or_else(|| complete.clone(), |opened| local_cache::present_groups(opened.reader()));
     let primary = opened.and_then(|opened| opened.reader().primary_file()).filter(|primary| primary.recording_file().revision() == src.revision());
     let lacking = facts.definitions.lacking();
-    let mut kept = local_cache::kept_files(&root, src, None);
     let kept_while_lacking = lacking.map(|lacking| local_cache::kept_files(&root, src, Some(&lacking))).unwrap_or_default();
     let already: BTreeSet<String> = kept_while_lacking.iter().flat_map(|(_, groups)| groups).chain(&complete).cloned().collect();
     if wanted.is_subset(&already) {
         return Ok(RefreshOutcome::Ready(lacking.into_iter().collect()));
     }
     if let Some(show) = &control.on_shard_ready {
+        let mut kept = local_cache::kept_files(&root, src, None);
         kept.extend(kept_while_lacking);
         kept.sort_by_cached_key(|(_, groups)| (!control.demand.awaits(groups), !groups.iter().all(|group| complete.contains(group)), std::cmp::Reverse(groups.len())));
         kept.retain(|(_, groups)| groups.iter().fold(false, |new, group| shown.insert(group.clone()) || new));

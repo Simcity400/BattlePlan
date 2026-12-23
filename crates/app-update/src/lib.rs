@@ -35,10 +35,6 @@ const VERSION: &str = match option_env!("BATTLEPLAN_VERSION") {
     Some(version) if !version.is_empty() => version,
     _ => env!("CARGO_PKG_VERSION"),
 };
-pub fn version() -> &'static str {
-    VERSION
-}
-
 const TEST_FEED: &str = "BATTLEPLAN_TEST_UPDATE_FEED";
 const TEST_KEY: &str = "BATTLEPLAN_TEST_UPDATE_KEY";
 const FIRST_CHECK: Duration = Duration::from_secs(15);

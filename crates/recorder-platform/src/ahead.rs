@@ -42,13 +42,18 @@ fn ends_with_this_program(child: &Child) -> io::Result<OwnedHandle> {
     if held { Ok(job) } else { Err(io::Error::last_os_error()) }
 }
 
-pub fn work_ahead(app: &Path, version: &str, recording: &Path, ended: &dyn Fn() -> bool) -> io::Result<()> {
-    if !app.is_file() || ended() {
-        return Ok(());
-    }
+pub fn command(app: &Path, version: &str, recording: &Path) -> Command {
     let mut command = Command::new(app);
     command.args([WORK_AHEAD, version]).arg(recording).env("RAYON_NUM_THREADS", "1");
-    let mut working = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS).spawn()?;
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW | IDLE_PRIORITY_CLASS);
+    command
+}
+
+pub fn run_until(mut command: Command, ended: &dyn Fn() -> bool) -> io::Result<()> {
+    if ended() {
+        return Ok(());
+    }
+    let mut working = command.spawn()?;
     let _job = match ends_with_this_program(&working) {
         Ok(job) => job,
         Err(error) => {
@@ -58,7 +63,7 @@ pub fn work_ahead(app: &Path, version: &str, recording: &Path, ended: &dyn Fn() 
     };
     loop {
         if let Some(status) = working.try_wait()? {
-            return if status.success() { Ok(()) } else { Err(io::Error::other(format!("{} ended with {status}", app.display()))) };
+            return if status.success() { Ok(()) } else { Err(io::Error::other(format!("{} ended with {status}", command.get_program().display()))) };
         }
         if ended() {
             working.kill()?;

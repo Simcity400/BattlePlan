@@ -641,74 +641,113 @@ fn an_opening_shows_what_became_ready_meanwhile_and_finishes_what_an_ended_pass_
     assert!(expected.len() >= LEAST_VALUED && differ.is_empty(), "a campaign worked out in pieces answers as one worked out in one go, and these differ: {differ:?}");
 }
 
-#[test]
-fn working_ahead_fills_the_apps_cache_gives_way_to_an_opening_and_leaves_an_unused_app_alone() {
-    use recorder_forms::local_cache::cached_groups_on_disk_in;
-    use recorder_forms::recorded::{OpenControl, Refreshed, refresh};
-    use replay::campaign::recorded::Threads;
+struct PlayedCampaign {
+    root: Folder,
+    recording: PathBuf,
+    forms: PathBuf,
+    folder: PathBuf,
+}
 
-    app_shell::install();
-    let root = Folder::new("ahead");
-    let campaign = recorder::Campaign::new(&root.0);
-    let recording = root.recordings().join("campaign.battleplan");
-    campaign.uninterrupted(&recording, 0..HOURS);
-    let elsewhere = root.0.join("elsewhere");
-    let forms = platform::Folders::under(&elsewhere, &elsewhere).cache().unwrap().join("viewer").join("form-cache");
-    let every = recorder_forms::cache::all_group_names();
-    let kept = || cached_groups_on_disk_in(&forms, &replay::campaign::file::open_reading(&recording).unwrap(), &[]);
-    let ahead = |version: &str| {
-        let mut command = recorder::command(&root.0);
-        command.env_remove("BATTLEPLAN_CLI_SHIM").args([app_runtime::entry::WORK_AHEAD, version]).arg(&recording);
+impl PlayedCampaign {
+    fn new(name: &str) -> Self {
+        app_shell::install();
+        let root = Folder::new(name);
+        let recording = root.recordings().join("campaign.battleplan");
+        recorder::Campaign::new(&root.0).uninterrupted(&recording, 0..HOURS);
+        let own = root.0.join("elsewhere");
+        let forms = platform::Folders::under(&own, &own).cache().unwrap().join("viewer").join("form-cache");
+        let folder = recorder_forms::local_cache::recording_dir_in(&forms, &replay::campaign::file::open_reading(&recording).unwrap(), None);
+        Self { root, recording, forms, folder }
+    }
+
+    fn ahead(&self, version: &str) -> std::process::Command {
+        let own = self.root.0.join("elsewhere");
+        let mut command = recorder_platform::ahead::command(Path::new(&common::battleplan()), version, &self.recording);
+        command.envs(platform::redirect(&own, &own));
         command
-    };
+    }
 
-    assert!(ahead(app_update::version()).status().unwrap().success());
-    assert!(!forms.exists(), "an app that never opened a campaign here is not given one");
-    std::fs::create_dir_all(&forms).unwrap();
-    assert!(ahead("another version").status().unwrap().success());
-    assert!(kept().is_empty(), "another version than the recorder's does nothing");
+    fn kept(&self) -> std::collections::BTreeSet<String> {
+        recorder_forms::local_cache::cached_groups_on_disk_in(&self.forms, &replay::campaign::file::open_reading(&self.recording).unwrap(), &[])
+    }
 
-    let mut working = ahead(app_update::version()).spawn().unwrap();
-    let control = OpenControl { cache_root: Some(forms.clone()), ..OpenControl::default() };
-    assert!(matches!(refresh(&recording, Threads::Global, &control, || {}, None), Ok(Refreshed::Updated { .. })), "an opening does not wait for the pass to end by itself");
-    assert_eq!(kept(), every);
-    assert!(working.wait().unwrap().success(), "and the pass ends without a fault");
+    fn hold_before_the_first_part(&self) -> std::fs::File {
+        std::fs::create_dir_all(&self.folder).unwrap();
+        let _ = std::fs::remove_file(self.folder.join(".bp-form-cache"));
+        let held = std::fs::File::options().create(true).truncate(false).write(true).open(self.folder.join(".active")).unwrap();
+        held.lock().unwrap();
+        held
+    }
 
-    std::fs::remove_dir_all(&forms).unwrap();
-    std::fs::create_dir_all(&forms).unwrap();
-    assert!(ahead(app_update::version()).status().unwrap().success());
-    assert_eq!(kept(), every, "left alone, it works out everything");
+    fn is_held(&self) -> bool {
+        self.folder.join(".bp-form-cache").is_file()
+    }
 }
 
 #[test]
-fn a_game_that_starts_ends_the_work_ahead_at_once_and_what_was_finished_stays() {
-    use recorder_forms::local_cache::{cached_groups_on_disk_in, recording_dir_in};
-    use recorder_forms::recorded::Refreshed;
-    use recorder_platform::ahead::work_ahead;
+fn working_ahead_gives_way_to_an_opening_and_leaves_an_unused_app_alone() {
+    use recorder_forms::recorded::{OpenControl, Refreshed, refresh};
+    use replay::campaign::recorded::Threads;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
-    app_shell::install();
-    let root = Folder::new("ahead-ended");
-    let campaign = recorder::Campaign::new(&root.0);
-    let recording = root.recordings().join("campaign.battleplan");
-    campaign.uninterrupted(&recording, 0..HOURS * 8);
-    let forms = platform::Folders::from_env().cache().unwrap().join("viewer").join("form-cache");
-    std::fs::create_dir_all(&forms).unwrap();
-    let source = replay::campaign::file::open_reading(&recording).unwrap();
-    let folder = recording_dir_in(&forms, &source, None);
-    let finished = || std::fs::read_dir(&folder).into_iter().flatten().flatten().any(|entry| entry.path().extension().is_some_and(|kind| kind == "form"));
-    let app = PathBuf::from(common::battleplan());
-
-    work_ahead(&app, app_update::version(), &recording, &|| true).unwrap();
-    assert!(!folder.exists(), "nothing begins while a game runs");
-    work_ahead(&app, app_update::version(), &recording, &finished).unwrap();
-    assert!(!replay::campaign::refresh_lock::is_active(&recording), "the campaign can be opened at once");
-    let kept = || cached_groups_on_disk_in(&forms, &source, &[]);
+    let played = PlayedCampaign::new("ahead");
     let every = recorder_forms::cache::all_group_names();
-    assert!(!kept().is_empty() && kept().len() < every.len(), "what was finished when the game started stays, and no more is made: {:?}", kept());
-    let (opened, _) = derived(&recording, &forms, "wars.scoreboard", false);
+    assert!(played.ahead(app_update::current_version()).status().unwrap().success());
+    assert!(!played.forms.exists(), "an app that never opened a campaign here is not given one");
+    std::fs::create_dir_all(&played.forms).unwrap();
+    assert!(played.ahead("another version").status().unwrap().success());
+    assert!(!played.folder.exists(), "another version than the recorder's does nothing");
+
+    let held = played.hold_before_the_first_part();
+    let mut working = Started(played.ahead(app_update::current_version()).spawn().unwrap());
+    while !played.is_held() {
+        assert!(working.0.try_wait().unwrap().is_none(), "the pass takes the campaign and comes to its first part");
+        std::thread::yield_now();
+    }
+    let waited = AtomicBool::new(false);
+    let opened = std::thread::scope(|scope| {
+        let opening = scope.spawn(|| {
+            let control = OpenControl { cache_root: Some(played.forms.clone()), ..OpenControl::default() };
+            matches!(refresh(&played.recording, Threads::Global, &control, || waited.store(true, Ordering::Release), None), Ok(Refreshed::Updated { .. }))
+        });
+        assert!(working.0.wait().unwrap().success(), "the pass ends by itself for the opening, with everything still to do");
+        assert!(played.kept().is_empty());
+        drop(held);
+        opening.join().unwrap()
+    });
+    assert!(waited.load(Ordering::Acquire) && opened, "the opening had to wait for the pass and then worked out the campaign itself");
+    assert_eq!(played.kept(), every);
+
+    std::fs::remove_dir_all(&played.folder).unwrap();
+    assert!(played.ahead(app_update::current_version()).status().unwrap().success());
+    assert_eq!(played.kept(), every, "left alone, the pass works out everything");
+}
+
+#[test]
+fn a_game_that_starts_ends_the_work_ahead_and_the_next_opening_finishes_it() {
+    use recorder_forms::recorded::{OpenControl, Refreshed, refresh};
+    use recorder_platform::ahead::run_until;
+    use replay::campaign::recorded::Threads;
+    use std::collections::BTreeSet;
+
+    let played = PlayedCampaign::new("ahead-ended");
+    let first = BTreeSet::from(["wars.scoreboard".to_owned()]);
+    let control = OpenControl { wanted_groups: Some(first.clone()), cache_root: Some(played.forms.clone()), ..OpenControl::default() };
+    assert!(matches!(refresh(&played.recording, Threads::Global, &control, || {}, None), Ok(Refreshed::Updated { .. })));
+
+    let held = played.hold_before_the_first_part();
+    run_until(played.ahead(app_update::current_version()), &|| true).unwrap();
+    assert!(!played.is_held(), "nothing begins while a game runs");
+    run_until(played.ahead(app_update::current_version()), &|| played.is_held()).unwrap();
+    assert!(!replay::campaign::refresh_lock::is_active(&played.recording), "the campaign can be opened at once");
+    assert_eq!(played.kept(), first, "what was finished stays, and no more is made");
+    drop(held);
+
+    let (opened, made) = derived(&played.recording, &played.forms, "wars.scoreboard", false);
     assert!(matches!(opened, Ok(Refreshed::Updated { .. })));
-    assert_eq!(kept(), every, "and the next opening finishes the rest");
-    std::fs::remove_dir_all(&folder).unwrap();
+    let every = recorder_forms::cache::all_group_names();
+    assert_eq!(made.into_iter().flatten().collect::<BTreeSet<_>>(), every.difference(&first).cloned().collect(), "the next opening makes only the rest");
+    assert_eq!(played.kept(), every);
 }
 
 #[test]

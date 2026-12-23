@@ -83,14 +83,22 @@ pub fn is_active(path: &Path) -> bool {
     }
 }
 
-pub fn is_wanted(path: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        windows::is_wanted(&key_of(path))
+pub struct Waiting(String);
+
+impl Waiting {
+    pub fn on(path: &Path) -> Self {
+        Self(key_of(path))
     }
-    #[cfg(not(windows))]
-    {
-        unix::is_wanted(&key_of(path))
+
+    pub fn is_somebody(&self) -> bool {
+        #[cfg(windows)]
+        {
+            windows::is_wanted(&self.0)
+        }
+        #[cfg(not(windows))]
+        {
+            unix::is_wanted(&self.0)
+        }
     }
 }
 
