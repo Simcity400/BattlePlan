@@ -1,0 +1,9 @@
+namespace game.values.air_power
+
+test "a menu is empty only when all of it is" {
+    assert Menu {}.is_zero()
+    assert !Menu { coverage: 1 }.is_zero()
+    assert !Menu { reductions: [0, 0, 0, -1] }.is_zero()
+    assert !Menu { contributions: [[Contribution { country: 1, amount: 0 }], []] }.is_zero()
+    assert !Menu { contributions: [[], [Contribution { country: 1, amount: 0 }]] }.is_zero()
+}

@@ -1,0 +1,108 @@
+/// The clock that plays a recording: a place between two hours, moved by seconds that somebody else counts.
+namespace game.time
+
+/// The hours a branch holds.
+@derive(Copy, Eq)
+pub struct Extent { pub first: i32, pub last: i32 }
+
+pub fn Extent.holds(extent: Extent, position: f64) -> bool {
+    position.is_finite() && position >= extent.first.to_f64() && position <= extent.last.to_f64()
+}
+
+@derive(Copy, Eq)
+pub struct Sample {
+    pub branch: u64
+    pub position: f64
+    pub playing: bool
+    pub hours_per_second: f64
+    /// Goes up with every jump, never while time runs.
+    pub generation: u64
+}
+
+pub fn Sample.hour(sample: Sample) -> i32 { sample.position.floor().to_i32() }
+
+/// Why `position` can't be shown, or nothing.
+pub fn outside(branch: u64, extent: Extent, position: f64) -> Option<str> {
+    if extent.holds(position) { return .None }
+    let why = "Position "
+    game.text.push_display(mut why, position)
+    why.push(if position.is_finite() { " is outside branch $branch (${extent.first}..${extent.last})" } else { " is not a finite hour" })
+    .Some(why)
+}
+
+@derive(Copy, Eq)
+priv struct Opened { branch: u64, extent: Extent, position: f64 }
+
+@derive(Copy, Eq)
+pub struct Clock { priv opened: Option<Opened>, priv playing: bool, priv hours_per_second: f64, priv generation: u64 }
+
+pub fn Clock.new(hours_per_second: f64) -> Clock fails { game.Refused } {
+    let clock = Clock { opened: .None, playing: false, hours_per_second: 1.0, generation: 0 }
+    clock.set_speed(hours_per_second)?
+    clock
+}
+
+priv fn check_extent(branch: u64, extent: Extent, position: f64) fails { game.Refused } {
+    if extent.first > extent.last { fail game.Refused { why: "Branch $branch holds no hour (${extent.first}..${extent.last})" } }
+    if outside(branch, extent, position) is .Some(why) { fail game.Refused { why: why.clone() } }
+}
+
+pub fn Clock.open(mut clock: Clock, branch: u64, extent: Extent, position: f64) fails { game.Refused } {
+    check_extent(branch, extent, position)?
+    clock.opened = .Some(Opened { branch, extent, position })
+    clock.generation += 1
+    clock.playing = clock.playing && position < extent.last.to_f64()
+}
+
+/// The open branch holds other hours now; the place stays.
+pub fn Clock.extend(mut clock: Clock, branch: u64, extent: Extent) fails { game.Refused } {
+    if extent.first > extent.last { fail game.Refused { why: "Branch $branch holds no hour (${extent.first}..${extent.last})" } }
+    let .Some(opened) = clock.opened else { fail game.Refused { why: "The clock has no branch open" } }
+    if opened.branch != branch { fail game.Refused { why: "Branch $branch is not open" } }
+    check_extent(branch, extent, opened.position)?
+    clock.opened = .Some(Opened { extent, ..opened })
+    clock.playing = clock.playing && opened.position < extent.last.to_f64()
+}
+
+pub fn Clock.seek(mut clock: Clock, position: f64) fails { game.Refused } {
+    let .Some(opened) = clock.opened else { fail game.Refused { why: "The clock has no branch open" } }
+    check_extent(opened.branch, opened.extent, position)?
+    clock.opened = .Some(Opened { position, ..opened })
+    clock.generation += 1
+    clock.playing = clock.playing && position < opened.extent.last.to_f64()
+}
+
+/// Does nothing at the last hour.
+pub fn Clock.play(mut clock: Clock) { clock.playing = clock.opened is .Some(opened) && opened.position < opened.extent.last.to_f64() }
+pub fn Clock.pause(mut clock: Clock) { clock.playing = false }
+
+pub fn Clock.set_speed(mut clock: Clock, hours_per_second: f64) fails { game.Refused } {
+    if !(hours_per_second.is_finite() && hours_per_second > 0.0) {
+        let why = "Speed "
+        game.text.push_display(mut why, hours_per_second)
+        why.push(" hours a second cannot play")
+        fail game.Refused { why }
+    }
+    clock.hours_per_second = hours_per_second
+}
+
+/// Stops at the last hour.
+pub fn Clock.advance(mut clock: Clock, seconds: f64) {
+    let .Some(opened) = clock.opened else { return }
+    if !clock.playing || !(seconds.is_finite() && seconds > 0.0) { return }
+    let last = opened.extent.last.to_f64()
+    let position = opened.position + seconds * clock.hours_per_second
+    if position.is_finite() && position < last {
+        clock.opened = .Some(Opened { position, ..opened })
+    } else {
+        clock.opened = .Some(Opened { position: last, ..opened })
+        clock.playing = false
+    }
+}
+
+pub fn Clock.sample(clock: Clock) -> Option<Sample> {
+    let opened = clock.opened?
+    .Some(Sample { branch: opened.branch, position: opened.position, playing: clock.playing, hours_per_second: clock.hours_per_second, generation: clock.generation })
+}
+pub fn Clock.extent(clock: Clock) -> Option<Extent> { .Some((clock.opened?).extent) }
+pub fn Clock.hours_per_second(clock: Clock) -> f64 { clock.hours_per_second }

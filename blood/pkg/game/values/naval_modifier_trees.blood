@@ -1,0 +1,75 @@
+/// Who owns each modifier tree of a naval battle.
+namespace game.values.naval_modifier_trees
+
+/// The order is the recorded number.
+@derive(Copy, Eq, Ord, Hash, std.arena.Ordinal)
+pub enum Kind {
+    Country
+    Pride
+    Experience
+    Medals
+    Doctrine
+    Terrain
+    Weather
+    Night
+    TaskForce
+    Commander
+    CommanderClass
+    Critical
+    Support0
+    Support1
+    Support2
+    Support3
+    SideTerrain
+    SideWeather
+}
+pub const Kind.COUNT: u8 = 18
+
+pub fn Kind.number(kind: Kind) -> u8 { std.arena.Ordinal.index(kind).to_u8() }
+pub fn Kind.from_u8(value: u8) -> Option<Kind> { if value < Kind.COUNT { .Some(std.arena.Ordinal.of(value.to_u64())) } else { .None } }
+/// Whether the tree stays the same from hour to hour until it is written anew.
+pub fn Kind.carried(kind: Kind) -> bool { kind is .Country | .Commander }
+
+@derive(Copy, Eq, Ord, Hash, std.arena.Ordinal)
+pub enum SideSource { Country, Weather, Terrain, Commander, OpposingCommander }
+
+pub fn SideSource.from_ordinal(value: u16) -> Option<SideSource> { if value < 5 { .Some(std.arena.Ordinal.of(value.to_u64())) } else { .None } }
+
+/// A tree's key: what it is about, whose it is, and which one of theirs.
+@derive(Copy, Eq, Ord, Hash)
+pub struct Owner { pub kind: Kind, pub id: u64, pub part: u32 }
+
+/// A ship in a battle, and everything about it that owns a tree.
+@derive(Copy, Eq)
+pub struct ShipLinks { pub reference: u64, pub ship: u64, pub task_force: u64, pub country: u32, pub commander: u64, pub ship_class: u32, pub subunit: u32 }
+
+pub fn ship_owner(scope: u8, index: u32, selector: u32, links: ShipLinks) -> Option<Owner> {
+    if scope > 15 { return .None }
+    let kind = Kind.from_u8(scope)?
+    let (id, part): (u64, u32) = match kind {
+        .Country => (links.country.to_u64(), 0)
+        .Pride => (0, 0)
+        .Experience | .Medals => (links.ship, 0)
+        .Doctrine => (links.task_force, selector)
+        .Terrain => (links.task_force, links.ship_class)
+        .Weather | .Night | .TaskForce => (links.task_force, 0)
+        .Commander => (links.commander, 0)
+        .CommanderClass => (links.commander, links.subunit)
+        .Critical => (links.ship, index)
+        .Support0 | .Support1 | .Support2 | .Support3 => (links.reference, 0)
+        .SideTerrain | .SideWeather => return .None
+    }
+    .Some(Owner { kind, id, part })
+}
+
+pub fn side_owner(source: SideSource, combat: u64, country: Option<u32>, commander: u64, opposing_commander: u64) -> Option<Owner> {
+    let own = country?
+    match source {
+        .Country => .Some(Owner { kind: .Country, id: own.to_u64(), part: 0 })
+        .Weather => .Some(Owner { kind: .SideWeather, id: combat, part: 0 })
+        .Terrain => .Some(Owner { kind: .SideTerrain, id: combat, part: 0 })
+        .Commander if commander != 0 => .Some(Owner { kind: .Commander, id: commander, part: 0 })
+        .OpposingCommander if opposing_commander != 0 => .Some(Owner { kind: .Commander, id: opposing_commander, part: 0 })
+        .Commander | .OpposingCommander => .None
+    }
+}
