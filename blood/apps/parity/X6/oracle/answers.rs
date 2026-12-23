@@ -1,11 +1,3 @@
-// The Rust side of the decoder's comparison: makes the inputs and writes what iced-x86 says about them.
-//   answers cases OUT            every opcode in every context with random operands, 16 bytes a case: 15 bytes and how many of them count
-//   answers noise OUT            bytes to decode at every place, half of them prefixes and escapes
-//   answers section EXE OUT      the code section of a game build
-//   answers functions EXE OUT    the extents of its functions, as pairs of u32 counted from the section's start
-//   answers facts                what registers, sizes and mnemonics say about themselves, and the few codes with names
-//   answers hash|text cases|places FILE [FROM COUNT]
-//   answers hash|text walk FILE EXTENTS
 mod probe;
 use iced_x86::*;
 use probe::*;
@@ -37,7 +29,6 @@ fn cases(out: &mut impl Write) -> usize {
         let r = random.next();
         match space {
             Space::Legacy(_) => {
-                // REX stands in front of the opcode and its escapes.
                 let escapes = match space { Space::Legacy(0) => 1, Space::Legacy(1) => 2, _ => 3 };
                 let at = head.len() - escapes;
                 let has_rex = at > 0 && head[at - 1] & 0xf0 == 0x40;
@@ -59,7 +50,6 @@ fn cases(out: &mut impl Write) -> usize {
         if random.one_in(8) { head.insert(0, [0xf0, 0x26, 0x2e, 0x36, 0x3e, 0x64, 0x65, 0x48][(r >> 24) as usize & 7]) }
         head.push(modrm);
         while head.len() < 15 { head.push((random.next() >> 20) as u8) }
-        // Small and round numbers come up more often in code than by chance.
         if random.one_in(4) { let at = end + 2; if at + 4 <= 15 { head[at + 1..at + 4].fill(0) } }
         head.truncate(15);
         head.push(if random.one_in(16) { (r >> 32) as u8 % 16 } else { 15 });
@@ -91,7 +81,6 @@ fn noise(out: &mut impl Write) {
 
 fn u32_at(b: &[u8], at: usize) -> u32 { u32::from_le_bytes(b[at..at + 4].try_into().unwrap()) }
 
-/// The first executable section (file offset, size, address) and the address and size of the exception directory.
 fn sections(b: &[u8]) -> ((usize, usize, u32), Vec<(u32, u32)>) {
     let pe = u32_at(b, 0x3c) as usize;
     let count = u16::from_le_bytes([b[pe + 6], b[pe + 7]]) as usize;
@@ -161,8 +150,64 @@ fn main() {
         "section" => { let b = std::fs::read(&args[1]).unwrap(); let ((from, size, _), _) = sections(&b); std::fs::write(&args[2], &b[from..from + size]).unwrap(); println!("{size} bytes"); }
         "functions" => { let b = std::fs::read(&args[1]).unwrap(); let (_, f) = sections(&b); let mut out = create(&args[2]); for (a, z) in &f { out.write_all(&a.to_le_bytes()).unwrap(); out.write_all(&z.to_le_bytes()).unwrap(); } println!("{} functions", f.len()); }
         "facts" => facts(),
+        "test" => test(),
         verb => run(verb == "text", &args[1], &args[2..]),
     }
+}
+
+fn test_bytes(space: Space, opcode: u8, random: &mut Random) -> Vec<u8> {
+    let (r, more, rest) = (random.next(), random.next(), random.next());
+    let byte = |shift: u32| (r >> shift) as u8;
+    let is_plain = r & 1 == 0;
+    let mut out = vec![];
+    match space {
+        Space::Legacy(map) => {
+            for shift in [8, 16] {
+                let prefix = [0, 0, 0, 0x66, 0xf3, 0xf2, 0x67, 0xf0][usize::from(byte(shift) & 7)];
+                if prefix != 0 { out.push(prefix) }
+            }
+            if byte(24) & 1 != 0 { out.push(0x40 | byte(32) & 15) }
+            out.extend([0x0f, [0, 0, 0x38, 0x3a][usize::from(map)]].iter().take([0, 1, 2, 2][usize::from(map)]));
+        }
+        Space::Vex(map) | Space::Xop(map) => out.extend([if matches!(space, Space::Vex(_)) { 0xc4 } else { 0x8f }, byte(8) & 0xe0 | map, if is_plain { byte(16) & 0x87 | 0x78 } else { byte(16) }]),
+        Space::Evex(map) => out.extend([0x62, byte(8) & 0xf0 | map, if is_plain { byte(16) & 0x87 | 0x7c } else { byte(16) | 4 }, if is_plain { byte(24) & 0x70 | 8 } else { byte(24) }]),
+        Space::Now => { out.extend([0x0f, 0x0f, more as u8]); out.resize(15, opcode); return out; }
+    }
+    out.push(opcode);
+    out.extend(more.to_le_bytes());
+    out.extend(rest.to_le_bytes());
+    out.truncate(15);
+    out
+}
+
+fn digest(told: &Told) -> u64 {
+    let fold = |values: &[u64]| values.iter().fold(0xcbf2_9ce4_8422_2325, |h, &v| mix(h, v));
+    let registers = told.registers.iter().fold(0u64, |sum, &r| sum.wrapping_add(fold(&[r])));
+    let memory = told.memory.iter().fold(0u64, |sum, m| sum.wrapping_add(fold(m)));
+    fold(&told.numbers).wrapping_add(registers).wrapping_add(memory)
+}
+
+fn test() {
+    let mut factory = InstructionInfoFactory::new();
+    for space in SPACES {
+        let mut random = Random(1);
+        let (mut sum, mut valid) = (0u64, 0);
+        for n in 0..1 << 16 {
+            let bytes = test_bytes(space, n as u8, &mut random);
+            let mut decoder = Decoder::with_ip(64, &bytes, BASE, DecoderOptions::NONE);
+            let i = decoder.decode();
+            sum = mix(sum, digest(&told(&decoder, &i, &mut factory)));
+            valid += usize::from(!i.is_invalid());
+        }
+        println!("(0x{sum:016x}, {valid})");
+    }
+    let mut sum = 0u64;
+    for r in Register::values().filter(|r| !format!("{r:?}").starts_with("DontUse")) {
+        for value in [r.size() as u64, r.number() as u64, r.full_register() as u64, r.is_gpr() as u64, r.is_gpr32() as u64, r.is_gpr64() as u64, r.is_xmm() as u64] { sum = mix(sum, value) }
+    }
+    for m in MemorySize::values() { sum = mix(sum, m.size() as u64) }
+    for m in Mnemonic::values() { for byte in format!("{m:?} ").bytes() { sum = mix(sum, u64::from(byte)) } }
+    println!("0x{sum:016x}");
 }
 
 fn facts() {
@@ -184,7 +229,6 @@ fn facts() {
     end.set_code(Code::Retnq);
     end.set_ip(77);
     println!("return {} {} {} {} {} {:?}", end.mnemonic() as u32, end.flow_control() as u32, end.op_count(), end.len(), end.ip(), end.op0_register());
-    // Walking code by position and address, over a place that isn't an instruction and up to the end.
     let code = [0x90, 0xc3, 0x74, 5, 0x48, 0x8d, 0x0d, 1, 0, 0, 0, 0x06, 0x90, 0xe8];
     let mut d = Decoder::with_ip(64, &code, 0x1000, DecoderOptions::NONE);
     for (position, ip) in [(4, 0x5000), (2, 0x1002), (0, 0), (13, 0x900d), (14, 0x900e)] {
