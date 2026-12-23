@@ -471,25 +471,6 @@ pub fn probe_backends(ffmpeg_path: Option<&Path>) -> BackendAvailability {
     BackendAvailability { media_foundation, ffmpeg }
 }
 
-pub fn open(config: &VideoConfig, audio: Option<AudioConfig>, staged_path: &Path) -> io::Result<Box<dyn VideoSink>> {
-    config.validate()?;
-    if let Some(audio) = audio {
-        audio.validate()?;
-    }
-    let open_ffmpeg = || ffmpeg::FfmpegSink::open(config, audio, staged_path).map(|sink| Box::new(sink) as Box<dyn VideoSink>);
-    match config.backend {
-        BackendChoice::MediaFoundation => open_mf(config, audio, staged_path),
-        BackendChoice::Ffmpeg => open_ffmpeg(),
-        BackendChoice::Auto if cfg!(windows) => match open_mf(config, audio, staged_path) {
-            Ok(sink) => Ok(sink),
-            Err(mf_error) => open_ffmpeg().map_err(|ff_error| {
-                io::Error::other(format!("No working MP4 encoder is available. Media Foundation: {mf_error}. FFmpeg: {ff_error}"))
-            }),
-        },
-        BackendChoice::Auto => open_ffmpeg(),
-    }
-}
-
 fn open_mf(config: &VideoConfig, audio: Option<AudioConfig>, staged_path: &Path) -> io::Result<Box<dyn VideoSink>> {
     #[cfg(windows)]
     {

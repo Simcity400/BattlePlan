@@ -6,7 +6,7 @@ pub const USAGE: &str = "battleplan [RECORDING] [--data DIR] [--recording FILE] 
                   [--dev-styles DESIGN_DIR] [--dev-theme THEME_FILE] [--dev-session FILE]
                   [--headless --script FILE [--shot PNG] [--snapshot JSON]]
 battleplan data ...
-battleplan render ... | battleplan export-video ... (battleplan render --help for their options)
+battleplan render ... | battleplan export ... (--help after either lists its options)
 
 --branch, --hour and --camera open the recording in that history, at that game hour and with the map's camera there.
 --dev-styles restyles the running app whenever design/tokens.json or design/family-styles.json in that folder changes, and --dev-theme whenever that theme file changes; neither is saved.
@@ -126,7 +126,7 @@ pub(crate) const EXPORT_USAGE: &str = "battleplan render --recording FILE --targ
 battleplan export-video --recording FILE --target page:PAGE|widget:PAGE/N|map --from-hour A --to-hour B --out FILE.mp4 [OPTIONS]
 
 OPTIONS: --data DIR (the profile whose saved pages, settings and caches are used), --size WxH (up to 3840x2160), --branch N, --join CHILD=PARENT,
-         --overwrite, --framing fit|full|viewport (for a page: the widgets that fit and read well, the default; the whole page; or the page at screen size), --date-stamp on|off, --follow-pinned, --audio,
+         --overwrite, --framing fit|full|viewport (for a page: the widgets that fit and read well, the default; the whole page; or the page at screen size), --date-stamp on|off, --follow-pinned,
          for the map --camera X,Z,HEIGHT, --viewport WxH (the view the crop is drawn on), --crop X,Y,W,H (fractions of that view),
          and for video --fps 24|30|60|120, --speed HOURS_PER_SECOND, --linear, --cut-seconds S, --quality standard|high|max,
          or a loop instead of a video: --format gif|webp, --seam end|pingpong, --fps 10|15|20|25,

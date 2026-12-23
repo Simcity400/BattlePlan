@@ -330,7 +330,7 @@ impl MapView {
         }
     }
 
-    pub fn crop(&mut self, viewport: [u32; 2], crop: viewer::video_export::CropRect) {
+    pub fn crop(&mut self, viewport: [u32; 2], crop: viewer::crop::CropRect) {
         if let Some(held) = self.held.as_mut() {
             held.map.crop(viewport, crop);
         }

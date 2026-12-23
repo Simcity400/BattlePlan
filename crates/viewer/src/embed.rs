@@ -691,7 +691,7 @@ impl Map {
 
     pub fn crop_camera(&self, reference: Place, view: [u32; 2], crop: [f32; 4], projection_scale: Option<f32>) -> Option<Place> {
         let [x, y, width, height] = crop;
-        let placed = self.0.as_ref()?.viewer.crop_camera(viewer_gpu::camera::Placement::map([reference.x, reference.z], reference.height), view, crate::video_export::CropRect { x, y, width, height }, projection_scale)?;
+        let placed = self.0.as_ref()?.viewer.crop_camera(viewer_gpu::camera::Placement::map([reference.x, reference.z], reference.height), view, crate::crop::CropRect { x, y, width, height }, projection_scale)?;
         Some(Place { x: placed.center[0], z: placed.center[1], height: placed.height })
     }
 
@@ -711,8 +711,8 @@ impl Map {
         }
     }
 
-    pub fn crop(&mut self, viewport: [u32; 2], crop: crate::video_export::CropRect) {
-        self.held().viewer.video_crop = (!crop.is_full()).then_some((Some(viewport), crop));
+    pub fn crop(&mut self, viewport: [u32; 2], crop: crate::crop::CropRect) {
+        self.held().viewer.opening_crop = (!crop.is_full()).then_some((viewport, crop));
     }
 
     pub fn camera_mode(&mut self, mode: dashboard_core::protocol::CameraMode, overlays: bool) {

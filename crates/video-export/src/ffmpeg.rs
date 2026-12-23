@@ -153,12 +153,6 @@ pub(crate) struct FfmpegSink {
 }
 
 impl FfmpegSink {
-    pub fn open(config: &VideoConfig, audio: Option<AudioConfig>, staged_path: &Path) -> io::Result<Self> {
-        let info = probe(config.ffmpeg_path.as_deref())?;
-        let encoder = info.encoders.iter().find(|encoder| config.takes(encoder)).cloned().ok_or_else(|| io::Error::other(crate::NO_SOFTWARE))?;
-        Self::open_with(&info, &encoder, config, audio, staged_path, EncoderControl::new())
-    }
-
     pub fn open_with(
         info: &FfmpegInfo,
         encoder: &str,
