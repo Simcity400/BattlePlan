@@ -1,0 +1,14 @@
+/// The hooks of `pkg/collector/hook` alone, with callbacks that only count, for a test host that calls every kind of site.
+Package {
+    name: "hooks_proof"
+    caps: [.Fs, .Clock, .Scheduler]
+    ffi: Ffi {
+        symbols: ["hooks_*", "core_occupied", "core_family_inside"]
+        windows: Link {
+            c_sources: ["native/shells.c", "native/guard.c", "native/stubs.S"]
+            c_flags: ["-std=c17", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-Wall", "-Wextra", "-Werror"]
+            libs: ["ntdll"]
+        }
+    }
+    deps: [Dep { name: "collector", caps: [.Fs, .Clock, .Scheduler], allow_ffi: true }, Dep { name: "engine", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "sys", allow_ffi: true }]
+}

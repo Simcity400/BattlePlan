@@ -329,6 +329,10 @@ pub fn look_around(move ours: Vec<Stretch>) -> Outcome needs { Machinery } {
 /// Publishes or restores a family. Either all its sites change or none does.
 pub fn swap_family(mut hooks: [Hook], publish: bool) -> Outcome needs { Machinery } {
     let round = Round { purpose: if publish { .Publish } else { .Restore }, windows_error: 0, threads: 0 }
+    swap_in(mut hooks, mut round)
+}
+priv fn swap_in(mut hooks: [Hook], mut round: Round) -> Outcome needs { Machinery } {
+    let publish = round.purpose == .Publish
     if !hooks.any({ h => changes(h, publish) }) { return .Done }
     let opened = open_sites(mut hooks)
     let outcome: Outcome = .Failed

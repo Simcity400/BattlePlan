@@ -1,0 +1,147 @@
+/// What the test host calls: families of hooks behind a handle, and the machine code without placing it.
+namespace hooks_proof
+
+priv struct Family { hooks: Vec<collector.hook.Hook> }
+
+@repr(C)
+@derive(Copy)
+pub struct Placed {
+    /// Runs the function as if nothing were hooked, or 0.
+    callable: u64
+    page: u64
+    /// A tap's bridge, or 0.
+    bridge: u64
+}
+
+/// Copies as much of `text` as fits and ends it with a zero.
+priv fn answer(text: str, mut out: [u8]) {
+    let bytes = std.bytes.of_str(text)
+    let len = std.num.min(bytes.len(), out.len() - 1)
+    let _ = std.slice.copy_bytes(mut out[..len], bytes[..len])
+    out[len] = 0
+}
+
+@export("hooks_open")
+pub fn open() -> u64 { std.hot.box_new(Family { hooks: [] }) }
+
+/// Builds a hook that isn't published yet. Answers false and the reason when the site can't take it.
+@export("hooks_add")
+pub fn add(family: u64, kind: u32, site: u64, code: [u8], landing: collector.hook.Landing, mut placed: Placed, mut why: [u8]) -> bool {
+    let original: [u8; 16] = [0; 16]
+    try {
+        if code.len() > 16 { fail collector.hook.Refused { why: "a hook needs 5 to 16 checked bytes" } }
+        let _ = std.slice.copy_bytes(mut original[..code.len()], code)
+        let hook = provide { std.Unsafe, collector.hook.Windows, collector.hook.Observers, collector.hook.Guard } { collector.hook.place(collector.hook.kind_of(kind)?, site, original, code.len(), landing)? }
+        placed = Placed { callable: hook.callable(), page: hook.code().begin, bridge: hook.bridge().begin }
+        let owner = std.hot.box_take<Family>(family)
+        owner.hooks.push(move hook)
+        std.hot.box_put(family, move owner)
+        true
+    } catch {
+        collector.hook.Refused { why: reason } => {
+            answer(reason, mut why)
+            false
+        }
+    }
+}
+
+/// What the host asks for.
+@derive(Copy, Eq)
+@repr(u32)
+pub enum Change { Restore, Publish, PublishAndTrap }
+
+@export("hooks_swap")
+pub fn swap_for_host(family: u64, change: Change, mut windows_error: u32) -> collector.hook.Outcome {
+    provide { collector.hook.Windows, collector.hook.Guard, collector.hook.Observers } {
+        std.hot.with_box_mut<Family, collector.hook.Outcome>(family) { mut f => collector.hook.swap_and_tell(mut f.hooks, change != .Restore, change == .PublishAndTrap, mut windows_error) }
+    }
+}
+
+/// While every other thread of the process stands still. `guard.c` starts them again if this traps.
+@export("hooks_held")
+pub fn act_held(mut hooks: [collector.hook.Hook], code: [collector.hook.Stretch], mut threads: [collector.hook.Thread], mut round: collector.hook.Round) -> collector.hook.Outcome {
+    provide { std.Unsafe, collector.hook.Windows, collector.hook.Passages } { collector.hook.act_held(mut hooks, code, mut threads, mut round) }
+}
+
+/// Frees the family. Answers how many hooks still own their site and so keep their memory.
+@export("hooks_close")
+pub fn close(family: u64) -> u64 {
+    let Family { hooks } = std.hot.box_into_inner<Family>(family)
+    let kept: u64 = 0
+    provide { collector.hook.Windows, collector.hook.Guard, collector.hook.Observers } { for h in hooks { if !h.remove() { kept += 1 } } }
+    kept
+}
+
+/// The length of the first instruction, or 0 and the reason.
+@export("hooks_instruction_len")
+pub fn instruction_len(code: [u8], mut why: [u8]) -> u64 {
+    try { collector.hook.first_length(code)? } catch {
+        collector.hook.Refused { why: reason } => {
+            answer(reason, mut why)
+            0
+        }
+    }
+}
+
+/// The moved form of `original`, or 0 bytes and the reason.
+@export("hooks_moved")
+pub fn moved_for_host(original: [u8], site: u64, to: u64, mut out: [u8], mut why: [u8]) -> u64 {
+    try {
+        let code = collector.hook.moved_code(original, site, to)?
+        std.slice.copy_bytes(mut out[..code.len()], code)
+    } catch {
+        collector.hook.Refused { why: reason } => {
+            answer(reason, mut why)
+            0
+        }
+    }
+}
+
+/// The span a tap replaces, 0 for an epilogue, or -1 and the reason.
+@export("hooks_tap_span")
+pub fn tap_span(code: [u8], mut why: [u8]) -> i32 {
+    try { collector.hook.tap_span(code)? } catch {
+        collector.hook.Refused { why: reason } => {
+            answer(reason, mut why)
+            -1
+        }
+    }
+}
+
+/// A tap's first page as it would be written at `at`. Answers the number of its unwind functions.
+@export("hooks_tap_page")
+pub fn tap_page_for_host(at: u64, observer: u64, tag: u64, site: u64, code: [u8], mut out: [u8]) -> u32 {
+    try {
+        let (bytes, functions) = collector.hook.tap_page_at(at, observer, tag, site, code)?
+        let _ = std.slice.copy_bytes(mut out[..bytes.len()], bytes)
+        functions
+    } catch { collector.hook.Refused { .. } => 0 }
+}
+
+/// What the site holds while a tap is published. Answers how many bytes changed.
+@export("hooks_tap_patch")
+pub fn tap_patch_for_host(code: [u8], distance: i32, mut out: [u8]) -> u64 {
+    try {
+        let original: [u8; 16] = [0; 16]
+        let _ = std.slice.copy_bytes(mut original, code)
+        let (patch, changed) = collector.hook.tap_patch_of(original, distance)?
+        let _ = std.slice.copy_bytes(mut out, patch)
+        changed
+    } catch { collector.hook.Refused { .. } => 0 }
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Distant {
+    count: u64
+    refused: u64
+    from: u64
+}
+
+/// An observer whose guarded read faults, inside a tapped function.
+@export("hooks_observe_read")
+pub fn observe_read(_at: std.ffi.Ptr<Registers>, mut distant: Distant) {
+    let into: [u8; 64] = [0; 64]
+    provide { engine.memory.Native, engine.memory.Memory.Live } { if !engine.memory.Memory.copy(distant.from, mut into) { distant.refused += 1 } }
+    distant.count += 1
+}

@@ -1,0 +1,95 @@
+namespace collector.core
+
+priv fn push_text(mut out: std.bytes.Bytes, text: str) {
+    out.push_u32_le(text.len().to_u32())
+    out.push_str(text)
+}
+priv fn push_digest(mut out: std.bytes.Bytes, first: u8) {
+    out.push_bytes([first])
+    out.push_bytes(std.bytes.Bytes.zeroed(31))
+}
+
+/// What today's recorder writes for a session with two DLC, one with a checksum, and one mod.
+priv fn start_bytes() -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u64_le(77)
+    out.push_u32_le(4321)
+    out.push_u64_le(78)
+    out.push_u64_le(10_000_000)
+    out.push_bytes([0, 0])
+    push_text(mut out, "v1.2.3")
+    push_digest(mut out, 11)
+    out.push_u64_le(55_680_632)
+    push_digest(mut out, 12)
+    out.push_u32_le(2)
+    push_text(mut out, "dlc_alpha")
+    push_digest(mut out, 13)
+    out.push_bytes([1])
+    push_text(mut out, "abcd")
+    push_text(mut out, "dlc_beta")
+    push_digest(mut out, 14)
+    out.push_bytes([0])
+    out.push_u32_le(1)
+    push_text(mut out, "2819901234")
+    push_text(mut out, "A mod")
+    push_text(mut out, "")
+    push_digest(mut out, 15)
+    out.push_u32_le(1)
+    push_text(mut out, "l_english")
+    push_text(mut out, "0.9.0")
+    push_digest(mut out, 16)
+    out.push_bytes([0])
+    out.into_vec()
+}
+
+test "a session start is read with everything that stands before the DLL's hash" {
+    let start = SessionStart.read(start_bytes())?
+    assert start.identity == Identity { session: 77, process_start: 78 }
+    assert start.process == 4321 && start.frequency == 10_000_000 && start.boundary == 0 && start.game_version == "v1.2.3"
+    assert start.exe.size == 55_680_632 && start.exe.sha256[0] == 11 && start.collector_sha256[0] == 16
+}
+
+test "a session start that is cut off anywhere is refused" {
+    let whole = start_bytes()
+    for len in 0..whole.len() - 1 {
+        // The last byte says how the content was verified, and that is the writer's business.
+        assert (try SessionStart.read(whole[..len])) is .Err(_)
+    }
+    // A length that points past the end is one of them.
+    let long = whole.clone()
+    long[33] = 0xff
+    assert (try SessionStart.read(long)) is .Err(_)
+}
+
+test "the recorder's blank witness is read, and one that somebody wrote on is refused" {
+    let blank: [u8; 256] = [0; 256]
+    let _ = std.slice.copy_bytes(mut blank[..5], b"H4OOM")
+    blank[8] = 1
+    std.bytes.store_u64_le_slice(mut blank, 16, 5)
+    std.bytes.store_u64_le_slice(mut blank, 24, 6)
+    let sum = std.hash.crc32(blank[..252])
+    std.bytes.store_u32_le_slice(mut blank, 252, sum)
+    assert read_witness(blank)? == Identity { session: 5, process_start: 6 }
+    assert (try read_witness(blank[..255])) is .Err(_)
+    for at in [0u64, 10, 40, 252] {
+        let other = blank
+        other[at] ^= 1
+        if at == 10 || at == 40 {
+            let again = std.hash.crc32(other[..252])
+            std.bytes.store_u32_le_slice(mut other, 252, again)
+        }
+        assert (try read_witness(other)) is .Err(_)
+    }
+}
+
+test "the witness of a failure has the places of the Rust one" {
+    let campaign: Vec<u8> = Vec.filled(36, 0)
+    let _ = std.slice.copy_bytes(mut campaign, b"0b27ec24-7a2e-43e3-9c5b-3d2f5b0f86ad")
+    let record = witness_record(Identity { session: 5, process_start: 6 }, Standing { campaign, branch: .Some(3), load_signal: .Some(-2), hour: .Some(-9), segment: .Some(4), segment_bytes: 1000 })
+    assert record[..9].eq(b"H4OOM\0\0\0\x01") && record[10] == 0x5f
+    assert record[32..68].eq(b"0b27ec24-7a2e-43e3-9c5b-3d2f5b0f86ad") && record[100..136].eq(record[32..68])
+    assert std.bytes.load_u64_le(record, 68) == 3 && std.bytes.load_u64_le(record, 76).to_i64() == -2 && std.bytes.load_u32_le(record, 84).to_i32() == -9
+    assert std.bytes.load_u32_le(record, 88) == 4 && std.bytes.load_u64_le(record, 92) == 1000
+    // Without a campaign nobody can say whose segment it is.
+    assert witness_record(Identity { session: 5, process_start: 6 }, Standing { segment: .Some(4) })[10] == 0
+}

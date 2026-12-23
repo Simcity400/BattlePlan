@@ -1,0 +1,31 @@
+namespace collector.core
+
+priv fn push_record(mut out: std.bytes.Bytes, record: [u8]) {
+    out.push_u32_le(record.len().to_u32())
+    out.push_u32_le(~record.len().to_u32())
+    out.push_bytes(record)
+    out.push_u32_le(std.hash.crc32(record))
+}
+
+test "a record that was cut off is the end, and a damaged one is refused" {
+    let written = std.bytes.Bytes.new()
+    push_record(mut written, b"first")
+    push_record(mut written, b"the second")
+    let file = written.into_vec()
+    let .Some(first) = record_at(file, 0)? else { assert false; return }
+    let .Some(second) = record_at(file, first.next)? else { assert false; return }
+    assert file[first.from..first.to].eq(b"first") && file[second.from..second.to].eq(b"the second") && second.next == file.len()
+    assert record_at(file, second.next)? is .None
+    // Cut off anywhere in the second, the first still stands.
+    for len in first.next..file.len() { assert record_at(file[..len], first.next)? is .None }
+    // Every damaged byte of a whole record is noticed, a length above all.
+    for at in first.next..file.len() {
+        let damaged = file.clone()
+        damaged[at] ^= 0x10
+        assert (try record_at(damaged, first.next)) is .Err(_)
+    }
+    // Windows may leave zeros behind what was written.
+    let longer = file.clone()
+    longer.resize(file.len() + 100, 0)
+    assert record_at(longer, file.len())? is .None
+}

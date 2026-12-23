@@ -4,6 +4,8 @@ mechanism once to see that a scenario notices.
     python blood/parity/Z4/run.py                    everything: 4 variants of every scenario, then the controls
     python blood/parity/Z4/run.py quick [SCENARIO..] the normal build only, all scenarios or these
     python blood/parity/Z4/run.py controls [NAME..]  the controls only, all or these; needs the builds of an earlier run
+    python blood/parity/Z4/run.py hooks [TEST..]     every kind of hook alone, in a host of its own (hooks.py)
+    python blood/parity/Z4/run.py sites              where our hooks go in the file of the real game, HOI4_EXE
     python blood/parity/Z4/run.py ship               the DLL as it ships: what it exports and what it can't do
     python blood/parity/Z4/run.py stage FLAVOUR DIR  only writes the sources of one build: game, ship, ship-few or ship-rehearsal
     python blood/parity/Z4/run.py cost               what a hooked call costs; needs a computer that does nothing else
@@ -29,6 +31,8 @@ TREE = HERE.parents[1]
 ROOT = TREE.parent
 sys.path[:0] = [str(HERE), str(ROOT / "tools" / "blood"), str(ROOT / "tools")]
 import controls  # noqa: E402
+import game  # noqa: E402
+import hooks  # noqa: E402
 import join  # noqa: E402
 
 WORK = Path(os.environ.get("Z4_WORK") or TREE / "build" / "Z4")
@@ -133,8 +137,14 @@ def run(command, log, timeout, cwd=None, **env):
             return 124
 
 
-def compile_dll(source, out, log, **env):
-    return run([str(toolchain() / "blood.exe"), "build", "collector_dll", "--emit", "cdylib", "-o", str(out)], log, 1500, cwd=source, **env) == 0 and out.is_file()
+def compile_dll(source, out, log, package="collector_dll", **env):
+    for _ in range(3):
+        if run([str(toolchain() / "blood.exe"), "build", package, "--emit", "cdylib", "-o", str(out)], log, 5400, cwd=source, **env) == 0:
+            return out.is_file()
+        # On a crowded computer the compiler gives up on clang before that has started.
+        if "probe timed out" not in log.read_text(encoding="utf-8", errors="replace").splitlines()[-1]:
+            return False
+    return False
 
 
 def build_dll(variant, flavour="game"):
@@ -303,6 +313,20 @@ def ship():
     return ok
 
 
+def sites():
+    """Every hook of ours must have its place in the game's own file."""
+    if not (exe := os.environ.get("HOI4_EXE")):
+        print("NOT RUN the places of our hooks in the real game: HOI4_EXE names no file")
+        return True
+    log, program = WORK / "sites.log", WORK / "parity_z4.exe"
+    log.unlink(missing_ok=True)
+    join.join(TREE / "pkg")
+    if run([str(toolchain() / "blood.exe"), "build", "parity_z4.main", "--dev", "-o", str(program)], log, 5400, cwd=TREE):
+        return failed("building the site program", log)
+    done = subprocess.run([str(program), "sites", exe, str(TREE / "pkg" / "collector" / "native" / "hooks.def")], capture_output=True, text=True, env=environment(), timeout=1800)
+    return says(done.returncode == 0, "every hook of ours has its place in the file of the real game:\n" + done.stdout + done.stderr)
+
+
 def main(words):
     verb, names = (words[0], words[1:]) if words else ("all", [])
     if verb == "stage":
@@ -313,6 +337,10 @@ def main(words):
     known = [name for name, (where, *_) in controls.CONTROLS.items() if where != "measure"]
     if verb == "ship":
         return 0 if ship() else 1
+    if verb == "hooks":
+        return 0 if hooks.everything(sys.modules[__name__], tests=names or hooks.TESTS) else 1
+    if verb == "sites":
+        return 0 if sites() else 1
     if verb == "controls":
         return 0 if run_controls(names or known) else 1
     if verb == "cost":
@@ -330,7 +358,10 @@ def main(words):
         ok &= says(not disassembled(WORK / "generic" / "collector.dll") or all(re.match(r"v(extractf128|insertf128|zeroupper)", line) for line in disassembled(WORK / "generic" / "collector.dll")), "the old-CPU DLL has no wide instruction but those that keep the game's own registers")
         ok &= says(any(re.search("%ymm", line) for line in disassembled(WORK / "normal" / "collector.dll")), "control: the same search finds some in the AVX2 DLL")
         ok &= run_controls(known)
+        ok &= hooks.everything(sys.modules[__name__])
         ok &= ship()
+        ok &= sites()
+        ok &= game.check()
     return 0 if ok else 1
 
 

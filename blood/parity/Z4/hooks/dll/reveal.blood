@@ -1,0 +1,32 @@
+/// What the test of the hooks looks into. It stands in `pkg/collector/hook` only in that test's build.
+namespace collector.hook
+
+/// In a round with this in place of an error, the swap traps while every other thread stands still.
+priv const ON_PURPOSE: u32 = 0x7a7a_7a7a
+priv fn trap_if_asked(round: Round) { if round.windows_error == ON_PURPOSE { past_the_end([]) } }
+priv fn past_the_end(nothing: [u64]) { assert nothing[nothing.len()] == 0 }
+
+/// As `swap_family`, and says what Windows said.
+pub fn swap_and_tell(mut hooks: [Hook], publish: bool, traps: bool, mut windows_error: u32) -> Outcome needs { Machinery } {
+    let round = Round { purpose: if publish { .Publish } else { .Restore }, windows_error: if traps { ON_PURPOSE } else { 0 }, threads: 0 }
+    let outcome = swap_in(mut hooks, mut round)
+    windows_error = round.windows_error
+    outcome
+}
+
+/// The length of the first instruction.
+pub fn first_length(code: [u8]) -> u64 fails { Refused } { decode(code, 0)?.len }
+/// The form of `original` that runs at `to`.
+pub fn moved_code(original: [u8], site: u64, to: u64) -> std.bytes.Bytes fails { Refused } { moved(original, site, to)? }
+/// The span a tap replaces, 0 for a function's end.
+pub fn tap_span(code: [u8]) -> i32 fails { Refused } {
+    let what = carried(code)?
+    if what == .Epilogue { 0 } else { what.span().to_i32() }
+}
+/// A tap's first page as it would be written at `at`, and the number of its unwind functions.
+pub fn tap_page_at(at: u64, observer: u64, tag: u64, site: u64, code: [u8]) -> (std.bytes.Bytes, u32) fails { Refused } {
+    let page = tap_page(TapPlan { at, observer, tag, site, carried: carried(code)? }, code)?
+    (move page.bytes, page.functions)
+}
+/// What the site holds while a tap is published, and how many bytes changed.
+pub fn tap_patch_of(code: [u8; 16], distance: i32) -> ([u8; 16], u64) fails { Refused } { patch_for(.Tap, code, distance)? }
