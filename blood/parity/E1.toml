@@ -1,0 +1,16 @@
+# What unit E1 is compared by. `python blood/apps/parity/E1/compare.py OUT` runs all of it.
+
+[[case]]
+kind = "vectors"
+what = "every offset, address, stride and number that the engine package takes over from the engine crates, 2,197 lines"
+rust = "blood/apps/parity/E1/constants.rs"
+blood = "parity_e1 constants OUT"
+
+[[case]]
+kind = "vectors"
+what = "lists, texts, trees, hash tables, planned reads, gathered rows, DLC and mods, mounts, neighbours: 6,000 made-up memories of each, a third of them damaged; the answer or the words of the refusal"
+rust = "blood/apps/parity/E1/vectors.rs"
+blood = "parity_e1 vectors CASES OUT"
+
+# Still to come: `trace` for engine.deploy, as soon as Z6 has a trace of the game. No other reader of the unit has
+# values of its own: each trace comparison of E2 to E13 goes through engine.memory.

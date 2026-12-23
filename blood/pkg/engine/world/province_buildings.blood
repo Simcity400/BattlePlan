@@ -101,9 +101,9 @@ priv fn push_buildings<A: ProvinceBuildingsCarry>(states: Option<engine.memory.L
     let checks = PlaceChecks {
         are_provinces
         states
-        own_table: table(fields.table, NO_TABLE)?
-        state_table: table(State.VTABLE_RVA, NO_TABLE)?
-        status_table: table(ProvinceBuildings.VTABLE_RVA, NO_TABLE)?
+        own_table: site(fields.table, NO_TABLE)?
+        state_table: site(State.VTABLE_RVA, NO_TABLE)?
+        status_table: site(ProvinceBuildings.VTABLE_RVA, NO_TABLE)?
     }
     let checked: Set<u64> = Set.new()
     let staged: Vec<BuildingsAt> = []
@@ -191,7 +191,7 @@ priv fn ProvinceBuildingsIdentity.seed(identity: ProvinceBuildingsIdentity) -> B
     BuildingRow { location: identity.location, status_flags: identity.flags, country: identity.country }
 }
 priv fn building_identity(status: u64) -> ProvinceBuildingsIdentity needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let expected = table(ProvinceBuildings.VTABLE_RVA, NO_TABLE)?
+    let expected = site(ProvinceBuildings.VTABLE_RVA, NO_TABLE)?
     if some(engine.memory.read<u64>(status), "building status vtable unreadable")? != expected { fail engine.memory.Refused { why: "building status vtable mismatch" } }
     let fields: [u8; 12] = [0; 12]
     if !engine.memory.read_bytes(engine.memory.Object<ProvinceBuildings> { address: status }.address_of(ProvinceBuildings.FLAGS), mut fields) { fail engine.memory.Refused { why: "building status identity unreadable" } }
@@ -219,7 +219,7 @@ priv const HELD_SHAPE: engine.memory.Shape<ProvinceBuildings> = engine.memory.Sh
 /// `fresh` gets the places as they are now. Answers how many rows were pushed.
 pub fn ProvinceBuildings.refresh(held: [ProvinceBuildingsLocation], mut fresh: [ProvinceBuildingsLocation], mut output: Vec<BuildingRow>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
     assert held.len() == fresh.len()
-    let expected = table(ProvinceBuildings.VTABLE_RVA, NO_TABLE)?
+    let expected = site(ProvinceBuildings.VTABLE_RVA, NO_TABLE)?
     let before = output.len()
     let first: u64 = 0
     while first < held.len() {
@@ -270,14 +270,14 @@ pub fn ProvinceBuildingsLocations.resolve(locations: ProvinceBuildingsLocations,
     let status_from = if is_province { Province.BUILDING_STATUS.offset } else { State.BUILDING_STATUS.offset }
     if identity.location == 0 { fail engine.memory.Refused { why: "construction target location id is zero" } }
     let pointer = target(engine.memory.read<u64>(list.element(identity.location, 8) ?? 0), "construction target location absent or unreadable")?
-    if engine.memory.read<u64>(pointer) != .Some(table(own_table, NO_TABLE)?) { fail engine.memory.Refused { why: "construction target location vtable mismatch" } }
+    if engine.memory.read<u64>(pointer) != .Some(site(own_table, NO_TABLE)?) { fail engine.memory.Refused { why: "construction target location vtable mismatch" } }
     if pointer.wrapping_add(status_from) != status || engine.memory.read<u32>(pointer.wrapping_add(id)) != .Some(identity.location) {
         fail engine.memory.Refused { why: "construction target status does not match map location" }
     }
     if !is_province { return (identity, identity.location) }
     let state = engine.memory.Object<Province> { address: pointer }.expect(Province.STATE, "construction target province state unreadable")?
     if state == 0 { return (identity, 0) }
-    if engine.memory.read<u64>(state) != .Some(table(State.VTABLE_RVA, NO_TABLE)?) { fail engine.memory.Refused { why: "construction target state vtable mismatch" } }
+    if engine.memory.read<u64>(state) != .Some(site(State.VTABLE_RVA, NO_TABLE)?) { fail engine.memory.Refused { why: "construction target state vtable mismatch" } }
     let number = engine.memory.Object<State> { address: state }.read(State.ID) ?? 0
     if number == 0 { fail engine.memory.Refused { why: "construction target state id unreadable or zero" } }
     if engine.memory.read<u64>(locations.states.element(number, 8) ?? 0) != .Some(state) { fail engine.memory.Refused { why: "construction target state differs from map state" } }

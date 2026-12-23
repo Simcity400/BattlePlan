@@ -1,0 +1,378 @@
+/// The cursor registry on a made-up program with helpers of its own, whole and with one thing wrong at a time.
+namespace exe.cursors
+
+priv const MAIN_FN: u32 = 0x1000
+priv const INIT_FN: u32 = 0x1500
+priv const ASSIGN_FN: u32 = 0x1540
+priv const PUSH_FN: u32 = 0x1620
+priv const ALLOC_FN: u32 = 0x1720
+priv const FREE_FN: u32 = 0x1760
+priv const MOUSE_FN: u32 = 0x17a0
+priv const LOADER_FN: u32 = 0x17e0
+priv const DUMMY_FN: u32 = 0x1880
+priv const ALLOC_STUB_FN: u32 = 0x18a0
+priv const FREE_STUB_FN: u32 = 0x18c0
+priv const IAT_ALLOC: u32 = 0x3500
+priv const IAT_FREE: u32 = 0x3508
+priv const RTTI_TYPE: u32 = 0x3540
+priv const RTTI_LOCATOR: u32 = 0x3580
+priv const MOUSE_TABLE: u32 = 0x3600
+priv const LOADER_SLOT: u8 = 0x18
+priv const LOG_RVA: u32 = 0x3000
+priv const ERR_RVA: u32 = 0x3040
+priv const FIRST_RVA: u32 = 0x3080
+priv const EMPTY_RVA: u32 = 0x30c0
+priv const INLINE_RVA: u32 = 0x3100
+priv const BAD_UTF8_RVA: u32 = 0x3140
+priv const EMBED_NUL_RVA: u32 = 0x3180
+
+priv enum PushMode { Full, Inert, NoGrowth }
+priv struct Wrong {
+    has_prologue: bool = true
+    moves_stack_after_call: bool = false
+    push: PushMode = .Full
+    free_writes: bool = false
+    same_import: bool = false
+    bare_mouse_getter: bool = false
+    loader_ignores_list: bool = false
+    extra_call: bool = false
+    wrong_loader_slot: bool = false
+    bad_texts: bool = false
+}
+
+priv fn hashed(text: str) -> exe.program.Hashed { exe.program.Hashed { len: text.len(), fnv: exe.program.fnv1a(text) } }
+priv fn made_up_anchors() -> Anchors { Anchors { loading_log: hashed("synth_cursor_log"), load_error: hashed("synth_cursor_err"), mouse_type: hashed(".?AVSynthMouse@@") } }
+
+priv fn init_code() -> exe.synthetic_program.Code {
+    let code = exe.synthetic_program.Code.new(INIT_FN)
+    code.raw([0x48, 0xc7, 0x01, 0, 0, 0, 0])
+    code.raw([0x48, 0xc7, 0x41, 0x08, 0, 0, 0, 0])
+    code.raw([0x48, 0x89, 0xc8])
+    code.ret()
+    code
+}
+priv fn alloc_code() -> exe.synthetic_program.Code {
+    let code = exe.synthetic_program.Code.new(ALLOC_FN)
+    code.raw([0x49, 0x89, 0xc8])
+    code.raw([0x31, 0xd2])
+    code.raw([0x31, 0xc9])
+    code.rip([0xff, 0x15], IAT_ALLOC)
+    code.ret()
+    code
+}
+priv fn free_code(writes: bool) -> exe.synthetic_program.Code {
+    let code = exe.synthetic_program.Code.new(FREE_FN)
+    if writes { code.raw([0xc6, 0x01, 0x00]) }
+    code.raw([0x49, 0x89, 0xc8])
+    code.raw([0x31, 0xd2])
+    code.raw([0x31, 0xc9])
+    code.rip([0xff, 0x15], IAT_FREE)
+    code.ret()
+    code
+}
+priv fn push_code(mode: PushMode) -> exe.synthetic_program.Code {
+    let code = exe.synthetic_program.Code.new(PUSH_FN)
+    if mode is .Inert { code.ret() }
+    else if mode is .NoGrowth {
+        code.raw([0x48, 0x63, 0x41, 0x0c])
+        code.raw([0x44, 0x8b, 0x41, 0x08])
+        code.raw([0x44, 0x39, 0xc0])
+        code.raw([0x74, 0x33])
+        code.raw([0x49, 0x89, 0xc1])
+        code.raw([0x49, 0xc1, 0xe1, 0x05])
+        code.raw([0x4c, 0x03, 0x09])
+        code.raw([0x0f, 0x10, 0x02])
+        code.raw([0x41, 0x0f, 0x11, 0x01])
+        code.raw([0x0f, 0x10, 0x4a, 0x10])
+        code.raw([0x41, 0x0f, 0x11, 0x49, 0x10])
+        code.raw([0x48, 0xc7, 0x42, 0x10, 0, 0, 0, 0])
+        code.raw([0x48, 0xc7, 0x42, 0x18, 0x0f, 0, 0, 0])
+        code.raw([0xc6, 0x02, 0x00])
+        code.raw([0xff, 0x41, 0x0c])
+        code.raw([0x4c, 0x89, 0xc8])
+        code.ret()
+    } else {
+        code.raw([0x53])
+        code.raw([0x56])
+        code.raw([0x48, 0x89, 0xcb])
+        code.raw([0x48, 0x89, 0xd6])
+        code.raw([0x48, 0x63, 0x43, 0x0c])
+        code.raw([0x44, 0x8b, 0x43, 0x08])
+        code.raw([0x44, 0x39, 0xc0])
+        code.raw([0x75, 0x1d])
+        code.raw([0x48, 0x8b, 0x4b, 0x10])
+        code.raw([0x48, 0x8b, 0x01])
+        code.raw([0xba, 0x80, 0x00, 0x00, 0x00])
+        code.raw([0xff, 0x50, 0x08])
+        code.raw([0x48, 0x89, 0x03])
+        code.raw([0xc7, 0x43, 0x08, 0x04, 0x00, 0x00, 0x00])
+        code.raw([0x48, 0x63, 0x43, 0x0c])
+        code.raw([0x49, 0x89, 0xc1])
+        code.raw([0x49, 0xc1, 0xe1, 0x05])
+        code.raw([0x4c, 0x03, 0x0b])
+        code.raw([0x0f, 0x10, 0x06])
+        code.raw([0x41, 0x0f, 0x11, 0x01])
+        code.raw([0x0f, 0x10, 0x4e, 0x10])
+        code.raw([0x41, 0x0f, 0x11, 0x49, 0x10])
+        code.raw([0x48, 0xc7, 0x46, 0x10, 0, 0, 0, 0])
+        code.raw([0x48, 0xc7, 0x46, 0x18, 0x0f, 0, 0, 0])
+        code.raw([0xc6, 0x06, 0x00])
+        code.raw([0xff, 0x43, 0x0c])
+        code.raw([0x4c, 0x89, 0xc8])
+        code.raw([0x5e])
+        code.raw([0x5b])
+        code.ret()
+    }
+    code
+}
+priv fn assign_code() -> exe.synthetic_program.Code {
+    let code = exe.synthetic_program.Code.new(ASSIGN_FN)
+    code.raw([0x53])
+    code.raw([0x56])
+    code.raw([0x57])
+    code.raw([0x48, 0x89, 0xcb])
+    code.raw([0x48, 0x89, 0xd6])
+    code.raw([0x4c, 0x89, 0xc7])
+    code.raw([0x49, 0x83, 0xf8, 0x0f])
+    code.raw([0x77, 0x11])
+    code.raw([0x48, 0x89, 0x7b, 0x10])
+    code.raw([0x48, 0xc7, 0x43, 0x18, 0x0f, 0, 0, 0])
+    code.raw([0x48, 0x89, 0xd8])
+    code.raw([0xeb, 0x19])
+    code.raw([0xb9, 0x20, 0x00, 0x00, 0x00])
+    code.call(ALLOC_FN)
+    code.raw([0x48, 0x89, 0x03])
+    code.raw([0x48, 0x89, 0x7b, 0x10])
+    code.raw([0x48, 0xc7, 0x43, 0x18, 0x1f, 0, 0, 0])
+    code.raw([0x45, 0x31, 0xc9])
+    code.raw([0x49, 0x39, 0xf9])
+    code.raw([0x74, 0x0e])
+    code.raw([0x42, 0x0f, 0xb6, 0x14, 0x0e])
+    code.raw([0x42, 0x88, 0x14, 0x08])
+    code.raw([0x49, 0xff, 0xc1])
+    code.raw([0xeb, 0xed])
+    code.raw([0x42, 0xc6, 0x04, 0x08, 0x00])
+    code.raw([0x5f])
+    code.raw([0x5e])
+    code.raw([0x5b])
+    code.ret()
+    code
+}
+priv fn loader_code(capacity: u8, ignores_list: bool) -> exe.synthetic_program.Code {
+    let code = exe.synthetic_program.Code.new(LOADER_FN)
+    if ignores_list {
+        code.rip([0x48, 0x8d, 0x15], ERR_RVA)
+        code.raw([0x31, 0xdb])
+        code.raw([0xff, 0xc3])
+        code.raw([0x83, 0xfb, capacity])
+        code.raw([0x7c, 0xf9])
+        code.ret()
+    } else {
+        code.rip([0x48, 0x8d, 0x05], ERR_RVA)
+        code.raw([0x49, 0x89, 0xd6])
+        code.raw([0x31, 0xdb])
+        code.raw([0x31, 0xf6])
+        code.raw([0x41, 0x3b, 0x5e, 0x0c])
+        code.raw([0x7d, 0x0b])
+        code.raw([0x49, 0x8b, 0x06])
+        code.raw([0x48, 0x83, 0x7c, 0x30, 0x10, 0x00])
+        code.raw([0x74, 0x00])
+        code.raw([0xff, 0xc3])
+        code.raw([0x48, 0x83, 0xc6, 0x20])
+        code.raw([0x83, 0xfb, capacity])
+        code.raw([0x7c, 0xe4])
+        code.ret()
+    }
+    code
+}
+priv fn returning(at: u32) -> exe.synthetic_program.Code {
+    let code = exe.synthetic_program.Code.new(at)
+    code.ret()
+    code
+}
+
+priv fn made_up_program(wrong: Wrong) -> exe.program.Program needs { std.tasks.Tasks } fails { exe.Invalid } {
+    let image = exe.synthetic_program.Synthetic.new()
+    image.words(LOG_RVA, "synth_cursor_log")
+    image.words(ERR_RVA, "synth_cursor_err")
+    image.words(FIRST_RVA, "gfx/cursors/alpha.cur")
+    image.words(EMPTY_RVA, "")
+    image.words(INLINE_RVA, "gfx/alt/inline_01.ani")
+    image.put(BAD_UTF8_RVA, [0x67, 0x66, 0x78, 0x2f, 0xff, 0xfe, 0])
+    image.put(EMBED_NUL_RVA, b"gfx/a\0b.cur\0")
+    image.pointer(IAT_ALLOC, ALLOC_STUB_FN)
+    image.pointer(IAT_FREE, if wrong.same_import { ALLOC_STUB_FN } else { FREE_STUB_FN })
+    image.words(RTTI_TYPE + 16, ".?AVSynthMouse@@")
+    image.put_u32(RTTI_LOCATOR, 1)
+    image.put_u32(RTTI_LOCATOR + 12, RTTI_TYPE)
+    image.put_u32(RTTI_LOCATOR + 20, RTTI_LOCATOR)
+    image.pointer(MOUSE_TABLE - 8, RTTI_LOCATOR)
+    for slot in 0u32..5 { image.pointer(MOUSE_TABLE + slot * 8, if slot == (LOADER_SLOT / 8).to_u32() { LOADER_FN } else { DUMMY_FN }) }
+    image.function(init_code())
+    image.function(alloc_code())
+    image.function(free_code(wrong.free_writes))
+    image.function(push_code(wrong.push))
+    image.function(assign_code())
+    image.function(loader_code(if wrong.bad_texts { 5 } else { 4 }, wrong.loader_ignores_list))
+    let mouse = exe.synthetic_program.Code.new(MOUSE_FN)
+    if !wrong.bare_mouse_getter { mouse.raw([0x48, 0x8b, 0x41, 0x08]) }
+    mouse.ret()
+    image.function(mouse)
+    image.function(returning(DUMMY_FN))
+    image.function(returning(ALLOC_STUB_FN))
+    image.function(returning(FREE_STUB_FN))
+
+    let main = exe.synthetic_program.Code.new(MAIN_FN)
+    if wrong.has_prologue {
+        main.raw([0x55])
+        main.raw([0x48, 0x81, 0xec, 0x20, 0x01, 0x00, 0x00])
+        main.raw([0x48, 0x8d, 0x6c, 0x24, 0x60])
+    }
+    if wrong.moves_stack_after_call {
+        main.call(DUMMY_FN)
+        main.raw([0x48, 0x83, 0xec, 0x10])
+    }
+    main.rip([0x48, 0x8d, 0x15], LOG_RVA)
+    main.raw([0x48, 0x8d, 0x4c, 0x24, 0x20])
+    main.call(INIT_FN)
+    main.raw([0x41, 0xb8, 21, 0, 0, 0])
+    main.rip([0x48, 0x8d, 0x15], FIRST_RVA)
+    main.raw([0x48, 0x8d, 0x4d, 0x20])
+    main.call(ASSIGN_FN)
+    main.raw([0x48, 0x8d, 0x4c, 0x24, 0x20])
+    main.raw([0x48, 0x8d, 0x94, 0x24, 0x80, 0x00, 0x00, 0x00])
+    main.call(PUSH_FN)
+    main.raw([0x48, 0x8b, 0x84, 0x24, 0x98, 0x00, 0x00, 0x00])
+    main.raw([0x48, 0x83, 0xf8, 0x0f])
+    main.raw([0x76, 0x0d])
+    main.raw([0x48, 0x8b, 0x8c, 0x24, 0x80, 0x00, 0x00, 0x00])
+    main.call(FREE_FN)
+    if wrong.bad_texts {
+        main.raw([0x41, 0xb8, 6, 0, 0, 0])
+        main.rip([0x48, 0x8d, 0x15], BAD_UTF8_RVA)
+        main.raw([0x48, 0x8d, 0x8c, 0x24, 0x80, 0x00, 0x00, 0x00])
+        main.call(ASSIGN_FN)
+        main.raw([0x48, 0x8d, 0x4c, 0x24, 0x20])
+        main.raw([0x48, 0x8d, 0x94, 0x24, 0x80, 0x00, 0x00, 0x00])
+        main.call(PUSH_FN)
+        main.raw([0x41, 0xb8, 11, 0, 0, 0])
+        main.rip([0x48, 0x8d, 0x15], EMBED_NUL_RVA)
+        main.raw([0x48, 0x8d, 0x8c, 0x24, 0x80, 0x00, 0x00, 0x00])
+        main.call(ASSIGN_FN)
+        main.raw([0x48, 0x8d, 0x4c, 0x24, 0x20])
+        main.raw([0x48, 0x8d, 0x94, 0x24, 0x80, 0x00, 0x00, 0x00])
+        main.call(PUSH_FN)
+    } else {
+        main.raw([0x41, 0xb8, 0, 0, 0, 0])
+        main.rip([0x48, 0x8d, 0x15], EMPTY_RVA)
+        main.raw([0x48, 0x8d, 0x8c, 0x24, 0x80, 0x00, 0x00, 0x00])
+        main.call(ASSIGN_FN)
+        main.raw([0x48, 0x8d, 0x4c, 0x24, 0x20])
+        main.raw([0x48, 0x8d, 0x94, 0x24, 0x80, 0x00, 0x00, 0x00])
+        main.call(PUSH_FN)
+    }
+    main.raw([0xb9, 0x20, 0, 0, 0])
+    main.call(ALLOC_FN)
+    main.raw([0x48, 0x89, 0x84, 0x24, 0x80, 0x00, 0x00, 0x00])
+    main.raw([0x48, 0xc7, 0x84, 0x24, 0x90, 0x00, 0x00, 0x00, 21, 0, 0, 0])
+    main.raw([0x48, 0xc7, 0x84, 0x24, 0x98, 0x00, 0x00, 0x00, 31, 0, 0, 0])
+    main.rip([0x4c, 0x8b, 0x05], INLINE_RVA)
+    main.raw([0x4c, 0x89, 0x00])
+    main.rip([0x4c, 0x8b, 0x05], INLINE_RVA + 8)
+    main.raw([0x4c, 0x89, 0x40, 0x08])
+    main.rip([0x44, 0x8b, 0x05], INLINE_RVA + 16)
+    main.raw([0x44, 0x89, 0x40, 0x10])
+    main.rip([0x44, 0x0f, 0xb6, 0x05], INLINE_RVA + 20)
+    main.raw([0x44, 0x88, 0x40, 0x14])
+    main.raw([0xc6, 0x40, 0x15, 0x00])
+    main.raw([0x48, 0x8d, 0x4c, 0x24, 0x20])
+    main.raw([0x48, 0x8d, 0x94, 0x24, 0x80, 0x00, 0x00, 0x00])
+    main.call(PUSH_FN)
+    if wrong.extra_call {
+        main.raw([0x48, 0x8d, 0x4c, 0x24, 0x20])
+        main.call(DUMMY_FN)
+    }
+    main.call(MOUSE_FN)
+    main.raw([0x48, 0x8b, 0x08])
+    main.raw([0x4c, 0x8b, 0x41, if wrong.wrong_loader_slot { LOADER_SLOT + 8 } else { LOADER_SLOT }])
+    main.raw([0x48, 0x8d, 0x54, 0x24, 0x20])
+    main.raw([0x48, 0x8b, 0xc8])
+    main.raw([0x41, 0xff, 0xd0])
+    main.ret()
+    image.function(main)
+    image.program()?
+}
+
+priv fn refusal_of(table: CursorTable, action: CursorAction) -> str { match (try table.path_for(action)) { .Ok(path) => path.clone(), .Err(refusal) => refusal.why.clone() } }
+
+test "the registry is read through its helpers, and an empty slot stays alone" {
+    provide { std.tasks.PoolTasks } {
+        let program = made_up_program(Wrong {})?
+        let table = decode_with_anchors(program, made_up_anchors(), [(CursorAction.Normal, 0u32), (.NoMove, 1), (.DragSelect, 2), (.AttackMove, 3)])?
+        assert table.slots.len() == 4
+        assert table.path_for(.Normal)? == "gfx/cursors/alpha.cur"
+        assert table.path_for(.DragSelect)? == "gfx/alt/inline_01.ani"
+        assert refusal_of(table, .NoMove).contains("empty cursor path")
+        assert refusal_of(table, .AttackMove).contains("not populated")
+        assert refusal_of(table, .PingOffensive).contains("not verified for this build")
+    }
+}
+
+test "a text that is no path takes only its own slot" {
+    provide { std.tasks.PoolTasks } {
+        let program = made_up_program(Wrong { bad_texts: true })?
+        let table = decode_with_anchors(program, made_up_anchors(), [(CursorAction.Normal, 0u32), (.NoMove, 1), (.AttackMove, 2), (.DragSelect, 3)])?
+        assert table.path_for(.Normal)? == "gfx/cursors/alpha.cur"
+        assert table.path_for(.DragSelect)? == "gfx/alt/inline_01.ani"
+        assert refusal_of(table, .NoMove).contains("UTF-8")
+        assert refusal_of(table, .AttackMove).contains("embedded NUL")
+    }
+}
+
+priv fn refused(wrong: Wrong, expected: str) -> bool needs { std.tasks.Tasks } fails { exe.Invalid } {
+    let program = made_up_program(wrong)?
+    if (try decode_with_anchors(program, made_up_anchors(), [])) is .Err(refusal) { refusal.why.contains(expected) } else { false }
+}
+test "a helper, receiver or loader that does something else is refused" {
+    provide { std.tasks.PoolTasks } {
+        assert refused(Wrong { push: .Inert }, "grow and append from an empty vector")?
+        assert refused(Wrong { push: .NoGrowth }, "grow and append from an empty vector")?
+        assert refused(Wrong { free_writes: true }, "mutated caller memory")?
+        assert refused(Wrong { same_import: true }, "alias the same target")?
+        assert refused(Wrong { bare_mouse_getter: true }, "mouse receiver getter")?
+        assert refused(Wrong { loader_ignores_list: true }, "cursor loader does not read vector")?
+        assert refused(Wrong { extra_call: true }, "unverified call touches cursor vector")?
+        assert refused(Wrong { wrong_loader_slot: true }, "verified cursor loader call")?
+        assert refused(Wrong { has_prologue: false }, "register value is unknown")?
+        assert refused(Wrong { moves_stack_after_call: true }, "register value is unknown")?
+    }
+}
+
+test "only builds whose slots were looked up have bindings" {
+    provide { std.tasks.PoolTasks } {
+        let program = made_up_program(Wrong {})?
+        for build in [exe.build.PINNED_BUILD, exe.build.BUILD_1_20_1, exe.build.BUILD_1_20_2, exe.build.BUILD_1_20_2_1] {
+            let refusal = (try CursorTable.decode(program, build.identity())).err()
+            assert refusal.is_some()
+            if refusal is .Some(refusal) { assert !refusal.why.contains("unrecognised game build") }
+        }
+        let other = exe.build.BUILD_1_20_2.identity()
+        other.sha256[0] = other.sha256[0] ^ 1
+        let refusal = (try CursorTable.decode(program, other)).err()
+        assert (if refusal is .Some(refusal) { refusal.why.contains("unrecognised game build") } else { false })
+    }
+}
+
+test "movsx widens from the register it reads" {
+    let registers = exe.machine.Registers.new()
+    registers.set(.RAX, 0x123456ff)?
+    let vectors = exe.machine.Vectors.new()
+    let narrow = x86.decode([0x0f, 0xbe, 0xc0], 0x1000)
+    let wide = x86.decode([0x48, 0x0f, 0xbe, 0xc0], 0x1003)
+    let four = exe.machine.moved_bytes(registers, vectors, narrow, { _, _ => Result<Vec<u8>, exe.Invalid>.Ok([]) })?
+    assert four.len == 4 && four.low() == 0xffffffff
+    let eight = exe.machine.moved_bytes(registers, vectors, wide, { _, _ => Result<Vec<u8>, exe.Invalid>.Ok([]) })?
+    assert eight.len == 8 && eight.low() == std.u64.MAX
+    registers.set(.EAX, four.low())?
+    assert registers.value(.RAX) == .Some(0xffffffff)
+}

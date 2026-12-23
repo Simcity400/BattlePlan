@@ -5,12 +5,12 @@ namespace engine.memory
 @derive(Copy, Eq, Ord, Hash)
 pub struct Object<Of> { pub address: u64 }
 
-/// Where an object of class `Of` keeps a `T`: a plain value, an `Object` it points at, a `List`, a `Text`, or
-/// a `Place` where more than one of these begins.
+/// Where an object of class `Of` keeps a `T`: a plain value, an `Object` it points at, a `List`, a `Text`, or a `Place`.
 @derive(Copy, Eq)
 pub struct Field<Of, T> { pub offset: u64 }
 
-/// What lies there is read in more than one way.
+/// The type of a field whose reader says what it takes from there: several values begin at it, or it is read in more
+/// than one way.
 @derive(Copy)
 pub struct Place {}
 

@@ -1,28 +1,149 @@
+/// How much of each design somebody has, `CEquipmentVariantPool`: a country's stockpile, a division, a ship.
 namespace engine.equipment
 
 @derive(Copy)
 pub struct EquipmentVariantPool {}
 
-pub const EquipmentVariantPool.ALLOCATIONS: engine.memory.Field<EquipmentVariantPool, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
-pub const EquipmentVariantPool.ALLOW_ZERO: engine.memory.Field<EquipmentVariantPool, u8> = engine.memory.Field { offset: 0x38 }
-pub const EquipmentVariantPool.COUNT: engine.memory.Field<EquipmentVariantPool, engine.memory.Place> = engine.memory.Field { offset: 0x2c }
-pub const EquipmentVariantPool.ITEMS: engine.memory.Field<EquipmentVariantPool, engine.memory.List> = engine.memory.Field { offset: 0x20 }
 pub const EquipmentVariantPool.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x27c6ec8 }
+pub const EquipmentVariantPool.ALLOCATIONS: engine.memory.Field<EquipmentVariantPool, engine.memory.List> = engine.memory.Field { offset: 0x8 }
+pub const EquipmentVariantPool.ITEMS: engine.memory.Field<EquipmentVariantPool, engine.memory.List> = engine.memory.Field { offset: 0x20 }
+pub const EquipmentVariantPool.COUNT: engine.memory.Field<EquipmentVariantPool, u32> = engine.memory.Field { offset: 0x2c }
+pub const EquipmentVariantPool.ALLOW_ZERO: engine.memory.Field<EquipmentVariantPool, u8> = engine.memory.Field { offset: 0x38 }
 
-@derive(Copy, Eq)
-pub struct DivisionRow { pub division: u64, pub template: u64, pub country: u32, pub ordinal: u32, pub variant_handle: u64, pub amount_raw: i64 }
-
-@derive(Copy, Eq)
-pub struct DivisionSource { pub pointer: u64, pub division: u64, pub template: u64, pub country: u32 }
-
-@derive(Copy, Eq)
+@derive(Copy, Eq, Default)
 pub struct StockpileRow { pub country: u32, pub ordinal: u32, pub variant_handle: u64, pub amount_raw: i64 }
 
-pub fn EquipmentVariantPool.allocation_entries(pool: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentVariantPool.count_divisions(divisions: [DivisionSource]) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentVariantPool.count_stockpiles(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentVariantPool.entries(pool: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentVariantPool.model_selection(pool: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentVariantPool.walk_divisions(divisions: [DivisionSource], mut output: Vec<DivisionRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentVariantPool.walk_divisions_where(divisions: [DivisionSource], keep: (DivisionSource) -> bool, mut output: Vec<DivisionRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn EquipmentVariantPool.walk_stockpiles_buffer(game_state: u64, mut output: Vec<StockpileRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// A division whose equipment is wanted.
+@derive(Copy, Eq, Default)
+pub struct DivisionSource { pub pointer: u64, pub division: u64, pub template: u64, pub country: u32 }
+
+@derive(Copy, Eq, Default)
+pub struct DivisionRow { pub division: u64, pub template: u64, pub country: u32, pub ordinal: u32, pub variant_handle: u64, pub amount_raw: i64 }
+
+/// What the pool holds: a list of `EquipmentEntry`.
+pub fn EquipmentVariantPool.entries(pool: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { pool_list(pool, EquipmentVariantPool.ITEMS, EquipmentEntry.STRIDE)? }
+/// What the pool wants: a list of `AllocationEquipmentRow`.
+pub fn EquipmentVariantPool.allocation_entries(pool: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { pool_list(pool, EquipmentVariantPool.ALLOCATIONS, AllocationEquipmentRow.STRIDE)? }
+
+priv fn pool_list(pool: u64, field: engine.memory.Field<EquipmentVariantPool, engine.memory.List>, stride: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = need(exe.sites.at(EquipmentVariantPool.VTABLE_RVA), "equipment pool vtable address overflow")?
+    if need(engine.memory.read<u64>(pool), "equipment pool vtable unreadable")? != expected { return refuse("equipment pool vtable mismatch")? }
+    need(engine.memory.List.read(need(plus(pool, field.offset), "equipment pool address overflow")?, stride), "equipment pool array invalid or unreadable")?
+}
+
+/// The design that a ship's model shows, which is the one with the largest amount, and the classifier flags of all
+/// designs of which there is any.
+pub fn EquipmentVariantPool.model_selection(pool: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let mismatch = "equipment pool vtable unreadable or mismatch"
+    check_table(pool, EquipmentVariantPool.VTABLE_RVA, "equipment pool vtable address overflow", mismatch)?
+    let header: [u8; 16] = [0; 16]
+    fill(need(plus(pool, EquipmentVariantPool.ITEMS.offset), "equipment pool address overflow")?, mut header, "equipment pool array unreadable")?
+    let items = need(engine.memory.List.from_header(header, EquipmentEntry.STRIDE), "equipment pool array invalid")?
+    let page: [u8; 1024] = [0; 1024]
+    let selected: u64 = 0
+    let flags: u64 = 0
+    let largest: Option<i64> = .None
+    let first: u32 = 0
+    while first < items.count {
+        let count = std.num.min(items.count - first, 64)
+        fill(need(items.element(first, EquipmentEntry.STRIDE), "equipment model pool address overflow")?, mut page[..count.to_u64() * EquipmentEntry.STRIDE], "equipment model pool entries unreadable")?
+        for i in 0..count.to_u64() {
+            let entry = page[i * EquipmentEntry.STRIDE..(i + 1) * EquipmentEntry.STRIDE]
+            let variant = std.bytes.load_u64_le(entry, EquipmentEntry.VARIANT.offset)
+            let amount = std.bytes.load_i64_le(entry, EquipmentEntry.AMOUNT.offset)
+            if amount > 0 { flags |= variant_flags(variant)? }
+            if largest is .Some(before) && amount <= before { continue }
+            largest = .Some(amount)
+            selected = variant
+        }
+        first += count
+    }
+    (selected, flags)
+}
+
+priv fn variant_flags(variant: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if variant == 0 { return refuse("positive ship equipment has null variant")? }
+    let head: [u8; 16] = [0; 16]
+    fill(variant, mut head, "ship equipment variant identity unreadable")?
+    let _ = EquipmentVariantIdentity.identity_from_header(need(exe.sites.at(EquipmentVariantIdentity.VTABLE_RVA), "ship equipment module overflow")?, head)?
+    need(engine.memory.read<u64>(need(plus(variant, moved(EquipmentVariant.CLASSIFIER_FLAGS).offset), "ship equipment flag address overflow")?), "ship equipment flags unreadable")?
+}
+
+/// Pushes the stockpiles of all countries.
+pub fn EquipmentVariantPool.walk_stockpiles_buffer(game_state: u64, mut output: Vec<StockpileRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    visit_stockpiles(game_state) { country, items =>
+        for ordinal in 0..items.count {
+            let entry = EquipmentEntry.read(need(items.element(ordinal, EquipmentEntry.STRIDE), "stockpile entry address overflow")?, ordinal)?
+            output.push(StockpileRow { country, ordinal, variant_handle: entry.variant_handle, amount_raw: entry.amount_raw })
+        }
+    }?
+}
+/// How many rows that would be.
+pub fn EquipmentVariantPool.count_stockpiles(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let rows: u64 = 0
+    visit_stockpiles(game_state) { _country, items => rows += items.count.to_u64() }?
+    rows
+}
+
+priv fn visit_stockpiles(game_state: u64, each: (u32, engine.memory.List) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let has_country = false
+    for slot in 1..std.num.max(countries.count(), 1) {
+        let found = countries.at(slot)?
+        let .Some(country) = found else { continue }
+        has_country = true
+        let pool = need(plus(ProductionStatus.manager(country)?, ProductionStatus.STOCKPILE_POOL.offset), "stockpile pool address overflow")?
+        each(country.id, EquipmentVariantPool.entries(pool)?)?
+    }
+    if !has_country { return refuse("stockpile country census contains no countries")? }
+}
+
+/// Pushes the equipment of these divisions.
+pub fn EquipmentVariantPool.walk_divisions(divisions: [DivisionSource], mut output: Vec<DivisionRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    EquipmentVariantPool.walk_divisions_where(divisions, { _division => true }, mut output)?
+}
+/// Pushes the equipment of those that `keep` lets through.
+pub fn EquipmentVariantPool.walk_divisions_where(divisions: [DivisionSource], keep: (DivisionSource) -> bool, mut output: Vec<DivisionRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for division in divisions {
+        if !keep(division) { continue }
+        push_division(division, division_items(division)?, mut output)?
+    }
+}
+/// How many rows `walk_divisions` would push.
+pub fn EquipmentVariantPool.count_divisions(divisions: [DivisionSource]) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let rows: u64 = 0
+    for division in divisions { rows += division_items(division)?.count.to_u64() }
+    rows
+}
+
+priv fn division_items(division: DivisionSource) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    EquipmentVariantPool.entries(need(plus(division.pointer, engine.army.Army.EQUIPMENT_POOL.offset), "division equipment pool address overflow")?)?
+}
+
+priv const ENTRY_SHAPE: engine.memory.Shape<EquipmentEntry> = engine.memory.Shape.new([EquipmentEntry.VARIANT.part(), EquipmentEntry.AMOUNT.part()])
+
+/// The entries and then the heads of their designs are copied 64 at a time.
+priv fn push_division(division: DivisionSource, items: engine.memory.List, mut output: Vec<DivisionRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let first: u32 = 0
+    while first < items.count {
+        let count = std.num.min(items.count - first, 64)
+        let entries = engine.memory.gather([items.element(first + i, EquipmentEntry.STRIDE) ?? 0 for i in 0..count], ENTRY_SHAPE)
+        let heads = engine.memory.gather([entries.get(i, EquipmentEntry.VARIANT) ?? 0 for i in 0..count.to_u64()], VARIANT_HEAD)
+        for i in 0..count.to_u64() {
+            if entries.object(i).address == 0 { return refuse("division equipment entry address overflow")? }
+            let amount_raw = need(entries.get(i, EquipmentEntry.AMOUNT), "equipment entry unreadable")?
+            let expected = need(exe.sites.at(EquipmentVariantIdentity.VTABLE_RVA), "variant module address overflow")?
+            let head: [u8; 16] = [0; 16]
+            sys.bytes.copy(mut head, need(heads.bytes(i, 0, 16), "variant identity unreadable")?)
+            output.push(DivisionRow {
+                division: division.division
+                template: division.template
+                country: division.country
+                ordinal: first + i.to_u32()
+                variant_handle: EquipmentVariantIdentity.identity_from_header(expected, head)?
+                amount_raw
+            })
+        }
+        first += count
+    }
+}

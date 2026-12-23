@@ -1,14 +1,55 @@
+/// A production line: what it builds, with how many factories, how fast and how well.
 namespace engine.equipment
 
 @derive(Copy)
 pub struct ProductionStatusEquipmentLine {}
 
-pub const ProductionStatusEquipmentLine.CONVERSION: engine.memory.Field<ProductionStatusEquipmentLine, u8> = engine.memory.Field { offset: 0xec }
-pub const ProductionStatusEquipmentLine.CONVERSION_SOURCES: engine.memory.Field<ProductionStatusEquipmentLine, engine.memory.Place> = engine.memory.Field { offset: 0x70 }
-pub const ProductionStatusEquipmentLine.CONVERSION_SOURCE_COUNT: engine.memory.Field<ProductionStatusEquipmentLine, engine.memory.Place> = engine.memory.Field { offset: 0x7c }
+pub const ProductionStatusEquipmentLine.CONVERSION_SOURCES: engine.memory.Field<ProductionStatusEquipmentLine, engine.memory.List> = engine.memory.Field { offset: 0x70 }
+pub const ProductionStatusEquipmentLine.CONVERSION_SOURCE_COUNT: engine.memory.Field<ProductionStatusEquipmentLine, u32> = engine.memory.Field { offset: 0x7c }
 pub const ProductionStatusEquipmentLine.EQUIPMENT_VARIANT: engine.memory.Field<ProductionStatusEquipmentLine, u64> = engine.memory.Field { offset: 0x88 }
+pub const ProductionStatusEquipmentLine.INDUSTRIAL_ORGANISATION_CID: engine.memory.Field<ProductionStatusEquipmentLine, u64> = engine.memory.Field { offset: 0x90 }
 pub const ProductionStatusEquipmentLine.FACTORY_EFFICIENCIES: engine.memory.Field<ProductionStatusEquipmentLine, engine.memory.List> = engine.memory.Field { offset: 0xc0 }
-pub const ProductionStatusEquipmentLine.INDUSTRIAL_ORGANISATION_CID: engine.memory.Field<ProductionStatusEquipmentLine, engine.memory.Place> = engine.memory.Field { offset: 0x90 }
+pub const ProductionStatusEquipmentLine.REQUESTED_FACTORIES: engine.memory.Field<ProductionStatusEquipmentLine, i32> = engine.memory.Field { offset: 0xe8 }
+pub const ProductionStatusEquipmentLine.CONVERSION: engine.memory.Field<ProductionStatusEquipmentLine, u8> = engine.memory.Field { offset: 0xec }
+
+/// The fields that every kind of line has are in `engine.parts.ProductionLine`.
+priv const LINE_TABLE: engine.memory.Field<ProductionStatusEquipmentLine, u64> = engine.memory.Field { offset: 0 }
+priv const LINE_HANDLE: engine.memory.Field<ProductionStatusEquipmentLine, u64> = engine.memory.Field { offset: 0x08 }
+priv const LINE_ACTIVE: engine.memory.Field<ProductionStatusEquipmentLine, i32> = engine.memory.Field { offset: 0x18 }
+priv const LINE_STATUS: engine.memory.Field<ProductionStatusEquipmentLine, u64> = engine.memory.Field { offset: 0x20 }
+priv const LINE_COST: engine.memory.Field<ProductionStatusEquipmentLine, i64> = engine.memory.Field { offset: 0x28 }
+priv const LINE_SPEED: engine.memory.Field<ProductionStatusEquipmentLine, i64> = engine.memory.Field { offset: 0x30 }
+priv const LINE_PRODUCED: engine.memory.Field<ProductionStatusEquipmentLine, i64> = engine.memory.Field { offset: 0x38 }
+priv const LINE_PRIORITY: engine.memory.Field<ProductionStatusEquipmentLine, i32> = engine.memory.Field { offset: 0x44 }
+priv const LINE_AMOUNT: engine.memory.Field<ProductionStatusEquipmentLine, i32> = engine.memory.Field { offset: 0x48 }
+priv const LINE_SHAPE: engine.memory.Shape<ProductionStatusEquipmentLine> = engine.memory.Shape.new([
+    engine.memory.Part { from: 0, length: 16 }
+    engine.memory.Part { from: 0x18, length: 4 }
+    engine.memory.Part { from: 0x20, length: 8 }
+    engine.memory.Part { from: 0x28, length: 24 }
+    engine.memory.Part { from: 0x44, length: 8 }
+    engine.memory.Part { from: 0x88, length: 16 }
+    engine.memory.Part { from: 0xe8, length: 4 }
+    engine.memory.Part { from: 0xc0, length: 16 }
+])
+
+/// How many factories a line may have, from the game's defines.
+priv const LIMIT_MILITARY: u64 = 0
+priv const LIMIT_CONVOY: u64 = 1
+priv const LIMIT_FLOATING_HARBOR: u64 = 2
+priv const LIMIT_NAVAL: u64 = 3
+priv const LIMIT_CAPITAL_SHIP: u64 = 4
+priv const LIMIT_RAILWAY_GUN: u64 = 5
+priv const LIMIT_RVAS: [exe.Rva; 6] = [exe.Rva { at: 0x33e06cc }, exe.Rva { at: 0x33e04c8 }, exe.Rva { at: 0x33e0558 }, exe.Rva { at: 0x33e0430 }, exe.Rva { at: 0x33e060c }, exe.Rva { at: 0x33e081c }]
+/// The limits, once somebody has asked for one.
+priv struct LineDefines { values: Option<[i32; 6]> }
+priv fn line_limit(mut defines: LineDefines, which: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if defines.values is .Some(known) { return known[which] }
+    let values: [i32; 6] = [0; 6]
+    for i in 0..6u64 { values[i] = need(engine.memory.read<i32>(exe.sites.at(LIMIT_RVAS[i]) ?? 0), "production line factory defines unreadable")? }
+    defines.values = .Some(values)
+    values[which]
+}
 
 @derive(Eq)
 pub struct ProductionStatusEquipmentLineRow {
@@ -28,8 +69,95 @@ pub struct ProductionStatusEquipmentLineRow {
     pub efficiency_raw: i64
 }
 
-pub fn ProductionStatusEquipmentLineRow.part_count(row: ProductionStatusEquipmentLineRow) -> u64 { sys.missing() }
-pub fn ProductionStatusEquipmentLineRow.key(row: ProductionStatusEquipmentLineRow) -> uint.U128 { sys.missing() }
-pub fn ProductionStatusEquipmentLineRow.start(row: ProductionStatusEquipmentLineRow) -> u64 { sys.missing() }
-pub fn ProductionStatusEquipmentLineRow.len(row: ProductionStatusEquipmentLineRow) -> u64 { sys.missing() }
-pub fn ProductionStatusEquipmentLineRow.is_empty(row: ProductionStatusEquipmentLineRow) -> bool { sys.missing() }
+priv fn line_kind(table: u64) -> u8 needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    let kind = exe.sites.which(table, [engine.parts.MilitaryProductionLine.VTABLE_RVA, engine.parts.NavalProductionLine.VTABLE_RVA, engine.parts.ShipRefitProductionLine.VTABLE_RVA, engine.parts.RailwayGunProductionLine.VTABLE_RVA])
+    if kind == .Some(engine.parts.MilitaryProductionLine.VTABLE_RVA) { game.values.native.production_line.KIND_MILITARY }
+    else if kind == .Some(engine.parts.NavalProductionLine.VTABLE_RVA) { game.values.native.production_line.KIND_NAVAL }
+    else if kind == .Some(engine.parts.ShipRefitProductionLine.VTABLE_RVA) { game.values.native.production_line.KIND_SHIP_REFIT }
+    else if kind == .Some(engine.parts.RailwayGunProductionLine.VTABLE_RVA) { game.values.native.production_line.KIND_RAILWAY_GUN }
+    else { refuse("production line vtable mismatch")? }
+}
+
+/// The line in a row that was copied. A field that was not is read from the game.
+priv fn read_line(rows: engine.memory.Gathered<ProductionStatusEquipmentLine>, row: u64, status: u64, country: u32, mut defines: LineDefines) -> ProductionStatusEquipmentLineRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unidentified = "production line identity unreadable"
+    let handle = rows.read(row, LINE_HANDLE)
+    let table = need(rows.read(row, LINE_TABLE), unidentified)?
+    let _ = need(handle, unidentified)?
+    let kind = line_kind(table)?
+    if handle == .Some(0) { return refuse("production line handle is null")? }
+    let active_factories = need(rows.read(row, LINE_ACTIVE), "production line owner unreadable")?
+    if need(rows.read(row, LINE_STATUS), "production line owner unreadable")? != status { return refuse("production line status mismatch")? }
+    let lost = "production line fields unreadable"
+    let cost_raw = need(rows.read(row, LINE_COST), lost)?
+    let speed_raw = need(rows.read(row, LINE_SPEED), lost)?
+    let produced_raw = need(rows.read(row, LINE_PRODUCED), lost)?
+    let priority = need(rows.read(row, LINE_PRIORITY), lost)?
+    let amount = need(rows.read(row, LINE_AMOUNT), lost)?
+    let variant_at = need(rows.read(row, ProductionStatusEquipmentLine.EQUIPMENT_VARIANT), lost)?
+    let mio = need(rows.read(row, ProductionStatusEquipmentLine.INDUSTRIAL_ORGANISATION_CID), lost)?
+    let requested_factories = need(rows.read(row, ProductionStatusEquipmentLine.REQUESTED_FACTORIES), lost)?
+    let header: [u8; 16] = [0; 16]
+    if rows.bytes(row, ProductionStatusEquipmentLine.FACTORY_EFFICIENCIES.offset, 16) is .Some(copied) { sys.bytes.copy(mut header, copied) }
+    else { fill(rows.object(row).address_of(ProductionStatusEquipmentLine.FACTORY_EFFICIENCIES), mut header, "production line efficiency header unreadable")? }
+    let variant = EquipmentVariantIdentity.identity(variant_at)?
+    let max_factories = most_factories(kind, variant_at, mut defines)?
+    let count = std.num.min(active_factories, max_factories)
+    ProductionStatusEquipmentLineRow {
+        handle: need(handle, unidentified)?
+        country
+        kind
+        variant
+        mio
+        active_factories
+        requested_factories
+        cost_raw
+        speed_raw
+        produced_raw
+        priority
+        amount
+        max_factories
+        efficiency_raw: game.values.production.efficiency_average(efficiency_sum(header, count)?, count)
+    }
+}
+
+/// The equipment itself may name a limit, else its archetype, else the defines do.
+priv fn most_factories(kind: u8, variant: u64, mut defines: LineDefines) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if kind == game.values.native.production_line.KIND_RAILWAY_GUN { return line_limit(mut defines, LIMIT_RAILWAY_GUN)? }
+    let is_military = kind == game.values.native.production_line.KIND_MILITARY
+    // A limit is an amount, and behind it whether it is there. The one for shipyards follows the other.
+    let own = if is_military { 0u64 } else { EquipmentType.MAX_NAV_FACTORIES.offset - EquipmentType.MAX_MIL_FACTORIES.offset }
+    let expected = need(exe.sites.at(EquipmentType.VTABLE_RVA), "production line equipment type module overflow")?
+    let design: engine.memory.Object<EquipmentVariant> = engine.memory.Object { address: variant }
+    let undefined = "production line variant type or classifier unreadable"
+    let equipment = design.expect(moved(EquipmentVariant.DEFINITION), undefined)?
+    let flags = design.expect(moved(EquipmentVariant.CLASSIFIER_FLAGS), undefined)?
+    for is_archetype in [false, true] {
+        let lost = if is_archetype { "production line equipment archetype unreadable or null" } else { "production line equipment type unreadable or null" }
+        let type_at: engine.memory.Object<EquipmentType> = engine.memory.Object { address: equipment }
+        if equipment == 0 { return refuse(lost)? }
+        let table = need(engine.memory.read<u64>(equipment), lost)?
+        let limits: [u8; 16] = [0; 16]
+        fill(type_at.address_of(moved(EquipmentType.MAX_MIL_FACTORIES)), mut limits, lost)?
+        let next = if is_archetype { 0 } else { type_at.expect(moved(EquipmentType.ARCHETYPE), lost)? }
+        if table != expected { return refuse("production line equipment type vtable mismatch")? }
+        if limits[own + 4] != 0 { return std.bytes.load_i32_le(limits, own) }
+        equipment = next
+    }
+    let which = if is_military { LIMIT_MILITARY }
+        else if flags & EquipmentVariant.CONVOY_CLASSIFIER_MASK != 0 { LIMIT_CONVOY }
+        else if flags & EquipmentVariant.FLOATING_HARBOR_CLASSIFIER_MASK != 0 { LIMIT_FLOATING_HARBOR }
+        else if flags & EquipmentVariant.CAPITAL_SHIP_CLASSIFIER_MASK != 0 { LIMIT_CAPITAL_SHIP }
+        else { LIMIT_NAVAL }
+    line_limit(mut defines, which)?
+}
+
+/// The efficiencies of the first `count` factories added up. The game's sum wraps.
+priv fn efficiency_sum(header: [u8; 16], count: i32) -> u64 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if count <= 0 { return 0 }
+    let all = need(engine.memory.List.from_header(header, 8), "production line efficiency array invalid")?
+    if count.to_u32() > all.count { return refuse("production line efficiency array shorter than its factories")? }
+    let sum: u64 = 0
+    engine.memory.List { data: all.data, count: count.to_u32() }.pointers("production line efficiency entries unreadable") { _index, efficiency => sum = sum.wrapping_add(efficiency) }?
+    sum
+}

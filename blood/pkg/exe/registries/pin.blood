@@ -1,0 +1,71 @@
+/// Writing `pinned.blood` from the reference build, for the day the reference changes.
+namespace exe.registries
+
+/// A reader of the reference build: its place, its fingerprint, and which classes use it in which place.
+priv struct Use { rva: u32, print: u64, uses: Set<(u64, u32)> }
+
+pub fn pinned_source(program: exe.program.Program, keywords: exe.keywords.KeywordTables) -> str fails { exe.Invalid } {
+    let raw = read_registries(program, keywords)?
+    if !raw.ambiguous.is_empty() { fail invalid("registries: several classes share a canonical name") }
+    let code = Fingerprints { memo: Map.new() }
+    let uses: Vec<(str, u32, u32)> = [(raw.assign_class.clone(), TRIGGER_VALUE_READER, raw.assign), (raw.comparison_class.clone(), TRIGGER_VALUE_READER, raw.comparison), (raw.body_class.clone(), TRIGGER_VALUE_READER, raw.body)]
+    let masks: Vec<(u32, u32)> = []
+    for row in raw.triggers {
+        uses.push((row.class.clone(), TRIGGER_VALUE_READER, row.value))
+        uses.push((row.class.clone(), TRIGGER_KEY_READER, row.key))
+        masks.push((row.token, row.mask))
+    }
+    let classes: Vec<(u64, u64)> = [(name_hash(context.0), program.address_of(context.1)) for context in raw.contexts]
+    for row in raw.effects {
+        uses.push((row.class.clone(), EFFECT_VALUE_READER, row.value))
+        uses.push((row.class.clone(), EFFECT_KEY_READER, row.key))
+        classes.push((name_hash(row.class), program.address_of(row.vtable)))
+    }
+    let readers: Map<u32, u64> = Map.new()
+    let functions: Vec<Use> = []
+    for (class, slot, rva) in uses {
+        let .Some(print) = fingerprint(program, mut code, rva, true) else { fail invalid("$class slot $slot: reader has no fingerprint") }
+        let place = readers.lookup(rva) ?? functions.len()
+        if place == functions.len() {
+            readers.insert(rva, place)
+            functions.push(Use { rva, print, uses: Set.new() })
+        }
+        let _ = functions[place].uses.insert((name_hash(class), slot))
+    }
+    let by_print: Vec<(u64, u64)> = [(function.print, program.address_of(function.rva)) for function in functions]
+    by_print.sort()
+    let colliding: Vec<(u64, u32, u64)> = []
+    for function in functions {
+        let count: u64 = 0
+        for other in functions { if other.print == function.print { count += 1 } }
+        if count > 1 { for (class, slot) in function.uses.items_view() { colliding.push((class, slot, program.address_of(function.rva))) } }
+    }
+    colliding.sort()
+    classes.sort()
+    classes.dedup()
+    masks.sort()
+
+    let text = "/// Identities of the reference build that the registries of other builds map onto. `parity_b2 pin` writes this file.\nnamespace exe.registries\n\n"
+    text.push("priv const TRIGGER_LAYOUT: u64 = ${sixteen(layout(program, mut code, raw.trigger_base)?)}\n")
+    text.push("priv const EFFECT_LAYOUT: u64 = ${sixteen(layout(program, mut code, raw.effect_base)?)}\n")
+    text.push("\n/// Reader fingerprints and addresses, by fingerprint.\npriv const FUNCTIONS: [(u64, u64); ${by_print.len()}] = [\n")
+    for (print, address) in by_print { text.push("    (${sixteen(print)}, ${exe.build.hexadecimal(address)})\n") }
+    text.push("]\n\n/// Class-name hash and slot of each use of a fingerprint shared by several readers.\npriv const COLLIDING: [(u64, u32, u64); ${colliding.len()}] = [\n")
+    for (class, slot, address) in colliding { text.push("    (${sixteen(class)}, $slot, ${exe.build.hexadecimal(address)})\n") }
+    text.push("]\n\n/// Class-name hashes and method tables of the effect classes.\npriv const CLASSES: [(u64, u64); ${classes.len()}] = [\n")
+    for (class, address) in classes {
+        let shown = if exe.effects.name(address) is .Some(name) { "exe.effects.$name" } else { exe.build.hexadecimal(address) }
+        text.push("    (${sixteen(class)}, $shown)\n")
+    }
+    text.push("]\n\n/// Trigger scope masks, by keyword.\npriv const SCOPE_MASKS: [(u32, u32); ${masks.len()}] = [\n")
+    for (token, mask) in masks { text.push("    (${exe.build.hexadecimal(token.to_u64())}, ${exe.build.hexadecimal(mask.to_u64())})\n") }
+    text.push("]\n")
+    text
+}
+priv fn sixteen(value: u64) -> str {
+    let digits = letters(value)
+    let text = "0x"
+    for _ in digits.len()..16 { text.push("0") }
+    text.push(digits)
+    text
+}

@@ -19,20 +19,19 @@ priv fn target(pointer: Option<u64>, why: str) -> u64 fails { engine.memory.Refu
 }
 /// Where a method table of the program lies.
 @inline
-priv fn table(site: exe.Rva, why: str) -> u64 needs { exe.sites.Sites } fails { engine.memory.Refused } { some(exe.sites.at(site), why)? }
+priv fn site(rva: exe.Rva, why: str) -> u64 needs { exe.sites.Sites } fails { engine.memory.Refused } { some(exe.sites.at(rva), why)? }
 priv const NO_TABLE: str = "module address overflow"
 
 /// The pointer that the program keeps at a site.
 priv fn pointer_at_site(site: exe.Rva) -> Option<u64> needs { engine.memory.Game } { engine.memory.read<u64>(exe.sites.at(site)?) }
 
 /// The first of `count` places in rising order that is not before what is looked for.
-@inline
-priv fn lower_bound(count: u64, is_before: u64 -> bool) -> u64 {
+priv fn lower_bound(count: u64, is_before: u64 -> bool fails E) -> u64 fails E {
     let low: u64 = 0
     let high = count
     while low < high {
         let middle = (low + high) / 2
-        if is_before(middle) { low = middle + 1 } else { high = middle }
+        if is_before(middle)? { low = middle + 1 } else { high = middle }
     }
     low
 }
