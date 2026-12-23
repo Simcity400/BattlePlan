@@ -12,7 +12,7 @@ use game_naval::targeting::Role as Station;
 use naval_loadout::assemble::{Assembled, Class, Source, assemble};
 use naval_setup::catalogue::Role;
 use naval_setup::report::{
-    Cause, ClassReport, Firepower, Flight, Flying, Hour, Kite, Meeting, Reason, Report, Roll, Setting, SideHour, SideReport, Sighting, Sinking, Standing, StatLine, Term,
+    Aloft as Flown, Cause, ClassReport, Firepower, Flying, Hour, Kite, Meeting, Reason, Report, Roll, Setting, SideHour, SideReport, Sighting, Sinking, Standing, StatLine, Term,
     Token, Vessel, Watch, WingReport,
 };
 use naval_setup::setup::{AirGroup, Nation, Setup};
@@ -112,6 +112,7 @@ pub(crate) struct Prepared {
     aloft: [Aloft; 2],
     convoy: [String; 2],
     rolls: [Roll; 2],
+    gaps: Vec<String>,
 }
 
 fn wing_icons(content: &Content, nation: &Nation, group: &AirGroup) -> Vec<String> {
@@ -152,6 +153,7 @@ fn rolls(content: &Content, layers: &ResolvedLayers, setup: &Setup, held: &Prepa
                 hull: berth.map_or_else(|| convoy[1].clone(), |berth| nations[berth.nation].designs[berth.design].hull.clone()),
                 unit: class.map_or_else(|| "convoy".to_owned(), |class| assembled.classes[side][class].unit.clone()),
                 nation: berth.map_or(0, |berth| berth.nation),
+                force: berth.map(|berth| berth.force),
                 class,
             }
         });
@@ -170,12 +172,12 @@ fn rolls(content: &Content, layers: &ResolvedLayers, setup: &Setup, held: &Prepa
                 nation,
                 category: plane.map_or(0, |plane| content.equipment.category(plane) & PLANES),
                 from: wing.base,
+                carried: wing.carrier.is_some(),
                 fighter: wing.fighter,
                 planes: wing.planes,
-                joins: wing.joins,
             }
         });
-        Roll { ships: ships.collect(), squadrons: squadrons.collect() }
+        Roll { ships: ships.collect(), squadrons: squadrons.collect(), flights: assembled.wings.flights(side) }
     }))
 }
 
@@ -189,7 +191,14 @@ fn aloft(content: &Content, setup: &Setup, assembled: &Assembled) -> [Aloft; 2] 
     [0, 1].map(|side: usize| {
         let mut out = Aloft::default();
         let mut kinds: Vec<(usize, &str)> = Vec::new();
-        for wing in &assembled.wings.sides[side] {
+        let wings = &assembled.wings.sides[side];
+        let mut leads: Vec<usize> = (0..wings.len()).collect();
+        for flight in assembled.wings.flights(side) {
+            for &wing in &flight {
+                leads[wing] = flight[0];
+            }
+        }
+        for wing in leads.into_iter().map(|lead| &wings[lead]) {
             let (owner, at) = (wing.country as usize, wing.design as usize);
             let nation = &setup.sides[side].nations[owner];
             let group = &nation.planes[at];
@@ -222,7 +231,7 @@ impl Prepared {
                 })
                 .collect()
         });
-        Self { assembled, owners, aloft, convoy, rolls: Default::default() }
+        Self { assembled, owners, aloft, convoy, rolls: Default::default(), gaps: Vec::new() }
     }
 
     fn trial(&self) -> Trial<'_> {
@@ -439,8 +448,7 @@ impl Prepared {
             let mut tokens: Vec<(Token, i64, i64)> = Vec::new();
             for (index, ((sight, ship), &class)) in frame.ships[side].iter().zip(ships).zip(&self.owners[side]).enumerate() {
                 let Some(standing) = standing(sight.phase) else { continue };
-                let stats: Stats = ship.stats;
-                let full = (stats.strength.max(100), ship.maximum_organisation(&stats, &ship.factors));
+                let full = (sight.maximum_strength.max(100), sight.maximum_organisation);
                 let damaged = standing != Standing::Sunk && sight.strength < full.0;
                 let found = tokens.iter_mut().find(|(token, _, _)| {
                     token.class == class && token.standing == standing && token.hidden == sight.hidden && token.damaged == damaged
@@ -536,9 +544,10 @@ impl Prepared {
         let enemies = frame.ships[foe].iter();
         Watch {
             ships: ships.collect(),
-            flights: logs
-                .map(|(squadron, log)| Flight {
+            wings: logs
+                .map(|(squadron, log)| Flown {
                     aloft: squadron.aloft,
+                    joined: squadron.joined,
                     now: squadron.planes,
                     lost: log.lost,
                     kills: log.kills.clone(),
@@ -803,6 +812,7 @@ impl Prepared {
                 .assembled
                 .problems
                 .iter()
+                .chain(&self.gaps)
                 .cloned()
                 .chain(self.assembled.unknown.iter().map(|key| format!("{key} is not in your game or mods, so it changes nothing here")))
                 .collect(),
@@ -826,6 +836,7 @@ impl Lab {
         let most = most.max(1);
         let mut prepared = self.prepare(setup)?;
         prepared.rolls = self.reading(|| rolls(&self.content, &self.layers, setup, &prepared))?;
+        prepared.gaps = setup.sides.iter().flat_map(|side| &side.gaps).cloned().collect();
         let mut tally = prepared.empty();
         let mut next = FIRST_ROUND.min(most);
         loop {

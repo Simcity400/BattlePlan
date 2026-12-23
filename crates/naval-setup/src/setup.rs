@@ -102,13 +102,6 @@ pub struct Group {
     pub medals: BTreeSet<String>,
 }
 
-impl Group {
-    pub fn ship_name(&self, design: &str, number: u32) -> String {
-        let own = usize::try_from(number).ok().and_then(|at| self.names.get(at)).filter(|name| !name.trim().is_empty());
-        own.cloned().unwrap_or_else(|| format!("{design} {}", number + 1))
-    }
-}
-
 const fn whole() -> i64 {
     SCALE
 }
@@ -119,6 +112,7 @@ const fn all(share: &i64) -> bool {
 
 pub const TRAINED: i64 = 20_000;
 pub const OWN_BONUSES: &str = "own_bonuses";
+const UNNAMED_ADMIRAL: &str = "Unnamed Admiral";
 
 const fn trained() -> i64 {
     TRAINED
@@ -149,8 +143,10 @@ pub struct TaskForce {
     pub led: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub leaving: bool,
-    #[serde(default, skip_serializing_if = "nothing")]
-    pub ordered_out: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ordered_out: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<u64>,
     pub ships: Vec<Group>,
 }
 
@@ -187,6 +183,13 @@ pub struct Commander {
     pub coordination: i32,
     #[serde(default)]
     pub traits: Vec<String>,
+}
+
+impl Commander {
+    pub fn title(&self) -> Option<&str> {
+        let unnamed = || (self != &Self::default()).then_some(UNNAMED_ADMIRAL);
+        Some(self.name.as_str()).filter(|name| !name.is_empty()).or_else(unnamed)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -270,6 +273,17 @@ pub struct Nation {
     pub headquarters: Vec<Headquarters>,
 }
 
+impl Nation {
+    pub fn ship_names(&self, force: usize, group: usize) -> Vec<String> {
+        let Some(held) = self.forces.get(force).and_then(|force| force.ships.get(group)) else { return Vec::new() };
+        let design = self.designs.get(held.design).map_or("", |design| design.name.as_str());
+        let before = self.forces[..force].iter().flat_map(|force| &force.ships).chain(&self.forces[force].ships[..group]);
+        let first = before.filter(|group| group.design == held.design).map(|group| group.count).sum::<u32>() + 1;
+        let own = |at: u32| usize::try_from(at).ok().and_then(|at| held.names.get(at)).filter(|name| !name.trim().is_empty()).cloned();
+        (0..held.count).map(|at| own(at).unwrap_or_else(|| format!("{design} {}", first + at))).collect()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Side {
     pub nations: Vec<Nation>,
@@ -285,6 +299,8 @@ pub struct Side {
     pub air_superiority: i64,
     #[serde(default)]
     pub admirals: Vec<Commander>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gaps: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

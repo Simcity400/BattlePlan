@@ -173,7 +173,8 @@ fn force(held: &Held<'_>, id: u64, ships: &[&Afloat], (designs, admiral, battle)
         efficiency: SCALE,
         led: led(held, id, admiral),
         leaving,
-        ordered_out: battle.ordered_out.get(&id).copied().unwrap_or(0),
+        ordered_out: battle.ordered_out.get(&id).copied(),
+        identity: Some(id),
         ships: groups(ships, designs, most, notes),
         name,
     }
@@ -196,6 +197,7 @@ fn headquarters(held: &Held<'_>, ships: &[Afloat], slot: u32, sources: Option<&S
 #[derive(Default)]
 pub struct Battle<'a> {
     pub convoys: BTreeSet<u32>,
+    pub region: Option<u32>,
     pub raids: Raids,
     pub interceptions: Option<&'a Interceptions>,
     pub sources: Option<&'a Sources>,

@@ -67,10 +67,10 @@ fn conditions(held: &Conditions, catalogue: &Catalogue) -> Vec<Fact> {
 }
 
 fn side(held: &Side, catalogue: &Catalogue) -> Vec<Fact> {
-    let Side { nations, commander, convoys, radar, mines, air_superiority, admirals: _ } = held;
-    let Commander { token: _, name, portrait: _, level, experience, fleet_ships, fleet_task_forces, attack, defence, maneuvering, coordination, traits } = commander;
+    let Side { nations, commander, convoys, radar, mines, air_superiority, admirals: _, gaps: _ } = held;
+    let Commander { token: _, name: _, portrait: _, level, experience, fleet_ships, fleet_task_forces, attack, defence, maneuvering, coordination, traits } = commander;
     let mut out: Vec<Fact> = vec![
-        ("Admiral".into(), if name.is_empty() { NONE.into() } else { name.clone() }),
+        ("Admiral".into(), commander.title().unwrap_or(NONE).to_owned()),
         ("Admiral Level".into(), level.to_string()),
         ("Admiral Experience".into(), wording::fixed(*experience)),
         ("Admiral's Fleet".into(), format!("{fleet_ships} ships in {fleet_task_forces} task forces")),
@@ -112,7 +112,7 @@ fn design(held: &Design, catalogue: &Catalogue) -> Vec<Fact> {
 }
 
 fn force(held: &TaskForce, designs: &[Design], catalogue: &Catalogue) -> Vec<Fact> {
-    let TaskForce { name, mission, risk, stance, fuel, supply, arrives, lines_up, repair, efficiency, led, leaving, ordered_out, ships } = held;
+    let TaskForce { name, mission, risk, stance, fuel, supply, arrives, lines_up, repair, efficiency, led, leaving, ordered_out, identity: _, ships } = held;
     let stance = wording::STANCES.get(usize::from(*stance)).copied().unwrap_or_default();
     let mut out = vec![
         (format!("{name}: Mission"), mission.name().to_owned()),
@@ -125,7 +125,7 @@ fn force(held: &TaskForce, designs: &[Design], catalogue: &Catalogue) -> Vec<Fac
         (format!("{name}: Under This Admiral"), on(*led)),
         (format!("{name}: Lines Up"), lines_up.map_or_else(|| wording::GAME_RULES.into(), |hours| format!("{hours} hours after it arrives"))),
         (format!("{name}: Leaving The Region"), on(*leaving)),
-        (format!("{name}: Ordered Out After"), if *ordered_out == 0 { "Never".into() } else { format!("{ordered_out} hours") }),
+        (format!("{name}: Ordered Out After"), ordered_out.map_or_else(|| "Never".into(), |hours| format!("{hours} hours"))),
         (format!("{name}: Repair Priority"), format!("{repair:?}")),
     ];
     for Group { design, count, strength, organisation, experience, names: _, damage, pride, medals } in ships {

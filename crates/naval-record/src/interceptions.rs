@@ -8,7 +8,6 @@ use replay_data::rows::{AirMissionInputRow, TableId as Table, tables};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
-const EVERY: usize = 4;
 const STOPS_ALL: i64 = 316_200;
 const LEAST: i64 = 100;
 const NAVAL_STRIKES: u32 = 1 << 4 | 1 << 7;
@@ -41,7 +40,7 @@ pub struct Interceptions {
 }
 
 pub fn read(source: &Source<'_>, hours: RangeInclusive<i32>, raids: &BTreeSet<u64>) -> Result<Interceptions, Refusal> {
-    let hours: BTreeSet<i32> = hours.step_by(if raids.is_empty() { EVERY } else { 1 }).collect();
+    let hours: BTreeSet<i32> = hours.collect();
     let read = source.reader.spread(hours.iter().copied().collect(), |hour| {
         let generation = Generation::new(0);
         let mut batch = source.reader.batch(&generation);
@@ -71,7 +70,7 @@ impl Interceptions {
         (Some(last) != self.hours.last().copied()).then_some(last + 1)
     }
 
-    pub fn getting_through(&self, defines: &Defines, wing: u64, joins: i32, leaves: Option<i32>) -> Option<[i64; 2]> {
+    pub fn getting_through(&self, defines: &Defines, region: Option<u32>, wing: u64, joins: i32, leaves: Option<i32>) -> Option<[i64; 2]> {
         let Some(stopped) = self.wings.get(&wing) else { return Some([SCALE; 2]) };
         let fixed = |key| defines.fixed5("NAir", key).ok();
         let [defence, attack, speed] = [
@@ -86,10 +85,12 @@ impl Interceptions {
             let stopped = native_fixed5_sqrt(held.by.saturating_mul(SCALE) / sturdy.max(1));
             (SCALE - stopped * SCALE / STOPS_ALL).clamp(LEAST, SCALE)
         };
+        let period = i64::from(defines.int32("NAir", "HOURS_DELAY_AFTER_EACH_COMBAT").ok()?) * 2;
+        let strikes = |hour: &&i32| region.is_none_or(|region| (i64::from(region) - i64::from(**hour)).rem_euclid(period.max(1)) == 0);
         let last = self.hours.last().copied()?;
         let from = joins.min(last);
         let reaching = |hour: &i32| stopped.get(hour).map_or(SCALE, share);
-        let flown = self.hours.range(from..leaves.unwrap_or(i32::MAX).max(from + 1)).map(reaching);
+        let flown = self.hours.range(from..leaves.unwrap_or(i32::MAX).max(from + 1)).filter(strikes).map(reaching);
         let (through, hours) = flown.fold((0, 0), |(through, hours), share| (through + share, hours + 1));
         let first = self.hours.range(from..).next().map(reaching)?;
         Some([first, if hours > 0 { through / hours } else { first }])

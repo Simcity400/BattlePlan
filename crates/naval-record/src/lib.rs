@@ -45,3 +45,9 @@ impl Notes {
         Read { value, notes: self.0 }
     }
 }
+
+impl From<Notes> for Vec<String> {
+    fn from(notes: Notes) -> Self {
+        notes.0
+    }
+}

@@ -62,7 +62,7 @@ fn summary(desk: &Desk<'_>, side: usize, panel: Panel) -> String {
             .as_ref()
             .and_then(|key| desk.catalogue.grand_doctrines.iter().find(|held| held.item.key == *key))
             .map_or_else(|| "None".to_owned(), |held| held.item.name.clone()),
-        Panel::Admiral => if held.commander.name.is_empty() { "None".to_owned() } else { format!("{} · Level {}", held.commander.name, held.commander.level) },
+        Panel::Admiral => held.commander.title().map_or_else(|| "None".to_owned(), |title| format!("{title} · Level {}", held.commander.level)),
         Panel::Spirits => several(nation.bonuses.len() + desk.catalogue.spirits.iter().filter(|held| nation.ideas.contains(&held.item.key) && !nation.bonuses.contains_key(&held.item.key)).count(), "Active", "Active"),
         Panel::Planes => {
             let planes: i32 = held.nations.iter().flat_map(|nation| &nation.planes).map(|group| group.planes).sum();
@@ -206,6 +206,9 @@ fn recorded_fleets(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, id: Id, a
     let held: Vec<_> = recorded.fleets.iter().filter(|held| wanted.is_empty() || held.name.to_lowercase().contains(&wanted) || held.country.to_lowercase().contains(&wanted)).collect();
     if held.is_empty() {
         m.note("No task forces at this hour.");
+    }
+    for gap in &recorded.gaps[0] {
+        m.note(gap);
     }
     let row_height = m.kit.c.simulator_row_height;
     let most = f32::midpoint(m.kit.c.picker_height, 0.0);

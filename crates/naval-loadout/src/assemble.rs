@@ -734,15 +734,20 @@ impl Command<'_> {
         (self.country[Factor::WeatherPenalty] + SCALE).clamp(0, SCALE)
     }
 
-    fn ships(&self, scenery: &Scenery<'_>, task_force: &TaskForce, group: &Group, crewed: &Crewed<'_>, aid: &Aid) -> Vec<Ship> {
+    fn ships(&self, scenery: &Scenery<'_>, (force_at, group_at): (usize, usize), crewed: &Crewed<'_>, aid: &Aid) -> Vec<Ship> {
         let content = scenery.content;
+        let task_force = &self.nation.forces[force_at];
+        let group = &task_force.ships[group_at];
         let design = &self.nation.designs[group.design];
         let mut critical = parts(content, crewed.kind, &design.modules);
         for (part, _, _) in &mut critical {
             part.hits = group.damage.get(&part.key).copied().unwrap_or(0).min(part.limit.unwrap_or(u32::MAX));
         }
-        (0..group.count)
-            .map(|number| {
+        self.nation
+            .ship_names(force_at, group_at)
+            .into_iter()
+            .enumerate()
+            .map(|(number, name)| {
                 let pride = group.pride && number == 0;
                 let mut factors = crewed.factors;
                 if pride {
@@ -752,7 +757,7 @@ impl Command<'_> {
                     factors.add(&gathered(&medal.ship));
                 }
                 Ship {
-                    name: group.ship_name(&design.name, number),
+                    name,
                     design: u32::try_from(group.design).unwrap_or(0),
                     country: aid.country,
                     role: crewed.kind.role,
@@ -779,7 +784,7 @@ impl Command<'_> {
                     exposure: crewed.exposure,
                     led: task_force.led,
                     course: Course::of(&scenery.rules.sailing, mission(task_force.mission), task_force.leaving, &self.country),
-                    ordered_out: i32::try_from(task_force.ordered_out).ok().filter(|&hours| hours > 0),
+                    ordered_out: task_force.ordered_out.and_then(|hours| i32::try_from(hours).ok()),
                     squad: aid.squad,
                     support_need: aid.need,
                     supports: aid.supports.clone(),
@@ -852,6 +857,9 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
         let bonuses = nation_bonuses(content, nation);
         let country = bonuses.total();
         unknown.extend(bonuses.unknown.iter().cloned());
+        unknown.extend(nation.planes.iter().filter_map(|group| group.ace.clone()).filter(|ace| !content.aces.contains_key(ace)));
+        let medals = nation.forces.iter().flat_map(|force| &force.ships).flat_map(|group| &group.medals);
+        unknown.extend(medals.filter(|&medal| !content.medals.contains_key(medal)).cloned());
         if index == 0 {
             force.country = country;
             command.extend(bonuses.sources.iter().cloned());
@@ -864,9 +872,11 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
         for (force_at, task_force) in nation.forces.iter().enumerate() {
             let first = force.ships.len();
             let mut seas = Vec::new();
-            let squad = waters.stations.len();
+            let whole = |other: &TaskForce| task_force.identity.is_some() && other.identity == task_force.identity;
+            let squad = first_station + nation.forces.iter().position(whole).unwrap_or(force_at);
             let hull = |group: &Group| nation.designs.get(group.design).map_or("", |design| design.hull.as_str());
-            let aided = task_force.ships.iter().any(|group| content.units.supports.contains_key(&hull(group).to_ascii_lowercase()));
+            let together = nation.forces.iter().enumerate().filter(|&(at, other)| at == force_at || whole(other)).flat_map(|(_, other)| &other.ships);
+            let aided = together.into_iter().any(|group| content.units.supports.contains_key(&hull(group).to_ascii_lowercase()));
             for (group_at, group) in task_force.ships.iter().enumerate() {
                 let crewed = match commanded.crewed(scenery, group)? {
                     Ok(crewed) => crewed,
@@ -879,7 +889,7 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
                 let supports = aids.of(content, index, &commanded.bonuses, hull(group));
                 let need = if aided && crewed.kind.role != Role::Support { support_need(content, scenery.rules, &nation.designs[group.design], crewed.kind).unwrap_or(0) } else { 0 };
                 let aid = Aid { country: u32::try_from(index).unwrap_or(0), squad, need, supports };
-                for ship in commanded.ships(scenery, task_force, group, &crewed, &aid) {
+                for ship in commanded.ships(scenery, (force_at, group_at), &crewed, &aid) {
                     if ship.role == Role::Carrier && ship.stats.carrier_size > 0 {
                         let size = ship.stats.carrier_size / SCALE * scenery.deck;
                         decks.push(Deck { ship: force.ships.len(), name: ship.name.clone(), size, stance: usize::from(task_force.stance) });

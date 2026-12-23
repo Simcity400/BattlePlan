@@ -75,6 +75,10 @@ fn number(value: &Value) -> f64 {
     value.as_f64().unwrap_or_else(|| panic!("{value} is a number"))
 }
 
+fn gaps(setup: &Value) -> Value {
+    [0, 1].iter().flat_map(|side: &usize| setup["sides"][side]["gaps"].as_array().cloned().unwrap_or_default()).collect()
+}
+
 fn wins(report: &Value) -> [f64; 2] {
     [0, 1].map(|side: usize| number(&report["wins"][side]))
 }
@@ -408,9 +412,21 @@ fn each_hour_of_the_typical_battle_counts_only_what_is_there() {
     let bare = grounded("bare", versus(&[(BATTLESHIP, 2), (CARRIER, 1)], &[(BATTLESHIP, 2)]));
     let first = screened.iter().position(|grounded| !grounded).unwrap_or(usize::MAX);
     assert!(bare.len() > first && !bare.contains(&false), "only what the screen adds lets most of them fly afterwards: {bare:?}");
-    let crowded = |hours: &[Value]| hours.iter().any(|hour| hour["sides"][0]["crowded"] == true);
-    battle["sides"][0]["nations"][0]["planes"][0]["planes"] = json!(400);
-    assert!(!crowded(hours) && crowded(bench.run("crowded", &battle)["hours"].as_array().unwrap()), "only more planes than the enemy fleet leaves room for are too many");
+    let [full, over] = [navy::ROOM_OVER_THE_ENEMY, navy::ROOM_OVER_THE_ENEMY + 1].map(|count| {
+        battle["sides"][0]["nations"][0]["planes"][0]["planes"] = json!(count);
+        let hours = bench.run("crowded", &battle)["hours"].clone();
+        hours.as_array().unwrap().iter().find(|hour| planes(hour) > 0).unwrap()["sides"][0]["crowded"] == true
+    });
+    assert!(!full && over, "one plane more than the enemy fleet leaves room for is too many: {full} and {over}");
+    let mut decks = versus(&[(CARRIER, 1), (DESTROYER, 2)], &[(DESTROYER, 2)]);
+    let nation = &mut decks["sides"][0]["nations"][0];
+    let mut second = nation["forces"][0].clone();
+    second["arrives"] = json!(6);
+    nation["forces"].as_array_mut().unwrap().push(second);
+    nation["planes"] = battle["sides"][0]["nations"][0]["planes"].clone();
+    nation["planes"][0]["aboard"] = json!("Perch 2");
+    let decks = bench.run("decks", &decks)["hours"].clone();
+    assert!(planes(&decks[0]) == 0 && decks.as_array().unwrap().iter().any(|hour| planes(hour) > 0), "planes fly from the carrier they were given, though another task force has one of the same design");
     let convoys = |hour: &Value| hour["sides"][1]["tokens"].as_array().unwrap().iter().filter(|token| token["class"].is_null()).map(|token| token["count"].as_u64().unwrap()).sum::<u64>();
     assert!(hours.iter().all(|hour| convoys(hour) == 5), "every convoy is accounted for, whatever becomes of it");
 }
@@ -861,7 +877,7 @@ fn the_battle_window_tells_about_what_is_pointed_at_and_disengage_orders_the_fle
     }
     assert_eq!(told("away"), None, "nothing is told once the pointer has left");
     let order = named("end", &|label| label == "Ordered Out After");
-    assert!(order["value"].as_str().is_some_and(|hour| !hour.starts_with('0')), "the fleet has its order: {order}");
+    assert_eq!(order["value"], "0", "the fleet leaves in the hour that was on the screen: {order}");
 }
 
 #[test]
@@ -996,7 +1012,7 @@ fn a_recorded_battle_can_be_chosen_and_fought_again() {
     assert_eq!(joins, [(0, 0, 2), (navy::SEEN_AFTER.into(), navy::LINES_UP.into(), 1)], "a ship that joined later joins at the hour it did and lines up as long: {forces:#?}");
     assert!(forces.iter().flat_map(|force| force["ships"].as_array().unwrap()).all(|group| group["experience"] == navy::RECORDED_EXPERIENCE), "crews are as experienced as they were: {forces:#?}");
     let report = bench.sim("run", &["battle 0"])["report"].clone();
-    assert_eq!(report["problems"], json!([]));
+    assert_eq!(report["problems"], gaps(&setup), "nothing is missing but what the recording does not hold");
     let ships = [0, 1].map(|side: usize| classes(&report, side).iter().map(|class| (class["name"].as_str().unwrap(), class["count"].as_u64().unwrap())).collect::<Vec<_>>());
     assert_eq!(ships, [vec![("Anvil", 1), ("Picket", 1), ("Picket 2", 1)], vec![("Anvil", 1), ("Picket", 1)]], "the recorded ships fight with their recorded designs");
     assert!(wins(&report).iter().sum::<f64>() > 0.0, "the battle is fought: {:#}", report["wins"]);
@@ -1016,6 +1032,6 @@ fn a_recorded_raid_keeps_the_convoys_country_and_the_carriers_planes() {
     let wings = setup["sides"][0]["nations"][0]["planes"].as_array().unwrap();
     assert!(wings.len() == 3 && wings.iter().all(|wing| wing["aboard"] == navy::RAIDER_NAME), "each wing is on the carrier it flew from: {wings:#?}");
     let report = bench.sim("run", &["battle 1"])["report"].clone();
-    assert_eq!(report["problems"], json!([]));
+    assert_eq!(report["problems"], gaps(&setup), "nothing is missing but what the recording does not hold");
     assert!(number(&report["sides"][0]["dealt"][4]) > 0.0, "the recorded planes strike: {:#}", report["sides"][0]["dealt"]);
 }
