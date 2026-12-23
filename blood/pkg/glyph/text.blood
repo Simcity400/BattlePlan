@@ -188,8 +188,12 @@ pub fn Text.cjk_faces(text: Text) -> Vec<FaceId> needs { std.sys.Env, std.sys.Fs
     } }
 }
 
-/// The name of a face and its index in its file.
-pub fn Text.face_name(text: Text, face: FaceId) -> (str, u32) { text.state.with { mut state => (state.faces.faces[face.at.to_u64()].name.clone(), state.faces.faces[face.at.to_u64()].index) } }
+/// Which face of which file: the family's name, the face's index in the file, and the file's length in bytes.
+@derive(Eq)
+pub struct FaceFile { pub name: str, pub index: u32, pub size: u64 }
+pub fn Text.face_file(text: Text, face: FaceId) -> FaceFile {
+    text.state.with { mut state => FaceFile { name: state.faces.faces[face.at.to_u64()].name.clone(), index: state.faces.faces[face.at.to_u64()].index, size: state.faces.file(face.at).len() } }
+}
 /// Works with what the lock guards, for the folder `hint`, which reads the same files. Nobody else can lay out text meanwhile.
 pub fn Text.with_state<R>(text: Text, work: (mut State) -> R from { work }) -> R { text.state.with(work) }
 /// The face that draws a glyph.

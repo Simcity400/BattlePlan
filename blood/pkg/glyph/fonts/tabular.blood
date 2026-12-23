@@ -1,4 +1,85 @@
 /// Inter with digits of equal width in place of its usual ones, for a drawer that can't ask for the font's `tnum` form.
 namespace glyph.fonts
 
-pub fn tabular_inter() -> Option<Vec<u8>> { sys.missing() }
+/// `.None` when the ten forms do not follow each other in the font, because its map of characters could not say so then.
+pub fn tabular_inter() -> Option<Vec<u8>> needs { glyph.shape.HarfBuzz } {
+    let shaper = glyph.shape.Shaper.open(INTER_LATIN, 0, .None)
+    let shaped = shaper.shape("0123456789", 0, 10, glyph.shape.Ask { flags: 0, right_to_left: false, script: .None, equal_digits: true })
+    shaper.close()
+    if shaped.infos.len() != 10 { return .None }
+    let first = shaped.infos[0].glyph
+    if first + 9 > 0xffff { return .None }
+    for i in 0..10u64 { if shaped.infos[i].glyph != first + i.to_u32() { return .None } }
+    let changed = (try with_digits(INTER_LATIN, first)).ok() ?? { return .None }
+    // Read back what a drawer will find.
+    let font = glyph.outline.Font.read(changed, 0) catch { glyph.outline.Broken {} => return .None }
+    for i in 0..10u32 { if font.glyph('0' + i) != .Some(first + i) { return .None } }
+    .Some(move changed)
+}
+
+/// Lets the characters 0 to 9 lead to ten glyphs from `first` on, and sets the font's sums right.
+priv fn with_digits(font: Vec<u8>, first: u32) -> Vec<u8> fails { glyph.outline.Broken } {
+    let out: Vec<u8> = [b for b in font]
+    let map: Option<(u64, u64, u64)> = .None
+    let head: Option<(u64, u64, u64)> = .None
+    for i in 0..glyph.outline.u16_at(out, 4)?.to_u64() {
+        let record = 12 + i * 16
+        let tag = glyph.outline.u32_at(out, record)?
+        let start = glyph.outline.u32_at(out, record + 8)?.to_u64()
+        let len = glyph.outline.u32_at(out, record + 12)?.to_u64()
+        if start + len > out.len() { fail glyph.outline.Broken {} }
+        if tag == 0x636d_6170 { map = .Some((record, start, len)) } else if tag == 0x6865_6164 { head = .Some((record, start, len)) }
+    }
+    let .Some((map_record, map_start, map_len)) = map else { fail glyph.outline.Broken {} }
+    let .Some((head_record, head_start, head_len)) = head else { fail glyph.outline.Broken {} }
+    if head_len < 12 { fail glyph.outline.Broken {} }
+    let changed = false
+    let seen: Vec<u64> = []
+    for i in 0..glyph.outline.u16_at(out, map_start + 2)?.to_u64() {
+        let at = map_start + glyph.outline.u32_at(out, map_start + 8 + i * 8)?.to_u64()
+        if seen.contains(at) { continue }
+        seen.push(at)
+        if glyph.outline.u16_at(out, at)? != 4 { continue }
+        let count = glyph.outline.u16_at(out, at + 6)?.to_u64() / 2
+        let ends = at + 14
+        let starts = ends + count * 2 + 2
+        let steps = starts + count * 2
+        let ranges = steps + count * 2
+        for k in 0..count {
+            if glyph.outline.u16_at(out, starts + k * 2)? == 0x30 && glyph.outline.u16_at(out, ends + k * 2)? == 0x39 && glyph.outline.u16_at(out, ranges + k * 2)? == 0 {
+                put_u16(mut out, steps + k * 2, first.to_u16().wrapping_sub(0x30))
+                changed = true
+                break
+            }
+        }
+    }
+    if !changed { fail glyph.outline.Broken {} }
+    let map_sum = checksum(out[map_start..map_start + map_len])
+    put_u32(mut out, map_record + 4, map_sum)
+    put_u32(mut out, head_start + 8, 0)
+    let head_sum = checksum(out[head_start..head_start + head_len])
+    put_u32(mut out, head_record + 4, head_sum)
+    let whole = checksum(out)
+    put_u32(mut out, head_start + 8, (0xb1b0_afbau32).wrapping_sub(whole))
+    out
+}
+
+/// OpenType's sum over words of four bytes; it wraps by definition.
+priv fn checksum(bytes: [u8]) -> u32 {
+    let sum: u32 = 0
+    for i in 0..(bytes.len() + 3) / 4 {
+        let word: u32 = 0
+        for k in 0..4u64 { word = (word << 8) | (if i * 4 + k < bytes.len() { bytes[i * 4 + k].to_u32() } else { 0 }) }
+        sum = sum.wrapping_add(word)
+    }
+    sum
+}
+
+priv fn put_u16(mut out: Vec<u8>, at: u64, n: u16) {
+    out[at] = (n >> 8).to_u8()
+    out[at + 1] = n.to_u8()
+}
+priv fn put_u32(mut out: Vec<u8>, at: u64, n: u32) {
+    put_u16(mut out, at, (n >> 16).to_u16())
+    put_u16(mut out, at + 2, n.to_u16())
+}
