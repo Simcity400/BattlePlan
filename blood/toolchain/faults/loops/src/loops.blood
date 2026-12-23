@@ -1,0 +1,183 @@
+/// Loops the release back end rewrites: the plain form beside a slow form that goes through
+/// calls the compiler may not look into. The two must agree.
+namespace loops
+
+@derive(Copy, Eq, Show)
+struct Pair { x: f64, v: f64 }
+@derive(Copy, Eq, Show)
+struct Body { x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, m: f64, id: u64 }
+@derive(Copy, Eq, Show)
+struct Small { a: u8, b: u32, c: u16 }
+
+@inline(never)
+priv fn at<T: std.Copy>(v: Vec<T>, i: u64) -> T { v[i] }
+@inline(never)
+priv fn put<T: std.Copy>(mut v: Vec<T>, i: u64, x: T) { v[i] = x }
+
+priv fn bodies(n: u64) -> Vec<Body> { let v: Vec<Body> = []; for i in 0..n { let f = i.to_f64(); v.push(Body { x: f + 1.0, y: f * 2.0, z: 3.0 - f, vx: 0.5 * f, vy: 1.0, vz: 2.0, m: 1.0 + f, id: i }) }; v }
+priv fn pairs(n: u64) -> Vec<Pair> { let v: Vec<Pair> = []; for i in 0..n { v.push(Pair { x: (i * 7 % 5).to_f64() + 1.0, v: (i + 1).to_f64() * 10.0 }) }; v }
+priv fn smalls(n: u64) -> Vec<Small> { let v: Vec<Small> = []; for i in 0..n { v.push(Small { a: (i * 37 % 251).to_u8(), b: (i * 91 % 17).to_u32(), c: i.to_u16() }) }; v }
+
+// Triangles over whole records.
+@inline(never)
+priv fn tri_copy(mut v: Vec<Pair>) -> f64 { let s = 0.0; for i in 0..v.len() { for j in i + 1..v.len() { let p = v[i]; s += p.x; v[j] = p } }; s }
+@inline(never)
+priv fn tri_swap(mut v: Vec<Pair>) -> f64 { let s = 0.0; for i in 0..v.len() { for j in i + 1..v.len() { let p = v[i]; let q = v[j]; s += q.x * (j + 1).to_f64(); v[i] = q; v[j] = p } }; s }
+@inline(never)
+priv fn tri_sort(mut v: Vec<Pair>) { for i in 0..v.len() { for j in i + 1..v.len() { if v[j].x < v[i].x { let t = v[i]; v[i] = v[j]; v[j] = t } } } }
+@inline(never)
+priv fn tri_mixed(mut v: Vec<Pair>) { let n = v.len(); let i: u64 = 0; while i < n { let j = i + 1; while j < n { let d = v[i].x - v[j].x; v[i].v = v[i].v - d; v[j].v = v[j].v + d; let p = v[i]; v[j] = p; j += 1 }; i += 1 } }
+@inline(never)
+priv fn tri_array_copy(mut v: [Pair; 4]) -> f64 { let s = 0.0; let i: u64 = 0; while i < 4 { let j = i + 1; while j < 4 { let p = v[i]; s += p.x; v[j] = p; j += 1 }; i += 1 }; s }
+@inline(never)
+priv fn tri_array_swap(mut v: [Pair; 4]) -> f64 { let s = 0.0; let i: u64 = 0; while i < 4 { let j = i + 1; while j < 4 { let p = v[i]; let q = v[j]; s += q.x; v[i] = q; v[j] = p; j += 1 }; i += 1 }; s }
+@inline(never)
+priv fn tri_array_mixed(mut v: [Pair; 4]) { for i in 0..4u64 { for j in i + 1..4 { let d = v[i].x - v[j].x; v[i].v = v[i].v - d; v[j].v = v[j].v + d; let p = v[i]; v[j] = p } } }
+@inline(never)
+priv fn tri_sum(mut v: Vec<Pair>) { for i in 0..v.len() { for j in i + 1..v.len() { let p = v[i]; v[j].x = p.x + p.v } } }
+@inline(never)
+priv fn tri_slice(mut v: [Body]) { for i in 0..v.len() { for j in i + 1..v.len() { let a = v[i]; let b = v[j]; v[i] = Body { vx: a.vx + b.m, ..b }; v[j] = Body { vy: b.vy + a.m, ..a } } } }
+@inline(never)
+priv fn nbody(mut v: Vec<Body>) { for i in 0..v.len() { for j in i + 1..v.len() { let dx = v[i].x - v[j].x; let dy = v[i].y - v[j].y; let mi = v[i].m; let mj = v[j].m; v[i].vx -= dx * mj; v[i].vy -= dy * mj; v[j].vx += dx * mi; v[j].vy += dy * mi } } }
+@inline(never)
+priv fn tri_last(v: Vec<u64>) -> u64 { let last: u64 = 0; let i: u64 = 0; while i < v.len() { let j = i + 1; while j < v.len() { last += v[j]; j += 1 }; i += 1 }; last * 100 + i }
+@inline(never)
+priv fn tri_small(mut v: Vec<Small>) { for i in 0..v.len() { for j in i + 1..v.len() { if v[j].b < v[i].b { v.swap(i, j) } } } }
+@inline(never)
+priv fn tri_same(mut v: Vec<Pair>) { for i in 0..v.len() { for j in i..v.len() { let p = v[i]; v[j] = Pair { x: p.x + 1.0, v: p.v } } } }
+
+@inline(never)
+priv fn slow_copy(mut v: Vec<Pair>) -> f64 { let s = 0.0; for i in 0..v.len() { for j in i + 1..v.len() { let p = at(v, i); s += p.x; put(mut v, j, p) } }; s }
+@inline(never)
+priv fn slow_swap(mut v: Vec<Pair>) -> f64 { let s = 0.0; for i in 0..v.len() { for j in i + 1..v.len() { let p = at(v, i); let q = at(v, j); s += q.x * (j + 1).to_f64(); put(mut v, i, q); put(mut v, j, p) } }; s }
+@inline(never)
+priv fn slow_mixed(mut v: Vec<Pair>) { for i in 0..v.len() { for j in i + 1..v.len() { let p = at(v, i); let q = at(v, j); let d = p.x - q.x; put(mut v, i, Pair { x: p.x, v: p.v - d }); put(mut v, j, Pair { x: p.x, v: p.v - d }) } } }
+@inline(never)
+priv fn slow_sum(mut v: Vec<Pair>) { for i in 0..v.len() { for j in i + 1..v.len() { let p = at(v, i); let q = at(v, j); put(mut v, j, Pair { x: p.x + p.v, v: q.v }) } } }
+@inline(never)
+priv fn slow_slice(mut v: Vec<Body>) { for i in 0..v.len() { for j in i + 1..v.len() { let a = at(v, i); let b = at(v, j); put(mut v, i, Body { vx: a.vx + b.m, ..b }); put(mut v, j, Body { vy: b.vy + a.m, ..a }) } } }
+@inline(never)
+priv fn slow_nbody(mut v: Vec<Body>) { for i in 0..v.len() { for j in i + 1..v.len() { let a = at(v, i); let b = at(v, j); let dx = a.x - b.x; let dy = a.y - b.y; put(mut v, i, Body { vx: a.vx - dx * b.m, vy: a.vy - dy * b.m, ..a }); put(mut v, j, Body { vx: b.vx + dx * a.m, vy: b.vy + dy * a.m, ..b }) } } }
+@inline(never)
+priv fn slow_same(mut v: Vec<Pair>) { for i in 0..v.len() { for j in i..v.len() { let p = at(v, i); put(mut v, j, Pair { x: p.x + 1.0, v: p.v }) } } }
+
+priv fn of4(v: Vec<Pair>) -> [Pair; 4] { [v[0], v[1], v[2], v[3]] }
+priv fn to_vec(a: [Pair; 4]) -> Vec<Pair> { [a[0], a[1], a[2], a[3]] }
+
+// Loops that read and write one buffer at a distance.
+@inline(never)
+priv fn shift_up(mut v: Vec<u64>, d: u64) { for i in 0..v.len() - d { v[i + d] = v[i] } }
+@inline(never)
+priv fn shift_down(mut v: Vec<u64>, d: u64) { for i in 0..v.len() - d { v[i] = v[i + d] } }
+@inline(never)
+priv fn slow_up(mut v: Vec<u64>, d: u64) { for i in 0..v.len() - d { let x = at(v, i); put(mut v, i + d, x) } }
+@inline(never)
+priv fn slow_down(mut v: Vec<u64>, d: u64) { for i in 0..v.len() - d { let x = at(v, i + d); put(mut v, i, x) } }
+@inline(never)
+priv fn shift_bytes(mut v: Vec<u8>, d: u64) { for i in 0..v.len() - d { v[i + d] = v[i] } }
+@inline(never)
+priv fn slow_bytes(mut v: Vec<u8>, d: u64) { for i in 0..v.len() - d { let x = at(v, i); put(mut v, i + d, x) } }
+@inline(never)
+priv fn shift_pairs(mut v: [Pair], d: u64) { for i in 0..v.len() - d { v[i + d] = v[i] } }
+@inline(never)
+priv fn slow_pairs(mut v: Vec<Pair>, d: u64) { for i in 0..v.len() - d { let x = at(v, i); put(mut v, i + d, x) } }
+@inline(never)
+priv fn prefix(mut v: Vec<u64>) { for i in 1..v.len() { v[i] += v[i - 1] } }
+@inline(never)
+priv fn slow_prefix(mut v: Vec<u64>) { for i in 1..v.len() { let a = at(v, i - 1); let b = at(v, i); put(mut v, i, a + b) } }
+@inline(never)
+priv fn reverse_in_place(mut v: Vec<Pair>) { let n = v.len(); for i in 0..n / 2 { let t = v[i]; v[i] = v[n - 1 - i]; v[n - 1 - i] = t } }
+@inline(never)
+priv fn histogram(v: Vec<u8>) -> Vec<u32> { let h: Vec<u32> = Vec.filled(256, 0); for x in v { h[x.to_u64()] += 1 }; h }
+@inline(never)
+priv fn fill_two(mut a: Vec<u32>, mut b: Vec<u32>) { for i in 0..a.len() { a[i] = b[i] + 1; b[i] = a[i] * 2 } }
+@inline(never)
+priv fn zero(mut v: Vec<u32>) { for i in 0..v.len() { v[i] = 0 } }
+@inline(never)
+priv fn copy_into(mut a: Vec<u32>, b: Vec<u32>) { for i in 0..a.len() { a[i] = b[i] } }
+
+pub struct Tally { text: str, wrong: u64, right: u64 }
+priv fn say(mut t: Tally, name: str, same: bool) { if same { t.right += 1 } else { t.wrong += 1; t.text.push("WRONG $name\n") } }
+
+pub fn all(mut t: Tally) {
+    for n in [0u64, 1, 2, 3, 4, 5, 7, 8, 9, 16, 17, 33] {
+        let a = pairs(n); let b = pairs(n)
+        let x = tri_copy(mut a); let y = slow_copy(mut b)
+        say(mut t, "tri_copy $n", x == y && a == b)
+        a = pairs(n); b = pairs(n)
+        x = tri_swap(mut a); y = slow_swap(mut b)
+        say(mut t, "tri_swap $n", x == y && a == b)
+        a = pairs(n); b = pairs(n)
+        tri_sort(mut a); b.sort_by { p, q => if p.x < q.x { .Less } else if q.x < p.x { .Greater } else { .Equal } }
+        let sorted = true
+        for i in 0..n { if a[i].x != b[i].x { sorted = false } }
+        say(mut t, "tri_sort $n", sorted)
+        a = pairs(n); b = pairs(n)
+        tri_mixed(mut a); slow_mixed(mut b)
+        say(mut t, "tri_mixed $n", a == b)
+        a = pairs(n); b = pairs(n)
+        tri_sum(mut a); slow_sum(mut b)
+        say(mut t, "tri_sum $n", a == b)
+        a = pairs(n); b = pairs(n)
+        tri_same(mut a); slow_same(mut b)
+        say(mut t, "tri_same $n", a == b)
+        let c = bodies(n); let d = bodies(n)
+        tri_slice(mut c.slice_mut(0, n)); slow_slice(mut d)
+        say(mut t, "tri_slice $n", c == d)
+        c = bodies(n); d = bodies(n)
+        nbody(mut c); slow_nbody(mut d)
+        say(mut t, "nbody $n", c == d)
+        let k = 0u64
+        let nums: Vec<u64> = [i + 1 for i in 0..n]
+        for i in 0..n { for j in i + 1..n { k += at(nums, j) } }
+        say(mut t, "tri_last $n", tri_last(nums) == k * 100 + n)
+        let e = smalls(n); let f = smalls(n)
+        tri_small(mut e)
+        let fine = true
+        for i in 1..std.num.max(n, 1) { if e[i - 1].b > e[i].b { fine = false } }
+        for s in f { if !e.contains(s) { fine = false } }
+        say(mut t, "tri_small $n", fine)
+        for d in [1u64, 2, 3, 4, 7, 8, 9, 16, 31] {
+            if d > n { continue }
+            let p: Vec<u64> = [i * 3 for i in 0..n]; let q = p.clone()
+            shift_up(mut p, d); slow_up(mut q, d)
+            say(mut t, "shift_up $n $d", p == q)
+            shift_down(mut p, d); slow_down(mut q, d)
+            say(mut t, "shift_down $n $d", p == q)
+            let g: Vec<u8> = [i.to_u8() for i in 0..n]; let h = g.clone()
+            shift_bytes(mut g, d); slow_bytes(mut h, d)
+            say(mut t, "shift_bytes $n $d", g == h)
+            a = pairs(n); b = pairs(n)
+            shift_pairs(mut a.slice_mut(0, n), d); slow_pairs(mut b, d)
+            say(mut t, "shift_pairs $n $d", a == b)
+        }
+        let r: Vec<u64> = [i * 3 for i in 0..n]; let s = r.clone()
+        prefix(mut r); slow_prefix(mut s)
+        say(mut t, "prefix $n", r == s)
+        a = pairs(n); b = pairs(n)
+        reverse_in_place(mut a); b.reverse()
+        say(mut t, "reverse $n", a == b)
+        let ua: Vec<u32> = Vec.filled(n, 1); let ub: Vec<u32> = [i.to_u32() for i in 0..n]
+        fill_two(mut ua, mut ub)
+        let two = true
+        for i in 0..n { if at(ua, i) != i.to_u32() + 1 || at(ub, i) != 2 * (i.to_u32() + 1) { two = false } }
+        say(mut t, "fill_two $n", two)
+        copy_into(mut ua, ub)
+        say(mut t, "copy_into $n", ua == ub)
+        zero(mut ua)
+        say(mut t, "zero $n", ua == Vec.filled(n, 0u32) && (n == 0 || ub[n - 1] == 2 * n.to_u32()))
+    }
+    let a4 = of4(pairs(4)); let v4 = pairs(4)
+    let x4 = tri_array_copy(mut a4); let y4 = slow_copy(mut v4)
+    say(mut t, "array_copy", x4 == y4 && to_vec(a4) == v4)
+    a4 = of4(pairs(4)); v4 = pairs(4)
+    let _ = tri_array_swap(mut a4); let _ = slow_swap(mut v4)
+    say(mut t, "array_swap", to_vec(a4) == v4)
+    a4 = of4(pairs(4)); v4 = pairs(4)
+    tri_array_mixed(mut a4); slow_mixed(mut v4)
+    say(mut t, "array_mixed", to_vec(a4) == v4)
+    let bytes: Vec<u8> = [(i * i % 256).to_u8() for i in 0..5000u64]
+    let h = histogram(bytes); let sum: u64 = 0; let right = true
+    for i in 0..256u64 { sum += h[i].to_u64(); let c: u32 = 0; for j in 0..bytes.len() { if at(bytes, j).to_u64() == i { c += 1 } }; if c != h[i] { right = false } }
+    say(mut t, "histogram", sum == 5000 && right)
+}
