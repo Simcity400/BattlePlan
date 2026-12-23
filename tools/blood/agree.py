@@ -1,0 +1,246 @@
+"""Whether two answers are the same, how much was compared, and where they first part (Python 3.11+).
+
+Used by compare.py and e2e.py. An answer is a folder of files. Text (.txt, .tsv, .json, .jsonl, .csv) is compared line by
+line, a picture (.png) pixel by pixel, anything else byte by byte. A file that only one side has is a difference, and so
+is an answer that holds nothing.
+"""
+from dataclasses import dataclass, field
+import json
+from pathlib import Path
+import re
+import struct
+import zlib
+
+import numpy
+
+TEXT = {".txt", ".tsv", ".json", ".jsonl", ".csv"}
+SHOWN = 400
+
+
+@dataclass
+class Found:
+    """What a comparison looked at and what differed. `first` says where, with both sides."""
+    compared: dict = field(default_factory=dict)
+    differ: int = 0
+    first: str = ""
+
+    def add(self, unit, amount):
+        self.compared[unit] = self.compared.get(unit, 0) + amount
+
+    def part(self, amount, first):
+        if amount:
+            self.first = self.first or first
+            self.differ += amount
+
+    def join(self, other):
+        for unit, amount in other.compared.items():
+            self.add(unit, amount)
+        self.part(other.differ, other.first)
+
+    def __str__(self):
+        amount = ", ".join(f"{amount:,} {unit}" for unit, amount in self.compared.items()) or "nothing"
+        return f"{self.differ:,} differ of {amount}; first: {self.first}" if self.differ else f"0 differ of {amount}"
+
+
+def cut(line):
+    text = line.decode("utf-8", "replace") if isinstance(line, bytes) else line
+    return text if len(text) <= SHOWN else f"{text[:SHOWN]}... ({len(text)} characters)"
+
+
+def around(ours, theirs):
+    """Two long lines from shortly before the place where they part."""
+    at = next((at for at, (one, other) in enumerate(zip(ours, theirs)) if one != other), min(len(ours), len(theirs)))
+    start = max(0, at - 80)
+    lead = "..." if start else ""
+    return f"\n      ours   {lead}{cut(ours[start:])}\n      theirs {lead}{cut(theirs[start:])}"
+
+
+def text(ours, theirs, name, allowed=()):
+    """`allowed` are (pattern, used) pairs: a line of either side that a pattern matches whole is left out on that side,
+    and `used` counts it."""
+    found = Found()
+    sides = []
+    for side in (ours, theirs):
+        lines = side.replace(b"\r\n", b"\n").split(b"\n")
+        if lines[-1] == b"":
+            lines.pop()
+        if allowed:
+            kept = []
+            for line in lines:
+                shown = line.decode("utf-8", "replace")
+                rule = next((rule for rule in allowed if rule[0].fullmatch(shown)), None)
+                if rule is None:
+                    kept.append(line)
+                else:
+                    rule[1][0] += 1
+            lines = kept
+        sides.append(lines)
+    left, right = sides
+    found.add("lines", max(len(left), len(right)))
+    if left == right:
+        return found
+    parted = [at for at, (one, other) in enumerate(zip(left, right)) if one != other]
+    if parted:
+        at = parted[0]
+        found.part(len(parted), f"{name}, line {at + 1}:{around(left[at].decode('utf-8', 'replace'), right[at].decode('utf-8', 'replace'))}")
+    if len(left) != len(right):
+        at = min(len(left), len(right))
+        longer, whose = (left, "ours") if len(left) > len(right) else (right, "theirs")
+        found.part(abs(len(left) - len(right)), f"{name}: only {whose} goes on after line {at}: {cut(longer[at])}")
+    return found
+
+
+def raw(ours, theirs, name):
+    found = Found()
+    found.add("bytes", max(len(ours), len(theirs)))
+    if ours == theirs:
+        return found
+    shared = min(len(ours), len(theirs))
+    parted = numpy.flatnonzero(numpy.frombuffer(ours, numpy.uint8, shared) != numpy.frombuffer(theirs, numpy.uint8, shared))
+    if len(parted):
+        at = int(parted[0])
+        found.part(len(parted), f"{name}, byte {at}: ours {ours[at:at + 16].hex(' ')}, theirs {theirs[at:at + 16].hex(' ')}")
+    if len(ours) != len(theirs):
+        found.part(abs(len(ours) - len(theirs)), f"{name}: ours has {len(ours)} bytes, theirs {len(theirs)}")
+    return found
+
+
+def pixels(png):
+    """The texels of an 8-bit PNG as rows, columns and channels."""
+    if png[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("this is no PNG")
+    at, packed, shape = 8, [], None
+    while at < len(png):
+        size, kind = struct.unpack_from(">I4s", png, at)
+        body = png[at + 8:at + 8 + size]
+        if kind == b"IHDR":
+            wide, high, depth, colour, _, _, lace = struct.unpack(">IIBBBBB", body)
+            channels = {0: 1, 2: 3, 4: 2, 6: 4}.get(colour)
+            if depth != 8 or lace or channels is None:
+                raise ValueError(f"a PNG of {depth} bits, colour type {colour} and interlace {lace} is not read here")
+            shape = (high, wide, channels)
+        elif kind == b"IDAT":
+            packed.append(body)
+        at += 12 + size
+    high, wide, channels = shape
+    raw_rows = numpy.frombuffer(zlib.decompress(b"".join(packed)), numpy.uint8).reshape(high, 1 + wide * channels)
+    out = numpy.zeros((high, wide * channels), numpy.uint8)
+    above = numpy.zeros(wide * channels, numpy.uint8)
+    for row in range(high):
+        how, line = raw_rows[row, 0], raw_rows[row, 1:]
+        if how == 0:
+            above = line
+        elif how == 1:
+            above = numpy.add.accumulate(line.reshape(wide, channels), axis=0, dtype=numpy.uint8).reshape(-1)
+        elif how == 2:
+            above = line + above
+        else:
+            above = numpy.frombuffer(bytes(slow_row(int(how), line.tolist(), above.tolist(), channels)), numpy.uint8)
+        out[row] = above
+    return out.reshape(shape)
+
+
+def slow_row(how, line, above, channels):
+    """A row whose texels depend on the texel before them in a way no array step can do."""
+    for at, step in enumerate(line):
+        left = line[at - channels] if at >= channels else 0
+        over = above[at]
+        if how == 3:
+            line[at] = (step + (left + over) // 2) & 255
+            continue
+        corner = above[at - channels] if at >= channels else 0
+        guess = left + over - corner
+        far_left, far_over, far_corner = abs(guess - left), abs(guess - over), abs(guess - corner)
+        near = left if far_left <= far_over and far_left <= far_corner else over if far_over <= far_corner else corner
+        line[at] = (step + near) & 255
+    return line
+
+
+def picture(ours, theirs, name):
+    found = Found()
+    left = pixels(ours)
+    right = left if ours == theirs else pixels(theirs)
+    found.add("pixels", max(left.shape[0] * left.shape[1], right.shape[0] * right.shape[1]))
+    if left.shape != right.shape:
+        found.part(1, f"{name}: ours is {left.shape[1]}x{left.shape[0]} with {left.shape[2]} channels, theirs {right.shape[1]}x{right.shape[0]} with {right.shape[2]}")
+        return found
+    parted = (left != right).any(axis=2)
+    if count := int(parted.sum()):
+        y, x = (int(at) for at in numpy.argwhere(parted)[0])
+        rows, columns = numpy.flatnonzero(parted.any(axis=1)), numpy.flatnonzero(parted.any(axis=0))
+        found.part(count, f"{name}, {x},{y}: ours {left[y, x].tolist()}, theirs {right[y, x].tolist()}; "
+                          f"all lie in {columns[0]},{rows[0]} to {columns[-1]},{rows[-1]}")
+    return found
+
+
+def marked(ours, theirs):
+    """A picture that shows where two of the same size differ: theirs in faint grey, each differing pixel in red."""
+    left, right = pixels(ours), pixels(theirs)
+    if left.shape != right.shape:
+        return None
+    faint = (right[:, :, :3].mean(axis=2) // 4 + 160).astype(numpy.uint8)
+    out = numpy.stack([faint, faint, faint], axis=2)
+    out[(left != right).any(axis=2)] = (220, 0, 0)
+    return png_of(out)
+
+
+def png_of(texels):
+    high, wide, channels = texels.shape
+    rows = numpy.zeros((high, 1 + wide * channels), numpy.uint8)
+    rows[:, 1:] = texels.reshape(high, wide * channels)
+    chunk = lambda kind, body: struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    head = struct.pack(">IIBBBBB", wide, high, 8, {1: 0, 3: 2, 4: 6}[channels], 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", zlib.compress(rows.tobytes(), 6)) + chunk(b"IEND", b"")
+
+
+def files(folder):
+    return {path.relative_to(folder).as_posix(): path for path in sorted(Path(folder).rglob("*")) if path.is_file()}
+
+
+def rules(entries):
+    """The lines a parity file allows to differ, as `text` takes them."""
+    return [(re.compile(entry["line"]), [0], entry) for entry in entries]
+
+
+def folders(ours, theirs, allowed=(), diffs=None):
+    """Compares two answers file by file. `diffs` is a folder for pictures of what differs."""
+    found = Found()
+    left, right = files(ours), files(theirs)
+    for name in sorted(left.keys() | right.keys()):
+        if name not in left or name not in right:
+            found.part(1, f"only {'theirs' if name in right else 'ours'} has {name}")
+            continue
+        mine, wanted = left[name].read_bytes(), right[name].read_bytes()
+        found.add("files", 1)
+        if left[name].suffix == ".png":
+            one = picture(mine, wanted, name)
+            if one.differ and diffs is not None and (drawn := marked(mine, wanted)):
+                target = Path(diffs) / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(drawn)
+        elif left[name].suffix in TEXT:
+            one = text(mine, wanted, name, allowed)
+        else:
+            one = raw(mine, wanted, name)
+        found.join(one)
+    if not any(amount for unit, amount in found.compared.items() if unit != "files"):
+        found.part(1, "neither side holds anything, so nothing was compared")
+    return found
+
+
+def masked(value, hidden, stand_ins=()):
+    """A reply with the values of the `hidden` names taken out and each text of `stand_ins` replaced, so that two right
+    runs give the same text."""
+    if isinstance(value, dict):
+        return {key: "(masked)" if key in hidden else masked(item, hidden, stand_ins) for key, item in value.items()}
+    if isinstance(value, list):
+        return [masked(item, hidden, stand_ins) for item in value]
+    if isinstance(value, str):
+        for written, name in stand_ins:
+            value = value.replace(written, name)
+    return value
+
+
+def printed(value):
+    """JSON as both sides are compared in: one value a line, objects in the order they came."""
+    return json.dumps(value, indent=1, ensure_ascii=False) + "\n"

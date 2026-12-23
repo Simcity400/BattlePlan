@@ -1,0 +1,46 @@
+{
+ "looks": {
+  "dark@1": {
+   "01-design.nodes.json": "9b00fc8eacc1c2f0f4e74cb95c71ef896fa7fc48bdb6b4c8f149181923888ea8",
+   "01-design.png": "1500x950 6607b3e7d74c1299f5496884b1bbb72f388ebec69de07beb57030830ad710146",
+   "01-design.state.json": "19d2c68ae0989bcf989ec8d418697577635bf0e176a084971062d71206dbedbd",
+   "02-slot-hovered.nodes.json": "700b21c02abebb2183d62173df65ce98e26d16392c263a2799b1626b9508cd03",
+   "02-slot-hovered.png": "1500x950 1c762753e86b2aaea2e49dec077cbe0479162d436d637155abdb10b5f087c791",
+   "02-slot-hovered.state.json": "19d2c68ae0989bcf989ec8d418697577635bf0e176a084971062d71206dbedbd",
+   "03-engines.nodes.json": "060669cce480914b2913b396e77fdaa7653047c10ab45d10df858b453a11e377",
+   "03-engines.png": "1500x950 b148816b529219d8933d0482cfb4f7d5535b89a957839a9ae07dc1e353846d44",
+   "03-engines.state.json": "19d2c68ae0989bcf989ec8d418697577635bf0e176a084971062d71206dbedbd",
+   "04-pictures.nodes.json": "dea14c94e564064aea9db3cad1be005c72371509ea958f1e8e66d8dbed7ea7fe",
+   "04-pictures.png": "1500x950 8c4b16e798bb8f257fc11fd6346b1273c856cf5030c5cf1a434adbc7d6d0f877",
+   "04-pictures.state.json": "19d2c68ae0989bcf989ec8d418697577635bf0e176a084971062d71206dbedbd",
+   "05-role-icons.nodes.json": "5ffacca12e7211bae14f7efb604a0ba4f77cf385e42767d0a2982150830bd300",
+   "05-role-icons.png": "1500x950 df851c0a055cf84410927812cac2de779e81b8cf3a2de102cfd727c6e93a6133",
+   "05-role-icons.state.json": "19d2c68ae0989bcf989ec8d418697577635bf0e176a084971062d71206dbedbd",
+   "replies.json": "485603cff1304094ba6dee7d8788bb64ee7b051d462baba99ee9999e8a1de4c3"
+  },
+  "light@1.5": {
+   "01-design.nodes.json": "21c5884188cf2ff900e16775271a494d279807b9ca2097514a37be7372fc3aa9",
+   "01-design.png": "2250x1425 92482da1295e2e386739a5be9e64163b4418905f968ec1685b14d101452375f1",
+   "01-design.state.json": "7f81f6fff1d8b9deb1b5f297a0982e009fc2a569c35cf2a2e9a6c829e84c5bb0",
+   "02-slot-hovered.nodes.json": "781591c993e516fe1e8618443bbcaa1210aa9340388f2a5c846b4bd39ae49033",
+   "02-slot-hovered.png": "2250x1425 a242b77759c5682faf10bb1326156d0cd6fe09d864bdee816e1e35d3fe60d274",
+   "02-slot-hovered.state.json": "7f81f6fff1d8b9deb1b5f297a0982e009fc2a569c35cf2a2e9a6c829e84c5bb0",
+   "03-engines.nodes.json": "47e08fe2af14779a1bbf40cfa4403089225b87b03b4c3ae1929cd3908807a46f",
+   "03-engines.png": "2250x1425 de01e2dc86809ed8d33207dfe6cfc28a5b47f2b4070e8c9708d3ba676dc0d49e",
+   "03-engines.state.json": "7f81f6fff1d8b9deb1b5f297a0982e009fc2a569c35cf2a2e9a6c829e84c5bb0",
+   "04-pictures.nodes.json": "3ac022357be0767e6c60c237091b21c4fe66c6ee0f1dfe610a571806872bc673",
+   "04-pictures.png": "2250x1425 ec1b92511bd098f6c58385b0c93674f28e1c11c5fd39c2bc3ce0b7113a94d08b",
+   "04-pictures.state.json": "7f81f6fff1d8b9deb1b5f297a0982e009fc2a569c35cf2a2e9a6c829e84c5bb0",
+   "05-role-icons.nodes.json": "21958fa5116d3bc1d7ea33b1724e2949797a0ed6d8d581fda0612a75e2a19a9e",
+   "05-role-icons.png": "2250x1425 7546afc616a22b3a9555e31d23ec18d7cb13acab65cc35557e2fb2a831921464",
+   "05-role-icons.state.json": "7f81f6fff1d8b9deb1b5f297a0982e009fc2a569c35cf2a2e9a6c829e84c5bb0",
+   "replies.json": "f88600eb8ccba2fe30c7e50347053f40e3a36e4c6b1afcce5625ab5d4ff532d3"
+  }
+ },
+ "card": {
+  "adapter": "NVIDIA GeForce RTX 5090",
+  "backend": "vulkan",
+  "software": false
+ },
+ "program": "19f46a0997"
+}
