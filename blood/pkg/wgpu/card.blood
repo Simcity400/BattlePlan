@@ -36,7 +36,7 @@ pub linear struct Card {
     pub limits: Limits
     priv features: Vec<u32>
     /// What its driver made of the shaders. Every pipeline goes through it, where the card keeps one.
-    priv cache: PipelineCache
+    priv store: PipelineCache
 }
 
 /// The largest things a card takes.
@@ -113,19 +113,30 @@ priv fn open_device(adapter: CAdapter, features: [u32]) -> CDevice needs { Gpu }
     CDevice { at: answer[0] }
 }
 
+/// A store of pipelines that begins with `held`, or none where the device keeps nothing.
+priv fn store_of(device: CDevice, features: Vec<u32>, held: [u8]) -> PipelineCache needs { Gpu } fails { CardFault } {
+    if !features.contains(Feature.PIPELINE_CACHE) { return PipelineCache { at: 0 } }
+    let room = Room.open()
+    defer Room.close(move room)
+    let store = Calls.create_cache(device, CPipelineCacheDescriptor { next: 0, label: CText.none(), size: held.len(), data: room.bytes(held) })
+    errdefer Calls.release_cache(store)
+    check_device(device)?
+    store
+}
+
+/// Opens what was found. After a failure it is the caller's as before.
 priv fn card_of(found: Found, ask: CardAsk) -> Card needs { Gpu } fails { CardFault } {
     let features: Vec<u32> = []
     for feature in WANTED { if Calls.adapter_has(found.adapter, feature) != 0 { features.push(feature) } }
     if ask.timed { for feature in FOR_TIMES { if Calls.adapter_has(found.adapter, feature) != 0 { features.push(feature) } } }
     let device = open_device(found.adapter, features)?
+    errdefer Calls.release_device(device)
+    let store = store_of(device, features, [])?
     let most = limits_of(found.adapter)
-    let card = Card {
-        instance: found.instance, adapter: found.adapter, device, queue: Calls.queue(device), about: found.about.clone(), features
-        limits: Limits { texture_side: most.texture_2d, buffer_bytes: most.buffer_size, storage_bytes: most.storage_binding_size }, cache: PipelineCache { at: 0 }
+    Card {
+        instance: found.instance, adapter: found.adapter, device, queue: Calls.queue(device), about: found.about.clone(), features, store
+        limits: Limits { texture_side: most.texture_2d, buffer_bytes: most.buffer_size, storage_bytes: most.storage_binding_size }
     }
-    errdefer Card.close(move card)
-    card.recall([])?
-    card
 }
 
 priv fn found_for(ask: CardAsk, window: Option<Window>) -> Found needs { Gpu } fails { CardFault } {
@@ -150,8 +161,8 @@ pub fn Card.open_for(ask: CardAsk, window: Window) -> (Card, Surface) needs { Gp
 
 /// Waits for the card to finish what it has. Objects that were not released are lost to the program.
 pub fn Card.close(move card: Card) needs { Gpu } {
-    let Card { instance, adapter, device, queue, cache, .. } = move card
-    if cache.at != 0 { Calls.release_cache(cache) }
+    let Card { instance, adapter, device, queue, store, .. } = move card
+    if store.at != 0 { Calls.release_cache(store) }
     Calls.release_queue(queue)
     Calls.release_device(device)
     Calls.release_adapter(adapter)
@@ -176,25 +187,20 @@ pub fn Card.lacks(card: Card) -> Vec<str> {
 /// Takes up what `Card.pipelines` gave an earlier run, before anything is drawn. What an older driver made is left out
 /// without a word. What another card made is a failure, and the store stays as it was: save it with `about`.
 pub fn Card.recall(mut card: Card, held: [u8]) needs { Gpu } fails { CardFault } {
-    if !card.has(Feature.PIPELINE_CACHE) { return }
-    let room = Room.open()
-    defer Room.close(move room)
-    let cache = Calls.create_cache(card.device, CPipelineCacheDescriptor { next: 0, label: CText.none(), size: held.len(), data: room.bytes(held) })
-    errdefer Calls.release_cache(cache)
-    card.check()?
-    if card.cache.at != 0 { Calls.release_cache(card.cache) }
-    card.cache = cache
+    let store = store_of(card.device, card.features, held)?
+    if card.store.at != 0 { Calls.release_cache(card.store) }
+    card.store = store
 }
 
 /// What the driver has made of the shaders so far. Empty where the card keeps nothing.
 pub fn Card.pipelines(card: Card) -> Vec<u8> needs { Gpu } fails { CardFault } {
-    if card.cache.at == 0 { return [] }
+    if card.store.at == 0 { return [] }
     let room = Room.open()
     defer Room.close(move room)
-    let size = Calls.cache_data(card.cache, std.ffi.CSize.from_u64(0), 0).to_u64()
+    let size = Calls.cache_data(card.store, std.ffi.CSize.from_u64(0), 0).to_u64()
     loop {
         let place = room.space(size)
-        let now = Calls.cache_data(card.cache, std.ffi.CSize.from_u64(size), place).to_u64()
+        let now = Calls.cache_data(card.store, std.ffi.CSize.from_u64(size), place).to_u64()
         card.check()?
         // Another task made a pipeline meanwhile, and nothing was written.
         if now > size {

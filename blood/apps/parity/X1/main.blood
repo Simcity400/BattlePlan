@@ -101,7 +101,13 @@ priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdio, st
         "asks" => return asks(ask())?
         _ => ()
     }
-    let card = wgpu.Card.open(ask())?
+    let card = wgpu.Card.open(ask()) catch {
+        // As the oracle says it.
+        wgpu.CardFault { why, .. } => {
+            say(why)?
+            return true
+        }
+    }
     defer wgpu.Card.close(move card)
     match args[0] {
         "card" => told(card)?
@@ -137,11 +143,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
         provide { Windows, wgpu.Calls, wgpu.Memory, std.Unsafe } { if run(args)? { 0u8 } else { 1u8 } }
     } catch {
         Unknown { word } => complain("nothing here is called $word")
-        // As the oracle says it.
-        wgpu.CardFault { why, .. } => {
-            let _ = try say(why)
-            0
-        }
+        wgpu.CardFault { why, .. } => complain(why)
         std.sys.IoError { path, .. } => complain("$path could not be read or written")
         std.Malformed { at } => complain("a file is not text at byte $at")
         std.json.Bad { at, .. } => complain("the plans are not to be read at byte $at")

@@ -56,14 +56,15 @@ pub enum Acquired {
     Occluded
 }
 
-priv fn open_surface(instance: CInstance, window: Window) -> CSurface needs { Gpu } fails { CardFault } {
+priv fn open_surface(instance: CInstance, shown: Window) -> CSurface needs { Gpu } fails { CardFault } {
     let room = Room.open()
     defer Room.close(move room)
-    let source = match window {
-        .Windows { instance, window } => CWindowSource { chain: CChain { next: 0, kind: WINDOWS_SOURCE }, owner: instance, window }
-        .X11 { display, window } => CWindowSource { chain: CChain { next: 0, kind: X11_SOURCE }, owner: display, window }
-        .Wayland { display, surface } => CWindowSource { chain: CChain { next: 0, kind: WAYLAND_SOURCE }, owner: display, window: surface }
+    let (kind, owner, window) = match shown {
+        .Windows { instance: program, window } => (WINDOWS_SOURCE, program, window)
+        .X11 { display, window } => (X11_SOURCE, display, window)
+        .Wayland { display, surface } => (WAYLAND_SOURCE, display, surface)
     }
+    let source = CWindowSource { chain: CChain { next: 0, kind }, owner, window }
     let raw = Calls.create_surface(instance, CNamed { next: room.window_source([source]), label: CText.none() })
     if raw.at == 0 {
         let fault = CFault { kind: 0, lost: 0, message: CText.none() }

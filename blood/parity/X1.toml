@@ -1,0 +1,38 @@
+# What unit X1 compares: pkg/wgpu with the wgpu crate 30.0.1 and with the Rust app's own choice of a card. The Rust side is
+# a small program of its own, because the app has no way to ask for one descriptor at a time:
+# blood/apps/parity/X1/oracle, built inside a checkout of the reference commit.
+#
+#   python blood/apps/parity/X1/oracle/build.py CHECKOUT FOLDER          makes x1-oracle (on Boat; on Linux with that system's own Cargo)
+#   python tools/blood.py build x1.main -o X1; python tools/blood.py build z5.main -o Z5
+#   python blood/apps/parity/X1/compare.py --program X1 --oracle X1-ORACLE --out DIR
+#       --z5 Z5 --reference proofs/map/ref --game GAME --compiler DXC --card "RTX 5090/vulkan" --card "AMD Radeon/vulkan" ...
+#
+# No input comes from Blood code: the jobs are made by cases.py, the frames were written by the capturing Rust viewer.
+unit = "X1"
+folders = ["pkg/wgpu", "libs/wgpu-native", "libs/wgpu-native.toml"]
+compare = "python blood/apps/parity/X1/compare.py"
+
+[[case]]
+name = "cases"
+kind = "passes"
+what = "290 jobs that use every word and number pkg/wgpu passes on: the bytes that come back, or the words of the refusal"
+
+[[case]]
+name = "choose"
+kind = "vectors"
+what = "which card is taken, or why none, of 147 lists of made cards and of this computer's own under ten environments"
+
+[[case]]
+name = "card"
+kind = "vectors"
+what = "the card's name, driver, limits, features, sample counts and clock; what its memory holds; what a window offers; the store of pipelines, taken from one program to the other"
+
+[[case]]
+name = "pictures"
+kind = "pictures"
+what = "the four captured frames of the map, floats and finished picture, from the captured WGSL and from SPIR-V of our own"
+
+# Meant differences, which the comparison steps around by name:
+# - wgpu's check of indirect draws is off in ours (design-drawing.md 5.1). It holds 32 bytes of the card's memory.
+# - A picture in the format rgb9e5ufloat: AMD's cards offer it, and wgpu 30 ends the Rust program. Ours refuses it.
+# - WGPU_BACKEND set to nothing: the Rust app then finds no card at all. Ours takes it as not set.

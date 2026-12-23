@@ -375,7 +375,7 @@ priv fn RenderAsk.is_known(ask: RenderAsk) -> bool {
 
 /// A link to the card's store of pipelines, for the descriptor of one more.
 priv fn Card.cached(card: Card, mut room: Room) -> u64 needs { Gpu } {
-    if card.cache.at == 0 { 0 } else { room.pipeline_extras([CPipelineExtras { chain: CChain { next: 0, kind: PIPELINE_EXTRAS }, cache: card.cache }]) }
+    if card.store.at == 0 { 0 } else { room.pipeline_extras([CPipelineExtras { chain: CChain { next: 0, kind: PIPELINE_EXTRAS }, cache: card.store }]) }
 }
 
 pub fn Card.new_render_pipeline(card: Card, ask: RenderAsk) -> RenderPipeline needs { Gpu } fails { CardFault } {
