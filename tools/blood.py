@@ -1,0 +1,384 @@
+"""The one way to the Blood compiler: the pinned one, inside its limits, when it is its turn (Python 3.11+).
+
+    python tools/blood.py setup [--from DIR]      make this checkout ready; `test` works after it
+    python tools/blood.py check|test|lint|run ... the compiler's own commands, run in blood/, their answer unchanged
+    python tools/blood.py build PROGRAM [--dev]   battleplan, cli, recorder or collector into blood/build; any other
+                                                  arguments go to the compiler, always for an old processor
+    python tools/blood.py ci [--base REF]         everything that must pass before a merge, cheap parts first
+    python tools/blood.py ticket                  who holds a ticket and who waits
+    python tools/blood.py ticket KIND[,KIND] [--why TEXT] [--cores N] -- COMMAND ...
+                                                  run a command under a ticket: heavy, card, game or timing
+    python tools/blood.py config [NAME VALUE]     this computer's settings
+    python tools/blood.py NAME ...                tools/blood/NAME.py, with the compiler on its PATH; it takes its own
+                                                  tickets (`import blood`, then `with blood.ticket(...)`)
+
+A command waits while the computer is timed or as many as the settings allow are at it, and says for whom
+(tools/blood/tickets.py). A first check, a check, lint or test of everything and a release build are heavy.
+
+Settings lie beside the tickets in the repository's shared Git folder, for all its worktrees; BATTLEPLAN_BLOOD_NAME in
+the environment comes before a setting:
+    from    the folder `setup` installs the compiler of blood/toolchain/pin.toml from
+    warm    the worktree whose store a new one starts from
+    quiet   the file that stops everybody while it exists
+    heavy, card   how many of each may run at once
+
+blood/toolchain/pin.toml names the compiler: `commit` and the `patches` of blood/toolchain/patches in the order they are
+applied; for each system `toolchain`, the SHA-256 over path, size and SHA-256 of blood, bdev and std-store, and
+`compiler`, that of blood itself. To move to another, change the pin (`setup --from DIR` refuses DIR and says what it
+holds), run setup, then `accept --write` (tools/blood/accept.py) and read what changed in blood/toolchain/faults, then ci.
+"""
+import argparse
+import contextlib
+from functools import cache
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tools" / "blood"), str(ROOT / "tools" / "local")]
+
+from build_state import write_json
+from check_support import git_common_dir
+import scratch
+import tickets
+from tickets import Refused
+
+TREE = ROOT / "blood"
+EXE, LIBRARY = (".exe", ".dll") if os.name == "nt" else ("", ".so")
+PARTS = (f"blood{EXE}", f"bdev{EXE}", "std-store")
+PASSED_ON = {"bench", "cache", "check", "guide", "lint", "load", "map", "pkg", "profile", "run", "show", "test"}
+PROGRAMS = {"battleplan": "battleplan", "cli": "battleplan-cli", "recorder": "battleplan-recorder", "collector": "collector"}
+SETTINGS = {"from": "", "warm": "", "quiet": "", "heavy": "2", "card": "2"}
+FREE_FLOOR = 60 * 2 ** 30
+WIDE = re.compile(rb"\tv\w+\s.*%[xyz]mm|\tvzero")
+
+
+@cache
+def shared():
+    return git_common_dir(ROOT) / "blood"
+
+
+def saved():
+    try:
+        return json.loads((shared() / "settings.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+
+
+def setting(name):
+    return os.environ.get(f"BATTLEPLAN_BLOOD_{name.upper()}") or saved().get(name) or SETTINGS[name]
+
+
+def quiet_file():
+    return Path(setting("quiet") or shared() / "QUIET")
+
+
+def ticket(kinds, why):
+    room = {"heavy": int(setting("heavy")), "card": int(setting("card")), "game": 1}
+    return tickets.ticket(shared() / "tickets", kinds, ROOT.name, why, room, quiet_file())
+
+
+def sha256(path):
+    with open(path, "rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def fingerprint(folder):
+    """What a toolchain is: every file of the compiler, its tools and its library, by path, size and SHA-256."""
+    files = [path for part in PARTS for path in (folder / part, *(folder / part).rglob("*")) if path.is_file()]
+    lines = sorted(f"{path.relative_to(folder).as_posix()} {path.stat().st_size} {sha256(path)}\n" for path in files)
+    return hashlib.sha256("".join(lines).encode()).hexdigest()
+
+
+def pinned():
+    """The toolchain blood/toolchain/pin.toml names for this system, and the folder it is installed in."""
+    pin = tomllib.loads((TREE / "toolchain" / "pin.toml").read_text(encoding="utf-8")).get(sys.platform)
+    if pin is None:
+        raise Refused(f"blood/toolchain/pin.toml names no toolchain for {sys.platform}")
+    return pin, shared() / "toolchains" / pin["toolchain"][:16]
+
+
+def toolchain():
+    pin, folder = pinned()
+    compiler = folder / PARTS[0]
+    if not compiler.is_file():
+        raise Refused("The compiler this tree is pinned to is not installed: python tools/blood.py setup")
+    if sha256(compiler) != pin["compiler"]:
+        raise Refused(f"{compiler} is not the pinned compiler: delete {folder}, then python tools/blood.py setup")
+    return folder
+
+
+def environment(folder, **more):
+    limits = {} if "timing" in tickets.held() else {"BLOOD_JOBS": "4", "BLOOD_THREADS": "4"}
+    return {"BLOOD_JOBSERVER_SLOTS": "12", "BLOOD_CACHE_MAX_GB": "40", **limits, **os.environ, "BLOOD_STD_STORE": str(folder / "std-store"),
+            "PATH": os.pathsep.join([str(folder), os.environ.get("PATH", "")]), **more}
+
+
+def located(arguments):
+    """The arguments as the compiler reads them from blood/: a path into it, given from where the caller stands, is
+    written from there."""
+    found = []
+    for word in arguments:
+        path = Path(os.path.abspath(word))
+        rewrite = not word.startswith("-") and not (TREE / word).exists() and path.exists() and TREE in path.parents
+        found.append(path.relative_to(TREE).as_posix() if rewrite else word)
+    return found
+
+
+def kind(command, arguments):
+    """Whether a compiler command fills the computer: the first one of a checkout, one over everything, a release build."""
+    named = any(not word.startswith("-") for word in arguments)
+    release = command == "build" and "--dev" not in arguments or "--release" in arguments
+    cold = not (TREE / ".blood").is_dir() and command not in ("guide", "cache")
+    return "heavy" if cold or release or command in ("check", "lint", "test") and not named else "light"
+
+
+def compiler(command, arguments, needs=None, **more):
+    folder = toolchain()
+    with ticket([needs or kind(command, arguments)], " ".join([command, *arguments])):
+        return tickets.run([str(folder / PARTS[0]), command, *located(arguments)], environment(folder, **more), cwd=TREE)
+
+
+def llvm(name):
+    """A program of LLVM, on PATH or where its installer puts it."""
+    usual = Path(os.environ.get("ProgramFiles", "")) / "LLVM" / "bin" / f"{name}{EXE}"
+    return shutil.which(name) or (str(usual) if usual.is_file() else None)
+
+
+def lacking():
+    """What a build needs from this computer and does not find."""
+    clang = llvm("clang")
+    said = subprocess.run([clang, "--version"], capture_output=True, text=True).stdout if clang else ""
+    version = re.search(r"version (\d+)", said)
+    found = {"Clang 16 or newer": version and int(version[1]) >= 16, "llvm-objdump": llvm("llvm-objdump")}
+    if os.name == "nt":
+        import winreg
+
+        found["lld-link"] = llvm("lld-link")
+        try:
+            roots = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows Kits\Installed Roots", 0, winreg.KEY_READ | winreg.KEY_WOW64_32KEY)
+            found["the Windows SDK"] = Path(winreg.QueryValueEx(roots, "KitsRoot10")[0], "Lib").is_dir()
+        except OSError:
+            found["the Windows SDK"] = False
+    return [name for name, there in found.items() if not there]
+
+
+def install(source):
+    """Copies the pinned toolchain into the shared folder that carries its name, and refuses any other."""
+    pin, folder = pinned()
+    if folder.is_dir():
+        return folder
+    if not source:
+        raise Refused("Name the folder that holds the pinned toolchain: setup --from DIR, or config from DIR")
+    source = Path(source)
+    if not all((source / part).exists() for part in PARTS):
+        raise Refused(f"{source} holds no toolchain: {', '.join(PARTS)}")
+    if (found := fingerprint(source)) != pin["toolchain"]:
+        raise Refused(f"{source} holds toolchain {found} with compiler {sha256(source / PARTS[0])}, but blood/toolchain/pin.toml names {pin['toolchain']}")
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=folder.parent, prefix="new-", ignore_cleanup_errors=True) as staged:
+        copy = Path(staged) / "toolchain"
+        shutil.copytree(source, copy, ignore=lambda at, names: set(names) - set(PARTS) if Path(at) == source else ())
+        if fingerprint(copy) != pin["toolchain"]:
+            raise Refused(f"{source} changed while it was copied")
+        copy.rename(folder)
+    return folder
+
+
+def warm():
+    """Starts this checkout from the store of the worktree the setting `warm` names, if the compiler can open the copy."""
+    store, donor = TREE / ".blood", setting("warm")
+    if store.is_dir():
+        return "has its store"
+    if not donor or not (Path(donor) / "blood" / ".blood").is_dir():
+        return "starts cold: the setting `warm` names no worktree with a store"
+    copy = store.with_name(".blood-copy")
+    shutil.rmtree(copy, ignore_errors=True)
+    try:
+        shutil.copytree(Path(donor) / "blood" / ".blood", copy, ignore=shutil.ignore_patterns("*.lock", "owner", "owner.info"))
+    except OSError:
+        return f"starts cold: the store of {donor} is in use and could not be copied"
+    copy.rename(store)
+    if compiler("check", [], needs="light") > 1:
+        shutil.rmtree(store)
+        return "starts cold: the compiler did not open the copied store"
+    return f"starts warm, from the store of {donor}"
+
+
+def setup(arguments):
+    parser = argparse.ArgumentParser(prog="python tools/blood.py setup")
+    parser.add_argument("--from", dest="source", default=setting("from"), help="the folder that holds the pinned toolchain")
+    source = parser.parse_args(arguments).source
+    if missing := lacking():
+        raise Refused(f"This computer lacks {', '.join(missing)}")
+    if not (TREE / ".blood").is_dir():
+        scratch.require_free(ROOT, FREE_FLOOR)
+    print(f"compiler: {install(source)}")
+    print(f"{ROOT.name}: {warm()}")
+    return 0
+
+
+def wide_instructions(program):
+    """1 when a finished program holds an instruction that needs AVX, else 0."""
+    with subprocess.Popen([llvm("llvm-objdump"), "-d", "--no-show-raw-insn", str(program)], stdout=subprocess.PIPE) as listing:
+        found = [line.decode(errors="replace").strip() for line in listing.stdout if WIDE.search(line)]
+    if listing.returncode:
+        raise Refused(f"llvm-objdump could not read {program}")
+    if found:
+        print(f"{program} does not run on a processor without AVX: {len(found)} instructions, first {found[0]}", file=sys.stderr)
+    return 1 if found else 0
+
+
+def build(arguments):
+    name = arguments[0] if arguments else ""
+    if name not in PROGRAMS:
+        return compiler("build", arguments, BLOOD_CPU="generic")
+    if arguments[1:] not in ([], ["--dev"]):
+        raise Refused(f"build {name} takes only --dev")
+    manifest = TREE / "apps" / name / "package.blood"
+    if not manifest.is_file():
+        raise Refused(f"blood/apps/{name} is not written yet")
+    package = re.search(r'Package\s*\{\s*name:\s*"([^"]+)"', manifest.read_text(encoding="utf-8"))[1]
+    library = name == "collector"
+    out = TREE / "build" / ("dev" if "--dev" in arguments else "release") / f"{PROGRAMS[name]}{LIBRARY if library else EXE}"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    entry = [package, "--emit", "cdylib"] if library else [f"{package}.main"]
+    return compiler("build", [*entry, *arguments[1:], "-o", str(out)], BLOOD_CPU="generic") or wide_instructions(out)
+
+
+def under_ticket(arguments):
+    at = arguments.index("--") if "--" in arguments else len(arguments)
+    parser = argparse.ArgumentParser(prog="python tools/blood.py ticket", usage="%(prog)s [KIND[,KIND] [--why TEXT] [--cores N] -- COMMAND ...]")
+    parser.add_argument("kinds", nargs="?", type=lambda text: text.split(","))
+    parser.add_argument("--why", help="what the others read while they wait (the command itself, if not given)")
+    parser.add_argument("--cores", type=int, help="run on so many cores of two threads")
+    asked, command = parser.parse_args(arguments[:at]), arguments[at + 1:]
+    if not arguments:
+        with tickets.gate(shared() / "tickets"):
+            live = tickets.requests(shared() / "tickets")
+            quieted = tickets.silence(quiet_file(), live)
+        print("\n".join([*([quieted] if quieted else []), *map(tickets.described, live.values())]) or "Nobody holds a ticket.")
+        return 0
+    if not asked.kinds or not command or set(asked.kinds) - set(tickets.KINDS):
+        parser.error(f"name one or more of {', '.join(tickets.KINDS)}, then -- and the command")
+    if (threads := 2 * (asked.cores or 0)) > os.cpu_count():
+        raise Refused(f"This computer has {os.cpu_count()} threads, not {threads}")
+    game = "game" in asked.kinds
+    first = game and "game" not in tickets.held()
+    with ticket(asked.kinds, asked.why or " ".join(command)), tickets.game_lock() if first else contextlib.nullcontext():
+        env = {**os.environ, **({"BLOOD_THREADS": str(threads)} if threads else {})}
+        return tickets.run([shutil.which(command[0]) or command[0], *command[1:]], env, cores=asked.cores, everything=game)
+
+
+def config(arguments):
+    if arguments:
+        if len(arguments) != 2 or arguments[0] not in SETTINGS:
+            raise Refused(f"config NAME VALUE, with one of {', '.join(SETTINGS)}")
+        name, value = arguments
+        value = value if name in ("heavy", "card") else os.path.abspath(value)
+        write_json(shared() / "settings.json", {**saved(), name: str(int(value)) if name in ("heavy", "card") else value})
+    for name in SETTINGS:
+        print(f"{name}: {quiet_file() if name == 'quiet' else setting(name) or 'not set'}")
+    return 0
+
+
+def packages(tests=False):
+    """The folders of the workspace's packages, or of those that have tests."""
+    found = sorted(path.parent for part in ("pkg", "apps") for path in (TREE / part).rglob("package.blood"))
+    return [path.relative_to(TREE).as_posix() for path in found if not tests or any(path.rglob("*_tests.blood"))]
+
+
+def stubs():
+    """1 when a unit marked done still has a stub in one of the folders its parity file names."""
+    left = []
+    for done in (TREE / "parity").glob("*.done"):
+        folders = tomllib.loads(done.with_suffix(".toml").read_text(encoding="utf-8")).get("folders")
+        if not folders:
+            raise Refused(f"blood/parity/{done.stem}.toml names no folders, so nothing shows that {done.stem} is done")
+        for folder in folders:
+            left += [f"{done.stem}: {path.relative_to(ROOT).as_posix()}" for path in (TREE / folder).rglob("*.blood")
+                     if "sys.missing(" in path.read_text(encoding="utf-8")]
+    if left:
+        print("Marked done, but a stub is left:", *left, sep="\n", file=sys.stderr)
+    return 1 if left else 0
+
+
+def accepted():
+    """The file that says this compiler passed this acceptance test. The answer is kept: neither changes between two pins."""
+    files = sorted(path for path in (TREE / "toolchain" / "faults").rglob("*") if path.is_file())
+    parts = [pinned()[0]["toolchain"], *(f"{path.relative_to(TREE).as_posix()} {sha256(path)}" for path in files)]
+    return shared() / "accepted" / hashlib.sha256("\n".join(parts).encode()).hexdigest()
+
+
+def accept():
+    if code := hook("accept", []):
+        return code
+    accepted().parent.mkdir(parents=True, exist_ok=True)
+    accepted().touch()
+    return 0
+
+
+def ci(arguments):
+    """Runs every check that must pass before a merge and stops at the first that does not."""
+    parser = argparse.ArgumentParser(prog="python tools/blood.py ci")
+    parser.add_argument("--base", default="origin/main", help="what the change is compared with (default origin/main)")
+    base = parser.parse_args(arguments).base
+    steps = [("text and tools", lambda: subprocess.call([sys.executable, "tools/ci.py", "check", "--base", base], cwd=ROOT)),
+             ("stubs", stubs),
+             ("check", lambda: compiler("check", [])),
+             *((f"lint {folder}", lambda folder=folder: compiler("lint", [folder])) for folder in packages()),
+             *((f"test {folder}", lambda folder=folder: compiler("test", [folder], BLOOD_CPU="generic")) for folder in packages(tests=True)),
+             *((f"build {name}", lambda name=name: build([name])) for name in PROGRAMS if (TREE / "apps" / name / "package.blood").is_file()),
+             *((name, lambda name=name: hook(name, [])) for name in ("refused", "faults", "e2e") if (ROOT / "tools" / "blood" / f"{name}.py").is_file()),
+             *([] if accepted().is_file() else [("accept", accept)])]
+    with ticket(["heavy"], "ci"):
+        for at, (name, step) in enumerate(steps):
+            print(f"== {name}", flush=True)
+            started = time.monotonic()
+            code = step()
+            print(f"== {name}: {'pass' if code == 0 else f'FAIL (exit {code})'} in {time.monotonic() - started:.1f} s", flush=True)
+            if code:
+                print(f"Stopped there; not run: {', '.join(rest for rest, _ in steps[at + 1:]) or 'nothing'}")
+                return code
+    print(f"All {len(steps)} steps pass")
+    return 0
+
+
+def hook(name, arguments):
+    script = ROOT / "tools" / "blood" / f"{name}.py"
+    if not script.is_file():
+        raise Refused(f"{name} is no command of this tool and there is no tools/blood/{name}.py; see python tools/blood.py")
+    return tickets.run([sys.executable, str(script), *arguments], environment(toolchain()))
+
+
+OWN = {"setup": setup, "build": build, "ci": ci, "ticket": under_ticket, "config": config}
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0 if argv else 2
+    command, arguments = argv[0], argv[1:]
+    try:
+        if command in OWN:
+            code = OWN[command](arguments)
+        elif command in PASSED_ON:
+            code = compiler(command, arguments)
+        else:
+            code = hook(command, arguments)
+    except (Refused, RuntimeError) as refusal:
+        print(f"blood.py {command}: {refusal}", file=sys.stderr)
+        return 2
+    return code - 2 ** 32 if code >= 2 ** 31 else code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

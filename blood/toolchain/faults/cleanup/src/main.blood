@@ -1,0 +1,95 @@
+namespace cleanup.run
+
+priv fn row(mut out: str, name: str, before: u64) { let now = std.perf.rss_bytes() ?? 0; let grown = if now > before { (now - before) / 1048576 } else { 0 }; out.push("${if grown < 10 { "ok    " } else { "LEAK  " }}$name grew by $grown MiB\n") }
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let out = ""
+    let sum: u64 = 0
+    let before: u64 = 0
+    before = std.perf.rss_bytes() ?? 0
+    for i in 0..20000u64 { sum = sum.wrapping_add(cleanup.early_return(i)) }
+    row(mut out, "early_return", before)
+    before = std.perf.rss_bytes() ?? 0
+    for i in 0..20000u64 { sum = sum.wrapping_add(try { cleanup.question(i)? } catch { cleanup.Bad { n } => n }) }
+    row(mut out, "question", before)
+    before = std.perf.rss_bytes() ?? 0
+    for i in 0..20000u64 { sum = sum.wrapping_add(try { cleanup.question_args(i)? } catch { cleanup.Bad { n } => n }) }
+    row(mut out, "question_args", before)
+    before = std.perf.rss_bytes() ?? 0
+    for i in 0..20000u64 { sum = sum.wrapping_add(try { cleanup.question_call(i)? } catch { cleanup.Bad { n } => n }) }
+    row(mut out, "question_call", before)
+    before = std.perf.rss_bytes() ?? 0
+    for i in 0..20000u64 { sum = sum.wrapping_add(try { cleanup.question_list(i)? } catch { cleanup.Bad { n } => n }) }
+    row(mut out, "question_list", before)
+    before = std.perf.rss_bytes() ?? 0
+    for i in 0..20000u64 { sum = sum.wrapping_add(cleanup.move_loop_break(i)) }
+    row(mut out, "move_loop_break", before)
+    before = std.perf.rss_bytes() ?? 0
+    for i in 0..20000u64 { sum = sum.wrapping_add(cleanup.move_loop_return(i)) }
+    row(mut out, "move_loop_return", before)
+    before = std.perf.rss_bytes() ?? 0
+    for i in 0..20000u64 { sum = sum.wrapping_add(cleanup.partial_move(i)) }
+    row(mut out, "partial_move", before)
+    before = std.perf.rss_bytes() ?? 0
+    for i in 0..20000u64 { sum = sum.wrapping_add(cleanup.maybe_move(i)) }
+    row(mut out, "maybe_move", before)
+    before = std.perf.rss_bytes() ?? 0
+    for i in 0..20000u64 { sum = sum.wrapping_add(cleanup.update(i)) }
+    row(mut out, "update", before)
+    before = std.perf.rss_bytes() ?? 0
+    before = std.perf.rss_bytes() ?? 0
+    for i in 0..20000u64 { sum = sum.wrapping_add(cleanup.reassign(i)) }
+    row(mut out, "reassign", before)
+    before = std.perf.rss_bytes() ?? 0
+    for i in 0..20000u64 { sum = sum.wrapping_add(cleanup.reassign_field(i)) }
+    row(mut out, "reassign_field", before)
+    before = std.perf.rss_bytes() ?? 0
+    for i in 0..20000u64 { sum = sum.wrapping_add(cleanup.reassign_enum(i)) }
+    row(mut out, "reassign_enum", before)
+    before = std.perf.rss_bytes() ?? 0
+    for i in 0..20000u64 { sum = sum.wrapping_add(cleanup.match_move(i)) }
+    row(mut out, "match_move", before)
+    before = std.perf.rss_bytes() ?? 0
+    for i in 0..20000u64 { sum = sum.wrapping_add(cleanup.ignored(i)) }
+    row(mut out, "ignored", before)
+    before = std.perf.rss_bytes() ?? 0
+    for i in 0..20000u64 { sum = sum.wrapping_add(cleanup.taken(i)) }
+    row(mut out, "taken", before)
+    before = std.perf.rss_bytes() ?? 0
+    for i in 0..20000u64 { sum = sum.wrapping_add(cleanup.catch_in_loop(i)) }
+    row(mut out, "catch_in_loop", before)
+    before = std.perf.rss_bytes() ?? 0
+    for i in 0..20000u64 { sum = sum.wrapping_add(cleanup.closure_owned(i)) }
+    row(mut out, "closure_owned", before)
+    before = std.perf.rss_bytes() ?? 0
+    for i in 0..20000u64 { sum = sum.wrapping_add(cleanup.elem_replace(i)) }
+    row(mut out, "elem_replace", before)
+    before = std.perf.rss_bytes() ?? 0
+    for i in 0..20000u64 { sum = sum.wrapping_add(cleanup.map_values(i)) }
+    row(mut out, "map_values", before)
+    before = std.perf.rss_bytes() ?? 0
+    for i in 0..20000u64 { sum = sum.wrapping_add(cleanup.defer_keeps(i)) }
+    row(mut out, "defer_keeps", before)
+    before = std.perf.rss_bytes() ?? 0
+    for i in 0..20000u64 { sum = sum.wrapping_add(cleanup.loop_state(i)) }
+    row(mut out, "loop_state", before)
+    before = std.perf.rss_bytes() ?? 0
+    for i in 0..20000u64 { sum = sum.wrapping_add(cleanup.while_let(i)) }
+    row(mut out, "while_let", before)
+    before = std.perf.rss_bytes() ?? 0
+    for i in 0..20000u64 { sum = sum.wrapping_add(cleanup.tree(i)) }
+    row(mut out, "tree", before)
+    before = std.perf.rss_bytes() ?? 0
+    for i in 0..20000u64 { sum = sum.wrapping_add(cleanup.text(i)) }
+    row(mut out, "text", before)
+    before = std.perf.rss_bytes() ?? 0
+    for i in 0..20000u64 { sum = sum.wrapping_add(cleanup.or_else(i)) }
+    row(mut out, "or_else", before)
+    before = std.perf.rss_bytes() ?? 0
+    let kept: Vec<Vec<u8>> = []
+    for i in 0..20000u64 { kept.push(Vec.filled(4096, i.to_u8())) }
+    row(mut out, "control: 80 MiB kept on purpose, must say LEAK", before)
+    out.push("resident ${std.perf.rss_bytes() ?? 0} kept ${kept.len()}\n")
+    out.push("sum $sum\n")
+    try { std.sys.Stdio.write_out(out)? } catch { std.sys.IoError { .. } => return 2 }
+    0
+}
