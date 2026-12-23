@@ -141,10 +141,10 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
             shell.step(AppEvent::Library(LibraryEvent::Reading { token, shelf }), &mut queue);
         }
         Done::Looked { token, shelf, reading } => shell.step(AppEvent::Library(LibraryEvent::Looked { token, shelf, reading }), &mut queue).map_or((), drop),
-        Done::Listed { token, born, result } => {
+        Done::Listed { token, with_watch, born, result } => {
             dashboard_base::stamps::first("library: ready");
             shell.startup_listing = false;
-            if result.is_ok() {
+            if result.is_ok() && !with_watch {
                 shell.watch_failed = None;
                 if shell.watcher.as_ref().is_some_and(|watcher| watcher.born() != born)
                     && let Some(old) = shell.watcher.take()
@@ -586,10 +586,12 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
             }
             shell.redraw = true;
         }
-        Done::Watching { folder, result } => match result {
+        Done::Watching { folder, before_listing, result } => match result {
             Ok(Some(watcher)) if shell.watching.as_ref() == Some(&folder) => {
-                shell.watcher = Some(watcher);
-                shell.refreshes += 1;
+                if let Some(old) = shell.watcher.replace(watcher) {
+                    shell.retire(old);
+                }
+                shell.refreshes += u64::from(!before_listing);
             }
             Ok(Some(stale)) => shell.retire(stale),
             Ok(None) => {

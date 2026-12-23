@@ -6364,7 +6364,8 @@ fn a_change_in_the_recordings_folder_is_followed_without_listing_the_folder_agai
     let shot = |name: &str| json!({ "snapshot": run.path(name) });
 
     OutsideChanges::start(&run, &library, "probe.script.json", script([started(), vec![shot("probe.json")]])).end();
-    let third = row_at(&run.snapshot("probe.json"), "charlie");
+    let first = run.snapshot("probe.json");
+    let third = row_at(&first, "charlie");
 
     let rename = json!({ "Edits": { "Do": { "Rename": { "recording": id("campaign-bravo"), "path": file("bravo"), "name": "renamed" } } } });
     let mut app_running = OutsideChanges::start(&run, &library, "changes.script.json", script([
@@ -6423,6 +6424,8 @@ fn a_change_in_the_recordings_folder_is_followed_without_listing_the_folder_agai
     };
     let with_quiet = |first: &[(&str, &str)]| -> Vec<(String, String)> { first.iter().map(|(name, campaign)| ((*name).to_owned(), id(campaign))).chain(quiet.iter().map(|name| (name.clone(), id(&format!("campaign-{name}"))))).collect() };
     let opened = |end: &Value| end["library"]["opened"].as_u64().unwrap();
+    let cost = |start: &Value| (start["library"]["lists"].as_u64().unwrap(), opened(start));
+    assert_eq!((cost(&first), cost(&before)), ((1, QUIET as u64 + 3), (1, 0)), "a start lists the folder once, and opens a recording only if it has not seen it before");
     assert_eq!(entries(&before), with_quiet(&[("alpha", "campaign-alpha"), ("bravo", "campaign-bravo"), ("older/charlie", "campaign-older/charlie")]));
     assert_eq!(entries(&written), with_quiet(&[("alpha", "campaign-alpha"), ("bravo", "campaign-other"), ("echo", "campaign-echo"), ("older/charlie", "campaign-older/charlie")]), "a recording that is being written keeps its campaign, one that was replaced has the new one");
     assert!(opened(&written) - opened(&before) < entries(&before).len() as u64, "and only what was written is opened: {} and {}", opened(&before), opened(&written));
@@ -6438,6 +6441,32 @@ fn a_change_in_the_recordings_folder_is_followed_without_listing_the_folder_agai
     assert!(find(&held, "alpha").is_none(), "but the recording that is gone can no longer be used");
     assert_eq!(row_at(&back, "alpha"), row_at(&changed, "alpha"), "and has its old place when it is back");
     assert!(row_at(&let_go, "echo")[1] < echo[1] && find(&let_go, app_shell::chrome::NO_LONGER_HERE).is_none(), "the gap closes when the pointer leaves");
+}
+
+#[test]
+fn a_recording_that_appears_after_the_watch_begins_and_before_the_listing_is_there_once() {
+    app_shell::install();
+    let run = Run::new("watched-first");
+    let (library, staged) = (run.dir.join("library"), run.dir.join("arrives.battleplan"));
+    std::fs::create_dir_all(&library).unwrap();
+    synthetic_of(&library.join("there.battleplan"), b"campaign-there");
+    synthetic_of(&staged, b"campaign-arrives");
+    let rest = || vec![frames(2), json!("settle"), frames(2)];
+    let end = run.play(script([
+        vec![json!({ "scratch": run.dir.to_string_lossy() })],
+        past_first_run(),
+        rest(),
+        vec![json!({ "press": "Settings" }), frames(2), json!("hold-pool")],
+        type_folder("Recordings Folder", &library.to_string_lossy()),
+        vec![becomes("/library/watching", json!(library)), json!({ "rename": [staged, library.join("arrives.battleplan")] }), frames(3), json!({ "snapshot": run.path("held.json") }), json!("release-pool")],
+        rest(),
+        rest(),
+    ]), &[]);
+    let held = run.snapshot("held.json");
+    assert_eq!((&held["app"]["library"]["state"], &held["app"]["library"]["entries"]), (&json!("reading"), &json!([])), "the folder is watched before it is read");
+    let names: Vec<&str> = end["app"]["library"]["entries"].as_array().unwrap().iter().map(|entry| entry["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["arrives", "there"], "what appears in between is neither missed nor shown twice");
+    assert_eq!(end["library"]["lists"], held["library"]["lists"], "and one listing is enough");
 }
 
 #[test]

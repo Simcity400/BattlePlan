@@ -127,6 +127,7 @@ pub(super) fn prepare(
     let mut opening = BTreeMap::new();
     let mut lists = 0u64;
     let mut startup_listing = false;
+    let mut watching = None;
     let mut remaining_effects = Vec::with_capacity(effects.len());
     let resumed_location = resumed.as_ref().and_then(|(_, held)| held.location);
     let initial_analytics = resumed_location.unwrap_or_else(|| app.location()) == Location::Analytics;
@@ -143,7 +144,8 @@ pub(super) fn prepare(
             AppEffect::Library(effect) => {
                 lists += 1;
                 startup_listing = true;
-                run_library(&mut pool, &folders, &answers, None, effect);
+                watching = to_watch(&effect, None);
+                run_library(&mut pool, &folders, &answers, None, watching.is_some().then(|| Arc::clone(&wake)), effect);
             }
             AppEffect::Campaign(role, CampaignEffect::Open { token, path, joins, revision }) => {
                 let (entry, control) = make_opening(token, &wake);
@@ -259,6 +261,7 @@ pub(super) fn prepare(
         opening,
         lists,
         startup_listing,
+        watching,
         wake,
         pipeline_cache_bytes,
         answers,
@@ -298,6 +301,7 @@ pub(super) fn assemble(
         opening,
         lists,
         startup_listing,
+        watching,
         wake,
         pipeline_cache_bytes,
         answers,
@@ -438,7 +442,7 @@ pub(super) fn assemble(
         readers_rev: 0,
         menu_empty: true,
         dev_session,
-        watching: None,
+        watching,
         refreshes: 0,
         moved: Default::default(),
         watched: 0,

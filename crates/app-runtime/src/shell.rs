@@ -542,20 +542,38 @@ fn run_where(pool: &mut Pool<Done>, apart: bool, task: impl FnOnce() -> Done + S
     });
 }
 
-fn run_library(pool: &mut Pool<Done>, folders: &Folders, answers: &crate::folder_answers::FolderAnswers, gate: Option<Gate>, effect: LibraryEffect) {
+type Wake = Arc<dyn Fn() + Send + Sync>;
+
+fn to_watch(effect: &LibraryEffect, watching: Option<&PathBuf>) -> Option<PathBuf> {
+    match effect {
+        LibraryEffect::List { folder, .. } if watching != Some(folder) && !platform::network::over_network(folder) => Some(folder.clone()),
+        _ => None,
+    }
+}
+
+fn watched(folder: PathBuf, wake: Wake, before_listing: bool) -> Done {
+    let watch = std::panic::AssertUnwindSafe(|| if folder.is_dir() { crate::watch::watch(&folder, wake).map(Some) } else { Ok(None) });
+    Done::Watching { result: std::panic::catch_unwind(watch).unwrap_or_else(|panic| Err(crate::pool::panic_text(panic.as_ref()))), folder, before_listing }
+}
+
+fn run_library(pool: &mut Pool<Done>, folders: &Folders, answers: &crate::folder_answers::FolderAnswers, gate: Option<Gate>, watch: Option<Wake>, effect: LibraryEffect) {
     use crate::library::{Told, list, look};
     let cache = folders.data.clone();
     let (LibraryEffect::List { token, ref folder, .. } | LibraryEffect::Look { token, ref folder, .. }) = effect;
     let (folder, counted) = (folder.clone(), !answers.holds_up(folder));
     let made_when_needed = replay_settings::recorder_settings::same_path(&folder, &folders.shared.default_recordings);
     pool.run_each_apart(LIBRARY_THREAD, counted, move |emit| {
+        let with_watch = watch.is_some();
+        if let Some(wake) = watch {
+            emit(watched(folder.clone(), wake, true));
+        }
         gate.iter().for_each(released);
         let mut answered = false;
         let mut say = |told: Told| {
             answered |= !matches!(told, Told::Shown(_));
             emit(match told {
                 Told::Shown(shelf) => Done::LibraryShown { token, shelf },
-                Told::Listed(result) => Done::Listed { token, born: result.is_ok().then(|| crate::watch::born(&folder)).flatten(), result },
+                Told::Listed(result) => Done::Listed { token, with_watch, born: result.is_ok().then(|| crate::watch::born(&folder)).flatten(), result },
                 Told::Looked(shelf, reading) => Done::Looked { token, shelf, reading },
             });
         };
@@ -570,7 +588,7 @@ fn run_library(pool: &mut Pool<Done>, folders: &Folders, answers: &crate::folder
             Err(panic) => {
                 if !answered {
                     emit(match effect {
-                        LibraryEffect::List { .. } => Done::Listed { token, born: None, result: Err(crate::pool::panic_text(panic.as_ref())) },
+                        LibraryEffect::List { .. } => Done::Listed { token, with_watch, born: None, result: Err(crate::pool::panic_text(panic.as_ref())) },
                         LibraryEffect::Look { shelf, .. } => Done::Looked { token, shelf, reading: Default::default() },
                     });
                 }
@@ -595,7 +613,7 @@ pub enum Done {
     FeedCounts { key: (Role, usize, u64), result: Result<Option<Arc<[(Arc<str>, u64)]>>, String> },
     CachesReleased(Vec<usize>),
     LibraryShown { token: Token, shelf: Arc<Shelf> },
-    Listed { token: Token, born: Option<std::time::SystemTime>, result: Result<(Arc<Shelf>, std::collections::BTreeSet<PathBuf>), String> },
+    Listed { token: Token, with_watch: bool, born: Option<std::time::SystemTime>, result: Result<(Arc<Shelf>, std::collections::BTreeSet<PathBuf>), String> },
     Looked { token: Token, shelf: Arc<Shelf>, reading: std::collections::BTreeSet<PathBuf> },
     App(Box<AppEvent>),
     Flags(Result<app_state::library::Flags, String>),
@@ -607,7 +625,7 @@ pub enum Done {
     Delivered { generation: u64, ask: u64, deliveries: Vec<Delivery> },
     Skipped { generation: u64, ask: u64, requests: Vec<dashboard_engine::Request> },
     Groups { role: Role, reader: std::sync::Weak<io::Reader>, content_gen: u64, branch: u64, result: crate::groups::Held },
-    Watching { folder: PathBuf, result: Result<Option<crate::watch::Watcher>, String> },
+    Watching { folder: PathBuf, before_listing: bool, result: Result<Option<crate::watch::Watcher>, String> },
     Picked { folder: crate::settings_page::Folder, path: Option<PathBuf> },
     InvalidGame,
     Fonts(Option<Arc<scene_text::Catalogue>>),
@@ -1544,6 +1562,7 @@ pub struct PreparedShell {
     opening: BTreeMap<Role, OpeningProgress>,
     lists: u64,
     startup_listing: bool,
+    watching: Option<PathBuf>,
     wake: Arc<dyn Fn() + Send + Sync>,
     pipeline_cache_bytes: Option<Vec<u8>>,
     answers: crate::folder_answers::FolderAnswers,
@@ -1755,11 +1774,6 @@ impl Shell {
 
     pub(crate) fn still(&self) -> bool {
         !self.redraw && !self.dashboard.turning() && !self.chrome.moving()
-    }
-
-    pub fn library_under_way(&self) -> bool {
-        use app_state::machine::Machine as _;
-        self.pool.in_flight() > 0 && !self.app.library().awaiting().is_empty()
     }
 
     pub fn settle(&mut self) {
@@ -3303,10 +3317,7 @@ impl Shell {
     }
 
     fn follow_library(&mut self) {
-        let folder = match self.app.library().state() {
-            app_state::library::Listing::NoFolder => None,
-            app_state::library::Listing::Reading { folder, .. } | app_state::library::Listing::Listed { folder, .. } | app_state::library::Listing::Failed { folder, .. } => Some(folder.clone()),
-        };
+        let folder = self.app.library().folder().cloned();
         if self.watcher.as_ref().is_some_and(crate::watch::Watcher::lost) && let Some(lost) = self.watcher.take() {
             self.post(About::Fact(WATCHER.into()), crate::watch::ROOT_GONE.into(), Dismissal::BySender);
             self.watch_failed = Some(lost.folder.clone());
@@ -3319,18 +3330,19 @@ impl Shell {
         if let Some(old) = self.watcher.take() {
             self.retire(old);
         }
-        self.watching = folder.clone();
-        if let Some(folder) = folder {
-            let wake = Arc::clone(&self.wake);
-            let gate = self.held_pool.clone();
-            let counted = !self.answers.holds_up(&folder);
-            self.pool.run_each_apart(LIBRARY_THREAD, counted, move |emit| {
-                gate.iter().for_each(released);
-                let watched = std::panic::AssertUnwindSafe(|| if folder.is_dir() { crate::watch::watch(&folder, wake).map(Some) } else { Ok(None) });
-                emit(Done::Watching { result: std::panic::catch_unwind(watched).unwrap_or_else(|panic| Err(crate::pool::panic_text(panic.as_ref()))), folder });
-                None
-            });
+        self.watching = None;
+        let Some(folder) = folder else { return };
+        if !platform::network::over_network(&folder) {
+            self.refreshes += u64::from(!matches!(self.app.library().state(), app_state::library::Listing::Reading { .. }));
+            return;
         }
+        self.watching = Some(folder.clone());
+        let (wake, gate, counted) = (Arc::clone(&self.wake), self.held_pool.clone(), !self.answers.holds_up(&folder));
+        self.pool.run_each_apart(LIBRARY_THREAD, counted, move |emit| {
+            gate.iter().for_each(released);
+            emit(watched(folder, wake, false));
+            None
+        });
     }
 
     fn follow_visual_mods(&mut self, refresh: bool) {
@@ -6654,7 +6666,14 @@ impl Shell {
 
     fn library_run(&mut self, effect: LibraryEffect) {
         self.lists += u64::from(matches!(effect, LibraryEffect::List { .. }));
-        run_library(&mut self.pool, &self.folders, &self.answers, self.held_pool.clone(), effect);
+        let watch = to_watch(&effect, self.watching.as_ref()).map(|folder| {
+            self.watching = Some(folder);
+            if let Some(old) = self.watcher.take() {
+                self.retire(old);
+            }
+            Arc::clone(&self.wake)
+        });
+        run_library(&mut self.pool, &self.folders, &self.answers, self.held_pool.clone(), watch, effect);
     }
 
     pub(crate) fn watched_folder(&self) -> Option<&Path> {
