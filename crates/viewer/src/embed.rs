@@ -209,9 +209,13 @@ impl Setup {
     }
 
     #[must_use]
-    pub fn folders(mut self, game: &Path, user: &Path) -> Self {
-        self.config.game_dir = game.to_path_buf();
-        self.config.user_dir = user.to_path_buf();
+    pub fn folders(mut self, game: Option<&Path>, user: Option<&Path>) -> Self {
+        if let Some(game) = game {
+            self.config.game_dir = game.to_path_buf();
+        }
+        if let Some(user) = user {
+            self.config.user_dir = user.to_path_buf();
+        }
         self
     }
 

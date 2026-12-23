@@ -215,9 +215,11 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
                 Err(why) => (FilesEvent::NotDone { token, why }, None),
             }));
         }
-        AppEffect::Library(LibraryEffect::List { token, folder }) => {
-            shell.ask_folders(true);
-            shell.lists_run(token, folder);
+        AppEffect::Library(effect) => {
+            if matches!(effect, LibraryEffect::List { .. }) {
+                shell.ask_folders(true);
+            }
+            shell.library_run(effect);
         }
         AppEffect::Edits(app_state::library::EditsEffect::Run { token, job }) => {
             let (settings, roots) = (shell.folders.recorder_settings.clone(), shell.folders.roots.clone());

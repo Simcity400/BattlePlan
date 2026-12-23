@@ -139,7 +139,7 @@ pub fn snapshot(shell: &Shell) -> Value {
         "repaintCauses": shell.chrome.causes(),
         "dueFor": shell.due_why,
         "heldWhilePlaying": shell.held_frames,
-        "library": { "watching": shell.watched_folder().map(|folder| folder.display().to_string()), "lists": shell.lists, "refreshesFromWatcher": shell.watched },
+        "library": { "watching": shell.watched_folder().map(|folder| folder.display().to_string()), "lists": shell.lists, "opened": crate::library::opened(), "refreshesFromWatcher": shell.watched },
         "files": { "held": lane.held, "queued": lane.queued, "started": lane.started, "skipped": lane.skipped },
         "resources": {
             "readers": shell.readers.len(),
@@ -165,6 +165,7 @@ pub fn snapshot(shell: &Shell) -> Value {
         },
         "accessibility": accessibility,
     });
+    out["map"]["unfinished"] = json!(shell.map_waits());
     out["map"]["camera"] = json!(shell.map.drawn_from().map(|place| [place.x, place.z, place.height]));
     out["exportPreview"] = match app.export().state() {
         app_state::export::Exporting::Configuring { job, preview, .. } => {

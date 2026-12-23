@@ -19,7 +19,7 @@ use app_state::document::{Document, SaveEffect, SaveEvent, Stored};
 use app_state::export::{ExportEffect, ExportEvent};
 use app_state::files::{FilesEffect, FilesEvent};
 use app_state::input::{InputEffect, InputEvent, Shortcut, Surface};
-use app_state::library::{Entry, LibraryEffect, LibraryEvent};
+use app_state::library::{LibraryEffect, LibraryEvent, Shelf};
 use app_state::map::{MapEffect, MapEvent, MapSurface};
 use app_state::notice::{About, Dismissal, NoticeEvent, Restored, Version};
 use app_state::session::{Campaign, CampaignEffect, CampaignEvent, Recording, RecordingId, Role};
@@ -542,6 +542,46 @@ fn run_where(pool: &mut Pool<Done>, apart: bool, task: impl FnOnce() -> Done + S
     });
 }
 
+fn run_library(pool: &mut Pool<Done>, folders: &Folders, answers: &crate::folder_answers::FolderAnswers, gate: Option<Gate>, effect: LibraryEffect) {
+    use crate::library::{Told, list, look};
+    let cache = folders.data.clone();
+    let (LibraryEffect::List { token, ref folder, .. } | LibraryEffect::Look { token, ref folder, .. }) = effect;
+    let (folder, counted) = (folder.clone(), !answers.holds_up(folder));
+    let made_when_needed = replay_settings::recorder_settings::same_path(&folder, &folders.shared.default_recordings);
+    pool.run_each_apart(LIBRARY_THREAD, counted, move |emit| {
+        gate.iter().for_each(released);
+        let mut answered = false;
+        let mut say = |told: Told| {
+            answered |= !matches!(told, Told::Shown(_));
+            emit(match told {
+                Told::Shown(shelf) => Done::LibraryShown { token, shelf },
+                Told::Listed(result) => Done::Listed { token, born: result.is_ok().then(|| crate::watch::born(&folder)).flatten(), result },
+                Told::Looked(shelf, reading) => Done::Looked { token, shelf, reading },
+            });
+        };
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &effect {
+            LibraryEffect::List { folder, remembered, elsewhere, .. } => list(folder, made_when_needed, *remembered, elsewhere, &cache, &mut say),
+            LibraryEffect::Look { folder, shelf, moved, .. } => look(folder, shelf, moved, &cache, &mut say),
+        }));
+        match ran {
+            Ok(still) => still.map(|still| -> crate::pool::Afterwards<Done> {
+                Box::new(move |emit| still.tell(&mut |read| emit(Done::App(Box::new(AppEvent::Library(LibraryEvent::Read { folder: folder.clone(), read }))))))
+            }),
+            Err(panic) => {
+                if !answered {
+                    emit(match effect {
+                        LibraryEffect::List { .. } => Done::Listed { token, born: None, result: Err(crate::pool::panic_text(panic.as_ref())) },
+                        LibraryEffect::Look { shelf, .. } => Done::Looked { token, shelf, reading: Default::default() },
+                    });
+                }
+                None
+            }
+        }
+    });
+}
+
+const LIBRARY_THREAD: &str = "battleplan library";
+
 type KeyFolders = (Option<PathBuf>, Option<PathBuf>, bool);
 
 fn file_bytes(path: &Path) -> Option<u64> {
@@ -554,7 +594,9 @@ pub enum Done {
     IdeaPresets { key: (Role, usize, u64), presets: Vec<app_state::layout::PresetEntry> },
     FeedCounts { key: (Role, usize, u64), result: Result<Option<Arc<[(Arc<str>, u64)]>>, String> },
     CachesReleased(Vec<usize>),
-    Listed { token: Token, born: Option<std::time::SystemTime>, result: Result<Vec<Entry>, String> },
+    LibraryShown { token: Token, shelf: Arc<Shelf> },
+    Listed { token: Token, born: Option<std::time::SystemTime>, result: Result<(Arc<Shelf>, std::collections::BTreeSet<PathBuf>), String> },
+    Looked { token: Token, shelf: Arc<Shelf>, reading: std::collections::BTreeSet<PathBuf> },
     App(Box<AppEvent>),
     Flags(Result<app_state::library::Flags, String>),
     Written { doc: Doc, token: Token, destination: PathBuf, result: Result<Option<String>, String>, shared: Option<Result<shared_folders::Shared, String>> },
@@ -1006,6 +1048,9 @@ struct Routing {
     zoom: ZoomWheel,
     event: Option<egui::Event>,
     hovered: Option<Surface>,
+    awaited: BTreeMap<app_state::details::DetailId, f64>,
+    dismissing: Option<app_state::details::DetailId>,
+    arrived: bool,
     pointer: Option<egui::Pos2>,
     keys: HashMap<u32, egui::Key>,
     chrome: Vec<egui::Event>,
@@ -1175,6 +1220,7 @@ pub struct Shell {
     dev_session: Option<crate::dev_session::DevSession>,
     watching: Option<PathBuf>,
     pub(crate) refreshes: u64,
+    pub(crate) moved: std::collections::BTreeSet<PathBuf>,
     pub(crate) watched: u64,
     pub(crate) lists: u64,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -1345,6 +1391,7 @@ fn zoom(app: &App) -> f32 {
 
 
 const MAP_FRAMES_TO_LIST: u8 = 3;
+const OPENING: &str = "a window is still opening";
 
 pub(crate) fn frame_wait(limit: Option<u16>, since: f64) -> Option<f64> {
     let interval = 1.0 / f64::from(limit?);
@@ -1634,7 +1681,7 @@ impl Shell {
         let mut left: std::collections::BTreeSet<Option<PathBuf>> = [(folders.game, held.game), (folders.user, held.user), (folders.recordings, held.recordings)].into_iter().filter(|(chosen, held)| chosen != held).map(|(chosen, _)| chosen).collect();
         let answers = self.answers.clone();
         let gate = self.held_saves.clone();
-        self.saves.run_each_apart("chosen folder", move |emit| {
+        self.saves.run_each_apart("chosen folder", true, move |emit| {
             gate.iter().for_each(released);
             let mut say = |folder: Option<PathBuf>, found: FolderFound| emit(Done::App(Box::new(AppEvent::FolderChecked { token, folder, found })));
             if left.remove(&None) {
@@ -1667,6 +1714,7 @@ impl Shell {
                     Err(RecvTimeoutError::Disconnected) => std::mem::take(&mut left).into_iter().for_each(|folder| say(folder, FolderFound::Refused("The folder could not be checked. The earlier folder stays in use.".into()))),
                 }
             }
+            None
         });
     }
 
@@ -1707,6 +1755,11 @@ impl Shell {
 
     pub(crate) fn still(&self) -> bool {
         !self.redraw && !self.dashboard.turning() && !self.chrome.moving()
+    }
+
+    pub fn library_under_way(&self) -> bool {
+        use app_state::machine::Machine as _;
+        self.pool.in_flight() > 0 && !self.app.library().awaiting().is_empty()
     }
 
     pub fn settle(&mut self) {
@@ -1944,14 +1997,17 @@ impl Shell {
         self.collect_answers();
         self.follow_shared_folders();
         let playing = self.app.sample().is_some_and(|sample| sample.playing) || matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. });
-        if self.watcher.as_ref().is_some_and(crate::watch::Watcher::changed) {
-            self.refreshes += 1;
+        if let Some(changes) = self.watcher.as_ref().map(crate::watch::Watcher::changes) {
+            self.refreshes += u64::from(changes.missed);
+            self.moved.extend(changes.moved);
+            let shelf = self.app.library().shelf();
+            self.moved.extend(changes.written.into_iter().filter(|path| shelf.is_none_or(|shelf| !shelf.knows(path))));
         }
         if let Some(why) = self.watcher.as_ref().and_then(crate::watch::Watcher::failure) {
             self.post(About::Fact(WATCHER.into()), why, Dismissal::ByUser);
         }
         let reasons = [
-            (self.refreshes > 0, "folder changed"),
+            (self.refreshes > 0 || !self.moved.is_empty(), "folder changed"),
             (input.redraw, "window asked"),
             (!input.events.is_empty(), "input"),
             (!input.app.is_empty(), "app event"),
@@ -2462,6 +2518,7 @@ impl Shell {
     fn with_chrome_shown<R>(&mut self, inputs: &ChromeInputs, then: impl FnOnce(&mut dyn ChromeHost, &crate::chrome::Shown<'_>) -> R) -> R {
         let ChromeInputs { export_encoder, export_summary, encoders, map, header, tooltips, row_choices, diagnostics, windows, aircraft_flags, .. } = inputs;
         let aircraft_view = self.aircraft.view(self.app.map().feedback().aircraft.as_ref(), aircraft_flags);
+        let opening = self.app.details().waiting().map(|window| format!("Opening {}", window.title));
         let shown = crate::chrome::Shown {
             open_failure: crate::io::open_failure,
             export: crate::export::dialog::Shown {
@@ -2518,7 +2575,7 @@ impl Shell {
                 Installed::Unasked | Installed::Listing => None,
             },
             pointer: self.routing.pointer,
-            announcement: self.announcement.as_deref(),
+            announcement: opening.as_deref().or(self.announcement.as_deref()),
             map_access: self.map.access().filter(|_| matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_)))).map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / self.pixels_per_point }),
             map_ring: self.map_ring(self.pixels_per_point),
             details: windows,
@@ -2821,7 +2878,7 @@ impl Shell {
         let (campaigns, folders) = (self.app.campaigns(), self.app.folders());
         let content = [&folders.game, &folders.user].into_iter().flatten().all(|folder| self.answers.in_reach(folder));
         content && self.opening.keys().any(|role| campaigns.slot(*role).and_then(|slot| slot.path()).is_none_or(|path| answers(path)))
-            || (campaigns.shown().is_none() && self.startup_listing && folders.recordings.is_none_or(|folder| answers(&folder)))
+            || (campaigns.shown().is_none() && self.startup_listing)
     }
 
     fn await_startup_open_and_list(&mut self) {
@@ -2832,7 +2889,7 @@ impl Shell {
         while self.first_picture_waits() {
             let Some(done) = self.pool.wait_until(deadline) else { break };
             match done {
-                done @ (Done::Opened { .. } | Done::Listed { .. }) => replies::apply(self, done),
+                done @ (Done::Opened { .. } | Done::LibraryShown { .. } | Done::Listed { .. }) => replies::apply(self, done),
                 other => self.held.push(other),
             }
         }
@@ -3265,9 +3322,14 @@ impl Shell {
         self.watching = folder.clone();
         if let Some(folder) = folder {
             let wake = Arc::clone(&self.wake);
-            let failed = folder.clone();
-            let apart = self.answers.holds_up(&folder);
-            run_where(&mut self.pool, apart, move || Done::Watching { result: if folder.is_dir() { crate::watch::watch(&folder, wake).map(Some) } else { Ok(None) }, folder }, move |why| Done::Watching { result: Err(why), folder: failed });
+            let gate = self.held_pool.clone();
+            let counted = !self.answers.holds_up(&folder);
+            self.pool.run_each_apart(LIBRARY_THREAD, counted, move |emit| {
+                gate.iter().for_each(released);
+                let watched = std::panic::AssertUnwindSafe(|| if folder.is_dir() { crate::watch::watch(&folder, wake).map(Some) } else { Ok(None) });
+                emit(Done::Watching { result: std::panic::catch_unwind(watched).unwrap_or_else(|panic| Err(crate::pool::panic_text(panic.as_ref()))), folder });
+                None
+            });
         }
     }
 
@@ -3967,7 +4029,7 @@ impl Shell {
         let lent = self.lent.as_ref().map(|(id, _)| *id).filter(|_| shown);
         let page = analytics.then(|| self.central_pixels()).flatten();
         let ppp = self.pixels_per_point;
-        let order: Vec<app_state::details::DetailId> = if shown { self.app.details().windows().iter().map(|window| window.id).collect() } else { Vec::new() };
+        let order: Vec<app_state::details::DetailId> = if shown { self.app.details().visible().map(|window| window.id).collect() } else { Vec::new() };
         let mut slot: Option<&mut crate::map::MapView> = Some(&mut self.map);
         let map_pass: Option<(&mut dyn PreparedPass, _)> = match map_clip {
             Some(clip) if lent.is_none() => slot.take().map(|map| (map as &mut dyn PreparedPass, Some(clip))),
@@ -4105,6 +4167,9 @@ impl Shell {
                 if let Some(left) = self.routing.hovered.take() {
                     self.give(left, egui::Event::PointerGone);
                 }
+            }
+            if self.full_screen == Some(FullScreen::Main) {
+                self.battles.drop_closed(self.app.details(), &mut self.renderer, false);
             }
             self.full_screen = at;
             self.routing.escape = None;
@@ -4600,9 +4665,6 @@ impl Shell {
         for want in self.battles.follow_rows() {
             self.walk_battle(want);
         }
-        for (id, rect) in self.battles.take_resizes() {
-            self.act(AppEvent::Details(DetailsEvent::Resize { id, rect }));
-        }
         self.battle_art.extend(self.battles.take_freed_art());
         for want in self.battles.follow_backdrops() {
             self.draw_backdrop(want);
@@ -4740,6 +4802,10 @@ impl Shell {
         let old = self.battles.backdrop_drawn(id, crate::details::battle::Backdrop { key, tiles });
         self.battle_art.extend(old);
         self.redraw = true;
+    }
+
+    pub(crate) fn in_the_background(&mut self, name: &str, work: impl FnOnce() + Send + 'static) {
+        self.pool.run_each(name.to_owned(), move |_| work());
     }
 
     fn walk_battle(&mut self, want: crate::details::battle::WantedRows) {
@@ -5186,10 +5252,10 @@ impl Shell {
             self.due_for("battle motion", 1.0 / 60.0);
             self.redraw = true;
         }
-        if let Some(next) = self.battles.loading(&self.tokens) {
+        if let Some(next) = self.battles.loading(self.app.details(), &self.tokens) {
             self.due_for("battle loading", next);
         }
-        for (id, rect) in self.leaders.take_resizes() {
+        for (id, rect) in self.leaders.take_resizes().into_iter().chain(self.battles.take_resizes()) {
             self.act(AppEvent::Details(DetailsEvent::Resize { id, rect }));
             self.redraw = true;
         }
@@ -5207,6 +5273,7 @@ impl Shell {
             if art > 0 {
                 out.push(format!("{art} pictures in a window are loading"));
             }
+            out.extend(self.app.details().waiting().map(|_| OPENING.to_owned()));
         }
         if self.naval_hover_key.as_ref().is_some_and(|(_, key)| matches!(self.naval_hover.get(key), None | Some(app_state::details::Read::Loading))) {
             out.push("a naval battle's tooltip is being read".to_owned());
@@ -5228,8 +5295,8 @@ impl Shell {
         if !self.details_shown() {
             Vec::new()
         } else if clock_runs_on && playing {
-            let opening = self.battles.opening() || self.games.opening() || self.leaders.opening() || self.reader_windows.opening();
-            opening.then(|| "a window is still opening".to_owned()).into_iter().collect()
+            let opening = self.app.details().waiting().is_some() || self.battles.opening() || self.games.opening() || self.leaders.opening() || self.reader_windows.opening();
+            opening.then(|| OPENING.to_owned()).into_iter().collect()
         } else {
             self.windows_unfinished()
         }
@@ -5237,8 +5304,16 @@ impl Shell {
 
     pub(crate) fn unfinished_surfaces(&self) -> Vec<String> {
         let mut out = self.windows_unfinished();
+        if out.is_empty() {
+            return self.map_waits();
+        }
         out.extend(self.map.surface_waits().into_iter().map(str::to_owned));
-        if out.is_empty() && matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_))) {
+        out
+    }
+
+    pub(crate) fn map_waits(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.map.surface_waits().into_iter().map(str::to_owned).collect();
+        if out.is_empty() && (self.lent.is_some() || matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_)))) {
             match self.map.report() {
                 Some(report) if report.loaded => out.extend(report.warnings.into_iter().filter(|line| line.contains(": loading: "))),
                 Some(report) => out.extend(report.waiting),
@@ -5500,7 +5575,7 @@ impl Shell {
         if endpoint == crate::details::game::DIVISION
             && let Some(existing) = crate::details::game::open_template(self.app.details(), &subject, hour)
         {
-            self.act(AppEvent::Details(DetailsEvent::Raise(existing)));
+            self.return_to(existing);
             return;
         }
         if endpoint == crate::details::leaders::DETAIL
@@ -5508,7 +5583,7 @@ impl Shell {
             && let Some(existing) = self.leaders.find_for_widget(self.app.details(), p)
         {
             self.leaders.switch_commander(existing, subject);
-            self.act(AppEvent::Details(DetailsEvent::Raise(existing)));
+            self.return_to(existing);
             self.redraw = true;
             return;
         }
@@ -5526,16 +5601,76 @@ impl Shell {
             (None, crate::details::leaders::DETAIL) => crate::details::leaders::TITLE.to_owned(),
             (None, _) => crate::details::game::title(&endpoint).or_else(|| crate::details::reader::title(&endpoint)).map_or_else(|| subject.clone(), str::to_owned),
         };
-        let opening = app_state::details::Opening { endpoint: endpoint.clone(), subject: subject.clone(), title, from, source, size: spec.size, fit: spec.fit, shown, hour, stamp: self.dashboard.generation(), parent: None, pauses: spec.pauses, playing: false, clock };
-        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision);
-        self.dashboard.hover(None, &cx);
-        self.act(AppEvent::Details(DetailsEvent::Open(opening)));
-        if crate::details::reader::hosted(&endpoint)
-            && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == endpoint && window.subject == subject && window.hour == hour)
-        {
-            self.details.adopt(window.id, Arc::new(crate::details::reader::busy(&window.title, hour)));
-        }
+        let opening = app_state::details::Opening { endpoint, subject, title, from, source, size: spec.size, fit: spec.fit, shown, hour, stamp: self.dashboard.generation(), parent: None, pauses: spec.pauses, clock };
+        self.ask_for(opening);
         self.redraw = true;
+    }
+
+    fn ask_for(&mut self, opening: app_state::details::Opening) {
+        if let Some(existing) = self.app.details().find(&opening.endpoint, &opening.subject, opening.hour).map(|window| window.id) {
+            return self.return_to(existing);
+        }
+        self.give_up_waiting(None);
+        self.act(AppEvent::Details(DetailsEvent::Open(opening)));
+    }
+
+    fn return_to(&mut self, id: app_state::details::DetailId) {
+        self.give_up_waiting(Some(id));
+        self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+    }
+
+    fn give_up_waiting(&mut self, but: Option<app_state::details::DetailId>) {
+        self.routing.dismissing = None;
+        if let Some(waiting) = self.app.details().waiting().map(|window| window.id).filter(|id| Some(*id) != but) {
+            self.act(AppEvent::Details(DetailsEvent::Close(waiting)));
+        }
+    }
+
+    fn ready(&self, window: &app_state::details::Window) -> bool {
+        self.details.ready(window) || self.battles.ready(window) || self.games.ready(window) || self.leaders.ready(window)
+    }
+
+    fn see_windows(&mut self) {
+        if !self.details_shown() {
+            return;
+        }
+        let pressing = self.app.input().holder(crate::input::POINTER).is_some();
+        let ready = |window: &app_state::details::Window| self.ready(window) && !(pressing && !self.games.replaced(self.app.details(), window.id).is_empty());
+        let unseen: Vec<_> = self.app.details().windows().iter().filter(|window| !window.seen).map(|window| (window.id, ready(window), window.late)).collect();
+        self.routing.awaited.retain(|id, _| unseen.iter().any(|(unseen, ..)| unseen == id));
+        for (id, ready, late) in unseen {
+            if ready {
+                self.act(AppEvent::Details(DetailsEvent::Seen { id, playing: false }));
+                if self.app.details().window(id).is_some_and(|window| window.seen) {
+                    self.routing.arrived = true;
+                    for old in self.games.replaced(self.app.details(), id) {
+                        self.act(AppEvent::Details(DetailsEvent::Close(old)));
+                    }
+                }
+                self.redraw = true;
+            } else if !late {
+                let due = *self.routing.awaited.entry(id).or_insert(self.time + app_state::details::PATIENCE);
+                if self.time >= due {
+                    self.act(AppEvent::Details(DetailsEvent::Late(id)));
+                    self.redraw = true;
+                } else {
+                    self.due_for("a window that is still being read", due - self.time);
+                }
+            }
+        }
+        let front = self.app.details().visible().next_back().map(|window| window.id);
+        if let Some(id) = front
+            && self.app.input().holder(crate::input::POINTER).is_none()
+            && std::mem::take(&mut self.routing.arrived)
+        {
+            self.drain([AppEvent::Input(InputEvent::Focus(Surface::Detail(id)))].into());
+            self.sync_widget_focus();
+            let covered = self.routing.pointer.is_some_and(|at| matches!(self.surface_at(at, false), Surface::Detail(_)));
+            if covered {
+                let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision);
+                self.dashboard.hover(None, &cx);
+            }
+        }
     }
 
     fn open_child(&mut self, parent: app_state::details::DetailId, from: scene_marks::Key, link: crate::details::projects::Link) {
@@ -5549,13 +5684,7 @@ impl Shell {
                 opening.hour = above.hour;
             }
         }
-        let hour = opening.hour;
-        self.act(AppEvent::Details(DetailsEvent::Open(opening)));
-        if crate::details::reader::hosted(link.endpoint)
-            && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == link.endpoint && window.subject == link.subject && window.hour == hour)
-        {
-            self.details.adopt(window.id, Arc::new(crate::details::reader::busy(&window.title, hour)));
-        }
+        self.ask_for(opening);
         self.redraw = true;
     }
 
@@ -5761,6 +5890,15 @@ impl Shell {
         if self.zoom_wheel(&event, false) {
             return;
         }
+        let waiting = self.app.details().waiting().map(|window| window.id);
+        if escape(&event) && let Some(waiting) = waiting {
+            self.act(AppEvent::Details(DetailsEvent::Close(waiting)));
+            return;
+        }
+        let released = matches!(event, egui::Event::PointerButton { pressed: false, .. });
+        if matches!(event, egui::Event::PointerButton { pressed: true, .. }) {
+            self.routing.dismissing = waiting;
+        }
         if let egui::Event::PointerMoved(at) = &event {
             if !self.chrome.scrolling()
                 && matches!(self.routing.wheel, Some((WheelOwner::Page, _)))
@@ -5820,6 +5958,12 @@ impl Shell {
                 self.drain([AppEvent::Input(input)].into());
                 self.routing.event = None;
             }
+        }
+        if released
+            && let Some(id) = self.routing.dismissing.take()
+            && self.app.details().waiting().is_some_and(|window| window.id == id)
+        {
+            self.act(AppEvent::Details(DetailsEvent::Close(id)));
         }
         self.sync_widget_focus();
         self.sync_widget_open();
@@ -6508,17 +6652,9 @@ impl Shell {
         }
     }
 
-    fn lists_run(&mut self, token: Token, folder: PathBuf) {
-        self.lists += 1;
-        let cache_dir = self.folders.data.clone();
-        let made_when_needed = replay_settings::recorder_settings::same_path(&folder, &self.folders.shared.default_recordings);
-        let apart = self.answers.holds_up(&folder);
-        run_where(
-            &mut self.pool,
-            apart,
-            move || Done::Listed { token, born: crate::watch::born(&folder), result: io::list_cached(&folder, made_when_needed, &cache_dir) },
-            move |why| Done::Listed { token, born: None, result: Err(why) },
-        );
+    fn library_run(&mut self, effect: LibraryEffect) {
+        self.lists += u64::from(matches!(effect, LibraryEffect::List { .. }));
+        run_library(&mut self.pool, &self.folders, &self.answers, self.held_pool.clone(), effect);
     }
 
     pub(crate) fn watched_folder(&self) -> Option<&Path> {
@@ -6549,10 +6685,10 @@ impl Shell {
     }
 
     fn retire(&mut self, watcher: crate::watch::Watcher) {
-        self.pool.run(move || {
+        self.pool.run_apart(LIBRARY_THREAD, move || {
             drop(watcher);
-            Done::Held
-        }, |_| Done::Held);
+            None
+        });
     }
 
     fn backdrop_spec(&self) -> scene_render::BackdropSpec {
@@ -8118,7 +8254,6 @@ impl Shell {
         );
         for step in steps {
             match step {
-                Step::Close(id) => self.act(AppEvent::Details(DetailsEvent::Close(id))),
                 Step::Move { id, dx, dy } => self.act(AppEvent::Details(DetailsEvent::Drag { id, dx, dy })),
                 Step::Resize { id, rect } => self.act(AppEvent::Details(DetailsEvent::Resize { id, rect })),
                 Step::Compose(job) => self.compose_game(*job),
