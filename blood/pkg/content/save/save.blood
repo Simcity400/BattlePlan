@@ -140,20 +140,6 @@ pub struct Save {
 }
 
 @derive(Eq)
-pub enum ProvinceMembership {
-    Known(Option<u32>)
-    Unknown(std.BTreeSet<u32>)
-}
-
-@derive(Eq, Default)
-pub struct PartialMapMembership {
-    pub provinces: std.BTreeMap<u32, ProvinceMembership>
-    pub known_states: std.BTreeSet<u32>
-    pub excluded_states: std.BTreeMap<u32, ExcludedState>
-    pub notes: Vec<str>
-}
-
-@derive(Eq)
 pub struct EquipmentAmount {
     pub id: u32
     pub id_type: u32
@@ -242,16 +228,7 @@ pub struct RelationTuple {
     pub cancel: bool
 }
 
-@derive(Eq)
-pub struct ExcludedState {
-    pub file: str
-    pub reasons: Vec<str>
-}
-
 pub fn parse(input: [u8]) -> Save fails { content.Failure } { content.save.countries.SaveDocument.read(input)?.parse()? }
-
-pub fn PartialMapMembership.state_is_excluded(partial_map_membership: PartialMapMembership, id: u32) -> bool { partial_map_membership.excluded_states.contains(id) }
-pub fn PartialMapMembership.contains_province(partial_map_membership: PartialMapMembership, id: u32) -> bool { partial_map_membership.provinces.contains(id) }
 
 priv fn convoy_equipment(country: Fields) -> Option<Vec<EquipmentAmount>> fails { content.Failure } {
     let .Some(convoys) = country.block("convoys")? else { return .None }

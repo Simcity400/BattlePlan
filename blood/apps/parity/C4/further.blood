@@ -1,0 +1,137 @@
+/// Our answers to what `further.rs` asks of a save beside its whole.
+namespace parity_c4
+
+struct MissionKeys { raiding: [Vec<u8>; 2], patrol: [Vec<u8>; 3], caches: [Vec<u8>; 2] }
+fn mission_keys() -> MissionKeys {
+    MissionKeys {
+        raiding: [std.bytes.of_str("spotting_process"), std.bytes.of_str("convoy_spotting_region")]
+        patrol: [std.bytes.of_str("spotting_target"), std.bytes.of_str("spotting_process"), std.bytes.of_str("spotting_speed")]
+        caches: [std.bytes.of_str("radar"), std.bytes.of_str("air_superiority")]
+    }
+}
+
+/// The countries as a game would have them that writes each tag for one country.
+fn layout_of(countries: [content.parser.Item]) -> Vec<content.save.countries.CountryEmissionIdentity> {
+    let layout: Vec<content.save.countries.CountryEmissionIdentity> = []
+    for at in 0..countries.len() {
+        let tag = content.politics.key_of(countries[at])
+        let first = at
+        for other in 0..at {
+            if content.politics.key_of(countries[other]) == tag {
+                first = other
+                break
+            }
+        }
+        let number = first.to_u32() + 1
+        layout.push(content.save.countries.CountryEmissionIdentity { physical_slot: at.to_u32() + 1, own_id: number, actual: .Canonical(number), tag })
+    }
+    layout
+}
+
+fn further_lines(layers: content.layers.Layers, text: [u8], mut out: std.bytes.Bytes) needs { content.Reading, lua.Native } fails { content.Failure } {
+    let defines = content.defines.read(layers)?
+    let products = content.names.key_name_products.KeyNameProducts.read(layers, .Ok(defines.clone()))?
+    let known: Option<content.save.PartialMapMembership> = match (try content.save.read_partial_state_history(layers, defines, products.names)) {
+        .Ok(history) => {
+            membership_line(mut out, "membership", history.0)
+            match history.1 { .Ok(resources) => base_resources_line(mut out, "base resources", resources), .Err(failure) => say(mut out, "base resources", "", "!${failure.why}") }
+            for id in [0u32, 1u32, 42u32, 5000u32, 13_000u32, 99_999u32] { member_line(mut out, "member", (history.0.state_is_excluded(id), history.0.contains_province(id))) }
+            .Some(history.0)
+        }
+        .Err(failure) => {
+            say(mut out, "history", "", "!${failure.why}")
+            .None
+        }
+    }
+    match (try content.save.countries.SaveDocument.read(text)) {
+        .Ok(document) => document_lines(mut out, document, known)
+        .Err(failure) => say(mut out, "document", "", "!${failure.why}")
+    }
+}
+fn document_lines(mut out: std.bytes.Bytes, document: content.save.countries.SaveDocument, membership: Option<content.save.PartialMapMembership>) {
+    let keys = mission_keys()
+    document_line(mut out, "document", (document.date(), document.campaign_id().to_vec(), document.version().to_vec(), document.items().len()))
+    flag_told(mut out, "repeated tags", "", try document.has_repeated_country_tags())
+    raiding_told(mut out, "raiding", "", try document.mission_raiding_grid(keys.raiding))
+    patrol_told(mut out, "patrol", "", try document.mission_patrol_inputs(keys.patrol))
+    spotting_told(mut out, "spotting", "", try document.mission_spotting_caches(keys.caches))
+    match (try document.parse()) {
+        .Ok(save) => {
+            if membership is .Some(membership) {
+                state_control_told(mut out, "state control", "", try save.state_control_emissions(membership))
+                province_control_told(mut out, "province control", "", try save.province_control(membership))
+                loaded_lines(mut out, save)
+            }
+            say(mut out, "save", "", save_seal(save))
+        }
+        .Err(failure) => say(mut out, "save", "", "!${failure.why}")
+    }
+    let countries = document.original_country_items() catch { failure => {
+        say(mut out, "countries", "", "!${failure.why}")
+        return
+    } }
+    saved_events_told(mut out, "events", "", try content.save.script_events.parse(document.items(), countries))
+    let own = layout_of(countries)
+    projected(mut out, document, "projected", own)
+    // Tables that do not fit the save.
+    projected(mut out, document, "one fewer", own[1..].to_vec())
+    let other = own.clone()
+    other[3].physical_slot += 1
+    projected(mut out, document, "another slot", other)
+    other = own.clone()
+    other[3].own_id = 0
+    projected(mut out, document, "nobody", other)
+    other = own.clone()
+    other[3].actual = .Reserved
+    projected(mut out, document, "reserved", other)
+    other[3].own_id = 0
+    projected(mut out, document, "reserved for nobody", other)
+    other = own.clone()
+    other[3].tag = std.bytes.of_str("QQQ")
+    projected(mut out, document, "another tag", other)
+    other = own.clone()
+    other[3].actual = .Canonical(1)
+    projected(mut out, document, "the first again", other)
+    other = own.clone()
+    for at in 0..other.len() { other[at].actual = .Canonical(at.to_u32() + 1) }
+    projected(mut out, document, "apart", other)
+}
+fn projected(mut out: std.bytes.Bytes, document: content.save.countries.SaveDocument, title: str, layout: Vec<content.save.countries.CountryEmissionIdentity>) {
+    let keys = mission_keys()
+    match (try document.representative_country_items(layout)) {
+        .Ok(found) => {
+            let list: Vec<content.parser.Item> = []
+            for item in found { list.push(item.to_owned()) }
+            say(mut out, "representatives", title, items_seal(list))
+        }
+        .Err(failure) => say(mut out, "representatives", title, "!${failure.why}")
+    }
+    let projection = document.project(layout) catch { failure => {
+        say(mut out, title, "", "!${failure.why}")
+        return
+    } }
+    raiding_told(mut out, "projected raiding", title, try projection.mission_raiding_grid(keys.raiding))
+    patrol_told(mut out, "projected patrol", title, try projection.mission_patrol_inputs(keys.patrol))
+    spotting_told(mut out, "projected spotting", title, try projection.mission_spotting_caches(keys.caches))
+    match (try projection.parse()) {
+        .Ok(save) => {
+            emissions_line(mut out, "emissions", save.country_emissions)
+            say(mut out, "projected save", title, save_seal(save))
+        }
+        .Err(failure) => say(mut out, "projected save", title, "!${failure.why}")
+    }
+}
+fn loaded_lines(mut out: std.bytes.Bytes, save: content.save.Save) {
+    if save.characters.manager is .Some(manager) { manager_line(mut out, "loaded characters", manager.loaded()) } else { say(mut out, "loaded characters", "", "none") }
+    save.economy.countries.for_each { country, own =>
+        if own.logistics is .Some(.History(series)) {
+            series.for_each { index, history =>
+                for at in 0u64..3 {
+                    for asked in [(0u64, 1u64), (0u64, 2u64), (1u64, 5u64), (3u64, 3u64), (100u64, 5u64)] {
+                        window_told(mut out, "window", "${std.text.from_utf8_lossy(country)} $index", try history.windows[at].record(asked.0, asked.1))
+                    }
+                }
+            }
+        }
+    }
+}

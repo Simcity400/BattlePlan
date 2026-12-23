@@ -51,19 +51,19 @@ fn asked(mounted: &ResolvedLayers) -> BTreeMap<&'static str, Vec<String>> {
 
 pub struct Out(pub String);
 impl Out {
-    fn show(&mut self, title: &str, x: &impl Debug) { writeln!(self.0, "{title} | {x:?}").unwrap(); }
-    fn say(&mut self, title: &str, name: &str, what: &str) { writeln!(self.0, "{title} | {name:?} | {what:?}").unwrap(); }
-    fn found<T: Debug, E: Display>(&mut self, title: &str, name: &str, x: Result<Option<T>, E>) {
+    pub fn show(&mut self, title: &str, x: &impl Debug) { writeln!(self.0, "{title} | {x:?}").unwrap(); }
+    pub fn say(&mut self, title: &str, name: &str, what: &str) { writeln!(self.0, "{title} | {name:?} | {what:?}").unwrap(); }
+    pub fn found<T: Debug, E: Display>(&mut self, title: &str, name: &str, x: Result<Option<T>, E>) {
         let what = match x { Ok(Some(own)) => seal(&own), Ok(None) => "none".into(), Err(why) => format!("!{why}") };
         self.say(title, name, &what);
     }
     /// The database, or nothing and why.
-    fn read<T, E: Display>(&mut self, title: &str, x: Result<T, E>) -> Option<T> {
+    pub fn read<T, E: Display>(&mut self, title: &str, x: Result<T, E>) -> Option<T> {
         match x { Ok(own) => Some(own), Err(why) => { self.say(title, "", &format!("!{why}")); None } }
     }
 }
 /// Stands for everything that a value holds.
-fn seal(x: &impl Debug) -> String { Sha256::digest(format!("{x:?}").as_bytes())[..8].iter().map(|byte| format!("{byte:02x}")).collect() }
+pub fn seal(x: &impl Debug) -> String { Sha256::digest(format!("{x:?}").as_bytes())[..8].iter().map(|byte| format!("{byte:02x}")).collect() }
 /// An answer that depends on nothing but the question, so that both sides give the same.
 fn verdict(text: &str, seed: u8) -> u8 { Sha256::digest(text.as_bytes())[0].wrapping_add(seed) % 5 }
 /// The last name of `outer.inner`.

@@ -55,6 +55,10 @@ SHOWN = {
     "technology_folders": f"{MILITARY}.technology.Folders", "folder_shown": "(Option<bool>, Option<bool>)", "enablers": f"{MILITARY}.technology.Enablers", "enabler*": f"{MILITARY}.technology.Enabler",
     "made_up": "(Result<Vec<str>, str>, Vec<str>)",
     "sharing": f"({BY_NAME.format(MILITARY + '.technology_sharing.Group')}, Vec<str>, Vec<str>)", "sharing_group": f"{MILITARY}.technology_sharing.Group",
+    "membership": "content.save.PartialMapMembership", "base_resources": "content.save.construction.BaseResources", "member": "(bool, bool)", "document": "(content.parser.GameDate, Vec<u8>, Vec<u8>, u64)",
+    "raiding": "std.BTreeMap<u64, content.save.naval_missions.raiding_grid.RaidingGridFields>", "patrol": "std.BTreeMap<u64, content.save.naval_missions.patrol_inputs.PatrolMissionFields>",
+    "spotting": "std.BTreeMap<u64, [Option<content.parser.Decimal>; 2]>", "state_control": "Vec<content.save.control.StateControlEmission>", "province_control": "Vec<content.save.control.ProvinceControl>",
+    "save": "content.save.Save", "saved_events": "content.save.script_events.Pack", "emissions": "Option<Vec<content.save.countries.SavedCountryEmission>>", "manager": "content.save.characters.Manager", "window": "Vec<i64>",
     "medals": f"{MILITARY}.unit_medals.Medals", "medal": f"{MILITARY}.unit_medals.Medal",
 }
 # Where Rust calls something otherwise, or has a tuple.
@@ -243,6 +247,13 @@ fn {name}_found(mut out: std.bytes.Bytes, title: str, name: str, x: Result<Optio
         .Err(refused) => say(mut out, title, name, "!${{refused.why}}")
     }}
 }}
+fn {name}_known(mut out: std.bytes.Bytes, title: str, name: str, x: Result<Option<{lent}{text}>, content.parser.Gap>) {{
+    match x {{
+        .Ok(found) => say(mut out, title, name, if found is .Some(own) {{ {name}_seal(own) }} else {{ "none" }})
+        .Err(gap) => say(mut out, title, name, "!${{gap.text()}}")
+    }}
+}}
+fn {name}_told(mut out: std.bytes.Bytes, title: str, name: str, x: Result<{text}, content.Failure>) {{ match x {{ .Ok(own) => say(mut out, title, name, {name}_seal(own)), .Err(failure) => say(mut out, title, name, "!${{failure.why}}") }} }}
 fn {name}_got(mut out: std.bytes.Bytes, title: str, name: str, x: Result<{lent}{text}, content.Refused>) {{ match x {{ .Ok(own) => say(mut out, title, name, {name}_seal(own)), .Err(refused) => say(mut out, title, name, "!${{refused.why}}") }} }}""")
 
 

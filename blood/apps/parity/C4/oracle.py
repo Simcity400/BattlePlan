@@ -22,7 +22,8 @@ def newest(build, name):
 
 
 def rustc(work, source, out, args):
-    if out.exists() and all(out.stat().st_mtime > path.stat().st_mtime for path in source.parent.rglob("*.rs")):
+    libraries = [Path(arg.partition("=")[2]) for arg in args if arg.endswith(".rlib")]
+    if out.exists() and all(out.stat().st_mtime > path.stat().st_mtime for path in [*source.parent.rglob("*.rs"), *libraries]):
         return out
     listed = work / f"{out.stem}.args"
     listed.write_text("\n".join(args))

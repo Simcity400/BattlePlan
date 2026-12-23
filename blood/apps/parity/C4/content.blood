@@ -37,7 +37,6 @@ fn sealed(shown: std.bytes.Bytes) -> str {
 /// An answer that depends on nothing but the question, so that both sides give the same.
 fn verdict(text: [u8], seed: u64) -> u8 { std.crypto.sha256(text)[0].wrapping_add(seed.to_u8()) % 5 }
 fn upper(text: str) -> str { std.text.ascii_upper_str(text) }
-fn settled<T>(move x: Result<T, content.parser.Gap>) -> Result<T, content.Refused> { match move x { .Ok(own) => .Ok(own), .Err(gap) => .Err(content.Refused { why: gap.text() }) } }
 
 struct Ask { names: std.BTreeMap<str, Vec<str>> }
 fn Ask.read(path: str) -> Ask needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
@@ -96,7 +95,7 @@ fn politics(layers: content.layers.Layers, given: Given, ask: Ask, mut out: std.
             notes_line(mut out, "autonomy notes", read.1)
             order_line(mut out, "autonomy order", read.0.ordered())
             gap_line(mut out, "autonomy gap", read.0.gap())
-            for name in ask.last("common/autonomous_states") { autonomy_state_found(mut out, "autonomy", name, settled(try read.0.get(name))) }
+            for name in ask.last("common/autonomous_states") { autonomy_state_known(mut out, "autonomy", name, try read.0.get(name)) }
         }
         .Err(failure) => say(mut out, "autonomy", "", "!${failure.why}")
     }
@@ -162,7 +161,7 @@ fn politics(layers: content.layers.Layers, given: Given, ask: Ask, mut out: std.
         .Ok(tags) => {
             idea_tags_line(mut out, "idea tags", tags)
             idea_categories_line(mut out, "idea tags", tags.categories())
-            for name in ask.last("common/idea_tags") { idea_tag_found(mut out, "idea tag", name, settled(try tags.resolve(name))) }
+            for name in ask.last("common/idea_tags") { idea_tag_known(mut out, "idea tag", name, try tags.resolve(name)) }
         }
         .Err(failure) => say(mut out, "idea tags", "", "!${failure.why}")
     }
@@ -289,7 +288,7 @@ fn idea_lines(mut out: std.bytes.Bytes, ideas: content.politics.ideas.IdeaConten
                 idea_name_got(mut out, "idea name fixed", name, try content.politics.idea_names.idea_name_static(fixed, lists, localisation, name, country))
             }
         }
-        idea_found(mut out, "idea", name, settled(try ideas.idea(name)))
+        idea_known(mut out, "idea", name, try ideas.idea(name))
         fixed_idea(mut out, fixed, name)
     }
     for name in ask.last("common/idea_tags") {
@@ -382,9 +381,9 @@ fn military(layers: content.layers.Layers, given: Given, ask: Ask, mut out: std.
             notes_line(mut out, "trait notes", read.1)
             let at: u32 = 0
             for name in ask.last("common/country_leader") {
-                leader_trait_found(mut out, "leader trait", name, settled(try read.0.get(name)))
-                small_found(mut out, "leader trait number", name, settled(try read.0.first_ordinal(name)))
-                leader_trait_found(mut out, "leader trait token", name, settled(try read.0.by_token(content.parser.Token.c_str(name))))
+                leader_trait_known(mut out, "leader trait", name, try read.0.get(name))
+                small_known(mut out, "leader trait number", name, try read.0.first_ordinal(name))
+                leader_trait_known(mut out, "leader trait token", name, try read.0.by_token(content.parser.Token.c_str(name)))
                 leader_trait_found(mut out, "leader trait at", name, .Ok(read.0.by_ordinal(at)))
                 at += 1
             }

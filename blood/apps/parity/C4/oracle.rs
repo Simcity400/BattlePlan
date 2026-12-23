@@ -4,6 +4,7 @@ use sha2::{Digest as _, Sha256};
 use std::{fs, io::Write as _, path::Path};
 
 mod content;
+mod further;
 
 /// The game's names by the number that stands for them in a binary save.
 fn keywords(executable: &Path, out: &Path) {
@@ -43,16 +44,20 @@ fn edits(input: &str, list: &str, out: &str) {
     fs::write(out, file).unwrap();
 }
 
-/// The readers of politics and military content on one user folder.
-fn stack(args: &[String]) {
-    let [game, user, cache, list, out] = args else { panic!("content GAME USER CACHE NAMES OUT") };
+/// The readers of politics and military content on one user folder, or what a save says beside it.
+fn stack(kind: &str, args: &[String]) {
+    let [game, user, cache, list, out] = args else { panic!("content GAME USER CACHE NAMES OUT, further GAME USER CACHE SAVE OUT") };
     let tables = engine_executable::executable_tables::installed(Path::new(game)).unwrap().tables;
     let work = || content_reader_script::scope_tables(Some(tables), || {
         let options = content_reader_layers::GatherOptions { game_dir: game.into(), user_dir: user.into(), cache_dir: cache.into(), dlc_order: None };
         let mounted = content_reader_layers::gather(&options).unwrap().layers;
-        content::rules(&Path::new(list).with_file_name("rules.txt"));
         let mut lines = content::Out(String::new());
-        content::content(&mounted, Path::new(list), &mut lines);
+        if kind == "further" {
+            further::further(&mounted, &fs::read(list).unwrap(), &mut lines);
+        } else {
+            content::rules(&Path::new(list).with_file_name("rules.txt"));
+            content::content(&mounted, Path::new(list), &mut lines);
+        }
         fs::write(out, lines.0).unwrap();
     });
     std::thread::scope(|scope| std::thread::Builder::new().stack_size(1 << 30).spawn_scoped(scope, work).unwrap().join().unwrap());
@@ -63,7 +68,7 @@ fn main() {
     match args[0].as_str() {
         "keywords" => keywords(Path::new(&args[1]), Path::new(&args[2])),
         "save" => fs::write(&args[2], told(&fs::read(&args[1]).unwrap())).unwrap(),
-        "content" => stack(&args[1..]),
+        "content" | "further" => stack(&args[0], &args[1..]),
         "edits" => edits(&args[1], &args[2], &args[3]),
         other => panic!("no comparison called {other}"),
     }

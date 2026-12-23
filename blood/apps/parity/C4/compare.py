@@ -1,9 +1,14 @@
-"""Compares unit C4 with the Rust app's own code, on text saves that text_save.py wrote.
+"""Compares unit C4 with the Rust app's own code, on text saves that text_save.py wrote and on the content of user folders.
 
-usage: compare.py --rust BUILD_DIR --work DIR --saves DIR --blood PROGRAM [--edits N] [KIND ...]
-KIND: save (every field of every save), edits (one save with small damage, N times)
+usage: compare.py --rust BUILD_DIR --work DIR --saves DIR --blood PROGRAM [--edits N] [--game GAME --tables FILE --stack USER_FOLDER ...] [KIND ...]
+KIND: save (every field of every save), edits (two saves with small damage, N times each), further (what a save says beside
+that, with the first user folder), content (every reader of politics and military content, for each user folder). FILE is the `tables.txt` that unit C2's comparison writes. The answers lie in
+the folder of the saves.
 """
 import argparse
+import collections
+import itertools
+import os
 from pathlib import Path
 import random
 import re
@@ -26,6 +31,30 @@ def first_difference(ours, theirs):
                 at = next((i for i, (p, q) in enumerate(zip(x, y)) if p != q), min(len(x), len(y)))
                 print(f"  {y[:40]!r} at {at}\n    blood {x[max(0, at - 160):at + 80]!r}\n    rust  {y[max(0, at - 160):at + 80]!r}")
     return differ, len(b), theirs.stat().st_size
+
+
+def content_differences(ours, theirs):
+    """Counts the answers that differ. Both sides ask the same in the same order; they are lined up by what is asked."""
+    sides = []
+    for path in (ours, theirs):
+        by_title = collections.defaultdict(list)
+        for line in path.read_bytes().split(b"\n"):
+            by_title[line.split(b" | ")[0]].append(line)
+        sides.append(by_title)
+    differ = collections.Counter()
+    for title in sorted(sides[0].keys() | sides[1].keys()):
+        a, b = sides[0][title], sides[1][title]
+        for x, y in itertools.zip_longest(a, b, fillvalue=b""):
+            if x != y:
+                differ[title.decode()] += 1
+                if differ[title.decode()] <= 2 and len(differ) <= 12:
+                    at = next((i for i, (p, q) in enumerate(zip(x, y)) if p != q), min(len(x), len(y)))
+                    print(f"  {y[:60]!r} at {at}\n    blood {x[max(0, at - 160):at + 80]!r}\n    rust  {y[max(0, at - 160):at + 80]!r}")
+    if differ:
+        print(f"  {dict(differ)}")
+    lines = [line for title in sides[1].values() for line in title]
+    refused = sum(b' | "!' in line for line in lines)
+    return sum(differ.values()), len(lines) - 1, theirs.stat().st_size, refused
 
 
 # Lists that must be whole to be read at all.
@@ -59,6 +88,18 @@ def small_save(text):
         kept.append(word)
         line += 1
     return b"\n".join(kept)
+
+
+def repeated(text, change):
+    """The save with its first country written twice, as the game does for a country that stands twice in its table."""
+    start = text.index(b"\ncountries={\n") + len(b"\ncountries={\n")
+    depth, at = 0, start
+    while depth or at == start:
+        end = text.index(b"\n", at)
+        depth += text[at:end].endswith(b"{") - (text[at:end] == b"}")
+        at = end + 1
+    country = text[start:at]
+    return text[:at] + (re.sub(rb"=(\d+)\n", rb"=\g<1>7\n", country, count=1) if change else country) + text[at:]
 
 
 def edits(text, count, seed):
@@ -97,9 +138,15 @@ def main():
     parser.add_argument("--saves", type=Path, required=True)
     parser.add_argument("--blood", type=Path, required=True)
     parser.add_argument("--edits", type=int, default=20_000)
+    parser.add_argument("--game")
+    parser.add_argument("--tables")
+    parser.add_argument("--stack", type=Path, nargs="*", default=[])
     parser.add_argument("kinds", nargs="*")
     args = parser.parse_args()
     rust, failed = oracle(args.rust, args.work), 0
+    # The app's libraries are not to find the user's own folders.
+    for name in ("LOCALAPPDATA", "APPDATA", "BATTLEPLAN_CACHE"):
+        os.environ[name] = str((args.saves / "cache" / name.lower()).absolute())
 
     def both(kind, inputs, name):
         nonlocal failed
@@ -116,8 +163,46 @@ def main():
         print(f"{name}: {differ} of {lines} lines differ, {size} bytes compared, {refused} refusals")
         failed += differ > 0
 
-    for kind in args.kinds or ["save", "edits"]:
-        if kind == "save":
+    def further(save):
+        nonlocal failed
+        ours, theirs, user, cache = args.saves / f"{save.stem}-further.blood", args.saves / f"{save.stem}-further.rust", args.stack[0], args.saves / "cache"
+        if not theirs.exists() or theirs.stat().st_mtime < max(rust.stat().st_mtime, save.stat().st_mtime):
+            subprocess.run([rust, "further", args.game, user, cache, save, theirs], check=True)
+        run = subprocess.run([args.blood, "further", args.game, user.as_posix(), cache.as_posix(), save.as_posix(), ours, args.tables])
+        if run.returncode:
+            print(f"further questions on {save.name}: the Blood program ended with {run.returncode}")
+            failed += 1
+            return
+        differ, lines, size, refused = content_differences(ours, theirs)
+        print(f"further questions on {save.name}: {differ} of {lines} answers differ, {size} bytes compared, {refused} refusals", flush=True)
+        failed += differ > 0
+
+    def content(user):
+        nonlocal failed
+        folder, cache = args.saves / "content", args.saves / "cache"
+        folder.mkdir(exist_ok=True)
+        ours, theirs, names = (folder / f"{user.name}{ending}" for ending in (".blood", ".rust", ".names"))
+        if not theirs.exists() or theirs.stat().st_mtime < rust.stat().st_mtime:
+            subprocess.run([rust, "content", args.game, user, cache, names, theirs], check=True)
+        run = subprocess.run([args.blood, "content", args.game, user.as_posix(), cache.as_posix(), names.as_posix(), ours, args.tables])
+        if run.returncode:
+            print(f"content of {user.name}: the Blood program ended with {run.returncode}")
+            failed += 1
+            return
+        differ, lines, size, refused = content_differences(ours, theirs)
+        print(f"content of {user.name}: {differ} of {lines} answers differ, {size} bytes compared, {refused} refusals", flush=True)
+        failed += differ > 0
+
+    for kind in args.kinds or ["save", "edits", *(["content"] if args.stack else [])]:
+        if kind == "content":
+            for user in args.stack:
+                content(user)
+        elif kind == "further":
+            for name, change in (("late-twice.save", False), ("late-apart.save", True)):
+                (args.saves / name).write_bytes(repeated((args.saves / "late.small").read_bytes(), change))
+            for save in [*sorted(args.saves.glob("*.txt")), *sorted(args.saves.glob("*.save"))]:
+                further(save)
+        elif kind == "save":
             for save in sorted(args.saves.glob("*.txt")):
                 both("save", [save], save.stem)
         else:

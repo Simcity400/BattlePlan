@@ -1,0 +1,70 @@
+/// Which provinces belong to which state at the start of a campaign, by the content's files of states.
+namespace content.save
+
+@derive(Eq, Default)
+pub struct PartialMapMembership {
+    pub provinces: std.BTreeMap<u32, ProvinceMembership>
+    pub known_states: std.BTreeSet<u32>
+    pub excluded_states: std.BTreeMap<u32, ExcludedState>
+    pub notes: Vec<str>
+}
+@derive(Eq)
+pub enum ProvinceMembership {
+    Known(Option<u32>)
+    Unknown(std.BTreeSet<u32>)
+}
+@derive(Eq)
+pub struct ExcludedState {
+    pub file: str
+    pub reasons: Vec<str>
+}
+
+pub fn PartialMapMembership.state_is_excluded(membership: PartialMapMembership, id: u32) -> bool { membership.excluded_states.contains(id) }
+pub fn PartialMapMembership.contains_province(membership: PartialMapMembership, id: u32) -> bool { membership.provinces.contains(id) }
+
+/// Reads the states' own files. The second is the base resources of the states that are known, or why they are not.
+pub fn read_partial_state_history(layers: content.layers.Layers, defines: content.defines_values.Defines, names: content.script.key_names.KeyNames) -> (PartialMapMembership, Result<content.save.construction.BaseResources, content.Failure>) needs { content.Reading } fails { content.Failure } {
+    let provinces = content.map.load_definitions(layers)?
+    let (states, notes) = content.map.states.read(layers, defines, provinces, names)?
+    if states.definitions().is_empty() { fail invalid("verified content contains no state history") }
+    let told: Vec<str> = [note.message.clone() for note in notes]
+    let ids: Vec<u32> = provinces.keys_cloned()
+    let membership = membership_of(ids, states, told)?
+    let resources = try content.save.construction.BaseResources.from_states(states, membership)
+    (membership, resources)
+}
+/// A state with something wrong in its file is left out, and what belongs to its provinces is not known.
+priv fn membership_of(provinces: Vec<u32>, states: content.map.states.States, notes: Vec<str>) -> PartialMapMembership fails { content.Failure } {
+    if provinces.is_empty() { fail invalid("definition.csv contains no provinces") }
+    let owners: std.BTreeMap<u32, Option<u32>> = std.BTreeMap.new()
+    for province in provinces { owners.insert(province, .None) }
+    let excluded: std.BTreeMap<u32, ExcludedState> = std.BTreeMap.new()
+    let doubtful: std.BTreeMap<u32, std.BTreeSet<u32>> = std.BTreeMap.new()
+    let known: std.BTreeSet<u32> = std.BTreeSet.new()
+    let ids: Vec<u32> = states.definitions().keys_cloned()
+    for id in ids {
+        let reasons = states.diagnostics(id)
+        if reasons.is_empty() { continue }
+        let file = if states.source(id) is .Some(path) { std.text.from_utf8_lossy(path) } else { "" }
+        excluded.insert(id, ExcludedState { file, reasons })
+        for province in provinces_of(states, id) {
+            if !owners.contains(province) { fail invalid("excluded state $id uses unknown province $province") }
+            let claimed = doubtful.get_cloned(province) ?? std.BTreeSet.new()
+            let _ = claimed.insert(id)
+            doubtful.insert(province, claimed)
+        }
+    }
+    for id in ids {
+        if excluded.contains(id) { continue }
+        if id == 0 || id > 0x7fff_ffff { fail invalid("duplicate or invalid state id in state history") }
+        let own = provinces_of(states, id)
+        for province in own { if province == 0 || owners.get_cloned(province) != .Some(.None) { fail invalid("state $id uses unknown or already assigned province $province") } }
+        if own.is_empty() { fail invalid("state $id history contains no provinces") }
+        for province in own { owners.insert(province, .Some(id)) }
+        let _ = known.insert(id)
+    }
+    let result: std.BTreeMap<u32, ProvinceMembership> = std.BTreeMap.new()
+    owners.for_each { province, owner => result.insert(province, if doubtful.get_cloned(province) is .Some(claimed) { .Unknown(claimed) } else { .Known(owner) }) }
+    PartialMapMembership { provinces: result, known_states: known, excluded_states: excluded, notes }
+}
+priv fn provinces_of(states: content.map.states.States, id: u32) -> Vec<u32> { if states.get(id) is .Some(state) { state.provinces.clone() } else { [] } }

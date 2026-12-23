@@ -1,0 +1,30 @@
+# What unit C4 compares. SAVES is a folder that holds text saves `*.txt` and gets the answers, WORK one for the Rust side's
+# program, REF the `target/release/build` of the reference checkout, TABLES the `tables.txt` that unit C2's comparison writes.
+# The game writes binary saves here and both readers take text only: `oracle.exe keywords GAME/hoi4.exe WORK/keywords.tsv`,
+# then `text_save.py WORK/keywords.tsv SAVE OUT.txt`. `stacks.py` makes the user folders with damaged scripts.
+# From blood/, after `python apps/parity/C4/shows.py apps/parity/C4/shows.blood` and a build of parity_c4.main:
+#   python apps/parity/C4/compare.py --rust REF --work WORK --saves SAVES --blood PROGRAM --game GAME --tables TABLES KIND --stack USER_FOLDER ...
+folders = ["pkg/content/save", "pkg/content/military", "pkg/content/politics"]
+
+[[case]]
+kind = "save"
+inputs = "an early, a late, a modded and a naval save of real campaigns"
+compares = "all 51 fields of `Save`, whole, as `{:?}` writes them, and the refusal of a save that cannot be read"
+
+[[case]]
+kind = "edits"
+inputs = "a late and a modded save cut down to a few of each kind of block, with one small damage, 3000 times each"
+compares = "the hash of every field of the save, or the words in which it is refused"
+
+[[case]]
+kind = "further"
+inputs = "the same saves, one with its first country written twice and one with a second copy that differs"
+compares = """the provinces and base resources of the content's files of states, who holds which state and province, the missions'
+fields, the events, the characters after loading, the logistics windows, and the save read by the game's own table of countries,
+with nine tables of which seven do not fit"""
+
+[[case]]
+kind = "content"
+inputs = "user folders without a mod, with the campaign's mod, with a total conversion, and 12 with damaged scripts"
+compares = """what every reader of politics and military content gives, whole, with its notes and refusals, and every lookup for every
+name that the scripts of its folder define, in capitals for one in nine, and for names that nobody defines"""

@@ -4,7 +4,7 @@ namespace parity_c4
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() < 3 {
-        std.sys.Stdio.eprintln("usage: save INPUT OUT | edits INPUT EDITS OUT | content GAME USER CACHE NAMES OUT TABLES")
+        std.sys.Stdio.eprintln("usage: save INPUT OUT | edits INPUT EDITS OUT | content GAME USER CACHE NAMES OUT TABLES | further GAME USER CACHE SAVE OUT TABLES")
         return 2
     }
     provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, lua.Native } {
@@ -12,7 +12,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             match args[0] {
                 "save" => whole(args[1], args[2])?
                 "edits" => edits(args[1], args[2], args[3])?
-                "content" => {
+                "content" | "further" => {
                     if args.len() != 7 {
                         std.sys.Stdio.eprintln("usage: content GAME USER CACHE NAMES OUT TABLES")
                         return 2
@@ -91,17 +91,22 @@ fn edits(input: str, list: str, output: str) needs { std.sys.Fs } fails { std.sy
     std.sys.Fs.write(output, std.bytes.Bytes.into_vec(move out))?
 }
 
-/// The readers of politics and military content on one user folder. TABLES is C2's `tables.txt`: the executable's words.
+/// The readers of politics and military content on one user folder, or what a save says beside it. TABLES is C2's `tables.txt`: the executable's words.
 fn stack(args: Vec<str>) needs { content.Reading, lua.Native } fails { std.sys.IoError, std.Malformed, content.Failure } {
     let words = parity_c2.vocabulary(args[6])?
-    let ask = Ask.read(args[4])?
-    let folder = std.bytes.of_str(args[4])
-    while folder.len() > 0 && folder[folder.len() - 1] != '/' { folder.truncate(folder.len() - 1) }
-    let rules = rules_of("${std.text.from_utf8_lossy(folder)}rules.txt")?
     let out = std.bytes.Bytes.new()
     let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone(), dlc_order: .None })?
     mount.words = words
     defer { let _ = mount.close() }
-    content_lines(mount.layers(), ask, rules, mut out)?
+    if args[0] == "further" {
+        let save = std.sys.Fs.read(args[4])?
+        further_lines(mount.layers(), save, mut out)?
+    } else {
+        let folder = std.bytes.of_str(args[4])
+        while folder.len() > 0 && folder[folder.len() - 1] != '/' { folder.truncate(folder.len() - 1) }
+        let rules = rules_of("${std.text.from_utf8_lossy(folder)}rules.txt")?
+        let ask = Ask.read(args[4])?
+        content_lines(mount.layers(), ask, rules, mut out)?
+    }
     std.sys.Fs.write(args[5], std.bytes.Bytes.into_vec(move out))?
 }
