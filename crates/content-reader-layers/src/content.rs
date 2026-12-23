@@ -1168,7 +1168,15 @@ pub struct ResolvedLayers {
     effective: Arc<EffectiveList>,
     uncovered_reads: std::sync::Arc<std::sync::Mutex<Option<BTreeSet<LayerPath>>>>,
     derived: std::sync::Arc<std::sync::Mutex<Derived>>,
-    cache_dir: std::sync::Arc<std::sync::Mutex<Option<(PathBuf, crate::saved::SavedIn)>>>,
+    cache_dir: std::sync::Arc<std::sync::Mutex<SavingPlace>>,
+}
+
+#[derive(Clone, Debug, Default)]
+enum SavingPlace {
+    #[default]
+    NotSet,
+    Off,
+    In(PathBuf, crate::saved::SavedIn),
 }
 
 #[derive(Default)]
@@ -3580,6 +3588,7 @@ impl ResolvedLayers {
             changes: self.changes(),
             stale: Arc::clone(&self.generation.stale),
             load: self.generation.open_load().map(|load| Arc::clone(&load.staged)),
+            in_use: self.saved().and_then(|saved| saved.in_use()),
         }
     }
 
@@ -3659,7 +3668,7 @@ impl ResolvedLayers {
     }
 
     fn save_nowhere(&mut self) {
-        self.cache_dir = Default::default();
+        self.cache_dir = Arc::new(std::sync::Mutex::new(SavingPlace::Off));
         self.each_shown(Self::save_nowhere);
     }
 
@@ -3669,19 +3678,33 @@ impl ResolvedLayers {
         }
     }
 
-    fn save_in(&self, place: Option<(PathBuf, crate::saved::SavedIn)>) {
+    fn save_in(&self, place: SavingPlace) {
         for layers in [&self.presentation, &self.presentation_defines].into_iter().flatten() {
             layers.save_in(place.clone());
         }
         *self.cache_dir.lock().unwrap_or_else(|error| error.into_inner()) = place;
     }
 
-    pub fn saved(&self) -> Option<crate::saved::SavedIn> {
-        let place = self.cache_dir.lock().unwrap_or_else(|error| error.into_inner());
-        place.as_ref().filter(|_| self.context != [0; 32]).map(|(_, saved)| saved.clone())
+    fn saving_place(&self) -> SavingPlace {
+        self.cache_dir.lock().unwrap_or_else(|error| error.into_inner()).clone()
     }
 
-    pub fn saved_in(&self, cache_dir: &Path) -> crate::saved::SavedIn {
+    pub fn saved(&self) -> Option<crate::saved::SavedIn> {
+        match self.saving_place() {
+            SavingPlace::In(_, saved) if self.context != [0; 32] => Some(saved),
+            _ => None,
+        }
+    }
+
+    pub fn saved_in(&self, cache_dir: &Path) -> Option<crate::saved::SavedIn> {
+        match self.saving_place() {
+            SavingPlace::Off => None,
+            SavingPlace::In(dir, saved) if dir == cache_dir => Some(saved),
+            _ => self.place_in(cache_dir),
+        }
+    }
+
+    fn place_in(&self, cache_dir: &Path) -> Option<crate::saved::SavedIn> {
         let own = || self.layers.iter().filter(|layer| layer.overlay.is_none());
         let recorded = own().find_map(|layer| layer.facts.as_ref()).map(|facts| {
             let mut stack = blake3::Hasher::new();
@@ -3702,9 +3725,13 @@ impl ResolvedLayers {
                 files.update(&[layer.role.byte()]);
                 files.update(&layer.content_digest);
             }
-            *files.finalize().as_bytes()
+            let game = own().find(|layer| layer.role == LayerRole::Vanilla && layer.art_unmounted.is_none()).and_then(|layer| match &layer.source {
+                LayerSource::Folder(root) => Some(*blake3::hash(root.as_os_str().as_encoded_bytes()).as_bytes()),
+                LayerSource::Archive(_) => None,
+            });
+            crate::saved::InstalledFiles { digest: *files.finalize().as_bytes(), game }
         });
-        crate::saved::SavedIn::of(cache_dir, recorded, installed)
+        crate::saved::SavedIn::of(cache_dir, recorded, installed.as_ref())
     }
 
     pub fn loading(&self) -> Loading {
@@ -4392,13 +4419,17 @@ impl ResolvedLayers {
     }
 
     pub fn layer_index(&self, relative: impl AsRef<[u8]>) -> Option<usize> {
-        let relative = sanitize(relative.as_ref())?;
+        self.supplied(relative.as_ref(), |file| file.layer)
+    }
+
+    fn supplied<T>(&self, relative: &[u8], tell: impl FnOnce(&ResolvedFile) -> T) -> Option<T> {
+        let relative = sanitize(relative)?;
         let hit = self
             .resolved_file(&relative, !self.covered_path(&relative))
             .ok()?;
         let hit = hit.as_ref().as_ref()?;
         hit.release_handles();
-        Some(hit.layer)
+        Some(tell(hit))
     }
 
     pub fn context_digest(&self) -> [u8; 32] {
@@ -4406,15 +4437,18 @@ impl ResolvedLayers {
     }
 
     pub fn set_cache_dir(&self, dir: &Path) {
-        self.save_in((!dir.as_os_str().is_empty()).then(|| (dir.to_owned(), self.saved_in(dir))));
+        self.save_in(if dir.as_os_str().is_empty() {
+            SavingPlace::NotSet
+        } else {
+            self.place_in(dir).map_or(SavingPlace::Off, |saved| SavingPlace::In(dir.to_owned(), saved))
+        });
     }
 
     pub fn cache_dir(&self) -> Option<PathBuf> {
-        self.cache_dir
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .as_ref()
-            .map(|(dir, _)| dir.clone())
+        match self.saving_place() {
+            SavingPlace::In(dir, _) => Some(dir),
+            _ => None,
+        }
     }
 
     pub fn art_stack_key(&self) -> [u8; 32] {

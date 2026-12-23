@@ -465,7 +465,7 @@ pub(crate) fn open_valid_overlay(primary: &RecordingFile, path: &Path) -> Option
     }
 }
 
-pub(crate) fn open_valid_overlay_for_groups(
+pub fn open_valid_overlay_for_groups(
     primary: &RecordingFile,
     path: &Path,
     groups: &[String],

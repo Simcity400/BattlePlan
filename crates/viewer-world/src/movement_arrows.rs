@@ -59,34 +59,24 @@ impl Assets {
         map: [u32; 2],
         decode: Decode,
     ) -> io::Result<Self> {
-        let files = sprites::read_object_layers(layers)?;
-        let registry = sprites::object_registry(&files);
-        let file_refusals: Vec<_> = files
-            .iter()
-            .flat_map(|(_, read)| &read.refusals)
-            .map(ToString::to_string)
-            .collect();
+        let registry = resources::Registry::load_object_layers_kept(layers)?;
+        let (objects, file_refusals) = registry.objects_and_refusals();
+        let is_arrow = |object: &&&sprites::ObjectFacts| matches!(object.kind, sprites::ObjectKind::Arrow(_));
         let (mut library, shader_defines) =
             viewer_gpu::shader_sources::library(layers, map, decode);
         let mut styles = BTreeMap::new();
         let mut orders = BTreeMap::new();
         for name in STYLES {
-            let order = registry
-                .get(name)
-                .filter(|object| matches!(object.kind, sprites::ObjectKind::Arrow(_)))
-                .and_then(|object| {
-                    files
-                        .iter()
-                        .flat_map(|(_, read)| &read.objects)
-                        .filter(|object| matches!(object.kind, sprites::ObjectKind::Arrow(_)))
-                        .position(|candidate| std::ptr::eq(candidate, *object))
-                });
+            let last = objects.iter().rposition(|object| object.name == name);
+            let order = last
+                .filter(|last| is_arrow(&&objects[*last]))
+                .map(|last| objects[..last].iter().filter(is_arrow).count());
             orders.insert(name, order);
             let result = (|| -> Result<Style, String> {
                 if !file_refusals.is_empty() {
                     return Err(file_refusals.join("; "));
                 }
-                let object = registry.get(name).ok_or_else(|| {
+                let object = last.map(|last| objects[last]).ok_or_else(|| {
                     format!(
                         "object {:?} is not registered",
                         String::from_utf8_lossy(name)

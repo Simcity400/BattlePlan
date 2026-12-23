@@ -2,6 +2,7 @@
 
 import argparse
 import contextlib
+import hashlib
 import importlib.util
 import io
 import os
@@ -1335,6 +1336,16 @@ class Pipeline(unittest.TestCase):
                             self.assertIn(ci.SHADER_COMPILER_ENV, seen[0][1])
                         else:
                             self.assertIsNone(seen[0][1])
+
+    def test_a_download_that_fails_for_a_moment_is_tried_again_and_one_that_keeps_failing_is_given_up(self):
+        for failures, expected in ((len(ci.DOWNLOAD_RETRY_SECONDS), 0), (len(ci.DOWNLOAD_RETRY_SECONDS) + 1, 1)):
+            with self.subTest(failures=failures), tempfile.TemporaryDirectory() as folder:
+                answers = [OSError("HTTP Error 504: Gateway Time-out")] * failures + [io.BytesIO(b"mesa")]
+                archive, out = Path(folder) / "mesa.7z", io.BytesIO()
+                with patch("urllib.request.urlopen", side_effect=answers), patch.object(ci.time, "sleep") as slept:
+                    self.assertEqual(ci.download_pinned("Mesa", "https://example.invalid", hashlib.sha256(b"mesa").hexdigest(), archive, out), expected)
+                self.assertEqual([call.args[0] for call in slept.call_args_list], list(ci.DOWNLOAD_RETRY_SECONDS))
+                self.assertEqual(out.getvalue().count(b"504"), failures)
 
     def test_only_a_windows_leg_that_runs_the_app_shell_archive_draws_with_software_vulkan(self):
         workspace = crates(**{"app-shell": [], "other": []})

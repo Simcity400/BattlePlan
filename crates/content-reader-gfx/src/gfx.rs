@@ -4,23 +4,15 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use content_reader_layers::kept::{Input, Table, put_bytes, put_texts};
+use content_reader_layers::kept::{Input, put_bytes};
 
 use crate::{
     ResolvedLayers,
-    gui::native::sprites::{self, SpriteFacts, SpriteKind, Sprites},
+    gui::native::{
+        resources::{KeptSprites, Registry},
+        sprites::{self, SpriteFacts, SpriteKind, Sprites},
+    },
 };
-
-pub(crate) fn content_path(raw: &str) -> String {
-    let mut path = String::with_capacity(raw.len());
-    for part in raw.split(['/', '\\']).filter(|part| !part.is_empty()) {
-        if !path.is_empty() {
-            path.push('/');
-        }
-        path.push_str(part);
-    }
-    path
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpriteType {
@@ -38,14 +30,45 @@ pub struct SpriteSet {
     pub refused: Vec<String>,
 }
 
-pub type Decode = fn(&str, &[u8]) -> Result<SpriteType, String>;
-
 #[derive(Clone)]
 enum Declared {
     Read(Arc<[SpriteType]>),
     Compact(Compact),
-    Kept(Kept),
+    Registry(OfRegistry),
     Lazy(Lazy),
+}
+
+#[derive(Clone)]
+struct OfRegistry {
+    sprites: KeptSprites,
+    decoded: Arc<[OnceLock<Option<Box<SpriteType>>>]>,
+}
+
+impl OfRegistry {
+    fn new(sprites: KeptSprites) -> Self {
+        let decoded = (0..sprites.count()).map(|_| OnceLock::new()).collect();
+        Self { sprites, decoded }
+    }
+
+    fn name(&self, index: usize) -> Option<&str> {
+        std::str::from_utf8(self.sprites.name(index)?).ok().filter(|name| !self.sprites.refused().names.contains_key(*name))
+    }
+
+    fn find(&self, name: &str) -> Option<usize> {
+        self.sprites.find(name.as_bytes()).filter(|_| !self.sprites.refused().names.contains_key(name))
+    }
+
+    fn get(&self, index: usize) -> Option<&SpriteType> {
+        self.decoded
+            .get(index)?
+            .get_or_init(|| {
+                let (path, facts) = self.sprites.read(index)?;
+                let (name, texture, frames) = sprites::usable(&facts).ok()?;
+                let (name, texture) = (name.to_owned(), texture.map(std::borrow::Cow::into_owned));
+                Some(Box::new(SpriteType { name, texture, frames, source_file: Arc::from(path), facts }))
+            })
+            .as_deref()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -663,7 +686,7 @@ impl LazyInner {
                 let mut validated: Vec<Option<(String, Result<(Option<String>, u32, sprites::SpriteFacts), String>)>> =
                     Vec::with_capacity(file.sprites.len());
                 for facts in file.sprites {
-                    match validate_sprite_facts(&facts) {
+                    match sprites::usable(&facts) {
                         Ok((name, texture, frames)) => {
                             let name_owned = name.to_owned();
                             let tex_owned = texture.map(std::borrow::Cow::into_owned);
@@ -971,49 +994,6 @@ fn is_compact_plain_facts(facts: &SpriteFacts, name: &str, texture: Option<&str>
     Some(flags)
 }
 
-fn validate_sprite_facts(facts: &SpriteFacts) -> Result<(&str, Option<std::borrow::Cow<'_, str>>, u32), String> {
-    if !facts.refusals.is_empty() {
-        return Err(facts
-            .refusals
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join("; "));
-    }
-    let name = std::str::from_utf8(&facts.name)
-        .map_err(|_| "its name is not UTF-8".to_owned())?;
-    let (texture, frames) = match &facts.kind {
-        SpriteKind::Plain(plain)
-        | SpriteKind::FrameAnimated { plain, .. }
-        | SpriteKind::Tile { plain, .. }
-        | SpriteKind::MaskedShield { plain, .. } => (
-            Some(&plain.texture),
-            u32::try_from(plain.frames)
-                .map_err(|_| format!("its noOfFrames is {}", plain.frames))?,
-        ),
-        SpriteKind::CorneredTile(tile) => (Some(&tile.texture), tile.frames),
-        SpriteKind::Text(text) => (Some(&text.texture), text.frames),
-        SpriteKind::Resizeable(resizeable) => (Some(&resizeable.texture), resizeable.frames),
-        SpriteKind::Progress(_)
-        | SpriteKind::CircularProgress(_)
-        | SpriteKind::PieChart(_)
-        | SpriteKind::LineChart(_) => (None, 1),
-    };
-    let texture = match texture.filter(|texture| !texture.is_empty()) {
-        Some(texture) => {
-            let raw = std::str::from_utf8(texture)
-                .map_err(|_| "its textureFile is not UTF-8".to_owned())?;
-            if !raw.contains('\\') && !raw.starts_with('/') && !raw.ends_with('/') && !raw.contains("//") {
-                Some(std::borrow::Cow::Borrowed(raw))
-            } else {
-                Some(std::borrow::Cow::Owned(content_path(raw)))
-            }
-        }
-        None => None,
-    };
-    Ok((name, texture, frames))
-}
-
 impl Compact {
     fn from_winners<'a>(
         files: &'a [(String, impl std::borrow::Borrow<Sprites>)],
@@ -1202,64 +1182,6 @@ impl Compact {
     }
 }
 
-#[derive(Clone)]
-struct Kept {
-    table: Table,
-    decode: Decode,
-    decoded: Arc<[OnceLock<Box<Result<SpriteType, String>>>]>,
-}
-
-struct Packed {
-    table: Table,
-    refused_names: BTreeMap<String, String>,
-    refused: Vec<String>,
-}
-
-impl Packed {
-    fn read(bytes: &Arc<Vec<u8>>, at: usize) -> std::io::Result<(Self, usize)> {
-        let mut input = Input::new(bytes, at);
-        let names = input.u64()?;
-        let mut refused_names = BTreeMap::new();
-        for _ in 0..names {
-            let name = input.text()?;
-            refused_names.insert(name, input.text()?);
-        }
-        let refused = input.texts()?;
-        let (table, end) = Table::read(bytes, input.at())?;
-        Ok((
-            Self {
-                table,
-                refused_names,
-                refused,
-            },
-            end,
-        ))
-    }
-}
-
-fn read_record(table: &Table, index: usize, decode: Decode) -> Result<SpriteType, String> {
-    let name = table
-        .key(index)
-        .and_then(|name| std::str::from_utf8(name).ok())
-        .ok_or_else(Kept::damaged)?;
-    let body = table.value(index).ok_or_else(Kept::damaged)?;
-    decode(name, body)
-}
-
-impl Kept {
-    fn damaged() -> String {
-        "the kept sprites are damaged".to_owned()
-    }
-
-    fn decoded(&self, index: usize) -> Result<&SpriteType, String> {
-        let cell = self.decoded.get(index).ok_or_else(Self::damaged)?;
-        cell.get_or_init(|| Box::new(read_record(&self.table, index, self.decode)))
-            .as_ref()
-            .as_ref()
-            .map_err(|why| format!("its kept declaration cannot be read: {why}"))
-    }
-}
-
 impl Default for Declared {
     fn default() -> Self {
         Self::Read(Arc::default())
@@ -1268,7 +1190,7 @@ impl Default for Declared {
 
 impl PartialEq for Declared {
     fn eq(&self, other: &Self) -> bool {
-        self.len() == other.len() && self.iter().eq(other.iter())
+        self.iter().eq(other.iter())
     }
 }
 
@@ -1284,20 +1206,11 @@ fn find_sprite<'a>(sprites: &'a [SpriteType], name: &str) -> Option<&'a SpriteTy
 }
 
 impl Declared {
-    fn len(&self) -> usize {
-        match self {
-            Self::Read(sprites) => sprites.len(),
-            Self::Compact(compact) => compact.0.entries.len(),
-            Self::Kept(kept) => kept.table.len(),
-            Self::Lazy(lazy) => lazy.0.data.entry_count(),
-        }
-    }
-
     fn contains(&self, name: &str) -> bool {
         match self {
             Self::Read(sprites) => find_sprite(sprites, name).is_some(),
             Self::Compact(compact) => compact.find(name).is_some(),
-            Self::Kept(kept) => kept.table.find(name.as_bytes()).is_some(),
+            Self::Registry(registry) => registry.find(name).is_some(),
             Self::Lazy(lazy) => matches!(lazy.0.get(name), Some(Ok(_))),
         }
     }
@@ -1306,8 +1219,15 @@ impl Declared {
         match self {
             Self::Read(sprites) => find_sprite(sprites, name).map(Ok),
             Self::Compact(compact) => compact.find(name).map(|idx| Ok(compact.get_index(idx))),
-            Self::Kept(kept) => Some(kept.decoded(kept.table.find(name.as_bytes())?)),
+            Self::Registry(registry) => registry.get(registry.find(name)?).map(Ok),
             Self::Lazy(lazy) => lazy.0.get(name),
+        }
+    }
+
+    fn names(&self) -> Box<dyn Iterator<Item = &str> + '_> {
+        match self {
+            Self::Registry(registry) => Box::new((0..registry.sprites.count()).filter_map(|index| registry.name(index))),
+            _ => Box::new(self.iter().map(|(name, _)| name.as_str())),
         }
     }
 
@@ -1320,9 +1240,10 @@ impl Declared {
                     (&sprite.name, sprite)
                 }),
             ),
-            Self::Kept(kept) => Box::new(
-                (0..kept.table.len())
-                    .filter_map(move |index| kept.decoded(index).ok())
+            Self::Registry(registry) => Box::new(
+                (0..registry.sprites.count())
+                    .filter(|index| registry.name(*index).is_some())
+                    .filter_map(|index| registry.get(index))
                     .map(|sprite| (&sprite.name, sprite)),
             ),
             Self::Lazy(lazy) => Box::new(
@@ -1337,38 +1258,27 @@ impl Declared {
 }
 
 impl SpriteSet {
+    pub fn of(registry: &Registry) -> Self {
+        let Some(kept) = registry.kept_sprites() else {
+            return Self::new(&registry.files);
+        };
+        let sprites::Refused { names: refused_names, lines: refused } = kept.refused().clone();
+        Self { sprites: Declared::Registry(OfRegistry::new(kept)), refused_names, refused }
+    }
+
     pub fn new(files: &[(String, impl std::borrow::Borrow<Sprites>)]) -> Self {
         let total_hint: usize = files.iter().map(|(_, f)| f.borrow().sprites.len()).sum();
         let mut winners: HashMap<&str, (usize, usize, Option<std::borrow::Cow<'_, str>>, u32)> =
             HashMap::with_capacity(total_hint);
-        let mut refused_names = BTreeMap::new();
-        let mut refused = Vec::new();
-        for (file_idx, (path, file)) in files.iter().enumerate() {
-            let file = file.borrow();
-            refused.extend(
-                file.refusals
-                    .iter()
-                    .map(|refusal| format!("{path}: {refusal}")),
-            );
-            for (sprite_idx, facts) in file.sprites.iter().enumerate() {
-                match validate_sprite_facts(facts) {
-                    Ok((name, texture, frames)) => {
-                        if !refused_names.is_empty() {
-                            refused_names.remove(name);
-                        }
-                        winners.insert(name, (file_idx, sprite_idx, texture, frames));
-                    }
-                    Err(reason) => {
-                        let name = String::from_utf8_lossy(&facts.name);
-                        refused.push(format!("{path}: sprite {name:?} is refused: {reason}"));
-                        if let Ok(name) = std::str::from_utf8(&facts.name) {
-                            winners.remove(name);
-                            refused_names.insert(name.to_owned(), format!("{path}: {reason}"));
-                        }
-                    }
+        for (file_idx, (_, file)) in files.iter().enumerate() {
+            for (sprite_idx, facts) in file.borrow().sprites.iter().enumerate() {
+                if let Ok((name, texture, frames)) = sprites::usable(facts) {
+                    winners.insert(name, (file_idx, sprite_idx, texture, frames));
                 }
             }
         }
+        let sprites::Refused { names: refused_names, lines: refused } = sprites::Refused::of(files);
+        winners.retain(|name, _| !refused_names.contains_key(*name));
         let winner_list: Vec<_> = winners
             .into_iter()
             .map(|(name, (fi, si, tex, frames))| (name, fi, si, tex, frames))
@@ -1379,47 +1289,6 @@ impl SpriteSet {
             refused,
         }
     }
-
-    pub fn keep(
-        &self,
-        out: &mut Vec<u8>,
-        encode: impl Fn(&SpriteType) -> Result<Vec<u8>, String>,
-    ) -> Result<(), String> {
-        out.extend((self.refused_names.len() as u64).to_le_bytes());
-        for (name, reason) in &self.refused_names {
-            put_bytes(out, name.as_bytes());
-            put_bytes(out, reason.as_bytes());
-        }
-        put_texts(out, &self.refused);
-        let declared = self
-            .iter()
-            .map(|(name, sprite)| Ok((name.as_bytes(), encode(sprite)?)))
-            .collect::<Result<Vec<_>, String>>()?;
-        Table::write(out, declared.into_iter());
-        Ok(())
-    }
-
-    pub fn from_kept(
-        bytes: &Arc<Vec<u8>>,
-        at: usize,
-        decode: Decode,
-    ) -> std::io::Result<(Self, usize)> {
-        let (Packed { table, refused_names, refused }, end) = Packed::read(bytes, at)?;
-        let decoded = (0..table.len()).map(|_| OnceLock::new()).collect();
-        Ok((
-            Self {
-                sprites: Declared::Kept(Kept {
-                    table,
-                    decode,
-                    decoded,
-                }),
-                refused_names,
-                refused,
-            },
-            end,
-        ))
-    }
-
 
     pub fn lookup(&self, name: &str) -> Result<&SpriteType, String> {
         if let Some(why) = self.refusal(name) {
@@ -1501,7 +1370,7 @@ impl SpriteSet {
         if catalogue.is_clear() {
             return;
         }
-        let names: Vec<String> = self.sprites.iter().map(|(name, _)| name.clone()).collect();
+        let names: Vec<String> = self.sprites.names().map(str::to_owned).collect();
         for name in names {
             if let Err(why) = catalogue.key(&name) {
                 self.refused_names.insert(name, why);
@@ -1523,8 +1392,16 @@ impl SpriteSet {
         self.refused_names.iter()
     }
 
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.sprites.names().filter(|name| !self.is_withheld(name))
+    }
+
+    fn is_withheld(&self, name: &str) -> bool {
+        self.refused_names.contains_key(name) || self.refused_names.contains_key(&name.to_ascii_lowercase())
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (&String, &SpriteType)> {
-        self.sprites.iter().filter(|(name, _)| !self.refused_names.contains_key(name.as_str()) && !self.refused_names.contains_key(&name.to_ascii_lowercase()))
+        self.sprites.iter().filter(|(name, _)| !self.is_withheld(name))
     }
 }
 
@@ -1533,8 +1410,10 @@ pub(crate) const SPRITE_FOLDERS: &[&str] = &["interface", "gfx"];
 const MISSES: &str = "\0what a replaced file dropped";
 
 pub fn read(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
-    let cached = layers.product("sprite set", 1, &[], |layers| {
-        Ok(SpriteSet::new(&sprites::read_layers_direct(layers)?))
+    let cached = layers.product("sprite set", 2, &[], |layers| {
+        let registry = Registry::load_layers_kept(layers)?;
+        layers.release_parsers(&["interface file", "interface registry kept"]);
+        Ok(SpriteSet::of(&registry))
     })?;
     Ok((*cached).clone().following(layers))
 }
@@ -1577,7 +1456,7 @@ pub fn read_lazy(layers: &ResolvedLayers) -> std::io::Result<SpriteSet> {
         }
         let order = sprites::gfx_order(layers)?;
         if order.len() > u16::MAX as usize {
-            return Ok(SpriteSet::new(&sprites::read_layers_direct(layers)?));
+            return Ok(SpriteSet::of(&*Registry::load_layers_kept(layers)?));
         }
         let (per_file, witnesses) = if cache_path.is_some() {
             let (scanned_res, witnesses) = layers.witnessed(|layers| {
