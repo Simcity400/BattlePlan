@@ -1,6 +1,7 @@
 //! What the Rust app's own code answers for unit C3. `compare.py` builds it against the libraries of the
 //! reference checkout and sets its answers beside those of `main.blood`, line by line.
 use content_reader_layers::{self as layers, ResolvedLayers, script_files::ScriptPath};
+use content_reader_localisation::localisation::{self as texts, Argument, Cause, Localisation, View};
 use content_reader_map::{adjacencies, map, movement, positions, province_geometry::{ProvinceGeometry, land_areas::LandAreas}};
 use content_reader_mesh::mesh::{self, Mesh};
 use content_reader_sound::{combat_sounds, sound};
@@ -294,6 +295,119 @@ fn sounds(stack: &ResolvedLayers, out: &mut String) {
     for line in battles.notes.lines() { out.push_str(&format!("note {}\n", one_line(&line))); }
 }
 
+const LANGUAGES: [&str; 10] = ["english", "braz_por", "german", "french", "spanish", "polish", "russian", "japanese", "simp_chinese", "korean"];
+fn cause(cause: &Cause) -> String {
+    match cause { Cause::CutInsideCharacter => "cut".into(), Cause::NotText => "no text".into(), Cause::Float32Precision { precision } => format!("precision {precision}"), Cause::Withheld(why) => format!("withheld {why}") }
+}
+fn told(text: Result<String, texts::Unlocalised>) -> String { match text { Ok(text) => format!("+{text}"), Err(error) => format!("!{error} ({})", cause(&error.cause)) } }
+/// A value for an argument: 0 text, 1 whole, 2 float, 3 fixed.
+struct Value { kind: usize, text: String, number: i64 }
+impl Value {
+    fn made(random: &mut Random) -> Self {
+        let words = ["", "Berlin", "\u{e9}t\u{e9}", "a\0b", "ZZ", "x y z", "\u{4e2d}\u{6587}"];
+        let edges = [0, 1, -1, 999, 1000, -1000, 99_999, 100_000, 1_234_567, -7_654_321, 2_147_483_647, -2_147_483_648, 50_000, 149_999, 99_999_999, 123_456_789_012, i64::MIN, i64::MAX];
+        let number = if random.below(3) == 0 { edges[random.below(edges.len())] } else { (random.next() as i64) >> random.below(64) };
+        Self { kind: random.below(4), text: words[random.below(words.len())].into(), number }
+    }
+    fn argument(&self) -> Argument<'_> { match self.kind { 0 => Argument::Text(&self.text), 1 => Argument::Int32(self.number as i32), 2 => Argument::Float32(self.number as u32), _ => Argument::Fixed5(self.number) } }
+}
+fn format(random: &mut Random) -> String { (0..random.below(6)).map(|_| char::from(b"%*+-0123456789=U^_l~RGYbwH"[random.below(27)])).collect() }
+
+fn told_texts(stack: &ResolvedLayers, out: &mut String) {
+    let mut random = Random(4242);
+    // Every character, by where runs of letters and digits begin and end.
+    let mut runs = Vec::new();
+    let mut before = false;
+    for code in 0..0x11_0000 { let now = char::from_u32(code).is_some_and(char::is_alphanumeric); if now != before { runs.push(code); before = now; } }
+    for some in runs.chunks(40) { out.push_str(&format!("letters {some:?}\n")); }
+
+    for wanted in [None, Some("l_german"), Some("l_nope"), Some("german")] { out.push_str(&format!("selected {}\n", one_line(&texts::selected_language(stack, wanted).unwrap_or_else(|error| format!("!{error}"))))); }
+    for language in LANGUAGES {
+        let all = match texts::read(stack, language) { Ok(all) => all, Err(error) => { out.push_str(&format!("language {language} !{}\n", one_line(&error.to_string()))); continue; } };
+        out.push_str(&format!("language {} {} {} {} {}\n", all.language, all.len(), all.logged.len(), all.refused.len(), all.duplicates.len()));
+        for (name, lines) in [("logged", &all.logged), ("refused", &all.refused), ("duplicate", &all.duplicates)] { for line in lines { out.push_str(&format!("{name} {}\n", one_line(line))); } }
+        let mut d = Dump::default();
+        for (at, (key, value)) in all.iter().enumerate() {
+            d.text(key);
+            d.text(value);
+            let (text, notes) = all.localise_with_fallbacks(key.as_bytes(), &[]);
+            d.text(&told(text));
+            for note in &notes { d.text(note); }
+            d.text(&texts::localised(&all, key, View::Plain).unwrap_or_else(|why| format!("!{why}")));
+            d.text(&texts::localised(&all, key, View::Scripted).unwrap_or_else(|why| format!("!{why}")));
+            d.maybe(texts::elide_scripted(value), |d, x| d.text(&x));
+            for piece in texts::pieces(value) { d.text(&piece.describe()); }
+            // Its own references, filled in.
+            if value.contains('$') && at % 3 == 0 {
+                let names: Vec<&str> = value.split('$').skip(1).step_by(2).map(|name| name.split('|').next().unwrap()).collect();
+                let values: Vec<Value> = names.iter().map(|_| Value::made(&mut random)).collect();
+                let arguments: Vec<(&str, Argument<'_>)> = names.iter().zip(&values).map(|(name, value)| (*name, value.argument())).collect();
+                let (text, notes) = all.localise_with_fallbacks(key.as_bytes(), &arguments);
+                d.text(&told(text));
+                for note in &notes { d.text(note); }
+                let bytes = all.localise_bytes(key.as_bytes(), &arguments).unwrap_or_default();
+                d.u32(bytes.len() as u32);
+                d.0.extend(&bytes);
+                for name in &names { d.maybe(texts::argument_format(value, name), |d, x| d.text(x)); }
+            }
+            if at % 50 == 49 || at + 1 == all.len() { out.push_str(&format!("keys to {key} {}\n", d.shown())); d = Dump::default(); }
+        }
+        for key in ["", "no_such_key", "NO SUCH $KEY$"] { out.push_str(&format!("{key:?} {:?} {} {}\n", all.get(key), all.defines(key), one_line(&told(all.localise(key.as_bytes()))))); }
+    }
+
+    for _ in 0..60_000 {
+        let (value, format) = (Value::made(&mut random), format(&mut random));
+        let shown = texts::format_argument(value.argument(), format.as_bytes()).unwrap_or_else(|why| format!("!{}", cause(&why)));
+        out.push_str(&format!("format {} {:?} {} {format} | {}", value.kind, value.text, value.number, one_line(&shown)));
+        out.push_str(&format!(" | {} | {}\n", one_line(&texts::format_scripted_variable(value.number, Some(format.as_bytes()))), texts::format_scripted_variable(value.number, None)));
+    }
+    // A few texts that refer to each other, also in circles, some of them withheld.
+    let bits = ["$A$", "$B$", "$C$", "$D$", "$", "$$", "$A", "text", " ", "\u{a7}R", "\u{a7}!", "@GER", "@@", "\u{a3}icon|3 ", "\u{a4}", "{1}", "[Root.GetName]", "[", "]", "$N|%2$", "$N|+=1$", "\u{e9}", "\u{4e2d}", "\0", "\u{20}\u{a0}"];
+    for turn in 0..12_000 {
+        let long = turn % 40 == 0;
+        let pairs: Vec<(String, String)> = ["A", "B", "C", "D"].iter().map(|key| ((*key).to_owned(), (0..random.below(if long { 900 } else { 7 })).map(|_| bits[random.below(bits.len())]).collect())).collect();
+        let shown = if long { String::new() } else { pairs.iter().map(|pair| pair.1.as_str()).collect::<Vec<_>>().join("~") };
+        let mut all: Localisation = pairs.into_iter().collect();
+        if turn % 5 == 0 { all = all.withholding(["A", "C", ""][random.below(3)], "nobody knows"); }
+        let value = Value::made(&mut random);
+        let arguments = [("N", value.argument())];
+        let mut d = Dump::default();
+        for key in ["A", "B", "C", "D", "E"] {
+            let (text, notes) = all.localise_with_fallbacks(key.as_bytes(), &arguments);
+            d.text(&told(text));
+            for note in &notes { d.text(note); }
+            d.maybe(all.localise_bytes(key.as_bytes(), &[]).ok(), |d, x| { d.u32(x.len() as u32); d.0.extend(&x); });
+            d.text(&match all.localise_with_deferred(key.as_bytes(), &arguments, &["X", "D", "N"]) { Ok(text) => told(text), Err(at) => format!("needs {at}") });
+            for view in [View::Plain, View::Scripted] { d.text(&texts::localised(&all, key, view).unwrap_or_else(|why| format!("!{why}"))); }
+            let raw = all.get(key).unwrap_or_default().to_owned();
+            d.maybe(texts::elide_scripted(&raw), |d, x| d.text(&x));
+            d.text(&texts::display_text(raw.as_bytes()).unwrap_or_else(|why| format!("!{why}")));
+            for piece in texts::pieces(&raw) { d.text(&piece.describe()); if let texts::Piece::Icon(name) = piece { let (names, frame) = texts::icon_lookup(name); d.u32(names[0].len() as u32); d.0.extend(&names[0]); d.maybe(frame, |d, x| d.i32(x)); } }
+            d.text(&texts::crt_case_text(&raw, turn % 2 == 0, turn % 3 == 0));
+            for offline in [false, true] { d.text(&match texts::scripted(&raw, View::Scripted, offline) { Ok((text, why)) => format!("{text} {why:?}"), Err(why) => why }); }
+            d.0.extend([u8::from(all.defines(key)), u8::from(all.reaches_withheld(key)), u8::from(all.withheld(key).is_some())]);
+        }
+        out.push_str(&format!("made {turn} {} {}\n", one_line(&shown).replace('\0', "0"), d.shown()));
+    }
+    // Pieces of the real files with a byte or two changed.
+    let files: Vec<ScriptPath> = stack.descriptor_paths("localisation", &[".yml"]).unwrap();
+    let marks = b"\"\\\n\r: #0nltT\xff\xc2\0{@$\x14\xa7";
+    for turn in 0..9_000 {
+        let bytes = files[random.below(files.len())].read_uncovered(stack).unwrap();
+        if bytes.is_empty() { continue; }
+        let from = random.below(bytes.len());
+        let mut piece = Vec::new();
+        if random.below(12) != 0 { piece.extend(b"\xef\xbb\xbf"); }
+        if random.below(12) != 0 { piece.extend(["l_english:\n", " l_german: \r\n", "l_english:0 \n"][random.below(3)].as_bytes()); }
+        piece.extend(&bytes[from..(from + 900).min(bytes.len())]);
+        for _ in 0..random.below(4) { let at = random.below(piece.len()); piece[at] = marks[random.below(marks.len())]; }
+        let parsed = texts::parse_file(&piece, "english");
+        let mut d = Dump::default();
+        for (key, value) in &parsed.entries { d.text(key); d.text(value); }
+        out.push_str(&format!("file {turn} {} {} | {}\n", parsed.entries.len(), d.shown(), one_line(&[parsed.logged.join(" / "), parsed.refused.join(" / ")].join(" | "))));
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let [_, kind, game, user, work, result] = &args[..] else { panic!("usage: oracle KIND GAME USER WORK OUT") };
@@ -304,8 +418,8 @@ fn main() {
         "models" => models(&stack, &mut out),
         "provinces" => provinces(&stack, &mut out),
         "sounds" => sounds(&stack, &mut out),
+        "texts" => told_texts(&stack, &mut out),
         other => panic!("no comparison called {other}"),
     }
-    let _: Option<ScriptPath> = None;
     fs::write(result, out).unwrap();
 }

@@ -3,7 +3,7 @@ runs it and the Blood program on the same installation and shows where the first
 
 usage: compare.py --rust BUILD_DIR --work DIR --game GAME --user FOLDER [--blood PROGRAM] [KIND ...]
 BUILD_DIR is target/release/build of the checkout of blood-reference, FOLDER holds dlc_load.json and the mods.
-KIND: models provinces sounds
+KIND: models provinces sounds texts
 """
 import argparse
 import itertools
@@ -11,8 +11,8 @@ from pathlib import Path
 import subprocess
 
 HERE = Path(__file__).parent
-CRATES = ["content_reader_layers", "content_reader_map", "content_reader_mesh", "content_reader_sound", "sha2"]
-KINDS = ["models", "provinces", "sounds"]
+CRATES = ["content_reader_layers", "content_reader_localisation", "content_reader_map", "content_reader_mesh", "content_reader_sound", "sha2"]
+KINDS = ["models", "provinces", "sounds", "texts"]
 
 
 def oracle(build, work):

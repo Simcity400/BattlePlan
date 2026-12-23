@@ -1,3 +1,4 @@
+/// The weather's rules: when it hinders provinces, and what it looks like.
 namespace content.weather
 
 @derive(Eq)
@@ -15,6 +16,8 @@ pub struct WeatherSound {
     pub time: f32
 }
 
+/// Ranges in the game's fixed numbers, the end not included: extreme cold, very cold, very hot and extreme heat;
+/// medium and high snow.
 @derive(Eq)
 pub struct ProvinceModifierRules {
     pub temperature: [[i64; 2]; 4]
@@ -48,10 +51,274 @@ pub struct EffectParent {
     pub sounds: Vec<WeatherSound>
 }
 
-pub fn province_modifier_rules(layers: content.layers.Layers) -> ProvinceModifierRules needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn temperature_ranges(layers: content.layers.Layers, identifiers: (content.layers.Layers, [str]) -> content.script.modifiers.Identifiers fails E) -> TemperatureRanges needs { content.Reading } fails { content.Failure, E } { sys.missing() }
-pub fn effects(layers: content.layers.Layers, catalog: content.map.particles.Catalog) -> std.BTreeMap<(u64, bool), Vec<EffectPair>> needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn ProvinceModifierRules.reachable_temperature_modifiers(province_modifier_rules: ProvinceModifierRules) -> Vec<Option<view str>> from { province_modifier_rules } { sys.missing() }
-pub fn ProvinceModifierRules.reachable_ground_snow_modifiers(province_modifier_rules: ProvinceModifierRules) -> Vec<Option<view str>> from { province_modifier_rules } { sys.missing() }
-pub fn ProvinceModifierRules.temperature_modifier(province_modifier_rules: ProvinceModifierRules, temperature: i64) -> Option<view str> from { province_modifier_rules } { sys.missing() }
-pub fn ProvinceModifierRules.ground_snow_modifier(province_modifier_rules: ProvinceModifierRules, snow: i64, permanent_snow: i64) -> Option<view str> from { province_modifier_rules } { sys.missing() }
+priv const PATH: str = "common/weather.txt"
+pub const EFFECT_KINDS: [str; 5] = ["rain_light", "rain_heavy", "snow", "blizzard", "sandstorm"]
+pub const TEMPERATURE_MODIFIERS: [str; 4] = ["weather_extreme_cold", "weather_very_cold", "weather_very_hot", "weather_extreme_hot"]
+pub const MUD_MODIFIER: str = "weather_mud"
+pub const GROUND_SNOW_MODIFIERS: [str; 2] = ["weather_ground_snow_medium", "weather_ground_snow_high"]
+
+priv fn holds(range: [i64; 2], value: i64) -> bool { range[0] <= value && value < range[1] }
+/// The modifier of a province at this temperature.
+pub fn ProvinceModifierRules.temperature_modifier(province_modifier_rules: ProvinceModifierRules, temperature: i64) -> Option<str> {
+    for at in 0u64..4 { if holds(province_modifier_rules.temperature[at], temperature) { return .Some(TEMPERATURE_MODIFIERS[at]) } }
+    .None
+}
+/// The modifier of a province with so much snow on the ground.
+pub fn ProvinceModifierRules.ground_snow_modifier(province_modifier_rules: ProvinceModifierRules, snow: i64, permanent_snow: i64) -> Option<str> {
+    let all = std.num.min(snow.wrapping_add(permanent_snow), province_modifier_rules.snow_gain_max)
+    if holds(province_modifier_rules.ground_snow[1], all) { .Some(GROUND_SNOW_MODIFIERS[1]) } else if holds(province_modifier_rules.ground_snow[0], all) { .Some(GROUND_SNOW_MODIFIERS[0]) } else { .None }
+}
+/// Every answer that `temperature_modifier` can give, in the order of the ranges.
+pub fn ProvinceModifierRules.reachable_temperature_modifiers(province_modifier_rules: ProvinceModifierRules) -> Vec<Option<str>> {
+    let points: Vec<i64> = [std.i64.MIN]
+    for range in province_modifier_rules.temperature {
+        points.push(range[0])
+        points.push(range[1])
+    }
+    let reached: Vec<Option<str>> = []
+    for point in points {
+        let modifier = province_modifier_rules.temperature_modifier(point)
+        if !reached.contains(modifier) { reached.push(modifier) }
+    }
+    reached
+}
+/// Every answer that `ground_snow_modifier` can give.
+pub fn ProvinceModifierRules.reachable_ground_snow_modifiers(province_modifier_rules: ProvinceModifierRules) -> Vec<Option<str>> {
+    let most = province_modifier_rules.snow_gain_max
+    let points: Vec<i64> = [std.i64.MIN, most]
+    for range in province_modifier_rules.ground_snow {
+        points.push(range[0])
+        points.push(range[1])
+    }
+    let reached: Vec<Option<str>> = []
+    for point in points {
+        if point > most { continue }
+        let modifier = province_modifier_rules.ground_snow_modifier(point, 0)
+        if !reached.contains(modifier) { reached.push(modifier) }
+    }
+    reached
+}
+
+@derive(Copy)
+priv enum Node { File, TerrainKinds, TerrainList, Terrain, Settings, Temperature, Mud, Snow, Chance, Duration, Performance, Arctic, Effects, List, Pair }
+priv fn shape(node: Node, field: content.script.native.Field, mut refused: Option<str>) -> content.script.native.Shape<Node> {
+    match (node, field.word()) {
+        (.File, "weather_effects") => .Object(.Effects)
+        (.File, "terrain_modifiers") => .Object(.TerrainKinds)
+        (.File, "settings") => .Object(.Settings)
+        (.TerrainKinds, _) => .Object(.TerrainList)
+        (.TerrainList, "terrain") => .Object(.Terrain)
+        (.Terrain, _) => .One
+        (.Settings, "temperature") => .Object(.Temperature)
+        (.Settings, "mud") => .Object(.Mud)
+        (.Settings, "snowing") => .Object(.Snow)
+        (.Settings, "chance_increase") => .Object(.Chance)
+        (.Settings, "duration") => .Object(.Duration)
+        (.Settings, "performance") => .Object(.Performance)
+        (.Settings, "arctic_water") => .Object(.Arctic)
+        (.Settings, "visual_mud_effects") => .List
+        (.Temperature, "temperature_variation" | "max_temperature_change" | "temperature_neighbor_smoothing" | "temperature_change_neighbor_smoothing") => .One
+        (.Mud, "water_gain_on_rain_light" | "water_gain_on_rain_heavy" | "water_gain_max" | "water_gain_min" | "water_gain_to_cm" | "min_temperature") => .One
+        (.Snow, "snow_gain_on_snowing" | "snow_gain_on_blizzard" | "snow_gain_max" | "snow_gain_to_cm" | "snow_visual_min") => .One
+        (.Performance, "provinces_per_update" | "regions_per_update" | "init_run_passes" | "texture_refresh_freq") => .One
+        (.Temperature, "weather_extreme_cold" | "weather_very_cold" | "weather_very_hot" | "weather_extreme_hot") => .RawList
+        (.Mud, "water_dryout_temperature" | "water_dryout_multiplier") => .RawList
+        (.Snow, "snow_melt_temperature" | "snow_melt_multiplier" | "temperature" | "weather_ground_snow_medium" | "weather_ground_snow_high") => .RawList
+        (.Chance, "mud") => .RawList
+        (.Duration, "no_phenomenon" | "rain_light" | "rain_heavy" | "snow" | "blizzard" | "sandstorm") => .RawList
+        (.Arctic, "arctic_water_temperature" | "arctic_water_end_temperature") => .RawList
+        (.Effects, "rain_light" | "rain_heavy" | "snow" | "blizzard" | "sandstorm") => .Object(.List)
+        (.List, "weather_effect") => .Object(.Pair)
+        (.Pair, "entity" | "fading_entity" | "small") => .One
+        (.Effects, _) => .Skip
+        (.List, _) => .Skip
+        (.Pair, _) => .Skip
+        _ => {
+            if refused is .None { refused = .Some("weather loader field ${std.text.from_utf8_lossy(field.key.text)} at line ${field.key.line}") }
+            .Skip
+        }
+    }
+}
+
+/// The file's entries. What the game does not expect there ends its reading, and so it ends ours.
+pub fn parse(words: content.script.Vocabulary, bytes: [u8]) -> Vec<content.parser.Item> fails { content.Failure } {
+    let refused: Option<str> = .None
+    let read = content.script.native.read(words, bytes, .KeepMark, .File(Node.File), .None, { node, field => shape(node, field, mut refused) })
+    if refused is .Some(why) { fail content.Failure.content("unsupported $why") }
+    for settings in read.items {
+        if !settings.keyword_is("settings") { continue }
+        for group in content.fields.block(settings.value, "weather settings")? {
+            if group.keyword_is("visual_mud_effects") { continue }
+            for field in content.fields.block(group.value, "weather settings group")? {
+                if field.value.items() is .Some(values) && values.len() != 2 { fail content.Failure.content("weather range ${field.key_str() ?? ""} has ${values.len()} values; native loader aborts") }
+            }
+        }
+    }
+    if read.unsettled is .Some(cause) { fail content.Failure.content("unsupported weather loader: ${cause.text()}") }
+    read.items
+}
+priv fn read_weather(layers: content.layers.Layers) -> Vec<content.parser.Item> needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read(PATH)?
+    parse(layers.words(), bytes) catch { content.Failure { why, .. } => fail content.Failure.content("$PATH: $why") }
+}
+
+/// The two numbers of each named range in a group of the settings; the last that says so counts.
+priv fn read_ranges(items: [content.parser.Item], group: str, keys: [str]) -> Vec<[i64; 2]> fails { content.Failure } {
+    let ranges: Vec<[i64; 2]> = Vec.filled(keys.len(), [0i64, 0i64])
+    for settings in items {
+        if !settings.keyword_is("settings") { continue }
+        for own in content.fields.block(settings.value, "weather settings")? {
+            if !own.keyword_is(group) { continue }
+            for field in content.fields.block(own.value, "weather settings group")? {
+                for slot in 0..keys.len() {
+                    if !field.keyword_is(keys[slot]) { continue }
+                    let values = content.fields.block(field.value, "weather range")?
+                    if values.len() != 2 { fail content.Failure.content("weather $group range ${keys[slot]} needs two values") }
+                    ranges[slot] = [fixed(values[0]), fixed(values[1])]
+                    break
+                }
+            }
+        }
+    }
+    ranges
+}
+priv fn fixed(item: content.parser.Item) -> i64 { if item.value.scalar() is .Some(text) { content.parser.script_fixed5(text) ?? 0 } else { 0 } }
+
+priv fn rules(items: [content.parser.Item]) -> ProvinceModifierRules fails { content.Failure } {
+    let most: i64 = 0
+    for settings in items {
+        if !settings.keyword_is("settings") { continue }
+        for snowing in content.fields.block(settings.value, "weather settings")? {
+            if !snowing.keyword_is("snowing") { continue }
+            for field in content.fields.block(snowing.value, "weather settings group")? { if field.keyword_is("snow_gain_max") && field.value.scalar() is .Some(text) { most = content.parser.decimal_fixed5(text) } }
+        }
+    }
+    let heat = read_ranges(items, "temperature", TEMPERATURE_MODIFIERS)?
+    let snow = read_ranges(items, "snowing", GROUND_SNOW_MODIFIERS)?
+    ProvinceModifierRules { temperature: [heat[0], heat[1], heat[2], heat[3]], ground_snow: [snow[0], snow[1]], snow_gain_max: most }
+}
+pub fn province_modifier_rules(layers: content.layers.Layers) -> ProvinceModifierRules needs { content.Reading } fails { content.Failure } { rules(read_weather(layers)?)? }
+
+/// The temperature ranges with the modifiers the game has for them. `identifiers` looks the four names up.
+pub fn temperature_ranges(layers: content.layers.Layers, identifiers: (content.layers.Layers, [str]) -> content.script.modifiers.Identifiers fails E) -> TemperatureRanges needs { content.Reading } fails { content.Failure, E } {
+    let items = read_weather(layers)?
+    let ranges = read_ranges(items, "temperature", TEMPERATURE_MODIFIERS) catch { content.Failure { why, .. } => fail content.Failure.content("$PATH: $why") }
+    let found = identifiers(layers, TEMPERATURE_MODIFIERS)?
+    let out: Vec<TemperatureRange> = []
+    for slot in 0u64..4 {
+        let modifier: Option<str> = .None
+        if slot < found.identifiers.len() {
+            match found.identifiers[slot] {
+                .Ok(own) => modifier = own.clone()
+                .Err(refusal) => fail content.Failure.content("${refusal.file}: temperature modifier ${refusal.modifier}: ${refusal.reason}")
+            }
+        }
+        out.push(TemperatureRange { lower: ranges[slot][0], upper: ranges[slot][1], modifier })
+    }
+    TemperatureRanges { ranges: [out[0].clone(), out[1].clone(), out[2].clone(), out[3].clone()], notes: found.notes.clone() }
+}
+
+/// The names of an effect's entity and of the one it fades out with.
+priv struct NamedPair { entity: Option<str>, fading: Option<str> }
+/// By the kind's place in `EFFECT_KINDS` and whether the effect is for small areas.
+priv fn effect_names(items: [content.parser.Item]) -> std.BTreeMap<(u64, bool), Vec<NamedPair>> fails { content.Failure } {
+    let out: std.BTreeMap<(u64, bool), Vec<NamedPair>> = std.BTreeMap.new()
+    for effects in items {
+        if !effects.keyword_is("weather_effects") { continue }
+        // Another block replaces what came before.
+        out.clear()
+        for list in content.fields.block(effects.value, "weather_effects")? {
+            for kind in 0u64..5 {
+                if !list.keyword_is(EFFECT_KINDS[kind]) { continue }
+                for value in content.fields.block(list.value, "weather effect list")? {
+                    if !value.keyword_is("weather_effect") { continue }
+                    let pair = NamedPair { entity: .None, fading: .None }
+                    let small = false
+                    for field in content.fields.block(value.value, "weather_effect")? {
+                        if field.keyword_is("small") {
+                            if field.value.scalar() is .Some(text) { small = content.parser.read_bool(text) ?? small }
+                            continue
+                        }
+                        let fading = field.keyword_is("fading_entity")
+                        if !fading && !field.keyword_is("entity") { continue }
+                        let name = field.value.read_str() catch { refused => fail content.Failure.content("weather entity: ${refused.why()}") }
+                        let said: Option<str> = if name.is_empty() { .None } else { .Some(name) }
+                        if fading { pair.fading = said } else { pair.entity = said }
+                    }
+                    if pair.entity is .None && pair.fading is .None { continue }
+                    let own = out.remove((kind, small)) ?? []
+                    own.push(pair)
+                    out.insert((kind, small), own)
+                }
+            }
+        }
+    }
+    out
+}
+
+/// What each kind of weather shows. An effect that cannot be shown as the game shows it says why.
+pub fn effects(layers: content.layers.Layers, roster: content.map.mesh.descriptors.Roster, catalog: content.map.particles.Catalog) -> std.BTreeMap<(u64, bool), Vec<EffectPair>> needs { content.Reading } fails { content.Failure } {
+    let names = effect_names(read_weather(layers)?) catch { content.Failure { why, .. } => fail content.Failure.content("$PATH: $why") }
+    let out: std.BTreeMap<(u64, bool), Vec<EffectPair>> = std.BTreeMap.new()
+    names.for_each { key, pairs =>
+        let shown: Vec<EffectPair> = []
+        for at in 0..pairs.len() {
+            let name = "$PATH ${EFFECT_KINDS[key.0]}${if key.1 { " small" } else { "" }} weather_effect ${at + 1} (entity ${pairs[at].entity ?? "none"}, fading_entity ${pairs[at].fading ?? "none"})"
+            let made = try pair_of(roster, catalog, pairs[at], name)
+            shown.push(match made { .Ok(pair) => pair.clone(), .Err(failure) => EffectPair { name, entity: [], fading_entity: [], parents: [.None, .None], withheld: .Some(failure.why.clone()) } })
+        }
+        out.insert(key, shown)
+    }
+    out
+}
+priv fn pair_of(roster: content.map.mesh.descriptors.Roster, catalog: content.map.particles.Catalog, pair: NamedPair, name: str) -> EffectPair fails { content.Failure } {
+    let (entity, first) = resolve(roster, catalog, pair.entity)?
+    let (fading_entity, second) = resolve(roster, catalog, pair.fading)?
+    EffectPair { name: name.clone(), entity, fading_entity, parents: [first, second], withheld: .None }
+}
+priv fn resolve(roster: content.map.mesh.descriptors.Roster, catalog: content.map.particles.Catalog, name: Option<str>) -> (Vec<EffectParticle>, Option<EffectParent>) fails { content.Failure } {
+    let .Some(own) = name else { return ([], .None) }
+    if roster.unreadable_names.get_view(own) is .Some(path) { fail content.Failure.content("weather entity $own: unreadable descriptor $path") }
+    let (particles, parent) = entity_particles(own, roster.lookup(), catalog)?
+    (particles, .Some(parent))
+}
+priv fn refuse(name: str, why: str) -> content.Failure { content.Failure.content("weather entity $name: $why") }
+priv fn entity_particles(name: str, entities: content.map.mesh.descriptors.DescriptorView, catalog: content.map.particles.Catalog) -> (Vec<EffectParticle>, EffectParent) fails { content.Failure } {
+    // Every entity it is cloned from must be there.
+    let link = name.clone()
+    for _ in 0..=entities.entity_count() {
+        let .Some(entity) = entities.entity(link) else { fail refuse(name, "missing entity $link") }
+        let .Some(parent) = entity.clone else { break }
+        link = parent.to_owned()
+    }
+    let .Some(entity) = entities.inherit(name) else { fail refuse(name, "missing") }
+    if entity.mesh is .Some(_) || !entity.attachments.is_empty() { fail refuse(name, "has a mesh or attachments") }
+    let scale = entity.scale ?? 1.0
+    if !scale.is_finite() || scale <= 0.0 { fail refuse(name, "has an unsupported scale") }
+    let radius = (entity.cull_radius ?? 1.0) * (scale * scale).sqrt()
+    if !radius.is_finite() { fail refuse(name, "has a non-finite transformed cull radius") }
+    let wanted: str = if entity.default_state is .Some(own) { own.to_owned() } else { content.map.mesh.descriptors.DEFAULT_STATE }
+    let .Some(variants) = entity.states.get_view(wanted) else { fail refuse(name, "needs exactly one default state") }
+    if variants.len() != 1 { fail refuse(name, "needs exactly one default state") }
+    let state: view content.map.mesh.descriptors.EntityState = variants[0]
+    if state.next_state is .Some(_) || !state.animation.is_empty() { fail refuse(name, "has a state transition or animation") }
+    let out: Vec<EffectParticle> = []
+    let sounds: Vec<WeatherSound> = []
+    for event in state.events {
+        if event.sound is .Some(effect) { sounds.push(WeatherSound { effect: effect.clone(), time: event.time }) }
+        let .Some(object) = event.particle else { continue }
+        if !event.keep_particle { fail refuse(name, "particle event $object does not keep its particle") }
+        if !event.node.is_empty() { fail refuse(name, "particle event $object attaches to node ${event.node}") }
+        let once = !state.looping || event.trigger_once
+        let plain_clock = state.speed == 1.0 && state.start == 0.0 && state.random_start <= 0.0
+        if event.time != 0.0 && !(event.time > 0.0 && event.time.is_finite() && once && plain_clock) {
+            let time = ""
+            game.text.push_display_f32(mut time, event.time)
+            fail refuse(name, "particle event $object at time $time in a state that loops it or scales or offsets its clock")
+        }
+        let particle = catalog.resolve(object)?
+        particle.scale = particle.scale * scale
+        out.push(EffectParticle { particle, delay: event.time })
+    }
+    (out, EffectParent { name: name.clone(), radius, sounds })
+}

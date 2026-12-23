@@ -29,6 +29,7 @@ fn answer(args: Vec<str>, mut out: std.bytes.Bytes) needs { content.Reading, sys
         "models" => models(layers, mut out)?
         "provinces" => provinces(layers, mut out)?
         "sounds" => sounds(layers, mut out)?
+        "texts" => texts(layers, mut out)?
         _ => fail content.Failure.invalid("no comparison called ${args[0]}")
     }
 }
