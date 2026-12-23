@@ -383,8 +383,10 @@ fn a_new_format_recording_opens_on_one_reader_shows_what_it_holds_and_releases_i
     let far = 0;
     let scrubbed = |name: &str| vec![app(json!({ "Playback": { "Seek": far } })), frames(1), json!("settle"), frames(1), json!("settle"), frames(1), json!({ "snapshot": run.path(name) })];
     let on_the_map = |name: &str| vec![app(json!({ "Go": "Map" })), frames(2), json!("settle"), frames(1), json!({ "snapshot": run.path(name) }), app(json!({ "Go": "Analytics" })), frames(1)];
+    let mut opened_once = opened(&native);
+    opened_once.insert(3, json!({ "until-snapshot": { "at": "/map/destroyed", "is": 1, "seconds": 60.0 } }));
     let steps = script([
-        opened(&native),
+        opened_once,
         vec![json!({ "snapshot": run.path("native.json") })],
         scrubbed("native-far.json"),
         on_the_map("native-map.json"),
