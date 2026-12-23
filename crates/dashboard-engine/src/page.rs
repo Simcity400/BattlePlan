@@ -511,6 +511,7 @@ impl Page {
 
     pub fn set_presentation(&mut self, widget: usize, presentation: crate::hosted::Presentation) {
         self.widgets[widget].set_presentation(presentation);
+        self.widgets[widget].say_changes(self.times[widget]);
     }
 
     pub fn activate(&mut self, widget: usize, cx: &Ctx<'_>, key: scene_marks::Key) -> Vec<Intent> {
