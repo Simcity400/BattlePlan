@@ -53,6 +53,7 @@ COMMENT_NODES = {
     "wgsl": "(line_comment) @comment (block_comment) @comment",
     "javascript": "(comment) @comment (html_comment) @comment",
 }
+PREPROCESSOR = re.compile(rb"#[ \t]*(?:include|define|undef|if|ifdef|ifndef|elif|else|endif|error)\b")
 HASH_COMMENT = re.compile(rb"^[ \t]*(#[^\r\n]*)", re.MULTILINE)
 NSIS_TOKEN = re.compile(rb'''"(?:\$\\.|[^"\r\n])*"|'(?:\$\\.|[^'\r\n])*'|`(?:\$\\.|[^`\r\n])*`|(/\*[\s\S]*?\*/|[;#][^\r\n]*)''')
 SHELLS = {b"bash": "bash", b"sh": "bash", b"pwsh": "powershell", b"powershell": "powershell", b"python": "python"}
@@ -199,6 +200,8 @@ def exempt(name, start, comment, source=b""):
     if start == 0 and name.endswith(".ps1") and re.match(rb"<#[ \t]*\n[ \t]*\.SYNOPSIS[ \t]*\n", comment, re.I):
         return True
     if (name.endswith("/Cargo.toml") or name == "Cargo.toml") and comment in CARGO_GENERATED:
+        return True
+    if name.endswith(".S") and PREPROCESSOR.match(comment):
         return True
     if re.fullmatch(rb"// quarantine: #[1-9][0-9]* \S.*", comment):
         if name.endswith(".rs"):
