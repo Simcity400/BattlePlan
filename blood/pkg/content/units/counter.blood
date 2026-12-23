@@ -1,0 +1,75 @@
+/// The way a counter on the map shows for a move, by the class of the unit.
+namespace content.units.unit_path
+
+/// The number is the handle of the gun or of the task force.
+@derive(Copy, Eq)
+pub enum CounterClass { Army, Railway(u64), TaskForce(u64) }
+
+@derive(Copy, Eq)
+pub struct CounterRequest { pub class: CounterClass, pub strategic: bool, pub local_option: bool }
+
+/// Empty when there is no way.
+pub fn MoveGraph.counter_route<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, from: u32, to: u32, request: CounterRequest) -> Vec<u32> fails { content.Refused } {
+    if from != army.location { fail content.Refused { why: "counter path source differs from its unit location" } }
+    let route = graph.counter_attempt(world, army, from, to, request, false)?
+    if route.len() > 0 { return route }
+    let sailed = graph.counter_attempt(world, army, from, to, request, true)?
+    if request.local_option && !request.strategic && sailed.len() > 0 && graph.is_sea(sailed[0])? && (!world.has_naval_base(from)? || !world.has_naval_base(to)?) { return [] }
+    sailed
+}
+priv fn MoveGraph.counter_attempt<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, from: u32, to: u32, request: CounterRequest, forced_transfer: bool) -> Vec<u32> fails { content.Refused } {
+    let checks_nodes = request.strategic || request.local_option
+    if graph.counter_search(world, army, from, to, request.class, checks_nodes, forced_transfer)? is .Some(route) { return route.clone() }
+    if !checks_nodes || request.strategic { return [] }
+    graph.counter_search(world, army, from, to, request.class, false, forced_transfer)? ?? []
+}
+priv fn MoveGraph.counter_search<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, from: u32, to: u32, class: CounterClass, checks_nodes: bool, forced_transfer: bool) -> Option<Vec<u32>> fails { content.Refused } {
+    if !graph.counter_precheck(world, army, from, to, class, checks_nodes, forced_transfer)? { return .None }
+    graph.native_route(world, army, from, to, .None, { from, to => graph.counter_edge(world, army, from, to, class, forced_transfer)? && (!checks_nodes || graph.counter_node_admissible(world, army, to, class)?) })?
+}
+priv fn MoveGraph.counter_precheck<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, from: u32, to: u32, class: CounterClass, checks_nodes: bool, forced_transfer: bool) -> bool fails { content.Refused } {
+    if from == 0 || to == 0 { return false }
+    if !army.exiled && !graph.counter_access(world, army, to, class, forced_transfer)? { return false }
+    if (class is .TaskForce(_) || !forced_transfer && !army.naval_transfer) && graph.is_land(from)? && graph.is_land(to)? && graph.land_mass(from)? != graph.land_mass(to)? { return false }
+    !checks_nodes || graph.counter_node_admissible(world, army, to, class)?
+}
+priv fn MoveGraph.counter_edge<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, from: u32, to: u32, class: CounterClass, forced_transfer: bool) -> bool fails { content.Refused } {
+    let crossing = graph.crossing(from, to)
+    if from == to || crossing is .Some(between) && between.impassable { return false }
+    let from_land = graph.is_land(from)?
+    let to_land = graph.is_land(to)?
+    if from_land && to_land && crosses_other_war(world, army.owner, from, to)? { return false }
+    if crossing is .Some(between) && between.rule is .Some(rule) { if !counter_rule_admits(world, graph.rule(rule)?, army.owner, class)? { return false } }
+    if class is .TaskForce(_) || forced_transfer || army.naval_transfer {
+        if from_land && to_land { return false }
+        if from_land && world.port_sea(from)? != to { return false }
+        if to_land && world.port_sea(to)? != from { return false }
+    } else {
+        if !to_land || class is .Railway(_) && !world.counter_rail_connected(from, to)? { return false }
+    }
+    if army.exiled { return !from_land || to_land }
+    if crossing is .Some(between) { if !strait_open(world, between, army.owner)? { return false } }
+    if !graph.move_access_output(world, army.owner, to, class is .TaskForce(_))? { return false }
+    graph.counter_access(world, army, to, class, forced_transfer)?
+}
+priv fn MoveGraph.counter_access<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, to: u32, class: CounterClass, forced_transfer: bool) -> bool fails { content.Refused } {
+    match class {
+        .Army => graph.province_access_for_move(world, army, to, forced_transfer)?
+        .Railway(handle) => graph.province_access_for_move_with_group(world, army, to, forced_transfer, { => world.counter_railway_orders_group(handle)? })?
+        .TaskForce(handle) => world.counter_task_force_access(handle, to)?
+    }
+}
+priv fn MoveGraph.counter_node_admissible<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, to: u32, class: CounterClass) -> bool fails { content.Refused } {
+    match class {
+        .Army => graph.node_admissible(world, army, to)?
+        .Railway(_) => !world.at_war(army.owner, world.controller(to)?)? && !world.land_combat(to)?
+        .TaskForce(handle) => world.counter_task_force_hostile_allows(handle, to)?
+    }
+}
+priv fn counter_rule_admits<W: MoveWorld>(world: W, rule: content.map.adjacency_rules.AdjacencyRule, owner: u32, class: CounterClass) -> bool fails { content.Refused } {
+    let permission = match class {
+        .TaskForce(handle) => if world.counter_task_force_submarine(handle)? { content.map.adjacency_rules.SUBMARINE } else { content.map.adjacency_rules.NAVY }
+        _ => content.map.adjacency_rules.ARMY
+    }
+    rule.permits(verdict(world, rule, owner)?, permission)
+}

@@ -1,19 +1,544 @@
+/// Where an army may go: the rules by which the game admits a step from one province to the next, over the
+/// provinces of the map (`MoveGraph`) and the hour's facts (`MoveWorld`). A fact that is not recorded refuses
+/// only the answers that depend on it.
 namespace content.units.unit_path
 
-@derive(Copy, Eq)
-pub enum StraitFleet {
-    Visible
-    Unseen
-    None
+@derive(Eq, Default)
+pub struct ArmyCombat {
+    pub province: u32
+    pub land: bool
+    pub attacking: bool
+    pub defending: bool
+    pub attacker_locations: Vec<u32>
+    pub minimum_duration: bool
 }
+
+/// Countries are their slots; 0 is none.
+@derive(Eq, Default)
+pub struct Army {
+    pub location: u32
+    pub owner: u32
+    pub navy_country: u32
+    pub orders_group: u64
+    pub retreating: bool
+    pub naval_transfer: bool
+    pub exiled: bool
+    pub exfiltrates: bool
+    pub strength: i64
+    pub organisation: i64
+    pub route_first: Option<u32>
+    pub combats: Vec<ArmyCombat>
+    pub no_retreat_defending: bool
+    pub no_retreat_attacking: bool
+}
+
+/// What a search depends on: armies with equal keys reach the same provinces.
+@derive(Copy, Eq, Ord, Hash)
+pub struct ReachKey {
+    pub location: u32
+    pub owner: u32
+    pub navy_country: u32
+    pub orders_group: u64
+    pub naval_transfer: bool
+    pub exiled: bool
+    pub exfiltrates: bool
+}
+pub fn Army.reach_key(army: Army) -> ReachKey {
+    ReachKey {
+        location: army.location
+        owner: army.owner
+        navy_country: army.navy_country
+        orders_group: army.orders_group
+        naval_transfer: army.naval_transfer
+        exiled: army.exiled
+        exfiltrates: army.exfiltrates
+    }
+}
+
+@derive(Copy, Eq)
+pub struct Occupant { pub owner: u32, pub retreating: bool, pub strength: i64 }
+
+@derive(Copy, Eq)
+pub enum StraitFleet { Visible, Unseen, None }
+
+/// The hour's facts.
+pub trait MoveWorld {
+    fn path_friendly(world: Self, owner: u32, target: u32) -> bool fails { content.Refused }
+    fn at_war(world: Self, a: u32, b: u32) -> bool fails { content.Refused }
+    fn military_access(world: Self, a: u32, b: u32) -> bool fails { content.Refused }
+    fn docking_rights(world: Self, a: u32, b: u32) -> bool fails { content.Refused } { fail content.Refused { why: "counter docking rights $a->$b are unavailable" } }
+    fn subject_tie(world: Self, a: u32, b: u32) -> bool fails { content.Refused }
+    fn faction(world: Self, country: u32) -> Option<u64> fails { content.Refused }
+    fn overlord(world: Self, country: u32) -> u32 fails { content.Refused }
+    fn can_occupy_non_war(world: Self, country: u32) -> bool fails { content.Refused }
+    fn enemies(world: Self, country: u32) -> Vec<u32> fails { content.Refused }
+    fn controller(world: Self, province: u32) -> u32 fails { content.Refused }
+    fn controller_raw_positive(world: Self, province: u32) -> bool fails { content.Refused }
+    fn state_owner(world: Self, province: u32) -> u32 fails { content.Refused }
+    fn state_owner_raw_positive(world: Self, province: u32) -> bool fails { content.Refused }
+    fn demilitarized(world: Self, province: u32) -> bool fails { content.Refused }
+    fn impassable(world: Self, province: u32) -> bool fails { content.Refused }
+    fn owner_area_missing(world: Self, province: u32) -> bool fails { content.Refused }
+    fn border_conflict(world: Self, province: u32) -> bool fails { content.Refused }
+    fn border_conflict_admits(world: Self, province: u32, orders_group: u64) -> bool fails { content.Refused }
+    fn has_naval_base(world: Self, province: u32) -> bool fails { content.Refused }
+    fn naval_base_active(world: Self, province: u32) -> bool fails { content.Refused }
+    fn counter_rail_connected(world: Self, from: u32, to: u32) -> bool fails { content.Refused } { fail content.Refused { why: "counter railway connection $from->$to is unavailable" } }
+    fn counter_railway_orders_group(world: Self, handle: u64) -> u64 fails { content.Refused } { fail content.Refused { why: "counter railway gun $handle orders group is unavailable" } }
+    fn counter_task_force_access(world: Self, handle: u64, to: u32) -> bool fails { content.Refused } { fail content.Refused { why: "counter task force $handle access to $to is unavailable" } }
+    fn counter_task_force_submarine(world: Self, handle: u64) -> bool fails { content.Refused } { fail content.Refused { why: "counter task force $handle submarine predicate is unavailable" } }
+    fn counter_task_force_hostile_allows(world: Self, handle: u64, to: u32) -> bool fails { content.Refused } { fail content.Refused { why: "counter task force $handle hostile strength at $to is unavailable" } }
+    fn port_sea(world: Self, province: u32) -> u32 fails { content.Refused }
+    fn armies(world: Self, province: u32) -> Vec<Occupant> fails { content.Refused }
+    fn land_combat(world: Self, province: u32) -> bool fails { content.Refused }
+    fn strait_fleet(world: Self, through: u32, owner: u32) -> StraitFleet fails { content.Refused }
+    fn strategic_region(world: Self, province: u32) -> Option<u32>
+    fn region_access(world: Self, country: u32, area: u32) -> u8 fails { content.Refused }
+    fn evaluate(world: Self, triggers: [content.parser.Item], country: u32) -> bool fails { content.Refused }
+    fn has_children(world: Self, triggers: [content.parser.Item]) -> bool fails { content.Refused }
+}
+
+priv fn refused<T>(move why: str) -> T fails { content.Refused } { fail content.Refused { why } }
+
+/// Both, where a plain no counts even beside something unknown.
+priv fn both(move first: Result<bool, content.Refused>, second: () -> Result<bool, content.Refused>) -> Result<bool, content.Refused> {
+    match move first {
+        .Ok(said) => if said { second() } else { .Ok(false) }
+        .Err(unknown) => if second() is .Ok(said) && !said { .Ok(false) } else { .Err(unknown) }
+    }
+}
+/// Either, where a plain yes counts even beside something unknown.
+priv fn either(move first: Result<bool, content.Refused>, second: () -> Result<bool, content.Refused>) -> Result<bool, content.Refused> {
+    match move first {
+        .Ok(said) => if said { .Ok(true) } else { second() }
+        .Err(unknown) => if second() is .Ok(said) && said { .Ok(true) } else { .Err(unknown) }
+    }
+}
+priv fn is_no(answer: Result<bool, content.Refused>) -> bool { if answer is .Ok(said) { !said } else { false } }
+
+/// Whether `country` lets `other` see and pass: itself, a friend, a subject; never an enemy.
+pub fn discloses<W: MoveWorld>(world: W, country: u32, other: u32, access: bool) -> bool fails { content.Refused } {
+    if country == other { return true }
+    if world.at_war(country, other)? { return false }
+    if access && world.military_access(country, other)? { return true }
+    if world.faction(country)? is .Some(faction) && world.faction(other)? is .Some(theirs) && theirs == faction { return true }
+    world.subject_tie(country, other)?
+}
+
+/// The place of something that is not there.
+pub const NONE: u32 = 0xffff_ffff
+
+@derive(Copy, Eq)
+pub enum Cost { Zero, Moving, Unknown }
 
 @derive(Eq)
-pub struct SelectedNeighbour {
-    pub through: Result<Option<u32>, str>
+pub enum Strait { None, Through(u32), Invalid(str) }
+
+/// What lies between two provinces that are not simply neighbours.
+pub struct Crossing {
+    pub impassable: bool
+    pub strait: Strait
+    /// The place of its rule in the graph's rules, or why it has none.
+    pub rule: Option<Result<u64, str>>
 }
 
-pub struct MoveGraph {}
+@derive(Copy)
+pub struct Edge { pub to: u32, pub cost: Cost, pub crossing: u32, pub distance: Option<i64> }
 
+@derive(Eq)
+pub struct SelectedNeighbour { pub through: Result<Option<u32>, str> }
+
+/// The provinces and the ways between them. Inside, a province is its place in `ids`.
+pub struct MoveGraph {
+    priv width: i32
+    priv centroids: Vec<Option<[i32; 2]>>
+    priv index: Vec<u32>
+    priv ids: Vec<u32>
+    priv kinds: Vec<Option<u8>>
+    priv land_masses: Vec<u16>
+    priv land_mass_refusal: Option<str>
+    /// Where a province's edges are; nothing for one without a neighbour table.
+    priv ranges: Vec<Option<(u32, u32)>>
+    priv edges: Vec<Edge>
+    priv crossings: Vec<Crossing>
+    priv pairs: Map<u64, u32>
+    priv rules: Vec<content.map.adjacency_rules.AdjacencyRule>
+    priv unavailable: std.BTreeMap<(u32, u32), str>
+}
+priv fn pair(from: u32, to: u32) -> u64 { from.to_u64() << 32 | to.to_u64() }
+
+pub fn MoveGraph.new(graph: content.map.province_graph.ProvinceGraph, geometry: content.map.province_geometry.ProvinceGeometry) -> MoveGraph {
+    let ids: Vec<u32> = geometry.centroids.keys_cloned()
+    graph.edges.for_each { from, neighbours =>
+        ids.push(from)
+        for edge in neighbours { ids.push(edge.0) }
+    }
+    ids.sort()
+    ids.dedup()
+    let index: Vec<u32> = Vec.filled(if ids.len() == 0 { 0 } else { ids[ids.len() - 1].to_u64() + 1 }, NONE)
+    for at in 0..ids.len() { index[ids[at].to_u64()] = at.to_u32() }
+    let kinds: Vec<Option<u8>> = []
+    let centroids: Vec<Option<[i32; 2]>> = []
+    for id in ids {
+        kinds.push(geometry.kind_flags(id))
+        centroids.push(geometry.centroids.get_cloned(id))
+    }
+    let pairs: Map<u64, u32> = Map.new()
+    let crossings: Vec<Crossing> = []
+    graph.crossings.for_each { ends, crossing =>
+        pairs.insert(pair(ends.0, ends.1), crossings.len().to_u32())
+        crossings.push(Crossing { impassable: crossing.kind == content.map.adjacencies.IMPASSABLE, strait: strait_of(crossing, geometry), rule: rule_of(crossing, graph.rules) })
+    }
+    let ranges: Vec<Option<(u32, u32)>> = Vec.filled(ids.len(), .None)
+    let edges: Vec<Edge> = []
+    graph.edges.for_each { from, neighbours =>
+        let start = edges.len().to_u32()
+        for edge in neighbours {
+            let (to, distance) = edge
+            let cost: Cost = if distance is .Some(far) { if far == 0 { .Zero } else { .Moving } } else { .Unknown }
+            edges.push(Edge { to: index[to.to_u64()], cost, crossing: pairs.get_cloned(pair(from, to)) ?? NONE, distance })
+        }
+        ranges[index[from.to_u64()].to_u64()] = .Some((start, edges.len().to_u32()))
+    }
+    let made = MoveGraph {
+        width: geometry.width
+        centroids
+        index
+        ids
+        kinds
+        land_masses: []
+        land_mass_refusal: .None
+        ranges
+        edges
+        crossings
+        pairs
+        rules: graph.rules.clone()
+        unavailable: graph.unavailable.clone()
+    }
+    let labels = try made.derive_land_masses()
+    match move labels {
+        .Ok(labels) => { made.land_masses = labels }
+        .Err(refusal) => { made.land_mass_refusal = .Some(refusal.why) }
+    }
+    made
+}
+priv fn strait_of(crossing: content.map.province_graph.Crossing, geometry: content.map.province_geometry.ProvinceGeometry) -> Strait {
+    if crossing.kind != content.map.adjacencies.SEA_CROSSING || crossing.through == 0 { return .None }
+    if crossing.through < 0 { return .Invalid("strait through province ${crossing.through} is not a province") }
+    let through = crossing.through.to_u32()
+    let .Some(kind) = geometry.kind_flags(through) else { return .Invalid("province $through is not defined") }
+    if kind & 3 == 0 { .Through(through) } else { .None }
+}
+priv fn rule_of(crossing: content.map.province_graph.Crossing, rules: [content.map.adjacency_rules.AdjacencyRule]) -> Option<Result<u64, str>> {
+    let .Some(name) = crossing.rule else { return .None }
+    for at in 0..rules.len() { if rules[at].name == name { return .Some(.Ok(at)) } }
+    .Some(.Err("adjacency rule $name is not loaded"))
+}
+
+/// Land that hangs together has one number, counted from 1.
+priv fn MoveGraph.derive_land_masses(graph: MoveGraph) -> Vec<u16> fails { content.Refused } {
+    let labels: Vec<u16> = Vec.filled(graph.ids.len(), 0)
+    let seen: Vec<bool> = Vec.filled(graph.ids.len(), false)
+    let label: u16 = 0
+    let pending: Vec<u64> = []
+    for at in 0..graph.ids.len() {
+        let id = graph.ids[at]
+        if id == 0 || seen[at] || !graph.is_land(id)? { continue }
+        label = label.wrapping_add(1)
+        pending.push(at)
+        seen[at] = true
+        while (try pending.pop()).ok() is .Some(current) {
+            labels[current] = label
+            let .Some(edges) = graph.neighbours(current) else { fail content.Refused { why: "land mass province ${graph.ids[current]} has no neighbours" } }
+            for edge in edges {
+                let next = edge.to.to_u64()
+                if seen[next] || !graph.is_land(graph.ids[next])? || edge.crossing != NONE && graph.crossings[edge.crossing.to_u64()].impassable { continue }
+                seen[next] = true
+                pending.push(next)
+            }
+        }
+    }
+    labels
+}
+pub fn MoveGraph.land_mass(graph: MoveGraph, province: u32) -> u16 fails { content.Refused } {
+    if graph.land_mass_refusal is .Some(why) { fail content.Refused { why: why.clone() } }
+    if graph.dense(province) is .Some(at) && at < graph.land_masses.len() { return graph.land_masses[at] }
+    refused("province $province has no land mass")?
+}
+
+pub fn MoveGraph.dense(graph: MoveGraph, province: u32) -> Option<u64> {
+    let place = province.to_u64()
+    if place < graph.index.len() && graph.index[place] != NONE { .Some(graph.index[place].to_u64()) } else { .None }
+}
+/// Bit 0 is land, bit 1 a lake; the sea has neither.
+pub fn MoveGraph.kind(graph: MoveGraph, province: u32) -> u8 fails { content.Refused } {
+    if graph.dense(province) is .Some(at) && graph.kinds[at] is .Some(kind) { return kind }
+    refused("province $province is not defined")?
+}
+pub fn MoveGraph.is_sea(graph: MoveGraph, province: u32) -> bool fails { content.Refused } { graph.kind(province)? & 3 == 0 }
+pub fn MoveGraph.is_land(graph: MoveGraph, province: u32) -> bool fails { content.Refused } { graph.kind(province)? & 1 != 0 }
+pub fn MoveGraph.neighbours(graph: MoveGraph, at: u64) -> Option<[Edge]> from { graph } {
+    if graph.ranges[at] is .Some((start, end)) { .Some(graph.edges[start.to_u64()..end.to_u64()]) } else { .None }
+}
+pub fn MoveGraph.crossing(graph: MoveGraph, from: u32, to: u32) -> Option<view Crossing> from { graph } {
+    if graph.pairs.get_cloned(pair(from, to)) is .Some(at) { .Some(graph.crossings[at.to_u64()]) } else { .None }
+}
+pub fn MoveGraph.rules(graph: MoveGraph) -> [content.map.adjacency_rules.AdjacencyRule] from { graph } { graph.rules }
+
+pub fn MoveGraph.selected_land(graph: MoveGraph, province: u32) -> bool fails { content.Refused } { graph.is_land(province)? }
+/// The neighbours of a province that has them.
+priv fn MoveGraph.domain(graph: MoveGraph, province: u32) -> [Edge] from { graph } fails { content.Refused } {
+    if graph.dense(province) is .Some(at) && graph.neighbours(at) is .Some(edges) { return edges }
+    fail content.Refused { why: "province $province has no neighbour domain" }
+}
+pub fn MoveGraph.selected_neighbour_index(graph: MoveGraph, from: u32, to: u32) -> Option<u64> fails { content.Refused } {
+    let edges = graph.domain(from)?
+    for at in 0..edges.len() { if graph.ids[edges[at].to.to_u64()] == to { return .Some(at) } }
+    .None
+}
+pub fn MoveGraph.selected_neighbour(graph: MoveGraph, from: u32, to: u32) -> Option<SelectedNeighbour> fails { content.Refused } {
+    let edges = graph.domain(from)?
+    let .Some(at) = graph.selected_neighbour_index(from, to)? else { return .None }
+    let crossing = edges[at].crossing
+    let through: Result<Option<u32>, str> = if crossing == NONE { .Ok(.None) } else {
+        match graph.crossings[crossing.to_u64()].strait {
+            .None => .Ok(.None)
+            .Through(id) => .Ok(.Some(id))
+            .Invalid(why) => .Err(why.clone())
+        }
+    }
+    .Some(SelectedNeighbour { through })
+}
+/// Why the distance of a step is not known.
+pub fn MoveGraph.unavailable_reason(graph: MoveGraph, a: u32, b: u32) -> str {
+    graph.unavailable.get_cloned((if a < b { a } else { b }, if a < b { b } else { a })) ?? "its terrain cost is unavailable"
+}
+
+@derive(Copy, Eq)
+priv enum Mark { Unseen, Possible, Reached }
+
+/// How far a search has come: what is reached for sure, what only if an unknown fact allows it.
+priv struct Reach {
+    key: ReachKey
+    state: Vec<Mark>
+    unknown: Option<str>
+    open: Option<str>
+}
+priv fn Reach.note(mut reach: Reach, why: str) { if reach.unknown is .None { reach.unknown = .Some(why.clone()) } }
+priv fn Reach.open(mut reach: Reach, province: u32) { if reach.open is .None { reach.open = .Some("province $province has no neighbour table") } }
+priv fn Reach.answer(reach: Reach, graph: MoveGraph, province: u32) -> bool fails { content.Refused } {
+    let mark: Mark = if graph.dense(province) is .Some(at) { reach.state[at] } else { .Unseen }
+    match mark {
+        .Reached => true
+        .Possible => fail content.Refused { why: reach.unknown.clone() ?? "a path fact is unknown" }
+        .Unseen => {
+            if reach.open is .Some(why) { fail content.Refused { why: why.clone() } }
+            false
+        }
+    }
+}
+
+/// Answers that do not depend on where a step begins.
+priv struct Memo { nodes: Vec<Option<Result<bool, content.Refused>>>, rules: Vec<Option<Result<bool, content.Refused>>> }
+
+/// A search that can stop and go on.
+pub struct Search {
+    priv reach: Reach
+    priv memo: Memo
+    priv queue: Vec<u64>
+    priv head: u64
+    priv edge: u64
+    priv possible: Vec<u64>
+    priv unproved: bool
+    priv expanding: Option<(u64, u64)>
+}
+
+/// Provinces that no army can walk between, whatever the unknown facts are.
+pub struct Reachable { priv component: Vec<u32>, priv open: Vec<bool> }
+priv fn Reachable.apart(reachable: Reachable, graph: MoveGraph, from: u32, to: u32) -> bool {
+    let .Some(start) = graph.dense(from) else { return false }
+    let component = reachable.component[start]
+    if reachable.open[component.to_u64()] { return false }
+    if graph.dense(to) is .Some(end) { reachable.component[end] != component } else { true }
+}
+priv fn root(mut parent: Vec<u32>, start: u32) -> u32 {
+    let at = start.to_u64()
+    while parent[at].to_u64() != at {
+        let above = parent[parent[at].to_u64()]
+        parent[at] = above
+        at = above.to_u64()
+    }
+    at.to_u32()
+}
+pub fn MoveGraph.reachable<W: MoveWorld>(graph: MoveGraph, world: W, exfiltrates: bool) -> Reachable {
+    let count = graph.ids.len()
+    let parent: Vec<u32> = []
+    for at in 0..count { parent.push(at.to_u32()) }
+    for from in 0..count {
+        let .Some(edges) = graph.neighbours(from) else { continue }
+        for edge in edges {
+            if edge.to == NONE || edge.to.to_u64() == from || edge.cost == .Zero || graph.blocked(edge) || graph.class_refused(world, exfiltrates, from, edge.to.to_u64()) { continue }
+            let a = root(mut parent, from.to_u32())
+            let b = root(mut parent, edge.to)
+            parent[a.to_u64()] = b
+        }
+    }
+    let component: Vec<u32> = []
+    for at in 0..count { component.push(root(mut parent, at.to_u32())) }
+    let open: Vec<bool> = Vec.filled(count, false)
+    for at in 0..count { if graph.ranges[at] is .None { open[component[at].to_u64()] = true } }
+    Reachable { component, open }
+}
+priv fn MoveGraph.blocked(graph: MoveGraph, edge: Edge) -> bool { edge.crossing.to_u64() < graph.crossings.len() && graph.crossings[edge.crossing.to_u64()].impassable }
+
+/// Whether the step is surely not one that armies of this kind can make between land and sea.
+priv fn MoveGraph.class_refused<W: MoveWorld>(graph: MoveGraph, world: W, exfiltrates: bool, from: u64, to: u64) -> bool {
+    let (here, there) = (graph.ids[from], graph.ids[to])
+    let from_land = graph.is_land(here) catch { content.Refused { .. } => return false }
+    let to_land = graph.is_land(there) catch { content.Refused { .. } => return false }
+    is_no(try class_admits(world, exfiltrates, here, there, from_land, to_land))
+}
+/// Between land and sea only through the port that belongs to both.
+priv fn class_admits<W: MoveWorld>(world: W, exfiltrates: bool, from: u32, to: u32, from_land: bool, to_land: bool) -> bool fails { content.Refused } {
+    if from_land == to_land { return true }
+    if to_land { return world.port_sea(to)? == from && world.naval_base_active(to)? }
+    world.port_sea(from)? == to && (exfiltrates || world.naval_base_active(from)?)
+}
+
+/// Whether the army can be sent to `source`. The search is kept by the caller and goes on where it stopped;
+/// `reachable` is made when it is first needed and holds for all armies that exfiltrate alike.
+pub fn MoveGraph.army_reaches_resumed<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, source: u32, avoid_enemy: bool, mut search: Search, mut reachable: Option<Reachable>) -> bool fails { content.Refused } {
+    if graph.gate(world, army, source, avoid_enemy)? is .Some(answer) { return answer }
+    if search.reach.key != army.reach_key() { fail content.Refused { why: "the reach was searched for another army" } }
+    if reachable is .None { reachable = .Some(graph.reachable(world, army.exfiltrates)) }
+    if reachable is .Some(known) { if known.apart(graph, army.location, source) { return false } }
+    graph.advance(world, army, mut search, graph.dense(source))
+    search.reach.answer(graph, source)?
+}
+priv fn MoveGraph.gate<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, source: u32, avoid_enemy: bool) -> Option<bool> fails { content.Refused } {
+    if !graph.check_move_admission(world, army, source, avoid_enemy)? { return .Some(false) }
+    if army.location == 0 { return .Some(false) }
+    if army.location == source { return .Some(true) }
+    if graph.is_sea(army.location)? { return .Some(false) }
+    if !graph.province_access_for_move(world, army, source, false)? || !graph.node_admissible(world, army, source)? { return .Some(false) }
+    .None
+}
+priv fn MoveGraph.check_move_admission<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, to: u32, avoid_enemy: bool) -> bool fails { content.Refused } {
+    if !graph.can_move_to_province(world, army, to)? { return false }
+    for combat in army.combats { if combat.land && combat.defending && combat.attacker_locations.contains(to) { return false } }
+    if army.naval_transfer { return false }
+    let controller = world.controller(to)?
+    if graph.is_sea(army.location)? && world.at_war(controller, army.owner)? { return false }
+    if can_advance(army) || !enemy_army_in(world, army, to)? { return !(avoid_enemy && world.at_war(army.owner, controller)?) }
+    false
+}
+priv fn MoveGraph.can_move_to_province<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, to: u32) -> bool fails { content.Refused } {
+    if to == army.location { return true }
+    if army.retreating { return false }
+    if army.combats.len() > 0 && !can_disengage(army) && !world.at_war(world.controller(to)?, army.owner)? { return false }
+    if !graph.can_enter_province(world, army, to)? { return false }
+    if graph.is_sea(army.location)? && graph.is_land(to)? { return graph.passable_adjacency(to, army.location) }
+    true
+}
+pub fn MoveGraph.passable_adjacency(graph: MoveGraph, of: u32, other: u32) -> bool {
+    let .Some(at) = graph.dense(of) else { return false }
+    let .Some(edges) = graph.neighbours(at) else { return false }
+    for edge in edges {
+        if edge.to != NONE && graph.ids[edge.to.to_u64()] == other {
+            return if graph.crossing(of, other) is .Some(crossing) { !crossing.impassable } else { true }
+        }
+    }
+    false
+}
+priv fn can_disengage(army: Army) -> bool {
+    let long_enough = false
+    for combat in army.combats {
+        if army.no_retreat_defending && combat.defending || army.no_retreat_attacking && combat.attacking { return false }
+        long_enough = long_enough || combat.minimum_duration
+    }
+    long_enough
+}
+priv fn can_advance(army: Army) -> bool { army.strength >= 10_000 && army.organisation >= 100_000 }
+priv fn enemy_army_in<W: MoveWorld>(world: W, army: Army, province: u32) -> bool fails { content.Refused } {
+    for occupant in world.armies(province)? { if !occupant.retreating && world.at_war(occupant.owner, army.owner)? { return true } }
+    false
+}
+priv fn MoveGraph.can_enter_province<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, to: u32) -> bool fails { content.Refused } {
+    if !graph.province_access_for_move(world, army, to, false)? { return false }
+    let controller = world.controller(to)?
+    let fights = army.combats.len() > 0
+    if fights && !world.at_war(controller, army.owner)? && !graph.can_retreat_to(world, army, to)? { return false }
+    if fights && army.route_first is .Some(first) && fights_in(army, first) && !can_disengage(army) { return false }
+    if world.demilitarized(to)? { return false }
+    if world.border_conflict(to)? && !world.border_conflict_admits(to, army.orders_group)? { return false }
+    if world.impassable(to)? { return false }
+    if !army.retreating && enemy_army_in(world, army, to)? && !can_advance(army) { return false }
+    if army.owner != controller && world.at_war(army.owner, controller)? {
+        let state_owner = world.state_owner(to)?
+        if !discloses(world, army.owner, state_owner, false)? && !world.military_access(army.owner, state_owner)? && !occupies_non_war(world, army.owner, state_owner)? { return false }
+    }
+    if graph.crossing(army.location, to) is .Some(crossing) && crossing.rule is .Some(rule) { return graph.rule_admits_army(world, graph.rule(rule)?, army.owner)? }
+    true
+}
+priv fn fights_in(army: Army, province: u32) -> bool {
+    for combat in army.combats { if combat.province == province { return true } }
+    false
+}
+priv fn MoveGraph.can_retreat_to<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, to: u32) -> bool fails { content.Refused } {
+    if to == army.location || graph.passable_adjacency(army.location, to) {
+        if world.at_war(world.controller(to)?, army.owner)? && army.organisation <= 99_999 { return false }
+        let enemy: i64 = 0
+        for occupant in world.armies(to)? { if world.at_war(occupant.owner, army.owner)? { enemy = enemy.wrapping_add(occupant.strength) } }
+        return (enemy / 100_000).to_i32() <= 0
+    }
+    world.has_naval_base(to)? && (world.has_naval_base(army.location)? || army.exfiltrates)
+}
+
+pub fn MoveGraph.province_access_for_move<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, to: u32, naval: bool) -> bool fails { content.Refused } {
+    graph.province_access_for_move_with_group(world, army, to, naval, { => army.orders_group })?
+}
+pub fn MoveGraph.province_access_for_move_with_group<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, to: u32, naval: bool, group: () -> u64 fails E) -> bool fails { content.Refused, E } {
+    let kind = graph.kind(to)?
+    if kind & 3 == 0 { return army.naval_transfer || naval }
+    if kind & 2 != 0 || world.owner_area_missing(to)? { return false }
+    if world.border_conflict(to)? && !(army.location != 0 && world.border_conflict(army.location)?) && !world.border_conflict_admits(to, group()?)? { return false }
+    if world.demilitarized(to)? || world.impassable(to)? { return false }
+    let here = world.controller(army.location)?
+    let there = world.controller(to)?
+    if here == there { return true }
+    if army.exiled && world.state_owner(to)? == world.state_owner(army.location)? { return true }
+    graph.has_province_access(world, army.owner, to)?
+}
+/// The controller, if neither owning the province nor war or a treaty with him gives the country access already.
+priv fn needs_friendship<W: MoveWorld>(world: W, country: u32, province: u32) -> Option<u32> fails { content.Refused } {
+    if !world.state_owner_raw_positive(province)? || world.state_owner(province)? == country { return .None }
+    let controller = world.controller(province)?
+    if controller == country || world.at_war(country, controller)? || world.military_access(country, controller)? { return .None }
+    .Some(controller)
+}
+priv fn MoveGraph.has_province_access<W: MoveWorld>(graph: MoveGraph, world: W, country: u32, province: u32) -> bool fails { content.Refused } { graph.move_access_output(world, country, province, false)? }
+pub fn faction_or_overlord<W: MoveWorld>(world: W, country: u32, other: u32) -> bool fails { content.Refused } {
+    if world.faction(country)? is .Some(faction) && world.faction(other)? is .Some(theirs) && theirs == faction { return true }
+    if world.overlord(other)? == country { return true }
+    world.overlord(country)? == other
+}
+pub fn MoveGraph.move_access_output<W: MoveWorld>(graph: MoveGraph, world: W, country: u32, province: u32, naval: bool) -> bool fails { content.Refused } {
+    let kind = graph.kind(province)?
+    if kind & 2 != 0 { return false }
+    let .Some(controller) = needs_friendship(world, country, province)? else { return true }
+    if kind & 3 == 0 { return naval }
+    if faction_or_overlord(world, country, controller)? { return true }
+    naval && world.docking_rights(country, controller)?
+}
+priv fn occupies_non_war<W: MoveWorld>(world: W, country: u32, other: u32) -> bool fails { content.Refused } {
+    if country != other && country != 0 && world.at_war(country, other)? { return true }
+    if !world.can_occupy_non_war(country)? { return false }
+    let theirs = world.enemies(other)?
+    for enemy in world.enemies(country)? { if theirs.contains(enemy) { return true } }
+    false
+}
+
+/// Why a rule lets a country pass or not.
 @derive(Copy, Eq)
 pub enum RuleReason {
     Disabled
@@ -27,10 +552,251 @@ pub enum RuleReason {
     Neutral
     NotNeutral
 }
+pub fn RuleReason.verdict(reason: RuleReason) -> Option<content.map.adjacency_rules.Verdict> {
+    match reason {
+        .Disabled => .None
+        .Contested(_, _) => .Some(.Contested)
+        .Held(verdict) => .Some(verdict)
+        .Excluded(verdict) => .Some(verdict)
+        .Enemy(_) => .Some(.Enemy)
+        .NotNeutral => .Some(.Enemy)
+        .Friend(_) => .Some(.Friend)
+        .NotEnemy => .Some(.Neutral)
+        .NotFriendly => .Some(.Neutral)
+        .Neutral => .Some(.Neutral)
+    }
+}
+/// The rule a crossing names, if the reader understood it.
+pub fn MoveGraph.rule(graph: MoveGraph, rule: Result<u64, str>) -> view content.map.adjacency_rules.AdjacencyRule from { graph } fails { content.Refused } {
+    match rule {
+        .Ok(at) => {
+            if graph.rules[at].unsupported is .Some(why) { fail content.Refused { why: "adjacency rule ${graph.rules[at].name} is refused: $why" } }
+            graph.rules[at]
+        }
+        .Err(why) => fail content.Refused { why: why.clone() }
+    }
+}
+pub fn MoveGraph.rule_admits_army<W: MoveWorld>(graph: MoveGraph, world: W, rule: content.map.adjacency_rules.AdjacencyRule, country: u32) -> bool fails { content.Refused } {
+    rule.permits(verdict(world, rule, country)?, content.map.adjacency_rules.ARMY)
+}
+pub fn verdict<W: MoveWorld>(world: W, rule: content.map.adjacency_rules.AdjacencyRule, country: u32) -> Option<content.map.adjacency_rules.Verdict> fails { content.Refused } { relation(world, rule, country)?.verdict() }
+pub fn relation<W: MoveWorld>(world: W, rule: content.map.adjacency_rules.AdjacencyRule, country: u32) -> RuleReason fails { content.Refused } {
+    relation_with(world, rule, country, { first, second, friendly => if friendly { discloses(world, first, second, true)? } else { world.at_war(first, second)? } })?
+}
+/// `matches` says whether two countries are friends, or at war.
+pub fn relation_with<W: MoveWorld>(world: W, rule: content.map.adjacency_rules.AdjacencyRule, country: u32, matches: (u32, u32, bool) -> bool fails E) -> RuleReason fails { content.Refused, E } {
+    if holds(world, rule.is_disabled, country)? { return .Disabled }
+    if contested(world, rule, matches)? is .Some((first, second)) { return .Contested(first, second) }
+    if holds(world, rule.is_enemy, country)? { return .Held(.Enemy) }
+    if holds(world, rule.is_friend, country)? { return .Held(.Friend) }
+    let enemy = world.has_children(rule.is_enemy)?
+    let friend = world.has_children(rule.is_friend)?
+    let neutral = world.has_children(rule.is_neutral)?
+    if enemy && friend { return .Excluded(.Neutral) }
+    if holds(world, rule.is_neutral, country)? { return .Held(.Neutral) }
+    if enemy && neutral { return .Excluded(.Friend) }
+    if friend && neutral { return .Excluded(.Enemy) }
+    fallback_relation(world, rule, country, matches)?
+}
+priv fn holds<W: MoveWorld>(world: W, triggers: [content.parser.Item], country: u32) -> bool fails { content.Refused } { world.has_children(triggers)? && world.evaluate(triggers, country)? }
+priv fn contested<W: MoveWorld>(world: W, rule: content.map.adjacency_rules.AdjacencyRule, matches: (u32, u32, bool) -> bool fails E) -> Option<(u32, u32)> fails { content.Refused, E } {
+    let provinces = rule.required_provinces.view_of()
+    for at in 0..provinces.len() {
+        let country = world.controller(provinces[at])?
+        for after in at + 1..provinces.len() {
+            let witness = chain_witness(world, country, world.controller(provinces[after])?, false, matches)?
+            if witness is .Some(_) { return witness }
+        }
+    }
+    .None
+}
+priv fn fallback_relation<W: MoveWorld>(world: W, rule: content.map.adjacency_rules.AdjacencyRule, country: u32, matches: (u32, u32, bool) -> bool fails E) -> RuleReason fails { content.Refused, E } {
+    let friend: Option<u32> = .None
+    for province in rule.required_provinces {
+        let controller = world.controller(province)?
+        if chain_witness(world, country, controller, false, matches)? is .Some((_, enemy)) { return if world.has_children(rule.is_enemy)? { .NotEnemy } else { .Enemy(enemy) } }
+        if friend is .None && chain_witness(world, country, controller, true, matches)? is .Some((_, found)) { friend = .Some(found) }
+    }
+    if friend is .Some(friend) { return if world.has_children(rule.is_friend)? { .NotFriendly } else { .Friend(friend) } }
+    if world.has_children(rule.is_neutral)? { .NotNeutral } else { .Neutral }
+}
+/// The first pair of a country or one of its overlords and `other` or one of its overlords that match.
+priv fn chain_witness<W: MoveWorld>(world: W, country: u32, other: u32, friendly: bool, matches: (u32, u32, bool) -> bool fails E) -> Option<(u32, u32)> fails { content.Refused, E } {
+    let theirs = overlords(world, other)?
+    let current = country
+    let seen: Vec<u32> = []
+    loop {
+        for candidate in theirs { if matches(current, candidate, friendly)? { return .Some((current, candidate)) } }
+        seen.push(current)
+        let overlord = world.overlord(current)?
+        if overlord == 0 { return .None }
+        if seen.contains(overlord) { fail content.Refused { why: "country $overlord's overlord chain loops" } }
+        current = overlord
+    }
+}
+priv fn overlords<W: MoveWorld>(world: W, country: u32) -> Vec<u32> fails { content.Refused } {
+    let chain: Vec<u32> = [country]
+    let next = world.overlord(country)?
+    while next != 0 {
+        if chain.contains(next) { fail content.Refused { why: "country $next's overlord chain loops" } }
+        chain.push(next)
+        next = world.overlord(next)?
+    }
+    chain
+}
 
-pub fn MoveGraph.selected_land(move_graph: MoveGraph, province: u32) -> Result<bool, str> { sys.missing() }
-pub fn MoveGraph.selected_neighbour_index(move_graph: MoveGraph, r#from: u32, to: u32) -> Result<Option<u64>, str> { sys.missing() }
-pub fn MoveGraph.selected_neighbour(move_graph: MoveGraph, r#from: u32, to: u32) -> Result<Option<SelectedNeighbour>, str> { sys.missing() }
-pub fn MoveGraph.new(graph: content.map.province_graph.ProvinceGraph, geometry: content.map.province_geometry.ProvinceGeometry) -> MoveGraph { sys.missing() }
-pub fn MoveGraph.rules(move_graph: MoveGraph) -> [content.map.adjacency_rules.AdjacencyRule] from { move_graph } { sys.missing() }
-pub fn RuleReason.verdict(move rule_reason: RuleReason) -> Option<content.map.adjacency_rules.Verdict> { sys.missing() }
+pub fn MoveGraph.node_admissible<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, to: u32) -> bool fails { content.Refused } {
+    if graph.is_sea(to)? && world.strategic_region(to) is .Some(area) && !(world.strategic_region(army.location) is .Some(own) && own == area) {
+        let mode = world.region_access(army.navy_country, area)?
+        if mode is 1 | 2 { return false }
+    }
+    if world.at_war(army.owner, world.controller(to)?)? { return false }
+    !world.land_combat(to)?
+}
+priv fn MoveGraph.destination<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, to: u32) -> Result<bool, content.Refused> {
+    both(try graph.node_admissible(world, army, to), { => graph.passes(world, army, to) })
+}
+/// Whether the army may pass or stay there.
+pub fn MoveGraph.passes<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, to: u32) -> Result<bool, content.Refused> {
+    both(either(.Ok(army.exiled), { => try graph.move_access_output(world, army.owner, to, false) }), { => try graph.province_access_for_move(world, army, to, true) })
+}
+priv fn crosses_other_war<W: MoveWorld>(world: W, owner: u32, from: u32, to: u32) -> bool fails { content.Refused } {
+    if !world.controller_raw_positive(from)? || !world.controller_raw_positive(to)? { return false }
+    let here = world.controller(from)?
+    let there = world.controller(to)?
+    here != there && world.at_war(owner, there)? && !world.at_war(here, there)? && !world.at_war(owner, here)?
+}
+/// Whether the army can make this step.
+priv fn MoveGraph.admit<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, mut memo: Memo, from: u64, edge: Edge) -> Result<bool, content.Refused> {
+    if edge.cost == .Zero || graph.blocked(edge) || edge.to.to_u64() == from { return .Ok(false) }
+    let (from_id, to_id) = (graph.ids[from], graph.ids[edge.to.to_u64()])
+    let answer: Result<bool, content.Refused> = if edge.cost == .Unknown { .Err(content.Refused { why: "edge $from_id->$to_id distance is unavailable: ${graph.unavailable_reason(from_id, to_id)}" }) } else { .Ok(true) }
+    if memo.nodes[edge.to.to_u64()] is .None { memo.nodes[edge.to.to_u64()] = .Some(graph.destination(world, army, to_id)) }
+    let node: Result<bool, content.Refused> = if memo.nodes[edge.to.to_u64()] is .Some(known) { known.clone() } else { .Ok(false) }
+    answer = both(answer, { => node.clone() })
+    if is_no(answer) { return answer }
+    answer = both(answer, { => try graph.class_step(world, army, from_id, to_id) })
+    if edge.crossing.to_u64() >= graph.crossings.len() { return answer }
+    let crossing = edge.crossing.to_u64()
+    if graph.crossings[crossing].rule is .Some(rule) {
+        let known: Option<Result<bool, content.Refused>> = if rule is .Ok(at) { memo.rules[at].clone() } else { .None }
+        let permits: Result<bool, content.Refused> = if known is .Some(known) { known.clone() } else { try graph.rule_lets(world, rule, army.owner) }
+        if rule is .Ok(at) { memo.rules[at] = .Some(permits.clone()) }
+        answer = both(answer, { => permits.clone() })
+    }
+    both(answer, { => try strait_open(world, graph.crossings[crossing], army.owner) })
+}
+priv fn MoveGraph.class_step<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, from: u32, to: u32) -> bool fails { content.Refused } {
+    let from_land = graph.is_land(from)?
+    let to_land = graph.is_land(to)?
+    if from_land && to_land && crosses_other_war(world, army.owner, from, to)? { return false }
+    class_admits(world, army.exfiltrates, from, to, from_land, to_land)?
+}
+priv fn MoveGraph.rule_lets<W: MoveWorld>(graph: MoveGraph, world: W, rule: Result<u64, str>, owner: u32) -> bool fails { content.Refused } { graph.rule_admits_army(world, graph.rule(rule)?, owner)? }
+/// Whether no enemy fleet that one can see holds the strait.
+priv fn strait_open<W: MoveWorld>(world: W, crossing: Crossing, owner: u32) -> bool fails { content.Refused } {
+    match crossing.strait {
+        .None => true
+        .Through(through) => world.strait_fleet(through, owner)? != .Visible
+        .Invalid(why) => fail content.Refused { why: why.clone() }
+    }
+}
+
+pub fn MoveGraph.search(graph: MoveGraph, army: Army) -> Search {
+    let count = graph.ids.len()
+    let search = Search {
+        reach: Reach { key: army.reach_key(), state: Vec.filled(count, Mark.Unseen), unknown: .None, open: .None }
+        memo: Memo { nodes: Vec.filled(count, .None), rules: Vec.filled(graph.rules.len(), .None) }
+        queue: []
+        head: 0
+        edge: 0
+        possible: []
+        unproved: false
+        expanding: .None
+    }
+    if graph.dense(army.location) is .Some(start) {
+        search.reach.state[start] = .Reached
+        search.queue.push(start)
+    } else {
+        search.reach.open(army.location)
+    }
+    search
+}
+/// Looks at so many steps more; true when the search is at its end.
+pub fn MoveGraph.advance_by<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, mut search: Search, edges: u64) -> bool { graph.advance_within(world, army, mut search, .None, edges) }
+priv fn MoveGraph.advance<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, mut search: Search, target: Option<u64>) { let _ = graph.advance_within(world, army, mut search, target, std.u64.MAX) }
+
+/// First what is reached for sure, nearest first; then what is reached if the unknown facts allow it.
+priv fn MoveGraph.advance_within<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, mut search: Search, target: Option<u64>, budget: u64) -> bool {
+    let left = budget
+    while search.head < search.queue.len() {
+        let at = search.queue[search.head]
+        if graph.neighbours(at) is .Some(edges) {
+            while search.edge < edges.len() {
+                if left == 0 { return false }
+                left -= 1
+                let edge = edges[search.edge]
+                search.edge += 1
+                let next = edge.to.to_u64()
+                if edge.to == NONE || search.reach.state[next] == .Reached { continue }
+                match graph.admit(world, army, mut search.memo, at, edge) {
+                    .Ok(said) => if said {
+                        search.reach.state[next] = .Reached
+                        search.queue.push(next)
+                        if target is .Some(wanted) && wanted == next { return false }
+                    }
+                    .Err(unknown) => {
+                        search.reach.note(unknown.why)
+                        if search.reach.state[next] == .Unseen {
+                            search.reach.state[next] = .Possible
+                            search.possible.push(next)
+                        }
+                    }
+                }
+            }
+        } else {
+            search.reach.open(graph.ids[at])
+        }
+        search.head += 1
+        search.edge = 0
+    }
+    if !search.unproved {
+        search.unproved = true
+        if search.reach.open is .Some(_) { search.possible.clear() }
+    }
+    if target is .Some(wanted) && search.reach.state[wanted] != .Unseen { return false }
+    loop {
+        let place = search.expanding
+        search.expanding = .None
+        if place is .None {
+            let .Some(at) = (try search.possible.pop()).ok() else { return true }
+            if search.reach.state[at] != .Possible { continue }
+            place = .Some((at, 0))
+        }
+        let .Some((at, from)) = place else { continue }
+        let .Some(edges) = graph.neighbours(at) else {
+            search.reach.open(graph.ids[at])
+            continue
+        }
+        for index in from..edges.len() {
+            if left == 0 {
+                search.expanding = .Some((at, index))
+                return false
+            }
+            left -= 1
+            let edge = edges[index]
+            let next = edge.to.to_u64()
+            if edge.to == NONE || search.reach.state[next] != .Unseen { continue }
+            match graph.admit(world, army, mut search.memo, at, edge) {
+                .Ok(said) => if !said { continue }
+                .Err(unknown) => search.reach.note(unknown.why)
+            }
+            search.reach.state[next] = .Possible
+            search.possible.push(next)
+            if target is .Some(wanted) && wanted == next {
+                search.expanding = .Some((at, index + 1))
+                return false
+            }
+        }
+    }
+}

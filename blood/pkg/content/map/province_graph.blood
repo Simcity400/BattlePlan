@@ -26,3 +26,36 @@ pub fn ProvinceGraph.crossing(province_graph: ProvinceGraph, r#from: u32, to: u3
 pub fn ProvinceGraph.unavailable_reason(province_graph: ProvinceGraph, a: u32, b: u32) -> view str from { province_graph } { sys.missing() }
 pub fn ProvinceGraph.neighbor_states(province_graph: ProvinceGraph, members: std.BTreeMap<u32, Vec<u32>>) -> std.BTreeMap<u32, Vec<u32>> fails { content.Failure } { sys.missing() }
 pub fn ProvinceGraph.distance(province_graph: ProvinceGraph, r#from: u32, to: u32) -> Option<i64> { sys.missing() }
+
+/// The search heap of the game: entries with equal keys leave it in the game's own order.
+pub fn heap_push(mut heap: Vec<(i64, u32)>, entry: (i64, u32)) {
+    heap.push(entry)
+    let at = heap.len() - 1
+    while at > 0 {
+        let parent = (at - 1) / 2
+        if heap[parent].0 < heap[at].0 { break }
+        heap.swap(parent, at)
+        at = parent
+    }
+}
+pub fn heap_pop(mut heap: Vec<(i64, u32)>) -> u32 {
+    let id = heap[0].1
+    let last = heap[heap.len() - 1]
+    heap.truncate(heap.len() - 1)
+    if heap.len() == 0 { return id }
+    heap[0] = last
+    let at: u64 = 0
+    loop {
+        let left = 2 * at + 1
+        let right = left + 1
+        if left >= heap.len() { return id }
+        if right >= heap.len() {
+            if heap[left].0 <= heap[at].0 { heap.swap(left, at) }
+            return id
+        }
+        if heap[at].0 < heap[left].0 && heap[at].0 < heap[right].0 { return id }
+        let child = if heap[left].0 < heap[right].0 { left } else { right }
+        heap.swap(child, at)
+        at = child
+    }
+}

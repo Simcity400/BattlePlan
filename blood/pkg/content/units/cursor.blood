@@ -1,12 +1,101 @@
+/// The mouse pointer over a province while units are selected.
 namespace content.units.unit_path.selected.cursor
 
 @derive(Copy, Eq)
-pub enum OrderCursor {
-    NoMove
-    FriendlyMove
-    AttackMove
-    MoveToEnemyProvince
-    AddUnits
-    ChainMove
-    ChainMoveNaval
+pub enum OrderCursor { NoMove, FriendlyMove, AttackMove, MoveToEnemyProvince, AddUnits, ChainMove, ChainMoveNaval }
+
+/// The country that looks, the province under the pointer and whether Shift is held.
+@derive(Copy, Eq)
+pub struct CursorRequest { pub viewer_raw: u32, pub target: u32, pub shift: bool }
+
+pub trait CursorFacts {
+    fn queued_actions(facts: Self, unit: content.units.unit_path.selected.CommonUnit) -> bool fails { content.Refused }
+    fn route_end(facts: Self, unit: content.units.unit_path.selected.CommonUnit, alternate: bool) -> Option<u32> fails { content.Refused }
+    fn theatre_holds_area(facts: Self, owner_raw: u32, area: u32) -> bool fails { content.Refused }
+    fn truce(facts: Self, receiver: u32, target: u32) -> bool fails { content.Refused }
+    fn roster_owner(facts: Self, handle: u64, province: u32) -> u32 fails { content.Refused }
+    fn state_provinces(facts: Self, province: u32) -> Vec<u32> fails { content.Refused }
+    fn reveal_skip(facts: Self, unit: content.units.unit_path.selected.CommonUnit) -> bool fails { content.Refused }
+    /// Whether the unit finds a way over land, and by sea.
+    fn finds_path(facts: Self, unit: content.units.unit_path.selected.CommonUnit, target: u32) -> bool fails { content.Refused }
+    fn finds_transport(facts: Self, unit: content.units.unit_path.selected.CommonUnit, target: u32) -> bool fails { content.Refused }
+}
+
+/// While the first selected unit is a task force.
+pub fn naval_cursor<W: content.units.unit_path.MoveWorld + content.units.unit_path.selected.CommonMoveWorld, F: CursorFacts>(graph: content.units.unit_path.MoveGraph, world: W, request: CursorRequest, facts: F) -> OrderCursor fails { content.Refused } {
+    let target = request.target
+    let kind = graph.kind(target)?
+    if kind & 3 == 0 {
+        for handle in world.province_units(target)? {
+            let owner = world.canonical_country(facts.roster_owner(handle, target)?)?
+            if content.units.unit_path.selected.raw_at_war(world, owner, request.viewer_raw)? { return .AttackMove }
+        }
+        return .FriendlyMove
+    }
+    if kind & 2 != 0 || world.impassable(target)? { return .NoMove }
+    let base = target
+    if kind & 1 != 0 && !world.has_naval_base(target)? {
+        for province in facts.state_provinces(target)? {
+            if world.has_naval_base(province)? {
+                base = province
+                break
+            }
+        }
+    }
+    if !world.has_naval_base(base)? { return .NoMove }
+    if content.units.unit_path.selected.raw_same(world, request.viewer_raw, world.state_owner_raw(base)?)? { return .FriendlyMove }
+    fail content.Refused { why: "order cursor: a task force's province-entry inputs (fleet base, mission, navy range and theatres) are not recorded" }
+}
+
+/// While the first selected unit is an army or a railway gun.
+pub fn land_cursor<W: content.units.unit_path.MoveWorld + content.units.unit_path.selected.CommonMoveWorld, F: CursorFacts>(graph: content.units.unit_path.MoveGraph, world: W, request: CursorRequest, unit: content.units.unit_path.selected.CommonUnit, facts: F) -> OrderCursor fails { content.Refused } {
+    let target = request.target
+    let location = unit.army.location
+    if graph.is_sea(location)? {
+        let avoid = unit.class == .Army && facts.reveal_skip(unit)?
+        return if can_move(graph, world, request, unit, facts, false, avoid)? { .AddUnits } else { .NoMove }
+    }
+    let kind = graph.kind(target)?
+    if kind & 2 != 0 || world.impassable(target)? || !can_move(graph, world, request, unit, facts, true, false)? { return .NoMove }
+    let controller = world.controller_raw(target)?
+    if !content.units.unit_path.selected.raw_same(world, request.viewer_raw, controller)? {
+        let viewer = world.canonical_country(request.viewer_raw)?
+        if unit.class == .Army && content.units.unit_path.selected.raw_at_war(world, viewer, controller)? { return .AttackMove }
+        if kind & 3 == 0 { return .NoMove }
+        let owner_raw = world.state_owner_raw(target)?
+        if owner_raw.to_i32() > 0 { return .FriendlyMove }
+        let owner = world.canonical_country(owner_raw)?
+        return if world.military_access(viewer, owner)? || facts.truce(viewer, owner)? { .FriendlyMove } else { .MoveToEnemyProvince }
+    }
+    if !request.shift && world.controller_area(location)? == world.controller_area(target)? { return .FriendlyMove }
+    if world.has_naval_base(location)? && world.has_naval_base(target)? {
+        if !request.shift { return .FriendlyMove }
+        if !facts.queued_actions(unit)? { return .ChainMoveNaval }
+        return chain_cursor(graph, world, unit, target, true, facts)?
+    }
+    if request.shift { return chain_cursor(graph, world, unit, target, facts.queued_actions(unit)?, facts)? }
+    theatre_cursor(world, unit, target, facts)?
+}
+priv fn can_move<W: content.units.unit_path.MoveWorld + content.units.unit_path.selected.CommonMoveWorld, F: CursorFacts>(graph: content.units.unit_path.MoveGraph, world: W, request: CursorRequest, unit: content.units.unit_path.selected.CommonUnit, facts: F, transport_fallback: bool, avoid_enemy: bool) -> bool fails { content.Refused } {
+    let options = content.units.unit_path.selected.MoveOptions { transport_fallback, retreat_bypass: request.shift, avoid_enemy }
+    let unsaid = ""
+    content.units.unit_path.selected.selected_move(graph, world, unit, request.target, options, mut unsaid, content.units.unit_path.selected.Silent {}, { _ => facts.finds_path(unit, request.target)? }, { _ => facts.finds_transport(unit, request.target)? })?
+}
+/// The next leg of a chain of moves.
+priv fn chain_cursor<W: content.units.unit_path.MoveWorld + content.units.unit_path.selected.CommonMoveWorld, F: CursorFacts>(graph: content.units.unit_path.MoveGraph, world: W, unit: content.units.unit_path.selected.CommonUnit, target: u32, queued: bool, facts: F) -> OrderCursor fails { content.Refused } {
+    let last: Option<u32> = if queued { facts.route_end(unit, true)? } else { .None }
+    if last is .None {
+        last = facts.route_end(unit, false)?
+        if !queued && last is .None {
+            if world.controller_area(unit.army.location)? == world.controller_area(target)? { return .ChainMove }
+            return theatre_cursor(world, unit, target, facts)?
+        }
+    }
+    let .Some(end) = last else { return .NoMove }
+    if end == 0 || graph.dense(end) is .None { return .NoMove }
+    if world.controller_area(end)? == world.controller_area(target)? { return .ChainMove }
+    if world.has_naval_base(end)? && world.has_naval_base(target)? { .ChainMoveNaval } else { .NoMove }
+}
+priv fn theatre_cursor<W: content.units.unit_path.selected.CommonMoveWorld, F: CursorFacts>(world: W, unit: content.units.unit_path.selected.CommonUnit, target: u32, facts: F) -> OrderCursor fails { content.Refused } {
+    if world.unit_exiled_raw(unit)? != 0 || facts.theatre_holds_area(unit.logical_owner_raw, world.controller_area(target)?)? { .FriendlyMove } else { .NoMove }
 }

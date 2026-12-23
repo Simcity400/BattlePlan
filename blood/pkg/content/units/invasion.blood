@@ -1,0 +1,111 @@
+/// The way of a landing, and the path search that counters use as well.
+namespace content.units.unit_path
+
+@derive(Copy)
+priv struct Node { seen: bool, parent: u64, f: i64, g: i64 }
+
+/// The straight way, for the search: whole pixels of the map times 1.25.
+priv fn heuristic(squared: i32) -> i64 {
+    let root = if squared < 0 { std.i32.MIN } else { squared.to_f64().sqrt().to_i32() }
+    root.to_i64().wrapping_mul(100_000).wrapping_mul(125_000) / 100_000
+}
+/// The square of the distance, around the back of the map if that is shorter.
+pub fn MoveGraph.squared_distance(graph: MoveGraph, from: [i32; 2], to: [i32; 2]) -> i32 {
+    let dx = to[0].wrapping_sub(from[0])
+    if dx < - (graph.width / 2) { dx = dx.wrapping_add(graph.width) } else if dx > graph.width / 2 { dx = dx.wrapping_sub(graph.width) }
+    let dy = to[1].wrapping_sub(from[1])
+    dy.wrapping_mul(dy).wrapping_add(dx.wrapping_mul(dx))
+}
+
+/// The sea an army from this province would sail on.
+pub fn MoveGraph.invasion_sea<W: MoveWorld>(graph: MoveGraph, world: W, province: u32) -> Option<u32> fails { content.Refused } {
+    let .Some(at) = graph.dense(province) else { return .None }
+    if province.to_i32() <= 0 { return .None }
+    let port = world.port_sea(province)?
+    if port > 0 && graph.dense(port) is .Some(_) { return .Some(port) }
+    let .Some(edges) = graph.neighbours(at) else { fail content.Refused { why: "province $province has no neighbours" } }
+    for edge in edges {
+        let next = graph.ids[edge.to.to_u64()]
+        if graph.is_sea(next)? { return .Some(next) }
+    }
+    .None
+}
+
+/// Empty when there is no way.
+pub fn MoveGraph.invasion_route<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, stop_at_owner: Option<u32>, from: u32, to: u32) -> Vec<u32> fails { content.Refused } {
+    if from == to { return [from] }
+    let _ = graph.endpoints(from, to)?
+    if !graph.province_access_for_move(world, army, to, true)? { return [] }
+    graph.native_route(world, army, from, to, stop_at_owner, { from, to => graph.invasion_edge(world, army, from, to)? })? ?? []
+}
+
+/// The way the game's own search finds: provinces behind the first, up to the last.
+pub fn MoveGraph.native_route<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, from: u32, to: u32, stop_at_owner: Option<u32>, admits: (u32, u32) -> bool fails E) -> Option<Vec<u32>> fails { content.Refused, E } {
+    let (source, target) = graph.endpoints(from, to)?
+    let aim = graph.centroid(target)?
+    let nodes: Vec<Node> = Vec.filled(graph.ids.len(), Node { seen: false, parent: 0, f: 0, g: 0 })
+    let closed: Vec<bool> = Vec.filled(graph.ids.len(), false)
+    let heap: Vec<(i64, u32)> = []
+    nodes[source].seen = true
+    closed[source] = true
+    content.map.province_graph.heap_push(mut heap, (0, source.to_u32()))
+    while heap.len() > 0 {
+        let at = content.map.province_graph.heap_pop(mut heap).to_u64()
+        if at == target { return .Some(graph.route_back(nodes, source, at)?) }
+        closed[at] = true
+        let id = graph.ids[at]
+        if stop_at_owner is .Some(country) { if world.state_owner(id)? == country { continue } }
+        let .Some(edges) = graph.neighbours(at) else { fail content.Refused { why: "province $id has no neighbours" } }
+        for edge in edges {
+            let next = edge.to.to_u64()
+            if closed[next] || edge.cost == .Zero { continue }
+            let other = graph.ids[next]
+            if !admits(id, other)? { continue }
+            let .Some(distance) = edge.distance else { fail content.Refused { why: "unit path edge $id->$other distance is unavailable: ${graph.unavailable_reason(id, other)}" } }
+            let owner = world.state_owner(other)?
+            let cost = if owner != army.owner && !world.path_friendly(army.owner, owner)? { distance.wrapping_mul(2) } else { distance }
+            let g = nodes[at].g.wrapping_add(cost)
+            let old = nodes[next]
+            if old.seen && old.g <= g { continue }
+            let h = if old.seen { old.f.wrapping_sub(old.g) } else { heuristic(graph.squared_distance(graph.centroid(next)?, aim)) }
+            let f = g.wrapping_add(h)
+            nodes[next] = Node { seen: true, parent: at, f, g }
+            content.map.province_graph.heap_push(mut heap, (f, next.to_u32()))
+        }
+    }
+    .None
+}
+priv fn MoveGraph.route_back(graph: MoveGraph, nodes: [Node], source: u64, target: u64) -> Vec<u32> fails { content.Refused } {
+    let route: Vec<u32> = []
+    let at = target
+    while at != source {
+        route.push(graph.ids[at])
+        at = nodes[at].parent
+        if route.len() > nodes.len() { fail content.Refused { why: "unit path predecessor cycle" } }
+    }
+    route.reverse()
+    route
+}
+priv fn MoveGraph.centroid(graph: MoveGraph, at: u64) -> [i32; 2] fails { content.Refused } {
+    let .Some(place) = graph.centroids[at] else { fail content.Refused { why: "unit path province ${graph.ids[at]} has no centroid" } }
+    place
+}
+priv fn MoveGraph.endpoints(graph: MoveGraph, from: u32, to: u32) -> (u64, u64) fails { content.Refused } {
+    if graph.ids.len() > 0 && graph.ids[graph.ids.len() - 1] > 0xffff { fail content.Refused { why: "unit path province id exceeds the u16 node representation" } }
+    let .Some(source) = graph.dense(from) else { fail content.Refused { why: "unit path source $from is undefined" } }
+    let .Some(target) = graph.dense(to) else { fail content.Refused { why: "unit path target $to is undefined" } }
+    (source, target)
+}
+
+priv fn MoveGraph.invasion_edge<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, from: u32, to: u32) -> bool fails { content.Refused } {
+    let crossing = graph.crossing(from, to)
+    if from == to || crossing is .Some(between) && between.impassable { return false }
+    if crossing is .Some(between) && between.rule is .Some(rule) { if !graph.rule_admits_army(world, graph.rule(rule)?, army.owner)? { return false } }
+    let from_land = graph.is_land(from)?
+    let to_land = graph.is_land(to)?
+    if from_land && to_land { return false }
+    if from_land && world.port_sea(from)? != to { return false }
+    if to_land && world.port_sea(to)? != from { return false }
+    if crossing is .Some(between) { if !strait_open(world, between, army.owner)? { return false } }
+    match graph.passes(world, army, to) { .Ok(said) => said, .Err(unknown) => fail unknown.clone() }
+}
