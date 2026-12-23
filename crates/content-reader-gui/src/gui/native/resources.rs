@@ -36,7 +36,7 @@ const FLAG_HAS_TEXTURE: u8 = 1 << 2;
 const EFFECT_SHIFT: u8 = 3;
 const EFFECT_OVERFLOW: u8 = 31;
 const MAX_INDEXED_EFFECTS: usize = 30;
-const KEPT_REGISTRY_VERSION: u32 = 3;
+const KEPT_REGISTRY_VERSION: u32 = 4;
 
 fn sprite_summary_of(facts: &SpriteFacts) -> SpriteSummary<'_> {
     match &facts.kind {
@@ -75,6 +75,45 @@ struct KeptRegistry {
     objects: Vec<ObjectFacts>,
     file_refusals: Vec<String>,
     overlay_fallbacks: Vec<String>,
+    refused: Arc<sprites::Refused>,
+}
+
+impl KeptRegistry {
+    fn read(&self, index: usize) -> Option<(String, SpriteFacts)> {
+        unpacked(&self.table, index)
+    }
+}
+
+fn unpacked(table: &content_reader_layers::kept::CompressedIndexedTable, index: usize) -> Option<(String, SpriteFacts)> {
+    rmp_serde::from_slice(table.value(index)?).ok()
+}
+
+#[derive(Clone)]
+pub struct KeptSprites {
+    table: content_reader_layers::kept::CompressedIndexedTable,
+    refused: Arc<sprites::Refused>,
+}
+
+impl KeptSprites {
+    pub fn count(&self) -> usize {
+        self.table.len()
+    }
+
+    pub fn name(&self, index: usize) -> Option<&[u8]> {
+        self.table.key(index)
+    }
+
+    pub fn find(&self, name: &[u8]) -> Option<usize> {
+        self.table.find(name)
+    }
+
+    pub fn read(&self, index: usize) -> Option<(String, SpriteFacts)> {
+        unpacked(&self.table, index)
+    }
+
+    pub fn refused(&self) -> &sprites::Refused {
+        &self.refused
+    }
 }
 
 impl std::fmt::Debug for KeptRegistry {
@@ -98,6 +137,7 @@ struct KeptRegistryMeta {
     objects: Vec<ObjectFacts>,
     file_refusals: Vec<String>,
     overlay_fallbacks: Vec<String>,
+    refused: sprites::Refused,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -134,13 +174,19 @@ impl Registry {
         })
     }
 
-    pub fn load_object_layers_kept(layers: &ResolvedLayers) -> io::Result<Self> {
-        Self::load_kept_with(
-            layers,
-            "gui_registry_kept/v3",
-            "registry",
-            sprites::read_object_layers,
-        )
+    pub fn load_object_layers_kept(layers: &ResolvedLayers) -> io::Result<Arc<Self>> {
+        layers.product("object registry kept", KEPT_REGISTRY_VERSION, &[], |layers| {
+            Self::load_kept_with(
+                layers,
+                "gui_registry_kept/v3",
+                "registry",
+                sprites::read_object_layers,
+            )
+        })
+    }
+
+    pub fn kept_sprites(&self) -> Option<KeptSprites> {
+        self.kept.as_ref().map(|kept| KeptSprites { table: kept.table.clone(), refused: Arc::clone(&kept.refused) })
     }
 
     fn load_kept_with(
@@ -258,6 +304,7 @@ impl Registry {
             objects,
             file_refusals,
             overlay_fallbacks,
+            refused: sprites::Refused::of(&self.files),
         };
         let meta_bytes = rmp_serde::to_vec(&meta).ok()?;
         let mut out = Vec::with_capacity(meta_bytes.len() + encoded.len() * 128);
@@ -291,6 +338,7 @@ impl Registry {
                 objects: meta.objects,
                 file_refusals: meta.file_refusals,
                 overlay_fallbacks: meta.overlay_fallbacks,
+                refused: Arc::new(meta.refused),
             })),
             fonts: Arc::new(fonts),
             text_colors: Arc::new(meta.text_colors),
@@ -444,12 +492,7 @@ impl Registry {
 
     fn kept_entry<'a>(&self, kept: &'a KeptRegistry, index: usize) -> Option<&'a (String, SpriteFacts)> {
         kept.decoded[index]
-            .get_or_init(|| {
-                let slice = kept.table.value(index)?;
-                rmp_serde::from_slice::<(String, SpriteFacts)>(slice)
-                    .ok()
-                    .map(Box::new)
-            })
+            .get_or_init(|| kept.read(index).map(Box::new))
             .as_deref()
     }
 
