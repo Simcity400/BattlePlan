@@ -1,0 +1,20 @@
+# What unit E3 is compared by. `python blood/apps/parity/E3/compare.py OUT GAME_FILE TRACE CAPTURES --recorder DIR` runs it,
+# with `--short --seeds N --rate N` for damaged memory. The Rust side is `world.rs`, built there against the crates of the
+# recorder's checkout (branch blood/Z6-recorder), so `blood.py compare` has no program for it.
+unit = "E3"
+folders = ["pkg/engine/world"]
+rust = "world GAME_EXE TRACE CAPTURES SEEDS RATE SHORT OUT"
+blood = "parity_e3 GAME_FILE TRACE CAPTURES SEEDS RATE SHORT OUT"
+inputs = "Z6's recorded runs of the game"
+
+[[case]]
+kind = "trace"
+what = "every table of the world at every hour of the trace: clock, threat, weather, provinces and their areas, units and battles, buildings, states, supply, theatres, modifiers, raids"
+
+[[case]]
+kind = "trace"
+what = "what is taken over from one hour to the next, with marks, with none, and after everything was let go"
+
+[[case]]
+kind = "trace"
+what = "all of it again in the memory of the last hour with damaged words: changed, cut to a half, null or unreadable; rows or the words of the refusal"
