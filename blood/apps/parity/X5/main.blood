@@ -220,7 +220,7 @@ priv fn write_gif(bytes: [u8], options: str) -> str fails { codec.Refused } {
     let said = std.crypto.Sha256.new()
     let length: u64 = 0
     for index in 0..number(option(options, "frames") ?? "") {
-        add_frame(mut writer, frame(bytes[8..], index), index, number(option(options, "colours") ?? ""))?
+        add_frame(mut writer, bytes[8..], index, number(option(options, "colours") ?? ""))?
         let part = writer.take()
         length += part.len()
         said.update(part)
@@ -230,8 +230,9 @@ priv fn write_gif(bytes: [u8], options: str) -> str fails { codec.Refused } {
     "${length + last.len()} ${hex(said.finish())}"
 }
 
-/// A function of its own, because a loop holds what its last turn made while it makes the next.
-priv fn add_frame(mut writer: codec.gif.Writer, rgba: [u8], index: u64, most: u64) fails { codec.Refused } {
+/// Makes the frame here and not in the loop, which would hold the last one while it makes the next.
+priv fn add_frame(mut writer: codec.gif.Writer, pixels: [u8], index: u64, most: u64) fails { codec.Refused } {
+    let rgba = frame(pixels, index)
     let colours = codec.gif.Colours.of(10, most, rgba)
     let indices: Vec<u8> = Vec.from_fn(rgba.len() / 4) { i => colours.nearest(rgba[i * 4..i * 4 + 4]).to_u8() }
     writer.add(3 + index.to_u16(), colours.rgb(), indices)?

@@ -38,10 +38,14 @@ def asked(program, words, folder, name, line):
 
 
 def copied(kind, path, said):
-    """Bytes that the oracle holds twice: a PNG file, the pixels it packs, and the samples it sums up."""
+    """Bytes that only the oracle's harness holds: a second copy of a PNG file and of the pixels it packs, and the samples as
+    the bytes it sums up. By then symphonia has let go of its own copy of an ADPCM file, so those bytes come back on."""
     if kind == "png": return Path(path).stat().st_size
     if kind == "pngwrite": return Path(path).stat().st_size - 8
-    if kind == "wave": return int(said.split()[3]) * 4
+    if kind == "wave":
+        data = Path(path).read_bytes()
+        steps = data[12:16] == b"fmt " and int.from_bytes(data[20:22], "little") in (2, 0x11)
+        return int(said.split()[3]) * 4 - (len(data) if steps else 0)
     return 0
 
 
