@@ -949,6 +949,9 @@ impl Dashboard {
                 page.drop_old(index);
             } else if content.waiting.contains(&widget.placement) {
                 page.stand(index);
+                if let Some(presentation) = content.presentations.get(&widget.placement) {
+                    page.set_presentation(index, presentation.clone());
+                }
             }
         }
     }

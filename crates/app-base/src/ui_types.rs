@@ -170,6 +170,7 @@ pub struct SpotControls {
     pub time_label: Option<String>,
     pub view_label: Option<String>,
     pub measure_label: Option<String>,
+    pub menu_label: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -15,7 +15,8 @@ use views::{Beside, Blocked, Gain, Options, Side, Slice, Stepping, View, WindowS
 use widget_core::body::{Action, Subject};
 use widget_core::model::Valid;
 use widget_core::panel::PanelView;
-use widget_core::{Body, Ctx, Family, FrameContent, Intent, Panel, TimeChip, Tooltip, ViewSwitch};
+use widget_core::frame::Changing;
+use widget_core::{Body, Ctx, Family, FrameContent, FrameControl, Intent, Panel, TimeChip, Tooltip, ViewSwitch};
 
 pub type Model<P> = Valid<<<P as Projection>::Family as Family>::Model>;
 
@@ -338,6 +339,65 @@ pub struct Widget<P: Projection> {
     before: Option<Box<dyn Hosted>>,
     left: Option<(TimeBind, i32)>,
     idle: bool,
+    changing: Vec<Changing>,
+}
+
+fn worded(spec: &views::OptionSpec, options: &Options) -> Option<String> {
+    use views::{OptionKind, OptionValue};
+    match (spec.kind.plain(), options.get(spec.name)?) {
+        (OptionKind::Measure { choices, .. } | OptionKind::Choice { choices, .. }, OptionValue::Choice(chosen)) => choices.iter().find(|(key, _)| *key == &**chosen).map(|(_, label)| (*label).to_owned()),
+        (_, OptionValue::Toggle(on)) => Some(if *on { "On" } else { "Off" }.to_owned()),
+        (_, OptionValue::Count(Some(count))) => Some(count.to_string()),
+        _ => None,
+    }
+}
+
+fn time_word(time: TimeBind) -> String {
+    match time {
+        TimeBind::Follow => TimeChip::Live { playing: false },
+        TimeBind::Campaign => TimeChip::Campaign,
+        TimeBind::Pin(hour) => TimeChip::Pinned { hour: Some(hour) },
+        TimeBind::Range { from, to } => TimeChip::Range { span: Some((from, to)) },
+    }
+    .label()
+}
+
+fn changes(old: &Showing<'_>, next: &Placement, presentation: &Presentation, time: TimeBind, grouping: bool) -> Vec<Changing> {
+    let mut changes: Vec<Changing> = Vec::new();
+    let mut tell = |control: FrameControl, name: &str, from: Option<String>, to: Option<String>| {
+        if !changes.iter().any(|held| held.control == control) {
+            let text = match (from, to) {
+                (Some(from), Some(to)) if from != to => format!("{from}, changing to {to}"),
+                (from, _) => format!("{}, changing", from.as_deref().unwrap_or(name)),
+            };
+            changes.push(Changing { control, text });
+        }
+    };
+    let (view, shown) = (old.placement.view, old.presentation);
+    let country = |presentation: &Presentation| presentation.country.as_ref().map(|chip| chip.label.clone());
+    let or_menu = |there: bool, control: FrameControl| if there { control } else { FrameControl::Menu };
+    let switched = !std::ptr::eq(view, next.view);
+    if switched {
+        tell(or_menu(shown.views.is_some(), FrameControl::ViewMenu), view.title, Some(view.label.to_owned()), Some(next.view.label.to_owned()));
+    }
+    if old.time != time {
+        tell(FrameControl::Time, view.title, Some(time_word(old.time)), Some(time_word(time)));
+    }
+    if grouping && country(shown) != country(presentation) {
+        tell(or_menu(shown.country.is_some(), FrameControl::Country), view.title, country(shown), country(presentation));
+    }
+    let measured = view.measure().or_else(|| view.header_rows().map(|(spec, _)| spec)).map(|spec| spec.name);
+    let offered = |spec: &&views::OptionSpec| !switched || next.view.options.iter().any(|other| other.name == spec.name);
+    for spec in view.options.iter().filter(offered).filter(|spec| spec.name != widget_core::legend_toggle::OPTION && old.placement.options.get(spec.name) != next.options.get(spec.name)) {
+        if [views::common::TOP.name, views::common::COUNTRIES.name, views::common::COUNTRY.name].contains(&spec.name) {
+            tell(or_menu(shown.country.is_some(), FrameControl::Country), spec.label, country(shown), country(presentation));
+        } else if measured == Some(spec.name) && shown.measure.is_some() {
+            tell(FrameControl::Measure, spec.label, shown.measure.clone(), presentation.measure.clone());
+        } else {
+            tell(FrameControl::Menu, spec.label, worded(spec, &old.placement.options).map(|from| format!("{}: {from}", spec.label)), worded(spec, &next.options));
+        }
+    }
+    changes
 }
 
 fn undrilled<T>(before: &mut dyn Hosted, act: impl FnOnce(&mut dyn Hosted) -> T) -> T {
@@ -377,6 +437,7 @@ pub(crate) fn frame(view: &View, chip: Option<TimeChip>, presentation: &Presenta
         counted: presentation.counted.clone(),
         campaign: presentation.campaign.clone(),
         pane: presentation.pane,
+        changing: Vec::new(),
     }
 }
 
@@ -518,6 +579,7 @@ where
             before: None,
             left: None,
             idle: false,
+            changing: Vec::new(),
         })
     }
 
@@ -650,6 +712,7 @@ where
         let reading = matches!(chip, Some(TimeChip::Reading { spinner: true, .. })) && self.rest.is_some();
         let mut content = frame(self.placement.view, if reading { self.rest } else { chip }, &self.presentation);
         content.busy = reading || updating;
+        content.changing.clone_from(&self.changing);
         content.summary = self.panel.model().and_then(|model| widget_core::model::Model::summary(&**model)).map(str::to_owned);
         let (measure, rows) = self.held_controls();
         if measure {
@@ -1135,6 +1198,21 @@ where
         &self.presentation
     }
 
+    fn say_changes(&mut self, time: TimeBind) {
+        if let Some(before) = self.before.as_mut() {
+            let changing = changes(&before.showing(time), &self.placement, &self.presentation, time, self.idle);
+            before.set_changing(changing);
+        }
+    }
+
+    fn set_changing(&mut self, changing: Vec<Changing>) {
+        if self.changing != changing {
+            self.changing = changing;
+            let frame = self.framed(self.chip.or(self.panel.frame().time), false);
+            self.panel.set_frame(frame);
+        }
+    }
+
     fn set_presentation(&mut self, presentation: Presentation) {
         if let Some(before) = self.before.as_mut() {
             before.set_presentation(presentation.clone());
@@ -1170,11 +1248,11 @@ where
     }
 
     fn held(&self) -> Vec<widget_core::HeldOption> {
-        self.before.as_ref().map_or_else(|| self.panel.held_options(), |before| before.held())
+        self.panel.held_options()
     }
 
     fn drawn_view(&self) -> Option<widget_core::ViewDrawn> {
-        self.before.as_ref().map_or_else(|| self.panel.drawn_view().cloned(), |before| before.drawn_view())
+        self.panel.drawn_view().cloned()
     }
 
     fn set_drilling(&mut self, drilling: widget_core::Drilling) {

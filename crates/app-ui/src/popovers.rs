@@ -528,7 +528,12 @@ fn pointed_tooltip(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], ch
             return true;
         }
         if let Some(rect) = spot.controls.menu.filter(|rect| rect.contains(pointer)) {
-            kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "menu")), crate::shell::WIDGET_SETTINGS, rect, true);
+            let label = spot.controls.menu_label.as_deref().unwrap_or(crate::shell::WIDGET_SETTINGS);
+            kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "menu")), label, rect, true);
+            return true;
+        }
+        if let Some((rect, label)) = spot.controls.measure.filter(|rect| !spot.answered && rect.contains(pointer)).zip(spot.controls.measure_label.as_deref()) {
+            kit_ui::text_tooltip(ctx, kit, Id::new(("header tip", spot.placement.0, "measure")), label, rect, false);
             return true;
         }
         if let Some(rect) = spot.controls.country.filter(|rect| rect.contains(pointer)) {
