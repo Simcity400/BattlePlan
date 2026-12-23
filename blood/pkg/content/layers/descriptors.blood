@@ -30,8 +30,9 @@ pub fn layer_id_is_valid(id: str) -> bool {
     true
 }
 
-/// Absolute without links. The mark for long paths is left out.
+/// Absolute without links, for something that is there. The mark for long paths is left out.
 priv fn canonical(path: str) -> str needs { std.sys.Fs } fails { content.Failure } {
+    let _ = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { kind, .. } => fail system(kind) }
     plain(std.sys.Fs.resolve(path) catch { std.sys.IoError { kind, .. } => fail system(kind) })
 }
 priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(stat) { stat.kind is .Dir } else { false } }
@@ -64,14 +65,18 @@ priv fn source_path(base: str, value: str, is_mod: bool, folder: bool) -> str ne
     canonical(at)?
 }
 
-priv fn read_document(path: str) -> content.parser.Document needs { std.sys.Fs } fails { content.Failure } { content.parser.parse(whole_file(path)?)? }
+priv fn read_document(path: str) -> content.parser.Document needs { std.sys.Fs } fails { content.Failure } { parsed(path, whole_file(path)?)? }
+/// A descriptor's text; what is wrong with it is told with its path.
+priv fn parsed(path: str, bytes: [u8]) -> content.parser.Document fails { content.Failure } {
+    content.parser.parse(bytes) catch { content.Failure { cause, why } => fail content.Failure { cause, why: "$path: $why" } }
+}
 
 priv struct Described { layer: Layer, document: content.parser.Document }
 
 /// A layer from its descriptor, with nothing read of its content yet.
 priv fn described(move id: str, path: str, base: str, is_mod: bool) -> Described needs { std.sys.Fs } fails { content.Failure } {
     let bytes = whole_file(path)?
-    let document = content.parser.parse(bytes)?
+    let document = parsed(path, bytes)?
     let folder = scalar(document, "path")?
     let archive = scalar(document, "archive")?
     let source: LayerSource = if folder is .Some(text) && archive is .None {
@@ -170,10 +175,8 @@ priv fn mod_id(document: content.parser.Document, descriptor: str) -> str fails 
 /// A mod that the launcher enables, on its way into the stack.
 priv struct Enabled { descriptor: str, described: Option<Described>, document: Option<content.parser.Document>, withheld: Option<str> }
 priv fn Enabled.withhold(mut enabled: Enabled, move why: str) { if enabled.withheld is .None { enabled.withheld = .Some(why) } }
-priv fn document_of(enabled: Enabled) -> Option<view content.parser.Document> from { enabled } {
-    if enabled.described is .Some(described) { return .Some(described.document) }
-    if enabled.document is .Some(document) { return .Some(document) }
-    .None
+priv fn document_of(enabled: Enabled) -> Option<content.parser.Document> {
+    if enabled.described is .Some(described) { .Some(described.document.clone()) } else { enabled.document.clone() }
 }
 
 /// Mods of the same display name: the line for a person, and their descriptors.

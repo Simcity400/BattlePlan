@@ -218,6 +218,7 @@ pub fn PackLayer.find(layer: PackLayer, path: [u8]) -> Option<(Vec<u8>, u32)> {
     let at = std.slice.partition_point(layer.files, { one => std.slice.cmp(one.0, path) == .Less })
     if at < layer.files.len() && layer.files[at].0.view_of() == path { .Some(layer.files[at].clone()) } else { .None }
 }
+priv fn carried_files(pack: Pack, layer: u64) -> Vec<(Vec<u8>, u32)> { pack.layers[layer].files.clone() }
 pub fn PackLayer.count(layer: PackLayer) -> u64 { layer.files.len() }
 pub fn PackLayer.path(layer: PackLayer, at: u64) -> [u8] from { layer } { layer.files[at].0 }
 

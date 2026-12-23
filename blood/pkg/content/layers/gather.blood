@@ -46,20 +46,27 @@ priv struct LauncherState { enabled_mods: Vec<str>, disabled_dlcs: Vec<str> }
 
 priv fn named(kind: str, id: str, failure: content.Failure) -> content.Failure { content.Failure { cause: failure.cause, why: "$kind $id: ${failure.why}" } }
 
-/// Reads what the layer holds and its digests; gives the digest of the whole layer.
-priv fn settle(mut layer: Layer) -> [u8; 32] needs { content.Reading } fails { content.Failure } {
+/// Reads what the layer holds.
+priv fn inventory_layer(mut layer: Layer, shown: bool) needs { content.Reading } fails { content.Failure } {
     if layer.source is .Folder(path) { layer.source = .Folder(canonical(path)?) }
-    let inventory = take_inventory(layer.source)?
-    hash_inventory(mut inventory, layer.source)?
+    layer.inventory = take_inventory(layer.source, shown)?
+}
+/// Reads every file and gives the digest of the whole layer.
+priv fn digest_layer(mut layer: Layer) -> [u8; 32] needs { content.Reading } fails { content.Failure } {
+    let source = layer.source.clone()
+    hash_inventory(mut layer.inventory, source)?
     let files = std.BTreeMap.new<Vec<u8>, [u8; 32]>()
-    for member in inventory.members { if member.covered { files.insert(member.path.clone(), member.digest) } }
-    layer.inventory = inventory
+    for member in layer.inventory.members { if member.covered { files.insert(member.path.clone(), member.digest) } }
     if layer.descriptor is .Some(descriptor) && layer.descriptor_digest is .Some(digest) {
         let key = if layer.role == .Mod { std.bytes.of_str("\0descriptor") } else { normalize_path(last_name(descriptor))? }
         if files.contains(key) { fail content.Failure.invalid("descriptor path collides with a covered layer file") }
         files.insert(key, digest)
     }
     layer_hash(files)
+}
+priv fn settle(mut layer: Layer) -> [u8; 32] needs { content.Reading } fails { content.Failure } {
+    inventory_layer(mut layer, false)?
+    digest_layer(mut layer)?
 }
 
 /// The mods that claim an id: the first, or the one that lies in the Workshop folder of that id.
@@ -291,6 +298,7 @@ pub fn gather(options: GatherOptions) -> (Mount, Gathered) needs { content.Readi
         missing.display_name = .Some(display_name.clone())
         missing.art_unmounted = .Some(why.clone())
         missing.withheld = .Some(why)
+        missing.facts = .Carried
         layers.push(missing)
         mods.push(Mod { id, display_name, declared_version, hash: WITHHELD_HASH })
     }
@@ -318,8 +326,8 @@ pub fn gather(options: GatherOptions) -> (Mount, Gathered) needs { content.Readi
         expected_mounts.push(mount)
         mount_layers.push(match layers[at].role { .Dlc => .Some(.Dlc(layers[at].id.clone())), .Mod => .Some(.Mod(layers[at].id.clone())), _ => .None })
     }
-    let recorded = stacked(layers)?
-    (Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), reports_uncovered: false, changed: [], lines: [] },
+    let recorded = stacked(layers, all_of(layers), false)?
+    (Mount { layers, recorded, shown: [], shown_defines: [], notes: Notebook.new(), reports_uncovered: false, changed: [], lines: [], packs: Vec.new_linear(), base_uncompared: false },
         Gathered { vanilla_hash, dlc, mods, language, order_notes, expected_mounts, mount_layers, mod_descriptors, withheld, withheld_causes })
 }
 
@@ -328,9 +336,7 @@ priv fn add_builtin(move layer: Layer, prefix: str, descriptor: Option<(str, [u8
     let _ = settle(mut layer)?
     for member in layer.inventory.members {
         if member.covered {
-            let path = std.bytes.of_str("$prefix/")
-            for byte in member.path { path.push(byte) }
-            own_files.insert(path, member.digest)
+            own_files.insert(below_name(prefix, member.path), member.digest)
         }
     }
     if descriptor is .Some((name, digest)) { own_files.insert(std.bytes.of_str("$prefix/$name"), digest) }
