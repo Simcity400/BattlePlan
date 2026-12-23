@@ -1,7 +1,8 @@
 /// What the game remembers of past fights, who fights beside whom, and what the last fights cost.
 namespace parity_e7
 
-fn push_histories(state: u64, mut menus: Vec<(u64, engine.air.MenuHistory)>, mut out: str) needs { engine.memory.Game } {
+/// Answers where the histories are: whose, and over which region.
+fn push_histories(state: u64, mut menus: Vec<(u64, engine.air.MenuHistory)>, mut out: str) -> Vec<(u64, u32)> needs { engine.memory.Game } {
     let rows: Vec<engine.air.LoopHistoryRow> = []
     let done = try engine.air.LoopHistory.walk(state, mut rows)
     if done is .Err(_) { rows.clear() }
@@ -25,11 +26,13 @@ fn push_histories(state: u64, mut menus: Vec<(u64, engine.air.MenuHistory)>, mut
     }
     push_owners(state, roots, slots, mut out)
     let histories: Vec<u64> = []
+    let places: Vec<(u64, u32)> = []
     let found = ""
     let done_slots = try engine.air.AirKamikaze.region_slots(roots) { root, area, history =>
         if history != 0 {
             histories.push(history)
-            found.push("history slot $root $area $history\n")
+            places.push((roots[root], area))
+            found.push("history slot ${roots[root]} $area $history\n")
         }
     }
     match done_slots {
@@ -39,6 +42,7 @@ fn push_histories(state: u64, mut menus: Vec<(u64, engine.air.MenuHistory)>, mut
     out.push(found)
     push_windows(histories, mut out)
     push_menus(histories, mut menus, mut out)
+    places
 }
 
 priv fn push_owners(state: u64, roots: [u64], slots: [u64], mut out: str) needs { engine.memory.Game } {

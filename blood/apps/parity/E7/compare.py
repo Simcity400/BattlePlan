@@ -1,5 +1,5 @@
 """Compares unit E7 with the Rust crates (Python 3.11+): what every reader of `engine.air` answers over a recorded run of the
-game, over the same memory with changed and missing words, and over made-up games.
+game, over the same memory with changed and missing words, and over the same memory with made-up fights, missions, raids and aces in it.
 
     python tools/cargo.py --local build --release -p trace-replay       (in the checkout RECORDER)
     python blood/apps/parity/E7/compare.py OUT GAME_FILE TRACE CAPTURES [--recorder DIR] [--seeds N] [--rate N] [--ship]
@@ -27,18 +27,19 @@ options.add_argument("captures")
 options.add_argument("--recorder", type=Path, default=root)
 options.add_argument("--seeds", default="0")
 options.add_argument("--rate", default="20000")
-options.add_argument("--made-seeds", default="400")
-options.add_argument("--made-rate", default="150")
+options.add_argument("--grafts", default="40")
+options.add_argument("--graft-seeds", default="25")
+options.add_argument("--graft-rate", default="400")
 options.add_argument("--ship", action="store_true")
 options.add_argument("--only", choices=["rust", "blood"])
 options = options.parse_args()
 out = options.out.resolve()
 out.mkdir(parents=True, exist_ok=True)
-SOURCES = ("air.rs", "worlds.rs")
-CRATES = sorted(set(re.findall(r"\b(engine_\w+)::", "".join((here / name).read_text(encoding="utf-8") for name in SOURCES)))) + ["zstd"]
+SOURCES = ("air.rs", "grafts.rs")
+CRATES = sorted(set(re.findall(r"\b((?:engine|game)_\w+)::", "".join((here / name).read_text(encoding="utf-8") for name in SOURCES)))) + ["zstd"]
 RUNS = {
     "trace": [options.game, options.trace, options.captures, options.seeds, options.rate],
-    "made": [options.made_seeds, options.made_rate, str(out / "worlds")],
+    "made": [options.game, options.trace, options.captures, options.grafts, options.graft_seeds, options.graft_rate, str(out / "grafts")],
 }
 
 

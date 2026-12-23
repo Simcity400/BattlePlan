@@ -22,11 +22,6 @@ fn push_wings(state: u64, mut kept: Option<engine.air.AirWingOperands>, mut out:
             { wing, leaf => {
                 let line = "wing score $wing ${leaf.id}"
                 leaf.planes.cells(mut line)
-                if leaf.score_stat is .Some((index, header, own)) {
-                    line.push(" $index")
-                    each(mut line, header)
-                    line.push(" $own")
-                } else { line.push(" -") }
                 line.push("\n")
                 say(mut line, "wing figures", engine.air.GameScoreInputs.read_wing(wing, leaf))
                 note(said, line)
@@ -59,9 +54,11 @@ priv fn note_owner(said: Shared<Mutex<str>>, slot: u32, entry: Option<u64>) {
     note(said, line)
 }
 priv fn push_wing_operands(mut source: engine.air.AirWingSource, fields: engine.air.AirWingFields, mut operands: engine.air.AirWingOperands, mut references: engine.equipment.ScopedResolver, mut names: Vec<u8>, mut out: str) needs { engine.memory.Game } {
-    if fields.crew is .Some(crew) {
-        source.row.acquired_manpower = .Some(crew[0])
-        source.row.exile_country = .Some(crew[1])
+    // As the collector does: what was not read ahead is read by itself.
+    let crew = if fields.crew.is_some() { fields.crew } else { crew_of(source.pointer) }
+    if crew is .Some(numbers) {
+        source.row.acquired_manpower = .Some(numbers[0])
+        source.row.exile_country = .Some(numbers[1])
     }
     let before = names.len()
     let name = try engine.air.AirWing.push_name(source.pointer, fields.name_header, mut names)
@@ -77,9 +74,14 @@ priv fn push_wing_operands(mut source: engine.air.AirWingSource, fields: engine.
     }
     let raid = operands.capture(source.pointer, source.pool, fields, mut source.row)
     say(mut out, "wing raid", raid)
-    source.row.replacement_setting = fields.replacement_setting
+    source.row.replacement_setting = if fields.replacement_setting.is_some() { fields.replacement_setting } else { engine.memory.read<u8>(source.pointer + exe.sites.after_strength(engine.air.AirWingReplacement.SETTING.offset)) }
     let fuel = engine.air.AirWing.fuel_inputs(source.pointer, source.row, fields.fuel, mut references)
     source.row.fuel_inputs = .Some(fuel)
+}
+
+priv fn crew_of(wing: u64) -> Option<[i32; 2]> needs { engine.memory.Game } {
+    let own = engine.memory.read<i32>(wing + engine.parts.AirWing.ACQUIRED_MANPOWER.offset)?
+    .Some([own, engine.memory.read<i32>(wing + exe.sites.after_strength(engine.parts.AirWing.EXILE_COUNTRY.offset))?])
 }
 
 fn push_wing_details(wings: [engine.air.AirWingSource], mut out: str) needs { engine.memory.Game } {
@@ -128,6 +130,7 @@ impl engine.air.AirRegionalMissionCarry for Missions {
 
 fn push_missions(state: u64, sources: [engine.air.AirWingSource], mut carry: Missions, mut out: str) needs { engine.memory.Game } {
     let wings = [engine.air.WingIdentity.new(source) for source in sources]
+    wings.sort_by_key { wing => wing.mission_pointer }
     for i in 0..wings.len() {
         if i % 7 != 0 { continue }
         out.push("effective ${wings[i].effective_country()} ${wings[i].mission_pointer}")
@@ -149,7 +152,7 @@ fn push_missions(state: u64, sources: [engine.air.AirWingSource], mut carry: Mis
     }
 }
 
-fn push_losses(state: u64, sources: [engine.air.AirWingSource], mut out: str) needs { engine.memory.Game } {
+fn push_losses(state: u64, sources: [engine.air.AirWingSource], found: [(u64, u32)], mut out: str) needs { engine.memory.Game } {
     let count = try engine.air.AirLossSites.wing_count(state)
     say(mut out, "loss wings", count)
     let rows: Vec<engine.air.RosterRow> = []
@@ -159,8 +162,8 @@ fn push_losses(state: u64, sources: [engine.air.AirWingSource], mut out: str) ne
     for nth in 0..sources.len() {
         if nth % 23 != 0 { continue }
         let wing = sources[nth].pointer
-        let receiver = sources[nth].row.owner_pointer
-        let area = sources[nth].row.mission_region ?? nth.to_u32() % 200
+        // Where the game remembers fights, or somewhere else.
+        let (receiver, area) = if found.len() == 0 { (sources[nth].row.owner_pointer, nth.to_u32() % 200) } else { found[nth / 23 * 7 % found.len()] }
         let tags = [wing + 0x7c, wing + 0x80]
         for (enemy, cause) in [(0u8, 0i32), (1, 1), (0, 2), (1, 3), (2, 0), (0, 9)] {
             let family = (try engine.air.AirLossSites.selected_family(wing, enemy)).ok() ?? 3

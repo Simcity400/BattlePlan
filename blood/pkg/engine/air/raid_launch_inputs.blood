@@ -250,13 +250,17 @@ priv fn walk_launch_countries(game_state: u64, memo: engine.world.DefinitionMemo
             flag = .Some(need(engine.memory.read<u8>(need(autonomous.element(slot, 1), unreadable)?), unreadable)?.to_u32())
         }
         let reservations_start = rows.reservations.len()
-        list_of(owner, CONVOY_RESERVATIONS, 8, "convoy reservations invalid")?.pointers("convoy reservation unreadable") { _, address =>
-            let missing = "convoy reservation unreadable or null"
-            if address == 0 { return refused(missing)? }
-            let pair = need(engine.memory.read<u64>(address), missing)?
-            rows.reservations.push(pair.to_u32())
-            rows.reservations.push((pair >> 32).to_u32())
-        }?
+        let held = list_of(owner, CONVOY_RESERVATIONS, 8, "convoy reservations invalid")?
+        let next: u32 = 0
+        while next < held.count {
+            let page = pointers_at(held, next, std.num.min(held.count - next, PAGE), "convoy reservation unreadable")?
+            next += page.len().to_u32()
+            for address in page {
+                let pair = need(if address == 0 { .None } else { engine.memory.read<u64>(address) }, "convoy reservation unreadable or null")?
+                rows.reservations.push(pair.to_u32())
+                rows.reservations.push((pair >> 32).to_u32())
+            }
+        }
         rows.countries.push(RaidLaunchInputsCountryRow { canonical_slot: slot, volunteer_stockpile_planes: .None, modifiers, autonomous: flag, reservations_start, reservations_len: rows.reservations.len() - reservations_start })
         push_aces(list_of(owner, engine.country.Country.ACES, 8, "ace roster invalid")?, slot, ace_table, memo, mut types, mut rows.aces)?
         if !selected(slot) || slot >= airs.count { continue }
@@ -309,16 +313,32 @@ priv fn push_sites(sites: engine.memory.List, slot: u32, list: u8, site_table: u
         first += page.len().to_u32()
         let bases = engine.memory.gather(move page, LAUNCH_SITE)
         let start = output.len()
-        let present: Vec<u64> = []
+        // The first site that is not sound counts only when the containers of those before it can be read.
+        let unsound: Option<str> = .None
+        let entries: Vec<u64> = []
         for i in 0..bases.len() {
-            if bases.object(i).address == 0 || bases.read(i, engine.memory.Field<engine.parts.AirBase, u64> { offset: 0 }) != .Some(site_table) { return refused("air site vtable mismatch")? }
-            let containers = need(list_in(bases, i, engine.parts.AirBase.COUNTRY_CONTAINERS, 8), "air site containers invalid")?
-            let container: u64 = 0
-            if containers.element(slot, 8) is .Some(at) { container = need(engine.memory.read<u64>(at), "air site container unreadable")? }
-            if container != 0 { present.push(container) }
-            output.push(SiteRow { canonical_slot: slot, ordinal, list, base: bases.get(i, engine.parts.AirBase.HANDLE) ?? 0, container_capacity_raw: if container == 0 { .None } else { .Some(0) } })
+            let handle = bases.read(i, engine.parts.AirBase.HANDLE)
+            if bases.object(i).address == 0 || handle.is_none() || bases.read(i, engine.memory.Field<engine.parts.AirBase, u64> { offset: 0 }) != .Some(site_table) {
+                unsound = .Some("air site vtable mismatch")
+                break
+            }
+            let .Some(containers) = list_in(bases, i, engine.parts.AirBase.COUNTRY_CONTAINERS, 8) else {
+                unsound = .Some("air site containers invalid")
+                break
+            }
+            entries.push(containers.element(slot, 8) ?? 0)
+            output.push(SiteRow { canonical_slot: slot, ordinal, list, base: handle ?? 0, container_capacity_raw: .None })
             ordinal += 1
         }
+        let present: Vec<u64> = []
+        for i in 0..entries.len() {
+            if entries[i] == 0 { continue }
+            let container = need(engine.memory.read<u64>(entries[i]), "air site container unreadable")?
+            if container == 0 { continue }
+            present.push(container)
+            output[start + i].container_capacity_raw = .Some(0)
+        }
+        if unsound is .Some(why) { return refused(why)? }
         let capacities = gather_all(present, LAUNCH_CONTAINER, "air site container capacity unreadable")?
         let next: u64 = 0
         for i in start..output.len() {

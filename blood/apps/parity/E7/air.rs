@@ -1,13 +1,14 @@
-//! What the Rust readers of the air war make of a recorded run of the game, and of the made-up games in `worlds.rs`.
+//! What the Rust readers of the air war make of a recorded run of the game.
 //! usage: air trace GAME_EXE TRACE CAPTURES SEEDS RATE OUT
-//!        air made SEEDS RATE WORLDS OUT
+//!        air made GAME_EXE TRACE CAPTURES GRAFTS SEEDS RATE FILE OUT
 //! OUT gets one line for each row, hour by hour, for the first CAPTURES hours that were read whole. Then all of it is read
-//! again SEEDS times from the last hour's memory with one word in RATE changed or taken away. WORLDS gets the made-up
-//! memories for the other side. Standard error names every read that the trace cannot answer.
+//! again SEEDS times from the last hour's memory with one word in RATE changed or taken away. `made` puts GRAFTS times what
+//! `grafts.rs` makes up into that memory, writes it to FILE for the other side, and damages only what is made up.
+//! Standard error names every read that the trace cannot answer.
 //! `mod pages` and `mod trace` are those of the crate trace-replay.
 mod pages;
 mod trace;
-mod worlds;
+mod grafts;
 
 use engine_air_history::{air_kamikaze, air_loss_sites, air_participant_vectors as participants, cair_region_combat_data as combat, cloop_history, menu_history};
 use engine_native::{
@@ -118,8 +119,8 @@ fn listed<T: Put>(out: &mut String, tag: &str, done: Result<(), &'static str>, r
 
 // ---- memory with damage ----
 
-/// The memory of `inner` in which some words have changed or are gone, always the same ones for a seed.
-struct Damaged<'a, M> { inner: &'a M, seed: u64, rate: u64 }
+/// The memory of `inner` in which some words in the range `within` have changed or are gone, always the same ones for a seed.
+struct Damaged<'a, M> { inner: &'a M, seed: u64, rate: u64, within: std::ops::Range<usize> }
 
 fn mixed(word: u64, seed: u64) -> u64 {
     let mut h = word ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
@@ -133,7 +134,7 @@ impl<M: Memory> Memory for Damaged<'_, M> {
         if to.is_empty() { return true }
         let (from, end) = (address as u64, (address as u64).wrapping_add(to.len() as u64));
         if end < from { return false }
-        if self.seed == 0 { return self.inner.copy(address, to) }
+        if self.seed == 0 || !self.within.contains(&address) { return self.inner.copy(address, to) }
         let mut changes = Vec::new();
         for word in from / 8..=(end - 1) / 8 {
             let h = mixed(word, self.seed);
@@ -218,6 +219,8 @@ impl cequipment_variant::StatWitness for Quiet { fn quiet(&self) -> Result<cequi
 struct Kept {
     reuse: Reuse, missions: Missions, transport: cair_wing::transport_operands::Scratch, menus: Vec<(usize, menu_history::History)>, combat: Option<combat::Reader>, volunteers: launch::VolunteerAir,
     registrations: Vec<cair_base::RegistrationRow>, wings: Vec<u64>, resolved: Vec<cair_base::ResolvedLink>,
+    /// Orders of players that a graft has made up.
+    orders: Vec<[u64; 4]>,
 }
 impl Kept {
     fn new() -> Self { Self { registrations: vec![Default::default(); 40_000], wings: vec![0; 100_000], resolved: vec![None; 1 << 17], ..Self::default() } }
@@ -228,14 +231,15 @@ fn hour<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, kept: &mut 
     registrations(memory, base, state, &bases, kept, out);
     let sources = wings(memory, base, state, kept, out);
     regional(memory, base, state, &sources, kept, out);
-    histories(memory, base, state, kept, out);
-    losses(memory, base, state, &sources, out);
+    let found = histories(memory, base, state, kept, out);
+    losses(memory, base, state, &sources, &found, out);
     donors(memory, base, state, out);
     damages(memory, base, state, hour, kept, out);
     raids(memory, base, state, kept, out);
     scores(memory, base, state, out);
     aces(memory, base, state, out);
     commands(memory, base, state, out);
+    orders(memory, base, state, &kept.orders, out);
 }
 
 // ---- bases, their registrations and what the page of a base asks ----
@@ -312,6 +316,8 @@ fn registrations<M: Memory>(memory: &M, base: usize, state: usize, bases: &[cair
 const STRATEGIC_AIR_MANAGER: usize = engine_native::cgame_state::STRATEGIC_AIR_MANAGER;
 fn pointer(memory: &impl Memory, address: usize) -> Option<usize> { engine_native_memory::read::<u64>(memory, address).map(|value| value as usize).filter(|&value| value != 0) }
 
+fn number(memory: &impl Memory, address: usize) -> Option<i32> { engine_native_memory::read(memory, address) }
+
 // ---- wings and their missions ----
 
 fn wings<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out: &mut String) -> Vec<cair_wing::Source> {
@@ -328,15 +334,17 @@ fn wings<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out:
             |wing, pool, row, admitted| {
                 let said = &mut *said.borrow_mut();
                 if whole {
-                    row.acquired_manpower = admitted.crew.map(|crew| crew[0]);
-                    row.exile_country = admitted.crew.map(|crew| crew[1]);
+                    // As the collector does: what was not read ahead is read by itself.
+                    let crew = admitted.crew.or_else(|| Some([number(memory, wing + 0x80)?, number(memory, wing + engine_sites::after_strength(0x9c8))?]));
+                    row.acquired_manpower = crew.map(|crew| crew[0]);
+                    row.exile_country = crew.map(|crew| crew[1]);
                     let (mut used, mut required) = (names.len(), names.len());
                     let name = cair_wing::capture_name_growing(memory, wing, admitted.name_header, &mut names, &mut used, &mut required);
                     names.truncate(used);
                     row.name = name.ok();
                     line!(said, "wing name", name.map(|(start, len)| Text(&names[start..start + len])).map_err(|why| cair_wing::NameFailure::REASONS[why.index()]));
                     line!(said, "wing raid", transport.capture_prefetched(memory, wing, pool, admitted.pool_definition, admitted.raid_reference_raw, row));
-                    row.replacement_setting = admitted.replacement_setting;
+                    row.replacement_setting = admitted.replacement_setting.or_else(|| engine_native_memory::read(memory, wing + engine_sites::after_strength(cair_wing::replacement::SETTING)));
                     row.fuel_inputs = Some(match &admitted.fuel {
                         Some(gathered) => cair_wing::fuel_inputs::from_gathered(memory, base, wing, row, gathered, &mut references),
                         None => cair_wing::fuel_inputs::capture(memory, base, wing, row, &mut references),
@@ -346,9 +354,9 @@ fn wings<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out:
             },
             |wing, leaf| {
                 let said = &mut *said.borrow_mut();
-                line!(said, "wing score", wing, leaf.id, leaf.planes, leaf.score_stat);
-                let r = score::read_wing(memory, wing, leaf);
-                line!(said, "wing figures", r);
+                // What `leaf` has read ahead is not compared: Rust reads the wings behind a damaged one without it. The figures are.
+                line!(said, "wing score", wing, leaf.id, leaf.planes);
+                line!(said, "wing figures", score::read_wing(memory, wing, leaf));
             },
             |slot, entry| line!(&mut *said.borrow_mut(), "wing owner", slot, entry),
         );
@@ -367,7 +375,8 @@ fn wings<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out:
 }
 
 fn regional<M: Memory>(memory: &M, base: usize, state: usize, sources: &[cair_wing::Source], kept: &mut Kept, out: &mut String) {
-    let wings: Vec<_> = sources.iter().filter_map(|source| missions::WingIdentity::new(source.pointer, source.pool, &source.row).ok()).collect();
+    let mut wings: Vec<_> = sources.iter().filter_map(|source| missions::WingIdentity::new(source.pointer, source.pool, &source.row).ok()).collect();
+    wings.sort_by_key(|wing| wing.mission_pointer);
     for wing in wings.iter().step_by(7) { line!(out, "effective", wing.effective_country(), wing.mission_pointer, wing.region) }
     for carries in [false, true] {
         let (mut rows, mut failure) = (Vec::new(), missions::FailureContext::default());
@@ -381,7 +390,7 @@ fn regional<M: Memory>(memory: &M, base: usize, state: usize, sources: &[cair_wi
 
 // ---- what the game remembers of past fights ----
 
-fn histories<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out: &mut String) {
+fn histories<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out: &mut String) -> Vec<(usize, u32, usize)> {
     let mut rows = Vec::new();
     let outcome = cloop_history::walk(memory, base, state, &mut rows);
     all(out, "history", outcome, &rows);
@@ -405,7 +414,7 @@ fn histories<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, 
         }
     }
     let mut found = Vec::new();
-    let done = air_kamikaze::region_slots(memory, &roots, |root, region, history| { if history != 0 { found.push((root, region, history)) } Ok(()) });
+    let done = air_kamikaze::region_slots(memory, &roots, |root, region, history| { if history != 0 { found.push((roots[root], region, history)) } Ok(()) });
     line!(out, "history slots", done.map(|()| found.len()));
     let histories: Vec<usize> = found.iter().map(|found| found.2).collect();
     for (root, region, history) in &found { line!(out, "history slot", root, region, history) }
@@ -455,9 +464,10 @@ fn histories<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, 
         }
     }
     kept.menus = fresh;
+    found
 }
 
-fn losses<M: Memory>(memory: &M, base: usize, state: usize, sources: &[cair_wing::Source], out: &mut String) {
+fn losses<M: Memory>(memory: &M, base: usize, state: usize, sources: &[cair_wing::Source], found: &[(usize, u32, usize)], out: &mut String) {
     line!(out, "loss wings", air_loss_sites::wing_count(memory, base, state));
     let mut rows = Vec::new();
     let done = air_loss_sites::roster(memory, base, state, &mut rows);
@@ -465,8 +475,9 @@ fn losses<M: Memory>(memory: &M, base: usize, state: usize, sources: &[cair_wing
     let singleton = engine_sites::at(base, engine_native::cgame_state::SINGLETON_RVA).unwrap_or(0);
     let tags = |at: usize| [at, at + 4];
     for (nth, source) in sources.iter().enumerate().step_by(23) {
-        let (receiver, wing) = (source.row.owner_pointer, source.pointer);
-        let region = source.row.mission_region.unwrap_or(nth as u32 % 200);
+        let wing = source.pointer;
+        // Where the game remembers fights, or somewhere else.
+        let (receiver, region) = found.get(nth / 23 * 7 % found.len().max(1)).map_or((source.row.owner_pointer, nth as u32 % 200), |found| (found.0, found.1));
         for (enemy, cause) in [(0, 0), (1, 1), (0, 2), (1, 3), (2, 0), (0, 9)] {
             let family = air_loss_sites::selected_family(memory, base, wing, enemy).unwrap_or(3);
             let before = air_loss_sites::before(memory, base, state, receiver, region, enemy, cause, family);
@@ -638,19 +649,73 @@ fn commands<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) 
     line!(out, "player", command_inputs::player_at(memory, base, state).map(|player| (player.key, player.country, player.name)));
 }
 
+/// The orders and the people that a graft has made up. A person has no class.
+fn orders<M: Memory>(memory: &M, base: usize, state: usize, orders: &[[u64; 4]], out: &mut String) {
+    if orders.is_empty() { return }
+    let inputs = command_inputs::Inputs::new(memory, base);
+    if let Err(why) = &inputs { out.push_str(&format!("order buildings !{why}\n")) }
+    for [at, class, player, actor] in orders {
+        let at = *at as usize;
+        line!(out, "header", command_inputs::header(memory, at));
+        if *class == 0 { line!(out, "player", command_inputs::player_at(memory, base, at).map(|player| (player.key, player.country, player.name))); continue }
+        let Ok(inputs) = &inputs else { continue };
+        let Some(kind) = engine_executable::executable_tables::commands().ok().and_then(|tables| tables.kinds.iter().find(|kind| u64::from(kind.vtable) == *class)) else { continue };
+        let owner = command_inputs::target(memory, base, state, inputs, at, kind.target, *player as u32 as i32, *actor as u32);
+        line!(out, "order", class, player, actor, owner.map(|owner| match owner { command_inputs::Resolution::Country(country) => (0u32, country), command_inputs::Resolution::Automatic => (1, 0), command_inputs::Resolution::Unknown => (2, 0) }));
+    }
+}
+
 // ---- the runs ----
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["trace", exe, trace, captures, seeds, rate, out] => replay(exe, trace, captures.parse()?, seeds.parse()?, rate.parse()?, out),
-        ["made", seeds, rate, made, out] => worlds::run(seeds.parse()?, rate.parse()?, made, out),
-        _ => Err("usage: air trace GAME_EXE TRACE CAPTURES SEEDS RATE OUT | made SEEDS RATE WORLDS OUT".into()),
+        ["trace", exe, trace, captures, seeds, rate, out] => {
+            let (seeds, rate): (u64, u64) = (seeds.parse()?, rate.parse()?);
+            let mut to = std::io::BufWriter::new(std::fs::File::create(out)?);
+            let mut kept = Kept::new();
+            replay(exe, trace, captures.parse()?, |memory, base, state, at, is_last| {
+                let mut text = format!("hour {at}\n");
+                hour(&Damaged { inner: memory, seed: 0, rate, within: 0..usize::MAX }, base, state, at, &mut kept, &mut text);
+                to.write_all(text.as_bytes())?;
+                let holes = std::mem::take(&mut memory.told.borrow_mut().holes);
+                for seed in 1..=if is_last { seeds } else { 0 } {
+                    let mut text = format!("seed {seed}\n");
+                    hour(&Damaged { inner: memory, seed, rate, within: 0..usize::MAX }, base, state, at, &mut kept, &mut text);
+                    to.write_all(text.as_bytes())?;
+                }
+                memory.told.borrow_mut().holes = holes;
+                Ok(())
+            })
+        }
+        ["made", exe, trace, captures, count, seeds, rate, file, out] => {
+            let (count, seeds, rate): (u64, u64, u64) = (count.parse()?, seeds.parse()?, rate.parse()?);
+            let mut to = std::io::BufWriter::new(std::fs::File::create(out)?);
+            let mut kept = Kept::new();
+            let classes = grafts::Classes::read(std::path::Path::new(exe))?;
+            replay(exe, trace, captures.parse()?, |memory, base, state, at, is_last| {
+                let mut made = Vec::new();
+                for nth in 1..=if is_last { count } else { 0 } {
+                    let graft = grafts::graft(memory, base, state, at, nth, &classes);
+                    grafts::write(&graft, &mut made);
+                    kept.orders = graft.orders.clone();
+                    for seed in 0..=seeds {
+                        let mut text = format!("graft {nth} seed {seed}\n");
+                        hour(&Damaged { inner: &graft.memory, seed: if seed == 0 { 0 } else { nth * 1000 + seed }, rate, within: grafts::AREA }, base, state, at, &mut kept, &mut text);
+                        to.write_all(text.as_bytes())?;
+                    }
+                }
+                if is_last { std::fs::write(file, &made)? }
+                memory.told.borrow_mut().holes.clear();
+                Ok(())
+            })
+        }
+        _ => Err("usage: air trace GAME_EXE TRACE CAPTURES SEEDS RATE OUT | made GAME_EXE TRACE CAPTURES GRAFTS SEEDS RATE FILE OUT".into()),
     }
 }
 
-fn replay(exe: &str, trace: &str, captures: u32, seeds: u64, rate: u64, out: &str) -> Result<(), Box<dyn Error>> {
-    let mut to = std::io::BufWriter::new(std::fs::File::create(out)?);
+/// Calls `each` at every hour that was read whole, with whether it is the last one.
+fn replay(exe: &str, trace: &str, captures: u32, mut each: impl FnMut(&Replayed, usize, usize, i32, bool) -> Result<(), Box<dyn Error>>) -> Result<(), Box<dyn Error>> {
     let file = std::fs::read(trace)?;
     let mut reader = Reader::new(&file)?;
     let base = reader.base as usize;
@@ -658,7 +723,6 @@ fn replay(exe: &str, trace: &str, captures: u32, seeds: u64, rate: u64, out: &st
     let build = engine_executable::build::hash_executable(game.as_slice())?;
     engine_sites::install_file(&game, &build.sha256, base, engine_executable::fixed_tokens::check).map_err(|withheld| withheld.to_string())?;
     let mut memory = Replayed::default();
-    let mut kept = Kept::new();
     let (mut done, mut holes) = (0, std::collections::BTreeSet::new());
     let mut next = reader.next()?;
     while let Some(step) = next {
@@ -666,23 +730,11 @@ fn replay(exe: &str, trace: &str, captures: u32, seeds: u64, rate: u64, out: &st
         next = reader.next()?;
         while let Some(more) = next.take_if(|step| step.kind == MORE) { memory.apply(&more); next = reader.next()?; }
         if step.kind != Kind::GateClosed as u32 || step.what != 1 { continue }
-        let state = step.long(0) as usize;
-        let mut text = format!("hour {}\n", step.hour);
-        hour(&Damaged { inner: &memory, seed: 0, rate }, base, state, step.hour, &mut kept, &mut text);
-        to.write_all(text.as_bytes())?;
-        for hole in std::mem::take(&mut memory.told.borrow_mut().holes) { holes.insert(hole); }
         done += 1;
-        if done == captures {
-            for seed in 1..=seeds {
-                let mut text = format!("seed {seed}\n");
-                hour(&Damaged { inner: &memory, seed, rate }, base, state, step.hour, &mut kept, &mut text);
-                to.write_all(text.as_bytes())?;
-                memory.told.borrow_mut().holes.clear();
-            }
-            break;
-        }
+        each(&memory, base, step.long(0) as usize, step.hour, done == captures)?;
+        for hole in std::mem::take(&mut memory.told.borrow_mut().holes) { holes.insert(hole); }
+        if done == captures { break }
     }
-    to.flush()?;
     if done != captures { return Err(format!("the trace has {done} captures").into()) }
     for (address, len) in &holes { eprintln!("{address} {len}") }
     Ok(())

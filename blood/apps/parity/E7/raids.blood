@@ -186,3 +186,34 @@ fn push_commands(state: u64, mut out: str) needs { engine.memory.Game } {
     let player = try engine.air.CommandInputs.player_at(state)
     say(mut out, "player", player)
 }
+
+/// The orders and the people that a graft has made up. A person has no class.
+fn push_orders(state: u64, orders: [[u64; 4]], tables: exe.commands.CommandTables, module: u64, mut out: str) needs { engine.memory.Game } {
+    if orders.len() == 0 { return }
+    let read = try engine.air.CommandBuildings.read()
+    if read is .Err(refused) { say(mut out, "order buildings", refused.why) }
+    for order in orders {
+        let header = try engine.air.CommandInputs.header(order[0])
+        say(mut out, "header", header)
+        if order[1] == 0 {
+            let player = try engine.air.CommandInputs.player_at(order[0])
+            say(mut out, "player", player)
+            continue
+        }
+        let .Ok(buildings) = read else { continue }
+        for kind in tables.kinds {
+            if kind.vtable.to_u64() != order[1] { continue }
+            let owners = engine.air.CommandOwners.new(state, module, tables, buildings)
+            let owner = try owners.target(order[0], kind.target, order[2].to_u32().to_i32(), order[3].to_u32())
+            out.push("order ${order[1]} ${order[2]} ${order[3]}")
+            match owner {
+                .Ok(.Country(country)) => out.push(" 0 $country")
+                .Ok(.Automatic) => out.push(" 1 0")
+                .Ok(.Unknown) => out.push(" 2 0")
+                .Err(refused) => refused.why.cells(mut out)
+            }
+            out.push("\n")
+            break
+        }
+    }
+}
