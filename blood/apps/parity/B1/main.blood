@@ -1,7 +1,7 @@
 /// usage: b1 DIR [PART ..]. Reads DIR/PART.draws and writes DIR/PART.blood.
 namespace parity.b1
 
-priv const PARTS: [str; 10] = ["time", "values", "land", "fuel", "air", "model", "battles", "wars", "peace", "folders"]
+priv const PARTS: [str; 11] = ["time", "values", "land", "fuel", "air", "model", "battles", "wars", "peace", "folders", "constants"]
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     try {
@@ -21,7 +21,8 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
                 "battles" => battles(mut r, mut out)
                 "wars" => wars(mut r, mut out)
                 "peace" => peace(mut r, mut out)
-                _ => folders(mut out)
+                "folders" => folders(mut out)
+                _ => constants(mut out)
             }
             if !r.is_done() { std.sys.Stdio.eprintln("$part: not every drawn number was used") }
             std.sys.write_text("${given[0]}/$part.blood", out)?
