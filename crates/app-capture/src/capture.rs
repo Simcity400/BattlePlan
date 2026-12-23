@@ -735,7 +735,7 @@ impl ReadbackSlot {
     }
 }
 
-pub(crate) fn unpack_rgba8(bytes: &[u8], layout: Rgba8Layout, format: wgpu::TextureFormat, dst: &mut Vec<u8>) -> Result<(), CaptureError> {
+pub fn unpack_rgba8(bytes: &[u8], layout: Rgba8Layout, format: wgpu::TextureFormat, dst: &mut Vec<u8>) -> Result<(), CaptureError> {
     if !is_supported_capture_format(format) {
         return Err(CaptureError::UnsupportedTextureFormat(format));
     }
@@ -1147,7 +1147,7 @@ pub struct PhaseEstimate {
 }
 
 impl PhaseEstimate {
-    pub(crate) fn simultaneous_total(self) -> u64 {
+    pub fn simultaneous_total(self) -> u64 {
         self.app_private_bytes
             .saturating_add(self.children_private_bytes)
             .saturating_add(self.gpu_bytes)
@@ -1161,7 +1161,7 @@ pub struct AdmissionEstimate {
 }
 
 impl AdmissionEstimate {
-    pub(crate) fn limiting(&self) -> Option<(ExportPhase, u64)> {
+    pub fn limiting(&self) -> Option<(ExportPhase, u64)> {
         self.phases
             .iter()
             .map(|phase| (phase.phase, phase.simultaneous_total()))
