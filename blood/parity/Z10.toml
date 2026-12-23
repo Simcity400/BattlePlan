@@ -1,0 +1,15 @@
+# One answer, from the file: production.lines, whose cells need only their hour and what earlier runs summed up, and
+# land.equipment-losses-months, a finding over the whole history.
+folders = ["pkg/facts", "pkg/campaign"]
+
+[[case]]
+name = "lines-long8"
+kind = "answers"
+rust = ["reference", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "production.lines", "--full", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "production.lines", "--image", "{answer:lines-long8}"]
+
+[[case]]
+name = "losses-long8"
+kind = "answers"
+rust = ["reference", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months", "--full", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "land.equipment-losses-months", "--image", "{answer:losses-long8}"]

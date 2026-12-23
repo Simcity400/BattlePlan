@@ -3,7 +3,8 @@
 
 [reference]
 app = "19f46a0997"       # battleplan, battleplan-cli, battleplan-recorder and viewer, as they are at this commit
-exporter = "c485a2bd52"  # the commit of the branch blood-reference that built `reference` and the capturing viewer
+exporter = "92373fbd1c"  # the commit of the branch blood-reference that built `reference` and the capturing viewer
+pictures = "f27fc7989d"  # the commit of blood-reference that built the app whose map stands still between commands, for blood/e2e
 
 [recording.spain1]
 about = "the campaign in format 1, which the Rust app refuses; long6 answers for it"
