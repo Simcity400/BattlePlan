@@ -51,6 +51,7 @@ fn inputs(folders: &[String], out: &Path) {
         fs::write(out.join(name), text).unwrap();
     };
     list("texts.list", &["txt", "gfx", "gui", "asset", "lua", "mod", "dlc", "settings", "yml"]);
+    list("textures.list", &["dds", "tga"]);
     list("pictures.list", &["dds", "tga", "png", "jpg", "jpeg", "bmp", "ico"]);
     list("cursors.list", &["cur", "ani"]);
     let mut words = BTreeSet::new();
@@ -212,13 +213,19 @@ fn views(out: &mut String, name: &str, bytes: &[u8]) {
     }
     out.push('\n');
 }
-/// Every picture as it is; of those below 200 KB also three damaged ones.
+/// Every texture as it is.
+fn textures(list: &str) -> String {
+    let mut out = String::new();
+    for path in lines(list) { views(&mut out, &path, &fs::read(&path).unwrap()); }
+    out
+}
+/// The other pictures as they are, and of every picture below 200 KB three damaged ones.
 fn pictures(list: &str) -> String {
     let mut out = String::new();
     let mut r = Random(99);
     for path in lines(list) {
         let bytes = fs::read(&path).unwrap();
-        views(&mut out, &path, &bytes);
+        if !path.ends_with(".dds") && !path.ends_with(".tga") { views(&mut out, &path, &bytes); }
         if bytes.len() < 8 || bytes.len() > 200_000 { continue; }
         views(&mut out, &path, &bytes[..r.below(bytes.len())]);
         for _ in 0..2 {
@@ -254,6 +261,7 @@ fn main() {
         "inputs" => return inputs(&args[2..], Path::new(&args[1])),
         "numbers" => numbers(&args[1]),
         "grammar" => grammar(&args[1]),
+        "textures" => textures(&args[1]),
         "pictures" => pictures(&args[1]),
         "cursors" => cursors(&args[1]),
         other => panic!("no comparison called {other}"),

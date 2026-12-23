@@ -12,6 +12,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         match args[0] {
             "numbers" => numbers(args[1], mut out)?
             "grammar" => grammar(args[1], mut out)?
+            "textures" => provide { sys.maths.C } { textures(args[1], mut out)? }
+            "pictures" => provide { sys.maths.C } { pictures(args[1], mut out)? }
+            "cursors" => cursors(args[1], mut out)?
             _ => {
                 std.sys.Stdio.eprintln("no comparison called ${args[0]}")
                 return 2
@@ -328,5 +331,159 @@ fn grammar(list: str, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { std
         for _ in 0..depth { deep.push_str("a={") }
         for _ in 0..depth { deep.push_str("}") }
         readings(mut out, "deep", deep)
+    }
+}
+
+fn push_size(mut out: std.bytes.Bytes, width: u32, height: u32) {
+    out.push_u64(width.to_u64())
+    out.push_byte('x')
+    out.push_u64(height.to_u64())
+}
+fn push_texture(mut out: std.bytes.Bytes, result: Result<content.image.Texture, content.image.Undecoded>) needs { sys.maths.C } {
+    match result {
+        .Err(refused) => {
+            let text: str = match refused { .Undecodable(_) => "!Undecodable(", .Unsupported(_) => "!Unsupported(", .Undefined(_) => "!Undefined(", .Device(_) => "!Device(", .OverBudget(_) => "!OverBudget(" }
+            content.push_quoted(mut text, refused.why())
+            text.push(")")
+            push_line_text(mut out, text)
+        }
+        .Ok(texture) => {
+            let all = std.bytes.Bytes.new()
+            for face in texture.mips {
+                for level in face {
+                    all.push_u32_le(level.width)
+                    all.push_u32_le(level.height)
+                    all.push_bytes(level.data)
+                }
+            }
+            out.push_str(texture.format.name())
+            out.push_byte(' ')
+            push_size(mut out, texture.width, texture.height)
+            out.push_str(" faces ")
+            out.push_u64(texture.faces.to_u64())
+            out.push_str(" levels ")
+            out.push_u64(texture.mips[0].len())
+            out.push_byte(' ')
+            push_sha(mut out, all, 16)
+            out.push_str(" base ")
+            let base = try content.image.base_pixels(texture)
+            match base {
+                .Ok(image) => {
+                    push_sha(mut out, image.pixels, 16)
+                    if image.width.to_u64() * image.height.to_u64() <= 65536 {
+                        out.push_byte(' ')
+                        push_sha(mut out, content.image.resample(image, image.width / 2 + 1, image.height * 2 / 3 + 1).pixels, 16)
+                    } else {
+                        out.push_str(" -")
+                    }
+                }
+                .Err(failure) => {
+                    out.push_byte('!')
+                    push_line_text(mut out, failure.why)
+                }
+            }
+        }
+    }
+}
+fn views(mut out: std.bytes.Bytes, name: str, bytes: [u8]) needs { sys.maths.C } {
+    let lower = std.text.from_utf8_lossy(content.parser.lower(name))
+    out.push_str(name)
+    out.push_str(" | ")
+    push_texture(mut out, try content.image.decode_texture(name, bytes, content.image.Decode { force_pow2_textures: false }, .None))
+    out.push_str(" | ")
+    push_texture(mut out, try content.image.decode_texture(name, bytes, content.image.Decode { force_pow2_textures: true }, .Some(1048576)))
+    if lower.ends_with(".tga") {
+        out.push_str(" | ")
+        let plain = try content.image.decode_tga(bytes)
+        match plain {
+            .Ok(image) => {
+                push_size(mut out, image.width, image.height)
+                out.push_byte(' ')
+                push_sha(mut out, image.pixels, 16)
+            }
+            .Err(failure) => push_failure(mut out, failure)
+        }
+    }
+    if lower.ends_with(".bmp") {
+        out.push_str(" | ")
+        let indexed = try content.image.decode_indexed_bmp(bytes)
+        match indexed {
+            .Ok(image) => {
+                push_size(mut out, image.width, image.height)
+                out.push_byte(' ')
+                push_sha(mut out, image.indices, 16)
+                out.push_byte(' ')
+                let colours = std.bytes.Bytes.new()
+                for colour in image.palette { colours.push_bytes(colour) }
+                push_sha(mut out, colours, 16)
+            }
+            .Err(failure) => push_failure(mut out, failure)
+        }
+        out.push_str(" | ")
+        let size = try content.image.bmp_dimensions(bytes[..std.num.min(bytes.len(), 200u64)], bytes.len())
+        match size {
+            .Ok((width, height)) => out.push_str("[$width, $height]")
+            .Err(failure) => push_failure(mut out, failure)
+        }
+    }
+    out.push_byte('\n')
+}
+fn textures(list: str, mut out: std.bytes.Bytes) needs { std.sys.Fs, sys.maths.C } fails { std.sys.IoError, std.Malformed } {
+    for path in std.sys.Fs.read_text(list)?.lines() { views(mut out, path, std.sys.Fs.read(path)?) }
+}
+fn pictures(list: str, mut out: std.bytes.Bytes) needs { std.sys.Fs, sys.maths.C } fails { std.sys.IoError, std.Malformed } {
+    let random = Random { state: 99 }
+    for path in std.sys.Fs.read_text(list)?.lines() {
+        let bytes = std.sys.Fs.read(path)?
+        if !path.ends_with(".dds") && !path.ends_with(".tga") { views(mut out, path, bytes) }
+        if bytes.len() < 8 || bytes.len() > 200_000 { continue }
+        let cut = random.below(bytes.len())
+        views(mut out, path, bytes[..cut])
+        for _ in 0u64..2 {
+            let changed = bytes.clone()
+            let at = random.below(std.num.min(bytes.len(), 700u64))
+            let byte = random.next().to_u8()
+            changed[at] = byte
+            views(mut out, path, changed)
+        }
+    }
+}
+
+fn push_cursor(mut out: std.bytes.Bytes, cursor: content.image.Cursor) {
+    push_size(mut out, cursor.image.width, cursor.image.height)
+    out.push_str(" [${cursor.hotspot.0}, ${cursor.hotspot.1}] ")
+    push_sha(mut out, cursor.image.pixels, 16)
+}
+fn cursors(list: str, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let random = Random { state: 5 }
+    for path in std.sys.Fs.read_text(list)?.lines() {
+        let whole = std.sys.Fs.read(path)?
+        for turn in 0u64..20 {
+            let bytes = whole.clone()
+            if turn > 0 {
+                let at = random.below(std.num.min(bytes.len(), 260u64))
+                let byte = random.next().to_u8()
+                bytes[at] = byte
+            }
+            if turn > 14 { bytes.truncate(random.below(bytes.len())) }
+            out.push_str("$path $turn | ")
+            let still = try content.image.decode_cursor(bytes)
+            match still { .Ok(cursor) => push_cursor(mut out, cursor), .Err(failure) => push_failure(mut out, failure) }
+            out.push_str(" | ")
+            let moving = try content.image.decode_animated_cursor(bytes)
+            match moving {
+                .Ok(found) => {
+                    let steps: Vec<str> = []
+                    for (frame, jiffies) in found.steps { steps.push("($frame, $jiffies)") }
+                    out.push_str("[${std.text.join(steps, ", ")}] ")
+                    for at in 0..found.frames.len() {
+                        if at > 0 { out.push_str(", ") }
+                        push_cursor(mut out, found.frames[at])
+                    }
+                }
+                .Err(failure) => push_failure(mut out, failure)
+            }
+            out.push_byte('\n')
+        }
     }
 }
