@@ -1,0 +1,185 @@
+/// The names of the script variables that the game keeps by itself, from its own documentation.
+namespace exe.variables
+
+pub const DOCUMENTATION_FILE: str = "documentation/dynamic_variables_documentation.md"
+priv const SCOPE_HEADING: str = "## Dynamic variables for scope "
+priv const ORGANISATION: str = "military_industrial_organization"
+
+/// The scopes in the order in which they are stored, and the digest of the reference names of each.
+priv const SCOPES: [(str, str); 6] = [
+    ("global", "d53ce197135d0b5761e928a3f9d98aaa090945a0cc0040f697fb56b1f5a43415")
+    ("country", "02a404e2978857358947650ebe3707e85d53d0cb7912e64e53d16c4388c212f3")
+    ("state", "0f68ad3d80b7fb287f8645191600899e3ddd2e5ec10a6d13f5b22280fb358c0e")
+    ("unit_leader", "234247476dc1902370ec71cb263af291c56ddb3d1c16097291a3138d40b8754a")
+    ("military_industrial_organization", "3793c302479ab950c505ed3fe798c1141f45201ad724b82c8f51616fc584a0a4")
+    ("special_project", "6d3bcef388838cebd0d362eff5b25279c8c430f0c5f1dab0213449ee38cf9eb7")
+]
+priv const UNIT_LEADER_DIGEST_1_20: str = "2ea2dbd0797894daf05e42980a987fa05618af110f7a021e4139fb98a98a86e9"
+
+/// Each list in the order of the names' bytes.
+pub struct VariableTables {
+    pub global: Vec<str>
+    pub country: Vec<str>
+    pub state: Vec<str>
+    pub unit_leader: Vec<str>
+    pub industrial_organisation: Vec<str>
+    pub project: Vec<str>
+}
+
+pub fn VariableTables.empty() -> VariableTables {
+    VariableTables { global: [], country: [], state: [], unit_leader: [], industrial_organisation: [], project: [] }
+}
+
+pub fn VariableTables.content_digest(tables: VariableTables) -> [u8; 32] {
+    let bytes = std.bytes.Bytes.new()
+    push_scope(mut bytes, "global", tables.global)
+    push_scope(mut bytes, "country", tables.country)
+    push_scope(mut bytes, "state", tables.state)
+    push_scope(mut bytes, "unit_leader", tables.unit_leader)
+    push_scope(mut bytes, ORGANISATION, tables.industrial_organisation)
+    push_scope(mut bytes, "special_project", tables.project)
+    std.crypto.sha256(bytes)
+}
+priv fn push_scope(mut bytes: std.bytes.Bytes, scope: str, names: [str]) {
+    bytes.push_u64_le(scope.len())
+    bytes.push_str(scope)
+    bytes.push_u64_le(names.len())
+    for name in names {
+        bytes.push_u64_le(name.len())
+        bytes.push_str(name)
+    }
+}
+
+/// The names in the documentation's text, if they are those of the reference build.
+pub fn VariableTables.decode(documentation: str, identity: exe.build.Identity) -> VariableTables fails { exe.Invalid } {
+    let scopes = if documentation.starts_with("\u{feff}") { parse_documentation(documentation[3..])? } else { parse_documentation(documentation)? }
+    validate_documentation(scopes, identity)?
+    let take = Taken { scopes: move scopes }
+    VariableTables {
+        global: names_of(mut take, "global")
+        country: names_of(mut take, "country")
+        state: names_of(mut take, "state")
+        unit_leader: names_of(mut take, "unit_leader")
+        industrial_organisation: names_of(mut take, ORGANISATION)
+        project: names_of(mut take, "special_project")
+    }
+}
+
+/// The documentation of the game in this folder.
+pub fn documentation(game_dir: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(std.path.join(game_dir, DOCUMENTATION_FILE))?
+}
+
+priv struct Scope { name: str, names: Vec<str> }
+priv struct Taken { scopes: Vec<Scope> }
+priv fn names_of(mut taken: Taken, scope: str) -> Vec<str> {
+    for i in 0..taken.scopes.len() { if taken.scopes[i].name == scope { return std.mem.take(mut taken.scopes[i].names) } }
+    []
+}
+
+priv fn invalid(why: str) -> exe.Invalid { exe.Invalid { why: "dynamic variable documentation: $why" } }
+
+priv fn validate_documentation(scopes: [Scope], identity: exe.build.Identity) fails { exe.Invalid } {
+    for (scope, digest) in SCOPES {
+        let found = false
+        for given in scopes {
+            if given.name != scope { continue }
+            found = true
+            let rows = std.bytes.Bytes.new()
+            for name in given.names {
+                rows.push_str(name)
+                rows.push_byte('\n')
+            }
+            let expected = if scope == "unit_leader" { unit_leader_digest(identity) } else { digest }
+            exe.build.verify_digest("dynamic variables for scope $scope (${given.names.len()} names)", rows, expected)?
+        }
+        if !found { fail invalid("missing variable scope $scope") }
+    }
+}
+priv fn unit_leader_digest(identity: exe.build.Identity) -> str {
+    if exe.build.BUILD_1_20_1.matches(identity) || identity.is_postern_1_20_2() { UNIT_LEADER_DIGEST_1_20 } else { SCOPES[3].1 }
+}
+
+/// The scopes in the order of the text, each with its names sorted.
+priv fn parse_documentation(text: str) -> Vec<Scope> fails { exe.Invalid } {
+    let scopes: Vec<Scope> = []
+    let is_in_scope = false
+    let fence: Option<(u8, u64)> = .None
+    let line_number: u64 = 0
+    for line in game.text.lines(text) {
+        line_number += 1
+        if fence is .Some((delimiter, width)) {
+            if closes_fence(line, delimiter, width) { fence = .None }
+            continue
+        }
+        let opening = opens_fence(line)
+        if opening.is_some() {
+            fence = opening
+            continue
+        }
+        if line.starts_with(SCOPE_HEADING) {
+            let name = game.text.trim(line[SCOPE_HEADING.len()..]).to_owned()
+            if !is_identifier(name) { fail invalid("invalid variable scope heading on line $line_number") }
+            for scope in scopes { if scope.name == name { fail invalid("duplicate variable scope $name on line $line_number (1 duplicate)") } }
+            scopes.push(Scope { name, names: [] })
+            is_in_scope = true
+            continue
+        }
+        if line.starts_with("# ") || line.starts_with("## ") {
+            is_in_scope = false
+            continue
+        }
+        if !is_in_scope || !line.starts_with("### ") { continue }
+        let name = "${line[4..]}"
+        if name != "Example" && name != "Examples" && is_identifier(name) { scopes[scopes.len() - 1].names.push(name) }
+    }
+    if fence.is_some() { fail invalid("unterminated example fence") }
+    refuse_repeats(mut scopes)?
+    scopes
+}
+
+priv fn refuse_repeats(mut scopes: Vec<Scope>) fails { exe.Invalid } {
+    for scope in mut scopes {
+        scope.names.sort()
+        let repeats: u64 = 0
+        let first: u64 = 0
+        for i in 1..scope.names.len() {
+            if scope.names[i - 1] != scope.names[i] { continue }
+            if repeats == 0 { first = i }
+            repeats += 1
+        }
+        if repeats > 0 { fail invalid("variable scope ${scope.name} repeats identifier ${scope.names[first]} ($repeats duplicates)") }
+    }
+}
+
+priv fn is_identifier(name: str) -> bool {
+    for i in 0..name.len() {
+        let byte = name.byte(i)
+        if !std.text.is_ascii_alpha(byte) && (i == 0 || (!std.text.is_ascii_digit(byte) && byte != '_')) { return false }
+    }
+    name.len() > 0
+}
+
+/// Where the text behind the line's blanks begins, and how many of `delimiter` stand there.
+priv fn fence_at(line: str, delimiter: u8) -> (u64, u64) {
+    let from: u64 = 0
+    while from < line.len() && line.byte(from) == ' ' { from += 1 }
+    let end = from
+    while end < line.len() && line.byte(end) == delimiter { end += 1 }
+    (end, end - from)
+}
+/// The fence that begins an example: its character and how wide it is.
+priv fn opens_fence(line: str) -> Option<(u8, u64)> {
+    for delimiter in [0x60u8, 0x7e] {
+        let (_, width) = fence_at(line, delimiter)
+        if width >= 3 { return .Some((delimiter, width)) }
+    }
+    .None
+}
+priv fn closes_fence(line: str, delimiter: u8, width: u64) -> bool {
+    let (end, found) = fence_at(line, delimiter)
+    if found < width { return false }
+    for i in end..line.len() { if !is_blank(line.byte(i)) { return false } }
+    true
+}
+priv fn is_blank(byte: u8) -> bool { byte == ' ' || byte == '\t' || byte == '\n' || byte == '\r' || byte == 0x0c }

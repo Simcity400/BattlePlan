@@ -112,6 +112,30 @@ priv fn push_hex(mut text: str, byte: u8) {
     text.push(DIGITS[low..low + 1])
 }
 
+/// A number as Rust's `{:#x}` writes it.
+pub fn hexadecimal(value: u64) -> str {
+    let text = "0x"
+    let shift: u64 = 64
+    let has_begun = false
+    while shift > 0 {
+        shift -= 4
+        let digit = (value >> shift) & 15
+        if digit != 0 || has_begun || shift == 0 {
+            text.push(DIGITS[digit..digit + 1])
+            has_begun = true
+        }
+    }
+    text
+}
+
+/// Fails unless the bytes have this digest, written in small hexadecimal letters.
+pub fn verify_digest(name: str, bytes: [u8], expected: str) fails { exe.Invalid } {
+    let actual = hex(std.crypto.sha256(bytes))
+    if actual != expected {
+        fail exe.Invalid { why: "$name metadata digest mismatch for ${bytes.len()} canonical bytes: expected SHA-256 $expected, received $actual" }
+    }
+}
+
 /// The one version-shaped text of the program's read-only data: `Title v1.2.3.4.ab12`.
 pub fn version_banner(read_only_data: [[u8]]) -> str fails { exe.Invalid } {
     let found = ""

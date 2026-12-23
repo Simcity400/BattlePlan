@@ -29,19 +29,8 @@ pub fn Code.sentinel(code: Code, count: u64) -> Vec<u8> fails { exe.Withheld } {
 
 /// The name of a site, for people.
 pub fn name(site: exe.Rva) -> str {
-    if key_index(site.at) is .Some(i) { key_name(key_row(i)) } else { "site 0x${hexadecimal(site.at)}" }
+    if key_index(site.at) is .Some(i) { key_name(key_row(i)) } else { "site ${exe.build.hexadecimal(site.at)}" }
 }
-priv fn hexadecimal(value: u64) -> str {
-    let text = ""
-    let shift: u64 = 64
-    while shift > 0 {
-        shift -= 4
-        let digit = (value >> shift) & 15
-        if digit != 0 || text != "" || shift == 0 { text.push("0123456789abcdef"[digit..digit + 1]) }
-    }
-    text
-}
-
 priv fn not_located(site: exe.Rva, reason: str) -> exe.Withheld { exe.Withheld { part: name(site), reason: reason.clone() } }
 
 priv fn count(mut located: Located) {

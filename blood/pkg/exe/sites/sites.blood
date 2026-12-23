@@ -19,22 +19,22 @@ pub service Sites {
     /// Which of the candidates lies at an address. Fails if one of them is withheld and might be the one.
     fn classify(address: u64, candidates: [exe.Rva]) -> Option<exe.Rva> fails { exe.Withheld }
     /// Whether this build gives a fixed keyword number the reference word.
-    fn is_proven(token: game.values.FixedToken) -> bool fails { exe.Invalid }
+    fn is_proven(token: game.values.fixed_tokens.FixedToken) -> bool fails { exe.Invalid }
     /// Postern 1.20.2 moved the fields behind a unit's strength.
     fn is_postern_1_20_2() -> bool
     fn taint(site: exe.Rva)
     fn take_taint() -> Option<exe.Rva>
-    fn taint_token(token: game.values.FixedToken)
-    fn take_tainted_token() -> Option<game.values.FixedToken>
+    fn taint_token(token: game.values.fixed_tokens.FixedToken)
+    fn take_tainted_token() -> Option<game.values.fixed_tokens.FixedToken>
 }
 
-/// Which fixed keywords this build spells as the reference build does, one answer for each of `FixedToken.ALL`.
+/// Which fixed keywords this build spells as the reference build does, one answer for each `FixedToken`.
 pub enum FixedWords { Unknown, Checked(Vec<bool>) }
 
-priv fn FixedWords.is_proven(words: FixedWords, token: game.values.FixedToken) -> bool fails { exe.Invalid } {
+priv fn FixedWords.is_proven(words: FixedWords, token: game.values.fixed_tokens.FixedToken) -> bool fails { exe.Invalid } {
     match words {
         .Unknown => fail exe.Invalid { why: token.unproven() }
-        .Checked(rows) => rows[token.index()]
+        .Checked(rows) => rows[std.arena.Ordinal.index(token)]
     }
 }
 
@@ -54,12 +54,12 @@ pub layer Sites.Installed(located: view Located, words: view FixedWords): Sites 
     fn refusal(site: exe.Rva) -> Option<exe.Withheld> { located.refusal(site) }
     fn site_at(address: u64) -> Option<exe.Rva> { located.site_at(address) }
     fn classify(address: u64, candidates: [exe.Rva]) -> Option<exe.Rva> fails { exe.Withheld } { located.classify(address, candidates)? }
-    fn is_proven(token: game.values.FixedToken) -> bool fails { exe.Invalid } { words.is_proven(token)? }
+    fn is_proven(token: game.values.fixed_tokens.FixedToken) -> bool fails { exe.Invalid } { words.is_proven(token)? }
     fn is_postern_1_20_2() -> bool { located.postern_1_20_2 }
     fn taint(site: exe.Rva) { remember(first, site.at) }
     fn take_taint() -> Option<exe.Rva> { taken_site(first) }
-    fn taint_token(token: game.values.FixedToken) { remember(first_token, token.index()) }
-    fn take_tainted_token() -> Option<game.values.FixedToken> { taken_token(first_token) }
+    fn taint_token(token: game.values.fixed_tokens.FixedToken) { remember(first_token, std.arena.Ordinal.index(token)) }
+    fn take_tainted_token() -> Option<game.values.fixed_tokens.FixedToken> { taken_token(first_token) }
 }
 
 /// Before the game was located: nothing is found.
@@ -79,12 +79,12 @@ pub layer Sites.Pending: Sites {
         for candidate in candidates { fail not_located(candidate, PENDING) }
         .None
     }
-    fn is_proven(token: game.values.FixedToken) -> bool fails { exe.Invalid } { fail exe.Invalid { why: token.unproven() } }
+    fn is_proven(token: game.values.fixed_tokens.FixedToken) -> bool fails { exe.Invalid } { fail exe.Invalid { why: token.unproven() } }
     fn is_postern_1_20_2() -> bool { false }
     fn taint(site: exe.Rva) { remember(first, site.at) }
     fn take_taint() -> Option<exe.Rva> { taken_site(first) }
-    fn taint_token(token: game.values.FixedToken) { remember(first_token, token.index()) }
-    fn take_tainted_token() -> Option<game.values.FixedToken> { taken_token(first_token) }
+    fn taint_token(token: game.values.fixed_tokens.FixedToken) { remember(first_token, std.arena.Ordinal.index(token)) }
+    fn take_tainted_token() -> Option<game.values.fixed_tokens.FixedToken> { taken_token(first_token) }
 }
 priv const PENDING: str = "the executable has not been located yet"
 
@@ -94,7 +94,7 @@ pub struct Synthetic {
     pub base: u64 = 0
     /// One site and one fixed keyword that this game withholds.
     pub withheld: Option<exe.Rva> = .None
-    pub withheld_token: Option<game.values.FixedToken> = .None
+    pub withheld_token: Option<game.values.fixed_tokens.FixedToken> = .None
     pub is_postern_1_20_2: bool = false
 }
 
@@ -118,12 +118,12 @@ pub layer Sites.Synthetic(move game: Synthetic): Sites {
         for candidate in candidates { if address == game.base + candidate.at { return .Some(candidate) } }
         .None
     }
-    fn is_proven(token: game.values.FixedToken) -> bool fails { exe.Invalid } { game.withheld_token != .Some(token) }
+    fn is_proven(token: game.values.fixed_tokens.FixedToken) -> bool fails { exe.Invalid } { game.withheld_token != .Some(token) }
     fn is_postern_1_20_2() -> bool { game.is_postern_1_20_2 }
     fn taint(site: exe.Rva) { remember(first, site.at) }
     fn take_taint() -> Option<exe.Rva> { taken_site(first) }
-    fn taint_token(token: game.values.FixedToken) { remember(first_token, token.index()) }
-    fn take_tainted_token() -> Option<game.values.FixedToken> { taken_token(first_token) }
+    fn taint_token(token: game.values.fixed_tokens.FixedToken) { remember(first_token, std.arena.Ordinal.index(token)) }
+    fn take_tainted_token() -> Option<game.values.fixed_tokens.FixedToken> { taken_token(first_token) }
 }
 
 /// Keeps the first number until it is taken. 0 is none.
@@ -135,7 +135,7 @@ priv fn take(first: std.cell.Cell<u64>) -> Option<u64> {
     .Some(value - 1)
 }
 priv fn taken_site(first: std.cell.Cell<u64>) -> Option<exe.Rva> { .Some(exe.Rva { at: take(first)? }) }
-priv fn taken_token(first: std.cell.Cell<u64>) -> Option<game.values.FixedToken> { .Some(game.values.FixedToken.ALL[take(first)?]) }
+priv fn taken_token(first: std.cell.Cell<u64>) -> Option<game.values.fixed_tokens.FixedToken> { .Some(game.values.fixed_tokens.FixedToken.at(take(first)?)) }
 
 /// The address of a site, for a reader that gives up on this one value.
 @inline
@@ -168,18 +168,18 @@ pub fn which(address: u64, candidates: [exe.Rva]) -> Option<exe.Rva> needs { Sit
 }
 
 /// The number of a fixed keyword, if this build gives it the reference word.
-pub fn proven(token: game.values.FixedToken) -> u32 needs { Sites } fails { exe.Invalid } {
+pub fn proven(token: game.values.fixed_tokens.FixedToken) -> u32 needs { Sites } fails { exe.Invalid } {
     if !Sites.is_proven(token)? { fail exe.Invalid { why: token.mismatch() } }
     token.id()
 }
 /// The same for a reader: the number in any case, and a word that is not proven is remembered.
-pub fn fixed(token: game.values.FixedToken) -> u32 needs { Sites } {
+pub fn fixed(token: game.values.fixed_tokens.FixedToken) -> u32 needs { Sites } {
     if !(Sites.is_proven(token) ?? false) { Sites.taint_token(token) }
     token.id()
 }
 /// The fixed keyword with this number, if there is one.
-pub fn fixed_row(id: u32) -> Option<game.values.FixedToken> needs { Sites } {
-    let token = game.values.FixedToken.row(id)?
+pub fn fixed_row(id: u32) -> Option<game.values.fixed_tokens.FixedToken> needs { Sites } {
+    let token = game.values.fixed_tokens.FixedToken.of_id(id)?
     let _ = fixed(token)
     .Some(token)
 }
@@ -191,19 +191,19 @@ pub fn after_strength(offset: u64) -> u64 needs { Sites } { if Sites.is_postern_
 /// Postern 1.20.2 has one more equipment stat in the middle of the game's list. Recordings keep the old numbers and
 /// give the new stat the number behind them.
 pub fn stat_count() -> u64 needs { Sites } {
-    if Sites.is_postern_1_20_2() { game.values.equipment_variant.MAX_STAT_COUNT } else { game.values.equipment_variant.STAT_COUNT }
+    if Sites.is_postern_1_20_2() { game.values.native.equipment_variant.MAX_STAT_COUNT } else { game.values.native.equipment_variant.STAT_COUNT }
 }
 /// From the game's number to the recorded one.
 pub fn stat_index(native: u64) -> u64 needs { Sites } {
-    let added = game.values.equipment_variant.MAX_STRENGTH_FACTOR_NATIVE
-    if !Sites.is_postern_1_20_2() || native < added || native >= game.values.equipment_variant.MAX_STAT_COUNT { native }
-    else if native == added { game.values.equipment_variant.STAT_COUNT }
+    let added = game.values.native.equipment_variant.MAX_STRENGTH_FACTOR_NATIVE
+    if !Sites.is_postern_1_20_2() || native < added || native >= game.values.native.equipment_variant.MAX_STAT_COUNT { native }
+    else if native == added { game.values.native.equipment_variant.STAT_COUNT }
     else { native - 1 }
 }
 /// From the recorded number to the game's.
 pub fn native_stat_index(index: u64) -> u64 needs { Sites } {
-    let added = game.values.equipment_variant.MAX_STRENGTH_FACTOR_NATIVE
-    if !Sites.is_postern_1_20_2() || index < added || index >= game.values.equipment_variant.MAX_STAT_COUNT { index }
-    else if index == game.values.equipment_variant.STAT_COUNT { added }
+    let added = game.values.native.equipment_variant.MAX_STRENGTH_FACTOR_NATIVE
+    if !Sites.is_postern_1_20_2() || index < added || index >= game.values.native.equipment_variant.MAX_STAT_COUNT { index }
+    else if index == game.values.native.equipment_variant.STAT_COUNT { added }
     else { index + 1 }
 }
