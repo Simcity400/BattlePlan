@@ -2,8 +2,10 @@
 namespace sys.heap
 
 pub shareable extern service Native {
+    /// 0 before Windows 11.
     fn committed() -> u64 = "sys_heap_committed"
     fn compact() -> i32 = "sys_heap_compact"
+    /// Read from the mark at byte 16 that only the newer heap has.
     fn is_segmented() -> i32 = "sys_heap_segmented"
 }
 

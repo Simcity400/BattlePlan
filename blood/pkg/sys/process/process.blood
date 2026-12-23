@@ -2,18 +2,19 @@
 namespace sys.process
 
 pub shareable extern service Native {
+    /// Linux keeps a thread's level at 0: lowering it needs no right, but raising it again would.
     fn level() -> i32 = "sys_thread_level"
     fn set_level(level: i32) -> i32 = "sys_thread_set_level"
     /// The processors the thread may run on, as bits, and their group.
     fn processors(mut mask: u64, mut group: u32) -> i32 = "sys_thread_processors"
     fn set_processors(mask: u64, group: u32) -> i32 = "sys_thread_set_processors"
+    /// Those of the whole process. Where Windows has more than one group of them, as many bits as there are processors.
     fn process_processors() -> u64 = "sys_process_processors"
     fn one_group() -> i32 = "sys_one_group"
     /// The processors of each core of a group, one word a core. Answers how many cores there are.
     fn cores(group: u32, mut masks: [u64]) -> u64 = "sys_cores"
-    fn set_background(background: i32) -> i32 = "sys_process_set_background"
-    fn background() -> i32 = "sys_process_background"
-    /// Private bytes, their peak, the working set and its private part. Process 0 is this one.
+    /// Private bytes, their peak, the working set and its private part. Process 0 is this one. An older Windows does not
+    /// know the private part; then it is the whole.
     fn memory(process: u64, mut out: [u64]) -> i32 = "sys_process_memory"
     fn available_memory() -> u64 = "sys_available_memory"
     fn thread_ns() -> u64 = "sys_thread_ns"
@@ -21,6 +22,7 @@ pub shareable extern service Native {
     /// The processor's own count of this thread's cycles, and the counter it is measured with. 0 where there is none.
     fn thread_cycles() -> u64 = "sys_thread_cycles"
     fn cycle_counter() -> u64 = "sys_cycle_counter"
+    /// On Linux the number of the process and, above it, a descriptor that keeps the number from passing on.
     /// 0 when the process can't be opened; then `gone` says whether that is because it ended.
     fn open(pid: u32, mut gone: i32) -> u64 = "sys_process_open"
     fn is_alive(process: u64) -> i32 = "sys_process_alive"

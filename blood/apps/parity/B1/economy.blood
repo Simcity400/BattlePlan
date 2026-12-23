@@ -35,7 +35,7 @@ priv fn damaged(mut r: Draws, text: str) -> str {
         0 => { let _ = bytes.try_remove(at) }
         1 => {
             let own = bytes[at]
-            bytes.insert(at, own) catch { std.NotFound {} => {} }
+            let _ = try bytes.insert(at, own)
         }
         _ => bytes[at] = ":;|,-+0%x@.".byte(r.below(11))
     }

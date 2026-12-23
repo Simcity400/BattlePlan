@@ -29,7 +29,6 @@ pub fn air(r: &mut Draws, o: &mut String) {
             for _ in 0..r.below(4) {
                 if free.is_empty() { break }
                 let at = r.below(free.len() as u64) as usize;
-                // Now and then a country stands in two factions.
                 own.insert(if r.one_in(60) { free[at] } else { free.remove(at) }.to_owned());
             }
             if own.is_empty() { continue }
@@ -263,8 +262,6 @@ fn production(r: &mut Draws, o: &mut String) {
     let text = damaged(r, text);
     l!(o, "rocket damaged", text, decode_rocket_row(&text).map(show_row));
 }
-
-/// One letter taken out, doubled or changed.
 fn damaged(r: &mut Draws, text: String) -> String {
     let mut bytes = text.into_bytes();
     if bytes.is_empty() { return ":".into() }
@@ -486,7 +483,6 @@ fn naval(r: &mut Draws, o: &mut String) {
 pub fn wars(r: &mut Draws, o: &mut String) {
     use war_overview::*;
     for round in 0..6000 {
-        // Small worlds, so that wars overlap in every way.
         let count = 3 + r.below(6) as u32;
         let mut world = World::default();
         for a in 0..count {
