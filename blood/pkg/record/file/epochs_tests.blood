@@ -33,10 +33,15 @@ test "the epoch that closes in an hour answers for it, before the one that opens
     let list = epochs([(0, 10), (10, 20), (25, 30)])?
     let told = [(-1i32, -1i32), (0, 0), (9, 0), (10, 0), (11, 10), (20, 10), (21, -1), (25, 25), (30, 25), (31, -1)]
     for (hour, first) in told {
-        let found = list.holding(hour)
-        assert (if found is .Some(entry) { entry.first } else { -1 }) == first
+        // All of them in the year's page, all in none yet, and the first two in the page.
+        assert first_hour(list, EpochList.new(), hour) == first && first_hour(EpochList.new(), list, hour) == first
+        assert first_hour(epochs([(0, 10), (10, 20)])?, epochs([(25, 30)])?, hour) == first
     }
+    // Before the first epoch of a year an earlier year may hold the hour. Behind one that has ended none does.
+    assert find_in(list, EpochList.new(), 0, 0, -1) is .Earlier && find_in(list, EpochList.new(), 0, 0, 22) is .Nowhere
 }
+
+priv fn first_hour(page: EpochList, recent: EpochList, hour: i32) -> i32 { if find_in(page, recent, 0, 0, hour) is .Place(place) { place.entry.first } else { -1 } }
 
 test "pages continue open epochs, and a year's page takes over its epochs" {
     let list = epochs([(0, 10), (9_000, 9_100)])?

@@ -151,6 +151,29 @@ priv fn same_epochs(a: record.file.EpochList, b: record.file.EpochList) -> bool 
     true
 }
 
+/// Whether the epochs of every column follow each other, each named once: by its year's page or as one that is in none yet.
+priv fn epochs_follow(run: record.file.RunDirectory) -> bool {
+    for table in run.tables {
+        for column in table.columns {
+            let last: Option<i32> = .None
+            for year in 0..column.held.len() + 1 {
+                let list = if year == column.held.len() {
+                    column.recent.clone()
+                } else if column.held[year] is .Some(held) && held is .Epochs(page) {
+                    page.clone()
+                } else {
+                    return false
+                }
+                for entry in list.entries {
+                    if last is .Some(before) && entry.first <= before { return false }
+                    last = .Some(entry.first)
+                }
+            }
+        }
+    }
+    true
+}
+
 test "a recording that is being written is followed from commit to commit" {
     let (file, commits) = provide { std.sys.Host } { vectors()? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
@@ -177,6 +200,7 @@ test "a recording that is being written is followed from commit to commit" {
             assert on.runs.len() == fresh.runs.len() && on.container.length == commits[i]
             for run in 0..on.runs.len() {
                 assert same_directory(on.runs[run].directory, fresh.runs[run].directory) && on.runs[run].words == fresh.runs[run].words
+                assert epochs_follow(on.runs[run].directory)
             }
             if i % 5 == 0 { kept.keep(on, [record.file.Column { table: .Recorded(200), field: .Value(0) }, record.file.Column { table: .Recorded(201), field: .Value(1) }]) }
             let run = on.runs[on.runs.len() - 1].directory.run

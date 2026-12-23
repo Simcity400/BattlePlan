@@ -45,7 +45,7 @@ enum Found {
 }
 
 /// The epoch of a year that holds `hour`. Where one closes and the next opens, it is the one that closes.
-priv fn find_in(page: EpochList, recent: EpochList, run_first: i32, year: u32, hour: i32) -> Found {
+fn find_in(page: EpochList, recent: EpochList, run_first: i32, year: u32, hour: i32) -> Found {
     let (from, to) = recent.range_of_year(run_first, year)
     let epochs = YearEpochs { page: page.entries, recent: recent.entries.view_of()[from..to] }
     let before = epochs.started_before(hour)
