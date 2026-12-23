@@ -190,7 +190,7 @@ priv fn CommandOwners.owner(mut owners: CommandOwners, pointer: u64, object: exe
             return owners.owner(conveyor, .Conveyor)?
         }
         .Ship => {
-            let unit: u64 = owned(pointer, exe.sites.after_strength(engine.ship.Ship.TASK_FORCE.offset))?
+            let unit: u64 = owned(pointer, engine.ship.Ship.TASK_FORCE.now().offset)?
             let _ = owners.identity(unit, .Unit)?
             owned(unit, engine.army.Unit.ROSTER_OWNER.offset)?
         }

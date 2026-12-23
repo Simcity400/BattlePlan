@@ -1,31 +1,97 @@
 /// Memory made by hand for the tests of this folder.
 namespace engine.ship
 
-/// Bytes from address 0 on. Nothing can be read at address 0 itself, as in the game.
-pub struct MadeGame { priv bytes: Vec<u8> }
+/// Bytes from address 0 on, and words of the program at their reference positions. Nothing can be read at address 0
+/// itself, as in the game, nor in the stretches that are `gone`.
+pub struct MadeGame { priv bytes: Vec<u8>, priv program: Vec<(u64, u64)>, priv gone: Vec<(u64, u64)> }
 
-pub fn MadeGame.new(size: u64) -> MadeGame { MadeGame { bytes: Vec.zeroed_u8(size) } }
-pub fn MadeGame.put_bytes(mut game: MadeGame, at: u64, bytes: [u8]) { for i in 0..bytes.len() { game.bytes[at + i] = bytes[i] } }
-pub fn MadeGame.put_u8(mut game: MadeGame, at: u64, value: u8) { game.bytes[at] = value }
-pub fn MadeGame.put_u32(mut game: MadeGame, at: u64, value: u32) { for i in 0u64..4 { game.bytes[at + i] = (value >> (i * 8).to_u32()).to_u8() } }
-pub fn MadeGame.put_i32(mut game: MadeGame, at: u64, value: i32) { game.put_u32(at, value.to_u32()) }
-pub fn MadeGame.put_u64(mut game: MadeGame, at: u64, value: u64) { for i in 0u64..8 { game.bytes[at + i] = (value >> (i * 8)).to_u8() } }
-pub fn MadeGame.put_i64(mut game: MadeGame, at: u64, value: i64) { game.put_u64(at, value.to_u64()) }
+pub fn MadeGame.new(size: u64) -> MadeGame { MadeGame { bytes: Vec.zeroed_u8(size), program: [], gone: [] } }
+pub fn MadeGame.grow(mut made: MadeGame, size: u64) { made.bytes.resize_u8(size, 0) }
+pub fn MadeGame.put_program(mut made: MadeGame, at: exe.Rva, value: u64) {
+    for i in 0..made.program.len() {
+        if made.program[i].0 == at.at {
+            made.program[i].1 = value
+            return
+        }
+    }
+    made.program.push((at.at, value))
+}
+/// The `length` bytes at `at` cannot be read any more. Give the stretches in rising order.
+pub fn MadeGame.take_away(mut made: MadeGame, at: u64, length: u64) { made.gone.push((at, length)) }
+/// A list of modifiers with one entry, which lies at `data`.
+pub fn MadeGame.put_modifier(mut made: MadeGame, at: u64, data: u64, key: u32, value: i64) {
+    made.put_list(at, data, 1)
+    made.put_u32(data, key)
+    made.put_i64(data + 8, value)
+}
+/// An empty table of references at `at` with room for 64, and its entries behind it. All kinds of references lead there.
+pub fn MadeGame.put_registry(mut made: MadeGame, at: u64) {
+    made.put_u64(at + 8, at + 0x20)
+    made.put_u32(at + 0x14, 63)
+    made.put_u8(at + 0x18, 8)
+    made.put_u8(at + 0x20 + 72 * 24 + 4, 255)
+    for kind in 1u64..100 { made.put_program(exe.Rva { at: engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA.at + kind * 8 }, at) }
+    made.put_program(engine.equipment.ReferenceRegistry.MID_ROOT_RVA, at)
+    made.put_program(engine.equipment.ReferenceRegistry.HIGH_ROOT_RVA, at)
+}
+/// Enters a reference. `at` is the table that `put_registry` made.
+pub fn MadeGame.put_reference(mut made: MadeGame, at: u64, handle: u64, object: u64) {
+    let hash = ((handle << 32) | (handle >> 32)).wrapping_mul(game.values.native.reference_registry.HASH_MULTIPLIER)
+    let bucket = at + 0x20 + (((hash >> 32) ^ hash) & 63) * 24
+    let distance: u8 = 1
+    while made.bytes[bucket + 4] != 0 && std.bytes.load_u64_le(made.bytes.view_of(), bucket + 8) != handle {
+        bucket += 24
+        distance += 1
+    }
+    made.put_u8(bucket + 4, distance)
+    made.put_u64(bucket + 8, handle)
+    made.put_u64(bucket + 16, object)
+    made.put_u32(at + 0x10, 1)
+}
+pub fn MadeGame.put_bytes(mut made: MadeGame, at: u64, bytes: [u8]) { for i in 0..bytes.len() { made.bytes[at + i] = bytes[i] } }
+pub fn MadeGame.put_u8(mut made: MadeGame, at: u64, value: u8) { made.bytes[at] = value }
+pub fn MadeGame.put_u32(mut made: MadeGame, at: u64, value: u32) { for i in 0u64..4 { made.bytes[at + i] = (value >> (i * 8).to_u32()).to_u8() } }
+pub fn MadeGame.put_i32(mut made: MadeGame, at: u64, value: i32) { made.put_u32(at, value.to_u32()) }
+pub fn MadeGame.put_u64(mut made: MadeGame, at: u64, value: u64) { for i in 0u64..8 { made.bytes[at + i] = (value >> (i * 8)).to_u8() } }
+pub fn MadeGame.put_i64(mut made: MadeGame, at: u64, value: i64) { made.put_u64(at, value.to_u64()) }
 /// The header of a list with `count` elements.
-pub fn MadeGame.put_list(mut game: MadeGame, at: u64, data: u64, count: u32) {
-    game.put_u64(at, data)
-    game.put_u32(at + 8, count)
-    game.put_u32(at + 12, count)
+pub fn MadeGame.put_list(mut made: MadeGame, at: u64, data: u64, count: u32) {
+    made.put_u64(at, data)
+    made.put_u32(at + 8, count)
+    made.put_u32(at + 12, count)
 }
 /// A text of up to 15 bytes in its object.
-pub fn MadeGame.put_text(mut game: MadeGame, at: u64, text: str) {
+pub fn MadeGame.put_text(mut made: MadeGame, at: u64, text: str) {
     assert text.len() <= 15
-    game.put_bytes(at, std.bytes.of_str(text))
-    game.put_u8(at + text.len(), 0)
-    game.put_u64(at + 0x10, text.len())
-    game.put_u64(at + 0x18, 15)
+    made.put_bytes(at, std.bytes.of_str(text))
+    made.put_u8(at + text.len(), 0)
+    made.put_u64(at + 0x10, text.len())
+    made.put_u64(at + 0x18, 15)
 }
-pub fn MadeGame.image(game: MadeGame) -> engine.memory.Image { engine.memory.Image.at(1, game.bytes.view_of()[1..].to_vec()) }
+/// A text of any length, whose bytes lie at `heap`.
+pub fn MadeGame.put_long_text(mut made: MadeGame, at: u64, heap: u64, text: [u8]) {
+    if made.bytes.len() < heap + text.len() + 1 { made.grow(heap + text.len() + 1) }
+    made.put_bytes(heap, text)
+    made.put_u8(heap + text.len(), 0)
+    made.put_u64(at, heap)
+    made.put_u64(at + 0x10, text.len())
+    made.put_u64(at + 0x18, text.len())
+}
+pub fn MadeGame.image(made: MadeGame) -> engine.memory.Image {
+    let stretches: Vec<engine.memory.Stretch> = []
+    let from: u64 = 1
+    for (at, length) in made.gone {
+        if at > from { stretches.push(engine.memory.Stretch { address: from, bytes: made.bytes[from..at].to_vec() }) }
+        from = at + length
+    }
+    if from < made.bytes.len() { stretches.push(engine.memory.Stretch { address: from, bytes: made.bytes[from..made.bytes.len()].to_vec() }) }
+    for (at, value) in made.program {
+        let word: Vec<u8> = []
+        word.push_u64_le(value)
+        stretches.push(engine.memory.Stretch { address: at, bytes: move word })
+    }
+    engine.memory.Image.new(move stretches)
+}
 
-/// The game's own sites lie at their reference positions, counted from 0.
-pub bundle Made = { exe.sites.Sites.Synthetic, engine.memory.Known.Nothing }
+/// Whether a reader refused, and with these words.
+fn is_refused<T>(result: Result<T, engine.memory.Refused>, why: str) -> bool { if result is .Err(refused) { refused.why == why } else { false } }
