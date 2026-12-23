@@ -116,13 +116,16 @@ priv fn push_models(seen: [(u64, engine.ship.ShipRow)], mut kept: Kept, mut out:
         out.push("\n")
         say(mut out, "subunit", try engine.ship.Ship.read_model_subunit_index(pointer, row))
         push_model(pointer, row, mut model, mut kept, mut out)
-        say(mut out, "organisation", try engine.ship.Ship.read_maximum_organisation_memo(pointer, mut organisation))
+        let maximum = try engine.ship.Ship.read_maximum_organisation_memo(pointer, mut organisation)
+        say(mut out, "organisation", maximum)
         let own = organisation.organisation_operands(pointer)
-        out.push("operands")
-        if own is .Some(operands) { out.push(if operands.has_criticals() { " 1 ${operands.modifier_guard()}" } else { " 0 ${operands.modifier_guard()}" }) } else { out.push(" - -") }
-        organisation.country().cells(mut out)
-        if organisation.weather() is .Some(weather) { weather.task().cells(mut out) } else { out.push(" -") }
-        out.push("\n")
+        if maximum.is_ok() {
+            out.push("operands")
+            if own is .Some(operands) { out.push(if operands.has_criticals() { " 1 ${operands.modifier_guard()}" } else { " 0 ${operands.modifier_guard()}" }) } else { out.push(" - -") }
+            organisation.country().cells(mut out)
+            if organisation.weather() is .Some(weather) { weather.task().cells(mut out) } else { out.push(" -") }
+            out.push("\n")
+        }
         let task = plain.task_force_at(task_of(pointer))
         say_two(mut out, "task", task, plain.game_state())
         if task is .Some(force) { push_terms(pointer, force, own, mut other, mut last, mut out) }
@@ -240,8 +243,11 @@ priv fn push_held(pointer: u64, row: engine.ship.ShipRow, mut fields: engine.shi
         out.push("\n")
         fields.visit_held(before)
         push_visited(mut out, "visited held", fields, now, before)
-        fields.visit_held_certified(before)
-        push_visited(mut out, "visited certified", fields, now, before)
+        // The designs may have changed all the same, so what is said to stand must not serve the ships after this one.
+        let certified = engine.ship.ShipFields.new()
+        certified.enable_naval_power()
+        certified.visit_held_certified(before)
+        push_visited(mut out, "visited certified", certified, now, before)
     }
     kept.ships.insert(row.id, move now)
 }

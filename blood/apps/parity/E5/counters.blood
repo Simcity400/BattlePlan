@@ -23,18 +23,19 @@ priv fn push_run(state: u64, hour: i32, run: u64, mut to: Collectors, mut out: s
         port.begin(hour)
         counters.port = .Some(move port)
     }
+    let seen = ""
     let walk = engine.ship.Fleet.walk_counters<u64>(state, mut counters, { pointer, id =>
         to.missions.visit(pointer, id)
         to.motion.visit(pointer, id, { at => stands(at, is_kept) }, { at => stands(at, is_kept) })
     }, { pointer => pointer ^ 1 }, { pointer, id, list, before =>
-        out.push("area $pointer $id ${list.data} ${list.count} $before\n")
-        out.push("areas")
+        seen.push("area $pointer $id ${list.data} ${list.count} $before\nareas")
         match (try engine.ship.Fleet.read_mission_regions(list)) {
-            .Ok(ids) => all(mut out, ids)
-            .Err(refused) => out.push(" !${refused.why}")
+            .Ok(ids) => all(mut seen, ids)
+            .Err(refused) => seen.push(" !${refused.why}")
         }
-        out.push("\n")
+        seen.push("\n")
     })
+    if !(walk.fleets is .Unavailable(_)) { out.push(seen) }
     let failed: Option<str> = if walk.task_forces is .Unavailable(why) { .Some(why.clone()) } else { .None }
     let motion = to.motion.finish(failed, { at => stands(at, is_kept) })
     let missions = to.missions.finish(failed)
@@ -124,20 +125,25 @@ fn push_visits(state: u64, mut out: str) needs { engine.memory.Game } {
     }
     let .Ok(countries) = move made else { return }
     let tasks: Vec<(engine.memory.Country, u64)> = []
+    let is_whole = true
     for detail in 0u64..3 {
+        let seen = ""
         let end = try {
             match detail {
                 0 => engine.ship.Fleet.visit_task_forces(countries, { visit =>
-                    push_visit(mut out, visit)
+                    push_visit(mut seen, visit)
                     if visit is .TaskForce(task, _) { tasks.push((task.country, task.task)) }
                 })?
-                1 => engine.ship.Fleet.visit_mission_task_forces(countries, { visit => push_visit(mut out, visit) })?
-                _ => engine.ship.Fleet.visit_fuel_task_forces(countries, { visit => push_visit(mut out, visit) })?
+                1 => engine.ship.Fleet.visit_mission_task_forces(countries, { visit => push_visit(mut seen, visit) })?
+                _ => engine.ship.Fleet.visit_fuel_task_forces(countries, { visit => push_visit(mut seen, visit) })?
             }
+            out.push(seen)
             " 0"
         } catch { engine.memory.Refused { why } => " !$why" }
+        if detail == 0 { is_whole = end == " 0" }
         out.push("visits $detail$end\n")
     }
+    if !is_whole { return }
     let fields = engine.ship.ShipFields.new()
     for (country, task) in tasks {
         let location: Option<u64> = if fields.task_force_at(task) is .Some(force) { .Some(force.location) } else { .None }

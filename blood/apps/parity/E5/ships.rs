@@ -2,7 +2,7 @@
 //! usage: ships GAME_EXE TRACE CAPTURES SEEDS RATE OUT
 //! OUT gets one line for each row, hour by hour, for the first CAPTURES hours that were read whole. Then all of it is read
 //! again SEEDS times from the last hour's memory with one word in RATE changed or taken away.
-//! Standard error names every read that the trace cannot answer.
+//! Standard error names every read that the trace cannot answer: the hour, counted from 0, the address and the length.
 //! `mod pages` and `mod trace` are those of the crate trace-replay.
 mod pages;
 mod trace;
@@ -89,7 +89,7 @@ fn span(names: &[u8], span: Option<cname_group_member::Span>) -> Option<Text<'_>
 
 // ---- memory with damage ----
 
-/// The memory of `inner` in which some words have changed or are gone, always the same ones for a seed.
+/// The memory of `inner` in which some words have changed, always the same ones for a seed. With an odd seed some are gone.
 struct Damaged<'a> { inner: &'a Replayed, seed: u64, rate: u64 }
 
 fn mixed(word: u64, seed: u64) -> u64 {
@@ -110,8 +110,8 @@ impl Memory for Damaged<'_> {
             let h = mixed(word, self.seed);
             if h % self.rate != 0 { continue }
             let (keep, set) = match (h >> 32) % 8 {
-                0 | 1 => return false,
-                2 => (0, 0),
+                0 | 1 if self.seed % 2 == 1 => return false,
+                0..=2 => (0, 0),
                 3 => (u64::MAX, 1 << ((h >> 40) % 64)),
                 4 => (0, (h >> 40) & 0xff),
                 5 => (0xffff_ffff, 0),
@@ -223,9 +223,11 @@ fn census<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out
                 }
             }
         }
-        line!(out, "organisation", cship::read_maximum_organisation_memo(memory, base, pointer, &mut organisation));
+        let maximum = cship::read_maximum_organisation_memo(memory, base, pointer, &mut organisation);
+        line!(out, "organisation", maximum);
         let own = organisation.organisation_operands(pointer);
-        line!(out, "operands", own.as_ref().map(|own| own.has_criticals()), own.as_ref().map(|own| own.modifier_guard()), organisation.country(), organisation.weather().map(|w| w.task()));
+        // After a refusal the memo may already hold the task force that was being read. Whoever uses it checks whose it is.
+        if maximum.is_ok() { line!(out, "operands", own.as_ref().map(|own| own.has_criticals()), own.as_ref().map(|own| own.modifier_guard()), organisation.country(), organisation.weather().map(|w| w.task())) }
         let task = plain.task_force_at(memory, row_task(memory, pointer));
         line!(out, "task", task, plain.game_state());
         if let Some(task) = task {
@@ -256,8 +258,11 @@ fn census<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out
                 plain.same_variants(before), plain.held_variants_unchanged(memory, before));
             fields.visit_held(memory, before);
             line!(out, "visited held", fields.held().same(&now), fields.same_variants(before), fields.task_force());
-            fields.visit_held_certified(memory, before);
-            line!(out, "visited certified", fields.held().same(&now), fields.same_variants(before), fields.task_force());
+            // The designs may have changed all the same, so what is said to stand must not serve the ships after this one.
+            let mut certified = cship::ShipFields::new(base);
+            certified.enable_naval_power();
+            certified.visit_held_certified(memory, before);
+            line!(out, "visited certified", certified.held().same(&now), certified.same_variants(before), certified.task_force());
         }
         kept.ships.insert(row.id, now);
     }
@@ -366,7 +371,8 @@ fn counters<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, kept: &
         let motion = motion.finish(failed);
         let mission = mission.finish(failed);
         let rows = |outcome| match outcome { Outcome::Rows { len } | Outcome::Truncated { len, .. } => len, Outcome::Unavailable { .. } => 0 };
-        out.push_str(&areas);
+        // Rust reads 64 fleets at once, so which ones it had visited before a refusal is chance. The caller drops them.
+        if !matches!(walk.fleets, Outcome::Unavailable { .. }) { out.push_str(&areas) }
         line!(out, "counters", walk.fleets, walk.task_forces, motion.outcome, mission.outcome);
         if wide {
             for r in &fleets[..rows(walk.fleets)] {
@@ -412,7 +418,7 @@ fn counters<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, kept: &
 
 fn visits<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
     let countries = match ccountry::Reader::new(memory, base, state) { Ok(countries) => countries, Err(why) => return line!(out, "countries", Err::<u8, _>(why)) };
-    let mut tasks = Vec::new();
+    let (mut tasks, mut whole) = (Vec::new(), true);
     for detail in 0..3 {
         let mut text = String::new();
         let mut seen = |visit: cfleet::Visit| {
@@ -430,11 +436,12 @@ fn visits<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
             1 => cfleet::visit_mission_task_forces(memory, base, &countries, &mut seen),
             _ => cfleet::visit_fuel_task_forces(memory, base, &countries, &mut seen),
         };
-        out.push_str(&text);
+        if end.is_ok() { out.push_str(&text) }
+        if detail == 0 { whole = end.is_ok() }
         line!(out, "visits", detail, end.map(|()| 0u8));
     }
     let mut fields = cship::ShipFields::new(base);
-    for (country, task) in tasks {
+    for (country, task) in if whole { tasks } else { Vec::new() } {
         let location = fields.task_force_at(memory, task).map(|task| task.location);
         line!(out, "spotting", task, ctask_force::targeted_spotting::read(memory, base, &countries, country, location), ctask_force::targeted_spotting::read(memory, base, &countries, country, None));
     }
@@ -600,7 +607,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let mut text = format!("hour {}\n", step.hour);
         hour(&Damaged { inner: &memory, seed: 0, rate }, base, state, step.hour, &mut kept, &mut text);
         to.write_all(text.as_bytes())?;
-        for hole in std::mem::take(&mut memory.told.borrow_mut().holes) { holes.insert(hole); }
+        for (address, len) in std::mem::take(&mut memory.told.borrow_mut().holes) { holes.insert((done, address, len)); }
         done += 1;
         if done == captures {
             for seed in 1..=seeds {
@@ -614,6 +621,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     to.flush()?;
     if done != captures { return Err(format!("the trace has {done} captures").into()) }
-    for (address, len) in &holes { eprintln!("{address} {len}") }
+    for (capture, address, len) in &holes { eprintln!("{capture} {address} {len}") }
     Ok(())
 }
