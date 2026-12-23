@@ -1,0 +1,316 @@
+/// Whose order a command is. Most commands name no country, only the unit, the building or the battle that they are
+/// about, and its owner is the country that acts.
+namespace engine.air
+
+/// A kind of building as the game's list has it.
+priv struct CommandBuilding { index: u32, ordinal: u32, pointer: u64, is_enabled: bool }
+
+/// The game's kinds of buildings, read once. A command is not followed when they changed since.
+pub struct CommandBuildings { priv database: u64, priv header: [u8; 16], priv kinds: Vec<CommandBuilding> }
+
+pub fn CommandBuildings.read() -> CommandBuildings needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let database: u64 = owned(command_site(engine.parts.BuildingDatabase.SINGLETON_RVA)?, 0)?
+    let header = building_header(database)?
+    let list = need(engine.memory.List.from_header(header, 8), "command building catalog invalid")?
+    let missing = "command building sentinel missing"
+    let nothing = need(engine.memory.read<u64>(need(list.element(0, 8), missing)?), missing)?
+    owned_table(nothing, engine.parts.BuildingTemplate.NULL_VTABLE_RVA, "command building sentinel identity mismatch")?
+    let kinds: Vec<CommandBuilding> = []
+    for index in 1..list.count {
+        let pointer = need(engine.memory.read<u64>(need(list.element(index, 8), "command building slot overflow")?), "command building slot unreadable")?
+        if pointer == 0 { continue }
+        owned_table(pointer, engine.parts.BuildingTemplate.VTABLE_RVA, "command building definition identity mismatch")?
+        let ordinal: u32 = owned(pointer, engine.parts.BuildingTemplate.DATABASE_ORDINAL.offset)?
+        kinds.push(CommandBuilding { index, ordinal, pointer, is_enabled: owned<u8>(pointer, engine.parts.BuildingTemplate.LOOKUP_ENABLED_CANDIDATE.offset)? != 0 })
+    }
+    CommandBuildings { database, header, kinds }
+}
+priv fn building_header(database: u64) -> [u8; 16] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header: [u8; 16] = [0; 16]
+    if database == 0 || !engine.memory.read_bytes(database.wrapping_add(engine.parts.BuildingDatabase.TEMPLATES.offset), mut header) { return refused(NO_OWNER_FIELD)? }
+    header
+}
+
+/// The country that acts, nobody in particular because the game itself does, or not known.
+@derive(Copy, Eq)
+pub enum CommandOwner { Country(u32), Automatic, Unknown }
+
+priv const NO_OWNER_FIELD: str = "command owner field unreadable or overflowing"
+priv fn owned<T: engine.memory.Raw>(pointer: u64, offset: u64) -> T needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return refused(NO_OWNER_FIELD)? }
+    need(engine.memory.read<T>(pointer.wrapping_add(offset)), NO_OWNER_FIELD)?
+}
+priv fn command_site(rva: exe.Rva) -> u64 needs { exe.sites.Sites } fails { engine.memory.Refused } { site(rva, NO_OWNER_FIELD)? }
+priv fn owned_table(pointer: u64, table: exe.Rva, why: str) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let own: u64 = owned(pointer, 0)?
+    if exe.sites.at(table) != Option.Some(own) { return refused(why)? }
+}
+
+/// Follows one command. `module` is where the game's program lies, and `tables` say which method tables its kinds of
+/// objects have.
+pub struct CommandOwners {
+    priv game_state: u64
+    priv module: u64
+    priv tables: view exe.commands.CommandTables
+    priv buildings: view CommandBuildings
+    priv registry: engine.equipment.HeaderResolver
+}
+
+pub fn CommandOwners.new(game_state: u64, module: u64, tables: exe.commands.CommandTables, buildings: CommandBuildings) -> CommandOwners from { tables, buildings } {
+    CommandOwners { game_state, module, tables, buildings, registry: engine.equipment.HeaderResolver.new() }
+}
+
+/// Whose order the command at `command` is. `player` gave it and plays `actor_country`.
+pub fn CommandOwners.target(mut owners: CommandOwners, command: u64, target: exe.commands.Target, player: i32, actor_country: u32) -> CommandOwner needs { engine.memory.Game } fails { engine.memory.Refused } {
+    match target {
+        .Unknown => .Unknown
+        .Country(offset) => owners.source(command, .Country(offset), player, actor_country)?
+        .Group(offset) => owners.source(command, .Reference(offset, .Group), player, actor_country)?
+        .Unit(offset) => owners.source(command, .Reference(offset, .Unit), player, actor_country)?
+        .Units(offset) => owners.source(command, .References(offset, .Unit), player, actor_country)?
+        .Wings(offset) => owners.source(command, .References(offset, .Wing), player, actor_country)?
+        .Sources(sources) => {
+            for source in sources {
+                let found = owners.source(command, source, player, actor_country)?
+                if found != .Unknown { return found }
+            }
+            .Unknown
+        }
+    }
+}
+
+priv fn CommandOwners.source(mut owners: CommandOwners, command: u64, source: exe.commands.Source, player: i32, actor_country: u32) -> CommandOwner needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let country: Option<u32> = .None
+    match source {
+        .Country(offset) => { country = .Some(owned(command, offset.to_u64())?) }
+        .Reference(offset, object) => {
+            if owners.reference(owned(command, offset.to_u64())?, object)? is .Some(pointer) { country = owners.owner(pointer, object)? }
+        }
+        .References(offset, object) => { country = owners.common_owner(command.wrapping_add(offset.to_u64()), object)? }
+        .Pointer(offset, object) => {
+            let pointer: u64 = owned(command, offset.to_u64())?
+            if pointer != 0 {
+                let identity = owners.identity(pointer, object)?
+                // A request for access to a market that nobody in particular made.
+                if object == .DiplomaticAction && owners.tables.is_object(identity, .MarketAccessRequest) && owned<u8>(pointer, 0x78)? == 0 { return .Automatic }
+                country = owners.owner(pointer, object)?
+            }
+        }
+        .Province(offset) => {
+            if owners.location(owned(command, offset.to_u64())?, true)? is .Some(province) { country = .Some(owned(province, engine.world.Province.CONTROLLER.offset)?) }
+        }
+        .Building { definition, state } => {
+            let index: u32 = owned(command, definition.to_u64())?
+            country = owners.building(index, owned(command, state.to_u64())?)?
+        }
+        .NavalSide { combat, side } => {
+            let handle: u64 = owned(command, combat.to_u64())?
+            return owners.naval_side(handle, owned<u8>(command, side.to_u64())? != 0, player, actor_country)?
+        }
+        .ScriptCountry { pointer, length } => {
+            let count: i32 = owned(command, length.to_u64())?
+            if count < 0 { return refused("command script country list invalid")? }
+            let named: u32 = 0
+            if count != 0 { named = owned(owned(command, pointer.to_u64())?, 0)? }
+            country = .Some(if named == 0 { actor_country } else { named })
+        }
+    }
+    let found = country ?? 0
+    if found == 0 { .Unknown } else { .Country(found) }
+}
+
+// ---- objects
+
+/// The object's method table by its place in the program, if it is of the expected kind.
+priv fn CommandOwners.identity(owners: CommandOwners, pointer: u64, expected: exe.commands.Object) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table: u64 = owned(pointer, 0)?
+    if table < owners.module || table - owners.module > std.u32.MAX.to_u64() { return refused("command owner identity outside module")? }
+    let place = (table - owners.module).to_u32()
+    if !owners.tables.is_object(place, expected) { return refused("command owner object type unsupported")? }
+    place
+}
+/// The object behind a reference, `.None` for no reference and for an object that is gone.
+priv fn CommandOwners.resolve(mut owners: CommandOwners, handle: u64, expected: exe.commands.Object) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(inside) = owners.registry.resolve(handle)? else { return .None }
+    if inside < expected.secondary() { return refused("command owner base underflow")? }
+    let pointer = inside - expected.secondary()
+    let _ = owners.identity(pointer, expected)?
+    if owned<u64>(inside, 8)? != handle { return refused("command owner reference identity mismatch")? }
+    .Some(pointer)
+}
+priv fn CommandOwners.reference(mut owners: CommandOwners, handle: u64, expected: exe.commands.Object) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let found = owners.resolve(handle, expected)?
+    if found.is_none() && handle != 0 { return refused("command owner reference absent")? }
+    found
+}
+priv fn country_number(pointer: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    owned_table(pointer, engine.country.Country.VTABLE_RVA, "command country pointer identity mismatch")?
+    owned(pointer, engine.country.Country.ID.offset)?
+}
+
+/// The country that an object belongs to, `.None` for nobody.
+priv fn CommandOwners.owner(mut owners: CommandOwners, pointer: u64, object: exe.commands.Object) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let country: u32 = match object {
+        .Unit => owned(pointer, engine.army.Unit.ROSTER_OWNER.offset)?
+        .Group => owned(pointer, engine.army.OrdersGroup.COUNTRY.offset)?
+        .Theatre => owned(pointer, 0x48)?
+        .Leader => owned(pointer, engine.army.UnitLeader.OWNER.offset)?
+        .IndustrialOrganisation => owned(pointer, 0x120)?
+        .Character => owned(pointer, engine.equipment.Character.COUNTRY.offset)?
+        .CountryReference => owned(pointer, 0x18)?
+        .CountryToken => owned(pointer, 0x1c)?
+        .DiplomaticAction | .MarketAccessRequest => owned(pointer, 0x14)?
+        .Front | .TheatreGroup => {
+            let theatre: u64 = owned(pointer, 0x18)?
+            let _ = owners.identity(theatre, .Theatre)?
+            owned(theatre, 0x48)?
+        }
+        .Fleet => country_number(owned(pointer, engine.ship.Fleet.OWNER.offset)?)?
+        .Ace => country_number(owned(pointer, engine.parts.Ace.OWNER_COUNTRY.offset)?)?
+        .NavalTheatreGroup => country_number(owned(pointer, 0x18)?)?
+        .Raid => {
+            let status: u64 = owned(pointer, RaidInstance.OWNER_OBJECT.offset)?
+            owned_table(status, RAID_STATUS_TABLE, "command raid status identity mismatch")?
+            let raider: i32 = owned(status, 8)?
+            if raider > 0 { raider.to_u32() } else { 0 }
+        }
+        .ProductionLine => {
+            let status: u64 = owned(pointer, engine.parts.ProductionLine.PRODUCTION_STATUS.offset)?
+            country_number(owned(status, engine.equipment.ProductionStatus.COUNTRY.offset)?)?
+        }
+        .DivisionTemplate => owned(pointer, engine.equipment.ReferencedDivisionTemplate.COUNTRY_OPERAND_289A.offset)?
+        .Conveyor => {
+            let template: u64 = owned(pointer, 0x20)?
+            let _ = owners.identity(template, .DivisionTemplate)?
+            owned(template, engine.equipment.ReferencedDivisionTemplate.COUNTRY_OPERAND_289A.offset)?
+        }
+        .ConveyorLine => {
+            let conveyor: u64 = owned(pointer, 0x38)?
+            let _ = owners.identity(conveyor, .Conveyor)?
+            return owners.owner(conveyor, .Conveyor)?
+        }
+        .Ship => {
+            let unit: u64 = owned(pointer, exe.sites.after_strength(engine.ship.Ship.TASK_FORCE.offset))?
+            let _ = owners.identity(unit, .Unit)?
+            owned(unit, engine.army.Unit.ROSTER_OWNER.offset)?
+        }
+        .Wing => owners.wing_country(pointer)?
+        .WingPool => {
+            // On land the pool belongs to nobody that could be found this way.
+            if owned<u64>(pointer, 0x68)? != 0 { return .None }
+            let .Some(ship) = owners.reference(owned(pointer, 0x60)?, .Ship)? else { return .None }
+            return owners.owner(ship, .Ship)?
+        }
+        .AirGroup => {
+            let .Some(theatre) = owners.reference(owned(pointer, engine.parts.AirGroup.THEATRE_HANDLE.offset)?, .CountryReference)? else { return .None }
+            return owners.owner(theatre, .CountryReference)?
+        }
+        .NavalCombat => refused("command combat needs an acting side")?
+    }
+    if country == 0 { .None } else { .Some(country) }
+}
+priv fn CommandOwners.wing_country(owners: CommandOwners, pointer: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let given: i32 = owned(pointer, exe.sites.after_strength(engine.parts.AirWing.COUNTRY_OVERRIDE.offset))?
+    if given > 0 { return given.to_u32() }
+    let pool: u64 = owned(pointer, engine.parts.AirWing.POOL.offset)?
+    let _ = owners.identity(pool, .WingPool)?
+    let air: u64 = owned(pool, engine.parts.AirWingPool.OWNER.offset)?
+    owned_table(air, engine.world.StrategicAir.VTABLE_RVA, "command air country identity mismatch")?
+    owned(air, engine.world.StrategicAir.COUNTRY.offset)?
+}
+
+/// The country that all objects of a list belong to. Objects that are gone and those of nobody do not count.
+priv fn CommandOwners.common_owner(mut owners: CommandOwners, at: u64, object: exe.commands.Object) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let handles = need(engine.memory.List.read(at, 8), "command owner list invalid")?
+    let owner: Option<u32> = .None
+    let first: u32 = 0
+    while first < handles.count {
+        let page = pointers_at(handles, first, std.num.min(handles.count - first, PAGE), "command owner handle unreadable")?
+        first += page.len().to_u32()
+        for handle in page {
+            let .Some(pointer) = owners.resolve(handle, object)? else { continue }
+            let .Some(country) = owners.owner(pointer, object)? else { continue }
+            if owner == .Some(country) { continue }
+            let countries = engine.country.CountryReader.new(owners.game_state)?
+            let slot = countries.resolve(country)?.canonical_slot
+            if owner is .Some(before) && countries.resolve(before)?.canonical_slot != slot { return refused("command has different acting countries")? }
+            owner = .Some(country)
+        }
+    }
+    owner
+}
+
+// ---- places
+
+/// The province or state with a number.
+priv fn CommandOwners.location(owners: CommandOwners, id: u32, is_province: bool) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at = owners.game_state.wrapping_add(if is_province { engine.world.GameState.PROVINCES.offset } else { engine.world.GameState.STATES.offset })
+    let places = need(engine.memory.List.read(at, 8), "command location table invalid")?
+    let .Some(entry) = places.element(id, 8) else { return .None }
+    let pointer = need(engine.memory.read<u64>(entry), "command location unreadable")?
+    if pointer == 0 { return .None }
+    let mismatch = "command location identity mismatch"
+    owned_table(pointer, if is_province { engine.world.Province.VTABLE_RVA } else { engine.world.State.VTABLE_RVA }, mismatch)?
+    if owned<u32>(pointer, if is_province { engine.world.Province.ID.offset } else { engine.world.State.ID.offset })? != id { return refused(mismatch)? }
+    .Some(pointer)
+}
+
+/// Whose building of this kind stands in a state.
+priv fn CommandOwners.building(owners: CommandOwners, index: u32, state: u32) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let known = owners.buildings
+    if owned<u64>(command_site(engine.parts.BuildingDatabase.SINGLETON_RVA)?, 0)? != known.database || building_header(known.database)?[..] != known.header[..] { return refused("command building definitions changed")? }
+    let kind: Option<CommandBuilding> = .None
+    for candidate in known.kinds { if candidate.index == index { kind = .Some(CommandBuilding { ordinal: candidate.ordinal, index, pointer: candidate.pointer, is_enabled: candidate.is_enabled }) } }
+    let wanted = need(move kind, "command building definition unsupported")?
+    if !wanted.is_enabled { return .None }
+    let .Some(place) = owners.location(state, false)? else { return .None }
+    let status = place.wrapping_add(engine.world.State.BUILDING_STATUS.offset)
+    owned_table(status, engine.world.ProvinceBuildings.VTABLE_RVA, "command building status identity mismatch")?
+    let indices = need(engine.memory.List.read(status.wrapping_add(engine.world.ProvinceBuildings.BUILDING_INDICES.offset), 4), "command building indices invalid")?
+    let .Some(entry) = indices.element(wanted.ordinal, 4) else { return .None }
+    let instance = need(engine.memory.read<i32>(entry), "command building index unreadable")?
+    if instance < 0 { return .None }
+    let instances = need(engine.memory.List.read(status.wrapping_add(engine.world.ProvinceBuildings.BUILDINGS.offset), 8), "command building instances invalid")?
+    let building = need(engine.memory.read<u64>(need(instances.element(instance.to_u32(), 8), "command building index outside instances")?), "command building instance unreadable")?
+    let mismatch = "command building instance identity mismatch"
+    owned_table(building, engine.world.Building.VTABLE_RVA, mismatch)?
+    if owned<u64>(building, engine.world.Building.BUILDING_STATUS.offset)? != status || owned<u64>(building, engine.world.Building.TEMPLATE.offset)? != wanted.pointer { return refused(mismatch)? }
+    let country: u32 = owned(status, engine.world.ProvinceBuildings.COUNTRY.offset)?
+    if country != 0 { return .Some(country) }
+    let id: u32 = owned(status, engine.world.ProvinceBuildings.ID.offset)?
+    let is_province = owned<u32>(status, engine.world.ProvinceBuildings.FLAGS.offset)? & 1 != 0
+    let .Some(home) = owners.location(id, is_province)? else { return .None }
+    .Some(owned(home, if is_province { engine.world.Province.CONTROLLER.offset } else { engine.world.State.CONTROLLER.offset })?)
+}
+
+// ---- battles at sea
+
+/// The two sides of a battle, the attacker's first.
+priv const COMBAT_SIDES: [u64; 2] = [0x98, 0xa0]
+
+/// Whether the player's country fights on a side of a battle.
+priv fn CommandOwners.naval_side(mut owners: CommandOwners, handle: u64, is_attacker: bool, player: i32, actor_country: u32) -> CommandOwner needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if actor_country == 0 || player < 0 { return .Unknown }
+    let .Some(combat) = owners.reference(handle, .NavalCombat)? else { return .Unknown }
+    let side: u64 = owned(combat, COMBAT_SIDES[if is_attacker { 0u64 } else { 1 }])?
+    let _ = engine.ship.NavalCombatant.side(side, combat, false)?
+    let countries = engine.country.CountryReader.new(owners.game_state)?
+    let slots: u32 = owned(owners.game_state, engine.world.GameState.COUNTRIES_COUNT.offset)?
+    let count: u32 = owned(side, engine.parts.NavalSide.COUNTRY_COUNT.offset)?
+    if count > slots { return refused("command combat country count invalid")? }
+    let actor_slot = countries.resolve(actor_country)?.canonical_slot
+    let belongs = false
+    let is_automatic = false
+    let node: u64 = owned(side, engine.parts.NavalSide.COUNTRIES.offset)?
+    for _ in 0..count {
+        let country: u32 = owned(node, 0)?
+        if countries.resolve(country)?.canonical_slot == actor_slot { belongs = true }
+        if CommandInputs.autonomous(owners.game_state, country)? { is_automatic = true }
+        node = owned(node, 16)?
+    }
+    if node != 0 { return refused("command combat countries exceed native count")? }
+    if !belongs { .Automatic } else if player == 1 && is_automatic { .Unknown } else { .Country(actor_country) }
+}
+
+/// A country's raids. `engine.world` keeps the same place for itself.
+priv const RAID_STATUS_TABLE: exe.Rva = exe.Rva { at: 0x02a4_68c8 }

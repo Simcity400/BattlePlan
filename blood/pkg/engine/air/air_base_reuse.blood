@@ -1,24 +1,38 @@
+/// What a caller keeps of the bases that it walked before, so that those which did not change are not read again.
 namespace engine.air
 
+/// Where a base's table has the planes of a country.
+@derive(Copy, Eq)
+pub struct DenseEntry { pub slot: u32, pub container: u64 }
+
+/// What the walk found at a base. `plan` is the base's short list of countries, if one was sought and it was sound.
+/// A row's wings are counted from `wings_start` of the whole walk.
+@derive(Eq)
+pub struct WalkedBase { pub slots: u32, pub sought_plan: bool, pub plan: Option<Vec<DenseEntry>>, pub rows: Vec<RegistrationRow>, pub wings_start: u64, pub wings: Vec<u64> }
+
+/// The same from an earlier hour, with the rows' wings counted from 0 and the country of each row.
 pub struct HeldBase { pub output: WalkedBase, pub countries: Vec<u32> }
 
-@derive(Eq)
-pub struct WalkedBase {
-    pub slots: u32
-    pub sought_plan: bool
-    pub plan: Option<Vec<DenseEntry>>
-    pub rows: Vec<RegistrationRow>
-    pub wings_start: u64
-    pub wings: Vec<u64>
-    pub pools: u64
-    pub required_wings: u64
-}
-
 pub trait RegistrationReuse {
-    fn previous(own: Self, handle: u64, pointer: u64) -> Option<HeldBase>
-    fn trusted_carried(own: Self, handle: u64, pointer: u64) -> bool { sys.missing() }
+    /// What is held of this base, if nothing in it changed since.
+    fn previous(own: Self, handle: u64, pointer: u64) -> Option<view HeldBase> from { own }
+    /// Whether not even its table and its list have to be looked at again.
+    fn is_trusted(own: Self, handle: u64, pointer: u64) -> bool
+    /// The held base was taken over.
     fn reused(mut own: Self, handle: u64, pointer: u64)
+    /// The base is read anew: first this, then the country of each row, then all of it.
     fn begin(mut own: Self, handle: u64, pointer: u64)
     fn container(mut own: Self, country: u32)
     fn walked(mut own: Self, move output: WalkedBase)
+}
+
+/// Keeps nothing.
+pub struct NoReuse {}
+impl RegistrationReuse for NoReuse {
+    fn previous(_own: NoReuse, _handle: u64, _pointer: u64) -> Option<view HeldBase> { .None }
+    fn is_trusted(_own: NoReuse, _handle: u64, _pointer: u64) -> bool { false }
+    fn reused(mut _own: NoReuse, _handle: u64, _pointer: u64) { }
+    fn begin(mut _own: NoReuse, _handle: u64, _pointer: u64) { }
+    fn container(mut _own: NoReuse, _country: u32) { }
+    fn walked(mut _own: NoReuse, move _output: WalkedBase) { }
 }

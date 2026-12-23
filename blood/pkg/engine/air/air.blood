@@ -1,0 +1,63 @@
+/// The war in the air: bases, wings and their missions, aces, raids, and what the game remembers of past fights.
+namespace engine.air
+
+priv fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+
+/// The value, or a refusal with `why`.
+priv fn need<T>(move value: Option<T>, why: str) -> T fails { engine.memory.Refused } {
+    let .Some(found) = move value else { fail engine.memory.Refused { why: why.clone() } }
+    found
+}
+
+/// Reads a field whose type is left open where it is declared.
+priv fn field<Of, P, T: engine.memory.Raw>(object: engine.memory.Object<Of>, place: engine.memory.Field<Of, P>, why: str) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let .Some(value) = engine.memory.read<T>(object.address_of(place)) else { fail engine.memory.Refused { why: why.clone() } }
+    value
+}
+
+/// The same for an address or another word of eight bytes.
+priv fn word<Of, P>(object: engine.memory.Object<Of>, place: engine.memory.Field<Of, P>, why: str) -> u64 needs { engine.memory.Memory } fails { engine.memory.Refused } { field(object, place, why)? }
+
+/// The list at a field.
+priv fn list_of<Of, P>(object: engine.memory.Object<Of>, place: engine.memory.Field<Of, P>, stride: u64, why: str) -> engine.memory.List needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let .Some(list) = engine.memory.List.read(object.address_of(place), stride) else { fail engine.memory.Refused { why: why.clone() } }
+    list
+}
+
+/// Where a part of the program lies.
+priv fn site(rva: exe.Rva, why: str) -> u64 needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    let .Some(address) = exe.sites.at(rva) else { fail engine.memory.Refused { why: why.clone() } }
+    address
+}
+/// Refuses an object whose method table is another than the one at `table`, or cannot be read.
+priv fn expect_table<Of>(object: engine.memory.Object<Of>, table: exe.Rva, no_site: str, why: str) needs { engine.memory.Memory, exe.sites.Sites } fails { engine.memory.Refused } {
+    let expected = site(table, no_site)?
+    if engine.memory.read<u64>(object.address) != .Some(expected) { fail engine.memory.Refused { why: why.clone() } }
+}
+
+/// Where a field lies in its class, for a `Shape`.
+priv fn part<Of, P>(place: engine.memory.Field<Of, P>, length: u64) -> engine.memory.Part { engine.memory.Part { from: place.offset, length } }
+/// The method table at the start of an object, for a `Shape`.
+priv const TABLE: engine.memory.Part = engine.memory.Part { from: 0, length: 8 }
+
+/// Copies the fields of every object, or refuses with `why` when one of them has a field that cannot be read.
+priv fn gather_all<Of>(objects: [u64], shape: engine.memory.Shape<Of>, why: str) -> engine.memory.Gathered<Of> from { shape } needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let rows = engine.memory.gather(objects.to_vec(), shape)
+    for i in 0..rows.len() { if !rows.is_whole(i) { fail engine.memory.Refused { why: why.clone() } } }
+    rows
+}
+/// The method table that was copied with a row.
+priv fn table_of<Of>(rows: engine.memory.Gathered<Of>, row: u64) -> Option<u64> { rows.get(row, engine.memory.Field<Of, u64> { offset: 0 }) }
+/// A list that was copied with a row.
+priv fn list_in<Of, P>(rows: engine.memory.Gathered<Of>, row: u64, place: engine.memory.Field<Of, P>, stride: u64) -> Option<engine.memory.List> {
+    engine.memory.List.from_header(rows.bytes(row, place.offset, engine.memory.List.HEADER)?, stride)
+}
+
+/// `count` pointers of a list from `first` on, which it must have. All of them are read, or none.
+priv fn pointers_at(list: engine.memory.List, first: u32, count: u32, why: str) -> Vec<u64> needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let bytes: Vec<u8> = []
+    engine.memory.push_bytes(list.data.wrapping_add(first.to_u64() * 8), count.to_u64() * 8, mut bytes, why)?
+    [std.bytes.load_u64_le(bytes, i * 8) for i in 0..count.to_u64()]
+}
+/// Pointers of a list that are read at once.
+priv const PAGE: u32 = 64
