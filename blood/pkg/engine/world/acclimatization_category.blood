@@ -1,9 +1,38 @@
+/// The kinds of acclimatization, such as cold and hot, by the address of their definition.
 namespace engine.world
 
-pub struct AcclimatizationCategoryCategories {}
+priv const AcclimatizationCategoryCategories.REGISTRY_RVA: exe.Rva = exe.Rva { at: 0x33de940 }
+priv const CATEGORY_TOKEN: u64 = 0x20
 
-pub fn AcclimatizationCategoryCategories.try_with_capacity(capacity: u64) -> AcclimatizationCategoryCategories { sys.missing() }
-pub fn AcclimatizationCategoryCategories.clear(mut categories: AcclimatizationCategoryCategories) { sys.missing() }
-pub fn AcclimatizationCategoryCategories.allocated_bytes(categories: AcclimatizationCategoryCategories) -> u64 { sys.missing() }
-pub fn AcclimatizationCategoryCategories.load(mut categories: AcclimatizationCategoryCategories, mut required: u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn AcclimatizationCategoryCategories.token(categories: AcclimatizationCategoryCategories, pointer: u64) -> Option<u32> { sys.missing() }
+pub struct AcclimatizationCategoryCategories { priv entries: Vec<(u64, u32)> }
+
+pub fn AcclimatizationCategoryCategories.new() -> AcclimatizationCategoryCategories { AcclimatizationCategoryCategories { entries: [] } }
+pub fn AcclimatizationCategoryCategories.clear(mut categories: AcclimatizationCategoryCategories) { categories.entries.clear() }
+
+/// Reads the kinds anew.
+pub fn AcclimatizationCategoryCategories.load(mut categories: AcclimatizationCategoryCategories) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    categories.entries.clear()
+    let registry = target(pointer_at_site(AcclimatizationCategoryCategories.REGISTRY_RVA), "acclimatization category registry unreadable")?
+    let array = some(engine.memory.List.read(registry, 8), "acclimatization category registry invalid")?
+    let bytes: [u8; 512] = [0; 512]
+    let first: u32 = 0
+    while first < array.count {
+        let count = std.num.min((array.count - first).to_u64(), 64)
+        let at = some(array.element(first, 8), "acclimatization category registry index invalid")?
+        if !engine.memory.read_bytes(at, mut bytes[..count * 8]) { fail engine.memory.Refused { why: "acclimatization category registry unreadable" } }
+        for i in 0..count {
+            let pointer = std.bytes.load_u64_le(bytes, i * 8)
+            if pointer == 0 { fail engine.memory.Refused { why: "acclimatization category registry entry null" } }
+            let token = engine.memory.read<u32>(pointer.wrapping_add(CATEGORY_TOKEN)) ?? 0
+            if token == 0 { fail engine.memory.Refused { why: "acclimatization category token unreadable" } }
+            categories.entries.push((pointer, token))
+        }
+        first += count.to_u32()
+    }
+    categories.entries.sort_by { a, b => a.0.cmp(b.0) }
+}
+
+pub fn AcclimatizationCategoryCategories.token(categories: AcclimatizationCategoryCategories, pointer: u64) -> Option<u32> {
+    let at = lower_bound(categories.entries.len()) { i => categories.entries[i].0 < pointer }
+    if at < categories.entries.len() && categories.entries[at].0 == pointer { .Some(categories.entries[at].1) } else { .None }
+}

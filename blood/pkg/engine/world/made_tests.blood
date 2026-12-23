@@ -1,0 +1,53 @@
+/// Memory made for the tests: a block of zeros with numbers put into it, and words beside it.
+namespace engine.world
+
+pub struct Made { base: u64, bytes: Vec<u8>, beside: Vec<engine.memory.Stretch> }
+
+pub fn Made.new(base: u64, length: u64) -> Made { Made { base, bytes: Vec.zeroed_u8(length), beside: [] } }
+/// An address in the block, or a word of its own beside it.
+pub fn Made.put_bytes(mut made: Made, at: u64, bytes: [u8]) {
+    if at >= made.base && at - made.base < made.bytes.len() { sys.bytes.copy(mut made.bytes[at - made.base..at - made.base + bytes.len()], bytes) }
+    else { made.beside.push(engine.memory.Stretch { address: at, bytes: bytes.to_vec() }) }
+}
+pub fn Made.put(mut made: Made, at: u64, word: u64, width: u64) {
+    let bytes: Vec<u8> = [(word >> (i * 8)).to_u8() for i in 0..width]
+    made.put_bytes(at, bytes)
+}
+pub fn Made.put_u64(mut made: Made, at: u64, value: u64) { made.put(at, value, 8) }
+pub fn Made.put_i64(mut made: Made, at: u64, value: i64) { made.put(at, value.to_u64(), 8) }
+pub fn Made.put_u32(mut made: Made, at: u64, value: u32) { made.put(at, value.to_u64(), 4) }
+pub fn Made.put_i32(mut made: Made, at: u64, value: i32) { made.put(at, value.to_u32().to_u64(), 4) }
+pub fn Made.put_i16(mut made: Made, at: u64, value: i16) { made.put(at, value.to_u16().to_u64(), 2) }
+pub fn Made.put_u8(mut made: Made, at: u64, value: u8) { made.put(at, value.to_u64(), 1) }
+/// The header of a list that is full.
+pub fn Made.put_list(mut made: Made, at: u64, data: u64, count: u32) {
+    made.put_u64(at, data)
+    made.put_u32(at + 8, count)
+    made.put_u32(at + 12, count)
+}
+/// A text of at most 15 bytes, in the object itself.
+pub fn Made.put_text(mut made: Made, at: u64, text: str) {
+    assert text.len() <= 15
+    made.put_bytes(at, std.bytes.of_str(text))
+    made.put_u64(at + 16, text.len())
+    made.put_u64(at + 24, 15)
+}
+pub fn Made.image(made: Made) -> engine.memory.Image {
+    let stretches = [engine.memory.Stretch { address: stretch.address, bytes: stretch.bytes.clone() } for stretch in made.beside]
+    if made.bytes.len() > 0 { stretches.push(engine.memory.Stretch { address: made.base, bytes: made.bytes.clone() }) }
+    engine.memory.Image.new(move stretches)
+}
+/// The same, but the byte at `hole` cannot be read.
+pub fn Made.image_without(made: Made, hole: u64) -> engine.memory.Image {
+    let at = hole - made.base
+    let stretches = [engine.memory.Stretch { address: stretch.address, bytes: stretch.bytes.clone() } for stretch in made.beside]
+    stretches.push(engine.memory.Stretch { address: made.base, bytes: made.bytes.view_of()[..at].to_vec() })
+    stretches.push(engine.memory.Stretch { address: hole + 1, bytes: made.bytes.view_of()[at + 1..].to_vec() })
+    engine.memory.Image.new(move stretches)
+}
+/// Only the first `length` bytes of the block.
+pub fn Made.image_of_first(made: Made, length: u64) -> engine.memory.Image { engine.memory.Image.at(made.base, made.bytes.view_of()[..length].to_vec()) }
+
+/// Why something was refused, "" when it was not.
+pub fn why_of<T>(result: Result<T, engine.memory.Refused>) -> str { if result is .Err(refused) { refused.why.clone() } else { "" } }
+pub fn unavailable(why: str) -> engine.memory.Outcome { .Unavailable(why.clone()) }

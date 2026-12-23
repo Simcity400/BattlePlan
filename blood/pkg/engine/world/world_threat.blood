@@ -1,11 +1,14 @@
+/// The tension in the world, `CWorldThreat`: its total, its sources, and what each country adds.
 namespace engine.world
 
 @derive(Copy)
 pub struct WorldThreat {}
 
+priv const WorldThreat.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f3048 }
+priv const WorldThreat.TOTAL: engine.memory.Field<WorldThreat, i64> = engine.memory.Field { offset: 0x8 }
+pub const WorldThreat.SOURCES: engine.memory.Field<WorldThreat, engine.memory.List> = engine.memory.Field { offset: 0x10 }
+pub const WorldThreat.COUNTRY_AGGREGATES: engine.memory.Field<WorldThreat, engine.memory.List> = engine.memory.Field { offset: 0x28 }
 pub const WorldThreat.AGGREGATE_STRIDE: u64 = 0x8
-pub const WorldThreat.COUNTRY_AGGREGATES: engine.memory.Field<WorldThreat, engine.memory.Place> = engine.memory.Field { offset: 0x28 }
-pub const WorldThreat.SOURCES: engine.memory.Field<WorldThreat, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
 
 @derive(Copy, Eq)
 pub struct AggregateRow { pub country_slot: u32, pub total_raw: i64 }
@@ -16,15 +19,53 @@ pub struct ManagerRow { pub total_raw: i64, pub source_count: i32, pub country_a
 @derive(Eq)
 pub struct SourceOutcome { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
 
-pub struct WorldThreatReader {}
+@derive(Copy, Eq)
+pub struct WorldThreatReader { priv row: ManagerRow, priv sources: engine.memory.List, priv aggregates: engine.memory.List }
 
-pub fn WorldThreatReader.new(game_state: u64) -> WorldThreatReader needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn WorldThreatReader.provinces(reader: WorldThreatReader, mut output: Vec<WeatherManagerProvinceWeatherRow>) fails { engine.memory.Refused } { sys.missing() }
-pub fn WorldThreatReader.manager(reader: WorldThreatReader, mut output: Vec<ManagerRow>) fails { engine.memory.Refused } { sys.missing() }
-pub fn WorldThreatReader.counts(reader: WorldThreatReader) -> [u64; 2] { sys.missing() }
-pub fn WorldThreatReader.reason_demand(reader: WorldThreatReader) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn WorldThreatReader.sources(reader: WorldThreatReader, mut output: Vec<ThreatSourceRow>, mut reasons: Vec<u8>) -> SourceOutcome needs { engine.memory.Game } { sys.missing() }
-pub fn WorldThreatReader.aggregates(reader: WorldThreatReader, mut output: Vec<AggregateRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn WorldThreatReader.count(reader: WorldThreatReader) -> u32 { sys.missing() }
-pub fn WorldThreatReader.country(reader: WorldThreatReader, slot: u32) -> Option<engine.memory.Country> fails { engine.memory.Refused } { sys.missing() }
-pub fn WorldThreatReader.at(reader: WorldThreatReader, slot: u32) -> Option<CountrySystem> fails { engine.memory.Refused } { sys.missing() }
+pub fn WorldThreatReader.new(game_state: u64) -> WorldThreatReader needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointer = target(engine.memory.Object<GameState> { address: game_state }.read(GameState.WORLD_THREAT), "world threat pointer unreadable or null")?
+    let expected = table(WorldThreat.VTABLE_RVA, "world threat module address overflow")?
+    let head: [u8; 0x40] = [0; 0x40]
+    if !engine.memory.read_bytes(pointer, mut head) { fail engine.memory.Refused { why: "world threat header unreadable" } }
+    if std.bytes.load_u64_le(head, 0) != expected { fail engine.memory.Refused { why: "world threat vtable mismatch" } }
+    let sources = some(engine.memory.List.from_header(head[WorldThreat.SOURCES.offset..], 8), "world threat source array invalid")?
+    let aggregates = some(engine.memory.List.from_header(head[WorldThreat.COUNTRY_AGGREGATES.offset..], WorldThreat.AGGREGATE_STRIDE), "world threat aggregate array invalid")?
+    WorldThreatReader {
+        row: ManagerRow {
+            total_raw: std.bytes.load_u64_le(head, WorldThreat.TOTAL.offset).to_i64()
+            source_count: sources.count.to_i32()
+            country_aggregate_count: aggregates.count.to_i32()
+        }
+        sources
+        aggregates
+    }
+}
+
+pub fn WorldThreatReader.manager(reader: WorldThreatReader) -> ManagerRow { reader.row }
+
+/// How many sources there are, and how many countries.
+pub fn WorldThreatReader.counts(reader: WorldThreatReader) -> [u64; 2] { [reader.sources.count.to_u64(), reader.aggregates.count.to_u64()] }
+
+/// Pushes the sources in the game's order, and their reasons one behind the other.
+pub fn WorldThreatReader.sources(reader: WorldThreatReader, mut output: Vec<ThreatSourceRow>, mut reasons: Vec<u8>) -> SourceOutcome needs { engine.memory.Game } {
+    let rows_before = output.len()
+    let before = reasons.len()
+    let read = try reader.push_sources(mut output, mut reasons)
+    if read.is_err() { reasons.truncate(before) }
+    let bytes = reasons.len() - before
+    SourceOutcome { outcome: engine.memory.Outcome.of(read, mut output, rows_before), bytes_len: bytes, required_bytes: bytes }
+}
+priv fn WorldThreatReader.push_sources(reader: WorldThreatReader, mut output: Vec<ThreatSourceRow>, mut reasons: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for ordinal in 0..reader.sources.count {
+        let pointer = target(engine.memory.read<u64>(reader.sources.element(ordinal, 8) ?? 0), "threat source pointer unreadable or null")?
+        let row = threat_source_row(ordinal, pointer, mut reasons)?
+        output.push(row)
+    }
+}
+
+pub fn WorldThreatReader.aggregates(reader: WorldThreatReader, mut output: Vec<AggregateRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for slot in 0..reader.aggregates.count {
+        let total_raw = some(engine.memory.read<i64>(reader.aggregates.element(slot, WorldThreat.AGGREGATE_STRIDE) ?? 0), "threat country aggregate unreadable")?
+        output.push(AggregateRow { country_slot: slot, total_raw })
+    }
+}
