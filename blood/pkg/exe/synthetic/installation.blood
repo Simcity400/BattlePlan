@@ -1,0 +1,128 @@
+/// A made-up installation of the game on the disk: its folder, the user's folder with the settings, and a cache.
+namespace exe.synthetic
+
+/// Built step by step: `Installation.new("name").file("common/x.txt", "..").with_map(Map.quarters()).build()?`.
+@derive(Eq)
+pub struct Installation {
+    priv name: str
+    priv game: Vec<(str, Vec<u8>)>
+    priv executable: Vec<u8>
+    priv language: str
+    priv dlcs: Vec<Dlc>
+    priv settings: Vec<(str, str)>
+}
+@derive(Eq)
+pub struct Dlc { priv folder: str, priv name: str, priv files: Vec<(str, Vec<u8>)>, priv enabled: bool }
+
+/// `language` is the game's word for it, like `l_english`.
+priv fn localisation_file(language: str, file: str, entries: [(str, str)]) -> (str, Vec<u8>) {
+    let short: str = if language.starts_with("l_") { language[2..] } else { language }
+    let text = "\u{feff}$language:\n"
+    for (key, value) in entries { text.push(" $key:0 \"$value\"\n") }
+    ("localisation/$short/${file}_$language.yml", bytes_of(text))
+}
+
+/// The name is part of the folder's name: letters, digits, `-` and `_`.
+pub fn Installation.new(name: str) -> Installation {
+    assert name != ""
+    for i in 0..name.len() { assert std.text.is_ascii_alnum(name.byte(i)) || name.byte(i) == '-' || name.byte(i) == '_' }
+    Installation { name: name.clone(), game: [], executable: bytes_of(DEFAULT_EXECUTABLE), language: "l_english", dlcs: [], settings: [] }
+}
+/// A line of the user's `settings.txt`.
+pub fn Installation.setting(move made: Installation, key: str, value: str) -> Installation {
+    made.settings.push((key.clone(), value.clone()))
+    made
+}
+pub fn Installation.file(move made: Installation, path: str, contents: [u8]) -> Installation {
+    made.game.push((path.clone(), contents.to_vec()))
+    made
+}
+pub fn Installation.localisation(move made: Installation, language: str, file: str, entries: [(str, str)]) -> Installation {
+    made.game.push(localisation_file(language, file, entries))
+    made
+}
+pub fn Installation.executable(move made: Installation, bytes: [u8]) -> Installation {
+    made.executable = bytes.to_vec()
+    made
+}
+pub fn Installation.language(move made: Installation, language: str) -> Installation {
+    made.language = language.clone()
+    made
+}
+pub fn Installation.dlc(move made: Installation, move dlc: Dlc) -> Installation {
+    made.dlcs.push(move dlc)
+    made
+}
+/// Everything about a map, and the settings of its camera.
+pub fn Installation.with_map(move made: Installation, map: Map) -> Installation {
+    for (key, value) in SETTINGS { made.settings.push((key.clone(), value.clone())) }
+    made.game.append_move(map.facts())
+    made.game.append_move(map.art())
+    made
+}
+
+pub fn Dlc.new(folder: str, name: str) -> Dlc { Dlc { folder: folder.clone(), name: name.clone(), files: [], enabled: true } }
+pub fn Dlc.file(move dlc: Dlc, path: str, contents: [u8]) -> Dlc {
+    dlc.files.push((path.clone(), contents.to_vec()))
+    dlc
+}
+pub fn Dlc.disabled(move dlc: Dlc) -> Dlc {
+    dlc.enabled = false
+    dlc
+}
+
+priv fn quoted(text: str) -> str { "\"$text\"" }
+
+/// Every file, by its path below the folder that holds `game`, `user` and `cache`. Of two for a path the last counts.
+pub fn Installation.files(made: Installation) -> Vec<(str, Vec<u8>)> {
+    let files: Vec<(str, Vec<u8>)> = [("game/hoi4.exe", made.executable.clone())]
+    for (path, contents) in made.game { files.push(("game/$path", contents.clone())) }
+    let disabled_dlcs: Vec<str> = []
+    for dlc in made.dlcs {
+        let folder = "dlc/${dlc.folder}"
+        let descriptor = "$folder/${dlc.folder}.dlc"
+        files.push(("game/$descriptor", bytes_of("name=\"${dlc.name}\" path=\"$folder\"")))
+        for (path, contents) in dlc.files { files.push(("game/$folder/$path", contents.clone())) }
+        if !dlc.enabled { disabled_dlcs.push(quoted(descriptor)) }
+    }
+    let settings = "language=${made.language}"
+    for (key, value) in made.settings { settings.push("\n$key=$value") }
+    files.push(("user/settings.txt", bytes_of(settings)))
+    files.push(("user/dlc_load.json", bytes_of("{\"enabled_mods\":[],\"disabled_dlcs\":[${std.text.join(disabled_dlcs, ",")}]}")))
+    files
+}
+
+/// An installation on the disk. `remove` it at the end: `defer built.remove()`.
+pub linear struct Built { priv root: str }
+
+/// Writes it into a new folder for temporary files.
+pub fn Installation.build(made: Installation) -> Built needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let (process, seed) = std.sys.Fs.temp_seed(made.name)
+    let root = std.path.join(std.sys.temp_dir(), "synthetic-game-${made.name}-$process-$seed")
+    std.sys.Fs.create_dir(root)?
+    // These are there also when nothing is in them.
+    for folder in ["game/dlc", "user", "cache"] { std.sys.Fs.make_dir_all(std.path.join(root, folder))? }
+    for (path, contents) in made.files() {
+        assert is_inside(path)
+        let full = std.path.join(root, path)
+        std.sys.Fs.make_dir_all(std.path.parent(full) catch { NotFound {} => root.clone() })?
+        std.sys.Fs.write(full, contents)?
+    }
+    Built { root }
+}
+
+/// Whether a path stays below the folder it belongs to.
+priv fn is_inside(path: str) -> bool {
+    for name in path.split("/") { if name == "" || name == "." || name == ".." || name.contains("\\") || name.contains(":") { return false } }
+    true
+}
+
+pub fn Built.root(built: Built) -> str { built.root.clone() }
+pub fn Built.game_dir(built: Built) -> str { std.path.join(built.root, "game") }
+pub fn Built.user_dir(built: Built) -> str { std.path.join(built.root, "user") }
+pub fn Built.cache_dir(built: Built) -> str { std.path.join(built.root, "cache") }
+/// A folder that cannot be removed stays; it is one for temporary files.
+pub fn Built.remove(move built: Built) needs { std.sys.Fs } {
+    let Built { root } = move built
+    let _ = try std.sys.Fs.remove_tree(root)
+}
