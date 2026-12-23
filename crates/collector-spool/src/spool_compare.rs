@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
 #[derive(Clone, Copy)]
-pub(crate) struct Target {
+pub struct Target {
     pub(crate) branch: BranchId,
     pub(crate) hour: Hour,
     pub(crate) restarting: bool,

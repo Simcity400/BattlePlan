@@ -20,7 +20,7 @@ use crate::{
     Moves, OpenSpan, Place, Reader, Refusal, RunId, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES, SampledAt, SpansAt, Standing, Standings, Stretch, TableId, TableMaskChanges, Upcoming,
 };
 
-pub const INLINE_LANES: usize = 16;
+pub(crate) const INLINE_LANES: usize = 16;
 
 pub struct Slot<T> {
     index: usize,
@@ -52,7 +52,7 @@ impl<T> std::fmt::Debug for Slot<T> {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum Scope {
+pub enum Scope {
     All,
     Chunks(Range<u32>),
     Owned(CountryId),
@@ -116,7 +116,7 @@ impl Ask {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct EntryRef {
+pub struct EntryRef {
     page: Arc<YearPage>,
     at: usize,
 }
@@ -153,11 +153,11 @@ impl Needs {
         self.need_chunks(run, table, field, hour, Chunks::ALL)
     }
 
-    pub fn need_chunks(&mut self, run: RunId, table: &TableInfo, field: Field, hour: Hour, chunks: Chunks) -> Result<usize, Refusal> {
+    pub(crate) fn need_chunks(&mut self, run: RunId, table: &TableInfo, field: Field, hour: Hour, chunks: Chunks) -> Result<usize, Refusal> {
         self.need_events(run, table, field, hour, chunks, false)
     }
 
-    pub fn need_events(&mut self, run: RunId, table: &TableInfo, field: Field, hour: Hour, chunks: Chunks, events: bool) -> Result<usize, Refusal> {
+    pub(crate) fn need_events(&mut self, run: RunId, table: &TableInfo, field: Field, hour: Hour, chunks: Chunks, events: bool) -> Result<usize, Refusal> {
         let column = ColumnId { table: table.table, field };
         let kind = table.kind(field).ok_or_else(|| Refusal::refused("no such column", format!("{} has no column {field:?}", table.title)))?;
         if let Some(&at) = self.index.get(&(run, column, hour, chunks)) {
@@ -201,7 +201,7 @@ impl Scratch {
     }
 }
 
-pub(crate) type Stored = Vec<Option<Result<Answer, Refusal>>>;
+pub type Stored = Vec<Option<Result<Answer, Refusal>>>;
 
 thread_local! {
     static SCRATCH: RefCell<Vec<Scratch>> = const { RefCell::new(Vec::new()) };
@@ -276,10 +276,6 @@ impl<'r> Batch<'r> {
 
     pub fn rows_masked(&mut self, at: &At, tables: &[(TableId, u64)]) -> Slot<HourRows> {
         self.ask(Ask::Rows { at: *at, tables: tables.to_vec(), since: None })
-    }
-
-    pub fn rows_since(&mut self, at: &At, tables: &[TableId], since: Hour) -> Slot<HourRows> {
-        self.ask(Ask::Rows { at: *at, tables: tables.iter().map(|&t| (t, u64::MAX)).collect(), since: Some(since) })
     }
 
     pub fn changed(&mut self, from: &At, to: &At, columns: &[ColumnId]) -> Slot<Changed> {
@@ -430,7 +426,7 @@ impl<'r> Batch<'r> {
 }
 
 #[derive(Clone)]
-pub(crate) struct Placed {
+pub struct Placed {
     pub line: Arc<Resolved>,
     pub index: usize,
     pub stretch: Stretch,
@@ -456,7 +452,7 @@ pub(crate) struct Moved {
     pub direction: i8,
 }
 
-pub(crate) struct Ctx<'r> {
+pub struct Ctx<'r> {
     pub inner: &'r Inner,
     generation: Generation,
     expected: u64,
@@ -524,7 +520,7 @@ impl<'r> Ctx<'r> {
         self.table_if_held(run, table)?.ok_or_else(|| Refusal::refused("not in format", format!("session {}: {table:?} {}", run.0, replay_data::scope::NOT_IN_SESSION)))
     }
 
-    pub fn table_if_held(&self, run: RunId, table: TableId) -> Result<Option<(&'r RunInfo, &'r TableInfo)>, Refusal> {
+    pub(crate) fn table_if_held(&self, run: RunId, table: TableId) -> Result<Option<(&'r RunInfo, &'r TableInfo)>, Refusal> {
         let held = self.run(run)?;
         match held.table(table) {
             None => Ok(None),
@@ -596,7 +592,7 @@ impl<'r> Ctx<'r> {
         self.epoch_chunks(run, column, entry, Chunks::ALL)
     }
 
-    pub fn epoch_chunks(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> Result<Arc<Epoch>, Refusal> {
+    pub(crate) fn epoch_chunks(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> Result<Arc<Epoch>, Refusal> {
         let key = (run, column, entry.first, chunks);
         if let Some(held) = self.held().get(&key) {
             return held.clone();
@@ -619,7 +615,7 @@ impl<'r> Ctx<'r> {
         self.epoch_chunks(need.run, need.column, &entry, need.chunks).ok()
     }
 
-    pub fn epoch_at(&self, run: &RunInfo, table: &TableInfo, column: ColumnId, hour: Hour) -> Result<(EntryRef, Arc<Epoch>), Refusal> {
+    pub(crate) fn epoch_at(&self, run: &RunInfo, table: &TableInfo, column: ColumnId, hour: Hour) -> Result<(EntryRef, Arc<Epoch>), Refusal> {
         let entry = self.entry(run, table, column, hour)?;
         let epoch = self.epoch(run.id, column, &entry)?;
         Ok((entry, epoch))

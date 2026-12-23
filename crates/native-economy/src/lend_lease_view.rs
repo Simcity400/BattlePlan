@@ -14,12 +14,12 @@ use crate::lend_lease_balance_view::AMOUNT_DECIMALS;
 const READS: &[Read] = &[Read { dataset: &LEND_LEASE, params: &[] }, views::series::LABELS];
 
 pub const BOTH: &str = "both";
-pub const SENT: &str = "sent";
+pub(crate) const SENT: &str = "sent";
 pub const RECEIVED: &str = "received";
 
 pub const DIRECTION: OptionSpec = OptionSpec { name: "direction", label: "Direction", kind: OptionKind::Choice { choices: &[(BOTH, "Sent And Received"), (SENT, "Sent"), (RECEIVED, "Received")], default: BOTH } };
 
-pub fn empty_title(direction: &str) -> &'static str {
+pub(crate) fn empty_title(direction: &str) -> &'static str {
     match direction {
         SENT => "No Lend-Lease Sent",
         RECEIVED => "No Lend-Lease Received",
@@ -125,7 +125,7 @@ fn lend_lease_table(options: &Options, state: &State, population: &Population, b
     b.build().map_err(views::not_built)
 }
 
-pub static LEND_LEASE_VIEW: View = View {
+pub(crate) static LEND_LEASE_VIEW: View = View {
     kind: "lend-lease-agreements",
     view: "default",
     title: "Lend-Lease Agreements",

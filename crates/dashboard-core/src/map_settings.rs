@@ -27,7 +27,7 @@ pub fn campaign_key(campaign_id: &[u8]) -> String {
     try_campaign_key(campaign_id).expect("campaign key allocation failed")
 }
 
-pub fn try_campaign_key(campaign_id: &[u8]) -> io::Result<String> {
+pub(crate) fn try_campaign_key(campaign_id: &[u8]) -> io::Result<String> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let length = engine_allocation::mul(campaign_id.len(), 2)?;
     let mut key = engine_allocation::vec(length)?;
@@ -151,9 +151,6 @@ impl Store {
     }
     pub fn generation(&self) -> u64 {
         self.generation
-    }
-    pub fn game_error(&self) -> Option<String> {
-        self.game_error.clone()
     }
     pub fn inherited(&self, key: &str) -> ResolvedMapSettings {
         if key == "$global" {

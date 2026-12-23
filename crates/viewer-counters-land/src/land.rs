@@ -1123,7 +1123,7 @@ impl SourceUnit<'_> {
     }
 }
 
-pub fn plate_opacity(visibility: &Visibility, gun: bool) -> f32 {
+pub(crate) fn plate_opacity(visibility: &Visibility, gun: bool) -> f32 {
     if gun { 1.0 } else { visibility.army_opacity }
 }
 
@@ -1265,7 +1265,7 @@ pub fn first_fit<T: Copy>(
     items
 }
 
-pub fn land_join(
+pub(crate) fn land_join(
     unit: &LandUnit<'_>,
     rep: &LandUnit<'_>,
     templates: &TemplateIcons,
@@ -1282,7 +1282,7 @@ pub fn land_join(
     }
 }
 
-pub fn glyph_disclosure(
+pub(crate) fn glyph_disclosure(
     rep: &LandUnit<'_>,
     icons: &TemplateIcons,
     nato: bool,
@@ -1703,7 +1703,7 @@ impl AbilityInputs {
     }
 }
 
-pub fn update_abilities(
+pub(crate) fn update_abilities(
     tokens: &mut Option<Vec<AbilityIcon>>,
     sight: Sight,
     commander: Option<Option<u64>>,
@@ -1802,7 +1802,7 @@ fn add_layered_guns(inputs: &CounterInputs<'_>, guns: &LayeredGuns, sources: &mu
     }
 }
 
-pub const LAND_KIND: u32 = 0;
+pub(crate) const LAND_KIND: u32 = 0;
 
 pub type DivisionCounters = BTreeMap<StackKey, Vec<LandUnit<'static>>>;
 
@@ -2328,7 +2328,7 @@ fn column_program<'a>(
     }
 }
 
-pub fn land_stack(
+pub(crate) fn land_stack(
     item: &[&LandUnit<'_>],
     land: &CounterTables<'_>,
     undecided: &BTreeMap<u64, SharingUnknown>,
@@ -2452,7 +2452,7 @@ pub fn land_stack(
     stack
 }
 
-pub fn stack_style(inputs: &CounterInputs<'_>, stack: &Stack) -> StackStyle {
+pub(crate) fn stack_style(inputs: &CounterInputs<'_>, stack: &Stack) -> StackStyle {
     let count = if stack.hidden {
         UNKNOWN_COUNT.to_owned()
     } else {
@@ -2542,7 +2542,7 @@ pub fn hq_portraits(
         .collect())
 }
 
-pub fn draw_land_counter(
+pub(crate) fn draw_land_counter(
     inputs: &CounterInputs<'_>,
     batch: &mut Batch,
     icon: u32,
@@ -2873,7 +2873,7 @@ fn draw_land_children(
     Ok(refused)
 }
 
-pub fn ability_rect(
+pub(crate) fn ability_rect(
     sheet: &SpriteSheet,
     grid: &AbilityGrid,
     origin: [f32; 2],
@@ -2911,7 +2911,7 @@ fn abilities_on_screen(inputs: &CounterInputs<'_>, stack: &Stack, origin: [f32; 
     })
 }
 
-pub fn column_origin(anchor: [f32; 2], sizes: &[[f32; 2]]) -> Option<[i32; 2]> {
+pub(crate) fn column_origin(anchor: [f32; 2], sizes: &[[f32; 2]]) -> Option<[i32; 2]> {
     let first = sizes.first()?;
     let total = sizes
         .iter()
@@ -3090,7 +3090,7 @@ fn place_in(
     anchor(province, class.standstill(is_land(inputs, province)))
 }
 
-pub fn stack_position(
+pub(crate) fn stack_position(
     inputs: &CounterInputs<'_>,
     province: u32,
     moving: Option<&Movement>,
@@ -3102,10 +3102,10 @@ pub fn stack_position(
     }
 }
 
-pub const ATTRITION_TINT: [f32; 4] = [1.0, 0.3, 0.3, 1.0];
+pub(crate) const ATTRITION_TINT: [f32; 4] = [1.0, 0.3, 0.3, 1.0];
 
 #[derive(Clone, Copy, Debug)]
-pub struct GlyphStack {
+pub(crate) struct GlyphStack {
     pub hq: bool,
     pub defending_area: bool,
 }
@@ -3140,7 +3140,7 @@ fn uncertain_supply_gap(
     }
 }
 
-pub fn draw_glyphs(
+pub(crate) fn draw_glyphs(
     inputs: &CounterInputs<'_>,
     batch: &mut Batch,
     origin: [f32; 2],
@@ -3190,7 +3190,7 @@ pub fn draw_glyphs(
     }
 }
 
-pub fn draw_type_icon(
+pub(crate) fn draw_type_icon(
     types: &templates::TypeAtlas,
     batch: &mut Batch,
     child: &Child,

@@ -263,9 +263,9 @@ impl BandEdges {
     }
 }
 
-pub const BAND_EASE_STEPS: u32 = 8;
+pub(crate) const BAND_EASE_STEPS: u32 = 8;
 
-pub fn band_ease(u: f32, curvature: f32) -> (f32, f32) {
+pub(crate) fn band_ease(u: f32, curvature: f32) -> (f32, f32) {
     let u = u.clamp(0.0, 1.0);
     if curvature <= 0.0 {
         return (u, 1.0);
@@ -323,9 +323,9 @@ impl BandStyle {
     }
 }
 
-pub const HATCH_STEPS_PER_PX: f32 = 16.0;
+pub(crate) const HATCH_STEPS_PER_PX: f32 = 16.0;
 
-pub fn pack_hatch(pitch: f32, width: f32) -> f32 {
+pub(crate) fn pack_hatch(pitch: f32, width: f32) -> f32 {
     let q = |v: f32| (v * HATCH_STEPS_PER_PX).round().clamp(0.0, 255.0);
     q(pitch) * 256.0 + q(width)
 }

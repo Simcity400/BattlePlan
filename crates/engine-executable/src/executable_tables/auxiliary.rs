@@ -167,7 +167,7 @@ const AIR_GRAPH_CHANNELS: &str = "air graph channels";
 const AIR_GRAPH_COLORS: &str = "air graph colours";
 const AIR_GRAPH_SCALE: &str = "air graph scale";
 const AIR_DETECTION_PREFIX: &str = "air detection override prefix";
-pub const CATEGORY_FAMILIES: &str = "equipment category families";
+pub(crate) const CATEGORY_FAMILIES: &str = "equipment category families";
 
 pub const AIR_GRAPH_DISPLAYS: usize = 24;
 const BIG_ALLOCATION: u64 = 0x1000;
@@ -683,7 +683,7 @@ fn call_target(image: &PeImage, i: &Instruction) -> Option<u32> {
         .flatten()
 }
 
-fn rip_target(image: &PeImage, i: &Instruction) -> Option<u32> {
+pub(crate) fn rip_target(image: &PeImage, i: &Instruction) -> Option<u32> {
     i.is_ip_rel_memory_operand()
         .then(|| image.va_to_rva(i.ip_rel_memory_address()).ok())
         .flatten()
@@ -1822,7 +1822,7 @@ fn operand_width(i: &Instruction, operand: u32) -> io::Result<usize> {
     Ok(width)
 }
 
-fn mask(width: usize) -> u64 {
+pub(crate) fn mask(width: usize) -> u64 {
     if width == 8 {
         u64::MAX
     } else {
@@ -1888,7 +1888,7 @@ impl Registers {
     }
 }
 
-fn placement(register: Register) -> (u32, usize) {
+pub(crate) fn placement(register: Register) -> (u32, usize) {
     let shift = if matches!(
         register,
         Register::AH | Register::BH | Register::CH | Register::DH

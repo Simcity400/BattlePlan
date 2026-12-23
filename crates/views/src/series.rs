@@ -162,7 +162,8 @@ impl Parts {
     }
 }
 
-pub use crate::labels::{Holding, Labels, Tenancy};
+pub use crate::labels::{Holding, Labels};
+pub(crate) use crate::labels::Tenancy;
 use crate::labels::{NO_HISTORY, NO_NAME, UNNAMED};
 use crate::history::data_paint;
 
@@ -654,7 +655,7 @@ pub struct Lines {
 const UNCHOSEN: &str = "This chart shows the parts of one country, and no country is chosen.";
 const NOBODY: &str = "No single country held this line at these hours, so these values are not given to a country.";
 pub const UNATTRIBUTED_KEY: &str = "unattributed";
-pub const OTHER_KEY: &str = "other";
+pub(crate) const OTHER_KEY: &str = "other";
 pub const OTHER: &str = "Other";
 const OTHERED: &str = "A country counted in Other changes at this hour, so the chart is projected again";
 const UNATTRIBUTED_NAME: &str = "Not attributed to a country";
@@ -1464,7 +1465,7 @@ pub fn value(look: &Look, held: &Held) -> Value {
     value_scaled(look, Scale::Decimal(look.decimals), held)
 }
 
-pub fn value_scaled(look: &Look, scale: Scale, held: &Held) -> Value {
+pub(crate) fn value_scaled(look: &Look, scale: Scale, held: &Held) -> Value {
     match held {
         Held::Value(v) => scale.fixed(*v).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), Value::known),
         Held::AtLeast(v, why) => scale.fixed(*v).map_or_else(|_| Value::NotRecorded(reason(UNSCALED)), |f| Value::partial(f, reason(why), Bound::AtLeast)),
@@ -2274,7 +2275,7 @@ pub fn chart_scaled(look: &Look, scale: Scale, axis: Axis, lines: &Lines, slice:
     chart_scaled_marked(look, scale, axis, lines, slice, hour, None)
 }
 
-pub fn chart_scaled_marked(look: &Look, scale: Scale, axis: Axis, lines: &Lines, slice: &Slice, hour: i32, markers: Option<&MarkerSet>) -> Result<Valid<TimeChartModel>, crate::Blocked> {
+pub(crate) fn chart_scaled_marked(look: &Look, scale: Scale, axis: Axis, lines: &Lines, slice: &Slice, hour: i32, markers: Option<&MarkerSet>) -> Result<Valid<TimeChartModel>, crate::Blocked> {
     lines.check()?;
     let read = read_of(slice).map_err(crate::not_recorded)?;
     let asked = Asked { look, scale, axis, lines, slice, read, hour: hour.min(slice.through), markers };

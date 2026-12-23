@@ -68,7 +68,7 @@ impl GuiAssets {
         }
     }
 
-    pub fn refresh_portraits(&mut self, assets: &Assets, time: f32, texture_version: u64) {
+    pub(crate) fn refresh_portraits(&mut self, assets: &Assets, time: f32, texture_version: u64) {
         let stamp = (time.to_bits(), texture_version);
         if self.portrait_stamp == Some(stamp) {
             return;
@@ -104,7 +104,7 @@ impl<'a> GuiResources<'a> {
         }
     }
 
-    pub fn with_physical_viewport(self, physical_viewport: Option<[i32; 2]>) -> Self {
+    pub(crate) fn with_physical_viewport(self, physical_viewport: Option<[i32; 2]>) -> Self {
         Self { physical_viewport, ..self }
     }
 }

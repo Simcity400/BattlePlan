@@ -1,17 +1,16 @@
 
 use engine_sites::Rva;
 pub const SIZE: usize = 0xd8;
-pub const PIXEL_SPANS: usize = 0x58;
-pub const NEIGHBOURS: usize = 0x70;
+pub(crate) const NEIGHBOURS: usize = 0x70;
 pub const NEIGHBOUR_COUNT: usize = 0x7c;
 pub const ID: usize = 0xc4;
 pub const TERRAIN_FLAGS: usize = 0xd2;
 pub use engine_executable::native_values::province::{LAKE_FLAG, LAND_FLAG};
-pub const PORT_SEA: usize = 0xc8;
+pub(crate) const PORT_SEA: usize = 0xc8;
 pub const TERRAIN: usize = 0xa8;
 pub const CONSTRUCTOR_RVA: Rva = Rva(0x014a_4460);
 
-pub const MAX_CENSUS_RECORDS: u32 = 1 << 16;
+pub(crate) const MAX_CENSUS_RECORDS: u32 = 1 << 16;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MovementDefinition {

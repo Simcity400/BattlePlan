@@ -17,11 +17,11 @@ use crate::choices::cause_label;
 use widget_data::model::{Cell, CodecError, Column, Paint, Reader, Writer};
 use widget_data::{Bound, Fixed, Format, NumberFormat, Value};
 
-pub const TAKEN_PART: u32 = 0;
-pub const DEALT_PART: u32 = 1;
-pub const CAUSE_PREFIX: &str = "cause:";
+pub(crate) const TAKEN_PART: u32 = 0;
+pub(crate) const DEALT_PART: u32 = 1;
+pub(crate) const CAUSE_PREFIX: &str = "cause:";
 
-pub const TAKEN_COL: ColumnSpec = ColumnSpec::new(
+pub(crate) const TAKEN_COL: ColumnSpec = ColumnSpec::new(
     "taken",
     CellKind::Value,
     "Own aircraft lost across all regions and causes since the branch began, across loads, in hundred-thousandths of an aircraft",
@@ -30,7 +30,7 @@ pub const TAKEN_COL: ColumnSpec = ColumnSpec::new(
 .unit("Aircraft")
 .decimals(5);
 
-pub const DEALT_COL: ColumnSpec = ColumnSpec::new(
+pub(crate) const DEALT_COL: ColumnSpec = ColumnSpec::new(
     "dealt",
     CellKind::Value,
     "Enemy aircraft destroyed across all regions and causes since the branch began, across loads, in hundred-thousandths of an aircraft",
@@ -39,7 +39,7 @@ pub const DEALT_COL: ColumnSpec = ColumnSpec::new(
 .unit("Aircraft")
 .decimals(5);
 
-pub const CAUSE_COL: ColumnSpec = ColumnSpec::new(
+pub(crate) const CAUSE_COL: ColumnSpec = ColumnSpec::new(
     CAUSE_PREFIX,
     CellKind::Value,
     "Own aircraft lost to one recorded cause, labelled with its proved name or unproved cause id, in hundred-thousandths of an aircraft",
@@ -53,13 +53,13 @@ fn cause_words(key: &str) -> Option<String> {
     key.strip_prefix(CAUSE_PREFIX)?.parse().ok().map(crate::choices::cause_label)
 }
 
-pub const REGIONS_PARAM: ParamSpec = ParamSpec {
+pub(crate) const REGIONS_PARAM: ParamSpec = ParamSpec {
     name: "regions",
     choices: &[],
     default: "",
     meaning: "The strategic region ids, joined by commas, whose losses are counted; empty counts every region",
 };
-pub const CAUSES_PARAM: ParamSpec = ParamSpec { name: "causes", choices: &[], default: "", meaning: "The cause ids, joined by commas, whose losses are counted; empty counts every cause" };
+pub(crate) const CAUSES_PARAM: ParamSpec = ParamSpec { name: "causes", choices: &[], default: "", meaning: "The cause ids, joined by commas, whose losses are counted; empty counts every cause" };
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "air.losses",
@@ -136,7 +136,7 @@ impl Filter {
 pub const ABSENT: &str = "Air losses were not recorded for this country at this hour";
 pub const MISSED_AT_LOAD: &str = "Air losses in hours not recorded or only partly recorded are not counted";
 pub const UNATTRIBUTED: &str = "Some events since the totals' start have no recorded country; this country's share of them is not known";
-pub const OVERFLOW_WHY: &str = "This air loss total was not recorded or is too large to show";
+pub(crate) const OVERFLOW_WHY: &str = "This air loss total was not recorded or is too large to show";
 const UNPLACED_WHY: &str = "Some air losses could not be placed on a country at this hour";
 
 const PROVED_CAUSES: [u32; 6] = [1, 2, 3, 4, 5, 6];

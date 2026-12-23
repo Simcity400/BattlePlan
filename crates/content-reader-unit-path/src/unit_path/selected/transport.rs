@@ -15,7 +15,7 @@ impl Unit {
     }
 }
 
-pub fn unit_convoys(raw_weight: i64) -> i32 {
+pub(crate) fn unit_convoys(raw_weight: i64) -> i32 {
     let quotient = raw_weight / ONE;
     let rounded_raw = if raw_weight == quotient * ONE {
         raw_weight

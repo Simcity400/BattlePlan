@@ -181,7 +181,7 @@ pub struct RawCompactEpoch {
 }
 
 impl RawCompactEpoch {
-    pub fn extend_last(&mut self, entry_last: Hour) {
+    pub(crate) fn extend_last(&mut self, entry_last: Hour) {
         if entry_last <= self.last {
             return;
         }

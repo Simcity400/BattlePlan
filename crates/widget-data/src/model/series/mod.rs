@@ -5,7 +5,7 @@ use std::fmt;
 
 use scene_marks::Key;
 
-pub use history::{BASE_SHIFT, BLOCK_HOURS, BLOCK_SHIFT, BLOCK_SUMMARIES, Block, Exact, GapKind, History, MAX_SHIFT, Point, Prefix, PushError, Reading, Summary, flag};
+pub use history::{BLOCK_HOURS, Block, Exact, GapKind, History, MAX_SHIFT, Point, Prefix, Reading, Summary, flag};
 
 use crate::fixed::Fixed;
 use crate::model::{DeltaError, Model};
@@ -25,7 +25,7 @@ impl Line {
     }
 }
 
-pub fn first_lineage(origin: i32, key: &RowKey) -> u64 {
+pub(crate) fn first_lineage(origin: i32, key: &RowKey) -> u64 {
     Key::of(("series-line", origin, key.as_str())).0
 }
 

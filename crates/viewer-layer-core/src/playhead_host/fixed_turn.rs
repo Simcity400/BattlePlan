@@ -38,7 +38,7 @@ pub struct OverlayTurnOutcome {
 }
 
 impl OverlayTurnOutcome {
-    pub fn not_supported() -> Self {
+    pub(crate) fn not_supported() -> Self {
         Self { supported: false, ..Self::default() }
     }
 }
@@ -88,7 +88,7 @@ impl TurnFailureKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TurnFailure {
+pub(crate) struct TurnFailure {
     pub kind: TurnFailureKind,
     pub frame: u64,
     pub name: String,
@@ -105,7 +105,7 @@ pub struct TurnFailure {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct StampExpectation {
+pub(crate) struct StampExpectation {
     pub frame: u64,
     pub branch: BranchId,
     pub generation: u64,
@@ -115,7 +115,7 @@ pub struct StampExpectation {
     pub admitted: u64,
 }
 
-pub fn evaluate_stamp(
+pub(crate) fn evaluate_stamp(
     expected: StampExpectation,
     mut stamp: PublicationStamp,
     failures: &mut Vec<TurnFailure>,

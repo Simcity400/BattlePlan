@@ -35,12 +35,12 @@ pub use answers::{Answered, Answers};
 pub use batch::{Batch, Slot};
 pub use source::Chunks;
 pub use cache::KeyMap;
-pub use cells::{AliveAt, AliveEvents, AliveRef, ColumnAt, ColumnEvents, ColumnRef, KeyMapRef, RawBytes, RawPlane, STATE_ABSENT, STATE_MISSING, STATE_UNRECORDED, STATE_VALUE};
+pub use cells::{AliveAt, AliveRef, ColumnAt, ColumnEvents, ColumnRef, KeyMapRef, RawBytes, RawPlane, STATE_ABSENT, STATE_MISSING, STATE_VALUE};
 pub use clock::{Clock, Wall};
 pub use interest::Asker;
 pub use ids::{Carry, ColumnId, Field, FormId, ReasonId, RunId, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES, StringId, TableId};
 pub use line::{Branch, Branches, Candidate, Choices, Evidence, Run};
-pub use lanes::{Follow, LaneWork};
+pub use lanes::Follow;
 pub use reader::{Limits, Reader, ReaderMemory, Stored};
 pub use reads::SampledAt;
 pub use rows::HourRows;
@@ -105,12 +105,12 @@ impl Line {
         self.joins.iter().find(|join| join.rereads && join.child == stretch.run && join.first_of_child() == stretch.first).map_or(stretch.first, |join| join.hour)
     }
 
-    pub fn shown_from(&self, index: usize) -> Hour {
+    pub(crate) fn shown_from(&self, index: usize) -> Hour {
         let stretch = self.stretches[index];
         if stretch.first > stretch.last && index + 1 == self.stretches.len() { self.readings_from(index) } else { stretch.first }
     }
 
-    pub fn read_within(&self, index: usize, low: Hour, high: Hour) -> Option<(Hour, Hour)> {
+    pub(crate) fn read_within(&self, index: usize, low: Hour, high: Hour) -> Option<(Hour, Hour)> {
         let stretch = self.stretches[index];
         let shown = self.shown_from(index);
         let first = if low <= shown { self.readings_from(index) } else { low };
@@ -120,11 +120,11 @@ impl Line {
 }
 
 impl Join {
-    pub fn last_of_parent(&self) -> Hour {
+    pub(crate) fn last_of_parent(&self) -> Hour {
         if self.rereads { self.hour } else { self.hour.saturating_sub(1) }
     }
 
-    pub fn first_of_child(&self) -> Hour {
+    pub(crate) fn first_of_child(&self) -> Hour {
         if self.rereads { self.hour.saturating_add(1) } else { self.hour }
     }
 }
@@ -205,7 +205,7 @@ pub enum Scalar<'r> {
 
 pub const NONE_REASON: ReasonId = StringId(u32::MAX);
 
-pub const NONE_TEXT: &str = "the game had none";
+pub(crate) const NONE_TEXT: &str = "the game had none";
 
 impl Scalar<'_> {
     pub fn into_owned(self) -> Scalar<'static> {
@@ -254,13 +254,6 @@ pub enum Sampled {
 }
 
 impl Sampled {
-    pub fn for_owner(self, owner: u32) -> Option<Hour> {
-        match self {
-            Sampled::Hour(hour) => Some(hour),
-            Sampled::Unread => None,
-            Sampled::PerOwner { slots, .. } => slots[owner as usize % SLOTS],
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -499,10 +492,6 @@ impl CarriedView {
             }
             _ => false,
         }
-    }
-
-    pub fn touched_keys_since(&self, hour: Hour) -> Option<Vec<Key>> {
-        self.touched_keys_excluding(hour, None)
     }
 
     pub fn touched_keys_excluding(&self, hour: Hour, skip_col: Option<usize>) -> Option<Vec<Key>> {

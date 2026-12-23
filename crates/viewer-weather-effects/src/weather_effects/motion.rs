@@ -46,7 +46,7 @@ impl Space {
         })
     }
 
-    pub fn integrate(
+    pub(crate) fn integrate(
         self,
         position: &mut [f32; 3],
         velocity: &mut [f32; 3],

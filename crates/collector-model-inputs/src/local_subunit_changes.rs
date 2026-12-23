@@ -123,8 +123,6 @@ impl Changes for Observer {
     }
 }
 
-pub const CARRY: bool = cfg!(feature = "local_subunit_changes");
-
 pub fn active() -> usize {
     WATCHES.registry.active()
 }
@@ -189,8 +187,7 @@ impl Hooks {
     /// its hooks and quiesce native calls before releasing code or unloading.
     pub unsafe fn new(_memory: &impl Memory, base: usize) -> Result<Self, &'static str> {
         let mut hooks = Vec::new();
-        if cfg!(feature = "local_subunit_changes")
-            && MUTATIONS
+        if MUTATIONS
                 .iter()
                 .all(|(site, _)| crate::located(base, site.rva).is_ok())
         {

@@ -23,8 +23,8 @@ const NONE: &str = "The recording holds no bombing damage for";
 const TITLE: &str = "Bombing Damage Breakdown";
 
 const NOTHING: &str = "No Bombing Damage";
-pub const NOTHING_SEEN_SUFFERED: &str = "Nothing Seen \u{b7} Damage Suffered";
-pub const NOTHING_SEEN_INFLICTED: &str = "Nothing Seen \u{b7} Damage Inflicted";
+pub(crate) const NOTHING_SEEN_SUFFERED: &str = "Nothing Seen \u{b7} Damage Suffered";
+pub(crate) const NOTHING_SEEN_INFLICTED: &str = "Nothing Seen \u{b7} Damage Inflicted";
 
 const SUFFERED: Look = Look::country(TITLE, "Suffered", CHOOSE, NONE).unit("Building Levels").nothing(NOTHING);
 const INFLICTED: Look = Look::country(TITLE, "Inflicted", CHOOSE, NONE).unit("Building Levels").nothing(NOTHING);

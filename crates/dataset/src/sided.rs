@@ -1,5 +1,5 @@
-pub const REGION_BITS: u32 = 29;
-pub const REGION_LIMIT: u32 = 1 << REGION_BITS;
+pub(crate) const REGION_BITS: u32 = 29;
+pub(crate) const REGION_LIMIT: u32 = 1 << REGION_BITS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Measure {

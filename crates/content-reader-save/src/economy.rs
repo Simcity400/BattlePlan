@@ -244,8 +244,8 @@ pub struct FuelHistory {
     pub received: [Decimal; FUEL_CONSUMER_VALUES],
 }
 
-pub const FUEL_HISTORY_RING: usize = 24;
-pub const FUEL_CONSUMER_VALUES: usize = 3;
+pub(crate) const FUEL_HISTORY_RING: usize = 24;
+pub(crate) const FUEL_CONSUMER_VALUES: usize = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FuelQuantity {

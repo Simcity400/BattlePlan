@@ -23,8 +23,8 @@ const NO_AIR_ACTIVITY: &str = "No Air Activity";
 pub const OPTIONS: &[OptionSpec] = &[COUNTRY, THEATRES_OPTION, PICKED_REGIONS, LANE_ORDER, views::chart::WINDOW, views::chart::LEGEND];
 pub const ENEMY: &str = "Enemy";
 pub const FRIENDLY: &str = "Friendly";
-pub const AIR_SCORE: &str = "Air Score";
-pub const FRIENDLY_SHARE: &str = "Friendly Share";
+pub(crate) const AIR_SCORE: &str = "Air Score";
+pub(crate) const FRIENDLY_SHARE: &str = "Friendly Share";
 pub const UNNAMED_REGION: u32 = 0;
 pub const TIMELINE_READS: &[ViewRead] = &[
     ViewRead { dataset: &SUPERIORITY, params: &[] },

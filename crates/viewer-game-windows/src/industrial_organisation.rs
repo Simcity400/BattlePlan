@@ -108,7 +108,7 @@ const HISTORY_TABLES: &[TableId] = &[
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SubView {
+pub(crate) enum SubView {
     Traits,
     History,
     Policy,
@@ -126,7 +126,7 @@ impl SubView {
         }
     }
 
-    pub fn required_tables(self) -> &'static [TableId] {
+    pub(crate) fn required_tables(self) -> &'static [TableId] {
         match self {
             Self::Traits => TRAITS_TABLES,
             Self::History => HISTORY_TABLES,
@@ -149,7 +149,7 @@ struct Target {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct FundsProgress {
+pub(crate) struct FundsProgress {
     pub funds: f64,
     pub threshold: Option<f64>,
     pub percent: Option<i32>,
@@ -211,7 +211,7 @@ pub enum DesignDate {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct HistoryRecord {
+pub(crate) struct HistoryRecord {
     pub variant_id: u64,
     pub units: i32,
     pub design: DesignDate,
@@ -243,7 +243,7 @@ const MISSING_DESIGN_DATES: &str = "Not recorded: this recording does not hold t
 const MAX_CACHED_HISTORY_INDICES: usize = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HistoryIndexKey {
+pub(crate) struct HistoryIndexKey {
     pub source_id: String,
     pub revision: String,
     pub branch_id: u64,
@@ -308,7 +308,7 @@ fn cached_history_index(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TraitStatus {
+pub(crate) enum TraitStatus {
     Unlocked,
     Queued(usize),
     Available,
@@ -316,7 +316,7 @@ pub enum TraitStatus {
     Unknown(String),
 }
 
-pub fn trait_status(details: &RecordedDetails, token: &str) -> TraitStatus {
+pub(crate) fn trait_status(details: &RecordedDetails, token: &str) -> TraitStatus {
     let details = match details {
         RecordedDetails::Available(details) => details,
         RecordedDetails::Unavailable(reason) => {
@@ -398,7 +398,7 @@ pub struct FundsDefines {
 }
 
 impl FundsDefines {
-    pub fn threshold_for(self, size: i32, size_cost_factor_raw: i64) -> Option<f64> {
+    pub(crate) fn threshold_for(self, size: i32, size_cost_factor_raw: i64) -> Option<f64> {
         let level = f64::from(size.max(0));
         let raw = self.base + self.level_factor * level.powf(self.level_pow);
         let factor = (1.0 + size_cost_factor_raw as f64 / FIXED5_SCALE).max(0.0);
@@ -407,7 +407,7 @@ impl FundsDefines {
     }
 }
 
-pub fn compute_funds_progress(
+pub(crate) fn compute_funds_progress(
     funds_raw: i64,
     size: i32,
     size_cost_factor_raw: i64,
@@ -536,7 +536,7 @@ fn format_days_remaining(cooldown_hour: Option<i32>, request_hour: i32) -> Optio
     (days > 0).then_some(days)
 }
 
-pub fn extract_details(
+pub(crate) fn extract_details(
     row: &IndustrialOrganisationDetailsRow,
     lexical: &Result<&[LexicalTokenRow], String>,
 ) -> OrganisationDetails {
@@ -573,7 +573,7 @@ pub fn extract_details(
     }
 }
 
-pub fn owner_policy_roster(
+pub(crate) fn owner_policy_roster(
     frame: &DecodedFrame,
     organisation: &IndustrialOrganisationRow,
     lexical: Result<&[LexicalTokenRow], &String>,
@@ -596,7 +596,7 @@ pub fn owner_policy_roster(
     Ok(out)
 }
 
-pub fn organisation_history_range(
+pub(crate) fn organisation_history_range(
     rows: &[IndustrialOrganisationHistoryRow],
     org_id: u64,
 ) -> std::ops::Range<usize> {
@@ -619,7 +619,7 @@ fn history_record_from_row(row: &IndustrialOrganisationHistoryRow) -> HistoryRec
 }
 
 
-pub fn resolve_history_entry(
+pub(crate) fn resolve_history_entry(
     record: HistoryRecord,
     variants: &Result<&[VariantDefinitionRow], String>,
     lexical: &Result<&[LexicalTokenRow], String>,
@@ -815,7 +815,7 @@ impl<'a> Loc<'a> {
         self.fallback_name.clone()
     }
 
-    pub fn mio_lines(&self, text: MioText<'_>) -> Vec<Result<String, String>> {
+    pub(crate) fn mio_lines(&self, text: MioText<'_>) -> Vec<Result<String, String>> {
         let scripted = match &self.scripted {
             Ok(scripted) => scripted,
             Err(why) => return vec![Err(why.clone())],
@@ -913,7 +913,7 @@ fn want_sprite(shared: &SharedInterface, assets: &mut Assets, name: &str) {
     }
 }
 
-pub fn sprite_ready(resources: &dyn Resources, name: &str) -> Result<(), String> {
+pub(crate) fn sprite_ready(resources: &dyn Resources, name: &str) -> Result<(), String> {
     match resources.sprite_info(name.as_bytes()) {
         None => Err(format!(
             "sprite '{name}' is not defined in the installed interface"
@@ -925,7 +925,7 @@ pub fn sprite_ready(resources: &dyn Resources, name: &str) -> Result<(), String>
     }
 }
 
-pub fn chosen_org_emblem(
+pub(crate) fn chosen_org_emblem(
     data: &OrganisationViewData,
     tree: Option<&Tree<'_>>,
     has_sprite: impl Fn(&str) -> bool,
@@ -979,7 +979,7 @@ fn resolve_policy_name(token: &str, policy: Option<&Policy>, loc: &Loc<'_>) -> S
     loc.get(token)
 }
 
-pub fn chosen_policy_icon(
+pub(crate) fn chosen_policy_icon(
     token: &str,
     policy: Option<&Policy>,
     resources: &dyn Resources,
@@ -1002,7 +1002,7 @@ pub fn chosen_policy_icon(
         .map_err(|why| (sprite, why))
 }
 
-pub fn chosen_trait_icon_name(
+pub(crate) fn chosen_trait_icon_name(
     trait_def: &TraitName,
     org_token: &str,
     owner_tag: Option<&str>,
@@ -1040,7 +1040,7 @@ pub fn chosen_trait_icon_name(
     Err((preferred, why))
 }
 
-pub fn chosen_trait_icon(
+pub(crate) fn chosen_trait_icon(
     trait_def: &TraitName,
     org_token: &str,
     owner_tag: Option<&str>,
@@ -1055,7 +1055,7 @@ pub fn chosen_trait_icon(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ResolvedHistoryIcon {
+pub(crate) enum ResolvedHistoryIcon {
     Ready { icon: Icon },
     Missing { asset: String, reason: String },
     NoneExpected,
@@ -1234,7 +1234,7 @@ fn format_points_line(loc: &Loc<'_>, value_str: &str) -> String {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum BonusTarget {
+pub(crate) enum BonusTarget {
     Organisation,
     Equipment(Vec<Vec<u8>>),
     Group(Vec<u8>),
@@ -1254,7 +1254,7 @@ fn trait_target(trait_def: &TraitName) -> BonusTarget {
     BonusTarget::Equipment(types)
 }
 
-pub fn aggregate_bonuses(
+pub(crate) fn aggregate_bonuses(
     details: &OrganisationDetails,
     tree: &Tree<'_>,
     policy: Option<&Policy>,
@@ -3353,7 +3353,7 @@ impl HistoryKind {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct HistoryResolveCounts {
+pub(crate) struct HistoryResolveCounts {
     pub placed_slots: usize,
     pub variant_lookups: usize,
     pub name_resolutions: usize,
@@ -4010,7 +4010,7 @@ struct HistoryIconPrep<'a> {
     decode: Decode,
 }
 
-pub fn classify_exhausted_variant_icon(
+pub(crate) fn classify_exhausted_variant_icon(
     def: &VariantDefinitionRow,
     equipment_key: &str,
 ) -> ResolvedHistoryIcon {

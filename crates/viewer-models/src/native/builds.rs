@@ -264,7 +264,7 @@ impl Builds {
         }
     }
 
-    pub fn warm_behind(
+    pub(crate) fn warm_behind(
         &self,
         device: &wgpu::Device,
         nodes: Vec<(NodeKey, usize, Vec<Vec<Part>>)>,
@@ -342,7 +342,7 @@ impl Builds {
         }
     }
 
-    pub fn geometry_ready(&self, queued: &mut Queued, part: &Part) -> bool {
+    pub(crate) fn geometry_ready(&self, queued: &mut Queued, part: &Part) -> bool {
         let mut state = lock(&self.state);
         let touched = state.geometry_epoch;
         match state.geometry.entry(part.geometry_key.clone()) {

@@ -114,7 +114,7 @@ pub fn template_name(
     template_name_with(parts, raw_country, |text| text, localise_for_country)
 }
 
-pub fn template_name_with<T>(
+pub(crate) fn template_name_with<T>(
     parts: replay_data::rows::TemplateDisplayNameParts<'_>,
     raw_country: i32,
     text: impl FnOnce(String) -> T,

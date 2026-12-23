@@ -105,7 +105,7 @@ pub fn state_resource_amount(operands: &ResourceOperands) -> i64 {
         .wrapping_add(operands.grants)
 }
 
-pub fn building_grant(healthy: i16, amount: i64, bonus: Option<i64>) -> i64 {
+pub(crate) fn building_grant(healthy: i16, amount: i64, bonus: Option<i64>) -> i64 {
     if healthy <= 0 {
         return 0;
     }
@@ -127,7 +127,7 @@ pub fn resource_comparison(amount: i64, comparison: Operator, wanted: i32) -> bo
     int_comparison((amount / ONE) as i32, comparison, wanted)
 }
 
-pub fn int_comparison(value: i32, comparison: Operator, wanted: i32) -> bool {
+pub(crate) fn int_comparison(value: i32, comparison: Operator, wanted: i32) -> bool {
     match comparison {
         Operator::Greater => wanted < value,
         Operator::Less => value < wanted,

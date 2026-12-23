@@ -31,7 +31,7 @@ pub fn path_in(data_dir: &Path) -> PathBuf {
     data_dir.join("updates.json")
 }
 
-pub fn path_from(folders: &platform::Folders) -> Result<PathBuf, String> {
+pub(crate) fn path_from(folders: &platform::Folders) -> Result<PathBuf, String> {
     folders
         .data()
         .map(|data| path_in(&data))

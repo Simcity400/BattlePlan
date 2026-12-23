@@ -18,7 +18,7 @@ pub const MEASURE: OptionSpec = OptionSpec {
     kind: OptionKind::Measure { choices: &[("covered", "States Covered"), ("strength", "Strength"), ("strongest", "Strongest State")], default: "covered" },
 };
 
-pub const BASIS: OptionSpec = OptionSpec {
+pub(crate) const BASIS: OptionSpec = OptionSpec {
     name: "basis",
     label: "Basis",
     kind: OptionKind::Choice { choices: &[("controlled", "Controlled States"), ("core", "Core States")], default: "controlled" },

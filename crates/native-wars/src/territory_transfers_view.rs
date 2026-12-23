@@ -9,7 +9,7 @@ use widget_models::table::{BarsMode, Kind, TableBuilder, TableModel, Tone};
 use crate::territory_transfers::{GAINED, LOST, NET, PARTIAL, TERRITORY_TRANSFERS, VICTORY_POINTS};
 
 pub const EMPTY: &str = "No Territory Transfers Yet";
-pub const EMPTY_PARTIAL: &str = "No Transfers Observed";
+pub(crate) const EMPTY_PARTIAL: &str = "No Transfers Observed";
 const ABSENT: &str = "The recording holds no territory transfer figure for this country at this hour.";
 const MISSING: &str = "Territory transfers were not recorded";
 
@@ -42,7 +42,7 @@ fn measured_int(t: &Table, row: usize, column: usize) -> Option<i128> {
     t.cell(row, column).value().and_then(Value::measured).map(|f| f.trunc())
 }
 
-pub fn transfers_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+pub(crate) fn transfers_table(options: &Options, state: &State, population: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     views::recorded(state)?;
     let t = &state.table;
     let col = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());

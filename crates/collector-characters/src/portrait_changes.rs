@@ -574,11 +574,11 @@ impl Observer {
     }
 }
 
-pub fn record_planned_part() {
+pub(crate) fn record_planned_part() {
     PLANNED_PARTS.fetch_add(1, Ordering::Relaxed);
 }
 
-pub fn record_quiet_part() {
+pub(crate) fn record_quiet_part() {
     QUIET_PARTS.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -626,7 +626,7 @@ impl Hooks {
     /// exclusively and restores the hooks and quiesces native calls before releasing code or unloading.
     pub unsafe fn new(_memory: &impl Memory, base: usize) -> Result<Self, &'static str> {
         let mut hooks = Vec::new();
-        if cfg!(feature = "portrait_changes") {
+        {
             let callbacks = [
                 assign as *const () as usize,
                 copy as *const () as usize,

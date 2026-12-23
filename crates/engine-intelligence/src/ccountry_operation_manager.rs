@@ -29,9 +29,9 @@ const OP_MGR_HEAD_LAYOUT: RecordLayout<'static> =
 
 pub const OWNER_COUNTRY: usize = 0x08;
 #[cfg(test)]
-pub const OPERATION_DATA: usize = 0x10;
+pub(crate) const OPERATION_DATA: usize = 0x10;
 #[cfg(test)]
-pub const OPERATION_COUNT: usize = 0x1c;
+pub(crate) const OPERATION_COUNT: usize = 0x1c;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Walk {

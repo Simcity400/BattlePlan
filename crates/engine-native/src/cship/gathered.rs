@@ -156,7 +156,7 @@ pub trait Served {
     }
 }
 
-pub fn task_force_fields_from(memory: &impl Memory, pointer: usize) -> Option<TaskForceFields> {
+pub(crate) fn task_force_fields_from(memory: &impl Memory, pointer: usize) -> Option<TaskForceFields> {
     if pointer == 0 {
         return None;
     }
@@ -188,7 +188,7 @@ pub fn task_force_fields_from(memory: &impl Memory, pointer: usize) -> Option<Ta
     })
 }
 
-pub struct GatheredObject<const N: usize> {
+pub(crate) struct GatheredObject<const N: usize> {
     object: Object<N>,
     fields: [(usize, usize); N],
 }
@@ -786,15 +786,6 @@ impl ShipFields {
     fn current_variants(&self) -> [Object<8, 16>; POOL_ENTRIES] {
         self.current
             .map(|slot| slot.map_or(Object::NONE, |slot| self.variants[slot]))
-    }
-
-    pub fn task_force_of(
-        &mut self,
-        memory: &impl Memory,
-        held: &HeldShip,
-    ) -> Option<TaskForceFields> {
-        self.visit_task_only(memory, held.task_force());
-        self.task_force()
     }
 
     pub fn ensure_globals(&mut self, memory: &impl Memory) {

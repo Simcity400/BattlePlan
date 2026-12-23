@@ -39,7 +39,7 @@ collector-test-support.workspace = true
 collector-extended-support = { workspace = true, features = ["test-support"] }
 collector-unit-inputs = { workspace = true, features = ["test-support"] }
 collector-memory = { workspace = true, features = ["test-support"] }
-collector-observers = { workspace = true, features = ["default", "test-support"] }
+collector-observers = { workspace = true, features = ["test-support"] }
 collector-primitives = { workspace = true, features = ["test-support"] }
 
 [lints]

@@ -301,7 +301,7 @@ pub struct StateOwner {
     cause: EventFeedCause,
 }
 
-pub fn state_owner_before(
+pub(crate) fn state_owner_before(
     state: usize,
     third: usize,
     fourth: usize,
@@ -330,7 +330,7 @@ pub fn state_owner_before(
     }
 }
 
-pub fn state_owner_after(before: Option<StateOwner>) {
+pub(crate) fn state_owner_after(before: Option<StateOwner>) {
     let Some(before) = before else { return };
     event_feed_observer::record(|world, memory, base| {
         let (id, owner) = native::state_owner(memory, base, before.state)?;

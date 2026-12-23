@@ -16,10 +16,10 @@ use crate::matrix::facts::name_of;
 use crate::scale::Category;
 use crate::span::{Seen, Span};
 
-pub const UNCOVERED: &str = "Not recorded at this hour";
+pub(crate) const UNCOVERED: &str = "Not recorded at this hour";
 pub use crate::legend::IDLE;
 
-pub fn idle_tip() -> widget_core::tooltip::TipValue {
+pub(crate) fn idle_tip() -> widget_core::tooltip::TipValue {
     widget_core::tooltip::TipValue::NotApplicable
 }
 pub const NOW: &str = "Now";
@@ -220,7 +220,7 @@ impl Index {
         indexed(&m.runs, previous.map(|(p, pm)| (p, &pm.runs)))
     }
 
-    pub fn of_scores(m: &LanesModel, previous: Option<(&Index, &LanesModel)>) -> Index {
+    pub(crate) fn of_scores(m: &LanesModel, previous: Option<(&Index, &LanesModel)>) -> Index {
         indexed(&m.scores, previous.map(|(p, pm)| (p, &pm.scores)))
     }
 
@@ -228,7 +228,7 @@ impl Index {
         self.lanes.get(lane).into_iter().flatten().filter_map(|&i| m.scores.row_at(i).and_then(|r| r.cells.first()))
     }
 
-    pub fn score_at<'a>(&self, m: &'a LanesModel, lane: &RowKey, hour: i32) -> Option<&'a Score> {
+    pub(crate) fn score_at<'a>(&self, m: &'a LanesModel, lane: &RowKey, hour: i32) -> Option<&'a Score> {
         let at = self.lanes.get(lane)?;
         let score = |i: usize| m.scores.row_at(i).and_then(|r| r.cells.first());
         let k = at.partition_point(|&i| score(i).is_some_and(|s| s.start <= hour));
@@ -257,7 +257,7 @@ impl Index {
     }
 }
 
-pub fn hole_starts(m: &LanesModel, ix: &Index, lane: &RowKey, at: i32) -> bool {
+pub(crate) fn hole_starts(m: &LanesModel, ix: &Index, lane: &RowKey, at: i32) -> bool {
     if at < m.spec.0.start || at > m.hour {
         return false;
     }

@@ -12,14 +12,14 @@ use crate::{template, template_stats};
 
 const NULL_DATE: i32 = game_model::calendar::HOUR_EPOCH + game_model::calendar::DAYS_PER_YEAR * game_model::calendar::HOURS_PER_DAY;
 const NOT_OBSOLETE: &str = "The template is not obsolete";
-pub const UNDATED_OBSOLETE: &str = "The game holds no date for this template's obsolete mark";
+pub(crate) const UNDATED_OBSOLETE: &str = "The game holds no date for this template's obsolete mark";
 const NONE_OF_PART: &str = "The template has none";
 
 pub const COUNTRY: ColumnSpec = ColumnSpec::new("country", CellKind::Text, "The tag of the country that owns the template, as world.countries shows it (TAG, or TAG#slot where a tag is held by more than one slot)").label("Country");
 pub const NAME: ColumnSpec = ColumnSpec::new("name", CellKind::Text, "The template's name: its recorded name, or else its localisation key named through the recording's localisation, the owner's own key first, and the key itself where the localisation has no entry for it; not recorded when the recording holds neither").label("Template");
 pub const COUNTER: ColumnSpec = ColumnSpec::new("counter", CellKind::Art, "The template's counter: its custom icon, or else its priority unit's icon, drawn from the installed game; empty when the recording names neither");
-pub const FIELDED: ColumnSpec = ColumnSpec::new("fielded", CellKind::Value, "Divisions of the template the recorder counted for its owner (DivisionEquipmentByTemplate.divisions), expeditionary divisions counting for the country that sent them or, with count=host, for the one hosting them; zero when it counted none").label("Fielded").unit("Divisions");
-pub const BATTALIONS: ColumnSpec = ColumnSpec::new("battalions", CellKind::Text, "The template's line battalions with their counts, then its support companies, named through the recording's localisation; partial with the reason when a sub-unit is not named").label("Battalions");
+pub(crate) const FIELDED: ColumnSpec = ColumnSpec::new("fielded", CellKind::Value, "Divisions of the template the recorder counted for its owner (DivisionEquipmentByTemplate.divisions), expeditionary divisions counting for the country that sent them or, with count=host, for the one hosting them; zero when it counted none").label("Fielded").unit("Divisions");
+pub(crate) const BATTALIONS: ColumnSpec = ColumnSpec::new("battalions", CellKind::Text, "The template's line battalions with their counts, then its support companies, named through the recording's localisation; partial with the reason when a sub-unit is not named").label("Battalions");
 pub const WIDTH: ColumnSpec = ColumnSpec::new("width", CellKind::Value, "The template's base combat width as the game holds it, five decimals").label("Base Combat Width").decimals(5);
 pub const PRIORITY: ColumnSpec = ColumnSpec::new("priority", CellKind::Text, "The template's reinforcement priority as the recording's localisation names it").label("Priority");
 pub const ORDINAL: ColumnSpec = ColumnSpec::new("ordinal", CellKind::Value, "The template's place in its country's roster, as the game orders the roster").label("Roster Order");
@@ -28,13 +28,13 @@ pub const OBSOLETE: ColumnSpec = ColumnSpec::new("obsolete", CellKind::Value, "O
 pub const LINE: ColumnSpec = ColumnSpec::new("line", CellKind::Text, "The template's line battalions with their counts, named through the recording's localisation; not applicable when it has none").label("Line Battalions");
 pub const SUPPORT: ColumnSpec = ColumnSpec::new("support", CellKind::Text, "The template's support companies with their counts, named through the recording's localisation; not applicable when it has none").label("Support Companies");
 pub const LOCKED: ColumnSpec = ColumnSpec::new("locked", CellKind::Value, "One when the template is locked, zero when it is not").label("Locked");
-pub const RECRUITS: ColumnSpec = ColumnSpec::new("recruits", CellKind::Value, "One when the template recruits regardless of manpower, zero when it does not").label("Recruits Regardless Of Manpower");
-pub const NEW_EQUIPMENT: ColumnSpec = ColumnSpec::new("new-equipment", CellKind::Value, "One when the template accepts new equipment, zero when it does not").label("Accepts New Equipment");
+pub(crate) const RECRUITS: ColumnSpec = ColumnSpec::new("recruits", CellKind::Value, "One when the template recruits regardless of manpower, zero when it does not").label("Recruits Regardless Of Manpower");
+pub(crate) const NEW_EQUIPMENT: ColumnSpec = ColumnSpec::new("new-equipment", CellKind::Value, "One when the template accepts new equipment, zero when it does not").label("Accepts New Equipment");
 pub const FOREIGN_EQUIPMENT: ColumnSpec = ColumnSpec::new("foreign-equipment", CellKind::Value, "One when the template accepts foreign equipment, zero when it does not").label("Accepts Foreign Equipment");
 pub const MANPOWER: ColumnSpec = ColumnSpec::new("manpower", CellKind::Value, "The manpower one division of the template needs, in whole people, as the game holds it").label("Manpower").unit("Manpower");
-pub const OBSOLETE_SINCE: ColumnSpec = ColumnSpec::new("obsolete-since", CellKind::Value, "The hour the template was marked obsolete, as the game holds it; not applicable while it is not obsolete, or when the game holds it obsolete with no date").label("Obsolete Since");
+pub(crate) const OBSOLETE_SINCE: ColumnSpec = ColumnSpec::new("obsolete-since", CellKind::Value, "The hour the template was marked obsolete, as the game holds it; not applicable while it is not obsolete, or when the game holds it obsolete with no date").label("Obsolete Since");
 
-pub const PRIORITY_LEVEL: ColumnSpec = ColumnSpec::new("priority-level", CellKind::Value, "The template's reinforcement priority as the game holds it: 0 reserves, 1 default, 2 elite").label("Priority Level");
+pub(crate) const PRIORITY_LEVEL: ColumnSpec = ColumnSpec::new("priority-level", CellKind::Value, "The template's reinforcement priority as the game holds it: 0 reserves, 1 default, 2 elite").label("Priority Level");
 pub const TRAINING_TIME: ColumnSpec = ColumnSpec::new("training-time", CellKind::Value, "The days one division of the template takes to train, as the game holds it").label("Training Time").unit("Days");
 
 const OWN_COLUMNS: [ColumnSpec; 19] = [COUNTRY, NAME, COUNTER, FIELDED, BATTALIONS, WIDTH, PRIORITY, ORDINAL, OBSOLETE, LINE, SUPPORT, LOCKED, RECRUITS, NEW_EQUIPMENT, FOREIGN_EQUIPMENT, MANPOWER, OBSOLETE_SINCE, PRIORITY_LEVEL, TRAINING_TIME];
@@ -106,8 +106,8 @@ pub static DATASET: Dataset = Dataset {
 };
 
 pub const UNPLACED: &str = "Some templates are not listed because their country is not known at this hour";
-pub const UNLINKED_DIVISION: &str = "Fielded counts are not known because a division's country is not known at this hour";
-pub const MODEL_UNREADABLE: &str = "Template composition could not be read at capture";
+pub(crate) const UNLINKED_DIVISION: &str = "Fielded counts are not known because a division's country is not known at this hour";
+pub(crate) const MODEL_UNREADABLE: &str = "Template composition could not be read at capture";
 const NOT_COUNTED: &str = "The template's division count was not recorded at this hour";
 const NOT_READ: &str = "The template's composition and settings were not read at this hour";
 const NO_WIDTH: &str = "The template's base combat width was not recorded at this hour";

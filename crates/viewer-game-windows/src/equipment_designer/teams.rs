@@ -19,7 +19,7 @@ pub(super) struct Team {
 }
 
 impl Team {
-    pub fn matches_recorded(&self, state: &super::VariantDesignState, lexical: &[super::LexicalTokenRow]) -> bool {
+    pub(crate) fn matches_recorded(&self, state: &super::VariantDesignState, lexical: &[super::LexicalTokenRow]) -> bool {
         let mut held = BTreeMap::new();
         for entry in &state.design_team_bonus {
             let Some(name) = spell(lexical, entry.index) else { return false };

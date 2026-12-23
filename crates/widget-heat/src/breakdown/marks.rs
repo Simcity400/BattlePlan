@@ -88,7 +88,7 @@ pub fn bar_rect(l: &BreakdownLayout) -> Option<Rect> {
     })
 }
 
-pub fn marks_into<T: Hash + Clone>(model: &BreakdownModel, l: &BreakdownLayout, state: &BreakdownState, cx: &Ctx<'_>, out: &mut Out<T>, wrap: &impl Fn(Piece) -> T, grow: Option<Rect>) {
+pub(crate) fn marks_into<T: Hash + Clone>(model: &BreakdownModel, l: &BreakdownLayout, state: &BreakdownState, cx: &Ctx<'_>, out: &mut Out<T>, wrap: &impl Fn(Piece) -> T, grow: Option<Rect>) {
     if let Some(text) = &l.missing_root {
         let said = widget_core::states::Nothing { said: Some(text), pick: None, ranked: false };
         widget_core::states::nothing("breakdown", model.hour, &said, l.body, cx, out);

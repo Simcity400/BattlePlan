@@ -9,10 +9,10 @@ use recording::{Cell, ColumnId, Field, Hour, Key, Keys, Line, Reader, Scalar, Ta
 use replay_data::rows::{GroupSpanRow as Span, TableId as Recorded};
 
 pub const UNAVAILABLE: &str = "This group is unavailable in this campaign.";
-pub const UNRECORDED_HOUR: &str = "Group membership is unavailable at this time.";
-pub const UNRECORDED_EVER: &str = "Group membership was not recorded at this time.";
-pub const NO_MEMBERS_HOUR: &str = "This group has no members at this moment.";
-pub const NO_MEMBERS_YET: &str = "This group has no members yet.";
+pub(crate) const UNRECORDED_HOUR: &str = "Group membership is unavailable at this time.";
+pub(crate) const UNRECORDED_EVER: &str = "Group membership was not recorded at this time.";
+pub(crate) const NO_MEMBERS_HOUR: &str = "This group has no members at this moment.";
+pub(crate) const NO_MEMBERS_YET: &str = "This group has no members yet.";
 pub const UNNAMED_FACTION: &str = "Unnamed faction";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,10 +225,6 @@ impl Memberships {
 
     pub fn factions(&self) -> impl Iterator<Item = u64> + '_ {
         self.factions.keys().copied()
-    }
-
-    pub fn has_faction(&self, id: u64) -> bool {
-        self.factions.contains_key(&id)
     }
 
     pub fn record_leaders(&mut self, history: &[dataset::stream_replay::Run]) {

@@ -17,11 +17,11 @@ use crate::raids::{LAUNCHED, RAIDS, SUCCEEDED};
 const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, COUNT, views::chart::legend_when(views::When::equal(COUNT.name, "both")), views::chart::HIDDEN];
 const READS: &[Read] = &[Read { dataset: &RAIDS, params: &[] }, LABELS];
 
-pub const SUCCEEDED_PART: &str = "succeeded-part";
+pub(crate) const SUCCEEDED_PART: &str = "succeeded-part";
 pub const OTHER: &str = "other-launched";
 pub const READOUT: &str = "readout";
 const OTHER_LABEL: &str = "Other Launched";
-pub const READOUT_KEY: &str = "Succeeded / Launched";
+pub(crate) const READOUT_KEY: &str = "Succeeded / Launched";
 const UNSUBTRACTED: &str = "The launched and succeeded counts cannot be subtracted here";
 
 fn base(key: &RowKey) -> &str {

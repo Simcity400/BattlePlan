@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+use dashboard_widgets;
 use std::process::ExitCode;
 
 #[cfg(feature = "link")]

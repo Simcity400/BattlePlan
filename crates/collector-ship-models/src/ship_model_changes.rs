@@ -54,7 +54,7 @@ impl Watches {
         }
     }
 
-    pub fn capacity_refit(&self, ship: usize) -> Notification<'_> {
+    pub(crate) fn capacity_refit(&self, ship: usize) -> Notification<'_> {
         self.registry
             .notify(ship.wrapping_add(engine_sites::after_strength(engine_native::cship::MODULE_PREDICATE)))
     }
@@ -96,7 +96,7 @@ impl Watches {
 pub type Certificate = [(u64, u64); 3];
 
 pub type Slots = [usize; 3];
-pub const NO_SLOTS: Slots = [usize::MAX; 3];
+pub(crate) const NO_SLOTS: Slots = [usize::MAX; 3];
 
 pub trait Changes: Sync {
     fn sequence(&self, receiver: usize) -> Option<(u64, u64)>;
@@ -270,8 +270,6 @@ pub fn variants_after(unwound: bool) {
     VARIANT_ACTIVE.fetch_sub(1, Ordering::SeqCst);
 }
 
-pub const CARRY: bool = cfg!(feature = "ship_model_changes");
-
 pub fn active() -> usize {
     WATCHES
         .registry
@@ -320,7 +318,7 @@ pub struct Counts {
     pub terms_changed: [u64; REASONS],
 }
 
-pub const PATH_SAMPLE: usize = 16;
+pub(crate) const PATH_SAMPLE: usize = 16;
 pub const PATHS: usize = 5;
 pub const REASONS: usize = 11;
 static PATH_TOTALS: [AtomicU64; 2 * PATHS] = [const { AtomicU64::new(0) }; 2 * PATHS];
@@ -382,7 +380,7 @@ impl Hooks {
     /// its hooks and quiesce native calls before releasing code or unloading.
     pub unsafe fn new(_memory: &impl Memory, base: usize) -> Result<Self, &'static str> {
         let mut hooks = Vec::new();
-        if CARRY && MUTATIONS.iter().all(|site| located(base, site.rva).is_ok()) {
+        if MUTATIONS.iter().all(|site| located(base, site.rva).is_ok()) {
             let callbacks: [usize; SITES] = [
                 recalculate_equipment_stats as *const () as usize,
                 refit as *const () as usize,

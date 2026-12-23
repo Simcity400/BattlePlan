@@ -6,7 +6,7 @@ pub const DAILY_UPDATE_RVA: Rva = Rva(0x00d5_d890);
 
 use engine_native_memory::{Memory, read};
 
-pub const EXILE_POOL: usize = 0x18;
+pub(crate) const EXILE_POOL: usize = 0x18;
 pub const HOST: usize = 0x1f0;
 pub const LEGITIMACY: usize = 0x1f8;
 

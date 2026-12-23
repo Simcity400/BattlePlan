@@ -169,7 +169,7 @@ pub fn gap(view: &TableView) -> String {
     }
 }
 
-pub fn partly_recorded(what: &str, missing: impl std::fmt::Display) -> String {
+pub(crate) fn partly_recorded(what: &str, missing: impl std::fmt::Display) -> String {
     format!("{what}: only partly recorded ({missing} rows not recorded)")
 }
 
@@ -775,7 +775,7 @@ impl<'a> RecordedScopes<'a> {
         )
     }
 
-    pub fn alias_entry(&self, tag: &str) -> Option<&TagAlias> {
+    pub(crate) fn alias_entry(&self, tag: &str) -> Option<&TagAlias> {
         crate::triggers::inputs::query_typed_resolved(
             || crate::triggers::inputs::Key::Scopes(Query::AliasEntry(tag.to_owned())),
             || -> Option<&TagAlias> {

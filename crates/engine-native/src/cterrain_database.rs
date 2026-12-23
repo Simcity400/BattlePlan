@@ -4,7 +4,7 @@ pub const SINGLETON_RVA: Rva = Rva(0x033d_d4f0);
 pub const GRAPHICS: usize = 0x70;
 pub const CONSTRUCT_RVA: Rva = Rva(0x00b2_8610);
 pub const TYPES: usize = 0x40;
-pub const TYPE_ADJUSTER: usize = 0x168;
+pub(crate) const TYPE_ADJUSTER: usize = 0x168;
 
 pub fn terrain_attacks(
     memory: &impl engine_native_memory::Memory,

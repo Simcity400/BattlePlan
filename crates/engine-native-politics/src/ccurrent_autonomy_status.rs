@@ -33,11 +33,11 @@ const DIPLO_AUTONOMY_LAYOUT: RecordLayout<'static> =
     RecordLayout::new(&DIPLO_AUTONOMY_FIELDS, 24).expect("valid diplomacy autonomy layout");
 
 pub const SCORE: usize = 0x08;
-pub const PREVIOUS_STATE: usize = 0x30;
-pub const LOWER_SCORE: usize = 0x38;
-pub const NEXT_STATE: usize = 0x40;
-pub const UPPER_SCORE: usize = 0x48;
-pub const LAST_MODIFIED_HOUR: usize = 0x60;
+pub(crate) const PREVIOUS_STATE: usize = 0x30;
+pub(crate) const LOWER_SCORE: usize = 0x38;
+pub(crate) const NEXT_STATE: usize = 0x40;
+pub(crate) const UPPER_SCORE: usize = 0x48;
+pub(crate) const LAST_MODIFIED_HOUR: usize = 0x60;
 #[cfg(test)]
 pub const SAVE_RVA: usize = 0x006c_2010;
 

@@ -43,7 +43,3 @@ impl From<&Withheld> for io::Error {
         withheld.clone().into()
     }
 }
-
-pub fn withheld_of(error: &io::Error) -> Option<&Withheld> {
-    error.get_ref()?.downcast_ref::<Withheld>()
-}

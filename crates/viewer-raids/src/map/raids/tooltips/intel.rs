@@ -148,7 +148,7 @@ pub fn defense(row: &RaidIntelInputRow, d: &Defines) -> Result<i64, String> {
     }
 }
 
-pub fn decrypted(
+pub(crate) fn decrypted(
     amount: i64,
     active: u8,
     strength: Option<i64>,

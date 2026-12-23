@@ -6,7 +6,7 @@ pub const CASTER: usize = 0x10;
 #[cfg(test)]
 pub const DIVISION_COUNT: usize = 0x18;
 pub const STRATEGIC_REGION: usize = 0x20;
-pub const ACTIVATION_HOUR: usize = 0x30;
+pub(crate) const ACTIVATION_HOUR: usize = 0x30;
 pub const PHASE: usize = 0x48;
 pub const ACTIVE: u8 = 0;
 pub const COOLDOWN: u8 = 1;

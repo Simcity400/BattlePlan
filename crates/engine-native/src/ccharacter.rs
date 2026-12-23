@@ -16,7 +16,6 @@ pub const NAME: usize = 0x28;
 pub const TOKEN: usize = 0x48;
 pub const COUNTRY: usize = 0x68;
 pub const GENDER: usize = 0x70;
-pub const PORTRAITS: usize = 0x78;
 pub const PORTRAIT_DATA: usize = 0x80;
 #[cfg(any(test, feature = "test-support"))]
 pub const PORTRAIT_COUNT: usize = 0x8c;

@@ -34,7 +34,7 @@ impl Chord {
         Chord { ctrl: true, ..Chord::key(key) }
     }
 
-    pub fn pressed_by(&self, event: &egui::Event) -> bool {
+    pub(crate) fn pressed_by(&self, event: &egui::Event) -> bool {
         match event {
             egui::Event::Key { key, physical_key, pressed: true, repeat: false, modifiers } => {
                 let key = logical(*key, *physical_key);
@@ -44,7 +44,7 @@ impl Chord {
         }
     }
 
-    pub fn pressed_or_repeat_by(&self, event: &egui::Event) -> bool {
+    pub(crate) fn pressed_or_repeat_by(&self, event: &egui::Event) -> bool {
         match event {
             egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } => {
                 let key = logical(*key, *physical_key);
@@ -96,7 +96,7 @@ pub const FLY_DIVE: &str = "fly.dive";
 pub const FLY_FREE_LOOK: &str = "fly.free-look";
 pub const FLY_VIEW: &str = "fly.view";
 
-pub const TOGGLE_IDS: [(&str, &str); 6] = [
+pub(crate) const TOGGLE_IDS: [(&str, &str); 6] = [
     ("day_night_toggle", "map.day-night"),
     ("player_counters_toggle", "map.player-counters"),
     ("button_counters_color_mode", "map.counter-colours"),

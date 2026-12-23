@@ -185,7 +185,7 @@ fn scenario_plane_count(base: Base, wing_planes: i32, efficiency: i64) -> i32 {
     }
 }
 
-pub fn efficiency_override(
+pub(crate) fn efficiency_override(
     modifiers: &BTreeMap<(u8, u32, u32), i64>,
     (effective_raw, effective_slot): (u32, u32),
 ) -> Option<i64> {
@@ -248,44 +248,6 @@ impl<'a> SortieSources<'a> {
 
     pub fn mission(&self, wing: u64) -> Option<&'a AirMissionInputRow> {
         self.missions.get(&wing).copied()
-    }
-
-    pub fn empty_region_efficiency(&self, country: u32, region: u32) -> Result<i64, &'static str> {
-        self.menu_modifier(AirSortieModifierRow::COUNTRY_REGION, country, region)
-            .map(|(_, regional)| {
-                ONE.wrapping_add(regional).wrapping_add(self.modifier(
-                    AirSortieModifierRow::COUNTRY,
-                    country,
-                    0,
-                ))
-            })
-    }
-
-    pub fn menu_modifier(
-        &self,
-        scope: u8,
-        country: u32,
-        region: u32,
-    ) -> Result<(i64, i64), &'static str> {
-        let (subject, covered_region) = if scope == AirSortieModifierRow::WEATHER {
-            (0, region)
-        } else {
-            (country, 0)
-        };
-        if self.modifiers.get(&(
-            AirSortieModifierRow::MENU_MODIFIERS_STATUS,
-            subject,
-            covered_region,
-        )) != Some(&1)
-        {
-            return Err("air combat menu modifier coverage is unavailable");
-        }
-        let raw = self
-            .modifiers
-            .get(&(scope, country, region))
-            .copied()
-            .unwrap_or(0);
-        Ok((raw, self.metadata.effective(raw)))
     }
 
     pub fn host_admits(&self, wing: &AirWingRow, base: &AirBaseRow) -> Result<bool, &'static str> {

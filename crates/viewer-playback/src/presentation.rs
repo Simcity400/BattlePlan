@@ -26,4 +26,4 @@ pub(crate) fn cached_map_lines(side: &crate::map_open::MapSide, cache: &mut crat
     [limitations, lines]
 }
 
-pub const MAP_LINES_LOADING: &str = "Map limitations: loading, the playback head has reached no hour yet";
+pub(crate) const MAP_LINES_LOADING: &str = "Map limitations: loading, the playback head has reached no hour yet";

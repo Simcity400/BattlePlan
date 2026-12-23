@@ -69,9 +69,6 @@ pub struct Walk<'a, C: Certificates> {
 }
 
 pub fn begin() -> Option<Walk<'static, Observer>> {
-    if !cfg!(feature = "raid_intel_changes") {
-        return None;
-    }
     Walk::begin_in(&STORE, &Observer)
 }
 

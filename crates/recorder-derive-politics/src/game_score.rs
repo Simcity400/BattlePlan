@@ -181,7 +181,7 @@ fn cells(parts: &[Part; 6]) -> Vec<Value> {
     values.chain(reasons).collect()
 }
 
-fn number(table: &TableView<'_>, column: usize, slot: u32) -> Option<i64> {
+pub(crate) fn number(table: &TableView<'_>, column: usize, slot: u32) -> Option<i64> {
     match table.value(column, slot) {
         Held::Number(bits) => Some(bits as i64),
         _ => None,

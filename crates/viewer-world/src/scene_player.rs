@@ -16,7 +16,7 @@ pub struct PlayerModel<'a> {
 
 const PLAYER_TILE: f32 = 256.0;
 
-pub type Sphere = ([f32; 3], f32);
+pub(crate) type Sphere = ([f32; 3], f32);
 
 pub(super) struct Player {
     pub pass: ModelPass,

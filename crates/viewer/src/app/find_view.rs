@@ -55,7 +55,7 @@ fn fold<'t>(table: Result<&'t FoldingTable, String>, refused: &mut BTreeMap<Stri
 }
 
 #[derive(Default)]
-pub struct FindState {
+pub(crate) struct FindState {
     pub view: FindView,
     pub open: bool,
     pub field: Field,

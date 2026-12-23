@@ -8,22 +8,22 @@ use replay_data::rows::TableId;
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Fixed, Format, NumberFormat, Text, TextValue, Value};
 
-pub const COL_SUBJECT_SLOT: &str = "subject.slot";
-pub const COL_OVERLORD_SLOT: &str = "overlord.slot";
-pub const COL_TIER: &str = "tier";
-pub const COL_TIER_TOKEN: &str = "tier.token";
+pub(crate) const COL_SUBJECT_SLOT: &str = "subject.slot";
+pub(crate) const COL_OVERLORD_SLOT: &str = "overlord.slot";
+pub(crate) const COL_TIER: &str = "tier";
+pub(crate) const COL_TIER_TOKEN: &str = "tier.token";
 pub const COL_SCORE: &str = "score";
-pub const COL_LOWER: &str = "lower";
-pub const COL_UPPER: &str = "upper";
+pub(crate) const COL_LOWER: &str = "lower";
+pub(crate) const COL_UPPER: &str = "upper";
 pub const COL_PROGRESS: &str = "progress";
 
-pub const UNREADABLE_SUBJECT: &str = "When a subject relation began or ended was not recorded at this hour";
-pub const NO_AUTONOMY_ROW: &str = "The game holds no autonomy level for this subject: its subject relation was applied without one";
-pub const NO_TIER: &str = "The subject's autonomy tier is not recorded at this hour";
-pub const NO_SCORE: &str = "The subject's autonomy score or bounds are not recorded at this hour";
-pub const NO_HOLDER: &str = "This country is not known at this hour";
+pub(crate) const UNREADABLE_SUBJECT: &str = "When a subject relation began or ended was not recorded at this hour";
+pub(crate) const NO_AUTONOMY_ROW: &str = "The game holds no autonomy level for this subject: its subject relation was applied without one";
+pub(crate) const NO_TIER: &str = "The subject's autonomy tier is not recorded at this hour";
+pub(crate) const NO_SCORE: &str = "The subject's autonomy score or bounds are not recorded at this hour";
+pub(crate) const NO_HOLDER: &str = "This country is not known at this hour";
 
-pub static AUTONOMY_LEVELS: Descriptor = Descriptor {
+pub(crate) static AUTONOMY_LEVELS: Descriptor = Descriptor {
     name: "diplomacy.autonomy-levels",
     version: 1,
     title: "Autonomy levels",
@@ -91,7 +91,7 @@ struct AutonomySpec {
     state: Option<Vec<u8>>,
 }
 
-pub struct AutonomyLevels {
+pub(crate) struct AutonomyLevels {
     shown: Shown<u64>,
     names: Arc<Names>,
     link_col: usize,

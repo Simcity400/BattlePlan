@@ -333,7 +333,7 @@ struct ValColChunk {
     data: ValChunkData,
 }
 
-pub(crate) struct StateChunk {
+pub struct StateChunk {
     keys: KeyLookup,
     ord_range: Option<(u32, u32)>,
     standings: Vec<(u16, Standing)>,
@@ -350,7 +350,7 @@ enum LogColData {
     Bytes { entries: Vec<(u8, u32, u32)>, arena: Vec<u8> },
 }
 
-pub(crate) struct LogChunk {
+pub struct LogChunk {
     standings: Vec<(u16, Standing)>,
     cols: Vec<usize>,
     rows_per_hour: Vec<u32>,
@@ -358,7 +358,7 @@ pub(crate) struct LogChunk {
     cells: Vec<LogColData>,
 }
 
-pub(crate) enum TableChunk {
+pub enum TableChunk {
     State(StateChunk),
     Log(LogChunk),
     Missing,

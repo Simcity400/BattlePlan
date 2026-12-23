@@ -1,6 +1,6 @@
 use super::output_continuity::OutputMap;
 use super::output_continuity::{self, Progress, Reasons, State};
-pub use super::output_continuity::{Receipt, holds_publication};
+pub use super::output_continuity::Receipt;
 use crate::construction_ic::{Drained, Entry};
 use crate::table_conversion::unavailable;
 use engine_allocation::{collect_vec, mul, owned_vec, reserve_map};
@@ -18,7 +18,7 @@ use std::{
 
 static IDENTITY_CONFLICTS: AtomicU64 = AtomicU64::new(0);
 
-pub fn identity_conflicts() -> u64 {
+pub(crate) fn identity_conflicts() -> u64 {
     IDENTITY_CONFLICTS.load(Ordering::Relaxed)
 }
 

@@ -35,8 +35,8 @@ pub struct Args {
     pub dev_session: Option<PathBuf>,
 }
 
-pub const NO_FRACTION: &str = "playback rests on whole game hours, so a phase past the hour cannot be opened";
-pub const NO_FREE_CAMERA: &str = "--free-camera is not available: the map opens at a map camera given by --camera X,Z,HEIGHT";
+pub(crate) const NO_FRACTION: &str = "playback rests on whole game hours, so a phase past the hour cannot be opened";
+pub(crate) const NO_FREE_CAMERA: &str = "--free-camera is not available: the map opens at a map camera given by --camera X,Z,HEIGHT";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Asked {
@@ -122,7 +122,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Asked, String> 
 
 pub const RENDER: &str = "render";
 pub const EXPORT_VIDEO: &str = "export-video";
-pub const EXPORT_USAGE: &str = "battleplan render --recording FILE --target page:PAGE|widget:PAGE/N|map --hour H[.F] --out FILE.png [OPTIONS]
+pub(crate) const EXPORT_USAGE: &str = "battleplan render --recording FILE --target page:PAGE|widget:PAGE/N|map --hour H[.F] --out FILE.png [OPTIONS]
 battleplan export-video --recording FILE --target page:PAGE|widget:PAGE/N|map --from-hour A --to-hour B --out FILE.mp4 [OPTIONS]
 
 OPTIONS: --data DIR (the profile whose saved pages, settings and caches are used), --size WxH (up to 3840x2160), --branch N, --join CHILD=PARENT,

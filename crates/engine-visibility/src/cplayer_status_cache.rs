@@ -9,8 +9,8 @@ use engine_sites::Rva;
 pub const CACHE: usize = 0xf0;
 pub const VTABLE_RVA: Rva = Rva(0x02a5_d9f8);
 pub const COUNTRY: usize = 0x08;
-pub const ALLOWED_TYPES: usize = 0x10;
-pub const INDEX_STRIDE: usize = 2;
+pub(crate) const ALLOWED_TYPES: usize = 0x10;
+pub(crate) const INDEX_STRIDE: usize = 2;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {

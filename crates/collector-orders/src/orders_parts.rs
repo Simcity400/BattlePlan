@@ -20,7 +20,7 @@ use replay_data::rows::TableId;
 use std::{mem::size_of, ops::Range};
 
 pub const MAX_PARTS: usize = 8;
-pub const PART_NANOS: u64 = 1_000_000;
+pub(crate) const PART_NANOS: u64 = 1_000_000;
 const GROUP_WEIGHT: u64 = 10;
 const ORDER_WEIGHT: u64 = 17;
 
@@ -69,7 +69,7 @@ impl Part {
         }
     }
 
-    pub fn take_roots(
+    pub(crate) fn take_roots(
         &mut self,
         roots: &[Root],
         outcome: Outcome,
@@ -136,7 +136,7 @@ impl Part {
         })
     }
 
-    pub fn plan_part(&self) -> Option<PlanPart<'_>> {
+    pub(crate) fn plan_part(&self) -> Option<PlanPart<'_>> {
         let entered = self.census?.walk.visited;
         Some(PlanPart {
             orders: &self.rows[..entered.min(self.rows.len())],

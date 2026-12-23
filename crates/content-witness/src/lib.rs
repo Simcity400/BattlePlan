@@ -12,7 +12,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
-pub const WITNESS_CONTRACT: &[u8] = b"map-export/content-witness/canonical-resolution-set/v1";
+pub(crate) const WITNESS_CONTRACT: &[u8] = b"map-export/content-witness/canonical-resolution-set/v1";
 
 product_codec::product! {
     #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -218,7 +218,7 @@ impl Recorder {
             outcome,
         });
     }
-    pub fn record_result<T>(&self, purpose: &str, result: &io::Result<T>) {
+    pub(crate) fn record_result<T>(&self, purpose: &str, result: &io::Result<T>) {
         self.record(Entry::Result {
             purpose: purpose.into(),
             status: u8::from(result.is_err()),
@@ -336,35 +336,6 @@ impl Recorder {
         state.shards = BTreeMap::new();
         state.sealed = true;
         Ok(())
-    }
-
-    pub fn retained_entry_count(&self) -> usize {
-        self.state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entries
-            .len()
-    }
-
-    pub fn snapshot_for(&self, purposes: &[&str]) -> io::Result<Witness> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if state.sealed {
-            return Err(invalid("content witness was sealed after load"));
-        }
-        if let Some((_, witness)) = state.shards.iter().find(|(key, _)| {
-            key.len() == purposes.len()
-                && key.iter().map(String::as_str).eq(purposes.iter().copied())
-        }) {
-            return Ok(witness.clone());
-        }
-        let witness = build_witness(&mut state.entries, purposes, false)?;
-        let key: Vec<String> = purposes.iter().map(|value| (*value).to_owned()).collect();
-        state.digests.insert(key.clone(), witness.digest);
-        state.shards.insert(key, witness.clone());
-        Ok(witness)
     }
 
     pub fn snapshot(&self) -> io::Result<Witness> {

@@ -7,19 +7,19 @@ const UNREPRESENTABLE: i64 = 0xffff_ffff;
 pub mod stat {
     pub const HARDNESS: usize = 0x03;
     pub const CASUALTY_TRICKLEBACK: usize = 0x09;
-    pub const SUPPLY_CONSUMPTION_FACTOR: usize = 0x0a;
+    pub(crate) const SUPPLY_CONSUMPTION_FACTOR: usize = 0x0a;
     pub const SUPPLY_CONSUMPTION: usize = 0x0b;
-    pub const SUPPRESSION: usize = 0x0c;
-    pub const SUPPRESSION_FACTOR: usize = 0x0d;
+    pub(crate) const SUPPRESSION: usize = 0x0c;
+    pub(crate) const SUPPRESSION_FACTOR: usize = 0x0d;
     pub const FUEL_CAPACITY: usize = 0x10;
     pub const MAXIMUM_ORGANISATION: usize = 0x3c;
     pub const MAX_STRENGTH: usize = 0x3d;
     pub const MAXIMUM_SPEED: usize = 0x3e;
-    pub const ARMOR: usize = 0x3f;
+    pub(crate) const ARMOR: usize = 0x3f;
     pub const PIERCING: usize = 0x40;
     pub const RELIABILITY: usize = 0x41;
     pub const FUEL_CONSUMPTION: usize = 0x45;
-    pub const FUEL_CONSUMPTION_FACTOR: usize = 0x46;
+    pub(crate) const FUEL_CONSUMPTION_FACTOR: usize = 0x46;
     pub const BUILD_COST_IC: usize = 0x4d;
     pub const MAX_STRENGTH_FACTOR: usize = super::VariantStatsRow::BASE_STAT_COUNT;
 }

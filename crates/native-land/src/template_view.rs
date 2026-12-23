@@ -24,9 +24,9 @@ const CHOOSE: &str = "Choose a country to see its templates.";
 const MISSING: &str = "Division templates were not recorded";
 const OBSOLETE: &str = "A group of obsolete templates has no stats of its own";
 const UNKNOWN: &str = "A group of templates whose status was not recorded has no stats of its own";
-pub const NO_DESIGNER_STATS: &str = "The recording holds no division designer stats for templates";
+pub(crate) const NO_DESIGNER_STATS: &str = "The recording holds no division designer stats for templates";
 
-pub const DESIGNER_STATS: [(&str, &str); 26] = [
+pub(crate) const DESIGNER_STATS: [(&str, &str); 26] = [
     ("production-cost", "Production Cost"),
     ("soft-attack", "Soft Attack"),
     ("hard-attack", "Hard Attack"),

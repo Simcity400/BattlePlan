@@ -9,10 +9,11 @@ mod patrol_inputs;
 mod raiding_grid;
 mod spotting_cache;
 pub(crate) use patrol_inputs::patrol_inputs;
-pub use patrol_inputs::{PatrolMissionFields, PatrolMissionSave};
+pub use patrol_inputs::PatrolMissionFields;
+pub(crate) use patrol_inputs::PatrolMissionSave;
 pub(crate) use raiding_grid::raiding_grid;
-pub use raiding_grid::{RaidingGridFields, RaidingGridSave};
-pub use spotting_cache::MissionSpottingCaches;
+pub(crate) use raiding_grid::RaidingGridSave;
+pub(crate) use spotting_cache::MissionSpottingCaches;
 pub(crate) use spotting_cache::spotting_caches;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

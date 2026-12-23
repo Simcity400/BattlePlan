@@ -51,7 +51,7 @@ pub fn written_of(name: &str) -> Option<&'static Decl> {
     written().find(|(decl, _)| decl.name == name).map(|(decl, _)| decl)
 }
 
-pub fn decl_of(name: &str) -> Option<&'static Decl> {
+pub(crate) fn decl_of(name: &str) -> Option<&'static Decl> {
     written_of(name).filter(|decl| decl.served == Served::Hours)
 }
 

@@ -1,5 +1,5 @@
 
-use super::{Flags, ListPage, ListPolicy, PAGE, Store, Strings, TableState, TableView, Value, label, log_push, past_slots, value_of};
+use super::{Flags, ListPage, ListPolicy, PAGE, Store, Strings, TableState, TableView, Value, log_push, past_slots, value_of};
 use crate::{
     invalid,
     state::{Cell, Kind},
@@ -135,7 +135,6 @@ impl Lent {
 
 impl TableState {
     fn order(&mut self, slots: &[u32]) -> io::Result<()> {
-        let _label = label("store: rows ordered");
         let mut by_key: Vec<u32> = (0..slots.len() as u32).collect();
         by_key.sort_unstable_by_key(|&at| self.keys.get(slots[at as usize]));
         let mut place = vec![0_u32; slots.len()];

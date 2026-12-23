@@ -153,10 +153,6 @@ impl Packing {
         self.pool.spawn_broadcast(|_| refresh());
     }
 
-    pub fn set_gate(&self, gate: impl Fn() + Send + Sync + 'static) {
-        let _ = self.budget.gate.set(std::sync::Arc::new(gate));
-    }
-
     pub fn wait_for_game(&self) {
         wait_for_game(&self.budget);
     }
@@ -168,17 +164,6 @@ impl Packing {
             self.pool.spawn_broadcast(|_| refresh());
         }
         refresh();
-    }
-
-    pub fn watch_progress(&self, active: bool) {
-        let due = if active {
-            (self.budget.started.elapsed() + std::time::Duration::from_secs(10))
-                .as_nanos()
-                .min(u64::MAX as u128) as u64
-        } else {
-            0
-        };
-        self.budget.progress_due_ns.store(due, Ordering::Release);
     }
 
     pub fn mode(&self) -> &'static str {
@@ -236,14 +221,6 @@ impl Packing {
             );
         }
         refresh();
-    }
-
-    pub fn io_bytes(&self) -> u64 {
-        self.budget.io_bytes.load(Ordering::Relaxed)
-    }
-
-    pub fn io_wait(&self) -> std::time::Duration {
-        std::time::Duration::from_nanos(self.budget.io_wait_ns.load(Ordering::Relaxed))
     }
 
     pub fn active() -> bool {

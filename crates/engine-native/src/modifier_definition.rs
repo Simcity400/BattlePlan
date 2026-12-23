@@ -13,11 +13,11 @@ pub const TABLE_RVA: Rva = Rva(0x033d_d1d0);
 pub const HEADER_LEN: usize = 16;
 pub const STRIDE: usize = 0x78;
 pub const NAME_KEY: usize = 0x00;
-pub const POSTFIX_KEY: usize = 0x20;
-pub const ARGUMENT: usize = 0x40;
+pub(crate) const POSTFIX_KEY: usize = 0x20;
+pub(crate) const ARGUMENT: usize = 0x40;
 pub const INDEX: usize = 0x6c;
 pub const TOKEN: usize = 0x70;
-pub const PRECISION: usize = 0x74;
+pub(crate) const PRECISION: usize = 0x74;
 pub const FLAGS: usize = 0x60;
 pub const CATEGORY_MASK: usize = 0x64;
 pub use game_base::modifiers::{CLAMP_MAXIMUM, Operands};
@@ -107,7 +107,7 @@ pub fn effective_memo(
     effective_observed_memo(memory, base, key, raw, memo).map(|(value, _)| value)
 }
 
-pub fn effective_lazy_memo(
+pub(crate) fn effective_lazy_memo(
     memory: &impl Memory,
     base: usize,
     key: u32,
@@ -600,7 +600,7 @@ impl CategoryFilter {
     }
 }
 
-pub fn effective_lazy(
+pub(crate) fn effective_lazy(
     memory: &impl Memory,
     base: usize,
     key: u32,

@@ -29,38 +29,8 @@ static HELD_VISIBILITY: Mutex<carry::Store> = Mutex::new(carry::Store::new());
 static RUNTIME_SCALAR_REFUSALS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 static MOVEMENT_DEFINE_REFUSALS: [AtomicU64; engine_land_inputs::movement_defines::DEFINES.len()] =
     [const { AtomicU64::new(0) }; engine_land_inputs::movement_defines::DEFINES.len()];
-pub fn movement_defines_data() -> impl serde::Serialize {
-    crate::status::map(
-        engine_land_inputs::movement_defines::DEFINES
-            .into_iter()
-            .enumerate()
-            .map(|(index, define)| (define.name, MOVEMENT_DEFINE_REFUSALS[index].load(Relaxed))),
-    )
-}
-pub fn runtime_scalars_data() -> impl serde::Serialize {
-    crate::status::map(
-        engine_stability::political_runtime_scalars::NAMES
-            .into_iter()
-            .enumerate()
-            .map(|(index, name)| (name, RUNTIME_SCALAR_REFUSALS[index].load(Relaxed))),
-    )
-}
 static INSTANT_DECISIONS_REFUSALS: AtomicU64 = AtomicU64::new(0);
 static TRANSPORT_SUBJECT_REFUSALS: AtomicU64 = AtomicU64::new(0);
-
-pub fn transport_subject_data() -> impl serde::Serialize {
-    crate::status::status!({ "transport current subject access refused":
-        TRANSPORT_SUBJECT_REFUSALS.load(Relaxed) })
-}
-
-pub fn instant_decisions_data() -> impl serde::Serialize {
-    let refused = INSTANT_DECISIONS_REFUSALS.load(Relaxed);
-    crate::status::status!({
-        "refused": refused,
-        "refusals": crate::status::map(std::iter::once(("instant decisions byte unreadable", refused)).filter(|(_, count)| *count != 0)),
-        "scope": "cumulative appended instant-decision read failures; other simulation features remain available",
-    })
-}
 
 pub const N: usize = 8;
 pub const TABLES: [TableId; N] = [
@@ -445,7 +415,7 @@ impl Captured {
                         };
                 }
                 1 => {
-                    let held = (cfg!(feature = "visibility_changes"))
+                    let held = (true)
                         .then(|| HELD_VISIBILITY.try_lock().ok())
                         .flatten();
                     (self.countries.outcome, self.slots) = if let Some(mut held) = held {
@@ -675,6 +645,3 @@ impl Captured {
 mod tests;
 
 static ORDERED_ENEMY_REFUSALS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-pub fn ordered_enemy_data() -> impl serde::Serialize {
-    crate::status::status!({"ordered_diplomacy_enemy_capture_refused":ORDERED_ENEMY_REFUSALS.load(Relaxed)})
-}

@@ -7,7 +7,7 @@ use engine_native_air::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OrderLabel {
+pub(crate) struct OrderLabel {
     pub wing: u64,
     pub label: u64,
 }

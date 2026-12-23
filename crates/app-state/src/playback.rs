@@ -7,7 +7,7 @@ use crate::machine::{Event, Ignored, Machine, Nothing, Outcome, Token};
 pub const SPEEDS: [f64; 8] = [0.25, 1.0, 4.0, 24.0, 60.0, 168.0, 720.0, 1440.0];
 pub const SLOWEST: f64 = SPEEDS[0];
 pub const FASTEST: f64 = SPEEDS[SPEEDS.len() - 1];
-pub const DWELL_SECONDS: f64 = 0.15;
+pub(crate) const DWELL_SECONDS: f64 = 0.15;
 pub const OUTSIDE_BRANCH: &str = "This date is outside the selected history. Choose a date within its recording.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

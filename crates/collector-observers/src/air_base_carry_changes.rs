@@ -218,7 +218,7 @@ impl Changes for Observer {
     }
 }
 
-pub fn capacity_written(base: usize) -> Notification<'static> {
+pub(crate) fn capacity_written(base: usize) -> Notification<'static> {
     WATCHES.capacities.fetch_add(1, Ordering::Relaxed);
     WATCHES.notify(handle(engine_native_parts::cair_base_layout::HANDLE, base))
 }
@@ -302,8 +302,7 @@ impl Hooks {
     /// its hooks and quiesce native calls before releasing code or unloading.
     pub unsafe fn new(_memory: &impl Memory, base: usize) -> Result<Self, &'static str> {
         let mut hooks = Vec::new();
-        if cfg!(feature = "air_base_carry_changes")
-            && MUTATIONS
+        if MUTATIONS
                 .iter()
                 .all(|(site, _)| crate::located(base, site.rva).is_ok())
         {

@@ -12,15 +12,15 @@ use widget_core::format::counted;
 pub const COMPLETE: &str = "Complete";
 pub const DAMAGED: &str = "Damaged";
 pub const STOPPED_EARLY: &str = "Stopped Early";
-pub const DAMAGED_ROW: &str = "Damaged Or Modified";
+pub(crate) const DAMAGED_ROW: &str = "Damaged Or Modified";
 pub const COVERAGE: &str = "Coverage";
-pub const RECORDED_THROUGHOUT: &str = "Recorded Throughout";
-pub const NO_RECORDED_GAPS: &str = "No Recorded Gaps";
-pub const NO_RECORDED_TIME: &str = "No Recorded Time";
-pub const GAME_VERSION: &str = "Game Version";
-pub const EVENTS_INCOMPLETE: &str = "Events Incomplete";
-pub const EVENT_LOSSES: &str = "Event Losses";
-pub const GAME_VERSION_NOTES: &str = "Game Version Notes";
+pub(crate) const RECORDED_THROUGHOUT: &str = "Recorded Throughout";
+pub(crate) const NO_RECORDED_GAPS: &str = "No Recorded Gaps";
+pub(crate) const NO_RECORDED_TIME: &str = "No Recorded Time";
+pub(crate) const GAME_VERSION: &str = "Game Version";
+pub(crate) const EVENTS_INCOMPLETE: &str = "Events Incomplete";
+pub(crate) const EVENT_LOSSES: &str = "Event Losses";
+pub(crate) const GAME_VERSION_NOTES: &str = "Game Version Notes";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Coverage {
@@ -65,7 +65,7 @@ pub fn losses(recording: &Recording) -> Vec<String> {
     out
 }
 
-pub fn build_notes(recording: &Recording) -> Vec<&str> {
+pub(crate) fn build_notes(recording: &Recording) -> Vec<&str> {
     let mut out: Vec<&str> = Vec::new();
     for notice in &recording.notices {
         if let Notice::UnrecognisedBuild { version } = notice

@@ -10,10 +10,10 @@ use crate::{sair_wing_combat_data, sdamage_entry};
 use engine_sites::Rva;
 
 pub const VTABLE_RVA: Rva = Rva(0x029d_5288);
-pub const FIRST_RECORDS: usize = 0x08;
+pub(crate) const FIRST_RECORDS: usize = 0x08;
 #[cfg(test)]
-pub const FIRST_RECORDS_COUNT: usize = 0x14;
-pub const SECOND_RECORDS: usize = 0x20;
+pub(crate) const FIRST_RECORDS_COUNT: usize = 0x14;
+pub(crate) const SECOND_RECORDS: usize = 0x20;
 pub const OWNER: usize = 0x38;
 pub const UPDATE_RECORD_RVA: Rva = Rva(0x019e_fb90);
 pub const PRUNE_RVA: Rva = Rva(0x019f_07b0);

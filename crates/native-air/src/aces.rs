@@ -19,10 +19,10 @@ pub const COUNTRY_TAG: ColumnSpec = ColumnSpec::new("country-tag", CellKind::Tex
 pub const FLAG: ColumnSpec = ColumnSpec::new("flag", CellKind::Art, "The owning country's flag handle").label("Flag");
 pub const WING: ColumnSpec = ColumnSpec::new("wing", CellKind::Text, "The assigned air wing's recorded name, or No Wing when unassigned").label("Air Wing");
 pub const AIRCRAFT: ColumnSpec = ColumnSpec::new("aircraft", CellKind::List, "The assigned wing's aircraft design names in equipment order; empty when unassigned").label("Aircraft");
-pub const AIRCRAFT_ART: ColumnSpec = ColumnSpec::new("aircraft-art", CellKind::Art, "The assigned wing's first aircraft equipment icon handle").label("Aircraft Icon");
+pub(crate) const AIRCRAFT_ART: ColumnSpec = ColumnSpec::new("aircraft-art", CellKind::Art, "The assigned wing's first aircraft equipment icon handle").label("Aircraft Icon");
 pub const SINCE: ColumnSpec = ColumnSpec::new("since", CellKind::Value, "The first game hour in this stretch the ace appeared in AirAces (an upper bound of when it became an ace)").label("Ace Since").unit("Hour");
 pub const STATUS: ColumnSpec = ColumnSpec::new("status", CellKind::Text, "Alive or Killed from AirAces.alive").label("Status");
-pub const KILLED_AT: ColumnSpec = ColumnSpec::new("killed", CellKind::Value, "The first game hour in this stretch the ace was read killed after a read that saw it alive; not recorded when it was first read killed").label("Killed").unit("Hour");
+pub(crate) const KILLED_AT: ColumnSpec = ColumnSpec::new("killed", CellKind::Value, "The first game hour in this stretch the ace was read killed after a read that saw it alive; not recorded when it was first read killed").label("Killed").unit("Hour");
 pub const KILLER: ColumnSpec = ColumnSpec::new("killer", CellKind::Text, "The killer ace and/or country when the ace is killed and recorded, the country named as it was at the first hour the ace was read killed").label("Killed By");
 
 pub static ACES: Descriptor = Descriptor {
@@ -353,7 +353,7 @@ impl Fields {
     }
 }
 
-pub struct Aces {
+pub(crate) struct Aces {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
     identities: Arc<Identities>,

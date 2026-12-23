@@ -207,7 +207,7 @@ pub struct Pose {
     pass: Option<f32>,
 }
 
-pub fn cue_opacity(age: f32, show: f32, fade: f32) -> f32 {
+pub(crate) fn cue_opacity(age: f32, show: f32, fade: f32) -> f32 {
     if fade <= 0.0 {
         return if age < show { 1.0 } else { 0.0 };
     }
@@ -245,7 +245,7 @@ impl Pose {
         self.order.iter().map(|(&key, &y)| (key, y))
     }
 
-    pub fn take_reordered(&mut self) -> bool {
+    pub(crate) fn take_reordered(&mut self) -> bool {
         std::mem::take(&mut self.reordered)
     }
 

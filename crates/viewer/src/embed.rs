@@ -918,7 +918,7 @@ impl Map {
 
 pub const NO_MAP_IN_FRAME: &str = "The frame places no map";
 pub const ANOTHER_LINE: &str = "The map reads another line or revision than the frame's";
-pub const LINES_DISAGREE: &str = "The frame and the map's line disagree on what the hour holds";
+pub(crate) const LINES_DISAGREE: &str = "The frame and the map's line disagree on what the hour holds";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MapShot {

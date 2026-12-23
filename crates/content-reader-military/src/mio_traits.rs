@@ -140,7 +140,7 @@ impl TraitName {
         }
     }
 
-    pub fn local_position(&self) -> [i32; 2] {
+    pub(crate) fn local_position(&self) -> [i32; 2] {
         self.position.unwrap_or([-1, -1])
     }
 

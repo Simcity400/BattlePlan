@@ -162,7 +162,7 @@ pub enum Birth {
 }
 
 impl Birth {
-    pub fn alive_value(self, run_first: crate::ids::Hour) -> i64 {
+    pub(crate) fn alive_value(self, run_first: crate::ids::Hour) -> i64 {
         match self {
             Birth::BeforeStretch => 0,
             Birth::At(hour) => i64::from(hour) - i64::from(run_first) + 1,
