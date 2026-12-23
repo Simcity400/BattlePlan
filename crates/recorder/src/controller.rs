@@ -227,8 +227,8 @@ pub enum Trouble {
     NotStarted,
 }
 
-pub fn ended_at_the_menu(error: &str) -> bool {
-    error == crate::recording::ENDED_AT_THE_MENU
+pub fn game_left(error: &str) -> bool {
+    [crate::recording::LEFT_WHILE_CHECKING, crate::recording::LEFT_BEFORE_A_CAMPAIGN].contains(&error)
 }
 
 pub fn tries_again(error: &str, started: bool) -> bool {

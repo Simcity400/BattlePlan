@@ -1435,7 +1435,7 @@ fn watch_chosen(
     others: &mut OtherGames,
 ) -> Result<(), String> {
     if exited {
-        return Err("game exited while content identity was being gathered".into());
+        return Err(LEFT_WHILE_CHECKING.into());
     }
     if let Some(notice) = found.and_then(|found| others.notice(pid, found, windows::local_clock)) {
         eprintln!("{notice}");
@@ -4149,7 +4149,8 @@ fn progress_stamp(directory: &Path, activity: Option<(u64, u64, u64)>) -> Progre
 const COLLECTOR_PROGRESS: &str = "progress";
 const READY_STALL: Duration = Duration::from_secs(180);
 const LOAD_POLL: Duration = Duration::from_millis(100);
-pub(crate) const ENDED_AT_THE_MENU: &str = "game exited before a campaign was loaded";
+pub(crate) const LEFT_WHILE_CHECKING: &str = "game exited while content identity was being gathered";
+pub(crate) const LEFT_BEFORE_A_CAMPAIGN: &str = "game exited before a campaign was loaded";
 
 fn wait_for_loaded_campaign(process: &Process, control: &Control) -> Result<bool, String> {
     let base = process.image_base()?;
@@ -4158,7 +4159,7 @@ fn wait_for_loaded_campaign(process: &Process, control: &Control) -> Result<bool
     let mut announced = false;
     loop {
         if process.handle.signaled()? {
-            return Err(ENDED_AT_THE_MENU.into());
+            return Err(LEFT_BEFORE_A_CAMPAIGN.into());
         }
         if control.stopping() {
             return Ok(false);

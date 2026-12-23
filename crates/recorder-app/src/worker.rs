@@ -1773,7 +1773,8 @@ impl Recorder {
         let ended = Ended::failed(error, started);
         recordings_changed(app);
         self.update(app, |inner| {
-            let stopped = inner.stop_asked.is_some() && !started || controller::ended_at_the_menu(error);
+            let left_the_menu = inner.snapshot.phase == Phase::WaitingForCampaign && controller::game_left(error);
+            let stopped = inner.stop_asked.is_some() && !started || left_the_menu;
             let problem = (!stopped).then_some(problem);
             inner.capturing = false;
             inner.session = None;
