@@ -1284,7 +1284,16 @@ fn a_campaign_refused_in_the_game_goes_on_by_itself_in_one_new_file_at_every_lat
             Recorded::open_path(&the_one_published(&beside(2))).expect("the new file opens at its saved revision").hour_span()
         };
         assert_eq!(span, Some((HOURS, last)), "every session of the campaign is in the one new file: {}", said.all);
+        Session::taken_up(output.clone(), refused, true).saved_at(last, usize::MAX);
+        assert_eq!(recovery::published(&output), std::slice::from_ref(&old), "a game save in the session that refused it doesn't rename the earlier recording");
     }
+    let goes_on = root.0.join("goes on");
+    std::fs::create_dir_all(&goes_on).unwrap();
+    std::fs::copy(&old, goes_on.join(named(&old))).unwrap();
+    let session = goes_on.join("sessions").join("session-2");
+    campaign.go_on_in_another_journal(&session, HOURS..2 * HOURS);
+    Session::taken_up(goes_on.clone(), session, true).saved_at(2 * HOURS - 1, usize::MAX);
+    assert_ne!(named(&the_one_published(&goes_on)), named(&old), "the same save renames it in a session that goes on in it");
     assert!(!beside(3).exists(), "a healthy new file is not left for another one");
     assert_eq!(std::fs::read(&old).unwrap(), before, "the earlier recording is the same byte for byte");
     assert_eq!(recovery::published(&output), [old], "and it is where it was");
