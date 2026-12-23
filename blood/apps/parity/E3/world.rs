@@ -69,7 +69,7 @@ impl Memory for Damaged<'_> {
         if to.is_empty() { return true }
         let (from, end) = (address as u64, (address as u64).wrapping_add(to.len() as u64));
         if end < from { return false }
-        if self.seed == 0 { return self.inner.copy(address, to) }
+        if self.seed == 0 { return self.asked(address, to) }
         let mut changes = Vec::new();
         for word in from / 8..=(end - 1) / 8 {
             let h = mixed(word, self.seed);
@@ -118,13 +118,20 @@ impl Memory for Damaged<'_> {
 }
 
 impl Damaged<'_> {
+    /// A read of the trace. When it fails, each byte is asked for as well, so that the Blood side knows which of them are missing:
+    /// it may take in several reads what one read takes here.
+    fn asked(&self, address: usize, to: &mut [u8]) -> bool {
+        let is_there = self.inner.copy(address, to);
+        if !is_there && to.len() <= 4_096 { for at in 0..to.len() { self.inner.copy(address.wrapping_add(at), &mut [0]); } }
+        is_there
+    }
     fn ask(&self, sources: RecordSources<'_>, layout: &RecordLayout<'_>, from: usize) {
         let rows: Vec<usize> = match sources {
             RecordSources::Strided { base, stride, count } => (from..count.max(from + 1_024)).filter_map(|row| row.checked_mul(stride)?.checked_add(base)).collect(),
             _ => (from..sources.len()).filter_map(|row| sources.pointer(row)).collect(),
         };
         for at in rows {
-            for field in layout.fields() { if at != 0 && let Some(at) = at.checked_add(field.source_offset) { self.inner.copy(at, &mut vec![0; field.len]); } }
+            for field in layout.fields() { if at != 0 && let Some(at) = at.checked_add(field.source_offset) { self.asked(at, &mut vec![0; field.len]); } }
         }
     }
 }
