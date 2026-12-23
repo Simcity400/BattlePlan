@@ -12,17 +12,17 @@ pub fn Table.name(table: Table) -> str { record.file.TABLE_NAMES[std.arena.Ordin
 /// "division equipment", for sentences that people read.
 pub fn Table.words(table: Table) -> str {
     let name = Table.name(table)
-    let words: str = ""
+    // The names are ASCII, so each byte is a letter.
+    let words = std.bytes.Bytes.with_capacity(name.len() + 8)
     for at in 0..name.len() {
         let letter = name.byte(at)
         let before = if at == 0 { 0u8 } else { name.byte(at - 1) }
         let after = if at + 1 == name.len() { 0u8 } else { name.byte(at + 1) }
         let starts = is_upper(letter) && (is_lower(before) || is_digit(before) || (is_upper(before) && is_lower(after)))
-        if starts || (is_digit(letter) && (is_upper(before) || is_lower(before))) { words.push(" ") }
-        let small: str = std.text.ascii_lower_str(name[at..at + 1])
-        words.push(small)
+        if starts || (is_digit(letter) && (is_upper(before) || is_lower(before))) { words.push_byte(' ') }
+        words.push_byte(if is_upper(letter) { letter + 32 } else { letter })
     }
-    words
+    words.to_str() catch { std.Malformed { .. } => name }
 }
 
 /// "hit points of divisions"
