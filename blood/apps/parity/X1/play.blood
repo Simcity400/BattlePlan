@@ -109,7 +109,7 @@ priv fn Made.texture(mut made: Made, card: wgpu.Card, plan: TexturePlan) needs {
 priv fn Made.view(mut made: Made, card: wgpu.Card, plan: ViewPlan) needs { wgpu.Gpu } fails { Unknown, wgpu.CardFault } {
     made.views.push(card.new_view(made.textures[plan.texture], wgpu.ViewAsk {
         format: texture_format(plan.format)?, dimension: view_dimension(plan.dimension)?, base_mip: plan.base_mip, mips: plan.mips
-        base_layer: plan.base_layer, layers: plan.layers, aspect: aspect(plan.aspect)?
+        base_layer: plan.base_layer, layers: plan.layers, aspect: aspect(plan.aspect)?, usage: texture_usage(plan.usage)?
     })?)
 }
 
@@ -127,7 +127,7 @@ priv fn slot(plan: SlotPlan) -> wgpu.Slot fails { Unknown } {
     let reads: wgpu.Reads = match plan.kind {
         "uniform" => .Uniform { size: plan.size, moves: plan.moves }
         "storage" => .Storage { size: plan.size, moves: plan.moves }
-        "written" => .Written { size: plan.size }
+        "written" => .Written { size: plan.size, moves: plan.moves }
         "texture" => .Texture { sample: sample_type(plan.sample)?, dimension: view_dimension(plan.dimension)?, multisampled: plan.multisampled }
         "storage-texture" => .StorageTexture { access: access(plan.access)?, format: texture_format(plan.format)?, dimension: view_dimension(plan.dimension)? }
         "sampler" => .Sampler(sampler_type(plan.sampler)?)

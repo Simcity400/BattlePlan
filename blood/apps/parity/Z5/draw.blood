@@ -58,7 +58,7 @@ priv fn new_sampler(card: wgpu.Card, state: SamplerState) -> wgpu.Sampler needs 
 priv fn reads(slot: Slot) -> wgpu.Reads fails { UnknownWord } {
     match slot.kind {
         "uniform" => .Uniform { size: slot.size, moves: slot.dynamic }
-        "storage" => if slot.dynamic { fail UnknownWord { word: "a storage buffer that moves" } } else { .Written { size: slot.size } }
+        "storage" => .Written { size: slot.size, moves: slot.dynamic }
         "read-only-storage" => .Storage { size: slot.size, moves: slot.dynamic }
         "texture" => .Texture { sample: sample_type(slot.detail)?, dimension: view_dimension(slot.dimension)?, multisampled: false }
         "sampler" => .Sampler(sampler_type(slot.detail)?)

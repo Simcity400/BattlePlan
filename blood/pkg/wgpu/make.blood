@@ -79,12 +79,16 @@ pub struct ViewAsk {
     pub base_layer: u32 = 0
     pub layers: u32 = 1
     pub aspect: TextureAspect = .All
+    /// What the view is for, where that is less than what its texture is for. A view in an sRGB format has to leave out
+    /// storage, for which no card takes it. 0 for all the texture is for.
+    pub usage: u64 = 0
 }
 
 pub fn Card.new_view(card: Card, texture: Texture, ask: ViewAsk) -> TextureView needs { Gpu } fails { CardFault } {
+    known(ask.usage & ~TextureUsage.KNOWN == 0, "The usage of a view")?
     let view = Calls.create_view(texture, CTextureViewDescriptor {
         next: 0, label: CText.none(), format: ask.format, dimension: ask.dimension
-        base_mip: ask.base_mip, mips: ask.mips, base_layer: ask.base_layer, layers: ask.layers, aspect: ask.aspect, usage: 0
+        base_mip: ask.base_mip, mips: ask.mips, base_layer: ask.base_layer, layers: ask.layers, aspect: ask.aspect, usage: ask.usage
     })
     errdefer view.release()
     card.check()?
@@ -150,9 +154,8 @@ pub enum Reads {
     /// `moves` takes an offset with each `set_group`.
     Uniform { size: u64, moves: bool }
     Storage { size: u64, moves: bool }
-    /// A buffer the shader also writes. It never moves: wgpu 29 forgets what was written at an offset, and the next
-    /// submission clears it (wgpu 30 does not). A group for each place does the same.
-    Written { size: u64 }
+    /// A buffer the shader also writes.
+    Written { size: u64, moves: bool }
     Texture { sample: TextureSampleType, dimension: TextureViewDimension, multisampled: bool }
     StorageTexture { access: StorageTextureAccess, format: TextureFormat, dimension: TextureViewDimension }
     Sampler(SamplerBindingType)
@@ -168,7 +171,7 @@ pub struct Slot {
 
 priv fn Slot.is_known(slot: Slot) -> bool {
     slot.visibility & ~ShaderStage.KNOWN == 0 && match slot.reads {
-        .Uniform { size, .. } | .Storage { size, .. } | .Written { size } => size != WHOLE_SIZE
+        .Uniform { size, .. } | .Storage { size, .. } | .Written { size, .. } => size != WHOLE_SIZE
         .Texture { sample, dimension, .. } => sample != .BindingNotUsed && sample != .Undefined && dimension != .Undefined
         .StorageTexture { access, format, dimension } => access != .BindingNotUsed && access != .Undefined && format != .Undefined && dimension != .Undefined
         .Sampler(kind) => kind != .BindingNotUsed && kind != .Undefined
@@ -186,7 +189,7 @@ priv fn Slot.raw(slot: Slot) -> CLayoutEntry {
     match slot.reads {
         .Uniform { size, moves } => entry.buffer = CBufferLayout { next: 0, kind: .Uniform, dynamic: bit(moves), min_size: size }
         .Storage { size, moves } => entry.buffer = CBufferLayout { next: 0, kind: .ReadOnlyStorage, dynamic: bit(moves), min_size: size }
-        .Written { size } => entry.buffer = CBufferLayout { next: 0, kind: .Storage, dynamic: 0, min_size: size }
+        .Written { size, moves } => entry.buffer = CBufferLayout { next: 0, kind: .Storage, dynamic: bit(moves), min_size: size }
         .Texture { sample, dimension, multisampled } => entry.texture = CTextureLayout { next: 0, sample, dimension, multisampled: bit(multisampled) }
         .StorageTexture { access, format, dimension } => entry.storage_texture = CStorageTextureLayout { next: 0, access, format, dimension }
         .Sampler(kind) => entry.sampler = CSamplerLayout { next: 0, kind }

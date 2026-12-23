@@ -92,6 +92,7 @@ pub struct ViewPlan {
     base_layer: u32
     layers: u32
     aspect: str
+    usage: Vec<str> = []
 }
 
 @derive(std.Json, Eq)

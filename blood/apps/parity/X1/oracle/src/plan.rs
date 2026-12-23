@@ -91,6 +91,8 @@ pub struct View {
     pub base_layer: u32,
     pub layers: u32,
     pub aspect: wgpu::TextureAspect,
+    /// Empty for all that the texture is for.
+    pub usage: Vec<String>,
 }
 
 #[derive(Deserialize)]

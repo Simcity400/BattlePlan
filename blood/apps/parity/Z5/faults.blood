@@ -64,7 +64,7 @@ priv fn mistakes(mut tally: Tally, mut card: wgpu.Card) needs { wgpu.Gpu, std.sy
     let buffer = card.new_buffer(wgpu.BufferAsk { size: 64, usage: wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.STORAGE })?
     defer buffer.release()
     tally.refused("bytes past the end of a buffer", try card.write(buffer, 60, [0, 1, 2, 3, 4, 5, 6, 7]), "wgpuQueueWriteBuffer", false)?
-    let layout = card.new_group_layout([wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.COMPUTE, reads: .Written { size: 4 } }])?
+    let layout = card.new_group_layout([wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.COMPUTE, reads: .Written { size: 4, moves: false } }])?
     defer layout.release()
     tally.refused("a group without its buffer", try card.new_group(layout, []), "wgpuDeviceCreateBindGroup", false)?
     let shapes = card.new_layout([layout])?

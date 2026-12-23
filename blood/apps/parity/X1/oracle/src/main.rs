@@ -109,6 +109,19 @@ fn slot(slot: &plan::Slot) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
+fn texture_usage(words: &[String]) -> wgpu::TextureUsages {
+    words.iter().fold(wgpu::TextureUsages::empty(), |all, word| {
+        all | match word.as_str() {
+            "copy-src" => wgpu::TextureUsages::COPY_SRC,
+            "copy-dst" => wgpu::TextureUsages::COPY_DST,
+            "texture" => wgpu::TextureUsages::TEXTURE_BINDING,
+            "storage" => wgpu::TextureUsages::STORAGE_BINDING,
+            "render" => wgpu::TextureUsages::RENDER_ATTACHMENT,
+            _ => panic!("no texture usage {word}"),
+        }
+    })
+}
+
 fn texture(card: &Card, plan: &plan::Texture) -> wgpu::Texture {
     let made = card.device.create_texture(&wgpu::TextureDescriptor {
         label: None,
@@ -117,16 +130,7 @@ fn texture(card: &Card, plan: &plan::Texture) -> wgpu::Texture {
         sample_count: plan.samples,
         dimension: plan.dimension,
         format: plan.format,
-        usage: plan.usage.iter().fold(wgpu::TextureUsages::empty(), |all, word| {
-            all | match word.as_str() {
-                "copy-src" => wgpu::TextureUsages::COPY_SRC,
-                "copy-dst" => wgpu::TextureUsages::COPY_DST,
-                "texture" => wgpu::TextureUsages::TEXTURE_BINDING,
-                "storage" => wgpu::TextureUsages::STORAGE_BINDING,
-                "render" => wgpu::TextureUsages::RENDER_ATTACHMENT,
-                _ => panic!("no texture usage {word}"),
-            }
-        }),
+        usage: texture_usage(&plan.usage),
         view_formats: &plan.view_formats,
     });
     for part in &plan.fill {
@@ -233,7 +237,7 @@ fn make(card: &Card, case: &Case, shaders: &[String]) -> Made {
                 label: None,
                 format: Some(view.format),
                 dimension: Some(view.dimension),
-                usage: None,
+                usage: (!view.usage.is_empty()).then(|| texture_usage(&view.usage)),
                 aspect: view.aspect,
                 base_mip_level: view.base_mip,
                 mip_level_count: Some(view.mips),

@@ -67,8 +67,8 @@ class Job:
         return self.add("textures", {"size": size, "mips": mips, "samples": samples, "dimension": dimension, "format": format, "usage": usage.split(),
                                      "view_formats": list(view_formats), "fill": list(fill)})
 
-    def view(self, texture, format=None, dimension="2d", base_mip=0, mips=1, base_layer=0, layers=1, aspect="all"):
-        return self.add("views", {"texture": texture, "format": format or self.plan["textures"][texture]["format"], "dimension": dimension, "base_mip": base_mip,
+    def view(self, texture, format=None, dimension="2d", base_mip=0, mips=1, base_layer=0, layers=1, aspect="all", usage=""):
+        return self.add("views", {"texture": texture, "usage": usage.split(), "format": format or self.plan["textures"][texture]["format"], "dimension": dimension, "base_mip": base_mip,
                                   "mips": mips, "base_layer": base_layer, "layers": layers, "aspect": aspect})
 
     def sampler(self, address=("clamp-to-edge",) * 3, mag="nearest", min="nearest", mip="nearest", lod_min=0.0, lod_max=32.0, compare=None, anisotropy=1, border=None):
@@ -499,6 +499,10 @@ def views():
     job = Job("view-other-format")
     held = job.texture([4, 4, 12], usage="copy-dst texture", mips=2, fill=fill, view_formats=["rgba8unorm-srgb"])
     load_all(job, job.view(held, "rgba8unorm-srgb", base_layer=2), [4, 4, 1], "f32")
+    for name, usage in (("written-picture", "texture"), ("written-picture-for-all", ""), ("more-than-its-picture", "texture render")):
+        job = Job(f"view-of-{name}")
+        held = job.texture([4, 4, 12], usage="copy-dst texture storage", mips=2, fill=fill, view_formats=["rgba8unorm-srgb"])
+        load_all(job, job.view(held, "rgba8unorm-srgb", usage=usage), [4, 4, 1], "f32")
     job = Job("view-unasked-format")
     held = job.texture([4, 4, 12], usage="copy-dst texture", mips=2, fill=fill)
     load_all(job, job.view(held, "rgba8unorm-srgb"), [4, 4, 1], "f32")
@@ -629,6 +633,15 @@ def bindings():
     job("group-without-its-place", slots=1)
     job("dispatch-too-far", dispatch=(65536, 1, 1))
     job("dispatch-each-way", dispatch=(2, 3, 1))
+    # What was written at an offset has to be there for the next submission, which reads it.
+    one = Job("written-at-an-offset")
+    out = one.answer(1024)
+    layout, group = one.group([({"kind": "written", "size": 16, "moves": True}, {"kind": "buffer", "at": out, "size": 64})], "compute")
+    text = "@group(0) @binding(0) var<storage, read_write> out: array<u32>;\n@compute @workgroup_size(8) fn work(@builtin(global_invocation_id) at: vec3<u32>) { out[at.x] += at.x * 7u + 1u; }\n"
+    commands = [at("pipeline", one.compute(one.module(text), [layout]))]
+    for offset in (256, 768, 256):
+        commands += [at("group", group, offsets=[offset]), do("dispatch", 1, 1, 1)]
+    one.step("compute", commands=commands)
     one = Job("seen-by-another-stage")
     held, picture = one.buffer("uniform", noise(16, 1)), one.texture([1, 1, 1])
     layout, group = one.group([({"kind": "uniform", "size": 16, "stages": "vertex"}, {"kind": "buffer", "at": held})])
