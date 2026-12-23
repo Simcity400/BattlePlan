@@ -195,7 +195,7 @@ priv fn walk_tasks(fleet: u64, fleet_id: u64, tasks: engine.memory.List, mut cen
         let count = std.num.min((tasks.count - first).to_u64(), engine.memory.PAGE).to_u32()
         let page: Vec<u64> = []
         // A page that cannot be read as a whole is read pointer by pointer. Such a pointer has a reason of its own.
-        let is_whole = (try engine.memory.List { data: tasks.data.wrapping_add(first.to_u64() * 8), count }.pages("") { _, some => page.extend_from_slice(some) }).is_ok()
+        let is_whole = (try engine.memory.List { data: tasks.data.wrapping_add(first.to_u64() * 8), count }.pages("") { _, some => for pointer in some { page.push(pointer) } }).is_ok()
         if !is_whole { page = [registered(.Some(tasks), first + i) ?? 0 for i in 0..count] }
         let rows = engine.memory.gather(move page, CENSUS_TASK)
         for row in 0..rows.len() {
@@ -287,7 +287,7 @@ priv fn flush_ships(mut census: Census, mut ships: Vec<ShipRow>, visit: (u64, mu
                         kept.roster_ordinal = ordinal
                         if wants_names {
                             // A crew that the game changed meanwhile is read once more, ship by ship.
-                            let crew = if is_quiet || before.is_none() { if is_quiet { rows.get(row, behind_strength(SHIP_CREW)) } else { .None } } else { .None }
+                            let crew = if is_quiet { rows.get(row, behind_strength(SHIP_CREW)) } else { Option<u64>.None }
                             if crew.is_none() && before.is_some() { crew = quiet_crew(ship, quiet) }
                             if crew is .Some(men) {
                                 kept.acquired_manpower = .Some(men.to_u32().to_i32())

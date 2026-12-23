@@ -27,7 +27,7 @@ pub struct NavalPowerCache {
     /// `.None` for a kind whose weight cannot be read.
     priv weights: Map<u64, Option<i64>>
 }
-pub fn NavalPowerCache.new() -> NavalPowerCache { NavalPowerCache { certificate: .None, categories: engine.equipment.CategoryCache.default(), weights: Map.new() } }
+pub fn NavalPowerCache.new() -> NavalPowerCache { NavalPowerCache { certificate: .None, categories: engine.equipment.CategoryCache {}, weights: Map.new() } }
 
 /// Takes over the state of the definitions that holds from now on, and answers whether it is another one.
 pub fn NavalPowerCache.prepare(mut cache: NavalPowerCache, certificate: Option<(u64, u64, u64)>) -> bool {

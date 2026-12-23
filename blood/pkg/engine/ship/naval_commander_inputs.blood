@@ -285,7 +285,7 @@ pub fn NavalCommanderInputs.capture_modifier_gate() -> (u32, u8) needs { engine.
 }
 
 /// The admiral that a reference names, and nothing for the reference 0.
-pub fn NavalCommanderInputs.capture(handle: u64, mut timed_traits: Vec<engine.army.TimedTrait>) -> NavalCommanderInputsRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+pub fn NavalCommanderInputs.capture(handle: u64, mut timed_traits: Vec<engine.army.TimedTrait>) -> NavalCommanderInputsRow needs { engine.memory.Game, engine.equipment.PreImages } fails { engine.memory.Refused } {
     let row = NavalCommanderInputsRow {}
     if handle == 0 { return row }
     let .Some(pointer) = engine.equipment.ReferenceRegistry.resolve(handle)? else { fail engine.memory.Refused { why: "naval commander reference unresolved" } }
@@ -355,7 +355,7 @@ priv fn kept_portraits(image: engine.equipment.HolderImage) -> Portraits fails {
 }
 
 /// How the game shows a leader of any kind: as a character with portraits, or with the texts he brought himself.
-pub fn NavalCommanderInputs.capture_presentation(pointer: u64) -> NavalCommanderInputsPresentation needs { engine.memory.Game } fails { engine.memory.Refused } {
+pub fn NavalCommanderInputs.capture_presentation(pointer: u64) -> NavalCommanderInputsPresentation needs { engine.memory.Game, engine.equipment.PreImages } fails { engine.memory.Refused } {
     let _ = leader_handle(pointer)?
     let row = NavalCommanderInputsPresentation {}
     row.character = led(the<engine.army.UnitLeader>(pointer), engine.army.UnitLeader.CHARACTER_TYPE)?
@@ -369,7 +369,7 @@ pub fn NavalCommanderInputs.capture_presentation(pointer: u64) -> NavalCommander
     row
 }
 
-priv fn read_character(pointer: u64, mut row: NavalCommanderInputsPresentation) needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn read_character(pointer: u64, mut row: NavalCommanderInputsPresentation) needs { engine.memory.Game, engine.equipment.PreImages } fails { engine.memory.Refused } {
     check_led(pointer, engine.equipment.Character.VTABLE_RVA)?
     let character = the<engine.equipment.Character>(pointer)
     if row.character.to_u32() != game.values.native.character.REFERENCE_TYPE { fail engine.memory.Refused { why: "commander portrait character identity mismatch" } }
