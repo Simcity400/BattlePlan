@@ -1297,7 +1297,7 @@ impl CardShown {
         if kit.reduced || left.length() <= kit.c.control_stroke {
             return target;
         }
-        ctx.request_repaint();
+        crate::menu::mark_moving(ctx);
         let step = ctx.input(|input| input.stable_dt) / kit.tokens.motion.scroll.seconds().max(f32::EPSILON);
         self.at + left * (1.0 - (-step).exp())
     }
