@@ -12,6 +12,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             std.sys.Fs.make_dir_all(args[1])?
             answer_file("${args[0]}/style.txt", "${args[1]}/style.txt") { cases, mut out => style_answers(cases, mut out) }?
             answer_file("${args[0]}/marks.in", "${args[1]}/marks.txt") { script, mut out => marks_answers(script, mut out) }?
+            answer_file("${args[0]}/keys.txt", "${args[1]}/keys.txt") { cases, mut out => key_answers(cases, mut out) }?
+            answer_file("${args[0]}/motion.txt", "${args[1]}/motion.txt") { cases, mut out => motion_answers(cases, mut out) }?
             0
         } catch {
             std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("cannot read or write $path"); 1 }
