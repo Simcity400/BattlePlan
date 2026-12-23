@@ -39,8 +39,8 @@ fn one_line(text: &str) -> String {
 pub(crate) fn told(why: &str) -> String {
     let why = one_line(why);
     let said = SAID.lock().unwrap_or_else(PoisonError::into_inner);
-    if said.is_empty() || !(why.starts_with("wgpu error") || why.starts_with("Validation Error")) {
+    if said.is_empty() {
         return why;
     }
-    format!("{why} The graphics driver said: {}", said.iter().cloned().collect::<Vec<_>>().join("; "))
+    format!("{why} Recent errors of wgpu: {}", said.iter().cloned().collect::<Vec<_>>().join("; "))
 }

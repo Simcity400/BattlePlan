@@ -70,6 +70,10 @@ impl SurfaceState {
         }
     }
 
+    pub fn is_refused(&self) -> bool {
+        self.refused.is_some()
+    }
+
     pub fn set_up(&mut self) {
         self.refused = None;
     }
