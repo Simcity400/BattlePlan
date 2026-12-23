@@ -971,6 +971,7 @@ impl Map {
             ParticipantState::Ready(sample) => sample,
         };
         let hour = sample.source_hour;
+        self.held().viewer.film_starts = sample.motion.reset_continuity;
         let picture = || Readiness::Waiting(vec![Waiting { placement, on: Wait::Picture { hour } }]);
         if let Some(failure) = self.failure() {
             self.held().painting = None;
