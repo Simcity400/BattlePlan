@@ -24,7 +24,7 @@ pub struct WorldThreatReader { priv row: ManagerRow, priv sources: engine.memory
 
 pub fn WorldThreatReader.new(game_state: u64) -> WorldThreatReader needs { engine.memory.Game } fails { engine.memory.Refused } {
     let pointer = target(engine.memory.Object<GameState> { address: game_state }.read(GameState.WORLD_THREAT), "world threat pointer unreadable or null")?
-    let expected = table(WorldThreat.VTABLE_RVA, "world threat module address overflow")?
+    let expected = site(WorldThreat.VTABLE_RVA, "world threat module address overflow")?
     let head: [u8; 0x40] = [0; 0x40]
     if !engine.memory.read_bytes(pointer, mut head) { fail engine.memory.Refused { why: "world threat header unreadable" } }
     if std.bytes.load_u64_le(head, 0) != expected { fail engine.memory.Refused { why: "world threat vtable mismatch" } }

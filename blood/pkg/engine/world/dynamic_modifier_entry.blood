@@ -27,7 +27,7 @@ pub struct DynamicModifierEntryHeader {
 pub fn DynamicModifierEntry.header(address: u64) -> DynamicModifierEntryHeader needs { engine.memory.Game } fails { engine.memory.Refused } {
     let bytes: [u8; 56] = [0; 56]
     if !engine.memory.read_bytes(address, mut bytes) { fail engine.memory.Refused { why: "dynamic modifier entry unreadable" } }
-    if std.bytes.load_u64_le(bytes, 0) != table(DynamicModifierEntry.VTABLE_RVA, NO_TABLE)? { fail engine.memory.Refused { why: "dynamic modifier entry vtable mismatch" } }
+    if std.bytes.load_u64_le(bytes, 0) != site(DynamicModifierEntry.VTABLE_RVA, NO_TABLE)? { fail engine.memory.Refused { why: "dynamic modifier entry vtable mismatch" } }
     let definition = std.bytes.load_u64_le(bytes, DynamicModifierEntry.DEFINITION.offset)
     let enabled = bytes[DynamicModifierEntry.ENABLED.offset]
     if enabled > 1 || definition == 0 { fail engine.memory.Refused { why: "dynamic modifier enabled byte or definition invalid" } }

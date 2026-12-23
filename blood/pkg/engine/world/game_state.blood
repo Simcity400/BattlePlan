@@ -96,7 +96,7 @@ pub fn AiControl.autonomous(mut control: AiControl, reader: engine.country.Count
         } }
     }
     let players = some(engine.memory.Object<GameState> { address: control.state }.list(GameState.PLAYER_RECORDS, engine.equipment.Human.STRIDE), "live players invalid")?
-    let expected = table(engine.equipment.Human.VTABLE_RVA, "live player identity mismatch")?
+    let expected = site(engine.equipment.Human.VTABLE_RVA, "live player identity mismatch")?
     for index in 0..players.count {
         let player = engine.memory.Object<engine.equipment.Human> { address: some(players.element(index, engine.equipment.Human.STRIDE), "live player overflow")? }
         if engine.memory.read<u64>(player.address) != .Some(expected) { fail engine.memory.Refused { why: "live player identity mismatch" } }
@@ -174,7 +174,7 @@ priv fn required(sites: [exe.Rva]) needs { exe.sites.Sites } fails { engine.memo
 
 pub fn GameState.state_transfer_done() -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
     required([GameState.STATE_TRANSFER_DONE_RVA])?
-    some(engine.memory.read<u32>(table(GameState.STATE_TRANSFER_DONE_RVA, "state transfer flag unlocated")?), "state transfer flag unreadable")? != 0
+    some(engine.memory.read<u32>(site(GameState.STATE_TRANSFER_DONE_RVA, "state transfer flag unlocated")?), "state transfer flag unreadable")? != 0
 }
 
 pub fn GameState.read_clock() -> Option<GameStateClock<Vec<u8>>> needs { engine.memory.Game } {
