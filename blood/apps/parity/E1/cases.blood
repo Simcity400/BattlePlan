@@ -224,8 +224,16 @@ priv const WINGS: engine.memory.MovedShape<engine.parts.AirWing> = engine.memory
     engine.parts.AirWing.POOL.part(), engine.parts.AirWing.ELIGIBILITY_COUNTER.span(8), engine.parts.AirWing.PLANE_COUNT.part(), engine.parts.AirWing.BASE_RANGE.part()
 ], [engine.parts.AirWing.BASE_FUEL.part(), engine.parts.AirWing.NAME.span(engine.memory.Text.STRIDE), engine.parts.AirWing.COUNTRY_OVERRIDE.span(8), engine.parts.AirWing.RAID_REFERENCE.part()])
 
+/// The same from bare offsets, in another order.
+priv const BARE_WINGS: engine.memory.MovedShape<engine.parts.AirWing> = engine.memory.MovedShape.behind([
+    engine.memory.Part { from: 0x998, length: 32 }, engine.memory.Part { from: 0x38, length: 8 }, engine.memory.Part { from: 0x5b8, length: 8 }
+    engine.memory.Part { from: 0x9c4, length: 8 }, engine.memory.Part { from: 0x60, length: 8 }, engine.memory.Part { from: 0xa2c, length: 8 }
+    engine.memory.Part { from: 0x500, length: 8 }, engine.memory.Part { from: 0x7c, length: 4 }
+], 0x580)
+
 fn wings(n: [u64], mut out: str) needs { engine.memory.Game } {
-    let rows = engine.memory.gather(n.to_vec(), WINGS.now())
+    let shape: view engine.memory.Shape<engine.parts.AirWing> = if n.len() % 2 == 0 { WINGS.now() } else { BARE_WINGS.now() }
+    let rows = engine.memory.gather(n.to_vec(), shape)
     for i in 0..rows.len() {
         if rows.is_whole(i) {
             let name = rows.bytes(i, engine.parts.AirWing.NAME.now().offset, engine.memory.Text.STRIDE)

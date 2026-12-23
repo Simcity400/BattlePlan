@@ -103,6 +103,12 @@ test "moved fields are read where the game at hand keeps them" {
     }
 }
 
+test "parts in any order move when they lie at the new number or behind it" {
+    let mixed: MovedShape<Wing> = MovedShape.behind([Part { from: 0x10, length: 8 }, Wing.POOL.part(), Part { from: 0x18, length: 16 }], 0x10)
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}) } { assert mixed.now().parts() == [Part { from: 0x10, length: 8 }, Part { from: 4, length: 4 }, Part { from: 0x18, length: 16 }] }
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: true }) } { assert mixed.now().parts() == [Part { from: 0x18, length: 8 }, Part { from: 4, length: 4 }, Part { from: 0x20, length: 16 }] }
+}
+
 test "both rows of a moved shape are equally long unless a part grew" {
     let grown: MovedShape<Wing> = MovedShape.both(Shape.new([Part { from: 0, length: 0x18 }]), Shape.new([Part { from: 0, length: 0x20 }]))
     provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}) } { assert WINGS.now().stride() == 28 && grown.now().stride() == 0x18 }

@@ -26,6 +26,8 @@ pub fn Shape.new<Of>(parts: [Part]) -> Shape<Of> {
     Shape { parts: move kept, stride, places: move places }
 }
 pub fn Shape.stride<Of>(shape: Shape<Of>) -> u64 { shape.stride }
+/// The parts in the order in which a row keeps them.
+pub fn Shape.parts<Of>(shape: Shape<Of>) -> [Part] from { shape } { shape.parts.view_of() }
 
 /// Where a row keeps a field, when one part holds all of it.
 priv fn Shape.place<Of>(shape: Shape<Of>, offset: u64, width: u64) -> Option<u64> {
@@ -48,6 +50,15 @@ pub fn MovedShape.new<Of>(kept: [Part], moved: [MovedPart]) -> MovedShape<Of> {
         postern.push(Part { from: part.original.from + 8, length: part.original.length })
     }
     MovedShape.both(Shape.new(original), Shape.new(postern))
+}
+/// The same from parts in any order, given by their offsets in the builds before: those at `inserted` or behind it moved.
+pub fn MovedShape.behind<Of>(parts: [Part], inserted: u64) -> MovedShape<Of> {
+    let postern: Vec<Part> = []
+    for part in parts {
+        assert part.from >= inserted || part.from + part.length <= inserted
+        postern.push(if part.from >= inserted { Part { from: part.from + 8, length: part.length } } else { part })
+    }
+    MovedShape.both(Shape.new(parts), Shape.new(postern))
 }
 /// For a class where a part grew as well, so that the two rows differ in more than places.
 pub fn MovedShape.both<Of>(move original: Shape<Of>, move postern: Shape<Of>) -> MovedShape<Of> { MovedShape { original: move original, postern: move postern } }
