@@ -1720,8 +1720,8 @@ pub fn read_cached(
         }
         let (built, witnesses) = layers.witnessed(|layers| read(layers, language));
         let packed = built?.packed()?;
-        if let Some(path) = path {
-            save_packed_localisation(path, key, &witnesses, &packed);
+        if let (Some(saved), Some(path)) = (&saved, path) {
+            save_packed_localisation(path, key, &witnesses.under_the_lock_of(saved), &packed);
         }
         return Ok(packed);
     }

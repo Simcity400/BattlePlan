@@ -67,9 +67,9 @@ impl SavedIn {
         self.in_use.clone()
     }
 
-    pub fn tidy_after_load(self) {
+    pub fn tidy_after_the_first_picture(self) {
         let outdated = self.outdated;
-        if !outdated.is_empty() && !crate::stop::requested() {
+        if !outdated.is_empty() {
             run_on_writer(move || outdated.iter().for_each(|state| remove_unused(state)));
         }
     }

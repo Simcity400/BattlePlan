@@ -1168,7 +1168,15 @@ pub struct ResolvedLayers {
     effective: Arc<EffectiveList>,
     uncovered_reads: std::sync::Arc<std::sync::Mutex<Option<BTreeSet<LayerPath>>>>,
     derived: std::sync::Arc<std::sync::Mutex<Derived>>,
-    cache_dir: std::sync::Arc<std::sync::Mutex<Option<(PathBuf, crate::saved::SavedIn)>>>,
+    cache_dir: std::sync::Arc<std::sync::Mutex<SavingPlace>>,
+}
+
+#[derive(Clone, Debug, Default)]
+enum SavingPlace {
+    #[default]
+    NotSet,
+    Off,
+    In(PathBuf, crate::saved::SavedIn),
 }
 
 #[derive(Default)]
@@ -3660,7 +3668,7 @@ impl ResolvedLayers {
     }
 
     fn save_nowhere(&mut self) {
-        self.cache_dir = Default::default();
+        self.cache_dir = Arc::new(Mutex::new(SavingPlace::Off));
         self.each_shown(Self::save_nowhere);
     }
 
@@ -3670,20 +3678,30 @@ impl ResolvedLayers {
         }
     }
 
-    fn save_in(&self, place: Option<(PathBuf, crate::saved::SavedIn)>) {
+    fn save_in(&self, place: SavingPlace) {
         for layers in [&self.presentation, &self.presentation_defines].into_iter().flatten() {
             layers.save_in(place.clone());
         }
         *self.cache_dir.lock().unwrap_or_else(|error| error.into_inner()) = place;
     }
 
+    fn saving_place(&self) -> SavingPlace {
+        self.cache_dir.lock().unwrap_or_else(|error| error.into_inner()).clone()
+    }
+
     pub fn saved(&self) -> Option<crate::saved::SavedIn> {
-        let place = self.cache_dir.lock().unwrap_or_else(|error| error.into_inner());
-        place.as_ref().filter(|_| self.context != [0; 32]).map(|(_, saved)| saved.clone())
+        match self.saving_place() {
+            SavingPlace::In(_, saved) if self.context != [0; 32] => Some(saved),
+            _ => None,
+        }
     }
 
     pub fn saved_in(&self, cache_dir: &Path) -> Option<crate::saved::SavedIn> {
-        if self.layers.iter().any(|layer| layer.facts.is_some()) { self.saved() } else { self.place_in(cache_dir) }
+        match self.saving_place() {
+            SavingPlace::Off => None,
+            SavingPlace::In(dir, saved) if dir == cache_dir => Some(saved),
+            _ => self.place_in(cache_dir),
+        }
     }
 
     fn place_in(&self, cache_dir: &Path) -> Option<crate::saved::SavedIn> {
@@ -4415,15 +4433,18 @@ impl ResolvedLayers {
     }
 
     pub fn set_cache_dir(&self, dir: &Path) {
-        self.save_in((!dir.as_os_str().is_empty()).then(|| Some((dir.to_owned(), self.place_in(dir)?))).flatten());
+        self.save_in(if dir.as_os_str().is_empty() {
+            SavingPlace::NotSet
+        } else {
+            self.place_in(dir).map_or(SavingPlace::Off, |saved| SavingPlace::In(dir.to_owned(), saved))
+        });
     }
 
     pub fn cache_dir(&self) -> Option<PathBuf> {
-        self.cache_dir
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .as_ref()
-            .map(|(dir, _)| dir.clone())
+        match self.saving_place() {
+            SavingPlace::In(dir, _) => Some(dir),
+            _ => None,
+        }
     }
 
     pub fn art_stack_key(&self) -> [u8; 32] {

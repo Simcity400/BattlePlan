@@ -864,7 +864,7 @@ fn tidied(content: &content_reader_layers::content::ResolvedContent) -> (PathBuf
         Ok(String::new())
     })
     .unwrap();
-    layers.saved().unwrap().tidy_after_load();
+    layers.saved().unwrap().tidy_after_the_first_picture();
     disk_cache::flush_async();
     (state_of(content), built)
 }

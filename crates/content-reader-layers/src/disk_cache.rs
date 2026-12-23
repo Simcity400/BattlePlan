@@ -140,6 +140,11 @@ pub struct Witnesses {
 }
 
 impl Witnesses {
+    pub fn under_the_lock_of(mut self, saved: &crate::saved::SavedIn) -> Self {
+        self.standing.in_use = saved.in_use();
+        self
+    }
+
     pub fn split_by_lower_path(self) -> std::collections::HashMap<Vec<u8>, Self> {
         let mut by_path: std::collections::HashMap<Vec<u8>, Vec<Witness>> =
             std::collections::HashMap::with_capacity(self.reads.len());
