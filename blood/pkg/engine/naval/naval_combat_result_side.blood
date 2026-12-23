@@ -30,6 +30,7 @@ priv fn check_side(side: u64) needs { engine.memory.Game } fails { engine.memory
 }
 
 /// The officers of a headquarters. Once its leader is gone the game leaves an old list behind, which counts for nothing.
+@derive(Copy)
 priv struct Staff { leader: u64 = 0, begin: u64 = 0, count: u64 = 0 }
 priv fn staff_of(leader: u64, begin: u64, end: u64) -> Staff needs { engine.memory.Game } fails { engine.memory.Refused } {
     let found = try engine.equipment.ReferenceRegistry.resolve(leader)

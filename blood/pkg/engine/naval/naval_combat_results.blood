@@ -211,7 +211,7 @@ priv const NOT_FILED: u32 = std.u32.MAX
 priv fn file_by_province(game_state: u64, mut rows: [NavalCombatResultsRow], places: Map<u64, u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let no_map = "naval result province map unreadable"
     let game = object<engine.world.GameState>(game_state)
-    for i in 0..rows.len() { rows[i].province_ordinal = NOT_FILED }
+    for row in mut rows { row.province_ordinal = NOT_FILED }
     let head: u64 = field(game, engine.world.GameState.NAVAL_RESULTS_MAP_LIST_HEAD, no_map)?
     let size = some(engine.memory.read<u64>(game_state.wrapping_add(engine.world.GameState.NAVAL_RESULTS_MAP_LIST_SIZE)), no_map)?
     let node = some(engine.memory.read<u64>(head), no_map)?

@@ -108,6 +108,7 @@ priv fn modifier_of(data: u64, count: u64, key: u32) -> Option<i64> needs { engi
 }
 
 /// The clocks of the provinces, while the game holds the weather still.
+@derive(Copy)
 pub struct HeldNight { priv clocks: engine.memory.List, priv hour: i32 }
 /// In a province's clock: how much of the night counts.
 priv const NIGHT_APPLIED: u64 = 0x268

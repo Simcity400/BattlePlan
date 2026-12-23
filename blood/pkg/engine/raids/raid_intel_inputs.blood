@@ -137,6 +137,7 @@ priv fn check_cryptology(rows: engine.memory.Gathered<engine.parts.Cryptology>, 
 priv const MODIFIERS_AT_ONCE: u32 = 1024
 
 /// The two modifiers of a country. `answers` stays `.None` when they have to be looked up in the game's own list.
+@derive(Copy)
 priv struct IntelModifiers { country: engine.memory.Country, answers: Option<[Option<i64>; 2]>, is_read: bool }
 
 priv fn IntelPass.effective<A: RaidIntelInputsCarry>(mut pass: IntelPass, mut modifiers: IntelModifiers, key: u64, mut carry: A) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {

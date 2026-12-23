@@ -47,7 +47,7 @@ pub fn RaidTargetStatuses.walk(game_state: u64, mut rows: Vec<RaidTargetStatuses
         let objects = engine.memory.gather(page.to_vec(), TARGET)
         let scopes = target_scopes(objects)?
         for i in 0..objects.len() {
-            let scope = scopes[i].clone()
+            let scope = scopes[i]
             if engine.world.RaidTarget.reads_leader(scope.building_type != 0, scope.province, scope.state) {
                 let .Some(captor) = engine.world.RaidTarget.leader_captor(scope.leader_reference) else {
                     left_out += 1
@@ -59,7 +59,7 @@ pub fn RaidTargetStatuses.walk(game_state: u64, mut rows: Vec<RaidTargetStatuses
             let detected_start = detected.len()
             engine.memory.push_bytes(bits.data, bits.count.to_u64(), mut detected, "raid target detection bytes unreadable")?
             rows.push(RaidTargetStatusesRow {
-                ordinal: first + i.to_u32(), valid: some(objects.read(i, RaidTargetStatuses.VALID), NO_TARGET)?, scope: move scope, detected_start, detected_len: bits.count.to_u64()
+                ordinal: first + i.to_u32(), valid: some(objects.read(i, RaidTargetStatuses.VALID), NO_TARGET)?, scope, detected_start, detected_len: bits.count.to_u64()
             })
         }
     }?

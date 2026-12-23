@@ -124,6 +124,7 @@ priv const TERRAIN_TREE: u64 = 0xb8
 priv const WEATHER_TREE: u64 = 0x58
 
 /// What all trees of a battle's sides start from.
+@derive(Copy)
 priv struct SidePlaces { sides: [u64; 2], weather: Option<u64>, terrain: u64 }
 
 priv fn side_places(game_state: u64, combat: engine.ship.NavalCombatDetailsRow) -> SidePlaces needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -228,7 +229,7 @@ pub fn NavalModifierTrees.capture_tree(root: u64, definitions: NavalModifierTree
     loop {
         if address == 0 || is_open(open, address) { return refused("naval modifier null node or ancestor cycle")? }
         open.push(OpenNode { address, children: push_node(address, definitions, mut to)?, next: 0 })
-        while open.len() > 0 && open[open.len() - 1].next == open[open.len() - 1].children.count { let _ = try open.pop() }
+        while open.len() > 0 && open[open.len() - 1].next == open[open.len() - 1].children.count { open.truncate(open.len() - 1) }
         if open.len() == 0 { return }
         let last = open.len() - 1
         let no_child = "naval modifier child pointer unreadable or null"
