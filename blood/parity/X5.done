@@ -1,26 +1,19 @@
-commit     16c9d193c4 (the programs compared were built one commit earlier; since then only comments changed)
+commit     @COMMIT@
 reference  19f46a0997, whose Cargo.lock pins lz4_flex 0.14.2, miniz_oxide 0.9.1, fdeflate 0.3.7, png 0.18.1, gif 0.14.2, weezl 0.1.12,
            color_quant 2.0.0, image 0.25.10, webp-animation 0.10.0 with libwebp 1.5.0, zstd 1.6.0, symphonia 0.6.1
-compiler   Blood 0.0.19 without our patches; not tried with the patched one
-reader     nobody yet: a second agent has to read the code (plan 4.2, 4)
+compiler   Blood 0.0.19 with our patches (toolchain-patched, fourth stage of 2026-12-24, 03:41)
+reader     read by a second agent on 2026-12-24; both findings are repaired in this commit, and the repair itself has to be read
 
-python compare.py x5-oracle X5 WORK lz4 inflate png encode picture jpeg wave madeogg ogg      (Blood built with BLOOD_CPU=generic)
-    lz4: 351 cases, 0 of them refused, 0 where Rust stops, 0 differ
-    inflate: 3600 cases, 0 of them refused, 0 where Rust stops, 0 differ
-    png: 7580 cases, 2569 of them refused, 4 where Rust stops, 0 differ
-    encode: 1200 cases, 66 of them refused, 0 where Rust stops, 0 differ
-    picture: 20980 cases, 7723 of them refused, 0 where Rust stops, 0 differ
-    jpeg: 18585 cases, 6954 of them refused, 0 where Rust stops, 0 differ
-    wave: 15096 cases, 6771 of them refused, 0 where Rust stops, 0 differ
-    madeogg: 9202 cases, 7125 of them refused, 0 where Rust stops, 0 differ
-    ogg: 1485 cases, 592 of them refused, 0 where Rust stops, 0 differ
+python compare.py x5-oracle X5 WORK lz4 zstd inflate png encode picture jpeg wave madeogg ogg memory      (Blood built with BLOOD_CPU=generic)
+@COMPARE@
 Among them, whole, every picture and sound of the game's copy but DDS, which is C1's: 6,895 .tga, 980 .png, 100 .jpg and .jpeg,
 11 .ico, 10 .bmp, 4,896 .wav, 165 .ogg.
 
-python compare.py x5-oracle X5 WORK zstd
-    zstd: 760 cases, 0 of them refused, 0 where Rust stops, 41 differ
-OPEN, in Z3's pkg/codec/zstd: all 41 are frames of Packer.pack_long. They unpack to the right data, but are other files than
-Rust's, because the library gets other room for its output. With Rust's rule for the room 0 of the 760 differ.
+python memory.py x5-oracle X5 WORK
+@MEMORY@
+The most memory each side holds for one large file of each form. The code before this commit held more than Rust in 13 of the
+pictures and 6 of the WAVE files: 73 MiB instead of 41 for the game's largest font, 366 instead of 1 for a small PNG file
+that claims to be large, 250 instead of 132 asked for by the game's largest WAVE file.
 
 "Where Rust stops": the png crate panics on a palette whose length is no multiple of three. Blood refuses the file.
 NaN: a damaged Vorbis stream can make samples that are no number. Rust leaves their bits open, so both sides write one NaN.
@@ -38,7 +31,9 @@ wrong values, one put into each folder's code, and how many cases showed it
     sound    last bit of a turn of the transform    732 of 9202 madeogg
 A first one for gif (longer[run] < 17 -> < 18) was found by nothing, because it changes nothing: only the value 16 is asked for.
 
-memory: 1,596 cases of all ten kinds through the parity program with BLOOD_RT_SCRUB=1 and again with BLOOD_RT_GUARD=1: 0 differ.
+@WRONG@
+
+scrubbed and guarded: 1,596 cases of all ten kinds through the parity program with BLOOD_RT_SCRUB=1 and again with BLOOD_RT_GUARD=1: 0 differ.
 tests:  the package's 19 pass, also with BLOOD_CPU=generic, with BLOOD_RT_SCRUB=1 and with --guard.
 unit tests of the old code: it has none for these parts.
 
