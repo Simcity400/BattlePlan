@@ -1,0 +1,271 @@
+/// Factions: rules, programs, shared research and pooled manpower.
+namespace record.tables.domains.wars
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 96, check: record.tables.domains.wars.check_faction_variable)
+pub struct FactionVariableRow {
+    @record.rows.Row(key_shift: 32) pub faction: u64
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub name: Vec<u8>
+    pub value_raw: i64
+    pub seed: Option<u32>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct FactionRuleRow {
+    @record.rows.Row(key_shift: 32) pub faction: u64
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub token: u32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct FactionProgramRow {
+    @record.rows.Row(key_shift: 32) pub faction: u64
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub reference: u64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct FactionManpowerRow {
+    @record.rows.Row(key_shift: 32) pub faction: u64
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub country: u32
+    pub value: i32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct FactionUnlockRow {
+    @record.rows.Row(key_shift: 0) pub faction: u64
+    pub research: u8
+    pub manpower: u8
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 96, check: record.tables.domains.wars.check_faction_account)
+pub struct FactionAccountRow {
+    @record.rows.Row(key_shift: 64) pub account: u32
+    @record.rows.Row(key_shift: 32) pub kind: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub country: u32
+    pub statistic_raw: i64
+    pub initiative_raw: i64
+    pub contribution_raw: i64
+    pub contribution_gain_a_raw: i64
+    pub contribution_gain_b_raw: i64
+    pub previous_war_score_raw: i64
+    pub upgrade_groups: Vec<u32>
+    pub upgrade_tokens: Vec<u32>
+    pub completed_goals: Vec<u64>
+    pub influence_share_raw: i64
+    pub projection_share_raw: i64
+    pub projection_rank: i32
+    pub initiative_product_raw: i64
+    pub initiative_steps: u32
+    pub influence_numerator_raw: i64
+    pub influence_denominator_raw: i64
+    pub influence_refresh: u32
+    pub projection_numerator_raw: i64
+    pub projection_denominator_raw: i64
+    pub projection_refresh: u32
+    pub projection_derived: u8
+    pub influence_faction: u64
+    pub rank_derived: u8
+    pub rank_faction: u64
+    pub rank_input_raw: i64
+    pub rank_input_order: u32
+    pub rank_members: u32
+    pub influence_supplied: u8
+    pub influence_total_raw: i64
+    pub contribution_subject_gain: Option<i64>
+    pub population_growth: Option<i64>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct FactionResearchRow {
+    @record.rows.Row(key_shift: 32) pub faction: u64
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub scientist_base_raw: i64
+    pub countries: Vec<u32>
+    pub bonus_raw: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct FactionMinimumUpgradeRow {
+    @record.rows.Row(key_shift: 32) pub faction: u64
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub group: u32
+    pub token: u32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct FactionDoctrineRow {
+    @record.rows.Row(key_shift: 32) pub faction: u64
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub token: u32
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct FactionProjectionRow {
+    @record.rows.Row(key_shift: 0) pub faction: u64
+    pub projection_raw: i64
+    pub influence_raw: i64
+    pub effects_raw: i64
+    pub influence_phase: u64
+    pub influence_members: u32
+    pub influence_awards_raw: i64
+    pub rank_phase: u64
+    pub rank_members: u32
+    pub projection_phase: u64
+    pub influence_share_phase: u64
+    pub influence_accounts: Vec<u32>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct FactionResourceRow {
+    @record.rows.Row(key_shift: 32) pub faction: u64
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub token: u32
+    pub raw: i64
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 128)
+pub struct FactionAdvisorModifierRow {
+    @record.rows.Row(key_shift: 64) pub faction: u64
+    @record.rows.Row(key_shift: 32) pub slot: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub kind: u32
+    pub country: u32
+    pub character: Option<u64>
+    pub date: i32
+    pub name: Vec<u8>
+    pub modifier: u32
+    pub raw: i64
+    pub date_present: u8
+}
+
+priv fn check_faction_variable(row: FactionVariableRow) fails { record.Invalid } {
+    if (row.ordinal == 0) != row.seed.is_some() || (row.ordinal == 0 && (!row.name.is_empty() || row.value_raw != 0)) {
+        fail record.Invalid { why: "invalid faction variable seed occurrence" }
+    }
+}
+
+priv fn check_faction_account(row: FactionAccountRow) fails { record.Invalid } {
+    if row.upgrade_groups.len() != row.upgrade_tokens.len() { fail record.Invalid { why: "faction account upgrade arrays differ" } }
+    for goal in row.completed_goals {
+        if goal > 0xffff_ffff && goal != std.u64.MAX { fail record.Invalid { why: "faction account goal token invalid" } }
+    }
+}
+
+/// The initiative after the steps since it was read. It starts over at zero when it passes the largest number, as in the game.
+pub fn FactionAccountRow.initiative(row: FactionAccountRow) -> i64 {
+    if row.initiative_steps == 0 { return row.initiative_raw }
+    let increment = row.initiative_product_raw / 100_000
+    let first = std.num.max(row.initiative_raw.wrapping_add(increment), 0)
+    let remaining = (row.initiative_steps - 1).to_u64()
+    if increment <= 0 {
+        let each = game.number.Wide.from_i64(increment).wrapping_mul(game.number.Wide.from_u64(remaining))
+        let sum = game.number.Wide.from_i64(first).wrapping_add(each)
+        return if sum.is_negative() { 0 } else { sum.to_i64_wrapping() }
+    }
+    let before_reset = (std.i64.MAX - first).to_u64() / increment.to_u64()
+    if remaining <= before_reset { return first + (remaining * increment.to_u64()).to_i64() }
+    let cycle = std.i64.MAX.to_u64() / increment.to_u64() + 1
+    ((remaining - before_reset - 1) % cycle * increment.to_u64()).to_i64()
+}
+
+/// A share between -1 and 1, in hundred thousandths. An amount at the edge of its range counts as the game counts it.
+pub fn FactionAccountRow.normalized(numerator: i64, denominator: i64) -> i64 {
+    let value: i64 = if denominator == 0 {
+        0
+    } else if numerator.wrapping_add(std.i64.MAX - 1).to_u64() < std.u64.MAX - 2 {
+        numerator.wrapping_mul(100_000).wrapping_div(denominator)
+    } else {
+        0xffff_ffff
+    }
+    std.num.clamp(value, -100_000, 100_000)
+}
+
+pub fn FactionAccountRow.influence_share(row: FactionAccountRow) -> i64 {
+    if row.influence_refresh == 0 { row.influence_share_raw } else { FactionAccountRow.normalized(row.influence_numerator_raw, row.influence_denominator_raw) }
+}
+
+pub fn FactionAccountRow.projection_share(row: FactionAccountRow) -> i64 {
+    if row.projection_refresh == 0 { row.projection_share_raw } else { FactionAccountRow.normalized(row.projection_numerator_raw, row.projection_denominator_raw) }
+}
+
+/// The terms of an account's power projection. `rows` is the whole table: some terms are worked out from its other rows.
+pub fn FactionAccountRow.projection(row: FactionAccountRow, rows: [FactionAccountRow]) -> Vec<i64> fails { record.Invalid } {
+    let terms = FactionAccountRow.statistics(rows, row.account, 2)
+    if row.projection_derived == 0 { return terms }
+    let source = FactionAccountRow.statistics(rows, row.account, 3)
+    let weights = FactionAccountRow.statistics(rows, 0, 4)
+    if source.len() != 7 || weights.len() != 7 || terms.len() < 4 { fail record.Invalid { why: "faction projection supplying operands incomplete" } }
+    let derived: [i64; 4] = [
+        std.num.max(source[0] / 100_000, 0).wrapping_add(source[1]),
+        source[2] / 100_000,
+        weighed(source[3], weights[3]).wrapping_add(weighed(source[4], weights[4])),
+        weighed(source[5], weights[5]).wrapping_add(weighed(source[6], weights[6])),
+    ]
+    for term in 0u64..4 {
+        if (row.projection_derived >> term) & 1 != 0 { terms[term] = derived[term] }
+    }
+    terms
+}
+
+priv fn weighed(value: i64, weight: i64) -> i64 { value.wrapping_mul(weight).wrapping_mul(100_000) / 100_000 }
+
+/// The place of an account among the members of its faction, from 1.
+pub fn FactionAccountRow.rank(row: FactionAccountRow, rows: [FactionAccountRow]) -> i32 fails { record.Invalid } {
+    if row.rank_derived == 0 { return row.projection_rank }
+    let count: u32 = 0
+    let rank: i32 = 1
+    for peer in rows {
+        if peer.kind != 0 || peer.rank_faction != row.rank_faction || peer.rank_derived == 0 { continue }
+        count = count.checked_add(1) catch { std.Overflow {} => fail record.Invalid { why: "faction rank cohort overflow" } }
+        if peer.rank_input_raw > row.rank_input_raw || (peer.rank_input_raw == row.rank_input_raw && peer.rank_input_order < row.rank_input_order) {
+            rank = rank.wrapping_add(1)
+        }
+    }
+    if count != row.rank_members { fail record.Invalid { why: "faction rank supplying cohort incomplete" } }
+    rank
+}
+
+/// The statistics of one kind that an account has, in order. `rows` is the whole table, in key order.
+pub fn FactionAccountRow.statistics(rows: [FactionAccountRow], account: u32, kind: u32) -> Vec<i64> {
+    let found: Vec<i64> = []
+    for i in first_statistic(rows, account, kind)..rows.len() {
+        if rows[i].account != account || rows[i].kind != kind { break }
+        found.push(rows[i].statistic_raw)
+    }
+    found
+}
+
+/// Where the rows of an account and kind begin.
+priv fn first_statistic(rows: [FactionAccountRow], account: u32, kind: u32) -> u64 {
+    rows.partition_point { row => row.account < account || (row.account == account && row.kind < kind) }
+}
+
+/// The influence of all members together, from the accounts it was worked out from.
+pub fn FactionProjectionRow.influence_total(row: FactionProjectionRow, accounts: [FactionAccountRow]) -> i64 fails { record.Invalid } {
+    if row.influence_phase == 0 { return row.influence_raw }
+    if row.influence_accounts.len() != row.influence_members.to_u64() { fail record.Invalid { why: "faction influence supplying cohort incomplete" } }
+    let total: i64 = 0
+    for account in row.influence_accounts {
+        let at = first_statistic(accounts, account, 0)
+        if at == accounts.len() || accounts[at].account != account || accounts[at].kind != 0 || accounts[at].influence_faction != row.faction || accounts[at].influence_supplied == 0 {
+            fail record.Invalid { why: "faction influence supplying account missing" }
+        }
+        total = total.wrapping_add(accounts[at].influence_total_raw)
+    }
+    total.wrapping_add(row.influence_awards_raw)
+}

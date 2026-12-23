@@ -1,0 +1,93 @@
+/// Doctrines: folders, tracks and mastery.
+namespace record.tables.domains.wars
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct DoctrineCountryRow {
+    @record.rows.Row(key_shift: 0) pub slot: u32
+    pub country: u32
+    pub expiry_events: u64
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct DoctrineFolderRow {
+    @record.rows.Row(key_shift: 32) pub slot: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub folder: u32
+    pub grand_doctrine: Option<u32>
+    pub completed_subdoctrines: Vec<u32>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct DoctrineTrackRow {
+    @record.rows.Row(key_shift: 64) pub slot: u32
+    @record.rows.Row(key_shift: 32) pub folder: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub sub_doctrine: Option<u32>
+    pub rewards: i32
+    pub mastery: i64
+    pub mastery_bank: i64
+    pub daily_mastery: i64
+    pub effective_daily_mastery: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 128)
+pub struct DoctrineLeaderMasteryRow {
+    @record.rows.Row(key_shift: 96) pub slot: u32
+    @record.rows.Row(key_shift: 64) pub folder: u32
+    @record.rows.Row(key_shift: 32) pub track: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub leader: u64
+    pub mastery: i64
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct DoctrineCostReductionRow {
+    @record.rows.Row(key_shift: 32) pub slot: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub uses: i32
+    pub name: Vec<u8>
+    pub cost_factor: i64
+    pub folder: Option<u32>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct DoctrineTrackFilter {
+    pub track: Option<u32>
+    pub folder: Option<u32>
+    pub grand_doctrine: Option<u32>
+    pub sub_doctrine: Option<u32>
+    pub track_index: Option<i32>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct DoctrineMasteryGrantRow {
+    @record.rows.Row(key_shift: 32) pub slot: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    @record.rows.Row(nested: true) pub name: Option<Vec<u8>>
+    @record.rows.Row(nested: true) pub relevant_tracks: DoctrineTrackFilter
+    pub daily_mastery: i64
+    pub bonus: i64
+    pub days_at_anchor: i32
+    pub expiry_events_at_anchor: u64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct DoctrineEquipmentBonusRow {
+    @record.rows.Row(key_shift: 32) pub slot: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub id: u32
+    pub index: i32
+    pub equipment_bonus: i32
+}
+
+/// The days a grant has left, `expiry_events` expiries after the start of the recording.
+pub fn DoctrineMasteryGrantRow.days_at(row: DoctrineMasteryGrantRow, expiry_events: u64) -> i32 {
+    row.days_at_anchor.wrapping_sub(expiry_events.wrapping_sub(row.expiry_events_at_anchor).to_i32())
+}
