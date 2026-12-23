@@ -1,24 +1,41 @@
-commit     8a770ed7b7
+Unit X6: pkg/x86, pkg/lua
+commit     bb063f2174 on blood/X6, with t3/rewrite-repo-in-blood-1 at 7fb22e2a82 merged last. Behind it only cases were added to
+           pkg/lua/lua_tests.blood, and this file.
 reference  19f46a0997, whose Cargo.lock pins iced-x86 1.22.0, mlua 0.12.3 and lua-src 551.1.1 (Lua 5.1.5)
-compiler   the pin of blood/toolchain/pin.toml, still without our patches
-reader     nobody yet: a second agent has to read the code (plan 4.2, 4)
+compiler   the pin of blood/toolchain/pin.toml; and all of it once more with our patched one of 2026-12-24, 03:41 (SHA-256 6e0d934b...)
+reader     an independent review of 5470f9967f: "holds, nothing blocks". Its five points are closed. What came after it
+           (values.blood, the tests, compare.py) has had no second reader.
 
+COMPARED
 python blood/parity/X6/compare.py --game GAME --mod MOD --work DIR
     PASS  made: pkg/x86/names.blood is what the oracle writes
     PASS  made: pkg/x86/tables.blood is what the oracle writes
+    PASS  made: pkg/x86/x86_tests.blood expects the oracle's 18 digests
     PASS  facts: 0 differ of 2,800 lines
     PASS  cases: 0 differ of 24069608 places, 18131445 instructions
     PASS  noise: 0 differ of 100663296 places, 79734535 instructions
     PASS  game: 0 differ of 41477120 places, 39281248 instructions
     PASS  functions: 0 differ of 9620950 places, 9620000 instructions
-    PASS  lua: 0 differ of 41,221 lines
+    PASS  lua: 0 differ of 2,043,360 lines; 15 more differ as parity/X6.toml allows
     0 failed
+The program built by the patched compiler prints the same.
 
-python blood/parity/X6/compare.py --game GAME --work DIR --wrong
-    12 wrong values, 7 in pkg/x86 and 5 in pkg/lua, all found; the unchanged code agrees in facts, cases and lua. 0 failed
+WRONG VALUES
+python blood/parity/X6/compare.py --game GAME --mod MOD --work DIR --wrong
+    16 wrong values, 8 in pkg/x86 and 8 in pkg/lua, one at a time: the comparison found every one, and the unchanged code
+    agreed. The packages' own tests found 14 of them; the cases for the other two (2^63, the 101st fallback table) were
+    added afterwards and find them.
+    The run was cut in two: --only facts --only lua ran by itself, with programs that were not optimised.
+
+TESTS
+python tools/blood.py test pkg/x86 pkg/lua
+    ok listed=0 picked=12 executed=12 passed=12 failed=0 skipped=0 refused=0
+Also with BLOOD_CPU=generic, BLOOD_RT_SCRUB=1 and BLOOD_RT_GUARD=1. With the two cases above, pkg/lua alone: 9 passed.
+The old code has no unit tests for these two. check: ok. lint: 0 findings. python tools/ci.py check: success.
 
 catch_unwind: neither crate of the old code has one. mlua catches panics of its callbacks; ours calls no Blood from Lua.
-unit tests: the old code has none for these two.
-Linux: facts, cases, game and functions give the answers above. Lua differs from the Rust app on Windows only in the
-largest text that fits under the memory limit; it was not compared with the Rust app on Linux.
+Linux: facts and Lua give the answers above, but for the largest text that fits under the memory limit (Lua's buffer is
+BUFSIZ, which is another size there). The earlier state was compared there on cases, game and functions too. Of the tests,
+the 8 that pkg/lua had then pass unoptimised and the 4 of pkg/x86 with --release; without it GNU ld refuses those ("TLS
+definition mismatches non-TLS reference"), as it does for other units.
 speed: not timed.
