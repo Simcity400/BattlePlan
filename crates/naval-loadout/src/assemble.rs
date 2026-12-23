@@ -1032,7 +1032,7 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
     force.supports = aids.given;
     force.rivalries = Rivalries::new(rivalries);
     let leads: Arc<[Lead]> = leaders.iter().map(|leading| Lead { attack: 0, night_attack: 0, ..leading.general() }).collect();
-    for (index, nation) in held.nations.iter().enumerate().filter(|(_, nation)| !nation.convoys.is_empty()) {
+    for (index, nation) in held.nations.iter().enumerate().filter(|(_, nation)| nation.merchants().next().is_some()) {
         convoys(scenery, (index, nation), &leads, &mut force, &mut berths, &mut waters, problems)?;
     }
     let leaders = leaders.into_iter().map(|leading| leading.bonuses.sources).collect();
@@ -1070,8 +1070,8 @@ fn convoys(
     let mut factors = force.country;
     factors.add(&force.setting);
     let first = force.ships.len();
-    let mut arrivals = Vec::with_capacity(nation.convoys.len());
-    for group in &nation.convoys {
+    let mut arrivals = Vec::new();
+    for group in nation.merchants() {
         let from = force.ships.len();
         arrivals.push((i32::try_from(group.arrives).unwrap_or(i32::MAX), from..from + group.count as usize));
         force.ships.extend((from..from + group.count as usize).map(|at| Ship {

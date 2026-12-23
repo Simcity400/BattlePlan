@@ -615,6 +615,18 @@ fn without_the_recordings_mods_its_ships_still_fight_and_starting_navies_say_wha
 }
 
 #[test]
+fn convoys_taken_away_again_leave_nothing_to_hunt() {
+    let bench = Bench::new("sim-no-convoys");
+    let mut battle = navy::battle([navy::fleet(OWN, "ConvoyRaiding", TO_THE_END, &[(SUBMARINE, 2)]), navy::fleet(RIVAL, "ConvoyEscort", TO_THE_END, &[(DESTROYER, 1)])], HUNT);
+    let mut spotted = |name: &str, convoys: Value| {
+        battle["sides"][1]["nations"][0]["convoys"] = convoys;
+        bench.run(name, &battle)["meeting"]["spotting"][0].clone()
+    };
+    assert_ne!(spotted("some", json!([{ "count": 30 }])), json!([]), "raiders look for convoys");
+    assert_eq!(spotted("none", json!([{ "count": 0 }])), json!([]), "there is nothing to find without any");
+}
+
+#[test]
 fn a_weak_patrol_on_low_risk_declines_and_on_always_engage_fights() {
     let bench = Bench::new("sim-risk");
     let meeting = |risk: &str| {

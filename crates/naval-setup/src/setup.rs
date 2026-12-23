@@ -291,6 +291,10 @@ pub struct Convoys {
 }
 
 impl Nation {
+    pub fn merchants(&self) -> impl Iterator<Item = &Convoys> {
+        self.convoys.iter().filter(|group| group.count > 0)
+    }
+
     pub fn ship_names(&self, force: usize, group: usize) -> Vec<String> {
         let Some(held) = self.forces.get(force).and_then(|force| force.ships.get(group)) else { return Vec::new() };
         let design = self.designs.get(held.design).map_or("", |design| design.name.as_str());
@@ -322,7 +326,7 @@ pub struct Side {
 
 impl Side {
     pub fn convoys(&self) -> u32 {
-        self.nations.iter().flat_map(|nation| &nation.convoys).map(|group| group.count).sum()
+        self.nations.iter().flat_map(Nation::merchants).map(|group| group.count).sum()
     }
 
     pub fn commands<'a>(&'a self, force: &'a TaskForce) -> Option<&'a Commander> {
