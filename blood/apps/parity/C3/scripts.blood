@@ -560,9 +560,10 @@ fn entity_told(roster: content.map.mesh.descriptors.Roster, descriptors: content
             d.text(x.handle())
             d.text(x.entity)
         }
-        all.states.for_each { name, variants =>
-            d.text(name)
-            d.length(variants.len())
+        for at in 0..all.states.len() {
+            if at > 0 && all.states[at - 1].name == all.states[at].name { continue }
+            d.text(all.states[at].name)
+            d.length(all.states_named(all.states[at].name).len())
         }
     }
     let shown = descriptors.resolve_entity(own.name)

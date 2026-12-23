@@ -1,39 +1,172 @@
+/// Every sprite and font of the interface by name, and the textures behind them.
 namespace content.gui.native.resources
 
+/// The sprites of all files; of a name the last counts. An overlay finds in the one below what it lacks.
 pub struct Registry {
+    base: Option<Box<Registry>>
     pub files: Vec<(str, content.gui.native.sprites.Sprites)>
+    /// The file and the place there.
+    sprites: std.BTreeMap<Vec<u8>, (u64, u64)>
     pub fonts: content.gui.native.fonts.Fonts
     pub text_colors: std.BTreeMap<u8, [f32; 4]>
     pub cursor_offset: [i32; 2]
     pub selection_offset: [i32; 2]
 }
-
+/// What a drawing needs to know before it loads the sprite.
 @derive(Eq)
 pub struct SpriteSummary {
     pub leader_portrait: bool
+    /// Its picture can be drawn as it is, once somebody asks for it.
     pub lazy_plain_base: bool
     pub has_texture: bool
     pub lazy_effect: Option<Vec<u8>>
 }
-
 @derive(Eq)
 pub enum Lookup {
     Defined(content.gui.native.sprites.SpriteFacts)
+    /// The game draws this one for a name it doesn't know.
     Fallback(content.gui.native.sprites.SpriteFacts)
     Nothing
 }
-
-pub const FALLBACK_SPRITE: Vec<u8> = b"GFX_default_fallback_texture"
-
+pub const FALLBACK_SPRITE: str = "GFX_default_fallback_texture"
 pub const SHIELD_OVERLAY_EFFECT: str = "gfx/FX/buttonstate.shader"
 
-pub fn Registry.load(layers: content.layers.Layers) -> Registry needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Registry.with_sprites(base: Registry, file: str, sprites: Vec<content.gui.native.sprites.SpriteFacts>) -> Registry { sys.missing() }
-pub fn Registry.visible_sprites(registry: Registry) -> std.BTreeMap<Vec<u8>, content.gui.native.sprites.SpriteFacts> { sys.missing() }
-pub fn Registry.sprite_summary(registry: Registry, name: [u8]) -> Option<SpriteSummary> { sys.missing() }
-pub fn Registry.for_each_visible_sprite_summary(registry: Registry, visit: ([u8], SpriteSummary) -> ()) { sys.missing() }
-pub fn Registry.objects_and_refusals(registry: Registry) -> (Vec<view content.gui.native.sprites.ObjectFacts>, Vec<str>) from { registry } { sys.missing() }
-pub fn Registry.sprite_file(registry: Registry, name: [u8]) -> Option<view str> from { registry, name } { sys.missing() }
-pub fn Registry.sprite(registry: Registry, name: [u8]) -> Option<view content.gui.native.sprites.SpriteFacts> from { registry, name } { sys.missing() }
-pub fn Registry.create(registry: Registry, name: [u8]) -> Lookup { sys.missing() }
-pub fn Registry.refusals(registry: Registry) -> Vec<view content.gui.native.Refusal> from { registry } { sys.missing() }
+priv fn summary_of(facts: content.gui.native.sprites.SpriteFacts) -> SpriteSummary {
+    let .Plain(held) = facts.kind else { return SpriteSummary { leader_portrait: false, lazy_plain_base: false, has_texture: false, lazy_effect: .None } }
+    let plain = held.view()
+    let lazy = facts.refusals.is_empty() && plain.masking_texture.is_empty() && (plain.legacy_lazy_load || plain.animations.is_empty())
+    let text = try std.text.from_utf8_slice(plain.texture)
+    SpriteSummary {
+        leader_portrait: std.bytes.starts_with(plain.texture, "gfx/leaders/")
+        lazy_plain_base: lazy && !plain.transparence_check && plain.frames >= 0 && text is .Ok(_)
+        has_texture: !plain.texture.is_empty()
+        lazy_effect: if lazy { .Some(plain.effect()) } else { .None }
+    }
+}
+
+pub fn Registry.load(layers: content.layers.Layers) -> Registry needs { content.Reading } fails { content.Failure } { Registry.from_files(content.gui.native.sprites.read_layers(layers)?) }
+/// With the objects that lie beside the models.
+pub fn Registry.load_with_objects(layers: content.layers.Layers) -> Registry needs { content.Reading } fails { content.Failure } { Registry.from_files(content.gui.native.sprites.read_object_layers(layers)?) }
+pub fn Registry.from_files(move files: Vec<(str, content.gui.native.sprites.Sprites)>) -> Registry {
+    let out = Registry { base: .None, files: [], sprites: std.BTreeMap.new(), fonts: content.gui.native.fonts.Fonts.new([]), text_colors: std.BTreeMap.new(), cursor_offset: [0, 0], selection_offset: [0, 0] }
+    for file in 0..files.len() { out.add(file, files[file].1) }
+    out.files = files
+    out
+}
+priv fn Registry.add(mut registry: Registry, file: u64, read: content.gui.native.sprites.Sprites) {
+    for at in 0..read.sprites.len() { registry.sprites.insert(read.sprites[at].name.clone(), (file, at)) }
+    for event in read.fonts { registry.fonts.add(event) }
+    if read.text_colors is .Some(table) { registry.text_colors = table.clone() }
+    if read.cursor_offset is .Some(offset) { registry.cursor_offset = offset }
+    if read.selection_offset is .Some(offset) { registry.selection_offset = offset }
+}
+/// The registry with a few sprites laid over it.
+pub fn Registry.with_sprites(move base: Registry, move file: str, move sprites: Vec<content.gui.native.sprites.SpriteFacts>) -> Registry {
+    let own = content.gui.native.sprites.Sprites.default()
+    own.sprites = sprites
+    let out = Registry.from_files([(file, own)])
+    out.fonts = base.fonts.clone()
+    out.text_colors = base.text_colors.clone()
+    out.cursor_offset = base.cursor_offset
+    out.selection_offset = base.selection_offset
+    out.base = .Some(Box.new(base))
+    out
+}
+priv fn Registry.base_box(registry: Registry) -> Option<view Box<Registry>> from { registry } { match registry.base { .Some(own) => .Some(own), .None => .None } }
+priv fn Registry.below(registry: Registry) -> Option<view Registry> from { registry } { match registry.base_box() { .Some(own) => .Some(own.view()), .None => .None } }
+priv fn sprite_at(files: [(str, content.gui.native.sprites.Sprites)], file: u64, at: u64) -> view content.gui.native.sprites.SpriteFacts from { files } { files[file].1.sprites[at] }
+priv fn object_at(files: [(str, content.gui.native.sprites.Sprites)], file: u64, at: u64) -> view content.gui.native.sprites.ObjectFacts from { files } { files[file].1.objects[at] }
+priv fn Registry.place(registry: Registry, name: [u8]) -> Option<(u64, u64)> { registry.sprites.get_cloned(name.to_vec()) }
+
+pub fn Registry.sprite(registry: Registry, name: [u8]) -> Option<view content.gui.native.sprites.SpriteFacts> from { registry } {
+    if registry.place(content.parser.c_string(name)) is .Some(place) { return .Some(sprite_at(registry.files, place.0, place.1)) }
+    if registry.below() is .Some(base) { base.sprite(name) } else { .None }
+}
+pub fn Registry.sprite_file(registry: Registry, name: [u8]) -> Option<str> {
+    if registry.place(content.parser.c_string(name)) is .Some(place) { return .Some(registry.files[place.0].0.clone()) }
+    if registry.below() is .Some(base) { base.sprite_file(name) } else { .None }
+}
+pub fn Registry.create(registry: Registry, name: [u8]) -> Lookup {
+    if registry.sprite(name) is .Some(own) { return .Defined(own.to_owned()) }
+    if registry.sprite(FALLBACK_SPRITE) is .Some(own) { .Fallback(own.to_owned()) } else { .Nothing }
+}
+/// Every name that can be found, sorted.
+pub fn Registry.names(registry: Registry) -> std.BTreeSet<Vec<u8>> {
+    let out: std.BTreeSet<Vec<u8>> = if registry.below() is .Some(base) { base.names() } else { std.BTreeSet.new() }
+    registry.sprites.for_each { name, _ => { let _ = out.insert(name.clone()) } }
+    out
+}
+pub fn Registry.sprite_summary(registry: Registry, name: [u8]) -> Option<SpriteSummary> {
+    if registry.place(name) is .Some(place) { return .Some(summary_of(sprite_at(registry.files, place.0, place.1))) }
+    if registry.below() is .Some(base) { base.sprite_summary(name) } else { .None }
+}
+/// First those only the registry below has.
+pub fn Registry.for_each_visible_sprite_summary(registry: Registry, visit: ([u8], SpriteSummary) -> ()) {
+    for (name, summary) in registry.summaries() { visit(name, summary) }
+}
+priv fn Registry.summaries(registry: Registry) -> Vec<(Vec<u8>, SpriteSummary)> {
+    let out: Vec<(Vec<u8>, SpriteSummary)> = []
+    if registry.below() is .Some(base) { for (name, summary) in base.summaries() { if !registry.sprites.contains(name) { out.push((name.clone(), summary.clone())) } } }
+    registry.sprites.for_each { name, place => out.push((name.clone(), summary_of(sprite_at(registry.files, place.0, place.1)))) }
+    out
+}
+/// The objects of all files, and what the files themselves refuse.
+pub fn Registry.objects_and_refusals(registry: Registry) -> (Vec<view content.gui.native.sprites.ObjectFacts>, Vec<str>) from { registry } {
+    let objects: Vec<view content.gui.native.sprites.ObjectFacts> = []
+    let refusals: Vec<str> = []
+    for file in 0..registry.files.len() {
+        for refusal in registry.files[file].1.refusals { refusals.push(refusal.text()) }
+        for at in 0..registry.files[file].1.objects.len() {
+            let own: view content.gui.native.sprites.ObjectFacts = object_at(registry.files, file, at)
+            objects.push(own)
+        }
+    }
+    (objects, refusals)
+}
+pub fn Registry.refusals(registry: Registry) -> Vec<content.gui.native.Refusal> {
+    let out = registry.sprite_refusals()
+    for font in registry.fonts.fonts() { for own in font.facts.refusals { out.push(own.clone()) } }
+    out
+}
+priv fn Registry.sprite_refusals(registry: Registry) -> Vec<content.gui.native.Refusal> {
+    let out: Vec<content.gui.native.Refusal> = if registry.below() is .Some(base) { base.sprite_refusals() } else { [] }
+    for (_, file) in registry.files { for own in file.all_refusals() { out.push(own.clone()) } }
+    out
+}
+
+/// A texture of the interface. An art file that is not at hand is no missing one, and a cube is no picture.
+pub fn stack_texture(layers: content.layers.Layers, name: [u8], decode: content.image.Decode) -> Result<content.layers.textures.Texture, content.layers.textures.NoTexture> needs { content.Reading } fails { content.Failure } {
+    for candidate in content.layers.textures.texture_candidates(content.parser.c_string(name)) {
+        match layers.art_file_source(candidate)? {
+            .Mounted { .. } => break
+            .Missing => {}
+            .Unmounted { layer, reason } => return .Err(.Undefined { path: std.text.from_utf8_lossy(candidate), reason: "the art of layer '${layer_name(layers.layer(layer))}' is not mounted ($reason)" })
+        }
+    }
+    let found = content.layers.textures.texture(layers, name, decode, .None)?
+    if found is .Ok(texture) && texture.image.faces != 1 { return .Err(.Undefined { path: texture.path.clone(), reason: "a cube-map DDS: texture creation makes it a cube texture, which a GUI draw samples through a two-dimensional binding" }) }
+    found
+}
+priv fn layer_name(layer: content.layers.Layer) -> str { layer.display_name.clone() ?? layer.id.clone() }
+/// As `stack_texture`, but where a visual mod's texture breaks, the recorded one takes its place.
+pub fn stack_texture_or_recorded(layers: content.layers.Layers, recorded: Option<content.layers.Layers>, name: [u8], decode: content.image.Decode) -> Result<content.layers.textures.Texture, content.layers.textures.NoTexture> needs { content.Reading } fails { content.Failure } {
+    let shown = try stack_texture(layers, name, decode)
+    let why: str = match shown { .Ok(found) => if found is .Err(refused) { refused.why() } else { "" }, .Err(failure) => failure.why.clone() }
+    if !(shown is .Ok(.Ok(_))) && !layers.strict && recorded is .Some(below) {
+        let kept = try stack_texture(below, name, decode)
+        if move kept is .Ok(found) && found is .Ok(_) {
+            layers.note_overlay_refusal("texture ${std.text.from_utf8_lossy(name)} ($why)")
+            return found
+        }
+    }
+    match move shown { .Ok(found) => found, .Err(failure) => fail failure }
+}
+/// The size of one frame of a sprite in whole pixels, cut off.
+pub fn frame_extent(plain: content.gui.native.sprites.Plain, texture: [u32; 2]) -> [i32; 2] {
+    let size = frame_geometry(plain, texture)
+    [content.parser.truncate_f32(size[0]), content.parser.truncate_f32(size[1])]
+}
+pub fn frame_geometry(plain: content.gui.native.sprites.Plain, texture: [u32; 2]) -> [f32; 2] {
+    let grid = plain.grid()
+    [1.0 / grid[0].to_f32() * texture[0].to_f32(), 1.0 / grid[1].to_f32() * texture[1].to_f32()]
+}
