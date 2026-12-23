@@ -1,0 +1,169 @@
+/// Uses what the map's passes do not: rows into textures, records, compute, indirect draws, a joined picture of four samples.
+/// What must come out is worked out here, texel by texel.
+namespace z5
+
+const SIDE_X: u32 = 37
+const SIDE_Y: u32 = 11
+
+const WORK: str = r"@group(0) @binding(0) var<storage, read_write> out: array<u32>;
+@group(0) @binding(1) var picture: texture_storage_2d<rgba8unorm, write>;
+@compute @workgroup_size(1) fn work(@builtin(global_invocation_id) at: vec3<u32>) {
+    out[at.x] = at.x * 3u + 1u;
+    textureStore(picture, vec2<u32>(at.x, 0u), vec4<f32>(1.0, 0.0, f32(at.x) / 255.0, 1.0));
+}
+"
+
+const FLAT: str = r"@vertex fn corners(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(f32((index << 1u) & 2u) * 2.0 - 1.0, f32(index & 2u) * 2.0 - 1.0, 0.0, 1.0);
+}
+@fragment fn red() -> @location(0) vec4<f32> { return vec4<f32>(1.0, 0.0, 0.0, 1.0); }
+"
+
+/// A record as a sheet of marks has it: mixed widths, 16 bytes.
+@repr(C) @derive(Copy)
+priv struct Mark {
+    x: f32
+    color: u32
+    kind: u16
+    flags: u16
+    last: u32
+}
+
+/// Colours that differ from every neighbour.
+@overflow(wrap)
+priv fn colours() -> Vec<u8> {
+    let texels: Vec<u8> = []
+    for y in 0..SIDE_Y { for x in 0..SIDE_X { for part in [x * 5, y * 11, x ^ y, 200 + y] { texels.push(part.to_u8()) } } }
+    texels
+}
+
+priv fn words_of(bytes: [u8]) -> Vec<u32> { [std.bytes.load_u32_le(bytes, at * 4) for at in 0..bytes.len() / 4] }
+
+priv fn small_texture(card: wgpu.Card, width: u32, height: u32, usage: u64, samples: u32) -> wgpu.Texture needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    card.new_texture(wgpu.TextureAsk { size: wgpu.Extent { width, height }, format: .Rgba8Unorm, usage: usage | wgpu.TextureUsage.COPY_SRC, samples })?
+}
+
+/// Rows of a picture, and records, through one piece; the picture goes on into a second texture.
+priv fn uploads(mut tally: Tally, mut card: wgpu.Card) needs { wgpu.Gpu, std.Unsafe, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+    let (row, texels) = (SIDE_X.to_u64() * 4, colours())
+    let first = small_texture(card, SIDE_X, SIDE_Y, wgpu.TextureUsage.COPY_DST, 1)?
+    defer first.release()
+    let second = small_texture(card, SIDE_X, SIDE_Y, wgpu.TextureUsage.COPY_DST, 1)?
+    defer second.release()
+    let records = card.new_buffer(wgpu.BufferAsk { size: 32, usage: wgpu.BufferUsage.COPY_SRC | wgpu.BufferUsage.COPY_DST })?
+    defer records.release()
+    let ring = wgpu.Ring.new()
+    defer wgpu.Ring.close(move ring)
+    let piece = ring.take(card, wgpu.rows_size(row, SIDE_Y.to_u64()) + 48)?
+    let marks = piece.write { mut part => part.put([Mark { x: 1.5, color: 7, kind: 2, flags: 3, last: 9 }, Mark { x: -2.0, color: 8, kind: 4, flags: 5, last: 10 }]) }
+    let rows = piece.write { mut part => part.put_rows(texels, row) }
+    let pieces = Vec.new_linear<wgpu.Piece>()
+    pieces.push_linear(move piece)
+    ring.seal(move pieces)
+    let encoder = card.encoder()
+    encoder.copy_span(marks, records, 0)
+    encoder.copy_to_texture(rows, 256, SIDE_Y, wgpu.Texels.of(first), wgpu.Extent { width: SIDE_X, height: SIDE_Y })
+    encoder.copy_texture(wgpu.Texels.of(first), wgpu.Texels.of(second), wgpu.Extent { width: SIDE_X, height: SIDE_Y })
+    let sent = card.send_one(encoder.finish())?
+    ring.gone(sent)
+    tally.say(card.read_texture(second, .Rgba8Unorm, SIDE_X, SIDE_Y)? == texels, "rows of a piece fill a texture, and a second one from it")?
+    let wanted: Vec<u32> = [1.5f32.to_bits(), 7, 2 | 3 << 16, 9, (-2.0f32).to_bits(), 8, 4 | 5 << 16, 10]
+    tally.say(words_of(card.read_buffer(records, 32)?) == wanted, "records of mixed widths arrive as C lays them out")?
+}
+
+/// Sixteen numbers and a row of texels from a compute pass, five of them from one whose size is in a buffer.
+priv fn computed(mut tally: Tally, mut card: wgpu.Card) needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+    let layout = card.new_group_layout([
+        wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.COMPUTE, reads: .Written { size: 4 } }
+        wgpu.Slot { binding: 1, visibility: wgpu.ShaderStage.COMPUTE, reads: .StorageTexture { access: .WriteOnly, format: .Rgba8Unorm, dimension: .D2 } }
+    ])?
+    defer layout.release()
+    let shapes = card.new_layout([layout])?
+    defer shapes.release()
+    let module = card.new_wgsl("work", WORK)?
+    defer module.release()
+    let pipeline = card.new_compute_pipeline("work", shapes, wgpu.Stage { module, entry: "work" })?
+    defer pipeline.release()
+    let out = card.new_buffer(wgpu.BufferAsk { size: 512, usage: wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC })?
+    defer out.release()
+    let counts = card.new_filled(wgpu.BufferAsk { size: 16, usage: wgpu.BufferUsage.INDIRECT }, [0, 0, 0, 0, 5, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0])?
+    defer counts.release()
+    let picture = small_texture(card, 16, 1, wgpu.TextureUsage.STORAGE_BINDING, 1)?
+    defer picture.release()
+    let view = card.new_view(picture, wgpu.ViewAsk { format: .Rgba8Unorm })?
+    defer view.release()
+    let near = card.new_group(layout, [wgpu.Entry { binding: 0, bound: .Buffer(wgpu.Span { buffer: out, at: 0, len: 256 }) }, wgpu.Entry { binding: 1, bound: .View(view) }])?
+    defer near.release()
+    let far = card.new_group(layout, [wgpu.Entry { binding: 0, bound: .Buffer(wgpu.Span { buffer: out, at: 256, len: 256 }) }, wgpu.Entry { binding: 1, bound: .View(view) }])?
+    defer far.release()
+    let encoder = card.encoder()
+    let pass = encoder.compute("work")
+    pass.set_pipeline(pipeline)
+    pass.set_group(0, near, [])
+    pass.dispatch(16, 1, 1)
+    pass.set_group(0, far, [])
+    pass.dispatch_indirect(counts, 4)
+    wgpu.ComputePass.end(move pass)
+    let _ = card.send_one(encoder.finish())?
+    let words = words_of(card.read_buffer(out, 512)?)
+    let wanted = [if at < 16 { at.to_u32() * 3 + 1 } else if at >= 64 && at < 69 { (at - 64).to_u32() * 3 + 1 } else { 0u32 } for at in 0u64..128]
+    tally.say(words == wanted, "a compute pass writes sixteen numbers, and five more where a buffer says so")?
+    let row: Vec<u8> = []
+    for x in 0u8..16 { for part in [255u8, 0, x, 255] { row.push(part) } }
+    tally.say(card.read_texture(picture, .Rgba8Unorm, 16, 1)? == row, "it writes a texture as well")?
+}
+
+/// Two indirect draws into four samples a pixel, one cut by a scissor and one moved by a viewport.
+priv fn drawn(mut tally: Tally, mut card: wgpu.Card) needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+    let shapes = card.new_layout([])?
+    defer shapes.release()
+    let module = card.new_wgsl("flat", FLAT)?
+    defer module.release()
+    let pipeline = card.new_render_pipeline(wgpu.RenderAsk {
+        label: "flat", layout: shapes, vertex: wgpu.Stage { module, entry: "corners" }, fragment: .Some(wgpu.Stage { module, entry: "red" })
+        targets: [wgpu.ColorTarget { format: .Rgba8Unorm }], samples: 4
+    })?
+    defer pipeline.release()
+    let samples = small_texture(card, 24, 12, wgpu.TextureUsage.RENDER_ATTACHMENT, 4)?
+    defer samples.release()
+    let whole = small_texture(card, 24, 12, wgpu.TextureUsage.RENDER_ATTACHMENT, 1)?
+    defer whole.release()
+    let view = card.new_view(samples, wgpu.ViewAsk { format: .Rgba8Unorm })?
+    defer view.release()
+    let resolve = card.new_view(whole, wgpu.ViewAsk { format: .Rgba8Unorm })?
+    defer resolve.release()
+    let plain = card.new_filled(wgpu.BufferAsk { size: 16, usage: wgpu.BufferUsage.INDIRECT }, [3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])?
+    defer plain.release()
+    let indexed = card.new_filled(wgpu.BufferAsk { size: 20, usage: wgpu.BufferUsage.INDIRECT }, [3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])?
+    defer indexed.release()
+    let indices = card.new_filled(wgpu.BufferAsk { size: 8, usage: wgpu.BufferUsage.INDEX }, [0, 0, 1, 0, 2, 0, 0, 0])?
+    defer indices.release()
+    let encoder = card.encoder()
+    let pass = encoder.render("flat", [wgpu.ColorAttachment { view, resolve: .Some(resolve), load: .Clear, store: .Discard, clear: wgpu.Color { r: 0.0, g: 0.0, b: 1.0, a: 1.0 } }], .None)
+    pass.set_pipeline(pipeline)
+    pass.set_scissor(2, 3, 5, 4)
+    pass.draw_indirect(plain, 0)
+    pass.set_scissor(0, 0, 24, 12)
+    pass.set_viewport(16.0, 1.0, 4.0, 10.0, 0.0, 1.0)
+    pass.set_index(indices.whole(), .Uint16)
+    pass.draw_indexed_indirect(indexed, 0)
+    wgpu.RenderPass.end(move pass)
+    let _ = card.send_one(encoder.finish())?
+    let wanted: Vec<u8> = []
+    for y in 0..12 {
+        for x in 0..24 {
+            let red = x >= 2 && x < 7 && y >= 3 && y < 7 || x >= 16 && x < 20 && y >= 1 && y < 11
+            for part in if red { [255u8, 0, 0, 255] } else { [0u8, 0, 255, 255] } { wanted.push(part) }
+        }
+    }
+    tally.say(card.read_texture(whole, .Rgba8Unorm, 24, 12)? == wanted, "two indirect draws fill just their scissor and their viewport, and four samples join")?
+}
+
+pub fn reach(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.Unsafe, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
+    let tally = Tally {}
+    tally.say(card.has(wgpu.Feature.TEXTURE_COMPRESSION_BC), "the card reads the game's packed textures")?
+    uploads(mut tally, mut card)?
+    computed(mut tally, mut card)?
+    drawn(mut tally, mut card)?
+    tally.failed == 0
+}

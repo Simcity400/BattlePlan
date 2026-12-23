@@ -1,0 +1,112 @@
+/// Runs the app's form of Direct3D's number rules on the card: every rule of `shade.direct3d_numbers` on numbers, infinities and "not a number".
+/// What must come out is worked out here from the rules themselves, so the shaders of the map need not contain them.
+namespace z5
+
+const RULES: str = r"[[vk::binding(0, 0)]] RWStructuredBuffer<uint> answers;
+[[vk::binding(1, 0)]] StructuredBuffer<float> given;
+[numthreads(1, 1, 1)] void main(uint3 at : SV_DispatchThreadID) {
+    float a = given[at.x * 3], b = given[at.x * 3 + 1], c = given[at.x * 3 + 2];
+    uint to = at.x * 6;
+    answers[to] = asuint(min(a, b));
+    answers[to + 1] = asuint(max(a, b));
+    answers[to + 2] = asuint(clamp(a, b, c));
+    answers[to + 3] = asuint(step(a, b));
+    answers[to + 4] = asuint(smoothstep(a, b, c));
+    answers[to + 5] = (isnan(a) ? 1 : 0) | (isinf(a) ? 2 : 0) | (a < b ? 4 : 0) | (a >= b ? 8 : 0) | (a != b ? 16 : 0) | (a == b ? 32 : 0);
+}
+"
+
+const NAN: f32 = std.f32.from_bits(0x7fc0_0000)
+const GIVEN: [f32; 7] = [NAN, std.f32.from_bits(0x7f80_0000), std.f32.from_bits(0xff80_0000), 1.5f32, -2.0f32, 0.25f32, 3.0f32]
+
+priv fn is_nan(x: f32) -> bool { x.to_bits() & 0x7fff_ffff > 0x7f80_0000 }
+priv fn lesser(a: f32, b: f32) -> f32 { if is_nan(a) { b } else if is_nan(b) || a < b { a } else { b } }
+priv fn greater(a: f32, b: f32) -> f32 { if is_nan(a) { b } else if is_nan(b) || a > b { a } else { b } }
+
+/// The first five answers for one case.
+priv fn answer(a: f32, b: f32, c: f32) -> [f32; 5] {
+    let known = !is_nan(a) && !is_nan(b)
+    let part = lesser(greater((c - a) * (1.0f32 / (b - a)), 0.0f32), 1.0f32)
+    [lesser(a, b), greater(a, b), lesser(greater(a, b), c), if known && b >= a { 1.0f32 } else { 0.0f32 }, part * part * (3.0f32 - part * 2.0f32)]
+}
+
+/// The sixth. Comparisons with "not a number" are false. That holds for `!=` too, where Direct3D says true: the compiler
+/// writes the ordered comparison, and the Rust app (`numeric.rs`, `compare`) takes its answer from that. Ours must equal the app.
+priv fn truths(a: f32, b: f32) -> u32 {
+    let known = !is_nan(a) && !is_nan(b)
+    let held: [bool; 6] = [is_nan(a), a.to_bits() & 0x7fff_ffff == 0x7f80_0000, known && a < b, known && a >= b, known && a != b, known && a == b]
+    let bits: u32 = 0
+    for i in 0u32..6 { if held[i.to_u64()] { bits |= 1u32 << i } }
+    bits
+}
+
+/// The card may round a quotient, so `smoothstep` between numbers is only near.
+priv fn agrees(ours: f32, wanted: f32, near: bool) -> bool {
+    if is_nan(wanted) { return is_nan(ours) }
+    if near { return !is_nan(ours) && (ours - wanted).abs() < 0.0001f32 }
+    ours == wanted
+}
+
+/// How many of the answers of `spirv` are not Direct3D's, and the first of them.
+priv fn wrong_answers(mut card: wgpu.Card, spirv: [u8]) -> (u64, u64, str) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let cases: Vec<[f32; 3]> = []
+    let bytes = std.bytes.Bytes.new()
+    for a in GIVEN { for b in GIVEN { for c in GIVEN {
+        cases.push([a, b, c])
+        for x in [a, b, c] { bytes.push_u32_le(x.to_bits()) }
+    } } }
+    let words = run_rules(mut card, spirv, bytes.view_of(), cases.len())?
+    let wrong: u64 = 0
+    let first = ""
+    let names = ["min", "max", "clamp", "step", "smoothstep"]
+    for i in 0..cases.len() {
+        let (a, b, c) = (cases[i][0], cases[i][1], cases[i][2])
+        let wanted = answer(a, b, c)
+        for k in 0..6 {
+            let word = std.bytes.load_u32_le(words, (i * 6 + k) * 4)
+            let right = if k == 5 { word == truths(a, b) } else { agrees(std.f32.from_bits(word), wanted[k], k == 4) }
+            if right { continue }
+            wrong += 1
+            if first.is_empty() { first = "${if k == 5 { "the comparisons" } else { names[k].clone() }} of $a, $b, $c gave ${if k == 5 { "$word for ${truths(a, b)}" } else { "${std.f32.from_bits(word)} for ${wanted[k]}" }}" }
+        }
+    }
+    (wrong, cases.len() * 6, first)
+}
+
+priv fn run_rules(mut card: wgpu.Card, spirv: [u8], given: [u8], cases: u64) -> Vec<u8> needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let layout = card.new_group_layout([
+        wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.COMPUTE, reads: .Written { size: 4 } }
+        wgpu.Slot { binding: 1, visibility: wgpu.ShaderStage.COMPUTE, reads: .Storage { size: 4, moves: false } }
+    ])?
+    defer layout.release()
+    let shapes = card.new_layout([layout])?
+    defer shapes.release()
+    let module = card.new_spirv("rules", spirv)?
+    defer module.release()
+    let pipeline = card.new_compute_pipeline("rules", shapes, wgpu.Stage { module, entry: "main" })?
+    defer pipeline.release()
+    let answers = card.new_buffer(wgpu.BufferAsk { size: cases * 24, usage: wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC })?
+    defer answers.release()
+    let numbers = card.new_filled(wgpu.BufferAsk { size: given.len(), usage: wgpu.BufferUsage.STORAGE }, given)?
+    defer numbers.release()
+    let group = card.new_group(layout, [wgpu.Entry { binding: 0, bound: .Buffer(answers.whole()) }, wgpu.Entry { binding: 1, bound: .Buffer(numbers.whole()) }])?
+    defer group.release()
+    let encoder = card.encoder()
+    let pass = encoder.compute("rules")
+    pass.set_pipeline(pipeline)
+    pass.set_group(0, group, [])
+    pass.dispatch(cases.to_u32(), 1, 1)
+    wgpu.ComputePass.end(move pass)
+    let _ = card.send_one(encoder.finish())?
+    card.read_buffer(answers, cases * 24)?
+}
+
+pub fn rules(mut card: wgpu.Card, library: str) -> bool needs { wgpu.Gpu, shade.Compiling, std.sys.Stdio } fails { wgpu.CardFault, shade.ShaderFault, std.sys.IoError } {
+    let plain = shade.ShaderCompiler.open(library)?.compile(RULES, ["-spirv", "-fspv-target-env=vulkan1.0", "-HV", "2016", "-E", "main", "-T", "cs_6_0", "rules.hlsl"])?
+    let (wrong, compared, first) = wrong_answers(mut card, shade.direct3d_numbers(plain)?)?
+    std.sys.Stdio.write_out("${if wrong == 0 { "PASS" } else { "FAIL" }} Direct3D's number rules: $wrong of $compared answers are wrong $first\n")?
+    // What the card does by itself. It says whether the check above could fail at all here.
+    let (own, _, example) = wrong_answers(mut card, plain)?
+    std.sys.Stdio.write_out("NOTE without the rules this card gives $own other answers: $example\n")?
+    wrong == 0
+}

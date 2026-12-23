@@ -15,9 +15,10 @@ const POPUP: u32 = 0x8000_0000
 /// Neither moves, nor changes order, nor takes the focus.
 const ONLY_SIZE: u32 = 0x16
 
-priv struct Tally { failed: u64 = 0 }
+@derive(Copy)
+pub struct Tally { failed: u64 = 0 }
 
-priv fn Tally.say(mut tally: Tally, passed: bool, what: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+pub fn Tally.say(mut tally: Tally, passed: bool, what: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     if !passed { tally.failed += 1 }
     std.sys.Stdio.write_out("${if passed { "PASS" } else { "FAIL" }} $what\n")?
 }
@@ -63,7 +64,7 @@ priv fn mistakes(mut tally: Tally, mut card: wgpu.Card) needs { wgpu.Gpu, std.sy
     let buffer = card.new_buffer(wgpu.BufferAsk { size: 64, usage: wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.STORAGE })?
     defer buffer.release()
     tally.refused("bytes past the end of a buffer", try card.write(buffer, 60, [0, 1, 2, 3, 4, 5, 6, 7]), "wgpuQueueWriteBuffer", false)?
-    let layout = card.new_group_layout([wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.COMPUTE, reads: .Storage { size: 4, moves: false, written: true } }])?
+    let layout = card.new_group_layout([wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.COMPUTE, reads: .Written { size: 4 } }])?
     defer layout.release()
     tally.refused("a group without its buffer", try card.new_group(layout, []), "wgpuDeviceCreateBindGroup", false)?
     let shapes = card.new_layout([layout])?
@@ -72,8 +73,35 @@ priv fn mistakes(mut tally: Tally, mut card: wgpu.Card) needs { wgpu.Gpu, std.sy
     defer module.release()
     tally.refused("a pipeline without its entry", try card.new_compute_pipeline("fill", shapes, wgpu.Stage { module, entry: "nobody" }), "wgpuDeviceCreateComputePipeline", false)?
     sending(mut tally, mut card, buffer)?
+    nothing(mut tally, mut card, buffer, layout)?
     card.check()?
     tally.say(true, "the card has nothing left to complain about")?
+}
+
+/// Sizes of nothing, as a layer with nothing to show has them.
+priv fn nothing(mut tally: Tally, mut card: wgpu.Card, buffer: wgpu.Buffer, layout: wgpu.BindGroupLayout) needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+    let none = wgpu.Span { buffer, at: 0, len: 0 }
+    tally.refused("a binding of no bytes", try card.new_group(layout, [wgpu.Entry { binding: 0, bound: .Buffer(none) }]), "wgpuDeviceCreateBindGroup", false)?
+    let size = wgpu.Extent { width: 4, height: 4 }
+    let picture = card.new_texture(wgpu.TextureAsk { size, format: .Rgba8Unorm, usage: wgpu.TextureUsage.COPY_DST | wgpu.TextureUsage.RENDER_ATTACHMENT })?
+    defer picture.release()
+    tally.refused("a view of no mips", try card.new_view(picture, wgpu.ViewAsk { format: .Rgba8Unorm, mips: 0 }), "wgpuTextureCreateView", false)?
+    tally.refused("a view of no layers", try card.new_view(picture, wgpu.ViewAsk { format: .Rgba8Unorm, layers: 0 }), "wgpuTextureCreateView", false)?
+    tally.refused("texels in rows of no bytes", try card.write_texture(wgpu.Texels.of(picture), [0, 0, 0, 0], 0, 0, size), "wgpuQueueWriteTexture", false)?
+    let view = card.new_view(picture, wgpu.ViewAsk { format: .Rgba8Unorm })?
+    defer view.release()
+    let encoder = card.encoder()
+    let pass = encoder.render("nothing", [wgpu.ColorAttachment { view, load: .Clear }], .None)
+    pass.set_vertex(0, none)
+    let vertices = try card.check()
+    pass.set_index(none, .Uint16)
+    let indices = try card.check()
+    wgpu.RenderPass.end(move pass)
+    encoder.copy_span(none, buffer, 0)
+    let sent = try card.send_one(encoder.finish())
+    tally.refused("vertices of no bytes", vertices, "wgpuRenderPassEncoderSetVertexBuffer", false)?
+    tally.refused("indices of no bytes", indices, "wgpuRenderPassEncoderSetIndexBuffer", false)?
+    tally.say(!(sent is .Err(fault) && fault.lost), "a copy of no bytes: ${if sent is .Err(fault) { fault.why.replace("\n", " ") } else { "taken" }}")?
 }
 
 /// Commands that the card refuses only when they are finished or sent.

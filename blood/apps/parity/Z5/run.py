@@ -90,6 +90,8 @@ def main():
     run(0, "known", "known", "OUT")
     run(0, "faults", "faults", "OUT")
     run(0, "ring", "ring")
+    run(0, "reach", "reach")
+    run(0, "rules", "rules", ask.compiler)
     run(0, "shaders", "shaders", capture / "shaders", ask.game, ask.compiler)
     for scene in ("europe", "siberia", "slant"):
         inputs = capture / f"{scene}-inputs"
@@ -107,6 +109,8 @@ def main():
             run(0, "known", "memory", "OUT", **{memory: "1"})
             run(0, "faults", "memory", "OUT", **{memory: "1"})
             run(0, "ring", "memory", **{memory: "1"})
+            run(0, "reach", "memory", **{memory: "1"})
+            run(0, "rules", "memory", ask.compiler, **{memory: "1"})
             run(0, "captured", "memory", wall, "OUT", **{memory: "1"})
             run(0, "direct", "memory", capture / "slant-inputs", "OUT", ask.game, SCENES["slant"], ask.compiler, **{memory: "1"})
     print(f"{len(FAILED)} FAILED: {'; '.join(FAILED)}" if FAILED else "ALL PASS")
