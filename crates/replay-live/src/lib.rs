@@ -111,7 +111,7 @@ pub struct Applied<'a> {
 }
 
 pub use recording_format::Revision;
-use replay::campaign::file::{Position, ResumeState, RunEntry, SESSION_FACTS, SESSION_FACTS_FORMAT, Saved, blob, open_for_writing, open_reading, open_same, prefix, put_blob, read_records, reading_same, require_intact, saved_revision};
+use replay::campaign::file::{Position, ResumeState, RunEntry, SESSION_FACTS, SESSION_FACTS_FORMAT, Saved, blob, open_for_writing, open_reading, open_same, path_of, prefix, put_blob, read_records, reading, reading_again, reading_same, require_intact, saved_revision};
 
 pub mod encode_report;
 #[cfg(feature = "test-support")]
@@ -460,8 +460,44 @@ impl Sink for Disk {
     }
 }
 
-pub struct LiveWriter {
+pub struct Wrote {
     path: PathBuf,
+    file: Option<File>,
+}
+
+impl Wrote {
+    fn hold(&mut self, file: &File) -> io::Result<()> {
+        self.file = Some(reading_same(file).or_else(|_| reading(&self.path))?);
+        Ok(())
+    }
+
+    fn again(&self) -> io::Result<File> {
+        reading_again(self.file.as_ref().ok_or_else(|| invalid("A run under way writes its file"))?)
+    }
+
+    pub fn now(&self) -> Option<PathBuf> {
+        let file = self.file.as_ref()?;
+        Some(path_of(file).or_else(|_| fs::canonicalize(&self.path)).unwrap_or_else(|_| self.path.clone()))
+    }
+
+    pub fn moved(&mut self, path: &Path) {
+        self.path = path.to_path_buf();
+    }
+
+    pub fn renamed_by_others(&mut self) -> bool {
+        let known = fs::canonicalize(&self.path).ok();
+        let Some(now) = self.now().filter(|now| known.as_ref() != Some(now) && now.is_file()) else { return false };
+        let beside = self.path.parent().zip(now.parent()).is_some_and(|(held, now)| fs::canonicalize(held).is_ok_and(|held| held == now));
+        self.path = match now.file_name() {
+            Some(name) if beside => self.path.with_file_name(name),
+            _ => now,
+        };
+        true
+    }
+}
+
+pub struct LiveWriter {
+    wrote: Wrote,
     source: String,
     capture: u32,
     known: Known,
@@ -580,7 +616,7 @@ impl LiveWriter {
         }
         store.set_freezeable(live_read.into_iter().map(|read| !read).collect());
         let mut writer = Self {
-            path: path.to_path_buf(),
+            wrote: Wrote { path: path.to_path_buf(), file: None },
             source: source.to_owned(),
             capture,
             known: Known::default(),
@@ -641,15 +677,20 @@ impl LiveWriter {
     }
 
     pub fn path(&self) -> &Path {
-        &self.path
+        &self.wrote.path
     }
 
-    pub fn moved(&mut self, path: &Path) {
-        self.path = path.to_path_buf();
+    pub fn wrote(&mut self) -> &mut Wrote {
+        &mut self.wrote
+    }
+
+    pub fn into_wrote(mut self) -> Option<Wrote> {
+        let written = self.finished || self.file.as_mut().is_some_and(|file| file.file().revision() > 0);
+        Some(self.wrote).filter(|wrote| written && wrote.file.is_some())
     }
 
     pub fn created(&self) -> bool {
-        self.file.is_some() || self.finished && self.path.exists()
+        self.file.is_some() || self.finished && self.wrote.path.exists()
     }
 
     pub fn saved(&self) -> Option<Revision> {
@@ -765,16 +806,17 @@ impl LiveWriter {
     }
 
     fn take_up(&mut self, newest_kept: bool) -> io::Result<()> {
-        let file = open_for_writing(&held(), &self.path)?;
+        let file = open_for_writing(&held(), &self.wrote.path)?;
         let recording = match writable_revision(&file) {
             Ok(recording) => recording,
             Err(recording_format::Refused::NoRevision) => {
                 drop(file);
-                fs::remove_file(&self.path)?;
+                fs::remove_file(&self.wrote.path)?;
                 return Ok(());
             }
             Err(refused) => return Err(refused.into()),
         };
+        self.wrote.hold(&file)?;
         for dir in recording::run_directories(&recording) {
             dir.map_err(|why| io::Error::new(io::ErrorKind::InvalidData, why))?;
         }
@@ -809,7 +851,7 @@ impl LiveWriter {
             };
             let backing = if file_backed {
                 recording_facts::FactSlice::File {
-                    read: Arc::new(reading_same(&file)?),
+                    read: Arc::new(self.wrote.again()?),
                     offset: fact.extent.offset + 1,
                     length: u64::from(fact.extent.stored - 1),
                 }
@@ -865,7 +907,7 @@ impl LiveWriter {
         self.set_cycle_floor(recording.revision(), writer.facts_floor());
         self.cycles.taken_up(&mut writer)?;
         let recording = match self.cycles.newest() {
-            Some(_) => RecordingFile::open(Arc::new(reading_same(writer.sink().file.file())?))?,
+            Some(_) => RecordingFile::open(Arc::new(self.wrote.again()?))?,
             None => recording,
         };
         let taken = recording.revision();
@@ -888,12 +930,12 @@ impl LiveWriter {
             if under_way {
                 return Err(invalid(format!(
                     "{}: its resume state is of capture {capture} of {}, which is under way in it; finish that session first",
-                    self.path.display(),
+                    self.wrote.path.display(),
                     String::from_utf8_lossy(&source),
                 )));
             }
             if writer.open_run().is_some() {
-                return Err(invalid(format!("{}: a run under way in it is of another capture than its resume state names", self.path.display())));
+                return Err(invalid(format!("{}: a run under way in it is of another capture than its resume state names", self.wrote.path.display())));
             }
             self.file = Some(writer);
             self.segments = 0;
@@ -914,9 +956,9 @@ impl LiveWriter {
             self.restore_records(&records_state)?;
         }
         if let Some(entry) = run {
-            let open = writer.open_run().ok_or_else(|| invalid(format!("{}: its resume state names a run the recording does not hold under way", self.path.display())))?;
+            let open = writer.open_run().ok_or_else(|| invalid(format!("{}: its resume state names a run the recording does not hold under way", self.wrote.path.display())))?;
             if open.run != entry.run || open.branch != entry.branch || open.first != entry.first_hour {
-                return Err(invalid(format!("{}: its resume state and its run under way differ", self.path.display())));
+                return Err(invalid(format!("{}: its resume state and its run under way differ", self.wrote.path.display())));
             }
             let through = open.next - 1;
             let hours = u32::try_from(through - entry.first_hour + 1).map_err(|_| invalid("A run taken up ends before it begins"))?;
@@ -967,7 +1009,7 @@ impl LiveWriter {
         if under_way && cursor.as_ref().is_some_and(|cursor| cursor.segments > 0) && self.begun.is_none() {
             return Err(invalid(format!(
                 "{}: capture {} of {} is under way in it, and its resume state is gone, so its hours cannot go on",
-                self.path.display(),
+                self.wrote.path.display(),
                 self.capture,
                 self.source
             )));
@@ -1515,9 +1557,11 @@ impl LiveWriter {
             }
             None => self.started.clone().ok_or_else(|| invalid("A run needs its start"))?,
         };
-        let writer = self.file.as_mut().ok_or_else(|| invalid("A run under way writes its file"))?;
-        let saved_before = writer.file().revision() > 0;
-        let committed = if saved_before { Some(open_same(writer.sink().file.file())?) } else { None };
+        let saved = self.file()?.file().revision();
+        let committed = if saved > 0 { Some(open_same(&self.wrote.again()?)?) } else { None };
+        if let Some(older) = committed.as_ref().map(|file| file.revision().number).filter(|number| *number != saved) {
+            return Err(invalid(format!("{}: revision {saved} was written, but only {older} can be read, so the new run would be linked wrongly", self.wrote.path.display())));
+        }
         let (join, candidates) = match &committed {
             Some(file) => self.infer_join(file, &run, &start)?,
             None => (None, Vec::new()),
@@ -1602,13 +1646,14 @@ impl LiveWriter {
     fn file(&mut self) -> io::Result<&mut HourWriter<Disk>> {
         if self.file.is_none() {
             let forms = self.make_forms(self.pack.as_ref(), self.session().ok().map(|session| &session.identity));
-            let file = open_for_writing(held().create_new(true), &self.path)?;
+            let file = open_for_writing(held().create_new(true), &self.wrote.path)?;
             let mut writer = HourWriter::create(self.disk(file)?, self.settings()?, forms)?;
             writer.set_parallel_compression(self.parallel_compression);
             writer.set_finalizing(self.finalizing);
             if let Some(hours) = self.batch_hours {
                 writer.set_batch_hours(hours);
             }
+            self.wrote.hold(writer.sink().file.file())?;
             self.file = Some(writer);
         }
         Ok(self.file.as_mut().expect("created"))
@@ -1751,8 +1796,9 @@ impl LiveWriter {
             }
         }
         self.set_cycle_floor(revision, self.file.as_ref().map_or(0, HourWriter::facts_floor));
-        let reader = |disk: &Disk| -> io::Result<Arc<dyn ReadAt + Send + Sync>> { Ok(Arc::new(reading_same(disk.file.file())?)) };
         let Some(file) = self.file.as_mut() else { return Ok(revision) };
+        let own = self.wrote.again()?;
+        let reader = move |_: &Disk| -> io::Result<Arc<dyn ReadAt + Send + Sync>> { Ok(Arc::new(reading_again(&own)?)) };
         let before = self.cycles.newest();
         if end {
             self.cycles.end(file, &reader)?;

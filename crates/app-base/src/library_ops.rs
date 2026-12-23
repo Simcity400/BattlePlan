@@ -12,6 +12,7 @@ pub const NOT_A_RECORDING: &str = "Choose a BattlePlan recording to rename.";
 pub const RECORDER_SAVING: &str = "BattlePlan Recorder is saving into this folder. Try again in a moment.";
 const LOCK_WAITS: Duration = Duration::from_secs(2);
 pub const IN_USE: &str = "This campaign is being recorded, or another program is using its file. You can rename it afterwards.";
+pub const MOVED: &str = "This recording has just been given another name. The list shows it, so rename it there.";
 pub const OTHER_CAMPAIGN: &str = "This file now holds another campaign, so it wasn’t renamed.";
 pub const NOT_A_CAMPAIGN: &str = "This recording names no campaign, so its flag can’t be kept.";
 
@@ -71,11 +72,15 @@ pub fn rename(path: &Path, name: &str, recording: &RecordingId, settings: &Path,
         _ => format!("The recording couldn’t be renamed: {error}"),
     };
     let stem = recording_files::file_stem(name).ok_or(NAME_REFUSED)?;
-    if !path.is_file() || !recording_files::is_recording(path) {
+    let is_file = || std::fs::symlink_metadata(path).is_ok_and(|found| found.is_file());
+    if !is_file() || !recording_files::is_recording(path) {
         return Err(NOT_A_RECORDING.into());
     }
     let folder = std::fs::canonicalize(path.parent().ok_or(NOT_A_RECORDING)?).map_err(failed)?;
     let _lock = names_lock(&folder).map_err(failed)?.ok_or(RECORDER_SAVING)?;
+    if !is_file() {
+        return Err(MOVED.into());
+    }
     let file = recording_files::open_to_rename(path).map_err(failed)?;
     if !recording.0.is_empty() && campaign_held(&file).map_err(failed)? != *recording {
         return Err(OTHER_CAMPAIGN.into());

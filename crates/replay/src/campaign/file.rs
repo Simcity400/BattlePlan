@@ -7,7 +7,7 @@ use recording_writer::records;
 use std::{
     fs::{self, File},
     io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -91,8 +91,36 @@ pub fn reading_same(file: &File) -> io::Result<File> {
     File::open(format!("/dev/fd/{}", file.as_raw_fd()))
 }
 
+pub fn reading_again(file: &File) -> io::Result<File> {
+    reading_same(file).or_else(|_| file.try_clone())
+}
+
 pub fn open_same(file: &File) -> io::Result<RecordingFile> {
-    Ok(RecordingFile::open(open_pooled(reading_same(file)?)?)?)
+    Ok(RecordingFile::open(open_pooled(reading_again(file)?)?)?)
+}
+
+#[cfg(windows)]
+pub fn path_of(file: &File) -> io::Result<PathBuf> {
+    use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+    let mut name = vec![0u16; 1024];
+    loop {
+        // SAFETY: the handle is open for this call, and the length passed is the buffer's own.
+        let length = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), name.as_mut_ptr(), name.len() as u32, 0) } as usize;
+        if length == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if length < name.len() {
+            return Ok(std::ffi::OsString::from_wide(&name[..length]).into());
+        }
+        name.resize(length + 1, 0);
+    }
+}
+
+#[cfg(unix)]
+pub fn path_of(file: &File) -> io::Result<PathBuf> {
+    use std::os::fd::AsRawFd;
+    fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
 }
 
 pub(super) struct PooledFile {
