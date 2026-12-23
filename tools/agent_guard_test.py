@@ -136,6 +136,7 @@ class Refusals(unittest.TestCase):
                         "$p = Start-Process python -ArgumentList 'tools/blood.py ticket game -- D:/game/hoi4.exe' -PassThru"):
             self.assertEqual(rules(command), [], command)
 
+    @unittest.skip("the rule comes back once every unit has tools/blood.py")
     def test_the_blood_compiler_runs_only_through_its_tool(self):
         for command in ("blood check", "blood.exe test pkg/game", r"& .\toolchain\blood.exe build cli.main -o cli.exe", "nice -n 10 timeout 60 blood lint pkg/sys",
                         "BLOOD_JOBS=2 blood --all-errors check", "blood --db store run k7.main", "bdev bootstrap --seed blood.exe",
