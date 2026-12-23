@@ -285,8 +285,9 @@ impl Native {
         let tables = recording_facts::Scope::of(updated.reader());
         let mut next_lives = HashMap::new();
         for (&branch, held) in self.lives.lock().unwrap_or_else(PoisonError::into_inner).iter() {
-            if let Ok((old_live, facts)) = held {
-                let line = old_live.reader().line().clone();
+            if let Ok((old_live, facts)) = held
+                && let Ok(line) = updated.reader().line(branch, &self.choices)
+            {
                 let on = Arc::new(OnReader::new(updated.reader().clone(), line, facts.clone()).keeping_rows_of(old_live.reader()).keeping_rows_in(forms.clone()));
                 next_lives.insert(
                     branch,

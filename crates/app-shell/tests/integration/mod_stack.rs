@@ -500,6 +500,44 @@ fn an_open_page_that_is_held_keeps_its_content_when_the_game_folders_change_afte
 }
 
 #[test]
+fn what_was_worked_out_without_the_game_is_shown_first_when_the_campaign_is_opened_again() {
+    use recorder_forms::rebuild::Demand;
+    use recorder_forms::recorded::{OpenControl, Refreshed, refresh};
+    use replay::campaign::recorded::Threads;
+    use std::sync::{Arc, Mutex};
+
+    app_shell::install();
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-again-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir_all(&root.0).unwrap();
+    let (recording, away) = (root.0.join("again.battleplan"), root.0.join("away"));
+    recorder::Campaign::relying_on_the_installation(&root.0).uninterrupted(&recording, 0..24);
+    let forms: Vec<String> = recorder_forms::cache::all_group_names().into_iter().filter(|name| !name.contains('?')).take(3).collect();
+    let [one, two, missing] = &forms[..] else { panic!("there are three forms to work out: {forms:?}") };
+    for (page, other) in [(one, two), (two, one)] {
+        let derived = |wanted: &[&String]| {
+            let shown = Arc::new(Mutex::new(Vec::<(bool, Vec<String>)>::new()));
+            let sink = Arc::clone(&shown);
+            let control = OpenControl {
+                wanted_groups: Some(wanted.iter().map(|name| (*name).clone()).collect()),
+                cache_root: Some(root.0.join(page)),
+                demand: Arc::new(Demand::of([page.clone()].into())),
+                on_shard_ready: Some(Arc::new(move |path: PathBuf, groups: Vec<String>| sink.lock().unwrap().push((path.extension().is_some_and(|kind| kind == "form"), groups)))),
+                ..OpenControl::default()
+            };
+            let refreshed = content_reader_layers::with_install_dirs(away.clone(), away.join("user"), || refresh(&recording, Threads::Global, &control, || {}, None));
+            assert!(matches!(refreshed, Ok(Refreshed::Updated { .. })));
+            let shown = shown.lock().unwrap().clone();
+            shown
+        };
+        derived(&[page]);
+        derived(&[other]);
+        let expected = [(true, vec![page.clone()]), (true, vec![other.clone()]), (false, vec![missing.clone()])];
+        assert_eq!(derived(&[page, other, missing]), expected, "what was kept is shown before the rest is made, the page's own first");
+    }
+}
+
+#[test]
 fn a_design_shows_a_picture_that_only_the_installed_game_holds() {
     const PICTURE: &str = "gfx/interface/zz_kestrel.dds";
     app_shell::install();
