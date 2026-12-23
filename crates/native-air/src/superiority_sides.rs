@@ -564,16 +564,10 @@ impl Fold for AirSuperioritySides {
                 }
             }
 
-            let mut next_deadline: Option<i32> = None;
+            let spans: Vec<(u128, i32, i32)> = wars.rows().into_iter().filter_map(|(row, key)| Some((key, wars.number(self.war_start, row)? as i32, wars.number(self.war_end, row)? as i32))).collect();
+            self.deadline = spans.iter().filter(|&&(_, start, end)| end > start && end > at.hour).map(|&(_, _, end)| end).min();
             let mut active_wars: Vec<(String, String)> = Vec::new();
-            for (row, key) in wars.rows() {
-                let (Some(start), Some(end)) = (wars.number(self.war_start, row), wars.number(self.war_end, row)) else {
-                    continue;
-                };
-                let (start, end) = (start as i32, end as i32);
-                if end > start && end > at.hour {
-                    next_deadline = Some(next_deadline.map_or(end, |old| old.min(end)));
-                }
+            for (key, start, end) in spans {
                 if !ongoing(start, end, at.hour) {
                     continue;
                 }
@@ -584,7 +578,6 @@ impl Fold for AirSuperioritySides {
                 };
                 active_wars.push((first.clone(), second.clone()));
             }
-            self.deadline = next_deadline;
 
             let leader_refs: BTreeMap<u64, (usize, &str)> = faction_leaders.iter().map(|(&id, (ord, tag))| (id, (*ord, tag.as_str()))).collect();
             let Some(sides) = assignment::roster(faction_members, &leader_refs, active_wars, &present) else {

@@ -28,6 +28,7 @@ pub const SHARE: u32 = 1 << 31;
 pub const STOCK_LAST: i32 = 53;
 pub const POOL_GROWS: i32 = 52;
 pub const PEACE: i32 = 30;
+pub const STRANGERS_PEACE: i32 = 10;
 pub const MILITARY_FACTORIES: u32 = u32::MAX - 3;
 pub const PRODUCTION_FIRST: i32 = 60_759_360;
 pub const PRODUCTION_LAST: i32 = PRODUCTION_FIRST + 41 * 24;
@@ -61,13 +62,13 @@ pub fn every_table_with_a_load(path: &Path, gaps: bool) {
 pub fn war_that_ends(path: &Path) {
     fixture_loads_with(path, b"war-that-ends", &[(0..40, 0)], &|_, frame| {
         let score = |country: u32, friendly: i64, enemy: i64| RaidAirScoreRow { country, region: 5, friendly, enemy, ..Default::default() };
-        let against = |country: u32| WarRelationRow { first_country: country, second_country: 901, start_hour: 1, end_hour: PEACE, ..Default::default() };
+        let against = |country: u32, end_hour: i32| WarRelationRow { first_country: country, second_country: 901, start_hour: 1, end_hour, ..Default::default() };
         let countries = [(701, 7, "ZZA"), (801, 8, "ZZB"), (901, 9, "ZZC")];
         for rows in [
             TableRows::Countries(countries.map(|(id, canonical_slot, tag)| CountryRow { border_land_doctrine_level: Recorded::Value(None), id, canonical_slot, tag: tag.into(), ..Default::default() }).to_vec()),
             TableRows::CountryLinks(countries.map(|(id, canonical_slot, _)| CountryLinkRow { id, canonical_slot }).to_vec()),
             TableRows::RaidAirScores(vec![score(701, 300_000, 100_000), score(801, 300_000, 100_000), score(901, 100_000, 300_000)]),
-            TableRows::WarRelations(vec![against(701), against(801)]),
+            TableRows::WarRelations(vec![against(701, PEACE), against(801, PEACE), against(999, STRANGERS_PEACE)]),
             TableRows::Factions(Vec::new()),
             TableRows::FactionMembers(Vec::new()),
         ] {
@@ -81,7 +82,7 @@ pub fn war_that_ends(path: &Path) {
 pub fn daily_production(path: &Path, gaps: bool) {
     const DESIGN: u64 = (4 << 32) | 0x46;
     const OTHER: u64 = (5 << 32) | 0x46;
-    let files = [("common/units/equipment/zz_arms.txt", "equipments = { zz_rifle = { is_archetype = yes type = infantry } }")];
+    let files = [("common/units/equipment/zz_arms.txt", "equipments = { zz_rifle = { is_archetype = yes type = infantry interface_category = interface_category_land } }")];
     fixture_loads_with_files(path, b"daily-production", &[(PRODUCTION_FIRST..PRODUCTION_LAST + 1, 0)], &files, &|hour, frame| {
         let day = (hour - PRODUCTION_FIRST) / 24;
         let made = 24 * i64::from(day) * i64::from(day);

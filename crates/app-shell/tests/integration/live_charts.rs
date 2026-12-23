@@ -10,7 +10,7 @@ use views::{Beside, OptionValue, Program, Side};
 use widget_models::time_chart::Answer;
 
 use crate::common;
-use crate::common::charts::{CEASED, GUNS, HAULERS, MILITARY_FACTORIES, PEACE, POOL_GROWS, PRODUCTION_FIRST, PRODUCTION_LAST, RIFLES, SHARE, STOCK_LAST, TRUCKS, UNREAD, ZZA, ZZB, at, lines, lines_of_stock_table, read_live, stock_table, unlike_the_hours_alone, untrue_in_spite_of_gaps};
+use crate::common::charts::{CEASED, GUNS, HAULERS, MILITARY_FACTORIES, PEACE, POOL_GROWS, PRODUCTION_FIRST, PRODUCTION_LAST, RIFLES, SHARE, STOCK_LAST, STRANGERS_PEACE, TRUCKS, UNREAD, ZZA, ZZB, at, lines, lines_of_stock_table, read_live, stock_table, unlike_the_hours_alone, untrue_in_spite_of_gaps};
 
 struct Folder(PathBuf);
 
@@ -190,6 +190,8 @@ fn the_sides_of_a_war_change_at_the_hour_it_ends_though_nothing_else_moves() {
     let live = opened(&path, &folder.0.join("cache"));
     let descriptor = catalogue::dataset("air.superiority-sides").unwrap().descriptor();
     let whole = lines(&live, &descriptor.instance(descriptor.defaults()), 0..=39);
+    let refused = [STRANGERS_PEACE - 1, STRANGERS_PEACE].map(|hour| matches!(at(&whole, hour).get(&RECORDED), Some(Held::Dark(_))));
+    assert_eq!(refused, [true, false], "the sides are not known while a country without a slot is at war, and known from the hour that war ends");
     let shown = [PEACE - 2, PEACE - 1, PEACE, PEACE + 1].map(|hour| at(&whole, hour));
     let sides = shown.each_ref().map(|lines| lines.keys().filter(|&&key| key != RECORDED).count());
     assert!(sides == [2, 2, 3, 3], "two allies are one side until the war ends, and two sides after it: {shown:#?}");
