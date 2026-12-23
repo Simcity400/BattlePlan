@@ -12,6 +12,7 @@ test = false
 bench = false
 
 [dependencies]
+read-threads.workspace = true
 recording-format.workspace = true
 recording-query.workspace = true
 replay-columnar.workspace = true

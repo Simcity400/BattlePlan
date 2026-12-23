@@ -2,25 +2,33 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::ops::{Deref, Range, RangeInclusive};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Instant;
-
-use rayon::prelude::*;
 
 use crate::answers::Answer;
 use crate::cache::{Held, Item, KeyMap, View};
 use crate::cells::{AliveRef, ColumnRef, Filter};
-use crate::lanes::{Follow, Lane, LaneKey};
+use crate::lanes::{Follow, Lane, LaneKey, Stay, Want};
 use crate::line::Resolved;
 use crate::plane::{Plane, VALUE};
 use crate::reader::{Inner, unreadable};
-use crate::source::{Chunks, Epoch, EpochEntry, RunInfo, TableInfo, YearPage};
+use crate::source::{Chunks, Epoch, EpochEntry, RowSet, RunInfo, Start, TableInfo, Window, YearPage};
 use crate::{
     AliveAt, At, Births, CarriedAt, CarriedView, CellsAt, Changed, ColumnAt, ColumnId, CountryId, Field, FormId, Generation, History, Hour, HourRows, Key, Keys, Kind, Lifetimes, Line, LineId, LogAt,
     Moves, OpenSpan, Place, Reader, Refusal, RunId, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES, SampledAt, SpansAt, Standing, Standings, Stretch, TableId, TableMaskChanges, Upcoming,
 };
 
 pub(crate) const INLINE_LANES: usize = 16;
+pub(crate) const WORTH_SPREADING: u64 = 1 << 17;
+
+fn looks(entry: &EpochEntry) -> u64 {
+    u64::from(entry.changes) + u64::from(entry.keys)
+}
+
+pub(crate) fn share(entry: &EpochEntry, low: Hour, high: Hour) -> u64 {
+    let hours = u64::from(high.min(entry.last).abs_diff(low.max(entry.first)));
+    u64::from(entry.keys) + u64::from(entry.changes) * hours / u64::from(entry.last.abs_diff(entry.first)).max(1)
+}
 
 pub struct Slot<T> {
     index: usize,
@@ -90,7 +98,7 @@ pub(crate) enum Ask {
     Appended { at: At, table: TableId },
     Sampled { at: At, table: TableId },
     Standings { line: Line, table: TableId, hours: RangeInclusive<Hour> },
-    Cells { at: At, column: ColumnId, ordinals: Vec<u32> },
+    Cells { at: At, column: ColumnId, rows: Vec<u32> },
 }
 
 impl Ask {
@@ -138,7 +146,6 @@ pub(crate) struct Need {
     pub chunks: Chunks,
     pub events: bool,
     pub entry: Option<Result<EntryRef, Refusal>>,
-    pub epoch: Option<Result<Arc<Epoch>, Refusal>>,
     pub keys: Option<Arc<KeyMap>>,
 }
 
@@ -164,7 +171,7 @@ impl Needs {
             self.list[at].events |= events;
             return Ok(at);
         }
-        self.list.push(Need { run, table: table.table, column, kind, hour, chunks, events, entry: None, epoch: None, keys: None });
+        self.list.push(Need { run, table: table.table, column, kind, hour, chunks, events, entry: None, keys: None });
         let at = self.list.len() - 1;
         self.index.insert((run, column, hour, chunks), at);
         Ok(at)
@@ -185,7 +192,6 @@ pub(crate) struct Scratch {
     lines: Vec<(LineId, Arc<Resolved>)>,
     order: Vec<usize>,
     lanes: Vec<(LaneKey, Lane, Range<usize>)>,
-    moved: Vec<Moved>,
 }
 
 impl Scratch {
@@ -197,7 +203,6 @@ impl Scratch {
         self.lines.clear();
         self.order.clear();
         self.lanes.clear();
-        self.moved.clear();
     }
 }
 
@@ -226,7 +231,7 @@ pub(crate) fn keep_stored(mut answers: Stored) {
     let _ = ANSWERS.try_with(move |held| held.borrow_mut().push(answers));
 }
 
-pub(crate) fn release_scratch() {
+pub fn release_scratch() {
     let _ = SCRATCH.try_with(|held| *held.borrow_mut() = Vec::new());
     let _ = ANSWERS.try_with(|held| *held.borrow_mut() = Vec::new());
 }
@@ -347,7 +352,7 @@ impl<'r> Batch<'r> {
     }
 
     pub fn cells(&mut self, at: &At, column: ColumnId, ordinals: &[u32]) -> Slot<CellsAt> {
-        self.ask(Ask::Cells { at: *at, column, ordinals: ordinals.to_vec() })
+        self.ask(Ask::Cells { at: *at, column, rows: ordinals.to_vec() })
     }
 
     pub fn standings(&mut self, line: &Line, table: TableId, hours: RangeInclusive<Hour>) -> Slot<Standings> {
@@ -359,7 +364,7 @@ impl<'r> Batch<'r> {
         let inner: &'r Inner = &reader.inner;
         let mut s = std::mem::take(&mut self.scratch);
         let mut answers = stored();
-        let mut ctx = Ctx { inner, generation: self.generation.clone(), expected: self.expected, deadline, follow: self.follow, held: Mutex::new(HashMap::new()), lines: std::mem::take(&mut s.lines) };
+        let mut ctx = Ctx { inner, generation: self.generation.clone(), expected: self.expected, deadline, follow: self.follow, ahead: HashMap::new(), lines: std::mem::take(&mut s.lines) };
         if ctx.admit_generation().is_err() {
             answers.extend(s.asks.iter().map(|_| Some(Err(Refusal::Cancelled))));
             s.lines = ctx.lines;
@@ -386,28 +391,23 @@ impl<'r> Batch<'r> {
             }
         }
         ctx.locate_rest(&mut s.needs.list);
-        ctx.warm(&mut s.needs.list, &mut s.order);
         ctx.materialise(&mut s);
+        ctx.read_ahead(&s.asks);
+        for (ask, answer) in crate::moves::moves(&ctx, &s.asks).into_iter().chain(crate::scan::named(&ctx, &s.asks)) {
+            s.planned[ask] = answer.map(|answer| Planned::Answered(Box::new(answer)));
+        }
         let later_count = s.planned.iter().filter(|p| matches!(p, Ok(Planned::Later))).count();
         if ctx.inner.threads.spread(later_count, 1) {
-            let planned_vec = std::mem::take(&mut s.planned);
-            let results: Vec<_> = ctx.inner.threads.run(|| {
-                s.asks
-                    .par_iter()
-                    .zip(planned_vec.into_par_iter())
-                    .with_max_len(1)
-                    .map(|(ask, planned)| {
-                        let out = planned.and_then(|planned| answer(&ctx, ask, planned, &s.planes, &s.needs.list));
-                        let out = match out {
-                            Ok(_) if ctx.admit_generation().is_err() => Err(Refusal::Cancelled),
-                            other => other,
-                        };
-                        engine_allocation::collect();
-                        Some(out)
-                    })
-                    .collect()
-            });
-            answers.extend(results);
+            let planned: Vec<(&Ask, Result<Planned, Refusal>)> = s.asks.iter().zip(s.planned.drain(..)).collect();
+            answers.extend(ctx.inner.threads.map(planned, 1, |(ask, planned)| {
+                let out = planned.and_then(|planned| answer(&ctx, ask, planned, &s.planes, &s.needs.list));
+                let out = match out {
+                    Ok(_) if ctx.admit_generation().is_err() => Err(Refusal::Cancelled),
+                    other => other,
+                };
+                engine_allocation::collect();
+                Some(out)
+            }));
         } else {
             for (ask, planned) in s.asks.iter().zip(s.planned.drain(..)) {
                 let answer = planned.and_then(|planned| answer(&ctx, ask, planned, &s.planes, &s.needs.list));
@@ -418,7 +418,6 @@ impl<'r> Batch<'r> {
                 answers.push(Some(answer));
             }
         }
-        ctx.prefetch(&s.moved);
         s.lines = std::mem::take(&mut ctx.lines);
         keep(s);
         crate::Answers::new(answers)
@@ -443,22 +442,13 @@ impl Placed {
     }
 }
 
-pub(crate) struct Moved {
-    pub run: RunId,
-    pub table: TableId,
-    pub column: ColumnId,
-    pub chunks: Chunks,
-    pub entry: EntryRef,
-    pub direction: i8,
-}
-
 pub struct Ctx<'r> {
     pub inner: &'r Inner,
     generation: Generation,
     expected: u64,
     deadline: Option<Instant>,
     follow: Option<Follow>,
-    held: Mutex<HashMap<(RunId, ColumnId, Hour, Chunks), Result<Arc<Epoch>, Refusal>>>,
+    ahead: HashMap<(RunId, ColumnId, Hour), Vec<Arc<Epoch>>>,
     lines: Vec<(LineId, Arc<Resolved>)>,
 }
 
@@ -474,14 +464,14 @@ fn holding(epochs: &[EpochEntry], hour: Hour) -> Option<usize> {
     }
 }
 
-fn located(source: &dyn crate::source::Source, view: &View<'_>, run: &RunInfo, table: &TableInfo, column: ColumnId, hour: Hour) -> Option<Result<EntryRef, Refusal>> {
+fn located(inner: &Inner, view: &View<'_>, run: &RunInfo, table: &TableInfo, column: ColumnId, hour: Hour) -> Option<Result<EntryRef, Refusal>> {
     let none = || Refusal::refused("damaged", format!("no epoch of {} holds hour {hour}", table.title));
     if table.years == 0 {
         return Some(Err(none()));
     }
     let mut cap = run.year_of(hour).min(table.years - 1);
     loop {
-        let Some(year) = source.latest_year_at(run.id, column, cap) else {
+        let Some(year) = inner.source.with(|source| source.latest_year_at(run.id, column, cap)) else {
             return Some(Err(none()));
         };
         let Some(Held::Page(page)) = view.get(&Item::Page { run: run.id, column, year }) else { return None };
@@ -509,7 +499,7 @@ impl<'r> Ctx<'r> {
     }
 
     pub fn runs(&self) -> &'r [RunInfo] {
-        self.inner.source.runs()
+        self.inner.source.with(|source| source.runs())
     }
 
     pub fn run(&self, run: RunId) -> Result<&'r RunInfo, Refusal> {
@@ -574,7 +564,7 @@ impl<'r> Ctx<'r> {
         }
         let mut cap = run.year_of(hour).min(table.years - 1);
         loop {
-            let Some(year) = self.inner.source.latest_year_at(run.id, column, cap) else {
+            let Some(year) = self.inner.source.with(|source| source.latest_year_at(run.id, column, cap)) else {
                 return Err(none());
             };
             let page = self.page(run.id, column, year)?;
@@ -588,21 +578,32 @@ impl<'r> Ctx<'r> {
         }
     }
 
-    pub fn epoch(&self, run: RunId, column: ColumnId, entry: &EpochEntry) -> Result<Arc<Epoch>, Refusal> {
-        self.epoch_chunks(run, column, entry, Chunks::ALL)
-    }
-
-    pub(crate) fn epoch_chunks(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> Result<Arc<Epoch>, Refusal> {
-        let key = (run, column, entry.first, chunks);
-        if let Some(held) = self.held().get(&key) {
-            return held.clone();
-        }
-        let result = match self.inner.cached_epoch(run, column, entry.first, chunks) {
-            Some(epoch) => Ok(epoch),
-            None => self.admit().and_then(|()| self.inner.decode(run, column, entry, chunks).map_err(|error| unreadable(&error).into())),
+    pub(crate) fn window(&self, run: RunId, column: ColumnId, kind: Kind, entry: &EpochEntry, window: &Window<'_>) -> Result<Arc<Epoch>, Refusal> {
+        let read = |window: &Window<'_>| {
+            self.admit()?;
+            self.inner.source.with(|source| source.window(run, column, entry, window, Start::Fresh)).map(Arc::new).map_err(|error| Refusal::from(unreadable(&error)))
         };
-        self.held().insert(key, result.clone());
-        result
+        if window.only.is_some() {
+            return read(window);
+        }
+        let covers = |epoch: &&Arc<Epoch>| epoch.first <= window.after && window.through <= epoch.last;
+        if window.chunks == Chunks::ALL
+            && let Some(epoch) = self.ahead.get(&(run, column, entry.first)).and_then(|ahead| ahead.iter().find(covers))
+        {
+            return Ok(Arc::clone(epoch));
+        }
+        let kept = self.inner.cached_epoch(run, column, entry.first, window.chunks);
+        if let Some(epoch) = kept.as_ref().filter(covers) {
+            return Ok(Arc::clone(epoch));
+        }
+        let stay = Stay::of(entry, kind);
+        if !stay.is_glimpse(window.after, window.through) {
+            return read(window);
+        }
+        let (after, through) = stay.around(window.after, window.through, kept.as_deref());
+        let epoch = read(&Window { after, through, ..*window })?;
+        self.inner.keep_epoch(run, column, entry.first, window.chunks, &epoch);
+        Ok(epoch)
     }
 
     fn closing_entry(&self, need: &Need, first: Hour) -> Option<EntryRef> {
@@ -610,19 +611,36 @@ impl<'r> Ctx<'r> {
         self.entry(run, table, need.column, first).ok().filter(|entry| entry.first < first && entry.last == first)
     }
 
-    fn closing(&self, need: &Need, first: Hour) -> Option<Arc<Epoch>> {
-        let entry = self.closing_entry(need, first)?;
-        self.epoch_chunks(need.run, need.column, &entry, need.chunks).ok()
+    pub fn entries(&self, run: &RunInfo, table: &TableInfo, column: ColumnId, first: Hour, last: Hour) -> Result<Vec<EntryRef>, Refusal> {
+        let mut entries = vec![self.entry(run, table, column, first)?];
+        while let Some(end) = entries.last().map(|entry| entry.last).filter(|&end| end < last && end < run.last) {
+            let next = self.entry(run, table, column, end + 1)?;
+            if next.first > last {
+                break;
+            }
+            entries.push(next);
+        }
+        Ok(entries)
     }
 
-    pub(crate) fn epoch_at(&self, run: &RunInfo, table: &TableInfo, column: ColumnId, hour: Hour) -> Result<(EntryRef, Arc<Epoch>), Refusal> {
-        let entry = self.entry(run, table, column, hour)?;
-        let epoch = self.epoch(run.id, column, &entry)?;
-        Ok((entry, epoch))
-    }
-
-    fn held(&self) -> std::sync::MutexGuard<'_, HashMap<(RunId, ColumnId, Hour, Chunks), Result<Arc<Epoch>, Refusal>>> {
-        self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    pub(crate) fn windows(&self, run: RunId, column: ColumnId, kind: Kind, entries: &[EntryRef], span: &Window<'_>, mut take: impl FnMut(&Arc<Epoch>)) -> Result<(), Refusal> {
+        let read = |entry: &EntryRef| {
+            let window = Window { after: span.after.max(entry.first), through: span.through.min(entry.last), ..*span };
+            self.window(run, column, kind, entry, &window)
+        };
+        let threads = self.inner.threads;
+        for wave in entries.chunks(threads.width()) {
+            if wave.iter().map(|entry| looks(entry)).sum::<u64>() >= WORTH_SPREADING && threads.spread(wave.len(), 1) {
+                for epoch in threads.map(wave, 1, read) {
+                    take(&epoch?);
+                }
+            } else {
+                for entry in wave {
+                    take(&read(entry)?);
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn keys(&self, run: RunId, table: TableId) -> Result<Arc<KeyMap>, Refusal> {
@@ -644,15 +662,11 @@ impl<'r> Ctx<'r> {
         if let Some(Held::Keys(keys)) = view.get(&Item::Keys { run: need.run, table: need.table }) {
             need.keys = Some(keys);
         }
-        need.entry = located(&*self.inner.source, view, run, table, need.column, need.hour);
-        if let Some(Ok(entry)) = &need.entry
-            && let Some(Held::Epoch(epoch)) = view.get(&Item::Epoch { run: need.run, column: need.column, first: entry.first, chunks: need.chunks })
-        {
-            need.epoch = Some(Ok(epoch));
-        }
+        need.entry = located(self.inner, view, run, table, need.column, need.hour);
     }
 
     fn locate_rest(&self, needs: &mut [Need]) {
+        let threads = self.inner.threads;
         let missing_entries: Vec<usize> = needs.iter().enumerate().filter(|(_, need)| need.entry.is_none()).map(|(at, _)| at).collect();
         if !self.inner.threads.spread(missing_entries.len(), self.inner.inline) {
             for at in missing_entries {
@@ -675,7 +689,7 @@ impl<'r> Ctx<'r> {
                         && table.years > 0
                     {
                         let cap = run.year_of(hour).min(table.years - 1);
-                        if let Some(year) = self.inner.source.latest_year_at(run_id, column, cap)
+                        if let Some(year) = self.inner.source.with(|source| source.latest_year_at(run_id, column, cap))
                             && view.get(&Item::Page { run: run_id, column, year }).is_none()
                         {
                             unique_pages.push((run_id, column, year));
@@ -699,38 +713,24 @@ impl<'r> Ctx<'r> {
                 let (decoded_pages, decoded_keys): (
                     Vec<(Item, Held, u64)>,
                     Vec<((RunId, TableId), Option<Arc<KeyMap>>)>,
-                ) = self.inner.threads.run(|| {
-                    rayon::join(
-                        || {
-                            if unique_pages.is_empty() {
-                                return Vec::new();
-                            }
-                            unique_pages
-                                .par_iter()
-                                .with_max_len(2)
-                                .filter_map(|&(run_id, column, year)| {
-                                    self.admit().ok()?;
-                                    let decoded = self.inner.decode_page(run_id, column, year).ok()?;
-                                    let bytes = decoded.held() as u64;
-                                    Some((Item::Page { run: run_id, column, year }, Held::Page(decoded), bytes))
-                                })
-                                .collect()
-                        },
-                        || {
-                            if !do_pre_keys {
-                                return Vec::new();
-                            }
-                            pre_missing_keys
-                                .par_iter()
-                                .with_max_len(1)
-                                .map(|&(run, table)| {
-                                    let keys = self.admit().ok().and_then(|()| self.inner.decode_keys(run, table).ok());
-                                    ((run, table), keys)
-                                })
-                                .collect()
-                        },
-                    )
-                });
+                ) = threads.join(
+                    || {
+                        let read = |&(run_id, column, year): &(RunId, ColumnId, u32)| {
+                            self.admit().ok()?;
+                            let decoded = self.inner.decode_page(run_id, column, year).ok()?;
+                            let bytes = decoded.held() as u64;
+                            Some((Item::Page { run: run_id, column, year }, Held::Page(decoded), bytes))
+                        };
+                        threads.map(&unique_pages, 2, read).into_iter().flatten().collect()
+                    },
+                    || {
+                        let read = |&(run, table): &(RunId, TableId)| {
+                            let keys = self.admit().ok().and_then(|()| self.inner.decode_keys(run, table).ok());
+                            ((run, table), keys)
+                        };
+                        if do_pre_keys { threads.map(&pre_missing_keys, 1, read) } else { Vec::new() }
+                    },
+                );
                 let mut to_cache: Vec<(Item, Held, u64)> = Vec::with_capacity(decoded_pages.len() + decoded_keys.len());
                 if !decoded_pages.is_empty() {
                     to_cache.extend(decoded_pages);
@@ -762,7 +762,7 @@ impl<'r> Ctx<'r> {
                 for &at in &missing_entries {
                     let need = &mut needs[at];
                     if let Ok((run, table)) = self.table(need.run, need.table) {
-                        need.entry = located(&*self.inner.source, &view, run, table, need.column, need.hour);
+                        need.entry = located(self.inner, &view, run, table, need.column, need.hour);
                     }
                     if need.entry.is_none() {
                         still_missing.push(at);
@@ -784,50 +784,44 @@ impl<'r> Ctx<'r> {
                     Vec<(Item, Held, u64)>,
                 ) = {
                     let parts: Vec<(((RunId, TableId, ColumnId, Hour), Result<EntryRef, Refusal>), Vec<(Item, Held, u64)>)> =
-                        self.inner.threads.run(|| {
-                            fallback_queries
-                                .par_iter()
-                                .with_max_len(4)
-                                .map(|&(run_id, table_id, column, hour)| {
-                                    let mut local_pages: Vec<(Item, Held, u64)> = Vec::new();
-                                    let res = self.table(run_id, table_id).and_then(|(run, table)| {
-                                        let none = || Refusal::refused("damaged", format!("no epoch of {} holds hour {hour}", table.title));
-                                        if table.years == 0 {
-                                            return Err(none());
+                        threads.map(&fallback_queries, 4, |&(run_id, table_id, column, hour)| {
+                            let mut local_pages: Vec<(Item, Held, u64)> = Vec::new();
+                            let res = self.table(run_id, table_id).and_then(|(run, table)| {
+                                let none = || Refusal::refused("damaged", format!("no epoch of {} holds hour {hour}", table.title));
+                                if table.years == 0 {
+                                    return Err(none());
+                                }
+                                let mut cap = run.year_of(hour).min(table.years - 1);
+                                loop {
+                                    let Some(year) = self.inner.source.with(|source| source.latest_year_at(run_id, column, cap)) else {
+                                        return Err(none());
+                                    };
+                                    let cached = {
+                                        let view = self.inner.cache().read();
+                                        match view.get(&Item::Page { run: run_id, column, year }) {
+                                            Some(Held::Page(page)) => Some(page),
+                                            _ => None,
                                         }
-                                        let mut cap = run.year_of(hour).min(table.years - 1);
-                                        loop {
-                                            let Some(year) = self.inner.source.latest_year_at(run_id, column, cap) else {
-                                                return Err(none());
-                                            };
-                                            let cached = {
-                                                let view = self.inner.cache().read();
-                                                match view.get(&Item::Page { run: run_id, column, year }) {
-                                                    Some(Held::Page(page)) => Some(page),
-                                                    _ => None,
-                                                }
-                                            };
-                                            let page = match cached {
-                                                Some(page) => page,
-                                                None => {
-                                                    self.admit()?;
-                                                    let decoded = self.inner.decode_page(run_id, column, year).map_err(|error| Refusal::from(unreadable(&error)))?;
-                                                    local_pages.push((Item::Page { run: run_id, column, year }, Held::Page(Arc::clone(&decoded)), decoded.held() as u64));
-                                                    decoded
-                                                }
-                                            };
-                                            if let Some(at) = holding(&page.epochs, hour) {
-                                                return if page.epochs[at].last >= hour { Ok(EntryRef { page, at }) } else { Err(none()) };
-                                            }
-                                            if year == 0 {
-                                                return Err(none());
-                                            }
-                                            cap = year - 1;
+                                    };
+                                    let page = match cached {
+                                        Some(page) => page,
+                                        None => {
+                                            self.admit()?;
+                                            let decoded = self.inner.decode_page(run_id, column, year).map_err(|error| Refusal::from(unreadable(&error)))?;
+                                            local_pages.push((Item::Page { run: run_id, column, year }, Held::Page(Arc::clone(&decoded)), decoded.held() as u64));
+                                            decoded
                                         }
-                                    });
-                                    (((run_id, table_id, column, hour), res), local_pages)
-                                })
-                                .collect()
+                                    };
+                                    if let Some(at) = holding(&page.epochs, hour) {
+                                        return if page.epochs[at].last >= hour { Ok(EntryRef { page, at }) } else { Err(none()) };
+                                    }
+                                    if year == 0 {
+                                        return Err(none());
+                                    }
+                                    cap = year - 1;
+                                }
+                            });
+                            (((run_id, table_id, column, hour), res), local_pages)
                         });
                     let mut entries = Vec::with_capacity(parts.len());
                     let mut pages = Vec::new();
@@ -864,16 +858,10 @@ impl<'r> Ctx<'r> {
         let resolved: Vec<((RunId, TableId), Option<Arc<KeyMap>>)> = if !self.inner.threads.spread(missing_keys.len(), self.inner.inline) {
             missing_keys.into_iter().map(|(run, table)| ((run, table), self.keys(run, table).ok())).collect()
         } else {
-            let decoded: Vec<((RunId, TableId), Option<Arc<KeyMap>>)> = self.inner.threads.run(|| {
-                missing_keys
-                    .par_iter()
-                    .with_max_len(1)
-                    .map(|&(run, table)| {
-                        let keys = self.admit().ok().and_then(|()| self.inner.decode_keys(run, table).ok());
-                        engine_allocation::collect();
-                        ((run, table), keys)
-                    })
-                    .collect()
+            let decoded: Vec<((RunId, TableId), Option<Arc<KeyMap>>)> = threads.map(&missing_keys, 1, |&(run, table)| {
+                let keys = self.admit().ok().and_then(|()| self.inner.decode_keys(run, table).ok());
+                engine_allocation::collect();
+                ((run, table), keys)
             });
             let to_cache: Vec<(Item, Held, u64)> = decoded
                 .iter()
@@ -892,497 +880,235 @@ impl<'r> Ctx<'r> {
         }
     }
 
-    fn warm(&self, needs: &mut [Need], order: &mut Vec<usize>) {
-        order.clear();
-        if self.inner.source.cursors() {
-            return;
-        }
-        order.extend(needs.iter().enumerate().filter(|(_, need)| need.epoch.is_none() && matches!(need.entry, Some(Ok(_)))).map(|(at, _)| at));
-        if order.is_empty() {
-            return;
-        }
-        order.sort_unstable_by_key(|&at| needs[at].entry.as_ref().and_then(|entry| entry.as_ref().ok()).map_or(0, |entry| crate::source::stored(entry)));
-        let decode = |need: &Need| match &need.entry {
-            Some(Ok(entry)) => self.epoch_chunks(need.run, need.column, entry, need.chunks),
-            _ => Err(Refusal::Late),
-        };
-        if !self.inner.threads.spread(order.len(), self.inner.inline) {
-            for &at in order.iter() {
-                let result = decode(&needs[at]);
-                needs[at].epoch = Some(result);
-            }
-            return;
-        }
-        let shared: &[Need] = needs;
-        let order: &[usize] = order;
-        let results: Vec<(usize, Result<Arc<Epoch>, Refusal>)> = self.inner.threads.run(|| {
-            order
-                .par_iter()
-                .with_max_len(1)
-                .map(|&at| {
-                    let result = decode(&shared[at]);
-                    engine_allocation::collect();
-                    (at, result)
-                })
-                .collect()
-        });
-        for (at, result) in results {
-            needs[at].epoch = Some(result);
-        }
-    }
-
     fn materialise(&self, s: &mut Scratch) {
-        let needs = &s.needs.list;
-        s.planes.clear();
-        s.planes.extend(needs.iter().map(|need| match (&need.entry, &need.epoch) {
-            (Some(Err(refusal)), _) | (_, Some(Err(refusal))) => Err(refusal.clone()),
+        let Scratch { needs, planes, order, lanes, .. } = s;
+        let needs = &needs.list;
+        planes.clear();
+        planes.extend(needs.iter().map(|need| match &need.entry {
+            Some(Err(refusal)) => Err(refusal.clone()),
             _ => Err(Refusal::Late),
         }));
-        s.order.clear();
-        let cursors = self.inner.source.cursors();
-        s.order.extend(needs.iter().enumerate().filter(|(_, need)| matches!(need.epoch, Some(Ok(_))) || (cursors && need.epoch.is_none() && matches!(need.entry, Some(Ok(_))))).map(|(at, _)| at));
-        s.order.sort_unstable_by_key(|&at| (needs[at].run, needs[at].column, needs[at].chunks, needs[at].hour));
-        if s.order.is_empty() {
-            let mut lanes = self.inner.lanes();
-            lanes.begin();
-            lanes.trim(self.inner.limits.materialised, self.decoder_room());
-            return;
-        }
+        order.clear();
+        order.extend((0..needs.len()).filter(|&at| matches!(needs[at].entry, Some(Ok(_)))));
+        order.sort_unstable_by_key(|&at| (needs[at].run, needs[at].column, needs[at].chunks, needs[at].hour));
         {
-            let mut lanes = self.inner.lanes();
-            lanes.begin();
+            let mut held = self.inner.lanes();
+            held.begin();
             let mut start = 0;
-            while start < s.order.len() {
-                let first = &needs[s.order[start]];
-                let key: LaneKey = (first.run, first.column, first.chunks);
-                let mut end = start + 1;
-                while end < s.order.len() && {
-                    let next = &needs[s.order[end]];
-                    (next.run, next.column, next.chunks) == key
-                } {
-                    end += 1;
-                }
-                s.lanes.push((key, lanes.take_for(key, self.follow), start..end));
+            while start < order.len() {
+                let key_of = |at: usize| -> LaneKey { (needs[at].run, needs[at].column, needs[at].chunks) };
+                let key = key_of(order[start]);
+                let end = start + order[start..].iter().take_while(|&&at| key_of(at) == key).count();
+                lanes.push((key, held.take_for(key, self.follow), start..end));
                 start = end;
             }
         }
-        let order = &s.order;
-        let built_compact_this_batch = std::sync::atomic::AtomicBool::new(false);
-        let serve = |(_, lane, range): &mut (LaneKey, Lane, Range<usize>)| {
-            lane.served.clear();
-            for &at in &order[range.clone()] {
-                let need = &needs[at];
-                let Some(Ok(entry)) = &need.entry else {
-                    lane.served.push(Err(Refusal::Late));
-                    continue;
-                };
-                let epoch = match &need.epoch {
-                    Some(Ok(epoch)) => Some(epoch),
-                    _ => None,
-                };
-                let compact_val_bytes: u64 = match need.kind {
-                    Kind::Bool | Kind::U8 | Kind::I8 => 1,
-                    Kind::U16 | Kind::I16 => 2,
-                    Kind::U32 | Kind::I32 | Kind::OptionalU32 | Kind::OptionalI32 => 4,
-                    _ => 8,
-                };
-                let est_compact_bytes = u64::from(entry.changes)
-                    .saturating_mul(2 + compact_val_bytes)
-                    .saturating_add(u64::from(entry.keys).saturating_mul(compact_val_bytes + 1));
-                let compact_eligible = cursors
-                    && epoch.is_none()
-                    && !need.events
-                    && need.chunks == Chunks::ALL
-                    && !entry.parts.is_empty()
-                    && entry.changes >= 150_000
-                    && est_compact_bytes <= (3 << 20)
-                    && entry.keys <= 65_535
-                    && entry.last > entry.first
-                    && (entry.last - entry.first) >= 1_000
-                    && (entry.last - entry.first) <= 65_535
-                    && !matches!(
-                        need.kind,
-                        Kind::Bytes | Kind::U32List | Kind::U64List | Kind::Opaque | Kind::OptionalI64 | Kind::OptionalU64
-                    );
-                let compact = if cursors && epoch.is_none() && !need.events && need.chunks == Chunks::ALL && !entry.parts.is_empty() {
-                    if let Some(found) = self.inner.source.compact_cached(need.run, need.column, entry, need.chunks) {
-                        Some(found)
-                    } else if compact_eligible
-                        && self.inner.source.is_compact_hot(need.run, need.column, entry, need.chunks)
-                        && !built_compact_this_batch.swap(true, std::sync::atomic::Ordering::AcqRel)
-                    {
-                        match self.inner.source.build_compact_epoch(need.run, need.column, entry, need.chunks) {
-                            Ok(found) => found,
-                            Err(error) => {
-                                lane.served.push(Err(unreadable(&error).into()));
-                                continue;
-                            }
-                        }
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
-                let seek = |plane: &mut Plane| {
-                    self.admit()?;
-                    if compact_eligible {
-                        self.inner.source.note_compact_seen(need.run, need.column, entry, need.chunks);
-                    }
-                    self.inner.source.seek_plane(need.run, need.column, entry, need.chunks, need.hour, plane).map_err(|error| unreadable(&error).into())
-                };
-                let open = |plane: &mut Plane, reuse, skip_snapshot| {
-                    self.admit()?;
-                    self.inner.source.cursor(need.run, need.column, entry, plane, reuse, skip_snapshot).map_err(|error| unreadable(&error).into())
-                };
-                let via = (epoch.is_some() && lane.crossing(entry.first, self.follow)).then(|| self.closing(need, entry.first)).flatten();
-                let via_cursor = (epoch.is_none() && compact.is_none() && lane.crossing(entry.first, self.follow)).then(|| self.closing_entry(need, entry.first).map(|entry| entry.first)).flatten();
-                let bundled = entry.parts.first().is_some_and(|part| part.slot.is_some());
-                let plane = lane.serve(need.kind, entry.first, entry.last, entry.keys, entry.changes, bundled, epoch, compact.as_ref(), via.as_ref(), via_cursor, need.hour, need.events, self.follow, &self.inner.work, seek, open);
-                lane.served.push(plane);
+        let section = |need: &Need, entry: &EpochEntry| entry.parts.first().filter(|part| part.slot.is_some()).map(|part| (need.run, need.table, part.extent.offset));
+        let mut busiest: HashMap<(RunId, TableId, u64), u32> = HashMap::new();
+        for need in order.iter().map(|&at| &needs[at]) {
+            if let Some(Ok(entry)) = &need.entry
+                && let Some(section) = section(need, entry)
+            {
+                let most = busiest.entry(section).or_default();
+                *most = entry.changes.max(*most);
             }
-        };
-        enum LaneWork {
-            Single((LaneKey, Lane, Range<usize>)),
-            Bundle(RunId, Vec<(LaneKey, Lane, Range<usize>, usize)>),
         }
-        let mut work_items: Vec<LaneWork> = Vec::with_capacity(s.lanes.len());
-        if cursors && s.lanes.len() >= 2 {
-            let mut by_extent: HashMap<(RunId, u64, u32), Vec<usize>> = HashMap::new();
-            for (li, (_, lane, range)) in s.lanes.iter().enumerate() {
-                if range.len() != 1 {
-                    continue;
-                }
-                let need = &needs[order[range.start]];
-                if need.epoch.is_some() || need.events || need.kind == Kind::Bytes {
-                    continue;
-                }
+        let mut reads: Vec<Read> = Vec::new();
+        for (at, (_, lane, range)) in lanes.iter_mut().enumerate() {
+            let mut wants = Vec::new();
+            let mut sources: Vec<(&Need, Option<EntryRef>)> = Vec::new();
+            for &need in &order[range.clone()] {
+                let need = &needs[need];
                 let Some(Ok(entry)) = &need.entry else { continue };
-                let Some(part0) = entry.parts.first() else { continue };
-                if part0.slot.is_none() {
-                    continue;
+                let mut closing = None;
+                let beside = section(need, entry).and_then(|section| busiest.get(&section)).copied().unwrap_or(0);
+                lane.plan(need.kind, Stay::of(entry, need.kind).beside(beside), need.hour, need.events, self.follow, &mut wants, || {
+                    closing = self.closing_entry(need, entry.first);
+                    closing.as_deref().map(|entry| Stay::of(entry, need.kind))
+                });
+                for want in &wants[sources.len()..] {
+                    sources.push((need, if want.closing { closing.clone() } else { Some(entry.clone()) }));
                 }
-                if !lane.can_bundle_seek(entry.first, entry.changes, need.hour, self.follow) {
-                    continue;
-                }
-                if need.chunks == Chunks::ALL
-                    && !entry.parts.is_empty()
-                    && self.inner.source.compact_cached(need.run, need.column, entry, need.chunks).is_some()
-                {
-                    continue;
-                }
-                by_extent.entry((need.run, part0.extent.offset, part0.extent.stored)).or_default().push(li);
             }
-            let mut slots: Vec<Option<(LaneKey, Lane, Range<usize>)>> = s.lanes.drain(..).map(Some).collect();
-            for ((run, _, _), indices) in by_extent {
-                if indices.len() < 2 {
-                    continue;
-                }
-                let mut group = Vec::with_capacity(indices.len());
-                for li in indices {
-                    let (key, mut lane, range) = slots[li].take().expect("bundle lane present");
-                    let need = &needs[order[range.start]];
-                    let entry = need.entry.as_ref().and_then(|e| e.as_ref().ok()).expect("entry checked");
-                    let buf_idx = lane.begin_bundle_seek(need.kind, entry.first, need.hour, self.follow);
-                    group.push((key, lane, range, buf_idx));
-                }
-                work_items.push(LaneWork::Bundle(run, group));
-            }
-            for item in slots.into_iter().flatten() {
-                work_items.push(LaneWork::Single(item));
-            }
-        } else {
-            for item in s.lanes.drain(..) {
-                work_items.push(LaneWork::Single(item));
+            reads.extend(wants.into_iter().zip(sources).filter_map(|(want, (need, entry))| Some(Read { lane: at, run: need.run, column: need.column, chunks: need.chunks, entry: entry?, want, just: None, only: None, done: None })));
+        }
+        self.read_all(&mut reads);
+        for read in reads {
+            if let Some(done) = read.done {
+                lanes[read.lane].1.give(&read.want, done);
             }
         }
+        let land = |(_, lane, _): &mut (LaneKey, Lane, Range<usize>)| lane.land();
+        if self.inner.threads.spread(lanes.len(), self.inner.inline) {
+            self.inner.threads.map(&mut *lanes, 8, land);
+        } else {
+            lanes.iter_mut().for_each(land);
+        }
+        let mut held = self.inner.lanes();
+        for (key, mut lane, range) in lanes.drain(..) {
+            for (&at, plane) in order[range].iter().zip(lane.served.drain(..)) {
+                planes[at] = plane;
+            }
+            held.put_back(key, lane);
+        }
+        held.trim(self.inner.limits.materialised);
+    }
 
-        let serve_bundle = |run: RunId, group: &mut Vec<(LaneKey, Lane, Range<usize>, usize)>| {
-            let admit = self.admit();
-            if let Err(refusal) = admit {
-                for (_, lane, _, buf_idx) in group.iter_mut() {
-                    lane.fail_bundle_seek(*buf_idx, refusal.clone());
-                }
-                return;
-            }
-            let is_eligible = |range: &Range<usize>| {
-                let need = &needs[order[range.start]];
-                let entry = need.entry.as_ref().and_then(|e| e.as_ref().ok()).expect("entry checked");
-                let val_bytes: u64 = match need.kind {
-                    Kind::Bool | Kind::U8 | Kind::I8 => 1,
-                    Kind::U16 | Kind::I16 => 2,
-                    Kind::U32 | Kind::I32 | Kind::OptionalU32 | Kind::OptionalI32 => 4,
-                    _ => 8,
-                };
-                let est_bytes = u64::from(entry.changes)
-                    .saturating_mul(2 + val_bytes)
-                    .saturating_add(u64::from(entry.keys).saturating_mul(val_bytes + 1));
-                need.chunks == Chunks::ALL
-                    && !entry.parts.is_empty()
-                    && entry.changes >= 150_000
-                    && est_bytes <= (3 << 20)
-                    && entry.keys <= 65_535
-                    && entry.last > entry.first
-                    && (entry.last - entry.first) >= 1_000
-                    && (entry.last - entry.first) <= 65_535
-                    && !matches!(
-                        need.kind,
-                        Kind::Bytes | Kind::U32List | Kind::U64List | Kind::Opaque | Kind::OptionalI64 | Kind::OptionalU64
-                    )
-            };
-            let eligible_indices: Vec<usize> = group
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, (_, _, range, _))| is_eligible(range).then_some(idx))
-                .collect();
-            let bundle_worth_compact = !eligible_indices.is_empty();
-            let bundle_hot = eligible_indices.len() >= 2
-                && bundle_worth_compact
-                && eligible_indices.iter().any(|&idx| {
-                    let need = &needs[order[group[idx].2.start]];
-                    let entry = need.entry.as_ref().and_then(|e| e.as_ref().ok()).expect("entry checked");
-                    self.inner.source.is_compact_hot(run, need.column, entry, need.chunks)
-                })
-                && !built_compact_this_batch.swap(true, std::sync::atomic::Ordering::AcqRel);
-            if bundle_hot {
-                let compact_reqs: Vec<(ColumnId, &EpochEntry, Chunks)> = eligible_indices
-                    .iter()
-                    .map(|&idx| {
-                        let need = &needs[order[group[idx].2.start]];
-                        let entry = need.entry.as_ref().and_then(|e| e.as_ref().ok()).expect("entry checked");
-                        (need.column, &**entry, need.chunks)
-                    })
-                    .collect();
-                match self.inner.source.build_bundle_compact_epochs(run, &compact_reqs) {
-                    Ok(Some(built)) => {
-                        let mut done = vec![false; group.len()];
-                        for (&idx, ce_opt) in eligible_indices.iter().zip(built) {
-                            if let Some(ce) = ce_opt {
-                                let (_, lane, range, buf_idx) = &mut group[idx];
-                                let need = &needs[order[range.start]];
-                                let entry = need.entry.as_ref().and_then(|e| e.as_ref().ok()).expect("entry checked");
-                                lane.finish_bundle_compact(*buf_idx, ce, entry.first, entry.last, need.hour, &self.inner.work);
-                                done[idx] = true;
-                            }
-                        }
-                        let remaining: Vec<usize> = (0..group.len()).filter(|&idx| !done[idx]).collect();
-                        if remaining.is_empty() {
-                            return;
-                        }
-                        if remaining.len() >= 2 {
-                            let reqs: Vec<(ColumnId, &EpochEntry, Chunks, Hour)> = remaining
-                                .iter()
-                                .map(|&idx| {
-                                    let need = &needs[order[group[idx].2.start]];
-                                    let entry = need.entry.as_ref().and_then(|e| e.as_ref().ok()).expect("entry checked");
-                                    (need.column, &**entry, need.chunks, need.hour)
-                                })
-                                .collect();
-                            let res = {
-                                let mut planes: Vec<&mut Plane> = Vec::with_capacity(remaining.len());
-                                for (idx, (_, lane, _, buf_idx)) in group.iter_mut().enumerate() {
-                                    if !done[idx] {
-                                        planes.push(lane.bundle_plane_mut(*buf_idx));
-                                    }
-                                }
-                                self.inner.source.seek_bundle_planes(run, &reqs, &mut planes)
-                            };
-                            match res {
-                                Ok(true) => {
-                                    for &idx in &remaining {
-                                        let (_, lane, range, buf_idx) = &mut group[idx];
-                                        let need = &needs[order[range.start]];
-                                        let entry = need.entry.as_ref().and_then(|e| e.as_ref().ok()).expect("entry checked");
-                                        lane.finish_bundle_seek(*buf_idx, entry.first, entry.last, entry.changes, need.hour, &self.inner.work);
-                                    }
-                                    return;
-                                }
-                                Ok(false) => {}
-                                Err(error) => {
-                                    let refusal: Refusal = unreadable(&error).into();
-                                    for &idx in &remaining {
-                                        let (_, lane, _, buf_idx) = &mut group[idx];
-                                        lane.fail_bundle_seek(*buf_idx, refusal.clone());
-                                    }
-                                    return;
-                                }
-                            }
-                        }
-                        for &idx in &remaining {
-                            let (key, lane, range, buf_idx) = &mut group[idx];
-                            lane.cancel_bundle_seek(*buf_idx);
-                            let mut tmp = (*key, std::mem::take(lane), range.clone());
-                            serve(&mut tmp);
-                            *lane = tmp.1;
-                        }
-                        return;
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        let refusal: Refusal = unreadable(&error).into();
-                        for (_, lane, _, buf_idx) in group.iter_mut() {
-                            lane.fail_bundle_seek(*buf_idx, refusal.clone());
-                        }
-                        return;
-                    }
-                }
-            }
-            let reqs: Vec<(ColumnId, &EpochEntry, Chunks, Hour)> = group
-                .iter()
-                .map(|(_, _, range, _)| {
-                    let need = &needs[order[range.start]];
-                    let entry = need.entry.as_ref().and_then(|e| e.as_ref().ok()).expect("entry checked");
-                    (need.column, &**entry, need.chunks, need.hour)
-                })
-                .collect();
-            let res = {
-                let mut planes: Vec<&mut Plane> = group.iter_mut().map(|(_, lane, _, buf_idx)| lane.bundle_plane_mut(*buf_idx)).collect();
-                self.inner.source.seek_bundle_planes(run, &reqs, &mut planes)
-            };
-            match res {
-                Ok(true) => {
-                    for (_, lane, range, buf_idx) in group.iter_mut() {
-                        let need = &needs[order[range.start]];
-                        let entry = need.entry.as_ref().and_then(|e| e.as_ref().ok()).expect("entry checked");
-                        if bundle_worth_compact && is_eligible(range) {
-                            self.inner.source.note_compact_seen(run, need.column, entry, need.chunks);
-                        }
-                        lane.finish_bundle_seek(*buf_idx, entry.first, entry.last, entry.changes, need.hour, &self.inner.work);
-                    }
-                }
-                Ok(false) => {
-                    for (key, lane, range, buf_idx) in group.iter_mut() {
-                        lane.cancel_bundle_seek(*buf_idx);
-                        let mut tmp = (*key, std::mem::take(lane), range.clone());
-                        serve(&mut tmp);
-                        *lane = tmp.1;
-                    }
-                }
-                Err(error) => {
-                    let refusal: Refusal = unreadable(&error).into();
-                    for (_, lane, _, buf_idx) in group.iter_mut() {
-                        lane.fail_bundle_seek(*buf_idx, refusal.clone());
-                    }
-                }
-            }
+    pub(crate) fn part(&self, lane: usize, run: RunId, column: ColumnId, kind: Kind, entry: EntryRef, (low, high): (Hour, Hour)) -> Result<Arc<Epoch>, Box<Read>> {
+        let (from, to) = (low.max(entry.first), high.min(entry.last));
+        let stay = Stay::of(&entry, kind);
+        let kept = self.inner.cached_epoch(run, column, entry.first, Chunks::ALL);
+        if let Some(kept) = kept.as_ref().filter(|kept| kept.first <= from && to <= kept.last) {
+            return Ok(Arc::clone(kept));
+        }
+        let (after, through) = if stay.is_glimpse(from, to) { stay.around(from, to, kept.as_deref()) } else { (from, to) };
+        let want = Want { plan: 0, closing: false, low: from, high: to, after, through, start: Start::Fresh };
+        Err(Box::new(Read { lane, run, column, chunks: Chunks::ALL, entry, want, just: Some((low, high)), only: None, done: None }))
+    }
+
+    pub(crate) fn row_read(&self, lane: usize, run: RunId, column: ColumnId, entry: EntryRef, hour: Hour) -> Read {
+        let want = Want { plan: 0, closing: false, low: hour, high: hour, after: hour, through: hour, start: Start::Fresh };
+        Read { lane, run, column, chunks: Chunks::ALL, entry, want, just: Some((hour, hour)), only: None, done: None }
+    }
+
+    pub(crate) fn landed(&self, read: Read) -> Option<Result<Arc<Epoch>, Refusal>> {
+        let epoch = match read.done? {
+            Ok(epoch) => Arc::new(epoch),
+            Err(refusal) => return Some(Err(refusal)),
         };
+        if Stay::of(&read.entry, epoch.snapshot.kind).is_glimpse(read.want.low, read.want.high) {
+            self.inner.keep_epoch(read.run, read.column, read.entry.first, Chunks::ALL, &epoch);
+        }
+        Some(Ok(epoch))
+    }
 
-        let total_lanes: usize = work_items
-            .iter()
-            .map(|item| match item {
-                LaneWork::Single(_) => 1,
-                LaneWork::Bundle(_, group) => group.len(),
-            })
-            .sum();
-        let has_bundle = work_items.iter().any(|item| matches!(item, LaneWork::Bundle(..)));
-        let inline_cap = if (has_bundle && total_lanes >= 4) || total_lanes > self.inner.inline { 1 } else { self.inner.inline };
-        if !self.inner.threads.spread(work_items.len(), inline_cap) {
-            for item in &mut work_items {
-                match item {
-                    LaneWork::Single(lane) => serve(lane),
-                    LaneWork::Bundle(run, group) => serve_bundle(*run, group),
+    fn read_ahead(&mut self, asks: &[Ask]) {
+        let mut reads: Vec<Read> = Vec::new();
+        for ask in asks {
+            let (from, to, columns): (&At, &At, Vec<ColumnId>) = match ask {
+                Ask::Changed { from, to, columns } => {
+                    let alive = columns.iter().map(|column| ColumnId { table: column.table, field: Field::Alive });
+                    (from, to, columns.iter().copied().chain(alive).collect())
                 }
-            }
-        } else {
-            let est_range = |range: &Range<usize>| -> u64 {
-                order[range.clone()]
-                    .iter()
-                    .map(|&at| match &needs[at].entry {
-                        Some(Ok(e)) => u64::from(e.keys).saturating_add(u64::from(e.changes)),
-                        _ => 0,
-                    })
-                    .sum()
+                Ask::TableChanges { from, to, watched } => {
+                    let columns = watched.iter().flat_map(|&(table, mask)| {
+                        std::iter::once(Field::Alive).chain((0..64).filter(move |column| mask & 1 << column != 0).map(Field::Value)).map(move |field| ColumnId { table, field })
+                    });
+                    (from, to, columns.collect())
+                }
+                _ => continue,
             };
-            work_items.sort_unstable_by(|a, b| {
-                let est = |item: &LaneWork| -> u64 {
-                    match item {
-                        LaneWork::Single((_, _, range)) => est_range(range),
-                        LaneWork::Bundle(_, group) => group.iter().map(|(_, _, range, _)| est_range(range)).sum(),
-                    }
-                };
-                est(b).cmp(&est(a))
-            });
-            struct CollectOnDrop;
-            impl Drop for CollectOnDrop {
-                fn drop(&mut self) {
-                    engine_allocation::collect();
-                }
-            }
-            self.inner.threads.run(|| {
-                work_items.par_iter_mut().with_max_len(1).for_each_init(
-                    || CollectOnDrop,
-                    |_, item| match item {
-                        LaneWork::Single(lane) => serve(lane),
-                        LaneWork::Bundle(run, group) => serve_bundle(*run, group),
-                    },
-                );
-            });
-        }
-        for item in work_items {
-            match item {
-                LaneWork::Single(lane) => s.lanes.push(lane),
-                LaneWork::Bundle(_, group) => {
-                    for (key, lane, range, _) in group {
-                        s.lanes.push((key, lane, range));
-                    }
-                }
-            }
-        }
-        for (_, lane, range) in &mut s.lanes {
-            for (&at, plane) in order[range.clone()].iter().zip(lane.served.drain(..)) {
-                s.planes[at] = plane;
-            }
-            if self.deadline.is_some() {
-                let need = &needs[order[range.start]];
-                if let Some(Ok(entry)) = &need.entry {
-                    s.moved.push(Moved { run: need.run, table: need.table, column: need.column, chunks: need.chunks, entry: entry.clone(), direction: lane.direction });
-                }
-            }
-        }
-        let mut lanes = self.inner.lanes();
-        for (key, lane, _) in s.lanes.drain(..) {
-            lanes.put_back(key, lane);
-        }
-        lanes.trim(self.inner.limits.materialised, self.decoder_room());
-    }
-
-    fn decoder_room(&self) -> u64 {
-        self.inner.limits.epoch_cache.saturating_sub(self.inner.cache.held())
-    }
-
-    fn prefetch(&self, moved: &[Moved]) {
-        if self.inner.source.cursors() || self.deadline.is_none() || moved.is_empty() {
-            return;
-        }
-        let mut next: Vec<(RunId, ColumnId, Chunks, EntryRef)> = Vec::new();
-        for item in moved {
-            if self.admit().is_err() {
-                return;
-            }
-            let Ok((run, table)) = self.table(item.run, item.table) else { continue };
-            let hour = if item.direction < 0 { item.entry.first - 1 } else { item.entry.last + 1 };
-            if hour < run.first || hour > run.last {
+            let (low, high) = (from.hour.min(to.hour), from.hour.max(to.hour));
+            let (Ok(first), Ok(last)) = (self.place(from), self.place(to)) else { continue };
+            if first.index != last.index || low == high {
                 continue;
             }
-            if let Ok(entry) = self.entry(run, table, item.column, hour)
-                && !self.inner.has_epoch(item.run, item.column, entry.first, item.chunks)
-            {
-                next.push((item.run, item.column, item.chunks, entry));
+            let run = first.stretch.run;
+            for column in columns {
+                let Ok(Some((held, info))) = self.table_if_held(run, column.table) else { continue };
+                let Some(kind) = info.kind(column.field).filter(|_| !info.log && has_values(&info.standing_at(high))) else { continue };
+                let Ok(entry) = self.entry(held, info, column, low) else { continue };
+                if entry.changes > 0 && high <= entry.last {
+                    reads.extend(self.part(0, run, column, kind, entry, (low, high)).err().map(|read| *read));
+                }
             }
         }
-        next.sort_unstable_by_key(|(.., entry)| crate::source::stored(entry));
-        next.dedup_by_key(|(run, column, chunks, entry)| (*run, *column, *chunks, entry.first));
-        for (run, column, chunks, entry) in next {
-            if self.admit().is_err() {
-                return;
+        reads.sort_by(|a, b| (a.section(), a.column).cmp(&(b.section(), b.column)));
+        reads.dedup_by(|a, b| (a.section(), a.column) == (b.section(), b.column));
+        let shared: Vec<bool> = (0..reads.len()).map(|at| [at.checked_sub(1), Some(at + 1)].into_iter().flatten().filter_map(|other| reads.get(other)).any(|other| reads[at].shares(other))).collect();
+        let mut shared = shared.into_iter();
+        reads.retain(|_| shared.next().unwrap_or(false));
+        self.read_all(&mut reads);
+        for read in reads {
+            let at = (read.run, read.column, read.entry.first);
+            if let Some(Ok(epoch)) = self.landed(read) {
+                self.ahead.entry(at).or_default().push(epoch);
             }
-            match self.inner.decode_if_room(run, column, &entry, chunks) {
-                Ok(true) => {}
-                Ok(false) | Err(_) => return,
+        }
+    }
+
+    pub(crate) fn read_all(&self, reads: &mut [Read]) {
+        if reads.is_empty() {
+            return;
+        }
+        reads.sort_by(|a, b| (a.section(), &a.only, a.skips()).cmp(&(b.section(), &b.only, b.skips())));
+        let mut groups: Vec<&mut [Read]> = reads.chunk_by_mut(|a, b| a.shares(b)).collect();
+        let work = |group: &[Read]| group.iter().map(|read| looks(&read.entry)).sum::<u64>();
+        groups.sort_by_key(|group| std::cmp::Reverse(work(group)));
+        if groups.iter().map(|group| work(group)).sum::<u64>() < WORTH_SPREADING || !self.inner.threads.spread(groups.len(), 1) {
+            groups.into_iter().for_each(|group| self.read_group(group));
+            return;
+        }
+        self.inner.threads.map(groups, 1, |group| {
+            self.read_group(group);
+            engine_allocation::collect();
+        });
+    }
+
+    fn read_group(&self, group: &mut [Read]) {
+        if let Err(refusal) = self.admit() {
+            group.iter_mut().for_each(|read| read.done = Some(Err(refusal.clone())));
+            return;
+        }
+        let refused = |error: std::io::Error| -> Refusal { unreadable(&error).into() };
+        let wants = || group.iter().map(|read| &read.want);
+        let after = wants().map(|want| want.after).max().unwrap_or(Hour::MIN).min(wants().map(|want| want.low).min().unwrap_or(Hour::MIN));
+        let through = wants().map(|want| want.through).min().unwrap_or(Hour::MAX).max(wants().map(|want| want.high).max().unwrap_or(Hour::MAX));
+        let only = group[0].only.clone();
+        let window = Window { chunks: group[0].chunks, only: only.as_ref(), after, through };
+        if group.len() > 1 {
+            let (run, skipped) = (group[0].run, group[0].skips());
+            let mut starts: Vec<Start> = group.iter_mut().map(|read| std::mem::take(&mut read.want.start)).collect();
+            let columns: Vec<(ColumnId, &EpochEntry)> = group.iter().map(|read| (read.column, &*read.entry)).collect();
+            match self.inner.source.with(|source| source.window_bundle(run, &columns, &window, &mut starts)) {
+                Ok(Some(epochs)) => {
+                    group.iter_mut().zip(epochs).for_each(|(read, epoch)| read.done = Some(Ok(epoch)));
+                    return;
+                }
+                Ok(None) => group.iter_mut().zip(starts).for_each(|(read, start)| read.want.start = start),
+                Err(_) => group.iter_mut().filter(|_| skipped).for_each(|read| read.want.start = Start::Skipped),
             }
+        }
+        for read in group {
+            if let Err(refusal) = self.admit() {
+                read.done = Some(Err(refusal));
+                continue;
+            }
+            let window = Window { after: read.want.after, through: read.want.through, ..window };
+            let epoch = self.inner.source.with(|source| source.window(read.run, read.column, &read.entry, &window, std::mem::take(&mut read.want.start))).map_err(refused);
+            read.done = Some(epoch);
         }
     }
 }
+
+pub(crate) struct Read {
+    pub lane: usize,
+    pub run: RunId,
+    pub column: ColumnId,
+    chunks: Chunks,
+    pub entry: EntryRef,
+    want: Want,
+    just: Option<(Hour, Hour)>,
+    pub only: Option<RowSet>,
+    pub done: Option<Result<Epoch, Refusal>>,
+}
+
+impl Read {
+    pub fn section(&self) -> (RunId, u64, Option<(Hour, Hour)>) {
+        let offset = self.entry.parts.first().map_or(0, |part| part.extent.offset);
+        (self.run, offset, self.just)
+    }
+
+    fn skips(&self) -> bool {
+        matches!(self.want.start, Start::Skipped)
+    }
+
+    fn shares(&self, other: &Self) -> bool {
+        let part = |read: &Self| read.entry.parts.first().filter(|part| part.slot.is_some()).map(|part| part.extent);
+        self.run == other.run && self.chunks == other.chunks && self.just == other.just && self.only == other.only && self.skips() == other.skips() && part(self).is_some() && part(self) == part(other)
+    }
+}
+
 pub(crate) enum Planned {
     Column { placed: Placed, standing: Standing, value: Option<usize>, read: Option<usize>, owner: Option<usize> },
     Alive { placed: Placed, standing: Standing, alive: Option<usize>, owner: Option<usize> },
@@ -1392,6 +1118,7 @@ pub(crate) enum Planned {
     Carried(crate::carry::Plan),
     Sampled(Option<usize>),
     Later,
+    Answered(Box<Answer>),
 }
 
 fn owner_need(needs: &mut Needs, run: RunId, table: &TableInfo, scope: &Scope, hour: Hour) -> Result<Option<usize>, Refusal> {
@@ -1517,6 +1244,7 @@ fn keys_of(ctx: &Ctx<'_>, needs: &[Need], at: Option<usize>, run: RunId, table: 
 
 fn answer(ctx: &Ctx<'_>, ask: &Ask, planned: Planned, planes: &[Result<Arc<Plane>, Refusal>], needs: &[Need]) -> Result<Answer, Refusal> {
     match (ask, planned) {
+        (_, Planned::Answered(answer)) => Ok(*answer),
         (Ask::Column { at, column, scope, .. }, Planned::Column { placed, standing, value, read, owner }) => {
             let run = placed.stretch.run;
             let (_, table) = ctx.table(run, column.table)?;
@@ -1574,7 +1302,6 @@ fn answer(ctx: &Ctx<'_>, ask: &Ask, planned: Planned, planes: &[Result<Arc<Plane
         (Ask::CarriedView { at, .. }, Planned::Carried(plan)) => crate::carry::answer_view(ctx, at, plan, planes).map(Answer::CarriedView),
         (Ask::Changed { from, to, columns }, Planned::Later) => crate::scan::changed(ctx, from, to, columns).map(Answer::Changed),
         (Ask::TableChanges { from, to, watched }, Planned::Later) => crate::scan::table_changes(ctx, from, to, watched).map(|c| Answer::TableChanges(Box::new(c))),
-        (Ask::Moves { from, to, column }, Planned::Later) => crate::scan::moves(ctx, from, to, *column).map(Answer::Moves),
         (Ask::History { line, column, key, hours }, Planned::Later) => crate::scan::history(ctx, line, *column, *key, hours.clone()).map(Answer::History),
         (Ask::Born { line, table, hours, optional }, Planned::Later) => born(ctx, line, *table, hours.clone(), *optional).map(Answer::Born),
         (Ask::Lifetimes { line, table, hours }, Planned::Later) => crate::lives::lifetimes(ctx, line, *table, hours.clone()).map(Answer::Lifetimes),
@@ -1583,7 +1310,6 @@ fn answer(ctx: &Ctx<'_>, ask: &Ask, planned: Planned, planes: &[Result<Arc<Plane
         (Ask::LineLogRows { at, table, stretch, rows }, Planned::Later) => crate::carry::line_log_rows(ctx, at, *table, *stretch, rows).map(Answer::Log),
         (Ask::Appended { at, table }, Planned::Later) => crate::logs::appended(ctx, at, *table).map(Answer::Log),
         (Ask::Standings { line, table, hours }, Planned::Later) => crate::scan::standings(ctx, line, *table, hours.clone()).map(Answer::Standings),
-        (Ask::Cells { at, column, ordinals }, Planned::Later) => crate::scan::cells(ctx, at, *column, ordinals).map(Answer::Cells),
         (Ask::Sampled { at, table }, Planned::Sampled(reads)) => {
             let slices = match reads.and_then(|index| needs.get(index)) {
                 None => None,
@@ -1613,7 +1339,7 @@ fn born(ctx: &Ctx<'_>, line: &Line, table: TableId, hours: RangeInclusive<Hour>,
             return Err(Refusal::refused("not a log", format!("{} is not a log table", info.title)));
         }
         ctx.admit()?;
-        let rows = ctx.inner.source.births(stretch.run, table, first..=last).map_err(|error| Refusal::from(unreadable(&error)))?;
+        let rows = ctx.inner.source.with(|source| source.births(stretch.run, table, first..=last)).map_err(|error| Refusal::from(unreadable(&error)))?;
         stretches.push((*stretch, rows));
     }
     Ok(Births { table, stretches })
@@ -1628,6 +1354,6 @@ fn log(ctx: &Ctx<'_>, at: &At, table: TableId, rows: Range<u64>) -> Result<LogAt
     }
     ctx.admit()?;
     let standing = info.standing_at(at.hour);
-    let (kept_rows, kept_cells, columns) = ctx.inner.source.log_through(run, table, rows, at.hour).map_err(|error| Refusal::from(unreadable(&error)))?;
+    let (kept_rows, kept_cells, columns) = ctx.inner.source.with(|source| source.log_through(run, table, rows, at.hour)).map_err(|error| Refusal::from(unreadable(&error)))?;
     Ok(LogAt { at: *at, run, standing, columns, rows: kept_rows, cells: kept_cells })
 }

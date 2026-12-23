@@ -4,11 +4,11 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use crate::cache::{Cache, Held, Item, KeyMap};
 use crate::clock::Clock;
 use crate::interest::{Asker, DEFAULT};
-use crate::lanes::{Lanes, Work};
+use crate::lanes::Lanes;
 use crate::line::{self, Branches, Choices, Resolved};
 use crate::reads::Marks;
-use crate::source::{Chunks, Epoch, EpochEntry, Lexicon, RunInfo, Source, YearPage};
-use crate::threads::Threads;
+use crate::source::{Chunks, Epoch, Lexicon, RunInfo, Source, YearPage};
+use read_threads::{Threads, Within};
 use crate::{Batch, BranchId, ColumnId, Facts, FormId, Frontier, Generation, Hour, Interest, Line, LineId, Place, Refused, Revision, RunId, StringId, TableId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,7 +54,6 @@ pub struct ReaderMemory {
     pub materialised: u64,
     pub materialised_cap: u64,
     pub kept: u64,
-    pub kept_epochs: u64,
     pub followed_own: u64,
     pub lexicons: u64,
     pub facts: u64,
@@ -77,14 +76,13 @@ pub struct CarryPriors {
 }
 
 pub struct Inner {
-    pub source: Arc<dyn Source>,
+    pub source: Within<dyn Source>,
     pub revision: Revision,
     pub limits: Limits,
     pub clock: Arc<dyn Clock>,
     pub branches: Branches,
     pub cache: Arc<Cache>,
     pub lanes: Mutex<Lanes>,
-    pub work: Work,
     pub lexicons: Vec<OnceLock<Lexicon>>,
     pub empty_keys: Arc<KeyMap>,
     pub threads: Threads,
@@ -118,7 +116,7 @@ impl Reader {
     }
 
     pub fn replace_source(&self, source: Arc<dyn Source>, threads: Option<Threads>) -> Reader {
-        Self::new(source, self.inner.limits, Arc::clone(&self.inner.clock), threads.unwrap_or_else(|| self.inner.threads.clone()))
+        Self::new(source, self.inner.limits, Arc::clone(&self.inner.clock), threads.unwrap_or(self.inner.threads))
     }
 
     pub fn extend_source(&self, source: Arc<dyn Source>, stable_ids: bool, added_lex_runs: Vec<bool>) -> Reader {
@@ -154,7 +152,7 @@ impl Reader {
             source,
             self.inner.limits,
             Arc::clone(&self.inner.clock),
-            self.inner.threads.clone(),
+            self.inner.threads,
             reused_cache,
             Some(lexicons),
             Some(marks),
@@ -182,14 +180,13 @@ impl Reader {
             branches,
             cache,
             lanes: Mutex::new(Lanes::default()),
-            work: Work::default(),
             lexicons,
             empty_keys: Arc::new(KeyMap::default()),
             threads,
             inline: crate::batch::INLINE_LANES,
             marks,
             carry_priors: Mutex::new(CarryPriors::default()),
-            source,
+            source: Within::new(threads, source),
         };
         Reader { inner: Arc::new(inner) }
     }
@@ -199,11 +196,11 @@ impl Reader {
     }
 
     pub fn superseded(&self) -> bool {
-        self.inner.source.superseded()
+        self.inner.source.with(|source| source.superseded())
     }
 
     pub fn facts(&self) -> &Facts {
-        self.inner.source.facts()
+        self.inner.source.with(|source| source.facts())
     }
 
     pub fn branches(&self) -> &Branches {
@@ -211,11 +208,11 @@ impl Reader {
     }
 
     pub fn holds(&self, table: TableId) -> bool {
-        self.inner.source.runs().iter().any(|run| run.table(table).is_some())
+        self.inner.source.with(|source| source.runs()).iter().any(|run| run.table(table).is_some())
     }
 
     pub fn run_holds(&self, run: RunId, table: TableId) -> bool {
-        self.inner.source.runs().iter().find(|held| held.id == run).is_some_and(|held| held.table(table).is_some())
+        self.inner.source.with(|source| source.runs()).iter().find(|held| held.id == run).is_some_and(|held| held.table(table).is_some())
     }
 
     pub fn key_map(&self, run: RunId, table: TableId) -> Result<Arc<crate::cache::KeyMap>, crate::Refusal> {
@@ -226,7 +223,7 @@ impl Reader {
     }
 
     pub fn line(&self, branch: BranchId, choices: &Choices) -> Result<Line, Refused> {
-        let resolved = line::resolve(self.inner.source.runs(), branch, choices)?;
+        let resolved = line::resolve(self.inner.source.with(|source| source.runs()), branch, choices)?;
         let line = resolved.line.clone();
         self.inner.cache.add_line(line.id, Arc::new(resolved));
         Ok(line)
@@ -234,7 +231,7 @@ impl Reader {
 
     pub fn place(&self, line: &Line, hour: Hour) -> Place {
         match self.inner.resolved(line.id) {
-            Some(resolved) => resolved.place(self.inner.source.runs(), hour),
+            Some(resolved) => resolved.place(self.inner.source.with(|source| source.runs()), hour),
             None => Place::Outside { first: hour, last: hour - 1 },
         }
     }
@@ -264,11 +261,11 @@ impl Reader {
     }
 
     pub fn form(&self, name: &str, version: u32) -> Stored {
-        let held = self.inner.source.runs().iter().flat_map(|run| &run.tables).find_map(|table| match table.table {
+        let held = self.inner.source.with(|source| source.runs()).iter().flat_map(|run| &run.tables).find_map(|table| match table.table {
             TableId::Form(form) | TableId::Carry(form) if &*table.title == name => Some(form),
             TableId::Recorded(_) | TableId::Form(_) | TableId::Carry(_) => None,
         });
-        let declared = self.inner.source.form_declaration(name);
+        let declared = self.inner.source.with(|source| source.form_declaration(name));
         match (held, declared) {
             (_, Some(Some((decl_version, derived)))) if derived && decl_version != version => Stored::Stale,
             (_, Some(None)) => Stored::Undeclared,
@@ -284,7 +281,7 @@ impl Reader {
         }
         for (index, stretch) in line.stretches.iter().enumerate() {
             let Some((lo, hi)) = line.read_within(index, first, last) else { continue };
-            if self.inner.source.has_amendments(stretch.run, table, lo..=hi).unwrap_or(true) {
+            if self.inner.source.with(|source| source.has_amendments(stretch.run, table, lo..=hi)).unwrap_or(true) {
                 return true;
             }
         }
@@ -303,7 +300,7 @@ impl Reader {
             }
             let lo = stretch.first.max(first);
             let hi = stretch.last.min(last);
-            let rows = self.inner.source.amended_rows(stretch.run, table, lo..=hi).ok()??;
+            let rows = self.inner.source.with(|source| source.amended_rows(stretch.run, table, lo..=hi)).ok()??;
             out.extend(rows.into_iter().map(|(row, field)| (stretch.run, row, field)));
         }
         Some(out)
@@ -322,7 +319,7 @@ impl Reader {
             priors.bytes = 0;
         }
         self.inner.cache.trim_to(1 << 20);
-        self.inner.source.release_inactive_caches();
+        self.inner.source.with(|source| source.release_inactive_caches());
         self.facts().release_deferred();
         crate::release_scratch();
         replay_columnar::unit::reader::release_spare();
@@ -331,26 +328,25 @@ impl Reader {
     pub fn memory(&self) -> ReaderMemory {
         let cache = &self.inner.cache;
         let (directory, cache_cap) = (cache.directory(), cache.cap());
-        let (materialised, followed_own, decoders, (kept, kept_epochs)) = {
+        let (materialised, followed_own, kept) = {
             let lanes = locked(&self.inner.lanes);
-            (lanes.held(), lanes.own(), lanes.decoders(), lanes.kept())
+            (lanes.held(), lanes.own(), lanes.kept())
         };
-        let cache = cache.held().saturating_sub(directory) + decoders;
-        let block_cache = self.inner.source.cache_bytes() as u64;
-        let block_cache_cap = self.inner.source.cache_cap_bytes() as u64;
+        let cache = cache.held().saturating_sub(directory);
+        let block_cache = self.inner.source.with(|source| source.cache_bytes()) as u64;
+        let block_cache_cap = self.inner.source.with(|source| source.cache_cap_bytes()) as u64;
         let lexicons = self.inner.lexicons.iter().filter_map(OnceLock::get).map(|lexicon| lexicon.held() as u64).sum();
-        let facts = self.inner.source.facts().held() as u64;
+        let facts = self.inner.source.with(|source| source.facts()).held() as u64;
         let marks: u64 = self.inner.marks.iter().filter_map(OnceLock::get).filter_map(|held| held.as_ref().ok().and_then(Option::as_ref)).map(|marks| marks.held() as u64).sum();
-        ReaderMemory { directory, cache, cache_cap, block_cache, block_cache_cap, materialised, materialised_cap: self.inner.limits.materialised, kept, kept_epochs, followed_own, lexicons, facts, marks }
+        ReaderMemory { directory, cache, cache_cap, block_cache, block_cache_cap, materialised, materialised_cap: self.inner.limits.materialised, kept, followed_own, lexicons, facts, marks }
     }
 
     pub fn spread<T: Send, R: Send>(&self, items: Vec<T>, work: impl Fn(T) -> R + Sync + Send) -> Vec<R> {
-        use rayon::prelude::*;
         if !self.inner.threads.spread(items.len(), 1) {
-            return items.into_iter().map(work).collect();
+            return self.inner.threads.run(|| items.into_iter().map(work).collect());
         }
         let context = job_priority::context();
-        self.inner.threads.run(|| items.into_par_iter().with_max_len(1).map(|item| job_priority::with_context(context, || work(item))).collect())
+        self.inner.threads.map(items, 1, |item| job_priority::with_context(context, || work(item)))
     }
 
     pub fn run(&self, id: RunId) -> Option<&RunInfo> {
@@ -375,7 +371,7 @@ impl Inner {
     }
 
     pub fn run(&self, id: RunId) -> Option<&RunInfo> {
-        let runs = self.source.runs();
+        let runs = self.source.with(|source| source.runs());
         runs.binary_search_by_key(&id, |run| run.id).ok().map(|at| &runs[at])
     }
 
@@ -388,20 +384,20 @@ impl Inner {
     }
 
     pub fn lexicon(&self, run: RunId) -> io::Result<&Lexicon> {
-        let runs = self.source.runs();
+        let runs = self.source.with(|source| source.runs());
         let at = runs.binary_search_by_key(&run, |held| held.id).map_err(|_| io::Error::other(format!("session {} is not in this recording", run.0)))?;
         if let Some(lexicon) = self.lexicons[at].get() {
             return Ok(lexicon);
         }
-        let loaded = self.source.lexicon(run)?;
+        let loaded = self.source.with(|source| source.lexicon(run))?;
         let _ = self.lexicons[at].set(loaded);
         self.lexicons[at].get().ok_or_else(|| io::Error::other("a session's lexicon could not be kept"))
     }
 
     pub fn marks(&self, run: RunId) -> Result<Option<&Marks>, Refused> {
-        let runs = self.source.runs();
+        let runs = self.source.with(|source| source.runs());
         let at = runs.binary_search_by_key(&run, |held| held.id).map_err(|_| Refused::new("no such session", format!("session {} is not in this recording", run.0)))?;
-        let held = self.marks[at].get_or_init(|| self.source.marks(run).map_err(|error| unreadable(&error)));
+        let held = self.marks[at].get_or_init(|| self.source.with(|source| source.marks(run)).map_err(|error| unreadable(&error)));
         held.as_ref().map(Option::as_ref).map_err(Clone::clone)
     }
 
@@ -416,43 +412,25 @@ impl Inner {
         if let Some(page) = self.cached_page(run, column, year) {
             return Ok(page);
         }
-        let page = Arc::new(self.source.year(run, column, year)?);
+        let page = Arc::new(self.source.with(|source| source.year(run, column, year))?);
         let bytes = page.held() as u64;
         self.cache().insert(Item::Page { run, column, year }, Held::Page(Arc::clone(&page)), bytes);
         Ok(page)
     }
 
     pub(crate) fn decode_page(&self, run: RunId, column: ColumnId, year: u32) -> io::Result<Arc<YearPage>> {
-        Ok(Arc::new(self.source.year(run, column, year)?))
+        Ok(Arc::new(self.source.with(|source| source.year(run, column, year))?))
     }
 
     pub(crate) fn cached_epoch(&self, run: RunId, column: ColumnId, first: Hour, chunks: Chunks) -> Option<Arc<Epoch>> {
         match self.cache().get(&Item::Epoch { run, column, first, chunks }) {
             Some(Held::Epoch(epoch)) => Some(epoch),
-            _ => self.lanes().epoch((run, column, chunks), first),
+            _ => None,
         }
     }
 
-    pub fn decode(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> io::Result<Arc<Epoch>> {
-        let epoch = Arc::new(self.source.epoch(run, column, entry, chunks)?);
-        let bytes = epoch.held() as u64;
-        self.cache().insert(Item::Epoch { run, column, first: entry.first, chunks }, Held::Epoch(Arc::clone(&epoch)), bytes);
-        Ok(epoch)
-    }
-
-    pub(crate) fn has_epoch(&self, run: RunId, column: ColumnId, first: Hour, chunks: Chunks) -> bool {
-        self.cache().contains(&Item::Epoch { run, column, first, chunks })
-    }
-
-    pub(crate) fn decode_if_room(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> io::Result<bool> {
-        let epoch = self.source.epoch(run, column, entry, chunks)?;
-        let bytes = epoch.held() as u64;
-        let cache = self.cache();
-        if !cache.room(bytes) {
-            return Ok(false);
-        }
-        cache.insert(Item::Epoch { run, column, first: entry.first, chunks }, Held::Epoch(Arc::new(epoch)), bytes);
-        Ok(true)
+    pub(crate) fn keep_epoch(&self, run: RunId, column: ColumnId, first: Hour, chunks: Chunks, epoch: &Arc<Epoch>) {
+        self.cache().insert(Item::Epoch { run, column, first, chunks }, Held::Epoch(Arc::clone(epoch)), epoch.held() as u64);
     }
 
     pub fn cached_keys(&self, run: RunId, table: TableId) -> Option<Arc<KeyMap>> {
@@ -467,20 +445,19 @@ impl Inner {
         if let Some(Held::Keys(keys)) = self.cache().get(&item) {
             return Ok(keys);
         }
-        let keys = Arc::new(KeyMap::new(self.source.keys(run, table)?));
+        let keys = Arc::new(KeyMap::new(self.source.with(|source| source.keys(run, table))?));
         let bytes = keys.held() as u64;
         self.cache().insert(item, Held::Keys(Arc::clone(&keys)), bytes);
         Ok(keys)
     }
 
     pub fn decode_keys(&self, run: RunId, table: TableId) -> io::Result<Arc<KeyMap>> {
-        Ok(Arc::new(KeyMap::new(self.source.keys(run, table)?)))
+        Ok(Arc::new(KeyMap::new(self.source.with(|source| source.keys(run, table))?)))
     }
 }
 
 impl Reader {
     pub fn warm_directory(&self, line: &Line, columns: &[(TableId, crate::Field)], cancel: &std::sync::atomic::AtomicBool) {
-        use rayon::prelude::*;
         use std::sync::atomic::Ordering;
 
         if line.stretches.len() <= 1 || columns.is_empty() || cancel.load(Ordering::Acquire) {
@@ -504,7 +481,7 @@ impl Reader {
                     return;
                 }
                 let run = stretch.run;
-                let Some(run_info) = self.inner.source.runs().iter().find(|r| r.id == run) else { continue };
+                let Some(run_info) = self.inner.source.with(|source| source.runs()).iter().find(|r| r.id == run) else { continue };
                 for &table in &tables {
                     if run_info.table(table).is_none() {
                         continue;
@@ -522,7 +499,7 @@ impl Reader {
                     let y0 = run_info.year_of(stretch.first).min(tinfo.years - 1);
                     let y1 = run_info.year_of(stretch.last).min(tinfo.years - 1);
                     for year in y0..=y1 {
-                        if let Some(actual) = self.inner.source.latest_year_at(run, column, year)
+                        if let Some(actual) = self.inner.source.with(|source| source.latest_year_at(run, column, year))
                             && view.get(&Item::Page { run, column, year: actual }).is_none()
                         {
                             missing_pages.push((run, column, actual));
@@ -539,45 +516,34 @@ impl Reader {
         missing_pages.sort_unstable();
         missing_pages.dedup();
 
+        let threads = self.inner.threads;
         let staged = std::sync::atomic::AtomicU64::new(self.inner.cache.directory());
-        let (decoded_pages, decoded_keys): (Vec<(Item, Held, u64)>, Vec<(Item, Held, u64)>) = self.inner.threads.run(|| {
-            rayon::join(
-                || {
-                    missing_pages
-                        .par_iter()
-                        .with_max_len(4)
-                        .filter_map(|&(run, column, year)| {
-                            if cancel.load(Ordering::Acquire) || staged.load(Ordering::Relaxed) >= dir_cap {
-                                return None;
-                            }
-                            let decoded = self.inner.decode_page(run, column, year).ok()?;
-                            let bytes = decoded.held() as u64;
-                            if staged.fetch_add(bytes, Ordering::Relaxed).saturating_add(bytes) > dir_cap {
-                                return None;
-                            }
-                            Some((Item::Page { run, column, year }, Held::Page(decoded), bytes))
-                        })
-                        .collect()
-                },
-                || {
-                    missing_keys
-                        .par_iter()
-                        .with_max_len(2)
-                        .filter_map(|&(run, table)| {
-                            if cancel.load(Ordering::Acquire) || staged.load(Ordering::Relaxed) >= dir_cap {
-                                return None;
-                            }
-                            let decoded = self.inner.decode_keys(run, table).ok()?;
-                            let bytes = decoded.held() as u64;
-                            if staged.fetch_add(bytes, Ordering::Relaxed).saturating_add(bytes) > dir_cap {
-                                return None;
-                            }
-                            Some((Item::Keys { run, table }, Held::Keys(decoded), bytes))
-                        })
-                        .collect()
-                },
-            )
-        });
+        let full = || cancel.load(Ordering::Acquire) || staged.load(Ordering::Relaxed) >= dir_cap;
+        let fits = |bytes: u64| staged.fetch_add(bytes, Ordering::Relaxed).saturating_add(bytes) <= dir_cap;
+        let (decoded_pages, decoded_keys): (Vec<(Item, Held, u64)>, Vec<(Item, Held, u64)>) = threads.join(
+            || {
+                let read = |&(run, column, year): &(RunId, ColumnId, u32)| {
+                    if full() {
+                        return None;
+                    }
+                    let decoded = self.inner.decode_page(run, column, year).ok()?;
+                    let bytes = decoded.held() as u64;
+                    fits(bytes).then_some((Item::Page { run, column, year }, Held::Page(decoded), bytes))
+                };
+                threads.map(&missing_pages, 4, read).into_iter().flatten().collect()
+            },
+            || {
+                let read = |&(run, table): &(RunId, TableId)| {
+                    if full() {
+                        return None;
+                    }
+                    let decoded = self.inner.decode_keys(run, table).ok()?;
+                    let bytes = decoded.held() as u64;
+                    fits(bytes).then_some((Item::Keys { run, table }, Held::Keys(decoded), bytes))
+                };
+                threads.map(&missing_keys, 2, read).into_iter().flatten().collect()
+            },
+        );
         let mut to_cache = Vec::with_capacity(decoded_pages.len() + decoded_keys.len());
         to_cache.extend(decoded_pages);
         to_cache.extend(decoded_keys);

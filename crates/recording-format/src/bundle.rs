@@ -1,11 +1,15 @@
-use crate::bits::{Bytes, Out, plane_all_zero, plane_count_carries};
+use read_threads::Threads;
+use recording_index::EpochEntry;
+
+use crate::bits::{Bytes, Out};
 use crate::cell::{ColumnKind, State};
 use crate::envelope::{SectionKind, open_section, section};
 use crate::epoch::{
-    CHUNK, ChangeRun, RUN_KEY_MAJOR_D1, RUN_KEY_MAJOR_D1_SCALED, RUN_KEY_MAJOR_D2, RUN_KEY_MAJOR_D2_SCALED, RUN_KEY_MAJOR_HOUR_DELTA, delta_gcd_of,
+    CHUNK, ChangeRun, EpochSink, Prior, RUN_KEY_MAJOR_D1, RUN_KEY_MAJOR_D1_SCALED, RUN_KEY_MAJOR_D2, RUN_KEY_MAJOR_D2_SCALED, RUN_KEY_MAJOR_HOUR_DELTA, delta_gcd_of,
 };
 use crate::ids::{Hour, Ordinal};
 use crate::refused::Refused;
+use crate::window::{BUNDLE, Bounds, ChunkCells, OTHER_COUNT, ColumnRuns, Steps, Wanted, Window, bundle_chunk, give};
 
 pub(crate) const MAX_BUNDLE_COLS: usize = 64;
 pub(crate) const MAX_PACK_SLOTS: usize = 512;
@@ -683,777 +687,128 @@ pub(crate) fn extract_epoch(bundle_raw: &[u8], slot: u16, out: &mut Vec<u8>) -> 
     Ok(())
 }
 
-pub(crate) fn seek_slot_part0<S: crate::epoch::EpochSink + Send + Sync>(
-    section_raw: &[u8],
-    slot: u16,
-    filter: Option<&crate::epoch::ChunkRange>,
-    upto: Hour,
-    sink: &mut S,
-) -> Result<(ColumnKind, Hour, Hour, usize, usize, Option<crate::epoch::Prior>), Refused> {
+pub(crate) type BundlePart0Meta = (ColumnKind, Hour, Hour, usize, usize, Prior);
+
+pub(crate) fn window_slot_part0<S: EpochSink + Send + Sync>(section_raw: &[u8], slot: u16, entry: &EpochEntry, window: &Window<'_>, more: bool, sink: &mut S) -> Result<BundlePart0Meta, Refused> {
     if section_raw.first().copied() == Some(SectionKind::Pack.tag()) {
-        let item = slice_pack(section_raw, slot)?;
-        return crate::epoch::seek_epoch_part0(item, filter, upto, sink);
+        return crate::epoch::window_part0(slice_pack(section_raw, slot)?, entry, window, more, sink);
     }
-    let targets = [(slot, filter.cloned(), upto)];
-    let mut metas = seek_bundle_slots_part0(section_raw, &targets, std::slice::from_mut(sink))?
-        .ok_or_else(|| Refused::damaged("a table bundle", "is not a bundle section"))?;
+    let mut metas = window_slots_part0(section_raw, &[slot], &[entry], window, &[more], std::slice::from_mut(sink))?.ok_or_else(|| Refused::damaged("a table bundle", "is not a bundle section"))?;
     Ok(metas.pop().expect("one bundle target yields one metadata tuple"))
 }
 
-pub(crate) type BundlePart0Meta = (ColumnKind, Hour, Hour, usize, usize, Option<crate::epoch::Prior>);
-
-pub(crate) fn seek_bundle_slots_part0<S: crate::epoch::EpochSink + Send + Sync>(
-    section_raw: &[u8],
-    targets: &[(u16, Option<crate::epoch::ChunkRange>, Hour)],
-    sinks: &mut [S],
-) -> Result<Option<Vec<BundlePart0Meta>>, Refused> {
-    debug_assert_eq!(targets.len(), sinks.len());
-    if section_raw.first().copied() != Some(SectionKind::Bundle.tag()) || targets.is_empty() {
+pub(crate) fn window_slots_part0<S: EpochSink + Send + Sync>(section_raw: &[u8], slots: &[u16], entries: &[&EpochEntry], window: &Window<'_>, more: &[bool], sinks: &mut [S]) -> Result<Option<Vec<BundlePart0Meta>>, Refused> {
+    let threads = Threads::Global;
+    debug_assert_eq!(slots.len(), sinks.len());
+    if section_raw.first().copied() != Some(SectionKind::Bundle.tag()) || slots.is_empty() {
         return Ok(None);
     }
-    let bad = |detail: &'static str| Refused::damaged("a table bundle", detail);
+    let bad = |detail: &'static str| Refused::damaged(BUNDLE.what, detail);
     let mut bytes = open_section(SectionKind::Bundle, section_raw)?;
     let first = bytes.hour()?;
-    let max_span = bytes.varint_u32()?;
-    let max_through = Hour::try_from(i64::from(first) + i64::from(max_span)).map_err(|_| bad("ends out of range"))?;
+    let span = bytes.varint_u32()?;
+    let hour_at = |span: u32| Hour::try_from(i64::from(first) + i64::from(span)).map_err(|_| bad("ends out of range"));
+    let through = hour_at(span)?;
     let keys = bytes.varint_u32()? as usize;
-    let num_cols = bytes.count()?;
-    if !(2..=MAX_BUNDLE_COLS).contains(&num_cols) {
+    if let Some(entry) = entries.iter().find(|entry| first != entry.first || keys != entry.keys as usize) {
+        return Err(crate::file::differs(entry));
+    }
+    let columns = bytes.count()?;
+    if !(2..=MAX_BUNDLE_COLS).contains(&columns) || slots.iter().any(|&slot| usize::from(slot) >= columns) {
         return Err(bad("names an invalid column slot"));
     }
-    let mut seen_slots = 0u64;
-    for &(slot, _, _) in targets {
-        if usize::from(slot) >= num_cols {
-            return Err(bad("names an invalid column slot"));
-        }
-        let bit = 1u64 << slot;
-        if seen_slots & bit != 0 {
-            return Ok(None);
-        }
-        seen_slots |= bit;
+    let slots: Vec<usize> = slots.iter().map(|&slot| usize::from(slot)).collect();
+    if slots.iter().fold(0u64, |seen, slot| seen | 1 << slot).count_ones() as usize != slots.len() {
+        return Ok(None);
     }
-
-    let mut col_spans = [0u32; MAX_BUNDLE_COLS];
-    let mut col_changes = [0usize; MAX_BUNDLE_COLS];
-    let mut snap_lens = [0usize; MAX_BUNDLE_COLS];
-    let mut col_modes = [0u8; MAX_BUNDLE_COLS];
-    let mut col_scales = [0u64; MAX_BUNDLE_COLS];
-    for c in 0..num_cols {
-        let col_span = bytes.varint_u32()?;
-        if col_span > max_span {
+    let mut held = Vec::with_capacity(columns);
+    for _ in 0..columns {
+        let (own_span, changes, snapshot, mode) = (bytes.varint_u32()?, bytes.count()?, bytes.count()?, bytes.u8()?);
+        if own_span > span {
             return Err(bad("column span exceeds bundle span"));
         }
-        col_spans[c] = col_span;
-        col_changes[c] = bytes.count()?;
-        snap_lens[c] = bytes.count()?;
-        let mode = bytes.u8()?;
         if mode > COL_MODE_D2_SCALED {
             return Err(bad("names an unknown column value mode"));
         }
-        let scale = if mode == COL_MODE_D1_SCALED || mode == COL_MODE_D2_SCALED {
-            let s = bytes.varint()?;
-            if s <= 1 {
-                return Err(bad("holds an invalid column value scale"));
-            }
-            s
-        } else {
-            0
-        };
-        col_modes[c] = mode;
-        col_scales[c] = scale;
-    }
-
-    let num_chunks = bytes.count()?;
-    let mut chunk_meta = Vec::with_capacity(num_chunks.min(bytes.remaining()));
-    for _ in 0..num_chunks {
-        let ev_count = bytes.count()?;
-        let c_len = bytes.count()?;
-        chunk_meta.push((ev_count, c_len));
-    }
-
-    let mut col_snaps: [&[u8]; MAX_BUNDLE_COLS] = [&[]; MAX_BUNDLE_COLS];
-    for (c, &len) in snap_lens[..num_cols].iter().enumerate() {
-        col_snaps[c] = bytes.raw(len)?;
-    }
-
-    let valid_mask = if num_cols == 64 { u64::MAX } else { (1u64 << num_cols) - 1 };
-    let mut metas: Vec<BundlePart0Meta> = if targets.len() >= 4 && keys >= 512 && crate::allow_inner_par(targets.len() * keys, 500_000) {
-        use rayon::prelude::*;
-        targets
-            .par_iter()
-            .zip(sinks.par_iter_mut())
-            .map(|(&(slot, ref filter, _), sink)| {
-                let slot_idx = usize::from(slot);
-                let through = Hour::try_from(i64::from(first) + i64::from(col_spans[slot_idx])).map_err(|_| bad("ends out of range"))?;
-                let target_changes = col_changes[slot_idx];
-                sink.begin(ColumnKind::Number, first, through, keys, target_changes)?;
-                let prior = crate::epoch::decode_snapshot_into(ColumnKind::Number, col_snaps[slot_idx], keys, filter.as_ref(), sink)?;
-                Ok((ColumnKind::Number, first, through, keys, target_changes, prior))
-            })
-            .collect::<Result<Vec<_>, Refused>>()?
-    } else {
-        let mut out = Vec::with_capacity(targets.len());
-        for (t_idx, &(slot, ref filter, _)) in targets.iter().enumerate() {
-            let slot_idx = usize::from(slot);
-            let through = Hour::try_from(i64::from(first) + i64::from(col_spans[slot_idx])).map_err(|_| bad("ends out of range"))?;
-            let target_changes = col_changes[slot_idx];
-            sinks[t_idx].begin(ColumnKind::Number, first, through, keys, target_changes)?;
-            let prior = crate::epoch::decode_snapshot_into(ColumnKind::Number, col_snaps[slot_idx], keys, filter.as_ref(), &mut sinks[t_idx])?;
-            out.push((ColumnKind::Number, first, through, keys, target_changes, prior));
+        let scale = if matches!(mode, COL_MODE_D1_SCALED | COL_MODE_D2_SCALED) { Some(bytes.varint()?) } else { None };
+        if scale.is_some_and(|scale| scale <= 1) {
+            return Err(bad("holds an invalid column value scale"));
         }
-        out
+        let steps = Steps { second: matches!(mode, COL_MODE_D2 | COL_MODE_D2_SCALED), hours: mode == COL_MODE_HOUR_DELTA, scale: scale.map(i128::from) };
+        held.push((hour_at(own_span)?, changes, snapshot, steps));
+    }
+    let chunks = bytes.count()?;
+    let mut lengths = Vec::with_capacity(chunks.min(bytes.remaining()));
+    for _ in 0..chunks {
+        lengths.push((bytes.count()?, bytes.count()?));
+    }
+    if slots.iter().any(|&slot| keys > held[slot].2.saturating_mul(CHUNK).saturating_add(CHUNK) || held[slot].1 > section_raw.len()) {
+        return Err(bad("counts more keys or changes than its bytes can hold"));
+    }
+    let snapshots = held.iter().map(|&(_, _, length, _)| bytes.raw(length)).collect::<Result<Vec<_>, Refused>>()?;
+    let named: Vec<bool> = if window.through > first { lengths.iter().map(|&(count, _)| count > 0).collect() } else { Vec::new() };
+    let open = |((&slot, &more), sink): ((&usize, &bool), &mut S)| -> Result<BundlePart0Meta, Refused> {
+        let (own_through, changes, ..) = held[slot];
+        sink.begin(ColumnKind::Number, first, own_through, keys, changes)?;
+        let prior = crate::epoch::decode_snapshot_into(ColumnKind::Number, snapshots[slot], keys, window, (!more).then_some(if changes == 0 { &[] } else { &named[..] }), sink)?;
+        Ok((ColumnKind::Number, first, own_through, keys, changes, prior))
     };
-    let mut active_targets: Vec<(usize, usize, u64, Hour, Hour, Option<i128>, bool, bool)> = Vec::with_capacity(targets.len());
-    for (t_idx, &(slot, _, upto)) in targets.iter().enumerate() {
-        let slot_idx = usize::from(slot);
-        let through = metas[t_idx].2;
-        let target_changes = metas[t_idx].4;
-        if upto > first && target_changes > 0 {
-            let mode = col_modes[slot_idx];
-            let scale = (mode == COL_MODE_D1_SCALED || mode == COL_MODE_D2_SCALED).then(|| i128::from(col_scales[slot_idx]));
-            let use_d2 = mode == COL_MODE_D2 || mode == COL_MODE_D2_SCALED;
-            let use_hour_delta = mode == COL_MODE_HOUR_DELTA;
-            let bit = 1u64 << slot_idx;
-            active_targets.push((t_idx, slot_idx, bit, through, upto, scale, use_d2, use_hour_delta));
-        }
-    }
-
-    if active_targets.is_empty() {
+    let opening = slots.iter().zip(more).zip(sinks.iter_mut());
+    let mut metas: Vec<BundlePart0Meta> = if slots.len() >= 4 && keys >= 512 && threads.spread_within(slots.len() * keys, 500_000) {
+        threads.map(opening.collect::<Vec<_>>(), 1, open).into_iter().collect::<Result<_, Refused>>()?
+    } else {
+        opening.map(open).collect::<Result<_, Refused>>()?
+    };
+    let moving: Vec<usize> = (0..slots.len()).filter(|&target| window.through > first && held[slots[target]].1 > 0).collect();
+    if window.through <= first {
         return Ok(Some(metas));
     }
-
-    let mut chunks_to_decode: Vec<(usize, usize, &[u8])> = Vec::with_capacity(num_chunks);
-    for (chunk_idx, &(ev_count, c_len)) in chunk_meta.iter().enumerate() {
-        let slice = bytes.raw(c_len)?;
-        if ev_count == 0 {
-            if !slice.is_empty() {
-                return Err(bad("has bytes in an empty chunk"));
-            }
-            continue;
+    let moving_slots: Vec<usize> = moving.iter().map(|&target| slots[target]).collect();
+    let steps: Vec<Steps> = moving_slots.iter().map(|&slot| held[slot].3).collect();
+    let ends: Vec<Hour> = moving_slots.iter().map(|&slot| held[slot].0).collect();
+    let still = slots.iter().filter(|&&slot| held[slot].1 == 0).fold(0u64, |still, &slot| still | 1 << slot);
+    let wanted = Wanted { slots: &moving_slots, steps: &steps, ends: &ends, still, columns };
+    let (mut work, mut whole) = (Vec::with_capacity(chunks), true);
+    for (chunk, (count, length)) in lengths.into_iter().enumerate() {
+        let slice = bytes.raw(length)?;
+        if count == 0 && !slice.is_empty() {
+            return Err(bad("has bytes in an empty chunk"));
         }
-        let wanted = active_targets.iter().any(|&(t_idx, ..)| match &targets[t_idx].1 {
-            Some(range) => (range.start as usize..range.end as usize).contains(&chunk_idx),
-            None => true,
-        });
-        if wanted {
-            chunks_to_decode.push((chunk_idx, ev_count, slice));
+        if count > 0 && window.wants_chunk(chunk) {
+            work.push((chunk, count, slice));
+        } else {
+            whole &= count == 0;
         }
     }
-
-    let all_same_upto = active_targets.iter().all(|t| t.4 == active_targets[0].4);
-    let common_upto_i64 = i64::from(active_targets[0].4);
-    let all_full_span = active_targets.iter().all(|t| t.3 == max_through);
-    let total_union_events: usize = chunks_to_decode.iter().map(|&(_, ev_count, _)| ev_count).sum();
-    let par_cols = chunks_to_decode.len() <= 3 && active_targets.len() >= 6 && total_union_events >= 16_384 && crate::allow_inner_par(total_union_events, 200_000);
-
-    type SlotChunkOut = (usize, Vec<Ordinal>, Vec<u8>, Vec<i64>, Vec<bool>);
-    let decode_chunk = |&(chunk_idx, ev_count, slice): &(usize, usize, &[u8])| -> Result<Vec<SlotChunkOut>, Refused> {
-        let mut cb = Bytes::new(slice);
-        let active_keys = cb.count()?;
-        let base_ord = chunk_idx
-            .checked_mul(CHUNK)
-            .and_then(|v| Ordinal::try_from(v).ok())
-            .ok_or_else(|| bad("names a chunk out of range"))?;
-        if ev_count > cb.remaining() {
-            return Err(bad("counts more chunk events than its bytes can hold"));
-        }
-        let mut key_counts = Vec::with_capacity(active_keys.min(ev_count).min(cb.remaining()));
-        let mut ord = base_ord;
-        let mut key_total = 0usize;
-        for j in 0..active_keys {
-            let delta = cb.varint_u32()?;
-            if j > 0 && delta == 0 {
-                return Err(bad("names duplicate keys in a chunk"));
-            }
-            ord = if j == 0 {
-                base_ord.checked_add(delta).ok_or_else(|| bad("names a key out of range"))?
-            } else {
-                ord.checked_add(delta).ok_or_else(|| bad("names a key out of range"))?
-            };
-            if (ord - base_ord) as usize >= CHUNK {
-                return Err(bad("names a key outside its chunk"));
-            }
-            let kcnt = cb.count()?;
-            if kcnt == 0 {
-                return Err(bad("names an active key with no events"));
-            }
-            key_total = key_total.checked_add(kcnt).ok_or_else(|| bad("overflows chunk count"))?;
-            key_counts.push((ord, kcnt));
-        }
-        if key_total != ev_count {
-            return Err(bad("holds another number of chunk events than its header"));
-        }
-
-        let mut slot_to_active = [u8::MAX; MAX_BUNDLE_COLS];
-        let mut active_chunk_mask = 0u64;
-        let mut hour_delta_mask = 0u64;
-        for (a_idx, &(t_idx, slot_idx, target_bit, _, _, _, _, use_hour_delta)) in active_targets.iter().enumerate() {
-            let in_range = match &targets[t_idx].1 {
-                Some(range) => (range.start as usize..range.end as usize).contains(&chunk_idx),
-                None => true,
-            };
-            if in_range {
-                slot_to_active[slot_idx] = a_idx as u8;
-                active_chunk_mask |= target_bit;
-                if use_hour_delta {
-                    hour_delta_mask |= target_bit;
-                }
-            }
-        }
-
-        let first_i64 = i64::from(first);
-        let max_through_i64 = i64::from(max_through);
-        let n_act = active_targets.len();
-        let mut counts: Vec<(u32, u32)> = vec![(0, 0); n_act * active_keys];
-        let mut target_total: Vec<usize> = vec![0; n_act];
-        let mut target_last_ki: Vec<usize> = vec![0; n_act];
-        let mut target_any_applied: Vec<bool> = vec![false; n_act];
-        let mut hd_events: Vec<Vec<(u32, Hour)>> = Vec::new();
-        let mut hd_last_applied: Vec<usize> = Vec::new();
-        let mut present_mask = 0u64;
-
-        if all_same_upto && all_full_span && hour_delta_mask == 0 {
-            let mut key_apply: Vec<u32> = Vec::with_capacity(key_counts.len());
-            for &(_, kcnt) in &key_counts {
-                key_apply.push(cb.count_hours_le(
-                    kcnt,
-                    first_i64,
-                    max_through_i64,
-                    common_upto_i64,
-                    "a table bundle",
-                    "holds an event outside its epoch or out of order",
-                )?);
-            }
-            let mut k_apply = [0u32; MAX_BUNDLE_COLS];
-            let mut k_after = [0u32; MAX_BUNDLE_COLS];
-            for (ki, (&(_, kcnt), &apply_u)) in key_counts.iter().zip(&key_apply).enumerate() {
-                let apply_u = apply_u as usize;
-                let mut key_hit = 0u64;
-                if apply_u > 0 {
-                    let mut run_mask = 0u64;
-                    let mut run_len = 0u32;
-                    for _ in 0..apply_u {
-                        let mask = cb.varint()?;
-                        if mask == run_mask && run_len > 0 {
-                            run_len += 1;
-                            continue;
-                        }
-                        if run_len > 0 {
-                            let mut hit = run_mask & active_chunk_mask;
-                            key_hit |= hit;
-                            while hit != 0 {
-                                let bit = hit.trailing_zeros() as usize;
-                                hit &= hit - 1;
-                                k_apply[bit] += run_len;
-                            }
-                        }
-                        if mask == 0 || (mask & !valid_mask) != 0 {
-                            return Err(bad("holds an invalid column mask"));
-                        }
-                        present_mask |= mask;
-                        run_mask = mask;
-                        run_len = 1;
-                    }
-                    if run_len > 0 {
-                        let mut hit = run_mask & active_chunk_mask;
-                        key_hit |= hit;
-                        while hit != 0 {
-                            let bit = hit.trailing_zeros() as usize;
-                            hit &= hit - 1;
-                            k_apply[bit] += run_len;
-                        }
-                    }
-                }
-                if kcnt > apply_u {
-                    let mut run_mask = 0u64;
-                    let mut run_len = 0u32;
-                    for _ in apply_u..kcnt {
-                        let mask = cb.varint()?;
-                        if mask == run_mask && run_len > 0 {
-                            run_len += 1;
-                            continue;
-                        }
-                        if run_len > 0 {
-                            let mut hit = run_mask & active_chunk_mask;
-                            key_hit |= hit;
-                            while hit != 0 {
-                                let bit = hit.trailing_zeros() as usize;
-                                hit &= hit - 1;
-                                k_after[bit] += run_len;
-                            }
-                        }
-                        if mask == 0 || (mask & !valid_mask) != 0 {
-                            return Err(bad("holds an invalid column mask"));
-                        }
-                        present_mask |= mask;
-                        run_mask = mask;
-                        run_len = 1;
-                    }
-                    if run_len > 0 {
-                        let mut hit = run_mask & active_chunk_mask;
-                        key_hit |= hit;
-                        while hit != 0 {
-                            let bit = hit.trailing_zeros() as usize;
-                            hit &= hit - 1;
-                            k_after[bit] += run_len;
-                        }
-                    }
-                }
-                let mut kh = key_hit;
-                while kh != 0 {
-                    let bit = kh.trailing_zeros() as usize;
-                    kh &= kh - 1;
-                    let a_idx = usize::from(slot_to_active[bit]);
-                    let ap = k_apply[bit];
-                    let tot = ap + k_after[bit];
-                    k_apply[bit] = 0;
-                    k_after[bit] = 0;
-                    counts[a_idx * active_keys + ki] = (ap, tot);
-                    target_total[a_idx] += tot as usize;
-                    if ap > 0 {
-                        target_any_applied[a_idx] = true;
-                        target_last_ki[a_idx] = ki;
-                    }
-                }
-            }
-        } else {
-            let mut shared_hours = Vec::with_capacity(ev_count.min(cb.remaining()));
-            for &(_, kcnt) in &key_counts {
-                let mut prev_h = first_i64;
-                let mut prev_hd = 1i64;
-                for _ in 0..kcnt {
-                    let hdd = cb.zigzag()?;
-                    let hd = prev_hd.wrapping_add(hdd);
-                    let h_i64 = prev_h.wrapping_add(hd);
-                    if h_i64 <= prev_h || h_i64 > max_through_i64 {
-                        return Err(bad("holds an event outside its epoch or out of order"));
-                    }
-                    prev_h = h_i64;
-                    prev_hd = hd;
-                    shared_hours.push(h_i64 as Hour);
-                }
-            }
-            if hour_delta_mask != 0 {
-                hd_events = active_targets
-                    .iter()
-                    .map(|&(_, _, bit, ..)| {
-                        if (bit & hour_delta_mask) != 0 {
-                            Vec::with_capacity(active_keys)
-                        } else {
-                            Vec::new()
-                        }
-                    })
-                    .collect();
-                hd_last_applied = vec![0; n_act];
-            }
-            let mut u_at = 0usize;
-            let mut k_apply = [0u32; MAX_BUNDLE_COLS];
-            let mut k_after = [0u32; MAX_BUNDLE_COLS];
-            for (ki, &(_, kcnt)) in key_counts.iter().enumerate() {
-                let ki_u32 = ki as u32;
-                let mut key_hit_non_hd = 0u64;
-                for _ in 0..kcnt {
-                    let mask = cb.varint()?;
-                    if mask == 0 || (mask & !valid_mask) != 0 {
-                        return Err(bad("holds an invalid column mask"));
-                    }
-                    present_mask |= mask;
-                    let mut hit = mask & active_chunk_mask;
-                    if hit != 0 {
-                        let h = shared_hours[u_at];
-                        key_hit_non_hd |= hit & !hour_delta_mask;
-                        while hit != 0 {
-                            let bit = hit.trailing_zeros() as usize;
-                            let bit_mask = 1u64 << bit;
-                            hit &= hit - 1;
-                            let a_idx = usize::from(slot_to_active[bit]);
-                            let (_, _, _, through, upto, ..) = active_targets[a_idx];
-                            if h > through {
-                                return Err(bad("holds an event past its column span"));
-                            }
-                            if (bit_mask & hour_delta_mask) != 0 {
-                                let evs = &mut hd_events[a_idx];
-                                if h <= upto {
-                                    target_any_applied[a_idx] = true;
-                                    hd_last_applied[a_idx] = evs.len();
-                                }
-                                evs.push((ki_u32, h));
-                            } else if h <= upto {
-                                k_apply[bit] += 1;
-                            } else {
-                                k_after[bit] += 1;
-                            }
-                        }
-                    }
-                    u_at += 1;
-                }
-                let mut kh = key_hit_non_hd;
-                while kh != 0 {
-                    let bit = kh.trailing_zeros() as usize;
-                    kh &= kh - 1;
-                    let a_idx = usize::from(slot_to_active[bit]);
-                    let ap = k_apply[bit];
-                    let tot = ap + k_after[bit];
-                    k_apply[bit] = 0;
-                    k_after[bit] = 0;
-                    counts[a_idx * active_keys + ki] = (ap, tot);
-                    target_total[a_idx] += tot as usize;
-                    if ap > 0 {
-                        target_any_applied[a_idx] = true;
-                        target_last_ki[a_idx] = ki;
-                    }
-                }
-            }
-        }
-        if (present_mask & active_chunk_mask) == 0 {
-            return Ok(Vec::new());
-        }
-
-        let mut plane_lens: [(usize, usize, usize); MAX_BUNDLE_COLS] = [(0, 0, 0); MAX_BUNDLE_COLS];
-        let mut plane_count = 0usize;
-        for c in 0..num_cols {
-            if (present_mask & (1u64 << c)) != 0 {
-                let st_len = cb.count()?;
-                let val_len = cb.count()?;
-                plane_lens[plane_count] = (c, st_len, val_len);
-                plane_count += 1;
-            }
-        }
-        let mut slot_planes: [(&[u8], &[u8]); MAX_BUNDLE_COLS] = [(&[], &[]); MAX_BUNDLE_COLS];
-        for &(c, st_len, val_len) in &plane_lens[..plane_count] {
-            let st_s = cb.raw(st_len)?;
-            let val_s = cb.raw(val_len)?;
-            slot_planes[c] = (st_s, val_s);
-        }
-
-        let decode_col = |a_idx: usize| -> Result<Option<SlotChunkOut>, Refused> {
-            if !target_any_applied[a_idx] {
-                return Ok(None);
-            }
-            let (t_idx, slot_idx, _, _, upto, target_scale, use_d2, use_hour_delta) = active_targets[a_idx];
-            let (slot_st_slice, slot_val_slice) = slot_planes[slot_idx];
-            let mut st_bytes = Bytes::new(slot_st_slice);
-            let c_marked = st_bytes.u8()? != 0;
-            let mut val_bytes = Bytes::new(slot_val_slice);
-
-            if !use_hour_delta {
-                let c_plane = if c_marked { st_bytes.raw(target_total[a_idx].div_ceil(4))? } else { &[] };
-                let limit_ki = target_last_ki[a_idx];
-                let cap = limit_ki + 1;
-                let mut out_ords = Vec::with_capacity(cap);
-                let mut out_states = Vec::with_capacity(cap);
-                let mut out_vals = Vec::with_capacity(cap);
-                let mut out_is_delta = Vec::with_capacity(cap);
-                let row_counts = &counts[a_idx * active_keys..a_idx * active_keys + cap];
-
-                if !c_marked && !use_d2 && target_scale.is_none() {
-                    for (ki, &(apply_cnt, total_cnt)) in row_counts.iter().enumerate() {
-                        if total_cnt == 0 {
-                            continue;
-                        }
-                        if apply_cnt > 0 {
-                            let cur_val = val_bytes.sum_zigzags(apply_cnt as usize)?;
-                            if total_cnt > apply_cnt {
-                                val_bytes.skip_varints((total_cnt - apply_cnt) as usize)?;
-                            }
-                            out_ords.push(key_counts[ki].0);
-                            out_states.push(VALUE);
-                            out_vals.push(cur_val);
-                            out_is_delta.push(true);
-                        } else {
-                            val_bytes.skip_varints(total_cnt as usize)?;
-                        }
-                    }
-                } else if !c_marked && use_d2 && target_scale.is_none() {
-                    for (ki, &(apply_cnt, total_cnt)) in row_counts.iter().enumerate() {
-                        if total_cnt == 0 {
-                            continue;
-                        }
-                        if apply_cnt > 0 {
-                            let cur_val = val_bytes.sum_d2_zigzags(apply_cnt as usize)?;
-                            if total_cnt > apply_cnt {
-                                val_bytes.skip_varints((total_cnt - apply_cnt) as usize)?;
-                            }
-                            out_ords.push(key_counts[ki].0);
-                            out_states.push(VALUE);
-                            out_vals.push(cur_val);
-                            out_is_delta.push(true);
-                        } else {
-                            val_bytes.skip_varints(total_cnt as usize)?;
-                        }
-                    }
-                } else if !c_marked && let Some(s) = target_scale {
-                    for (ki, &(apply_cnt, total_cnt)) in row_counts.iter().enumerate() {
-                        if total_cnt == 0 {
-                            continue;
-                        }
-                        if apply_cnt > 0 {
-                            let cur_val = if use_d2 {
-                                val_bytes.sum_d2_zigzags_scaled(apply_cnt as usize, s, "a table bundle", "scaled bundle delta overflows i64")?
-                            } else {
-                                val_bytes.sum_zigzags_scaled(apply_cnt as usize, s, "a table bundle", "scaled bundle delta overflows i64")?
-                            };
-                            if total_cnt > apply_cnt {
-                                val_bytes.skip_varints((total_cnt - apply_cnt) as usize)?;
-                            }
-                            out_ords.push(key_counts[ki].0);
-                            out_states.push(VALUE);
-                            out_vals.push(cur_val);
-                            out_is_delta.push(true);
-                        } else {
-                            val_bytes.skip_varints(total_cnt as usize)?;
-                        }
-                    }
-                } else {
-                    let mut slot_pos = 0usize;
-                    for (ki, &(apply_cnt, total_cnt)) in row_counts.iter().enumerate() {
-                        if total_cnt == 0 {
-                            continue;
-                        }
-                        let apply_u = apply_cnt as usize;
-                        let total_u = total_cnt as usize;
-                        if apply_u == 0 {
-                            if c_marked {
-                                let to_skip = plane_count_carries(c_plane, slot_pos, total_u);
-                                if to_skip > 0 {
-                                    val_bytes.skip_varints(to_skip)?;
-                                }
-                            } else {
-                                val_bytes.skip_varints(total_u)?;
-                            }
-                            slot_pos += total_u;
-                            continue;
-                        }
-                        if c_marked && plane_all_zero(c_plane, slot_pos, apply_u) {
-                            let cur_val = match (use_d2, target_scale) {
-                                (false, None) => val_bytes.sum_zigzags(apply_u)?,
-                                (true, None) => val_bytes.sum_d2_zigzags(apply_u)?,
-                                (false, Some(s)) => val_bytes.sum_zigzags_scaled(apply_u, s, "a table bundle", "scaled bundle delta overflows i64")?,
-                                (true, Some(s)) => val_bytes.sum_d2_zigzags_scaled(apply_u, s, "a table bundle", "scaled bundle delta overflows i64")?,
-                            };
-                            if total_u > apply_u {
-                                let to_skip = plane_count_carries(c_plane, slot_pos + apply_u, total_u - apply_u);
-                                if to_skip > 0 {
-                                    val_bytes.skip_varints(to_skip)?;
-                                }
-                            }
-                            out_ords.push(key_counts[ki].0);
-                            out_states.push(VALUE);
-                            out_vals.push(cur_val);
-                            out_is_delta.push(true);
-                            slot_pos += total_u;
-                            continue;
-                        }
-                        let mut cur_st = VALUE;
-                        let mut cur_val = 0i64;
-                        let mut is_delta = true;
-                        let mut prev_d1 = 0i64;
-                        for _ in 0..apply_cnt {
-                            let st = if c_marked { (c_plane[slot_pos / 4] >> ((slot_pos % 4) * 2)) & 3 } else { VALUE };
-                            slot_pos += 1;
-                            let val = if carries(st) {
-                                let raw_v = val_bytes.zigzag()?;
-                                if st == VALUE {
-                                    let d1_unscaled = if use_d2 {
-                                        let d1 = prev_d1.wrapping_add(raw_v);
-                                        prev_d1 = d1;
-                                        d1
-                                    } else {
-                                        raw_v
-                                    };
-                                    if let Some(s) = target_scale {
-                                        i128::from(d1_unscaled)
-                                            .checked_mul(s)
-                                            .and_then(|v| i64::try_from(v).ok())
-                                            .ok_or_else(|| bad("scaled bundle delta overflows i64"))?
-                                    } else {
-                                        d1_unscaled
-                                    }
-                                } else {
-                                    prev_d1 = 0;
-                                    raw_v
-                                }
-                            } else {
-                                prev_d1 = 0;
-                                0
-                            };
-                            if st == VALUE && cur_st == VALUE {
-                                cur_val = cur_val.wrapping_add(val);
-                            } else {
-                                cur_val = val;
-                                cur_st = st;
-                                is_delta = false;
-                            }
-                        }
-                        if total_u > apply_u {
-                            if c_marked {
-                                let to_skip = plane_count_carries(c_plane, slot_pos, total_u - apply_u);
-                                if to_skip > 0 {
-                                    val_bytes.skip_varints(to_skip)?;
-                                }
-                            } else {
-                                val_bytes.skip_varints(total_u - apply_u)?;
-                            }
-                            slot_pos += total_u - apply_u;
-                        }
-                        out_ords.push(key_counts[ki].0);
-                        out_states.push(cur_st);
-                        out_vals.push(cur_val);
-                        out_is_delta.push(is_delta);
-                    }
-                }
-                Ok((!out_ords.is_empty()).then_some((t_idx, out_ords, out_states, out_vals, out_is_delta)))
-            } else {
-                let evs = &hd_events[a_idx];
-                if evs.is_empty() {
-                    return Ok(None);
-                }
-                let c_plane = if c_marked { st_bytes.raw(evs.len().div_ceil(4))? } else { &[] };
-                let last_ev = hd_last_applied[a_idx];
-                let limit_ki = evs[last_ev].0;
-                let cap = (limit_ki as usize + 1).min(active_keys);
-                let mut out_ords = Vec::with_capacity(cap);
-                let mut out_states = Vec::with_capacity(cap);
-                let mut out_vals = Vec::with_capacity(cap);
-                let mut out_is_delta = Vec::with_capacity(cap);
-                let mut slot_pos = 0usize;
-                while slot_pos < evs.len() {
-                    let ki = evs[slot_pos].0;
-                    if ki > limit_ki {
-                        break;
-                    }
-                    let kord = key_counts[ki as usize].0;
-                    let mut cur_st = VALUE;
-                    let mut cur_val = 0i64;
-                    let mut is_delta = true;
-                    let mut applied_any = false;
-                    let mut prev_val_h: Option<i64> = None;
-                    while slot_pos < evs.len() && evs[slot_pos].0 == ki {
-                        let h = evs[slot_pos].1;
-                        let st = if c_marked { (c_plane[slot_pos / 4] >> ((slot_pos % 4) * 2)) & 3 } else { VALUE };
-                        slot_pos += 1;
-                        if h <= upto {
-                            let val = if st == VALUE {
-                                let h_i64 = i64::from(h);
-                                let v = match prev_val_h {
-                                    Some(ph) => h_i64 - ph,
-                                    None => val_bytes.zigzag()?,
-                                };
-                                prev_val_h = Some(h_i64);
-                                v
-                            } else if carries(st) {
-                                prev_val_h = None;
-                                val_bytes.zigzag()?
-                            } else {
-                                prev_val_h = None;
-                                0
-                            };
-                            if st == VALUE && cur_st == VALUE {
-                                cur_val = cur_val.wrapping_add(val);
-                            } else {
-                                cur_val = val;
-                                cur_st = st;
-                                is_delta = false;
-                            }
-                            applied_any = true;
-                        } else if st == VALUE {
-                            if prev_val_h.is_none() {
-                                val_bytes.skip_varint()?;
-                            }
-                            prev_val_h = Some(i64::from(h));
-                        } else if carries(st) {
-                            prev_val_h = None;
-                            val_bytes.skip_varint()?;
-                        } else {
-                            prev_val_h = None;
-                        }
-                    }
-                    if applied_any {
-                        out_ords.push(kord);
-                        out_states.push(cur_st);
-                        out_vals.push(cur_val);
-                        out_is_delta.push(is_delta);
-                    }
-                }
-                Ok((!out_ords.is_empty()).then_some((t_idx, out_ords, out_states, out_vals, out_is_delta)))
-            }
-        };
-
-        let chunk_outputs: Vec<SlotChunkOut> = if par_cols {
-            use rayon::prelude::*;
-            (0..n_act)
-                .into_par_iter()
-                .map(decode_col)
-                .collect::<Result<Vec<_>, Refused>>()?
-                .into_iter()
-                .flatten()
-                .collect()
-        } else {
-            let mut out = Vec::with_capacity(n_act);
-            for a_idx in 0..n_act {
-                if let Some(col_out) = decode_col(a_idx)? {
-                    out.push(col_out);
-                }
-            }
-            out
-        };
-        Ok(chunk_outputs)
+    bytes.finish(BUNDLE.what)?;
+    let bounds = Bounds { after: first, through };
+    let events: usize = work.iter().map(|&(_, count, _)| count).sum();
+    let spread = threads.spread_within(events, 200_000);
+    let by_column = spread && work.len() <= 3 && moving.len() >= 6 && events >= 16_384;
+    let priors: Vec<&Prior> = moving.iter().map(|&target| &metas[target].5).collect();
+    let read = |&(chunk, count, slice): &(usize, usize, &[u8])| -> Result<Vec<Option<ChunkCells>>, Refused> {
+        let runs = bundle_chunk(slice, chunk, count, bounds, window, &wanted)?;
+        let values = |((runs, &steps), prior): ((Option<ColumnRuns<'_>>, &Steps), &&Prior)| runs.map(|runs| runs.read(steps, prior, &BUNDLE)).transpose();
+        let columns = runs.into_iter().zip(&steps).zip(&priors);
+        if by_column { threads.map(columns.collect::<Vec<_>>(), 1, values).into_iter().collect() } else { columns.map(values).collect() }
     };
-
-    let results: Vec<Vec<SlotChunkOut>> = if chunks_to_decode.len() >= 2 && total_union_events >= 8_192 && crate::allow_inner_par(total_union_events, 200_000) {
-        use rayon::prelude::*;
-        chunks_to_decode.par_iter().map(decode_chunk).collect::<Result<Vec<_>, Refused>>()?
-    } else {
-        chunks_to_decode.iter().map(decode_chunk).collect::<Result<Vec<_>, Refused>>()?
-    };
-
-    if targets.len() >= 4 && results.len() >= 2 && crate::allow_inner_par(total_union_events, 200_000) {
-        use rayon::prelude::*;
-        let mut per_target: Vec<Vec<(Vec<Ordinal>, Vec<u8>, Vec<i64>, Vec<bool>)>> =
-            (0..targets.len()).map(|_| Vec::new()).collect();
-        for chunk_out in results {
-            for (t_idx, ords, states, vals, is_delta) in chunk_out {
-                per_target[t_idx].push((ords, states, vals, is_delta));
-            }
-        }
-        per_target
-            .into_par_iter()
-            .zip(targets.par_iter())
-            .zip(metas.par_iter_mut())
-            .zip(sinks.par_iter_mut())
-            .try_for_each(|(((chunks, &(_, _, upto)), meta), sink)| -> Result<(), Refused> {
-                let prior = &mut meta.5;
-                for (ords, states, mut vals, is_delta) in chunks {
-                    for i in 0..ords.len() {
-                        if is_delta[i]
-                            && let Some(p) = crate::epoch::prior_number_from(prior.as_ref(), sink, ords[i])
-                        {
-                            vals[i] = p.wrapping_add(vals[i]);
-                        }
-                    }
-                    crate::epoch::update_prior_numbers(prior, &ords, &states, &vals);
-                    sink.numbers(upto, &ords, &states, &vals)?;
-                }
-                Ok(())
-            })?;
-    } else {
-        for chunk_out in results {
-            for (t_idx, ords, states, mut vals, is_delta) in chunk_out {
-                let upto = targets[t_idx].2;
-                let prior = &mut metas[t_idx].5;
-                let sink = &mut sinks[t_idx];
-                for i in 0..ords.len() {
-                    if is_delta[i]
-                        && let Some(p) = crate::epoch::prior_number_from(prior.as_ref(), sink, ords[i])
-                    {
-                        vals[i] = p.wrapping_add(vals[i]);
-                    }
-                }
-                crate::epoch::update_prior_numbers(prior, &ords, &states, &vals);
-                sink.numbers(upto, &ords, &states, &vals)?;
-            }
+    let read: Vec<Vec<Option<ChunkCells>>> =
+        if spread && work.len() >= 2 && events >= 8_192 { threads.map(&work, 1, read).into_iter().collect::<Result<_, Refused>>()? } else { work.iter().map(read).collect::<Result<_, Refused>>()? };
+    let mut by_target: Vec<Vec<ChunkCells>> = slots.iter().map(|_| Vec::with_capacity(read.len())).collect();
+    for chunk in read {
+        for (&target, cells) in moving.iter().zip(chunk) {
+            by_target[target].extend(cells);
         }
     }
-
+    if whole && moving.iter().any(|&target| by_target[target].iter().map(|cells| cells.changes).sum::<usize>() != held[slots[target]].1) {
+        return Err(bad(OTHER_COUNT));
+    }
+    let landing = by_target.into_iter().zip(more).zip(&mut metas).zip(sinks);
+    let land = |(((chunks, &more), meta), sink): (((Vec<ChunkCells>, &bool), &mut BundlePart0Meta), &mut S)| give(chunks, window, more, &mut meta.5, sink);
+    if spread && slots.len() >= 4 && work.len() >= 2 {
+        threads.map(landing.collect::<Vec<_>>(), 1, land).into_iter().collect::<Result<(), Refused>>()?;
+    } else {
+        landing.map(land).collect::<Result<(), Refused>>()?;
+    }
     Ok(Some(metas))
 }

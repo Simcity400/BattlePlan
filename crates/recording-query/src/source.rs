@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use replay_data::scope::CaptureMode;
 
-pub use crate::plane::{ABSENT, Changes, CompactEpoch, MISSING, Plane, Span, UNRECORDED, Undo, VALUE, Width, Words, width};
+pub use crate::plane::{ABSENT, Changes, MISSING, Plane, Span, UNRECORDED, Undo, VALUE, Width, Words, width};
 pub use crate::reads::{Mark, Marks};
-pub use recording_index::{EpochEntry, EpochPart, EpochParts, Refresh};
+pub use recording_index::{EpochEntry, EpochPart, EpochParts, Refresh, RowSet};
 use crate::{Carry, Cell, ColumnId, Evidence, Facts, Field, Hour, Key, Kind, LogRow, Reason, Refused, Revision, RunId, Standing, TableId};
 
 pub const YEAR: Hour = 8760;
@@ -30,6 +30,22 @@ impl Chunks {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Window<'w> {
+    pub chunks: Chunks,
+    pub only: Option<&'w RowSet>,
+    pub after: Hour,
+    pub through: Hour,
+}
+
+#[derive(Debug, Default)]
+pub enum Start {
+    #[default]
+    Fresh,
+    Into(Plane),
+    Skipped,
+}
+
 pub trait Source: Send + Sync {
     fn revision(&self) -> Revision;
 
@@ -43,50 +59,9 @@ pub trait Source: Send + Sync {
         Some(max_year)
     }
 
-    fn epoch(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks) -> io::Result<Epoch>;
+    fn window(&self, run: RunId, column: ColumnId, entry: &EpochEntry, window: &Window<'_>, start: Start) -> io::Result<Epoch>;
 
-    fn cells(&self, run: RunId, column: ColumnId, entry: &EpochEntry, chunks: Chunks, hour: Hour, wanted: &[u32]) -> io::Result<Vec<Cell<'static>>> {
-        let epoch = self.epoch(run, column, entry, chunks)?;
-        let mut plane = Plane::new(epoch.snapshot.kind);
-        plane.assign(&epoch.snapshot);
-        plane.apply(&epoch.changes, 0..epoch.changes.through(hour));
-        Ok(wanted.iter().map(|&ordinal| plane.cell(ordinal as usize).into_owned()).collect())
-    }
-
-    fn cursors(&self) -> bool {
-        false
-    }
-
-    fn cursor(&self, run: RunId, column: ColumnId, entry: &EpochEntry, plane: &mut Plane, reuse: Option<Box<dyn Cursor>>, skip_snapshot: bool) -> io::Result<Box<dyn Cursor>> {
-        let _ = (run, column, entry, plane, reuse, skip_snapshot);
-        Err(io::Error::new(io::ErrorKind::Unsupported, "this source decodes whole epochs only"))
-    }
-
-    fn seek_plane(&self, _run: RunId, _column: ColumnId, _entry: &EpochEntry, _chunks: Chunks, _hour: Hour, _plane: &mut Plane) -> io::Result<bool> {
-        Ok(false)
-    }
-
-    fn seek_bundle_planes(&self, _run: RunId, _requests: &[(ColumnId, &EpochEntry, Chunks, Hour)], _planes: &mut [&mut Plane]) -> io::Result<bool> {
-        Ok(false)
-    }
-
-    fn compact_cached(&self, _run: RunId, _column: ColumnId, _entry: &EpochEntry, _chunks: Chunks) -> Option<Arc<CompactEpoch>> {
-        None
-    }
-
-    fn is_compact_hot(&self, _run: RunId, _column: ColumnId, _entry: &EpochEntry, _chunks: Chunks) -> bool {
-        false
-    }
-
-    fn note_compact_seen(&self, _run: RunId, _column: ColumnId, _entry: &EpochEntry, _chunks: Chunks) {}
-
-    fn build_compact_epoch(&self, _run: RunId, _column: ColumnId, _entry: &EpochEntry, _chunks: Chunks) -> io::Result<Option<Arc<CompactEpoch>>> {
-        Ok(None)
-    }
-
-    fn build_bundle_compact_epochs(&self, _run: RunId, _requests: &[(ColumnId, &EpochEntry, Chunks)]) -> io::Result<Option<Vec<Option<Arc<CompactEpoch>>>>> {
-        Ok(None)
-    }
+    fn window_bundle(&self, run: RunId, columns: &[(ColumnId, &EpochEntry)], window: &Window<'_>, starts: &mut Vec<Start>) -> io::Result<Option<Vec<Epoch>>>;
 
     fn keys(&self, run: RunId, table: TableId) -> io::Result<Vec<Key>>;
 
@@ -172,26 +147,6 @@ pub trait Source: Send + Sync {
     fn form_declaration(&self, name: &str) -> Option<Option<(u32, bool)>>;
 
     fn superseded(&self) -> bool;
-}
-
-pub trait Cursor: Send {
-    fn first(&self) -> Hour;
-
-    fn restart(&mut self, plane: &mut Plane) -> io::Result<()>;
-
-    fn advance(&mut self, plane: &mut Plane, undo: Option<&mut Undo>, hour: Hour) -> io::Result<()>;
-
-    fn done(&self) -> bool;
-
-    fn held(&self) -> usize;
-
-    fn recycle(self: Box<Self>) -> Box<dyn std::any::Any + Send>;
-}
-
-impl std::fmt::Debug for dyn Cursor {
-    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(out, "Cursor({})", self.first())
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -284,10 +239,6 @@ impl YearPage {
         let parts: usize = self.epochs.iter().map(|entry| entry.parts.capacity() * std::mem::size_of::<EpochPart>()).sum();
         self.epochs.capacity() * std::mem::size_of::<EpochEntry>() + parts + std::mem::size_of::<Self>()
     }
-}
-
-pub fn stored(entry: &EpochEntry) -> u64 {
-    entry.parts.iter().map(|part| u64::from(part.extent.stored)).sum()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

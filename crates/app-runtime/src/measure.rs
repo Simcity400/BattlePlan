@@ -681,7 +681,6 @@ fn reader_owners(shell: &Shell) -> Vec<Value> {
                 "materialised": memory.materialised,
                 "materialisedCap": memory.materialised_cap,
                 "kept": memory.kept,
-                "keptEpochs": memory.kept_epochs,
                 "followedOwn": memory.followed_own,
                 "followersKept": followers_kept,
                 "lexicons": memory.lexicons,

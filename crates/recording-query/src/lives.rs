@@ -1,9 +1,9 @@
 use std::ops::RangeInclusive;
 
 use crate::batch::Ctx;
-use crate::plane::VALUE;
+use crate::plane::{ABSENT, VALUE};
 use crate::scan::standing_segments_by;
-use crate::source::{RunInfo, TableInfo};
+use crate::source::{Chunks, RunInfo, TableInfo, Window};
 use crate::{ColumnId, Field, Hour, Lifetimes, Line, Lived, Refusal, Standing, Stretch, TableId};
 
 fn complete(standing: &Standing) -> bool {
@@ -56,42 +56,28 @@ impl Open {
 }
 
 fn walk(ctx: &Ctx<'_>, run: &RunInfo, info: &TableInfo, column: ColumnId, start: Hour, end: Hour, open: &mut Open) -> Result<(), Refusal> {
-    let (mut entry, mut epoch) = ctx.epoch_at(run, info, column, start)?;
-    let through = epoch.changes.through(start);
-    let mut alive: Vec<bool> = epoch.snapshot.states.iter().map(|&state| state == VALUE).collect();
-    for change in 0..through {
-        let ordinal = epoch.changes.ordinals[change] as usize;
-        if ordinal >= alive.len() {
-            alive.resize(ordinal + 1, false);
-        }
-        alive[ordinal] = epoch.changes.states[change] == VALUE;
-    }
-    for (ordinal, &now) in alive.iter().enumerate() {
-        open.set(ordinal, now, start);
-    }
-    let mut from = through;
-    loop {
-        for change in from..epoch.changes.len() {
-            let hour = epoch.changes.hours[change];
-            if hour > end {
-                break;
+    let entries = ctx.entries(run, info, column, start, end)?;
+    let mut opened = false;
+    ctx.windows(run.id, column, crate::Kind::I32, &entries, &Window { chunks: Chunks::ALL, only: None, after: start, through: end }, |epoch| {
+        let from = if opened { 0 } else { epoch.changes.through(start) };
+        let mut states = std::borrow::Cow::Borrowed(epoch.snapshot.states.as_slice());
+        for change in 0..from {
+            let ordinal = epoch.changes.ordinals[change] as usize;
+            let states = states.to_mut();
+            if ordinal >= states.len() {
+                states.resize(ordinal + 1, ABSENT);
             }
-            open.set(epoch.changes.ordinals[change] as usize, epoch.changes.states[change] == VALUE, hour);
+            states[ordinal] = epoch.changes.states[change];
         }
-        if epoch.last >= end || entry.last >= run.last {
-            break;
-        }
-        entry = ctx.entry(run, info, column, entry.last + 1)?;
-        epoch = ctx.epoch(run.id, column, &entry)?;
-        from = 0;
-        if epoch.first > end {
-            break;
-        }
-        let states = &epoch.snapshot.states;
+        let hour = if opened { epoch.first } else { start };
         for ordinal in 0..states.len().max(open.since.len()) {
-            open.set(ordinal, states.get(ordinal) == Some(&VALUE), epoch.first);
+            open.set(ordinal, states.get(ordinal) == Some(&VALUE), hour);
         }
-    }
+        opened = true;
+        for change in from..epoch.changes.through(end) {
+            open.set(epoch.changes.ordinals[change] as usize, epoch.changes.states[change] == VALUE, epoch.changes.hours[change]);
+        }
+    })?;
     open.end(end);
     Ok(())
 }

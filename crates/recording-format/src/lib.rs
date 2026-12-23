@@ -4,7 +4,6 @@ pub mod cell;
 pub mod census;
 pub mod close;
 pub mod codec;
-pub mod compact;
 pub mod directory;
 pub mod envelope;
 pub mod epoch;
@@ -23,6 +22,7 @@ pub mod scan;
 pub mod spatial;
 pub mod standing;
 pub mod tables;
+pub mod window;
 pub mod writer;
 
 #[cfg(test)]
@@ -33,7 +33,6 @@ mod tests;
 pub use cell::{Birth, Cell, ColumnKind, OwnedCell, State, Value};
 pub use close::{Class, CloseRule, CloseRules};
 pub use codec::{Codec, Compression};
-pub use compact::{CompactMap, CompactVals, RawCompactEpoch};
 pub use directory::{
     AmendEntry, Candidate, Capture, ColumnSpec, EpochEntry, EpochPart, EpochParts, Evidence, Join, LogBlockEntry, Order, Refresh, Revision, Root,
     RunDir, RunRef, RunStart, Shape, StartReason, TableDir, TableSpec, YearPage,
@@ -49,17 +48,8 @@ pub use log::{Amendments, LogRows};
 pub use read_at::{FileSink, ReadAt, Sink};
 pub use refused::Refused;
 pub use standing::{Standing, Standings};
+pub use recording_index::RowSet;
+pub use window::Window;
 pub use header::FORMAT;
 pub use writer::{FileWriter, FormRegistry, FormShard, LogTable, RunWriter, ShardWriter, SharedShardSink, StateTable, TableLane};
 
-static CALLING_THREAD_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-pub fn read_on_the_calling_thread() {
-    CALLING_THREAD_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
-}
-
-#[inline]
-pub(crate) fn allow_inner_par(work: usize, nested_min: usize) -> bool {
-    !CALLING_THREAD_ONLY.load(std::sync::atomic::Ordering::Relaxed)
-        && (rayon::current_thread_index().is_none() || work >= nested_min)
-}

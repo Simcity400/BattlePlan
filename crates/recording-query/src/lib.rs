@@ -12,13 +12,13 @@ mod lanes;
 mod line;
 mod lives;
 mod logs;
+mod moves;
 mod plane;
 mod reader;
 mod reads;
 mod rows;
 mod scan;
 pub mod source;
-mod threads;
 
 use std::borrow::Cow;
 use std::ops::Range;
@@ -45,18 +45,11 @@ pub use reader::{Limits, Reader, ReaderMemory, Stored};
 pub use reads::SampledAt;
 pub use rows::HourRows;
 pub use scan::TableMaskChanges;
-pub use threads::{Threads, release_scratch, run_inline};
+pub use batch::release_scratch;
+pub use read_threads::{Threads, broadcast as broadcast_workers, run_inline, spawn_broadcast as spawn_broadcast_workers};
 
 pub fn set_spare_cap(bytes: usize) {
     replay_columnar::unit::reader::spare_cap(bytes);
-}
-
-pub fn broadcast_workers(work: impl Fn() + Sync) {
-    rayon::broadcast(|_| work());
-}
-
-pub fn spawn_broadcast_workers(work: fn()) {
-    rayon::spawn_broadcast(move |_| work());
 }
 
 pub type Hour = i32;
@@ -814,7 +807,6 @@ impl CarriedView {
         bytes_col: usize,
         f: impl Fn(Key, u64, &[u8]) -> Result<T, E> + Sync,
     ) -> Result<Option<Vec<T>>, E> {
-        use rayon::prelude::*;
         fn extract<'a>(rank_cell: &Cell<'_>, bytes_cell: &'a Cell<'_>) -> Option<(u64, &'a [u8])> {
             let rank = match rank_cell {
                 Cell::Value(Scalar::Int(v)) => *v as u64,
@@ -837,24 +829,19 @@ impl CarriedView {
                 let bytes_plane = &columns[bytes_col];
                 let chunk_size = len.div_ceil(12).max(128);
                 let ranges: Vec<Range<usize>> = (0..len).step_by(chunk_size).map(|s| s..(s + chunk_size).min(len)).collect();
-                let parts: Vec<Result<Option<Vec<T>>, E>> = reader.inner.threads.run(|| {
-                    ranges
-                        .into_par_iter()
-                        .map(|range| {
-                            let mut out = Vec::new();
-                            for ordinal in range {
-                                if alive.state(ordinal) != crate::plane::VALUE {
-                                    continue;
-                                }
-                                let Some(key) = keys.key(ordinal) else { continue };
-                                let rc = rank_plane.cell(ordinal);
-                                let bc = bytes_plane.cell(ordinal);
-                                let Some((rank, bytes)) = extract(&rc, &bc) else { return Ok(None) };
-                                out.push(f(key, rank, bytes)?);
-                            }
-                            Ok(Some(out))
-                        })
-                        .collect()
+                let parts: Vec<Result<Option<Vec<T>>, E>> = reader.inner.threads.map(ranges, 1, |range| {
+                    let mut out = Vec::new();
+                    for ordinal in range {
+                        if alive.state(ordinal) != crate::plane::VALUE {
+                            continue;
+                        }
+                        let Some(key) = keys.key(ordinal) else { continue };
+                        let rc = rank_plane.cell(ordinal);
+                        let bc = bytes_plane.cell(ordinal);
+                        let Some((rank, bytes)) = extract(&rc, &bc) else { return Ok(None) };
+                        out.push(f(key, rank, bytes)?);
+                    }
+                    Ok(Some(out))
                 });
                 let mut total = 0usize;
                 for part in &parts {
@@ -891,24 +878,19 @@ impl CarriedView {
                     let bytes_plane = &columns[bytes_col];
                     let chunk_size = len.div_ceil(12).max(256);
                     let ranges: Vec<Range<usize>> = (0..len).step_by(chunk_size).map(|s| s..(s + chunk_size).min(len)).collect();
-                    let parts: Vec<Result<Option<Vec<T>>, E>> = reader.inner.threads.run(|| {
-                        ranges
-                            .into_par_iter()
-                            .map(|range| {
-                                let mut local = Vec::new();
-                                for ordinal in range {
-                                    if alive.state(ordinal) != crate::plane::VALUE {
-                                        continue;
-                                    }
-                                    let Some(key) = keys.key(ordinal) else { continue };
-                                    let rc = rank_plane.cell(ordinal);
-                                    let bc = bytes_plane.cell(ordinal);
-                                    let Some((rank, bytes)) = extract(&rc, &bc) else { return Ok(None) };
-                                    local.push(f(key, rank, bytes)?);
-                                }
-                                Ok(Some(local))
-                            })
-                            .collect()
+                    let parts: Vec<Result<Option<Vec<T>>, E>> = reader.inner.threads.map(ranges, 1, |range| {
+                        let mut local = Vec::new();
+                        for ordinal in range {
+                            if alive.state(ordinal) != crate::plane::VALUE {
+                                continue;
+                            }
+                            let Some(key) = keys.key(ordinal) else { continue };
+                            let rc = rank_plane.cell(ordinal);
+                            let bc = bytes_plane.cell(ordinal);
+                            let Some((rank, bytes)) = extract(&rc, &bc) else { return Ok(None) };
+                            local.push(f(key, rank, bytes)?);
+                        }
+                        Ok(Some(local))
                     });
                     for part in parts {
                         if let Some(v) = part? {
@@ -942,21 +924,17 @@ impl CarriedView {
                         .collect();
                     if !prior_items.is_empty() {
                         let chunk_size = prior_items.len().div_ceil(12).max(128);
-                        let parts: Vec<Result<Option<Vec<T>>, E>> = reader.inner.threads.run(|| {
-                            prior_items
-                                .par_chunks(chunk_size)
-                                .map(|chunk| {
-                                    let mut local = Vec::with_capacity(chunk.len());
-                                    for &(key, before) in chunk {
-                                        let (Some(rc), Some(bc)) = (before.get(rank_col), before.get(bytes_col)) else {
-                                            return Ok(None);
-                                        };
-                                        let Some((rank, bytes)) = extract(rc, bc) else { return Ok(None) };
-                                        local.push(f(key, rank, bytes)?);
-                                    }
-                                    Ok(Some(local))
-                                })
-                                .collect()
+                        let chunks: Vec<&[(Key, &[Cell<'static>])]> = prior_items.chunks(chunk_size).collect();
+                        let parts: Vec<Result<Option<Vec<T>>, E>> = reader.inner.threads.map(chunks, 1, |chunk| {
+                            let mut local = Vec::with_capacity(chunk.len());
+                            for &(key, before) in chunk {
+                                let (Some(rc), Some(bc)) = (before.get(rank_col), before.get(bytes_col)) else {
+                                    return Ok(None);
+                                };
+                                let Some((rank, bytes)) = extract(rc, bc) else { return Ok(None) };
+                                local.push(f(key, rank, bytes)?);
+                            }
+                            Ok(Some(local))
                         });
                         out.reserve(prior_items.len());
                         for part in parts {
@@ -978,21 +956,16 @@ impl CarriedView {
                 let len = keys.len();
                 let chunk_size = len.div_ceil(12).max(256);
                 let ranges: Vec<Range<usize>> = (0..len).step_by(chunk_size).map(|s| s..(s + chunk_size).min(len)).collect();
-                let parts: Vec<Result<Option<Vec<T>>, E>> = reader.inner.threads.run(|| {
-                    ranges
-                        .into_par_iter()
-                        .map(|range| {
-                            let mut local = Vec::with_capacity(range.len());
-                            for at in range {
-                                let row = &cells[at * 2..(at + 1) * 2];
-                                let Some((rank, bytes)) = extract(&row[rank_col], &row[bytes_col]) else {
-                                    return Ok(None);
-                                };
-                                local.push(f(keys[at], rank, bytes)?);
-                            }
-                            Ok(Some(local))
-                        })
-                        .collect()
+                let parts: Vec<Result<Option<Vec<T>>, E>> = reader.inner.threads.map(ranges, 1, |range| {
+                    let mut local = Vec::with_capacity(range.len());
+                    for at in range {
+                        let row = &cells[at * 2..(at + 1) * 2];
+                        let Some((rank, bytes)) = extract(&row[rank_col], &row[bytes_col]) else {
+                            return Ok(None);
+                        };
+                        local.push(f(keys[at], rank, bytes)?);
+                    }
+                    Ok(Some(local))
                 });
                 let mut total = 0usize;
                 for part in &parts {
