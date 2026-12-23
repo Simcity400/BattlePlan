@@ -305,6 +305,8 @@ pub fn RunDirectory.decode(raw: [u8], coding: Coding) -> RunDirectory fails { Re
 pub fn RunDirectory.holds(directory: RunDirectory, hour: i32) -> bool { directory.first <= hour && hour <= directory.through }
 
 pub fn RunDirectory.table(directory: RunDirectory, table: TableId) -> Option<view TableDirectory> {
+    // A recorder declares the recorded tables by their numbers, so a table mostly stands at its own.
+    if table is .Recorded(id) && id.to_u64() < directory.tables.len() && directory.tables[id.to_u64()].table == table { return directory.tables.get_view(id.to_u64()) }
     let .Some(at) = directory.tables.find_index({ held => held.table == table }) else { return .None }
     directory.tables.get_view(at)
 }
