@@ -1,9 +1,39 @@
+/// A relation between two countries, of any kind: war, access, a guarantee, trade.
 namespace engine.country
 
 @derive(Copy)
 pub struct Relation {}
 
+pub const Relation.TYPE_ID: engine.memory.Field<Relation, u32> = engine.memory.Field { offset: 0x08 }
 pub const Relation.FIRST_COUNTRY: engine.memory.Field<Relation, u32> = engine.memory.Field { offset: 0x10 }
-pub const Relation.RETIRED: engine.memory.Field<Relation, u8> = engine.memory.Field { offset: 0x49 }
 pub const Relation.SECOND_COUNTRY: engine.memory.Field<Relation, u32> = engine.memory.Field { offset: 0x14 }
-pub const Relation.TYPE_ID: engine.memory.Field<Relation, u32> = engine.memory.Field { offset: 0x8 }
+pub const Relation.START_HOUR: engine.memory.Field<Relation, i32> = engine.memory.Field { offset: 0x20 }
+pub const Relation.END_HOUR: engine.memory.Field<Relation, i32> = engine.memory.Field { offset: 0x38 }
+pub const Relation.CANCEL: engine.memory.Field<Relation, u8> = engine.memory.Field { offset: 0x48 }
+/// Not 0 once the relation has ended.
+pub const Relation.RETIRED: engine.memory.Field<Relation, u8> = engine.memory.Field { offset: 0x49 }
+
+/// The method table of each kind, and the keyword that stands for the kind in the relation itself.
+@derive(Copy)
+pub struct RelationClass { pub table: exe.Rva, pub kind: game.values.fixed_tokens.FixedToken }
+pub const Relation.CLASSES: [RelationClass; 19] = [
+    RelationClass { table: engine.parts.NavalBlockadeRelation.VTABLE_RVA, kind: .NavalBlockadeRelation }
+    RelationClass { table: engine.parts.AirBaseAccessRelation.VTABLE_RVA, kind: .AirBaseAccessRelation }
+    RelationClass { table: engine.parts.OfferAirBaseAccessRelation.VTABLE_RVA, kind: .OfferAirBaseAccessRelation }
+    RelationClass { table: engine.parts.GuaranteeRelation.VTABLE_RVA, kind: .GuaranteeRelation }
+    RelationClass { table: engine.parts.MilitaryAccessRelation.VTABLE_RVA, kind: .MilitaryAccessRelation }
+    RelationClass { table: engine.parts.ImproveRelationsRelation.VTABLE_RVA, kind: .ImproveRelationsRelation }
+    RelationClass { table: engine.parts.NonAggressionPactRelation.VTABLE_RVA, kind: .NonAggressionPactRelation }
+    RelationClass { table: engine.parts.OfferMilitaryAccessRelation.VTABLE_RVA, kind: .OfferMilitaryAccessRelation }
+    RelationClass { table: RelationSubject.VTABLE_RVA, kind: .SubjectRelation }
+    RelationClass { table: engine.parts.BoostPartyPopularityRelation.VTABLE_RVA, kind: .BoostPartyPopularityRelation }
+    RelationClass { table: engine.parts.LendLeaseRelation.VTABLE_RVA, kind: .LendLeaseRelation }
+    RelationClass { table: engine.parts.EmbargoRelation.VTABLE_RVA, kind: .EmbargoRelation }
+    RelationClass { table: engine.parts.EquipmentPurchaseRelation.VTABLE_RVA, kind: .EquipmentPurchaseRelation }
+    RelationClass { table: engine.parts.MarketAccessRightsRelation.VTABLE_RVA, kind: .MarketAccessRightsRelation }
+    RelationClass { table: WarRelation.VTABLE_RVA, kind: .WarRelation }
+    RelationClass { table: engine.parts.AttacheRelation.VTABLE_RVA, kind: .AttacheRelation }
+    RelationClass { table: engine.parts.DockingRightsRelation.VTABLE_RVA, kind: .DockingRightsRelation }
+    RelationClass { table: engine.parts.OfferDockingRightsRelation.VTABLE_RVA, kind: .OfferDockingRightsRelation }
+    RelationClass { table: engine.parts.LicenceProductionAccessRelation.VTABLE_RVA, kind: .LicenceProductionAccessRelation }
+]

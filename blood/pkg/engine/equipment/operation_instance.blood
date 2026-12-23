@@ -3,41 +3,41 @@ namespace engine.equipment
 
 pub const OperationInstance.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a38fc0 }
 pub const OperationInstance.HANDLE: engine.memory.Field<OperationInstance, u64> = engine.memory.Field { offset: 0x8 }
-priv const OperationInstance.PREPARATION_CURRENT: engine.memory.Field<OperationInstance, i64> = engine.memory.Field { offset: 0x30 }
-priv const OperationInstance.PREPARATION_REQUIRED: engine.memory.Field<OperationInstance, i64> = engine.memory.Field { offset: 0x38 }
-priv const OperationInstance.AUTO_REPEAT: engine.memory.Field<OperationInstance, u8> = engine.memory.Field { offset: 0x41 }
+const OperationInstance.PREPARATION_CURRENT: engine.memory.Field<OperationInstance, i64> = engine.memory.Field { offset: 0x30 }
+const OperationInstance.PREPARATION_REQUIRED: engine.memory.Field<OperationInstance, i64> = engine.memory.Field { offset: 0x38 }
+const OperationInstance.AUTO_REPEAT: engine.memory.Field<OperationInstance, u8> = engine.memory.Field { offset: 0x41 }
 pub const OperationInstance.TERMINAL: engine.memory.Field<OperationInstance, u8> = engine.memory.Field { offset: 0x42 }
 pub const OperationInstance.DEFINITION: engine.memory.Field<OperationInstance, u64> = engine.memory.Field { offset: 0x48 }
 pub const OperationInstance.OWNER_COUNTRY: engine.memory.Field<OperationInstance, u64> = engine.memory.Field { offset: 0x50 }
 pub const OperationInstance.TARGET_COUNTRY_ID: engine.memory.Field<OperationInstance, u32> = engine.memory.Field { offset: 0x58 }
 pub const OperationInstance.TARGET_PROVINCE: engine.memory.Field<OperationInstance, u64> = engine.memory.Field { offset: 0x60 }
-priv const OperationInstance.START_HOUR: engine.memory.Field<OperationInstance, i32> = engine.memory.Field { offset: 0x70 }
-priv const OperationInstance.DURATION_DAYS: engine.memory.Field<OperationInstance, i32> = engine.memory.Field { offset: 0x80 }
+const OperationInstance.START_HOUR: engine.memory.Field<OperationInstance, i32> = engine.memory.Field { offset: 0x70 }
+const OperationInstance.DURATION_DAYS: engine.memory.Field<OperationInstance, i32> = engine.memory.Field { offset: 0x80 }
 pub const OperationInstance.EFFECT_DESCRIPTION: engine.memory.Field<OperationInstance, engine.memory.Text> = engine.memory.Field { offset: 0xa0 }
-priv const OperationInstance.BONUS: engine.memory.Field<OperationInstance, u8> = engine.memory.Field { offset: 0xc0 }
-priv const OperationInstance.DETECTED: engine.memory.Field<OperationInstance, u8> = engine.memory.Field { offset: 0xc1 }
-priv const OperationInstance.ASSIGNED_OPERATIVES: engine.memory.Field<OperationInstance, engine.memory.List> = engine.memory.Field { offset: 0xe0 }
-priv const OperationInstance.PHASES: engine.memory.Field<OperationInstance, engine.memory.List> = engine.memory.Field { offset: 0xf8 }
-priv const OperationInstance.PHASE_COUNT: engine.memory.Field<OperationInstance, i32> = engine.memory.Field { offset: 0x104 }
-priv const OperationInstance.EQUIPMENT_POOL: engine.memory.Field<OperationInstance, EquipmentVariantPool> = engine.memory.Field { offset: 0x110 }
-priv const OperationInstance.REQUIREMENTS: engine.memory.Field<OperationInstance, engine.memory.List> = engine.memory.Field { offset: 0x158 }
+const OperationInstance.BONUS: engine.memory.Field<OperationInstance, u8> = engine.memory.Field { offset: 0xc0 }
+const OperationInstance.DETECTED: engine.memory.Field<OperationInstance, u8> = engine.memory.Field { offset: 0xc1 }
+const OperationInstance.ASSIGNED_OPERATIVES: engine.memory.Field<OperationInstance, engine.memory.List> = engine.memory.Field { offset: 0xe0 }
+const OperationInstance.PHASES: engine.memory.Field<OperationInstance, engine.memory.List> = engine.memory.Field { offset: 0xf8 }
+const OperationInstance.PHASE_COUNT: engine.memory.Field<OperationInstance, i32> = engine.memory.Field { offset: 0x104 }
+const OperationInstance.EQUIPMENT_POOL: engine.memory.Field<OperationInstance, EquipmentVariantPool> = engine.memory.Field { offset: 0x110 }
+const OperationInstance.REQUIREMENTS: engine.memory.Field<OperationInstance, engine.memory.List> = engine.memory.Field { offset: 0x158 }
 /// The longest text the game can hold.
 pub const OperationInstance.DESCRIPTION_MAX_LENGTH: u64 = 0x7fffffffffffffff
 
 /// The parts of an operation that lie in lists of their own.
 @derive(Copy)
-priv struct OperationPhase {}
-priv const OperationPhase.TOKEN: engine.memory.Field<OperationPhase, u32> = engine.memory.Field { offset: 0x08 }
+struct OperationPhase {}
+const OperationPhase.TOKEN: engine.memory.Field<OperationPhase, u32> = engine.memory.Field { offset: 0x08 }
 @derive(Copy)
-priv struct OperationRequirement {}
-priv const OperationRequirement.STRIDE: u64 = 0x20
-priv const OperationRequirement.AMOUNT: engine.memory.Field<OperationRequirement, i64> = engine.memory.Field { offset: 0x00 }
-priv const OperationRequirement.DAYS: engine.memory.Field<OperationRequirement, i32> = engine.memory.Field { offset: 0x08 }
-priv const OperationRequirement.EQUIPMENT: engine.memory.Field<OperationRequirement, u64> = engine.memory.Field { offset: 0x10 }
-priv const OperationRequirement.USES_TIME: engine.memory.Field<OperationRequirement, u8> = engine.memory.Field { offset: 0x18 }
+struct OperationRequirement {}
+const OperationRequirement.STRIDE: u64 = 0x20
+const OperationRequirement.AMOUNT: engine.memory.Field<OperationRequirement, i64> = engine.memory.Field { offset: 0x00 }
+const OperationRequirement.DAYS: engine.memory.Field<OperationRequirement, i32> = engine.memory.Field { offset: 0x08 }
+const OperationRequirement.EQUIPMENT: engine.memory.Field<OperationRequirement, u64> = engine.memory.Field { offset: 0x10 }
+const OperationRequirement.USES_TIME: engine.memory.Field<OperationRequirement, u8> = engine.memory.Field { offset: 0x18 }
 
 /// The scalars that are copied together.
-priv const OperationInstance.SCALARS: engine.memory.Shape<OperationInstance> = engine.memory.Shape.new([
+const OperationInstance.SCALARS: engine.memory.Shape<OperationInstance> = engine.memory.Shape.new([
     engine.memory.Part { from: 0x30, length: 19 }
     OperationInstance.DEFINITION.part()
     OperationInstance.OWNER_COUNTRY.part()

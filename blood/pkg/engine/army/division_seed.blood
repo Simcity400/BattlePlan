@@ -1,0 +1,170 @@
+/// The fields of a division from which the readers of an hour start, copied for all divisions in one pass. A field that
+/// could not be read is missing.
+namespace engine.army
+
+@derive(Eq)
+pub struct DivisionSeed {
+    pub pointer: u64
+    pub division: u64
+    pub country_ordinal: Option<u32> = .None
+    pub primary_vtable: Option<u64> = .None
+    pub secondary_vtable: Option<u64> = .None
+    pub handle: Option<u64> = .None
+    pub roster_owner: Option<u32> = .None
+    pub logical_owner: Option<u32> = .None
+    pub expeditionary_owner: Option<u32> = .None
+    pub location: Option<u64> = .None
+    pub standard_template: Option<u64> = .None
+    pub strength: Option<i64> = .None
+    pub organisation: Option<i64> = .None
+    pub orders_group: Option<u64> = .None
+    pub class: Option<u32> = .None
+    pub stat_block: Option<u64> = .None
+    /// The first 16 bytes of each of these three lists.
+    pub ordinary_route: Option<[u8; 16]> = .None
+    pub alternate_route: Option<[u8; 16]> = .None
+    pub combat: Option<[u8; 16]> = .None
+    pub movement_numerator: Option<i64> = .None
+    pub movement_target: Option<u64> = .None
+    pub movement_source: Option<u64> = .None
+    pub naval_transfer_membership: Option<u64> = .None
+    pub retreat: Option<u8> = .None
+    pub strategic_redeployment: Option<u8> = .None
+    pub counter_attrition: Option<i64> = .None
+    pub entrenchment: Option<i64> = .None
+    pub entrenchment_cap: Option<i64> = .None
+    pub counter_supply_status: Option<i64> = .None
+    pub invalid_orders: Option<u8> = .None
+    pub strength_factor: Option<i64> = .None
+    pub model_number: Option<i32> = .None
+    pub acclimatization: Option<[u8; 64]> = .None
+    pub map_entity: Option<u64> = .None
+    pub exiled: Option<u8> = .None
+    pub name_member: Option<u64> = .None
+    pub supply_grace_maximum: Option<i64> = .None
+    pub supply_grace_remaining: Option<i64> = .None
+    pub manpower_values: Option<[u8; 24]> = .None
+    pub movement_priority: Option<i32> = .None
+    pub withdrawal: Option<u8> = .None
+    pub alternate_template: Option<u64> = .None
+    pub separate_counter: Option<u8> = .None
+    pub noncore_supply_bypass: Option<u8> = .None
+    pub out_of_supply_days: Option<i32> = .None
+    pub fuel: Option<i64> = .None
+    pub air_supply: Option<i64> = .None
+    pub theatre: Option<u64> = .None
+    pub queued_actions: Option<i32> = .None
+    pub experience: Option<i64> = .None
+    /// The first province of the route and the number of the one it stands in. Both are asked only of a division that
+    /// moves; `.Some(.None)` could not be read.
+    pub route_head: Option<Option<u32>> = .None
+    pub location_id: Option<Option<u32>> = .None
+    pub selected: Option<ArmyLeaderSelected> = .None
+}
+
+/// The address and the handle, before anything else is read.
+pub fn DivisionSeed.of(pointer: u64, division: u64) -> DivisionSeed { DivisionSeed { pointer, division } }
+
+/// A field that every unit has, as a field of a division.
+priv fn unit_field<T>(field: engine.memory.Field<Unit, T>) -> engine.memory.Field<Army, T> { engine.memory.Field { offset: field.offset } }
+
+priv const SEED: engine.memory.Shape<Army> = engine.memory.Shape.new([
+    Army.VTABLE_FIELD.part(), Army.SECONDARY_BASE.part(), Unit.HANDLE.part(), Unit.ROSTER_OWNER.part(), Unit.LOGICAL_OWNER.part(), Unit.EXPEDITIONARY_OWNER.part()
+    Unit.LOCATION.part(), Army.STANDARD_TEMPLATE.part(), Army.STRENGTH.part(), Army.ORGANISATION.part(), Army.ORDERS_GROUP.part(), Unit.CLASS.part()
+    Unit.STAT_BLOCK.part(), span(Unit.ORDINARY_ROUTE_DATA.offset, 16), span(Unit.ALTERNATE_ROUTE_DATA.offset, 16), span(Unit.COMBAT_REFERENCE_DATA.offset, 16)
+    Army.MOVEMENT_NUMERATOR.part(), Unit.MOVEMENT_TARGET.part(), Army.MOVEMENT_SOURCE.part(), Army.NAVAL_TRANSFER_MEMBERSHIP.part(), Army.RETREAT.part()
+    Unit.STRATEGIC_REDEPLOYMENT.part(), Army.COUNTER_ATTRITION.part(), Army.ENTRENCHMENT.part(), Army.ENTRENCHMENT_CAP.part(), Army.COUNTER_SUPPLY_STATUS.part()
+    Army.INVALID_ORDERS.part(), Army.STRENGTH_FACTOR.part(), Army.RETAINED_VISUAL_VARIANT.part(), span(Army.ACCLIMATIZATION.offset, 64), Unit.MAP_ENTITY.part()
+    Unit.EXILED.part(), ArmyCombatInputs.NAME_GROUP_MEMBER.part(), Army.MAXIMUM_SUPPLY_GRACE.part(), Army.REMAINING_SUPPLY_GRACE.part(), span(Army.MANPOWER_VALUES, 24)
+    Unit.MOVEMENT_PRIORITY.part(), Unit.WITHDRAWAL.part(), Army.FAKE_INTEL_TEMPLATE.part(), Army.SEPARATE_COUNTER.part(), Army.NONCORE_SUPPLY_BYPASS.part()
+    Army.OUT_OF_SUPPLY_DAYS.part(), Army.FUEL.part(), Army.AIR_SUPPLY.part(), Unit.THEATRE.part(), Unit.QUEUED_ACTION_COUNT.part(), Army.EXPERIENCE.part()
+])
+priv fn span(from: u64, length: u64) -> engine.memory.Part { engine.memory.Part { from, length } }
+
+/// Fills in what lies in the division itself.
+pub fn DivisionSeed.capture(mut seeds: [DivisionSeed]) needs { engine.memory.Game } {
+    let first: u64 = 0
+    while first < seeds.len() {
+        let some = std.num.min(seeds.len() - first, 64)
+        let rows = engine.memory.gather([seeds[first + i].pointer for i in 0..some], SEED)
+        for i in 0..some { read_seed(rows, i, mut seeds[first + i]) }
+        first += some
+    }
+}
+priv fn read_seed(rows: engine.memory.Gathered<Army>, row: u64, mut seed: DivisionSeed) needs { engine.memory.Game } {
+    seed.primary_vtable = rows.read(row, Army.VTABLE_FIELD)
+    seed.secondary_vtable = rows.read(row, Army.SECONDARY_BASE)
+    seed.handle = rows.read(row, unit_field(Unit.HANDLE))
+    seed.roster_owner = rows.read(row, unit_field(Unit.ROSTER_OWNER))
+    seed.logical_owner = rows.read(row, unit_field(Unit.LOGICAL_OWNER))
+    seed.expeditionary_owner = rows.read(row, unit_field(Unit.EXPEDITIONARY_OWNER))
+    seed.location = rows.read(row, unit_field(Unit.LOCATION))
+    seed.standard_template = rows.read(row, Army.STANDARD_TEMPLATE)
+    seed.strength = rows.read(row, Army.STRENGTH)
+    seed.organisation = rows.read(row, Army.ORGANISATION)
+    seed.orders_group = rows.read(row, Army.ORDERS_GROUP)
+    seed.class = rows.read(row, unit_field(Unit.CLASS))
+    seed.stat_block = rows.read(row, unit_field(Unit.STAT_BLOCK))
+    seed.ordinary_route = header_of(rows, row, Unit.ORDINARY_ROUTE_DATA.offset)
+    seed.alternate_route = header_of(rows, row, Unit.ALTERNATE_ROUTE_DATA.offset)
+    seed.combat = header_of(rows, row, Unit.COMBAT_REFERENCE_DATA.offset)
+    seed.movement_numerator = rows.read(row, Army.MOVEMENT_NUMERATOR)
+    seed.movement_target = rows.read(row, unit_field(Unit.MOVEMENT_TARGET))
+    seed.movement_source = rows.read(row, Army.MOVEMENT_SOURCE)
+    seed.naval_transfer_membership = rows.read(row, Army.NAVAL_TRANSFER_MEMBERSHIP)
+    seed.retreat = rows.read(row, Army.RETREAT)
+    seed.strategic_redeployment = rows.read(row, unit_field(Unit.STRATEGIC_REDEPLOYMENT))
+    seed.counter_attrition = rows.read(row, Army.COUNTER_ATTRITION)
+    seed.entrenchment = rows.read(row, Army.ENTRENCHMENT)
+    seed.entrenchment_cap = rows.read(row, Army.ENTRENCHMENT_CAP)
+    seed.counter_supply_status = rows.read(row, Army.COUNTER_SUPPLY_STATUS)
+    seed.invalid_orders = rows.read(row, Army.INVALID_ORDERS)
+    seed.strength_factor = rows.read(row, Army.STRENGTH_FACTOR)
+    seed.model_number = rows.read(row, Army.RETAINED_VISUAL_VARIANT)
+    let climate: [u8; 64] = [0; 64]
+    seed.acclimatization = if copy_part(rows, row, Army.ACCLIMATIZATION.offset, mut climate) { .Some(climate) } else { .None }
+    seed.map_entity = rows.read(row, unit_field(Unit.MAP_ENTITY))
+    seed.exiled = rows.read(row, unit_field(Unit.EXILED))
+    seed.name_member = rows.read(row, ArmyCombatInputs.NAME_GROUP_MEMBER)
+    seed.supply_grace_maximum = rows.read(row, Army.MAXIMUM_SUPPLY_GRACE)
+    seed.supply_grace_remaining = rows.read(row, Army.REMAINING_SUPPLY_GRACE)
+    let men: [u8; 24] = [0; 24]
+    seed.manpower_values = if copy_part(rows, row, Army.MANPOWER_VALUES, mut men) { .Some(men) } else { .None }
+    seed.movement_priority = rows.read(row, unit_field(Unit.MOVEMENT_PRIORITY))
+    seed.withdrawal = rows.read(row, unit_field(Unit.WITHDRAWAL))
+    seed.alternate_template = rows.read(row, Army.FAKE_INTEL_TEMPLATE)
+    seed.separate_counter = rows.read(row, Army.SEPARATE_COUNTER)
+    seed.noncore_supply_bypass = rows.read(row, Army.NONCORE_SUPPLY_BYPASS)
+    seed.out_of_supply_days = rows.read(row, Army.OUT_OF_SUPPLY_DAYS)
+    seed.fuel = rows.read(row, Army.FUEL)
+    seed.air_supply = rows.read(row, Army.AIR_SUPPLY)
+    seed.theatre = rows.read(row, unit_field(Unit.THEATRE))
+    seed.queued_actions = rows.read(row, unit_field(Unit.QUEUED_ACTION_COUNT))
+    seed.experience = rows.read(row, Army.EXPERIENCE)
+}
+/// Bytes from the copy, or from the memory where the copy does not have them.
+priv fn copy_part(rows: engine.memory.Gathered<Army>, row: u64, from: u64, mut to: [u8]) -> bool needs { engine.memory.Game } {
+    if rows.bytes(row, from, to.len()) is .Some(copied) {
+        sys.bytes.copy(mut to, copied)
+        return true
+    }
+    engine.memory.read_bytes(rows.object(row).address.wrapping_add(from), mut to)
+}
+priv fn header_of(rows: engine.memory.Gathered<Army>, row: u64, from: u64) -> Option<[u8; 16]> needs { engine.memory.Game } {
+    let header: [u8; 16] = [0; 16]
+    if copy_part(rows, row, from, mut header) { .Some(header) } else { .None }
+}
+/// The list that a header describes.
+priv fn list_of(header: Option<[u8; 16]>, stride: u64) -> Option<engine.memory.List> { engine.memory.List.from_header(header?, stride) }
+
+/// Fills in the first province of every route, and where the division stands.
+pub fn DivisionSeed.capture_movers(mut seeds: [DivisionSeed]) needs { engine.memory.Game } {
+    for i in 0..seeds.len() {
+        let route = list_of(seeds[i].ordinary_route, 4)
+        if route is .Some(list) && list.count != 0 {
+            seeds[i].route_head = .Some(engine.memory.read<u32>(list.data))
+            let place = seeds[i].location ?? 0
+            seeds[i].location_id = .Some(if place == 0 { .None } else { object<engine.world.Province>(place).read(engine.world.Province.ID) })
+        }
+    }
+}

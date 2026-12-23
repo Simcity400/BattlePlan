@@ -253,12 +253,6 @@ priv fn CoreSupplyAccessCache.is_supplied(mut cache: CoreSupplyAccessCache, mut 
     }
     false
 }
-/// An answer that was asked for before.
-priv fn kept<T: std.Copy>(answer: Option<Result<T, engine.memory.Refused>>) -> T fails { engine.memory.Refused } {
-    let .Some(result) = answer else { return refused("movement answer not asked for")? }
-    settled(result)?
-}
-
 priv const SUPPLY_COMPANION: engine.memory.Field<engine.world.CountrySupplySystem, u64> = engine.memory.Field { offset: engine.world.CountrySupplySystem.COMPANION.offset }
 priv fn companion_of(systems: Option<Result<engine.world.CountrySupplySystemWorldReader, engine.memory.Refused>>, slot: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
     match systems {

@@ -16,16 +16,16 @@ pub const Scientist.TRAIT_TOKEN: engine.memory.Field<Scientist, u32> = engine.me
 
 /// The game's `CScientistTemplate`, its `visible` trigger, and the list of files that a trigger can come from.
 @derive(Copy)
-priv struct ScientistTemplate {}
-priv const ScientistTemplate.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x27e3720 }
-priv const ScientistTemplate.VISIBLE: engine.memory.Field<ScientistTemplate, Conjunction> = engine.memory.Field { offset: 0x60 }
+struct ScientistTemplate {}
+const ScientistTemplate.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x27e3720 }
+const ScientistTemplate.VISIBLE: engine.memory.Field<ScientistTemplate, Conjunction> = engine.memory.Field { offset: 0x60 }
 
 @derive(Copy)
-priv struct Conjunction {}
-priv const Conjunction.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x27964c8 }
-priv const Conjunction.CHILDREN: engine.memory.Field<Conjunction, engine.memory.List> = engine.memory.Field { offset: 0x08 }
-priv const Conjunction.SOURCE: engine.memory.Field<Conjunction, engine.memory.Place> = engine.memory.Field { offset: 0x2c }
-priv const Conjunction.HAS_SOURCE: engine.memory.Field<Conjunction, u8> = engine.memory.Field { offset: 0x34 }
+struct Conjunction {}
+const Conjunction.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x27964c8 }
+const Conjunction.CHILDREN: engine.memory.Field<Conjunction, engine.memory.List> = engine.memory.Field { offset: 0x08 }
+const Conjunction.SOURCE: engine.memory.Field<Conjunction, engine.memory.Place> = engine.memory.Field { offset: 0x2c }
+const Conjunction.HAS_SOURCE: engine.memory.Field<Conjunction, u8> = engine.memory.Field { offset: 0x34 }
 
 priv const SOURCE_FILES_RVA: exe.Rva = exe.Rva { at: 0x36919e0 }
 

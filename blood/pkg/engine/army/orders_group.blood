@@ -5,7 +5,7 @@ namespace engine.army
 pub struct OrdersGroup {}
 
 pub const OrdersGroup.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x029c_edc0 }
-priv const OrdersGroup.VTABLE: engine.memory.Field<OrdersGroup, u64> = engine.memory.Field { offset: 0 }
+pub const OrdersGroup.VTABLE_FIELD: engine.memory.Field<OrdersGroup, u64> = engine.memory.Field { offset: 0 }
 pub const OrdersGroup.HANDLE: engine.memory.Field<OrdersGroup, u64> = engine.memory.Field { offset: 0x08 }
 pub const OrdersGroup.MOTORIZATION_LEVEL: engine.memory.Field<OrdersGroup, u8> = engine.memory.Field { offset: 0x38 }
 pub const OrdersGroup.IS_ARMY_GROUP: engine.memory.Field<OrdersGroup, u8> = engine.memory.Field { offset: 0x39 }
@@ -53,7 +53,7 @@ priv fn is_group_table(table: u64) -> bool needs { exe.sites.Sites } {
 }
 pub fn OrdersGroup.plan_pointer_handle(pointer: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
     let group = object<OrdersGroup>(pointer)
-    if !is_group_table(group.expect(OrdersGroup.VTABLE, "plan group identity unreadable")?) { return refused("plan group vtable mismatch")? }
+    if !is_group_table(group.expect(OrdersGroup.VTABLE_FIELD, "plan group identity unreadable")?) { return refused("plan group vtable mismatch")? }
     let handle = group.expect(OrdersGroup.HANDLE, PLAN_UNREADABLE)?
     if handle.to_u32() != game.values.native.orders_group.REFERENCE_TYPE { return refused("plan group reference type mismatch")? }
     handle
@@ -91,7 +91,7 @@ priv fn GroupTable.read() -> GroupTable needs { engine.memory.Game } fails { eng
     GroupTable { entries, count, terminal, distance }
 }
 
-priv const ROOT: engine.memory.Shape<OrdersGroup> = engine.memory.Shape.new([OrdersGroup.VTABLE.part(), OrdersGroup.HANDLE.part(), OrdersGroup.COUNTRY.part()])
+priv const ROOT: engine.memory.Shape<OrdersGroup> = engine.memory.Shape.new([OrdersGroup.VTABLE_FIELD.part(), OrdersGroup.HANDLE.part(), OrdersGroup.COUNTRY.part()])
 
 /// Pushes every army and army group of the world in the order of their handles.
 pub fn OrdersGroup.walk_roots(mut output: Vec<OrdersGroupRoot>) needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -135,7 +135,7 @@ pub fn OrdersGroup.walk_roots(mut output: Vec<OrdersGroupRoot>) needs { engine.m
 priv fn push_roots(move pointers: Vec<u64>, handles: [u64], mut roots: Vec<OrdersGroupRoot>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let rows = engine.memory.gather(move pointers, ROOT)
     for row in 0..rows.len() {
-        let .Some(table) = rows.read(row, OrdersGroup.VTABLE) else { return refused("orders group identity unreadable")? }
+        let .Some(table) = rows.read(row, OrdersGroup.VTABLE_FIELD) else { return refused("orders group identity unreadable")? }
         let .Some(handle) = rows.read(row, OrdersGroup.HANDLE) else { return refused("orders group identity unreadable")? }
         if !is_group_table(table) { return refused("orders group vtable mismatch")? }
         if handle != handles[row] { return refused("orders group registry handle mismatch")? }
