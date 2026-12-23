@@ -12,7 +12,7 @@ priv const COVERED: [str; 13] = [
 priv const NEVER: [str; 9] = ["music", "sound", "video", "videos", "loadingscreens", "loading_screens", "launcher", "crash_reporter", "logs"]
 
 /// Whether the path is the folder or lies in it. Both in small letters.
-priv fn below(path: [u8], folder: [u8]) -> bool { std.bytes.starts_with(path, folder) && (path.len() == folder.len() || path[folder.len()] == '/') }
+pub fn below(path: [u8], folder: [u8]) -> bool { std.bytes.starts_with(path, folder) && (path.len() == folder.len() || path[folder.len()] == '/') }
 
 /// Whether the file is part of the recording's content identity.
 pub fn covered(path: [u8]) -> bool { covered_lower(content.parser.lower(path)) }
@@ -31,7 +31,7 @@ priv fn covered_lower(lower: [u8]) -> bool {
 
 /// Whether a `replace_path` hides the file: it hides what lies directly in the folder, nothing deeper.
 /// Both in small letters.
-priv fn hidden_by(lower: [u8], replaced: [u8]) -> bool {
+pub fn hidden_by(lower: [u8], replaced: [u8]) -> bool {
     let from = replaced.len() + 1
     lower.len() > from && lower[replaced.len()] == '/' && std.bytes.starts_with(lower, replaced) && std.bytes.find_byte(lower, from, lower.len(), '/') == lower.len()
 }

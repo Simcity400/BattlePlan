@@ -1,8 +1,8 @@
 /// What a layer holds: its files by name, size and digest.
 namespace content.layers
 
-/// A file of a layer. `covered` says that it belongs to the recording's content identity.
-priv struct Member { path: Vec<u8>, covered: bool, size: u64, digest: [u8; 32], record: u64, fact: Option<u32> }
+/// A file of a layer. `beaten` is one that the recording holds under another spelling as well, which counts. `covered` says that it belongs to the recording's content identity.
+priv struct Member { path: Vec<u8>, covered: bool, size: u64, digest: [u8; 32], record: u64, fact: Option<u32>, beaten: bool = false }
 
 /// The files of a layer, sorted by path, and where each stands, by its path in small letters.
 priv struct Inventory { members: Vec<Member>, at: Map<Vec<u8>, u64>, archive: Option<Contents>, covers: u64 }

@@ -44,6 +44,12 @@ priv fn new_layer(role: LayerRole, move id: str, move source: LayerSource) -> La
 pub fn Layer.name(layer: Layer) -> str { layer.display_name.clone() ?? (layer.visual_mod_name.clone() ?? layer.id.clone()) }
 /// Its folder or archive.
 pub fn Layer.path(layer: Layer) -> str { match layer.source { .Folder(path) => path.clone(), .Archive(path) => path.clone() } }
+/// The files that belong to the recording's identity, sorted by path.
+pub fn Layer.covered_files(layer: Layer) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for member in layer.inventory.members { if member.covered { out.push(member.path.clone()) } }
+    out
+}
 pub fn Layer.is_overlay(layer: Layer) -> bool { layer.visual_mod_name is .Some(_) }
 
 /// Which layers a stack has, by their place in `Mount.layers`, from the bottom.
