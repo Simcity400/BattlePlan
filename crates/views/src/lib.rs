@@ -386,7 +386,8 @@ impl View {
     pub fn changed(&self, options: &Options, (next, chosen): (&View, &Options)) -> Vec<&'static OptionSpec> {
         let offered = |view: &View, held: &Options| view.options.iter().zip(held.shown(view.options)).filter_map(|(spec, shown)| shown.then_some(spec)).chain(view.looks()).collect::<Vec<_>>();
         let kept = offered(next, chosen);
-        offered(self, options).into_iter().filter(|spec| kept.iter().any(|other| other.name == spec.name) && options.differs(chosen, spec.name)).collect()
+        let known = |spec: &OptionSpec| kept.iter().find(|other| other.name == spec.name).zip(options.value(spec.name)).is_some_and(|(other, value)| other.check(value).is_ok());
+        offered(self, options).into_iter().filter(|spec| known(spec) && options.differs(chosen, spec.name)).collect()
     }
 
     pub fn ranked(&self) -> bool {

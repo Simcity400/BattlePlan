@@ -274,7 +274,7 @@ impl OptionSpec {
         }
     }
 
-    fn check(&self, value: OptionValue) -> Result<OptionValue, OptionError> {
+    pub(crate) fn check(&self, value: OptionValue) -> Result<OptionValue, OptionError> {
         let invalid = |why| OptionError::Invalid { option: self.name, why };
         match (self.kind.plain(), value) {
             (OptionKind::Choice { choices, .. }, OptionValue::Choice(v)) if choices.iter().any(|(c, _)| **c == *v) => Ok(OptionValue::Choice(v)),

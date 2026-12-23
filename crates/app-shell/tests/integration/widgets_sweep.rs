@@ -4903,25 +4903,26 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
     let choice = |chosen: &str| OptionValue::Choice(chosen.into());
     let measured = |measure: &str| Presentation { measure: Some(measure.into()), ..chart("Factions", None) };
     let war = OptionValue::Row(Some("1.0".into()));
-    for ((kind, name), [from, to], [then, now], told) in [
-        (("army-size", "lines"), [vec![("follow", tag("AAA"))], vec![("follow", tag("BBB"))]], [chart("Top 10", None), chart("Top 10", None)], (FrameControl::Country, "Top 10, changing")),
-        (("army-size", "lines"), [vec![("window", choice("start"))], vec![("window", choice("year"))]], [chart("Top 10", None), chart("Top 10", Some("Year"))], (FrameControl::Time, "Live, changing to Year")),
-        (("army-size", "lines"), [vec![], vec![("countryNames", OptionValue::Toggle(false))]], [chart("Top 10", None), chart("Top 10", None)], (FrameControl::Menu, "Country Names: On, changing to Off")),
-        (("faction-strength", "race"), [vec![("measure", choice("territory")), ("territoryMeasure", choice("victoryPoints"))], vec![("measure", choice("factories"))]], [measured("Territory"), measured("Factories")], (FrameControl::Measure, "Territory, changing to Factories")),
-        (("war-contribution", "measure"), [vec![("country", tag("AAA"))], vec![("country", tag("AAA")), ("war", war)]], [chart("AAA", None), chart("AAA", None)], (FrameControl::Country, "AAA, changing")),
+    for ((kind, views), [from, to], [then, now], told) in [
+        (("army-size", ["lines"; 2]), [vec![("follow", tag("AAA"))], vec![("follow", tag("BBB"))]], [chart("Top 10", None), chart("Top 10", None)], (FrameControl::Country, "Top 10, changing")),
+        (("army-size", ["lines"; 2]), [vec![("window", choice("start"))], vec![("window", choice("year"))]], [chart("Top 10", None), chart("Top 10", Some("Year"))], (FrameControl::Time, "Live, changing to Year")),
+        (("army-size", ["lines"; 2]), [vec![], vec![("countryNames", OptionValue::Toggle(false))]], [chart("Top 10", None), chart("Top 10", None)], (FrameControl::Menu, "Country Names: On, changing to Off")),
+        (("faction-strength", ["race"; 2]), [vec![("measure", choice("territory")), ("territoryMeasure", choice("victoryPoints"))], vec![("measure", choice("factories"))]], [measured("Territory"), measured("Factories")], (FrameControl::Measure, "Territory, changing to Factories")),
+        (("war-contribution", ["measure"; 2]), [vec![("country", tag("AAA"))], vec![("country", tag("AAA")), ("war", war)]], [chart("AAA", None), chart("AAA", None)], (FrameControl::Country, "AAA, changing")),
+        (("army-losses-by-month", ["default", "equipment"]), [vec![("country", tag("AAA"))], vec![("country", tag("AAA"))]], [chart("AAA", None), chart("AAA", None)], (FrameControl::ViewMenu, "Manpower, changing to Equipment")),
     ] {
-        let lines = |given: Vec<(&str, OptionValue)>| {
-            let view = catalogue::view(kind, name).unwrap();
+        let lines = |view: &str, given: Vec<(&str, OptionValue)>| {
+            let view = catalogue::view(kind, view).unwrap();
             Placement { key: 0, view, options: view.options(given.into_iter().map(|(option, value)| (option.to_owned(), value))).unwrap(), rect: scene_marks::Rect::from_size(0.0, 0.0, 480.0, 320.0) }
         };
-        let mut page = Page::new(vec![lines(from)], timeline::Span::new(0, 24).unwrap()).unwrap();
+        let mut page = Page::new(vec![lines(views[0], from)], timeline::Span::new(0, 24).unwrap()).unwrap();
         page.set_presentation(0, then);
         let asked = frame(&mut page);
         answer(&mut page, asked, Found::NotShown("Not drawn here".into()));
         frame(&mut page);
-        page.arrange(vec![lines(to)]).unwrap();
+        page.arrange(vec![lines(views[1], to)]).unwrap();
         page.set_presentation(0, now);
-        assert_eq!(used(&page), [(told.0, told.1.to_owned())], "{kind}: an option belongs to the control whose menu shows it, and a hidden one to none");
+        assert_eq!(used(&page), [(told.0, told.1.to_owned())], "{kind}: an option belongs to the control whose menu shows it, and one that is hidden, or that the new view does not know, to none");
     }
 
     let narrow = |choice: Choice| Placement { rect: scene_marks::Rect::from_size(0.0, 0.0, 130.0, 320.0), ..placement(choice) };
