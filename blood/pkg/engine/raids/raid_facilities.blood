@@ -1,0 +1,75 @@
+/// The research facilities of all countries, which raids aim at, and the special project that each works on.
+namespace engine.raids
+
+@derive(Copy)
+pub struct RaidFacilities {}
+
+/// `active_project` is the project's token and `project_definition` that of its kind.
+@derive(Copy, Eq)
+pub struct RaidFacilitiesRow {
+    pub country: u32
+    pub ordinal: u32
+    pub id: u32
+    pub owner: u32
+    pub province: u32
+    pub active_project: Option<u32> = .None
+    pub project_definition: Option<u32> = .None
+}
+
+priv const FACILITY_HEAD: u64 = 0x20
+
+/// Pushes the facilities by country and then in the game's order.
+pub fn RaidFacilities.walk(game: u64, mut output: Vec<RaidFacilitiesRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game)?
+    let nobody = engine.memory.Country { pointer: 0, canonical_slot: 0, id: 0 }
+    let statuses = [engine.equipment.BatchedStatus { country: nobody, status: 0, block: .None }; 64]
+    let is_empty = true
+    let slot: u32 = 1
+    while slot < countries.count() {
+        let batch: Vec<engine.memory.Country> = []
+        while slot < countries.count() && batch.len() < engine.equipment.ProgramStatus.BATCH {
+            if countries.at(slot)? is .Some(country) { batch.push(country) }
+            slot += 1
+        }
+        if batch.len() == 0 { continue }
+        is_empty = false
+        let (done, refusal) = engine.equipment.ProgramStatus.read_batch(countries, batch, mut statuses)
+        for i in 0..done { push_facilities(countries, statuses[i], mut output)? }
+        if refusal is .Some(why) { return refused(why)? }
+    }
+    if is_empty { return refused("raid facility country roster contains no countries")? }
+}
+
+priv fn push_facilities(countries: engine.country.CountryReader, entry: engine.equipment.BatchedStatus, mut output: Vec<RaidFacilitiesRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let programs = if entry.block is .Some(block) { engine.equipment.ProgramStatus.programs_from_block(block)? } else { engine.equipment.ProgramStatus.programs(entry.status)? }
+    for ordinal in 0..programs.count {
+        let unreadable = "raid facility pointer unreadable"
+        let row = read_facility(some(engine.memory.read<u64>(some(programs.element(ordinal, 8), unreadable)?), unreadable)?, entry.country.id, ordinal)?
+        let owner = countries.resolve(row.owner)?
+        if row.active_project is .Some(token) {
+            let status = engine.equipment.ProgramStatus.from_country(owner, countries)?
+            if engine.equipment.ProjectPool.active_definition(status, token)? is .Some((definition, project_owner)) {
+                if countries.resolve(project_owner)?.pointer != owner.pointer { return refused("active project owner differs from pool owner")? }
+                row.project_definition = .Some(definition)
+            }
+        }
+        output.push(row)
+    }
+}
+
+priv fn read_facility(pointer: u64, country: u32, ordinal: u32) -> RaidFacilitiesRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return refused("raid facility pointer is null")? }
+    let unreadable = "raid facility field unreadable"
+    let head = bytes_at(pointer, FACILITY_HEAD, unreadable)?
+    if u64_in(head, 0) != site(engine.parts.Program.VTABLE_RVA, "module address overflow")? { return refused("raid facility vtable mismatch")? }
+    let id = u32_in(head, engine.parts.Program.ID.offset)
+    if u32_in(head, engine.parts.Program.TYPE.offset) != engine.parts.Program.REFERENCE_TYPE || id == 0 { return refused("raid facility identity invalid")? }
+    let active = bytes_at(object<engine.parts.Program>(pointer).address_of(engine.parts.Program.ACTIVE_PROJECT_HANDLE), 5, unreadable)?
+    if active[4] > 1 { return refused("raid facility project presence invalid")? }
+    RaidFacilitiesRow {
+        country, ordinal, id
+        owner: u32_in(head, engine.parts.Program.OWNER_PRIMARY.offset)
+        province: u32_in(head, engine.parts.Program.PROVINCE_PRIMARY.offset)
+        active_project: if active[4] != 0 { .Some(u32_in(active, 0)) } else { .None }
+    }
+}

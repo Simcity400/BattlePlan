@@ -1,0 +1,283 @@
+/// The countries that control the states: what their buildings give, which of their states produce resources, how far the
+/// infrastructure there has come, and whether supply comes through.
+namespace engine.raids
+
+/// A country that controls a state. `first` and `end` say which of `Nations.members` are its states.
+@derive(Copy)
+priv struct Nation { pointer: u64 = 0, id: u32 = 0, first: u64 = 0, end: u64 = 0, resources: u64 = 0, any_origin: bool = false }
+/// `nations` is by place, `holders` has the places of those that control any state, and `members` the rows of the states,
+/// country by country.
+priv struct Nations { countries: engine.country.CountryReader, nations: Vec<Nation>, holders: Vec<u32>, members: Vec<u64> }
+
+/// Finds the countries of the states, and gives each state the place of its own.
+priv fn Nations.read(game_state: u64, mut states: Vec<ReadState>, other_controllers: [u32]) -> Nations needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let all = Nations { countries, nations: Vec.filled(countries.count().to_u64(), Nation {}), holders: [], members: [] }
+    for i in 0..states.len() { if states[i].controller != 0 { states[i].slot = all.hold(states[i].controller)? } }
+    for controller in other_controllers { let _ = all.hold(controller)? }
+    all.holders.sort()
+    let order = [(states[i].slot, i) for i in 0..states.len()]
+    order.sort_by_key { it => it }
+    for at in 0..order.len() {
+        let (slot, row) = order[at]
+        all.members.push(row)
+        if slot == 0 { continue }
+        if all.nations[slot.to_u64()].end == 0 { all.nations[slot.to_u64()].first = at }
+        all.nations[slot.to_u64()].end = at + 1
+    }
+    all
+}
+/// The place of a country, which from now on is one of the `holders`.
+priv fn Nations.hold(mut all: Nations, controller: u32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let slot = all.countries.canonical(controller)?
+    let at = slot.to_u64()
+    if at < all.nations.len() { if all.nations[at].pointer != 0 { return slot } }
+    let country = some(all.countries.read_at(slot)?, "country link resolves to null country")?
+    if country.canonical_slot != slot || at >= all.nations.len() { return refused("country link does not resolve to its canonical object")? }
+    all.nations[at].pointer = country.pointer
+    all.nations[at].id = country.id
+    all.holders.push(slot)
+    slot
+}
+
+priv const RESOURCES_OF: engine.memory.Shape<engine.country.Country> = engine.memory.Shape.new([engine.country.Country.RESOURCES.part()])
+priv const RESOURCES: engine.memory.Shape<engine.parts.CountryResources> = engine.memory.Shape.new([
+    TABLE
+    engine.parts.CountryResources.OWNER.part()
+    engine.parts.CountryResources.RESOURCE_ORIGINS.span(engine.memory.List.HEADER)
+])
+
+/// Pushes what the buildings give in the countries that `is_wanted` names, and in those with a state that is read with
+/// everything. Countries without a state and without a wish are dropped from the `holders`.
+priv fn Nations.push_overrides(mut all: Nations, states: [ReadState], descriptors: [ResourceDescriptor], mut buffers: RaidStateInputsBuffers, is_wanted: (u32) -> bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let holders: Vec<u32> = []
+    let wanted: Vec<bool> = []
+    let pointers: Vec<u64> = []
+    for slot in all.holders {
+        let nation = all.nations[slot.to_u64()]
+        let is_asked = is_wanted(nation.id)
+        if nation.first == nation.end && !is_asked { continue }
+        let has_details = false
+        for i in nation.first..nation.end { if states[all.members[i]].detail.is_some() { has_details = true } }
+        holders.push(slot)
+        wanted.push(is_asked || has_details)
+        pointers.push(nation.pointer)
+    }
+    all.holders = move holders
+    let links = engine.memory.gather(move pointers, RESOURCES_OF)
+    for i in 0..links.len() {
+        if !links.is_whole(i) { return refused("country fields unreadable")? }
+        let resources = links.read(i, engine.country.Country.RESOURCES) ?? 0
+        if resources == 0 { return refused("country resources pointer unreadable or null")? }
+        all.nations[all.holders[i].to_u64()].resources = resources
+    }
+    let table = site(engine.parts.CountryResources.VTABLE_RVA, NO_STATE_ADDRESS)?
+    let resources = engine.memory.gather([all.nations[slot.to_u64()].resources for slot in all.holders], RESOURCES)
+    for i in 0..resources.len() {
+        if !resources.is_whole(i) { return refused("country resources fields unreadable")? }
+        if table_of(resources, i) != .Some(table) { return refused("country resources vtable mismatch")? }
+        let owner = some(resources.read(i, engine.parts.CountryResources.OWNER), "country resources fields unreadable")?
+        if all.countries.canonical(owner)? != all.holders[i] { return refused("country resources owner disagrees with country")? }
+        let _ = list_of(resources, i, engine.parts.CountryResources.RESOURCE_ORIGINS.offset, 8, "resource origins invalid")?
+    }
+    for i in 0..wanted.len() {
+        if !wanted[i] { continue }
+        let nation = all.nations[all.holders[i].to_u64()]
+        push_overrides_of(nation, descriptors, mut buffers.overrides)?
+        buffers.read_countries.push(nation.id)
+    }
+}
+
+priv fn push_overrides_of(nation: Nation, descriptors: [ResourceDescriptor], mut output: Vec<OverrideRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unreadable = "building resource overrides unreadable"
+    let header = bytes_at(object<engine.parts.CountryResources>(nation.resources).address_of(engine.parts.CountryResources.BUILDING_RESOURCE_OVERRIDES), engine.memory.List.HEADER, unreadable)?
+    let stride = engine.parts.CountryResources.OVERRIDE_STRIDE
+    let entries = some(engine.memory.List.from_header(header, stride), "building resource overrides invalid")?
+    let bytes = bytes_at(entries.data, entries.count.to_u64() * stride, unreadable)?
+    let ordinal: u32 = 0
+    for entry in 0..entries.count {
+        let own = bytes[entry.to_u64() * stride..(entry.to_u64() + 1) * stride]
+        let list = some(engine.memory.List.from_header(own[engine.parts.CountryResources.OVERRIDE_RESOURCES.offset..], engine.parts.CountryResources.OVERRIDE_RESOURCE_STRIDE), "building resource override list invalid")?
+        let row = OverrideRow { country: nation.id, ordinal, entry, building: u32_in(own, engine.parts.CountryResources.OVERRIDE_BUILDING.offset), count: list.count }
+        if list.count == 0 {
+            output.push(row)
+            ordinal += 1
+        }
+        for i in 0..list.count {
+            let record = bytes_at(some(list.element(i, engine.parts.CountryResources.OVERRIDE_RESOURCE_STRIDE), "override element address overflow")?, 16, "override element unreadable")?
+            let resource = u32_in(record, 0)
+            if resource.to_u64() > descriptors.len() { return refused("override resource outside the resource database")? }
+            row.ordinal = ordinal
+            row.resource = if resource == 0 { 0 } else { descriptors[resource.to_u64() - 1].token }
+            row.amount = i64_in(record, 8)
+            output.push(row)
+            ordinal += 1
+        }
+    }
+}
+
+priv const ORIGIN: engine.memory.Shape<engine.parts.ResourceOrigin> = engine.memory.Shape.new([TABLE, engine.parts.ResourceOrigin.STATE.span(8)])
+
+/// Marks the states from which their country draws resources.
+priv fn Nations.find_origins(mut all: Nations, mut states: Vec<ReadState>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = site(engine.parts.ResourceOrigin.VTABLE_RVA, NO_STATE_ADDRESS)?
+    let rows: Map<u64, u64> = Map.new()
+    for i in 0..states.len() { let _ = rows.insert(states[i].pointer, i) }
+    for slot in all.holders {
+        let at = slot.to_u64()
+        let nation = all.nations[at]
+        if nation.first == nation.end { continue }
+        let list = list_at(object<engine.parts.CountryResources>(nation.resources), engine.parts.CountryResources.RESOURCE_ORIGINS, 8, "resource origins invalid")?
+        let origins = engine.memory.gather(pointers_of(list, "resource origin vector unreadable")?, ORIGIN)
+        for i in 0..origins.len() {
+            if !origins.is_whole(i) { return refused("resource origin unreadable")? }
+            if table_of(origins, i) != .Some(table) { return refused("resource origin vtable mismatch")? }
+            let place = some(origins.bytes(i, engine.parts.ResourceOrigin.STATE.offset, 8), "resource origin unreadable")?
+            if rows.lookup(u64_in(place, 0)) is .Some(row) {
+                if states[row].slot == slot {
+                    states[row].origin = true
+                    all.nations[at].any_origin = true
+                }
+            }
+        }
+    }
+}
+/// The addresses in a list, none of which may be missing.
+priv fn pointers_of(list: engine.memory.List, unreadable: str) -> Vec<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointers: Vec<u64> = []
+    list.pointers(unreadable) { _, pointer => pointers.push(pointer) }?
+    for pointer in pointers { if pointer == 0 { return refused("pointer vector holds null")? } }
+    pointers
+}
+
+priv const SUPPLY_SYSTEM: engine.memory.Shape<engine.world.CountrySupplySystem> = engine.memory.Shape.new([
+    engine.memory.Part { from: 0, length: 16 }
+    engine.world.CountrySupplySystem.SUPPLY_SYSTEM.span(24)
+])
+/// Which node of a country's supply reaches a province: the province and the node, a pair for each, by the province.
+priv const ROUTE_BYTES: u64 = 8
+/// What of a country's supply says whether a province is reached.
+priv struct SupplyRoutes { pairs: Vec<u8>, nodes: engine.memory.List }
+
+/// Finds out for the states with resources how far their infrastructure has come and whether supply reaches them.
+priv fn Nations.find_supply(all: Nations, game_state: u64, records: engine.memory.Gathered<engine.world.State>, mut states: Vec<ReadState>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let root = engine.world.CountrySupplySystemWorld.read_root(game_state)?
+    let world = object<engine.world.CountrySupplySystemWorld>(root)
+    let systems = some(world.list(engine.world.CountrySupplySystemWorld.COUNTRY_SYSTEM_DATA, 8), "country supply array unreadable or invalid")?
+    let companions = some(world.list(engine.world.CountrySupplySystemWorld.COUNTRY_COMPANION_DATA, engine.parts.SupplyCompanion.STRIDE), "country supply companion array unreadable or invalid")?
+    if systems.count != all.countries.count() || companions.count != all.countries.count() { return refused("country supply array counts differ from country slots")? }
+    let pointers: Vec<u64> = []
+    systems.pointers("country supply slot unreadable") { _, pointer => pointers.push(pointer) }?
+    let kind = Infrastructure.read()?
+    let supplied = [slot for slot in all.holders if all.nations[slot.to_u64()].any_origin]
+    for slot in supplied { if pointers[slot.to_u64()] == 0 { return refused("country has no supply system")? } }
+    let rows = engine.memory.gather([pointers[slot.to_u64()] for slot in supplied], SUPPLY_SYSTEM)
+    for i in 0..rows.len() {
+        let nation = all.nations[supplied[i].to_u64()]
+        let companion = some(companions.element(supplied[i], engine.parts.SupplyCompanion.STRIDE), "country supply companion address overflow")?
+        check_supply(rows, i, SupplyOwner { root, country: nation.pointer, companion })?
+        let routes = read_routes(object<engine.parts.SupplyCompanion>(companion))?
+        for member in nation.first..nation.end {
+            let row = all.members[member]
+            if !states[row].origin { continue }
+            states[row].level = kind.level(records, row)?
+            states[row].supply = routes.reach(state_list(records, row, engine.world.State.PROVINCES.offset, 8, "state provinces invalid")?)?
+        }
+    }
+}
+@derive(Copy)
+priv struct SupplyOwner { root: u64, country: u64, companion: u64 }
+priv fn check_supply(rows: engine.memory.Gathered<engine.world.CountrySupplySystem>, at: u64, owner: SupplyOwner) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !rows.is_whole(at) { return refused("country supply authentication fields unreadable")? }
+    let tables = some(rows.bytes(at, 0, 16), "country supply authentication fields unreadable")?
+    let first = site(engine.world.CountrySupplySystem.VTABLE_RVA, NO_STATE_ADDRESS)?
+    let second = site(engine.world.CountrySupplySystem.SECONDARY_VTABLE_RVA, NO_STATE_ADDRESS)?
+    if u64_in(tables, 0) != first || u64_in(tables, 8) != second { return refused("country supply vtable mismatch")? }
+    let links = some(rows.bytes(at, engine.world.CountrySupplySystem.SUPPLY_SYSTEM.offset, 24), "country supply authentication fields unreadable")?
+    if u64_in(links, 0) != owner.root || u64_in(links, 8) != owner.country || u64_in(links, 16) != owner.companion { return refused("country supply ownership mismatch")? }
+}
+
+priv fn read_routes(companion: engine.memory.Object<engine.parts.SupplyCompanion>) -> SupplyRoutes needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pairs = list_at(companion, engine.parts.SupplyCompanion.ROUTES_SUBTYPE_ZERO, ROUTE_BYTES, "supply routes invalid")?
+    let nodes = some(companion.list(engine.parts.SupplyCompanion.NODES, engine.parts.SupplyNode.STRIDE), "supply nodes invalid")?
+    SupplyRoutes { pairs: bytes_at(pairs.data, pairs.count.to_u64() * ROUTE_BYTES, "supply routes unreadable")?, nodes }
+}
+/// The node that reaches a province, by the steps of the game's search. The game may keep that there is none, as -1.
+priv fn SupplyRoutes.node(routes: SupplyRoutes, province: u32) -> Option<u32> {
+    let low: u64 = 0
+    let count = routes.pairs.len() / ROUTE_BYTES
+    let high = count
+    while low < high {
+        let middle = low + (high - low) / 2
+        if i32_in(routes.pairs, middle * ROUTE_BYTES) < province.to_i32() { low = middle + 1 } else { high = middle }
+    }
+    if low == count || u32_in(routes.pairs, low * ROUTE_BYTES) != province { return .None }
+    let node = u32_in(routes.pairs, low * ROUTE_BYTES + 4)
+    if node == std.u32.MAX { .None } else { .Some(node) }
+}
+
+priv const STATE_PROVINCE: engine.memory.Shape<engine.world.Province> = engine.memory.Shape.new([TABLE, engine.world.Province.ID.part()])
+priv const ROUTE_NODE: engine.memory.Shape<engine.parts.SupplyNode> = engine.memory.Shape.new([
+    engine.parts.SupplyNode.INDEX.part()
+    engine.parts.SupplyNode.PROVINCE.part()
+    engine.parts.SupplyNode.ROUTE_VALUE.span(8)
+])
+/// Whether any of the provinces gets something through its node.
+priv fn SupplyRoutes.reach(routes: SupplyRoutes, provinces: engine.memory.List) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = site(engine.world.Province.VTABLE_RVA, NO_STATE_ADDRESS)?
+    let rows = engine.memory.gather(pointers_of(provinces, "pointer vector unreadable")?, STATE_PROVINCE)
+    let expected: Vec<(u32, u32)> = []
+    let places: Vec<u64> = []
+    for i in 0..rows.len() {
+        if !rows.is_whole(i) { return refused("state province unreadable")? }
+        if table_of(rows, i) != .Some(table) { return refused("state province vtable mismatch")? }
+        let province = some(rows.read(i, engine.world.Province.ID), "state province unreadable")?
+        let .Some(node) = routes.node(province) else { continue }
+        places.push(some(routes.nodes.element(node, engine.parts.SupplyNode.STRIDE), "supply route node outside the companion's nodes")?)
+        expected.push((node, province))
+    }
+    let nodes = engine.memory.gather(move places, ROUTE_NODE)
+    let is_reached = false
+    for i in 0..nodes.len() {
+        if !nodes.is_whole(i) { return refused("supply route node unreadable")? }
+        let (index, province) = expected[i]
+        if nodes.read(i, engine.parts.SupplyNode.INDEX) != .Some(index) || nodes.read(i, engine.parts.SupplyNode.PROVINCE) != .Some(province) { return refused("supply route node identity mismatch")? }
+        if nodes.bytes(i, engine.parts.SupplyNode.ROUTE_VALUE.offset, 8) is .Some(value) { if i64_in(value, 0) > 0 { is_reached = true } }
+    }
+    is_reached
+}
+
+/// The kind of building that is infrastructure. The game finds it in a state by the number `ordinal`.
+@derive(Copy)
+priv struct Infrastructure { template: u64, is_looked_up: bool, ordinal: u32 }
+priv const INFRASTRUCTURE_TEMPLATE: u64 = 0x3b0
+
+priv fn Infrastructure.read() -> Infrastructure needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let no_database = "building database unreadable or null"
+    let database = some(engine.memory.read<u64>(site(engine.parts.BuildingDatabase.SINGLETON_RVA, NO_STATE_ADDRESS)?), no_database)?
+    if database == 0 { return refused(no_database)? }
+    let no_template = "infrastructure template unreadable or null"
+    let template = some(engine.memory.read<u64>(plus(database, INFRASTRUCTURE_TEMPLATE, NO_STATE_ADDRESS)?), no_template)?
+    if template == 0 { return refused(no_template)? }
+    let own = object<engine.parts.BuildingTemplate>(template)
+    let is_looked_up = own.expect(engine.parts.BuildingTemplate.LOOKUP_ENABLED_CANDIDATE, "infrastructure lookup flag unreadable")? != 0
+    Infrastructure { template, is_looked_up, ordinal: own.expect(engine.parts.BuildingTemplate.DATABASE_ORDINAL, "infrastructure ordinal unreadable")? }
+}
+/// The level of the infrastructure in a state, `.None` where there is none.
+priv fn Infrastructure.level(kind: Infrastructure, records: engine.memory.Gathered<engine.world.State>, row: u64) -> Option<i32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let indices = state_list(records, row, STATE_INDICES, 4, "state building indices invalid")?
+    if !kind.is_looked_up || indices.count == 0 { return .None }
+    let no_ordinal = "infrastructure ordinal outside the state's building indices"
+    let index = some(engine.memory.read<i32>(some(indices.element(kind.ordinal, 4), no_ordinal)?), no_ordinal)?
+    if index == engine.world.ProvinceBuildings.NO_BUILDING_INDEX { return .None }
+    let buildings = state_list(records, row, STATE_BUILDINGS, 8, "state buildings invalid")?
+    let no_index = "infrastructure index outside the state's buildings"
+    if index < 0 { return refused(no_index)? }
+    let building = object<engine.world.Building>(some(engine.memory.read<u64>(some(buildings.element(index.to_u32(), 8), no_index)?), no_index)?)
+    if building.address == 0 { return .None }
+    let unreadable = "infrastructure building unreadable"
+    let template = building.expect(engine.world.Building.TEMPLATE, unreadable)?
+    let level = building.expect(engine.world.Building.LEVEL, unreadable)?
+    if template != kind.template { return refused("infrastructure building template mismatch")? }
+    .Some(level.to_i32())
+}

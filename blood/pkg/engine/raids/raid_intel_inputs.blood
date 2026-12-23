@@ -1,0 +1,229 @@
+/// How well a country guards itself against spies, which decides what a raider knows: its cryptology and its agents at
+/// home.
+namespace engine.raids
+
+@derive(Copy)
+pub struct RaidIntelInputs {}
+
+/// The places of the two modifiers in what a carry holds.
+priv const RaidIntelInputs.CRYPTO: u64 = 0
+pub const RaidIntelInputs.DEFENSE: u64 = 1
+priv const INTEL_KEYS: [u32; 2] = [game.values.modifier_keys.CRYPTO_STRENGTH, game.values.modifier_keys.INTELLIGENCE_AGENCY_DEFENSE]
+pub fn RaidIntelInputs.keys() -> [u32; 2] { INTEL_KEYS }
+
+/// Keeps the two modifiers of a country from one walk to the next. `.None` in an answer means that the country has no
+/// such modifier.
+pub trait RaidIntelInputsCarry {
+    /// The answers of the last walk, if they still count. `header` is that of the country's list of modifiers.
+    fn held(mut own: Self, country: engine.memory.Country, header: [u8; 16]) -> Option<[Option<i64>; 2]>
+    fn read(mut own: Self, country: engine.memory.Country, header: [u8; 16], answers: [Option<i64>; 2])
+}
+
+@derive(Copy)
+pub struct NoCarry {}
+pub fn NoCarry.held(mut _carry: NoCarry, _country: engine.memory.Country, _header: [u8; 16]) -> Option<[Option<i64>; 2]> { .None }
+pub fn NoCarry.read(mut _carry: NoCarry, _country: engine.memory.Country, _header: [u8; 16], _answers: [Option<i64>; 2]) {}
+impl RaidIntelInputsCarry for NoCarry
+
+/// An agent who guards his own country. `context` is what he adds when it is also his home.
+@derive(Copy, Eq)
+pub struct RaidIntelInputsOperative { pub handle: u64, pub defense: i64, pub context: i64 }
+
+/// `crypto_strength` is `.None` without a cryptology department.
+@derive(Copy, Eq)
+pub struct RaidIntelInputsRow {
+    pub country: u32
+    pub strategic_present: bool = false
+    pub country_defense: i64 = 0
+    pub crypto_strength: Option<i64> = .None
+    pub operatives_start: u64
+    pub operatives_len: u64 = 0
+}
+
+/// In a country's agents at work: the handles of those with a mission.
+priv const STRATEGIC_MISSIONS: engine.memory.Field<engine.parts.StrategicOperative, engine.memory.List> = engine.memory.Field { offset: 0x28 }
+/// The static modifiers of the game, and the one for an agent of the country's own nationality.
+priv const STATIC_MODIFIERS: exe.Rva = exe.Rva { at: 0x33de590 }
+priv const NATIONALITY_MODIFIER: u64 = 0x130
+priv const GUARD_MISSION: exe.Rva = exe.Rva { at: 0x2a98f90 }
+
+priv const NO_INTEL: str = "raid intel field unreadable"
+priv const NO_INTEL_LIST: str = "raid intel array invalid"
+priv const NO_INTEL_ADDRESS: str = "raid intel address overflow"
+priv const OTHER_INTEL: ClassWords = ClassWords { withheld: "raid intel address overflow", mismatch: "raid intel object vtable mismatch" }
+
+priv const AGENCY_OF: engine.memory.Shape<engine.country.Country> = engine.memory.Shape.new([engine.country.Country.INTELLIGENCE_AGENCY.part()])
+priv const AGENCY: engine.memory.Shape<engine.parts.IntelligenceAgency> = engine.memory.Shape.new([
+    TABLE
+    engine.parts.IntelligenceAgency.OWNER_COUNTRY.part()
+    engine.parts.IntelligenceAgency.CRYPTOLOGY.part()
+])
+priv const CRYPTOLOGY: engine.memory.Shape<engine.parts.Cryptology> = engine.memory.Shape.new([TABLE, engine.parts.Cryptology.OWNER_COUNTRY.part()])
+priv const STRATEGIC: engine.memory.Shape<engine.parts.StrategicOperative> = engine.memory.Shape.new([
+    TABLE
+    engine.parts.StrategicOperative.OWNER.part()
+    STRATEGIC_MISSIONS.span(engine.memory.List.HEADER)
+])
+
+priv struct IntelPass {
+    countries: engine.country.CountryReader
+    resolver: engine.equipment.HeaderResolver
+    /// How the game applies each of the two modifiers, once asked.
+    operands: [Option<game.values.modifiers.Operands>; 2]
+}
+
+/// Pushes a row for each country by its place, and its agents behind `operatives`.
+pub fn RaidIntelInputs.walk<A: RaidIntelInputsCarry>(game: u64, mut output: Vec<RaidIntelInputsRow>, mut operatives: Vec<RaidIntelInputsOperative>, mut carry: A) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game)?
+    let manager = object<engine.world.GameState>(game).expect(engine.world.GameState.STRATEGIC_OPERATIVE_MANAGER, NO_INTEL)?
+    let roster: Option<engine.memory.List> = .None
+    if manager != 0 { roster = .Some(some(object<engine.parts.StrategicOperativeManager>(manager).list(engine.parts.StrategicOperativeManager.OPERATIVES_DATA, 8), NO_INTEL_LIST)?) }
+    let present: Vec<engine.memory.Country> = []
+    let strategics: Vec<u64> = []
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        present.push(country)
+        strategics.push(if roster is .Some(list) { strategic_at(list, slot)? } else { 0 })
+    }
+    let links = engine.memory.gather([country.pointer for country in present], AGENCY_OF)
+    let agencies = engine.memory.gather([links.read(i, engine.country.Country.INTELLIGENCE_AGENCY) ?? 0 for i in 0..links.len()], AGENCY)
+    let cryptologies = engine.memory.gather([agencies.get(i, engine.parts.IntelligenceAgency.CRYPTOLOGY) ?? 0 for i in 0..agencies.len()], CRYPTOLOGY)
+    let working = engine.memory.gather(move strategics, STRATEGIC)
+    let pass = IntelPass { countries, resolver: engine.equipment.HeaderResolver.new(), operands: [.None, .None] }
+    for i in 0..present.len() {
+        let country = present[i]
+        let modifiers = IntelModifiers { country, answers: .None, is_read: false }
+        let row = RaidIntelInputsRow { country: country.id, operatives_start: operatives.len() }
+        if links.read(i, engine.country.Country.INTELLIGENCE_AGENCY).is_none() { return refused("agency field unreadable")? }
+        if agencies.object(i).address != 0 {
+            let _ = engine.equipment.IntelligenceAgencyRoot.authenticate(country, agencies.object(i).address)?
+            let cryptology = some(agencies.read(i, engine.parts.IntelligenceAgency.CRYPTOLOGY), NO_INTEL)?
+            if cryptology != 0 {
+                check_cryptology(cryptologies, i, country.pointer)?
+                row.crypto_strength = .Some(pass.effective(mut modifiers, RaidIntelInputs.CRYPTO, mut carry)?)
+            }
+        }
+        if working.object(i).address != 0 {
+            check_intel_row(working, i, engine.parts.StrategicOperative.VTABLE_RVA)?
+            let owner = some(working.read(i, engine.parts.StrategicOperative.OWNER), NO_INTEL)?
+            if pass.countries.resolve(owner)?.pointer != country.pointer { return refused("raid strategic owner mismatch")? }
+            row.strategic_present = true
+            row.country_defense = pass.effective(mut modifiers, RaidIntelInputs.DEFENSE, mut carry)?
+            let missions = some(working.object(i).list(STRATEGIC_MISSIONS, 8), NO_INTEL_LIST)?
+            pass.push_guards(missions, country.id, mut operatives)?
+            row.operatives_len = operatives.len() - row.operatives_start
+        }
+        output.push(row)
+    }
+}
+priv fn strategic_at(roster: engine.memory.List, slot: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { some(engine.memory.read<u64>(some(roster.element(slot, 8), "raid strategic country slot absent")?), NO_INTEL)? }
+
+/// Refuses an object of another class.
+priv fn check_intel_row<Of>(rows: engine.memory.Gathered<Of>, at: u64, table: exe.Rva) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let own = some(table_of(rows, at), NO_INTEL)?
+    if own != site(table, OTHER_INTEL.withheld)? { return refused(OTHER_INTEL.mismatch)? }
+}
+priv fn check_intel(pointer: u64, table: exe.Rva) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return refused(OTHER_INTEL.mismatch)? }
+    if some(engine.memory.read<u64>(pointer), NO_INTEL)? != site(table, OTHER_INTEL.withheld)? { return refused(OTHER_INTEL.mismatch)? }
+}
+priv fn check_cryptology(rows: engine.memory.Gathered<engine.parts.Cryptology>, at: u64, country: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_intel_row(rows, at, engine.parts.Cryptology.VTABLE_RVA)?
+    if some(rows.read(at, engine.parts.Cryptology.OWNER_COUNTRY), NO_INTEL)? != country { return refused("raid cryptology owner mismatch")? }
+}
+
+/// Longer lists of modifiers than this are not copied but searched where they are.
+priv const MODIFIERS_AT_ONCE: u32 = 1024
+
+/// The two modifiers of a country. `answers` stays `.None` when they have to be looked up in the game's own list.
+priv struct IntelModifiers { country: engine.memory.Country, answers: Option<[Option<i64>; 2]>, is_read: bool }
+
+priv fn IntelPass.effective<A: RaidIntelInputsCarry>(mut pass: IntelPass, mut modifiers: IntelModifiers, key: u64, mut carry: A) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !modifiers.is_read {
+        modifiers.is_read = true
+        let read = try read_answers(modifiers.country, mut carry)
+        if read is .Ok(answers) { modifiers.answers = answers }
+    }
+    let .Some(answers) = modifiers.answers else {
+        return engine.world.ModifierAccumulator.requested_effective_at(modifiers.country.pointer.wrapping_add(engine.parts.Country.MODIFIER_ACCUMULATOR.offset), INTEL_KEYS[key])?
+    }
+    let .Some(raw) = answers[key] else { return 0 }
+    if pass.operands[key].is_none() { pass.operands[key] = .Some(engine.world.ModifierDefinition.operands(INTEL_KEYS[key])?) }
+    if pass.operands[key] is .Some(operands) { operands.effective(raw) } else { 0 }
+}
+
+/// Both modifiers in one walk over the country's list, or what the carry has of them. `.None` when the list is too long.
+priv fn read_answers<A: RaidIntelInputsCarry>(country: engine.memory.Country, mut carry: A) -> Option<[Option<i64>; 2]> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unreadable = "modifier accumulator header unreadable or invalid"
+    let header: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(plus(country.pointer, engine.parts.Country.MODIFIER_ACCUMULATOR.offset, NO_INTEL_ADDRESS)?, mut header) { return refused(unreadable)? }
+    let list = some(engine.memory.List.from_header(header, engine.parts.ModifierEntry.STRIDE), unreadable)?
+    if list.count > MODIFIERS_AT_ONCE { return .None }
+    if carry.held(country, header) is .Some(answers) { return .Some(answers) }
+    let entries = bytes_at(list.data, list.count.to_u64() * engine.parts.ModifierEntry.STRIDE, "modifier accumulator entry unreadable")?
+    engine.world.ModifierAccumulator.validate_snapshot(entries)?
+    let answers: [Option<i64>; 2] = [.None, .None]
+    for i in 0u64..2 {
+        let value = engine.world.ModifierAccumulator.lookup_snapshot(entries, INTEL_KEYS[i])?
+        if value.present { answers[i] = .Some(value.raw) }
+    }
+    carry.read(country, header, answers)
+    .Some(answers)
+}
+
+/// Pushes those of a country's agents who guard it.
+priv fn IntelPass.push_guards(mut pass: IntelPass, missions: engine.memory.List, country: u32, mut operatives: Vec<RaidIntelInputsOperative>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for ordinal in 0..missions.count {
+        let handle = some(engine.memory.read<u64>(some(missions.element(ordinal, 8), "raid mission address overflow")?), NO_INTEL)?
+        if pass.guard(country, handle)? is .Some(found) { operatives.push(found) }
+    }
+}
+
+priv fn IntelPass.guard(mut pass: IntelPass, country: u32, handle: u64) -> Option<RaidIntelInputsOperative> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(pointer) = pass.resolver.resolve(handle)? else { return .None }
+    check_intel(pointer, engine.parts.OperativeLeader.VTABLE_RVA)?
+    let agent = object<engine.parts.OperativeLeader>(pointer)
+    if agent.expect(engine.parts.OperativeLeader.IDENTITY, NO_INTEL)? != handle { return refused("raid counteroperative identity mismatch")? }
+    let action = object<engine.equipment.OperativeAction>(agent.address_of(engine.parts.OperativeLeader.ACTION))
+    if action.expect(engine.equipment.OperativeAction.VARIANT, NO_INTEL)? != engine.equipment.OperativeAction.COUNTER_INTELLIGENCE { return .None }
+    let mission = action.expect(engine.equipment.OperativeAction.IMPLEMENTATION, NO_INTEL)?
+    check_intel(mission, GUARD_MISSION)?
+    let target = object<engine.parts.OperativeActionImplementation>(mission).expect(engine.parts.OperativeActionImplementation.TARGET_COUNTRY, NO_INTEL)?
+    if target != country {
+        if target == 0 { return .None }
+        if pass.countries.resolve(target)?.canonical_slot != pass.countries.resolve(country)?.canonical_slot { return .None }
+    }
+    let context: i64 = 0
+    if pass.has_nationality(agent, country)? { context = home_defense()? }
+    let defense = engine.world.ModifierAccumulator.requested_effective_at(agent.address_of(engine.parts.OperativeLeader.MODIFIER_ACCUMULATOR), INTEL_KEYS[RaidIntelInputs.DEFENSE])?
+    .Some(RaidIntelInputsOperative { handle, defense, context })
+}
+/// What an agent adds in his own country, by the game's static modifiers.
+priv fn home_defense() -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let database = some(engine.memory.read<u64>(site(STATIC_MODIFIERS, NO_INTEL_ADDRESS)?), NO_INTEL)?
+    if database == 0 { return 0 }
+    let bound = some(engine.memory.read<u64>(plus(database, NATIONALITY_MODIFIER, NO_INTEL_ADDRESS)?), NO_INTEL)?
+    if bound == 0 { return 0 }
+    check_intel(bound, engine.parts.StaticModifier.VTABLE_RVA)?
+    engine.world.ModifierAccumulator.requested_effective_at(object<engine.parts.StaticModifier>(bound).address_of(engine.parts.StaticModifier.ACCUMULATOR), INTEL_KEYS[RaidIntelInputs.DEFENSE])?
+}
+
+/// Whether an agent has a nationality, by the steps of the game's search in his sorted list.
+priv fn IntelPass.has_nationality(pass: IntelPass, agent: engine.memory.Object<engine.parts.OperativeLeader>, country: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let values = some(agent.list(engine.parts.OperativeLeader.NATIONALITIES, 4), NO_INTEL_LIST)?
+    let target = pass.nation_slot(country)?
+    let first: u32 = 0
+    let count = values.count
+    while count != 0 {
+        let half = count / 2
+        let id = nationality_at(values, first + half)?
+        if id != country { if pass.nation_slot(id)? < target { first += half + count % 2 } }
+        count = half
+    }
+    if first == values.count { return false }
+    let id = nationality_at(values, first)?
+    if id == country { return true }
+    pass.nation_slot(id)? <= target
+}
+priv fn nationality_at(values: engine.memory.List, at: u32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { some(engine.memory.read<u32>(some(values.element(at, 4), "raid nationality index overflow")?), NO_INTEL)? }
+priv fn IntelPass.nation_slot(pass: IntelPass, raw: u32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { if raw == 0 { 0 } else { pass.countries.resolve(raw)?.canonical_slot } }

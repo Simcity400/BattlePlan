@@ -1,0 +1,107 @@
+/// How far raids have to go, as the game keeps it once it has found a path: a hash table for land and one for the sea.
+namespace engine.raids
+
+@derive(Copy)
+pub struct RaidPathMemo {}
+
+@derive(Copy, Eq)
+pub enum RaidPathMemoDispatcher { Land, Naval }
+
+/// `ok` is 1 when there is a path from one province to the other.
+@derive(Copy, Eq)
+pub struct RaidPathMemoRow { pub source: u32, pub target: u32, pub distance: i64, pub ok: u8 }
+
+/// Where the raid system has the two tables.
+priv fn memo_offset(dispatcher: RaidPathMemoDispatcher) -> u64 { match dispatcher { .Land => 0x258, .Naval => 0x230 } }
+
+/// The part of a table's head that is read, counted from its start, and what is in it.
+priv const MEMO_BUCKETS: u64 = 0x08
+priv const MEMO_COUNT: u64 = 0x10
+priv const MEMO_MASK: u64 = 0x14
+priv const MEMO_MAXIMUM_PROBE: u64 = 0x18
+priv const MEMO_LOCK: u64 = 0x20
+priv const MEMO_HEAD_BYTES: u64 = MEMO_LOCK + 4 - MEMO_BUCKETS
+
+/// A bucket, with its distance from the place its key belongs to, plus one. Behind the last one stands `MEMO_END`.
+priv const BUCKET_BYTES: u64 = 0x20
+priv const BUCKET_PROBE: u64 = 0x04
+priv const BUCKET_SOURCE: u64 = 0x08
+priv const BUCKET_TARGET: u64 = 0x0c
+priv const BUCKET_DISTANCE: u64 = 0x10
+priv const BUCKET_OK: u64 = 0x18
+priv const MEMO_END: u8 = 0xff
+priv const BUCKETS_AT_ONCE: u64 = 256
+
+/// Pushes the paths of a table by source and target. The game may write the table at the same time from another thread;
+/// then nothing counts and `torn` is one more.
+pub fn RaidPathMemo.walk(game_state: u64, dispatcher: RaidPathMemoDispatcher, mut rows: Vec<RaidPathMemoRow>, mut torn: u32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let memo = memo_address(game_state, dispatcher)?
+    let before = memo_head(memo)?
+    let first = rows.len()
+    let copied = try push_paths(before, mut rows)
+    let after = memo_head(memo)?
+    if before != after || u32_in(before, MEMO_LOCK - MEMO_BUCKETS) != 0 {
+        rows.truncate(first)
+        torn += 1
+        return refused("raid path memo was written during the read")?
+    }
+    if copied is .Err(refusal) {
+        rows.truncate(first)
+        return refused(refusal.why)?
+    }
+}
+
+priv fn memo_address(game_state: u64, dispatcher: RaidPathMemoDispatcher) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let system = raid_system(game_state, "module address overflow")?
+    plus(system, memo_offset(dispatcher), "raid path memo address overflow")?
+}
+/// The game's raid system. `withheld` is said when the program does not tell where its class lies.
+priv fn raid_system(game_state: u64, withheld: str) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let missing = "raid system unreadable or null"
+    let system = object<engine.world.GameState>(game_state).expect(engine.world.GameState.RAID_SYSTEM, missing)?
+    if system == 0 { return refused(missing)? }
+    check_class(system, engine.parts.RaidSystem.VTABLE_RVA, ClassWords { withheld, mismatch: "raid system vtable mismatch" })?
+    system
+}
+priv fn memo_head(memo: u64) -> Vec<u8> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unreadable = "raid path memo header unreadable"
+    bytes_at(plus(memo, MEMO_BUCKETS, unreadable)?, MEMO_HEAD_BYTES, unreadable)?
+}
+
+priv fn push_paths(head: [u8], mut rows: Vec<RaidPathMemoRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let buckets = u64_in(head, 0)
+    if buckets == 0 { return refused("raid path memo buckets unreadable or null")? }
+    let mask = u32_in(head, MEMO_MASK - MEMO_BUCKETS)
+    if mask == std.u32.MAX || (mask & (mask + 1)) != 0 { return refused("raid path memo mask is not a power of two less one")? }
+    let maximum_probe = head[MEMO_MAXIMUM_PROBE - MEMO_BUCKETS]
+    // One more than this is read, for the mark at the end.
+    let slots = mask.to_u64() + 1 + maximum_probe.to_u64()
+    let from = rows.len()
+    let occupied: u64 = 0
+    let bytes = Vec.zeroed_u8(BUCKETS_AT_ONCE * BUCKET_BYTES)
+    let first: u64 = 0
+    while first <= slots {
+        let count = std.num.min(slots + 1 - first, BUCKETS_AT_ONCE)
+        let address = plus(buckets, first * BUCKET_BYTES, "raid path memo address overflow")?
+        if !engine.memory.read_bytes(address, mut bytes[..count * BUCKET_BYTES]) { return refused("raid path memo buckets unreadable")? }
+        for i in 0..count {
+            let bucket = bytes[i * BUCKET_BYTES..(i + 1) * BUCKET_BYTES]
+            let probe = bucket[BUCKET_PROBE]
+            if first + i == slots {
+                if probe != MEMO_END { return refused("raid path memo end sentinel missing")? }
+                continue
+            }
+            if probe == 0 { continue }
+            if probe == MEMO_END || probe > maximum_probe { return refused("raid path memo probe length invalid")? }
+            occupied += 1
+            if bucket[BUCKET_OK] > 1 { return refused("raid path memo ok byte invalid")? }
+            rows.push(RaidPathMemoRow { source: u32_in(bucket, BUCKET_SOURCE), target: u32_in(bucket, BUCKET_TARGET), distance: i64_in(bucket, BUCKET_DISTANCE), ok: bucket[BUCKET_OK] })
+        }
+        first += count
+    }
+    if occupied != u32_in(head, MEMO_COUNT - MEMO_BUCKETS).to_u64() { return refused("raid path memo count disagrees with its buckets")? }
+    rows[from..].sort_by_key { row => (row.source, row.target) }
+    for i in from + 1..rows.len() {
+        if rows[i - 1].source == rows[i].source && rows[i - 1].target == rows[i].target { return refused("raid path memo holds a duplicate key")? }
+    }
+}

@@ -1,0 +1,122 @@
+/// What can be the target of a raid, and which countries have found it.
+namespace engine.raids
+
+/// An entry of the raid system's list of targets.
+@derive(Copy)
+pub struct RaidTargetStatuses {}
+
+priv const SYSTEM_TARGETS: engine.memory.Field<engine.parts.RaidSystem, engine.memory.List> = engine.memory.Field { offset: 0x08 }
+priv const RaidTargetStatuses.SCOPE: engine.memory.Field<RaidTargetStatuses, engine.world.RaidTarget> = engine.memory.Field { offset: 0x08 }
+priv const RaidTargetStatuses.VALID: engine.memory.Field<RaidTargetStatuses, u8> = engine.memory.Field { offset: 0x31 }
+priv const RaidTargetStatuses.DETECTED: engine.memory.Field<RaidTargetStatuses, engine.memory.List> = engine.memory.Field { offset: 0x38 }
+/// In the scope: the leader who is the target.
+priv const SCOPE_LEADER: u64 = 0x18
+
+/// `detected` has a byte for each country, by its place, from `detected_start` on.
+@derive(Eq)
+pub struct RaidTargetStatusesRow {
+    pub ordinal: u32
+    pub valid: u8
+    pub scope: engine.world.RaidTargetRow
+    pub detected_start: u64
+    pub detected_len: u64
+}
+
+priv const TARGET: engine.memory.Shape<RaidTargetStatuses> = engine.memory.Shape.new([
+    RaidTargetStatuses.SCOPE.span(0x28)
+    RaidTargetStatuses.VALID.part()
+    RaidTargetStatuses.DETECTED.span(engine.memory.List.HEADER)
+])
+priv const TARGET_BUILDING: engine.memory.Shape<engine.world.Building> = engine.memory.Shape.new([TABLE, engine.world.Building.TYPE_ID.part(), engine.world.Building.BUILDING_STATUS.part()])
+priv const TARGET_BUILDINGS: engine.memory.Shape<engine.world.ProvinceBuildings> = engine.memory.Shape.new([
+    TABLE
+    engine.world.ProvinceBuildings.FLAGS.part()
+    engine.world.ProvinceBuildings.ID.part()
+    engine.world.ProvinceBuildings.COUNTRY.part()
+])
+priv const TARGET_PROVINCE: engine.memory.Shape<engine.world.Province> = engine.memory.Shape.new([TABLE, engine.world.Province.ID.part()])
+priv const TARGET_STATE: engine.memory.Shape<engine.world.State> = engine.memory.Shape.new([TABLE, engine.world.State.ID.part()])
+
+/// Pushes the targets in the game's order. Answers how many were left out because their leader cannot be read.
+pub fn RaidTargetStatuses.walk(game_state: u64, mut rows: Vec<RaidTargetStatusesRow>, mut detected: Vec<u8>) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let system = raid_system(game_state, NO_TARGET_SITE)?
+    let targets = some(object<engine.parts.RaidSystem>(system).list(SYSTEM_TARGETS, 8), "raid target array unreadable or invalid")?
+    let left_out: u32 = 0
+    targets.pages("raid target pointers unreadable") { first, page =>
+        for pointer in page { if pointer == 0 { return refused("raid target pointer null or invalid")? } }
+        let objects = engine.memory.gather(page.to_vec(), TARGET)
+        let scopes = target_scopes(objects)?
+        for i in 0..objects.len() {
+            let scope = scopes[i].clone()
+            if engine.world.RaidTarget.reads_leader(scope.building_type != 0, scope.province, scope.state) {
+                let .Some(captor) = engine.world.RaidTarget.leader_captor(scope.leader_reference) else {
+                    left_out += 1
+                    continue
+                }
+                scope.leader_country = captor
+            }
+            let bits = some(target_list(objects, i), "raid target detection vector invalid")?
+            let detected_start = detected.len()
+            engine.memory.push_bytes(bits.data, bits.count.to_u64(), mut detected, "raid target detection bytes unreadable")?
+            rows.push(RaidTargetStatusesRow {
+                ordinal: first + i.to_u32(), valid: some(objects.read(i, RaidTargetStatuses.VALID), NO_TARGET)?, scope: move scope, detected_start, detected_len: bits.count.to_u64()
+            })
+        }
+    }?
+    left_out
+}
+
+priv const NO_TARGET: str = "raid target fields unreadable"
+priv const NO_TARGET_SITE: str = "module address overflow"
+priv fn target_list(objects: engine.memory.Gathered<RaidTargetStatuses>, at: u64) -> Option<engine.memory.List> { engine.memory.List.from_header(objects.bytes(at, RaidTargetStatuses.DETECTED.offset, engine.memory.List.HEADER)?, 1) }
+
+/// What the targets of a page are, but for their leaders.
+priv fn target_scopes(objects: engine.memory.Gathered<RaidTargetStatuses>) -> Vec<engine.world.RaidTargetRow> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let scopes: Vec<engine.world.RaidTargetRow> = []
+    for i in 0..objects.len() {
+        if !objects.is_whole(i) { return refused(NO_TARGET)? }
+        if some(objects.read(i, RaidTargetStatuses.VALID), NO_TARGET)? > 1 { return refused("raid target valid byte invalid")? }
+        scopes.push(engine.world.RaidTargetRow {
+            province: 0, leader_province: 0, state: 0, building_type: 0, building_location: 0, building_flags: 0, building_country: 0
+            leader_reference: scope_word(objects, i, SCOPE_LEADER), leader_country: .None, leader_refused: false
+        })
+    }
+    let provinces = engine.memory.gather(scope_words(objects, engine.world.RaidTarget.PROVINCE_ARM.offset), TARGET_PROVINCE)
+    for i in 0..provinces.len() { scopes[i].province = target_number(provinces, i, engine.world.Province.ID, engine.world.Province.VTABLE_RVA, "raid target province arm is not a province")? }
+    let hosts = engine.memory.gather(scope_words(objects, engine.world.RaidTarget.LEADER_PROVINCE_ARM.offset), TARGET_PROVINCE)
+    for i in 0..hosts.len() { scopes[i].leader_province = target_number(hosts, i, engine.world.Province.ID, engine.world.Province.VTABLE_RVA, "raid target leader province is not a province")? }
+    let states = engine.memory.gather(scope_words(objects, engine.world.RaidTarget.STATE_ARM.offset), TARGET_STATE)
+    for i in 0..states.len() { scopes[i].state = target_number(states, i, engine.world.State.ID, engine.world.State.VTABLE_RVA, "raid target state arm is not a state")? }
+    let buildings = engine.memory.gather(scope_words(objects, engine.world.RaidTarget.BUILDING.offset), TARGET_BUILDING)
+    let owners: Vec<u64> = []
+    for i in 0..buildings.len() {
+        owners.push(0)
+        if buildings.object(i).address == 0 { continue }
+        let other = "raid target building arm is not a building"
+        scopes[i].building_type = target_number(buildings, i, engine.world.Building.TYPE_ID, engine.world.Building.VTABLE_RVA, other)?
+        owners[i] = some(buildings.read(i, engine.world.Building.BUILDING_STATUS), other)?
+        if owners[i] == 0 { return refused("raid target building status null")? }
+        if scopes[i].building_type == 0 { return refused("raid target building type token zero")? }
+    }
+    let statuses = engine.memory.gather(move owners, TARGET_BUILDINGS)
+    for i in 0..statuses.len() {
+        let unreadable = "raid target building status unreadable"
+        scopes[i].building_flags = target_number(statuses, i, engine.world.ProvinceBuildings.FLAGS, engine.world.ProvinceBuildings.VTABLE_RVA, unreadable)?
+        if statuses.object(i).address == 0 { continue }
+        scopes[i].building_location = some(statuses.read(i, engine.world.ProvinceBuildings.ID), unreadable)?
+        scopes[i].building_country = some(statuses.read(i, engine.world.ProvinceBuildings.COUNTRY), unreadable)?
+    }
+    scopes
+}
+priv fn scope_word(objects: engine.memory.Gathered<RaidTargetStatuses>, at: u64, place: u64) -> u64 {
+    if objects.bytes(at, RaidTargetStatuses.SCOPE.offset + place, 8) is .Some(bytes) { u64_in(bytes, 0) } else { 0 }
+}
+priv fn scope_words(objects: engine.memory.Gathered<RaidTargetStatuses>, place: u64) -> Vec<u64> { [scope_word(objects, i, place) for i in 0..objects.len()] }
+
+/// The number of what a scope points at, 0 where it points at nothing.
+priv fn target_number<Of>(rows: engine.memory.Gathered<Of>, at: u64, number: engine.memory.Field<Of, u32>, table: exe.Rva, other: str) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if rows.object(at).address == 0 { return 0 }
+    let expected = site(table, NO_TARGET_SITE)?
+    if !rows.is_whole(at) || table_of(rows, at) != .Some(expected) { return refused(other)? }
+    some(rows.read(at, number), other)?
+}

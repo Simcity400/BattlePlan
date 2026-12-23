@@ -1,0 +1,116 @@
+/// Which states there are, who has a core on them or a claim, and what stands in them for raids to aim at.
+namespace engine.raids
+
+@derive(Copy)
+pub struct RaidStateInputsCensus {}
+
+/// Where the links of a state lie: its cores and claims with a number each, its locations with two, and the locations of
+/// its provinces with two, the province first.
+@derive(Copy, Eq)
+pub struct CoreRow {
+    pub state: u32
+    pub start: u64
+    pub len: u64
+    pub claims_start: u64
+    pub claims_len: u64
+    pub locations_start: u64
+    pub locations_len: u64
+    pub province_locations_start: u64
+    pub province_locations_len: u64
+}
+
+/// Pushes the numbers of all states that are there.
+pub fn RaidStateInputsCensus.state_census(game_state: u64, mut output: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let invalid = "state census unreadable or invalid"
+    let states = some(object<engine.world.GameState>(game_state).list(engine.world.GameState.STATES, 8), invalid)?
+    if states.count < 2 { return refused(invalid)? }
+    states.window(1, states.count - 1, 8)?.pointers(invalid) { index, pointer => if pointer != 0 { output.push(index + 1) } }?
+}
+
+priv const STATE_CLAIMS: engine.memory.Field<engine.world.State, engine.memory.List> = engine.memory.Field { offset: 0x98 }
+priv const STATE_LOCATIONS: engine.memory.Field<engine.world.State, engine.memory.List> = engine.memory.Field { offset: 0x800 }
+priv const STATE_LOCATION_BYTES: u64 = 8
+priv const PROVINCE_LOCATIONS: engine.memory.Field<engine.world.Province, engine.memory.List> = engine.memory.Field { offset: 0x140 }
+priv const STATE_LINKS: engine.memory.Shape<engine.world.State> = engine.memory.Shape.new([
+    TABLE
+    engine.world.State.ID.part()
+    engine.world.State.CORES.span(engine.memory.List.HEADER)
+    STATE_CLAIMS.span(engine.memory.List.HEADER)
+    STATE_LOCATIONS.span(engine.memory.List.HEADER)
+    engine.world.State.PROVINCES.span(engine.memory.List.HEADER)
+])
+priv const PROVINCE_LINKS: engine.memory.Shape<engine.world.Province> = engine.memory.Shape.new([
+    TABLE
+    engine.world.Province.STATE.part()
+    engine.world.Province.ID.part()
+    PROVINCE_LOCATIONS.span(engine.memory.List.HEADER)
+])
+
+/// Pushes a row for each state of `census` that is `selected`, and its links behind `links`.
+pub fn RaidStateInputsCensus.state_cores(game_state: u64, census: [u32], selected: (u32) -> bool, mut rows: Vec<CoreRow>, mut links: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let root = some(object<engine.world.GameState>(game_state).list(engine.world.GameState.STATES, 8), "state array unreadable or invalid")?
+    let ids: Vec<u32> = []
+    let pointers: Vec<u64> = []
+    for state in census {
+        if !selected(state) { continue }
+        let unreadable = "state pointer unreadable"
+        let pointer = some(engine.memory.read<u64>(some(root.element(state, 8), unreadable)?), unreadable)?
+        if pointer == 0 { return refused("state pointer null")? }
+        ids.push(state)
+        pointers.push(pointer)
+    }
+    let table = site(engine.world.State.VTABLE_RVA, NO_STATE_ADDRESS)?
+    let states = engine.memory.gather(move pointers, STATE_LINKS)
+    let tokens: Vec<(u32, engine.memory.List)> = []
+    for i in 0..states.len() {
+        if !states.is_whole(i) { return refused("state core list unreadable")? }
+        if table_of(states, i) != .Some(table) || states.read(i, engine.world.State.ID) != .Some(ids[i]) { return refused("state record disagrees with its census slot")? }
+        let cores = list_of(states, i, engine.world.State.CORES.offset, 4, "state core list invalid")?
+        let claims = list_of(states, i, STATE_CLAIMS.offset, 4, "state claim list invalid")?
+        let locations = list_of(states, i, STATE_LOCATIONS.offset, STATE_LOCATION_BYTES, "state strategic location list invalid")?
+        let provinces = list_of(states, i, engine.world.State.PROVINCES.offset, 8, "state province list invalid")?
+        province_tokens(states.object(i).address, provinces, mut tokens)?
+        let start = links.len()
+        cores.push_numbers(mut links, "state core list unreadable")?
+        let claims_start = links.len()
+        claims.push_numbers(mut links, "state claim list unreadable")?
+        let locations_start = links.len()
+        engine.memory.List { data: locations.data, count: locations.count * 2 }.push_numbers(mut links, "state strategic location list unreadable")?
+        let province_locations_start = links.len()
+        for (province, list) in tokens {
+            let numbers: Vec<u32> = []
+            list.push_numbers(mut numbers, "province strategic location list unreadable")?
+            for number in numbers {
+                links.push(province)
+                links.push(number)
+            }
+        }
+        rows.push(CoreRow {
+            state: ids[i], start, len: cores.count.to_u64(), claims_start, claims_len: claims.count.to_u64(), locations_start, locations_len: locations.count.to_u64()
+            province_locations_start, province_locations_len: (links.len() - province_locations_start) / 2
+        })
+    }
+}
+/// A list whose header a row holds.
+priv fn list_of<Of>(rows: engine.memory.Gathered<Of>, at: u64, place: u64, stride: u64, invalid: str) -> engine.memory.List fails { engine.memory.Refused } {
+    let .Some(header) = rows.bytes(at, place, engine.memory.List.HEADER) else { return refused(invalid)? }
+    some(engine.memory.List.from_header(header, stride), invalid)?
+}
+
+/// Fills `tokens` with the provinces of a state that have locations, and where these lie.
+priv fn province_tokens(state: u64, provinces: engine.memory.List, mut tokens: Vec<(u32, engine.memory.List)>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    tokens.clear()
+    let table = site(engine.world.Province.VTABLE_RVA, NO_STATE_ADDRESS)?
+    let missing = "state province pointer unreadable or null"
+    provinces.pages(missing) { _, page =>
+        for pointer in page { if pointer == 0 { return refused(missing)? } }
+        let rows = engine.memory.gather(page.to_vec(), PROVINCE_LINKS)
+        for i in 0..rows.len() {
+            if table_of(rows, i) != .Some(table) || rows.read(i, engine.world.Province.STATE) != .Some(state) { return refused("state province disagrees with its state")? }
+            let id = rows.read(i, engine.world.Province.ID) ?? 0
+            if id == 0 { return refused("state province id unreadable or zero")? }
+            let list = some(rows.object(i).list(PROVINCE_LOCATIONS, 4), "province strategic location list invalid")?
+            if list.count != 0 { tokens.push((id, list)) }
+        }
+    }?
+}
