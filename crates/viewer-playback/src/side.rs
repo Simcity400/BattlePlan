@@ -447,6 +447,7 @@ impl SideThread {
     }
 
     pub fn first_picture_shown(&self) {
+        self.shared.pictured.store(true, Ordering::Release);
         if self.shared.orders_policy.may_lag() {
             self.shared.first_picture_shown.store(true, Ordering::Release);
             self.shared.signal.notify_all();

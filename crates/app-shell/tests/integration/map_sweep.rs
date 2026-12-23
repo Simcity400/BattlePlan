@@ -448,20 +448,35 @@ fn map_scrub_dwell_then_advance_shows_the_new_hour_without_releasing() {
 
 const LONGER_THAN_A_LATE_TABLE_IS_GIVEN_MS: u64 = 5;
 
+fn on_a_page_without_a_map_with_slow_reads() -> Vec<Value> {
+    use serde_json::json;
+
+    vec![
+        json!({ "app": { "Go": "Analytics" } }),
+        json!({ "app": { "Pages": { "Show": "army" } } }),
+        json!("settle"),
+        json!({ "app": { "Playback": { "Seek": 0 } } }),
+        json!({ "until-snapshot": { "at": "/app/playback/hour", "is": 0, "seconds": 10.0 } }),
+        json!({ "until-snapshot": { "at": "/map/opened", "is": 0, "seconds": 0.0 } }),
+        json!({ "slow-map-reads": LONGER_THAN_A_LATE_TABLE_IS_GIVEN_MS }),
+    ]
+}
+
 #[test]
 fn a_map_opened_during_a_drag_shows_its_hour_before_the_drag_ends() {
     use serde_json::json;
 
     let run = Scripted::run("open-in-drag", |folder| {
-        vec![
-            json!("settle"),
-            json!({ "slow-map-reads": LONGER_THAN_A_LATE_TABLE_IS_GIVEN_MS }),
+        let mut steps = on_a_page_without_a_map_with_slow_reads();
+        steps.extend([
             json!({ "app": { "Playback": { "ScrubBegin": 10.0 } } }),
+            json!({ "frames": { "count": 2, "dt": 1.0 / 60.0 } }),
             json!({ "app": { "Go": "Map" } }),
             json!({ "until-snapshot": { "at": "/map/showing/shown/hour", "is": 10, "seconds": 60.0 } }),
             json!({ "snapshot": folder.join("dragging.json").to_string_lossy() }),
             json!({ "app": { "Playback": "ScrubEnd" } }),
-        ]
+        ]);
+        steps
     });
     let dragging = run.snapshot("dragging.json");
     assert_eq!(dragging["app"]["playback"]["state"].as_str(), Some("scrubbing"), "the drag goes on while the map opens: {:#}\n{}", dragging["app"]["playback"], run.told());
@@ -472,17 +487,17 @@ fn a_map_opened_while_time_plays_shows_a_picture_before_it_stops() {
     use serde_json::json;
 
     let run = Scripted::run("open-in-play", |folder| {
-        vec![
-            json!("settle"),
-            json!({ "app": { "Playback": { "Seek": 0 } } }),
-            json!({ "until-snapshot": { "at": "/app/playback/hour", "is": 0, "seconds": 10.0 } }),
-            json!({ "slow-map-reads": LONGER_THAN_A_LATE_TABLE_IS_GIVEN_MS }),
+        let mut steps = on_a_page_without_a_map_with_slow_reads();
+        steps.extend([
             json!({ "app": { "Playback": { "Speed": 0 } } }),
             json!({ "app": { "Playback": "Play" } }),
+            json!({ "frames": { "count": 2, "dt": 1.0 / 60.0 } }),
             json!({ "app": { "Go": "Map" } }),
+            json!({ "app": { "Playback": { "Speed": 0 } } }),
             json!({ "until-snapshot": { "at": "/map/showing/shown/stale", "is": false, "seconds": 60.0 } }),
             json!({ "snapshot": folder.join("playing.json").to_string_lossy() }),
-        ]
+        ]);
+        steps
     });
     let playing = run.snapshot("playing.json");
     assert_eq!(playing["app"]["playback"]["state"].as_str(), Some("playing"), "time still plays when the map is shown: {:#}\n{}", playing["app"]["playback"], run.told());
