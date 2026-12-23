@@ -668,7 +668,7 @@ impl Prepared {
         let leaders = &self.assembled.leaders[side];
         let leader = match frames.iter().find_map(|frame| frame.commands[side].as_ref()) {
             Some(held) => leaders.get(held.admiral).filter(|_| held.bonuses.is_some()),
-            None => leaders.first(),
+            None => leaders.first().filter(|_| frames.is_empty()),
         };
         SideReport {
             cost: plain(game_naval::outcome::cost(&self.assembled.operation.plan.sides[side].ships)),

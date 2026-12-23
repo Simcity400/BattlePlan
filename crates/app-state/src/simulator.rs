@@ -185,7 +185,7 @@ pub struct Searching {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Taken {
-    Fleets { side: u8, at: Option<usize>, held: Box<Side> },
+    Fleets { side: u8, ally: bool, held: Box<Side> },
     Battle(Box<Setup>),
 }
 
@@ -212,14 +212,14 @@ pub enum SimulatorEvent {
     Undo,
     Redo,
     New,
-    Country { side: u8, at: Option<usize>, tag: String, year: i32 },
+    Country { side: u8, ally: bool, tag: String, year: i32 },
     #[serde(skip)]
-    Sailed { token: Token, side: u8, at: Option<usize>, result: Result<Box<Navy>, String> },
+    Sailed { token: Token, side: u8, ally: bool, result: Result<Box<Navy>, String> },
     Enemy(usize),
     List { branch: u64, hour: i32 },
     #[serde(skip)]
     Listed { token: Token, result: Result<Held<Recorded>, String> },
-    TakeFleets { side: u8, at: Option<usize>, ids: Vec<u64> },
+    TakeFleets { side: u8, ally: bool, ids: Vec<u64> },
     TakeBattle { battle: usize, hour: i32 },
     #[serde(skip)]
     Taken { token: Token, result: Result<Taken, String> },
@@ -268,9 +268,9 @@ impl Event for SimulatorEvent {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SimulatorEffect {
     Read { token: Token, recording: Option<RecordingId> },
-    Sail { token: Token, side: u8, at: Option<usize>, tag: String, year: i32 },
+    Sail { token: Token, side: u8, ally: bool, tag: String, year: i32 },
     List { token: Token, branch: u64, hour: i32 },
-    TakeFleets { token: Token, side: u8, at: Option<usize>, ids: Vec<u64>, branch: u64, hour: i32 },
+    TakeFleets { token: Token, side: u8, ally: bool, ids: Vec<u64>, branch: u64, hour: i32 },
     TakeBattle { token: Token, battle: usize, branch: u64, hour: i32 },
     Fight { token: Token, setup: Held<Setup> },
     Search { token: Token, request: Held<Request> },
@@ -521,9 +521,9 @@ impl Simulator {
         self.fight()
     }
 
-    fn sail(&mut self, side: u8, at: Option<usize>, tag: String, year: i32) -> Vec<SimulatorEffect> {
-        let token = self.board(at.map_or(Berth::Side(side), |_| Berth::Ally(side)));
-        vec![SimulatorEffect::Sail { token, side, at, tag, year }]
+    fn sail(&mut self, side: u8, ally: bool, tag: String, year: i32) -> Vec<SimulatorEffect> {
+        let token = self.board(if ally { Berth::Ally(side) } else { Berth::Side(side) });
+        vec![SimulatorEffect::Sail { token, side, ally, tag, year }]
     }
 
     fn board(&mut self, berth: Berth) -> Token {
@@ -552,16 +552,14 @@ impl Simulator {
         self.change(setup, None)
     }
 
-    fn boarded(setup: &mut Setup, side: u8, at: Option<usize>, mut arrived: Side) {
+    fn boarded(setup: &mut Setup, side: u8, ally: bool, mut arrived: Side) {
         let held = &mut setup.sides[usize::from(side.min(1))];
-        if at.is_none() {
+        if !ally || held.nations.is_empty() {
             *held = arrived;
             return;
         }
-        if arrived.commander.title().is_some() {
-            for force in arrived.nations.iter_mut().flat_map(|nation| &mut nation.forces) {
-                force.admiral.get_or_insert_with(|| arrived.commander.clone());
-            }
+        for force in arrived.nations.iter_mut().flat_map(|nation| &mut nation.forces) {
+            force.admiral.get_or_insert_with(|| arrived.commander.clone());
         }
         held.nations.append(&mut arrived.nations);
         for admiral in arrived.admirals {
@@ -579,15 +577,15 @@ impl Simulator {
     fn taken(&mut self, taken: Taken) -> Outcome<SimulatorEffect> {
         let mut setup = self.setup().clone();
         match taken {
-            Taken::Fleets { side, at, held } => Self::boarded(&mut setup, side, at, *held),
+            Taken::Fleets { side, ally, held } => Self::boarded(&mut setup, side, ally, *held),
             Taken::Battle(battle) => setup = *battle,
         }
         self.change(setup, None)
     }
 
-    fn sailed(&mut self, side: u8, at: Option<usize>, navy: Navy) -> Outcome<SimulatorEffect> {
+    fn sailed(&mut self, side: u8, ally: bool, navy: Navy) -> Outcome<SimulatorEffect> {
         let mut setup = self.setup().clone();
-        Self::boarded(&mut setup, side, at, navy.side);
+        Self::boarded(&mut setup, side, ally, navy.side);
         if self.setup.sides.iter().all(|side| side.nations.is_empty()) {
             setup.conditions = Conditions { year: navy.year, ..setup.conditions };
         }
@@ -771,13 +769,13 @@ impl Simulator {
                 self.view.panel = None;
                 self.replace(Setup { conditions, ..Setup::default() })
             }
-            SimulatorEvent::Country { side, at, tag, year } => Outcome::Applied(self.sail(side.min(1), at, tag, year)),
-            SimulatorEvent::Sailed { token, side, at, result } => {
+            SimulatorEvent::Country { side, ally, tag, year } => Outcome::Applied(self.sail(side.min(1), ally, tag, year)),
+            SimulatorEvent::Sailed { token, side, ally, result } => {
                 if !self.landed(token) {
                     return Outcome::Ignored(Ignored::Stale);
                 }
                 match result {
-                    Ok(navy) => self.sailed(side, at, *navy),
+                    Ok(navy) => self.sailed(side, ally, *navy),
                     Err(why) => Outcome::Refused(Refusal(why)),
                 }
             }
@@ -814,10 +812,10 @@ impl Simulator {
                     Err(why) => Outcome::Refused(Refusal(why)),
                 }
             }
-            SimulatorEvent::TakeFleets { side, at, ids } => {
+            SimulatorEvent::TakeFleets { side, ally, ids } => {
                 let Some((branch, hour)) = self.recorded().map(|held| (held.branch, held.hour)) else { return Outcome::Ignored(Ignored::NotNow) };
-                let token = self.board(at.map_or(Berth::Side(side.min(1)), |_| Berth::Ally(side.min(1))));
-                Outcome::one(SimulatorEffect::TakeFleets { token, side, at, ids, branch, hour })
+                let token = self.board(if ally { Berth::Ally(side.min(1)) } else { Berth::Side(side.min(1)) });
+                Outcome::one(SimulatorEffect::TakeFleets { token, side, ally, ids, branch, hour })
             }
             SimulatorEvent::TakeBattle { battle, hour } => {
                 let Some(branch) = self.recorded().map(|held| held.branch) else { return Outcome::Ignored(Ignored::NotNow) };

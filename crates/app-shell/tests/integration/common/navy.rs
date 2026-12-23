@@ -868,6 +868,11 @@ pub fn gun_mod() -> synthetic_game::Mod {
         .file("common/technologies/zz_zz_guns.txt", TWIN_TECHNOLOGY)
 }
 
+pub fn no_admiral_mod() -> synthetic_game::Mod {
+    let unled = history("ZZB_teel", "ZZB_fleet").replace("recruit_character = ZZB_teel", "");
+    synthetic_game::Mod::new("zz_no_admiral", "Zed No Admiral").file(&format!("history/countries/{RIVAL} - {RIVAL_NAME}.txt"), unled)
+}
+
 pub fn rough_sea_mod() -> synthetic_game::Mod {
     let slowed = TERRAIN.replace("naval_detection = -0.03", "naval_detection = -0.03 zz_destroyer = { units = { movement = -0.7 } }");
     synthetic_game::Mod::new("zz_rough_sea", "Zed Rough Sea").file("common/terrain/zz_navy_terrain.txt", &slowed)
