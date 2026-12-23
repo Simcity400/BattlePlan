@@ -120,6 +120,11 @@ def into_a_file(work, blood):
     return wanted, [line for line in printed([blood, "sound", str(work / "noise.raw")]) if " | " not in line]
 
 
+def fetched(work, blood):
+    """Downloads from a server on this computer; `fetch.py` knows what each must bring."""
+    return ["fetch: 11 addresses, 0 differ"], printed([*PYTHON, str(HERE / "fetch.py"), blood])
+
+
 def main(arguments):
     blood, rust, work = (str(Path(argument).resolve()) for argument in arguments[:3])
     wanted, work = arguments[3:], Path(work)
@@ -127,7 +132,7 @@ def main(arguments):
     subprocess.run([rust, "icons", str(work)], check=True)
     sys.stdout.reconfigure(encoding="utf-8")
     compared = differ = count = 0
-    for name, runner, ours, theirs, even in [("headers", beside_c, None, None, None), ("sound", into_a_file, None, None, None), *cases(work)]:
+    for name, runner, ours, theirs, even in [("headers", beside_c, None, None, None), ("sound", into_a_file, None, None, None), ("fetch", fetched, None, None, None), *cases(work)]:
         if wanted and name.split(",")[0] not in wanted:
             continue
         sides = runner(work, blood) if callable(runner) else [printed([*runner, rust, *theirs]), printed([*runner, blood, *ours])]

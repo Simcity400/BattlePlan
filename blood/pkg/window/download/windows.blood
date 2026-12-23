@@ -1,0 +1,102 @@
+namespace window.download
+
+pub shareable extern service Http {
+    fn open(@ptr agent: [u16], access: u32, @ptr proxy: Option<[u16]>, @ptr past: Option<[u16]>, flags: u32) -> u64 = "WinHttpOpen"
+    fn set_timeouts(handle: u64, resolve: i32, connect: i32, send: i32, receive: i32) -> i32 = "WinHttpSetTimeouts"
+    fn connect(session: u64, @ptr host: [u16], port: u16, reserved: u32) -> u64 = "WinHttpConnect"
+    fn request(connection: u64, @ptr verb: [u16], @ptr path: [u16], version: u64, referrer: u64, kinds: u64, flags: u32) -> u64 = "WinHttpOpenRequest"
+    fn send(request: u64, @ptr headers: [u16], length: u32, body: u64, bytes: u32, total: u32, user: u64) -> i32 = "WinHttpSendRequest"
+    fn receive(request: u64, reserved: u64) -> i32 = "WinHttpReceiveResponse"
+    fn number(request: u64, what: u32, name: u64, mut value: u64, mut size: u32, index: u64) -> i32 = "WinHttpQueryHeaders"
+    fn set_text(request: u64, option: u32, @ptr text: [u16], length: u32) -> i32 = "WinHttpSetOption"
+    fn read(request: u64, @ptr mut into: [u8], room: u32, mut bytes: u32) -> i32 = "WinHttpReadData"
+    fn close(handle: u64) -> i32 = "WinHttpCloseHandle"
+    fn ticks() -> u64 = "GetTickCount64"
+}
+
+priv fn open_on_windows(wanted: Wanted, place: Place) -> Answer needs { Http, window.win32.Win32, std.sys.Env } fails { Failed } {
+    let proxy = proxy_of_the_environment(place)
+    // 4 asks the system for its proxy settings and scripts, 3 takes ours, 1 goes straight.
+    let session = match proxy {
+        .System => Http.open(window.win32.wide(wanted.agent), 4, .None, .None, 0)
+        .Given { place: at, .. } => Http.open(window.win32.wide(wanted.agent), 3, .Some(window.win32.wide(at)), .None, 0)
+        .Straight => Http.open(window.win32.wide(wanted.agent), 1, .None, .None, 0)
+    }
+    let host = Http.connect(session, window.win32.wide(place.host), place.port, 0)
+    let request = Http.request(host, window.win32.wide("GET"), window.win32.wide(place.path), 0, 0, 0, if place.secure { 0x0080_0000 } else { 0 })
+    let until = if wanted.within == 0 { 0 } else { Http.ticks() + wanted.within.to_u64() * 1000 }
+    let answer = Answer { status: 0, length: .None, handles: [session, host, request], until, read: 0 }
+    let wait = (if wanted.within == 0 { STALLED } else { std.num.min(STALLED, wanted.within) }).to_i32() * 1000
+    let _ = Http.set_timeouts(request, CONNECT.to_i32() * 1000, CONNECT.to_i32() * 1000, CONNECT.to_i32() * 1000, wait)
+    if proxy is .Given { name, word, .. } && !name.is_empty() {
+        let (name, word) = (window.win32.wide(name), window.win32.wide(word))
+        let _ = Http.set_text(request, 0x1002, name, (name.len() - 1).to_u32())
+        let _ = Http.set_text(request, 0x1003, word, (word.len() - 1).to_u32())
+    }
+    let headers = window.win32.wide("Accept: ${wanted.accept}\r\n")
+    if request == 0 || Http.send(request, headers, 0xffff_ffff, 0, 0, 0, 0) == 0 || Http.receive(request, 0) == 0 {
+        let why = failure()
+        answer.close_early()
+        fail .Unreachable { why }
+    }
+    let (value, size): (u64, u32) = (0, 4)
+    // The status and the length of the content as numbers, the second one of 64 bits.
+    if Http.number(request, 19 | 0x2000_0000, 0, mut value, mut size, 0) != 0 { answer.status = (value & 0xffff_ffff).to_u32() }
+    value = 0
+    size = 8
+    if Http.number(request, 5 | 0x0800_0000, 0, mut value, mut size, 0) != 0 { answer.length = .Some(value) }
+    answer
+}
+
+priv fn Answer.close_early(move answer: Answer) needs { Http } {
+    let Answer { handles, .. } = move answer
+    for handle in [handles[2], handles[1], handles[0]] { if handle != 0 { let _ = Http.close(handle) } }
+}
+
+priv fn read_on_windows(answer: Answer, mut into: Vec<u8>) -> u64 needs { Http, window.win32.Win32 } fails { Failed } {
+    if answer.until != 0 && Http.ticks() >= answer.until { fail .CutOff { why: "it took too long" } }
+    let (room, bytes): (Vec<u8>, u32) = ([0 for _ in 0..65536], 0)
+    if Http.read(answer.handles[2], mut room, 65536, mut bytes) == 0 { fail .CutOff { why: failure() } }
+    for i in 0..bytes.to_u64() { into.push(room[i]) }
+    bytes.to_u64()
+}
+
+/// WinHTTP's commonest reasons in words; every other one by its number.
+priv fn failure() -> str needs { window.win32.Win32 } {
+    match window.win32.Win32.last_error() {
+        12002 => "it did not answer in time"
+        12007 => "its name was not found"
+        12029 => "no connection could be made"
+        12030 => "the connection was closed"
+        12152 => "it did not answer in HTTP"
+        12156 => "it leads somewhere that is not allowed"
+        12175 => "its certificate is not trusted"
+        other => "WinHTTP error $other"
+    }
+}
+
+priv enum Proxy { System, Straight, Given { place: str, name: str, word: str } }
+
+/// The proxy that the environment names comes before the system's, as in the Rust app.
+priv fn proxy_of_the_environment(place: Place) -> Proxy needs { std.sys.Env } {
+    let given = ""
+    for name in ["ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
+        if given.is_empty() { given = std.sys.Env.var(name) ?? "" }
+    }
+    if given.is_empty() { return .System }
+    for name in ["NO_PROXY", "no_proxy"] {
+        for held in (std.sys.Env.var(name) ?? "").split(",") {
+            let end = held.trim()
+            if end.starts_with("*") { end = "${end[1..]}" }
+            if end.is_empty() && held.trim() != "*" { continue }
+            if place.host == end || held.trim() == "*" || place.host.ends_with(if end.starts_with(".") { end } else { ".$end" }) { return .Straight }
+        }
+    }
+    let scheme = given.find("://") ?? given.len()
+    let rest = if scheme < given.len() { "${given[scheme + 3..]}" } else { given.clone() }
+    if rest.ends_with("/") { rest = "${rest[0..rest.len() - 1]}" }
+    let .Ok(at) = try rest.find("@") else { return .Given { place: rest, name: "", word: "" } }
+    let sign = "${rest[0..at]}"
+    let colon = sign.find(":") ?? sign.len()
+    .Given { place: "${rest[at + 1..]}", name: "${sign[0..colon]}", word: if colon < sign.len() { "${sign[colon + 1..]}" } else { "" } }
+}

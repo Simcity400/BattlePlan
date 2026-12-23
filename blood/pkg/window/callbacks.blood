@@ -25,3 +25,5 @@ pub shareable extern service Callbacks {
 
 /// Everything this package needs of the system. `main` provides it.
 pub bundle System = { window.sdl.Sdl, window.win32.Win32, window.access.Kit, window.clipboard.Files, Callbacks }
+/// What downloads need besides `std.sys.Env`. Only a program that downloads provides it.
+pub bundle Downloads = { window.download.Http, window.download.Curl }

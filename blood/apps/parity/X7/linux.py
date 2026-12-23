@@ -2,7 +2,8 @@
 
 Starts an X server and a window manager (openbox) that nobody sees, sends both programs the same input through XTEST with
 xdotool, and prints what differs: `keys` compares every event, `shapes` what the X server holds of the window in each state,
-`grab` how a press on our own title bar or corner moves and resizes it, `copy` what another program is given when it pastes a file. `wayland` drags the window under weston.
+`grab` how a press on our own title bar or corner moves and resizes it,
+`hold` how far a held pointer was pulled, `copy` what another program is given when it pastes a file. `wayland` drags the window under weston.
 Needs Xvfb, openbox, xdotool, xprop, xwininfo, xclip and weston.
 """
 import difflib
@@ -214,6 +215,29 @@ def grab(program):
     return out
 
 
+def hold(program):
+    """Moves a pointer that the window holds: how far it was pulled in all, and that it is in the middle again."""
+    process, lines, ready, listener = begin([program, "hold"])
+    ready.wait(20)
+    time.sleep(0.6)
+    at = window()
+    out = []
+    if at:
+        run("xdotool", "windowmove", "--sync", at, "100", "100")
+        run("xdotool", "windowfocus", "--sync", at)
+        time.sleep(0.4)
+        before = len(lines)
+        for x, y in [(10, 0), (-25, 7), (0, -40), (3, 3)]:
+            run("xdotool", "mousemove_relative", "--", str(x), str(y))
+            time.sleep(0.1)
+        pulled = [tuple(map(float, line.split()[1:])) for line in lines[before:] if line.startswith("pulled")]
+        place = re.findall(r"[xy]:(\d+)", run("xdotool", "getmouselocation"))
+        out = [f"held {'held true' in lines}", *[f"pulled {x} {y}" for x, y in pulled], f"pointer at {place}"]
+    process.kill()
+    listener.join(5)
+    return out
+
+
 def copy(program):
     folder = Path("/tmp/x7 Übung")
     folder.mkdir(exist_ok=True)
@@ -295,7 +319,7 @@ def main(arguments):
     time.sleep(1)
     compared = differ = count = 0
     try:
-        for name, case in [("keys", keys), ("shapes", shapes), ("grab", grab), ("copy", copy), ("wayland", wayland)]:
+        for name, case in [("keys", keys), ("shapes", shapes), ("grab", grab), ("hold", hold), ("copy", copy), ("wayland", wayland)]:
             if wanted and name not in wanted:
                 continue
             left, right = case(rust) if case is not wayland else list(MOVED), case(blood)

@@ -1,0 +1,186 @@
+/// libcurl, the desktop's own, found when it is needed. Its functions are called by address, which only a function that C calls
+/// may do; C's `bsearch` over one element serves as that C.
+namespace window.download
+
+pub shareable extern service Curl {
+    /// Calls `step(user, 1)` once, here and now.
+    @target(os = "linux") fn call(user: u64, one: u64, count: u64, size: u64, step: std.ffi.CFn<u64>) -> u64 = "bsearch"
+    @target(os = "linux") fn load(name: std.ffi.CStr, how: i32) -> u64 = "dlopen"
+    @target(os = "linux") fn find(library: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    @target(os = "linux") @c_symbol("window_curl_step") fn step() -> std.ffi.CFn<u64>
+    @target(os = "linux") @c_symbol("window_curl_gives") fn gives() -> std.ffi.CFn<u64>
+}
+
+pub extern service Easy {
+    @indirect fn make(function: u64) -> u64;
+    @indirect fn end(function: u64, handle: u64) -> u64;
+    @indirect fn set(function: u64, handle: u64, option: u64, value: u64) -> i32;
+    @indirect fn set_text(function: u64, handle: u64, option: u64, value: std.ffi.CStr) -> i32;
+    @indirect fn ask(function: u64, handle: u64, what: u64, mut out: i64) -> i32;
+    @indirect fn append(function: u64, list: u64, line: std.ffi.CStr) -> u64;
+    @indirect fn join(function: u64, multi: u64, easy: u64) -> i32;
+    @indirect fn perform(function: u64, multi: u64, mut running: i32) -> i32;
+    @indirect fn poll(function: u64, multi: u64, more: u64, count: u32, milliseconds: i32, mut ready: i32) -> i32;
+    @indirect fn news(function: u64, multi: u64, mut waiting: i32) -> u64;
+    @indirect fn words(function: u64, code: i32) -> std.ffi.CStr;
+}
+
+/// One transfer.
+pub struct Transfer {
+    priv library: u64
+    priv easy: u64
+    priv multi: u64
+    priv headers: u64
+    /// The number of the list that what comes is put into; libcurl fills it while this transfer is held.
+    priv came: u64
+    priv deed: Step
+    priv address: str
+    priv agent: str
+    priv accept: str
+    priv within: u32
+    priv plain: bool
+    priv status: u32
+    priv length: Option<u64>
+    priv over: bool
+    priv why: str
+}
+
+@derive(Copy)
+pub enum Step { Begin, More, End }
+
+priv fn go(number: u64) needs { Curl } {
+    if std.os.target() is .Linux { let _ = Curl.call(number, number, 1, 1, Curl.step()) }
+}
+
+priv fn open_on_linux(wanted: Wanted, place: Place) -> Answer needs { Curl } fails { Failed } {
+    let came = match std.hot.try_box_new_shared(Vec.new<u8>()) { .Ok(number) => number, .Err(_) => 0 }
+    let transfer = Transfer {
+        library: 0, easy: 0, multi: 0, headers: 0, came, deed: .Begin, address: wanted.address.clone(), agent: wanted.agent.clone()
+        accept: wanted.accept.clone(), within: wanted.within, plain: !place.secure, status: 0, length: .None, over: false, why: ""
+    }
+    let number = match std.hot.try_box_new_shared(move transfer) { .Ok(number) => number, .Err(_) => 0 }
+    if number == 0 || came == 0 { fail .Unreachable { why: "too many downloads" } }
+    go(number)
+    let (status, length, why) = std.hot.with_box(number) { held: Transfer => (held.status, held.length, held.why.clone()) }
+    // What came before it broke off is an answer still; reading on says that it broke off.
+    if !why.is_empty() && std.hot.with_box(came, { held: Vec<u8> => held.is_empty() }) {
+        end_on_linux(number)
+        fail .Unreachable { why }
+    }
+    Answer { status, length, handles: [number, 0, 0], until: 0, read: 0 }
+}
+
+priv fn read_on_linux(answer: Answer, mut into: Vec<u8>) -> u64 needs { Curl } fails { Failed } {
+    let number = answer.handles[0]
+    let came = std.hot.with_box(number) { held: Transfer => held.came }
+    if std.hot.with_box(came, { held: Vec<u8> => held.is_empty() }) {
+        std.hot.with_box_mut(number) { mut held: Transfer => { held.deed = .More } }
+        go(number)
+    }
+    let bytes: Vec<u8> = std.hot.box_take(came)
+    std.hot.box_put(came, Vec.new<u8>())
+    let why = std.hot.with_box(number) { held: Transfer => held.why.clone() }
+    if bytes.is_empty() && !why.is_empty() { fail .CutOff { why } }
+    for byte in bytes { into.push(byte) }
+    bytes.len()
+}
+
+priv fn end_on_linux(number: u64) needs { Curl } {
+    std.hot.with_box_mut(number) { mut held: Transfer => { held.deed = .End } }
+    go(number)
+    let transfer: Transfer = std.hot.box_into_inner(number)
+    let _ = std.hot.try_box_drop<Vec<u8>>(transfer.came)
+}
+
+@c_fn("window_curl_gives")
+pub fn curl_gives(data: u64, size: u64, count: u64, came: u64) -> u64 {
+    provide { std.Unsafe } {
+        let at = std.ffi.Ptr.from_raw<u8>(data)
+        std.hot.with_box_mut(came) { mut held: Vec<u8> => { for i in 0..size * count { held.push(at.read_at(i)) } } }
+        size * count
+    }
+}
+
+@c_fn("window_curl_step")
+pub fn curl_step(number: u64, _one: u64) -> i32 {
+    if !(std.os.target() is .Linux) { return 0 }
+    provide { Curl, std.Unsafe } { provide { Easy } {
+        let transfer: Transfer = std.hot.box_take(number)
+        match transfer.deed {
+            .Begin => transfer.begin()
+            .More => transfer.wait()
+            .End => transfer.end()
+        }
+        std.hot.box_put(number, move transfer)
+    } }
+    0
+}
+
+priv fn Transfer.at(transfer: Transfer, name: std.ffi.CStr) -> u64 needs { Curl } {
+    if !(std.os.target() is .Linux) { return 0 }
+    let found = Curl.find(transfer.library, name)
+    assert found != 0
+    found
+}
+
+priv fn Transfer.begin(mut transfer: Transfer) needs { Curl, Easy, std.Unsafe } {
+    if !(std.os.target() is .Linux) { return }
+    // `RTLD_NOW`. Debian also ships a libcurl over GnuTLS under a name of its own.
+    for name in [c"libcurl.so.4", c"libcurl-gnutls.so.4"] { if transfer.library == 0 { transfer.library = Curl.load(name, 2) } }
+    if transfer.library == 0 {
+        transfer.why = "libcurl is not installed"
+        return
+    }
+    transfer.easy = Easy.make(transfer.at(c"curl_easy_init"))
+    transfer.multi = Easy.make(transfer.at(c"curl_multi_init"))
+    let (easy, set) = (transfer.easy, transfer.at(c"curl_easy_setopt"))
+    provide { std.mem.Arena } {
+        transfer.headers = Easy.append(transfer.at(c"curl_slist_append"), 0, window.sdl.text("Accept: ${transfer.accept}"))
+        // libcurl copies these two.
+        let _ = Easy.set_text(set, easy, 10002, window.sdl.text(transfer.address))
+        let _ = Easy.set_text(set, easy, 10018, window.sdl.text(transfer.agent))
+    }
+    // HTTPS is 2 and HTTP is 1, for the address and for where it leads.
+    let allowed: u64 = if transfer.plain { 3 } else { 2 }
+    let options: Vec<(u64, u64)> = [
+        (10023, transfer.headers), (181, allowed), (182, allowed), (52, 1), (68, 10), (99, 1), (78, CONNECT.to_u64())
+        (19, 1), (20, STALLED.to_u64()), (13, transfer.within.to_u64()), (20011, Curl.gives().raw()), (10001, transfer.came)
+    ]
+    for (option, value) in options { let _ = Easy.set(set, easy, option, value) }
+    let _ = Easy.join(transfer.at(c"curl_multi_add_handle"), transfer.multi, easy)
+    transfer.wait()
+    let value: i64 = 0
+    let ask = transfer.at(c"curl_easy_getinfo")
+    let _ = Easy.ask(ask, easy, 0x20_0002, mut value)
+    transfer.status = (value & 0xffff).to_u32()
+    value = -1
+    let _ = Easy.ask(ask, easy, 0x60_000f, mut value)
+    if value >= 0 { transfer.length = .Some(value.to_u64()) }
+}
+
+/// Goes on until something came or it is over.
+priv fn Transfer.wait(mut transfer: Transfer) needs { Curl, Easy, std.Unsafe } {
+    while !transfer.over && std.hot.with_box(transfer.came, { held: Vec<u8> => held.is_empty() }) {
+        let (running, ready): (i32, i32) = (0, 0)
+        let _ = Easy.perform(transfer.at(c"curl_multi_perform"), transfer.multi, mut running)
+        if running == 0 { transfer.over = true } else if std.hot.with_box(transfer.came, { held: Vec<u8> => held.is_empty() }) {
+            let _ = Easy.poll(transfer.at(c"curl_multi_poll"), transfer.multi, 0, 0, 1000, mut ready)
+        }
+    }
+    if !transfer.over { return }
+    let waiting: i32 = 0
+    let news = Easy.news(transfer.at(c"curl_multi_info_read"), transfer.multi, mut waiting)
+    // `CURLMsg`: what, which transfer, and how it went.
+    if news != 0 {
+        let code = std.ffi.Ptr.from_raw<i32>(news).read_at(4)
+        if code != 0 { transfer.why = (try Easy.words(transfer.at(c"curl_easy_strerror"), code).to_str()).ok() ?? "libcurl error $code" }
+    }
+}
+
+priv fn Transfer.end(mut transfer: Transfer) needs { Curl, Easy } {
+    if transfer.library == 0 { return }
+    let _ = Easy.join(transfer.at(c"curl_multi_remove_handle"), transfer.multi, transfer.easy)
+    let _ = Easy.end(transfer.at(c"curl_easy_cleanup"), transfer.easy)
+    let _ = Easy.end(transfer.at(c"curl_multi_cleanup"), transfer.multi)
+    let _ = Easy.end(transfer.at(c"curl_slist_free_all"), transfer.headers)
+}

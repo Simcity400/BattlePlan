@@ -16,10 +16,11 @@ Package {
             "OpenClipboard", "EmptyClipboard", "SetClipboardData", "CloseClipboard",
             "GetDC", "ReleaseDC", "CreateCompatibleDC", "DeleteDC", "CreateDIBSection", "CreateBitmap", "SelectObject", "DeleteObject",
             "CoInitializeEx", "CoUninitialize", "CoCreateInstance", "CoTaskMemFree", "SHCreateItemFromParsingName", "CreateThread", "CloseHandle",
-            "CreateFileW", "GetFinalPathNameByHandleW", "GetTickCount",
+            "CreateFileW", "GetFinalPathNameByHandleW",
             "CreateEventW", "SetEvent", "ResetEvent", "WaitForMultipleObjects", "ReadDirectoryChangesW", "GetOverlappedResult", "CancelIoEx",
             "RtlMoveMemory",
             "inotify_init1", "inotify_add_watch", "eventfd", "eventfd_write", "poll", "read", "close", "__errno_location", "realpath", "free",
+            "WinHttp*", "GetTickCount64", "bsearch", "dlopen", "dlsym",
             "ImmAssociateContextEx", "DwmSetWindowAttribute", "RegGetValueW",
         ]
         common: Link { c_sources: ["native/elsewhere.c"], c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"] }
@@ -27,7 +28,7 @@ Package {
         linux: Link { lib_dirs: ["native/sdl-linux", "native/accesskit"], libs: ["SDL3", "accesskit", "m", "dl", "pthread", "gcc_s"] }
         windows: Link {
             lib_dirs: ["native/sdl", "native/accesskit"]
-            libs: ["SDL3", "user32", "gdi32", "shell32", "comctl32", "imm32", "dwmapi", "advapi32", "ole32", "accesskit", "bcrypt", "ntdll", "uiautomationcore", "userenv", "ws2_32", "oleaut32"]
+            libs: ["SDL3", "user32", "gdi32", "shell32", "comctl32", "imm32", "dwmapi", "advapi32", "ole32", "winhttp", "accesskit", "bcrypt", "ntdll", "uiautomationcore", "userenv", "ws2_32", "oleaut32"]
         }
     }
 }

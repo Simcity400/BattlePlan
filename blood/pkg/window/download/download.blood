@@ -1,4 +1,7 @@
-/// Fetches one file over HTTPS with the system's certificates and proxies.
+/// Fetches one file over HTTPS with the system's certificates and proxies: WinHTTP on Windows, libcurl on Linux.
+///
+/// TLS is the system's own, so it agrees on what the system can. (ADR 1428 promises the Rust app's hybrid key exchange, which
+/// neither does everywhere.)
 namespace window.download
 
 pub struct Wanted {
@@ -6,23 +9,78 @@ pub struct Wanted {
     /// What the server is told: the program's name and version.
     pub agent: str
     pub accept: str
-    /// Plain HTTP to this computer, for tests.
+    /// Plain HTTP to this computer, for tests. Everywhere else only HTTPS is asked, also after a redirect.
     pub plain_loopback: bool = false
+    /// Seconds until the whole answer must be there; 0 for as long as something comes.
+    pub within: u32 = 0
 }
 
 pub enum Failed {
-    /// The address, the connection or the certificate. `why` is the system's text.
+    /// The address, the connection or the certificate. `why` is for a person.
     Unreachable { why: str }
     CutOff { why: str }
 }
 
-/// A server's answer whose content still has to be read.
-pub linear struct Answer { pub status: u32, pub length: Option<u64>, priv handle: u64 }
+/// Seconds without a connection, and without a byte, after which it is given up.
+const CONNECT: u32 = 30
+const STALLED: u32 = 60
 
-/// Follows redirects. Any status is an answer. Gives up after 30 seconds without a connection.
-pub fn Answer.open(wanted: Wanted) -> Answer fails { Failed } { assert false; Answer { status: 0, length: .None, handle: 0 } }
+/// A server's answer whose content still has to be read. It belongs to one task.
+pub linear struct Answer {
+    pub status: u32
+    /// How many bytes the server says will come.
+    pub length: Option<u64>
+    /// On Windows session, connection and request; on Linux the number of the transfer.
+    priv handles: [u64; 3]
+    priv until: u64
+    priv read: u64
+}
 
-/// Appends what came and says how much; 0 at the end. Gives up when nothing comes for 60 seconds.
-pub fn Answer.read(answer: Answer, mut into: Vec<u8>) -> u64 fails { Failed } { assert false; 0 }
+/// Follows redirects. Any status is an answer.
+pub fn Answer.open(wanted: Wanted) -> Answer needs { Http, Curl, window.win32.Win32, std.sys.Env } fails { Failed } {
+    let .Some(place) = taken_apart(wanted.address) else { fail .Unreachable { why: "${wanted.address} is no address" } }
+    if !place.secure && !(wanted.plain_loopback && place.here()) { fail .Unreachable { why: "only HTTPS is allowed" } }
+    if std.os.target() is .Windows { open_on_windows(wanted, place)? } else { open_on_linux(wanted, place)? }
+}
 
-pub fn Answer.close(move answer: Answer) { let Answer { .. } = move answer; assert false }
+/// Appends what came and says how much; 0 at the end.
+pub fn Answer.read(mut answer: Answer, mut into: Vec<u8>) -> u64 needs { Http, Curl, window.win32.Win32 } fails { Failed } {
+    let bytes = if std.os.target() is .Windows { read_on_windows(answer, mut into)? } else { read_on_linux(answer, mut into)? }
+    answer.read += bytes
+    // WinHTTP takes a connection that closed too early for the end.
+    if bytes == 0 && answer.length is .Some(length) && answer.read < length { fail .CutOff { why: "it ended after ${answer.read} of $length bytes" } }
+    bytes
+}
+
+pub fn Answer.close(move answer: Answer) needs { Http, Curl } {
+    let Answer { handles, .. } = move answer
+    if std.os.target() is .Windows { for handle in [handles[2], handles[1], handles[0]] { let _ = Http.close(handle) } } else { end_on_linux(handles[0]) }
+}
+
+/// An address: `https://host:port/path`.
+priv struct Place { secure: bool, host: str, port: u16, path: str }
+
+priv fn Place.here(place: Place) -> bool { place.host == "127.0.0.1" || place.host == "localhost" || place.host == "[::1]" }
+
+priv fn taken_apart(address: str) -> Option<Place> {
+    let secure = address.starts_with("https://")
+    if !secure && !address.starts_with("http://") { return .None }
+    let rest = if secure { "${address[8..]}" } else { "${address[7..]}" }
+    // What follows `#` is not for the server.
+    let sent = "${rest[0..rest.find("#") ?? rest.len()]}"
+    let end = sent.find("/") ?? (sent.find("?") ?? sent.len())
+    let (host, path) = ("${sent[0..end]}", "${sent[end..]}")
+    if !path.starts_with("/") { path = "/$path" }
+    // Nobody signs in here, and a name before `@` would only hide the real host.
+    if host.contains("@") { return .None }
+    let port: u16 = if secure { 443 } else { 80 }
+    // The colons of an IPv6 address stand in brackets.
+    let colon = host.find_from(":", host.find("]") ?? 0) ?? host.len()
+    if colon < host.len() {
+        let given = (try std.num.parse_u64("${host[colon + 1..]}")).ok() ?? 0
+        if given == 0 || given > 65535 { return .None }
+        port = given.to_u16()
+        host = "${host[0..colon]}"
+    }
+    if host.is_empty() { .None } else { .Some(Place { secure, host, port, path }) }
+}

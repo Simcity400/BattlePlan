@@ -1,0 +1,27 @@
+namespace parity_x7
+
+/// Fetches an address and says what came. `cut` stands for any reason the content did not come whole.
+priv fn fetch(address: str) -> u8 needs { window.System, window.Downloads, std.sys.Env, std.sys.Stdio } {
+    let opened = try window.download.Answer.open(window.download.Wanted { address: address.clone(), agent: "x7-test/1", accept: "application/json", plain_loopback: true })
+    match move opened {
+        .Err(.Unreachable { why }) => say("unreachable: $why")
+        .Err(.CutOff { why }) => say("cut off early: $why")
+        .Ok(answer) => {
+            say("status ${answer.status} length ${if answer.length is .Some(length) { "$length" } else { "unknown" }}")
+            let content: Vec<u8> = []
+            loop {
+                let more = try answer.read(mut content)
+                match more {
+                    .Ok(0) => { break }
+                    .Ok(_) => {}
+                    .Err(_) => { say("cut off"); break }
+                }
+            }
+            let sum: u32 = 0
+            for byte in content { sum = sum.wrapping_mul(31).wrapping_add(byte.to_u32()) }
+            say("${content.len()} bytes, sum $sum")
+            answer.close()
+        }
+    }
+    0
+}

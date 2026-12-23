@@ -13,6 +13,7 @@ function Show($element, $depth) {
     $c = $element.Current
     $r = $c.BoundingRectangle
     $line = "$('  ' * $depth)$($c.ControlType.ProgrammaticName -replace 'ControlType\.') '$($c.Name)' help '$($c.HelpText)' at $($r.X),$($r.Y) $($r.Width)x$($r.Height) enabled $($c.IsEnabled) focusable $($c.IsKeyboardFocusable) control $($c.IsControlElement) content $($c.IsContentElement) class '$($c.ClassName)' kind '$($c.LocalizedControlType)'"
+    $line += " place $($element.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::PositionInSetProperty)) of $($element.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::SizeOfSetProperty))"
     foreach ($pattern in $element.GetSupportedPatterns()) {
         $name = $pattern.ProgrammaticName -replace 'PatternIdentifiers\.Pattern'
         $is = $element.GetCurrentPattern($pattern)
