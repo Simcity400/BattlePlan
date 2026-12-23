@@ -139,8 +139,8 @@ pub struct TaskForce {
     pub repair: RepairPriority,
     #[serde(default = "whole")]
     pub efficiency: i64,
-    #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
-    pub led: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admiral: Option<Commander>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub leaving: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -152,10 +152,6 @@ pub struct TaskForce {
 
 const fn nothing(count: &u32) -> bool {
     *count == 0
-}
-
-const fn yes() -> bool {
-    true
 }
 
 const fn balanced() -> u8 {
@@ -301,6 +297,23 @@ pub struct Side {
     pub admirals: Vec<Commander>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gaps: Vec<String>,
+}
+
+impl Side {
+    pub fn commands<'a>(&'a self, force: &'a TaskForce) -> Option<&'a Commander> {
+        Some(force.admiral.as_ref().unwrap_or(&self.commander)).filter(|admiral| admiral.title().is_some())
+    }
+
+    pub fn commanders(&self) -> Vec<&Commander> {
+        let led = self.nations.iter().flat_map(|nation| &nation.forces).filter_map(|force| self.commands(force));
+        let mut found: Vec<&Commander> = Vec::new();
+        for admiral in Some(&self.commander).filter(|admiral| admiral.title().is_some()).into_iter().chain(led) {
+            if !found.contains(&admiral) {
+                found.push(admiral);
+            }
+        }
+        found
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

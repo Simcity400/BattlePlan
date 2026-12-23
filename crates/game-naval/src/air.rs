@@ -469,7 +469,7 @@ impl Battle<'_> {
             return false;
         }
         let ship = self.ship(foe, target);
-        let own = if ship.role == Role::Convoy { ship.stats.anti_air } else { ship.anti_air(&self.members[foe][target].stats, &self.members[foe][target].now) };
+        let own = if ship.role == Role::Convoy { ship.stats.anti_air } else { ship.anti_air(&self.members[foe][target].stats, self.members[foe][target].own()) };
         let guns = self.standing[foe].anti_air + own;
         let stopped = if guns > 0 {
             let effect = power(guns, rules.anti_air_power).unwrap_or(0);

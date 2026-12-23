@@ -383,7 +383,7 @@ impl<'a> Quarters<'a> {
                     fuel: SCALE,
                     supply: SCALE,
                     arrives: 0,
-                    led: true,
+                    admiral: None,
                     lines_up: None,
                     leaving: false,
                     ordered_out: None,

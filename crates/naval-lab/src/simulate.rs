@@ -7,7 +7,7 @@ use game_naval::encounter::{self, Choice, Mission, Prey};
 use game_naval::factors::Factors;
 use game_naval::operation::Opening;
 use game_naval::outcome::{Frame, Outcome, Trial};
-use game_naval::ship::{Stat, Stats};
+use game_naval::ship::Stat;
 use game_naval::targeting::Role as Station;
 use naval_loadout::assemble::{Assembled, Class, Source, assemble};
 use naval_setup::catalogue::Role;
@@ -543,6 +543,7 @@ impl Prepared {
         let logs = frame.squadrons[side].iter().zip(&frame.logs[side]);
         let enemies = frame.ships[foe].iter();
         Watch {
+            commander: frame.commanders[side],
             ships: ships.collect(),
             wings: logs
                 .map(|(squadron, log)| Flown {

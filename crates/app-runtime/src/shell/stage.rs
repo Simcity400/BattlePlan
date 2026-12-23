@@ -207,12 +207,13 @@ impl Set<'_> {
     }
 
     fn side(&self, at: usize, hour: &SideHour, told: &Told<'_>) -> Side {
-        let commander = &self.setup.sides[at].commander;
+        let commanders = self.setup.sides[at].commanders();
+        let commander = hour.watch.commander.and_then(|held| commanders.get(held));
         let whole = |value: f64| fixed5_to_string(fixed(value), 0);
         let share = |value: f64| fixed5_percent(fixed(value), 0, true);
         Side {
-            admiral: commander.title().map(|title| Admiral {
-                name: title.to_owned(),
+            admiral: commander.map(|commander| Admiral {
+                name: commander.title().unwrap_or_default().to_owned(),
                 skills: hour.skills,
                 traits: commander.traits.iter().filter(|held| !self.catalogue.unseen_traits.contains(*held)).map(|held| (held.clone(), told.leader_trait(held))).collect(),
                 portrait: self.picture(commander.portrait.as_ref(), PORTRAIT, 0),
@@ -280,7 +281,7 @@ fn title(setup: &Setup) -> String {
 
 fn gather(pictures: &mut Pictures, setup: &Setup, catalogue: &Catalogue, loader: Option<&dyn crate::art::Loader>, data: (&std::path::Path, u32)) {
     let flags = setup.sides.iter().flat_map(|side| &side.nations).filter_map(|nation| flag_of(catalogue, &nation.tag)).flat_map(|flag| [(flag, FLAG, 0), (flag, FLAG, FLAG_GLOW), (flag, FLAG, -FLAG_GLOW), (flag, SMALL_FLAG, 0)]);
-    let portraits = setup.sides.iter().filter_map(|side| Some((side.commander.portrait.as_ref()?, PORTRAIT, 0)));
+    let portraits = setup.sides.iter().flat_map(|side| side.commanders()).filter_map(|commander| Some((commander.portrait.as_ref()?, PORTRAIT, 0)));
     for (handle, size, light) in flags.chain(portraits) {
         pictures.entry((handle.clone(), size, light)).or_insert_with(|| {
             let clothed = loader.filter(|_| size == FLAG).and_then(|loader| loader.shield(handle, FlagPlace::NavalBattle, light).ok());

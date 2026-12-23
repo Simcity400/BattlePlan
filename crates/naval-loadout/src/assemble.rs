@@ -18,7 +18,7 @@ use game_naval::factors::{Factor, Factors};
 use game_naval::operation::{self, Operation, Station, Waters};
 use game_naval::retreat::Risk;
 use game_naval::rules::{Kind, Rules, authored};
-use game_naval::ship::{Course, Ship, Stat, Stats};
+use game_naval::ship::{Course, Lead, Ship, Stat, Stats};
 use game_naval::targeting::Role;
 use naval_setup::report::Origin;
 use naval_setup::setup::{
@@ -27,6 +27,7 @@ use naval_setup::setup::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::ops::Range;
+use std::sync::Arc;
 
 const ADMIRAL: i32 = 2;
 
@@ -183,13 +184,33 @@ fn token(name: &str) -> Token {
 struct Adjusted {
     attack: i64,
     defence: i64,
-    night_attack: i64,
 }
 
-fn commander_bonuses(content: &Content, commander: &Commander, terrain: &str) -> (Bonuses, Adjusted, Vec<(String, Factors, i64)>) {
+struct Leading {
+    bonuses: Bonuses,
+    total: Factors,
+    attack: i64,
+    night_attack: i64,
+    units: Vec<(String, Factors, i64)>,
+}
+
+impl Leading {
+    fn over(&self, kind: &UnitType) -> Lead {
+        let mut lead = Lead { factors: self.total, attack: self.attack, night_attack: self.night_attack };
+        for (name, block, attack) in &self.units {
+            if *name == kind.key || kind.categories.contains(name) {
+                lead.factors.add(block);
+                lead.attack += attack;
+            }
+        }
+        lead
+    }
+}
+
+fn leading(content: &Content, commander: &Commander, terrain: &str) -> Leading {
     let mut bonuses = Bonuses::default();
-    let mut adjusted = Adjusted::default();
-    let mut per_unit = Vec::new();
+    let (mut attack, mut night_attack) = (0, 0);
+    let mut units = Vec::new();
     for (component, key, level) in [
         (Component::Attack, "attack_skill", commander.attack),
         (Component::Defense, "defense_skill", commander.defence),
@@ -210,22 +231,19 @@ fn commander_bonuses(content: &Content, commander: &Commander, terrain: &str) ->
         }
         for adjuster in &held.adjusters {
             if adjuster.key.eq_ignore_ascii_case("night") {
-                adjusted.night_attack += adjuster.attack;
+                night_attack += adjuster.attack;
             } else if adjuster.key.eq_ignore_ascii_case(terrain) {
-                adjusted.attack += adjuster.attack;
+                attack += adjuster.attack;
             }
         }
         for unit in &held.sub_units {
-            per_unit.push((unit.adjuster.key.to_ascii_lowercase(), gathered(&unit.block), unit.adjuster.attack));
+            units.push((unit.adjuster.key.to_ascii_lowercase(), gathered(&unit.block), unit.adjuster.attack));
         }
     }
-    (bonuses, adjusted, per_unit)
+    Leading { total: bonuses.total(), bonuses, attack, night_attack, units }
 }
 
-fn admiral(content: &Content, commander: &Commander) -> Admiral {
-    if *commander == Commander::default() {
-        return Admiral::default();
-    }
+fn admiral(content: &Content, commander: &Commander, effect: Factors) -> Admiral {
     let skills = &content.leaders.skills;
     let costs = (commander.level..).map_while(|level| skills.next_required_experience(level, ADMIRAL).flatten()).map(|cost| i64::from(cost) * SCALE).collect();
     let grades = [Component::Attack, Component::Defense, Component::Maneuvering, Component::Coordination].map(|component| {
@@ -241,6 +259,9 @@ fn admiral(content: &Content, commander: &Commander) -> Admiral {
     }
     let held = [commander.attack, commander.defence, commander.maneuvering, commander.coordination];
     Admiral {
+        level: commander.level,
+        effect,
+        gained: Factors::default(),
         experience: commander.experience,
         costs,
         skills: held.map(|level| usize::try_from(level).unwrap_or(0)),
@@ -479,7 +500,7 @@ impl Scenery<'_> {
         let all = category.common_adjuster;
         let mut sea = Sea {
             factors: gathered(&category.modifiers),
-            adjusted: Adjusted { attack: all.attack, defence: all.defence, ..Adjusted::default() },
+            adjusted: Adjusted { attack: all.attack, defence: all.defence },
             movement: all.movement,
         };
         for ((name, block), adjuster) in category.classes.iter().zip(&category.class_adjusters) {
@@ -626,6 +647,8 @@ struct Crewed<'a> {
     kind: &'a UnitType,
     stats: Stats,
     factors: Factors,
+    admiral: Option<usize>,
+    leads: Arc<[Lead]>,
     adjusted: Adjusted,
     speed_bonus: i64,
     designed: Stats,
@@ -668,16 +691,13 @@ struct Command<'a> {
     nation: &'a Nation,
     bonuses: Bonuses,
     country: Factors,
-    leader: &'a Bonuses,
-    leading: Factors,
-    adjusted: Adjusted,
-    units: &'a [(String, Factors, i64)],
+    leaders: &'a [Leading],
     mines: i64,
     headquarters: Factors,
 }
 
 impl Command<'_> {
-    fn crewed<'c>(&self, scenery: &Scenery<'c>, group: &Group) -> io::Result<Result<Crewed<'c>, String>> {
+    fn crewed<'c>(&self, scenery: &Scenery<'c>, group: &Group, admiral: Option<usize>) -> io::Result<Result<Crewed<'c>, String>> {
         let content = scenery.content;
         let Some(design) = self.nation.designs.get(group.design) else {
             return Ok(Err("a ship has no design".into()));
@@ -693,9 +713,12 @@ impl Command<'_> {
             Err(why) => return Ok(Err(format!("{}: {why}", design.name))),
         };
         let mut sources = self.bonuses.sources.clone();
-        sources.extend(self.leader.sources.iter().cloned());
+        let leads: Arc<[Lead]> = self.leaders.iter().map(|leading| leading.over(kind)).collect();
         let mut factors = self.country;
-        factors.add(&self.leading);
+        if let Some(admiral) = admiral {
+            sources.extend(self.leaders[admiral].bonuses.sources.iter().cloned());
+            factors.add(&leads[admiral].factors);
+        }
         let weather_index = stat_index(b"naval_weather_penalty_factor").map_err(io::Error::other)?;
         let exposure = weather_index.and_then(|index| composed.stats.get(index)).copied().unwrap_or(SCALE) - SCALE + self.exposed();
         let mut weather = Factors::default();
@@ -703,15 +726,6 @@ impl Command<'_> {
         let mut mines = Factors::default();
         mines.add_scaled(&content.fixed("naval_mines_effect"), self.mines);
         let sea = scenery.sea(kind);
-        let mut adjusted = self.adjusted;
-        adjusted.attack += sea.adjusted.attack;
-        adjusted.defence += sea.adjusted.defence;
-        for (name, block, attack) in self.units {
-            if *name == kind.key || kind.categories.contains(name) {
-                factors.add(block);
-                adjusted.attack += attack;
-            }
-        }
         let setup = scenery.setup;
         for (origin, key, block) in [
             (Origin::Experience, "experience", experience::bonus(scenery.rules, &scenery.crews, experience::level(scenery.rules, group.experience), kind.role)),
@@ -727,7 +741,7 @@ impl Command<'_> {
         }
         let designed = stats;
         let edited = edited(&setup.edits, (self.at, &self.nation.tag, &design.name), &mut factors, &mut stats);
-        Ok(Ok(Crewed { kind, stats, factors, adjusted, speed_bonus: sea.movement, designed, exposure, sources, edited }))
+        Ok(Ok(Crewed { kind, stats, factors, admiral, leads, adjusted: sea.adjusted, speed_bonus: sea.movement, designed, exposure, sources, edited }))
     }
 
     fn exposed(&self) -> i64 {
@@ -766,7 +780,6 @@ impl Command<'_> {
                     factors,
                     attack_bonus: crewed.adjusted.attack,
                     defence_bonus: crewed.adjusted.defence,
-                    night_attack_bonus: crewed.adjusted.night_attack,
                     speed_bonus: crewed.speed_bonus,
                     fuel: task_force.fuel,
                     strength_ratio: group.strength,
@@ -782,7 +795,8 @@ impl Command<'_> {
                     convoy_raider: task_force.mission == Mission::ConvoyRaiding,
                     stance: usize::from(task_force.stance),
                     exposure: crewed.exposure,
-                    led: task_force.led,
+                    admiral: crewed.admiral,
+                    leads: Arc::clone(&crewed.leads),
                     course: Course::of(&scenery.rules.sailing, mission(task_force.mission), task_force.leaving, &self.country),
                     ordered_out: task_force.ordered_out.and_then(|hours| i32::try_from(hours).ok()),
                     squad: aid.squad,
@@ -796,8 +810,9 @@ impl Command<'_> {
     fn station(&self, scenery: &Scenery<'_>, task_force: &TaskForce, ships: &[Ship], range: Range<usize>, seas: &[Factors]) -> Station {
         let content = scenery.content;
         let mines = operation::mine_share(scenery.rules, self.mines, ships, &self.country);
+        let leader = ships.first().and_then(|ship| ship.admiral).map_or_else(Factors::default, |admiral| self.leaders[admiral].total);
         let mut command = self.country;
-        command.add(&self.leading);
+        command.add(&leader);
         command.add(&self.headquarters);
         command.add_scaled(&scenery.weather, self.exposed());
         command.add_scaled(&content.fixed("naval_mines_effect"), mines);
@@ -805,11 +820,12 @@ impl Command<'_> {
         for sea in seas {
             command.add_scaled(sea, SCALE / count);
         }
-        let hit = SCALE + self.country[Factor::MineHitChance] + self.leading[Factor::MineHitChance];
+        let hit = SCALE + self.country[Factor::MineHitChance] + leader[Factor::MineHitChance];
         let accidents = command[Factor::Accidents].max(0) * hit / SCALE;
         Station {
             ships: range,
             command,
+            leader,
             mission: mission(task_force.mission),
             risk: risk(task_force.risk),
             posture: Posture::OnMission,
@@ -829,14 +845,15 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
     let content = scenery.content;
     let conditions = &scenery.setup.conditions;
     let held: &Side = &scenery.setup.sides[at];
-    let (leader, adjusted, units) = commander_bonuses(content, &held.commander, &conditions.terrain);
-    let leading = leader.total();
+    let commanders = held.commanders();
+    let leaders: Vec<Leading> = commanders.iter().map(|commander| leading(content, commander, &conditions.terrain)).collect();
+    let admirals = commanders.iter().zip(&leaders).map(|(commander, leading)| admiral(content, commander, leading.total)).collect();
     let (toward, dominance) = if at == 0 { (1, conditions.dominance) } else { (-1, SCALE - conditions.dominance) };
-    let mut force = Force { leader: leading, admiral: admiral(content, &held.commander), controls_region: dominance >= scenery.rules.hunting.control_threshold, ..Force::default() };
+    let mut force = Force { admirals, controls_region: dominance >= scenery.rules.hunting.control_threshold, ..Force::default() };
     let (mut wings, mut berths, mut classes) = (Vec::new(), Vec::new(), Vec::new());
     let mut aids = Aids { known: BTreeMap::new(), given: Vec::new() };
-    let mut command = leader.sources.clone();
-    let mut unknown = leader.unknown.clone();
+    let mut command = leaders.first().map(|leading| leading.bonuses.sources.clone()).unwrap_or_default();
+    let mut unknown: BTreeSet<String> = leaders.iter().flat_map(|leading| &leading.bonuses.unknown).cloned().collect();
     let mut waters = Waters {
         stations: Vec::new(),
         convoys: None,
@@ -866,7 +883,7 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
         }
         let mines = scenery.setup.sides[1 - at].mines;
         let headquarters = headquarters(content, nation);
-        let commanded = Command { at, nation, bonuses, country, leader: &leader, leading, adjusted, units: &units, mines, headquarters };
+        let commanded = Command { at, nation, bonuses, country, leaders: &leaders, mines, headquarters };
         let mut decks = Vec::new();
         let first_station = waters.stations.len();
         for (force_at, task_force) in nation.forces.iter().enumerate() {
@@ -877,8 +894,9 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
             let hull = |group: &Group| nation.designs.get(group.design).map_or("", |design| design.hull.as_str());
             let together = nation.forces.iter().enumerate().filter(|&(at, other)| at == force_at || whole(other)).flat_map(|(_, other)| &other.ships);
             let aided = together.into_iter().any(|group| content.units.supports.contains_key(&hull(group).to_ascii_lowercase()));
+            let admiral = held.commands(task_force).and_then(|admiral| commanders.iter().position(|&held| held == admiral));
             for (group_at, group) in task_force.ships.iter().enumerate() {
-                let crewed = match commanded.crewed(scenery, group)? {
+                let crewed = match commanded.crewed(scenery, group, admiral)? {
                     Ok(crewed) => crewed,
                     Err(why) => {
                         problems.push(format!("{}: {why}", task_force.name));
@@ -939,7 +957,8 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
     }
     force.supports = aids.given;
     if held.convoys > 0 {
-        convoys(scenery, held, &mut force, &mut berths, &mut waters, problems)?;
+        let leads = leaders.iter().map(|leading| Lead { factors: leading.total, ..Lead::default() }).collect();
+        convoys(scenery, held, leads, &mut force, &mut berths, &mut waters, problems)?;
     }
     Ok(Built { force, wings, berths, classes, command, waters, unknown })
 }
@@ -947,6 +966,7 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
 fn convoys(
     scenery: &Scenery<'_>,
     held: &Side,
+    leads: Arc<[Lead]>,
     force: &mut Force,
     berths: &mut Vec<Option<Berth>>,
     waters: &mut Waters,
@@ -970,7 +990,6 @@ fn convoys(
     let first = force.ships.len();
     let mut factors = force.country;
     factors.add(&force.setting);
-    factors.add(&force.leader);
     for number in 0..held.convoys {
         force.ships.push(Ship {
             name: format!("Convoy {}", number + 1),
@@ -982,7 +1001,6 @@ fn convoys(
             factors,
             attack_bonus: 0,
             defence_bonus: 0,
-            night_attack_bonus: 0,
             speed_bonus: 0,
             fuel: SCALE,
             strength_ratio: SCALE,
@@ -998,7 +1016,8 @@ fn convoys(
             convoy_raider: false,
             stance: 0,
             exposure: SCALE,
-            led: false,
+            admiral: None,
+            leads: Arc::clone(&leads),
             course: Course::default(),
             ordered_out: None,
             squad: 0,

@@ -15,6 +15,7 @@ use std::ops::Range;
 pub struct Station {
     pub ships: Range<usize>,
     pub command: Factors,
+    pub leader: Factors,
     pub mission: Mission,
     pub risk: Risk,
     pub posture: Posture,
@@ -71,7 +72,7 @@ impl Operation {
         TaskForce {
             ships,
             command: station.command,
-            leader: self.plan.sides[side].leader,
+            leader: station.leader,
             mission: station.mission,
             risk: station.risk,
             posture: station.posture,

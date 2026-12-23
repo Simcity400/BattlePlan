@@ -102,9 +102,6 @@ pub fn side(source: &Source<'_>, hour: i32, ids: &[u64]) -> Result<Side, String>
         recorded(&held.row::<tables::Fleets>(u128::from(fleet))?.leader).filter(|&leader| leader != 0)
     });
     let leaders: Vec<u64> = leaders.collect();
-    if leaders.iter().any(|leader| Some(leader) != leaders.first()) {
-        notes.add("These task forces have different admirals, so the first task force's admiral commands.");
-    }
     let commander = commander::read(&held, leaders.first().copied(), &mut notes);
     let nations = nations(&held, &ships, &Battle::default(), leaders.first().copied(), &mut notes);
     let admirals = commander::roster(&held, &ships.iter().map(|ship| ship.slot).collect(), &mut notes);

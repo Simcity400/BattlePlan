@@ -4,10 +4,10 @@ use crate::sources::Sources;
 use game_model::leader_career::KIND_NAVY;
 use crate::hour::{Held, recorded, text};
 use crate::wings::{self, Raids};
-use crate::{Notes, Source, country};
+use crate::{Notes, Source, commander, country};
 use content_reader_defines::defines;
 use naval_setup::SCALE;
-use naval_setup::setup::{Boldness, Design, Group, Headquarters, Mission, Nation, RepairPriority, TRAINED, TaskForce};
+use naval_setup::setup::{Boldness, Commander, Design, Group, Headquarters, Mission, Nation, RepairPriority, TRAINED, TaskForce};
 use recorded_content::RecordedStack;
 use replay_data::rows::{ShipRow, TaskForceRow, tables};
 use replay_derive::naval_mission_derive::fuel_fraction;
@@ -130,12 +130,16 @@ fn leaving(held: &Held<'_>, force: &TaskForceRow) -> bool {
     force.mission == 0 || (sent != 0 && here.is_some_and(|here| here != sent))
 }
 
-fn led(held: &Held<'_>, force: u64, admiral: Option<u64>) -> bool {
+fn admiral(held: &Held<'_>, name: &str, force: u64, side: Option<u64>, notes: &mut Notes) -> Option<Commander> {
     let fleet = held.row::<tables::TaskForces>(u128::from(force)).and_then(|row| held.row::<tables::Fleets>(u128::from(row.fleet)));
-    fleet.and_then(|row| recorded(&row.leader)).is_none_or(|leader| Some(leader) == admiral)
+    let Some(leader) = fleet.and_then(|row| recorded(&row.leader)) else {
+        notes.add(format!("The recording does not hold {name}'s admiral, so it is under its side's."));
+        return None;
+    };
+    (Some(leader).filter(|&leader| leader != 0) != side).then(|| commander::read(held, Some(leader), notes))
 }
 
-fn force(held: &Held<'_>, id: u64, ships: &[&Afloat], (designs, admiral, battle): (&BTreeMap<u64, usize>, Option<u64>, &Battle<'_>), most: Option<i64>, notes: &mut Notes) -> TaskForce {
+fn force(held: &Held<'_>, id: u64, ships: &[&Afloat], (designs, commander, battle): (&BTreeMap<u64, usize>, Option<u64>, &Battle<'_>), most: Option<i64>, notes: &mut Notes) -> TaskForce {
     let first = ships.first();
     let held = battle.seen(held, first.map_or(0, |ship| ship.joins));
     let row = held.row::<tables::TaskForces>(u128::from(id));
@@ -171,7 +175,7 @@ fn force(held: &Held<'_>, id: u64, ships: &[&Afloat], (designs, admiral, battle)
         lines_up: first.and_then(|ship| ship.lines_up),
         repair: repairs.unwrap_or_default(),
         efficiency: SCALE,
-        led: led(held, id, admiral),
+        admiral: admiral(held, &name, id, commander, notes),
         leaving,
         ordered_out: battle.ordered_out.get(&id).copied(),
         identity: Some(id),

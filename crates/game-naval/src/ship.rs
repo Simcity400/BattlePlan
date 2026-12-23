@@ -6,6 +6,7 @@ use crate::rules::{Rules, Sailing};
 use crate::targeting::Role;
 use crate::{Weapon, ratio, scaled};
 use game_base::fixed5::SCALE;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
@@ -158,6 +159,13 @@ impl Course {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Lead {
+    pub factors: Factors,
+    pub attack: i64,
+    pub night_attack: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ship {
     pub name: String,
@@ -169,7 +177,6 @@ pub struct Ship {
     pub factors: Factors,
     pub attack_bonus: i64,
     pub defence_bonus: i64,
-    pub night_attack_bonus: i64,
     pub speed_bonus: i64,
     pub fuel: i64,
     pub strength_ratio: i64,
@@ -185,7 +192,8 @@ pub struct Ship {
     pub convoy_raider: bool,
     pub stance: usize,
     pub exposure: i64,
-    pub led: bool,
+    pub admiral: Option<usize>,
+    pub leads: Arc<[Lead]>,
     pub course: Course,
     pub ordered_out: Option<i32>,
     pub squad: usize,
@@ -194,6 +202,14 @@ pub struct Ship {
 }
 
 impl Ship {
+    pub fn unled(&self) -> Factors {
+        let mut factors = self.factors;
+        if let Some(lead) = self.admiral.and_then(|admiral| self.leads.get(admiral)) {
+            factors.add_scaled(&lead.factors, -SCALE);
+        }
+        factors
+    }
+
     pub fn condition(&self, parts: &[Part]) -> Stats {
         let mut stats = self.stats;
         for (part, penalties) in parts.iter().zip(&self.part_penalties) {
@@ -239,7 +255,7 @@ impl Ship {
             + scaled(factors[Factor::NightAttack], scene.darkness)
             + factors[Factor::Damage]
             + self.attack_bonus
-            + scaled(self.night_attack_bonus, scene.darkness)
+            + scene.admiral_attack
             + scene.pride_attack
             + if self.fuel < SCALE { scaled(SCALE - self.fuel, no_fuel) } else { 0 };
         scaled(bonus + SCALE, base).max(0)
@@ -305,6 +321,7 @@ impl Ship {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Scene {
     pub darkness: i64,
+    pub admiral_attack: i64,
     pub pride_attack: i64,
     pub pride_defence: i64,
 }
