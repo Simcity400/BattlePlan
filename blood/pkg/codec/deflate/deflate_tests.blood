@@ -1,0 +1,47 @@
+namespace codec.deflate
+
+priv fn sample(count: u64) -> Vec<u8> { [(i * i / 11 % 61 ^ i / 900).to_u8() for i in 0..count] }
+
+test "a zlib stream unpacks to what it was made of, also through Blood's own reader" {
+    for count in [0u64, 1, 400, 100_000] {
+        let raw = sample(count)
+        let packer = Packer.new()
+        packer.write(raw[..count / 2])
+        packer.write(raw[count / 2..])
+        let stored = packer.finish()
+        let .Some(whole) = unpack_all(stored, count + 1)? else { assert false }
+        assert whole == raw
+        assert std.compress.deflate.inflate(stored[2..stored.len() - 4], std.compress.deflate.Options { max_out: count + 1 })? == raw
+    }
+}
+
+test "a raw stream comes out whole in pieces of any size" {
+    let raw = sample(100_000)
+    let packer = Packer.new()
+    packer.write(raw)
+    let stored = packer.finish()
+    let body = stored[2..stored.len() - 4]
+    for grain in [1u64, 100, 16_384] {
+        let z = Inflate.new()
+        let out: Vec<u8> = []
+        let room = Vec.zeroed_u8(5_000)
+        let from: u64 = 0
+        while out.len() < raw.len() {
+            let step = z.step(body[from..std.num.min(from + grain, body.len())], mut room.slice_mut(0, std.num.min(raw.len() - out.len(), 5_000)))
+            assert step.going || out.len() + step.made == raw.len()
+            from += step.taken
+            out.push_bytes(room[..step.made])
+        }
+        assert out == raw
+    }
+}
+
+test "a stream that ends early or has a wrong checksum is refused" {
+    let packer = Packer.new()
+    packer.write(sample(1_000))
+    let stored = packer.finish()
+    assert (try unpack_all(stored[..stored.len() / 2], 2_000)) is .Err(_)
+    let last = stored.len() - 1
+    stored[last] = stored[last] ^ 1
+    assert (try unpack_all(stored, 2_000)) is .Err(_)
+}

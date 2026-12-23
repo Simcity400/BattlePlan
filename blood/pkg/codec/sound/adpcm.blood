@@ -1,0 +1,253 @@
+namespace codec.sound
+
+// WAVE files whose samples are stored as four-bit steps, as symphonia-format-riff and symphonia-codec-adpcm read them.
+
+priv const LIST: u32 = 0x5453_494c
+priv const FACT: u32 = 0x7463_6166
+priv const INFO: u32 = 0x4f46_4e49
+
+/// Chunks that lie behind each other in a file or in another chunk.
+@derive(Copy)
+priv struct Chunks { length: Option<u64>, eaten: u64 }
+
+@derive(Copy)
+priv struct Chunk { name: u32, length: u32 }
+
+priv fn Chunks.next(mut chunks: Chunks, mut source: Source) -> Option<Chunk> fails { Fault } {
+    let whole = chunks.length ?? std.u64.MAX
+    if chunks.eaten >= whole { return .None }
+    if chunks.eaten & 1 == 1 {
+        source.take(1)?
+        chunks.eaten += 1
+    }
+    if chunks.eaten + 8 > whole { return .None }
+    let name = source.u32()?
+    let length = source.u32()?
+    chunks.eaten += 8
+    if whole - chunks.eaten < length.to_u64() { fail .Broken("riff: chunk length exceeds parent (list) chunk length") }
+    chunks.eaten += length.to_u64()
+    .Some(Chunk { name, length })
+}
+
+/// Steps over what is left of a list and, once more than the walk around it does, over the byte that makes it even.
+priv fn Chunks.finish(mut chunks: Chunks, mut source: Source) fails { Fault } {
+    let whole = chunks.length ?? 0
+    if chunks.eaten < whole { let _ = source.take(whole - chunks.eaten)? }
+    if whole & 1 == 1 { let _ = source.take(1)? }
+}
+
+@derive(Copy)
+priv struct Steps { microsoft: bool, channels: u64, rate: u32, block: u64, frames: u64 }
+
+priv fn read_format(mut source: Source, length: u32) -> Option<Steps> fails { Fault } {
+    if length < 16 { fail .Broken("wav: malformed fmt chunk") }
+    let tag = source.u16()?
+    let channels = source.u16()?
+    let rate = source.u32()?
+    source.take(4)?
+    let block = source.u16()?
+    let bits = source.u16()?
+    if tag == EXTENSIBLE {
+        if length < 40 { fail .Broken("wav: malformed fmt_ext chunk") }
+        if source.u16()? != 22 { fail .Broken("wav: extra data size not 22 bytes for fmt_ext chunk") }
+        source.take(2)?
+        if bits & 7 != 0 { fail .Broken("wav: bits per coded sample for fmt_ext must be a multiple of 8") }
+        source.take(20)?
+        fail .Unsupported("wav: unsupported fmt_ext sub-type")
+    }
+    // Only a second format that the app's own walk through the chunks misses is of another kind, and has no decoder.
+    if tag != MS_ADPCM && tag != IMA_ADPCM { return .None }
+    let microsoft = tag == MS_ADPCM
+    if bits != 4 { fail .Broken("wav: bits per sample for fmt_adpcm must be 4 bits") }
+    let extra: u16 = if length < 20 { 0 } else { source.u16()? }
+    if (microsoft && extra < 32) || (!microsoft && extra != 2) { fail .Broken("wav: malformed fmt_adpcm chunk") }
+    source.take(extra.to_u64())?
+    if channels == 0 || channels > 26 { fail .Broken("riff: invalid channel count") }
+    let head = channels.to_u64() * (if microsoft { 7u64 } else { 4 })
+    let block = block.to_u64()
+    if head > block { fail .Broken(if microsoft { "riff (adpcm_ms): block align too small" } else { "riff (adpcm_ima_wav): block align too small" }) }
+    let frames = 8 * (block - head) / (4 * channels.to_u64()) + (if microsoft { 2u64 } else { 1 })
+    .Some(Steps { microsoft, channels: channels.to_u64(), rate, block, frames })
+}
+
+/// Reads up to the samples and gives what they are and where they end.
+priv fn read_chunks(mut source: Source) -> (Option<Steps>, u64) fails { Fault } {
+    source.take(4)?
+    let length = source.u32()?
+    if length < 4 { fail .Broken("wav: invalid riff length") }
+    source.take(4)?
+    let chunks = Chunks { length: if length == std.u32.MAX { .None } else { .Some(length.to_u64() - 4) }, eaten: 0 }
+    let steps: Option<Option<Steps>> = .None
+    loop {
+        let .Some(chunk) = chunks.next(mut source)? else { fail .Unsupported("wav: missing data chunk") }
+        match chunk.name {
+            FMT => steps = .Some(read_format(mut source, chunk.length)?)
+            FACT => {
+                if chunk.length != 4 { fail .Broken("wav: malformed fact chunk") }
+                let _ = source.take(4)?
+            }
+            LIST => {
+                if chunk.length < 4 { fail .Broken("wav: malformed list chunk") }
+                let form = source.u32()?
+                let list = Chunks { length: .Some(chunk.length.to_u64() - 4), eaten: 0 }
+                if form == INFO {
+                    while list.next(mut source)? is .Some(info) { source.take(info.length.to_u64())? }
+                }
+                list.finish(mut source)?
+            }
+            DATA => {
+                let .Some(steps) = steps else { fail .Broken("wav: missing format chunk") }
+                return (steps, if chunk.length == std.u32.MAX { std.u64.MAX } else { source.at + chunk.length.to_u64() })
+            }
+            _ => { let _ = source.take(chunk.length.to_u64())? }
+        }
+    }
+}
+
+/// A WAVE file whose first format chunk says that its samples are stored as steps.
+fn decode_adpcm(move bytes: Vec<u8>) -> Pcm fails { codec.Refused } {
+    let source = Source.new(move bytes)
+    let (steps, end) = read_chunks(mut source) catch { fault => fail fault.refuse("WAVE", "not a WAVE stream Symphonia reads") }
+    let .Some(steps) = steps else { fail Fault.Unsupported("core (codec): unsupported audio codec").refuse("WAVE", "unsupported WAVE codec") }
+    let channels = steps.channels
+    if channels > 2 { fail Fault.Unsupported("adpcm: up to two channels are supported").refuse("WAVE", "unsupported WAVE codec") }
+    let most = std.num.max(steps.frames, 1152) / steps.frames
+    let samples: Vec<f32> = []
+    let heard = false
+    while source.at < source.bytes.len() {
+        let blocks = std.num.min(end.saturating_sub(source.at) / steps.block, most)
+        if blocks == 0 { break }
+        let from = source.at
+        let to = std.num.min(from + blocks * steps.block, source.bytes.len())
+        source.at = to
+        let before = samples.len()
+        samples.append_copy(Vec.filled(blocks * steps.frames * channels, 0.0f32))
+        let whole = try {
+            let at = from
+            for block in 0..blocks {
+                let out = before + block * steps.frames * channels
+                at = if steps.microsoft { microsoft_block(source.bytes[..to], at, steps, mut samples, out)? } else { ima_block(source.bytes[..to], at, steps, mut samples, out)? }
+            }
+            true
+        } catch {
+            Fault.Broken(_) => false
+            fault => fail fault.refuse("WAVE", "undecodable WAVE stream")
+        }
+        // A packet with a broken block is left out.
+        if !whole {
+            samples.truncate(before)
+            continue
+        }
+        if steps.rate == 0 { fail codec.Refused { why: "unsupported WAVE layout: $channels channels at 0 Hz" } }
+        heard = true
+    }
+    if !heard { fail codec.Refused { why: "WAVE stream without audio" } }
+    Pcm { rate: steps.rate, channels: channels.to_u16(), format: .S16, samples }
+}
+
+@inline
+priv fn sample(value: i32) -> f32 { (value.to_f64() * 65536.0 / 2147483648.0).to_f32() }
+
+@inline
+priv fn word(value: i32) -> i32 { std.num.min(std.num.max(value, -32768), 32767) }
+
+/// The next byte of a packet.
+@inline
+priv fn step_byte(packet: [u8], mut at: u64) -> u8 fails { Fault } {
+    if at >= packet.len() { fail .Underrun }
+    at += 1
+    packet[at - 1]
+}
+priv fn step_word(packet: [u8], mut at: u64) -> i32 fails { Fault } {
+    if packet.len() - at < 2 { fail .Underrun }
+    at += 2
+    std.bytes.load_u16_le(packet, at - 2).to_i16().to_i32()
+}
+
+priv const ADAPTATION: [i32; 16] = [230, 230, 230, 230, 307, 409, 512, 614, 768, 614, 512, 409, 307, 230, 230, 230]
+priv const FIRST_COEFFICIENTS: [i32; 7] = [256, 512, 0, 192, 240, 460, 392]
+priv const SECOND_COEFFICIENTS: [i32; 7] = [0, -256, 0, 64, 0, -208, -232]
+
+@derive(Copy)
+priv struct Predictor { first: i32, second: i32, delta: i32, last: i32, before: i32 }
+
+@overflow(wrap)
+priv fn Predictor.next(mut p: Predictor, nibble: u8) -> f32 {
+    let step = if nibble & 8 != 0 { nibble.to_i32() - 16 } else { nibble.to_i32() }
+    let value = (p.last * p.first + p.before * p.second) / 256 + step * p.delta
+    p.before = p.last
+    p.last = word(value)
+    p.delta = std.num.max(ADAPTATION[nibble.to_u64()] * p.delta / 256, 16)
+    sample(p.last)
+}
+
+priv fn microsoft_block(packet: [u8], from: u64, steps: Steps, mut samples: Vec<f32>, out: u64) -> u64 fails { Fault } {
+    let at = from
+    let channels = steps.channels
+    let state: [Predictor; 2] = [Predictor { first: 0, second: 0, delta: 0, last: 0, before: 0 }; 2]
+    for c in 0..channels {
+        let kind = step_byte(packet, mut at)?.to_u64()
+        if kind > 6 { fail .Unsupported("adpcm: block predictor exceeds range") }
+        state[c].first = FIRST_COEFFICIENTS[kind]
+        state[c].second = SECOND_COEFFICIENTS[kind]
+    }
+    for c in 0..channels { state[c].delta = step_word(packet, mut at)? }
+    for c in 0..channels { state[c].last = step_word(packet, mut at)? }
+    for c in 0..channels {
+        state[c].before = step_word(packet, mut at)?
+        samples[out + c] = sample(state[c].before)
+        samples[out + channels + c] = sample(state[c].last)
+    }
+    let place = out + 2 * channels
+    let end = out + steps.frames * channels
+    while place < end {
+        let pair = step_byte(packet, mut at)?
+        samples[place] = state[0].next(pair >> 4)
+        samples[place + 1] = state[channels - 1].next(pair & 15)
+        place += 2
+    }
+    at
+}
+
+priv const INDEX_STEPS: [i32; 8] = [-1, -1, -1, -1, 2, 4, 6, 8]
+priv const STEP_SIZES: [i32; 89] = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118
+    130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796
+    876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358
+    5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+]
+
+@derive(Copy)
+priv struct Ima { value: i32, index: i32 }
+
+priv fn Ima.next(mut s: Ima, nibble: u8) -> f32 {
+    let size = STEP_SIZES[s.index.to_u64()]
+    let difference = ((2 * (nibble & 7).to_i32() + 1) * size) >> 3
+    s.value = word(if nibble & 8 != 0 { s.value - difference } else { s.value + difference })
+    s.index = std.num.min(std.num.max(s.index + INDEX_STEPS[(nibble & 7).to_u64()], 0), 88)
+    sample(s.value)
+}
+
+priv fn ima_block(packet: [u8], from: u64, steps: Steps, mut samples: Vec<f32>, out: u64) -> u64 fails { Fault } {
+    let at = from
+    let channels = steps.channels
+    if channels == 2 && (steps.frames - 1) % 8 != 0 { fail .Broken("adpcm (ima): frames_per_block - 1 must be a multiple of 8") }
+    let state: [Ima; 2] = [Ima { value: 0, index: 0 }; 2]
+    for c in 0..channels {
+        let value = step_word(packet, mut at)?
+        let index = step_byte(packet, mut at)?.to_i32()
+        if index > 88 { fail .Broken("adpcm (ima): invalid step index") }
+        step_byte(packet, mut at)?
+        state[c] = Ima { value, index }
+        samples[out + c] = sample(value)
+    }
+    // Four bytes of one channel, then four of the other.
+    for i in 0..(steps.frames - 1) / 2 * channels {
+        let pair = step_byte(packet, mut at)?
+        let c = if channels == 2 { (i / 4) & 1 } else { 0 }
+        let frame = if channels == 2 { 1 + i / 8 * 8 + i % 4 * 2 } else { 1 + i * 2 }
+        samples[out + frame * channels + c] = state[c].next(pair & 15)
+        samples[out + (frame + 1) * channels + c] = state[c].next(pair >> 4)
+    }
+    at
+}

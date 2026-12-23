@@ -1,3 +1,12 @@
+--? Mixed 4
+--? Mixed 0.5
+--? Mixed -1
+--? Mixed 77
+--? Plain text
+--? Plain minus_zero
+--? Plain big
+--? Holes 2
+--? Nested 2
 --? Plain two
 --? Plain missing
 --? Missing two

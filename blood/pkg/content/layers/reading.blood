@@ -34,7 +34,7 @@ priv fn read_found(layers: Layers, path: [u8], uncovered: bool) -> Read needs { 
     if outside && !uncovered && !layers.mount.reports_uncovered {
         fail content.Failure.invalid("content file is outside recorded coverage policy $COVERAGE_POLICY and this reader does not report uncovered reads: ${display(hit.path)}")
     }
-    let bytes = load(layer, hit)?
+    let bytes = load(layers.mount, layer, hit)?
     if layer.visual_mod_name is .Some(name) { layers.notes.add { mut notes => notes.overlay_path(name, hit.path) } }
     if outside || uncovered && !own { note_uncovered(layers, path) }
     Read { hit, bytes }
@@ -81,8 +81,10 @@ pub fn Layers.scan_paths<T: std.Portable>(layers: Layers, paths: [Vec<u8>], unco
 pub fn Layers.read_copy(layers: Layers, layer: u64, path: [u8]) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
     if layer >= layers.mount.layers.len() { fail content.Failure.invalid("no such layer") }
     let own: view Layer = layers.mount.layers[layer]
-    let .Some(hit) = find_in(own, layer, path, content.parser.lower(path))? else { fail not_found(path) }
-    load(own, hit)?
+    if own.facts == .Carried && own.withheld is .Some(why) { fail content.Failure.invalid("game facts of ${own.id} are withheld: $why") }
+    let found = if own.facts == .Carried { find_carried(layers.mount, own, layer, path) } else { find_in(own, layer, path, content.parser.lower(path))? }
+    let .Some(hit) = found else { fail not_found(path) }
+    load(layers.mount, own, hit)?
 }
 /// A file of a layer that the game did not prove it loaded.
 pub fn Layers.read_unproven(layers: Layers, layer: u64, path: [u8]) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
@@ -128,7 +130,7 @@ pub fn Layers.stamped(layers: Layers, request: [u8]) -> bool needs { content.Rea
     let found = find(layers, path)?
     let .Some(hit) = found else { return false }
     let layer: view Layer = layers.mount.layers[hit.layer]
-    !layer.is_overlay() && covered(hit.path) && (hit.member is .Some(_) || layer.source is .Archive(_))
+    hit.fact is .Some(_) || !layer.is_overlay() && covered(hit.path) && (hit.member is .Some(_) || layer.source is .Archive(_))
 }
 
 /// Where artwork comes from. A layer that is not installed may have had the file: then nobody knows.
@@ -180,7 +182,7 @@ pub fn Layers.read_art_file(layers: Layers, request: [u8]) -> ArtFileRead needs 
 
 /// Every file a reader can see, sorted by its path in small letters, with the layer that answers.
 pub fn Layers.effective_paths(layers: Layers) -> Vec<(Vec<u8>, u64)> fails { content.Failure } {
-    refuse_listing(layers, "")?
+    refuse_listing(layers, "", [])?
     seen_paths(layers)
 }
 priv fn seen_paths(layers: Layers) -> Vec<(Vec<u8>, u64)> {
@@ -192,21 +194,31 @@ priv fn seen_paths(layers: Layers) -> Vec<(Vec<u8>, u64)> {
 /// As `effective_paths`, but without a refusal where facts of the game are withheld: those paths are left out.
 pub fn Layers.art_paths(layers: Layers) -> Vec<Vec<u8>> {
     let out: Vec<Vec<u8>> = []
-    let whole = true
-    for index in stack_of(layers).at { whole = whole && layers.mount.layers[index].withheld is .None }
-    for (path, _) in move seen_paths(layers) { if whole || !covered(path) || is_art(content.parser.lower(path)) { out.push(path) } }
+    let own = true
+    for index in stack_of(layers).at { own = own && layers.mount.layers[index].facts == .Own }
+    for (path, _) in move seen_paths(layers) { if own || !covered(path) || is_art(content.parser.lower(path)) { out.push(path) } }
     out
 }
-/// Nobody can list the facts of a layer that is withheld.
-priv fn refuse_listing(layers: Layers, prefix: [u8]) fails { content.Failure } {
+/// Nobody can list the facts of a layer that is withheld or not installed.
+priv fn refuse_listing(layers: Layers, prefix: [u8], endings: [Vec<u8>]) fails { content.Failure } {
     let lower = content.parser.lower(prefix)
-    if !(covered_lower(lower) || lower.len() == 0 || below(lower, "gfx") || std.bytes.starts_with(lower, "gfx/")) { return }
-    for index in stack_of(layers).at { if layers.mount.layers[index].withheld is .Some(why) { fail content.Failure.invalid("game facts of ${layers.mount.layers[index].id} are withheld: $why") } }
+    let lists = covered_lower(lower) || lower.len() == 0
+    if below(lower, "gfx") {
+        lists = lists || endings.len() == 0
+        for ending in endings { for fact in [".gfx", ".asset", ".txt"] { lists = lists || std.bytes.ends_with(fact, ending) || std.bytes.ends_with(ending, fact) } }
+    }
+    if !lists { return }
+    for index in stack_of(layers).at {
+        let layer: view Layer = layers.mount.layers[index]
+        if layers.sees == .Base && index != 0 { continue }
+        if layer.withheld is .Some(why) { fail content.Failure.invalid("game facts of ${layer.id} are withheld: $why") }
+        if layer.facts == .Installed && layer.art_unmounted is .Some(why) { fail content.Failure.invalid("game files of ${layer.id} are not installed: $why") }
+    }
 }
 
 /// The files whose path begins with `prefix` and ends with `suffix`, sorted. Letters may differ in case.
 pub fn Layers.listed(layers: Layers, prefix: [u8], suffix: [u8]) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } {
-    refuse_listing(layers, prefix)?
+    refuse_listing(layers, prefix, [])?
     let start = content.parser.lower(prefix)
     let end = content.parser.lower(suffix)
     let found = std.BTreeSet.new<Vec<u8>>()
@@ -218,7 +230,9 @@ pub fn Layers.listed(layers: Layers, prefix: [u8], suffix: [u8]) -> Vec<Vec<u8>>
         at -= 1
         let layer: view Layer = layers.mount.layers[stack.at[at]]
         for member in layer.inventory.members {
-            if !member.covered { continue }
+            // Beside carried files the Rust app lists no installed artwork here, and of two names that differ
+            // only in case the one that counts.
+            if !member.covered || layer.facts == .Carried && (member.fact is .None || member.beaten) { continue }
             let lower = content.parser.lower(member.path)
             if !std.bytes.starts_with(lower, start) || !std.bytes.ends_with(lower, end) { continue }
             if withholds_fact(layer, member.path) {
@@ -238,16 +252,17 @@ priv fn hidden_above(layers: Layers, hidden: Vec<(Vec<u8>, bool)>, lower: [u8]) 
     for (folder, by_overlay) in hidden { if hidden_by(lower, folder) && (!by_overlay || overlay_shows(layers, lower)) { return true } }
     false
 }
+priv fn overlay_shows(layers: Layers, lower: [u8]) -> bool { overlay_sees(layers.sees == .PresentationDefines, lower) }
 /// What a visual mod may show: how things look, and the defines where they were asked for.
-priv fn overlay_shows(layers: Layers, lower: [u8]) -> bool {
+priv fn overlay_sees(defines: bool, lower: [u8]) -> bool {
     for root in ["gfx", "interface", "localisation", "map/terrain", "map/world_normal.dds", "map/world_normal.tga", "map/world_normal.bmp"] { if below(lower, root) { return true } }
-    layers.sees == .PresentationDefines && below(lower, "common/defines")
+    defines && below(lower, "common/defines")
 }
 /// Whether the layer has nothing to say about the path.
 priv fn hides(layers: Layers, layer: Layer, lower: [u8]) -> bool { layer.is_overlay() && !overlay_shows(layers, lower) }
 
 /// Whether a path is artwork rather than a fact of the game, by where it lies and how it ends.
-priv fn is_art(lower: [u8]) -> bool {
+pub fn is_art(lower: [u8]) -> bool {
     if below(lower, "gfx") { return !(std.bytes.ends_with(lower, ".gfx") || std.bytes.ends_with(lower, ".asset") || std.bytes.ends_with(lower, ".txt")) }
     if below(lower, "map/terrain") || std.bytes.starts_with(lower, "map/world_normal.") { return true }
     let at = lower.len()
@@ -259,7 +274,7 @@ priv fn is_art(lower: [u8]) -> bool {
     false
 }
 /// Whether the layer has the path, but nobody may rely on it.
-priv fn withholds_fact(layer: Layer, path: [u8]) -> bool { layer.unproven is .Some(_) && covered(path) && !is_art(content.parser.lower(path)) }
+pub fn withholds_fact(layer: Layer, path: [u8]) -> bool { layer.unproven is .Some(_) && covered(path) && !is_art(content.parser.lower(path)) }
 
 /// The files of one layer below a folder with one of the endings, sorted by path.
 priv fn files_below(layer: Layer, folder: [u8], endings: Vec<Vec<u8>>) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } {
@@ -269,7 +284,7 @@ priv fn files_below(layer: Layer, folder: [u8], endings: Vec<Vec<u8>>) -> Vec<Ve
     walked = walked || below(folder, "gfx")
     if walked {
         for member in layer.inventory.members { if fits(member.path, folder, endings) { found.push(member.path.clone()) } }
-    } else if layer.source is .Folder(root) && layer.withheld is .None {
+    } else if layer.source is .Folder(root) {
         let own: Vec<Found> = []
         let places: Vec<str> = [root.clone()]
         let names: Vec<str> = [""]
@@ -284,11 +299,11 @@ priv fn files_below(layer: Layer, folder: [u8], endings: Vec<Vec<u8>>) -> Vec<Ve
             places = next
             names = next_names
         }
-        for at in 0..places.len() { walk(places[at], names[at], mut own)? }
+        for at in 0..places.len() { walk(places[at], names[at], layer.facts != .Own || layer.is_overlay(), mut own)? }
         for file in own { if fits(file.below, folder, endings) { found.push(file.below.clone()) } }
         found.sort_by { a, b => std.slice.cmp(a, b) }
     }
-    if !layer.is_overlay() {
+    if !layer.is_overlay() && layer.facts == .Own {
         let seen: Set<Vec<u8>> = Set.new()
         for path in found { if !seen.insert(content.parser.lower(path)) { fail content.Failure.invalid("layer holds case-ambiguous paths: ${display(path)}") } }
     }
@@ -309,9 +324,9 @@ pub fn Layers.descriptor_paths(layers: Layers, folder: [u8], extensions: [str]) 
 }
 priv fn files_ending(layers: Layers, folder: [u8], extensions: [str]) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } {
     let folder = content.parser.lower(normalize_path(folder)?)
-    refuse_listing(layers, folder)?
     let endings: Vec<Vec<u8>> = []
     for ending in extensions { endings.push(content.parser.lower(ending)) }
+    refuse_listing(layers, folder, endings)?
     let stack = stack_of(layers)
     let listings: Vec<Vec<Vec<u8>>> = []
     // The paths of each listing: in small letters for a folder, as they are for an archive.
@@ -376,14 +391,20 @@ pub fn Layers.dlc_names(layers: Layers) -> std.BTreeSet<str> needs { content.Rea
     let names = std.BTreeSet.new<str>()
     for index in stack_of(layers).at {
         let layer: view Layer = layers.mount.layers[index]
-        if layer.role != .Dlc { continue }
-        if layer.withheld is .Some(why) { fail content.Failure.content("the name of DLC ${layer.id} is withheld: $why") }
-        if layer.descriptor is .Some(path) { let _ = names.insert(required(read_document(path)?, "name")?) }
+        if layer.dlc_name is .Some(name) {
+            let _ = names.insert(name.clone())
+        } else if layer.role == .Dlc {
+            if layer.facts != .Own { fail content.Failure.content("the name of DLC ${layer.id} is withheld: ${layer.withheld.clone() ?? "the recording does not give it"}") }
+            if layer.descriptor is .Some(path) { let _ = names.insert(required(read_document(path)?, "name")?) }
+        }
     }
     names
 }
 /// The language the recording was made in, if it carries its game files.
-pub fn Layers.recorded_language(layers: Layers) -> Option<view str> from { layers } { sys.missing() }
+pub fn Layers.recorded_language(layers: Layers) -> Option<str> {
+    if layers.mount.packs.len() > 0 { for layer in layers.mount.packs[0].layers { if layer.withheld is .None { return .Some(layers.mount.packs[0].language_name()) } } }
+    .None
+}
 pub fn Layers.shows_visual_mods(layers: Layers) -> bool {
     for index in stack_of(layers).at { if layers.mount.layers[index].is_overlay() { return true } }
     false
@@ -397,7 +418,10 @@ pub fn Layers.visual_mod_names(layers: Layers) -> Vec<str> {
 }
 pub fn Layers.reads_visual_defines(layers: Layers) -> bool { layers.sees == .PresentationDefines }
 /// Every layer's facts come from the recording itself, not from an installation.
-pub fn Layers.all_carried(layers: Layers) -> bool { sys.missing() }
+pub fn Layers.all_carried(layers: Layers) -> bool {
+    for index in stack_of(layers).at { if layers.mount.layers[index].facts != .Carried { return false } }
+    stack_of(layers).at.len() > 0
+}
 
 /// Names everything these layers can answer: equal digests, equal answers.
 pub fn Layers.context_digest(layers: Layers) -> [u8; 32] {
@@ -428,9 +452,27 @@ pub fn Layers.unproven_paths(layers: Layers) -> Vec<(Vec<u8>, u64)> {
     for index in stack_of(layers).at { for member in layers.mount.layers[index].inventory.members { if member.covered && withholds_fact(layers.mount.layers[index], member.path) { out.push((member.path.clone(), index)) } } }
     out
 }
-pub fn Layers.unproven_answer(layers: Layers, path: [u8]) -> Option<(u64, str)> needs { content.Reading } {
-    for index in stack_of(layers).at { if layers.mount.layers[index].unproven is .Some(_) { return sys.missing() } }
+/// The topmost unproven layer that could change the file, and why nobody can say what the game has there.
+/// Nothing if a proven layer above it answers anyway.
+pub fn Layers.unproven_answer(layers: Layers, path: [u8]) -> Option<(u64, str)> {
+    let lower = content.parser.lower(path)
+    let stack = stack_of(layers)
+    let at = stack.at.len()
+    while at > 0 {
+        at -= 1
+        let layer: view Layer = layers.mount.layers[stack.at[at]]
+        let same = holds(layer, path, lower)
+        for replaced in layer.replace_paths { same = same || hidden_by(lower, content.parser.lower(replaced)) }
+        if !same { continue }
+        if layer.unproven is .Some(why) { return .Some((stack.at[at], "${layer.name()} could change it, and $why")) }
+        if !hides(layers, layer, lower) { return .None }
+    }
     .None
+}
+/// Whether the layer lists the file. The names in an archive count with their case, but for an unproven one.
+priv fn holds(layer: Layer, path: [u8], lower: Vec<u8>) -> bool {
+    let .Some(at) = find_member(layer.inventory, lower) else { return false }
+    layer.inventory.members[at].covered && (layer.unproven is .Some(_) || !(layer.source is .Archive(_)) || member_of(layer.inventory, path) is .Some(_))
 }
 
 /// Fails if somebody asked these reads to stop.

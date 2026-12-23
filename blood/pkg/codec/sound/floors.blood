@@ -1,0 +1,320 @@
+namespace codec.sound
+
+// The floor of a block: a rough curve under its spectrum.
+
+/// The first kind: a filter's coefficients.
+struct Filter {
+    order: u64
+    bark_size: u16
+    amplitude_bits: u64
+    amplitude_offset: u64
+    books: Vec<u64>
+    short_map: Vec<i32>
+    long_map: Vec<i32>
+    amplitude: u64
+    coefficients: Vec<f32>
+}
+
+fn Filter.read(mut bits: Bits, data: [u8], short_exp: u64, long_exp: u64, book_count: u64) -> Filter needs { sys.maths.C64 } fails { Fault } {
+    let order = bits.read(data, 8)?.to_u64()
+    let rate = bits.read(data, 16)?.to_u16()
+    let bark_size = bits.read(data, 16)?.to_u16()
+    let amplitude_bits = bits.read(data, 6)?.to_u64()
+    let amplitude_offset = bits.read(data, 8)?.to_u64()
+    let count = bits.read(data, 4)? + 1
+    let books: Vec<u64> = []
+    for _ in 0..count {
+        let book = bits.read(data, 8)?.to_u64()
+        if book >= book_count { fail .Broken("vorbis: floor0, invalid codebook number") }
+        books.push(book)
+    }
+    Filter {
+        order, bark_size, amplitude_bits, amplitude_offset, books: move books
+        short_map: bark_map(1u64 << (short_exp - 1), rate, bark_size), long_map: bark_map(1u64 << (long_exp - 1), rate, bark_size)
+        amplitude: 0, coefficients: Vec.filled(256, 0.0f32)
+    }
+}
+
+priv fn bark(x: f64) -> f64 needs { sys.maths.C64 } {
+    (13.1 * sys.maths.C64.atan(0.00074 * x)) + (2.24 * sys.maths.C64.atan(0.0000000185 * x * x)) + (0.0001 * x)
+}
+
+priv fn bark_map(n: u64, rate: u16, size: u16) -> Vec<i32> needs { sys.maths.C64 } {
+    let most = size.to_i32() - 1
+    let step = rate.to_f64() / (2.0 * n.to_f64())
+    let scale = size.to_f64() / bark(0.5 * rate.to_f64())
+    [std.num.min((bark(step * i.to_f64()) * scale).floor().to_i32(), most) for i in 0..n]
+}
+
+/// Reads a block's coefficients. False when the block has none.
+fn Filter.load(mut f: Filter, mut bits: Bits, data: [u8], books: [Book]) -> bool needs { sys.maths.C } fails { Fault } {
+    f.amplitude = bits.wide(data, f.amplitude_bits)?
+    if f.amplitude == 0 { return false }
+    let choice = bits.read(data, width_of(f.books.len().to_u32()))?.to_u64()
+    // Rust keeps sixteen numbers, zeros behind those that are used, and panics beyond.
+    if choice >= 16 { fail .Panic }
+    let number = if choice < f.books.len() { f.books[choice] } else { 0 }
+    let i: u64 = 0
+    let last: f32 = 0.0f32
+    while i < f.order {
+        let entry = bits.symbol(data, books[number].codes)?.to_u64()
+        if !books[number].has_rows { fail .Broken("vorbis: not a vq codebook") }
+        let dimensions = books[number].dimensions
+        let count = std.num.min(f.order - i, dimensions)
+        for d in 0..count { f.coefficients[i + d] = last + books[number].rows[entry * dimensions + d] }
+        i += count
+        last = f.coefficients[i - 1]
+    }
+    for i in 0..f.order { f.coefficients[i] = 2.0f32 * sys.maths.C.cos(f.coefficients[i]) }
+    true
+}
+
+/// Draws the curve.
+fn Filter.draw(f: Filter, long: bool, mut curve: [f32]) needs { sys.maths.C } fails { Fault } {
+    let n = curve.len()
+    let map = if long { f.long_map.view_of() } else { f.short_map.view_of() }
+    let step = std.f32.from_bits(0x40490fdb) / f.bark_size.to_f32()
+    let i: u64 = 0
+    while i < n {
+        let place = map[i]
+        let cosine = sys.maths.C.cos(step * place.to_f32())
+        let twice = 2.0f32 * cosine
+        let p: f32 = 1.0f32
+        let q: f32 = 1.0f32
+        for k in 0..f.order / 2 {
+            p *= f.coefficients[2 * k + 1] - twice
+            q *= f.coefficients[2 * k] - twice
+        }
+        if f.order % 2 == 1 {
+            q *= f.coefficients[f.order - 1] - twice
+            p = p * p * (1.0f32 - (cosine * cosine))
+            q = q * q * 0.25f32
+        } else {
+            p = p * p * ((1.0f32 - cosine) / 2.0f32)
+            q = q * q * ((1.0f32 + cosine) / 2.0f32)
+        }
+        if p + q == 0.0f32 { fail .Broken("vorbis: invalid floor0 coefficients") }
+        let a = f.amplitude.wrapping_mul(f.amplitude_offset).to_f32()
+        let b = (p + q).sqrt() * ((1u64 << f.amplitude_bits) - 1).to_f32()
+        let value = sys.maths.C.exp(std.f32.from_bits(0x3debc8e2) * ((a / b) - f.amplitude_offset.to_f32()))
+        while i < n && map[i] == place {
+            curve[i] = value
+            i += 1
+        }
+    }
+}
+
+/// How the second kind reads the points of one of its parts.
+priv struct Part { dimensions: u64, sub_bits: u64, main_book: u64, books: [Option<u64>; 8] }
+
+/// The second kind: straight lines between points.
+struct Lines {
+    parts: Vec<Part>
+    /// The part of each stretch.
+    stretches: Vec<u64>
+    multiplier: u64
+    places: Vec<u32>
+    /// The points' numbers from left to right.
+    sorted: Vec<u64>
+    /// The nearest points on both sides among those before it.
+    neighbours: Vec<(u64, u64)>
+    heights: Vec<u32>
+    bends: Vec<i32>
+    used: Vec<bool>
+}
+
+fn Lines.read(mut bits: Bits, data: [u8], book_count: u64) -> Lines fails { Fault } {
+    let count = bits.read(data, 5)?
+    let stretches: Vec<u64> = []
+    let part_count: u64 = 0
+    for _ in 0..count {
+        let part = bits.read(data, 4)?.to_u64()
+        part_count = std.num.max(part_count, part + 1)
+        stretches.push(part)
+    }
+    let parts: Vec<Part> = []
+    for _ in 0..part_count {
+        let part = Part { dimensions: bits.read(data, 3)?.to_u64() + 1, sub_bits: bits.read(data, 2)?.to_u64(), main_book: 0, books: [.None; 8] }
+        if part.sub_bits != 0 {
+            part.main_book = bits.read(data, 8)?.to_u64()
+            if part.main_book >= book_count { fail .Broken("vorbis: floor1, invalid codebook for class") }
+        }
+        for i in 0..1u64 << part.sub_bits {
+            let book = bits.read(data, 8)?.to_u64()
+            if book == 0 { continue }
+            if book > book_count { fail .Broken("vorbis: floor1, invalid codebook for subclass") }
+            part.books[i] = .Some(book - 1)
+        }
+        parts.push(part)
+    }
+    let multiplier = bits.read(data, 2)?.to_u64() + 1
+    let range = bits.read(data, 4)?.to_u64()
+    let places: Vec<u32> = [0, 1u32 << range.to_u32()]
+    for stretch in stretches {
+        let dimensions = parts[stretch].dimensions
+        if places.len() + dimensions > 65 { fail .Broken("vorbis: floor1, x_list too long") }
+        for _ in 0..dimensions {
+            let place = bits.read(data, range)?
+            for i in 2..places.len() { if places[i] == place { fail .Broken("vorbis: floor1, x_list is not unique") } }
+            places.push(place)
+        }
+    }
+    let neighbours = [neighbours_of(places, i) for i in 0..places.len()]
+    let sorted = [i for i in 0..places.len()]
+    sorted.sort_by(|a, b| places[a].cmp(places[b]))
+    let total = places.len()
+    Lines {
+        parts, stretches, multiplier, places, sorted, neighbours
+        heights: Vec.filled(total, 0), bends: Vec.filled(total, 0), used: Vec.filled(total, false)
+    }
+}
+
+priv fn neighbours_of(places: [u32], x: u64) -> (u64, u64) {
+    let bound = places[x]
+    let low = 0u32
+    let high = std.u32.MAX
+    let found: (u64, u64) = (0, 0)
+    for i in 0..x {
+        let place = places[i]
+        if place > low && place < bound {
+            low = place
+            found.0 = i
+        }
+        if place < high && place > bound {
+            high = place
+            found.1 = i
+        }
+    }
+    found
+}
+
+priv const RANGES: [i32; 4] = [256, 128, 86, 64]
+
+/// Reads a block's points. False when the block has none.
+fn Lines.load(mut l: Lines, mut bits: Bits, data: [u8], books: [Book]) -> bool fails { Fault } {
+    if !bits.flag(data)? { return false }
+    let width = width_of(RANGES[l.multiplier - 1].to_u32() - 1)
+    l.heights[0] = bits.read(data, width)?
+    l.heights[1] = bits.read(data, width)?
+    let at: u64 = 2
+    for stretch in l.stretches {
+        let sub_bits = l.parts[stretch].sub_bits.to_u32()
+        let choice = if sub_bits > 0 { bits.symbol(data, books[l.parts[stretch].main_book].codes)? } else { 0 }
+        for _ in 0..l.parts[stretch].dimensions {
+            let sub = choice & ((1u32 << sub_bits) - 1)
+            choice >>= sub_bits
+            l.heights[at] = if l.parts[stretch].books[sub.to_u64()] is .Some(book) { bits.symbol(data, books[book].codes)? } else { 0 }
+            at += 1
+        }
+    }
+    true
+}
+
+/// Draws the curve.
+@overflow(wrap)
+fn Lines.draw(mut l: Lines, mut curve: [f32]) fails { Fault } {
+    l.used[0] = true
+    l.used[1] = true
+    l.bends[0] = l.heights[0].to_i32()
+    l.bends[1] = l.heights[1].to_i32()
+    for i in 2..l.places.len() {
+        let (low, high) = l.neighbours[i]
+        let expected = between(l.places[low], l.bends[low], l.places[high], l.bends[high], l.places[i])
+        let value = l.heights[i].to_i32()
+        if value == 0 {
+            l.used[i] = false
+            l.bends[i] = expected
+            continue
+        }
+        l.used[low] = true
+        l.used[high] = true
+        l.used[i] = true
+        let above = RANGES[l.multiplier - 1] - expected
+        let below = expected
+        let room = 2 * (if above < below { above } else { below })
+        l.bends[i] = if value >= room {
+            if above > below { value - below + expected } else { expected - value + above - 1 }
+        } else if value & 1 == 1 {
+            expected - (value + 1) / 2
+        } else {
+            expected + value / 2
+        }
+    }
+    let n = curve.len().to_i64()
+    let x: i64 = 0
+    let y = l.level(l.sorted[0])
+    for k in 1..l.sorted.len() {
+        let i = l.sorted[k]
+        if !l.used[i] { continue }
+        let next_y = l.level(i)
+        let next_x = l.places[i].to_i64()
+        line(x, y, next_x, next_y, mut curve)?
+        x = next_x
+        y = next_y
+    }
+    if x < n { line(x, y, n, y, mut curve)? }
+}
+
+@overflow(wrap)
+priv fn Lines.level(l: Lines, i: u64) -> i64 {
+    std.num.min(std.num.max(l.bends[i] * l.multiplier.to_i32(), 0), 255).to_i64()
+}
+
+/// The height at `x` of the line between two points.
+@overflow(wrap)
+priv fn between(x0: u32, y0: i32, x1: u32, y1: i32, x: u32) -> i32 {
+    let rise = y1 - y0
+    let off = (rise.unsigned_abs() * (x - x0) / (x1 - x0)).to_i32()
+    if rise < 0 { y0 - off } else { y0 + off }
+}
+
+priv fn line(x0: i64, y0: i64, x1: i64, y1: i64, mut curve: [f32]) fails { Fault } {
+    let n = curve.len().to_i64()
+    if x0 >= n { return }
+    let rise = y1 - y0
+    let run = x1 - x0
+    // Two points at the left edge: Rust panics as it divides by nothing.
+    if run == 0 { fail .Panic }
+    let base = rise / run
+    let steep = if rise < 0 { base - 1 } else { base + 1 }
+    let rest = rise.abs() - base.abs() * run
+    curve[x0.to_u64()] = std.f32.from_bits(INVERSE_DB[y0.to_u64()])
+    let y = y0
+    let error: i64 = 0
+    for x in x0 + 1..std.num.min(n, x1) {
+        error += rest
+        if error >= run {
+            error -= run
+            y += steep
+        } else {
+            y += base
+        }
+        curve[x.to_u64()] = std.f32.from_bits(INVERSE_DB[y.to_u64()])
+    }
+}
+
+/// The bits of the numbers that the heights stand for.
+priv const INVERSE_DB: [u32; 256] = [
+    0x33e4b43e, 0x33f39109, 0x3401b28b, 0x340a203c, 0x34131a23, 0x341ca960, 0x3426d7a7, 0x3431af4b, 0x343d3b50, 0x34498770, 0x3456a023, 0x346492b8
+    0x34736d55, 0x34819f88, 0x348a0bfc, 0x34930493, 0x349c9269, 0x34a6bf32, 0x34b1953f, 0x34bd1f93, 0x34c969e4, 0x34d680ad, 0x34e47136, 0x34f349a6
+    0x35018c88, 0x3509f7c0, 0x3512ef06, 0x351c7b76, 0x3526a6c0, 0x35317b37, 0x353d03da, 0x35494c5e, 0x3556613b, 0x35644fb9, 0x357325fc, 0x3581798a
+    0x3589e386, 0x3592d97c, 0x359c6485, 0x35a68e52, 0x35b16133, 0x35bce825, 0x35c92edc, 0x35d641ce, 0x35e42e41, 0x35f30257, 0x3601668f, 0x3609cf4f
+    0x3612c3f5, 0x361c4d98, 0x362675e8, 0x36314732, 0x363ccc74, 0x3649115e, 0x36562265, 0x36640cce, 0x3672deb8, 0x36815397, 0x3689bb1c, 0x3692ae72
+    0x369c36af, 0x36a65d81, 0x36b12d35, 0x36bcb0c7, 0x36c8f3e4, 0x36d60301, 0x36e3eb60, 0x36f2bb1e, 0x370140a2, 0x3709a6eb, 0x371298f1, 0x371c1fc9
+    0x3726451e, 0x3731133d, 0x373c951e, 0x3748d66f, 0x3755e3a2, 0x3763c9f7, 0x37729789, 0x37812daf, 0x378992be, 0x37928374, 0x379c08e6, 0x37a62cbe
+    0x37b0f947, 0x37bc7979, 0x37c8b8fe, 0x37d5c447, 0x37e3a892, 0x37f273f8, 0x38011ac0, 0x38097e93, 0x38126df9, 0x381bf206, 0x38261462, 0x3830df56
+    0x383c5dd8, 0x38489b92, 0x3855a4f2, 0x38638733, 0x3872506e, 0x388107d3, 0x38896a6b, 0x38925882, 0x389bdb2a, 0x38a5fc09, 0x38b0c568, 0x38bc423b
+    0x38c87e29, 0x38d585a0, 0x38e365d9, 0x38f22ce8, 0x3900f4e9, 0x39095646, 0x3912430e, 0x391bc451, 0x3925e3b5, 0x3930ab7f, 0x393c26a2, 0x394860c5
+    0x39556653, 0x39634483, 0x39720968, 0x3980e201, 0x39894224, 0x39922d9d, 0x399bad7b, 0x39a5cb63, 0x39b09199, 0x39bc0b0d, 0x39c84366, 0x39d5470b
+    0x39e32332, 0x39f1e5ed, 0x3a00cf1d, 0x3a092e05, 0x3a121830, 0x3a1b96a9, 0x3a25b315, 0x3a3077b7, 0x3a3bef7c, 0x3a48260a, 0x3a5527c7, 0x3a6301e6
+    0x3a71c278, 0x3a80bc3b, 0x3a8919e9, 0x3a9202c6, 0x3a9b7fdb, 0x3aa59acb, 0x3ab05dd8, 0x3abbd3ef, 0x3ac808b3, 0x3ad50888, 0x3ae2e09f, 0x3af19f07
+    0x3b00a95c, 0x3b0905d0, 0x3b11ed5e, 0x3b1b690f, 0x3b258284, 0x3b3043fd, 0x3b3bb867, 0x3b47eb61, 0x3b54e94d, 0x3b62bf5d, 0x3b717b9c, 0x3b80967f
+    0x3b88f1ba, 0x3b91d7f9, 0x3b9b5247, 0x3ba56a41, 0x3bb02a27, 0x3bbb9ce2, 0x3bc7ce12, 0x3bd4ca17, 0x3be29e20, 0x3bf15835, 0x3c0083a6, 0x3c08dda7
+    0x3c11c298, 0x3c1b3b82, 0x3c255201, 0x3c301054, 0x3c3b8161, 0x3c47b0c8, 0x3c54aae5, 0x3c627ce8, 0x3c7134d4, 0x3c8070cf, 0x3c88c996, 0x3c91ad3a
+    0x3c9b24c0, 0x3ca539c5, 0x3caff685, 0x3cbb65e5, 0x3cc79382, 0x3cd48bb9, 0x3ce25bb4, 0x3cf11179, 0x3d005dfb, 0x3d08b589, 0x3d1197df, 0x3d1b0e02
+    0x3d25218d, 0x3d2fdcb9, 0x3d3b4a6d, 0x3d477640, 0x3d546c91, 0x3d623a85, 0x3d70ee22, 0x3d804b2a, 0x3d88a17f, 0x3d918288, 0x3d9af748, 0x3da50958
+    0x3dafc2f2, 0x3dbb2ef8, 0x3dc75903, 0x3dd44d6d, 0x3de2195c, 0x3df0cad1, 0x3e00385b, 0x3e088d77, 0x3e116d33, 0x3e1ae090, 0x3e24f127, 0x3e2fa92e
+    0x3e3b1387, 0x3e473bca, 0x3e542e4d, 0x3e61f837, 0x3e70a784, 0x3e80258f, 0x3e887973, 0x3e9157e2, 0x3e9ac9dc, 0x3ea4d8f9, 0x3eaf8f6d, 0x3ebaf81b
+    0x3ec71e95, 0x3ed40f33, 0x3ee1d717, 0x3ef0843d, 0x3f0012c6, 0x3f086572, 0x3f114293, 0x3f1ab32b, 0x3f24c0ce, 0x3f2f75b1, 0x3f3adcb2, 0x3f470165
+    0x3f53f01d, 0x3f61b5fb, 0x3f7060fb, 0x3f800000
+]

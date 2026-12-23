@@ -1,0 +1,37 @@
+# What unit C2 compares. BUILD is target/release/build of the checkout of blood-reference; WORK is a folder whose
+# `stacks` holds the user folders `vanilla` and `campaign`, as apps/parity/C1/stacks.py makes them. From blood/:
+#   blood build parity_c2.main -o build/parity_c2.exe
+#   python apps/parity/C2/compare.py --rust BUILD --work WORK --game GAME --mod MOD --blood build/parity_c2.exe
+# builds the Rust side (oracle.rs, names.rs), lets it write the inputs once, and compares line by line.
+folders = ["pkg/content/script", "pkg/content/names", "pkg/content/defines", "pkg/content/events"]
+
+[[case]]
+kind = "registry"
+compares = "every effect and trigger of the game's tables: its token, class and key reader, and for every key any reader knows whether it is its own or reads a chain of scopes"
+
+[[case]]
+kind = "words"
+inputs = "every word of every script file, and the same words joined by the marks of scopes, variables and constants; vanilla and the modded stack"
+compares = "what the word is: trigger, effect, modifier, count, category, stat, built-in variable, unit stat, formatted text, scope chain, scoped variable, script constant"
+
+[[case]]
+kind = "files"
+inputs = "every text file of common, events, history and map of the game and of the mod; with the names of vanilla and of the modded stack"
+compares = "the tokens; the file read as effects, as triggers, without names and with every shape of field by turns: items, their places, notes and where the reading stops; the names found in a file that cannot be read on"
+
+[[case]]
+kind = "made"
+inputs = "60,000 texts put together from pieces of real files with things missing, doubled and out of place"
+compares = "the same as for files"
+
+[[case]]
+kind = "content"
+inputs = "every block of every file in common, terrain and default.map, autonomy, scripted triggers, sub-units, and made-up ones"
+compares = "every reader of single blocks: modifiers, bonuses, bound texts, scripted keys, conditions, effect fields, terrain, map list, autonomous states, triggers, constants, sub-units"
+
+[[case]]
+kind = "names"
+inputs = "a mounted stack (vanilla, or the 1.19 campaign with its mod), read through the mount of unit C1; 4,000 odd character files"
+compares = """every define under every type; all key names; ideologies, resources, modifiers, tags, aliases; scripted effects and triggers,
+each also looked up alone; buildings; every piece of equipment with its lineage, modules, reworks, validity under four fittings and composed stats;
+modules, upgrades, groups; commanders' traits and levels; sub-unit needs; characters, advisors, templates; every event and option"""

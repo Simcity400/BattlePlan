@@ -1,0 +1,133 @@
+namespace codec.sound
+
+/// A code of a Vorbis file. Each of its words stands for `dimensions` numbers in `rows` if it has them.
+struct Book { codes: Codes, dimensions: u64, has_rows: bool, rows: Vec<f32> }
+
+fn Book.read(mut bits: Bits, data: [u8]) -> Book needs { sys.maths.C } fails { Fault } {
+    if bits.read(data, 24)? != 0x564342 { fail .Broken("vorbis: invalid codebook sync") }
+    let dimensions = bits.read(data, 16)?
+    let entries = bits.read(data, 24)?
+    if dimensions == 0 { fail .Broken("vorbis: codebook dimenion cannot be 0") }
+    if dimensions > 32 { fail .Broken("vorbis: codebook dimension is too large (report this)") }
+    if entries > 128 * 1024 { fail .Broken("vorbis: codebook entries too large (report this)") }
+    let lengths: Vec<u8> = []
+    let values: Vec<u32> = []
+    if !bits.flag(data)? {
+        let sparse = bits.flag(data)?
+        for entry in 0..entries {
+            if sparse && !bits.flag(data)? { continue }
+            lengths.push(bits.read(data, 5)?.to_u8() + 1)
+            values.push(entry)
+        }
+    } else {
+        let entry: u32 = 0
+        let length = bits.read(data, 5)? + 1
+        loop {
+            let count = bits.read(data, width_of(entries - entry))?
+            if entry + count > entries { fail .Broken("vorbis: invalid codebook") }
+            for i in 0..count {
+                lengths.push(length.to_u8())
+                values.push(entry + i)
+            }
+            length += 1
+            entry += count
+            if entry == entries { break }
+        }
+    }
+    // One word of one bit: the other bit means the same.
+    if lengths.len() == 1 && lengths[0] == 1 {
+        lengths.push(1)
+        let only = values[0]
+        values.push(only)
+    }
+    let kind = bits.read(data, 4)?
+    if kind > 2 { fail .Broken("vorbis: invalid codeword lookup type") }
+    let rows: Vec<f32> = []
+    if kind > 0 {
+        let least = unpacked(bits.read(data, 32)?)
+        let step = unpacked(bits.read(data, 32)?)
+        let width = bits.read(data, 4)?.to_u64() + 1
+        let running = bits.flag(data)?
+        let count = if kind == 1 { root(entries, dimensions)? } else { entries * dimensions }
+        let factors: Vec<f32> = []
+        for _ in 0..count { factors.push(bits.read(data, width)?.to_f32()) }
+        rows.reserve((entries * dimensions).to_u64())
+        for entry in 0..entries {
+            let last: f32 = 0.0f32
+            let divisor: u32 = 1
+            for d in 0..dimensions {
+                let at = if kind == 1 { entry / divisor % count } else { entry * dimensions + d }
+                let value = factors[at.to_u64()] * step + least + last
+                if running { last = value }
+                rows.push(value)
+                if kind == 1 { divisor = divisor.wrapping_mul(count) }
+            }
+        }
+    }
+    let words = words_of(lengths)?
+    Book { codes: Codes.of(words, lengths, values)?, dimensions: dimensions.to_u64(), has_rows: kind > 0, rows }
+}
+
+/// A number as Vorbis stores it: a whole number and a power of two.
+priv fn unpacked(x: u32) -> f32 needs { sys.maths.C } {
+    let value = (x & 0x1fffff).to_f32() * sys.maths.C.powi(2.0f32, ((x & 0x7fe00000) >> 21).to_i32() - 788)
+    if x & 0x80000000 == 0 { value } else { -value }
+}
+
+/// The largest whole number whose `dimensions`-th power is not above `entries`. Rust panics when the C runtime's root is
+/// too high.
+priv fn root(entries: u32, dimensions: u32) -> u32 needs { sys.maths.C } fails { Fault } {
+    let value = whole_root(entries, dimensions)
+    if power(value, dimensions) > entries { fail .Panic }
+    value
+}
+fn whole_root(entries: u32, dimensions: u32) -> u32 needs { sys.maths.C } {
+    sys.maths.C.pow(entries.to_f32(), 1.0f32 / dimensions.to_f32()).floor().to_u32()
+}
+/// Wraps, as Rust's `pow` does in the released app.
+fn power(value: u32, exponent: u32) -> u32 {
+    let result: u32 = 1
+    let factor = value
+    let left = exponent
+    while left > 0 {
+        if left & 1 == 1 { result = result.wrapping_mul(factor) }
+        factor = factor.wrapping_mul(factor)
+        left >>= 1
+    }
+    result
+}
+
+/// The words that belong to the lengths. A length is kept in a byte: one above 32 makes Rust panic at once, one that came
+/// round to nothing when all words are there.
+priv fn words_of(lengths: [u8]) -> Vec<u32> fails { Fault } {
+    let words: Vec<u32> = Vec.with_capacity(lengths.len())
+    let next: [u32; 33] = [0; 33]
+    for length in lengths {
+        let size = length.to_u64()
+        if size == 0 { continue }
+        if size > 32 { fail .Panic }
+        let word = next[size]
+        if size < 32 && word >> length.to_u32() > 0 { fail .Broken("vorbis: codebook overspecified") }
+        let i = size
+        while i > 0 {
+            if next[i] & 1 == 1 {
+                if i == 1 { next[1] += 1 } else { next[i] = next[i - 1] << 1 }
+                break
+            }
+            next[i] += 1
+            i -= 1
+        }
+        let branch = next[size]
+        for longer in size + 1..33 {
+            let places = (longer - size).to_u32()
+            if next[longer] != word << places { break }
+            next[longer] = branch << places
+        }
+        words.push(word)
+    }
+    for size in 1..33u64 {
+        if next[size] & (std.u32.MAX >> (32 - size).to_u32()) != 0 { fail .Broken("vorbis: codebook underspecified") }
+    }
+    if words.len() != lengths.len() { fail .Panic }
+    words
+}

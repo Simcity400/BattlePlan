@@ -90,25 +90,39 @@ priv fn is_same(a: Value, b: Value) -> bool {
 
 /// The bytes of a text as `str`. Fails as the Rust app does when they aren't UTF-8.
 pub fn text_of(bytes: [u8]) -> str fails { Error } {
-    std.text.from_utf8_slice(bytes) catch { std.Malformed { at, .. } => {
-        let wrong = sequence_len(bytes, at)
-        let what = if wrong == 0 { "incomplete utf-8 byte sequence from index $at" } else { "invalid utf-8 sequence of $wrong bytes from index $at" }
-        fail Error { why: "error converting Lua string to &str ($what)" }
-    } }
+    std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail Error { why: "error converting Lua string to &str (${first_wrong(bytes)})" } }
 }
 
-/// How many bytes at `at` belong to the sequence that goes wrong, as Rust counts them; 0 if the text ends inside it.
-priv fn sequence_len(bytes: [u8], at: u64) -> u64 {
+@derive(Copy)
+priv enum Sequence { Right(u64), Wrong(u64), Cut }
+
+/// The bytes that belong together at `at`, or how many of them Rust counts as wrong.
+priv fn sequence_at(bytes: [u8], at: u64) -> Sequence {
     let first = bytes[at]
-    let wanted: u64 = if first >= 0xc2 && first <= 0xdf { 2 } else if first >= 0xe0 && first <= 0xef { 3 } else if first >= 0xf0 && first <= 0xf4 { 4 } else { return 1 }
+    if first < 0x80 { return .Right(1) }
+    let wanted: u64 = if first >= 0xc2 && first <= 0xdf { 2 } else if first >= 0xe0 && first <= 0xef { 3 } else if first >= 0xf0 && first <= 0xf4 { 4 } else { return .Wrong(1) }
     for n in 1..wanted {
-        if at + n == bytes.len() { return 0 }
+        if at + n == bytes.len() { return .Cut }
         let byte = bytes[at + n]
+        // The second byte also tells overlong forms, surrogates and numbers past the last character.
         let low: u8 = if n > 1 { 0x80 } else if first == 0xe0 { 0xa0 } else if first == 0xf0 { 0x90 } else { 0x80 }
         let high: u8 = if n > 1 { 0xbf } else if first == 0xed { 0x9f } else if first == 0xf4 { 0x8f } else { 0xbf }
-        if byte < low || byte > high { return n }
+        if byte < low || byte > high { return .Wrong(n) }
     }
-    wanted
+    .Right(wanted)
+}
+
+/// What Rust says about bytes that aren't UTF-8.
+priv fn first_wrong(bytes: [u8]) -> str {
+    let at: u64 = 0
+    while at < bytes.len() {
+        match sequence_at(bytes, at) {
+            .Right(len) => at += len
+            .Wrong(len) => return "invalid utf-8 sequence of $len bytes from index $at"
+            .Cut => return "incomplete utf-8 byte sequence from index $at"
+        }
+    }
+    ""
 }
 
 pub fn Tables.new() -> Tables { Tables { tables: [] } }

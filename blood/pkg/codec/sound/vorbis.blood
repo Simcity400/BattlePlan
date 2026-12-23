@@ -1,0 +1,274 @@
+namespace codec.sound
+
+// The Vorbis decoder of symphonia-codec-vorbis 0.6.1. Every sum is in its order, so the samples have the same bits.
+
+/// How the decoder's refusals begin.
+const VORBIS: str = "vorbis"
+/// "vorbis", behind the number that begins each header packet.
+priv const NAME: [u8; 6] = [0x76, 0x6f, 0x72, 0x62, 0x69, 0x73]
+
+/// A packet from its start on. Header packets end too early like this.
+priv fn header_part(packet: [u8], at: u64, count: u64) -> [u8] from { packet } fails { Fault } {
+    if packet.len() - std.num.min(at, packet.len()) < count { fail .Underrun }
+    packet[at..at + count]
+}
+
+@derive(Copy)
+struct Ident { channels: u32, rate: u32, short_exp: u64, long_exp: u64 }
+
+/// The first packet of a Vorbis stream. `whose` begins the refusals: the file reader and the decoder have their own.
+fn Ident.read(packet: [u8], whose: str) -> Ident fails { Fault } {
+    if header_part(packet, 0, 1)?[0] != 1 { fail .Broken("$whose: invalid packet type for identification header") }
+    if header_part(packet, 1, 6)? != NAME[..] { fail .Broken("$whose: invalid header signature") }
+    if std.bytes.load_u32_le(header_part(packet, 7, 4)?, 0) != 0 { fail .Unsupported("$whose: only vorbis 1 is supported") }
+    let channels = header_part(packet, 11, 1)?[0].to_u32()
+    if channels == 0 { fail .Broken("$whose: number of channels cannot be 0") }
+    if channels > 32 && whose == VORBIS { fail .Unsupported("vorbis: only a maximum of 32 channels are supported") }
+    let rate = std.bytes.load_u32_le(header_part(packet, 12, 4)?, 0)
+    if rate == 0 { fail .Broken("$whose: sample rate cannot be 0") }
+    let sizes = header_part(packet, 16, 13)?[12].to_u64()
+    let short_exp = sizes & 15
+    let long_exp = sizes >> 4
+    if short_exp < 6 || short_exp > 13 { fail .Broken("$whose: blocksize_0 out-of-bounds") }
+    if long_exp < 6 || long_exp > 13 { fail .Broken("$whose: blocksize_1 out-of-bounds") }
+    if short_exp > long_exp { fail .Broken("$whose: blocksize_0 exceeds blocksize_1") }
+    if header_part(packet, 29, 1)?[0] != 1 { fail .Broken("$whose: ident header framing flag unset") }
+    Ident { channels, rate, short_exp, long_exp }
+}
+
+/// Whether a packet has the name of a header behind its first byte.
+fn is_header(packet: [u8]) -> bool { packet.len() >= 7 && packet[1..7] == NAME[..] }
+
+/// The bytes of a setup packet behind its name.
+fn setup_body(packet: [u8], whose: str) -> [u8] from { packet } fails { Fault } {
+    if header_part(packet, 0, 1)?[0] != 5 { fail .Broken("$whose: invalid packet type for setup header") }
+    if header_part(packet, 1, 6)? != NAME[..] { fail .Broken("$whose: invalid setup header signature") }
+    packet[7..]
+}
+
+priv struct Mapping {
+    /// Pairs of channels that are stored as a size and an angle.
+    couples: Vec<(u64, u64)>
+    /// The group of each channel, and the floor and residue of each group.
+    groups: Vec<u64>
+    ways: Vec<(u64, u64)>
+}
+
+@derive(Copy)
+priv struct Mode { long: bool, mapping: u64 }
+
+struct Vorbis {
+    ident: Ident
+    books: Vec<Book>
+    /// Whether a floor is of the second kind, and its place among those of its kind.
+    floors: Vec<(bool, u64)>
+    filters: Vec<Filter>
+    lines: Vec<Lines>
+    residues: Vec<Residue>
+    mappings: Vec<Mapping>
+    modes: Vec<Mode>
+    short: Transform
+    long: Transform
+    short_window: Vec<f32>
+    long_window: Vec<f32>
+    /// Whether the last block was a long one.
+    before: Option<bool>
+    /// Half a long block for each channel: the spectrum in the making, its residue, and the end of the last block.
+    stride: u64
+    curves: Vec<f32>
+    details: Vec<f32>
+    overlap: Vec<f32>
+    silent: Vec<bool>
+    wave: Vec<f32>
+}
+
+/// `headers` holds the first packet and, right behind it, the setup.
+fn Vorbis.open(headers: [u8]) -> Vorbis needs { sys.maths.C, sys.maths.C64 } fails { Fault } {
+    let ident = Ident.read(headers, VORBIS)?
+    let data = setup_body(headers[30..], VORBIS)?
+    let bits = Bits.new()
+    let books: Vec<Book> = []
+    for _ in 0..bits.read(data, 8)? + 1 { books.push(Book.read(mut bits, data)?) }
+    // Rust keeps the number of books in a byte, which 256 of them bring back to nothing.
+    let book_count = books.len() & 255
+    for _ in 0..bits.read(data, 6)? + 1 {
+        if bits.read(data, 16)? != 0 { fail .Broken("vorbis: invalid time domain tranform") }
+    }
+    let floors: Vec<(bool, u64)> = []
+    let filters: Vec<Filter> = []
+    let lines: Vec<Lines> = []
+    for _ in 0..bits.read(data, 6)? + 1 {
+        match bits.read(data, 16)? {
+            0 => {
+                floors.push((false, filters.len()))
+                filters.push(Filter.read(mut bits, data, ident.short_exp, ident.long_exp, book_count)?)
+            }
+            1 => {
+                floors.push((true, lines.len()))
+                lines.push(Lines.read(mut bits, data, book_count)?)
+            }
+            _ => fail .Broken("vorbis: invalid floor type")
+        }
+    }
+    let residues: Vec<Residue> = []
+    for _ in 0..bits.read(data, 6)? + 1 { residues.push(Residue.read(mut bits, data, book_count)?) }
+    let mappings: Vec<Mapping> = []
+    for _ in 0..bits.read(data, 6)? + 1 { mappings.push(mapping_of(mut bits, data, ident.channels, floors.len(), residues.len())?) }
+    let modes: Vec<Mode> = []
+    for _ in 0..bits.read(data, 6)? + 1 {
+        let long = bits.flag(data)?
+        let window_kind = bits.read(data, 16)?
+        let transform_kind = bits.read(data, 16)?
+        let mapping = bits.read(data, 8)?.to_u64()
+        if window_kind != 0 { fail .Broken("vorbis: invalid window type for mode") }
+        if transform_kind != 0 { fail .Broken("vorbis: invalid transform type for mode") }
+        if mapping >= mappings.len() { fail .Broken("vorbis: invalid mode mapping") }
+        modes.push(Mode { long, mapping })
+    }
+    if !bits.flag(data)? { fail .Broken("vorbis: setup header framing flag unset") }
+    if ident.channels > 8 { fail .Unsupported("vorbis: unknown channel map (fix me)") }
+    let short_size = 1u64 << ident.short_exp
+    let long_size = 1u64 << ident.long_exp
+    let stride = long_size / 2
+    let room = stride * ident.channels.to_u64()
+    Vorbis {
+        ident, books, floors, filters, lines, residues, mappings, modes
+        short: Transform.new(short_size / 2), long: Transform.new(stride), short_window: window(short_size), long_window: window(long_size)
+        before: .None, stride, curves: Vec.filled(room, 0.0f32), details: Vec.filled(room, 0.0f32), overlap: Vec.filled(room, 0.0f32)
+        silent: Vec.filled(ident.channels.to_u64(), false), wave: Vec.filled(long_size, 0.0f32)
+    }
+}
+
+priv fn mapping_of(mut bits: Bits, data: [u8], channels: u32, floor_count: u64, residue_count: u64) -> Mapping fails { Fault } {
+    if bits.read(data, 16)? != 0 { fail .Broken("vorbis: invalid mapping type") }
+    let count = if bits.flag(data)? { bits.read(data, 4)?.to_u64() + 1 } else { 1 }
+    let couples: Vec<(u64, u64)> = []
+    if bits.flag(data)? {
+        let steps = bits.read(data, 8)? + 1
+        let width = width_of(channels - 1)
+        for _ in 0..steps {
+            let size = bits.read(data, width)?
+            let angle = bits.read(data, width)?
+            if size == angle || size >= channels || angle >= channels { fail .Broken("vorbis: invalid channel coupling") }
+            couples.push((size.to_u64(), angle.to_u64()))
+        }
+    }
+    if bits.read(data, 2)? != 0 { fail .Broken("vorbis: reserved mapping bits non-zero") }
+    let groups: Vec<u64> = []
+    for _ in 0..channels {
+        let group = if count > 1 { bits.read(data, 4)?.to_u64() } else { 0 }
+        if group >= count { fail .Broken("vorbis: invalid channel multiplex") }
+        groups.push(group)
+    }
+    let ways: Vec<(u64, u64)> = []
+    for _ in 0..count {
+        bits.read(data, 8)?
+        let floor = bits.read(data, 8)?.to_u64()
+        if floor >= floor_count { fail .Broken("vorbis: invalid floor for mapping") }
+        let residue = bits.read(data, 8)?.to_u64()
+        if residue >= residue_count { fail .Broken("vorbis: invalid residue for mapping") }
+        ways.push((floor, residue))
+    }
+    Mapping { couples, groups, ways }
+}
+
+/// Decodes a packet. Its samples, of which the channels take turns, go behind `samples`, without `skipped` at their start
+/// and `padding` at their end. The first packet has none: it only begins an overlap.
+fn Vorbis.decode(mut v: Vorbis, data: [u8], skipped: u64, padding: u64, mut samples: Vec<f32>) needs { sys.maths.C } fails { Fault } {
+    let long = v.spectrum(data)?
+    // The app refuses the file after this packet.
+    if v.ident.channels > 2 { return }
+    let half = if long { v.stride } else { v.short.size }
+    let channels = v.ident.channels.to_u64()
+    let before = v.before ?? long
+    let earlier = if before { v.stride } else { v.short.size }
+    let count = (earlier + half) / 2
+    let first = if v.before.is_none() { count } else { std.num.min(skipped, count) }
+    let end = if v.before.is_none() { count } else { std.num.max(count - std.num.min(padding, count), first) }
+    let at = samples.len()
+    let length = end - first
+    samples.append_copy(Vec.filled(length * channels, 0.0f32))
+    for c in 0..channels {
+        let spectrum = v.curves[c * v.stride..c * v.stride + half]
+        if long { v.long.inverse(spectrum, mut v.wave.slice_mut(0, 2 * half)) } else { v.short.inverse(spectrum, mut v.wave.slice_mut(0, 2 * half)) }
+        let last = c * v.stride
+        // The two blocks fade into each other over half the shorter one; what a long one has beside that is whole.
+        let fade = std.num.min(half, earlier)
+        let whole = (std.num.max(half, earlier) - fade) / 2
+        let slope = if long && before { v.long_window.view_of() } else { v.short_window.view_of() }
+        let lead = if earlier > half { whole } else { 0 }
+        let shift = if half > earlier { whole } else { 0 }
+        let to = at + c
+        for i in first..std.num.min(end, lead) { samples[to + (i - first) * channels] = v.overlap[last + i] }
+        for i in std.num.max(first, lead)..std.num.min(end, lead + fade) {
+            let k = i - lead
+            samples[to + (i - first) * channels] = v.overlap[last + i] * slope[fade - 1 - k] + v.wave[shift + k] * slope[k]
+        }
+        for i in std.num.max(first, lead + fade)..end { samples[to + (i - first) * channels] = v.wave[shift + i] }
+        sys.bytes.copy_items(mut v.overlap.slice_mut(last, last + half), v.wave[half..2 * half])
+    }
+    v.before = .Some(long)
+}
+
+/// Reads a packet's spectrum into `curves`. True for a long block.
+priv fn Vorbis.spectrum(mut v: Vorbis, data: [u8]) -> bool needs { sys.maths.C } fails { Fault } {
+    let bits = Bits.new()
+    if bits.flag(data)? { fail .Broken("vorbis: not an audio packet") }
+    let number = bits.read(data, width_of(v.modes.len().to_u32() - 1))?.to_u64()
+    if number >= v.modes.len() { fail .Broken("vorbis: invalid packet mode number") }
+    let mode = v.modes[number]
+    if mode.long { bits.read(data, 2)? }
+    let half = if mode.long { v.stride } else { v.short.size }
+    let channels = v.silent.len()
+    let long_map = v.ident.long_exp != v.ident.short_exp && mode.long
+    for c in 0..channels {
+        let (lined, floor) = v.floors[v.mappings[mode.mapping].ways[v.mappings[mode.mapping].groups[c]].0]
+        // A packet may end within a floor: the channel is silent then.
+        let there = try {
+            if lined { v.lines[floor].load(mut bits, data, v.books)? } else { v.filters[floor].load(mut bits, data, v.books)? }
+        } catch {
+            Fault.Bits(_) => false
+            fault => fail fault
+        }
+        v.silent[c] = !there
+        let from = c * v.stride
+        if !there {
+            std.slice.fill(mut v.curves.slice_mut(from, from + half), 0.0f32)
+        } else if lined {
+            v.lines[floor].draw(mut v.curves.slice_mut(from, from + half))?
+        } else {
+            v.filters[floor].draw(long_map, mut v.curves.slice_mut(from, from + half))?
+        }
+    }
+    for couple in v.mappings[mode.mapping].couples {
+        if v.silent[couple.0] != v.silent[couple.1] {
+            v.silent[couple.0] = false
+            v.silent[couple.1] = false
+        }
+    }
+    for group in 0..v.mappings[mode.mapping].ways.len() {
+        let members = [c for c in 0..channels if v.mappings[mode.mapping].groups[c] == group]
+        let residue = v.mappings[mode.mapping].ways[group].1
+        v.residues[residue].load(mut bits, data, v.books, members, v.silent, half, mut v.details, v.stride)?
+    }
+    for couple in v.mappings[mode.mapping].couples {
+        let at = couple.0 * v.stride
+        let angle_at = couple.1 * v.stride
+        for i in 0..half {
+            let m = v.details[at + i]
+            let a = v.details[angle_at + i]
+            if m > 0.0f32 {
+                v.details[at + i] = if a > 0.0f32 { m } else { m + a }
+                v.details[angle_at + i] = if a > 0.0f32 { m - a } else { m }
+            } else {
+                v.details[at + i] = if a > 0.0f32 { m } else { m - a }
+                v.details[angle_at + i] = if a > 0.0f32 { m + a } else { m }
+            }
+        }
+    }
+    for c in 0..channels {
+        if v.silent[c] { continue }
+        for i in c * v.stride..c * v.stride + half { v.curves[i] *= v.details[i] }
+    }
+    mode.long
+}

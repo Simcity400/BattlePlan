@@ -1,0 +1,212 @@
+namespace codec.sound
+
+// symphonia's inverse cosine transform and the Fourier transform under it, with the same sums in the same order.
+
+@derive(Copy)
+struct Complex { re: f32, im: f32 }
+
+@inline(always)
+priv fn times(a: Complex, b: Complex) -> Complex { Complex { re: a.re * b.re - a.im * b.im, im: a.re * b.im + a.im * b.re } }
+
+/// Adds the turned half `q` to its partner and takes it away again.
+@inline(always)
+priv fn fold(mut x: [Complex], at: u64, half: u64, q: Complex) {
+    let p = x[at]
+    x[at] = Complex { re: p.re + q.re, im: p.im + q.im }
+    x[at + half] = Complex { re: p.re - q.re, im: p.im - q.im }
+}
+
+priv const C1: f32 = std.f32.from_bits(0x3f7b14be)
+priv const S1: f32 = std.f32.from_bits(0x3e47c5c2)
+priv const C2: f32 = std.f32.from_bits(0x3f6c835e)
+priv const S2: f32 = std.f32.from_bits(0x3ec3ef15)
+priv const C3: f32 = std.f32.from_bits(0x3f54db31)
+priv const S3: f32 = std.f32.from_bits(0x3f0e39da)
+/// Half the root of two.
+priv const D: f32 = std.f32.from_bits(0x3f3504f3)
+
+/// A quarter turn, an eighth and three eighths, each as symphonia writes it.
+@inline(always)
+priv fn quarter(q: Complex) -> Complex { Complex { re: q.im, im: -q.re } }
+@inline(always)
+priv fn eighth(q: Complex) -> Complex {
+    let a = D * q.re
+    let b = D * q.im
+    Complex { re: a + b, im: b - a }
+}
+@inline(always)
+priv fn three_eighths(q: Complex) -> Complex {
+    let a = -D * q.re
+    let b = -D * q.im
+    Complex { re: a - b, im: a + b }
+}
+
+@inline
+priv fn fourier_4(mut x: [Complex], at: u64) {
+    let a = x[at]
+    let b = x[at + 1]
+    let c = x[at + 2]
+    let d = x[at + 3]
+    let p = Complex { re: a.re + b.re, im: a.im + b.im }
+    let q = Complex { re: a.re - b.re, im: a.im - b.im }
+    let r = Complex { re: c.re + d.re, im: c.im + d.im }
+    let s = quarter(Complex { re: c.re - d.re, im: c.im - d.im })
+    x[at] = Complex { re: p.re + r.re, im: p.im + r.im }
+    x[at + 1] = Complex { re: q.re + s.re, im: q.im + s.im }
+    x[at + 2] = Complex { re: p.re - r.re, im: p.im - r.im }
+    x[at + 3] = Complex { re: q.re - s.re, im: q.im - s.im }
+}
+
+@inline
+priv fn fourier_8(mut x: [Complex], at: u64) {
+    fourier_4(mut x, at)
+    fourier_4(mut x, at + 4)
+    let a = x[at + 4]
+    let b = eighth(x[at + 5])
+    let c = quarter(x[at + 6])
+    let d = three_eighths(x[at + 7])
+    fold(mut x, at, 4, a)
+    fold(mut x, at + 1, 4, b)
+    fold(mut x, at + 2, 4, c)
+    fold(mut x, at + 3, 4, d)
+}
+
+priv fn fourier_16(mut x: [Complex], at: u64) {
+    fourier_8(mut x, at)
+    fourier_8(mut x, at + 8)
+    let q0 = x[at + 8]
+    let q1 = times(Complex { re: C2, im: -S2 }, x[at + 9])
+    let q2 = eighth(x[at + 10])
+    let q3 = times(Complex { re: S2, im: -C2 }, x[at + 11])
+    let q4 = quarter(x[at + 12])
+    let q5 = times(Complex { re: -S2, im: -C2 }, x[at + 13])
+    let q6 = three_eighths(x[at + 14])
+    let q7 = times(Complex { re: -C2, im: -S2 }, x[at + 15])
+    fold(mut x, at, 8, q0)
+    fold(mut x, at + 1, 8, q1)
+    fold(mut x, at + 2, 8, q2)
+    fold(mut x, at + 3, 8, q3)
+    fold(mut x, at + 4, 8, q4)
+    fold(mut x, at + 5, 8, q5)
+    fold(mut x, at + 6, 8, q6)
+    fold(mut x, at + 7, 8, q7)
+}
+
+priv const TURNS_32: [Complex; 16] = [
+    Complex { re: 1.0f32, im: 0.0f32 }, Complex { re: C1, im: -S1 }, Complex { re: C2, im: -S2 }, Complex { re: C3, im: -S3 }
+    Complex { re: D, im: -D }, Complex { re: S3, im: -C3 }, Complex { re: S2, im: -C2 }, Complex { re: S1, im: -C1 }
+    Complex { re: 0.0f32, im: -1.0f32 }, Complex { re: -S1, im: -C1 }, Complex { re: -S2, im: -C2 }, Complex { re: -S3, im: -C3 }
+    Complex { re: -D, im: -D }, Complex { re: -C3, im: -S3 }, Complex { re: -C2, im: -S2 }, Complex { re: -C1, im: -S1 }
+]
+
+priv fn fourier_32(mut x: [Complex], at: u64) {
+    fourier_16(mut x, at)
+    fourier_16(mut x, at + 16)
+    for k in 0..16u64 {
+        let q = x[at + 16 + k]
+        let turned = if k & 3 != 0 { times(TURNS_32[k], q) } else if k == 0 { q } else if k == 4 { eighth(q) } else if k == 8 { quarter(q) } else { three_eighths(q) }
+        fold(mut x, at + k, 16, turned)
+    }
+}
+
+/// The transform of blocks of one size.
+struct Transform {
+    /// Numbers that come in, half as many as go out.
+    size: u64
+    /// Where each number of the Fourier transform comes from.
+    order: Vec<u64>
+    twiddles: Vec<Complex>
+    /// The factors for 64 numbers, for 128 and so on, one after the other.
+    turns: Vec<Complex>
+    scratch: Vec<Complex>
+}
+
+/// `size` is a power of two from 32 on.
+fn Transform.new(size: u64) -> Transform needs { sys.maths.C64 } {
+    let points = size / 2
+    let twiddles: Vec<Complex> = Vec.with_capacity(points)
+    let pi_n = std.f64.PI / size.to_f64()
+    for k in 0..points {
+        let theta = pi_n * (1.0 / 8.0 + k.to_f64())
+        twiddles.push(Complex { re: sys.maths.C64.cos(theta).to_f32(), im: sys.maths.C64.sin(theta).to_f32() })
+    }
+    let turns: Vec<Complex> = []
+    let half: u64 = 32
+    while half < points {
+        let theta = std.f64.PI / half.to_f64()
+        for k in 0..half {
+            let angle = theta * k.to_f64()
+            turns.push(Complex { re: sys.maths.C64.cos(angle).to_f32(), im: (-sys.maths.C64.sin(angle)).to_f32() })
+        }
+        half *= 2
+    }
+    let shift = points.leading_zeros() + 1
+    let order = [i.reverse_bits() >> shift for i in 0..points]
+    Transform { size, order, twiddles, turns, scratch: Vec.filled(points, Complex { re: 0.0f32, im: 0.0f32 }) }
+}
+
+/// Turns the `size` numbers of `spectrum` into twice as many of `wave`.
+fn Transform.inverse(mut t: Transform, spectrum: [f32], mut wave: [f32]) {
+    let n = t.size
+    let points = n / 2
+    assert spectrum.len() == n && wave.len() == 2 * n
+    for i in 0..points {
+        let even = spectrum[i * 2]
+        let odd = -spectrum[n - 1 - i * 2]
+        let w = t.twiddles[i]
+        t.scratch[t.order[i]] = Complex { re: odd * w.im - even * w.re, im: odd * w.re + even * w.im }
+    }
+    fourier(mut t.scratch.view_of_mut(), t.turns)
+    let half = n / 2
+    for i in 0..half / 2 {
+        let x = t.scratch[i]
+        let value = times(t.twiddles[i], Complex { re: x.re, im: -x.im })
+        let front = 2 * i
+        let back = half - 1 - 2 * i
+        wave[back] = -value.im
+        wave[half + front] = value.im
+        wave[2 * half + back] = value.re
+        wave[3 * half + front] = value.re
+    }
+    for i in 0..half / 2 {
+        let x = t.scratch[half / 2 + i]
+        let value = times(t.twiddles[half / 2 + i], Complex { re: x.re, im: -x.im })
+        let front = 2 * i
+        let back = half - 1 - 2 * i
+        wave[front] = -value.re
+        wave[half + back] = value.re
+        wave[2 * half + front] = value.im
+        wave[3 * half + back] = value.im
+    }
+}
+
+priv fn fourier(mut x: [Complex], turns: [Complex]) {
+    let n = x.len()
+    if n == 16 { return fourier_16(mut x, 0) }
+    let at: u64 = 0
+    while at < n {
+        fourier_32(mut x, at)
+        at += 32
+    }
+    let half: u64 = 32
+    while half < n {
+        let from: u64 = 0
+        while from < n {
+            for k in 0..half { fold(mut x, from + k, half, times(x[from + half + k], turns[half - 32 + k])) }
+            from += 2 * half
+        }
+        half *= 2
+    }
+}
+
+/// How a block fades in. It fades out the other way round.
+fn window(block: u64) -> Vec<f32> needs { sys.maths.C64 } {
+    let length = block / 2
+    let slope: Vec<f32> = Vec.with_capacity(length)
+    let quarter = std.f64.PI / 2.0
+    for i in 0..length {
+        let sine = sys.maths.C64.sin(quarter * ((i.to_f64() + 0.5) / length.to_f64()))
+        slope.push(sys.maths.C64.sin(quarter * (sine * sine)).to_f32())
+    }
+    slope
+}

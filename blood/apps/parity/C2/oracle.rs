@@ -18,6 +18,8 @@ use engine_executable::executable_tables::{self, Tables, TriggerReader};
 use sha2::{Digest as _, Sha256};
 use std::{collections::BTreeSet, fmt::Write as _, fs, path::{Path, PathBuf}};
 
+mod names;
+
 struct Random(u64);
 impl Random {
     fn next(&mut self) -> u64 {
@@ -83,7 +85,7 @@ fn write_tables(tables: Tables, out: &Path) {
     fs::write(out, text).unwrap();
 }
 
-fn write_names(names: &KeyNames, out: &Path) {
+fn names_text(names: &KeyNames) -> String {
     let mut text = String::new();
     let mut set = |kind: &str, names: &BTreeSet<Vec<u8>>| for name in names { writeln!(text, "{kind} {}", hex(name)).unwrap(); };
     set("scripted", &names.scripted);
@@ -107,7 +109,7 @@ fn write_names(names: &KeyNames, out: &Path) {
         if let Some(gap) = gap { writeln!(text, "gap {kind} {}", one_line(gap)).unwrap(); }
     }
     if let Some(columns) = &names.template_columns { writeln!(text, "columns {}", said(columns.clone(), |c| format!("{} {} {}", c[0], c[1], c[2]))).unwrap(); }
-    fs::write(out, text).unwrap();
+    text
 }
 
 fn stack(work: &Path, game: &str, name: &str) -> ResolvedLayers {
@@ -172,7 +174,7 @@ fn inputs(work: &Path, game: &str, others: &[String]) {
         for name in STACKS {
             let mounted = stack(work, game, name);
             let products = KeyNameProducts::read(&mounted, |layers| content_reader_defines::defines::read(layers)).unwrap();
-            write_names(&products.names, &work.join(format!("names-{name}.txt")));
+            fs::write(work.join(format!("names-{name}.txt")), names_text(&products.names)).unwrap();
             let mut text = String::new();
             for path in content_reader_key_names::unit_leader::sub_unit_files(&mounted).unwrap() {
                 let bytes = path.read(&mounted).unwrap();
@@ -486,6 +488,7 @@ fn main() {
     let mut out = String::new();
     std::thread::Builder::new().stack_size(1 << 30).spawn_scoped_or_run(|| scope_tables(Some(tables), || {
         let name = args.get(4).map_or("vanilla", String::as_str);
+        if args[0] == "names" { return names::told(&mut out, work, game, name); }
         let names = named(work, game, name);
         match args[0].as_str() {
             "files" => files(&mut out, work, &names),

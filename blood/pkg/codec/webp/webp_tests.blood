@@ -1,0 +1,31 @@
+namespace codec.webp
+
+test "a small film is the app's" {
+    provide { std.sys.Host, Library } {
+        let film = film()?
+        assert film[..4] == b"RIFF" && film[8..12] == b"WEBP"
+        for case in codec.small("webp")? {
+            if !case.answer.starts_with("refused") { continue }
+            let refused = try {
+                Writer.new(16, 8, -1.0f32, .None)?.close()
+                false
+            } catch { codec.Refused { why } => case.refused(why) }
+            assert refused
+        }
+    }
+}
+
+/// Two frames of the same colours.
+priv fn film() -> Vec<u8> needs { Library } fails { codec.Refused } {
+    let pixels = [(i * 7).to_u8() for i in 0..16 * 8 * 4u64]
+    let writer = Writer.new(16, 8, 75.0f32, .None)?
+    let added = try {
+        writer.add(pixels, 0)?
+        writer.add(pixels, 40)?
+    }
+    if added is .Err(refused) {
+        writer.close()
+        fail refused
+    }
+    writer.finish(80)?
+}

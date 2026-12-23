@@ -1,8 +1,8 @@
 /// What a layer holds: its files by name, size and digest.
 namespace content.layers
 
-/// A file of a layer. `covered` says that it belongs to the recording's content identity.
-priv struct Member { path: Vec<u8>, covered: bool, size: u64, digest: [u8; 32], record: u64 }
+/// A file of a layer. `beaten` is one that the recording holds under another spelling as well, which counts. `covered` says that it belongs to the recording's content identity.
+priv struct Member { path: Vec<u8>, covered: bool, size: u64, digest: [u8; 32], record: u64, fact: Option<u32>, beaten: bool = false }
 
 /// The files of a layer, sorted by path, and where each stands, by its path in small letters.
 priv struct Inventory { members: Vec<Member>, at: Map<Vec<u8>, u64>, archive: Option<Contents>, covers: u64 }
@@ -25,8 +25,9 @@ priv fn same_name(name: str, wanted: str, folder: str) -> bool fails { content.F
     false
 }
 
-/// Every file below a folder. Links are refused in a layer of the game or of a mod.
-priv fn walk(folder: str, below: [u8], mut out: Vec<Found>) needs { std.sys.Fs } fails { content.Failure } {
+/// Every file below a folder. Links are refused, except in a layer that is only shown (`links`), where the
+/// game's own way counts: it lists a link to a file and does not follow one to a folder.
+priv fn walk(folder: str, below: [u8], links: bool, mut out: Vec<Found>) needs { std.sys.Fs } fails { content.Failure } {
     let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { kind, .. } => fail system(kind) }
     for entry in entries {
         let path = joined(folder, entry.name)
@@ -35,8 +36,12 @@ priv fn walk(folder: str, below: [u8], mut out: Vec<Found>) needs { std.sys.Fs }
         for byte in std.bytes.of_str(entry.name) { name.push(byte) }
         match entry.kind {
             .File => out.push(Found { path, below: normalize_path(name)? })
-            .Dir => walk(path, name, mut out)?
-            .Symlink => fail content.Failure.invalid("content layer contains a symbolic link: $path")
+            .Dir => walk(path, name, links, mut out)?
+            .Symlink => {
+                if !links { fail content.Failure.invalid("content layer contains a symbolic link: $path") }
+                if is_folder(path) { fail content.Failure.invalid("symbolic link $path names a folder, whose files the game lists only from a folder below it") }
+                out.push(Found { path, below: normalize_path(name)? })
+            }
             _ => ()
         }
     }
@@ -73,17 +78,17 @@ priv fn matching(folder: str, wanted: str, kind: std.sys.FileKind) -> Vec<str> n
     found
 }
 
-priv fn take_inventory(source: LayerSource) -> Inventory needs { content.Reading } fails { content.Failure } {
+priv fn take_inventory(source: LayerSource, shown: bool) -> Inventory needs { content.Reading } fails { content.Failure } {
     let members: Vec<Member> = []
     let archive: Option<Contents> = .None
     match source {
         .Folder(root) => {
             let found: Vec<Found> = []
-            for wanted in WALKED { for name in matching(root, wanted, .Dir)? { walk(joined(root, name), name, mut found)? } }
+            for wanted in WALKED { for name in matching(root, wanted, .Dir)? { walk(joined(root, name), name, shown, mut found)? } }
             let sizes = std.tasks.par_map(found) { file => try size_of(file.path) }
             for at in 0..found.len() {
                 match sizes[at] {
-                    .Ok(size) => members.push(Member { path: found[at].below.clone(), covered: covered(found[at].below), size, digest: [0u8; 32], record: 0 })
+                    .Ok(size) => members.push(Member { path: found[at].below.clone(), covered: covered(found[at].below), size, digest: [0u8; 32], record: 0, fact: .None })
                     .Err(failure) => fail failure.clone()
                 }
             }
@@ -96,8 +101,8 @@ priv fn take_inventory(source: LayerSource) -> Inventory needs { content.Reading
             for index in 0..contents.records.len() {
                 let record: view Record = contents.records[index]
                 if record.directory { continue }
-                if record.symlink { fail content.Failure.invalid("archive contains a symbolic link: ${display(record.name)}") }
-                members.push(Member { path: record.name.clone(), covered: covered(record.name), size: record.size, digest: [0u8; 32], record: index })
+                if record.symlink && !shown { fail content.Failure.invalid("archive contains a symbolic link: ${display(record.name)}") }
+                members.push(Member { path: record.name.clone(), covered: covered(record.name), size: record.size, digest: [0u8; 32], record: index, fact: .None })
             }
             archive = .Some(contents)
         }
@@ -108,9 +113,8 @@ priv fn take_inventory(source: LayerSource) -> Inventory needs { content.Reading
     for index in 0..members.len() {
         if !members[index].covered { continue }
         let lower = content.parser.lower(members[index].path)
-        if at.contains(lower) { fail content.Failure.invalid("layer contains case-ambiguous path: ${display(members[index].path)}") }
-        at.insert(lower, index)
         covers += 1
+        if !at.contains(lower) { at.insert(lower, index) } else if !shown { fail content.Failure.invalid("layer contains case-ambiguous path: ${display(members[index].path)}") }
     }
     for index in 0..members.len() {
         let lower = content.parser.lower(members[index].path)

@@ -1,6 +1,17 @@
 /// Finds the layers of a recording or of an installation and holds them.
 namespace content.layers
 
+/// Whose word counts for the facts of a layer. Artwork always comes from the installation.
+@derive(Copy, Eq)
+pub enum Facts {
+    /// The installation is all there is: a file that changed since it was hashed is refused.
+    Own
+    /// The recording carries the files.
+    Carried
+    /// The recording carries only hashes; the installed files are compared with them.
+    Installed
+}
+
 /// One layer: the game, a DLC or a mod.
 pub struct Layer {
     pub role: LayerRole
@@ -17,17 +28,28 @@ pub struct Layer {
     pub unproven: Option<str>
     /// Why nothing of the layer may be read, for one that is recorded and could not be found or read.
     pub withheld: Option<str>
+    pub dlc_name: Option<str>
+    /// Where what the game knows of this layer comes from.
+    pub facts: Facts
+    /// Its place in the pack.
+    priv pack_at: Option<u64>
     priv inventory: Inventory
     /// The digest of the descriptor that counts: for a mod only what it says to the game, not where it lies.
     priv descriptor_digest: Option<[u8; 32]>
 }
 priv fn new_layer(role: LayerRole, move id: str, move source: LayerSource) -> Layer {
-    Layer { role, id, source, descriptor: .None, replace_paths: [], display_name: .None, art_unmounted: .None, visual_mod_name: .None, unproven: .None, withheld: .None, inventory: empty_inventory(), descriptor_digest: .None }
+    Layer { role, id, source, descriptor: .None, replace_paths: [], display_name: .None, art_unmounted: .None, visual_mod_name: .None, unproven: .None, withheld: .None, dlc_name: .None, facts: .Own, pack_at: .None, inventory: empty_inventory(), descriptor_digest: .None }
 }
 /// How the layer is called when a person reads it.
 pub fn Layer.name(layer: Layer) -> str { layer.display_name.clone() ?? (layer.visual_mod_name.clone() ?? layer.id.clone()) }
 /// Its folder or archive.
 pub fn Layer.path(layer: Layer) -> str { match layer.source { .Folder(path) => path.clone(), .Archive(path) => path.clone() } }
+/// The files that belong to the recording's identity, sorted by path.
+pub fn Layer.covered_files(layer: Layer) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for member in layer.inventory.members { if member.covered { out.push(member.path.clone()) } }
+    out
+}
 pub fn Layer.is_overlay(layer: Layer) -> bool { layer.visual_mod_name is .Some(_) }
 
 /// Which layers a stack has, by their place in `Mount.layers`, from the bottom.
@@ -54,9 +76,14 @@ pub linear struct Mount {
     /// What the installation has otherwise than the recording, and other lines for a person.
     pub changed: Vec<ChangedLayer>
     pub lines: Vec<str>
+    /// The files that the recording carries: one pack or none.
+    pub packs: Vec<Pack>
+    /// The installed game itself was not compared with the recording's.
+    pub base_uncompared: bool
 }
 pub fn Mount.close(move mount: Mount) -> Notes {
-    let Mount { notes, .. } = move mount
+    let Mount { notes, packs, .. } = move mount
+    packs.drain_with { move pack => pack.close() }
     notes.close()
 }
 

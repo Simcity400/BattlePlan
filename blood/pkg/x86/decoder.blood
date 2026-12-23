@@ -298,7 +298,7 @@ priv fn read_memory(mut s: Source, mut i: Instruction, mut f: Fields, unit: u8) 
     i.displacement = if f.is_address32 { distance & 0xffffffff } else { distance }
 }
 
-priv fn numbered(bank: Register, number: u64) -> Register { REGISTERS[bank.index() + number] }
+priv fn numbered(bank: Register, number: u64) -> Register { Register.of(bank.index() + number) }
 
 /// The register of a kind that three bits and their extension name, or `.None` if there is none.
 priv fn named(bank: Register, low: u64, extension: u64, rex: u64) -> Register {
