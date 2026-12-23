@@ -1,4 +1,7 @@
 /// Lua 5.1 for the game's define files: runs scripts within limits and hands their values over as plain data.
+///
+/// `python tools/blood.py libs` lays Lua's own source, 5.1.5 as Cargo.lock pins it for the Rust app, into native/lua
+/// (libs/lua.toml). native/script.c includes it as one file and is the only way into it.
 Package {
     name: "lua"
     caps: []

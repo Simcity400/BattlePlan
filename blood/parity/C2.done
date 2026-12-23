@@ -1,0 +1,46 @@
+commit     c42eba5b1d (merged with blood/C1 of 05:40 and the joined branch in it; since then only this file)
+reference  008bba4279 (the libraries of the checkout blood-reference); game build 1.20.2.1, the modded stack has one mod of its own
+compiler   Blood 0.0.19, the pin of blood/toolchain/pin.toml; the patched compiler of 03:41 accepts pkg/content and the
+           comparison, but nothing built by it was run
+reader     nobody yet: a second agent has to read the code (plan 4.2, 4)
+
+python apps/parity/C2/compare.py --rust BUILD --work WORK --game GAME --mod MOD --blood build/parity_c2.exe     (BLOOD_CPU=generic, --dev)
+    names: 0 of 99032 lines differ
+    names:campaign: 0 of 99030 lines differ
+    rest: 0 of 54848 lines differ
+    registry: 0 of 1215 lines differ
+    words: 0 of 237258 lines differ
+    files: 0 of 28543 lines differ
+    made: 0 of 421606 lines differ
+    content: 0 of 66373 lines differ
+    words:campaign: 0 of 237258 lines differ
+    files:campaign: 0 of 28543 lines differ
+    content:campaign: 0 of 66373 lines differ
+What the Rust side answers was looked at in names and rest: names holds 7,361 events, 11,115 option names, 4,528 defines under nine types,
+456 pieces of equipment, 312 modules, 74 upgrades, 392 traits, 4,224 advisors, 956 scripted triggers, 1,570 scripted effects, 4,000 odd
+character files. No kind is empty and none is refused as a whole.
+
+wrong values, one put into each folder's code, all in one program; lines of `names` (vanilla) that showed it
+    script    the ledger "army" 0x4 -> 0x5                 1,478  (advisor, held, role)
+    names     the least cost of equipment 10,000 -> 10,001    20  (equipment, sources, raw, composed)
+    defines   the last file of defines is not run             21  (define)
+    events    an event that does not say so is hidden      6,909  (event)
+
+memory: registry, words, made and files on a part of their inputs, and names on a small copy of the game (4,784 lines), with
+BLOOD_RT_SCRUB=1 and with BLOOD_RT_GUARD=1: 0 differ. names on the whole game with BLOOD_RT_SCRUB=1: 0 differ of 61,736. With
+BLOOD_RT_GUARD=1 the whole game was not done after 50 minutes on a full computer; until then no fault, and it was stopped.
+unit tests: the old crates have none. lint: no warning; advice only (names the Rust code has too, shadowed parameters).
+catch_unwind: none in the five old crates.
+
+public functions that no case calls by itself, reached through others: the parts of native.Reader, the grammar's helpers, file_tags,
+category_list, read_entries, read_resources and the like. Reached by nothing:
+    equipment_facts.unproven_unit_definitions where it refuses (a layer that the game did not prove, with files of units), and what
+    DesignerNeeds.read and sub_unit_needs say then: the Rust side offers no way to mark a layer
+    native.Token.is_end, Modifiers.tooltip_table (one line each)
+
+not ported: content-witness. It notes every read of content for the map export; ReadLog in content.layers gives the same reads, and the
+map units make their fingerprint from it. Saved products (disk_cache, retained_product) have no counterpart: every open reads anew.
+
+a fault of the Rust app that both sides show: LazyScriptedTriggers.lookup gives an empty body, which is always true, for 130 of vanilla's
+956 scripted triggers (crates/content-reader-key-names/src/scripted_triggers.rs:354; read() gives the right body).
+speed: not timed. Linux: not run.

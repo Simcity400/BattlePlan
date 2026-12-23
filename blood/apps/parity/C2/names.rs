@@ -280,14 +280,14 @@ fn odd_people(out: &mut String, work: &Path, names: &KeyNames) {
     }
 }
 
-fn commanders(out: &mut String, mounted: &ResolvedLayers, database: &Database, names: &KeyNames) {
+fn terrains(mounted: &ResolvedLayers) -> terrain::TerrainDefinitions {
     let mut terrains = terrain::TerrainDefinitions::default();
     for path in mounted.directory_files(terrain::DEFINITIONS_DIRECTORY, ".txt").unwrap() { if terrains.append(&path.read(mounted).unwrap()).is_err() { break; } }
-    let named = |name: &str| terrains.categories.iter().find(|one| one.name.eq_ignore_ascii_case(name.as_bytes())).and_then(|one| String::from_utf8(one.name.clone()).ok());
-    let leaders = Leaders::<String>::load(mounted, read_defines, &named).unwrap();
+    terrains
+}
+fn category(terrains: &terrain::TerrainDefinitions, name: &str) -> Option<String> { terrains.categories.iter().find(|one| one.name.eq_ignore_ascii_case(name.as_bytes())).and_then(|one| String::from_utf8(one.name.clone()).ok()) }
+fn leaders(out: &mut String, leaders: &Leaders<String>) {
     writeln!(out, "commanders | {} | {} | {}", leaders.conditional(), short(&leaders.misreads.join("; ")), ss(&leaders.traits.unsupported)).unwrap();
-    let registered = unit_leader::Traits::registered(mounted).unwrap();
-    writeln!(out, "spellings | {}", registered.spellings().collect::<Vec<_>>() == leaders.traits.spellings().collect::<Vec<_>>()).unwrap();
     let adjuster = |a: &unit_leader::Adjuster| format!("{} {} {} {}", a.key, a.attack, a.defence, a.movement);
     let conditions = |own: &[unit_leader::Conditional]| all(own, |one| one_line(&one.to_string()));
     for one in leaders.traits.iter() {
@@ -302,6 +302,13 @@ fn commanders(out: &mut String, mounted: &ResolvedLayers, database: &Database, n
     for level in -1..15 { writeln!(out, "skill {level} | {}", all(-1..5, |kind| option(skills.next_required_experience(level, kind), number))).unwrap(); }
     match skills.components() { Ok(own) => for (component, kind, level, given) in own { writeln!(out, "component {component:?} {kind} {level} | {}", show_modifiers(given)).unwrap(); }, Err(why) => writeln!(out, "components | !{why}").unwrap() }
     writeln!(out, "component | {} | {}", answer(skills.component_modifiers(Component::Attack, 3, 1), |own| option(own, show_modifiers)), answer(skills.component_modifiers(Component::Planning, 3, 7), |own| option(own, show_modifiers))).unwrap();
+}
+fn commanders(out: &mut String, mounted: &ResolvedLayers, database: &Database, names: &KeyNames) {
+    let terrains = terrains(mounted);
+    let read = Leaders::<String>::load(mounted, read_defines, &|name| category(&terrains, name)).unwrap();
+    leaders(out, &read);
+    let registered = unit_leader::Traits::registered(mounted).unwrap();
+    writeln!(out, "spellings | {}", registered.spellings().collect::<Vec<_>>() == read.traits.spellings().collect::<Vec<_>>()).unwrap();
     let units = names.sub_units.as_ref().unwrap();
     for name in units.registered() { writeln!(out, "wing {} | {} | {}", t(name), answer(units.air_carrier_capable(name, database), |v| v.to_string()), answer(units.air_wing_sizes(name, database), |own| all(own, |v| v.to_string()))).unwrap(); }
     let needs = DesignerNeeds::read(mounted, database).unwrap();
@@ -342,7 +349,11 @@ pub fn told(out: &mut String, work: &Path, game: &str, name: &str) {
     let own = read_defines(&mounted).unwrap();
     defines(out, &own, work);
     let products = mounted.key_name_products(read_defines).unwrap();
-    out.push_str(&names_text(&products.names));
+    let triggers = mounted.trigger_key_names(read_defines).unwrap();
+    let mut names = products.names.clone();
+    names.counts.provincial = triggers.counts.provincial.clone();
+    out.push_str(&names_text(&names));
+    writeln!(out, "trigger counts | {}", names.counts == triggers.counts).unwrap();
     for line in show_units(products.names.sub_units.as_ref().unwrap()).lines() { writeln!(out, "unit | {}", short(line)).unwrap(); }
     small(out, &mounted, &own);
     if let Some(found) = &products.buildings { show_buildings(out, "building", found, &own); }
@@ -355,6 +366,30 @@ pub fn told(out: &mut String, work: &Path, game: &str, name: &str) {
     people(out, &mounted, &products.names);
     odd_people(out, work, &products.names);
     events(out, &mounted, work);
+}
+
+/// The stack `odd`: commanders whose modifiers are given blocks, read again with what a recording could say of their
+/// names, and buildings whose definitions disagree.
+pub fn odd(out: &mut String, work: &Path, game: &str) {
+    let mounted = stack(work, game, "odd");
+    let own = read_defines(&mounted).unwrap();
+    let products = mounted.key_name_products(read_defines).unwrap();
+    let names = &products.names;
+    let found = products.buildings.as_ref().unwrap();
+    show_buildings(out, "building", found, &own);
+    let counts = key_name_products::count_trigger_names(found, &ideologies::read(&mounted).unwrap().0, &resources::read(&mounted).unwrap().0);
+    for name in &counts.buildings { writeln!(out, "stands {} | {}", t(name), option(counts.is_provincial(&name.to_ascii_uppercase()), |known| known.to_string())).unwrap(); }
+    let triggers = mounted.trigger_key_names(read_defines).unwrap();
+    for (name, known) in &counts.provincial { if triggers.counts.provincial.get(name) != Some(known) { eprintln!("the Rust app at odds with itself: {} stands in a province: {known:?} by the buildings, {:?} by trigger_key_names", t(name), triggers.counts.provincial.get(name)); } }
+    let terrains = terrains(&mounted);
+    let read = Leaders::<String>::load(&mounted, read_defines, &|name| category(&terrains, name)).unwrap();
+    leaders(out, &read);
+    let real = |name: &[u8]| Some(names.effects.modifiers.contains(&name.to_ascii_lowercase()));
+    let registries: [(&str, unit_leader::Registry<'_>); 5] = [("nobody knows", &|_| None), ("all", &|_| Some(true)), ("none", &|_| Some(false)), ("some", &|name| [None, Some(true), Some(false)][name.len() % 3]), ("real", &real)];
+    for (title, registry) in registries {
+        writeln!(out, "again {title}").unwrap();
+        leaders(out, &read.reread(&|name| category(&terrains, name), registry));
+    }
 }
 
 /// What nothing else asks for.

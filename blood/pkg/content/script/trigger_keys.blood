@@ -80,6 +80,8 @@ pub fn CountTriggerNames.count_kind(names: CountTriggerNames, words: content.scr
     if words.counts_equipment(content.script.native.fold_word(text)) { .Some(.Equipment) } else { .None }
 }
 pub fn CountTriggerNames.is_building(names: CountTriggerNames, text: [u8]) -> bool { names.buildings.contains(content.parser.lower(text)) }
+/// Whether the building stands in a province and not in a state, if its definitions agree. `KeyNameProducts.read` and
+/// `count_trigger_names` both fill this in.
 pub fn CountTriggerNames.is_provincial(names: CountTriggerNames, text: [u8]) -> Option<bool> { names.provincial.get_cloned(content.parser.lower(text)) ?? .None }
 pub fn CountTriggerNames.is_ideology_type(names: CountTriggerNames, text: [u8]) -> bool fails { content.Refused } {
     if names.ideology_types.contains(content.parser.lower(text)) { return true }
