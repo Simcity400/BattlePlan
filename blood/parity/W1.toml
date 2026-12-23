@@ -1,5 +1,5 @@
 unit = "W1"
-covers = ["pkg/value", "pkg/widget/core"]
+folders = ["pkg/value", "pkg/widget/core"]
 build = "python tools/cargo.py --local build --release -p widget-data -p widget-core -p widget-frame"
 rust = "python blood/apps/parity/W1/reference.py OUT"
 blood = "python tools/blood.py run parity.w1.main -- OUT"

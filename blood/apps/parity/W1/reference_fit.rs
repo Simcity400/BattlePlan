@@ -11,7 +11,6 @@ use widget_core::paint::Resolve;
 use widget_core::series::{SeriesColours, country_paint, faction_paint, slot_named, slot_of};
 use widget_core::tooltip::{Pattern, Swatch};
 
-/// Letters of three widths. Both sides measure like this, so that only what widgets make of it is compared.
 pub struct Ruled;
 fn wide(c: char, style: &TypeStyle) -> f32 {
     let share = if c.is_ascii_digit() { 0.55 } else if matches!(c, 'i' | 'l' | '.' | ' ' | ',') { 0.25 } else { 0.6 };

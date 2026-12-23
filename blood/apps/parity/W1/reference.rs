@@ -1,4 +1,3 @@
-//! The Rust side of unit W1: draws inputs, writes them to DIR/PART.draws and its answers to DIR/PART.rust.
 #[path = "p.rs"]
 mod p;
 use p::Draws;
