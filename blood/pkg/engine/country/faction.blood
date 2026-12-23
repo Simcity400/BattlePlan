@@ -36,7 +36,7 @@ priv const COLOR_BYTES: u64 = 0x20
 pub struct ManpowerContribution { pub country: u32, pub value: i32 }
 
 /// The token of an advisor lies in the bytes that came with the rows.
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct AdvisorRow { pub faction: u64, pub ordinal: u32, pub token_start: u64, pub token_len: u64 }
 
 @derive(Copy, Eq)
