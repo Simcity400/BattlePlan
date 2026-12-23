@@ -1,0 +1,83 @@
+/// Who killed how many of whom, and how countries that share a name are told apart.
+namespace game.model.casualties
+
+// A country is its slot and its number.
+priv const FIELD: u32 = 0x00ff_ffff
+
+/// A war between two countries from one start on. `a` is the smaller of the two.
+@derive(Copy, Eq, Ord, Hash)
+pub struct Lifetime { pub a: (u32, u32), pub b: (u32, u32), pub start: i32 }
+
+priv fn field(key: uint.U128, places: u64) -> u32 { key.shr(places).low_u64().to_u32() & FIELD }
+/// The four numbers keep 24 bits each.
+pub fn Lifetime.of(key: uint.U128) -> Lifetime {
+    Lifetime { a: (field(key, 104), field(key, 80)), b: (field(key, 56), field(key, 32)), start: key.low_u64().to_u32().to_i32() }
+}
+pub fn Lifetime.canonical(first: (u32, u32), second: (u32, u32), start: i32) -> Lifetime {
+    if first < second { Lifetime { a: first, b: second, start } } else { Lifetime { a: second, b: first, start } }
+}
+pub fn Lifetime.key(lifetime: Lifetime) -> uint.U128 {
+    let (a0, a1) = ((lifetime.a.0 & FIELD).to_u64(), (lifetime.a.1 & FIELD).to_u64())
+    let (b0, b1) = ((lifetime.b.0 & FIELD).to_u64(), (lifetime.b.1 & FIELD).to_u64())
+    uint.U128.from_halves((a0 << 40) | (a1 << 16) | (b0 >> 8), (b0 << 56) | (b1 << 32) | lifetime.start.to_u32().to_u64())
+}
+
+/// The war that a stretch of casualties belongs to. `war` counts even when others were possible.
+@derive(Eq)
+pub struct Grouping<W> { pub first: i32, pub last: i32, pub war: Option<W>, pub ambiguous: bool }
+@derive(Copy, Eq, Ord, Hash)
+pub enum Attribution { One, Ambiguous, None }
+pub fn Grouping.attribution<W>(grouping: Grouping<W>) -> Attribution { if grouping.war is .Some(_) { .One } else if grouping.ambiguous { .Ambiguous } else { .None } }
+
+/// What two countries took from each other, `a` first. Nothing when it was not recorded.
+@derive(Copy, Eq)
+pub struct Counter { pub a: (u32, u32), pub b: (u32, u32), pub taken: Option<(i64, i64)> }
+@derive(Copy, Eq)
+pub struct PairSum { pub dealt: Option<game.number.Wide>, pub incomplete: bool }
+@derive(Copy, Eq)
+pub struct Dealt { pub by: (u32, u32), pub to: (u32, u32), pub sum: PairSum }
+
+/// What each country dealt to each other one, sorted by the two. One missing number makes the sum missing.
+pub fn fold_pairs(counters: [Counter], known: (u32, u32) -> bool, partial: (u32, u32) -> bool) -> Vec<Dealt> {
+    let out: Vec<Dealt> = []
+    let places: Map<((u32, u32), (u32, u32)), u64> = Map.new()
+    for counter in counters {
+        if counter.a == counter.b || !known(counter.a.0, counter.a.1) || !known(counter.b.0, counter.b.1) { continue }
+        let incomplete = partial(counter.a.0, counter.a.1) || partial(counter.b.0, counter.b.1)
+        let by_b: Option<i64> = if counter.taken is .Some(taken) { .Some(taken.0) } else { .None }
+        let by_a: Option<i64> = if counter.taken is .Some(taken) { .Some(taken.1) } else { .None }
+        for (by, to, dealt) in [(counter.b, counter.a, by_b), (counter.a, counter.b, by_a)] {
+            let at = places.get((by, to)) ?? out.len()
+            if at == out.len() {
+                places.insert((by, to), at)
+                out.push(Dealt { by, to, sum: PairSum { dealt: .Some(game.number.Wide.ZERO), incomplete: false } })
+            }
+            let held = out[at].sum
+            let sum: Option<game.number.Wide> = .None
+            if held.dealt is .Some(before) && dealt is .Some(more) { sum = .Some(before.wrapping_add(game.number.Wide.from_i64(more))) }
+            out[at].sum = PairSum { dealt: sum, incomplete: held.incomplete || incomplete }
+        }
+    }
+    out.sort_by { a, b => std.Ord.cmp(a.by, b.by).then(std.Ord.cmp(a.to, b.to)) }
+    out
+}
+
+pub struct LabelEntry { pub label: str, pub departed_date: Option<str>, pub fallback_suffix: str }
+/// Labels that no two entries share: first with the date they left, then with their own ending.
+pub fn disambiguate_labels(items: [LabelEntry]) -> Vec<str> {
+    let labels: Vec<str> = [item.label.clone() for item in items]
+    let counts = count_labels(labels)
+    for at in 0..items.len() {
+        if items[at].departed_date is .Some(date) && (counts.get(labels[at]) ?? 0) > 1 { labels[at] = "${items[at].label} (to $date)" }
+    }
+    let dated = count_labels(labels)
+    for at in 0..items.len() {
+        if (dated.get(labels[at]) ?? 0) > 1 { labels[at] = "${labels[at]} (${items[at].fallback_suffix})" }
+    }
+    labels
+}
+priv fn count_labels(labels: [str]) -> Map<str, u64> {
+    let counts: Map<str, u64> = Map.new()
+    for label in labels { counts.insert(label.clone(), (counts.get(label) ?? 0) + 1) }
+    counts
+}
