@@ -1,0 +1,161 @@
+/// What a raid's rows say when their columns are read together.
+namespace record.tables.domains.projects
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct ProjectState {
+    pub current_offset: u32
+    pub state_enums: [u32; 4]
+    pub not_completed: u8
+    pub phase_progress: i64
+    pub phase_target: i32
+    pub prototype_progress: i32
+    pub iterations: i32
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct ProjectContext {
+    pub province: i32
+    pub progress: i32
+    pub character_reference: u64
+    pub country_present: u8
+    pub country_reference: Option<u32>
+    pub scientist_present: u8
+    pub scientist_reference: Option<u32>
+    pub state_present: u8
+    pub state_reference: Option<u32>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct RaidSource {
+    pub kind: Option<u32>
+    pub kind_present: u8
+    pub province: u32
+    pub ship_reference_type: u32
+    pub ship_reference_id: u32
+    pub country: i32
+    pub building_type: u32
+    pub building_location: i32
+    pub building_country: i32
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct RaidScope {
+    pub province: u32
+    pub state: u32
+    pub leader_reference: u64
+    pub leader_province: u32
+    pub building_type: u32
+    pub building_location: u32
+    pub building_flags: u32
+    pub building_country: i32
+    pub leader_country: Option<i32>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct ProjectFacilityOperand {
+    pub kind: u32
+    pub scientist: u64
+    pub token: u32
+    pub key: u32
+    pub ordinal: u32
+    pub assignment: u32
+    pub raw: i64
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct ProjectScientistAssignment {
+    pub scientist: u64
+    pub target: i32
+    pub current: i32
+    pub timed: u8
+}
+
+@derive(Eq, record.rows.Value)
+pub struct ProjectVariable {
+    pub name: Vec<u8>
+    pub value_raw: i64
+}
+
+@derive(Eq, record.rows.Value)
+pub struct ProjectVariableStore {
+    pub seed: u32
+    pub entries: Vec<ProjectVariable>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct ProjectRuntime {
+    pub pending_known: bool
+    pub pending_reward: Option<u32>
+    pub pending_ordinal: Option<u32>
+    pub variables: Option<ProjectVariableStore>
+}
+
+@derive(Eq, Copy)
+pub enum RaidPathDispatcher {
+    Land
+    Naval
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct RaidCounterOperative {
+    pub handle: u64
+    pub defense: i64
+    pub context: i64
+}
+
+/// The country a raid's target belongs to. The two functions answer who controls a province or a state.
+pub fn RaidScope.country_with<E>(scope: RaidScope, province_controller: u32 -> u32 fails E, state_controller: u32 -> u32 fails E) -> Option<u32> fails E {
+    let country: u32 = if scope.building_type != 0 {
+        if scope.building_country > 0 {
+            scope.building_country.to_u32()
+        } else if scope.building_flags & 1 != 0 {
+            province_controller(scope.building_location)?
+        } else {
+            state_controller(scope.building_location)?
+        }
+    } else if scope.province != 0 {
+        province_controller(scope.province)?
+    } else if scope.state != 0 {
+        state_controller(scope.state)?
+    } else if scope.leader_country is .Some(captor) {
+        captor.to_u32()
+    } else if scope.leader_province != 0 {
+        province_controller(scope.leader_province)?
+    } else {
+        0
+    }
+    if country == 0 { .None } else { .Some(country) }
+}
+
+/// The state a raid's target lies in. `province_state` answers which state a province belongs to.
+pub fn RaidScope.state_with<E>(scope: RaidScope, province_state: u32 -> u32 fails E) -> Option<u32> fails E {
+    if scope.state != 0 { return .Some(scope.state) }
+    let state: u32 = if scope.province != 0 {
+        province_state(scope.province)?
+    } else if scope.leader_province != 0 {
+        province_state(scope.leader_province)?
+    } else if scope.building_type == 0 {
+        0
+    } else if scope.building_flags & 1 != 0 {
+        province_state(scope.building_location)?
+    } else if scope.building_location.to_i32() <= 0 {
+        0
+    } else {
+        scope.building_location
+    }
+    if state == 0 { .None } else { .Some(state) }
+}
+
+/// What a `ProjectFacilityOperand` stands for.
+pub const ProjectFacilityOperand.BUILDING: u32 = 2
+pub const ProjectFacilityOperand.SUPPLY: u32 = 3
+pub const ProjectFacilityOperand.RESOURCES: u32 = 4
+pub const ProjectFacilityOperand.SKILL: u32 = 5
+pub const ProjectFacilityOperand.COUNTRY: u32 = 6
+pub const ProjectFacilityOperand.STATE: u32 = 7
+pub const ProjectFacilityOperand.TRAIT: u32 = 8
+pub const ProjectFacilityOperand.INJURY: u32 = 9
+pub const ProjectFacilityOperand.BASIC: u32 = 10
+pub const ProjectFacilityOperand.BREAKTHROUGH: u32 = 11
+pub const ProjectFacilityOperand.TECHNOLOGY: u32 = 12
+pub const ProjectFacilityOperand.EXPERIENCE: u32 = 13
