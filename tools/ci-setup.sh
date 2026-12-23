@@ -27,12 +27,12 @@ case "${1:-}" in
     ;;
   finish)
     [[ -d $folder ]] || { echo "no install was started" >&2; exit 2; }
-    for ((waited = 0; waited < 600; waited++)); do
+    for ((waited = 0; waited < 1200; waited++)); do
       [[ ! -f $folder/exit ]] || break
       sleep 1
     done
     cat "$folder/packages.log" "$folder/rust.log"
-    [[ -f $folder/exit ]] || { echo "the installs did not finish in 10 minutes" >&2; exit 1; }
+    [[ -f $folder/exit ]] || { echo "the installs did not finish in 20 minutes" >&2; exit 1; }
     exit "$(cat "$folder/exit")"
     ;;
   *) echo "$usage" >&2; exit 2 ;;
