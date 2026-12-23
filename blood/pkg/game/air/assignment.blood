@@ -250,7 +250,7 @@ pub fn keyed(groups: Groups, hour: i32, move sides: Vec<AssignedSide>, anchors: 
             let _ = present.insert(own.clone())
             members.push(own)
         }
-        let own = if least(side.factions) is .Some(id) { "f:$id" } else if members.len() > 1 { "w:${members[0]}" } else { "c:${members[0]}" }
+        let own = if least(side.factions) is .Some(id) { "f:$id" } else if members.len() > 1 { "w:${members[0]}" } else { "c:${side.members[0]}" }
         keys.push(SideKey { present: own, factions: side.factions.clone(), members })
     }
     let resolved = resolve_keys(keys, present, anchors)
