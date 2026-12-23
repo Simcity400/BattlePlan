@@ -153,6 +153,10 @@ impl Folders {
         self.get(Folder::Cache)
     }
 
+    pub fn content_cache(&self) -> io::Result<PathBuf> {
+        Ok(self.cache()?.join("viewer"))
+    }
+
     pub fn captures(&self) -> io::Result<PathBuf> {
         Ok(self.data()?.join("captures"))
     }

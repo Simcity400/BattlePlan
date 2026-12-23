@@ -656,6 +656,112 @@ fn content_read_again_is_refused_only_when_its_files_changed() {
     }
 }
 
+fn files_hashed(game: &Path, user: &Path, cache: &Path) -> u64 {
+    let options = content_reader_layers::GatherOptions { game_dir: game.to_owned(), user_dir: user.to_owned(), cache_dir: cache.to_owned(), dlc_order: Some(Vec::new()) };
+    content_reader_layers::gather(&options).unwrap().stats.files_read
+}
+
+fn with_wrong_hashes_of_earlier_versions(saved: &Path, cache: &Path) -> [PathBuf; 2] {
+    use content_reader_layers::disk_cache::{KeyHasher, read_verified, write_verified};
+    const WRONG: [u8; 32] = [7; 32];
+    let key = || {
+        let mut key = KeyHasher::new();
+        key.update_str("content hashes");
+        key.finish()
+    };
+    let now = read_verified(saved, 4, key()).expect("the hashes just saved");
+    let (mut third, mut second, mut dated) = (now[..8].to_vec(), Vec::new(), 0u64);
+    let mut at = 8;
+    while at < now.len() {
+        let name_end = at + 4 + u32::from_le_bytes(now[at..at + 4].try_into().unwrap()) as usize;
+        let name = std::str::from_utf8(&now[at + 4..name_end]).unwrap();
+        third.extend_from_slice(&now[at..name_end]);
+        third.push(if now[name_end] == 1 { 0 } else { 2 });
+        third.extend_from_slice(&now[name_end + 1..name_end + 41]);
+        third.extend_from_slice(&WRONG);
+        if let Ok(meta) = std::fs::metadata(name) {
+            let modified = meta.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap();
+            second.extend_from_slice(&now[at..name_end]);
+            second.extend_from_slice(&meta.len().to_le_bytes());
+            second.extend_from_slice(&modified.as_secs().to_le_bytes());
+            second.extend_from_slice(&modified.subsec_nanos().to_le_bytes());
+            second.extend_from_slice(&WRONG);
+            dated += 1;
+        }
+        at = name_end + 73;
+    }
+    assert!(dated > 0, "the earlier file names files of the game");
+    let earlier = ["content-hashes-v2.bin", "content-hashes-v3.bin"].map(|name| cache.join(name));
+    std::fs::create_dir_all(cache).unwrap();
+    std::fs::write(&earlier[0], [b"HOI4HC\x00\x02".as_slice(), &dated.to_le_bytes(), &second].concat()).unwrap();
+    write_verified(&earlier[1], 3, key(), &third).unwrap();
+    earlier
+}
+
+#[test]
+fn saved_hashes_are_taken_only_from_this_version_and_no_program_waits_for_another() {
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-hashes-{}", std::process::id())));
+    let files = mod_files(&root.0);
+    let installed = Installed::new(&root.0, &files.each_ref().map(|(file, text)| (*file, text.as_str())), |_| {});
+    let (game, user) = (installed.options.game_dir.clone(), installed.options.user_dir);
+    let cache = root.0.join("hashes");
+    let saved = || std::fs::read(cache.join("content-hashes-v4.bin")).ok();
+    let read = || {
+        let (told, hears) = std::sync::mpsc::channel();
+        let (game, user, cache) = (game.clone(), user.clone(), cache.clone());
+        std::thread::spawn(move || told.send(files_hashed(&game, &user, &cache)));
+        hears.recv_timeout(std::time::Duration::from_secs(60)).expect("no program waits for the one that is saving")
+    };
+    std::fs::create_dir_all(&cache).unwrap();
+
+    let writing = std::fs::File::create(cache.join("content-hashes.lock")).unwrap();
+    writing.lock().unwrap();
+    let all = read();
+    assert!(all > 0 && saved().is_none(), "while another program saves, the game is hashed without the file");
+    assert_eq!((read(), saved()), (0, None), "and nothing is hashed twice meanwhile");
+    writing.unlock().unwrap();
+    assert_eq!(read(), 0);
+    let kept = saved().expect("the hashes are saved at the next chance");
+
+    let updated = root.0.join("updated");
+    let earlier = with_wrong_hashes_of_earlier_versions(&cache.join("content-hashes-v4.bin"), &updated);
+    assert_eq!(files_hashed(&game, &user, &updated), all, "what an earlier version saved is not believed");
+    assert!(earlier.iter().all(|earlier| !earlier.exists()), "and is cleared away");
+
+    let names = |bytes: &[u8], name: &[u8]| bytes.windows(name.len()).any(|at| at == name);
+    assert!(names(&kept, b"zz_ideas.txt"));
+    std::fs::write(root.0.join("game/user/dlc_load.json"), r#"{"enabled_mods":[],"disabled_dlcs":[]}"#).unwrap();
+    std::fs::remove_dir_all(root.0.join("game/mods/zz")).unwrap();
+    std::fs::create_dir_all(root.0.join("game/common/ideas")).unwrap();
+    std::fs::write(root.0.join("game/common/ideas/new.txt"), "ideas = { }").unwrap();
+    assert!(read() > 0, "a new file is hashed");
+    let kept = saved().unwrap();
+    assert!(names(&kept, b"new.txt"), "and its hash is saved at once");
+    assert!(!names(&kept, b"zz_ideas.txt"), "while what is no longer installed is forgotten");
+}
+
+#[test]
+fn the_app_the_command_line_and_the_recorder_keep_their_hashes_in_one_place() {
+    app_shell::install();
+    let shared = dashboard_core::config::Config::content_cache_dir_in(platform::process()).unwrap();
+    assert_eq!(replay_settings::recorder_settings::content_cache_directory(), shared, "the recorder names the app's folder");
+
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-one-place-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir_all(&root.0).unwrap();
+    let (recording, game, data) = (root.0.join("one.battleplan"), root.0.join("game"), root.0.join("data"));
+    recorder::Campaign::relying_on_the_installation(&root.0).uninterrupted(&recording, 0..2);
+    common::save_folders(&data, &game, &game.join("user"));
+    let mut asked = recorder::command(&root.0);
+    asked.args(["data", "read"]).arg(&recording).args(["politics.idea-names", "--hour", "1", "--data"]).arg(&data);
+    readings(&recorder::envelope(&asked.output().expect("the program starts")));
+
+    let place = platform::Folders::under(&data, &data).content_cache().unwrap();
+    assert!(place.join("content-hashes-v4.bin").is_file(), "the command line keeps them where the app with this profile does");
+    let user = game.join("user");
+    assert!(files_hashed(&game, &user, &place) < files_hashed(&game, &user, &root.0.join("clean")), "and another program goes on from there");
+}
+
 const MOD_IDEAS: &str = "mods/zz/common/ideas/zz_ideas.txt";
 
 fn mod_files(root: &Path) -> [(&'static str, String); 3] {

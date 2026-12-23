@@ -670,7 +670,7 @@ impl Recorder {
                 let options = content_reader_layers::ResolveOptions {
                     game_dir,
                     user_dir,
-                    cache_dir: replay_settings::recorder_settings::cache_directory(),
+                    cache_dir: replay_settings::recorder_settings::content_cache_directory(),
                 };
                 FlagContent::load(&identity, &options)?
             }
