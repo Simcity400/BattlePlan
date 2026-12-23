@@ -1,7 +1,7 @@
 use crate::navy::{Muster, Quarters, Starts};
 use content_reader_layers::parallel;
 use naval_setup::catalogue::Role;
-use naval_setup::setup::{Group, Mission, Side};
+use naval_setup::setup::{Convoys, Group, Mission, Side};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
@@ -110,7 +110,10 @@ pub(crate) fn read(quarters: &Quarters<'_>, starts: &[Starts<'_>], tags: &[Strin
             ("convoy", Mission::ConvoyEscort, CONVOY, typical(&powers, true, |roles, _| roles.iter().eq([&Role::Screen]))),
         ] {
             if let Some(Found { power, at, .. }) = found {
-                let side = Side { convoys, ..power.side(quarters, &[at], mission) };
+                let mut side = power.side(quarters, &[at], mission);
+                if let Some(nation) = side.nations.first_mut().filter(|_| convoys > 0) {
+                    nation.convoys.push(Convoys { count: convoys, arrives: 0 });
+                }
                 enemies.sides.push((format!("{} {year}: {what}", power.name), side));
             }
         }

@@ -38,10 +38,15 @@ pub struct Station {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Merchants {
+    pub hunted: Convoys,
+    pub arrivals: Vec<(i32, Range<usize>)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Waters {
     pub stations: Vec<Station>,
-    pub convoys: Option<Convoys>,
-    pub convoy_ships: Range<usize>,
+    pub convoys: Vec<Merchants>,
     pub radar: i64,
     pub decryption: i64,
     pub dominance: i64,
@@ -112,7 +117,7 @@ impl Operation {
                 let waters = &self.waters[at];
                 Side {
                     forces: waters.stations.iter().map(|station| self.force(at, station, hour)).collect(),
-                    convoys: waters.convoys,
+                    convoys: waters.convoys.iter().map(|held| held.hunted).collect(),
                     radar: waters.radar,
                     decryption: Decryption::Share(waters.decryption),
                     controls_region: Waters::controls(waters.dominance),
@@ -150,12 +155,6 @@ impl Operation {
         }
     }
 
-    fn sails(&self, muster: &mut Muster, side: usize, count: usize) {
-        let ships = self.waters[side].convoy_ships.clone().take(count).map(|ship| (ship, 0)).collect::<Vec<_>>();
-        if !ships.is_empty() {
-            muster.arrivals.push(Arrival { hour: 0, side, ships, journey: Journey::Hunting });
-        }
-    }
 
     pub fn muster(&self, rules: &Rules, hunt: &Hunt<'_>, dice: &mut Dice) -> (Contact, Option<Muster>) {
         let mut muster = Muster::default();
@@ -170,7 +169,9 @@ impl Operation {
                         self.arrives(rules, hunt, &mut muster, (side, force), hour, dice);
                     }
                 }
-                self.sails(&mut muster, side, usize::MAX);
+                for (hour, ships) in self.waters[side].convoys.iter().flat_map(|held| held.arrivals.iter().cloned()) {
+                    muster.arrivals.push(Arrival { hour, side, ships: ships.map(|ship| (ship, 0)).collect(), journey: Journey::Hunting });
+                }
             }
             return (Contact::default(), Some(muster));
         }
@@ -190,8 +191,9 @@ impl Operation {
         }
         match met.quarry {
             Quarry::TaskForce(prey) => self.arrives(rules, hunt, &mut muster, (foe, prey), 0, dice),
-            Quarry::Convoys(caught) => {
-                self.sails(&mut muster, foe, usize::try_from(caught).unwrap_or(0));
+            Quarry::Convoys { group, caught } => {
+                let ships = self.waters[foe].convoys[group].arrivals.iter().flat_map(|(_, ships)| ships.clone()).take(usize::try_from(caught).unwrap_or(0));
+                muster.arrivals.push(Arrival { hour: 0, side: foe, ships: ships.map(|ship| (ship, 0)).collect(), journey: Journey::Hunting });
                 if met.choices[foe] == Choice::Fights {
                     for (force, station) in self.waters[foe].stations.iter().enumerate() {
                         if station.mission == Mission::ConvoyEscort && station.efficiency > 0 {

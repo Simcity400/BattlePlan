@@ -476,7 +476,8 @@ impl<'a> Battle<'a> {
             let side = self.arrivals[at].side;
             let ships = std::mem::take(&mut self.arrivals[at].ships);
             if self.hours > 0 {
-                let joining = i64::try_from(ships.len()).unwrap_or(0);
+                let joining = ships.iter().filter(|&&(ship, _)| self.ship(side, ship).role != Role::Convoy).count();
+                let joining = i64::try_from(joining).unwrap_or(0);
                 let standing = &mut self.standing[side];
                 standing.late_arrivals = (standing.late_arrivals + joining * self.rules.late_join_penalty)
                     .min(self.rules.most_late_join_penalty);

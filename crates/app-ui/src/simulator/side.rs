@@ -67,7 +67,7 @@ fn summary(desk: &Desk<'_>, side: usize, panel: Panel) -> String {
             let planes: i32 = held.nations.iter().flat_map(|nation| &nation.planes).map(|group| group.planes).sum();
             several(usize::try_from(planes).unwrap_or(0), "Plane", "Planes")
         }
-        Panel::Situation => several(held.convoys as usize, "Convoy", "Convoys"),
+        Panel::Situation => several(held.convoys() as usize, "Convoy", "Convoys"),
     }
 }
 
@@ -254,8 +254,9 @@ fn choose(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, id: Id) {
         }
     }
     let ally_id = id.with("ally");
-    let mut ally = ctx.data(|data| data.get_temp::<bool>(ally_id)).unwrap_or_default();
-    if !desk.setup.sides[side].nations.is_empty() {
+    let held = !desk.setup.sides[side].nations.is_empty();
+    let mut ally = held && ctx.data(|data| data.get_temp::<bool>(ally_id)).unwrap_or_default();
+    if held {
         m.row(m.kit.c.button_gap, |m| {
             m.label(ADD_ALLY, TypeRole::Body, m.kit.c.overlay_ink, false);
             if let Some(to) = m.switch(ally_id.with("switch"), ally, ADD_ALLY, Availability::Open).to {

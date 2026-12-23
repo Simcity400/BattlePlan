@@ -430,7 +430,7 @@ impl Simulator {
     }
 
     pub fn ready(&self) -> bool {
-        let armed = |side: &Side| side.convoys > 0 || side.nations.iter().flat_map(|nation| &nation.forces).any(|force| force.ships.iter().any(|group| group.count > 0));
+        let armed = |side: &Side| side.convoys() > 0 || side.nations.iter().flat_map(|nation| &nation.forces).any(|force| force.ships.iter().any(|group| group.count > 0));
         self.setup.sides.iter().all(armed)
     }
 

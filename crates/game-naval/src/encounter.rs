@@ -147,6 +147,7 @@ pub enum Decryption {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Convoys {
+    pub country: u32,
     pub count: i32,
     pub route_regions: i32,
     pub surface_visibility: i64,
@@ -158,7 +159,7 @@ pub struct Convoys {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Side<'a> {
     pub forces: Vec<TaskForce<'a>>,
-    pub convoys: Option<Convoys>,
+    pub convoys: Vec<Convoys>,
     pub radar: i64,
     pub decryption: Decryption,
     pub controls_region: bool,
@@ -236,7 +237,7 @@ pub struct Spotting {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quarry {
     TaskForce(usize),
-    Convoys(i32),
+    Convoys { group: usize, caught: i32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -621,7 +622,7 @@ pub(crate) fn pursuit(rules: &Rules, side: &Side<'_>, force: &TaskForce<'_>, pre
     let total = scaled(coordination_factor, base + surface + submarine + speed);
     let rival = match prey {
         Prey::TaskForce(target) => target.country(),
-        Prey::Convoys(_) => 0,
+        Prey::Convoys(convoys) => convoys.country,
     };
     let chance_factor = force.command[Factor::SpottingChance] + side.rivalries.of(force.country(), rival).spotting + SCALE;
     let night_factor = if darkness > NIGHT_FROM { force.command[Factor::NightSpottingChance] + SCALE } else { SCALE };
@@ -826,6 +827,7 @@ struct Chase {
     side: usize,
     force: usize,
     prey: Option<usize>,
+    group: usize,
     outlook: [Spotting; 2],
     trail: Trail,
     answer: Vec<usize>,
@@ -859,19 +861,19 @@ impl Hunt<'_> {
                 if hunter.ships.is_empty() || hunter.posture != Posture::OnMission {
                     continue;
                 }
-                let mut follow = |prey: Option<usize>, target: Prey<'_>| {
+                let mut follow = |prey: Option<usize>, group: usize, target: Prey<'_>| {
                     let outlook = [0, SCALE].map(|darkness| spotting(rules, &self.region, side, hunter, target, darkness));
-                    chases.push(Chase { side: at, force, prey, outlook, trail: Trail::Cold, answer: Vec::new() });
+                    chases.push(Chase { side: at, force, prey, group, outlook, trail: Trail::Cold, answer: Vec::new() });
                 };
                 match hunter.mission {
                     Mission::Patrol => {
                         for (prey, target) in enemy.forces.iter().enumerate().filter(|(_, target)| target.at_sea()) {
-                            follow(Some(prey), Prey::TaskForce(target));
+                            follow(Some(prey), 0, Prey::TaskForce(target));
                         }
                     }
                     Mission::ConvoyRaiding if hunter.eager(rules) => {
-                        if let Some(convoys) = enemy.convoys.as_ref().filter(|convoys| convoys.count > 0) {
-                            follow(None, Prey::Convoys(convoys));
+                        for (group, convoys) in enemy.convoys.iter().enumerate().filter(|(_, convoys)| convoys.count > 0) {
+                            follow(None, group, Prey::Convoys(convoys));
                         }
                     }
                     _ => {}
@@ -904,7 +906,7 @@ impl Hunt<'_> {
     fn raid(&self, rules: &Rules, chase: &Chase, hour: i32, dice: &mut Dice) -> Option<Engagement> {
         let enemy = &self.sides[1 - chase.side];
         let raider = &self.sides[chase.side].forces[chase.force];
-        let caught = convoys_caught(rules, raider, enemy.convoys.as_ref()?, dice);
+        let caught = convoys_caught(rules, raider, enemy.convoys.get(chase.group)?, dice);
         let mut choices = [Choice::Fights; 2];
         let might = raider.might(rules);
         let escorted = enemy
@@ -917,7 +919,7 @@ impl Hunt<'_> {
             hours: hour,
             attacker: chase.side,
             forces: vec![chase.force],
-            quarry: Quarry::Convoys(caught),
+            quarry: Quarry::Convoys { group: chase.group, caught },
             choices,
         })
     }

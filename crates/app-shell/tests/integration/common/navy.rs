@@ -1237,7 +1237,7 @@ fn campaign(hour: i32) -> Vec<TableRows> {
     }
     if (RAID_FROM..=RAID_TO).contains(&hour) {
         let raider = NavalCombatParticipantRow { combat: RAID, side: 0, battle_slot: 0, ship: RAIDER.ship, owner: rival, state: ENGAGED };
-        let convoys = (0..RAID_CONVOYS).map(|battle_slot| NavalCombatParticipantRow { combat: RAID, side: 1, battle_slot, ship: 0, owner: own, state: ENGAGED });
+        let convoys = (0..RAID_CONVOYS - u32::from(hour == RAID_FROM)).map(|battle_slot| NavalCombatParticipantRow { combat: RAID, side: 1, battle_slot, ship: 0, owner: own, state: ENGAGED });
         rows.extend([
             TableRows::NavalCombats(vec![NavalCombatRow { id: RAID, province: SEA, ..Default::default() }]),
             TableRows::NavalCombatDetails(vec![NavalCombatDetailsRow { combat: RAID, province: SEA, duration: hour - RAID_FROM, custom_sea_error: 1, ..Default::default() }]),

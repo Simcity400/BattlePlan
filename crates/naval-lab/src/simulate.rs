@@ -152,7 +152,7 @@ fn rolls(content: &Content, layers: &ResolvedLayers, setup: &Setup, held: &Prepa
                 name: berth.map_or_else(String::new, |_| ship.name.clone()),
                 hull: berth.map_or_else(|| convoy[1].clone(), |berth| nations[berth.nation].designs[berth.design].hull.clone()),
                 unit: class.map_or_else(|| "convoy".to_owned(), |class| assembled.classes[side][class].unit.clone()),
-                nation: berth.map_or(0, |berth| berth.nation),
+                nation: ship.country as usize,
                 force: berth.map(|berth| berth.force),
                 class,
             }
@@ -451,7 +451,8 @@ impl Prepared {
                 let full = (sight.maximum_strength.max(100), sight.maximum_organisation);
                 let damaged = standing != Standing::Sunk && sight.strength < full.0;
                 let found = tokens.iter_mut().find(|(token, _, _)| {
-                    token.class == class && token.standing == standing && token.hidden == sight.hidden && token.damaged == damaged
+                    let country = token.ships.first().map(|&at| ships[at].country);
+                    token.class == class && country == Some(ship.country) && token.standing == standing && token.hidden == sight.hidden && token.damaged == damaged
                 });
                 let slot = match found {
                     Some(slot) => slot,

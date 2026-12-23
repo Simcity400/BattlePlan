@@ -67,7 +67,7 @@ fn conditions(held: &Conditions, catalogue: &Catalogue) -> Vec<Fact> {
 }
 
 fn side(held: &Side, catalogue: &Catalogue) -> Vec<Fact> {
-    let Side { nations, commander, convoys, radar, mines, air_superiority, disengages, admirals: _, gaps: _ } = held;
+    let Side { nations, commander, radar, mines, air_superiority, disengages, admirals: _, gaps: _ } = held;
     let Commander { token: _, name: _, portrait: _, level, experience, fleet_ships, fleet_task_forces, rests, attack, defence, maneuvering, coordination, traits } = commander;
     let mut out: Vec<Fact> = vec![
         ("Admiral".into(), commander.title().unwrap_or(NONE).to_owned()),
@@ -76,7 +76,6 @@ fn side(held: &Side, catalogue: &Catalogue) -> Vec<Fact> {
         ("Admiral's Fleet".into(), format!("{fleet_ships} ships in {fleet_task_forces} task forces")),
         ("Admiral's Bonuses Start After".into(), format!("{rests} hours")),
         ("Admiral Skills".into(), format!("{attack} / {defence} / {maneuvering} / {coordination}")),
-        ("Convoys".into(), wording::count(*convoys)),
         ("Radar Cover".into(), share(*radar)),
         ("Air Superiority".into(), share(*air_superiority)),
         ("Mines Laid".into(), share(*mines)),
@@ -175,8 +174,9 @@ fn wing(held: &AirGroup, catalogue: &Catalogue) -> Vec<Fact> {
 }
 
 fn nation(held: &Nation, catalogue: &Catalogue) -> Vec<Fact> {
-    let Nation { tag: _, technologies, doctrine, other_doctrines, ideas, bonuses, targets: _, designs, forces, planes, headquarters } = held;
+    let Nation { tag: _, technologies, doctrine, other_doctrines, ideas, bonuses, targets: _, designs, forces, planes, headquarters, convoys } = held;
     let mut out: Vec<Fact> = forces.iter().flat_map(|held| force(held, designs, catalogue)).collect();
+    out.extend(convoys.iter().map(|held| (wording::convoys(held), wording::count(held.count))));
     out.extend(designs.iter().flat_map(|held| design(held, catalogue)));
     out.push(("Grand Doctrine".into(), doctrine.grand.as_deref().map_or(NONE, |key| catalogue.named(key)).to_owned()));
     for (track, held) in &doctrine.tracks {

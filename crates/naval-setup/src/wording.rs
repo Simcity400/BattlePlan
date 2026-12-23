@@ -2,7 +2,7 @@ use crate::SCALE;
 use crate::catalogue::{Catalogue, Role};
 use crate::report::{Cause, Origin, Reason, Report, Standing};
 use crate::search::{Goal, Score};
-use crate::setup::{Attacker, Nation, Side, Weather};
+use crate::setup::{Attacker, Convoys, Nation, Side, Weather};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Span {
@@ -337,6 +337,10 @@ pub const fn wing(carrier: bool, patrol: bool, fighter: bool) -> &'static str {
 
 pub fn country<'a>(tag: &'a str, catalogue: &'a Catalogue) -> &'a str {
     catalogue.countries.iter().find(|country| country.tag == tag).map_or(tag, |country| country.name.as_str())
+}
+
+pub fn convoys(held: &Convoys) -> String {
+    if held.arrives == 0 { "Convoys".to_owned() } else { format!("Convoys After {} Hours", held.arrives) }
 }
 
 pub fn side_name(side: &Side, catalogue: Option<&Catalogue>) -> String {
