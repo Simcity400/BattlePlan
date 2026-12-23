@@ -176,6 +176,7 @@ pub struct Chrome {
     page_scroll: std::collections::HashMap<app_state::layout::PageId, widget_core::list::SmoothScroll>,
     page_scrolling: bool,
     page_scrolled: bool,
+    menus_moving: bool,
     kit: Kit,
     mirror: crate::kept::Mirror,
     published: crate::access::Published,
@@ -238,6 +239,7 @@ impl Chrome {
             page_scroll: std::collections::HashMap::new(),
             page_scrolling: false,
             page_scrolled: false,
+            menus_moving: false,
             kit: Kit::new(tokens, styles, reduced),
             mirror: Default::default(),
             published: Default::default(),
@@ -749,6 +751,7 @@ impl Chrome {
             base_shapes = crate::kept::base_shapes(&ctx);
         });
         self.model = Some(model);
+        self.menus_moving = crate::menu::take_moving(&self.ctx);
         self.spotlight = crate::menu::host::spotted(&self.ctx);
         (self.usage, self.inspect, self.editor) = crate::theme_editor::asks(&self.ctx);
         let typing = match self.ctx.memory(|memory| memory.focused()) {
@@ -1202,7 +1205,7 @@ impl app_base::chrome_host::ChromeHost for Chrome {
     }
 
     fn moving(&self) -> bool {
-        self.frame.motion.moving()
+        self.frame.motion.moving() || self.menus_moving
     }
 
     fn run_popout(&mut self, shown: &PopOutShown<'_>, events: Vec<egui::Event>, size: crate::shell::Pixels, scale: (f32, f32), focused: bool) -> Out {
