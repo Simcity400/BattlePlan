@@ -75,16 +75,20 @@ priv fn Groups.read_file(mut groups: Groups, words: content.script.Vocabulary, b
 /// The equipment that the names stand for, groups opened.
 pub fn Groups.expand(groups: Groups, names: [Vec<u8>]) -> Vec<Vec<u8>> fails { content.Refused } {
     let out: Vec<Vec<u8>> = []
-    groups.collect(names, mut out, [], false)?
+    groups.expand_into(names, mut out)?
     out
 }
 /// As `expand`, with the names of the groups too.
 pub fn Groups.expand_inclusive(groups: Groups, names: [Vec<u8>]) -> Vec<Vec<u8>> fails { content.Refused } {
     let out: Vec<Vec<u8>> = []
-    groups.collect(names, mut out, [], true)?
+    let around: Vec<u64> = []
+    groups.collect(names, mut out, around, true)?
     out
 }
-pub fn Groups.expand_into(groups: Groups, names: [Vec<u8>], mut out: Vec<Vec<u8>>) fails { content.Refused } { groups.collect(names, mut out, [], false)? }
+pub fn Groups.expand_into(groups: Groups, names: [Vec<u8>], mut out: Vec<Vec<u8>>) fails { content.Refused } {
+    let around: Vec<u64> = []
+    groups.collect(names, mut out, around, false)?
+}
 
 /// `around` are the groups that are open.
 priv fn Groups.collect(groups: Groups, members: [Vec<u8>], mut out: Vec<Vec<u8>>, around: [u64], named: bool) fails { content.Refused } {
