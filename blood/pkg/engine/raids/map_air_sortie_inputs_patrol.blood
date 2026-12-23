@@ -20,4 +20,4 @@ pub struct SpottingFactors {}
 
 pub fn MapAirSortieInputsPatrol.demanded(input: MapAirSortieInputsMission) -> bool { sys.missing() }
 pub fn HeldNight.read(game_state: u64, manager: Result<u64, engine.memory.Refused>) -> Option<HeldNight> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn HeldNight.applied(night: HeldNight, r#region: u64, expected_region: Option<u32>) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn HeldNight.applied(night: HeldNight, area: u64, expected_region: Option<u32>) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

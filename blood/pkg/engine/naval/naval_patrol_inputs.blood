@@ -10,7 +10,7 @@ pub struct NavalPatrolInputsContext {
     pub leader: u64
     pub headquarters: Result<u64, engine.memory.Refused>
     pub local_detection: Option<engine.memory.ModifierValue>
-    pub r#region: Option<u32>
+    pub area: Option<u32>
 }
 
 @derive(Eq)

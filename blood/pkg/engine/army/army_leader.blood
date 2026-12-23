@@ -44,9 +44,9 @@ pub struct RetreatBans { pub leader: u64, pub ordinary: u8, pub alternate: u8, p
 pub struct SelectionCounts { pub groups: u64, pub carried_groups: u64, pub leaders: u64, pub carried: u64, pub calls: u64 }
 
 pub trait SelectionCarry {
-    fn leader(mut r#self: Self, leader: u64) -> Option<u64>
-    fn group(mut r#self: Self, group: u64) -> Option<GroupFields>
-    fn group_read(mut r#self: Self, group: u64, fields: GroupFields)
+    fn leader(mut own: Self, leader: u64) -> Option<u64>
+    fn group(mut own: Self, group: u64) -> Option<GroupFields>
+    fn group_read(mut own: Self, group: u64, fields: GroupFields)
 }
 
 pub fn ArmyLeader.attack_stats_into(leader: u64, mut out: ArmyLeaderAttackStats) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

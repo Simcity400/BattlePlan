@@ -6,7 +6,7 @@ pub struct AirKamikaze {}
 pub const AirKamikaze.SCENARIO_REFUSALS: [str; 7] = ["air history scenario channel 10 unreadable", "air history scenario channel 17 unreadable", "air history scenario channel 51 unreadable", "air history scenario channel 58 unreadable", "air history scenario channel 44 unreadable", "air history scenario channel 24 unreadable", "air history scenario channel 65 unreadable"]
 
 @derive(Copy, Eq)
-pub struct TaskForceCombat { pub province: u32, pub r#region: u32 }
+pub struct TaskForceCombat { pub province: u32, pub area: u32 }
 
 pub struct WindowScratch {}
 

@@ -48,5 +48,5 @@ pub fn MapAirSortieInputs.read_reached(reached: engine.memory.List, mut output: 
 pub fn MapAirSortieInputs.storage_demand(state: u64) -> [u64; 4] needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
 pub fn MapAirSortieInputs.volunteer_hosts(country: u64, mut output: Vec<u32>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
 pub fn MapAirSortieInputs.weather_manager(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn MapAirSortieInputs.weather_modifier(regions: engine.memory.List, r#region: u32) -> engine.memory.ModifierValue needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn MapAirSortieInputs.weather_modifier(regions: engine.memory.List, area: u32) -> engine.memory.ModifierValue needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
 pub fn MapAirSortieInputs.weather_regions_from_manager(manager: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

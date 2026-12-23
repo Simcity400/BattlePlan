@@ -25,9 +25,9 @@ pub struct ProvinceBuildingsLocations {}
 pub struct ProvinceBuildingsWalk { pub states: engine.memory.Outcome, pub provinces: engine.memory.Outcome }
 
 pub trait ProvinceBuildingsCarry {
-    fn plan(mut r#self: Self, location: ProvinceBuildingsLocation) -> (u64, bool)
-    fn carry(mut r#self: Self, token: u64, mut output: [BuildingRow])
-    fn read(mut r#self: Self, token: u64, rows: [BuildingRow])
+    fn plan(mut own: Self, location: ProvinceBuildingsLocation) -> (u64, bool)
+    fn carry(mut own: Self, token: u64, mut output: [BuildingRow])
+    fn read(mut own: Self, token: u64, rows: [BuildingRow])
 }
 
 pub fn ProvinceBuildings.refresh(held: [ProvinceBuildingsLocation], mut fresh: [ProvinceBuildingsLocation], mut output: Vec<BuildingRow>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

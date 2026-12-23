@@ -30,8 +30,8 @@ pub struct IndustrialOrganisationRow {
 }
 
 pub trait IndustrialOrganisationVisitor {
-    fn country(mut r#self: Self, country: engine.memory.Country, status: u64) { sys.missing() }
-    fn organisation(mut r#self: Self, pointer: u64, row: IndustrialOrganisationRow) { sys.missing() }
+    fn country(mut own: Self, country: engine.memory.Country, status: u64) { sys.missing() }
+    fn organisation(mut own: Self, pointer: u64, row: IndustrialOrganisationRow) { sys.missing() }
 }
 
 pub fn IndustrialOrganisation.country_slots(game_state: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

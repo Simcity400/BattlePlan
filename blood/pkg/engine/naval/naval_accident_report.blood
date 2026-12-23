@@ -10,7 +10,7 @@ pub struct NavalAccidentReportRecord {
     pub kind: u8
     pub ordinal: u32
     pub mine_owner: u32
-    pub r#region: u32
+    pub area: u32
     pub equipment: u64
     pub damage: i64
     pub sunk: u8

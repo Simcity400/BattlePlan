@@ -96,7 +96,7 @@ pub fn OrganisationMemo.country(memo: OrganisationMemo) -> Option<u64> { sys.mis
 pub fn OrganisationOperands.has_criticals(operands: OrganisationOperands) -> bool { sys.missing() }
 pub fn OrganisationOperands.modifier_guard(operands: OrganisationOperands) -> u16 { sys.missing() }
 pub fn OrganisationWeather.task(weather: OrganisationWeather) -> u64 { sys.missing() }
-pub fn OrganisationWeather.r#region(weather: OrganisationWeather) -> u64 { sys.missing() }
+pub fn OrganisationWeather.area(weather: OrganisationWeather) -> u64 { sys.missing() }
 pub fn OrganisationWeather.night_factor(weather: OrganisationWeather) -> u64 { sys.missing() }
 pub fn OrganisationWeather.province_weather_unchanged(weather: OrganisationWeather, memo: OrganisationMemo) -> bool needs { engine.memory.Game } { sys.missing() }
 pub fn ShipRow.key(row: ShipRow) -> uint.U128 { sys.missing() }

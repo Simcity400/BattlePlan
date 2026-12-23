@@ -36,7 +36,7 @@ pub struct AirRegionCombatDataRecord {
 }
 
 @derive(Copy)
-pub struct AirRegionCombatDataRoot { pub country: u32, pub r#region: u32, pub address: u64 }
+pub struct AirRegionCombatDataRoot { pub country: u32, pub area: u32, pub address: u64 }
 
 @derive(Eq)
 pub struct AirRegionCombatDataSide { pub count: u32, pub first: u32, pub records: Vec<AirRegionCombatDataRecord> }

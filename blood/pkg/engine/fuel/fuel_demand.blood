@@ -16,7 +16,7 @@ pub struct CachedUnit {
 
 @derive(Eq)
 pub struct FuelDemandContext {
-    pub r#region: u32
+    pub area: u32
     pub pointer: u64
     pub weather: FuelDemandSpan
     pub sums: [i64; 24]

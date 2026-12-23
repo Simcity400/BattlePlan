@@ -41,29 +41,29 @@ pub struct TimedIdeaRow { pub country: u32, pub ordinal: u32, pub token_start: u
 pub struct TokenWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
 
 pub trait LeaderCarry {
-    fn plan(mut r#self: Self, parties: PoliticalStatusParties) -> (u64, Option<u64>)
-    fn carry(mut r#self: Self, token: u64, mut rows: [LeaderRow])
-    fn party(mut r#self: Self, token: u64, party: u64)
-    fn character(mut r#self: Self, token: u64, character: u64)
-    fn read(mut r#self: Self, token: u64, rows: [LeaderRow])
+    fn plan(mut own: Self, parties: PoliticalStatusParties) -> (u64, Option<u64>)
+    fn carry(mut own: Self, token: u64, mut rows: [LeaderRow])
+    fn party(mut own: Self, token: u64, party: u64)
+    fn character(mut own: Self, token: u64, character: u64)
+    fn read(mut own: Self, token: u64, rows: [LeaderRow])
 }
 
 pub trait IdeaCarry {
-    fn active(r#self: Self) -> bool { sys.missing() }
-    fn plan(mut r#self: Self, ideas: PoliticalStatusIdeas) -> (u64, Option<(u64, u64)>)
-    fn same_ideas(mut r#self: Self, token: u64, first: u64, chunk: [u64]) -> bool
-    fn carry(mut r#self: Self, token: u64, mut rows: [IdeaRow], mut text: [u8])
-    fn idea(mut r#self: Self, token: u64, slot: u64)
-    fn read(mut r#self: Self, token: u64, outcome: engine.memory.Outcome, rows: [IdeaRow], text: [u8])
+    fn active(own: Self) -> bool { sys.missing() }
+    fn plan(mut own: Self, ideas: PoliticalStatusIdeas) -> (u64, Option<(u64, u64)>)
+    fn same_ideas(mut own: Self, token: u64, first: u64, chunk: [u64]) -> bool
+    fn carry(mut own: Self, token: u64, mut rows: [IdeaRow], mut text: [u8])
+    fn idea(mut own: Self, token: u64, slot: u64)
+    fn read(mut own: Self, token: u64, outcome: engine.memory.Outcome, rows: [IdeaRow], text: [u8])
 }
 
 pub trait PartyCarry {
-    fn active(r#self: Self) -> bool { sys.missing() }
-    fn plan(mut r#self: Self, parties: PoliticalStatusParties) -> (u64, Option<(u64, u64)>)
-    fn same_parties(mut r#self: Self, token: u64, first: u64, chunk: [u64]) -> bool
-    fn carry(mut r#self: Self, token: u64, mut rows: [PoliticalPartyRow], mut text: [u8])
-    fn party(mut r#self: Self, token: u64, party: u64)
-    fn read(mut r#self: Self, token: u64, outcome: engine.memory.Outcome, rows: [PoliticalPartyRow], text: [u8])
+    fn active(own: Self) -> bool { sys.missing() }
+    fn plan(mut own: Self, parties: PoliticalStatusParties) -> (u64, Option<(u64, u64)>)
+    fn same_parties(mut own: Self, token: u64, first: u64, chunk: [u64]) -> bool
+    fn carry(mut own: Self, token: u64, mut rows: [PoliticalPartyRow], mut text: [u8])
+    fn party(mut own: Self, token: u64, party: u64)
+    fn read(mut own: Self, token: u64, outcome: engine.memory.Outcome, rows: [PoliticalPartyRow], text: [u8])
 }
 
 pub fn PoliticalStatus.party_leader_demand(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

@@ -5,7 +5,7 @@ pub struct NavalRegionDominance {}
 
 @derive(Copy, Eq)
 pub struct NavalRegionDominanceRow {
-    pub r#region: u32
+    pub area: u32
     pub region_slot: u32
     pub country: u32
     pub current: i64

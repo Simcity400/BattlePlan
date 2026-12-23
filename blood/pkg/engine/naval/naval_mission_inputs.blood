@@ -12,7 +12,7 @@ pub struct NavalMissionInputsOperands {
     pub id: u64
     pub kind: u32
     pub mission_owner: u32
-    pub r#region: u32
+    pub area: u32
     pub raiding_factor: i64
     pub range_base: i64
     pub fuel: [i64; 2]
@@ -37,7 +37,7 @@ pub struct PresenceMap {}
 @derive(Eq)
 pub struct RaidingGrid {
     pub active: u8
-    pub r#region: Option<u32>
+    pub area: Option<u32>
     pub spotting: Option<i64>
     pub targets: Option<[Option<bool>; 2]>
     pub target: TargetOperands

@@ -12,10 +12,10 @@ pub const OrdersGroupMember.ROOT_ORDER: engine.memory.Field<OrdersGroupMember, e
 pub struct MembershipCapacity { pub queries: u64, pub groups: u64, pub roots: u64, pub chunks: u64 }
 
 pub trait MembershipSignals {
-    fn prepare(r#self: Self, members: u64) { sys.missing() }
-    fn available(r#self: Self) -> bool { sys.missing() }
-    fn quiet(r#self: Self) -> Option<(u64, u64)> { sys.missing() }
-    fn group(r#self: Self, receiver: u64, slot: u64) -> Option<((u64, u64), u64)> { sys.missing() }
+    fn prepare(own: Self, members: u64) { sys.missing() }
+    fn available(own: Self) -> bool { sys.missing() }
+    fn quiet(own: Self) -> Option<(u64, u64)> { sys.missing() }
+    fn group(own: Self, receiver: u64, slot: u64) -> Option<((u64, u64), u64)> { sys.missing() }
 }
 
 pub fn MembershipCapacity.grown(capacity: MembershipCapacity, required: MembershipCapacity) -> MembershipCapacity { sys.missing() }

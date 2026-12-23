@@ -1,7 +1,7 @@
 namespace engine.air
 
 @derive(Copy, Eq)
-pub struct AirRegionalMissionRegistration { pub r#region: u32, pub ordinal: u32, pub pointer: u64 }
+pub struct AirRegionalMissionRegistration { pub area: u32, pub ordinal: u32, pub pointer: u64 }
 
 @derive(Eq)
 pub struct AirRegionalMissionRoot { pub address: u64, pub canonical_slot: u32, pub headers: [u8; 64] }
@@ -14,7 +14,7 @@ pub struct WingIdentity {
     pub owner: u32
     pub owner_pointer: u64
     pub owner_slot: u32
-    pub r#region: Option<u32>
+    pub area: Option<u32>
     pub region_pointer: u64
     pub mission_mask: u32
     pub air_base: u64
@@ -28,11 +28,11 @@ pub struct WingIdentity {
 }
 
 pub trait AirRegionalMissionCarry {
-    fn plan(mut r#self: Self, root: AirRegionalMissionRoot) -> (u64, bool)
-    fn held(r#self: Self, token: u64) -> [AirRegionalMissionRegistration] from { r#self }
-    fn carried(mut r#self: Self, token: u64)
-    fn record(mut r#self: Self, token: u64, registration: AirRegionalMissionRegistration)
-    fn read(mut r#self: Self, token: u64)
+    fn plan(mut own: Self, root: AirRegionalMissionRoot) -> (u64, bool)
+    fn held(own: Self, token: u64) -> [AirRegionalMissionRegistration] from { own }
+    fn carried(mut own: Self, token: u64)
+    fn record(mut own: Self, token: u64, registration: AirRegionalMissionRegistration)
+    fn read(mut own: Self, token: u64)
 }
 
 pub fn WingIdentity.new(pointer: u64, pool: u64, row: AirWingRow) -> WingIdentity fails { engine.memory.Refused } { sys.missing() }

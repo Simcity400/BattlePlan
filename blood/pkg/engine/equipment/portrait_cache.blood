@@ -27,13 +27,13 @@ pub struct PortraitCacheReaders {}
 pub struct PortraitCacheReading {}
 
 pub trait PortraitCacheChanges {
-    fn revision(r#self: Self, array: u64) -> Option<(u64, u64)>
-    fn quiet_revision(r#self: Self) -> Option<(u64, u64)> { sys.missing() }
-    fn any_revision(r#self: Self) -> Option<(u64, u64)> { sys.missing() }
+    fn revision(own: Self, array: u64) -> Option<(u64, u64)>
+    fn quiet_revision(own: Self) -> Option<(u64, u64)> { sys.missing() }
+    fn any_revision(own: Self) -> Option<(u64, u64)> { sys.missing() }
 }
 
 pub trait PreImages {
-    fn image(r#self: Self, array: u64) -> Option<Result<PortraitCacheReading, engine.memory.Refused>>
+    fn image(own: Self, array: u64) -> Option<Result<PortraitCacheReading, engine.memory.Refused>>
 }
 
 pub fn PortraitCache.install<A: PreImages>(pre_images: A) { sys.missing() }

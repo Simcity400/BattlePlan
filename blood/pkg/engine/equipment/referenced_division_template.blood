@@ -130,12 +130,12 @@ pub struct RosterDigest { pub roster: u64, pub countries: u64, pub icon_count: u
 pub struct SubunitCount { pub width: Option<i64>, pub token: u32, pub local: bool, pub count: i32 }
 
 pub trait DetailPolicy {
-    fn before_country(mut r#self: Self, country: u32, deployment: Option<u64>) { sys.missing() }
-    fn before_records(mut r#self: Self, templates: [u64]) { sys.missing() }
-    fn demand(mut r#self: Self, country: u32, pointer: u64, template: u64, ordinal: u32) -> ReferencedDivisionTemplateAcquire
-    fn held(mut r#self: Self, template: u64) -> Option<IconCore> { sys.missing() }
-    fn remember(mut r#self: Self, row: IconRow, bytes: [u8], counts: [SubunitCount], variants: [u64], names: [u8]) { sys.missing() }
-    fn placed(mut r#self: Self, ends: [u64; 4]) { sys.missing() }
+    fn before_country(mut own: Self, country: u32, deployment: Option<u64>) { sys.missing() }
+    fn before_records(mut own: Self, templates: [u64]) { sys.missing() }
+    fn demand(mut own: Self, country: u32, pointer: u64, template: u64, ordinal: u32) -> ReferencedDivisionTemplateAcquire
+    fn held(mut own: Self, template: u64) -> Option<IconCore> { sys.missing() }
+    fn remember(mut own: Self, row: IconRow, bytes: [u8], counts: [SubunitCount], variants: [u64], names: [u8]) { sys.missing() }
+    fn placed(mut own: Self, ends: [u64; 4]) { sys.missing() }
 }
 
 pub fn ReferencedDivisionTemplate.clean_roster_digest(state: u64) -> RosterDigest needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

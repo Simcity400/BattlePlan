@@ -28,8 +28,8 @@ pub struct TaskForceFields {
 }
 
 pub trait ShipGatheredServed {
-    fn lookup(r#self: Self, address: u64, len: u64) -> ShipGatheredLookup
-    fn bounds(r#self: Self) -> Option<(u64, u64)> { sys.missing() }
+    fn lookup(own: Self, address: u64, len: u64) -> ShipGatheredLookup
+    fn bounds(own: Self) -> Option<(u64, u64)> { sys.missing() }
 }
 
 pub fn HeldShip.variants_complete(ship: HeldShip) -> bool { sys.missing() }

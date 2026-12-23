@@ -22,7 +22,7 @@ pub fn WeatherManagerReader.custom_sea(reader: WeatherManagerReader, region_id: 
 pub fn WeatherManagerReader.display_arrays(reader: WeatherManagerReader) -> [engine.memory.List; 2] fails { engine.memory.Refused } { sys.missing() }
 pub fn WeatherManagerReader.province_clocks(reader: WeatherManagerReader) -> engine.memory.List fails { engine.memory.Refused } { sys.missing() }
 pub fn WeatherManagerReader.provinces(reader: WeatherManagerReader, mut output: Vec<WeatherManagerProvinceWeatherRow>) fails { engine.memory.Refused } { sys.missing() }
-pub fn WeatherManagerReader.movement_record(reader: WeatherManagerReader, id: i32, r#region: bool) -> u64 fails { engine.memory.Refused } { sys.missing() }
+pub fn WeatherManagerReader.movement_record(reader: WeatherManagerReader, id: i32, area: bool) -> u64 fails { engine.memory.Refused } { sys.missing() }
 pub fn WeatherManagerReader.manager(reader: WeatherManagerReader, mut output: Vec<ManagerRow>) fails { engine.memory.Refused } { sys.missing() }
 pub fn WeatherManagerReader.counts(reader: WeatherManagerReader) -> [u64; 2] { sys.missing() }
 pub fn WeatherManagerReader.sources(reader: WeatherManagerReader, mut output: Vec<ThreatSourceRow>, mut reasons: Vec<u8>) -> SourceOutcome needs { engine.memory.Game } { sys.missing() }

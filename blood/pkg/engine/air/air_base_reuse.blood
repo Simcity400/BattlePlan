@@ -15,10 +15,10 @@ pub struct WalkedBase {
 }
 
 pub trait RegistrationReuse {
-    fn previous(r#self: Self, handle: u64, pointer: u64) -> Option<HeldBase>
-    fn trusted_carried(r#self: Self, handle: u64, pointer: u64) -> bool { sys.missing() }
-    fn reused(mut r#self: Self, handle: u64, pointer: u64)
-    fn begin(mut r#self: Self, handle: u64, pointer: u64)
-    fn container(mut r#self: Self, country: u32)
-    fn walked(mut r#self: Self, move output: WalkedBase)
+    fn previous(own: Self, handle: u64, pointer: u64) -> Option<HeldBase>
+    fn trusted_carried(own: Self, handle: u64, pointer: u64) -> bool { sys.missing() }
+    fn reused(mut own: Self, handle: u64, pointer: u64)
+    fn begin(mut own: Self, handle: u64, pointer: u64)
+    fn container(mut own: Self, country: u32)
+    fn walked(mut own: Self, move output: WalkedBase)
 }

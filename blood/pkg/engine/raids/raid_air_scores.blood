@@ -7,7 +7,7 @@ pub struct RaidAirScoresHeld {}
 
 pub struct RaidAirScoresRow {
     pub country: u32
-    pub r#region: u32
+    pub area: u32
     pub slot: u32
     pub friendly: i64
     pub enemy: i64

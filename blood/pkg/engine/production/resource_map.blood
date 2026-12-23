@@ -39,10 +39,10 @@ pub struct OriginRow {
 }
 
 @derive(Copy, Eq)
-pub struct RegionWeightRow { pub r#region: u32, pub weight: i32 }
+pub struct RegionWeightRow { pub area: u32, pub weight: i32 }
 
 @derive(Copy, Eq)
-pub struct RegionalRow { pub country: u32, pub r#region: u32, pub efficiency: i64 }
+pub struct RegionalRow { pub country: u32, pub area: u32, pub efficiency: i64 }
 
 @derive(Eq)
 pub struct ResourceMapOutcomes {

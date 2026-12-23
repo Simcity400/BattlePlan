@@ -37,10 +37,10 @@ pub enum VariablesScope { Global, Country(u32), State(u32), Character(u32) }
 pub struct VariablesStore { pub scope: VariablesScope, pub container: u64, pub header: [u8; 17], pub seed: Option<u32> }
 
 pub trait VariableCarry {
-    fn plan(mut r#self: Self, store: VariablesStore) -> (u64, Option<(u64, u64)>)
-    fn r#defer(mut r#self: Self, token: u64, scope: VariablesScope, seed: Option<u32>, move head: VariablesHead) -> bool { sys.missing() }
-    fn carry(mut r#self: Self, token: u64, mut entries: [VariablesRow], mut names: [u8])
-    fn read(mut r#self: Self, token: u64, outcome: engine.memory.Outcome, entries: [VariablesRow], names: [u8])
+    fn plan(mut own: Self, store: VariablesStore) -> (u64, Option<(u64, u64)>)
+    fn r#defer(mut own: Self, token: u64, scope: VariablesScope, seed: Option<u32>, move head: VariablesHead) -> bool { sys.missing() }
+    fn carry(mut own: Self, token: u64, mut entries: [VariablesRow], mut names: [u8])
+    fn read(mut own: Self, token: u64, outcome: engine.memory.Outcome, entries: [VariablesRow], names: [u8])
 }
 
 pub fn Variables.count_scopes(game_state: u64) -> ScopeWalk needs { engine.memory.Game } { sys.missing() }

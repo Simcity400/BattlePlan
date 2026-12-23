@@ -82,15 +82,15 @@ pub struct VariantStatFingerprint {
 pub struct VerifiedStat { pub variant_id: u64, pub classifier_flags: u64, pub value: i64 }
 
 pub trait StatWitness {
-    fn quiet(r#self: Self) -> QuietToken fails { engine.memory.Refused } { sys.missing() }
-    fn record_withheld(mut r#self: Self, lane: u64, reason: str) { sys.missing() }
+    fn quiet(own: Self) -> QuietToken fails { engine.memory.Refused } { sys.missing() }
+    fn record_withheld(mut own: Self, lane: u64, reason: str) { sys.missing() }
 }
 
 pub trait OrganisationCarry {
-    fn fresh(mut r#self: Self, index: u64, source: RegistryRow) -> bool fails { engine.memory.Refused }
-    fn read(mut r#self: Self, index: u64, source: RegistryRow) { sys.missing() }
-    fn stats_carried(mut r#self: Self, source_index: u64, source: RegistryRow, before: QuietToken, move fingerprint: VariantStatFingerprint, raw: [i64; 10], readable: [bool; 10]) -> Option<([Option<i64>; 10], [Option<str>; 10])> { sys.missing() }
-    fn remember_stats(mut r#self: Self, index: u64, source: RegistryRow, move fingerprint: VariantStatFingerprint, raw: [i64; 10], readable: [bool; 10], values: [Option<i64>; 10], refusals: [Option<str>; 10]) { sys.missing() }
+    fn fresh(mut own: Self, index: u64, source: RegistryRow) -> bool fails { engine.memory.Refused }
+    fn read(mut own: Self, index: u64, source: RegistryRow) { sys.missing() }
+    fn stats_carried(mut own: Self, source_index: u64, source: RegistryRow, before: QuietToken, move fingerprint: VariantStatFingerprint, raw: [i64; 10], readable: [bool; 10]) -> Option<([Option<i64>; 10], [Option<str>; 10])> { sys.missing() }
+    fn remember_stats(mut own: Self, index: u64, source: RegistryRow, move fingerprint: VariantStatFingerprint, raw: [i64; 10], readable: [bool; 10], values: [Option<i64>; 10], refusals: [Option<str>; 10]) { sys.missing() }
 }
 
 pub fn EquipmentVariant.verified_cached_stat<A: StatWitness>(variant: u64, lane: u64, witness: A) -> VerifiedStat needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
