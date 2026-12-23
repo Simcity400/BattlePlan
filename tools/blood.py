@@ -228,8 +228,8 @@ def setup(arguments):
     if not (TREE / ".blood").is_dir():
         scratch.require_free(ROOT, FREE_FLOOR)
     print(f"compiler: {install(source)}", flush=True)
-    print(f"{ROOT.name}: {warm()}")
-    return 0
+    print(f"{ROOT.name}: {warm()}", flush=True)
+    return subprocess.run([sys.executable, str(ROOT / "tools" / "blood" / "libs.py")]).returncode
 
 
 def wide_instructions(program):

@@ -1,0 +1,7 @@
+province	U32	-
+duration	I32	-
+day	I32	-
+attackers	U64List	-
+defenders	U64List	-
+attacker_classes	U32List	-
+defender_classes	U32List	-

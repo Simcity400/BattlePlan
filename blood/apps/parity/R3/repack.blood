@@ -1,0 +1,108 @@
+/// Packs the zstd sections of a recording anew and compares them with the bytes that the Rust app wrote.
+namespace parity_r3
+
+/// How the Rust app packs a section (`recording-format/src/codec.rs` and `writer/tighten.rs`). The nightlies that
+/// wrote format 6 looked further back.
+@derive(Copy)
+priv enum Way {
+    /// In one go up to 256 KiB, and through the library's buffers above.
+    BySize
+    InOneGo
+    /// In steps through the library's buffers.
+    InSteps
+}
+
+const WAYS: [(str, codec.zstd.Effort, Way); 11] = [
+    ("a tightened recording", codec.zstd.Effort { level: 19, window_log: 18, long_distance: false }, Way.InSteps),
+    ("a settled recording", codec.zstd.Effort { level: 12, window_log: 18, long_distance: false }, Way.BySize),
+    ("long settled sections", codec.zstd.Effort { level: 12, window_log: 22, long_distance: true }, Way.BySize),
+    ("while recording", codec.zstd.Effort { level: 6, window_log: 18, long_distance: false }, Way.BySize),
+    ("while recording, in steps", codec.zstd.Effort { level: 6, window_log: 18, long_distance: false }, Way.InSteps),
+    ("packs of small sections", codec.zstd.Effort { level: 17, window_log: 20, long_distance: false }, Way.BySize),
+    ("in a hurry", codec.zstd.Effort { level: 1, window_log: 15, long_distance: false }, Way.BySize),
+    ("format 6, settled", codec.zstd.Effort { level: 12, window_log: 22, long_distance: false }, Way.BySize),
+    ("format 6, long settled sections", codec.zstd.Effort { level: 12, window_log: 24, long_distance: true }, Way.BySize),
+    ("format 6, while recording", codec.zstd.Effort { level: 6, window_log: 22, long_distance: false }, Way.BySize),
+    ("format 6, settled in the background", codec.zstd.Effort { level: 19, window_log: 22, long_distance: false }, Way.InOneGo),
+]
+
+const ONE_GO: u64 = 262_144
+
+/// The effort for a section that builds on another one.
+const ON_BASE: codec.zstd.Effort = codec.zstd.Effort { level: 19, window_log: 23, long_distance: false }
+
+/// Prints how many of every `every`th section came out byte for byte, by the way that gave its bytes.
+pub fn repack(path: str, every: u64) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let extents: Vec<record.file.Extent> = []
+    {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let zstd = container.extents(mut unpacker)?.filter { extent => extent.codec == .Zstd || extent.codec == .ZstdOn }
+        for i in 0..zstd.len() {
+            if i % every == 0 { extents.push(zstd[i]) }
+        }
+    }
+    let tried = std.tasks.par_map_dynamic(extents, 1) { extent => try way_of(container, extent) }
+    let found: Vec<Option<u64>> = Vec.with_capacity(tried.len())
+    for result in move tried { found.push((move result)?) }
+    let out = std.bytes.Bytes.new()
+    let same: u64 = 0
+    for i in 0..WAYS.len() + 1 {
+        let count = found.count { way => way == .Some(i) }
+        same += count
+        if count > 0 { out.push_str("$count as ${if i < WAYS.len() { WAYS[i].0 } else { "a section on another one" }}\n") }
+    }
+    let (long, long_same) = (0u64, 0u64)
+    for i in 0..extents.len() {
+        if extents[i].raw.to_u64() > ONE_GO {
+            long += 1
+            if found[i] is .Some(_) { long_same += 1 }
+        }
+    }
+    out.push_str("$same of ${extents.len()} zstd sections packed to the same bytes, $long_same of $long among those above 256 KiB\n")
+    for i in 0..extents.len() {
+        if found[i] is .None { out.push_str("differs: ${extents[i].stored} bytes at ${extents[i].offset}, raw ${extents[i].raw}\n") }
+    }
+    out
+}
+
+/// The way that packs a section to the bytes it has, by its place in `WAYS`, or after them for one on a base.
+priv fn way_of(container: record.file.Container, extent: record.file.Extent) -> Option<u64> needs { record.file.Reading } fails { record.file.Refused } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let stored = container.stored(extent)?
+    let raw = container.section(extent, mut unpacker)?
+    let packed: Vec<u8> = []
+    if extent.codec == .ZstdOn {
+        let history = container.section(record.file.base_of(extent, stored)?, mut unpacker)?
+        pack_on(history, raw, mut packed)?
+        return if stored.view_of().ends_with(packed) { .Some(WAYS.len()) } else { .None }
+    }
+    for i in 0..WAYS.len() {
+        packed.clear()
+        pack_as(WAYS[i].1, WAYS[i].2, raw, mut packed)?
+        if packed == stored { return .Some(i) }
+    }
+    .None
+}
+
+priv fn pack_on(base: [u8], raw: [u8], mut out: Vec<u8>) needs { codec.zstd.Library } fails { record.file.Refused } {
+    let packer = codec.zstd.Packer.open(ON_BASE) catch { codec.zstd.Refused { why } => fail unpacked(why) }
+    defer packer.close()
+    let _ = packer.pack_on(base, raw, mut out) { => true } catch { codec.zstd.Refused { why } => fail unpacked(why) }
+}
+
+priv fn pack_as(effort: codec.zstd.Effort, way: Way, raw: [u8], mut out: Vec<u8>) needs { codec.zstd.Library } fails { record.file.Refused } {
+    let packer = codec.zstd.Packer.open(effort) catch { codec.zstd.Refused { why } => fail unpacked(why) }
+    defer packer.close()
+    let done = match way {
+        .BySize => if raw.len() > ONE_GO { try packer.pack_long(raw, mut out) } else { try packer.pack(raw, mut out) }
+        .InOneGo => try packer.pack(raw, mut out)
+        .InSteps => try { let _ = packer.pack_on([], raw, mut out) { => true }? }
+    }
+    if done is .Err(codec.zstd.Refused { why }) { fail unpacked(why) }
+}
+
+priv fn unpacked(why: str) -> record.file.Refused { record.file.damaged("a section", "does not pack: $why") }
