@@ -1,0 +1,19 @@
+namespace sys.process
+
+test "a test's own folders pass and the user's are refused" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-folders")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        Folders.under(folder.path(), folder.path()).refuse_the_users_own()?
+        let layout = Layout.current()
+        let .Some(home) = std.sys.Env.var(if layout is .Windows { "USERPROFILE" } else { "HOME" }) else { return }
+        let refused = false
+        let users = Folders.under(joined(layout, home, below_home(layout, .Config)), joined(layout, home, below_home(layout, .Data)))
+        users.refuse_the_users_own() catch { NoFolder { .. } => { refused = true } }
+        assert refused
+    }
+}
+
+test "the program's own folders come from its environment" {
+    provide { std.sys.Host } { assert Folders.from_env() == Folders.locate(Layout.current(), { name => std.sys.Env.var(name) }) }
+}
