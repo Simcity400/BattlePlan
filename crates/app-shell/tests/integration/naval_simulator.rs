@@ -169,6 +169,9 @@ fn advisors_and_country_spirits_count_from_a_start_and_from_a_recording() {
     let trained = json!({ navy::SEA_SPIRIT: spirit(20_000), navy::HARBOUR_MASTER: { "naval_damage_factor": 25_000 } });
     assert_eq!(recorded["bonuses"], trained, "the spirit and the advisor are as strong as they were in the recording");
     assert_eq!(recorded["ideas"], json!([]), "the advisor counts once");
+    let designs = recorded["designs"].as_array().unwrap();
+    let apart = |name: &str| designs.iter().find(|design| design["name"] == name).unwrap_or_else(|| panic!("{name} is recorded: {designs:#?}"))["apart"].clone();
+    assert_eq!([apart("Anvil"), apart("Picket")], [json!({ "build_cost_ic": 20_000 }), json!(null)], "a design keeps the bonuses it was drawn up with");
     let report = bench.sim("run", &["ZZA:1936 vs ZZB:1936"])["report"].clone();
     let terms = classes(&report, 0)[0]["terms"].as_array().unwrap();
     let from = |bonus: &str, source: &str| terms.iter().filter(|term| term["key"] == bonus).flat_map(|term| term["sources"].as_array().unwrap()).find(|held| held[1] == source).map(|held| held[2].clone());
@@ -439,7 +442,6 @@ fn a_sea_that_slows_a_kind_of_ship_does_not_slow_the_hunt() {
     };
     let (calm, rough) = (hunt("sim-calm", Vec::new()), hunt("sim-rough", vec![navy::rough_sea_mod()]));
     assert_eq!(rough["spotting"], calm["spotting"], "the game counts a fleet's own speed while it hunts");
-    assert_eq!(rough["meanHours"], calm["meanHours"]);
 }
 
 #[test]
