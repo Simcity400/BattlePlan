@@ -1,0 +1,7 @@
+/// The game's rules: a Rust module `game_values::calendar` is the folder `time`, `game_model::peace` is
+/// `game.model.peace`, and `game_base::fixed5` is `game.values.fixed5`.
+namespace game
+
+/// Why an answer can't be given. The text is what the user or the recording shows.
+@derive(Eq)
+pub struct Refused { pub why: str }
