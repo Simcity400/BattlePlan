@@ -79,7 +79,6 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
         stamp: 1,
         parent: None,
         pauses: false,
-        playing: false,
         clock: Default::default(),
     }));
     let parent = details.top().expect("opened").id;

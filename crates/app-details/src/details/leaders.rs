@@ -400,6 +400,7 @@ pub struct Held {
     drawn: Option<u64>,
     reading: Option<(u64, Arc<Live>)>,
     renewed: u32,
+    resizing: bool,
 }
 
 impl Held {
@@ -428,6 +429,7 @@ impl Held {
             drawn: None,
             reading: None,
             renewed: 0,
+            resizing: false,
         }
     }
 
@@ -489,6 +491,10 @@ pub struct Leaders {
 impl Leaders {
     pub fn has(&self, id: DetailId) -> bool {
         self.held.contains_key(&id)
+    }
+
+    pub fn ready(&self, window: &Window) -> bool {
+        self.held.get(&window.id).is_some_and(|held| held.widget.is_some() && !held.resizing)
     }
 
     pub fn get(&self, id: DetailId) -> Option<&Held> {
@@ -754,8 +760,19 @@ impl Leaders {
         for window in open {
             let Some(held) = self.held.get_mut(&window.id) else { continue };
             let mut rect = pixels(window.rect, ppp);
+            held.resizing = false;
+            if held.laid_columns != Some(self.columns) {
+                let (w, h) = if self.columns == DossierColumns::Two { TWO_SIZE } else { SIZE };
+                if held.laid_columns.is_some() || (w, h) != (window.rect.w, window.rect.h) {
+                    held.resizing = true;
+                    self.resizes.push((window.id, Area::new(window.rect.x, window.rect.y, w, h)));
+                }
+                held.laid_columns = Some(self.columns);
+            }
+            let read = showing(&self.reads, held, window.id);
             let widget = match held.widget {
                 Some(widget) => widget,
+                None if matches!(read, None | Some(Read::Loading)) && window.withheld() => continue,
                 None => {
                     let widget = renderer.add_widget(RenderPlacement { rect, layer: Layer::Detached }).map_err(|why| why.to_string())?;
                     held.widget = Some(widget);
@@ -763,15 +780,6 @@ impl Leaders {
                     widget
                 }
             };
-
-            if held.laid_columns != Some(self.columns) {
-                let (w, h) = if self.columns == DossierColumns::Two { TWO_SIZE } else { SIZE };
-                if held.laid_columns.is_some() || (w, h) != (window.rect.w, window.rect.h) {
-                    self.resizes.push((window.id, Area::new(window.rect.x, window.rect.y, w, h)));
-                }
-                held.laid_columns = Some(self.columns);
-            }
-            let read = showing(&self.reads, held, window.id);
             let pin_result = pin_state(window, held);
             let pin_refused = pin_result.err();
             let size = (rect.width(), rect.height());
@@ -815,8 +823,7 @@ impl Leaders {
 
     pub fn order(&self, details: &Details, size: [u32; 2]) -> Vec<(DetailId, WidgetId, PixelClip)> {
         details
-            .windows()
-            .iter()
+            .visible()
             .filter(|window| window.endpoint == DETAIL)
             .filter_map(|window| {
                 let held = self.held.get(&window.id)?;
@@ -898,8 +905,7 @@ impl Leaders {
 
     pub fn access(&self, details: &Details, ppp: f32) -> Vec<crate::access::Window> {
         details
-            .windows()
-            .iter()
+            .visible()
             .filter(|window| window.endpoint == DETAIL)
             .filter_map(|window| {
                 let held = self.held.get(&window.id)?;

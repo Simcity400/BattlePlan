@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use app_shell::access::{self, Window};
 use app_shell::chrome::Act;
+use app_shell::details::game::{self, Games, Step};
 use app_shell::details::{Host, Part};
 use app_state::details::{Area, DetailId, Details, DetailsEvent, Fit, Opening, Origin, Shown};
 use app_state::layout::PlacementId;
@@ -32,16 +33,15 @@ fn opening(subject: &str, source: Area) -> Opening {
         stamp: 3,
         parent: None,
         pauses: false,
-        playing: false,
         clock: Default::default(),
     }
 }
 
-fn facts(members: usize) -> Arc<Tooltip> {
+fn facts(title: &str, members: usize) -> Arc<Tooltip> {
     let mut rows = vec![TipRow::new("Total", TipValue::Figure("1,234".into()))];
     rows.extend((0..members).map(|at| TipRow { indent: true, ..TipRow::new(format!("Country {at}"), TipValue::Figure(format!("{}", 100 - at))) }));
     rows.push(TipRow { indent: true, ..TipRow::new("Unknown partner", TipValue::NotRecorded) });
-    Arc::new(Tooltip::new("40 other partners", Some(48), rows, Rect::new(0.0, 0.0, 10.0, 10.0)))
+    Arc::new(Tooltip::new(title, Some(48), rows, Rect::new(0.0, 0.0, 10.0, 10.0)))
 }
 
 struct Bench {
@@ -88,7 +88,7 @@ impl Bench {
     fn open(&mut self, subject: &str, source: Area, members: usize) -> DetailId {
         self.details.step(DetailsEvent::Open(opening(subject, source)));
         let id = self.details.top().expect("opened").id;
-        self.host.adopt(id, facts(members));
+        self.host.replace(id, facts(&format!("{subject} partners"), members));
         id
     }
 
@@ -97,6 +97,7 @@ impl Bench {
         let px = Rect::new(view.x * self.ppp, view.y * self.ppp, view.right() * self.ppp, view.bottom() * self.ppp);
         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, 1);
         self.host.sync(&self.details, px, &mut self.renderer, &cx, self.ppp, &Default::default()).expect("windows draw");
+        crate::common::see(&mut self.details, |window| self.host.ready(window));
     }
 
     fn at(&self, x: f32, y: f32) -> Option<(DetailId, Part)> {
@@ -140,7 +141,6 @@ fn designers_keep_the_hour_they_opened_during_playback(bench: &mut Bench) {
         let mut request = opening("recorded", Area::new(100.0, 100.0, 40.0, 20.0));
         request.endpoint = endpoint.into();
         request.clock = clock_for(endpoint, Clock::Playhead);
-        request.playing = true;
         bench.details.step(DetailsEvent::Open(request));
     }
     assert_eq!(bench.details.windows().len(), 2);
@@ -164,10 +164,25 @@ fn switching_subjects_releases_the_original_open_target(bench: &mut Bench) {
     let roster = TemplateShown { template: 2, hour: 48, stats: Vec::new() }.subject();
     bench.details.step(DetailsEvent::Retarget { id, subject: roster });
     assert_eq!(game::open_template(&bench.details, &dashboard(2), 48), Some(id));
+    assert_eq!(game::open_template(&bench.details, &dashboard(2), 49), Some(id), "the window that is still on its way is the one asked for, whatever the hour");
+    bench.details.step(DetailsEvent::Seen { id, playing: false });
     assert_eq!(game::open_template(&bench.details, &dashboard(2), 49), None);
     assert_eq!(game::open_template(&bench.details, &dashboard(1), 48), None);
     bench.details.step(DetailsEvent::Open(first));
     assert_ne!(bench.details.top().unwrap().id, id);
+}
+
+fn a_second_link_opened_inside_a_window_ends_the_waiting_of_the_first(bench: &mut Bench) {
+    bench.reset(Area::new(0.0, 40.0, 1280.0, 760.0), 1.0);
+    let parent = bench.open("A", Area::new(100.0, 100.0, 40.0, 20.0), 3);
+    bench.sync();
+    let mut link = |subject: &str| {
+        bench.details.step(DetailsEvent::Open(Opening { from: Origin::Detail { id: parent, key: 1 }, source: None, parent: Some(parent), ..opening(subject, Area::new(100.0, 100.0, 40.0, 20.0)) }));
+        bench.details.windows().iter().map(|window| window.subject.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(link("first"), ["A", "first"]);
+    assert_eq!(link("second"), ["A", "second"], "one window waits at a time");
+    assert_eq!(link("A"), ["A"], "and going back to one that is open ends the waiting too");
 }
 
 fn a_window_dragged_past_the_viewport_is_clipped_to_it_for_drawing_and_hit_testing(bench: &mut Bench) {
@@ -274,7 +289,7 @@ fn only_loaded_links_are_actions(bench: &mut Bench) {
     let mut readers = Readers::default();
     let job = readers.follow(&bench.details).pop().unwrap();
     let link = projects::Link { endpoint: projects::TECHNOLOGY, subject: "tech".into(), title: "Technology".into(), hour: job.hour };
-    bench.host.adopt(job.id, facts(1));
+    bench.host.replace(job.id, facts("Project", 1));
     bench.sync();
     let access = |readers: &Readers| bench.host.access(&bench.details, bench.ppp, readers);
     let row = |windows: &[Window], id, at| {
@@ -289,9 +304,113 @@ fn only_loaded_links_are_actions(bench: &mut Bench) {
     assert_eq!(row(&windows, job.id, 0), (Role::ListItem, false));
 }
 
+fn game_frame(bench: &mut Bench, games: &mut Games) -> Vec<Box<game::Job>> {
+    let mut asked = Vec::new();
+    for step in games.follow(&bench.details, bench.ppp, Some(("one campaign", "r1", 1)), None, &[]) {
+        match step {
+            Step::Compose(job) => asked.push(job),
+            Step::Resize { id, rect } => drop(bench.details.step(DetailsEvent::Resize { id, rect })),
+            Step::Close(id) => drop(bench.details.step(DetailsEvent::Close(id))),
+            Step::Move { id, dx, dy } => drop(bench.details.step(DetailsEvent::Drag { id, dx, dy })),
+        }
+    }
+    games.close_gone(&bench.details, &mut bench.renderer);
+    let view = bench.details.viewport().unwrap();
+    let px = Rect::new(view.x * bench.ppp, view.y * bench.ppp, view.right() * bench.ppp, view.bottom() * bench.ppp);
+    games.sync(&bench.details, px, &mut bench.renderer, &bench.tokens, &bench.styles, &*bench.text, bench.ppp, 1).unwrap();
+    crate::common::see(&mut bench.details, |window| games.ready(window));
+    asked
+}
+
+#[test]
+fn a_game_window_is_seen_once_its_picture_fits_it_and_is_not_there_for_anybody_before() {
+    app_shell::install();
+    let mut bench = Bench::new(Area::new(0.0, 40.0, 1920.0, 1000.0), 1.5);
+    let blank = {
+        let gpu = &bench.gpu.map;
+        Arc::new(viewer_window_host::Composition::blank(&gpu.device, &gpu.queue, [1280, 720]).unwrap())
+    };
+    let designer = |subject: &str| Opening { endpoint: game::DESIGNER.into(), fit: Fit::Centred, size: (960.0, 720.0), ..opening(subject, Area::new(100.0, 100.0, 40.0, 20.0)) };
+    for (view, pictures) in [(Area::new(0.0, 40.0, 1920.0, 1000.0), 1), (Area::new(0.0, 40.0, 960.0, 540.0), 2)] {
+        bench.reset(view, 1.5);
+        let mut games = Games::default();
+        bench.details.step(DetailsEvent::Open(designer("first")));
+        let first = bench.details.top().unwrap().id;
+        let mut waiting: Vec<Box<game::Job>> = (0..4).flat_map(|_| game_frame(&mut bench, &mut games)).collect();
+        assert_eq!(waiting.len(), 1, "laying the window out before the answer asks for no other picture");
+        let middle = [view.w * 0.75, (view.y + view.h / 2.0) * 1.5];
+        let mut answers = 0;
+        while let Some(job) = waiting.pop() {
+            assert!(!bench.details.window(first).unwrap().seen, "it is not seen with {answers} of its pictures");
+            assert!(games.at(&bench.details, middle).is_none() && games.access(&bench.details, 1.5).is_empty(), "nor there for the pointer or a screen reader");
+            assert!(games.composed(game::Reply { id: job.id, epoch: job.epoch, hour: job.asked.hour, scale: job.view.scale, result: Ok(Arc::clone(&blank)) }));
+            answers += 1;
+            waiting.extend((0..4).flat_map(|_| game_frame(&mut bench, &mut games)));
+        }
+        let window = bench.details.window(first).unwrap();
+        let size = (1280.0_f32.min(view.w), 720.0_f32.min(view.h));
+        assert_eq!((answers, window.seen, (window.rect.w, window.rect.h)), (pictures, true, size), "it is seen at its final size");
+        assert!(games.at(&bench.details, middle).is_some_and(|(_, id, _)| id == first) && games.access(&bench.details, 1.5).len() == 1);
+
+        bench.details.step(DetailsEvent::Open(designer("second")));
+        let second = bench.details.top().unwrap().id;
+        let seen = |bench: &Bench| [first, second].map(|id| bench.details.window(id).map(|window| window.seen));
+        for _ in 0..3 {
+            game_frame(&mut bench, &mut games);
+        }
+        assert_eq!(seen(&bench), [Some(true), Some(false)], "the window it replaces stays until the next one is seen");
+        bench.details.step(DetailsEvent::Late(second));
+        let asked: Vec<_> = (0..2).flat_map(|_| game_frame(&mut bench, &mut games)).collect();
+        assert_eq!((seen(&bench), asked.len()), ([None, Some(true)], 0), "a picture that does not come still gives a window");
+        let nodes = |games: &Games| games.access(&bench.details, 1.5).pop().unwrap().nodes;
+        let loading = |games: &Games| nodes(games).iter().any(|node| node.value.as_deref() == Some(game::READING));
+        assert!(loading(&games) && nodes(&games).iter().any(|node| node.name.starts_with("Close")), "it says that it is loading and can be closed");
+    }
+}
+
+#[test]
+fn a_game_window_opened_while_time_plays_is_seen_with_its_first_whole_answer_and_never_with_a_picture_that_does_not_fit() {
+    app_shell::install();
+    let mut bench = Bench::new(Area::new(0.0, 40.0, 1920.0, 1000.0), 1.5);
+    let blank = {
+        let gpu = &bench.gpu.map;
+        Arc::new(viewer_window_host::Composition::blank(&gpu.device, &gpu.queue, [1280, 720]).unwrap())
+    };
+    let (large, small) = (Area::new(0.0, 40.0, 1920.0, 1000.0), Area::new(0.0, 40.0, 960.0, 540.0));
+    for (view, refused, late, answers) in [(large, false, false, 1), (small, false, false, 2), (large, true, false, 1), (small, false, true, 2)] {
+        bench.reset(view, 1.5);
+        let mut games = Games::default();
+        let opening = Opening { endpoint: game::DESIGNER.into(), fit: Fit::Centred, size: (960.0, 720.0), clock: app_state::details::Clock::Playhead, ..opening("playing", Area::new(100.0, 100.0, 40.0, 20.0)) };
+        let mut hour = opening.hour;
+        bench.details.step(DetailsEvent::Open(opening));
+        let id = bench.details.top().unwrap().id;
+        if late {
+            bench.details.step(DetailsEvent::Late(id));
+        }
+        let (mut under_way, mut given) = (game_frame(&mut bench, &mut games), 0);
+        let whole = |bench: &Bench, games: &Games| games.access(&bench.details, 1.5).pop().is_some_and(|window| window.nodes.iter().all(|node| node.value.as_deref() != Some(game::READING)));
+        for frame in 0..20 {
+            hour += 1;
+            bench.details.step(DetailsEvent::Playhead(hour));
+            let asked = game_frame(&mut bench, &mut games);
+            assert_eq!(whole(&bench, &games), given == answers, "in frame {frame} with {given} of {answers} answers");
+            assert_eq!(bench.details.window(id).unwrap().seen, late || given == answers);
+            if given == answers {
+                break;
+            }
+            for job in std::mem::replace(&mut under_way, asked) {
+                let result = if refused { Err(viewer_window_host::GameWindowError::Refused("no such design".into())) } else { Ok(Arc::clone(&blank)) };
+                assert!(games.composed(game::Reply { id: job.id, epoch: job.epoch, hour: job.asked.hour, scale: job.view.scale, result }) && job.asked.hour < hour, "every answer is of an hour that has passed");
+                given += 1;
+            }
+        }
+        assert_eq!(given, answers, "the first whole answer is enough");
+    }
+}
+
 #[test]
 fn game_windows_keep_one_owner_per_open_campaign_and_ask_again_once_their_content_or_folders_change() {
-    use app_shell::details::game::{self, Campaign, Games, Job, Reply, Step};
+    use app_shell::details::game::{Campaign, Job, Reply};
     use viewer_window_host::{GameWindowError, Service, WindowCache, WindowCacheKey};
 
     let folder = std::env::temp_dir().join(format!("bp-game-window-content-{}", std::process::id()));
@@ -421,6 +540,7 @@ fn detail_host_windows_hit_test_scroll_clip_report_cost_and_activate() {
     two_overlapping_windows_hit_test_in_the_order_they_draw_and_raising_one_changes_both(&mut bench);
     designers_keep_the_hour_they_opened_during_playback(&mut bench);
     switching_subjects_releases_the_original_open_target(&mut bench);
+    a_second_link_opened_inside_a_window_ends_the_waiting_of_the_first(&mut bench);
     a_window_dragged_past_the_viewport_is_clipped_to_it_for_drawing_and_hit_testing(&mut bench);
     a_long_list_scrolls_inside_its_window_and_only_visible_rows_are_published(&mut bench);
     the_host_retains_no_colour_target_and_reports_what_each_window_costs(&mut bench);

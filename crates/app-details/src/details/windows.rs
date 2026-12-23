@@ -46,7 +46,7 @@ pub fn points(rect: Rect, ppp: f32) -> egui::Rect {
 }
 
 pub fn topmost<H, T>(details: &Details, px: [f32; 2], viewport: Option<Rect>, held: &BTreeMap<DetailId, H>, rect: impl Fn(&Window, &H) -> Option<Rect>, hit: impl Fn(&H, [f32; 2]) -> T) -> Option<(usize, DetailId, T)> {
-    details.windows().iter().enumerate().rev().find_map(|(index, window)| {
+    details.windows().iter().enumerate().rev().filter(|(_, window)| window.seen).find_map(|(index, window)| {
         let held = held.get(&window.id)?;
         let rect = rect(window, held)?;
         let r = seen(viewport, rect)?;

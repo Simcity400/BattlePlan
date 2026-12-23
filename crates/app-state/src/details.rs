@@ -98,8 +98,6 @@ pub struct Opening {
     pub parent: Option<DetailId>,
     pub pauses: bool,
     #[serde(default)]
-    pub playing: bool,
-    #[serde(default)]
     pub clock: Clock,
 }
 
@@ -119,6 +117,18 @@ pub struct Window {
     pub pauses: bool,
     #[serde(default)]
     pub clock: Clock,
+    #[serde(default)]
+    pub seen: bool,
+    #[serde(skip)]
+    pub late: bool,
+}
+
+pub const PATIENCE: f64 = 1.5;
+
+impl Window {
+    pub fn withheld(&self) -> bool {
+        !self.seen && !self.late
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -133,6 +143,10 @@ pub struct Details {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum DetailsEvent {
     Open(Opening),
+    #[serde(skip)]
+    Seen { id: DetailId, playing: bool },
+    #[serde(skip)]
+    Late(DetailId),
     Raise(DetailId),
     #[serde(skip)]
     Retarget { id: DetailId, subject: String },
@@ -211,6 +225,22 @@ impl Details {
         self.viewport
     }
 
+    pub fn waiting(&self) -> Option<&Window> {
+        self.windows.iter().rev().find(|window| !window.seen)
+    }
+
+    pub fn visible(&self) -> impl DoubleEndedIterator<Item = &Window> + Clone {
+        self.windows.iter().filter(|window| window.seen)
+    }
+
+    pub fn find(&self, endpoint: &str, subject: &str, hour: i32) -> Option<&Window> {
+        self.windows.iter().find(|window| window.endpoint == endpoint && window.subject == subject && (window.hour == hour || !window.seen))
+    }
+
+    pub fn fits(&self, area: Area) -> Area {
+        self.viewport.map_or(area, |viewport| fitted(area, viewport))
+    }
+
     fn at(&self, id: DetailId) -> Option<usize> {
         self.windows.iter().position(|window| window.id == id)
     }
@@ -257,22 +287,17 @@ impl Details {
         if !size_ok || opening.source.is_some_and(|source| !source.finite()) {
             return Outcome::refuse(NO_SUBJECT);
         }
-        if let Some(at) = self.windows.iter().position(|window| window.endpoint == opening.endpoint && window.subject == opening.subject && window.hour == opening.hour) {
-            let window = self.windows.remove(at);
-            let id = window.id;
-            self.windows.push(window);
-            return Outcome::one(DetailsEffect::Focus(id));
+        if let Some(id) = self.find(&opening.endpoint, &opening.subject, opening.hour).map(|window| window.id) {
+            let mut out = self.end_waiting(Some(id));
+            out.extend(self.at(id).map(|at| self.raise(at).effects()).into_iter().flatten());
+            return Outcome::Applied(out);
         }
+        let ended = self.end_waiting(None);
         let viewport = self.viewport.unwrap_or(Area::new(0.0, 0.0, opening.size.0, opening.size.1));
         let parent = opening.parent.and_then(|parent| self.window(parent)).map(|window| window.rect);
         let rect = place(opening.size, opening.fit, opening.source, parent, viewport);
         self.next += 1;
         let id = DetailId(self.next);
-        let mut out = Vec::new();
-        if opening.pauses && opening.playing && !self.lease {
-            self.lease = true;
-            out.push(DetailsEffect::Pause);
-        }
         self.windows.push(Window {
             id,
             endpoint: opening.endpoint,
@@ -287,8 +312,33 @@ impl Details {
             parent: opening.parent,
             pauses: opening.pauses,
             clock: opening.clock,
+            seen: false,
+            late: false,
         });
-        out.push(DetailsEffect::Focus(id));
+        Outcome::Applied(ended)
+    }
+
+    fn end_waiting(&mut self, but: Option<DetailId>) -> Vec<DetailsEffect> {
+        self.waiting().map(|window| window.id).filter(|id| Some(*id) != but).map(|id| self.close(id).effects()).unwrap_or_default()
+    }
+
+    fn raise(&mut self, at: usize) -> Outcome<DetailsEffect> {
+        let window = self.windows.remove(at);
+        let (id, seen) = (window.id, window.seen);
+        self.windows.push(window);
+        if seen { Outcome::one(DetailsEffect::Focus(id)) } else { Outcome::none() }
+    }
+
+    fn see(&mut self, id: DetailId, playing: bool) -> Outcome<DetailsEffect> {
+        let Some(window) = self.windows.iter_mut().find(|window| window.id == id) else { return Outcome::Ignored(Ignored::Stale) };
+        if std::mem::replace(&mut window.seen, true) {
+            return Outcome::Ignored(Ignored::Unchanged);
+        }
+        let mut out = Vec::new();
+        if window.pauses && playing && !self.lease {
+            self.lease = true;
+            out.push(DetailsEffect::Pause);
+        }
         Outcome::Applied(out)
     }
 }
@@ -300,6 +350,11 @@ impl Machine for Details {
     fn step(&mut self, event: DetailsEvent) -> Outcome<DetailsEffect> {
         match event {
             DetailsEvent::Open(opening) => self.open(opening),
+            DetailsEvent::Seen { id, playing } => self.see(id, playing),
+            DetailsEvent::Late(id) => {
+                let Some(at) = self.at(id) else { return Outcome::Ignored(Ignored::Stale) };
+                if std::mem::replace(&mut self.windows[at].late, true) { Outcome::Ignored(Ignored::Unchanged) } else { Outcome::none() }
+            }
             DetailsEvent::Retarget { id, subject } => {
                 if subject.is_empty() {
                     return Outcome::refuse(NO_SUBJECT);
@@ -310,9 +365,7 @@ impl Machine for Details {
             }
             DetailsEvent::Raise(id) => {
                 let Some(at) = self.at(id) else { return Outcome::Ignored(Ignored::Stale) };
-                let window = self.windows.remove(at);
-                self.windows.push(window);
-                Outcome::one(DetailsEffect::Focus(id))
+                self.raise(at)
             }
             DetailsEvent::Drag { id, dx, dy } => {
                 let Some(at) = self.at(id) else { return Outcome::Ignored(Ignored::Stale) };

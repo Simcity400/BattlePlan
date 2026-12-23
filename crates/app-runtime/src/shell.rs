@@ -991,6 +991,9 @@ struct Routing {
     zoom: ZoomWheel,
     event: Option<egui::Event>,
     hovered: Option<Surface>,
+    awaited: Option<(app_state::details::DetailId, f64)>,
+    dismissing: Option<app_state::details::DetailId>,
+    arrived: Option<app_state::details::DetailId>,
     pointer: Option<egui::Pos2>,
     keys: HashMap<u32, egui::Key>,
     chrome: Vec<egui::Event>,
@@ -2375,6 +2378,7 @@ impl Shell {
     fn with_chrome_shown<R>(&mut self, inputs: &ChromeInputs, then: impl FnOnce(&mut dyn ChromeHost, &crate::chrome::Shown<'_>) -> R) -> R {
         let ChromeInputs { export_encoder, export_summary, encoders, map, header, tooltips, row_choices, diagnostics, windows, aircraft_flags, .. } = inputs;
         let aircraft_view = self.aircraft.view(self.app.map().feedback().aircraft.as_ref(), aircraft_flags);
+        let opening = self.app.details().waiting().map(|window| format!("Opening {}", window.title));
         let shown = crate::chrome::Shown {
             open_failure: crate::io::open_failure,
             export: crate::export::dialog::Shown {
@@ -2432,7 +2436,7 @@ impl Shell {
                 Installed::Unasked | Installed::Listing => None,
             },
             pointer: self.routing.pointer,
-            announcement: self.announcement.as_deref(),
+            announcement: opening.as_deref().or(self.announcement.as_deref()),
             map_access: self.map.access().filter(|_| matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_)))).map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / self.pixels_per_point }),
             map_ring: self.map_ring(self.pixels_per_point),
             details: windows,
@@ -3859,7 +3863,7 @@ impl Shell {
         let lent = self.lent.as_ref().map(|(id, _)| *id).filter(|_| shown);
         let page = analytics.then(|| self.central_pixels()).flatten();
         let ppp = self.pixels_per_point;
-        let order: Vec<app_state::details::DetailId> = if shown { self.app.details().windows().iter().map(|window| window.id).collect() } else { Vec::new() };
+        let order: Vec<app_state::details::DetailId> = if shown { self.app.details().visible().map(|window| window.id).collect() } else { Vec::new() };
         let mut slot: Option<&mut crate::map::MapView> = Some(&mut self.map);
         let map_pass: Option<(&mut dyn PreparedPass, _)> = match map_clip {
             Some(clip) if lent.is_none() => slot.take().map(|map| (map as &mut dyn PreparedPass, Some(clip))),
@@ -3997,6 +4001,9 @@ impl Shell {
                 if let Some(left) = self.routing.hovered.take() {
                     self.give(left, egui::Event::PointerGone);
                 }
+            }
+            if self.full_screen == Some(FullScreen::Main) {
+                self.battles.drop_closed(self.app.details(), &mut self.renderer, false);
             }
             self.full_screen = at;
             self.routing.escape = None;
@@ -5125,8 +5132,16 @@ impl Shell {
 
     pub(crate) fn unfinished_surfaces(&self) -> Vec<String> {
         let mut out = self.windows_unfinished();
+        if out.is_empty() {
+            return self.map_waits();
+        }
         out.extend(self.map.surface_waits().into_iter().map(str::to_owned));
-        if out.is_empty() && matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_))) {
+        out
+    }
+
+    pub(crate) fn map_waits(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.map.surface_waits().into_iter().map(str::to_owned).collect();
+        if out.is_empty() && (self.lent.is_some() || matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_)))) {
             match self.map.report() {
                 Some(report) if report.loaded => out.extend(report.warnings.into_iter().filter(|line| line.contains(": loading: "))),
                 Some(report) => out.extend(report.waiting),
@@ -5384,10 +5399,11 @@ impl Shell {
             app_state::details::Clock::Fixed => open.hour.or(pinned).or(playhead),
         }
         .unwrap_or(branch.extent.first);
+        self.routing.dismissing = None;
         if endpoint == crate::details::game::DIVISION
             && let Some(existing) = crate::details::game::open_template(self.app.details(), &subject, hour)
         {
-            self.act(AppEvent::Details(DetailsEvent::Raise(existing)));
+            self.return_to(existing);
             return;
         }
         if endpoint == crate::details::leaders::DETAIL
@@ -5395,7 +5411,7 @@ impl Shell {
             && let Some(existing) = self.leaders.find_for_widget(self.app.details(), p)
         {
             self.leaders.switch_commander(existing, subject);
-            self.act(AppEvent::Details(DetailsEvent::Raise(existing)));
+            self.return_to(existing);
             self.redraw = true;
             return;
         }
@@ -5413,16 +5429,55 @@ impl Shell {
             (None, crate::details::leaders::DETAIL) => crate::details::leaders::TITLE.to_owned(),
             (None, _) => crate::details::game::title(&endpoint).or_else(|| crate::details::reader::title(&endpoint)).map_or_else(|| subject.clone(), str::to_owned),
         };
-        let opening = app_state::details::Opening { endpoint: endpoint.clone(), subject: subject.clone(), title, from, source, size: spec.size, fit: spec.fit, shown, hour, stamp: self.dashboard.generation(), parent: None, pauses: spec.pauses, playing: false, clock };
-        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision);
-        self.dashboard.hover(None, &cx);
+        let opening = app_state::details::Opening { endpoint, subject, title, from, source, size: spec.size, fit: spec.fit, shown, hour, stamp: self.dashboard.generation(), parent: None, pauses: spec.pauses, clock };
         self.act(AppEvent::Details(DetailsEvent::Open(opening)));
-        if crate::details::reader::hosted(&endpoint)
-            && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == endpoint && window.subject == subject && window.hour == hour)
-        {
-            self.details.adopt(window.id, Arc::new(crate::details::reader::busy(&window.title, hour)));
-        }
         self.redraw = true;
+    }
+
+    fn return_to(&mut self, id: app_state::details::DetailId) {
+        if let Some(other) = self.app.details().waiting().map(|window| window.id).filter(|other| *other != id) {
+            self.act(AppEvent::Details(DetailsEvent::Close(other)));
+        }
+        self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+    }
+
+    fn ready(&self, window: &app_state::details::Window) -> bool {
+        self.details.ready(window) || self.battles.ready(window) || self.games.ready(window) || self.leaders.ready(window)
+    }
+
+    fn see_windows(&mut self) {
+        if !self.details_shown() {
+            return;
+        }
+        if let Some(window) = self.app.details().waiting() {
+            let (id, late) = (window.id, window.late);
+            if self.ready(window) {
+                self.act(AppEvent::Details(DetailsEvent::Seen { id, playing: false }));
+                self.routing.arrived = Some(id);
+                self.redraw = true;
+            } else if !late {
+                let due = self.routing.awaited.filter(|(held, _)| *held == id).map_or(self.time + app_state::details::PATIENCE, |(_, due)| due);
+                self.routing.awaited = Some((id, due));
+                if self.time >= due {
+                    self.act(AppEvent::Details(DetailsEvent::Late(id)));
+                    self.redraw = true;
+                } else {
+                    self.due_for("a window that is still being read", due - self.time);
+                }
+            }
+        }
+        if self.app.input().holder(crate::input::POINTER).is_none()
+            && let Some(id) = self.routing.arrived.take()
+            && self.app.details().window(id).is_some()
+        {
+            self.drain([AppEvent::Input(InputEvent::Focus(Surface::Detail(id)))].into());
+            self.sync_widget_focus();
+            let covered = self.routing.pointer.is_some_and(|at| matches!(self.surface_at(at, false), Surface::Detail(_)));
+            if covered {
+                let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision);
+                self.dashboard.hover(None, &cx);
+            }
+        }
     }
 
     fn open_child(&mut self, parent: app_state::details::DetailId, from: scene_marks::Key, link: crate::details::projects::Link) {
@@ -5436,13 +5491,7 @@ impl Shell {
                 opening.hour = above.hour;
             }
         }
-        let hour = opening.hour;
         self.act(AppEvent::Details(DetailsEvent::Open(opening)));
-        if crate::details::reader::hosted(link.endpoint)
-            && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == link.endpoint && window.subject == link.subject && window.hour == hour)
-        {
-            self.details.adopt(window.id, Arc::new(crate::details::reader::busy(&window.title, hour)));
-        }
         self.redraw = true;
     }
 
@@ -5648,6 +5697,15 @@ impl Shell {
         if self.zoom_wheel(&event, false) {
             return;
         }
+        let waiting = self.app.details().waiting().map(|window| window.id);
+        if escape(&event) && let Some(waiting) = waiting {
+            self.act(AppEvent::Details(DetailsEvent::Close(waiting)));
+            return;
+        }
+        let released = matches!(event, egui::Event::PointerButton { pressed: false, .. });
+        if matches!(event, egui::Event::PointerButton { pressed: true, .. }) {
+            self.routing.dismissing = waiting;
+        }
         if let egui::Event::PointerMoved(at) = &event {
             if !self.chrome.scrolling()
                 && matches!(self.routing.wheel, Some((WheelOwner::Page, _)))
@@ -5707,6 +5765,12 @@ impl Shell {
                 self.drain([AppEvent::Input(input)].into());
                 self.routing.event = None;
             }
+        }
+        if released
+            && let Some(id) = self.routing.dismissing.take()
+            && self.app.details().waiting().is_some_and(|window| window.id == id)
+        {
+            self.act(AppEvent::Details(DetailsEvent::Close(id)));
         }
         self.sync_widget_focus();
         self.sync_widget_open();

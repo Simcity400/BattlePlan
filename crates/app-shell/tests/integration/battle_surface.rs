@@ -22,7 +22,7 @@ fn shown() -> Shown {
     Shown { recording: RecordingId("one campaign".into()), revision: "r1".into(), branch: 1 }
 }
 
-fn opening(endpoint: &str, subject: &str, playing: bool) -> Opening {
+fn opening(endpoint: &str, subject: &str) -> Opening {
     let spec = app_shell::details::spec(endpoint).expect("the battle surface is registered");
     Opening {
         endpoint: endpoint.into(),
@@ -37,7 +37,6 @@ fn opening(endpoint: &str, subject: &str, playing: bool) -> Opening {
         stamp: 3,
         parent: None,
         pauses: spec.pauses,
-        playing,
         clock: Default::default(),
     }
 }
@@ -88,7 +87,9 @@ impl Bench {
         let mut details = Details::default();
         details.step(DetailsEvent::Shown(Some(shown())));
         details.step(DetailsEvent::Viewport(viewport));
-        Bench { renderer, tokens, text, details, battles: Battles::default(), ppp, _gpu: gpu }
+        let mut battles = Battles::default();
+        battles.set_reduced(true);
+        Bench { renderer, tokens, text, details, battles, ppp, _gpu: gpu }
     }
 
     fn reset(&mut self, viewport: Area, ppp: f32) {
@@ -102,7 +103,7 @@ impl Bench {
 
     fn open(&mut self, lead_tag: Option<&'static str>) -> DetailId {
         let subject = battle::subject(&KEY.encode(), OccurrenceId { born: 100, id: 0 });
-        self.details.step(DetailsEvent::Open(opening(battle::LAND, &subject, false)));
+        self.details.step(DetailsEvent::Open(opening(battle::LAND, &subject)));
         let id = self.details.top().expect("opened").id;
         let wanted = self.battles.follow(&self.details, &mut self.renderer, &BattleView::default());
         let want = wanted.into_iter().find(|want| want.id == id).expect("a new battle window asks for its battle once");
@@ -114,6 +115,15 @@ impl Bench {
     }
 
     fn sync(&mut self) {
+        for _ in 0..4 {
+            self.lay_out();
+            if self.details.waiting().is_none() {
+                break;
+            }
+        }
+    }
+
+    fn lay_out(&mut self) {
         let view = self.details.viewport().expect("viewport");
         let px = Rect::new(view.x * self.ppp, view.y * self.ppp, view.right() * self.ppp, view.bottom() * self.ppp);
         let countries = |_: u32| None;
@@ -121,6 +131,7 @@ impl Bench {
         for (id, rect) in self.battles.take_resizes() {
             self.details.step(DetailsEvent::Resize { id, rect });
         }
+        crate::common::see(&mut self.details, |window| self.battles.ready(window));
     }
 }
 
@@ -165,8 +176,9 @@ fn a_battle_whose_attacker_country_is_not_recorded_says_data_missing_and_asks_fo
 fn two_battle_windows_play_their_own_clocks_and_neither_moves_the_other_or_the_campaign(bench: &mut Bench) {
     bench.reset(Area::new(0.0, 40.0, 1280.0, 760.0), 1.0);
     let first = bench.open(Some("ATT"));
+    bench.sync();
     let second_subject = battle::subject(&KEY.encode(), OccurrenceId { born: 100, id: 0 });
-    let mut later = opening(battle::LAND, &second_subject, false);
+    let mut later = opening(battle::LAND, &second_subject);
     later.hour = 300;
     bench.details.step(DetailsEvent::Open(later));
     let second = bench.details.top().unwrap().id;
@@ -201,14 +213,19 @@ fn opening_a_battle_while_the_campaign_plays_pauses_it_and_only_the_last_close_r
     details.step(DetailsEvent::Shown(Some(shown())));
     details.step(DetailsEvent::Viewport(Area::new(0.0, 0.0, 1280.0, 800.0)));
     let subject = battle::subject(&KEY.encode(), OccurrenceId { born: 100, id: 0 });
-    let opened = details.step(DetailsEvent::Open(opening(battle::LAND, &subject, true))).effects();
-    assert!(opened.contains(&DetailsEffect::Pause), "the first battle window pauses a playing campaign: {opened:?}");
+    assert!(details.step(DetailsEvent::Open(opening(battle::LAND, &subject))).effects().is_empty(), "a window nobody sees yet neither pauses nor takes the keyboard");
     let first = details.top().unwrap().id;
-    let mut naval = opening(battle::NAVAL, "combat:7:90@90.0", false);
+    assert_eq!(details.waiting().map(|window| window.id), Some(first));
+    assert!(details.step(DetailsEvent::Open(opening(battle::LAND, &subject))).effects().is_empty() && details.windows().len() == 1, "asking for it again changes nothing");
+    assert!(details.step(DetailsEvent::Raise(first)).effects().is_empty(), "nor does raising it");
+    let seen = details.step(DetailsEvent::Seen { id: first, playing: true }).effects();
+    assert_eq!(seen, [DetailsEffect::Pause, DetailsEffect::Focus(first)], "the first battle window pauses a playing campaign and takes the keyboard once it is seen");
+    assert!(details.waiting().is_none() && details.step(DetailsEvent::Seen { id: first, playing: true }).effects().is_empty());
+    let mut naval = opening(battle::NAVAL, "combat:7:90@90.0");
     naval.title = battle::NAVAL_TITLE.into();
-    let again = details.step(DetailsEvent::Open(naval)).effects();
-    assert!(!again.contains(&DetailsEffect::Pause), "a second window does not pause twice");
+    details.step(DetailsEvent::Open(naval));
     let second = details.top().unwrap().id;
+    assert_eq!(details.step(DetailsEvent::Seen { id: second, playing: false }).effects(), [DetailsEffect::Focus(second)], "a second window does not pause twice");
     assert!(!details.step(DetailsEvent::Close(first)).effects().contains(&DetailsEffect::Resume), "closing one battle cannot resume under another");
     assert!(details.step(DetailsEvent::Close(second)).effects().contains(&DetailsEffect::Resume), "the last owned close resumes");
     assert_eq!(app_shell::details::spec(battle::LAND).map(|spec| (spec.fit, spec.pauses)), Some((app_state::details::Fit::Centred, true)));

@@ -889,6 +889,110 @@ fn a_header_menu_lies_over_a_detail_window_and_takes_the_press_and_escape_before
 }
 
 #[test]
+fn a_window_that_is_still_being_read_is_named_takes_no_key_and_is_shown_when_the_read_does_not_answer() {
+    use app_shell::details::{game, leaders, projects, reader};
+    app_shell::install();
+    let run = Run::new("window-waits");
+    let recording = run.recording("campaign");
+    let folders = ["--game", &run.path("no-game"), "--user", &run.path("no-user")];
+    let known = run.play(script([opened(&recording), vec![app(json!({ "Go": "Map" }))], vec![frames(2), json!("settle"), frames(2)]]), &folders);
+    let kinds = [leaders::DETAIL, reader::FACTION, projects::PROJECT, game::DESIGNER, game::ORGANISATION, game::EVENT, game::DIVISION];
+    let title = |kind: usize| game::title(kinds[kind]).or_else(|| reader::title(kinds[kind])).unwrap_or(leaders::TITLE);
+    let seen = |kind: usize, name: &str| json!({ "snapshot": run.path(&format!("{name}-{kind}.json")) });
+    let escape = || vec![json!({ "key": { "name": "Escape" } }), frames(2)];
+    let late = (app_state::details::PATIENCE * 1000.0) as u64 + 200;
+    let each = (0..kinds.len()).flat_map(|kind| {
+        let mut open = a_window(&known);
+        let window = &mut open["app"]["Details"]["Open"];
+        (window["endpoint"], window["subject"], window["title"]) = (json!(kinds[kind]), json!("1"), json!(title(kind)));
+        [
+            vec![seen(kind, "before"), open.clone(), json!({ "frames": { "count": 1, "dt": 60.0 } }), frames(2), seen(kind, "waiting")],
+            escape(),
+            vec![seen(kind, "ended"), open.clone(), frames(3), json!({ "click": { "x": 640.0, "y": 60.0 } }), frames(2), seen(kind, "left")],
+            vec![open, json!({ "wait": late }), frames(3), seen(kind, "late")],
+            escape(),
+            vec![seen(kind, "closed")],
+        ]
+    });
+    run.play(script([opened(&recording), vec![app(json!({ "Go": "Map" })), frames(2), json!("settle"), frames(2), json!("hold-pool")]].into_iter().chain(each).chain([vec![json!("release-pool")]])), &folders);
+    for kind in 0..kinds.len() {
+        let state = |name: &str| {
+            let snapshot = run.snapshot(&format!("{name}-{kind}.json"));
+            let dialogs = snapshot["accessibility"].as_array().unwrap().iter().filter(|node| node["role"] == "Dialog").count();
+            (find(&snapshot, &format!("Opening {}", title(kind))).is_some(), dialogs, snapshot["focus"].as_str().unwrap().starts_with("Detail"))
+        };
+        let of = title(kind);
+        assert_eq!(state("before"), (false, 0, false), "{of}");
+        assert_eq!(state("waiting"), (true, 0, false), "{of} is named while nothing is seen of it, and the keyboard stays where it was, however long the app had slept before the press");
+        assert_eq!(state("ended"), (false, 0, false), "Escape ends the waiting for {of}");
+        assert_eq!(state("left"), (false, 0, false), "and so does a press elsewhere");
+        assert_eq!(state("late"), (false, 1, true), "a read that does not answer leaves nobody without {of}, and it has the keyboard");
+        assert_eq!(state("closed"), (false, 0, false), "{of} is closed by Escape");
+    }
+}
+
+#[test]
+fn a_press_held_while_a_window_appears_still_does_what_it_says_and_the_window_takes_the_keyboard_after_it() {
+    use app_state::layout::{Cell, OptionValue, Share};
+    use replay_data::rows::{DivisionTemplateIconRow, DivisionTemplateRow, Recorded, TableId, TableRows, TemplateSettings};
+    use replay_frame::frame::TableView;
+    app_shell::install();
+    let run = Run::unscaled("held-press");
+    let recording = run.dir.join("templates.battleplan");
+    const NAMES: [&str; 2] = ["Walkers", "Riders"];
+    dashboard_base::test_fixtures::fixture_loads_with(&recording, dashboard_base::test_fixtures::CAMPAIGN, &[(0..24, 0)], &|_, frame| {
+        let templates = || (0u32..).zip(NAMES).map(|(at, name)| (at, u64::from(at) + 7, name));
+        let named = templates().map(|(_, template, name)| DivisionTemplateRow { template, owner: 701, name: name.as_bytes().to_vec(), ..Default::default() }).collect();
+        let set = templates().map(|(at, template, _)| DivisionTemplateIconRow { template, settings: Recorded::Value(Some(std::sync::Arc::new(TemplateSettings { roster_ordinal: at, ..Default::default() }))), ..Default::default() }).collect();
+        for (table, rows) in [(TableId::DivisionTemplates, TableRows::DivisionTemplates(named)), (TableId::DivisionTemplateIcons, TableRows::DivisionTemplateIcons(set))] {
+            frame.tables[table.index()] = TableView::Complete(rows).into();
+        }
+    });
+    let recording = recording.to_string_lossy().into_owned();
+    let mut table = place_view("division-template", "default", 1, Cell { x: Share::ZERO, y: 0, w: Share::new(2, 3), h: 10 });
+    table.options.insert("country".into(), OptionValue::Country(Some("ZZA".into())));
+    pages_file(&run, &custom_page(vec![table]));
+    let folders = ["--game", &run.path("no-game"), "--user", &run.path("no-user")];
+    let rest = || vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(2)];
+    let probe = run.play(script([opened(&recording), rest()]), &folders);
+    let rows = NAMES.map(|name| -> [f64; 4] {
+        let nodes = widget(&probe, 1)["semantics"].clone();
+        let node = nodes.as_array().unwrap().iter().find(|node| node["role"] == "Row" && node["name"].as_str().is_some_and(|said| said.contains(name))).unwrap_or_else(|| panic!("{name} is a row of the table: {nodes:#}"));
+        serde_json::from_value(node["shown"].clone()).unwrap()
+    });
+    let at = |[x0, y0, x1, y1]: [f64; 4]| json!({ "x": f64::midpoint(x0, x1), "y": f64::midpoint(y0, y1) });
+    let seen = |name: &str| vec![json!({ "snapshot": run.path(&format!("{name}.json")) }), json!({ "shot": run.path(&format!("{name}.png")) })];
+    let title = app_shell::details::game::title(app_shell::details::game::DIVISION).unwrap();
+    let steps = script([
+        opened(&recording),
+        rest(),
+        seen("rest"),
+        vec![json!("hold-pool"), json!({ "click": at(rows[0]) }), frames(20)],
+        seen("waiting"),
+        vec![json!({ "down": at(rows[1]) }), frames(2), json!("release-pool"), json!({ "rest-until": { "label": title, "seconds": 60 } }), frames(3)],
+        seen("held"),
+        vec![json!("hold-pool"), json!({ "up": at(rows[1]) }), frames(3)],
+        seen("released"),
+        vec![json!({ "key": { "name": "Escape" } }), frames(2)],
+        seen("escaped"),
+        vec![json!("release-pool")],
+    ]);
+    run.play(steps, &folders);
+    let looks = |name: &str| rows.map(|row| pixels(&run, name, row.map(|side| side.round() as usize)));
+    let (before, waiting) = (looks("rest"), looks("waiting"));
+    assert_eq!([waiting[0] != before[0], waiting[1] != before[1]], [true, false], "the row under the pointer stays lit after the click, and only that one");
+    let state = |name: &str| {
+        let snapshot = run.snapshot(&format!("{name}.json"));
+        let dialogs = snapshot["accessibility"].as_array().unwrap().iter().filter(|node| node["role"] == "Dialog").count();
+        (find(&snapshot, &format!("Opening {title}")).is_some(), dialogs, snapshot["focus"].as_str().unwrap().starts_with("Detail"))
+    };
+    assert_eq!(state("waiting"), (true, 0, false));
+    assert_eq!(state("held"), (false, 1, false), "the window appears under the held button and leaves the keyboard where it is");
+    assert_eq!(state("released"), (true, 1, true), "the press opens the second row's window, and the first one has the keyboard now");
+    assert_eq!(state("escaped"), (false, 1, true), "Escape ends the waiting and leaves the first window");
+}
+
+#[test]
 fn a_detail_window_covers_the_card_that_stands_where_the_map_is_missing() {
     app_shell::install();
     let run = Run::new("card-below-window");
