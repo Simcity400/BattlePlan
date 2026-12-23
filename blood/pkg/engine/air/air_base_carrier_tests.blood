@@ -195,6 +195,7 @@ test "a ship's name is taken as the game keeps it, if it is that ship" {
     made.table(DECK_SHIP, engine.ship.Ship.VTABLE_RVA)
     made.u64(DECK_SHIP + engine.ship.Ship.HANDLE.offset, DECK_HOST)
     made.u64(DECK_SHIP + engine.ship.Ship.NAME_MEMBER.original, DECK_NAME)
+    made.zeros(DECK_NAME, 0x80)
     made.table(DECK_NAME, engine.army.NameGroupMember.VTABLE_RVA)
     made.far_text(DECK_NAME + engine.army.NameGroupMember.CACHED_NAME.offset, 0x5b_0000, text)
     let (name, names) = host_of(made, DECK_HOST)?
