@@ -359,7 +359,7 @@ fn recorded(list: &str) -> String {
             "absent" => loaded.absent = nth(2, 0),
             "unproven" => { loaded.unproven = nth(2, 0); loaded.shadowed = nth(4, 0); }
             "order" => { loaded.order = ids.clone(); loaded.order.dlc.reverse(); loaded.order.mods.reverse(); }
-            "short" => { loaded.order = nth(2, 1); }
+            "short" => { loaded.absent = nth(2, 0); loaded.order = nth(2, 1); loaded.order.dlc.reverse(); loaded.order.mods.reverse(); }
             other => panic!("no variant called {other}"),
         }
         if loaded != Loaded::default() { identity.verification = Verification::Partial { reason: "seen".into(), launcher: Roster::default(), memory: Roster::default(), loaded }; }
@@ -375,6 +375,15 @@ fn recorded(list: &str) -> String {
         writeln!(out, "dlc names {}", refused(found.layers.dlc_names(), |names| format!("{names:?}"))).unwrap();
         writeln!(out, "language {:?} carried {}", found.layers.recorded_language(), found.layers.all_carried()).unwrap();
         writeln!(out, "unproven {}", listed(found.layers.unproven_paths().into_iter().map(|(path, layer)| [path.as_slice(), format!(" {layer}").as_bytes()].concat()))).unwrap();
+        let reach = found.layers.unproven_reach();
+        for folders in [&["common"][..], &["common/ideas"], &["common/ideas/*"], &["events/", "interface"], &["localisation"], &["common/defines"], &["gfx"], &["history/states"]] {
+            let catalogue = reach.catalogue(folders);
+            let told = |result: Result<(), String>| result.err().unwrap_or_else(|| "-".into());
+            writeln!(out, "reach {folders:?} {} | {} | {} | {} | {}", catalogue.is_clear(), told(catalogue.whole()), told(catalogue.miss()), told(catalogue.key("Ideas")),
+                { let keys: Vec<Vec<u8>> = catalogue.keys().map(|(key, why)| format!("{key}={why}").into_bytes()).collect(); listed(keys) }).unwrap();
+        }
+        writeln!(out, "copies {}", listed(reach.text_copies().iter().map(|(a, b, path)| [format!("{a} {b} ").as_bytes(), path].concat()))).unwrap();
+        for miss in reach.text_misses() { match miss { layers::content::reach::TextMiss::File { path, layer, why } => writeln!(out, "miss {layer} {} {why}", String::from_utf8_lossy(path)), layers::content::reach::TextMiss::Folder { why } => writeln!(out, "miss {why}") }.unwrap(); }
         answers(&mut out, &found.layers, work, parts[4].parse().unwrap());
         let _ = found.layers.report_uncovered_reads();
         for path in ["hoi4.exe", "gfx/units/tank.dds", "music/m.asset"] { writeln!(out, "reported {path} {}", refused(found.layers.read(path), |bytes| sha(&bytes)[..16].into())).unwrap(); }
@@ -430,7 +439,8 @@ fn made_pack(r: &mut Random, turn: usize) -> Vec<u8> {
         if named == 1 { framed(&mut manifest, "Näme".as_bytes()); }
         if r.below(6) == 0 { manifest.push(1); framed(&mut manifest, b"nobody proved it"); continue }
         manifest.push(0);
-        let count = r.below(12);
+        // A pack that only names the installed files holds none.
+        let count = if turn % 5 == 4 { 0 } else { r.below(12) };
         manifest.extend_from_slice(&(count as u32).to_le_bytes());
         for _ in 0..count { framed(&mut manifest, names[r.below(names.len())]); manifest.extend_from_slice(&(r.below(if turn == 53 { 30 } else { 9 }) as u32).to_le_bytes()); }
     }

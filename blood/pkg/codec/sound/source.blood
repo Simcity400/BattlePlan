@@ -1,0 +1,88 @@
+namespace codec.sound
+
+/// What stops symphonia. The app gives up on a file for some, skips a packet for others and takes a third kind as its end.
+enum Fault {
+    /// The file ends.
+    End
+    /// A packet ends too early.
+    Underrun
+    /// A packet's bits end too early, or don't fit its codes.
+    Bits(str)
+    Broken(str)
+    Unsupported(str)
+    /// Another recording begins in the same file.
+    Reset
+    /// Where the Rust library panics, which the app catches.
+    Panic
+}
+
+/// The refusal of a file: what the app was doing and, in brackets, symphonia's reason.
+fn Fault.refuse(fault: Fault, name: str, doing: str) -> codec.Refused {
+    let why = match fault {
+        .End => "unexpected end of file"
+        .Underrun => "buffer underrun"
+        .Bits(why) => why.clone()
+        .Broken(why) => "malformed stream: $why"
+        .Unsupported(why) => "unsupported feature: $why"
+        .Reset => "decoder needs to be reset"
+        .Panic => return codec.Refused { why: "the $name decoder failed on it" }
+    }
+    codec.Refused { why: "$doing ($why)" }
+}
+
+/// A packet may end anywhere, even within a word: what it lacks is silence.
+fn unless_short(move done: Result<(), Fault>) fails { Fault } {
+    match move done {
+        .Ok(_) | .Err(.Bits(_)) => return
+        .Err(fault) => fail fault
+    }
+}
+
+/// A file that is read from front to back, by symphonia's rules for what a failed read uses up.
+struct Source {
+    bytes: Vec<u8>
+    at: u64
+    /// While set, reads end after `left` more bytes, and going back stays between `from` and `to`.
+    scoped: bool
+    left: u64
+    from: u64
+    to: u64
+}
+
+fn Source.new(move bytes: Vec<u8>) -> Source { Source { bytes: move bytes, at: 0, scoped: false, left: 0, from: 0, to: 0 } }
+
+@overflow(wrap)
+fn Source.scope(mut source: Source, length: u64) {
+    source.scoped = true
+    source.left = length
+    source.from = source.at
+    source.to = source.at + length
+}
+
+/// Makes sure that `count` bytes follow and steps over them. Gives the place where they begin.
+fn Source.take(mut source: Source, count: u64) -> u64 fails { Fault } {
+    if source.scoped {
+        if source.left < count { fail .End }
+        source.left -= count
+    }
+    let from = source.at
+    if source.bytes.len() - from < count {
+        source.at = source.bytes.len()
+        fail .End
+    }
+    source.at = from + count
+    from
+}
+
+fn Source.byte(mut source: Source) -> u8 fails { Fault } {
+    let at = source.take(1)?
+    source.bytes[at]
+}
+fn Source.u16(mut source: Source) -> u16 fails { Fault } {
+    let at = source.take(2)?
+    std.bytes.load_u16_le(source.bytes, at)
+}
+fn Source.u32(mut source: Source) -> u32 fails { Fault } {
+    let at = source.take(4)?
+    std.bytes.load_u32_le(source.bytes, at)
+}

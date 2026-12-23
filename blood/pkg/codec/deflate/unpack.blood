@@ -288,6 +288,7 @@ priv fn Unpack.build_codes(mut u: Unpack) fails { Corrupt } {
 priv struct Match { length: u64, distance: u64, size: u64 }
 
 /// What stands at the front of the bits when it isn't a literal of the first table.
+@derive(Copy)
 priv enum Next { Copy(Match), Literal(u8, u64), End(u64), Short }
 
 /// `sure`: there are enough bits for anything, so none are counted.

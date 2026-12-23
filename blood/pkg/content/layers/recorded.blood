@@ -185,7 +185,7 @@ pub fn mount_recorded(identity: Identity, move pack: Option<Pack>, missing: str,
             if install_backed { layer.unproven = .Some(reason.clone()) }
         }
         if !install_backed {
-            let own: Vec<(Vec<u8>, u32)> = if held.len() > 0 && one.at is .Some(at) { carried_files(held[0], at) } else { [] }
+            let own: Vec<(Vec<u8>, u32, bool)> = if held.len() > 0 && one.at is .Some(at) { carried_files(held[0], at) } else { [] }
             layer.inventory = with_carried(layer.inventory, own)
         }
         if one.withheld is .Some(reason) { lines.push("Game facts of ${told_name(one, identity)} are withheld: $reason") }
@@ -218,10 +218,10 @@ pub fn mount_recorded(identity: Identity, move pack: Option<Pack>, missing: str,
 }
 
 /// The carried files beside the installed ones: the recording's facts, the installation's artwork.
-priv fn with_carried(installed: Inventory, carried: Vec<(Vec<u8>, u32)>) -> Inventory {
+priv fn with_carried(installed: Inventory, carried: Vec<(Vec<u8>, u32, bool)>) -> Inventory {
     let members: Vec<Member> = []
     for member in installed.members { if !(member.covered && !is_art(content.parser.lower(member.path))) { members.push(member.clone()) } }
-    for (path, file) in carried { members.push(Member { path: path.clone(), covered: covered(path), size: 0, digest: [0u8; 32], record: 0, fact: .Some(file) }) }
+    for (path, file, beaten) in carried { members.push(Member { path: path.clone(), covered: covered(path), size: 0, digest: [0u8; 32], record: 0, fact: .Some(file), beaten }) }
     members.sort_by { a, b => std.slice.cmp(a.path, b.path) }
     let at: Map<Vec<u8>, u64> = Map.new()
     let covers: u64 = 0

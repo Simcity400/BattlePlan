@@ -531,6 +531,7 @@ fn listed(paths: Vec<Vec<u8>>) -> str {
 }
 fn told_paths(result: Result<Vec<Vec<u8>>, content.Failure>) -> str { match result { .Ok(paths) => listed(paths), .Err(failure) => refusal(failure) } }
 fn told_bytes(result: Result<Vec<u8>, content.Failure>) -> str { match result { .Ok(bytes) => sha16(bytes), .Err(failure) => refusal(failure) } }
+fn told_refusal(result: Result<(), content.Refused>) -> str { match result { .Ok(_) => "-", .Err(refused) => refused.why.clone() } }
 fn told_layer(layer: Option<u64>) -> str { if layer is .Some(layer) { "Some($layer)" } else { "None" } }
 
 fn mounts(list: str, mut out: std.bytes.Bytes) needs { content.Reading } fails { std.sys.IoError, std.Malformed } {
@@ -721,7 +722,12 @@ fn with_pack(parts: Vec<str>, work: str, move pack: content.layers.Pack, request
             identity.loaded.order.dlc.reverse()
             identity.loaded.order.mods.reverse()
         }
-        "short" => identity.loaded.order = nth(ids, 2, 1)
+        "short" => {
+            identity.loaded.absent = nth(ids, 2, 0)
+            identity.loaded.order = nth(ids, 2, 1)
+            identity.loaded.order.dlc.reverse()
+            identity.loaded.order.mods.reverse()
+        }
         _ => ()
     }
     let options = content.layers.ResolveOptions { game_dir: parts[1].clone(), user_dir: parts[2].clone(), cache_dir: "$work/cache" }
@@ -760,6 +766,25 @@ fn with_pack(parts: Vec<str>, work: str, move pack: content.layers.Pack, request
         paths.push(one)
     }
     out.push_str("unproven ${listed(paths)}\n")
+    let reach = content.layers.reach.of(layers)
+    let asked: Vec<Vec<str>> = [["common"], ["common/ideas"], ["common/ideas/*"], ["events/", "interface"], ["localisation"], ["common/defines"], ["gfx"], ["history/states"]]
+    for folders in asked {
+        let catalogue = reach.catalogue(folders)
+        let keys: Vec<Vec<u8>> = []
+        for (key, why) in catalogue.keys() { keys.push(std.bytes.of_str("$key=$why")) }
+        out.push_str("reach ${quoted_list(folders)} ${catalogue.is_clear()} | ${told_refusal(try catalogue.whole())} | ${told_refusal(try catalogue.miss())} | ${told_refusal(try catalogue.key("Ideas"))} | ${listed(keys)}\n")
+    }
+    let copies: Vec<Vec<u8>> = []
+    for (above, under, path) in reach.text_copies() {
+        let one = std.bytes.of_str("$above $under ")
+        for byte in path { one.push(byte) }
+        copies.push(one)
+    }
+    out.push_str("copies ${listed(copies)}\n")
+    for miss in reach.text_misses() {
+        let text: str = match miss { .File { path, layer, why } => "$layer ${std.text.from_utf8_lossy(path)} $why", .Folder { why } => why.clone() }
+        out.push_str("miss $text\n")
+    }
     answers(layers, requests, std.num.parse_u64(parts[4]) ?? 1, mut out)
     mount.reports_uncovered = true
     let telling = mount.layers()
