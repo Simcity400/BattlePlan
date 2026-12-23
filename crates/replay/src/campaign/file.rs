@@ -7,7 +7,7 @@ use recording_writer::records;
 use std::{
     fs::{self, File},
     io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
@@ -71,6 +71,64 @@ pub fn reading(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
+#[cfg(windows)]
+pub fn reading_same(file: &File) -> io::Result<File> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_READ, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, ReOpenFile};
+    // SAFETY: the handle is open for this call; `ReOpenFile` makes an independent file object on the very same file.
+    let opened = unsafe { ReOpenFile(file.as_raw_handle(), FILE_GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0) };
+    if opened.is_null() || opened == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a handle this call just opened, which nothing else owns.
+    Ok(unsafe { File::from_raw_handle(opened) })
+}
+
+#[cfg(unix)]
+pub fn reading_same(file: &File) -> io::Result<File> {
+    use std::os::fd::AsRawFd;
+    File::open(format!("/dev/fd/{}", file.as_raw_fd()))
+}
+
+pub fn reading_again(file: &File) -> io::Result<File> {
+    reading_same(file).or_else(|_| file.try_clone())
+}
+
+pub fn open_same(file: &File) -> io::Result<RecordingFile> {
+    Ok(RecordingFile::open(open_pooled(reading_again(file)?)?)?)
+}
+
+pub fn place_of(file: &File, known: &Path) -> Option<PathBuf> {
+    let own = same_file::Handle::from_file(file.try_clone().ok()?).ok()?;
+    let deleted = |path: &Path| path.iter().any(|part| part.eq_ignore_ascii_case("$Recycle.Bin"));
+    path_of(file).into_iter().chain([known.to_owned()]).find(|path| !deleted(path) && same_file::Handle::from_path(path).is_ok_and(|there| there == own))
+}
+
+#[cfg(windows)]
+fn path_of(file: &File) -> io::Result<PathBuf> {
+    use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+    let mut name = vec![0u16; 1024];
+    loop {
+        // SAFETY: the handle is open for this call, and the length passed is the buffer's own.
+        let length = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle(), name.as_mut_ptr(), name.len() as u32, 0) } as usize;
+        if length == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if length < name.len() {
+            return Ok(std::ffi::OsString::from_wide(&name[..length]).into());
+        }
+        name.resize(length + 1, 0);
+    }
+}
+
+#[cfg(unix)]
+fn path_of(file: &File) -> io::Result<PathBuf> {
+    use std::os::fd::AsRawFd;
+    fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
 pub(super) struct PooledFile {
     handles: Vec<File>,
 }
@@ -83,32 +141,14 @@ impl PooledFile {
     pub(super) fn from_file(file: File) -> io::Result<Self> {
         #[cfg(windows)]
         {
-            use std::os::windows::io::{AsRawHandle, FromRawHandle};
-            use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-            use windows_sys::Win32::Storage::FileSystem::{
-                FILE_GENERIC_READ, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, ReOpenFile,
-            };
             let count = std::thread::available_parallelism().map_or(8, |n| n.get().clamp(4, 16));
             let mut handles = Vec::with_capacity(count);
-            let raw = file.as_raw_handle();
             handles.push(file);
             for _ in 1..count {
-                // SAFETY: `raw` is a valid open file handle held by `handles[0]`; `ReOpenFile`
-                // creates an independent kernel `FILE_OBJECT` bound to the exact same underlying
-                // file so concurrent `seek_read` calls do not serialize on one `FILE_OBJECT->Lock`.
-                let dup = unsafe {
-                    ReOpenFile(
-                        raw,
-                        FILE_GENERIC_READ,
-                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                        0,
-                    )
-                };
-                if dup.is_null() || dup == INVALID_HANDLE_VALUE {
-                    break;
+                match reading_same(&handles[0]) {
+                    Ok(own) => handles.push(own),
+                    Err(_) => break,
                 }
-                // SAFETY: `dup` is a freshly opened owned Win32 file handle.
-                handles.push(unsafe { File::from_raw_handle(dup) });
             }
             Ok(Self { handles })
         }
@@ -355,6 +395,10 @@ pub struct Newest {
 
 pub fn newest(path: &Path) -> io::Result<Newest> {
     newest_in(&open_reading(path)?)
+}
+
+pub fn newest_of(file: &File) -> io::Result<Newest> {
+    newest_in(&open_same(file)?)
 }
 
 pub fn require_intact(recording: &RecordingFile) -> Result<(), recording_format::Refused> {

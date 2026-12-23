@@ -202,10 +202,7 @@ fn settle(
         changed = true;
         if request == Some(true) {
             requests.retain(|(asked, _)| *asked != campaign);
-            let discarded = with_history(settling, session, &campaign, || {
-                live.discard(session, target, &campaign, replay_io::Discarded::Unsaved)?;
-                discard_recording(root, target, &campaign)
-            });
+            let discarded = with_history(settling, session, &campaign, || discard_unsaved(live, root, session, target, &campaign));
             let Some(discarded) = discarded else {
                 requeue(settling, campaign, true);
                 continue;
@@ -300,8 +297,7 @@ fn settle(
         }
         let result = with_history(settling, session, &campaign, || {
             if discard {
-                live.discard(session, target, &campaign, replay_io::Discarded::Unsaved)?;
-                discard_recording(root, target, &campaign).map(|()| None)
+                discard_unsaved(live, root, session, target, &campaign).map(|()| None)
             } else {
                 save_recording(root, target, &campaign, naming).map(Some)
             }
@@ -5518,6 +5514,14 @@ fn save_continued(
         }
     }
     (continued, blocked)
+}
+
+fn discard_unsaved(live: &mut replay_io::Live, root: &Path, session: &Path, target: &Path, campaign: &str) -> Result<(), String> {
+    if live.discard(session, target, campaign, replay_io::Discarded::Unsaved)? {
+        unlist_waiting_sessions(root, target, campaign, None)
+    } else {
+        discard_recording(root, target, campaign)
+    }
 }
 
 fn discard_recording(root: &Path, target: &Path, campaign: &str) -> Result<(), String> {
