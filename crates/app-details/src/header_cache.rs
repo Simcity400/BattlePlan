@@ -30,7 +30,7 @@ pub(crate) fn key_digest(
 ) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(MAGIC);
-    hasher.update(&VERSION.to_le_bytes());
+    hasher.update(&(VERSION + recorder_forms::READS_CONTENT).to_le_bytes());
     hasher.update(&primary_root);
     hasher.update(&branch.to_le_bytes());
     hasher.update(&(choices.parents.len() as u64).to_le_bytes());

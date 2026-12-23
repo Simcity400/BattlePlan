@@ -59,7 +59,7 @@ pub(crate) static CAUSES_DATASET: Dataset = Dataset {
     stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
-    open: |_, facts| Box::new(LossChoices::new(Axis::Cause, Arc::clone(&facts.names), Arc::clone(&facts.definitions))),
+    open: |_, facts| Box::new(LossChoices::new(Axis::Cause, Arc::clone(&facts.names), Arc::default())),
 };
 
 pub static REGION_CHOICES: Choices = Choices {
