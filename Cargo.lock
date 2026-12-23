@@ -429,6 +429,7 @@ dependencies = [
  "recording-facts",
  "recording-query",
  "replay-settings",
+ "same-file",
  "scene-marks",
  "scene-render",
  "scene-style",

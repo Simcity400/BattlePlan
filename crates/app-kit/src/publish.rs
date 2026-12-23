@@ -1,13 +1,13 @@
 pub const UNCONFIRMED_BY_SCRIPT: &str = "the script withheld the confirmation";
 
+use std::borrow::Cow;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
-use platform::network::{Identity, identity, over_network};
-
-use crate::folder_answers::{ANSWERS_WITHIN, Answer, FolderAnswers, unanswered};
+use platform::network::over_network;
+use same_file::Handle;
 
 pub const RECORDING_DESTINATION: &str = "BattlePlan never writes over a recording, the game install or the Paradox user folder";
 
@@ -21,7 +21,7 @@ pub struct Protection {
     pub folders: Vec<PathBuf>,
     pub recordings: Vec<PathBuf>,
     pub asked: Option<Box<Asked>>,
-    pub answers: FolderAnswers,
+    pub own: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,12 +43,18 @@ impl Protection {
         Self { asked, ..self }
     }
 
-    pub fn knowing(mut self, answers: &FolderAnswers) -> Self {
-        self.answers = answers.clone();
-        if let Some(asked) = &mut self.asked {
-            asked.protection.answers = answers.clone();
-        }
-        self
+    pub fn keeping_own(self, own: &[PathBuf]) -> Self {
+        Self { own: own.to_vec(), ..self }
+    }
+
+    fn at(&self, place: &Path) -> Cow<'_, Self> {
+        if over_network(place) || !within(place, &self.own) { Cow::Borrowed(self) } else { Cow::Owned(self.on_local_drives()) }
+    }
+
+    fn on_local_drives(&self) -> Self {
+        let local = |paths: &[PathBuf]| paths.iter().filter(|path| !over_network(path)).cloned().collect();
+        let asked = self.asked.as_ref().map(|asked| Box::new(Asked { protection: asked.protection.on_local_drives(), roots: asked.roots.clone() }));
+        Self { open: local(&self.open), folders: local(&self.folders), recordings: local(&self.recordings), asked, own: self.own.clone() }
     }
 
     pub fn guarded(&self) -> Vec<PathBuf> {
@@ -57,37 +63,7 @@ impl Protection {
     }
 
     pub fn can_refresh_in(&self, folder: &Path) -> bool {
-        std::fs::canonicalize(folder).is_ok_and(|resolved| !self.guards(&resolved))
-    }
-
-    fn known(&self, path: &Path) -> Option<Identity> {
-        if !over_network(path) {
-            return identity(path).ok().flatten();
-        }
-        match self.answers.answer(path) {
-            Answer::Reached(found) => found,
-            Answer::Waiting | Answer::HoldsOwnData(_) | Answer::Unreached => None,
-        }
-    }
-
-    fn await_answers(&self, destination: &Path) -> Result<(), String> {
-        let kept: Vec<PathBuf> = self.folders.iter().chain(&self.open).chain(self.asked.iter().flat_map(|asked| &asked.protection.folders)).filter(|kept| over_network(kept)).cloned().collect();
-        if kept.is_empty() || self.answers.own(destination) {
-            return Ok(());
-        }
-        if !over_network(destination) {
-            self.answers.settle(ANSWERS_WITHIN, |folder| kept.iter().any(|kept| kept == folder));
-            return Ok(());
-        }
-        match self.answers.unknown_among(&kept) {
-            Some(kept) => Err(format!("{} BattlePlan never writes there, so {} was not written.", unanswered(&kept), destination.display())),
-            None => Ok(()),
-        }
-    }
-
-    fn guards(&self, path: &Path) -> bool {
-        let guarded = self.guarded();
-        guarded.iter().any(|folder| over_network(folder) && named_within(path, folder)) || inside_one(path, &guarded.iter().filter_map(|folder| self.known(folder)).collect::<Vec<_>>())
+        std::fs::canonicalize(folder).is_ok_and(|resolved| !within(&resolved, &self.at(&resolved).guarded()))
     }
 }
 
@@ -135,11 +111,8 @@ pub fn nearest_existing(path: &Path) -> Option<PathBuf> {
 }
 
 pub fn within(path: &Path, folders: &[PathBuf]) -> bool {
-    inside_one(path, &folders.iter().filter_map(|folder| identity(folder).ok().flatten()).collect::<Vec<_>>())
-}
-
-fn inside_one(path: &Path, folders: &[Identity]) -> bool {
-    !folders.is_empty() && path.ancestors().any(|ancestor| identity(ancestor).ok().flatten().is_some_and(|found| folders.contains(&found)))
+    let held: Vec<Handle> = folders.iter().filter_map(|folder| Handle::from_path(folder).ok()).collect();
+    !held.is_empty() && path.ancestors().any(|ancestor| Handle::from_path(ancestor).is_ok_and(|handle| held.contains(&handle)))
 }
 
 fn strip_verbatim(path: &Path) -> PathBuf {
@@ -179,7 +152,7 @@ fn component_eq(left: std::path::Component<'_>, right: std::path::Component<'_>)
     }
 }
 
-fn lexical_within(path: &Path, folder: &Path) -> bool {
+pub(crate) fn lexical_within(path: &Path, folder: &Path) -> bool {
     let mut path_parts = path.components();
     let mut any = false;
     for expected in folder.components() {
@@ -209,11 +182,6 @@ pub fn is_recording_name(path: &Path) -> bool {
 pub const COORDINATION: &str = "BattlePlan never writes over its own lock files";
 
 pub fn judge(protection: &Protection, destination: &Path) -> Result<(), String> {
-    protection.await_answers(destination)?;
-    judge_known(protection, destination)
-}
-
-fn judge_known(protection: &Protection, destination: &Path) -> Result<(), String> {
     let refused = || Err(format!("{RECORDING_DESTINATION}: {} was not written.", destination.display()));
     if destination.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("lock")) {
         return Err(format!("{COORDINATION}: {} was not written.", destination.display()));
@@ -221,55 +189,34 @@ fn judge_known(protection: &Protection, destination: &Path) -> Result<(), String
     if is_recording_name(destination) {
         return refused();
     }
-    if let Ok(Some(existing)) = identity(destination)
-        && protection.open.iter().any(|open| protection.known(open) == Some(existing))
-    {
-        return refused();
+    let place = nearest_existing(destination);
+    let protection = place.as_deref().map_or(Cow::Borrowed(protection), |place| protection.at(place));
+    if let Ok(existing) = Handle::from_path(destination) {
+        if protection.open.iter().any(|open| Handle::from_path(open).is_ok_and(|handle| handle == existing)) {
+            return refused();
+        }
     }
-    match nearest_existing(destination) {
-        Some(ancestor) if protection.guards(&ancestor) => refused(),
+    match place {
+        Some(ancestor) if within(&ancestor, &protection.guarded()) => refused(),
         Some(_) => Ok(()),
         None => Err(format!("{} names no folder that exists, so it was not written.", destination.display())),
     }
 }
 
-pub fn named_within(path: &Path, folder: &Path) -> bool {
-    normalise(path).ok().zip(normalise(folder).ok()).is_some_and(|(path, folder)| lexical_within(&path, &folder))
-}
-
-pub struct Own {
-    roots: Vec<(PathBuf, Vec<Identity>)>,
-}
-
-impl Own {
-    pub fn of(roots: &[PathBuf]) -> Self {
-        let above = |root: &PathBuf| {
-            let resolved = std::fs::canonicalize(root).ok().or_else(|| nearest_existing(&root.join("_"))).unwrap_or_else(|| root.clone());
-            resolved.ancestors().filter_map(|ancestor| identity(ancestor).ok().flatten()).collect()
-        };
-        Self { roots: roots.iter().map(|root| (root.clone(), above(root))).collect() }
+pub fn data_inside(data: &Path, protection: &Protection) -> Result<(), String> {
+    let resolved = match std::fs::canonicalize(data) {
+        Ok(found) => found,
+        Err(_) => nearest_existing(&data.join("_")).unwrap_or_else(|| data.to_owned()),
+    };
+    let folders: Vec<PathBuf> = protection.folders.iter().chain(&protection.recordings).cloned().collect();
+    if within(&resolved, &folders) {
+        return Err(format!("{DATA_INSIDE}: {} is inside one of them.", data.display()));
     }
-
-    pub fn named_inside(&self, folder: &Path) -> Option<String> {
-        self.roots.iter().find(|(root, _)| named_within(root, folder)).map(|(root, _)| inside(root))
-    }
-
-    pub fn holding(&self, folder: Identity) -> Option<String> {
-        self.roots.iter().find(|(_, above)| above.contains(&folder)).map(|(root, _)| inside(root))
-    }
-
-    pub fn inside(&self, folder: &Path) -> Option<String> {
-        self.named_inside(folder).or_else(|| self.holding(identity(folder).ok().flatten()?))
-    }
-}
-
-fn inside(root: &Path) -> String {
-    format!("{DATA_INSIDE}: {} is inside one of them.", root.display())
+    Ok(())
 }
 
 pub fn holding(roots: &[PathBuf], protection: &Protection) -> Option<String> {
-    let own = Own::of(roots);
-    protection.folders.iter().chain(&protection.recordings).find_map(|folder| own.named_inside(folder).or_else(|| own.holding(protection.known(folder)?)).or_else(|| protection.answers.holding(folder)))
+    roots.iter().find_map(|root| data_inside(root, protection).err())
 }
 
 pub fn publish(published: &Published, destination: &Path, lock: Option<&Path>, stopped: &AtomicBool, write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> Result<Option<String>, String> {
@@ -286,7 +233,7 @@ pub fn publish(published: &Published, destination: &Path, lock: Option<&Path>, s
             if stopped.load(Ordering::Acquire) {
                 return Err(io::Error::new(io::ErrorKind::Interrupted, STOPPED));
             }
-            judge_known(&published.now(), destination).map_err(io::Error::other)
+            judge(&published.now(), destination).map_err(io::Error::other)
         })
     };
     let applied = match lock {

@@ -23,6 +23,7 @@ playback-clock.workspace = true
 recording-facts.workspace = true
 recording-query.workspace = true
 replay-settings.workspace = true
+same-file.workspace = true
 scene-marks.workspace = true
 scene-render.workspace = true
 scene-style.workspace = true

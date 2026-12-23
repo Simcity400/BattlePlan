@@ -128,7 +128,7 @@ pub enum AppEvent {
     Leaving(LeavingEvent),
     Settings(Settings),
     MapChoice(crate::map_settings::MapChange),
-    FoldersChecked { token: Token, refused: Option<String> },
+    FolderChecked { token: Token, folder: Option<PathBuf>, found: FolderFound },
     FoldersShared(Folders),
     FolderAside(PathBuf),
     SettingsWrite(SaveEvent<Settings>),
@@ -188,7 +188,7 @@ impl AppEvent {
         use crate::machine::Event;
         match self {
             AppEvent::Leave(_) | AppEvent::Leaving(_) | AppEvent::Input(_) | AppEvent::RecordingKey(_) | AppEvent::GameKeys(_) | AppEvent::Tick(_) | AppEvent::Width(_) | AppEvent::Room(_) | AppEvent::TimelineSpan(_) | AppEvent::Visible(_) | AppEvent::MapBorrowed(_) => true,
-            AppEvent::FoldersChecked { .. } | AppEvent::FoldersShared(_) | AppEvent::FolderAside(_) => true,
+            AppEvent::FolderChecked { .. } | AppEvent::FoldersShared(_) | AppEvent::FolderAside(_) => true,
             AppEvent::Campaign(_, event) => event.reply().is_some(),
             AppEvent::Header(_, event) => event.reply().is_some(),
             AppEvent::Map(_, event) => event.reply().is_some(),
@@ -221,7 +221,7 @@ impl AppEvent {
             AppEvent::ExportOf(_) | AppEvent::Export(_) | AppEvent::ExportWidget(..) | AppEvent::ExportToPage(_) | AppEvent::ExportPreset(_) => "export",
             AppEvent::Update(_) => "update",
             AppEvent::Leave(_) | AppEvent::Leaving(_) => "leaving",
-            AppEvent::Settings(_) | AppEvent::MapChoice(..) | AppEvent::FoldersChecked { .. } | AppEvent::FoldersShared(_) | AppEvent::SettingsWrite(_) | AppEvent::Theme(_) => "settings",
+            AppEvent::Settings(_) | AppEvent::MapChoice(..) | AppEvent::FolderChecked { .. } | AppEvent::FoldersShared(_) | AppEvent::SettingsWrite(_) | AppEvent::Theme(_) => "settings",
             AppEvent::FolderAside(_) => "folder set aside",
             AppEvent::Input(_) | AppEvent::RecordingKey(_) => "input",
             AppEvent::GameKeys(_) => "game keys",
@@ -310,6 +310,18 @@ impl PartialEq for Changes {
 }
 
 pub const FOLDER_REFUSED: &str = "folder setting";
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum FolderFound {
+    Waiting,
+    Taken,
+    Refused(String),
+}
+
+fn not_answered_yet(folder: &Path) -> String {
+    format!("{} hasn’t answered yet. The earlier folder stays in use until it does.", folder.display())
+}
+
 fn put_aside(what: &str, folder: &Path) -> Notice {
     Notice::refusal("settings", format!("The saved {what} {} {SET_ASIDE} it was not changed.", folder.display()))
 }
@@ -1434,6 +1446,7 @@ impl App {
                         let mut effects = outcome.effects();
                         let token = self.mint.next();
                         self.asked = Some((token, folders.clone()));
+                        self.notices.step(NoticeEvent::Dismiss(crate::notice::About::Fact(FOLDER_REFUSED.into())));
                         effects.push(AppEffect::CheckFolders { token, folders });
                         Outcome::Applied(effects)
                     }
@@ -1448,25 +1461,46 @@ impl App {
                 }
                 self.settings.step(SaveEvent::Change(next)).map(AppEffect::Settings)
             }
-            AppEvent::FoldersChecked { token, refused } => {
-                let Some((_, folders)) = self.asked.take_if(|(asked, _)| *asked == token) else { return Outcome::Ignored(Ignored::Stale) };
+            AppEvent::FolderChecked { token, folder, found } => {
+                let Some((_, mut asked)) = self.asked.take_if(|(asked, _)| *asked == token) else { return Outcome::Ignored(Ignored::Stale) };
                 let about = crate::notice::About::Fact(FOLDER_REFUSED.into());
-                if let Some(why) = refused {
-                    self.notices.step(NoticeEvent::Raise(Notice { about, text: why, dismissal: crate::notice::Dismissal::ByUser }));
-                    return Outcome::none();
-                }
-                self.notices.step(NoticeEvent::Dismiss(about));
+                let saved = self.settings.value().folders.clone();
                 let mut next = self.settings.value().clone();
-                let before = next.folders.clone();
-                let chosen = |aside: &mut Option<PathBuf>, was: &Option<PathBuf>, now: &Option<PathBuf>| {
-                    if was != now {
-                        *aside = None;
+                let choices = [
+                    (&mut asked.game, &saved.game, &mut next.folders.game, &mut self.set_aside.game),
+                    (&mut asked.user, &saved.user, &mut next.folders.user, &mut self.set_aside.user),
+                    (&mut asked.recordings, &saved.recordings, &mut next.folders.recordings, &mut self.set_aside.recordings),
+                ];
+                for (chosen, saved, next, aside) in choices {
+                    if *chosen != folder || chosen == saved {
+                        continue;
+                    }
+                    match found {
+                        FolderFound::Waiting => {}
+                        FolderFound::Taken => {
+                            next.clone_from(chosen);
+                            *aside = None;
+                        }
+                        FolderFound::Refused(_) => chosen.clone_from(saved),
+                    }
+                }
+                if asked != next.folders {
+                    self.asked = Some((token, asked));
+                }
+                let waiting = folder.as_deref().map(not_answered_yet);
+                let said = match found {
+                    FolderFound::Waiting => waiting,
+                    FolderFound::Refused(why) => Some(why),
+                    FolderFound::Taken => {
+                        if self.notices.about(&about).is_some_and(|notice| Some(&notice.text) == waiting.as_ref()) {
+                            self.notices.step(NoticeEvent::Dismiss(about.clone()));
+                        }
+                        None
                     }
                 };
-                chosen(&mut self.set_aside.game, &before.game, &folders.game);
-                chosen(&mut self.set_aside.user, &before.user, &folders.user);
-                chosen(&mut self.set_aside.recordings, &before.recordings, &folders.recordings);
-                next.folders = folders;
+                if let Some(text) = said {
+                    self.notices.step(NoticeEvent::Raise(Notice { about, text, dismissal: crate::notice::Dismissal::ByUser }));
+                }
                 match self.settings.step(SaveEvent::Change(next)).map(AppEffect::Settings) {
                     Outcome::Ignored(Ignored::Unchanged) => Outcome::none(),
                     outcome => outcome,

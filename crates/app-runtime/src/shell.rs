@@ -1623,26 +1623,52 @@ impl Shell {
 
     fn ask_folders(&mut self, again: bool) {
         let used = self.app.folders();
-        let asked = self.app.asked_folders().cloned().unwrap_or_default();
-        let folders = [used.game, used.user, used.recordings, asked.game, asked.user, asked.recordings].into_iter().flatten();
+        let folders = [used.game, used.user, used.recordings].into_iter().flatten();
         self.answers.ask(folders, again);
         let saved = self.app.in_use();
         [saved.game, saved.user, saved.recordings].iter().flatten().for_each(|folder| self.answers.tell_again(folder));
     }
 
     fn check_folders(&mut self, token: Token, folders: app_state::settings::Folders) {
-        let answers = self.answers.clone();
-        let (roots, protection) = (self.folders.roots.clone(), crate::publish::Protection::of(Vec::new(), &folders, self.app.session()).knowing(&answers));
+        use crate::folder_answers::{ANSWERS_WITHIN, Answer, FOLDER_CHECK, unanswered};
+        use app_state::app::FolderFound;
+        use std::sync::mpsc::RecvTimeoutError;
         let held = self.app.settings().value().folders.clone();
-        let chosen: Vec<PathBuf> = [(folders.game, held.game), (folders.user, held.user), (folders.recordings, held.recordings)].into_iter().filter(|(chosen, held)| chosen != held).filter_map(|(chosen, _)| chosen).collect();
-        self.saves.run_named("chosen folder".to_owned(), move || {
-            answers.settle(crate::folder_answers::ANSWERS_WITHIN, |folder| chosen.iter().any(|chosen| chosen == folder));
-            Done::App(Box::new(match chosen.iter().find(|folder| !answers.in_reach(folder)) {
-                Some(folder) if answers.waits_for(folder) => AppEvent::Notice(NoticeEvent::Post { about: About::Fact(app_state::app::FOLDER_REFUSED.into()), text: format!("{} hasn’t answered yet. The earlier folder stays in use until it does.", folder.display()), dismissal: Dismissal::ByUser }),
-                Some(folder) => AppEvent::FoldersChecked { token, refused: Some(format!("{} The earlier folder stays in use.", crate::folder_answers::unanswered(folder))) },
-                None => AppEvent::FoldersChecked { token, refused: crate::publish::holding(&roots, &protection) },
-            }))
-        }, move |why| Done::App(Box::new(AppEvent::FoldersChecked { token, refused: Some(why) })));
+        let mut left: std::collections::BTreeSet<Option<PathBuf>> = [(folders.game, held.game), (folders.user, held.user), (folders.recordings, held.recordings)].into_iter().filter(|(chosen, held)| chosen != held).map(|(chosen, _)| chosen).collect();
+        let answers = self.answers.clone();
+        self.saves.run_each("chosen folder".to_owned(), move |emit| {
+            let mut say = |folder: Option<PathBuf>, found: FolderFound| emit(Done::App(Box::new(AppEvent::FolderChecked { token, folder, found })));
+            if left.remove(&None) {
+                say(None, FolderFound::Taken);
+            }
+            let (told, hears) = std::sync::mpsc::channel();
+            for folder in left.iter().flatten().cloned() {
+                let (told, answers) = (told.clone(), answers.clone());
+                let _ = std::thread::Builder::new().name(FOLDER_CHECK.into()).spawn(move || told.send((answers.look(&folder), folder)));
+            }
+            drop(told);
+            let mut wait = ANSWERS_WITHIN;
+            while !left.is_empty() {
+                match hears.recv_timeout(wait) {
+                    Ok((answer, folder)) => {
+                        let refused = |why: String| FolderFound::Refused(format!("{} was not taken. {why}", folder.display()));
+                        let found = match answer {
+                            Answer::Reached | Answer::Waiting => FolderFound::Taken,
+                            Answer::HoldsOwnData(why) => refused(why),
+                            Answer::Unreached => FolderFound::Refused(format!("{} The earlier folder stays in use.", unanswered(&folder))),
+                        };
+                        let folder = Some(folder);
+                        left.remove(&folder);
+                        say(folder, found);
+                    }
+                    Err(RecvTimeoutError::Timeout) => {
+                        left.iter().for_each(|folder| say(folder.clone(), FolderFound::Waiting));
+                        wait = std::time::Duration::MAX;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => std::mem::take(&mut left).into_iter().for_each(|folder| say(folder, FolderFound::Refused("The folder could not be checked. The earlier folder stays in use.".into()))),
+                }
+            }
+        });
     }
 
     fn follow_map_folders(&mut self) {
@@ -6952,7 +6978,7 @@ impl Shell {
     }
 
     fn protection(&self) -> crate::publish::Protection {
-        crate::publish::Protection::of(self.readers.values().map(|reader| reader.path()).collect(), &self.app.in_use(), self.app.session()).asking(self.app.asked_folders(), self.app.session(), &self.folders.roots).knowing(&self.answers)
+        crate::publish::Protection::of(self.readers.values().map(|reader| reader.path()).collect(), &self.app.in_use(), self.app.session()).asking(self.app.asked_folders(), self.app.session(), &self.folders.roots).keeping_own(&self.folders.roots)
     }
 
     fn cancel_opening(&mut self) {
@@ -7217,13 +7243,13 @@ impl Shell {
             let _ = tx_wait.send(RefreshSignal::Waiting);
             (wake_wait)();
         };
-        let (published, answers) = (Arc::clone(&self.published), self.answers.clone());
+        let published = Arc::clone(&self.published);
         let caller = self.agent_refresh.get(&path).cloned();
         let control = recorder_forms::recorded::OpenControl {
             cancel: Some(Arc::clone(&cancel)),
             progress: Some(progress),
             can_write_in: Some(Arc::new(move |folder| {
-                answers.may_change(folder).is_ok() && published.now().can_refresh_in(folder) && caller.as_ref().is_none_or(|allow| allow(folder))
+                published.now().can_refresh_in(folder) && caller.as_ref().is_none_or(|allow| allow(folder))
             })),
             demand: Arc::clone(&demand),
             on_shard_ready: (!content_changed).then_some(on_shard_ready),
