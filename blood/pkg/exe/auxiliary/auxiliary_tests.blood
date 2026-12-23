@@ -1,0 +1,67 @@
+namespace exe.auxiliary
+
+priv fn program_of(bytes: [u8]) -> exe.program.Program needs { std.tasks.Tasks } fails { exe.Invalid } {
+    let code = exe.synthetic_program.Code.new(0x1000)
+    code.raw(bytes)
+    let image = exe.synthetic_program.Synthetic.new()
+    image.function(code)
+    image.program()?
+}
+priv fn labels(access: [u8]) -> Result<u32, exe.Invalid> needs { std.tasks.Tasks } fails { exe.Invalid } {
+    let bytes = [0x48u8, 0x8d, 0x0d, 0xf9, 0, 0, 0].to_vec()
+    for byte in access { bytes.push(byte) }
+    bytes.push(0xc3)
+    let program = program_of(bytes)?
+    let anchors = Anchors { texts: [[], [], [0x1000], [], [], [], [], [], [], [], [], []], classes: [] }
+    try stat_labels(program, anchors)
+}
+test "stat labels are loaded directly or through a kept address" {
+    provide { std.tasks.PoolTasks } {
+        assert labels([0x48, 0x8b, 0x14, 0xc1])? == .Ok(0x1100)
+        assert labels([0x48, 0x8d, 0x34, 0xc1, 0x48, 0x8b, 0x16])? == .Ok(0x1100)
+        assert labels([0x48, 0x8d, 0x34, 0xc1, 0x48, 0x8b, 0x17])?.is_err()
+    }
+}
+test "a lookup says that a word is known with a number or from a low register" {
+    let direct: Vec<u8> = [0xc7, 0x01, 7, 0, 0, 0, 0xc6, 0x41, 4, 1, 0x48, 0x89, 0xc8, 0xc3]
+    let through_register: Vec<u8> = [0xc7, 0x01, 7, 0, 0, 0, 0xba, 1, 0, 0, 0, 0x88, 0x51, 4, 0x48, 0x89, 0xc8, 0xc3]
+    provide { std.tasks.PoolTasks } {
+        for bytes in [direct, through_register] {
+            let program = program_of(bytes)?
+            let dispatch = dispatch_at(program, 0x1000)?
+            let writes = select(program, mut dispatch, .EDX, 42, true)?.writes.clone()
+            assert exe.machine.get(writes, OUTPUT) == .Some(7) && exe.machine.get(writes, OUTPUT + 4) == .Some(1)
+        }
+    }
+}
+test "a lookup that goes in circles or does something unknown is refused" {
+    let circle: Vec<u8> = [0xeb, 0xfe]
+    let unknown: Vec<u8> = [0xd1, 0xe0, 0xc3]
+    provide { std.tasks.PoolTasks } {
+        for bytes in [circle, unknown] {
+            let program = program_of(bytes)?
+            let dispatch = dispatch_at(program, 0x1000)?
+            assert (try select(program, mut dispatch, .ECX, 42, false)).is_err()
+        }
+    }
+}
+test "a rule's label has exactly the length it says" {
+    provide { std.tasks.PoolTasks } {
+        let program = program_of([0xc3])?
+        let run = rules_with(RuleLayout {})
+        let object = STACK + 0x80
+        store(program, mut run, object, b"SYNTHETIC\0")?
+        store(program, mut run, object + 16, exe.machine.Chunk.of_number(9, 8).bytes[..8])?
+        store(program, mut run, object + 24, exe.machine.Chunk.of_number(15, 8).bytes[..8])?
+        assert rule_text(program, run, object)? == "SYNTHETIC"
+        store(program, mut run, object + 16, exe.machine.Chunk.of_number(8, 8).bytes[..8])?
+        assert (try rule_text(program, run, object)).is_err()
+    }
+}
+test "rows are evenly spaced or no rows" {
+    assert spacing_of([(3, 0x100), (4, 0x130), (5, 0x160)]) == .Some((0x70, 0x30))
+    assert spacing_of([(4, 0x130), (3, 0x100)]) == .Some((0x70, 0x30))
+    assert spacing_of([(3, 0x100)]).is_none() && spacing_of([(3, 0x100), (3, 0x130)]).is_none()
+    assert spacing_of([(3, 0x130), (4, 0x100)]).is_none() && spacing_of([(3, 0x100), (4, 0x130), (5, 0x161)]).is_none()
+    assert spacing_of([(3, 0x100), (5, 0x131)]).is_none() && spacing_of([(3, 0x100), (4, 0x130), (3, 0x100)]).is_none()
+}
