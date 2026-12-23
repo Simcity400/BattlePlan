@@ -2,6 +2,7 @@ use app_state::details::Fit;
 use dashboard_base::products::game_text::{EntityKind, GameRun};
 use dataset::State;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use replay_data::rows::{CharacterRoleTraitRow, ProjectHistoryRow, ProjectProgramRow, ProjectRow, Recorded, ScientistDailyRow, TableId, tables};
 use replay_frame::frame::DecodedFrame;
@@ -12,7 +13,7 @@ use widget_data::tooltip::{TipRow, TipValue, Tooltip};
 use widget_data::TextValue;
 
 use super::Spec;
-use super::game_text::{Described, ProjectAt, Text};
+use super::game_text::{Described, Kept, ProjectAt, Text};
 use super::reading::{Handle, Missing};
 
 pub const PROJECT: &str = native_research::special_projects_live_view::DETAIL;
@@ -271,12 +272,16 @@ pub fn project_tables() -> Vec<TableId> {
     tables
 }
 
-pub fn read(handle: &Handle, endpoint: &str, subject: &str, hour: i32) -> (Tooltip, Vec<(usize, Link)>) {
+fn text_of(handle: &Handle, owner: Option<&Kept>) -> Result<Arc<Text>, String> {
+    owner.map_or_else(|| super::game_text::of(handle.facts()), |owner| owner.text(handle.facts()))
+}
+
+pub fn read(handle: &Handle, owner: Option<&Kept>, endpoint: &str, subject: &str, hour: i32) -> (Tooltip, Vec<(usize, Link)>) {
     let title = title(endpoint).unwrap_or(endpoint);
     match kind(endpoint) {
-        Some(PROJECT) => project(handle, subject, hour),
-        Some(TECHNOLOGY) => technology(handle, subject, hour),
-        Some(ENTITY) => (entity(handle, subject, hour), Vec::new()),
+        Some(PROJECT) => project(handle, owner, subject, hour),
+        Some(TECHNOLOGY) => technology(handle, owner, subject, hour),
+        Some(ENTITY) => (entity(handle, owner, subject, hour), Vec::new()),
         _ => (missing(title, hour, BAD_SUBJECT), Vec::new()),
     }
 }
@@ -332,7 +337,7 @@ fn cell_value(state: &State, at: usize, column: &str) -> Option<TipValue> {
     })
 }
 
-fn project(handle: &Handle, subject: &str, hour: i32) -> (Tooltip, Vec<(usize, Link)>) {
+fn project(handle: &Handle, owner: Option<&Kept>, subject: &str, hour: i32) -> (Tooltip, Vec<(usize, Link)>) {
     const TITLE: &str = "Special Project";
     let Some(subject) = project_subject(subject) else { return (missing(TITLE, hour, BAD_SUBJECT), Vec::new()) };
     let projects = native_research::projects::PROJECTS.instance(native_research::projects::PROJECTS.defaults());
@@ -391,7 +396,7 @@ fn project(handle: &Handle, subject: &str, hour: i32) -> (Tooltip, Vec<(usize, L
     let world = second.next().unwrap_or_else(|| Err(NO_ROW.to_owned()));
     let facts = handle.facts();
     let names = &*facts.names;
-    let text_content = super::game_text::of(facts);
+    let text_content = text_of(handle, owner);
     let reads = Reads { frame: &frame, world: world.as_ref().map_err(String::as_str), choices: &choices };
     dossier(&mut shown, &reads, names, text_content.as_deref().map_err(String::as_str), &subject, hour);
     (Tooltip::new(name, Some(hour), shown.rows, NOWHERE), shown.links)
@@ -844,7 +849,7 @@ fn facility(shown: &mut Shown, frame: &DecodedFrame, names: &dataset::Names, pro
     }
 }
 
-fn technology(handle: &Handle, subject: &str, hour: i32) -> (Tooltip, Vec<(usize, Link)>) {
+fn technology(handle: &Handle, owner: Option<&Kept>, subject: &str, hour: i32) -> (Tooltip, Vec<(usize, Link)>) {
     const TITLE: &str = "Technology";
     let Some((slot, token, database_index)) = parse_technology(subject) else { return (missing(TITLE, hour, BAD_SUBJECT), Vec::new()) };
     let facts = handle.facts();
@@ -853,7 +858,7 @@ fn technology(handle: &Handle, subject: &str, hour: i32) -> (Tooltip, Vec<(usize
     shown.push(heading(EFFECTS));
     let tables = super::game_text::technology_tables();
     match handle.rows(&[(hour, &tables)]).pop() {
-        Some(Ok(frame)) => match super::game_text::of(facts) {
+        Some(Ok(frame)) => match text_of(handle, owner) {
             Ok(content) => effects_rows(&mut shown, &content.technology(&frame, slot, &token, database_index), slot, hour),
             Err(why) => shown.push(indented(TipRow::new(EFFECTS, dash(&why)))),
         },
@@ -863,10 +868,10 @@ fn technology(handle: &Handle, subject: &str, hour: i32) -> (Tooltip, Vec<(usize
     (Tooltip::new(plain(&name), Some(hour), shown.rows, NOWHERE), shown.links)
 }
 
-fn entity(handle: &Handle, subject: &str, hour: i32) -> Tooltip {
+fn entity(handle: &Handle, owner: Option<&Kept>, subject: &str, hour: i32) -> Tooltip {
     let Some((kind, token)) = parse_entity(subject) else { return missing("Stats", hour, BAD_SUBJECT) };
     let title = entity_label(kind);
-    let content = match super::game_text::of(handle.facts()) {
+    let content = match text_of(handle, owner) {
         Ok(content) => content,
         Err(why) => return missing(title, hour, &why),
     };

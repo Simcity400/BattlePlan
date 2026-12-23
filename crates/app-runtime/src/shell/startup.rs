@@ -528,6 +528,7 @@ pub(super) fn assemble(
         cursor_grab: None,
         map_cursor: egui::CursorIcon::Default,
         details: crate::details::Host::default(),
+        texts: crate::details::game_text::Texts::default(),
         aircraft: crate::details::aircraft::AircraftPicker::default(),
         battles: crate::details::battle::Battles::default(),
         naval_hover: app_state::details::Reads::default(),
