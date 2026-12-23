@@ -4419,13 +4419,17 @@ impl ResolvedLayers {
     }
 
     pub fn layer_index(&self, relative: impl AsRef<[u8]>) -> Option<usize> {
-        let relative = sanitize(relative.as_ref())?;
+        self.supplied(relative.as_ref(), |file| file.layer)
+    }
+
+    fn supplied<T>(&self, relative: &[u8], tell: impl FnOnce(&ResolvedFile) -> T) -> Option<T> {
+        let relative = sanitize(relative)?;
         let hit = self
             .resolved_file(&relative, !self.covered_path(&relative))
             .ok()?;
         let hit = hit.as_ref().as_ref()?;
         hit.release_handles();
-        Some(hit.layer)
+        Some(tell(hit))
     }
 
     pub fn context_digest(&self) -> [u8; 32] {

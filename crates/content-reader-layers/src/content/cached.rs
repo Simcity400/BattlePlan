@@ -183,9 +183,12 @@ impl ResolvedLayers {
             let layer = witness.layer.and_then(|layer| usize::try_from(layer).ok());
             if let Some(layer) = layer.filter(|layer| overlaid && self.is_overlay_layer(*layer))
                 && matches!(witness.outcome, WitnessOutcome::Bytes { .. })
-                && self.layer_index(&witness.path) == Some(layer)
             {
-                self.note_overlay(layer, &witness.path);
+                self.supplied(&witness.path, |file| {
+                    if file.layer == layer {
+                        self.note_overlay(layer, self.layers[layer].record_name(&file.path));
+                    }
+                });
             }
             if tracing {
                 self.trace_read(&witness.path, layer, outcome(witness.outcome));

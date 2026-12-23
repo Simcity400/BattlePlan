@@ -671,6 +671,7 @@ fn a_second_load_names_the_files_a_visual_mod_supplied_like_the_first() {
         let look = mods.iter().find(|found| found.name == "look").unwrap_or_else(|| panic!("the visual mod is installed: {mods:?}"));
         let recorded: Vec<RecordedMod> = campaign.identity.mods.iter().map(|recorded| RecordedMod { id: recorded.id.clone(), name: recorded.display_name.clone() }).collect();
         apply(&mut content.layers, &campaign.options, &[Choice { id: look.id.clone(), name: look.name.clone() }], &recorded, &cancel).unwrap();
+        content.layers.set_cache_dir(&campaign.options.cache_dir);
         let registry = content.layers.artwork("sprites", content_reader_gui::gui::native::resources::Registry::load_object_layers_kept).unwrap();
         let bird = format!("{:?}", registry.sprite(b"GFX_zz_bird"));
         let mut notes = Vec::new();
@@ -679,9 +680,11 @@ fn a_second_load_names_the_files_a_visual_mod_supplied_like_the_first() {
     };
     let first = load();
     assert!(first.1.iter().any(|note| note.contains("look (1)")), "the mod's file is named: {:?}", first.1);
-    while campaign.kept("gui").is_empty() {
+    let saved = (0..100_000).any(|_| {
         std::thread::yield_now();
-    }
+        campaign.kept("gui").iter().any(|file| file.extension() == Some(OsStr::new("bin")))
+    });
+    assert!(saved, "the sprites are saved");
     assert_eq!(load(), first, "and named again when the sprites come from the saved data");
 }
 
