@@ -47,7 +47,6 @@ def newest(folder, name, hint):
     found = [*folder.glob(f"{name.replace('_', '-')}/*/out/lib{name}-*.rlib")]
     if not found:
         sys.exit(f"{name} is not built: see the head of this file")
-    # Crates built for one program belong together: the ones that the replay tool itself was linked with.
     fitting = [path for path in found if path.stem.split("-")[-1] in hint]
     return max(fitting or found, key=lambda path: path.stat().st_mtime)
 
@@ -91,7 +90,6 @@ def agree(what):
 
 def run(program, side):
     for what, inputs in RUNS.items():
-        # An old answer must never stand for a new one.
         (out / f"{what}.{side}").unlink(missing_ok=True)
         said = subprocess.run([str(program), what, *inputs, str(out / f"{what}.{side}")], stderr=subprocess.PIPE)
         (out / f"holes.{what}.{side}").write_bytes(said.stderr)
