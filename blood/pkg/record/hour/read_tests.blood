@@ -59,6 +59,18 @@ test "some rows are read as all are, however they are named" {
     }
 }
 
+/// Whether two planes of the same rows have the same cells.
+priv fn same_cells(ours: Planes, fresh: Planes) -> bool {
+    if ours.standing != fresh.standing || ours.columns.len() != fresh.columns.len() { return false }
+    for place in 0..std.num.max(ours.len(), fresh.len()) {
+        if !ours.alive.same_cell(place, fresh.alive, place) { return false }
+        for i in 0..fresh.columns.len() {
+            if !ours.columns[i].same_cell(place, fresh.columns[i], place) { return false }
+        }
+    }
+    true
+}
+
 test "steps lead to the values that a read gives, forwards and backwards" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
@@ -79,10 +91,10 @@ test "steps lead to the values that a read gives, forwards and backwards" {
                     let moved = Moved.nothing()
                     assert planes[i].step(over[i], to, mut moved)
                     assert planes[i].at == fresh[i].at && planes[i].held.holds(to)
-                    for place in 0..fresh[i].len() {
-                        assert planes[i].alive.same_cell(place, fresh[i].alive, place)
-                        for c in 0..fresh[i].columns.len() { assert planes[i].columns[c].same_cell(place, fresh[i].columns[c], place) }
-                    }
+                    assert same_cells(planes[i], fresh[i])
+                    // Nothing changes up to the last hour that they hold for.
+                    let last = read(on, nothing, wishes, [record.file.RunHour { run: 1, hour: planes[i].held.until - 1 }])
+                    assert planes[i].held.until <= through + 1 && same_cells(planes[i], last[i])
                     steps_taken += 1
                     moved_cells += moved.columns[0].len()
                 }

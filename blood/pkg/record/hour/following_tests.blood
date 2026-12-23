@@ -242,3 +242,36 @@ test "a recording that was written anew is told by name and opened again" {
         assert cells > 700
     }
 }
+
+/// The log's row `row` of the first run at an hour, as it was written: one is born every 31 hours, and every third one from the
+/// sixth on changes the number of the row four before it and the text of the last one.
+priv fn log_row(row: u64, hour: i32) -> str {
+    let born = 1_023 + 31 * row.to_i64()
+    let (by_fourth, by_next) = (born + 4 * 31, born + 31)
+    let number = if (row + 4) % 3 == 0 && by_fourth <= hour.to_i64() { -by_fourth } else { born * born }
+    let text = if (row + 1) % 3 == 0 && row + 1 > 3 && by_next <= hour.to_i64() { "told anew in hour $by_next" } else { "entry of hour $born" }
+    "$row $born $number $text"
+}
+
+test "a log is read as it stood at an hour" {
+    let (file, _) = provide { std.sys.Host } { vectors()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        let .Some(run) = on.run(1) else { assert false; return }
+        let .Some(table) = run.directory.table(.Recorded(202)) else { assert false; return }
+        for (hour, count) in [(FIRST, 0u64), (1_022, 0), (1_023, 1), (1_053, 1), (1_054, 2), (1_208, 6), (1_209, 7), (1_301, 9), (1_302, 10), (9_760, 282), (LAST, 293)] {
+            let log = log_at(on, .Recorded(202), record.file.RunHour { run: 1, hour }, 0, std.u64.MAX)
+            assert log.standing == .Complete && log.rows.len() == count && on.born_by(table, hour, true, mut unpacker)? == count
+            for i in 0..count { assert "${log.rows[i]} ${log.born[i]} ${log.columns[0].numbers[i]} ${std.text.from_utf8_lossy(log.columns[1].bytes(i))}" == log_row(i, hour) }
+        }
+        assert on.born_by(table, 1_054, false, mut unpacker)? == 1 && on.born_by(table, 1_055, false, mut unpacker)? == 2
+        let some = log_at(on, .Recorded(202), record.file.RunHour { run: 1, hour: 5_000 }, 7, 40)
+        assert some.rows.len() == 33 && some.place_of(6) is .None && some.place_of(40) is .None
+        for i in 0..some.rows.len() { assert "${some.rows[i]} ${some.born[i]} ${some.columns[0].numbers[i]} ${std.text.from_utf8_lossy(some.columns[1].bytes(i))}" == log_row(7 + i, 5_000) }
+        assert log_at(on, .Recorded(299), record.file.RunHour { run: 1, hour: 5_000 }, 0, 9).standing == .NotInSession
+    }
+}

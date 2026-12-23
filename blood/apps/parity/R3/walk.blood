@@ -95,6 +95,7 @@ priv fn Walked.window(mut walked: Walked, recording: record.file.Recording, run:
             walked.compare(planes[i], fresh[i], "a step")
         }
     }
+    walked.held_of(recording, run, wishes, planes, mut dice)
 }
 
 priv fn name_of_planes(planes: record.hour.Planes) -> str { "run ${planes.at.run} hour ${planes.at.hour} table ${table_text(planes.table)}" }
