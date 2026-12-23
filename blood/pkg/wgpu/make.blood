@@ -1,4 +1,5 @@
-/// Making the card's objects from plain values. Each maker says at once what the card refused.
+/// Making the card's objects from plain values. Each maker says at once what the card refused, and only what it asked for
+/// itself, however many tasks make things side by side.
 namespace wgpu
 
 priv fn bit(on: bool) -> u32 { if on { 1 } else { 0 } }

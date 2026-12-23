@@ -170,15 +170,23 @@ pub fn Card.close(move card: Card) needs { Gpu } {
 
 pub fn Card.has(card: Card, feature: u32) -> bool { card.features.contains(feature) }
 
-/// Fails with what has gone wrong since it was last asked, whichever task it happened to.
-pub fn Card.check(card: Card) needs { Gpu } fails { CardFault } {
+/// What the library refused this thread since it last asked, or that the device is gone. Whoever calls the library asks
+/// before it answers, so that nobody hears of another's mistake. A task keeps its thread in between.
+priv fn fault_of(device: CDevice) -> Option<CardFault> needs { Gpu } {
     let fault = CFault { kind: 0, lost: 0, message: CText.none() }
-    Calls.take_fault(card.device, mut fault)
-    if fault.kind == NO_ERROR && fault.lost == 0 { return }
+    Calls.take_fault(device, mut fault)
+    if fault.kind == NO_ERROR && fault.lost == 0 { return .None }
     let (why, lost) = (fault.message.read(), fault.lost != 0)
     Calls.free_fault(fault)
-    fail CardFault { why, lost }
+    .Some(CardFault { why, lost })
 }
+
+priv fn check_device(device: CDevice) needs { Gpu } fails { CardFault } {
+    if fault_of(device) is .Some(fault) { fail fault }
+}
+
+/// Fails if the card is lost. Everything else that goes wrong is said by the call that did it.
+pub fn Card.check(card: Card) needs { Gpu } fails { CardFault } { check_device(card.device)? }
 
 /// Ends the device as a failing driver would. Everything afterwards fails as lost. For tests of just that.
 pub fn Card.destroy(card: Card) needs { Gpu } { Calls.destroy_device(card.device) }
@@ -201,7 +209,13 @@ pub fn Card.send(mut card: Card, move work: Vec<CommandBuffer>) -> Sent needs { 
     }
     let number = Calls.submit(card.queue, std.ffi.CSize.from_u64(raws.len()), raws)
     for raw in raws { Calls.release_commands(raw) }
-    card.check()?
+    if fault_of(card.device) is .Some(fault) {
+        // What `Card.write` put aside waits for work that the card takes, and would pile up while every send fails.
+        let _ = Calls.submit(card.queue, std.ffi.CSize.from_u64(0), [])
+        // Only the first reason counts.
+        let _ = fault_of(card.device)
+        fail fault
+    }
     Sent { number }
 }
 
@@ -214,9 +228,9 @@ pub fn Card.send_one(mut card: Card, move commands: CommandBuffer) -> Sent needs
 
 /// Whether the card has finished `sent`. Never waits.
 pub fn Card.done(card: Card, sent: Sent) -> bool needs { Gpu } fails { CardFault } {
-    if Calls.has_finished(card.device, sent.number) != 0 { return true }
+    let finished = Calls.has_finished(card.device, sent.number) != 0
     card.check()?
-    false
+    finished
 }
 
 /// Waits until the card has finished `sent`.
@@ -243,7 +257,7 @@ pub fn Card.read_buffer(mut card: Card, from: Buffer, size: u64) -> Vec<u8> need
     defer staging.release()
     let encoder = card.encoder()
     encoder.copy_span(Span { buffer: from, at: 0, len: size }, staging, 0)
-    let _ = card.send_one(encoder.finish())?
+    let _ = card.send_one(encoder.finish()?)?
     let at = card.map_to_read(staging, size)?
     bytes_at(at, size)
 }
@@ -275,7 +289,7 @@ pub fn Card.read_texture(mut card: Card, texture: Texture, format: TextureFormat
     defer staging.release()
     let encoder = card.encoder()
     encoder.copy_to_buffer(Texels.of(texture), staging, 0, padded.to_u32(), rows, Extent { width, height })
-    let _ = card.send_one(encoder.finish())?
+    let _ = card.send_one(encoder.finish()?)?
     let from = card.map_to_read(staging, size)?
     let out = Vec.filled(row * rows.to_u64(), 0u8)
     for y in 0..rows.to_u64() {
