@@ -366,12 +366,14 @@ impl View {
 
     pub fn control_of(&self, option: &str) -> Option<FrameControl> {
         let is = |spec: &OptionSpec| spec.name == option;
-        let country = option == common::TOP.name || self.options.iter().any(|spec| is(spec) && matches!(spec.kind.plain(), OptionKind::Country | OptionKind::Countries));
+        let kind = self.options.iter().find(|spec| is(spec)).map(|spec| spec.kind.plain());
+        let country = option == common::TOP.name || matches!(kind, Some(OptionKind::Country | OptionKind::Countries));
+        let rows = matches!(kind, Some(OptionKind::Row(_) | OptionKind::Rows(_))) && ![lanes::ORDER, widget_models::heat::MATRIX_ORDER].contains(&option);
         let measure = self.measure().is_some_and(is) || self.header_rows().is_some_and(|(spec, _)| is(spec)) || country && self.header_replaces_country();
         let time = [chart::WINDOW.name, flow::PERIOD.name, flow::SINCE.name, flow::UNTIL.name].contains(&option);
         let control = if measure {
             FrameControl::Measure
-        } else if country {
+        } else if country || rows {
             FrameControl::Country
         } else if time {
             FrameControl::Time
@@ -382,9 +384,9 @@ impl View {
     }
 
     pub fn changed(&self, options: &Options, (next, chosen): (&View, &Options)) -> Vec<&'static OptionSpec> {
-        let offered = |view: &View| view.options.iter().chain(view.looks()).collect::<Vec<_>>();
-        let kept = offered(next);
-        offered(self).into_iter().filter(|spec| kept.iter().any(|other| other.name == spec.name) && options.differs(chosen, spec.name)).collect()
+        let offered = |view: &View, held: &Options| view.options.iter().zip(held.shown(view.options)).filter_map(|(spec, shown)| shown.then_some(spec)).chain(view.looks()).collect::<Vec<_>>();
+        let kept = offered(next, chosen);
+        offered(self, options).into_iter().filter(|spec| kept.iter().any(|other| other.name == spec.name) && options.differs(chosen, spec.name)).collect()
     }
 
     pub fn ranked(&self) -> bool {

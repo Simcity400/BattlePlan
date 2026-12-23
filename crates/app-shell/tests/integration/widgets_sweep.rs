@@ -4899,14 +4899,19 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
 
     let tag = |tag: &str| OptionValue::Country(Some(tag.into()));
     let chart = |country: &str, window: Option<&str>| Presentation { window: window.map(str::to_owned), ..headed("Chart".into(), country) };
-    for (name, [from, to], [then, now], told) in [
-        ("follow", [tag("AAA"), tag("BBB")], [chart("Top 10", None), chart("Top 10", None)], (FrameControl::Country, "Top 10, changing")),
-        ("window", ["start", "year"].map(|window| OptionValue::Choice(window.into())), [chart("Top 10", None), chart("Top 10", Some("Year"))], (FrameControl::Time, "Live, changing to Year")),
-        ("countryNames", [true, false].map(OptionValue::Toggle), [chart("Top 10", None), chart("Top 10", None)], (FrameControl::Menu, "Country Names: On, changing to Off")),
+    let choice = |chosen: &str| OptionValue::Choice(chosen.into());
+    let measured = |measure: &str| Presentation { measure: Some(measure.into()), ..chart("Factions", None) };
+    let war = OptionValue::Row(Some("1.0".into()));
+    for ((kind, name), [from, to], [then, now], told) in [
+        (("army-size", "lines"), [vec![("follow", tag("AAA"))], vec![("follow", tag("BBB"))]], [chart("Top 10", None), chart("Top 10", None)], (FrameControl::Country, "Top 10, changing")),
+        (("army-size", "lines"), [vec![("window", choice("start"))], vec![("window", choice("year"))]], [chart("Top 10", None), chart("Top 10", Some("Year"))], (FrameControl::Time, "Live, changing to Year")),
+        (("army-size", "lines"), [vec![], vec![("countryNames", OptionValue::Toggle(false))]], [chart("Top 10", None), chart("Top 10", None)], (FrameControl::Menu, "Country Names: On, changing to Off")),
+        (("faction-strength", "race"), [vec![("measure", choice("territory")), ("territoryMeasure", choice("victoryPoints"))], vec![("measure", choice("factories"))]], [measured("Territory"), measured("Factories")], (FrameControl::Measure, "Territory, changing to Factories")),
+        (("war-contribution", "measure"), [vec![("country", tag("AAA"))], vec![("country", tag("AAA")), ("war", war)]], [chart("AAA", None), chart("AAA", None)], (FrameControl::Country, "AAA, changing")),
     ] {
-        let lines = |value: OptionValue| {
-            let view = catalogue::view("army-size", "lines").unwrap();
-            Placement { key: 0, view, options: view.options([(name.into(), value)]).unwrap(), rect: scene_marks::Rect::from_size(0.0, 0.0, 480.0, 320.0) }
+        let lines = |given: Vec<(&str, OptionValue)>| {
+            let view = catalogue::view(kind, name).unwrap();
+            Placement { key: 0, view, options: view.options(given.into_iter().map(|(option, value)| (option.to_owned(), value))).unwrap(), rect: scene_marks::Rect::from_size(0.0, 0.0, 480.0, 320.0) }
         };
         let mut page = Page::new(vec![lines(from)], timeline::Span::new(0, 24).unwrap()).unwrap();
         page.set_presentation(0, then);
@@ -4915,7 +4920,7 @@ fn a_new_choice_keeps_the_whole_old_picture_until_its_own_answer_and_then_change
         frame(&mut page);
         page.arrange(vec![lines(to)]).unwrap();
         page.set_presentation(0, now);
-        assert_eq!(used(&page), [(told.0, told.1.to_owned())], "{name} belongs to the control whose menu shows it");
+        assert_eq!(used(&page), [(told.0, told.1.to_owned())], "{kind}: an option belongs to the control whose menu shows it, and a hidden one to none");
     }
 
     let narrow = |choice: Choice| Placement { rect: scene_marks::Rect::from_size(0.0, 0.0, 130.0, 320.0), ..placement(choice) };

@@ -863,7 +863,11 @@ fn view_menu(m: &mut Menu<'_>, placement: &Placement, drawn: Option<&widget_core
 pub const PERCENT: &str = widget_core::format::PERCENT_SIGN;
 
 fn in_settings(view: &ViewRef, option: &OptionEntry) -> bool {
-    crate::catalogue::find(view).is_none_or(|view| view.control_of(&option.name) == Some(widget_core::FrameControl::Menu))
+    crate::catalogue::find(view).is_none_or(|view| match view.control_of(&option.name) {
+        Some(widget_core::FrameControl::Menu) => true,
+        Some(widget_core::FrameControl::Country) => matches!(option.kind, OptionKind::Row { .. } | OptionKind::Rows { .. }),
+        _ => false,
+    })
 }
 
 fn legend_first(mut chart: Vec<&OptionEntry>) -> Vec<&OptionEntry> {
@@ -1725,10 +1729,10 @@ fn add_country_key(placement: PlacementId) -> Id {
 }
 
 fn country_options<'e>(entry: &'e ViewEntry, placement: &Placement) -> impl Iterator<Item = &'e OptionEntry> {
-    let header = crate::catalogue::header_rows(&placement.view).map(|(spec, _)| spec.name);
+    let view = crate::catalogue::find(&placement.view);
     app_state::layout::Catalogue::shown(entry, &placement.options).into_iter().filter(move |option| match option.kind {
         OptionKind::Country | OptionKind::Countries => true,
-        OptionKind::Row { .. } | OptionKind::Rows { .. } => Some(option.name.as_str()) != header && !row_order(option),
+        OptionKind::Row { .. } | OptionKind::Rows { .. } => view.is_none_or(|view| view.control_of(&option.name) == Some(widget_core::FrameControl::Country)),
         _ => false,
     })
 }
