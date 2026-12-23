@@ -1,0 +1,3 @@
+# What unit X6 compares. `python blood/parity/X6/compare.py` runs it: the Rust side asks the libraries iced-x86 and mlua
+# themselves, not the app, so `blood.py compare` has no program for it yet.
+folders = ["pkg/x86", "pkg/lua"]
