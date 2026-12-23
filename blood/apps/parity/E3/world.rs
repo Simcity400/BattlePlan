@@ -744,6 +744,7 @@ fn modifiers<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, 
             line!(out, "looked up", key, accumulator::lookup(memory, country, key), accumulator::lookup_at(memory, at, key), accumulator::lookup_requested_at(memory, at, key), accumulator::lookup_key_at(memory, at, key));
             line!(out, "effect", key, accumulator::lookup_effective_at(memory, base, at, key).map(|v| (v.raw, v.present, v.effective)), accumulator::requested_effective_at(memory, base, at, key),
                 accumulator::requested_effective_memo(memory, base, at, key, &kept.memo));
+            line!(out, "operand", key, accumulator::requested_operand_at(memory, base, at, key).map(|o| (o.raw, o.present, o.effective)));
         }
         for way in 0..5_u8 {
             let mut values = vec![Value::default(); if way == 2 { mixed.len() } else { sorted.len() }];
@@ -765,6 +766,8 @@ fn modifiers<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, 
             let mut bytes = vec![0; list.count as usize * 16];
             if engine_native_memory::read_slice(memory, list.data, &mut bytes) {
                 line!(out, "snapshot", done(accumulator::validate_snapshot(&bytes)), accumulator::lookup_snapshot(&bytes, 77), accumulator::lookup_snapshot(&bytes, entries.first().map_or(1, |entry| entry.0)));
+                kept.arena.hold(at + 4, bytes.as_chunks::<16>().0);
+                line!(out, "held", kept.arena.existing_at(at + 4, 77), kept.arena.observed(at + 4).map(|entries| Text(entries.as_flattened())));
             }
         }
         let captured = [accumulator::SnapshotArena::capture(&mut kept.arena, memory, country, 77), kept.arena.capture_at(memory, at, 5)];
