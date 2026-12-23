@@ -216,15 +216,16 @@ fn push_navies(state: u64, mut out: str) needs { engine.memory.Game } {
 }
 priv fn put_end(mut out: str, end: Result<(), engine.memory.Refused>) { if end is .Err(refused) { out.push(" !${refused.why}") } else { out.push(" 0") } }
 
-fn push_speeds(state: u64, mut out: str) needs { engine.memory.Game } {
+fn push_speeds(state: u64, places: [u32], mut out: str) needs { engine.memory.Game } {
     let areas: Vec<engine.ship.TransportRegion> = []
-    for i in 0u32..60 {
-        let province = 1 + i * 97
+    let provinces: Vec<u32> = [1 + i * 97 for i in 0u32..60]
+    for place in places { provinces.push(place) }
+    for province in provinces {
         out.push("province $province")
         match (try engine.ship.NavalUnitTransferSpeeds.province_region(state, province)) {
             .Ok(area) => {
                 out.push(" ${area.id} ${area.pointer}")
-                if !areas.contains(area) { areas.push(area) }
+                if !areas.contains(area) && areas.len() < 9 { areas.push(area) }
             }
             .Err(refused) => out.push(" !${refused.why}")
         }
