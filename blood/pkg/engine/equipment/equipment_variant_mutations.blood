@@ -1,19 +1,48 @@
+/// Where the game changes a design, for the hooks.
 namespace engine.equipment
 
 @derive(Copy)
 pub struct EquipmentVariantMutations {}
 
+pub const EquipmentVariantMutations.REBUILD_STATS_RVA: exe.Rva = exe.Rva { at: 0xc35f90 }
+/// A command of a player points at the design it changes.
 pub const EquipmentVariantMutations.COMMAND_VARIANT: engine.memory.Field<EquipmentVariantMutations, u64> = engine.memory.Field { offset: 0x28 }
+/// The places in the list of those whose call is passed on.
 pub const EquipmentVariantMutations.FORWARDED_SITES: [u64; 3] = [2, 3, 9]
-pub fn EquipmentVariantMutations.mutations() -> Vec<EquipmentVariantMutationsMutation> { sys.missing() }
-pub fn EquipmentVariantMutations.writer_audit_refusal() -> Option<str> { sys.missing() }
+/// Why the list is not known to be whole, if it is not.
+pub fn EquipmentVariantMutations.writer_audit_refusal() -> Option<str> { .None }
 
-pub struct EquipmentVariantMutationsMutation {
-    pub name: str
-    pub rva: exe.Rva
-    pub receiver: EquipmentVariantMutationsReceiver
-    pub witness: Option<u64>
-}
+/// `witness` is the offset of a field that says whether the call has changed anything.
+pub struct EquipmentVariantMutationsMutation { pub name: str, pub rva: exe.Rva, pub receiver: EquipmentVariantMutationsReceiver, pub witness: Option<u64> }
 
-@derive(Copy)
+/// What the function is given first.
+@derive(Copy, Eq)
 pub enum EquipmentVariantMutationsReceiver { Variant, Command, Published, Removed, Roster, CreateCommand }
+
+pub fn EquipmentVariantMutations.mutations() -> Vec<EquipmentVariantMutationsMutation> {
+    [
+        EquipmentVariantMutationsMutation { name: "RebuildStats", rva: EquipmentVariantMutations.REBUILD_STATS_RVA, receiver: .Variant, witness: .None }
+        EquipmentVariantMutationsMutation { name: "RefreshDerivedState", rva: exe.Rva { at: 0xc2e110 }, receiver: .Variant, witness: .None }
+        EquipmentVariantMutationsMutation { name: "RefreshOrganisation", rva: exe.Rva { at: 0xc37c60 }, receiver: .Variant, witness: .None }
+        EquipmentVariantMutationsMutation { name: "RefreshOrganisationBonus", rva: exe.Rva { at: 0xc29860 }, receiver: .Variant, witness: .None }
+        EquipmentVariantMutationsMutation { name: "SetObsolete", rva: exe.Rva { at: 0xc37850 }, receiver: .Variant, witness: .None }
+        EquipmentVariantMutationsMutation { name: "PropagateObsolete", rva: exe.Rva { at: 0xc378c0 }, receiver: .Variant, witness: .None }
+        EquipmentVariantMutationsMutation { name: "SetHighlight", rva: exe.Rva { at: 0xc37570 }, receiver: .Variant, witness: .None }
+        EquipmentVariantMutationsMutation { name: "EnableUpgradeVariant", rva: exe.Rva { at: 0xc383a0 }, receiver: .Variant, witness: .Some(0x428) }
+        EquipmentVariantMutationsMutation { name: "RefreshNiches", rva: exe.Rva { at: 0xc37dc0 }, receiver: .Variant, witness: .None }
+        EquipmentVariantMutationsMutation { name: "MoveAssign", rva: exe.Rva { at: 0x673bc0 }, receiver: .Variant, witness: .None }
+        EquipmentVariantMutationsMutation { name: "Publish", rva: exe.Rva { at: 0x1e0dc0 }, receiver: .Published, witness: .None }
+        EquipmentVariantMutationsMutation { name: "Destroy", rva: exe.Rva { at: 0xc27030 }, receiver: .Removed, witness: .None }
+        EquipmentVariantMutationsMutation { name: "Rename", rva: exe.Rva { at: 0x1a39650 }, receiver: .Command, witness: .None }
+        EquipmentVariantMutationsMutation { name: "SetAutoUpgraded", rva: exe.Rva { at: 0x1a397e0 }, receiver: .Command, witness: .None }
+        EquipmentVariantMutationsMutation { name: "SetNamesGroup", rva: exe.Rva { at: 0x1a399e0 }, receiver: .Command, witness: .None }
+        EquipmentVariantMutationsMutation { name: "SetRoleIcon", rva: exe.Rva { at: 0x1a39b50 }, receiver: .Command, witness: .None }
+        EquipmentVariantMutationsMutation { name: "SetModel", rva: exe.Rva { at: 0x1a39d90 }, receiver: .Command, witness: .None }
+        EquipmentVariantMutationsMutation { name: "SetIcon", rva: exe.Rva { at: 0x1a39ee0 }, receiver: .Command, witness: .None }
+        EquipmentVariantMutationsMutation { name: "Update", rva: exe.Rva { at: 0x1a3a3c0 }, receiver: .Command, witness: .None }
+        EquipmentVariantMutationsMutation { name: "BulkUpgradeModules", rva: exe.Rva { at: 0xc37ed0 }, receiver: .Roster, witness: .None }
+        EquipmentVariantMutationsMutation { name: "BulkUpgradeTypes", rva: exe.Rva { at: 0xc38280 }, receiver: .Roster, witness: .None }
+        EquipmentVariantMutationsMutation { name: "BulkUpgradeVariants", rva: exe.Rva { at: 0xc34e60 }, receiver: .Roster, witness: .None }
+        EquipmentVariantMutationsMutation { name: "CreateCommand", rva: exe.Rva { at: 0x1a38540 }, receiver: .CreateCommand, witness: .None }
+    ]
+}

@@ -72,13 +72,13 @@ priv fn check_modifier(table: engine.memory.List, names: TokenNames, key: u32, n
     fill(address.wrapping_add(engine.world.ModifierDefinition.INDEX.offset), mut words, "definition index/token unreadable")?
     let token = std.bytes.load_u32_le(words, 4)
     if std.bytes.load_u32_le(words, 0) != key || token == 0 { return wrong("definition index/token inconsistent") }
-    if names.text(token)?.is_word(name.bytes())? { .Ok(()) } else { wrong("definition token spells a different script name") }
+    if names.text(token)?.is_word(name)? { .Ok(()) } else { wrong("definition token spells a different script name") }
 }
 
 priv fn check_word(words: exe.keywords.KeywordTables, names: TokenNames, token: game.values.fixed_tokens.FixedToken, static_maximum: u32) -> Result<(), engine.memory.Refused> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let name = words.fixed(token) catch { exe.Invalid { why } => return wrong(why) }
     if token.id() > static_maximum { return wrong("exceeds the static token maximum") }
-    if names.text(token.id())?.is_word(name.bytes())? { .Ok(()) } else { wrong("token spells a different name") }
+    if names.text(token.id())?.is_word(name)? { .Ok(()) } else { wrong("token spells a different name") }
 }
 
 pub fn FixedReport.is_verified(report: FixedReport) -> bool { report.gap.is_ok() && report.modifiers.all { row => row.is_ok() } && token_failures(report).is_empty() }

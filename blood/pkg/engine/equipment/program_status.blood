@@ -87,7 +87,7 @@ priv fn verify_status(status: u64, country: engine.memory.Country, countries: en
     check_head(head, country, countries)?
 }
 
-priv fn check_head(head: [u8; 20], country: engine.memory.Country, countries: engine.country.CountryReader) needs { exe.sites.Sites } fails { engine.memory.Refused } {
+priv fn check_head(head: [u8; 20], country: engine.memory.Country, countries: engine.country.CountryReader) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let unknown = "module address overflow"
     let expected = need(exe.sites.at(ProgramStatus.VTABLE_RVA), unknown)?
     let secondary = need(exe.sites.at(ProgramStatus.SECONDARY_VTABLE_RVA), unknown)?
