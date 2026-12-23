@@ -1,39 +1,193 @@
+/// Which wings fly over which region: the game keeps for every country a list of regions, and for each of them the
+/// missions of its wings.
 namespace engine.air
+
+@derive(Copy)
+pub struct AirRegionalMission {}
+
+/// A wing as the tables of missions, sorties and ground crews know it.
+@derive(Copy, Eq)
+pub struct WingIdentity {
+    pub mission_pointer: u64 = 0
+    pub pool: u64 = 0
+    pub wing: u64 = 0
+    pub owner: u32 = 0
+    pub owner_pointer: u64 = 0
+    pub owner_slot: u32 = 0
+    pub area: Option<u32> = .None
+    pub region_pointer: u64 = 0
+    pub mission_mask: u32 = 0
+    pub air_base: u64 = 0
+    pub base_override: u64 = 0
+    pub country_override: i32 = 0
+    pub ace: u64 = 0
+    pub planes: i32 = 0
+    pub eligibility_counter: i32 = 0
+    pub eligibility_limit: i32 = 0
+    pub fuel_inputs: Option<engine.equipment.AirWingFuelInputs> = .None
+}
+
+pub fn WingIdentity.new(source: AirWingSource) -> WingIdentity {
+    let row = source.row
+    WingIdentity {
+        mission_pointer: source.pointer.wrapping_add(engine.parts.AirWing.MISSION.offset)
+        pool: source.pool, wing: row.id, owner: row.owner, owner_pointer: row.owner_pointer, owner_slot: row.owner_slot
+        area: row.mission_region, region_pointer: row.region_pointer, mission_mask: row.mission_mask
+        air_base: row.air_base, base_override: row.base_override, country_override: row.country_override
+        ace: row.ace, planes: row.planes, eligibility_counter: row.eligibility_counter, eligibility_limit: row.eligibility_limit
+        fuel_inputs: row.fuel_inputs
+    }
+}
+/// The country that the wing flies for.
+pub fn WingIdentity.effective_country(identity: WingIdentity) -> u32 { if identity.country_override > 0 { identity.country_override.to_u32() } else { identity.owner } }
+
+/// `ordinal` is the wing's place in its region's list.
+@derive(Copy, Eq)
+pub struct AirRegionalMissionRow { pub wing: u64, pub ordinal: u32 }
+
+/// Why the missions are not known, and where the walk was, as far as it had come.
+@derive(Eq)
+pub struct MissionsRefused { pub why: str, pub country_slot: Option<u32>, pub area: Option<u32> }
+
+/// A country's air war with the bytes of its three lists.
+@derive(Copy, Eq)
+pub struct AirRegionalMissionRoot { pub address: u64, pub canonical_slot: u32, pub headers: [u8; 64] }
 
 @derive(Copy, Eq)
 pub struct AirRegionalMissionRegistration { pub area: u32, pub ordinal: u32, pub pointer: u64 }
 
-@derive(Eq)
-pub struct AirRegionalMissionRoot { pub address: u64, pub canonical_slot: u32, pub headers: [u8; 64] }
-
-@derive(Eq)
-pub struct WingIdentity {
-    pub mission_pointer: u64
-    pub pool: u64
-    pub wing: u64
-    pub owner: u32
-    pub owner_pointer: u64
-    pub owner_slot: u32
-    pub area: Option<u32>
-    pub region_pointer: u64
-    pub mission_mask: u32
-    pub air_base: u64
-    pub base_override: u64
-    pub country_override: i32
-    pub ace: u64
-    pub planes: i32
-    pub eligibility_counter: i32
-    pub eligibility_limit: i32
-    pub fuel_inputs: Option<engine.equipment.AirWingFuelInputs>
-}
-
+/// What a caller keeps of a country's missions, so that lists which did not change are not read again.
 pub trait AirRegionalMissionCarry {
+    /// A number for the country in the calls that follow, and whether its missions are held.
     fn plan(mut own: Self, root: AirRegionalMissionRoot) -> (u64, bool)
     fn held(own: Self, token: u64) -> [AirRegionalMissionRegistration] from { own }
     fn carried(mut own: Self, token: u64)
+    /// The missions are read anew: each of them, then `read` when all were sound.
     fn record(mut own: Self, token: u64, registration: AirRegionalMissionRegistration)
     fn read(mut own: Self, token: u64)
 }
+/// Keeps nothing.
+pub struct NoCarry { priv nothing: Vec<AirRegionalMissionRegistration> = [] }
+pub fn NoCarry.new() -> NoCarry { NoCarry {} }
+impl AirRegionalMissionCarry for NoCarry {
+    fn plan(mut _own: NoCarry, _root: AirRegionalMissionRoot) -> (u64, bool) { (0, false) }
+    fn held(own: NoCarry, _token: u64) -> [AirRegionalMissionRegistration] { own.nothing.view_of() }
+    fn carried(mut _own: NoCarry, _token: u64) { }
+    fn record(mut _own: NoCarry, _token: u64, _registration: AirRegionalMissionRegistration) { }
+    fn read(mut _own: NoCarry, _token: u64) { }
+}
 
-pub fn WingIdentity.new(pointer: u64, pool: u64, row: AirWingRow) -> WingIdentity fails { engine.memory.Refused } { sys.missing() }
-pub fn WingIdentity.effective_country(identity: WingIdentity) -> u32 { sys.missing() }
+priv const MISSION_LISTS: engine.memory.Shape<engine.world.StrategicAir> = engine.memory.Shape.new([part(engine.world.StrategicAir.REGIONAL_MISSIONS, 64)])
+priv fn list_at_header<P>(headers: [u8], place: engine.memory.Field<engine.world.StrategicAir, P>, stride: u64) -> Option<engine.memory.List> {
+    let at = place.offset - engine.world.StrategicAir.REGIONAL_MISSIONS.offset
+    engine.memory.List.from_header(headers[at..at + engine.memory.List.HEADER], stride)
+}
+
+/// Where the walk is, for a refusal.
+@derive(Copy)
+priv struct MissionPlace { country_slot: Option<u32> = .None, area: Option<u32> = .None }
+
+/// The missions of every country. `wings` are all wings, sorted by `mission_pointer`.
+pub fn AirRegionalMission.walk<C: AirRegionalMissionCarry>(game_state: u64, wings: [WingIdentity], mut output: Vec<AirRegionalMissionRow>, mut carry: C) needs { engine.memory.Game } fails { MissionsRefused } {
+    let place = MissionPlace {}
+    let walked = try walk_missions(game_state, wings, mut output, mut carry, mut place)
+    if walked is .Err(refused) { fail MissionsRefused { why: refused.why.clone(), country_slot: place.country_slot, area: place.area } }
+}
+priv fn walk_missions<C: AirRegionalMissionCarry>(game_state: u64, wings: [WingIdentity], mut output: Vec<AirRegionalMissionRow>, mut carry: C, mut place: MissionPlace) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let roots: Vec<engine.world.StrategicAirRoot> = []
+    engine.world.StrategicAir.visit(game_state) { root =>
+        roots.push(root)
+        if roots.len() == PAGE.to_u64() {
+            read_missions(roots, countries, wings, mut output, mut carry, mut place)?
+            roots.clear()
+        }
+    }?
+    read_missions(roots, countries, wings, mut output, mut carry, mut place)?
+}
+
+priv fn read_missions<C: AirRegionalMissionCarry>(roots: Vec<engine.world.StrategicAirRoot>, countries: engine.country.CountryReader, wings: [WingIdentity], mut output: Vec<AirRegionalMissionRow>, mut carry: C, mut place: MissionPlace) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let rows = engine.memory.gather([roots[i].address for i in 0..roots.len()], MISSION_LISTS)
+    for i in 0..rows.len() {
+        if rows.is_whole(i) { continue }
+        place.country_slot = .Some(roots[i].canonical_slot)
+        return refused("regional mission headers unreadable")?
+    }
+    for i in 0..rows.len() {
+        let root = AirRegionalMissionRoot { address: roots[i].address, canonical_slot: roots[i].canonical_slot, headers: [0; 64] }
+        if rows.bytes(i, engine.world.StrategicAir.REGIONAL_MISSIONS.offset, 64) is .Some(bytes) { sys.bytes.copy(mut root.headers, bytes) }
+        let (token, is_held) = AirRegionalMissionCarry.plan(mut carry, root)
+        if is_held && carry_missions(countries, root.canonical_slot, AirRegionalMissionCarry.held(carry, token), wings, mut output) {
+            AirRegionalMissionCarry.carried(mut carry, token)
+            continue
+        }
+        read_country(countries, root, wings, mut output, mut carry, token, mut place)?
+        AirRegionalMissionCarry.read(mut carry, token)
+        place = MissionPlace {}
+    }
+}
+
+/// The wing that a mission belongs to.
+priv fn wing_of_mission(wings: [WingIdentity], pointer: u64) -> Option<u64> {
+    let low: u64 = 0
+    let high = wings.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if wings[middle].mission_pointer < pointer { low = middle + 1 } else { high = middle }
+    }
+    if low < wings.len() && wings[low].mission_pointer == pointer { .Some(low) } else { .None }
+}
+
+priv fn read_country<C: AirRegionalMissionCarry>(countries: engine.country.CountryReader, root: AirRegionalMissionRoot, wings: [WingIdentity], mut output: Vec<AirRegionalMissionRow>, mut carry: C, token: u64, mut place: MissionPlace) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    place.country_slot = .Some(root.canonical_slot)
+    let invalid = "regional mission header invalid"
+    let by_area = need(list_at_header(root.headers, engine.world.StrategicAir.REGIONAL_MISSIONS, engine.memory.List.STRIDE), invalid)?
+    let all = need(list_at_header(root.headers, engine.world.StrategicAir.ALL_ACTIVE_MISSIONS, 8), invalid)?
+    let areas = need(list_at_header(root.headers, engine.world.StrategicAir.ACTIVE_MISSION_REGIONS, 4), invalid)?
+    let registered: u64 = 0
+    let previous: Option<u32> = .None
+    let first: u32 = 0
+    while first < areas.count {
+        place.area = .None
+        let count = std.num.min(areas.count - first, PAGE)
+        let ids: Vec<u32> = []
+        areas.window(first, count, 4)?.push_numbers(mut ids, "active mission regions unreadable")?
+        for area in ids {
+            place.area = .Some(area)
+            if previous is .Some(last) && area <= last { return refused("active mission regions out of order")? }
+            previous = .Some(area)
+            let missing = "active mission region vector missing or invalid"
+            let missions = need(engine.memory.List.read(need(by_area.element(area, engine.memory.List.STRIDE), missing)?, 8), missing)?
+            registered += missions.count.to_u64()
+            let from: u32 = 0
+            while from < missions.count {
+                let page = pointers_at(missions, from, std.num.min(missions.count - from, PAGE), "regional mission vector unreadable")?
+                for i in 0..page.len() {
+                    let wing = wings[need(wing_of_mission(wings, page[i]), "registered mission missing from AirWings")?]
+                    if wing.area != .Some(area) || countries.link(wing.owner)? != .Some(root.canonical_slot) { return refused("registered mission owner or region differs from AirWings")? }
+                    let ordinal = from + i.to_u32()
+                    AirRegionalMissionCarry.record(mut carry, token, AirRegionalMissionRegistration { area, ordinal, pointer: page[i] })
+                    output.push(AirRegionalMissionRow { wing: wing.wing, ordinal })
+                }
+                from += page.len().to_u32()
+            }
+        }
+        first += count
+    }
+    place.area = .None
+    if registered != all.count.to_u64() { return refused("regional and all-active mission counts differ")? }
+}
+
+/// Takes the held missions over, if each still has its wing, over the same region and of the same country.
+priv fn carry_missions(countries: engine.country.CountryReader, slot: u32, held: [AirRegionalMissionRegistration], wings: [WingIdentity], mut output: Vec<AirRegionalMissionRow>) -> bool needs { engine.memory.Game } {
+    let before = output.len()
+    for registration in held {
+        if wing_of_mission(wings, registration.pointer) is .Some(i) && wings[i].area == .Some(registration.area) && (try countries.link(wings[i].owner)).ok() == .Some(.Some(slot)) {
+            output.push(AirRegionalMissionRow { wing: wings[i].wing, ordinal: registration.ordinal })
+        } else {
+            output.truncate(before)
+            return false
+        }
+    }
+    true
+}

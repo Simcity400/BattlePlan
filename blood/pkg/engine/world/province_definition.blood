@@ -1,17 +1,59 @@
+/// What stays the same of a province, `CProvinceDefinition`: its terrain and its neighbours.
 namespace engine.world
 
 @derive(Copy)
 pub struct ProvinceDefinition {}
 
-pub const ProvinceDefinition.ID: engine.memory.Field<ProvinceDefinition, u32> = engine.memory.Field { offset: 0xc4 }
+pub const ProvinceDefinition.NEIGHBOURS: engine.memory.Field<ProvinceDefinition, engine.memory.List> = engine.memory.Field { offset: 0x70 }
 pub const ProvinceDefinition.NEIGHBOUR_COUNT: engine.memory.Field<ProvinceDefinition, i32> = engine.memory.Field { offset: 0x7c }
 pub const ProvinceDefinition.TERRAIN: engine.memory.Field<ProvinceDefinition, u64> = engine.memory.Field { offset: 0xa8 }
+pub const ProvinceDefinition.ID: engine.memory.Field<ProvinceDefinition, u32> = engine.memory.Field { offset: 0xc4 }
+pub const ProvinceDefinition.PORT_SEA: engine.memory.Field<ProvinceDefinition, i32> = engine.memory.Field { offset: 0xc8 }
 pub const ProvinceDefinition.TERRAIN_FLAGS: engine.memory.Field<ProvinceDefinition, u8> = engine.memory.Field { offset: 0xd2 }
-
-@derive(Eq)
-pub struct MovementCensus { pub records: u32, pub provinces: Vec<Result<MovementDefinition, engine.memory.Refused>> }
+/// The game's number of a province has 16 bits.
+priv const CENSUS_LIMIT: u32 = 1 << 16
 
 @derive(Eq)
 pub struct MovementDefinition { pub terrain_flags: u8, pub terrain_index: i32, pub neighbours: Vec<engine.parts.ProvinceNeighbourRecord> }
 
-pub fn ProvinceDefinition.read_movement_census() -> MovementCensus needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// `records` counts slot 0 too. The first of `provinces` is province 1.
+@derive(Eq)
+pub struct MovementCensus { pub records: u32, pub provinces: Vec<Result<MovementDefinition, engine.memory.Refused>> }
+
+/// Reads the definition of every province. A bad one is refused alone.
+pub fn ProvinceDefinition.read_movement_census() -> MovementCensus needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let withheld = "province definition site withheld"
+    let state = target(engine.memory.read<u64>(site(GameState.SINGLETON_RVA, withheld)?), "game state unreadable or null")?
+    let list = some(engine.memory.Object<GameState> { address: state }.list(GameState.PROVINCES, 8), "province census header unreadable or invalid")?
+    if list.count < 2 { fail engine.memory.Refused { why: "no province census: load a save first" } }
+    if list.count > CENSUS_LIMIT { fail engine.memory.Refused { why: "province census exceeds the native u16 province IDs" } }
+    let own_table = site(Province.VTABLE_RVA, withheld)?
+    let terrains = [site(engine.parts.TerrainType.VTABLE_RVA, withheld)?, site(engine.parts.TerrainType.NULL_VTABLE_RVA, withheld)?]
+    let provinces: Vec<Result<MovementDefinition, engine.memory.Refused>> = []
+    for number in 1..list.count { provinces.push(try movement_definition(list, number, own_table, terrains)) }
+    MovementCensus { records: list.count, provinces: move provinces }
+}
+priv fn movement_definition(list: engine.memory.List, number: u32, own_table: u64, terrains: [u64; 2]) -> MovementDefinition needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointer = some(engine.memory.read<u64>(list.element(number, 8) ?? 0), "census slot unreadable")?
+    if pointer == 0 { fail engine.memory.Refused { why: "census slot null" } }
+    let province = engine.memory.Object<Province> { address: pointer }
+    if engine.memory.read<u64>(pointer) != .Some(own_table) || province.read(Province.ID) != .Some(number) { fail engine.memory.Refused { why: "province identity mismatch" } }
+    let definition = engine.memory.Object<ProvinceDefinition> { address: target(province.read(Province.DEFINITION), "definition pointer unreadable or null")? }
+    if definition.read(ProvinceDefinition.ID) != .Some(number) { fail engine.memory.Refused { why: "definition identity mismatch" } }
+    let terrain_flags = definition.expect(ProvinceDefinition.TERRAIN_FLAGS, "terrain flags unreadable")?
+    let terrain = target(definition.read(ProvinceDefinition.TERRAIN), "terrain pointer unreadable or null")?
+    let kind = engine.memory.read<u64>(terrain)
+    if kind != .Some(terrains[0]) && kind != .Some(terrains[1]) { fail engine.memory.Refused { why: "terrain vtable mismatch" } }
+    let terrain_index = engine.memory.Object<engine.parts.TerrainType> { address: terrain }.expect(engine.parts.TerrainType.DATABASE_INDEX, "terrain index unreadable")?
+    let entries = some(definition.list(ProvinceDefinition.NEIGHBOURS, engine.parts.ProvinceNeighbour.STRIDE), "neighbour header unreadable or invalid")?
+    if entries.count > list.count { fail engine.memory.Refused { why: "neighbour count exceeds the province census" } }
+    let bytes: Vec<u8> = []
+    engine.memory.push_bytes(entries.data, entries.count.to_u64() * engine.parts.ProvinceNeighbour.STRIDE, mut bytes, "neighbour entries unreadable")?
+    let neighbours: Vec<engine.parts.ProvinceNeighbourRecord> = []
+    for i in 0..entries.count.to_u64() {
+        let entry: [u8; 48] = [0; 48]
+        sys.bytes.copy(mut entry, bytes.view_of()[i * engine.parts.ProvinceNeighbour.STRIDE..(i + 1) * engine.parts.ProvinceNeighbour.STRIDE])
+        neighbours.push(engine.parts.ProvinceNeighbourRecord.decode(entry))
+    }
+    MovementDefinition { terrain_flags, terrain_index, neighbours: move neighbours }
+}

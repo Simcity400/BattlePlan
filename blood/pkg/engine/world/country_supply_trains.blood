@@ -1,0 +1,301 @@
+/// The trains and trucks that the supply of a country uses, and which places it may draw supply from.
+///
+/// How many trucks a country needs is only believed when the hubs of all countries whose supply it uses add up to it:
+/// the game works the number out at another time than the hubs, and a recording may hold no number that is behind.
+namespace engine.world
+
+/// The trains lie from `entries_start` on. The places it may use are runs of numbers, `[first, count]`, and a byte for
+/// each place that says how.
+@derive(Copy, Eq)
+pub struct SupplyTrainsRow {
+    pub country: u32
+    pub node_count: u32
+    pub entries_start: u64
+    pub entries_len: u64
+    pub access_count: u32
+    pub runs_start: u64
+    pub runs_len: u64
+    pub values_start: u64
+    pub values_len: u64
+    pub allocated_trucks: Option<i32>
+    pub required_trucks_raw: Option<i64>
+    pub required_trains: Option<i32>
+}
+
+/// The lists of a walk over the trains.
+pub struct SupplyTrains {
+    pub rows: Vec<SupplyTrainsRow>
+    pub entries: Vec<CountrySupplySystemTrainEntryRow>
+    pub access: Vec<u8>
+    pub runs: Vec<[u32; 2]>
+    /// For how many countries the trucks in use, the trucks needed and the trains needed could not be had.
+    pub vehicle_failures: [u32; 3]
+    /// The first reason why the trucks needed were not believed.
+    pub required_trucks_withheld: Option<str>
+}
+pub fn SupplyTrains.new() -> SupplyTrains { SupplyTrains { rows: [], entries: [], access: [], runs: [], vehicle_failures: [0, 0, 0], required_trucks_withheld: .None } }
+pub fn SupplyTrains.clear(mut trains: SupplyTrains) {
+    trains.rows.clear()
+    trains.entries.clear()
+    trains.access.clear()
+    trains.runs.clear()
+    trains.vehicle_failures = [0, 0, 0]
+    trains.required_trucks_withheld = .None
+}
+
+/// Reads the trains of every country, in place of what was there.
+pub fn CountrySupplySystem.walk_trains(state: u64, mut trains: SupplyTrains) needs { engine.memory.Game } fails { engine.memory.Refused } { push_trains(state, false, mut trains) { _ => true }? }
+/// The same for the countries that `select` names by their number.
+pub fn CountrySupplySystem.walk_trains_selected(state: u64, mut trains: SupplyTrains, select: (u32) -> bool) needs { engine.memory.Game } fails { engine.memory.Refused } { push_trains(state, true, mut trains) { id => select(id) }? }
+
+priv fn push_trains(state: u64, is_selecting: bool, mut trains: SupplyTrains, select: (u32) -> bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    trains.clear()
+    let systems = CountrySupplySystemWorldReader.new(state)?
+    let demand = TruckDemand.new(state)
+    for slot in 1..systems.count() {
+        if is_selecting {
+            let .Some(country) = systems.country(slot)? else { continue }
+            if !select(country.id) { continue }
+        }
+        let .Some(system) = systems.at(slot)? else { continue }
+        let own = engine.memory.Object<CountrySupplySystem> { address: system.pointer }
+        let companion = engine.memory.Object<engine.parts.SupplyCompanion> { address: system.companion }
+        let used = supply_list(own, CountrySupplySystem.ALLOCATED_TRAINS, TRAIN_ENTRY_STRIDE)?
+        let controllers = supply_list(companion, engine.parts.SupplyCompanion.RELATED_CONTROLLERS, 1)?
+        let nodes = supply_list(companion, engine.parts.SupplyCompanion.NODES, engine.parts.SupplyNode.STRIDE)?
+        let entries_start = trains.entries.len()
+        let runs_start = trains.runs.len()
+        let values_start = trains.access.len()
+        push_train_entries(used, mut trains.entries)?
+        push_access(controllers, mut trains.access, mut trains.runs)?
+        let allocated_trucks = own.read(CountrySupplySystem.ALLOCATED_TRUCKS)
+        let checked = try demand.required(systems, slot, companion, allocated_trucks)
+        if checked is .Err(refusal) && trains.required_trucks_withheld.is_none() { trains.required_trucks_withheld = .Some(refusal.why.clone()) }
+        let required_trucks_raw: Option<i64> = if checked is .Ok(trucks) { .Some(trucks) } else { .None }
+        let required_trains = companion.read(engine.parts.SupplyCompanion.REQUIRED_TRAINS)
+        if allocated_trucks.is_none() { trains.vehicle_failures[0] += 1 }
+        if required_trucks_raw.is_none() { trains.vehicle_failures[1] += 1 }
+        if required_trains.is_none() { trains.vehicle_failures[2] += 1 }
+        trains.rows.push(SupplyTrainsRow {
+            country: system.country.id
+            node_count: nodes.count
+            entries_start
+            entries_len: used.count.to_u64()
+            access_count: controllers.count
+            runs_start
+            runs_len: trains.runs.len() - runs_start
+            values_start
+            values_len: trains.access.len() - values_start
+            allocated_trucks
+            required_trucks_raw
+            required_trains
+        })
+    }
+}
+
+/// Pushes the bytes of a list that are not 0, and the runs in which they stand.
+priv fn push_access(list: engine.memory.List, mut values: Vec<u8>, mut runs: Vec<[u32; 2]>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let bytes: Vec<u8> = []
+    engine.memory.push_bytes(list.data, list.count.to_u64(), mut bytes, "supply controller access unreadable")?
+    let at: u64 = 0
+    while at < bytes.len() {
+        if at + 8 <= bytes.len() && std.bytes.load_u64_le(bytes, at) == 0 {
+            at += 8
+            continue
+        }
+        if bytes[at] == 0 {
+            at += 1
+            continue
+        }
+        let start = at
+        while at < bytes.len() && bytes[at] != 0 {
+            values.push(bytes[at])
+            at += 1
+        }
+        runs.push([start.to_u32(), (at - start).to_u32()])
+    }
+}
+
+priv const FULL_RATIO: i64 = 100_000
+priv const FULFILLMENT_SCALE: i64 = 10_000_000_000
+priv const FOREIGN_SOURCE_STRIDE: u64 = 0x78
+priv const FOREIGN_SOURCE_COUNTRIES: u64 = 0x58
+
+/// A hub or a naval base in a province that its country controls.
+@derive(Copy)
+priv struct MotorizedNode { province: i32, kind: i32, address: u64 }
+/// The nodes of a country, and the settings of its hubs with a copy of them, which is empty when there is none.
+priv struct CountryNodes { nodes: Vec<MotorizedNode>, settings: engine.memory.List, copy: Vec<u8> }
+
+/// Adds up how many trucks countries need. What it reads of a country serves for all that use its supply.
+priv struct TruckDemand {
+    state: u64
+    context: Option<TruckContext>
+    /// Who controls a province, by its number.
+    controllers: Map<u32, u32>
+    /// By the slot of a country, its place in `countries`.
+    places: Map<u32, u64>
+    countries: Vec<CountryNodes>
+}
+@derive(Copy)
+priv struct TruckContext { cost: i64, provinces: engine.memory.List, province_table: u64, sources: engine.memory.List }
+
+priv fn TruckDemand.new(state: u64) -> TruckDemand { TruckDemand { state, context: .None, controllers: Map.new(), places: Map.new(), countries: [] } }
+
+priv fn TruckDemand.begun(mut demand: TruckDemand, systems: CountrySupplySystemWorldReader) -> TruckContext needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if demand.context is .Some(context) { return context }
+    let located = try exe.sites.Sites.resolve(engine.parts.SupplyCompanion.SUPPLY_HUB_FULL_MOTORIZATION_TRUCK_COST_RVA)
+    let cost_at = some(located.ok(), "supply truck cost define site unlocated")?
+    let cost = some(engine.memory.read<i64>(cost_at), "supply truck cost define unreadable")?
+    if cost < 0 { fail engine.memory.Refused { why: "supply truck cost define negative" } }
+    let own_table = try exe.sites.Sites.resolve(Province.VTABLE_RVA)
+    let province_table = some(own_table.ok(), "supply truck witness province vtable unlocated")?
+    let provinces = some(engine.memory.Object<GameState> { address: demand.state }.list(GameState.PROVINCES, 8), "supply truck witness province array unreadable")?
+    let sources = some(engine.memory.Object<CountrySupplySystemWorld> { address: systems.root() }.list(CountrySupplySystemWorld.FOREIGN_SOURCES, FOREIGN_SOURCE_STRIDE), "supply truck witness foreign source array unreadable")?
+    let context = TruckContext { cost, provinces, province_table, sources }
+    demand.context = .Some(context)
+    context
+}
+
+/// The trucks that the game says the country in `slot` needs, if the hubs add up to them.
+priv fn TruckDemand.required(mut demand: TruckDemand, systems: CountrySupplySystemWorldReader, slot: u32, companion: engine.memory.Object<engine.parts.SupplyCompanion>, allocated: Option<i32>) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let stored = companion.expect(engine.parts.SupplyCompanion.REQUIRED_TRUCKS_RAW, "supply required trucks unreadable")?
+    let stored_ratio = companion.expect(engine.parts.SupplyCompanion.TRUCK_FULFILLMENT_RATIO, "supply truck fulfillment ratio unreadable")?
+    let context = demand.begun(systems)?
+    let source = some(context.sources.element(slot, FOREIGN_SOURCE_STRIDE), "supply truck witness foreign source slot missing")?
+    let related = some(engine.memory.List.read(source.wrapping_add(FOREIGN_SOURCE_COUNTRIES), 4), "supply truck witness related countries unreadable")?
+    let needed: i64 = 0
+    for i in 0..related.count {
+        let raw = some(engine.memory.read<u32>(related.element(i, 4) ?? 0), "supply truck witness related country unreadable")?
+        if raw == 0 { fail engine.memory.Refused { why: "supply truck witness encountered null related country" } }
+        let resolved = try systems.resolve_country(raw)
+        let country = some(resolved.ok(), "supply truck witness related country unresolved")?
+        let place = demand.places.lookup(country.canonical_slot) ?? demand.read_country(systems, context, country)?
+        for k in 0..demand.countries[place].nodes.len() {
+            let node = demand.countries[place].nodes[k]
+            let of_hub = hub_level(systems, demand.countries[place], node, slot)?
+            let factor = level_factor(node_level(node, slot, of_hub)?)?
+            let cost = factor.checked_mul(context.cost) catch { std.Overflow {} => refused<i64>("supply truck cost overflow")? }
+            needed = needed.checked_add(cost / 100_000) catch { std.Overflow {} => refused<i64>("supply required trucks overflow")? }
+        }
+    }
+    if stored != needed { fail engine.memory.Refused { why: "supply required trucks witness mismatch" } }
+    let ratio = FULL_RATIO
+    if needed != 0 {
+        let trucks = some(allocated, "supply allocated trucks missing for truck witness")?.to_i64()
+        let scaled = trucks.checked_mul(FULFILLMENT_SCALE) catch { std.Overflow {} => refused<i64>("supply truck fulfillment ratio overflow")? }
+        ratio = std.num.min(scaled / needed, FULL_RATIO)
+    }
+    if stored_ratio != ratio { fail engine.memory.Refused { why: "supply truck fulfillment ratio witness mismatch" } }
+    stored
+}
+/// What a level of motorization takes of the trucks that a hub may use.
+priv fn level_factor(level: u8) -> i64 fails { engine.memory.Refused } {
+    match level {
+        0 => 0
+        1 => 50_000
+        2 => 100_000
+        _ => refused("supply hub motorization level unsupported")?
+    }
+}
+
+priv const NODE_SHAPE: engine.memory.Shape<engine.parts.SupplyNode> = engine.memory.Shape.new([engine.parts.SupplyNode.PROVINCE.part()])
+priv const CONTROLLED_SHAPE: engine.memory.Shape<Province> = engine.memory.Shape.new([Province.TABLE.part(), Province.ID.part(), Province.CONTROLLER.part()])
+
+/// Reads the hubs and naval bases of a country, and answers its place in `countries`.
+priv fn TruckDemand.read_country(mut demand: TruckDemand, systems: CountrySupplySystemWorldReader, context: TruckContext, country: engine.memory.Country) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let looked = try systems.at(country.canonical_slot)
+    let found = some(looked.ok(), "supply truck witness related supply system unreadable")?
+    let system = some(found, "supply truck witness related supply system absent")?
+    let list = some(engine.memory.Object<engine.parts.SupplyCompanion> { address: system.companion }.list(engine.parts.SupplyCompanion.NODES, engine.parts.SupplyNode.STRIDE), "supply truck witness related nodes unreadable")?
+    let settings = some(engine.memory.Object<CountrySupplySystem> { address: system.pointer }.list(CountrySupplySystem.HUB_SETTINGS_DATA, engine.parts.SupplyNodeRecord.STRIDE), "supply truck witness related hub settings unreadable")?
+    let copy: Vec<u8> = []
+    // Without the copy the settings are read one by one.
+    let _ = try engine.memory.push_bytes(settings.data, settings.count.to_u64() * engine.parts.SupplyNodeRecord.STRIDE, mut copy, "")
+    let nodes: Vec<MotorizedNode> = []
+    let first: u64 = 0
+    while first < list.count.to_u64() {
+        let count = std.num.min(list.count.to_u64() - first, engine.memory.PAGE)
+        let records = engine.memory.gather_table(list.data.wrapping_add(first * engine.parts.SupplyNode.STRIDE), engine.parts.SupplyNode.STRIDE, count, NODE_SHAPE)
+        demand.read_controllers(context, records)
+        for i in 0..count {
+            let identity = some(records.read(i, engine.parts.SupplyNode.PROVINCE), "supply truck witness node header unreadable")?
+            if !is_motorized((identity >> 32).to_u32()) { continue }
+            let controller = demand.controller(context, identity.to_u32().to_i32())?
+            if systems.same_country(controller, country.id)? { nodes.push(MotorizedNode { province: identity.to_u32().to_i32(), kind: (identity >> 32).to_u32().to_i32(), address: records.object(i).address }) }
+        }
+        first += count
+    }
+    let place = demand.countries.len()
+    demand.countries.push(CountryNodes { nodes: move nodes, settings, copy: move copy })
+    demand.places.insert(country.canonical_slot, place)
+    place
+}
+priv fn is_motorized(kind: u32) -> bool { kind == engine.parts.SupplyNode.KIND_SUPPLY_HUB || kind == engine.parts.SupplyNode.KIND_NAVAL_BASE }
+
+/// Reads who controls the provinces of these nodes. One with a fault is left for `controller` to name it.
+priv fn TruckDemand.read_controllers(mut demand: TruckDemand, context: TruckContext, records: engine.memory.Gathered<engine.parts.SupplyNode>) needs { engine.memory.Game } {
+    let numbers: Vec<u32> = []
+    for i in 0..records.len() {
+        let identity = records.get(i, engine.parts.SupplyNode.PROVINCE) ?? 0
+        let number = identity.to_u32()
+        if is_motorized((identity >> 32).to_u32()) && number < context.provinces.count && !demand.controllers.contains(number) && !lists(numbers, number) { numbers.push(number) }
+    }
+    let pointers = [engine.memory.read<u64>(context.provinces.element(number, 8) ?? 0) ?? 0 for number in numbers]
+    let provinces = engine.memory.gather(move pointers, CONTROLLED_SHAPE)
+    for i in 0..numbers.len() {
+        if provinces.get(i, Province.TABLE) != .Some(context.province_table) || provinces.get(i, Province.ID) != .Some(numbers[i]) { continue }
+        if provinces.get(i, Province.CONTROLLER) is .Some(controller) { demand.controllers.insert(numbers[i], controller) }
+    }
+}
+priv fn TruckDemand.controller(mut demand: TruckDemand, context: TruckContext, province: i32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if province < 0 { fail engine.memory.Refused { why: "supply truck witness province id negative" } }
+    let number = province.to_u32()
+    if number >= context.provinces.count { fail engine.memory.Refused { why: "supply truck witness province outside census" } }
+    if demand.controllers.lookup(number) is .Some(controller) { return controller }
+    let object = engine.memory.Object<Province> { address: target(engine.memory.read<u64>(context.provinces.element(number, 8) ?? 0), "supply truck witness province pointer unreadable")? }
+    if some(engine.memory.read<u64>(object.address), "supply truck witness province vtable unreadable")? != context.province_table { fail engine.memory.Refused { why: "supply truck witness province vtable mismatch" } }
+    if object.expect(Province.ID, "supply truck witness province id unreadable")? != number { fail engine.memory.Refused { why: "supply truck witness province id mismatch" } }
+    let controller = object.expect(Province.CONTROLLER, "supply truck witness province controller unreadable")?
+    demand.controllers.insert(number, controller)
+    controller
+}
+
+/// The province and the kind of a hub's settings, from the copy or from the memory.
+priv fn CountryNodes.setting(country: CountryNodes, at: u64) -> (i32, i32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let from = at * engine.parts.SupplyNodeRecord.STRIDE
+    let key = if country.copy.is_empty() { some(engine.memory.read<u64>(country.settings.data.wrapping_add(from)), "supply hub settings key unreadable")? } else { std.bytes.load_u64_le(country.copy, from) }
+    (key.to_u32().to_i32(), (key >> 32).to_u32().to_i32())
+}
+/// How motorized a country has set a hub for the country in `slot`. The settings are sorted by province and kind, and
+/// each by the slot of the country they are for.
+priv fn hub_level(systems: CountrySupplySystemWorldReader, country: CountryNodes, node: MotorizedNode, slot: u32) -> u8 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let count = country.settings.count.to_u64()
+    let at = lower_bound(count) { i =>
+        let key = country.setting(i)?
+        key.0 < node.province || (key.0 == node.province && key.1 < node.kind)
+    }?
+    if at == count || country.setting(at)? != (node.province, node.kind) { return 0 }
+    let from = at * engine.parts.SupplyNodeRecord.STRIDE + engine.parts.SupplyNodeRecord.MOTORIZATION_DATA.offset
+    let header = if country.copy.is_empty() { engine.memory.List.read(country.settings.data.wrapping_add(from), engine.parts.HubMotorizationEntry.STRIDE) } else { engine.memory.List.from_header(country.copy.view_of()[from..from + 16], engine.parts.HubMotorizationEntry.STRIDE) }
+    let actors = some(header, "supply hub motorization array unreadable")?
+    let place = lower_bound(actors.count.to_u64()) { i =>
+        let own = actor_slot(systems, actors, i)?
+        own < slot
+    }?
+    if place == actors.count.to_u64() || actor_slot(systems, actors, place)? != slot { return 0 }
+    some(engine.memory.read<u8>(actors.data.wrapping_add(place * engine.parts.HubMotorizationEntry.STRIDE + engine.parts.HubMotorizationEntry.LEVEL.offset)), "supply hub motorization entry unreadable")?
+}
+priv fn actor_slot(systems: CountrySupplySystemWorldReader, actors: engine.memory.List, at: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let raw = some(engine.memory.read<u32>(actors.data.wrapping_add(at * engine.parts.HubMotorizationEntry.STRIDE)), "supply hub motorization actor unreadable")?
+    some(systems.canonical_slot(raw)?, "supply hub motorization actor unresolved")?
+}
+/// The same for the node itself, which may have a level of its own for a country.
+priv fn node_level(node: MotorizedNode, slot: u32, of_hub: u8) -> u8 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let overrides = some(engine.memory.Object<engine.parts.SupplyNode> { address: node.address }.list(engine.parts.SupplyNode.MOTORIZATION_OVERRIDES, 8), "supply node motorization override array unreadable")?
+    for i in 0..overrides.count {
+        let entry = some(engine.memory.read<u64>(overrides.element(i, 8) ?? 0), "supply node motorization override unreadable")?
+        if entry.to_u32() == slot { return (entry >> 32).to_u8() }
+    }
+    of_hub
+}

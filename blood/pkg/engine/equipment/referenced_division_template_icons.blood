@@ -1,0 +1,543 @@
+/// What division templates are made of and how they look: battalions, grids, settings, names, models.
+namespace engine.equipment
+
+/// The three grids: regiments, support companies, regimental support. The width of each lies 8 bytes before it.
+priv const TEMPLATE_GRIDS: [u64; 3] = [0x68, 0x88, 0xa8]
+priv const TEMPLATE_COUNTS: u64 = 0xc0
+priv const TEMPLATE_EXCLUDED: u64 = 0x140
+priv const TEMPLATE_FORBIDDEN: u64 = 0x158
+priv const TEMPLATE_REPRESENTATIVE: u64 = 0x1b8
+priv const TEMPLATE_NAMES_GROUP: u64 = 0x1d0
+priv const TEMPLATE_MODEL_ENTITY: engine.memory.Field<ReferencedDivisionTemplate, engine.memory.Text> = engine.memory.Field { offset: 0x210 }
+priv const EXILE_ORIGIN: i32 = 2
+
+@derive(Copy, Eq)
+pub struct DisplayName { pub literal: ReferencedDivisionTemplateSpan, pub fallback_key: Option<ReferencedDivisionTemplateSpan> }
+
+@derive(Copy, Eq)
+pub struct ReferencedDivisionTemplateSettings {
+    pub roster_ordinal: u32
+    pub priority: i32
+    pub is_army_hq: u8
+    pub locked: u8
+    pub obsolete: u8
+    pub obsolete_change_date: i32
+    pub force_allow_recruiting: u8
+    pub allow_new_equipment: u8
+    pub allow_foreign_equipment: u8
+    pub parent: u64
+    pub creator_country: i32
+    pub origin_type: i32
+    pub fake_intel: u8
+    pub division_cap: Option<i32>
+    pub equipment_niche: u8
+    pub role: Option<u32>
+    pub ai_role: Option<u32>
+    pub ai_role_fallback: u32
+    pub total_manpower: i32
+    pub command_power_cost: i64
+    pub training_time: i32
+}
+
+/// A template as it is recorded. The spans are places in the lists that the walk pushes onto. `counts` and `grids` count
+/// each battalion once, `cells` has one entry for each place of a grid.
+@derive(Eq)
+pub struct IconRow {
+    pub manpower_exile: bool
+    pub names_group: Option<ReferencedDivisionTemplateSpan>
+    pub template: u64
+    pub pointer: u64
+    pub owner: u32
+    pub unit_type: i32
+    pub unit_type_failure: Option<str>
+    pub priority_unit: u32
+    pub priority_unit_name: ReferencedDivisionTemplateSpan
+    pub custom_icon: i32
+    pub custom_icon_nato: u8
+    pub formation_division_count: Option<i32>
+    pub display_name: Option<DisplayName>
+    pub name_key: Option<ReferencedDivisionTemplateSpan>
+    pub representative: SubunitCount
+    pub counts: ReferencedDivisionTemplateSpan
+    pub grids: [ReferencedDivisionTemplateSpan; 3]
+    pub cells: [ReferencedDivisionTemplateSpan; 3]
+    pub grid_dimensions: [u32; 3]
+    pub details_fresh: bool
+    pub details_failure: Option<str>
+    pub settings: ReferencedDivisionTemplateSettings
+    pub forbidden_equipment: ReferencedDivisionTemplateSpan
+    pub equipment_failure: Option<str>
+    pub country: i32
+    pub foreign_country: i32
+    pub model_category: Option<u64>
+    pub model_entity: ReferencedDivisionTemplateSpan
+    pub excluded_variants: ReferencedDivisionTemplateSpan
+    pub model_failure: Option<str>
+}
+
+/// A row that was kept from an earlier hour, with its own part of each list. The spans are places in these.
+pub struct IconCore { pub row: IconRow, pub bytes: Vec<u8>, pub counts: Vec<SubunitCount>, pub variants: Vec<u64>, pub names: Vec<u8> }
+
+/// How many entries each list got.
+@derive(Eq)
+pub struct IconWalk { pub outcome: engine.memory.Outcome, pub name_bytes_len: u64, pub bytes_len: u64, pub counts_len: u64, pub variants_len: u64 }
+
+@derive(Copy, Eq)
+pub enum ReferencedDivisionTemplateAcquire { Held, Read { details: bool } }
+
+/// Somebody who keeps the rows of earlier hours and says which templates are read anew.
+pub trait DetailPolicy {
+    fn before_country(mut _own: Self, _country: u32, _deployment: Option<u64>) { }
+    fn before_records(mut _own: Self, _templates: [u64]) { }
+    fn demand(mut own: Self, country: u32, pointer: u64, template: u64, ordinal: u32) -> ReferencedDivisionTemplateAcquire
+    fn held(mut _own: Self, _template: u64) -> Option<IconCore> { .None }
+    /// Sees a row that was read, and the whole lists that its spans point into.
+    fn remember(mut _own: Self, _row: IconRow, _bytes: [u8], _counts: [SubunitCount], _variants: [u64], _names: [u8]) { }
+    /// Hears how long the lists of bytes, counts, variants and names are after each row.
+    fn placed(mut _own: Self, _ends: [u64; 4]) { }
+}
+/// Reads every template.
+@derive(Copy)
+pub struct EveryTemplate { pub details: bool }
+impl DetailPolicy for EveryTemplate {
+    fn demand(mut own: EveryTemplate, _country: u32, _pointer: u64, _template: u64, _ordinal: u32) -> ReferencedDivisionTemplateAcquire { .Read { details: own.details } }
+}
+
+/// Which templates a walk visits: all, those of the slots from `first` to before `end`, or one.
+@derive(Copy)
+priv enum TemplateScope { All, Slots { first: u32, end: u32 }, Occurrence { slot: u32, ordinal: u32 } }
+
+/// Pushes every template. `countries` hears of each country before its templates.
+pub fn ReferencedDivisionTemplate.walk_icons_with_selected_details<A: DetailPolicy>(state: u64, mut rows: Vec<IconRow>, mut bytes: Vec<u8>, mut counts: Vec<SubunitCount>, mut variants: Vec<u64>, mut names: Vec<u8>, countries: (engine.memory.Country) -> (), mut details: A) -> IconWalk needs { engine.memory.Game } {
+    walk_icons(state, .All, mut rows, mut bytes, mut counts, mut variants, mut names, countries, mut details)
+}
+/// The same for the countries in the slots from `first` to before `end`.
+pub fn ReferencedDivisionTemplate.walk_icons_range<A: DetailPolicy>(state: u64, first: u32, end: u32, mut rows: Vec<IconRow>, mut bytes: Vec<u8>, mut counts: Vec<SubunitCount>, mut variants: Vec<u64>, mut names: Vec<u8>, countries: (engine.memory.Country) -> (), mut details: A) -> IconWalk needs { engine.memory.Game } {
+    walk_icons(state, .Slots { first, end }, mut rows, mut bytes, mut counts, mut variants, mut names, countries, mut details)
+}
+/// The template at one place of one country's list.
+pub fn ReferencedDivisionTemplate.read_icon_occurrence(state: u64, slot: u32, ordinal: u32, details: bool, mut rows: Vec<IconRow>, mut bytes: Vec<u8>, mut counts: Vec<SubunitCount>, mut variants: Vec<u64>, mut names: Vec<u8>) -> IconWalk needs { engine.memory.Game } {
+    let policy = EveryTemplate { details }
+    walk_icons(state, .Occurrence { slot, ordinal }, mut rows, mut bytes, mut counts, mut variants, mut names, { _country => () }, mut policy)
+}
+
+priv fn walk_icons<A: DetailPolicy>(state: u64, scope: TemplateScope, mut rows: Vec<IconRow>, mut bytes: Vec<u8>, mut counts: Vec<SubunitCount>, mut variants: Vec<u64>, mut names: Vec<u8>, countries: (engine.memory.Country) -> (), mut details: A) -> IconWalk needs { engine.memory.Game } {
+    let before = [rows.len(), bytes.len(), counts.len(), variants.len(), names.len()]
+    let read = try push_icons(state, scope, mut rows, mut bytes, mut counts, mut variants, mut names, countries, mut details)
+    if read is .Err(refused) {
+        rows.truncate(before[0])
+        bytes.truncate(before[1])
+        counts.truncate(before[2])
+        variants.truncate(before[3])
+        names.truncate(before[4])
+        return IconWalk { outcome: .Unavailable(refused.why.clone()), name_bytes_len: 0, bytes_len: 0, counts_len: 0, variants_len: 0 }
+    }
+    IconWalk { outcome: .Rows(rows.len() - before[0]), name_bytes_len: names.len() - before[4], bytes_len: bytes.len() - before[1], counts_len: counts.len() - before[2], variants_len: variants.len() - before[3] }
+}
+
+priv const ICON_SHAPE: engine.memory.Shape<ReferencedDivisionTemplate> = engine.memory.Shape.new([
+    engine.memory.Part { from: 0x68, length: 0x1cc }
+    engine.memory.Part { from: 0x20, length: 32 }
+])
+
+priv fn push_icons<A: DetailPolicy>(state: u64, scope: TemplateScope, mut rows: Vec<IconRow>, mut bytes: Vec<u8>, mut counts: Vec<SubunitCount>, mut variants: Vec<u64>, mut names: Vec<u8>, each_country: (engine.memory.Country) -> (), mut details: A) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(state)?
+    let expected = need(exe.sites.at(ReferencedDivisionTemplate.VTABLE_RVA), "division template module address overflow")?
+    let units = TemplateUnits.new()
+    let unreadable = "template fields unreadable"
+    let slot: u32 = 1
+    let end = countries.count()
+    if scope is .Slots { first, end: last } {
+        slot = std.num.max(first, 1)
+        end = std.num.min(last, end)
+    }
+    if scope is .Occurrence { slot: only, .. } {
+        slot = only
+        end = std.num.min(if only == std.u32.MAX { only } else { only + 1 }, end)
+    }
+    let has_country = false
+    while slot < end {
+        let found = countries.at(slot)?
+        slot += 1
+        let .Some(country) = found else { continue }
+        has_country = true
+        let deployment = engine.memory.read<u64>(country.pointer.wrapping_add(engine.country.Country.DEPLOYMENT_MANAGER.offset))
+        DetailPolicy.before_country(mut details, country.id, if deployment == .Some(0) { .None } else { deployment })
+        each_country(country)
+        let roster = template_roster(country)?
+        let next: u32 = 0
+        let last = roster.count
+        if scope is .Occurrence { ordinal, .. } {
+            if ordinal >= roster.count { return refuse("template roster occurrence missing")? }
+            next = ordinal
+            last = ordinal + 1
+        }
+        while next < last {
+            let templates = template_pointers(roster, next, std.num.min(last - next, TEMPLATE_BATCH))?
+            DetailPolicy.before_records(mut details, templates)
+            let heads = engine.memory.gather(templates.clone(), TEMPLATE_HEAD)
+            for i in 0..heads.len() { if !heads.is_whole(i) { return refuse(unreadable)? } }
+            let handles: Vec<u64> = []
+            let wanted: Vec<u64> = []
+            let acquired: Vec<ReferencedDivisionTemplateAcquire> = []
+            for i in 0..heads.len() {
+                let template = template_handle(need(heads.bytes(i, 0, 16), unreadable)?, expected)?
+                let acquire = DetailPolicy.demand(mut details, country.id, templates[i], template, next + i.to_u32())
+                if acquire != .Held { wanted.push(templates[i]) }
+                handles.push(template)
+                acquired.push(acquire)
+            }
+            let records = engine.memory.gather(move wanted, ICON_SHAPE)
+            for i in 0..records.len() { if !records.is_whole(i) { return refuse(unreadable)? } }
+            for i in 0..records.len() { hint_lists(records, i) }
+            let record: u64 = 0
+            for i in 0..templates.len() {
+                let ordinal = next + i.to_u32()
+                if acquired[i] is .Read { details: wants_details } {
+                    let row = read_icon(records, record, handles[i], country.id, ordinal, wants_details, mut units, mut bytes, mut counts, mut variants, mut names)?
+                    record += 1
+                    DetailPolicy.remember(mut details, row, bytes, counts, variants, names)
+                    rows.push(move row)
+                } else {
+                    let core = DetailPolicy.held(mut details, handles[i])
+                    let .Some(known) = move core else { return refuse("template held row unavailable")? }
+                    rows.push(place_core(move known, ordinal, mut bytes, mut counts, mut variants, mut names))
+                }
+                DetailPolicy.placed(mut details, [bytes.len(), counts.len(), variants.len(), names.len()])
+            }
+            next += templates.len().to_u32()
+        }
+    }
+    if !has_country {
+        if scope is .All { return refuse("template census contains no countries")? }
+        if scope is .Occurrence { .. } { return refuse("template occurrence country missing")? }
+    }
+}
+
+/// Fetches ahead what the lists of a template hold.
+priv fn hint_lists(records: engine.memory.Gathered<ReferencedDivisionTemplate>, row: u64) needs { engine.memory.Memory } {
+    for (place, stride) in [(TEMPLATE_COUNTS, 16u64), (TEMPLATE_EXCLUDED, 8), (TEMPLATE_GRIDS[0], 8), (TEMPLATE_GRIDS[1], 8), (TEMPLATE_GRIDS[2], 8)] {
+        if records.bytes(row, place, engine.memory.List.HEADER) is .Some(header) && engine.memory.List.from_header(header, stride) is .Some(list) { engine.memory.Memory.hint(list.data, list.count.to_u64() * stride) }
+    }
+}
+
+priv fn shifted(span: ReferencedDivisionTemplateSpan, by: u64) -> ReferencedDivisionTemplateSpan { ReferencedDivisionTemplateSpan { start: span.start + by, len: span.len } }
+
+/// Pushes what is kept of a row, and moves its spans there.
+priv fn place_core(move core: IconCore, ordinal: u32, mut bytes: Vec<u8>, mut counts: Vec<SubunitCount>, mut variants: Vec<u64>, mut names: Vec<u8>) -> IconRow {
+    let IconCore { row, bytes: own_bytes, counts: own_counts, variants: own_variants, names: own_names } = move core
+    row.priority_unit_name = shifted(row.priority_unit_name, bytes.len())
+    row.model_entity = shifted(row.model_entity, bytes.len())
+    row.counts = shifted(row.counts, counts.len())
+    for i in 0..3u64 { row.grids[i] = shifted(row.grids[i], counts.len()) }
+    row.excluded_variants = shifted(row.excluded_variants, variants.len())
+    row.settings.roster_ordinal = ordinal
+    if row.display_name is .Some(name) {
+        let key: Option<ReferencedDivisionTemplateSpan> = if name.fallback_key is .Some(own) { .Some(shifted(own, names.len())) } else { .None }
+        row.display_name = .Some(DisplayName { literal: shifted(name.literal, names.len()), fallback_key: key })
+    }
+    if row.name_key is .Some(key) { row.name_key = .Some(shifted(key, names.len())) }
+    bytes.push_bytes(own_bytes)
+    counts.append_copy(own_counts)
+    variants.append_copy(own_variants)
+    names.push_bytes(own_names)
+    row
+}
+
+/// The bytes of a template at their own places. What lies before 0x60 but for the name, and what could not be read, is 0.
+priv struct TemplateImage { bytes: Vec<u8> }
+fn TemplateImage.word(image: TemplateImage, at: u64) -> u64 { std.bytes.load_u64_le(image.bytes, at) }
+fn TemplateImage.number(image: TemplateImage, at: u64) -> i32 { std.bytes.load_i32_le(image.bytes, at) }
+fn TemplateImage.optional(image: TemplateImage, at: u64, present: u64) -> Option<i32> { if image.bytes[present] != 0 { .Some(image.number(at)) } else { .None } }
+fn TemplateImage.list(image: TemplateImage, at: u64, stride: u64, why: str) -> engine.memory.List fails { engine.memory.Refused } { need(engine.memory.List.from_header(image.bytes[at..at + engine.memory.List.HEADER], stride), why)? }
+fn TemplateImage.settings(image: TemplateImage, roster_ordinal: u32) -> ReferencedDivisionTemplateSettings {
+    let role = image.optional(0x1d8, 0x1dc)
+    let ai_role = image.optional(0x1e0, 0x1e4)
+    ReferencedDivisionTemplateSettings {
+        roster_ordinal
+        priority: image.number(0x1a4)
+        is_army_hq: image.bytes[0x1cc]
+        locked: image.bytes[0x235]
+        obsolete: image.bytes[0x236]
+        obsolete_change_date: image.number(0x240)
+        force_allow_recruiting: image.bytes[0x250]
+        allow_new_equipment: image.bytes[0x1c5]
+        allow_foreign_equipment: image.bytes[0x1c6]
+        parent: image.word(0x188)
+        creator_country: image.number(0x1f0)
+        origin_type: image.number(0x1f8)
+        fake_intel: image.bytes[0x234]
+        division_cap: image.optional(0x254, 0x258)
+        equipment_niche: image.bytes[0x25c]
+        role: if role is .Some(value) { .Some(value.to_u32()) } else { .None }
+        ai_role: if ai_role is .Some(value) { .Some(value.to_u32()) } else { .None }
+        ai_role_fallback: image.number(0x1e8).to_u32()
+        total_manpower: image.number(0x190)
+        command_power_cost: image.word(0x198).to_i64()
+        training_time: image.number(0x1a0)
+    }
+}
+
+/// Copies the record, and with details also the two pieces around it. Answers whether these are there.
+priv fn template_image(records: engine.memory.Gathered<ReferencedDivisionTemplate>, row: u64, details: bool) -> (TemplateImage, bool) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let unreadable = "template fields unreadable"
+    let bytes = Vec.zeroed_u8(0x25d)
+    sys.bytes.copy(mut bytes[0x68..0x234], need(records.bytes(row, 0x68, 0x1cc), unreadable)?)
+    sys.bytes.copy(mut bytes[0x20..0x40], need(records.bytes(row, 0x20, 32), unreadable)?)
+    if !details { return (TemplateImage { bytes: move bytes }, false) }
+    let at = records.object(row).address
+    let width_at = need(plus(at, 0x60), "template dimensions address overflow")?
+    let settings_at = need(plus(at, 0x234), "template settings address overflow")?
+    let width: [u8; 8] = [0; 8]
+    let settings: [u8; 41] = [0; 41]
+    let has_details = engine.memory.read_bytes(width_at, mut width) && engine.memory.read_bytes(settings_at, mut settings)
+    if has_details {
+        sys.bytes.copy(mut bytes[0x60..0x68], width)
+        sys.bytes.copy(mut bytes[0x234..0x25d], settings)
+    }
+    (TemplateImage { bytes: move bytes }, has_details)
+}
+
+/// Reads the template in a row that was copied and pushes what it is made of. What can be left out is, with a reason;
+/// what a row cannot do without ends the walk.
+priv fn read_icon(records: engine.memory.Gathered<ReferencedDivisionTemplate>, record: u64, template: u64, owner: u32, ordinal: u32, wants_details: bool, mut units: TemplateUnits, mut bytes: Vec<u8>, mut counts: Vec<SubunitCount>, mut variants: Vec<u64>, mut names: Vec<u8>) -> IconRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at = records.object(record)
+    let (image, has_details) = template_image(records, record, wants_details)?
+    let selected = selected_unit(at, image.word(ReferencedDivisionTemplate.PRIORITY_UNIT.offset), mut units)?
+    let priority_unit = units.token(selected)?
+    let stored = image.number(ReferencedDivisionTemplate.UNIT_TYPE_OVERRIDE.offset)
+    let category_unit = image.word(CATEGORY_UNIT.offset)
+    let unit_type: Result<i32, engine.memory.Refused> = if stored != 0 { .Ok(stored) } else { try units.category(if category_unit == 0 { selected } else { category_unit }) }
+    let empty_name = ReferencedDivisionTemplateSpan { start: bytes.len(), len: 0 }
+    let unit_name = empty_name
+    // The name is checked before the lists, and copied behind them.
+    let text: Option<engine.memory.TextAt> = if priority_unit != 0 { .Some(units.name(selected)?) } else { .None }
+    let model = try TemplateModel.read(image, at)
+    if text is .Some(name) {
+        unit_name = ReferencedDivisionTemplateSpan { start: bytes.len(), len: name.length }
+        name.push_onto(mut bytes)?
+    }
+    let none = ReferencedDivisionTemplateSpan {}
+    let row = IconRow {
+        manpower_exile: image.number(0x1f8) == EXILE_ORIGIN
+        names_group: .None
+        template
+        pointer: at.address
+        owner
+        unit_type: if unit_type is .Ok(found) { found } else { 0 }
+        unit_type_failure: if unit_type is .Err(refused) { .Some(refused.why.clone()) } else { .None }
+        priority_unit
+        priority_unit_name: unit_name
+        custom_icon: image.number(0x1c0)
+        custom_icon_nato: image.bytes[0x1c4]
+        formation_division_count: .Some(image.number(0x1c8))
+        display_name: .None
+        name_key: .None
+        representative: SubunitCount {}
+        counts: ReferencedDivisionTemplateSpan { start: counts.len(), len: 0 }
+        grids: [ReferencedDivisionTemplateSpan { start: counts.len(), len: 0 }; 3]
+        cells: [none; 3]
+        grid_dimensions: [image.number(0x60).to_u32(), image.number(0x80).to_u32(), image.number(0xa0).to_u32()]
+        details_fresh: has_details
+        details_failure: if wants_details && !has_details { .Some("template extension operands unreadable") } else { .None }
+        settings: image.settings(ordinal)
+        forbidden_equipment: none
+        equipment_failure: .None
+        country: image.number(ReferencedDivisionTemplate.COUNTRY_OPERAND_289A.offset)
+        foreign_country: image.number(0x1f4)
+        model_category: if image.bytes[0x208] != 0 { .Some(image.word(0x200)) } else { .None }
+        model_entity: ReferencedDivisionTemplateSpan { start: bytes.len(), len: 0 }
+        excluded_variants: ReferencedDivisionTemplateSpan { start: variants.len(), len: 0 }
+        model_failure: .None
+    }
+    push_model(model, image, selected, has_details, mut row, mut units, mut bytes, mut counts, mut variants)
+    if has_details {
+        push_forbidden(image, mut row, mut variants)
+        push_names_group(image, mut row, mut bytes)
+    }
+    push_display_names(at, image, mut row, mut names)
+    row
+}
+
+/// The lists of a template that its model is made from.
+priv struct TemplateModel { counts: engine.memory.List, grids: [engine.memory.List; 3], excluded: engine.memory.List, entity: engine.memory.TextAt }
+
+fn TemplateModel.read(image: TemplateImage, at: engine.memory.Object<ReferencedDivisionTemplate>) -> TemplateModel needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let counts = image.list(TEMPLATE_COUNTS, 16, "template grouped subunits invalid")?
+    let grids: [engine.memory.List; 3] = [engine.memory.List {}; 3]
+    for i in 0..3u64 { grids[i] = image.list(TEMPLATE_GRIDS[i], 8, "template grid invalid")? }
+    let excluded = image.list(TEMPLATE_EXCLUDED, 8, "template variant exclusions invalid")?
+    let entity = copied_text(at, TEMPLATE_MODEL_ENTITY, image.bytes[TEMPLATE_MODEL_ENTITY.offset..TEMPLATE_MODEL_ENTITY.offset + engine.memory.Text.STRIDE])?
+    TemplateModel { counts, grids, excluded, entity }
+}
+
+/// Fills in the model's part of the row, or the reason why it has none. Then nothing of it stays in the lists.
+priv fn push_model(model: Result<TemplateModel, engine.memory.Refused>, image: TemplateImage, selected: u64, has_details: bool, mut row: IconRow, mut units: TemplateUnits, mut bytes: Vec<u8>, mut counts: Vec<SubunitCount>, mut variants: Vec<u64>) needs { engine.memory.Game } {
+    let bytes_before = bytes.len()
+    let counts_before = counts.len()
+    let variants_before = variants.len()
+    let filled = try {
+        match model {
+            .Ok(lists) => fill_model(lists, image, selected, has_details, mut row, mut units, mut bytes, mut counts, mut variants)?
+            .Err(refused) => refuse<()>(refused.why)?
+        }
+    }
+    if filled is .Err(refused) {
+        bytes.truncate(bytes_before)
+        counts.truncate(counts_before)
+        variants.truncate(variants_before)
+        let nothing = ReferencedDivisionTemplateSpan { start: counts_before, len: 0 }
+        row.representative = SubunitCount {}
+        row.model_entity = ReferencedDivisionTemplateSpan { start: bytes_before, len: 0 }
+        row.counts = nothing
+        row.grids = [nothing; 3]
+        row.cells = [ReferencedDivisionTemplateSpan {}; 3]
+        row.excluded_variants = ReferencedDivisionTemplateSpan { start: variants_before, len: 0 }
+        row.model_failure = .Some(refused.why.clone())
+    }
+}
+
+priv fn fill_model(model: TemplateModel, image: TemplateImage, selected: u64, has_details: bool, mut row: IconRow, mut units: TemplateUnits, mut bytes: Vec<u8>, mut counts: Vec<SubunitCount>, mut variants: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let representative = image.word(TEMPLATE_REPRESENTATIVE)
+    row.representative = units.identify(if representative == 0 { selected } else { representative })?
+    row.model_entity = ReferencedDivisionTemplateSpan { start: bytes.len(), len: model.entity.length }
+    model.entity.push_onto(mut bytes)?
+    row.counts = ReferencedDivisionTemplateSpan { start: counts.len(), len: model.counts.count.to_u64() }
+    push_counts(model.counts, mut units, mut counts)?
+    for i in 0..3u64 {
+        let start = counts.len()
+        let cells: Vec<SubunitCount> = []
+        push_grid(model.grids[i], mut units, mut counts, mut cells)?
+        row.grids[i] = ReferencedDivisionTemplateSpan { start, len: counts.len() - start }
+        if has_details {
+            row.cells[i] = ReferencedDivisionTemplateSpan { start: counts.len(), len: cells.len() }
+            counts.append_copy(cells)
+        }
+    }
+    row.excluded_variants = ReferencedDivisionTemplateSpan { start: variants.len(), len: model.excluded.count.to_u64() }
+    let first: u32 = 0
+    while first < model.excluded.count {
+        let some = template_pointers(model.excluded, first, std.num.min(model.excluded.count - first, TEMPLATE_BATCH))?
+        for variant in some { variants.push(EquipmentVariantIdentity.identity(variant)?) }
+        first += some.len().to_u32()
+    }
+}
+
+/// The battalions as the template has already counted them.
+priv fn push_counts(list: engine.memory.List, mut units: TemplateUnits, mut counts: Vec<SubunitCount>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let page: [u8; 512] = [0; 512]
+    let first: u32 = 0
+    while first < list.count {
+        let count = std.num.min(list.count - first, TEMPLATE_BATCH)
+        fill(need(list.element(first, 16), "template grouped subunit index invalid")?, mut page[..count.to_u64() * 16], "template grouped subunits unreadable")?
+        for i in 0..count.to_u64() {
+            let unit = units.identify(std.bytes.load_u64_le(page, i * 16))?
+            counts.push(SubunitCount { width: unit.width, token: unit.token, local: unit.local, count: std.bytes.load_i32_le(page, i * 16 + 8) })
+        }
+        first += count
+    }
+}
+
+/// Counts the battalions of a grid, in the order in which each comes first, and lists its places.
+priv fn push_grid(grid: engine.memory.List, mut units: TemplateUnits, mut counts: Vec<SubunitCount>, mut cells: Vec<SubunitCount>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let start = counts.len()
+    let page: [u8; 256] = [0; 256]
+    let first: u32 = 0
+    while first < grid.count {
+        let count = std.num.min(grid.count - first, TEMPLATE_BATCH)
+        fill(need(grid.element(first, 8), "template grid cell index invalid")?, mut page[..count.to_u64() * 8], "template grid cells unreadable")?
+        for i in 0..count.to_u64() {
+            let cell = std.bytes.load_u64_le(page, i * 8)
+            if cell == 0 {
+                cells.push(SubunitCount {})
+                continue
+            }
+            let unit = units.identify(cell)?
+            let one = SubunitCount { width: unit.width, token: unit.token, local: unit.local, count: 1 }
+            cells.push(one)
+            let place = start
+            while place < counts.len() && (counts[place].token != unit.token || counts[place].local != unit.local) { place += 1 }
+            if place == counts.len() { counts.push(one) }
+            else if counts[place].count == std.i32.MAX { return refuse("template grid count overflow")? }
+            else { counts[place].count += 1 }
+        }
+        first += count
+    }
+}
+
+/// The equipment that the template may not use, by the token of its kind.
+priv fn push_forbidden(image: TemplateImage, mut row: IconRow, mut variants: Vec<u64>) needs { engine.memory.Game } {
+    let start = variants.len()
+    let pushed = try {
+        let list = image.list(TEMPLATE_FORBIDDEN, 8, "template forbidden equipment invalid")?
+        let head: [u8; 12] = [0; 12]
+        let first: u32 = 0
+        while first < list.count {
+            let some = template_pointers(list, first, std.num.min(list.count - first, TEMPLATE_BATCH))?
+            for kind in some {
+                fill(kind, mut head, "template forbidden equipment unreadable")?
+                let table: Option<u64> = .Some(std.bytes.load_u64_le(head, 0))
+                if exe.sites.at(EquipmentType.VTABLE_RVA) != table && exe.sites.at(EquipmentType.NULL_VTABLE_RVA) != table { return_mismatch()? }
+                variants.push(std.bytes.load_u32_le(head, 8).to_u64())
+            }
+            first += some.len().to_u32()
+        }
+    }
+    if pushed is .Err(refused) {
+        variants.truncate(start)
+        row.equipment_failure = .Some(refused.why.clone())
+    } else { row.forbidden_equipment = ReferencedDivisionTemplateSpan { start, len: variants.len() - start } }
+}
+priv fn return_mismatch() fails { engine.memory.Refused } { fail engine.memory.Refused { why: "template forbidden equipment identity mismatch" } }
+
+/// The key of the group that divisions of this template take their names from.
+priv fn push_names_group(image: TemplateImage, mut row: IconRow, mut bytes: Vec<u8>) needs { engine.memory.Game } {
+    let start = bytes.len()
+    let read = try names_group(image.word(TEMPLATE_NAMES_GROUP), mut bytes)
+    if read is .Err(refused) {
+        bytes.truncate(start)
+        row.details_fresh = false
+        row.details_failure = .Some(refused.why.clone())
+        row.cells = [ReferencedDivisionTemplateSpan {}; 3]
+    }
+    if read is .Ok(.Some(length)) { row.names_group = .Some(ReferencedDivisionTemplateSpan { start, len: length }) }
+}
+priv fn names_group(group: u64, mut bytes: Vec<u8>) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if group == 0 { return .None }
+    let head: [u8; 40] = [0; 40]
+    fill(group, mut head, "template naming group unreadable")?
+    if exe.sites.at(engine.army.NameGroupMember.GROUP_VTABLE_RVA) != .Some(std.bytes.load_u64_le(head, 0)) { return refuse("template naming group identity mismatch")? }
+    let header: [u8; 32] = [0; 32]
+    let from = engine.army.NameGroupMember.GROUP_KEY.offset
+    sys.bytes.copy(mut header, head[from..from + 32])
+    let key = engine.memory.TextAt.from_header(need(plus(group, from), "template naming group address overflow")?, header)?
+    key.push_onto(mut bytes)?
+    .Some(key.length)
+}
+
+/// The template's own name, and the key of the one that the game gave it. Without them the row stays.
+priv fn push_display_names(at: engine.memory.Object<ReferencedDivisionTemplate>, image: TemplateImage, mut row: IconRow, mut names: Vec<u8>) needs { engine.memory.Game } {
+    let start = names.len()
+    let read = try display_name(at, image.bytes[TEMPLATE_NAME.offset..TEMPLATE_NAME.offset + engine.memory.Text.STRIDE], mut names)
+    if read.is_err() {
+        names.truncate(start)
+        return
+    }
+    if read is .Ok(name) {
+        row.display_name = .Some(name)
+        row.name_key = name.fallback_key
+        if name.fallback_key.is_none() {
+            let key_start = names.len()
+            let key = try push_template_text(at.address, TEMPLATE_NAME_KEY, "template name key address overflow", mut names)
+            if key is .Ok(span) { row.name_key = .Some(span) } else { names.truncate(key_start) }
+        }
+    }
+}
+/// A template without a name of its own is called by the key.
+priv fn display_name(at: engine.memory.Object<ReferencedDivisionTemplate>, copied: [u8], mut names: Vec<u8>) -> DisplayName needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let text = copied_text(at, TEMPLATE_NAME, copied)?
+    let start = names.len()
+    text.push_onto(mut names)?
+    let fallback_key: Option<ReferencedDivisionTemplateSpan> = if text.length == 0 { .Some(push_template_text(at.address, TEMPLATE_NAME_KEY, "template display key address overflow", mut names)?) } else { .None }
+    DisplayName { literal: ReferencedDivisionTemplateSpan { start, len: text.length }, fallback_key }
+}

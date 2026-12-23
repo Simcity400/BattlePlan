@@ -1,0 +1,21 @@
+namespace engine.army
+
+test "a seed holds the days without supply, the bypass, the fuel and the theatre" {
+    let scene = Scene.new(0x1000, 0x800)
+    scene.u8(0x1000 + 0x2e, 1)
+    scene.i64(0x1000 + 0x58, 7_654_321)
+    scene.i32(0x1000 + 0x498, -3)
+    scene.i64(0x1000 + 0x620, 1_234_567)
+    scene.u64(0x1000 + 0x2a0, 0x7000_1230)
+    scene.i32(0x1000 + 0x2cc, 2)
+    let seed = seed_of(scene, 0x1000, 1)
+    assert seed.noncore_supply_bypass == .Some(1) && seed.air_supply == .Some(7_654_321)
+    assert seed.out_of_supply_days == .Some(-3) && seed.fuel == .Some(1_234_567)
+    assert seed.theatre == .Some(0x7000_1230) && seed.queued_actions == .Some(2)
+    provide { engine.memory.Memory.Recorded(scene.torn([0x1000 + 0x624])), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let short: Vec<DivisionSeed> = [DivisionSeed.of(0x1000, 1)]
+        DivisionSeed.capture(mut short)
+        assert short[0].fuel == .None && short[0].out_of_supply_days == .Some(-3)
+        assert DivisionSeed { fuel: .Some(1_234_567), ..short[0].clone() } == seed
+    }
+}

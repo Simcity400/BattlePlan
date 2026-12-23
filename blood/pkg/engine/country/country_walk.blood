@@ -1,0 +1,249 @@
+/// The countries of this hour with their own numbers, and what each of them lists: links, volunteers and civil wars.
+namespace engine.country
+
+@derive(Eq)
+pub struct CountryRow {
+    /// The number of the peace the country surrendered to and the ruling party, to notice a change of politics.
+    pub politics_witness: Option<(u32, Option<u32>)>
+    pub id: u32
+    pub canonical_slot: u32
+    pub tag: Vec<u8>
+    pub political_power_raw: Option<i64>
+    pub command_power_raw: i64
+    pub stability_raw: i64
+    pub war_support_raw: i64
+    pub convoys_raw: Option<i64>
+    pub peace_conference_participant: u8
+    pub manpower_residual: i32
+    pub border_land_doctrine_level: Option<i32>
+}
+
+@derive(Copy, Eq)
+pub struct CountryLinkRow { pub id: u32, pub canonical_slot: u32 }
+
+@derive(Copy, Eq)
+pub struct SentVolunteerRow { pub country: u32, pub ordinal: u32, pub division: u64 }
+
+@derive(Copy, Eq)
+pub struct VolunteerHostRow {
+    pub country: u32
+    pub position: u32
+    pub host: u32
+    pub deployed_divisions: i32
+    pub air_capacity_modifier: Option<i64>
+}
+
+@derive(Copy, Eq)
+pub struct CivilWarRow { pub country: u32, pub ordinal: u32, pub target: u32 }
+
+priv const NO_COUNTRIES: str = "country table has no readable countries"
+
+/// Puts both of the game's country lists into `out`, to compare them with those of another hour. Answers false when
+/// one of them cannot be read.
+pub fn Country.copy_links_and_roster(game_state: u64, mut out: Vec<u8>) -> bool needs { engine.memory.Game } {
+    out.clear()
+    let game = object<engine.world.GameState>(game_state)
+    let .Some(links) = game.list(engine.world.GameState.COUNTRY_LINKS, 4) else { return false }
+    let .Some(roster) = game.list(engine.world.GameState.COUNTRIES, 8) else { return false }
+    push_list(links, 4, mut out) && push_list(roster, 8, mut out)
+}
+priv fn push_list(list: engine.memory.List, stride: u64, mut out: Vec<u8>) -> bool needs { engine.memory.Game } {
+    out.push_u64_le(list.data)
+    out.push_u32_le(list.count)
+    (try engine.memory.push_bytes(list.data, list.count.to_u64() * stride, mut out, "country list unreadable")).is_ok()
+}
+
+/// Every number that means a country, with the slot it leads to.
+pub fn Country.walk_links(game_state: u64, mut output: Vec<CountryLinkRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let game = object<engine.world.GameState>(game_state)
+    let .Some(countries) = game.list(engine.world.GameState.COUNTRIES, 8) else { return refused("country array unreadable or invalid")? }
+    let .Some(links) = game.list(engine.world.GameState.COUNTRY_LINKS, 4) else { return refused("country links unreadable or invalid")? }
+    if countries.count < 2 { return refused("country table has no country slots")? }
+    if links.count == 0 { return refused("country links have no sentinel slot")? }
+    let .Some(table) = exe.sites.at(Country.VTABLE_RVA) else { return refused("module address overflow")? }
+    for id in 1..links.count {
+        let slot = link_word(links, id, "country link unreadable or outside link table")?
+        if slot == 0 { continue }
+        if slot >= countries.count { return refused("country link outside country table")? }
+        let pointer = pointer_word(countries, slot, "canonical country pointer unreadable")?
+        if pointer == 0 { return refused("country link resolves to null country")? }
+        let number = Country.identity(pointer, table)?
+        if number == 0 { return refused("country id is zero")? }
+        if link_word(links, slot, "country link unreadable or outside link table")? != slot || link_word(links, number, "country link unreadable or outside link table")? != slot {
+            return refused("country link does not resolve to its canonical object")?
+        }
+        output.push(CountryLinkRow { id, canonical_slot: slot })
+    }
+}
+priv fn link_word(links: engine.memory.List, raw: u32, why: str) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(address) = links.element(raw, 4) else { return refused(why)? }
+    let .Some(slot) = engine.memory.read<u32>(address) else { return refused(why)? }
+    slot
+}
+priv fn pointer_word(list: engine.memory.List, index: u32, why: str) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(address) = list.element(index, 8) else { return refused(why)? }
+    let .Some(pointer) = engine.memory.read<u64>(address) else { return refused(why)? }
+    pointer
+}
+
+/// The three lists of the game that name its countries.
+@derive(Copy)
+priv struct Roster { countries: engine.memory.List, tags: engine.memory.List, links: engine.memory.List, table: u64 }
+
+pub fn Country.walk(game_state: u64, mut output: Vec<CountryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let game = object<engine.world.GameState>(game_state)
+    let .Some(countries) = game.list(engine.world.GameState.COUNTRIES, 8) else { return refused("country array unreadable or invalid")? }
+    let .Some(tags) = game.list(engine.world.GameState.COUNTRY_TAGS, engine.memory.Text.STRIDE) else { return refused("country link tags unreadable or invalid")? }
+    let .Some(links) = game.list(engine.world.GameState.COUNTRY_LINKS, 4) else { return refused("country links unreadable or invalid")? }
+    if links.count != tags.count { return refused("country links and tags have different counts")? }
+    if countries.count < 2 { return refused("country table has no country slots")? }
+    let .Some(table) = exe.sites.at(Country.VTABLE_RVA) else { return refused("module address overflow")? }
+    let roster = Roster { countries, tags, links, table }
+    let reserved = Country.cached_reserved_observation(game_state)
+    let before = output.len()
+    for slot in 1..countries.count {
+        if roster.own_country(slot, mut reserved)? is .Some(country) { output.push(roster.row(country)?) }
+    }
+    if output.len() == before { return refused(NO_COUNTRIES)? }
+}
+
+/// The country whose own slot this is. The reserved country is looked for when the first object without a number is met.
+priv fn Roster.own_country(roster: Roster, slot: u32, mut reserved: Option<engine.memory.ReservedCountry>) -> Option<engine.memory.Country> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unreadable = "country pointer unreadable"
+    let pointer = pointer_word(roster.countries, slot, unreadable)?
+    if pointer == 0 { return .None }
+    if reserved is .Some(found) && found.is_at(pointer)? { return .None }
+    let id = Country.identity(pointer, roster.table)?
+    if id == 0 {
+        if reserved.is_none() { reserved = .Some(Country.observe_reserved_from_array(roster.countries)) }
+        if reserved is .Some(found) && found.is_at(pointer)? { return .None }
+    }
+    let own = roster.canonical(id)?
+    if roster.canonical(slot)? != own { return refused("country slot and object resolve to different countries")? }
+    if pointer_word(roster.countries, own, unreadable)? != pointer { return refused("canonical country slot points to a different object")? }
+    if own == slot { .Some(engine.memory.Country { pointer, canonical_slot: own, id }) } else { .None }
+}
+priv fn Roster.canonical(roster: Roster, raw: u32) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if raw == 0 { return refused("country id is zero")? }
+    let slot = link_word(roster.links, raw, OUTSIDE_LINKS)?
+    if slot == 0 || slot >= roster.countries.count { return refused(OUTSIDE_LINKS)? }
+    slot
+}
+
+pub const Country.MANPOWER_RESIDUAL: engine.memory.Field<Country, i32> = engine.memory.Field { offset: engine.parts.Country.MANPOWER.offset + engine.parts.CountryManpower.RESIDUAL.offset }
+pub const Country.PEACE_CONFERENCE_PARTICIPANT: engine.memory.Field<Country, u8> = engine.memory.Field { offset: 0x1458 }
+pub const Country.HAS_CONVOY_COUNT: engine.memory.Field<Country, u8> = engine.memory.Field { offset: Country.CONVOY_STATE.offset + engine.parts.Convoys.CACHE_VALID.offset }
+pub const Country.CONVOY_COUNT: engine.memory.Field<Country, i64> = engine.memory.Field { offset: Country.CONVOY_STATE.offset + engine.parts.Convoys.CACHE_RAW.offset }
+
+priv fn Roster.row(roster: Roster, from: engine.memory.Country) -> CountryRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(tag_address) = roster.tags.element(from.id, engine.memory.Text.STRIDE) else { return refused("country id outside link tags")? }
+    let tag = engine.memory.read_text_within(tag_address, 8) catch { engine.memory.Refused { .. } => refused("country tag unreadable or too long")? }
+    if tag.is_empty() { return refused("country tag empty")? }
+    let country = object<Country>(from.pointer)
+    let scalar = "country scalar unreadable"
+    let status = object<engine.parts.PoliticalStatus>(country.expect(Country.POLITICAL_STATUS, "political status pointer unreadable")?)
+    CountryRow {
+        id: from.id
+        canonical_slot: from.canonical_slot
+        tag
+        political_power_raw: political_power(status, from.pointer)?
+        politics_witness: politics_witness(country, status)
+        border_land_doctrine_level: .None
+        manpower_residual: country.expect(Country.MANPOWER_RESIDUAL, "country manpower residual unreadable")?
+        command_power_raw: country.expect(Country.COMMAND_POWER, scalar)?.to_i64()
+        stability_raw: country.expect(Country.STABILITY, scalar)?.to_i64()
+        war_support_raw: country.expect(Country.WAR_SUPPORT, scalar)?.to_i64()
+        peace_conference_participant: country.expect(Country.PEACE_CONFERENCE_PARTICIPANT, "peace conference participation unreadable")?
+        convoys_raw: if country.expect(Country.HAS_CONVOY_COUNT, "convoy cache validity unreadable")? == 0 { .None } else { .Some(country.expect(Country.CONVOY_COUNT, scalar)?) }
+    }
+}
+priv fn political_power(status: engine.memory.Object<engine.parts.PoliticalStatus>, country: u64) -> Option<i64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if status.address == 0 { return .None }
+    expect_table(status, engine.parts.PoliticalStatus.VTABLE_RVA, "module address overflow", "political status vtable mismatch")?
+    if status.read(engine.parts.PoliticalStatus.COUNTRY) != .Some(country) { return refused("political status country mismatch")? }
+    .Some(status.expect(engine.parts.PoliticalStatus.POLITICAL_POWER, "political power unreadable")?)
+}
+priv fn politics_witness(country: engine.memory.Object<Country>, status: engine.memory.Object<engine.parts.PoliticalStatus>) -> Option<(u32, Option<u32>)> needs { engine.memory.Game } {
+    let target = country.read(Country.SURRENDER_TARGET)?
+    if status.address == 0 { return .Some((target, .None)) }
+    let party = status.read(engine.parts.PoliticalStatus.RULING_PARTY)?
+    if party == 0 { return .Some((target, .None)) }
+    let (number, _) = (try engine.equipment.PoliticalParty.identity(party)).ok()?
+    .Some((target, .Some(number)))
+}
+
+pub const Country.SENT_VOLUNTEERS: engine.memory.Field<Country, engine.memory.List> = engine.memory.Field { offset: 0x310 }
+pub const Country.VOLUNTEER_TALLIES: engine.memory.Field<Country, engine.memory.List> = engine.memory.Field { offset: 0x1440 }
+
+/// The divisions that each country has sent as volunteers, by their numbers.
+pub fn Country.walk_sent_volunteers_buffer(game_state: u64, mut output: Vec<SentVolunteerRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = CountryReader.new(game_state)?
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        let .Some(sent) = object<Country>(country.pointer).list(Country.SENT_VOLUNTEERS, 8) else { return refused("sent volunteers vector unreadable or invalid")? }
+        sent.pointers("sent volunteer handles unreadable") { ordinal, division => output.push(SentVolunteerRow { country: country.id, ordinal, division }) }?
+    }
+}
+
+/// The countries that each country has volunteers in, with the number of divisions, and with the modifier on its
+/// volunteer planes there if `air_modifiers` asks for it.
+pub fn Country.walk_volunteer_hosts_with_air_buffer(game_state: u64, mut output: Vec<VolunteerHostRow>, air_modifiers: bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = CountryReader.new(game_state)?
+    let hosts: Vec<u32> = []
+    let tallies: Vec<u32> = []
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        let at = object<Country>(country.pointer)
+        let .Some(host_list) = at.list(Country.VOLUNTEER_HOSTS, 4) else { return refused("volunteer host vector unreadable or invalid")? }
+        let .Some(tally_list) = at.list(Country.VOLUNTEER_TALLIES, 4) else { return refused("volunteer tally vector unreadable or invalid")? }
+        if host_list.count != tally_list.count { return refused("volunteer host and tally vectors have different counts")? }
+        hosts.clear()
+        tallies.clear()
+        host_list.push_numbers(mut hosts, "volunteer host entry unreadable")?
+        tally_list.push_numbers(mut tallies, "volunteer tally entry unreadable")?
+        for i in 0..hosts.len() {
+            let air_capacity_modifier: Option<i64> = if air_modifiers { (try volunteer_air_modifier(countries, country, hosts[i])).ok() } else { .None }
+            output.push(VolunteerHostRow { country: country.id, position: i.to_u32(), host: hosts[i], deployed_divisions: tallies[i].to_i32(), air_capacity_modifier })
+        }
+    }
+}
+
+priv const VOLUNTEER_DIPLOMACY: DiplomacyWords = DiplomacyWords {
+    unreadable: "volunteer diplomacy unavailable"
+    null: "volunteer diplomacy identity mismatch"
+    withheld: "volunteer diplomacy identity mismatch"
+    table: "volunteer diplomacy identity mismatch"
+    owner_unreadable: "volunteer diplomacy owner mismatch"
+    owner: "volunteer diplomacy owner mismatch"
+}
+priv fn volunteer_air_modifier(countries: CountryReader, sender: engine.memory.Country, host: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let slot = countries.slot_or_reserved(host)?
+    let diplomacy = diplomacy_of(sender.pointer, VOLUNTEER_DIPLOMACY)?
+    let .Some(relations) = diplomacy.list(engine.parts.DiplomacyStatus.RELATIONS, 8) else { return refused("volunteer relation matrix unavailable")? }
+    let relation = object<RelationStatus>(pointer_word(relations, slot, "volunteer relation unavailable")?)
+    let mismatch = "volunteer relation identity mismatch"
+    expect_table(relation, RelationStatus.VTABLE_RVA, mismatch, mismatch)?
+    if relation.read(RelationStatus.DIPLOMACY_STATUS) != .Some(diplomacy.address) { return refused("volunteer relation owner mismatch")? }
+    if countries.slot_or_reserved(relation.expect(RelationStatus.TARGET_COUNTRY, "volunteer relation target unreadable")?)? != slot { return refused("volunteer relation target mismatch")? }
+    engine.world.ModifierAccumulator.requested_effective_at(relation.address_of(RelationStatus.MODIFIER_ACCUMULATOR), game.values.native.country.AIR_MODIFIER_KEYS[4])?
+}
+
+pub const Country.CIVIL_WAR_TARGETS: engine.memory.Field<Country, engine.memory.List> = engine.memory.Field { offset: 0x12f0 }
+
+/// The countries that each country fights a civil war against, as the game refers to them.
+pub fn Country.walk_civil_wars(game_state: u64, mut output: Vec<CivilWarRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = CountryReader.new(game_state)?
+    let .Some(table) = exe.sites.at(Country.VTABLE_RVA) else { return refused("country civil war module address overflow")? }
+    let has_country = false
+    let targets: Vec<u32> = []
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        has_country = true
+        if !is_still(country, table) { return refused("country civil war identity changed")? }
+        let .Some(list) = object<Country>(country.pointer).list(Country.CIVIL_WAR_TARGETS, 4) else { return refused("country civil war array unreadable or invalid")? }
+        targets.clear()
+        list.push_numbers(mut targets, "country civil war targets unreadable")?
+        for i in 0..targets.len() { output.push(CivilWarRow { country: country.id, ordinal: i.to_u32(), target: targets[i] }) }
+    }
+    if !has_country { return refused(NO_COUNTRIES)? }
+}

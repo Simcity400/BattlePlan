@@ -1,0 +1,12 @@
+/// Our side of the comparison of unit E6: the readers of `engine.equipment` over a recorded run of the game.
+Package {
+    name: "parity_e6"
+    entry: "parity_e6.main"
+    caps: [.Env, .Fs, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "engine", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "exe", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "game" }
+    ]
+}

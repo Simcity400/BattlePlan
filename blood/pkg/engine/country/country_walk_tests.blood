@@ -1,0 +1,218 @@
+namespace engine.country
+
+priv const HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+
+test "a country's numbers keep every bit, and a convoy count that is not worked out is missing" {
+    provide { engine.memory.Memory.Recorded(countries_with_aliases().image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } {
+        let rows: Vec<CountryRow> = []
+        Country.walk(0x1000, mut rows)?
+        assert rows == [CountryRow {
+            politics_witness: .Some((0, .None))
+            id: 7
+            canonical_slot: 1
+            tag: b"D01"
+            political_power_raw: .Some(-4_294_967_301)
+            command_power_raw: 4_294_967_297
+            stability_raw: 4_294_967_298
+            war_support_raw: -4_294_967_299
+            convoys_raw: .Some(4_294_967_300)
+            peace_conference_participant: 0
+            manpower_residual: 0
+            border_land_doctrine_level: .None
+        }]
+    }
+    let uncounted = countries_with_aliases()
+    uncounted.put_8(0x2000 + Country.CONVOY_STATE.offset + engine.parts.Convoys.CACHE_VALID.offset, 0)
+    provide { engine.memory.Memory.Recorded(uncounted.image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } {
+        let rows: Vec<CountryRow> = []
+        Country.walk(0x1000, mut rows)?
+        assert rows[0].convoys_raw == .None
+    }
+}
+
+test "the witness of a country's politics is missing alone when it cannot be read" {
+    let made = countries_with_aliases()
+    made.put_32(0x2000 + Country.SURRENDER_TARGET.offset, 0xf001_0001)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } {
+        let rows: Vec<CountryRow> = []
+        Country.walk(0x1000, mut rows)?
+        assert rows[0].politics_witness == .Some((0xf001_0001, .None))
+    }
+    provide { engine.memory.Memory.Recorded(made.without(0x2000 + Country.SURRENDER_TARGET.offset, 4).image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } {
+        let rows: Vec<CountryRow> = []
+        Country.walk(0x1000, mut rows)?
+        assert rows[0].politics_witness == .None
+        assert rows[0].command_power_raw == 4_294_967_297
+    }
+}
+
+test "a country that is not what it says it is refuses the table" {
+    let status = 0x4000 + engine.parts.PoliticalStatus.COUNTRY.offset
+    for (made, reason) in [
+        (countries_with_aliases().with_32(0x1708, 2), "country slot and object resolve to different countries")
+        (countries_with_aliases().with_64(status, 0x2001), "political status country mismatch")
+    ] {
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } {
+            let rows: Vec<CountryRow> = []
+            assert why(try Country.walk(0x1000, mut rows)) == reason
+        }
+    }
+}
+
+test "every number that means a country is listed" {
+    provide { engine.memory.Memory.Recorded(countries_with_aliases().with_32(0x1700, 1).image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } {
+        let rows: Vec<CountryLinkRow> = []
+        Country.walk_links(0x1000, mut rows)?
+        assert rows == [CountryLinkRow { id: 1, canonical_slot: 1 }, CountryLinkRow { id: 2, canonical_slot: 1 }, CountryLinkRow { id: 7, canonical_slot: 1 }]
+    }
+    let none = countries_with_aliases()
+    for link in 1u64..8 { none.put_32(0x1700 + link * 4, 0) }
+    provide { engine.memory.Memory.Recorded(none.image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } {
+        let rows: Vec<CountryLinkRow> = []
+        Country.walk_links(0x1000, mut rows)?
+        assert rows.is_empty()
+    }
+}
+
+test "a link that leads nowhere refuses the links" {
+    let made = countries_with_aliases()
+    for (changed, reason) in [
+        (made.with_32(0x1710, 3), "country link outside country table")
+        (made.with_64(0x1508, 0), "country link resolves to null country")
+        (made.with_64(0x2000, 0), "country vtable mismatch")
+        (made.with_32(0x2000 + Country.ID.offset, 0), "country id is zero")
+        (made.with_32(0x171c, 0), "country link does not resolve to its canonical object")
+        (made.with_32(0x1704, 2), "country link does not resolve to its canonical object")
+        (made.with_64(0x1000 + engine.world.GameState.COUNTRIES.offset, 0x9000), "canonical country pointer unreadable")
+        (made.with_64(0x1000 + engine.world.GameState.COUNTRY_LINKS.offset, 0x9000), "country link unreadable or outside link table")
+        (made.with_32(0x1000 + engine.world.GameState.COUNTRY_LINKS.offset + 12, 9), "country links unreadable or invalid")
+    ] {
+        provide { engine.memory.Memory.Recorded(changed.image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } {
+            let rows: Vec<CountryLinkRow> = []
+            assert why(try Country.walk_links(0x1000, mut rows)) == reason
+        }
+    }
+}
+
+priv const HOSTS: u64 = 0x5000
+priv const TALLIES: u64 = 0x6000
+
+/// One country at 0x3000 that has volunteers in `hosts` others.
+priv fn volunteer_world(hosts: u32, tallies: u32) -> Made {
+    let made = Made.new(0x1000, 0x8000)
+    made.put_list(0x1000 + engine.world.GameState.COUNTRIES.offset, 0x2000, 2)
+    made.put_list(0x1000 + engine.world.GameState.COUNTRY_LINKS.offset, 0x2100, 2)
+    made.put_64(0x2008, 0x3000)
+    made.put_32(0x2104, 1)
+    made.put_table(0x3000, Country.VTABLE_RVA)
+    made.put_32(0x3000 + Country.ID.offset, 1)
+    made.put_list(0x3000 + Country.VOLUNTEER_HOSTS.offset, HOSTS, hosts)
+    made.put_list(0x3000 + Country.VOLUNTEER_TALLIES.offset, TALLIES, tallies)
+    for i in 0..hosts { made.put_32(HOSTS + i.to_u64() * 4, i + 1) }
+    for i in 0..tallies { made.put_i32(TALLIES + i.to_u64() * 4, 0 - i.to_i32()) }
+    made
+}
+
+test "sent volunteers keep their numbers and their order" {
+    let made = volunteer_world(0, 0)
+    made.put_list(0x3000 + Country.SENT_VOLUNTEERS.offset, HOSTS, 65)
+    for i in 0u64..65 { made.put_64(HOSTS + i * 8, i) }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } {
+        let rows: Vec<SentVolunteerRow> = []
+        Country.walk_sent_volunteers_buffer(0x1000, mut rows)?
+        assert rows == [SentVolunteerRow { country: 1, ordinal: i, division: i.to_u64() } for i in 0u32..65]
+    }
+    for broken in [made.until(HOSTS + 64 * 8), made.with_32(0x3000 + Country.SENT_VOLUNTEERS.offset + 12, 66)] {
+        provide { engine.memory.Memory.Recorded(broken.image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } {
+            let rows: Vec<SentVolunteerRow> = []
+            assert why(try Country.walk_sent_volunteers_buffer(0x1000, mut rows)) != ""
+        }
+    }
+}
+
+test "volunteers stand beside the number of their divisions, in the game's order" {
+    provide { engine.memory.Memory.Recorded(volunteer_world(65, 65).image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } {
+        let rows: Vec<VolunteerHostRow> = []
+        Country.walk_volunteer_hosts_with_air_buffer(0x1000, mut rows, false)?
+        assert rows == [VolunteerHostRow { country: 1, position: i, host: i + 1, deployed_divisions: 0 - i.to_i32(), air_capacity_modifier: .None } for i in 0u32..65]
+    }
+    provide { engine.memory.Memory.Recorded(volunteer_world(65, 64).image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } {
+        let rows: Vec<VolunteerHostRow> = []
+        assert why(try Country.walk_volunteer_hosts_with_air_buffer(0x1000, mut rows, false)) == "volunteer host and tally vectors have different counts"
+    }
+}
+
+test "a modifier on volunteer planes that the game does not have is 0, and one that cannot be read is missing" {
+    let made = volunteer_world(2, 2)
+    made.put_64(0x3000 + Country.DIPLOMACY_STATUS.offset, 0x7000)
+    made.put_table(0x7000, engine.parts.DiplomacyStatus.VTABLE_RVA)
+    made.put_64(0x7000 + engine.parts.DiplomacyStatus.COUNTRY.offset, 0x3000)
+    made.put_list(0x7000 + engine.parts.DiplomacyStatus.RELATIONS.offset, 0x8200, 2)
+    made.put_64(0x8208, 0x7400)
+    made.put_table(0x7400, RelationStatus.VTABLE_RVA)
+    made.put_64(0x7400 + RelationStatus.DIPLOMACY_STATUS.offset, 0x7000)
+    made.put_32(0x7400 + RelationStatus.TARGET_COUNTRY.offset, 1)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } {
+        let rows: Vec<VolunteerHostRow> = []
+        Country.walk_volunteer_hosts_with_air_buffer(0x1000, mut rows, true)?
+        assert [row.air_capacity_modifier for row in rows] == [.Some(0), .None]
+        assert [row.host for row in rows] == [1, 2]
+        assert [row.deployed_divisions for row in rows] == [0, -1]
+    }
+}
+
+/// Two countries, of which the one at 0x3000 has the number 1 and the one at 0x5000 the number 2. The number 3 means
+/// the second as well. The relation of the first to the second lies at 0x9000.
+pub fn two_countries() -> Made {
+    let made = Made.new(0, 0x14000)
+    made.put_list(0x1000 + engine.world.GameState.COUNTRIES.offset, 0x2000, 4)
+    made.put_list(0x1000 + engine.world.GameState.COUNTRY_LINKS.offset, 0x2100, 4)
+    for (slot, country, link) in [(1u64, 0x3000u64, 1u32), (2, 0x5000, 2), (3, 0x5000, 2)] {
+        made.put_64(0x2000 + slot * 8, country)
+        made.put_32(0x2100 + slot * 4, link)
+        made.put_table(country, Country.VTABLE_RVA)
+        made.put_32(country + Country.ID.offset, link)
+    }
+    for (country, diplomacy, matrix) in [(0x3000u64, 0x7000u64, 0x7800u64), (0x5000, 0x8000, 0x8800)] {
+        made.put_64(country + Country.DIPLOMACY_STATUS.offset, diplomacy)
+        made.put_table(diplomacy, engine.parts.DiplomacyStatus.VTABLE_RVA)
+        made.put_64(diplomacy + engine.parts.DiplomacyStatus.COUNTRY.offset, country)
+        made.put_list(diplomacy + engine.parts.DiplomacyStatus.RELATIONS.offset, matrix, 4)
+    }
+    made.put_64(0x7810, 0x9000)
+    made.put_table(0x9000, RelationStatus.VTABLE_RVA)
+    made.put_32(0x9000 + RelationStatus.TARGET_COUNTRY.offset, 3)
+    made.put_64(0x9000 + RelationStatus.DIPLOMACY_STATUS.offset, 0x7000)
+    made
+}
+
+priv fn civil_wars() -> Made {
+    let made = two_countries()
+    made.put_list(0x3000 + Country.CIVIL_WAR_TARGETS.offset, 0x9900, 3)
+    for (i, target) in [(0u64, 9u32), (1, 3), (2, 0x8000_0002)] { made.put_32(0x9900 + i * 4, target) }
+    made
+}
+
+test "civil wars keep the game's order and its own references" {
+    provide { engine.memory.Memory.Recorded(civil_wars().image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } {
+        let rows: Vec<CivilWarRow> = []
+        Country.walk_civil_wars(0x1000, mut rows)?
+        assert rows == [CivilWarRow { country: 1, ordinal: 0, target: 9 }, CivilWarRow { country: 1, ordinal: 1, target: 3 }, CivilWarRow { country: 1, ordinal: 2, target: 0x8000_0002 }]
+    }
+    provide { engine.memory.Memory.Recorded(two_countries().image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } {
+        let rows: Vec<CivilWarRow> = []
+        Country.walk_civil_wars(0x1000, mut rows)?
+        assert rows.is_empty()
+    }
+    let targets = 0x3000 + Country.CIVIL_WAR_TARGETS.offset
+    for (made, reason) in [
+        (civil_wars().with_32(targets + 12, 4), "country civil war array unreadable or invalid")
+        (civil_wars().with_64(targets, 0x9_0000_0000), "country civil war targets unreadable")
+        (civil_wars().with_32(0x3000 + Country.ID.offset, 7), "country link unreadable or outside country table")
+    ] {
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(HERE), engine.memory.Known.Nothing } {
+            let rows: Vec<CivilWarRow> = []
+            assert why(try Country.walk_civil_wars(0x1000, mut rows)) == reason
+        }
+    }
+}

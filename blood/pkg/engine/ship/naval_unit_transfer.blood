@@ -1,12 +1,43 @@
+/// Divisions that cross a sea in transports, and how fast they do it.
 namespace engine.ship
 
 @derive(Copy)
 pub struct NavalUnitTransfer {}
 
-pub const NavalUnitTransfer.HANDLE: engine.memory.Field<NavalUnitTransfer, u64> = engine.memory.Field { offset: 0x8 }
-pub const NavalUnitTransfer.UNITS: engine.memory.Field<NavalUnitTransfer, engine.memory.Place> = engine.memory.Field { offset: 0x38 }
 pub const NavalUnitTransfer.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29ea3a0 }
+pub const NavalUnitTransfer.HANDLE: engine.memory.Field<NavalUnitTransfer, u64> = engine.memory.Field { offset: 0x8 }
+pub const NavalUnitTransfer.ACTION_STATUS: engine.memory.Field<NavalUnitTransfer, i32> = engine.memory.Field { offset: 0x24 }
+pub const NavalUnitTransfer.UNITS: engine.memory.Field<NavalUnitTransfer, engine.memory.Place> = engine.memory.Field { offset: 0x38 }
+pub const NavalUnitTransfer.TARGET_PROVINCE: engine.memory.Field<NavalUnitTransfer, i32> = engine.memory.Field { offset: 0x50 }
 
-pub struct SpeedInputs {}
+/// The transfer that a unit takes part in. Its status can be missing by itself.
+@derive(Eq)
+pub enum Transfer { Absent, Present { handle: u64, status: Result<i32, engine.memory.Refused> } }
 
-pub fn SpeedInputs.evaluate(move inputs: SpeedInputs) -> i64 { sys.missing() }
+/// The transfer at `pointer`, 0 for none. `resolve` looks a reference up in the game's own list.
+pub fn NavalUnitTransfer.transfer(pointer: u64, resolve: u64 -> Option<u64> fails E) -> Transfer needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    if pointer == 0 { return .Absent }
+    if table_at(pointer) != .Some(site(NavalUnitTransfer.VTABLE_RVA, "selected transport transfer module overflow")?) { fail engine.memory.Refused { why: "selected transport transfer vtable mismatch" } }
+    let transfer = the<NavalUnitTransfer>(pointer)
+    let handle = transfer.read(NavalUnitTransfer.HANDLE) ?? 0
+    if handle >> 32 == 0 { fail engine.memory.Refused { why: "selected transport transfer full handle invalid" } }
+    if resolve(handle)? != .Some(pointer) { fail engine.memory.Refused { why: "selected transport transfer registry mismatch" } }
+    .Present { handle, status: try transfer.expect(NavalUnitTransfer.ACTION_STATUS, "selected transport transfer status unreadable") }
+}
+
+/// What the speed of a transport in a strategic region is worked out from.
+@derive(Copy, Eq)
+pub struct SpeedInputs { priv speed: i64, priv weather: i64, priv threat: Option<Threat> }
+/// The enemy's fleets in the region: the modifier they cause, how much of it, and whether the game lets it count.
+@derive(Copy, Eq)
+priv struct Threat { raw: i64, share: i64, operands: game.values.modifiers.Operands }
+
+priv const WHOLE: i64 = 100_000
+@overflow(wrap)
+priv fn part_of(value: i64, share: i64) -> i64 { value * share / WHOLE }
+
+@overflow(wrap)
+pub fn SpeedInputs.evaluate(inputs: SpeedInputs) -> i64 {
+    let slowed: i64 = if inputs.threat is .Some(threat) { threat.operands.effective(part_of(threat.raw, threat.share)) } else { 0 }
+    part_of(WHOLE + inputs.weather + slowed, inputs.speed)
+}

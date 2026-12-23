@@ -1,10 +1,57 @@
+/// A text of the raids' tooltips. It is `engine.memory.TextAt` but for its reasons, which are recorded, and it reads the
+/// bytes only when they are wanted.
 namespace engine.equipment
 
-pub struct StoredString { pub len: u64 }
+pub struct StoredString { pub len: u64, priv source: u64, priv inline: Option<[u8; 16]> }
 
-pub fn StoredString.read(at: u64) -> StoredString needs { engine.memory.Game } fails { game.values.raids.operands.NameReadError } { sys.missing() }
-pub fn StoredString.read_whole(at: u64) -> StoredString needs { engine.memory.Game } fails { game.values.raids.operands.NameReadError } { sys.missing() }
-pub fn StoredString.from_whole_header(at: u64, header: [u8; 32]) -> StoredString needs { engine.memory.Game } fails { game.values.raids.operands.NameReadError } { sys.missing() }
-pub fn StoredString.source(string: StoredString) -> u64 { sys.missing() }
-pub fn StoredString.inline_bytes(string: StoredString) -> Option<view [u8; 16]> from { string } { sys.missing() }
-pub fn StoredString.copy_to(string: StoredString, mut output: [u8]) needs { engine.memory.Game } fails { game.values.raids.operands.NameReadError } { sys.missing() }
+/// Reads the length, the capacity and the pointer one by one.
+pub fn StoredString.read(at: u64) -> StoredString needs { engine.memory.Game } fails { game.values.raids.operands.NameReadError } { stored(at, .None)? }
+
+/// Reads the 32 bytes together, or one by one where they are not all there.
+pub fn StoredString.read_whole(at: u64) -> StoredString needs { engine.memory.Game } fails { game.values.raids.operands.NameReadError } {
+    let header: [u8; 32] = [0; 32]
+    stored(at, if engine.memory.read_bytes(at, mut header) { .Some(header) } else { .None })?
+}
+
+/// The same with a copy of the 32 bytes at hand.
+pub fn StoredString.from_whole_header(at: u64, header: [u8; 32]) -> StoredString needs { engine.memory.Game } fails { game.values.raids.operands.NameReadError } { stored(at, .Some(header))? }
+
+priv fn stored(at: u64, header: Option<[u8; 32]>) -> StoredString needs { engine.memory.Memory } fails { game.values.raids.operands.NameReadError } {
+    let length = stored_word(at, header, engine.memory.Text.LENGTH.offset)?
+    let capacity = stored_word(at, header, engine.memory.Text.CAPACITY.offset)?
+    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { fail .Header }
+    let source = at
+    let inline: Option<[u8; 16]> = .None
+    if capacity != engine.memory.Text.INLINE_CAPACITY { source = stored_word(at, header, 0)? }
+    else if header is .Some(whole) {
+        let own: [u8; 16] = [0; 16]
+        sys.bytes.copy(mut own, whole[..16])
+        inline = .Some(own)
+    }
+    if source == 0 { fail .NullPointer }
+    if length == std.u64.MAX || plus(source, length + 1).is_none() { fail .Overflow }
+    StoredString { len: length, source, inline }
+}
+priv fn stored_word(at: u64, header: Option<[u8; 32]>, offset: u64) -> u64 needs { engine.memory.Memory } fails { game.values.raids.operands.NameReadError } {
+    if header is .Some(whole) { return std.bytes.load_u64_le(whole, offset) }
+    let word: Option<u64> = if at == 0 { .None } else { engine.memory.read<u64>(at.wrapping_add(offset)) }
+    let .Some(found) = word else { fail .Unreadable }
+    found
+}
+
+pub fn StoredString.source(string: StoredString) -> u64 { string.source }
+/// The bytes of a text that lies in the object itself, if it was read together.
+pub fn StoredString.inline_bytes(string: StoredString) -> Option<view [u8; 16]> from { string } { if string.inline is .Some(bytes) { .Some(bytes) } else { .None } }
+
+/// Fills the start of `output` with the text.
+pub fn StoredString.copy_to(string: StoredString, mut output: [u8]) needs { engine.memory.Game } fails { game.values.raids.operands.NameReadError } {
+    if output.len() < string.len { fail .Overflow }
+    if string.inline is .Some(bytes) {
+        if bytes[string.len] != 0 { fail .Terminator }
+        sys.bytes.copy(mut output[..string.len], bytes[..string.len])
+        return
+    }
+    let .Some(end) = engine.memory.read<u8>(string.source + string.len) else { fail .Unreadable }
+    if end != 0 { fail .Terminator }
+    if !engine.memory.read_bytes(string.source, mut output[..string.len]) { fail .Unreadable }
+}

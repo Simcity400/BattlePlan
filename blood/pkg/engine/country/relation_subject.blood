@@ -1,19 +1,20 @@
+/// Subjects and their overlords.
 namespace engine.country
 
 @derive(Copy)
 pub struct RelationSubject {}
 
+pub const RelationSubject.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29dd388 }
+pub const RelationSubject.TYPE_ID: engine.memory.Field<RelationSubject, u32> = engine.memory.Field { offset: 0x08 }
 pub const RelationSubject.OVERLORD: engine.memory.Field<RelationSubject, u32> = engine.memory.Field { offset: 0x10 }
 pub const RelationSubject.SUBJECT: engine.memory.Field<RelationSubject, u32> = engine.memory.Field { offset: 0x14 }
-pub const RelationSubject.TYPE_ID: engine.memory.Field<RelationSubject, u32> = engine.memory.Field { offset: 0x8 }
+/// The kind of autonomy, `engine.parts.AutonomyStateDefinition`.
+pub const RelationSubject.AUTONOMY_STATE: engine.memory.Field<RelationSubject, u64> = engine.memory.Field { offset: 0x58 }
+pub const RelationSubject.AUTONOMY_RATIO: engine.memory.Field<RelationSubject, i64> = engine.memory.Field { offset: 0x60 }
 
+/// Where a text lies in the bytes that came with it.
 @derive(Copy, Eq)
 pub struct RelationSubjectName { pub start: u64, pub len: u64 }
-
-@derive(Eq)
-pub struct RelationSubjectNameWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
-
-pub struct RelationSubjectReader { pub countries: CountryReader }
 
 @derive(Copy, Eq)
 pub struct RelationSubjectRow {
@@ -26,21 +27,117 @@ pub struct RelationSubjectRow {
     pub state: RelationSubjectName
 }
 
-pub fn RelationSubject.definition_name(definition: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn RelationSubject.unavailable(reason: str) -> RelationSubjectNameWalk { sys.missing() }
-pub fn RelationSubject.walk_owned(game_state: u64, mut output: Vec<RelationSubjectRow>, mut names: Vec<u8>, mut scratch: OwnedSnapshotScratch) -> RelationSubjectNameWalk needs { engine.memory.Game } { sys.missing() }
-pub fn RelationSubjectReader.new(game_state: u64) -> RelationSubjectReader needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn RelationSubjectReader.from_arrays(game_state: u64, parts: [engine.memory.List; 2]) -> RelationSubjectReader needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn RelationSubjectReader.reserved(reader: RelationSubjectReader) -> engine.memory.Country fails { engine.memory.Refused } { sys.missing() }
-pub fn RelationSubjectReader.arrays(reader: RelationSubjectReader) -> [engine.memory.List; 2] { sys.missing() }
-pub fn RelationSubjectReader.count(reader: RelationSubjectReader) -> u32 { sys.missing() }
-pub fn RelationSubjectReader.at(reader: RelationSubjectReader, slot: u32) -> Option<engine.memory.Country> fails { engine.memory.Refused } { sys.missing() }
-pub fn RelationSubjectReader.resolve(reader: RelationSubjectReader, raw: u32) -> engine.memory.Country fails { engine.memory.Refused } { sys.missing() }
-pub fn RelationSubjectReader.of_pointer(reader: RelationSubjectReader, pointer: u64) -> engine.memory.Country fails { engine.memory.Refused } { sys.missing() }
-pub fn RelationSubjectReader.link(reader: RelationSubjectReader, raw: u32) -> Option<u32> fails { engine.memory.Refused } { sys.missing() }
-pub fn RelationSubjectReader.read_at(reader: RelationSubjectReader, slot: u32) -> Option<engine.memory.Country> fails { engine.memory.Refused } { sys.missing() }
-pub fn RelationSubjectReader.read_physical_at(reader: RelationSubjectReader, slot: u32) -> Option<engine.memory.Country> fails { engine.memory.Refused } { sys.missing() }
-pub fn RelationSubjectReader.field<T: engine.memory.Raw>(reader: RelationSubjectReader, pointer: u64, offset: u64) -> T fails { engine.memory.Refused } { sys.missing() }
-pub fn RelationSubjectReader.pointer(reader: RelationSubjectReader, pointer: u64, offset: u64) -> u64 fails { engine.memory.Refused } { sys.missing() }
-pub fn RelationSubjectReader.vtable(reader: RelationSubjectReader, pointer: u64, rva: exe.Rva, reason: str) fails { engine.memory.Refused } { sys.missing() }
-pub fn RelationSubjectReader.diplomacy(reader: RelationSubjectReader, country: engine.memory.Country) -> u64 fails { engine.memory.Refused } { sys.missing() }
+/// The end of a table whose rows have texts.
+@derive(Eq)
+pub struct RelationSubjectNameWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
+pub fn RelationSubject.unavailable(reason: str) -> RelationSubjectNameWalk { RelationSubjectNameWalk { outcome: .Unavailable(reason.clone()), bytes_len: 0, required_bytes: 0 } }
+
+priv const SUBJECT_FIELD: str = "subject field unreadable or address overflow"
+priv const SUBJECT_VECTOR: str = "subject relation vector unreadable or invalid"
+priv const SUBJECT_ENTRY: str = "subject relation vector entry unreadable or outside array"
+priv const SUBJECT_WORDS: PairWords = PairWords {
+    diplomacy: DiplomacyWords { unreadable: SUBJECT_FIELD, null: "country diplomacy is null", withheld: "module address overflow", table: "diplomacy vtable mismatch", owner_unreadable: SUBJECT_FIELD, owner: "diplomacy country mismatch" }
+    field: SUBJECT_FIELD
+    matrix: SUBJECT_VECTOR
+    slot: SUBJECT_ENTRY
+    no_status: "null subject relation matrix entry"
+    target: "subject relation target differs from matrix slot"
+    disagree: "subject endpoint matrix pointers disagree"
+    vector: SUBJECT_VECTOR
+    entry: SUBJECT_ENTRY
+    null: "null subject ownership entry"
+    count: "subject ownership cross-link count mismatch"
+    changed: "subject ownership snapshot changed or became unreadable"
+}
+
+/// Every subject with its overlord, once. `names` gets the names of the kinds of autonomy.
+pub fn RelationSubject.walk_owned(game_state: u64, mut output: Vec<RelationSubjectRow>, mut names: Vec<u8>) -> RelationSubjectNameWalk needs { engine.memory.Game } {
+    let rows_before = output.len()
+    let names_before = names.len()
+    let result = try walk_subjects(game_state, mut output, mut names)
+    if result.is_err() { names.truncate(names_before) }
+    let outcome = engine.memory.Outcome.of(result, mut output, rows_before)
+    RelationSubjectNameWalk { outcome, bytes_len: names.len() - names_before, required_bytes: names.len() - names_before }
+}
+priv fn walk_subjects(game_state: u64, mut output: Vec<RelationSubjectRow>, mut names: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = CountryReader.new(game_state)?
+    let ends = RelationEnds.new(countries)
+    let is_subject = exe.sites.fixed(.SubjectRelation)
+    let has_country = false
+    for slot in 1..countries.count() {
+        let .Some(owner) = countries.at(slot)? else { continue }
+        has_country = true
+        let diplomacy = object<engine.parts.DiplomacyStatus>(ends_diplomacy(mut ends, owner, SUBJECT_WORDS.diplomacy)?)
+        let .Some(owned) = diplomacy.list(OWNED_RELATIONS, 8) else { return refused(SUBJECT_VECTOR)? }
+        let relations: Vec<u64> = []
+        push_relations(owned, mut relations, SUBJECT_ENTRY, "null subject relation root entry")?
+        let kinds = engine.memory.gather(move relations, RELATION_KIND)
+        for i in 0..kinds.len() {
+            let .Some(kind) = kinds.read(i, Relation.TYPE_ID) else { return refused(SUBJECT_FIELD)? }
+            if kind == is_subject && subject_row(mut ends, kinds.object(i), owner, mut names)? is .Some(row) { output.push(row) }
+        }
+    }
+    if !has_country { return refused(NO_COUNTRIES)? }
+}
+
+/// The row of a relation in the list of `owner`, if `owner` is the overlord.
+priv fn subject_row(mut ends: RelationEnds, relation: engine.memory.Object<Relation>, owner: engine.memory.Country, mut names: Vec<u8>) -> Option<RelationSubjectRow> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    expect_table(relation, RelationSubject.VTABLE_RVA, NO_MODULE, "subject relation vtable mismatch")?
+    let is_retired = relation.expect(Relation.RETIRED, SUBJECT_FIELD)? != 0
+    let overlord = relation.expect(Relation.FIRST_COUNTRY, SUBJECT_FIELD)?
+    let subject = relation.expect(Relation.SECOND_COUNTRY, SUBJECT_FIELD)?
+    if is_retired && !is_still_held(mut ends, relation.address, overlord, subject)? { return .None }
+    let first = ends.resolve(overlord)?
+    let second = ends.resolve(subject)?
+    if first.canonical_slot == second.canonical_slot { return refused("subject endpoints resolve to same country")? }
+    if owner.canonical_slot != first.canonical_slot && owner.canonical_slot != second.canonical_slot { return refused("subject relation does not include owning country")? }
+    expect_paired(mut ends, [first, second], RelationStatus.SUBJECT_RELATION, relation.address, SUBJECT_WORDS)?
+    if owner.canonical_slot != first.canonical_slot { return .None }
+    let at = object<RelationSubject>(relation.address)
+    let row = RelationSubjectRow {
+        overlord
+        subject
+        start_hour: relation.expect(Relation.START_HOUR, SUBJECT_FIELD)?
+        end_hour: relation.expect(Relation.END_HOUR, SUBJECT_FIELD)?
+        cancel: relation.expect(Relation.CANCEL, SUBJECT_FIELD)?
+        autonomy_ratio: at.expect(RelationSubject.AUTONOMY_RATIO, SUBJECT_FIELD)?
+        state: NO_NAME
+    }
+    let (source, len) = RelationSubject.definition_name(at.expect(RelationSubject.AUTONOMY_STATE, SUBJECT_FIELD)?)?
+    row.state = RelationSubjectName { start: names.len(), len }
+    engine.memory.push_bytes(source, len, mut names, "subject name bytes unreadable")?
+    .Some(row)
+}
+
+/// Whether an ended relation is still the one between its countries.
+priv fn is_still_held(mut ends: RelationEnds, relation: u64, overlord: u32, subject: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(first) = living_end(mut ends, overlord)? else { return false }
+    let .Some(second) = living_end(mut ends, subject)? else { return false }
+    let diplomacy = ends_diplomacy(mut ends, first, SUBJECT_WORDS.diplomacy)?
+    let status = object<RelationStatus>(pointer_word(relation_matrix(diplomacy, SUBJECT_VECTOR)?, second.canonical_slot, SUBJECT_ENTRY)?)
+    if status.address == 0 { return false }
+    expect_status(status, diplomacy, SUBJECT_FIELD)?
+    status.expect(RelationStatus.SUBJECT_RELATION, SUBJECT_FIELD)? == relation
+}
+priv fn living_end(mut ends: RelationEnds, raw: u32) -> Option<engine.memory.Country> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if raw == 0 { return .None }
+    let .Some(slot) = ends.countries.link(raw)? else { return .None }
+    if ends.countries.read_at(slot)?.is_none() { return .None }
+    .Some(ends.resolve(raw)?)
+}
+
+/// Where the name of a kind of autonomy lies, and how long it is.
+pub fn RelationSubject.definition_name(definition: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if definition == 0 { return refused("autonomy state definition is null")? }
+    let address = object<engine.parts.AutonomyStateDefinition>(definition).address_of(engine.parts.AutonomyStateDefinition.NAME)
+    let header: [u8; 32] = [0; 32]
+    if !engine.memory.read_bytes(address, mut header) { return refused("autonomy name header unreadable")? }
+    let length = std.bytes.load_u64_le(header, engine.memory.Text.LENGTH.offset)
+    let capacity = std.bytes.load_u64_le(header, engine.memory.Text.CAPACITY.offset)
+    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { return refused("autonomy name header invalid")? }
+    let source = if capacity == engine.memory.Text.INLINE_CAPACITY { address } else { std.bytes.load_u64_le(header, 0) }
+    if source == 0 { return refused("autonomy name pointer unreadable or null")? }
+    if length > std.u64.MAX - source { return refused("autonomy name address overflow")? }
+    if engine.memory.read<u8>(source + length) != .Some(0) { return refused("autonomy name terminator unreadable or invalid")? }
+    (source, length)
+}

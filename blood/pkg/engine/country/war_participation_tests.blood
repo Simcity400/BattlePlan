@@ -1,0 +1,118 @@
+namespace engine.country
+
+priv const LEDGER_AT: u64 = 0x10_0100
+priv const HEAD_AT: u64 = 0x10_0200
+priv const PROVINCE_NODES: u64 = 0x10_0240
+priv const NODE_LENGTH: u64 = 32
+
+/// A ledger whose provinces are 0 to `count` - 1, each node the right one of the node before it.
+priv fn ledger_of(count: u64) -> Made {
+    let made = Made.new(0x10_0000, PROVINCE_NODES - 0x10_0000 + count * NODE_LENGTH)
+    made.put_table(LEDGER_AT, WarRelationParticipation.LEDGER_VTABLE_RVA)
+    made.put_32(LEDGER_AT + 8, 5000)
+    made.put_32(LEDGER_AT + 12, 1500)
+    let i: u64 = 0
+    for value in [std.i64.MAX, -1, 4, -5, 6, 7, 8, 9, 10, std.i64.MIN] {
+        made.put_i64(LEDGER_AT + FIRST_SCORE + i * 8, value)
+        i += 1
+    }
+    made.put_64(LEDGER_AT + CAPTURED_PROVINCES, HEAD_AT)
+    made.put_64(LEDGER_AT + CAPTURED_PROVINCES + 8, count)
+    let first = if count == 0 { HEAD_AT } else { PROVINCE_NODES }
+    put_links(mut made, HEAD_AT, first, first, if count == 0 { HEAD_AT } else { PROVINCE_NODES + (count - 1) * NODE_LENGTH })
+    made.put_8(HEAD_AT + engine.memory.TreeNode.NIL.offset, 1)
+    for index in 0..count {
+        let at = PROVINCE_NODES + index * NODE_LENGTH
+        put_links(mut made, at, HEAD_AT, if index == 0 { HEAD_AT } else { at - NODE_LENGTH }, if index + 1 == count { HEAD_AT } else { at + NODE_LENGTH })
+        made.put_i32(at + 0x1c, index.to_i32())
+    }
+    made
+}
+priv fn put_links(mut made: Made, at: u64, left: u64, parent: u64, right: u64) {
+    made.put_64(at + engine.memory.TreeNode.LEFT.offset, left)
+    made.put_64(at + engine.memory.TreeNode.PARENT.offset, parent)
+    made.put_64(at + engine.memory.TreeNode.RIGHT.offset, right)
+}
+priv fn read_ledger(made: Made, mut ledger: WarRelationParticipationLedger) -> str {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NO_SITES_MISSING), engine.memory.Known.Nothing } { why(try WarRelationParticipation.read_into(LEDGER_AT, mut ledger)) }
+}
+
+test "a ledger keeps every score and every province" {
+    let ledger = WarRelationParticipationLedger.blank()
+    assert read_ledger(ledger_of(1500), mut ledger) == ""
+    assert ledger.scores == game.values.war_participation.Scores {
+        first: 5000, second: 1500, equipment_damage: std.i64.MAX, province_capture: -1, air_damage: 4, strategic_bombing: -5
+        sunk_ships: 6, sunk_convoys: 7, casualties: 8, unknown_casualties: 9, lend_lease_sent: 10, lend_lease_received: std.i64.MIN
+    }
+    assert ledger.captured_provinces == [i for i in 0i32..1500]
+    assert read_ledger(ledger_of(0), mut ledger) == "" && ledger.captured_provinces.is_empty()
+}
+
+test "a ledger or a set of provinces that is not whole is refused" {
+    let two = ledger_of(2)
+    let size = LEDGER_AT + CAPTURED_PROVINCES + 8
+    for (made, reason) in [
+        (two.until(LEDGER_AT + 10), "war participation ledger unreadable")
+        (two.with_64(LEDGER_AT, 1), "war participation ledger vtable mismatch")
+        (two.with_64(size, 3), "war captured-province tree has missing nodes")
+        (two.with_64(size, 1), "war captured-province tree has excess nodes")
+        (two.with_64(size, std.u64.MAX), "war captured-province tree size overflow")
+        (two.with_32(PROVINCE_NODES + NODE_LENGTH + 0x1c, 0), "war captured-province tree key order invalid")
+        (two.with_64(PROVINCE_NODES + engine.memory.TreeNode.RIGHT.offset, 0), "war captured-province tree has a null link")
+        (two.with_64(HEAD_AT + engine.memory.TreeNode.NIL.offset, 0), "war captured-province tree sentinel invalid")
+    ] {
+        let ledger = WarRelationParticipationLedger.blank()
+        assert read_ledger(made, mut ledger) == reason
+    }
+}
+
+test "only the scores that have changed are read, all of them or none" {
+    let received = LEDGER_AT + FIRST_SCORE + 9 * 8
+    let made = Made.new(0x10_0000, 8)
+    made.put_elsewhere(LEDGER_AT + FIRST_SCORE, std.i64.MAX.to_u64())
+    let part = made.clone()
+    made.put_elsewhere(received, std.i64.MIN.to_u64())
+    let changed = 1u16 | (1u16 << 9u16)
+    let scores = game.values.war_participation.Scores { first: 5000, second: 1500, province_capture: 55, unknown_casualties: 66, ..std.Default.default() }
+    let expected = scores
+    expected.equipment_damage = std.i64.MAX
+    expected.lend_lease_received = std.i64.MIN
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NO_SITES_MISSING), engine.memory.Known.Nothing } {
+        WarRelationParticipation.read_changed_scores(LEDGER_AT, changed, mut scores)?
+        assert scores == expected
+        WarRelationParticipation.read_changed_scores(LEDGER_AT, 0, mut scores)?
+        assert scores == expected
+        assert why(try WarRelationParticipation.read_changed_scores(LEDGER_AT, 1u16 << 10u16, mut scores)) == "war participation change mask has unknown columns"
+    }
+    provide { engine.memory.Memory.Recorded(part.image()), exe.sites.Sites.Synthetic(NO_SITES_MISSING), engine.memory.Known.Nothing } {
+        scores.equipment_damage = 123
+        let before = scores
+        assert why(try WarRelationParticipation.read_changed_scores(LEDGER_AT, changed, mut scores)) == "changed war participation score unreadable"
+        assert scores == before
+    }
+}
+
+test "only countries that sent or got something are visited" {
+    let made = Relations.new(5)
+    let sent = WarRelationParticipation.DELIVERY_FIELDS[0]
+    for target in [2u64, 5] {
+        made.world.made.put_i64(made.status(1, target) + sent, 3)
+        made.world.made.put_i64(made.status(1, target) + WarRelationParticipation.DELIVERY_FIELDS[2], std.i64.MIN)
+    }
+    provide { engine.memory.Memory.Recorded(made.world.made.image()), exe.sites.Sites.Synthetic(NO_SITES_MISSING), engine.memory.Known.Nothing } {
+        let seen: Vec<(u64, u32, i64, i64)> = []
+        let work = WarRelationParticipation.walk_delivery_histories(made.diplomacy(1)) { status, target, slot, history =>
+            seen.push((status, target, history.industry_sent, history.industry_received))
+            target == slot
+        }?
+        assert work == DeliverySeedWork { matrix_entries: 6, status_entries: 6, nonzero_histories: 2 }
+        assert seen == [(made.status(1, 2), 2u32, 3i64, std.i64.MIN), (made.status(1, 5), 5, 3, std.i64.MIN)]
+        assert why(try WarRelationParticipation.walk_delivery_histories(made.diplomacy(1)) { _, _, _, _ => false }) == "war delivery target disagrees with matrix slot"
+        let none = WarRelationParticipation.walk_delivery_histories(made.diplomacy(2)) { _, _, _, _ => false }?
+        assert none.nonzero_histories == 0
+    }
+    let broken = made.world.made.with_64(made.status(2, 3), 0)
+    provide { engine.memory.Memory.Recorded(broken.image()), exe.sites.Sites.Synthetic(NO_SITES_MISSING), engine.memory.Known.Nothing } {
+        assert why(try WarRelationParticipation.walk_delivery_histories(made.diplomacy(2)) { _, _, _, _ => true }) == "war delivery status authentication mismatch"
+    }
+}

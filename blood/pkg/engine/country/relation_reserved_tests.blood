@@ -1,0 +1,171 @@
+namespace engine.country
+
+priv struct Reserved { made: Relations, war: u64, other: u64 }
+/// Country 1 fights beside 2 and 3, which it knows by their other numbers 4 and 5, and has an ended war with the
+/// reserved country. `other` is an ended relation of an overlord 0 with 1.
+priv fn reserved_world() -> Reserved {
+    let made = Relations.with_reserved(3)
+    made.link([0, 1, 2, 3, 2, 3])
+    made.world.made.put_32(made.status(1, 2) + RelationStatus.TARGET_COUNTRY.offset, 4)
+    made.world.made.put_32(made.status(1, 3) + RelationStatus.TARGET_COUNTRY.offset, 5)
+    let allies = made.diplomacy(1) + engine.parts.DiplomacyStatus.WARTIME_ALLIES.offset
+    let enemies = made.diplomacy(1) + engine.parts.DiplomacyStatus.ENEMY_COUNTRIES.offset
+    made.world.made.put_numbers(allies, [3, 0, 4, 2, 4])
+    made.world.made.put_numbers(enemies, [2, 3])
+    for (target, value) in [(0u64, 0x80u8), (2, 0x7f), (3, 1)] { made.world.made.put_8(made.status(1, target) + RelationStatus.CO_BELLIGERENT.offset, value) }
+    let war = made.relate(WarRelation.VTABLE_RVA, .WarRelation, 1, 0)
+    made.world.made.put_8(war + Relation.RETIRED.offset, 0x7f)
+    made.world.made.put_64(made.status(1, 0) + RelationStatus.WAR_RELATION.offset, war)
+    let other = made.relate(RelationSubject.VTABLE_RVA, .SubjectRelation, 0, 1)
+    made.world.made.put_8(other + Relation.RETIRED.offset, 0x80)
+    Reserved { made, war, other }
+}
+priv struct Sides { inputs: CoBelligerentInputs, targets: Vec<u32>, forward: ReverseZeroVisibilityCapture }
+priv fn sides_of(made: Made, country: engine.memory.Country) -> Sides fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NO_SITES_MISSING), engine.memory.Known.Nothing } {
+        let countries = CountryReader.new(World.GAME_STATE)?
+        let targets: Vec<u32> = []
+        let observed = ForwardZeroObservation.new()
+        let inputs = RelationStatus.co_belligerent_inputs(countries, country, mut targets, mut observed)
+        let forward = RelationStatus.forward_zero_visibility_inputs(countries, mut observed)
+        Sides { inputs, targets, forward }
+    }
+}
+/// What the reserved country holds against the one in `slot`, after its own side was read when `forward_of` names it.
+priv fn cell_of(made: Made, slot: u32, forward_of: Option<engine.memory.Country>, knows_countries: bool) -> ReverseZeroVisibilityCapture fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NO_SITES_MISSING), engine.memory.Known.Nothing } {
+        let countries = CountryReader.new(World.GAME_STATE)?
+        let source = ReservedVisibilitySource.new(ReservedVisibilityObservation.new(try countries.reserved()))?
+        let observed = ForwardZeroObservation.new()
+        if forward_of is .Some(country) {
+            let targets: Vec<u32> = []
+            let _ = RelationStatus.co_belligerent_inputs(countries, country, mut targets, mut observed)
+        }
+        source.cell(if knows_countries { .Some(countries.clone()) } else { .None }, slot, if forward_of.is_some() { .Some(observed) } else { .None })
+    }
+}
+priv const NOTHING_FAILED: [Option<str>; 4] = [.None, .None, .None, .None]
+
+test "countries on the same side are found by either of their numbers" {
+    let reserved = reserved_world()
+    let sides = sides_of(reserved.made.world.made, reserved.made.country(1))?
+    assert sides.inputs == CoBelligerentInputs { targets: .Ok(3), zero_war: .Ok([1, 0x7f]), zero_subject: .Ok(ZeroSubjectInputs.none()) }
+    assert sides.targets == [0, 2, 3]
+    let made = reserved.made
+    made.world.made.put_8(made.status(1, 2) + RelationStatus.CO_BELLIGERENT.offset, 0)
+    assert sides_of(made.world.made, made.country(1))?.targets == [0, 3]
+    made.world.made.put_8(made.status(1, 0) + RelationStatus.CO_BELLIGERENT.offset, 0)
+    made.world.made.put_8(made.status(1, 3) + RelationStatus.CO_BELLIGERENT.offset, 0)
+    assert sides_of(made.world.made, made.country(1))?.targets.is_empty()
+    let second = sides_of(made.world.made, made.country(2))?
+    assert second.inputs == CoBelligerentInputs { targets: .Ok(0), zero_war: .Ok([0, 0]), zero_subject: .Ok(ZeroSubjectInputs.none()) }
+}
+
+test "a side whose numbers do not fit its matrix is refused" {
+    let made = reserved_world().made
+    let elsewhere = engine.memory.Refused { why: "slot-0 relation target mismatch" }
+    let sides = sides_of(made.world.made.with_32(made.status(1, 0) + RelationStatus.TARGET_COUNTRY.offset, 4), made.country(1))?
+    assert sides.inputs == CoBelligerentInputs { targets: .Err(elsewhere.clone()), zero_war: .Err(elsewhere.clone()), zero_subject: .Err(elsewhere.clone()) }
+    for raw in [0u32, 3] {
+        let other = sides_of(made.world.made.with_32(made.status(1, 2) + RelationStatus.TARGET_COUNTRY.offset, raw), made.country(1))?
+        assert why(other.inputs.targets) == "relation status target differs from matrix slot" && other.targets.is_empty()
+        assert other.inputs.zero_war == .Ok([1, 0x7f])
+    }
+    let status = made.status(1, 2) + RelationStatus.DIPLOMACY_STATUS.offset
+    assert why(sides_of(made.world.made.with_64(status, 0), made.country(1))?.inputs.targets) == "relation status identity mismatch"
+}
+
+test "the reserved country knows the others by either of their numbers" {
+    let made = reserved_world().made
+    made.link([0, 1, 2, 3, 2, 3, 0])
+    made.world.made.put_32(made.status(0, 0) + RelationStatus.TARGET_COUNTRY.offset, 6)
+    made.world.made.put_32(made.status(0, 2) + RelationStatus.TARGET_COUNTRY.offset, 4)
+    assert cell_of(made.world.made, 0, .None, true)?.value?.target == .Some(6)
+    assert cell_of(made.world.made, 2, .None, true)?.value?.target == .Some(4)
+    let unknown = cell_of(made.world.made.with_32(made.status(0, 0) + RelationStatus.TARGET_COUNTRY.offset, std.u32.MAX), 0, .None, true)?
+    assert unknown.value?.target.is_none() && unknown.failures[0] == .Some("country link unreadable or outside country table")
+}
+
+test "what one side could not read is read again only for another relation" {
+    let reserved = reserved_world()
+    let made = reserved.made
+    made.world.made.put_64(made.status(0, 1) + RelationStatus.SUBJECT_RELATION.offset, reserved.other)
+    made.world.made.put_64(made.status(0, 1) + RelationStatus.WAR_RELATION.offset, reserved.other)
+    let holed = made.world.made.without(reserved.war + Relation.RETIRED.offset, 1)
+    assert why(sides_of(holed, made.country(1))?.inputs.zero_war) == "slot-0 war retired byte unreadable"
+    let cell = cell_of(holed, 1, .Some(made.country(1)), true)?
+    assert cell.failures == NOTHING_FAILED
+    let value = cell.value?
+    assert value.war == .Some([1, 0x80])
+    let .Some(subject) = value.subject else {
+        assert false
+        return
+    }
+    assert subject.parties == .Some([.Some(0), .Some(1)])
+    // The same war as the other side saw: its failure stands.
+    let same = cell_of(holed.with_64(made.status(0, 1) + RelationStatus.WAR_RELATION.offset, reserved.war), 1, .Some(made.country(1)), true)?
+    assert same.failures[1] == .Some("slot-0 war retired byte unreadable") && same.value?.war.is_none()
+}
+
+test "military access is there when any bit of its pointer is set" {
+    let made = reserved_world().made
+    made.world.made.put_64(made.status(0, 0) + RelationStatus.MILITARY_ACCESS.offset, 1u64 << 32)
+    let cell = cell_of(made.world.made, 0, .None, false)?
+    assert cell == ReverseZeroVisibilityCapture { value: .Ok(ReverseZeroVisibilityInputs { target: .Some(0), war: .Some([0, 0]), subject: .Some(ZeroSubjectInputs.none()), military_access: .Some(1) }), failures: NOTHING_FAILED }
+}
+
+test "in a war nothing but the war decides what is seen" {
+    for retired in [0u8, 0x80] {
+        let reserved = reserved_world()
+        let made = reserved.made
+        made.link([0, 1, 2, 3, 2, 3, 0, 0])
+        made.world.made.put_32(made.status(1, 0) + RelationStatus.TARGET_COUNTRY.offset, 6)
+        made.world.made.put_8(reserved.war + Relation.RETIRED.offset, retired)
+        made.world.made.put_64(made.status(1, 0) + RelationStatus.MILITARY_ACCESS.offset, 1u64 << 40)
+        let sides = sides_of(made.world.made, made.country(1))?
+        assert why(sides.inputs.targets) == "slot-0 relation target mismatch" && sides.targets.is_empty()
+        assert sides.forward.failures == NOTHING_FAILED
+        let value = sides.forward.value?
+        assert value.war == .Some([1, retired])
+        if retired == 0 { assert value.target.is_none() && value.military_access.is_none() && value.subject.is_none() }
+        else { assert value.target == .Some(6) && value.military_access == .Some(1) && value.subject == .Some(ZeroSubjectInputs.none()) }
+    }
+}
+
+test "a number that links to no country is not taken for the reserved one" {
+    let made = reserved_world().made
+    made.world.made.put_32(made.status(1, 0) + RelationStatus.TARGET_COUNTRY.offset, 99)
+    made.world.made.put_64(made.status(1, 0) + RelationStatus.MILITARY_ACCESS.offset, 1u64 << 40)
+    let forward = sides_of(made.world.made, made.country(1))?.forward
+    assert forward.failures[0].is_some()
+    let value = forward.value?
+    assert value.target.is_none() && value.military_access == .Some(1) && value.subject == .Some(ZeroSubjectInputs.none())
+}
+
+test "the parties of a subject keep the reserved country and the largest number" {
+    let subject = game.values.fixed_tokens.FixedToken.SubjectRelation.id()
+    for (first, second) in [(0u32, std.u32.MAX), (7, 0), (7, 71)] {
+        let reserved = reserved_world()
+        let made = reserved.made
+        made.world.made.put_32(reserved.other + Relation.FIRST_COUNTRY.offset, first)
+        made.world.made.put_32(reserved.other + Relation.SECOND_COUNTRY.offset, second)
+        made.world.made.put_64(made.status(1, 0) + RelationStatus.SUBJECT_RELATION.offset, reserved.other)
+        let found = sides_of(made.world.made, made.country(1))?.inputs.zero_subject?
+        assert found == ZeroSubjectInputs { relation_type: .Some(subject), parties: .Some([.Some(first), if first == 0 { .None } else { .Some(second) }]) }
+        assert found.parties is .Some(_)
+    }
+}
+
+test "a first party that cannot be read decides nothing when the second one is the reserved country" {
+    let reserved = reserved_world()
+    let made = reserved.made
+    made.world.made.put_32(reserved.other + Relation.SECOND_COUNTRY.offset, 0)
+    made.world.made.put_64(made.status(1, 0) + RelationStatus.SUBJECT_RELATION.offset, reserved.other)
+    let holed = made.world.made.without(reserved.other + Relation.FIRST_COUNTRY.offset, 4)
+    let found = sides_of(holed, made.country(1))?.inputs.zero_subject?
+    assert found.parties == .Some([.None, .Some(0)])
+    provide { exe.sites.Sites.Synthetic(NO_SITES_MISSING) } {
+        assert found.read_refusal() == .Some("slot-0 subject first party unreadable")
+        assert ZeroSubjectInputs.none().read_refusal() == .None
+    }
+}

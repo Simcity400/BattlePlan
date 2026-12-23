@@ -1,35 +1,228 @@
+/// The game's writer of lost planes: what it adds to a region's day, taken from the values before and after its call.
 namespace engine.air
 
 @derive(Copy)
 pub struct AirLossSites {}
 
-pub fn AirLossSites.sites() -> [AirLossSitesSite; 2] { sys.missing() }
-pub const AirLossSites.WRITER_RVA: exe.Rva = exe.Rva { at: 0xcb96a0 }
-
-@derive(Copy, Eq)
-pub struct AirLossSitesChange { pub country: u32, pub area: u32, pub daily_slot: u32, pub enemy: u8, pub cause: i32, pub fields: [i64; 2] }
-
-pub struct AirLossSitesGathered {
-    pub area: u32
-    pub game: u64
-    pub hour: i32
-    pub family: u32
-    pub snapshot: AirLossSitesSnapshot
-    pub opponent: Option<u32>
-}
+pub const AirLossSites.WRITER_RVA: exe.Rva = exe.Rva { at: 0x00cb_96a0 }
+/// Sums in a day.
+pub const AirLossSites.FIELD_COUNT: u64 = game.values.native.air_history.FIELD_COUNT.to_u64()
 
 pub struct AirLossSitesSite { pub name: str, pub rva: exe.Rva }
 
-pub struct AirLossSitesSnapshot { pub country: u32, pub area: u32, pub enemy: u8, pub cause: i32, pub family_base: u32, pub fields: [i64; 2] }
+/// The two calls of the writer: for a side's own loss, and for the enemy's.
+pub fn AirLossSites.sites() -> [AirLossSitesSite; 2] {
+    [
+        AirLossSitesSite { name: "own_air_loss", rva: exe.Rva { at: 0x00cb_99b9 } }
+        AirLossSitesSite { name: "credited_air_loss", rva: exe.Rva { at: 0x00cb_9a09 } }
+    ]
+}
+
+/// The two sums that a loss is added to: all losses of the kind of plane, and those by this cause.
+pub fn AirLossSites.selected_indices(family: u32, cause: i32) -> [u32; 2] fails { engine.memory.Refused } {
+    let second = family.to_i64() + cause.to_i64()
+    if family.to_u64() >= AirLossSites.FIELD_COUNT || second < 0 || second >= AirLossSites.FIELD_COUNT.to_i64() {
+        return refused("air loss cause field is outside native record")?
+    }
+    [family, second.to_u32()]
+}
+
+/// The first sum for a wing's kind of plane, as our loss or as the enemy's.
+pub fn AirLossSites.selected_family(wing: u64, enemy: u8) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if enemy > 1 { return refused(ENEMY_FLAG)? }
+    let plane: engine.memory.Object<engine.parts.AirWing> = engine.memory.Object { address: wing }
+    check_loss(plane, engine.parts.AirWing.VTABLE_RVA)?
+    let pool: engine.memory.Object<engine.parts.AirWingPool> = field(plane, engine.parts.AirWing.POOL, NO_LOSS_FIELD)?
+    check_loss(pool, engine.parts.AirWingPool.VTABLE_RVA)?
+    let definition: engine.memory.Object<engine.army.SubUnitDefinition> = field(pool, engine.parts.AirWingPool.DEFINITION, NO_LOSS_FIELD)?
+    let table = need(engine.memory.read<u64>(definition.address), "air loss definition vtable unreadable")?
+    if exe.sites.which(table, [engine.army.SubUnitDefinition.VTABLE_RVA, engine.army.SubUnitDefinition.NULL_VTABLE_RVA]).is_none() {
+        return refused("air loss definition form unsupported")?
+    }
+    let flags = need(engine.memory.read<u64>(definition.address.wrapping_add(exe.sites.after_strength(engine.army.SubUnitDefinition.AIR_FLAGS.offset))), NO_LOSS_FIELD)?
+    family_base(flags, enemy != 0)
+}
+priv const ENEMY_FLAG: str = "air loss writer enemy flag is not boolean"
+priv const NO_LOSS_FIELD: str = "air loss writer field unreadable or address overflow"
+
+/// The game asks for the kinds in this order.
+priv fn family_base(flags: u64, enemy: bool) -> u32 {
+    if flags & 0x1_0000_0c00 != 0 { if enemy { 44 } else { 3 } }
+    else if flags & 0x0022_b000 != 0 { if enemy { 51 } else { 10 } }
+    else if flags & 0x4000 != 0 { if enemy { 58 } else { 17 } }
+    else if flags & 0x10_0000 != 0 { if enemy { 65 } else { 24 } }
+    else if flags & 0x4_0000 != 0 { if enemy { 71 } else { 30 } }
+    else if flags & 0x1c_0001_0000 != 0 { if enemy { 81 } else { 40 } }
+    else { 0 }
+}
+
+/// Before the writer runs. `fields` are 0 when the region has no history yet: the writer makes it.
+@derive(Copy, Eq)
+pub struct AirLossSitesSnapshot {
+    pub country: u32
+    pub area: u32
+    pub enemy: u8
+    pub cause: i32
+    pub family_base: u32
+    pub fields: [i64; 2]
+    priv receiver: u64
+    priv history: u64
+    priv day: CurrentDay
+}
+
+/// What the writer added.
+@derive(Copy, Eq)
+pub struct AirLossSitesChange { pub country: u32, pub area: u32, pub daily_slot: u32, pub enemy: u8, pub cause: i32, pub fields: [i64; 2] }
+
+/// Everything about a call of the writer that is known before it runs.
+@derive(Copy, Eq)
+pub struct AirLossSitesGathered { pub area: u32, pub game: u64, pub hour: i32, pub family: u32, pub snapshot: AirLossSitesSnapshot, pub opponent: Option<u32> }
+
+pub fn AirLossSites.before(game: u64, receiver: u64, area: u32, enemy: u8, cause: i32, family_base: u32) -> AirLossSitesSnapshot needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if enemy > 1 { return refused(ENEMY_FLAG)? }
+    let _ = AirLossSites.selected_indices(family_base, cause)?
+    let country = receiver_country(game, receiver)?
+    let history = region_history(receiver, area)?
+    let day = if history == 0 { CurrentDay {} } else { current_day(history, family_base, cause)? }
+    AirLossSitesSnapshot { country, area, enemy, cause, family_base, fields: day.fields, receiver, history, day }
+}
+
+/// `singleton` is where the game keeps the address of its state, which must still be `game`.
+pub fn AirLossSites.after_checked(singleton: u64, game: u64, before: AirLossSitesSnapshot) -> AirLossSitesChange needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if engine.memory.read<u64>(singleton) != .Some(game) { return refused("air loss game root changed during native call")? }
+    let day = if before.history != 0 {
+        let window: engine.memory.Object<engine.parts.LoopHistoryWindow> = engine.memory.Object { address: before.day.window }
+        let slot: u32 = field(window, engine.parts.LoopHistoryWindow.CURRENT_SLOT, NO_LOSS_FIELD)?
+        let record = word(window, engine.parts.LoopHistoryWindow.RECORD_FIELDS, NO_LOSS_FIELD)?
+        let after = CurrentDay { slot, record, fields: loss_fields(before.day.addresses, NO_LOSS_FIELD)?, ..before.day }
+        if record != before.day.record || slot != before.day.slot { return refused("air loss writer current record changed during call")? }
+        after
+    } else {
+        if receiver_country(game, before.receiver)? != before.country { return refused("air loss writer country changed during call")? }
+        let history = region_history(before.receiver, before.area)?
+        if history == 0 { return refused("air loss writer history changed during call")? }
+        current_day(history, before.family_base, before.cause)?
+    }
+    let fields: [i64; 2] = [0; 2]
+    for i in 0..2u64 { fields[i] = day.fields[i].checked_sub(before.fields[i]) catch { std.Overflow {} => return refused("air loss writer delta overflow")? } }
+    AirLossSitesChange { country: before.country, area: before.area, daily_slot: day.slot, enemy: before.enemy, cause: before.cause, fields }
+}
+
+/// All of it at once. `.None` when something is not as it should be, or when the region has no history yet: the single
+/// questions then say why, or go on without one.
+pub fn AirLossSites.gather(singleton: u64, receiver: u64, wing: u64, area: u64, enemy: u8, cause: i32, tags: [u64; 2]) -> Option<AirLossSitesGathered> needs { engine.memory.Game } {
+    if area == 0 || receiver == 0 || wing == 0 { return .None }
+    let all = (try whole_call(singleton, receiver, wing, area, enemy, cause, tags)).ok()?
+    if all.snapshot.history == 0 { .None } else { .Some(all) }
+}
+priv fn whole_call(singleton: u64, receiver: u64, wing: u64, area: u64, enemy: u8, cause: i32, tags: [u64; 2]) -> AirLossSitesGathered needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let place: engine.memory.Object<engine.world.StrategicRegion> = engine.memory.Object { address: area }
+    check_loss(place, engine.world.StrategicRegion.VTABLE_RVA)?
+    let id = place.expect(engine.world.StrategicRegion.ID, NO_LOSS_FIELD)?
+    let state: engine.memory.Object<engine.world.GameState> = need(engine.memory.read(singleton), NO_LOSS_FIELD)?
+    let hour = state.expect(engine.world.GameState.CURRENT_HOUR, NO_LOSS_FIELD)?
+    let family = AirLossSites.selected_family(wing, enemy)?
+    let snapshot = AirLossSites.before(state.address, receiver, id, enemy, cause, family)?
+    AirLossSitesGathered { area: id, game: state.address, hour, family, snapshot, opponent: AirLossSites.opponent(tags, enemy)? }
+}
+
+/// The country on the other side. The game keeps both numbers side by side, ours first.
+pub fn AirLossSites.opponent(tags: [u64; 2], enemy: u8) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let tag = need(engine.memory.read<i32>(tags[if enemy == 0 { 1u64 } else { 0 }]), "air loss opponent tag unreadable")?
+    if tag > 0 { .Some(tag.to_u32()) } else { .None }
+}
+
+priv fn check_loss<Of>(object: engine.memory.Object<Of>, table: exe.Rva) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    expect_table(object, table, "air loss writer vtable address overflow", "air loss writer object vtable unreadable or mismatched")?
+}
+priv const NO_LOSS_LIST: str = "air loss writer array unreadable or invalid"
+
+priv fn receiver_country(game: u64, receiver: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let air: engine.memory.Object<engine.world.StrategicAir> = engine.memory.Object { address: receiver }
+    check_loss(air, engine.world.StrategicAir.VTABLE_RVA)?
+    let country = air.expect(engine.world.StrategicAir.COUNTRY, NO_LOSS_FIELD)?
+    let _ = engine.country.CountryReader.new(game)?.resolve(country)?
+    country
+}
+priv fn region_history(receiver: u64, area: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let air: engine.memory.Object<engine.world.StrategicAir> = engine.memory.Object { address: receiver }
+    let histories = list_of(air, engine.world.StrategicAir.HISTORY_TABLE, 8, NO_LOSS_LIST)?
+    let slot = need(histories.element(area, 8), "air loss writer region outside history table")?
+    need(engine.memory.read<u64>(slot), NO_LOSS_FIELD)?
+}
+
+/// The day that a history adds to, and where the two sums lie.
+@derive(Copy, Eq)
+priv struct CurrentDay { window: u64 = 0, record: u64 = 0, slot: u32 = 0, fields: [i64; 2] = [0; 2], addresses: [u64; 2] = [0; 2] }
+
+priv fn current_day(address: u64, family: u32, cause: i32) -> CurrentDay needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let history: engine.memory.Object<engine.parts.LoopHistory> = engine.memory.Object { address }
+    check_loss(history, engine.parts.LoopHistory.VTABLE_RVA)?
+    if word(history, engine.parts.LoopHistory.SELF_REFERENCE, NO_LOSS_FIELD)? != address { return refused("air loss writer history self reference mismatch")? }
+    if history.expect(engine.parts.LoopHistory.FIELD_COUNT, NO_LOSS_FIELD)?.to_u64() != AirLossSites.FIELD_COUNT { return refused("air loss writer history field count mismatch")? }
+    let window: engine.memory.Object<engine.parts.LoopHistoryWindow> = field(history, engine.parts.LoopHistory.DAILY_WINDOW, NO_LOSS_FIELD)?
+    check_loss(window, engine.parts.LoopHistoryWindow.VTABLE_RVA)?
+    let records = list_of(window, engine.parts.LoopHistoryWindow.RECORDS, 8, NO_LOSS_LIST)?
+    let capacity = window.expect(engine.parts.LoopHistoryWindow.CAPACITY, NO_LOSS_FIELD)?
+    let slot = window.expect(engine.parts.LoopHistoryWindow.CURRENT_SLOT, NO_LOSS_FIELD)?
+    let wrapped = window.expect(engine.parts.LoopHistoryWindow.WRAPPED, NO_LOSS_FIELD)?
+    if capacity != game.values.native.air_history.DAILY_WINDOW_CAPACITY || records.count != capacity || slot >= capacity || wrapped > 1 {
+        return refused("air loss writer daily window is invalid")?
+    }
+    if word(window, engine.parts.LoopHistoryWindow.HISTORY, NO_LOSS_FIELD)? != address { return refused("air loss writer daily window owner mismatch")? }
+    let record: engine.memory.Object<engine.parts.LoopHistoryRecordFields> = field(window, engine.parts.LoopHistoryWindow.RECORD_FIELDS, NO_LOSS_FIELD)?
+    let current = need(records.element(slot, 8), "air loss writer current slot address overflow")?
+    if record.address == 0 || need(engine.memory.read<u64>(current), NO_LOSS_FIELD)? != record.address {
+        return refused("air loss writer current record disagrees with slot")?
+    }
+    if word(record, engine.parts.LoopHistoryRecordFields.HISTORY, NO_LOSS_FIELD)? != address { return refused("air loss writer record owner mismatch")? }
+    let values = need(engine.memory.List.read(record.address, 8), NO_LOSS_LIST)?
+    if values.count.to_u64() != AirLossSites.FIELD_COUNT { return refused("air loss writer record field count mismatch")? }
+    let addresses: [u64; 2] = [0; 2]
+    let indices = AirLossSites.selected_indices(family, cause)?
+    for i in 0..2u64 { addresses[i] = need(values.element(indices[i], 8), "air loss selected field outside record")? }
+    CurrentDay { window: window.address, record: record.address, slot, fields: loss_fields(addresses, "air loss selected field unreadable")?, addresses }
+}
+priv fn loss_fields(addresses: [u64; 2], why: str) -> [i64; 2] needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    [need(engine.memory.read<i64>(addresses[0]), why)?, need(engine.memory.read<i64>(addresses[1]), why)?]
+}
+
+/// How many wings all countries have, for the room that the hook sets aside.
+pub fn AirLossSites.wing_count(game: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let total: u64 = 0
+    engine.world.StrategicAir.visit(game) { root =>
+        let air: engine.memory.Object<engine.world.StrategicAir> = engine.memory.Object { address: root.address }
+        list_of(air, engine.world.StrategicAir.POOLS, 8, NO_LOSS_LIST)?.pointers("air loss wing pool pointer unreadable") { _, address =>
+            if address == 0 { return refused("air loss wing pool is null")? }
+            let pool: engine.memory.Object<engine.parts.AirWingPool> = engine.memory.Object { address }
+            check_loss(pool, engine.parts.AirWingPool.VTABLE_RVA)?
+            let wings = list_of(pool, engine.parts.AirWingPool.WINGS, 8, NO_LOSS_LIST)?
+            total += wings.count.to_u64()
+        }?
+    }?
+    total
+}
 
 @derive(Copy, Eq)
 pub struct RosterRow { pub country: u32, pub eligible: bool }
 
-pub fn AirLossSites.after_checked(singleton: u64, game: u64, before: AirLossSitesSnapshot) -> AirLossSitesChange needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn AirLossSites.before(game: u64, receiver: u64, area: u32, enemy: u8, cause: i32, family_base: u32) -> AirLossSitesSnapshot needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn AirLossSites.gather(singleton: u64, receiver: u64, wing: u64, area: u64, enemy: u8, cause: i32, tags: [u64; 2]) -> Option<AirLossSitesGathered> needs { engine.memory.Game } { sys.missing() }
-pub fn AirLossSites.opponent(tags: [u64; 2], enemy: u8) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn AirLossSites.roster(game: u64, mut output: Vec<RosterRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn AirLossSites.selected_family(wing: u64, enemy: u8) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn AirLossSites.selected_indices(family: u32, cause: i32) -> [u32; 2] fails { engine.memory.Refused } { sys.missing() }
-pub fn AirLossSites.wing_count(game: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// Fills `output` anew with every country, and whether the game moves its histories on this day.
+pub fn AirLossSites.roster(game: u64, mut output: Vec<RosterRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    output.clear()
+    let countries = engine.country.CountryReader.new(game)?
+    let slots = countries.arrays()[0]
+    let eligible: Vec<bool> = Vec.filled(countries.count().to_u64(), false)
+    let state: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: game }
+    let active = list_of(state, engine.world.GameState.DAILY_COUNTRY_ROSTER, 4, "air daily roster header invalid")?
+    for ordinal in 0..active.count {
+        let at = need(active.element(ordinal, 4), "air daily roster address overflow")?
+        let slot = engine.memory.read<i32>(at) ?? 0
+        if slot <= 0 { return refused("air daily roster country slot invalid")? }
+        let entry = need(slots.element(slot.to_u32(), 8), "air daily roster country slot outside country table")?
+        let country = countries.of_pointer(need(engine.memory.read<u64>(entry), NO_LOSS_FIELD)?)?
+        eligible[country.canonical_slot.to_u64()] = true
+    }
+    for slot in 1..countries.count() {
+        if countries.at(slot)? is .Some(country) { output.push(RosterRow { country: country.id, eligible: eligible[slot.to_u64()] }) }
+    }
+}

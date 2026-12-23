@@ -1,14 +1,45 @@
+/// An amount of each strategic resource, `CStrategicResourcePool`.
 namespace engine.world
 
 @derive(Copy)
 pub struct StrategicResourcePool {}
 
+priv const StrategicResourcePool.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29ce1e8 }
 pub const StrategicResourcePool.VALUES: u64 = 0x8
 pub const StrategicResourcePool.VALUE_STRIDE: u64 = 0x10
+/// Where an amount keeps the keyword of its resource.
+priv const AMOUNT_TOKEN: u64 = 0x8
 
 @derive(Copy, Eq)
 pub struct StoredAmount { pub token: u32, pub raw: i64 }
 
-pub fn StrategicResourcePool.from_header(header: [u8; 24], count: u32) -> engine.memory.List needs { exe.sites.Sites } fails { engine.memory.Refused } { sys.missing() }
-pub fn StrategicResourcePool.from_record(bytes: [u8; 12], token: u32) -> i64 fails { engine.memory.Refused } { sys.missing() }
-pub fn StrategicResourcePool.read_into(pool: u64, mut output: Vec<StoredAmount>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// Reads the amounts of a pool into `output`, in place of what was there.
+pub fn StrategicResourcePool.read_into(pool: u64, mut output: Vec<StoredAmount>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header: [u8; 24] = [0; 24]
+    if !engine.memory.read_bytes(pool, mut header) { fail engine.memory.Refused { why: "faction resource pool header unreadable" } }
+    let source = StrategicResourcePool.from_header(header, std.bytes.load_u32_le(header, 20))?
+    output.clear()
+    let bytes: [u8; 12] = [0; 12]
+    for i in 0..source.count {
+        let address = some(source.element(i, StrategicResourcePool.VALUE_STRIDE), "faction resource amount address overflow")?
+        if !engine.memory.read_bytes(address, mut bytes) { fail engine.memory.Refused { why: "faction resource amount unreadable" } }
+        output.push(StoredAmount { token: std.bytes.load_u32_le(bytes, AMOUNT_TOKEN), raw: std.bytes.load_u64_le(bytes, 0).to_i64() })
+    }
+}
+
+/// The amounts of a pool that has to have `count` of them. `header` is a copy of its first 24 bytes.
+pub fn StrategicResourcePool.from_header(header: [u8; 24], count: u32) -> engine.memory.List needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    if std.bytes.load_u64_le(header, 0) != site(StrategicResourcePool.VTABLE_RVA, NO_TABLE)? { fail engine.memory.Refused { why: "resource pool vtable mismatch" } }
+    let data = std.bytes.load_u64_le(header, StrategicResourcePool.VALUES)
+    let capacity = std.bytes.load_u32_le(header, 16).to_i32()
+    let actual = std.bytes.load_u32_le(header, 20).to_i32()
+    if actual < 0 || actual > capacity || actual.to_u32() != count || (count > 0 && data == 0) { fail engine.memory.Refused { why: "resource pool count disagrees with database or capacity" } }
+    if count.to_u64() * StrategicResourcePool.VALUE_STRIDE > std.u64.MAX - data { fail engine.memory.Refused { why: "resource pool extent overflow" } }
+    engine.memory.List { data, count }
+}
+
+/// The amount in the first 12 bytes of a value that has to belong to the resource `token`.
+pub fn StrategicResourcePool.from_record(bytes: [u8; 12], token: u32) -> i64 fails { engine.memory.Refused } {
+    if std.bytes.load_u32_le(bytes, AMOUNT_TOKEN) != token { fail engine.memory.Refused { why: "resource value token disagrees with database" } }
+    std.bytes.load_u64_le(bytes, 0).to_i64()
+}

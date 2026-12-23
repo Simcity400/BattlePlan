@@ -1,0 +1,606 @@
+/// Ten figures of each design that the game keeps worked out. They are recorded only when working them out again from the
+/// design's parts gives the same, and nobody has written to a design meanwhile.
+namespace engine.equipment
+
+pub const EquipmentVariant.STAT_LANE_COUNT: u64 = 10
+
+/// `stat_index` is the recorded number of the figure, `offset` where the reference build keeps it.
+@derive(Eq)
+pub struct StatLane { pub stat_index: u64, pub offset: u64, pub name: str, pub mismatch_reason: str }
+
+priv const LANE_STATS: [u64; 10] = [46, 47, 48, 49, 62, 65, 67, 68, 69, 77]
+priv const AIR_DEFENCE: u64 = 1
+priv const AIR_AGILITY: u64 = 3
+priv const MAXIMUM_SPEED: u64 = 4
+priv const RELIABILITY: u64 = 5
+priv const WEIGHT: u64 = 6
+priv const THRUST: u64 = 7
+priv const BUILD_COST_IC: u64 = 9
+
+priv fn lane_name(lane: u64) -> str {
+    match lane {
+        0 => "air_range"
+        1 => "air_defence"
+        2 => "air_attack"
+        3 => "air_agility"
+        4 => "maximum_speed"
+        5 => "reliability"
+        6 => "weight"
+        7 => "thrust"
+        8 => "fuel_consumption"
+        _ => "build_cost_ic"
+    }
+}
+priv fn mismatch(lane: u64) -> str {
+    match lane {
+        0 => "variant stat air_range disagrees with base definition"
+        1 => "variant stat air_defence disagrees with base definition"
+        2 => "variant stat air_attack disagrees with base definition"
+        3 => "variant stat air_agility disagrees with base definition"
+        4 => "variant stat maximum_speed disagrees with base definition"
+        5 => "variant stat reliability disagrees with base definition"
+        6 => "variant stat weight disagrees with base definition"
+        7 => "variant stat thrust disagrees with base definition"
+        8 => "variant stat fuel_consumption disagrees with base definition"
+        _ => "variant stat build_cost_ic disagrees with base definition"
+    }
+}
+priv fn stat_lane(lane: u64) -> StatLane { StatLane { stat_index: LANE_STATS[lane], offset: EquipmentVariant.STATS.offset + LANE_STATS[lane] * 8, name: lane_name(lane), mismatch_reason: mismatch(lane) } }
+pub fn EquipmentVariant.stat_lanes() -> [StatLane; 10] { [stat_lane(0), stat_lane(1), stat_lane(2), stat_lane(3), stat_lane(4), stat_lane(5), stat_lane(6), stat_lane(7), stat_lane(8), stat_lane(9)] }
+
+/// Which of the ten figures has this recorded number.
+priv fn lane_of(stat_index: u64) -> Option<u64> {
+    for lane in 0..10u64 { if LANE_STATS[lane] == stat_index { return .Some(lane) } }
+    .None
+}
+/// The same for the number that the game uses. A negative one is no figure.
+priv fn lane_of_native(native: u32) -> Option<u64> needs { exe.sites.Sites } { if native > 0x7fff_ffff { .None } else { lane_of(exe.sites.stat_index(native.to_u64())) } }
+
+/// How often designs and the world have been written to. Two that are equal prove that nobody wrote between them.
+@derive(Copy, Eq)
+pub struct QuietToken { pub epoch: u64, pub revision: u64, pub world_epoch: u64, pub world_revision: u64 }
+pub fn QuietToken.new(epoch: u64, revision: u64) -> QuietToken { QuietToken { epoch, revision, world_epoch: 0, world_revision: 0 } }
+
+/// A figure that was checked.
+@derive(Copy, Eq)
+pub struct VerifiedStat { pub variant_id: u64, pub classifier_flags: u64, pub value: i64 }
+
+/// Somebody who sees the game write to designs.
+pub trait StatWitness {
+    fn quiet(_own: Self) -> QuietToken fails { engine.memory.Refused } { fail engine.memory.Refused { why: "variant stat writer witness unavailable" } }
+    /// A figure was left out, and why.
+    fn record_withheld(mut _own: Self, _lane: u64, _reason: str) { }
+}
+/// Nobody watches: every figure is left out.
+@derive(Copy)
+pub struct NoWitness {}
+impl StatWitness for NoWitness { }
+
+/// What a design's figures are worked out from, but for the parts themselves.
+@derive(Eq)
+pub struct VariantStatFingerprint {
+    pub upgrades: u32
+    pub modules: u32
+    pub bonus_sources: u32
+    pub named_bonuses: u32
+    pub org_bonuses: u32
+    pub resource_build_cost: Option<i64>
+    pub definition: u64
+    pub classifier_flags: u64
+    pub equipment_token: u32
+    pub dlc_mask: Option<u32>
+    pub thrust_factor: Option<i64>
+}
+
+@derive(Eq, Default)
+pub struct EquipmentVariantOrganisation { pub author: u64, pub trait_count: i32, pub bonuses: Vec<game.values.equipment.OrganisationBonus> }
+
+@derive(Eq)
+pub struct StatsRow { pub variant: u64, pub values: [Option<i64>; 10], pub organisation: EquipmentVariantOrganisation }
+
+/// Somebody who keeps the hour before and says what of it still stands.
+pub trait OrganisationCarry {
+    /// Whether the industrial organisation of the design has to be read anew.
+    fn fresh(mut own: Self, index: u64, source: RegistryRow) -> bool fails { engine.memory.Refused }
+    fn read(mut _own: Self, _index: u64, _source: RegistryRow) { }
+    /// The figures and the reasons, if these raw figures were checked before under the same fingerprint.
+    fn stats_carried(mut _own: Self, _source_index: u64, _source: RegistryRow, _before: QuietToken, _fingerprint: VariantStatFingerprint, _raw: [i64; 10], _readable: [bool; 10]) -> Option<([Option<i64>; 10], [Option<str>; 10])> { .None }
+    fn remember_stats(mut _own: Self, _index: u64, _source: RegistryRow, move _fingerprint: VariantStatFingerprint, _raw: [i64; 10], _readable: [bool; 10], _values: [Option<i64>; 10], _refusals: [Option<str>; 10]) { }
+}
+/// Keeps nothing.
+@derive(Copy)
+pub struct NoCarry {}
+impl OrganisationCarry for NoCarry { fn fresh(mut _own: NoCarry, _index: u64, _source: RegistryRow) -> bool fails { engine.memory.Refused } { true } }
+
+priv const STAT_ONE: i64 = 100_000
+priv const DESIGNER_PLANE_MASK: u64 = 0x1d_0026_fc00
+priv const BY_BLOOD_ALONE: u32 = 0x100
+priv const THRUST_FACTOR_RVA: exe.Rva = exe.Rva { at: 0x33e59f8 }
+priv const OVERFLOW: str = "variant stat arithmetic overflow"
+priv const BASE_UNREADABLE: str = "variant definition base stat unreadable"
+priv const UNVERIFIED: str = "variant definition unverified for stat cache"
+
+priv const UPGRADES_COUNT: engine.memory.Field<EquipmentVariant, u32> = engine.memory.Field { offset: 0x7c }
+priv const MODULES_COUNT: engine.memory.Field<EquipmentVariant, u32> = engine.memory.Field { offset: 0xc4 }
+priv const BONUS_SOURCES_COUNT: engine.memory.Field<EquipmentVariant, u32> = engine.memory.Field { offset: 0xdc }
+priv const NAMED_BONUSES_COUNT: engine.memory.Field<EquipmentVariant, u32> = engine.memory.Field { offset: 0xf4 }
+priv const ORGANISATION_BONUSES: engine.memory.Moved<EquipmentVariant, engine.memory.List> = engine.memory.Moved { original: 0x498 }
+priv const ORGANISATION_BONUSES_COUNT: engine.memory.Moved<EquipmentVariant, u32> = engine.memory.Moved { original: 0x4a4 }
+priv const TYPE_STATS: u64 = 0x148
+priv const TYPE_ADD_MULTIPLIERS: engine.memory.Moved<EquipmentType, engine.memory.List> = engine.memory.Moved { original: 0x3c0 }
+priv const TYPE_MULTIPLY_MULTIPLIERS: engine.memory.Moved<EquipmentType, engine.memory.List> = engine.memory.Moved { original: 0x3e0 }
+priv const TYPE_RELIABILITY_BONUSES: engine.memory.Moved<EquipmentType, engine.memory.List> = engine.memory.Moved { original: 0x408 }
+priv const TYPE_RELIABILITY_BONUS_COUNT: engine.memory.Moved<EquipmentType, i32> = engine.memory.Moved { original: 0x414 }
+
+priv const STAT_SHAPE: engine.memory.MovedShape<EquipmentVariant> = engine.memory.MovedShape.behind([
+    engine.memory.Part { from: 0x270, length: 32 }
+    engine.memory.Part { from: 0x2f0, length: 8 }
+    engine.memory.Part { from: 0x308, length: 8 }
+    engine.memory.Part { from: 0x318, length: 24 }
+    engine.memory.Part { from: 0x368, length: 8 }
+    engine.memory.Part { from: 0x7c, length: 4 }
+    engine.memory.Part { from: 0xc4, length: 4 }
+    engine.memory.Part { from: 0xdc, length: 4 }
+    engine.memory.Part { from: 0xf4, length: 4 }
+    engine.memory.Part { from: 0x4a4, length: 4 }
+    engine.memory.Part { from: 0x3d0, length: 8 }
+    engine.memory.Part { from: 0x3f0, length: 8 }
+    engine.memory.Part { from: 0x408, length: 8 }
+    engine.memory.Part { from: 0x18, length: 4 }
+    engine.memory.Part { from: 0, length: 16 }
+], 0x2f0)
+priv const TYPE_STAT_SHAPE: engine.memory.MovedShape<EquipmentType> = engine.memory.MovedShape.behind([
+    engine.memory.Part { from: 0, length: 8 }
+    engine.memory.Part { from: 0x2b8, length: 32 }
+    engine.memory.Part { from: 0x338, length: 8 }
+    engine.memory.Part { from: 0x350, length: 8 }
+    engine.memory.Part { from: 0x360, length: 24 }
+    engine.memory.Part { from: 0x3b0, length: 8 }
+    engine.memory.Part { from: 0x414, length: 4 }
+    engine.memory.Part { from: 0x8, length: 4 }
+], 0x338)
+
+/// `value` times `factor` percent of a thousand and one whole, cut towards zero.
+priv fn grown(value: i64, factor: i64) -> Option<i64> {
+    let whole = game.number.Wide.from_i64(factor).wrapping_add(game.number.Wide.from_i64(STAT_ONE))
+    let product = (try game.number.Wide.from_i64(value).checked_mul(whole)).ok()
+    let .Some(found) = product else { return .None }
+    let scaled = (try found.checked_div(game.number.Wide.from_i64(STAT_ONE))).ok()
+    let .Some(result) = scaled else { return .None }
+    (try result.to_i64()).ok()
+}
+priv fn sum(a: i64, b: i64) -> i64 fails { engine.memory.Refused } { a.checked_add(b) catch { std.Overflow {} => refuse(OVERFLOW)? } }
+
+/// What is added up for one figure.
+@derive(Copy)
+priv struct Accumulator { add: i64 = 0, average_sum: i64 = 0, average_count: i32 = 0, multiply: i64 = 0 }
+
+/// The figure of a design whose kind has `base`.
+priv fn Accumulator.total(parts: Accumulator, base: i64) -> i64 fails { engine.memory.Refused } {
+    let value = sum(parts.add, base)?
+    if parts.average_count > 0 { value = sum(value, parts.average_sum / parts.average_count.to_i64())? }
+    if parts.multiply == 0 { return value }
+    need(grown(value, parts.multiply), OVERFLOW)?
+}
+
+/// Where the method tables of all the parts lie, and what is read once for many designs.
+priv struct StatSites {
+    is_rebuild_located: bool
+    variant: Option<u64>
+    kind: Option<u64>
+    null_kind: Option<u64>
+    module: Option<u64>
+    upgrade: Option<u64>
+    specific_bonus: Option<u64>
+    trait_bonus: Option<u64>
+    /// Read once for each batch. The inner `.None` is one that could not be read.
+    dlc_mask: Option<Option<u32>>
+    thrust_factor: Option<Option<i64>>
+    names: Option<(TokenNames, PreparedWitness)>
+    is_names_lost: bool
+    /// The figure that each word stands for.
+    lanes: Map<u32, Option<u64>>
+}
+
+/// A site without the mark that something was withheld: what depends on it is left out with a reason of its own.
+priv fn quiet_site(site: exe.Rva) -> Option<u64> needs { exe.sites.Sites } { (try exe.sites.Sites.resolve(site)).ok() }
+
+fn StatSites.locate() -> StatSites needs { exe.sites.Sites } {
+    StatSites {
+        is_rebuild_located: quiet_site(EquipmentVariantMutations.REBUILD_STATS_RVA).is_some()
+        variant: quiet_site(EquipmentVariantIdentity.VTABLE_RVA)
+        kind: quiet_site(EquipmentType.VTABLE_RVA)
+        null_kind: quiet_site(EquipmentType.NULL_VTABLE_RVA)
+        module: quiet_site(engine.parts.EquipmentModule.VTABLE_RVA)
+        upgrade: quiet_site(engine.parts.EquipmentUpgrade.VTABLE_RVA)
+        specific_bonus: quiet_site(BonusSource.SPECIFIC_VTABLE_RVA)
+        trait_bonus: quiet_site(BonusSource.TRAIT_VTABLE_RVA)
+        dlc_mask: .None
+        thrust_factor: .None
+        names: .None
+        is_names_lost: false
+        lanes: Map.new()
+    }
+}
+
+/// The figure that a word of the game names.
+priv fn StatSites.lane_of_word(mut sites: StatSites, token: u32) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if sites.lanes.lookup(token) is .Some(known) { return known }
+    let lost = "variant stat organisation bonus names unreadable"
+    if sites.is_names_lost { return refuse(lost)? }
+    if sites.names.is_none() {
+        sites.names = (try TokenNames.witnessed()).ok()
+        sites.is_names_lost = sites.names.is_none()
+    }
+    let (names, witness) = need(sites.names, lost)?
+    let read = try word_lane(names, token)
+    let unchanged = try PdxLexer.unchanged(witness)
+    if read.is_err() || unchanged.is_err() { sites.names = .None }
+    unchanged?
+    let lane = read?
+    sites.lanes.insert(token, lane)
+    lane
+}
+priv fn word_lane(names: TokenNames, token: u32) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let word = names.text(token)?
+    if word.len() > 32 { return .None }
+    let letters: Vec<u8> = []
+    word.push_onto(mut letters)?
+    for lane in 0..10u64 { if letters == std.bytes.of_str(lane_name(lane)) { return .Some(lane) } }
+    .None
+}
+
+priv fn StatSites.dlc(mut sites: StatSites) -> Option<u32> needs { engine.memory.Game } {
+    if sites.dlc_mask is .Some(known) { return known }
+    let at = quiet_site(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA)
+    let mask: Option<u32> = if at is .Some(address) { engine.memory.read<u32>(address) } else { .None }
+    sites.dlc_mask = .Some(mask)
+    mask
+}
+priv fn StatSites.thrust(mut sites: StatSites) -> Option<i64> needs { engine.memory.Game } {
+    if sites.thrust_factor is .Some(known) { return known }
+    let at = quiet_site(THRUST_FACTOR_RVA)
+    let factor: Option<i64> = if at is .Some(address) { engine.memory.read<i64>(address) } else { .None }
+    sites.thrust_factor = .Some(factor)
+    factor
+}
+
+/// The fields of a design that say what its figures hang on.
+@derive(Copy)
+struct StatMeta { upgrades: u32, modules: u32, bonus_sources: u32, named_bonuses: u32, organisation_bonuses: u32, resource_build_cost: Option<i64>, definition: u64, classifier_flags: u64, equipment_token: u32 }
+
+fn StatMeta.read(rows: engine.memory.Gathered<EquipmentVariant>, row: u64) -> Option<StatMeta> needs { engine.memory.Game } {
+    let .Some(upgrades) = rows.read(row, UPGRADES_COUNT) else { return .None }
+    let .Some(modules) = rows.read(row, MODULES_COUNT) else { return .None }
+    let .Some(bonus_sources) = rows.read(row, BONUS_SOURCES_COUNT) else { return .None }
+    let .Some(named_bonuses) = rows.read(row, NAMED_BONUSES_COUNT) else { return .None }
+    let .Some(organisation_bonuses) = rows.read(row, ORGANISATION_BONUSES_COUNT.now()) else { return .None }
+    let resource_build_cost = rows.read(row, BUILD_COST.now())
+    let .Some(definition) = rows.read(row, EquipmentVariant.DEFINITION.now()) else { return .None }
+    let .Some(classifier_flags) = rows.read(row, EquipmentVariant.CLASSIFIER_FLAGS.now()) else { return .None }
+    let .Some(equipment_token) = rows.read(row, EquipmentVariant.EQUIPMENT_TOKEN) else { return .None }
+    .Some(StatMeta { upgrades, modules, bonus_sources, named_bonuses, organisation_bonuses, resource_build_cost, definition, classifier_flags, equipment_token })
+}
+fn StatMeta.fingerprint(meta: StatMeta, mut sites: StatSites) -> VariantStatFingerprint needs { engine.memory.Game } {
+    let is_designed_plane = meta.classifier_flags & DESIGNER_PLANE_MASK != 0
+    let dlc_mask: Option<u32> = if is_designed_plane { sites.dlc() } else { .None }
+    let thrust_factor: Option<i64> = if is_designed_plane { sites.thrust() } else { .None }
+    VariantStatFingerprint {
+        upgrades: meta.upgrades
+        modules: meta.modules
+        bonus_sources: meta.bonus_sources
+        named_bonuses: meta.named_bonuses
+        org_bonuses: meta.organisation_bonuses
+        resource_build_cost: meta.resource_build_cost
+        definition: meta.definition
+        classifier_flags: meta.classifier_flags
+        equipment_token: meta.equipment_token
+        dlc_mask
+        thrust_factor
+    }
+}
+
+/// The figures of a kind of equipment, and how many bonuses it has that hang on the reliability.
+@derive(Copy)
+priv struct KindStats { reliability_bonuses: Option<i32>, base: [Option<i64>; 10] }
+
+/// `.None` unless the kind is the one that the design names.
+fn KindStats.read(rows: engine.memory.Gathered<EquipmentType>, row: u64, token: u32, sites: StatSites) -> Option<KindStats> needs { engine.memory.Game } {
+    if rows.object(row).address == 0 || sites.kind.is_none() || sites.null_kind.is_none() { return .None }
+    let table: engine.memory.Field<EquipmentType, u64> = engine.memory.Field { offset: 0 }
+    let found = rows.read(row, table)
+    if (found != sites.kind && found != sites.null_kind) || rows.read(row, EquipmentType.TOKEN) != .Some(token) { return .None }
+    let base: [Option<i64>; 10] = [.None; 10]
+    for lane in 0..10u64 {
+        let field: engine.memory.Field<EquipmentType, i64> = engine.memory.Field { offset: TYPE_STATS + exe.sites.native_stat_index(LANE_STATS[lane]) * 8 }
+        base[lane] = rows.read(row, field)
+    }
+    .Some(KindStats { reliability_bonuses: rows.read(row, TYPE_RELIABILITY_BONUS_COUNT.now()), base })
+}
+
+/// A list of figures and amounts inside an object.
+priv fn stat_list(object: u64, offset: u64, why: str) -> engine.memory.List needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    need(engine.memory.List.read(need(plus(object, offset), DESIGN_LOST)?, 16), why)?
+}
+
+/// Calls `each` with the number and the amount of every entry, up to the first that cannot be read.
+priv fn visit_pairs(list: engine.memory.List, why: str, each: (u32, i64) -> () fails E) needs { engine.memory.Memory } fails { engine.memory.Refused, E } {
+    let page: [u8; 512] = [0; 512]
+    let first: u32 = 0
+    while first < list.count {
+        let count = std.num.min(list.count - first, 32)
+        let at = list.element(first, 16)
+        let is_whole = if at is .Some(address) { engine.memory.read_bytes(address, mut page[..count.to_u64() * 16]) } else { false }
+        for i in 0..count {
+            let place = i.to_u64() * 16
+            if !is_whole { fill(need(list.element(first + i, 16), why)?, mut page[place..place + 16], why)? }
+            each(std.bytes.load_u32_le(page, place), std.bytes.load_i64_le(page, place + 8))?
+        }
+        first += count
+    }
+}
+
+/// How much a kind of equipment makes of each figure of its modules. The first entry of a figure counts.
+priv struct ModuleFactors { factors: [Option<i64>; 10], is_whole: bool }
+
+priv fn ModuleFactors.read(list: engine.memory.List) -> ModuleFactors needs { engine.memory.Memory, exe.sites.Sites } {
+    let factors: [Option<i64>; 10] = [.None; 10]
+    let read = try visit_pairs(list, "") { native, factor =>
+        if lane_of_native(native) is .Some(lane) && factors[lane].is_none() { factors[lane] = .Some(factor) }
+    }
+    ModuleFactors { factors, is_whole: read.is_ok() }
+}
+priv fn ModuleFactors.scaled(factors: ModuleFactors, lane: u64, value: i64) -> i64 fails { engine.memory.Refused } {
+    if factors.factors[lane].is_none() && !factors.is_whole { return refuse("variant stat module multiplier unreadable")? }
+    need(grown(value, factors.factors[lane] ?? 0), OVERFLOW)?
+}
+
+/// The three lists of an upgrade or a module: what it adds, what it multiplies, what it averages.
+priv struct PartStats { add: engine.memory.List, multiply: engine.memory.List, average: engine.memory.List }
+
+priv const UPGRADE_LOST: str = "variant stat upgrade stats unreadable"
+priv const MODULE_LOST: str = "variant stat module stats unreadable"
+
+priv fn upgrade_stats(upgrade: u64, table: u64) -> PartStats needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if need(engine.memory.read<u64>(upgrade), "variant stat upgrade vtable unreadable")? != table { return refuse("variant stat upgrade vtable mismatch")? }
+    PartStats {
+        add: stat_list(upgrade, engine.parts.EquipmentUpgrade.ADD_STATS.offset, UPGRADE_LOST)?
+        multiply: stat_list(upgrade, engine.parts.EquipmentUpgrade.MULTIPLY_STATS.offset, UPGRADE_LOST)?
+        average: stat_list(upgrade, engine.parts.EquipmentUpgrade.AVERAGE_STATS.offset, UPGRADE_LOST)?
+    }
+}
+priv fn module_stats(module: u64, table: u64) -> PartStats needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    if need(engine.memory.read<u64>(module), "variant stat module vtable unreadable")? != table { return refuse("variant stat module vtable mismatch")? }
+    PartStats {
+        add: stat_list(module, engine.parts.EquipmentModule.ADD_STATS.offset, MODULE_LOST)?
+        multiply: stat_list(module, engine.parts.EquipmentModule.MULTIPLY_STATS.offset, MODULE_LOST)?
+        average: stat_list(module, engine.parts.EquipmentModule.AVERAGE_STATS.offset, MODULE_LOST)?
+    }
+}
+
+/// Adds the amounts of a list to the multipliers of their figures.
+priv fn multiply_all(list: engine.memory.List, why: str, mut totals: [Accumulator; 10]) needs { engine.memory.Memory, exe.sites.Sites } fails { engine.memory.Refused } {
+    visit_pairs(list, why) { native, value =>
+        if lane_of_native(native) is .Some(lane) { totals[lane].multiply = sum(totals[lane].multiply, value)? }
+    }?
+}
+
+priv fn add_named_bonuses(variant: u64, mut totals: [Accumulator; 10]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let lost = "variant stat named equipment bonus unreadable"
+    let handles = need(engine.memory.List.read(need(plus(variant, EquipmentVariant.NAMED_BONUSES.offset), DESIGN_LOST)?, 4), lost)?
+    let numbers: Vec<u32> = []
+    handles.push_numbers(mut numbers, lost)?
+    let is_live = numbers.any { handle => handle != std.u32.MAX }
+    if !is_live { return }
+    let _ = visit_named_sources(variant) { bonus, _owner, _handle =>
+        let unreadable = "variant stat named equipment bonus stats unreadable"
+        let specific = need(plus(bonus, NamedBonus.SPECIFIC.offset), DESIGN_LOST)?
+        multiply_all(stat_list(specific, BonusSource.STATS.offset, unreadable)?, unreadable, mut totals)?
+    }?
+}
+
+priv fn add_organisation_bonuses(variant: u64, mut sites: StatSites, mut totals: [Accumulator; 10]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let lost = "variant stat organisation bonus unreadable"
+    let bonuses = stat_list(variant, ORGANISATION_BONUSES.now().offset, lost)?
+    visit_pairs(bonuses, lost) { token, value =>
+        if value != 0 {
+            let lane = sites.lane_of_word(token)?
+            if lane is .Some(found) { totals[found].multiply = sum(totals[found].multiply, value)? }
+        }
+    }?
+}
+
+priv fn add_bonus_sources(variant: u64, sites: StatSites, mut totals: [Accumulator; 10]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if sites.specific_bonus.is_none() || sites.trait_bonus.is_none() { return refuse("variant stat bonus source site unlocated")? }
+    let sources = need(engine.memory.List.read(need(plus(variant, EquipmentVariant.BONUS_SOURCES.offset), DESIGN_LOST)?, 8), "variant stat bonus source array unreadable")?
+    sources.pointers("variant stat bonus source pointer unreadable") { _ordinal, bonus =>
+        if bonus == 0 { return refuse("variant stat bonus source pointer null")? }
+        let table = engine.memory.read<u64>(bonus)
+        if table.is_none() { return refuse("variant stat bonus source vtable unreadable")? }
+        if table != sites.specific_bonus && table != sites.trait_bonus { return refuse("variant stat bonus source identity mismatch")? }
+        let unreadable = "variant stat bonus source stats unreadable"
+        multiply_all(stat_list(bonus, BonusSource.STATS.offset, unreadable)?, unreadable, mut totals)?
+    }?
+}
+
+/// The entries of a list of parts, 16 bytes each.
+priv fn visit_parts(list: engine.memory.List, why: str, each: [u8] -> () fails E) needs { engine.memory.Memory } fails { engine.memory.Refused, E } {
+    let entry: [u8; 16] = [0; 16]
+    for i in 0..list.count {
+        fill(need(list.element(i, 16), why)?, mut entry, why)?
+        each(entry)?
+    }
+}
+priv fn product(level: i64, value: i64) -> i64 fails { engine.memory.Refused } { level.checked_mul(value) catch { std.Overflow {} => refuse(OVERFLOW)? } }
+
+priv fn add_upgrades(variant: u64, sites: StatSites, mut totals: [Accumulator; 10]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = need(sites.upgrade, "variant stat upgrade site unlocated")?
+    let entries = need(engine.memory.List.read(need(plus(variant, EquipmentVariant.UPGRADES.offset + 8), DESIGN_LOST)?, 16), "variant stat upgrade array unreadable")?
+    visit_parts(entries, "variant stat upgrade entry unreadable") { entry =>
+        let upgrade = std.bytes.load_u64_le(entry, 0)
+        if upgrade == 0 { return refuse("variant stat upgrade pointer null")? }
+        let level = entry[8].to_i64()
+        let stats = upgrade_stats(upgrade, table)?
+        visit_pairs(stats.add, UPGRADE_LOST) { native, value =>
+            if lane_of_native(native) is .Some(lane) { totals[lane].add = sum(totals[lane].add, product(level, value)?)? }
+        }?
+        visit_pairs(stats.multiply, UPGRADE_LOST) { native, value =>
+            if lane_of_native(native) is .Some(lane) { totals[lane].multiply = sum(totals[lane].multiply, product(level, value)?)? }
+        }?
+        visit_pairs(stats.average, UPGRADE_LOST) { native, value =>
+            if lane_of_native(native) is .Some(lane) {
+                totals[lane].average_sum = sum(totals[lane].average_sum, product(level, value)?)?
+                totals[lane].average_count = counted(totals[lane].average_count)?
+            }
+        }?
+    }?
+}
+priv fn counted(count: i32) -> i32 fails { engine.memory.Refused } { if count == std.i32.MAX { refuse(OVERFLOW)? } else { count + 1 } }
+
+priv fn add_modules(variant: u64, definition: u64, sites: StatSites, mut totals: [Accumulator; 10]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = need(sites.module, "variant stat module site unlocated")?
+    let lost = "variant stat module multiplier array unreadable"
+    let add_list = stat_list(definition, TYPE_ADD_MULTIPLIERS.now().offset, lost)?
+    let multiply_list = stat_list(definition, TYPE_MULTIPLY_MULTIPLIERS.now().offset, lost)?
+    let adding = ModuleFactors.read(add_list)
+    let multiplying = ModuleFactors.read(multiply_list)
+    let entries = need(engine.memory.List.read(need(plus(variant, EquipmentVariant.MODULES.offset + 8), DESIGN_LOST)?, 16), "variant stat module array unreadable")?
+    visit_parts(entries, "variant stat module entry unreadable") { entry =>
+        let module = std.bytes.load_u64_le(entry, 8)
+        if module == 0 { return refuse("variant stat module pointer null")? }
+        let stats = module_stats(module, table)?
+        visit_pairs(stats.add, MODULE_LOST) { native, value =>
+            if lane_of_native(native) is .Some(lane) { totals[lane].add = sum(totals[lane].add, adding.scaled(lane, value)?)? }
+        }?
+        visit_pairs(stats.multiply, MODULE_LOST) { native, value =>
+            if lane_of_native(native) is .Some(lane) { totals[lane].multiply = sum(totals[lane].multiply, multiplying.scaled(lane, value)?)? }
+        }?
+        visit_pairs(stats.average, MODULE_LOST) { native, value =>
+            if lane_of_native(native) is .Some(lane) {
+                totals[lane].average_sum = sum(totals[lane].average_sum, adding.scaled(lane, value)?)?
+                totals[lane].average_count = counted(totals[lane].average_count)?
+            }
+        }?
+    }?
+}
+
+/// Adds the bonuses of a kind that grow with the design's reliability. Answers for each figure why it cannot be worked
+/// out, if it cannot.
+priv fn add_reliability_bonuses(definition: u64, base: Option<i64>, mut totals: [Accumulator; 10]) -> [Option<str>; 10] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let failures: [Option<str>; 10] = [.None, .None, .None, .None, .None, .None, .None, .None, .None, .None]
+    let reliability = try { totals[RELIABILITY].total(need(base, BASE_UNREADABLE)?)? }
+    let lost = "variant stat reliability bonus array unreadable"
+    let bonuses = stat_list(definition, TYPE_RELIABILITY_BONUSES.now().offset, lost)?
+    visit_pairs(bonuses, lost) { native, value =>
+        if lane_of_native(native) is .Some(lane) && value != 0 {
+            let grown_by = try add_share(totals[lane].add, value, reliability)
+            if grown_by is .Ok(add) { totals[lane].add = add }
+            if grown_by is .Err(refused) && failures[lane].is_none() { failures[lane] = .Some(refused.why.clone()) }
+        }
+    }?
+    failures
+}
+priv fn add_share(add: i64, value: i64, reliability: Result<i64, engine.memory.Refused>) -> i64 fails { engine.memory.Refused } {
+    match reliability {
+        .Ok(share) => sum(add, share_of(value, std.num.clamp(share, 0, STAT_ONE))?)?
+        .Err(refused) => refuse(refused.why)?
+    }
+}
+/// `value` times a share of 100,000, cut towards zero.
+priv fn share_of(value: i64, share: i64) -> i64 fails { engine.memory.Refused } { game.number.mul_div(value, share, STAT_ONE) catch { std.Overflow {} => refuse(OVERFLOW)? } }
+
+/// The ten figures as the game has to have worked them out.
+priv fn expected_stats(variant: u64, meta: StatMeta, kind: KindStats, reliability_bonuses: i32, mut sites: StatSites) -> Vec<Result<i64, engine.memory.Refused>> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let totals: [Accumulator; 10] = [Accumulator {}; 10]
+    if meta.named_bonuses > 0 { add_named_bonuses(variant, mut totals)? }
+    if meta.organisation_bonuses > 0 { add_organisation_bonuses(variant, mut sites, mut totals)? }
+    if meta.bonus_sources > 0 { add_bonus_sources(variant, sites, mut totals)? }
+    if meta.upgrades > 0 { add_upgrades(variant, sites, mut totals)? }
+    if meta.modules > 0 { add_modules(variant, meta.definition, sites, mut totals)? }
+    let failures: [Option<str>; 10] = [.None, .None, .None, .None, .None, .None, .None, .None, .None, .None]
+    if reliability_bonuses != 0 { failures = add_reliability_bonuses(meta.definition, kind.base[RELIABILITY], mut totals)? }
+    let expected: Vec<Result<i64, engine.memory.Refused>> = []
+    for lane in 0..10u64 {
+        let figure = try {
+            if failures[lane] is .Some(why) { refuse<()>(why)? }
+            totals[lane].total(need(kind.base[lane], BASE_UNREADABLE)?)?
+        }
+        expected.push(move figure)
+    }
+    expected
+}
+
+priv fn expected_of(expected: [Result<i64, engine.memory.Refused>], lane: u64) -> i64 fails { engine.memory.Refused } {
+    match expected[lane] {
+        .Ok(value) => value
+        .Err(refused) => refuse(refused.why)?
+    }
+}
+
+/// Fails unless the game's figure `value` is the one that was worked out. The game keeps some figures within bounds.
+priv fn verify_lane(mut sites: StatSites, lane: u64, value: i64, expected: [Result<i64, engine.memory.Refused>], meta: StatMeta, has_no_parts: bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let is_plane = meta.classifier_flags & game.values.native.equipment_type.PLANE_MASK != 0
+    if lane == AIR_DEFENCE && is_plane && value < STAT_ONE { return refuse("variant stat air_defence below plane minimum")? }
+    if lane == AIR_AGILITY && is_plane && value < STAT_ONE { return refuse("variant stat air_agility below plane minimum")? }
+    if lane == MAXIMUM_SPEED && value < 0 { return refuse("variant stat maximum_speed is negative")? }
+    if lane == RELIABILITY && value < 0 { return refuse("variant stat reliability is negative")? }
+    if lane == BUILD_COST_IC && has_no_parts && value != need(meta.resource_build_cost, "variant stat resource build cost unreadable")? {
+        return refuse("variant stat build_cost_ic disagrees with resource build cost")?
+    }
+    let wanted = expected_of(expected, lane)?
+    let least = if is_plane { std.num.max(wanted, STAT_ONE) } else { wanted }
+    let is_right = if lane == AIR_DEFENCE { value == least }
+        else if lane == AIR_AGILITY { value == agility(mut sites, wanted, least, expected, meta)? }
+        else if lane == MAXIMUM_SPEED { value == std.num.max(wanted, 0) }
+        else if lane == RELIABILITY { value == std.num.max(wanted, 0) || (wanted > STAT_ONE && value == STAT_ONE) }
+        else { value == wanted }
+    if !is_right { return refuse(mismatch(lane))? }
+}
+
+/// A plane of the designer gets more agile the more its thrust exceeds its weight, if the expansion By Blood Alone is there.
+priv fn agility(mut sites: StatSites, wanted: i64, least: i64, expected: [Result<i64, engine.memory.Refused>], meta: StatMeta) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if meta.classifier_flags & DESIGNER_PLANE_MASK == 0 { return least }
+    let dlc = sites.dlc()
+    if dlc is .Some(mask) && mask & BY_BLOOD_ALONE == 0 { return least }
+    let weight = expected_of(expected, WEIGHT)?
+    let thrust = expected_of(expected, THRUST)?
+    if weight >= thrust { return least }
+    if dlc.is_none() { return refuse("variant stat dlc feature mask unreadable")? }
+    let factor = need(sites.thrust(), "variant stat thrust agility factor unreadable")?
+    let surplus = thrust.checked_sub(weight) catch { std.Overflow {} => refuse(OVERFLOW)? }
+    std.num.max(sum(share_of(surplus, factor)?, wanted)?, STAT_ONE)
+}
+
+/// Whether nothing changes the figures of the kind.
+priv fn is_unmodified(meta: StatMeta, reliability_bonuses: i32) -> bool {
+    meta.upgrades == 0 && meta.modules == 0 && meta.bonus_sources == 0 && meta.named_bonuses == 0 && meta.organisation_bonuses == 0 && reliability_bonuses == 0
+}
+priv fn worked_out(variant: u64, meta: StatMeta, kind: KindStats, reliability_bonuses: i32, mut sites: StatSites) -> Vec<Result<i64, engine.memory.Refused>> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if is_unmodified(meta, reliability_bonuses) { return [try need(kind.base[lane], BASE_UNREADABLE) for lane in 0..10u64] }
+    expected_stats(variant, meta, kind, reliability_bonuses, mut sites)?
+}
+
+/// One figure of one design, checked.
+pub fn EquipmentVariant.verified_cached_stat<A: StatWitness>(variant: u64, lane: u64, witness: A) -> VerifiedStat needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if lane >= EquipmentVariant.STAT_LANE_COUNT { return refuse("variant stat lane index out of bounds")? }
+    let before = StatWitness.quiet(witness)?
+    let expected_table = need(quiet_site(EquipmentVariantIdentity.VTABLE_RVA), "variant vtable site unlocated")?
+    let head: [u8; 16] = [0; 16]
+    fill(variant, mut head, "variant identity unreadable")?
+    let variant_id = EquipmentVariantIdentity.identity_from_header(expected_table, head)?
+    let sites = StatSites.locate()
+    if !sites.is_rebuild_located { return refuse("variant stat rebuild site unlocated")? }
+    let rows = engine.memory.gather([variant], STAT_SHAPE.now())
+    let meta = need(StatMeta.read(rows, 0), "variant stat metadata unreadable")?
+    let kinds = engine.memory.gather([meta.definition], TYPE_STAT_SHAPE.now())
+    let kind = need(KindStats.read(kinds, 0, meta.equipment_token, sites), UNVERIFIED)?
+    let reliability_bonuses = need(kind.reliability_bonuses, UNVERIFIED)?
+    let expected = worked_out(variant, meta, kind, reliability_bonuses, mut sites)?
+    let value = need(rows.read(0, lane_field(lane)), "variant stat lane unreadable")?
+    verify_lane(mut sites, lane, value, expected, meta, meta.upgrades == 0 && meta.modules == 0 && reliability_bonuses == 0)?
+    if StatWitness.quiet(witness)? != before { return refuse("variant stat writer crossed read")? }
+    VerifiedStat { variant_id, classifier_flags: meta.classifier_flags, value }
+}
+
+/// Where the running game keeps a figure of a design.
+priv fn lane_field(lane: u64) -> engine.memory.Field<EquipmentVariant, i64> needs { exe.sites.Sites } { engine.memory.Field { offset: EquipmentVariant.STATS.offset + exe.sites.native_stat_index(LANE_STATS[lane]) * 8 } }
