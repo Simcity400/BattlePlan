@@ -4,7 +4,7 @@
     python blood/parity/X6/compare.py --game DIR --work DIR --wrong [--only PART ...]
 
 --game and --mod are folders that hold common/defines; hoi4.exe lies in the first. The programs, the cases and the answers
-stay in --work, outside the repository. PART is made, facts, cases, noise, game, functions or lua.
+stay in --work, outside the repository. What the Rust side built there is used again while its sources are older. PART is made, facts, cases, noise, game, functions, lua or tests.
 
   made       the generated Blood files are what the oracle writes, and pkg/x86's own test expects what it says
   facts      every register, memory size and mnemonic; codes with names; a decoder that jumps about
@@ -13,9 +13,10 @@ stay in --work, outside the repository. PART is made, facts, cases, noise, game,
   game       the game's code section, decoded at every place
   functions  each function of the game, walked from its start to its end
   lua        scripts of our own, and the defines of the game and of each mod
+  tests      the packages' own tests, which need no Rust
 
---wrong puts one wrong value after the other into the code of each package and shows that a comparison finds it. It works
-on a copy in --work.
+--wrong puts one wrong value after the other into the code of each package and shows that a comparison finds it, and the
+package's own tests too, because only they stay when the Rust code goes. It works on a copy in --work.
 """
 import argparse
 from itertools import zip_longest
@@ -37,6 +38,7 @@ import blood
 OWN = TREE / "apps" / "parity" / "X6"
 EXE = ".exe" if os.name == "nt" else ""
 CRATES = {"lazy_static": ("1.5.1", "2018", []), "iced_x86": ("1.22.0", "2021", ["std", "decoder", "encoder", "op_code_info", "instr_info"])}
+PARTS = ["made", "facts", "cases", "noise", "game", "functions", "lua", "tests"]
 
 WRONG = [
     ("pkg/x86/decoder.blood", "f.rex = 0\n    }", "}", "cases"),
@@ -46,9 +48,17 @@ WRONG = [
     ("pkg/x86/names.blood", ".RAX, .RCX, .RDX, .RBX", ".RAX, .RCX, .RBX, .RDX", "facts"),
     ("pkg/x86/instruction.blood", "i.len() - behind - size", "i.len() - size", "cases"),
     ("pkg/x86/writes.blood", "1 + (i.displacement & 31)", "(i.displacement & 31)", "cases"),
-    ("pkg/x86/writes.blood", "i.is_repeated && full == .RCX", "full == .RCX", "cases"),
+    ("pkg/x86/writes.blood", "has(shape, REPEATS) && i.is_repeated { f(", "has(shape, REPEATS) { f(", "tests"),
+    ("pkg/x86/writes.blood", "let is_written = false", "let is_written = full == .RSP", "tests"),
+    ("pkg/x86/writes.blood", "if register == full {", "if register == full && full != .RSP {", "tests"),
+    ("pkg/x86/writes.blood", "f(i.registers[n].full_register())", "f(i.registers[n])", "tests"),
+    ("pkg/x86/writes.blood", "if has(shape, WRITES_MASK) { f(mask_register(i.mask.to_u64())) }", "", "tests"),
+    ("pkg/x86/writes.blood", "i.registers[0].number() ^ 1", "i.registers[0].number()", "tests"),
     ("pkg/lua/native/script.c", "s->steps++ < s->most_steps", "s->steps++ <= s->most_steps", "lua"),
     ("pkg/lua/native/script.c", "enum { FIRST = 10, LAST = 11 }", "enum { FIRST = 10, LAST = 10 }", "lua"),
+    ("pkg/lua/native/script.c", "#define HELD_BY_MLUA 3864", "#define HELD_BY_MLUA 3856", "lua"),
+    ("pkg/lua/native/script.c", "lua_rawgeti(L, LUA_REGISTRYINDEX, HANDLE_ERROR)", "lua_pushcfunction(L, handle_error)", "tests"),
+    ("pkg/lua/values.blood", ".Nil => return .Nil\n", ".Nil => fail Error { why: \"runtime error: only the script can tell what '$key' is\" }\n", "lua"),
     ("pkg/lua/values.blood", "number < 9223372036854775808.0", "number <= 9223372036854775808.0", "lua"),
     ("pkg/lua/values.blood", "if key is .Text(text) { return table.texts.lookup(text) }", "if key is .Text(_) { return .None }", "lua"),
     ("pkg/lua/values.blood", "    table.others.lookup(plain)\n", "    if plain.kind == NUMBER { return .None }\n    table.others.lookup(plain)\n", "lua"),
@@ -86,17 +96,19 @@ class Comparison:
         run(["rustc", "--edition", edition, "-O", *more, *extern, "-L", self.work, source, "-o", out])
 
     def rust_side(self):
+        oracle, answers, game = OWN / "oracle", self.work / f"answers{EXE}", self.game / "hoi4.exe"
+        lacks = lambda name, *sources: not (made := self.work / name).is_file() or any(source.stat().st_mtime > made.stat().st_mtime for source in sources)
         for name in CRATES:
-            if not (self.work / f"lib{name}.rlib").is_file():
+            if lacks(f"lib{name}.rlib"):
                 self.library(name)
         for name in ("names", "tables", "answers"):
-            self.rustc(OWN / "oracle" / f"{name}.rs", self.work / f"{name}{EXE}")
-        run(["bash", (OWN / "oracle" / "lua.sh").as_posix(), (self.work / f"lua-answers{EXE}").as_posix()])
-        answers = self.work / f"answers{EXE}"
-        run([answers, "cases", self.work / "cases.bin"])
-        run([answers, "noise", self.work / "noise.bin"])
-        run([answers, "section", self.game / "hoi4.exe", self.work / "game.bin"])
-        run([answers, "functions", self.game / "hoi4.exe", self.work / "functions.bin"])
+            if lacks(f"{name}{EXE}", oracle / f"{name}.rs", oracle / "probe.rs"):
+                self.rustc(oracle / f"{name}.rs", self.work / f"{name}{EXE}")
+        if lacks(f"lua-answers{EXE}", oracle / "lua.rs", ROOT / "crates" / "content-reader-define-values" / "src" / "lib.rs", ROOT / "Cargo.lock"):
+            run(["bash", (oracle / "lua.sh").as_posix(), (self.work / f"lua-answers{EXE}").as_posix()])
+        for out, words in {"cases": ["cases"], "noise": ["noise"], "game": ["section", game], "functions": ["functions", game]}.items():
+            if lacks(f"{out}.bin", answers):
+                run([answers, *words, self.work / f"{out}.bin"])
         run([sys.executable, OWN / "lua_cases.py", self.work / "scripts", self.game, *self.mods], self.work / "lua.txt")
 
     def our_side(self, out="ours", dev=()):
@@ -109,10 +121,15 @@ class Comparison:
         return built.returncode == 0
 
     def own_tests(self, file):
-        """Whether the tests of the package that holds `file` pass."""
+        """Whether the tests of the package that holds `file` pass. Ends the comparison if they don't build."""
         toolchain = blood.toolchain()
         with blood.ticket(["light"], f"test {file}"):
-            return subprocess.run([str(toolchain / blood.PARTS[0]), "test", "/".join(file.split("/")[:2]), "--timeout", "120"], capture_output=True, env=blood.environment(toolchain), cwd=self.tree).returncode == 0
+            done = subprocess.run([str(toolchain / blood.PARTS[0]), "test", "/".join(file.split("/")[:2]), "--timeout", "120"], capture_output=True, env=blood.environment(toolchain), cwd=self.tree)
+        said = (done.stdout + done.stderr).decode(errors="replace")
+        failed = re.search(r"\bfailed=(\d+)", said)
+        if not failed:
+            sys.exit(f"the tests of {file} do not run\n{said[-1500:]}")
+        return failed[1] == "0" and done.returncode == 0
 
     def words(self, part):
         files = {"cases": ["cases", "cases.bin"], "noise": ["places", "noise.bin"], "game": ["places", "game.bin"], "functions": ["walk", "game.bin", "functions.bin"]}
@@ -145,11 +162,16 @@ class Comparison:
         return self.answer(self.work / f"{'lua-answers' if part == 'lua' else 'answers'}{EXE}", part, "rust")
 
     def differences(self, part, theirs, ours):
-        """The pairs of lines that differ, and how many more do as parity/X6.toml allows."""
-        meant = lambda line: any(entry["part"] == part and entry["ours"] in line for entry in self.allowed)
-        differ = [pair for pair in zip_longest(theirs, ours, fillvalue="nothing") if pair[0] != pair[1]]
-        left = [pair for pair in differ if not meant(pair[1])]
-        return left, len(differ) - len(left)
+        """The pairs of lines that differ, and how many more do as parity/X6.toml allows. It says how many lines each meant
+        difference has; more or fewer are a difference like any other."""
+        left, meant = [pair for pair in zip_longest(theirs, ours, fillvalue="nothing") if pair[0] != pair[1]], 0
+        for entry in (entry for entry in self.allowed if entry["part"] == part):
+            found = [pair for pair in left if entry["ours"] in pair[1]]
+            left = [pair for pair in left if entry["ours"] not in pair[1]]
+            meant += len(found)
+            if len(found) != entry["lines"]:
+                left.append((f"parity/X6.toml allows {entry['lines']} lines with: {entry['ours']}", f"{len(found)} lines, the last: {found[-1][1] if found else 'none'}"))
+        return left, meant
 
     def compare(self, part):
         theirs, ours = self.rust_answer(part), self.answer(self.work / f"ours{EXE}", part, "ours")
@@ -173,9 +195,16 @@ class Comparison:
         self.failed += not good
         print(f"{'PASS' if good else 'FAIL'}  made: pkg/x86/x86_tests.blood expects the oracle's {len(expected)} digests", flush=True)
 
+    def tests(self):
+        for package in ("pkg/x86", "pkg/lua"):
+            good = self.own_tests(f"{package}/")
+            self.failed += not good
+            print(f"{'PASS' if good else 'FAIL'}  tests: those of {package}", flush=True)
+
     def wrong(self, parts):
         """The right code first, so that a difference comes from the wrong value and nothing else. WRONG holds a file, what
-        stands there, what goes in its place, and the part that has to notice. The decoder's cases take an optimised program; the others don't."""
+        stands there, what goes in its place, and the part that has to notice beside the package's own tests. The
+        decoder's cases take an optimised program; the others don't, and `tests` takes none."""
         copy = self.work / "wrong"
         shutil.rmtree(copy, ignore_errors=True)
         skip = shutil.ignore_patterns(".blood", "faults", "__pycache__")
@@ -186,21 +215,22 @@ class Comparison:
         self.tree = copy
         rust = {part: self.rust_answer(part) for part in ("facts", "cases", "lua") if part in parts}
         unchanged = [("pkg/x86/decoder.blood", "", "", part) for part in rust]
+        self.tests()
         for file, right, bad, part in [*unchanged, *(row for row in WRONG if row[3] in parts)]:
             path = copy / file
             before = path.read_text(encoding="utf-8")
             if right and before.count(right) < 1:
                 sys.exit(f"{file} no longer holds: {right}")
             path.write_text(before.replace(right, bad, 1) if right else before, encoding="utf-8", newline="\n")
-            if not self.our_side("wrong-program", dev=() if part == "cases" else ("--dev",)):
+            if part != "tests" and not self.our_side("wrong-program", dev=() if part == "cases" else ("--dev",)):
                 sys.exit(f"{file} does not build with the wrong value\n{self.said[-1500:]}")
-            ours = self.answer(self.work / f"wrong-program{EXE}", part, "wrong")
-            differs = bool(self.differences(part, rust[part], ours)[0])
-            also = "; the package's own tests find it too" if right and not self.own_tests(file) else ""
+            differs = part == "tests" or bool(self.differences(part, rust[part], self.answer(self.work / f"wrong-program{EXE}", part, "wrong"))[0])
+            told = right and not self.own_tests(file)
             path.write_text(before, encoding="utf-8", newline="\n")
-            good = differs == bool(right)
+            good = differs and told if right else not differs
             self.failed += not good
-            print(f"{'PASS' if good else 'FAIL'}  {'found by' if right else 'unchanged code agrees in'} {part}: {file}: {right.strip()[:70]!r}{also}", flush=True)
+            found = " and ".join(name for name, has_found in ((part, differs and part != "tests"), ("the package's own tests", told)) if has_found)
+            print(f"{'PASS' if good else 'FAIL'}  " + (f"found by {found or 'nothing'}: {file}: {right.strip()[:70]!r}" if right else f"unchanged code agrees in {part}"), flush=True)
         shutil.rmtree(copy, ignore_errors=True)
 
 
@@ -209,10 +239,10 @@ def main():
     parser.add_argument("--game", type=Path, required=True)
     parser.add_argument("--mod", type=Path, action="append", default=[])
     parser.add_argument("--work", type=Path, required=True)
-    parser.add_argument("--only", action="append", choices=["made", "facts", "cases", "noise", "game", "functions", "lua"])
+    parser.add_argument("--only", action="append", choices=PARTS)
     parser.add_argument("--wrong", action="store_true")
     options = parser.parse_args()
-    parts = options.only or ["made", "facts", "cases", "noise", "game", "functions", "lua"]
+    parts = options.only or PARTS
     comparison = Comparison(options)
     comparison.rust_side()
     if options.wrong:
@@ -221,7 +251,7 @@ def main():
         if not comparison.our_side():
             sys.exit(comparison.said)
         for part in parts:
-            comparison.made() if part == "made" else comparison.compare(part)
+            comparison.made() if part == "made" else comparison.tests() if part == "tests" else comparison.compare(part)
     print(f"{comparison.failed} failed")
     return 1 if comparison.failed else 0
 
