@@ -14,7 +14,7 @@ priv fn Made.battalion(mut made: Made, address: u64, token: u32, index: i32) {
     made.byte(address + engine.army.SubUnitDefinition.IS_REAL.offset, 1)
     made.number(address + engine.army.SubUnitDefinition.DATABASE_INDEX.offset, index)
 }
-priv fn Made.short_bytes(mut made: Made, address: u64, bytes: [u8]) {
+fn Made.short_bytes(mut made: Made, address: u64, bytes: [u8]) {
     made.put(address, bytes)
     made.byte(address + bytes.len(), 0)
     made.word(address + 0x10, bytes.len())
