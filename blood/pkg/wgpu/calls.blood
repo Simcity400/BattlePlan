@@ -1,0 +1,641 @@
+/// The C interface of wgpu-native (`webgpu.h`, `wgpu.h`), as far as this package uses it. Its operations are private, so
+/// that nobody outside can call one.
+namespace wgpu
+
+@derive(Copy, Eq) @repr(transparent) priv struct CInstance { priv at: u64 }
+@derive(Copy, Eq) @repr(transparent) priv struct CAdapter { priv at: u64 }
+@derive(Copy, Eq) @repr(transparent) priv struct CDevice { priv at: u64 }
+@derive(Copy, Eq) @repr(transparent) priv struct CQueue { priv at: u64 }
+@derive(Copy, Eq) @repr(transparent) priv struct CSurface { priv at: u64 }
+@derive(Copy, Eq) @repr(transparent) priv struct CCommandEncoder { priv at: u64 }
+@derive(Copy, Eq) @repr(transparent) priv struct CCommandBuffer { priv at: u64 }
+@derive(Copy, Eq) @repr(transparent) priv struct CRenderPassEncoder { priv at: u64 }
+@derive(Copy, Eq) @repr(transparent) priv struct CComputePassEncoder { priv at: u64 }
+
+/// `WGPUStringView`. Addresses in these records are plain numbers: with a `std.ffi.Ptr` the compiler lets no C function
+/// fill one in, and reading through one takes `std.Unsafe`, which may not enter a worker.
+@repr(C) @derive(Copy)
+struct CText {
+    at: u64
+    length: u64
+}
+
+fn CText.none() -> CText { CText { at: 0, length: 0 } }
+
+/// A copy of what C said, which C may free afterwards.
+fn CText.read(text: CText) -> str needs { Memory } { if text.at == 0 { "" } else { std.text.from_utf8_lossy(bytes_at(text.at, text.length)) } }
+
+/// `WGPUFault`, which only our own build of the library has.
+@repr(C) @derive(Copy)
+priv struct CFault {
+    kind: u32
+    lost: u32
+    message: CText
+}
+
+priv const NO_ERROR: u32 = 1
+
+/// `WGPUChainedStruct`.
+@repr(C) @derive(Copy)
+priv struct CChain {
+    next: u64
+    kind: u32
+}
+
+priv const SHADER_SOURCE_SPIRV: u32 = 1
+priv const SHADER_SOURCE_WGSL: u32 = 2
+priv const INSTANCE_EXTRAS: u32 = 0x0003_0004
+priv const SAMPLER_EXTRAS: u32 = 0x0003_000B
+
+@repr(C) @derive(Copy)
+priv struct CInstanceDescriptor {
+    next: u64
+    feature_count: u64
+    features: u64
+    limits: u64
+}
+
+@repr(C) @derive(Copy)
+priv struct CInstanceExtras {
+    chain: CChain
+    backends: u64
+    flags: u64
+    dx12_compiler: u32
+    gles3_minor: u32
+    gl_fence: u32
+    dxc_path: CText
+    dxc_shader_model: u32
+    dx12_swapchain: u32
+    creation_budget: u64
+    loss_budget: u64
+    display_kind: u32
+    display: [u64; 2]
+}
+
+@repr(C) @derive(Copy)
+priv struct CAdapterInfo {
+    next: u64
+    vendor: CText
+    architecture: CText
+    device: CText
+    description: CText
+    backend: u32
+    kind: u32
+    vendor_id: u32
+    device_id: u32
+    subgroup_min: u32
+    subgroup_max: u32
+}
+
+@repr(C) @derive(Copy)
+priv struct CLimits {
+    next: u64
+    texture_1d: u32
+    texture_2d: u32
+    texture_3d: u32
+    texture_layers: u32
+    bind_groups: u32
+    bind_groups_and_vertex_buffers: u32
+    bindings_per_group: u32
+    dynamic_uniform_buffers: u32
+    dynamic_storage_buffers: u32
+    sampled_textures: u32
+    samplers: u32
+    storage_buffers: u32
+    storage_textures: u32
+    uniform_buffers: u32
+    uniform_binding_size: u64
+    storage_binding_size: u64
+    uniform_offset_alignment: u32
+    storage_offset_alignment: u32
+    vertex_buffers: u32
+    buffer_size: u64
+    vertex_attributes: u32
+    vertex_stride: u32
+    inter_stage_variables: u32
+    color_attachments: u32
+    color_bytes_per_sample: u32
+    workgroup_storage: u32
+    workgroup_invocations: u32
+    workgroup_x: u32
+    workgroup_y: u32
+    workgroup_z: u32
+    workgroups_per_dimension: u32
+    immediate_size: u32
+}
+
+@repr(C) @derive(Copy)
+priv struct CCallbackInfo {
+    next: u64
+    mode: u32
+    callback: std.ffi.CFn<u64>
+    user1: u64
+    user2: u64
+}
+
+@repr(C) @derive(Copy)
+priv struct CErrorCallbackInfo {
+    next: u64
+    callback: std.ffi.CFn<u64>
+    user1: u64
+    user2: u64
+}
+
+@repr(C) @derive(Copy)
+priv struct CDeviceDescriptor {
+    next: u64
+    label: CText
+    feature_count: u64
+    features: u64
+    limits: u64
+    queue_next: u64
+    queue_label: CText
+    lost: CCallbackInfo
+    error: CErrorCallbackInfo
+}
+
+@repr(C) @derive(Copy)
+priv struct CNamed {
+    next: u64
+    label: CText
+}
+
+fn CNamed.nameless() -> CNamed { CNamed { next: 0, label: CText.none() } }
+
+@repr(C) @derive(Copy)
+priv struct CShaderSourceWgsl {
+    chain: CChain
+    code: CText
+}
+
+@repr(C) @derive(Copy)
+priv struct CShaderSourceSpirv {
+    chain: CChain
+    word_count: u32
+    words: u64
+}
+
+@repr(C) @derive(Copy)
+priv struct CBufferDescriptor {
+    next: u64
+    label: CText
+    usage: u64
+    size: u64
+    mapped: u32
+}
+
+@repr(C) @derive(Copy)
+struct CTextureDescriptor {
+    next: u64
+    label: CText
+    usage: u64
+    dimension: TextureDimension
+    size: Extent
+    format: TextureFormat
+    mips: u32
+    samples: u32
+    view_format_count: u64
+    view_formats: u64
+}
+
+@repr(C) @derive(Copy)
+struct CTextureViewDescriptor {
+    next: u64
+    label: CText
+    format: TextureFormat
+    dimension: TextureViewDimension
+    base_mip: u32
+    mips: u32
+    base_layer: u32
+    layers: u32
+    aspect: TextureAspect
+    usage: u64
+}
+
+@repr(C) @derive(Copy)
+priv struct CSamplerDescriptor {
+    next: u64
+    label: CText
+    address_u: AddressMode
+    address_v: AddressMode
+    address_w: AddressMode
+    mag: FilterMode
+    min: FilterMode
+    mip: FilterMode
+    lod_min: f32
+    lod_max: f32
+    compare: CompareFunction
+    anisotropy: u16
+}
+
+@repr(C) @derive(Copy)
+priv struct CSamplerExtras {
+    chain: CChain
+    border: SamplerBorderColor
+}
+
+@repr(C) @derive(Copy)
+priv struct CLayoutEntry {
+    next: u64
+    binding: u32
+    visibility: u64
+    array_size: u32
+    buffer: CBufferLayout
+    sampler: CSamplerLayout
+    texture: CTextureLayout
+    storage_texture: CStorageTextureLayout
+}
+
+@repr(C) @derive(Copy)
+priv struct CBufferLayout {
+    next: u64
+    kind: BufferBindingType
+    dynamic: u32
+    min_size: u64
+}
+
+@repr(C) @derive(Copy)
+priv struct CSamplerLayout {
+    next: u64
+    kind: SamplerBindingType
+}
+
+@repr(C) @derive(Copy)
+struct CTextureLayout {
+    next: u64
+    sample: TextureSampleType
+    dimension: TextureViewDimension
+    multisampled: u32
+}
+
+@repr(C) @derive(Copy)
+priv struct CStorageTextureLayout {
+    next: u64
+    access: StorageTextureAccess
+    format: TextureFormat
+    dimension: TextureViewDimension
+}
+
+@repr(C) @derive(Copy)
+priv struct CBindGroupLayoutDescriptor {
+    next: u64
+    label: CText
+    count: u64
+    entries: u64
+}
+
+@repr(C) @derive(Copy)
+priv struct CPipelineLayoutDescriptor {
+    next: u64
+    label: CText
+    count: u64
+    groups: u64
+    immediate_size: u32
+}
+
+@repr(C) @derive(Copy)
+priv struct CBindGroupEntry {
+    next: u64
+    binding: u32
+    buffer: Buffer
+    offset: u64
+    size: u64
+    sampler: Sampler
+    view: TextureView
+}
+
+@repr(C) @derive(Copy)
+priv struct CBindGroupDescriptor {
+    next: u64
+    label: CText
+    layout: BindGroupLayout
+    count: u64
+    entries: u64
+}
+
+@repr(C) @derive(Copy)
+priv struct CVertexAttribute {
+    next: u64
+    format: VertexFormat
+    offset: u64
+    location: u32
+}
+
+@repr(C) @derive(Copy)
+priv struct CVertexBufferLayout {
+    next: u64
+    step: VertexStepMode
+    stride: u64
+    count: u64
+    attributes: u64
+}
+
+@repr(C) @derive(Copy)
+priv struct CVertexState {
+    next: u64
+    module: ShaderModule
+    entry: CText
+    constant_count: u64
+    constants: u64
+    buffer_count: u64
+    buffers: u64
+}
+
+@repr(C) @derive(Copy)
+priv struct CPrimitiveState {
+    next: u64
+    topology: PrimitiveTopology
+    strip_index: IndexFormat
+    front_face: FrontFace
+    cull: CullMode
+    unclipped_depth: u32
+}
+
+@repr(C) @derive(Copy)
+priv struct CStencilFace {
+    compare: CompareFunction
+    fail: StencilOperation
+    depth_fail: StencilOperation
+    pass: StencilOperation
+}
+
+@repr(C) @derive(Copy)
+priv struct CDepthStencilState {
+    next: u64
+    format: TextureFormat
+    write: u32
+    compare: CompareFunction
+    front: CStencilFace
+    back: CStencilFace
+    read_mask: u32
+    write_mask: u32
+    bias: i32
+    bias_slope: f32
+    bias_clamp: f32
+}
+
+@repr(C) @derive(Copy)
+priv struct CMultisampleState {
+    next: u64
+    count: u32
+    mask: u32
+    alpha_to_coverage: u32
+}
+
+@repr(C) @derive(Copy)
+priv struct CBlendComponent {
+    operation: BlendOperation
+    source: BlendFactor
+    destination: BlendFactor
+}
+
+@repr(C) @derive(Copy)
+priv struct CBlendState {
+    color: CBlendComponent
+    alpha: CBlendComponent
+}
+
+@repr(C) @derive(Copy)
+priv struct CColorTarget {
+    next: u64
+    format: TextureFormat
+    blend: u64
+    mask: u64
+}
+
+@repr(C) @derive(Copy)
+priv struct CFragmentState {
+    next: u64
+    module: ShaderModule
+    entry: CText
+    constant_count: u64
+    constants: u64
+    target_count: u64
+    targets: u64
+}
+
+@repr(C) @derive(Copy)
+priv struct CRenderPipelineDescriptor {
+    next: u64
+    label: CText
+    layout: PipelineLayout
+    vertex: CVertexState
+    primitive: CPrimitiveState
+    depth: u64
+    multisample: CMultisampleState
+    fragment: u64
+}
+
+@repr(C) @derive(Copy)
+priv struct CColorAttachment {
+    next: u64
+    view: TextureView
+    depth_slice: u32
+    resolve: TextureView
+    load: LoadOp
+    store: StoreOp
+    clear: Color
+}
+
+@repr(C) @derive(Copy)
+priv struct CDepthAttachment {
+    next: u64
+    view: TextureView
+    depth_load: LoadOp
+    depth_store: StoreOp
+    depth_clear: f32
+    depth_read_only: u32
+    stencil_load: LoadOp
+    stencil_store: StoreOp
+    stencil_clear: u32
+    stencil_read_only: u32
+}
+
+@repr(C) @derive(Copy)
+priv struct CRenderPassDescriptor {
+    next: u64
+    label: CText
+    color_count: u64
+    colors: u64
+    depth: u64
+    occlusion: u64
+    timestamps: u64
+}
+
+@repr(C) @derive(Copy)
+priv struct CBufferLayoutOfTexels {
+    offset: u64
+    row_bytes: u32
+    rows: u32
+}
+
+@repr(C) @derive(Copy)
+priv struct CTexelBuffer {
+    layout: CBufferLayoutOfTexels
+    buffer: Buffer
+}
+
+@repr(C) @derive(Copy)
+priv struct CTexelTexture {
+    texture: Texture
+    mip: u32
+    x: u32
+    y: u32
+    z: u32
+    aspect: TextureAspect
+}
+
+@repr(C) @derive(Copy)
+priv struct CComputePipelineDescriptor {
+    next: u64
+    label: CText
+    layout: PipelineLayout
+    stage_next: u64
+    module: ShaderModule
+    entry: CText
+    constant_count: u64
+    constants: u64
+}
+
+@repr(C) @derive(Copy)
+priv struct CComputePassDescriptor {
+    next: u64
+    label: CText
+    timestamps: u64
+}
+
+/// `WGPUSurfaceSourceWindowsHWND`.
+@repr(C) @derive(Copy)
+priv struct CWindowsSource {
+    chain: CChain
+    instance: u64
+    handle: u64
+}
+
+@repr(C) @derive(Copy)
+priv struct CSurfaceConfiguration {
+    next: u64
+    device: CDevice
+    format: TextureFormat
+    usage: u64
+    width: u32
+    height: u32
+    view_format_count: u64
+    view_formats: u64
+    alpha: u32
+    present: PresentMode
+}
+
+@repr(C) @derive(Copy)
+priv struct CSurfaceTexture {
+    next: u64
+    texture: u64
+    status: u32
+}
+
+priv const WINDOWS_SOURCE: u32 = 5
+/// `WGPUSurfaceGetCurrentTextureStatus_Occluded`, one of wgpu's own.
+priv const OCCLUDED: u32 = 0x0003_0001
+/// `WGPUStatus_Success`.
+priv const SUCCESS: u32 = 1
+priv const NO_DEPTH_SLICE: u32 = 0xffff_ffff
+priv const MAP_READ: u64 = 1
+priv const MAP_WRITE: u64 = 2
+/// `WGPUBufferMapState`.
+priv const PENDING: u32 = 2
+priv const MAPPED: u32 = 3
+
+/// A handle of zero is none. Failures are asked for with `take_fault`.
+pub shareable extern service Calls {
+    priv fn version() -> u32 = "wgpuGetVersion";
+    priv fn create_instance(descriptor: CInstanceDescriptor) -> CInstance = "wgpuCreateInstance";
+    priv fn release_instance(instance: CInstance) = "wgpuInstanceRelease";
+    /// Counts the adapters, and fills them in where `out` is given.
+    priv fn adapters(instance: CInstance, options: u64, out: u64) -> std.ffi.CSize = "wgpuInstanceEnumerateAdapters";
+    priv fn release_adapter(adapter: CAdapter) = "wgpuAdapterRelease";
+    priv fn adapter_info(adapter: CAdapter, mut info: CAdapterInfo) -> u32 = "wgpuAdapterGetInfo";
+    priv fn free_adapter_info(move info: CAdapterInfo) = "wgpuAdapterInfoFreeMembers";
+    priv fn adapter_limits(adapter: CAdapter, limits: u64) -> u32 = "wgpuAdapterGetLimits";
+    priv fn adapter_has(adapter: CAdapter, feature: u32) -> u32 = "wgpuAdapterHasFeature";
+    priv fn request_device(adapter: CAdapter, descriptor: CDeviceDescriptor, move done: CCallbackInfo) -> u64 = "wgpuAdapterRequestDevice";
+    @c_symbol("wgpu_card_ready") priv fn device_ready() -> std.ffi.CFn<u64>;
+    priv fn release_device(device: CDevice) = "wgpuDeviceRelease";
+    priv fn queue(device: CDevice) -> CQueue = "wgpuDeviceGetQueue";
+    priv fn release_queue(queue: CQueue) = "wgpuQueueRelease";
+    priv fn destroy_device(device: CDevice) = "wgpuDeviceDestroy";
+    /// Without a submission it is about all of them.
+    priv fn poll(device: CDevice, wait: u32, @ptr submission: Option<[u64]>) -> u32 = "wgpuDevicePoll";
+    priv fn has_finished(device: CDevice, submission: u64) -> u32 = "wgpuDeviceHasFinished";
+    priv fn take_fault(device: CDevice, mut fault: CFault) = "wgpuDeviceTakeFault";
+    priv fn take_instance_fault(instance: CInstance, mut fault: CFault) = "wgpuInstanceTakeFault";
+    priv fn free_fault(move fault: CFault) = "wgpuFaultFreeMembers";
+
+    priv fn create_surface(instance: CInstance, descriptor: CNamed) -> CSurface = "wgpuInstanceCreateSurface";
+    priv fn release_surface(surface: CSurface) = "wgpuSurfaceRelease";
+    priv fn configure_surface(surface: CSurface, configuration: CSurfaceConfiguration) = "wgpuSurfaceConfigure";
+    priv fn acquire(surface: CSurface, mut given: CSurfaceTexture) = "wgpuSurfaceGetCurrentTexture";
+    priv fn present(surface: CSurface) -> u32 = "wgpuSurfacePresent";
+
+    priv fn create_shader(device: CDevice, descriptor: CNamed) -> ShaderModule = "wgpuDeviceCreateShaderModule";
+    priv fn release_shader(module: ShaderModule) = "wgpuShaderModuleRelease";
+    priv fn create_buffer(device: CDevice, descriptor: CBufferDescriptor) -> Buffer = "wgpuDeviceCreateBuffer";
+    priv fn release_buffer(buffer: Buffer) = "wgpuBufferRelease";
+    priv fn map(buffer: Buffer, mode: u64, offset: std.ffi.CSize, size: std.ffi.CSize, move done: CCallbackInfo) -> u64 = "wgpuBufferMapAsync";
+    priv fn map_state(buffer: Buffer) -> u32 = "wgpuBufferGetMapState";
+    priv fn mapped_to_read(buffer: Buffer, offset: std.ffi.CSize, size: std.ffi.CSize) -> u64 = "wgpuBufferGetConstMappedRange";
+    priv fn mapped_to_write(buffer: Buffer, offset: std.ffi.CSize, size: std.ffi.CSize) -> u64 = "wgpuBufferGetMappedRange";
+    priv fn unmap(buffer: Buffer) = "wgpuBufferUnmap";
+    priv fn create_texture(device: CDevice, descriptor: CTextureDescriptor) -> Texture = "wgpuDeviceCreateTexture";
+    priv fn release_texture(texture: Texture) = "wgpuTextureRelease";
+    priv fn create_view(texture: Texture, descriptor: CTextureViewDescriptor) -> TextureView = "wgpuTextureCreateView";
+    priv fn release_view(view: TextureView) = "wgpuTextureViewRelease";
+    priv fn create_sampler(device: CDevice, descriptor: CSamplerDescriptor) -> Sampler = "wgpuDeviceCreateSampler";
+    priv fn release_sampler(sampler: Sampler) = "wgpuSamplerRelease";
+    priv fn create_group_layout(device: CDevice, descriptor: CBindGroupLayoutDescriptor) -> BindGroupLayout = "wgpuDeviceCreateBindGroupLayout";
+    priv fn release_group_layout(layout: BindGroupLayout) = "wgpuBindGroupLayoutRelease";
+    priv fn create_layout(device: CDevice, descriptor: CPipelineLayoutDescriptor) -> PipelineLayout = "wgpuDeviceCreatePipelineLayout";
+    priv fn release_layout(layout: PipelineLayout) = "wgpuPipelineLayoutRelease";
+    priv fn create_group(device: CDevice, descriptor: CBindGroupDescriptor) -> BindGroup = "wgpuDeviceCreateBindGroup";
+    priv fn release_group(group: BindGroup) = "wgpuBindGroupRelease";
+    priv fn create_render_pipeline(device: CDevice, descriptor: CRenderPipelineDescriptor) -> RenderPipeline = "wgpuDeviceCreateRenderPipeline";
+    priv fn release_render_pipeline(pipeline: RenderPipeline) = "wgpuRenderPipelineRelease";
+    priv fn create_compute_pipeline(device: CDevice, descriptor: CComputePipelineDescriptor) -> ComputePipeline = "wgpuDeviceCreateComputePipeline";
+    priv fn release_compute_pipeline(pipeline: ComputePipeline) = "wgpuComputePipelineRelease";
+
+    priv fn write_buffer(queue: CQueue, buffer: Buffer, offset: u64, data: [u8]) = "wgpuQueueWriteBuffer";
+    priv fn write_texture(queue: CQueue, target: CTexelTexture, data: [u8], layout: CBufferLayoutOfTexels, size: Extent) = "wgpuQueueWriteTexture";
+    priv fn submit(queue: CQueue, count: std.ffi.CSize, @ptr commands: [CCommandBuffer]) -> u64 = "wgpuQueueSubmitForIndex";
+    priv fn release_commands(commands: CCommandBuffer) = "wgpuCommandBufferRelease";
+
+    priv fn create_encoder(device: CDevice, descriptor: CNamed) -> CCommandEncoder = "wgpuDeviceCreateCommandEncoder";
+    priv fn release_encoder(encoder: CCommandEncoder) = "wgpuCommandEncoderRelease";
+    priv fn finish(encoder: CCommandEncoder, descriptor: CNamed) -> CCommandBuffer = "wgpuCommandEncoderFinish";
+    priv fn copy_buffer(encoder: CCommandEncoder, source: Buffer, from: u64, target: Buffer, to: u64, size: u64) = "wgpuCommandEncoderCopyBufferToBuffer";
+    priv fn copy_to_texture(encoder: CCommandEncoder, source: CTexelBuffer, target: CTexelTexture, size: Extent) = "wgpuCommandEncoderCopyBufferToTexture";
+    priv fn copy_to_buffer(encoder: CCommandEncoder, source: CTexelTexture, target: CTexelBuffer, size: Extent) = "wgpuCommandEncoderCopyTextureToBuffer";
+    priv fn copy_texture(encoder: CCommandEncoder, source: CTexelTexture, target: CTexelTexture, size: Extent) = "wgpuCommandEncoderCopyTextureToTexture";
+
+    priv fn begin_render(encoder: CCommandEncoder, descriptor: CRenderPassDescriptor) -> CRenderPassEncoder = "wgpuCommandEncoderBeginRenderPass";
+    priv fn end_render(pass: CRenderPassEncoder) = "wgpuRenderPassEncoderEnd";
+    priv fn release_render(pass: CRenderPassEncoder) = "wgpuRenderPassEncoderRelease";
+    priv fn set_pipeline(pass: CRenderPassEncoder, pipeline: RenderPipeline) = "wgpuRenderPassEncoderSetPipeline";
+    priv fn set_group(pass: CRenderPassEncoder, slot: u32, group: BindGroup, count: std.ffi.CSize, @ptr offsets: [u32]) = "wgpuRenderPassEncoderSetBindGroup";
+    priv fn set_blend(pass: CRenderPassEncoder, color: Color) = "wgpuRenderPassEncoderSetBlendConstant";
+    priv fn set_stencil(pass: CRenderPassEncoder, reference: u32) = "wgpuRenderPassEncoderSetStencilReference";
+    priv fn set_scissor(pass: CRenderPassEncoder, x: u32, y: u32, width: u32, height: u32) = "wgpuRenderPassEncoderSetScissorRect";
+    priv fn set_viewport(pass: CRenderPassEncoder, x: f32, y: f32, width: f32, height: f32, least_depth: f32, greatest_depth: f32) = "wgpuRenderPassEncoderSetViewport";
+    priv fn set_index(pass: CRenderPassEncoder, buffer: Buffer, format: IndexFormat, offset: u64, size: u64) = "wgpuRenderPassEncoderSetIndexBuffer";
+    priv fn set_vertex(pass: CRenderPassEncoder, slot: u32, buffer: Buffer, offset: u64, size: u64) = "wgpuRenderPassEncoderSetVertexBuffer";
+    priv fn draw(pass: CRenderPassEncoder, vertices: u32, instances: u32, first: u32, first_instance: u32) = "wgpuRenderPassEncoderDraw";
+    priv fn draw_indexed(pass: CRenderPassEncoder, indices: u32, instances: u32, first: u32, base: i32, first_instance: u32) = "wgpuRenderPassEncoderDrawIndexed";
+    priv fn draw_indirect(pass: CRenderPassEncoder, buffer: Buffer, offset: u64) = "wgpuRenderPassEncoderDrawIndirect";
+    priv fn draw_indexed_indirect(pass: CRenderPassEncoder, buffer: Buffer, offset: u64) = "wgpuRenderPassEncoderDrawIndexedIndirect";
+
+    priv fn begin_compute(encoder: CCommandEncoder, descriptor: CComputePassDescriptor) -> CComputePassEncoder = "wgpuCommandEncoderBeginComputePass";
+    priv fn end_compute(pass: CComputePassEncoder) = "wgpuComputePassEncoderEnd";
+    priv fn release_compute(pass: CComputePassEncoder) = "wgpuComputePassEncoderRelease";
+    priv fn set_compute_pipeline(pass: CComputePassEncoder, pipeline: ComputePipeline) = "wgpuComputePassEncoderSetPipeline";
+    priv fn set_compute_group(pass: CComputePassEncoder, slot: u32, group: BindGroup, count: std.ffi.CSize, @ptr offsets: [u32]) = "wgpuComputePassEncoderSetBindGroup";
+    priv fn dispatch(pass: CComputePassEncoder, x: u32, y: u32, z: u32) = "wgpuComputePassEncoderDispatchWorkgroups";
+    priv fn dispatch_indirect(pass: CComputePassEncoder, buffer: Buffer, offset: u64) = "wgpuComputePassEncoderDispatchWorkgroupsIndirect";
+}
