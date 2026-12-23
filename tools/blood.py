@@ -4,7 +4,8 @@
     python tools/blood.py check|test|lint|run ... the compiler's own commands, run in blood/, their answer unchanged
     python tools/blood.py build PROGRAM [--dev]   battleplan, cli, recorder or collector into blood/build; any other
                                                   arguments go to the compiler, always for an old processor
-    python tools/blood.py ci [--base REF]         everything that must pass before a merge, cheap parts first
+    python tools/blood.py ci [--base REF]         everything that must pass before a merge, cheap parts first; each
+                                                  step takes a ticket of its own
     python tools/blood.py ticket                  who holds a ticket and who waits
     python tools/blood.py ticket KIND[,KIND] [--why TEXT] [--cores N] -- COMMAND ...
                                                   run a command under a ticket: heavy, card, game or timing
@@ -271,11 +272,13 @@ def under_ticket(arguments):
         parser.error(f"name one or more of {', '.join(tickets.KINDS)}, then -- and the command")
     if (threads := 2 * (asked.cores or 0)) > os.cpu_count():
         raise Refused(f"This computer has {os.cpu_count()} threads, not {threads}")
+    if not (program := shutil.which(command[0]) or shutil.which(command[0] + EXE)):
+        raise Refused(f"There is no program {command[0]}")
     game = "game" in asked.kinds
     first = game and "game" not in tickets.held()
-    with ticket(asked.kinds, asked.why or " ".join(command)), tickets.game_lock() if first else contextlib.nullcontext():
+    with ticket(asked.kinds, asked.why or " ".join(command)), tickets.game_lock() if first else contextlib.nullcontext() as lock:
         env = {**os.environ, **({"BLOOD_THREADS": str(threads)} if threads else {})}
-        return tickets.run([shutil.which(command[0]) or command[0], *command[1:]], env, cores=asked.cores, everything=game)
+        return tickets.run([program, *command[1:]], env, cores=asked.cores, everything=game, lock=lock)
 
 
 def config(arguments):
@@ -299,13 +302,14 @@ def packages(tests=False):
 def stubs():
     """1 when a unit marked done still has a stub in one of the folders its parity file names."""
     left = []
-    for done in (TREE / "parity").glob("*.done"):
-        folders = tomllib.loads(done.with_suffix(".toml").read_text(encoding="utf-8")).get("folders")
-        if not folders:
-            raise Refused(f"blood/parity/{done.stem}.toml names no folders, so nothing shows that {done.stem} is done")
-        for folder in folders:
-            left += [f"{done.stem}: {path.relative_to(ROOT).as_posix()}" for path in (TREE / folder).rglob("*.blood")
-                     if "sys.missing(" in path.read_text(encoding="utf-8")]
+    with ticket(["light"], "the search for stubs"):
+        for done in (TREE / "parity").glob("*.done"):
+            folders = tomllib.loads(done.with_suffix(".toml").read_text(encoding="utf-8")).get("folders")
+            if not folders:
+                raise Refused(f"blood/parity/{done.stem}.toml names no folders, so nothing shows that {done.stem} is done")
+            for folder in folders:
+                left += [f"{done.stem}: {path.relative_to(ROOT).as_posix()}" for path in (TREE / folder).rglob("*.blood")
+                         if "sys.missing(" in path.read_text(encoding="utf-8")]
     if left:
         print("Marked done, but a stub is left:", *left, sep="\n", file=sys.stderr)
     return 1 if left else 0
@@ -318,13 +322,19 @@ def accepted():
     return shared() / "accepted" / hashlib.sha256("\n".join(parts).encode()).hexdigest()
 
 
+def repository_tool(*command):
+    """One of the repository's own checks, which fill the processor."""
+    with ticket(["heavy"], " ".join(command)):
+        return tickets.run([sys.executable, *command], dict(os.environ), cwd=ROOT)
+
+
 def ci(arguments):
     """Runs every check that must pass before a merge and stops at the first that does not."""
     parser = argparse.ArgumentParser(prog="python tools/blood.py ci")
     parser.add_argument("--base", default="origin/main", help="what the change is compared with (default origin/main)")
     base = parser.parse_args(arguments).base
-    steps = [("text", lambda: subprocess.call([sys.executable, "tools/ci.py", "check", "--base", base], cwd=ROOT)),
-             ("tool tests", lambda: subprocess.call([sys.executable, "tools/test-python.py"], cwd=ROOT)),
+    steps = [("text", lambda: repository_tool("tools/ci.py", "check", "--base", base)),
+             ("tool tests", lambda: repository_tool("tools/test-python.py")),
              ("stubs", stubs),
              ("check", lambda: compiler("check", [])),
              *((f"lint {folder}", lambda folder=folder: compiler("lint", [folder])) for folder in packages()),
@@ -332,15 +342,14 @@ def ci(arguments):
              *((f"build {name}", lambda name=name: build([name])) for name in PROGRAMS if (TREE / "apps" / name / "package.blood").is_file()),
              *((name, lambda name=name: hook(name, [])) for name in ("refused", "faults", "e2e") if (ROOT / "tools" / "blood" / f"{name}.py").is_file()),
              *([] if accepted().is_file() else [("accept", lambda: hook("accept", []))])]
-    with ticket(["heavy"], "ci"):
-        for at, (name, step) in enumerate(steps):
-            print(f"== {name}", flush=True)
-            started = time.monotonic()
-            code = step()
-            print(f"== {name}: {'pass' if code == 0 else f'FAIL (exit {code})'} in {time.monotonic() - started:.1f} s", flush=True)
-            if code:
-                print(f"Stopped there; not run: {', '.join(rest for rest, _ in steps[at + 1:]) or 'nothing'}")
-                return code
+    for at, (name, step) in enumerate(steps):
+        print(f"== {name}", flush=True)
+        started = time.monotonic()
+        code = step()
+        print(f"== {name}: {'pass' if code == 0 else f'FAIL (exit {code})'} in {time.monotonic() - started:.1f} s", flush=True)
+        if code:
+            print(f"Stopped there; not run: {', '.join(rest for rest, _ in steps[at + 1:]) or 'nothing'}")
+            return code
     print(f"All {len(steps)} steps pass")
     return 0
 
@@ -349,13 +358,16 @@ def hook(name, arguments):
     script = ROOT / "tools" / "blood" / f"{name}.py"
     if not script.is_file():
         raise Refused(f"{name} is no command of this tool and there is no tools/blood/{name}.py; see python tools/blood.py")
-    return tickets.run([sys.executable, str(script), *arguments], environment(toolchain()))
+    return tickets.run([sys.executable, str(script), *arguments], environment(toolchain(), PYTHONIOENCODING="utf-8:replace"))
 
 
 OWN = {"setup": setup, "build": build, "ci": ci, "ticket": under_ticket, "config": config}
 
 
 def main(argv):
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     if not argv or argv[0] in ("-h", "--help"):
         print(__doc__)
         return 0 if argv else 2
@@ -367,7 +379,7 @@ def main(argv):
             code = compiler(command, arguments)
         else:
             code = hook(command, arguments)
-    except (Refused, RuntimeError) as refusal:
+    except (Refused, RuntimeError, OSError) as refusal:
         print(f"blood.py {command}: {refusal}", file=sys.stderr)
         return 2
     return code - 2 ** 32 if code >= 2 ** 31 else code
