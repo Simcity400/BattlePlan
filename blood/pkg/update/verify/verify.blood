@@ -111,3 +111,20 @@ pub fn from_base64(text: str) -> Option<Vec<u8>> {
     }
     .Some(bytes)
 }
+/// The other way round.
+pub fn to_base64(bytes: [u8]) -> str {
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let out: str = ""
+    let at: u64 = 0
+    while at < bytes.len() {
+        let there = std.num.min(bytes.len() - at, 3)
+        let bits: u32 = 0
+        for i in 0..3u64 { bits = bits * 256 + (if i < there { bytes[at + i].to_u32() } else { 0 }) }
+        for i in 0..4u64 {
+            let place = ((bits >> (18 - i * 6).to_u32()) & 63).to_u64()
+            out.push(if i <= there { "${letters[place..place + 1]}" } else { "=" })
+        }
+        at += 3
+    }
+    out
+}

@@ -39,7 +39,7 @@ pub fn read_channel(bytes: [u8]) -> Option<Channel> fails { game.json.Unread } {
 pub fn channel_bytes(channel: Channel) -> Vec<u8> { std.bytes.of_str("{\n  \"channel\": \"${channel.name()}\"\n}") }
 
 /// What Rust prints for an error of a file.
-fn file_error(error: std.sys.IoError) -> str needs { sys.errors.Native } {
+pub fn file_error(error: std.sys.IoError) -> str needs { sys.errors.Native } {
     let windows = std.os.target() is .Windows
     match error.kind {
         .NotFound => sys.errors.text(2)

@@ -1,0 +1,132 @@
+/// The updater at work: see the second half of oracle/update.rs.
+namespace parity_g2
+
+const MADE: update.Made = update.Made { version: "0.1.1-nightly.20261220.5000", releases: .None, min_native: "0.1.1-nightly.20261202.0" }
+
+/// Reads its orders from files in the folder that `G2_FOLDER` names, and says what it is asked.
+layer Told: update.Host needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let last: Mutex<Last> = Mutex.new<Last>(nothing_yet())
+
+    fn install_blocked() -> Option<str> { order("blocked") }
+    fn busy() -> Option<str> { order("busy") }
+    fn install(launch: update.install.Launch) fails { update.Refused } {
+        say("host: install")
+        if order("refuse") is .Some(why) { fail update.Refused { why } }
+    }
+    fn close_for_update() fails { update.Refused } {
+        say("host: close")
+        if order("closing") is .Some(why) { fail update.Refused { why } }
+    }
+    fn write_preference(path: str, bytes: [u8]) -> Option<str> fails { update.Refused } {
+        say("host: write ${bytes.len()} bytes")
+        if order("unwritable") is .Some(why) { fail update.Refused { why } }
+        let _ = try std.sys.Fs.write(path, bytes.to_vec())
+        order("warning")
+    }
+    fn publish(state: update.State) {
+        let line = shown_state(state)
+        let news = last.with { mut last =>
+            assert state.revision > last.revision
+            last.revision = state.revision
+            let news = line != last.line
+            last.line = line.clone()
+            news
+        }
+        if news { say("told $line") }
+    }
+}
+struct Last { line: str, revision: u64 }
+fn nothing_yet() -> Last { Last { line: "", revision: 0 } }
+/// The orders lie in the folder where the program was started.
+fn order(name: str) -> Option<str> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(name)
+    text
+}
+
+fn shown_state(state: update.State) -> str {
+    let value = game.json.read(std.bytes.of_str(std.json.encode(state))) ?? .Null
+    let _ = game.json.put(mut value, "revision", .Null)
+    let _ = game.json.put(mut value, "checkedAt", yes(state.checked_at.is_some()))
+    let _ = game.json.put(mut value, "downloadPercent", yes(state.download_percent.is_some()))
+    sys.json.text(value)
+}
+fn said(answer: Result<str, str>) -> str { match answer { .Ok(text) => "Ok(${game.text.quoted(text)})", .Err(why) => "Err(${game.text.quoted(why)})" } }
+fn of_state(answer: Result<update.State, update.Refused>) -> str { match answer { .Ok(state) => said(.Ok(shown_state(state))), .Err(update.Refused { why }) => said(.Err(why.clone())) } }
+
+fn run_updates(steps: Vec<str>) needs { update.Updates, std.sys.Fs, std.sys.Stdio } {
+    say("begins ${shown_state(update.Updates.state())}")
+    for step in steps {
+        let words = step.split(" ")
+        let answer = match words[0] {
+            "check" => of_state(try update.Updates.check())
+            "download" => of_state(try update.Updates.download())
+            "install" => match (try update.Updates.install()) { .Ok(_) => said(.Ok("installed")), .Err(update.Refused { why }) => said(.Err(why.clone())) }
+            "channel" => of_state(try update.Updates.set_channel(if words[1] == "nightly" { .Nightly } else { .Stable }))
+            "file" => {
+                if words.len() > 2 {
+                    let text = std.text.join(words.slice(2, words.len()), " ")
+                    let _ = try std.sys.write_text(words[1], text)
+                    said(.Ok("written"))
+                } else { let _ = try std.sys.Fs.remove(words[1]); said(.Ok("gone")) }
+            }
+            _ => said(.Ok(shown_state(update.Updates.state())))
+        }
+        say("$step: $answer")
+    }
+}
+
+fn update_texts() needs { std.sys.Stdio } {
+    say("${update.app_name(MADE)} ${update.recorder_name(MADE)} ${MADE.version}")
+    for build in [update.Build.Stable, update.Build.Nightly, update.Build.Development] {
+        say("${if build.disabled() is .Some(why) { "Some(${game.text.quoted(why)})" } else { "None" }} ${game.text.quoted(build.channel().name())}")
+    }
+    let bases: Vec<Option<str>> = [.None, .Some("https://a/b"), .Some("https://a/b//"), .Some("http://a"), .Some("http://127.0.0.1:1/"), .Some("")]
+    for base in bases {
+        for loopback in [true, false] {
+            for channel in [update.Channel.Stable, update.Channel.Nightly] {
+                match (try update.feed_address(base, channel, loopback)) {
+                    .Ok(url) => say(said(.Ok(url)))
+                    .Err(.Feed { why }) => say(said(.Err(why.clone())))
+                    .Err(_) => say("another refusal")
+                }
+            }
+        }
+    }
+    say(update.feed.PUBLIC_KEY)
+}
+
+fn stage(version: str, package: str) needs { update.install.Shell, sys.errors.Native, std.sys.Fs, std.sys.Stdio } {
+    let bytes = std.sys.Fs.read(package) ?? []
+    let folder = std.sys.Fs.resolve(".") ?? "."
+    match move (try update.install.Staged.new(folder, version, bytes)) {
+        .Ok(staged) => {
+            say("staged ${staged.path.replace(folder, "FOLDER").replace("${std.os.current_pid()}", "PID")}")
+            staged.leave()
+        }
+        .Err(update.Refused { why }) => say("refused ${why.replace(folder, "FOLDER")}")
+    }
+}
+
+fn control(name: str) needs { update.Host, update.control.Pipes, sys.errors.Native, std.tasks.Tasks, std.sys.Stdio } {
+    match move (try update.control.Server.open(name)) {
+        .Ok(server) => {
+            say("serves ")
+            serve_until_told(server)
+            server.close()
+        }
+        .Err(update.Refused { why }) => say("serves $why")
+    }
+    say("stopped")
+}
+fn serve_until_told(server: update.control.Server) needs { update.Host, update.control.Pipes, sys.errors.Native, std.tasks.Tasks, std.sys.Stdio } {
+    let stopper = server.stopper()
+    scope {
+        let ending = fork {
+            let line = std.bytes.Bytes.new()
+            let _ = try std.sys.Stdio.read_in(mut line)
+            stopper.stop()
+        }
+        server.serve()
+        std.tasks.Task.join_ok(move ending)
+    }
+}

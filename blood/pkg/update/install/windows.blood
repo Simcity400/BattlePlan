@@ -1,0 +1,121 @@
+namespace update.install
+
+pub shareable extern service Shell {
+    @target(os = "windows") fn last_error() -> u32 = "GetLastError"
+    @target(os = "windows") fn open(@ptr path: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    @target(os = "windows") fn close(handle: u64) -> i32 = "CloseHandle"
+    @target(os = "windows") fn execute(window: u64, @ptr verb: [u16], @ptr file: [u16], @ptr words: [u16], folder: u64, show: i32) -> u64 = "ShellExecuteW"
+    @target(os = "windows") fn open_mutex(access: u32, inherit: i32, @ptr name: [u16]) -> u64 = "OpenMutexW"
+}
+
+priv const STAGE: str = "update-stage"
+priv const NO_HANDLE: u64 = 0xffff_ffff_ffff_ffff
+priv const SHARING_VIOLATION: u32 = 32
+
+fn wide(text: str) -> Vec<u16> {
+    let units = game.text.utf16(text)
+    units.push(0)
+    units
+}
+
+/// Setup in a folder of its own, held against every other update until it runs.
+pub linear struct Staged { pub path: str, priv folder: str, priv lock: u64 }
+
+/// Lays setup into `update-stage/run-PID-N` below a folder. What earlier updates left there is removed.
+pub fn Staged.new(below: str, version: str, package: [u8]) -> Staged needs { Shell, std.sys.Fs, sys.errors.Native } fails { update.Refused } {
+    if !is_safe(version) { fail update.Refused { why: "The release version ${game.text.quoted(version)} isn’t a safe installer version." } }
+    let stage = game.text.join_path(below, STAGE)
+    std.sys.Fs.make_dir_all(stage) catch { error => fail update.Refused { why: "The update staging folder $stage couldn’t be prepared: ${update.file_error(error)}" } }
+    let lock = hold(stage)?
+    match (try lay_out(stage, version, package)) {
+        .Ok((folder, path)) => Staged { path, folder, lock }
+        .Err(refused) => {
+            release(lock)
+            fail refused.clone()
+        }
+    }
+}
+/// Lets go of the lock.
+pub fn Staged.leave(move staged: Staged) needs { Shell } {
+    let Staged { lock, .. } = move staged
+    release(lock)
+}
+/// Takes everything away again.
+pub fn Staged.remove(move staged: Staged) needs { Shell, std.sys.Fs } {
+    let Staged { path, folder, lock } = move staged
+    let _ = try std.sys.Fs.remove(path)
+    let _ = try std.sys.Fs.remove_tree(folder)
+    release(lock)
+}
+
+priv fn release(lock: u64) needs { Shell } { if std.os.target() is .Windows { let _ = Shell.close(lock) } }
+
+/// Opens the lock file and shares it with nobody.
+priv fn hold(stage: str) -> u64 needs { Shell, sys.errors.Native } fails { update.Refused } {
+    if !(std.os.target() is .Windows) { fail update.Refused { why: "only Windows has setup" } }
+    let lock = Shell.open(wide(game.text.join_path(stage, "stage.lock")), 0x4000_0000, 0, 0, 4, 0x80, 0)
+    if lock != NO_HANDLE { return lock }
+    let code = Shell.last_error()
+    fail update.Refused { why: if code == SHARING_VIOLATION { "Another BattlePlan update is starting." } else { "The update staging folder $stage couldn’t be locked: ${sys.errors.text(code)}" } }
+}
+
+/// Only what can stand in a file's name and lead nowhere.
+priv fn is_safe(version: str) -> bool {
+    !version.is_empty() && !version.contains("..") && !version.starts_with(".") && !version.ends_with(".") && std.bytes.of_str(version).all({ byte => std.text.is_ascii_alnum(byte) || byte == '.' || byte == '-' })
+}
+
+priv fn lay_out(stage: str, version: str, package: [u8]) -> (str, str) needs { std.sys.Fs, sys.errors.Native } fails { update.Refused } {
+    for entry in std.sys.Fs.list(stage) ?? [] {
+        if entry.kind == .Dir && entry.name.starts_with("run-") { let _ = try std.sys.Fs.remove_tree(game.text.join_path(stage, entry.name)) }
+    }
+    let number: u64 = 0
+    let folder = loop {
+        let candidate = game.text.join_path(stage, "run-${std.os.current_pid()}-$number")
+        number += 1
+        match (try std.sys.Fs.create_dir(candidate)) {
+            .Ok(_) => { break candidate }
+            .Err(error) => { if error.kind != .Exists { fail update.Refused { why: "The private update folder $candidate couldn’t be created: ${update.file_error(error)}" } } }
+        }
+    }
+    let path = game.text.join_path(folder, "battleplan-$version-setup.exe")
+    if (try write_new(path, package)) is .Err(error) {
+        let _ = try std.sys.Fs.remove_tree(folder)
+        fail update.Refused { why: "The installer couldn’t be saved to $path: ${update.file_error(error)}" }
+    }
+    (folder, path)
+}
+/// A file that was not there before, all of it on the disk.
+priv fn write_new(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, bytes)?
+    std.sys.Fs.sync(file, .Stable)?
+}
+
+/// Starts setup the way a double click does, so Windows asks what it has to ask.
+priv fn start(path: str, words: str) needs { Shell } fails { update.Refused } {
+    if !(std.os.target() is .Windows) { return }
+    let code = Shell.execute(0, wide("open"), wide(path), wide(words), 0, 5)
+    if code <= 32 { fail update.Refused { why: "The installer couldn’t be started: Windows refused to open it (code $code)." } }
+}
+
+/// Whether setup is at work. Then the app says so in a window of its own and must not start.
+pub fn refused_during_setup(app: str) -> bool needs { Shell, std.sys.Stdio } {
+    if !(std.os.target() is .Windows) { return false }
+    let guard = Shell.open_mutex(0x0010_0000, 0, wide("Local\\BattlePlan.Setup"))
+    if guard == 0 { return false }
+    let _ = Shell.close(guard)
+    // A program of its own shows it, so that nothing of ours stays open while setup replaces it.
+    let code = Shell.execute(0, wide("open"), wide("powershell.exe"), wide("-NoProfile -NonInteractive -EncodedCommand ${setup_notice(app)}"), 0, 0)
+    if code <= 32 { std.sys.Stdio.eprintln("$app did not start while setup runs, and could not say so: Windows refused to open it (code $code)") }
+    true
+}
+/// The script that shows the notice, as PowerShell takes it.
+pub fn setup_notice(app: str) -> str {
+    let quoted = "'${app.replace("'", "''")}'"
+    let words = "'${"$app is being installed or updated. Open it again once setup has finished.".replace("'", "''")}'"
+    let script = "Add-Type -AssemblyName System.Windows.Forms; [void][System.Windows.Forms.MessageBox]::Show($words, $quoted, 'OK', 'Information')"
+    let bytes: Vec<u8> = []
+    for unit in game.text.utf16(script) { bytes.push((unit & 0xff).to_u8()); bytes.push((unit >> 8).to_u8()) }
+    update.verify.to_base64(bytes)
+}

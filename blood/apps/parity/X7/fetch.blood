@@ -3,7 +3,7 @@ namespace parity_x7
 /// Fetches an address and says what came. `cut` stands for any reason the content did not come whole.
 priv fn fetch(address: str) needs { window.System, window.Downloads, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
     say("-- $address")
-    let opened = try window.download.Answer.open(window.download.Wanted { address: address.clone(), agent: "x7-test/1", accept: "application/json", plain_loopback: true })
+    let opened = try window.download.Answer.open(window.download.Wanted { address: address.clone(), agent: "x7-test/1", accept: "application/json", plain_loopback: true, ways: window.download.Ways.from_env() })
     match move opened {
         .Err(.Unreachable { why }) => say("unreachable: $why")
         .Err(.CutOff { why }) => say("cut off early: $why")

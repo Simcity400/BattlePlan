@@ -1,7 +1,7 @@
 /// usage: parity_g2 COMMAND ..: the commands of oracle/entry.rs.
 namespace parity_g2
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
     let words = std.os.args()
     let word: Vec<str> = [if at < words.len() { words[at].clone() } else { "" } for at in 0..4u64]
     provide { std.tasks.PoolTasks, agent.channel.System } { try {
@@ -10,6 +10,22 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Cloc
             "whole" => whole(word[1])?
             "place" => place()
             "update" => provide { update.verify.Sodium } { update_cases(word[1], word[2])? }
+            "updates" => {
+                let source = MADE.source()
+                say("disabled ${if MADE.build(source).disabled() is .Some(why) { "Some(${game.text.quoted(why)})" } else { "None" }}")
+                let steps = words.slice(2, words.len())
+                provide { update.verify.Sodium, update.control.Pipes, update.install.Shell, window.win32.Win32, window.Downloads, Told } {
+                    let setup = update.Setup {
+                        role: .Dashboard, made: MADE, source, data_dir: word[1], ways: window.download.Ways.from_env(), target: update.install.Target.current(word[1]), ask_other_app: false
+                        saved: try update.load_channel(word[1])
+                    }
+                    provide { update.Updates.Live(move setup) } { run_updates(steps) }
+                }
+            }
+            "texts" => update_texts()
+            "stage" => provide { update.install.Shell } { stage(word[2], word[3]) }
+            "control" => provide { update.control.Pipes, Told } { control(word[1]) }
+            "query" => provide { update.control.Pipes } { say(if update.control.ask(word[1], "The app") is .Some(why) { "Some(${game.text.quoted(why)})" } else { "None" }) }
             "mcp" => provide { Echo } { mcp(words.slice(1, words.len())) }
             "serve" => serve(word[1], std.num.parse_u64(word[2]) ?? 1)
             "ask" => ask(word[1], word[2])?

@@ -1,0 +1,176 @@
+/// Windows signs out or shuts down while the app still has something to save. A window that follows this asks Windows to wait,
+/// says why, and keeps the session until the app is done.
+///
+/// ```
+/// let follower = update.session.follow(window, told.sink(), done)?     // on the window's own thread
+/// // in a task: .Drafts { query } => follower.drafts(query, .Clean), .Ends => save everything, then done.set()
+/// ```
+namespace update.session
+
+pub const UNSAVED: str = "Unsaved layout or theme changes"
+pub const UNCHECKED: str = "BattlePlan couldn’t check for unsaved changes"
+
+/// What the window hears, for the task that knows what is to be saved.
+@derive(Copy, Eq)
+pub enum Told {
+    /// The session may end. Is something unsaved? Answer with `Follower.drafts` and the same number.
+    Drafts { query: u64 }
+    /// Nobody waits for the last answer any more.
+    Retired
+    /// The session ends. Take nothing new, save what there is, then `Done.set`: until then Windows waits, and so does the
+    /// window's thread.
+    Ends
+}
+
+@derive(Copy, Eq)
+pub enum Drafts { Clean, Unsaved, Unknown }
+
+/// Says that everything is saved. It lives as long as the program.
+@derive(Copy)
+pub struct Done { priv event: u64 }
+
+pub shareable extern service Native {
+    @target(os = "windows") fn last_error() -> u32 = "GetLastError"
+    @target(os = "windows") fn event(security: u64, by_hand: i32, set: i32, name: u64) -> u64 = "CreateEventW"
+    @target(os = "windows") fn set(event: u64) -> i32 = "SetEvent"
+    @target(os = "windows") fn wait(count: u32, @ptr events: [u64], all: i32, milliseconds: u32) -> u32 = "WaitForMultipleObjects"
+    /// Ends as well when another thread sends this one a message.
+    @target(os = "windows") fn wait_or_message(count: u32, @ptr events: [u64], milliseconds: u32, wake: u32, flags: u32) -> u32 = "MsgWaitForMultipleObjectsEx"
+    @target(os = "windows") fn peek(mut message: Message, window: u64, first: u32, last: u32, remove: u32) -> i32 = "PeekMessageW"
+    @target(os = "windows") fn block(window: u64, @ptr why: [u16]) -> i32 = "ShutdownBlockReasonCreate"
+    @target(os = "windows") fn unblock(window: u64) -> i32 = "ShutdownBlockReasonDestroy"
+}
+pub shareable extern service Callbacks { @c_symbol("update_followed") fn followed() -> std.ffi.CFn<u64> }
+
+/// `MSG`.
+@repr(C) @derive(Copy)
+pub struct Message { pub window: u64 = 0, pub message: u32 = 0, pub wide: u64 = 0, pub long: i64 = 0, pub time: u32 = 0, pub x: i32 = 0, pub y: i32 = 0, pub private: u32 = 0 }
+
+priv const SUBCLASS: u64 = 0x4250_5345
+priv const DRAFTS: u32 = 0x8000 + 0x4250
+priv const QUERY_END: u32 = 0x11
+priv const END: u32 = 0x16
+priv const GONE: u32 = 0x82
+
+pub fn Done.new() -> Done needs { Native, sys.errors.Native } fails { update.Refused } {
+    if !(std.os.target() is .Windows) { fail update.Refused { why: "only Windows ends a session this way" } }
+    let event = Native.event(0, 1, 0, 0)
+    if event == 0 { fail update.Refused { why: sys.errors.text(Native.last_error()) } }
+    Done { event }
+}
+pub fn Done.set(done: Done) needs { Native } { if std.os.target() is .Windows { let _ = Native.set(done.event) } }
+pub fn Done.is_set(done: Done) -> bool needs { Native } { if std.os.target() is .Windows { Native.wait(1, [done.event], 0, 0) == 0 } else { false } }
+pub fn Done.wait(done: Done) needs { Native } { let _ = sys.threads.waiting() { wait_for(done) } }
+priv fn wait_for(done: Done) -> u32 needs { Native } { if std.os.target() is .Windows { Native.wait(1, [done.event], 0, 0xffff_ffff) } else { 0 } }
+
+/// What a window that follows the session keeps. Windows hands its number to `followed`.
+priv linear struct Follow { told: std.sync.Sink<Told>, saving: Shared<Mutex<str>>, awaited: Shared<Atomic<bool>>, query: u64, done: Done, waits: bool }
+
+/// The other end of a window that follows the session.
+pub linear struct Follower { priv window: u64, priv saving: Shared<Mutex<str>>, priv awaited: Shared<Atomic<bool>> }
+
+/// Lets a window of this thread follow the end of the session.
+pub fn follow(at: u64, move told: std.sync.Sink<Told>, done: Done) -> Follower needs { window.win32.Win32, Callbacks, Native, sys.errors.Native } fails { update.Refused } {
+    let (saving, awaited) = (Shared.new_mutex<str>(""), Shared.new_atomic<bool>(false))
+    let follower = Follower { window: at, saving: saving.share(), awaited: awaited.share() }
+    let held = match move std.hot.try_box_new_shared(Follow { told, saving, awaited, query: 0, done, waits: false }) { .Ok(number) => number, .Err(follow) => { follow.release(); 0 } }
+    if held != 0 && std.os.target() is .Windows && window.win32.Win32.subclass(at, Callbacks.followed(), SUBCLASS, held) != 0 { return follower }
+    let why = if std.os.target() is .Windows { sys.errors.text(Native.last_error()) } else { "only Windows ends a session this way" }
+    if held != 0 && move std.hot.try_box_take<Follow>(held) is .Some(follow) { follow.release() }
+    follower.release()
+    fail update.Refused { why }
+}
+priv fn Follow.release(move follow: Follow) {
+    let Follow { told, saving, awaited, .. } = move follow
+    told.release()
+    Shared.release_mutex(move saving)
+    Shared.release_atomic(move awaited)
+}
+/// A window that nobody sees and that follows the session, for a program without another. Its thread has to take messages.
+pub fn watch(title: str, move told: std.sync.Sink<Told>, done: Done) -> (u64, Follower) needs { window.win32.Win32, Callbacks, Native, sys.errors.Native } fails { update.Refused } {
+    let at: u64 = if std.os.target() is .Windows { window.win32.Win32.create_window(0, window.win32.wide("STATIC"), .Some(window.win32.wide(title)), 0x8000_0000, 0, 0, 0, 0, 0, 0, window.win32.Win32.module(.None), 0) } else { 0 }
+    if at == 0 {
+        told.release()
+        fail update.Refused { why: if std.os.target() is .Windows { sys.errors.text(Native.last_error()) } else { "only Windows ends a session this way" } }
+    }
+    (at, follow(at, move told, done)?)
+}
+
+/// What is being saved right now, as Windows shall show it. `""` for nothing.
+pub fn Follower.saving(follower: Follower, why: str) { follower.saving.with_mutex { mut held => held = why.clone() } }
+/// Answers `Told.Drafts`, from any thread.
+pub fn Follower.drafts(follower: Follower, query: u64, drafts: Drafts) needs { window.win32.Win32 } {
+    let code: i64 = match drafts { .Clean => 0, .Unsaved => 1, .Unknown => 2 }
+    if std.os.target() is .Windows { let _ = window.win32.Win32.post(follower.window, DRAFTS, query, code) }
+}
+/// Whether Windows waits for `Done` by now. Then the app hurries.
+pub fn Follower.is_awaited(follower: Follower) -> bool { follower.awaited.with { awaited => awaited.load(std.sync.Ordering.Acquire) } }
+pub fn Follower.release(move follower: Follower) {
+    let Follower { saving, awaited, .. } = move follower
+    Shared.release_mutex(move saving)
+    Shared.release_atomic(move awaited)
+}
+
+@c_fn("update_followed")
+pub fn followed(at: u64, message: u32, wide: u64, long: i64, id: u64, held: u64) -> i64 {
+    provide { window.win32.Win32, Native, Callbacks } {
+        if message == QUERY_END || message == DRAFTS || message == END {
+            let done = take_in(held, at, message, wide, long)
+            if done is .Some(done) {
+                wait_serving_sent_messages(done)
+                unblock(at)
+            }
+        }
+        if message == GONE {
+            if std.os.target() is .Windows { let _ = window.win32.Win32.end_subclass(at, Callbacks.followed(), SUBCLASS) }
+            if move std.hot.try_box_take<Follow>(held) is .Some(follow) { follow.release() }
+        }
+        if std.os.target() is .Windows { window.win32.Win32.next_procedure(at, message, wide, long) } else { 0 }
+    }
+}
+
+/// Hears a message. `.Some`: the session ends, and the thread has to wait.
+priv fn take_in(held: u64, at: u64, message: u32, wide: u64, long: i64) -> Option<Done> needs { Native } {
+    let .Claimed { value: follow } = std.hot.try_box_claim<Follow>(held) else { return .None }
+    hear(mut follow, at, message, wide, long)
+    let (waits, done) = (follow.waits, follow.done)
+    follow.waits = false
+    std.hot.box_put(held, move follow)
+    if waits { .Some(done) } else { .None }
+}
+priv fn hear(mut follow: Follow, at: u64, message: u32, wide: u64, long: i64) needs { Native } {
+    let saving = follow.saving.with_mutex { mut held => held.clone() }
+    if message == QUERY_END {
+        follow.query += 1
+        if saving != "" { block(at, saving) }
+        let _ = follow.told.send(.Drafts { query: follow.query })
+        return
+    }
+    if message == DRAFTS {
+        if wide != follow.query { return }
+        let drafts = if long == 1 { UNSAVED } else if long == 2 { UNCHECKED } else { "" }
+        if saving == "" && drafts == "" { unblock(at) } else { block(at, reason(saving, drafts)) }
+        return
+    }
+    follow.query += 1
+    let _ = follow.told.send(.Retired)
+    if wide == 0 { return unblock(at) }
+    let _ = follow.told.send(.Ends)
+    follow.awaited.with { awaited => awaited.store(true, std.sync.Ordering.Release) }
+    follow.waits = true
+}
+/// Both reasons as one text.
+pub fn reason(saving: str, drafts: str) -> str { if saving != "" && drafts != "" { "$saving $drafts." } else { "$saving$drafts" } }
+
+priv fn block(at: u64, why: str) needs { Native } { if std.os.target() is .Windows { let _ = Native.block(at, window.win32.wide(why)) } }
+priv fn unblock(at: u64) needs { Native } { if std.os.target() is .Windows { let _ = Native.unblock(at) } }
+
+/// Waits for the app, and meanwhile answers other threads that send messages to this one: one of them may be the app's.
+priv fn wait_serving_sent_messages(done: Done) needs { Native } {
+    if !(std.os.target() is .Windows) { return }
+    // `QS_SENDMESSAGE`, also when it lies there already. To look for posted messages, without taking one, hands out the sent ones.
+    while Native.wait_or_message(1, [done.event], 0xffff_ffff, 0x40, 0x4) != 0 {
+        let message = Message {}
+        let _ = Native.peek(mut message, 0, 0, 0, 0x40_0000)
+    }
+}

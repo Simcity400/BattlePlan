@@ -164,10 +164,15 @@ priv fn digit(byte: u8) -> Option<u8> {
 /// Where one request goes: straight on, the way the system says, or through a proxy.
 priv enum Way { Straight, System, Through(Proxy) }
 
-priv fn way_to(host: str) -> Way needs { std.sys.Env } fails { Failed } {
-    let given: Vec<Option<str>> = [std.sys.Env.var(name) for name in ["ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]]
-    let .Some(proxy) = proxy_of(given) else { return .System }
-    if goes_past(past(), host) { return .Straight }
+/// What the environment says about proxies.
+pub struct Ways { priv given: Vec<Option<str>>, priv past: str }
+pub fn Ways.from_env() -> Ways needs { std.sys.Env } {
+    Ways { given: [std.sys.Env.var(name) for name in ["ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]], past: std.sys.Env.var("NO_PROXY") ?? (std.sys.Env.var("no_proxy") ?? "") }
+}
+
+priv fn way_to(ways: Ways, host: str) -> Way fails { Failed } {
+    let .Some(proxy) = proxy_of(ways.given) else { return .System }
+    if goes_past(ways.past, host) { return .Straight }
     match proxy.kind {
         // The Rust app says that it can't use these, and goes straight on.
         .Socks4 | .Socks5 => .Straight
@@ -175,6 +180,3 @@ priv fn way_to(host: str) -> Way needs { std.sys.Env } fails { Failed } {
         _ => .Through(proxy)
     }
 }
-
-/// The hosts that need no proxy.
-priv fn past() -> str needs { std.sys.Env } { std.sys.Env.var("NO_PROXY") ?? (std.sys.Env.var("no_proxy") ?? "") }

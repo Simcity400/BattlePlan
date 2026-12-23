@@ -1,0 +1,130 @@
+/// Fetches the feed and the package, never more than was announced.
+namespace update.download
+
+/// Why something was not fetched. It goes on after `couldn’t be read: ` or `couldn’t be downloaded: `.
+@derive(Eq)
+pub struct Unfetched { pub why: str }
+
+/// Seconds for the whole feed.
+priv const FEED_WITHIN: u32 = 30
+
+/// The feed's bytes, or `.None` where there is none (HTTP 404).
+pub fn feed(url: str, version: str, plain_loopback: bool, ways: window.download.Ways) -> Option<Vec<u8>> needs { window.download.Http, window.download.Curl, window.win32.Win32, std.sys.Clock } fails { Unfetched } {
+    let wanted = window.download.Wanted { address: url.clone(), agent: "battleplan/$version", accept: "application/json", plain_loopback, within: FEED_WITHIN, ways: ways.clone() }
+    let answer = window.download.Answer.open(wanted) catch { window.download.Failed.Unreachable { why } | window.download.Failed.CutOff { why } => fail Unfetched { why: "it couldn’t be reached: $why" } }
+    let (status, length) = (answer.status, answer.length)
+    if status < 200 || status > 299 {
+        answer.close()
+        if status == 404 { return .None }
+        fail Unfetched { why: "it answered HTTP ${status_text(status)}" }
+    }
+    let body = try whole(mut answer, "its answer", length, .Some(update.feed.MAX_FEED_BYTES), { _, _ => () })
+    answer.close()
+    .Some(body?)
+}
+
+/// The package's bytes. `progress` hears how many have come, and of how many.
+pub fn package(release: update.feed.Release, version: str, plain_loopback: bool, ways: window.download.Ways, progress: (u64, Option<u64>) -> ()) -> Vec<u8> needs { window.download.Http, window.download.Curl, window.win32.Win32, std.sys.Clock } fails { Unfetched } {
+    let wanted = window.download.Wanted { address: release.url.clone(), agent: "battleplan/$version", accept: "application/octet-stream", plain_loopback, ways: ways.clone() }
+    let answer = window.download.Answer.open(wanted) catch { window.download.Failed.Unreachable { why } | window.download.Failed.CutOff { why } => fail Unfetched { why: "the download couldn’t start: $why" } }
+    let (status, sent) = (answer.status, answer.length)
+    if status < 200 || status > 299 {
+        answer.close()
+        fail Unfetched { why: "the download answered HTTP ${status_text(status)}" }
+    }
+    if release.bytes is .Some(told) && sent is .Some(sent) && told != sent {
+        answer.close()
+        fail Unfetched { why: "the download declares $sent bytes, not the $told its feed declares" }
+    }
+    let declared = if release.bytes.is_some() { release.bytes } else { sent }
+    let body = try whole(mut answer, "the download", declared, .None, progress)
+    answer.close()
+    body?
+}
+
+/// Everything that comes, as long as it is no more than was declared, or without that no more than `most`.
+priv fn whole(mut answer: window.download.Answer, what: str, declared: Option<u64>, most: Option<u64>, progress: (u64, Option<u64>) -> ()) -> Vec<u8> needs { window.download.Http, window.download.Curl, window.win32.Win32, std.sys.Clock } fails { Unfetched } {
+    let cap: u64 = most ?? 0x7fff_ffff_ffff_ffff
+    let allowed = if most is .Some(most) { "the $most bytes it may be" } else { "this app can hold" }
+    if declared is .Some(declared) && declared > cap { fail Unfetched { why: "$what declares $declared bytes, more than $allowed" } }
+    let limit = declared ?? cap
+    let bytes: Vec<u8> = []
+    loop {
+        let came = answer.read(mut bytes) catch { window.download.Failed.Unreachable { why } | window.download.Failed.CutOff { why } => fail Unfetched { why: "$what was cut off: $why" } }
+        if came == 0 { break }
+        if bytes.len() > limit { fail Unfetched { why: if declared.is_some() { "$what ran past the $limit bytes it declared" } else { "$what is larger than $allowed" } } }
+        progress(bytes.len(), declared)
+    }
+    if declared.is_some() && bytes.len() < limit { fail Unfetched { why: "$what stopped at ${bytes.len()} of the $limit bytes it declared" } }
+    bytes
+}
+
+/// A status with its usual words: `503 Service Unavailable`.
+pub fn status_text(status: u32) -> str {
+    let words: str = match status {
+        100 => "Continue"
+        101 => "Switching Protocols"
+        102 => "Processing"
+        103 => "Early Hints"
+        200 => "OK"
+        201 => "Created"
+        202 => "Accepted"
+        203 => "Non Authoritative Information"
+        204 => "No Content"
+        205 => "Reset Content"
+        206 => "Partial Content"
+        207 => "Multi-Status"
+        208 => "Already Reported"
+        226 => "IM Used"
+        300 => "Multiple Choices"
+        301 => "Moved Permanently"
+        302 => "Found"
+        303 => "See Other"
+        304 => "Not Modified"
+        305 => "Use Proxy"
+        307 => "Temporary Redirect"
+        308 => "Permanent Redirect"
+        400 => "Bad Request"
+        401 => "Unauthorized"
+        402 => "Payment Required"
+        403 => "Forbidden"
+        404 => "Not Found"
+        405 => "Method Not Allowed"
+        406 => "Not Acceptable"
+        407 => "Proxy Authentication Required"
+        408 => "Request Timeout"
+        409 => "Conflict"
+        410 => "Gone"
+        411 => "Length Required"
+        412 => "Precondition Failed"
+        413 => "Payload Too Large"
+        414 => "URI Too Long"
+        415 => "Unsupported Media Type"
+        416 => "Range Not Satisfiable"
+        417 => "Expectation Failed"
+        418 => "I'm a teapot"
+        421 => "Misdirected Request"
+        422 => "Unprocessable Entity"
+        423 => "Locked"
+        424 => "Failed Dependency"
+        425 => "Too Early"
+        426 => "Upgrade Required"
+        428 => "Precondition Required"
+        429 => "Too Many Requests"
+        431 => "Request Header Fields Too Large"
+        451 => "Unavailable For Legal Reasons"
+        500 => "Internal Server Error"
+        501 => "Not Implemented"
+        502 => "Bad Gateway"
+        503 => "Service Unavailable"
+        504 => "Gateway Timeout"
+        505 => "HTTP Version Not Supported"
+        506 => "Variant Also Negotiates"
+        507 => "Insufficient Storage"
+        508 => "Loop Detected"
+        510 => "Not Extended"
+        511 => "Network Authentication Required"
+        _ => "<unknown status code>"
+    }
+    "$status $words"
+}

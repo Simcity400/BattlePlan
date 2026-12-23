@@ -13,6 +13,8 @@ pub struct Wanted {
     pub plain_loopback: bool = false
     /// Seconds until the whole answer must be there; 0 for as long as something comes.
     pub within: u32 = 0
+    /// The proxies that the environment names. Whoever starts the program reads them, because a task can't.
+    pub ways: Ways
 }
 
 pub enum Failed {
@@ -44,13 +46,13 @@ pub linear struct Answer {
 
 /// Follows redirects; any other status is an answer. Every address on the way must be allowed, and each host gets the proxy
 /// that is meant for it.
-pub fn Answer.open(wanted: Wanted) -> Answer needs { Http, Curl, window.win32.Win32, std.sys.Env, std.sys.Clock } fails { Failed } {
+pub fn Answer.open(wanted: Wanted) -> Answer needs { Http, Curl, window.win32.Win32, std.sys.Clock } fails { Failed } {
     let address = wanted.address.clone()
     let until: u64 = if wanted.within == 0 { 0 } else { std.sys.Clock.now() + wanted.within.to_u64() * 1_000_000_000 }
     for _ in 0..DETOURS + 1 {
         let .Some(place) = taken_apart(address) else { fail .Unreachable { why: "$address is no address" } }
         if !place.secure && !(wanted.plain_loopback && place.here()) { fail .Unreachable { why: "only HTTPS is allowed" } }
-        let way = way_to(place.host)?
+        let way = way_to(wanted.ways, place.host)?
         let answer = if std.os.target() is .Windows { open_on_windows(wanted, place, way, until)? } else { open_on_linux(wanted, address, way, until)? }
         if answer.status < 300 || answer.status > 399 || answer.status == 304 { return answer }
         let (status, next) = (answer.status, led_to(place, answer.leads))

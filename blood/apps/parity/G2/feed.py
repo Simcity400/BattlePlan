@@ -1,0 +1,263 @@
+"""feed.py RUST BLOOD WORK: the updater of both programs against a feed on this computer, and the pipe that setup talks to.
+
+A small server here offers versions that are right, forged, cut, older or not there at all. Both programs run the same steps
+against it, in folders of their own. Nothing else is ever asked: the programs only take a feed at 127.0.0.1. No setup is started.
+Prints what differs and how much was compared; exits 1 on a difference.
+"""
+import ctypes
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+from signing import Key, b64, wrapped
+
+rust, blood, work = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve()
+shutil.rmtree(work, ignore_errors=True)
+work.mkdir(parents=True)
+sides = {"rust": rust, "blood": blood}
+bad = compared = 0
+key, forger = Key(b"the makers"), Key(b"a forger", hashlib.sha256(b"the makers").digest()[:8])
+PACKAGE = bytes(range(256)) * 900
+NEW, OLD, FLOOR = "0.1.1-nightly.20261224.1", "0.1.1-nightly.20261210.7", "0.1.1-nightly.20261101.1"
+
+# What the two network libraries say about the same failure differs: the Rust app has ureq, ours WinHTTP or libcurl.
+LIBRARY = re.compile(r"((?:couldn’t be reached|couldn’t start|was cut off): ).*?(?=\.?[\"\\])")
+
+
+def differ(what, want, got):
+    global bad, compared
+    compared += len(want)
+    want, got = ([LIBRARY.sub(r"\1WHY", line) for line in lines] for lines in (want, got))
+    if want == got:
+        return
+    bad += 1
+    print(f"DIFFERS: {what}")
+    for at in range(max(len(want), len(got))):
+        if want[at:at + 1] != got[at:at + 1]:
+            print(f"   line {at + 1}\n     want {(want[at] if at < len(want) else '(none)')[:1200]}\n     got  {(got[at] if at < len(got) else '(none)')[:1200]}")
+            break
+
+
+def feed(version=NEW, package=PACKAGE, signer=key, signed=None, url="/package", **entry):
+    """A feed whose package is right, but for what is given."""
+    held = {"url": f"http://127.0.0.1:{port}{url}", "signature": wrapped(signer.signed(package, f"timestamp:1\tfile:x\tversion:{signed or version}")), "sha256": hashlib.sha256(package).hexdigest(), "bytes": len(package), **entry}
+    notes = [{"version": version, "since": "0.1.1-nightly.20261220.5000", "date": "2026-12-24", "changes": 1, "highlights": None, "more": None, "pulls": []}]
+    return json.dumps({"version": version, "releases": notes, "platforms": {"windows-x86_64": {k: v for k, v in held.items() if v is not None}, "appimage-x86_64": held, "deb-amd64": held}}).encode()
+
+
+class Server(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    # Path to what comes: (status, headers, bytes), or a function that writes by itself.
+    answers = {}
+    agents = set()
+
+    def do_GET(self):
+        Server.agents.add((self.headers.get("User-Agent"), self.headers.get("Accept"), self.path))
+        answer = Server.answers.get(self.path, (404, {}, b"nothing"))
+        if callable(answer):
+            return answer(self)
+        status, headers, body = answer
+        self.send_response(status)
+        for name, value in ({"Content-Length": str(len(body))} | headers).items():
+            if value is not None:
+                self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+        if headers.get("Content-Length", "x") is None or int(headers.get("Content-Length") or 0) != len(body) and "Content-Length" in headers:
+            self.close_connection = True
+
+    def log_message(self, *_):
+        pass
+
+
+def chunked(body):
+    def write(handler):
+        handler.send_response(200)
+        handler.send_header("Transfer-Encoding", "chunked")
+        handler.end_headers()
+        for at in range(0, len(body), 50000):
+            part = body[at:at + 50000]
+            handler.wfile.write(f"{len(part):x}\r\n".encode() + part + b"\r\n")
+        handler.wfile.write(b"0\r\n\r\n")
+    return write
+
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), Server)
+port = server.server_address[1]
+threading.Thread(target=server.serve_forever, daemon=True).start()
+
+
+def run(program, words, folder, public=None, base=None, input=None):
+    home = work / "home"
+    env = {**os.environ, "LOCALAPPDATA": str(home), "APPDATA": str(home), "BATTLEPLAN_CACHE": str(home / "cache"), "NO_PROXY": "127.0.0.1", "BATTLEPLAN_TEST_UPDATE_FEED": base if base is not None else f"http://127.0.0.1:{port}", "BATTLEPLAN_TEST_UPDATE_KEY": public if public is not None else wrapped(key.text())}
+    ran = subprocess.run([program, *words], cwd=folder, env=env, capture_output=True, timeout=120, input=input)
+    text = (ran.stdout + b"\nstderr\n" + ran.stderr).decode("utf-8", "replace").replace(str(folder).replace("\\", "\\\\"), "FOLDER").replace(str(folder).replace("\\", "\\\\\\\\"), "FOLDER").replace(str(folder), "FOLDER")
+    return text.replace("\r\n", "\n").split("\n") + [f"exit {ran.returncode}"]
+
+
+def both(what, steps, stable=None, nightly=None, files=None, package=(200, {}, PACKAGE), before=None, **given):
+    ok = lambda body: body if body is None or callable(body) or isinstance(body, tuple) else (200, {}, body)
+    name = "latest.json" if os.name == "nt" else "latest-linux.json"
+    Server.answers = {path: answer for path, answer in {f"/download/stable/{name}": ok(stable), f"/download/nightly/{name}": ok(nightly), "/package": package, **(files or {})}.items() if answer}
+    told = {}
+    for side, program in sides.items():
+        folder = work / re.sub(r"\W+", "-", what)[:60] / side
+        folder.mkdir(parents=True)
+        for file, text in (before or {}).items():
+            (folder / file).write_text(text, encoding="utf-8")
+        # Both sides see the same name of their folder.
+        told[side] = [line.replace(f"/{side}", "").replace(f"\\{side}", "") for line in run(program, ["updates", str(folder), *steps], folder, **given)]
+    differ(what, told["rust"], told["blood"])
+    return told["rust"]
+
+
+good = feed()
+all_steps = ["check", "download", "install", "state"]
+said = both("right", all_steps, nightly=good)
+assert any("host: install" in line for line in said) and any('"downloaded"' in line.replace("\\", "") for line in said), said
+both("right, twice", ["check", "check", "download", "download", "check", "install", "install", "check", "download", "channel stable"], nightly=good)
+both("nothing before a check", ["download", "install", "state"], nightly=good)
+for what, body in {
+    "forged": feed(signer=forger), "for another version": feed(signed=OLD), "another hash": feed(sha256="0" * 64), "another length": feed(bytes=len(PACKAGE) + 1), "no hash and length": feed(sha256=None, bytes=None),
+    "a wrong signature": feed(signature="x"), "older": feed(OLD), "the same": feed("0.1.1-nightly.20261220.5000"), "before the native setup": feed(FLOOR), "cut feed": good[:-30], "empty feed": b"", "no feed": b"<html>", "not HTTPS": feed(url="/x").replace(b"127.0.0.1", b"example.org"),
+    "a feed too long": b" " * (4 << 20) + good, "a missing package": feed(url="/missing"),
+}.items():
+    said = both(what, all_steps, nightly=body)
+    assert what in ("no hash and length",) or not any("host: install" in line for line in said), what
+for status in (204, 404, 410, 500, 503, 599):
+    both(f"feed answers {status}", ["check", "state"], nightly=(status, {}, b"no"))
+    both(f"package answers {status}", ["check", "download", "state"], nightly=good, package=(status, {}, b"no"))
+cut = (200, {"Content-Length": str(len(PACKAGE))}, PACKAGE[:-1000])
+both("cut package", all_steps, nightly=good, package=cut)
+both("cut feed on the way", ["check"], nightly=(200, {"Content-Length": str(len(good) + 5)}, good))
+both("no length", all_steps, nightly=good, package=chunked(PACKAGE))
+both("no length, too short", all_steps, nightly=good, package=chunked(PACKAGE[:-1000]))
+both("no length, too long", all_steps, nightly=good, package=chunked(PACKAGE + b"more"))
+both("nobody knows the length", all_steps, nightly=feed(bytes=None), package=chunked(PACKAGE))
+both("another length on the way", all_steps, nightly=good, package=(200, {}, PACKAGE + b"more"))
+both("one changed byte", all_steps, nightly=good, package=(200, {}, PACKAGE[:5000] + b"\0" + PACKAGE[5001:]))
+both("a feed without a length", all_steps, nightly=chunked(good))
+both("a feed without a length, too long", ["check"], nightly=chunked(b" " * (4 << 20) + good))
+moved = {"/moved": (302, {"Location": "/package"}, b""), "/round": (302, {"Location": "/round"}, b"")}
+both("sent on", all_steps, nightly=feed(url="/moved"), files=moved)
+both("sent round", ["check", "download"], nightly=feed(url="/round"), files=moved)
+both("sent away", ["check", "download"], nightly=feed(url="/away"), files={"/away": (302, {"Location": "http://example.invalid/package"}, b"")})
+stable, newer = feed("0.1.1"), feed("0.1.2")
+both("to stable", ["channel stable", "check", "download", "channel nightly", "check", "download", "install"], stable=stable, nightly=good)
+both("to stable, older", ["channel stable", "check", "download", "install"], stable=feed("0.1.0"), nightly=good)
+both("to stable, before the native setup", ["channel stable", "check"], stable=feed(FLOOR), nightly=good)
+both("to stable, none", ["channel stable", "check", "channel nightly", "check"], nightly=good)
+both("the other app changes the channel", ["check", 'file updates.json {"channel":"stable"}', "download", "check", "download", 'file updates.json {"channel":"nightly"}', "install", "check", "download", "install"], stable=newer, nightly=good)
+both("a broken choice", ["check", "download", 'file updates.json {"channel":"beta"}', "check", "download", "install", "channel nightly", "check", "install"], nightly=good, before={"updates.json": "{"})
+both("chosen before", all_steps, stable=newer, nightly=good, before={"updates.json": '{"channel":"stable"}'})
+both("can't be written", ["channel stable", "file unwritable", "file warning kept a copy", "channel stable", "channel stable"], stable=newer, nightly=good, before={"unwritable": "the disk is full"})
+both("blocked", ["check", "download", "install", "file blocked", "install"], nightly=good, before={"blocked": "A campaign is being recorded."})
+both("blocked later", ["check", "download", "file blocked Not now.", "install", "check", "state"], nightly=good)
+both("refused by the host", ["check", "download", "install", "file refuse", "install", "check", "download"], nightly=good, before={"refuse": "The app is still saving."})
+both("a feed that comes and goes", ["check", "check"], nightly=good)
+both("no key", ["check"], nightly=good, public=" ")
+both("a wrong key", all_steps, nightly=good, public="x")
+both("another base", ["check"], nightly=good, base="http://example.org:80")
+both("nobody there", ["check"], base="http://127.0.0.1:9")
+seen = {entry for entry in Server.agents if entry[2] == "/package"}
+differ("what the server is told", ["battleplan/0.1.1-nightly.20261220.5000 application/octet-stream"], sorted({f"{agent} {accept}" for agent, accept, _ in seen}))
+texts = {side: run(program, ["texts"], work) for side, program in sides.items()}
+differ("names and addresses", texts["rust"], texts["blood"])
+print("updates compared,", compared, "lines", flush=True)
+
+if os.name == "nt":
+    # --- setup's folder, without starting setup
+    (work / "package").write_bytes(PACKAGE)
+    for version in ("1.2.3", "0.1.1-nightly.20261224.1", "", ".1", "1.", "1..2", "1/2", "a b", "é", "1+2"):
+        told = {}
+        for side, program in sides.items():
+            folder = work / f"stage-{side}"
+            shutil.rmtree(folder, ignore_errors=True)
+            (folder / "update-stage" / "run-1-1" / "deep").mkdir(parents=True)
+            (folder / "update-stage" / "run-1-1" / "deep" / "old").write_text("x")
+            (folder / "update-stage" / "kept").mkdir()
+            told[side] = run(program, ["stage", str(folder), version, str(work / "package")], folder)
+            files = sorted(str(path.relative_to(folder)) for path in folder.rglob("*"))
+            told[side] += [re.sub(r"run-\d+-", "run-PID-", name) for name in files] + [str(path.read_bytes() == PACKAGE) for path in folder.rglob("*.exe")]
+        differ(f"stage {version!r}", told["rust"], told["blood"])
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.restype = ctypes.c_void_p
+    kernel.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    held = {}
+    for side, program in sides.items():
+        folder = work / f"stage-{side}"
+        lock = kernel.CreateFileW(str(folder / "update-stage" / "stage.lock"), 0x40000000, 0, None, 4, 0x80, None)
+        held[side] = run(program, ["stage", str(folder), "1.2.3", str(work / "package")], folder)
+        kernel.CloseHandle(lock)
+    differ("another update holds the folder", held["rust"], held["blood"])
+
+    # --- the pipe
+    kernel.ReadFile.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p]
+    kernel.WriteFile.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p]
+    kernel.WaitNamedPipeW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32]
+    kernel.SetNamedPipeHandleState.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+
+    def ask(name, question, reads):
+        """What setup does: opens the pipe, writes a question and reads whole messages."""
+        for _ in range(200):
+            pipe = kernel.CreateFileW(name, 0xC0000000, 0, None, 3, 0, None)
+            if pipe not in (None, 0xFFFFFFFFFFFFFFFF, -1, 2 ** 64 - 1):
+                break
+            time.sleep(0.02)
+        else:
+            return ["no pipe"]
+        mode = ctypes.c_uint32(2)
+        kernel.SetNamedPipeHandleState(pipe, ctypes.byref(mode), None, None)
+        moved = ctypes.c_uint32()
+        said = []
+        if question:
+            kernel.WriteFile(pipe, question, len(question), ctypes.byref(moved), None)
+        for _ in range(reads):
+            room = ctypes.create_string_buffer(4096)
+            done = kernel.ReadFile(pipe, room, 4096, ctypes.byref(moved), None)
+            said.append(room.raw[:moved.value].hex() if done else f"error {ctypes.get_last_error()}")
+        kernel.CloseHandle(pipe)
+        return said
+
+    talks = {}
+    for side, program in sides.items():
+        folder = work / f"control-{side}"
+        folder.mkdir()
+        name = rf"\\.\pipe\BattlePlan.test.{os.getpid()}.{side}"
+        serving = subprocess.Popen([program, "control", name, str(folder)], cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        talk = [serving.stdout.readline().decode()]
+        order = lambda file, text: (folder / file).write_text(text, encoding="utf-8") if text is not None else (folder / file).unlink()
+        talk += ask(name, b"Q", 1) + ask(name, b"C", 1)
+        order("busy", "Saving “Spain” é\U0001f600")
+        order("closing", "Save or discard “Spain” é\U0001f600 first.")
+        talk += ask(name, b"Q", 1) + ask(name, b"C", 2)
+        order("busy", "")
+        order("closing", "")
+        talk += ask(name, b"Q", 1) + ask(name, b"C", 2) + ask(name, b"X", 1) + ask(name, b"QQ", 1) + ask(name, b"Q" * 40, 1) + ask(name, b"", 0) + ask(name, b"Q", 0)
+        for asker in sides.values():
+            talk += run(asker, ["query", name], folder)
+        order("busy", None)
+        order("closing", None)
+        for asker in sides.values():
+            talk += run(asker, ["query", name], folder)
+        order("busy", "y" * 600)
+        for asker in sides.values():
+            talk += run(asker, ["query", name], folder)
+        out, err = serving.communicate(b"\n", timeout=30)
+        talk += out.decode().replace("\r\n", "\n").split("\n") + sorted(err.decode().replace("\r\n", "\n").split("\n"))
+        talk += [line for asker in sides.values() for line in run(asker, ["query", name], folder)]
+        talks[side] = talk
+    differ("the pipe that setup asks", talks["rust"], talks["blood"])
+server.shutdown()
+shutil.rmtree(work, ignore_errors=True)
+print(f"feed: {compared} lines compared, {bad} differences")
+sys.exit(bool(bad))

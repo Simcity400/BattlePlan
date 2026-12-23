@@ -1,0 +1,470 @@
+/// The updater of one of the two apps: looks for a newer version, fetches and checks it, and has it installed when the app is
+/// ready. One piece of work runs at a time; every change is told to the app.
+namespace update
+
+/// Why something was not done, for a person.
+@derive(Eq)
+pub struct Refused { pub why: str }
+
+/// What the app does for its updater. The program provides it.
+pub shareable service Host {
+    /// Why no update may be installed now.
+    fn install_blocked() -> Option<str>
+    /// Why the app may not be closed now, for setup and for the other app.
+    fn busy() -> Option<str>
+    /// Runs the launch once nothing would be lost, and leaves if that went well.
+    fn install(launch: update.install.Launch) fails { Refused }
+    /// Setup asks the app to close.
+    fn close_for_update() fails { Refused }
+    /// Writes a settings file with the app's others. Answers a warning, if there is one.
+    fn write_preference(path: str, bytes: [u8]) -> Option<str> fails { Refused }
+    fn publish(state: State)
+}
+
+pub struct Setup {
+    pub role: Role
+    pub made: Made
+    pub source: Source
+    pub data_dir: str
+    /// The proxies that the environment names.
+    pub ways: window.download.Ways
+    /// How this installation takes a new version.
+    pub target: update.install.Target
+    /// Why setup can't ask this app to close.
+    pub control_error: Option<str> = .None
+    /// Whether the other app has a say in when to install.
+    pub ask_other_app: bool = true
+    /// The channel that somebody has chosen before, as `load_channel` found it at the start.
+    pub saved: Result<Option<Channel>, Unsaved>
+}
+
+/// Why this installation gets no updates.
+pub fn Setup.disabled(setup: Setup) -> Option<str> {
+    if setup.made.build(setup.source).disabled() is .Some(why) { return .Some(why) }
+    if (try setup.target.package(setup.made)) is .Err(Refused { why }) { .Some(why) } else { .None }
+}
+
+pub shareable service Updates {
+    fn state() -> State
+    /// Looks for a newer version. `Refused` says what the state says as well.
+    fn check() -> State fails { Refused }
+    fn download() -> State fails { Refused }
+    /// Hands the downloaded version to the host. When this comes back the app is about to leave.
+    fn install() fails { Refused }
+    fn set_channel(channel: Channel) -> State fails { Refused }
+    /// Checks 15 seconds after the start and then every four minutes, until `stop`. A task of its own.
+    fn poll()
+    fn stop()
+}
+
+/// Everything that the updater needs from outside.
+pub bundle Outside = { Host, window.download.Http, window.download.Curl, window.win32.Win32, update.verify.Sodium, update.control.Pipes, sys.errors.Native, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+
+priv const SECOND: u64 = 1_000_000_000
+priv const FIRST_CHECK: u64 = 15 * SECOND
+priv const CHECK_EVERY: u64 = 4 * 60 * SECOND
+priv const BLOCKED_EVERY: u64 = 5 * SECOND
+
+priv struct Inner {
+    state: State
+    update: Option<update.feed.Release> = .None
+    package: Option<Vec<u8>> = .None
+    /// Something runs; `checking` when it is a check, for which others wait.
+    busy: bool = false
+    checking: bool = false
+}
+
+pub layer Updates.Live(move setup: Setup): Updates needs { Outside } {
+    let inner: Mutex<Inner> = opened(setup)
+    /// The highest revision that the app was told.
+    let sent: Mutex<u64> = Mutex.new<u64>(0)
+    /// Held while a check runs: whoever wants something else waits here until it has ended.
+    let gate: std.sync.Semaphore = std.sync.Semaphore.new(1)
+    /// Wakes `poll`.
+    let wake: std.sync.Semaphore = std.sync.Semaphore.new(0)
+    let asked: Atomic<bool> = Atomic.new(false)
+    let stopped: Atomic<bool> = Atomic.new(false)
+
+    fn state() -> State { inner.with { mut inner => inner.state.clone() } }
+    fn check() -> State fails { Refused } {
+        gate.acquire(1)
+        let done = try check_now(setup, inner, sent)
+        gate.release(1)
+        wake.release(1)
+        done?
+    }
+    fn download() -> State fails { Refused } {
+        gate.acquire(1)
+        let (begun, state) = inner.with { mut inner => let begun = begin_download(setup, mut inner, asked); (begun, snapshot(mut inner)) }
+        emit(sent, state)
+        gate.release(1)
+        let done = try download_now(setup, inner, sent, begun?)
+        wake.release(1)
+        done?
+    }
+    fn install() fails { Refused } {
+        gate.acquire(1)
+        let (begun, state) = inner.with { mut inner => let begun = begin_install(setup, mut inner, asked); (begun, snapshot(mut inner)) }
+        emit(sent, state)
+        gate.release(1)
+        let done = try install_now(setup, inner, sent, begun?)
+        wake.release(1)
+        done?
+    }
+    fn set_channel(channel: Channel) -> State fails { Refused } {
+        let (done, state) = inner.with { mut inner => let done = choose(setup, mut inner, channel); (done, snapshot(mut inner)) }
+        emit(sent, state)
+        done?
+    }
+    fn poll() {
+        let next = std.sys.Clock.now() + FIRST_CHECK
+        while !stopped.load(std.sync.Ordering.Acquire) {
+            let now = std.sys.Clock.now()
+            if now >= next || asked.swap(false, std.sync.Ordering.AcqRel) {
+                next = now + CHECK_EVERY
+                gate.acquire(1)
+                let done = try check_now(setup, inner, sent)
+                gate.release(1)
+                if done is .Err(Refused { why }) { std.sys.Stdio.eprintln(why) }
+            }
+            let waiting = inner.with { mut inner => inner.package.is_some() }
+            if waiting { refresh_blocked(setup, inner, sent) }
+            if asked.load(std.sync.Ordering.Acquire) { continue }
+            let left = next.saturating_sub(std.sys.Clock.now())
+            if waiting { left = std.num.min(left, BLOCKED_EVERY) }
+            let _ = wake.acquire_timeout(1, std.time.nanos(left))
+            // Several calls are one.
+            while wake.try_acquire(1) {}
+        }
+    }
+    fn stop() {
+        stopped.store(true, std.sync.Ordering.Release)
+        wake.release(1)
+    }
+}
+
+/// A step of a layer may only be one plain call.
+priv fn opened(setup: Setup) -> Mutex<Inner> { Mutex.new<Inner>(first(setup)) }
+priv fn first(setup: Setup) -> Inner {
+    let build = setup.made.build(setup.source)
+    let disabled = setup.disabled()
+    let message = disabled.clone()
+    if message is .None && setup.saved is .Err(Unsaved { why }) { message = .Some(why.clone()) }
+    let chosen: Option<Channel> = if setup.saved is .Ok(chosen) { chosen } else { .None }
+    Inner { state: State {
+        enabled: disabled.is_none(), status: if disabled.is_some() { .Disabled } else { .Idle }, channel: chosen ?? build.channel(), build
+        current_version: setup.made.version.clone(), message
+    } }
+}
+
+/// Tells the app a state, unless it knows a later one.
+priv fn emit(sent: Mutex<u64>, state: State) needs { Host } {
+    let news = sent.with { mut sent =>
+        let newer = state.revision > sent
+        if newer { sent = state.revision }
+        newer
+    }
+    if news { Host.publish(state) }
+}
+priv fn snapshot(mut inner: Inner) -> State {
+    inner.state.revision += 1
+    inner.state.clone()
+}
+/// Nothing runs any more.
+priv fn free(mut inner: Inner) {
+    inner.busy = false
+    inner.checking = false
+}
+
+/// Ends what ran and changed nothing.
+priv fn finish(inner: Mutex<Inner>, sent: Mutex<u64>) -> State needs { Host } {
+    let state = inner.with { mut inner => free(mut inner); snapshot(mut inner) }
+    emit(sent, state)
+    state
+}
+
+/// Why nothing may begin now.
+priv fn unavailable(inner: Inner) -> Option<Refused> {
+    if !inner.state.enabled { return .Some(Refused { why: inner.state.message.clone() ?? "" }) }
+    if inner.busy { return .Some(Refused { why: if inner.state.status == .Downloading { "An update is downloading." } else { "The update is being installed." } }) }
+    .None
+}
+
+priv fn forget_offer(mut inner: Inner) {
+    inner.update = .None
+    inner.package = .None
+    inner.state.available_version = .None
+    inner.state.downloaded_version = .None
+    inner.state.releases = []
+    inner.state.unlisted = false
+    inner.state.download_percent = .None
+    inner.state.install_blocked = .None
+    inner.state.manual = .None
+    inner.state.downgrade = false
+}
+
+/// What a check asks for.
+priv struct Question { saved: Result<Option<Channel>, Unsaved>, channel: Channel }
+
+/// `.None`: a version waits to be installed, and nothing needs asking.
+priv fn begin_check(setup: Setup, mut inner: Inner) -> Result<Option<Question>, Refused> needs { std.sys.Fs, sys.errors.Native } {
+    if unavailable(inner) is .Some(refused) { return .Err(refused) }
+    inner.busy = true
+    inner.checking = true
+    let saved = try load_channel(setup.data_dir)
+    let channel = if saved is .Ok(chosen) { chosen ?? inner.state.build.channel() } else { inner.state.channel }
+    if channel != inner.state.channel {
+        inner.state.channel = channel
+        forget_offer(mut inner)
+    } else if inner.package.is_some() && saved.is_ok() { return .Ok(.None) }
+    if inner.update.is_none() {
+        inner.state.status = .Checking
+        inner.state.error_context = .None
+        inner.state.message = .None
+    }
+    .Ok(.Some(Question { saved, channel }))
+}
+
+/// Where a channel's feed lies.
+pub fn feed_address(base: Option<str>, channel: Channel, plain_loopback: bool) -> str fails { update.feed.Unoffered } {
+    let .Some(base) = base else { fail .Feed { why: "This build has no update feed." } }
+    let short = base.clone()
+    while short.ends_with("/") { short = "${short[..short.len() - 1]}" }
+    let url = "$short/download/${channel.name()}/${update.install.feed_name()}"
+    if !update.feed.allowed_url(url, plain_loopback) { fail .Feed { why: "The update feed $url isn’t served over HTTPS." } }
+    url
+}
+
+priv fn offer(setup: Setup, question: Question) -> Option<update.feed.Release> needs { Outside } fails { update.feed.Unoffered } {
+    if question.saved is .Err(Unsaved { why }) { fail .Feed { why: why.clone() } }
+    let switching = question.channel != setup.made.build(setup.source).channel()
+    let url = feed_address(setup.source.base, question.channel, setup.source.plain_loopback)?
+    let package = setup.target.package(setup.made) catch { Refused { why } => fail .Feed { why } }
+    let body = update.download.feed(url, setup.made.version, setup.source.plain_loopback, setup.ways) catch { update.download.Unfetched { why } => fail .Feed { why } }
+    let .Some(body) = body else {
+        if switching && question.channel == .Stable { fail .NoStableRelease }
+        fail .Feed { why: "it answered HTTP 404 Not Found" }
+    }
+    let current = update.version.Version.parse(setup.made.version) catch { update.version.Unversioned { why } => fail .Feed { why: "this build’s version isn’t valid: $why" } }
+    update.feed.parse_offer(body, package, current, switching, setup.source.plain_loopback)?
+}
+
+priv fn check_now(setup: Setup, inner: Mutex<Inner>, sent: Mutex<u64>) -> State needs { Outside } fails { Refused } {
+    let (begun, state) = inner.with { mut inner => let begun = begin_check(setup, mut inner); (begun, snapshot(mut inner)) }
+    emit(sent, state)
+    let .Some(question) = begun? else { return finish(inner, sent) }
+    let channel = question.channel
+    let found = try offer(setup, question)
+    let now = std.sys.Clock.wall().ns
+    let state = inner.with { mut inner =>
+        free(mut inner)
+        // Unless somebody has chosen another channel meanwhile.
+        if inner.state.channel == channel {
+            inner.state.checked_at = if now >= 0 { .Some((now / 1_000_000).to_u64()) } else { .None }
+            settle(setup, mut inner, found)
+        }
+        snapshot(mut inner)
+    }
+    emit(sent, state)
+    if state.error_context == .Some(.Check) { fail Refused { why: state.message ?? "" } }
+    state
+}
+priv fn settle(setup: Setup, mut inner: Inner, found: Result<Option<update.feed.Release>, update.feed.Unoffered>) {
+    match found {
+        .Ok(.Some(update)) => {
+            inner.state.status = .Available
+            inner.state.available_version = .Some(update.version.clone())
+            inner.state.releases = update.releases.clone()
+            inner.state.unlisted = update.unlisted
+            inner.state.downgrade = update.older
+            inner.state.manual = setup.target.manual(update)
+            inner.state.error_context = .None
+            inner.state.message = .None
+            inner.update = .Some(update.clone())
+        }
+        .Ok(.None) | .Err(.NoStableRelease) => {
+            forget_offer(mut inner)
+            inner.state.status = if found.is_ok() { .UpToDate } else { .NoStableRelease }
+            inner.state.error_context = .None
+            inner.state.message = .None
+        }
+        .Err(.Incompatible { version, min_native }) => {
+            forget_offer(mut inner)
+            inner.state.status = .Error
+            inner.state.error_context = .Some(.Check)
+            inner.state.message = .Some("The ${inner.state.channel.name()} channel has no compatible installer yet (it offers $version, while the native Windows setup requires $min_native or newer). Your current installation was kept.")
+        }
+        .Err(.Feed { why }) => {
+            // An offer that stands is still good.
+            if inner.update.is_none() { inner.state.status = .Error }
+            inner.state.error_context = .Some(.Check)
+            inner.state.message = .Some(if why.ends_with(".") { why.clone() } else { "The ${inner.state.channel.name()} update feed couldn’t be read: $why." })
+        }
+    }
+}
+
+/// Why nothing can be installed now: this app, or the other one.
+priv fn blocked(setup: Setup) -> Option<str> needs { Host, update.control.Pipes, sys.errors.Native } {
+    if setup.control_error is .Some(why) { return .Some(why.clone()) }
+    if Host.install_blocked() is .Some(why) { return .Some(why) }
+    if setup.ask_other_app { update.control.other_app_blocked(setup.role, setup.made) } else { .None }
+}
+priv fn refresh_blocked(setup: Setup, inner: Mutex<Inner>, sent: Mutex<u64>) needs { Host, update.control.Pipes, sys.errors.Native } {
+    let now = blocked(setup)
+    let state: Option<State> = inner.with { mut inner =>
+        if inner.package.is_none() || inner.state.install_blocked == now { Option<State>.None } else {
+            inner.state.install_blocked = now.clone()
+            Option<State>.Some(snapshot(mut inner))
+        }
+    }
+    if state is .Some(state) { emit(sent, state) }
+}
+
+/// Both apps share the choice of the channel. If the other one has changed it, the offer is dropped and a new check asked for.
+priv fn reconcile_channel(setup: Setup, mut inner: Inner, asked: Atomic<bool>) -> Option<Refused> needs { std.sys.Fs, sys.errors.Native } {
+    let saved = load_channel(setup.data_dir) catch { Unsaved { why } => return .Some(Refused { why }) }
+    let channel = saved ?? inner.state.build.channel()
+    if channel == inner.state.channel { return .None }
+    inner.state.channel = channel
+    forget_offer(mut inner)
+    inner.state.status = .Idle
+    inner.state.error_context = .None
+    inner.state.message = .None
+    asked.store(true, std.sync.Ordering.Release)
+    .Some(Refused { why: "The update channel was changed to ${channel.name()} in the other app, so this update was dropped. The ${channel.name()} feed is being checked now." })
+}
+
+/// What is fetched, and whether it is only shown how to do it by hand.
+priv struct Fetch { update: update.feed.Release, manual: bool }
+
+priv fn begin_download(setup: Setup, mut inner: Inner, asked: Atomic<bool>) -> Result<Fetch, Refused> needs { std.sys.Fs, sys.errors.Native } {
+    if unavailable(inner) is .Some(refused) { return .Err(refused) }
+    if reconcile_channel(setup, mut inner, asked) is .Some(refused) { return .Err(refused) }
+    let waiting = if inner.package.is_some() { Option<update.feed.Release>.None } else { inner.update.clone() }
+    let .Some(update) = waiting else { return .Err(Refused { why: "No update is waiting to be downloaded." }) }
+    let manual = inner.state.manual.is_some()
+    if !manual {
+        inner.state.status = .Downloading
+        inner.state.download_percent = .None
+    }
+    inner.state.error_context = .None
+    inner.state.message = .None
+    inner.busy = true
+    .Ok(Fetch { update, manual })
+}
+
+priv fn download_now(setup: Setup, inner: Mutex<Inner>, sent: Mutex<u64>, fetch: Fetch) -> State needs { Outside } fails { Refused } {
+    if fetch.manual { return finish(inner, sent) }
+    let fetched = try fetched(setup, inner, sent, fetch.update)
+    let now: Option<str> = if fetched.is_ok() { blocked(setup) } else { .None }
+    let version = fetch.update.version.clone()
+    let state = inner.with { mut inner =>
+        free(mut inner)
+        inner.state.download_percent = .None
+        match fetched {
+            .Ok(package) => {
+                inner.package = .Some(package.clone())
+                inner.state.status = .Downloaded
+                inner.state.downloaded_version = .Some(version.clone())
+                inner.state.install_blocked = now.clone()
+            }
+            .Err(Refused { why }) => {
+                inner.state.status = .Error
+                inner.state.error_context = .Some(.Download)
+                inner.state.message = .Some("Update $version couldn’t be downloaded: $why.")
+            }
+        }
+        snapshot(mut inner)
+    }
+    emit(sent, state)
+    if state.error_context == .Some(.Download) { fail Refused { why: state.message ?? "" } }
+    state
+}
+/// The package, checked.
+priv fn fetched(setup: Setup, inner: Mutex<Inner>, sent: Mutex<u64>, release: update.feed.Release) -> Vec<u8> needs { Outside } fails { Refused } {
+    let package = try update.download.package(release, setup.made.version, setup.source.plain_loopback, setup.ways, { received, total => tell(inner, sent, received, total ?? 0) })
+    match package {
+        .Err(update.download.Unfetched { why }) => fail Refused { why: why.clone() }
+        .Ok(package) => {
+            update.verify.package(setup.source.key, release, package) catch { update.verify.Untrusted { why } => fail Refused { why } }
+            package.clone()
+        }
+    }
+}
+/// How far a download has come. The app hears of whole percents.
+priv fn tell(inner: Mutex<Inner>, sent: Mutex<u64>, received: u64, total: u64) needs { Host } {
+    if total == 0 { return }
+    let percent = std.num.min(received.to_f64() * 100.0 / total.to_f64(), 100.0)
+    let state: Option<State> = inner.with { mut inner =>
+        let further = if inner.state.download_percent is .Some(shown) { std.f64.floor(percent) > std.f64.floor(shown) } else { true }
+        if further {
+            inner.state.download_percent = .Some(percent)
+            Option<State>.Some(snapshot(mut inner))
+        } else { Option<State>.None }
+    }
+    if state is .Some(state) { emit(sent, state) }
+}
+
+priv struct Ready { package: Vec<u8>, release: update.feed.Release }
+
+priv fn begin_install(setup: Setup, mut inner: Inner, asked: Atomic<bool>) -> Result<Ready, Refused> needs { std.sys.Fs, sys.errors.Native } {
+    if unavailable(inner) is .Some(refused) { return .Err(refused) }
+    if reconcile_channel(setup, mut inner, asked) is .Some(refused) { return .Err(refused) }
+    let .Some(package) = inner.package.clone() else { return .Err(Refused { why: "No update has been downloaded." }) }
+    let .Some(release) = inner.update.clone() else { return .Err(Refused { why: "No verified update is waiting to be installed." }) }
+    if inner.state.downloaded_version != .Some(release.version.clone()) { return .Err(Refused { why: "No verified update is waiting to be installed." }) }
+    inner.state.error_context = .None
+    inner.state.message = .None
+    inner.busy = true
+    .Ok(Ready { package, release })
+}
+
+priv fn install_now(setup: Setup, inner: Mutex<Inner>, sent: Mutex<u64>, ready: Ready) needs { Outside } fails { Refused } {
+    if blocked(setup) is .Some(why) {
+        let state = inner.with { mut inner => free(mut inner); inner.state.install_blocked = .Some(why.clone()); snapshot(mut inner) }
+        emit(sent, state)
+        fail Refused { why }
+    }
+    let done = try hand_over(setup, ready)
+    // When it went well the app leaves, and until then nothing else may begin.
+    if done is .Err(Refused { why }) {
+        let state = inner.with { mut inner =>
+            free(mut inner)
+            inner.state.status = .Error
+            inner.state.error_context = .Some(.Install)
+            inner.state.message = .Some(why.clone())
+            snapshot(mut inner)
+        }
+        emit(sent, state)
+        fail Refused { why: why.clone() }
+    }
+}
+/// Checks the package once more, for it has lain in memory, and gives it to the host.
+priv fn hand_over(setup: Setup, ready: Ready) needs { Host, update.verify.Sodium } fails { Refused } {
+    let offered = ready.release.version.clone()
+    let version = update.version.Version.parse(offered) catch { update.version.Unversioned { why } => fail Refused { why: "Update $offered isn’t a valid version: $why" } }
+    let kind = setup.target.package(setup.made)?
+    if kind.floor is .Some(floor) && floor.is_after(version) { fail Refused { why: "Update $offered predates the native Windows installer (requires ${floor.text()} or newer)." } }
+    update.verify.package(setup.source.key, ready.release, ready.package) catch { update.verify.Untrusted { why } => fail Refused { why: "Update $offered failed pre-install verification: $why." } }
+    Host.install(update.install.Launch { target: setup.target.clone(), role: setup.role, version: offered, package: ready.package.clone() })?
+}
+
+priv fn choose(setup: Setup, mut inner: Inner, channel: Channel) -> Result<State, Refused> needs { Host } {
+    if !inner.state.enabled { return .Err(Refused { why: inner.state.message.clone() ?? "" }) }
+    if inner.busy && !inner.checking { return .Err(Refused { why: "Wait for the update to finish before changing the channel." }) }
+    inner.state.channel_warning = save_channel(setup.data_dir, channel) catch { refused => return .Err(refused) }
+    if inner.state.channel != channel {
+        inner.state.channel = channel
+        forget_offer(mut inner)
+        inner.state.status = .Idle
+        inner.state.error_context = .None
+        inner.state.message = .None
+    }
+    .Ok(inner.state.clone())
+}
+
+/// Keeps the choice of a channel, by the hand of the app.
+pub fn save_channel(data_dir: str, channel: Channel) -> Option<str> needs { Host } fails { Refused } {
+    let path = channel_path(data_dir)
+    Host.write_preference(path, channel_bytes(channel)) catch { Refused { why } => fail Refused { why: "$path couldn’t be saved: $why" } }
+}

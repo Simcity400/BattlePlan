@@ -1,0 +1,73 @@
+/// How each kind of installation takes a new version: the setup program on Windows, the file itself for an AppImage, and by hand
+/// for a Debian package.
+namespace update.install
+
+pub enum Target {
+    /// Setup is laid into this folder's `update-stage` and started.
+    Windows { folder: str }
+    AppImage(Image)
+    Debian
+    /// Why this installation can't be updated.
+    Manual(str)
+}
+
+/// A file on Linux as it was when the app started. It is only replaced as long as it is the same.
+@derive(Eq)
+pub struct Image { pub path: str, priv identity: Identity }
+@derive(Copy, Eq)
+priv struct Identity { device: u64, inode: u64, size: u64, modified: i64, mode: u32, owner: u32 }
+
+/// The feed's file for this system.
+pub fn feed_name() -> str { if std.os.target() is .Windows { "latest.json" } else { "latest-linux.json" } }
+
+/// How this very program is installed.
+pub fn Target.current(data_dir: str) -> Target needs { Shell, std.os.Libc, std.sys.Fs, std.sys.Env, std.sys.Process, sys.errors.Native } {
+    if std.os.target() is .Windows { return .Windows { folder: data_dir.clone() } }
+    let program = std.sys.Process.self_path() catch { error => return .Manual("BattlePlan couldn’t find its own program, so it can’t update itself: ${error.kind.message()}") }
+    linux_target(std.sys.Env.var("APPIMAGE"), std.sys.Env.var("APPDIR"), program)
+}
+
+/// The package that this installation takes.
+pub fn Target.package(target: Target, made: update.Made) -> update.feed.Package fails { update.Refused } {
+    match target {
+        .Windows { .. } => {
+            // The release tool writes the version; a wrong one refuses everything rather than nothing.
+            let floor = update.version.Version.parse(made.min_native) catch { update.version.Unversioned { why } => fail update.Refused { why: "This build’s first native Windows version isn’t valid: $why" } }
+            update.feed.Package { key: "windows-x86_64", named: "Windows build", digest: false, floor: .Some(floor) }
+        }
+        .AppImage(_) => update.feed.Package { key: "appimage-x86_64", named: "AppImage", digest: true, floor: .None }
+        .Debian => update.feed.Package { key: "deb-amd64", named: "Debian package", digest: true, floor: .None }
+        .Manual(why) => fail update.Refused { why: why.clone() }
+    }
+}
+
+/// How to install a release by hand, where the app doesn't do it.
+pub fn Target.manual(target: Target, release: update.feed.Release) -> Option<str> {
+    if !(target is .Debian) { return .None }
+    let parts = release.url.split("/")
+    let file = parts[parts.len() - 1].clone()
+    if file.is_empty() { file = "battleplan.deb" }
+    let digest: str = ""
+    for byte in release.sha256.clone() ?? [0 for _ in 0..32u64] { std.text.push_hex_u64(mut digest, byte.to_u64(), 2) }
+    .Some("BattlePlan ${release.version} is installed from a Debian package, so it does not replace itself. Close BattlePlan, download ${release.url} (SHA-256 $digest), verify its detached .sig with minisign, and install it with: sudo apt install ./$file")
+}
+
+/// A checked package on its way to be installed. The host runs it when the app may leave.
+pub struct Launch { pub target: Target, pub role: update.Role, pub version: str, pub package: Vec<u8> }
+
+/// Starts setup, or puts the new file in place. Then the app leaves; with `.Some(path)` it starts that program last of all.
+pub fn Launch.run(launch: Launch) -> Option<str> needs { Shell, std.os.Libc, std.sys.Fs, sys.errors.Native } fails { update.Refused } {
+    match launch.target {
+        .Windows { folder } => {
+            let staged = Staged.new(folder, launch.version, launch.package)?
+            let started = try start(staged.path, if launch.role == .Dashboard { "/P /R" } else { "/P /BATTLEPLANRECORDER" })
+            // Setup has been read by now, so the next update may clear the folder.
+            if started.is_ok() { staged.leave() } else { staged.remove() }
+            started?
+            .None
+        }
+        .AppImage(image) => .Some(image.replace_with(launch.package)?)
+        .Debian => fail update.Refused { why: "BattlePlan is installed from a Debian package, so it does not replace itself" }
+        .Manual(why) => fail update.Refused { why: why.clone() }
+    }
+}

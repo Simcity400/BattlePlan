@@ -1,0 +1,76 @@
+/// The pipe over which setup asks an app to close, and the apps ask each other whether an update may be installed. Windows only.
+///
+/// One letter asks, one answers: `C` close, answered `Y` or `N` and then why; `Q` may you be closed, answered `I` or `B` and why.
+/// Setup reads the names and letters too (packaging/windows/setup_coordination.nsh).
+namespace update.control
+
+pub const CLOSE: u8 = 'C'
+pub const QUERY: u8 = 'Q'
+pub const CLOSING: u8 = 'Y'
+pub const REFUSED: u8 = 'N'
+pub const FREE: u8 = 'I'
+pub const BUSY: u8 = 'B'
+
+/// Milliseconds.
+priv const WRITE_LIMIT: u32 = 2_000
+priv const READ_BACK_LIMIT: u32 = 5_000
+priv const RETRY_AFTER: u32 = 1_000
+priv const FOREVER: u32 = 0xffff_ffff
+
+pub shareable extern service Pipes {
+    @target(os = "windows") fn last_error() -> u32 = "GetLastError"
+    @target(os = "windows") fn create(@ptr name: [u16], open: u32, mode: u32, lines: u32, out: u32, into: u32, wait: u32, security: u64) -> u64 = "CreateNamedPipeW"
+    @target(os = "windows") fn connect(pipe: u64, overlapped: u64) -> i32 = "ConnectNamedPipe"
+    @target(os = "windows") fn disconnect(pipe: u64) -> i32 = "DisconnectNamedPipe"
+    @target(os = "windows") fn read(pipe: u64, into: u64, room: u32, bytes: u64, overlapped: u64) -> i32 = "ReadFile"
+    @target(os = "windows") fn write(pipe: u64, from: u64, length: u32, bytes: u64, overlapped: u64) -> i32 = "WriteFile"
+    @target(os = "windows") fn result(pipe: u64, overlapped: u64, mut bytes: u32, wait: i32) -> i32 = "GetOverlappedResult"
+    @target(os = "windows") fn cancel(pipe: u64, overlapped: u64) -> i32 = "CancelIoEx"
+    @target(os = "windows") fn event(security: u64, by_hand: i32, set: i32, name: u64) -> u64 = "CreateEventW"
+    @target(os = "windows") fn set(event: u64) -> i32 = "SetEvent"
+    @target(os = "windows") fn reset(event: u64) -> i32 = "ResetEvent"
+    @target(os = "windows") fn wait(count: u32, @ptr events: [u64], all: i32, milliseconds: u32) -> u32 = "WaitForMultipleObjects"
+    @target(os = "windows") fn close(handle: u64) -> i32 = "CloseHandle"
+    @target(os = "windows") fn allocate(flags: u32, bytes: u64) -> u64 = "GlobalAlloc"
+    @target(os = "windows") fn free(memory: u64) -> u64 = "GlobalFree"
+    @target(os = "windows") fn put(to: u64, @ptr from: [u8], bytes: u64) = "RtlMoveMemory"
+    @target(os = "windows") fn get(@ptr mut to: [u8], from: u64, bytes: u64) = "RtlMoveMemory"
+    @target(os = "windows") fn call(@ptr name: [u16], @ptr question: [u8], length: u32, @ptr mut answer: [u8], room: u32, mut bytes: u32, within: u32) -> i32 = "CallNamedPipeW"
+    @target(os = "windows") fn process_id() -> u32 = "GetCurrentProcessId"
+    @target(os = "windows") fn session_of(process: u32, mut session: u32) -> i32 = "ProcessIdToSessionId"
+}
+
+/// The pipe of an app. Everybody who is signed in here finds the same name.
+pub fn pipe_name(role: update.Role) -> str needs { Pipes, sys.errors.Native } fails { update.Refused } {
+    if !(std.os.target() is .Windows) { fail update.Refused { why: "only Windows has this pipe" } }
+    let session: u32 = 0
+    if Pipes.session_of(Pipes.process_id(), mut session) == 0 { fail update.Refused { why: sys.errors.text(Pipes.last_error()) } }
+    "\\\\.\\pipe\\BattlePlan.$session.${if role == .Dashboard { "dashboard" } else { "recorder" }}"
+}
+
+priv fn wide(text: str) -> Vec<u16> {
+    let units = game.text.utf16(text)
+    units.push(0)
+    units
+}
+
+/// Why the other app is in the way of an update, if it runs and is.
+pub fn other_app_blocked(role: update.Role, made: update.Made) -> Option<str> needs { Pipes, sys.errors.Native } {
+    if !(std.os.target() is .Windows) { return .None }
+    let other: update.Role = if role == .Dashboard { .Recorder } else { .Dashboard }
+    let name = pipe_name(other) catch { update.Refused { why } => return .Some("${other.app(made)} isn’t responding, so the update can’t start yet. Try again in a moment: $why") }
+    ask(name, other.app(made))
+}
+/// Asks the app that serves a pipe whether it may be closed. Nobody there is no obstacle.
+pub fn ask(name: str, app: str) -> Option<str> needs { Pipes, sys.errors.Native } {
+    if !(std.os.target() is .Windows) { return .None }
+    let (answer, bytes): (Vec<u8>, u32) = ([0 for _ in 0..512u64], 0)
+    if Pipes.call(wide(name), [QUERY], 1, mut answer, 512, mut bytes, 2_000) == 0 {
+        let code = Pipes.last_error()
+        return if code == 2 { .None } else { .Some("$app isn’t responding, so the update can’t start yet. Try again in a moment: ${sys.errors.text(code)}") }
+    }
+    let length = bytes.to_u64()
+    if length == 1 && answer[0] == FREE { return .None }
+    if length > 1 && answer[0] == BUSY { return .Some(std.text.from_utf8_lossy(answer.view_of()[1..length])) }
+    .Some(if length == 1 && answer[0] == BUSY { "$app is busy, so the update can’t start yet." } else { "$app gave an answer this version doesn’t understand." })
+}

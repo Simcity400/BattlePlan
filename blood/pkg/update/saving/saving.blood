@@ -1,0 +1,146 @@
+/// A small window that says what is still being finished while the app closes. Its own windows are gone by then. Windows only.
+namespace update.saving
+
+/// What the app still has to do when it closes.
+pub shareable service Work {
+    /// Waits up to so many nanoseconds for everything to be done.
+    fn is_done_within(limit: u64) -> bool
+    /// What is being done.
+    fn held() -> Option<str>
+    /// Whether there is no time for people to read.
+    fn in_a_hurry() -> bool
+}
+
+pub shareable extern service Native {
+    @target(os = "windows") fn next(mut message: update.session.Message, window: u64, first: u32, last: u32) -> i32 = "GetMessageW"
+    @target(os = "windows") fn translate(mut message: update.session.Message) -> i32 = "TranslateMessage"
+    @target(os = "windows") fn dispatch(mut message: update.session.Message) -> i64 = "DispatchMessageW"
+    @target(os = "windows") fn cursor(instance: u64, name: u64) -> u64 = "LoadCursorW"
+    @target(os = "windows") fn metric(what: i32) -> i32 = "GetSystemMetrics"
+    @target(os = "windows") fn stock(what: i32) -> u64 = "GetStockObject"
+    @target(os = "windows") fn set_text(window: u64, @ptr text: [u16]) -> i32 = "SetWindowTextW"
+    @target(os = "windows") fn quit(code: i32) = "PostQuitMessage"
+    @target(os = "windows") fn allocate(flags: u32, bytes: u64) -> u64 = "GlobalAlloc"
+    @target(os = "windows") fn free(memory: u64) -> u64 = "GlobalFree"
+    @target(os = "windows") fn copy(to: u64, @ptr from: [u16], bytes: u64) = "RtlMoveMemory"
+}
+pub shareable extern service Callbacks { @c_symbol("update_saving") fn procedure() -> std.ffi.CFn<u64> }
+
+/// All of that. `main` provides it.
+pub bundle System = { Native, Callbacks, window.win32.Win32 }
+
+/// Work shorter than this is not worth a window, in nanoseconds.
+priv const UNSEEN: u64 = 300_000_000
+/// How long a notice stays, so that somebody can read it.
+priv const NOTICED: u64 = 4_000_000_000
+priv const SAVED: u32 = 0x8001
+priv const WIDTH: i32 = 420
+priv const HEIGHT: i32 = 130
+
+/// Runs work, and shows the window if it takes longer than a moment.
+pub fn shown_if_slow<T>(title: str, text: str, work: () -> T from { work }) -> T needs { System, std.tasks.Tasks } {
+    let done = std.sync.WaitFlag.new()
+    let result = scope {
+        let watching = fork { if !done.wait_timeout(UNSEEN) { while_shown(title, text) { _ => let _ = done.wait_timeout(0xffff_ffff_ffff) } } }
+        let result = work()
+        done.notify_all()
+        std.tasks.Task.join_ok(move watching)
+        result
+    }
+    done.close()
+    result
+}
+
+/// Waits until everything is done, with the window if that takes longer than a moment or if there is something to tell.
+pub fn wait_until_empty(title: str, notices: [str]) needs { Work, System, std.tasks.Tasks, std.sys.Clock } {
+    if notices.is_empty() && Work.is_done_within(UNSEEN) { return }
+    let shown = std.sys.Clock.now()
+    while_shown(title, lines(notices)) { saving =>
+        while !Work.is_done_within(1_000_000_000) { saving.say(lines(notices)) }
+        if !notices.is_empty() {
+            saving.say(lines(notices))
+            while std.sys.Clock.now() - shown < NOTICED && !Work.in_a_hurry() { let _ = try std.tasks.sleep(std.time.millis(100)) }
+        }
+    }
+}
+priv fn lines(notices: [str]) -> str needs { Work } {
+    let all: Vec<str> = []
+    if Work.held() is .Some(held) { all.push(held) }
+    for notice in notices { all.push(notice.clone()) }
+    std.text.join(all, "\n")
+}
+
+/// The window while it is open.
+pub struct Saving { priv line: Atomic<u64>, priv window: Atomic<u64> }
+
+/// Shows another text.
+pub fn Saving.say(saving: Saving, text: str) needs { Native } {
+    let line = saving.line.load(std.sync.Ordering.Acquire)
+    if line != 0 && std.os.target() is .Windows { let _ = Native.set_text(line, window.win32.wide(text)) }
+}
+
+/// Opens the window, runs the work and closes the window again. A window that Windows refuses does not keep the work.
+pub fn while_shown<T>(title: str, text: str, work: Saving -> T from { work }) -> T needs { System, std.tasks.Tasks } {
+    let (saving, opened) = (Saving { line: Atomic.new(0u64), window: Atomic.new(0u64) }, std.sync.WaitFlag.new())
+    let result = scope {
+        // A window belongs to the thread that makes it, and that thread has to take its messages.
+        let showing = fork { show(title, text, saving, opened) }
+        let _ = opened.wait_timeout(0xffff_ffff_ffff)
+        let result = work(saving)
+        let shown = saving.window.load(std.sync.Ordering.Acquire)
+        if shown != 0 && std.os.target() is .Windows { let _ = window.win32.Win32.post(shown, SAVED, 0, 0) }
+        std.tasks.Task.join_ok(move showing)
+        result
+    }
+    opened.close()
+    result
+}
+
+priv fn show(title: str, text: str, saving: Saving, opened: std.sync.WaitFlag) needs { System } {
+    if std.os.target() is .Windows {
+        let instance = window.win32.Win32.module(.None)
+        let name = window.win32.wide("BattlePlanSaving")
+        // Windows reads the class's name at an address, and keeps its own copy.
+        let held = Native.allocate(0, name.len() * 2)
+        Native.copy(held, name, name.len() * 2)
+        let class = window.win32.Class { size: 80, procedure: Callbacks.procedure().raw(), instance, cursor: Native.cursor(0, 32514), background: 6, name: held }
+        let _ = window.win32.Win32.register_class(mut class)
+        let _ = Native.free(held)
+        let (x, y) = ((Native.metric(0) - WIDTH) / 2, (Native.metric(1) - HEIGHT) / 2)
+        // Above the others, on the taskbar, with a caption and nothing to close it by.
+        let at = window.win32.Win32.create_window(0x8 | 0x4_0000 | 0x1, name, .Some(window.win32.wide(title)), 0x8000_0000 | 0xc0_0000, x, y, WIDTH, HEIGHT, 0, 0, instance, 0)
+        if at != 0 {
+            let area = window.win32.Rect {}
+            let _ = window.win32.Win32.client_area(at, mut area)
+            let line = window.win32.Win32.create_window(0, window.win32.wide("STATIC"), .Some(window.win32.wide(text)), 0x4000_0000 | 0x1000_0000 | 0x1 | 0x200, 8, 0, area.right - 16, area.bottom, at, 0, instance, 0)
+            if line != 0 { let _ = window.win32.Win32.send(line, 0x30, Native.stock(17), 0) }
+            let _ = window.win32.Win32.show(at, 1)
+            saving.line.store(line, std.sync.Ordering.Release)
+            saving.window.store(at, std.sync.Ordering.Release)
+        }
+        opened.notify_all()
+        let message = update.session.Message {}
+        while at != 0 {
+            let more = sys.threads.waiting() { next_message(mut message) }
+            if more <= 0 { break }
+            let _ = Native.translate(mut message)
+            let _ = Native.dispatch(mut message)
+        }
+    }
+    opened.notify_all()
+}
+priv fn next_message(mut message: update.session.Message) -> i32 needs { Native } { if std.os.target() is .Windows { Native.next(mut message, 0, 0, 0) } else { 0 } }
+
+@c_fn("update_saving")
+pub fn procedure(at: u64, message: u32, wide: u64, long: i64) -> i64 {
+    provide { window.win32.Win32, Native } {
+        if !(std.os.target() is .Windows) { return 0 }
+        match message {
+            SAVED => { let _ = window.win32.Win32.destroy_window(at); 0 }
+            // Nobody closes it but us.
+            0x10 => 0
+            0x2 => { Native.quit(0); 0 }
+            _ => window.win32.Win32.default_procedure(at, message, wide, long)
+        }
+    }
+}

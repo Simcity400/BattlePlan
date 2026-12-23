@@ -1,0 +1,120 @@
+namespace update.install
+
+priv const DEBIAN_PROGRAM: str = "/usr/lib/battleplan/battleplan"
+/// What the AppImage's own starter puts into the environment.
+priv const STARTER_VARS: [str; 4] = ["APPIMAGE", "APPDIR", "ARGV0", "OWD"]
+
+/// `image` and `folder` are what an AppImage says of itself.
+pub fn linux_target(image: Option<str>, folder: Option<str>, program: str) -> Target needs { std.os.Libc, std.sys.Fs, sys.errors.Native } {
+    let program = std.sys.Fs.resolve(program) ?? program.clone()
+    if image is .Some(image) && folder is .Some(folder) {
+        let inside = if (try std.sys.Fs.resolve(folder)) is .Ok(real) { program == real || program.starts_with(if real.ends_with("/") { real.clone() } else { "$real/" }) } else { false }
+        if !inside { return .Manual("BattlePlan’s program $program isn’t inside the AppImage it was started from, so it can’t update itself") }
+        return match (try Image.at(image)) { .Ok(image) => .AppImage(image), .Err(update.Refused { why }) => .Manual(why.clone()) }
+    }
+    if program == DEBIAN_PROGRAM { return .Debian }
+    .Manual("BattlePlan isn’t running from an AppImage or from the Debian package, so it can’t update itself")
+}
+
+priv fn Identity.of(about: std.sys.CStat) -> Identity {
+    let modified = std.sys.stat_mtime(about)
+    Identity { device: std.sys.stat_dev(about), inode: std.sys.stat_ino(about), size: std.sys.stat_size(about).to_u64(), modified: modified.sec.wrapping_mul(1_000_000_000).wrapping_add(modified.nsec), mode: std.sys.stat_mode(about).to_u32(), owner: std.sys.stat_uid(about) }
+}
+
+/// Whether bytes begin as an AppImage of type 2 for this processor does.
+priv fn is_type_2(bytes: [u8]) -> bool {
+    bytes.len() >= 20 && bytes[0] == 0x7f && bytes[1] == 'E' && bytes[2] == 'L' && bytes[3] == 'F' && bytes[4] == 2 && bytes[5] == 1 && bytes[8] == 'A' && bytes[9] == 'I' && bytes[10] == 2 && bytes[18] == 0x3e && bytes[19] == 0
+}
+
+priv fn refuse(why: str) -> update.Refused { update.Refused { why: why.clone() } }
+
+/// The AppImage at a path, if it is one that can be replaced.
+pub fn Image.at(path: str) -> Image needs { std.os.Libc, std.sys.Fs, sys.errors.Native } fails { update.Refused } {
+    if !path.starts_with("/") { fail refuse("the AppImage path $path isn’t a full path, so BattlePlan can’t update it") }
+    let about = std.os.lstat(path) catch { std.os.Errno { code } => fail refuse("the AppImage $path can’t be read: ${sys.errors.text(code.to_u32())}") }
+    let mode = std.sys.stat_mode(about).to_u32()
+    if mode & 0o170000 == 0o120000 { fail refuse("the AppImage $path is a symlink; update the file it points to by hand") }
+    if mode & 0o170000 != 0o100000 { fail refuse("the AppImage $path isn’t a regular file") }
+    if mode & 0o100 == 0 { fail refuse("the AppImage $path isn’t executable by its owner") }
+    if mode & 0o6000 != 0 { fail refuse("the AppImage $path is setuid or setgid, so BattlePlan won’t replace it") }
+    if !is_type_2(first_bytes(path)) { fail refuse("$path isn’t an x86-64 Type 2 AppImage") }
+    Image { path: path.clone(), identity: Identity.of(about) }
+}
+/// Its first 20 bytes, or none of them.
+priv fn first_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } {
+    let file = std.sys.Fs.open(path, .Read) catch { _ => return [] }
+    let bytes = std.sys.Fs.read_exact_at(file, 0, 20) ?? []
+    std.sys.Fs.close_quiet(move file)
+    bytes
+}
+
+/// Puts a new AppImage in the place of this one in one step, and answers its path. If anything is not as it was, nothing changes.
+pub fn Image.replace_with(image: Image, package: [u8]) -> str needs { std.os.Libc, std.sys.Fs, sys.errors.Native } fails { update.Refused } {
+    let staged = image.stage(package)?
+    let done = try image.put(staged)
+    if done.is_err() { let _ = try std.sys.Fs.remove(staged) }
+    done?
+    image.path.clone()
+}
+
+/// Writes the new file beside the old one, with the old one's rights and more for its owner.
+priv fn Image.stage(image: Image, package: [u8]) -> str needs { std.os.Libc, std.sys.Fs, sys.errors.Native } fails { update.Refused } {
+    if !is_type_2(package) { fail refuse("the downloaded file isn’t an x86-64 Type 2 AppImage") }
+    let .Some(folder) = game.text.parent_path(image.path) else { fail refuse("the AppImage ${image.path} has no folder") }
+    let (name, attempt): (str, u64) = (game.text.path_name(image.path), 0)
+    loop {
+        let path = game.text.join_path(folder, ".$name.update-${std.os.current_pid()}-$attempt")
+        match (try std.os.open(path, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL, 0o600)) {
+            .Ok(file) => {
+                let done = try image.fill(file, path, package)
+                std.os.close_quiet(move file)
+                if done.is_err() { let _ = try std.sys.Fs.remove(path) }
+                done?
+                return path
+            }
+            .Err(std.os.Errno { code }) => { if code != std.os.EEXIST { fail refuse("BattlePlan can’t write beside the AppImage in $folder: ${sys.errors.text(code.to_u32())}; download the update by hand") } }
+        }
+        attempt += 1
+    }
+}
+priv fn Image.fill(image: Image, file: std.os.Fd, path: str, package: [u8]) needs { std.os.Libc, sys.errors.Native } fails { update.Refused } {
+    let about = std.os.lstat(path) catch { std.os.Errno { code } => fail refuse("the update beside the AppImage can’t be read: ${sys.errors.text(code.to_u32())}") }
+    if std.sys.stat_dev(about) != image.identity.device { fail refuse("${image.path} is on another filesystem from its own folder, so it can’t be replaced in one step") }
+    if std.sys.stat_uid(about) != image.identity.owner { fail refuse("the AppImage ${image.path} belongs to another user, so BattlePlan won’t replace it") }
+    std.os.write_all(file, package) catch { std.os.Errno { code } => fail refuse("the downloaded AppImage couldn’t be saved: ${sys.errors.text(code.to_u32())}") }
+    std.os.fchmod(file.borrow().raw_fd(), (image.identity.mode & 0o777) | 0o700) catch { std.os.Errno { code } => fail refuse("the downloaded AppImage couldn’t be made executable: ${sys.errors.text(code.to_u32())}") }
+    std.os.sync(file) catch { std.os.Errno { code } => fail refuse("the downloaded AppImage couldn’t be saved: ${sys.errors.text(code.to_u32())}") }
+}
+
+priv fn Image.put(image: Image, staged: str) needs { std.os.Libc, std.sys.Fs, sys.errors.Native } fails { update.Refused } {
+    let path = image.path.clone()
+    image.unchanged()?
+    let file = std.os.open(path, std.os.O_RDONLY, 0) catch { std.os.Errno { code } => fail refuse("the AppImage $path can’t be opened: ${sys.errors.text(code.to_u32())}; nothing was replaced") }
+    let done = try {
+        std.os.flock(file, .ExclusiveNonBlocking) catch { std.os.Errno { code } =>
+            fail refuse(if code == std.os.EAGAIN { "another BattlePlan is replacing $path; nothing was replaced" } else { "the AppImage $path can’t be locked: ${sys.errors.text(code.to_u32())}; nothing was replaced" })
+        }
+        // Once more, now that nobody else can be at it.
+        image.unchanged()?
+        std.os.rename(staged, path) catch { std.os.Errno { code } => fail refuse("the AppImage $path couldn’t be replaced: ${sys.errors.text(code.to_u32())}; it is unchanged") }
+    }
+    std.os.close_quiet(move file)
+    done?
+    // The new file is in place either way; this only makes sure that a power cut can't undo it.
+    if game.text.parent_path(path) is .Some(folder) { let _ = try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(folder)) }
+}
+priv fn Image.unchanged(image: Image) needs { std.os.Libc, sys.errors.Native } fails { update.Refused } {
+    let about = std.os.lstat(image.path) catch { std.os.Errno { code } => fail refuse("the AppImage ${image.path} can’t be read: ${sys.errors.text(code.to_u32())}; nothing was replaced") }
+    if Identity.of(about) != image.identity { fail refuse("the AppImage ${image.path} changed since BattlePlan started; nothing was replaced") }
+}
+
+/// Starts the new AppImage. The very last thing that the old one does.
+pub fn restart_into_update(path: str) needs { std.sys.Env, std.sys.Process, std.os.Libc } fails { update.Refused } {
+    let kept: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() { if !STARTER_VARS.any({ variable => variable == name }) { kept.push("$name=$value") } }
+    let command = std.sys.command(path)
+    command.env = .Some(kept)
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true, detached: true }) catch { error => fail refuse("The new AppImage is in place at $path, but it couldn’t be started: ${error.kind.message()}") }
+    // On Linux nothing holds the child back.
+    if child.detach() is .Err(std.sys.IoDetachError { child, .. }) { child.abort() }
+}

@@ -4,7 +4,13 @@ Package {
     caps: [.Fs, .Env, .Clock, .Scheduler, .Stdio, .Net]
     test_caps: [.Fs, .Env]
     ffi: Ffi {
-        symbols: ["crypto_sign_ed25519_verify_detached", "crypto_generichash_blake2b", "crypto_hash_sha256"]
+        symbols: [
+            "crypto_sign_ed25519_verify_detached", "crypto_generichash_blake2b", "crypto_hash_sha256", "update_*",
+            "GetLastError", "CreateFileW", "CloseHandle", "ShellExecuteW", "OpenMutexW", "CreateNamedPipeW", "ConnectNamedPipe", "DisconnectNamedPipe", "ReadFile", "WriteFile", "GetOverlappedResult", "CancelIoEx",
+            "CreateEventW", "SetEvent", "ResetEvent", "WaitForMultipleObjects", "GlobalAlloc", "GlobalFree", "RtlMoveMemory", "CallNamedPipeW", "GetCurrentProcessId", "ProcessIdToSessionId",
+            "MsgWaitForMultipleObjectsEx", "PeekMessageW", "ShutdownBlockReasonCreate", "ShutdownBlockReasonDestroy", "GetMessageW", "TranslateMessage", "DispatchMessageW", "LoadCursorW", "GetSystemMetrics",
+            "GetStockObject", "SetWindowTextW", "PostQuitMessage",
+        ]
         common: Link {
             c_sources: [
                 "native/sodium/crypto_core/ed25519/ref10/ed25519_ref10.c", "native/sodium/crypto_generichash/blake2b/ref/blake2b-compress-ref.c", "native/sodium/crypto_generichash/blake2b/ref/blake2b-ref.c",
@@ -14,6 +20,7 @@ Package {
             include_dirs: ["native/sodium/include/sodium", "native/sodium/include/sodium/private", "native/sodium/include"]
             c_flags: ["-std=c17", "-w", "-DSODIUM_STATIC", "-DCONFIGURED=1", "-DNATIVE_LITTLE_ENDIAN=1"]
         }
+        windows: Link { libs: ["shell32", "user32", "gdi32"] }
     }
-    deps: [Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }]
+    deps: [Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }, Dep { name: "window", allow_ffi: true }]
 }

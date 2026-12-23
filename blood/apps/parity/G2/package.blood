@@ -2,7 +2,7 @@
 Package {
     name: "parity_g2"
     entry: "parity_g2.main"
-    caps: [.Fs, .Env, .Clock, .Stdio, .Scheduler, .Net]
+    caps: [.Fs, .Env, .Clock, .Stdio, .Scheduler, .Net, .Process]
     ffi: Ffi {}
-    deps: [Dep { name: "agent", caps: [.Fs, .Env, .Clock, .Stdio, .Scheduler], allow_ffi: true }, Dep { name: "update", caps: [.Fs, .Env, .Clock, .Stdio, .Scheduler, .Net], allow_ffi: true }, Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }]
+    deps: [Dep { name: "agent", caps: [.Fs, .Env, .Clock, .Stdio, .Scheduler], allow_ffi: true }, Dep { name: "update", caps: [.Fs, .Env, .Clock, .Stdio, .Scheduler, .Net], allow_ffi: true }, Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }, Dep { name: "window", allow_ffi: true }]
 }
