@@ -7517,7 +7517,7 @@ impl Viewer {
                 }
                 self.scene_target.bound = Some(scene.generation());
             }
-            self.full_rendered = Some(FullRenderedKey { scene_generation: scene.generation(), ..full_key });
+            self.full_rendered = (!scene.black_sea()).then(|| FullRenderedKey { scene_generation: scene.generation(), ..full_key });
             laps_render
         };
         if !reuse_full {

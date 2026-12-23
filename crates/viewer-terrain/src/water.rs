@@ -69,8 +69,9 @@ impl WaterPass {
         self.copies.set(0);
     }
 
-    pub fn end_frame(&self, copies: usize) {
+    pub fn end_frame(&self, copies: usize) -> bool {
         self.whole.set(copies != 0 && self.copies.get() == copies);
+        self.whole.get()
     }
 
     pub fn drawn(&self, high: bool, refractions: bool) -> Option<Arc<shader_pipeline::library::Effect>> {

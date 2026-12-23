@@ -340,7 +340,7 @@ impl TintReader {
 
     pub fn read(&self) -> io::Result<content_reader_image::dds::Texture> {
         let (loaded, visual_mods, _) = map_texture(&self.reader, TINT, ColorSpace::Srgb)?;
-        (visual_mods == self.visual_mods).then_some(loaded.texture).ok_or_else(|| invalid("the terrain tint is not the file the map draws"))
+        (visual_mods == self.visual_mods && !loaded.unbound).then_some(loaded.texture).ok_or_else(|| invalid("the terrain tint is not the file the map draws"))
     }
 }
 

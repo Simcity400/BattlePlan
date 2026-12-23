@@ -280,6 +280,7 @@ pub struct Scene {
     compiled_terrain: viewer_terrain::terrain_shader::Terrain,
     tint: Option<crate::map_assets::TintReader>,
     work: Option<crate::late_work::LateWork>,
+    black_sea: bool,
     terrain_null: Arc<Bound>,
     water: WaterPass,
     arrow_effect: Arc<shader_pipeline::library::Effect>,
@@ -1481,6 +1482,7 @@ impl Scene {
             compiled_terrain,
             tint,
             work: None,
+            black_sea: false,
             terrain_null,
             water: pre_water.unwrap_or_else(|| {
                 WaterPass::new(
@@ -4511,7 +4513,7 @@ impl Scene {
             _ => self.shadow.clear_stand_in(&mut encoder),
         }
         mark(&mut encoder, "shadow");
-        let mut scene_cleared = false;
+        let (mut scene_cleared, mut covered) = (false, false);
         let retained_scene = &self.retained_scene;
         let _native_frame = ShaderFrame::new(retained_scene);
         macro_rules! draw_world {
@@ -4623,6 +4625,7 @@ impl Scene {
             }
             let hidden = !seen_over
                 && water.is_some_and(|water| self.compiled_terrain.hidden_by(&water, &native_frames[view].inv_view_projection, targets.world_size()));
+            covered |= hidden;
             let prepared = draw_world!(Terrain => self.compiled_terrain.prepare_land(arena, self.graphics.high_gfx_shaders, hidden, land));
             if let Some(prepared) = prepared {
                 let animated = self.compiled_terrain.motion(mode, fog, pulses);
@@ -4912,7 +4915,10 @@ impl Scene {
             }
             mark(&mut encoder, "straits");
         }
-        self.water.end_frame(offsets.len());
+        self.black_sea = !self.water.end_frame(offsets.len()) && covered;
+        if self.black_sea {
+            arena.request_frame();
+        }
         if !scene_cleared {
             drop(encoder.counted_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("scene clear"),
@@ -5545,6 +5551,10 @@ impl Scene {
 
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    pub fn black_sea(&self) -> bool {
+        self.black_sea
     }
 
     pub fn targets(&self) -> Option<&Targets> {
