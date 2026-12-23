@@ -38,6 +38,6 @@ test "a note goes before the rule" {
     assert !still.read && still.last == .Some(88) && sampling(table(.Static), held, 80, 0).sampled == .Unread
     let whole = sampling(table(.Sliced), held, 95, 0)
     assert whole.read && whole.whole && whole.reads_owner(3) && whole.slots[3] == .Some(95)
-    // Before the summer of 1 January 1 the hours are negative, and days still have 24 of them.
+    // Hours before the start of the count are negative, and a day still has 24 of them.
     assert sampling(table(.Daily { slot: 5 }), .None, -20, -1_000).sampled == .Hour(-43)
 }

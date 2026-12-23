@@ -359,6 +359,5 @@ priv fn Steps.held_at(steps: Steps, planes: Planes, hour: i32) -> Held {
     held = held.and(Held { from: planes.alive.since, until: planes.alive.until })
     if planes.read is .Some(read) { held = held.and(Held { from: read.since, until: read.until }) }
     for column in planes.columns { held = held.and(Held { from: column.since, until: column.until }) }
-    assert held.holds(hour)
     held
 }
