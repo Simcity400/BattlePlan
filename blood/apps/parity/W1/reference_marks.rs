@@ -77,7 +77,7 @@ pub fn sheet(out: &mut String, made: Out0) {
     let mut asked: Vec<String> = Vec::new();
     for (handle, size) in &picture.wants.art {
         let said = format!("{handle} {} {}", size[0], size[1]);
-        if number(handle) == Some(9) && !asked.contains(&said) {
+        if number(handle) == Some(9) && *size != [1, 1] && !asked.contains(&said) {
             asked.push(said);
         }
     }
