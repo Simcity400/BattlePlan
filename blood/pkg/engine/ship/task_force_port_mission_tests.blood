@@ -1,0 +1,100 @@
+namespace engine.ship
+
+priv const TASK_AT: u64 = 0x5000
+priv const UNIT_AT: u64 = 0x7000
+priv const LISTED_AT: u64 = 0x8000
+priv const KINDS_AT: u64 = 0x9000
+priv const TABLE_AT: u64 = 0xa000
+priv const SEARCHER: u64 = (42 << 32) | 99
+
+/// A task force that `searching` look for, and a unit of a class that is one of them.
+priv fn in_port(class: u32, owner: u32, searching: [u64]) -> MadeGame {
+    let made = MadeGame.new(0xb000)
+    made.put_registry(TABLE_AT)
+    made.put_reference(TABLE_AT, SEARCHER, UNIT_AT + 0x10)
+    let (primary, secondary) = match class {
+        0 => (engine.army.Army.VTABLE_RVA, engine.army.Army.SECONDARY_VTABLE_RVA)
+        1 => (TaskForce.VTABLE_RVA, TaskForce.SECONDARY_VTABLE_RVA)
+        _ => (engine.parts.RailwayGun.VTABLE_RVA, engine.parts.RailwayGun.SECONDARY_VTABLE_RVA)
+    }
+    made.put_u64(UNIT_AT, primary.at)
+    made.put_u32(UNIT_AT + 8, class)
+    made.put_u64(UNIT_AT + 16, secondary.at)
+    made.put_u64(UNIT_AT + 24, SEARCHER)
+    made.put_u32(UNIT_AT + engine.army.Unit.ROSTER_OWNER.offset, owner)
+    made.put_u32(UNIT_AT + engine.army.Unit.LOGICAL_OWNER.offset, 999)
+    made.put_list(TASK_AT + TASK_SEARCHED_BY.offset, LISTED_AT, searching.len().to_u32())
+    for i in 0..searching.len() { made.put_u64(LISTED_AT + i * 8, searching[i]) }
+    made.put_list(TASK_AT + TASK_AVOIDED.offset, KINDS_AT, 0)
+    made
+}
+priv fn counter(detached_activity: i32, engagement_rule: i32) -> TaskForceCounterRow {
+    TaskForceCounterRow {
+        id: SEARCHER, is_in_regions: 0, running_away: 0, engagement_rule, mission_region_count: 0, bombardment_region: 0, repair_parent: 0, detached_activity
+        repair_last_mission: 0, received_supply_ratio: 0, attached_headquarters: 0
+    }
+}
+priv fn captured(made: MadeGame, mission: u32, row: TaskForceCounterRow, mut port: TaskForcePortMissionCollector) -> TaskForcePortMissionInputs {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        port.begin(123)
+        port.capture(TASK_AT, mission, row)
+    }
+}
+
+test "who searches is known by his reference and the owner of his roster" {
+    for (class, owner) in [(0u32, 0u32), (1, 17), (13, std.u32.MAX)] {
+        let port = TaskForcePortMissionCollector.new()
+        let inputs = captured(in_port(class, owner, [SEARCHER, SEARCHER, 0]), 0, counter(0, 2), mut port)
+        assert inputs.sample_hour == 123 && inputs.searching == .Some(engine.memory.Span { start: 0, length: 3 })
+        let found = TaskForcePortMissionSearcher { reference: .Some(SEARCHER), resolves: .Some(true), roster_owner: .Some(owner) }
+        assert port.searchers == [found, found, TaskForcePortMissionSearcher { reference: .Some(0), resolves: .Some(false), roster_owner: .None }].to_vec()
+    }
+}
+
+test "a searcher that is not what his reference says has no owner, but a target there is still there" {
+    for offset in [0u64, 16, 24] {
+        let made = in_port(1, 17, [SEARCHER])
+        made.put_u64(UNIT_AT + offset, 0)
+        made.put_u64(TASK_AT + TASK_ENGAGEMENT_TARGET.offset, SEARCHER)
+        let port = TaskForcePortMissionCollector.new()
+        let inputs = captured(made, 2, counter(0, 2), mut port)
+        assert port.searchers == [TaskForcePortMissionSearcher { reference: .Some(SEARCHER), resolves: .None, roster_owner: .None }].to_vec()
+        assert inputs.engagement_target == .Some(EngagementTarget { reference: SEARCHER, resolves: .Some(true) }) && inputs.avoided_ship_types.is_none()
+    }
+}
+
+test "a target may be of any kind, and one that is gone keeps its reference" {
+    for (object, resolves) in [(0u64, false), (0x10, false), (0xafff, true)] {
+        let made = in_port(1, 17, [])
+        made.put_reference(TABLE_AT, SEARCHER, object)
+        made.put_u64(TASK_AT + TASK_ENGAGEMENT_TARGET.offset, SEARCHER)
+        let port = TaskForcePortMissionCollector.new()
+        let inputs = captured(made, 2, counter(0, 2), mut port)
+        assert inputs.engagement_target == .Some(EngagementTarget { reference: SEARCHER, resolves: .Some(resolves) })
+        assert inputs.avoided_ship_types == (if resolves { .None } else { .Some(engine.memory.Span { start: 0, length: 0 }) })
+    }
+}
+
+test "the kinds of ships to avoid keep their bytes, and one that is broken leaves the others" {
+    let made = in_port(1, 17, [])
+    made.put_list(TASK_AT + TASK_AVOIDED.offset, KINDS_AT, 4)
+    let nothing: Vec<u8> = []
+    for (i, text) in [(0u64, b"\xff\x00\x07"[..].to_vec()), (1, move nothing), (2, b"bad"[..].to_vec()), (3, b"tail"[..].to_vec())] { put_name(mut made, KINDS_AT + i * 32, 0, text) }
+    made.put_u64(KINDS_AT + 2 * 32 + 16, 99)
+    let port = TaskForcePortMissionCollector.new()
+    let inputs = captured(made, 2, counter(0, 2), mut port)
+    assert inputs.avoided_ship_types == .Some(engine.memory.Span { start: 0, length: 4 })
+    let expected: Vec<Option<engine.memory.Span>> = [.Some(engine.memory.Span { start: 0, length: 3 }), .Some(engine.memory.Span { start: 3, length: 0 }), .None, .Some(engine.memory.Span { start: 3, length: 4 })]
+    assert port.avoided == expected
+    assert port.bytes == b"\xff\x00\x07tail"[..].to_vec()
+}
+
+test "only a patrol that is free asks further, and one that always fights avoids nobody" {
+    for (mission, detached, combats, rule, has_target) in [(0u32, 0i32, 0i32, 2i32, false), (2, 1, 0, 2, false), (2, 0, 1, 2, false), (2, 0, 0, 4, true)] {
+        let made = in_port(1, 17, [])
+        made.put_i32(TASK_AT + engine.army.Unit.COMBAT_REFERENCE_COUNT.offset, combats)
+        let port = TaskForcePortMissionCollector.new()
+        let inputs = captured(made, mission, counter(detached, rule), mut port)
+        assert inputs.engagement_target.is_some() == has_target && inputs.avoided_ship_types.is_none()
+    }
+}
