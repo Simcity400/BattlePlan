@@ -28,7 +28,7 @@ pub fn Music.read(layers: content.layers.Layers, names: content.script.key_names
     let music = Music { tracks: [], songs: [], notes: content.sound.Notes.new(), track_names: Map.new() }
     for file in content.layers.load_order("music/", ".asset", layers.descriptor_paths("music", [".asset"])?) {
         let bytes = layers.read_uncovered(file)?
-        let path = content.layers.display(file)
+        let path = std.text.from_utf8_lossy(file)
         let document = content.parser.parse(bytes) catch { content.Failure { why, .. } => {
             music.notes.note("$path: unreadable music asset ($why)")
             continue
@@ -38,7 +38,7 @@ pub fn Music.read(layers: content.layers.Layers, names: content.script.key_names
     }
     for file in content.layers.load_order("music/", ".txt", layers.descriptor_paths("music", [".txt"])?) {
         let bytes = layers.read_uncovered(file)?
-        music.read_songs(bytes, content.layers.display(file), names)
+        music.read_songs(bytes, std.text.from_utf8_lossy(file), names)
     }
     music
 }

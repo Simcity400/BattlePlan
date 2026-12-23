@@ -3,3 +3,7 @@ namespace content.script.native
 
 pub fn mean_time_to_happen<S>(field: Field) -> Shape<S> { sys.missing() }
 pub fn Misread.text(misread: Misread) -> str { sys.missing() }
+
+namespace content.script.terrain
+
+pub fn parse_default_map(bytes: [u8]) -> DefaultMap fails { content.Failure } { sys.missing() }

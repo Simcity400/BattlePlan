@@ -220,7 +220,7 @@ pub fn Catalog.read(layers: content.layers.Layers) -> Catalog needs { content.Re
     let members: Vec<Members> = []
     for file in content.layers.load_order("sound/", ".asset", listed) {
         let bytes = layers.read_uncovered(file)?
-        let path = content.layers.display(file)
+        let path = std.text.from_utf8_lossy(file)
         let document = content.parser.parse(bytes) catch { content.Failure { why, .. } => {
             catalog.notes.note("$path: unreadable sound asset ($why)")
             continue

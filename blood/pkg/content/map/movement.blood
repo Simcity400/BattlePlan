@@ -1,3 +1,4 @@
+/// How armies go from one province to the next: neighbours, distances, rivers and straits.
 namespace content.map.movement
 
 @derive(Copy, Eq, Default)
@@ -21,7 +22,15 @@ pub struct MovementDefines {
     pub naval: Result<NavalMovementDefines, str>
 }
 
-pub struct MovementMap {}
+/// What the game knows of each province's borders, by the province's number.
+pub struct MovementMap {
+    priv terrain: Vec<Option<ProvinceTerrain>>
+    priv neighbours: Vec<Vec<u32>>
+    /// Beside `neighbours`, one for each.
+    priv edges: Vec<Vec<Edge>>
+    priv unavailable: std.BTreeMap<(u32, u32), str>
+    priv unavailable_kinds: std.BTreeMap<(u32, u32), str>
+}
 
 @derive(Copy, Eq)
 pub struct RailMovementDefines {
@@ -44,17 +53,336 @@ pub struct NeighbourRecord {
     pub crossing: [i32; 2]
 }
 
-pub fn raster_neighbours(width: u64, height: u64, top_down: [u32]) -> Vec<Vec<u32>> fails { content.Failure } { sys.missing() }
-pub fn MovementDefines.read(defines: content.defines_values.Defines) -> MovementDefines fails { content.Failure } { sys.missing() }
-pub fn MovementMap.read(layers: content.layers.Layers, defines: content.defines_values.Defines) -> MovementMap needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn MovementMap.read_with_terrain(layers: content.layers.Layers, defines: content.defines_values.Defines, terrain: content.script.terrain.TerrainDefinitions) -> MovementMap needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn MovementMap.terrain(movement_map: MovementMap, province: u32) -> Option<ProvinceTerrain> { sys.missing() }
-pub fn MovementMap.neighbours(movement_map: MovementMap, province: u32) -> Option<[u32]> from { movement_map } { sys.missing() }
-pub fn MovementMap.distance(movement_map: MovementMap, r#from: u32, to: u32) -> Option<i64> { sys.missing() }
-pub fn MovementMap.crossing_kind(movement_map: MovementMap, r#from: u32, to: u32) -> Option<u8> { sys.missing() }
-pub fn MovementMap.front_border_target(movement_map: MovementMap, r#from: u32, to: u32) -> Option<u32> { sys.missing() }
-pub fn MovementMap.route_crossing(movement_map: MovementMap, r#from: u32, to: u32) -> Option<Option<[i32; 2]>> from { movement_map } { sys.missing() }
-pub fn MovementMap.neighbour_crossing(movement_map: MovementMap, r#from: u32, to: u32) -> Option<[i32; 2]> from { movement_map } { sys.missing() }
-pub fn MovementMap.unavailable_edges(movement_map: MovementMap) -> view std.BTreeMap<(u32, u32), str> from { movement_map } { sys.missing() }
-pub fn MovementMap.records(movement_map: MovementMap) -> u64 { sys.missing() }
-pub fn MovementMap.neighbour_records(movement_map: MovementMap, province: u32) -> Option<Vec<NeighbourRecord>> { sys.missing() }
+/// The failure with the name of what was read before it. Rust's plain wrapping loses that it was about content.
+pub fn within(failure: content.Failure, what: str) -> content.Failure { content.Failure { cause: if failure.cause == .Content { .Invalid } else { failure.cause }, why: "$what: ${failure.why}" } }
+
+/// Which provinces touch in a picture of province numbers, rows from the top.
+pub fn raster_neighbours(width: u64, height: u64, top_down: [u32]) -> Vec<Vec<u32>> fails { content.Failure } {
+    let runs = content.map.raster.ProvinceRuns.of(width, height, top_down)?
+    runs.neighbours(runs.largest().to_u64() + 1)
+}
+
+/// A value, or why it is not known.
+priv fn told<T>(move read: Result<T, content.Failure>) -> Result<T, str> {
+    match move read { .Ok(value) => .Ok(value), .Err(failure) => .Err(failure.why.clone()) }
+}
+priv fn organisation(defines: content.defines_values.Defines) -> (i64, i64) fails { content.Failure } {
+    let threshold = defines.fixed5("NMilitary", "LOW_ORG_FOR_ATTACK")?
+    (threshold, defines.fixed5("NMilitary", "ZERO_ORG_MOVEMENT_MODIFIER")?)
+}
+priv fn RailMovementDefines.read(defines: content.defines_values.Defines) -> RailMovementDefines fails { content.Failure } {
+    let speed = [
+        defines.fixed5("NMilitary", "STRATEGIC_SPEED_INFRA_BASE")?
+        defines.fixed5("NMilitary", "STRATEGIC_SPEED_INFRA_MAX")?
+        defines.fixed5("NMilitary", "STRATEGIC_SPEED_RAIL_BASE")?
+        defines.fixed5("NMilitary", "STRATEGIC_SPEED_RAIL_MAX")?
+    ]
+    RailMovementDefines { speed, maximum_level: defines.int32("NSupply", "MAX_RAILWAY_LEVEL")? }
+}
+priv fn NavalMovementDefines.read(defines: content.defines_values.Defines) -> NavalMovementDefines fails { content.Failure } {
+    let range_scale = defines.fixed5("NNavy", "NAVAL_RANGE_TO_INGAME_DISTANCE")?
+    NavalMovementDefines { range_scale, use_home_base: told(try defines.boolean("NCountry", "NAVY_USE_HOME_BASE_FOR_RANGE")) }
+}
+pub fn MovementDefines.read(defines: content.defines_values.Defines) -> MovementDefines fails { content.Failure } {
+    MovementDefines {
+        embark_distance: defines.fixed5("NMilitary", "AMPHIBIOUS_INVADE_MOVEMENT_COST")?
+        transport_scale: defines.fixed5("NNavy", "NAVAL_SPEED_MODIFIER")?
+        invasion_speed: defines.fixed5("NNavy", "AMPHIBIOUS_INVADE_SPEED_BASE")?
+        outer_scale: defines.fixed5("NMilitary", "LAND_SPEED_MODIFIER")?
+        river_crossing_two: defines.fixed5("NMilitary", "RIVER_CROSSING_SPEED_PENALTY")?
+        river_crossing_three: defines.fixed5("NMilitary", "RIVER_CROSSING_SPEED_PENALTY_LARGE")?
+        organisation: told(try organisation(defines))
+        noncore_supply: [told(try defines.fixed5("NMilitary", "NON_CORE_SUPPLY_SPEED")), told(try defines.fixed5("NMilitary", "NON_CORE_SUPPLY_AIR_SPEED"))]
+        combat_movement: told(try defines.fixed5("NMilitary", "COMBAT_MOVEMENT_SPEED"))
+        rail: told(try RailMovementDefines.read(defines))
+        naval: told(try NavalMovementDefines.read(defines))
+    }
+}
+
+/// The definitions and the picture of a map whose provinces all have a kind the game knows.
+priv struct Provinces { raster: content.map.raster.ProvinceRaster, rows: Vec<content.map.DefinitionRow>, kinds: Vec<content.map.ProvinceKind> }
+priv fn Provinces.kind(provinces: Provinces, id: u32) -> content.map.ProvinceKind { if id.to_u64() < provinces.kinds.len() { provinces.kinds[id.to_u64()] } else { .Land } }
+priv fn Provinces.read(definitions: [u8], picture: [u8]) -> Provinces fails { content.Failure } {
+    let rows = content.map.definition_rows(definitions)?
+    content.map.require_positions(rows)?
+    let kinds: Vec<content.map.ProvinceKind> = Vec.with_capacity(rows.len())
+    for row in rows {
+        if row.id == 0 { kinds.push(.Land) } else if row.kind() is .Some(kind) { kinds.push(kind) } else {
+            fail content.Failure.content("definition.csv line ${row.line} has an unsupported province kind ${game.text.quoted(std.text.from_utf8_lossy(row.kind))}")
+        }
+    }
+    if rows.is_empty() { fail content.Failure.content("definition.csv declares no province records") }
+    let bitmap = content.map.bitmap.NativeBitmap.decode(picture) catch { content.Failure { why, .. } => fail content.Failure.content("province bitmap: $why") }
+    content.map.raster.require_native_side(bitmap.width, bitmap.height)?
+    let raster = content.map.raster.ProvinceRaster.read(rows, bitmap)?
+    if raster.count > 65_536 { fail content.Failure.content("${raster.count} province records exceed the native u16 province IDs") }
+    Provinces { raster, rows, kinds }
+}
+
+/// Where rivers lie, and which numbers in their picture mean a small and a large one.
+priv struct Rivers { bitmap: content.map.bitmap.NativeBitmap, small_start: i32, small_stop: i32, large_stop: i32 }
+priv fn Rivers.read(bytes: [u8], defines: content.defines_values.Defines, width: u64, height: u64) -> Rivers from { bytes } fails { content.Failure } {
+    let bitmap = content.map.bitmap.NativeBitmap.decode(bytes)?
+    if bitmap.bits != 8 { fail content.Failure.content("a ${bitmap.bits}-bit river bitmap is unsupported; river kinds are 8-bit palette indices") }
+    if bitmap.width != width || bitmap.height != height {
+        fail content.Failure.content("the ${bitmap.width}x${bitmap.height} river bitmap does not match the ${width}x$height province bitmap")
+    }
+    let small_start = defines.int32("NMilitary", "RIVER_SMALL_START_INDEX")?
+    let small_stop = defines.int32("NMilitary", "RIVER_SMALL_STOP_INDEX")?
+    Rivers { bitmap, small_start, small_stop, large_stop: defines.int32("NMilitary", "RIVER_LARGE_STOP_INDEX")? }
+}
+/// The kind of the first river on the way: 0 none, 2 small, 3 large.
+priv fn Rivers.first_crossing(rivers: Rivers, points: [[i32; 2]]) -> u8 fails { content.Refused } {
+    let (width, height) = (rivers.bitmap.width.to_i32(), rivers.bitmap.height.to_i32())
+    for point in points {
+        let x = point[0].wrapping_add(width) % width
+        let y = point[1]
+        if y < 0 || y >= height || x < 0 { fail content.Refused { why: "river movement point is outside the map" } }
+        let .Some(byte) = rivers.bitmap.byte(x.to_u64(), y.to_u64()) else { fail content.Refused { why: "pixel reads outside the native bitmap storage" } }
+        let index = byte.to_i32()
+        if index >= rivers.small_start && index <= rivers.large_stop { return if index > rivers.small_stop { 3 } else { 2 } }
+    }
+    0
+}
+
+/// Two provinces, the smaller number first, and how an army goes from one to the other.
+priv struct Pair { source: u32, target: u32, crossing: [i32; 2], no_midpoint: bool, distance: Result<i64, str>, kind: Result<u8, str> }
+
+@derive(Copy)
+priv struct Edge { distance: Option<i64>, kind: Option<u8>, sea_through: Option<i32>, crossing: [i32; 2], no_midpoint: bool }
+
+pub fn MovementMap.read(layers: content.layers.Layers, defines: content.defines_values.Defines) -> MovementMap needs { content.Reading } fails { content.Failure } { read_map(layers, defines, .None)? }
+/// As `read`, with kinds of terrain that the caller has read already.
+pub fn MovementMap.read_with_terrain(layers: content.layers.Layers, defines: content.defines_values.Defines, terrain: content.script.terrain.TerrainDefinitions) -> MovementMap needs { content.Reading } fails { content.Failure } { read_map(layers, defines, .Some(terrain))? }
+
+priv fn file(layers: content.layers.Layers, files: content.script.terrain.DefaultMap, key: str) -> (str, Vec<u8>) needs { content.Reading } fails { content.Failure } {
+    let path = files.file(key)?
+    let bytes = layers.read(path) catch { failure => fail within(failure, path) }
+    (path, bytes)
+}
+
+priv fn read_map(layers: content.layers.Layers, defines: content.defines_values.Defines, terrain: Option<view content.script.terrain.TerrainDefinitions>) -> MovementMap needs { content.Reading } fails { content.Failure } {
+    let files = content.map.terrain.read_default_map(layers)?
+    let (definitions_path, definitions) = file(layers, files, "definitions")?
+    let (picture_path, picture) = file(layers, files, "provinces")?
+    let provinces = Provinces.read(definitions, picture) catch { failure => fail within(failure, "$definitions_path with $picture_path") }
+    if terrain is .Some(kinds) { return with_terrain(layers, defines, files, provinces, kinds)? }
+    let read = content.map.terrain.read_definitions(layers)?
+    with_terrain(layers, defines, files, provinces, read)?
+}
+priv fn with_terrain(layers: content.layers.Layers, defines: content.defines_values.Defines, files: content.script.terrain.DefaultMap, provinces: Provinces, kinds: content.script.terrain.TerrainDefinitions) -> MovementMap needs { content.Reading } fails { content.Failure } {
+    let (terrain_path, terrain_bytes) = file(layers, files, "terrain")?
+    let terrain = content.map.bitmap.NativeBitmap.decode(terrain_bytes) catch { failure => fail within(failure, terrain_path) }
+    let (rivers_path, rivers_bytes) = file(layers, files, "rivers")?
+    let rivers = Rivers.read(rivers_bytes, defines, provinces.raster.runs.width, provinces.raster.runs.height) catch { failure => fail within(failure, rivers_path) }
+    let authored = content.map.adjacencies.read_authored(layers, files)?
+    derive(provinces, kinds, terrain, rivers, authored) catch { failure => fail within(failure, "movement map") }
+}
+
+priv fn derive(provinces: Provinces, kinds: content.script.terrain.TerrainDefinitions, terrain: content.map.bitmap.NativeBitmap, rivers: Rivers, authored: [u8]) -> MovementMap fails { content.Failure } {
+    let runs: view content.map.raster.ProvinceRuns = provinces.raster.runs
+    let (width, height) = (runs.width, runs.height)
+    let lists = provinces.raster.neighbours()
+    let province_terrain = province_terrain(provinces, lists, kinds)
+    let authored_kinds = content.map.adjacencies.append_authored(mut lists, authored)?
+    let anchors = provinces.raster.anchors()
+    let crossings = provinces.raster.crossings()
+    let pixels = runs.pixels()
+    let costs = content.map.terrain.costs(kinds)
+    let wanted: Vec<(u32, u32)> = []
+    for source in 0..lists.len() { for target in lists[source] { if source.to_u32() <= target { wanted.push((source.to_u32(), target)) } } }
+    wanted.sort()
+    wanted.dedup()
+    let points: Vec<[i32; 2]> = []
+    let groups = content.map.raster.Groups.new()
+    let pairs: Vec<Pair> = Vec.with_capacity(wanted.len())
+    for (source, target) in wanted {
+        let (a, b) = (anchors[source.to_u64()], anchors[target.to_u64()])
+        let border = if source == target { self_border(pixels, width, source, mut groups) } else { crossings.at(source, target) }
+        let land_a = provinces.kind(source) == .Land
+        let land_b = provinces.kind(target) == .Land
+        let crossing = border ?? content.map.lines.midpoint(a, b, width.to_i32())
+        let no_midpoint = land_a != land_b || land_a && joined(pixels, width, a, b, source, target)
+        let authored_kind: u8 = if authored_kinds.get_cloned((source, target)) is .Some(known) { known.0 } else { 0 }
+        let routed = try content.map.lines.route_points(a, b, crossing, width, height, mut points)
+        let kind: Result<u8, str> = .Ok(authored_kind)
+        let distance: Result<i64, str> = .Ok(0)
+        if routed is .Err(failure) {
+            distance = .Err(failure.why.clone())
+            if authored_kind == 0 && land_a && land_b { kind = .Err(failure.why.clone()) }
+        } else {
+            if authored_kind == 0 && land_a && land_b {
+                let met = try rivers.first_crossing(points)
+                kind = match met { .Ok(met) => .Ok(met), .Err(refused) => .Err(refused.why.clone()) }
+            }
+            let measured = try native_distance(points, width, terrain, costs)
+            distance = match measured {
+                .Ok(length) => if kind is .Err(why) { .Err(why.clone()) } else { .Ok(length) }
+                .Err(refused) => .Err(refused.why.clone())
+            }
+        }
+        pairs.push(Pair { source, target, crossing, no_midpoint, distance, kind })
+    }
+    let unavailable: std.BTreeMap<(u32, u32), str> = std.BTreeMap.new()
+    let unavailable_kinds: std.BTreeMap<(u32, u32), str> = std.BTreeMap.new()
+    for pair in pairs {
+        if pair.distance is .Err(why) { unavailable.insert((pair.source, pair.target), why.clone()) }
+        if pair.kind is .Err(why) { unavailable_kinds.insert((pair.source, pair.target), why.clone()) }
+    }
+    let edges: Vec<Vec<Edge>> = Vec.with_capacity(lists.len())
+    for source in 0..lists.len() {
+        let own: Vec<Edge> = Vec.with_capacity(lists[source].len())
+        for target in lists[source] {
+            let (low, high) = (std.num.min(source.to_u32(), target), std.num.max(source.to_u32(), target))
+            let at = std.slice.partition_point(wanted, { pair => pair.0 < low || pair.0 == low && pair.1 < high })
+            let through: Option<i32> = if authored_kinds.get_cloned((low, high)) is .Some(known) && known.0 == content.map.adjacencies.SEA_CROSSING { .Some(known.1) } else { .None }
+            let distance: Option<i64> = if pairs[at].distance is .Ok(length) { .Some(length) } else { .None }
+            let kind: Option<u8> = if pairs[at].kind is .Ok(kind) { .Some(kind) } else { .None }
+            own.push(Edge { distance, kind, sea_through: through, crossing: pairs[at].crossing, no_midpoint: pairs[at].no_midpoint })
+        }
+        edges.push(own)
+    }
+    MovementMap { terrain: province_terrain, neighbours: lists, edges, unavailable, unavailable_kinds }
+}
+
+/// The province of a pixel, or 0 outside the map.
+priv fn at(pixels: [u16], width: u64, x: i32, y: i32) -> u32 {
+    if x < 0 || y < 0 || x.to_u64() >= width { return 0 }
+    let place = y.to_u64() * width + x.to_u64()
+    if place < pixels.len() { pixels[place].to_u32() } else { 0 }
+}
+/// Whether the straight line from one middle to the other leaves neither province.
+priv fn joined(pixels: [u16], width: u64, a: [i32; 2], b: [i32; 2], source: u32, target: u32) -> bool {
+    let height = pixels.len() / width
+    let side = width.to_i32()
+    let inside = true
+    content.map.lines.native_line(a, content.map.lines.unwrap_towards(a, b, side), width + height) { point =>
+        let id = at(pixels, width, point[0].wrapping_add(side) % side, point[1])
+        inside = id == source || id == target
+        inside
+    }
+    inside
+}
+/// Where a province that is its own neighbour is crossed.
+priv fn self_border(pixels: [u16], width: u64, id: u32, mut groups: content.map.raster.Groups) -> Option<[i32; 2]> {
+    let side = width.to_i32()
+    let border: Vec<[i32; 2]> = []
+    for place in 0..pixels.len() {
+        if pixels[place].to_u32() != id { continue }
+        let (x, y) = ((place % width).to_i32(), (place / width).to_i32())
+        if at(pixels, width, x, y - 1) == id || at(pixels, width, (x + side - 1) % side, y) == id || at(pixels, width, (x + 1) % side, y) == id || at(pixels, width, x, y + 1) == id { border.push([x, y]) }
+    }
+    if border.is_empty() { .None } else { .Some(groups.middle(border)) }
+}
+
+/// The game's flags of each province: 1 land, 2 lake, 4 land without land beside it, 8 land or lake on the coast, 16 sea on the coast.
+priv fn province_terrain(provinces: Provinces, lists: [Vec<u32>], kinds: content.script.terrain.TerrainDefinitions) -> Vec<Option<ProvinceTerrain>> {
+    let terrain: Vec<Option<ProvinceTerrain>> = Vec.with_capacity(provinces.rows.len())
+    for id in 0..provinces.rows.len() {
+        if id == 0 {
+            terrain.push(.None)
+            continue
+        }
+        let coastal = provinces.rows[id].coastal
+        let flags: u8 = match provinces.kind(id.to_u32()) {
+            .Land => 5
+            .Lake => if coastal { 10 } else { 2 }
+            .Sea => if coastal { 16 } else { 0 }
+        }
+        terrain.push(.Some(ProvinceTerrain { flags, index: content.map.terrain.ordinal(kinds, provinces.rows[id].terrain) }))
+    }
+    for a in 0..lists.len() {
+        for b in lists[a] {
+            if a.to_u32() >= b { continue }
+            match (provinces.kind(a.to_u32()), provinces.kind(b)) {
+                (.Land, .Land) => {
+                    change(mut terrain, a, ~4, 0)
+                    change(mut terrain, b.to_u64(), ~4, 0)
+                }
+                (.Land, .Sea) => change(mut terrain, a, 255, 8)
+                (.Sea, .Land) => change(mut terrain, b.to_u64(), 255, 8)
+                _ => {}
+            }
+        }
+    }
+    terrain
+}
+priv fn change(mut terrain: Vec<Option<ProvinceTerrain>>, id: u64, keep: u8, add: u8) {
+    if id < terrain.len() && terrain[id] is .Some(own) { terrain[id] = .Some(ProvinceTerrain { flags: own.flags & keep | add, index: own.index }) }
+}
+
+priv fn native_distance(points: [[i32; 2]], width: u64, bitmap: content.map.bitmap.NativeBitmap, costs: [i64]) -> i64 fails { content.Refused } {
+    let side = width.to_i32()
+    let sum: i64 = 0
+    for point in points {
+        let x = point[0].wrapping_add(side) % side
+        let y = point[1]
+        if x < 0 || y < 0 { fail content.Refused { why: "terrain pixel is outside the written bitmap" } }
+        let index: u8 = 0
+        if x.to_u64() < bitmap.width && y.to_u64() < bitmap.height {
+            let .Some(byte) = bitmap.byte(x.to_u64(), y.to_u64()) else { fail content.Refused { why: "pixel reads outside the native bitmap storage" } }
+            index = byte
+        }
+        sum = sum.wrapping_add(costs[index.to_u64()])
+    }
+    content.map.lines.native_distance_scale(sum)
+}
+
+priv fn MovementMap.known(movement_map: MovementMap, province: u32) -> bool { province != 0 && province.to_u64() < movement_map.neighbours.len() }
+priv fn MovementMap.edge(movement_map: MovementMap, r#from: u32, to: u32) -> Option<Edge> {
+    if r#from.to_u64() >= movement_map.neighbours.len() { return .None }
+    let targets: [u32] = movement_map.neighbours[r#from.to_u64()]
+    for at in 0..targets.len() { if targets[at] == to { return .Some(movement_map.edges[r#from.to_u64()][at]) } }
+    .None
+}
+pub fn MovementMap.terrain(movement_map: MovementMap, province: u32) -> Option<ProvinceTerrain> { if province.to_u64() < movement_map.terrain.len() { movement_map.terrain[province.to_u64()] } else { .None } }
+pub fn MovementMap.neighbours(movement_map: MovementMap, province: u32) -> Option<[u32]> from { movement_map } {
+    if !movement_map.known(province) { return .None }
+    .Some(movement_map.neighbours[province.to_u64()])
+}
+/// The length of the way to a province; the game takes 1 for one that is no neighbour.
+pub fn MovementMap.distance(movement_map: MovementMap, r#from: u32, to: u32) -> Option<i64> {
+    if !movement_map.known(r#from) || !movement_map.known(to) { return .None }
+    if movement_map.edge(r#from, to) is .Some(edge) { edge.distance } else { .Some(100_000) }
+}
+/// How the border is crossed: 0 land, 1 sea, 2 river, 3 large river, 4 not at all.
+pub fn MovementMap.crossing_kind(movement_map: MovementMap, r#from: u32, to: u32) -> Option<u8> {
+    if movement_map.distance(r#from, to) is .None { return .None }
+    if movement_map.edge(r#from, to) is .Some(edge) { edge.kind } else { .Some(0) }
+}
+/// As `crossing_kind`, but `.None` for provinces that do not touch, and with the reason where it is not known.
+pub fn MovementMap.neighbour_kind(movement_map: MovementMap, r#from: u32, to: u32) -> Option<u8> fails { content.Refused } {
+    if !movement_map.known(r#from) { fail content.Refused { why: "province ${r#from} has no native neighbour domain" } }
+    if !movement_map.known(to) { fail content.Refused { why: "province $to has no native neighbour domain" } }
+    let .Some(edge) = movement_map.edge(r#from, to) else { return .None }
+    if edge.kind is .None {
+        let reason = movement_map.unavailable_kinds.get_cloned((std.num.min(r#from, to), std.num.max(r#from, to))) ?? "no kind refusal reason recorded"
+        fail content.Refused { why: "province neighbour ${r#from}->$to crossing kind is unavailable: $reason" }
+    }
+    edge.kind
+}
+/// Which province a front at this border faces: over a strait it is the sea between.
+pub fn MovementMap.front_border_target(movement_map: MovementMap, r#from: u32, to: u32) -> Option<u32> {
+    let .Some(edge) = movement_map.edge(r#from, to) else { return .None }
+    let .Some(through) = edge.sea_through else { return .Some(to) }
+    if movement_map.edge(r#from, through.to_u32()) is .Some(_) { .Some(through.to_u32()) } else { .None }
+}
+/// `.None` for provinces that do not touch; in it `.None` where the way is drawn without a point at the border.
+pub fn MovementMap.route_crossing(movement_map: MovementMap, r#from: u32, to: u32) -> Option<Option<[i32; 2]>> {
+    let .Some(edge) = movement_map.edge(r#from, to) else { return .None }
+    let point: Option<[i32; 2]> = if !edge.no_midpoint && edge.crossing[0] != -1 { .Some(edge.crossing) } else { .None }
+    .Some(point)
+}
+pub fn MovementMap.neighbour_crossing(movement_map: MovementMap, r#from: u32, to: u32) -> Option<[i32; 2]> { if movement_map.edge(r#from, to) is .Some(edge) { .Some(edge.crossing) } else { .None } }
+/// The pairs whose distance is not known, and why.
+pub fn MovementMap.unavailable_edges(movement_map: MovementMap) -> view std.BTreeMap<(u32, u32), str> from { movement_map } { movement_map.unavailable }
+pub fn MovementMap.records(movement_map: MovementMap) -> u64 { movement_map.neighbours.len() }
+pub fn MovementMap.neighbour_records(movement_map: MovementMap, province: u32) -> Option<Vec<NeighbourRecord>> {
+    if !movement_map.known(province) { return .None }
+    let records: Vec<NeighbourRecord> = []
+    for at in 0..movement_map.neighbours[province.to_u64()].len() {
+        let edge = movement_map.edges[province.to_u64()][at]
+        records.push(NeighbourRecord { to: movement_map.neighbours[province.to_u64()][at], distance: edge.distance, kind: edge.kind, no_midpoint: edge.no_midpoint, crossing: edge.crossing })
+    }
+    .Some(records)
+}
