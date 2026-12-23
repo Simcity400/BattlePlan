@@ -8,7 +8,7 @@ pub struct SubUnitDefinition {}
 pub const SubUnitDefinition.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x0280_7710 }
 pub const SubUnitDefinition.NULL_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x029c_1178 }
 pub const SubUnitDefinition.NULL_OBJECT_RVA: exe.Rva = exe.Rva { at: 0x033e_7be0 }
-priv const SubUnitDefinition.VTABLE: engine.memory.Field<SubUnitDefinition, u64> = engine.memory.Field { offset: 0 }
+pub const SubUnitDefinition.VTABLE_FIELD: engine.memory.Field<SubUnitDefinition, u64> = engine.memory.Field { offset: 0 }
 pub const SubUnitDefinition.TOKEN: engine.memory.Field<SubUnitDefinition, u32> = engine.memory.Field { offset: 0x08 }
 pub const SubUnitDefinition.IS_REAL: engine.memory.Field<SubUnitDefinition, u8> = engine.memory.Field { offset: 0x10 }
 pub const SubUnitDefinition.NAME: engine.memory.Field<SubUnitDefinition, engine.memory.Text> = engine.memory.Field { offset: 0x18 }
@@ -87,7 +87,7 @@ priv const MAXIMA: engine.memory.Shape<SubUnitDefinition> = maxima_shape(0x5c0)
 priv const MAXIMA_POSTERN: engine.memory.Shape<SubUnitDefinition> = maxima_shape(0x5c8)
 priv fn maxima_shape(exfiltrates: u64) -> engine.memory.Shape<SubUnitDefinition> {
     engine.memory.Shape.new([
-        SubUnitDefinition.VTABLE.part()
+        SubUnitDefinition.VTABLE_FIELD.part()
         engine.memory.Part { from: SubUnitDefinition.MAXIMUM_ORGANISATION.offset, length: 16 }
         engine.memory.Part { from: exfiltrates, length: 1 }
     ])
@@ -101,12 +101,12 @@ pub fn SubUnitDefinition.stage_division_maxima(pointers: [u64], mut out: Vec<Res
     let shape: view engine.memory.Shape<SubUnitDefinition> = if exe.sites.Sites.is_postern_1_20_2() { MAXIMA_POSTERN } else { MAXIMA }
     let rows = engine.memory.gather(pointers.to_vec(), shape)
     for i in 0..pointers.len() {
-        out.push(try maxima_of(pointers[i], rows.read(i, SubUnitDefinition.VTABLE), rows.read(i, SubUnitDefinition.MAXIMUM_ORGANISATION), rows.read(i, SubUnitDefinition.MAXIMUM_STRENGTH), rows.read(i, exfiltrates())))
+        out.push(try maxima_of(pointers[i], rows.read(i, SubUnitDefinition.VTABLE_FIELD), rows.read(i, SubUnitDefinition.MAXIMUM_ORGANISATION), rows.read(i, SubUnitDefinition.MAXIMUM_STRENGTH), rows.read(i, exfiltrates())))
     }
 }
 pub fn SubUnitDefinition.division_maxima(stats: u64) -> DivisionMaxima needs { engine.memory.Game } fails { engine.memory.Refused } {
     let block = object<SubUnitDefinition>(stats)
-    maxima_of(stats, block.read(SubUnitDefinition.VTABLE), block.read(SubUnitDefinition.MAXIMUM_ORGANISATION), block.read(SubUnitDefinition.MAXIMUM_STRENGTH), block.read(exfiltrates()))?
+    maxima_of(stats, block.read(SubUnitDefinition.VTABLE_FIELD), block.read(SubUnitDefinition.MAXIMUM_ORGANISATION), block.read(SubUnitDefinition.MAXIMUM_STRENGTH), block.read(exfiltrates()))?
 }
 priv fn maxima_of(stats: u64, vtable: Option<u64>, organisation: Option<i64>, strength: Option<i64>, exfiltrates: Option<u8>) -> DivisionMaxima needs { exe.sites.Sites } fails { engine.memory.Refused } {
     let expected = exe.sites.at(SubUnitDefinition.VTABLE_RVA)
@@ -121,7 +121,7 @@ priv fn maxima_of(stats: u64, vtable: Option<u64>, organisation: Option<i64>, st
 priv fn division_combat_stats(stats: u64) -> [i64; 3] needs { engine.memory.Game } fails { engine.memory.Refused } {
     let expected = site(SubUnitDefinition.VTABLE_RVA, "division combat stat module overflow")?
     let block = object<SubUnitDefinition>(stats)
-    if stats == 0 || block.read(SubUnitDefinition.VTABLE) != .Some(expected) { return refused("division combat stat block identity mismatch")? }
+    if stats == 0 || block.read(SubUnitDefinition.VTABLE_FIELD) != .Some(expected) { return refused("division combat stat block identity mismatch")? }
     let unreadable = "division border combat stats unreadable"
     let defense = block.expect(SubUnitDefinition.DEFENSE, unreadable)?
     let attacks: [u8; 16] = [0; 16]

@@ -1,7 +1,0 @@
-namespace engine.army
-
-@derive(Eq)
-pub struct ModelInputsReport { pub outcome: engine.memory.Outcome, pub training: u32 }
-
-@derive(Copy, Eq)
-pub struct ModelInputsRow { pub division: u64, pub model_number: Option<i32>, pub camouflage: Option<ArmyCamouflage>, pub exercising: Option<u8> }

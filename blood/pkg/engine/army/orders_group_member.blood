@@ -1,21 +1,99 @@
+/// The part of a division that belongs to an army, `COrdersGroupMember`, and whether it has been given an order.
 namespace engine.army
 
 @derive(Copy)
 pub struct OrdersGroupMember {}
 
-pub const OrdersGroupMember.GROUP: engine.memory.Field<OrdersGroupMember, u64> = engine.memory.Field { offset: 0x8 }
-pub const OrdersGroupMember.HOST_OFFSET: engine.memory.Field<OrdersGroupMember, engine.memory.Place> = engine.memory.Field { offset: 0xb8 }
+pub const OrdersGroupMember.GROUP: engine.memory.Field<OrdersGroupMember, u64> = engine.memory.Field { offset: 0x08 }
+/// The first order that the game last found for the member, and whether it has to be looked for again.
+pub const OrdersGroupMember.ROOT_ORDER: engine.memory.Field<OrdersGroupMember, u64> = engine.memory.Field { offset: 0x20 }
 pub const OrdersGroupMember.ORDER_CACHE_DIRTY: engine.memory.Field<OrdersGroupMember, u8> = engine.memory.Field { offset: 0x28 }
-pub const OrdersGroupMember.ROOT_ORDER: engine.memory.Field<OrdersGroupMember, engine.memory.Place> = engine.memory.Field { offset: 0x20 }
+/// Where this part begins in its division.
+pub const OrdersGroupMember.HOST_OFFSET: engine.memory.Field<Army, OrdersGroupMember> = engine.memory.Field { offset: 0xb8 }
 
-@derive(Copy, Eq)
-pub struct MembershipCapacity { pub queries: u64, pub groups: u64, pub roots: u64, pub chunks: u64 }
-
-pub trait MembershipSignals {
-    fn prepare(own: Self, members: u64) { sys.missing() }
-    fn available(own: Self) -> bool { sys.missing() }
-    fn quiet(own: Self) -> Option<(u64, u64)> { sys.missing() }
-    fn group(own: Self, receiver: u64, slot: u64) -> Option<((u64, u64), u64)> { sys.missing() }
+priv const MEMBERSHIP: SearchWords = SearchWords {
+    identity: "orders group identity unreadable"
+    field: "orders membership pointer unreadable"
+    group: "orders membership group identity mismatch"
+    roots: "membership order roots invalid"
+    order_identity: "membership order identity mismatch"
+    order: "membership order identity mismatch"
+    members: "assigned members invalid"
+    page: "assigned members unreadable"
+    lists: 2
 }
 
-pub fn MembershipCapacity.grown(capacity: MembershipCapacity, required: MembershipCapacity) -> MembershipCapacity { sys.missing() }
+/// Stamps of the game's changes to orders and their divisions. While a stamp stays, so does what was read under it.
+pub service MembershipSignals {
+    /// Before a pass over so many divisions.
+    fn prepare(_members: u64) { }
+    /// One stamp for all armies together.
+    fn quiet() -> Option<(u64, u64)> { .None }
+    fn group(_group: u64) -> Option<(u64, u64)> { .None }
+}
+pub layer MembershipSignals.Nothing: MembershipSignals { }
+
+/// Whether divisions had an order in the hour before.
+pub struct MembershipCache { priv entries: Map<u64, MembershipEntry>, priv quiet: Option<Stamp> }
+
+@derive(Copy, Eq)
+priv struct Stamp { first: u64, second: u64 }
+/// `stamps` are those of the division's army and of the army group above it.
+@derive(Copy)
+priv struct MembershipEntry { member: u64, group: u64, parent: u64, has_order: bool, stamps: Option<GroupStamps> }
+@derive(Copy, Eq)
+priv struct GroupStamps { own: Stamp, above: Option<Stamp> }
+
+pub fn MembershipCache.new() -> MembershipCache { MembershipCache { entries: Map.new(), quiet: .None } }
+
+priv fn stamp(pair: Option<(u64, u64)>) -> Option<Stamp> { if pair is .Some(found) { .Some(Stamp { first: found.0, second: found.1 }) } else { .None } }
+priv fn stamps_of(group: u64, parent: u64) -> Option<GroupStamps> needs { MembershipSignals } {
+    let .Some(own) = stamp(MembershipSignals.group(group)) else { return .None }
+    if parent == 0 { return .Some(GroupStamps { own, above: .None }) }
+    let above = stamp(MembershipSignals.group(parent))
+    if above.is_none() { .None } else { .Some(GroupStamps { own, above }) }
+}
+
+/// Whether each division has an order, itself or through the army group above its army. `cache` spares reading what no
+/// signal has touched.
+pub fn MembershipCache.has_orders(mut cache: MembershipCache, seeds: [DivisionSeed]) -> Vec<Result<bool, engine.memory.Refused>> needs { engine.memory.Game, MembershipSignals } {
+    MembershipSignals.prepare(seeds.len())
+    loop {
+        let before = stamp(MembershipSignals.quiet())
+        let is_quiet = before.is_some() && before == cache.quiet
+        let searches = OrderSearches.new()
+        let next: Map<u64, MembershipEntry> = Map.new()
+        let answers: Vec<Result<bool, engine.memory.Refused>> = []
+        let trusted_quiet = false
+        for seed in seeds {
+            let member = seed.pointer.wrapping_add(OrdersGroupMember.HOST_OFFSET.offset)
+            let group = seed.orders_group ?? 0
+            let held = cache.entries.lookup(seed.division)
+            let entry = held ?? MembershipEntry { member, group, parent: 0, has_order: false, stamps: .None }
+            let is_same = held.is_some() && entry.member == member && entry.group == group
+            let now: Option<GroupStamps> = if is_same && !(is_quiet && entry.stamps.is_some()) { stamps_of(group, entry.parent) } else { .None }
+            if is_same && entry.stamps.is_some() && (is_quiet || now == entry.stamps) {
+                if is_quiet { trusted_quiet = true }
+                answers.push(.Ok(entry.has_order))
+                next.insert(seed.division, entry)
+                continue
+            }
+            let read = try searches.find(group, member, MEMBERSHIP)
+            match read {
+                .Ok(found) => {
+                    // What was read stands from now on if the stamps before the reading are those behind it.
+                    let after = stamps_of(group, found.parent)
+                    let stands = is_same && now.is_some() && entry.parent == found.parent && now == after
+                    next.insert(seed.division, MembershipEntry { member, group, parent: found.parent, has_order: found.order != 0, stamps: if stands { after } else { .None } })
+                    answers.push(.Ok(found.order != 0))
+                }
+                .Err(refusal) => answers.push(.Err(refusal))
+            }
+        }
+        cache.entries = move next
+        let after = stamp(MembershipSignals.quiet())
+        cache.quiet = if before.is_some() && after == before { after } else { .None }
+        // The game changed an order while the common stamp stood for all of them: look at each again.
+        if cache.quiet.is_some() || !trusted_quiet { return answers }
+    }
+}
