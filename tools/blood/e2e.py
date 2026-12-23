@@ -64,6 +64,7 @@ ROWS_FAR = 80
 REST = 600
 LOOK_AGAIN = 0.5
 SWINGING = 16
+CHANCE = 0.001
 FRAME = 1 / 30
 BETWEEN_FRAMES = 0.1
 FADES = 20
@@ -454,13 +455,17 @@ def fresh(folder):
 
 
 def freeze(run, script, program, look, target, held, kept, marks):
-    """Keeps what two runs of the Rust program both showed. What differs between them can't judge ours, so it is refused."""
+    """Keeps what two runs of the Rust program both showed. Where a few texels differ, because it is chance in the Rust program
+    which size of a portrait it scales or which way it rounds, both versions are kept, and ours may show either. More than
+    that, or a different word, can't judge ours, so it is refused."""
     card = run(script, program, look, fresh(held / "first"), marks)
     run(script, program, look, fresh(held / "second"), marks)
     for name, path in agree.files(held / "first").items():
         other = held / "second" / name
-        if path.suffix == ".png" and other.is_file() and (places := agree.swings(path.read_bytes(), other.read_bytes(), SWINGING)):
-            path.with_name(path.name + agree.SWINGS).write_text(json.dumps(places), encoding="utf-8")
+        if path.suffix == ".png" and other.is_file():
+            one = agree.picture(path.read_bytes(), other.read_bytes(), name)
+            if 0 < one.differ <= one.compared["pixels"] * CHANCE:
+                shutil.copyfile(other, path.with_name(path.name + agree.OR))
     found = agree.folders(held / "second", held / "first", diffs=fresh(held / "differs"))
     name = f"{target.parent.parent.name}/{target.parent.name} {look}"
     if found.differ:

@@ -20,6 +20,27 @@
    "06-about.png": "2250x1425 ae855c5b82498ce9dc1e14efa4054e33e9798b7d7c4afb6d76142a3e79531ec4",
    "06-about.state.json": "ce4a16f356efda68b412685b10b4e752e5fd3b1d5e6665b4292233051743ee7d",
    "replies.json": "58233fa9693f47cc8d9cdd99158d8535ab91608c7915f88462047e6127c2235a"
+  },
+  "dark@1": {
+   "01-folders.nodes.json": "ca7e301d05e3c8555befb509f69b5094b244bbc500d999e34d5dd56c7f42f00c",
+   "01-folders.png": "1500x950 032d496baf412d539b3f1d875db604c4e129885bef52f7ad32185fd803752d86",
+   "01-folders.state.json": "e7c46c6cf864cf3256a79853699329b40fec615e626ec2d74c70df25d720d55d",
+   "02-appearance.nodes.json": "eaf4288939e224136f59ad8d6c292e4c91afb1cc1e356bf3551c2c0208112601",
+   "02-appearance.png": "1500x950 72869a536720af1b61365c69cab2cf1a29aa1819e28e99c8b97aa3f7a198d3d2",
+   "02-appearance.state.json": "92c744fe21a9eedd92117ef6e2492fee4d0115e595aabc0a6d8a849a80048721",
+   "03-map.nodes.json": "3f366cee9f6e01621d3e293247f3750dded61154b303830f91b40fa91e82cdf6",
+   "03-map.png": "1500x950 eededb77c089d833ba0f259bba76ab073d69a90d8e66d56ddb9fa2ef1f074e91",
+   "03-map.state.json": "016c142d0ba5a5403c5e28f503bd7b8c0e699f559241201d074aba9c22086267",
+   "04-widgets.nodes.json": "31d927b83a1c6e86461ddc093b2eb6376b9a45bc40a4a4f37ae21b8c3305f435",
+   "04-widgets.png": "1500x950 df7620b75ab0fb501b03266a44296bde3eb04094fe838191fbd9c6cd6accb1cc",
+   "04-widgets.state.json": "a4a1a2f4f5b287010cf672e3eae2f91fcf07bf59d5443e6a28bf3d6a65cd9bd7",
+   "05-key-bindings.nodes.json": "6c8844cad40ce1a7c1880a17759381601ce2ff3b09fadd09088726fc66cb2b38",
+   "05-key-bindings.png": "1500x950 eb2a3fc65515861a087c36752eff16ba49ea7ff1f1313a141cbb6dfcd938830d",
+   "05-key-bindings.state.json": "d5a3cd31a1fe30cc3c346e304abf6b8a25460ba5d2cebd5707d2f8143f6659d5",
+   "06-about.nodes.json": "c40a1eaf79464a3d89153f63c6daacff4c76bf015fe8a7efd5163eb1f2ade6cc",
+   "06-about.png": "1500x950 98a9813d9e1d54f139965994864097fc4a1a19fb8e69cb037131b8d6d6d7aae4",
+   "06-about.state.json": "d04691e2ca0dc3365bb7633dbc7d360c8fb291cdbb8e6112b5ce255db821bb99",
+   "replies.json": "58233fa9693f47cc8d9cdd99158d8535ab91608c7915f88462047e6127c2235a"
   }
  },
  "card": {
@@ -27,5 +48,5 @@
   "backend": "vulkan",
   "software": false
  },
- "program": "d6849fc515"
+ "program": "f9dbc16b06"
 }

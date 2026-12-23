@@ -1,5 +1,4 @@
 """One wrong value in each kind of answer is found, named and counted (python tools/blood/agree_test.py)."""
-import json
 import struct
 import tempfile
 import unittest
@@ -105,16 +104,16 @@ class Agree(unittest.TestCase):
         self.assertIsNone(agree.settled(agree.png_of(one), agree.png_of(other), 4))
         self.assertIsNone(agree.settled(agree.png_of(one), agree.png_of(one + 1), 4))
 
-    def test_one_step_is_forgiven_only_where_theirs_swung_themselves(self):
-        theirs = numpy.full((40, 30, 3), 100, numpy.uint8)
-        ours = theirs.copy()
-        ours[7, 9, 0] = 101
-        kept = {"a.png": agree.png_of(theirs), "a.png.swings.json": json.dumps(agree.swings(agree.png_of(ours), agree.png_of(theirs), 4)).encode()}
-        self.assertEqual(self.folders({"a.png": agree.png_of(ours)}, kept).differ, 0)
-        ours[7, 9, 0] = 102
-        self.assertEqual(self.folders({"a.png": agree.png_of(ours)}, kept).differ, 1)
-        ours[7, 9, 0], ours[8, 9, 0] = 100, 101
-        self.assertEqual(self.folders({"a.png": agree.png_of(ours)}, kept).differ, 1)
+    def test_ours_may_show_either_of_their_two_versions_and_nothing_else(self):
+        one = numpy.full((40, 30, 3), 100, numpy.uint8)
+        other = one.copy()
+        other[7, 9] = 150
+        kept = {"a.png": agree.png_of(one), "a.png.or": agree.png_of(other)}
+        self.assertEqual([self.folders({"a.png": agree.png_of(ours)}, kept).differ for ours in (one, other)], [0, 0])
+        for at, value in (((7, 9), 125), ((8, 9), 150)):
+            ours = one.copy()
+            ours[at] = value
+            self.assertEqual(self.folders({"a.png": agree.png_of(ours)}, kept).differ, 1)
 
 
 if __name__ == "__main__":
