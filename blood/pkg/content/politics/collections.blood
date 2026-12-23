@@ -1,6 +1,9 @@
 namespace content.politics.collections
 
 pub struct Database {
+    priv entries: std.BTreeMap<Vec<u8>, Result<content.parser.Item, str>>
+    /// What made the rest of a file unreadable.
+    priv unread: Vec<str>
     pub notes: Vec<str>
 }
 
@@ -36,6 +39,127 @@ pub enum Operator {
     Limit(Vec<content.parser.Item>)
 }
 
-pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn compile(item: content.parser.Item, database: Option<Database>) -> Collection fails { content.Refused } { sys.missing() }
-pub fn Database.read_file(mut database: Database, input: [u8], names: content.script.key_names.KeyNames) { sys.missing() }
+/// The number of the reader of a collection's fields in the game's program.
+pub const COLLECTION_KEY_READER: u64 = 0x140A6A4C0
+
+pub fn Database.new() -> Database { Database { entries: std.BTreeMap.new(), notes: [], unread: [] } }
+pub fn Database.read_file(mut database: Database, words: content.script.Vocabulary, input: [u8], names: content.script.key_names.KeyNames) {
+    let shaper = content.script.trigger_grammar.Shaper.new(words, .Some(names))
+    let current: Option<Vec<u8>> = .None
+    let read = content.script.native.read<content.script.trigger_grammar.Node>(words, input, .KeepMark, .File(.Top), .Some(names), { node, field =>
+        if node == .Top {
+            current = .Some(content.parser.lower(field.key.c_str()))
+            .Object(content.script.trigger_grammar.Node.KeyReader(COLLECTION_KEY_READER))
+        } else {
+            shaper.shape(node, field)
+        }
+    })
+    for why in read.misreads { database.notes.push(why.text()) }
+    for at in 0..std.num.min(read.items.len(), read.item_misreads.len()) {
+        let name = content.parser.lower(content.parser.c_string(content.politics.key_of(read.items[at])))
+        let reasons = content.politics.texts(read.item_misreads[at])
+        for why in database.unread { reasons.push(why.clone()) }
+        let parsed: Result<content.parser.Item, str> = if database.entries.contains(name) {
+            .Err("duplicate collection ${std.text.from_utf8_lossy(name)}: native merge is unverified")
+        } else if reasons.is_empty() {
+            .Ok(read.items[at].clone())
+        } else {
+            .Err(std.text.join(reasons, "; "))
+        }
+        database.entries.insert(name, parsed)
+    }
+    if read.unsettled is .Some(cause) {
+        let why = cause.text()
+        database.notes.push(why.clone())
+        database.unread.push(why.clone())
+        if current is .Some(name) { database.entries.insert(name.clone(), .Err(why)) }
+    }
+}
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Database needs { content.Reading } fails { content.Failure } {
+    let database = Database.new()
+    for path in content.politics.text_files(layers, "common/collections/")? {
+        let bytes = layers.read(path)?
+        database.read_file(layers.words(), bytes, names)
+    }
+    database
+}
+
+/// What a script means by a collection: where it begins, what is done to it and its name. A named one takes in its
+/// definition from `database`.
+pub fn compile(item: content.parser.Item, database: Option<view Database>) -> Collection fails { content.Refused } { compile_within(item, database, [])? }
+
+priv fn compile_within(item: content.parser.Item, database: Option<view Database>, active: [Vec<u8>]) -> Collection fails { content.Refused } {
+    if active.len() >= 64 { fail content.Refused { why: "collection expansion exceeds nesting guard of 64" } }
+    let input = content.politics.scalar_or_empty(item.value)
+    let operators: Vec<Operator> = []
+    let authored: Option<content.parser.Item> = .None
+    if item.value.items() is .Some(fields) {
+        for field in fields {
+            if field.keyword_is("input") {
+                input = content.politics.scalar_or_empty(field.value)
+            } else if field.keyword_is("name") {
+                authored = .Some(field.clone())
+            } else if field.keyword_is("operators") && field.value.items() is .Some(listed) {
+                for one in listed { operators.push(operator_of(one)?) }
+            }
+        }
+    }
+    let folded = content.parser.lower(content.parser.c_string(input))
+    let named = std.bytes.starts_with(folded, b"collection:")
+    let inherited = if named { definition_of(folded[11..], database, active)? } else { built_in(folded)? }
+    let begins = !(inherited.input is .Empty) || !named
+    if begins { for operator in move operators { inherited.operators.push(operator) } }
+    if authored is .Some(name) {
+        inherited.header = .Bound(name.clone())
+    } else if !named && inherited.header is .Empty && inherited.operators.len() > 0 {
+        inherited.header = operator_header(inherited.operators[0])
+    }
+    inherited
+}
+priv fn operator_header(operator: Operator) -> Header {
+    match operator {
+        .FactionMembers => .Key(std.bytes.of_str("COLLECTION_OP_FACTION_MEMBERS"))
+        .OwnedStates => .Key(std.bytes.of_str("COLLECTION_OP_OWNED_STATES"))
+        .ControlledStates => .Key(std.bytes.of_str("COLLECTION_OP_CONTROLLED_STATES"))
+        .CountryAndSubjects => .Key(std.bytes.of_str("COLLECTION_OP_COUNTRY_AND_ALL_SUBJECTS"))
+        .Limit(_) => .Empty
+    }
+}
+priv fn operator_of(one: content.parser.Item) -> Operator fails { content.Refused } {
+    if one.keyword_is("limit") { return .Limit(content.politics.entries(one.value)) }
+    if one.key is .Some(key) { fail content.Refused { why: "collection operator ${std.text.from_utf8_lossy(key)} has an unsupported assignment" } }
+    match content.script.native.fold_word(content.politics.written(one.value)) {
+        "faction_members" => .FactionMembers
+        "owned_states" => .OwnedStates
+        "controlled_states" => .ControlledStates
+        "country_and_all_subjects" => .CountryAndSubjects
+        _ => fail content.Refused { why: "collection operator ${std.text.from_utf8_lossy(content.politics.scalar_or_empty(one.value))} is reported and skipped" }
+    }
+}
+priv fn plain(move input: Input, header: str) -> Collection { Collection { input, operators: [], header: if header.is_empty() { .Empty } else { .Key(std.bytes.of_str(header)) } } }
+priv fn built_in(folded: [u8]) -> Collection fails { content.Refused } {
+    let word = std.text.from_utf8_lossy(folded)
+    match word {
+        "game:all_countries" => plain(.Countries { possible: false }, "COLLECTION_ALL_COUNTRIES")
+        "game:all_possible_countries" => plain(.Countries { possible: true }, "COLLECTION_ALL_POSSIBLE_COUNTRIES")
+        "game:all_states" => plain(.States, "COLLECTION_ALL_STATES")
+        "game:scope" => plain(.Scope, "")
+        "" => plain(.Empty, "")
+        _ => {
+            if !std.bytes.starts_with(folded, b"constant:") { fail content.Refused { why: "collection input $word is unsupported" } }
+            plain(.Constant(folded[9..].to_vec()), "")
+        }
+    }
+}
+priv fn definition_of(name: [u8], database: Option<view Database>, active: [Vec<u8>]) -> Collection fails { content.Refused } {
+    let own = name.to_vec()
+    let within: Vec<Vec<u8>> = active.to_vec()
+    if within.contains(own) { fail content.Refused { why: "collection ${std.text.from_utf8_lossy(name)} recursion" } }
+    within.push(own.clone())
+    let .Some(database) = database else { fail content.Refused { why: "named collection content is unavailable" } }
+    if database.entries.get_view(own) is .Some(entry) {
+        return match entry { .Ok(item) => compile_within(item, .Some(database), within)?, .Err(why) => fail content.Refused { why: why.clone() } }
+    }
+    if database.unread.len() > 0 { fail content.Refused { why: "collection ${std.text.from_utf8_lossy(name)} is unknown after ${std.text.join(database.unread, "; ")}" } }
+    plain(.Empty, "")
+}

@@ -12,6 +12,9 @@ pub struct ScriptTargets {
 }
 
 pub struct Database {
+    priv entries: std.BTreeMap<Vec<u8>, Result<Vec<Entry>, str>>
+    /// What made the rest of a file unreadable.
+    priv unread: Vec<str>
     pub notes: Vec<str>
 }
 
@@ -21,7 +24,94 @@ pub struct Entry {
     pub score: Vec<content.parser.Item>
 }
 
-pub fn script_targets(fields: [content.parser.Item]) -> ScriptTargets { sys.missing() }
-pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Database.get(database: Database, name: [u8]) -> Option<[Entry]> from { database, name } fails { content.Refused } { sys.missing() }
-pub fn Database.read_file(mut database: Database, input: [u8], names: content.script.key_names.KeyNames) { sys.missing() }
+pub fn Database.new() -> Database { Database { entries: std.BTreeMap.new(), notes: [], unread: [] } }
+pub fn Database.get(database: Database, name: [u8]) -> Option<Vec<Entry>> fails { content.Refused } {
+    if database.entries.get_view(content.parser.lower(content.parser.c_string(name))) is .Some(found) {
+        match found { .Ok(entries) => return .Some(entries.clone()), .Err(why) => fail content.Refused { why: why.clone() } }
+    }
+    if database.unread.len() > 0 { fail content.Refused { why: "country scorer ${std.text.from_utf8_lossy(name)} is unknown after ${std.text.join(database.unread, "; ")}" } }
+    .None
+}
+
+@derive(Copy)
+priv enum Node { Top, Scorer, Entry, Trigger(content.script.trigger_grammar.Node) }
+
+priv fn entry_field(field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match field.word() {
+        "targets" => .List
+        "target_array" | "country" | "state" | "targets_dynamic" | "target_non_existing" | "state_target" => .One
+        "target_root_trigger" | "target_trigger" => .Body(Node.Trigger(.Trigger))
+        "score" => .Object(Node.Trigger(.Mtth))
+        _ => .Unsettled("country scorer target field ${content.script.native.lossy(field.key.c_str())} is unported")
+    }
+}
+pub fn Database.read_file(mut database: Database, words: content.script.Vocabulary, input: [u8], names: content.script.key_names.KeyNames) {
+    let seen: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for name in move database.entries.keys_cloned() { let _ = seen.insert(name) }
+    let shaper = content.script.trigger_grammar.Shaper.new(words, .Some(names))
+    let current: Option<Vec<u8>> = .None
+    let read = content.script.native.read<Node>(words, input, .KeepMark, .File(.Top), .Some(names), { node, field =>
+        match node {
+            .Top => {
+                let name = content.parser.lower(field.key.c_str())
+                current = .Some(name.clone())
+                if seen.insert(name) { .Object(Node.Scorer) } else { .Skip }
+            }
+            .Scorer => if field.keyword_is("targets") { .Object(Node.Entry) } else { .Unsettled("country scorer field ${content.script.native.lossy(field.key.c_str())} is unported") }
+            .Entry => entry_field(field)
+            .Trigger(own) => shaper.shape(own, field).map({ own => Node.Trigger(own) })
+        }
+    })
+    for why in read.misreads { database.notes.push(why.text()) }
+    for at in 0..std.num.min(read.items.len(), read.item_misreads.len()) {
+        let name = content.parser.lower(content.parser.c_string(content.politics.key_of(read.items[at])))
+        if database.entries.contains(name) { continue }
+        let reasons = content.politics.texts(read.item_misreads[at])
+        for why in database.unread { reasons.push(why.clone()) }
+        if reasons.len() > 0 {
+            database.entries.insert(name, .Err(std.text.join(reasons, "; ")))
+            continue
+        }
+        let list: Vec<Entry> = []
+        if read.items[at].value.items() is .Some(fields) { for field in fields { if field.keyword_is("targets") { list.push(entry_of(field.value)) } } }
+        database.entries.insert(name, .Ok(list))
+    }
+    if read.unsettled is .Some(cause) {
+        let why = cause.text()
+        database.notes.push(why.clone())
+        database.unread.push(why.clone())
+        if current is .Some(name) { database.entries.insert(name.clone(), .Err(why)) }
+    }
+}
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Database needs { content.Reading } fails { content.Failure } {
+    let database = Database.new()
+    for path in content.politics.text_files(layers, "common/scorers/country/")? {
+        let bytes = layers.read(path)?
+        database.read_file(layers.words(), bytes, names)
+    }
+    database
+}
+
+priv fn entry_of(value: content.parser.Value) -> Entry { if value.items() is .Some(fields) { read_fields(fields) } else { Entry.default() } }
+pub fn script_targets(fields: [content.parser.Item]) -> ScriptTargets {
+    let Entry { targets, .. } = read_fields(fields)
+    targets
+}
+priv fn read_fields(fields: [content.parser.Item]) -> Entry {
+    let out = Entry.default()
+    for field in fields {
+        match content.politics.word(field) {
+            "target_array" => out.targets.arrays.push(content.politics.scalar_or_empty(field.value))
+            "targets" => { if field.value.items() is .Some(listed) { for target in listed { out.targets.targets.push(content.politics.scalar_or_empty(target.value)) } } }
+            "state" | "country" => out.targets.targets.push(content.politics.scalar_or_empty(field.value))
+            "target_root_trigger" => content.politics.append(mut out.targets.root_limit, field.value)
+            "target_trigger" => content.politics.append(mut out.targets.target_limit, field.value)
+            "score" => content.politics.append(mut out.score, field.value)
+            "targets_dynamic" => { if content.parser.read_bool(content.politics.scalar_or_empty(field.value)) is .Some(said) { out.targets.dynamic = said } }
+            "target_non_existing" => { if content.parser.read_bool(content.politics.scalar_or_empty(field.value)) is .Some(said) { out.targets.non_existing = said } }
+            "state_target" => out.targets.unported.push("state_target selection mode")
+            _ => ()
+        }
+    }
+    out
+}

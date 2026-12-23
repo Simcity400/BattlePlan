@@ -3,6 +3,8 @@ namespace content.politics.opinion_modifiers
 pub struct Database {
     pub definitions: Vec<Opinion>
     pub notes: Vec<str>
+    /// Why definitions may be missing.
+    priv gap: Option<str>
 }
 
 @derive(Eq, Default)
@@ -13,5 +15,93 @@ pub struct Opinion {
     pub trade: bool
 }
 
-pub fn read(layers: content.layers.Layers, defines: content.sound.Defines) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Database.find(database: Database, name: str) -> Option<view Opinion> from { database, name } fails { content.Refused } { sys.missing() }
+@derive(Copy)
+priv enum Node { File, Group, Opinion }
+
+/// The definitions of a file and what the game would say about it. `low` and `high` hold where the file sets no bounds.
+priv fn parse(words: content.script.Vocabulary, input: [u8], low: i16, high: i16) -> (Vec<Opinion>, Vec<str>) fails { content.Failure } {
+    let read = content.script.native.read<Node>(words, input, .KeepMark, .File(.File), .None, { node, field =>
+        match node {
+            .File => if field.keyword_is("opinion_modifiers") { .Object(Node.Group) } else { .Skip }
+            .Group => .Object(Node.Opinion)
+            .Opinion => match field.word() {
+                "value" | "target" | "trade" | "days" | "months" | "years" | "decay" | "min_trust" | "max_trust" => .One
+                _ => .Skip
+            }
+        }
+    })
+    if read.unsettled is .Some(cause) { fail content.Failure.invalid(cause.text()) }
+    let definitions: Vec<Opinion> = []
+    for group in read.items {
+        if group.keyword_is("opinion_modifiers") && group.value.items() is .Some(items) {
+            for item in items { if opinion(item, low, high)? is .Some(definition) { definitions.push(definition) } }
+        }
+    }
+    (definitions, content.politics.texts(read.misreads))
+}
+/// One modifier, or none if it is one for a target.
+priv fn opinion(item: content.parser.Item, low: i16, high: i16) -> Option<Opinion> fails { content.Failure } {
+    let key = content.politics.key_of(item)
+    let token = content.parser.text(content.parser.c_string(key)) catch { refused => fail content.Failure.invalid(refused.why()) }
+    let definition = Opinion { token: token.clone(), name: token.clone(), opinion: 0, trade: false }
+    let (least, most, target) = (low, high, false)
+    if item.value.items() is .Some(fields) {
+        for field in fields {
+            let word = content.politics.word(field)
+            match word {
+                "value" | "min_trust" | "max_trust" => {
+                    let operand: Vec<u8> = content.politics.owned_scalar(field.value) ?? ['{']
+                    let value: i16 = match content.parser.scan_d32(operand) {
+                        .Stored(value) => value.to_i16()
+                        .NoMatch => 0
+                        .End => fail content.Failure.invalid("opinion modifier $token: empty short operand has no stored value")
+                    }
+                    if word == "value" { definition.opinion = value } else if word == "min_trust" { least = value } else { most = value }
+                }
+                "trade" => { if content.parser.read_bool(content.politics.scalar_or_empty(field.value)) is .Some(said) { definition.trade = said } }
+                "target" => {
+                    if content.parser.read_bool(content.politics.scalar_or_empty(field.value)) is .Some(said) { target = said }
+                    if target {
+                        if token.len() + 7 >= 128 { fail content.Failure.invalid("opinion modifier $token: target name exceeds the 128-byte formatting buffer") }
+                        definition.name = "${token}_target"
+                    }
+                }
+                _ => ()
+            }
+        }
+    }
+    if definition.opinion < least { definition.opinion = least } else if definition.opinion > most { definition.opinion = most }
+    if target { .None } else { .Some(definition) }
+}
+
+pub fn read(layers: content.layers.Layers, defines: content.defines_values.Defines) -> Database needs { content.Reading } fails { content.Failure } {
+    let database = Database { definitions: [], notes: [], gap: .None }
+    let paths = layers.directory_files("common/opinion_modifiers", ".txt")?
+    if paths.len() == 0 { return database }
+    let low = defines.int32("NDiplomacy", "MIN_TRUST_VALUE")?.to_i16()
+    let high = defines.int32("NDiplomacy", "MAX_TRUST_VALUE")?.to_i16()
+    for path in paths {
+        let shown = content.politics.shown(path)
+        let bytes = layers.read(path)?
+        let parsed = try parse(layers.words(), bytes, low, high)
+        match move parsed {
+            .Ok(found) => {
+                for definition in found.0 { database.definitions.push(definition.clone()) }
+                for note in found.1 { database.notes.push("$shown: $note") }
+            }
+            .Err(failure) => {
+                let reason = "$shown: ${failure.why}; unread first-token definitions cannot be determined"
+                database.notes.push(reason.clone())
+                database.gap = .Some(reason)
+                break
+            }
+        }
+    }
+    database
+}
+pub fn Database.find(database: Database, name: str) -> Option<view Opinion> from { database } fails { content.Refused } {
+    let token = content.parser.Token.c_str(name)
+    for at in 0..database.definitions.len() { if content.parser.Token.c_str(database.definitions[at].token) == token { return .Some(database.definitions[at]) } }
+    if database.gap is .Some(reason) { fail content.Refused { why: "opinion modifier $name: $reason" } }
+    .None
+}

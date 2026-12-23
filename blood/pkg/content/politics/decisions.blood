@@ -36,6 +36,12 @@ pub struct Database {
     pub entries: std.BTreeMap<Vec<u8>, Decision>
     pub categories: std.BTreeMap<Vec<u8>, Vec<u8>>
     pub notes: Vec<str>
+    priv power_balance_categories: std.BTreeSet<Vec<u8>>
+    /// Why nothing here is sure.
+    priv unread: Option<str>
+    priv cuts: Vec<Cut>
+    /// The file each decision comes from.
+    priv files: std.BTreeMap<Vec<u8>, u64>
 }
 
 @derive(Eq, Default)
@@ -44,10 +50,333 @@ pub struct TriggeredIcon {
     pub trigger: Vec<content.parser.Item>
 }
 
-pub fn read_stripped(layers: content.layers.Layers) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn read(layers: content.layers.Layers) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Decision.name_key(decision: Decision, tag: str, cosmetic: str, ideology: str, defines: (str) -> bool) -> str fails { content.Refused } { sys.missing() }
-pub fn Decision.sprite_candidates(decision: Decision, selected: Option<str>) -> Vec<str> fails { content.Refused } { sys.missing() }
-pub fn Database.roster(database: Database) -> Vec<view Decision> from { database } fails { content.Refused } { sys.missing() }
-pub fn Database.category(database: Database, token: [u8]) -> Option<[u8]> from { database, token } fails { content.Refused } { sys.missing() }
-pub fn Database.decision(database: Database, token: [u8]) -> Option<view Decision> from { database, token } fails { content.Refused } { sys.missing() }
+/// The text key of the decision's name: the most special that `defines` knows.
+pub fn Decision.name_key(decision: Decision, tag: str, cosmetic: str, ideology: str, defines: (str) -> bool) -> str fails { content.Refused } {
+    let base = decision.spelled(decision.name, "name")?
+    let prefixes: Vec<str> = [cosmetic.clone(), tag.clone()]
+    for prefix in prefixes {
+        if prefix.is_empty() { continue }
+        let own = "${prefix}_$base"
+        let ruling = "${own}_$ideology"
+        if defines(ruling) { return ruling }
+        if defines(own) { return own }
+    }
+    let ruling = "${base}_$ideology"
+    if defines(ruling) { ruling } else { base }
+}
+/// The pictures to look for, the best first.
+pub fn Decision.sprite_candidates(decision: Decision, selected: Option<str>) -> Vec<str> fails { content.Refused } {
+    let token = decision.spelled(decision.id, "identifier")?
+    let names: Vec<str> = ["GFX_decision_$token"]
+    if selected is .Some(text) && !text.is_empty() {
+        names.push("GFX_decision_$text")
+        names.push(text.clone())
+    }
+    names.push("GFX_decision_unknown")
+    names
+}
+priv fn Decision.spelled(decision: Decision, bytes: [u8], what: str) -> str fails { content.Refused } {
+    std.text.from_utf8_slice(bytes) catch { std.Malformed {} => fail content.Refused { why: "${decision.source} decision $what: ${content.script.utf8_error(bytes)}" } }
+}
+
+/// A file that is read only in part: a decision whose name stands in the rest may be defined there.
+priv struct Cut { file: u64, why: str, partial: Option<Vec<u8>>, tail: Vec<u8> }
+priv fn is_word_byte(byte: u8) -> bool { byte >= '0' && byte <= '9' || byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte == '_' }
+priv fn Cut.withholds(cut: Cut, key: [u8]) -> bool {
+    if cut.partial is .Some(partial) && partial.view_of() == key { return true }
+    if key.len() == 0 { return false }
+    let from: u64 = 0
+    while from + key.len() <= cut.tail.len() {
+        let at = std.bytes.find_byte(cut.tail, from, cut.tail.len(), key[0])
+        if at + key.len() > cut.tail.len() { return false }
+        let end = at + key.len()
+        if cut.tail.view_of()[at..end] == key && (at == 0 || !is_word_byte(cut.tail[at - 1])) && (end == cut.tail.len() || !is_word_byte(cut.tail[end])) { return true }
+        from = at + 1
+    }
+    false
+}
+
+/// All decisions, or the refusal that some may be missing.
+pub fn Database.roster(database: Database) -> view std.BTreeMap<Vec<u8>, Decision> from { database } fails { content.Refused } {
+    database.check_read()?
+    if database.cuts.len() > 0 { fail content.Refused { why: database.cuts[0].why.clone() } }
+    database.entries
+}
+priv fn Database.check_read(database: Database) fails { content.Refused } { if database.unread is .Some(why) { fail content.Refused { why: why.clone() } } }
+/// The category as its file spells it.
+pub fn Database.category(database: Database, token: [u8]) -> Option<Vec<u8>> fails { content.Refused } {
+    database.check_read()?
+    database.categories.get_cloned(content.parser.lower(content.parser.c_string(token)))
+}
+pub fn Database.decision(database: Database, token: [u8]) -> Option<view Decision> from { database } fails { content.Refused } {
+    database.check_read()?
+    let key = content.parser.lower(content.parser.c_string(token))
+    let file = database.files.get_cloned(key)
+    for cut in database.cuts {
+        let later = if file is .Some(file) { file > cut.file } else { true }
+        if later && cut.withholds(key) { fail content.Refused { why: "decision ${std.text.from_utf8_lossy(content.parser.c_string(token))} may be defined where its file is not read: ${cut.why}" } }
+    }
+    database.entries.get_view(key)
+}
+pub fn seed_component(id: [u8]) -> i32 { content.parser.folded_hash(id).to_i32() }
+
+@derive(Copy)
+priv enum Node { File, Category, Decision, Icon, Highlight, Targets, Mtth, Modifier(content.script.modifiers.Node) }
+
+/// The fields that say whom a decision is aimed at.
+priv fn target_field(word: str) -> Option<content.script.native.Shape<Node>> {
+    match word {
+        "targets" => .Some(.List)
+        "target_array" | "state" | "country" | "targets_dynamic" | "target_non_existing" | "state_target" => .Some(.One)
+        "target_trigger" | "target_root_trigger" => .Some(.Trigger)
+        _ => .None
+    }
+}
+priv fn decision_field(field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    let word = field.word()
+    if move target_field(word) is .Some(shape) { return shape }
+    match word {
+        "allowed" | "available" | "visible" | "activation" | "remove_trigger" | "cancel_trigger" | "custom_cost_trigger" => .Trigger
+        "remove_effect" | "complete_effect" | "timeout_effect" | "cancel_effect" => .Effect
+        "modifier" => .Object(Node.Modifier(.Modifier))
+        "targeted_modifier" => .Object(Node.Modifier(.Targeted))
+        "ai_will_do" => .Object(Node.Mtth)
+        "highlight_states" => .Object(Node.Highlight)
+        "icon" => .ObjectIfOpen(Node.Icon)
+        "war_with_on_remove" | "war_with_on_complete" | "war_with_on_timeout" | "name" | "priority" | "cost" | "alert_days" | "fire_only_once" | "desc" | "cosmetic_tag" | "days_remove" | "days_re_enable" | "days_mission_timeout" | "days_decision_timeout" | "is_good" | "fixed_random_seed" | "selectable_mission" | "custom_cost_text" | "war_with_target_on_remove" | "war_with_target_on_complete" | "war_with_target_on_timeout" | "cancel_if_not_visible" | "on_map_mode" | "power_balance" | "cosmetic_ideology" => .One
+        _ => .Skip
+    }
+}
+priv struct ParsedFile { read: content.script.native.Read, lines: Vec<u32>, undecided: Vec<content.script.modifiers.Undecided> }
+priv fn parse_file(words: content.script.Vocabulary, bytes: [u8], names: content.script.key_names.KeyNames) -> ParsedFile {
+    let lines: Vec<u32> = []
+    let undecided: Vec<content.script.modifiers.Undecided> = []
+    let read = content.script.native.read_in_effect_scope<Node>(words, bytes, .KeepMark, .File(.File), .Some(names), content.script.scopes.ScopeKind.Country.bit(), { node, field =>
+        match node {
+            .File => .Object(Node.Category)
+            .Category => {
+                lines.push(field.key.line)
+                .Object(Node.Decision)
+            }
+            .Decision => decision_field(field)
+            .Highlight => match field.word() {
+                "highlight_state_targets" => .Object(Node.Targets)
+                "highlight_states_trigger" => .Trigger
+                "highlight_provinces" => .RawList
+                _ => .One
+            }
+            .Icon => match field.word() {
+                "text" | "key" => .One
+                "trigger" => .Trigger
+                _ => .Skip
+            }
+            .Targets => target_field(field.word()) ?? .Skip
+            .Mtth => content.script.native.mean_time_to_happen(field)
+            .Modifier(own) => content.script.modifiers.shape(own, field, { key => content.script.modifiers.registered(words, key, .Some(names)) }, mut undecided).map({ own => Node.Modifier(own) })
+        }
+    })
+    ParsedFile { read, lines, undecided }
+}
+
+priv fn is_targeted(fields: [content.parser.Item]) -> bool {
+    for field in fields { if content.politics.word(field) is "target_trigger" | "target_root_trigger" | "target_array" | "targets" | "country" | "state" | "targets_dynamic" | "target_non_existing" | "state_target" { return true } }
+    false
+}
+priv fn key_of(item: content.parser.Item) -> Vec<u8> { content.parser.c_string(content.politics.key_of(item)).to_vec() }
+
+/// Where the line `line` begins, counted from 1.
+priv fn line_start(bytes: [u8], line: u32) -> u64 {
+    let at: u64 = 0
+    let left: u64 = if line == 0 { 0 } else { line.to_u64() - 1 }
+    while left > 0 && at < bytes.len() {
+        at = std.num.min(std.bytes.find_byte(bytes, at, bytes.len(), '\n') + 1, bytes.len())
+        left -= 1
+    }
+    at
+}
+priv fn Database.append(mut database: Database, file: u64, bytes: [u8], source: str, parsed: ParsedFile) {
+    let read: view content.script.native.Read = parsed.read
+    for note in read.misreads { database.notes.push("$source: ${note.text()}") }
+    for note in parsed.undecided { database.notes.push("$source: ${note.text()}") }
+    if parsed.undecided.len() > 0 { database.unread = .Some("$source: unread decisions: ${parsed.undecided[0].text()}") }
+    let count = read.items.len()
+    let partial: Option<Vec<u8>> = .None
+    if read.unsettled is .Some(cause) {
+        if count > 0 && read.items[count - 1].value.items() is .Some(items) && items.len() > 0 { partial = .Some(content.parser.lower(key_of(items[items.len() - 1]))) }
+        database.cuts.push(Cut { file, why: "$source is read only up to ${cause.text()}", partial: partial.clone(), tail: content.parser.lower(bytes[line_start(bytes, cause.line)..]) })
+    }
+    let ordinal: u64 = 0
+    for at in 0..count {
+        let category = content.parser.lower(key_of(read.items[at]))
+        let .Some(items) = read.items[at].value.items() else { continue }
+        for place in 0..items.len() {
+            let line: u32 = if ordinal < parsed.lines.len() { parsed.lines[ordinal] } else { 1 }
+            ordinal += 1
+            if partial is .Some(_) && at + 1 == count && place + 1 == items.len() { continue }
+            database.define(file, category, items[place], "$source:$line")
+        }
+    }
+}
+priv fn Database.define(mut database: Database, file: u64, category: Vec<u8>, item: content.parser.Item, source: str) {
+    let id = key_of(item)
+    let spelled = database.categories.get_cloned(category)
+    let .Some(spelled) = spelled else {
+        database.notes.push("$source: decision ${std.text.from_utf8_lossy(id)} ignored: category ${std.text.from_utf8_lossy(category)} is not registered")
+        return
+    }
+    let decision = Decision { id: id.clone(), name: id.clone(), category: spelled, seed_component: seed_component(id), source: source.clone(), power_balance: database.power_balance_categories.contains(category), ..Decision.default() }
+    if item.value.items() is .Some(fields) {
+        decision.targeted = is_targeted(fields)
+        decision.state_target = content.parser.read_bool_field(fields, "state_target", false)
+        decision.selectable_mission = content.parser.read_bool_field(fields, "selectable_mission", false)
+        decision.fixed_random_seed = content.parser.read_bool_field(fields, "fixed_random_seed", false)
+        for field in fields { decision.take(field, id, mut database.notes) }
+        for field in fields { if field.keyword_is("highlight_states") && field.value.items() is .Some(highlights) { for highlight in highlights { decision.take_highlight(highlight) } } }
+    }
+    let key = content.parser.lower(id)
+    if database.entries.contains(key) {
+        database.notes.push("${decision.source}: duplicate decision ${std.text.from_utf8_lossy(id)} ignored")
+        return
+    }
+    database.files.insert(key.clone(), file)
+    database.entries.insert(key, decision)
+}
+priv fn Decision.take(mut decision: Decision, field: content.parser.Item, id: Vec<u8>, mut notes: Vec<str>) {
+    match content.politics.word(field) {
+        "cost" => { decision.cost = content.politics.scalar_or_empty(field.value) }
+        "icon" => {
+            let icon = try triggered_icon(field.value)
+            match move icon {
+                .Ok(icon) => decision.icons.push(icon)
+                .Err(refused) => {
+                    let reason = "${decision.source}: decision icon: ${refused.why}"
+                    notes.push(reason.clone())
+                    if decision.icon_refusal is .None { decision.icon_refusal = .Some(reason) }
+                }
+            }
+        }
+        "complete_effect" => content.politics.append(mut decision.complete_effect, field.value)
+        "remove_effect" => content.politics.append(mut decision.remove_effect, field.value)
+        "cancel_effect" => content.politics.append(mut decision.cancel_effect, field.value)
+        "timeout_effect" => content.politics.append(mut decision.timeout_effect, field.value)
+        "modifier" => content.politics.append(mut decision.modifier, field.value)
+        "targeted_modifier" => decision.targeted_modifier.push(content.politics.entries(field.value))
+        "days_remove" => { decision.days_remove = content.politics.scalar_or_empty(field.value) }
+        "name" => {
+            let name = field.value.read_string() ?? []
+            decision.name = if name.is_empty() { id.clone() } else { name }
+        }
+        "days_mission_timeout" | "days_decision_timeout" => { decision.mission = true }
+        _ => ()
+    }
+}
+priv fn Decision.take_highlight(mut decision: Decision, field: content.parser.Item) {
+    if field.keyword_is("highlight_states_trigger") { content.politics.append(mut decision.highlight_conditions, field.value) }
+    if !field.keyword_is("highlight_state_targets") { return }
+    decision.has_state_targets = true
+    let .Some(targets) = field.value.items() else { return }
+    for target in targets {
+        match content.politics.word(target) {
+            "state" => decision.target_states.push(content.politics.scalar_or_empty(target.value))
+            "targets" => { if target.value.items() is .Some(listed) { for one in listed { decision.target_states.push(content.politics.scalar_or_empty(one.value)) } } }
+            "target_array" => decision.target_arrays.push(content.politics.scalar_or_empty(target.value))
+            "target_trigger" => content.politics.append(mut decision.target_trigger, target.value)
+            "target_root_trigger" => content.politics.append(mut decision.target_root_trigger, target.value)
+            "country" | "targets_dynamic" | "target_non_existing" | "state_target" => {
+                let why = "${decision.source}: highlight script-target ${std.text.from_utf8_lossy(content.politics.key_of(target))} is not ported"
+                let before = decision.refused ?? ""
+                decision.refused = .Some(if before.is_empty() { why } else { "$before; $why" })
+            }
+            _ => ()
+        }
+    }
+}
+priv fn triggered_icon(value: content.parser.Value) -> TriggeredIcon fails { content.Refused } {
+    let icon = TriggeredIcon { text: "", trigger: [] }
+    let .Some(body) = value.items() else {
+        let text = content.politics.written(value)
+        icon.text = std.text.from_utf8_slice(text) catch { std.Malformed {} => fail content.Refused { why: content.script.utf8_error(text) } }
+        return icon
+    }
+    for item in body {
+        if item.keyword_is("text") || item.keyword_is("key") {
+            icon.text = item.value.read_str() catch { refused => fail content.Refused { why: refused.why() } }
+        } else if item.keyword_is("trigger") {
+            content.politics.append(mut icon.trigger, item.value)
+        }
+    }
+    icon
+}
+
+/// Without the scripts, for who wants the names and marks only.
+pub fn read_stripped(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Database needs { content.Reading } fails { content.Failure } {
+    let database = read(layers, names)?
+    database.categories.clear()
+    database.power_balance_categories.clear()
+    database.notes.clear()
+    let entries: std.BTreeMap<Vec<u8>, Decision> = std.BTreeMap.new()
+    database.entries.for_each { key, own =>
+        let icons: Vec<TriggeredIcon> = []
+        for icon in own.icons { icons.push(TriggeredIcon { text: icon.text.clone(), trigger: [] }) }
+        entries.insert(key.clone(), Decision {
+            id: own.id.clone()
+            name: own.name.clone()
+            category: own.category.clone()
+            cost: own.cost.clone()
+            selectable_mission: own.selectable_mission
+            targeted: own.targeted
+            state_target: own.state_target
+            icons
+            icon_refusal: own.icon_refusal.clone()
+            source: own.source.clone()
+            seed_component: own.seed_component
+            mission: own.mission
+            fixed_random_seed: own.fixed_random_seed
+            has_state_targets: own.has_state_targets
+            power_balance: own.power_balance
+            refused: own.refused.clone()
+            ..Decision.default()
+        })
+    }
+    database.entries = entries
+    database
+}
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Database needs { content.Reading } fails { content.Failure } {
+    let database = Database { entries: std.BTreeMap.new(), categories: std.BTreeMap.new(), power_balance_categories: std.BTreeSet.new(), notes: [], unread: .None, cuts: [], files: std.BTreeMap.new() }
+    for path in layers.directory_files("common/decisions/categories", ".txt")? {
+        let bytes = layers.read(path)?
+        let read = content.script.native.read<bool>(layers.words(), bytes, .KeepMark, .File(false), .Some(names), { category, field =>
+            if !category { .Object(true) } else if field.word() is "allowed" | "visible" | "available" { .Trigger } else { .SkipIfOpen }
+        })
+        let shown = content.politics.shown(path)
+        for note in read.misreads { database.notes.push("$shown: ${note.text()}") }
+        if read.unsettled is .Some(cause) { database.unread = .Some("$shown: unread decision categories: ${cause.text()}") }
+        for item in read.items {
+            let id = key_of(item)
+            if !database.categories.contains(content.parser.lower(id)) { database.categories.insert(content.parser.lower(id), id) }
+        }
+    }
+    let balances: std.BTreeMap<Vec<u8>, Vec<u8>> = std.BTreeMap.new()
+    for path in layers.directory_files("common/bop", ".txt")? {
+        let bytes = layers.read_uncovered(path)?
+        let read = content.script.native.read<bool>(layers.words(), bytes, .KeepMark, .File(false), .Some(names), { balance, field =>
+            if !balance { .Object(true) } else if field.keyword_is("decision_category") { .Current } else { .SkipIfOpen }
+        })
+        let shown = content.politics.shown(path)
+        for note in read.misreads { database.notes.push("$shown: ${note.text()}") }
+        if read.unsettled is .Some(cause) { database.unread = .Some("$shown: unread balance decision category: ${cause.text()}") }
+        for item in read.items {
+            let category: Vec<u8> = []
+            if item.value.items() is .Some(fields) { for field in fields { if field.keyword_is("decision_category") { category = content.parser.lower(content.politics.scalar_or_empty(field.value)) } } }
+            balances.insert(content.parser.lower(key_of(item)), category)
+        }
+    }
+    balances.for_each { _, category => if category.len() > 0 { let _ = database.power_balance_categories.insert(category.clone()) } }
+    let paths = layers.directory_files("common/decisions", ".txt")?
+    for file in 0..paths.len() {
+        let bytes = layers.read(paths[file])?
+        let parsed = parse_file(layers.words(), bytes, names)
+        database.append(file, bytes, content.politics.shown(paths[file]), parsed)
+    }
+    database
+}

@@ -1,0 +1,41 @@
+/// What the readers of politics and of military content share.
+namespace content.politics
+
+pub fn text_files(layers: content.layers.Layers, folder: str) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } { content.layers.script_files(layers, folder, ".txt")? }
+/// A path in a sentence for a person.
+pub fn shown(path: [u8]) -> str { std.text.from_utf8_lossy(path) }
+
+/// The value as it is written up to its first zero; empty for a block.
+pub fn written(value: content.parser.Value) -> Vec<u8> { if value.scalar() is .Some(text) { content.parser.c_string(text).to_vec() } else { [] } }
+/// The whole value; empty for a block.
+pub fn scalar_or_empty(value: content.parser.Value) -> Vec<u8> { if value.scalar() is .Some(text) { text.to_vec() } else { [] } }
+/// The value if it is no block.
+pub fn owned_scalar(value: content.parser.Value) -> Option<Vec<u8>> { if value.scalar() is .Some(text) { .Some(text.to_vec()) } else { .None } }
+pub fn key_of(item: content.parser.Item) -> Vec<u8> { if item.key is .Some(key) { key.clone() } else { [] } }
+/// The key in small letters, if the game looks it up; otherwise empty.
+pub fn word(item: content.parser.Item) -> str { if item.keyword() is .Some(key) { content.script.native.fold_word(key) } else { "" } }
+/// The entries of a block, none for a scalar.
+pub fn entries(value: content.parser.Value) -> Vec<content.parser.Item> { if value.items() is .Some(items) { items.to_vec() } else { [] } }
+pub fn append(mut list: Vec<content.parser.Item>, value: content.parser.Value) { if value.items() is .Some(items) { for item in items { list.push(item.clone()) } } }
+
+pub fn texts(misreads: [content.script.native.Misread]) -> Vec<str> { [misread.text() for misread in misreads] }
+pub fn undecided_texts(list: [content.script.modifiers.Undecided]) -> Vec<str> { [undecided.text() for undecided in list] }
+/// The text, or a refusal that begins with `what`.
+pub fn text_of(bytes: [u8], what: str) -> str fails { content.Failure } {
+    std.text.from_utf8_slice(bytes) catch { std.Malformed {} => fail content.Failure.content("$what: ${content.script.utf8_error(bytes)}") }
+}
+/// As `text_of`, in the words the parser has for a text it can't keep.
+pub fn kept_text(bytes: [u8], what: str) -> str fails { content.Failure } {
+    content.parser.text(bytes) catch { refused => fail content.Failure.content("$what${refused.why()}") }
+}
+pub fn all_digits(bytes: [u8]) -> bool {
+    for byte in bytes { if byte < '0' || byte > '9' { return false } }
+    bytes.len() > 0
+}
+/// `sprite`, `sprite:frame` or `frame`: what an `icon` names. `text` makes the sprite's name a text or refuses it.
+pub fn icon_of(bytes: [u8], text: ([u8]) -> str fails E) -> (Option<str>, Option<i32>) fails { E } {
+    if all_digits(bytes) { return (.None, .Some(content.parser.decimal_i32(bytes))) }
+    let colon = std.bytes.find_byte(bytes, 0, bytes.len(), ':')
+    let sprite = text(bytes[..colon])?
+    (.Some(sprite), if colon < bytes.len() { .Some(content.parser.decimal_i32(bytes[colon + 1..])) } else { .None })
+}

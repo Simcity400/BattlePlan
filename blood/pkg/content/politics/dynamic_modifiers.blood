@@ -3,6 +3,8 @@ namespace content.politics.dynamic_modifiers
 pub struct Database {
     pub definitions: std.BTreeMap<str, Dynamic>
     pub notes: Vec<str>
+    priv refused: std.BTreeMap<str, str>
+    priv gap: Option<str>
 }
 
 @derive(Eq)
@@ -15,6 +17,154 @@ pub struct Dynamic {
     pub literal_candidates: std.BTreeSet<str>
 }
 
-pub fn read(layers: content.layers.Layers) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Database.find(database: Database, name: str) -> Option<view Dynamic> from { database, name } fails { content.Refused } { sys.missing() }
-pub fn Dynamic.check_description(dynamic: Dynamic, recorded: ([u8]) -> bool fails E) fails { content.Refused, E } { sys.missing() }
+/// Refuses unless each modifier is one of the game's. `recorded` says whether the recording knows a name.
+pub fn Dynamic.check_description(dynamic: Dynamic, recorded: ([u8]) -> Result<bool, str>) fails { content.Refused } {
+    let unverified: std.BTreeSet<str> = dynamic.unsupported_keys.clone()
+    let gap: Option<str> = .None
+    dynamic.literal_candidates.for_each { key =>
+        match recorded(key) {
+            .Ok(known) => { if !known { let _ = unverified.insert(content.escape_ascii(key)) } }
+            .Err(why) => {
+                if gap is .None { gap = .Some(why.clone()) }
+                let _ = unverified.insert(content.escape_ascii(key))
+            }
+        }
+    }
+    if unverified.is_empty() { return }
+    let reason = "dynamic modifier ${dynamic.name}: modifier registry does not verify ${std.text.join(unverified.to_vec_cloned(), ", ")}"
+    if gap is .Some(why) { reason.push(" ($why)") }
+    fail content.Refused { why: reason }
+}
+pub fn Database.find(database: Database, name: str) -> Option<view Dynamic> from { database } fails { content.Refused } {
+    let own = std.text.from_utf8_lossy(content.parser.c_string(name))
+    if database.refused.get_cloned(own) is .Some(reason) { fail content.Refused { why: reason } }
+    if database.definitions.get_view(own) is .Some(found) { return .Some(found) }
+    if database.gap is .Some(reason) { fail content.Refused { why: "dynamic modifier $own: $reason" } }
+    .None
+}
+
+@derive(Copy)
+priv enum Node { File, Dynamic, Modifier(content.script.modifiers.Node) }
+
+priv fn is_number_byte(byte: u8) -> bool { byte >= '0' && byte <= '9' || byte is '-' | '+' | '.' }
+/// Whether the text is written with the signs of a number only.
+priv fn constant(text: [u8]) -> bool {
+    for byte in content.parser.c_string(text) { if !is_number_byte(byte) { return false } }
+    true
+}
+priv fn native_literal(text: [u8]) -> bool {
+    if content.parser.script_fixed5(text) is .Some(_) { return true }
+    for byte in content.parser.c_string(text) { if !is_number_byte(byte) && !(byte is ' ' | '\t' | '\n' | '\r' | 12) { return false } }
+    true
+}
+priv fn parse(words: content.script.Vocabulary, input: [u8], names: content.script.key_names.KeyNames) -> (Vec<Dynamic>, Vec<str>) fails { content.Failure } {
+    let undecided: Vec<content.script.modifiers.Undecided> = []
+    let read = content.script.native.read<Node>(words, input, .KeepMark, .File(.File), .Some(names), { node, field =>
+        match node {
+            .File => .Object(Node.Dynamic)
+            .Dynamic => {
+                let word = field.word()
+                match word {
+                    "icon" | "attacker_modifier" => .One
+                    "enable" | "remove_trigger" => .Trigger
+                    _ => if word is "custom_modifier_tooltip" | "hidden_modifier" | "added_modifier" || constant(field.value.c_str()) {
+                        content.script.modifiers.shape(.Modifier, field, { key => content.script.modifiers.registered(words, key, .Some(names)) }, mut undecided).map({ own => Node.Modifier(own) })
+                    } else if word.is_empty() {
+                        .Skip
+                    } else {
+                        own_modifier(words, field, names)
+                    }
+                }
+            }
+            .Modifier(own) => content.script.modifiers.shape(own, field, { key => content.script.modifiers.registered(words, key, .Some(names)) }, mut undecided).map({ own => Node.Modifier(own) })
+        }
+    })
+    if read.unsettled is .Some(cause) { fail content.Failure.invalid(cause.text()) }
+    if undecided.len() > 0 { fail content.Failure.invalid(undecided[0].text()) }
+    let definitions: Vec<Dynamic> = []
+    for item in read.items { definitions.push(definition_of(words, item, names)?) }
+    (definitions, content.politics.texts(read.misreads))
+}
+priv fn own_modifier(words: content.script.Vocabulary, field: content.script.native.Field, names: content.script.key_names.KeyNames) -> content.script.native.Shape<Node> {
+    if content.script.modifiers.registered(words, field.key.text, .Some(names)) is .Some(known) { return if known { .One } else { .Skip } }
+    if !field.skips_block() && !field.opens() { return .Skip }
+    .Unsettled("dynamic modifier ${content.script.native.lossy(field.key.text)}: modifier token registry unavailable")
+}
+priv fn definition_of(words: content.script.Vocabulary, item: content.parser.Item, names: content.script.key_names.KeyNames) -> Dynamic fails { content.Failure } {
+    let name = content.parser.text(content.parser.c_string(content.politics.key_of(item))) catch { refused => fail content.Failure.invalid(refused.why()) }
+    let result = Dynamic { name, modifiers: content.script.modifiers.Modifiers.default(), scoped_modifiers: [], icon: [], unsupported_keys: std.BTreeSet.new(), literal_candidates: std.BTreeSet.new() }
+    if item.value.items() is .Some(fields) {
+        for field in fields {
+            match content.politics.word(field) {
+                "icon" => { result.icon = content.politics.written(field.value) }
+                "attacker_modifier" | "enable" | "remove_trigger" => ()
+                "custom_modifier_tooltip" | "hidden_modifier" | "added_modifier" => result.modifiers.read(field)
+                _ => result.take(words, field, names)
+            }
+        }
+    }
+    verify_values(words, mut result.modifiers, names, mut result.unsupported_keys, mut result.literal_candidates)
+    if result.modifiers.unheld.cause() is .Some(cause) { fail content.Failure.invalid("dynamic modifier ${result.name}: $cause") }
+    result
+}
+priv fn Dynamic.take(mut dynamic: Dynamic, words: content.script.Vocabulary, field: content.parser.Item, names: content.script.key_names.KeyNames) {
+    let .Some(value) = field.value.scalar() else { return }
+    let literal = constant(value)
+    if field.keyword() is .None && !(literal && field.key_quoted) { return }
+    let key = content.politics.key_of(field)
+    let spelled = try content.parser.text(key)
+    if literal && spelled is .Ok(_) {
+        dynamic.modifiers.read(field)
+        return
+    }
+    let known = content.script.modifiers.registered(words, key, .Some(names))
+    if known == .Some(true) && spelled is .Ok(text) {
+        dynamic.scoped_modifiers.push((std.text.ascii_lower_str(text), content.parser.c_string(value).to_vec()))
+        return
+    }
+    if known == .Some(false) && (field.keyword_is("name") || field.keyword_is("data")) { return }
+    let _ = dynamic.unsupported_keys.insert(content.escape_ascii(key))
+}
+/// Keeps the values whose names are the game's, and those that a recording may still prove.
+priv fn verify_values(words: content.script.Vocabulary, mut block: content.script.modifiers.Modifiers, names: content.script.key_names.KeyNames, mut unsupported: std.BTreeSet<str>, mut candidates: std.BTreeSet<str>) {
+    block.retain_values { value, scalar =>
+        let known = content.script.modifiers.registered(words, value.name, .Some(names))
+        if !scalar {
+            known != .Some(false)
+        } else if known == .Some(true) {
+            true
+        } else if known is .None && native_literal(value.text) {
+            let _ = candidates.insert(value.key.clone())
+            true
+        } else {
+            let _ = unsupported.insert(content.escape_ascii(value.key))
+            false
+        }
+    }
+    for child in mut block.children { verify_values(words, mut child, names, mut unsupported, mut candidates) }
+}
+
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Database needs { content.Reading } fails { content.Failure } {
+    let database = Database { definitions: std.BTreeMap.new(), notes: [], refused: std.BTreeMap.new(), gap: .None }
+    for path in layers.directory_files("common/dynamic_modifiers", ".txt")? {
+        let shown = content.politics.shown(path)
+        let bytes = layers.read(path)?
+        let parsed = try parse(layers.words(), bytes, names)
+        match move parsed {
+            .Ok(found) => {
+                for definition in found.0 {
+                    let _ = database.refused.remove(definition.name)
+                    database.definitions.insert(definition.name.clone(), definition.clone())
+                }
+                for note in found.1 { database.notes.push("$shown: $note") }
+            }
+            .Err(failure) => {
+                let reason = "$shown: ${failure.why}; unread definitions may replace earlier exact names"
+                for name in move database.definitions.keys_cloned() { database.refused.insert(name, reason.clone()) }
+                database.notes.push(reason.clone())
+                database.gap = .Some(reason)
+            }
+        }
+    }
+    database
+}

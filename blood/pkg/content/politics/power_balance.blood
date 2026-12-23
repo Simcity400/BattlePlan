@@ -10,6 +10,8 @@ pub struct Definition {
 }
 
 pub struct Database {
+    priv balances: std.BTreeMap<Vec<u8>, Vec<Range>>
+    priv definitions: std.BTreeMap<Vec<u8>, Definition>
     pub notes: Vec<str>
 }
 
@@ -24,9 +26,169 @@ pub struct Range {
     pub deactivation: Vec<content.parser.Item>
 }
 
-pub fn rules() -> Vec<(str, str, bool, bool)> fails { content.Refused } { sys.missing() }
-pub fn read(layers: content.layers.Layers, registry: ([u8]) -> Option<bool>) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn read_descriptions(layers: content.layers.Layers) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Database.definition(database: Database, id: [u8]) -> Option<view Definition> from { database, id } { sys.missing() }
-pub fn Database.ranges(database: Database, balance: [u8]) -> Option<[Range]> from { database, balance } { sys.missing() }
-pub fn Database.range(database: Database, balance: [u8], range: [u8]) -> Option<view Range> from { database, balance, range } fails { content.Refused } { sys.missing() }
+/// The rules a range may set, from the game's program.
+pub fn rules(tables: exe.auxiliary.AuxiliaryTables) -> Vec<exe.auxiliary.Rule> fails { content.Refused } {
+    let rules = tables.rules.get_view() catch { withheld => fail content.script.refused(withheld) }
+    rules.to_owned()
+}
+
+priv fn folded(id: [u8]) -> Vec<u8> { content.parser.lower(content.parser.c_string(id)) }
+pub fn Database.definition(database: Database, id: [u8]) -> Option<view Definition> from { database } { database.definitions.get_view(folded(id)) }
+pub fn Database.ranges(database: Database, balance: [u8]) -> Option<view Vec<Range>> from { database } { database.balances.get_view(folded(balance)) }
+/// The range that a recording names. It has no other mark than its name, so an ambiguous one is refused.
+pub fn Database.range(database: Database, balance: [u8], range: [u8]) -> Option<view Range> from { database } fails { content.Refused } {
+    let own = content.parser.c_string(range)
+    let shown = std.text.from_utf8_lossy(content.parser.c_string(balance))
+    let count: u64 = 0
+    let found: u64 = 0
+    if database.balances.get_view(folded(balance)) is .Some(ranges) {
+        for at in 0..ranges.len() {
+            if ranges[at].id.view_of() == own {
+                count += 1
+                found = at
+            }
+        }
+        if count == 1 && own.len() > 0 { return .Some(ranges[found]) }
+    }
+    if own.len() == 0 {
+        if count == 0 { return .None }
+        fail content.Refused { why: "balance $shown: $count unnamed authored ranges cannot be distinguished from the null range; the recording lacks the active range's pointer or ordinal" }
+    }
+    let name = std.text.from_utf8_lossy(own)
+    if count == 0 { fail content.Refused { why: "balance $shown: 1 missing authored range $name" } }
+    fail content.Refused { why: "balance $shown: $count ranges named $name; the recording lacks the active range's pointer or ordinal" }
+}
+
+@derive(Copy)
+priv enum Node { Top, Balance, Side, Range, Modifier(content.script.modifiers.Node), Rule(content.script.idea_fields.RuleNode) }
+
+priv fn balance_field(field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match field.word() {
+        "range" => .Object(Node.Range)
+        "side" => .Object(Node.Side)
+        "left_side" | "right_side" | "decision_category" => .Current
+        "initial_value" => .One
+        "on_activate" | "on_deactivate" => .ByKey
+        _ => .Skip
+    }
+}
+priv fn side_field(field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match field.word() {
+        "range" => .Object(Node.Range)
+        "id" => .Current
+        "icon" => .One
+        "on_activate" | "on_deactivate" => .ByKey
+        _ => .Skip
+    }
+}
+priv fn range_field(field: content.script.native.Field) -> content.script.native.Shape<Node> {
+    match field.word() {
+        "id" => .Current
+        "min" | "max" => .One
+        "modifier" => .Object(Node.Modifier(.Modifier))
+        "rule" => .Object(Node.Rule(.Rule))
+        "on_activate" | "on_deactivate" => .Effect
+        _ => .Skip
+    }
+}
+priv fn read_file(words: content.script.Vocabulary, input: [u8], registry: ([u8]) -> Option<bool>, names: content.script.key_names.KeyNames) -> content.script.native.Read fails { content.Refused } {
+    let undecided: Vec<content.script.modifiers.Undecided> = []
+    let read = content.script.native.read<Node>(words, input, .KeepMark, .File(.Top), .Some(names), { node, field =>
+        match node {
+            .Top => .Object(Node.Balance)
+            .Balance => balance_field(field)
+            .Side => side_field(field)
+            .Range => range_field(field)
+            .Modifier(own) => content.script.modifiers.shape(own, field, registry, mut undecided).map({ own => Node.Modifier(own) })
+            .Rule(own) => content.script.idea_fields.rule_field(own, field).map({ own => Node.Rule(own) })
+        }
+    })
+    if undecided.len() > 0 { fail content.Refused { why: undecided[0].text() } }
+    if read.unsettled is .Some(cause) { fail content.Refused { why: cause.text() } }
+    read
+}
+priv fn range_of(value: content.parser.Value, mut notes: Vec<str>, registry: ([u8]) -> Option<bool>, rules: [exe.auxiliary.Rule]) -> Range {
+    let range = Range { id: [], min: 0, max: 100_000, modifiers: content.script.modifiers.Modifiers.default(), rules: [rule.is_default for rule in rules], activation: [], deactivation: [] }
+    if value.items() is .Some(items) {
+        for item in items {
+            match content.politics.word(item) {
+                "id" => { range.id = content.politics.written(item.value) }
+                "min" => { if content.script.modifiers.read_fixed5(item) is .Some(own) { range.min = own } }
+                "max" => { if content.script.modifiers.read_fixed5(item) is .Some(own) { range.max = own } }
+                "modifier" => { if item.value.items() is .Some(own) { range.modifiers.read_all(own) } }
+                "on_activate" => content.politics.append(mut range.activation, item.value)
+                "on_deactivate" => content.politics.append(mut range.deactivation, item.value)
+                "rule" => { if item.value.items() is .Some(own) { for rule in own { range.take_rule(rule, mut notes, rules) } } }
+                _ => ()
+            }
+        }
+    }
+    let shown = std.text.from_utf8_lossy(range.id)
+    let kept: Vec<content.script.modifiers.Modifier> = []
+    for value in range.modifiers.values {
+        if registry(value.name) == .Some(false) { notes.push("range $shown: unknown modifier ${value.key} ignored") } else { kept.push(value.clone()) }
+    }
+    range.modifiers.values = kept
+    let scans = content.script.modifiers.ScanFailures.new()
+    scans.modifiers(shown, range.modifiers)
+    if scans.warning() is .Some(warning) { notes.push(warning) }
+    range
+}
+priv fn Range.take_rule(mut range: Range, rule: content.parser.Item, mut notes: Vec<str>, rules: [exe.auxiliary.Rule]) {
+    let shown = std.text.from_utf8_lossy(range.id)
+    for at in 0..rules.len() {
+        if !rule.keyword_is(rules[at].name) { continue }
+        let said: Option<bool> = if rule.value.scalar() is .Some(text) { content.parser.read_bool(text) } else { .None }
+        if said is .None { notes.push("range $shown: rule ${rules[at].name} failed boolean conversion; stored false") }
+        range.rules[at] = said ?? false
+        return
+    }
+    if !rule.keyword_is("icon") && !rule.keyword_is("desc") && !rule.keyword_is("override") { notes.push("range $shown: unknown rule ${std.text.from_utf8_lossy(content.politics.key_of(rule))} ignored") }
+}
+priv fn definition_of(key: [u8], value: content.parser.Value) -> Definition {
+    let found = Definition { id: key.to_vec(), initial_value: 0, left: [], right: [], sides: [] }
+    if value.items() is .Some(items) {
+        for item in items {
+            if item.keyword_is("initial_value") {
+                if content.script.modifiers.read_fixed5(item) is .Some(own) { found.initial_value = own }
+            } else if item.keyword_is("left_side") {
+                found.left = content.politics.written(item.value)
+            } else if item.keyword_is("right_side") {
+                found.right = content.politics.written(item.value)
+            } else if item.keyword_is("side") {
+                let id: Vec<u8> = []
+                if item.value.items() is .Some(own) { for field in own { if field.keyword_is("id") { id = content.politics.written(field.value) } } }
+                found.sides.push(id)
+            }
+        }
+    }
+    found
+}
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames, rules: [exe.auxiliary.Rule], registry: ([u8]) -> Option<bool>) -> Database needs { content.Reading } fails { content.Failure } {
+    let database = Database { balances: std.BTreeMap.new(), definitions: std.BTreeMap.new(), notes: [] }
+    for path in layers.directory_files("common/bop", ".txt")? {
+        let shown = content.politics.shown(path)
+        let bytes = layers.read_uncovered(path)?
+        let read = read_file(layers.words(), bytes, registry, names) catch { content.Refused { why } => fail content.Failure.invalid("$shown: 1 unread balance file: $why") }
+        for note in read.misreads { database.notes.push("$shown: ${note.text()}") }
+        for balance in read.items {
+            let key = content.parser.c_string(content.politics.key_of(balance)).to_vec()
+            database.definitions.insert(content.parser.lower(key), definition_of(key, balance.value))
+            let ranges: Vec<Range> = []
+            if balance.value.items() is .Some(items) {
+                for item in items { if item.keyword_is("range") { ranges.push(range_of(item.value, mut database.notes, registry, rules)) } }
+                for side in items {
+                    if side.keyword_is("side") && side.value.items() is .Some(own) { for item in own { if item.keyword_is("range") { ranges.push(range_of(item.value, mut database.notes, registry, rules)) } } }
+                }
+            }
+            for range in ranges { if range.modifiers.unheld.cause() is .Some(cause) { fail content.Failure.invalid("$shown: 1 unread balance file: $cause") } }
+            if database.balances.contains(content.parser.lower(key)) { database.notes.push("$shown: duplicate template ${std.text.from_utf8_lossy(key)} replaced") }
+            database.balances.insert(content.parser.lower(key), ranges)
+        }
+    }
+    database
+}
+/// With the modifiers that the content's own names say are the game's.
+pub fn read_descriptions(layers: content.layers.Layers, names: content.script.key_names.KeyNames, rules: [exe.auxiliary.Rule]) -> Database needs { content.Reading } fails { content.Failure } {
+    read(layers, names, rules, { key => content.script.modifiers.registered(layers.words(), key, .Some(names)) })?
+}
