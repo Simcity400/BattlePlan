@@ -696,6 +696,26 @@ fn orders<M: Memory>(memory: &M, base: usize, state: usize, orders: &[[u64; 4]],
     }
 }
 
+/// Places in the game that no reader looks at, because only hooks use them.
+fn places() -> String {
+    let mut places: Vec<(&str, u32)> = Vec::new();
+    for site in &command_inputs::SITES {
+        places.push(("order", site.rva.0));
+        places.extend(site.spans.iter().map(|&length| ("order length", length as u32)));
+    }
+    places.extend(air_loss_sites::SITES.iter().map(|site| (site.name, site.rva.0)));
+    places.extend(engine_air_history::air_history_mutations::MUTATIONS.iter().map(|site| (site.name, site.rva.0)));
+    places.extend(engine_air_history::air_record_mutations::MUTATIONS.iter().map(|site| (site.name, site.rva.0)));
+    places.extend(cair_wing::replacement::MUTATIONS.iter().map(|site| (site.name, site.rva.0)));
+    places.extend([
+        ("setting", cair_wing::replacement::SETTING as u32), ("command wings", cair_wing::replacement::COMMAND_WINGS as u32), ("fight", combat::VTABLE_RVA.0), ("prune", combat::PRUNE_RVA.0),
+        ("fight wing", engine_air_history::sair_wing_combat_data::VTABLE_RVA.0), ("damage", engine_air_history::sdamage_entry::VTABLE_RVA.0), ("add damage", engine_air_history::sdamage_entry::UPDATE_RVA.0),
+        ("country score", score::COUNTRY_SCORE_MULTIPLIER_RVA.0), ("army score", score::ARMY_SCORE_MULTIPLIER_RVA.0), ("navy score", score::NAVY_SCORE_MULTIPLIER_RVA.0),
+        ("air score", score::AIR_SCORE_MULTIPLIER_RVA.0), ("industry score", score::INDUSTRY_SCORE_MULTIPLIER_RVA.0), ("province score", score::PROVINCE_SCORE_MULTIPLIER_RVA.0),
+    ]);
+    places.iter().map(|(name, at)| format!("place {name} {at}\n")).collect()
+}
+
 // ---- the runs ----
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -705,6 +725,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             let (seeds, rate): (u64, u64) = (seeds.parse()?, rate.parse()?);
             let mut to = std::io::BufWriter::new(std::fs::File::create(out)?);
             let mut kept = Kept::new();
+            to.write_all(places().as_bytes())?;
             replay(exe, trace, captures.parse()?, |memory, base, state, at, is_last| {
                 let mut text = format!("hour {at}\n");
                 hour(&Damaged { inner: memory, seed: 0, rate, within: 0..usize::MAX }, base, state, at, true, &mut kept, &mut text);

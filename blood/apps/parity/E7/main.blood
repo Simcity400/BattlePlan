@@ -47,6 +47,7 @@ priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: u64, seed
     }
     let kept = Kept.new(move commands, located.base())
     let out = ""
+    if made == "" { push_places(mut out) }
     let done: u64 = 0
     provide { engine.trace.Replayed(move trace) } {
         while done < captures {
@@ -94,6 +95,26 @@ priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: u64, seed
 priv fn commands_of(game: [u8]) -> exe.commands.CommandTables needs { std.tasks.Tasks } fails { Failure } {
     let program = exe.program.Program.parse(game.to_vec()) catch { exe.Invalid { why } => fail Failure { text: why.clone() } }
     exe.commands.CommandTables.decode(program) catch { exe.Invalid { why } => fail Failure { text: why.clone() } }
+}
+
+/// Places in the game that no reader looks at, because only hooks use them.
+priv fn push_places(mut out: str) {
+    for site in engine.air.CommandInputs.sites() {
+        out.push("place order ${site.rva.at}\n")
+        for length in site.spans { out.push("place order length $length\n") }
+    }
+    for site in engine.air.AirLossSites.sites() { out.push("place ${site.name} ${site.rva.at}\n") }
+    for site in engine.air.AirHistoryMutations.mutations() { out.push("place ${site.name} ${site.rva.at}\n") }
+    for site in engine.air.AirRecordMutations.mutations() { out.push("place ${site.name} ${site.rva.at}\n") }
+    for site in engine.air.AirWingReplacement.mutations() { out.push("place ${site.name} ${site.rva.at}\n") }
+    out.push("place setting ${engine.air.AirWingReplacement.SETTING.original}\nplace command wings ${engine.air.AirWingReplacement.COMMAND_WINGS}\n")
+    for (name, rva) in [
+        ("fight", engine.air.AirRegionCombatData.VTABLE_RVA), ("prune", engine.air.AirRegionCombatData.PRUNE_RVA), ("fight wing", engine.air.AirWingCombatData.VTABLE_RVA)
+        ("damage", engine.air.DamageEntry.VTABLE_RVA), ("add damage", engine.air.DamageEntry.UPDATE_RVA), ("country score", engine.air.GameScoreInputs.COUNTRY_SCORE_MULTIPLIER_RVA)
+        ("army score", engine.air.GameScoreInputs.ARMY_SCORE_MULTIPLIER_RVA), ("navy score", engine.air.GameScoreInputs.NAVY_SCORE_MULTIPLIER_RVA)
+        ("air score", engine.air.GameScoreInputs.AIR_SCORE_MULTIPLIER_RVA), ("industry score", engine.air.GameScoreInputs.INDUSTRY_SCORE_MULTIPLIER_RVA)
+        ("province score", engine.air.GameScoreInputs.PROVINCE_SCORE_MULTIPLIER_RVA)
+    ] { out.push("place $name ${rva.at}\n") }
 }
 
 /// Without `is_whole` only what a graft changes is read.
