@@ -36,7 +36,7 @@ priv fn industry(count: u64) -> Industry {
     let front = front(count)
     let template = front.made.world.made.alloc(0x400)
     front.made.world.made.put_table(template, engine.parts.BuildingTemplate.VTABLE_RVA)
-    front.made.world.made.put_32(template + engine.parts.BuildingTemplate.WAR_OVERVIEW_PRODUCTION[0], 1)
+    front.made.world.made.put_32(template + engine.parts.BuildingTemplate.WAR_OVERVIEW_PRODUCTION[0].offset, 1)
     for war in front.wars { front.made.world.made.put_8(war + Relation.RETIRED.offset, 0) }
     for slot in 1..count + 1 {
         let states: Vec<u64> = []
