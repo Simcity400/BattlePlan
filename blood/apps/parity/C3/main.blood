@@ -34,6 +34,12 @@ fn answer(args: Vec<str>, mut out: std.bytes.Bytes) needs { content.Reading, sys
         "sounds" => sounds(layers, mut out)?
         "texts" => texts(layers, mut out)?
         "rest" => rest(layers, names_of(args[3], stack[stack.len() - 1], layers.words())?, mut out)?
+        // Without the tables of the game's program nobody knows which words it knows.
+        "bare" => {
+            windows(layers, mut out)?
+            shaders(layers, mut out)?
+            sprites(layers, mut out)?
+        }
         "windows" => windows(layers, mut out)?
         "sprites" => sprites(layers, mut out)?
         "shaders" => shaders(layers, mut out)?
