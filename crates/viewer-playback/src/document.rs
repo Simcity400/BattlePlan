@@ -3192,6 +3192,7 @@ impl Document {
                 let d_map = Arc::clone(&map);
                 let d_loader = product_loader.clone();
                 deferred_read(tables, "deferred.mapbuildings", move || {
+                    viewer_world::late_work::BUILDINGS.wait_while_held(|| viewer_world::late_work::Seen { reached: true, ..Default::default() });
                     d_layers.artwork("map buildings", |stack| {
                         let defs = if stack.shows_visual_mods() { &d_art } else { &d_defines };
                         let mut warnings = Vec::new();

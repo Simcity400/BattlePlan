@@ -234,6 +234,7 @@ fn run(jobs: mpsc::Receiver<Job>, made: landed::Sender<Made>, wake: Option<Arc<d
                 Err(_) => return,
             },
         };
+        viewer_world::late_work::BUILDINGS.wait_while_held(|| viewer_world::late_work::Seen { reached: true, ..Default::default() });
         let product = match job {
             Job::Reset { epoch: of, request, hour, model, mirrors, declared, seeing, given, scene } => {
                 epoch = of;

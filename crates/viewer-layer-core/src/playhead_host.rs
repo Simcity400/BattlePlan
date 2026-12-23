@@ -3095,7 +3095,9 @@ impl<P: PlaybackProducts> MapSide<P> {
         let drawn = (0..self.layers.len()).filter(|&at| self.reads[at].is_ok() && self.ready[at] && !matches!(self.layers[at].published(), Published::Cadence(_)));
         let whole = |at: usize| self.layers[at].carried().entities == 0 && self.layers[at].uploaded();
         let lagging = || self.layers.iter().enumerate().filter(|(at, layer)| layer.lags_while_playing() && self.reads[*at].is_ok());
-        let lagging_layers_at = self.applied.filter(|&hour| lagging().all(|(at, layer)| self.ready[at] && layer.made_at(hour) && layer.uploaded()));
+        let stands = |at: usize, hour: Hour| self.ready[at] && self.layers[at].made_at(hour) && self.layers[at].uploaded();
+        let lagging_layers_at = self.applied.filter(|&hour| lagging().all(|(at, _)| stands(at, hour)));
+        let orders_at = self.applied.filter(|&hour| lagging().filter(|&(at, _)| self.names[at] == "orders").all(|(at, _)| stands(at, hour)));
         Some(OnScreen {
             head: self.last.head,
             drawn: self.drawn,
@@ -3105,6 +3107,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             settled: !self.composing() && (lagging().next().is_none() || lagging_layers_at == self.drawn) && drawn.clone().all(whole),
             epoch: self.epoch,
             lagging_layers_at,
+            orders_at,
             furthest: drawn.filter(|&at| !self.layers[at].lags_while_playing() || !self.can_lag(&*self.layers[at]))
                 .min_by_key(|&at| (self.shown.get(at).copied().flatten(), whole(at))).map(|at| self.names[at]),
             resets: self.resets_shown,
@@ -3186,6 +3189,7 @@ pub struct OnScreen {
     pub settled: bool,
     pub epoch: u64,
     pub lagging_layers_at: Option<Hour>,
+    pub orders_at: Option<Hour>,
     pub furthest: Option<&'static str>,
     pub resets: u64,
     pub late_frames: u32,
