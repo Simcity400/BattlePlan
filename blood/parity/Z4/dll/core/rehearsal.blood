@@ -1,0 +1,32 @@
+/// The places where a test makes us fail, as in `core.h`. This file takes the place of `core/rehearsal.blood` in the
+/// test's build.
+namespace collector.core
+
+@derive(Copy)
+@repr(u32)
+pub enum Rehearsed { Before, After, Escaped, Read, LockedRead, LockedHook, Write, Thread, Sleep, Runtime, Frame, Gate, Written, Nested, Nobody }
+
+pub shareable extern service Rehearsal {
+    pub fn reach(place: Rehearsed) -> u32 = "core_reach"
+    priv fn rehearse(place: Rehearsed, what: u32, pass: i64) = "core_rehearse"
+    /// Does to this thread what Blood's runtime does when a trap has nowhere to go.
+    pub fn die(nested: i32) = "blood_cdylib_die"
+}
+pub fn rehearse(place: Rehearsed) needs { Rehearsal } { if Rehearsal.reach(place) != 0 { panic_on_purpose([]) } }
+/// Reads past the end of a list, as a mistake of ours would.
+priv fn panic_on_purpose(nothing: [u64]) { assert nothing[nothing.len()] == 0 }
+
+priv const TRAP: u32 = 1
+/// A failure that collector.json asks for. The phases of `alloc_fault` that lie in the core.
+priv fn prepare_fault(fault: Option<Fault>) needs { Rehearsal } fails { Failure } {
+    let .Some(fault) = fault else { return }
+    let place: Rehearsed = match fault.phase {
+        "hook" => .Before
+        "callback" => .Read
+        "spool" => .Write
+        "acquisition" => .Thread
+        "teardown" => .Runtime
+        _ => fail Failure { why: "alloc_fault names an unsupported phase" }
+    }
+    Rehearsal.rehearse(place, TRAP, fault.ordinal.to_i64())
+}

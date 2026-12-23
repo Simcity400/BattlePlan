@@ -34,14 +34,18 @@ priv fn lines_of(family: u32) -> (u64, u64) needs { Core } fails { Failure } {
     (first ?? 0, end)
 }
 
+/// What building a hook takes: the game's functions, and where this DLL lies.
+priv struct Game { functions: Functions, ours: collector.hook.Stretch }
+
 /// Builds a hook without publishing it.
-priv fn build_hook(index: u32, name: str, entry: Entry, functions: Functions, mut hook: collector.hook.Hook) needs { Win, Core, engine.memory.Memory, collector.slots.Native, collector.hook.Machinery, std.Unsafe, std.mem.Arena } fails { Withheld } {
+priv fn build_hook(index: u32, name: str, entry: Entry, game: Game, mut hook: collector.hook.Hook) needs { Win, Core, engine.memory.Memory, collector.slots.Native, collector.hook.Machinery, std.Unsafe, std.mem.Arena } fails { Withheld } {
     let place = find_place(name, entry.site, is_entry(entry.kind))?
-    if is_entry(entry.kind) && functions.whole(place.address).is_empty() { fail Withheld { stage: "sentinel", cause: "$name isn't the beginning of a function" } }
+    if is_entry(entry.kind) && game.functions.whole(place.address).is_empty() { fail Withheld { stage: "sentinel", cause: "$name isn't the beginning of a function" } }
     let live: Vec<u8> = Vec.filled(place.checked, 0)
     read_into(place.address, mut live) catch { Unreadable {} => fail Withheld { stage: "sentinel", cause: "$name is unreadable" } }
     if !live.view_of().eq(place.code[..place.checked]) { fail Withheld { stage: "sentinel", cause: "somebody else changed $name" } }
-    let landing = collector.hook.Landing { entry: entry.entry, stub: entry.stub, stub_end: entry.stub_end, counter: 0, tag: index.to_u64() }
+    // Behind the entry stands a C frame, so whoever is on his way in or out stands somewhere in this DLL.
+    let landing = collector.hook.Landing { entry: entry.entry, stub: game.ours.begin, stub_end: game.ours.end, counter: 0, tag: index.to_u64(), owner: entry.family.to_u64() }
     hook = {
         let kind = collector.hook.kind_of(entry.kind)?
         collector.hook.place(kind, place.address, place.code, place.checked, landing)?
@@ -74,14 +78,14 @@ priv fn outcome_name(outcome: collector.hook.Outcome) -> str {
 }
 
 /// Builds and publishes one family, or leaves the game as it was.
-priv fn place_family(family: u32, functions: Functions, mut hooks: [collector.hook.Hook]) needs { Win, Core, Rehearsal, engine.memory.Memory, collector.slots.Native, std.sys.Clock, std.Unsafe, collector.hook.Machinery } fails { Failure, Withheld } {
+priv fn place_family(family: u32, game: Game, mut hooks: [collector.hook.Hook]) needs { Win, Core, Rehearsal, engine.memory.Memory, collector.slots.Native, std.sys.Clock, std.Unsafe, collector.hook.Machinery } fails { Failure, Withheld } {
     let (first, end) = lines_of(family)?
     let entry = NO_ENTRY
     let refusal: Option<Withheld> = .None
     Core.family_stands(family, 1)
     for i in first..end {
         let name = name_of(i.to_u32(), mut entry)
-        let built = provide { std.mem.Arena } { try build_hook(i.to_u32(), name, entry, functions, mut hooks[i]) }
+        let built = provide { std.mem.Arena } { try build_hook(i.to_u32(), name, entry, game, mut hooks[i]) }
         if built is .Err(withheld) {
             refusal = .Some(Withheld { stage: withheld.stage.clone(), cause: withheld.cause.clone() })
             break
@@ -132,15 +136,17 @@ priv fn has_duty(family: u32, duty: u32) -> bool needs { Core } {
 
 /// Places every family that can be placed, in the order of the table. Those that see the game throw its world away come
 /// before all others, so that no other hook ever sees a world that nobody told of.
-priv fn place_hooks(session: Session, mut hooks: [collector.hook.Hook], mut refusals: Vec<Refusal>) needs { Win, Core, Rehearsal, engine.memory.Memory, collector.slots.Native, std.sys.Fs, std.sys.Clock, std.Unsafe, collector.hook.Machinery } fails { Failure } {
+priv fn place_hooks(session: Session, module: u64, mut hooks: [collector.hook.Hook], mut refusals: Vec<Refusal>) needs { Win, Core, Rehearsal, engine.memory.Memory, collector.slots.Native, std.sys.Fs, std.sys.Clock, std.Unsafe, collector.hook.Machinery } fails { Failure } {
     let functions = Functions.of(game_base()) catch { Unreadable {} => fail Failure { why: "the game's table of functions is unreadable" } }
+    let ours = image_of(module) catch { Unreadable {} => fail Failure { why: "the collector's own headers are unreadable" } }
+    let game = Game { functions, ours }
     for of_worlds in [true, false] {
         for family in 0u32..Core.families() {
             if has_duty(family, VOIDS) != of_worlds || Core.family_refused(family) != 0 { continue }
             if is_cancelled(session.config) { fail Failure { why: "recording cancelled while hooks were placed" } }
             rehearse(.Runtime)
             step("install ${family_name(family)}", .None)
-            place_family(family, functions, mut hooks) catch {
+            place_family(family, game, mut hooks) catch {
                 Failure { why } => fail Failure { why }
                 Withheld { stage, cause } => keep_out(family, stage, cause, mut refusals)?
             }

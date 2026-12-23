@@ -14,6 +14,8 @@ pub struct Event {
     pub hook: u32
     pub thread: u32
     pub fields: [u64; 6]
+    /// The world it happened in. Given by C.
+    pub world: u64
 }
 
 /// In place of a row: any may have changed. It stands there until a callback names one.
@@ -42,7 +44,7 @@ pub struct Call {
 
 /// Answers with an event. C gives it its number and thread, unless the callback traps.
 pub fn Call.report(mut call: Call, fields: [u64; 6]) {
-    call.event = Event { number: 0, hook: call.hook, thread: 0, fields }
+    call.event = Event { number: 0, hook: call.hook, thread: 0, fields, world: 0 }
     call.has_event = 1
 }
 

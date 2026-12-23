@@ -16,6 +16,8 @@ pub struct Landing {
     pub stub_end: u64
     pub counter: u64
     pub tag: u64
+    /// Whose calls keep an indirect call's site busy (`Passages.inside`).
+    pub owner: u64
 }
 
 @repr(C)
@@ -42,6 +44,7 @@ pub struct Hook {
     unproved: bool
     protection: u32
     kind: Kind
+    owner: u64
 }
 
 priv const MOVED: u64 = 32
@@ -196,6 +199,7 @@ priv fn build(kind: Kind, site: u64, code: [u8; 16], checked: u64, landing: Land
         unproved: false
         protection: 0
         kind
+        owner: landing.owner
     }
 }
 
@@ -222,6 +226,12 @@ pub fn Hook.remove(h: Hook) -> bool needs { Machinery } { h.dismantle() }
 
 /// Where in the game the hook sits.
 pub fn Hook.at(h: Hook) -> u64 { h.site }
+
+/// Puts the game's own bytes back into a copy of its code that begins at `begin`, where this hook has changed them.
+pub fn Hook.mend(h: Hook, mut code: [u8], begin: u64) {
+    if h.site + h.changed <= begin || h.site >= begin + code.len() { return }
+    for i in 0..h.changed { if h.site + i >= begin && h.site + i < begin + code.len() { code[h.site + i - begin] = h.original[i] } }
+}
 
 /// The generated code a thread may stand in.
 pub fn Hook.code(h: Hook) -> Stretch { Stretch { begin: h.page, end: h.page + PAGE_BYTES } }

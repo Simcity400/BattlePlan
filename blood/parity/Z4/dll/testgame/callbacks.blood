@@ -1,0 +1,125 @@
+/// What we ask about each hooked function of the test's game.
+namespace collector.testgame
+
+pub const COUNTRY_BYTES: u64 = 64
+/// A fort is as long as a country, and has its level and the negative of it where that has its stock.
+pub const STOCK: u64 = 8
+pub const MIRROR: u64 = 16
+
+/// What the test's callbacks may do besides: fail on purpose, and sleep.
+bundle Asked = { engine.memory.Memory, collector.slots.Native, collector.core.Words, collector.core.Rehearsal }
+
+/// The row that a country or a fort in the game's memory has for itself.
+priv fn row_at(address: u64) -> i64 needs { engine.memory.Memory } {
+    if engine.memory.read<u32>(address) is .Some(row) { row.to_i64() } else { collector.core.EVERY_ROW }
+}
+
+pub fn set_stock_before(mut call: collector.core.Call) -> bool needs { Asked } {
+    collector.core.rehearse(.Before)
+    call.row = row_at(call.arguments[0])
+    true
+}
+pub fn tribute_before(mut call: collector.core.Call) -> bool needs { Asked } {
+    call.row = row_at(call.arguments[0])
+    true
+}
+
+/// The game chooses the country itself, so only the result names it.
+pub fn grant_after(mut call: collector.core.Call) -> bool needs { Asked } {
+    call.row = row_at(call.result)
+    true
+}
+
+priv const NAME_BYTES: u64 = 256
+
+/// Names go to the recording as text of any length, so they wait in Blood, not in an event.
+pub fn rename_after(mut call: collector.core.Call) -> bool needs { Asked } {
+    let bytes: Vec<u8> = Vec.filled(std.num.min(call.arguments[2], NAME_BYTES), 0)
+    if !engine.memory.Memory.copy(call.arguments[1], mut bytes) { return collector.core.refuse("rename: a name is unreadable") }
+    let .Some(row) = engine.memory.read<u32>(call.arguments[0]) else { return collector.core.refuse("rename: a name is unreadable") }
+    let _ = collector.capture.NAMES.with { mut names =>
+        collector.core.rehearse(.LockedHook)
+        names.push(collector.capture.Name { row, text: std.text.from_utf8_lossy(bytes) })
+    }
+    call.report([row.to_u64(), call.arguments[2], 0, 0, 0, 0])
+    true
+}
+
+pub fn strike_before(mut call: collector.core.Call) -> bool needs { Asked } {
+    collector.core.rehearse(.Before)
+    call.kept[0] = call.arguments[1]
+    true
+}
+pub fn strike_after(mut call: collector.core.Call) -> bool needs { Asked, std.sys.Clock, std.mem.Arena } {
+    collector.core.rehearse(.After)
+    if collector.core.Rehearsal.reach(.Nested) != 0 { collector.core.Rehearsal.die(1) }
+    // Blood keeps a timer and memory for a thread that needed them, and must let go when the thread ends.
+    if collector.core.Rehearsal.reach(.Sleep) != 0 {
+        std.sys.Clock.sleep(std.time.millis(1))
+        call.kept[1] = (std.ffi.CStr.from_str("memory for this thread") ?? c"").len()
+    }
+    let a = call.arguments
+    call.report([a[0], call.kept[0], a[2], a[3] << 32 | a[4].to_u32().to_u64(), a[6], call.result])
+    true
+}
+
+pub fn forecast_after(mut call: collector.core.Call) -> bool needs { Asked } {
+    let result = call.result
+    let factor = call.arguments[1]
+    call.report([factor, result, 0, 0, 0, 0])
+    true
+}
+
+/// A call of a function: the row is known before, and told only after, with the result and where it was called from.
+pub fn drill_after(mut call: collector.core.Call) -> bool needs { Asked } {
+    call.row = row_at(call.arguments[0])
+    call.report([call.row.to_u64(), call.arguments[1], call.result, call.caller, 0, 0])
+    true
+}
+/// A call through a table.
+pub fn repair_before(mut call: collector.core.Call) -> bool needs { Asked } {
+    call.row = row_at(call.arguments[0])
+    call.report([call.row.to_u64(), call.arguments[1], call.caller, 0, 0, 0])
+    true
+}
+/// In the middle of a function: the fort is in RBX, the amount in RAX.
+pub fn build_notice(mut notice: collector.core.Notice) -> bool needs { Asked } {
+    notice.call.row = row_at(notice.register(.Rbx))
+    let row = notice.call.row.to_u64()
+    let amount = notice.register(.Rax)
+    notice.call.report([row, amount, notice.stack, 0, 0, 0])
+    true
+}
+/// Behind a prologue that needs unwind data. The new level is still where the second argument points.
+pub fn raze_notice(mut notice: collector.core.Notice) -> bool needs { Asked } {
+    let fort = notice.call.arguments[0]
+    let level = engine.memory.read<u64>(notice.call.arguments[1]) ?? 0
+    notice.call.row = row_at(fort)
+    let row = notice.call.row.to_u64()
+    notice.call.report([row, level, notice.call.caller, 0, 0, 0])
+    true
+}
+
+/// Work that a compiler likes to do 32 bytes at a time, and a read that faults: both would clear the upper halves of the
+/// game's registers.
+priv fn work_widely(notice: collector.core.Notice) -> u64 needs { Asked } {
+    let all: [u64; 32] = [notice.register(.Rcx); 32]
+    let copy = all
+    let page: [u8; 64] = [0; 64]
+    let faulted = !engine.memory.Memory.copy(0x10000 - 32, mut page)
+    let sum: u64 = 0
+    for i in 0..32u64 { sum = sum.wrapping_add(copy[i]) }
+    if faulted { sum } else { 0 }
+}
+pub fn full_house_notice(mut notice: collector.core.Notice) -> bool needs { Asked } {
+    let sum = work_widely(notice)
+    notice.call.report([sum, notice.register(.Rcx), notice.register(.Flags), 0, 0, 0])
+    true
+}
+pub fn full_house_odd_notice(mut notice: collector.core.Notice) -> bool needs { Asked } { full_house_notice(mut notice) }
+pub fn passage_notice(mut notice: collector.core.Notice) -> bool needs { Asked } {
+    let sum = work_widely(notice)
+    notice.call.report([sum, notice.register(.Rcx), notice.register(.R11), notice.call.caller, 0, 0])
+    true
+}
+pub fn survey_notice(mut notice: collector.core.Notice) -> bool needs { Asked } { passage_notice(mut notice) }

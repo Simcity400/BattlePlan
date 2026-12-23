@@ -130,6 +130,7 @@ void core_hour_ends(i64 number) {
 static int append(Event *event) {
     event->number = next_number++;
     event->thread = GetCurrentThreadId();
+    event->world = world;
     if (!newest || newest->used == ARRAYSIZE(newest->events)) {
         Block *block = core_zeroed(sizeof *block);
         if (!block) return 0;

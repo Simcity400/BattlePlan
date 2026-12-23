@@ -88,8 +88,9 @@ static void read_hour(u32 placement, u32 loaded) {
     if (!writers_are_out()) {
         atomic_fetch_add(&refused, 1);
     } else if (core_capture(placement, loaded, &capture)) {
-        core_frame_settle(core_answer(core_read, &capture, "reading an hour"), &capture);
-        atomic_fetch_add(&reads[placement], 1);
+        u32 answer = core_answer(core_read, &capture, "reading an hour");
+        core_frame_settle(answer, &capture);
+        if (answer != NOTHING) atomic_fetch_add(&reads[placement], 1);
     }
     core_phase = phase;
     if (placement == BESIDE) AcquireSRWLockExclusive(&hurry);
@@ -156,6 +157,7 @@ void core_admit(u32 batches) {
     atomic_store(&batches_seen, batches);
     atomic_store(&admitted, 1);
 }
+u32 core_batches_seen(void) { return atomic_load(&batches_seen); }
 u32 core_admitted(void) { return atomic_load(&admitted); }
 u32 core_unread(void) { return atomic_load(&core_hour_waits) || atomic_load(&core_gate); }
 /* Once Blood is gone for good a thread may stand in it for ever, holding what others wait for. */

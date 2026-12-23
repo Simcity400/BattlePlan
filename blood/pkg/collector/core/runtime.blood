@@ -128,7 +128,7 @@ pub fn take_marks(table: u32, rows: u64) -> Option<Vec<u64>> needs { Core } {
 }
 /// The events that wait, oldest first. Only for `collector.capture.read`.
 pub fn take_events(capture: Capture) -> Vec<Event> needs { Core } {
-    let events: Vec<Event> = Vec.filled(capture.events, Event { number: 0, hook: 0, thread: 0, fields: [0; 6] })
+    let events: Vec<Event> = Vec.filled(capture.events, Event { number: 0, hook: 0, thread: 0, fields: [0; 6], world: 0 })
     let taken = Core.events_take(mut events)
     events.truncate(taken)
     events
@@ -167,11 +167,11 @@ pub fn begin(module: u64, mut hooks: [collector.hook.Hook], hook_bytes: u64) -> 
     {
         if hook_bytes != std.mem.size_of<collector.hook.Hook>() { fail Failure { why: "the hooks' memory in C has another shape" } }
         let session = prepare(module)?
-        let placed = try place_hooks(session, mut hooks, mut refusals)
+        let placed = try place_hooks(session, module, mut hooks, mut refusals)
         let _ = RUNTIME.with { mut r => r.refusals = std.mem.take(mut refusals) }
         if placed is .Err(problem) { fail Failure { why: problem.why.clone() } }
         Core.exceptions_watch()
-        prove(hooks, module, 1000)?
+        prove(hooks, module, 1000, true)?
         Core.watch()
     } catch {
         Failure { why } => {

@@ -171,11 +171,14 @@ pub fn is_in(code: [Stretch], at: u64) -> bool {
     low > 0 && at < code[low - 1].end
 }
 
-/// Whether a thread stands on the site or, for a counted hook, anywhere between entry and return.
-priv fn is_busy(h: Hook, threads: [Thread]) -> bool needs { std.Unsafe } {
+/// Whether a thread stands on the site or, for a counted hook, anywhere between entry and return. The site of an indirect
+/// call is one byte longer than our call, so whoever is in that comes back into the middle of the game's own instruction
+/// once it stands there again: such a site stays as it is while a call through it is under way.
+priv fn is_busy(h: Hook, threads: [Thread]) -> bool needs { std.Unsafe, Passages } {
     if anyone_in(threads, h.site, h.site + h.checked) { return true }
-    if h.counter == 0 { return false }
-    std.ffi.Ptr.from_raw<u64>(h.counter).read() != 0
+    if h.counter == 0 && (h.kind != .IndirectCall || !h.published) { return false }
+    if h.counter == 0 && Passages.inside(h.owner) != 0 { return true }
+    h.counter != 0 && std.ffi.Ptr.from_raw<u64>(h.counter).read() != 0
         || anyone_in(threads, h.page, h.page + PAGE_BYTES)
         || anyone_in(threads, h.stub, h.stub_end)
 }
@@ -207,7 +210,7 @@ priv fn prove(mut hooks: [Hook]) -> bool needs { Windows, std.Unsafe } {
     true
 }
 
-priv fn swap_all(mut hooks: [Hook], threads: [Thread], mut round: Round) -> Outcome needs { Windows, std.Unsafe } {
+priv fn swap_all(mut hooks: [Hook], threads: [Thread], mut round: Round) -> Outcome needs { Windows, Passages, std.Unsafe } {
     let publish = round.purpose == .Publish
     for h in hooks { if changes(h, publish) && is_busy(h, threads) { return .Busy } }
     for h in hooks { if !holds(h, h.published) { return .ForeignBytes } }
@@ -225,6 +228,8 @@ priv fn swap_all(mut hooks: [Hook], threads: [Thread], mut round: Round) -> Outc
 pub extern service Passages {
     /// Whether a hooked call is under way or a thread waits at the gate.
     priv fn occupied() -> u32 = "core_occupied";
+    /// Whether a call through one of this owner's hooks is under way and will come back.
+    priv fn inside(owner: u64) -> u32 = "core_family_inside";
 }
 
 /// Whether every thread is out of the code in `ours` and out of every hook. A thread in a callback, or in a

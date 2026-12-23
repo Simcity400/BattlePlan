@@ -71,13 +71,17 @@ priv fn find_suspects(w: Watched) -> Vec<u64> needs { Win, Core } fails { Failur
 
 /// Only a line that begins a function can have been passed by a call unseen. A hook over a call or in the middle of a
 /// function sees everybody who comes by from now on.
-priv fn code_of_hooks(functions: Functions, hooks: [collector.hook.Hook], batch: bool) -> Vec<collector.hook.Stretch> needs { Core, engine.memory.Memory } fails { Failure } {
+priv fn code_of_hooks(functions: Functions, hooks: [collector.hook.Hook], batch: bool, tells: bool) -> Vec<collector.hook.Stretch> needs { Core, engine.memory.Memory } fails { Failure } {
     let all: Vec<collector.hook.Stretch> = []
     let entry = NO_ENTRY
     for i in 0..hooks.len() {
         let name = name_of(i.to_u32(), mut entry)
         if entry.duty & WRITES == 0 || (entry.duty == BATCH) != batch || Core.family_is_there(entry.family) == 0 || !is_entry(entry.kind) { continue }
-        let reach = functions.reach(hooks[i].at()) catch { Unreadable {} => fail Failure { why: "the code of $name is unreadable" } }
+        let reach = functions.reach(hooks[i].at(), hooks) catch { Unreadable {} => fail Failure { why: "the code of $name is unreadable" } }
+        if tells && (reach.is_open || !reach.helpers.is_empty()) {
+            let where: Vec<str> = ["0x${std.text.fmt_hex_u64(helper - functions.base, 0)}" for helper in reach.helpers]
+            step("site_tail $name ${std.text.join(where, " ")}${if reach.is_open { " and where nobody can tell" } else { "" }}", .None)
+        }
         for s in reach.code { all.push(s) }
     }
     all.sort_by { a, b => a.begin.cmp(b.begin) }
@@ -87,10 +91,10 @@ priv fn code_of_hooks(functions: Functions, hooks: [collector.hook.Hook], batch:
 /// Lets captures read once nobody runs a hooked writer unseen. A batch may last for ever: after `patience` it is enough
 /// that all others are out. Then the end of a batch is no boundary, and each capture holds the game straight after
 /// the hourly update.
-pub fn prove(hooks: [collector.hook.Hook], module: u64, patience: u64) needs { Win, Core, engine.memory.Memory, std.sys.Clock } fails { Failure } {
+pub fn prove(hooks: [collector.hook.Hook], module: u64, patience: u64, tells: bool) needs { Win, Core, engine.memory.Memory, std.sys.Clock } fails { Failure } {
     let functions = Functions.of(Win.module(0)) catch { Unreadable {} => fail Failure { why: "the game's table of functions is unreadable" } }
     let ours = image_of(module) catch { Unreadable {} => fail Failure { why: "the collector's own headers are unreadable" } }
-    let w = Watched { writers: code_of_hooks(functions, hooks, false)?, batch: code_of_hooks(functions, hooks, true)?, ours }
+    let w = Watched { writers: code_of_hooks(functions, hooks, false, tells)?, batch: code_of_hooks(functions, hooks, true, tells)?, ours }
     let until = Win.milliseconds() + patience
     let suspects = find_suspects(w)?
     loop {
@@ -104,7 +108,8 @@ pub fn prove(hooks: [collector.hook.Hook], module: u64, patience: u64) needs { W
         }
         suspects = move still
         if suspects.is_empty() {
-            Core.admit(1)
+            // Without its hook nobody sees a batch, however long one looks.
+            Core.admit(if sees_batches() { 1 } else { 0 })
             break
         }
         if Win.milliseconds() >= until {
@@ -117,10 +122,19 @@ pub fn prove(hooks: [collector.hook.Hook], module: u64, patience: u64) needs { W
     Core.walk_ends()
 }
 
+priv fn sees_batches() -> bool needs { Core } {
+    let entry = NO_ENTRY
+    for i in 0..Core.hooks() {
+        let _ = Core.hook(i, mut entry)
+        if entry.duty == BATCH { return Core.family_is_there(entry.family) != 0 }
+    }
+    false
+}
+
 /// Between the first step and the last, as long as captures may not read.
 pub fn look_for_unseen(hooks: [collector.hook.Hook], module: u64) -> bool needs { Win, Core, Rehearsal, engine.memory.Memory, std.sys.Clock } {
     rehearse(.Runtime)
-    prove(hooks, module, 100) catch {
+    prove(hooks, module, 100, false) catch {
         Failure { why } => {
             Core.explain(STILL_RUNNING, std.bytes.of_str(why))
             return false

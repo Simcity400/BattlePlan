@@ -1,0 +1,326 @@
+"""The collector's core against a game of our own: builds the DLL and the game, plays every scenario, and breaks every
+mechanism once to see that a scenario notices.
+
+    python blood/parity/Z4/run.py                    everything: 4 variants of every scenario, then the controls
+    python blood/parity/Z4/run.py quick [SCENARIO..] the normal build only, all scenarios or these
+    python blood/parity/Z4/run.py controls [NAME..]  the controls only, all or these; needs the builds of an earlier run
+    python blood/parity/Z4/run.py ship               the DLL as it ships: what it exports and what it can't do
+    python blood/parity/Z4/run.py stage FLAVOUR DIR  only writes the sources of one build: game, ship or ship-rehearsal
+    python blood/parity/Z4/run.py cost               what a hooked call costs; needs a computer that does nothing else
+
+BLOOD_HOME names the folder with blood.exe and std-store; without it the pinned toolchain is taken (tools/blood.py setup).
+Everything is built below Z4_WORK, or blood/build/Z4. HOI4_EXE adds the checks against the real game's file, which is only
+read, and RUST_CLI those with the command line of today's app.
+
+The game's own hooks, readers and recording take the place of the real ones (`dll/`), and so do the two files of the core that
+a test must have otherwise: where the sites lie, and the places where a test makes us fail. All else is what ships.
+"""
+import concurrent.futures
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+HERE = Path(__file__).resolve().parent
+TREE = HERE.parents[1]
+ROOT = TREE.parent
+sys.path[:0] = [str(HERE), str(ROOT / "tools" / "blood"), str(ROOT / "tools")]
+import controls  # noqa: E402
+import join  # noqa: E402
+
+WORK = Path(os.environ.get("Z4_WORK") or TREE / "build" / "Z4")
+PACKAGES = ("collector", "engine", "exe", "game", "sys", "x86")
+SCENARIOS = """play crowded held unproved unreadable within overrun double-hour inside-update cut frame-memory poor poor-thread
+    poor-for-good part-written unnamed straggler straggler-foreign sleeper functions stale-throw stale-trap trap-before trap-after
+    trap-escaped trap-read trap-held trap-locked-read trap-locked-hook trap-write trap-written trap-runtime trap-steps
+    trap-for-good throw-1 throw-2 throw-3 raise-1 raise-3 passing ended parked standing lingering ending exit-inside refuse
+    blocked quit quit-reading repeat
+    kinds throw-call throw-table inside-table stray straggler-tail load load-unseen load-while-reading refused-family busy-family files
+    not-continued damaged-length cores exceptions trap-nested trap-nobody""".split()
+VARIANTS = {"normal": ("normal", {}), "generic": ("generic", {}), "scrubbed": ("normal", {"BLOOD_RT_SCRUB": "1"}), "guarded": ("normal", {"BLOOD_RT_GUARD": "1"})}
+SIDE_BY_SIDE = int(os.environ.get("Z4_JOBS", "5"))
+IDLE = 0x4000  # BELOW_NORMAL_PRIORITY_CLASS
+
+
+def toolchain():
+    if home := os.environ.get("BLOOD_HOME"):
+        return Path(home)
+    import blood
+    return blood.toolchain()
+
+
+def environment(**more):
+    home = toolchain()
+    llvm = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "LLVM" / "bin"
+    return {**os.environ, "PATH": os.pathsep.join([str(home), str(llvm), os.environ["PATH"]]), "BLOOD_STD_STORE": str(home / "std-store"),
+            "BLOOD_JOBS": "4", "BLOOD_THREADS": "4", "BLOOD_JOBSERVER_SLOTS": "12", **more}
+
+
+def edit(path, *pairs):
+    text = path.read_text(encoding="utf-8")
+    for old, new in pairs:
+        if text.count(old) != 1:
+            raise SystemExit(f"{path}: {text.count(old)} places like {old!r}")
+        text = text.replace(old, new)
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def stage(flavour, to):
+    """Writes the sources of one build. `ship` is the repository's own; `ship-rehearsal` can also fail on purpose; `game` has
+    the test's hooks, readers and recording instead of the real ones."""
+    # What the compiler has made so far stays, so that only what changed is built again.
+    for old in to.iterdir() if to.is_dir() else ():
+        if old.name != ".blood":
+            shutil.rmtree(old) if old.is_dir() else old.unlink()
+    for name in PACKAGES:
+        shutil.copytree(TREE / "pkg" / name, to / "pkg" / name, ignore=shutil.ignore_patterns("*_tests.blood", "vectors", ".blood"))
+    shutil.copytree(TREE / "apps" / "collector", to / "apps" / "collector")
+    for name in ("blood-lint.json", "package.lock"):
+        shutil.copy(TREE / name, to / name)
+    (to / "workspace.blood").write_text('/// One build of the collector.\nWorkspace { members: ["pkg/*", "apps/*"] }\n', encoding="utf-8", newline="\n")
+    core, app = to / "pkg" / "collector", to / "apps" / "collector"
+    if flavour != "ship":
+        shutil.copy(HERE / "dll" / "core" / "rehearsal.blood", core / "core")
+        shutil.copy(HERE / "dll" / "native" / "rehearsal.c", app / "native")
+        edit(app / "package.blood", ('"native/walk.c",', '"native/walk.c", "native/rehearsal.c",'), ('"-std=c17",', '"-std=c17", "-DREHEARSAL",'), ('"hooks_*"]', '"hooks_*", "blood_cdylib_die"]'))
+        edit(core / "package.blood", ('"slots_*",', '"slots_*", "blood_cdylib_die",'))
+    if flavour == "game":
+        for folder in ("world", "politics", "capture"):
+            shutil.rmtree(core / folder)
+        for folder in ("testgame", "capture"):
+            shutil.copytree(HERE / "dll" / folder, core / folder)
+        for name in ("places.blood", "hooks.def"):
+            shutil.copy(HERE / "dll" / "core" / name, core / "core")
+        shutil.copy(HERE / "dll" / "app" / "looks.blood", app)
+        (core / "core" / "slots.txt").write_text("".join(line for line in (core / "core" / "slots.txt").read_text(encoding="utf-8").splitlines(True) if "Sites" not in line), encoding="utf-8", newline="\n")
+    for made in ("native/hooks.def", "slots/names.blood"):
+        (core / made).unlink(missing_ok=True)
+    (app / "callbacks.blood").unlink(missing_ok=True)
+    rejoin(to, flavour)
+
+
+def rejoin(to, flavour):
+    join.join(to / "pkg")
+    if flavour == "game":
+        path = to / "apps" / "collector" / "callbacks.blood"
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace("collector.core.Words }", "collector.core.Words, collector.core.Rehearsal, std.sys.Clock.Live, std.mem.Arena }"), encoding="utf-8", newline="\n")
+
+
+def run(command, log, timeout, cwd=None, **env):
+    """Runs a program to its end, or ends it and what it started. Answers its exit code."""
+    with open(log, "ab") as out:
+        started = subprocess.Popen(command, stdout=out, stderr=subprocess.STDOUT, cwd=cwd, env=environment(**env), creationflags=IDLE)
+        try:
+            return started.wait(timeout)
+        except subprocess.TimeoutExpired:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(started.pid)], capture_output=True)
+            return 124
+
+
+def compile_dll(source, out, log, **env):
+    return run([str(toolchain() / "blood.exe"), "build", "collector_dll", "--emit", "cdylib", "-o", str(out)], log, 1500, cwd=source, **env) == 0 and out.is_file()
+
+
+def build_dll(variant, flavour="game"):
+    source, log = WORK / variant / "src", WORK / f"build-{variant}.log"
+    log.unlink(missing_ok=True)
+    stage(flavour, source)
+    env = {"BLOOD_CPU": "generic"} if variant != "normal" else {}
+    if variant == "normal":
+        for verb in ("check", "lint"):
+            if run([str(toolchain() / "blood.exe"), verb], log, 1500, cwd=source):
+                return failed(f"{verb} of the DLL", log)
+    return compile_dll(source, WORK / variant / "collector.dll", log, **env) or failed(f"building the {variant} DLL", log)
+
+
+def build_host():
+    log, objects = WORK / "build-host.log", []
+    log.unlink(missing_ok=True)
+    (WORK / "host").mkdir(parents=True, exist_ok=True)
+    clang = shutil.which("clang++", path=environment()["PATH"])
+    for source in sorted((HERE / "host").glob("*.[cS]*")):
+        if source.suffix not in (".cpp", ".S"):
+            continue
+        out = WORK / "host" / f"{source.name}.obj"
+        flags = [] if source.suffix == ".S" else ["-std=c++20", "-O2", "-Wall", "-Wextra", "-Werror", "-fasync-exceptions", "-D_CRT_SECURE_NO_WARNINGS"]
+        if run([clang, "--target=x86_64-pc-windows-msvc", *flags, "-c", str(source), "-o", str(out)], log, 300):
+            return failed(f"compiling {source.name}", log)
+        objects.append(str(out))
+    return run([clang, "--target=x86_64-pc-windows-msvc", *objects, "-lbcrypt", "-o", str(WORK / "host.exe")], log, 300) == 0 or failed("linking the game", log)
+
+
+def failed(what, log):
+    print(f"FAIL {what}\n{chr(10).join(log.read_text(encoding='utf-8', errors='replace').splitlines()[-40:])}", flush=True)
+    return False
+
+
+def play(dll, folder, scenario, patience=300, **env):
+    """One scenario, in a process of its own. Answers its lines and its exit code."""
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    log = folder.with_suffix(".log")
+    log.unlink(missing_ok=True)
+    # Blood writes to the error output on its own; kept apart, so that it can't run into a line of ours.
+    with open(log, "wb") as out, open(folder.with_suffix(".err"), "wb") as err:
+        started = subprocess.Popen([str(WORK / "host.exe"), str(dll), str(folder), scenario, str(patience)], stdout=out, stderr=err, env=environment(**env), creationflags=IDLE)
+        try:
+            code = started.wait(patience + 60)
+        except subprocess.TimeoutExpired:
+            started.kill()
+            code = 124
+    lines = log.read_text(encoding="utf-8", errors="replace").replace("\r", "").splitlines()
+    return lines, code
+
+
+def judged(variant, scenario):
+    build, env = VARIANTS[variant]
+    folder = WORK / "runs" / f"{variant}-{scenario}"
+    lines, code = play(WORK / build / "collector.dll", folder, scenario, **env)
+    if scenario == "quit":
+        # It ends its own process on purpose, and the next one goes on behind it.
+        lines.append("PASS the game quits with the hooks in place, with its own exit code" if code == 7 else f"FAIL the game quit with {code}")
+        with open(folder.with_suffix(".log"), "wb") as out:
+            done = subprocess.run([str(WORK / "host.exe"), str(WORK / build / "collector.dll"), str(folder), "after-quit"], stdout=out, stderr=subprocess.DEVNULL, env=environment(**env), timeout=400)
+        lines += folder.with_suffix(".log").read_text(encoding="utf-8", errors="replace").replace("\r", "").splitlines()
+        code = done.returncode
+    # A process that died may still answer 0, so the scenario has to say that it reached its end.
+    if not any(line.startswith("END") for line in lines):
+        lines.append(f"FAIL it died with {code} before its end")
+    elif code and not any(line.startswith("FAIL") for line in lines):
+        lines.append(f"FAIL it ended with {code}")
+    shutil.rmtree(folder, ignore_errors=True)
+    lines = [line for line in lines if not line.startswith("END")]
+    folder.with_suffix(".log").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return variant, scenario, lines
+
+
+def scenarios(variants, names):
+    jobs = [(variant, name) for name in names for variant in variants]
+    # The longest first, so that no lane is left alone with one at the end.
+    jobs.sort(key=lambda job: job[1] not in ("repeat", "poor", "trap-steps", "crowded", "ending"))
+    results, started = {}, time.monotonic()
+    with concurrent.futures.ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
+        for variant, name, lines in pool.map(lambda job: judged(*job), jobs):
+            results[variant, name] = lines
+            wrong = [line for line in lines if line.startswith(("FAIL", "INFO"))]
+            if any(line.startswith("FAIL") for line in wrong):
+                print(f"-- {variant} / {name}\n" + "\n".join(wrong), flush=True)
+    lines = [line for found in results.values() for line in found]
+    for line in sorted({line for line in lines if line.startswith("NOT RUN")}):
+        print(line)
+    counted = {word: sum(line.startswith(word) for line in lines) for word in ("PASS", "FAIL", "NOT RUN")}
+    print(f"scenarios: {len(jobs)} runs, {counted['PASS']} PASS, {counted['FAIL']} FAIL, {counted['NOT RUN']} NOT RUN, in {time.monotonic() - started:.0f} s", flush=True)
+    return counted["FAIL"] == 0
+
+
+def control_lane(lane, names):
+    """Works its controls off in one copy of the sources, so only what a control breaks is built again."""
+    source, results = WORK / f"lane-{lane}" / "src", []
+    stage("game", source)
+    clean = {path: path.read_bytes() for path in source.rglob("*") if path.is_file() and ".blood" not in path.parts}
+    for name in names:
+        where, words, broken, edits = controls.CONTROLS[name]
+        log, dll = WORK / "controls" / f"{name}.build", WORK / "controls" / f"{name}.dll"
+        log.unlink(missing_ok=True)
+        try:
+            for file, old, new in edits:
+                edit(controls.place(source, file), (old, new))
+        except SystemExit as wrong:
+            results.append(f"FAIL control {name}: {wrong}")
+        else:
+            rejoin(source, "game")
+            if compile_dll(source, dll, log):
+                for scenario in where.split():
+                    lines, code = play(dll, WORK / "controls" / f"{name}-{scenario}", scenario, 120)
+                    results.append(controls.judge(name, scenario, lines, code))
+                    shutil.rmtree(WORK / "controls" / f"{name}-{scenario}", ignore_errors=True)
+            else:
+                failed(f"building control {name}", log)
+                results.append(f"FAIL control {name} can't be built")
+        print(results[-1], flush=True)
+        # What one control broke must not reach the next.
+        for path, content in clean.items():
+            if not path.is_file() or path.read_bytes() != content:
+                path.write_bytes(content)
+        dll.unlink(missing_ok=True)
+        dll.with_suffix(".lib").unlink(missing_ok=True)
+    return results
+
+
+def run_controls(names, lanes=3):
+    (WORK / "controls").mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+    with concurrent.futures.ThreadPoolExecutor(lanes) as pool:
+        results = [line for lane in pool.map(lambda at: control_lane(at, names[at::lanes]), range(lanes)) for line in lane]
+    bad = [line for line in results if not line.startswith("PASS")]
+    print(f"controls: {len(results)} runs of {len(names)} controls, {len(results) - len(bad)} fail as they must, {len(bad)} don't, in {time.monotonic() - started:.0f} s", flush=True)
+    return not bad
+
+
+def disassembled(dll):
+    """The instructions of a DLL that need AVX, and the functions they are in."""
+    text = subprocess.run([shutil.which("llvm-objdump", path=environment()["PATH"]), "-d", "--no-show-raw-insn", str(dll)], capture_output=True, text=True, check=True).stdout
+    return [line.split("\t", 1)[1] for line in text.splitlines() if re.search(r"%[xyz]mm|vzero", line) and re.match(r"\s*[0-9a-f]+:\s+\tv", line)]
+
+
+def says(ok, what):
+    print(f"{'PASS' if ok else 'FAIL'} {what}", flush=True)
+    return ok
+
+
+def ship():
+    """The DLL as it ships: nobody can make it fail on purpose, it runs on an old processor, and it never starts Blood's pool."""
+    if not build_dll("ship", "ship"):
+        return False
+    dll, read = WORK / "ship" / "collector.dll", shutil.which("llvm-readobj", path=environment()["PATH"])
+    names = re.findall(r"Name: (\S+)", subprocess.run([read, "--coff-exports", str(dll)], capture_output=True, text=True, check=True).stdout)
+    source = WORK / "ship" / "src"
+    ok = says(bool(names) and not [name for name in names if re.search("rehears|reach|look$|stopped|functions|die", name)], f"nobody outside can make it fail or look into it: it exports {', '.join(names)}")
+    held = dll.read_bytes()
+    ok &= says(b"alloc_fault requested but this collector" in held, "a failure that collector.json asks for is refused by name")
+    ok &= says(not (source / "apps/collector/native/rehearsal.c").exists() and "core_reach" not in (source / "pkg/collector/core/rehearsal.blood").read_text(encoding="utf-8"), "the places where a test makes it fail are not in its sources")
+    wide = [line for line in disassembled(dll) if not re.match(r"v(extractf128|insertf128|zeroupper)", line)]
+    ok &= says(not wide, f"it has no instruction that needs AVX but those that keep the game's own registers: {len(wide)}")
+    text = "\n".join(path.read_text(encoding="utf-8") for folder in ("pkg/collector", "apps/collector") for path in (source / folder).rglob("*.blood"))
+    ok &= says("std.tasks" not in text and "par_map" not in text and "PoolTasks" not in text, "nothing of ours starts Blood's own threads, which never end")
+    ok &= says("@indirect" not in text, "Blood has no way to call an address, so it never stands above the game's code")
+    return ok
+
+
+def main(words):
+    verb, names = (words[0], words[1:]) if words else ("all", [])
+    if verb == "stage":
+        stage(names[0], Path(names[1]))
+        return 0
+    WORK.mkdir(parents=True, exist_ok=True)
+    (WORK / "runs").mkdir(exist_ok=True)
+    known = [name for name, (where, *_) in controls.CONTROLS.items() if where != "measure"]
+    if verb == "ship":
+        return 0 if ship() else 1
+    if verb == "controls":
+        return 0 if run_controls(names or known) else 1
+    if verb == "cost":
+        lines, code = play(WORK / "normal" / "collector.dll", WORK / "runs" / "cost", "measure")
+        print("\n".join(lines))
+        return code
+    quick = verb == "quick"
+    wanted = ["normal"] if quick else ["normal", "generic"]
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        built = [*pool.map(build_dll, wanted), pool.submit(build_host).result()]
+    if not all(built):
+        return 1
+    ok = scenarios(["normal"] if quick else list(VARIANTS), names or SCENARIOS)
+    if not quick:
+        ok &= says(not disassembled(WORK / "generic" / "collector.dll") or all(re.match(r"v(extractf128|insertf128|zeroupper)", line) for line in disassembled(WORK / "generic" / "collector.dll")), "the old-CPU DLL has no wide instruction but those that keep the game's own registers")
+        ok &= says(any(re.search("%ymm", line) for line in disassembled(WORK / "normal" / "collector.dll")), "control: the same search finds some in the AVX2 DLL")
+        ok &= run_controls(known)
+        ok &= ship()
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,4 @@
+FAMILY(batches, "command_batch", OPTIONAL)
+FAMILY(hours, "hourly", "supplies every frame's settled hourly boundary")
+HOOK(batch, batches, NO_MARKS, BATCH, NEITHER, BY_NAME, u64, 1, (u64))
+HOOK(hourly, hours, NO_MARKS, HOUR, AFTER, BY_NAME, NONE, 2, (u64, u64))

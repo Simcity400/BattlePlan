@@ -44,7 +44,7 @@ enum {
 };
 
 /* As in `calls.blood`. */
-typedef struct Event { u64 number; u32 hook, thread; u64 fields[6]; } Event;
+typedef struct Event { u64 number; u32 hook, thread; u64 fields[6], world; } Event;
 enum { EVERY_ROW = -1 };
 typedef struct Call {
     u64 caller, arguments[8], result;
@@ -98,6 +98,8 @@ void core_update_left(void);
 void core_read_before_update(void);
 u32 core_unread(void);
 u32 core_admitted(void);
+/* Whether every batch came through its hook, so that a thread outside of one really is outside. */
+u32 core_batches_seen(void);
 void core_reader_stop(void);
 void core_reader_close(void);
 void core_gate_ends(void);

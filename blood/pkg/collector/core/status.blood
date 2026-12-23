@@ -41,7 +41,7 @@ priv struct Status {
     dropped_spool_stalled: u64 = 0
     dropped_frame_limit: u64 = 0
     drain_complete: bool = false
-    @std.Json(omit_empty: true) error: Option<str> = .None
+    error: Option<str>
     @std.Json(omit_empty: true) warning: Option<str> = .None
     @std.Json(omit_empty: true) restoration_error: Option<str> = .None
     worker_panic: Option<str>
@@ -117,7 +117,7 @@ priv fn write_status(state: str) -> bool needs { Core, collector.slots.Native } 
     let known = RUNTIME.with { mut r => (r.identity, r.build.clone(), r.refusals.clone(), r.frequency) }
     let (identity, build, refusals, frequency): (Identity, Build, Vec<Refusal>, u64) = known ?? (Identity { session: 0, process_start: 0 }, Build { recognised: false, warning: .None, withheld: [] }, [], 0)
     let proven = gate.batches_seen != 0
-    let publication = if gate.admitted == 0 { "not published" } else if proven { "proven" } else { "unproven" }
+    let read = gate.beside + gate.held != 0
     let status = Status {
         state: state.clone()
         session: identity.session
@@ -132,12 +132,12 @@ priv fn write_status(state: str) -> bool needs { Core, collector.slots.Native } 
         build
         failed_hook_families: refusals
         capture: CaptureStatus {
-            placement: if gate.admitted == 0 { "not admitted" } else if proven { "beside the game" } else { "holding the game" }
+            placement: if gate.admitted == 0 && !read { "not admitted" } else if gate.beside != 0 { "beside the game" } else { "holding the game" }
             beside: gate.beside
             beside_off_game_core: gate.away
             off_game_core_failures: gate.away_failures
             held: gate.held
-            batch_publication: if gate.admitted == 0 { "not published" } else if proven { "proven: no thread was inside the command batch when its hook was published, so every batch is observed" } else { "unproven: a thread may have been inside the command batch when its hook was published, so every capture holds the game straight after its update" }
+            batch_publication: if proven { "proven: no thread was inside the command batch when its hook was published, so every batch is observed" } else { "unproven: a thread may have been inside the command batch when its hook was published, so every capture holds the game straight after its update" }
             hours_lost_to_load: account.lost_to_load
             writer_wait_ns: in_ns(gate.waited, frequency)
             writer_wait_max_ns: in_ns(gate.longest_wait, frequency)
@@ -147,7 +147,7 @@ priv fn write_status(state: str) -> bool needs { Core, collector.slots.Native } 
         worlds: account.world
         captures_refused: gate.refused
         captures_admitted: gate.admitted != 0
-        batch_publication: publication
+        batch_publication: if proven { "proven" } else { "unproven" }
         hook_calls: traffic().entered
         cpp_exceptions: if counted { .Some(cpp) } else { .None }
         all_exceptions: if counted { .Some(all) } else { .None }

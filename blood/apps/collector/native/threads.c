@@ -43,6 +43,14 @@ void core_traffic(u32 family, Traffic *sum) {
     }
 }
 
+/* Whether a call through one of the family's hooks is under way and will come back to the game. One that an exception ended
+ * never does. */
+u32 core_family_inside(u64 family) {
+    Traffic sum;
+    core_traffic((u32)family, &sum);
+    return sum.inside != sum.escaped;
+}
+
 /* Whether a frame of ours may still be on a stack. Exact only while every other thread stands still. */
 u32 core_occupied(void) {
     if (atomic_load(&arriving) || core_waiting()) return 1;

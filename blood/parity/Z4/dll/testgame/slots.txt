@@ -1,0 +1,2 @@
+TestgameNames names that the test game gave since the last frame
+TestgameRefused whether the test recording may not be continued

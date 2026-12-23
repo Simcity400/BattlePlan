@@ -112,13 +112,15 @@ pub struct Tail { pub from: u64, pub to: Option<u64> }
 priv fn leaves(code: [u8]) -> bool { code.len() > 1 && code[0] == 0x48 && code[1] == 0xff }
 
 /// Every jump that leads out of the function that begins at `at`. Its code is read from front to back; a table of cases
-/// behind the code can add a jump that isn't there, which costs a longer look and never a missed one.
-pub fn Functions.tails(f: Functions, at: u64) -> Vec<Tail> needs { engine.memory.Memory } fails { Unreadable } {
+/// behind the code can add a jump that isn't there, which costs a longer look and never a missed one. `hooks` are ours that
+/// stand in the game already.
+pub fn Functions.tails(f: Functions, at: u64, hooks: [collector.hook.Hook]) -> Vec<Tail> needs { engine.memory.Memory } fails { Unreadable } {
     let code = f.whole(at)
     let tails: Vec<Tail> = []
     for s in code {
         let bytes: Vec<u8> = Vec.filled(s.end - s.begin, 0)
         read_into(s.begin, mut bytes)?
+        for h in hooks { h.mend(mut bytes, s.begin) }
         let position: u64 = 0
         while position < bytes.len() {
             let i = x86.decode(bytes[position..], s.begin + position)
@@ -140,21 +142,24 @@ priv const MOST_HELPERS: u64 = 64
 /// Everything that may run in the place of a hooked function: its own code, and that of the functions it ends in.
 pub struct Reach {
     pub code: Vec<collector.hook.Stretch>
+    /// Where the functions begin that it ends in.
+    pub helpers: Vec<u64>
     /// The function ends in one that can't be told beforehand. A call of it that began before its hook may be over for
     /// us while that one still writes.
     pub is_open: bool
 }
-pub fn Functions.reach(f: Functions, at: u64) -> Reach needs { engine.memory.Memory } fails { Unreadable } {
-    let reach = Reach { code: f.code_of(at), is_open: false }
+pub fn Functions.reach(f: Functions, at: u64, hooks: [collector.hook.Hook]) -> Reach needs { engine.memory.Memory } fails { Unreadable } {
+    let reach = Reach { code: f.code_of(at), helpers: [], is_open: false }
     let known: Vec<u64> = [at]
     let next: u64 = 0
     while next < known.len() {
-        for tail in f.tails(known[next])? {
+        for tail in f.tails(known[next], hooks)? {
             let .Some(to) = tail.to else { reach.is_open = true; continue }
             if known.contains(to) { continue }
             let helper = f.whole(to)
             if helper.is_empty() || known.len() > MOST_HELPERS { reach.is_open = true; continue }
             known.push(to)
+            reach.helpers.push(to)
             for s in helper { reach.code.push(s) }
         }
         next += 1

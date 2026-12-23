@@ -25,7 +25,7 @@ static void let_go(u32 which) {
 }
 
 /* As in `hook/hook.blood`: one for each line of hooks.def. */
-typedef struct Hook { u64 words[14]; } Hook;
+typedef struct Hook { u64 words[15]; } Hook;
 static Hook hooks[HOOKS];
 typedef struct Entry { u64 entry, stub, stub_end, site; u32 family, marks, duty, kind; } Entry;
 const char *core_hook(u32 hook, Entry *entry);

@@ -1,0 +1,31 @@
+/// Where the sites of the test's hooks.def lie: the test's game exports each by its name. This file takes the place of
+/// `core/places.blood` in the test's build; what that one does is checked against the game's own file (`parity_z4 sites`).
+namespace collector.core
+
+@derive(Copy)
+pub struct Place { pub address: u64, pub code: [u8; 16], pub checked: u64 }
+
+priv fn game_base() -> u64 needs { Win } { Win.module(0) }
+
+priv fn find_sites(_session: Session) -> Build needs { Win, Core, engine.memory.Memory, collector.slots.Native } fails { Failure } {
+    step("sites_located by their names", .None)
+    Build { recognised: true, warning: .None, withheld: [] }
+}
+
+/// An address of the test's game. 0 if it has no such name.
+pub fn named(name: std.ffi.CStr) -> u64 needs { Win } { Win.symbol(Win.module(0), name) }
+
+/// `game_missing` holds the name of a site that this game doesn't have.
+priv fn find_place(name: str, _site: u64, _is_entry: bool) -> Place needs { Win, engine.memory.Memory, collector.slots.Native, std.mem.Arena } fails { Withheld } {
+    let missing: [u8; 32] = [0; 32]
+    let _ = engine.memory.Memory.copy(named(c"game_missing"), mut missing)
+    let end = std.bytes.find_byte(missing, 0, missing.len(), 0)
+    let symbol = std.ffi.CStr.from_str("game_$name") ?? c""
+    let at = named(symbol)
+    if at == 0 || missing[..end].eq(std.bytes.of_str(name)) { fail Withheld { stage: "sentinel", cause: "the game has no $name" } }
+    let code: [u8; 16] = [0; 16]
+    read_into(at, mut code) catch { Unreadable {} => fail Withheld { stage: "sentinel", cause: "$name is unreadable" } }
+    Place { address: at, code, checked: 16 }
+}
+
+priv fn forget_sites() needs { collector.slots.Native } {}

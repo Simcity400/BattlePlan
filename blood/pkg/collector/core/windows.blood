@@ -54,7 +54,7 @@ priv fn wide(text: str) -> Vec<u16> {
     units
 }
 
-priv fn windows_failure(what: str) -> Failure needs { Win } { Failure { why: "$what: Windows error ${Win.last_error()}" } }
+pub fn windows_failure(what: str) -> Failure needs { Win } { Failure { why: "$what: Windows error ${Win.last_error()}" } }
 
 priv fn module_path(module: u64) -> str needs { Win } fails { Failure } {
     let units: Vec<u16> = Vec.filled(32768, 0)

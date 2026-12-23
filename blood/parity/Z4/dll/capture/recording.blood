@@ -1,0 +1,136 @@
+/// The test's recording: a file of records (`core/records.blood`). What matters here is what goes in, and that nothing is
+/// lost between.
+namespace collector.capture
+
+/// The first four bytes of a record.
+priv const SESSION: u32 = 1
+priv const FRAME: u32 = 2
+priv const END: u32 = 3
+/// A campaign that another program recorded, whose file nobody may go on with.
+priv const FOREIGN: u32 = 4
+
+@derive(Copy, Eq)
+pub struct Row { row: u32, value: i64, mirror: i64 }
+pub struct Name { pub row: u32, pub text: str }
+
+priv struct Frame {
+    hour: i32
+    world: u64
+    loaded: u32
+    lost_before: u64
+    placement: u32
+    /// Whether rows were carried instead of read.
+    carried: bool
+    forts_carried: bool
+    /// False when nobody hears of new names.
+    knows_names: bool
+    changed: Vec<Row>
+    built: Vec<Row>
+    events: Vec<collector.core.Event>
+    names: Vec<Name>
+}
+
+priv fn push_event(mut out: std.bytes.Bytes, e: collector.core.Event) {
+    out.push_u64_le(e.number)
+    out.push_u32_le(e.hook)
+    out.push_u32_le(e.thread)
+    for field in e.fields { out.push_u64_le(field) }
+    out.push_u64_le(e.world)
+}
+priv fn push_rows(mut out: std.bytes.Bytes, rows: [Row]) {
+    out.push_u32_le(rows.len().to_u32())
+    for r in rows {
+        out.push_u32_le(r.row)
+        out.push_u64_le(r.value.to_u64())
+        out.push_u64_le(r.mirror.to_u64())
+    }
+}
+priv fn bit(is: bool, bit: u32) -> u32 { if is { bit } else { 0 } }
+
+priv fn encode_frame(f: Frame) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(FRAME)
+    out.push_u32_le(f.hour.to_u32())
+    out.push_u64_le(f.lost_before)
+    out.push_u32_le(f.placement)
+    out.push_u32_le(bit(f.carried, 1) | bit(f.forts_carried, 2) | bit(f.knows_names, 4) | bit(f.loaded != 0, 8))
+    out.push_u64_le(f.world)
+    push_rows(mut out, f.changed)
+    push_rows(mut out, f.built)
+    out.push_u32_le(f.events.len().to_u32())
+    for e in f.events { push_event(mut out, e) }
+    out.push_u32_le(f.names.len().to_u32())
+    for n in f.names {
+        out.push_u32_le(n.row)
+        out.push_u32_le(n.text.len().to_u32())
+        out.push_str(n.text)
+    }
+    out
+}
+priv const EVENT_BYTES: u64 = 72
+
+/// One more than the highest event number in a frame, or 0. Its checksum was right, so its counts are ours.
+priv fn last_number(record: [u8]) -> u64 {
+    let at: u64 = 32
+    for _ in 0..2u64 { at += 4 + std.bytes.load_u32_le(record, at).to_u64() * 20 }
+    let events = std.bytes.load_u32_le(record, at).to_u64()
+    if events == 0 { 0 } else { std.bytes.load_u64_le(record, at + 4 + (events - 1) * EVENT_BYTES) + 1 }
+}
+priv fn world_of(record: [u8]) -> u64 { std.bytes.load_u64_le(record, 24) }
+
+/// The campaign that this file can't be continued with, until the recorder was told.
+priv const REFUSED: collector.slots.Root<bool> = collector.slots.Root.at(.TestgameRefused)
+
+/// Opens the recording behind its last whole record. Answers what nobody has used yet.
+priv fn open_recording(session: collector.core.Session) -> collector.core.Opened needs { collector.core.Win, collector.core.Core, collector.core.Rehearsal, std.sys.Fs, collector.slots.Native } fails { collector.core.Failure } {
+    let path = std.path.join_in(.Windows, session.config.replay_dir, "proof.recording")
+    let bytes: Vec<u8> = if std.sys.Fs.exists(path) ?? false { collector.core.read_file(path, "the recording")? } else { [] }
+    let at: u64 = 0
+    let opened = collector.core.Opened { first_event: 0, first_world: 1 }
+    let is_foreign = false
+    loop {
+        let .Some(r) = collector.core.record_at(bytes, at)? else { break }
+        let record = bytes.view_of()[r.from..r.to]
+        let kind = std.bytes.load_u32_le(record, 0)
+        if kind == SESSION || kind == END { opened.first_event = std.num.max(opened.first_event, std.bytes.load_u64_le(record, 4)) }
+        if kind == FRAME {
+            opened.first_event = std.num.max(opened.first_event, last_number(record))
+            opened.first_world = std.num.max(opened.first_world, world_of(record) + 1)
+        }
+        is_foreign = is_foreign || kind == FOREIGN
+        at = r.next
+    }
+    let _ = REFUSED.open(is_foreign)
+    collector.core.open_records(path, at)?
+    let head = std.bytes.Bytes.new()
+    head.push_u32_le(SESSION)
+    head.push_u64_le(opened.first_event)
+    head.push_u64_le(session.start.identity.session)
+    if !is_foreign && !collector.core.append_record(head, false) { fail collector.core.windows_failure("the recording can't be written") }
+    opened
+}
+
+/// Our spool thread hands over one frame at a time. The first hour of a campaign whose file can't be continued finds that
+/// out, as in the real recording; from then on its hours are left out.
+pub fn write(frame: [u8]) -> bool needs { collector.core.Win, collector.core.Core, collector.core.Rehearsal, collector.slots.Native } {
+    let refused = REFUSED.with { mut refused => refused } ?? false
+    if !refused { return collector.core.append_record(frame, true) }
+    let told = try collector.core.refuse_campaign(collector.core.NotContinued { campaign: "21b7cc84-3028-4f65-8e0d-adf2f37ca1a6", reason: "another \"program\" wrote it", new_file: true })
+    told.is_ok()
+}
+
+/// The last record: the hours no frame stands for, the events that came after the last frame, and whether the
+/// recording was called off (0) or had to stop.
+pub fn finish(account: collector.core.Account, stopped: u32) -> bool needs { collector.core.Core, collector.slots.Native } {
+    let refused = REFUSED.with { mut refused => refused } ?? false
+    if refused { return true }
+    let end = std.bytes.Bytes.new()
+    end.push_u32_le(END)
+    end.push_u64_le(account.next_number)
+    end.push_u64_le(account.ended)
+    end.push_u64_le(account.lost)
+    end.push_u64_le(account.events)
+    end.push_u32_le(stopped)
+    end.push_u64_le(account.lost_to_load)
+    collector.core.append_record(end, false)
+}

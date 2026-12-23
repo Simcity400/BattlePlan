@@ -1,0 +1,284 @@
+#include "recorder.h"
+#include <bcrypt.h>
+#include <psapi.h>
+
+static std::wstring self_path() { wchar_t path[MAX_PATH * 4]; GetModuleFileNameW(nullptr, path, ARRAYSIZE(path)); return path; }
+static void write_file(const std::wstring &path, const void *bytes, size_t length) {
+    FILE *f = _wfopen(path.c_str(), L"wb");
+    if (!f) { printf("FAIL the test can't write %ls\n", path.c_str()); ExitProcess(3); }
+    fwrite(bytes, 1, length, f);
+    fclose(f);
+}
+static std::string read_file(const std::wstring &path) {
+    FILE *f = _wfsopen(path.c_str(), L"rb", 0x40);
+    std::string all;
+    if (!f) return all;
+    char part[65536];
+    for (size_t n; (n = fread(part, 1, sizeof part, f)) != 0;) all.append(part, n);
+    fclose(f);
+    return all;
+}
+static uint32_t crc32(const uint8_t *bytes, size_t length) {
+    uint32_t crc = ~0u;
+    for (size_t i = 0; i < length; i++) { crc ^= bytes[i]; for (int k = 0; k < 8; k++) crc = crc >> 1 ^ (crc & 1 ? 0xedb88320u : 0); }
+    return ~crc;
+}
+static std::string utf8(const std::wstring &text) { std::string out(text.size() * 3, 0); out.resize(WideCharToMultiByte(CP_UTF8, 0, text.data(), (int)text.size(), out.data(), (int)out.size(), nullptr, nullptr)); return out; }
+static std::string quoted(const std::wstring &text) { std::string out = "\""; for (char c : utf8(text)) { if (c == '\\') out += '\\'; out += c; } return out + "\""; }
+static uint64_t process_start() { FILETIME created, a, b, c; GetProcessTimes(GetCurrentProcess(), &created, &a, &b, &c); return (uint64_t)created.dwHighDateTime << 32 | created.dwLowDateTime; }
+
+/* The bytes of `SessionStart` as the recorder of today encodes them, with a version, one DLC and one mod. */
+struct Bytes {
+    std::string all;
+    template <class T> void put(T value) { all.append((const char *)&value, sizeof value); }
+    void text(const char *value) { put((uint32_t)strlen(value)); all += value; }
+    void digest(const uint8_t *value) { all.append((const char *)value, 32); }
+};
+struct Hashed { uint8_t digest[32]; uint64_t size; };
+static Hashed hash_file(const std::wstring &path) {
+    std::string bytes = read_file(path);
+    Hashed h{{}, bytes.size()};
+    BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, (uint8_t *)bytes.data(), (ULONG)bytes.size(), h.digest, 32);
+    return h;
+}
+
+Recorder::Recorder(std::wstring dll, const std::wstring &folder, bool go_on) : dll(std::move(dll)), replay(folder + L"\\replays") {
+    CreateDirectoryW(folder.c_str(), nullptr);
+    CreateDirectoryW(replay.c_str(), nullptr);
+    if (!go_on) DeleteFileW((replay + L"\\proof.recording").c_str());
+    session = folder + L"\\session";
+    bin = session + L"\\bin";
+}
+Recorder::~Recorder() { close(); }
+void Recorder::close() {
+    for (HANDLE *event : {&ready, &detach, &done, &idle}) { if (*event) CloseHandle(*event); *event = nullptr; }
+}
+
+void Recorder::prepare(Lies lies) {
+    static uint32_t nonce;
+    close();
+    CreateDirectoryW(session.c_str(), nullptr);
+    CreateDirectoryW(bin.c_str(), nullptr);
+    for (const wchar_t *name : {L"collector.error.txt", L"collector.resident.txt", L"collector.cancel"}) DeleteFileW((bin + L"\\" + name).c_str());
+    DeleteFileW((session + L"\\status.json").c_str());
+    /* Windows may hold on to the last copy for a moment after it was unloaded. */
+    if (!wait_until([&] { return CopyFileW(dll.c_str(), (bin + L"\\collector.dll").c_str(), FALSE) != 0; })) { printf("FAIL the test can't copy the DLL: %lu\n", GetLastError()); ExitProcess(3); }
+    uint64_t start = process_start() + lies.start, frequency;
+    QueryPerformanceFrequency((LARGE_INTEGER *)&frequency);
+    uint32_t process = lies.process ? lies.process : GetCurrentProcessId();
+    std::wstring prefix = L"Local\\BattlePlan." + std::to_wstring(start) + L"." + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(++nonce) + L".";
+    auto event = [&](const wchar_t *name) { return CreateEventW(nullptr, TRUE, FALSE, (prefix + name).c_str()); };
+    ready = event(L"ready"); detach = event(L"detach"); done = event(L"done"); idle = event(L"idle");
+    SetEvent(idle);
+
+    uint8_t witness[256] = "H4OOM";
+    witness[8] = 1;
+    memcpy(witness + 16, &start, 8);
+    memcpy(witness + 24, &start, 8);
+    uint32_t sum = crc32(witness, 252) ^ lies.witness;
+    memcpy(witness + 252, &sum, 4);
+    write_file(session + L"\\collector-failure.bin", witness, sizeof witness);
+
+    static const Hashed game = hash_file(self_path());
+    static const Hashed collector = hash_file(this->dll);
+    static const uint8_t some[32] = {1, 2, 3};
+    Bytes head;
+    head.put(start); head.put(process); head.put(start); head.put(frequency);
+    head.put((uint8_t)lies.boundary); head.put((uint8_t)0);
+    head.text("1.2.3.4"); head.digest(lies.game ? some : game.digest); head.put(game.size); head.digest(some);
+    head.put((uint32_t)1); head.text("dlc001"); head.digest(some); head.put((uint8_t)1); head.text("abcd");
+    head.put((uint32_t)1); head.text("mod/a.mod"); head.text("A mod"); head.text("1.0"); head.digest(some);
+    head.put((uint32_t)1); head.text("l_english"); head.text("0.0.0"); head.digest(lies.collector ? some : collector.digest); head.put((uint8_t)0);
+    std::string bytes;
+    for (uint8_t b : head.all) bytes += (bytes.empty() ? "" : ",") + std::to_string(b);
+    std::string fault = lies.fault ? std::string("{\"phase\":\"") + lies.fault + "\",\"ordinal\":" + std::to_string(lies.ordinal) + "}" : "null";
+    std::string json = "{\"session_id\":" + std::to_string(start) + ",\"output_dir\":" + quoted(session) + ",\"replay_dir\":" + quoted(replay) + ",\"session_start\":[" + bytes + "],\"ready_event\":" + quoted(prefix + L"ready")
+        + ",\"detach_event\":" + quoted(prefix + L"detach") + ",\"done_event\":" + quoted(prefix + L"done") + ",\"idle_event\":" + quoted(prefix + L"idle") + ",\"cancel_file\":" + quoted(bin + L"\\collector.cancel")
+        + ",\"content_order_notes\":[],\"expected_mounts\":[\"game\"],\"mount_layers\":[null,{\"name\":\"a mod\"}],\"mod_descriptors\":[\"mod/a.mod\"],\"game_score\":true,\"operation_outcomes\":true,\"politics_capture\":false,"
+          "\"scripted_maps\":{\"victory_point\":false,\"controller_states\":[1,2]},\"without_history\":[],\"alloc_fault\":" + fault + (lies.sampler ? ",\"worker_sampler\":\"x\"}" : "}");
+    write_file(bin + L"\\collector.json", json.data(), json.size());
+    if (lies.cancel) write_file(bin + L"\\collector.cancel", "", 0);
+}
+
+static HMODULE find_module(HANDLE process, const std::wstring &path) {
+    HMODULE modules[1024];
+    DWORD size;
+    if (!K32EnumProcessModules(process, modules, sizeof modules, &size)) return nullptr;
+    for (DWORD i = 0; i < size / sizeof *modules; i++) {
+        wchar_t name[MAX_PATH * 4];
+        if (K32GetModuleFileNameExW(process, modules[i], name, ARRAYSIZE(name)) && !_wcsicmp(name, path.c_str())) return modules[i];
+    }
+    return nullptr;
+}
+
+/* In the other process. Finds LoadLibraryW where the game has it, not where this process has it. */
+int inject_from_outside(DWORD id, const wchar_t *path) {
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ | SYNCHRONIZE | PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION | PROCESS_VM_WRITE, FALSE, id);
+    size_t size = (wcslen(path) + 1) * sizeof *path, written = 0;
+    void *remote = VirtualAllocEx(process, nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!remote || !WriteProcessMemory(process, remote, path, size, &written)) return 1;
+    auto loader = (uint8_t *)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "LoadLibraryW");
+    HMODULE owner;
+    wchar_t owner_path[MAX_PATH * 4];
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (const wchar_t *)loader, &owner);
+    GetModuleFileNameW(owner, owner_path, ARRAYSIZE(owner_path));
+    auto theirs = (uint8_t *)find_module(process, owner_path);
+    if (!theirs) return 2;
+    HANDLE thread = CreateRemoteThread(process, nullptr, 0, (LPTHREAD_START_ROUTINE)(theirs + (loader - (uint8_t *)owner)), remote, 0, nullptr);
+    if (!thread || WaitForSingleObject(thread, 60000) != WAIT_OBJECT_0) return 3;
+    VirtualFreeEx(process, remote, 0, MEM_RELEASE);
+    /* A DLL that refuses to load, or that left again at once, isn't here. */
+    return find_module(process, path) ? 0 : 4;
+}
+bool Recorder::inject() {
+    std::wstring path = bin + L"\\collector.dll", line = L"\"" + self_path() + L"\" inject " + std::to_wstring(GetCurrentProcessId()) + L" \"" + path + L"\"";
+    STARTUPINFOW start{};
+    start.cb = sizeof start;
+    PROCESS_INFORMATION child;
+    if (!CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &start, &child)) return false;
+    WaitForSingleObject(child.hProcess, 70000);
+    DWORD code = 9;
+    GetExitCodeProcess(child.hProcess, &code);
+    CloseHandle(child.hThread);
+    CloseHandle(child.hProcess);
+    module = GetModuleHandleW(path.c_str());
+    rehearse = module ? (decltype(rehearse))GetProcAddress(module, "core_rehearse") : nullptr;
+    reached = module ? (decltype(reached))GetProcAddress(module, "core_reached") : nullptr;
+    look_at = module ? (decltype(look_at))GetProcAddress(module, "core_look") : nullptr;
+    stopped_at = module ? (const void *)GetProcAddress(module, "core_stopped") : nullptr;
+    return code == 0;
+}
+bool Recorder::wait_ready(DWORD patience) {
+    bool failed = false;
+    return wait_until([&] { return WaitForSingleObject(ready, 0) == WAIT_OBJECT_0 || (failed = !file(L"bin\\collector.error.txt").empty()); }, patience) && !failed;
+}
+bool Recorder::wait_gone(DWORD patience) {
+    look_at = nullptr; rehearse = nullptr; reached = nullptr;
+    module = nullptr;
+    return wait_until([&] { return !GetModuleHandleW((bin + L"\\collector.dll").c_str()); }, patience);
+}
+bool Recorder::has_stopped() const {
+    uint32_t stopped = 0;
+    SIZE_T read;
+    return !ReadProcessMemory(GetCurrentProcess(), stopped_at, &stopped, sizeof stopped, &read) || stopped != 0;
+}
+bool Recorder::is_folder_free() const {
+    HANDLE lock = CreateFileW((replay + L"\\finalize.lock").c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, 0, nullptr);
+    if (lock == INVALID_HANDLE_VALUE) return false;
+    CloseHandle(lock);
+    return true;
+}
+std::string Recorder::file(const wchar_t *name) const { return read_file(session + L"\\" + name); }
+std::string Recorder::status() const { return file(L"status.json"); }
+
+struct Cursor {
+    const uint8_t *at, *end;
+    bool ok = true;
+    template <class T> T take() { T value{}; if ((size_t)(end - at) < sizeof value) { ok = false; at = end; } else { memcpy(&value, at, sizeof value); at += sizeof value; } return value; }
+};
+static Frame read_frame(Cursor &c) {
+    Frame f;
+    f.hour = c.take<int32_t>(); f.lost_before = c.take<uint64_t>(); f.placement = c.take<uint32_t>();
+    uint32_t flags = c.take<uint32_t>();
+    f.carried = flags & 1; f.forts_carried = flags >> 1 & 1; f.knows_names = flags >> 2 & 1; f.loaded = flags >> 3 & 1;
+    f.world = c.take<uint64_t>();
+    for (auto *rows : {&f.changed, &f.forts}) for (uint32_t n = c.take<uint32_t>(); n && c.ok; n--) { Row r; r.row = c.take<uint32_t>(); r.stock = c.take<int64_t>(); r.mirror = c.take<int64_t>(); rows->push_back(r); }
+    for (uint32_t n = c.take<uint32_t>(); n && c.ok; n--) f.events.push_back(c.take<Event>());
+    for (uint32_t n = c.take<uint32_t>(); n && c.ok; n--) {
+        uint32_t row = c.take<uint32_t>(), length = c.take<uint32_t>();
+        if (length > (size_t)(c.end - c.at)) { c.ok = false; break; }
+        f.names.emplace_back(row, std::string((const char *)c.at, length));
+        c.at += length;
+    }
+    return f;
+}
+Recording read_recording(const std::wstring &replay) {
+    std::string all = read_file(replay + L"\\proof.recording");
+    Recording r;
+    Cursor c{(const uint8_t *)all.data(), (const uint8_t *)all.data() + all.size()};
+    while (c.at < c.end) {
+        uint32_t length = c.take<uint32_t>(), inverted = c.take<uint32_t>();
+        if (!c.ok || inverted != ~length || length + 4ull > (size_t)(c.end - c.at)) { r.whole = false; break; }
+        Cursor record{c.at, c.at + length};
+        c.at += length;
+        if (c.take<uint32_t>() != crc32(record.at, length)) { r.whole = false; break; }
+        uint32_t kind = record.take<uint32_t>();
+        if (kind == 1) { r.sessions.emplace_back(); r.sessions.back().first_number = record.take<uint64_t>(); r.sessions.back().id = record.take<uint64_t>(); }
+        if (r.sessions.empty()) { r.whole = false; break; }
+        Session &s = r.sessions.back();
+        if (kind == 2) s.frames.push_back(read_frame(record));
+        if (kind == 3) { s.ended = true; s.next_number = record.take<uint64_t>(); s.hours = record.take<uint64_t>(); s.lost = record.take<uint64_t>(); s.events_left = record.take<uint64_t>(); s.stopped = record.take<uint32_t>(); s.lost_to_load = record.take<uint64_t>(); }
+        r.whole &= record.ok && record.at == record.end;
+    }
+    return r;
+}
+
+Verdict judge(const Session &session) {
+    Verdict v;
+    std::vector<Row> rows(ROWS), forts(FORTS);
+    std::map<uint32_t, uint64_t> strikes, renames;
+    uint64_t number = session.first_number;
+    const Frame *last = nullptr;
+    for (auto &f : session.frames) {
+        /* A world before its first update is no hour. */
+        if (f.loaded) v.loaded++; else v.frames++;
+        v.lost += f.lost_before;
+        v.carried += f.carried;
+        v.held += !f.placement;
+        /* Hours only go up, and exactly those in between are lost. */
+        if (last && f.world == last->world && (f.hour <= last->hour || (uint64_t)(f.hour - last->hour - 1) != f.lost_before)) v.broken_hours++;
+        last = &f;
+        for (auto &r : f.changed) if (r.row < ROWS) rows[r.row] = r; else v.torn++;
+        for (auto &r : f.forts) if (r.row < FORTS) forts[r.row] = r; else v.torn++;
+        auto hour = truth.hours.find(f.hour);
+        if (hour == truth.hours.end()) { v.broken_hours++; continue; }
+        for (uint32_t i = 0; i < ROWS; i++) {
+            v.torn += rows[i].stock != -rows[i].mirror;
+            v.stale += rows[i].stock < hour->second.least[i];
+            v.broken_hours += !hour->second.most.empty() && rows[i].stock > hour->second.most[i];
+        }
+        for (uint32_t i = 0; i < FORTS; i++) {
+            v.torn += forts[i].stock != -forts[i].mirror;
+            bool known = forts[i].stock == hour->second.forts[i];
+            for (auto &[row, level] : hour->second.later) known |= row == i && level == forts[i].stock;
+            v.stale += !known;
+        }
+        for (auto &e : f.events) {
+            v.events++;
+            v.numbers += e.number != number;
+            number = e.number + 1;
+            if (e.hook != STRIKE) continue;
+            uint32_t striker = (uint32_t)e.fields[0];
+            uint64_t serial = e.fields[1];
+            auto known = strikes.find(striker);
+            v.holes += known != strikes.end() && serial != known->second + 1;
+            strikes[striker] = serial;
+            double damage, result;
+            float accuracy;
+            uint32_t bits = (uint32_t)(e.fields[3] >> 32);
+            memcpy(&damage, &e.fields[2], 8); memcpy(&result, &e.fields[5], 8); memcpy(&accuracy, &bits, 4);
+            v.holes += damage != (double)serial / 7 || accuracy != 0.75f || (int32_t)e.fields[3] != -(int32_t)(serial % 1000) || e.fields[4] != 0xffffffff00000006
+                || result != damage * 0.75f - (double)(serial % 1000) + (double)(5 + 0xffffffff00000006) + (double)serial + striker;
+        }
+        /* Every strike that had returned when the hour ended is in this frame or an earlier one. */
+        for (auto &[striker, serial] : strikes) v.holes += serial < hour->second.strikes[striker];
+        for (auto &[row, name] : f.names) {
+            v.names++;
+            uint32_t striker; unsigned long long serial;
+            if (row >= ROWS || sscanf(name.c_str(), "%u/%llu ", &striker, &serial) != 2) { v.holes++; continue; }
+            auto known = renames.find(striker);
+            v.holes += known != renames.end() && serial != known->second + 1;
+            renames[striker] = serial;
+        }
+    }
+    return v;
+}
+void check_session(const Session &s, const Verdict &v, uint32_t stopped) {
+    check(v.torn == 0, "no value is torn in %zu frames of %u rows", v.frames, ROWS);
+    check(v.stale == 0 && v.carried > 0, "no value is older than its hour, though %zu frames carried unmarked rows", v.carried);
+    check(v.holes == 0 && v.events > 0, "no call is missing among %zu events and %zu names, by each thread's own serial numbers", v.events, v.names);
+    check(v.numbers == 0 && s.ended && s.next_number >= s.first_number + v.events, "event numbers go up by one from %llu to %llu, none twice", s.first_number, s.next_number);
+    check(v.broken_hours == 0 && s.ended && s.hours == v.frames + s.lost && v.lost <= s.lost, "each of %llu hours is a frame (%zu) or counted as lost (%llu)", s.hours, v.frames, s.lost);
+    if (stopped) check(s.stopped == stopped, "the recording itself says that it was cut short");
+    else check(s.stopped == 0 && s.lost * 20 <= s.hours + 60, "nothing cut it short, and hardly an hour is lost: %llu of %llu", s.lost, s.hours);
+}

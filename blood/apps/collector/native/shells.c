@@ -102,7 +102,7 @@ static void notice(const u64 *registers, u64 stack, const Rules *rules, u32 hook
     begin(call);
     int waits = rules->duty & (WRITES | INSIDE);
     if (waits) writer_enters(call->thread, call->depth, rules->duty);
-    if (rules->duty == INSIDE && call->depth == 0 && atomic_load(&core_watching)) core_stop(FAILED, rules->name, "the game came here outside of every hooked writer");
+    if (rules->duty == INSIDE && call->depth == 0 && core_batches_seen() && atomic_load(&core_watching)) core_stop(FAILED, rules->name, "the game came here outside of every hooked writer");
     if (rules->duty == VOIDS) core_world_void();
     call->watched = atomic_load_explicit(&core_watching, memory_order_acquire);
     if (call->watched && rules->before) {
