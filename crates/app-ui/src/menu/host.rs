@@ -86,7 +86,7 @@ pub(crate) fn opening(ctx: &egui::Context, kit: &Kit, id: Id) -> f32 {
         fade.opacity
     });
     if opacity.moving() {
-        ctx.request_repaint();
+        super::mark_moving(ctx);
     }
     opacity.value()
 }
@@ -126,7 +126,7 @@ pub fn finish(ctx: &egui::Context, kit: &Kit) -> Vec<Sheet> {
         moving
     });
     if moving {
-        ctx.request_repaint();
+        super::mark_moving(ctx);
     }
     sheets(ctx)
 }
@@ -397,6 +397,7 @@ pub struct Surface<'a> {
     pub radius: Option<RadiusRole>,
     pub material: scene_style::FloatingSurface,
     pub elevation: Option<scene_style::ElevationRole>,
+    pub kept: Option<Arc<Laid>>,
 }
 
 pub struct Hosted<R> {
@@ -425,6 +426,7 @@ pub fn notice<R>(ctx: &egui::Context, kit: &Kit, id: Id, bounds: egui::Rect, anc
         radius: Some(c.overlay_radius),
         material: scene_style::FloatingSurface::Menu,
         elevation: None,
+        kept: None,
     };
     let place = |size| anchor.align_size_within_rect(size, bounds).min;
     let hosted = surface(ctx, &kit, &shape, PopoverScope::opened(false, false), opacity, place, |m| {
@@ -482,9 +484,11 @@ pub fn surface<R>(ctx: &egui::Context, kit: &Kit, surface: &Surface<'_>, scope: 
         (inner, nodes, scope)
     });
     let (inner, nodes, scope) = area.inner;
-    let measure = super::measure(ctx);
-    let text = Text { tokens: &kit.tokens, measure: &*measure };
-    let laid = Arc::new(super::lay_out(&nodes, bounds, &text, &|id| super::build::offset_of(ctx, id)));
+    let laid = surface.kept.clone().unwrap_or_else(|| {
+        let measure = super::measure(ctx);
+        let text = Text { tokens: &kit.tokens, measure: &*measure };
+        Arc::new(super::lay_out(&nodes, bounds, &text, &|id| super::build::offset_of(ctx, id)))
+    });
     let moved = laid.items.len() != prev.items.len() || laid.items.iter().zip(&prev.items).any(|(now, was)| now.key != was.key || now.rect != was.rect);
     if moved || (laid.size.0 - estimated.x).abs() > 1.0 || (laid.size.1 - estimated.y).abs() > 1.0 {
         ctx.request_repaint();
@@ -565,6 +569,7 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
         radius: Some(c.overlay_radius),
         material: scene_style::FloatingSurface::Menu,
         elevation: None,
+        kept: None,
     };
     let place = |estimated: Vec2| {
         let base = kit_ui::popover_placement(&c, anchor, estimated, viewport, config.align);

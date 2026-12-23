@@ -197,7 +197,7 @@ fn limit(request: &Request, default: usize) -> usize {
 
 fn library_list(request: &Request) -> Result<Value, Failure> {
     let folder = library_folder(request)?;
-    let entries = crate::io::list(&folder).map_err(|why| Failure::failed("library.unreadable", why))?;
+    let entries = crate::library::entries_of(&folder).map_err(|why| Failure::failed("library.unreadable", why))?;
     let after = data::cursor(request.str("after"))?;
     let take = limit(request, 100);
     let end = if take == 0 { entries.len() } else { after.saturating_add(take).min(entries.len()) };
@@ -915,8 +915,8 @@ fn export_command(request: &Request, ctx: &Ctx<'_>, mut profile: Option<crate::e
             None => (output.path, output.protected),
         };
         let argv = export_argv(request, &out)?;
-        let name = if render { crate::args::RENDER } else { crate::args::EXPORT_VIDEO };
-        let mut parsed = crate::args::parse_export(name, argv).map_err(|why| Failure::usage("options.invalid", why.lines().next().unwrap_or_default().to_owned()))?;
+        let name = if render { crate::args::RENDER } else { crate::args::EXPORT };
+        let mut parsed = crate::args::parse_export(name, argv).map_err(|why| Failure::usage("options.invalid", why))?;
         if profile.is_none() {
             let detected = crate::detect::detect_folders(platform::Folders::from_env().config().ok().as_deref());
             (parsed.game, parsed.user) = (detected.game, detected.user);

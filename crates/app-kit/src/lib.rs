@@ -1,6 +1,7 @@
 pub mod access;
 pub mod details_layout;
 pub mod draw_pass;
+pub mod folder_answers;
 pub mod groups;
 pub mod header;
 pub mod missing;

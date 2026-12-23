@@ -214,8 +214,8 @@ fn named(failed: &[video_plan::readiness::Failed]) -> String {
 }
 
 impl Surface {
-    pub(super) fn visual_mod_notes(&self) -> Vec<String> {
-        self.map.visual_mod_notes()
+    pub(super) fn notes(&self) -> Vec<String> {
+        self.map.visual_mod_notes().into_iter().chain(self.map.undrawn_parts()).collect()
     }
 
     fn new(run: &Run<'_>, placement: PlacementKey, rect: Rect, tokens: &Tokens, styles: &FamilyStyles) -> Result<Self, String> {
@@ -258,10 +258,20 @@ impl Surface {
     fn again(mut self, run: &Run<'_>, rect: Rect, tokens: &Tokens, styles: &FamilyStyles) -> Self {
         self.map.restyle(tokens, styles, true);
         self.aim(run, rect);
-        if let Some(place) = run.recipe.inputs.job.framed.place {
-            self.map.place(place);
-        }
         self
+    }
+
+    fn stand(&mut self, job: &app_state::export::Job) {
+        let crop = opening_crop(job);
+        let Some(place) = job.framed.place else { return self.map.crop(job.source(), crop) };
+        match self.map.crop_camera(place, job.source(), [crop.x, crop.y, crop.width, crop.height], job.framed.projection_scale) {
+            Some(_) if crop.is_full() => self.map.place(place),
+            Some(cropped) => self.map.place(cropped),
+            None => {
+                self.map.crop(job.source(), crop);
+                self.map.place(place);
+            }
+        }
     }
 
     pub(super) fn tile(run: &Run<'_>, placement: PlacementKey, rect: Rect, tokens: &Tokens, styles: &FamilyStyles) -> Result<Self, String> {
@@ -286,11 +296,12 @@ impl Surface {
                 Readiness::Cancelled => return Err(Stopped::Cancelled),
                 Readiness::Waiting(waiting) => {
                     if waiting.iter().any(|item| matches!(item.on, video_plan::readiness::Wait::Picture { .. }))
-                        && let Some((_, why)) = self.map.frame(self.view).failed
+                        && let Some((_, why)) = self.map.frame_at(self.view, frame.virtual_time.elapsed_seconds).failed
                     {
                         return Err(control.stopped(why));
                     }
-                    let woken = self.woken.wait();
+                    let draw_waits = waiting.iter().any(|item| matches!(item.on, video_plan::readiness::Wait::Draw { .. }));
+                    let woken = self.woken.wait() && !draw_waits;
                     if woken || waiting != quiet.last {
                         quiet_since = std::time::Instant::now();
                         let _ = quiet.turn(true, waiting);
@@ -312,17 +323,17 @@ impl Surface {
     }
 }
 
-fn opening_crop(job: &app_state::export::Job) -> viewer::video_export::CropRect {
+fn opening_crop(job: &app_state::export::Job) -> viewer::crop::CropRect {
     if job.framed.camera.mode == app_state::export::CameraMode::Scripted {
-        return viewer::video_export::CropRect::default();
+        return viewer::crop::CropRect::default();
     }
     let crop = job.config.crop;
-    viewer::video_export::CropRect { x: crop.x, y: crop.y, width: crop.width, height: crop.height }
+    viewer::crop::CropRect { x: crop.x, y: crop.y, width: crop.width, height: crop.height }
 }
 
 impl Map {
-    pub(super) fn visual_mod_notes(&self) -> Vec<String> {
-        self.surface.visual_mod_notes()
+    pub(super) fn notes(&self) -> Vec<String> {
+        self.surface.notes()
     }
 
     pub(super) fn into_surface(self) -> Surface {
@@ -340,7 +351,7 @@ impl Map {
             Some(loaded) => loaded.again(run, rect, &tokens, &styles),
             None => Surface::new(run, MAP, rect, &tokens, &styles)?,
         };
-        surface.map.crop(job.source(), opening_crop(job));
+        surface.stand(job);
         let device = run.device;
         let mut card = Renderer::new(&device.device, device.format, RendererOptions::default(), Arc::clone(&run.text)).map_err(|error| crate::gpu::unstarted(&error))?;
         card.set_backdrop(inputs.backdrop.spec(&tokens, 1.0));
@@ -367,11 +378,8 @@ impl Map {
             .pending
             .filter(|_| job.framed.camera.mode == app_state::export::CameraMode::Scripted)
             .map(|place| video_export::camera::View { x: place.x, z: place.z, height: place.height });
-        self.surface.map.crop(job.source(), opening_crop(job));
-        if job.framed.camera.mode == app_state::export::CameraMode::Fixed
-            && let Some(place) = job.framed.place
-        {
-            self.surface.map.place(place);
+        if job.framed.camera.mode != app_state::export::CameraMode::Follow {
+            self.surface.stand(job);
         }
         if job.config.output == app_state::export::Output::Picture
             && let Some(follow) = self.follow.as_mut()
@@ -392,7 +400,7 @@ impl Map {
             let mut quiet = Quiet::default();
             while self.surface.map.follow_provinces().is_none() {
                 control.check()?;
-                if let Some((_, why)) = self.surface.map.frame(self.surface.view).failed {
+                if let Some((_, why)) = self.surface.map.frame_at(self.surface.view, frame.virtual_time.elapsed_seconds).failed {
                     return Err(control.stopped(why));
                 }
                 if quiet.turn(self.surface.woken.wait(), Vec::new()) {

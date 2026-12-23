@@ -1276,6 +1276,15 @@ impl TableModelDelta {
 impl Model for TableModel {
     type Delta = TableModelDelta;
 
+    fn names_countries(&self) -> bool {
+        let flagged = |cell: &TableCell| match cell {
+            TableCell::Who(who) => who.art.as_ref().is_some_and(Art::is_flag),
+            TableCell::Flags(FlagList::Listed(items, _)) => !items.is_empty(),
+            _ => false,
+        };
+        self.rows.len() == 0 || (0..self.rows.len()).any(|row| (0..self.columns().len()).any(|column| flagged(self.rows.cell(row, column))))
+    }
+
     fn diff(&self, next: &Self) -> TableModelDelta {
         let rows = self.rows.diff(&next.rows);
         TableModelDelta { hour: (self.hour != next.hour).then_some(next.hour), spec: self.spec.diff(&next.spec), rows: (!rows.is_empty()).then_some(rows) }

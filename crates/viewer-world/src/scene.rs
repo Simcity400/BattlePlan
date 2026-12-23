@@ -224,6 +224,14 @@ struct SurfaceView {
     interface: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Clock {
+    #[default]
+    Live,
+    FilmStart,
+    Film,
+}
+
 pub struct Scene {
     interaction_hour: Option<i32>,
     surface_view: Option<SurfaceView>,
@@ -291,6 +299,7 @@ pub struct Scene {
     pub post: PostPass,
     pub last_animation_time: Option<f32>,
     last_transition_time: Option<f32>,
+    clock: Clock,
     actor_motion: viewer_gpu::actor_motion::Motion,
     poses: viewer_models::poses::Worker,
     pose_jobs: viewer_models::poses::Jobs,
@@ -895,7 +904,7 @@ impl PrebuiltScene {
             hand_over(scene.map(|scene| Self { trains, ..scene }));
         });
         if let Some(make) = make_trains {
-            work.wait_while_held();
+            crate::late_work::TRAINS.wait_while_held(|| work.seen());
             make();
         }
     }
@@ -1500,6 +1509,7 @@ impl Scene {
             arena: pre_arena.unwrap_or_else(|| shader_pipeline::gpu::Arena::new(device)),
             last_animation_time: None,
             last_transition_time: None,
+            clock: Clock::Live,
             interaction_hour: None,
             surface_view: None,
             actor_motion: Default::default(),
@@ -1802,6 +1812,15 @@ impl Scene {
             pass.set(field);
             pass.shown = true;
         }
+    }
+
+    pub fn set_clock(&mut self, clock: Clock) {
+        self.clock = clock;
+        self.unit_history.stand_whole(clock == Clock::FilmStart);
+    }
+
+    pub fn repeat_radars(&mut self) {
+        self.radar.iter_mut().chain(&mut self.air_ranges).chain(&mut self.air_transfers).for_each(viewer_aircraft::radar_symbols::Pass::repeat);
     }
 
     pub(crate) fn set_radar(
@@ -3223,6 +3242,9 @@ impl Scene {
     pub fn settle_builds(&mut self, settled: bool) {
         self.settled_builds = settled;
         self.sprite_pass.defer_builds(!settled);
+    }
+
+    pub fn settle_growth(&mut self, settled: bool) {
         self.building_history.settle(settled);
     }
 
@@ -3381,6 +3403,7 @@ impl Scene {
         submit_pending.finish();
         let _cost = replay_frame::cpu::scope("viewer", Some("render-submit"));
         shader_pipeline::gpu::stats::mark_window_thread();
+        let _waits = shader_pipeline::gpu::wait_for_builds(self.settled_builds);
         let mut timer = self.pass_timer.take();
         if timer.is_none() && viewer_gpu::gpu_passes::recorded() {
             PassTimer::unavailable();
@@ -3498,6 +3521,11 @@ impl Scene {
             no_trees,
         } = request;
         let transition_clock = transition_time.unwrap_or(animation_time);
+        let painted_again = self.clock == Clock::Film && self.last_transition_time == Some(transition_clock);
+        if self.clock == Clock::FilmStart {
+            self.rail_fade = RailFade::default();
+            self.train_fade = RailFade::default();
+        }
         let transition_delta = self
             .last_transition_time
             .map_or(0.0, |last| (transition_clock - last).max(0.0));
@@ -3828,7 +3856,7 @@ impl Scene {
                 );
                 if !self.settled_builds && streams_materials {
                     if !pass.make_live_field_resident(device, queue, &mut model_uploads_left)? {
-                        arena.request_frame();
+                        arena.draw_waited(|| format!("textures of {}", residency_lap.trim_start_matches("poses_")));
                     }
                 } else {
                     pass.make_field_resident(device, queue)?;
@@ -5338,9 +5366,9 @@ impl Scene {
         if postfx {
             let delta = self
                 .last_animation_time
-                .filter(|previous| animation_time > *previous)
+                .filter(|previous| animation_time > *previous && self.clock != Clock::FilmStart)
                 .map(|previous| animation_time - previous);
-            let tau_delta = self.post.adaptation_tau(delta);
+            let tau_delta = if painted_again { self.post.adapt_again() } else { self.post.adaptation_tau(delta) };
             let grading = self.post.grading(camera, day_night);
             let post = self
                 .post
@@ -5709,6 +5737,10 @@ impl Scene {
     pub fn track_paused_motion(&mut self, hour: Option<i32>) {
         self.interaction_hour = hour;
         self.arena.track_motion(hour.is_some());
+    }
+
+    pub fn waiting_draw(&self) -> Option<String> {
+        self.arena.waiting_draw()
     }
 
     pub fn needs_frame(&self) -> bool {

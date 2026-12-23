@@ -107,16 +107,23 @@ def file_sha256(path):
     return sha.hexdigest()
 
 
+DOWNLOAD_RETRY_SECONDS = (2, 8, 30)
+
+
 def download_pinned(name, url, digest, archive, out):
     """Downloads `url` to `archive` and checks its SHA-256. Returns an exit code; the reason for a
     failure goes to `out`."""
     import urllib.request
-    try:
-        with urllib.request.urlopen(url, timeout=120) as response, open(archive, "wb") as file:
-            shutil.copyfileobj(response, file, 1 << 20)
-    except OSError as error:
-        out.write(f"{name} download failed: {error}\n".encode())
-        return 1
+    for wait in (*DOWNLOAD_RETRY_SECONDS, None):
+        try:
+            with urllib.request.urlopen(url, timeout=120) as response, open(archive, "wb") as file:
+                shutil.copyfileobj(response, file, 1 << 20)
+            break
+        except OSError as error:
+            out.write(f"{name} download failed: {error}{'' if wait is None else f'; trying again in {wait} s'}\n".encode())
+            if wait is None:
+                return 1
+            time.sleep(wait)
     found = file_sha256(archive)
     if found != digest:
         out.write(f"{name} archive SHA256 mismatch: expected {digest}, got {found}\n".encode())
@@ -511,9 +518,9 @@ def crates_from_manifests(root):
     library), the `[target.<target>]` table they came from ("" for none), for platform_graph. A
     crate has tests when its library does not say `test = false`, or it has a `[[test]]` target or
     a `tests` folder. The dev-dependencies that
-    `tools/check-feature-unification.py` generates under its `cfg(all(..))` tables are not edges, bar `test-unify`
-    which they alone reach: the rest only set features on crates the member's tests already build
-    through its own dependencies. The members a `runs` list names, in `[package.metadata.battleplan]`
+    keep test builds shared, under the `cfg(all(..))` tables, are not edges, bar `test-unify`
+    which they alone reach: the rest are taken to only set features on crates the member's tests
+    already build through its own dependencies. The members a `runs` list names, in `[package.metadata.battleplan]`
     or its `target.<target>` tables, are edges of the tests alone: the tests start their binaries,
     which Cargo does not build for them; a name that is no member is refused by name."""
     root = Path(root)

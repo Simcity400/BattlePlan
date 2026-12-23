@@ -191,7 +191,6 @@ impl Bench {
             stamp: 1,
             parent: None,
             pauses: spec.pauses,
-            playing: false,
             clock: if follow { Clock::Playhead } else { Clock::Fixed },
         };
         self.details.step(DetailsEvent::Open(opening));
@@ -199,6 +198,13 @@ impl Bench {
     }
 
     fn sync(&mut self, recording: Option<&Recording>, pages: &Pages) {
+        self.lay_out(recording, pages);
+        if self.details.waiting().is_some() {
+            self.lay_out(recording, pages);
+        }
+    }
+
+    fn lay_out(&mut self, recording: Option<&Recording>, pages: &Pages) {
         let view = self.details.viewport().expect("viewport");
         let px = Rect::new(view.x * self.ppp, view.y * self.ppp, view.right() * self.ppp, view.bottom() * self.ppp);
         let active = recording.map(|r| (r, &r.branches[0]));
@@ -218,6 +224,7 @@ impl Bench {
                 |window, held| plan_pin(&held.subject, window.clock == Clock::Playhead, held.hour, window.from, window_shown, active, pages),
             )
             .expect("commander dossier draws");
+        crate::common::see(&mut self.details, |window| self.leaders.ready(window));
     }
 }
 
@@ -241,6 +248,8 @@ fn commander_switch_replaces_subject_invalidates_stale_read_and_updates_skill_la
 
     assert!(!bench.leaders.loaded(id, ticket_a, Read::Ready(sample_dossier("101", "Varo Quill", false, 25))), "a late reply for the previous commander is rejected after a commander switch");
     assert!(bench.leaders.dossier(id).is_none());
+    bench.sync(Some(&rec), &pages);
+    assert!(bench.leaders.access(&bench.details, 1.0).is_empty(), "nothing is shown before the first dossier is read");
 
     assert!(bench.leaders.loaded(id, ticket_b, Read::Ready(sample_dossier("202", "Ossa Brine", true, 25))));
     bench.sync(Some(&rec), &pages);
@@ -269,6 +278,35 @@ fn commander_switch_replaces_subject_invalidates_stale_read_and_updates_skill_la
     let node_names: Vec<&str> = windows[0].nodes.iter().map(|n| n.name.as_str()).collect();
     assert!(!node_names.contains(&"Korr Alpha Knack"), "a shut Traits fold hides its traits: {node_names:?}");
     assert!(node_names.contains(&"Beta Grasp"), "shutting one fold leaves the others open: {node_names:?}");
+}
+
+fn a_dossier_opened_while_time_plays_is_seen_with_its_first_answer_and_a_late_one_outlives_the_graphics_device(bench: &mut Bench) {
+    let rec = recording_with_gap();
+    let (pages, generals_id) = army_pages();
+    bench.reset(Area::new(0.0, 40.0, 1280.0, 760.0));
+    let id = bench.open("101", 10, generals_id, true);
+    let wanted = bench.leaders.follow(&bench.details, &mut bench.renderer);
+    for hour in 11..14 {
+        bench.details.step(DetailsEvent::Playhead(hour));
+        assert!(bench.leaders.follow(&bench.details, &mut bench.renderer).is_empty(), "one read at a time");
+        bench.sync(Some(&rec), &pages);
+        assert_eq!(bench.details.waiting().map(|window| window.id), Some(id));
+    }
+    assert!(bench.leaders.loaded(id, wanted[0].ticket, Read::Ready(sample_dossier("101", "Varo Quill", false, 10))));
+    bench.details.step(DetailsEvent::Playhead(14));
+    assert_eq!(bench.leaders.follow(&bench.details, &mut bench.renderer).len(), 1, "the newer hour is read behind it");
+    bench.sync(Some(&rec), &pages);
+    assert_eq!(bench.leaders.access(&bench.details, 1.0).first().map(|window| window.title.as_str()), Some("Varo Quill"), "the dossier is seen with the answer that is there");
+
+    bench.reset(Area::new(0.0, 40.0, 1280.0, 760.0));
+    let id = bench.open("101", 25, generals_id, false);
+    let _ = bench.leaders.follow(&bench.details, &mut bench.renderer);
+    bench.details.step(DetailsEvent::Late(id));
+    bench.sync(Some(&rec), &pages);
+    bench.leaders.forget();
+    bench.sync(Some(&rec), &pages);
+    let shown = bench.leaders.order(&bench.details, [1280, 800]);
+    assert_eq!(shown.iter().map(|(shown, ..)| *shown).collect::<Vec<_>>(), [id], "a dossier that is still loading is made again when the graphics device was replaced");
 }
 
 fn the_columns_setting_resizes_each_dossier_once_and_lays_traits_beside_trait_experience(bench: &mut Bench) {
@@ -532,13 +570,83 @@ fn a_dossier_window_on_the_reader_asks_once_for_its_first_picture_rejects_a_stal
     assert!(native.reader().interest_held().is_empty(), "a closed dossier leaves no interest on the reader");
 }
 
+fn a_dossier_opened_while_results_are_made_waits_for_all_of_them_asks_again_by_itself_and_keeps_its_last_picture(bench: &mut Bench) {
+    use app_details::io::{Reader, attach_shards, open_shard, open_watched_immediate_in};
+    use recorder_forms::recorded::{OpenControl, Refreshed, refresh};
+    use replay::campaign::recorded::Threads;
+    use std::sync::Mutex;
+
+    let (folder, recording) = recorded_fixture("dossier-waits", &dashboard_base::test_fixtures::LEADERS_LOADED);
+    let cache = folder.0.join("cache");
+    let (opened, reader) = open_watched_immediate_in(&recording, &Default::default(), Some(&cache), || Ok(())).unwrap();
+    let branch = opened.branches[0].id;
+    let made = |reader: Reader, groups: &[String]| {
+        let primary = reader.native().reader().primary_file().unwrap();
+        let shown = Arc::new(Mutex::new(reader));
+        let show = Arc::clone(&shown);
+        let control = OpenControl {
+            wanted_groups: Some(groups.iter().cloned().collect()),
+            cache_root: Some(cache.clone()),
+            on_shard_ready: Some(Arc::new(move |path: PathBuf, groups: Vec<String>| {
+                let mut reader = show.lock().unwrap();
+                *reader = attach_shards(&reader, &[open_shard(&primary, &path, groups).unwrap()]).unwrap();
+            })),
+            ..OpenControl::default()
+        };
+        assert!(matches!(refresh(&recording, Threads::Global, &control, || {}, None), Ok(Refreshed::Updated { .. })));
+        drop(control);
+        Arc::into_inner(shown).unwrap().into_inner().unwrap()
+    };
+    let read = |bench: &mut Bench, reader: &Reader, wanted: &leaders::Wanted| {
+        let live = bench.leaders.reading(wanted.id, branch, || reader.native().window_live(branch)).unwrap().unwrap();
+        leaders::read_up_to_date(&live, &wanted.subject, wanted.hour)
+    };
+    let (_, generals_id) = army_pages();
+    bench.reset(Area::new(0.0, 40.0, 1280.0, 760.0));
+    let id = bench.open(&subject(1), 35, generals_id, true);
+    let groups: Vec<String> = leaders::groups().collect();
+    assert_eq!(groups.len(), 4);
+
+    let first = bench.leaders.follow(&bench.details, &mut bench.renderer).remove(0);
+    assert!(read(bench, &reader, &first).is_err(), "nothing is made yet");
+    assert!(bench.leaders.waits_for_results(id, first.ticket, first.arrivals, true));
+    assert!(bench.leaders.follow(&bench.details, &mut bench.renderer).is_empty(), "it waits");
+
+    let reader = made(reader, &groups[..3]);
+    bench.leaders.results_arrived();
+    let second = bench.leaders.follow(&bench.details, &mut bench.renderer).remove(0);
+    assert!(read(bench, &reader, &second).is_err(), "three of its four results are not enough");
+    let reader = made(reader, &groups[3..]);
+    bench.leaders.results_arrived();
+    assert!(bench.leaders.waits_for_results(id, second.ticket, second.arrivals, true), "the last one arrived while it was read");
+    let third = bench.leaders.follow(&bench.details, &mut bench.renderer).remove(0);
+    let whole = read(bench, &reader, &third).expect("all four are there");
+    assert!(matches!(&whole, Read::Ready(_)), "{whole:?}");
+    assert!(bench.leaders.loaded(id, third.ticket, whole));
+    assert_eq!(bench.leaders.dossier(id).map(|dossier| dossier.hour), Some(35));
+
+    bench.details.step(DetailsEvent::Playhead(39));
+    let later = bench.leaders.follow(&bench.details, &mut bench.renderer).remove(0);
+    assert!(bench.leaders.waits_for_results(id, later.ticket, later.arrivals, true));
+    assert_eq!(bench.leaders.dossier(id).map(|dossier| dossier.hour), Some(35), "its last picture stays while it waits");
+    bench.leaders.results_arrived();
+    let again = bench.leaders.follow(&bench.details, &mut bench.renderer).remove(0);
+    assert_eq!(bench.leaders.dossier(id).map(|dossier| dossier.hour), Some(35), "and while it asks again");
+    assert!(!bench.leaders.waits_for_results(id, again.ticket, again.arrivals, false), "with nothing more to come it says so");
+    assert!(bench.leaders.loaded(id, again.ticket, Read::Failed("not up to date".to_owned())));
+    bench.details.step(DetailsEvent::Close(id));
+    let _ = bench.leaders.follow(&bench.details, &mut bench.renderer);
+}
+
 #[test]
 fn commander_dossier_windows_switch_layout_pin_follow_and_read_on_one_renderer() {
     let mut bench = Bench::new(Area::new(0.0, 40.0, 1280.0, 760.0), 1.0);
     commander_switch_replaces_subject_invalidates_stale_read_and_updates_skill_labels(&mut bench);
+    a_dossier_opened_while_time_plays_is_seen_with_its_first_answer_and_a_late_one_outlives_the_graphics_device(&mut bench);
     the_columns_setting_resizes_each_dossier_once_and_lays_traits_beside_trait_experience(&mut bench);
     pin_as_widget_succeeds_with_valid_history_for_following_and_pinned_states();
     pin_as_widget_refuses_by_name_without_a_valid_history(&mut bench);
     a_dossier_takes_its_widgets_time_and_retains_no_colour_target(&mut bench);
     a_dossier_window_on_the_reader_asks_once_for_its_first_picture_rejects_a_stale_reply_and_leaves_no_interest_when_closed(&mut bench);
+    a_dossier_opened_while_results_are_made_waits_for_all_of_them_asks_again_by_itself_and_keeps_its_last_picture(&mut bench);
 }

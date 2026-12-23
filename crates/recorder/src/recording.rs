@@ -202,10 +202,7 @@ fn settle(
         changed = true;
         if request == Some(true) {
             requests.retain(|(asked, _)| *asked != campaign);
-            let discarded = with_history(settling, session, &campaign, || {
-                live.discard(session, target, &campaign, replay_io::Discarded::Unsaved)?;
-                discard_recording(root, target, &campaign)
-            });
+            let discarded = with_history(settling, session, &campaign, || discard_unsaved(live, root, session, target, &campaign));
             let Some(discarded) = discarded else {
                 requeue(settling, campaign, true);
                 continue;
@@ -266,7 +263,7 @@ fn settle(
         }
         settled.insert(campaign, (unsaved, Some(waiting), false));
     }
-    if settling.save.load(Ordering::Acquire) {
+    if settling.save.load(Ordering::Acquire) && !NotContinued::noted(session) {
         let left = std::mem::take(&mut *locked(&settling.left));
         for campaign in left {
             if campaigns.contains(&campaign) {
@@ -300,8 +297,7 @@ fn settle(
         }
         let result = with_history(settling, session, &campaign, || {
             if discard {
-                live.discard(session, target, &campaign, replay_io::Discarded::Unsaved)?;
-                discard_recording(root, target, &campaign).map(|()| None)
+                discard_unsaved(live, root, session, target, &campaign).map(|()| None)
             } else {
                 save_recording(root, target, &campaign, naming).map(Some)
             }
@@ -889,10 +885,35 @@ pub struct CaptureOutcome {
     pub discarded: bool,
     pub undiscarded: Option<Undiscarded>,
     pub rerouted: bool,
+    pub not_continued: Option<NotContinued>,
     pub omitted: Vec<Omission>,
     pub waiting: Vec<String>,
     pub unrenamed: Vec<String>,
     pub failure_report: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotContinued {
+    pub folder: PathBuf,
+    pub campaign: String,
+    pub reason: String,
+    pub new_file: bool,
+}
+
+impl NotContinued {
+    fn noted(session: &Path) -> bool {
+        session.join(replay_data::witness::NOT_CONTINUED_FILE_NAME).try_exists().unwrap_or(true)
+    }
+
+    fn read(session: &Path, folder: &Path) -> Option<Self> {
+        let named = read_status(&session.join(replay_data::witness::NOT_CONTINUED_FILE_NAME))?;
+        Some(Self {
+            folder: folder.to_owned(),
+            campaign: named["campaign"].as_str()?.to_owned(),
+            reason: named["reason"].as_str()?.to_owned(),
+            new_file: named["new_file"].as_bool()?,
+        })
+    }
 }
 
 pub(crate) type AdmitLoad<'a> = dyn Fn(&str, bool) -> Result<(), Refusal> + 'a;
@@ -948,6 +969,7 @@ struct Options {
     output: PathBuf,
     named_output: bool,
     cache: PathBuf,
+    content_cache: PathBuf,
     user: Option<PathBuf>,
     once: bool,
     game_score: bool,
@@ -1052,7 +1074,7 @@ battleplan-cli dev inspect <campaign.battleplan> --characters <substring> --hour
 {}
 {}
 {}
-Environment: BATTLEPLAN_CACHE names the recorder content cache. --cache-dir overrides it for a recording.
+Environment: BATTLEPLAN_CACHE names the folder for what the recorder keeps and reads from the game. --cache-dir overrides it for a recording.
 Environment: BATTLEPLAN_WORKER_SAMPLER (comma-separated off, interval_us=<n>)
   Forwarded verbatim to collector attach; a nonempty value requires collector feature worker_sampler.
 Environment: BATTLEPLAN_MAP_EVENTS (comma-separated map event family names, or none)
@@ -1085,6 +1107,7 @@ fn parse_options(command: &str, args: Vec<OsString>) -> Result<Options, String> 
         output: default_capture_directory(),
         named_output: false,
         cache: crate::directories::cache_directory(),
+        content_cache: crate::directories::content_cache_directory(),
         user: None,
         once: false,
         game_score: true,
@@ -1101,6 +1124,7 @@ fn parse_options(command: &str, args: Vec<OsString>) -> Result<Options, String> 
             }
             Some("--cache-dir") if command == "record" => {
                 options.cache = PathBuf::from(args.next().filter(|path| !path.is_empty()).ok_or_else(usage)?);
+                options.content_cache.clone_from(&options.cache);
             }
             Some("--user-dir") if command == "record" => {
                 options.user = Some(PathBuf::from(args.next().ok_or_else(usage)?))
@@ -1204,11 +1228,16 @@ pub fn command(mut args: Vec<OsString>) -> Result<(), String> {
                     session.display()
                 ));
             }
+            let (config, _) = collector_config(&session)?;
+            let own = recording_folder(&config)?;
+            if !own.canonicalize().is_ok_and(|own| own == options.output) {
+                return Err(failure_text(&session, format!("its hours belong to {}. Use that folder as --out.", own.display())));
+            }
             let (process, expected) = ensure_finalizable(&session)?;
             let proc_game = process
                 .as_ref()
                 .and_then(|p| p.path.parent().map(Path::to_owned));
-            register_installed_content(proc_game, options.user.clone(), Some(options.cache.clone()));
+            register_installed_content(proc_game, options.user.clone(), Some(options.content_cache.clone()));
             let dll = session.join("bin/collector.dll");
             let process_exited = CollectorPresence::observe(process.as_ref(), &dll).process_exited;
             let refresh = || CollectorPresence::wait(process.as_ref(), &dll);
@@ -1221,6 +1250,18 @@ pub fn command(mut args: Vec<OsString>) -> Result<(), String> {
                 process_exited,
                 true,
             );
+            if terminal.recovery_allowed && replay_io::session_admissions(&session)?.is_some() {
+                let settings = deciding_settings()?;
+                let undecided = undecided(&session, &settings)?;
+                let found = session.canonicalize().map_err(|error| failure_text(&session, error))?;
+                let why = belongs_elsewhere(root_of(&found)?, &options.output, &settings, &undecided).or_else(|| {
+                    let campaign = undecided.first()?;
+                    Some(format!("whether campaign {campaign} is recorded is not decided yet. Start BattlePlan Recorder: it decides that and keeps the hours"))
+                });
+                if let Some(why) = why {
+                    return Err(failure_text(&session, why));
+                }
+            }
             finalize_cli_session(&session, &options.output, terminal, refresh)
         }
         _ => Err(usage()),
@@ -1435,7 +1476,7 @@ fn watch_chosen(
     others: &mut OtherGames,
 ) -> Result<(), String> {
     if exited {
-        return Err("game exited while content identity was being gathered".into());
+        return Err(LEFT_WHILE_CHECKING.into());
     }
     if let Some(notice) = found.and_then(|found| others.notice(pid, found, windows::local_clock)) {
         eprintln!("{notice}");
@@ -1443,6 +1484,7 @@ fn watch_chosen(
     Ok(())
 }
 
+const STILL_LOADING: &str = "the game is still loading the collector of an earlier try; nothing more is loaded into it before that has ended";
 const ORPHAN_ELSEWHERE: &str = "collector.dll is loaded from a session in another capture folder; record into that folder to take it over";
 const ORPHAN_PINNED: &str = "the collector left by a recorder that stopped did not unload after its detach; quit the game before recording again";
 
@@ -1641,17 +1683,23 @@ fn recorder_alive(pid: u32, start_time: u64) -> bool {
     })
 }
 
-fn loaded_collectors(pid: u32) -> Result<Vec<PathBuf>, String> {
-    Ok(windows::modules(pid)?
+fn loaded_collectors(process: &Process) -> Result<Vec<PathBuf>, String> {
+    let images = process.images()?;
+    let found: Vec<PathBuf> = images
+        .modules
         .into_iter()
-        .filter(|module| {
-            module
+        .filter(|image| {
+            image
                 .path
                 .file_name()
                 .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("collector.dll"))
         })
-        .map(|module| module.path)
-        .collect())
+        .map(|image| image.path.canonicalize().unwrap_or(image.path))
+        .collect();
+    match images.unnamed {
+        Some(error) if found.is_empty() => Err(error),
+        _ => Ok(found),
+    }
 }
 
 fn names_session(active: &Value, directory: &Path) -> bool {
@@ -1770,8 +1818,7 @@ fn orphan_unloaded(process: &Process, orphan: &Orphan) -> Result<CollectorPresen
         let finished = done
             .as_ref()
             .is_some_and(|done| done.handle.signaled().unwrap_or(false));
-        let gone =
-            collector_present(process, &dll, Instant::now() + UNLOAD_POLL).ok() == Some(false);
+        let gone = collector_present(process, &dll).ok() == Some(false);
         if finished || gone || process.handle.signaled()? {
             break;
         }
@@ -1819,6 +1866,9 @@ fn record(options: Options) -> Result<(), String> {
         println!("Waiting for hoi4.exe. To stop an active recording, run battleplan-cli dev detach --out \"{}\".", options.output.display());
     }
     let mut several_named = None;
+    let mut attempts = crate::controller::Backoff::attaching();
+    let mut failed: Option<((u32, u64), String)> = None;
+    let mut into = options.output.clone();
     loop {
         if CONSOLE.quitting() {
             return Ok(());
@@ -1826,6 +1876,9 @@ fn record(options: Options) -> Result<(), String> {
         let game = match discover_game()? {
             Discovery::One(game) => game,
             Discovery::None => {
+                if let Some((_, error)) = failed.take_if(|_| options.once) {
+                    return Err(error);
+                }
                 several_named = None;
                 std::thread::sleep(Duration::from_secs(2));
                 continue;
@@ -1840,29 +1893,88 @@ fn record(options: Options) -> Result<(), String> {
             }
         };
         several_named = None;
-        let Some(process) = Process::open_selected(&game, true)? else {
-            continue;
+        let this = (game.pid, game.start_time);
+        if let Some((_, error)) = failed.take_if(|(tried, _)| *tried != this) {
+            if options.once {
+                return Err(error);
+            }
+            attempts.rest();
+        }
+        let process = match Process::open_selected(&game, true) {
+            Ok(None) => continue,
+            Ok(Some(process)) => Ok(process),
+            Err(error) => Err(error),
         };
         let Some(control) = CONSOLE.next_capture() else {
             return Ok(());
         };
-        let outcome = capture(process, &cli_capture(&options, &user), control, &|stage| {
-            if let Stage::Unloading(observation) = stage {
-                if let Err(error) = observation.finish() {
-                    eprintln!("Collector warning: {error}");
+        let started = std::cell::Cell::new(false);
+        let outcome = process.and_then(|process| {
+            capture(process, &cli_capture(&options, &into, &user), control, &|stage| match stage {
+                Stage::Recording { .. } => started.set(true),
+                Stage::Unloading(observation) => {
+                    if let Err(error) = observation.finish() {
+                        eprintln!("Collector warning: {error}");
+                    }
+                }
+                _ => {}
+            })
+        });
+        let outcome = outcome.and_then(|outcome| match &outcome.not_continued {
+            Some(refused) if !refused.new_file => {
+                started.set(false);
+                Err(refused.reason.clone())
+            }
+            _ => Ok(outcome),
+        });
+        match outcome {
+            Ok(CaptureOutcome {
+                not_continued: Some(refused),
+                process_exited: false,
+                ..
+            }) if !CONSOLE.quitting() => {
+                let choices = options.output.join(CHOICES_FILE);
+                let goes_on = crate::targets::goes_on_in(&choices, &options.output, &refused.folder, &refused.campaign)?;
+                if goes_on.new_file {
+                    println!("The earlier recording can't be continued and stays as it is: {}.", refused.reason);
+                }
+                println!("Campaign {} goes on in {}.", refused.campaign, goes_on.folder.display());
+                into = goes_on.folder;
+            }
+            Ok(outcome) => {
+                attempts.rest();
+                failed = None;
+                into.clone_from(&options.output);
+                if outcome.detach_requested || options.once || CONSOLE.quitting() {
+                    return Ok(());
+                }
+                println!("Waiting for the next game process.");
+            }
+            Err(error) if crate::controller::tries_again(&error, started.get()) => {
+                for error in end_abandoned_sessions(&options.output).errors {
+                    eprintln!("The try that failed could not be ended: {error}");
+                }
+                eprintln!(
+                    "Nothing is being recorded yet: {error}. Trying again in {} s while the game runs.",
+                    attempts.again().as_secs()
+                );
+                failed = Some((this, error));
+                while windows::game_present(game.pid, game.start_time).unwrap_or(true) && !attempts.due() {
+                    if CONSOLE.quitting() {
+                        return Err(failed.take().map(|(_, error)| error).unwrap_or_default());
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
                 }
             }
-        })?;
-        if outcome.detach_requested || options.once || CONSOLE.quitting() {
-            return Ok(());
+            Err(error) => return Err(error),
         }
-        println!("Waiting for the next game process.");
     }
 }
 
 pub(crate) struct CaptureOptions<'a> {
     pub output: &'a Path,
     pub cache: &'a Path,
+    pub content_cache: &'a Path,
     pub target: &'a Path,
     pub user: &'a Path,
     pub game_score: bool,
@@ -1872,6 +1984,7 @@ pub(crate) struct CaptureOptions<'a> {
     pub nothing_recorded_is_ok: bool,
     pub live_status: bool,
     pub admit: Option<&'a AdmitLoad<'a>>,
+    pub first_asked_for: bool,
     pub loaded: Option<&'a dyn Fn() -> Option<(String, i64)>>,
     pub opening: Option<(&'a str, i64)>,
     pub auto_save: Option<&'a dyn Fn() -> bool>,
@@ -1943,6 +2056,22 @@ impl Drop for DetachOnDrop {
     }
 }
 
+struct Preparing(Option<PathBuf>);
+
+impl Preparing {
+    fn done(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Preparing {
+    fn drop(&mut self) {
+        if let Some(directory) = &self.0 {
+            let _ = fs::remove_dir_all(directory);
+        }
+    }
+}
+
 fn await_scan(
     finished: impl Fn() -> bool,
     inherited: Option<&DetachOnDrop>,
@@ -1965,11 +2094,14 @@ fn await_scan(
     }
 }
 
-fn cli_capture<'a>(options: &'a Options, user: &'a Path) -> CaptureOptions<'a> {
+const CHOICES_FILE: &str = "campaign-folders.json";
+
+fn cli_capture<'a>(options: &'a Options, target: &'a Path, user: &'a Path) -> CaptureOptions<'a> {
     CaptureOptions {
         output: &options.output,
         cache: &options.cache,
-        target: &options.output,
+        content_cache: &options.content_cache,
+        target,
         user,
         game_score: options.game_score,
         operation_outcomes: options.operation_outcomes,
@@ -1978,6 +2110,7 @@ fn cli_capture<'a>(options: &'a Options, user: &'a Path) -> CaptureOptions<'a> {
         nothing_recorded_is_ok: false,
         live_status: false,
         admit: None,
+        first_asked_for: false,
         loaded: None,
         opening: None,
         auto_save: None,
@@ -2135,6 +2268,7 @@ pub(crate) fn capture(
     let CaptureOptions {
         output,
         cache,
+        content_cache,
         target,
         user,
         game_score,
@@ -2144,6 +2278,7 @@ pub(crate) fn capture(
         nothing_recorded_is_ok,
         live_status,
         admit,
+        first_asked_for,
         loaded,
         opening,
         auto_save,
@@ -2177,13 +2312,16 @@ pub(crate) fn capture(
         std::process::id(),
         Process::open(std::process::id(), false)?.start_time,
     );
+    if windows::collector_still_loading(pid, process.start_time) {
+        return Err(STILL_LOADING.into());
+    }
     let (_attachment, inherited) = claim_game(
         output,
         pid,
         process.start_time,
-        || loaded_collectors(pid),
+        || loaded_collectors(&process),
         &build,
-        recorder_alive,
+        |pid, start_time| (pid, start_time) != recorder && recorder_alive(pid, start_time),
     )?;
     let game_dir = process
         .path
@@ -2193,7 +2331,7 @@ pub(crate) fn capture(
     register_installed_content(
         Some(game_dir.clone()),
         Some(user.to_owned()),
-        Some(cache.to_owned()),
+        Some(content_cache.to_owned()),
     );
     let mut armed = None;
     let taken = match inherited {
@@ -2219,7 +2357,7 @@ pub(crate) fn capture(
             end_orphan(output, &orphan, &reason, || {
                 orphan_unloaded(&process, &orphan)
             })?;
-            require_collector_absent(Some(!loaded_collectors(pid)?.is_empty()))?;
+            require_collector_absent(Some(!loaded_collectors(&process)?.is_empty()))?;
             None
         }
     };
@@ -2227,13 +2365,13 @@ pub(crate) fn capture(
     let taken_target = taken.as_ref().map(|(orphan, _)| orphan.target.clone());
     let target: &Path = taken_target.as_deref().unwrap_or(target);
     if !taking_over {
-        recover_before_attachment(output, target)?;
+        recover_before_attachment(output, target, (pid, process.start_time))?;
     }
     prepare_destination(target, taken.as_ref().map(|(orphan, _)| orphan.directory.as_path()))?;
     let gather_options = GatherOptions {
         game_dir,
         user_dir: user.to_owned(),
-        cache_dir: cache.to_owned(),
+        cache_dir: content_cache.to_owned(),
         dlc_order: None,
     };
     println!("Verifying game, DLC and enabled mod hashes in the background...");
@@ -2297,7 +2435,7 @@ pub(crate) fn capture(
             )
         }
         None => {
-            let base = crate::game_sites::module_base(&process, pid)?;
+            let base = process.image_base()?;
             let readable = crate::game_sites::locate(&process.path, base)?
                 .layouts()
                 .map_err(|withheld| withheld.to_string())
@@ -2310,7 +2448,7 @@ pub(crate) fn capture(
                 println!(
                     "The loaded campaign can’t be read on this build ({withheld}); connecting now."
                 );
-            } else if !wait_for_loaded_campaign(&process, pid, control)? {
+            } else if !wait_for_loaded_campaign(&process, control)? {
                 return Ok(CaptureOutcome {
                     detach_requested: true,
                     ..CaptureOutcome::default()
@@ -2325,6 +2463,7 @@ pub(crate) fn capture(
                 .join("sessions")
                 .join(format!("{}-{nonce}", process.start_time));
             let bin = directory.join("bin");
+            let prepared = Preparing(Some(directory.clone()));
             fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
             let dll = bin.join("collector.dll");
             fs::copy(&collector_source, &dll)
@@ -2388,6 +2527,7 @@ pub(crate) fn capture(
             };
             let config = fault_config(config, alloc_fault);
             write_json(&bin.join("collector.json"), &config)?;
+            prepared.done();
             (directory, session, events, config, game_facts)
         }
     };
@@ -2413,7 +2553,7 @@ pub(crate) fn capture(
     let admit_staged = admit;
     if admit.is_some() {
         if replay_io::session_admissions(&directory)?.is_none() {
-            replay_io::begin_admissions(&directory, target)?;
+            replay_io::begin_admissions(&directory, target, first_asked_for)?;
         }
         if let Some((campaign, load)) = opening {
             admission.admit_opening(campaign, load)?;
@@ -2723,6 +2863,9 @@ pub(crate) fn capture(
     }
     let process_exited = process.handle.signaled()?;
     let spool_final = process_exited || done.handle.signaled()?;
+    let not_continued = NotContinued::read(&directory, target);
+    let refusal_noted = NotContinued::noted(&directory);
+    rerouted |= not_continued.as_ref().is_some_and(|refused| refused.new_file);
     HistoryRequest::retire_session(&directory, false, process_exited);
     print_status(&status_path);
     let ending = control.seal();
@@ -2860,6 +3003,7 @@ pub(crate) fn capture(
                 detach_requested: requested_detach,
                 process_exited,
                 rerouted,
+                not_continued,
                 ..CaptureOutcome::default()
             },
         );
@@ -2949,11 +3093,11 @@ pub(crate) fn capture(
         target,
         &spooled,
         admitted,
-        &|campaign| destination(campaign) == replay_io::Destination::Recording,
+        &|campaign| !refusal_noted && destination(campaign) == replay_io::Destination::Recording,
         naming,
     );
     outcome.issues.extend(blocked.values().cloned());
-    if nothing_recorded_is_ok
+    if (nothing_recorded_is_ok || not_continued.is_some())
         && outcome.recovery_allowed
         && outcome.issues.is_empty()
         && outcome.witness.is_none()
@@ -2970,7 +3114,7 @@ pub(crate) fn capture(
             &dll,
             process_exited,
             json!({
-                "replays":continued,"nothing_recorded":continued.is_empty(),
+                "replays":continued,"nothing_recorded":continued.is_empty(),"cleanup_pending":not_continued.is_some(),
                 "discarded_campaign":current.as_ref().filter(|_| discarding),
                 "detach_requested":requested_detach,
                 "drain_complete":outcome.drain_complete,"capture_failed":false,
@@ -2983,6 +3127,7 @@ pub(crate) fn capture(
                 discarded: discarded.is_some(),
                 undiscarded,
                 rerouted,
+                not_continued,
                 ..CaptureOutcome::default()
             }),
             stage,
@@ -3097,6 +3242,7 @@ pub(crate) fn capture(
             discarded: discarded.is_some(),
             undiscarded,
             rerouted,
+            not_continued,
             omitted,
             waiting: waiting.into_iter().map(|(campaign, _)| campaign).collect(),
             unrenamed,
@@ -4077,19 +4223,17 @@ fn progress_stamp(directory: &Path, activity: Option<(u64, u64, u64)>) -> Progre
 const COLLECTOR_PROGRESS: &str = "progress";
 const READY_STALL: Duration = Duration::from_secs(180);
 const LOAD_POLL: Duration = Duration::from_millis(100);
+pub(crate) const LEFT_WHILE_CHECKING: &str = "game exited while content identity was being gathered";
+pub(crate) const LEFT_BEFORE_A_CAMPAIGN: &str = "game exited before a campaign was loaded";
 
-fn wait_for_loaded_campaign(
-    process: &Process,
-    pid: u32,
-    control: &Control,
-) -> Result<bool, String> {
-    let base = crate::game_sites::module_base(process, pid)?;
+fn wait_for_loaded_campaign(process: &Process, control: &Control) -> Result<bool, String> {
+    let base = process.image_base()?;
     crate::game_sites::locate(&process.path, base)?;
     let memory = ProcessMemory(&process.handle);
     let mut announced = false;
     loop {
         if process.handle.signaled()? {
-            return Err("game exited before a campaign was loaded".into());
+            return Err(LEFT_BEFORE_A_CAMPAIGN.into());
         }
         if control.stopping() {
             return Ok(false);
@@ -4423,11 +4567,11 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn collector_present(process: &Process, dll: &Path, deadline: Instant) -> Result<bool, String> {
+fn collector_present(process: &Process, dll: &Path) -> Result<bool, String> {
     if process.handle.signaled()? {
         return Ok(false);
     }
-    match process.has_module_until(dll, deadline) {
+    match process.has_module(dll) {
         Ok(present) => Ok(present),
         Err(_) if process.handle.signaled()? => Ok(false),
         Err(error) => Err(error),
@@ -4448,19 +4592,16 @@ impl CollectorPresence {
     }
     fn wait(process: Option<&Process>, dll: &Path) -> Self {
         wait_collector_absence(
-            |deadline| Self::observe_until(process, dll, deadline),
+            || Self::observe(process, dll),
             Instant::now,
             std::thread::sleep,
         )
     }
     fn observe(process: Option<&Process>, dll: &Path) -> Self {
-        Self::observe_until(process, dll, Instant::now() + UNLOAD_POLL)
-    }
-    fn observe_until(process: Option<&Process>, dll: &Path, deadline: Instant) -> Self {
         let Some(process) = process else {
             return Self::exited();
         };
-        let collector_loaded = collector_present(process, dll, deadline).ok();
+        let collector_loaded = collector_present(process, dll).ok();
         if process.handle.signaled().unwrap_or(false) {
             Self::exited()
         } else {
@@ -4476,7 +4617,7 @@ const UNLOAD_WAIT: Duration = Duration::from_secs(10);
 const UNLOAD_POLL: Duration = Duration::from_millis(100);
 
 fn wait_collector_absence(
-    mut refresh: impl FnMut(Instant) -> CollectorPresence,
+    mut refresh: impl FnMut() -> CollectorPresence,
     mut now: impl FnMut() -> Instant,
     mut sleep: impl FnMut(Duration),
 ) -> CollectorPresence {
@@ -4489,7 +4630,7 @@ fn wait_collector_absence(
         if now() >= deadline {
             return presence;
         }
-        presence = refresh(deadline);
+        presence = refresh();
         if presence.process_exited || presence.collector_loaded == Some(false) {
             return presence;
         }
@@ -4712,13 +4853,11 @@ impl UnloadObservation {
             CollectorPresence::exited()
         } else {
             wait_collector_absence(
-                |deadline| match Process::open(self.pid, false) {
+                || match Process::open(self.pid, false) {
                     Ok(process) if process.start_time != self.process_start => {
                         CollectorPresence::exited()
                     }
-                    Ok(process) => {
-                        CollectorPresence::observe_until(Some(&process), &self.dll, deadline)
-                    }
+                    Ok(process) => CollectorPresence::observe(Some(&process), &self.dll),
                     Err(_)
                         if windows::game_present(self.pid, self.process_start)
                             .is_ok_and(|present| !present) =>
@@ -4762,7 +4901,7 @@ fn refresh_unload_completion(
         .ok_or("saved session has no readable completion record")?;
     completion_presence(directory, &mut completed, presence, false);
     write_json(&directory.join("completed.json"), &completed)?;
-    Ok(completed["discarded"] == true)
+    Ok(completed["discarded"] == true || completed["cleanup_pending"] == true)
 }
 
 const COLLECTOR_RESIDENT: &str = "bin/collector.resident.txt";
@@ -4851,11 +4990,7 @@ fn ensure_finalizable(directory: &Path) -> Result<(Option<Process>, SessionStart
     let done = Event::open(done)
         .and_then(|event| event.handle.signaled())
         .unwrap_or(false);
-    let collector_loaded = match collector_present(
-        &process,
-        &directory.join("bin/collector.dll"),
-        Instant::now() + UNLOAD_POLL,
-    ) {
+    let collector_loaded = match collector_present(&process, &directory.join("bin/collector.dll")) {
         Ok(loaded) => Some(loaded),
         Err(_) if done => None,
         Err(error) => return Err(error),
@@ -4968,9 +5103,17 @@ pub fn session_folders(output: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn recover_before_attachment(output: &Path, target: &Path) -> Result<(), String> {
-    for error in end_abandoned_sessions(output).errors {
+fn recover_before_attachment(output: &Path, target: &Path, game: (u32, u64)) -> Result<(), String> {
+    let pass = end_sessions(output, Some(game));
+    for error in &pass.errors {
         eprintln!("An earlier session could not be ended: {error}");
+    }
+    for session in &pass.unsettled {
+        let of_this_game = collector_config(session)
+            .is_ok_and(|(_, session)| (session.process_id, session.process_start_time) == game);
+        if of_this_game && replay_io::written_campaigns(session).map_or(true, |written| !written.is_empty()) {
+            return Err(failure_text(session, "its hours from this game are saved before more are recorded, and that isn't done yet"));
+        }
     }
     for session in session_folders(output) {
         if replay_io::noted_discards(&session)?.is_empty() {
@@ -4995,16 +5138,20 @@ fn prepare_destination(target: &Path, session: Option<&Path>) -> Result<(), Stri
 }
 
 pub fn end_abandoned_sessions(output: &Path) -> AbandonedPass {
+    end_sessions(output, None)
+}
+
+fn end_sessions(output: &Path, claimed: Option<(u32, u64)>) -> AbandonedPass {
     register_installed_content(None, None, None);
     let mut pass = AbandonedPass::default();
     for session in session_folders(output) {
-        match end_abandoned(output, &session) {
+        match end_abandoned(output, &session, claimed) {
             Ok(Abandoned::Settled) => {}
-            Ok(Abandoned::Busy) => pass.retry = true,
+            Ok(Abandoned::Busy) => pass.unsettled.push(session),
             Ok(Abandoned::Refused(why)) => pass.errors.push(failure_text(&session, why)),
             Err(error) => {
-                pass.retry = true;
                 pass.errors.push(failure_text(&session, error));
+                pass.unsettled.push(session);
             }
         }
     }
@@ -5014,7 +5161,7 @@ pub fn end_abandoned_sessions(output: &Path) -> AbandonedPass {
 #[derive(Debug, Default)]
 pub struct AbandonedPass {
     pub errors: Vec<String>,
-    pub retry: bool,
+    pub unsettled: Vec<PathBuf>,
 }
 
 enum Abandoned {
@@ -5023,7 +5170,7 @@ enum Abandoned {
     Refused(String),
 }
 
-fn end_abandoned(output: &Path, directory: &Path) -> Result<Abandoned, String> {
+fn end_abandoned(output: &Path, directory: &Path, claimed: Option<(u32, u64)>) -> Result<Abandoned, String> {
     let completed = directory.join("completed.json");
     let record = completed
         .is_file()
@@ -5046,13 +5193,17 @@ fn end_abandoned(output: &Path, directory: &Path) -> Result<Abandoned, String> {
         return Ok(Abandoned::Settled);
     }
     let (config, session) = collector_config(directory)?;
-    let Some(_claim) =
+    let ours = claimed == Some((session.process_id, session.process_start_time));
+    let claim = if ours {
+        None
+    } else {
         windows::Claim::take(&game_claim(session.process_id, session.process_start_time))?
-    else {
-        return Ok(Abandoned::Settled);
     };
-    let Some(presence) = collector_gone(directory, &session)? else {
+    if !ours && claim.is_none() {
         return Ok(Abandoned::Settled);
+    }
+    let Some(presence) = collector_gone(directory, &session)? else {
+        return Ok(if ours { Abandoned::Busy } else { Abandoned::Settled });
     };
     if unload_pending || cleanup_pending {
         return UnloadObservation {
@@ -5076,6 +5227,37 @@ fn recording_folder(config: &Value) -> Result<&Path, String> {
         .ok_or_else(|| "collector configuration has no recording folder".to_owned())
 }
 
+fn deciding_settings() -> Result<RecorderSettings, String> {
+    RecorderSettings::load_from(&RecorderSettings::path())
+        .map_err(|error| format!("the recorder's settings could not be read, and they decide which loads are kept: {error}"))
+}
+
+fn kept_by_settings(settings: &RecorderSettings, directory: &Path, campaign: &str) -> bool {
+    settings.records_campaign(campaign)
+        || replay_io::first_asked_for(directory)
+            && replay_io::first_loaded_campaign(directory).is_none_or(|first| first == campaign)
+}
+
+fn undecided(directory: &Path, settings: &RecorderSettings) -> Result<Vec<String>, String> {
+    let admissions = replay_io::session_admissions(directory)?.unwrap_or_default();
+    let mut written = replay_io::written_campaigns(directory)?;
+    written.retain(|campaign| {
+        !admissions.loads.contains_key(campaign)
+            && !admissions.refused.keys().any(|(refused, _)| refused == campaign)
+            && kept_by_settings(settings, directory, campaign)
+    });
+    Ok(written)
+}
+
+fn belongs_elsewhere(output: &Path, target: &Path, settings: &RecorderSettings, undecided: &[String]) -> Option<String> {
+    use replay_settings::recorder_settings::{NextLoad, same_path};
+    let campaign = undecided.iter().find(|campaign| {
+        let new_file = settings.campaigns.get(*campaign).is_some_and(|choice| choice.next == NextLoad::NewFile);
+        new_file || !same_path(&settings.campaign_folder(output, campaign), target)
+    })?;
+    Some(format!("campaign {campaign} belongs in another recording, so nothing is decided about this session, and its hours stay in its folder"))
+}
+
 fn end_session(
     output: &Path,
     directory: &Path,
@@ -5089,7 +5271,7 @@ fn end_session(
     let Some(_lock) = try_exclusive_file(&target.join("finalize.lock"))? else {
         return Ok(Abandoned::Busy);
     };
-    let _completion = completion_lock(directory)?;
+    let completion = completion_lock(directory)?;
     if directory.join("completed.json").is_file() {
         return Ok(Abandoned::Settled);
     }
@@ -5110,8 +5292,33 @@ fn end_session(
     if let Some(witness) = &terminal.witness {
         publish_failure_status(directory, witness)?;
     }
-    let spooled = replay_io::written_campaigns(directory)?;
+    let mut live = replay_io::Live::new(recorder_derive::writers);
+    let mut admission = Admission::resume(directory, &target)?;
+    if replay_io::session_admissions(directory)?.is_some() {
+        let settings = deciding_settings()?;
+        if let Some(why) = belongs_elsewhere(output, &target, &settings, &undecided(directory, &settings)?) {
+            return Ok(Abandoned::Refused(why));
+        }
+        admission.check_journaled(&mut live, &|campaign, _| {
+            if kept_by_settings(&settings, directory, campaign) {
+                return Ok(());
+            }
+            println!("{}: the hours of campaign {campaign} go into no recording ({}).", directory.display(), Refusal::Off.as_str());
+            Err(Refusal::Off)
+        })?;
+    }
+    let mut spooled = replay_io::written_campaigns(directory)?;
     let admissions = replay_io::session_admissions(directory)?;
+    let undecided = |campaign: &String| {
+        admissions.as_ref().is_some_and(|admissions| {
+            !admissions.loads.contains_key(campaign)
+                && !admissions.refused.keys().any(|(refused, _)| refused == campaign)
+        })
+    };
+    spooled.retain(|campaign| !undecided(campaign) || live.has_more_to_read(campaign));
+    if let Some(campaign) = spooled.iter().find(|campaign| undecided(campaign)) {
+        return Err(failure_text(directory, format!("whether the hours of campaign {campaign} are kept could not be decided yet")));
+    }
     let noted = replay_io::noted_discards(directory)?;
     let expected: BTreeSet<_> = spooled
         .iter()
@@ -5155,7 +5362,7 @@ fn end_session(
             directory,
             &target,
             &|| Ok(()),
-            replay_io::Live::new(recorder_derive::writers),
+            live,
             replay_io::Naming {
                 localisation: None,
                 settings: &settings,
@@ -5187,9 +5394,18 @@ fn end_session(
         "warnings":terminal.warnings,"recorder_restart":restart,
     });
     note_restarts(directory, &mut completed);
+    let nothing_recorded = completed["nothing_recorded"] == true;
+    let discarding = nothing_recorded && presence.collector_loaded == Some(false);
+    if discarding {
+        completed["cleanup_pending"] = json!(true);
+    }
     publish_completion(directory, &target, completed, presence)?;
     let _ = fs::remove_file(directory.join(WAITING_FILE));
     remove_active(&output.join("active.json"), directory)?;
+    drop(completion);
+    if discarding {
+        discard_session(directory)?;
+    }
     Ok(Abandoned::Settled)
 }
 
@@ -5199,6 +5415,9 @@ fn collector_gone(
 ) -> Result<Option<CollectorPresence>, String> {
     if !game_alive(session)? {
         return Ok(Some(CollectorPresence::exited()));
+    }
+    if windows::collector_still_loading(session.process_id, session.process_start_time) {
+        return Ok(None);
     }
     let Ok(process) = Process::open(session.process_id, false) else {
         return Ok(None);
@@ -5401,6 +5620,14 @@ fn save_continued(
     (continued, blocked)
 }
 
+fn discard_unsaved(live: &mut replay_io::Live, root: &Path, session: &Path, target: &Path, campaign: &str) -> Result<(), String> {
+    if live.discard(session, target, campaign, replay_io::Discarded::Unsaved)? {
+        unlist_waiting_sessions(root, target, campaign, None)
+    } else {
+        discard_recording(root, target, campaign)
+    }
+}
+
 fn discard_recording(root: &Path, target: &Path, campaign: &str) -> Result<(), String> {
     replay_io::discard_waiting(target, campaign)?;
     unlist_waiting_sessions(root, target, campaign, None)
@@ -5429,7 +5656,7 @@ fn register_installed_content(
         .unwrap_or_default();
     let cache = cache_dir
         .or_else(|| fallback.as_ref().map(|opts| opts.cache_dir.clone()))
-        .unwrap_or_else(crate::directories::cache_directory);
+        .unwrap_or_else(crate::directories::content_cache_directory);
     if !game.as_os_str().is_empty() || !user.as_os_str().is_empty() {
         content_reader_layers::set_install_dirs(game, user);
     }
@@ -5453,7 +5680,7 @@ fn installed_content() -> Result<content_reader_layers::ResolveOptions, String> 
     Ok(content_reader_layers::ResolveOptions {
         game_dir,
         user_dir,
-        cache_dir: crate::directories::cache_directory(),
+        cache_dir: crate::directories::content_cache_directory(),
     })
 }
 

@@ -34,7 +34,7 @@ pub static LINES: Descriptor = Descriptor {
     name: "production.lines",
     version: 13,
     title: "Production lines",
-    shape: Shape::Table,
+    shape: Shape::Countries(dataset::Unplaced::OfNoCountry),
     key: "Owner tag, holder slot and line handle (TAG#slot/handle); one row for every production line running for a country at the hour",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,
@@ -277,6 +277,7 @@ pub struct ProductionLines {
     line_rows: HashMap<u64, LineRow>,
     emitted: HashMap<u64, (u32, RowKey)>,
     unplaced: BTreeSet<u64>,
+    has_scripted: bool,
     only_prefix: Option<String>,
 }
 
@@ -307,6 +308,7 @@ impl ProductionLines {
             line_rows: HashMap::new(),
             emitted: HashMap::new(),
             unplaced: BTreeSet::new(),
+            has_scripted: false,
             only_prefix,
         }
     }
@@ -336,6 +338,7 @@ impl ProductionLines {
         self.line_rows.clear();
         self.emitted.clear();
         self.unplaced.clear();
+        self.has_scripted = false;
         self.refused = true;
     }
 
@@ -460,6 +463,7 @@ impl ProductionLines {
                 &self.org_cols,
                 row.mio,
             );
+            self.has_scripted |= id.scripted;
             (id.name, id.art.map_or(Cell::Empty, Cell::Art), id.key)
         };
         let row_key = RowKey::new(format!("{}/{handle}", country.key.as_str()));
@@ -518,12 +522,13 @@ impl ProductionLines {
         let mut by_key: BTreeMap<(u32, u64), (RowKey, Vec<Cell>, NameKey)> = BTreeMap::new();
         self.unplaced.clear();
         self.emitted.clear();
+        self.has_scripted = false;
         let lost = self.missed.then(|| self.uncounted.reason().unwrap_or_else(|| MISSED_AT_LOAD.to_owned()));
         let entries: Vec<(u64, LineRow)> = self.line_rows.iter().map(|(&h, &r)| (h, r)).collect();
         for (handle, row) in entries {
-            if let Some(ref prefix) = self.only_prefix {
-                match self.designs.slot(at, row.country).ok().and_then(|s| holders.country(s)) {
-                    Some(country) if !country.key.as_str().starts_with(prefix.as_str()) => continue,
+            if self.only_prefix.is_some() {
+                match self.designs.slot(at, row.country).ok().filter(|&slot| holders.country(slot).is_some()) {
+                    Some(slot) if !holders.shows(slot, self.only_prefix.as_deref()) => continue,
                     None => {
                         self.unplaced.insert(handle);
                         continue;
@@ -690,6 +695,7 @@ impl ProductionLines {
 
 impl Fold for ProductionLines {
     fn hour(&mut self, at: &Hour<'_>) {
+        let scripted_step = self.has_scripted && self.hour != at.hour;
         self.hour = at.hour;
         let started = self.start.read(&at.input(CAMPAIGN));
         let holders = at.holders();
@@ -709,7 +715,7 @@ impl Fold for ProductionLines {
         let (lines, output) = (at.input(PROD_LINES), at.input(LINE_OUTPUT));
         let other_moved = [ORGS, LEXICAL, LINKS, DEFINITIONS].iter().any(|&i| stirred(&at.input(i)));
         let moved = other_moved || stirred(&lines) || stirred(&output);
-        if !(self.refused || at.fresh || held || started || changed.all || !changed.variants.is_empty() || moved) {
+        if !(self.refused || at.fresh || held || started || changed.all || !changed.variants.is_empty() || moved || scripted_step) {
             return;
         }
         let output_refused = !output.complete();
@@ -723,6 +729,7 @@ impl Fold for ProductionLines {
             || other_moved
             || lines.whole
             || lines.moved
+            || scripted_step
             || output.whole
             || output.moved
             || output_refused != self.had_output_refusal;
@@ -891,6 +898,6 @@ impl Fold for ProductionLines {
     }
 
     fn pure_snapshot(&self) -> bool {
-        true
+        !self.has_scripted
     }
 }

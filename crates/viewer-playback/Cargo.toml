@@ -12,7 +12,6 @@ test = false
 bench = false
 
 [dependencies]
-rmp-serde.workspace = true
 viewer-frame.workspace = true
 content-reader-defines.workspace = true
 content-reader-gfx.workspace = true
@@ -39,7 +38,6 @@ egui-wgpu.workspace = true
 wgpu.workspace = true
 engagement-fold.workspace = true
 engine-executable = { workspace = true }
-job-priority = { workspace = true }
 map-content = { workspace = true }
 map-display-data = { workspace = true }
 map-products = { workspace = true }

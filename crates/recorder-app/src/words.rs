@@ -29,6 +29,9 @@ pub(crate) const LOADS_NOT_RECORDED: &str = "Loads Not Recorded";
 pub(crate) const FOLDER_UNWRITABLE: &str = "Recordings Folder Unwritable";
 pub(crate) const DISK_FULL: &str = "Disk Full";
 pub(crate) const NOT_CONNECTED: &str = "Couldn\u{2019}t Connect To The Game";
+pub(crate) const NOT_YET: &str = "Not Recording Yet";
+pub(crate) const KEEPS_TRYING: &str = "BattlePlan couldn\u{2019}t connect to the game. It keeps trying while the game runs.";
+pub(crate) const NEW_FILE: &str = "New File Started";
 pub(crate) const ANOTHER_RECORDER: &str = "Another Recorder Is Connected";
 pub(crate) const NOTHING_RECORDED: &str = "Nothing Recorded";
 pub(crate) const NAME_NOT_APPLIED: &str = "Name Not Applied";
@@ -36,13 +39,10 @@ pub(crate) const FOLDERS_UNREADABLE: &str = "Folders Unreadable";
 pub(crate) const RECORDING_WITH_GAPS: &str = "Recording With Gaps";
 pub(crate) const LAST_SESSION: &str = "Last Session";
 pub(crate) const NO_RECORDINGS_YET: &str = "No Recordings Yet";
+pub const RECORDINGS_APPEAR: &str = "Saved recordings appear here.";
 pub(crate) const FALLING_BEHIND: &str = "Falling Behind";
 pub(crate) const FALLING_BEHIND_REASON: &str = "The newest hours aren\u{2019}t written yet. Nothing is lost unless this keeps growing. Slow the game to let it catch up.";
 pub(crate) const UNRECOGNISED_BUILD: &str = "Unrecognised Game Build";
-
-pub fn saved_in(folder: &str) -> String {
-    format!("Recordings are saved in {}.", folder_name(folder))
-}
 
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
@@ -137,10 +137,21 @@ pub fn trouble(trouble: Trouble, error: &str) -> Notice {
             Trouble::Unfinished => Notice::failed(NOT_SAVED).fix(Fix::ShowFiles),
             Trouble::UserFolder => Notice::failed("Paradox User Folder Not Found").fix(Fix::BrowseUser),
             Trouble::Stopped => Notice::failed(STOPPED_EARLY).problem(Problem::StoppedEarly).fix(Fix::ShowFiles),
-            Trouble::NotStarted => Notice::failed(NOT_CONNECTED).problem(Problem::NotConnected).fix(Fix::Again),
+            Trouble::NotStarted => Notice::warning(NOT_YET).problem(Problem::NotConnected).reason(KEEPS_TRYING).fix(Fix::Again),
         }
     };
     notice.details(error)
+}
+
+pub(crate) fn not_continued(refused: &recorder::controller::NotContinued) -> Notice {
+    Notice::new(Tone::Quiet, NEW_FILE)
+        .problem(Problem::NewFile)
+        .reason("The earlier recording couldn\u{2019}t be continued. It is still there.")
+        .details(refused.reason.as_str())
+}
+
+pub(crate) fn never_connected(notice: &Notice) -> Notice {
+    Notice { quantity: None, details: notice.details.clone(), ..Notice::failed(NOTHING_RECORDED).reason(NOT_CONNECTED) }
 }
 
 pub(crate) fn several_games(count: usize, said: &str) -> Notice {
@@ -236,6 +247,7 @@ pub enum Dot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CardAction {
     Stop,
+    StopTrying,
     Record,
     Open,
 }
@@ -285,7 +297,8 @@ pub fn card(snapshot: &Snapshot, held: Option<u64>, answering: Option<Answering>
     let stopped_early = snapshot.problem.as_ref().is_some_and(|problem| problem.is(Problem::StoppedEarly));
     let (dot, state, when, action) = match snapshot.phase {
         Phase::NoGame | Phase::WaitingForCampaign => return None,
-        Phase::Connecting => (Dot::Spin, "Connecting", None, None),
+        Phase::Connecting => (Dot::Spin, "Connecting", None, snapshot.trying.then_some(CardAction::StopTrying)),
+        Phase::NotRecording if snapshot.trying => (Dot::Spin, NOT_YET, game_clock_text(snapshot.hour), Some(CardAction::StopTrying)),
         Phase::NotRecording => (Dot::Grey, "Not Recording", game_clock_text(snapshot.hour), Some(CardAction::Record)),
         Phase::Recording => match answering {
             Some(Answering::Saving) => (Dot::Spin, "Saving", game_clock_text(snapshot.hour), None),
@@ -330,6 +343,7 @@ pub(crate) fn game_line(snapshot: &Snapshot) -> GameLine {
     match snapshot.phase {
         Phase::NoGame if snapshot.automatic => line(Dot::Grey, phase_name(Phase::NoGame), Some("Recording starts when a campaign loads.")),
         Phase::NoGame => line(Dot::Grey, phase_name(Phase::NoGame), Some("Start the game, then press Record.")),
+        Phase::NotRecording if snapshot.trying => line(Dot::Spin, NOT_YET, None),
         Phase::NotRecording => line(Dot::Grey, "Game Running", Some("Not recording. No campaign is loaded.")),
         Phase::Connecting => line(Dot::Spin, phase_name(Phase::Connecting), None),
         Phase::WaitingForCampaign => line(Dot::Green, phase_name(Phase::WaitingForCampaign), Some("Waiting for a campaign to load.")),

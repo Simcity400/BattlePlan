@@ -34,6 +34,7 @@ pub enum Act {
     CancelDiscard,
     Stop(bool),
     Record,
+    StopTrying,
     Open(Option<String>),
     ShowFiles,
     UserFolder,
@@ -70,6 +71,7 @@ pub enum Work {
     Stop { discard: bool, session_key: u64 },
     Cancel { prompt: u64 },
     Record,
+    StopTrying,
     ReadSettings { asked: u64 },
     Save(Save),
     List { panel: String, visit: u64, open: bool },
@@ -178,6 +180,10 @@ pub fn run(work: Work, host: &Host, pick: Option<Pick<'_>>) -> Reply {
         }
         Work::Record => {
             host.recorder().record();
+            Reply::Recorded(Ok(()))
+        }
+        Work::StopTrying => {
+            host.recorder().stop_trying(host);
             Reply::Recorded(Ok(()))
         }
         Work::ReadSettings { asked } => Reply::Settings { asked, result: commands::recorder_settings() },
@@ -604,6 +610,7 @@ impl Model {
                 self.clear_error();
                 vec![Effect::Run(Work::Record)]
             }
+            Act::StopTrying => vec![Effect::Run(Work::StopTrying)],
             Act::Open(path) => self.plain(Plain::Open(path)),
             Act::ShowFiles => self.plain(Plain::ShowFiles),
             Act::UserFolder => self.save(Save::UserFolder),

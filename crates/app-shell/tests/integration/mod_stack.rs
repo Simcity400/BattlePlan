@@ -137,6 +137,17 @@ impl Installed {
         content_reader_layers::playback(&self.identity, Ok(std::sync::Arc::new(pack)), &options).unwrap()
     }
 
+    fn updated(&self, game: &Path, from: &Path) -> content_reader_layers::content::ResolvedContent {
+        (0..)
+            .find_map(|round| {
+                let_the_file_clock_move_on(game.parent().unwrap());
+                std::fs::write(game.join(MOD_IDEAS), format!("ideas = {{ zz_update_{round} = {{ }} }}")).unwrap();
+                let content = self.mount_from(game);
+                (lock_of(&state_of(&content)) != lock_of(from)).then_some(content)
+            })
+            .unwrap()
+    }
+
     fn kept(&self, namespace: &str) -> Vec<PathBuf> {
         content_reader_layers::disk_cache::flush_async();
         let (mut folders, mut found) = (vec![self.options.cache_dir.join("map-cache")], Vec::new());
@@ -375,7 +386,7 @@ fn the_header_names_a_country_again_once_the_game_is_back() {
 
 #[test]
 fn a_page_that_is_open_without_the_game_and_when_it_returns_saves_nothing_incomplete_among_the_complete_results() {
-    use app_details::io::{Reader, attach_overlay_path, open_watched_immediate_in, refresh_analytics};
+    use app_details::io::{Reader, attach_shards, open_shard, open_watched_immediate_in, refresh_analytics};
     use dashboard_engine::live::{Ask, Generation};
     use recorder_forms::recorded::{OpenControl, Refreshed, refresh};
     use replay::campaign::recorded::Threads;
@@ -418,15 +429,17 @@ fn a_page_that_is_open_without_the_game_and_when_it_returns_saves_nothing_incomp
     let worked_out = |cache: &Path, branch: u64, page: Reader| {
         ask(&page, branch);
         let by_row = by_row.clone();
+        let primary = page.native().reader().primary_file().unwrap();
         let shown = Arc::new(Mutex::new(page));
         let show = Arc::clone(&shown);
         let control = OpenControl {
             cache_root: Some(cache.to_owned()),
             on_shard_ready: Some(Arc::new(move |path: PathBuf, groups: Vec<String>| {
                 let mut page = show.lock().unwrap();
-                *page = attach_overlay_path(&page, &path, &groups).expect("a finished file is shown");
+                let shard = open_shard(&primary, &path, groups.clone()).expect("a finished file is shown");
+                *page = attach_shards(&page, std::slice::from_ref(&shard)).unwrap();
                 let rows: Vec<String> = groups.into_iter().filter(|name| by_row.contains(name)).collect();
-                page.native().keep_rows(&rows, &Generation::new(0));
+                page.native().keep_rows(shard.folder(), &rows, &Generation::new(0));
             })),
             ..OpenControl::default()
         };
@@ -447,9 +460,10 @@ fn a_page_that_is_open_without_the_game_and_when_it_returns_saves_nothing_incomp
     with(&game, &mut || {
         let (branch, opened) = page.take().unwrap();
         let control = OpenControl { cache_root: Some(used.clone()), ..OpenControl::default() };
-        let refreshed = refresh_analytics(&recording, &opened, &Default::default(), &control, true, || {}).unwrap();
+        let opened = Arc::new(opened);
+        let refreshed = refresh_analytics(&recording, &Mutex::new(Arc::clone(&opened)), &Default::default(), &control, true, || {}).unwrap();
         let Ok((_, page)) = refreshed else { panic!("the analytics are worked out again") };
-        page.native().keep_rows(&by_row.iter().cloned().collect::<Vec<_>>(), &Generation::new(0));
+        page.native().keep_rows(page.native().results_folder().unwrap(), &by_row.iter().cloned().collect::<Vec<_>>(), &Generation::new(0));
         assert_eq!(page.content_generation(), opened.content_generation() + 1, "it is another content");
         assert!(page.current_countries(branch).is_some(), "and its countries are read before it is shown");
         let shown = ask(&page, branch);
@@ -494,6 +508,72 @@ fn an_open_page_that_is_held_keeps_its_content_when_the_game_folders_change_afte
         page.native().facts(opened.branches[0].id).unwrap().definitions.release_caches();
     }
     assert_eq!((months(&held), months(&free)), (None, Some(7)), "only the page that is not held takes the new folders");
+}
+
+#[test]
+fn what_was_worked_out_without_the_game_is_shown_first_when_the_campaign_is_opened_again() {
+    use recorder_forms::rebuild::Demand;
+    use recorder_forms::recorded::{OpenControl, Refreshed, refresh};
+    use replay::campaign::recorded::Threads;
+    use std::sync::{Arc, Mutex};
+
+    app_shell::install();
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-again-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir_all(&root.0).unwrap();
+    let (recording, away) = (root.0.join("again.battleplan"), root.0.join("away"));
+    recorder::Campaign::relying_on_the_installation(&root.0).uninterrupted(&recording, 0..24);
+    let forms: Vec<String> = recorder_forms::cache::all_group_names().into_iter().filter(|name| !name.contains('?')).take(3).collect();
+    let [one, two, missing] = &forms[..] else { panic!("there are three forms to work out: {forms:?}") };
+    for (page, other) in [(one, two), (two, one)] {
+        let derived = |wanted: &[&String]| {
+            let shown = Arc::new(Mutex::new(Vec::<(bool, Vec<String>)>::new()));
+            let sink = Arc::clone(&shown);
+            let control = OpenControl {
+                wanted_groups: Some(wanted.iter().map(|name| (*name).clone()).collect()),
+                cache_root: Some(root.0.join(page)),
+                demand: Arc::new(Demand::of([page.clone()].into())),
+                on_shard_ready: Some(Arc::new(move |path: PathBuf, groups: Vec<String>| sink.lock().unwrap().push((path.extension().is_some_and(|kind| kind == "form"), groups)))),
+                ..OpenControl::default()
+            };
+            let refreshed = content_reader_layers::with_install_dirs(away.clone(), away.join("user"), || refresh(&recording, Threads::Global, &control, || {}, None));
+            assert!(matches!(refreshed, Ok(Refreshed::Updated { .. })));
+            let shown = shown.lock().unwrap().clone();
+            shown
+        };
+        derived(&[page]);
+        derived(&[other]);
+        let expected = [(true, vec![page.clone()]), (true, vec![other.clone()]), (false, vec![missing.clone()])];
+        assert_eq!(derived(&[page, other, missing]), expected, "what was kept is shown before the rest is made, the page's own first");
+    }
+}
+
+#[test]
+fn a_dataset_that_says_it_reads_no_content_is_not_handed_any() {
+    use dataset::{Facts, Registration};
+    use std::sync::Arc;
+
+    app_shell::install();
+    let kept_content = |registration: Registration| {
+        recorder_forms::instances(registration.descriptor()).iter().any(|instance| {
+            let facts = Facts::default();
+            let kept = || Arc::strong_count(&facts.definitions) > 1 || Arc::strong_count(&facts.groups) > 1;
+            match registration {
+                Registration::Chain(dataset) => {
+                    let _open = (dataset.open)(instance, &facts);
+                    kept()
+                }
+                Registration::Stream(dataset) => {
+                    let _open = (dataset.open)(instance, &facts);
+                    kept()
+                }
+            }
+        })
+    };
+    let (reading, not_reading): (Vec<Registration>, Vec<Registration>) = catalogue::datasets().partition(|registration| registration.descriptor().content);
+    let handed = |of: &[Registration]| of.iter().filter(|registration| kept_content(**registration)).map(|registration| registration.descriptor().name).collect::<Vec<_>>();
+    assert_eq!(handed(&not_reading), Vec::<&str>::new(), "these keep the game's definitions or unit groups, so they can answer from them, and say that they read no content");
+    assert!(handed(&reading).contains(&"production.produced"), "a dataset that reads content is seen to keep it");
 }
 
 #[test]
@@ -576,6 +656,112 @@ fn content_read_again_is_refused_only_when_its_files_changed() {
     }
 }
 
+fn files_hashed(game: &Path, user: &Path, cache: &Path) -> u64 {
+    let options = content_reader_layers::GatherOptions { game_dir: game.to_owned(), user_dir: user.to_owned(), cache_dir: cache.to_owned(), dlc_order: Some(Vec::new()) };
+    content_reader_layers::gather(&options).unwrap().stats.files_read
+}
+
+fn with_wrong_hashes_of_earlier_versions(saved: &Path, cache: &Path) -> [PathBuf; 2] {
+    use content_reader_layers::disk_cache::{KeyHasher, read_verified, write_verified};
+    const WRONG: [u8; 32] = [7; 32];
+    let key = || {
+        let mut key = KeyHasher::new();
+        key.update_str("content hashes");
+        key.finish()
+    };
+    let now = read_verified(saved, 4, key()).expect("the hashes just saved");
+    let (mut third, mut second, mut dated) = (now[..8].to_vec(), Vec::new(), 0u64);
+    let mut at = 8;
+    while at < now.len() {
+        let name_end = at + 4 + u32::from_le_bytes(now[at..at + 4].try_into().unwrap()) as usize;
+        let name = std::str::from_utf8(&now[at + 4..name_end]).unwrap();
+        third.extend_from_slice(&now[at..name_end]);
+        third.push(if now[name_end] == 1 { 0 } else { 2 });
+        third.extend_from_slice(&now[name_end + 1..name_end + 41]);
+        third.extend_from_slice(&WRONG);
+        if let Ok(meta) = std::fs::metadata(name) {
+            let modified = meta.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap();
+            second.extend_from_slice(&now[at..name_end]);
+            second.extend_from_slice(&meta.len().to_le_bytes());
+            second.extend_from_slice(&modified.as_secs().to_le_bytes());
+            second.extend_from_slice(&modified.subsec_nanos().to_le_bytes());
+            second.extend_from_slice(&WRONG);
+            dated += 1;
+        }
+        at = name_end + 73;
+    }
+    assert!(dated > 0, "the earlier file names files of the game");
+    let earlier = ["content-hashes-v2.bin", "content-hashes-v3.bin"].map(|name| cache.join(name));
+    std::fs::create_dir_all(cache).unwrap();
+    std::fs::write(&earlier[0], [b"HOI4HC\x00\x02".as_slice(), &dated.to_le_bytes(), &second].concat()).unwrap();
+    write_verified(&earlier[1], 3, key(), &third).unwrap();
+    earlier
+}
+
+#[test]
+fn saved_hashes_are_taken_only_from_this_version_and_no_program_waits_for_another() {
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-hashes-{}", std::process::id())));
+    let files = mod_files(&root.0);
+    let installed = Installed::new(&root.0, &files.each_ref().map(|(file, text)| (*file, text.as_str())), |_| {});
+    let (game, user) = (installed.options.game_dir.clone(), installed.options.user_dir);
+    let cache = root.0.join("hashes");
+    let saved = || std::fs::read(cache.join("content-hashes-v4.bin")).ok();
+    let read = || {
+        let (told, hears) = std::sync::mpsc::channel();
+        let (game, user, cache) = (game.clone(), user.clone(), cache.clone());
+        std::thread::spawn(move || told.send(files_hashed(&game, &user, &cache)));
+        hears.recv_timeout(std::time::Duration::from_secs(60)).expect("no program waits for the one that is saving")
+    };
+    std::fs::create_dir_all(&cache).unwrap();
+
+    let writing = std::fs::File::create(cache.join("content-hashes.lock")).unwrap();
+    writing.lock().unwrap();
+    let all = read();
+    assert!(all > 0 && saved().is_none(), "while another program saves, the game is hashed without the file");
+    assert_eq!((read(), saved()), (0, None), "and nothing is hashed twice meanwhile");
+    writing.unlock().unwrap();
+    assert_eq!(read(), 0);
+    let kept = saved().expect("the hashes are saved at the next chance");
+
+    let updated = root.0.join("updated");
+    let earlier = with_wrong_hashes_of_earlier_versions(&cache.join("content-hashes-v4.bin"), &updated);
+    assert_eq!(files_hashed(&game, &user, &updated), all, "what an earlier version saved is not believed");
+    assert!(earlier.iter().all(|earlier| !earlier.exists()), "and is cleared away");
+
+    let names = |bytes: &[u8], name: &[u8]| bytes.windows(name.len()).any(|at| at == name);
+    assert!(names(&kept, b"zz_ideas.txt"));
+    std::fs::write(root.0.join("game/user/dlc_load.json"), r#"{"enabled_mods":[],"disabled_dlcs":[]}"#).unwrap();
+    std::fs::remove_dir_all(root.0.join("game/mods/zz")).unwrap();
+    std::fs::create_dir_all(root.0.join("game/common/ideas")).unwrap();
+    std::fs::write(root.0.join("game/common/ideas/new.txt"), "ideas = { }").unwrap();
+    assert!(read() > 0, "a new file is hashed");
+    let kept = saved().unwrap();
+    assert!(names(&kept, b"new.txt"), "and its hash is saved at once");
+    assert!(!names(&kept, b"zz_ideas.txt"), "while what is no longer installed is forgotten");
+}
+
+#[test]
+fn the_app_the_command_line_and_the_recorder_keep_their_hashes_in_one_place() {
+    app_shell::install();
+    let shared = dashboard_core::config::Config::content_cache_dir_in(platform::process()).unwrap();
+    assert_eq!(replay_settings::recorder_settings::content_cache_directory(), shared, "the recorder names the app's folder");
+
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-one-place-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir_all(&root.0).unwrap();
+    let (recording, game, data) = (root.0.join("one.battleplan"), root.0.join("game"), root.0.join("data"));
+    recorder::Campaign::relying_on_the_installation(&root.0).uninterrupted(&recording, 0..2);
+    common::save_folders(&data, &game, &game.join("user"));
+    let mut asked = recorder::command(&root.0);
+    asked.args(["data", "read"]).arg(&recording).args(["politics.idea-names", "--hour", "1", "--data"]).arg(&data);
+    readings(&recorder::envelope(&asked.output().expect("the program starts")));
+
+    let place = platform::Folders::under(&data, &data).content_cache().unwrap();
+    assert!(place.join("content-hashes-v4.bin").is_file(), "the command line keeps them where the app with this profile does");
+    let user = game.join("user");
+    assert!(files_hashed(&game, &user, &place) < files_hashed(&game, &user, &root.0.join("clean")), "and another program goes on from there");
+}
+
 const MOD_IDEAS: &str = "mods/zz/common/ideas/zz_ideas.txt";
 
 fn mod_files(root: &Path) -> [(&'static str, String); 3] {
@@ -646,6 +832,43 @@ fn a_mod_file_changed_behind_the_same_size_and_date_is_noticed() {
     dated(&other, before.modified().unwrap());
     let found = changed();
     assert!(matches!(&found[..], [one] if one.starts_with("Mod ") && one.contains("zz")), "written through its other name: {found:?}");
+}
+
+#[test]
+fn a_second_load_names_the_files_a_visual_mod_supplied_like_the_first() {
+    use content_reader_layers::content::visual::{Choice, RecordedMod, apply, installed};
+
+    let sprite = |texture: &str| format!("spriteTypes = {{\n\tspriteType = {{\n\t\tname = \"GFX_zz_bird\"\n\t\ttexturefile = \"gfx/interface/{texture}.dds\"\n\t}}\n}}\n");
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-look-{}", std::process::id())));
+    let look = format!("name=\"look\"\npath=\"{}\"\n", root.0.join("game/mods/look").display().to_string().replace('\\', "/"));
+    let (files, plain, shown) = (mod_files(&root.0), sprite("zz_plain"), sprite("zz_shown"));
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(file, text)| (*file, text.as_str()))
+        .chain([("user/mod/look.mod", look.as_str()), ("interface/zz_birds.gfx", plain.as_str()), ("mods/look/interface/zz_birds.gfx", shown.as_str())])
+        .collect();
+    let campaign = Installed::new(&root.0, &files, |_| {});
+    let load = || {
+        let (mut content, cancel) = (campaign.mount(), std::sync::atomic::AtomicBool::new(false));
+        let mods = installed(&campaign.options, &cancel).unwrap();
+        let look = mods.iter().find(|found| found.name == "look").unwrap_or_else(|| panic!("the visual mod is installed: {mods:?}"));
+        let recorded: Vec<RecordedMod> = campaign.identity.mods.iter().map(|recorded| RecordedMod { id: recorded.id.clone(), name: recorded.display_name.clone() }).collect();
+        apply(&mut content.layers, &campaign.options, &[Choice { id: look.id.clone(), name: look.name.clone() }], &recorded, &cancel).unwrap();
+        content.layers.set_cache_dir(&campaign.options.cache_dir);
+        let registry = content.layers.artwork("sprites", content_reader_gui::gui::native::resources::Registry::load_object_layers_kept).unwrap();
+        let bird = format!("{:?}", registry.sprite(b"GFX_zz_bird"));
+        let mut notes = Vec::new();
+        content.layers.read_warnings().append_to(&mut notes);
+        (bird, notes)
+    };
+    let first = load();
+    assert!(first.1.iter().any(|note| note.contains("look (1)")), "the mod's file is named: {:?}", first.1);
+    let saved = (0..100_000).any(|_| {
+        std::thread::yield_now();
+        campaign.kept("gui").iter().any(|file| file.extension() == Some(OsStr::new("bin")))
+    });
+    assert!(saved, "the sprites are saved");
+    assert_eq!(load(), first, "and named again when the sprites come from the saved data");
 }
 
 #[test]
@@ -813,6 +1036,249 @@ fn campaigns_with_other_versions_of_a_mod_each_keep_their_saved_data() {
     }
     let settled = |game: &Path| old.mount_from(game).layers.saved().unwrap().recorded_entry("localisation", "packed");
     assert_eq!(settled(&nowhere), settled(&game), "what the recording settles on its own has one place, with the game and without it");
+}
+
+const FOREIGN: &[u8] = b"original";
+
+fn put(file: PathBuf, bytes: &[u8]) -> PathBuf {
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, bytes).unwrap();
+    file
+}
+
+fn ours() -> Vec<u8> {
+    content_reader_layers::disk_cache::encode_frame(1, content_reader_layers::disk_cache::Digest::of([7; 32]), b"data")
+}
+
+fn below(folder: &Path) -> BTreeMap<PathBuf, std::time::SystemTime> {
+    let (mut folders, mut found) = (vec![folder.to_owned()], BTreeMap::new());
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                found.extend(std::fs::metadata(&path).and_then(|file| file.modified()).ok().map(|written| (path, written)));
+            }
+        }
+    }
+    found
+}
+
+fn copied(from: &Path, to: &Path) {
+    for file in below(from).keys() {
+        let copy = to.join(file.strip_prefix(from).unwrap());
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::copy(file, copy).unwrap();
+    }
+}
+
+fn lock_of(state: &Path) -> String {
+    let names: Vec<&str> = state.iter().skip_while(|name| *name != "stacks").skip(1).map(|name| name.to_str().unwrap()).collect();
+    blake3::hash(names.join("/").as_bytes()).to_hex()[..3].to_owned()
+}
+
+fn state_of(content: &content_reader_layers::content::ResolvedContent) -> PathBuf {
+    content.layers.saved().unwrap().entry("derived", "map_regions").parent().unwrap().parent().unwrap().to_owned()
+}
+
+fn tidied(content: &content_reader_layers::content::ResolvedContent) -> (PathBuf, bool) {
+    use content_reader_layers::disk_cache;
+
+    let (layers, mut built) = (&content.layers, false);
+    let place = layers.saved().unwrap().entry("derived", "map_regions");
+    disk_cache::load_or_build_serde(Some(place), &layers.standing(), 1, disk_cache::Digest::of(layers.context_digest()), || {
+        built = true;
+        Ok(String::new())
+    })
+    .unwrap();
+    layers.saved().unwrap().tidy_after_the_first_picture();
+    disk_cache::flush_async();
+    (state_of(content), built)
+}
+
+#[test]
+fn what_was_saved_for_files_from_before_an_update_goes_once_nobody_uses_it_and_nothing_else_does() {
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-outdated-{}", std::process::id())));
+    let files = mod_files(&root.0);
+    let campaign = Installed::new(&root.0, &files.each_ref().map(|(file, text)| (*file, text.as_str())), |_| {});
+    let game = root.0.join("game");
+    let open = campaign.mount();
+    let (before, _) = tidied(&open);
+    let foreign = [
+        put(before.join("derived/own.bin"), FOREIGN), put(before.join("derived/.tmp.001.002"), &ours()), put(before.join("derived/.tmp.1.2"), FOREIGN), put(before.join("derived/.tmp.1.4"), b""),
+        put(before.join("derived/deeper/map.bin"), &ours()), put(before.join("own.txt"), FOREIGN), put(before.parent().unwrap().join("own.txt"), FOREIGN),
+        put(before.with_file_name("installed-mine").join("derived/map.bin"), &ours()),
+    ];
+    let left_behind = put(before.join("derived/.tmp.1.3"), &ours()[..20]);
+
+    let updated = campaign.updated(&game, &before);
+    let (after, _) = tidied(&updated);
+    assert_ne!(before, after);
+    assert!(before.join("derived/map_regions.bin").exists(), "a map that is still open keeps its files");
+    drop(open);
+    let (away, _) = tidied(&campaign.mount_from(&root.0.join("nowhere")));
+    assert!(before.join("derived/map_regions.bin").exists() && after.exists(), "a reader without the game removes nothing");
+    assert_eq!(tidied(&updated), (after.clone(), false));
+    for gone in [before.join("derived/map_regions.bin"), left_behind] {
+        assert!(!gone.exists(), "nobody uses it any more: {}", gone.display());
+    }
+    assert!(after.join("derived/map_regions.bin").exists() && away.join("derived/map_regions.bin").exists());
+    for file in &foreign {
+        assert!(file.exists(), "{} is not ours to remove", file.display());
+    }
+
+    let (newest, _) = tidied(&campaign.updated(&game, &after));
+    assert_ne!(newest, after);
+    assert_eq!(tidied(&updated), (after, false), "a clean-up of an older load");
+    assert!(newest.join("derived/map_regions.bin").exists(), "leaves what came after it");
+}
+
+#[test]
+fn two_installations_keep_what_the_other_one_uses() {
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-two-games-{}", std::process::id())));
+    let files = mod_files(&root.0);
+    let campaign = Installed::new(&root.0, &files.each_ref().map(|(file, text)| (*file, text.as_str())), |_| {});
+    let (game, other) = (root.0.join("game"), root.0.join("other"));
+    copied(&game, &other);
+    std::fs::create_dir_all(other.join("common/ideas")).unwrap();
+    std::fs::write(other.join("common/ideas/zz_only_here.txt"), "ideas = { }").unwrap();
+    let (first, _) = tidied(&campaign.mount_from(&game));
+    let (second, _) = tidied(&campaign.mount_from(&other));
+    assert_ne!(first, second, "their files differ");
+    for _ in 0..2 {
+        assert_eq!(tidied(&campaign.mount_from(&game)), (first.clone(), false), "used in turns, neither builds again");
+        assert_eq!(tidied(&campaign.mount_from(&other)), (second.clone(), false));
+    }
+    let (updated, _) = tidied(&campaign.updated(&game, &first));
+    assert_ne!(updated, first);
+    assert!(!first.exists(), "what was saved before the update goes, but these files are left of it: {:#?}", below(&first));
+    assert!(second.join("derived/map_regions.bin").exists(), "the installation that was not updated keeps its own, but has: {:#?}", below(&second));
+}
+
+#[test]
+fn nothing_is_saved_or_read_without_the_lock() {
+    const NAMES: &str = "mods/zz/localisation/english/zz_l_english.yml";
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-lock-{}", std::process::id())));
+    let files = mod_files(&root.0);
+    let files: Vec<(&str, &str)> = files.iter().map(|(file, text)| (*file, text.as_str())).chain([(NAMES, "\u{feff}l_english:\n zz_bird:0 \"Kestrel\"\n")]).collect();
+    let campaign = Installed::new(&root.0, &files, |_| {});
+    let names = || {
+        let content = campaign.mount();
+        content_reader_localisation::localisation::read_cached(&content.layers, "english", &campaign.options.cache_dir).unwrap();
+        content.layers.saved().is_some()
+    };
+    drop(campaign.mount());
+    let locks: Vec<PathBuf> = below(&campaign.options.cache_dir.join("map-cache/stacks/.locks")).into_keys().collect();
+    let [lock] = &locks[..] else { panic!("one folder, one lock: {locks:?}") };
+    assert_eq!(lock.file_name().unwrap(), &*lock_of(&state_of(&campaign.mount())));
+    let removing = std::fs::File::options().write(true).open(lock).unwrap();
+    removing.lock().unwrap();
+    assert!(!names(), "a map that meets the clean-up at work does not wait");
+    assert!(campaign.kept("localisation").is_empty(), "and the names are not saved behind its back");
+    removing.unlock().unwrap();
+    assert!(names());
+    let content = campaign.mount();
+    assert_eq!(campaign.kept("localisation").len(), 1);
+    assert!(removing.try_lock().is_err(), "whoever has the content open holds the lock");
+    drop(content);
+    assert!(removing.try_lock().is_ok());
+    assert_eq!(std::fs::metadata(lock).unwrap().len(), 0);
+}
+
+#[test]
+fn nothing_is_removed_where_a_link_leads_elsewhere() {
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-links-{}", std::process::id())));
+    let files = mod_files(&root.0);
+    let campaign = Installed::new(&root.0, &files.each_ref().map(|(file, text)| (*file, text.as_str())), |_| {});
+    let (state, _) = tidied(&campaign.mount());
+    let (stack, cache) = (state.parent().unwrap().to_owned(), campaign.options.cache_dir.clone());
+    let game = state.file_name().unwrap().to_str().unwrap().rsplit_once('-').unwrap().1;
+    let outdated = (0_u64..).map(|files| stack.join(format!("installed-{files:016x}-{game}"))).find(|outdated| lock_of(outdated) != lock_of(&state)).unwrap();
+    copied(&state, &outdated);
+    let data = outdated.join("derived").join("map_regions.bin");
+    let map_cache = cache.join("map-cache");
+    for (round, link) in [outdated.join("derived"), outdated.clone(), stack, map_cache.join("stacks"), map_cache, cache].iter().enumerate() {
+        let elsewhere = root.0.join(format!("elsewhere-{round}"));
+        std::fs::rename(link, &elsewhere).unwrap();
+        crate::acceptance::link_folder(link, &elsewhere);
+        tidied(&campaign.mount());
+        assert!(data.exists(), "a link at {}", link.display());
+        #[cfg(windows)]
+        std::fs::remove_dir(link).unwrap();
+        #[cfg(not(windows))]
+        std::fs::remove_file(link).unwrap();
+        std::fs::rename(&elsewhere, link).unwrap();
+    }
+    tidied(&campaign.mount());
+    assert!(!outdated.exists(), "without a link it goes");
+}
+
+#[test]
+fn after_a_game_update_the_map_loads_and_one_state_is_left_which_another_campaign_finds() {
+    use crate::common::map::{Session, another_campaign, world};
+
+    let session = Session::new("map-after-an-update");
+    let states = || {
+        let mut states = BTreeMap::<PathBuf, BTreeMap<PathBuf, std::time::SystemTime>>::new();
+        for (file, written) in below(&session.folder) {
+            if let Some(state) = file.ancestors().find(|folder| folder.is_dir() && folder.file_name().is_some_and(|name| name.to_string_lossy().starts_with("installed-"))) {
+                states.entry(state.to_owned()).or_default().insert(file.clone(), written);
+            }
+        }
+        states
+    };
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        for _ in 0..60 {
+            if done() {
+                return;
+            }
+            session.ok(&["app", "wait", "--seconds", "1"]);
+        }
+        panic!("{what}: {:#?}\n{}", states(), session.log_tail());
+    };
+    let has_models = |files: &BTreeMap<PathBuf, std::time::SystemTime>| files.keys().any(|file| file.extension() == Some(OsStr::new("bin")) && file.parent().is_some_and(|folder| folder.ends_with("mesh")));
+    let stop = || {
+        session.ok(&["session", "stop", "--all"]);
+        for lock in below(&session.folder).into_keys().filter(|file| file.parent().is_some_and(|folder| folder.ends_with("stacks/.locks"))) {
+            let used_by_the_session = std::fs::File::options().write(true).open(lock).unwrap();
+            used_by_the_session.lock().unwrap();
+            used_by_the_session.unlock().unwrap();
+        }
+    };
+    let (first, second) = (session.folder.join("first.battleplan"), session.folder.join("second.battleplan"));
+    let game = world(&first);
+    another_campaign(&second, &game);
+
+    session.open(&game, &first);
+    session.loaded(0, &[]);
+    until("the first load saves", &|| states().values().any(has_models));
+    stop();
+    let before = states();
+    let [(old, _)] = &before.iter().collect::<Vec<_>>()[..] else { panic!("one state is saved: {before:#?}") };
+
+    let (shaders, away) = (game.game_dir.join("gfx").join("FX"), session.folder.join("shaders-away"));
+    std::fs::rename(&shaders, &away).unwrap();
+    session.open(&game, &first);
+    session.refused();
+    stop();
+    assert_eq!(states().get(*old), before.get(*old), "a load that fails removes nothing");
+    std::fs::rename(&away, &shaders).unwrap();
+
+    std::fs::write(game.game_dir.join("gfx").join("interface").join("zz_new_with_the_update.dds"), "an update's new picture").unwrap();
+    session.open(&game, &first);
+    session.loaded(0, &[]);
+    until("one state is left, with the data of the files installed now", &|| {
+        let saved = states();
+        saved.len() == 1 && saved.iter().all(|(state, files)| state != *old && has_models(files))
+    });
+    stop();
+    let updated = states();
+
+    session.open(&game, &second);
+    session.loaded(0, &[]);
+    stop();
+    assert_eq!(states(), updated, "another campaign with the same mods finds every file and writes none");
 }
 
 #[test]

@@ -8,7 +8,7 @@ use replay_recording::records::RecoveryNote;
 use replay::campaign::{Revision, file, recorded::{Recorded, Threads, Which}};
 use replay_live::{self as live, Admit, Applied, Asked, Committed, Compaction, FactsFile, Host, LiveWriter, Progress};
 use replay_journal::columnar_journal::{Journal, Source};
-use replay_settings::{packing::{Packing, Phase}, publication, recorder_settings::RecorderSettings};
+use replay_settings::{packing::{Packing, Phase}, publication, recorder_settings::{RecorderSettings, same_path}};
 use replay_files::recording_files::{self, NamesLock};
 use recorder_derive_framework::framework::Writers;
 use replay_columnar::{manifest::Status, store::Store};
@@ -203,6 +203,10 @@ pub fn locate(replay_dir: &Path, campaign: &str) -> Result<Option<PathBuf>> {
         )),
         (unsaved, saved) => Ok(unsaved.or(saved)),
     }
+}
+
+fn recording_of(own: Option<PathBuf>, replay_dir: &Path, campaign: &str) -> Result<Option<PathBuf>> {
+    own.map_or_else(|| locate(replay_dir, campaign), |own| Ok(Some(own)))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -468,6 +472,8 @@ struct Campaign {
     defer_compactions: bool,
     parallel_compression: bool,
     game_saved: Option<Hour>,
+    wrote: Option<live::Wrote>,
+    renamed: bool,
 }
 
 enum Named<'a> {
@@ -606,7 +612,13 @@ impl Campaign {
                 report(campaign, &outcome);
             }
             self.done.insert(capture);
-            self.writer = None;
+            self.let_go();
+        }
+    }
+
+    fn let_go(&mut self) {
+        if let Some((_, writer, _)) = self.writer.take() {
+            self.wrote = writer.into_wrote().or(self.wrote.take());
         }
     }
 
@@ -633,8 +645,9 @@ impl Campaign {
             Some(_) => None,
             None => Some(NamesLock::wait(replay_dir).map_err(|error| failure(replay_dir, error))?),
         };
-        finish_discard(&campaign_dir, replay_dir, campaign)?;
-        let located = locate(replay_dir, campaign)?;
+        finish_discard(&campaign_dir, replay_dir, campaign, self.own_place())?;
+        self.renamed |= self.wrote().is_some_and(live::Wrote::renamed_by_others);
+        let located = recording_of(self.own_place(), replay_dir, campaign)?;
         let path = match &located {
             Some(path) => path.clone(),
             None => {
@@ -663,12 +676,13 @@ impl Campaign {
             Err(error)
                 if error.kind() == std::io::ErrorKind::InvalidData
                     && is_unsaved_recording(&path)
-                    && writing.as_ref().is_some_and(|writing| writing.before.is_none())
+                    && writing.as_ref().is_some_and(|writing| {
+                        writing.checkpoint().is_none()
+                            && writing.target.as_deref().is_some_and(|target| same_path(target, replay_dir))
+                    })
                     && no_revision(&path)
-                    && replay_journal::columnar_journal::segments(&campaign_dir).is_ok_and(|held| {
-                        held.iter()
-                            .any(|(held, segment, _)| *held == capture && *segment == 0)
-                    }) =>
+                    && replay_journal::columnar_journal::segments(&campaign_dir)
+                        .is_ok_and(|held| held.first().is_some_and(|(capture, segment, _)| (*capture, *segment) == (0, 0))) =>
             {
                 fs::remove_file(&path).map_err(|error| failure(&path, error))?;
                 open()
@@ -702,6 +716,28 @@ impl Campaign {
             .start(writer.segments())
             .map_err(|error| failure(&campaign_dir, error))?;
         self.writer = Some((capture, writer, journal));
+        Ok(())
+    }
+
+    fn wrote(&mut self) -> Option<&mut live::Wrote> {
+        match &mut self.writer {
+            Some((_, writer, _)) => Some(writer.wrote()),
+            None => self.wrote.as_mut(),
+        }
+    }
+
+    fn own_place(&mut self) -> Option<PathBuf> {
+        self.wrote()?.now()
+    }
+
+    fn keep_chosen_name(&mut self, replay_dir: &Path, campaign: &str, settings: &Path) -> Result<()> {
+        self.renamed |= self.wrote().is_some_and(live::Wrote::renamed_by_others);
+        if self.renamed {
+            let folder = fs::canonicalize(replay_dir).map_err(|error| failure(replay_dir, error))?;
+            let applied = RecorderSettings::update_at(settings, |settings| settings.choose_name(&folder, campaign, true)).map_err(|error| failure(settings, error))?;
+            drop(applied.logged("The recording’s chosen name"));
+            self.renamed = false;
+        }
         Ok(())
     }
 
@@ -847,7 +883,7 @@ impl Live {
                             "Campaign {name} is not being written; it is tried again: {error}"
                         );
                     }
-                    campaign.writer = None;
+                    campaign.let_go();
                     campaign.error = Some((error, Instant::now() + RETRY));
                 }
             }
@@ -888,6 +924,12 @@ impl Live {
         waiting
     }
 
+    pub fn has_more_to_read(&self, campaign: &str) -> bool {
+        self.campaigns
+            .get(campaign)
+            .is_none_or(|held| held.waiting.is_some() || held.error.is_some())
+    }
+
     pub fn unsaved(&self, campaign: &str) -> Option<Unsaved> {
         let held = self.campaigns.get(campaign)?;
         let undecided = held.waiting.is_some();
@@ -923,7 +965,7 @@ impl Live {
             if campaign.waiting.is_some() || campaign.error.is_some() {
                 continue;
             }
-            if let Some(file) = predicted(campaign, replay_dir, name, naming) {
+            if let Some(file) = predicted(campaign, replay_dir, naming) {
                 names.insert(name.clone(), file);
             }
         }
@@ -938,8 +980,8 @@ impl Live {
         naming: Naming<'_>,
     ) -> Result<Option<PathBuf>> {
         let lock = NamesLock::wait(replay_dir).map_err(|error| failure(replay_dir, error))?;
-        finish_discard(&session_dir.join(campaign), replay_dir, campaign)?;
         let held = self.campaigns.entry(campaign.to_owned()).or_default();
+        finish_discard(&session_dir.join(campaign), replay_dir, campaign, held.own_place())?;
         if let Some((error, _)) = &held.error {
             return Err(format!(
                 "{error}; its hours are not written yet, so nothing was saved"
@@ -976,8 +1018,14 @@ impl Live {
                 Reached::Journal => {}
             }
         }
-        let saved = save_locked(replay_dir, campaign, naming, &Named::Live)?;
+        let saved = match recording_of(held.own_place(), replay_dir, campaign)? {
+            Some(path) => Some(save_located(replay_dir, campaign, &path, naming, &Named::Live)?),
+            None => None,
+        };
         if let Some((path, _)) = &saved {
+            if let Some(wrote) = held.wrote() {
+                wrote.moved(path);
+            }
             note_saved(&session_dir.join(campaign), path)?;
         } else if held.observed.unsaved != 0 {
             return Err(failure(replay_dir, format!("no recording of campaign {campaign}; nothing saved")));
@@ -999,10 +1047,9 @@ impl Live {
         replay_dir: &Path,
         campaign: &str,
         dropped: Discarded,
-    ) -> Result<()> {
-        if let Some(held) = self.campaigns.get_mut(campaign) {
-            held.writer = None;
-        }
+    ) -> Result<bool> {
+        let held = self.campaigns.entry(campaign.to_owned()).or_default();
+        held.let_go();
         let campaign_dir = session_dir.join(campaign);
         if producing(&campaign_dir)? {
             return Err(failure(
@@ -1010,11 +1057,17 @@ impl Live {
                 "the game still holds it; discard it once recording stops",
             ));
         }
-        self.campaigns.remove(campaign);
+        **held = Campaign { wrote: held.wrote.take(), ..Campaign::default() };
         let _lock = NamesLock::wait(replay_dir).map_err(|error| failure(replay_dir, error))?;
-        note_discard_locked(&campaign_dir, replay_dir, campaign, dropped)?;
-        finish_discard(&campaign_dir, replay_dir, campaign)?;
-        Ok(())
+        let own = held.own_place();
+        let wrote = own.is_some();
+        note_discard_locked(&campaign_dir, replay_dir, campaign, dropped, own.clone())?;
+        finish_discard(&campaign_dir, replay_dir, campaign, own)?;
+        if dropped == Discarded::Unsaved && let Some(own) = held.own_place() {
+            cut(&own, campaign, Keep::Saved)?;
+        }
+        self.campaigns.remove(campaign);
+        Ok(wrote)
     }
 }
 
@@ -1047,9 +1100,9 @@ fn waiting_bytes(path: Option<&Path>) -> u64 {
     newest.revision.length - newest.saved.map_or(0, |saved| saved.length)
 }
 
-fn live_contents(held: &mut Campaign, replay_dir: &Path, campaign: &str, through: Option<Hour>) -> Option<(Contents, Option<PathBuf>)> {
+fn live_contents(held: &mut Campaign, through: Option<Hour>) -> Option<Contents> {
+    let existing = held.own_place();
     let (_, writer, _) = held.writer.as_ref()?;
-    let existing = locate(replay_dir, campaign).ok()?;
     let base = held.base.get_or_insert_with(|| {
         let recorded = Recorded::open_newest(existing.as_deref()?).ok()?;
         Contents::for_prediction(&recorded).ok()
@@ -1079,24 +1132,22 @@ fn live_contents(held: &mut Campaign, replay_dir: &Path, campaign: &str, through
         (Some(base), Some(added)) => base.then(added),
         (base, added) => base.or(added)?,
     };
-    let contents = match through {
+    Some(match through {
         Some(through) => contents.through(through),
         None => contents,
-    };
-    Some((contents, existing))
+    })
 }
 
 fn predicted(
     held: &mut Campaign,
     replay_dir: &Path,
-    campaign: &str,
     naming: Naming<'_>,
 ) -> Option<String> {
     let writing = held.writer.as_ref()?.1.path();
     if !is_unsaved_recording(writing) {
         return writing.file_stem()?.to_str().map(str::to_owned);
     }
-    let (contents, _) = live_contents(held, replay_dir, campaign, None)?;
+    let contents = live_contents(held, None)?;
     let predicted = contents.predicted(naming.localisation)?;
     if let Some(report) = naming.report {
         report(predicted.by_tag.as_deref());
@@ -1151,9 +1202,9 @@ fn save_reached(held: &Campaign) -> Option<Hour> {
     (finished || latest.is_some_and(|latest| latest >= saved)).then_some(saved)
 }
 
-fn saved_stem(held: &mut Campaign, replay_dir: &Path, campaign: &str, naming: Naming<'_>) -> Option<String> {
+fn saved_stem(held: &mut Campaign, naming: Naming<'_>) -> Option<String> {
     let through = save_reached(held)?;
-    let (contents, _) = live_contents(held, replay_dir, campaign, Some(through))?;
+    let contents = live_contents(held, Some(through))?;
     let name = contents.predicted(naming.localisation)?;
     if let Some(report) = naming.report {
         report(name.by_tag.as_deref());
@@ -1162,21 +1213,32 @@ fn saved_stem(held: &mut Campaign, replay_dir: &Path, campaign: &str, naming: Na
 }
 
 fn place_saved(held: &mut Campaign, replay_dir: &Path, campaign: &str, naming: Naming<'_>) {
+    if (save_reached(held).is_some() || !held.committed.is_empty())
+        && let Err(error) = held.keep_chosen_name(replay_dir, campaign, naming.settings)
+    {
+        eprintln!("Campaign {campaign} has a new name that could not be kept yet: {error}");
+        return;
+    }
     if held.writer.is_none() {
-        let Some(hour) = save_reached(held) else { return };
+        let Some(hour) = save_reached(held).filter(|_| held.observed.span.is_some()) else { return };
         held.game_saved = None;
         let placed = NamesLock::wait(replay_dir)
             .map_err(|error| failure(replay_dir, error))
-            .and_then(|_lock| match locate(replay_dir, campaign)? {
-                Some(path) if !is_unsaved_recording(&path) => {
-                    let named = Named::Ended { through: Some(hour), observed: Some(&held.observed) };
-                    place(replay_dir, campaign, &path, naming, &named).map(Some)
-                }
-                _ => Ok(None),
+            .and_then(|_lock| {
+                let path = match held.wrote() {
+                    Some(wrote) => wrote.now(),
+                    None => locate(replay_dir, campaign)?,
+                };
+                let Some(path) = path.filter(|path| !is_unsaved_recording(path)) else { return Ok(None) };
+                let named = Named::Ended { through: Some(hour), observed: Some(&held.observed) };
+                place(replay_dir, campaign, &path, naming, &named).map(Some)
             });
         match placed {
             Ok(Some((path, unrenamed))) => {
                 println!("Campaign {campaign}: the recording is now {}", path.display());
+                if let Some(wrote) = held.wrote() {
+                    wrote.moved(&path);
+                }
                 if let Some(unrenamed) = unrenamed {
                     eprintln!("{unrenamed}");
                 }
@@ -1186,7 +1248,7 @@ fn place_saved(held: &mut Campaign, replay_dir: &Path, campaign: &str, naming: N
         }
         return;
     }
-    let saved = saved_stem(held, replay_dir, campaign, naming);
+    let saved = saved_stem(held, naming);
     let Some((_, writer, _)) = &mut held.writer else {
         return;
     };
@@ -1202,13 +1264,16 @@ fn place_saved(held: &mut Campaign, replay_dir: &Path, campaign: &str, naming: N
     let renaming = matches!(named, Named::Saved(_));
     let placed = NamesLock::wait(replay_dir)
         .map_err(|error| failure(replay_dir, error))
-        .and_then(|_lock| place(replay_dir, campaign, writer.path(), naming, &named));
+        .and_then(|_lock| {
+            let path = writer.wrote().now().ok_or("where its file is now is not known")?;
+            place(replay_dir, campaign, &path, naming, &named)
+        });
     match placed {
         Ok((path, unrenamed)) => {
             if path != writer.path() {
                 println!("Campaign {campaign}: the recording is now {}", path.display());
             }
-            writer.moved(&path);
+            writer.wrote().moved(&path);
             if let Some(unrenamed) = unrenamed {
                 eprintln!("{unrenamed}");
             }
@@ -1416,7 +1481,7 @@ fn cut(path: &Path, campaign: &str, keep: Keep<'_>) -> Result<()> {
 
 pub fn note_discard(session_dir: &Path, replay_dir: &Path, campaign: &str) -> Result<()> {
     let _lock = NamesLock::wait(replay_dir).map_err(|error| failure(replay_dir, error))?;
-    note_discard_locked(&session_dir.join(campaign), replay_dir, campaign, Discarded::Session)
+    note_discard_locked(&session_dir.join(campaign), replay_dir, campaign, Discarded::Session, None)
 }
 
 fn note_discard_locked(
@@ -1424,9 +1489,10 @@ fn note_discard_locked(
     replay_dir: &Path,
     campaign: &str,
     dropped: Discarded,
+    own: Option<PathBuf>,
 ) -> Result<()> {
     let newest = || -> Result<Option<file::Newest>> {
-        locate(replay_dir, campaign)?
+        recording_of(own.clone(), replay_dir, campaign)?
             .map(|path| file::intact_newest(&path).map_err(|error| failure(&path, error)))
             .transpose()
     };
@@ -1487,17 +1553,17 @@ fn note_saved(campaign_dir: &Path, path: &Path) -> Result<()> {
     )
 }
 
-fn finish_discard(campaign_dir: &Path, replay_dir: &Path, campaign: &str) -> Result<()> {
+fn finish_discard(campaign_dir: &Path, replay_dir: &Path, campaign: &str, own: Option<PathBuf>) -> Result<()> {
     let Some(writing) = read_writing(campaign_dir)?.filter(|writing| writing.discarding) else {
         return Ok(());
     };
     let session_dir = campaign_dir.parent().ok_or_else(|| failure(campaign_dir, "no session folder"))?;
     let target = writing.discard_target(session_dir)?;
-    if !replay_settings::recorder_settings::same_path(&target, replay_dir) {
+    if !same_path(&target, replay_dir) {
         return Err(failure(replay_dir, format!("the discard belongs to {}; journal retained", target.display())));
     }
     let checkpoint = writing.checkpoint();
-    let located = locate(replay_dir, campaign)?;
+    let located = recording_of(own, replay_dir, campaign)?;
     if let Some(path) = &located {
         cut(path, campaign, Keep::Session(checkpoint, &source_of(session_dir)?))?;
     } else if checkpoint.is_some() {
@@ -1533,7 +1599,7 @@ pub fn reconcile_session(session_dir: &Path, replay_dir: &Path) -> Result<()> {
         if entry.path().join(WRITING_FILE).is_file()
             && let Some(campaign) = entry.file_name().to_str()
         {
-            finish_discard(&entry.path(), replay_dir, campaign)?;
+            finish_discard(&entry.path(), replay_dir, campaign, None)?;
         }
     }
     Ok(())
@@ -1650,11 +1716,14 @@ pub(super) fn end_campaign(
     let omitted = std::mem::take(&mut held.omitted);
     let observed = std::mem::take(&mut held.observed);
     let named = Named::Ended { through: held.game_saved, observed: Some(&observed) };
-    drop(held);
+    held.let_go();
+    held.base = None;
     let _write = Packing::phase(Phase::Write);
     let _lock = NamesLock::wait(replay_dir).map_err(|error| failure(replay_dir, error))?;
+    held.keep_chosen_name(replay_dir, campaign, naming.settings)?;
     let writing = read_writing(&campaign_dir)?;
-    let located = locate(replay_dir, campaign)?;
+    let located = recording_of(held.own_place(), replay_dir, campaign)?;
+    drop(held);
     let created = after(located.as_deref())?;
     let mut ended = Ended {
         omitted,
@@ -1674,8 +1743,7 @@ pub(super) fn end_campaign(
             attach_facts(session_dir, path)?;
         }
         let path = if save {
-            let (path, unrenamed) = save_locked(replay_dir, campaign, naming, &named)?
-                .ok_or_else(|| failure(path, "the recording is gone"))?;
+            let (path, unrenamed) = save_located(replay_dir, campaign, path, naming, &named)?;
             ended.unrenamed = unrenamed;
             path
         } else {

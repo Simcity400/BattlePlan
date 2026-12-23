@@ -10,7 +10,7 @@ use scene_style::{FamilyStyles, SpaceRole, Tokens, TypeRole};
 
 use crate::components::{self as kit_ui, Kind, Kit, Severity, Size};
 use crate::missing::RECORDING_GAP;
-use widget_core::date::{format_date_time, game_date};
+use widget_core::date::game_date;
 
 pub const SEARCH: &str = "Find A Campaign";
 pub(crate) const SEARCH_SHORT: &str = "Find";
@@ -19,7 +19,7 @@ pub(crate) fn search_hint(room: f32, width_of: impl Fn(&str) -> f32) -> &'static
     if width_of(SEARCH) <= room { SEARCH } else { SEARCH_SHORT }
 }
 pub const TIMELINE: &str = "Campaign Timeline";
-pub const NO_CAMPAIGN: &str = "Welcome to BattlePlan";
+pub const NO_CAMPAIGN: &str = "Welcome To BattlePlan";
 pub(crate) const NO_LIBRARY_FOLDER: &str = "No Recordings Folder";
 pub const OPENING: &str = "Opening The Campaign";
 pub(crate) const UPGRADING_SAVE_FORMAT: &str = "Upgrading save format";
@@ -30,7 +30,7 @@ pub const NOTICES: &str = "Notices";
 pub const NO_LIBRARY: &str = NO_LIBRARY_FOLDER;
 pub const OPEN_REPLAY: &str = "Open A Replay";
 #[cfg(windows)]
-pub const RECORD_CAMPAIGN: &str = "Record my campaign";
+pub const RECORD_CAMPAIGN: &str = "Record Campaign";
 pub(crate) const CHOOSE_FOLDER: &str = "Choose Folder";
 pub const PLAY: &str = "Play";
 pub const REPLAY: &str = "Play From Start";
@@ -42,7 +42,7 @@ pub use app_base::ui_types::FailureDetail;
 
 pub const SCANNING: &str = crate::missing::BUSY;
 pub const EMPTY_FOLDER: &str = "No Recordings";
-pub use crate::popovers::NO_MATCHING_RECORDINGS;
+pub use crate::popovers::{NO_LONGER_HERE, NO_MATCHING_RECORDINGS};
 pub const READ_AGAIN: &str = "Read The Folder Again";
 pub(crate) const LIBRARY_UNREADABLE: &str = "Recordings Folder Unreadable";
 pub const BRANCHES: &str = "Branches";
@@ -176,11 +176,15 @@ pub struct Chrome {
     page_scroll: std::collections::HashMap<app_state::layout::PageId, widget_core::list::SmoothScroll>,
     page_scrolling: bool,
     page_scrolled: bool,
+    menus_moving: bool,
     kit: Kit,
     mirror: crate::kept::Mirror,
     published: crate::access::Published,
     area: Option<egui::Rect>,
     kept: Option<crate::kept::Kept>,
+    shelf: Arc<app_state::library::Shelf>,
+    shelf_of: Option<std::path::PathBuf>,
+    still: Option<Still>,
     seen: crate::kept::Seen,
     work: crate::kept::Work,
     primitives: Vec<egui::ClippedPrimitive>,
@@ -238,11 +242,15 @@ impl Chrome {
             page_scroll: std::collections::HashMap::new(),
             page_scrolling: false,
             page_scrolled: false,
+            menus_moving: false,
             kit: Kit::new(tokens, styles, reduced),
             mirror: Default::default(),
             published: Default::default(),
             area: None,
             kept: None,
+            shelf: Arc::default(),
+            shelf_of: None,
+            still: None,
             seen: Default::default(),
             work: Default::default(),
             primitives: Vec::new(),
@@ -308,6 +316,7 @@ impl Chrome {
         }
         self.ctx.set_theme(if tokens.mode == scene_style::Mode::Dark { egui::Theme::Dark } else { egui::Theme::Light });
         self.kit = Kit::new(tokens, styles, reduced);
+        self.remeasure();
     }
 
     pub fn refont(&mut self, families: &scene_text::Families) {
@@ -321,6 +330,7 @@ impl Chrome {
             None
         };
         self.ctx.set_fonts(crate::style::fonts_for(families, catalogue.as_deref()));
+        self.remeasure();
     }
 
     pub fn kit(&self) -> &Kit {
@@ -329,6 +339,13 @@ impl Chrome {
 
     pub fn measure_with(&mut self, text: Arc<dyn scene_marks::TextMeasure + Send + Sync>) {
         self.measure = Some(text);
+        self.remeasure();
+    }
+
+    fn remeasure(&self) {
+        if let Some(text) = &self.measure {
+            crate::menu::measure_with(&self.ctx, Arc::new(widget_core::ctx::Pilled(Arc::clone(text), widget_core::ctx::PillLook::of(&self.kit.tokens))));
+        }
     }
 
     pub fn menus(&self) -> &[crate::menu::Sheet] {
@@ -500,9 +517,28 @@ impl Chrome {
         Some(Out { acts: Vec::new(), scroll: held.scroll, repaint, central: held.central, typing: held.typing, speed_keys: held.speed_keys, platform })
     }
 
+    fn follow_shelf(&mut self, app: &App) {
+        let library = app.library();
+        let next = library.shelf().cloned().unwrap_or_default();
+        let pointed = self.frame.laid.as_ref().and_then(|laid| laid.library).zip(self.ctx.pointer_hover_pos()).is_some_and(|((region, _), at)| crate::frame::input::egui_rect(region).contains(at));
+        let typed = self.ctx.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Key { pressed: true, .. })));
+        let renamed = app.edits().renamed().is_some_and(|path| self.shelf.place(path).is_none() && next.place(path).is_some());
+        let archive = archive_open(&self.ctx);
+        let search = if archive { self.search.as_str() } else { "" };
+        let turned = self.still.as_ref().is_some_and(|still| (still.archive, still.search.as_str()) != (archive, search));
+        if !pointed || typed || renamed || turned || self.shelf_of.as_ref() != library.folder() {
+            self.still = None;
+        } else if self.still.is_none() && !Arc::ptr_eq(&next, &self.shelf) {
+            let shown = find_campaigns(app, &self.shelf, search, archive).library;
+            self.still = (!shown.is_empty()).then(|| Still { archive, search: search.to_owned(), rows: shown.into_iter().map(|at| self.shelf[at].path.clone()).collect(), unread: self.shelf.unread().to_vec() });
+        }
+        (self.shelf, self.shelf_of) = (next, library.folder().cloned());
+    }
+
     fn lay(&mut self, shown: &Shown<'_>, size: crate::shell::Pixels, scale: f32, dt: f32) {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0] as f32, size[1] as f32) / scale);
-        let model = shell_model(&self.ctx, &self.kit, shown, screen, (&mut self.frame, &self.search), dt);
+        self.follow_shelf(shown.app);
+        let model = shell_model(&self.ctx, &self.kit, shown, screen, (&mut self.frame, &self.search), (&self.shelf, self.still.as_ref()), dt);
         let rule = matches!(shown.app.page(), Location::Map | Location::Analytics) && shown.app.campaigns().shown().is_some();
         let current = model.side.as_ref().and_then(|side| side.pages.iter().position(|page| page.current));
         let key = (screen.width().to_bits(), screen.height().to_bits(), rule, self.frame.scroll.pages.to_bits(), self.frame.scroll.library.to_bits(), self.kit_rev);
@@ -562,9 +598,6 @@ impl Chrome {
             return out;
         }
         self.kept = None;
-        if let Some(text) = &self.measure {
-            crate::menu::measure_with(&self.ctx, Arc::new(widget_core::ctx::Pilled(Arc::clone(text), widget_core::ctx::PillLook::of(&self.kit.tokens))));
-        }
         let mut access_acts = Vec::new();
         if let Some(area) = self.area {
             self.published.acts(shown.semantics, area, pixels_per_point * zoom, &events, &mut access_acts);
@@ -600,7 +633,7 @@ impl Chrome {
         let settings = shown.app.settings().value();
         let factor = settings.typography.factor();
         let width = sidebar_width(settings.sidebar.width, None, factor, screen.width());
-        let model = self.model.take().unwrap_or_else(|| frame_model(&self.ctx, shown, &FrameInputs { float: crate::frame::Float::Docked, width, range: sidebar_widths(factor), search: "", narrow: false, motion: &self.frame.motion }));
+        let model = self.model.take().unwrap_or_else(|| frame_model(&self.ctx, shown, &FrameInputs { float: crate::frame::Float::Docked, width, range: sidebar_widths(factor), search: "", narrow: false, motion: &self.frame.motion, library: crate::frame::Window::of(&self.kit.c, self.frame.scroll.library, screen.height()), shelf: &self.shelf, still: self.still.as_ref() }));
         let main = self.frame.laid.as_ref().map_or(screen, |laid| crate::frame::input::egui_rect(laid.main));
         let shell_frame = &mut self.frame;
         let overlay = &mut self.overlay;
@@ -698,8 +731,8 @@ impl Chrome {
                             crate::popovers::about_tooltip(&ctx, &kit, app, shown.spots, shown.pointer.filter(over_page));
                         }
                     }
-                    for (at, (tip, anchor, within)) in shown.tooltips.iter().enumerate() {
-                        kit_ui::tooltip(&ctx, &kit, app_base::chrome_host::tooltip_id(at), tip, *anchor, *within, shown.pointer);
+                    for (at, (tip, place)) in shown.tooltips.iter().enumerate() {
+                        kit_ui::tooltip(&ctx, &kit, app_base::chrome_host::tooltip_id(at), tip, *place, shown.pointer);
                     }
                 }
             } else {
@@ -731,7 +764,7 @@ impl Chrome {
                 Location::Map | Location::Analytics => crate::settings_page::closed(&ctx),
             }
             crate::welcome::settle(app, &mut acts);
-            crate::theme_editor::panel(&ctx, &kit, app, &crate::theme_editor::Seen { refused: shown.draft_refused, fonts: shown.fonts, uses: shown.uses, inspected: shown.inspected }, &mut acts);
+            crate::theme_editor::panel(&ctx, &kit, app, &crate::theme_editor::Seen { fonts: shown.fonts, uses: shown.uses, inspected: shown.inspected }, &mut acts);
             crate::icon_style::popover(&ctx, &kit, app.settings().value(), &mut acts);
             crate::settings_page::prompt(&ctx, &kit, app, &mut acts);
             if let Some(detail) = shown.detail {
@@ -749,6 +782,7 @@ impl Chrome {
             base_shapes = crate::kept::base_shapes(&ctx);
         });
         self.model = Some(model);
+        self.menus_moving = crate::menu::take_moving(&self.ctx);
         self.spotlight = crate::menu::host::spotted(&self.ctx);
         (self.usage, self.inspect, self.editor) = crate::theme_editor::asks(&self.ctx);
         let typing = match self.ctx.memory(|memory| memory.focused()) {
@@ -887,9 +921,6 @@ impl Chrome {
         viewport.focused = Some(focused);
         let kit = self.kit.clone();
         let mut acts = Vec::new();
-        if let Some(text) = &self.measure {
-            crate::menu::measure_with(&self.ctx, Arc::new(widget_core::ctx::Pilled(Arc::clone(text), widget_core::ctx::PillLook::of(&self.kit.tokens))));
-        }
         let overlay = &mut self.overlay;
         let mut central = screen;
         let output = self.ctx.run_ui(raw, |ui| {
@@ -1101,7 +1132,7 @@ impl app_base::chrome_host::ChromeHost for Chrome {
     }
 
     fn card_printed(&self, tip: &widget_core::Tooltip) -> Vec<(String, String)> {
-        crate::components::card_printed(&self.ctx, &self.kit.c, tip)
+        crate::components::card_printed(&self.ctx, &self.kit, tip)
     }
 
     fn any_popover_open(&self) -> bool {
@@ -1202,7 +1233,7 @@ impl app_base::chrome_host::ChromeHost for Chrome {
     }
 
     fn moving(&self) -> bool {
-        self.frame.motion.moving()
+        self.frame.motion.moving() || self.menus_moving
     }
 
     fn run_popout(&mut self, shown: &PopOutShown<'_>, events: Vec<egui::Event>, size: crate::shell::Pixels, scale: (f32, f32), focused: bool) -> Out {
@@ -1493,13 +1524,6 @@ fn peeking(ctx: &egui::Context, kit: &Kit, screen: egui::Rect, width: f32, resiz
     true
 }
 
-fn library_folder(app: &App) -> Option<&std::path::Path> {
-    match app.library().state() {
-        Listing::NoFolder => None,
-        Listing::Reading { folder, .. } | Listing::Listed { folder, .. } | Listing::Failed { folder, .. } => Some(folder),
-    }
-}
-
 pub(crate) fn campaign_name(app: &App, slot: &app_state::session::Slot) -> String {
     let name = slot.path().and_then(|path| path.file_stem()).map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
     match slot.state() {
@@ -1508,15 +1532,11 @@ pub(crate) fn campaign_name(app: &App, slot: &app_state::session::Slot) -> Strin
     }
 }
 
-fn find_campaigns<'a>(app: &'a App, search: &str, archive: bool) -> (app_state::library::Found, Vec<(&'a app_state::library::Entry, String)>) {
+fn find_campaigns(app: &App, shelf: &app_state::library::Shelf, search: &str, archive: bool) -> app_state::library::Found {
     let names: Vec<_> = app.campaigns().roles().map(|(role, slot)| (role, campaign_name(app, slot), slot.path().map(std::path::PathBuf::as_path))).collect();
     let open: Vec<_> = names.iter().map(|(role, name, path)| (*role, name.as_str(), *path)).collect();
-    let show_all = archive || app.campaigns().shown().is_none();
-    let entries: Vec<_> = app.library().entries().iter().filter(|entry| show_all || app.notes().value().pinned(&entry.id, &entry.path)).collect();
-    let labels = entry_labels(&entries, library_folder(app));
-    let library: Vec<_> = labels.iter().map(String::as_str).zip(entries.iter().map(|entry| entry.path.as_path())).collect();
-    let found = app_state::library::find(search, &open, &library, app.library().read_once());
-    (found, entries.into_iter().zip(labels).collect())
+    let pinned = (!archive && app.campaigns().shown().is_some()).then(|| shelf.pinned(app.notes().value()));
+    app_state::library::find(search, &open, shelf, pinned, app.library().read_once())
 }
 
 pub(crate) fn search_field(ui: &mut egui::Ui, kit: &Kit, rect: egui::Rect, search: &mut String, shortcut: Option<app_state::keys::Chord>) -> (bool, egui::Id) {
@@ -1578,7 +1598,7 @@ pub(crate) fn search_slot(ui: &mut egui::Ui, kit: &Kit, rect: egui::Rect, app: &
     if search.trim().is_empty() {
         return;
     }
-    let sole = if *search == previous { sole.cloned() } else { find_campaigns(app, search, true).0.sole };
+    let sole = if *search == previous { sole.cloned() } else { app.library().shelf().and_then(|shelf| find_campaigns(app, shelf, search, true).sole) };
     let Some(sole) = sole else { return };
     ui.ctx().accesskit_node_builder(field, |node| {
         node.set_description(sole.spoken());
@@ -1602,30 +1622,6 @@ pub fn show_campaign(name: &str) -> String {
     format!("Show {name}")
 }
 
-fn entry_labels(entries: &[&app_state::library::Entry], root: Option<&std::path::Path>) -> Vec<String> {
-    let lowered: Vec<String> = entries.iter().map(|entry| entry.name.to_lowercase()).collect();
-    let mut names: HashMap<&str, usize> = HashMap::with_capacity(entries.len());
-    for name in &lowered {
-        *names.entry(name.as_str()).or_default() += 1;
-    }
-    entries
-        .iter()
-        .zip(&lowered)
-        .map(|(entry, lowered)| {
-            let twins = names.get(lowered.as_str()).copied().unwrap_or_default();
-            if twins <= 1 {
-                return entry.name.clone();
-            }
-            let parent = entry.path.parent();
-            let within = parent.zip(root).and_then(|(parent, root)| parent.strip_prefix(root).ok()).filter(|within| !within.as_os_str().is_empty());
-            match within.or_else(|| parent.and_then(std::path::Path::file_name).map(std::path::Path::new)) {
-                Some(place) => format!("{} · {}", entry.name, place.display()),
-                None => entry.path.display().to_string(),
-            }
-        })
-        .collect()
-}
-
 pub(crate) fn mods_label(count: usize) -> String {
     match count {
         0 => NO_MODS.to_owned(),
@@ -1646,7 +1642,7 @@ fn shown_flag(app: &App, header: Option<&HeaderShown>, recording: Option<&app_st
     }
 }
 
-fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str, archive: bool) -> (Arc<[crate::frame::LibLine]>, Option<app_state::library::Sole>) {
+fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, (shelf, still): (&app_state::library::Shelf, Option<&Still>), search: &str, archive: bool, window: crate::frame::Window) -> (crate::frame::Lines, Option<app_state::library::Sole>) {
     use crate::frame::{Enter, Lead, LibLine, Row};
     let app = shown.app;
     let mut lines = Vec::new();
@@ -1662,7 +1658,7 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str, archive: 
         }
         app_state::library::Task::Idle | app_state::library::Task::Running { .. } => {}
     }
-    let (found, candidates) = find_campaigns(app, search, archive);
+    let found = find_campaigns(app, shelf, search, archive);
     let renaming = crate::library_controls::renaming_path(ctx);
     let shown_role = app.campaigns().shown_role();
     for (role, slot) in found.open.iter().filter_map(|role| app.campaigns().slot(*role).map(|slot| (*role, slot))) {
@@ -1675,7 +1671,7 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str, archive: 
         let current = shown_role == Some(role);
         let recording = match slot.state() {
             Campaign::Open { recording, .. } => Some(recording.id.clone()),
-            _ => slot.path().and_then(|path| app.library().entries().iter().find(|entry| entry.path == *path)).map(|entry| entry.id.clone()),
+            _ => slot.path().and_then(|path| shelf.holding(path)).map(|entry| entry.id.clone()),
         };
         let failed = match slot.state() {
             Campaign::Failed { why, gone, .. } => Some((why.as_str(), crate::library_controls::Failure::of(app, (shown.open_failure)(why), *gone))),
@@ -1692,7 +1688,7 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str, archive: 
             shown: current,
             flagged: recording.as_ref().and_then(|recording| app.edits().flag(recording)).is_some(),
             pinned: recording.as_ref()
-                .filter(|id| !id.0.is_empty() && app.library().entries().iter().any(|entry| entry.path == *path && entry.id == **id))
+                .filter(|id| !id.0.is_empty() && shelf.holding(path).is_some_and(|entry| entry.id == **id))
                 .map(|id| app.notes().value().pinned(id, path)),
         });
         let flag = if current { shown_flag(app, shown.header, recording.as_ref()) } else { recording.as_ref().and_then(|recording| app.edits().flag(recording)).and_then(|tag| country_art(shown.header, tag)) };
@@ -1719,11 +1715,10 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str, archive: 
     }
     let opened = lines.iter().any(|line| matches!(line, LibLine::Row(_)));
     let library = app.library();
-    let (entries, problem, folder) = match library.state() {
-        Listing::NoFolder => (&[][..], Some((NO_LIBRARY.to_owned(), Some((CHOOSE_FOLDER, Enter::PickFolder)))), None),
-        Listing::Reading { entries, folder, .. } if entries.is_empty() => (&[][..], Some((SCANNING.to_owned(), None)), Some(folder)),
-        Listing::Reading { entries, folder, .. } | Listing::Listed { entries, folder } => (entries.as_slice(), None, Some(folder)),
-        Listing::Failed { entries, folder, .. } => (entries.as_slice(), None, Some(folder)),
+    let (empty, problem, folder) = match library.state() {
+        Listing::NoFolder => (true, Some((NO_LIBRARY.to_owned(), Some((CHOOSE_FOLDER, Enter::PickFolder)))), None),
+        Listing::Reading { entries, folder, .. } if entries.is_empty() => (true, Some((SCANNING.to_owned(), None)), Some(folder)),
+        Listing::Reading { entries, folder, .. } | Listing::Listed { entries, folder } | Listing::Failed { entries, folder, .. } => (entries.is_empty(), None, Some(folder)),
     };
     let troubled = problem.is_some() || matches!(library.state(), Listing::Failed { .. });
     if let Some((text, action)) = problem {
@@ -1736,15 +1731,17 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str, archive: 
         status_lines(&mut lines, &chrome_controls::status::failure(LIBRARY_UNREADABLE, TRY_AGAIN, why), Enter::Retry);
         lines.push(LibLine::Action(CHOOSE_FOLDER.to_owned(), Enter::PickFolder));
     }
-    let matching = found.library.iter().filter_map(|at| candidates.get(*at));
     if !troubled {
         if found.searching && found.open.is_empty() && found.library.is_empty() {
             lines.push(LibLine::Note(NO_MATCHING_RECORDINGS.to_owned(), None));
-        } else if !opened && entries.is_empty() && library.unread().is_empty() {
+        } else if !opened && empty && shelf.unread().is_empty() {
             lines.push(LibLine::Note(EMPTY_FOLDER.to_owned(), folder.map(|folder| saved_in(folder))));
         }
     }
-    let unread = library.unread();
+    let unread = match still {
+        Some(still) if still.unread.is_empty() != shelf.unread().is_empty() => &still.unread[..],
+        _ => shelf.unread(),
+    };
     if !unread.is_empty() {
         let title = unreadable_count(unread.len());
         let technical: Vec<String> = unread.iter().map(|entry| {
@@ -1755,12 +1752,28 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str, archive: 
         lines.push(LibLine::Action(READ_AGAIN.to_owned(), Enter::Refresh));
         lines.push(details_line(FailureDetail { tone: kit_ui::StatusTone::Warning, title, reason: None, detail: technical.join("\n") }));
     }
-    for (entry, label) in matching {
+    let rows: Vec<Option<usize>> = match still {
+        Some(still) => {
+            let open: Vec<&std::path::Path> = app.campaigns().roles().filter_map(|(_, slot)| slot.path()).map(std::path::PathBuf::as_path).collect();
+            still.rows.iter().filter(|path| !open.contains(&path.as_path())).map(|path| shelf.place(path)).collect()
+        }
+        None => found.library.iter().copied().map(Some).collect(),
+    };
+    let (above, len) = (lines.len(), lines.len() + rows.len());
+    let seen = window.lines(len);
+    let first = seen.start;
+    let mut lines: Vec<LibLine> = lines.into_iter().skip(first).take(seen.end.saturating_sub(first)).collect();
+    for row in rows.iter().take(seen.end.saturating_sub(above)).skip(first.saturating_sub(above)) {
+        let Some(at) = *row else {
+            lines.push(LibLine::Note(NO_LONGER_HERE.to_owned(), None));
+            continue;
+        };
+        let (entry, label) = (&shelf[at], shelf.label(at));
         let flag = app.edits().flag(&entry.id).and_then(|tag| country_art(shown.header, tag));
         lines.push(LibLine::Row(Box::new(Row {
             lead: flag.map_or(Lead::Icon(crate::icons::Icon::File), Lead::Flag),
-            title: label.clone(),
-            spoken: label.clone(),
+            title: label.to_owned(),
+            spoken: label.to_owned(),
             upgrade: None,
             hover: Some(entry.path.display().to_string()),
             current: false,
@@ -1781,7 +1794,7 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str, archive: 
             }),
         })));
     }
-    (lines.into(), found.sole)
+    (crate::frame::Lines::new(len, first, lines), found.sole)
 }
 
 fn export_chip(app: &App) -> Option<crate::frame::ExportChip> {
@@ -1883,6 +1896,13 @@ fn aircraft_chip(shown: &Shown<'_>) -> Option<crate::frame::AircraftChip> {
     }
 }
 
+pub(crate) struct Still {
+    archive: bool,
+    search: String,
+    rows: Vec<std::path::PathBuf>,
+    unread: Vec<app_state::library::Entry>,
+}
+
 pub(crate) struct FrameInputs<'a> {
     pub float: crate::frame::Float,
     pub width: f32,
@@ -1890,6 +1910,9 @@ pub(crate) struct FrameInputs<'a> {
     pub search: &'a str,
     pub narrow: bool,
     pub motion: &'a crate::frame::motion::Motion,
+    pub library: crate::frame::Window,
+    pub shelf: &'a app_state::library::Shelf,
+    pub still: Option<&'a Still>,
 }
 
 fn place_names(app: &App) -> Option<(String, String)> {
@@ -1911,7 +1934,7 @@ fn current_page(app: &App) -> Option<usize> {
     (app.page() == Location::Analytics && app.campaigns().shown().is_some()).then(|| document.pages.iter().position(|page| page.id == document.shown)).flatten()
 }
 
-pub(crate) fn shell_model(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, screen: egui::Rect, (frame, search): (&mut crate::frame::Frame, &str), dt: f32) -> crate::frame::Model {
+pub(crate) fn shell_model(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, screen: egui::Rect, (frame, search): (&mut crate::frame::Frame, &str), (shelf, still): (&app_state::library::Shelf, Option<&Still>), dt: f32) -> crate::frame::Model {
     use crate::frame::Float;
     let c = &kit.c;
     let app = shown.app;
@@ -1950,15 +1973,26 @@ pub(crate) fn shell_model(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, scr
     } else {
         Float::Docked
     };
-    let model = frame_model(ctx, shown, &FrameInputs { float, width, range: sidebar_widths(factor), search, narrow, motion: &frame.motion });
-    let query = model.side.as_ref().filter(|side| side.archive).map(|_| search);
+    let query = (archive_open(ctx) && side_shown(float, &frame.motion) > 0.0).then_some(search);
     if frame.library_query.as_deref() != query {
         frame.library_query = query.map(str::to_owned);
         frame.scroll.library = 0.0;
         frame.scroll.library_target = 0.0;
         frame.scroll.library_started = false;
     }
-    model
+    frame_model(ctx, shown, &FrameInputs { float, width, range: sidebar_widths(factor), search, narrow, motion: &frame.motion, library: crate::frame::Window::of(c, frame.scroll.library, screen.height()), shelf, still })
+}
+
+fn archive_open(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(archive_id())).unwrap_or_default()
+}
+
+fn side_shown(float: crate::frame::Float, motion: &crate::frame::motion::Motion) -> f32 {
+    match float {
+        crate::frame::Float::Docked => motion.side.value(),
+        crate::frame::Float::Over => motion.over.value(),
+        crate::frame::Float::Peek => 1.0,
+    }
 }
 
 fn page_actions(app: &app_state::app::App) -> crate::frame::PageActions {
@@ -1974,7 +2008,7 @@ fn page_actions(app: &app_state::app::App) -> crate::frame::PageActions {
 }
 
 fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>) -> crate::frame::Model {
-    use crate::frame::{Bar, CampaignChip, Float, Model, PageRow, Side, Transport};
+    use crate::frame::{Bar, CampaignChip, Model, PageRow, Side, Transport};
     let app = shown.app;
     let settings = app.settings().value();
     let location = app.page();
@@ -2005,14 +2039,10 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
         })
         .collect();
     let motion = inputs.motion;
-    let shown_by = match inputs.float {
-        Float::Docked => motion.side.value(),
-        Float::Over => motion.over.value(),
-        Float::Peek => 1.0,
-    };
-    let archive = ctx.data(|data| data.get_temp::<bool>(archive_id())).unwrap_or_default();
+    let shown_by = side_shown(inputs.float, motion);
+    let archive = archive_open(ctx);
     let side = (shown_by > 0.0).then(|| {
-        let (library, sole) = library_lines(ctx, shown, if archive { inputs.search } else { "" }, archive);
+        let (library, sole) = library_lines(ctx, shown, (inputs.shelf, inputs.still), if archive { inputs.search } else { "" }, archive, inputs.library);
         Side {
             width: inputs.width,
             range: inputs.range,
@@ -2122,7 +2152,7 @@ pub(crate) fn history_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
             let current = other.id == branch.id;
             let name = labels.get(&other.id).cloned().unwrap_or_default();
             let span = history_span(other, app.history_destination(other));
-            let style = taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.history_row_height) }, padding: pad(m.kit.menu.pad_x, 0.0), ..row(m.kit.menu.gap) };
+            let style = taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.history_row_height) }, padding: pad(m.kit.menu.pad_x, 0.0), ..row(m.kit.space(scene_style::SpaceRole::Lg)) };
             let state = crate::menu::build::RowState::choice(current);
             let (response, ()) = m.menu_row(branch_ids[at], &state, style, |m, _| {
                 m.boxed(grow(column(0.0)), |m| {
@@ -2204,10 +2234,10 @@ fn history_keys(ctx: &egui::Context, list: egui::Id, branches: &[egui::Id], choi
 
 fn history_span(branch: &Branch, destination: Option<i32>) -> String {
     use widget_core::date::format_day;
-    let extent = branch.extent;
-    match destination {
-        Some(hour) => format!("{} – {}  →  {}", format_day(extent.first), format_day(extent.last), format_day(hour)),
-        None => format!("{} to {}", format_date_time(extent.first), format_date_time(extent.last)),
+    let (first, last) = (format_day(branch.extent.first), format_day(branch.extent.last));
+    match destination.map(format_day).filter(|day| *day != last) {
+        Some(day) => format!("{first} – {last}  →  {day}"),
+        None => format!("{first} – {last}"),
     }
 }
 
@@ -2315,7 +2345,7 @@ fn unheld_reason(group: &unheld::Group) -> String {
 pub fn shown_names(names: &[String], limit: usize) -> Vec<String> {
     let mut shown: Vec<String> = names.iter().take(limit).cloned().collect();
     if names.len() > limit {
-        shown.push(format!("+{}", names.len() - limit));
+        shown.push(widget_core::tooltip::more(names.len() - limit));
     }
     shown
 }
@@ -2363,7 +2393,7 @@ pub(crate) fn recorded_with_rows(with: &crate::io::RecordedWith, limit: usize) -
 
 pub const GAME: &str = "Game";
 pub const FORMAT: &str = "Format";
-pub const RECORDER: &str = "BattlePlan Recorder";
+pub const RECORDER: &str = "Recorder";
 pub(crate) const RECORDER_HOVER: &str = "The BattlePlan Recorder build that wrote this recording";
 pub const DLC: &str = "DLC";
 
@@ -2874,6 +2904,7 @@ fn popout_bar(ctx: &egui::Context, kit: &Kit, shown: &PopOutShown<'_>, screen: e
         radius: None,
         material: scene_style::FloatingSurface::Menu,
         elevation: Some(scene_style::ElevationRole::Chrome),
+        kept: None,
     };
     let scope = kit_ui::PopoverScope::opened(false, kit_ui::keyboard_led(ctx));
     let hosted = crate::menu::surface(ctx, &floating, &surface, scope, 1.0, |_| screen.min, |m| {
@@ -2895,14 +2926,16 @@ fn popout_bar(ctx: &egui::Context, kit: &Kit, shown: &PopOutShown<'_>, screen: e
                 acts.push(Act::app(AppEvent::PopOut(PopOutEvent::Close)));
             }
             m.space_x(c.button_gap);
-            if button(m, "minimise", crate::icons::Icon::WindowMinimise, crate::frame::input::MINIMISE) {
+            let size = chrome_controls::metrics::IconButton { glyph: c.caption_glyph_size, ..m.kit.icon_button() };
+            let caption = |m: &mut crate::menu::Menu<'_>, key: &str, icon: crate::icons::Icon, label: &str, close: bool| m.icon_button_sized(egui::Id::new(("pop-out bar", key)), icon, label, size, close, chrome_controls::Availability::Open).clicked();
+            if caption(m, "minimise", crate::icons::Icon::WindowMinimise, crate::frame::input::MINIMISE, false) {
                 acts.push(Act::Window(WindowAsk::Minimise));
             }
             let (icon, label, ask) = if shown.maximised { (crate::icons::Icon::WindowRestore, crate::frame::input::RESTORE, WindowAsk::Restore) } else { (crate::icons::Icon::WindowMaximise, crate::frame::input::MAXIMISE, WindowAsk::Maximise) };
-            if button(m, "maximise", icon, label) {
+            if caption(m, "maximise", icon, label, false) {
                 acts.push(Act::Window(ask));
             }
-            if m.icon_button(egui::Id::new(("pop-out bar", "close")), crate::icons::Icon::Close, crate::frame::input::CLOSE_WINDOW, true, chrome_controls::Availability::Open).clicked() {
+            if caption(m, "close", crate::icons::Icon::Close, crate::frame::input::CLOSE_WINDOW, true) {
                 acts.push(Act::app(AppEvent::PopOut(PopOutEvent::Close)));
             }
         });

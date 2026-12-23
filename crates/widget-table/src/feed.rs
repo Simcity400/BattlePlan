@@ -263,9 +263,6 @@ pub fn row_marks(model: &TableModel, order: &Ordered, (line, start, cued): (usiz
     let r = l.row as usize;
     let m = moment(model, c, r);
     let mut pen = Pen { marks, said, cx };
-    if hovered {
-        pen.marks.push((ROW, Mark::Band { rect: band, role: st.hover_band }));
-    }
     areas.push((TableTarget::Row(m.key.clone()), band));
     match feed {
         Feed::Day => {

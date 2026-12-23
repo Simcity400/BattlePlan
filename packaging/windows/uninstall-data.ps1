@@ -39,6 +39,7 @@ function Clear-Folder([IO.DirectoryInfo]$Folder, [hashtable]$Rules) {
         if ($Rules.Settings -and $item.Name -match "^($($Rules.Settings))\.json(\.[0-9]+\.[0-9]+\.tmp)?$") {
             $owned = $RemoveSettings -eq '1' -or $item.Extension -eq '.tmp'
         }
+        $owned = $owned -or ($Rules.Empty -and $item.Length -eq 0 -and $item.Name -match "^($($Rules.Empty))$")
         if ($owned -or ($Rules.MapEntries -and $item.Name -match "^($($Rules.MapEntries))$" -and (Test-MapCache $item))) {
             $item.Delete()
         }
@@ -49,7 +50,7 @@ function Clear-Folder([IO.DirectoryInfo]$Folder, [hashtable]$Rules) {
 }
 
 $cutOff = '\.tmp\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
-$contentFiles = "$cutOff|" + 'content-hashes-v1\.json|content-hashes\.lock|content-hashes-v[23]\.bin(\.[0-9]+\.[0-9]+\.tmp)?|localisation-[\w-]+-(battleplan(-recorder|-cli)?|viewer|replay-desktop)\.(bin|[0-9]+-[0-9]+\.tmp)'
+$contentFiles = "$cutOff|" + 'content-hashes-v1\.json|content-hashes\.lock|content-hashes-v[234]\.bin(\.[0-9]+\.[0-9]+\.tmp)?|localisation-[\w-]+-(battleplan(-recorder|-cli)?|viewer|replay-desktop)\.(bin|[0-9]+-[0-9]+\.tmp)'
 $savedMapData = @{ '[\w-]+' = @{ MapEntries = "$cutOff|" + '.+\.bin' } }
 $contentFolders = @{
     'fact-chunks' = @{ Files = "$cutOff|" + '[a-f0-9]{64}(\.[0-9]+\.tmp)?' }
@@ -58,9 +59,12 @@ $contentFolders = @{
     } }
     'map-cache' = @{ Children = @{
         '(?!stacks$)[\w-]+' = @{ Files = $cutOff; MapEntries = '.*\.bin' }
-        'stacks' = @{ Children = @{ '[a-f0-9]{16}' = @{
-            Children = @{ 'recorded|installed-([a-f0-9]{16}|none)' = @{ Children = $savedMapData } }
-        } } }
+        'stacks' = @{ Children = @{
+            '\.locks' = @{ Empty = '[a-f0-9]{3}' }
+            '[a-f0-9]{16}' = @{ Children = @{
+                'recorded|installed-([a-f0-9]{16}(-([a-f0-9]{16}|none))?|none)' = @{ Children = $savedMapData }
+            } }
+        } }
     } }
 }
 $desktopFiles = "$cutOff|" + 'instance\.lock|library-index\.json|gpu-startup\.json|scene-pipeline-cache\.bin|(library-index|gpu-startup|scene-pipeline-cache)\.tmp\.[0-9]+'

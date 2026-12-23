@@ -4,14 +4,17 @@ use crate::{
 };
 use replay_data::scope::CaptureMode;
 use replay_recording::identity::IdentityCodec;
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 pub use recorder_platform::games::{
     Discovery, GameProcess, ProcessState, SeveralGames, choose_game,
 };
 
 pub use crate::recording::{
-    CaptureOutcome, Control, Omission, Refusal, SetAside, Stage, Stop, Undiscarded,
+    CaptureOutcome, Control, NotContinued, Omission, Refusal, SetAside, Stage, Stop, Undiscarded,
     UnloadObservation, Waiting, WaitingCampaign, WaitingLock, WaitingName, WaitingNames,
     end_abandoned_sessions, lock_waiting, session_folders, waiting_campaigns, waiting_folder,
 };
@@ -21,6 +24,7 @@ pub struct Recording<'a> {
     pub target: &'a Path,
     pub user: &'a Path,
     pub admit: &'a dyn Fn(&str, bool) -> Result<(), Refusal>,
+    pub first_asked_for: bool,
     pub loaded: &'a dyn Fn() -> Option<(String, i64)>,
     pub opening: Option<(&'a str, i64)>,
     pub auto_save: &'a dyn Fn() -> bool,
@@ -42,6 +46,7 @@ pub fn record(
     let options = CaptureOptions {
         output: recording.output,
         cache: &crate::directories::cache_directory(),
+        content_cache: &crate::directories::content_cache_directory(),
         target: recording.target,
         user: recording.user,
         game_score: true,
@@ -51,6 +56,7 @@ pub fn record(
         nothing_recorded_is_ok: true,
         live_status: true,
         admit: Some(recording.admit),
+        first_asked_for: recording.first_asked_for,
         loaded: Some(recording.loaded),
         opening: recording.opening,
         auto_save: Some(recording.auto_save),
@@ -85,7 +91,7 @@ impl Probe {
     }
 
     fn read(process: Process) -> Result<Self, String> {
-        let base = crate::game_sites::module_base(&process, process.pid)?;
+        let base = process.image_base()?;
         crate::game_sites::locate(&process.path, base)?
             .layouts()
             .map_err(|withheld| format!("{PROBE_WITHHELD}: {withheld}"))?;
@@ -143,6 +149,10 @@ impl Probe {
                 load: second.play_session_started_at,
             },
         )
+    }
+
+    pub fn at_the_main_menu(&self) -> bool {
+        matches!(engine_native_air::command_inputs::in_game_idler(&ProcessMemory(&self.process.handle), self.base), Ok(None))
     }
 
     pub fn country(&self) -> Result<Option<LocalCountry>, &'static str> {
@@ -218,13 +228,61 @@ pub enum Trouble {
     NotStarted,
 }
 
+pub fn game_left(error: &str) -> bool {
+    [crate::recording::LEFT_WHILE_CHECKING, crate::recording::LEFT_BEFORE_A_CAMPAIGN].contains(&error)
+}
+
+pub fn tries_again(error: &str, started: bool) -> bool {
+    !started && matches!(trouble(error, started), Trouble::NotStarted | Trouble::AnotherRecorder)
+}
+
+pub struct Backoff {
+    longest: Duration,
+    wait: Duration,
+    at: Option<Instant>,
+}
+
+impl Backoff {
+    const FIRST: Duration = Duration::from_secs(5);
+
+    pub const fn up_to(longest: Duration) -> Self {
+        Self {
+            longest,
+            wait: Duration::ZERO,
+            at: None,
+        }
+    }
+
+    pub const fn attaching() -> Self {
+        Self::up_to(Duration::from_secs(30))
+    }
+
+    pub fn due(&self) -> bool {
+        self.at.is_some_and(|at| Instant::now() >= at)
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.at.is_some()
+    }
+
+    pub fn again(&mut self) -> Duration {
+        self.wait = (self.wait * 2).clamp(Self::FIRST, self.longest);
+        self.at = Some(Instant::now() + self.wait);
+        self.wait
+    }
+
+    pub fn rest(&mut self) {
+        *self = Self::up_to(self.longest);
+    }
+}
+
 pub fn trouble(error: &str, started: bool) -> Trouble {
     if error.contains("withheld: the game build is unrecognised") {
         Trouble::UnknownBuild
     } else if error == COLLECTOR_LOADED || error == GAME_CLAIMED {
         Trouble::AnotherRecorder
     } else if error.starts_with("recording completion is partial")
-        || error.contains("spool retained")
+        || started && error.contains("spool retained")
     {
         Trouble::Unfinished
     } else if error.contains("Paradox user folder") || error.contains("Paradox user directory") {

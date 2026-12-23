@@ -16,6 +16,7 @@ fn shown_name(name: &str) -> &str {
     if name.is_empty() { "The open game window" } else { name }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Folders {
     pub game: Option<PathBuf>,
     pub user: Option<PathBuf>,
@@ -119,17 +120,21 @@ pub struct Showing {
 
 fn opened(gpu: &embed::Gpu, format: wgpu::TextureFormat, path: &Path, (held, revision): (Arc<embed::on_reader::OnReader>, String), place: Option<Place>, folders: &Folders, settings: &dashboard_core::protocol::ResolvedMapSettings, wake: &Arc<dyn Fn(Duration) + Send + Sync>) -> Result<embed::Map, String> {
     let setup = embed::Setup::open(path, replay::campaign::recorded::Recorded::open_for_playback).map_err(|error| error.to_string())?.settings(settings.clone());
-    let setup = setup.reading(held, revision);
+    let setup = setup.reading(held, revision).folders(folders.game.as_deref(), folders.user.as_deref());
     let setup = match place {
         Some(place) => setup.camera(place.x, place.z, place.height),
         None => setup,
     };
-    let setup = match (&folders.game, &folders.user) {
-        (Some(game), Some(user)) => setup.folders(game, user),
-        _ => setup,
-    };
     let wake = Arc::clone(wake);
     Ok(embed::Map::open(gpu, format, setup, move |delay| wake(delay)))
+}
+
+impl Drop for MapView {
+    fn drop(&mut self) {
+        for teardown in self.teardowns.drain(..) {
+            teardown();
+        }
+    }
 }
 
 impl MapView {
@@ -288,6 +293,10 @@ impl MapView {
         self.held.as_ref().and_then(|held| held.map.visual_mod_notes()).unwrap_or_default()
     }
 
+    pub fn undrawn_parts(&self) -> Vec<String> {
+        self.held.as_ref().map_or_else(Vec::new, |held| held.map.undrawn_parts())
+    }
+
     pub fn fit_ground(&self, bounds: [f32; 4], viewport: [u32; 2], margin: f32) -> Option<Place> {
         let placed = self.held.as_ref()?.map.fit_ground(bounds, viewport, margin)?;
         Some(Place { x: placed.x, z: placed.z, height: placed.height })
@@ -318,7 +327,7 @@ impl MapView {
         }
     }
 
-    pub fn crop(&mut self, viewport: [u32; 2], crop: viewer::video_export::CropRect) {
+    pub fn crop(&mut self, viewport: [u32; 2], crop: viewer::crop::CropRect) {
         if let Some(held) = self.held.as_mut() {
             held.map.crop(viewport, crop);
         }
@@ -329,13 +338,6 @@ impl MapView {
             apply(&mut held.map, &camera);
             held.camera = camera;
             held.generation = generation;
-        }
-    }
-
-    pub fn destroy(&mut self, token: Token) {
-        if self.held.as_ref().is_some_and(|held| held.token == token) {
-            self.drop_held();
-            self.given = None;
         }
     }
 
@@ -358,19 +360,17 @@ impl MapView {
     fn drop_held(&mut self) {
         self.refused = None;
         self.layers_refused = None;
-        if self.held.take().is_some() {
+        if let Some(held) = self.held.take() {
             self.destroyed += 1;
+            self.teardowns.push(held.map.into_teardown());
         }
     }
 
     pub fn lose_device(&mut self) -> Option<Token> {
         self.end_parked();
-        self.refused = None;
-        self.layers_refused = None;
-        let held = self.held.take()?;
-        self.destroyed += 1;
-        self.teardowns.push(held.map.into_teardown());
-        Some(held.token)
+        let token = self.held.as_ref().map(|held| held.token);
+        self.drop_held();
+        token
     }
 
     pub fn showing(&self) -> Option<Showing> {
@@ -417,6 +417,14 @@ impl MapView {
 
     pub fn holds_focus(&self) -> bool {
         self.held.as_ref().is_some_and(|held| held.map.holds_focus())
+    }
+
+    pub fn drew(&self) -> bool {
+        self.held.as_ref().is_some_and(|held| held.map.drew())
+    }
+
+    pub fn settling(&self) -> Option<&'static str> {
+        self.held.as_ref().and_then(|held| held.map.settling())
     }
 
     pub fn typing(&self) -> bool {

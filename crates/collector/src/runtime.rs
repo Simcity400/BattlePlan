@@ -1717,6 +1717,8 @@ fn run(
     }
     while installation_error.is_none()
         && !detach.signaled()
+        // SAFETY: The spool stops this session's recording when a campaign can't be continued.
+        && unsafe { shared.recording() }.load(Ordering::Acquire)
         && !spool.is_finished()
         && !decode::worker_finished()
         && !priority_reconciler.is_finished()
@@ -2084,6 +2086,8 @@ fn run(
         .join()
         .map_err(|_| collector_workers::worker_panic::first().unwrap_or("spool thread failed"))
         .and_then(|result| result);
+    // SAFETY: Capture, decode and the spool of this session have ended.
+    unsafe { shared.frames().discard_unwritten() };
     priority_reconciler.finish();
     if history_worker.finish().is_err() {
         progress.step("history_release_acknowledgement_failed", None);
@@ -3986,6 +3990,27 @@ impl Drop for StopRecordingOnSpoolExit<'_> {
     }
 }
 
+fn name_refusal(
+    processor: &Processor,
+    config: &Config,
+    stop_recording: &StopRecordingOnSpoolExit<'_>,
+    named: &mut bool,
+) -> Result<(), &'static str> {
+    let Some(refused) = processor.refused().filter(|_| !*named) else {
+        return Ok(());
+    };
+    write_status(
+        &config.output_dir.join(replay_data::witness::NOT_CONTINUED_FILE_NAME),
+        &collector_status::status::status!({
+            "campaign":&refused.campaign, "reason":&refused.reason, "new_file":refused.new_file,
+        }),
+    )
+    .map_err(|error| error_reason(error, "the refused campaign could not be named"))?;
+    stop_recording.stop();
+    *named = true;
+    Ok(())
+}
+
 fn verify_content_roster(
     shared: &Shared,
     config: &Config,
@@ -4076,6 +4101,7 @@ fn spool_loop(
         // SAFETY: The sole spool registers itself before handling frames.
         unsafe { shared.spool_waker() }.set(std::thread::current());
     let phases = &collector_workers::spool_phases::SPOOL;
+    let mut refusal_named = false;
     loop {
         if collector_memory::terminal::failed() {
             return Err("collector allocation failed");
@@ -4173,10 +4199,10 @@ fn spool_loop(
                 continue;
             }
             verify_content_roster(shared, config, &mut session, &mut processor, &writer)?;
-            let mut stalled = false;
+            let (mut stalled, mut recorded) = (false, false);
             while let Err(error) =
                 // SAFETY: The caller owns the session and runs preparation before admitting consumers.
-                unsafe { processor.prepare(frame) }
+                unsafe { processor.prepare(frame) }.map(|admitted| recorded = admitted)
             {
                 if !stalled {
                     stalled = true;
@@ -4227,6 +4253,7 @@ fn spool_loop(
                 // SAFETY: This is the sole spool consumer reporting its own stall state.
                 unsafe { shared.spool_stalled(false) };
             }
+            name_refusal(&processor, config, &stop_recording, &mut refusal_named)?;
             if startup_unknown != 0 {
                 // SAFETY: The originating spool accounts for this session's own missing capture.
                 unsafe { processor.unknown_loss(std::mem::take(&mut startup_unknown)) };
@@ -4243,6 +4270,15 @@ fn spool_loop(
                 {
                     last_warning = Some(error_reason(error, "collector spool I/O failed"));
                 }
+            }
+            if !recorded {
+                // SAFETY: This owner has finished with the installed slot and its helpers have
+                // joined.
+                unsafe {
+                    frame.extended.discard_event_feed();
+                    shared.recycle_frame_prepared(index);
+                }
+                continue;
             }
             span.finish();
             processor.set_backlogged(shared.buffers_backlogged());
@@ -4411,6 +4447,7 @@ fn spool_loop(
             last_warning = Some(error_reason(error, "collector spool I/O failed"));
         }
         span.finish();
+        name_refusal(&processor, config, &stop_recording, &mut refusal_named)?;
         history_requests.poll(
             &mut processor,
             // SAFETY: This is the same session's fence and the request is checked against its own slots.
@@ -4525,7 +4562,8 @@ fn spool_loop(
                     error_reason(error, "cannot finish spool detach"),
                 );
             }
-            if startup_unknown != 0 {
+            name_refusal(&processor, config, &stop_recording, &mut refusal_named)?;
+            if startup_unknown != 0 && processor.refused().is_none() {
                 add_terminal_error(&mut drain_result, "startup callbacks had no readable clock");
             }
             if collector_memory::terminal::failed() {

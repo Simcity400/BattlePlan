@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use recording::{Reader, RecordingSource, Stored};
 use recording_format::RecordingFile;
 
-use crate::cache::{expected_groups, version_of};
+use crate::cache::{FormGroup, expected_groups, version_of};
 
 pub const FORM_CACHE_ENV: &str = "BATTLEPLAN_FORM_CACHE";
 pub(crate) const FORM_CACHE_MAX_BYTES_ENV: &str = "BATTLEPLAN_FORM_CACHE_MAX_BYTES";
@@ -436,18 +436,13 @@ fn overlay_matches_primary_forms(
     any_complete
 }
 
+fn holds_group(present: &BTreeMap<String, (u32, bool)>, group: &FormGroup) -> bool {
+    group.mandatory.iter().all(|name| present.get(name) == Some(&(group.version, true)))
+        && group.optional.iter().all(|name| present.get(name).is_none_or(|&(version, _)| version == group.version))
+}
+
 fn present_covers_groups(present: &BTreeMap<String, (u32, bool)>, groups: &[String]) -> bool {
-    for wanted in groups {
-        let Some(group) = crate::cache::group_by_name(wanted) else {
-            return false;
-        };
-        let ok = group.mandatory.iter().all(|name| present.get(name) == Some(&(group.version, true)))
-            && group.optional.iter().all(|name| present.get(name).is_none_or(|&(v, _)| v == group.version));
-        if !ok {
-            return false;
-        }
-    }
-    !groups.is_empty()
+    !groups.is_empty() && groups.iter().all(|wanted| crate::cache::group_by_name(wanted).is_some_and(|group| holds_group(present, group)))
 }
 
 pub(crate) fn open_valid_overlay(primary: &RecordingFile, path: &Path) -> Option<Arc<RecordingSource>> {
@@ -465,7 +460,7 @@ pub(crate) fn open_valid_overlay(primary: &RecordingFile, path: &Path) -> Option
     }
 }
 
-pub(crate) fn open_valid_overlay_for_groups(
+pub fn open_valid_overlay_for_groups(
     primary: &RecordingFile,
     path: &Path,
     groups: &[String],
@@ -489,10 +484,15 @@ pub fn load_overlays_in(root: &Path, primary: &RecordingFile, lacking: &[Lacking
         return Vec::new();
     }
     let complete_first = std::iter::once(None).chain(lacking.iter().map(Some));
-    complete_first.flat_map(|lacking| load_overlays_of(&recording_dir_in(root, primary, lacking), primary)).collect()
+    complete_first.flat_map(|lacking| load_overlays_of(&recording_dir_in(root, primary, lacking), primary)).map(|(_, source)| source).collect()
 }
 
-fn load_overlays_of(dir: &Path, primary: &RecordingFile) -> Vec<Arc<RecordingSource>> {
+pub(crate) fn kept_without(root: &Path, primary: &RecordingFile, lacking: &Lacking) -> Vec<(PathBuf, Vec<String>)> {
+    let kept = load_overlays_of(&recording_dir_in(root, primary, Some(lacking)), primary);
+    kept.into_iter().filter_map(|(path, source)| Some((path, whole_groups(&source_verified_forms(&source)?).into_iter().collect()))).collect()
+}
+
+fn load_overlays_of(dir: &Path, primary: &RecordingFile) -> Vec<(PathBuf, Arc<RecordingSource>)> {
     use rayon::prelude::*;
 
     let owned = dir.join(CACHE_MARKER).is_file();
@@ -533,7 +533,7 @@ fn load_overlays_of(dir: &Path, primary: &RecordingFile) -> Vec<Arc<RecordingSou
     let mut overlays = Vec::with_capacity(results.len());
     for (path, opened) in results {
         if let Some(source) = opened {
-            overlays.push(source);
+            overlays.push((path, source));
         } else if can_clean {
             let _ = fs::remove_file(&path);
         }
@@ -562,15 +562,12 @@ pub fn cached_groups_on_disk_in(root: &Path, primary: &RecordingFile, lacking: &
             }
         }
     }
-    let mut ready = BTreeSet::new();
-    for group in expected_groups() {
-        let ok = group.mandatory.iter().all(|name| present.get(name) == Some(&(group.version, true)))
-            && group.optional.iter().all(|name| present.get(name).is_none_or(|&(v, _)| v == group.version));
-        if ok {
-            ready.insert(group.name.clone());
-        }
-    }
-    ready
+    whole_groups(&present)
+}
+
+fn whole_groups(present: &BTreeMap<String, (u32, bool)>) -> BTreeSet<String> {
+    let whole = expected_groups().iter().filter(|group| holds_group(present, group));
+    whole.map(|group| group.name.clone()).collect()
 }
 
 pub fn present_groups(reader: &Reader) -> BTreeSet<String> {

@@ -62,7 +62,7 @@ pub(super) fn viewer(
         Arc::new(Mutex::new(None)),
         Some((state.device.clone(), state.queue.clone())),
     );
-    let pool = crate::worker_pool::WorkerPool::new()?;
+    let pool = crate::worker_pool::WorkerPool::new(None)?;
     viewer.dropper = Some(Arc::clone(pool.dropper()));
     viewer.worker_pool = Some(Arc::clone(&pool));
     viewer.shared_pool = Some(pool);
@@ -78,7 +78,6 @@ pub(super) fn viewer(
         frames: 1,
         index: 0,
         paced: true,
-        video: None,
     });
     Ok(viewer)
 }

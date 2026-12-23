@@ -241,7 +241,7 @@ impl Overlay {
         if kit.reduced || elapsed >= settle.seconds() {
             return goal;
         }
-        ctx.request_repaint();
+        crate::menu::mark_moving(ctx);
         let t = settle.progress(elapsed);
         glide.from + (goal - glide.from) * t
     }
@@ -281,6 +281,7 @@ impl Overlay {
             radius: Some(RadiusRole::Panel),
             material: scene_style::FloatingSurface::Menu,
             elevation: None,
+            kept: None,
         };
         let floating = kit.floating().compact();
         let scope = PopoverScope::opened(false, kit_ui::keyboard_led(ctx));
@@ -444,7 +445,7 @@ impl Overlay {
                     let text = scrub.tip(&timeline, hour, at.x, self.scrubbing);
                     let anchor = egui::Rect::from_center_size(egui::pos2(at.x, rect.center().y), Vec2::new(1.0, rect.height()));
                     let tip = widget_core::Tooltip::new(text, None, Vec::new(), scene_marks::Rect::new(anchor.left(), anchor.top(), anchor.right(), anchor.bottom()));
-                    kit_ui::tooltip(&ctx, &kit, scrubber_id().with("tip"), &tip, anchor, ctx.content_rect(), Some(egui::pos2(at.x, rect.bottom())));
+                    kit_ui::tooltip(&ctx, &kit, scrubber_id().with("tip"), &tip, kit_ui::CardPlace { anchor, within: ctx.content_rect(), hole: None, label: None }, Some(egui::pos2(at.x, rect.bottom())));
                 }
             });
             m.text(&edges(timeline.extent.last), TypeRole::Label, c.overlay_quiet_ink);

@@ -3,12 +3,22 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::UNIX_EPOCH;
 
+pub mod charts;
+pub mod columns;
 pub mod map;
 pub mod recorder;
 #[cfg(windows)]
 pub mod recovery;
 pub mod rich;
 pub mod served;
+
+pub fn see(details: &mut app_state::details::Details, ready: impl Fn(&app_state::details::Window) -> bool) {
+    use app_state::Machine as _;
+    let seen: Vec<_> = details.windows().iter().filter(|window| !window.seen && ready(window)).map(|window| window.id).collect();
+    for id in seen {
+        details.step(app_state::details::DetailsEvent::Seen { id, playing: false });
+    }
+}
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 

@@ -50,6 +50,7 @@ pub struct Snapshot {
     pub started_at: Option<u64>,
     pub stopping: bool,
     pub problem: Option<Notice>,
+    pub trying: bool,
     pub automatic: bool,
     pub session: Option<String>,
     pub flag: Option<FlagImage>,
@@ -67,6 +68,7 @@ pub struct Snapshot {
 #[derive(Debug, Default, PartialEq)]
 pub struct Live {
     pub campaign: Option<String>,
+    pub first_hour: Option<i32>,
     pub hour: Option<i32>,
     pub hours: Option<u64>,
     pub spool_bytes: Option<u64>,
@@ -88,11 +90,11 @@ pub(crate) fn read_live(status: &Value) -> Live {
         .as_str()
         .filter(|id| replay_data::witness::is_campaign_uuid(id.as_bytes()))
         .map(str::to_owned);
-    let hour = hours
-        .is_some_and(|hours| hours > 0)
-        .then(|| status["last_hour"].as_i64())
-        .flatten()
-        .and_then(|hour| i32::try_from(hour).ok());
+    let hour_at = |field: &str| {
+        let hour = status[field].as_i64().filter(|_| hours.is_some_and(|hours| hours > 0))?;
+        i32::try_from(hour).ok()
+    };
+    let (first_hour, hour) = (hour_at("first_hour"), hour_at("last_hour"));
     let detail = ["error", "last_error", "warning"]
         .into_iter()
         .find_map(|key| status[key].as_str().filter(|text| !text.trim().is_empty()))
@@ -109,6 +111,7 @@ pub(crate) fn read_live(status: &Value) -> Live {
     };
     Live {
         campaign,
+        first_hour,
         hour,
         hours,
         spool_bytes: status["spool_bytes"].as_u64(),

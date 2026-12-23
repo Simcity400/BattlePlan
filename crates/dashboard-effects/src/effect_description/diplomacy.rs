@@ -175,12 +175,10 @@ impl Renderer<'_, '_, '_> {
         let Some(goal) = field(fields, "type").and_then(Item::value_keyword) else {
             return Ok(String::new());
         };
-        let cached = self.context.text.content().effects()?;
         let database = self
             .context
             .content
-            .wargoals
-            .or(cached.wargoals.as_ref())
+            .wargoals()
             .ok_or_else(|| self.content_gap("Wargoal definitions"))?;
         self.withheld("Wargoal definitions", goal.as_bytes())?;
         let Some(definition_name) = database.find(goal.as_bytes())? else {
@@ -962,7 +960,7 @@ impl Renderer<'_, '_, '_> {
         let states = self
             .context
             .content
-            .autonomy_states
+            .autonomy_states()
             .ok_or_else(|| self.content_gap("autonomy states"))?;
         self.withheld("autonomy states", &id)?;
         let state = states

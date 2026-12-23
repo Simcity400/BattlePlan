@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use app_state::document::{Document, Stored};
-use app_state::library::Entry;
 use app_state::session::{Recording, RecordingId};
 use dashboard_live::{Delivery, Live, Request, Wanted};
 use dataset::Instance;
@@ -431,16 +430,22 @@ fn reopen_by(path: &Path, open: impl Fn(RecordingId) -> Result<(Recording, Reade
 
 pub fn refresh_analytics(
     path: &Path,
-    reader: &Reader,
+    live: &Mutex<Arc<Reader>>,
     joins: &app_state::session::Joins,
     control: &recorder_forms::recorded::OpenControl,
     content_changed: bool,
     on_waiting: impl Fn(),
 ) -> io::Result<Result<(Recording, Reader), recorder_forms::recorded::Views>> {
     off_frame();
-    match reader.native().refresh_analytics(path, reader.id.clone(), joins, control, on_waiting)? {
+    let latest = || Arc::clone(&live.lock().unwrap_or_else(PoisonError::into_inner));
+    let (id, opened) = {
+        let reader = latest();
+        (reader.id.clone(), reader.native().shared_recorded())
+    };
+    match crate::native::Native::refresh_analytics(opened, path, id, joins, control, on_waiting)? {
         Ok((opened, _)) => {
             let (recording, refreshed) = wrap_opened(path, opened);
+            let reader = latest();
             let kept = Reader {
                 content_generation: AtomicU64::new(reader.content_generation() + u64::from(content_changed)),
                 countries: Mutex::new(reader.countries.lock().unwrap_or_else(PoisonError::into_inner).clone()),
@@ -459,16 +464,17 @@ pub fn refresh_analytics(
     }
 }
 
-pub fn attach_overlay_path(
-    reader: &Reader,
-    shard_path: &Path,
-    groups: &[String],
-) -> Option<Reader> {
+pub fn open_shard(primary: &recording::RecordingSource, path: &Path, groups: Vec<String>) -> Option<crate::native::Shard> {
     off_frame();
-    let native = reader.native.attach_overlay_path(shard_path, groups)?;
+    crate::native::Shard::open(primary, path, groups)
+}
+
+pub fn attach_shards(reader: &Reader, shards: &[crate::native::Shard]) -> Option<Reader> {
+    off_frame();
+    let native = reader.native.attach_shards(shards)?;
     let countries = reader.countries.lock().unwrap_or_else(PoisonError::into_inner).clone();
     let idea_presets = reader.idea_presets.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    let feed_counts = if groups.iter().any(|group| group == "politics.feed") {
+    let feed_counts = if shards.iter().flat_map(crate::native::Shard::groups).any(|group| group == "politics.feed") {
         std::collections::BTreeMap::new()
     } else {
         reader.feed_counts.lock().unwrap_or_else(PoisonError::into_inner).clone()
@@ -536,147 +542,6 @@ pub fn map_levels(native: &crate::native::Native, recording: &Recording) -> app_
 }
 
 pub const NO_HISTORY: &str = "The recording holds no history to read its speed levels from";
-
-const LIBRARY_INDEX_VERSION: u32 = 1;
-const LIBRARY_INDEX_FILE: &str = "library-index.json";
-
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct CachedRecording {
-    len: u64,
-    mtime_ns: u128,
-    id: String,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct LibraryIndexCache {
-    version: u32,
-    folder: PathBuf,
-    entries: std::collections::BTreeMap<PathBuf, CachedRecording>,
-}
-
-fn file_meta_stamp(entry: &std::fs::DirEntry) -> Option<(u64, u128)> {
-    let meta = entry.metadata().ok()?;
-    let mtime_ns = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
-    Some((meta.len(), mtime_ns))
-}
-
-fn read_library_cache(path: &Path, folder: &Path) -> LibraryIndexCache {
-    let Ok(bytes) = std::fs::read(path) else {
-        return LibraryIndexCache { version: LIBRARY_INDEX_VERSION, folder: folder.to_path_buf(), entries: Default::default() };
-    };
-    match serde_json::from_slice::<LibraryIndexCache>(&bytes) {
-        Ok(cache) if cache.version == LIBRARY_INDEX_VERSION && cache.folder == folder => cache,
-        _ => LibraryIndexCache { version: LIBRARY_INDEX_VERSION, folder: folder.to_path_buf(), entries: Default::default() },
-    }
-}
-
-fn write_library_cache(path: &Path, cache: &LibraryIndexCache) {
-    let Ok(bytes) = serde_json::to_vec(cache) else { return };
-    let _ = content_reader_layers::disk_cache::write_atomic(path, &bytes);
-}
-
-pub fn list(folder: &Path) -> Result<Vec<Entry>, String> {
-    off_frame();
-    dashboard_base::stamps::span("library: list", || list_inner(folder, false, None, recording_id))
-}
-
-pub fn list_cached(folder: &Path, made_when_needed: bool, cache_dir: &Path) -> Result<Vec<Entry>, String> {
-    off_frame();
-    dashboard_base::stamps::span("library: list", || list_inner(folder, made_when_needed, Some(&cache_dir.join(LIBRARY_INDEX_FILE)), recording_id))
-}
-
-fn list_inner(
-    folder: &Path,
-    made_when_needed: bool,
-    cache_path: Option<&Path>,
-    mut read_id: impl FnMut(&Path) -> io::Result<RecordingId>,
-) -> Result<Vec<Entry>, String> {
-    let unread = |error: io::Error| format!("{} {error}", app_state::library::UNREAD);
-    let named = |path: &Path| path.file_stem().or(path.file_name()).unwrap_or_default().to_string_lossy().into_owned();
-    let skipped = |path: PathBuf, why: String| Entry { id: RecordingId(String::new()), name: named(&path), path, unread: Some(why) };
-    let previous = cache_path.map(|path| read_library_cache(path, folder));
-    let mut next_cache: std::collections::BTreeMap<PathBuf, CachedRecording> = Default::default();
-    let mut pending = vec![folder.to_owned()];
-    let mut entries = Vec::new();
-    while let Some(directory) = pending.pop() {
-        let listing = match std::fs::read_dir(&directory) {
-            Ok(listing) => listing,
-            Err(error) if directory == folder && made_when_needed && error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) if directory == folder => return Err(unread(error)),
-            Err(error) => {
-                entries.push(skipped(directory, error.to_string()));
-                continue;
-            }
-        };
-        for entry in listing {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) => {
-                    entries.push(skipped(directory.clone(), error.to_string()));
-                    continue;
-                }
-            };
-            let path = entry.path();
-            let kind = match entry.file_type() {
-                Ok(kind) => kind,
-                Err(error) => {
-                    entries.push(skipped(path, error.to_string()));
-                    continue;
-                }
-            };
-            if kind.is_symlink() || entry.file_name().to_string_lossy().starts_with('.') || hidden(&entry) {
-                continue;
-            }
-            if kind.is_dir() {
-                pending.push(path);
-            } else if kind.is_file() && replay_files::recording_files::is_recording(&path) {
-                let stamp = cache_path.and_then(|_| file_meta_stamp(&entry));
-                let hit = stamp.and_then(|(len, mtime_ns)| {
-                    previous
-                        .as_ref()?
-                        .entries
-                        .get(&path)
-                        .filter(|held| held.len == len && held.mtime_ns == mtime_ns)
-                        .map(|held| RecordingId(held.id.clone()))
-                });
-                match hit.map_or_else(|| read_id(&path), Ok) {
-                    Ok(id) => {
-                        if let Some((len, mtime_ns)) = stamp {
-                            next_cache.insert(path.clone(), CachedRecording { len, mtime_ns, id: id.0.clone() });
-                        }
-                        entries.push(Entry { id, name: named(&path), path, unread: None });
-                    }
-                    Err(error) => {
-                        let refused = error.get_ref().and_then(|cause| cause.downcast_ref::<recording_format::Refused>());
-                        if matches!(refused, Some(recording_format::Refused::NewerFormat { .. })) {
-                            entries.push(Entry { id: RecordingId(String::new()), name: named(&path), path, unread: None });
-                        } else {
-                            entries.push(skipped(path, error.to_string()));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    entries.sort_by_cached_key(|entry| entry.path.to_string_lossy().to_lowercase());
-    if let (Some(cache_path), Some(previous)) = (cache_path, previous)
-        && previous.entries != next_cache
-    {
-        write_library_cache(cache_path, &LibraryIndexCache { version: LIBRARY_INDEX_VERSION, folder: folder.to_path_buf(), entries: next_cache });
-    }
-    Ok(entries)
-}
-
-#[cfg(windows)]
-fn hidden(entry: &std::fs::DirEntry) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    entry.metadata().is_ok_and(|metadata| metadata.file_attributes() & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN != 0)
-}
-
-#[cfg(not(windows))]
-fn hidden(_: &std::fs::DirEntry) -> bool {
-    false
-}
 
 fn save_failure(name: &str, why: &str) -> String {
     match why.split_once('\n') {

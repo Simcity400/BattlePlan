@@ -19,7 +19,7 @@ use app_state::document::{Document, SaveEffect, SaveEvent, Stored};
 use app_state::export::{ExportEffect, ExportEvent};
 use app_state::files::{FilesEffect, FilesEvent};
 use app_state::input::{InputEffect, InputEvent, Shortcut, Surface};
-use app_state::library::{Entry, LibraryEffect, LibraryEvent};
+use app_state::library::{LibraryEffect, LibraryEvent, Shelf};
 use app_state::map::{MapEffect, MapEvent, MapSurface};
 use app_state::notice::{About, Dismissal, NoticeEvent, Restored, Version};
 use app_state::session::{Campaign, CampaignEffect, CampaignEvent, Recording, RecordingId, Role};
@@ -144,6 +144,24 @@ struct GpuRecycle {
     ending: Arc<()>,
 }
 
+fn in_background(name: &str, work: impl FnOnce() + Send + 'static) -> Option<std::thread::JoinHandle<()>> {
+    let work = Arc::new(Mutex::new(Some(work)));
+    let take = |work: &Mutex<Option<_>>| work.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let theirs = Arc::clone(&work);
+    let spawned = std::thread::Builder::new().name(name.into()).spawn(move || {
+        viewer_runtime::worker_priority::background_priority();
+        if let Some(work) = take(&theirs) {
+            work();
+        }
+    });
+    if spawned.is_err()
+        && let Some(work) = take(&work)
+    {
+        work();
+    }
+    spawned.ok()
+}
+
 impl GpuRecycle {
     fn maps_ending(&self) -> usize {
         Arc::strong_count(&self.ending) - 1
@@ -158,34 +176,7 @@ impl GpuRecycle {
         let format = gpu.format;
         let (tx, rx) = std::sync::mpsc::channel();
         let ending = Arc::clone(&self.ending);
-        if let Ok(handle) = std::thread::Builder::new()
-            .name("battleplan gpu recycle".into())
-            .spawn(move || {
-                viewer_runtime::worker_priority::background_priority();
-                teardown();
-                drop(ending);
-                content_reader_layers::release_playback_caches();
-                content_reader_layers::disk_cache::flush_async();
-                shader_pipeline::artwork::release_caches();
-                recording::release_scratch();
-                engine_heap::purge_all();
-                let pipeline_cache_bytes = std::fs::read(&cache_path).ok();
-                let result = Gpu::new(&instance, None, Some(format)).map(|gpu| (gpu, pipeline_cache_bytes));
-                let _ = tx.send(result);
-                wake();
-                engine_heap::purge_all();
-            })
-        {
-            self.pending = Some(rx);
-            self.recycling = Some(handle);
-        }
-    }
-
-    fn run_teardown(&mut self, teardown: Box<dyn FnOnce() + Send>) {
-        self.retiring.retain(|handle| !handle.is_finished());
-        let ending = Arc::clone(&self.ending);
-        if let Ok(handle) = std::thread::Builder::new().name("battleplan map teardown".into()).spawn(move || {
-            viewer_runtime::worker_priority::background_priority();
+        self.recycling = in_background("battleplan gpu recycle", move || {
             teardown();
             drop(ending);
             content_reader_layers::release_playback_caches();
@@ -193,9 +184,27 @@ impl GpuRecycle {
             shader_pipeline::artwork::release_caches();
             recording::release_scratch();
             engine_heap::purge_all();
-        }) {
-            self.retiring.push(handle);
-        }
+            let pipeline_cache_bytes = std::fs::read(&cache_path).ok();
+            let result = Gpu::new(&instance, None, Some(format)).map(|gpu| (gpu, pipeline_cache_bytes));
+            let _ = tx.send(result);
+            wake();
+            engine_heap::purge_all();
+        });
+        self.pending = Some(rx);
+    }
+
+    fn run_teardown(&mut self, teardown: Box<dyn FnOnce() + Send>) {
+        self.retiring.retain(|handle| !handle.is_finished());
+        let ending = Arc::clone(&self.ending);
+        self.retiring.extend(in_background("battleplan map teardown", move || {
+            teardown();
+            drop(ending);
+            content_reader_layers::release_playback_caches();
+            content_reader_layers::disk_cache::flush_async();
+            shader_pipeline::artwork::release_caches();
+            recording::release_scratch();
+            engine_heap::purge_all();
+        }));
     }
 
     fn poll(&mut self) -> Option<RecycledGpu> {
@@ -468,18 +477,18 @@ fn prewarm_analytics(
                     let wanted_w = wanted.clone();
                     scope.spawn(move || {
                         if pass == 0 {
-                            dashboard_base::stamps::span("prewarm: windows", || live_w.deliver(&win_asks, &wanted_w))
+                            dashboard_base::stamps::span("prewarm: windows", || live_w.deliver_ahead(&win_asks, &wanted_w))
                         } else {
-                            live_w.deliver(&win_asks, &wanted_w)
+                            live_w.deliver_ahead(&win_asks, &wanted_w)
                         }
                     })
                 });
                 let tbl_out = if tbl_asks.is_empty() {
                     Vec::new()
                 } else if pass == 0 {
-                    dashboard_base::stamps::span("prewarm: tables", || live.deliver(&tbl_asks, &wanted))
+                    dashboard_base::stamps::span("prewarm: tables", || live.deliver_ahead(&tbl_asks, &wanted))
                 } else {
-                    live.deliver(&tbl_asks, &wanted)
+                    live.deliver_ahead(&tbl_asks, &wanted)
                 };
                 let win_out = t_win.and_then(|t| t.join().ok()).unwrap_or_default();
                 for delivery in tbl_out.into_iter().chain(win_out) {
@@ -503,7 +512,7 @@ pub(crate) struct AgentFile {
     pub unwritable: Option<app_agent::Failure>,
     pub asked: bool,
     pub refused: Option<app_agent::Failure>,
-    pub taken: bool,
+    pub answers_due: u32,
     pub job: bool,
     pub folder: Option<crate::settings_page::Folder>,
 }
@@ -517,6 +526,62 @@ fn released(gate: &Gate) {
     }
 }
 
+type Answered = std::sync::mpsc::Receiver<(PathBuf, crate::folder_answers::Answer)>;
+
+fn in_reach(folders: app_state::settings::Folders, answers: &crate::folder_answers::FolderAnswers) -> app_state::settings::Folders {
+    let reached = |folder: Option<PathBuf>| folder.filter(|folder| answers.in_reach(folder));
+    app_state::settings::Folders { game: reached(folders.game), user: reached(folders.user), recordings: folders.recordings }
+}
+
+fn run_where(pool: &mut Pool<Done>, apart: bool, task: impl FnOnce() -> Done + Send + 'static, failed: impl FnOnce(String) -> Done + Send + 'static) {
+    if !apart {
+        return pool.run(task, failed);
+    }
+    pool.run_apart("battleplan slow drive", move || {
+        Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(task)).unwrap_or_else(|panic| failed(crate::pool::panic_text(panic.as_ref()))))
+    });
+}
+
+fn run_library(pool: &mut Pool<Done>, folders: &Folders, answers: &crate::folder_answers::FolderAnswers, gate: Option<Gate>, effect: LibraryEffect) {
+    use crate::library::{Told, list, look};
+    let cache = folders.data.clone();
+    let (LibraryEffect::List { token, ref folder, .. } | LibraryEffect::Look { token, ref folder, .. }) = effect;
+    let (folder, counted) = (folder.clone(), !answers.holds_up(folder));
+    let made_when_needed = replay_settings::recorder_settings::same_path(&folder, &folders.shared.default_recordings);
+    pool.run_each_apart(LIBRARY_THREAD, counted, move |emit| {
+        gate.iter().for_each(released);
+        let mut answered = false;
+        let mut say = |told: Told| {
+            answered |= !matches!(told, Told::Shown(_));
+            emit(match told {
+                Told::Shown(shelf) => Done::LibraryShown { token, shelf },
+                Told::Listed(result) => Done::Listed { token, born: result.is_ok().then(|| crate::watch::born(&folder)).flatten(), result },
+                Told::Looked(shelf, reading) => Done::Looked { token, shelf, reading },
+            });
+        };
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &effect {
+            LibraryEffect::List { folder, remembered, elsewhere, .. } => list(folder, made_when_needed, *remembered, elsewhere, &cache, &mut say),
+            LibraryEffect::Look { folder, shelf, moved, .. } => look(folder, shelf, moved, &cache, &mut say),
+        }));
+        match ran {
+            Ok(still) => still.map(|still| -> crate::pool::Afterwards<Done> {
+                Box::new(move |emit| still.tell(&mut |read| emit(Done::App(Box::new(AppEvent::Library(LibraryEvent::Read { folder: folder.clone(), read }))))))
+            }),
+            Err(panic) => {
+                if !answered {
+                    emit(match effect {
+                        LibraryEffect::List { .. } => Done::Listed { token, born: None, result: Err(crate::pool::panic_text(panic.as_ref())) },
+                        LibraryEffect::Look { shelf, .. } => Done::Looked { token, shelf, reading: Default::default() },
+                    });
+                }
+                None
+            }
+        }
+    });
+}
+
+const LIBRARY_THREAD: &str = "battleplan library";
+
 type KeyFolders = (Option<PathBuf>, Option<PathBuf>, bool);
 
 fn file_bytes(path: &Path) -> Option<u64> {
@@ -529,11 +594,14 @@ pub enum Done {
     IdeaPresets { key: (Role, usize, u64), presets: Vec<app_state::layout::PresetEntry> },
     FeedCounts { key: (Role, usize, u64), result: Result<Option<Arc<[(Arc<str>, u64)]>>, String> },
     CachesReleased(Vec<usize>),
-    Listed { token: Token, born: Option<std::time::SystemTime>, result: Result<Vec<Entry>, String> },
+    LibraryShown { token: Token, shelf: Arc<Shelf> },
+    Listed { token: Token, born: Option<std::time::SystemTime>, result: Result<(Arc<Shelf>, std::collections::BTreeSet<PathBuf>), String> },
+    Looked { token: Token, shelf: Arc<Shelf>, reading: std::collections::BTreeSet<PathBuf> },
     App(Box<AppEvent>),
     Flags(Result<app_state::library::Flags, String>),
     Written { doc: Doc, token: Token, destination: PathBuf, result: Result<Option<String>, String>, shared: Option<Result<shared_folders::Shared, String>> },
     SharedFolders(Box<shared_folders::Seen>),
+    FolderAnswered { folder: PathBuf, answer: crate::folder_answers::Answer },
     GameKeys { wanted: Arc<KeyFolders>, read: crate::input::GameKeybinds },
     Filed { destination: PathBuf, event: FilesEvent, warning: Option<String> },
     Delivered { generation: u64, ask: u64, deliveries: Vec<Delivery> },
@@ -569,7 +637,7 @@ pub enum Done {
     BattleRows { id: app_state::details::DetailId, result: Result<Arc<crate::details::battle_rows::BattleRows>, String> },
     NavalHover { ticket: app_state::details::Ticket, read: app_state::details::Read<game_model::naval_battle::NavalBattleDetail> },
     GameComposed(crate::details::game::Reply),
-    LeaderDossier { id: app_state::details::DetailId, ticket: app_state::details::Ticket, result: app_state::details::Read<native_land::detail::leaders::CommanderDossier> },
+    LeaderDossier { id: app_state::details::DetailId, ticket: app_state::details::Ticket, arrivals: u64, result: Result<app_state::details::Read<native_land::detail::leaders::CommanderDossier>, String> },
     ReaderWindow { id: app_state::details::DetailId, ticket: u64, handle: Option<Arc<crate::details::reading::Handle>>, facts: widget_core::tooltip::Tooltip, links: Vec<(usize, crate::details::projects::Link)> },
     Panicked { job: &'static str, why: String, then: Box<Done> },
     ExportPicked { token: Token, path: Option<PathBuf> },
@@ -599,7 +667,7 @@ struct ChromeInputs {
     header: Option<crate::chrome::HeaderShown>,
     grid_height: f32,
     inset: f32,
-    tooltips: Vec<(widget_core::Tooltip, egui::Rect, egui::Rect)>,
+    tooltips: Vec<(widget_core::Tooltip, app_base::chrome_host::CardPlace)>,
     row_choices: Option<crate::arrange::RowChoices>,
     export_choices: Option<crate::arrange::RowChoices>,
     diagnostics: Option<String>,
@@ -716,6 +784,7 @@ struct OpeningProgress {
     cancel: Arc<std::sync::atomic::AtomicBool>,
     rx: std::sync::mpsc::Receiver<recorder_forms::rebuild::RebuildProgress>,
     latest: Option<app_base::ui_types::SaveUpgrade>,
+    content: Arc<std::sync::OnceLock<(PathBuf, PathBuf)>>,
 }
 
 fn next_refresh_signal(rx: &std::sync::mpsc::Receiver<RefreshSignal>) -> Option<RefreshSignal> {
@@ -733,9 +802,10 @@ fn next_refresh_signal(rx: &std::sync::mpsc::Receiver<RefreshSignal>) -> Option<
 enum RefreshSignal {
     Waiting,
     Progress(recorder_forms::rebuild::RebuildProgress),
-    ShardReady { reader: Arc<Reader>, groups: Vec<String> },
     Done(Box<std::io::Result<Result<(Recording, Reader), recorder_forms::recorded::Views>>>),
 }
+
+type Attached = Arc<Mutex<Option<(Arc<Reader>, std::collections::BTreeSet<String>)>>>;
 
 enum RefreshWork {
     Queued(Box<dyn FnOnce() + Send>),
@@ -750,6 +820,9 @@ struct AnalyticsRefresh {
     upgrade: app_base::ui_types::SaveUpgrade,
     waiting: bool,
     work: RefreshWork,
+    demand: Arc<recorder_forms::rebuild::Demand>,
+    wanted_at: u64,
+    attached: Attached,
 }
 
 fn hold(pool: &mut Pool<Done>, holding: &mut Option<Gate>, held: bool) {
@@ -761,10 +834,7 @@ fn hold(pool: &mut Pool<Done>, holding: &mut Option<Gate>, held: bool) {
         let gate = Arc::new((Mutex::new(true), std::sync::Condvar::new()));
         for _ in 0..pool.threads() {
             let gate = Arc::clone(&gate);
-            pool.run_named(HELD_BY_SCRIPT.to_owned(), move || {
-                released(&gate);
-                Done::Held
-            }, |_| Done::Held);
+            pool.run_each(HELD_BY_SCRIPT.to_owned(), move |_| released(&gate));
         }
         *holding = Some(gate);
     }
@@ -818,6 +888,7 @@ pub fn rewritten(readers: &BTreeMap<Role, Arc<Reader>>, campaigns: &app_state::s
 
 pub struct FrameInput {
     pub dt: f64,
+    pub clock_held: bool,
     pub redraw: bool,
     pub pixels_per_point: f32,
     pub events: Vec<egui::Event>,
@@ -977,6 +1048,9 @@ struct Routing {
     zoom: ZoomWheel,
     event: Option<egui::Event>,
     hovered: Option<Surface>,
+    awaited: BTreeMap<app_state::details::DetailId, f64>,
+    dismissing: Option<app_state::details::DetailId>,
+    arrived: bool,
     pointer: Option<egui::Pos2>,
     keys: HashMap<u32, egui::Key>,
     chrome: Vec<egui::Event>,
@@ -1146,12 +1220,16 @@ pub struct Shell {
     dev_session: Option<crate::dev_session::DevSession>,
     watching: Option<PathBuf>,
     pub(crate) refreshes: u64,
+    pub(crate) moved: std::collections::BTreeSet<PathBuf>,
     pub(crate) watched: u64,
     pub(crate) lists: u64,
     wake: Arc<dyn Fn() + Send + Sync>,
     lane: crate::lane::Lane<Done>,
     saves: Pool<Done>,
     pub(crate) published: crate::publish::Shared,
+    map_made_with: Option<crate::map::Folders>,
+    answers: crate::folder_answers::FolderAnswers,
+    answered: Answered,
     opening: BTreeMap<Role, OpeningProgress>,
     analytics_refreshes: BTreeMap<Role, AnalyticsRefresh>,
     cancelled_refreshes: Vec<std::thread::JoinHandle<()>>,
@@ -1206,6 +1284,8 @@ pub struct Shell {
     pub(crate) visual_mods: crate::map_mods::Mods,
     mods_asked: u64,
     map_framed: f64,
+    map_frames_due: u8,
+    pub(crate) clock_held: bool,
     diagnostics_shown: bool,
     diagnostics_visit: u64,
     keybinds: Option<(KeyFolders, crate::input::GameKeybinds)>,
@@ -1221,7 +1301,6 @@ pub struct Shell {
         app_state::keys::Keymap,
     )>,
     pub(crate) copied: Option<String>,
-    draft_refused: crate::settings_page::DraftRefused,
     pub(crate) countries: BTreeMap<Role, (CountryScope, Arc<[crate::header::Country]>)>,
     countries_failed: BTreeMap<Role, (CountryScope, String)>,
     countries_asked: BTreeMap<Role, CountryScope>,
@@ -1258,6 +1337,7 @@ pub struct Shell {
     cursor_grab: Option<bool>,
     map_cursor: egui::CursorIcon,
     pub(crate) details: crate::details::Host,
+    texts: crate::details::game_text::Texts,
     aircraft: crate::details::aircraft::AircraftPicker,
     battles: crate::details::battle::Battles,
     naval_hover: app_state::details::Reads<game_model::naval_battle::NavalBattleDetail>,
@@ -1309,6 +1389,9 @@ fn zoom(app: &App) -> f32 {
     app_state::settings::interface_zoom(app.interface_scale())
 }
 
+
+const MAP_FRAMES_TO_LIST: u8 = 3;
+const OPENING: &str = "a window is still opening";
 
 pub(crate) fn frame_wait(limit: Option<u16>, since: f64) -> Option<f64> {
     let interval = 1.0 / f64::from(limit?);
@@ -1431,7 +1514,7 @@ fn make_opening(token: Token, wake: &Arc<dyn Fn() + Send + Sync>) -> (OpeningPro
         (wake)();
     });
     (
-        OpeningProgress { token, cancel: Arc::clone(&cancel), rx, latest: None },
+        OpeningProgress { token, cancel: Arc::clone(&cancel), rx, latest: None, content: Arc::default() },
         recorder_forms::recorded::OpenControl { cancel: Some(cancel), progress: Some(progress), ..Default::default() },
     )
 }
@@ -1463,6 +1546,8 @@ pub struct PreparedShell {
     startup_listing: bool,
     wake: Arc<dyn Fn() + Send + Sync>,
     pipeline_cache_bytes: Option<Vec<u8>>,
+    answers: crate::folder_answers::FolderAnswers,
+    answered: Answered,
 }
 
 impl Shell {
@@ -1576,6 +1661,78 @@ impl Shell {
         self.pool.in_flight() + self.saves.in_flight() + u64::from(self.export_preview_worker.as_ref().is_some_and(crate::export::PreviewWorker::in_flight))
     }
 
+    fn collect_answers(&mut self) {
+        self.held.extend(self.answered.try_iter().map(|(folder, answer)| Done::FolderAnswered { folder, answer }));
+    }
+
+    fn ask_folders(&mut self, again: bool) {
+        let used = self.app.folders();
+        let folders = [used.game, used.user, used.recordings].into_iter().flatten();
+        self.answers.ask(folders, again);
+        let saved = self.app.in_use();
+        [saved.game, saved.user, saved.recordings].iter().flatten().for_each(|folder| self.answers.tell_again(folder));
+    }
+
+    fn check_folders(&mut self, token: Token, folders: app_state::settings::Folders) {
+        use crate::folder_answers::{ANSWERS_WITHIN, Answer, FOLDER_CHECK, unanswered};
+        use app_state::app::FolderFound;
+        use std::sync::mpsc::RecvTimeoutError;
+        let held = self.app.settings().value().folders.clone();
+        let mut left: std::collections::BTreeSet<Option<PathBuf>> = [(folders.game, held.game), (folders.user, held.user), (folders.recordings, held.recordings)].into_iter().filter(|(chosen, held)| chosen != held).map(|(chosen, _)| chosen).collect();
+        let answers = self.answers.clone();
+        let gate = self.held_saves.clone();
+        self.saves.run_each_apart("chosen folder", true, move |emit| {
+            gate.iter().for_each(released);
+            let mut say = |folder: Option<PathBuf>, found: FolderFound| emit(Done::App(Box::new(AppEvent::FolderChecked { token, folder, found })));
+            if left.remove(&None) {
+                say(None, FolderFound::Taken);
+            }
+            let (told, hears) = std::sync::mpsc::channel();
+            for folder in left.iter().flatten().cloned() {
+                let (told, answers) = (told.clone(), answers.clone());
+                let _ = std::thread::Builder::new().name(FOLDER_CHECK.into()).spawn(move || told.send((answers.look(&folder), folder)));
+            }
+            drop(told);
+            let mut wait = ANSWERS_WITHIN;
+            while !left.is_empty() {
+                match hears.recv_timeout(wait) {
+                    Ok((answer, folder)) => {
+                        let refused = |why: String| FolderFound::Refused(format!("{} was not taken. {why}", folder.display()));
+                        let found = match answer {
+                            Answer::Reached | Answer::Waiting => FolderFound::Taken,
+                            Answer::HoldsOwnData(why) => refused(why),
+                            Answer::Unreached => FolderFound::Refused(format!("{} The earlier folder stays in use.", unanswered(&folder))),
+                        };
+                        let folder = Some(folder);
+                        left.remove(&folder);
+                        say(folder, found);
+                    }
+                    Err(RecvTimeoutError::Timeout) => {
+                        left.iter().for_each(|folder| say(folder.clone(), FolderFound::Waiting));
+                        wait = std::time::Duration::MAX;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => std::mem::take(&mut left).into_iter().for_each(|folder| say(folder, FolderFound::Refused("The folder could not be checked. The earlier folder stays in use.".into()))),
+                }
+            }
+            None
+        });
+    }
+
+    fn follow_map_folders(&mut self) {
+        if !matches!(self.app.map().state(), app_state::map::MapView::Failed { .. }) {
+            return;
+        }
+        let folders = self.map_folders();
+        if self.map_made_with.as_ref().is_some_and(|with| *with != folders) {
+            self.map_made_with = Some(folders);
+            self.act(AppEvent::Map(self.app.map_place().unwrap_or(MapSurface::Page), MapEvent::Retry));
+        }
+    }
+
+    fn folders_in_reach(&self) -> app_state::settings::Folders {
+        in_reach(self.app.folders(), &self.answers)
+    }
+
     fn collect_finished(&mut self) {
         self.held.extend(self.pool.finished());
         self.held.extend(self.saves.finished());
@@ -1598,6 +1755,11 @@ impl Shell {
 
     pub(crate) fn still(&self) -> bool {
         !self.redraw && !self.dashboard.turning() && !self.chrome.moving()
+    }
+
+    pub fn library_under_way(&self) -> bool {
+        use app_state::machine::Machine as _;
+        self.pool.in_flight() > 0 && !self.app.library().awaiting().is_empty()
     }
 
     pub fn settle(&mut self) {
@@ -1736,7 +1898,8 @@ impl Shell {
     pub fn shutdown(&mut self) {
         self.tab_prewarm.cancel();
         self.previews.close();
-        viewer::embed::hold_late_parts(false);
+        viewer::embed::TRAINS.hold(false);
+        viewer::embed::LAYERS.hold(false);
         if !self.keep_shared_caches {
             self.updates.shutdown();
         }
@@ -1831,16 +1994,20 @@ impl Shell {
     pub fn wants_frame(&mut self, input: &FrameInput) -> bool {
         let _in = InFrame::enter();
         self.collect_finished();
+        self.collect_answers();
         self.follow_shared_folders();
         let playing = self.app.sample().is_some_and(|sample| sample.playing) || matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. });
-        if self.watcher.as_ref().is_some_and(crate::watch::Watcher::changed) {
-            self.refreshes += 1;
+        if let Some(changes) = self.watcher.as_ref().map(crate::watch::Watcher::changes) {
+            self.refreshes += u64::from(changes.missed);
+            self.moved.extend(changes.moved);
+            let shelf = self.app.library().shelf();
+            self.moved.extend(changes.written.into_iter().filter(|path| shelf.is_none_or(|shelf| !shelf.knows(path))));
         }
         if let Some(why) = self.watcher.as_ref().and_then(crate::watch::Watcher::failure) {
             self.post(About::Fact(WATCHER.into()), why, Dismissal::ByUser);
         }
         let reasons = [
-            (self.refreshes > 0, "folder changed"),
+            (self.refreshes > 0 || !self.moved.is_empty(), "folder changed"),
             (input.redraw, "window asked"),
             (!input.events.is_empty(), "input"),
             (!input.app.is_empty(), "app event"),
@@ -2000,6 +2167,12 @@ impl Shell {
         self.gpu_recycle.retire(old, old_instance, prev_shared);
     }
 
+    fn end_maps(&mut self) {
+        for teardown in self.map.take_teardowns() {
+            self.gpu_recycle.run_teardown(teardown);
+        }
+    }
+
     pub fn maps_ending(&self) -> usize {
         self.gpu_recycle.maps_ending()
     }
@@ -2020,9 +2193,7 @@ impl Shell {
         self.lent = None;
         self.popout_chrome = None;
         let stopped = self.map.lose_device();
-        for teardown in self.map.take_teardowns() {
-            self.gpu_recycle.run_teardown(teardown);
-        }
+        self.end_maps();
         self.post(About::Fact(DEVICE.into()), format!("The graphics device was lost ({why}); the window was rebuilt."), Dismissal::ByUser);
         if let Some(token) = stopped {
             let place = self.app.map_place().unwrap_or(MapSurface::Page);
@@ -2202,10 +2373,6 @@ impl Shell {
         if self.look == look || (self.first_frame_drawn && scene_text::Catalogue::system_ready().is_none() && !scene_text::Catalogue::bundles(&look.families)) {
             return;
         }
-        self.draft_refused = match self.app.theme() {
-            app_state::settings::ThemeEditor::Editing { .. } => crate::settings_page::DraftRefused { dark: crate::style::theme(&settings, scene_style::Mode::Dark).err(), light: crate::style::theme(&settings, scene_style::Mode::Light).err() },
-            _ => crate::settings_page::DraftRefused::default(),
-        };
         let grounds = |theme: &app_state::settings::Theme| (theme.style.backdrop.clone(), theme.style.main.as_ref().map(|main| main.backdrop.clone()));
         if grounds(&self.look.theme) != grounds(&look.theme) {
             let clear = About::Fact(BACKDROP_CLEAR.into());
@@ -2305,7 +2472,7 @@ impl Shell {
             projection_scale: self.app.map().kept().projection_scale,
             options: self.app.map_options(),
             settings: self.map_settings(),
-            folders: self.app.folders(),
+            folders: self.folders_in_reach(),
             style: self.revision,
         };
         if self.map_still.as_ref().is_some_and(|held| held.reusable(&key)) {
@@ -2351,6 +2518,7 @@ impl Shell {
     fn with_chrome_shown<R>(&mut self, inputs: &ChromeInputs, then: impl FnOnce(&mut dyn ChromeHost, &crate::chrome::Shown<'_>) -> R) -> R {
         let ChromeInputs { export_encoder, export_summary, encoders, map, header, tooltips, row_choices, diagnostics, windows, aircraft_flags, .. } = inputs;
         let aircraft_view = self.aircraft.view(self.app.map().feedback().aircraft.as_ref(), aircraft_flags);
+        let opening = self.app.details().waiting().map(|window| format!("Opening {}", window.title));
         let shown = crate::chrome::Shown {
             open_failure: crate::io::open_failure,
             export: crate::export::dialog::Shown {
@@ -2398,7 +2566,6 @@ impl Shell {
             map_still: self.map_still.as_ref().map(|held| &held.shown),
             header: header.as_ref(),
             diagnostics: diagnostics.as_deref(),
-            draft_refused: &self.draft_refused,
             detail: self.detail_modal.as_ref(),
             icon_menu: self.icon_menu.as_ref(),
             uses: &self.usage.uses,
@@ -2408,7 +2575,7 @@ impl Shell {
                 Installed::Unasked | Installed::Listing => None,
             },
             pointer: self.routing.pointer,
-            announcement: self.announcement.as_deref(),
+            announcement: opening.as_deref().or(self.announcement.as_deref()),
             map_access: self.map.access().filter(|_| matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_)))).map(|(tree, ppp)| crate::access::MapTree { tree, scale: ppp / self.pixels_per_point }),
             map_ring: self.map_ring(self.pixels_per_point),
             details: windows,
@@ -2443,7 +2610,7 @@ impl Shell {
     }
 
     fn install_prewarmed_art(&mut self, reader: &Arc<Reader>) {
-        let folders = self.app.folders();
+        let folders = self.folders_in_reach();
         let set = crate::art::Set { recording: reader.path(), game: folders.game.clone(), user: folders.user };
         let Some(preloaded) = self.prewarmed_art.take().filter(|(warm_set, ..)| *warm_set == set) else {
             if set.game.is_none() || set.user.is_none() {
@@ -2473,7 +2640,7 @@ impl Shell {
     }
 
     fn art_pass(&mut self, reader: &Arc<Reader>) {
-        let folders = self.app.folders();
+        let folders = self.folders_in_reach();
         let has_folders = folders.game.is_some() && folders.user.is_some();
         if has_folders && self.art.loader().is_none() && self.prewarmed_art.is_none() && self.first_pictures_pending() {
             let since = match &self.art_held {
@@ -2695,16 +2862,34 @@ impl Shell {
         }
     }
 
+    fn follow_install(&mut self) {
+        let effective = self.folders_in_reach();
+        let next_dirs = (
+            effective.game.unwrap_or_default(),
+            effective.user.unwrap_or_default(),
+        );
+        if content_reader_layers::install_dirs() != next_dirs {
+            self.change_content(next_dirs);
+        }
+    }
+
+    fn first_picture_waits(&self) -> bool {
+        let answers = |path: &Path| !self.answers.holds_up(path);
+        let (campaigns, folders) = (self.app.campaigns(), self.app.folders());
+        let content = [&folders.game, &folders.user].into_iter().flatten().all(|folder| self.answers.in_reach(folder));
+        content && self.opening.keys().any(|role| campaigns.slot(*role).and_then(|slot| slot.path()).is_none_or(|path| answers(path)))
+            || (campaigns.shown().is_none() && self.startup_listing)
+    }
+
     fn await_startup_open_and_list(&mut self) {
-        let wait_list = self.opening.is_empty() && self.app.campaigns().shown().is_none() && self.startup_listing;
-        if self.opening.is_empty() && !wait_list {
+        if !self.first_picture_waits() {
             return;
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !self.opening.is_empty() || (self.app.campaigns().shown().is_none() && self.startup_listing) {
+        while self.first_picture_waits() {
             let Some(done) = self.pool.wait_until(deadline) else { break };
             match done {
-                done @ (Done::Opened { .. } | Done::Listed { .. }) => replies::apply(self, done),
+                done @ (Done::Opened { .. } | Done::LibraryShown { .. } | Done::Listed { .. }) => replies::apply(self, done),
                 other => self.held.push(other),
             }
         }
@@ -3000,6 +3185,7 @@ impl Shell {
         use crate::io::Picker;
         let Some(file) = &mut self.agent_file else { return Picker::Window };
         file.asked = true;
+        file.answers_due += 1;
         if writes && file.path.is_some() && (file.refused.is_some() || file.unwritable.is_some()) {
             file.refused = file.refused.take().or_else(|| file.unwritable.take());
             return Picker::Given(None);
@@ -3071,7 +3257,7 @@ impl Shell {
         Some((tip, lines))
     }
 
-    fn tooltips(&self) -> Vec<(widget_core::Tooltip, egui::Rect, egui::Rect)> {
+    fn tooltips(&self) -> Vec<(widget_core::Tooltip, app_base::chrome_host::CardPlace)> {
         self.dashboard
             .tooltips()
             .into_iter()
@@ -3082,9 +3268,11 @@ impl Shell {
                 {
                     tip.rows.extend(crate::details::naval_battle::hover_tooltip_rows(read, key.hours.0));
                 }
-                let anchor = self.points(self.dashboard.scrolled(tip.anchor));
-                let within = self.dashboard.widgets().get(at).map_or(anchor, |w| self.points(self.dashboard.scrolled(w.rect)));
-                (tip, anchor, within)
+                let shown = |rect| self.points(self.dashboard.scrolled(rect));
+                let anchor = shown(tip.anchor);
+                let within = self.dashboard.widgets().get(at).map_or(anchor, |w| shown(w.rect));
+                let place = app_base::chrome_host::CardPlace { anchor, within, hole: tip.hole.map(shown), label: tip.label.map(shown) };
+                (tip, place)
             })
             .collect()
     }
@@ -3110,7 +3298,7 @@ impl Shell {
     }
 
     fn map_folders(&self) -> crate::map::Folders {
-        let folders = self.app.folders();
+        let folders = self.folders_in_reach();
         crate::map::Folders { game: folders.game, user: folders.user }
     }
 
@@ -3134,14 +3322,20 @@ impl Shell {
         self.watching = folder.clone();
         if let Some(folder) = folder {
             let wake = Arc::clone(&self.wake);
-            let failed = folder.clone();
-            self.pool.run(move || Done::Watching { result: if folder.is_dir() { crate::watch::watch(&folder, wake).map(Some) } else { Ok(None) }, folder }, move |why| Done::Watching { result: Err(why), folder: failed });
+            let gate = self.held_pool.clone();
+            let counted = !self.answers.holds_up(&folder);
+            self.pool.run_each_apart(LIBRARY_THREAD, counted, move |emit| {
+                gate.iter().for_each(released);
+                let watched = std::panic::AssertUnwindSafe(|| if folder.is_dir() { crate::watch::watch(&folder, wake).map(Some) } else { Ok(None) });
+                emit(Done::Watching { result: std::panic::catch_unwind(watched).unwrap_or_else(|panic| Err(crate::pool::panic_text(panic.as_ref()))), folder });
+                None
+            });
         }
     }
 
     fn follow_visual_mods(&mut self, refresh: bool) {
         let shown = matches!(self.app.location(), Location::Map | Location::Settings(app_state::app::Section::Map(_))) || self.app.page() == Location::Map;
-        let folders = self.app.folders();
+        let folders = self.folders_in_reach();
         let (Some(game), Some(user)) = (folders.game, folders.user) else { return };
         let folders = crate::map_mods::Folders { game, user };
         if !refresh && !(shown && self.visual_mods.wants(&folders)) {
@@ -3163,7 +3357,7 @@ impl Shell {
     }
 
     fn follow_game_settings(&mut self) {
-        let folders = self.app.folders();
+        let folders = self.folders_in_reach();
         let Some(user) = folders.user else { return };
         let asked = (user, folders.game);
         if self.game_settings.read.as_ref() == Some(&asked) || self.game_asked.as_ref() == Some(&asked) {
@@ -3197,6 +3391,7 @@ impl Shell {
 
     fn follow_resources(&mut self) {
         self.follow_library();
+        self.follow_map_folders();
         if self.app.location() != Location::Analytics {
             self.tab_prewarm.cancel();
         }
@@ -3216,7 +3411,7 @@ impl Shell {
         let scope = self.app.campaigns().shown_role().and_then(|role| {
             let slot = self.app.campaigns().slot(role)?;
             let selection = slot.selection()?;
-            let folders = self.app.folders();
+            let folders = self.folders_in_reach();
             Some(crate::details::aircraft::Scope {
                 role,
                 recording: selection.recording,
@@ -3288,6 +3483,7 @@ impl Shell {
         if let Some(delay) = frame.repaint {
             self.due_for("map loading for a battle", delay.as_secs_f64());
         }
+        self.end_maps();
         if let Some((token, why)) = frame.failed {
             self.drain([AppEvent::Map(MapSurface::Page, MapEvent::Stopped { token, why })].into());
         }
@@ -3319,7 +3515,7 @@ impl Shell {
     }
 
     fn keys_pass(&mut self) {
-        let folders = self.app.folders();
+        let folders = self.folders_in_reach();
         let wanted = (folders.game, folders.user, self.app.location() == Location::Settings(app_state::app::Section::KeyBindings));
         let campaign = self.app.campaigns().shown().map(|(recording, _)| recording.id.0.as_str());
         let map_sig = self.map.keys_signature();
@@ -3392,6 +3588,7 @@ impl Shell {
             && self.map.is_open()
         {
             self.due_for("map frame limit", wait);
+            self.map_frames_due = self.map_frames_due.max(1);
             return;
         }
         self.map_framed = self.time;
@@ -3441,6 +3638,12 @@ impl Shell {
         self.map.set_tile(matches!(at, MapAt::Tile { .. }));
         let reveal = if self.look.reduced { 0.0 } else { self.measures.page_turn };
         let frame = self.map.frame_at(embed::View { area, pixels_per_point: map_ppp, focused, sample, scrubbing, apart, reveal, corner: 0.0, text: 1.0 }, self.time);
+        if self.map.drew() {
+            self.map_frames_due = self.map_frames_due.saturating_sub(1);
+        }
+        if self.map.settling().is_some() {
+            self.map_frames_due = self.map_frames_due.max(MAP_FRAMES_TO_LIST - 1);
+        }
         if let Some(delay) = frame.repaint {
             self.due_for("map repaint", delay.as_secs_f64());
         }
@@ -3461,6 +3664,7 @@ impl Shell {
         if frame.close && focused && lend.is_none() && !popped {
             queue.push_back(AppEvent::Input(InputEvent::Focus(Surface::Chrome)));
         }
+        self.end_maps();
         if let Some((token, why)) = frame.failed {
             queue.push_back(AppEvent::Map(place, MapEvent::Stopped { token, why }));
         }
@@ -3825,7 +4029,7 @@ impl Shell {
         let lent = self.lent.as_ref().map(|(id, _)| *id).filter(|_| shown);
         let page = analytics.then(|| self.central_pixels()).flatten();
         let ppp = self.pixels_per_point;
-        let order: Vec<app_state::details::DetailId> = if shown { self.app.details().windows().iter().map(|window| window.id).collect() } else { Vec::new() };
+        let order: Vec<app_state::details::DetailId> = if shown { self.app.details().visible().map(|window| window.id).collect() } else { Vec::new() };
         let mut slot: Option<&mut crate::map::MapView> = Some(&mut self.map);
         let map_pass: Option<(&mut dyn PreparedPass, _)> = match map_clip {
             Some(clip) if lent.is_none() => slot.take().map(|map| (map as &mut dyn PreparedPass, Some(clip))),
@@ -3963,6 +4167,9 @@ impl Shell {
                 if let Some(left) = self.routing.hovered.take() {
                     self.give(left, egui::Event::PointerGone);
                 }
+            }
+            if self.full_screen == Some(FullScreen::Main) {
+                self.battles.drop_closed(self.app.details(), &mut self.renderer, false);
             }
             self.full_screen = at;
             self.routing.escape = None;
@@ -4383,18 +4590,18 @@ impl Shell {
                 Act::RetryMap => self.act(AppEvent::Map(MapSurface::PopOut, MapEvent::Retry)),
                 Act::PickFolder(folder) => self.pick_folder(folder),
                 Act::App(event) => self.act(*event),
-                Act::MapAccess(request) => self.map.input(egui::Event::AccessKitActionRequest(request)),
+                Act::MapAccess(request) => self.map_input(egui::Event::AccessKitActionRequest(request)),
                 Act::Window(ask) => self.popout_window_asks.push(ask),
                 _ => {}
             }
         }
         for event in map_events {
-            self.map.input(event);
+            self.map_input(event);
         }
         let bar = (self.popout_central.top() * chrome_ppp).round().max(0.0) as u32;
         let bar = if full_screen { 0 } else { bar.min(frame.size[1].saturating_sub(1)) };
         let area = embed::Area { x: 0, y: bar, width: frame.size[0], height: frame.size[1] - bar };
-        self.map_pass(self.app.sample(), frame.focused, MapAt::PopOut { area, pixels_per_point: frame.pixels_per_point, focused: frame.focused });
+        self.map_pass(self.drawn_sample(), frame.focused, MapAt::PopOut { area, pixels_per_point: frame.pixels_per_point, focused: frame.focused });
         if open && !over_chrome && out.platform.cursor_icon == egui::CursorIcon::Default {
             out.platform.cursor_icon = self.map_cursor;
         }
@@ -4444,7 +4651,7 @@ impl Shell {
         matches!(self.app.page(), Location::Map | Location::Analytics) && self.app.campaigns().shown().is_some() && self.full_screen != Some(FullScreen::Main)
     }
 
-    fn battles_pass(&mut self, dt: f64) {
+    fn battles_pass(&mut self, dt: f64, clock_held: bool) {
         if !self.details_shown() {
             return;
         }
@@ -4458,14 +4665,11 @@ impl Shell {
         for want in self.battles.follow_rows() {
             self.walk_battle(want);
         }
-        for (id, rect) in self.battles.take_resizes() {
-            self.act(AppEvent::Details(DetailsEvent::Resize { id, rect }));
-        }
         self.battle_art.extend(self.battles.take_freed_art());
         for want in self.battles.follow_backdrops() {
             self.draw_backdrop(want);
         }
-        if self.battles.advance(dt) {
+        if self.battles.advance(dt, clock_held) {
             self.due_for("battle playing", 1.0 / 60.0);
             self.redraw = true;
         }
@@ -4490,7 +4694,9 @@ impl Shell {
                 match self.map.battle(chosen, format, move || wake()) {
                     Ok(view) => held.view = Some(view),
                     Err(why) => {
-                        held.note = Some(app_base::map::battle_unavailable(self.app.map().state(), why));
+                        let map = self.app.map().state();
+                        held.failed = matches!(map, app_state::map::MapView::Failed { .. });
+                        held.note = Some(if why == embed::BATTLE_WAITS && !held.failed { crate::details::battle::MAP_WAITS.to_owned() } else { app_base::map::battle_unavailable(map, why) });
                         continue;
                     }
                 }
@@ -4598,6 +4804,10 @@ impl Shell {
         self.redraw = true;
     }
 
+    pub(crate) fn in_the_background(&mut self, name: &str, work: impl FnOnce() + Send + 'static) {
+        self.pool.run_each(name.to_owned(), move |_| work());
+    }
+
     fn walk_battle(&mut self, want: crate::details::battle::WantedRows) {
         let Some(role) = self.app.campaigns().shown_role() else { return };
         let Some(reader) = self.readers.get(&role).map(Arc::clone) else { return };
@@ -4626,9 +4836,9 @@ impl Shell {
             self.naval_hover_key = None;
             return;
         }
-        let hovered = self.dashboard.tooltips().into_iter().find_map(|(at, _)| {
-            let detail = self.dashboard.hovered_detail(at)?;
-            (detail.detail.as_ref() == crate::details::battle::NAVAL).then_some(detail)
+        let hovered = (0..self.dashboard.widgets().len()).find_map(|at| {
+            let detail = self.dashboard.hovered_detail(at).filter(|hovered| hovered.detail.as_ref() == crate::details::battle::NAVAL)?;
+            self.dashboard.tooltip(at).map(|_| detail)
         });
         let Some(hovered) = hovered else {
             self.naval_hover.hover(None);
@@ -4874,7 +5084,7 @@ impl Shell {
 
     fn battle_map_input(&mut self, event: &egui::Event) {
         let event = in_map_points(event.clone(), self.map_points());
-        self.map.input(event);
+        self.map_input(event);
     }
 
     fn battle_key(&mut self, id: app_state::details::DetailId, key: egui::Key, modifiers: egui::Modifiers) {
@@ -5042,7 +5252,10 @@ impl Shell {
             self.due_for("battle motion", 1.0 / 60.0);
             self.redraw = true;
         }
-        for (id, rect) in self.leaders.take_resizes() {
+        if let Some(next) = self.battles.loading(self.app.details(), &self.tokens) {
+            self.due_for("battle loading", next);
+        }
+        for (id, rect) in self.leaders.take_resizes().into_iter().chain(self.battles.take_resizes()) {
             self.act(AppEvent::Details(DetailsEvent::Resize { id, rect }));
             self.redraw = true;
         }
@@ -5052,7 +5265,7 @@ impl Shell {
         self.details.census().plus(self.battles.census()).plus(self.games.census()).plus(self.leaders.census())
     }
 
-    pub(crate) fn unfinished_surfaces(&self) -> Vec<String> {
+    fn windows_unfinished(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         if self.full_screen != Some(FullScreen::Main) {
             out.extend(self.games.unfinished().chain(self.leaders.unfinished()).chain(self.reader_windows.unfinished()).chain(self.battles.unfinished()).map(str::to_owned));
@@ -5060,12 +5273,47 @@ impl Shell {
             if art > 0 {
                 out.push(format!("{art} pictures in a window are loading"));
             }
+            out.extend(self.app.details().waiting().map(|_| OPENING.to_owned()));
         }
         if self.naval_hover_key.as_ref().is_some_and(|(_, key)| matches!(self.naval_hover.get(key), None | Some(app_state::details::Read::Loading))) {
             out.push("a naval battle's tooltip is being read".to_owned());
         }
+        out
+    }
+
+    fn drawn_sample(&self) -> Option<playback_clock::Sample> {
+        self.app.sample().map(|sample| playback_clock::Sample { playing: sample.playing && !self.clock_held, ..sample })
+    }
+
+    pub(crate) fn lent_hour(&self) -> Option<i32> {
+        let lent = self.details_shown() && self.app.map_place() != Some(MapSurface::PopOut);
+        lent.then(|| self.battles.lend(self.app.details())).flatten().map(|lend| lend.sample.hour())
+    }
+
+    pub(crate) fn windows_awaited(&self, clock_runs_on: bool) -> Vec<String> {
+        let playing = self.app.sample().is_some_and(|sample| sample.playing) || self.battles.playing();
+        if !self.details_shown() {
+            Vec::new()
+        } else if clock_runs_on && playing {
+            let opening = self.app.details().waiting().is_some() || self.battles.opening() || self.games.opening() || self.leaders.opening() || self.reader_windows.opening();
+            opening.then(|| OPENING.to_owned()).into_iter().collect()
+        } else {
+            self.windows_unfinished()
+        }
+    }
+
+    pub(crate) fn unfinished_surfaces(&self) -> Vec<String> {
+        let mut out = self.windows_unfinished();
+        if out.is_empty() {
+            return self.map_waits();
+        }
         out.extend(self.map.surface_waits().into_iter().map(str::to_owned));
-        if out.is_empty() && matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_))) {
+        out
+    }
+
+    pub(crate) fn map_waits(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.map.surface_waits().into_iter().map(str::to_owned).collect();
+        if out.is_empty() && (self.lent.is_some() || matches!(self.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_)))) {
             match self.map.report() {
                 Some(report) if report.loaded => out.extend(report.warnings.into_iter().filter(|line| line.contains(": loading: "))),
                 Some(report) => out.extend(report.waiting),
@@ -5085,11 +5333,13 @@ impl Shell {
     }
 
     fn reader_windows_pass(&mut self) {
+        self.texts.keep(self.readers.values());
         let Some(role) = self.app.campaigns().shown_role() else { return };
         let Some((_, branch)) = self.app.campaigns().shown() else { return };
         let Some(reader) = self.readers.get(&role).map(Arc::clone) else { return };
         let branch = branch.id;
-        for job in self.reader_windows.follow(self.app.details()) {
+        for mut job in self.reader_windows.follow(self.app.details()) {
+            job.owner = crate::details::projects::kind(&job.endpoint).map(|_| self.texts.of(&reader));
             let reader = Arc::clone(&reader);
             let (id, ticket, hour) = (job.id, job.ticket, job.hour);
             let title = crate::details::reader::title(&job.endpoint).unwrap_or_default();
@@ -5109,17 +5359,17 @@ impl Shell {
         let Some(role) = self.app.campaigns().shown_role() else { return };
         let Some((_, branch)) = self.app.campaigns().shown() else { return };
         let Some(reader) = self.readers.get(&role).map(Arc::clone) else { return };
-        let (id, ticket, subject, hour, branch_id) = (want.id, want.ticket, want.subject, want.hour, branch.id);
+        let (id, ticket, arrivals, subject, hour, branch_id) = (want.id, want.ticket, want.arrivals, want.subject, want.hour, branch.id);
         let Some(live) = self.leaders.reading(id, branch_id, || reader.native().window_live(branch_id)) else { return };
         self.pool.run(
             move || {
                 let result = match live {
-                    Ok(live) => crate::details::leaders::read_dossier(&live, &subject, hour),
-                    Err(why) => app_state::details::Read::Failed(why),
+                    Ok(live) => crate::details::leaders::read_up_to_date(&live, &subject, hour),
+                    Err(why) => Ok(app_state::details::Read::Failed(why)),
                 };
-                Done::LeaderDossier { id, ticket, result }
+                Done::LeaderDossier { id, ticket, arrivals, result }
             },
-            move |why| Done::LeaderDossier { id, ticket, result: app_state::details::Read::Failed(why) },
+            move |why| Done::LeaderDossier { id, ticket, arrivals, result: Ok(app_state::details::Read::Failed(why)) },
         );
     }
 
@@ -5304,7 +5554,8 @@ impl Shell {
         let Some((recording, branch)) = self.app.campaigns().shown() else { return };
         let shown = app_state::details::Shown { recording: recording.id.clone(), revision: recording.revision.clone(), branch: branch.id };
         let playhead = self.app.sample().map(|sample| sample.hour());
-        let source_time = placement.and_then(|p| self.app.pages().placement(p)).map(|p| p.time);
+        let left = placement.and_then(|p| self.dashboard.showing_of(p)).filter(|showing| !showing.answered).and_then(|showing| showing.hour);
+        let source_time = left.map(app_state::layout::TimeMode::Pin).or_else(|| placement.and_then(|p| self.app.pages().placement(p)).map(|p| p.time));
         let source_clock = match source_time {
             None | Some(app_state::layout::TimeMode::Follow) => app_state::details::Clock::Playhead,
             _ => app_state::details::Clock::Fixed,
@@ -5324,7 +5575,7 @@ impl Shell {
         if endpoint == crate::details::game::DIVISION
             && let Some(existing) = crate::details::game::open_template(self.app.details(), &subject, hour)
         {
-            self.act(AppEvent::Details(DetailsEvent::Raise(existing)));
+            self.return_to(existing);
             return;
         }
         if endpoint == crate::details::leaders::DETAIL
@@ -5332,7 +5583,7 @@ impl Shell {
             && let Some(existing) = self.leaders.find_for_widget(self.app.details(), p)
         {
             self.leaders.switch_commander(existing, subject);
-            self.act(AppEvent::Details(DetailsEvent::Raise(existing)));
+            self.return_to(existing);
             self.redraw = true;
             return;
         }
@@ -5350,16 +5601,76 @@ impl Shell {
             (None, crate::details::leaders::DETAIL) => crate::details::leaders::TITLE.to_owned(),
             (None, _) => crate::details::game::title(&endpoint).or_else(|| crate::details::reader::title(&endpoint)).map_or_else(|| subject.clone(), str::to_owned),
         };
-        let opening = app_state::details::Opening { endpoint: endpoint.clone(), subject: subject.clone(), title, from, source, size: spec.size, fit: spec.fit, shown, hour, stamp: self.dashboard.generation(), parent: None, pauses: spec.pauses, playing: false, clock };
-        let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision);
-        self.dashboard.hover(None, &cx);
-        self.act(AppEvent::Details(DetailsEvent::Open(opening)));
-        if crate::details::reader::hosted(&endpoint)
-            && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == endpoint && window.subject == subject && window.hour == hour)
-        {
-            self.details.adopt(window.id, Arc::new(crate::details::reader::busy(&window.title, hour)));
-        }
+        let opening = app_state::details::Opening { endpoint, subject, title, from, source, size: spec.size, fit: spec.fit, shown, hour, stamp: self.dashboard.generation(), parent: None, pauses: spec.pauses, clock };
+        self.ask_for(opening);
         self.redraw = true;
+    }
+
+    fn ask_for(&mut self, opening: app_state::details::Opening) {
+        if let Some(existing) = self.app.details().find(&opening.endpoint, &opening.subject, opening.hour).map(|window| window.id) {
+            return self.return_to(existing);
+        }
+        self.give_up_waiting(None);
+        self.act(AppEvent::Details(DetailsEvent::Open(opening)));
+    }
+
+    fn return_to(&mut self, id: app_state::details::DetailId) {
+        self.give_up_waiting(Some(id));
+        self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+    }
+
+    fn give_up_waiting(&mut self, but: Option<app_state::details::DetailId>) {
+        self.routing.dismissing = None;
+        if let Some(waiting) = self.app.details().waiting().map(|window| window.id).filter(|id| Some(*id) != but) {
+            self.act(AppEvent::Details(DetailsEvent::Close(waiting)));
+        }
+    }
+
+    fn ready(&self, window: &app_state::details::Window) -> bool {
+        self.details.ready(window) || self.battles.ready(window) || self.games.ready(window) || self.leaders.ready(window)
+    }
+
+    fn see_windows(&mut self) {
+        if !self.details_shown() {
+            return;
+        }
+        let pressing = self.app.input().holder(crate::input::POINTER).is_some();
+        let ready = |window: &app_state::details::Window| self.ready(window) && !(pressing && !self.games.replaced(self.app.details(), window.id).is_empty());
+        let unseen: Vec<_> = self.app.details().windows().iter().filter(|window| !window.seen).map(|window| (window.id, ready(window), window.late)).collect();
+        self.routing.awaited.retain(|id, _| unseen.iter().any(|(unseen, ..)| unseen == id));
+        for (id, ready, late) in unseen {
+            if ready {
+                self.act(AppEvent::Details(DetailsEvent::Seen { id, playing: false }));
+                if self.app.details().window(id).is_some_and(|window| window.seen) {
+                    self.routing.arrived = true;
+                    for old in self.games.replaced(self.app.details(), id) {
+                        self.act(AppEvent::Details(DetailsEvent::Close(old)));
+                    }
+                }
+                self.redraw = true;
+            } else if !late {
+                let due = *self.routing.awaited.entry(id).or_insert(self.time + app_state::details::PATIENCE);
+                if self.time >= due {
+                    self.act(AppEvent::Details(DetailsEvent::Late(id)));
+                    self.redraw = true;
+                } else {
+                    self.due_for("a window that is still being read", due - self.time);
+                }
+            }
+        }
+        let front = self.app.details().visible().next_back().map(|window| window.id);
+        if let Some(id) = front
+            && self.app.input().holder(crate::input::POINTER).is_none()
+            && std::mem::take(&mut self.routing.arrived)
+        {
+            self.drain([AppEvent::Input(InputEvent::Focus(Surface::Detail(id)))].into());
+            self.sync_widget_focus();
+            let covered = self.routing.pointer.is_some_and(|at| matches!(self.surface_at(at, false), Surface::Detail(_)));
+            if covered {
+                let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision);
+                self.dashboard.hover(None, &cx);
+            }
+        }
     }
 
     fn open_child(&mut self, parent: app_state::details::DetailId, from: scene_marks::Key, link: crate::details::projects::Link) {
@@ -5373,13 +5684,7 @@ impl Shell {
                 opening.hour = above.hour;
             }
         }
-        let hour = opening.hour;
-        self.act(AppEvent::Details(DetailsEvent::Open(opening)));
-        if crate::details::reader::hosted(link.endpoint)
-            && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == link.endpoint && window.subject == link.subject && window.hour == hour)
-        {
-            self.details.adopt(window.id, Arc::new(crate::details::reader::busy(&window.title, hour)));
-        }
+        self.ask_for(opening);
         self.redraw = true;
     }
 
@@ -5585,6 +5890,15 @@ impl Shell {
         if self.zoom_wheel(&event, false) {
             return;
         }
+        let waiting = self.app.details().waiting().map(|window| window.id);
+        if escape(&event) && let Some(waiting) = waiting {
+            self.act(AppEvent::Details(DetailsEvent::Close(waiting)));
+            return;
+        }
+        let released = matches!(event, egui::Event::PointerButton { pressed: false, .. });
+        if matches!(event, egui::Event::PointerButton { pressed: true, .. }) {
+            self.routing.dismissing = waiting;
+        }
         if let egui::Event::PointerMoved(at) = &event {
             if !self.chrome.scrolling()
                 && matches!(self.routing.wheel, Some((WheelOwner::Page, _)))
@@ -5613,7 +5927,7 @@ impl Shell {
                 let gone = matches!(event, egui::Event::PointerGone);
                 self.routing.chrome.push(event.clone());
                 let event = in_map_points(event, self.map_points());
-                self.map.input(event);
+                self.map_input(event);
                 if gone {
                     self.routing.pointer = None;
                     self.cancel_pointer();
@@ -5644,6 +5958,12 @@ impl Shell {
                 self.drain([AppEvent::Input(input)].into());
                 self.routing.event = None;
             }
+        }
+        if released
+            && let Some(id) = self.routing.dismissing.take()
+            && self.app.details().waiting().is_some_and(|window| window.id == id)
+        {
+            self.act(AppEvent::Details(DetailsEvent::Close(id)));
         }
         self.sync_widget_focus();
         self.sync_widget_open();
@@ -5807,7 +6127,7 @@ impl Shell {
         {
             let kept = match to {
                 Surface::Widget(placement) => self.widget_tab(placement, modifiers.shift),
-                Surface::Map(_) => self.map.key(egui::Key::Tab, *modifiers),
+                Surface::Map(_) => self.map_key(egui::Key::Tab, *modifiers),
                 _ => false,
             };
             if !kept {
@@ -5846,13 +6166,13 @@ impl Shell {
                 if self.map_tile(placement)
                     && self.map.holds_focus()
                     && let egui::Event::Key { key, pressed: true, modifiers, .. } = &event
-                    && self.map.key(*key, *modifiers) =>
+                    && self.map_key(*key, *modifiers) =>
             {
                 self.redraw = true;
             }
             Surface::Map(_)
                 if let egui::Event::Key { key, pressed: true, modifiers, .. } = &event
-                    && self.map.key(*key, *modifiers) =>
+                    && self.map_key(*key, *modifiers) =>
             {
                 self.redraw = true;
             }
@@ -5865,17 +6185,12 @@ impl Shell {
                     self.widget_input(Surface::Dashboard, &event);
                     return;
                 }
-                let here = match self.app.map_place() {
-                    Some(MapSurface::Page) => n == 0 && self.app.location() == Location::Map,
-                    Some(MapSurface::Widget(_)) => n == 2 && self.app.location() == Location::Analytics,
-                    _ => false,
-                };
-                if here {
+                if self.map_takes(n) {
                     if n == 0 && escape(&event) {
                         self.escape_to_map(FullScreen::Main);
                     }
                     let event = in_map_points(event, self.map_points());
-                    self.map.input(event);
+                    self.map_input(event);
                 }
             }
             Surface::Dashboard | Surface::Widget(_) => {
@@ -5887,6 +6202,55 @@ impl Shell {
             Surface::Detail(id) if self.leaders.has(id) => self.leader_input(id, &event),
             Surface::Detail(id) => self.detail_input(id, &event),
         }
+    }
+
+    pub(crate) fn map_changed(&mut self) {
+        self.map_frames_due = MAP_FRAMES_TO_LIST;
+    }
+
+    pub(crate) fn draw_map_next(&mut self) {
+        self.map_framed = f64::NEG_INFINITY;
+    }
+
+    fn map_input(&mut self, event: egui::Event) {
+        self.map_changed();
+        self.map.input(event);
+    }
+
+    fn map_key(&mut self, key: egui::Key, modifiers: egui::Modifiers) -> bool {
+        self.map_changed();
+        self.map.key(key, modifiers)
+    }
+
+    fn map_drawable(&self) -> bool {
+        match self.app.map_place() {
+            Some(MapSurface::Page) => self.app.location() == Location::Map,
+            Some(MapSurface::Widget(id)) => self.app.location() == Location::Analytics && self.tile_area(id).is_some(),
+            Some(MapSurface::PopOut) => true,
+            Some(MapSurface::Battle) => self.lent.is_some(),
+            None => false,
+        }
+    }
+
+    fn map_takes(&self, surface: u32) -> bool {
+        match self.app.map_place() {
+            Some(MapSurface::Page) => surface == 0 && self.app.location() == Location::Map,
+            Some(MapSurface::Widget(_)) => surface == 2 && self.app.location() == Location::Analytics,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn typing(&self) -> bool {
+        match self.app.input().focus() {
+            Surface::Text(_) => true,
+            Surface::Map(surface) => self.map_takes(surface) && self.map.typing(),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn map_settling(&self) -> Option<&'static str> {
+        let shown = self.map.is_open() && self.map_drawable();
+        shown.then(|| self.map.settling().or((self.map_frames_due > 0).then_some("The map has not drawn the last change yet."))).flatten()
     }
 
     fn map_keeps_f6(&self, to: Surface) -> bool {
@@ -6235,13 +6599,14 @@ impl Shell {
                         && let Some(widget) = self.dashboard.widgets().get(index)
                         && let Some(entry) = self.app.pages().placement(placement)
                     {
+                        let shown = self.dashboard.showing(index).filter(|showing| !showing.answered).map(|showing| showing.placement.view);
                         let rect = self.points(self.dashboard.shown_rect(widget));
                         let anchor = egui::pos2(rect.min.x + x as f32 / self.pixels_per_point, rect.min.y + y as f32 / self.pixels_per_point);
                         self.icon_menu = Some(crate::popovers::IconMenu {
                             placement,
                             anchor,
-                            title: widget.title.clone(),
-                            view: entry.view.clone(),
+                            title: self.dashboard.titles(index).0.into_owned(),
+                            view: shown.map_or_else(|| entry.view.clone(), |view| app_state::layout::ViewRef { kind: view.kind.to_owned(), view: view.view.to_owned() }),
                         });
                         self.redraw = true;
                     }
@@ -6287,14 +6652,9 @@ impl Shell {
         }
     }
 
-    fn lists_run(&mut self, token: Token, folder: PathBuf) {
-        self.lists += 1;
-        let cache_dir = self.folders.data.clone();
-        let made_when_needed = replay_settings::recorder_settings::same_path(&folder, &self.folders.shared.default_recordings);
-        self.pool.run(
-            move || Done::Listed { token, born: crate::watch::born(&folder), result: io::list_cached(&folder, made_when_needed, &cache_dir) },
-            move |why| Done::Listed { token, born: None, result: Err(why) },
-        );
+    fn library_run(&mut self, effect: LibraryEffect) {
+        self.lists += u64::from(matches!(effect, LibraryEffect::List { .. }));
+        run_library(&mut self.pool, &self.folders, &self.answers, self.held_pool.clone(), effect);
     }
 
     pub(crate) fn watched_folder(&self) -> Option<&Path> {
@@ -6325,10 +6685,10 @@ impl Shell {
     }
 
     fn retire(&mut self, watcher: crate::watch::Watcher) {
-        self.pool.run(move || {
+        self.pool.run_apart(LIBRARY_THREAD, move || {
             drop(watcher);
-            Done::Held
-        }, |_| Done::Held);
+            None
+        });
     }
 
     fn backdrop_spec(&self) -> scene_render::BackdropSpec {
@@ -6363,7 +6723,7 @@ impl Shell {
 
     pub(crate) fn export_profile(&self) -> crate::export::SessionProfile {
         let mut settings = self.app.settings().value().clone();
-        settings.folders = self.app.folders();
+        settings.folders = self.folders_in_reach();
         let campaigns = self.app.campaigns();
         let header = campaigns.shown_role().and_then(|role| {
             let shown = campaigns.slot(role)?.selection()?;
@@ -6400,7 +6760,7 @@ impl Shell {
             grid: self.grid,
             overwrite: crate::publish::Overwrite::Confirmed,
             profile: video_plan::frame_plan::ValidationProfile::Gui,
-            folders: self.app.folders(),
+            folders: self.folders_in_reach(),
             map: self.map_settings(),
             backdrop: &self.backdrop_pixels,
             data: Some(&self.folders.data),
@@ -6526,7 +6886,7 @@ impl Shell {
     }
 
     fn export_art(&self, reader: &Arc<Reader>) -> impl FnOnce() -> Option<Arc<dyn crate::art::Loader>> + use<> {
-        let folders = self.app.folders();
+        let folders = self.folders_in_reach();
         let set = crate::art::Set { recording: reader.path(), game: folders.game, user: folders.user };
         let ready = self.art.loader_for(&set);
         let reader = Arc::clone(reader);
@@ -6754,7 +7114,7 @@ impl Shell {
     }
 
     fn protection(&self) -> crate::publish::Protection {
-        crate::publish::Protection::of(self.readers.values().map(|reader| reader.path()).collect(), &self.app.in_use(), self.app.session()).asking(self.app.asked_folders(), self.app.session(), &self.folders.roots)
+        crate::publish::Protection::of(self.readers.values().map(|reader| reader.path()).collect(), &self.app.in_use(), self.app.session()).asking(self.app.asked_folders(), self.app.session(), &self.folders.roots).keeping_own(&self.folders.roots)
     }
 
     fn cancel_opening(&mut self) {
@@ -6790,6 +7150,10 @@ impl Shell {
             .collect()
     }
 
+    fn more_results_come(&self) -> bool {
+        self.paused_analytics || self.app.campaigns().shown_role().is_some_and(|role| self.analytics_refreshes.contains_key(&role))
+    }
+
     fn analytics_updating_for(&self, role: Role) -> Option<(Option<String>, String)> {
         let entry = self.analytics_refreshes.get(&role)?;
         let (progress, reason) = if entry.waiting {
@@ -6799,6 +7163,18 @@ impl Shell {
             (progress, app_details::native::ANALYTICS_UPDATING.to_owned())
         };
         Some((progress, reason))
+    }
+
+    fn sync_analytics_order(&mut self) {
+        let now = self.app.changes();
+        let moved: Vec<Role> = self.analytics_refreshes.iter().filter(|(role, entry)| entry.wanted_at != now && !self.content_changed.contains(role)).map(|(&role, _)| role).collect();
+        for role in moved {
+            let wanted = self.priority_groups_for(role);
+            if let Some(entry) = self.analytics_refreshes.get_mut(&role) {
+                entry.demand.set(wanted);
+                entry.wanted_at = now;
+            }
+        }
     }
 
     fn sync_dashboard_analytics_updating(&mut self, shown_role: Role) {
@@ -6818,12 +7194,20 @@ impl Shell {
 
     fn priority_groups_for(&self, role: Role) -> std::collections::BTreeSet<String> {
         let mut groups = std::collections::BTreeSet::new();
+        let known = recorder_forms::cache::all_group_names();
         if self.app.campaigns().shown_role() == Some(role)
             && (self.app.page() == Location::Map || self.app.map_place().is_some())
         {
             groups.extend(recorder_forms::cache::groups_for_dataset("map.engaged"));
         }
-        for placement in self.app.pages().placements() {
+        if self.app.campaigns().shown_role() == Some(role)
+            && self.details_shown()
+            && self.app.details().windows().iter().any(|window| window.endpoint == crate::details::leaders::DETAIL)
+        {
+            groups.extend(crate::details::leaders::groups());
+        }
+        let widgets = if self.app.page() == Location::Analytics { self.app.pages().placements() } else { &[] };
+        for placement in widgets {
             if self.app.role_for(placement.reads) != role {
                 continue;
             }
@@ -6831,10 +7215,18 @@ impl Shell {
                 groups.extend(recorder_forms::cache::groups_for_dataset("map.engaged"));
                 continue;
             }
-            if let Some(view) = crate::catalogue::find(&placement.view) {
-                for read in view.reads {
-                    groups.extend(recorder_forms::cache::groups_for_dataset(read.dataset.name));
+            let Some(view) = crate::catalogue::find(&placement.view) else { continue };
+            let shown = crate::catalogue::options(view, &placement.options).ok().and_then(|options| view.sources(&options).ok());
+            match shown {
+                Some(instances) => {
+                    if instances.iter().any(|instance| instance.name() == dataset::factions::STRENGTH) {
+                        groups.extend(recorder_forms::cache::groups_for_dataset(dataset::factions::FACTION_NAMES.name));
+                    }
+                    for instance in &instances {
+                        groups.extend(recorder_forms::cache::group_for_instance(instance).filter(|group| known.contains(group)));
+                    }
                 }
+                None => groups.extend(view.reads.iter().flat_map(|read| recorder_forms::cache::groups_for_dataset(read.dataset.name))),
             }
         }
         groups
@@ -6863,6 +7255,7 @@ impl Shell {
 
     fn rebind_reader_caches(&mut self, role: Role, outgoing: Option<&Arc<Reader>>, new_reader: &Arc<Reader>) {
         let Some(outgoing) = outgoing else { return };
+        self.texts.rebind(outgoing, new_reader);
         let old_weak = Arc::downgrade(outgoing);
         let new_weak = Arc::downgrade(new_reader);
         if let Some((scope, _)) = self.countries.get_mut(&role)
@@ -6911,8 +7304,18 @@ impl Shell {
         let outgoing = self.readers.insert(role, Arc::clone(&new_reader));
         self.rebind_reader_caches(role, outgoing.as_ref(), &new_reader);
         self.readers_rev = self.readers_rev.wrapping_add(1);
-        let retried = self.dashboard.refresh_not_up_to_date_for(role, ready_groups);
+        let shown_before = |old: &Arc<Reader>| ready_groups.iter().any(|group| matches!(recorder_forms::cache::stored(old.native().reader(), group), recording::Stored::Current(_)));
+        let retried = if outgoing.as_ref().is_some_and(shown_before) {
+            self.dashboard.renew(role);
+            true
+        } else {
+            self.dashboard.refresh_not_up_to_date_for(role, ready_groups)
+        };
         self.refresh_map_if_engaged_ready(outgoing.as_ref(), &new_reader, Some(ready_groups));
+        if crate::details::leaders::groups().any(|group| ready_groups.contains(&group)) {
+            self.leaders.results_arrived();
+            self.redraw = true;
+        }
         if retried || ready_groups.contains("map.engaged") {
             self.redraw = true;
         }
@@ -6923,10 +7326,14 @@ impl Shell {
         let Some(slot) = self.app.campaigns().slot(role) else { return };
         let Campaign::Open { recording, joins, .. } = slot.state() else { return };
         let (path, joins, from_revision) = (reader.path(), joins.clone(), recording.revision.clone());
-        let priority_groups = self.priority_groups_for(role);
         let content_changed = self.content_changed.contains(&role);
-        let reader = Arc::clone(reader);
-        let live_reader = Arc::new(std::sync::Mutex::new(Arc::clone(&reader)));
+        let demand = Arc::new(if content_changed { recorder_forms::rebuild::Demand::default() } else { recorder_forms::rebuild::Demand::of(self.priority_groups_for(role)) });
+        let wanted_at = self.app.changes();
+        let primary = reader.native().reader().primary_file();
+        let live_reader = Arc::new(Mutex::new(Arc::clone(reader)));
+        let refreshed_reader = Arc::clone(&live_reader);
+        let attached = Attached::default();
+        let attached_shards = Arc::clone(&attached);
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel();
         let wake_progress = Arc::clone(&self.wake);
@@ -6936,31 +7343,33 @@ impl Shell {
             (wake_progress)();
         });
         let wake_shard = Arc::clone(&self.wake);
-        let tx_shard = tx.clone();
         let cancel_shard = Arc::clone(&cancel);
         let going = recording::Generation::new(0);
         let (going_shard, going_rows) = (going.clone(), going.clone());
-        let shard_reader = Arc::clone(&live_reader);
+        let opened_shards: Mutex<Vec<app_details::native::Shard>> = Mutex::default();
         let on_shard_ready = Arc::new(move |shard_path: PathBuf, groups: Vec<String>| {
             if cancel_shard.load(std::sync::atomic::Ordering::Acquire) {
                 return;
             }
-            let by_rows: Vec<String> = groups.iter().filter(|name| catalogue::read_by_rows(name.split('?').next().unwrap_or(name))).cloned().collect();
-            let sent = {
-                let mut guard = shard_reader.lock().unwrap_or_else(PoisonError::into_inner);
-                if let Some(next) = io::attach_overlay_path(&guard, &shard_path, &groups) {
-                    if !by_rows.is_empty() {
-                        next.native().keep_rows(&by_rows, &going_shard);
-                    }
-                    let next = Arc::new(next);
-                    *guard = Arc::clone(&next);
-                    let _ = tx_shard.send(RefreshSignal::ShardReady { reader: next, groups });
-                    true
-                } else {
-                    false
+            let Some(shard) = primary.as_ref().and_then(|primary| io::open_shard(primary, &shard_path, groups)) else { return };
+            let by_rows: Vec<String> = shard.groups().iter().filter(|name| catalogue::read_by_rows(name.split('?').next().unwrap_or(name))).cloned().collect();
+            if !by_rows.is_empty() {
+                let base = Arc::clone(&live_reader.lock().unwrap_or_else(PoisonError::into_inner));
+                let alone = io::attach_shards(&base, std::slice::from_ref(&shard));
+                drop(base);
+                if let Some(alone) = alone {
+                    alone.native().keep_rows(shard.folder(), &by_rows, &going_shard);
                 }
-            };
-            if sent {
+            }
+            opened_shards.lock().unwrap_or_else(PoisonError::into_inner).push(shard);
+            let mut live = live_reader.lock().unwrap_or_else(PoisonError::into_inner);
+            let shards = std::mem::take(&mut *opened_shards.lock().unwrap_or_else(PoisonError::into_inner));
+            if let Some(next) = io::attach_shards(&live, &shards).map(Arc::new) {
+                *live = Arc::clone(&next);
+                let mut attached = attached_shards.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut groups = attached.take().map(|(_, groups)| groups).unwrap_or_default();
+                groups.extend(shards.iter().flat_map(|shard| shard.groups()).cloned());
+                *attached = Some((next, groups));
                 (wake_shard)();
             }
         });
@@ -6978,31 +7387,37 @@ impl Shell {
             can_write_in: Some(Arc::new(move |folder| {
                 published.now().can_refresh_in(folder) && caller.as_ref().is_none_or(|allow| allow(folder))
             })),
-            priority_groups,
+            demand: Arc::clone(&demand),
             on_shard_ready: (!content_changed).then_some(on_shard_ready),
             cache_root: Some(self.folders.content_cache.join("form-cache")),
             ..Default::default()
         };
         let wake_done = Arc::clone(&self.wake);
         let pending = Box::new(move || {
-            let result = job_priority::confined(|| {
-                job_priority::background_thread();
-                job_priority::lowest_thread();
-                let refreshed = io::refresh_analytics(&path, &reader, &joins, &control, content_changed, on_waiting);
-                if content_changed && let Ok(Ok((_, reader))) = &refreshed {
-                    let by_rows: Vec<String> = recorder_forms::cache::all_group_names().into_iter().filter(|name| catalogue::read_by_rows(name.split('?').next().unwrap_or(name))).collect();
-                    reader.native().keep_rows(&by_rows, &going_rows);
-                }
-                refreshed
-            });
+            let result = io::refresh_analytics(&path, &refreshed_reader, &joins, &control, content_changed, on_waiting);
+            if content_changed && let Ok(Ok((_, reader))) = &result && let Some(folder) = reader.native().results_folder() {
+                let by_rows: Vec<String> = recorder_forms::cache::all_group_names().into_iter().filter(|name| catalogue::read_by_rows(name.split('?').next().unwrap_or(name))).collect();
+                reader.native().keep_rows(folder, &by_rows, &going_rows);
+            }
             let _ = tx.send(RefreshSignal::Done(Box::new(result)));
             (wake_done)();
         });
         let upgrade = app_base::ui_types::SaveUpgrade { progress: None };
-        self.analytics_refreshes.insert(role, AnalyticsRefresh { from_revision, cancel, going, rx, upgrade, waiting, work: RefreshWork::Queued(pending) });
+        self.analytics_refreshes.insert(role, AnalyticsRefresh { from_revision, cancel, going, rx, upgrade, waiting, work: RefreshWork::Queued(pending), demand, wanted_at, attached });
         let updating = self.analytics_updating_for(role);
         self.dashboard.set_analytics_updating(role, updating);
         self.redraw = true;
+    }
+
+    fn read_levels(&mut self, role: Role, reader: &Arc<Reader>) {
+        if let Some(Campaign::Open { recording, .. }) = self.app.campaigns().slot(role).map(app_state::session::Slot::state) {
+            let (recording, reader, content_gen) = (recording.clone(), Arc::clone(reader), reader.content_generation());
+            let (revision, failed) = (recording.revision.clone(), recording.revision.clone());
+            self.pool.run(
+                move || Done::Levels { role, content_gen, revision, levels: crate::io::map_levels(reader.native(), &recording) },
+                move |why| Done::Levels { role, content_gen, revision: failed, levels: app_state::speeds::MapLevels::Missing(why) },
+            );
+        }
     }
 
     fn change_content(&mut self, (game, user): (PathBuf, PathBuf)) {
@@ -7023,14 +7438,7 @@ impl Shell {
                 continue;
             }
             reader.reload_content();
-            if let Some(Campaign::Open { recording, .. }) = self.app.campaigns().slot(role).map(app_state::session::Slot::state) {
-                let (recording, reader, content_gen) = (recording.clone(), Arc::clone(&reader), reader.content_generation());
-                let (revision, failed) = (recording.revision.clone(), recording.revision.clone());
-                self.pool.run(
-                    move || Done::Levels { role, content_gen, revision, levels: crate::io::map_levels(reader.native(), &recording) },
-                    move |why| Done::Levels { role, content_gen, revision: failed, levels: app_state::speeds::MapLevels::Missing(why) },
-                );
-            }
+            self.read_levels(role, &reader);
             self.show_content(role);
         }
         self.readers_rev = self.readers_rev.wrapping_add(1);
@@ -7115,6 +7523,9 @@ impl Shell {
             result => result,
         };
         let interrupted = result.as_ref().is_err_and(|error| error.kind() == std::io::ErrorKind::Interrupted);
+        if !interrupted {
+            self.leaders.results_arrived();
+        }
         let content_changed = !interrupted && self.content_changed.remove(&role);
         match result {
             Ok(Ok((new_recording, new_reader))) => {
@@ -7178,6 +7589,7 @@ impl Shell {
         let key = (self.app.changes(), self.readers_rev);
         if self.protected_key != Some(key) {
             self.protected_key = Some(key);
+            self.ask_folders(false);
             self.published.set(self.protection());
             let state = self.app.export().state();
             if self.export_need.as_ref().is_some_and(|probe| !probe.current(state)) {
@@ -7521,14 +7933,13 @@ impl Shell {
                 self.redraw = true;
             }
         }
+        self.sync_analytics_order();
         let mut finished_refreshes = Vec::new();
         let mut updated_roles = Vec::new();
         let mut ready_shards: Vec<(Role, String, Arc<Reader>, std::collections::BTreeSet<String>)> = Vec::new();
         for (&role, entry) in &mut self.analytics_refreshes {
             let mut changed = false;
             let mut done = None;
-            let mut latest_reader: Option<Arc<Reader>> = None;
-            let mut ready_groups = std::collections::BTreeSet::new();
             let prev_pct = entry.upgrade.progress.map(|fraction| (fraction.clamp(0.0, 1.0) * 100.0).round() as u32);
             let prev_waiting = entry.waiting;
             while let Some(signal) = next_refresh_signal(&entry.rx) {
@@ -7543,18 +7954,14 @@ impl Shell {
                         entry.waiting = false;
                         changed = true;
                     }
-                    RefreshSignal::ShardReady { reader, groups } => {
-                        latest_reader = Some(reader);
-                        ready_groups.extend(groups);
-                    }
                     RefreshSignal::Done(result) => {
                         done = Some(*result);
                         break;
                     }
                 }
             }
-            if let Some(reader) = latest_reader
-                && done.is_none()
+            if let Some((reader, ready_groups)) = entry.attached.lock().unwrap_or_else(PoisonError::into_inner).take()
+                && !matches!(done, Some(Ok(Ok(_))))
             {
                 ready_shards.push((role, entry.from_revision.clone(), reader, ready_groups));
             }
@@ -7822,7 +8229,7 @@ impl Shell {
         if !any_game_window && !self.games.keeps_any() {
             return;
         }
-        let folders = self.app.folders();
+        let folders = self.folders_in_reach();
         let folders = folders.game.zip(folders.user);
         self.games.keep(self.readers.values(), folders.as_ref().map(|(game, user)| (game.as_path(), user.as_path())));
         let reader = self.app.campaigns().shown_role().and_then(|role| self.readers.get(&role));
@@ -7847,7 +8254,6 @@ impl Shell {
         );
         for step in steps {
             match step {
-                Step::Close(id) => self.act(AppEvent::Details(DetailsEvent::Close(id))),
                 Step::Move { id, dx, dy } => self.act(AppEvent::Details(DetailsEvent::Drag { id, dx, dy })),
                 Step::Resize { id, rect } => self.act(AppEvent::Details(DetailsEvent::Resize { id, rect })),
                 Step::Compose(job) => self.compose_game(*job),
@@ -7865,7 +8271,7 @@ impl Shell {
         };
         let Some(kind) = self.games.kind(job.endpoint) else { return };
         let Some(role) = self.app.campaigns().shown_role() else { return };
-        let folders = self.app.folders();
+        let folders = self.folders_in_reach();
         if folders.game.is_none() || folders.user.is_none() {
             refuse(&mut self.games, GameWindowError::Setup(game::NO_FOLDERS.to_owned()));
             return;

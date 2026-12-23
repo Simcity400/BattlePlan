@@ -609,7 +609,7 @@ fn a_restart_to_update_asks_first_and_then_waits_until_a_chosen_folder_is_saved_
     let (check, folder) = choose_a_folder(&mut app);
     let edit = change_a_flag(&mut app);
     restart(&mut app);
-    let effects = app.step(AppEvent::FoldersChecked { token: check, refused: None }).effects();
+    let effects = app.step(AppEvent::FolderChecked { token: check, folder: Some(folder.clone()), found: app_state::app::FolderFound::Taken }).effects();
     assert!(!installs(&effects), "the folder is still being saved");
     let write = effects.iter().find_map(|effect| if let AppEffect::Settings(SaveEffect::Write { token, .. }) = effect { Some(*token) } else { None }).unwrap();
     assert!(!installs(&app.step(AppEvent::SettingsWrite(SaveEvent::Written(write))).effects()), "the campaign flag is still being changed");

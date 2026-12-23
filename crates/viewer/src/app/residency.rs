@@ -76,9 +76,24 @@ pub(super) enum TreesWork {
     Idle,
     Building(super::content_load::Load<viewer_world::scene::parts::Prepared>),
     Finished,
+    Failed(String),
+}
+
+pub(super) fn note_undrawn(refusals: &mut Vec<String>, part: &str, why: impl std::fmt::Display) {
+    let line = format!("Map {part} not drawn: {why}");
+    if !refusals.contains(&line) {
+        refusals.push(line);
+    }
 }
 
 impl TreesWork {
+    pub(super) fn failure(&self) -> Option<&str> {
+        match self {
+            Self::Failed(why) => Some(why),
+            _ => None,
+        }
+    }
+
     pub(super) fn shutdown(self) {
         if let Self::Building(load) = self {
             load.shutdown();
@@ -271,7 +286,7 @@ impl Viewer {
             return;
         }
         let resolved = match &self.trees_work {
-            TreesWork::Finished => return,
+            TreesWork::Finished | TreesWork::Failed(_) => return,
             TreesWork::Building(load) => match load.try_recv() {
                 Ok(result) => result,
                 Err(mpsc::TryRecvError::Empty) => return,
@@ -304,7 +319,7 @@ impl Viewer {
                 self.full_rendered = None;
                 crate::perf_log::mark("scene_part", serde_json::json!({ "part": "trees" }));
             }
-            Err(error) => self.scene_part_refusals.push(format!("Map trees not drawn: {error}")),
+            Err(error) => self.trees_work = TreesWork::Failed(error),
         }
     }
 
@@ -365,13 +380,14 @@ impl Viewer {
             }
             Action::Install(scene) => {
                 self.scene = Some(scene);
+                self.scene_part_refusals.clear();
                 self.trees_work = TreesWork::Idle;
                 self.static_sprites_warmed = false;
                 self.scene_error = None;
                 self.rendered = None;
                 self.uploaded = Uploaded::default();
                 self.settled_poses = false;
-                self.settled_capture = false;
+                self.settled_capture = (false, false);
                 if let Some(opened) = self.opened.take()
                     && super::profiling()
                 {
@@ -560,7 +576,7 @@ impl Viewer {
             }
             Ok((part, Err(error))) => {
                 scene.refuse(part);
-                self.scene_part_refusals.push(format!("Map {} not drawn: {error}", part.name()));
+                note_undrawn(&mut self.scene_part_refusals, part.name(), error);
             }
             Err(mpsc::TryRecvError::Empty) => {}
             Err(mpsc::TryRecvError::Disconnected) => {
@@ -568,7 +584,7 @@ impl Viewer {
                 let unmade: Vec<_> = scene.pending_parts().collect();
                 for part in unmade {
                     scene.refuse(part);
-                    self.scene_part_refusals.push(format!("Map {} not drawn: the work on it ended early", part.name()));
+                    note_undrawn(&mut self.scene_part_refusals, part.name(), "the work on it ended early");
                 }
             }
         }

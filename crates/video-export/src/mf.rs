@@ -1,4 +1,4 @@
-use crate::{AudioConfig, Finished, Nv12Frame, VideoConfig, VideoSink, color::rgba_to_nv12_bt709, transport::cancelled};
+use crate::{AudioConfig, Finished, Nv12Frame, VideoConfig, VideoSink, transport::cancelled};
 use std::{
     ffi::c_void,
     fs, io,
@@ -8,6 +8,11 @@ use std::{
 };
 use windows::Win32::{
     Foundation::{HMODULE, RPC_E_CHANGED_MODE, S_FALSE, S_OK},
+    Graphics::{
+        Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
+        Direct3D11::D3D11_SDK_VERSION,
+        Dxgi::{IDXGIAdapter1, IDXGIFactory1},
+    },
     Media::MediaFoundation::{
         IMFAttributes, IMFMediaBuffer, IMFMediaType, IMFSample, IMFSinkWriter, MF_API_VERSION,
         MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION,
@@ -27,16 +32,17 @@ use windows::Win32::{
     },
     System::{
         Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
-        LibraryLoader::{GetProcAddress, LoadLibraryW},
+        LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleHandleExW, GetProcAddress, LoadLibraryW},
     },
 };
-use windows_core::{HRESULT, Interface, PCSTR, PCWSTR, s, w};
+use windows_core::{GUID, HRESULT, IUnknown, Interface, PCSTR, PCWSTR, s, w};
 
 const H264_PROFILE_HIGH: u32 = 100;
 const MAX_QUEUED_FRAMES: u64 = 4;
 const ENCODER_STALL: std::time::Duration = std::time::Duration::from_secs(30);
 const H264_PROFILE_MAIN: u32 = 77;
 const MF_VERSION: u32 = (MF_SDK_VERSION << 16) | MF_API_VERSION;
+const AMD_PCI_VENDOR: u32 = 4098;
 
 type FnMfStartup = unsafe extern "system" fn(u32, u32) -> HRESULT;
 type FnMfShutdown = unsafe extern "system" fn() -> HRESULT;
@@ -49,6 +55,20 @@ type FnMfCreateSinkWriterFromUrl = unsafe extern "system" fn(
     *mut c_void,
     *mut c_void,
     *mut Option<IMFSinkWriter>,
+) -> HRESULT;
+
+type FnCreateDxgiFactory = unsafe extern "system" fn(*const GUID, *mut Option<IDXGIFactory1>) -> HRESULT;
+type FnCreateD3d11Device = unsafe extern "system" fn(
+    *mut c_void,
+    i32,
+    *mut c_void,
+    u32,
+    *const i32,
+    u32,
+    u32,
+    *mut Option<IUnknown>,
+    *mut i32,
+    *mut c_void,
 ) -> HRESULT;
 
 struct MfApi {
@@ -148,6 +168,34 @@ impl Drop for SessionGuard {
             unsafe { CoUninitialize() };
         }
     }
+}
+
+fn keep_amd_helper_loaded() -> Option<()> {
+    // SAFETY: this system library stays loaded for the life of this process.
+    let dxgi = unsafe { LoadLibraryW(w!("dxgi.dll")) }.ok()?;
+    let create_factory: FnCreateDxgiFactory = load_symbol(dxgi, s!("CreateDXGIFactory1")).ok()?;
+    let (wanted, mut factory) = (IDXGIFactory1::IID, None);
+    // SAFETY: factory is a valid out-pointer for the interface the IID names.
+    unsafe { create_factory(&raw const wanted, &raw mut factory) }.ok().ok()?;
+    let factory = factory?;
+    // SAFETY: enumerating and describing the adapters of a live factory.
+    let of_amd = |adapter: &IDXGIAdapter1| unsafe { adapter.GetDesc1() }.is_ok_and(|told| told.VendorId == AMD_PCI_VENDOR);
+    // SAFETY: EnumAdapters1 fails past the last adapter, which ends the walk.
+    let adapter = (0..).map_while(|at| unsafe { factory.EnumAdapters1(at) }.ok()).find(of_amd)?;
+    // SAFETY: this system library stays loaded for the life of this process.
+    let direct3d = unsafe { LoadLibraryW(w!("d3d11.dll")) }.ok()?;
+    let create_device: FnCreateD3d11Device = load_symbol(direct3d, s!("D3D11CreateDevice")).ok()?;
+    let mut device = None;
+    // SAFETY: adapter is live, device is a valid out-pointer and every other pointer is optional.
+    let made = unsafe {
+        create_device(adapter.as_raw(), D3D_DRIVER_TYPE_UNKNOWN.0, std::ptr::null_mut(), 0, std::ptr::null(), 0, D3D11_SDK_VERSION, &raw mut device, std::ptr::null_mut(), std::ptr::null_mut())
+    };
+    made.ok().ok()?;
+    let mut helper = HMODULE::default();
+    // SAFETY: the device holds its driver's helper loaded, and pinning keeps it so until this process ends.
+    let _ = unsafe { GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN, w!("amdihk64.dll"), &raw mut helper) };
+    drop(device);
+    Some(())
 }
 
 pub fn probe() -> Result<String, String> {
@@ -399,6 +447,9 @@ impl MfEncoder {
         let frame_bytes = config.nv12_frame_bytes()?;
         let api = api().map_err(io::Error::other)?;
         let session = SessionGuard::start(api)?;
+        if !config.software {
+            keep_amd_helper_loaded();
+        }
         let attempts = [
             (true, H264_PROFILE_HIGH, "Windows Media Foundation (Hardware H.264 High)"),
             (true, H264_PROFILE_MAIN, "Windows Media Foundation (Hardware H.264 Main)"),
@@ -623,7 +674,6 @@ pub(crate) struct MfSink {
     handle: Option<std::thread::JoinHandle<()>>,
     width: u32,
     height: u32,
-    rgba_bytes: usize,
     staged_path: PathBuf,
     backend_label: String,
     frames: u64,
@@ -633,7 +683,6 @@ pub(crate) struct MfSink {
 
 impl MfSink {
     pub fn open(config: &VideoConfig, audio: Option<AudioConfig>, staged_path: &Path) -> io::Result<Self> {
-        let rgba_bytes = config.rgba_frame_bytes()?;
         let (init_tx, init_rx) = std::sync::mpsc::sync_channel::<io::Result<String>>(1);
         let (cmd_tx, cmd_rx) = std::sync::mpsc::sync_channel::<MfCommand>(2);
         let worker_cfg = config.clone();
@@ -696,7 +745,6 @@ impl MfSink {
             handle: Some(handle),
             width: config.width,
             height: config.height,
-            rgba_bytes,
             staged_path: staged_path.to_path_buf(),
             backend_label,
             frames: 0,
@@ -739,15 +787,6 @@ impl Drop for MfSink {
 }
 
 impl VideoSink for MfSink {
-    fn push_video_rgba(&mut self, rgba: &[u8]) -> io::Result<()> {
-        if rgba.len() != self.rgba_bytes {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("Expected {} RGBA bytes, got {}", self.rgba_bytes, rgba.len())));
-        }
-        let mut nv12 = Vec::new();
-        rgba_to_nv12_bt709(rgba, self.width as usize, self.height as usize, &mut nv12);
-        self.send_video(nv12)
-    }
-
     fn push_video_nv12(&mut self, frame: &Nv12Frame<'_>) -> io::Result<()> {
         frame.validate([self.width, self.height])?;
         let mut nv12 = Vec::new();
@@ -769,18 +808,6 @@ impl VideoSink for MfSink {
         reply_rx.recv().map_err(|_| io::Error::other("Media Foundation thread stopped unexpectedly"))??;
         self.audio_frames += (pcm.len() / 2) as u64;
         Ok(())
-    }
-
-    fn frames_written(&self) -> u64 {
-        self.frames
-    }
-
-    fn audio_frames_written(&self) -> u64 {
-        self.audio_frames
-    }
-
-    fn backend_name(&self) -> &str {
-        &self.backend_label
     }
 
     fn finish(self: Box<Self>) -> io::Result<Finished> {

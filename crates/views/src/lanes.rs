@@ -452,7 +452,7 @@ pub fn step(look: &LanesLook, slice: &Slice, model: &mut Valid<LanesModel>, gain
 }
 
 pub const fn order(choices: &'static crate::Choices) -> crate::OptionSpec {
-    crate::OptionSpec { name: widget_models::heat::ORDER, label: "Lane Order", kind: crate::OptionKind::Rows(choices) }
+    crate::OptionSpec { name: widget_models::heat::ORDER, label: "Region Order", kind: crate::OptionKind::Rows(choices) }
 }
 
 pub fn manual(options: &crate::Options) -> Vec<String> {

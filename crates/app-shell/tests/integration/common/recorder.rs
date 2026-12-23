@@ -5,6 +5,7 @@ use std::process::{Command, Output};
 
 use dashboard_base::test_fixtures::{NamedCountry, game_folder, named_frame};
 use replay_capture_spool::spool::Record;
+use replay_recording::control::ControlRecord;
 use replay_recording::identity::{Identity, Verification};
 use replay_data::event_feed_rows::{EventFeedCounts, EventFeedCountry, EventFeedCoverage, EventFeedEvent, EventFeedHistoryRow, EventFeedScript, EventFeedSource, EventWindows};
 use replay_data::rows::{CampaignRow, LocalPlayerRow, Recorded, TableId, TableRows};
@@ -118,8 +119,8 @@ impl Campaign {
         Self { identity, pack }
     }
 
-    fn records(&self, hours: Range<i32>) -> Vec<Record> {
-        let mut records = dashboard_base::test_fixtures::records(1, hours.map(frame).collect());
+    fn records(&self, hours: impl IntoIterator<Item = i32>) -> Vec<Record> {
+        let mut records = dashboard_base::test_fixtures::records(1, hours.into_iter().map(frame).collect());
         let Record::SessionStart(session) = &mut records[0] else {
             unreachable!("a capture's records start with its session")
         };
@@ -169,13 +170,46 @@ impl Campaign {
     }
 
     #[cfg(windows)]
-    pub fn spool(&self, output: &Path, hours: Range<i32>, finished: bool) -> std::path::PathBuf {
-        let session = output.join("sessions").join("session-1");
-        replay_live::fixtures::write_journal(&session.join(CAMPAIGN), 0, CAMPAIGN.as_bytes(), &[self.records(hours)], finished).expect("the collector's journal is written");
-        let facts = replay::campaign::encode_session_facts(&self.identity, &self.pack).expect("the session's game facts encode");
-        std::fs::write(session.join(replay::campaign::SESSION_FACTS_FILE), facts).unwrap();
+    pub fn journal(&self, session: &Path, branch: u64, hours: Range<i32>, start: &replay_recording::identity::SessionStart) {
+        let mut start = start.clone();
+        start.identity.verification = Verification::Verified { launcher: start.identity.roster(), memory: start.identity.roster() };
+        let mut records = dashboard_base::test_fixtures::records(branch, hours.map(|hour| DecodedFrame { branch, ..frame(hour) }).collect());
+        let Record::BranchStart(began) = &mut records[1] else {
+            unreachable!("a capture's branch starts after its session")
+        };
+        began.session = start.id;
+        records[0] = Record::SessionStart(start);
+        replay_live::fixtures::write_journal(&session.join(CAMPAIGN), 0, CAMPAIGN.as_bytes(), &[records], true).expect("the collector's journal is written");
+    }
+
+    #[cfg(windows)]
+    pub fn spool(&self, output: &Path, hours: impl IntoIterator<Item = i32>, finished: bool) -> std::path::PathBuf {
+        self.spool_in(output, "session-1", hours, finished, None)
+    }
+
+    #[cfg(windows)]
+    pub fn spool_in(&self, output: &Path, name: &str, hours: impl IntoIterator<Item = i32>, finished: bool, game: Option<(u32, u64)>) -> std::path::PathBuf {
+        let session = output.join("sessions").join(name);
+        let mut hours: Vec<i32> = hours.into_iter().collect();
+        let paused = hours.is_empty();
+        if paused {
+            hours.push(0);
+        }
+        let first = hours[0];
+        let mut records = self.records(hours);
         let mut start = dashboard_base::test_fixtures::session(1);
         start.identity = self.identity.clone();
+        if let Some(game) = game {
+            (start.process_id, start.process_start_time) = game;
+            records[0] = Record::SessionStart(start.clone());
+            records.insert(2, Record::Control(ControlRecord::ClockWitness { session: start.id, qpc: 1, hour: first, load_signal: Some(1) }));
+        }
+        if paused {
+            records.retain(|record| matches!(record, Record::SessionStart(_) | Record::BranchStart(_)));
+        }
+        replay_live::fixtures::write_journal(&session.join(CAMPAIGN), 0, CAMPAIGN.as_bytes(), &[records], finished).expect("the collector's journal is written");
+        let facts = replay::campaign::encode_session_facts(&self.identity, &self.pack).expect("the session's game facts encode");
+        std::fs::write(session.join(replay::campaign::SESSION_FACTS_FILE), facts).unwrap();
         let mut encoded = Vec::new();
         replay_recording::identity::IdentityCodec::encode(&start, &mut encoded).expect("the session start encodes");
         std::fs::create_dir_all(session.join("bin")).unwrap();
@@ -184,6 +218,15 @@ impl Campaign {
         let config = serde_json::json!({ "session_id": start.id, "output_dir": session, "replay_dir": output, "session_start": encoded });
         std::fs::write(session.join("bin").join("collector.json"), serde_json::to_vec(&config).unwrap()).unwrap();
         session
+    }
+
+    pub fn go_on_in_another_journal(&self, session: &Path, hours: Range<i32>) {
+        let mut records = self.records(hours);
+        let Record::BranchStart(start) = &mut records[1] else {
+            unreachable!("a capture's session is followed by its branch")
+        };
+        start.first_hour = 0;
+        replay_live::fixtures::write_journal(&session.join(CAMPAIGN), 1, CAMPAIGN.as_bytes(), &[records], true).expect("the collector's next journal is written");
     }
 }
 
@@ -227,15 +270,19 @@ fn frame(hour: i32) -> DecodedFrame {
 }
 
 pub fn command(root: &Path) -> Command {
-    let elsewhere = root.join("elsewhere");
-    std::fs::create_dir_all(&elsewhere).unwrap();
     let mut command = Command::new(super::battleplan());
     command.env("BATTLEPLAN_CLI_SHIM", "1");
+    apart(&mut command, root);
+    command
+}
+
+pub fn apart(command: &mut Command, root: &Path) {
+    let elsewhere = root.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
     command.env_remove("BATTLEPLAN_GAME_DIR").env_remove("BATTLEPLAN_USER_DIR");
     for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
         command.env(name, &elsewhere);
     }
-    command
 }
 
 pub fn envelope(output: &Output) -> Value {
