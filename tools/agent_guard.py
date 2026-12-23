@@ -151,8 +151,6 @@ def check_segment(words, text):
     executable, subcommand, arguments = cargo_subcommand(words)
     if subcommand in {"build", "b", "test", "t", "clippy", "rustc", "run", "r", "nextest"} and executable == "cargo":
         refusals.append(("cargo-entry", "Use python tools/cargo.py <cargo args> for a shared local slot. A command that finds no slot free may compile on Boat; a test compiled there still runs here with your data and environment, so tests need no flag. Use --local only when the compile itself needs this machine, and --portable for a Windows build that names no binary."))
-    if executable == "cargo.py" and subcommand in {"build", "b", "test", "t", "clippy", "run", "r"} and not any(word.startswith("BOAT_REFUSED=") for word in words):
-        refusals.append(("rust-on-boat", "Rust compiles on Boat now, so that this computer stays free for Blood: `python tools/boat.py build --release -p CRATE --bin NAME --out DIR` (or --example NAME), `python tools/boat.py test -p CRATE -- NAME`, `python tools/boat.py clippy -p CRATE`, without a heavy ticket. Look first whether the program is already built somewhere. Only when Boat itself refused this very build, put BOAT_REFUSED=1 before the local command."))
     if subcommand:
         if any(word == "--target-dir" or word.startswith("--target-dir=") for word in arguments):
             refusals.append(("cargo-target-dir", "Every worktree shares one Cargo cache: use python tools/cargo.py."))
@@ -197,6 +195,17 @@ def check(command):
     return list(dict.fromkeys(refusals))
 
 
+def rust_on_boat(command):
+    """While BattlePlan is rewritten in Blood, Rust compiles on Boat and this computer is for Blood. Goes at the switch."""
+    for part in SEGMENT.findall(command):
+        words = tokens(part)
+        executable, subcommand, _ = cargo_subcommand(words)
+        if (executable == "cargo.py" and subcommand in {"build", "b", "test", "t", "clippy", "run", "r"}
+                and not any(word.startswith("BOAT_REFUSED=") for word in words)):
+            return [("rust-on-boat", "Rust compiles on Boat now, so that this computer stays free for Blood: `python tools/boat.py build --release -p CRATE --bin NAME --out DIR` (or --example NAME), `python tools/boat.py test -p CRATE -- NAME`, `python tools/boat.py clippy -p CRATE`, without a heavy ticket. Look first whether the program is already built somewhere. Only when Boat itself refused this very build, put BOAT_REFUSED=1 before the local command.")]
+    return []
+
+
 def main(argv):
     if argv[:1] == ["--hook"]:
         event = json.load(sys.stdin)
@@ -205,7 +214,7 @@ def main(argv):
         command = " ".join(argv[1:])
     else:
         sys.exit(__doc__)
-    refusals = check(command)
+    refusals = check(command) + rust_on_boat(command)
     for rule, why in refusals:
         print(f"agent-guard {rule}: {why}", file=sys.stderr)
     return 2 if refusals else 0
