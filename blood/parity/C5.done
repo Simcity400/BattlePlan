@@ -1,0 +1,101 @@
+Unit C5: pkg/content/units, graphics, focus, raids, settings, tables, aircraft
+WAITING for R1, R2 and R6: what of Rust's dashboard-tables works on a recording's rows (see WAITS)
+commit       the one that adds this file, on blood/C5, with blood/C1, C2, C3, X6 and t3/rewrite-repo-in-blood-1 merged last
+reference    19f46a0997afac7d24e5ef193b7c21d30d042dbb
+compiler     v0.0.19, unpatched. The patched one (toolchain-patched of 2026-12-24, 03:41) accepts apps/parity/C5 and all it stands on
+             (`blood check`: ok), as they were before the last merges
+
+COMPARED (the commands are in C5.toml; built for an old processor with BLOOD_CPU=generic)
+settings: 0 of 39905 lines differ
+documents: 0 of 40053 lines differ
+pure: 0 of 115360 lines differ
+rest: 0 of 10195 lines differ
+moves: 0 of 45549 lines differ
+moves:vanilla-odd: 0 of 45548 lines differ
+moves:campaign: 0 of 45549 lines differ
+moves:campaign-odd: 0 of 45548 lines differ
+content: 0 of 157670 lines differ
+content:campaign: 0 of 157670 lines differ
+sprites: 0 of 33187 lines differ
+sprites:campaign: 0 of 33188 lines differ
+sprites:unproven-mods: 0 of 33413 lines differ
+sprites:unproven-5: 0 of 33339 lines differ
+sprites:unproven-9: 0 of 64239 lines differ
+aircraft: 0 of 14507 lines differ
+aircraft:campaign: 0 of 14507 lines differ
+aircraft:planes: 0 of 14515 lines differ
+content:broken-1: 0 of 161912 lines differ
+content:broken-2: 0 of 163728 lines differ
+content:broken-3: 0 of 159568 lines differ
+content:broken-4: 0 of 156279 lines differ
+content:broken-5: 0 of 159002 lines differ
+content:broken-6: 0 of 157739 lines differ
+sprites:broken-1: 0 of 30948 lines differ
+sprites:broken-2: 0 of 31604 lines differ
+sprites:broken-3: 0 of 30419 lines differ
+aircraft:broken-1: 0 of 14418 lines differ
+aircraft:broken-2: 0 of 14491 lines differ
+In all 2,024,050 lines of 29 kinds, 0 differ. Also 0 with BLOOD_RT_SCRUB=1 in every kind, and with BLOOD_RT_GUARD=1 in rest, settings,
+documents, pure, moves:vanilla-odd and content; both before the last cases were added (a raid with every field, provinces without a
+continent, harbours without a way, the limits of the saved settings, the found entries of the aircraft list).
+Not timed.
+
+A WRONG VALUE IN THE CODE IS FOUND
+One in each of 37 files, all in one build. 30 were found, in every folder:
+units/invasion.blood: 53 of 2400 lines "landing" of moves:vanilla-odd
+units/counter.blood: 54 of 2400 lines "route" of moves:vanilla-odd
+units/selected.blood: 2 of 2400 lines "selected" of moves:vanilla-odd
+units/area.blood: 2 of 2400 lines "selected" of moves:vanilla-odd
+units/transport.blood: 1263 of 12000 lines "message" of moves:vanilla-odd
+units/cursor.blood: 121 of 4800 lines "pointer" of moves:vanilla-odd
+graphics/equipment_graphics.blood: 267 of 20000 lines "models " of content
+graphics/limits.blood: 267 of 20000 lines "models " of content
+graphics/aircraft.blood: 1 of 3 lines "recorded warning" of aircraft
+focus/focus.blood: 11142 of 11205 lines "focus " of content
+raids/raids.blood: 34 of 44 lines "raid " of content
+raids/tooltips.blood: 3 of 44 lines "raid " of content
+raids/names.blood: 32 of 72 lines "name " of content
+settings/keys.blood: 6286 of 6604 lines "keys" of settings
+settings/settings.blood: 5286 of 6604 lines "display" of settings
+settings/map_settings.blood: 87 of 400 lines "samples" of rest
+settings/option_defaults.blood: 1772 of 6604 lines "options" of settings
+settings/constructed.blood: 6286 of 6604 lines "file" of settings
+settings/findings.blood: 132 of 400 lines "finding" of rest
+settings/protocol.blood: 6 of 9 lines "revision" of rest
+settings/config.blood: 3 of 16 lines "chosen" of rest
+settings/keybinds.blood: 8 of 10 lines "layered binds" of content
+tables/tables.blood: 19 of 400 lines "ongoing" of rest
+tables/state_resources.blood: 197 of 40000 lines "grants" of pure
+tables/naval_combat_defines.blood: 1 of 1 lines "sea" of content
+tables/province_area.blood: 1 of 1 lines "areas" of content
+tables/table_access.blood: 9552 of 9610 lines "key" of pure
+aircraft/aircraft.blood: 1091 of 2834 lines "recorded entry" of aircraft
+aircraft/model.blood: 1920 of 1920 lines "page" of pure
+7 were not: the cases did not reach units/unit_path, units/naval_path, units/abilities, units/state_categories, graphics/gfx,
+graphics/context and raids/reader's upper bounds, or settings/map_display's limit of the texture quality (the value for unit_path changed
+nothing). The cases were extended and other values chosen; the Rust side's answers now hold what the wrong values change for all
+but unit_path (68 lines with the distance of harbours without a way, 65 states where the coast decides, 6 refused qualities). The copy was
+not built again, because the lead asked for a free computer: `compare.py --wrong-tree COPY`, build there, `compare.py --wrong`.
+
+TESTS
+The Rust crates of the unit have no unit tests.
+
+UNWINDING
+catch_unwind is nowhere in the unit's crates. Threads that hand on a panic (content-reader-focus) are std.tasks.par_map with a failure as a
+value. Rust's `expect` on a campaign's key and on an unknown value of settings.txt are gone with their causes.
+
+NO CASE REACHES
+settings.sdl_order (private in Rust, needs monitors), settings.presentation, Store.game, Display.screen_scale (the same as
+screen_scale_result), protocol's messages, `app map --report` (needs the running app: M and A units).
+The words of a refusal of damaged JSON are not compared, only that it is refused.
+
+ANOTHER ANSWER THAN THE RUST APP'S
+A pool file of gfx/interface/equipmentdesigner/graphic_db that is broken: Rust reads it by a shortcut
+(content-reader-equipment-graphics, try_read_fast_flat) that takes a zero byte for a blank and `has_dlc# = "x"` for nothing, where Rust's own
+reader of the game's language, and ours, follow the game. With `# $` at the end of the file Rust takes its full reader, and 0 lines differ.
+
+WAITS
+dashboard-tables/refusal.rs, StateResources, Links, supply_read_key, Available, country_slot, rows, rows_fields, refuse, Store: rows and frames of
+R1, R2, R6. No other unit's stub stands in the way, and no sys.missing is left in the seven folders.
+
+READ BY A SECOND AGENT: not yet.
