@@ -1,0 +1,149 @@
+/// Reads the rows of provinces, 64 at a time.
+namespace engine.world
+
+/// What one walk has already read for other provinces.
+struct ProvinceReader {
+    game_state: u64
+    /// Number and owner of a state, by address.
+    states: Map<u64, (u32, u32)>
+    /// How much a kind of building counts as a fort, by the address of its template.
+    weights: Map<u64, i32>
+    /// The table of countries, once it was asked for and could be read.
+    countries: Vec<engine.country.CountryReader>
+    is_asked: bool
+    bunkers: Map<BunkerKey, Option<i64>>
+}
+@derive(Copy, Eq, Hash)
+priv struct BunkerKey { state: u64, controller: u32 }
+
+fn ProvinceReader.new(game_state: u64) -> ProvinceReader {
+    ProvinceReader { game_state, states: Map.new(), weights: Map.new(), countries: [], is_asked: false, bunkers: Map.new() }
+}
+
+priv const ACTIVE_BUILDINGS: u64 = 0x190 + 0x50
+priv const PROVINCE_SHAPE: engine.memory.Shape<Province> = engine.memory.Shape.new([
+    Province.TABLE.part()
+    Province.VICTORY_POINTS.part()
+    Province.ID.part()
+    Province.BORDER_CONFLICT_COUNT.part()
+    Province.DEFINITION.part()
+    Province.STATE.part()
+    Province.CONTROLLER_AREA.part()
+    Province.OWNER_AREA.part()
+    Province.CONTROLLER.part()
+    engine.memory.Part { from: ACTIVE_BUILDINGS, length: 16 }
+])
+priv const PROVINCE_DEFINITION_SHAPE: engine.memory.Shape<ProvinceDefinition> = engine.memory.Shape.new([ProvinceDefinition.ID.part(), ProvinceDefinition.PORT_SEA.part(), ProvinceDefinition.TERRAIN_FLAGS.part()])
+priv const FORT_SHAPE: engine.memory.Shape<Building> = engine.memory.Shape.new([Building.HEALTHY_LEVEL.part(), Building.TEMPLATE.part()])
+
+/// The provinces at these addresses, which have to have these numbers. Their bunkers are not looked up.
+fn ProvinceReader.read(mut reader: ProvinceReader, pointers: [u64], numbers: [u32]) -> Vec<HeldProvince> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let provinces: Vec<HeldProvince> = []
+    if pointers.len() == 0 { return provinces }
+    let records = engine.memory.gather(pointers.to_vec(), PROVINCE_SHAPE)
+    for i in 0..pointers.len() { provinces.push(reader.identified(records, i, numbers[i])?) }
+    let unreadable = "province movement fields unreadable"
+    let lists: Vec<engine.memory.List> = []
+    let headers: Vec<[u8; 16]> = []
+    for i in 0..pointers.len() {
+        let header: [u8; 16] = [0; 16]
+        provinces[i].areas = ProvinceControllerAreasPointers {
+            province: pointers[i]
+            definition: some(records.read(i, Province.DEFINITION), unreadable)?
+            controller: some(records.read(i, Province.CONTROLLER_AREA), unreadable)?
+            owner: some(records.read(i, Province.OWNER_AREA), unreadable)?
+        }
+        if some(records.read(i, Province.BORDER_CONFLICT_COUNT), unreadable)? != 0 { provinces[i].row.move_gate = ProvinceRow.BORDER_CONFLICT }
+        if !copied_part(records, i, ACTIVE_BUILDINGS, mut header) { return refused(unreadable)? }
+        headers.push(header)
+    }
+    for i in 0..pointers.len() {
+        if provinces[i].areas.definition == 0 { fail engine.memory.Refused { why: "province definition pointer invalid" } }
+        lists.push(some(engine.memory.List.from_header(headers[i], 8), "province building array invalid")?)
+    }
+    let definitions = engine.memory.gather([province.areas.definition for province in provinces], PROVINCE_DEFINITION_SHAPE)
+    for i in 0..pointers.len() { if !definitions.is_whole(i) { fail engine.memory.Refused { why: "province definition fields unreadable" } } }
+    for i in 0..pointers.len() {
+        if definitions.get(i, ProvinceDefinition.ID) != .Some(numbers[i]) { fail engine.memory.Refused { why: "province definition identity mismatch" } }
+        provinces[i].row.port_sea = definitions.get(i, ProvinceDefinition.PORT_SEA) ?? 0
+        let flags = definitions.get(i, ProvinceDefinition.TERRAIN_FLAGS) ?? 0
+        if flags & 3 == 1 && provinces[i].areas.owner == 0 { provinces[i].row.move_gate |= ProvinceRow.NULL_OWNER_AREA }
+    }
+    reader.add_forts(lists, mut provinces)?
+    provinces
+}
+
+priv fn ProvinceReader.identified(mut reader: ProvinceReader, records: engine.memory.Gathered<Province>, at: u64, number: u32) -> HeldProvince needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if records.read(at, Province.TABLE) != .Some(site(Province.VTABLE_RVA, NO_TABLE)?) { fail engine.memory.Refused { why: "province vtable mismatch" } }
+    if some(records.read(at, Province.ID), "province id unreadable")? != number { fail engine.memory.Refused { why: "province id differs from slot" } }
+    let pointer = some(records.read(at, Province.STATE), "province state unreadable")?
+    let controller = some(records.read(at, Province.CONTROLLER), "province controller unreadable")?
+    let state = reader.state(pointer)?
+    let victory_points = some(records.read(at, Province.VICTORY_POINTS), "province victory points unreadable")?
+    HeldProvince { pointer: records.object(at).address, state: pointer, row: ProvinceRow { id: number, state: state.0, owner: state.1, controller, victory_points, ..NO_PROVINCE.row }, areas: NO_PROVINCE.areas }
+}
+/// The number of a state and its owner.
+priv fn ProvinceReader.state(mut reader: ProvinceReader, pointer: u64) -> (u32, u32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return (0, 0) }
+    if reader.states.lookup(pointer) is .Some(state) { return state }
+    let object = engine.memory.Object<State> { address: pointer }
+    if engine.memory.read<u64>(pointer) != .Some(site(State.VTABLE_RVA, NO_TABLE)?) { fail engine.memory.Refused { why: "state vtable mismatch" } }
+    let id = object.expect(State.ID, "state id unreadable")?
+    if id == 0 { fail engine.memory.Refused { why: "non-null state has zero id" } }
+    let owner = object.expect(State.OWNER, "state owner unreadable")?
+    reader.states.insert(pointer, (id, owner))
+    (id, owner)
+}
+
+/// Marks the provinces whose buildings are worth something as a fort. The game's sum wraps.
+priv fn ProvinceReader.add_forts(mut reader: ProvinceReader, lists: [engine.memory.List], mut provinces: [HeldProvince]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointers: Vec<u64> = []
+    // How many provinces have all their pointers here.
+    let whole: u64 = 0
+    for list in lists {
+        if !push_pointers(list, mut pointers) { break }
+        whole += 1
+    }
+    let buildings = engine.memory.gather(move pointers, FORT_SHAPE)
+    let at: u64 = 0
+    for i in 0..lists.len() {
+        if i == whole { fail engine.memory.Refused { why: "province building pointer unreadable" } }
+        let sum: i32 = 0
+        for k in 0..lists[i].count.to_u64() { if buildings.object(at + k).address == 0 { fail engine.memory.Refused { why: "province building pointer invalid" } } }
+        for _ in 0..lists[i].count {
+            if !buildings.is_whole(at) { fail engine.memory.Refused { why: "province building fields unreadable" } }
+            let template = target(buildings.get(at, Building.TEMPLATE), "province building template invalid")?
+            let weight = reader.weights.lookup(template) ?? some(engine.memory.Object<engine.parts.BuildingTemplate> { address: template }.read(engine.parts.BuildingTemplate.MOVEMENT_FORT_WEIGHT), "province building fort weight unreadable")?
+            reader.weights.insert(template, weight)
+            sum = sum.wrapping_add((buildings.get(at, Building.HEALTHY_LEVEL) ?? 0).to_i32().wrapping_mul(weight))
+            at += 1
+        }
+        if sum > 0 { provinces[i].row.fort_positive = 1 }
+    }
+}
+
+/// What bunkers are worth to the controller of a province in the state at `state`.
+fn ProvinceReader.bunker(mut reader: ProvinceReader, state: u64, controller: u32) -> Option<i64> needs { engine.memory.Game } {
+    if state == 0 { return .Some(0) }
+    let key = BunkerKey { state, controller }
+    if reader.bunkers.lookup(key) is .Some(kept) { return kept }
+    if !reader.is_asked {
+        reader.is_asked = true
+        let read = try engine.country.CountryReader.new(reader.game_state)
+        if move read is .Ok(countries) { reader.countries.push(move countries) }
+    }
+    let value: Option<i64> = .None
+    if reader.countries.len() > 0 {
+        let read = try bunker_value(reader.game_state, reader.countries[0], state, controller)
+        if read is .Ok(worth) { value = .Some(worth) }
+    }
+    reader.bunkers.insert(key, value)
+    value
+}
+priv fn bunker_value(game_state: u64, countries: engine.country.CountryReader, state: u64, controller: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let linked = countries.link(controller)?
+    let owner: u32 = 0
+    if linked is .Some(slot) { owner = some(countries.read_at(slot)?, "province controller has no country")?.id }
+    else { owner = countries.reserved()?.id }
+    State.movement_modifier(game_state, state, owner, game.values.modifier_keys.LAND_BUNKER_EFFECTIVENESS_FACTOR)?
+}

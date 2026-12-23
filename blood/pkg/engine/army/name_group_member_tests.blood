@@ -1,0 +1,182 @@
+namespace engine.army
+
+const MEMBER_AT: u64 = 0x1000
+
+fn member_scene(kind: i32) -> Scene {
+    let scene = Scene.new(MEMBER_AT, 0x800)
+    scene.table(MEMBER_AT, NameGroupMember.VTABLE_RVA)
+    scene.i32(MEMBER_AT + 0x08, kind)
+    for text in [0x10u64, 0x60, 0x88] { scene.u64(MEMBER_AT + text + 0x18, 15) }
+    scene
+}
+/// A text that lies outside its object, at `source`.
+fn Scene.far_text(mut scene: Scene, at: u64, source: u64, text: [u8]) {
+    scene.u64(at, source)
+    scene.u64(at + 0x10, text.len())
+    scene.u64(at + 0x18, text.len() + 100)
+    for i in 0..text.len() { scene.u8(source + i, text[i]) }
+    scene.u8(source + text.len(), 0)
+}
+
+struct NameRead { inputs: NameGroupMemberInputs, bytes: Vec<u8> }
+fn NameRead.custom(read: NameRead) -> [u8] from { read } { read.inputs.custom.of(read.bytes) }
+fn NameRead.group(read: NameRead) -> [u8] from { read } { read.inputs.group.of(read.bytes) }
+fn read_member(move image: engine.memory.Image) -> NameRead fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let groups = GroupKeys.new()
+        let bytes: Vec<u8> = []
+        let inputs = NameGroupMember.inputs(MEMBER_AT, mut groups, mut bytes)?
+        NameRead { inputs, bytes: move bytes }
+    }
+}
+
+test "an operative's group and typed name are read on their own" {
+    let scene = member_scene(2)
+    scene.text(MEMBER_AT + 0x10, "GROUP")
+    scene.text(MEMBER_AT + 0x88, "user")
+    let both = read_member(scene.image())?
+    assert both.group() == b"GROUP" && both.custom() == b"user" && both.bytes.len() == 9
+    scene.u8(MEMBER_AT + 0xa9, 1)
+    scene.u64(MEMBER_AT + 0x98, 0)
+    let made = read_member(scene.image())?
+    assert made.custom() == b"" && made.bytes.len() == 5
+    scene.u8(MEMBER_AT + 0x15, 'x')
+    assert why(try read_member(scene.image())) == "division naming group key terminator unreadable or invalid"
+}
+
+/// The table of operatives' groups, with one chain of one group whose key is `key`.
+fn codename_scene(key: str, hash: u32) -> Scene {
+    let scene = member_scene(2)
+    scene.text(MEMBER_AT + 0x10, "GROUP")
+    scene.u32(MEMBER_AT + 0x30, 123)
+    scene.text(MEMBER_AT + 0x88, "legacy")
+    scene.u8(MEMBER_AT + 0xa9, 1)
+    scene.u32(0x1100 + 0x4c, 1)
+    scene.u64(0x1100 + 0x50, 0x1200)
+    if key.len() > 0 {
+        scene.u64(0x1200, 0x1300)
+        scene.u64(0x1300, 0x1400)
+        scene.table(0x1400, NameGroupMember.GROUP_VTABLE_RVA)
+        scene.text(0x1408, key)
+        scene.u32(0x1428, hash)
+    }
+    scene
+}
+fn with_name_database(scene: Scene) -> engine.memory.Image {
+    let pointer = Scene.new(SITES.base + 0x033d_d2d0, 8)
+    pointer.u64(pointer.base, 0x1100)
+    engine.memory.Image.new([engine.memory.Stretch { address: scene.base, bytes: scene.bytes.clone() }, engine.memory.Stretch { address: pointer.base, bytes: pointer.bytes.clone() }])
+}
+
+test "a made code name gives way to the typed one when its group is gone" {
+    assert read_member(with_name_database(codename_scene("", 0)))?.custom() == b"legacy"
+    assert read_member(with_name_database(codename_scene("group", 123)))?.custom() == b""
+    assert read_member(with_name_database(codename_scene("group", 124)))?.custom() == b"legacy"
+    assert read_member(with_name_database(codename_scene("groups", 123)))?.custom() == b"legacy"
+    let foreign = codename_scene("group", 123)
+    foreign.u8(0x1408, 0xff)
+    assert why(try read_member(with_name_database(foreign))) == "operative name group comparison locale unavailable"
+}
+
+test "a code name is refused for any other kind of member" {
+    let scene = codename_scene("", 0)
+    provide { engine.memory.Memory.Recorded(with_name_database(scene)), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let bytes: Vec<u8> = []
+        let row = NameGroupMember.codename(MEMBER_AT, mut bytes)?
+        assert bytes == b"GROUPlegacy" && row.custom == engine.memory.Span { start: 5, length: 6 }
+        let carried: Vec<u8> = [9]
+        let again = NameGroupMember.carry_codename(row, row.group.of(bytes), .Some(row.custom.of(bytes)), mut carried)
+        assert carried == b"\x09GROUPlegacy" && again.group == engine.memory.Span { start: 1, length: 5 } && again.order == row.order
+    }
+    scene.i32(MEMBER_AT + 0x08, 0)
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let bytes: Vec<u8> = []
+        assert why(try NameGroupMember.codename(MEMBER_AT, mut bytes)) == "operative codename member is not type two"
+    }
+}
+
+test "a made name is shown where there is no group" {
+    let scene = member_scene(0)
+    scene.u8(MEMBER_AT + 0xa8, 1)
+    scene.u8(MEMBER_AT + 0xa9, 1)
+    scene.text(MEMBER_AT + 0x88, "1st")
+    let named = read_member(scene.image())?
+    assert named.inputs.programmatic == 1 && named.custom() == b"1st" && named.group() == b""
+    assert NameGroupMember.custom_copied(named.inputs)
+    scene.i32(MEMBER_AT + 0x08, 3)
+    let other = read_member(scene.image())?
+    assert other.custom() == b"" && !NameGroupMember.custom_copied(other.inputs)
+    scene.i32(MEMBER_AT + 0x08, 0)
+    scene.u64(MEMBER_AT + 0x98, 0)
+    assert read_member(scene.image())?.custom() == b""
+}
+
+test "a typed name of any length is read once its end is known" {
+    let name = [('a' + (i % 26).to_u8()) for i in 0..300]
+    let scene = member_scene(3)
+    scene.far_text(MEMBER_AT + 0x88, 0x1100, name)
+    let named = read_member(scene.image())?
+    assert named.custom() == name.view_of() && named.bytes.len() == 300
+    let end = scene.clone()
+    end.u8(0x1100 + 300, 'x')
+    assert why(try read_member(end.image())) == "division name override terminator unreadable or invalid"
+    let null = scene.clone()
+    null.u64(MEMBER_AT + 0x88, 0)
+    assert why(try read_member(null.image())) == "division name override pointer unreadable or null"
+    let header = scene.clone()
+    header.u64(MEMBER_AT + 0xa0, 3)
+    assert why(try read_member(header.image())) == "division name override header invalid"
+    let foreign = scene.clone()
+    foreign.u64(MEMBER_AT, 0)
+    assert why(try read_member(foreign.image())) == "division name vtable mismatch"
+    assert why(try read_member(scene.torn([MEMBER_AT + 0x40]))) == "division name unreadable"
+    assert why(try read_member(scene.torn([0x1100]))) == "division name override bytes unreadable"
+    assert why(try read_member(scene.torn([0x1180]))) == "division name override bytes unreadable"
+    assert why(try read_member(scene.torn([0x1100 + 300]))) == "division name override terminator unreadable or invalid"
+}
+
+test "a name's number keeps its sign, and its typed text is found alone" {
+    let scene = member_scene(0)
+    scene.i32(MEMBER_AT + 0x80, std.i32.MIN)
+    scene.u8(MEMBER_AT + 0xa8, 1)
+    scene.far_text(MEMBER_AT + 0x88, 0x1100, b"typed")
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        assert NameGroupMember.order(MEMBER_AT)? == std.i32.MIN
+        assert NameGroupMember.custom(MEMBER_AT)? == (0x1100, 5, 1, 0)
+        let bytes: Vec<u8> = [0]
+        assert NameGroupMember.copy_custom(0x1100, 5, mut bytes)? == engine.memory.Span { start: 1, length: 5 } && bytes == b"\0typed"
+        assert why(try NameGroupMember.order(0x1100)) == "division name vtable mismatch"
+        assert why(try NameGroupMember.custom(0x9000)) == "division name vtable mismatch"
+    }
+}
+
+fn cached(move image: engine.memory.Image) -> Vec<u8> fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let bytes: Vec<u8> = []
+        let span = NameGroupMember.cached_name(MEMBER_AT, mut bytes)?
+        assert span.of(bytes) == bytes.view_of()
+        let rows = engine.memory.gather([MEMBER_AT, 0], NameGroupMember.MEMBER)
+        NameGroupMember.hint_cached_names(rows)
+        let again: Vec<u8> = []
+        let _ = NameGroupMember.cached_name_of(NameGroupMember.member_in(rows, 0)?, mut again)?
+        assert again == bytes && why(try NameGroupMember.member_in(rows, 1)) == "division name unreadable"
+        move bytes
+    }
+}
+
+test "the game's own name keeps empty, short and long texts and any byte" {
+    let scene = member_scene(std.i32.MIN)
+    scene.u64(MEMBER_AT + 0x58, std.u64.MAX)
+    assert cached(scene.image())? == b""
+    scene.text(MEMBER_AT + 0x60, "Guard\0suffix")
+    assert cached(scene.image())? == b"Guard\0suffix"
+    scene.far_text(MEMBER_AT + 0x60, 0x1100, b"Legacy generated name \xff")
+    assert cached(scene.image())? == b"Legacy generated name \xff"
+    assert why(try cached(scene.torn([0x1104]))) == "division cached name bytes unreadable"
+    assert why(try cached(scene.torn([0x1100 + 23]))) == "division cached name terminator unreadable or invalid"
+    assert why(try cached(scene.torn([MEMBER_AT + 0x7f]))) == "division cached name header unreadable"
+    scene.u64(MEMBER_AT + 0x78, 1)
+    assert why(try cached(scene.image())) == "division cached name header invalid"
+    scene.u64(MEMBER_AT, 7)
+    assert why(try cached(scene.image())) == "division cached name member identity unreadable or invalid"
+}

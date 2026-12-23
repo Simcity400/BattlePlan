@@ -1,0 +1,138 @@
+/// The twin of `peace` in reference_model.rs.
+namespace parity.b1
+
+priv struct Tables {
+    tags: Map<(u32, u32), (str, i32)>
+    governments: Map<u32, game.model.peace.PeaceGovernment>
+    subjects: Map<(u32, u32), game.model.peace.Subjection>
+}
+impl game.model.peace.Joins for Tables {
+    fn tag_at(joins: Tables, identity: (u32, u32), hour: i32) -> Option<str> { if joins.tags.get_view(identity) is .Some(held) && held.1 <= hour { .Some(held.0.clone()) } else { .None } }
+    fn raw_at(joins: Tables, raw: u32, hour: i32) -> Option<game.model.peace.RawCountry> {
+        let tag = game.model.peace.Joins.tag_at(joins, (raw, raw + 1), hour)?
+        .Some(game.model.peace.RawCountry { identity: (raw, raw + 1), tag })
+    }
+    fn subject_at(joins: Tables, overlord: (u32, u32), subject: (u32, u32), hour: i32) -> Option<game.model.peace.Subjection> { joins.subjects.get_cloned((overlord.0, subject.0)) }
+    fn government_at(joins: Tables, country: (u32, u32), hour: i32) -> Option<game.model.peace.PeaceGovernment> { joins.governments.get_cloned(country.0 * 2 + (hour % 2).to_u32()) }
+}
+
+priv fn tables(mut r: Draws) -> Tables {
+    let joins = Tables { tags: Map.new(), governments: Map.new(), subjects: Map.new() }
+    for slot in 0u32..6 {
+        if !r.one_in(8) { joins.tags.insert((slot, slot + 1), (TAGS[slot.to_u64()].clone(), r.below(12).to_i32())) }
+        for half in 0u32..2 {
+            if r.one_in(4) { continue }
+            let ruling_party = r.maybe({ mut r => r.below(3).to_u32() })
+            joins.governments.insert(slot * 2 + half, game.model.peace.PeaceGovernment { ruling_party, party_token: r.maybe({ mut r => r.word() }), leader_ideology: .None })
+        }
+        for other in 0u32..6 {
+            if !r.one_in(2) { continue }
+            let start_hour = r.below(9).to_i32()
+            joins.subjects.insert((slot, other), game.model.peace.Subjection { start_hour, level: r.maybe({ mut r => r.word() }) })
+        }
+    }
+    joins
+}
+priv fn country(mut r: Draws) -> (u32, u32) {
+    let slot = r.below(6).to_u32()
+    (slot, slot + 1)
+}
+priv fn raw(mut r: Draws) -> u32 { r.below(7).to_u32() }
+
+priv fn conference(mut r: Draws) -> game.model.peace.ConferenceSpan {
+    let first = r.below(3).to_i32() * 10
+    let conference = r.below(3)
+    let hour = r.below(4).to_i32()
+    let last_observed_hour = first + r.below(6).to_i32()
+    let first_finalized_hour = r.maybe({ mut r => r.below(40).to_i32() })
+    let first_absent_hour = r.maybe({ mut r => first + 1 + r.below(6).to_i32() })
+    let comparison = r.below(5).to_u8()
+    game.model.peace.ConferenceSpan { conference, hour, first_observed_hour: first, last_observed_hour, first_finalized_hour, first_absent_hour, comparison, compared_hour: r.maybe({ mut r => 10 + r.below(4).to_i32() * 5 }) }
+}
+priv fn outcome(mut r: Draws) -> game.model.peace.Outcome {
+    let after = 10 + r.below(4).to_i32() * 5
+    let observation = r.below(3).to_u8()
+    let conference = r.maybe({ mut r => r.below(3) })
+    let change = r.below(5).to_u8()
+    let group = r.below(2).to_u32()
+    let state = r.below(6).to_u32()
+    let from = country(mut r)
+    let to = country(mut r)
+    game.model.peace.Outcome { after, ordinal: 0, observation, conference, before: after - 1 - after / 15 % 2, change, group, state, from, to, victory_points: r.maybe({ mut r => r.below(30).to_i64() }) }
+}
+priv fn settlement(mut r: Draws) -> game.model.peace.Settlement {
+    let publication_hour = 10 + r.below(4).to_i32() * 5
+    let sequence = r.below(6)
+    let conference = r.maybe({ mut r => r.below(4) })
+    let hour: Option<i32> = if r.one_in(5) { .None } else { .Some(8 + r.below(20).to_i32()) }
+    let winners = r.many(3, { mut r => raw(mut r) })
+    let losers = r.many(3, { mut r => raw(mut r) })
+    let actions = r.many(5, { mut r =>
+        let own = raw(mut r)
+        let taker = raw(mut r)
+        let giver = raw(mut r)
+        let state = r.maybe({ mut r => r.below(7).to_i32() - 1 })
+        let country_operand = r.maybe({ mut r => raw(mut r) })
+        game.model.peace.SettledAction { country: own, turn: 1, ordinal: 2, taker, giver, form: 3, state, country_operand, ship: r.maybe({ mut r => r.next() }) }
+    })
+    let transfers = r.many(5, { mut r =>
+        let state = r.below(7).to_i32() - 1
+        let taker = raw(mut r)
+        game.model.peace.SettledTransfer { state, taker, automatic: r.one_in(5) }
+    })
+    let subjects = r.many(2, { mut r =>
+        let overlord = raw(mut r)
+        game.model.peace.SettledSubject { overlord, subject: raw(mut r) }
+    })
+    let failure: Option<Vec<u8>> = if r.one_in(6) { .Some(std.bytes.of_str(r.word())) } else { .None }
+    game.model.peace.Settlement { publication_hour, sequence, conference, hour, winners, losers, actions, transfers, subjects, failure, omitted: if r.one_in(8) { 3 } else { 0 } }
+}
+
+pub fn peace(mut r: Draws, mut o: str) {
+    for _ in 0..4000 {
+        let joins = tables(mut r)
+        let spans = game.model.peace.listings(r.many(6, { mut r => conference(mut r) }))
+        o.push("listings ${p([(span.conference, span.first_observed_hour, span.hour) for span in spans])}\n")
+        let outcomes = r.many(12, { mut r => outcome(mut r) })
+        let settled = r.many(4, { mut r => settlement(mut r) })
+        let folded = game.model.peace.fold(spans, outcomes, settled, joins)
+        for warning in folded.warnings { o.push("warning ${p(warning.hour)} ${p(warning.text)}\n") }
+        for deal in folded.deals { deal_lines(mut o, deal) }
+        let moves = game.model.peace.moves(folded.deals)
+        let shown: Vec<(i32, (str, str), Option<(i32, game.number.Wide)>)> = []
+        for step in moves { shown.push((step.shown, (folded.deals[step.deal].transfers[step.transfer].to_country.tag.clone(), folded.deals[step.deal].transfers[step.transfer].from_country.tag.clone()), step.worth)) }
+        o.push("moves ${p(shown)}\n")
+        for tally in game.model.peace.tallies(folded.deals, moves) {
+            o.push("tally ${p(tally.identity)} ${p(tally.names)} ${p([((step.hour, step.gained), step.lost, step.named) for step in tally.steps])} ${p([(read.hour, read.points) for read in tally.reads])}\n")
+            for hour in [5i32, 12, 18, 25, 40] {
+                let counted: Option<(((u32, u32), str), (i32, u32, u32), (i64, Option<game.number.Wide>))> = if tally.at(hour) is .Some(own) { .Some(((own.identity, own.tag.clone()), (own.hour, own.gained, own.lost), (own.net, own.net_victory_points))) } else { .None }
+                o.push("counted ${p(counted)}\n")
+            }
+        }
+    }
+}
+
+priv fn place(country: game.model.peace.PeaceTransferCountry) -> ((u32, u32), str, i32) { ((country.slot, country.country_id), country.tag.clone(), country.hour) }
+priv fn maybe_place(country: Option<game.model.peace.PeaceTransferCountry>) -> Option<((u32, u32), str, i32)> { if country is .Some(own) { .Some(place(own)) } else { .None } }
+priv fn maybe_tag(country: Option<game.model.peace.PeaceTransferCountry>) -> Option<str> { if country is .Some(own) { .Some(own.tag.clone()) } else { .None } }
+priv fn government(held: game.model.peace.PeaceGovernment) -> str { p((held.ruling_party, held.party_token.clone(), held.leader_ideology.clone())) }
+
+priv fn change_text(change: game.model.peace.PeaceChange) -> str {
+    match change {
+        .StateTransfer(moved) => "state ${moved.state} ${p(place(moved.from_country))} ${p(place(moved.to_country))} ${p(moved.victory_points)} ${p(moved.victory_points_read_hour)}"
+        .NewSubject(new) => "subject ${p(new.overlord)} ${p(new.subject)} ${p(new.autonomy_state)} ${new.start_hour}"
+        .GovernmentChange(changed) => "government ${p(changed.country)} ${government(changed.before)} ${government(changed.after)}"
+        .CountryReleased(released) => "released ${p(released.from)} ${p(place(released.to_country))} ${p([((one.state, place(one.from_country)), one.victory_points.clone(), one.victory_points_read_hour) for one in released.transfers])}"
+    }
+}
+
+priv fn deal_lines(mut o: str, deal: game.model.peace.PeaceDeal) {
+    let observation: u8 = match deal.observation { .RecordedConference => 0, .ConferenceNotRecorded => 1, .ConferenceUnknown => 2 }
+    o.push("deal ${p(deal.id)} ${p(deal.derived)} $observation ${p(deal.conference_id)} ${deal.first_observed_hour} ${deal.last_observed_hour} ${p(deal.first_finalized_hour)} ${p(deal.end_hour)} ${p(deal.end_is_by)} ${p(deal.first_absent_hour)} ${p(deal.winners)} ${p(deal.losers)} ${p(deal.capture_unavailable)} ${p(deal.capture_observed_hour)} ${p(deal.capture_unavailable_hour)} ${p(deal.limitations)}\n")
+    for item in deal.items { o.push("item ${p(item.derived)} ${item.dates.before_hour} ${item.dates.after_hour} ${p(item.winner)} ${change_text(item.change)}\n") }
+    for moved in deal.transfers { o.push("moved ${moved.state} ${p(place(moved.from_country))} ${p(place(moved.to_country))} ${moved.dates.before_hour} ${moved.dates.after_hour} ${p(moved.victory_points)} ${p(moved.victory_points_read_hour)}\n") }
+    let .Some(told) = deal.captured else { return }
+    o.push("told ${told.hour} ${told.publication_hour} ${p(told.winners)} ${p(told.losers)} ${p([(one.subject, one.overlord_tag.clone(), one.subject_tag.clone()) for one in told.subjects])}\n")
+    for act in told.actions { o.push("action ${act.country} ${act.turn} ${act.ordinal} ${act.giver} ${p(act.taker_tag)} ${p(act.giver_tag)} ${act.form} ${p(act.state)} ${p(act.country_operand)} ${p(act.country_operand_tag)} ${p(act.ship)}\n") }
+    for moved in told.transfers { o.push("told state ${moved.state} ${p(maybe_tag(moved.to_country))} ${p(maybe_tag(moved.from_country))} ${p(maybe_place(moved.from_country))} ${p(maybe_place(moved.to_country))}\n") }
+}

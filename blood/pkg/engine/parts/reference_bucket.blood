@@ -6,7 +6,7 @@ pub struct ReferenceBucket {}
 pub const ReferenceBucket.DISTANCE: engine.memory.Field<ReferenceBucket, u8> = engine.memory.Field { offset: 0x4 }
 pub const ReferenceBucket.HASH: engine.memory.Field<ReferenceBucket, engine.memory.Place> = engine.memory.Field { offset: 0x0 }
 pub const ReferenceBucket.ID: engine.memory.Field<ReferenceBucket, engine.memory.Place> = engine.memory.Field { offset: 0xc }
-pub const ReferenceBucket.OBJECT: engine.memory.Field<ReferenceBucket, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+pub const ReferenceBucket.OBJECT: engine.memory.Field<ReferenceBucket, u64> = engine.memory.Field { offset: 0x10 }
 pub const ReferenceBucket.STRIDE: u64 = 0x18
 pub const ReferenceBucket.TERMINAL_DISTANCE: u8 = 0xff
-pub const ReferenceBucket.TYPE: engine.memory.Field<ReferenceBucket, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+pub const ReferenceBucket.TYPE: engine.memory.Field<ReferenceBucket, u64> = engine.memory.Field { offset: 0x8 }

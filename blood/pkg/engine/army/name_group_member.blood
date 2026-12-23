@@ -101,14 +101,14 @@ priv fn NameGroupMember.expect_member(pointer: u64, overflow: str, mismatch: str
 
 pub fn NameGroupMember.order(pointer: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
     NameGroupMember.expect_member(pointer, "division name module address overflow", "division name vtable mismatch")?
-    let member: engine.memory.Object<NameGroupMember> = engine.memory.Object { address: pointer }
+    let member = object<NameGroupMember>(pointer)
     member.expect(NameGroupMember.ORDER, "division name order unreadable")?
 }
 
 /// Where the typed name lies and how long it is, whether the name has a number, and whether the game made it.
 pub fn NameGroupMember.custom(pointer: u64) -> (u64, u64, u8, u8) needs { engine.memory.Game } fails { engine.memory.Refused } {
     NameGroupMember.expect_member(pointer, "division name module address overflow", "division name vtable mismatch")?
-    let member: engine.memory.Object<NameGroupMember> = engine.memory.Object { address: pointer }
+    let member = object<NameGroupMember>(pointer)
     let text = member.part(NameGroupMember.OVERRIDE_NAME)
     let length = text.expect(engine.memory.Text.LENGTH, "division name override length unreadable")?
     let capacity = text.expect(engine.memory.Text.CAPACITY, "division name override capacity unreadable")?
@@ -196,28 +196,22 @@ pub fn NameGroupMember.member(pointer: u64) -> [u8; 170] needs { engine.memory.G
     member
 }
 
-/// Many members, copied together. A null pointer has none.
-pub struct MemberBatch { priv rows: engine.memory.Gathered<NameGroupMember> }
-priv const MEMBER: engine.memory.Shape<NameGroupMember> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 170 }])
+/// For `engine.memory.gather`: many members are copied together, and `member_in` takes them from the copy.
+pub const NameGroupMember.MEMBER: engine.memory.Shape<NameGroupMember> = engine.memory.Shape.new([engine.memory.Part { from: 0, length: 170 }])
 
-/// The cached names are fetched ahead as well, for a pass that reads them next.
-pub fn MemberBatch.capture(pointers: [u64], with_cached_names: bool) -> MemberBatch from {} needs { engine.memory.Game } {
-    let rows = engine.memory.gather(pointers.to_vec(), MEMBER)
-    if with_cached_names {
-        for row in 0..rows.len() {
-            if rows.bytes(row, NameGroupMember.CACHED_NAME.offset, 32) is .Some(header) && std.bytes.load_u64_le(header, 24) > engine.memory.Text.INLINE_CAPACITY {
-                engine.memory.Memory.hint(std.bytes.load_u64_le(header, 0), std.num.min(std.bytes.load_u64_le(header, 16), 256))
-            }
-        }
-    }
-    MemberBatch { rows: move rows }
-}
-/// The member at a place among the pointers.
-pub fn MemberBatch.member(batch: MemberBatch, index: u64) -> [u8; 170] needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let .Some(copied) = batch.rows.bytes(index, 0, 170) else { return NameGroupMember.member(batch.rows.object(index).address)? }
+pub fn NameGroupMember.member_in(rows: engine.memory.Gathered<NameGroupMember>, row: u64) -> [u8; 170] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(copied) = rows.bytes(row, 0, 170) else { return NameGroupMember.member(rows.object(row).address)? }
     let member: [u8; 170] = [0; 170]
     sys.bytes.copy(mut member, copied)
     member
+}
+/// Fetches the cached names of the copied members ahead, for a pass that reads them next.
+pub fn NameGroupMember.hint_cached_names(rows: engine.memory.Gathered<NameGroupMember>) needs { engine.memory.Game } {
+    for row in 0..rows.len() {
+        if rows.bytes(row, NameGroupMember.CACHED_NAME.offset, 32) is .Some(header) && std.bytes.load_u64_le(header, 24) > engine.memory.Text.INLINE_CAPACITY {
+            engine.memory.Memory.hint(std.bytes.load_u64_le(header, 0), std.num.min(std.bytes.load_u64_le(header, 16), 256))
+        }
+    }
 }
 
 /// What a member's name is made of. Its texts are pushed onto `bytes`.

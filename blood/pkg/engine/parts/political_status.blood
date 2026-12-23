@@ -5,7 +5,7 @@ pub struct PoliticalStatus {}
 
 pub const PoliticalStatus.COUNTRY: engine.memory.Field<PoliticalStatus, u64> = engine.memory.Field { offset: 0xc8 }
 pub const PoliticalStatus.ELECTIONS_ALLOWED: engine.memory.Field<PoliticalStatus, engine.memory.Place> = engine.memory.Field { offset: 0xec }
-pub const PoliticalStatus.ELECTION_FREQUENCY: engine.memory.Field<PoliticalStatus, engine.memory.Place> = engine.memory.Field { offset: 0xe8 }
+pub const PoliticalStatus.ELECTION_FREQUENCY: engine.memory.Field<PoliticalStatus, i32> = engine.memory.Field { offset: 0xe8 }
 pub const PoliticalStatus.IDEAS: engine.memory.Field<PoliticalStatus, engine.memory.List> = engine.memory.Field { offset: 0x50 }
 pub const PoliticalStatus.IDEA_COUNT: engine.memory.Field<PoliticalStatus, engine.memory.Place> = engine.memory.Field { offset: 0x5c }
 pub const PoliticalStatus.LAST_ELECTION: engine.memory.Field<PoliticalStatus, i32> = engine.memory.Field { offset: 0xa0 }

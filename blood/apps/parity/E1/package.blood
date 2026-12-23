@@ -2,10 +2,10 @@
 Package {
     name: "parity_e1"
     entry: "parity_e1.main"
-    caps: [.Env, .Fs, .Stdio]
+    caps: [.Env, .Fs, .Scheduler, .Stdio]
     deps: [
-        Dep { name: "engine", caps: [.Fs], allow_ffi: true }
-        Dep { name: "exe", caps: [.Fs], allow_ffi: true }
+        Dep { name: "engine", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "exe", caps: [.Fs, .Scheduler], allow_ffi: true }
         Dep { name: "sys", allow_ffi: true }
     ]
 }

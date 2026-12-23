@@ -70,7 +70,7 @@ test "every name reaches its own C function" {
 
 test "maths runs on every thread" {
     provide { C, std.tasks.PoolTasks } {
-        let angles = [i.to_f32() * 0.01 for i in 0u32..5000]
+        let angles = [i.to_f32() * 0.01f32 for i in 0u32..5000]
         let sines = std.tasks.par_map(angles) { angle => C.sin(angle) }
         for i in 0..angles.len() { assert sines[i].to_bits() == C.sin(angles[i]).to_bits() }
     }

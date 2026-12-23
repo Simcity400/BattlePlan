@@ -1,0 +1,183 @@
+/// Following constructors on made-up code.
+namespace exe.registries
+
+priv const TRIGGER_REGISTRATION: u32 = 0x00597b90
+priv const OBJECT_ALLOCATION: u32 = 0x025a009c
+priv const CODE_START: u32 = 0x1000
+priv const FACTORY_START: u32 = 0x1100
+priv const CONSTRUCTOR_START: u32 = 0x1200
+priv const ENTRY_TABLE: u32 = 0x3100
+priv const OBJECT_TABLE: u32 = 0x3208
+priv const HELPER_TABLE: u32 = 0x3308
+
+/// Two classes with method tables, and an entry whose factory is the code under test.
+priv fn made_up() -> exe.synthetic_program.Synthetic {
+    let image = exe.synthetic_program.Synthetic.new()
+    image.image_size = 0x02600000
+    image.pointer(ENTRY_TABLE, CODE_START)
+    image.pointer(ENTRY_TABLE + ENTRY_FACTORY, FACTORY_START)
+    image.words(0x3510, ".?AVSyntheticRoot@@")
+    image.words(0x3550, ".?AVSyntheticHelper@@")
+    for (vtable, locator, descriptor) in [(OBJECT_TABLE, 0x3400u32, 0x3500u32), (HELPER_TABLE, 0x3420, 0x3540)] {
+        image.pointer(vtable - 8, locator)
+        image.pointer(vtable, CODE_START)
+        image.pointer(vtable + 8, CODE_START)
+        image.put_u32(locator, 1)
+        image.put_u32(locator + 12, descriptor)
+        image.put_u32(locator + 16, 0x3600)
+        image.put_u32(locator + 20, locator)
+    }
+    image
+}
+priv fn with_start(mut image: exe.synthetic_program.Synthetic) {
+    let code = exe.synthetic_program.Code.new(CODE_START)
+    code.ret()
+    image.function(code)
+}
+/// `mov ecx, 64`, the allocation, and `mov rbx, rax`
+priv fn allocate(mut code: exe.synthetic_program.Code) {
+    code.raw([0xb9, 0x40, 0, 0, 0])
+    code.call(OBJECT_ALLOCATION)
+    code.raw([0x48, 0x89, 0xc3])
+}
+
+priv fn registered(clobbers_arguments: bool) -> Result<std.BTreeMap<u32, u32>, exe.Invalid> needs { std.tasks.Tasks } fails { exe.Invalid } {
+    let image = made_up()
+    let code = exe.synthetic_program.Code.new(FACTORY_START)
+    allocate(mut code)
+    code.rip([0x48, 0x8d, 0x0d], ENTRY_TABLE)
+    code.raw([0x48, 0x89, 0x08, 0x49, 0x89, 0xc0, 0xba, 42, 0, 0, 0])
+    if clobbers_arguments {
+        code.call(CODE_START)
+        code.raw([0x49, 0x89, 0xd8])
+    }
+    code.rip([0xe9], TRIGGER_REGISTRATION)
+    image.function(code)
+    let program = image.program()?
+    try registrations(program, OBJECT_ALLOCATION, TRIGGER_REGISTRATION, call_sites(program, TRIGGER_REGISTRATION)?, "synthetic")
+}
+test "a registration needs the entry object and its own arguments" {
+    provide { std.tasks.PoolTasks } {
+        let found = registered(false)?
+        assert found?.entries_cloned() == [(42, ENTRY_TABLE)]
+        let refused = registered(true)?
+        assert (if refused is .Err(refusal) { refusal.why.contains("1 unsupported registration occurrences") } else { false })
+    }
+}
+
+priv fn factory(code: exe.synthetic_program.Code) -> Result<u32, exe.Invalid> needs { std.tasks.Tasks } fails { exe.Invalid } {
+    let image = made_up()
+    with_start(mut image)
+    image.code(code)
+    let program = image.program()?
+    let factories = Factories { allocation: OBJECT_ALLOCATION, cache: Map.new(), visiting: Set.new() }
+    try made_object(program, mut factories, ENTRY_TABLE)
+}
+test "a factory's object is followed past a helper inside it" {
+    let code = exe.synthetic_program.Code.new(FACTORY_START)
+    allocate(mut code)
+    code.rip([0x48, 0x8d, 0x0d], OBJECT_TABLE)
+    code.raw([0x48, 0x89, 0x0b, 0x48, 0x8d, 0x53, 0x10])
+    code.rip([0x48, 0x8d, 0x05], HELPER_TABLE)
+    code.raw([0x48, 0x89, 0x02, 0x48, 0x89, 0xd8, 0xc3])
+    provide { std.tasks.PoolTasks } { assert factory(code)? == .Ok(OBJECT_TABLE) }
+}
+test "a factory that may return two kinds of object is refused" {
+    let code = exe.synthetic_program.Code.new(FACTORY_START)
+    allocate(mut code)
+    code.raw([0x85, 0xd2])
+    // The jump goes over the seven bytes of the first table and the seven behind it.
+    code.rip([0x0f, 0x84], code.here() + 6 + 14)
+    code.rip([0x48, 0x8d, 0x0d], OBJECT_TABLE)
+    code.raw([0x48, 0x89, 0x0b, 0x48, 0x89, 0xd8, 0xc3])
+    code.rip([0x48, 0x8d, 0x0d], HELPER_TABLE)
+    code.raw([0x48, 0x89, 0x0b, 0x48, 0x89, 0xd8, 0xc3])
+    let image = made_up()
+    image.function(code)
+    provide { std.tasks.PoolTasks } {
+        let program = image.program()?
+        let factories = Factories { allocation: OBJECT_ALLOCATION, cache: Map.new(), visiting: Set.new() }
+        let refused = try made_object(program, mut factories, ENTRY_TABLE)
+        assert (if refused is .Err(refusal) { refusal.why.contains("ambiguous object identities") } else { false })
+    }
+}
+test "constructors in a circle and crossed class descriptions are refused" {
+    let code = exe.synthetic_program.Code.new(FACTORY_START)
+    code.rip([0xe9], FACTORY_START)
+    provide { std.tasks.PoolTasks } {
+        assert factory(code)?.is_err()
+        let image = made_up()
+        with_start(mut image)
+        image.put_u32(0x3400 + 20, 0x3420)
+        assert (try class_name(image.program()?, OBJECT_TABLE)).is_err()
+    }
+}
+priv fn mask_of(bytes: [u8]) -> Result<u32, exe.Invalid> needs { std.tasks.Tasks } fails { exe.Invalid } {
+    let image = made_up()
+    with_start(mut image)
+    image.put(FACTORY_START, bytes)
+    try constant_return(image.program()?, FACTORY_START)
+}
+test "a scope mask is a constant that is returned" {
+    provide { std.tasks.PoolTasks } {
+        assert mask_of([0xb8, 0x24, 0, 0, 0, 0xc3])? == .Ok(0x24)
+        assert mask_of([0x83, 0xf8, 0, 0xc3])?.is_err()
+    }
+}
+test "class names keep their namespaces and that they are templates" {
+    assert project_class_name(".?AVSynthetic@tools@@")? == "tools::Synthetic"
+    assert project_class_name(".?AU?$$Synthetic@H@@")? == "Synthetic<>"
+    assert project_class_name(".?AVSynthetic@?A123@@")? == "Synthetic@?A123"
+    assert (try project_class_name("Synthetic")).is_err()
+    assert canonical(".?AVOne@?A0x1f2e@@") == ".?AVOne@?A@@" && canonical("plain") == "plain"
+}
+test "a changed reader is mapped only on the build where that was verified" {
+    let updated: u64 = 0x0ef7a0e6c5311eab
+    let code = Fingerprints { memo: Map.new() }
+    code.memo.insert((CODE_START, true), .Some(0x22cc3c185549789a))
+    code.memo.insert((FACTORY_START, true), .Some(updated))
+    code.memo.insert((CONSTRUCTOR_START, true), .Some(WAR_PARTICIPATION_READER))
+    let identities = Identities { code, ambiguous: Set.new(), unmatched: std.BTreeMap.new(), is_1_20: false }
+    provide { std.tasks.PoolTasks } {
+        let image = made_up()
+        with_start(mut image)
+        let program = image.program()?
+        let original = function_identity(program, mut identities, "SyntheticTrigger", TRIGGER_VALUE_READER, CODE_START)
+        assert original & UNMATCHED_IDENTITY == 0
+        assert function_identity(program, mut identities, "SyntheticTrigger", TRIGGER_VALUE_READER, FACTORY_START) & UNMATCHED_IDENTITY != 0
+        identities.is_1_20 = true
+        identities.unmatched.clear()
+        assert function_identity(program, mut identities, "SyntheticTrigger", TRIGGER_VALUE_READER, FACTORY_START) == original
+        assert identities.unmatched.is_empty()
+        assert function_identity(program, mut identities, "SyntheticTrigger", TRIGGER_VALUE_READER, CONSTRUCTOR_START) & UNMATCHED_IDENTITY != 0
+        identities.code.memo.insert((FACTORY_START, true), .Some(0xd0ceaaaa57bb0840))
+        assert function_identity(program, mut identities, "SyntheticTrigger", TRIGGER_VALUE_READER, FACTORY_START) == original
+    }
+}
+priv fn small_reader(at: u32, table: u32, number: u8, target: u32) -> exe.synthetic_program.Code {
+    let code = exe.synthetic_program.Code.new(at)
+    code.rip([0x48, 0x8d, 0x05], table)
+    code.raw([0xb8, number, 0, 0, 0])
+    code.rip([0xe9], target)
+    code
+}
+test "a fingerprint ignores where things lie but not what the code does" {
+    let image = made_up()
+    with_start(mut image)
+    image.code(small_reader(FACTORY_START, OBJECT_TABLE, 1, CODE_START))
+    image.code(small_reader(CONSTRUCTOR_START, HELPER_TABLE, 1, CODE_START + 1))
+    image.code(small_reader(CONSTRUCTOR_START + 0x80, HELPER_TABLE, 2, CODE_START + 1))
+    provide { std.tasks.PoolTasks } {
+        let program = image.program()?
+        let code = Fingerprints { memo: Map.new() }
+        let first = fingerprint(program, mut code, FACTORY_START, false)
+        assert first.is_some()
+        assert fingerprint(program, mut code, CONSTRUCTOR_START, false) == first
+        assert fingerprint(program, mut code, CONSTRUCTOR_START + 0x80, false) != first
+    }
+}
+test "the pinned lists are in the order of their searches" {
+    for i in 1..FUNCTIONS.len() { assert FUNCTIONS[i - 1].0 <= FUNCTIONS[i].0 }
+    for i in 1..CLASSES.len() { assert CLASSES[i - 1].0 < CLASSES[i].0 }
+    for i in 1..SCOPE_MASKS.len() { assert SCOPE_MASKS[i - 1].0 < SCOPE_MASKS[i].0 }
+}

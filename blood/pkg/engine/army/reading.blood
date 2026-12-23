@@ -1,6 +1,9 @@
 /// What the readers of this folder share.
 namespace engine.army
 
+/// The game object of a class at an address.
+priv fn object<Of>(address: u64) -> engine.memory.Object<Of> { engine.memory.Object { address } }
+
 /// A number at a fixed place of the program.
 priv fn global<T: engine.memory.Raw>(site: exe.Rva) -> Option<T> needs { engine.memory.Game } {
     let .Some(at) = exe.sites.at(site) else { return .None }

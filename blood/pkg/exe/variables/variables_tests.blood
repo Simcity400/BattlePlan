@@ -1,0 +1,37 @@
+namespace exe.variables
+
+priv fn names_in(scopes: [Scope], scope: str) -> Vec<str> {
+    for given in scopes { if given.name == scope { return given.names.clone() } }
+    ["no such scope"]
+}
+test "headings keep their exact names and examples do not count" {
+    let text = "### outside\n## Dynamic variables for scope country\n### omega_\n### alpha2\n### Example\n### Examples\n```text\n## Dynamic variables for scope fake\n### inside_example\n```\n### Uppercase_Key\n### not.an.identifier\n## Appendix\n### outside_again\n## Dynamic variables for scope additional_scope\n### metadata\n"
+    let scopes = parse_documentation(text)?
+    assert scopes.len() == 2
+    assert names_in(scopes, "country") == ["Uppercase_Key", "alpha2", "omega_"]
+    assert names_in(scopes, "additional_scope") == ["metadata"]
+}
+test "the kind of line end changes nothing" {
+    assert names_in(parse_documentation("## Dynamic variables for scope state\n### second_\n### first\n")?, "state") == ["first", "second_"]
+    assert names_in(parse_documentation("## Dynamic variables for scope state\r\n### second_\r\n### first\r\n")?, "state") == ["first", "second_"]
+}
+test "repeated names are refused with their scope and count" {
+    let refusal = (try parse_documentation("## Dynamic variables for scope country\n### repeated\n### repeated\n### repeated\n")).err()
+    assert refusal == .Some(exe.Invalid { why: "dynamic variable documentation: variable scope country repeats identifier repeated (2 duplicates)" })
+}
+test "a missing scope and changed names are refused" {
+    let identity = exe.build.Identity.of(b"test")
+    let missing = (try validate_documentation([], identity)).err()
+    assert missing == .Some(exe.Invalid { why: "dynamic variable documentation: missing variable scope global" })
+    assert (try validate_documentation(parse_documentation("## Dynamic variables for scope global\n### replacement\n")?, identity)).is_err()
+    assert (try parse_documentation("~~~~\n~~~\n")).is_err() && (try parse_documentation("~~~\nx\n~~~~  \n")).is_ok()
+}
+test "the longer list of unit leaders belongs to the matching executable" {
+    for build in [exe.build.BUILD_1_20_1, exe.build.BUILD_1_20_2, exe.build.BUILD_1_20_2_1] {
+        let identity = build.identity()
+        assert unit_leader_digest(identity) == UNIT_LEADER_DIGEST_1_20
+        identity.sha256[0] = identity.sha256[0] ^ 1
+        assert unit_leader_digest(identity) == SCOPES[3].1
+    }
+    assert unit_leader_digest(exe.build.PINNED_BUILD.identity()) == SCOPES[3].1
+}

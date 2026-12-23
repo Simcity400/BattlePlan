@@ -5,8 +5,8 @@ pub struct ControllerArea {}
 
 pub const ControllerArea.CLEAR_RVA: exe.Rva = exe.Rva { at: 0xd54570 }
 pub const ControllerArea.CONSTRUCTOR_RVA: exe.Rva = exe.Rva { at: 0xd51d20 }
-pub const ControllerArea.PROVINCE_COUNT: engine.memory.Field<ControllerArea, engine.memory.Place> = engine.memory.Field { offset: 0x3c }
-pub const ControllerArea.PROVINCE_DATA: engine.memory.Field<ControllerArea, engine.memory.Place> = engine.memory.Field { offset: 0x30 }
+pub const ControllerArea.PROVINCE_COUNT: engine.memory.Field<ControllerArea, i32> = engine.memory.Field { offset: 0x3c }
+pub const ControllerArea.PROVINCE_DATA: engine.memory.Field<ControllerArea, engine.memory.List> = engine.memory.Field { offset: 0x30 }
 pub const ControllerArea.REPRESENTATIVE_PROVINCE: engine.memory.Field<ControllerArea, u64> = engine.memory.Field { offset: 0x28 }
 pub const ControllerArea.SIZE: u64 = 0x118
 pub const ControllerArea.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29db198 }

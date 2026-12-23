@@ -1,0 +1,10 @@
+namespace parity_x6
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let text = compare_x86(args) catch { std.sys.IoError { .. } => return 2 }
+        std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => return 2 }
+    }
+    0
+}
