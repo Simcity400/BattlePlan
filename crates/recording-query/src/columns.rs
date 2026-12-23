@@ -213,6 +213,9 @@ pub(crate) struct Unsayable {
 }
 
 impl Unsayable {
+    pub(crate) fn of(error: &io::Error) -> Option<&Self> {
+        error.get_ref().and_then(|inner| inner.downcast_ref::<Self>())
+    }
 }
 
 impl std::fmt::Display for Unsayable {
