@@ -41,8 +41,8 @@ pub const TRADE: u8 = 8
 
 /// Whether those with this standing may pass; `bit` is one of `ARMY`, `NAVY`, `SUBMARINE` and `TRADE`.
 pub fn AdjacencyRule.permits(adjacency_rule: AdjacencyRule, verdict: Option<Verdict>, bit: u8) -> bool {
-    let .Some(verdict) = verdict else { return false }
-    let at: u64 = match verdict { .Contested => 0, .Enemy => 1, .Friend => 2, .Neutral => 3 }
+    let .Some(standing) = verdict else { return false }
+    let at: u64 = match standing { .Contested => 0, .Enemy => 1, .Friend => 2, .Neutral => 3 }
     adjacency_rule.permissions[at] & bit != 0
 }
 pub fn find(rules: [AdjacencyRule], name: str) -> Option<view AdjacencyRule> from { rules } {

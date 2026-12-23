@@ -138,7 +138,7 @@ pub fn read(layers: content.layers.Layers) -> StrategicRegions needs { content.R
                 database.notes.push("$path: strategic region with id $id is deleted by the game because its id is not positive")
                 continue
             }
-            if sources.get_cloned(area.id) is .Some(previous) { database.notes.push("$path: strategic region $id replaces the one $previous defined") }
+            if sources.get_view(area.id) is .Some(previous) { database.notes.push("$path: strategic region $id replaces the one $previous defined") }
             sources.insert(area.id, path.clone())
             database.regions.insert(area.id, area.clone())
         }

@@ -3,8 +3,8 @@ runs it and the Blood program on the same installation and shows where the first
 
 usage: compare.py --rust BUILD_DIR --work DIR --game GAME --user FOLDER [--made] [--blood PROGRAM] [KIND ...]
 BUILD_DIR is target/release/build of the checkout of blood-reference, FOLDER holds dlc_load.json and the mods.
-KIND: models provinces sounds texts scripts windows sprites shaders
-The last four need tables.txt and names-STACK.txt of unit C2's comparison in the work folder's `names`.
+KIND: models provinces sounds texts scripts windows sprites shaders rest
+The last five need tables.txt and names-STACK.txt of unit C2's comparison in the work folder's `names`.
 """
 import argparse
 import itertools
@@ -14,8 +14,8 @@ import shutil
 import subprocess
 
 HERE = Path(__file__).parent
-CRATES = ["content_reader_parser", "content_reader_defines", "content_reader_division_names", "content_reader_gui", "content_reader_key_names", "content_reader_regions", "content_reader_script", "content_reader_scripted_localisation", "content_reader_states", "content_reader_wargoals", "content_reader_weather", "engine_executable", "content_reader_layers", "content_reader_localisation", "content_reader_map", "content_reader_mesh", "content_reader_sound", "sha2"]
-KINDS = ["models", "provinces", "sounds", "texts", "scripts", "windows", "sprites", "shaders"]
+CRATES = ["content_reader_parser", "content_reader_defines", "content_reader_division_names", "content_reader_gui", "content_reader_image", "content_reader_key_names", "content_reader_regions", "content_reader_script", "content_reader_scripted_localisation", "content_reader_states", "content_reader_wargoals", "content_reader_weather", "engine_executable", "content_reader_layers", "content_reader_localisation", "content_reader_map", "content_reader_mesh", "content_reader_sound", "sha2"]
+KINDS = ["models", "provinces", "sounds", "texts", "scripts", "windows", "sprites", "shaders", "rest"]
 
 
 # What a made-up mod breaks: the files, and how many of a hundred. None of them gives the key names of unit C2.
@@ -109,17 +109,17 @@ def main():
         args.user = made(Path(args.game), Path(args.user), args.work)
         for name in ("names", "units"):
             shutil.copy(args.work / f"names/{name}-vanilla.txt", args.work / f"names/{name}-made.txt")
-    rust, stack = oracle(args.rust, args.work), Path(args.user).name
+    rust, user, stack = oracle(args.rust, args.work), Path(args.user).as_posix(), Path(args.user).name
     failed = 0
     for kind in args.kinds or KINDS:
         theirs, ours = args.work / f"{stack}-{kind}.rust", args.work / f"{stack}-{kind}.blood"
         if not theirs.exists() or theirs.stat().st_mtime < rust.stat().st_mtime:
-            subprocess.run([rust, kind, args.game, args.user, args.work, theirs], check=True)
+            subprocess.run([rust, kind, args.game, user, args.work, theirs], check=True)
         if not args.blood:
             continue
         # An answer of an earlier run must not stand in for this one.
         ours.write_bytes(b"")
-        run = subprocess.run([args.blood, kind, args.game, args.user, args.work, ours])
+        run = subprocess.run([args.blood, kind, args.game, user, args.work, ours])
         if run.returncode:
             print(f"{stack} {kind}: the Blood program ended with {run.returncode}")
             failed += 1

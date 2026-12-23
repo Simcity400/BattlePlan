@@ -1054,6 +1054,98 @@ fn shaders(stack: &ResolvedLayers, out: &mut String) {
     for tag in [None, Some("GER"), Some("AFG")] { for culture in [None, Some("western_european_gfx"), Some("asian_gfx")] { for kind in ["train_equipment_1", "TRAIN_EQUIPMENT", "armored_train_equipment_1", "nothing"] { let found = database.lookup(tag, culture, kind, "train_equipment"); out.push_str(&format!("train {tag:?} {culture:?} {kind} {:?}\n", found.map(|(level, x)| (level, x.wagons.clone())))); } } }
 }
 
+fn indexed(d: &mut Dump, x: &content_reader_image::IndexedImage) { d.u32(x.width as u32); d.u32(x.height as u32); held(d, &x.indices); }
+/// What no other kind reaches.
+fn rest(stack: &ResolvedLayers, out: &mut String) {
+    use content_reader_key_names::key_name_products::{KeyNamesExt, key_names_source};
+    use content_reader_map::{cities, movement::MovementMap, province_graph::ProvinceGraph, railways, strategic_locations, terrain, terrain_images};
+    let source = key_names_source(content_reader_defines::defines::read);
+    let defines = content_reader_defines::defines::read(stack).unwrap();
+    for value in -2..11 { out.push_str(&format!("orientation {value} {:?}\n", gui::Orientation::from_value(value).map(gui::Orientation::name))); }
+    for name in [&b"gfx/interface/button_type_1.dds"[..], b"gfx/interface/no_such.dds", b"", b"noending", b"gfx/interface/bg_top.dds"] { let shown = match resources::stack_texture_or_recorded(stack, Some(stack), name, Default::default()) { Err(error) => format!("!!{error}"), Ok(Err(why)) => format!("!{why}"), Ok(Ok(x)) => format!("{} {}x{}", x.path, x.width, x.height) }; out.push_str(&format!("shown texture {} {}\n", name.escape_ascii(), one_line(&shown))); }
+    let objects = resources::Registry::load_object_layers_kept(stack).unwrap();
+    out.push_str(&format!("all sprites {} {}\n", objects.visible_sprites().len(), objects.objects_and_refusals().0.len()));
+    for name in [&b"gfx/FX/buttonstate.lua"[..], b"gfx/FX/pdxmesh.shader", b"gfx/FX/nothing.lua"] { let mut d = Dump::default(); match program::read_reported(stack, name) { Ok(own) => told_program(&mut d, &own), Err(why) => d.text(&why) } out.push_str(&format!("reported {} {}\n", name.escape_ascii(), d.shown())); }
+    for path in stack.descriptor_paths("gfx", &[".anim"]).unwrap().iter().step_by(40) { let Ok(own) = mesh::read_animation_in(stack, &path.text()) else { continue }; let mut d = Dump::default(); for x in own.frame(own.samples / 3) { d.transform(&x); } out.push_str(&format!("frame {} {}\n", path.text(), d.shown())); }
+    if let Ok((all, _)) = cities::read(stack) { for color in 0..40 { for distance in [0, 1, 2, 3, 100] { out.push_str(&format!("building {color} {distance} {:?}\n", all.group_for(color).map(|group| group.building_for(distance).map(|own| own.meshes.join("+"))))); } } }
+
+    let roster = mesh::Roster::read(stack).unwrap();
+    let names: Vec<String> = roster.entity_names().map(str::to_owned).collect();
+    let mut d = Dump::default();
+    for name in &names { d.text(name); }
+    out.push_str(&format!("entity names {} {}\n", names.len(), d.shown()));
+    for (name, own) in roster.mesh_definitions().iter().step_by(23) {
+        let mut d = Dump::default();
+        let Ok(bytes) = stack.read_uncovered_path(own.file.as_bytes()) else { continue };
+        let Ok(model) = mesh::read(&bytes) else { continue };
+        for shape in &model.shapes { for sub in &shape.meshes {
+            let m = own.material(&shape.name, sub);
+            d.maybe(m.shader.as_ref(), |d, x| d.text(x));
+            for x in [&m.diffuse, &m.normal, &m.specular] { d.text(x); }
+            for x in &own.settings { d.0.push(u8::from(x.applies(&shape.name, sub.child_index))); }
+        } }
+        out.push_str(&format!("material {name} {}\n", d.shown()));
+    }
+    let job = roster.descriptor_job();
+    let view = job.view();
+    let mut aliases = std::collections::BTreeMap::new();
+    for (at, name) in names.iter().step_by(700).enumerate() { let mut own = view.entity(name).unwrap().clone(); own.name = format!("made_up_{at}"); own.clone = Some(names[at * 3].clone()); aliases.insert(if at == 2 { names[5].clone() } else { own.name.clone() }, own); }
+    let over = view.with_aliases(&aliases);
+    out.push_str(&format!("aliases {} {}\n", over.entity_count(), over.has_entity("made_up_1")));
+    for name in aliases.keys() { let all = over.inherit(name).unwrap(); let shown = over.resolve_entity(name); out.push_str(&format!("alias {name} {:?} {:?} {} {} {:?}\n", all.mesh, all.default_state, all.states.len(), all.sources.len(), shown.map(|x| x.definition.name.clone()))); }
+
+    let mut d = Dump::default();
+    for (id, name) in map::province_terrains(&stack.read("map/definition.csv").unwrap()).unwrap() { d.u32(id); held(&mut d, &name); }
+    out.push_str(&format!("terrains {}\n", d.shown()));
+    let (kinds, files) = terrain::read(stack).unwrap();
+    let moves = MovementMap::read_with_terrain(stack, &defines, &kinds).unwrap();
+    let mut d = Dump::default();
+    for from in 0..moves.records() as u32 { for own in moves.neighbour_records(from).into_iter().flatten() { ints(&mut d, &moves.neighbour_crossing(from, own.to).unwrap()); } d.maybe(moves.neighbour_crossing(from, from + 1), |d, x| ints(d, &x)); }
+    out.push_str(&format!("crossings {}\n", d.shown()));
+    let mut d = Dump::default();
+    let stacks = positions::read_unit_stacks(stack).unwrap();
+    for x in &stacks { d.u32(x.province); d.u32(x.kind as u32); d.floats(&[x.x, x.y, x.z, x.rotation, x.scale]); }
+    out.push_str(&format!("unit stacks {} {}\n", stacks.len(), d.shown()));
+    let provinces = map::load_definitions(stack).unwrap();
+    let states = content_reader_states::states::read_with_diagnostics(stack, &defines, &provinces, &source).unwrap().0;
+    if let Ok((graph, _)) = ProvinceGraph::read(stack, &source) {
+        for (from, to) in [(22, 3016), (3016, 22), (1, 2)] { out.push_str(&format!("crossing {from} {to} {:?}\n", graph.crossing(from, to).map(|x| x.through))); }
+        let mut members: std::collections::BTreeMap<u32, Vec<u32>> = states.definitions().iter().map(|(id, own)| (*id, own.provinces.clone())).collect();
+        for _ in 0..3 { match graph.neighbor_states(&members) { Ok(all) => for (id, list) in &all { out.push_str(&format!("beside {id} {list:?}\n")); }, Err(error) => failed(out, "beside", &error) } members.pop_first(); members.insert(if members.contains_key(&0) { 40_000 } else { 0 }, vec![1]); }
+    }
+    let whole = map::load(stack, &source).unwrap();
+    let mut d = Dump::default();
+    d.u32(whole.width); d.u32(whole.height); for &x in &whole.province_ids { d.u32(x); }
+    out.push_str(&format!("map {} {} {}\n", whole.definitions.len(), whole.country_colors.use_overlord_color.len(), d.shown()));
+    match railways::RailwayAdjacency::read_with_map(stack, &whole) { Err(error) => failed(out, "railway neighbours", &error), Ok(all) => { let mut d = Dump::default(); for id in 0..20_000 { d.maybe(all.neighbors(id), |d, list| for &x in list { d.u32(x); }); } out.push_str(&format!("railway neighbours {}\n", d.shown())); } }
+    if let Ok(all) = strategic_locations::read(stack, &source) { for name in ["naval_base", "rocket_site", "nothing", ""] { out.push_str(&format!("naming {name} {}\n", all.naming(name).map_or_else(|why| format!("!{why}"), |list| list.iter().map(|x| String::from_utf8_lossy(x).into_owned()).collect::<Vec<_>>().join(" ")))); } }
+    let pictures = terrain_images::read_map_images(stack, &files, Default::default()).unwrap();
+    for (name, x) in [("terrain", &pictures.terrain), ("heights", &pictures.heightmap), ("rivers", &pictures.rivers), ("trees", &pictures.trees)] { let mut d = Dump::default(); indexed(&mut d, x); out.push_str(&format!("picture {name} {}\n", d.shown())); }
+    out.push_str(&format!("picture normal {}x{} {}\n", pictures.world_normal.width, pictures.world_normal.height, sha(&pictures.world_normal.pixels)));
+
+    out.push_str(&format!("observed {:?} {}\n", texts::observe_files(stack, "english").is_ok(), one_line(&texts::observe_files(stack, "Eng").map_or_else(|error| error.to_string(), |()| String::new()))));
+    let few: Localisation = [("A".to_owned(), "b".to_owned())].into_iter().collect();
+    out.push_str(&format!("withholds {} ", few.withholds_any()));
+    out.push_str(&format!("{}\n", few.withholding("A", "x").withholds_any()));
+    let eager = content_reader_scripted_localisation::scripted_localisation::names(stack, &source).unwrap();
+    let lazy = content_reader_scripted_localisation::scripted_localisation::lazy_names(stack, |layers| layers.trigger_key_names(content_reader_defines::defines::read)).unwrap();
+    for name in eager.entries.keys().map(Vec::as_slice).chain([&b"nothing"[..], b""]) {
+        let mut d = Dump::default();
+        d.maybe(lazy.get(name), |d, entry| for text in &entry.texts { item(d, &text.trigger.items()); d.0.push(u8::from(text.trigger_present)); d.0.push(u8::from(text.value.is_some())); });
+        out.push_str(&format!("lazy {} {} {:?} {}\n", name.escape_ascii(), lazy.contains_key(name), lazy.uncertain(name), d.shown()));
+    }
+    for line in &lazy.unknown { out.push_str(&format!("lazy unknown {}\n", one_line(line))); }
+    for (kind, note) in &lazy.warnings { out.push_str(&format!("lazy note {kind:?} {}\n", one_line(note))); }
+
+    for text in ["enabled = { a b \"c d\" e = f { g } } enabled = { z }", "enabled = x", "", "enabled = { a", "ENABLED={1}"] { let found = content_reader_sound::music::enabled_stations_with(Path::new("user"), |_| Ok(text.as_bytes().to_vec())); out.push_str(&format!("stations {}\n", found.map_or_else(|error| format!("!{}", one_line(&error.to_string())), |x| format!("{x:?}")))); }
+    let own = sound::Defines::load(&defines).unwrap();
+    for at in -5..60 { out.push_str(&format!("height {at} {:08x}\n", own.height_volume(at as f32 * 23.7).to_bits())); }
+    for (line, count) in sound::Catalog::read(stack).unwrap().notes.entries() { out.push_str(&format!("sound note {count} {}\n", one_line(line))); }
+    let ranges = content_reader_weather::weather::temperature_ranges(stack, |_, names| Ok(content_reader_script::modifiers::Identifiers { identifiers: names.iter().enumerate().map(|(at, name)| Ok((at != 1).then(|| format!("id_{name}")))).collect(), notes: vec!["one".into()] }));
+    match ranges { Err(error) => failed(out, "ranges", &error), Ok(all) => { for x in &all.ranges { out.push_str(&format!("range {} {} {:?}\n", x.lower, x.upper, x.modifier)); } out.push_str(&format!("range notes {:?}\n", all.notes)); } }
+    if let Ok(rules) = content_reader_weather::weather::province_modifier_rules(stack) { for at in -110..110 { let x = at * 100_000; out.push_str(&format!("weather at {at} {:?} {:?}\n", rules.temperature_modifier(x), rules.ground_snow_modifier(x, x / 3))); } }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let [_, kind, game, user, work, result] = &args[..] else { panic!("usage: oracle KIND GAME USER WORK OUT") };
@@ -1072,6 +1164,10 @@ fn main() {
         "sprites" => {
             let tables = engine_executable::executable_tables::installed(Path::new(game)).unwrap().tables;
             content_reader_script::scope_tables(Some(tables), || told_sprites(&stack, &mut out));
+        }
+        "rest" => {
+            let tables = engine_executable::executable_tables::installed(Path::new(game)).unwrap().tables;
+            content_reader_script::scope_tables(Some(tables), || rest(&stack, &mut out));
         }
         "shaders" => {
             let tables = engine_executable::executable_tables::installed(Path::new(game)).unwrap().tables;

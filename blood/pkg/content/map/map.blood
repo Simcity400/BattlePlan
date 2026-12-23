@@ -8,7 +8,7 @@ pub enum ProvinceKind {
     Lake
 }
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct ProvinceDefinition {
     pub id: u32
     pub rgb: [u8; 3]

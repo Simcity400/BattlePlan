@@ -312,7 +312,7 @@ pub struct List {
     pub orientation: Orientation
 }
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct PositionType {
     pub position: [i32; 2]
     pub scale: f32
