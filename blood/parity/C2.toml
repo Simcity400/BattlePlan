@@ -31,7 +31,14 @@ compares = "every reader of single blocks: modifiers, bonuses, bound texts, scri
 
 [[case]]
 kind = "names"
-inputs = "a mounted stack (vanilla, or the 1.19 campaign with its mod), read through the mount of unit C1; 4,000 odd character files"
+inputs = "a mounted stack (vanilla, or the modded stack), read through the mount of unit C1; 4,000 odd character files"
 compares = """every define under every type; all key names; ideologies, resources, modifiers, tags, aliases; scripted effects and triggers,
 each also looked up alone; buildings; every piece of equipment with its lineage, modules, reworks, validity under four fittings and composed stats;
 modules, upgrades, groups; commanders' traits and levels; sub-unit needs; characters, advisors, templates; every event and option"""
+
+[[case]]
+kind = "rest"
+inputs = "vanilla; 6,000 of the made texts; two visual mods with defines; the game facts that WORK/packs.list names, whole and damaged"
+compares = """what nothing else asks for: defines under a visual mod, effects read for a kind of scope, triggers whose names come later, the
+reader walked by hand, scripted keys, conditions on DLC, scopes, categories by token, places of buildings, groups, the needs of
+sub-units that recordings carry"""

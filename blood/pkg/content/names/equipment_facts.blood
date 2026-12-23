@@ -42,6 +42,8 @@ pub fn sub_unit_needs(pack: content.layers.Pack, layers: content.layers.Layers, 
     if unproven_unit_definitions(layers) is .Some(why) { fail content.Refused { why } }
     let section = pack.equipment_section() catch { content.Refused { why } => {
         if why != AWAITING_VERDICT { fail content.Refused { why } }
+        // They can only be worked out with the recording's own tables, which the equipment was read with too.
+        let _ = content.script.Vocabulary.recorded(pack.executable, pack.exe_hash)?
         gather(layers, equipment)?
     } }
     decode_needs(section) catch { content.Failure { why, .. } => fail content.Refused { why: "the recording's sub-unit needs cannot be read: $why" } }
