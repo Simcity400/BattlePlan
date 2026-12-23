@@ -1,6 +1,75 @@
 /// The doors into the DLL. C calls them, each behind its own back stop, and each provides what the code behind it needs.
 /// A door answers 0 when it trapped, and also when the code behind it failed and has said why. The doors of the hooks'
 /// callbacks are in `callbacks.blood`, which `tools/blood/join.py` writes from hooks.def.
+///
+/// # Why the C in `native/` is as it is
+///
+/// The C files explain nothing themselves; whoever changes one reads this first. What the gate, the hours, the marks and the
+/// files of the recorder rest on stands at the head of `pkg/collector/core/native.blood`.
+///
+/// **Blood answers, C commits.** A callback gets one `Call`, reads the game's memory and writes its answer into that `Call`,
+/// which lies in the C frame. Only after it came back without a trap does C act on the answer. So a trap can leave nothing
+/// half done, and every count, gate, mark and priority is put right by C, which no trap skips. Blood never holds a lock of C.
+///
+/// **shells.c: the frame between the game and Blood,** one for each line of hooks.def. Blood runs before and after the game's
+/// function and is never on the stack while it runs, so an exception of the game crosses only C. Counting in is the first
+/// act of a hooked call, before anything can wait, and counting out the last. An exception skips the last: Windows still
+/// walks our frame long after our own clean-up, so that call counts as inside until its thread ends. What `before` named is
+/// marked a second time after the call, and what only `after` could name is marked then; until there the thread was inside a
+/// writer, so nobody has read in between. When the game throws through a shell its data may be half changed and `after` never
+/// sees it, so the recording ends. An entry of which only the way in is seen (`COUNTED`, `COUNTED_CALL`, `PUSH_FRAME`,
+/// `TAP`) marks what is written after we are gone, so it must lie INSIDE a function that is hooked as a writer; where it
+/// ever doesn't, the recording stops. The hooks are placed in the order of the table, the batch and the hour last.
+///
+/// **stubs.S: the frames that C can't write.** `core_ask` keeps in the thread's `core_anchor` the way back out of Blood, and
+/// `core_give_up` takes it: that `core_ask` answers 0. The entries that jump on into the game put every register and the
+/// flags back, in the order of a tap's bridge. The site of a call through a table was a six-byte `call [rax+n]` and ours is
+/// five bytes long, so the entry adds one to the way back, and hands the target over in the thread's own word. `core_keep_wide`
+/// stands before every tap's observer: a tap may lie between two 256-bit instructions of the game, but its bridge saves 128
+/// bits. Blood's code for old processors has no wide instruction, yet the C runtime's block copies and Windows' handling of a
+/// fault do, and they clear the upper halves. The state of AVX-512 is not kept.
+///
+/// **guard.c: what catches Blood when it can't catch itself.** A trap skips the rest of the Blood call, and with it the part
+/// that starts the stopped threads again; `hooks_guarded` does that. `blood_cdylib_die` is called instead of ending the
+/// process, when a trap comes while another is handled, or where no call of ours is there to go back to. What the thread
+/// held in Blood stays held, so nobody may go into Blood any more (`core_gone`): C ends the recording alone and the hooks
+/// pass every call on. The thread goes back to the C frame that called Blood, and one that has none stops for good. It
+/// throws nothing, allocates nothing, and takes only locks of C, which nobody holds while he is in Blood.
+///
+/// **dll.c: coming and going.** On the collector's own thread Blood works in steps, one call each, and what a later step
+/// needs lies in C. So a trap costs one step and never the way out: hours go on being counted as lost, the recording gets its
+/// end, the replay folder is free again and the recorder hears that it is done. A step that trapped on the way out has a
+/// second try, for memory may have been refused for a moment. The hourly hook goes first, so that no hour begins that we
+/// would count; the others follow once nothing reads any more; those that see the game throw a world away go last. What was
+/// recorded is finished before anybody asks whether the DLL may go, so a call that never ends can cost the unloading, never
+/// the recording. `done` comes after the lock on the replay folder is gone, because the recorder takes the folder over then. A
+/// DLL that stays keeps its name, so that no second one comes in beside it, and the event that a late call may still set.
+///
+/// **threads.c: one record for each thread that ever came through a hook.** Only that thread writes it. Records are never freed
+/// while the DLL is there; one whose thread ended goes to the next new thread. Without memory for one `arriving` stays raised,
+/// and the DLL stays. A thread that ends in the middle of a writer counts as an exception: nobody saw what it changed. Blood's
+/// runtime asks Windows to call it back at the end of every thread and never takes that back, and after unloading such a call
+/// would land in freed memory. So the DLL answers the three `Fls` functions itself and makes the calls from DllMain, which
+/// Windows never runs while it unloads the DLL.
+///
+/// **heap.c: everything the DLL allocates lies in one heap of its own,** and what Blood reserves from Windows is written down.
+/// Unloading gives both back whole, with what the game's threads still held. `core_refused_bytes` tells a trap for want of
+/// memory from all others.
+///
+/// **walk.c: the way out of another thread's stack.** The thread stands still only while its registers and its stack are
+/// copied; Windows then unwinds the copy, so nobody waits for a lock that a stopped thread holds. A function without unwind
+/// data calls nobody and leaves the stack alone, so it can only be the innermost frame, and only in a program or library: of
+/// generated code nobody knows what it has pushed. Then every word of the stack may be a way back.
+///
+/// **exceptions.c: counts the game's C++ exceptions.** Windows calls the counter for every exception in the process and gives no
+/// word when the last such call is over. So the counter lies in two pages of its own, which stay in the game for good.
+///
+/// **cores.c: keeps the reader off the core the game's thread runs on,** both of its halves, with Windows' CPU sets as in Rust
+/// (`collector-workers`, cpu_sets.rs): a wish that Windows follows while there is another core. One reader always finds one; a
+/// capture with more readers than free cores has to let them back (K17, `away_covers` in Rust).
+///
+/// **lines.h** reads every line of the joined hooks.def: whoever includes it has said before what he makes of a kind of line, and
+/// the kinds he left out say nothing. **numbers.h** numbers the hooks for C and assembly alike.
 namespace collector_dll
 
 priv fn yes(done: bool) -> u32 { if done { 1 } else { 0 } }

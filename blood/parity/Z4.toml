@@ -1,7 +1,7 @@
-# What unit Z4 shows. There is no Rust answer to compare with: the collector's core is held against a game of the test's own,
-# whose every value and call the test knows, and each mechanism is broken once to see that a scenario notices.
-#     python blood/parity/Z4/run.py        all of it; HOI4_EXE names the game's file, RUST_CLI today's command line
 unit = "Z4"
+note = """There is no Rust answer to compare with: the collector's core is held against a game of the test's own, whose every
+value and call the test knows, and each mechanism is broken once to see that a scenario notices. HOI4_EXE names the game's
+file, RUST_CLI today's command line."""
 folders = ["pkg/collector", "apps/collector"]
 covers = ["pkg/collector/core", "pkg/collector/hook", "pkg/collector/world", "pkg/collector/politics", "pkg/collector/capture", "apps/collector"]
 blood = "python blood/parity/Z4/run.py"

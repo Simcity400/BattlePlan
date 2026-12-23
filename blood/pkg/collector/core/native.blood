@@ -1,4 +1,49 @@
-/// The C side of the core, as Blood sees it. Each struct mirrors one in `apps/collector/native`.
+/// The C side of the core, as Blood sees it. Each struct mirrors one in `apps/collector/native`. What that C rests on stands here
+/// and at the head of `apps/collector/doors.blood`; the C files themselves explain nothing.
+///
+/// **The gate (gate.c).** A capture reads the game's memory only while no hooked writer is under way on another thread and none can
+/// start. That is proved, not hoped for: whoever closes the gate first closes it, then makes every processor finish its stores
+/// (`FlushProcessWriteBuffers`), then looks at every thread's `inside`. A writer marks itself inside before it looks at the
+/// gate, so one of the two always sees the other, and the writer pays for no barrier. Writers that were already under way get
+/// two milliseconds: one of them may wait for the very thread that wants to read, so a later boundary reads the hour then. The
+/// hour is taken only once every writer is out, because until then a thread that was already in its batch may go through the
+/// next update, and then that hour is the one to read. `HALFWAY` in `inside` says that one of the writers is neither the
+/// batch nor the hourly update: the thread may be in the middle of a change, and not even a capture on this same thread may read.
+///
+/// **When an hour is read.** When the game's thread leaves its outermost command batch. Then the game goes on and our reader reads
+/// beside it, while writers wait at the gate. Without a reader thread the game's thread reads itself. Without proof that every
+/// batch is seen it reads straight after the hourly update. The last chance is the beginning of the next update, which writes
+/// over the hour. A world that was loaded, or that we came into, is read once before its first update.
+///
+/// **Priorities.** The reader runs below normal until somebody waits for it. A thread that waits raises it, and the reader lowers
+/// itself as its last act behind the closed gate, both under one lock, so nobody raises a reader that has just finished. A game
+/// thread that reads itself holds the whole game up, so it runs as fast as Windows lets it and gets its own priority back before
+/// the gate opens. While hooks change no capture runs, because the change raises and restores priorities too.
+///
+/// **The end of the process.** Windows has already ended every thread but one, so whoever still calls in must not wait for a reader
+/// that is gone: the gate opens for good. And once Blood is gone (`core_gone`) nobody waits longer than two seconds for a
+/// thread that may stand in it for ever; what that thread reads from then on is thrown away.
+///
+/// **Hours and events (ledger.c).** Every hour that ends is written or counted as lost, and every event has a number that nothing
+/// ever gets again. A frame counts only once the whole capture succeeded. A capture that failed has taken marks and events
+/// with it, so everything is marked, no old value is carried past it, and its hour stays owed: the next frame, or the end of
+/// the recording, counts it. An hour counts as written from the moment its record is in the file whole, whatever becomes of
+/// the Blood call that asked for it; behind a frame that failed nothing is written. The hours still under way at the end are
+/// lost. The first cause that stops the recording wins, and keeps its own words.
+///
+/// **Worlds.** The number of the world goes up before and after the game throws one away or puts another in its place, and never comes
+/// back. So nothing that was learnt about one world is taken for another, and the hour nobody had read goes with its world.
+/// The rules are those of `world_lifetime.rs` and ADR 0106. Whoever voids a world waited at the gate, so no capture is under way.
+///
+/// **Marks (marks.c).** A row is marked before and again after the game's function. What has no mark kept its value: that is the
+/// certificate a reader relies on when it carries an old value on. Whatever C can't vouch for marks every row: a trap, an
+/// exception, a call nobody watched, another world, a row that no callback named or that lies beyond the table. The table of a
+/// family without hooks is blind: every row is read at every hour.
+///
+/// **The recorder's files (files.c).** Their names, bytes and the way they are replaced are those of the Rust collector
+/// (status_file.rs, progress.rs, terminal.rs, worker_panic.rs). All of it works after a trap and without a byte of memory. A
+/// line of `progress` is one write, so lines of two threads don't mix. Blood keeps the witness ready as things stand after each
+/// hour; when memory runs out C adds only the phase, the code and the checksum. Only the first failure is told.
 namespace collector.core
 
 /// Where a hook leads, what it must do, and the table it marks: one line of hooks.def.
