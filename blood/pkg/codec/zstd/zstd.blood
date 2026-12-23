@@ -48,7 +48,7 @@ const END: i32 = 2
 /// Ends the frame at hand and keeps the parameters.
 const SESSION_ONLY: i32 = 1
 
-/// How much raw or packed data goes through the library in one step.
+/// How much raw data goes through the library in one step, and the least room it gets for what it packs.
 const STEP: u64 = 131_072
 
 /// Why the library refused, in its own words.
@@ -70,15 +70,37 @@ pub struct Effort {
 }
 
 /// Packs frames that do not say how long they are, because whoever stores them does.
-pub linear struct Packer {
-    priv at: u64
-    priv step: Vec<u8>
+pub linear struct Packer { priv at: u64 }
+
+/// The room for a frame, at the end of the list that gets it.
+///
+/// It decides what the bytes are: the library packs block by block, but takes all that is left in one piece as soon as
+/// the room is sure to be enough for it. So the room begins and grows as that of the Rust app's lists.
+@derive(Copy)
+priv struct Room {
+    /// Where the frame begins.
+    start: u64
+    /// How much of the room is used, and how much there is.
+    used: u64
+    size: u64
+}
+
+/// Room for what `bytes` raw bytes are expected to pack to, behind `start`.
+priv fn Room.expecting(bytes: u64, start: u64) -> Room {
+    Room { start, used: 0, size: std.num.min(std.num.max(bytes / 8, 65_536), 524_288) }
+}
+
+priv fn Room.end(room: Room) -> u64 { room.start + room.used }
+
+/// Makes the room twice as large, or as large as one more step needs, when less than a step is left of it.
+priv fn Room.grow(mut room: Room) {
+    if room.size - room.used < STEP { room.size = std.num.max(room.size * 2, room.used + STEP) }
 }
 
 pub fn Packer.open(effort: Effort) -> Packer needs { Library } fails { Refused } {
     let at = Library.new_packer()
     assert at != 0
-    let packer = Packer { at, step: Vec.zeroed_u8(STEP) }
+    let packer = Packer { at }
     errdefer packer.close()
     let tables = Library.tables(effort.level, 1u64 << effort.window_log, 0)
     packer.set(LEVEL, effort.level)?
@@ -91,7 +113,7 @@ pub fn Packer.open(effort: Effort) -> Packer needs { Library } fails { Refused }
 }
 
 pub fn Packer.close(move packer: Packer) needs { Library } {
-    let Packer { at, .. } = move packer
+    let Packer { at } = move packer
     let _ = Library.free_packer(at)
 }
 
@@ -108,23 +130,41 @@ pub fn Packer.pack(mut packer: Packer, raw: [u8], mut out: Vec<u8>) needs { Libr
 
 /// The same through the library's own buffers, which gives other bytes than `pack`.
 pub fn Packer.pack_long(mut packer: Packer, raw: [u8], mut out: Vec<u8>) needs { Library } fails { Refused } {
+    let room = Room.expecting(raw.len(), out.len())
+    defer out.truncate(room.end())
     packer.begin(raw.len())?
-    packer.feed(raw, END, mut out)?
+    packer.feed(raw, END, mut room, mut out)?
+}
+
+/// The same for raw bytes that lie in several parts, which gives other bytes than the parts joined.
+pub fn Packer.pack_parts(mut packer: Packer, parts: [Vec<u8>], mut out: Vec<u8>) needs { Library } fails { Refused } {
+    assert !parts.is_empty()
+    let bytes: u64 = 0
+    for part in parts { bytes += part.len() }
+    let room = Room.expecting(bytes, out.len())
+    defer out.truncate(room.end())
+    packer.begin(bytes)?
+    for i in 0..parts.len() { packer.feed(parts[i], if i + 1 < parts.len() { GO_ON } else { END }, mut room, mut out)? }
 }
 
 /// The same for data that `base` stands in front of, which is not stored. After every step it asks whether to go on.
 /// Returns false when it stopped, and then `out` holds part of a frame.
+///
+/// The Rust app keeps its list, and so the room, from one frame to the next. Here that changes no byte, because the last
+/// piece is never longer than a block.
 pub fn Packer.pack_on(mut packer: Packer, base: [u8], raw: [u8], mut out: Vec<u8>, go_on: () -> bool) -> bool needs { Library } fails { Refused } {
+    let room = Room { start: out.len(), used: 0, size: 0 }
+    defer out.truncate(room.end())
     packer.begin(raw.len())?
     if !go_on() { return false }
     let _ = checked(Library.pack_after(packer.at, base))?
     let at: u64 = 0
     while raw.len() - at > STEP {
-        packer.feed(raw[at..at + STEP], GO_ON, mut out)?
+        packer.feed(raw[at..at + STEP], GO_ON, mut room, mut out)?
         at += STEP
         if !go_on() { return false }
     }
-    packer.feed(raw[at..], END, mut out)?
+    packer.feed(raw[at..], END, mut room, mut out)?
     true
 }
 
@@ -133,12 +173,16 @@ priv fn Packer.begin(mut packer: Packer, bytes: u64) needs { Library } fails { R
     let _ = checked(Library.announce(packer.at, bytes))?
 }
 
-priv fn Packer.feed(mut packer: Packer, raw: [u8], directive: i32, mut out: Vec<u8>) needs { Library } fails { Refused } {
+/// Packs `raw` into the room. Until the frame is done `out` is as long as the room, so that all of it can be lent out.
+priv fn Packer.feed(mut packer: Packer, raw: [u8], directive: i32, mut room: Room, mut out: Vec<u8>) needs { Library } fails { Refused } {
     let read: u64 = 0
     loop {
+        room.grow()
+        out.resize_u8(room.start + room.size, 0)
+        let free = out.slice_mut(room.end(), out.len())
         let written: u64 = 0
-        let left = checked(Library.pack_some(packer.at, mut packer.step, mut written, raw, mut read, directive))?
-        out.push_bytes(packer.step[..written])
+        let left = checked(Library.pack_some(packer.at, mut free, mut written, raw, mut read, directive))?
+        room.used += written
         if (if directive == END { left == 0 } else { read == raw.len() }) { return }
     }
 }
