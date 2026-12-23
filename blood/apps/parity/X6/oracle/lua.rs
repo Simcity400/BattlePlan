@@ -74,6 +74,20 @@ mod defines {
             writeln!(out, "  {section}.{name} {told}").unwrap();
             let text = defines.text(section, name).unwrap_or_else(|error| error.to_string());
             writeln!(out, "  text {text}").unwrap();
+            let number = defines.number(section, name).map_or_else(|error| error.to_string(), |number| format!("{:016x}", number.to_bits()));
+            writeln!(out, "  number {number}").unwrap();
+            // Past metatables, by the name and by the number it may be.
+            let raw = |key: Value| match &root {
+                Value::Table(root) => match root.raw_get::<Value>(section.as_str()).unwrap() {
+                    Value::Table(table) => table.raw_get::<Value>(key).unwrap(),
+                    _ => Value::Nil,
+                },
+                _ => Value::Nil,
+            };
+            let mut walk = Walk { numbers: HashMap::new(), tables: Vec::new() };
+            let by_name = walk.value(&raw(Value::String(defines.lua.create_string(name).unwrap())));
+            let by_number = name.parse::<f64>().map_or_else(|_| "none".into(), |number| walk.value(&raw(Value::Number(number))));
+            writeln!(out, "  raw {by_name} {by_number}").unwrap();
         }
         // The copy into another Lua that `with_graphics_of` makes, without its choices.
         let other = Defines::new().unwrap();
