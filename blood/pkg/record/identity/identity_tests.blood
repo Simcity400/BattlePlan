@@ -43,3 +43,10 @@ test "a layer that two sessions loaded differently is unproven" {
     assert whole.with_sessions_loaded([whole.clone(), stack(.Unchecked)]) == whole
     merged.check()?
 }
+
+test "when nobody checked the layers, everything is in doubt" {
+    assert Verification.Unchecked.whole_stack_reason() == .Some("the collector did not verify the loaded content roster")
+    assert stack(.Verified { launcher: rosters(), memory: rosters() }).verification.whole_stack_reason() is .None
+    for boundary in [SampleBoundary.AfterHourlyUpdate, SampleBoundary.EndOfHour] { assert SampleBoundary.from_byte(boundary.byte())? == boundary }
+    assert (try SampleBoundary.from_byte(2)) is .Err(_) && SampleBoundary.EndOfHour.name() == "end_of_hour"
+}

@@ -107,14 +107,14 @@ pub fn TableRows.take(table: Table, count: u64, bytes: [u8], mut at: u64) -> Tab
 {by_table(lambda name, row: f".{name}(record.rows.take_rows(count, bytes, mut at)?)")}    }}
 }}
 
-/// Writes what turned `old` into `rows`. False when nothing did.
-pub fn TableRows.put_changes_from(rows: TableRows, old: TableRows, mut out: std.bytes.Bytes) -> bool fails {{ record.Invalid }} {{
+/// Writes what turned `old` into `rows`, and says which rows that are.
+pub fn TableRows.put_changes_from(rows: TableRows, old: TableRows, mut out: std.bytes.Bytes) -> record.rows.RowChanges fails {{ record.Invalid }} {{
     match rows {{
 {by_rows(lambda name, row: f"{snake(name)}_changes(held, old, mut out)?")}    }}
 }}
 
 // One function a table: the compiler can't make a single one of this many tests.
-{"".join(f"priv fn {snake(name)}_changes(rows: Vec<{row}>, old: TableRows, mut out: std.bytes.Bytes) -> bool fails {{ record.Invalid }} {{ if old is .{name}(before) {{ record.rows.put_changes_from(rows, before, mut out)? }} else {{ other_table()? }} }}{chr(10)}" for name, row in held)}
+{"".join(f"priv fn {snake(name)}_changes(rows: Vec<{row}>, old: TableRows, mut out: std.bytes.Bytes) -> record.rows.RowChanges fails {{ record.Invalid }} {{ if old is .{name}(before) {{ changes_of(rows, before, mut out)? }} else {{ other_table()? }} }}{chr(10)}" for name, row in held)}
 
 pub fn TableRows.take_changes_onto(move old: TableRows, bytes: [u8], mut at: u64) -> TableRows fails {{ record.Invalid }} {{
     match move old {{
@@ -148,8 +148,14 @@ priv fn with_row<T: record.rows.Row>(move rows: Vec<T>, key: uint.U128, mask: u6
     rows
 }}
 
+priv fn changes_of<T: record.rows.Row>(rows: [T], old: [T], mut out: std.bytes.Bytes) -> record.rows.RowChanges fails {{ record.Invalid }} {{
+    let found = record.rows.changed_rows(rows, old)
+    let _ = record.rows.put_row_changes(found, rows, old, mut out)?
+    found
+}}
+
 @cold
-priv fn other_table() -> bool fails {{ record.Invalid }} {{ fail record.Invalid {{ why: "table rows have different types" }} }}
+priv fn other_table() -> record.rows.RowChanges fails {{ record.Invalid }} {{ fail record.Invalid {{ why: "table rows have different types" }} }}
 """
     if missing:
         out += """

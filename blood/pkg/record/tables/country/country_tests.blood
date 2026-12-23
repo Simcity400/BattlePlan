@@ -44,3 +44,14 @@ test "volunteers come as one list, and only living ordinary divisions count" {
     assert men == .Some(500)
     assert listed_manpower([5], { _ => true }, { _ => .None }, { _ => .Some(1) }) is .None
 }
+
+test "a division belongs to whoever sent it, and fights for its host" {
+    let division: record.tables.domains.land.DivisionRow = blank(5)
+    division.roster_owner = 1
+    division.logical_owner = 2
+    assert owner(division) == 1 && volunteer_host(division) == 2
+    division.expeditionary_owner = 3
+    assert owner(division) == 3
+    let divisions = [division]
+    assert live_division(divisions, 5) == .Some(0) && live_division(divisions, 6) is .None && live_division(divisions, 0) is .None
+}

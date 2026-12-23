@@ -19,7 +19,7 @@ priv fn compare_lines(part: str, wanted: Vec<str>, got: str, mut out: std.bytes.
 
 fn compare_facts(folder: str, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
     let good = true
-    for part in ["tables", "damage", "identities", "witnesses", "sums", "countries"] {
+    for part in ["tables", "damage", "identities", "witnesses", "sums", "countries", "trees"] {
         let text = std.sys.Fs.read_text("$folder/$part.rust") catch { _ => {
             out.push_str("$part: not there\n")
             good = false
@@ -32,7 +32,8 @@ fn compare_facts(folder: str, mut out: std.bytes.Bytes) -> bool needs { std.sys.
             "identities" => identity_facts(lines)
             "witnesses" => witness_facts(lines)
             "sums" => sum_facts(lines)
-            _ => country_facts(folder, lines)
+            "countries" => country_facts(folder, lines)
+            _ => tree_facts(lines)
         }
         let same = compare_lines(part, lines, ours, mut out)
         if !same { good = false }
@@ -268,6 +269,45 @@ priv fn country_facts(folder: str, lines: Vec<str>) -> str needs { std.sys.Fs } 
         if !line.starts_with("q15 ") { continue }
         let value = std.num.parse_i64(line.split(" ")[1]) catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
         out.push("q15 $value ${record.tables.base.q15_to_fixed5(value)} ${record.tables.base.fixed5_to_q15(value)} ${record.tables.base.q15_to_saved_fixed5(value)}\n")
+    }
+    out
+}
+
+priv fn signed(text: str) -> i64 { std.num.parse_i64(text) catch { std.Malformed { .. } | std.Overflow { .. } => std.i64.MIN } }
+
+priv fn tree_facts(lines: Vec<str>) -> str {
+    let out: str = ""
+    for line in lines {
+        if line.is_empty() { continue }
+        let given = line.split("\t")[0].clone()
+        out.push("$given\t")
+        if given.starts_with("terrain ") {
+            let asked = given.split(" ")
+            let domain: Vec<record.tables.base.AttackTerrain> = []
+            for text in list_of(asked[2]) {
+                let terrain = signed(text)
+                domain.push(record.tables.base.AttackTerrain { terrain: terrain.to_i32(), attack: if terrain % 2 == 0 { .Some(terrain * 10) } else { .None } })
+            }
+            let answer = try record.tables.base.attack_terrain(domain, signed(asked[1]).to_i32())
+            match answer {
+                .Ok(attack) => out.push("${shown_number(attack)}\n")
+                .Err(record.Invalid { why }) => out.push("$why\n")
+            }
+            continue
+        }
+        let nodes: Vec<game.values.modifier_breakdown.Node> = []
+        for text in given.split(" ") {
+            let parts = text.split(":")
+            nodes.push(game.values.modifier_breakdown.Node { children: signed(parts[0]).to_u32(), value: signed(parts[1]), name: std.bytes.of_str(parts[2]) })
+        }
+        let answer = try record.tables.base.printed_tree(nodes)
+        match answer {
+            .Ok(printed) => {
+                let shown = ["${node.children}:${node.value}:${std.text.from_utf8_slice(node.name) catch { std.Malformed { .. } => "?" }}" for node in printed]
+                out.push("${std.text.join(shown, " ")}\n")
+            }
+            .Err(record.Invalid { why }) => out.push("$why\n")
+        }
     }
     out
 }
