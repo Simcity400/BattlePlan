@@ -607,6 +607,7 @@ pub struct Viewer {
     pub(crate) corner: f32,
     pub(crate) text_scale: combat::TextScale,
     revealed_at: Option<f64>,
+    revealing: bool,
     apart_shapes: Vec<egui::epaint::ClippedShape>,
     flying: Option<(usize, viewer_models::ModelInstance)>,
     fly_clock: Option<f32>,
@@ -1341,6 +1342,7 @@ impl Viewer {
             corner: 0.0,
             text_scale: combat::TextScale::default(),
             revealed_at: None,
+            revealing: false,
             apart_shapes: Vec::new(),
             flying: None,
             fly_clock: None,
@@ -1903,6 +1905,24 @@ impl Viewer {
 
     fn for_export(&self) -> bool {
         self.export_projection.is_some() || self.exported.is_some()
+    }
+
+    pub(crate) fn drew(&self) -> bool {
+        self.rendered.is_some()
+    }
+
+    pub(crate) fn settling(&self) -> Option<&'static str> {
+        if self.zoom_moving || self.mode_transition.is_some() || self.picker.find.going() {
+            Some("The map is still moving to its place.")
+        } else if self.revealing {
+            Some("The map is still fading in.")
+        } else if !self.picker.hidden && self.picker.find.reading() {
+            Some("The map's search is still opening, or reading the names at this hour.")
+        } else if self.map_keys.stops_changed {
+            Some("The map's buttons are still changing.")
+        } else {
+            None
+        }
     }
 
     pub(crate) fn typing(&self) -> bool {
@@ -7809,6 +7829,7 @@ impl Viewer {
                 ctx.request_repaint();
             }
         }
+        self.revealing = matches!(frame.cover, Some(Cover::Revealing { .. }));
         frame.picture = Some(Picture::Map(texture));
         if first_picture {
             self.place_picture();

@@ -61,12 +61,14 @@ impl Gpu {
         self.surface.configure(&self.device, &self.config);
     }
 
-    fn paint(&mut self, window: &Window, ctx: &egui::Context, output: egui::FullOutput, background: egui::Color32) {
+    fn paint(&mut self, window: &Window, ctx: &egui::Context, mut output: egui::FullOutput, background: egui::Color32) {
         for (id, deltas) in &output.textures_delta.set {
             for delta in deltas {
                 self.renderer.update_texture(&self.device, &self.queue, *id, delta);
             }
         }
+        let freed = std::mem::take(&mut output.textures_delta.free);
+        output.textures_delta.clear();
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -104,7 +106,7 @@ impl Gpu {
         self.queue.submit(extra.into_iter().chain([encoder.finish()]));
         window.pre_present_notify();
         self.queue.present(frame);
-        for id in &output.textures_delta.free {
+        for id in &freed {
             self.renderer.free_texture(id);
         }
     }

@@ -57,7 +57,8 @@ pub(super) fn draw(shell: &mut Shell, input: FrameInput, target: Option<&wgpu::T
         shell.watched += 1;
         shell.drain([AppEvent::Library(LibraryEvent::Refresh)].into());
     }
-    shell.drain([AppEvent::Tick(input.dt)].into());
+    shell.clock_held = input.clock_held;
+    shell.drain([AppEvent::Tick(if input.clock_held { 0.0 } else { input.dt })].into());
     if !shell.first_frame_drawn && shell.held_pool.is_none() {
         shell.await_startup_header_and_groups();
     }
@@ -70,9 +71,9 @@ pub(super) fn draw(shell: &mut Shell, input: FrameInput, target: Option<&wgpu::T
     shell.follow_resources();
     shell.follow_game_settings();
     shell.follow_visual_mods(false);
-    let sample = shell.app.sample();
+    let sample = shell.drawn_sample();
     let location = shell.app.page();
-    shell.battles_pass(dt);
+    shell.battles_pass(dt, input.clock_held);
     let borrow = if shell.details_shown() { shell.battles.borrow_map(shell.app.details()) } else { app_state::map::Borrow::None };
     if borrow != shell.app.map_borrowed() {
         shell.drain([AppEvent::MapBorrowed(borrow)].into());

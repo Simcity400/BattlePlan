@@ -2772,6 +2772,7 @@ fn default_instance() -> wgpu::Instance {
 pub fn instance_for(backends: wgpu::Backends) -> wgpu::Instance {
     let descriptor = wgpu::InstanceDescriptor {
         backends,
+        flags: wgpu::InstanceFlags::from_build_config() | wgpu::InstanceFlags::DISCARD_HAL_LABELS,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     };
     wgpu::Instance::new(descriptor.with_env())

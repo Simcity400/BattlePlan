@@ -225,6 +225,10 @@ impl Frames for Headless {
         self.driver.drawing = on;
     }
 
+    fn hold_clock(&mut self, on: bool) {
+        self.driver.clock_held = on;
+    }
+
     fn draw_once(&mut self) -> Result<(), String> {
         let (mut app, mut events) = (Vec::new(), Vec::new());
         self.driver.draw_once(&mut self.shell, &mut app, &mut events)

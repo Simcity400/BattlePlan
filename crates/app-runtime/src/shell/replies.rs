@@ -19,7 +19,7 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
     if matches!(done, Done::Chosen { .. } | Done::PickedRecording { .. } | Done::Picked { .. } | Done::InvalidGame | Done::EncoderPicked(_) | Done::ExportPicked { .. })
         && let Some(file) = &mut shell.agent_file
     {
-        file.taken = true;
+        file.answers_due = file.answers_due.saturating_sub(1);
     }
     match done {
         Done::Opened { role, token, result: Ok(opened) } => {

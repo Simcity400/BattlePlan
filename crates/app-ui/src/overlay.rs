@@ -241,7 +241,7 @@ impl Overlay {
         if kit.reduced || elapsed >= settle.seconds() {
             return goal;
         }
-        ctx.request_repaint();
+        crate::menu::mark_moving(ctx);
         let t = settle.progress(elapsed);
         glide.from + (goal - glide.from) * t
     }

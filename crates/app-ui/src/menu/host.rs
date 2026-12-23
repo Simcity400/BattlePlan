@@ -86,7 +86,7 @@ pub(crate) fn opening(ctx: &egui::Context, kit: &Kit, id: Id) -> f32 {
         fade.opacity
     });
     if opacity.moving() {
-        ctx.request_repaint();
+        super::mark_moving(ctx);
     }
     opacity.value()
 }
@@ -126,7 +126,7 @@ pub fn finish(ctx: &egui::Context, kit: &Kit) -> Vec<Sheet> {
         moving
     });
     if moving {
-        ctx.request_repaint();
+        super::mark_moving(ctx);
     }
     sheets(ctx)
 }

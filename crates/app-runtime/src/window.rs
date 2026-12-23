@@ -937,7 +937,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
     let mut configured = (state.size, shell.vsync());
     let mut lost = SurfaceState::default();
     let mut last = Instant::now();
-    let mut pending = FrameInput { dt: 0.0, redraw: false, pixels_per_point: scale, events: Vec::new(), app: Vec::new(), focused: true };
+    let mut pending = FrameInput { dt: 0.0, clock_held: false, redraw: false, pixels_per_point: scale, events: Vec::new(), app: Vec::new(), focused: true };
     let mut popped: Option<Popped> = None;
     let mut controls = std::collections::VecDeque::new();
     let mut arrived = Vec::new();
@@ -1117,7 +1117,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
             let mut shoot = |shell: &mut Shell| -> Result<app_capture::Shot, String> {
                 let target = crate::headless::Offscreen::new(shell.gpu(), size);
                 let shown = Window { minimised: false, occluded: false, size };
-                let input = FrameInput { dt: 0.0, redraw: true, pixels_per_point: ppp, events: Vec::new(), app: Vec::new(), focused: held_focus };
+                let input = FrameInput { dt: 0.0, clock_held: false, redraw: true, pixels_per_point: ppp, events: Vec::new(), app: Vec::new(), focused: held_focus };
                 shell.turn_offscreen(input, &shown, &target.texture);
                 target.shot(shell.gpu())
             };
@@ -1264,6 +1264,7 @@ fn pending_frame(pending: &mut FrameInput, dt: f64, stepped: bool) -> FrameInput
     let end = if stepped { pending.events.len() } else { crate::input::turn_end(&pending.events) };
     FrameInput {
         dt,
+        clock_held: false,
         redraw: std::mem::take(&mut pending.redraw) || stepped,
         pixels_per_point: pending.pixels_per_point,
         events: pending.events.drain(..end).collect(),
