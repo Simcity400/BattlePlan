@@ -208,19 +208,19 @@ fn auxiliary_rows(out: &mut String, table: &auxiliary::AuxiliaryTables) {
 }
 
 /// A recorded form as it is read: what it means, and a digest of every row.
-fn reread(out: &mut String, bytes: &[u8]) {
+fn reread(out: &mut String, bytes: &[u8], stride: usize) {
     match recorded::decode(bytes) {
         Ok(read) => {
             check(out, &read);
             let mut rows = String::new();
-            everything(&mut rows, &read, 97);
+            everything(&mut rows, &read, stride);
             let _ = writeln!(out, "  rows {}", sha(rows.as_bytes()));
         }
         Err(error) => { let _ = writeln!(out, "{error}"); }
     }
 }
 
-/// Recorded forms in which the lists that belong together have different lengths, or three words the same number.
+/// Recorded forms in which the lists that belong together have different lengths, or three words or classes the same number.
 fn uneven(out: &mut String, encoded: &[u8]) {
     for list in 0..6 {
         for part in [2, usize::MAX] {
@@ -235,16 +235,37 @@ fn uneven(out: &mut String, encoded: &[u8]) {
                 _ => table.effect_identities.truncate(table.effect_identities.len() / part),
             }
             let _ = write!(out, "shorter list {list}: ");
-            reread(out, &recorded::encode(&read));
+            reread(out, &recorded::encode(&read), 97);
         }
     }
     for token in FixedToken::ALL.iter().step_by(9) {
         let mut read = recorded::decode(encoded).unwrap();
         let Ok(table) = &mut read.keywords else { return };
         let Some(at) = table.names.iter().position(|row| row.0 == token.id()) else { continue };
-        for other in [at.saturating_sub(1), (at + 2).min(table.names.len() - 1)] { table.names[other].0 = token.id(); }
+        let places = [at.saturating_sub(1), at, (at + 2).min(table.names.len() - 1)];
+        for place in places { table.names[place].0 = token.id(); }
+        let words = places.map(|place| table.names[place].1);
+        let again = recorded::decode(&recorded::encode(&read)).unwrap().keywords.unwrap();
+        for word in words { let _ = writeln!(out, "{word:?} {:?}", again.static_keyword(word.as_bytes())); }
         let _ = write!(out, "number {} three times: ", token.id());
-        reread(out, &recorded::encode(&read));
+        reread(out, &recorded::encode(&read), 97);
+    }
+}
+
+/// The same for the classes of the commands' operands, whose list only the recorded form shows.
+fn uneven_objects(out: &mut String, encoded: &[u8]) {
+    let read = recorded::decode(encoded).unwrap();
+    let Ok(table) = &read.commands else { return };
+    let mask = |vtable| commands::Object::ALL.iter().filter(|&&object| table.object(vtable, object)).fold(0u32, |mask, &object| mask | 1 << object as u8);
+    let objects: Vec<(u32, u32)> = (0x2700000u32..0x3200000).step_by(8).map(|vtable| (vtable, mask(vtable))).filter(|row| row.1 != 0).collect();
+    let bytes: Vec<u8> = objects.iter().flat_map(|row| [row.0.to_le_bytes(), row.1.to_le_bytes()].concat()).collect();
+    let from = encoded.windows(bytes.len()).position(|window| window == bytes).unwrap();
+    let differ = |at: &usize| objects[at - 1].1 != objects[*at].1 && objects[*at].1 != objects[at + 2].1 && objects[at - 1].1 != objects[at + 2].1;
+    for at in (1..objects.len() - 2).filter(differ).take(3) {
+        let mut damaged = encoded.to_vec();
+        for place in [at - 1, at + 2] { damaged[from + 8 * place..][..4].copy_from_slice(&objects[at].0.to_le_bytes()); }
+        let _ = write!(out, "class {:#x} three times: ", objects[at].0);
+        reread(out, &damaged, 1);
     }
 }
 
@@ -367,10 +388,11 @@ fn main() {
         let mut damaged = encoded.clone();
         damaged[at] ^= 0x41;
         let _ = write!(out, "recorded byte {at}: ");
-        reread(&mut out, &damaged);
+        reread(&mut out, &damaged, 97);
         if let Err(error) = recorded::decode(&encoded[..at]) { let _ = writeln!(out, "cut to {at}: {error}"); }
     }
     uneven(&mut out, &encoded);
+    uneven_objects(&mut out, &encoded);
     let _ = writeln!(out, "{:?}", RecordedBuild { version: "1.2.3", identity: ExecutableIdentity::of(b"x") }.warning((&identity, None)));
     let _ = writeln!(out, "{:?}", RecordedBuild { version: "1.2.3", identity: ExecutableIdentity::of(b"x") }.warning((&identity, Some("9.9"))));
     let _ = writeln!(out, "{:?}", RecordedBuild { version: "1.2.3", identity: identity.clone() }.warning((&identity, None)));
