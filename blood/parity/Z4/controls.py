@@ -104,6 +104,10 @@ CONTROLS = {
         ("hook/publication.blood", "    if h.counter == 0 && Passages.inside(h.owner) != 0 { return true }\n", "")]),
     "lets-strays-go": ("stray", "a change that nobody sees the end of stops the recording", "nobody minds a change outside of every hooked writer", [
         ("native/shells.c", "call->depth == 0 && core_batches_seen()", "call->depth == 9 && core_batches_seen()")]),
+    "looks-and-goes-on": ("look-only", "asked only to look, it leaves by itself", "a look at the sites doesn't end the attach", [
+        ("rehearsal.blood", 'if fault.phase == "look" { look_on(fault.ordinal)? }', 'if fault.phase == "look" { return }')]),
+    "goes-on-after-a-trap": ("trap-hour", "the 50th ends the recording", "a trap in the callback of an hour is taken for an hour that can't be told", [
+        ("boundary.blood", "    rehearse(.Hour)\n", "    if Rehearsal.reach(.Hour) != 0 { return true }\n")]),
     "forgets-the-tail": ("straggler-tail", "its half-done change was never read", "only the hooked function is searched for, not those that it ends in", [
         ("functions.blood", "    while next < known.len() {", "    while false && next < known.len() {")]),
     "keeps-the-unread-hour": ("load", "no frame gives a new world out as the hour that was lost", "an unread hour outlives its world", [

@@ -153,7 +153,7 @@ void core_exceptions_watch(void);
 void core_exceptions_leave(void);
 
 /* rehearsal.c, in a test's build only: failures on purpose. The build that ships has no such place. */
-enum { AT_BEFORE, AT_AFTER, AT_ESCAPED, AT_READ, AT_LOCKED_READ, AT_LOCKED_HOOK, AT_WRITE, AT_THREAD, AT_SLEEP, AT_RUNTIME, AT_FRAME, AT_GATE, AT_WRITTEN, AT_NESTED, AT_NOBODY, PLACES };
+enum { AT_BEFORE, AT_AFTER, AT_ESCAPED, AT_READ, AT_LOCKED_READ, AT_LOCKED_HOOK, AT_WRITE, AT_THREAD, AT_SLEEP, AT_RUNTIME, AT_FRAME, AT_GATE, AT_WRITTEN, AT_NESTED, AT_NOBODY, AT_HOUR, PLACES };
 #ifdef REHEARSAL
 u32 core_reach(u32 place);
 #else

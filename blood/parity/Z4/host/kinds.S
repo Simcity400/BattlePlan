@@ -100,7 +100,7 @@ BEGIN game_tribute
     .seh_endprologue
     test rcx, rcx
     add rsp, 0x28
-    jmp game_add_stock
+    jmp game_pay
     .seh_endproc
     .fill 16, 1, 0xcc
 

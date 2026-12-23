@@ -82,7 +82,7 @@ priv fn open_progress(session: Session) needs { Win, Core } fails { Failure } {
 }
 
 /// Everything that needs no hook yet.
-priv fn prepare(module: u64) -> Session needs { Win, Core, Rehearsal, engine.memory.Memory, std.sys.Fs, collector.slots.Native, std.Unsafe, std.mem.Arena } fails { Failure } {
+priv fn prepare(module: u64) -> Session needs { Win, Core, Rehearsal, engine.memory.Memory, std.sys.Fs, std.sys.Clock, collector.slots.Native, std.Unsafe, std.mem.Arena } fails { Failure } {
     let session = read_session(module)?
     // Without the name another collector owns this process, and its files are not ours to write.
     claim_process(session.start.identity.process_start)?
@@ -94,8 +94,8 @@ priv fn prepare(module: u64) -> Session needs { Win, Core, Rehearsal, engine.mem
     open_event(.Idle, session.config.idle_event)?
     if !write_early(session, "starting") { fail windows_failure("the status can't be written") }
     open_progress(session)?
-    prepare_fault(session.config.alloc_fault)?
     let build = find_sites(session)?
+    prepare_fault(session)?
     let frequency: i64 = 0
     let _ = Win.counter_frequency(mut frequency)
     if !RUNTIME.open(Runtime { identity: session.start.identity, build: move build, refusals: [], frequency: frequency.to_u64() }) { fail Failure { why: "no memory for the runtime" } }

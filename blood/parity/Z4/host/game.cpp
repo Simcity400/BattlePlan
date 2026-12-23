@@ -54,6 +54,11 @@ GAME int64_t game_add_stock(Country *country, int64_t amount, uint64_t pause) {
     act_out(stock_mood, stock);
     return stock;
 }
+/* Only a tribute ends in this one. Were it `game_add_stock`, every writer's work would be watched because of the tribute. */
+extern "C" GAME int64_t game_pay(Country *country, int64_t amount, uint64_t pause) {
+    Cleanup cleanup;
+    return game_add_stock(country, amount, pause);
+}
 GAME Country *game_grant(World *world, int64_t amount) {
     Country *country = &world->countries[granted_row];
     game_add_stock(country, amount, 10);

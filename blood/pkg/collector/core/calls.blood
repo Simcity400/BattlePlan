@@ -65,7 +65,7 @@ pub fn Notice.register(notice: Notice, register: Register) -> u64 { notice.regis
 
 /// What a callback may use. It runs on the game's threads, so it reads and answers, and does nothing else: no files, no
 /// waiting, no lock that another thread may hold for long.
-pub bundle Hooked = { engine.memory.Memory, collector.slots.Native, Words }
+pub bundle Hooked = { engine.memory.Memory, collector.slots.Native, Words, Rehearsal }
 
 /// The words for a failure that a callback is about to answer false for.
 pub shareable extern service Words {

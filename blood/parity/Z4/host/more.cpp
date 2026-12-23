@@ -581,7 +581,54 @@ static void broken_off(Place place) {
     check_game();
 }
 
+/* What the first two runs in the real game ask for, over the option of today's recorder: only to look, and a trap of ours in
+ * the callback of the 50th hour. */
+static void look_only() {
+    Recorder r(dll, folder);
+    for (int i = 0; i < 3; i++) play_hour();
+    Recorder::Lies lies;
+    lies.fault = "look";
+    lies.ordinal = 5;
+    r.prepare(lies);
+    r.inject();
+    check(!r.wait_ready(20000) && r.wait_gone(), "asked only to look, it leaves by itself");
+    std::string why = r.file(L"bin\\collector.error.txt"), progress = r.file(L"progress"), clock = " clock " + std::to_string(game_world.hour) + "\n";
+    check(has(why, "looked on only, as asked: 0 of " + std::to_string(HOOKS) + " sites are not as expected"), "every site is as expected: %s", why.c_str());
+    size_t readings = 0;
+    for (size_t at = progress.find(clock); at != std::string::npos; at = progress.find(clock, at + 1)) readings++;
+    check(readings == 5 && has(progress, " look hourly 0x") && !has(progress, " install "), "it read the clock %zu times, and no hook was made", readings);
+    check(original.same(), "the game has its own code");
+    strcpy_s(game_missing, "levy");
+    r.prepare(lies);
+    r.inject();
+    check(!r.wait_ready(20000) && r.wait_gone() && has(r.file(L"progress"), " look levy failed: the game has no levy") && has(r.file(L"bin\\collector.error.txt"), "1 of "), "a site that isn't as expected is told by name");
+    game_missing[0] = 0;
+    check_game();
+}
+static void trap_hour() {
+    Recorder r(dll, folder);
+    Recorder::Lies lies;
+    lies.fault = "hour";
+    lies.ordinal = 50;
+    check(r.attach(lies), "ready");
+    for (int i = 0; i < 49; i++) { play_hour(); r.settle(); }
+    check(!r.has_stopped(), "49 hours are nothing special");
+    int32_t before = game_world.hour;
+    for (int i = 0; i < 31; i++) play_hour();
+    check(r.wait_done(), "the 50th ends the recording, without being called off");
+    check(r.wait_gone(), "gone");
+    std::string status = r.status(), error = r.file(L"bin\\collector.error.txt");
+    check(has(error, "hourly") && has(error, "trap"), "the error says where: %s", error.c_str());
+    check(original.same(), "the game has its own code back");
+    Session s = read_recording(r.replay).sessions.at(0);
+    Verdict v = judge(s);
+    check(!s.frames.empty() && s.frames.back().hour <= before + 1 && s.stopped == 1, "no hour after it is recorded: %zu frames", v.frames);
+    check(v.torn + v.stale + v.broken_hours == 0 && s.hours == v.frames + s.lost, "each of %llu hours is a frame or counted as lost (%llu)", s.hours, s.lost);
+    check_game();
+}
+
 const std::vector<Scenario> more_scenarios = {
+    {L"look-only", look_only}, {L"trap-hour", trap_hour},
     {L"kinds", kinds}, {L"throw-call", [] { kinds_throw(DRILLED, "drill"); }}, {L"throw-table", [] { kinds_throw(REPAIRED, "repair"); }}, {L"inside-table", inside_table}, {L"stray", stray}, {L"straggler-tail", straggler_tail},
     {L"load", [] { load(true); }}, {L"load-unseen", [] { load(false); }}, {L"load-while-reading", load_while_reading},
     {L"refused-family", refused_family}, {L"busy-family", busy_family},

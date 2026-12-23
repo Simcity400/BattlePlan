@@ -7,7 +7,7 @@ pub const STOCK: u64 = 8
 pub const MIRROR: u64 = 16
 
 /// What the test's callbacks may do besides: fail on purpose, and sleep.
-bundle Asked = { engine.memory.Memory, collector.slots.Native, collector.core.Words, collector.core.Rehearsal }
+bundle Asked = { collector.core.Hooked }
 
 /// The row that a country or a fort in the game's memory has for itself.
 priv fn row_at(address: u64) -> i64 needs { engine.memory.Memory } {

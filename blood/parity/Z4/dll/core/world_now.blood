@@ -1,0 +1,7 @@
+/// Where the running game's world lies now, for a build that only looks on. Beside the real site table.
+namespace collector.core
+
+priv fn world_now() -> u64 needs { engine.memory.Memory, collector.slots.Native } {
+    let place = LOCATED.with { mut located => located.resolve(engine.world.GameState.SINGLETON_RVA) catch { exe.Withheld { .. } => 0 } } ?? 0
+    engine.memory.read<u64>(place) ?? 0
+}

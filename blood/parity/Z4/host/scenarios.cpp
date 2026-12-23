@@ -709,7 +709,9 @@ static void standing() {
     here.Rip = (DWORD64)r.look_at;
     SetThreadContext(thread, &here);
     SetEvent(r.detach);
-    check(!r.wait_gone(1500), "the DLL stays as long as a thread stands in it");
+    /* From here on only the look at the threads is left, so a crowded computer can't be what keeps it. */
+    wait_until([&] { return has(r.file(L"progress"), " spool_finished"); }, 20000);
+    check(!r.wait_gone(2500) && !has(r.file(L"progress"), " released"), "the DLL stays as long as a thread stands in it");
     SetThreadContext(thread, &there);
     ResumeThread(thread);
     check(r.wait_done() && r.wait_gone(), "once that thread is elsewhere, the DLL leaves");

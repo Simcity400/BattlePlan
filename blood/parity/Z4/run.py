@@ -5,7 +5,7 @@ mechanism once to see that a scenario notices.
     python blood/parity/Z4/run.py quick [SCENARIO..] the normal build only, all scenarios or these
     python blood/parity/Z4/run.py controls [NAME..]  the controls only, all or these; needs the builds of an earlier run
     python blood/parity/Z4/run.py ship               the DLL as it ships: what it exports and what it can't do
-    python blood/parity/Z4/run.py stage FLAVOUR DIR  only writes the sources of one build: game, ship or ship-rehearsal
+    python blood/parity/Z4/run.py stage FLAVOUR DIR  only writes the sources of one build: game, ship, ship-few or ship-rehearsal
     python blood/parity/Z4/run.py cost               what a hooked call costs; needs a computer that does nothing else
 
 BLOOD_HOME names the folder with blood.exe and std-store; without it the pinned toolchain is taken (tools/blood.py setup).
@@ -39,10 +39,12 @@ SCENARIOS = """play crowded held unproved unreadable within overrun double-hour 
     trap-for-good throw-1 throw-2 throw-3 raise-1 raise-3 passing ended parked standing lingering ending exit-inside refuse
     blocked quit quit-reading repeat
     kinds throw-call throw-table inside-table stray straggler-tail load load-unseen load-while-reading refused-family busy-family files
-    not-continued damaged-length cores exceptions trap-nested trap-nobody""".split()
+    not-continued damaged-length cores exceptions trap-nested trap-nobody look-only trap-hour""".split()
 VARIANTS = {"normal": ("normal", {}), "generic": ("generic", {}), "scrubbed": ("normal", {"BLOOD_RT_SCRUB": "1"}), "guarded": ("normal", {"BLOOD_RT_GUARD": "1"})}
 SIDE_BY_SIDE = int(os.environ.get("Z4_JOBS", "5"))
 IDLE = 0x4000  # BELOW_NORMAL_PRIORITY_CLASS
+# The one hook of ours that no other family stands on.
+FEWER = next(line for line in (TREE / "pkg" / "collector" / "politics" / "hooks.def").read_text(encoding="utf-8").splitlines(True) if line.startswith("HOOK(set_capital,"))
 
 
 def toolchain():
@@ -53,10 +55,14 @@ def toolchain():
 
 
 def environment(**more):
-    home = toolchain()
+    """What every program of ours starts with. The three folders keep today's app, which a scenario starts, away from the
+    user's own data."""
+    home, user = toolchain(), WORK / "user"
+    user.mkdir(parents=True, exist_ok=True)
     llvm = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "LLVM" / "bin"
     return {**os.environ, "PATH": os.pathsep.join([str(home), str(llvm), os.environ["PATH"]]), "BLOOD_STD_STORE": str(home / "std-store"),
-            "BLOOD_JOBS": "4", "BLOOD_THREADS": "4", "BLOOD_JOBSERVER_SLOTS": "12", **more}
+            "BLOOD_JOBS": "4", "BLOOD_THREADS": "4", "BLOOD_JOBSERVER_SLOTS": "12",
+            "LOCALAPPDATA": str(user), "APPDATA": str(user), "BATTLEPLAN_CACHE": str(user / "cache"), **more}
 
 
 def edit(path, *pairs):
@@ -69,8 +75,9 @@ def edit(path, *pairs):
 
 
 def stage(flavour, to):
-    """Writes the sources of one build. `ship` is the repository's own; `ship-rehearsal` can also fail on purpose; `game` has
-    the test's hooks, readers and recording instead of the real ones."""
+    """Writes the sources of one build. `ship` is the repository's own; `ship-few` has only the hooks that no recording can
+    be without, for the first look at the real game; `ship-rehearsal` can also fail on purpose; `game` has the test's hooks,
+    readers and recording instead of the real ones."""
     # What the compiler has made so far stays, so that only what changed is built again.
     for old in to.iterdir() if to.is_dir() else ():
         if old.name != ".blood":
@@ -82,7 +89,12 @@ def stage(flavour, to):
         shutil.copy(TREE / name, to / name)
     (to / "workspace.blood").write_text('/// One build of the collector.\nWorkspace { members: ["pkg/*", "apps/*"] }\n', encoding="utf-8", newline="\n")
     core, app = to / "pkg" / "collector", to / "apps" / "collector"
-    if flavour != "ship":
+    if flavour == "ship-few":
+        shutil.rmtree(core / "world")
+        edit(core / "politics" / "hooks.def", (FEWER, ""))
+    if flavour == "ship-rehearsal":
+        shutil.copy(HERE / "dll" / "core" / "world_now.blood", core / "core")
+    if flavour in ("game", "ship-rehearsal"):
         shutil.copy(HERE / "dll" / "core" / "rehearsal.blood", core / "core")
         shutil.copy(HERE / "dll" / "native" / "rehearsal.c", app / "native")
         edit(app / "package.blood", ('"native/walk.c",', '"native/walk.c", "native/rehearsal.c",'), ('"-std=c17",', '"-std=c17", "-DREHEARSAL",'), ('"hooks_*"]', '"hooks_*", "blood_cdylib_die"]'))
@@ -107,7 +119,7 @@ def rejoin(to, flavour):
     if flavour == "game":
         path = to / "apps" / "collector" / "callbacks.blood"
         text = path.read_text(encoding="utf-8")
-        path.write_text(text.replace("collector.core.Words }", "collector.core.Words, collector.core.Rehearsal, std.sys.Clock.Live, std.mem.Arena }"), encoding="utf-8", newline="\n")
+        path.write_text(text.replace("collector.core.Rehearsal }", "collector.core.Rehearsal, std.sys.Clock.Live, std.mem.Arena }"), encoding="utf-8", newline="\n")
 
 
 def run(command, log, timeout, cwd=None, **env):
@@ -235,7 +247,7 @@ def control_lane(lane, names):
             rejoin(source, "game")
             if compile_dll(source, dll, log):
                 for scenario in where.split():
-                    lines, code = play(dll, WORK / "controls" / f"{name}-{scenario}", scenario, 120)
+                    lines, code = play(dll, WORK / "controls" / f"{name}-{scenario}", scenario, 400 if scenario == "repeat" else 120)
                     results.append(controls.judge(name, scenario, lines, code))
                     shutil.rmtree(WORK / "controls" / f"{name}-{scenario}", ignore_errors=True)
             else:

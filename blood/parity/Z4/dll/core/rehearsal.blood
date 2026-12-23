@@ -4,7 +4,7 @@ namespace collector.core
 
 @derive(Copy)
 @repr(u32)
-pub enum Rehearsed { Before, After, Escaped, Read, LockedRead, LockedHook, Write, Thread, Sleep, Runtime, Frame, Gate, Written, Nested, Nobody }
+pub enum Rehearsed { Before, After, Escaped, Read, LockedRead, LockedHook, Write, Thread, Sleep, Runtime, Frame, Gate, Written, Nested, Nobody, Hour }
 
 pub shareable extern service Rehearsal {
     pub fn reach(place: Rehearsed) -> u32 = "core_reach"
@@ -17,16 +17,49 @@ pub fn rehearse(place: Rehearsed) needs { Rehearsal } { if Rehearsal.reach(place
 priv fn panic_on_purpose(nothing: [u64]) { assert nothing[nothing.len()] == 0 }
 
 priv const TRAP: u32 = 1
-/// A failure that collector.json asks for. The phases of `alloc_fault` that lie in the core.
-priv fn prepare_fault(fault: Option<Fault>) needs { Rehearsal } fails { Failure } {
-    let .Some(fault) = fault else { return }
+/// A failure that collector.json asks for (`--alloc-fault PHASE:ORDINAL` of today's recorder). The phases lie in the core.
+priv fn prepare_fault(session: Session) needs { Win, Core, Rehearsal, engine.memory.Memory, collector.slots.Native, std.mem.Arena, std.sys.Clock } fails { Failure } {
+    let .Some(fault) = session.config.alloc_fault else { return }
+    if fault.phase == "look" { look_on(fault.ordinal)? }
     let place: Rehearsed = match fault.phase {
         "hook" => .Before
         "callback" => .Read
         "spool" => .Write
         "acquisition" => .Thread
         "teardown" => .Runtime
+        "hour" => .Hour
         _ => fail Failure { why: "alloc_fault names an unsupported phase" }
     }
     Rehearsal.rehearse(place, TRAP, fault.ordinal.to_i64())
+}
+
+/// The game's own bytes at the place of one hook, against those that the site table expects.
+priv fn compare_site(name: str, entry: Entry) -> str needs { Win, engine.memory.Memory, collector.slots.Native, std.mem.Arena } fails { Withheld } {
+    let place = find_place(name, entry.site, is_entry(entry.kind))?
+    let live: Vec<u8> = Vec.filled(place.checked, 0)
+    read_into(place.address, mut live) catch { Unreadable {} => fail Withheld { stage: "sentinel", cause: "$name is unreadable" } }
+    if !live.view_of().eq(place.code[..place.checked]) { fail Withheld { stage: "sentinel", cause: "somebody else changed $name" } }
+    "0x${std.text.fmt_hex_u64(place.address - game_base(), 0)}"
+}
+
+/// Looks at the game and changes nothing: the site of every hook, and `times` readings of its clock, 100 ms apart. All of
+/// it goes to `progress`. Then the attach ends, before any hook is made.
+priv fn look_on(times: u64) needs { Win, Core, engine.memory.Memory, collector.slots.Native, std.mem.Arena, std.sys.Clock } fails { Failure } {
+    let entry = NO_ENTRY
+    let wrong: u64 = 0
+    for i in 0..Core.hooks() {
+        let name = name_of(i, mut entry)
+        let said = compare_site(name, entry) catch {
+            Withheld { cause, .. } => {
+                wrong += 1
+                "failed: $cause"
+            }
+        }
+        step("look $name $said", .None)
+    }
+    for _ in 0..times {
+        step("clock", if collector.capture.hour_of(world_now()) is .Some(hour) { .Some(hour.to_i64()) } else { .None })
+        pause(100)
+    }
+    fail Failure { why: "looked on only, as asked: $wrong of ${Core.hooks()} sites are not as expected, and no hook was made" }
 }

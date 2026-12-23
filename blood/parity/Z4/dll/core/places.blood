@@ -29,3 +29,6 @@ priv fn find_place(name: str, _site: u64, _is_entry: bool) -> Place needs { Win,
 }
 
 priv fn forget_sites() needs { collector.slots.Native } {}
+
+/// The test's world never moves.
+priv fn world_now() -> u64 needs { Win } { named(c"game_world") }

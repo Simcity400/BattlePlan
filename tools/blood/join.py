@@ -111,7 +111,7 @@ def hooks(packages, out):
 
 
 ASKED = {"BEFORE": ("before",), "AFTER": ("after",), "BOTH": ("before", "after"), "NOTICE": ("notice",), "NEITHER": ()}
-PROVIDED = "engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native, collector.core.Words"
+PROVIDED = "engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native, collector.core.Words, collector.core.Rehearsal"
 
 
 def callbacks(packages, out):

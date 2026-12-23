@@ -87,7 +87,7 @@ void Recorder::prepare(Lies lies) {
     head.put((uint8_t)lies.boundary); head.put((uint8_t)0);
     head.text("1.2.3.4"); head.digest(lies.game ? some : game.digest); head.put(game.size); head.digest(some);
     head.put((uint32_t)1); head.text("dlc001"); head.digest(some); head.put((uint8_t)1); head.text("abcd");
-    head.put((uint32_t)1); head.text("mod/a.mod"); head.text("A mod"); head.text("1.0"); head.digest(some);
+    head.put((uint32_t)1); head.text("2819901234"); head.text("A mod"); head.text("1.0"); head.digest(some);
     head.put((uint32_t)1); head.text("l_english"); head.text("0.0.0"); head.digest(lies.collector ? some : collector.digest); head.put((uint8_t)0);
     std::string bytes;
     for (uint8_t b : head.all) bytes += (bytes.empty() ? "" : ",") + std::to_string(b);

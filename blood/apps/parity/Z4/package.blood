@@ -1,4 +1,4 @@
-/// Reads a game's file and says what the collector's hooks would find in it.
+/// Reads a game's file and says what the collector's hooks would find in it, and a recording of today's app for the same.
 Package {
     name: "parity_z4"
     entry: "parity_z4.main"
@@ -8,6 +8,8 @@ Package {
         Dep { name: "engine", caps: [.Fs, .Scheduler], allow_ffi: true }
         Dep { name: "exe", caps: [.Fs, .Scheduler], allow_ffi: true }
         Dep { name: "game" }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "codec", allow_ffi: true }
         Dep { name: "sys", allow_ffi: true }
     ]
 }

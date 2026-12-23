@@ -4,6 +4,7 @@ namespace collector.core
 
 /// One that can't be told can't be read either.
 pub fn hourly_after(mut call: Call) -> bool needs { Hooked } {
+    rehearse(.Hour)
     call.row = if collector.capture.hour_of(call.arguments[0]) is .Some(hour) { hour.to_i64() } else { EVERY_ROW }
     true
 }

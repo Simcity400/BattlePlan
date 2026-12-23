@@ -4,7 +4,7 @@ namespace collector.core
 
 @derive(Copy)
 @repr(u32)
-pub enum Rehearsed { Before, After, Escaped, Read, LockedRead, LockedHook, Write, Thread, Sleep, Runtime, Frame, Gate, Written, Nested, Nobody }
+pub enum Rehearsed { Before, After, Escaped, Read, LockedRead, LockedHook, Write, Thread, Sleep, Runtime, Frame, Gate, Written, Nested, Nobody, Hour }
 
 /// In a test's file this asks whether to fail. A service has at least one function, so here it has one that nobody calls.
 pub shareable extern service Rehearsal { priv fn is_stopped() -> u32 = "core_has_stopped" }
@@ -13,6 +13,6 @@ pub shareable extern service Rehearsal { priv fn is_stopped() -> u32 = "core_has
 pub fn rehearse(_place: Rehearsed) needs { Rehearsal } {}
 
 /// A failure that collector.json asks for.
-priv fn prepare_fault(fault: Option<Fault>) needs { Rehearsal } fails { Failure } {
-    if fault.is_some() { fail Failure { why: "alloc_fault requested but this collector can't fail on purpose" } }
+priv fn prepare_fault(session: Session) fails { Failure } {
+    if session.config.alloc_fault.is_some() { fail Failure { why: "alloc_fault requested but this collector can't fail on purpose" } }
 }

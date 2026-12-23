@@ -1,6 +1,7 @@
 /// What the collector would find in the file of a game, without running it.
 ///
-///     parity_z4 sites hoi4.exe
+///     parity_z4 sites HOI4.EXE HOOKS.DEF
+///     parity_z4 capitals RECORDING HOUR
 ///
 /// One line for each line of hooks.def that has a site: where it lies in this build, what the hook would change there, in how
 /// many pieces its function lies, and in which functions it ends. Then the same in numbers for every site the table knows, for
@@ -135,12 +136,18 @@ pub fn main() -> u8 {
     provide { std.sys.Host } {
         let why = try {
             let arguments = std.os.args()
-            if arguments.len() != 3 || arguments[0] != "sites" { fail Problem { why: "usage: parity_z4 sites HOI4.EXE HOOKS.DEF" } }
-            if sites(arguments[1], arguments[2])? { "" } else { "a hook of ours can't be placed in this build" }
+            if arguments.len() != 3 || arguments[0] != "sites" && arguments[0] != "capitals" { fail Problem { why: "usage: parity_z4 sites HOI4.EXE HOOKS.DEF, or parity_z4 capitals RECORDING HOUR" } }
+            if arguments[0] == "capitals" {
+                let at: u64 = 0
+                let hour = std.bytes.parse_u64(std.bytes.of_str(arguments[2]), 10, mut at)?.to_i32()
+                provide { std.tasks.PoolTasks, codec.zstd.Library } { capitals(arguments[1], hour)? }
+                ""
+            } else if sites(arguments[1], arguments[2])? { "" } else { "a hook of ours can't be placed in this build" }
         } catch {
             Problem { why } => why.clone()
             std.sys.IoError { .. } => "a file could not be read"
-            std.Malformed { .. } => "hooks.def is no text"
+            std.Malformed { .. } => "hooks.def is no text, or the hour no number"
+            std.Overflow { .. } => "there is no such hour"
         }
         if why == "" { return 0 }
         std.sys.Stdio.eprintln(why)
