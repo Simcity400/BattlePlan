@@ -1,0 +1,7 @@
+/// The Blood side of what unit X6 compares: the x86 decoder and Lua. `oracle` holds the Rust side.
+Package {
+    name: "parity_x6"
+    entry: "parity_x6.main"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [Dep { name: "x86" }]
+}
