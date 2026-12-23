@@ -1,6 +1,16 @@
 /// What a reader can ask of the layers. Paths are bytes with `/`, below the top of a layer.
 namespace content.layers
 
+// A layer's number is its place in the stack that is read, from the bottom. Inside, layers go by their
+// place in the mount.
+priv fn place_of(layers: Layers, index: u64) -> u64 {
+    let stack = stack_of(layers)
+    for at in 0..stack.at.len() { if stack.at[at] == index { return at } }
+    index
+}
+/// The place in the mount of a layer's number, or nothing for a number that the stack does not have.
+priv fn numbered(layers: Layers, number: u64) -> Option<u64> { if number < stack_of(layers).at.len() { .Some(stack_of(layers).at[number]) } else { .None } }
+
 /// The whole file, from the topmost layer that has it. Fails for a file that the recording's identity
 /// does not cover, unless the mount reports such reads.
 pub fn Layers.read(layers: Layers, path: [u8]) -> Vec<u8> needs { content.Reading } fails { content.Failure } { read_told(layers, path, false)?.bytes }
@@ -16,7 +26,7 @@ priv fn read_told(layers: Layers, request: [u8], uncovered: bool) -> Read needs 
     let read = try read_found(layers, path, uncovered)
     if layers.reads is .Some(log) {
         match read {
-            .Ok(found) => log.add(ContentRead { path: path.clone(), layer: .Some(found.hit.layer), outcome: .Bytes { length: found.bytes.len(), digest: std.crypto.sha256(found.bytes) } })
+            .Ok(found) => log.add(ContentRead { path: path.clone(), layer: .Some(place_of(layers, found.hit.layer)), outcome: .Bytes { length: found.bytes.len(), digest: std.crypto.sha256(found.bytes) } })
             .Err(failure) => log.add(ContentRead { path: path.clone(), layer: .None, outcome: .Error(failure.clone()) })
         }
     }
@@ -79,10 +89,10 @@ pub fn Layers.scan_paths<T: std.Portable>(layers: Layers, paths: [Vec<u8>], unco
 
 /// A file of one layer although another may cover it.
 pub fn Layers.read_copy(layers: Layers, layer: u64, path: [u8]) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
-    if layer >= layers.mount.layers.len() { fail content.Failure.invalid("no such layer") }
-    let own: view Layer = layers.mount.layers[layer]
+    let index = numbered(layers, layer) ?? fail content.Failure.invalid("no such layer")
+    let own: view Layer = layers.mount.layers[index]
     if own.facts == .Carried && own.withheld is .Some(why) { fail content.Failure.invalid("game facts of ${own.id} are withheld: $why") }
-    let found = if own.facts == .Carried { find_carried(layers.mount, own, layer, path) } else { find_in(own, layer, path, content.parser.lower(path))? }
+    let found = if own.facts == .Carried { find_carried(layers.mount, own, index, path) } else { find_in(own, index, path, content.parser.lower(path))? }
     let .Some(hit) = found else { fail not_found(path) }
     load(layers.mount, own, hit)?
 }
@@ -97,7 +107,7 @@ pub fn Layers.has(layers: Layers, request: [u8]) -> bool needs { content.Reading
     let found = try find(layers, path)
     if layers.reads is .Some(log) {
         match found {
-            .Ok(hit) => log.add(ContentRead { path: path.clone(), layer: if hit is .Some(hit) { .Some(hit.layer) } else { .None }, outcome: .Probe(hit is .Some(_)) })
+            .Ok(hit) => log.add(ContentRead { path: path.clone(), layer: if hit is .Some(hit) { .Some(place_of(layers, hit.layer)) } else { .None }, outcome: .Probe(hit is .Some(_)) })
             .Err(failure) => log.add(ContentRead { path: path.clone(), layer: .None, outcome: .Error(failure.clone()) })
         }
     }
@@ -107,14 +117,14 @@ pub fn Layers.has(layers: Layers, request: [u8]) -> bool needs { content.Reading
 pub fn Layers.layer_index(layers: Layers, request: [u8]) -> Option<u64> needs { content.Reading } {
     let .Some(path) = sanitize(request) else { return .None }
     let found = find(layers, path) ?? .None
-    if found is .Some(hit) { .Some(hit.layer) } else { .None }
+    if found is .Some(hit) { .Some(place_of(layers, hit.layer)) } else { .None }
 }
 pub fn Layers.locate_uncovered(layers: Layers, request: [u8]) -> Option<u64> needs { content.Reading } fails { content.Failure } {
     let .Some(path) = sanitize(request) else { return .None }
     let found = find(layers, path)?
     if found is .Some(hit) {
-        if !layers.is_overlay_layer(hit.layer) { note_uncovered(layers, path) }
-        return .Some(hit.layer)
+        if !layers.mount.layers[hit.layer].is_overlay() { note_uncovered(layers, path) }
+        return .Some(place_of(layers, hit.layer))
     }
     note_uncovered(layers, path)
     .None
@@ -166,8 +176,8 @@ pub fn Layers.art_file_source(layers: Layers, request: [u8]) -> ArtFileSource ne
     let .Some(path) = sanitize(request) else { return .Missing }
     if layers.unproven_answer(path) is .Some((layer, why)) { return .Unmounted { layer, reason: "its art is withheld: $why" } }
     let found = find(layers, path)?
-    if unmounted_above(layers, if found is .Some(hit) { .Some(hit.layer) } else { .None }, path) is .Some((layer, reason)) { return .Unmounted { layer, reason } }
-    if found is .Some(hit) { .Mounted { layer: hit.layer, path: hit.path.clone() } } else { .Missing }
+    if unmounted_above(layers, if found is .Some(hit) { .Some(hit.layer) } else { .None }, path) is .Some((layer, reason)) { return .Unmounted { layer: place_of(layers, layer), reason } }
+    if found is .Some(hit) { .Mounted { layer: place_of(layers, hit.layer), path: hit.path.clone() } } else { .Missing }
 }
 pub fn Layers.read_art_file(layers: Layers, request: [u8]) -> ArtFileRead needs { content.Reading } fails { content.Failure } {
     match layers.art_file_source(request)? {
@@ -188,7 +198,7 @@ pub fn Layers.effective_paths(layers: Layers) -> Vec<(Vec<u8>, u64)> fails { con
 priv fn seen_paths(layers: Layers) -> Vec<(Vec<u8>, u64)> {
     let stack = stack_of(layers)
     let out: Vec<(Vec<u8>, u64)> = Vec.with_capacity(stack.effective.len())
-    for one in stack.effective { if layers.sees != .Base || one.layer == 0 { out.push((layers.mount.layers[one.layer].inventory.members[one.member].path.clone(), one.layer)) } }
+    for one in stack.effective { if layers.sees != .Base || one.layer == 0 { out.push((layers.mount.layers[one.layer].inventory.members[one.member].path.clone(), place_of(layers, one.layer))) } }
     out
 }
 /// As `effective_paths`, but without a refusal where facts of the game are withheld: those paths are left out.
@@ -384,8 +394,8 @@ pub fn Layers.directory_files(layers: Layers, folder: [u8], suffix: str) -> Vec<
     files
 }
 
-pub fn Layers.count(layers: Layers) -> u64 { layers.mount.layers.len() }
-pub fn Layers.layer(layers: Layers, index: u64) -> view Layer from { layers } { layers.mount.layers[index] }
+pub fn Layers.count(layers: Layers) -> u64 { stack_of(layers).at.len() }
+pub fn Layers.layer(layers: Layers, index: u64) -> view Layer from { layers } { layers.mount.layers[stack_of(layers).at[index]] }
 pub fn Layers.covered(layers: Layers, path: [u8]) -> bool { content.layers.covered(path) }
 pub fn Layers.dlc_names(layers: Layers) -> std.BTreeSet<str> needs { content.Reading } fails { content.Failure } {
     let names = std.BTreeSet.new<str>()
@@ -410,7 +420,7 @@ pub fn Layers.shows_visual_mods(layers: Layers) -> bool {
     false
 }
 pub fn Layers.supplied_by_visual_mod(layers: Layers, path: [u8]) -> bool needs { content.Reading } { layers.shows_visual_mods() && layers.layer_index(path) is .Some(layer) && layers.is_overlay_layer(layer) }
-pub fn Layers.is_overlay_layer(layers: Layers, layer: u64) -> bool { layer < layers.mount.layers.len() && layers.mount.layers[layer].is_overlay() }
+pub fn Layers.is_overlay_layer(layers: Layers, layer: u64) -> bool { layer < layers.count() && layers.layer(layer).is_overlay() }
 pub fn Layers.visual_mod_names(layers: Layers) -> Vec<str> {
     let names: Vec<str> = []
     for index in stack_of(layers).at { if layers.mount.layers[index].visual_mod_name is .Some(name) { names.push(name.clone()) } }
@@ -445,11 +455,11 @@ pub fn Layers.art_stack_key(layers: Layers) -> [u8; 32] needs { content.Reading 
 
 /// Why the game did not prove that it loaded the layer.
 pub fn Layers.unproven_layer(layers: Layers, layer: u64) -> Option<view str> from { layers } {
-    if layer < layers.mount.layers.len() && layers.mount.layers[layer].unproven is .Some(why) { .Some(why) } else { .None }
+    if numbered(layers, layer) is .Some(index) && layers.mount.layers[index].unproven is .Some(why) { .Some(why) } else { .None }
 }
 pub fn Layers.unproven_paths(layers: Layers) -> Vec<(Vec<u8>, u64)> {
     let out: Vec<(Vec<u8>, u64)> = []
-    for index in stack_of(layers).at { for member in layers.mount.layers[index].inventory.members { if member.covered && withholds_fact(layers.mount.layers[index], member.path) { out.push((member.path.clone(), index)) } } }
+    for index in stack_of(layers).at { for member in layers.mount.layers[index].inventory.members { if member.covered && withholds_fact(layers.mount.layers[index], member.path) { out.push((member.path.clone(), place_of(layers, index))) } } }
     out
 }
 /// The topmost unproven layer that could change the file, and why nobody can say what the game has there.
@@ -464,7 +474,7 @@ pub fn Layers.unproven_answer(layers: Layers, path: [u8]) -> Option<(u64, str)> 
         let same = holds(layer, path, lower)
         for replaced in layer.replace_paths { same = same || hidden_by(lower, content.parser.lower(replaced)) }
         if !same { continue }
-        if layer.unproven is .Some(why) { return .Some((stack.at[at], "${layer.name()} could change it, and $why")) }
+        if layer.unproven is .Some(why) { return .Some((at, "${layer.name()} could change it, and $why")) }
         if !hides(layers, layer, lower) { return .None }
     }
     .None

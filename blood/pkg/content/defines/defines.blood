@@ -5,44 +5,24 @@ priv const FOLDER: str = "common/defines/"
 
 /// The numbers of these layers. The visual mods' own count only where the layers show them.
 pub fn read(layers: content.layers.Layers) -> content.defines_values.Defines needs { content.Reading, lua.Native } fails { content.Failure } {
-    let layers = if layers.reads_visual_defines() { layers } else { layers.recorded_only() }
-    let listed = layers.listed(FOLDER, "")?
-    let script = lua.Script.new(lua.Limits {}) catch { lua.Error { why } => fail content.Failure.invalid(why) }
-    let ran = try run_all(layers, mut script, content.layers.load_order(FOLDER, b"lua", listed))
-    let held = try script.global("NDefines")
-    script.close()
-    match ran { .Ok(_) => (), .Err(failure) => fail failure.clone() }
-    match held {
-        .Ok(global) => content.defines_values.Defines.from_table(plain(global.tables, global.value, []))
-        .Err(error) => fail content.Failure.content(error.why.clone())
-    }
-}
-priv fn run_all(layers: content.layers.Layers, mut script: lua.Script, paths: [Vec<u8>]) needs { content.Reading, lua.Native } fails { content.Failure } {
-    for path in paths {
-        let source = layers.read(path)?
-        let name = std.text.from_utf8_lossy(path)
-        script.run(name, source) catch { lua.Error { why } => fail content.Failure.content("defines unavailable in $name: $why") }
-    }
-}
-
-/// The table without Lua. One that holds itself is cut off there.
-priv fn plain(tables: lua.Tables, value: lua.Value, around: [lua.TableId]) -> content.defines_values.Value {
-    match value {
-        .Nil => .Nil
-        .Boolean(said) => .Boolean(said)
-        .Integer(number) => .Integer(number)
-        .Number(number) => .Number(number)
-        .Text(text) => .Text(text.clone())
-        .Table(id) => {
-            for own in around { if own == id { return .Other("table") } }
-            let inside = around.to_vec()
-            inside.push(id)
-            let entries: Vec<content.defines_values.Entry> = []
-            for entry in tables.entries(id) { entries.push(content.defines_values.Entry { key: plain(tables, entry.key, inside), value: plain(tables, entry.value, inside) }) }
-            .Table(entries)
+    let seen = if layers.reads_visual_defines() { layers } else { layers.recorded_only() }
+    let paths = content.layers.load_order(FOLDER, b"lua", seen.listed(FOLDER, "")?)
+    let read = seen.read_paths(paths)
+    let files: Vec<(str, Vec<u8>)> = []
+    let unread: Option<content.Failure> = .None
+    for at in 0..paths.len() {
+        match read[at] {
+            .Ok(bytes) => files.push((std.text.from_utf8_lossy(paths[at]), bytes.clone()))
+            .Err(failure) => {
+                unread = .Some(failure.clone())
+                break
+            }
         }
-        .Opaque(_) => .Other(value.type_name())
     }
+    // What is wrong in a file before the unreadable one is said first.
+    let defines = content.defines_values.Defines.load(files)?
+    if unread is .Some(failure) { fail failure }
+    defines
 }
 
 /// The recorded numbers with those for graphics from the visual mods, if the layers show any.

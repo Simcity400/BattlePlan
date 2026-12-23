@@ -3,7 +3,8 @@ runs it and the Blood program on the same inputs and shows where the first lines
 
 usage: compare.py --rust BUILD_DIR --work DIR --game GAME [--mod MOD] [--blood PROGRAM] [KIND[:STACK] ...]
 BUILD_DIR is target/release/build of the checkout of blood-reference; DIR/stacks holds the user folders `vanilla` and
-`campaign`, as C1's stacks.py makes them. KIND: files made registry words content names
+`campaign`, as C1's stacks.py makes them. KIND: files made registry words content names rest.
+DIR/packs.list may name files of game facts cut out of recordings, one a line
 """
 import argparse
 import itertools
@@ -74,6 +75,19 @@ def lists(work, roots):
     blocks(work / "people.bin", odd_people(list(texts("common/characters", "txt"))))
 
 
+def looks(work):
+    """Visual mods that change defines: in the graphics sections, elsewhere, to another kind, and with a mistake."""
+    texts = {
+        "look": "NDefines.NGraphics.ADJACENCY_RULE_DISTANCE_CUTOFF = 17\nNDefines.NGraphics.NEW_ONE = 1\nNDefines.NMilitary.MAX_DIVISION_BRIGADE_WIDTH = 99\nNDefines.NGraphics.AIRBASE_ICON_DISTANCE_CUTOFF = 'far'",
+        "broken": "NDefines.NGraphics.ADJACENCY_RULE_DISTANCE_CUTOFF = = 17",
+    }
+    user = work / "stacks/looks"
+    for name, text in texts.items():
+        for path, content in [(work / f"looks/{name}/common/defines/zz_{name}.lua", text), (user / f"mod/{name}.mod", f'name="{name}"\npath="{(work / "looks" / name).resolve().as_posix()}"\n')]:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8", newline="\n")
+
+
 def odd_people(files):
     """Characters of the game with pieces taken out, doubled and put in the wrong place."""
     dice = random.Random(5)
@@ -126,8 +140,9 @@ def main():
         subprocess.run([rust, "inputs", args.work, args.game, *([args.mod] if args.mod else [])], check=True)
     if not (args.work / "people.bin").exists():
         lists(args.work, [args.game, *([args.mod] if args.mod else [])])
+    looks(args.work)
     failed = 0
-    for kind in args.kinds or ["registry", "words", "files", "made", "content", "words:campaign", "files:campaign", "content:campaign", "names", "names:campaign"]:
+    for kind in args.kinds or ["registry", "words", "files", "made", "content", "words:campaign", "files:campaign", "content:campaign", "names", "names:campaign", "rest"]:
         name, _, stack = kind.partition(":")
         stack = stack or "vanilla"
         theirs, ours = args.work / f"{name}-{stack}.rust", args.work / f"{name}-{stack}.blood"

@@ -221,14 +221,12 @@ pub fn equipment_bonuses(items: [content.parser.Item], mut unheld: content.parse
                 continue
             }
             let .Some(stat) = read_value(field, mut unheld) else { continue }
-            let known = false
-            for value in mut values {
+            let known = for value in mut values {
                 if value.name == stat.name {
                     value.value = wrapped_sum(value.value, stat.value)
-                    known = true
-                    break
+                    break true
                 }
-            }
+            } else { false }
             if !known { values.push(stat) }
         }
         bonuses.push(EquipmentBonus { equipment, instant, values })
@@ -261,7 +259,7 @@ pub fn ScanFailures.note(mut failures: ScanFailures, owner: str, key: str, text:
     if failures.examples.len() < 5 { failures.examples.push("$owner: $key = $text") }
 }
 priv fn ScanFailures.note_item(mut failures: ScanFailures, owner: str, item: content.parser.Item, text: [u8]) {
-    let key = item.key_str() catch { _ => "<non-text key>" }
+    let key = (try item.key_str()).ok() ?? "<non-text key>"
     failures.note(owner, key, content.script.native.lossy(text))
 }
 pub fn ScanFailures.fixed5(mut failures: ScanFailures, owner: str, item: content.parser.Item) {

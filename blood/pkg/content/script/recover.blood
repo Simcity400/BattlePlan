@@ -119,7 +119,7 @@ priv fn State.define<S>(mut state: State<S>, source: Source) {
         let _ = state.advance(source)
         value = state.current
     }
-    state.variables.insert(at, (hash, value)) catch { std.NotFound {} => () }
+    state.variables.insert(at, (hash, value)) catch { std.NotFound {} => return }
 }
 priv fn State.key_operator_value<S>(mut state: State<S>, source: Source) -> content.script.native.Slots {
     while state.advance(source) {
