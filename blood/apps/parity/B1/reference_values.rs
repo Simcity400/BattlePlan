@@ -206,10 +206,11 @@ fn keys(r: &mut Draws, o: &mut String) {
     use egui::{Event, Key, Modifiers};
     use map_keys::{Chord, Keys};
     let all: Vec<Key> = {
-        // The order of egui's own list; the Blood side has the same.
+        // The order in which the Blood side lists them.
         let text = include_str!(concat!(env!("EGUI_KEYS")));
         text.lines().map(|name| *Key::ALL.iter().find(|key| format!("{key:?}") == name).unwrap_or_else(|| panic!("{name}"))).collect()
     };
+    assert_eq!(all.len(), Key::ALL.len());
     for &key in &all { l!(o, "key", key.name()); }
     let number = |key: Key| all.iter().position(|other| *other == key).unwrap();
     let ids = [map_keys::WALK_IDS.to_vec(), map_keys::FLY_FREE_IDS.to_vec(), map_keys::FLY_IDS.to_vec(), vec![map_keys::PAN_UP, map_keys::PAN_DOWN, map_keys::PAN_LEFT, map_keys::PAN_RIGHT, map_keys::ZOOM_IN, map_keys::ZOOM_OUT, map_keys::CAMERA_NEXT, map_keys::FIND, map_keys::MINIMAP, map_keys::ALL_MODES]].concat();
