@@ -1,4 +1,3 @@
-// Writes pkg/x86/tables.blood: what every opcode is, what its operands are and what it writes.
 mod probe;
 use iced_x86::*;
 use probe::*;
@@ -9,7 +8,6 @@ const BY_CONTEXT: u16 = 0x4000;
 const BY_MODRM: u16 = 0x8000;
 const BY_RM: u16 = 0xc000;
 
-/// Rows of numbers, each kept once.
 struct Rows {
     unit: usize,
     numbers: Vec<u16>,
@@ -21,7 +19,6 @@ impl Rows {
         Self { unit, numbers: Vec::new(), known: BTreeMap::new() }
     }
 
-    /// The row itself if it says one thing throughout, otherwise where it lies, counted in units.
     fn node(&mut self, row: Vec<u16>, tag: u16) -> u16 {
         if row.iter().all(|&n| n == row[0]) {
             return row[0];
@@ -41,7 +38,6 @@ fn written(access: OpAccess) -> bool {
     matches!(access, OpAccess::Write | OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite)
 }
 
-/// Where an operand comes from, and the first register of its kind or the fixed register.
 fn operand(kind: OpCodeOperandKind) -> (&'static str, &'static str) {
     use OpCodeOperandKind::*;
     match kind {
@@ -129,7 +125,6 @@ fn operand(kind: OpCodeOperandKind) -> (&'static str, &'static str) {
     }
 }
 
-/// What a code writes beyond its operands: registers, then memory. Works them out from samples of the code.
 fn beyond(code: Code, samples: &[Vec<u8>], factory: &mut InstructionInfoFactory) -> (u32, Vec<Register>, String, bool) {
     let info = code.op_code();
     let kinds = info.op_kinds();
@@ -156,7 +151,6 @@ fn beyond(code: Code, samples: &[Vec<u8>], factory: &mut InstructionInfoFactory)
         let extra: BTreeSet<Register> = details.used_registers().iter().filter(|u| written(u.access())).map(|u| u.register().full_register()).filter(|r| !own.contains(r)).collect();
         all.extend(&extra);
         seen.push((own, extra, i.has_rep_prefix() || i.has_repne_prefix()));
-        // The operand itself is one of them unless its access is none.
         for used in details.used_memory().iter().filter(|u| written(u.access())) {
             let relative = i.is_ip_rel_memory_operand() && used.base() == Register::None;
             let itself = i.op_kinds().any(|k| k == OpKind::Memory) && used.memory_size() == i.memory_size() && used.displacement() == i.memory_displacement64() && (relative || used.base() == i.memory_base() && used.index() == i.memory_index());
@@ -209,7 +203,6 @@ fn array(out: &mut String, doc: &str, name: &str, kind: &str, items: &[String], 
     writeln!(out, "]").unwrap();
 }
 
-/// The place of `item` in `list`, which it joins if it is new.
 fn place(list: &mut Vec<String>, item: String) -> usize {
     list.iter().position(|known| *known == item).unwrap_or_else(|| { list.push(item); list.len() - 1 })
 }
@@ -311,7 +304,6 @@ fn main() {
         }
         let broadcast = if info.can_broadcast() { info.broadcast_memory_size() } else { MemorySize::Unknown };
         let scale = |b: bool| -> u32 {
-            // The byte displacement of EVEX counts in units of the operand: read the unit off a sample.
             let Some(bytes) = in_memory.get(&(code, b)) else { return 1 };
             let mut bytes = bytes.clone();
             bytes[5] = bytes[5] & 0x3f | 0x40;
@@ -321,10 +313,11 @@ fn main() {
             assert_eq!(i.code(), code);
             i.memory_displacement64() as u32
         };
-        shape_of.push(place(&mut shapes, format!(
+        let shape = format!(
             "Shape {{ operands: {row}, count: {count}, flow: .{:?}, memory: .{:?}, broadcast: .{broadcast:?}, unit: {}, broadcast_unit: {}, rules: {}, written: {written}, implied: {implied} }}",
             info.flow(), info.memory_size(), scale(false), scale(true), if rules.is_empty() { "0".into() } else { rules.join(" | ") },
-        )) as u16);
+        );
+        shape_of.push(place(&mut shapes, shape) as u16);
     }
 
     let mut out = String::from("// Made by apps/parity/X6/oracle/tables.rs from iced-x86 1.22.0. Do not edit.\n/// What every opcode is in 64-bit code. `shape.blood` says how to read it.\nnamespace x86\n");
