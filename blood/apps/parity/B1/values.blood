@@ -1,0 +1,523 @@
+/// The twin of reference_values.rs. The draws must come in the same order.
+namespace parity.b1
+
+priv fn date(at: game.time.GameDate) -> (i32, u32, u32) { (at.year, at.month.to_u32(), at.day.to_u32() * 100 + at.hour.to_u32()) }
+priv fn dated(at: Option<game.time.GameDate>) -> Option<(i32, u32, u32)> { if at is .Some(own) { .Some(date(own)) } else { .None } }
+
+pub fn time(mut r: Draws, mut o: str) {
+    for hour in 60_759_360i32..60_759_360 + 15 * 8760 {
+        let at = game.time.game_date(hour)
+        let made: Option<i32> = if at is .Some(own) { game.time.engine_hour(own) } else { .None }
+        o.push("hour ${p(hour)} ${p(dated(at))[1..]} ${p(made)} ${game.time.month_index(hour)} ${game.time.month_bucket(hour)} ${game.time.month_zero_based(hour)} ${p(game.model.naval_losses.dotted_date(hour))} ${game.model.naval_losses.month_start(hour)} ${game.time.weather_period.period_date(hour)}\n")
+    }
+    for _ in 0..4000 {
+        let hour = r.int()
+        o.push("any $hour ${p(dated(game.time.game_date(hour)))} ${game.time.month_index(hour)} ${game.time.month_bucket(hour)} ${game.time.month_zero_based(hour)} ${game.time.month_first_hour(hour)} ${game.time.month_last_hour(hour)} ${p(game.time.month_year(hour))} ${p(game.time.year_months(hour))} ${game.time.year_in_century(hour)}\n")
+        let year = if r.one_in(3) { r.int() } else { r.below(2000).to_i32() }
+        let month = r.below(15).to_u8()
+        let day = r.below(34).to_u8()
+        let made = game.time.GameDate { year, month, day, hour: r.below(27).to_u8() }
+        o.push("made ${p(date(made))} ${p(game.time.engine_hour(made))} ${p(game.time.first_hour_of_month(made.year, made.month))}\n")
+    }
+    for index in 0i32..30_000 { o.push("month $index ${game.time.month_first_hour(index)} ${game.time.month_last_hour(index)} ${p(game.time.month_year(index))}\n") }
+    for month in 0u8..=255 { o.push("name $month ${p(game.time.month_name(month))} ${p(game.time.month_abbreviation(month))}\n") }
+    o.push("constants ${all(game.time.MONTH_LENGTHS)} ${all(game.time.MONTH_NAMES)} ${game.time.HOUR_EPOCH} ${game.time.DAYS_PER_WEEK} ${game.time.MONTHS_PER_QUARTER} ${game.time.QUARTERS_PER_YEAR} ${game.time.weather_period.PERIOD_DEFAULT_DATE} ${all(game.time.weather_period.PERIOD_DEFAULT_TEMPERATURE)}\n")
+    for _ in 0..4000 {
+        let a = r.int()
+        let b = r.int()
+        let c = r.int()
+        let day = r.below(40).to_i32() - 4
+        let month = r.below(17).to_i32() - 2
+        o.push("period $a $day $month ${game.time.weather_period.normalize_to_year_one(a)} ${p(try game.time.weather_period.set_month_zero_based(a, month))} ${p(try game.time.weather_period.set_day_of_month_zero_based(a, day))} ${p(try game.time.weather_period.apply_bound(a, day, month))} ${p(try game.time.weather_period.apply_bound(a, b, c))} ${game.time.weather_period.period_date(a)}\n")
+        let span: Option<(i32, i32, bool)> = if game.time.Span.new(a, b) is .Some(own) { .Some((own.first(), own.last(), own.contains(c))) } else { .None }
+        o.push("span $a $b $c ${p(span)}\n")
+        let hour = r.hour()
+        let first = game.time.weather_period.period_date(hour)
+        let periods = r.many(6, { mut r =>
+            let start = first + r.below(4000).to_i32() - 3000
+            game.time.weather_period.Period { start, end: start + r.below(2000).to_i32(), minimum: 0, maximum: 1 }
+        })
+        o.push("find $hour ${p(game.time.weather_period.find_period(periods, hour))}\n")
+    }
+    clocks(mut r, mut o)
+}
+
+priv fn position(mut r: Draws, extent: game.time.Extent) -> f64 {
+    match r.below(9) {
+        0 => std.f64.NAN
+        1 => std.f64.INFINITY
+        2 => extent.first.to_f64() - 0.25
+        3 => extent.last.to_f64() + 1e-3
+        4 => extent.last.to_f64()
+        5 => extent.first.to_f64()
+        6 => r.int().to_f64() * 1e10
+        _ => extent.first.to_f64() + r.below(100_000).to_f64() / 777.0
+    }
+}
+priv const SPEEDS: [f64; 11] = [1.0, 0.0, -1.0, 24.0, 1e-7, std.f64.NAN, std.f64.INFINITY, 7.5, 1e300, 168.0, 0.3333333333333333]
+priv fn ends(extent: Option<game.time.Extent>) -> Option<(i32, i32)> { if extent is .Some(own) { .Some((own.first, own.last)) } else { .None } }
+
+priv fn clocks(mut r: Draws, mut o: str) {
+    for _ in 0..600 {
+        let speed = SPEEDS[r.below(11)]
+        let made = try game.time.Clock.new(speed)
+        let shown: Result<f64, game.Refused> = match made { .Ok(own) => .Ok(own.hours_per_second()), .Err(why) => .Err(why.clone()) }
+        o.push("clock ${p(speed)} ${p(shown)}\n")
+        let .Ok(clock) = made else { continue }
+        for _ in 0..14 {
+            let first = r.hour()
+            let extent = game.time.Extent { first, last: first + r.below(200).to_i32() - 5 }
+            let step = r.below(10)
+            let branch = r.below(3)
+            let place = position(mut r, clock.extent() ?? extent)
+            let answer: Result<(), game.Refused> = .Ok(())
+            match step {
+                0 | 1 => {
+                    let at = position(mut r, extent)
+                    answer = try clock.open(branch, extent, at)
+                }
+                2 => answer = try clock.extend(branch, extent)
+                3 => {
+                    let own = clock.extent() ?? extent
+                    let last = own.last + r.below(50).to_i32()
+                    answer = try clock.extend(branch, game.time.Extent { first: own.first, last })
+                }
+                4 => answer = try clock.seek(place)
+                5 => clock.pause()
+                6 | 7 => clock.play()
+                8 => answer = try clock.set_speed(place / 1e6)
+                _ => clock.advance(r.below(100_000).to_f64() / 997.0)
+            }
+            let sample: Option<((u64, f64, bool), (f64, u64, i32))> = if clock.sample() is .Some(s) { .Some(((s.branch, s.position, s.playing), (s.hours_per_second, s.generation, s.hour()))) } else { .None }
+            o.push("step $step ${p(answer)} ${p(sample)} ${p(ends(clock.extent()))}\n")
+        }
+        let extent = clock.extent() ?? game.time.Extent { first: 5, last: 9 }
+        let place = position(mut r, extent)
+        o.push("outside ${p(place)} ${p(game.time.outside(7, extent, place))} ${p(extent.holds(place))}\n")
+    }
+}
+
+priv fn number<T: std.arena.Ordinal>(x: T) -> u64 { std.arena.Ordinal.index(x) }
+
+pub fn values(mut r: Draws, mut o: str) {
+    let keys = game.values.modifier_keys.ALL_INDICES
+    o.push("keys ${all(keys)}\n")
+    o.push("named keys ${game.values.modifier_keys.REGION_AIR_DETECTION} ${game.values.modifier_keys.OUT_OF_POWER_IMPACT_FACTOR} ${game.values.modifier_keys.DIVISION_BRIGADE_HEIGHT} ${game.values.modifier_keys.CANNOT_RETREAT_WHILE_ATTACKING} ${game.values.modifier_keys.REFIT_SPEED}\n")
+    o.push("native ${game.values.native.equipment_variant.STAT_COUNT} ${game.values.native.equipment_type.PLANE_MASK} ${game.values.native.equipment_type.SHIP_MASK} ${game.values.native.reference_registry.HASH_MULTIPLIER} ${game.values.native.dlc_feature.ARMS_AGAINST_TYRANNY} ${all(game.values.native.land_combat.SKILL_HOVER_KEYS)} ${all(game.values.native.resistance.HOVER_KEYS)} ${all(game.values.native.air_loss.FAMILY_BASES)} ${game.values.native.air_history.WINDOW_SUM_LIMIT}\n")
+    o.push("native keys ${all(game.values.native.country.AIR_MODIFIER_KEYS)} ${all(game.values.native.country.AIR_COMBAT_MODIFIER_KEYS)} ${all(game.values.native.country.RECRUITMENT_MODIFIER_KEYS)} ${all(game.values.native.naval_missions.COUNTRY_KEYS)} ${all(game.values.native.army_attrition.KEYS)} ${all(game.values.native.production_modifiers.KEYS)} ${all(game.values.native.naval_modifiers.KEYS)}\n")
+    for at in 0..game.values.fixed_tokens.FixedToken.COUNT {
+        let token = game.values.fixed_tokens.FixedToken.at(at)
+        let label = token.label()
+        o.push("token ${token.id()} ${p(label)} ${p(token.mismatch())} ${p(token.unproven())} ${p(token.spells("else"))} ${p(token.spells("if"))} ${p(try token.verify(label))}\n")
+    }
+    for id in 0u32..0x5000 {
+        let found = game.values.fixed_tokens.FixedToken.of_id(id)
+        let own: Option<u32> = if found is .Some(token) { .Some(token.id()) } else { .None }
+        if own is .Some(_) || id % 97 == 0 { o.push("token of $id ${p(own)}\n") }
+    }
+    amounts(mut r, mut o)
+    steps(mut r, mut o)
+    names(mut r, mut o)
+    panels(mut o)
+    chords(mut r, mut o)
+    missing(mut r, mut o)
+}
+
+priv fn amounts(mut r: Draws, mut o: str) {
+    for _ in 0..3000 {
+        let a = r.long()
+        let b = r.long()
+        let small = r.below(2_000_000).to_i64()
+        let exponent = r.below(500).to_i64() * 1000
+        o.push("fixed5 $a $b ${p(try game.values.fixed5.fraction(a, b))} ${p(try game.values.fixed5.log(a >> 20))} ${p(try game.values.fixed5.log(small))}\n")
+        o.push("power $small $exponent ${p(try game.values.fixed5.exp(small - 1_000_000))} ${p(try game.values.fixed5.power(small - 500_000, exponent))}\n")
+        let trim = r.one_in(2)
+        let precision = r.below(9).to_i32() - 2
+        let digits = std.num.max(precision, 0).to_u8()
+        o.push("text $a ${p(trim)} $precision ${p(game.values.fixed5.format_fixed5(a, trim, digits))} ${p(game.values.fixed5.fixed5_to_string(b, precision))} ${p(game.values.fixed5.fixed5_percent(a, precision, trim))} ${p(game.values.fixed5.format_fixed5(small, trim, digits))}\n")
+        let flags = r.below(512).to_u32()
+        let own = r.below(512).to_u32()
+        let selector = r.below(4).to_u32()
+        let held = game.values.modifiers.Operands { flags: own, selector, eligibility_flags: r.below(4).to_u32() }
+        o.push("modifier $flags $a ${game.values.modifiers.clamped(flags, a)} ${game.values.modifiers.applied(.None, a)} ${game.values.modifiers.applied(.Some(flags), a)} ${p(game.values.modifiers.listed(flags, a))} ${p(game.values.modifiers.listed(flags, 0))} ${p(held.enabled())} ${held.effective(b)}\n")
+        for value in [a, small, 0 - small, 0] {
+            let plus = r.one_in(2)
+            let invert = r.one_in(2)
+            let shown: (str, u8) = match game.values.modifiers.shown(flags, r.below(7).to_i32() - 1, precision, value, plus, invert) {
+                .Number { text, tone } => (text.clone(), tone_number(tone))
+                .YesNo { yes, tone } => (if yes { "true" } else { "false" }, tone_number(tone))
+            }
+            o.push("shown $flags $value ${p(plus)} ${p(invert)} ${p(shown)}\n")
+        }
+    }
+}
+priv fn tone_number(tone: game.values.modifiers.Tone) -> u8 {
+    match tone {
+        .Good => 0
+        .Bad => 1
+        .Neutral => 2
+    }
+}
+
+priv fn steps(mut r: Draws, mut o: str) {
+    for _ in 0..3000 {
+        let a = r.long()
+        let b = r.long()
+        let c = r.long()
+        let x = r.amount()
+        let y = r.amount()
+        let z = r.amount()
+        let defense = r.below(5_000_000).to_i64()
+        o.push("movement $defense $y ${p(try game.values.movement.air_defense_value(defense, y, z))} ${game.values.movement.scaled(a, b)} ${p(try game.values.movement.eta_ratio(a, b))} ${p(try game.values.movement.eta_ratio(x, y))} ${game.values.movement.eta_hours(a)} ${game.values.movement.eta_hours(x)}\n")
+        let river = r.maybe({ mut r =>
+            let combined = r.amount()
+            let adjustment = r.amount()
+            game.values.movement.River { combined, adjustment, river: r.amount() }
+        })
+        let organisation = r.maybe({ mut r => r.amount() })
+        let fuel = r.maybe({ mut r => r.amount() })
+        let speed = game.values.movement.PreparedNormalSpeed { modifier: z, base_speed: y, organisation, fuel, outer_scale: r.long() }
+        o.push("speed ${speed.evaluate(game.values.movement.NormalEdgeOperands { additive: x, river })}\n")
+        let legs = r.many(5, { mut r =>
+            let distance = r.long()
+            game.values.movement.EtaLeg { distance, speed: if r.one_in(6) { 0 } else { r.amount() } }
+        })
+        let next = r.below(3).to_u32()
+        let destination = r.below(9).to_u32()
+        let path_total = r.below(8).to_u32()
+        let leg_start = r.below(3)
+        let leg_len = r.below(5)
+        let next_leg_count = r.below(3)
+        let numerator = r.amount()
+        let input = game.values.movement.EtaInputs { division: 1, next, destination, path_total, leg_start, leg_len, next_leg_count, numerator, current_speed: r.amount() }
+        o.push("eta ${p(try game.values.movement.eta_remaining(input, legs))}\n")
+
+        let ratio = r.below(200_000).to_i64()
+        o.push("supremacy $a $b $c ${game.values.naval_supremacy.dominance_value(a, b)} ${game.values.naval_supremacy.dominance_value(x, ratio)} ${p(try game.values.naval_supremacy.quotient(a, b))} ${p(try game.values.naval_supremacy.share(a, b))} ${p(try game.values.naval_supremacy.control(a, b, c, x))} ${game.values.naval_supremacy.activity(a, b)} ${p(game.values.naval_supremacy.is_idle(a, b))}\n")
+        let friendly = r.below(1u64 << 30).to_i64()
+        let enemy = r.below(1u64 << 30).to_i64()
+        let minimum = r.below(1u64 << 30).to_i64()
+        o.push("control $friendly $enemy ${p(try game.values.naval_supremacy.share(friendly, enemy))} ${p(try game.values.naval_supremacy.control(friendly, enemy, minimum, r.below(300_000).to_i64()))}\n")
+        let ships: Map<u64, i32> = Map.new()
+        for entry in r.many(6, { mut r =>
+            let id = r.below(8)
+            (id, r.int())
+        }) { ships.insert(entry.0, entry.1) }
+        let forces = r.many(6, { mut r => r.below(8) })
+        o.push("ledger ${p(forces)} ${game.values.naval_supremacy.mission_ships_for_ledger(forces, ships)}\n")
+        let roster = r.many(5, { mut r =>
+            let place = r.below(6).to_u32()
+            (place, r.next().to_u32())
+        })
+        if r.one_in(2) {
+            for at in 0..roster.len() { roster[at].0 = at.to_u32() }
+            roster.reverse()
+        }
+        o.push("roster ${p(try game.values.naval_supremacy.check_roster_ordinals(move roster))}\n")
+
+        let level = r.below(8).to_i16() - 1
+        let healthy = r.below(8).to_i16() - 1
+        let health = game.values.railways.RailwayBuildingHealth { level, healthy, partial: r.maybe({ mut r => r.long() }) }
+        let state: Option<game.values.railways.RailwayBuildingState> = .None
+        if !r.one_in(4) { state = .Some(game.values.railways.RailwayBuildingState { building: r.maybe({ mut _r => health }) }) }
+        let first = r.next().to_i16()
+        let whole = try game.values.railways.level_efficiency(first, r.next().to_i16(), a)
+        let cooldown = r.below(3).to_i32() - 1
+        let edge = r.maybe({ mut r => r.below(9).to_i32() - 1 })
+        let carried = try game.values.railways.directed_percentage(cooldown, edge, state, r.below(6).to_i32())
+        let fast = game.values.railways.road_or_rail_speed(a, b, game.values.railways.SupplySpeedDefines { road_base: c, road_scale: x, rail_base: y, rail_scale: z })
+        let slow = game.values.railways.road_or_rail_speed(x, y, game.values.railways.SupplySpeedDefines { road_base: z, road_scale: 7, rail_base: 9, rail_scale: 100_000 })
+        o.push("railway ${p(whole)} ${p(try game.values.railways.building_efficiency(health))} ${p(carried)} $fast $slow\n")
+    }
+}
+
+priv fn owner(own: Option<game.values.naval_modifier_trees.Owner>) -> Option<(u8, u64, u32)> { if own is .Some(held) { .Some((held.kind.number(), held.id, held.part)) } else { .None } }
+
+priv fn names(mut r: Draws, mut o: str) {
+    for key in ["GER", "SOV"] { o.push("country key ${p(game.values.country_keys.qualified(key, "x"))} ${p(game.values.country_keys.chosen(key, "army", { own => own == "GER_army" }))}\n") }
+    for at in 0u32..=14 {
+        o.push("mission $at ${p(game.values.naval_orders.mission_name(at))}\n")
+        let kind: Option<(u8, bool)> = if game.values.naval_modifier_trees.Kind.from_u8(at.to_u8() * 2) is .Some(own) { .Some((own.number(), own.carried())) } else { .None }
+        let source: Option<u64> = if game.values.naval_modifier_trees.SideSource.from_ordinal(at.to_u16()) is .Some(own) { .Some(number(own)) } else { .None }
+        o.push("from u8 ${p(kind)} ${p(source)}\n")
+        let step = at.to_i32() - 2
+        o.push("raid $at ${p(game.values.raids.known_phase_key(step))} ${p(game.values.raids.phase_key(step))} ${p(game.values.raids.known_outcome_key(step))} ${p(game.values.raids.outcome_key(step))}\n")
+        let code = 0 - at.to_i64()
+        let error: Option<(i64, str)> = if game.values.raids.operands.NameReadError.from_code(code) is .Some(own) { .Some((own.code(), own.reason())) } else { .None }
+        o.push("raid name ${p(error)} ${p(game.values.raids.operands.wing_name_error(code))} ${game.values.raids.operands.definition_key(at * 1000)}\n")
+    }
+    o.push("raid operands ${game.values.raids.operands.SOURCE_CACHED_NAME} ${game.values.raids.operands.SOURCE_AIR_BASE_KIND} ${all(game.values.raids.operands.WING_STATS_RECORDED)} ${game.values.raids.operands.NAME_MEMBER_PROGRAMMATIC} ${game.values.raids.operands.LOOKUP} ${game.values.raids.source.KIND_BUILDING}\n")
+    o.push("causes ${game.values.building_damage.Cause.AbortDismantle.number()} ${game.values.building_damage.Cause.Unknown.number()} ${number(game.values.equipment_destruction.Cause.ScriptedStockpileFraction)} ${number(game.values.equipment_destruction.Cause.DivisionDestroyed)}\n")
+    for _ in 0..800 {
+        let rule = r.int()
+        o.push("engagement ${p(game.values.naval_orders.engagement_name(rule))}\n")
+        let creator = r.int().to_u32()
+        let origin = r.int().to_u32()
+        let naming: (u8, u32) = match game.values.equipment_names.naming_country(creator, origin) { .Origin(link) => (0, link), .Creator(link) => (1, link) }
+        o.push("naming ${p(naming)}\n")
+        let first = r.word()
+        let second = r.word()
+        let suffix: Option<str> = if game.values.equipment_names.variant_suffix(r.one_in(2), first) is .Some(own) { .Some(own.to_owned()) } else { .None }
+        o.push("suffix ${p(suffix)} ${p(game.values.equipment_names.with_suffix(first, second))}\n")
+        let tag = r.maybe({ mut r => r.word() })
+        o.push("places ${p(game.values.place_names.victory_point_keys(creator, tag))}\n")
+        let links = game.values.naval_modifier_trees.ShipLinks { reference: 7, ship: 8, task_force: 9, country: 10, commander: 11, ship_class: 12, subunit: 13 }
+        o.push("ship tree ${p(owner(game.values.naval_modifier_trees.ship_owner(r.below(20).to_u8(), 5, 6, links)))}\n")
+        let source: game.values.naval_modifier_trees.SideSource = std.arena.Ordinal.of(r.below(5))
+        let country = r.maybe({ mut r => r.below(9).to_u32() })
+        let commander = r.below(2) * 4
+        o.push("side tree ${p(owner(game.values.naval_modifier_trees.side_owner(source, 3, country, commander, r.below(2) * 5)))}\n")
+        let sum = r.next()
+        let average = game.values.production.efficiency_average(sum, r.int())
+        let small = r.below(1u64 << 40)
+        o.push("efficiency $average ${game.values.production.efficiency_average(small, r.below(150).to_i32())}\n")
+        let bytes: Vec<u8> = if r.one_in(3) { r.many(6, { mut r => r.next().to_u8() }) } else { std.bytes.of_str(r.word()) }
+        o.push("player ${p(game.values.player_name.PlayerName.of(bytes).label(rule))}\n")
+        let country_modifier = r.below(2).to_i64()
+        let state_modifier = r.maybe({ mut r => r.below(2).to_i64() })
+        let inputs = game.values.strategic_action.StrategicRedeploymentInputs { country_modifier, state_modifier, friendly_state_modifier: r.maybe({ mut r => r.below(2).to_i64() }) }
+        o.push("blocked ${p(inputs.blocked())}\n")
+        let own = scores(mut r)
+        let other = scores(mut r)
+        o.push("scores ${own.total(false)} ${own.total(true)}\n")
+        own.add(other)
+        o.push("scores added ${all([own.equipment_damage, own.province_capture, own.air_damage, own.strategic_bombing, own.sunk_ships, own.sunk_convoys, own.casualties, own.unknown_casualties, own.lend_lease_sent, own.lend_lease_received])}\n")
+        let held = game.values.lexicon.Spellings.new()
+        for at in 0..r.below(8) {
+            let word = r.word()
+            held.add(at.to_u32(), word)
+        }
+        let found: Vec<Result<Option<u32>, game.Refused>> = []
+        for name in ["ger", "GER", "bismarck", " ", "none"] { found.push(try held.token_of(name)) }
+        o.push("lexicon ${p(found)}\n")
+    }
+    let failures: [game.values.strategic_action.StrategicActionFailure; 6] = [.Owner, .CountryModifier, .CurrentState, .StateModifier, .Friendly, .FriendlyStateModifier]
+    o.push("failures ${p([failure.reason() for failure in failures])}\n")
+}
+priv fn scores(mut r: Draws) -> game.values.war_participation.Scores {
+    let equipment_damage = r.long()
+    let province_capture = r.long()
+    let air_damage = r.long()
+    let strategic_bombing = r.long()
+    let sunk_ships = r.long()
+    let sunk_convoys = r.long()
+    let casualties = r.long()
+    let unknown_casualties = r.long()
+    let lend_lease_sent = r.long()
+    game.values.war_participation.Scores { first: 1, second: 2, equipment_damage, province_capture, air_damage, strategic_bombing, sunk_ships, sunk_convoys, casualties, unknown_casualties, lend_lease_sent, lend_lease_received: r.long() }
+}
+
+priv fn panels(mut o: str) {
+    for panel in [game.values.designer_panels.Panel.Cost, game.values.designer_panels.Panel.Base, game.values.designer_panels.Panel.Combat, game.values.designer_panels.Panel.Misc] { o.push("panel ${number(panel)} ${p(panel.title_key())}\n") }
+    let labels: Vec<str> = ["STAT_COMMON_BUILD_COST_IC", "nothing"]
+    for line in game.values.designer_panels.DIVISION {
+        let source: u8 = match line.source { .Listed => 0, .Headline => 1, .Production => 2, .Manpower => 3, .Training => 4, .Width => 5 }
+        o.push("division ${p(line.key)} ${p(line.label_key)} ${number(line.panel)} $source ${p(line.percent)} ${p(line.listed())} ${p(line.designer())} ${p(game.values.designer_panels.division_percent(line.key))}\n")
+        labels.push(line.label_key.clone())
+    }
+    for label in ["STAT_AIR_RANGE", "STAT_COMMON_THRUST", "STAT_NAVY_RANGE", "STAT_AIR_BOMBING", "STAT_NAVY_SUB_ATTACK", "STAT_NAVY_ANTI_AIR_ATTACK", "STAT_COMMON_NIGHT_PENALTY", "STAT_NAVY_HIT_PROFILE", "STAT_AIR_SUPERIORITY", "STAT_NAVY_MINES_SWEEPING"] { labels.push(label.clone()) }
+    for label in labels {
+        let (panel, at) = game.values.designer_panels.equipment_panel(label)
+        o.push("equipment panel ${p(label)} (${number(panel)} $at)\n")
+    }
+    for word in ["reliability", "hardness", "night_penalty", "x_factor", "factor", "speed"] { o.push("percent ${p(game.values.designer_panels.percent(word))} ${p(game.values.designer_panels.division_percent(word))}\n") }
+}
+
+priv const FEW: [game.values.keys.Key; 11] = [.Plus, .Equals, .W, .A, .S, .ArrowUp, .F34, .F35, .V, .Num0, .PageUp]
+priv fn key(mut r: Draws) -> game.values.keys.Key { FEW[r.below(11)] }
+priv fn chord(mut r: Draws) -> game.values.keys.Chord {
+    let ctrl = r.one_in(3)
+    let shift = r.one_in(3)
+    let alt = r.one_in(3)
+    let own = key(mut r)
+    game.values.keys.Chord { ctrl, shift, alt, key: own, game: r.word() }
+}
+priv fn modifiers(mut r: Draws) -> game.values.keys.Modifiers {
+    let alt = r.one_in(3)
+    let ctrl = r.one_in(3)
+    let shift = r.one_in(3)
+    game.values.keys.Modifiers { alt, ctrl, shift, command: r.one_in(6) }
+}
+
+priv fn chords(mut r: Draws, mut o: str) {
+    for at in 0u64..117 {
+        let own: game.values.keys.Key = std.arena.Ordinal.of(at)
+        o.push("key ${p(own.name())}\n")
+    }
+    let ids: Vec<str> = []
+    for id in game.values.keys.WALK_IDS { ids.push(id.clone()) }
+    for id in game.values.keys.FLY_FREE_IDS { ids.push(id.clone()) }
+    for id in game.values.keys.FLY_IDS { ids.push(id.clone()) }
+    for id in [game.values.keys.PAN_UP, game.values.keys.PAN_DOWN, game.values.keys.PAN_LEFT, game.values.keys.PAN_RIGHT, game.values.keys.ZOOM_IN, game.values.keys.ZOOM_OUT, game.values.keys.CAMERA_NEXT, game.values.keys.FIND, game.values.keys.MINIMAP, game.values.keys.ALL_MODES] { ids.push(id.clone()) }
+    let keys = game.values.keys.Keys.new()
+    for id in ids { o.push("ours ${p(id)} ${p([number(own.key) for own in keys.chords(id)])} ${p(keys.given(id) is .Some(_))} ${p(keys.shortcut_text(id, .Some("x")))}\n") }
+    o.push("camera ${p([number(own) for own in keys.camera_keys(game.values.keys.WALK_IDS)])}\n")
+    o.push("camera ${p([number(own) for own in keys.camera_keys(game.values.keys.FLY_FREE_IDS)])}\n")
+    o.push("camera ${p([number(own) for own in keys.camera_keys(game.values.keys.FLY_IDS)])}\n")
+    for name in ["day_night_toggle", "player_counters_toggle", "button_counters_color_mode", "button_allied_plans", "button_fog", "button_radar", "other"] { o.push("toggle ${p(game.values.keys.toggle_id(name))}\n") }
+    o.push("slot ${p(game.values.keys.slot_id(0))} ${p(game.values.keys.slot_id(11))} ${p(game.values.keys.SLOT_MODE)}\n")
+    for _ in 0..3000 {
+        let own = game.values.keys.Keys.new()
+        let id = ids[r.below(ids.len())].clone()
+        if r.one_in(2) { own.set(id, r.many(3, { mut r => chord(mut r) })) }
+        let presses = r.many(4, { mut r =>
+            let printed = key(mut r)
+            let physical = r.maybe({ mut r => key(mut r) })
+            let pressed = !r.one_in(5)
+            let again = r.one_in(4)
+            game.values.keys.Press { key: printed, physical, pressed, again, modifiers: modifiers(mut r) }
+        })
+        let authored = r.maybe({ mut r => chord(mut r) })
+        let held: Set<game.values.keys.Key> = Set.new()
+        for one in r.many(4, { mut r => key(mut r) }) { let _ = held.insert(one) }
+        let with = modifiers(mut r)
+        let first: Option<bool> = if presses.is_empty() { .None } else { .Some(own.pressed_or_authored(id, authored, presses[0])) }
+        let text: Option<str> = if authored is .Some(held_chord) { .Some(held_chord.game.clone()) } else { .None }
+        o.push("pressed ${p(own.pressed(id, presses))} ${p(own.pressed_or_repeat(id, presses))} ${p(first)} ${p(own.held(id, held, with))} ${p(own.shortcut_text(id, text))}\n")
+    }
+}
+
+priv fn missing(mut r: Draws, mut o: str) {
+    for round in 0u64..400 {
+        // Every other time in two parts, as two threads would gather it.
+        let held = game.values.unheld.Unheld.new()
+        let later = game.values.unheld.Unheld.new()
+        let count = r.below(12)
+        for at in 0..count {
+            let cause: Option<game.values.unheld.Cause> = match r.below(9) {
+                0 => .Some(.CaptureMode)
+                1 => .Some(.OlderFormat)
+                2 => .Some(.FormatChanged)
+                3 => .Some(.Mod { name: r.word() })
+                4 => .Some(.Dlc { name: r.word() })
+                5 => .Some(.GameBuild { version: r.word() })
+                6 => .Some(.Damage)
+                _ => .None
+            }
+            let data = r.word()
+            let reason = r.word()
+            let hour = r.maybe({ mut r => r.int() })
+            if round % 2 == 1 && at >= count / 2 { later.met(data, reason, cause, hour) } else { held.met(data, reason, cause, hour) }
+        }
+        held.join(later)
+        o.push("unheld ${held.len()}")
+        for group in held.groups() {
+            let cause = match group.cause {
+                .None => "-"
+                .Some(.CaptureMode) => "capture"
+                .Some(.OlderFormat) => "older"
+                .Some(.FormatChanged) => "changed"
+                .Some(.Mod { name }) => "mod $name"
+                .Some(.Dlc { name }) => "dlc $name"
+                .Some(.GameBuild { version }) => "build $version"
+                .Some(.Damage) => "damage"
+            }
+            o.push(" ${p(cause)} ${p(group.reason)} ${p([(one.data.clone(), one.first_hour) for one in group.data])}")
+        }
+        o.push("\n")
+    }
+}
+
+pub fn land(mut r: Draws, mut o: str) {
+    for _ in 0..4000 {
+        let entries = r.many(5, { mut r =>
+            let category = r.below(4).to_u32()
+            (category, if r.one_in(2) { r.long() } else { r.below(100_000).to_i64() })
+        })
+        let maximum = if r.one_in(3) { r.long() } else { r.below(200_000).to_i64() }
+        let show_at = r.below(100_000).to_i64()
+        let weight = r.long()
+        let factor = if r.one_in(2) { r.long() } else { r.below(100_000).to_i64() - 50_000 }
+        o.push("worn ${p(entries)} $maximum $show_at ${p(game.land.camouflage(entries, maximum, show_at))} ${p(game.land.shows(weight, maximum, show_at))} ${game.land.movement_factor(weight, maximum, factor)} ${game.land.movement_factor(r.below(200_000).to_i64(), maximum, factor)}\n")
+        let strongest = game.land.Strongest.new<u32>()
+        for entry in entries { strongest.offer(entry.0, entry.1) }
+        o.push("strongest ${p(strongest.winner())}\n")
+    }
+}
+
+priv fn any(mut r: Draws, calm: bool) -> i64 { if calm { r.below(200_000).to_i64() } else { r.long() } }
+priv fn operand(mut r: Draws, calm: bool) -> game.values.fuel_demand.RequestedOperand { game.values.fuel_demand.RequestedOperand { raw: .None, present: true, effective: if calm { r.below(60_000).to_i64() - 30_000 } else { r.long() } } }
+priv fn three(mut r: Draws, calm: bool) -> [i64; 3] {
+    let a = any(mut r, calm)
+    let b = any(mut r, calm)
+    [a, b, any(mut r, calm)]
+}
+
+pub fn fuel(mut r: Draws, mut o: str) {
+    for round in 0u64..4000 {
+        let calm = round % 2 == 0
+        let input: game.values.fuel_demand.AirInputs = std.Default.default()
+        input.reached = !r.one_in(9)
+        input.mission_selected = r.below(2).to_u32()
+        input.planes = r.below(200).to_i32()
+        input.active_count = r.below(200).to_i32()
+        input.base_fuel = any(mut r, calm)
+        input.country_modifier = operand(mut r, calm)
+        input.ace_alive = r.below(2).to_u8()
+        input.ace_assigned_planes = r.maybe({ mut r => r.below(4).to_i32() - 1 })
+        input.ace_count = any(mut r, calm)
+        input.ace_cap = any(mut r, calm)
+        input.ace_modifier = operand(mut r, calm)
+        input.ace_country_modifier = operand(mut r, calm)
+        input.air_weight = any(mut r, calm)
+        input.mission_cost = any(mut r, calm)
+        input.period = r.below(3).to_u8()
+        input.area = r.maybe({ mut r => r.below(200).to_u32() })
+        let weather: Vec<game.fuel.Weather> = []
+        for slot in 0..24 {
+            input.context_counts[slot] = r.below(4).to_i32() - 1
+            input.context_thresholds[slot] = any(mut r, calm)
+            for _ in 0..std.num.max(input.context_counts[slot], 0) {
+                let coefficients = three(mut r, calm)
+                let cell = three(mut r, calm)
+                let subtract = any(mut r, calm)
+                weather.push(game.fuel.Weather { slot: slot.to_u8(), selector: 0, coefficients, cell, subtract, scale: any(mut r, calm) })
+            }
+        }
+        match r.below(8) {
+            0 => { let _ = weather.try_pop() }
+            1 => weather.clear()
+            2 => if weather.len() > 0 { weather.push(weather[weather.len() - 1]) }
+            _ => {}
+        }
+        let sums = try game.fuel.context_sums(input.context_counts, weather)
+        let shown = match sums { .Ok(own) => all(own), .Err(why) => "!${p(why)}" }
+        o.push("wing ${weather.len()} ${p(try game.fuel.wing_rate(input, weather))} $shown ${p(try game.fuel.wing_rate_with_context(input, .None))} ${p(try game.fuel.wing_rate_with_context(input, .Some(input.context_thresholds)))}\n")
+        let planes = r.int()
+        let divisor = r.below(7).to_i32() - 2
+        let wild = game.fuel.capacity_gate(planes, divisor, any(mut r, calm))
+        let few = r.below(300).to_i32()
+        let parts = r.below(9).to_i32()
+        let tame = game.fuel.capacity_gate(few, parts, any(mut r, calm))
+        o.push("gate ${p(wild)} ${p(tame)} ${game.fuel.daily_required(any(mut r, calm))}\n")
+    }
+}
+
+priv fn path_of(found: Result<str, sys.process.NoFolder>) -> str { match found { .Ok(path) => p(path), .Err(none) => "!${p(none.why)}" } }
+
+pub fn folders(mut o: str) {
+    let paths = ["", "C:\\Users\\x", "C:/x/", "C:x", "\\x", "\\\\server\\share", "\\\\server", "\\\\?\\C:\\x", "//a/b", "/home/x", "/", "relative", "c:\\"]
+    for folder in [sys.process.Folder.Config, sys.process.Folder.Data, sys.process.Folder.Cache] {
+        for first in paths {
+            for home in ["", "/home/me", "C:\\me"] {
+                let found = try sys.process.Layout.current().locate(folder, { name => variable(name, first, home) })
+                o.push("folder ${p(first)} ${p(home)} ${path_of(found)}\n")
+            }
+        }
+    }
+    for path in paths {
+        let held = sys.process.Folders.under(path, "C:\\local")
+        let config = path_of(try held.config())
+        let captures = path_of(try held.captures())
+        o.push("under $config $captures ${path_of(try sys.process.Folders.with_cache(move held, path).cache())}\n")
+    }
+    for (name, path) in sys.process.Layout.current().redirect("a", "b") { o.push("redirect ${p(name)} ${p(path)}\n") }
+}
+priv fn variable(name: str, first: str, home: str) -> Option<str> {
+    match name {
+        "HOME" => .Some(home.clone())
+        "XDG_CACHE_HOME" | "LOCALAPPDATA" | "XDG_CONFIG_HOME" => .Some(first.clone())
+        "APPDATA" if first != "/" => .Some(first.clone())
+        _ => .None
+    }
+}
