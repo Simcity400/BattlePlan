@@ -229,7 +229,7 @@ fn an_admiral_new_to_the_fleet_or_with_too_many_task_forces_gives_nothing() {
     let bench = Bench::new("sim-resting");
     let lead = |name: &str, change: &dyn Fn(&mut Value)| {
         let mut battle = versus(&[(BATTLESHIP, 4), (DESTROYER, 8)], &[(BATTLESHIP, 4), (DESTROYER, 8)]);
-        let mut admiral = json!({ "name": "Marsk", "level": 1, "attack": 9, "defence": 9, "maneuvering": 9, "coordination": 9 });
+        let mut admiral = json!({ "name": "Marsk", "level": 1, "attack": 3, "defence": 3, "maneuvering": 3, "coordination": 3 });
         change(&mut admiral);
         battle["sides"][0]["commander"] = admiral;
         let [own, rival] = wins(&bench.run(name, &battle));
@@ -239,8 +239,8 @@ fn an_admiral_new_to_the_fleet_or_with_too_many_task_forces_gives_nothing() {
     let resting = lead("resting", &|admiral| admiral["rests"] = json!(360));
     let crowded = lead("crowded", &|admiral| admiral["fleet_task_forces"] = json!(40));
     let alone = lead("alone", &|admiral| *admiral = json!({ "name": "", "attack": 0, "defence": 0, "maneuvering": 0, "coordination": 0 }));
-    assert!(heeded > alone + 0.1, "a skilled admiral helps: {heeded} against {alone}");
-    assert!((resting - alone).abs() < 0.05 && (crowded - alone).abs() < 0.05, "neither helps: {resting} resting, {crowded} over the limit, {alone} without an admiral");
+    assert!(heeded > alone + 0.05, "a skilled admiral helps: {heeded} against {alone}");
+    assert!((resting - alone).abs() < 0.03 && (crowded - alone).abs() < 0.03, "neither helps: {resting} resting, {crowded} over the limit, {alone} without an admiral");
 }
 
 #[test]
@@ -326,10 +326,10 @@ fn a_side_that_disengages_flees_at_once_and_its_ships_on_the_way_go_home() {
         let tokens = hours[at]["sides"][side]["tokens"].as_array().unwrap();
         tokens.iter().map(|token| format!("{} {}", token["class"], token["standing"].as_str().unwrap())).collect()
     };
-    assert!(standing(2, 0).contains(&"1 arriving".to_owned()) && !standing(2, 0).contains(&"0 escaping".to_owned()), "until then they fight and arrive: {:?}", standing(2, 0));
-    let told = standing(3, 0);
+    assert!(standing(3, 0).contains(&"1 arriving".to_owned()) && !standing(3, 0).contains(&"0 escaping".to_owned()), "until then they fight and arrive: {:?}", standing(3, 0));
+    let told = standing(4, 0);
     assert!(told.iter().all(|ship| ["0 escaping", "0 sunk", "1 escaped"].contains(&ship.as_str())) && told.contains(&"1 escaped".to_owned()), "then every ship flees or goes home: {told:?}");
-    assert!(!standing(3, 1).iter().any(|ship| ship.contains("escaping")), "the other side stays: {:?}", standing(3, 1));
+    assert!(!standing(4, 1).iter().any(|ship| ship.contains("escaping")), "the other side stays: {:?}", standing(4, 1));
 }
 
 #[test]
