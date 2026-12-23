@@ -1,0 +1,36 @@
+/// Our side of `hashes.py`, in the words of `hashes.rs`.
+namespace parity_c1
+
+priv fn gathered(list: Vec<str>, mut unsaved: content.layers.Unsaved, mut out: std.bytes.Bytes) needs { content.Reading } {
+    try { told(list, mut unsaved, mut out)? } catch { content.Failure { why, .. } => out.push_str("refused $why\n") }
+}
+priv fn told(list: Vec<str>, mut unsaved: content.layers.Unsaved, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    let options = content.layers.GatherOptions { game_dir: list[0].clone(), user_dir: list[1].clone(), cache_dir: list[2].clone(), dlc_order: .None }
+    let (mount, found) = content.layers.gather_with(options, mut unsaved)?
+    out.push_str("vanilla ${hex(found.vanilla_hash)}\n")
+    for dlc in found.dlc { out.push_str("dlc ${dlc.id} ${hex(dlc.hash)}\n") }
+    for one in found.mods { out.push_str("mod ${one.id} ${hex(one.hash)}\n") }
+    let stats = mount.hashed.clone()
+    out.push_str("files ${stats.files} bytes ${stats.bytes} read ${stats.files_read} ${stats.bytes_read} known ${stats.known} unsaved ${stats.unsaved is .Some(_)}\n")
+    let _ = mount.close()
+}
+
+pub fn hashes(list: str, mut out: std.bytes.Bytes) needs { std.sys.Fs, content.Reading } fails { std.sys.IoError, std.Malformed } {
+    for line in lines_of(list)? {
+        let parts = line.split("\t")
+        out.push_str("== ${parts[3]}\n")
+        let unsaved = content.layers.Unsaved.new()
+        if parts[3] == "held" {
+            // As another program that is saving just then.
+            std.sys.Fs.make_dir_all(parts[2])?
+            let turn = std.sys.Fs.open("${parts[2]}/content-hashes.lock", .ReadWriteCreate)?
+            let locked = try std.sys.Fs.lock(turn, .ExclusiveNonBlocking)
+            gathered(parts, mut unsaved, mut out)
+            gathered(parts, mut unsaved, mut out)
+            out.push_str("saved ${std.sys.Fs.exists("${parts[2]}/content-hashes-v4.bin") ?? false}\n")
+            if locked is .Ok(_) { let _ = try std.sys.Fs.lock(turn, .Unlock) } else { out.push_str("the lock was not to be had\n") }
+            std.sys.Fs.close_quiet(move turn)
+        }
+        gathered(parts, mut unsaved, mut out)
+    }
+}

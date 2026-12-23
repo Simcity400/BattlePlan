@@ -1,0 +1,4 @@
+# What unit C1 compares. `python blood/apps/parity/C1/compare.py` runs it: its Rust side links the app's own content
+# crates and answers in the same words, so `blood.py compare` has no program for it yet. `hashes.py` beside it compares
+# the file of content hashes with main from #2137 on. Before both, `stacks.py` makes the installations.
+folders = ["pkg/content/parser", "pkg/content/image", "pkg/content/layers", "pkg/content/defines_values"]
