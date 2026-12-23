@@ -228,12 +228,12 @@ pub fn DescriptorView.inherit(descriptors: DescriptorView, name: str) -> Option<
             let source: view Vec<u8> = own.sources[at]
             out.sources.push(source)
         }
-        if out.mesh is .None && own.mesh is .Some(mesh) { out.mesh = .Some(mesh) }
-        if out.unbound_mesh is .None && own.unbound_mesh is .Some(mesh) { out.unbound_mesh = .Some(mesh) }
+        if out.mesh is .None { out.mesh = lent(own.mesh) }
+        if out.unbound_mesh is .None { out.unbound_mesh = lent(own.unbound_mesh) }
         if out.scale is .None { out.scale = own.scale }
         if own.clone is .None { out.cull_radius = own.cull_radius }
-        if out.game_data is .None { out.game_data = own.game_data.to_owned() }
-        if out.default_state is .None && own.default_state is .Some(state) { out.default_state = .Some(state) }
+        if out.game_data is .None { out.game_data = own_data(own.game_data) }
+        if out.default_state is .None { out.default_state = lent(own.default_state) }
         if out.get_state_from_parent is .None { out.get_state_from_parent = own.get_state_from_parent }
         for at in 0..own.locators.len() {
             if !out.locators.contains(own.locators[at].0) {
@@ -268,6 +268,8 @@ pub fn DescriptorView.inherit(descriptors: DescriptorView, name: str) -> Option<
     }
     .Some(out)
 }
+priv fn lent(text: Option<str>) -> Option<view str> from { text } { if text is .Some(own) { .Some(own) } else { .None } }
+priv fn own_data(data: Option<Result<EntityGameData, str>>) -> Option<Result<EntityGameData, str>> { data.clone() }
 /// The model of an entity, or of a mesh where no entity has the name.
 pub fn DescriptorView.resolve_entity(descriptors: DescriptorView, name: str) -> Option<ResolvedEntity> from { descriptors } {
     let .Some(inherited) = descriptors.inherit(name) else {
@@ -348,8 +350,10 @@ priv fn Roster.refused_below(roster: Roster, descriptors: DescriptorView, entity
         }
     }
     above.push(entity.clone())
-    for attachment in inherited.attachments {
-        if roster.refused_below(descriptors, attachment.entity, mut above) is .Some(reason) { return .Some("its attached entity ${attachment.entity} is refused: $reason") }
+    let children: Vec<str> = [own.entity.clone() for own in inherited.attachments]
+    for child in children {
+        let below = roster.refused_below(descriptors, child, mut above)
+        if below is .Some(reason) { return .Some("its attached entity $child is refused: $reason") }
     }
     above.truncate(above.len() - 1)
     .None
