@@ -36,7 +36,7 @@ fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, within: Key, cx: &Ctx<'_
         Mark::Hatch { rect } => out.b.hatch(key, *rect, &hatch(cx, cx.radius(RadiusRole::Mark))),
         Mark::Patch { rect } => out.b.hatch(key, *rect, &hatch(cx, 0.0)),
         Mark::TrimmedArt { rect, art } => trimmed_art(out, key, *rect, art, cx),
-        Mark::Art { rect, art: a, radius, alone } => {
+        Mark::Art { rect, art: a, radius, alone, .. } => {
             if a.handle.is_empty() {
                 widget_core::art::not_recorded(out, key, *rect, cx);
             } else if *alone {

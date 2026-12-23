@@ -45,6 +45,7 @@ fn load_cached_gui_effect(
         hasher.update_str(g);
     }
     let key = hasher.finish();
+    let mut failed = None;
     match layers.retained_product("gui-compiled-effect-v1", 1, key.bytes(), |_| {
         let mut library = shader_pipeline::library::Library::new(Arc::clone(layers))
             .with_globals(globals.to_vec());
@@ -54,10 +55,14 @@ fn load_cached_gui_effect(
         } else {
             Vec::new()
         };
-        Ok(diagnostics::observe(|| Effect::load(&mut library, c_file, &defines)))
+        let (effect, notes) = diagnostics::observe(|| Effect::load(&mut library, c_file, &defines));
+        effect.map(|effect| (effect, notes.clone())).map_err(|why| {
+            failed = Some((why.clone(), notes));
+            io::Error::other(why)
+        })
     }) {
-        Ok(arc) => (*arc).clone(),
-        Err(error) => (Err(error.to_string()), Diagnostics::default()),
+        Ok(made) => (Ok(made.0.clone()), made.1.clone()),
+        Err(error) => failed.map_or_else(|| (Err(error.to_string()), Diagnostics::default()), |(why, notes)| (Err(why), notes)),
     }
 }
 
@@ -193,6 +198,28 @@ pub struct Context<'a, R> {
     pub time: Option<f32>,
 }
 
+impl Prepared {
+    fn effects(&self) -> impl Iterator<Item = Arc<shader_pipeline::library::Effect>> {
+        let own = self.info.effect.as_ref().ok().and_then(|effect| effect.compiled.clone());
+        own.into_iter().chain(self.animated_effect())
+    }
+
+    fn animated_effect(&self) -> Option<Arc<shader_pipeline::library::Effect>> {
+        if self.animations.is_empty() {
+            return None;
+        }
+        let effect = self.info.effect.as_ref().ok()?.compiled.as_ref()?;
+        let mut defines: Vec<String> = effect
+            .caller()
+            .iter()
+            .filter(|d| *d != "MASKING" && *d != "ANIMATED" && !d.starts_with("NUM_ANIMATIONS_"))
+            .cloned()
+            .collect();
+        defines.extend(["ANIMATED".into(), format!("NUM_ANIMATIONS_{}", self.animations.len())]);
+        Some(effect.variant(defines))
+    }
+}
+
 impl GuiResources {
     pub fn new(
         registry: impl Into<Arc<Registry>>,
@@ -244,12 +271,22 @@ impl GuiResources {
         self.registry = registry.into();
     }
 
-    pub fn defer_window_art(&mut self, layers: &ResolvedLayers, assets: &Assets, textures: &Arc<LazyTextures>) {
-        let mut reader = Self::unloaded(Arc::clone(&self.registry), &self.language, self.globals.clone(), self.decode);
-        reader.recorded_registry.clone_from(&self.recorded_registry);
-        reader.effects.clone_from(&self.effects);
-        reader.uploads = Some(Arc::clone(textures));
-        self.window = Some(WindowArt::new(reader, layers.clone(), assets, textures));
+    pub fn defer_window_art(&mut self, layers: &ResolvedLayers, assets: &Assets, mut ahead: Assets, textures: &Arc<LazyTextures>) {
+        ahead.sprites.retain(|name| !self.sprites.contains_key(name) && !self.has_lazy_plain(name));
+        ahead.fonts.retain(|name| !self.font_names.contains_key(name));
+        ahead.textures.retain(|path| ![Stack::Retried, Stack::Shown].into_iter().any(|stack| self.textures.contains_key(&(stack, path.clone()))));
+        let reader = || {
+            let mut reader = Self::unloaded(Arc::clone(&self.registry), &self.language, self.globals.clone(), self.decode);
+            reader.recorded_registry.clone_from(&self.recorded_registry);
+            reader.effects.clone_from(&self.effects);
+            reader.uploads = Some(Arc::clone(textures));
+            reader
+        };
+        self.window = Some(WindowArt::new(reader, layers.clone(), assets, ahead, textures));
+    }
+
+    pub fn load_window_art_ahead(&self) -> bool {
+        self.window.as_ref().is_some_and(|art| art.load_next_ahead())
     }
 
     pub fn window_warnings(&self) -> Vec<String> {
@@ -390,25 +427,7 @@ impl GuiResources {
             .iter()
             .flat_map(BTreeMap::values)
             .filter_map(|(effect, _)| effect.as_ref().ok()?.compiled.clone());
-        let animated = self.sprites.values().filter_map(|prepared| {
-            if prepared.animations.is_empty() {
-                return None;
-            }
-            let effect = prepared.info.effect.as_ref().ok()?.compiled.as_ref()?;
-            let mut defines: Vec<String> = effect
-                .caller()
-                .iter()
-                .filter(|d| {
-                    *d != "MASKING" && *d != "ANIMATED" && !d.starts_with("NUM_ANIMATIONS_")
-                })
-                .cloned()
-                .collect();
-            defines.extend([
-                "ANIMATED".into(),
-                format!("NUM_ANIMATIONS_{}", prepared.animations.len()),
-            ]);
-            Some(effect.variant(defines))
-        });
+        let animated = self.sprites.values().filter_map(Prepared::animated_effect);
         let mut effects: Vec<_> = loaded.chain(animated).collect();
         effects.sort_by_key(|effect| Arc::as_ptr(effect));
         effects.dedup_by_key(|effect| Arc::as_ptr(effect));
@@ -775,7 +794,7 @@ impl GuiResources {
         layers: &ResolvedLayers,
         name: &[u8],
         images: &mut Vec<GuiSource>,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         let (result, diagnostics) =
             diagnostics::capture(|| self.prepare_inner(layers, name, images));
         diagnostics.credit();
@@ -790,12 +809,10 @@ impl GuiResources {
         layers: &ResolvedLayers,
         name: &[u8],
         images: &mut Vec<GuiSource>,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         if self.recorded_registry.is_none() {
-            if let Some((prepared, _)) = self.prepare_from(Stack::Retried, layers, name, images)? {
-                self.sprites.insert(name.to_vec(), prepared);
-            }
-            return Ok(());
+            let made = self.prepare_from(Stack::Retried, layers, name, images)?;
+            return Ok(self.keep_sprite(name, made));
         }
         let (shown, noted) =
             diagnostics::capture(|| self.prepare_from(Stack::Shown, layers, name, images));
@@ -814,14 +831,17 @@ impl GuiResources {
                 own_noted.credit();
                 layers.note_overlay_refusal(format!("sprite {} ({why})", lossy(name)));
                 self.sprites.insert(name.to_vec(), own);
-                return Ok(());
+                return Ok(false);
             }
         }
         noted.credit();
-        if let Some((prepared, _)) = shown? {
-            self.sprites.insert(name.to_vec(), prepared);
-        }
-        Ok(())
+        Ok(self.keep_sprite(name, shown?))
+    }
+
+    fn keep_sprite(&mut self, name: &[u8], made: Option<(Prepared, Option<String>)>) -> bool {
+        let Some((prepared, broken)) = made else { return false };
+        self.sprites.insert(name.to_vec(), prepared);
+        broken.is_none()
     }
 
     fn prepare_from(

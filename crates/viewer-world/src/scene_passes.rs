@@ -81,6 +81,10 @@ impl<'a> Frame<'a> {
         true
     }
 
+    pub fn unhindered(&self, pass: Pass) -> bool {
+        !self.failed.iter().any(|&input| pass.depends_on(input))
+    }
+
     pub fn run<T>(&mut self, pass: Pass, draw: impl FnOnce() -> io::Result<T>) -> Option<T> {
         if !self.ready(pass) {
             return None;
