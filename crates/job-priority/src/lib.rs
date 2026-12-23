@@ -478,6 +478,26 @@ pub fn is_background_thread() -> bool {
     BACKGROUND.get()
 }
 
+pub fn as_caller<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
+    let background = is_background_thread();
+    move || {
+        let _ = worker(background);
+        work()
+    }
+}
+
+pub fn below_normal<T>(work: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = worker(self.0);
+        }
+    }
+    let _restore = Restore(is_background_thread());
+    let _ = worker(true);
+    work()
+}
+
 pub fn worker(background: bool) -> std::io::Result<()> {
     if BACKGROUND.get() == background {
         return Ok(());

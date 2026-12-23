@@ -1401,6 +1401,10 @@ impl Session {
             let (shown, generation) = shell.export_preview_shown()?;
             (generation > after_gen).then_some((shown, generation))
         };
+        let preview_failed = |shell: &Shell| match shell.app.export().state() {
+            Exporting::Configuring { preview: Preview::Failed(why), .. } => Some(why.clone()),
+            _ => None,
+        };
         let run_jumps = |shell: &mut Shell, turn: &mut Turn<'_>, drop_caches: bool| -> Result<(Vec<Option<f64>>, Vec<Value>), String> {
             let mut jumps = Vec::new();
             let mut jump_ms = Vec::new();
@@ -1416,6 +1420,7 @@ impl Session {
                 let mut first = Some(vec![AppEvent::Export(ExportEvent::Seek(hour))]);
                 let mut frames = 0u32;
                 let mut done = None;
+                let mut failed = None;
                 loop {
                     let dt = pace.wait();
                     turn(shell, dt, first.take().unwrap_or_default(), Vec::new())?;
@@ -1426,7 +1431,8 @@ impl Session {
                         done = Some((elapsed, shown));
                         break;
                     }
-                    if elapsed > seconds * 1000.0 {
+                    failed = preview_failed(shell);
+                    if failed.is_some() || elapsed > seconds * 1000.0 {
                         break;
                     }
                 }
@@ -1439,17 +1445,18 @@ impl Session {
                     "wallMs": done.map(|(ms, _)| ms),
                     "renderMs": done.and_then(|_| shell.export_preview_render_ms().map(round)),
                     "frames": frames,
-                    "timedOut": done.is_none(),
+                    "failed": failed,
+                    "timedOut": done.is_none() && failed.is_none(),
                 }));
             }
             Ok((jump_ms, jumps))
         };
         let (jump_ms, jumps) = run_jumps(shell, turn, release_caches)?;
-        let warm_jumps_summary = if release_caches {
-            let (warm_ms, _) = run_jumps(shell, turn, false)?;
-            summary(&warm_ms)
+        let (warm_jumps_summary, warm_jumps) = if release_caches {
+            let (warm_ms, warm_jumps) = run_jumps(shell, turn, false)?;
+            (summary(&warm_ms), warm_jumps)
         } else {
-            Value::Null
+            (Value::Null, Vec::new())
         };
         let mut drag_report = Value::Null;
         if drag_steps > 0 {
@@ -1493,6 +1500,7 @@ impl Session {
             let mut settle_ms = None;
             let mut final_target = None;
             let mut final_shown = None;
+            let mut settle_failed = None;
             loop {
                 let dt = pace.wait();
                 turn(shell, dt, Vec::new(), up_first.take().unwrap_or_default())?;
@@ -1506,7 +1514,8 @@ impl Session {
                         break;
                     }
                 }
-                if elapsed > seconds * 1000.0 {
+                settle_failed = preview_failed(shell);
+                if settle_failed.is_some() || elapsed > seconds * 1000.0 {
                     break;
                 }
             }
@@ -1517,6 +1526,7 @@ impl Session {
                 "finalTargetHour": final_target,
                 "finalShownHour": final_shown,
                 "settleAfterUpMs": settle_ms,
+                "settleFailed": settle_failed,
                 "frameMs": spread(&mut drag_frame_ms),
             });
         }
@@ -1527,6 +1537,7 @@ impl Session {
             "jumpsSummary": summary(&jump_ms),
             "warmJumpsSummary": warm_jumps_summary,
             "jumps": jumps,
+            "warmJumps": warm_jumps,
             "drag": drag_report,
             "livePlayheadBefore": live_before,
             "livePlayheadAfter": live_after,

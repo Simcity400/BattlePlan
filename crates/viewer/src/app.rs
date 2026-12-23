@@ -2262,6 +2262,7 @@ impl Viewer {
         self.overlay_placed_view = Some((placed_pixels, placed_ui_scale.to_bits()));
         self.overlay_fraction = None;
         self.overlay_unpainted = true;
+        (self.overlay_painted_at, self.overlay_owed) = (None, None);
         self.overlay_installed += 1;
         viewer_runtime::redraws::note("made.laid", 1);
     }
@@ -6408,7 +6409,6 @@ impl Viewer {
                     let mut settles = 0;
                     let mut art_place_failed = false;
                     let art_moved = std::mem::take(&mut self.overlay_art_moved);
-                    let for_export = self.for_export();
                     let mut owed = None;
                     loop {
                         let (Some(rows), Some(tables)) = (self.overlay_frame.clone(), self.overlay_tables.clone()) else {
@@ -6576,7 +6576,7 @@ impl Viewer {
                                 Ok(true)
                             },
                         )?;
-                        self.overlay_owed = owed.filter(|_| for_export);
+                        self.overlay_owed = owed.filter(|_| for_export && withheld.is_none());
                         if self.overlay_owed.is_some() {
                             self.overlay_fraction = None;
                         }
