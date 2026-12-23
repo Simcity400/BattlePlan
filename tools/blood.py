@@ -13,6 +13,9 @@
     python tools/blood.py NAME ...                tools/blood/NAME.py, with the compiler on its PATH; it takes its own
                                                   tickets (`import blood`, then `with blood.ticket(...)`)
 
+The files that are joined from each unit's pieces (tools/blood/join.py) are brought up to date before every command that
+runs the compiler, so what is checked, tested and built always holds every piece.
+
 A command waits while the computer is timed or as many as the settings allow are at it, and says for whom
 (tools/blood/tickets.py). A first check, a check, lint or test of everything and a release build are heavy.
 
@@ -48,6 +51,7 @@ sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tools" / "blood"), str(ROOT / "
 
 from build_state import write_json
 from check_support import git_common_dir
+import join
 import scratch
 import tickets
 from tickets import Refused
@@ -145,6 +149,7 @@ def kind(command, arguments):
 def compiler(command, arguments, needs=None, **more):
     folder = toolchain()
     with ticket([needs or kind(command, arguments)], " ".join([command, *arguments])):
+        join.join(TREE / "pkg")
         return tickets.run([str(folder / PARTS[0]), command, *located(arguments)], environment(folder, **more), cwd=TREE)
 
 
@@ -223,8 +228,8 @@ def setup(arguments):
     if not (TREE / ".blood").is_dir():
         scratch.require_free(ROOT, FREE_FLOOR)
     print(f"compiler: {install(source)}", flush=True)
-    print(f"{ROOT.name}: {warm()}")
-    return 0
+    print(f"{ROOT.name}: {warm()}", flush=True)
+    return subprocess.run([sys.executable, str(ROOT / "tools" / "blood" / "libs.py")]).returncode
 
 
 def wide_instructions(program):
@@ -315,6 +320,14 @@ def stubs():
     return 1 if left else 0
 
 
+def uncommitted():
+    """1 when blood/ has files that Git does not know: they are read here, and missing wherever this is merged."""
+    left = subprocess.run(["git", "ls-files", "--others", "--exclude-standard", "--", "blood"], cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True).stdout
+    if left:
+        print("Not in Git, so nobody else gets them:", left.rstrip(), sep="\n", file=sys.stderr)
+    return 1 if left else 0
+
+
 def accepted():
     """The file that says this compiler passed this acceptance test, which takes long and is run once for each pin."""
     files = sorted(path for path in (TREE / "toolchain" / "faults").rglob("*") if path.is_file())
@@ -333,7 +346,8 @@ def ci(arguments):
     parser = argparse.ArgumentParser(prog="python tools/blood.py ci")
     parser.add_argument("--base", default="origin/main", help="what the change is compared with (default origin/main)")
     base = parser.parse_args(arguments).base
-    steps = [("text", lambda: repository_tool("tools/ci.py", "check", "--base", base)),
+    steps = [("uncommitted", uncommitted),
+             ("text", lambda: repository_tool("tools/ci.py", "check", "--base", base)),
              ("tool tests", lambda: repository_tool("tools/test-python.py")),
              ("stubs", stubs),
              ("check", lambda: compiler("check", [])),
@@ -358,6 +372,8 @@ def hook(name, arguments):
     script = ROOT / "tools" / "blood" / f"{name}.py"
     if not script.is_file():
         raise Refused(f"{name} is no command of this tool and there is no tools/blood/{name}.py; see python tools/blood.py")
+    with ticket(["light"], f"the joined files for {name}"):
+        join.join(TREE / "pkg")
     return tickets.run([sys.executable, str(script), *arguments], environment(toolchain(), PYTHONIOENCODING="utf-8:replace"))
 
 

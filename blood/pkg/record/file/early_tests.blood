@@ -1,0 +1,44 @@
+/// The codings of format 1, on bytes written by hand from their description.
+namespace record.file
+
+test "keys of format 1 are steps of up to 128 bits that wrap" {
+    // Section kind 9, first ordinal 0, four keys: 5, back to 3, on to 3 + 2^64, and back to 0.
+    let steps = b"\x09\x00\x04\x0a\x03\x80\x80\x80\x80\x80\x80\x80\x80\x80\x04\x85\x80\x80\x80\x80\x80\x80\x80\x80\x04"
+    let keys: Vec<Key> = []
+    read_keys(steps, .Early { rewrite: .Nothing }, mut keys)?
+    assert keys == [Key { high: 0, low: 5 }, Key { high: 0, low: 3 }, Key { high: 1, low: 3 }, Key { high: 0, low: 0 }]
+    // Cut short, or wider than 128 bits, it is refused.
+    let none: Vec<Key> = []
+    assert (try read_keys(steps[..steps.len() - 1], .Early { rewrite: .Nothing }, mut none)) is .Err(_)
+    let wide = b"\x09\x00\x01".to_vec()
+    for _ in 0..19u64 { wide.push(0xff) }
+    none.clear()
+    assert (try read_keys(wide, .Early { rewrite: .Nothing }, mut none)) is .Err(_)
+}
+
+test "a structured cell of format 1 comes out as today's formats write it" {
+    // The first structured column has a rule of its own; an option is written alike in both.
+    let .Structured { rule } = Rewrite.of(.Recorded(5), .Value(14)) else {
+        assert false
+        return
+    }
+    // States.marked_owners: an option of a list of 32-bit numbers.
+    let out: Vec<u8> = []
+    rewrite_value(rule, b"\x01\x02\x00\x00\x00\x07\x00\x00\x00\x2c\x01\x00\x00", mut out)?
+    assert out.view_of() == b"\x01\x02\x07\xac\x02"
+    out.clear()
+    rewrite_value(rule, b"\x00", mut out)?
+    assert out.view_of() == b"\x00"
+    // Left over bytes, a cut and an unknown tag are refused.
+    for broken in [b"\x00\x00".to_vec(), b"\x01\x02\x00\x00\x00\x07".to_vec(), b"\x02".to_vec()] { assert (try rewrite_value(rule, broken, mut out)) is .Err(_) }
+}
+
+test "an optional number that is the least there is stands for none" {
+    let rewrite = Rewrite.of(.Recorded(526), .Value(1))
+    assert rewrite == .LeastIsNone && rewrite.is_none(std.i64.MIN) && !rewrite.is_none(0)
+    let plane = Plane.with_capacity(.Number, 2)
+    plane.push(.Absent)
+    plane.step_number(1, std.i64.MIN)
+    let today = plane.rewritten(rewrite)?
+    assert today.state(0) == .Absent && today.state(1) == .Missing && today.numbers[1] == NO_REASON
+}
