@@ -1,18 +1,43 @@
+/// The part of a country's people that can be called up, and what an exiled government has.
 namespace engine.country
 
 @derive(Copy)
 pub struct CountryManpower {}
 
+/// Where these lie in the manpower of a country.
 pub const CountryManpower.COUNTRY: engine.memory.Field<CountryManpower, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+pub const CountryManpower.MOBILIZATION: engine.memory.Field<CountryManpower, i64> = engine.memory.Field { offset: 0x10 }
+/// The pool of the exiled, then its limit, both 32 bits.
+pub const CountryManpower.EXILE_POOL: engine.memory.Field<CountryManpower, u64> = engine.memory.Field { offset: 0x18 }
+priv const EXILE_HOST: engine.memory.Field<engine.parts.DiplomacyStatus, i32> = engine.memory.Field { offset: 0x1f0 }
+/// The legitimacy, 64 bits, then the number of leaders, 32 bits.
+priv const EXILE_LEGITIMACY: engine.memory.Field<engine.parts.DiplomacyStatus, engine.memory.Place> = engine.memory.Field { offset: 0x1f8 }
 
+/// What cannot be read is missing, one by one. The last four are there only for a government in exile.
 @derive(Copy, Eq)
 pub struct CountryManpowerRow {
     pub ratio: Option<i64>
     pub host: Option<i32>
-    pub legitimacy: Option<i64>
-    pub leaders: Option<i32>
-    pub exile_pool: Option<i32>
-    pub exile_cap: Option<i32>
+    pub legitimacy: Option<i64> = .None
+    pub leaders: Option<i32> = .None
+    pub exile_pool: Option<i32> = .None
+    pub exile_cap: Option<i32> = .None
 }
 
-pub fn CountryManpower.read_authenticated(country: u64, diplomacy: u64) -> CountryManpowerRow needs { engine.memory.Game } { sys.missing() }
+/// `country` and `diplomacy` must have been checked by the caller.
+pub fn CountryManpower.read_authenticated(country: u64, diplomacy: u64) -> CountryManpowerRow needs { engine.memory.Game } {
+    let manpower = object<CountryManpower>(country.wrapping_add(engine.parts.Country.MANPOWER.offset))
+    let status = object<engine.parts.DiplomacyStatus>(diplomacy)
+    let row = CountryManpowerRow { ratio: manpower.read(CountryManpower.MOBILIZATION), host: status.read(EXILE_HOST) }
+    if (row.host ?? 0) <= 0 { return row }
+    if manpower.read(CountryManpower.EXILE_POOL) is .Some(both) {
+        row.exile_pool = .Some(both.to_i32())
+        row.exile_cap = .Some((both >> 32).to_i32())
+    }
+    let exile: [u8; 12] = [0; 12]
+    if engine.memory.read_bytes(status.address_of(EXILE_LEGITIMACY), mut exile) {
+        row.legitimacy = .Some(std.bytes.load_u64_le(exile, 0).to_i64())
+        row.leaders = .Some(std.bytes.load_u32_le(exile, 8).to_i32())
+    }
+    row
+}

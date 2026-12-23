@@ -1,0 +1,267 @@
+namespace engine.country
+
+priv const FACTIONS_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+priv const GS: u64 = 0x1000
+priv const ALLIES: u64 = 0x3000
+priv const EMPTY: u64 = 0xb000
+priv const ALLIES_ID: u64 = 0x4_0000_0058
+priv const EMPTY_ID: u64 = 0x1_0000_0000
+priv const TEMPLATE_AT: u64 = 0xbc00
+priv const HEAP: u64 = 0x4000
+priv const MEMBER_LIST: u64 = 0x4300
+priv const FIRST_COUNTRY: u64 = 0x5000
+priv const SECOND_COUNTRY: u64 = 0x7000
+priv const FIRST_DIPLOMACY: u64 = 0x9000
+priv const SECOND_DIPLOMACY: u64 = 0xa000
+priv const FACTION_OF: u64 = engine.parts.DiplomacyStatus.FACTION.offset
+priv const COUNTRY_OF: u64 = engine.parts.DiplomacyStatus.COUNTRY.offset
+
+priv fn name_it(mut made: Made, faction: u64, name: [u8]) {
+    let at = faction + Faction.NAME.offset
+    if name.len() <= 15 {
+        made.put_text(at, name)
+        return
+    }
+    made.put_64(at, HEAP)
+    made.put_64(at + 16, name.len())
+    made.put_64(at + 24, name.len())
+    made.put(HEAP, name)
+    made.put_8(HEAP + name.len(), 0)
+}
+
+/// Two factions, the second without members, and two countries, the first with the slots 1 and 3 and the number 7.
+priv fn factions() -> Made {
+    let made = Made.new(0, 0xc000)
+    made.put_list(GS + engine.world.GameState.COUNTRIES.offset, 0x2000, 4)
+    made.put_list(GS + engine.world.GameState.COUNTRY_LINKS.offset, 0x2100, 8)
+    for (slot, pointer) in [(0u64, std.u64.MAX), (1, FIRST_COUNTRY), (2, SECOND_COUNTRY), (3, FIRST_COUNTRY)] { made.put_64(0x2000 + slot * 8, pointer) }
+    for (raw, slot) in [(1u64, 1u32), (2, 2), (3, 1), (7, 1)] { made.put_32(0x2100 + raw * 4, slot) }
+    for (country, id, diplomacy) in [(FIRST_COUNTRY, 7u32, FIRST_DIPLOMACY), (SECOND_COUNTRY, 2, SECOND_DIPLOMACY)] {
+        made.put_table(country, Country.VTABLE_RVA)
+        made.put_32(country + Country.ID.offset, id)
+        made.put_64(country + Country.DIPLOMACY_STATUS.offset, diplomacy)
+        made.put_table(diplomacy, engine.parts.DiplomacyStatus.VTABLE_RVA)
+        made.put_64(diplomacy + COUNTRY_OF, country)
+        made.put_64(diplomacy + FACTION_OF, ALLIES)
+    }
+    made.put_64(GS + engine.world.GameState.FACTION_SYSTEM.offset, 0x2200)
+    made.put_table(0x2200, FactionSystem.VTABLE_RVA)
+    made.put_list(0x2200 + FactionSystem.FACTIONS.offset, 0x2300, 2)
+    made.put_64(0x2300, ALLIES)
+    made.put_64(0x2308, EMPTY)
+    for (faction, id, red, overridden) in [(ALLIES, ALLIES_ID, 0x3ea2_a2a3u32, 0u8), (EMPTY, EMPTY_ID, 0x3f80_0000, 1)] {
+        made.put_table(faction, Faction.VTABLE_RVA)
+        made.put_64(faction + Faction.REFERENCE.offset, id)
+        made.put_table(faction + Faction.COLOR.offset, FactionColor.VTABLE_RVA)
+        for i in 0u64..4 { made.put_32(faction + Faction.COLOR.offset + FactionColor.COMPONENTS + i * 4, red + i.to_u32()) }
+        made.put_8(faction + Faction.IS_COLOR_OVERRIDDEN.offset, overridden)
+    }
+    made.put_64(ALLIES + Faction.TEMPLATE.offset, TEMPLATE_AT)
+    made.put_table(TEMPLATE_AT, engine.parts.FactionTemplate.VTABLE_RVA)
+    made.put_32(TEMPLATE_AT + engine.parts.FactionTemplate.IDENTIFIER_TOKEN.offset, 0x4c1a_0042)
+    name_it(mut made, ALLIES, b"Axis")
+    name_it(mut made, EMPTY, b"")
+    made.put_list(ALLIES + Faction.MEMBERS.offset, MEMBER_LIST, 2)
+    made.put_64(MEMBER_LIST, SECOND_COUNTRY)
+    made.put_64(MEMBER_LIST + 8, FIRST_COUNTRY)
+    made.put_64(MEMBER_LIST + 16, std.u64.MAX)
+    made
+}
+priv fn colors(red: u32) -> [u32; 4] { [red, red + 1, red + 2, red + 3] }
+
+test "factions keep their numbers whole, their names and their colours" {
+    provide { engine.memory.Memory.Recorded(factions().image()), exe.sites.Sites.Synthetic(FACTIONS_HERE), engine.memory.Known.Nothing } {
+        let rows: Vec<FactionRow> = []
+        let names: Vec<u8> = []
+        let visited: Vec<(u64, u64)> = []
+        let (walk, is_complete) = Faction.walk(GS, mut rows, mut names) { pointer, id => visited.push((pointer, id)) }
+        assert walk == FactionNameWalk { outcome: .Rows(2), bytes_len: 4, required_bytes: 4 }
+        assert is_complete
+        assert visited == [(ALLIES, ALLIES_ID), (EMPTY, EMPTY_ID)]
+        assert names == b"Axis"
+        assert rows == [
+            FactionRow { id: ALLIES_ID, name_start: 0, name_len: 4, template_token: .Some(0x4c1a_0042), color: colors(0x3ea2_a2a3), color_overridden: 0 }
+            FactionRow { id: EMPTY_ID, name_start: 4, name_len: 0, template_token: .None, color: colors(0x3f80_0000), color_overridden: 1 }
+        ]
+    }
+}
+
+test "a long name with any bytes is whole" {
+    let made = factions()
+    let name: Vec<u8> = [i.to_u8() for i in 0u32..256]
+    name_it(mut made, ALLIES, name)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(FACTIONS_HERE), engine.memory.Known.Nothing } {
+        let rows: Vec<FactionRow> = []
+        let names: Vec<u8> = []
+        let (walk, _) = Faction.walk(GS, mut rows, mut names) { _, _ => }
+        assert walk.outcome == .Rows(2)
+        assert names == name
+    }
+}
+
+test "a name that is not one refuses the names, but the factions behind it are still met" {
+    let text = ALLIES + Faction.NAME.offset
+    let unended = factions()
+    unended.put_8(text + 4, 33)
+    let nowhere = factions()
+    name_it(mut nowhere, ALLIES, Vec.filled(256, 120u8))
+    for (made, reason) in [
+        (factions().with_64(text + 16, 16), "faction name header invalid")
+        (factions().with_64(text + 24, 14), "faction name header invalid")
+        (unended, "faction name terminator unreadable or invalid")
+        (nowhere.with_64(text, 0), "faction name pointer unreadable or null")
+    ] {
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(FACTIONS_HERE), engine.memory.Known.Nothing } {
+            let rows: Vec<FactionRow> = []
+            let names: Vec<u8> = []
+            let met: u64 = 0
+            let (walk, is_complete) = Faction.walk(GS, mut rows, mut names) { _, _ => met += 1 }
+            assert walk == FactionNameWalk { outcome: .Unavailable(reason.clone()), bytes_len: 0, required_bytes: 0 }
+            assert is_complete && met == 2
+            assert rows.is_empty() && names.is_empty()
+        }
+    }
+}
+
+test "members keep the game's order and the countries' own numbers" {
+    provide { engine.memory.Memory.Recorded(factions().image()), exe.sites.Sites.Synthetic(FACTIONS_HERE), engine.memory.Known.Nothing } {
+        let rows: Vec<MemberRow> = []
+        FactionSystem.walk_members(GS, mut rows)?
+        assert rows == [MemberRow { country: 2, faction: ALLIES_ID, ordinal: 0 }, MemberRow { country: 7, faction: ALLIES_ID, ordinal: 1 }]
+    }
+}
+
+test "members and countries must agree about the faction" {
+    let made = factions()
+    let count = ALLIES + Faction.MEMBER_COUNT.offset
+    for (changed, reason) in [
+        (made.with_64(MEMBER_LIST, 0), "faction member pointer unreadable or null")
+        (made.with_64(MEMBER_LIST + 8, SECOND_COUNTRY), "country has duplicate faction membership")
+        (made.with_64(SECOND_COUNTRY, 0), "country vtable mismatch")
+        (made.with_64(SECOND_DIPLOMACY, 0), "country diplomacy vtable mismatch")
+        (made.with_64(SECOND_DIPLOMACY + COUNTRY_OF, FIRST_COUNTRY), "country diplomacy owner differs from country")
+        (made.with_64(SECOND_DIPLOMACY + FACTION_OF, EMPTY), "country faction differs from membership roster")
+        (made.with_64(SECOND_DIPLOMACY + FACTION_OF, 0), "country faction differs from membership roster")
+        (made.with_64(0x2008, SECOND_COUNTRY), "country slot and object resolve to different countries")
+        (made.with_32(count, 1), "country faction is missing from member roster")
+        (made.with_32(count, 4), "faction members unreadable or invalid")
+    ] {
+        provide { engine.memory.Memory.Recorded(changed.image()), exe.sites.Sites.Synthetic(FACTIONS_HERE), engine.memory.Known.Nothing } {
+            let rows: Vec<MemberRow> = []
+            assert why(try FactionSystem.walk_members(GS, mut rows)) == reason
+        }
+    }
+}
+
+test "the reserved country can be a member, and only it has the number 0" {
+    let made = factions()
+    made.bytes.resize_u8(0x11000, 0)
+    made.put_64(0x2000, 0xd000)
+    made.put_table(0xd000, Country.VTABLE_RVA)
+    made.put_64(0xd000 + Country.DIPLOMACY_STATUS.offset, 0xf000)
+    made.put_table(0xf000, engine.parts.DiplomacyStatus.VTABLE_RVA)
+    made.put_64(0xf000 + COUNTRY_OF, 0xd000)
+    made.put_64(0xf000 + FACTION_OF, ALLIES)
+    made.put_list(ALLIES + Faction.MEMBERS.offset, MEMBER_LIST, 3)
+    made.put_64(MEMBER_LIST + 16, 0xd000)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(FACTIONS_HERE), engine.memory.Known.Nothing } {
+        let rows: Vec<MemberRow> = []
+        FactionSystem.walk_members(GS, mut rows)?
+        assert rows.len() == 3
+        assert rows[2] == MemberRow { country: 0, faction: ALLIES_ID, ordinal: 2 }
+        assert why(try CountryReader.new(GS)?.resolve(0)) == "country id is zero"
+    }
+    let twice = made.with_64(MEMBER_LIST + 24, 0xd000)
+    twice.put_list(ALLIES + Faction.MEMBERS.offset, MEMBER_LIST, 4)
+    for (changed, reason) in [
+        (made.with_64(0x2000, SECOND_COUNTRY), "reserved country id is not zero")
+        (made.with_64(0xf000 + FACTION_OF, 0), "country faction differs from membership roster")
+        (made.with_64(0xf000 + COUNTRY_OF, FIRST_COUNTRY), "country diplomacy owner differs from country")
+        (twice, "country has duplicate faction membership")
+    ] {
+        provide { engine.memory.Memory.Recorded(changed.image()), exe.sites.Sites.Synthetic(FACTIONS_HERE), engine.memory.Known.Nothing } {
+            let rows: Vec<MemberRow> = []
+            assert why(try FactionSystem.walk_members(GS, mut rows)) == reason
+        }
+    }
+}
+
+test "no factions are right only when no country is in one" {
+    let made = factions()
+    made.put_list(0x2200 + FactionSystem.FACTIONS.offset, 0, 0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(FACTIONS_HERE), engine.memory.Known.Nothing } {
+        let rows: Vec<FactionRow> = []
+        let names: Vec<u8> = []
+        let (walk, is_complete) = Faction.walk(GS, mut rows, mut names) { _, _ => }
+        assert walk.outcome == .Rows(0) && is_complete
+        let members: Vec<MemberRow> = []
+        assert why(try FactionSystem.walk_members(GS, mut members)) == "country faction is missing from member roster"
+    }
+    made.put_64(FIRST_DIPLOMACY + FACTION_OF, 0)
+    made.put_64(SECOND_DIPLOMACY + FACTION_OF, 0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(FACTIONS_HERE), engine.memory.Known.Nothing } {
+        let members: Vec<MemberRow> = []
+        FactionSystem.walk_members(GS, mut members)?
+        assert members.is_empty()
+    }
+}
+
+priv const SLOTS_AT: u64 = 0x8000
+priv const SPYMASTER: [u8; 29] = b"GER_wilhelm_canaris_spymaster"
+priv fn advisors() -> Made {
+    let made = factions()
+    made.bytes.resize_u8(0x11000, 0)
+    made.put_list(ALLIES + Faction.ADVISOR_SLOTS, SLOTS_AT, 3)
+    made.put_64(SLOTS_AT, 0xd000)
+    made.put_64(SLOTS_AT + 2 * Faction.ADVISOR_SLOT_STRIDE, 0xd200)
+    for advisor in [0xd000u64, 0xd200] { made.put_table(advisor, engine.equipment.Advisor.VTABLE_RVA) }
+    made.put_text(0xd000 + engine.equipment.Advisor.IDEA_TOKEN.offset, b"GER_theorist")
+    let long = 0xd200 + engine.equipment.Advisor.IDEA_TOKEN.offset
+    made.put_64(long, 0xe000)
+    made.put_64(long + 16, SPYMASTER.len())
+    made.put_64(long + 24, 31)
+    made.put(0xe000, SPYMASTER)
+    made
+}
+
+test "advisors keep the slot they stand in and their token" {
+    provide { engine.memory.Memory.Recorded(advisors().image()), exe.sites.Sites.Synthetic(FACTIONS_HERE), engine.memory.Known.Nothing } {
+        let rows: Vec<AdvisorRow> = []
+        let bytes: Vec<u8> = []
+        assert Faction.walk_advisors(GS, mut rows, mut bytes) == FactionNameWalk { outcome: .Rows(2), bytes_len: 41, required_bytes: 41 }
+        assert rows == [AdvisorRow { faction: ALLIES_ID, ordinal: 0, token_start: 0, token_len: 12 }, AdvisorRow { faction: ALLIES_ID, ordinal: 2, token_start: 12, token_len: 29 }]
+        assert bytes[..12] == b"GER_theorist"[..]
+        assert bytes[12..] == SPYMASTER[..]
+    }
+    let unended = advisors()
+    unended.put_8(0xe000 + SPYMASTER.len(), 33)
+    for (made, reason) in [
+        (advisors().with_64(0xd200, 7), "faction advisor vtable mismatch")
+        (advisors().with_64(EMPTY, 7), "faction vtable mismatch")
+        (advisors().with_64(ALLIES + Faction.ADVISOR_SLOTS, 0x9_0000), "faction advisor slot unreadable")
+        (unended, "character string terminator unreadable or invalid")
+    ] {
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(FACTIONS_HERE), engine.memory.Known.Nothing } {
+            let rows: Vec<AdvisorRow> = []
+            let bytes: Vec<u8> = []
+            assert Faction.walk_advisors(GS, mut rows, mut bytes).outcome == .Unavailable(reason.clone())
+            assert rows.is_empty() && bytes.is_empty()
+        }
+    }
+}
+
+test "the manpower of a faction's members is signed and replaces what was there" {
+    let made = factions()
+    let pool = ALLIES + Faction.MANPOWER_POOL.offset
+    made.put_table(pool, engine.parts.ArmyManpowerValues.VTABLE_RVA)
+    made.put_list(pool + engine.parts.ArmyManpowerValues.DATA.offset, 0x4400, 2)
+    made.put_32(0x4400, 0x8000_0001)
+    made.put_i32(0x4404, std.i32.MIN)
+    made.put_i32(0x440c, std.i32.MAX)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(FACTIONS_HERE), engine.memory.Known.Nothing } {
+        let output: Vec<ManpowerContribution> = [ManpowerContribution { country: 9, value: 9 }]
+        Faction.manpower_into(ALLIES, mut output)?
+        assert output == [ManpowerContribution { country: 0x8000_0001, value: std.i32.MIN }, ManpowerContribution { country: 0, value: std.i32.MAX }]
+        assert why(try Faction.manpower_into(EMPTY, mut output)) == "faction manpower pool vtable mismatch"
+    }
+}
