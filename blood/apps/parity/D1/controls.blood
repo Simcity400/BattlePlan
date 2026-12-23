@@ -1,0 +1,215 @@
+/// Controls, icons, pictures in boxes, and lines of text.
+namespace parity_d1
+
+priv struct Look { tokens: draw.style.Tokens, styles: draw.style.FamilyStyles }
+priv fn look_of(design: draw.style.Design, mode: draw.style.Mode, scale: f32) -> Look needs { sys.maths.C64 } {
+    let tokens = draw.style.Tokens.resolved(design, design.theme(mode), draw.style.Scale.from_factor(scale) ?? draw.style.Scale.ONE)
+    let styles = tokens.styles(design)
+    Look { tokens: move tokens, styles }
+}
+
+pub fn control_answers(cases: str, mut out: str, text: glyph.Text) needs { sys.maths.C, sys.maths.C64, glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs } {
+    let design = draw.style.Design.built_in()
+    let looks = [look_of(design, .Dark, 1.0), look_of(design, .Light, 1.25)]
+    let drawings = draw.icons.Drawings.new()
+    let numbers: Map<u32, u64> = Map.new()
+    provide { draw.text.Plain.Glyphs(text, glyph.INTER), draw.text.Measure.Pilled(draw.text.PillLook.of(looks[0].tokens)) } {
+        for line in cases.lines() {
+            let words = line.split("\t")
+            let w = Words.of(words[0])
+            let what = w.word()
+            let count = answer_control(design, looks, drawings, what, mut w, words, mut out)
+            if count { continue }
+            answer_text(looks[0].tokens, words, mut numbers, mut out)
+        }
+    }
+}
+
+/// `false` for a line about text.
+priv fn answer_control(design: draw.style.Design, looks: [Look], drawings: draw.icons.Drawings, what: str, mut w: Words, words: [str], mut out: str) -> bool needs { sys.maths.C64 } {
+    let answer = ""
+    match what {
+        "control" => {
+            put_control(looks, mut w, number(words[1]), mut answer)
+            put_line(mut out, words, 2, answer)
+            return true
+        }
+        "sizes" => {
+            let look = looks[w.n()]
+            let c = look.styles.chrome
+            let which = w.word()
+            if which == "once" {
+                put_switchsize(mut answer, draw.controls.switch_size(c))
+                for size in [draw.controls.zoom_size(c), draw.controls.caption_size(c), draw.controls.shell_icon_button_size(c)] { answer.push(" "); put_iconbuttonsize(mut answer, size) }
+                answer.push(" ")
+                put_chipsize(mut answer, draw.controls.shell_chip(c))
+                answer.push(" ")
+                put_chipsize(mut answer, draw.controls.widget_chip(look.tokens, look.styles.frame))
+                answer.push(" ")
+                put_pagemeasures(mut answer, draw.controls.PageMeasures.of(look.tokens, look.styles))
+            } else {
+                let density: draw.controls.Density = if which == "Regular" { .Regular } else { .Menu }
+                put_menusize(mut answer, draw.controls.menu_size(c, density))
+                for size in [draw.controls.field_size(c, density), draw.controls.button_size(c, density, .Regular), draw.controls.button_size(c, density, .Small)] { answer.push(" "); put_controlsize(mut answer, size) }
+                answer.push(" ")
+                put_segmentsize(mut answer, draw.controls.segment_size(c, density))
+                answer.push(" ")
+                put_iconbuttonsize(mut answer, draw.controls.icon_button_size(c, density))
+                answer.push(" ")
+                put_rowsize(mut answer, draw.controls.row_size(c, density))
+                answer.push(" ")
+                put_slidersize(mut answer, draw.controls.slider_size(c, density))
+                answer.push(" ")
+                put_keycapsize(mut answer, draw.controls.keycap_size(c, density))
+            }
+        }
+        "floating" => put_chromestyle(mut answer, draw.controls.floating_chrome(looks[w.n()].styles.chrome))
+        "drawing" => {
+            let tokens = looks[w.n()].tokens
+            let name = w.word()
+            for role in draw.style.ColourRole.ALL { if role.name() == name { put_vec_colourrole(mut answer, draw.controls.roles_drawing(tokens, [draw.marks.Rgba.from_colour(tokens.colour.get(role)).bits, 0])) } }
+        }
+        "held" => {
+            put_option_str(mut answer, draw.controls.Availability.held_if(true, "why").reason())
+            answer.push(" ")
+            put_option_str(mut answer, draw.controls.Availability.held_if(false, "why").reason())
+        }
+        "icon" => {
+            let .Some(icon) = draw.icons.Icon.from_name(w.word()) else { assert false; return true }
+            let parts = drawings.parts(icon)
+            answer.push("\"${icon.art().handle}\" [")
+            for i in 0..parts.len() {
+                if i > 0 { answer.push(", ") }
+                put_part(mut answer, parts[i])
+            }
+            answer.push("]")
+        }
+        "grid" => answer = "${bits(drawings.grid)} ${bits(drawings.stroke)}"
+        "art" => {
+            let rect = w.rect()
+            let size = [w.n().to_u32(), w.n().to_u32()]
+            let content = [w.n().to_u32(), w.n().to_u32(), w.n().to_u32(), w.n().to_u32()]
+            let look = draw.icons.ArtLook { size, luminance: 0.5, opaque: true, content }
+            let shown = draw.icons.pixels(rect)
+            answer = "${rect_text(draw.icons.contained(rect, size))} | ${rect_text(draw.icons.trimmed(rect, look))} | ${rect_text(draw.icons.snapped(rect))} | [${shown[0]}, ${shown[1]}]"
+        }
+        _ => return false
+    }
+    put_line(mut out, words, 1, answer)
+    true
+}
+
+priv fn kind_of(n: u64) -> draw.controls.Kind { match n % 5 { 0 => .Primary, 1 => .Secondary, 2 => .Quiet, 3 => .Danger, _ => .Link } }
+priv fn put_control(looks: [Look], mut w: Words, case: u64, mut out: str) needs { sys.maths.C64 } {
+    let what = w.n()
+    let look = looks[w.n()]
+    let scale = w.f()
+    let opacity = w.f()
+    let a = w.yes()
+    let b = w.yes()
+    let c = w.f()
+    let n = w.n()
+    let live = draw.controls.Live { hovered: w.yes() }
+    let amount = w.word()
+    if amount != "-" { live.hover_amount = .Some(std.f32.from_bits(hex(amount).to_u32())) }
+    live.pressed = w.yes()
+    live.ring = w.yes()
+    live.held = w.yes()
+    let rect = w.rect()
+    let color = w.color()
+    let p = draw.controls.Paint { c: look.styles.chrome, tokens: look.tokens, scale, opacity }
+    let sheet = draw.marks.Sheet.new()
+    let key = draw.marks.Key { bits: case }
+    let round = c * 9.0
+    match what {
+        0 => draw.controls.floating_surface(mut sheet.out, p, key, rect, draw.style.FloatingSurface.ALL[n % 4], round, if a { .Some(draw.style.ElevationRole.ALL[n % 11]) } else { .None })
+        1 => draw.controls.ring(mut sheet.out, p, key, rect, round, a)
+        2 => draw.controls.switch(mut sheet.out, p, key, rect, match n % 3 { 0 => .On, 1 => .Off, _ => .Unknown }, if a { if b { 1.0 } else { 0.0 } } else { c }, live)
+        3 => draw.controls.slider(mut sheet.out, p, key, rect, c * 1.4f32 - 0.2f32, live)
+        4 => draw.controls.segment(mut sheet.out, p, key, rect, a, live)
+        5 => draw.controls.track(mut sheet.out, p, key, rect)
+        6 => draw.controls.tab(mut sheet.out, p, key, rect, a, live)
+        7 => draw.controls.button(mut sheet.out, p, key, rect, kind_of(n), live)
+        8 => draw.controls.button_face(mut sheet.out, p, key, rect, round, kind_of(n), live)
+        9 => draw.controls.icon_button(mut sheet.out, p, key, rect, a, live)
+        10 => draw.controls.row(mut sheet.out, p, key, rect, a, b, live)
+        11 => draw.controls.field(mut sheet.out, p, key, rect, a, b, c)
+        12 => draw.controls.search(mut sheet.out, p, key, rect, a, live)
+        13 => draw.controls.nav(mut sheet.out, p, key, rect, a, live)
+        14 => draw.controls.nav_item(mut sheet.out, p, key, rect, a, live)
+        15 => draw.controls.swatch(mut sheet.out, p, key, rect, if a { .Some(color) } else { .None }, round, live)
+        16 => {
+            let colours: Vec<draw.marks.Rgba> = Vec.filled(n % 6, color)
+            draw.controls.samples(mut sheet.out, p, key, rect, colours, round)
+        }
+        17 => {
+            draw.controls.keycap_face(mut sheet.out, p, key, rect, a)
+            draw.controls.keycap_group(mut sheet.out, p, key.child("group"), rect, live)
+        }
+        _ => draw.controls.keycap_field(mut sheet.out, p, key, rect, a)
+    }
+    sheet.settle(draw.marks.Fades.NONE)
+    let list = sheet.draw_list()
+    for i in 0..list.len() {
+        if i > 0 { out.push(" ") }
+        put_mark(mut out, list[i].0)
+    }
+    let chrome = look.styles.chrome
+    let inks = [draw.controls.segment_ink(chrome, a, live), draw.controls.button_ink(chrome, kind_of(n), live), draw.controls.icon_ink(chrome, a, live), draw.controls.ink(chrome, kind_of(n))]
+    out.push(" [")
+    for i in 0..4 { if i > 0 { out.push(", ") }; put_colourrole(mut out, inks[i]) }
+    out.push("] ")
+    let chip = draw.controls.widget_chip(look.tokens, look.styles.frame)
+    put_colourrole(mut out, chip.label_ink(a, b))
+    out.push(" ${chip.is_plated(a)}")
+}
+
+priv fn style_of(tokens: draw.style.Tokens, name: str) -> glyph.TypeStyle {
+    for role in draw.style.TypeRole.ALL { if role.name() == name { return tokens.type_scale.get(role) } }
+    tokens.diagnostics
+}
+priv fn renumbered(mut numbers: Map<u32, u64>, id: glyph.GlyphId) -> u64 {
+    let next = numbers.len()
+    if numbers.lookup(id.number) is .Some(n) { return n }
+    numbers.insert(id.number, next)
+    next
+}
+priv const WORDS: [str; 23] = [
+    "1,234", "12.5K", "-7", "−42%", "+3.75M", "1.2.3", "99 of 100", "", " 5 ", "0", "12:30", "Production Lines", "‹name›", "‹adjective› Army of ‹name›", "a ‹ b", "‹value› per day", "Łódź ‹text›", "7,500 ‹value›", "‹value›‹value›",
+    "The 1st Panzer Division", "3×4", "‹nam", "1234567890123",
+]
+priv fn answer_text(tokens: draw.style.Tokens, words: [str], mut numbers: Map<u32, u64>, mut out: str) needs { draw.text.Measure } {
+    match words[0] {
+        "pill" => {
+            let look = draw.text.PillLook.of(tokens)
+            let answer = "${bits(look.pad)} ${bits(look.radius)} "
+            put_word(mut answer, look.ink.bits)
+            answer.push(" ")
+            put_word(mut answer, look.plate.bits)
+            put_line(mut out, words, 1, answer)
+        }
+        "words" => {
+            let text = words[1].clone()
+            let ends = ["$end" for end in draw.text.cuts(text)]
+            put_line(mut out, words, 2, "\"${draw.text.in_words(text)}\" [${std.text.join(ends, ", ")}] ${draw.text.holds_unrecorded(text)}")
+        }
+        "widest" => {
+            let style = style_of(tokens, words[1])
+            put_line(mut out, words, 2, "${bits(draw.text.Measure.widest(WORDS, style))} ${bits(draw.text.Measure.widest([], style))}")
+        }
+        _ => {
+            let style = style_of(tokens, words[2])
+            let most: Option<f32> = if words[3] == "-" { .None } else { .Some(std.f32.from_bits(hex(words[3]).to_u32())) }
+            let line = draw.text.Measure.shape(words[1], style, most)
+            let answer = "${bits(draw.text.Measure.width(words[1], style))} ${bits(line.width)} ${bits(line.ascent)} ${bits(line.descent)} ${line.truncated} ${line.is_number}"
+            for g in line.glyphs { let n = renumbered(mut numbers, g.id); answer.push(" $n:${g.x}:${g.y}") }
+            for p in line.pills { answer.push(" pill ${p.first} ${p.end} ${bits(p.lead)} ${bits(p.width)} ${bits(p.radius)}") }
+            if line.digits is .Some(digits) {
+                answer.push(" digits")
+                for g in digits.get() { let n = renumbered(mut numbers, g); answer.push(" $n") }
+            }
+            put_line(mut out, words, 4, answer)
+        }
+    }
+}
+priv fn put_word(mut out: str, value: u32) { out.push(bits(std.f32.from_bits(value))) }

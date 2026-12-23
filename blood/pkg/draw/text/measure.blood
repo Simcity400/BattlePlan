@@ -16,17 +16,17 @@ pub fn PillLook.of(tokens: draw.style.Tokens) -> PillLook {
 
 pub service Measure {
     /// One line. With `max_width` a longer one loses its end and gets three dots.
-    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> Line
-    fn width(words: str, style: glyph.TypeStyle) -> f32
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> Line from {}
+    fn width(words: str, style: glyph.TypeStyle) -> f32 from {}
     /// The width of the widest, 0 for none.
-    fn widest(words: [str], style: glyph.TypeStyle) -> f32
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 from {}
 }
 
 /// Text without pills, straight from the fonts.
 pub service Plain {
-    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> glyph.ShapedText
-    fn width(words: str, style: glyph.TypeStyle) -> f32
-    fn widest(words: [str], style: glyph.TypeStyle) -> f32
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> glyph.ShapedText from {}
+    fn width(words: str, style: glyph.TypeStyle) -> f32 from {}
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 from {}
 }
 pub layer Plain.Glyphs(text: view glyph.Text, choice: glyph.Choice): Plain needs { glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs } {
     fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> glyph.ShapedText { text.shape(choice, words, style, max_width) }
@@ -74,7 +74,15 @@ priv fn line_width(look: PillLook, words: str, style: glyph.TypeStyle) -> f32 ne
     if !holds_unrecorded(words) { return Plain.width(words, style) }
     // Rust adds up from -0.
     let sum: f32 = -0.0
-    for part in parts(words) { sum += if part.sign is .Some(kind) { Plain.width(kind.word(), style) + look.pad + look.pad } else { Plain.width(words[part.from..part.to], style) } }
+    for part in parts(words) {
+        if part.sign is .Some(kind) {
+            let word = Plain.width(kind.word(), style)
+            sum += word + look.pad + look.pad
+        } else {
+            let plain = Plain.width("${words[part.from..part.to]}", style)
+            sum += plain
+        }
+    }
     sum
 }
 /// The stretches one after the other, each sign as its word on a pill.
@@ -82,7 +90,9 @@ priv fn lay_parts(look: PillLook, words: str, style: glyph.TypeStyle) -> Line ne
     let out = Line {}
     let pen: f32 = 0.0
     for part in parts(words) {
-        let (shaped, pad): (glyph.ShapedText, f32) = if part.sign is .Some(kind) { (Plain.shape(kind.word(), style, .None), look.pad) } else { (Plain.shape(words[part.from..part.to], style, .None), 0.0) }
+        let pad: f32 = if part.sign is .Some(_) { look.pad } else { 0.0 }
+        let said = if part.sign is .Some(kind) { kind.word() } else { "${words[part.from..part.to]}" }
+        let shaped = Plain.shape(said, style, .None)
         out.ascent = out.ascent.max(shaped.ascent)
         out.descent = out.descent.max(shaped.descent)
         let first = out.glyphs.len()

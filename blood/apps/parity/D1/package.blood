@@ -3,5 +3,7 @@ Package {
     name: "parity_d1"
     entry: "parity_d1.main"
     caps: [.Env, .Fs, .Stdio, .Scheduler]
+    // `Plain.Glyphs` stands on HarfBuzz.
+    ffi: Ffi {}
     deps: [Dep { name: "draw", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }, Dep { name: "glyph", allow_ffi: true, caps: [.Env, .Fs, .Scheduler] }, Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }]
 }

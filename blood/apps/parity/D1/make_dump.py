@@ -7,13 +7,15 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PKG = HERE.parents[2] / "pkg"
-SOURCES = [*sorted((PKG / "draw" / "style").glob("*.blood")), PKG / "glyph" / "glyph.blood"]
+SOURCES = [*sorted((PKG / "draw" / "style").glob("*.blood")), PKG / "draw" / "controls" / "metrics.blood", PKG / "draw" / "icons" / "icons.blood", PKG / "glyph" / "glyph.blood"]
 NUMBERS = {"f32", "f64", "bool", "u8", "u16", "u32", "u64", "i32", "str"}
 # Fields that only the Blood type has, and types Rust writes as a tuple or a bare list.
 EXTRA = {("Tokens", "spring")}
 TUPLES = {"ColourRoles", "Scale", "Seen"}
 LISTS = {"Span"}
-WANTED = ["Option<f32>", "[f32; 3]", "[f64; 3]", "[u32; 4]", "(f32, f32)", "Vec<Srgb8>", "Option<Spring>", "Option<Motion>", "Tokens", "Theme", "FamilyStyles", "Backdrop", "GlassRecipe", "GateReport", "Follower", "Hsv"]
+# What Rust calls the same type.
+NAMES = {"SwitchSize": "Switch", "ControlSize": "Control", "SegmentSize": "Segment", "IconButtonSize": "IconButton", "RowSize": "Row", "SliderSize": "Slider", "KeycapSize": "Keycap", "MenuSize": "Menu", "ChipSize": "Metrics", "PageMeasures": "Measures"}
+WANTED = ["SwitchSize", "ControlSize", "SegmentSize", "IconButtonSize", "RowSize", "SliderSize", "KeycapSize", "MenuSize", "ChipSize", "PageMeasures", "Part", "ColourRole", "ChromeStyle", "Vec<ColourRole>", "Option<str>", "Option<f32>", "[f32; 3]", "[f64; 3]", "[u32; 4]", "(f32, f32)", "Vec<Srgb8>", "Option<Spring>", "Option<Motion>", "Tokens", "Theme", "FamilyStyles", "Backdrop", "GlassRecipe", "GateReport", "Follower", "Hsv"]
 
 
 def split(text):
@@ -40,7 +42,7 @@ def declarations():
     out = {}
     for path in SOURCES:
         text = re.sub(r"//.*", "", path.read_text(encoding="utf-8"))
-        space = "glyph" if path.name == "glyph.blood" else "draw.style"
+        space = re.search(r"^namespace (\S+)", text, re.M)[1]
         for m in re.finditer(r"^(?:pub |priv )?(struct|enum) (\w+) (\{)", text, re.M):
             parts = split(body(text, m.start(3)))
             if m[1] == "struct":
@@ -61,7 +63,7 @@ def name_of(kind):
 
 def printer(kind):
     """The name of the function that prints `kind`, made when first asked for."""
-    kind = kind.strip().removeprefix("glyph.").removeprefix("draw.style.")
+    kind = kind.strip().removeprefix("glyph.").removeprefix("draw.style.").removeprefix("draw.controls.")
     if kind in NUMBERS:
         return f"put_{kind}"
     if kind in made:
@@ -93,7 +95,7 @@ def printer(kind):
         if what == "struct" and kind in TUPLES:
             lines = [f'    out.push("{kind}(")', f"    {printer(fields[0][1])}(mut out, x.{fields[0][0]})", '    out.push(")")']
         elif what == "struct":
-            open_, close = ("[", "]") if kind in LISTS else (f"{kind} {{ ", " }")
+            open_, close = ("[", "]") if kind in LISTS else (f"{NAMES.get(kind, kind)} {{ ", " }")
             lines = [f'    out.push("{open_}")']
             first = True
             for field, of in fields:
@@ -106,6 +108,13 @@ def printer(kind):
         else:
             lines = ["    match x {"]
             for case in fields:
+                if m := re.match(r"(\w+) \{(.*)\}$", case, re.S):
+                    named = [part.split(": ") for part in split(m[2])]
+                    lines += [f"        .{m[1]} {{ {', '.join(n for n, _ in named)} }} => {{", f'            out.push("{m[1]} {{ ")']
+                    for i, (n, of) in enumerate(named):
+                        lines += [f'            out.push("{", " if i else ""}{n}: ")', f"            {printer(of)}(mut out, {n})"]
+                    lines += ['            out.push(" }")', "        }"]
+                    continue
                 m = re.match(r"(\w+)(?:\((.*)\))?$", case, re.S)
                 word, held = m[1], m[2]
                 if held is None:
@@ -120,7 +129,7 @@ def printer(kind):
 
 
 def full_name(kind):
-    kind = kind.strip().removeprefix("glyph.").removeprefix("draw.style.")
+    kind = kind.strip().removeprefix("glyph.").removeprefix("draw.style.").removeprefix("draw.controls.")
     if kind in NUMBERS:
         return kind
     if kind.startswith("["):
