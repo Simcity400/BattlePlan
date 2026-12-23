@@ -2,7 +2,7 @@
 namespace window.win32
 
 /// `WNDCLASSEXW`. The procedure is a `WNDPROC`.
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct Class {
     pub size: u32
     pub style: u32 = 0
@@ -28,7 +28,7 @@ pub struct MonitorInfo { pub size: u32 = 40, pub all: Rect = Rect {}, pub work: 
 pub struct Placement { pub length: u32 = 44, pub flags: u32 = 0, pub show: u32 = 0, pub least: Point = Point {}, pub most: Point = Point {}, pub normal: Rect = Rect {} }
 
 /// `NOTIFYICONDATAW`.
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct IconData {
     pub size: u32
     pub window: u64
@@ -62,7 +62,7 @@ pub struct Bitmap {
 @repr(C) @derive(Copy)
 pub struct MenuInfo { pub size: u32 = 40, pub mask: u32, pub style: u32 = 0, pub most: u32 = 0, pub background: u64 = 0, pub help: u32 = 0, pub data: u64 = 0 }
 /// `UPDATELAYEREDWINDOWINFO`.
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct LayeredUpdate {
     pub size: u32 = 80
     pub screen: u64

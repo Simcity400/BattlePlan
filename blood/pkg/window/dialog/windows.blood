@@ -114,11 +114,11 @@ priv fn ask(dialog: u64, pick: Pick, owner: u64) -> Picked needs { window.System
 /// The kinds of file in the list, or all of them. The first ending is added to a name without one.
 priv fn show_kinds(dialog: u64, filter: Option<Filter>) needs { window.System, window.win32.Com, std.Unsafe } {
     let (name, endings) = ("All Files", "*.*")
-    if filter is .Some(filter) {
-        name = filter.name.clone()
-        endings = std.text.join([ "*.$ending" for ending in filter.endings ], ";")
-        if filter.endings.len() > 0 {
-            let _ = window.win32.Com.with_text(window.win32.method(dialog, SET_DEFAULT_EXTENSION), dialog, window.win32.wide(filter.endings[0]))
+    if filter is .Some(only) {
+        name = only.name.clone()
+        endings = std.text.join([ "*.$ending" for ending in only.endings ], ";")
+        if only.endings.len() > 0 {
+            let _ = window.win32.Com.with_text(window.win32.method(dialog, SET_DEFAULT_EXTENSION), dialog, window.win32.wide(only.endings[0]))
         }
     }
     let kind = window.win32.FileKind { name: window.sdl.keep_wide(window.win32.wide(name)), endings: window.sdl.keep_wide(window.win32.wide(endings)) }

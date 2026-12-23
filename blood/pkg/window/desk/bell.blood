@@ -28,7 +28,7 @@ pub fn rung(at: u64, message: u32, wide: u64, long: i64) -> i64 {
 /// The bell of the main thread. `.None` when Windows refuses.
 pub fn hang() -> Option<u64> needs { window.System } {
     if !(std.os.target() is .Windows) { return .Some(0) }
-    let at = window.win32.make_window("BattlePlanBell", window.Callbacks.rung(), 0, 0, MESSAGES_ONLY)
+    let at = window.win32.open_window("BattlePlanBell", window.Callbacks.rung(), 0, 0, MESSAGES_ONLY)
     if at == 0 { .None } else { .Some(at) }
 }
 

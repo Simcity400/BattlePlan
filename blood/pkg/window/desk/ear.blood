@@ -196,7 +196,7 @@ priv fn Ear.hear(mut ear: Ear, event: std.ffi.Ptr<window.sdl.Event>) -> Then nee
             _ => {}
         }
     }
-    for event in move events { ear.tell(.Input { window: id, event }) }
+    for one in move events { ear.tell(.Input { window: id, event: one }) }
     then
 }
 
@@ -260,8 +260,8 @@ priv fn typed_by(scancode: u32, mods: u16) -> u32 needs { window.System } {
 const DECIMAL: u32 = 99
 
 pub fn text_of(text: Option<std.ffi.CStr>) -> str {
-    let .Some(text) = text else { return "" }
-    (try text.to_str()).ok() ?? ""
+    let .Some(held) = text else { return "" }
+    (try held.to_str()).ok() ?? ""
 }
 
 priv fn middle_of(size: window.Size) -> window.input.Point {

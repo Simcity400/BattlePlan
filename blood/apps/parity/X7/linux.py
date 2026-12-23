@@ -2,7 +2,8 @@
 
 Starts an X server and a window manager (openbox) that nobody sees, sends both programs the same input through XTEST with
 xdotool, and prints what differs: `keys` compares every event, `shapes` what the X server holds of the window in each state,
-`grab` how a press on our own title bar or corner moves and resizes it, `copy` what another program is given when it pastes a file. Needs Xvfb, openbox, xdotool, xprop, xwininfo and xclip.
+`grab` how a press on our own title bar or corner moves and resizes it, `copy` what another program is given when it pastes a file. `wayland` drags the window under weston.
+Needs Xvfb, openbox, xdotool, xprop, xwininfo, xclip and weston.
 """
 import difflib
 import os
@@ -14,6 +15,7 @@ import threading
 import time
 
 DISPLAY = ":77"
+MOVED = ["after a move the pointer is where it was in the window: True", "size 690x440"]
 KEYS = """
 say pointer
 mousemove 150 150
@@ -227,6 +229,60 @@ def copy(program):
     return out
 
 
+def wayland(program):
+    """The same drag under weston. A window's place is secret there, but not where the pointer is in it. The Rust test program
+    draws nothing and so has no window to compare with; the numbers wanted follow from the gesture."""
+    server = subprocess.Popen(["weston", "--backend=x11", "--renderer=pixman", "--width=1400", "--height=900", "--socket=x7", "--no-config"], stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+    time.sleep(3)
+    held_before = dict(os.environ)
+    os.environ.update(WAYLAND_DISPLAY="x7", SDL_VIDEO_DRIVER="wayland")
+    process, lines, ready, listener = begin([program, "grab"])
+    os.environ.clear()
+    os.environ.update(held_before)
+    ready.wait(20)
+    time.sleep(1)
+    pointer = lambda: [tuple(map(float, line.split()[1:])) for line in lines if line.startswith("at ")][-1]
+    by = lambda x, y: (run("xdotool", "mousemove_relative", "--", str(x), str(y)), time.sleep(0.1))
+
+    def drag(x, y):
+        run("xdotool", "mousedown", "1")
+        time.sleep(0.3)
+        for _ in range(5):
+            by(x // 5, y // 5)
+        run("xdotool", "mouseup", "1")
+        time.sleep(0.4)
+        by(-2, -2)
+
+    out = []
+    try:
+        # Weston opens it anywhere; look until the pointer is in it, with room on every side.
+        for x, y in [(x, y) for y in range(150, 900, 150) for x in range(200, 1400, 150)]:
+            run("xdotool", "mousemove", str(x), str(y))
+            by(1, 1)
+            if any(line.startswith("at ") and line != "at 0.0 0.0" for line in lines):
+                break
+        time.sleep(0.3)
+        # To the upper left of the screen, so that there is room to grow.
+        origin = [int(number) for number in re.findall(r"[xy]:(\d+)", run("xdotool", "getmouselocation"))]
+        start = pointer()
+        drag(*(int((wanted - (at - inside)) // 5 * 5) for wanted, at, inside in zip((200, 150), origin, start)))
+        end = pointer()
+        out.append(f"after a move the pointer is where it was in the window: {abs(end[0] - start[0]) <= 3 and abs(end[1] - start[1]) <= 3}")
+        by(int(630 - end[0]), int(390 - end[1]))
+        time.sleep(0.3)
+        drag(50, 40)
+        out.append([line for line in lines if line.startswith("size ")][-1])
+        out += [line for line in lines if line.startswith("refused")]
+        if out != MOVED:
+            print("  what the program said:", *lines[-14:], sep="\n    ")
+    except IndexError:
+        out.append("the pointer never came into the window")
+    process.kill()
+    server.kill()
+    listener.join(5)
+    return out
+
+
 def main(arguments):
     blood, rust, work = arguments[0], arguments[1], Path(arguments[2])
     wanted = arguments[3:]
@@ -239,10 +295,10 @@ def main(arguments):
     time.sleep(1)
     compared = differ = count = 0
     try:
-        for name, case in [("keys", keys), ("shapes", shapes), ("grab", grab), ("copy", copy)]:
+        for name, case in [("keys", keys), ("shapes", shapes), ("grab", grab), ("copy", copy), ("wayland", wayland)]:
             if wanted and name not in wanted:
                 continue
-            left, right = case(rust), case(blood)
+            left, right = case(rust) if case is not wayland else list(MOVED), case(blood)
             for side, lines in (("rust", left), ("blood", right)):
                 (work / f"{name}.{side}.txt").write_text("\n".join(lines))
             wrong = [line for line in difflib.unified_diff(left, right, "rust", "blood", lineterm="", n=0) if not line.startswith(("---", "+++", "@@"))]

@@ -71,7 +71,7 @@ pub struct DropEvent {
 pub struct UserEvent { pub kind: u32, pub reserved: u32, pub at: u64, pub window: u32, pub code: i32, pub one: u64, pub two: u64 }
 
 /// An event that the program made itself: the window and the code share the first word of the rest.
-pub fn Event.of_ours(event: Event) -> UserEvent {
+pub fn Event.as_user(event: Event) -> UserEvent {
     let first = event.rest[0]
     UserEvent { kind: event.kind, reserved: 0, at: event.at, window: (first & 0xffff_ffff).to_u32(), code: (first >> 32u32).to_i32(), one: event.rest[1], two: event.rest[2] }
 }

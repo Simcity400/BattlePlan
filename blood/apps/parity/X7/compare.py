@@ -6,6 +6,7 @@ is printed, and the program then answers 1.
 """
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
@@ -104,6 +105,21 @@ def cases(work):
     yield "reader", [*PYTHON, str(HERE / "reader.py")], ["speak", str(HERE / "tree.txt")], ["speak", str(HERE / "tree.txt")], reader
 
 
+def beside_c(work, blood):
+    """The numbers and sizes of the bindings against the C headers themselves."""
+    libraries = HERE.parents[2] / "pkg" / "window" / "native"
+    built = work / "headers.exe"
+    clang = shutil.which("clang") or r"C:\Program Files\LLVM\bin\clang.exe"
+    subprocess.run([clang, "-w", "-I", libraries / "sdl" / "include", "-I", libraries / "accesskit" / "include", HERE / "headers.c", "-o", built], check=True)
+    return printed([str(built)]), printed([blood, "headers"])
+
+
+def into_a_file(work, blood):
+    """What the device would get, which SDL writes to a file: every sample as it was put in."""
+    wanted = ["part of a frame: refused", "waiting: true lost: false", "played", "44100 of 44100 samples as put in, 0 bytes of anything else after them"]
+    return wanted, [line for line in printed([blood, "sound", str(work / "noise.raw")]) if " | " not in line]
+
+
 def main(arguments):
     blood, rust, work = (str(Path(argument).resolve()) for argument in arguments[:3])
     wanted, work = arguments[3:], Path(work)
@@ -111,19 +127,19 @@ def main(arguments):
     subprocess.run([rust, "icons", str(work)], check=True)
     sys.stdout.reconfigure(encoding="utf-8")
     compared = differ = count = 0
-    for name, runner, ours, theirs, even in cases(work):
+    for name, runner, ours, theirs, even in [("headers", beside_c, None, None, None), ("sound", into_a_file, None, None, None), *cases(work)]:
         if wanted and name.split(",")[0] not in wanted:
             continue
-        sides = [printed([*runner, rust, *theirs]), printed([*runner, blood, *ours])]
+        sides = runner(work, blood) if callable(runner) else [printed([*runner, rust, *theirs]), printed([*runner, blood, *ours])]
         for side, lines in zip(("rust", "blood"), sides):
             (work / f"{re.sub(r'[^a-z0-9]+', '-', name.lower())}.{side}.txt").write_text("\n".join(lines), encoding="utf-8")
         left, right = (even(lines) if even else lines for lines in sides)
         wrong = [(at, a, b) for at, (a, b) in enumerate(zip(left + [""] * (len(right) - len(left)), right + [""] * (len(left) - len(right)))) if a != b]
         # A side that says nothing would agree with another that says nothing.
         if not left:
-            wrong.append((0, "the Rust program printed nothing", ""))
+            wrong.append((0, "the side to compare with printed nothing", ""))
         count, compared, differ = count + 1, compared + len(left), differ + len(wrong)
-        print(f"{name}: {len(left)} lines, {len(wrong)} differ")
+        print(f"{name}: {len(left)} lines, {len(wrong)} differ", flush=True)
         for at, a, b in wrong[:3]:
             print(f"  line {at + 1}\n    rust  {a[:300]}\n    blood {b[:300]}")
     print(f"X7: {count} cases, {compared} lines compared, {differ} differ")

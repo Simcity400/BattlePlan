@@ -192,14 +192,22 @@ priv fn pick(given: Vec<str>, asks: std.sync.Channel<window.Ask>, told: std.sync
     }
 }
 
-priv fn grab(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell) needs { window.System, std.sys.Stdio } {
+priv fn grab(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell) needs { window.System, Look, std.sys.Stdio } {
     let wish = window.Wish { title: "X7", size: window.Size { width: 640, height: 400 }, at: .Some(window.Place { x: 100, y: 80 }) }
     bell.ask(asks, .Open { window: MAIN, wish })
     bell.ask(asks, .Show(MAIN))
+    let below: Option<(u64, u64)> = .None
     while (try told.recv()).ok() is .Some(next) {
         match next {
-            .Opened { .. } => say("ready")
-            .Shaped { shape, .. } => say("size ${shape.size.width}x${shape.size.height}")
+            .Opened { native, .. } => {
+                if native is .Wayland { display, surface } { below = .Some((display, surface)) }
+                say("ready")
+            }
+            .Redraw(_) => { if below is .Some((display, surface)) { Look.paint(display, surface, 640, 400) } }
+            .Shaped { shape, .. } => {
+                say("size ${shape.size.width}x${shape.size.height}")
+                if below is .Some((display, surface)) { Look.paint(display, surface, shape.size.width.to_i32(), shape.size.height.to_i32()) }
+            }
             .Input { event: .Moved(at), .. } => say("at ${at.x} ${at.y}")
             .Input { event: .Button { at, button: .Primary, pressed: true, .. }, .. } =>
                 bell.ask(asks, if at.x > 500.0 && at.y > 300.0 { .DragEdge { window: MAIN, edge: .SouthEast } } else { .Drag(MAIN) })

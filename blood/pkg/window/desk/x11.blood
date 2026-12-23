@@ -18,14 +18,14 @@ pub extern service X11 {
 }
 
 /// `XClientMessageEvent` in an `XEvent`.
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct Message {
     pub kind: i32 = 33, pub serial: u64 = 0, pub sent: i32 = 0, pub display: u64, pub window: u64, pub name: u64, pub format: i32 = 32
     pub words: [i64; 5], pub rest: [u64; 12] = [0; 12]
 }
 
 /// `XButtonEvent` in an `XEvent`: the left button goes up.
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct Release {
     pub kind: i32 = 5, pub serial: u64 = 0, pub sent: i32 = 0, pub display: u64, pub window: u64, pub root: u64, pub under: u64 = 0, pub time: u64 = 0
     pub x: i32, pub y: i32, pub root_x: i32, pub root_y: i32, pub state: u32 = 0x100, pub button: u32 = 1, pub same_screen: i32 = 1
@@ -33,6 +33,7 @@ pub struct Release {
 }
 
 /// Something to do with a window of X11.
+@derive(Copy)
 pub enum Deed {
     /// 0 to 7 are the edges clockwise from the top left, 8 is the whole window.
     Drag { direction: i64 }

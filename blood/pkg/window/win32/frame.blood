@@ -101,7 +101,7 @@ pub fn force_to_front(handle: u64) needs { Win32 } {
 }
 
 /// A window for messages, of a class of its own. 0 when Windows refuses.
-pub fn make_window(class: str, procedure: std.ffi.CFn<u64>, extended: u32, style: u32, parent: u64) -> u64 needs { Win32, window.sdl.Sdl } {
+pub fn open_window(class: str, procedure: std.ffi.CFn<u64>, extended: u32, style: u32, parent: u64) -> u64 needs { Win32, window.sdl.Sdl } {
     let name = wide(class)
     let instance = Win32.module(.None)
     let held = window.sdl.keep_wide(name)

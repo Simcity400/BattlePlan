@@ -28,6 +28,7 @@ pub struct Seats {
     priv wish: Wish
 }
 
+@derive(Copy)
 pub enum Wish {
     Listen
     /// `xdg_toplevel.resize_edge`; 0 moves the window.

@@ -33,7 +33,7 @@ const SHOWS_TIP: u32 = 0x80
 
 /// Puts the icon up. The number that finds it again.
 pub fn open(move look: Look, move told: std.sync.Sink<window.Told>) -> u64 needs { window.System } fails { window.Failed } {
-    let at = window.win32.make_window(look.class, window.Callbacks.tray(), 0x80, 0x8000_0000, 0)
+    let at = window.win32.open_window(look.class, window.Callbacks.tray(), 0x80, 0x8000_0000, 0)
     let icon = Icon {
         told: move told, window: at, icon: make_icon(look.icon), look: move look
         created: window.win32.Win32.message_named(window.win32.wide("TaskbarCreated"))
@@ -144,7 +144,6 @@ pub fn hear(at: u64, message: u32, wide: u64, long: i64) -> i64 {
             return 0
         }
         if message == created && created != 0 {
-            std.hot.with_box(number) { icon: Icon => () }
             again(number)
             return 0
         }

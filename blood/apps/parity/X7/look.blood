@@ -2,12 +2,14 @@
 namespace parity_x7
 
 /// `GUITHREADINFO`.
-@repr(C) @derive(Copy)
+@repr(C)
 pub struct ThreadState { pub size: u32 = 72, pub flags: u32 = 0, pub windows: [u64; 6] = [0; 6], pub caret: [i32; 4] = [0; 4] }
 
 pub shareable extern service Look {
     fn thread_of(window: u64, process: u64) -> u32 = "GetWindowThreadProcessId"
     fn thread_state(thread: u32, mut state: ThreadState) -> i32 = "GetGUIThreadInfo"
+    /// Fills a surface of Wayland with grey, so that the compositor shows it.
+    fn paint(display: u64, surface: u64, width: i32, height: i32) = "parity_x7_paint"
     fn frame(window: u64, what: u32, mut area: window.win32.Rect, size: u32) -> i32 = "DwmGetWindowAttribute"
     fn affinity(window: u64, mut affinity: u32) -> i32 = "GetWindowDisplayAffinity"
     fn zoomed(window: u64) -> i32 = "IsZoomed"

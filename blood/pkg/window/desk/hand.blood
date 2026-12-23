@@ -251,9 +251,9 @@ priv fn Hand.close_window(mut hand: Hand, at: u64) needs { window.System } {
     let _ = (try hand.windows.remove(at)).ok()
     if canvas is .Some(canvas) { canvas.close() }
     let ear: Ear = std.hot.box_take(hand.ear)
-    if ear.find(id) is .Some(at) {
-        ear.let_go(at)
-        let _ = (try ear.windows.remove(at)).ok()
+    if ear.find(id) is .Some(heard) {
+        ear.let_go(heard)
+        let _ = (try ear.windows.remove(heard)).ok()
     }
     std.hot.box_put(hand.ear, move ear)
     window.access.close(reader)
@@ -265,20 +265,20 @@ priv fn Hand.close_window(mut hand: Hand, at: u64) needs { window.System } {
 priv fn Hand.drag(hand: Hand, id: window.Id, edge: Option<window.Edge>) needs { window.System } {
     let .Some(at) = hand.find(id) else { return }
     if std.os.target() is .Windows {
-        let part: u64 = if edge is .Some(edge) {
-            match edge { .West => 10, .East => 11, .North => 12, .NorthWest => 13, .NorthEast => 14, .South => 15, .SouthWest => 16, .SouthEast => 17 }
+        let part: u64 = if edge is .Some(which) {
+            match which { .West => 10, .East => 11, .North => 12, .NorthWest => 13, .NorthEast => 14, .South => 15, .SouthWest => 16, .SouthEast => 17 }
         } else { 2 }
         window.win32.drag(hand.windows[at].native, part, hand.windows[at].frame)
     } else {
         if wayland() {
-            let edges: u64 = if edge is .Some(edge) {
-                match edge { .North => 1, .South => 2, .West => 4, .NorthWest => 5, .SouthWest => 6, .East => 8, .NorthEast => 9, .SouthEast => 10 }
+            let edges: u64 = if edge is .Some(which) {
+                match which { .North => 1, .South => 2, .West => 4, .NorthWest => 5, .SouthWest => 6, .East => 8, .NorthEast => 9, .SouthEast => 10 }
             } else { 0 }
             if !drag_on_wayland(hand.seats, hand.windows[at].handle, edges) { hand.refuse("Drag", "no press of a button is known") }
             return
         }
-        let direction: i64 = if edge is .Some(edge) {
-            match edge { .NorthWest => 0, .North => 1, .NorthEast => 2, .East => 3, .SouthEast => 4, .South => 5, .SouthWest => 6, .West => 7 }
+        let direction: i64 = if edge is .Some(which) {
+            match which { .NorthWest => 0, .North => 1, .NorthEast => 2, .East => 3, .SouthEast => 4, .South => 5, .SouthWest => 6, .West => 7 }
         } else { 8 }
         if on_x11(hand.windows[at].handle, .Drag { direction }) is .Some(why) { hand.refuse("Drag", why) }
     }
@@ -325,10 +325,10 @@ priv fn Hand.show_icon(mut hand: Hand, move look: window.tray.Look) needs { wind
 }
 
 /// Lets input methods write at the caret, or keeps them out.
-priv fn Hand.write(hand: Hand, at: u64, caret: Option<window.Area>) needs { window.System } {
+priv fn Hand.write(hand: Hand, at: u64, asked: Option<window.Area>) needs { window.System } {
     let handle = hand.windows[at].handle
     let windows = std.os.target() is .Windows
-    let .Some(caret) = caret else {
+    let .Some(caret) = asked else {
         let _ = window.sdl.Sdl.clear_composition(handle)
         if windows { let _ = window.win32.Win32.set_input_method(hand.windows[at].native, 0, NO_CONTEXT) }
         return
