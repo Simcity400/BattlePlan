@@ -147,9 +147,16 @@ test "a key that a table doesn't have is asked of its metatable" {
             setmetatable(loop, { __index = behind("Loop", loop) })
             behind("Number", 0.5)
             behind("Function", function() return 1 end)
+            local last = { name = 3 }
+            for tables = 2, 101 do
+                last = setmetatable({}, { __index = last })
+                if tables == 100 then NDefines.Deep = last end
+            end
+            NDefines.Deeper = last
             """)?
         assert asked(global, "Table", "own") == "1" && asked(global, "Table", "name") == "2" && asked(global, "Table", "none") == "nil"
         assert asked(global, "Loop", "name") == "runtime error: loop in gettable$traceback"
+        assert asked(global, "Deep", "name") == "3" && asked(global, "Deeper", "name") == "runtime error: loop in gettable$traceback"
         assert asked(global, "Number", "name") == "runtime error: attempt to index a number value$traceback"
         assert asked(global, "Function", "own") == "1"
         assert asked(global, "Function", "name") == "runtime error: only the script can tell what 'name' is"
