@@ -623,7 +623,7 @@ impl Prepared {
         sinkings
     }
 
-    fn side(&self, setup: &Setup, tally: &Tally, side: usize, opening: Option<&Frame>) -> SideReport {
+    fn side(&self, setup: &Setup, tally: &Tally, side: usize, frames: &[Frame]) -> SideReport {
         let held = &tally.sides[side];
         let fought = tally.fought.len().max(1) as f64;
         let classes = self.assembled.classes[side]
@@ -648,7 +648,7 @@ impl Prepared {
             .collect();
         let mut losses: Vec<f64> = tally.fought.iter().map(|held| plain(held.lost[side])).collect();
         losses.sort_by(f64::total_cmp);
-        let positioning = opening.map_or_else(Vec::new, |frame| {
+        let positioning = frames.first().map_or_else(Vec::new, |frame| {
             let at = &frame.standing[side].position;
             [
                 ("base", at.base),
@@ -665,8 +665,11 @@ impl Prepared {
             .map(|(name, value)| (name.to_owned(), plain(value)))
             .collect()
         });
-        let command = opening.and_then(|frame| frame.commands[side].as_ref()).filter(|held| held.bonuses.is_some());
-        let leader = command.and_then(|held| self.assembled.leaders[side].get(held.admiral));
+        let leaders = &self.assembled.leaders[side];
+        let leader = match frames.iter().find_map(|frame| frame.commands[side].as_ref()) {
+            Some(held) => leaders.get(held.admiral).filter(|_| held.bonuses.is_some()),
+            None => leaders.first(),
+        };
         SideReport {
             cost: plain(game_naval::outcome::cost(&self.assembled.operation.plan.sides[side].ships)),
             mean_lost: tally.lost(side),
@@ -796,8 +799,8 @@ impl Prepared {
 
     pub(crate) fn report(&self, setup: &Setup, tally: &Tally, finished: bool) -> Report {
         let seen = self.typical(tally).map(|seed| self.trial().watch(seed));
-        let opening = seen.as_ref().and_then(|(_, frames)| frames.first());
-        let sides = [0, 1].map(|side: usize| self.side(setup, tally, side, opening));
+        let frames = seen.as_ref().map_or(&[][..], |(_, frames)| frames.as_slice());
+        let sides = [0, 1].map(|side: usize| self.side(setup, tally, side, frames));
         let hunting = matches!(self.assembled.operation.opening, Opening::Hunting(_));
         let fought = tally.fought.len() as f64;
         let meeting = hunting.then(|| Meeting {

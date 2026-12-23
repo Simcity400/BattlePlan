@@ -275,6 +275,11 @@ fn the_highest_level_admiral_there_commands_from_the_hour_that_fleet_joins() {
     battle["sides"][0]["nations"][0]["forces"][1]["admiral"] = admiral(4);
     let told = attack("higher", &battle);
     assert!(told.starts_with(&[2; 5]) && told.ends_with(&[4; 4]), "a higher-level admiral takes command on joining: {told:?}");
+    battle["sides"][0]["nations"][0]["forces"][0]["arrives"] = json!(1);
+    battle["sides"][0]["commander"]["traits"] = json!(["zz_sharp_eye"]);
+    let late = bench.run("late", &battle)["sides"][0]["command"].clone();
+    let sources = late.as_array().unwrap().iter().filter(|term| term["key"] == "positioning").flat_map(|term| term["sources"].as_array().unwrap());
+    assert!(sources.clone().any(|source| source[1] == "zz_sharp_eye"), "a fleet that joins an hour later still lists what its admiral adds: {late:#}");
 }
 
 #[test]
