@@ -432,7 +432,8 @@ priv fn range_and(modifiers: u64, memo: engine.world.DefinitionMemo, each: (u32,
     let key = game.values.modifier_keys.AIR_RANGE_FACTOR
     let range: [engine.memory.ModifierValue; 1] = [engine.memory.ModifierValue { raw: 0, present: false }]
     let stride = engine.parts.ModifierEntry.STRIDE
-    engine.world.ModifierAccumulator.lookup_many_at_keeping(modifiers, [key], mut range) { bytes =>
+    let keys: [u32; 1] = [key]
+    engine.world.ModifierAccumulator.lookup_many_at_keeping(modifiers, keys, mut range) { bytes =>
         for i in 0..bytes.len() / stride { each(std.bytes.load_u32_le(bytes, i * stride), std.bytes.load_i64_le(bytes, i * stride + 8)) }
     }?
     effective_or_zero(key, range[0], memo)?

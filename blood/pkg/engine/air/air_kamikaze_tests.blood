@@ -114,7 +114,8 @@ test "the days of a window have all sums, and one that is missing leaves the fir
     provide { engine.memory.Memory.Recorded(four_days().image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
         let scratch = WindowScratch.new()
         let seen: Vec<i64> = []
-        AirKamikaze.history_windows([0x100, 0x100], mut scratch) { at, state, days, missing =>
+        let twice: [u64; 2] = [0x100, 0x100]
+        AirKamikaze.history_windows(twice, mut scratch) { at, state, days, missing =>
             assert state == WindowState { history: 0x100, capacity: 4, current: 2, wrapped: true }
             for day in 0..4u64 {
                 assert missing[day].is_none()
@@ -130,7 +131,8 @@ test "the days of a window have all sums, and one that is missing leaves the fir
         provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
             let scratch = WindowScratch.new()
             let calls: u64 = 0
-            AirKamikaze.history_windows([0x100], mut scratch) { _, _, days, missing =>
+            let once: [u64; 1] = [0x100]
+            AirKamikaze.history_windows(once, mut scratch) { _, _, days, missing =>
                 calls += 1
                 for day in 0..4u64 {
                     assert days[day][0] == (day * 100).to_i64() - 3 && days[day][1] == (day * 100).to_i64() - 2
@@ -147,7 +149,8 @@ test "the days of a window have all sums, and one that is missing leaves the fir
     made.forget(0x1000 + 43 * 8)
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
         let scratch = WindowScratch.new()
-        let ended = try AirKamikaze.history_windows([0x100], mut scratch) { _, _, _, _ => () }
+        let once: [u64; 1] = [0x100]
+        let ended = try AirKamikaze.history_windows(once, mut scratch) { _, _, _, _ => () }
         assert why(ended) == "air history channel unreadable"
     }
 }
