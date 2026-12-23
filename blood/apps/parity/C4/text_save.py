@@ -8,8 +8,11 @@ import sys
 
 EQUALS, OPEN, CLOSE = 1, 3, 4
 TEXT, WORD, FLAG = 0x0F, 0x17, 0x0E
-NUMBERS = {0x0C: (4, True, 0), 0x14: (4, False, 0), 0x29C: (8, False, 0), 0x317: (8, True, 0), 0x0D: (8, True, 5), 0x167: (8, True, 2)}
-SEED = re.compile("seed|random|count|manpower|value")
+# By token: bytes, whether it has a sign, and the parts of a whole one that it counts (0: whole ones).
+NUMBERS = {0x0C: (4, True, 0), 0x14: (4, False, 0), 0x29C: (8, False, 0), 0x317: (8, True, 0), 0x0D: (8, True, 100_000), 0x167: (8, True, 32_768)}
+DATED = re.compile("date|^(expire|last_election|game_data|timeout|cooldown|active_since)$")
+
+PLAIN = re.compile(rb'"([\w.:@\-]+)"$')
 
 
 def date(hour):
@@ -43,13 +46,12 @@ def words(data, names):
             yield b"yes" if data[at] else b"no"
             at += 1
         elif token in NUMBERS:
-            size, signed, places = NUMBERS[token]
+            size, signed, parts = NUMBERS[token]
             number = int.from_bytes(data[at:at + size], "little", signed=signed)
             at += size
-            told = date(number) if token == 0x0C and 43_791_240 <= number < 62_000_000 and not SEED.search(key) else None
-            if places:
-                whole, part = divmod(abs(number), 10 ** places)
-                told = b"%s%d.%0*d" % (b"-" if number < 0 else b"", whole, places, part)
+            told = date(number) if token == 0x0C and 43_791_240 <= number < 62_000_000 and DATED.search(key) else None
+            if parts:
+                told = b"%s%d.%05d" % (b"-" if number < 0 else b"", *divmod(abs(number) * 100_000 // parts, 100_000))
             yield told or b"%d" % number
         else:
             key = names[token]
@@ -71,6 +73,8 @@ def main():
             # `key =` with nothing behind it: the key after it begins a line of its own.
             if after_equals[-2]:
                 text[-1] = b"\n" + text[-1]
+            # A key has no quotes unless it needs them.
+            text[-1] = PLAIN.sub(rb"\1", text[-1])
             text.append(word)
         else:
             text.append(word if after_equals[-1] else b"\n" + word)

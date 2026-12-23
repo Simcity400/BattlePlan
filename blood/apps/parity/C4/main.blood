@@ -1,0 +1,75 @@
+/// Writes our answers for unit C4 in the words of `oracle.rs`: the same inputs, the same line for each.
+namespace parity_c4
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 3 {
+        std.sys.Stdio.eprintln("usage: save INPUT OUT | edits INPUT EDITS OUT")
+        return 2
+    }
+    try {
+        match args[0] {
+            "save" => whole(args[1], args[2])?
+            "edits" => edits(args[1], args[2], args[3])?
+            _ => {
+                std.sys.Stdio.eprintln("no comparison called ${args[0]}")
+                return 2
+            }
+        }
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("cannot read or write $path")
+            return 1
+        }
+    }
+    0
+}
+
+/// What a save says, or `!` and why it was refused.
+fn told(text: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let read = try content.save.parse(text)
+    match read {
+        .Ok(save) => save_lines(mut out, save)
+        .Err(failure) => {
+            out.push_str("!")
+            out.push_str(failure.why)
+        }
+    }
+    out
+}
+fn whole(input: str, output: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = std.sys.Fs.read(input)?
+    std.sys.Fs.write(output, std.bytes.Bytes.into_vec(told(text)))?
+}
+
+/// Reads one save with many small changes, each by itself. An edit is a place, how many bytes go there and what comes instead.
+fn edits(input: str, list: str, output: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = std.sys.Fs.read(input)?
+    let changes = std.sys.Fs.read(list)?
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < changes.len() {
+        let place = std.bytes.load_u32_le(changes, at).to_u64()
+        let gone = std.bytes.load_u32_le(changes, at + 4).to_u64()
+        let length = std.bytes.load_u32_le(changes, at + 8).to_u64()
+        let changed = std.bytes.Bytes.with_capacity(text.len() + length)
+        changed.push_bytes(text[..place])
+        changed.push_bytes(changes[at + 12..at + 12 + length])
+        changed.push_bytes(text[place + gone..])
+        let answer = told(changed)
+        if answer.view_of()[0] == '!' {
+            out.push_bytes(answer)
+        } else {
+            let digest = std.crypto.sha256(answer)
+            for byte in digest[..8] {
+                let digits: [u8] = "0123456789abcdef"
+                out.push_byte(digits[(byte >> 4).to_u64()])
+                out.push_byte(digits[(byte & 15).to_u64()])
+            }
+        }
+        out.push_byte('\n')
+        at += 12 + length
+    }
+    std.sys.Fs.write(output, std.bytes.Bytes.into_vec(move out))?
+}
