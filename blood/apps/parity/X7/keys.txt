@@ -1,0 +1,116 @@
+# Input for drive.py: every kind of event the Rust app reads, played to both programs.
+say pointer
+move 10 20
+move 10 20
+move 11 23
+button left down 11 23
+move 40 50
+button left up 40 50
+button right down 40 50
+button right up 40 50
+button middle down 40 50
+button middle up 40 50
+button back down 40 50
+button back up 40 50
+button forward down 40 50
+button forward up 40 50
+wheel 120 40 50
+wheel -240 40 50
+wheel 40 40 50
+hwheel 120 40 50
+leave
+button left down 5 5
+button left up 5 5
+move 5 6
+say letters
+key a press
+key a down
+key a down
+key a up
+key SHIFT down
+key a press
+key 1 press
+key OEM_COMMA press
+key OEM_2 press
+key OEM_1 press
+key OEM_7 press
+key SHIFT up
+key 1 press
+key 0 press
+key OEM_COMMA press
+key OEM_PERIOD press
+key OEM_MINUS press
+key OEM_PLUS press
+key OEM_1 press
+key OEM_2 press
+key OEM_3 press
+key OEM_4 press
+key OEM_5 press
+key OEM_6 press
+key OEM_7 press
+key OEM_102 press
+key SPACE press
+say caps
+lock CAPITAL on
+key b press
+lock CAPITAL off
+say commands
+key CTRL down
+key c press
+key x press
+key a press
+key z press
+key INSERT press
+key OEM_PLUS press
+key SHIFT down
+key z press
+key SHIFT up
+key CTRL up
+key SHIFT down
+key DELETE press
+key SHIFT up
+say named
+key ENTER press
+key ESCAPE press
+key TAB press
+key BACK press
+key LEFT press
+key UP press
+key RIGHT press
+key DOWN press
+key INSERT press
+key DELETE press
+key HOME press
+key END press
+key PRIOR press
+key NEXT press
+key F1 press
+key F5 press
+key F11 press
+key F12 press
+key F13 press
+key F24 press
+key BROWSER_BACK press
+key APPS press
+say pad with numbers
+lock NUMLOCK on
+key PAD0 press
+key PAD1 press
+key PAD5 press
+key PAD9 press
+key ADD press
+key SUBTRACT press
+key MULTIPLY press
+key DIVIDE press
+key DECIMAL press
+key PADENTER press
+say modifiers
+key ALT down
+key a press
+key ALT up
+key LWIN press
+key RSHIFT press
+key RCTRL press
+key CTRL down
+wheel 120 40 50
+key CTRL up

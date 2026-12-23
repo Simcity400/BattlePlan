@@ -1,0 +1,163 @@
+/// The same as the Rust program `window-oracle`, through the window package:
+///   x7 shapes | popout   opens a window, asks it for what a person can do to one and prints what Windows holds of it
+///   x7 keys              prints what arrives until the window is closed; `drive.py` sends the input
+///   x7 names             prints the keys
+///   x7 copy FILE         puts a file on the clipboard
+///   x7 told              as `shapes`, but prints what the package tells
+namespace parity_x7
+
+const MAIN: window.Id = window.Id { number: 1 }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, window.System, Look, std.tasks.PoolTasks } {
+        let given = std.os.args()
+        let what: str = if given.len() > 0 { given[0].clone() } else { "" }
+        if what == "names" { return names() }
+        if what == "headers" { headers(); return 0 }
+        provide { std.Unsafe } { focus_within_the_thread() }
+        let asks: std.sync.Channel<window.Ask> = std.sync.Channel.unbounded()
+        let told: std.sync.Channel<window.Told> = std.sync.Channel.unbounded()
+        let code: u8 = 1
+        let opened = try window.Desk.open(window.About { name: "X7", identifier: "org.example.x7" }, asks, told)
+        match move opened {
+            .Ok(desk) => {
+                let bell = desk.bell
+                scope {
+                    let work = fork { work_of(what, given, asks, told, bell) }
+                    let ran = try desk.run()
+                    if ran is .Err(window.Failed { why }) { say("run ended: $why") }
+                    code = work.join_ok()
+                }
+                desk.close()
+            }
+            .Err(window.Failed { why }) => say("no desktop: $why")
+        }
+        std.sync.Channel.release(move asks)
+        std.sync.Channel.release(move told)
+        code
+    }
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$line\n") }
+
+priv fn work_of(
+    what: str, given: Vec<str>, asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell,
+) -> u8 needs { window.System, Look, std.sys.Stdio } {
+    match what {
+        "shapes" => shapes(asks, told, bell, true, false)
+        "popout" => shapes(asks, told, bell, false, false)
+        "told" => shapes(asks, told, bell, true, true)
+        "keys" => keys(asks, told, bell)
+        "copy" => { bell.ask(asks, .CopyFile(given[1].clone())); settle(told, true) }
+        _ => say("nothing to do")
+    }
+    bell.ask(asks, .Leave)
+    0
+}
+
+/// Takes everything until nothing came for a fifth of a second, and says which window opened.
+priv fn settle(told: std.sync.Channel<window.Told>, loud: bool) -> u64 needs { std.sys.Stdio } {
+    let handle: u64 = 0
+    while (told.recv_timeout(200_000_000)).ok() is .Some(next) {
+        if next is .Opened { native: .Windows { window: at, .. }, .. } { handle = at }
+        if loud { say(told_text(next)) }
+    }
+    handle
+}
+
+priv fn shapes(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell, shadow: bool, loud: bool) needs { window.System, Look, std.sys.Stdio } {
+    let _ = settle(told, loud)
+    let wish = window.Wish { title: "X7", size: window.Size { width: 640, height: 400 }, at: .Some(window.Place { x: 100, y: 80 }), shadow }
+    bell.ask(asks, .Open { window: MAIN, wish })
+    let handle = settle(told, loud)
+    say(facts(handle))
+    for step in ["open", "show", "resize", "place", "maximise", "restore", "minimise", "to front", "full screen", "window again", "maximise again", "full screen from maximised", "maximised again"] {
+        say("-- $step")
+        match step {
+            "show" => bell.ask(asks, .Show(MAIN))
+            "resize" => bell.ask(asks, .Resize { window: MAIN, size: window.Size { width: 800, height: 500 } })
+            "place" => bell.ask(asks, .Place { window: MAIN, at: window.Place { x: 300, y: 200 } })
+            "maximise" | "maximise again" => bell.ask(asks, .Maximise(MAIN))
+            "restore" => bell.ask(asks, .Restore(MAIN))
+            "minimise" => bell.ask(asks, .Minimise(MAIN))
+            "to front" => bell.ask(asks, .ToFront(MAIN))
+            "full screen" | "full screen from maximised" => bell.ask(asks, .FullScreen { window: MAIN, on: true })
+            "window again" | "maximised again" => bell.ask(asks, .FullScreen { window: MAIN, on: false })
+            _ => {}
+        }
+        let _ = settle(told, loud)
+        say(facts(handle))
+    }
+}
+
+priv fn keys(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell) needs { window.System, Look, std.sys.Stdio } {
+    let wish = window.Wish { title: "X7", size: window.Size { width: 640, height: 400 }, at: .Some(window.Place { x: 100, y: 80 }) }
+    bell.ask(asks, .Open { window: MAIN, wish })
+    bell.ask(asks, .Show(MAIN))
+    let _ = settle(told, false)
+    say("ready")
+    while (try told.recv()).ok() is .Some(next) {
+        match next {
+            .Input { event, .. } => { if event_text(event) is .Some(line) { say(line) } }
+            .CloseAsked(_) => { say("close"); return }
+            _ => {}
+        }
+    }
+}
+
+priv fn names() -> u8 needs { std.sys.Stdio } {
+    for number in 0..window.input.Key.IntlBackslash.number() + 1 {
+        let key: window.input.Key = std.arena.Ordinal.of(number.to_u64())
+        say("$number ${key.name()} ${key.symbol()}")
+    }
+    0
+}
+
+priv fn told_text(told: window.Told) -> str {
+    match told {
+        .Opened { shape, .. } => "opened ${shape_text(shape)}"
+        .NotOpened { why, .. } => "not opened: $why"
+        .Closed(id) => "closed ${id.number}"
+        .CloseAsked(_) => "close asked"
+        .Input { event, .. } => event_text(event) ?? "another event"
+        .Shaped { shape, .. } => "shape ${shape_text(shape)}"
+        .Redraw(_) => "redraw"
+        .Theme { dark } => "theme dark=$dark"
+        .Screens(screens) => "screens ${screens.len()}"
+        .Refused { ask, why } => "refused $ask: $why"
+        _ => "other"
+    }
+}
+
+priv fn shape_text(shape: window.Shape) -> str {
+    "${shape.size.width}x${shape.size.height} at ${shape.at.x},${shape.at.y} scale ${shape.scale} min ${shape.minimised} max ${shape.maximised} full ${shape.full_screen} focus ${shape.focused} screen ${(shape.screen ?? 99)}"
+}
+
+priv fn mods_text(mods: window.input.Mods) -> str { "ctrl=${mods.ctrl} shift=${mods.shift} alt=${mods.alt}" }
+
+/// As egui prints its events.
+priv fn event_text(event: window.input.Event) -> Option<str> {
+    .Some(match event {
+        .Moved(at) => "moved ${at.x} ${at.y}"
+        .Pulled(by) => "pulled ${by.x} ${by.y}"
+        .Left => "left"
+        .Button { at, button, pressed, mods } => {
+            let name = match button { .Primary => "Primary", .Secondary => "Secondary", .Middle => "Middle", .Back => "Extra1", .Forward => "Extra2" }
+            "button $name pressed=$pressed ${at.x} ${at.y} ${mods_text(mods)}"
+        }
+        .Wheel { by, unit, mods } => "wheel ${if unit is .Lines { "Line" } else { "Point" }} ${by.x} ${by.y} ${mods_text(mods)}"
+        .Key { key: .Menu, pressed, .. } => "menu pressed=$pressed"
+        .Key { key, physical, pad, pressed, repeat, mods } => {
+            let place = if physical is .Some(key) { key.name().to_owned() } else { "none" }
+            "key ${key.name()} $place pad=$pad pressed=$pressed repeat=$repeat ${mods_text(mods)}"
+        }
+        .Mods(mods) => "mods ${mods_text(mods)}"
+        .Text(text) => "text \"${text.replace("\\", "\\\\").replace("\"", "\\\"")}\""
+        .Composing { text, active } => "composing \"$text\" ${if active is .Some((from, to)) { "Some($from..$to)" } else { "None" }}"
+        .Composed(text) => "composed \"$text\""
+        .Cut => "cut"
+        .Copy => "copy"
+        .Paste(text) => "paste \"$text\""
+        .Focused(on) => "focused $on"
+    })
+}

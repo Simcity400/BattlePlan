@@ -1,0 +1,10 @@
+/// Blood's side of the comparison of unit X7, and the small program that shows the window package.
+Package {
+    name: "parity_x7"
+    entry: "parity_x7.main"
+    ffi: Ffi {
+        symbols: ["DwmGetWindowAttribute", "IsZoomed", "IsIconic", "IsWindowVisible", "GetModuleHandleW", "GetProcAddress", "VirtualProtect"]
+        windows: Link { libs: ["dwmapi", "user32"] }
+    }
+    deps: [Dep { name: "window", allow_ffi: true }]
+}

@@ -6,6 +6,7 @@ missing. Exits with the program's code and passes its output on.
 """
 import ctypes
 from ctypes import wintypes
+import msvcrt
 import os
 import subprocess
 import sys
@@ -46,6 +47,7 @@ kernel32.CreateProcessW.argtypes = [
 kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
 kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
 kernel32.SetHandleInformation.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD]
+kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
 
 
 def made(handle, what):
@@ -58,6 +60,38 @@ def name_of(handle):
     text = ctypes.create_unicode_buffer(256)
     made(user32.GetUserObjectInformationW(handle, 2, text, ctypes.sizeof(text), None), "GetUserObjectInformationW")
     return text.value
+
+
+def start(command, desktop, piped=False):
+    """Starts the program there. Its handle, and with `piped` what it prints, as a file."""
+    info = StartupInfo(cb=ctypes.sizeof(StartupInfo), desktop=desktop, flags=0x100)
+    for at, number in [("input", -10), ("output", -11), ("error", -12)]:
+        setattr(info, at, kernel32.GetStdHandle(number))
+    lines = None
+    if piped:
+        read, write = os.pipe()
+        info.output = info.error = msvcrt.get_osfhandle(write)
+        lines = os.fdopen(read, encoding="utf-8", errors="replace")
+    for handle in (info.input, info.output, info.error):
+        if handle:
+            kernel32.SetHandleInformation(handle, 1, 1)
+    sys.stdout.flush()
+    process = ProcessInformation()
+    line = ctypes.create_unicode_buffer(subprocess.list2cmdline([os.path.abspath(command[0]), *command[1:]]))
+    made(kernel32.CreateProcessW(None, line, None, None, True, 0, None, None, ctypes.byref(info), ctypes.byref(process)), command[0])
+    if piped:
+        os.close(write)
+    return process.process, lines
+
+
+def wait(process, seconds=None):
+    """The program's exit code. One that takes longer is ended and counts as 124."""
+    code = wintypes.DWORD()
+    if kernel32.WaitForSingleObject(process, 0xFFFFFFFF if seconds is None else int(seconds * 1000)) != 0:
+        kernel32.TerminateProcess(process, 124)
+        kernel32.WaitForSingleObject(process, 5000)
+    kernel32.GetExitCodeProcess(process, ctypes.byref(code))
+    return code.value
 
 
 def main(arguments):
@@ -74,20 +108,7 @@ def main(arguments):
     desktop = f"X7-{os.getpid()}"
     made(user32.CreateDesktopW(desktop, None, None, 0, ALL, None), "CreateDesktopW")
     user32.SetProcessWindowStation(ours)
-    start = StartupInfo(cb=ctypes.sizeof(StartupInfo), desktop=f"{name_of(station)}\\{desktop}", flags=0x100)
-    for at, number in [("input", -10), ("output", -11), ("error", -12)]:
-        handle = kernel32.GetStdHandle(number)
-        if handle:
-            kernel32.SetHandleInformation(handle, 1, 1)
-        setattr(start, at, handle)
-    sys.stdout.flush()
-    process = ProcessInformation()
-    line = ctypes.create_unicode_buffer(subprocess.list2cmdline(command))
-    made(kernel32.CreateProcessW(None, line, None, None, True, 0, None, None, ctypes.byref(start), ctypes.byref(process)), command[0])
-    kernel32.WaitForSingleObject(process.process, 0xFFFFFFFF)
-    code = wintypes.DWORD()
-    kernel32.GetExitCodeProcess(process.process, ctypes.byref(code))
-    return code.value
+    return wait(start(command, f"{name_of(station)}\\{desktop}")[0])
 
 
 if __name__ == "__main__":

@@ -59,11 +59,13 @@ pub enum Wants { Nothing, Pasting }
 pub struct Reader {
     priv windows: bool
     priv mods: Mods
+    priv logo: bool
     priv at: Option<Point>
     priv finger: Option<u64>
+    priv composing: bool
 }
 
-pub fn Reader.new(windows: bool) -> Reader { Reader { windows, mods: Mods {}, at: .None, finger: .None } }
+pub fn Reader.new(windows: bool) -> Reader { Reader { windows, mods: Mods {}, logo: false, at: .None, finger: .None, composing: false } }
 
 /// Whether the pointer is over the window.
 pub fn Reader.inside(reader: Reader) -> bool { reader.at.is_some() }
@@ -95,9 +97,9 @@ pub fn Reader.button(reader: Reader, number: u8, pressed: bool, mut out: Vec<Eve
     out.push(.Button { at, button, pressed, mods: reader.mods })
 }
 
-/// SDL counts to the right, winit to the left.
+/// In turns of a notch, upwards and to the left.
 pub fn Reader.wheel(reader: Reader, x: f32, y: f32, mut out: Vec<Event>) {
-    out.push(.Wheel { by: Point { x: -x, y }, unit: .Lines, mods: reader.mods })
+    out.push(.Wheel { by: Point { x, y }, unit: .Lines, mods: reader.mods })
 }
 
 @derive(Copy, Eq)
@@ -126,7 +128,10 @@ pub fn Reader.touch(mut reader: Reader, finger: u64, touch: Touch, x: f32, y: f3
 }
 
 pub fn Reader.focused(mut reader: Reader, on: bool, mut out: Vec<Event>) {
-    if !on { reader.mods = Mods {} }
+    if !on {
+        reader.mods = Mods {}
+        reader.logo = false
+    }
     out.push(.Focused(on))
 }
 
@@ -150,18 +155,32 @@ pub fn Reader.key(mut reader: Reader, press: Press, mut out: Vec<Event>) -> Want
         }
         out.push(.Key { key, physical, pad: in_number_block(press.scancode), pressed: press.down, repeat: press.repeat, mods })
     }
+    // Windows does not call it text when Alt is down, so SDL sends none. The Rust app took it as text.
+    if reader.windows && press.down && mods.alt && std.text.Char.check(press.typed) is .Some(typed) {
+        let text = ""
+        text.push_char(typed)
+        reader.typed(text, mut out)
+    }
     .Nothing
 }
 
-/// Text that keys typed. Commands and what no font shows are left out.
-pub fn Reader.typed(reader: Reader, text: str, mut out: Vec<Event>) {
+/// Text that keys typed or an input method finished. Commands and what no font shows are left out.
+pub fn Reader.typed(mut reader: Reader, text: str, mut out: Vec<Event>) {
+    if reader.composing {
+        reader.composing = false
+        out.push(.Composing { text: "", active: .None })
+        out.push(.Composed(text.clone()))
+        return
+    }
     if text.is_empty() || reader.mods.ctrl { return }
     for c in text.chars() { if !printable(c) { return } }
     out.push(.Text(text.clone()))
 }
 
 /// `start` and `length` count characters, and are negative when the input method does not say.
-pub fn Reader.composing(reader: Reader, text: str, start: i32, length: i32, mut out: Vec<Event>) {
+pub fn Reader.composing(mut reader: Reader, text: str, start: i32, length: i32, mut out: Vec<Event>) {
+    if text.is_empty() && !reader.composing { return }
+    reader.composing = !text.is_empty()
     let count: i64 = 0
     for _ in text.chars() { count += 1 }
     let (from, long) = (start.to_i64(), length.to_i64())
@@ -175,22 +194,26 @@ pub fn Reader.composing(reader: Reader, text: str, start: i32, length: i32, mut 
     out.push(.Composing { text: text.clone(), active })
 }
 
-const SHIFT: u32 = 0x3
-const CTRL: u32 = 0xc0
-const ALT: u32 = 0x300
-const NUM_LOCK: u32 = 0x1000
+/// `SDL_Keymod`: either of the two keys.
+pub const SHIFT: u32 = 0x3
+pub const CTRL: u32 = 0xc0
+pub const ALT: u32 = 0x300
+pub const LOGO: u32 = 0xc00
+pub const NUM_LOCK: u32 = 0x1000
 
 /// The keys that are down now. AltGr is none of ours: it only picks another character.
 pub fn Reader.modifiers(mut reader: Reader, mods: u32, mut out: Vec<Event>) {
     let now = Mods { ctrl: mods & CTRL != 0, shift: mods & SHIFT != 0, alt: mods & ALT != 0 }
-    if now != reader.mods {
+    let logo = mods & LOGO != 0
+    if now != reader.mods || logo != reader.logo {
         reader.mods = now
+        reader.logo = logo
         out.push(.Mods(now))
     }
 }
 
 /// Which of SDL's modifiers change what a key types.
-pub fn typing(mods: u32) -> u32 { mods & ~(CTRL | ALT | 0xc00) }
+pub fn typing(mods: u32) -> u32 { mods & ~(CTRL | ALT | LOGO) }
 
 priv fn printable(c: u32) -> bool {
     let private_use = (c >= 0xe000 && c <= 0xf8ff) || (c >= 0xf0000 && c <= 0xffffd) || (c >= 0x100000 && c <= 0x10fffd)

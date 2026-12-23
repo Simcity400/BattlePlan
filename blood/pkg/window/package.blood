@@ -3,7 +3,23 @@
 Package {
     name: "window"
     ffi: Ffi {
-        symbols: ["SDL_*"]
-        windows: Link { lib_dirs: ["native/sdl"], libs: ["SDL3"] }
+        symbols: [
+            "SDL_*", "accesskit_*", "window_*", "@indirect",
+            "GetLastError", "GetModuleHandleW", "GlobalAlloc", "GlobalLock", "GlobalUnlock", "GlobalFree",
+            "RegisterClassExW", "CreateWindowExW", "DestroyWindow", "DefWindowProcW", "PostMessageW", "SendMessageW",
+            "RegisterWindowMessageW", "GetMessageTime", "FindWindowW", "GetWindowLongPtrW", "SetWindowLongPtrW", "SetWindowPos",
+            "ShowWindow", "SetForegroundWindow", "GetForegroundWindow", "IsWindowVisible", "IsIconic", "MapVirtualKeyW", "SendInput", "GetWindowRect", "GetClientRect", "ClientToScreen", "GetWindowPlacement",
+            "MonitorFromRect", "GetMonitorInfoW", "GetCursorPos", "SetCursorPos", "ClipCursor", "ReleaseCapture",
+            "SetWindowDisplayAffinity", "UpdateLayeredWindowIndirect", "SetWindowSubclass", "DefSubclassProc", "RemoveWindowSubclass",
+            "CreatePopupMenu", "AppendMenuW", "SetMenuInfo", "SetMenuDefaultItem", "TrackPopupMenuEx", "DestroyMenu",
+            "CreateIconIndirect", "DestroyIcon", "Shell_NotifyIconW", "Shell_NotifyIconGetRect",
+            "OpenClipboard", "EmptyClipboard", "SetClipboardData", "CloseClipboard",
+            "GetDC", "ReleaseDC", "CreateCompatibleDC", "DeleteDC", "CreateDIBSection", "CreateBitmap", "SelectObject", "DeleteObject",
+            "ImmAssociateContextEx", "DwmSetWindowAttribute", "RegGetValueW",
+        ]
+        windows: Link {
+            lib_dirs: ["native/sdl", "native/accesskit"]
+            libs: ["SDL3", "user32", "gdi32", "shell32", "comctl32", "imm32", "dwmapi", "advapi32"]
+        }
     }
 }

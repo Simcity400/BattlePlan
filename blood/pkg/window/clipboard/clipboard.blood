@@ -1,0 +1,16 @@
+/// Text and files on the clipboard. On the main thread; elsewhere ask with `window.Ask.CopyText` and `CopyFile`.
+namespace window.clipboard
+
+pub fn text() -> str needs { window.sdl.Sdl } {
+    let .Some(held) = window.sdl.Sdl.clipboard() else { return "" }
+    let text = (try held.to_str()).ok() ?? ""
+    window.sdl.Sdl.free(held.as_ptr())
+    text
+}
+
+pub fn set_text(text: str) -> bool needs { window.sdl.Sdl } {
+    provide { std.mem.Arena } { window.sdl.Sdl.set_clipboard(window.sdl.text(text)) }
+}
+
+/// The file itself, for the file manager to paste.
+pub fn set_file(path: str) needs { window.System } fails { window.Failed } { fail window.Failed { why: "not yet" } }

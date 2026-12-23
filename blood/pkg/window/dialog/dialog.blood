@@ -23,5 +23,5 @@ pub struct Pick {
 @derive(Eq)
 pub enum Picked { Path(str), Nothing, Failed { why: str } }
 
-/// Says that something went wrong and waits until the person closes it. Works without a window and before `window.Line.open`.
+/// Says that something went wrong and waits until the person closes it. Works without a window and before `window.Desk.open`.
 pub fn alert(title: str, text: str) needs { window.sdl.Sdl } { assert false }

@@ -2,12 +2,16 @@
 /// desktop, and what the desktop tells it.
 ///
 /// ```
-/// let line = window.Line.open(about)?
-/// scope { let work = fork { draw(line) }  window.run(line)?  work.join_ok() }
-/// line.close()
+/// let asks: std.sync.Channel<window.Ask> = std.sync.Channel.unbounded()
+/// let told: std.sync.Channel<window.Told> = std.sync.Channel.unbounded()
+/// let desk = window.Desk.open(about, asks, told)?
+/// let bell = desk.bell
+/// scope { let work = fork { draw(asks, told, bell) }  desk.run()?  work.join_ok() }
+/// desk.close()
 /// ```
 /// `run` keeps the main thread until `Ask.Leave`. It only passes on what the system says, so a window that is dragged or
-/// resized never holds up the thread that draws. Any thread may ask; `Told` arrives in the order in which things happened.
+/// resized never holds up the thread that draws. Any thread may ask, with `bell.ask(asks, ..)`; `Told` arrives in the order
+/// in which things happened.
 namespace window
 
 /// One of the program's windows. The program picks the numbers; one that was closed may be used again.
@@ -37,6 +41,8 @@ pub struct Wish {
     pub at: Option<Place> = .None
     /// The system's own title bar and edges.
     pub decorated: bool = false
+    /// Without the system's title bar: whether the system draws its shadow and edge around it.
+    pub shadow: bool = true
     pub resizable: bool = true
     pub maximised: bool = false
     /// Above every other window, as a panel at the tray is.
@@ -155,6 +161,7 @@ pub struct Shape {
     pub size: Size
     /// Pixels to a point.
     pub scale: f32
+    /// The outer edge, as in `Ask.Place`.
     pub at: Place
     pub minimised: bool
     pub maximised: bool

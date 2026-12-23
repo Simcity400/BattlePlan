@@ -1,0 +1,157 @@
+"""Plays a file of input to a window that nobody sees: python drive.py SCRIPT PROGRAM [ARGUMENT ..]
+
+The program opens a window titled X7 on a desktop of its own, prints "ready" and then a line for each event. The script
+reaches it as the messages Windows itself would send, so both programs of the comparison get the same input:
+
+    key NAME down|up|press       a key by its virtual-key name or character; Shift, Ctrl and Alt count until they go up
+    lock NUMLOCK|CAPITAL on|off
+    move X Y / button left|right|middle|back|forward down|up X Y / wheel|hwheel UNITS X Y / leave
+    message NUMBER WPARAM LPARAM
+    say TEXT                     prints a line between the program's own
+"""
+import ctypes
+from ctypes import wintypes
+import subprocess
+import sys
+import threading
+import time
+
+import apart
+
+user32, kernel32 = apart.user32, apart.kernel32
+NAMED = {
+    "SHIFT": 0x10, "CTRL": 0x11, "ALT": 0x12, "ENTER": 0x0D, "ESCAPE": 0x1B, "TAB": 9, "BACK": 8, "SPACE": 0x20, "LEFT": 0x25,
+    "UP": 0x26, "RIGHT": 0x27, "DOWN": 0x28, "INSERT": 0x2D, "DELETE": 0x2E, "HOME": 0x24, "END": 0x23, "PRIOR": 0x21,
+    "NEXT": 0x22, "APPS": 0x5D, "NUMLOCK": 0x90, "CAPITAL": 0x14, "ADD": 0x6B, "SUBTRACT": 0x6D, "MULTIPLY": 0x6A,
+    "DIVIDE": 0x6F, "DECIMAL": 0x6E, "LWIN": 0x5B, "RSHIFT": 0xA1, "RCTRL": 0xA3, "RALT": 0xA5, "BROWSER_BACK": 0xA6,
+    "OEM_1": 0xBA, "OEM_PLUS": 0xBB, "OEM_COMMA": 0xBC, "OEM_MINUS": 0xBD, "OEM_PERIOD": 0xBE, "OEM_2": 0xBF, "OEM_3": 0xC0,
+    "OEM_4": 0xDB, "OEM_5": 0xDC, "OEM_6": 0xDD, "OEM_7": 0xDE, "OEM_102": 0xE2, "PADENTER": 0x0D,
+    **{f"PAD{n}": 0x60 + n for n in range(10)}, **{f"F{n}": 0x6F + n for n in range(1, 25)},
+}
+EXTENDED = {"LEFT", "UP", "RIGHT", "DOWN", "INSERT", "DELETE", "HOME", "END", "PRIOR", "NEXT", "APPS", "DIVIDE", "LWIN", "RCTRL", "RALT", "PADENTER", "BROWSER_BACK"}
+SIDES = {"SHIFT": 0xA0, "RSHIFT": 0xA1, "CTRL": 0xA2, "RCTRL": 0xA3, "ALT": 0xA4, "RALT": 0xA5}
+BUTTONS = {"left": (0x201, 1, 0), "right": (0x204, 2, 0), "middle": (0x207, 16, 0), "back": (0x20B, 32, 1), "forward": (0x20B, 64, 2)}
+
+user32.FindWindowW.restype, user32.FindWindowW.argtypes = wintypes.HWND, [wintypes.LPCWSTR, wintypes.LPCWSTR]
+user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, ctypes.c_size_t, ctypes.c_ssize_t]
+user32.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, ctypes.c_size_t, ctypes.c_ssize_t, wintypes.UINT, wintypes.UINT, ctypes.c_void_p]
+user32.SetThreadDesktop.argtypes = [wintypes.HANDLE]
+user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.c_void_p]
+user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+kernel32.CreatePipe.argtypes = [ctypes.POINTER(wintypes.HANDLE), ctypes.POINTER(wintypes.HANDLE), ctypes.c_void_p, wintypes.DWORD]
+
+
+class Keyboard:
+    """The state of the keys as the window's thread sees it, and the messages that go with it."""
+
+    def __init__(self, window):
+        self.window, self.state, self.held = window, (ctypes.c_ubyte * 256)(), set()
+
+    def set(self):
+        user32.SetKeyboardState(self.state)
+
+    def key(self, name, how):
+        code = NAMED.get(name.upper()) if len(name) > 1 else ord(name.upper())
+        for down in {"down": [True], "up": [False], "press": [True, False]}[how]:
+            name_up = name.upper()
+            shared = {"RSHIFT": 0x10, "RCTRL": 0x11, "RALT": 0x12}.get(name_up, code)
+            for held in {shared, code, SIDES.get(name_up, code)}:
+                self.state[held] = (self.state[held] & 1) | (0x80 if down else 0)
+            again = down and name_up in self.held
+            (self.held.add if down else self.held.discard)(name_up)
+            self.set()
+            alt = self.state[0x12] & 0x80 and not self.state[0x11] & 0x80
+            system = alt or (shared == 0x12 and not self.state[0x11] & 0x80)
+            scan = user32.MapVirtualKeyW(code, 0)
+            place = 1 | scan << 16 | (1 << 24 if name_up in EXTENDED else 0) | (1 << 29 if alt else 0) | (1 << 30 if again or not down else 0) | (0 if down else 1 << 31)
+            message = (0x104 if system else 0x100) + (0 if down else 1)
+            user32.PostMessageW(self.window, message, shared, ctypes.c_int32(place).value)
+            settle(self.window)
+
+    def lock(self, name, how):
+        self.state[NAMED[name]] = 1 if how == "on" else 0
+        self.set()
+
+
+def settle(window):
+    """Returns when the window's thread has handled what was posted: a sent message waits for the ones before it to be
+    taken, and a posted one behind them has to be gone too."""
+    for _ in range(3):
+        user32.SendMessageTimeoutW(window, 0, 0, 0, 0, 5000, None)
+        time.sleep(0.004)
+
+
+def place(x, y):
+    return (int(y) & 0xFFFF) << 16 | int(x) & 0xFFFF
+
+
+def play(window, script, say):
+    keyboard, held = Keyboard(window), 0
+    keyboard.set()
+    for line in script.read_text(encoding="utf-8").splitlines():
+        words = line.split()
+        if not words or words[0].startswith("#"):
+            continue
+        what, rest = words[0], words[1:]
+        if what == "key":
+            keyboard.key(*rest)
+        elif what == "lock":
+            keyboard.lock(*rest)
+        elif what == "move":
+            user32.PostMessageW(window, 0x200, held, place(*rest))
+        elif what == "button":
+            message, bit, extra = BUTTONS[rest[0]]
+            held = held | bit if rest[1] == "down" else held & ~bit
+            user32.PostMessageW(window, message + (0 if rest[1] == "down" else 1), held | extra << 16, place(*rest[2:]))
+        elif what in ("wheel", "hwheel"):
+            at = wintypes.POINT(int(rest[1]), int(rest[2]))
+            user32.ClientToScreen(window, ctypes.byref(at))
+            user32.PostMessageW(window, 0x20A if what == "wheel" else 0x20E, (int(rest[0]) & 0xFFFF) << 16 | held, place(at.x, at.y))
+        elif what == "leave":
+            user32.PostMessageW(window, 0x2A3, 0, 0)
+        elif what == "message":
+            user32.PostMessageW(window, *(int(word, 0) for word in rest))
+        elif what == "say":
+            settle(window)
+            say("## " + " ".join(rest))
+        else:
+            raise SystemExit(f"drive.py: {line!r} is no input")
+        settle(window)
+
+
+def main(arguments):
+    from pathlib import Path
+    script, command = Path(arguments[0]), arguments[1:]
+    station = user32.GetProcessWindowStation()
+    desktop = f"X7-{kernel32.GetCurrentProcessId()}"
+    made = apart.made(user32.CreateDesktopW(desktop, None, None, 0, apart.ALL, None), "CreateDesktopW")
+    apart.made(user32.SetThreadDesktop(made), "SetThreadDesktop")
+    process, lines = apart.start(command, f"{apart.name_of(station)}\\{desktop}", piped=True)
+    out, ready = [], threading.Event()
+
+    def listen():
+        for line in lines:
+            out.append(line.rstrip("\r\n"))
+            if out[-1] == "ready":
+                ready.set()
+        ready.set()
+
+    listener = threading.Thread(target=listen)
+    listener.start()
+    ready.wait(30)
+    window = user32.FindWindowW(None, "X7")
+    if window:
+        thread = user32.GetWindowThreadProcessId(window, None)
+        user32.AttachThreadInput(kernel32.GetCurrentThreadId(), thread, True)
+        settle(window)
+        play(window, script, out.append)
+        user32.PostMessageW(window, 0x10, 0, 0)
+    code = apart.wait(process, 20)
+    listener.join(5)
+    sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+    print("\n".join(out))
+    return code if window else 3
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

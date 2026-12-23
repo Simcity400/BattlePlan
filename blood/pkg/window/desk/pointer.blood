@@ -1,0 +1,73 @@
+/// The mouse on Windows, read from the window's own messages. SDL puts its own reading of the pointer between them, held to
+/// the window's edge, so a pointer that leaves would seem to touch the edge first. The rules are winit's.
+namespace window.desk
+
+const MOUSEMOVE: u32 = 0x200
+const MOUSEWHEEL: u32 = 0x20a
+const MOUSEHWHEEL: u32 = 0x20e
+const MOUSELAST: u32 = 0x20e
+const MOUSELEAVE: u32 = 0x2a3
+const POINTER: u64 = 2
+
+/// Where the mouse was last, in pixels, and whether that was inside.
+@derive(Copy, Eq)
+pub struct Mouse { pub inside: bool = false, pub last: Option<(i32, i32)> = .None }
+
+pub fn listen_to_pointer(native: u64, ear: u64) needs { window.System } {
+    let _ = window.win32.Win32.subclass(native, window.Callbacks.pointed(), POINTER, ear)
+}
+
+@c_fn("window_pointed")
+pub fn pointed(native: u64, message: u32, wide: u64, long: i64, _id: u64, ear: u64) -> i64 {
+    provide { window.System } {
+        if (message >= MOUSEMOVE && message <= MOUSELAST) || message == MOUSELEAVE {
+            if std.hot.try_box_claim<Ear>(ear) is .Claimed { value: held } {
+                held.mouse(native, message, wide, long)
+                std.hot.box_put(ear, move held)
+            }
+        }
+        window.win32.Win32.next_procedure(native, message, wide, long)
+    }
+}
+
+/// The signed half of a number that holds two.
+priv fn half(of: u64, high: bool) -> i32 {
+    let bits = (if high { of >> 16u32 } else { of }) & 0xffff
+    if bits >= 0x8000 { bits.to_i32() - 0x10000 } else { bits.to_i32() }
+}
+
+priv fn Ear.mouse(mut ear: Ear, native: u64, message: u32, wide: u64, long: i64) needs { window.System } {
+    let found: Option<u64> = .None
+    for i in 0..ear.windows.len() { if ear.windows[i].native == native { found = .Some(i) } }
+    let .Some(at) = found else { return }
+    let events: Vec<window.input.Event> = []
+    match message {
+        MOUSEMOVE => {
+            let (x, y) = (half(long.to_u64(), false), half(long.to_u64(), true))
+            let area = window.win32.Rect {}
+            let _ = window.win32.Win32.client_area(native, mut area)
+            let inside = x >= 0 && y >= 0 && x < area.right && y < area.bottom
+            let before = ear.windows[at].mouse
+            ear.windows[at].mouse = Mouse { inside, last: .Some((x, y)) }
+            if before.inside && !inside { ear.windows[at].reader.left(mut events) }
+            // Windows repeats a place when something else moved.
+            if before.last != .Some((x, y)) { ear.pointer_at(at, x.to_f32(), y.to_f32(), mut events) }
+        }
+        MOUSELEAVE => {
+            ear.windows[at].mouse = Mouse { inside: false, last: ear.windows[at].mouse.last }
+            ear.windows[at].reader.left(mut events)
+        }
+        MOUSEWHEEL => ear.windows[at].reader.wheel(0.0, half(wide, true).to_f32() / 120.0, mut events)
+        MOUSEHWHEEL => ear.windows[at].reader.wheel((-half(wide, true)).to_f32() / 120.0, 0.0, mut events)
+        _ => {
+            // Down, up and double click of left, right, middle and the two at the side. A double click is no press of its
+            // own: SDL's windows get none.
+            let which = (message - 0x201) / 3
+            let how = (message - 0x201) % 3
+            let number: u8 = match which { 0 => 1, 1 => 3, 2 => 2, _ => if (wide >> 16u32) & 0xffff == 1 { 4 } else { 5 } }
+            if how < 2 { ear.windows[at].reader.button(number, how == 0, mut events) }
+        }
+    }
+    let id = ear.windows[at].id
+    for event in move events { ear.tell(.Input { window: id, event }) }
+}
