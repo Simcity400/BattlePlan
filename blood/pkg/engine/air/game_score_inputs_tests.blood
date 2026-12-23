@@ -1,0 +1,151 @@
+namespace engine.air
+
+priv const SCORE_FLEETS: u64 = 0x40_0000
+priv const SCORE_FLEET: [u64; 2] = [0x41_0000, 0x42_0000]
+priv const SCORE_COUNTRIES: u32 = 66
+
+/// Countries whose armies are their number below zero and whose land is their number, each with the same three fleets.
+priv fn score_game() -> Made {
+    let made = Made.new()
+    made.countries(SCORE_COUNTRIES + 1, 0)
+    for slot in 1..=SCORE_COUNTRIES {
+        let country = country_at(slot)
+        made.i32(country + engine.country.Country.DIVISIONS_COUNT.offset, -(slot.to_i32()))
+        made.i32(country + engine.country.Country.CONTROLLED_PROVINCES_COUNT.offset, slot.to_i32())
+        made.list(country + engine.country.Country.FLEETS.offset, SCORE_FLEETS, 3)
+    }
+    let fleets = [SCORE_FLEET[0], SCORE_FLEET[1], SCORE_FLEET[0]]
+    for i in 0..3u64 { made.u64(SCORE_FLEETS + i * 8, fleets[i]) }
+    for (fleet, handle, count) in [(SCORE_FLEET[0], 61u64, std.i32.MAX), (SCORE_FLEET[1], 62, 2)] {
+        made.table(fleet, engine.ship.Fleet.VTABLE_RVA)
+        made.u64(fleet + engine.ship.Fleet.HANDLE.offset, handle)
+        made.i32(fleet + engine.ship.Fleet.TASK_FORCE_COUNT.offset, count)
+    }
+    made
+}
+priv fn score_of(made: Made) -> (CountryCapture, Vec<GameScoreInputsCountryRow>, Vec<FleetCount>) {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let rows: Vec<GameScoreInputsCountryRow> = []
+        let fleets: Vec<FleetCount> = []
+        let walk = GameScoreInputs.walk_country_inputs(GAME, mut rows, mut fleets)
+        (walk, rows, fleets)
+    }
+}
+priv fn lost<T>(why: str) -> Result<T, engine.memory.Refused> { .Err(engine.memory.Refused { why: why.clone() }) }
+
+test "the score has every country's armies, land and fleets, each fleet as often as it is listed" {
+    let (walk, rows, fleets) = score_of(score_game())
+    assert walk.outcome == engine.memory.Outcome.Rows(66) && walk.slot_zero_null && walk.slot_zero_refusal.is_none() && fleets.len() == 198
+    for i in 0..rows.len() {
+        let number = i.to_i32() + 1
+        assert rows[i].country == i.to_u32() + 1 && rows[i].army_count == .Ok(-number) && rows[i].navy_count == .Ok(0) && rows[i].land_count == .Ok(number)
+        let start = rows[i].fleet_start
+        assert rows[i].fleet_len == 3 && fleets[start].fleet == 61 && fleets[start + 1].fleet == 62 && fleets[start + 2].fleet == 61
+    }
+}
+
+test "a count that cannot be read leaves the others" {
+    let made = score_game()
+    made.forget(country_at(1) + engine.country.Country.DIVISIONS_COUNT.offset)
+    let (walk, rows, _) = score_of(made)
+    assert walk.outcome == engine.memory.Outcome.Rows(66) && rows[0].army_count == lost<i32>("game score army roster count unreadable")
+    assert rows[0].navy_count == .Ok(0) && rows[0].land_count == .Ok(1) && rows[65].army_count == .Ok(-66)
+    let other = score_game()
+    other.forget(SCORE_FLEET[1] + engine.ship.Fleet.TASK_FORCE_COUNT.offset)
+    let (_, again, fleets) = score_of(other)
+    assert again[0].navy_count == lost<i32>("game score task force count unreadable") && again[0].army_count == .Ok(-1)
+    assert fleets[1] == FleetCount { fleet: 62, task_forces: lost("game score task force count unreadable") }
+}
+
+test "the country of nobody counts when the game has an object for it" {
+    let nobody: u64 = 0x43_0000
+    let made = Made.new()
+    made.countries(2, 0)
+    made.u64(GAME + 0x1008, 0)
+    let (none, _, _) = score_of(made)
+    assert none.slot_zero_null && none.slot_zero_refusal.is_none()
+    made.u64(GAME + 0x1000, nobody)
+    made.table(nobody, engine.country.Country.VTABLE_RVA)
+    made.u32(nobody + engine.country.Country.ID.offset, 0)
+    made.i32(nobody + engine.country.Country.DIVISIONS_COUNT.offset, -3)
+    made.i32(nobody + engine.country.Country.CONTROLLED_PROVINCES_COUNT.offset, 7)
+    made.list(nobody + engine.country.Country.FLEETS.offset, 0, 0)
+    let (one, rows, _) = score_of(made)
+    assert one.outcome == engine.memory.Outcome.Rows(1) && !one.slot_zero_null && one.slot_zero_refusal.is_none()
+    assert rows[0].country == 0 && rows[0].canonical_slot == 0 && rows[0].army_count == .Ok(-3) && rows[0].land_count == .Ok(7)
+    made.u64(nobody, 0)
+    let (odd, _, _) = score_of(made)
+    assert odd.outcome == engine.memory.Outcome.Rows(0) && odd.slot_zero_refusal == Option.Some("game score country slot zero vtable mismatch")
+    made.forget(GAME + 0x1000)
+    assert score_of(made).0.slot_zero_refusal == Option.Some("game score country slot zero pointer unreadable")
+}
+
+priv fn sites_of(made: Made, entry: Option<u64>) -> (AirRead, Vec<AirSite>) {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let sites: Vec<AirSite> = []
+        let read = GameScoreInputs.read_first_sites(1, entry, mut sites)
+        (read, sites)
+    }
+}
+
+test "a country's air sites tell whether it stands there" {
+    let air: u64 = 0x40_0000
+    let sites = [0x41_0000u64, 0x42_0000]
+    let made = Made.new()
+    made.list(air + engine.world.StrategicAir.FIRST_AIR_SITES, 0x43_0000, 3)
+    for (i, site) in [(0u64, sites[0]), (1, sites[1]), (2, sites[0])] { made.u64(0x43_0000 + i * 8, site) }
+    for (site, handle, count) in [(sites[0], 65u64, 2u32), (sites[1], 66, 1)] {
+        made.zeros(site, 0x90)
+        made.table(site, engine.parts.AirBase.VTABLE_RVA)
+        made.u64(site + engine.parts.AirBase.HANDLE.offset, handle)
+        made.list(site + engine.parts.AirBase.COUNTRY_CONTAINERS.offset, 0x44_0000, count)
+    }
+    made.u64(0x44_0008, 0xdead)
+    let (read, rows) = sites_of(made, .Some(air))
+    assert read.state == .Present && rows == [AirSite { base: 65, access: .Ok(true) }, AirSite { base: 66, access: .Ok(false) }, AirSite { base: 65, access: .Ok(true) }]
+    assert sites_of(made, .None).0.state == .Absent
+    made.u64(0x44_0008, 0)
+    assert sites_of(made, .Some(air)).1[0].access == .Ok(false)
+    made.forget(0x44_0008)
+    let (still, less) = sites_of(made, .Some(air))
+    assert still.state == .Present && less[0].access == lost<bool>("game score air-site access unreadable") && less[1].access == .Ok(false)
+}
+
+test "a wing counts by the figure of its first mission" {
+    let wing: u64 = 0x40_0000
+    let figures: u64 = 0x41_0000
+    let made = Made.new()
+    made.zeros(wing, 0xa40)
+    let index = wing + engine.parts.AirWing.MISSION_STATS.offset + engine.parts.AirWing.MISSION_STAT_INDEXES.offset
+    made.i64(wing + engine.parts.AirWing.DEFAULT_STATS.offset + 0x33 * 8, 73)
+    made.list(wing + engine.parts.AirWing.MISSION_STATS.offset, figures, 2)
+    made.zeros(figures, 2 * engine.parts.AirWing.MISSION_STAT_STRIDE)
+    made.i64(figures + engine.parts.AirWing.MISSION_STAT_STRIDE + 0x33 * 8, -29)
+    let leaf = ScoreLeaf { id: 69, planes: .Ok(-4), score_stat: .None }
+    for (number, stat) in [(0xffu8, 73i64), (1, -29)] {
+        made.u8(index, number)
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+            assert GameScoreInputs.read_wing(wing, leaf) == WingRow { id: 69, planes: .Ok(-4), stat_raw: .Ok(stat), mission_index: .Ok(if number == 1 { 1 } else { -1 }) }
+        }
+    }
+    made.u8(index, 0xfe)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        assert GameScoreInputs.read_wing(wing, leaf) == WingRow { id: 69, planes: .Ok(-4), stat_raw: lost("air wing mission stat index negative"), mission_index: .Ok(-2) }
+    }
+}
+
+test "each factor of the score is read by itself" {
+    let made = Made.new()
+    let places = [GameScoreInputs.COUNTRY_SCORE_MULTIPLIER_RVA, GameScoreInputs.ARMY_SCORE_MULTIPLIER_RVA, GameScoreInputs.NAVY_SCORE_MULTIPLIER_RVA, GameScoreInputs.AIR_SCORE_MULTIPLIER_RVA, GameScoreInputs.INDUSTRY_SCORE_MULTIPLIER_RVA, GameScoreInputs.PROVINCE_SCORE_MULTIPLIER_RVA]
+    let values = [-3i64, -2, -1, 1, 2, 3]
+    for i in 0..6u64 { made.i64(BASE + places[i].at, values[i]) }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let all = GameScoreInputs.read_multipliers()
+        assert all.total_raw == .Ok(-3) && all.army_raw == .Ok(-2) && all.navy_raw == .Ok(-1) && all.air_raw == .Ok(1) && all.industry_raw == .Ok(2) && all.land_raw == .Ok(3)
+    }
+    made.forget(BASE + GameScoreInputs.ARMY_SCORE_MULTIPLIER_RVA.at)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let some = GameScoreInputs.read_multipliers()
+        assert some.army_raw == lost<i64>("NDefines.NCountry.ARMY_SCORE_MULTIPLIER unreadable") && some.total_raw == .Ok(-3) && some.land_raw == .Ok(3)
+    }
+}

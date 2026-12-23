@@ -1,0 +1,229 @@
+namespace engine.air
+
+priv const LAUNCH_DEFINITIONS: u64 = 0x60_0000
+priv const LAUNCH_PRODUCTION: u64 = 0x40_0000
+priv const LAUNCH_ROWS: u64 = 0x41_0000
+priv const LAUNCH_ARCHETYPE: u64 = 0x42_0000
+priv const LAUNCH_EQUIPMENT: u64 = 0x43_0000
+priv const LAUNCH_RAIDS: u64 = 0x44_0000
+priv const LAUNCH_BASE: u64 = 0x45_0000
+priv const LAUNCH_ROOMS: u64 = 0x46_0000
+priv const LAUNCH_ROOM: u64 = 0x47_0000
+priv const LAUNCH_ACE_AT: u64 = 0x48_0000
+priv const LAUNCH_KIND: u64 = 0x49_0000
+
+/// A sorted map of kinds of equipment and how many of each a raid needs, as the game's tree: each hangs right of the last.
+fn Made.equipment_map(mut made: Made, at: u64, head: u64, entries: [(u64, i32)]) {
+    let first = if entries.len() == 0 { head } else { head + 0x40 }
+    made.u64(at, head)
+    made.u64(at + 8, entries.len())
+    made.zeros(head, 0x40)
+    made.u64(head + engine.memory.TreeNode.LEFT.offset, first)
+    made.u8(head + engine.memory.TreeNode.NIL.offset, 1)
+    for i in 0..entries.len() {
+        let node = head + 0x40 * (i + 1)
+        made.zeros(node, 0x40)
+        made.u64(node + engine.memory.TreeNode.LEFT.offset, head)
+        made.u64(node + engine.memory.TreeNode.PARENT.offset, if i == 0 { head } else { node - 0x40 })
+        made.u64(node + engine.memory.TreeNode.RIGHT.offset, if i + 1 == entries.len() { head } else { node + 0x40 })
+        made.u64(node + engine.world.RaidDatabase.NODE_EQUIPMENT.offset, entries[i].0)
+        made.i32(node + engine.world.RaidDatabase.NODE_AMOUNT.offset, entries[i].1)
+    }
+}
+priv fn Made.raid_types(mut made: Made, maps: [Vec<(u64, i32)>]) {
+    made.u64(BASE + engine.world.RaidDatabase.SINGLETON_RVA.at, LAUNCH_RAIDS)
+    made.list(LAUNCH_RAIDS + engine.world.RaidDatabase.DEFINITIONS.offset, LAUNCH_RAIDS + 0x100, maps.len().to_u32())
+    for i in 0..maps.len() {
+        let raid = LAUNCH_RAIDS + 0x1000 * (i + 1)
+        made.u64(LAUNCH_RAIDS + 0x100 + i * 8, raid)
+        made.table(raid, engine.world.RaidDatabase.TYPE_VTABLE_RVA)
+        made.equipment_map(raid + engine.world.RaidDatabase.ESSENTIAL_EQUIPMENT.offset, raid + 0xc00, maps[i])
+    }
+}
+/// Modifiers in the order of the game's list.
+fn Made.modifiers(mut made: Made, at: u64, data: u64, entries: [(u32, i64)]) {
+    made.list(at, data, entries.len().to_u32())
+    for i in 0..entries.len() {
+        made.u64(data + i * 16, entries[i].0.to_u64())
+        made.i64(data + i * 16 + 8, entries[i].1)
+    }
+}
+
+/// Country 2 in slot 1 with a base, an ace, forty pieces of equipment and one promise of twelve convoys. The game plays it.
+priv fn launch_game() -> Made {
+    let made = Made.new()
+    made.countries(2, 1)
+    let country = country_at(1)
+    made.u32(country + engine.country.Country.ID.offset, 2)
+    made.u64(BASE + engine.world.ModifierDefinition.TABLE_RVA.at, LAUNCH_DEFINITIONS)
+    for key in RaidLaunchInputs.MODIFIER_KEYS {
+        let row = LAUNCH_DEFINITIONS + key.to_u64() * engine.world.ModifierDefinition.STRIDE
+        made.u32(row + engine.world.ModifierDefinition.FEATURE_SELECTOR.offset, 0)
+        made.u32(row + engine.world.ModifierDefinition.FLAGS.offset, 0)
+    }
+    made.i64(country + engine.country.Country.ALLOCATED_COMMAND_POWER.offset, 3_000_000)
+    let entries = [for_key(0, 20_000), for_key(2, 7_000), for_key(3, 1_000_000), for_key(4, 250_000), for_key(5, 30_000)]
+    entries.sort_by { a, b => a.0.cmp(b.0) }
+    made.modifiers(country + engine.parts.Country.MODIFIER_ACCUMULATOR.offset, 0x4a_0000, entries)
+    made.list(GAME + engine.world.GameState.HUMAN_STATUS.offset, 0x4a_1000, 2)
+    made.list(GAME + engine.world.GameState.AUTONOMOUS_STATUS.offset, 0x4a_2000, 2)
+    made.u8(0x4a_2001, 1)
+    made.list(country + CONVOY_RESERVATIONS.offset, 0x4a_3000, 1)
+    made.u64(0x4a_3000, 0x4a_4000)
+    made.u32(0x4a_4000, 1)
+    made.u32(0x4a_4004, 12)
+    made.u64(country + engine.country.Country.PRODUCTION_STATUS.offset, LAUNCH_PRODUCTION)
+    made.u32(country + engine.country.Country.VOLUNTEER_HOSTS_COUNT.offset, 0)
+    made.table(LAUNCH_PRODUCTION, engine.equipment.ProductionStatus.VTABLE_RVA)
+    made.u64(LAUNCH_PRODUCTION + engine.equipment.ProductionStatus.COUNTRY.offset, country)
+    let pool = LAUNCH_PRODUCTION + engine.equipment.ProductionStatus.STOCKPILE_POOL.offset
+    made.table(pool, engine.equipment.EquipmentVariantPool.VTABLE_RVA)
+    made.list(pool + engine.equipment.EquipmentVariantPool.ALLOCATIONS.offset, LAUNCH_ROWS, 1)
+    made.stock(0, LAUNCH_ARCHETYPE, 4_000_000)
+    made.table(LAUNCH_ARCHETYPE, engine.equipment.EquipmentType.VTABLE_RVA)
+    made.u32(LAUNCH_ARCHETYPE + engine.equipment.EquipmentType.TOKEN.offset, 0x3309)
+    made.i32(LAUNCH_ARCHETYPE + engine.equipment.EquipmentType.ARCHETYPE_ID.offset, 7)
+    made.table(LAUNCH_EQUIPMENT, engine.equipment.EquipmentType.VTABLE_RVA)
+    made.u64(LAUNCH_EQUIPMENT + engine.equipment.EquipmentType.ARCHETYPE.offset, LAUNCH_ARCHETYPE)
+    let thirty: Vec<(u64, i32)> = [(LAUNCH_EQUIPMENT, 30)]
+    made.raid_types([thirty])
+    made.air_wars(2)
+    let air = air_at(1)
+    made.list(air + engine.world.StrategicAir.FIRST_AIR_SITES, 0x4a_5000, 1)
+    made.list(air + engine.world.StrategicAir.SECOND_AIR_SITES, 0x4a_5000, 0)
+    made.u64(0x4a_5000, LAUNCH_BASE)
+    made.table(LAUNCH_BASE, engine.parts.AirBase.VTABLE_RVA)
+    made.u64(LAUNCH_BASE + engine.parts.AirBase.HANDLE.offset, 0x0000_0009_0000_0041)
+    made.list(LAUNCH_BASE + engine.parts.AirBase.COUNTRY_CONTAINERS.offset, LAUNCH_ROOMS, 2)
+    made.u64(LAUNCH_ROOMS, 0)
+    made.u64(LAUNCH_ROOMS + 8, LAUNCH_ROOM)
+    made.table(LAUNCH_ROOM, engine.parts.CountryAirContainer.VTABLE_RVA)
+    made.i64(LAUNCH_ROOM + engine.parts.CountryAirContainer.CAPACITY_RAW.offset, 100_000)
+    made.list(country + engine.country.Country.ACES.offset, 0x4a_6000, 1)
+    made.u64(0x4a_6000, LAUNCH_ACE_AT)
+    made.table(LAUNCH_ACE_AT, engine.parts.Ace.VTABLE_RVA)
+    made.u64(LAUNCH_ACE_AT + engine.parts.Ace.REFERENCE.offset, 0x0000_0003_0000_0077)
+    made.u64(LAUNCH_ACE_AT + engine.parts.Ace.ASSIGNED_WING_REFERENCE.offset, 0x0000_0005_0000_0045)
+    made.u8(LAUNCH_ACE_AT + engine.parts.Ace.ALIVE.offset, 1)
+    made.modifiers(LAUNCH_ACE_AT + engine.parts.Ace.MODIFIERS.offset, 0x4a_7000, [for_key(0, 10_000)])
+    made.u64(LAUNCH_ACE_AT + engine.parts.Ace.TYPE_DEFINITION.offset, LAUNCH_KIND)
+    made.modifiers(LAUNCH_KIND + ACE_TYPE_MODIFIERS, 0x4a_8000, [for_key(0, 5_000)])
+    made
+}
+priv fn for_key(column: u64, raw: i64) -> (u32, i64) { (RaidLaunchInputs.MODIFIER_KEYS[column], raw) }
+priv fn Made.stock(mut made: Made, row: u64, kind: u64, amount: i64) {
+    let at = LAUNCH_ROWS + row * engine.equipment.AllocationEquipmentRow.STRIDE
+    made.u64(at + engine.equipment.AllocationEquipmentRow.ARCHETYPE.offset, kind)
+    made.u64(at + 8, 0)
+    made.i64(at + engine.equipment.AllocationEquipmentRow.AMOUNT.offset, amount)
+}
+priv fn launches_of(made: Made, is_selected: bool, mut air: VolunteerAir) -> (RaidLaunchInputsWalk, RaidLaunchInputsRows) {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        let memo = engine.world.DefinitionMemo.try_with_capacity(64)
+        let rows = RaidLaunchInputsRows {}
+        let walk = RaidLaunchInputs.walk(GAME, memo, { _slot => is_selected }, mut rows, mut air)
+        (walk, rows)
+    }
+}
+priv fn launches(made: Made, is_selected: bool) -> (RaidLaunchInputsWalk, RaidLaunchInputsRows) {
+    let nobody = VolunteerAir.new()
+    launches_of(made, is_selected, mut nobody)
+}
+
+test "a country's stored numbers and those that the game works out come together" {
+    let (walk, rows) = launches(launch_game(), true)
+    let one = engine.memory.Outcome.Rows(1)
+    assert walk.countries == one && walk.command_power == one && walk.archetypes == one && walk.sites == one && walk.aces == one
+    assert rows.command_power[0].canonical_slot == 1 && rows.command_power[0].allocated_raw == 3_000_000 && rows.command_power[0].maximum == 1_000_000
+    assert rows.command_power[0].ace_effectiveness == 30_000 && rows.command_power[0].ace_bonuses == 7_000
+    let country = rows.countries[0]
+    assert country.modifiers[0] == 20_000 && country.modifiers[1] == 0 && country.autonomous == Option.Some(1) && country.volunteer_stockpile_planes.is_none()
+    assert rows.reservations == [1u32, 12] && rows.archetypes[0] == ArchetypeRow { canonical_slot: 1, archetype: 0x3309, units: 30 }
+    assert rows.sites[0] == SiteRow { canonical_slot: 1, ordinal: 0, list: 0, base: 0x0000_0009_0000_0041, container_capacity_raw: .Some(100_000) }
+    assert rows.aces[0].wing == 0x0000_0005_0000_0045 && rows.aces[0].alive == 1 && rows.aces[0].range == 10_000 && rows.aces[0].type_range == 5_000
+}
+
+test "a country that is not wanted is asked for everything but its bases" {
+    let made = launch_game()
+    let (walk, rows) = launches(made, false)
+    assert walk.countries == engine.memory.Outcome.Rows(1) && walk.aces == engine.memory.Outcome.Rows(1) && walk.sites == engine.memory.Outcome.Rows(0) && rows.reservations == [1u32, 12]
+    made.forget(LAUNCH_DEFINITIONS + RaidLaunchInputs.MODIFIER_KEYS[0].to_u64() * engine.world.ModifierDefinition.STRIDE + engine.world.ModifierDefinition.FEATURE_SELECTOR.offset)
+    let (lost_walk, _) = launches(made, false)
+    assert lost_walk.countries == engine.memory.Outcome.Unavailable("modifier selector unreadable") && lost_walk.command_power == lost_walk.countries
+}
+
+test "a base without room for the country has no capacity, and a strange base loses the countries but not the stock" {
+    let made = launch_game()
+    made.u64(LAUNCH_ROOMS + 8, 0)
+    assert launches(made, true).1.sites[0].container_capacity_raw.is_none()
+    made.u64(LAUNCH_BASE, 7)
+    let (walk, rows) = launches(made, true)
+    let lost_rows = engine.memory.Outcome.Unavailable("air site vtable mismatch")
+    assert walk.countries == lost_rows && walk.sites == lost_rows && walk.aces == lost_rows && walk.archetypes == engine.memory.Outcome.Rows(1) && rows.archetypes[0].units == 30
+}
+
+test "the stock counts whole pieces, up to the most that a raid needs" {
+    let made = launch_game()
+    let other: u64 = 0x4b_0000
+    made.u64(LAUNCH_ARCHETYPE + engine.equipment.EquipmentType.ARCHETYPE.offset, LAUNCH_ARCHETYPE)
+    let thirty: Vec<(u64, i32)> = [(LAUNCH_EQUIPMENT, 30)]
+    let more: Vec<(u64, i32)> = [(LAUNCH_ARCHETYPE, 35)]
+    made.raid_types([thirty, more])
+    made.table(other, engine.equipment.EquipmentType.VTABLE_RVA)
+    made.list(LAUNCH_PRODUCTION + engine.equipment.ProductionStatus.STOCKPILE_POOL.offset + engine.equipment.EquipmentVariantPool.ALLOCATIONS.offset, LAUNCH_ROWS, 2)
+    made.stock(1, other, 250_000)
+    let (_, rows) = launches(made, true)
+    assert rows.archetypes.len() == 1 && rows.archetypes[0].units == 35
+    made.stock(0, LAUNCH_ARCHETYPE, 1_234_567)
+    assert launches(made, true).1.archetypes[0].units == 12
+    made.u64(BASE + engine.world.RaidDatabase.SINGLETON_RVA.at, 0)
+    let (walk, _) = launches(made, true)
+    assert walk.archetypes is .Unavailable(_) && walk.countries == engine.memory.Outcome.Rows(1)
+}
+
+test "an ace's numbers are kept as they are stored, and those of a dead one not at all" {
+    let made = launch_game()
+    let keys = [
+        (game.values.modifier_keys.AIR_MAXIMUM_SPEED_FACTOR, std.i64.MIN), for_key(0, 10_000), (game.values.modifier_keys.AIR_ATTACK_FACTOR, -47)
+        (game.values.modifier_keys.AIR_DEFENCE_FACTOR, std.i64.MAX), (game.values.modifier_keys.AIR_FUEL_CONSUMPTION_FACTOR, std.i64.MAX)
+    ]
+    keys.sort_by { a, b => a.0.cmp(b.0) }
+    made.modifiers(LAUNCH_ACE_AT + engine.parts.Ace.MODIFIERS.offset, 0x4a_7000, keys)
+    let of_kind = [(game.values.modifier_keys.AIR_MAXIMUM_SPEED_FACTOR, std.i64.MIN), for_key(0, 5_000), (game.values.modifier_keys.AIR_ATTACK_FACTOR, -1), (game.values.modifier_keys.AIR_DEFENCE_FACTOR, 1)]
+    of_kind.sort_by { a, b => a.0.cmp(b.0) }
+    made.modifiers(LAUNCH_KIND + ACE_TYPE_MODIFIERS, 0x4a_8000, of_kind)
+    let ace = launches(made, false).1.aces[0]
+    let .Some(combat) = ace.combat_modifiers else { assert false; return }
+    let .Some(fuel) = ace.fuel_modifier else { assert false; return }
+    assert ace.range == 10_000 && ace.type_range == 5_000 && fuel[0] == Option.Some(std.i64.MAX) && ace.normalization.is_some()
+    assert combat[0] == Option.Some(std.i64.MIN) && combat[1] == Option.Some(-47) && combat[2] == Option.Some(std.i64.MAX)
+    assert ace.type_speed_modifier_raw == Option.Some(std.i64.MIN) && ace.type_combat_flags == 5
+    made.u8(LAUNCH_ACE_AT + engine.parts.Ace.ALIVE.offset, 0)
+    let dead = launches(made, false).1.aces[0]
+    assert dead.normalization.is_none() && dead.fuel_modifier.is_none() && dead.combat_modifiers.is_none() && dead.type_speed_modifier_raw.is_none() && dead.type_combat_flags == 0
+}
+
+test "planes for volunteers are counted whole, kind by kind, while the game's kinds stand" {
+    let made = launch_game()
+    made.u32(country_at(1) + engine.country.Country.VOLUNTEER_HOSTS_COUNT.offset, 1)
+    made.u64(LAUNCH_ARCHETYPE + engine.equipment.EquipmentType.ARCHETYPE.offset, LAUNCH_ARCHETYPE)
+    made.u64(LAUNCH_ARCHETYPE + engine.equipment.EquipmentType.PRIMARY_CATEGORY_FLAGS.offset, game.values.native.equipment_type.PLANE_MASK)
+    made.u64(LAUNCH_ARCHETYPE + engine.equipment.EquipmentType.SECONDARY_CATEGORY_FLAGS.offset, 0)
+    // The second kind says nothing itself, so its archetype counts.
+    made.u64(LAUNCH_EQUIPMENT + engine.equipment.EquipmentType.PRIMARY_CATEGORY_FLAGS.offset, 0)
+    made.u64(LAUNCH_EQUIPMENT + engine.equipment.EquipmentType.SECONDARY_CATEGORY_FLAGS.offset, 0)
+    made.list(LAUNCH_PRODUCTION + engine.equipment.ProductionStatus.STOCKPILE_POOL.offset + engine.equipment.EquipmentVariantPool.ALLOCATIONS.offset, LAUNCH_ROWS, 2)
+    made.stock(0, LAUNCH_ARCHETYPE, 15_999_999)
+    made.stock(1, LAUNCH_ARCHETYPE, -199_999)
+    let air = VolunteerAir.new()
+    air.prepare(.Some((1, 2, 3)))
+    assert launches_of(made, true, mut air).1.countries[0].volunteer_stockpile_planes == Option.Some(158)
+    // The same certificate: nobody asks again what a kind is.
+    made.forget(LAUNCH_ARCHETYPE + engine.equipment.EquipmentType.PRIMARY_CATEGORY_FLAGS.offset)
+    air.prepare(.Some((1, 2, 3)))
+    assert launches_of(made, true, mut air).1.countries[0].volunteer_stockpile_planes == Option.Some(158)
+    air.prepare(.Some((1, 2, 4)))
+    assert launches_of(made, true, mut air).1.countries[0].volunteer_stockpile_planes.is_none()
+    air.prepare(.None)
+    assert launches_of(made, true, mut air).1.countries[0].volunteer_stockpile_planes.is_none()
+}
