@@ -1,0 +1,28 @@
+namespace collector.slots
+
+priv const NUMBER: Slot = .TestNumber
+priv const NAMES: Root<Vec<str>> = Root.at(.TestNames)
+
+test "a slot keeps its number and wraps" {
+    provide { Native } {
+        NUMBER.store(5)
+        assert NUMBER.add(3) == 5
+        assert NUMBER.subtract(9) == 8 && NUMBER.load() == std.u64.MAX
+        assert !NUMBER.replace(1, 2) && NUMBER.replace(std.u64.MAX, 2) && NUMBER.swap(0) == 2
+        Local.TestLocal.store(4)
+        assert Local.TestLocal.load() == 4 && Local.TestUntouched.load() == 0
+        Local.TestLocal.store(0)
+    }
+}
+
+test "a root is one value until it is closed" {
+    provide { Native } {
+        assert NAMES.with { mut names => names.len() } is .None
+        assert NAMES.open(["a"])
+        assert !NAMES.open(["b"])
+        let _ = NAMES.with { mut names => names.push("c") }
+        assert NAMES.with { mut names => std.text.join(names, "") } is .Some("ac")
+        NAMES.close()
+        assert NAMES.with { mut names => names.len() } is .None
+    }
+}

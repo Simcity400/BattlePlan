@@ -1,0 +1,75 @@
+/// The game's weather periods: which of a region's yearly periods an hour falls into. Follows the game's own
+/// steps, which wrap.
+namespace game.time.weather_period
+
+pub const HOURS_PER_YEAR: i32 = 8_760
+pub const PERIOD_DEFAULT_DATE: i32 = 43_808_760
+pub const PERIOD_DEFAULT_TEMPERATURE: [i64; 2] = [-1_000_000, 3_500_000]
+
+@derive(Copy, Eq, std.Json)
+pub struct Period { pub start: i32, pub end: i32, pub minimum: i64, pub maximum: i64 }
+
+pub fn normalize_to_year_one(date: i32) -> i32 {
+    let years = date.wrapping_sub(game.time.HOUR_EPOCH) / HOURS_PER_YEAR
+    date.wrapping_add((1i32).wrapping_sub(years).wrapping_mul(HOURS_PER_YEAR))
+}
+
+priv fn days_before(month: i32) -> i32 fails { game.Refused } {
+    if month > 12 { fail game.Refused { why: "weather period month past the native month table" } }
+    let days: i32 = 0
+    for at in 0..std.num.max(month, 0).to_u64() { days += game.time.MONTH_LENGTHS[at] }
+    days
+}
+
+/// `abs`, but the smallest number stays itself.
+priv fn magnitude(value: i32) -> i32 {
+    let negated = (0i32).wrapping_sub(value)
+    if negated < 0 { value } else { negated }
+}
+priv fn year_sign(years: i32) -> i32 { if years < 0 { -1 } else { 1 } }
+
+pub fn set_month_zero_based(date: i32, month: i32) -> i32 fails { game.Refused } {
+    let target = days_before(month)?
+    let days = date.wrapping_sub(game.time.HOUR_EPOCH) / 24
+    let years = days / game.time.DAYS_PER_YEAR
+    let current = days_before(game.time.month_zero_based(date))?
+    let shifted = magnitude(years).wrapping_sub(years).wrapping_mul(game.time.DAYS_PER_YEAR).wrapping_sub(current)
+        .wrapping_add(days).wrapping_add(target).wrapping_mul(year_sign(years)).wrapping_sub(days)
+    date.wrapping_add(shifted.wrapping_mul(24))
+}
+
+pub fn set_day_of_month_zero_based(date: i32, day: i32) -> i32 fails { game.Refused } {
+    let hours = date.wrapping_sub(game.time.HOUR_EPOCH)
+    let days = hours / 24
+    let rest = days.wrapping_add((hours / HOURS_PER_YEAR).wrapping_mul(- game.time.DAYS_PER_YEAR)).wrapping_sub(game.time.MONTH_LENGTHS[0])
+    let passed: u64 = 0
+    while rest >= 0 {
+        passed += 1
+        if passed >= 12 { fail game.Refused { why: "weather period day past the native month table" } }
+        rest = rest.wrapping_sub(game.time.MONTH_LENGTHS[passed])
+    }
+    let start: i32 = 0
+    for at in 0..passed { start += game.time.MONTH_LENGTHS[at] }
+    let years = days / game.time.DAYS_PER_YEAR
+    let offset = magnitude(years).wrapping_mul(game.time.DAYS_PER_YEAR).wrapping_sub(days).wrapping_add(start).wrapping_add(day)
+    hours.wrapping_add(offset.wrapping_mul(24)).wrapping_mul(year_sign(years)).wrapping_add(game.time.HOUR_EPOCH)
+}
+
+pub fn apply_bound(date: i32, day: i32, month: i32) -> i32 fails { game.Refused } {
+    let moved = set_month_zero_based(normalize_to_year_one(date), month)?
+    set_day_of_month_zero_based(moved, day)?
+}
+
+/// The hour's day in the year the periods are written for.
+pub fn period_date(hour: i32) -> i32 {
+    let years = hour.wrapping_sub(game.time.HOUR_EPOCH) / 24 / game.time.DAYS_PER_YEAR
+    let shifted = hour.wrapping_add((1i32).wrapping_sub(years).wrapping_mul(game.time.DAYS_PER_YEAR).wrapping_sub(1_825_000).wrapping_mul(24))
+    shifted.wrapping_sub(shifted % 24).wrapping_add(game.time.HOUR_EPOCH)
+}
+
+/// The place of the first period that holds the hour.
+pub fn find_period(periods: [Period], hour: i32) -> Option<u64> {
+    let date = period_date(hour)
+    for at in 0..periods.len() { if periods[at].start <= date && date <= periods[at].end { return .Some(at) } }
+    .None
+}
