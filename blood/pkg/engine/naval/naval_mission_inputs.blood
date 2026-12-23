@@ -111,8 +111,8 @@ priv const NO_ADDRESS: str = "naval mission input address overflow"
 priv fn mission_site(table: exe.Rva) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { site(table, "naval mission vtable withheld")? }
 
 /// A value once `count` parts were read and it is number `needed`, a refusal when it is the one that could not be read.
-priv fn reached<T>(count: u64, needed: u64, value: T, why: str) -> Option<Result<T, engine.memory.Refused>> {
-    if count >= needed { return .Some(.Ok(value)) }
+priv fn reached<T: std.Clone>(count: u64, needed: u64, value: T, why: str) -> Option<Result<T, engine.memory.Refused>> {
+    if count >= needed { return .Some(.Ok(value.clone())) }
     if count + 1 == needed { .Some(.Err(engine.memory.Refused { why: why.clone() })) } else { .None }
 }
 

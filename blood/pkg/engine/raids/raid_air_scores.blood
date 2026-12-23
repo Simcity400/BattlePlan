@@ -293,7 +293,7 @@ priv fn read_contributions(header: [u8]) -> Vec<game.values.air_power.Contributi
             parent = current
             current = tree_link(node, engine.memory.TreeNode.LEFT.offset)?
         }
-        let .Some(done) = open.pop() else { break }
+        let .Some(done) = (try open.pop()).ok() else { break }
         if rows.is_empty() && done.address != leftmost { return refused("air power contribution map leftmost link invalid")? }
         rows.push(done.contribution)
         parent = done.address

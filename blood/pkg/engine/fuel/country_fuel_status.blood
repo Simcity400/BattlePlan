@@ -7,9 +7,9 @@ pub struct CountryFuelStatus {}
 pub const CountryFuelStatus.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a07068 }
 pub const CountryFuelStatus.MAX_CONSUMERS: u32 = 3
 priv const CountryFuelStatus.TABLE: engine.memory.Field<CountryFuelStatus, u64> = engine.memory.Field { offset: 0 }
-priv const CountryFuelStatus.CURRENT: engine.memory.Field<CountryFuelStatus, i64> = engine.memory.Field { offset: 0x08 }
+const CountryFuelStatus.CURRENT: engine.memory.Field<CountryFuelStatus, i64> = engine.memory.Field { offset: 0x08 }
 priv const CountryFuelStatus.MAXIMUM: engine.memory.Field<CountryFuelStatus, i64> = engine.memory.Field { offset: 0x10 }
-priv const CountryFuelStatus.LEND_LEASE_GAIN: engine.memory.Field<CountryFuelStatus, i64> = engine.memory.Field { offset: 0x28 }
+const CountryFuelStatus.LEND_LEASE_GAIN: engine.memory.Field<CountryFuelStatus, i64> = engine.memory.Field { offset: 0x28 }
 /// The table that `CountryFuelStatus.walk` and the awards read, not only the part of the country's status that is above.
 const STATUS_CONSUMERS: engine.memory.Field<CountryFuelStatus, engine.memory.List> = engine.memory.Field { offset: 0x48 }
 priv const CountryFuelStatus.HISTORY_RING: engine.memory.Field<CountryFuelStatus, engine.memory.List> = engine.memory.Field { offset: 0xb0 }

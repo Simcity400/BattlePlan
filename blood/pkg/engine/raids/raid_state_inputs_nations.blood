@@ -7,10 +7,10 @@ namespace engine.raids
 priv struct Nation { pointer: u64 = 0, id: u32 = 0, first: u64 = 0, end: u64 = 0, resources: u64 = 0, any_origin: bool = false }
 /// `nations` is by place, `holders` has the places of those that control any state, and `members` the rows of the states,
 /// country by country.
-priv struct Nations { countries: engine.country.CountryReader, nations: Vec<Nation>, holders: Vec<u32>, members: Vec<u64> }
+struct Nations { countries: engine.country.CountryReader, nations: Vec<Nation>, holders: Vec<u32>, members: Vec<u64> }
 
 /// Finds the countries of the states, and gives each state the place of its own.
-priv fn Nations.read(game_state: u64, mut states: Vec<ReadState>, other_controllers: [u32]) -> Nations needs { engine.memory.Game } fails { engine.memory.Refused } {
+fn Nations.read(game_state: u64, mut states: Vec<ReadState>, other_controllers: [u32]) -> Nations needs { engine.memory.Game } fails { engine.memory.Refused } {
     let countries = engine.country.CountryReader.new(game_state)?
     let all = Nations { countries, nations: Vec.filled(countries.count().to_u64(), Nation {}), holders: [], members: [] }
     for i in 0..states.len() { if states[i].controller != 0 { states[i].slot = all.hold(states[i].controller)? } }
@@ -49,7 +49,7 @@ priv const RESOURCES: engine.memory.Shape<engine.parts.CountryResources> = engin
 
 /// Pushes what the buildings give in the countries that `is_wanted` names, and in those with a state that is read with
 /// everything. Countries without a state and without a wish are dropped from the `holders`.
-priv fn Nations.push_overrides(mut all: Nations, states: [ReadState], descriptors: [ResourceDescriptor], mut buffers: RaidStateInputsBuffers, is_wanted: (u32) -> bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+fn Nations.push_overrides(mut all: Nations, states: [ReadState], descriptors: [ResourceDescriptor], mut buffers: RaidStateInputsBuffers, is_wanted: (u32) -> bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let holders: Vec<u32> = []
     let wanted: Vec<bool> = []
     let pointers: Vec<u64> = []
@@ -119,7 +119,7 @@ priv fn push_overrides_of(nation: Nation, descriptors: [ResourceDescriptor], mut
 priv const ORIGIN: engine.memory.Shape<engine.parts.ResourceOrigin> = engine.memory.Shape.new([TABLE, engine.parts.ResourceOrigin.STATE.span(8)])
 
 /// Marks the states from which their country draws resources.
-priv fn Nations.find_origins(mut all: Nations, mut states: Vec<ReadState>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+fn Nations.find_origins(mut all: Nations, mut states: Vec<ReadState>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let table = site(engine.parts.ResourceOrigin.VTABLE_RVA, NO_STATE_ADDRESS)?
     let rows: Map<u64, u64> = Map.new()
     for i in 0..states.len() { let _ = rows.insert(states[i].pointer, i) }
@@ -160,7 +160,7 @@ priv const ROUTE_BYTES: u64 = 8
 priv struct SupplyRoutes { pairs: Vec<u8>, nodes: engine.memory.List }
 
 /// Finds out for the states with resources how far their infrastructure has come and whether supply reaches them.
-priv fn Nations.find_supply(all: Nations, game_state: u64, records: engine.memory.Gathered<engine.world.State>, mut states: Vec<ReadState>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+fn Nations.find_supply(all: Nations, game_state: u64, records: engine.memory.Gathered<engine.world.State>, mut states: Vec<ReadState>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let root = engine.world.CountrySupplySystemWorld.read_root(game_state)?
     let world = object<engine.world.CountrySupplySystemWorld>(root)
     let systems = some(world.list(engine.world.CountrySupplySystemWorld.COUNTRY_SYSTEM_DATA, 8), "country supply array unreadable or invalid")?

@@ -80,7 +80,7 @@ priv fn result_at(list: engine.memory.List, ordinal: u32) -> NavalCombatResultsS
     let pointer: u64 = result_element(list, ordinal, 8)?
     if pointer == 0 { return refused("naval result list contains a null pointer")? }
     let header = bytes_at(pointer, 16, "naval result identity unreadable")?
-    if .Some(u64_in(header, 0)) != exe.sites.at(NavalCombatResults.VTABLE_RVA) { return refused("naval result vtable mismatch")? }
+    if exe.sites.at(NavalCombatResults.VTABLE_RVA) != .Some(u64_in(header, 0)) { return refused("naval result vtable mismatch")? }
     let id = u64_in(header, NavalCombatResults.HANDLE.offset)
     if id == 0 { return refused("naval result handle is null")? }
     NavalCombatResultsSource { pointer, id }

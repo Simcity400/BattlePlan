@@ -95,7 +95,7 @@ priv fn push_air_hits(list: engine.memory.List, mut buffers: HitBuffers) -> [u64
 /// The ship's handle and its word of presence.
 priv fn ship_entry_values(pointer: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let header = bytes_at(pointer, 16, "naval result member identity unreadable")?
-    if .Some(u64_in(header, 0)) != exe.sites.at(NavalCombatShipEntry.VTABLE_RVA) { return refused("naval result member vtable mismatch")? }
+    if exe.sites.at(NavalCombatShipEntry.VTABLE_RVA) != .Some(u64_in(header, 0)) { return refused("naval result member vtable mismatch")? }
     let handle = u64_in(header, NavalCombatShipEntry.HANDLE.offset)
     if handle == 0 { return refused("naval result member handle is null")? }
     (handle, object<NavalCombatShipEntry>(pointer).expect(NavalCombatShipEntry.PRESENCE, "naval result member value unreadable")?)

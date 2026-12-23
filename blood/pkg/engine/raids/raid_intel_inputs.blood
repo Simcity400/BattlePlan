@@ -21,9 +21,10 @@ pub trait RaidIntelInputsCarry {
 
 @derive(Copy)
 pub struct NoCarry {}
-pub fn NoCarry.held(mut _carry: NoCarry, _country: engine.memory.Country, _header: [u8; 16]) -> Option<[Option<i64>; 2]> { .None }
-pub fn NoCarry.read(mut _carry: NoCarry, _country: engine.memory.Country, _header: [u8; 16], _answers: [Option<i64>; 2]) {}
-impl RaidIntelInputsCarry for NoCarry
+impl RaidIntelInputsCarry for NoCarry {
+    fn held(mut _own: NoCarry, _country: engine.memory.Country, _header: [u8; 16]) -> Option<[Option<i64>; 2]> { .None }
+    fn read(mut _own: NoCarry, _country: engine.memory.Country, _header: [u8; 16], _answers: [Option<i64>; 2]) {}
+}
 
 /// An agent who guards his own country. `context` is what he adds when it is also his home.
 @derive(Copy, Eq)
@@ -159,7 +160,7 @@ priv fn read_answers<A: RaidIntelInputsCarry>(country: engine.memory.Country, mu
     if !engine.memory.read_bytes(plus(country.pointer, engine.parts.Country.MODIFIER_ACCUMULATOR.offset, NO_INTEL_ADDRESS)?, mut header) { return refused(unreadable)? }
     let list = some(engine.memory.List.from_header(header, engine.parts.ModifierEntry.STRIDE), unreadable)?
     if list.count > MODIFIERS_AT_ONCE { return .None }
-    if carry.held(country, header) is .Some(answers) { return .Some(answers) }
+    if RaidIntelInputsCarry.held(mut carry, country, header) is .Some(answers) { return .Some(answers) }
     let entries = bytes_at(list.data, list.count.to_u64() * engine.parts.ModifierEntry.STRIDE, "modifier accumulator entry unreadable")?
     engine.world.ModifierAccumulator.validate_snapshot(entries)?
     let answers: [Option<i64>; 2] = [.None, .None]
@@ -167,7 +168,7 @@ priv fn read_answers<A: RaidIntelInputsCarry>(country: engine.memory.Country, mu
         let value = engine.world.ModifierAccumulator.lookup_snapshot(entries, INTEL_KEYS[i])?
         if value.present { answers[i] = .Some(value.raw) }
     }
-    carry.read(country, header, answers)
+    RaidIntelInputsCarry.read(mut carry, country, header, answers)
     .Some(answers)
 }
 

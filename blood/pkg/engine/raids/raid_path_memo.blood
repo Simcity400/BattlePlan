@@ -37,17 +37,15 @@ priv const BUCKETS_AT_ONCE: u64 = 256
 pub fn RaidPathMemo.walk(game_state: u64, dispatcher: RaidPathMemoDispatcher, mut rows: Vec<RaidPathMemoRow>, mut torn: u32) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let memo = memo_address(game_state, dispatcher)?
     let before = memo_head(memo)?
-    let first = rows.len()
-    let copied = try push_paths(before, mut rows)
+    let copied = try read_paths(before)
     let after = memo_head(memo)?
     if before != after || u32_in(before, MEMO_LOCK - MEMO_BUCKETS) != 0 {
-        rows.truncate(first)
         torn += 1
         return refused("raid path memo was written during the read")?
     }
-    if copied is .Err(refusal) {
-        rows.truncate(first)
-        return refused(refusal.why)?
+    match copied {
+        .Ok(paths) => { for path in paths { rows.push(path) } }
+        .Err(refusal) => refused(refusal.why)?
     }
 }
 
@@ -60,7 +58,7 @@ priv fn raid_system(game_state: u64, withheld: str) -> u64 needs { engine.memory
     let missing = "raid system unreadable or null"
     let system = object<engine.world.GameState>(game_state).expect(engine.world.GameState.RAID_SYSTEM, missing)?
     if system == 0 { return refused(missing)? }
-    check_class(system, engine.parts.RaidSystem.VTABLE_RVA, ClassWords { withheld, mismatch: "raid system vtable mismatch" })?
+    check_class(system, engine.parts.RaidSystem.VTABLE_RVA, ClassWords { withheld: withheld.clone(), mismatch: "raid system vtable mismatch" })?
     system
 }
 priv fn memo_head(memo: u64) -> Vec<u8> needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -68,7 +66,7 @@ priv fn memo_head(memo: u64) -> Vec<u8> needs { engine.memory.Game } fails { eng
     bytes_at(plus(memo, MEMO_BUCKETS, unreadable)?, MEMO_HEAD_BYTES, unreadable)?
 }
 
-priv fn push_paths(head: [u8], mut rows: Vec<RaidPathMemoRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn read_paths(head: [u8]) -> Vec<RaidPathMemoRow> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let buckets = u64_in(head, 0)
     if buckets == 0 { return refused("raid path memo buckets unreadable or null")? }
     let mask = u32_in(head, MEMO_MASK - MEMO_BUCKETS)
@@ -76,7 +74,7 @@ priv fn push_paths(head: [u8], mut rows: Vec<RaidPathMemoRow>) needs { engine.me
     let maximum_probe = head[MEMO_MAXIMUM_PROBE - MEMO_BUCKETS]
     // One more than this is read, for the mark at the end.
     let slots = mask.to_u64() + 1 + maximum_probe.to_u64()
-    let from = rows.len()
+    let rows: Vec<RaidPathMemoRow> = []
     let occupied: u64 = 0
     let bytes = Vec.zeroed_u8(BUCKETS_AT_ONCE * BUCKET_BYTES)
     let first: u64 = 0
@@ -100,8 +98,9 @@ priv fn push_paths(head: [u8], mut rows: Vec<RaidPathMemoRow>) needs { engine.me
         first += count
     }
     if occupied != u32_in(head, MEMO_COUNT - MEMO_BUCKETS).to_u64() { return refused("raid path memo count disagrees with its buckets")? }
-    rows[from..].sort_by_key { row => (row.source, row.target) }
-    for i in from + 1..rows.len() {
+    rows.sort_by_key { row => (row.source, row.target) }
+    for i in 1..rows.len() {
         if rows[i - 1].source == rows[i].source && rows[i - 1].target == rows[i].target { return refused("raid path memo holds a duplicate key")? }
     }
+    rows
 }

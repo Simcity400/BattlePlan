@@ -66,7 +66,7 @@ pub fn NavalModifierTrees.enumerate(game_state: u64, combats: [engine.ship.Naval
     }
     if cursor != members.len() { return refused("naval modifier member is outside the indexed combat census")? }
 }
-priv const ESCAPING: i32 = 8
+priv const ESCAPING: u32 = 8
 
 priv fn planes_of(planes: [engine.ship.NavalAirDetailsRow], combat: engine.ship.NavalCombatDetailsRow, side: u64) -> [engine.ship.NavalAirDetailsRow] from { planes } fails { engine.memory.Refused } {
     let first = combat.sides[side].planes[0]
@@ -228,7 +228,7 @@ pub fn NavalModifierTrees.capture_tree(root: u64, definitions: NavalModifierTree
     loop {
         if address == 0 || is_open(open, address) { return refused("naval modifier null node or ancestor cycle")? }
         open.push(OpenNode { address, children: push_node(address, definitions, mut to)?, next: 0 })
-        while open.len() > 0 && open[open.len() - 1].next == open[open.len() - 1].children.count { let _ = open.pop() }
+        while open.len() > 0 && open[open.len() - 1].next == open[open.len() - 1].children.count { let _ = try open.pop() }
         if open.len() == 0 { return }
         let last = open.len() - 1
         let no_child = "naval modifier child pointer unreadable or null"

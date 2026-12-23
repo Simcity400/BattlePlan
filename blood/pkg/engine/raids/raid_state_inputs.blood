@@ -133,7 +133,7 @@ priv fn resource_descriptor(pointer: u64, id: u32, tokens: engine.memory.List) -
 /// All modifiers that a state is asked for, in rising order, so that one walk over a list finds them.
 priv struct ModifierKeys { sorted: Vec<u32> }
 priv fn ModifierKeys.of(descriptors: [ResourceDescriptor]) -> ModifierKeys {
-    let sorted = [STATE_FACTOR, PER_INFRASTRUCTURE]
+    let sorted: Vec<u32> = [STATE_FACTOR, PER_INFRASTRUCTURE]
     for key in RECRUITMENT { sorted.push(key) }
     for descriptor in descriptors { for key in descriptor.keys { sorted.push(key) } }
     sorted.sort()
@@ -259,7 +259,10 @@ priv fn StatePass.push_state(
     let recruitment: Option<[i64; 4]> = .None
     if is_worked || (buffers.recruitment_enabled && state.controller.to_i32() > 0) {
         let selected = try selected_modifiers(records, at, nations.countries)
-        if is_worked { infrastructure_modifier = pass.infrastructure_modifier(selected?, state, keys)? }
+        match selected {
+            .Ok(address) => { if is_worked { infrastructure_modifier = pass.infrastructure_modifier(address, state, keys)? } }
+            .Err(refusal) => { if is_worked { return refused(refusal.why)? } }
+        }
         if buffers.recruitment_enabled && state.controller.to_i32() > 0 && selected is .Ok(address) {
             let read = try pass.recruitment(address, state, keys)
             if read is .Ok(found) { recruitment = .Some(found) }

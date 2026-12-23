@@ -146,7 +146,7 @@ pub fn FuelAwards.unit(pointer: u64, kind: u32, mut registry: engine.equipment.H
 priv const TASK_FORCE_NAME: u64 = 0x258
 priv fn award_name(unit: u64, is_division: bool) -> engine.memory.TextAt needs { engine.memory.Game } fails { engine.memory.Refused } {
     let (holder, offset) = if is_division {
-        (object<engine.army.ArmyCombatInputs>(unit).expect(engine.army.ArmyCombatInputs.NAME_GROUP_MEMBER, NO_AWARD)?, engine.army.NameGroupMember.CACHED_NAME.offset)
+        (object<engine.army.Army>(unit).expect(engine.army.ArmyCombatInputs.NAME_GROUP_MEMBER, NO_AWARD)?, engine.army.NameGroupMember.CACHED_NAME.offset)
     } else { (unit, TASK_FORCE_NAME) }
     if offset > std.u64.MAX - holder { return refused("fuel recipient name address overflow")? }
     engine.memory.TextAt.read(holder + offset)?

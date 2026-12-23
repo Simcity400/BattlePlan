@@ -105,7 +105,7 @@ priv const ANY_TIME: u8 = 2
 /// Everything that the wing's use of fuel is worked out from, as far as the game itself would go. `context` is that of the
 /// region over which it flies.
 priv fn read_inputs(state: u64, countries: engine.country.CountryReader, wing: engine.memory.Object<engine.parts.AirWing>, mut registry: engine.equipment.HeaderResolver, mut out: FuelDemandCountries, mut context: Option<u64>) -> game.values.fuel_demand.AirInputs needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let row = game.values.fuel_demand.AirInputs {}
+    let row = game.values.fuel_demand.AirInputs.default()
     row.mission_first = asked(wing, WING_SELECTED_MISSION)?
     if row.mission_first == 0 && !trains(wing, mut row, mut registry)? { return row }
     row.reached = true

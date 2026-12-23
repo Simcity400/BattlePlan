@@ -21,7 +21,7 @@ priv fn is_one_mission(mask: u32) -> bool { mask.to_i32() > 0 && mask.popcount()
 pub struct SpottingFactors { priv factors: Option<Result<engine.memory.List, engine.memory.Refused>> = .None, priv known: Map<u32, Result<bool, engine.memory.Refused>> = Map.new() }
 pub fn SpottingFactors.new() -> SpottingFactors { SpottingFactors {} }
 
-priv fn SpottingFactors.admits(mut spotting: SpottingFactors, mask: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+fn SpottingFactors.admits(mut spotting: SpottingFactors, mask: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
     if !is_one_mission(mask) { return false }
     if !spotting.known.contains(mask) {
         let answer = try spotting.ask(mask.trailing_zeros())

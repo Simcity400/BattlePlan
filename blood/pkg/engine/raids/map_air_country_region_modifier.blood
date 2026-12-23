@@ -52,7 +52,7 @@ priv const AREA_CLASS: str = "air modifier region object identity invalid"
 
 pub fn MapAirCountryRegionModifier.country_map(country: u64) -> CountryMap needs { engine.memory.Game } fails { engine.memory.Refused } {
     let no_country = "air modifier country identity invalid"
-    check_class(country, engine.country.Country.VTABLE_RVA, ClassWords { withheld: no_country, mismatch: no_country })?
+    check_class(country, engine.country.Country.VTABLE_RVA, ClassWords { withheld: no_country.clone(), mismatch: no_country.clone() })?
     let header = bytes_at(plus(country, COUNTRY_AREA_MAP.offset, "air modifier map address overflow")?, MAP_BYTES, "air modifier map header unreadable")?
     let map = CountryMap { sentinel: u64_in(header, MAP_SENTINEL), size: u64_in(header, MAP_SIZE), buckets: u64_in(header, MAP_BUCKETS), mask: u64_in(header, MAP_MASK) }
     let count = u64_in(header, MAP_BUCKET_COUNT)
@@ -85,12 +85,12 @@ pub fn CountryMap.visit(map: CountryMap, each: (u64, u32, MapAirCountryRegionMod
 
 /// What the country has over the region at an address, `.None` for nothing.
 pub fn CountryMap.area(map: CountryMap, area: u64) -> Option<MapAirCountryRegionModifierRegion> needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let region = object<engine.world.StrategicRegion>(area)
+    let place = object<engine.world.StrategicRegion>(area)
     let no_area = "air modifier region identity invalid"
     let _ = plus(area, engine.world.StrategicRegion.SECONDARY.offset, "air modifier region address overflow")?
     if area == 0 { return refused(no_area)? }
     let table = engine.memory.read<u64>(area)
-    let secondary = engine.memory.read<u64>(region.address_of(engine.world.StrategicRegion.SECONDARY))
+    let secondary = engine.memory.read<u64>(place.address_of(engine.world.StrategicRegion.SECONDARY))
     if table.is_none() || secondary.is_none() || table != exe.sites.at(engine.world.StrategicRegion.VTABLE_RVA) { return refused(no_area)? }
     if secondary != exe.sites.at(engine.world.StrategicRegion.SECONDARY_VTABLE_RVA) { return refused("air modifier region secondary identity invalid")? }
     let index = area_hash(area) & map.mask
