@@ -32,8 +32,8 @@ fn lists(n: [u64], mut out: str) needs { engine.memory.Game } {
     let read = engine.memory.List.read(n[0], stride)
     out.push(list(read))
     let .Some(l) = read else { return }
-    let part = try { list(.Some(l.window(n[2].to_u32(), n[3].to_u32(), stride)?)) } catch { engine.memory.Refused { why } => "!$why" }
-    let element = if l.element(n[4].to_u32(), stride) is .Some(at) { hex(at) } else { "none" }
+    let part = try { list(.Some(l.window(n[2].to_u32(), n[3].to_u32(), n[5])?)) } catch { engine.memory.Refused { why } => "!$why" }
+    let element = if l.element(n[4].to_u32(), n[5]) is .Some(at) { hex(at) } else { "none" }
     out.push(" $part $element ")
     if l.count < 100_000 {
         out.push(try { numbers(l)? } catch { engine.memory.Refused { why } => "!$why" })

@@ -20,7 +20,6 @@ except ImportError:
 
 PAGE = 4096
 SITES = 102
-# engine_dlc::cdlc_manager: SINGLETON_RVA and SEARCH_PATH_RVA.
 GLOBALS = [0x034F_83A8, 0x0369_17A8]
 
 
@@ -59,7 +58,6 @@ def main():
         changes.append(reads)
         if sites and any(address <= manager < address + len(data) for address, data in reads):
             last = len(changes)
-        # The collector looks at the list when it starts, and at no hour of the game.
         if len(changes) > 50_000:
             break
     if not last:

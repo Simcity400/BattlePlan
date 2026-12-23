@@ -15,6 +15,21 @@ pub fn Image.new(move stretches: Vec<Stretch>) -> Image {
 /// One stretch alone.
 pub fn Image.at(address: u64, move bytes: Vec<u8>) -> Image { Image { stretches: [Stretch { address, bytes: move bytes }] } }
 
+/// An image of reads that may repeat, touch or overlap. Where two disagree, the later read counts.
+pub fn Image.joined(move reads: Vec<Stretch>) -> Image {
+    let bytes: std.OrderedMap<u64, u8> = std.OrderedMap.new()
+    for read in reads { for i in 0..read.bytes.len() { let _ = bytes.insert(read.address + i, read.bytes[i]) } }
+    let all = bytes.into_entries()
+    all.sort_by { a, b => a.0.cmp(b.0) }
+    let stretches: Vec<Stretch> = []
+    for (address, byte) in all {
+        let last = stretches.len()
+        if last > 0 && stretches[last - 1].address + stretches[last - 1].bytes.len() == address { stretches[last - 1].bytes.push(byte) }
+        else { stretches.push(Stretch { address, bytes: [byte] }) }
+    }
+    Image.new(move stretches)
+}
+
 pub fn Image.stretches(image: Image) -> [Stretch] { image.stretches.view_of() }
 
 /// The bytes of `length` at `address`, when one stretch holds them all.

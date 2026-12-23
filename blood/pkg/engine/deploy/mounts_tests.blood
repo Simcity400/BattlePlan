@@ -100,3 +100,31 @@ test "another way to the same folder is the same mount" {
         assert !same([std.path.join(link, "gone")], [std.path.join(long, "gone")])
     }
 }
+
+/// A drive that gives its files no numbers.
+priv layer Unnumbered: std.sys.Fs needs { std.sys.Fs } {
+    fn stat(path: str) -> std.sys.Stat fails { std.sys.IoError } { std.sys.Stat { inode: 0, inode_hi: 0, ..std.sys.Fs.stat(path)? } }
+    ..
+}
+
+@target(os: "windows")
+test "a folder without a number is known by its path in any case" {
+    provide { std.sys.Host } {
+        let root = std.test.TempDir.with_prefix("mounts")?
+        defer std.test.TempDir.close_quiet(move root)
+        let base = root.join("unnumbered")?
+        let one = std.path.join(base, "Mod/Été")
+        let two = std.path.join(base, "Mod/Two")
+        std.sys.Fs.make_dir_all(one)?
+        std.sys.Fs.make_dir_all(two)?
+        let link = std.path.join(base, "junction")
+        make_junction(link, std.path.join(base, "Mod"))?
+        provide { Unnumbered } {
+            assert mount_folder(one) is .Some(.Named(_))
+            assert same([std.path.join(base, "MOD/ÉTÉ/")], [one.clone()])
+            assert same([std.path.join(link, "two")], [two.clone()])
+            assert !same([two.clone()], [one.clone()])
+            assert mount_folder(std.path.join(base, "gone")).is_none()
+        }
+    }
+}
