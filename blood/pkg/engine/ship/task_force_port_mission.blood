@@ -32,15 +32,18 @@ pub struct TaskForcePortMissionCollector {
     pub avoided: Vec<Option<engine.memory.Span>>
     pub bytes: Vec<u8>
     priv hour: i32
-    priv registry: engine.equipment.HeaderResolver
+    priv registry: engine.equipment.ScopedResolver
+    /// What became of each reference, so that none is resolved twice in an hour.
     priv answers: Map<u64, ReferenceAnswer>
 }
-/// Where a reference leads and to whom that unit belongs. Neither is known when the game refused it.
+/// `.Found` is where the reference leads. The unit itself begins 16 bytes before.
 @derive(Copy)
-priv struct ReferenceAnswer { is_known: bool, unit: u64, owner: Option<Option<u32>> }
+priv enum Resolution { Refused, Gone, Found(u64) }
+/// `owner` is missing until somebody asked, and refused when no unit that we know lies there.
+priv struct ReferenceAnswer { resolution: Resolution, owner: Option<Result<Option<u32>, engine.memory.Refused>> }
 
 pub fn TaskForcePortMissionCollector.new() -> TaskForcePortMissionCollector {
-    TaskForcePortMissionCollector { searchers: [], avoided: [], bytes: [], hour: 0, registry: engine.equipment.HeaderResolver.new(), answers: Map.new() }
+    TaskForcePortMissionCollector { searchers: [], avoided: [], bytes: [], hour: 0, registry: engine.equipment.ScopedResolver.new(), answers: Map.new() }
 }
 /// Empties the lists for a new hour.
 pub fn TaskForcePortMissionCollector.begin(mut collector: TaskForcePortMissionCollector, hour: i32) {
@@ -48,7 +51,7 @@ pub fn TaskForcePortMissionCollector.begin(mut collector: TaskForcePortMissionCo
     collector.avoided.clear()
     collector.bytes.clear()
     collector.hour = hour
-    collector.registry.clear()
+    collector.registry = engine.equipment.ScopedResolver.new()
     collector.answers.clear()
 }
 
@@ -61,46 +64,98 @@ pub fn TaskForcePortMissionCollector.capture(mut collector: TaskForcePortMission
     if combats > 0 { return inputs }
     let is_found = false
     if force.read(TASK_ENGAGEMENT_TARGET) is .Some(reference) {
-        let answer = answer_of(mut collector, reference)
-        is_found = answer.is_known && answer.unit != 0
-        inputs.engagement_target = .Some(EngagementTarget { reference, resolves: if answer.is_known { .Some(answer.unit != 0) } else { .None } })
+        let resolves: Option<bool> = match resolution_of(mut collector, reference) {
+            .Refused => .None
+            .Gone => .Some(false)
+            .Found(_) => .Some(true)
+        }
+        is_found = resolves == .Some(true)
+        inputs.engagement_target = .Some(EngagementTarget { reference, resolves })
     }
     if row.engagement_rule != ALWAYS_ENGAGE && !is_found { inputs.avoided_ship_types = push_avoided(mut collector, force) }
     inputs
 }
 
-/// Resolves a reference once. A unit lies 16 bytes before the place that its reference leads to.
-priv fn answer_of(mut collector: TaskForcePortMissionCollector, reference: u64) -> ReferenceAnswer needs { engine.memory.Game } {
-    if reference == 0 { return ReferenceAnswer { is_known: true, unit: 0, owner: .None } }
-    if collector.answers.lookup(reference) is .Some(known) { return known }
+priv fn resolution_of(mut collector: TaskForcePortMissionCollector, reference: u64) -> Resolution needs { engine.memory.Game } {
+    if reference == 0 { return .Gone }
+    if collector.answers.get_view(reference) is .Some(known) { return known.resolution }
     let resolved = try collector.registry.resolve(reference)
-    let answer = match resolved {
-        .Ok(found) => ReferenceAnswer { is_known: true, unit: (found ?? 0).saturating_sub(TaskForce.SECONDARY_BASE.offset), owner: .None }
-        .Err(_) => ReferenceAnswer { is_known: false, unit: 0, owner: .None }
+    let resolution: Resolution = match resolved {
+        .Ok(found) => if found is .Some(unit) && unit != TaskForce.SECONDARY_BASE.offset { .Found(unit) } else { .Gone }
+        .Err(_) => .Refused
     }
-    collector.answers.insert(reference, answer)
-    answer
+    collector.answers.insert(reference, ReferenceAnswer { resolution, owner: .None })
+    resolution
 }
 
-priv fn searcher(mut collector: TaskForcePortMissionCollector, reference: u64) -> TaskForcePortMissionSearcher needs { engine.memory.Game } {
-    let answer = answer_of(mut collector, reference)
-    if !answer.is_known { return TaskForcePortMissionSearcher { reference: .Some(reference) } }
-    if answer.unit == 0 { return TaskForcePortMissionSearcher { reference: .Some(reference), resolves: .Some(false) } }
-    if answer.owner.is_none() {
-        answer.owner = .Some((try unit_owner(reference, answer.unit)).ok() ?? .None)
-        answer.is_known = (try unit_owner(reference, answer.unit)).is_ok()
-        collector.answers.insert(reference, answer)
-    }
-    TaskForcePortMissionSearcher { reference: .Some(reference), resolves: .Some(true), roster_owner: answer.owner ?? .None }
-}
-
+/// Pushes one row for each unit that searches. Rows behind a reference that cannot be read stay empty.
 priv fn push_searchers(mut collector: TaskForcePortMissionCollector, force: engine.memory.Object<TaskForce>) -> Option<engine.memory.Span> needs { engine.memory.Game } {
     let listed = force.list(TASK_SEARCHED_BY, 8)?
     let start = collector.searchers.len()
+    let length = listed.count.to_u64()
     let _ = try listed.pointers("port searchers unreadable") { _, reference =>
-        let found = searcher(mut collector, reference)
-        collector.searchers.push(found)
+        let row = searcher_row(mut collector, reference)
+        collector.searchers.push(row)
     }
-    while collector.searchers.len() < start + listed.count.to_u64() { collector.searchers.push(TaskForcePortMissionSearcher {}) }
-    .Some(engine.memory.Span { start: if listed.count == 0 { start } else { start }, length: listed.count.to_u64() })
+    while collector.searchers.len() < start + length { collector.searchers.push(TaskForcePortMissionSearcher {}) }
+    .Some(engine.memory.Span { start, length })
+}
+priv fn searcher_row(mut collector: TaskForcePortMissionCollector, reference: u64) -> TaskForcePortMissionSearcher needs { engine.memory.Game } {
+    let row = TaskForcePortMissionSearcher { reference: .Some(reference) }
+    match resolution_of(mut collector, reference) {
+        .Refused => row
+        .Gone => TaskForcePortMissionSearcher { resolves: .Some(false), ..row }
+        .Found(unit) => {
+            let owner = owner_of(mut collector, reference, unit)
+            if owner is .Ok(roster_owner) { TaskForcePortMissionSearcher { resolves: .Some(true), roster_owner, ..row } } else { row }
+        }
+    }
+}
+priv fn owner_of(mut collector: TaskForcePortMissionCollector, reference: u64, unit: u64) -> Result<Option<u32>, engine.memory.Refused> needs { engine.memory.Game } {
+    if collector.answers.get_view(reference) is .Some(known) && known.owner is .Some(owner) { return owner.clone() }
+    let owner = try unit_owner(reference, unit)
+    collector.answers.insert(reference, ReferenceAnswer { resolution: .Found(unit), owner: .Some(owner.clone()) })
+    owner
+}
+
+/// The owner of a division, a task force or a railway gun, by the reference that leads to it.
+priv fn unit_owner(reference: u64, secondary: u64) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if secondary <= TaskForce.SECONDARY_BASE.offset { fail engine.memory.Refused { why: "port searcher primary invalid" } }
+    let unit = the<engine.army.Unit>(secondary - TaskForce.SECONDARY_BASE.offset)
+    let header: [u8; 32] = [0; 32]
+    if !engine.memory.read_bytes(unit.address, mut header) { fail engine.memory.Refused { why: "port searcher identity unreadable" } }
+    if reference >> 32 == 0 { fail engine.memory.Refused { why: "port searcher CUnit identity mismatch" } }
+    let tables = match std.bytes.load_u32_le(header, engine.army.Unit.CLASS.offset) {
+        0 => [engine.army.Army.VTABLE_RVA, engine.army.Army.SECONDARY_VTABLE_RVA]
+        1 => [TaskForce.VTABLE_RVA, TaskForce.SECONDARY_VTABLE_RVA]
+        13 => [engine.parts.RailwayGun.VTABLE_RVA, engine.parts.RailwayGun.SECONDARY_VTABLE_RVA]
+        _ => fail engine.memory.Refused { why: "port searcher CUnit class unsupported" }
+    }
+    let primary = site(tables[0], "port searcher module address overflow")?
+    let second = site(tables[1], "port searcher module address overflow")?
+    if std.bytes.load_u64_le(header, 0) != primary || std.bytes.load_u64_le(header, TaskForce.SECONDARY_BASE.offset) != second || std.bytes.load_u64_le(header, engine.army.Unit.HANDLE.offset) != reference {
+        fail engine.memory.Refused { why: "port searcher CUnit identity mismatch" }
+    }
+    unit.read(engine.army.Unit.ROSTER_OWNER)
+}
+
+priv const AVOIDED_REASONS: engine.army.TextReasons = engine.army.TextReasons {
+    header: "port avoided ship type header invalid"
+    pointer: "port avoided ship type pointer invalid"
+    bytes: "port avoided ship type bytes unreadable"
+    end: "port avoided ship type terminator invalid"
+}
+/// Pushes the names of the kinds of ships that the task force avoids. Names behind one that cannot be reached are missing.
+priv fn push_avoided(mut collector: TaskForcePortMissionCollector, force: engine.memory.Object<TaskForce>) -> Option<engine.memory.Span> needs { engine.memory.Game } {
+    let listed = force.list(TASK_AVOIDED, engine.memory.Text.STRIDE)?
+    let start = collector.avoided.len()
+    let length = listed.count.to_u64()
+    let header: [u8; 32] = [0; 32]
+    for index in 0..listed.count {
+        if !engine.memory.read_bytes(listed.element(index, engine.memory.Text.STRIDE)?, mut header) { break }
+        let read = try engine.army.NameGroupMember.copy_string(header, mut collector.bytes, AVOIDED_REASONS)
+        collector.avoided.push(read.ok())
+    }
+    while collector.avoided.len() < start + length { collector.avoided.push(.None) }
+    .Some(engine.memory.Span { start, length })
 }
