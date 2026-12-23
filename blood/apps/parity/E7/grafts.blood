@@ -1,4 +1,8 @@
-/// What `grafts.rs` has made up and put into the memory of the recorded run.
+/// What `grafts.rs` has made up and put into the memory of the recorded run: air fights, histories, missions, raids and aces, of
+/// which it has none or few. They lie in an area of their own, and words of the real memory point at them.
+///
+/// The file has for each graft the number of objects u64, then address u64, length u64 and bytes of each; the number of changed
+/// bytes u64, then address u64 and value u64 of each; the number of orders u64, then four numbers of each.
 namespace parity_e7
 
 const MADE_START: u64 = 0x5000_0000_0000
