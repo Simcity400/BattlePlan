@@ -948,6 +948,7 @@ fn first_scene(
             prebuilt,
         )?
     };
+    scene.work_behind(document.late_work());
     let has_map_frame = scene.has_map_frame();
     let has_borders = scene.has_borders();
     let has_political = scene.has_political();
@@ -7162,7 +7163,8 @@ impl Viewer {
         if suspend_buildings {
             (graphics.buildings, graphics.city_sprawl) = (false, false);
         }
-        let sync_scenery = pinned.is_some() || self.export_projection.is_some() || self.exported.is_some();
+        let sync_scenery = pinned.is_some() || self.for_export();
+        let lit_sea_floor = self.for_export() || self.options.window_dump;
         if !sync_scenery {
             self.prepare_live_trees(ctx, &document.content, &state.device, &state.queue,
                 self.camera_mode != CameraMode::Map || camera.height <= defines.tree_fade[1] * 1.5);
@@ -7399,7 +7401,7 @@ impl Viewer {
                             transition_time: Some(animation_time),
                             postfx: self.postfx,
                             no_water: false,
-                            lit_sea_floor: self.exported.is_some() || self.options.window_dump,
+                            lit_sea_floor,
                             no_shadows: false,
                             overlay: Overlay {
                                 names: self.placements.as_deref(),

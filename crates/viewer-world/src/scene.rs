@@ -278,7 +278,8 @@ pub struct Scene {
     secondary: Bound,
     province_colors: Option<viewer_map_modes::political_gpu::ProvinceColors>,
     compiled_terrain: viewer_terrain::terrain_shader::Terrain,
-    tint: Option<TerrainReader>,
+    tint: Option<crate::map_assets::TintReader>,
+    work: Option<crate::late_work::LateWork>,
     terrain_null: Arc<Bound>,
     water: WaterPass,
     arrow_effect: Arc<shader_pipeline::library::Effect>,
@@ -442,7 +443,7 @@ pub struct SceneTextures {
     terrain_ids: Arc<Bound>,
     hatch_heights: Option<Arc<Bound>>,
     terrain_null: Arc<Bound>,
-    tint: Option<TerrainReader>,
+    tint: Option<crate::map_assets::TintReader>,
     icon_textures: Arc<IconTextures>,
     warnings: Vec<String>,
 }
@@ -542,7 +543,7 @@ impl SceneTextures {
                 wgpu::TextureFormat::Rgba8Unorm,
                 &[0; 4],
             )?),
-            tint: sources.padded_heights.is_none().then(|| TerrainReader { terrain_indices: None, ..reader.clone() }),
+            tint: sources.padded_heights.is_none().then(|| crate::map_assets::TintReader::new(reader, sources.tint_of_visual_mods)),
             fow_noise: sources.fow_noise,
             height_normal: sources.height_normal,
             heightmap,
@@ -1479,6 +1480,7 @@ impl Scene {
             province_colors: None,
             compiled_terrain,
             tint,
+            work: None,
             terrain_null,
             water: pre_water.unwrap_or_else(|| {
                 WaterPass::new(
@@ -3466,6 +3468,10 @@ impl Scene {
         motion.end();
     }
 
+    pub fn work_behind(&mut self, work: crate::late_work::LateWork) {
+        self.work = Some(work);
+    }
+
     fn render_frame(
         &mut self,
         device: &wgpu::Device,
@@ -4609,10 +4615,10 @@ impl Scene {
             let water = (self.graphics.high_gfx_shaders && self.graphics.water && !no_water && !lit_sea_floor && passes.unhindered(passes::Pass::Water))
                 .then(|| self.water.drawn(true, self.graphics.water_reflections))
                 .flatten();
-            if let (Some(water), Some(reader)) = (&water, &self.tint) {
-                self.compiled_terrain.under(device, water, || {
-                    let reader = reader.clone();
-                    Box::new(move || reader.tint())
+            if let (Some(water), Some(tint), Some(work)) = (&water, &self.tint, &self.work) {
+                self.compiled_terrain.under(device, water, &|name, job| work.refine(name, job), || {
+                    let tint = tint.clone();
+                    Box::new(move || tint.read())
                 });
             }
             let hidden = !seen_over
@@ -4906,6 +4912,7 @@ impl Scene {
             }
             mark(&mut encoder, "straits");
         }
+        self.water.end_frame(offsets.len());
         if !scene_cleared {
             drop(encoder.counted_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("scene clear"),

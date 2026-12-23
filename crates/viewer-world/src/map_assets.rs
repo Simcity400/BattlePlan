@@ -309,10 +309,6 @@ impl TerrainReader {
         })
     }
 
-    pub fn tint(&self) -> io::Result<content_reader_image::dds::Texture> {
-        map_texture(self, TINT, ColorSpace::Srgb).map(|(loaded, _)| loaded.texture)
-    }
-
     pub fn read(&self, heightmap: &IndexedImage) -> io::Result<(TerrainParts<()>, Vec<String>)> {
         self.read_into(heightmap, |_, _, _| Ok(()), |_| Ok(()))
     }
@@ -331,18 +327,36 @@ impl TerrainReader {
 
 const TINT: &str = "colormap_rgb_cityemissivemask_a.dds";
 
-fn map_texture(reader: &TerrainReader, name: &str, space: ColorSpace) -> io::Result<(MapTexture, Vec<String>)> {
+#[derive(Clone)]
+pub struct TintReader {
+    reader: TerrainReader,
+    visual_mods: bool,
+}
+
+impl TintReader {
+    pub fn new(reader: &TerrainReader, visual_mods: bool) -> Self {
+        Self { reader: TerrainReader { terrain_indices: None, ..reader.clone() }, visual_mods }
+    }
+
+    pub fn read(&self) -> io::Result<content_reader_image::dds::Texture> {
+        let (loaded, visual_mods, _) = map_texture(&self.reader, TINT, ColorSpace::Srgb)?;
+        (visual_mods == self.visual_mods).then_some(loaded.texture).ok_or_else(|| invalid("the terrain tint is not the file the map draws"))
+    }
+}
+
+fn map_texture(reader: &TerrainReader, name: &str, space: ColorSpace) -> io::Result<(MapTexture, bool, Vec<String>)> {
     let path = format!("map/terrain/{name}");
-    let mut warnings = Vec::new();
+    let (mut visual_mods, mut warnings) = (false, Vec::new());
     let loaded = reader.layers.artwork(&path, |stack| {
-        if stack.shows_visual_mods() {
+        visual_mods = stack.shows_visual_mods();
+        if visual_mods {
             load_uploadable_transient(&path, &|request| stack.read_path(request), reader.decode, space)
                 .map(|texture| MapTexture { texture, unbound: false })
         } else {
             load_map_texture_transient(&path, &|request| stack.read_path(request), reader.decode, space, &mut warnings)
         }
     })?;
-    Ok((loaded, warnings))
+    Ok((loaded, visual_mods, warnings))
 }
 
 fn read_terrain_parts<T: Send>(
@@ -395,8 +409,8 @@ fn read_terrain_parts<T: Send>(
             Ok(terrain.indices)
         });
         let loaded_tex = content_reader_layers::parallel::map(&specs, |(label, name, space)| -> io::Result<_> {
-            let (loaded, warnings) = map_texture(reader, name, *space)?;
-            Ok((upload(label, &loaded.texture, *space)?, !loaded.unbound && loaded.texture.faces == 1, warnings))
+            let (loaded, visual_mods, warnings) = map_texture(reader, name, *space)?;
+            Ok((upload(label, &loaded.texture, *space)?, !loaded.unbound && loaded.texture.faces == 1, visual_mods, warnings))
         });
         Ok((
             content_reader_layers::parallel::join(h_heights)?,
@@ -407,17 +421,20 @@ fn read_terrain_parts<T: Send>(
     })?;
     let mut iter = loaded_tex.into_iter();
     let mut tex_warnings = Vec::new();
-    let mut next_tex = || -> io::Result<(T, bool)> {
-        let (tex, flat, w) = iter.next().expect("17 terrain textures")?;
+    let mut next_tex = || -> io::Result<(T, bool, bool)> {
+        let (tex, flat, visual_mods, w) = iter.next().expect("17 terrain textures")?;
         tex_warnings.extend(w);
-        Ok((tex, flat))
+        Ok((tex, flat, visual_mods))
     };
-    let (reflection, reflection_2d) = next_tex()?;
+    let (reflection, reflection_2d, _) = next_tex()?;
+    let (atlas, atlas_normal) = (next_tex()?.0, next_tex()?.0);
+    let (colormap, _, tint_of_visual_mods) = next_tex()?;
     let parts = TerrainParts {
         reflection,
-        atlas: next_tex()?.0,
-        atlas_normal: next_tex()?.0,
-        colormap: next_tex()?.0,
+        atlas,
+        atlas_normal,
+        colormap,
+        tint_of_visual_mods,
         city_lights: next_tex()?.0,
         snow: next_tex()?.0,
         mud_diffuse: next_tex()?.0,

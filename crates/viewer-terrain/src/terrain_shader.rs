@@ -448,7 +448,7 @@ impl Coasts {
     }
 }
 
-type CoveredBuild = Deferred<Mutex<Option<io::Result<BuiltPipelineParts>>>>;
+type CoveredBuild = Deferred<Mutex<Option<Result<BuiltPipelineParts, String>>>>;
 
 struct BuiltPipelineParts {
     pipeline: Arc<gpu::Pipeline>,
@@ -1043,7 +1043,7 @@ impl Terrain {
         self.map
     }
 
-    pub fn under(&mut self, device: &wgpu::Device, water: &Arc<Effect>, tint: impl FnOnce() -> super::sea_cover::ReadTint) {
+    pub fn under(&mut self, device: &wgpu::Device, water: &Arc<Effect>, refine: super::sea_cover::Refine<'_>, tint: impl FnOnce() -> super::sea_cover::ReadTint) {
         if self.sea.is_none() {
             let sea = super::sea_cover::SeaCover::start(super::sea_cover::Sources {
                 heights: self.bytes.clone(),
@@ -1051,9 +1051,13 @@ impl Terrain {
                 tint: tint(),
                 terrain: Arc::clone(&self.effect),
                 water: Arc::clone(water),
-            });
+            }, refine);
             if sea.under_way() {
-                self.covered_is_built(device);
+                let (device, effect, samples) = (device.clone(), Arc::clone(&self.effect), self.samples);
+                self.covered = Some(super::sea_cover::refined(refine, "map covered land", move || {
+                    let parts = content_reader_layers::stop::check().and_then(|()| build_pipeline_parts(&device, &effect, samples, Mode::Covered));
+                    Mutex::new(Some(parts.map_err(|error| error.to_string()).inspect_err(|why| super::sea_cover::stays_lit(why))))
+                }));
             }
             self.sea = Some(sea);
         }
@@ -1066,27 +1070,17 @@ impl Terrain {
     fn covers(&mut self, arena: &gpu::Arena, inputs: &Inputs<'_>) -> io::Result<bool> {
         let cut = self.cut(arena.device(), Some(arena), inputs.cover)?;
         let seen = inputs.offsets.iter().any(|offset| cut.covered.contains(&offset.to_bits()));
-        Ok(seen && self.covered_is_built(arena.device()))
+        Ok(seen && self.covered_is_built())
     }
 
-    fn covered_is_built(&mut self, device: &wgpu::Device) -> bool {
+    fn covered_is_built(&mut self) -> bool {
         if let Some(built) = self.pipelines.get(&Mode::Covered) {
             return built.is_ok();
         }
-        let building = self.covered.get_or_insert_with(|| {
-            let (device, effect, samples) = (device.clone(), Arc::clone(&self.effect), self.samples);
-            Deferred::spawn("map covered land", move || {
-                viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Refining);
-                Mutex::new(Some(build_pipeline_parts(&device, &effect, samples, Mode::Covered)))
-            })
-        });
-        let Some(made) = building.try_get().and_then(|made| made.lock().ok()?.take()) else {
+        let Some(made) = self.covered.as_ref().and_then(Deferred::try_get).and_then(|made| made.lock().ok()?.take()) else {
             return false;
         };
-        let made = made.map(|parts| self.keep(Mode::Covered, parts)).map_err(|error| error.to_string());
-        if let Err(why) = &made {
-            eprintln!("map: land under the sea stays lit: {why}");
-        }
+        let made = made.map(|parts| self.keep(Mode::Covered, parts));
         let built = made.is_ok();
         self.pipelines.insert(Mode::Covered, made);
         built

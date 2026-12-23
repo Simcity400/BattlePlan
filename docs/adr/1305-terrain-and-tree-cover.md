@@ -36,13 +36,13 @@ The retained sea-bed target can be reused only when the compiled program's read 
 
 The game lights every pixel of sea floor and then covers it with water whose alpha is exactly 1. The viewer splits each block of land into 64 tiles. A tile that such water hides is drawn with the same vertices and depth, but by a pixel program that only writes black and no glow. Nothing else changes, so whatever reads the depth afterwards finds what it always found.
 
-A tile counts as hidden when every height texel around it is below the depth at which the checked water program stops being transparent. "Around it" covers the nine heights the water averages, one step of the block's own detail, and eight map pixels for a slanted view. The ground picture must hold no city light there, because the glow reads that. Nothing of this starts before the first picture with water has been submitted, so a map load never waits for it. The tiles are then worked out once per map, at low priority, from the heights and from the ground picture, which is read again and dropped. Until they are ready, land is lit as before.
+A tile counts as hidden when every height texel around it is below the depth at which the checked water program stops being transparent. "Around it" covers the nine heights the water averages, one step of the block's own detail, and eight map pixels for a slanted view. The ground picture must hold no city light there, because the glow reads that. Nothing of this starts before the first picture with water has been submitted, so a map load never waits for it. The tiles are then worked out once per map, at low priority, from the heights and from the ground picture, which is read again and dropped. If that reading comes from other mods than the picture on the graphics card, the land stays lit. The scan and the building of the small program belong to the map: closing it stops them between two steps, and its graphics device waits for them. Until both are ready, land is lit as before.
 
 Land is also lit as before when:
 
 - the land or water program is not the checked one, or the low-detail shaders are chosen, because at night their land writes glow without asking for city light;
-- the water did not draw in the last frame, or something it needs has already been refused in this one. If the water is refused only afterwards, that one frame shows black sea floor;
-- the picture is an export or a dump, so that it never depends on whether the tiles were ready;
+- the water did not draw over every copy of the map in the last frame, its program was replaced since, or something it needs has already been refused in this frame. If the water is refused only afterwards, that one frame shows black sea floor;
+- the map draws for an export, also while the export still waits for its picture, or for a dump, so that neither ever depends on whether the tiles were ready;
 - the installed mods give the water other heights than the land;
 - a pixel reaches further than eight map pixels under the water, because the view is slanted or the picture is very small, or the camera is so low that the water in front of it is cut away;
 - trees or railways are drawn. A tree is drawn before the water, keeps the water off its pixels and has see-through edges, so the ground behind it shows even over sea. In the unmodded game trees are gone above a camera height of 350.

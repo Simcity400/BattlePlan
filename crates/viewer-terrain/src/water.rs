@@ -9,8 +9,9 @@ pub struct WaterPass {
     map: [u32; 2],
     samples: u32,
     format: wgpu::TextureFormat,
-    drew: Cell<Option<bool>>,
-    drew_before: Cell<bool>,
+    copies: Cell<usize>,
+    whole: Cell<bool>,
+    whole_before: Cell<bool>,
 }
 
 impl WaterPass {
@@ -26,8 +27,9 @@ impl WaterPass {
             map,
             samples,
             format,
-            drew: Cell::new(None),
-            drew_before: Cell::new(false),
+            copies: Cell::new(0),
+            whole: Cell::new(false),
+            whole_before: Cell::new(false),
         }
     }
     pub fn shows_snow_mud(&self) -> bool {
@@ -63,12 +65,17 @@ impl WaterPass {
     }
 
     pub fn begin_frame(&self) {
-        self.drew_before.set(self.drew.take() == Some(true));
+        self.whole_before.set(self.whole.take());
+        self.copies.set(0);
+    }
+
+    pub fn end_frame(&self, copies: usize) {
+        self.whole.set(copies != 0 && self.copies.get() == copies);
     }
 
     pub fn drawn(&self, high: bool, refractions: bool) -> Option<Arc<shader_pipeline::library::Effect>> {
         let compiled = self.compiled.borrow();
-        let (technique, water) = compiled.as_ref().filter(|_| self.drew_before.get())?;
+        let (technique, water) = compiled.as_ref().filter(|_| self.whole_before.get())?;
         (technique == super::water_shader::technique(high, refractions))
             .then(|| water.as_ref().ok().map(|water| Arc::clone(&water.effect)))
             .flatten()
@@ -81,7 +88,9 @@ impl WaterPass {
     fn compile(&self, device: &wgpu::Device, technique: &'static str) {
         let mut compiled = self.compiled.borrow_mut();
         if compiled.as_ref().is_none_or(|(name, _)| name != technique) {
-            self.drew_before.set(false);
+            self.copies.set(0);
+            self.whole.set(false);
+            self.whole_before.set(false);
             *compiled = Some((
                 technique.into(),
                 super::water_shader::Water::new(
@@ -139,7 +148,7 @@ impl WaterPass {
             &compiled.as_ref().expect("compiled above").1,
         )
         .and_then(|water| water.draw(arena, encoder, targets, inputs));
-        self.drew.set(Some(drawn.is_ok() && self.drew.get() != Some(false)));
+        self.copies.set(self.copies.get() + usize::from(drawn.is_ok()));
         drawn
     }
 }

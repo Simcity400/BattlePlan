@@ -1,6 +1,7 @@
 use super::terrain_shader::{Patch, SIDE, TILES, every_patch, tile_place};
 use content_reader_gui::pdxshader::program::Program;
 use content_reader_image::{Bytes, dds};
+use content_reader_layers::stop;
 use shader_pipeline::library::Effect;
 use std::{collections::BTreeMap, io, sync::Arc};
 use viewer_runtime::deferred::Deferred;
@@ -10,6 +11,7 @@ const REACH: f32 = 8.0;
 const FILTER: usize = 2;
 
 pub type ReadTint = Box<dyn FnOnce() -> io::Result<dds::Texture> + Send>;
+pub type Refine<'a> = &'a dyn Fn(&'static str, Box<dyn FnOnce() + Send>);
 
 pub struct Sources {
     pub heights: Bytes,
@@ -33,15 +35,27 @@ struct Covered {
     tiles: Arc<Tiles>,
 }
 
+pub(super) fn refined<T: Send + Sync + 'static>(refine: Refine<'_>, name: &'static str, make: impl FnOnce() -> T + Send + 'static) -> Deferred<T> {
+    let made = Deferred::lazy(make);
+    let job = made.clone();
+    refine(name, Box::new(move || {
+        job.get();
+    }));
+    made
+}
+
+pub(super) fn stays_lit(why: &str) {
+    if !stop::requested() {
+        eprintln!("map: land under the sea stays lit: {why}");
+    }
+}
+
 impl SeaCover {
-    pub fn start(sources: Sources) -> Self {
+    pub fn start(sources: Sources, refine: Refine<'_>) -> Self {
         let (terrain, water) = (Arc::clone(&sources.terrain.source), Arc::clone(&sources.water.source));
         let known = [&terrain, &water].into_iter().all(|program| viewer_gpu::zero_work::checked(program));
         let covered = if known {
-            Deferred::spawn("map sea cover", move || {
-                viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Refining);
-                Covered::new(sources).inspect_err(|why| eprintln!("map: land under the sea stays lit: {why}"))
-            })
+            refined(refine, "map sea cover", move || Covered::new(sources).inspect_err(|why| stays_lit(why)))
         } else {
             Deferred::ready(Err("the land or water program is not the one this was checked with".into()))
         };
@@ -67,13 +81,19 @@ impl SeaCover {
 
 impl Covered {
     fn new(sources: Sources) -> Result<Self, String> {
+        let wanted = || stop::check().map_err(|error| error.to_string());
+        wanted()?;
         let surface = super::terrain_shader::water_height(&sources.water)?;
         let map = sources.map.map(|side| side as usize);
         let tint = (sources.tint)().map_err(|error| error.to_string())?;
+        wanted()?;
         let lit = lit_cells(&tint, map)?;
         drop(tint);
+        wanted()?;
         let (open, depth) = open_cells(&sources.heights, map, surface, &lit)?;
+        wanted()?;
         let shut = Shut::new(&open, map.map(|side| side / CELL));
+        wanted()?;
         let tiles = every_patch(sources.map)
             .filter_map(|patch| {
                 let covered = shut.tiles(patch);
