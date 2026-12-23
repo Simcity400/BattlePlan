@@ -1146,6 +1146,10 @@ impl<P: PlaybackProducts> MapSide<P> {
         self.feed.take_engaged(reader, line);
     }
 
+    pub fn set_pictured(&mut self, pictured: bool) {
+        self.feed.set_pictured(pictured);
+    }
+
     pub fn first_picture_shown(&mut self) -> bool {
         if self.composing() {
             return false;
@@ -1433,7 +1437,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             .then(|| viewer_runtime::load_record::stage("side.swapped_step"));
         let mut fed = feed::Fed::Nothing;
         let interactive_lag = self.orders_policy.may_lag() && !settling.waits() && !self.at_playing_end && self.applied.is_some();
-        let play_scope = if !swapped && !self.composing && (allow_lag || interactive_lag) && !self.at_playing_end && self.applied.is_some() {
+        let play_scope = if !swapped && !self.composing && self.feed.pictured() && (allow_lag || interactive_lag) && !self.at_playing_end && self.applied.is_some() {
             let mut essential_layer = vec![false; self.layers.len()];
             for at in (0..self.layers.len()).rev() {
                 if self.reads[at].is_ok() && !(self.layers[at].lags_while_playing() && (self.can_lag(&*self.layers[at]) || interactive_lag)) {

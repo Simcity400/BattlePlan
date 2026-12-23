@@ -447,6 +447,7 @@ impl SideThread {
     }
 
     pub fn first_picture_shown(&self) {
+        self.shared.pictured.store(true, Ordering::Release);
         if self.shared.orders_policy.may_lag() {
             self.shared.first_picture_shown.store(true, Ordering::Release);
             self.shared.signal.notify_all();
@@ -806,6 +807,7 @@ fn advance(shared: &Shared) {
         if turn.stop {
             return;
         }
+        turn.side.set_pictured(shared.pictured.load(Ordering::Acquire));
         if let Some(on) = lock(&shared.engaged).take()
             && let Some(line) = turn.side.branch().and_then(|branch| on.line(branch))
         {
