@@ -217,6 +217,17 @@ pub fn Hook.callable(h: Hook) -> u64 {
     }
 }
 
+/// Whether a hook of this kind fits a place, from its bytes alone. Answers how many of them it would change.
+pub fn examine(kind: Kind, site: u64, code: [u8; 16], checked: u64) -> u64 fails { Refused } {
+    let anywhere = Landing { entry: 1, stub: 1, stub_end: 2, counter: 1, tag: 0, owner: 0 }
+    check_site(kind, code, anywhere)?
+    // The relay and the moved instructions as if they lay close by.
+    let _ = relay_page(kind, 1, code, checked, site, site)?
+    let (_, changed) = patch_for(kind, code, 0)?
+    if changed > checked { fail Refused { why: "the patch covers bytes nobody checked" } }
+    changed
+}
+
 /// A hook that is built but not published.
 pub fn place(kind: Kind, site: u64, code: [u8; 16], checked: u64, landing: Landing) -> Hook needs { Machinery, std.Unsafe } fails { Refused } {
     build(kind, site, code, checked, landing)?

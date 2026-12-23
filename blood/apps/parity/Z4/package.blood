@@ -1,0 +1,13 @@
+/// Reads a game's file and says what the collector's hooks would find in it.
+Package {
+    name: "parity_z4"
+    entry: "parity_z4.main"
+    caps: [.Env, .Fs, .Clock, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "collector", caps: [.Fs, .Clock, .Scheduler], allow_ffi: true }
+        Dep { name: "engine", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "exe", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "game" }
+        Dep { name: "sys", allow_ffi: true }
+    ]
+}
