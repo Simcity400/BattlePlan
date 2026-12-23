@@ -2,22 +2,22 @@
 namespace parity_e3
 
 /// One value of a line. Nothing is `-`, a refusal `!why`, bytes are `x` and hexadecimal digits.
-trait Cells { fn put_world(value: Self, mut out: str) }
-impl Cells for u8 { fn put_world(value: u8, mut out: str) { out.push(" $value") } }
-impl Cells for u16 { fn put_world(value: u16, mut out: str) { out.push(" $value") } }
-impl Cells for i16 { fn put_world(value: i16, mut out: str) { out.push(" $value") } }
-impl Cells for u32 { fn put_world(value: u32, mut out: str) { out.push(" $value") } }
-impl Cells for i32 { fn put_world(value: i32, mut out: str) { out.push(" $value") } }
-impl Cells for u64 { fn put_world(value: u64, mut out: str) { out.push(" $value") } }
-impl Cells for i64 { fn put_world(value: i64, mut out: str) { out.push(" $value") } }
-impl Cells for bool { fn put_world(value: bool, mut out: str) { out.push(if value { " 1" } else { " 0" }) } }
+trait E3Cells { fn e3_cells(value: Self, mut out: str) }
+impl E3Cells for u8 { fn e3_cells(value: u8, mut out: str) { out.push(" $value") } }
+impl E3Cells for u16 { fn e3_cells(value: u16, mut out: str) { out.push(" $value") } }
+impl E3Cells for i16 { fn e3_cells(value: i16, mut out: str) { out.push(" $value") } }
+impl E3Cells for u32 { fn e3_cells(value: u32, mut out: str) { out.push(" $value") } }
+impl E3Cells for i32 { fn e3_cells(value: i32, mut out: str) { out.push(" $value") } }
+impl E3Cells for u64 { fn e3_cells(value: u64, mut out: str) { out.push(" $value") } }
+impl E3Cells for i64 { fn e3_cells(value: i64, mut out: str) { out.push(" $value") } }
+impl E3Cells for bool { fn e3_cells(value: bool, mut out: str) { out.push(if value { " 1" } else { " 0" }) } }
 /// A reader that only says whether it could.
-impl Cells for () { fn put_world(_value: (), mut out: str) { out.push(" 0") } }
-impl<T: Cells> Cells for Option<T> { fn put_world(value: Option<T>, mut out: str) { if value is .Some(inner) { inner.put_world(mut out) } else { out.push(" -") } } }
-impl<T: Cells> Cells for Result<T, engine.memory.Refused> {
-    fn put_world(value: Result<T, engine.memory.Refused>, mut out: str) {
+impl E3Cells for () { fn e3_cells(_value: (), mut out: str) { out.push(" 0") } }
+impl<T: E3Cells> E3Cells for Option<T> { fn e3_cells(value: Option<T>, mut out: str) { if value is .Some(inner) { inner.e3_cells(mut out) } else { out.push(" -") } } }
+impl<T: E3Cells> E3Cells for Result<T, engine.memory.Refused> {
+    fn e3_cells(value: Result<T, engine.memory.Refused>, mut out: str) {
         match value {
-            .Ok(inner) => inner.put_world(mut out)
+            .Ok(inner) => inner.e3_cells(mut out)
             .Err(refused) => {
                 out.push(" !")
                 out.push(refused.why)
@@ -25,46 +25,46 @@ impl<T: Cells> Cells for Result<T, engine.memory.Refused> {
         }
     }
 }
-impl<A: Cells, B: Cells> Cells for (A, B) {
-    fn put_world(value: (A, B), mut out: str) {
-        value.0.put_world(mut out)
-        value.1.put_world(mut out)
+impl<A: E3Cells, B: E3Cells> E3Cells for (A, B) {
+    fn e3_cells(value: (A, B), mut out: str) {
+        value.0.e3_cells(mut out)
+        value.1.e3_cells(mut out)
     }
 }
-impl<A: Cells, B: Cells, C: Cells> Cells for (A, B, C) {
-    fn put_world(value: (A, B, C), mut out: str) {
-        value.0.put_world(mut out)
-        value.1.put_world(mut out)
-        value.2.put_world(mut out)
+impl<A: E3Cells, B: E3Cells, C: E3Cells> E3Cells for (A, B, C) {
+    fn e3_cells(value: (A, B, C), mut out: str) {
+        value.0.e3_cells(mut out)
+        value.1.e3_cells(mut out)
+        value.2.e3_cells(mut out)
     }
 }
-impl<A: Cells, B: Cells, C: Cells, D: Cells> Cells for (A, B, C, D) {
-    fn put_world(value: (A, B, C, D), mut out: str) {
-        value.0.put_world(mut out)
-        value.1.put_world(mut out)
-        value.2.put_world(mut out)
-        value.3.put_world(mut out)
+impl<A: E3Cells, B: E3Cells, C: E3Cells, D: E3Cells> E3Cells for (A, B, C, D) {
+    fn e3_cells(value: (A, B, C, D), mut out: str) {
+        value.0.e3_cells(mut out)
+        value.1.e3_cells(mut out)
+        value.2.e3_cells(mut out)
+        value.3.e3_cells(mut out)
     }
 }
-impl<A: Cells, B: Cells, C: Cells, D: Cells, E: Cells> Cells for (A, B, C, D, E) {
-    fn put_world(value: (A, B, C, D, E), mut out: str) {
-        value.0.put_world(mut out)
-        value.1.put_world(mut out)
-        value.2.put_world(mut out)
-        value.3.put_world(mut out)
-        value.4.put_world(mut out)
+impl<A: E3Cells, B: E3Cells, C: E3Cells, D: E3Cells, E: E3Cells> E3Cells for (A, B, C, D, E) {
+    fn e3_cells(value: (A, B, C, D, E), mut out: str) {
+        value.0.e3_cells(mut out)
+        value.1.e3_cells(mut out)
+        value.2.e3_cells(mut out)
+        value.3.e3_cells(mut out)
+        value.4.e3_cells(mut out)
     }
 }
-impl Cells for engine.memory.List { fn put_world(value: engine.memory.List, mut out: str) { out.push(" ${value.data} ${value.count}") } }
-impl Cells for engine.memory.Country { fn put_world(value: engine.memory.Country, mut out: str) { out.push(" ${value.pointer} ${value.canonical_slot} ${value.id}") } }
-impl Cells for engine.memory.ModifierValue {
-    fn put_world(value: engine.memory.ModifierValue, mut out: str) {
-        value.raw.put_world(mut out)
-        value.present.put_world(mut out)
+impl E3Cells for engine.memory.List { fn e3_cells(value: engine.memory.List, mut out: str) { out.push(" ${value.data} ${value.count}") } }
+impl E3Cells for engine.memory.Country { fn e3_cells(value: engine.memory.Country, mut out: str) { out.push(" ${value.pointer} ${value.canonical_slot} ${value.id}") } }
+impl E3Cells for engine.memory.ModifierValue {
+    fn e3_cells(value: engine.memory.ModifierValue, mut out: str) {
+        value.raw.e3_cells(mut out)
+        value.present.e3_cells(mut out)
     }
 }
-impl Cells for engine.memory.Outcome {
-    fn put_world(value: engine.memory.Outcome, mut out: str) {
+impl E3Cells for engine.memory.Outcome {
+    fn e3_cells(value: engine.memory.Outcome, mut out: str) {
         match value {
             .Rows(rows) => out.push(" $rows")
             .Partial { rows, unread } => out.push(" $rows without $unread")
@@ -76,14 +76,14 @@ impl Cells for engine.memory.Outcome {
     }
 }
 
-fn add<T: Cells>(mut out: str, value: T) { value.put_world(mut out) }
+fn add<T: E3Cells>(mut out: str, value: T) { value.e3_cells(mut out) }
 /// Several values of one line.
-fn all<T: Cells>(mut out: str, values: [T]) { for value in values { value.put_world(mut out) } }
+fn all<T: E3Cells>(mut out: str, values: [T]) { for value in values { value.e3_cells(mut out) } }
 /// How many there are, and each of them.
 struct Every<T> { of: Vec<T> }
 fn every<T: std.Copy>(of: [T]) -> Every<T> { Every { of: of.to_vec() } }
-impl<T: Cells> Cells for Every<T> {
-    fn put_world(value: Every<T>, mut out: str) {
+impl<T: E3Cells> E3Cells for Every<T> {
+    fn e3_cells(value: Every<T>, mut out: str) {
         out.push(" ${value.of.len()} [")
         all(mut out, value.of)
         out.push(" ]")
@@ -91,12 +91,12 @@ impl<T: Cells> Cells for Every<T> {
 }
 struct Text { of: Vec<u8> }
 fn text(of: [u8]) -> Text { Text { of: of.to_vec() } }
-impl Cells for Text { fn put_world(value: Text, mut out: str) { put_text(mut out, value.of) } }
+impl E3Cells for Text { fn e3_cells(value: Text, mut out: str) { put_text(mut out, value.of) } }
 
 /// A line of one value.
-fn say<T: Cells>(mut out: str, tag: str, value: T) {
+fn say<T: E3Cells>(mut out: str, tag: str, value: T) {
     out.push(tag)
-    value.put_world(mut out)
+    value.e3_cells(mut out)
     out.push("\n")
 }
 

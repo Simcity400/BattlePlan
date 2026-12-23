@@ -1,0 +1,224 @@
+/// Memory for descriptors that point at one another. Blood values have no address C may keep, so each one that another
+/// points at is copied here, where it stays until the room is closed. Every kind of record has a `memcpy` of its own:
+/// one for all kinds would need `std.Unsafe`, and then no worker could make or record anything.
+namespace wgpu
+
+/// C's memory. Its operations are private; other packages reach it through a `Room`.
+pub shareable extern service Memory {
+    priv fn calloc(count: std.ffi.CSize, size: std.ffi.CSize) -> u64 = "calloc";
+    priv fn free(block: u64) = "free";
+    priv fn copy_out(@ptr mut to: [u8], from: u64, size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn copy_memory(to: u64, from: u64, size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn copy_bytes(to: u64, @ptr from: [u8], size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn copy_halves(to: u64, @ptr from: [u16], size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn copy_words(to: u64, @ptr from: [u32], size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn copy_floats(to: u64, @ptr from: [f32], size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn copy_longs(to: u64, @ptr from: [u64], size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn read_longs(@ptr mut to: [u64], from: u64, size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn copy_view_formats(to: u64, @ptr from: [TextureFormat], size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn copy_instance_extras(to: u64, @ptr from: [CInstanceExtras], size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn copy_sampler_extras(to: u64, @ptr from: [CSamplerExtras], size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn copy_wgsl_source(to: u64, @ptr from: [CShaderSourceWgsl], size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn copy_spirv_source(to: u64, @ptr from: [CShaderSourceSpirv], size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn copy_windows_source(to: u64, @ptr from: [CWindowsSource], size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn copy_layout_entries(to: u64, @ptr from: [CLayoutEntry], size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn copy_group_layouts(to: u64, @ptr from: [BindGroupLayout], size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn copy_group_entries(to: u64, @ptr from: [CBindGroupEntry], size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn copy_vertex_attributes(to: u64, @ptr from: [CVertexAttribute], size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn copy_vertex_streams(to: u64, @ptr from: [CVertexBufferLayout], size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn copy_blend(to: u64, @ptr from: [CBlendState], size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn copy_color_targets(to: u64, @ptr from: [CColorTarget], size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn copy_depth_state(to: u64, @ptr from: [CDepthStencilState], size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn copy_fragment(to: u64, @ptr from: [CFragmentState], size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn copy_color_attachments(to: u64, @ptr from: [CColorAttachment], size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn copy_depth_attachment(to: u64, @ptr from: [CDepthAttachment], size: std.ffi.CSize) -> u64 = "memcpy";
+}
+
+/// Blocks of C memory that are filled from the front.
+pub linear struct Room {
+    priv blocks: Vec<u64>
+    priv at: u64
+    priv left: u64
+}
+
+priv const BLOCK: u64 = 4096
+/// C's own alignment.
+priv const STEP: u64 = 16
+
+pub fn Room.open() -> Room { Room { blocks: [], at: 0, left: 0 } }
+
+pub fn Room.close(move room: Room) needs { Memory } {
+    let Room { blocks, .. } = move room
+    for block in blocks { Memory.free(block) }
+}
+
+/// The address of `bytes` zeroes, for C to fill in.
+pub fn Room.space(mut room: Room, bytes: u64) -> u64 needs { Memory } {
+    let size = up_to_step(bytes, STEP)
+    if size > room.left {
+        let block = std.num.max(size, BLOCK)
+        let at = Memory.calloc(std.ffi.CSize.from_u64(block), std.ffi.CSize.from_u64(1))
+        assert at != 0
+        room.blocks.push(at)
+        room.at = at
+        room.left = block
+    }
+    let at = room.at
+    room.at += size
+    room.left -= size
+    at
+}
+
+priv fn size_of_all<T>(items: [T]) -> u64 { items.len() * std.mem.size_of<T>() }
+
+/// A place for a copy of `items`, and its size as C counts it; nowhere when there are none.
+priv fn Room.place<T>(mut room: Room, items: [T]) -> (u64, std.ffi.CSize) needs { Memory } {
+    let size = size_of_all(items)
+    (if size == 0 { 0 } else { room.space(size) }, std.ffi.CSize.from_u64(size))
+}
+
+/// Copies of plain values, for other packages that call C.
+pub fn Room.bytes(mut room: Room, items: [u8]) -> u64 needs { Memory } {
+    let (at, size) = room.place(items)
+    let _ = Memory.copy_bytes(at, items, size)
+    at
+}
+
+pub fn Room.halves(mut room: Room, items: [u16]) -> u64 needs { Memory } {
+    let (at, size) = room.place(items)
+    let _ = Memory.copy_halves(at, items, size)
+    at
+}
+
+pub fn Room.longs(mut room: Room, items: [u64]) -> u64 needs { Memory } {
+    let (at, size) = room.place(items)
+    let _ = Memory.copy_longs(at, items, size)
+    at
+}
+
+fn Room.text(mut room: Room, text: str) -> CText needs { Memory } {
+    let bytes: [u8] = text
+    CText { at: room.bytes(bytes), length: bytes.len() }
+}
+
+/// `len` bytes that C owns, copied out.
+pub fn bytes_at(at: u64, len: u64) -> Vec<u8> needs { Memory } {
+    let out = Vec.filled(len, 0u8)
+    if len > 0 { let _ = Memory.copy_out(mut out, at, std.ffi.CSize.from_u64(len)) }
+    out
+}
+
+/// The `count` numbers of eight bytes at an address C gave us.
+pub fn longs_at(at: u64, count: u64) -> Vec<u64> needs { Memory } {
+    let out = Vec.filled(count, 0u64)
+    if count > 0 { let _ = Memory.read_longs(mut out, at, std.ffi.CSize.from_u64(count * 8)) }
+    out
+}
+
+fn Room.features(mut room: Room, items: [u32]) -> u64 needs { Memory } {
+    let (at, size) = room.place(items)
+    let _ = Memory.copy_words(at, items, size)
+    at
+}
+
+fn Room.view_formats(mut room: Room, items: [TextureFormat]) -> u64 needs { Memory } {
+    let (at, size) = room.place(items)
+    let _ = Memory.copy_view_formats(at, items, size)
+    at
+}
+
+fn Room.instance_extras(mut room: Room, items: [CInstanceExtras]) -> u64 needs { Memory } {
+    let (at, size) = room.place(items)
+    let _ = Memory.copy_instance_extras(at, items, size)
+    at
+}
+
+fn Room.sampler_extras(mut room: Room, items: [CSamplerExtras]) -> u64 needs { Memory } {
+    let (at, size) = room.place(items)
+    let _ = Memory.copy_sampler_extras(at, items, size)
+    at
+}
+
+fn Room.wgsl_source(mut room: Room, items: [CShaderSourceWgsl]) -> u64 needs { Memory } {
+    let (at, size) = room.place(items)
+    let _ = Memory.copy_wgsl_source(at, items, size)
+    at
+}
+
+fn Room.spirv_source(mut room: Room, items: [CShaderSourceSpirv]) -> u64 needs { Memory } {
+    let (at, size) = room.place(items)
+    let _ = Memory.copy_spirv_source(at, items, size)
+    at
+}
+
+fn Room.windows_source(mut room: Room, items: [CWindowsSource]) -> u64 needs { Memory } {
+    let (at, size) = room.place(items)
+    let _ = Memory.copy_windows_source(at, items, size)
+    at
+}
+
+fn Room.layout_entries(mut room: Room, items: [CLayoutEntry]) -> u64 needs { Memory } {
+    let (at, size) = room.place(items)
+    let _ = Memory.copy_layout_entries(at, items, size)
+    at
+}
+
+fn Room.group_layouts(mut room: Room, items: [BindGroupLayout]) -> u64 needs { Memory } {
+    let (at, size) = room.place(items)
+    let _ = Memory.copy_group_layouts(at, items, size)
+    at
+}
+
+fn Room.group_entries(mut room: Room, items: [CBindGroupEntry]) -> u64 needs { Memory } {
+    let (at, size) = room.place(items)
+    let _ = Memory.copy_group_entries(at, items, size)
+    at
+}
+
+fn Room.vertex_attributes(mut room: Room, items: [CVertexAttribute]) -> u64 needs { Memory } {
+    let (at, size) = room.place(items)
+    let _ = Memory.copy_vertex_attributes(at, items, size)
+    at
+}
+
+fn Room.vertex_streams(mut room: Room, items: [CVertexBufferLayout]) -> u64 needs { Memory } {
+    let (at, size) = room.place(items)
+    let _ = Memory.copy_vertex_streams(at, items, size)
+    at
+}
+
+fn Room.blend(mut room: Room, items: [CBlendState]) -> u64 needs { Memory } {
+    let (at, size) = room.place(items)
+    let _ = Memory.copy_blend(at, items, size)
+    at
+}
+
+fn Room.color_targets(mut room: Room, items: [CColorTarget]) -> u64 needs { Memory } {
+    let (at, size) = room.place(items)
+    let _ = Memory.copy_color_targets(at, items, size)
+    at
+}
+
+fn Room.depth_state(mut room: Room, items: [CDepthStencilState]) -> u64 needs { Memory } {
+    let (at, size) = room.place(items)
+    let _ = Memory.copy_depth_state(at, items, size)
+    at
+}
+
+fn Room.fragment(mut room: Room, items: [CFragmentState]) -> u64 needs { Memory } {
+    let (at, size) = room.place(items)
+    let _ = Memory.copy_fragment(at, items, size)
+    at
+}
+
+fn Room.color_attachments(mut room: Room, items: [CColorAttachment]) -> u64 needs { Memory } {
+    let (at, size) = room.place(items)
+    let _ = Memory.copy_color_attachments(at, items, size)
+    at
+}
+
+fn Room.depth_attachment(mut room: Room, items: [CDepthAttachment]) -> u64 needs { Memory } {
+    let (at, size) = room.place(items)
+    let _ = Memory.copy_depth_attachment(at, items, size)
+    at
+}
