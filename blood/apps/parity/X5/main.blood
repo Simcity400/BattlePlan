@@ -46,6 +46,7 @@ priv fn answer(kind: str, options: str, move bytes: Vec<u8>) -> str needs { sys.
         "lz4" => file(codec.lz4.compress(bytes))
         "png" => read_png(bytes, options)?
         "picture" => picture(bytes, options)?
+        "jpeg" => read_jpeg(bytes)?
         "pngwrite" => write_png(bytes, options)?
         "inflate" => inflate(bytes, options)
         "gif" => write_gif(bytes, options)?
@@ -207,4 +208,11 @@ priv fn picture(bytes: [u8], options: str) -> str fails { codec.Refused } {
         codec.picture.Fault.Limits(why) => fail codec.Refused { why: "${format.name()} limits $why" }
         codec.picture.Fault.Other(why) => fail codec.Refused { why: "${format.name()} other $why" }
     }
+}
+
+priv fn read_jpeg(bytes: [u8]) -> str fails { codec.Refused } {
+    let opened = codec.jpeg.open(bytes)?
+    if opened.width > 16_384 || opened.height > 16_384 { fail codec.Refused { why: "too large ${opened.width}x${opened.height}" } }
+    let d = opened.decode(bytes)?
+    "${d.width} ${d.height} ${d.components} ${d.cmyk} ${hash(d.samples)}"
 }

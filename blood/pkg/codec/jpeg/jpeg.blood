@@ -1,13 +1,296 @@
-/// JPEG files as the game's libjpeg 9a reads them.
+/// JPEG files as the game's libjpeg 9a reads them: a port of the app's own reader, which follows that library step for step,
+/// faults and unusual sizes included.
 namespace codec.jpeg
 
+/// What the file's three or four samples mean.
+@derive(Copy, Eq)
+priv enum Space { Gray, YCbCr, BgYcc, Rgb, Cmyk, Ycck, Unknown }
+
 /// A file whose headers have been read up to its first scan.
-pub struct Opened { pub width: u32, pub height: u32 }
+pub struct Opened { pub width: u32, pub height: u32, priv jpeg: Box<Jpeg>, priv space: Space }
 
 pub struct Decoded { pub width: u64, pub height: u64, pub components: u64, pub cmyk: bool, pub samples: Vec<u8> }
 
+fn refused(why: str) -> codec.Refused { codec.Refused { why: why.clone() } }
+
 /// Reads the headers. Ask here whether the picture may be this large, before `decode` makes room for it.
-pub fn open(bytes: [u8]) -> Opened fails { codec.Refused } { sys.missing() }
+pub fn open(bytes: [u8]) -> Opened fails { codec.Refused } {
+    let j = Jpeg.new()
+    let first = true
+    loop {
+        if !j.read_markers(bytes)? {
+            fail refused(if j.saw_sof { "Invalid JPEG file structure: missing SOS marker" } else { "JPEG datastream contains no image" })
+        }
+        if first { j.set_up()? }
+        first = false
+        if !j.scan.is_empty() { break }
+    }
+    let space = j.space()?
+    if j.precision != 8 { fail refused("Unsupported JPEG data precision ${j.precision}") }
+    if j.color_transform && space != .Rgb { fail refused("Unsupported color conversion request") }
+    Opened { width: j.width.to_u32(), height: j.height.to_u32(), jpeg: Box.new(move j), space }
+}
+
+priv fn Jpeg.space(j: Jpeg) -> Space fails { codec.Refused } {
+    let c = j.components.view_of()
+    match c.len() {
+        1 => .Gray
+        3 => {
+            let ids = (c[0].id, c[1].id, c[2].id)
+            if ids == (1, 2, 3) { return .YCbCr }
+            if ids == (1, 0x22, 0x23) { return .BgYcc }
+            if ids == (0x52, 0x47, 0x42) { return .Rgb }
+            if ids == (0x72, 0x67, 0x62) { fail refused("Unsupported color conversion request") }
+            if !j.saw_jfif && j.saw_adobe && j.adobe_transform == 0 { .Rgb } else { .YCbCr }
+        }
+        4 => if j.saw_adobe && j.adobe_transform != 0 { .Ycck } else { .Cmyk }
+        _ => .Unknown
+    }
+}
+
+/// A component's samples before they are spread over the picture.
+priv struct Plane { samples: Vec<u8>, stride: u64, across: u64, down: u64 }
 
 /// The samples of the whole picture. `bytes` are those that `open` got.
-pub fn Opened.decode(move opened: Opened, bytes: [u8]) -> Decoded fails { codec.Refused } { sys.missing() }
+pub fn Opened.decode(move opened: Opened, bytes: [u8]) -> Decoded fails { codec.Refused } {
+    let Opened { jpeg, space, .. } = move opened
+    let j = jpeg.take()
+    let sizes: Vec<(u64, u64)> = []
+    for c in j.components { sizes.push(output_size(j, c)) }
+    for i in 0..sizes.len() {
+        let across = j.components[i].h * sizes[i].0 / j.block_size
+        let down = j.components[i].v * sizes[i].1 / j.block_size
+        if j.max_h % across != 0 || j.max_v % down != 0 { fail refused("Fractional sampling not implemented yet") }
+    }
+    for c in mut j.components { c.coefficients = Vec.filled(c.stride * c.rows * 64, 0) }
+    if j.progressive { j.known_bits = Vec.filled(j.components.len() * 64, -1) }
+    let many = j.scan.len() < j.components.len() || j.progressive
+    j.start_scan()?
+    j.decode_scan(bytes)?
+    while j.read_markers(bytes)? {
+        if !many { fail refused("Didn't expect more than one scan") }
+        if j.scan.is_empty() { continue }
+        j.start_scan()?
+        j.decode_scan(bytes)?
+    }
+    let planes: Vec<Plane> = []
+    let smooth = j.wants_smoothing()
+    for i in 0..sizes.len() { planes.push(j.make_plane(i, sizes[i].0, sizes[i].1, smooth)?) }
+    let samples = spread(j, planes, space)
+    let components: u64 = match space {
+        .Gray => 1
+        .Cmyk | .Ycck => 4
+        .Unknown => j.components.len()
+        _ => 3
+    }
+    Decoded { width: j.width, height: j.height, components, cmyk: space == .Cmyk || space == .Ycck, samples }
+}
+
+/// The size of a block's output. Samples that are stored smaller than the picture come out larger at once, as far as the
+/// transforms reach.
+priv fn output_size(j: Jpeg, c: Component) -> (u64, u64) {
+    let h = scaled(j.block_size, c.h, j.max_h)
+    let v = scaled(j.block_size, c.v, j.max_v)
+    if h > v * 2 { (v * 2, v) } else if v > h * 2 { (h, h * 2) } else { (h, v) }
+}
+priv fn scaled(size: u64, sampling: u64, most: u64) -> u64 {
+    let times: u64 = 1
+    while size * times <= 4 && most % (sampling * times * 2) == 0 { times *= 2 }
+    size * times
+}
+
+/// Progressive files whose low coefficients aren't exact yet get them guessed from the blocks around.
+priv fn Jpeg.wants_smoothing(j: Jpeg) -> bool {
+    if !j.progressive { return false }
+    let rough = false
+    for i in 0..j.components.len() {
+        if !j.components[i].has_quant || j.known_bits[i * 64] < 0 { return false }
+        for p in [0u64, 1, 8, 16, 9, 2] { if j.components[i].quant[p] == 0 { return false } }
+        for k in 1..6u64 { if j.known_bits[i * 64 + k] != 0 { rough = true } }
+    }
+    rough
+}
+
+priv fn Jpeg.make_plane(j: Jpeg, i: u64, h_size: u64, v_size: u64, smooth: bool) -> Plane fails { codec.Refused } {
+    let c = j.components[i]
+    let whole = h_size == 8 && v_size == 8
+    let table: Vec<i32> = Vec.filled(64, 0)
+    if c.has_quant {
+        for k in 0..64u64 { table[k] = if whole { (c.quant[k].to_i32() * AANSCALES[k] + 2048) >> 12 } else { c.quant[k].to_i32() } }
+    }
+    let stride = c.width_in_blocks * h_size
+    let samples: Vec<u8> = Vec.filled(stride * c.height_in_blocks * v_size, 0)
+    for row in 0..c.height_in_blocks {
+        for column in 0..c.width_in_blocks {
+            let from = (row * c.stride + column) * 64
+            let at = row * v_size * stride + column * h_size
+            let out = samples.slice_mut(at, samples.len())
+            if smooth {
+                let block = smoothed(c, j.known_bits[i * 64..i * 64 + 64], row, column)
+                if whole { inverse_fast(block, table, mut out, stride) } else if !inverse(h_size, v_size, block, table, mut out, stride) { fail no_transform(h_size, v_size) }
+            } else if whole {
+                inverse_fast(c.coefficients[from..from + 64], table, mut out, stride)
+            } else if !inverse(h_size, v_size, c.coefficients[from..from + 64], table, mut out, stride) {
+                fail no_transform(h_size, v_size)
+            }
+        }
+    }
+    Plane { samples, stride, across: c.h * h_size / j.block_size, down: c.v * v_size / j.block_size }
+}
+
+priv fn no_transform(width: u64, height: u64) -> codec.Refused { refused("IDCT output block size ${width}x$height not supported") }
+
+/// The block with the first five coefficients after the mean guessed where they are still zero.
+@overflow(wrap)
+priv fn smoothed(c: Component, bits: [i32], row: u64, column: u64) -> [i16; 64] {
+    let at = (row * c.stride + column) * 64
+    let block: [i16; 64] = [0; 64]
+    for k in 0..64u64 { block[k] = c.coefficients[at + k] }
+    let above = if row == 0 { row } else { row - 1 }
+    let below = if row == c.height_in_blocks - 1 { row } else { row + 1 }
+    let left = if column == 0 { column } else { column - 1 }
+    let right = if column == c.width_in_blocks - 1 { column } else { column + 1 }
+    let dc1 = c.mean(above, left)
+    let dc2 = c.mean(above, column)
+    let dc3 = c.mean(above, right)
+    let dc4 = c.mean(row, left)
+    let dc5 = c.mean(row, column)
+    let dc6 = c.mean(row, right)
+    let dc7 = c.mean(below, left)
+    let dc8 = c.mean(below, column)
+    let dc9 = c.mean(below, right)
+    let q00 = c.quant[0].to_i32()
+    let numbers: [i32; 5] = [
+        36 * q00 * (dc4 - dc6), 36 * q00 * (dc2 - dc8), 9 * q00 * (dc2 + dc8 - 2 * dc5), 5 * q00 * (dc1 - dc3 - dc7 + dc9)
+        9 * q00 * (dc4 + dc6 - 2 * dc5)
+    ]
+    let places: [u64; 5] = [1, 8, 16, 9, 2]
+    for i in 0..5u64 {
+        let place = places[i]
+        if bits[i + 1] != 0 && block[place] == 0 { block[place] = guessed(bits[i + 1], numbers[i], c.quant[place].to_i32()) }
+    }
+    block
+}
+
+@inline
+priv fn Component.mean(c: Component, row: u64, column: u64) -> i32 { c.coefficients[(row * c.stride + column) * 64].to_i32() }
+
+@overflow(wrap)
+priv fn guessed(bits: i32, number: i32, quant: i32) -> i16 {
+    let size = if number >= 0 { ((quant << 7) + number) / (quant << 8) } else { ((quant << 7) - number) / (quant << 8) }
+    if bits > 0 && size >= 1i32 << bits { size = (1i32 << bits) - 1 }
+    (if number >= 0 { size } else { 0 - size }).to_i16()
+}
+
+/// What the transforms' results become: 128 is added and what lies outside 0 to 255 is cut off, but only within ten bits.
+@inline
+fn limited(x: i32) -> u8 {
+    let v = x & 1023
+    if v < 128 { (v + 128).to_u8() } else if v < 512 { 255 } else if v < 896 { 0 } else { (v - 896).to_u8() }
+}
+
+@inline
+@overflow(wrap)
+priv fn times(x: i32, factor: i32) -> i32 { x * factor >> 8 }
+
+/// jidctfst.c: eight by eight, quick and a little inexact.
+@overflow(wrap)
+priv fn inverse_fast(block: [i16], table: [i32], mut out: [u8], stride: u64) {
+    let ws: [i32; 64] = [0; 64]
+    for x in 0..8u64 {
+        let dc = block[x].to_i32() * table[x]
+        if block[x + 8] == 0 && block[x + 16] == 0 && block[x + 24] == 0 && block[x + 32] == 0 && block[x + 40] == 0 && block[x + 48] == 0 && block[x + 56] == 0 {
+            for y in 0..8u64 { ws[y * 8 + x] = dc }
+            continue
+        }
+        let v: [i32; 8] = [
+            dc, block[x + 8].to_i32() * table[x + 8], block[x + 16].to_i32() * table[x + 16], block[x + 24].to_i32() * table[x + 24]
+            block[x + 32].to_i32() * table[x + 32], block[x + 40].to_i32() * table[x + 40], block[x + 48].to_i32() * table[x + 48]
+            block[x + 56].to_i32() * table[x + 56]
+        ]
+        let w = eight(v)
+        for y in 0..8u64 { ws[y * 8 + x] = w[y] }
+    }
+    for y in 0..8u64 {
+        let r = y * 8
+        let to = y * stride
+        if ws[r + 1] == 0 && ws[r + 2] == 0 && ws[r + 3] == 0 && ws[r + 4] == 0 && ws[r + 5] == 0 && ws[r + 6] == 0 && ws[r + 7] == 0 {
+            let sample = limited(ws[r] >> 5)
+            for x in 0..8u64 { out[to + x] = sample }
+            continue
+        }
+        let w = eight([ws[r], ws[r + 1], ws[r + 2], ws[r + 3], ws[r + 4], ws[r + 5], ws[r + 6], ws[r + 7]])
+        for x in 0..8u64 { out[to + x] = limited(w[x] >> 5) }
+    }
+}
+
+/// The transform of eight numbers.
+@inline
+@overflow(wrap)
+priv fn eight(v: [i32; 8]) -> [i32; 8] {
+    let tmp10 = v[0] + v[4]
+    let tmp11 = v[0] - v[4]
+    let tmp13 = v[2] + v[6]
+    let tmp12 = times(v[2] - v[6], 362) - tmp13
+    let tmp0 = tmp10 + tmp13
+    let tmp3 = tmp10 - tmp13
+    let tmp1 = tmp11 + tmp12
+    let tmp2 = tmp11 - tmp12
+    let z13 = v[5] + v[3]
+    let z10 = v[5] - v[3]
+    let z11 = v[1] + v[7]
+    let z12 = v[1] - v[7]
+    let tmp7 = z11 + z13
+    let z5 = times(z10 + z12, 473)
+    let tmp6 = times(z10, -669) + z5 - tmp7
+    let tmp5 = times(z11 - z13, 362) - tmp6
+    let tmp4 = times(z12, 277) - z5 + tmp5
+    [tmp0 + tmp7, tmp1 + tmp6, tmp2 + tmp5, tmp3 - tmp4, tmp3 + tmp4, tmp2 - tmp5, tmp1 - tmp6, tmp0 - tmp7]
+}
+
+priv fn fixed(x: f64) -> i32 { (x * 65536.0 + 0.5).to_i32() }
+@inline
+priv fn cut(x: i32) -> u8 { if x < 0 { 0 } else if x > 255 { 255 } else { x.to_u8() } }
+
+/// Spreads each plane over the picture and turns its colours into red, green and blue.
+priv fn spread(j: Jpeg, planes: Vec<Plane>, space: Space) -> Vec<u8> {
+    let count = planes.len()
+    let samples: Vec<u8> = Vec.with_capacity(j.width * j.height * std.num.max(count, 1))
+    let wide = space == .BgYcc
+    let red = fixed(if wide { 2.804 } else { 1.402 })
+    let blue = fixed(if wide { 3.544 } else { 1.772 })
+    let green_red = fixed(if wide { 1.428272572 } else { 0.714136286 })
+    let green_blue = fixed(if wide { 0.688272572 } else { 0.344136286 })
+    let s: Vec<i32> = Vec.filled(count, 0)
+    for y in 0..j.height {
+        for x in 0..j.width {
+            for i in 0..count { s[i] = planes[i].samples[y * planes[i].down / j.max_v * planes[i].stride + x * planes[i].across / j.max_h].to_i32() }
+            match space {
+                .YCbCr | .BgYcc | .Ycck => {
+                    let cb = s[1] - 128
+                    let cr = s[2] - 128
+                    let r = s[0] + ((red * cr + 32_768) >> 16)
+                    let g = s[0] + ((0 - green_blue * cb + 32_768 - green_red * cr) >> 16)
+                    let b = s[0] + ((blue * cb + 32_768) >> 16)
+                    if space == .Ycck {
+                        samples.push(cut(255 - r))
+                        samples.push(cut(255 - g))
+                        samples.push(cut(255 - b))
+                        samples.push(s[3].to_u8())
+                    } else {
+                        samples.push(cut(r))
+                        samples.push(cut(g))
+                        samples.push(cut(b))
+                    }
+                }
+                .Rgb if j.color_transform => {
+                    samples.push(((s[0] + s[1] - 128) & 255).to_u8())
+                    samples.push(s[1].to_u8())
+                    samples.push(((s[2] + s[1] - 128) & 255).to_u8())
+                }
+                _ => for sample in s { samples.push(sample.to_u8()) }
+            }
+        }
+    }
+    samples
+}

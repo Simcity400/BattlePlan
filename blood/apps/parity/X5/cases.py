@@ -269,6 +269,75 @@ def picture(rng):
     for i, mark in enumerate(marks): yield "picture", "-", made(f"marks/{i}", mark + bytes(20)), rng.choice(["-", f"cut:{len(mark)}", f"cut:{max(0, len(mark) - 1)}"])
 
 
+def random_jpeg(rng):
+    """One that Pillow writes. Needs Pillow."""
+    import io
+    from PIL import Image
+    mode = rng.choice(["RGB", "RGB", "RGB", "L", "CMYK"])
+    width, height = rng.randrange(1, 70), rng.randrange(1, 70)
+    size = width * height * len(mode if mode != "L" else "L")
+    small = Image.frombytes(mode, (4, 4), rng.randbytes(16 * len(Image.new(mode, (1, 1)).tobytes())))
+    image = rng.choice([small.resize((width, height), Image.BICUBIC), Image.frombytes(mode, (width, height), sample(rng, size))])
+    out = io.BytesIO()
+    options = {"quality": rng.choice([5, 30, 75, 95, 100]), "progressive": rng.random() < 0.45, "optimize": rng.random() < 0.3}
+    if mode == "RGB": options["subsampling"] = rng.choice([0, 1, 2])
+    if rng.random() < 0.3: options["restart_marker_blocks"] = rng.choice([1, 3, 7])
+    image.save(out, "JPEG", **options)
+    return out.getvalue()
+
+
+def markers(data):
+    """Where each marker of the file lies, up to its first scan: its kind, and the place of the length behind it."""
+    at, found = 2, []
+    while at + 4 <= len(data) and data[at] == 0xFF:
+        kind, length = data[at + 1], int.from_bytes(data[at + 2:at + 4], "big")
+        found.append((kind, at + 2))
+        if kind == 0xDA: break
+        at += 2 + length
+    return found
+
+
+def twisted(rng, data):
+    """The same file with another process, other sampling, or another block size, which leaves the data behind it without sense.
+    That reaches the parts of the reader that no ordinary file does."""
+    data = bytearray(data)
+    found = markers(data)
+    frame = next((at for kind, at in found if kind in (0xC0, 0xC1, 0xC2)), None)
+    scan = next((at for kind, at in found if kind == 0xDA), None)
+    if frame is None or scan is None: return bytes(data)
+    count, in_scan = data[frame + 7], data[scan + 2]
+    progressive = data[frame - 1] == 0xC2
+    for _ in range(rng.choice([1, 1, 2, 3])):
+        what = rng.randrange(8)
+        if what < 3: data[frame - 1] = rng.choice([0xC9, 0xCA, 0xC9] if rng.random() < 0.7 else [0xC0, 0xC1, 0xC2, 0xC3, 0xC5])
+        elif what < 5:
+            for c in range(count):
+                if rng.random() < 0.7: data[frame + 9 + 3 * c] = rng.choice([0x11, 0x21, 0x12, 0x22, 0x41, 0x14, 0x42, 0x24, 0x44, 0x13, 0x31, 0x33, 0x23, 0x01, 0x51])
+        elif what == 5:
+            side = rng.randrange(1, 17)
+            data[frame - 1] = rng.choice([0xC1, 0xC9])
+            data[scan + 3 + 2 * in_scan + 1] = side * side - 1
+        elif what == 6: data[scan + 3 + 2 * in_scan + 2] = rng.choice([0x01, 0x10, 0x21, 0x0D, 0x0E, 0x32])
+        else:
+            extra = rng.choice([b"\xff\xcc\0\4\0\x51", b"\xff\xcc\0\4\x10\x3f", b"\xff\xcc\0\4\0\x15", b"\xff\xdd\0\4\0\2", b"\xff\xee\0\x0eAdobe\0\x64\0\0\0\0" + bytes([rng.randrange(3)]), b"\xff\xdc\0\4\0\5"])
+            data[2:2] = extra
+            frame, scan = frame + len(extra), scan + len(extra)
+    return bytes(data)
+
+
+def jpeg(rng):
+    files = game(".jpg", ".jpeg")
+    for size, path in files:
+        yield "jpeg", "-", path, "-"
+        for recipe in damage(rng, size, 6): yield "jpeg", "-", path, recipe
+    for i in range(2500):
+        data = random_jpeg(rng)
+        path = made(f"jpeg/{i}.jpg", data)
+        yield "jpeg", "-", path, "-"
+        for recipe in damage(rng, len(data), 2): yield "jpeg", "-", path, recipe
+        for turn in range(3): yield "jpeg", "-", made(f"jpeg/{i}-{turn}.jpg", twisted(rng, data)), "-"
+
+
 def pixels(rng):
     """The list for `x5-oracle pixels`, which cuts raw pixels out of the game's own pictures."""
     for size, path in rng.sample([f for f in game(".png") if 2_000 < f[0] < 3_000_000], 60):
@@ -294,7 +363,7 @@ def encode(rng):
         yield "webp", f"quality={rng.choice([0, 33.5, 100, 101, -1])},frames={rng.randrange(0, 3)},size={rng.choice([100, 2000, 30000])}", path, "-"
 
 
-CASES = {"picture": picture, "pixels": pixels, "encode": encode, "lz4": lz4, "png": png_cases, "inflate": inflate}
+CASES = {"jpeg": jpeg, "picture": picture, "pixels": pixels, "encode": encode, "lz4": lz4, "png": png_cases, "inflate": inflate}
 
 if __name__ == "__main__":
     for kind in KINDS:
