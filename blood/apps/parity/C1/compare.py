@@ -2,7 +2,7 @@
 runs it and the Blood program on the same inputs and shows where the first lines differ.
 
 usage: compare.py --rust BUILD_DIR --work DIR --game GAME [--mod MOD] [--blood PROGRAM] [KIND ...]
-BUILD_DIR is target/release/build of the checkout of blood-reference. KIND: numbers grammar textures pictures cursors
+BUILD_DIR is target/release/build of the checkout of blood-reference. KIND: numbers grammar textures pictures cursors mounts (after stacks.py)
 """
 import argparse
 import itertools
@@ -10,7 +10,7 @@ from pathlib import Path
 import subprocess
 
 HERE = Path(__file__).parent
-CRATES = ["content_reader_image", "content_reader_parser", "content_reader_save_core", "sha2"]
+CRATES = ["content_reader_image", "content_reader_layers", "content_reader_parser", "content_reader_save_core", "sha2"]
 
 
 def oracle(build, work):
@@ -53,7 +53,7 @@ def main():
     rust = oracle(args.rust, args.work)
     if not (args.work / "words.bin").exists():
         subprocess.run([rust, "inputs", args.work, args.game, *([args.mod] if args.mod else [])], check=True)
-    inputs = {"numbers": "words.bin", "grammar": "texts.list", "textures": "textures.list", "pictures": "pictures.list", "cursors": "cursors.list"}
+    inputs = {"numbers": "words.bin", "grammar": "texts.list", "textures": "textures.list", "pictures": "pictures.list", "cursors": "cursors.list", "mounts": "stacks.list"}
     failed = 0
     for kind in args.kinds or inputs:
         source, theirs, ours = args.work / inputs[kind], args.work / f"{kind}.rust", args.work / f"{kind}.blood"

@@ -111,8 +111,8 @@ pub fn gather(options: GatherOptions) -> (Mount, Gathered) needs { content.Readi
 
     let user_layer = new_layer(.UserDirectory, "user directory", .Folder(user_dir.clone()))
     let _ = settle(mut user_layer)?
-    if user_layer.inventory.at.len() > 0 {
-        order_notes.push(OrderNote { text: "The game's mounted user directory contains ${user_layer.inventory.at.len()} covered files outside the declared content layers", layers: .None })
+    if user_layer.inventory.covers > 0 {
+        order_notes.push(OrderNote { text: "The game's mounted user directory contains ${user_layer.inventory.covers} covered files outside the declared content layers", layers: .None })
     }
     layers.push(user_layer)
 

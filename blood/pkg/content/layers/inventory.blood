@@ -4,9 +4,9 @@ namespace content.layers
 /// A file of a layer. `covered` says that it belongs to the recording's content identity.
 priv struct Member { path: Vec<u8>, covered: bool, size: u64, digest: [u8; 32], record: u64 }
 
-/// The files of a layer, sorted by path, and where the covered ones stand, by path in small letters.
-priv struct Inventory { members: Vec<Member>, at: Map<Vec<u8>, u64>, archive: Option<Contents> }
-priv fn empty_inventory() -> Inventory { Inventory { members: [], at: Map.new(), archive: .None } }
+/// The files of a layer, sorted by path, and where each stands, by its path in small letters.
+priv struct Inventory { members: Vec<Member>, at: Map<Vec<u8>, u64>, archive: Option<Contents>, covers: u64 }
+priv fn empty_inventory() -> Inventory { Inventory { members: [], at: Map.new(), archive: .None, covers: 0 } }
 /// The member with exactly this path, or one that differs only in the case of its letters.
 priv fn find_member(inventory: Inventory, lower: [u8]) -> Option<u64> { inventory.at.get_cloned(lower.to_vec()) }
 
@@ -40,6 +40,26 @@ priv fn walk(folder: str, below: [u8], mut out: Vec<Found>) needs { std.sys.Fs }
             _ => ()
         }
     }
+}
+
+/// A path as the folders themselves spell it, or nothing if there is no such file. Windows takes a name
+/// in any case and with dots and blanks behind it.
+priv fn spelled(root: str, path: str) -> Option<str> needs { std.sys.Fs } {
+    let own = ""
+    for part in path.split("/") {
+        let wanted = std.text.lower(if std.os.target() is .Windows { trimmed(part) } else { part.clone() })
+        let entries = std.sys.Fs.list(joined(root, own)) ?? []
+        let name = ""
+        for entry in entries { if entry.name == part || name == "" && std.text.lower(entry.name) == wanted { name = entry.name.clone() } }
+        if name == "" { return .None }
+        own = if own == "" { name } else { "$own/$name" }
+    }
+    .Some(own)
+}
+priv fn trimmed(name: str) -> str {
+    let end = name.len()
+    while end > 0 && name.byte(end - 1) is '.' | ' ' { end -= 1 }
+    cut(name, 0, end)
 }
 
 /// The names in a folder that may be the wanted one.
@@ -84,13 +104,19 @@ priv fn take_inventory(source: LayerSource) -> Inventory needs { content.Reading
     }
     members.sort_by { a, b => std.slice.cmp(a.path, b.path) }
     let at: Map<Vec<u8>, u64> = Map.new()
+    let covers: u64 = 0
     for index in 0..members.len() {
         if !members[index].covered { continue }
         let lower = content.parser.lower(members[index].path)
         if at.contains(lower) { fail content.Failure.invalid("layer contains case-ambiguous path: ${display(members[index].path)}") }
         at.insert(lower, index)
+        covers += 1
     }
-    Inventory { members, at, archive }
+    for index in 0..members.len() {
+        let lower = content.parser.lower(members[index].path)
+        if !at.contains(lower) { at.insert(lower, index) }
+    }
+    Inventory { members, at, archive, covers }
 }
 priv fn size_of(path: str) -> u64 needs { std.sys.Fs } fails { content.Failure } {
     let stat = std.sys.Fs.stat(path) catch { std.sys.IoError { kind, .. } => fail system(kind) }

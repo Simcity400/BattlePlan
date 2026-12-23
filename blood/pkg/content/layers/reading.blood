@@ -128,7 +128,7 @@ pub fn Layers.stamped(layers: Layers, request: [u8]) -> bool needs { content.Rea
     let found = find(layers, path)?
     let .Some(hit) = found else { return false }
     let layer: view Layer = layers.mount.layers[hit.layer]
-    !layer.is_overlay() && covered(hit.path) && hit.member is .Some(_)
+    !layer.is_overlay() && covered(hit.path) && (hit.member is .Some(_) || layer.source is .Archive(_))
 }
 
 /// Where artwork comes from. A layer that is not installed may have had the file: then nobody knows.
@@ -192,7 +192,9 @@ priv fn seen_paths(layers: Layers) -> Vec<(Vec<u8>, u64)> {
 /// As `effective_paths`, but without a refusal where facts of the game are withheld: those paths are left out.
 pub fn Layers.art_paths(layers: Layers) -> Vec<Vec<u8>> {
     let out: Vec<Vec<u8>> = []
-    for (path, _) in move seen_paths(layers) { out.push(path) }
+    let whole = true
+    for index in stack_of(layers).at { whole = whole && layers.mount.layers[index].withheld is .None }
+    for (path, _) in move seen_paths(layers) { if whole || !covered(path) || is_art(content.parser.lower(path)) { out.push(path) } }
     out
 }
 /// Nobody can list the facts of a layer that is withheld.
