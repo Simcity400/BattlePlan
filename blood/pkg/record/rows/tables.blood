@@ -92,10 +92,10 @@ pub fn round_rows<T: Row>(mut rows: [T]) fails { record.Invalid } {
     let columns = Row.columns<T>()
     for i in 0..columns.len() { if columns[i].step.is_some() || columns[i].kind == .Opaque { stepped |= 1u64 << i } }
     let cells = Cells.new()
-    for i in 0..rows.len() {
+    for row in mut rows {
         cells.clear()
-        Row.put_cells(rows[i], stepped, mut cells)?
-        Row.take_cells(mut rows[i], stepped, cells)?
+        Row.put_cells(row, stepped, mut cells)?
+        Row.take_cells(mut row, stepped, cells)?
     }
 }
 
@@ -189,6 +189,7 @@ priv fn number_columns(kinds: [Kind]) -> u64 {
 }
 
 /// One changed row as it lies in the bytes: which columns, and where they begin.
+@derive(Copy)
 priv struct Change { key: uint.U128, mask: u64, at: u64 }
 
 /// Changes that were found whole. Their columns are read when they meet their rows.

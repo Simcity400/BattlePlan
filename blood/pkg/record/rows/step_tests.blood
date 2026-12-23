@@ -33,7 +33,7 @@ test "values that mean something else pass a step as they are" {
     assert (try TENTH.value(std.i64.MIN + 2)) is .Err(_)
 }
 
-@derive(Eq, Value)
+@derive(Copy, Eq, Value)
 struct Inner { @Value(step: 1000, rounding: .TowardZero) part: i64, whole: i64 }
 
 @derive(Eq, Row)

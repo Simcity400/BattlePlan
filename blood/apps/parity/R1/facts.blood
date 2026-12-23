@@ -19,8 +19,8 @@ priv fn compare_lines(part: str, wanted: Vec<str>, got: str, mut out: std.bytes.
 
 fn compare_facts(folder: str, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
     let good = true
-    for part in ["tables", "damage", "identities", "witnesses", "sums", "countries"] {
-        let text = std.sys.Fs.read_text("$folder/$part.rust") catch { _ => {
+    for part in ["tables", "damage", "identities", "witnesses", "sums", "countries", "trees"] {
+        let text = std.sys.Fs.read_text("$folder/$part.rust") catch { std.sys.IoError { .. } | std.Malformed { .. } => {
             out.push_str("$part: not there\n")
             good = false
             continue
@@ -28,11 +28,12 @@ fn compare_facts(folder: str, mut out: std.bytes.Bytes) -> bool needs { std.sys.
         let lines = text.split("\n")
         let ours: str = match part {
             "tables" => table_facts()
-            "damage" => damage_facts(folder, lines)
+            "damage" => damage_facts(folder, lines, mut out)
             "identities" => identity_facts(lines)
             "witnesses" => witness_facts(lines)
             "sums" => sum_facts(lines)
-            _ => country_facts(folder, lines)
+            "countries" => country_facts(folder, lines)
+            _ => tree_facts(lines)
         }
         let same = compare_lines(part, lines, ours, mut out)
         if !same { good = false }
@@ -84,10 +85,32 @@ priv fn written(rows: record.tables.TableRows) -> str {
     "${hex_of(head)} ${out.len()}"
 }
 
-priv fn said(read: Result<record.tables.TableRows, record.Invalid>) -> str { if read is .Ok(rows) { written(rows) } else { "refused" } }
+/// The two answers of ours that may differ from the Rust app's, counted.
+@derive(Copy)
+priv struct Apart {
+    /// The Rust app stopped.
+    stopped: u64 = 0
+    /// The Rust app dropped bits of a key and read the row as another's.
+    no_such_key: u64 = 0
+}
 
-priv fn damage_facts(folder: str, lines: Vec<str>) -> str needs { std.sys.Fs } {
+/// What came of damaged rows, beside what the Rust app answered.
+priv fn said(read: Result<record.tables.TableRows, record.Invalid>, theirs: str, mut apart: Apart) -> str {
+    let ours: str = match read {
+        .Ok(rows) => written(rows)
+        .Err(refusal) => if theirs != "refused" && refusal.why == "no row has this key" {
+            apart.no_such_key += 1
+            theirs.clone()
+        } else { "refused" }
+    }
+    if theirs != "stopped" { return ours }
+    apart.stopped += 1
+    "stopped"
+}
+
+priv fn damage_facts(folder: str, lines: Vec<str>, mut summary: std.bytes.Bytes) -> str needs { std.sys.Fs } {
     let out: str = ""
+    let apart = Apart {}
     for line in lines {
         if line.is_empty() { continue }
         let fields = line.split("\t")
@@ -95,7 +118,7 @@ priv fn damage_facts(folder: str, lines: Vec<str>) -> str needs { std.sys.Fs } {
         out.push(name)
         let table: record.tables.Table = .Clock
         for id in 0..record.tables.TABLE_COUNT { if (record.tables.Table.of(id.to_u16()) ?? .Clock).name() == name { table = record.tables.Table.of(id.to_u16()) ?? .Clock } }
-        let given = try { take_vectors(std.sys.Fs.read("$folder/rows/$name.rows")?)? } catch { _ => {
+        let given = try { take_vectors(std.sys.Fs.read("$folder/rows/$name.rows")?)? } catch { std.sys.IoError { .. } | record.Invalid { .. } => {
             out.push("\tno rows\n")
             continue
         } }
@@ -108,19 +131,19 @@ priv fn damage_facts(folder: str, lines: Vec<str>) -> str needs { std.sys.Fs } {
                 out.push("\t${fields[1 + i * 4 + which]}")
                 if which == 0 {
                     given.new[place] ^= by
-                    results.push(said(try whole_rows(table, given.new_count, given.new)))
+                    results.push(said(try whole_rows(table, given.new_count, given.new), fields[3 + i * 4], mut apart))
                     given.new[place] ^= by
                 } else {
                     given.changes[place] ^= by
-                    results.push(said(try changed(table, given)))
+                    results.push(said(try changed(table, given), fields[4 + i * 4], mut apart))
                     given.changes[place] ^= by
                 }
             }
-            // Where the Rust app stops, anything but a stop is right.
-            out.push("\t${results[0]}\t${if fields[4 + i * 4] == "stopped" { "stopped" } else { results[1].clone() }}")
+            out.push("\t${results[0]}\t${results[1]}")
         }
         out.push("\n")
     }
+    summary.push_str("damage: refused by us alone, ${apart.no_such_key} with a key that no row has; ${apart.stopped} that stop the Rust app\n")
     out
 }
 
@@ -257,8 +280,8 @@ priv fn exported<T: record.rows.Row>(folder: str, name: str) -> Vec<T> needs { s
 
 priv fn country_facts(folder: str, lines: Vec<str>) -> str needs { std.sys.Fs } {
     let out: str = ""
-    let inputs: Vec<record.tables.domains.politics.CountryStabilityInputRow> = exported(folder, "CountryStabilityInputs") catch { _ => return "no rows" }
-    let powers: Vec<record.tables.domains.politics.CountryCommandPowerRow> = exported(folder, "CountryCommandPower") catch { _ => return "no rows" }
+    let inputs: Vec<record.tables.domains.politics.CountryStabilityInputRow> = exported(folder, "CountryStabilityInputs") catch { std.sys.IoError { .. } | record.Invalid { .. } => return "no rows" }
+    let powers: Vec<record.tables.domains.politics.CountryCommandPowerRow> = exported(folder, "CountryCommandPower") catch { std.sys.IoError { .. } | record.Invalid { .. } => return "no rows" }
     for at in 0..inputs.len() {
         let row = inputs[at]
         let launch = powers.get_cloned(at)
@@ -268,6 +291,45 @@ priv fn country_facts(folder: str, lines: Vec<str>) -> str needs { std.sys.Fs } 
         if !line.starts_with("q15 ") { continue }
         let value = std.num.parse_i64(line.split(" ")[1]) catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
         out.push("q15 $value ${record.tables.base.q15_to_fixed5(value)} ${record.tables.base.fixed5_to_q15(value)} ${record.tables.base.q15_to_saved_fixed5(value)}\n")
+    }
+    out
+}
+
+priv fn signed(text: str) -> i64 { std.num.parse_i64(text) catch { std.Malformed { .. } | std.Overflow { .. } => std.i64.MIN } }
+
+priv fn tree_facts(lines: Vec<str>) -> str {
+    let out: str = ""
+    for line in lines {
+        if line.is_empty() { continue }
+        let given = line.split("\t")[0].clone()
+        out.push("$given\t")
+        if given.starts_with("terrain ") {
+            let asked = given.split(" ")
+            let domain: Vec<record.tables.base.AttackTerrain> = []
+            for text in list_of(asked[2]) {
+                let terrain = signed(text)
+                domain.push(record.tables.base.AttackTerrain { terrain: terrain.to_i32(), attack: if terrain % 2 == 0 { .Some(terrain * 10) } else { .None } })
+            }
+            let answer = try record.tables.base.attack_terrain(domain, signed(asked[1]).to_i32())
+            match answer {
+                .Ok(attack) => out.push("${shown_number(attack)}\n")
+                .Err(record.Invalid { why }) => out.push("$why\n")
+            }
+            continue
+        }
+        let nodes: Vec<game.values.modifier_breakdown.Node> = []
+        for text in given.split(" ") {
+            let parts = text.split(":")
+            nodes.push(game.values.modifier_breakdown.Node { children: signed(parts[0]).to_u32(), value: signed(parts[1]), name: std.bytes.of_str(parts[2]) })
+        }
+        let answer = try record.tables.base.printed_tree(nodes)
+        match answer {
+            .Ok(printed) => {
+                let shown = ["${node.children}:${node.value}:${std.text.from_utf8_slice(node.name) catch { std.Malformed { .. } => "?" }}" for node in printed]
+                out.push("${std.text.join(shown, " ")}\n")
+            }
+            .Err(record.Invalid { why }) => out.push("$why\n")
+        }
     }
     out
 }

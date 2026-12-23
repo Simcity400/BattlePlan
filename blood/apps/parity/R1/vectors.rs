@@ -321,6 +321,35 @@ fn countries(folder: &Path) -> String {
     out
 }
 
+/// Trees of modifiers and what of them is printed, and terrains asked for in lists that may be out of order.
+fn trees() -> String {
+    use replay_data::rows::{AttackTerrain, ModifierBreakdownNode, attack_terrain, printed_tree};
+    fn grow(r: &mut Draws, depth: u32, nodes: &mut Vec<ModifierBreakdownNode>) {
+        let children = if depth == 0 { 0 } else { r.below(4) as u32 };
+        nodes.push(ModifierBreakdownNode { children, value: r.below(3) as i64 - 1, name: format!("n{}", nodes.len()).into_bytes() });
+        for _ in 0..children { grow(r, depth - 1, nodes); }
+    }
+    let show = |nodes: &[ModifierBreakdownNode]| nodes.iter().map(|node| format!("{}:{}:{}", node.children, node.value, String::from_utf8_lossy(&node.name))).collect::<Vec<_>>().join(" ");
+    let mut out = String::new();
+    let mut r = Draws(11);
+    for _ in 0..1500 {
+        let mut nodes = Vec::new();
+        let depth = r.below(4) as u32;
+        grow(&mut r, depth, &mut nodes);
+        if r.below(10) == 0 { let at = r.below(nodes.len() as u64) as usize; nodes[at].children = r.below(3) as u32; }
+        writeln!(out, "{}\t{}", show(&nodes), printed_tree(&nodes).map_or_else(|error| error.to_string(), |nodes| show(&nodes))).unwrap();
+    }
+    for _ in 0..500 {
+        let mut terrains: Vec<i32> = (0..r.below(6)).map(|_| r.below(9) as i32 - 2).collect();
+        if r.below(5) != 0 { terrains.sort_unstable(); terrains.dedup(); }
+        let domain: Vec<AttackTerrain> = terrains.iter().map(|&terrain| AttackTerrain { terrain, attack: (terrain % 2 == 0).then_some(i64::from(terrain) * 10) }).collect();
+        let asked = r.below(9) as i32 - 2;
+        let said = match attack_terrain(&domain, asked) { Ok(Some(value)) => value.to_string(), Ok(None) => "-".into(), Err(why) => why };
+        writeln!(out, "terrain {asked} {}\t{said}", terrains.iter().map(i32::to_string).collect::<Vec<_>>().join(",")).unwrap();
+    }
+    out
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let (exported, out) = (args.next().expect("the folder of `reference rows`"), args.next().expect("the folder to write into"));
@@ -333,4 +362,5 @@ fn main() {
     fs::write(out.join("witnesses.rust"), witnesses()).unwrap();
     fs::write(out.join("sums.rust"), sums()).unwrap();
     fs::write(out.join("countries.rust"), countries(exported)).unwrap();
+    fs::write(out.join("trees.rust"), trees()).unwrap();
 }

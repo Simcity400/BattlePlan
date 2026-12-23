@@ -7,8 +7,8 @@ priv fn world() -> (Vec<record.tables.domains.presentation.LocalPlayerRow>, Vec<
     player.country = 4
     let link: record.tables.domains.world.CountryLinkRow = blank(4)
     link.canonical_slot = 9
-    let country: record.tables.domains.world.CountryRow = blank(9)
-    country.id = 4
+    let country: record.tables.domains.world.CountryRow = blank(4)
+    country.canonical_slot = 9
     country.tag = std.bytes.of_str("SPA")
     let appearance: record.tables.domains.presentation.CountryAppearanceRow = blank(4)
     appearance.cosmetic_tag = std.bytes.of_str("SPA_red")
@@ -25,7 +25,7 @@ test "the flag of the viewed country is made from its rows" {
     party.country = 4
     party.id = 2
     party.token = std.bytes.of_str("communism")
-    let flag = viewed_country(local, links, countries, appearances, [politics.clone()], [party])?
+    let flag = viewed_country(local, links, countries, appearances, [politics], [party])?
     assert flag == FlagOperands { tag: "SPA", cosmetic: "SPA_red", original: .Some("SPR"), group: "communism" }
     assert (try viewed_country(local, links, countries, appearances, [politics], [])) is .Err(record.Invalid { why }) && why == "country 4 flag needs political parties ruling group 2"
     assert (try viewed_country(local, [], countries, appearances, [], [])) is .Err(record.Invalid { why }) && why == "the viewed country has no country links row"
@@ -43,4 +43,15 @@ test "volunteers come as one list, and only living ordinary divisions count" {
     let men = listed_manpower([0, 5, 6, 7], { id => id != 6 }, { id => .Some(id == 5) }, { id => .Some(id.to_i32() * 100) })
     assert men == .Some(500)
     assert listed_manpower([5], { _ => true }, { _ => .None }, { _ => .Some(1) }) is .None
+}
+
+test "a division belongs to whoever sent it, and fights for its host" {
+    let division: record.tables.domains.land.DivisionRow = blank(5)
+    division.roster_owner = 1
+    division.logical_owner = 2
+    assert owner(division) == 1 && volunteer_host(division) == 2
+    division.expeditionary_owner = 3
+    assert owner(division) == 3
+    let divisions = [division]
+    assert live_division(divisions, 5) == .Some(0) && live_division(divisions, 6) is .None && live_division(divisions, 0) is .None
 }

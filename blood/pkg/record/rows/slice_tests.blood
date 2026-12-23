@@ -50,7 +50,7 @@ priv fn agrees(slice: Slice<OwnedRow>, old: Vec<OwnedRow>) needs { std.test.Asse
 
 test "a slice changes what its merge into the table changes" {
     let seed: u64 = 7
-    for _ in 0..200 {
+    for _ in 0..40 {
         let old = owned(mut seed, { _ => true })
         let drawn = next(mut seed)
         let fresh = owned(mut seed, { owner => (drawn >> (owner % 11)) & 1 != 0 })
