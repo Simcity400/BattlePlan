@@ -431,16 +431,22 @@ fn reopen_by(path: &Path, open: impl Fn(RecordingId) -> Result<(Recording, Reade
 
 pub fn refresh_analytics(
     path: &Path,
-    reader: &Reader,
+    live: &Mutex<Arc<Reader>>,
     joins: &app_state::session::Joins,
     control: &recorder_forms::recorded::OpenControl,
     content_changed: bool,
     on_waiting: impl Fn(),
 ) -> io::Result<Result<(Recording, Reader), recorder_forms::recorded::Views>> {
     off_frame();
-    match reader.native().refresh_analytics(path, reader.id.clone(), joins, control, on_waiting)? {
+    let latest = || Arc::clone(&live.lock().unwrap_or_else(PoisonError::into_inner));
+    let (id, opened) = {
+        let reader = latest();
+        (reader.id.clone(), reader.native().shared_recorded())
+    };
+    match crate::native::Native::refresh_analytics(opened, path, id, joins, control, on_waiting)? {
         Ok((opened, _)) => {
             let (recording, refreshed) = wrap_opened(path, opened);
+            let reader = latest();
             let kept = Reader {
                 content_generation: AtomicU64::new(reader.content_generation() + u64::from(content_changed)),
                 countries: Mutex::new(reader.countries.lock().unwrap_or_else(PoisonError::into_inner).clone()),
@@ -459,16 +465,17 @@ pub fn refresh_analytics(
     }
 }
 
-pub fn attach_overlay_path(
-    reader: &Reader,
-    shard_path: &Path,
-    groups: &[String],
-) -> Option<Reader> {
+pub fn open_shard(primary: &recording::RecordingSource, path: &Path, groups: Vec<String>) -> Option<crate::native::Shard> {
     off_frame();
-    let native = reader.native.attach_overlay_path(shard_path, groups)?;
+    crate::native::Shard::open(primary, path, groups)
+}
+
+pub fn attach_shards(reader: &Reader, shards: &[crate::native::Shard]) -> Option<Reader> {
+    off_frame();
+    let native = reader.native.attach_shards(shards)?;
     let countries = reader.countries.lock().unwrap_or_else(PoisonError::into_inner).clone();
     let idea_presets = reader.idea_presets.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    let feed_counts = if groups.iter().any(|group| group == "politics.feed") {
+    let feed_counts = if shards.iter().flat_map(crate::native::Shard::groups).any(|group| group == "politics.feed") {
         std::collections::BTreeMap::new()
     } else {
         reader.feed_counts.lock().unwrap_or_else(PoisonError::into_inner).clone()

@@ -1,5 +1,5 @@
 use crate::common;
-use crate::common::map::Session;
+use crate::common::map::{Drawn, Session, THE_SCENE_AS_IT_IS};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -202,27 +202,6 @@ fn the_map_of_a_synthetic_game_shows_the_same_hours_modes_and_provinces_as_last_
     assert!(was == text, "The map no longer shows what the golden file says. First difference {}\nThe new document is at {}. If the change is intended, run with BATTLEPLAN_BLESS=1 to replace {}.", first_difference(&was, &text), fresh.display(), golden.display());
 }
 
-struct Drawn<'a> {
-    constants: &'a str,
-    inputs: &'a str,
-    position: &'a str,
-    samplers: &'a str,
-    colour: &'a str,
-    techniques: &'a [&'a str],
-}
-
-impl Drawn<'_> {
-    fn shader(&self) -> String {
-        let Self { constants, inputs, position, samplers, colour, techniques } = self;
-        let techniques: String = techniques.iter().map(|name| format!("Effect {name}\n{{\n\tVertexShader = \"VertexShader\"\n\tPixelShader = \"PixelShader\"\n}}\n\n")).collect();
-        format!(
-            "{constants}VertexStruct VS_INPUT\n{{\n{inputs}}};\n\nVertexStruct VS_OUTPUT\n{{\n\tfloat4 vPosition : PDX_POSITION;\n}};\n\n\
-             VertexShader =\n{{\n\tMainCode VertexShader\n\t[[\n\t\tVS_OUTPUT main( const VS_INPUT v )\n\t\t{{\n\t\t\tVS_OUTPUT Out;\n\t\t\tOut.vPosition = {position};\n\t\t\treturn Out;\n\t\t}}\n\t]]\n}}\n\n\
-             PixelShader =\n{{\n{samplers}\tMainCode PixelShader\n\t[[\n\t\tfloat4 main( VS_OUTPUT v ) : PDX_COLOR\n\t\t{{\n\t\t\treturn {colour};\n\t\t}}\n\t]]\n}}\n\n{techniques}"
-        )
-    }
-}
-
 const LAND_COLOUR: [u8; 3] = [204, 51, 153];
 const WATER_COLOUR: [u8; 3] = [51, 204, 102];
 const LAND_ON_A_QUARTER_OF_THE_SCREEN: Drawn<'static> = Drawn {
@@ -254,14 +233,6 @@ const BORDERS_OFF_THE_SCREEN: Drawn<'static> = Drawn {
     samplers: "",
     colour: "float4( 0.0f, 0.0f, 0.0f, 0.0f )",
     techniques: &["border"],
-};
-const THE_SCENE_AS_IT_IS: Drawn<'static> = Drawn {
-    constants: "",
-    inputs: "\tint4 vPosition : POSITION;\n",
-    position: "float4( float2( v.vPosition.xy ), 0.0f, 1.0f )",
-    samplers: "\tSamplers =\n\t{\n\t\tMainScene =\n\t\t{\n\t\t\tIndex = 0\n\t\t\tMagFilter = \"Point\"\n\t\t\tMinFilter = \"Point\"\n\t\t\tMipFilter = \"Point\"\n\t\t\tAddressU = \"Clamp\"\n\t\t\tAddressV = \"Clamp\"\n\t\t}\n\t}\n\n",
-    colour: "float4( MainScene_Texture.Load( int3( v.vPosition.xy, 0 ) ).rgb, 1.0f )",
-    techniques: &["RestoreBloom"],
 };
 
 #[test]
@@ -611,17 +582,17 @@ fn closing_the_campaign_while_trains_load_behind_the_picture_ends_the_map_once_t
     let run = Scripted::run("late-trains", |folder| {
         vec![
             json!("settle"),
-            json!("hold-map-parts"),
+            json!({ "hold-map": "trains" }),
             json!({ "measure": { "name": "map_load" } }),
             json!({ "app": { "Go": "Map" } }),
             json!({ "until-pictured": { "name": "map_load", "seconds": 60.0 } }),
-            json!({ "until-map-parts": { "seen": "reached", "seconds": 60.0 } }),
+            json!({ "until-map": { "held": "trains", "seen": "reached", "seconds": 60.0 } }),
             json!({ "snapshot": folder.join("pictured.json").to_string_lossy() }),
             json!({ "app": { "Campaign": [0, "Close"] } }),
-            json!({ "until-map-parts": { "seen": "stopped", "seconds": 60.0 } }),
-            json!({ "until-map-parts": { "seen": "awaited", "seconds": 60.0 } }),
+            json!({ "until-map": { "held": "trains", "seen": "stopped", "seconds": 60.0 } }),
+            json!({ "until-map": { "held": "trains", "seen": "awaited", "seconds": 60.0 } }),
             json!({ "snapshot": folder.join("closed.json").to_string_lossy() }),
-            json!("release-map-parts"),
+            json!({ "release-map": "trains" }),
             json!("settle"),
             json!({ "snapshot": folder.join("ended.json").to_string_lossy() }),
         ]
@@ -633,4 +604,31 @@ fn closing_the_campaign_while_trains_load_behind_the_picture_ends_the_map_once_t
     assert_eq!(closed["destroyed"], closed["opened"], "the closed map is being ended: {closed:#}\n{}", run.told());
     assert_eq!(closed["ending"], 1, "its device stays until the trains' work has stopped: {closed:#}\n{}", run.told());
     assert_eq!(ended["ending"], 0, "once that work has stopped, the map is gone: {ended:#}\n{}", run.told());
+}
+
+#[test]
+fn a_map_ended_before_its_first_picture_never_holds_the_window_while_its_layers_work() {
+    use serde_json::json;
+
+    let run = Scripted::run("held-layers", |folder| {
+        vec![
+            json!("settle"),
+            json!({ "hold-map": "layers" }),
+            json!({ "app": { "Go": "Map" } }),
+            json!({ "until-map": { "held": "layers", "seen": "reached", "seconds": 60.0 } }),
+            json!({ "snapshot": folder.join("opening.json").to_string_lossy() }),
+            json!({ "app": { "Campaign": [0, "Close"] } }),
+            json!({ "frames": { "count": 5, "dt": 1.0 / 60.0 } }),
+            json!({ "snapshot": folder.join("closed.json").to_string_lossy() }),
+            json!({ "release-map": "layers" }),
+            json!("settle"),
+            json!({ "snapshot": folder.join("ended.json").to_string_lossy() }),
+        ]
+    });
+    let [opening, closed, ended] = ["opening.json", "closed.json", "ended.json"].map(|name| run.snapshot(name)["map"].take());
+    assert_eq!((&opening["destroyed"], &opening["ending"]), (&json!(0), &json!(0)), "the map is still opening: {opening:#}\n{}", run.told());
+    assert!(opening["showing"]["shown"].is_null(), "it has shown no picture yet: {opening:#}\n{}", run.told());
+    assert!(closed["showing"].is_null(), "the window went on and closed the map while its layers were held: {closed:#}\n{}", run.told());
+    assert_eq!(closed["ending"], 1, "the map ends behind the window, once its layers let go: {closed:#}\n{}", run.told());
+    assert_eq!(ended["ending"], 0, "then it is gone: {ended:#}\n{}", run.told());
 }
