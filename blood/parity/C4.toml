@@ -9,7 +9,7 @@ folders = ["pkg/content/save", "pkg/content/military", "pkg/content/politics"]
 [[case]]
 kind = "save"
 inputs = "an early, a late, a modded and a naval save of real campaigns"
-compares = "all 51 fields of `Save`, whole, as `{:?}` writes them, and the refusal of a save that cannot be read"
+compares = "all 52 fields of `Save`, whole, as `{:?}` writes them, and the refusal of a save that cannot be read"
 
 [[case]]
 kind = "edits"
@@ -18,13 +18,16 @@ compares = "the hash of every field of the save, or the words in which it is ref
 
 [[case]]
 kind = "further"
-inputs = "the same saves, one with its first country written twice and one with a second copy that differs"
+inputs = """the same saves, one with its first country written twice and one with a second copy that differs, on the game's own content; the
+former also on ten user folders with damaged files of states (`stacks.py --states`)"""
 compares = """the provinces and base resources of the content's files of states, who holds which state and province, the missions'
 fields, the events, the characters after loading, the logistics windows, and the save read by the game's own table of countries,
-with nine tables of which seven do not fit"""
+with nine tables of which six do not fit"""
 
 [[case]]
 kind = "content"
-inputs = "user folders without a mod, with the campaign's mod, with a total conversion, and 12 with damaged scripts"
+inputs = """user folders without a mod, with the campaign's mod, with a total conversion; from `stacks.py` 12 with damaged scripts, 6 with 120
+small scripts more in each folder (`--pieces 120`) and the two of `made` (`--made`), written for the lines that coverage of the Rust readers
+showed as never run"""
 compares = """what every reader of politics and military content gives, whole, with its notes and refusals, and every lookup for every
 name that the scripts of its folder define, in capitals for one in nine, and for names that nobody defines"""
