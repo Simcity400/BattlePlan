@@ -77,11 +77,16 @@ fn follow_writing(written: &Receiver<PathBuf>, paused: impl Fn(PathBuf)) {
     }
 }
 
-fn told(folder: &Path, event: notify::Event) -> Vec<Change> {
+fn left_out(folder: &Path, path: &Path) -> bool {
+    path.strip_prefix(folder).is_ok_and(|rest| rest.iter().any(|part| part.as_encoded_bytes().starts_with(b".")))
+}
+
+fn told(folder: &Path, mut event: notify::Event) -> Vec<Change> {
     use notify::event::{AccessKind, AccessMode, ModifyKind};
     if event.need_rescan() || event.paths.iter().any(|path| path == folder) && !matches!(event.kind, notify::EventKind::Modify(ModifyKind::Any | ModifyKind::Metadata(_)) | notify::EventKind::Access(_)) {
         return vec![Change::Missed];
     }
+    event.paths.retain(|path| !left_out(folder, path));
     match event.kind {
         notify::EventKind::Create(_) | notify::EventKind::Remove(_) | notify::EventKind::Any | notify::EventKind::Modify(ModifyKind::Name(_)) => event.paths.into_iter().map(Change::Moved).collect(),
         notify::EventKind::Modify(ModifyKind::Any | ModifyKind::Other) | notify::EventKind::Access(AccessKind::Close(AccessMode::Write)) => {

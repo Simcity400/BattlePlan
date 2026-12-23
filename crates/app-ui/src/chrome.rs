@@ -523,12 +523,14 @@ impl Chrome {
         let pointed = self.frame.laid.as_ref().and_then(|laid| laid.library).zip(self.ctx.pointer_hover_pos()).is_some_and(|((region, _), at)| crate::frame::input::egui_rect(region).contains(at));
         let typed = self.ctx.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Key { pressed: true, .. })));
         let renamed = app.edits().renamed().is_some_and(|path| self.shelf.place(path).is_none() && next.place(path).is_some());
-        if !pointed || typed || renamed || self.shelf_of.as_ref() != library.folder() {
+        let archive = archive_open(&self.ctx);
+        let search = if archive { self.search.as_str() } else { "" };
+        let turned = self.still.as_ref().is_some_and(|still| (still.archive, still.search.as_str()) != (archive, search));
+        if !pointed || typed || renamed || turned || self.shelf_of.as_ref() != library.folder() {
             self.still = None;
         } else if self.still.is_none() && !Arc::ptr_eq(&next, &self.shelf) {
-            let archive = archive_open(&self.ctx);
-            let shown = find_campaigns(app, &self.shelf, if archive { &self.search } else { "" }, archive).library;
-            self.still = (!shown.is_empty()).then(|| Still { rows: shown.into_iter().map(|at| self.shelf[at].path.clone()).collect(), unread: self.shelf.unread().to_vec() });
+            let shown = find_campaigns(app, &self.shelf, search, archive).library;
+            self.still = (!shown.is_empty()).then(|| Still { archive, search: search.to_owned(), rows: shown.into_iter().map(|at| self.shelf[at].path.clone()).collect(), unread: self.shelf.unread().to_vec() });
         }
         (self.shelf, self.shelf_of) = (next, library.folder().cloned());
     }
@@ -1895,6 +1897,8 @@ fn aircraft_chip(shown: &Shown<'_>) -> Option<crate::frame::AircraftChip> {
 }
 
 pub(crate) struct Still {
+    archive: bool,
+    search: String,
     rows: Vec<std::path::PathBuf>,
     unread: Vec<app_state::library::Entry>,
 }

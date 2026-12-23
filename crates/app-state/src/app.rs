@@ -194,7 +194,7 @@ impl AppEvent {
             AppEvent::Map(_, event) => event.reply().is_some(),
             AppEvent::PopOut(event) => event.reply().is_some(),
             AppEvent::Files(event) => event.reply().is_some(),
-            AppEvent::Library(event) => event.reply().is_some(),
+            AppEvent::Library(event) => event.reply().is_some() || matches!(event, LibraryEvent::Read { .. }),
             AppEvent::Edits(event) => event.reply().is_some(),
             AppEvent::NotesWrite(event) => event.reply().is_some(),
             AppEvent::LayoutsWrite(event) => event.reply().is_some(),

@@ -6244,7 +6244,7 @@ fn a_change_in_the_recordings_folder_is_followed_without_listing_the_folder_agai
         settled(),
         vec![shot("written.json"), app(json!({ "Edits": "Dismiss" }))],
         outside("changed"),
-        vec![appears("delta")],
+        vec![appears("delta"), becomes("/app/library/entries/2/id", json!(id("campaign-second")))],
         settled(),
         vec![point_at(third), frames(3), shot("changed.json")],
         outside("gone"),
@@ -6272,7 +6272,9 @@ fn a_change_in_the_recordings_folder_is_followed_without_listing_the_folder_agai
     app_running.at("changed", || {
         drop(recorder.take());
         std::fs::rename(library.join("older"), library.join("newer")).unwrap();
+        synthetic_of(&file("quiet 00"), b"campaign-quiet 00");
         std::fs::rename(file("quiet 00"), file("Quiet 00")).unwrap();
+        synthetic_of(&file("echo"), b"campaign-second");
         std::fs::remove_file(file("bravo")).unwrap();
         synthetic_of(&file("delta"), b"campaign-delta");
     });
@@ -6293,9 +6295,9 @@ fn a_change_in_the_recordings_folder_is_followed_without_listing_the_folder_agai
     assert!(opened(&written) - opened(&before) < entries(&before).len() as u64, "and only what was written is opened: {} and {}", opened(&before), opened(&written));
     assert_eq!(written["app"]["library"]["edit"]["why"], json!(app_base::library_ops::OTHER_CAMPAIGN), "a rename meant for the campaign that was there before is refused");
 
-    let mut moved = with_quiet(&[("alpha", "campaign-alpha"), ("delta", "campaign-delta"), ("echo", "campaign-echo"), ("newer/charlie", "campaign-older/charlie")]);
+    let mut moved = with_quiet(&[("alpha", "campaign-alpha"), ("delta", "campaign-delta"), ("echo", "campaign-second"), ("newer/charlie", "campaign-older/charlie")]);
     moved[4].0 = "Quiet 00".into();
-    assert_eq!(entries(&changed), moved, "a new recording, a renamed folder, a changed spelling and a deleted file are followed");
+    assert_eq!(entries(&changed), moved, "a new recording, a renamed folder, a changed spelling and a deleted file are followed, and a file written just before its spelling changed stands there once");
     assert!([&written, &changed, &held, &back, &let_go].iter().all(|end| end["library"]["lists"] == before["library"]["lists"]), "without listing the folder again");
 
     let echo = row_at(&changed, "echo");

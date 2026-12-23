@@ -49,8 +49,6 @@ struct Known {
     len: u64,
     mtime_ns: u128,
     id: String,
-    #[serde(default)]
-    stack: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -83,11 +81,10 @@ impl Index {
         self.entries.get(path).filter(|known| (known.len, known.mtime_ns) == (len, mtime_ns)).map(|known| RecordingId(known.id.clone()))
     }
 
-    fn remember(&mut self, held: &Self, named: &Named) {
-        let (id, path) = (&named.entry.id.0, &named.entry.path);
+    fn remember(&mut self, named: &Named) {
+        let id = &named.entry.id.0;
         if let (Some((len, mtime_ns)), true, false) = (named.stamp, named.read, id.is_empty()) {
-            let stack = held.entries.get(path).filter(|known| known.id == *id).and_then(|known| known.stack.clone());
-            self.entries.insert(path.clone(), Known { len, mtime_ns, id: id.clone(), stack });
+            self.entries.insert(named.entry.path.clone(), Known { len, mtime_ns, id: id.clone() });
         }
     }
 }
@@ -263,7 +260,7 @@ pub fn list(folder: &Path, made_when_needed: bool, remembered: bool, elsewhere: 
         }
         let (found, left, still) = hear(read_ids(&found, elsewhere), found);
         let mut index = Index { version: INDEX_VERSION, folder: folder.to_owned(), entries: BTreeMap::new() };
-        found.iter().for_each(|named| index.remember(&held, named));
+        found.iter().for_each(|named| index.remember(named));
         if index != held {
             index.save(cache);
         }
@@ -307,8 +304,8 @@ pub fn look(folder: &Path, shelf: &Arc<Shelf>, moved: &BTreeMap<PathBuf, Option<
         let lowered = |path: &Path| path.to_string_lossy().to_lowercase();
         let paths: HashSet<&Path> = found.iter().map(|named| named.entry.path.as_path()).collect();
         let sounds: HashSet<String> = paths.iter().map(|path| lowered(path)).collect();
-        let respelled = |path: &Path| !sounds.is_empty() && !paths.contains(path) && sounds.contains(&lowered(path)) && present(path).is_none_or(|(spelled, _)| spelled != path);
-        let (gone, kept): (Vec<&Entry>, Vec<&Entry>) = shelf.iter().chain(shelf.unread()).partition(|entry| touched(&entry.path) || respelled(&entry.path));
+        let found_again = |path: &Path| paths.contains(path) || !sounds.is_empty() && sounds.contains(&lowered(path)) && present(path).is_none_or(|(spelled, _)| spelled != path);
+        let (gone, kept): (Vec<&Entry>, Vec<&Entry>) = shelf.iter().chain(shelf.unread()).partition(|entry| touched(&entry.path) || found_again(&entry.path));
         let gone: BTreeMap<&Path, &Entry> = gone.into_iter().map(|entry| (entry.path.as_path(), entry)).collect();
         let now: Vec<Entry> = found.iter().map(|named| named.entry.clone()).collect();
         if gone.len() == now.len() && now.iter().all(|entry| gone.get(entry.path.as_path()) == Some(&entry)) {
@@ -318,7 +315,7 @@ pub fn look(folder: &Path, shelf: &Arc<Shelf>, moved: &BTreeMap<PathBuf, Option<
         let held = Index::read(cache, folder);
         let mut index = held.clone();
         gone.keys().for_each(|path| drop(index.entries.remove(*path)));
-        found.iter().for_each(|named| index.remember(&held, named));
+        found.iter().for_each(|named| index.remember(named));
         if index != held {
             index.save(cache);
         }
