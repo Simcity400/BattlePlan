@@ -1498,18 +1498,8 @@ impl OnReader {
 
     fn series(&self, registration: Registration, instance: &Instance, hour: i32, asked: &Generation) -> Result<(Arc<State>, crate::live::Standing), Refusal> {
         if !recorder_forms::is_stored_instance(instance) {
-            let warmup = if instance.name() == "production.produced" {
-                match instance.params.get("measure").unwrap_or("day") {
-                    "week" => 7 * 24 + 7 * 24 + 1,
-                    "month" => 31 * 24 + 7 * 24 + 1,
-                    "total" => 0,
-                    _ => 24 + 7 * 24 + 1,
-                }
-            } else {
-                0
-            };
             let expected = asked.load();
-            let Some(timeline) = recorder_forms::series_rows::timeline_with_warmup(
+            let Some(timeline) = recorder_forms::series_rows::timeline(
                 &self.reader,
                 &self.line,
                 asked,
@@ -1518,7 +1508,6 @@ impl OnReader {
                 &self.facts,
                 hour,
                 hour,
-                warmup,
                 expected,
             )
             .map_err(refusal)?

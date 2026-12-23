@@ -8,7 +8,7 @@ use dashboard_engine::live::{Ask, Generation, Live};
 use dashboard_engine::reader_windows::{Windowed, windowed};
 use dataset::level::{Held, RECORDED};
 use dataset::{Descriptor, Instance, State};
-use recorder_forms::series_rows::timeline_with_warmup;
+use recorder_forms::series_rows::timeline;
 use replay_data::rows::{
     CountryAppearanceRow, CountryRow, LexicalTokenRow, LogisticsEquipmentRow, ProductionLineOutputRow, ProductionLineRow, Recorded, ReservedCountryNamingRow, RocketProductionOutputRow, StockpileRow, TableId,
     TableRows, VariantDefinitionRow,
@@ -25,7 +25,8 @@ pub const TRUCKS: u32 = 90_003;
 pub const HAULERS: u32 = 90_004;
 pub const SHARE: u32 = 1 << 31;
 pub const STOCK_LAST: i32 = 53;
-pub const PRODUCTION_LAST: i32 = 240;
+pub const PRODUCTION_FIRST: i32 = 60_759_360;
+pub const PRODUCTION_LAST: i32 = PRODUCTION_FIRST + 41 * 24;
 pub const CEASED: RangeInclusive<i32> = 42..=44;
 pub const UNREAD: RangeInclusive<i32> = 47..=49;
 
@@ -55,9 +56,9 @@ pub fn every_table_with_a_load(path: &Path, gaps: bool) {
 
 pub fn daily_production(path: &Path, gaps: bool) {
     const DESIGN: u64 = (4 << 32) | 0x46;
-    fixture_loads_with(path, b"daily-production", &[(0..PRODUCTION_LAST + 1, 0)], &|hour, frame| {
-        let read = i64::from(hour / 24 * 24);
-        let made = read * read / 24;
+    fixture_loads_with(path, b"daily-production", &[(PRODUCTION_FIRST..PRODUCTION_LAST + 1, 0)], &|hour, frame| {
+        let day = (hour - PRODUCTION_FIRST) / 24;
+        let made = 24 * i64::from(day) * i64::from(day);
         let line = ProductionLineOutputRow { line: 1, country: 701, variant: DESIGN, units: made, exact: true, purpose: Recorded::Value(1), spent_raw: Recorded::Value(Some(made * 100_000)), ..Default::default() };
         let rockets = RocketProductionOutputRow { exact: true, units_exact: true, ..Default::default() };
         let design = VariantDefinitionRow { id: DESIGN, creator_link: 701, origin_link: 701, archetype_token: RIFLES, ..Default::default() };
@@ -66,7 +67,8 @@ pub fn daily_production(path: &Path, gaps: bool) {
             frame.tables[at] = TableView::Complete(rows).into();
             frame.metrics.table_ns[at] = u64::from(hour % 24 == 0);
         }
-        for (table, out) in [(TableId::Countries, 48), (TableId::RocketProductionOutput, 96), (TableId::CountryLinks, 144), (TableId::ProductionLineOutput, 192)] {
+        for (table, out) in [(TableId::Countries, 33), (TableId::RocketProductionOutput, 35), (TableId::CountryLinks, 37), (TableId::ProductionLineOutput, 39)] {
+            let out = PRODUCTION_FIRST + out * 24;
             if gaps && (out..out + 3).contains(&hour) {
                 frame.tables[table.index()] = TableView::Unavailable { reason: "not read for three hours".into() }.into();
             }
@@ -144,22 +146,19 @@ fn variants(descriptor: &'static Descriptor) -> Vec<Instance> {
     chosen.into_iter().filter_map(|given| descriptor.params(given).ok()).map(|params| descriptor.instance(params)).collect()
 }
 
-pub fn read_live() -> Vec<(Instance, i32)> {
+pub fn read_live() -> Vec<Instance> {
     let scope = views::Scope { trailing: None, px: 512, zoom: None, log: None };
     catalogue::datasets()
         .flat_map(|registration| variants(registration.descriptor()))
-        .filter_map(|instance| match windowed(catalogue::dataset, catalogue::recorded_series, &instance, &scope) {
-            Ok(Windowed::SeriesRows(_, warmup)) => Some((instance, warmup)),
-            _ => None,
-        })
+        .filter(|instance| matches!(windowed(catalogue::dataset, catalogue::recorded_series, instance, &scope), Ok(Windowed::SeriesRows(_))))
         .collect()
 }
 
-pub fn lines(live: &Live, instance: &Instance, warmup: i32, hours: RangeInclusive<i32>) -> Lines {
+pub fn lines(live: &Live, instance: &Instance, hours: RangeInclusive<i32>) -> Lines {
     let (on, generation) = (live.reader(), Generation::default());
     let registration = catalogue::dataset(instance.name()).unwrap();
     let told = on
-        .scoped(|| timeline_with_warmup(on.reader(), on.line(), &generation, registration, instance, on.facts(), *hours.start(), *hours.end(), warmup, generation.load()))
+        .scoped(|| timeline(on.reader(), on.line(), &generation, registration, instance, on.facts(), *hours.start(), *hours.end(), generation.load()))
         .unwrap_or_else(|why| panic!("{instance} over {hours:?}: {why:?}"))
         .unwrap();
     let mut lines = Lines::new();
@@ -175,13 +174,13 @@ pub fn at(lines: &Lines, hour: i32) -> BTreeMap<u64, Held> {
     lines.iter().filter_map(|(&key, line)| line[..line.partition_point(|&(since, _)| since <= hour)].last().map(|(_, held)| (key, held.clone()))).filter(|(_, held)| *held != Held::Absent).collect()
 }
 
-pub fn unlike_the_hours_alone(live: &Live, instance: &Instance, warmup: i32) -> (usize, Vec<String>) {
+pub fn unlike_the_hours_alone(live: &Live, instance: &Instance, every: usize) -> (usize, Vec<String>) {
     let (mut figures, mut unlike) = (0, Vec::new());
     for (_, first, last) in live.reader().stretches() {
-        let whole = lines(live, instance, warmup, first..=last);
-        for hour in first..=last {
-            let (over, alone) = (at(&whole, hour), at(&lines(live, instance, warmup, hour..=hour), hour));
-            figures += alone.keys().filter(|&&key| key != RECORDED).count();
+        let whole = lines(live, instance, first..=last);
+        for hour in (first..=last).step_by(every) {
+            let (over, alone) = (at(&whole, hour), at(&lines(live, instance, hour..=hour), hour));
+            figures += alone.iter().filter(|(key, held)| **key != RECORDED && matches!(held, Held::Value(_))).count();
             for key in over.keys().chain(alone.keys()).copied().collect::<BTreeSet<_>>() {
                 if over.get(&key) != alone.get(&key) {
                     unlike.push(format!("{instance} hour {hour}, line {}:{}: {:?} over the range, {:?} for the hour alone", key >> 32, key as u32, over.get(&key), alone.get(&key)));
@@ -192,10 +191,10 @@ pub fn unlike_the_hours_alone(live: &Live, instance: &Instance, warmup: i32) -> 
     (figures, unlike)
 }
 
-pub fn untrue_in_spite_of_gaps(whole: &Live, gapped: &Live, instance: &Instance, warmup: i32) -> (usize, Vec<String>) {
+pub fn untrue_in_spite_of_gaps(whole: &Live, gapped: &Live, instance: &Instance) -> (usize, Vec<String>) {
     let (mut figures, mut untrue) = (0, Vec::new());
     for (_, first, last) in whole.reader().stretches() {
-        let (is, says) = (lines(whole, instance, warmup, first..=last), lines(gapped, instance, warmup, first..=last));
+        let (is, says) = (lines(whole, instance, first..=last), lines(gapped, instance, first..=last));
         for hour in first..=last {
             let is = at(&is, hour);
             for (key, held) in at(&says, hour).into_iter().filter(|(key, held)| *key != RECORDED && matches!(held, Held::Value(_))) {

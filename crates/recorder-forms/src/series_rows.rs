@@ -1,6 +1,7 @@
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::io;
+use std::mem::{Discriminant, discriminant};
 use std::sync::Arc;
 
 use dataset::fold::Seed;
@@ -22,12 +23,20 @@ struct Piece {
     first: i32,
     last: i32,
     run: Option<RunId>,
+    kinds: Vec<Option<Discriminant<Standing>>>,
 }
 
 fn run_of(stood: &Stood) -> Option<RunId> {
     match stood {
         Stood::Held { run, .. } | Stood::NotHeld { run } => Some(*run),
         Stood::Gap(_) => None,
+    }
+}
+
+fn kind_of(stood: &Stood) -> Option<Discriminant<Standing>> {
+    match stood {
+        Stood::Held { standing, .. } => Some(discriminant(standing)),
+        Stood::NotHeld { .. } | Stood::Gap(_) => None,
     }
 }
 
@@ -48,9 +57,10 @@ fn pieces_of(standings: &[recording::Standings], over_a_period: bool) -> Vec<Pie
         let Some(last) = held.iter().map(|run| run.last).min() else { return out };
         if first <= last {
             let run = held.iter().map(|run| run_of(&run.stood)).collect::<Option<Vec<_>>>().and_then(|runs| runs.first().copied());
+            let kinds = if over_a_period && run.is_some() { held.iter().map(|run| kind_of(&run.stood)).collect() } else { Vec::new() };
             match out.last_mut() {
-                Some(before) if before.last.checked_add(1) == Some(first) && before.run == run && (!over_a_period || run.is_none()) => before.last = last,
-                _ => out.push(Piece { first, last, run }),
+                Some(before) if before.last.checked_add(1) == Some(first) && before.run == run && before.kinds == kinds => before.last = last,
+                _ => out.push(Piece { first, last, run, kinds }),
             }
         }
         for (at, run) in at.iter_mut().zip(&held) {
@@ -92,8 +102,17 @@ fn drain_series(fold: &mut Folding, decoder: &mut Decoder, population: &mut Popu
 
 type Tables = Vec<(RecordedTable, Vec<usize>, bool)>;
 
-fn series_tables(registration: Registration, instance: &Instance, facts: &Facts) -> Tables {
-    let chosen = match Folding::open(registration, instance, facts) {
+fn looks_back(registration: Registration, instance: &Instance, fold: &Folding) -> Result<(i32, bool), Refusal> {
+    match (fold.reach(), registration.seed()) {
+        (Some(reach), _) => Ok((i32::try_from(reach).unwrap_or(i32::MAX), true)),
+        (None, Seed::Hour) => Ok((0, false)),
+        (None, Seed::HourBefore) => Ok((1, false)),
+        (None, _) => Err(refused(NOT_ASSEMBLED, format!("{instance} is made of earlier hours and does not say how many"))),
+    }
+}
+
+fn series_tables(registration: Registration, fold: &Folding, facts: &Facts) -> Tables {
+    let chosen = match fold {
         Folding::Chain(fold) => fold.series_inputs(),
         _ => None,
     };
@@ -218,7 +237,7 @@ fn assembled(err: io::Error) -> Refusal {
     refused(NOT_ASSEMBLED, format!("series window could not assemble: {err}"))
 }
 
-#[expect(clippy::too_many_arguments, reason = "chunk evaluation requires reader, line, generation, dataset, facts, bounds, warmup and cancellation token")]
+#[expect(clippy::too_many_arguments, reason = "chunk evaluation requires reader, line, generation, dataset, facts, bounds and cancellation token")]
 fn run_chunk(
     reader: &Reader,
     line: &Line,
@@ -243,11 +262,9 @@ fn run_chunk(
     batch.follow(recording::Follow::Own);
     let (mut asked, mut moving) = (Vec::new(), Vec::new());
     for (table, (spec, standings)) in tables.iter().zip(standings).enumerate() {
-        for run in &standings.runs {
+        let runs = &standings.runs[standings.runs.partition_point(|run| run.last < first)..];
+        for run in runs.iter().take_while(|run| run.first <= last) {
             let (from, through) = (run.first.max(first), run.last.min(last));
-            if from > through {
-                continue;
-            }
             asked.push((from, table, ask_tables(&mut batch, &at(from), std::slice::from_ref(spec))));
             if from == through || !readable(&run.stood) {
                 continue;
@@ -333,28 +350,14 @@ pub fn timeline(
     through: i32,
     expected: u64,
 ) -> Result<Option<Vec<(i32, Vec<(u64, Held)>)>>, Refusal> {
-    timeline_with_warmup(reader, line, generation, registration, instance, facts, from, through, 0, expected)
-}
-
-#[expect(clippy::too_many_arguments, reason = "live series windowing with warmup takes reader, line, generation, dataset, facts, hour bounds, warmup hours and expected generation")]
-pub fn timeline_with_warmup(
-    reader: &Reader,
-    line: &Line,
-    generation: &Generation,
-    registration: Registration,
-    instance: &Instance,
-    facts: &Facts,
-    from: i32,
-    through: i32,
-    warmup: i32,
-    expected: u64,
-) -> Result<Option<Vec<(i32, Vec<(u64, Held)>)>>, Refusal> {
     if from > through {
         return Ok(Some(Vec::new()));
     }
     let head = line.stretches.first().map_or(from, |s| s.first);
-    let scan_from = if warmup > 0 { from.saturating_sub(warmup).max(head) } else { from };
-    let tables = series_tables(registration, instance, facts);
+    let fold = Folding::open(registration, instance, facts);
+    let (look_back, over_a_period) = looks_back(registration, instance, &fold)?;
+    let scan_from = if look_back > 0 { from.saturating_sub(look_back).max(head) } else { from };
+    let tables = series_tables(registration, &fold, facts);
     let standings: Vec<recording::Standings> = {
         let mut batch = reader.batch(generation);
         let slots: Vec<_> = tables.iter().map(|&(table, ..)| batch.standings(line, TableId::from(table), scan_from..=through)).collect();
@@ -371,7 +374,6 @@ pub fn timeline_with_warmup(
     let threads = i32::try_from(job_priority::usable_processors()).unwrap_or(i32::MAX).max(1);
     let hours = CHUNK_HOURS.max((through - scan_from) / threads.saturating_mul(2));
     let mut tasks: Vec<(i32, i32, i32, bool)> = Vec::new();
-    let over_a_period = warmup > i32::from(registration.seed() == Seed::HourBefore);
     for piece in pieces_of(&standings, over_a_period).into_iter().filter(|piece| piece.last >= from) {
         let mut next = piece.first.max(from);
         if piece.run.is_none() {
@@ -380,7 +382,7 @@ pub fn timeline_with_warmup(
         }
         while next <= piece.last {
             let end = next.saturating_add(hours - 1).min(piece.last);
-            tasks.push((next.saturating_sub(warmup).max(piece.first), next, end, true));
+            tasks.push((next.saturating_sub(look_back).max(piece.first), next, end, true));
             next = end + 1;
         }
     }

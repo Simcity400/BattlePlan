@@ -336,10 +336,10 @@ impl Live {
                         self.put_stock(ask.instance.clone(), shift, stock);
                         charted
                     }
-                    Windowed::SeriesRows(registration, warmup) => {
+                    Windowed::SeriesRows(registration) => {
                         let (_, _, shift) = crate::windows::shape(span, &ask.scope, ask.at.hour);
                         let mut stock = self.take_stock(&ask.instance, shift, span.first());
-                        let mut source = crate::reader_windows::FromSeriesRows { on, registration, instance: &ask.instance, span, warmup, generation, expected: started };
+                        let mut source = crate::reader_windows::FromSeriesRows { on, registration, instance: &ask.instance, span, generation, expected: started };
                         let charted = match crate::windows::chart(&mut source, &ask.instance, &ask.scope, ask.at.hour, &mut stock, &going) {
                             Ok(Some(charted)) => Ok(charted),
                             Ok(None) => Err(Refusal::Cancelled),

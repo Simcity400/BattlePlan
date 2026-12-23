@@ -48,7 +48,7 @@ fn a_stockpile_chart_says_at_every_hour_what_its_table_says() {
     common::charts::stock_of_two_countries(&path);
     let live = opened(&path, &folder.0.join("cache"));
     let every = stockpile();
-    let whole = lines(&live, &every, 0, 0..=STOCK_LAST);
+    let whole = lines(&live, &every, 0..=STOCK_LAST);
     for hour in 0..=STOCK_LAST {
         let state = stock_table(&live, &every, hour);
         let mut drawn = at(&whole, hour);
@@ -67,6 +67,7 @@ fn a_stockpile_chart_says_at_every_hour_what_its_table_says() {
     assert_eq!([held(26, ZZA, RIFLES), held(26, ZZA, GUNS)], [Some(Held::Value(2_700_000)), Some(Held::Value(2_700_000))], "the second design became guns with its amount as before");
     assert_eq!([held(32, ZZB, RIFLES), held(33, ZZB, RIFLES)], [Some(Held::Value(6_600_000)), Some(Held::Value(10_200_000))], "the other country's rifles are handed over");
     assert_eq!([held(3, ZZA, RIFLES | SHARE), held(21, ZZA, RIFLES | SHARE)], [Some(Held::Value(-4_240)), Some(Held::Value(1_247))], "the balance over the need");
+    assert!(missing(17, ZZA, RIFLES) && held(17, ZZA, RIFLES | SHARE) == Some(Held::Value(458)), "while no design has a type the rifles' stock is not known and their balance over the need still is");
     assert!(missing(21, ZZA, TRUCKS | SHARE) && missing(21, ZZB, RIFLES | SHARE), "a type without a need and a country without needs have no share");
     let why = |hour: i32| held(hour, ZZA, GUNS | SHARE);
     assert!(why(35) != why(36) && why(35) == why(38) && missing(35, ZZA, GUNS | SHARE) && missing(36, ZZA, GUNS | SHARE), "guns have no share for another reason in the hours in which the country has no needs at all");
@@ -99,23 +100,24 @@ fn two_countries_stockpile_charts_are_kept_on_disk_apart() {
     let shown = charts(&opened(&path, &cache));
     assert!(shown[0].len() >= 4, "a chart this short is not kept on disk: {} closed buckets", shown[0].len());
     let kept = |folder: &Path| {
-        let (mut kept, mut left) = (0, vec![folder.to_path_buf()]);
+        let (mut kept, mut left) = (BTreeMap::new(), vec![folder.to_path_buf()]);
         while let Some(folder) = left.pop() {
             for entry in std::fs::read_dir(folder).unwrap().map(Result::unwrap) {
                 if entry.path().is_dir() {
                     left.push(entry.path());
-                } else {
-                    kept += usize::from(entry.file_name().to_string_lossy().starts_with("shut"));
+                } else if entry.file_name().to_string_lossy().starts_with("shut") {
+                    kept.insert(entry.path(), entry.metadata().unwrap().modified().unwrap());
                 }
             }
         }
         kept
     };
-    assert_eq!(kept(&cache), asked.len(), "each question is kept in a file of its own");
+    let files = kept(&cache);
+    assert_eq!(files.len(), asked.len(), "each question is kept in a file of its own");
     let countries = |chart: &[BTreeMap<u64, Bucket>]| chart.iter().flat_map(BTreeMap::keys).filter(|&&key| key != RECORDED).map(|key| key >> 32).collect::<Vec<_>>().into_iter().collect::<BTreeSet<_>>();
     assert_eq!([0, 1, 2].map(|asked| countries(&shown[asked])), [[ZZA, ZZB].into(), [ZZA].into(), [ZZB].into()], "the countries each chart draws");
     assert_eq!(charts(&opened(&path, &cache)), shown, "a second session reads each chart as it was made");
-    assert_eq!(kept(&cache), asked.len(), "and makes no file again");
+    assert_eq!(kept(&cache), files, "and writes no file again");
 }
 
 #[test]
@@ -123,12 +125,16 @@ fn a_chart_read_over_a_range_says_at_every_hour_what_it_says_for_that_hour_alone
     let _readers = common::recording_readers();
     let folder = Folder::new("alone");
     let (mut drew, mut unlike) = (BTreeSet::new(), Vec::new());
-    for (name, write) in [("every-table", (|path| common::charts::every_table_with_a_load(path, true)) as fn(&Path)), ("stock", common::charts::stock_of_two_countries)] {
+    for (name, write, every) in [
+        ("every-table", (|path| common::charts::every_table_with_a_load(path, true)) as fn(&Path), 1),
+        ("stock", common::charts::stock_of_two_countries, 1),
+        ("daily", |path| common::charts::daily_production(path, true), 35),
+    ] {
         let path = folder.0.join(name).with_extension("battleplan");
         write(&path);
         let live = opened(&path, &folder.0.join(name));
-        for (instance, warmup) in read_live() {
-            let (figures, found) = unlike_the_hours_alone(&live, &instance, warmup);
+        for instance in read_live() {
+            let (figures, found) = unlike_the_hours_alone(&live, &instance, every);
             if figures > 0 {
                 drew.insert(instance.name());
             }
@@ -136,8 +142,8 @@ fn a_chart_read_over_a_range_says_at_every_hour_what_it_says_for_that_hour_alone
         }
     }
     assert!(unlike.is_empty(), "{} figures differ, the first of them: {:#?}", unlike.len(), &unlike[..unlike.len().min(12)]);
-    let least = ["diplomacy.autonomy", "land.army", "naval.convoys", "politics.command-power", "politics.parties", "production.produced", "production.stockpile", "wars.occupiers", "world.weather", "world.weather-modifiers"];
-    assert!(least.iter().all(|name| drew.contains(name)), "charts that draw something in one of the recordings: {drew:?}");
+    let least = ["land.army", "politics.command-power", "politics.parties", "production.produced", "production.stockpile", "wars.occupiers", "world.weather", "world.weather-modifiers"];
+    assert!(least.iter().all(|name| drew.contains(name)), "charts that show a figure in one of the recordings: {drew:?}");
 }
 
 #[test]
@@ -151,14 +157,15 @@ fn a_figure_shown_in_spite_of_missing_hours_is_the_true_one() {
             write(&path, gaps);
             opened(&path, &path.with_extension("cache"))
         });
-        for (instance, warmup) in read_live() {
-            let (figures, found) = untrue_in_spite_of_gaps(&whole, &gapped, &instance, warmup);
+        for instance in read_live() {
+            let (figures, found) = untrue_in_spite_of_gaps(&whole, &gapped, &instance);
             if figures > 0 {
-                drew.insert(instance.name());
+                drew.insert(instance.to_string());
             }
             untrue.extend(found);
         }
     }
     assert!(untrue.is_empty(), "{} figures are not the recording's, the first of them: {:#?}", untrue.len(), &untrue[..untrue.len().min(12)]);
-    assert!(drew.contains("production.produced"), "charts that show something in spite of missing hours: {drew:?}");
+    let over_a_period: Vec<_> = read_live().iter().filter(|instance| instance.name() == "production.produced").map(ToString::to_string).collect();
+    assert!(over_a_period.len() == 12 && over_a_period.iter().all(|chart| drew.contains(chart)), "what was made in a day, a week and a month is shown before the hours that are missing: {drew:?}");
 }
