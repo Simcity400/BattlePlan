@@ -146,6 +146,24 @@ struct GpuRecycle {
     ending: Arc<()>,
 }
 
+fn in_background(name: &str, work: impl FnOnce() + Send + 'static) -> Option<std::thread::JoinHandle<()>> {
+    let work = Arc::new(Mutex::new(Some(work)));
+    let take = |work: &Mutex<Option<_>>| work.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let theirs = Arc::clone(&work);
+    let spawned = std::thread::Builder::new().name(name.into()).spawn(move || {
+        viewer_runtime::worker_priority::background_priority();
+        if let Some(work) = take(&theirs) {
+            work();
+        }
+    });
+    if spawned.is_err()
+        && let Some(work) = take(&work)
+    {
+        work();
+    }
+    spawned.ok()
+}
+
 impl GpuRecycle {
     fn maps_ending(&self) -> usize {
         Arc::strong_count(&self.ending) - 1
@@ -160,34 +178,7 @@ impl GpuRecycle {
         let format = gpu.format;
         let (tx, rx) = std::sync::mpsc::channel();
         let ending = Arc::clone(&self.ending);
-        if let Ok(handle) = std::thread::Builder::new()
-            .name("battleplan gpu recycle".into())
-            .spawn(move || {
-                viewer_runtime::worker_priority::background_priority();
-                teardown();
-                drop(ending);
-                content_reader_layers::release_playback_caches();
-                content_reader_layers::disk_cache::flush_async();
-                shader_pipeline::artwork::release_caches();
-                recording::release_scratch();
-                engine_heap::purge_all();
-                let pipeline_cache_bytes = std::fs::read(&cache_path).ok();
-                let result = Gpu::new(&instance, None, Some(format)).map(|gpu| (gpu, pipeline_cache_bytes));
-                let _ = tx.send(result);
-                wake();
-                engine_heap::purge_all();
-            })
-        {
-            self.pending = Some(rx);
-            self.recycling = Some(handle);
-        }
-    }
-
-    fn run_teardown(&mut self, teardown: Box<dyn FnOnce() + Send>) {
-        self.retiring.retain(|handle| !handle.is_finished());
-        let ending = Arc::clone(&self.ending);
-        if let Ok(handle) = std::thread::Builder::new().name("battleplan map teardown".into()).spawn(move || {
-            viewer_runtime::worker_priority::background_priority();
+        self.recycling = in_background("battleplan gpu recycle", move || {
             teardown();
             drop(ending);
             content_reader_layers::release_playback_caches();
@@ -195,9 +186,27 @@ impl GpuRecycle {
             shader_pipeline::artwork::release_caches();
             recording::release_scratch();
             engine_heap::purge_all();
-        }) {
-            self.retiring.push(handle);
-        }
+            let pipeline_cache_bytes = std::fs::read(&cache_path).ok();
+            let result = Gpu::new(&instance, None, Some(format)).map(|gpu| (gpu, pipeline_cache_bytes));
+            let _ = tx.send(result);
+            wake();
+            engine_heap::purge_all();
+        });
+        self.pending = Some(rx);
+    }
+
+    fn run_teardown(&mut self, teardown: Box<dyn FnOnce() + Send>) {
+        self.retiring.retain(|handle| !handle.is_finished());
+        let ending = Arc::clone(&self.ending);
+        self.retiring.extend(in_background("battleplan map teardown", move || {
+            teardown();
+            drop(ending);
+            content_reader_layers::release_playback_caches();
+            content_reader_layers::disk_cache::flush_async();
+            shader_pipeline::artwork::release_caches();
+            recording::release_scratch();
+            engine_heap::purge_all();
+        }));
     }
 
     fn poll(&mut self) -> Option<RecycledGpu> {
@@ -1745,7 +1754,8 @@ impl Shell {
     pub fn shutdown(&mut self) {
         self.tab_prewarm.cancel();
         self.previews.close();
-        viewer::embed::hold_late_parts(false);
+        viewer::embed::TRAINS.hold(false);
+        viewer::embed::LAYERS.hold(false);
         if !self.keep_shared_caches {
             self.updates.shutdown();
         }
@@ -2009,6 +2019,12 @@ impl Shell {
         self.gpu_recycle.retire(old, old_instance, prev_shared);
     }
 
+    fn end_maps(&mut self) {
+        for teardown in self.map.take_teardowns() {
+            self.gpu_recycle.run_teardown(teardown);
+        }
+    }
+
     pub fn maps_ending(&self) -> usize {
         self.gpu_recycle.maps_ending()
     }
@@ -2030,9 +2046,7 @@ impl Shell {
         self.lent = None;
         self.popout_chrome = None;
         let stopped = self.map.lose_device();
-        for teardown in self.map.take_teardowns() {
-            self.gpu_recycle.run_teardown(teardown);
-        }
+        self.end_maps();
         self.post(About::Fact(DEVICE.into()), format!("The graphics device was lost ({why}); the window was rebuilt."), Dismissal::ByUser);
         if let Some(token) = stopped {
             let place = self.app.map_place().unwrap_or(MapSurface::Page);
@@ -3323,8 +3337,16 @@ impl Shell {
         if let Some(delay) = frame.repaint {
             self.due_for("map loading for a battle", delay.as_secs_f64());
         }
+        self.end_maps();
         if let Some((token, why)) = frame.failed {
             self.drain([AppEvent::Map(MapSurface::Page, MapEvent::Stopped { token, why })].into());
+        }
+    }
+
+    fn take_back_map(&mut self) {
+        if self.lent.take().is_some() {
+            self.map.take_back();
+            self.map_framed = f64::NEG_INFINITY;
         }
     }
 
@@ -3402,6 +3424,9 @@ impl Shell {
             MapAt::Lend(lend) => Some(lend),
             _ => None,
         };
+        if lend.is_none() {
+            self.take_back_map();
+        }
         let surface = match at {
             MapAt::Page | MapAt::Lend(_) => Surface::Map(0),
             MapAt::PopOut { .. } => Surface::Map(1),
@@ -3435,19 +3460,16 @@ impl Shell {
                 (area, window_focused && !covered && self.app.input().focus() == Surface::Detail(lend.id), Some(lend.sample))
             }
             MapAt::Page => {
-                self.lent = None;
                 let area = pixels(self.central, self.pixels_per_point);
                 let area = embed::Area { x: area.x0 as u32, y: area.y0 as u32, width: area.width().max(1.0) as u32, height: area.height().max(1.0) as u32 };
                 self.map.options(&self.app.map_options());
-                (area, window_focused && !covered && self.app.input().focus() == Surface::Map(0), sample)
+                (area, window_focused && !covered && self.reached(self.app.input().focus()) == Surface::Map(0), sample)
             }
             MapAt::Tile { area, .. } => {
-                self.lent = None;
                 self.map.options(&self.app.map_options());
                 (area, window_focused && !covered && self.app.input().focus() == Surface::Map(2), sample)
             }
             MapAt::PopOut { area, pixels_per_point, focused } => {
-                self.lent = None;
                 map_ppp = pixels_per_point;
                 self.map.options(&self.app.map_options());
                 (area, focused, sample)
@@ -3489,6 +3511,7 @@ impl Shell {
         if frame.close && focused && lend.is_none() && !popped {
             queue.push_back(AppEvent::Input(InputEvent::Focus(Surface::Chrome)));
         }
+        self.end_maps();
         if let Some((token, why)) = frame.failed {
             queue.push_back(AppEvent::Map(place, MapEvent::Stopped { token, why }));
         }
@@ -3989,6 +4012,12 @@ impl Shell {
 
     pub(crate) fn set_full_screen(&mut self, at: Option<FullScreen>) {
         if self.full_screen != at {
+            if at == Some(FullScreen::Main) {
+                self.route(egui::Event::PointerGone);
+                if let Some(left) = self.routing.hovered.take() {
+                    self.give(left, egui::Event::PointerGone);
+                }
+            }
             self.full_screen = at;
             self.routing.escape = None;
             if at.is_none() {
@@ -4494,7 +4523,7 @@ impl Shell {
     }
 
     fn details_shown(&self) -> bool {
-        matches!(self.app.page(), Location::Map | Location::Analytics) && self.app.campaigns().shown().is_some()
+        matches!(self.app.page(), Location::Map | Location::Analytics) && self.app.campaigns().shown().is_some() && self.full_screen != Some(FullScreen::Main)
     }
 
     fn battles_pass(&mut self, dt: f64) {
@@ -4932,7 +4961,7 @@ impl Shell {
 
     fn battle_key(&mut self, id: app_state::details::DetailId, key: egui::Key, modifiers: egui::Modifiers) {
         use egui::Key;
-        let focus = self.battles.get(id).and_then(|held| held.focus);
+        let focus = self.battles.get(id).and_then(|held| held.focus).and_then(|hit| self.battles.hit_of(id, crate::details::battle::key(hit)));
         if !self.window_key(id, key, modifiers, |shell, back| shell.battles.get_mut(id).is_some_and(|held| held.focus_next(back))) {
             match key {
                 Key::Enter | Key::Space if focus.is_some_and(crate::details::battle::presses) => {
@@ -5015,6 +5044,9 @@ impl Shell {
     }
 
     fn details_pass(&mut self, location: Location, dt: f64) {
+        if self.full_screen == Some(FullScreen::Main) {
+            return;
+        }
         let eps = scene_style::scroll_eps(self.pixels_per_point);
         let detail_reduced = self.look.reduced || !self.details_shown();
         let detail_scrolling = self.details.tick_scroll(dt as f32, detail_reduced, eps)
@@ -5046,6 +5078,10 @@ impl Shell {
         let cx = widget_core::Ctx::new(&self.tokens, &self.styles, &*self.text, self.revision).with_art(&self.art);
         let synced = self.details.sync(self.app.details(), view, &mut self.renderer, &cx, self.pixels_per_point, &self.reader_windows).and_then(|()| {
             let lent = self.lent.as_ref().map(|(id, _)| *id);
+            let map_away = match self.app.map_place() {
+                Some(MapSurface::PopOut) => Some(crate::map::IN_POPOUT),
+                _ => (!self.map.is_open()).then_some(crate::details::battle::MAP_WAITS),
+            };
             self.battles.set_reduced(self.look.reduced);
             self.battles.sync(
                 self.app.details(),
@@ -5057,7 +5093,7 @@ impl Shell {
                 self.pixels_per_point,
                 self.revision,
                 lent,
-                self.map.is_open(),
+                map_away,
                 &resolve_country,
                 country_rev,
             )
@@ -5099,10 +5135,13 @@ impl Shell {
     }
 
     pub(crate) fn unfinished_surfaces(&self) -> Vec<String> {
-        let mut out: Vec<String> = self.games.unfinished().chain(self.leaders.unfinished()).chain(self.reader_windows.unfinished()).chain(self.battles.unfinished()).map(str::to_owned).collect();
-        let art = self.leaders.wanted_art().into_iter().chain(self.details.wanted_art()).chain(self.battles.wanted_art()).filter(|(handle, size)| widget_core::ArtAtlas::sprite(&self.art, handle, *size).is_none()).count();
-        if art > 0 {
-            out.push(format!("{art} pictures in a window are loading"));
+        let mut out: Vec<String> = Vec::new();
+        if self.full_screen != Some(FullScreen::Main) {
+            out.extend(self.games.unfinished().chain(self.leaders.unfinished()).chain(self.reader_windows.unfinished()).chain(self.battles.unfinished()).map(str::to_owned));
+            let art = self.leaders.wanted_art().into_iter().chain(self.details.wanted_art()).chain(self.battles.wanted_art()).filter(|(handle, size)| widget_core::ArtAtlas::sprite(&self.art, handle, *size).is_none()).count();
+            if art > 0 {
+                out.push(format!("{art} pictures in a window are loading"));
+            }
         }
         if self.naval_hover_key.as_ref().is_some_and(|(_, key)| matches!(self.naval_hover.get(key), None | Some(app_state::details::Read::Loading))) {
             out.push("a naval battle's tooltip is being read".to_owned());
@@ -5823,7 +5862,15 @@ impl Shell {
         self.give(to, event);
     }
 
+    fn reached(&self, to: Surface) -> Surface {
+        match to {
+            Surface::Detail(_) if self.full_screen == Some(FullScreen::Main) => Surface::Map(0),
+            to => to,
+        }
+    }
+
     fn give(&mut self, to: Surface, event: egui::Event) {
+        let to = self.reached(to);
         if self.trace
             && let egui::Event::Key { key, pressed: true, .. } = &event
         {
@@ -7839,8 +7886,7 @@ fn nav(key: egui::Key) -> Option<widget_core::Nav> {
 
 impl Shell {
     fn games_pass(&mut self) {
-        use crate::details::game::Step;
-        self.games.close_gone(self.app.details(), &mut self.renderer);
+        self.follow_games();
         if let Some(service) = self.games.take_let_go().filter(|service| service.over_budget()) {
             self.pool.run(
                 move || {
@@ -7850,6 +7896,11 @@ impl Shell {
                 |_| Done::Held,
             );
         }
+    }
+
+    fn follow_games(&mut self) {
+        use crate::details::game::Step;
+        self.games.close_gone(self.app.details(), &mut self.renderer);
         let any_game_window = self.app.details().windows().iter().any(|window| self.games.kind(&window.endpoint).is_some());
         if !any_game_window && !self.games.keeps_any() {
             return;

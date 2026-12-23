@@ -349,21 +349,33 @@ fn leaving_the_map_parks_it_coming_back_shows_it_again_and_the_dashboard_stays_a
 
 struct Scripted {
     folder: std::path::PathBuf,
+    game: synthetic_game::Built,
     said: String,
 }
 
 impl Scripted {
     fn run(name: &str, steps: impl FnOnce(&Path) -> Vec<Value>) -> Self {
-        use serde_json::json;
+        let mut run = Self::new(name);
+        let steps = steps(&run.folder);
+        run.play(steps);
+        run
+    }
 
+    fn new(name: &str) -> Self {
         let folder = std::env::temp_dir().join(format!("battleplan-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join("elsewhere")).unwrap();
+        let game = common::map::world(&folder.join("map.battleplan"));
+        Self { folder, game, said: String::new() }
+    }
+
+    fn play(&mut self, steps: Vec<Value>) {
+        use serde_json::json;
+
+        let Self { folder, game, .. } = &*self;
         let elsewhere = folder.join("elsewhere");
-        std::fs::create_dir_all(&elsewhere).unwrap();
-        let recording = folder.join("map.battleplan");
-        let game = common::map::world(&recording);
-        let mut script = vec![json!({ "scratch": folder.to_string_lossy() }), json!({ "app": { "Load": recording.to_string_lossy() } })];
-        script.extend(steps(&folder));
+        let mut script = vec![json!({ "scratch": folder.to_string_lossy() }), json!({ "app": { "Load": folder.join("map.battleplan").to_string_lossy() } })];
+        script.extend(steps);
         let script_path = folder.join("script.json");
         std::fs::write(&script_path, serde_json::to_vec(&script).unwrap()).unwrap();
         let mut command = std::process::Command::new(common::battleplan());
@@ -376,9 +388,8 @@ impl Scripted {
         command.env("BATTLEPLAN_TEST_SHADER_CACHE", std::env::temp_dir().join("battleplan-test-shaders"));
         command.env("BATTLEPLAN_HEADLESS_NO_DRAW", "1");
         let out = command.output().unwrap();
-        let run = Self { folder, said: String::from_utf8_lossy(&out.stderr).into_owned() };
-        assert!(out.status.success(), "the headless run {name} failed: {}", run.told());
-        run
+        self.said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "the headless run in {} failed: {}", self.folder.display(), self.told());
     }
 
     fn snapshot(&self, name: &str) -> Value {
@@ -446,25 +457,127 @@ fn map_scrub_dwell_then_advance_shows_the_new_hour_without_releasing() {
     assert_eq!(after["map"]["showing"]["shown"]["hour"].as_i64(), Some(14), "map advanced to hour 14 after dwell without releasing: {:#}\n{}", after["map"], run.told());
 }
 
+const LONGER_THAN_A_LATE_TABLE_IS_GIVEN_MS: u64 = 5;
+
+fn on_a_page_without_a_map_with_slow_reads() -> Vec<Value> {
+    use serde_json::json;
+
+    vec![
+        json!({ "app": { "Go": "Analytics" } }),
+        json!({ "app": { "Pages": { "Show": "army" } } }),
+        json!("settle"),
+        json!({ "app": { "Playback": { "Seek": 0 } } }),
+        json!({ "until-snapshot": { "at": "/app/playback/hour", "is": 0, "seconds": 10.0 } }),
+        json!({ "until-snapshot": { "at": "/map/opened", "is": 0, "seconds": 0.0 } }),
+        json!({ "slow-map-reads": LONGER_THAN_A_LATE_TABLE_IS_GIVEN_MS }),
+    ]
+}
+
+#[test]
+fn a_battle_gives_the_map_back_where_it_was_waits_untouched_behind_full_screen_and_says_when_the_pop_out_has_the_map() {
+    use app_shell::details::battle::{CLOSE, DETAILS_TAB, MAP_TAB};
+    use serde_json::json;
+
+    const ARMY: &str = "army";
+    const FOUGHT: i32 = 10;
+    const LARGER: [u32; 2] = [1600, 900];
+    const AS_BEFORE: [u32; 2] = [1280, 720];
+    let mut run = Scripted::new("battle-map");
+    let folder = run.folder.clone();
+    let rest = || vec![json!({ "frames": { "count": 10, "dt": 1.0 / 60.0 } }), json!("settle"), json!({ "frames": { "count": 60, "dt": 1.0 / 60.0 } })];
+    let whole = || vec![json!({ "measure": { "name": "whole" } }), json!({ "surfaced": { "name": "whole", "seconds": 60.0 } })];
+    let seen = |name: &str| [rest(), vec![json!({ "snapshot": folder.join(name).to_string_lossy() })]].concat();
+    let app = |event: Value| vec![json!({ "app": event })];
+    let press = |label: &str| [vec![json!({ "press": label })], rest()].concat();
+    let f11 = || [vec![json!({ "key": { "name": "F11" } })], rest()].concat();
+    let map = || [vec![json!("settle"), json!({ "app": { "Playback": { "Seek": FOUGHT } } }), json!({ "app": { "Go": "Map" } }), json!({ "until-snapshot": { "at": "/map/showing/shown/hour", "is": FOUGHT, "seconds": 60.0 } })], whole()].concat();
+    let zoom = || [vec![json!({ "wheel": { "x": 500.0, "y": 300.0, "dy": 1.0, "unit": "line" } })], rest()].concat();
+
+    run.play([map(), seen("opened.json")].concat());
+    let mut battle = crate::acceptance::a_battle(&run.snapshot("opened.json"));
+    battle["app"]["Details"]["Open"]["hour"] = json!(FOUGHT);
+    let battle = || [vec![battle.clone()], rest()].concat();
+    run.play([
+        [map(), zoom(), zoom(), seen("moved.json"), app(json!({ "Go": "Analytics" })), app(json!({ "Pages": { "Show": ARMY } })), rest(), battle(), press(MAP_TAB), vec![json!({ "wait": 1000 })], seen("battle.json")].concat(),
+        [app(json!({ "Details": "Escape" })), rest(), app(json!({ "Go": "Map" })), seen("back.json"), battle(), press(DETAILS_TAB), seen("measured.json")].concat(),
+    ].concat());
+
+    let camera = |run: &Scripted, name: &str| -> Vec<f64> { run.snapshot(name)["map"]["camera"].as_array().unwrap_or_else(|| panic!("the map is drawn from somewhere in {name}\n{}", run.told())).iter().map(|side| side.as_f64().unwrap()).collect() };
+    let near = |a: &[f64], b: &[f64]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01);
+    let place = |run: &Scripted, name: &str| run.snapshot(name)["map"]["place"].as_str().map(str::to_owned);
+    let nodes = |run: &Scripted, name: &str, role: &str| -> Vec<Value> { run.snapshot(name)["accessibility"].as_array().unwrap().iter().filter(|node| node["role"] == role).cloned().collect() };
+    let window = |run: &Scripted, name: &str| nodes(run, name, "Dialog").pop().unwrap_or_else(|| panic!("the battle is open in {name}\n{}", run.told()))["bounds"].clone();
+    let tab = |run: &Scripted, name: &str| nodes(run, name, "Tab").into_iter().find(|node| node["label"] == MAP_TAB).unwrap_or_else(|| panic!("the battle has a Map tab in {name}\n{}", run.told()));
+
+    let [opened, moved, lent, back] = ["opened.json", "moved.json", "battle.json", "back.json"].map(|name| camera(&run, name));
+    assert!(!near(&opened, &moved), "the wheel moved the Map page's map: {opened:?} and {moved:?}\n{}", run.told());
+    assert_eq!(place(&run, "battle.json").as_deref(), Some("Battle"), "the battle's Map tab has the map\n{}", run.told());
+    assert!(!near(&moved, &lent), "the battle's Map tab shows the battle's own place: {moved:?} and {lent:?}");
+    assert_eq!(place(&run, "back.json").as_deref(), Some("Page"));
+    assert!(near(&moved, &back), "after a battle opened on another page the Map page is where it was left: {moved:?} and {back:?}");
+
+    let bounds: [f64; 4] = serde_json::from_value(tab(&run, "measured.json")["bounds"].clone()).unwrap();
+    let on_the_tab = json!({ "click": { "x": (bounds[0] + bounds[2]) / 2.0, "y": (bounds[1] + bounds[3]) / 2.0 } });
+    let held = [vec![json!({ "down-on": CLOSE }), json!({ "key": { "name": "F11" } })], rest(), vec![json!("up-here")], rest(), f11(), seen("held.json")].concat();
+    run.play([
+        [map(), battle(), press(DETAILS_TAB), seen("before.json"), f11(), vec![json!({ "resize": LARGER })], rest(), vec![on_the_tab], seen("full.json")].concat(),
+        [vec![json!({ "resize": AS_BEFORE })], rest(), f11(), seen("after.json"), held].concat(),
+        [press(MAP_TAB), app(json!({ "PopOut": "Open" })), seen("popped.json")].concat(),
+    ].concat());
+
+    assert_eq!(place(&run, "before.json").as_deref(), Some("Page"), "a battle on its Details tab leaves the map on the page");
+    assert_eq!(window(&run, "before.json"), window(&run, "measured.json"), "the tab was measured where it lies now");
+    let full = run.snapshot("full.json");
+    assert_eq!(full["map"]["fullScreen"], "Main", "F11 enters full screen\n{}", run.told());
+    assert!(nodes(&run, "full.json", "Dialog").is_empty(), "full screen shows only the map, so a screen reader hears of no window");
+    assert_eq!((full["focus"].as_str(), place(&run, "full.json").as_deref()), (Some("Map(0)"), Some("Page")), "a press where the battle's Map tab was is the map's");
+    let after = run.snapshot("after.json");
+    assert!(after["map"]["fullScreen"].is_null(), "F11 leaves full screen");
+    assert_eq!((window(&run, "after.json"), place(&run, "after.json").as_deref()), (window(&run, "before.json"), Some("Page")), "the battle is where and as large as it was, and still on its Details tab");
+    assert_eq!(window(&run, "held.json"), window(&run, "before.json"), "a press begun on its close button before full screen does not close it");
+    assert!(run.snapshot("held.json")["focus"].as_str().is_some_and(|focus| focus.starts_with("Detail")), "and it has the keyboard again: {}", run.snapshot("held.json")["focus"]);
+    assert_eq!((place(&run, "popped.json").as_deref(), tab(&run, "popped.json")["value"].as_str()), (Some("PopOut"), Some(app_shell::map::IN_POPOUT)), "the battle's Map tab says who has the map");
+}
+
 #[test]
 fn a_map_opened_during_a_drag_shows_its_hour_before_the_drag_ends() {
     use serde_json::json;
 
     let run = Scripted::run("open-in-drag", |folder| {
-        vec![
-            json!("settle"),
-            json!({ "frames": { "count": 1, "dt": 1.0 / 60.0 } }),
+        let mut steps = on_a_page_without_a_map_with_slow_reads();
+        steps.extend([
             json!({ "app": { "Playback": { "ScrubBegin": 10.0 } } }),
-            json!({ "measure": { "name": "opened" } }),
+            json!({ "frames": { "count": 2, "dt": 1.0 / 60.0 } }),
             json!({ "app": { "Go": "Map" } }),
-            json!({ "until-pictured": { "name": "opened", "seconds": 60.0 } }),
+            json!({ "until-snapshot": { "at": "/map/showing/shown/hour", "is": 10, "seconds": 60.0 } }),
             json!({ "snapshot": folder.join("dragging.json").to_string_lossy() }),
             json!({ "app": { "Playback": "ScrubEnd" } }),
-        ]
+        ]);
+        steps
     });
     let dragging = run.snapshot("dragging.json");
     assert_eq!(dragging["app"]["playback"]["state"].as_str(), Some("scrubbing"), "the drag goes on while the map opens: {:#}\n{}", dragging["app"]["playback"], run.told());
-    assert_eq!(dragging["map"]["showing"]["shown"]["hour"].as_i64(), Some(10), "the map shows the hour of the drag: {:#}\n{}", dragging["map"], run.told());
+}
+
+#[test]
+fn a_map_opened_while_time_plays_shows_a_picture_before_it_stops() {
+    use serde_json::json;
+
+    let run = Scripted::run("open-in-play", |folder| {
+        let mut steps = on_a_page_without_a_map_with_slow_reads();
+        steps.extend([
+            json!({ "app": { "Playback": { "Speed": 0 } } }),
+            json!({ "app": { "Playback": "Play" } }),
+            json!({ "frames": { "count": 2, "dt": 1.0 / 60.0 } }),
+            json!({ "app": { "Go": "Map" } }),
+            json!({ "app": { "Playback": { "Speed": 0 } } }),
+            json!({ "until-snapshot": { "at": "/map/showing/shown/stale", "is": false, "seconds": 60.0 } }),
+            json!({ "snapshot": folder.join("playing.json").to_string_lossy() }),
+        ]);
+        steps
+    });
+    let playing = run.snapshot("playing.json");
+    assert_eq!(playing["app"]["playback"]["state"].as_str(), Some("playing"), "time still plays when the map is shown: {:#}\n{}", playing["app"]["playback"], run.told());
 }
 
 #[test]
@@ -498,17 +611,17 @@ fn closing_the_campaign_while_trains_load_behind_the_picture_ends_the_map_once_t
     let run = Scripted::run("late-trains", |folder| {
         vec![
             json!("settle"),
-            json!("hold-map-parts"),
+            json!({ "hold-map": "trains" }),
             json!({ "measure": { "name": "map_load" } }),
             json!({ "app": { "Go": "Map" } }),
             json!({ "until-pictured": { "name": "map_load", "seconds": 60.0 } }),
-            json!({ "until-map-parts": { "seen": "reached", "seconds": 60.0 } }),
+            json!({ "until-map": { "held": "trains", "seen": "reached", "seconds": 60.0 } }),
             json!({ "snapshot": folder.join("pictured.json").to_string_lossy() }),
             json!({ "app": { "Campaign": [0, "Close"] } }),
-            json!({ "until-map-parts": { "seen": "stopped", "seconds": 60.0 } }),
-            json!({ "until-map-parts": { "seen": "awaited", "seconds": 60.0 } }),
+            json!({ "until-map": { "held": "trains", "seen": "stopped", "seconds": 60.0 } }),
+            json!({ "until-map": { "held": "trains", "seen": "awaited", "seconds": 60.0 } }),
             json!({ "snapshot": folder.join("closed.json").to_string_lossy() }),
-            json!("release-map-parts"),
+            json!({ "release-map": "trains" }),
             json!("settle"),
             json!({ "snapshot": folder.join("ended.json").to_string_lossy() }),
         ]
@@ -520,4 +633,31 @@ fn closing_the_campaign_while_trains_load_behind_the_picture_ends_the_map_once_t
     assert_eq!(closed["destroyed"], closed["opened"], "the closed map is being ended: {closed:#}\n{}", run.told());
     assert_eq!(closed["ending"], 1, "its device stays until the trains' work has stopped: {closed:#}\n{}", run.told());
     assert_eq!(ended["ending"], 0, "once that work has stopped, the map is gone: {ended:#}\n{}", run.told());
+}
+
+#[test]
+fn a_map_ended_before_its_first_picture_never_holds_the_window_while_its_layers_work() {
+    use serde_json::json;
+
+    let run = Scripted::run("held-layers", |folder| {
+        vec![
+            json!("settle"),
+            json!({ "hold-map": "layers" }),
+            json!({ "app": { "Go": "Map" } }),
+            json!({ "until-map": { "held": "layers", "seen": "reached", "seconds": 60.0 } }),
+            json!({ "snapshot": folder.join("opening.json").to_string_lossy() }),
+            json!({ "app": { "Campaign": [0, "Close"] } }),
+            json!({ "frames": { "count": 5, "dt": 1.0 / 60.0 } }),
+            json!({ "snapshot": folder.join("closed.json").to_string_lossy() }),
+            json!({ "release-map": "layers" }),
+            json!("settle"),
+            json!({ "snapshot": folder.join("ended.json").to_string_lossy() }),
+        ]
+    });
+    let [opening, closed, ended] = ["opening.json", "closed.json", "ended.json"].map(|name| run.snapshot(name)["map"].take());
+    assert_eq!((&opening["destroyed"], &opening["ending"]), (&json!(0), &json!(0)), "the map is still opening: {opening:#}\n{}", run.told());
+    assert!(opening["showing"]["shown"].is_null(), "it has shown no picture yet: {opening:#}\n{}", run.told());
+    assert!(closed["showing"].is_null(), "the window went on and closed the map while its layers were held: {closed:#}\n{}", run.told());
+    assert_eq!(closed["ending"], 1, "the map ends behind the window, once its layers let go: {closed:#}\n{}", run.told());
+    assert_eq!(ended["ending"], 0, "then it is gone: {ended:#}\n{}", run.told());
 }

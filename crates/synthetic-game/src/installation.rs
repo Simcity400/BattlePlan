@@ -88,6 +88,11 @@ impl Installation {
         self
     }
 
+    pub fn with_mod(mut self, layer: Mod) -> Self {
+        self.mods.push(layer);
+        self
+    }
+
     pub fn dlc(mut self, dlc: Dlc) -> Self {
         self.dlcs.push(dlc);
         self

@@ -141,6 +141,7 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
             shell.redraw = true;
         }
         AppEffect::Map(surface, MapEffect::Create { token, generation, camera, showing, kept }) => {
+            shell.lent = None;
             let folders = shell.map_folders();
             let holder = shell.readers.values().find(|reader| reader.holds(&showing.recording, &showing.revision, &showing.joins));
             let made = match holder.map(|reader| reader.map_source()).transpose() {
@@ -148,9 +149,7 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
                     let settings = shell.map_settings();
                     let host = shell.map_host();
                     let created = shell.map.create((token, generation), (camera, &kept), &showing, source, &shell.gpu.map, shell.gpu.format, (&folders, &settings, host));
-                    for teardown in shell.map.take_teardowns() {
-                        shell.gpu_recycle.run_teardown(teardown);
-                    }
+                    shell.end_maps();
                     if created.is_ok() {
                         shell.map.options(&shell.app.map_options());
                     }
@@ -170,6 +169,7 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
             shell.redraw = true;
         }
         AppEffect::Map(_, MapEffect::Park { token }) => {
+            shell.take_back_map();
             shell.map.park(token);
             for reader in shell.readers.values() {
                 reader.native().release_caches(false);

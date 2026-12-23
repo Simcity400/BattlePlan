@@ -1300,7 +1300,10 @@ impl Games {
             let Some(shown) = held.shown.as_mut() else { continue };
             let made = match shown.panel.as_mut() {
                 Some(panel) if Arc::ptr_eq(panel.composition(), &shown.composition) => Ok(()),
-                Some(panel) => panel.replace(device, queue, Arc::clone(&shown.composition)),
+                Some(panel) => {
+                    self.let_go = true;
+                    panel.replace(device, queue, Arc::clone(&shown.composition))
+                }
                 None => Panel::new(device, queue, format, Arc::clone(&shown.composition)).map(|panel| {
                     shown.panel = Some(panel);
                 }),
