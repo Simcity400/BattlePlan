@@ -165,7 +165,32 @@ def inflate(rng):
             yield "inflate", rng.choice([f"size={wanted}", f"size={wanted},grain={rng.choice([1, 3, 100, 5000])},room={rng.choice([1, 7, 300, 32768, 40000])}"]), path, recipe
 
 
-CASES = {"lz4": lz4, "png": png_cases, "inflate": inflate}
+def pixels(rng):
+    """The list for `x5-oracle pixels`, which cuts raw pixels out of the game's own pictures."""
+    for size, path in rng.sample([f for f in game(".png") if 2_000 < f[0] < 3_000_000], 60):
+        yield path, rng.choice(["1x1", "7x5", "64x64", "200x120", "333x77", "640x360", "1280x720"])
+
+
+def encode(rng):
+    """Raw pixels for the encoders: those of `pixels`, and made ones."""
+    pictures = sorted(path.as_posix() for path in (OUT / "pixels").glob("*.rgba"))
+    for i in range(60):
+        width, height = rng.choice([(1, 1), (2, 3), (17, 9), (100, 40), (255, 255), (400, 300)])
+        kind = rng.randrange(5)
+        if kind == 0: data = rng.randbytes(width * height * 4)
+        elif kind == 1: data = bytes(width * height * 4)
+        elif kind == 2: data = b"".join(bytes((x * 255 // width, y * 255 // height, (x + y) & 255, 255)) for y in range(height) for x in range(width))
+        elif kind == 3: data = b"".join(rng.choice([b"\0\0\0\xff", b"\xff\0\0\xff", b"\x10\x20\x30\x80"]) for _ in range(width * height))
+        else: data = sample(rng, width * height * 4)
+        pictures.append(made(f"raw/{i}.rgba", struct.pack("<II", width, height) + data))
+    for path in pictures:
+        for options in ["-", "fast", "fastest", "rgb,srgb", "srgb"]: yield "pngwrite", options, path, "-"
+        for colours in {2, 256, rng.randrange(3, 256)}: yield "gif", f"colours={colours},frames={rng.randrange(1, 4)}", path, "-"
+        yield "webp", f"quality={rng.choice([60, 75, 90])},frames={rng.randrange(1, 5)}", path, "-"
+        yield "webp", f"quality={rng.choice([0, 33.5, 100, 101, -1])},frames={rng.randrange(0, 3)},size={rng.choice([100, 2000, 30000])}", path, "-"
+
+
+CASES = {"pixels": pixels, "encode": encode, "lz4": lz4, "png": png_cases, "inflate": inflate}
 
 if __name__ == "__main__":
     for kind in KINDS:

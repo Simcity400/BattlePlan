@@ -6,7 +6,7 @@ Package {
         symbols: ["ZSTD_*", "WebP*", "memcpy"]
         common: Link {
             c_sources: [
-                "native/zstd.c",
+                "native/zstd.c", "native/webp_sse41.c",
                 "native/libwebp/src/dec/alpha_dec.c", "native/libwebp/src/dec/buffer_dec.c",
                 "native/libwebp/src/dec/frame_dec.c", "native/libwebp/src/dec/idec_dec.c", "native/libwebp/src/dec/io_dec.c",
                 "native/libwebp/src/dec/quant_dec.c", "native/libwebp/src/dec/tree_dec.c",

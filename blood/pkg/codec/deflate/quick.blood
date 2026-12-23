@@ -87,9 +87,10 @@ pub fn Quick.finish(move q: Quick) -> Vec<u8> {
     out.into_vec()
 }
 
+/// Leaves room for the six bits that may follow a symbol of twelve.
 @inline
 priv fn Quick.put(mut q: Quick, symbol: u64) {
-    if q.bits.count > 48 { q.bits.write() }
+    if q.bits.count > 40 { q.bits.write() }
     q.bits.hold(QUICK_CODES[symbol].to_u64(), QUICK_SIZES[symbol].to_u32())
 }
 

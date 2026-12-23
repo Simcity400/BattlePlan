@@ -5,7 +5,7 @@ namespace parity_x5
 struct Failure { text: str }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, sys.maths.C } {
+    provide { std.sys.Host, sys.maths.C, codec.webp.Library } {
         let args = std.os.args()
         if args.len() != 2 {
             std.sys.Stdio.eprintln("usage: X5 CASES OUT")
@@ -23,7 +23,7 @@ pub fn main() -> u8 {
     }
 }
 
-priv fn answer_all(cases: str, out: str) needs { std.sys.Fs, sys.maths.C } fails { Failure } {
+priv fn answer_all(cases: str, out: str) needs { std.sys.Fs, sys.maths.C, codec.webp.Library } fails { Failure } {
     let lines = (std.sys.Fs.read_text(cases) catch { _ => fail Failure { text: "cannot read $cases" } }).lines()
     let said = std.bytes.Bytes.new()
     for index in 0..lines.len() {
@@ -41,12 +41,14 @@ priv fn answer_all(cases: str, out: str) needs { std.sys.Fs, sys.maths.C } fails
     std.sys.Fs.write(out, said.into_vec()) catch { _ => fail Failure { text: "cannot write $out" } }
 }
 
-priv fn answer(kind: str, options: str, move bytes: Vec<u8>) -> str needs { sys.maths.C } fails { codec.Refused, Failure } {
+priv fn answer(kind: str, options: str, move bytes: Vec<u8>) -> str needs { sys.maths.C, codec.webp.Library } fails { codec.Refused, Failure } {
     match kind {
         "lz4" => file(codec.lz4.compress(bytes))
         "png" => read_png(bytes, options)?
         "pngwrite" => write_png(bytes, options)?
         "inflate" => inflate(bytes, options)
+        "gif" => write_gif(bytes, options)?
+        "webp" => write_webp(bytes, options)?
         _ => fail Failure { text: "no such kind: $kind" }
     }
 }
@@ -145,4 +147,41 @@ priv fn inflate(bytes: [u8], options: str) -> str {
         if !step.going || (step.taken == 0 && step.made == 0 && to == bytes.len()) { break }
     }
     "${out.len()} ${hash(out)} ${hash(calls)}"
+}
+
+/// Every frame is the same picture, turned upside down by its pixels when the frame's number is odd.
+priv fn frame(pixels: [u8], index: u64) -> Vec<u8> {
+    let turned = pixels.to_vec()
+    if index % 2 == 1 { for i in 0..pixels.len() { turned[i] = pixels[pixels.len() - 4 - i / 4 * 4 + i % 4] } }
+    turned
+}
+
+priv fn write_gif(bytes: [u8], options: str) -> str fails { codec.Refused } {
+    let writer = codec.gif.Writer.new(width_of(bytes).to_u16(), height_of(bytes).to_u16())
+    let file = std.bytes.Bytes.new()
+    for index in 0..number(option(options, "frames") ?? "") {
+        let rgba = frame(bytes[8..], index)
+        let colours = codec.gif.Colours.of(10, number(option(options, "colours") ?? ""), rgba)
+        let indices = [colours.nearest(rgba[i * 4..i * 4 + 4]).to_u8() for i in 0..rgba.len() / 4]
+        writer.add(3 + index.to_u16(), colours.rgb(), indices)?
+        file.push_bytes(writer.take())
+    }
+    file.push_bytes(writer.finish())
+    "${file.len()} ${hash(file)}"
+}
+
+priv fn write_webp(bytes: [u8], options: str) -> str needs { codec.webp.Library } fails { codec.Refused } {
+    let quality = std.num.parse_f64(option(options, "quality") ?? "") ?? 0.0
+    let size: Option<u64> = if option(options, "size") is .Some(size) { .Some(number(size)) } else { .None }
+    let frames = number(option(options, "frames") ?? "")
+    let writer = codec.webp.Writer.new(width_of(bytes), height_of(bytes), quality.to_f32(), size)?
+    for index in 0..frames {
+        let added = try writer.add(frame(bytes[8..], index), index.to_i32() * 40)
+        if added is .Err(refused) {
+            let why = refused.why.clone()
+            writer.close()
+            fail codec.Refused { why }
+        }
+    }
+    file(writer.finish(frames.to_i32() * 40)?)
 }
