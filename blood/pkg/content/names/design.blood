@@ -10,7 +10,7 @@ pub struct UpgradeDesign {
     pub level_requirements: Vec<(u8, Result<Vec<Vec<u8>>, str>)>
 }
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct UpgradeXpRules {
     pub base: [i32; 3]
     pub ramp: [i32; 3]
@@ -39,7 +39,7 @@ pub struct ModuleDesign {
     pub manpower: Option<Result<i64, str>>
 }
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct ModuleXpRules {
     pub add: i64
     pub replace: i64
@@ -47,7 +47,7 @@ pub struct ModuleXpRules {
     pub remove: i64
 }
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct StatValue {
     pub index: u64
     pub value: i64
@@ -182,14 +182,12 @@ pub fn read_resources(mut pool: Vec<(Vec<u8>, Result<i64, str>)>, block: content
     for field in fields {
         if field.key is .None { continue }
         let name = key_of(field)
-        let known = false
-        for at in 0..pool.len() {
+        let known = for at in 0..pool.len() {
             if pool[at].0 == name {
                 pool[at] = (name.clone(), number(field))
-                known = true
-                break
+                break true
             }
-        }
+        } else { false }
         if !known { pool.push((name, number(field))) }
     }
 }
@@ -346,14 +344,12 @@ priv fn ModuleDesign.read_exact(mut design: ModuleDesign, words: content.script.
     for entry in entries {
         let category = key_of(entry)
         let mask = content.names.equipment.category_list(words, entry)
-        let known = false
-        for at in 0..design.forbid_exact_for_category.len() {
+        let known = for at in 0..design.forbid_exact_for_category.len() {
             if design.forbid_exact_for_category[at].0 == category {
                 design.forbid_exact_for_category[at] = (category.clone(), mask)
-                known = true
-                break
+                break true
             }
-        }
+        } else { false }
         if !known { design.forbid_exact_for_category.push((category, mask)) }
     }
 }
@@ -469,9 +465,9 @@ priv fn term_of(terms: [StatValue], index: u64) -> i64 { find_term(terms, index)
 priv fn factor_of(terms: [StatValue], index: u64) -> i64 { plus(term_of(terms, index), ONE) }
 priv fn StatGroup.touches(group: StatGroup, index: u64) -> bool { find_term(group.add, index) is .Some(_) || find_term(group.average, index) is .Some(_) || find_term(group.multiply, index) is .Some(_) }
 priv fn StatGroup.take_in(mut group: StatGroup, other: StatGroup) {
-    for term in other.add { add_term(mut group.add, term.clone()) }
-    for term in other.average { add_term(mut group.average, term.clone()) }
-    for term in other.multiply { add_term(mut group.multiply, term.clone()) }
+    for term in other.add { add_term(mut group.add, term) }
+    for term in other.average { add_term(mut group.average, term) }
+    for term in other.multiply { add_term(mut group.multiply, term) }
 }
 
 @overflow(wrap)
@@ -560,7 +556,7 @@ priv fn NameTable.place(mut table: NameTable, move entry: NameEntry) {
     let mask = table.buckets - 1
     let at: u64 = 0
     while at < table.entries.len() && table.entries[at].hash & mask != entry.hash & mask { at += 1 }
-    table.entries.insert(at, entry) catch { std.NotFound {} => () }
+    table.entries.insert(at, entry) catch { std.NotFound {} => return }
 }
 
 priv fn MissionGroup.stat(group: MissionGroup, index: u64) -> Option<i64> {

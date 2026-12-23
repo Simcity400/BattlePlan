@@ -167,7 +167,7 @@ priv fn Database.load_module(mut database: Database, words: content.script.Vocab
         module.number = database.modules[at].number
         database.modules[at] = module
     } else {
-        let _ = try database.modules.insert(at, module)
+        database.modules.insert(at, module) catch { std.NotFound {} => return }
     }
 }
 

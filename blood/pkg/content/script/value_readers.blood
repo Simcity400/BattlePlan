@@ -335,8 +335,8 @@ pub fn template_point(mut reader: content.script.native.Reader) -> content.parse
 
 /// The scope that the effects inside the block of an effect are read for, if it is known.
 pub fn read_script_scope(words: content.script.Vocabulary, token: u32, enclosing: Option<u32>) -> Option<u32> {
-    let token = content.script.effect_keys.class_token(words, token) catch { _ => return .None }
-    let readers = words.effect_class(token) catch { _ => return .None }
+    let token = content.script.effect_keys.class_token(words, token) catch { content.Refused { .. } => return .None }
+    let readers = words.effect_class(token) catch { content.Refused { .. } => return .None }
     let .Some(readers) = readers else { return .None }
     match scope_policy(readers.1) {
         .Set(kind) => .Some(kind.bit())
@@ -374,7 +374,7 @@ priv fn target_kind(target: content.script.scopes.Scope) -> u32 {
 /// The scope that a block of effects with this key is read for.
 pub fn body_scope(words: content.script.Vocabulary, names: Option<view content.script.key_names.KeyNames>, key: content.script.native.Token, enclosing: Option<u32>) -> Option<u32> {
     if key.lookup() is .Some(word) {
-        let known = words.effect(word) catch { _ => return .None }
+        let known = words.effect(word) catch { content.Refused { .. } => return .None }
         if known is .Some(_) { return enclosing }
     }
     let .Some(names) = names else { return enclosing }

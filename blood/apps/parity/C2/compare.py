@@ -3,7 +3,8 @@ runs it and the Blood program on the same inputs and shows where the first lines
 
 usage: compare.py --rust BUILD_DIR --work DIR --game GAME [--mod MOD] [--blood PROGRAM] [KIND[:STACK] ...]
 BUILD_DIR is target/release/build of the checkout of blood-reference; DIR/stacks holds the user folders `vanilla` and
-`campaign`, as C1's stacks.py makes them. KIND: files made registry words content names
+`campaign`, as C1's stacks.py makes them. KIND: files made registry words content names rest.
+DIR/packs.list may name files of game facts cut out of recordings, one a line
 """
 import argparse
 import itertools
@@ -127,7 +128,7 @@ def main():
     if not (args.work / "people.bin").exists():
         lists(args.work, [args.game, *([args.mod] if args.mod else [])])
     failed = 0
-    for kind in args.kinds or ["registry", "words", "files", "made", "content", "words:campaign", "files:campaign", "content:campaign", "names", "names:campaign"]:
+    for kind in args.kinds or ["registry", "words", "files", "made", "content", "words:campaign", "files:campaign", "content:campaign", "names", "names:campaign", "rest"]:
         name, _, stack = kind.partition(":")
         stack = stack or "vanilla"
         theirs, ours = args.work / f"{name}-{stack}.rust", args.work / f"{name}-{stack}.blood"

@@ -45,7 +45,7 @@ fn building(b: &BuildingType) -> String {
 fn show_buildings(out: &mut String, title: &str, b: &Buildings, own: &Defines) {
     for (name, kind) in &b.types {
         writeln!(out, "{title} {name} | {} | {} | {}", building(kind), answer(kind.base_maximum(own), |v| v.to_string()), all([-1, 0, 1, 3, 7, 15, 99], |level| kind.variant_for_level(level, 15).to_string())).unwrap();
-        writeln!(out, "{title} slot {name} | {} | {} | {}", option(b.slot(name), |slot| match &slot { Slot::Bucket(s) => format!("bucket {}", s.name), Slot::Ambiguous(s) => format!("ambiguous {}", s.name) }), all(b.slot_candidates(name), |c| c.name.clone()), answer(b.by_token(&name.to_uppercase()), |found| option(found, |found| found.name.clone()))).unwrap();
+        writeln!(out, "{title} slot {name} | {} | {} | {}", option(b.slot(name), |slot| match &slot { Slot::Bucket(s) => format!("bucket {}", s.name), Slot::Ambiguous(s) => format!("ambiguous {}", s.name) }), all(b.slot_candidates(name), |c| c.name.clone()), answer(b.by_token(&name.to_ascii_uppercase()), |found| option(found, |found| found.name.clone()))).unwrap();
     }
     for (name, s) in &b.spawn_points { writeln!(out, "{title} spawn {name} | {} {} {} {} {} | {} | {}", s.name, s.max, s.meshes, s.provincial, s.is_port, all(b.slot_candidates(name), |c| c.name.clone()), option(b.slot(name), |slot| matches!(slot, Slot::Bucket(_)).to_string())).unwrap(); }
     for (name, repeats) in &b.repeated_types { for repeat in repeats { writeln!(out, "{title} repeat {name} | {}", building(repeat)).unwrap(); } }
@@ -61,7 +61,7 @@ fn small(out: &mut String, mounted: &ResolvedLayers, own: &Defines) {
     writeln!(out, "ideologies {} | {}", groups.len(), option(gap, |gap| gap.to_string())).unwrap();
     for one in groups {
         let color = answer(one.color.clone(), |color| color.map(|part| part.to_bits().to_string()).join(","));
-        writeln!(out, "ideology {} | {color} | {} | {} | {}", one.token, ss(&one.types), answer(found.frame(&one.token), number), answer(found.get(&one.token.to_uppercase()), |one| option(one, |one| one.token.clone()))).unwrap();
+        writeln!(out, "ideology {} | {color} | {} | {} | {}", one.token, ss(&one.types), answer(found.frame(&one.token), number), answer(found.get(&one.token.to_ascii_uppercase()), |one| option(one, |one| one.token.clone()))).unwrap();
         for kind in &one.types { writeln!(out, "ideology type {kind} | {}", answer(found.group_of(kind), |one| option(one, |one| one.token.clone()))).unwrap(); }
     }
     let (found, warnings) = resources::read(mounted).unwrap();
@@ -70,7 +70,7 @@ fn small(out: &mut String, mounted: &ResolvedLayers, own: &Defines) {
     for one in &found.declarations { writeln!(out, "resource {} | {} | {}", one.token, number(one.icon_frame), all(0..3, |nth| answer(found.declaration(&one.token, nth), |one| option(one, |one| number(one.icon_frame))))).unwrap(); }
     let (found, warnings) = modifier_definitions::read(mounted).unwrap();
     notes(out, "modifier", &warnings);
-    for one in found.iter() { writeln!(out, "modifier {} | {} {} {} {} {}", one.token, one.flags, one.precision, one.postfix, one.postfix_key().unwrap_or("-"), found.get(&one.token.to_uppercase()).is_some_and(|two| two == one)).unwrap(); }
+    for one in found.iter() { writeln!(out, "modifier {} | {} {} {} {} {}", one.token, one.flags, one.precision, one.postfix, one.postfix_key().unwrap_or("-"), found.get(&one.token.to_ascii_uppercase()).is_some_and(|two| two == one)).unwrap(); }
     match country_tags::country_tag_index(mounted) {
         Ok(index) => { for (tag, file) in &index.files { writeln!(out, "tag {tag} | {}", one_line(file)).unwrap(); } writeln!(out, "tags | {}", option(index.warning(), |text| one_line(&text))).unwrap(); }
         Err(error) => writeln!(out, "tags | !{error}").unwrap(),
@@ -240,7 +240,7 @@ fn people(out: &mut String, mounted: &ResolvedLayers, names: &KeyNames) {
     writeln!(out, "advisors {} | {}", ideas.len(), option(gap, |gap| gap.to_string())).unwrap();
     for idea in ideas.iter().map(String::as_str).chain(["nothing"]) {
         let found = all_characters.advisor(idea);
-        writeln!(out, "advisor {idea} | {} | {}", answer(found, |one| option(one, role)), answer(looked_up.advisor(&idea.to_uppercase()), |one| option(one, |one| format!("{} {}", one.character, one.slot)))).unwrap();
+        writeln!(out, "advisor {idea} | {} | {}", answer(found, |one| option(one, role)), answer(looked_up.advisor(&idea.to_ascii_uppercase()), |one| option(one, |one| format!("{} {}", one.character, one.slot)))).unwrap();
         writeln!(out, "held {idea} | {}", answer(all_characters.held_advisor(idea, Err("no recording says so")), |one| option(one, role))).unwrap();
         if !matches!(all_characters.advisor(idea), Ok(None)) { continue; }
         for one in templates.iter().filter(|one| one.line.is_some()) {
@@ -293,7 +293,7 @@ fn commanders(out: &mut String, mounted: &ResolvedLayers, database: &Database, n
     for one in leaders.traits.iter() {
         writeln!(out, "trait {} | {} {} {} {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {}", one_line(&one.name), one.army_only, option(one.trait_type.as_ref(), Clone::clone), one.proximity_offset, one.required_experience(), ss(&one.override_tooltips), ss(&one.custom_tooltips), all(&one.blocks, show_modifiers), all(&one.adjusters, adjuster),
             all(&one.sub_units, |unit| format!("{} {}", adjuster(&unit.adjuster), show_modifiers(&unit.block))), all(one.skills, |v| v.to_string()), all(&one.experience_factors, |(name, v)| format!("{name}={v}")), option(one.advisor_slot.as_ref(), Clone::clone), all(&one.advisor_traits, |one| option(one.as_ref(), |one| match one { TraitReference::Name(name) => format!("={name}"), TraitReference::Null(name) => format!("0{name}") })), conditions(&one.conditions), format_args!("{} | {}", ss(&one.unsupported), ss(&one.ignored))).unwrap();
-        let upper = one.name.to_uppercase();
+        let upper = one.name.to_ascii_uppercase();
         writeln!(out, "trait name {} | {} | {} | {} | {} | {}", one_line(&one.name), answer(leaders.traits.spelling(&upper), |name| option(name, str::to_owned)), answer(leaders.traits.name_key(&upper, "GER", |key| key.len() % 2 == 0), number), answer(leaders.traits.assignment_sprite(&upper), number), answer(leaders.traits.first_ordinal(upper.as_bytes()), number), leaders.traits.get(&upper).is_some() && leaders.traits.contains(upper.as_bytes())).unwrap();
     }
     for at in 0..400 { writeln!(out, "ordinal {at} | {}", number(leaders.traits.by_ordinal(at))).unwrap(); }
@@ -305,7 +305,7 @@ fn commanders(out: &mut String, mounted: &ResolvedLayers, database: &Database, n
     let units = names.sub_units.as_ref().unwrap();
     for name in units.registered() { writeln!(out, "wing {} | {} | {}", t(name), answer(units.air_carrier_capable(name, database), |v| v.to_string()), answer(units.air_wing_sizes(name, database), |own| all(own, |v| v.to_string()))).unwrap(); }
     let needs = DesignerNeeds::read(mounted, database).unwrap();
-    for (name, own) in &needs.requirements.needs { writeln!(out, "need {name} | {} | {}", all(own, |(name, v)| format!("{name}={v}")), needs.requirements.get(&name.to_uppercase()).is_some()).unwrap(); }
+    for (name, own) in &needs.requirements.needs { writeln!(out, "need {name} | {} | {}", all(own, |(name, v)| format!("{name}={v}")), needs.requirements.get(&name.to_ascii_uppercase()).is_some()).unwrap(); }
     writeln!(out, "needs | {} | {}", ss(&needs.requirements.dropped), answer(equipment_facts::gather(mounted, read_defines), |bytes| format!("{} {}", bytes.len(), sha(&bytes)))).unwrap();
     for one in &database.equipment { if let Ok(name) = one.name_str() { writeln!(out, "counter {name} | {}", all(needs.counters_for(name), |one| format!("{} {} {}", one.unit, one.sprite, ss(&unit_leader::needs::counter_sprites(&one.unit, &one.sprite).collect::<Vec<_>>())))).unwrap(); } }
 }
@@ -329,7 +329,15 @@ fn events(out: &mut String, mounted: &ResolvedLayers, work: &Path) {
     for id in &ids { if let Ok(id) = std::str::from_utf8(id) { if aces.holds(id) { writeln!(out, "ace {id}").unwrap(); } } }
 }
 
+/// What a mount says of a recording's tables (`Pack::tables`): of another program, cut short, not there.
+fn tables(out: &mut String, game: &str) {
+    let bytes = executable_tables::recorded::encode(executable_tables::installed(Path::new(game)).unwrap().tables);
+    let cut = executable_tables::initialize_recorded(&bytes[..40]).err().unwrap();
+    writeln!(out, "tables | the recorded tables are another executable's\ntables | the recorded tables cannot be read: {cut}\ntables | not carried").unwrap();
+}
+
 pub fn told(out: &mut String, work: &Path, game: &str, name: &str) {
+    tables(out, game);
     let mounted = stack(work, game, name);
     let own = read_defines(&mounted).unwrap();
     defines(out, &own, work);
@@ -347,4 +355,55 @@ pub fn told(out: &mut String, work: &Path, game: &str, name: &str) {
     people(out, &mounted, &products.names);
     odd_people(out, work, &products.names);
     events(out, &mounted, work);
+}
+
+/// What nothing else asks for.
+pub fn rest(out: &mut String, work: &Path, game: &str) {
+    let mounted = stack(work, game, "vanilla");
+    let own = read_defines(&mounted).unwrap();
+    let products = mounted.key_name_products(read_defines).unwrap();
+    let names = &products.names;
+    let database = products.equipment_database().unwrap();
+    writeln!(out, "graphics | {}", content_reader_defines::defines::graphics_for(&own, &mounted).number("NDefines", "NOTHING").is_err() && content_reader_defines::defines::graphics_for(&own, &mounted).int32("NMilitary", "MAX_DIVISION_BRIGADE_WIDTH").ok() == own.int32("NMilitary", "MAX_DIVISION_BRIGADE_WIDTH").ok()).unwrap();
+    for bit in 0..64 { writeln!(out, "adds {bit} | {}", database.modules_add(1 << bit)).unwrap(); }
+    for token in 0..100_000 { if let Some(mask) = trigger_keys::equipment_category_mask(token).unwrap() { writeln!(out, "category {token} | {mask}").unwrap(); } }
+    for mask in 0..4096 { writeln!(out, "scopes {mask} | {}", scope::TriggerScopes(mask).accepts(|kind| kind.bit() % 3 == 1)).unwrap(); }
+    writeln!(out, "literal | {}", show_variable(&scoped_variable::ScopedVariable::literal(-7))).unwrap();
+    for (name, one) in &products.buildings.as_ref().unwrap().spawn_points { writeln!(out, "spawn {name} | {}", option(products.buildings.as_ref().unwrap().slot(name), |slot| format!("{} {}", slot.spawn().name, slot.spawn().max == one.max))).unwrap(); }
+    let groups = Groups::load(&mounted).unwrap();
+    for line in lines(&work.join("groups.list")) { let mut into = vec![b"already".to_vec(), b"infantry_equipment_1".to_vec()]; let told = groups.expand_into(&[line.as_bytes()], &mut into); writeln!(out, "into {line} | {} | {}", answer(told, |()| "ok".into()), ts(&into)).unwrap(); }
+    let dlcs: BTreeSet<String> = ["No Step Back", "Graveyard of Empires", "Waking the Tiger"].map(str::to_owned).into();
+    for (name, one) in &scripted_triggers::read(&mounted, read_defines).unwrap().templates { if let Ok(items) = &one.body { writeln!(out, "dlc {} | {}", t(name), number(triggers::dlc_decided(items, &dlcs))).unwrap(); } }
+    for (at, text) in read_blocks(&work.join("made.bin")).iter().take(6000).enumerate() {
+        let read = native::read_in_effect_scope(text, Mode::KeepMark, Top::File(()), Some(names), 1 << (at % 12), &mut |(), field| effect_keys::shape(Some(names), field));
+        writeln!(out, "scoped {at} | {}", show_read(&read)).unwrap();
+        let mut shaper = trigger_grammar::Shaper::new(None);
+        shaper.set_names(names);
+        writeln!(out, "named {at} | {}", show_read(&native::read(text, Mode::KeepMark, Top::File(trigger_grammar::Node::Trigger), Some(names), &mut |node, field| shaper.shape(node, field)))).unwrap();
+        let mut reader = native::Reader::new(native::lex(text, Mode::KeepMark));
+        let mut walked = Vec::new();
+        while reader.next_key() {
+            walked.extend(format!("{:?} ", reader.key.kind).bytes()); walked.extend(&reader.key.text); walked.push(b'=');
+            walked.extend(format!("{:?} {} ", reader.value.kind, reader.at_end()).bytes()); walked.extend(&reader.value.text); walked.push(b'\n');
+            if at % 2 == 0 { reader.skip_current_block(); }
+        }
+        writeln!(out, "walked {at} | {} {}", walked.len(), sha(&walked)).unwrap();
+        for item in &read.items {
+            let mut scripted = ScriptedKey::default();
+            let mut turn = 0;
+            let told = scripted.append(&item.value).and_then(|()| scripted.select(|items| { turn += 1; if turn == 5 { Err("nobody knows".into()) } else { Ok(items.len() % 3 == 2) } }).map(|key| key.map(str::to_owned)));
+            writeln!(out, "selected {at} | {}", answer(told, |key| option(key, |key| one_line(&key)))).unwrap();
+        }
+        if at < 2000 { let wrapped = [b"autonomy_state = { ".as_slice(), text, b" }"].concat(); writeln!(out, "settled {at} | {}", answer(autonomy_definitions::settled_definitions(&wrapped, names), |items| show_items(&items))).unwrap(); }
+    }
+    // The needs of sub-units that recordings carry, whole and damaged.
+    for path in fs::read_to_string(work.join("packs.list")).unwrap_or_default().lines() {
+        let bytes = fs::read(path).unwrap();
+        let length = bytes.len() as u64;
+        let Ok(pack) = content_reader_layers::content::facts::Pack::open(Arc::new(bytes), 0, length) else { writeln!(out, "pack | refused").unwrap(); continue };
+        match equipment_facts::sub_unit_needs(&pack, &mounted, read_defines) {
+            Ok(needs) => { for (name, own) in &needs.needs { writeln!(out, "pack need {name} | {}", all(own, |(name, v)| format!("{name}={v}"))).unwrap(); } writeln!(out, "pack | {} | {}", needs.needs.len(), ss(&needs.dropped)).unwrap(); }
+            Err(why) => writeln!(out, "pack | !{}", one_line(&why)).unwrap(),
+        }
+    }
 }

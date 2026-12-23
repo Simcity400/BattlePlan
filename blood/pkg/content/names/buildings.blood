@@ -287,7 +287,7 @@ priv fn read_building(item: content.parser.Item, resources: [content.names.resou
     let flags = FactoryFlags.default()
     let .Some(fields) = item.value.items() else { return (building, flags) }
     for field in fields {
-        let what = "building ${building.name} field ${field.key_str() catch { _ => "" }}"
+        let what = "building ${building.name} field ${(try field.key_str()).ok() ?? ""}"
         match word_of(field) {
             "show_on_map" => {
                 let value = building.show_on_map ?? 0
