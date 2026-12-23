@@ -1,0 +1,37 @@
+/// Looking up one 32-bit position by another. Readers do it for every method table they check.
+namespace exe.sites
+
+priv struct Pairs { entries: Vec<(u32, u32)>, mask: u64, shift: u32 }
+
+/// Stands for no entry. No site lies there.
+priv const NOWHERE: u32 = std.u32.MAX
+
+/// Of two pairs with the same key the first counts.
+priv fn pairs_of(pairs: [(u32, u32)]) -> Pairs {
+    if pairs.is_empty() { return Pairs { entries: [], mask: 0, shift: 0 } }
+    let bits: u32 = 4
+    while (1u64 << bits) < pairs.len() * 2 { bits += 1 }
+    let table = Pairs { entries: [(NOWHERE, 0) for _ in 0..1u64 << bits], mask: (1u64 << bits) - 1, shift: 32 - bits }
+    for (key, value) in pairs {
+        if key == NOWHERE { continue }
+        let slot = table.slot_of(key)
+        while table.entries[slot].0 != NOWHERE && table.entries[slot].0 != key { slot = (slot + 1) & table.mask }
+        if table.entries[slot].0 == NOWHERE { table.entries[slot] = (key, value) }
+    }
+    table
+}
+
+@inline @overflow(wrap)
+priv fn Pairs.slot_of(table: Pairs, key: u32) -> u64 { ((key * 0x9E3779B1) >> table.shift).to_u64() }
+
+@inline
+priv fn find_pair(table: Pairs, key: u32) -> Option<u32> {
+    if key == NOWHERE || table.entries.is_empty() { return .None }
+    let slot = table.slot_of(key)
+    loop {
+        let (stored, value) = table.entries[slot]
+        if stored == key { return .Some(value) }
+        if stored == NOWHERE { return .None }
+        slot = (slot + 1) & table.mask
+    }
+}

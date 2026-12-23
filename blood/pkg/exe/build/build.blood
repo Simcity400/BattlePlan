@@ -1,0 +1,186 @@
+/// Which build of the game an executable is.
+namespace exe.build
+
+pub struct Build { pub version: str, pub exe_size: u64, pub exe_sha256: [u8; 32] }
+
+pub const BUILD_1_19_4_2: Build = Build {
+    version: "1.19.4.2"
+    exe_size: 56535160
+    exe_sha256: b"\xbc\xcc\x62\x90\x9b\x6a\x1e\xc2\xc1\xd5\xa4\x6e\xf1\x86\x08\xe4\xd0\xc7\xcd\xc8\x9a\xd3\x41\xb7\x40\x2a\x23\xc4\x0f\x7a\x80\x37"
+}
+pub const BUILD_1_19_5: Build = Build {
+    version: "1.19.5.0"
+    exe_size: 56535160
+    exe_sha256: b"\x70\x9f\x91\x6a\xfb\xeb\xcf\xe6\x4a\x26\x67\x87\x02\x69\x1a\xeb\x40\x94\x5d\x20\x60\x74\xc2\xa8\x0d\xe8\xe9\xd6\x01\xfc\xe1\x48"
+}
+pub const BUILD_1_20_1: Build = Build {
+    version: "1.20.1.0"
+    exe_size: 56556664
+    exe_sha256: b"\xb6\xea\xc1\x9f\x0e\xbf\x96\x6a\x2b\xf2\x02\x5c\x0f\xd1\xba\xa1\x87\x46\x8e\x40\x78\xad\x15\xbc\xfb\xb7\x12\xa2\x6f\x65\xe4\x32"
+}
+pub const BUILD_1_20_2: Build = Build {
+    version: "1.20.2.0"
+    exe_size: 56600184
+    exe_sha256: b"\x7c\x0b\xe4\xea\xbf\x7d\xff\x4b\x9f\x01\x96\x85\x05\x87\x32\x56\x68\xf3\x83\x18\x0a\xe2\x7a\x6d\x50\x62\x3c\xe3\x07\x68\x3e\xcf"
+}
+pub const BUILD_1_20_2_1: Build = Build {
+    version: "1.20.2.1"
+    exe_size: 56600184
+    exe_sha256: b"\xd4\x58\x4f\xda\xf6\x59\x3c\xa0\x86\x96\x71\x5c\x8f\xb7\x73\xa8\x7b\xde\x28\x72\x7c\x92\xb6\xb7\xf7\x96\xc9\xb0\x1a\xab\x16\xfe"
+}
+
+/// The reference build: every `exe.Rva` is a position in it.
+pub const PINNED_BUILD: Build = BUILD_1_19_5
+/// The build this release was made for.
+pub const CURRENT_BUILD: Build = BUILD_1_20_2_1
+
+/// How many modifiers the game registers at fixed numbers.
+pub const FIXED_MODIFIER_GAP: u32 = 0x29a
+
+/// The size and SHA-256 of an executable.
+@derive(Copy, Eq, Hash)
+pub struct Identity { pub size: u64, pub sha256: [u8; 32] }
+
+pub fn Identity.of(bytes: [u8]) -> Identity { Identity { size: bytes.len(), sha256: std.crypto.sha256(bytes) } }
+
+/// The same of a file, read in pieces.
+pub fn Identity.of_file(path: str) -> Identity needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move file)
+    let hash = std.crypto.Sha256.new()
+    let size: u64 = 0
+    let piece = std.bytes.Bytes.with_capacity(65536)
+    loop {
+        piece.clear()
+        let count = std.sys.Fs.read_some(file, mut piece)?
+        if count == 0 { return Identity { size, sha256: hash.finish() } }
+        size += count
+        hash.update(piece)
+    }
+}
+
+pub fn Build.identity(build: Build) -> Identity { Identity { size: build.exe_size, sha256: build.exe_sha256 } }
+pub fn Build.matches(build: Build, identity: Identity) -> bool {
+    identity.size == build.exe_size && identity.sha256 == build.exe_sha256
+}
+
+/// The two builds of Postern 1.20.2, which share their layouts.
+pub fn Identity.is_postern_1_20_2(identity: Identity) -> bool {
+    BUILD_1_20_2.matches(identity) || BUILD_1_20_2_1.matches(identity)
+}
+pub fn Identity.is_recognised(identity: Identity) -> bool {
+    CURRENT_BUILD.matches(identity) || PINNED_BUILD.matches(identity)
+}
+
+/// What to tell the user about a build this release does not know. It is never a refusal.
+pub fn Identity.warning(identity: Identity, version: Option<str>) -> Option<str> {
+    if identity.is_recognised() { return .None }
+    .Some("Unrecognised game build: this release was made for version ${CURRENT_BUILD.version} (${described(CURRENT_BUILD.identity())}), but the game is ${named(identity, version)}. Parts that fail their own checks on this build are withheld.")
+}
+
+/// The build a recording was made with.
+pub struct Recorded { pub version: str, pub identity: Identity }
+
+pub fn Recorded.warning(recorded: Recorded, installed: Identity, version: Option<str>) -> Option<str> {
+    if installed == recorded.identity { return .None }
+    .Some("This recording was made with game ${recorded.version} (${described(recorded.identity)}), but the installed game is ${named(installed, version)}.")
+}
+
+priv fn named(identity: Identity, version: Option<str>) -> str {
+    if version is .Some(version) { "$version (${described(identity)})" } else { described(identity) }
+}
+
+priv fn described(identity: Identity) -> str {
+    let text = "hoi4.exe of ${identity.size} bytes, SHA-256 "
+    for byte in identity.sha256[..6] { push_hex(mut text, byte) }
+    text.push("\u{2026}")
+    text
+}
+
+/// A digest as people and files write it.
+pub fn hex(digest: [u8; 32]) -> str {
+    let text = ""
+    for byte in digest { push_hex(mut text, byte) }
+    text
+}
+
+priv const DIGITS: str = "0123456789abcdef"
+priv fn push_hex(mut text: str, byte: u8) {
+    let high = (byte >> 4).to_u64()
+    let low = (byte & 15).to_u64()
+    text.push(DIGITS[high..high + 1])
+    text.push(DIGITS[low..low + 1])
+}
+
+/// A number as Rust's `{:#x}` writes it.
+pub fn hexadecimal(value: u64) -> str {
+    let text = "0x"
+    let shift: u64 = 64
+    let has_begun = false
+    while shift > 0 {
+        shift -= 4
+        let digit = (value >> shift) & 15
+        if digit != 0 || has_begun || shift == 0 {
+            text.push(DIGITS[digit..digit + 1])
+            has_begun = true
+        }
+    }
+    text
+}
+
+/// Fails unless the bytes have this digest, written in small hexadecimal letters.
+pub fn verify_digest(name: str, bytes: [u8], expected: str) fails { exe.Invalid } {
+    let actual = hex(std.crypto.sha256(bytes))
+    if actual != expected {
+        fail exe.Invalid { why: "$name metadata digest mismatch for ${bytes.len()} canonical bytes: expected SHA-256 $expected, received $actual" }
+    }
+}
+
+/// The one version-shaped text of the program's read-only data: `Title v1.2.3.4.ab12`.
+pub fn version_banner(read_only_data: [[u8]]) -> str fails { exe.Invalid } {
+    let found = ""
+    for data in read_only_data {
+        let at: u64 = 0
+        loop {
+            at = std.bytes.find(data, at, data.len(), b" v")
+            if at == data.len() { break }
+            let start = at
+            while start > 0 && data[start - 1] != 0 { start -= 1 }
+            let end = std.bytes.find_byte(data, start, data.len(), 0)
+            if end < data.len() && is_banner(data[start..end], at - start) {
+                let text = std.bytes.to_str_ascii(data[start..end]) catch { std.Malformed { .. } => fail exe.Invalid.stopped() }
+                if found != "" && found != text { fail exe.Invalid { why: "the executable holds more than one version-shaped string" } }
+                found = text
+            }
+            at += 2
+        }
+    }
+    if found == "" { fail exe.Invalid { why: "the executable holds no version-shaped string" } }
+    found
+}
+
+priv fn is_banner(text: [u8], separator: u64) -> bool {
+    if separator == 0 || separator > 64 || !is_between(text[0], 'A', 'Z') { return false }
+    for byte in text[..separator] {
+        if !is_between(byte, 'A', 'Z') && !is_between(byte, 'a', 'z') && byte != ' ' { return false }
+    }
+    let parts: u64 = 0
+    let from = separator + 2
+    if from > text.len() { return false }
+    loop {
+        let end = std.bytes.find_byte(text, from, text.len(), '.')
+        let part = text[from..end]
+        if end == text.len() {
+            return parts >= 3 && part.len() >= 1 && part.len() <= 8 && are_all(part, 'a', 'f')
+        }
+        if part.len() == 0 || part.len() > 4 || !are_all(part, '0', '9') { return false }
+        parts += 1
+        from = end + 1
+    }
+}
+priv fn is_between(byte: u8, low: u8, high: u8) -> bool { byte >= low && byte <= high }
+/// Digits, or bytes from `low` to `high`.
+priv fn are_all(part: [u8], low: u8, high: u8) -> bool {
+    for byte in part { if !is_between(byte, '0', '9') && !is_between(byte, low, high) { return false } }
+    true
+}
