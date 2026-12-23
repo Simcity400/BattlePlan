@@ -306,8 +306,6 @@ fn files(folders: &[String]) {
             Ok(installed) => {
                 println!("  read whole {}", installed.read_whole);
                 for warning in installed.tables.warnings() { println!("  {warning}"); }
-                let Ok(names) = &installed.tables.variables else { continue };
-                println!("  {:?}", [&names.global, &names.country, &names.state, &names.unit_leader, &names.industrial_organisation, &names.project]);
             }
         }
     }

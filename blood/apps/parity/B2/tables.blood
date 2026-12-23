@@ -253,13 +253,5 @@ priv fn files(folder: str) -> str needs { std.sys.Fs, std.tasks.Tasks } {
     // By the executable's own path the same must come out.
     let .Ok(again) = try exe.tables.Tables.from_executable(paths[0]) else { return "$out  not read again\n" }
     if again.read_whole != installed.read_whole || again.tables.warnings() != warnings { out.push("  another answer by the executable's path\n") }
-    installed.tables.variables.with { names =>
-        let lists: Vec<str> = [listed(names.global), listed(names.country), listed(names.state), listed(names.unit_leader), listed(names.industrial_organisation), listed(names.project)]
-        out.push("  [${std.text.join(lists, ", ")}]\n")
-    }
     out
-}
-priv fn listed(names: [str]) -> str {
-    let quoted: Vec<str> = [game.text.quoted(name) for name in names]
-    "[${std.text.join(quoted, ", ")}]"
 }

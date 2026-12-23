@@ -75,7 +75,7 @@ priv fn gui() -> str {
     text.push("\tcontainerWindowType = { name = \"land_combat_mapicon\" $AT size = { width = 64 height = 32 } buttonType = { name = \"bg_btn\" $AT spriteType = \"$COUNTER\" }")
     text.push(" ${icon("battle_indicator_direction", COUNTER)} ${icon("air_superiority_icon", COUNTER)} ${icon("mapicon_land_combat_frame", COMBAT_FRAME)}")
     text.push(" ${icon("mapicon_land_combat_bombardment", COUNTER)} instantTextboxType = { name = \"combat_progress\" $AT font = \"$FONT\" maxWidth = 32 maxHeight = 16 } }\n")
-    for window in std.text.split_whitespace(WINDOWS) { text.push("\tcontainerWindowType = { name = \"$window\" }\n") }
+    for window in game.text.words(WINDOWS) { text.push("\tcontainerWindowType = { name = \"$window\" }\n") }
     text.push("}\n")
     text
 }
