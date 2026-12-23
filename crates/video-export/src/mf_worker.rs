@@ -285,7 +285,6 @@ pub(crate) struct WorkerSink {
     label: String,
     width: u32,
     height: u32,
-    rgba_bytes: usize,
     frames: u64,
     audio_frames: u64,
     finished: bool,
@@ -312,7 +311,6 @@ impl WorkerSink {
             label: crate::Backend::MediaFoundation.name().to_owned(),
             width: config.width,
             height: config.height,
-            rgba_bytes: config.rgba_frame_bytes()?,
             frames: 0,
             audio_frames: 0,
             finished: false,
@@ -427,19 +425,6 @@ impl Drop for WorkerSink {
 }
 
 impl VideoSink for WorkerSink {
-    fn push_video_rgba(&mut self, rgba: &[u8]) -> io::Result<()> {
-        if rgba.len() != self.rgba_bytes {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("Expected {} RGBA bytes, got {}", self.rgba_bytes, rgba.len())));
-        }
-        let (width, height) = (self.width as usize, self.height as usize);
-        let len = color::nv12_planes_tight(width, height)?;
-        let mut nv12 = Vec::new();
-        color::rgba_to_nv12_bt709(rgba, width, height, &mut nv12);
-        self.send(VIDEO, len, |buffer| buffer.extend_from_slice(&nv12))?;
-        self.frames += 1;
-        Ok(())
-    }
-
     fn push_video_nv12(&mut self, frame: &Nv12Frame<'_>) -> io::Result<()> {
         frame.validate([self.width, self.height])?;
         let len = color::nv12_planes_tight(self.width as usize, self.height as usize)?;
@@ -458,18 +443,6 @@ impl VideoSink for WorkerSink {
         self.send(AUDIO, pcm.len() * 2, |buffer| buffer.extend(pcm.iter().flat_map(|sample| sample.to_le_bytes())))?;
         self.audio_frames += (pcm.len() / 2) as u64;
         Ok(())
-    }
-
-    fn frames_written(&self) -> u64 {
-        self.frames
-    }
-
-    fn audio_frames_written(&self) -> u64 {
-        self.audio_frames
-    }
-
-    fn backend_name(&self) -> &str {
-        &self.label
     }
 
     fn finish(mut self: Box<Self>) -> io::Result<Finished> {
