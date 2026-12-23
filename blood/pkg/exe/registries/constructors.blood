@@ -1,0 +1,390 @@
+/// Following the game's own code far enough to see which word it registers with which class.
+namespace exe.registries
+
+/// The functions that register a trigger and an effect, and the one that allocates.
+@derive(Copy)
+priv struct Registrations { trigger: u32, effect: u32, allocation: u32 }
+
+/// Instructions that load the address of one of these method tables: (instruction, table).
+priv fn vtable_references(program: exe.program.Program, vtables: [u32]) -> Vec<(u32, u32)> fails { exe.Invalid } {
+    let found: Vec<(u32, u32)> = []
+    for lea in program.leas() {
+        if !holds(vtables, lea.target) { continue }
+        let instruction = x86.decode(program.bytes_at(lea.instruction, 7)?, program.address_of(lea.instruction))
+        if instruction.mnemonic() == .Lea && instruction.len() == 7 && instruction.ip_rel_memory_address() == program.address_of(lea.target) {
+            found.push((lea.instruction, lea.target))
+        }
+    }
+    found
+}
+
+priv fn locate_registrations(program: exe.program.Program, trigger_entries: [u32], effect_entries: [u32]) -> Registrations fails { exe.Invalid } {
+    let entries = trigger_entries.to_vec()
+    for entry in effect_entries { entries.push(entry) }
+    entries.sort()
+    let triggers: Set<u32> = Set.new()
+    let effects: Set<u32> = Set.new()
+    let allocations: Set<u32> = Set.new()
+    for (site, vtable) in vtable_references(program, entries)? {
+        let .Some((registration, allocation)) = initializer(program, site)? else { continue }
+        let _ = if holds(trigger_entries, vtable) { triggers.insert(registration) } else { effects.insert(registration) }
+        let _ = allocations.insert(allocation)
+    }
+    let located = Registrations {
+        trigger: the_one(triggers, "trigger registration")?
+        effect: the_one(effects, "effect registration")?
+        allocation: the_one(allocations, "registry allocation")?
+    }
+    if located.trigger == located.effect { fail invalid("trigger and effect registrations are the same function") }
+    located
+}
+priv fn the_one(found: Set<u32>, what: str) -> u32 fails { exe.Invalid } {
+    if found.len() != 1 { fail invalid("$what: the entry initializers name ${found.len()} candidates, not one") }
+    found.items_view()[0]
+}
+
+/// What the function around `site` allocates with and registers with last, if it is a plain initializer.
+priv fn initializer(program: exe.program.Program, site: u32) -> Option<(u32, u32)> fails { exe.Invalid } {
+    let .Ok((start, end)) = try program.function_at(site) else { return .None }
+    let .Ok(instructions) = try program.instructions(start, end) else { return .None }
+    let allocation: Option<u32> = .None
+    let tail: Option<u32> = .None
+    for i in 0..instructions.len() {
+        let instruction = instructions[i]
+        let .Ok(target) = try direct_target(program, instruction) else { continue }
+        let .Some(target) = target else { continue }
+        if target >= start && target < end { continue }
+        if instruction.mnemonic() == .Call && i > 0 && loads_a_size(instructions[i - 1]) {
+            if allocation.is_some() { return .None }
+            allocation = .Some(target)
+        }
+        tail = .Some(target)
+    }
+    .Some((tail?, allocation?))
+}
+/// `mov ecx, number`
+priv fn loads_a_size(instruction: x86.Instruction) -> bool {
+    instruction.mnemonic() == .Mov && instruction.op0_kind() == .Register && instruction.op0_register() == .ECX && instruction.op1_kind() == .Immediate32
+}
+
+/// Every place that looks like a direct call of or jump to `target`, in order.
+priv fn call_sites(program: exe.program.Program, target: u32) -> Vec<u32> fails { exe.Invalid } {
+    let sites: Vec<u32> = []
+    for (start, end) in program.executable_ranges() {
+        let bytes = program.bytes_at(start, (end - start).to_u64())?
+        let at: u64 = 0
+        while at + 5 <= bytes.len() {
+            if bytes[at] & 0xfe == 0xe8 {
+                let destination = start.to_i64() + at.to_i64() + 5 + std.bytes.load_i32_le(bytes, at + 1).to_i64()
+                if destination == target.to_i64() { sites.push(start + at.to_u32()) }
+            }
+            at += 1
+        }
+    }
+    sites
+}
+
+/// Which entry each word is registered with.
+priv fn registrations(program: exe.program.Program, allocation: u32, target: u32, sites: [u32], table: str) -> std.BTreeMap<u32, u32> fails { exe.Invalid } {
+    let result: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    let refused: u64 = 0
+    for site in sites {
+        let .Ok((token, entry)) = try registration_at(program, allocation, target, site) else {
+            refused += 1
+            continue
+        }
+        if result.replace(token, entry) is .Some(before) && before != entry { fail invalid("$table: conflicting registration for keyword $token") }
+    }
+    if refused != 0 { fail invalid("$table: $refused unsupported registration occurrences") }
+    if result.is_empty() { fail invalid("$table: no registrations") }
+    result
+}
+priv fn registration_at(program: exe.program.Program, allocation: u32, target: u32, site: u32) -> (u32, u32) fails { exe.Invalid } {
+    let (start, end) = program.function_at(site)?
+    let state = State.new()
+    let is_boundary = false
+    for instruction in program.instructions(start, end)? {
+        let rva = program.rva_of(instruction.ip())?
+        if rva == site {
+            if direct_target(program, instruction)? != .Some(target) { break }
+            is_boundary = true
+            break
+        }
+        state.follow(program, instruction)?
+        if instruction.mnemonic() == .Call && direct_target(program, instruction)? is .Some(call) {
+            state.clobber()
+            if call == allocation { state.allocate(rva) }
+        }
+    }
+    if !is_boundary { fail invalid("registration is not an instruction boundary") }
+    let .Some(.Number(token)) = get(state.registers, x86.Register.RDX) else { fail invalid("registration has no keyword argument") }
+    let .Some(.Object(root, by)) = get(state.registers, x86.Register.R8) else { fail invalid("registration has no entry object") }
+    let .Some(entry) = get(state.tables, (root, by)) else { fail invalid("registration has no entry identity") }
+    if token > std.u32.MAX.to_u64() { fail invalid("registration keyword overflow") }
+    (token.to_u32(), entry)
+}
+
+/// What a register or a stack slot is known to hold.
+@derive(Copy, Eq, Hash)
+priv enum Value {
+    Number(u64)
+    Address(u64)
+    /// The object made at a place in the code, and an offset in it. Place 0 is the object a constructor is given.
+    Object(u32, i64)
+}
+
+/// What is known at one instruction. Each list is in the order of its keys.
+@derive(Eq, Hash)
+priv struct State {
+    registers: Vec<(x86.Register, Value)>
+    /// The method table at an offset of an object.
+    tables: Vec<((u32, i64), u32)>
+    stack: Vec<(i64, Value)>
+    stack_offset: i64
+}
+
+priv fn slot_for<K: std.Ord, V>(rows: [(K, V)], key: K) -> u64 {
+    let at: u64 = 0
+    while at < rows.len() && rows[at].0 < key { at += 1 }
+    at
+}
+priv fn get<K: std.Ord + std.Eq, V: std.Clone>(rows: [(K, V)], key: K) -> Option<V> {
+    let at = slot_for(rows, key)
+    if at < rows.len() && rows[at].0 == key { .Some(rows[at].1.clone()) } else { .None }
+}
+priv fn put<K: std.Ord + std.Eq + std.Copy, V: std.Copy>(mut rows: Vec<(K, V)>, key: K, value: V) {
+    let at = slot_for(rows, key)
+    if at < rows.len() && rows[at].0 == key { rows[at] = (key, value) } else { rows.insert(at, (key, value)) catch { NotFound {} => {} } }
+}
+priv fn forget<K: std.Eq, V>(mut rows: Vec<(K, V)>, key: K) { rows.retain { row => row.0 != key } }
+
+priv fn State.new() -> State { State { registers: [(x86.Register.RCX, Value.Object(0, 0))], tables: [], stack: [], stack_offset: 0 } }
+priv fn State.allocate(mut state: State, root: u32) { put(mut state.registers, x86.Register.RAX, Value.Object(root, 0)) }
+/// A call leaves nothing in the registers it may use.
+priv fn State.clobber(mut state: State) {
+    state.registers.retain { row => !(row.0 is .RAX | .RCX | .RDX | .R8 | .R9 | .R10 | .R11) }
+}
+
+@overflow(wrap)
+priv fn State.operand(state: State, instruction: x86.Instruction, n: u64) -> Option<Value> {
+    match instruction.op_kind(n) {
+        .Register => {
+            let source = instruction.op_register(n)
+            let value = get(state.registers, source.full_register())?
+            if value is .Number(number) {
+                let bits = source.size() * 8
+                return .Some(.Number(if bits < 64 { number & ((1u64 << bits) - 1) } else { number }))
+            }
+            if source.is_gpr64() { .Some(value) } else { .None }
+        }
+        .Immediate8 | .Immediate16 | .Immediate32 | .Immediate64 | .Immediate8to64 | .Immediate32to64 => .Some(.Number(instruction.immediate(n)))
+        .Immediate8to32 => .Some(.Number(instruction.immediate(n) & 0xffffffff))
+        .Memory => {
+            if instruction.memory_base() != .RSP || instruction.memory_index() != .None { return .None }
+            get(state.stack, state.stack_offset + instruction.memory_displacement64().to_i64())
+        }
+        _ => .None
+    }
+}
+
+/// Takes over what one instruction does, unless it is a call or a jump.
+@overflow(wrap)
+priv fn State.follow(mut state: State, program: exe.program.Program, instruction: x86.Instruction) fails { exe.Invalid } {
+    let mnemonic = instruction.mnemonic()
+    if mnemonic is .Push | .Pop {
+        state.stack_offset += if mnemonic == .Push { -8 } else { 8 }
+        if mnemonic == .Pop && instruction.op0_kind() == .Register { forget(mut state.registers, instruction.op0_register().full_register()) }
+        return
+    }
+    if mnemonic is .Add | .Sub && instruction.op0_kind() == .Register && instruction.op0_register() == .RSP {
+        if state.operand(instruction, 1) is .Some(.Number(amount)) {
+            if amount > std.i64.MAX.to_u64() { fail invalid("constructor stack overflow") }
+            let by = if mnemonic == .Add { amount.to_i64() } else { 0 - amount.to_i64() }
+            state.stack_offset = state.stack_offset.checked_add(by) catch { std.Overflow {} => fail invalid("constructor stack overflow") }
+        }
+        return
+    }
+    if mnemonic == .Mov && instruction.op0_kind() == .Memory {
+        let value = state.operand(instruction, 1)
+        if instruction.memory_base() == .RSP && instruction.memory_index() == .None {
+            let offset = state.stack_offset + instruction.memory_displacement64().to_i64()
+            if value is .Some(value) { put(mut state.stack, offset, value) } else { forget(mut state.stack, offset) }
+        } else if instruction.memory_index() == .None && value is .Some(.Address(address)) && instruction.op1_kind() == .Register
+            && instruction.op1_register().is_gpr64() && is_vtable(program, address) {
+            let .Some(.Object(root, by)) = get(state.registers, instruction.memory_base().full_register()) else { fail invalid("constructor identity has an unknown destination") }
+            let by = by.checked_add(instruction.memory_displacement64().to_i64()) catch { std.Overflow {} => fail invalid("constructor object offset overflow") }
+            put(mut state.tables, (root, by), program.rva_of(address)?)
+        }
+        return
+    }
+    if instruction.op_count() == 0 || instruction.op0_kind() != .Register || mnemonic is .Cmp | .Test { return }
+    let value: Option<Value> = .None
+    if mnemonic == .Lea && instruction.op1_kind() == .Memory {
+        if instruction.is_ip_rel_memory_operand() { value = .Some(.Address(instruction.ip_rel_memory_address())) }
+        else if instruction.memory_index() == .None && get(state.registers, instruction.memory_base().full_register()) is .Some(.Object(root, by)) {
+            if (try by.checked_add(instruction.memory_displacement64().to_i64())) is .Ok(by) { value = .Some(.Object(root, by)) }
+        }
+    } else if mnemonic == .Mov { value = state.operand(instruction, 1) }
+    else if mnemonic == .Xor && instruction.op1_kind() == .Register && instruction.op0_register() == instruction.op1_register() { value = .Some(.Number(0)) }
+    let is_number = value is .Some(.Number(_))
+    if !is_number && !instruction.op0_register().is_gpr64() { value = .None }
+    let register = instruction.op0_register().full_register()
+    if value is .Some(value) { put(mut state.registers, register, value) } else { forget(mut state.registers, register) }
+}
+
+/// What a function leaves: the method table of the object it was given, and that of the object it returns with
+/// whether it is the same object.
+@derive(Copy)
+priv struct Made { receiver: Option<u32>, returned: Option<(u32, bool)> }
+priv struct Factories { allocation: u32, cache: Map<u32, Made>, visiting: Set<u32> }
+
+/// The method table of the object that an entry's factory makes.
+priv fn made_object(program: exe.program.Program, mut factories: Factories, entry: u32) -> u32 fails { exe.Invalid } {
+    let factory = reader_at(program, entry, ENTRY_FACTORY)?
+    let made = summary(program, mut factories, factory)?
+    let .Some((vtable, _)) = made.returned else { fail invalid("registry factory has no returned object identity") }
+    let _ = class_name(program, vtable)?
+    vtable
+}
+priv fn summary(program: exe.program.Program, mut factories: Factories, function: u32) -> Made fails { exe.Invalid } {
+    if factories.cache.lookup(function) is .Some(made) { return made }
+    if !factories.visiting.insert(function) { fail invalid("registry constructor graph contains a cycle") }
+    let made = try read_summary(program, mut factories, function)
+    let _ = factories.visiting.remove(function)
+    if made is .Ok(made) { factories.cache.insert(function, made) }
+    made?
+}
+
+/// A place to go on from: the instruction, what is known there, and the instruction before it if it always ran.
+priv struct Path { index: u64, state: State, previous: Option<u64> }
+
+priv fn read_summary(program: exe.program.Program, mut factories: Factories, function: u32) -> Made fails { exe.Invalid } {
+    let instructions = function_body(program, function)?
+    if instructions.is_empty() { fail invalid("registry function has no instructions") }
+    let pending: Vec<Path> = [Path { index: 0, state: State.new(), previous: .None }]
+    let visited: Set<(u64, State, Option<u64>)> = Set.new()
+    let made = Made { receiver: .None, returned: .None }
+    while !pending.is_empty() {
+        let Path { index, state, previous } = pending.pop() catch { NotFound {} => break }
+        while index < instructions.len() {
+            let instruction = instructions[index]
+            if !visited.insert((index, state.clone(), previous)) { break }
+            let next = index + 1
+            if instruction.flow_control() == .ConditionalBranch {
+                let .Some(target) = index_of(instructions, instruction.near_branch_target()) else { fail invalid("registry conditional branch leaves its function extent") }
+                let is_taken: Option<bool> = if previous is .Some(before) { branch_taken(state, instruction, instructions[before]) } else { .None }
+                if is_taken.is_none() { pending.push(Path { index: target, state: state.clone(), previous: .None }) }
+                else if is_taken == .Some(true) { next = target }
+            } else if direct_target(program, instruction)? is .Some(target) {
+                if instruction.mnemonic() == .Jmp && index_of(instructions, instruction.near_branch_target()) is .Some(inside) {
+                    previous = .None
+                    index = inside
+                    continue
+                }
+                follow_call(program, mut factories, mut state, instruction, target)?
+                if instruction.mnemonic() == .Jmp {
+                    note_return(state, mut made)?
+                    break
+                }
+            } else if instruction.mnemonic() == .Call { state.clobber() }
+            else if instruction.mnemonic() == .Ret {
+                note_return(state, mut made)?
+                break
+            } else { state.follow(program, instruction)? }
+            previous = .Some(index)
+            index = next
+        }
+    }
+    made
+}
+/// The instruction at an address. They stand in the order of their addresses.
+priv fn index_of(instructions: [x86.Instruction], address: u64) -> Option<u64> {
+    let low: u64 = 0
+    let high = instructions.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if instructions[middle].ip() < address { low = middle + 1 } else { high = middle }
+    }
+    if low < instructions.len() && instructions[low].ip() == address { .Some(low) } else { .None }
+}
+
+/// What a call leaves: a new object, or what the called constructor made of the one it was given.
+priv fn follow_call(program: exe.program.Program, mut factories: Factories, mut state: State, instruction: x86.Instruction, target: u32) fails { exe.Invalid } {
+    let root = program.rva_of(instruction.ip())?
+    let receiver = get(state.registers, x86.Register.RCX)
+    if target == factories.allocation {
+        state.clobber()
+        state.allocate(root)
+        return
+    }
+    let .Some(.Object(object, 0)) = receiver else {
+        state.clobber()
+        return
+    }
+    let made = summary(program, mut factories, target)?
+    state.clobber()
+    if made.receiver is .Some(vtable) { put(mut state.tables, (object, 0i64), vtable) }
+    let .Some((vtable, is_receiver)) = made.returned else { return }
+    if is_receiver { put(mut state.registers, x86.Register.RAX, Value.Object(object, 0)) }
+    else {
+        state.allocate(root)
+        put(mut state.tables, (root, 0i64), vtable)
+    }
+}
+
+/// Whether a branch is taken, if the comparison before it settles that.
+priv fn branch_taken(state: State, branch: x86.Instruction, previous: x86.Instruction) -> Option<bool> {
+    if !(branch.mnemonic() is .Je | .Jne) || !(previous.mnemonic() is .Test | .Cmp) { return .None }
+    let left = state.operand(previous, 0)?
+    let right = state.operand(previous, 1)?
+    let is_test = previous.mnemonic() == .Test
+    let is_zero = false
+    if left is .Number(a) && right is .Number(b) { is_zero = if is_test { a & b == 0 } else { a == b } }
+    else if left is .Object(root, 0) && previous.op0_register().is_gpr64() {
+        let is_never_zero = if is_test { right == .Object(root, 0) && previous.op1_register().is_gpr64() } else { right == .Number(0) }
+        if !is_never_zero { return .None }
+    } else { return .None }
+    .Some(if branch.mnemonic() == .Je { is_zero } else { !is_zero })
+}
+
+priv fn note_return(state: State, mut made: Made) fails { exe.Invalid } {
+    if get(state.tables, (0u32, 0i64)) is .Some(vtable) {
+        if made.receiver is .Some(before) && before != vtable { fail invalid("registry constructor leaves ambiguous receiver identities") }
+        made.receiver = .Some(vtable)
+    }
+    if get(state.registers, x86.Register.RAX) is .Some(.Object(root, by)) && get(state.tables, (root, by)) is .Some(vtable) {
+        let returned = (vtable, root == 0 && by == 0)
+        if made.returned is .Some(before) && before != returned { fail invalid("registry factory returns ambiguous object identities") }
+        made.returned = .Some(returned)
+    }
+}
+
+/// The bounds of the function that starts at `start`. Without unwind data it ends at the next one that has some.
+priv fn extent(program: exe.program.Program, start: u32) -> (u32, u32) fails { exe.Invalid } {
+    if (try program.function_at(start)) is .Ok(bounds) {
+        if bounds.0 != start { fail invalid("registry function pointer is not a function entry") }
+        return bounds
+    }
+    for (from, to) in program.executable_ranges() {
+        if start < from || start >= to { continue }
+        let next = program.functions_until(start)
+        let functions = program.functions()
+        return (start, if next < functions.len() { std.num.min(to, functions[next].0) } else { to })
+    }
+    fail invalid("registry function is outside executable sections")
+}
+priv fn function_body(program: exe.program.Program, start: u32) -> Vec<x86.Instruction> fails { exe.Invalid } {
+    let (from, to) = extent(program, start)?
+    if (try program.function_at(start)).is_ok() { return program.instructions(from, to)? }
+    let decoder = x86.Decoder.new(program.bytes_at(start, (to - start).to_u64())?, program.address_of(start))
+    let result: Vec<x86.Instruction> = []
+    while decoder.can_decode() {
+        let instruction = decoder.decode()
+        if instruction.is_invalid() { fail invalid("invalid instruction in registry leaf function") }
+        let mnemonic = instruction.mnemonic()
+        if instruction.op0_kind() is .NearBranch64 | .NearBranch32 && !(mnemonic is .Call | .Jmp) { fail invalid("registry leaf function has an unbounded conditional branch") }
+        result.push(instruction)
+        if mnemonic == .Ret || (mnemonic == .Jmp && direct_target(program, instruction)?.is_some()) { return result }
+    }
+    fail invalid("registry leaf function has no bounded terminator")
+}

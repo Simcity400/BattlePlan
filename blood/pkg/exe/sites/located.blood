@@ -1,0 +1,188 @@
+/// Asking a `Located` for the address of a site, and back.
+namespace exe.sites
+
+/// The code at a site.
+@derive(Copy)
+pub struct Code {
+    pub address: u64
+    /// The function that holds it, from its first byte to behind its last.
+    pub function: u64
+    pub end: u64
+    priv original: Original
+    /// This build has other code here than the reference build, found by its exact bytes.
+    pub is_alternate: bool
+}
+
+/// The first `count` bytes at the site as the build ships them.
+pub fn Code.original(code: Code, count: u64) -> Vec<u8> fails { exe.Withheld } {
+    if count > code.original.verified {
+        fail exe.Withheld { part: "site bytes", reason: "$count bytes requested, ${code.original.verified} verified" }
+    }
+    code.original.bytes[..count].to_vec()
+}
+/// The same for a hook that replaces them.
+pub fn Code.sentinel(code: Code, count: u64) -> Vec<u8> fails { exe.Withheld } {
+    code.original(count) catch {
+        exe.Withheld { .. } => fail exe.Withheld { part: "site", reason: "its function verifies fewer bytes than the hook replaces" }
+    }
+}
+
+/// The name of a site, for people.
+pub fn name(site: exe.Rva) -> str {
+    if key_index(site.at) is .Some(i) { key_name(key_row(i)) } else { "site ${exe.build.hexadecimal(site.at)}" }
+}
+priv fn not_located(site: exe.Rva, reason: str) -> exe.Withheld { exe.Withheld { part: name(site), reason: reason.clone() } }
+
+priv fn count(mut located: Located) {
+    let forward: Vec<(u32, u32)> = []
+    let back: Vec<(u32, u32)> = []
+    for i in 0..KEY_COUNT {
+        let key = key_row(i)
+        if located.reason(key).is_none() { located.summary.keys_verified += 1 }
+        else {
+            match key.kind {
+                .Code(_) => { located.summary.code_withheld += 1 }
+                .Vtable(_) => { located.summary.vtables_withheld += 1 }
+                .Global(_) => { located.summary.data_withheld += 1 }
+            }
+        }
+        if located.layout.is_some() { continue }
+        if located.place_of(key) is .Some(live) {
+            forward.push((key.rva, live))
+            back.push((live, key.rva))
+        }
+    }
+    for function in located.functions { if function.is_ok() { located.summary.functions_found += 1 } }
+    located.places = pairs_of(forward)
+    located.keys = pairs_of(back)
+}
+
+pub fn Located.summary(located: Located) -> Summary { located.summary }
+/// The SHA-256 it was located for.
+pub fn Located.identity(located: Located) -> Option<[u8; 32]> { located.identity }
+pub fn Located.base(located: Located) -> u64 { located.base }
+/// The build is Postern 1.20.2, whose fields behind a unit's strength moved.
+pub fn Located.is_postern_1_20_2(located: Located) -> bool { located.postern_1_20_2 }
+
+/// Every site that is not used on this build.
+pub fn Located.withheld(located: Located) -> Vec<(exe.Rva, exe.Withheld)> {
+    let all: Vec<(exe.Rva, exe.Withheld)> = []
+    for i in 0..KEY_COUNT {
+        let key = key_row(i)
+        if located.reason(key) is .Some(reason) { all.push((exe.Rva { at: key.rva.to_u64() }, exe.Withheld { part: key_name(key), reason: reason_text(reason) })) }
+    }
+    all
+}
+/// Every site that lies elsewhere than in the reference build, and where.
+pub fn Located.moved(located: Located) -> Vec<(exe.Rva, u32)> {
+    let all: Vec<(exe.Rva, u32)> = []
+    for i in 0..KEY_COUNT {
+        let key = key_row(i)
+        if located.place_of(key) is .Some(live) && live != key.rva { all.push((exe.Rva { at: key.rva.to_u64() }, live)) }
+    }
+    all
+}
+/// Why no reader can trust the game's structures on this build, if so.
+pub fn Located.layouts(located: Located) fails { exe.Withheld } {
+    if located.layout is .Some(reason) { fail exe.Withheld { part: "struct layouts", reason: reason_text(reason) } }
+}
+
+/// Why a site is not used.
+priv fn Located.reason(located: Located, key: Key) -> Option<Reason> {
+    if located.alternate_code.lookup(key.rva) is .Some(location) { return location.err() }
+    let place = match key.kind {
+        .Code(f) => located.functions[f]
+        .Vtable(v) => located.vtables[v]
+        .Global(g) => located.globals[g]
+    }
+    if place is .Err(reason) { .Some(reason) } else { located.layout }
+}
+priv fn Located.place_of(located: Located, key: Key) -> Option<u32> {
+    if located.alternate_code.lookup(key.rva) is .Some(location) { return if location is .Ok(code) { .Some(code.rva) } else { .None } }
+    match key.kind {
+        .Code(f) => located.code_place(f, key.rva)
+        .Vtable(v) => place(located.vtables, v)
+        .Global(g) => place(located.globals, g)
+    }
+}
+priv fn Located.code_place(located: Located, function: u64, rva: u32) -> Option<u32> {
+    .Some(place(located.functions, function)? + (rva - function_row(function).reference))
+}
+
+/// The address of a site in the game at hand.
+@inline
+pub fn Located.find(located: Located, site: exe.Rva) -> Option<u64> {
+    if site.at < std.u32.MAX.to_u64() && find_pair(located.places, site.at.to_u32()) is .Some(live) { return .Some(located.base + live.to_u64()) }
+    (try located.resolve(site)).ok()
+}
+/// The same, with the reason if there is none.
+pub fn Located.resolve(located: Located, site: exe.Rva) -> u64 fails { exe.Withheld } {
+    if site.at > std.u32.MAX.to_u64() { fail not_located(site, "not a position in the reference build") }
+    let rva = site.at.to_u32()
+    let live: Option<u32> = .None
+    if key_index(site.at) is .Some(i) {
+        let key = key_row(i)
+        if located.reason(key) is .Some(reason) { fail exe.Withheld { part: key_name(key), reason: reason_text(reason) } }
+        live = located.place_of(key)
+    } else {
+        let .Some(f) = function_holding(rva) else { fail not_located(site, "not a generated site; run tools/sites.py generate") }
+        if located.functions[f] is .Err(reason) { fail not_located(site, reason_text(reason)) }
+        live = located.code_place(f, rva)
+    }
+    let .Some(live) = live else { fail not_located(site, "unresolved") }
+    located.base + live.to_u64()
+}
+
+pub fn Located.code(located: Located, site: exe.Rva) -> Code fails { exe.Withheld } {
+    let address = located.resolve(site)?
+    let .Some(i) = key_index(site.at) else { fail not_located(site, "not a generated code site") }
+    let key = key_row(i)
+    let .Code(f) = key.kind else { fail exe.Withheld { part: key_name(key), reason: "not a code site" } }
+    let start = place(located.functions, f) ?? 0
+    let end = start + function_row(f).len
+    let is_alternate = false
+    if located.alternate_code.lookup(key.rva) is .Some(location) && location is .Ok(code) {
+        start = code.function
+        end = code.end
+        is_alternate = true
+    }
+    Code { address, function: located.base + start.to_u64(), end: located.base + end.to_u64(), original: located.originals[i], is_alternate }
+}
+
+/// Why a hook cannot take a site: the site's own reason, or that of the function that holds it.
+pub fn Located.refusal(located: Located, site: exe.Rva) -> Option<exe.Withheld> {
+    let index = key_index(site.at)
+    if index.is_none() && site.at <= std.u32.MAX.to_u64() && function_holding(site.at.to_u32()) is .Some(function) {
+        for i in 0..KEY_COUNT { if index.is_none() && key_row(i).kind is .Code(f) && f == function { index = .Some(i) } }
+    }
+    let key = key_row(index?)
+    .Some(exe.Withheld { part: key_name(key), reason: reason_text(located.reason(key)?) })
+}
+
+/// The site that a found method table, global or instruction is.
+pub fn Located.site_at(located: Located, address: u64) -> Option<exe.Rva> {
+    if located.layout.is_some() || address < located.base || address - located.base > std.u32.MAX.to_u64() { return .None }
+    let live = (address - located.base).to_u32()
+    if find_pair(located.keys, live) is .Some(key) { return .Some(exe.Rva { at: key.to_u64() }) }
+    if live >= located.live_code_end { return .None }
+    let low: u64 = 0
+    let high = located.by_live.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if located.by_live[middle].0 <= live { low = middle + 1 } else { high = middle }
+    }
+    if low == 0 { return .None }
+    let (start, end, function) = located.by_live[low - 1]
+    if live >= end { return .None }
+    .Some(exe.Rva { at: function_row(function).reference.to_u64() + (live - start).to_u64() })
+}
+
+/// Which of `candidates` lies at `address`. Fails when one of them is withheld and might be the one.
+pub fn Located.classify(located: Located, address: u64, candidates: [exe.Rva]) -> Option<exe.Rva> fails { exe.Withheld } {
+    if located.site_at(address) is .Some(site) {
+        for candidate in candidates { if candidate == site { return .Some(site) } }
+        return .None
+    }
+    for candidate in candidates { let _ = located.resolve(candidate)? }
+    .None
+}

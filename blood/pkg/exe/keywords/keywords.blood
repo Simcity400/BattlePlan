@@ -1,0 +1,165 @@
+/// The game's words: the number it gives to every keyword, and the modifiers it registers at fixed places.
+namespace exe.keywords
+
+priv const KEYWORDS_DIGEST: str = "bdcff1acaf45b0562819380c1c2c0dab053d16e9b18374545e8645f9ef0813fb"
+priv const KEYWORDS_DIGEST_1_20_1: str = "dcbc76e2013dd6d3cbc6ee7853009f39a26b81c2bb7a8320f1737bf830772d00"
+priv const KEYWORDS_DIGEST_1_20_2: str = "3574d20c93d22305ce426e43c7478f543c07986c4aca33101b80ffbd55769af0"
+priv const MODIFIERS_DIGEST: str = "2c399037105446b0acbb08d9865541f94942f8894accd6ba4f91a100e0e57345"
+
+pub struct KeywordTables {
+    /// (number, word), by number.
+    pub names: Vec<(u32, str)>
+    /// The word of each modifier, by its place.
+    pub modifier_names: Vec<str>
+    /// From the word in small letters to its number.
+    priv folded: Map<str, u32>
+    priv checks: NameChecks
+}
+
+/// What of these tables the rest of the program may take for granted.
+priv struct NameChecks {
+    /// Why the numbers in the registries do not hold, if so.
+    registry_keywords: Option<str>
+    /// For each `FixedToken` whether this build gives its number the reference word.
+    fixed_keywords: Vec<bool>
+    fixed_modifiers: Option<str>
+    content: [u8; 32]
+}
+
+pub fn KeywordTables.content_digest(tables: KeywordTables) -> [u8; 32] { tables.checks.content }
+
+pub fn KeywordTables.decode(program: exe.program.Program, identity: exe.build.Identity) -> KeywordTables needs { std.tasks.Tasks } fails { exe.Invalid } {
+    let site = locate_keywords(program)?
+    verify_token_initializer(program, site.token)?
+    verify_function_start(program, site.registration, "keywords")?
+    let (names, assignments) = all { try read_keyword_table(program, site), try read_modifier_table(program, site) }
+    let names = names?
+    let modifiers = resolve_modifiers(names, reduce_modifier_groups(assignments?)?)?
+    KeywordTables.recorded(move names, move modifiers, .Some(identity))
+}
+
+/// The tables from words that are known already, checked against the build they come from.
+pub fn KeywordTables.recorded(move names: Vec<(u32, str)>, move modifier_names: Vec<str>, identity: Option<exe.build.Identity>) -> KeywordTables {
+    let checks = check_names(names, modifier_names, identity)
+    let folded: Map<str, u32> = Map.new()
+    for (id, name) in names { folded.insert(std.text.ascii_lower_str(name), id) }
+    KeywordTables { names, modifier_names, folded, checks }
+}
+
+/// Made-up words that count as proven, but for those of `unproven`.
+pub fn KeywordTables.synthetic(move names: Vec<(u32, str)>, move modifier_names: Vec<str>, is_pinned: bool, unproven: [game.values.fixed_tokens.FixedToken]) -> KeywordTables {
+    names.sort_by { a, b => a.0.cmp(b.0) }
+    let tables = KeywordTables.recorded(move names, move modifier_names, .None)
+    if is_pinned {
+        let count = tables.modifier_names.len()
+        tables.checks.fixed_modifiers = if count == exe.build.FIXED_MODIFIER_GAP.to_u64() { .None } else { .Some(not_the_gap(count)) }
+    }
+    if is_pinned || !unproven.is_empty() {
+        tables.checks.fixed_keywords = [is_missing(game.values.fixed_tokens.FixedToken.at(place), unproven) for place in 0..game.values.fixed_tokens.FixedToken.COUNT]
+    }
+    tables
+}
+
+priv fn is_missing(token: game.values.fixed_tokens.FixedToken, tokens: [game.values.fixed_tokens.FixedToken]) -> bool {
+    for other in tokens { if other == token { return false } }
+    true
+}
+priv fn is_spelled(token: game.values.fixed_tokens.FixedToken, names: [(u32, str)]) -> bool {
+    if find_name(names, token.id()) is .Some(at) { token.spells(names[at].1) } else { false }
+}
+
+priv fn KeywordTables.find(tables: KeywordTables, id: u32) -> Option<u64> { find_name(tables.names, id) }
+priv fn find_name(names: [(u32, str)], id: u32) -> Option<u64> {
+    let low: u64 = 0
+    let high = names.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if names[middle].0 < id { low = middle + 1 } else { high = middle }
+    }
+    if low < names.len() && names[low].0 == id { .Some(low) } else { .None }
+}
+
+/// The word with this number.
+pub fn KeywordTables.by_id(tables: KeywordTables, id: u32) -> Option<view str> {
+    if tables.find(id) is .Some(at) { .Some(tables.names[at].1) } else { .None }
+}
+/// The number of a word, whatever its letters' case, up to its first zero byte.
+pub fn KeywordTables.id(tables: KeywordTables, word: [u8]) -> Option<u32> {
+    let end = std.bytes.find_byte(word, 0, word.len(), 0)
+    let text = (try std.bytes.to_str(word[..end])).ok()?
+    tables.folded.lookup(std.text.ascii_lower_str(text))
+}
+/// The same with the word in small letters.
+pub fn KeywordTables.static_keyword(tables: KeywordTables, word: [u8]) -> Option<(u32, str)> {
+    let id = tables.id(word)?
+    .Some((id, std.text.ascii_lower_str(tables.names[tables.find(id)?].1)))
+}
+
+/// The modifiers by place, if our numbers for them hold on this build.
+pub fn KeywordTables.fixed_modifiers(tables: KeywordTables) -> [str] from { tables } fails { exe.Invalid } {
+    if tables.checks.fixed_modifiers is .Some(why) { fail unpinned("modifier indices", why) }
+    tables.modifier_names
+}
+/// The name of one of them.
+pub fn KeywordTables.fixed_modifier_name(tables: KeywordTables, place: u32) -> view str from { tables } fails { exe.Invalid } {
+    let names = tables.fixed_modifiers()?
+    if place >= names.len() { fail exe.Invalid { why: "modifier ${exe.build.hexadecimal(place.to_u64())} is not fixed" } }
+    names[place.to_u64()]
+}
+/// Fails unless the numbers in the registries are the reference ones.
+pub fn KeywordTables.verify_registry_ids(tables: KeywordTables, is_1_20: bool) fails { exe.Invalid } {
+    if tables.checks.registry_keywords is .Some(why) { fail if is_1_20 { exe.Invalid { why: why.clone() } } else { unpinned("token ids", why) } }
+}
+
+/// Whether this build gives the token's number the reference word.
+pub fn KeywordTables.proves(tables: KeywordTables, token: game.values.fixed_tokens.FixedToken) -> bool { tables.checks.fixed_keywords[std.arena.Ordinal.index(token)] }
+/// One answer for each `FixedToken`, as `exe.sites` takes it.
+pub fn KeywordTables.fixed_words(tables: KeywordTables) -> exe.sites.FixedWords { .Checked(tables.checks.fixed_keywords.clone()) }
+/// The word itself, if it is proven.
+pub fn KeywordTables.fixed(tables: KeywordTables, token: game.values.fixed_tokens.FixedToken) -> view str from { tables } fails { exe.Invalid } {
+    if tables.proves(token) && tables.find(token.id()) is .Some(at) { return tables.names[at].1 }
+    fail exe.Invalid { why: token.mismatch() }
+}
+
+priv fn unpinned(what: str, reason: str) -> exe.Invalid {
+    exe.Invalid { why: "$what this release names in code do not hold for this build: $reason" }
+}
+priv fn not_the_gap(count: u64) -> str { "$count fixed modifiers differ from the fixed modifier gap" }
+
+priv fn check_names(names: [(u32, str)], modifiers: [str], identity: Option<exe.build.Identity>) -> NameChecks {
+    let keyword_rows = std.bytes.Bytes.new()
+    for (id, name) in names { push_row(mut keyword_rows, id.to_u64(), name) }
+    let modifier_rows = std.bytes.Bytes.new()
+    for place in 0..modifiers.len() { push_row(mut modifier_rows, place, modifiers[place]) }
+
+    let digest = keyword_digest(identity)
+    let is_1_20 = digest == .Some(KEYWORDS_DIGEST_1_20_1) || digest == .Some(KEYWORDS_DIGEST_1_20_2)
+    let registry = try exe.build.verify_digest(if is_1_20 { "registry keywords" } else { "keywords" }, keyword_rows, digest ?? KEYWORDS_DIGEST)
+    let fixed_modifiers = (try exe.build.verify_digest("modifiers", modifier_rows, MODIFIERS_DIGEST)).err().map { move refusal => refusal.why.clone() }
+    if fixed_modifiers.is_none() && modifiers.len() != exe.build.FIXED_MODIFIER_GAP.to_u64() { fixed_modifiers = .Some(not_the_gap(modifiers.len())) }
+
+    let content = std.crypto.Sha256.new()
+    content.update(keyword_rows)
+    content.update(b"\n")
+    content.update(modifier_rows)
+    NameChecks {
+        registry_keywords: registry.err().map { move refusal => refusal.why.clone() }
+        fixed_keywords: [is_spelled(game.values.fixed_tokens.FixedToken.at(place), names) for place in 0..game.values.fixed_tokens.FixedToken.COUNT]
+        fixed_modifiers
+        content: content.finish()
+    }
+}
+priv fn push_row(mut rows: std.bytes.Bytes, number: u64, name: str) {
+    rows.push_u64(number)
+    rows.push_byte('\t')
+    rows.push_str(name)
+    rows.push_byte('\n')
+}
+/// The digest that the words of a known build must have.
+priv fn keyword_digest(identity: Option<exe.build.Identity>) -> Option<str> {
+    let identity = identity?
+    if identity.is_postern_1_20_2() { .Some(KEYWORDS_DIGEST_1_20_2) }
+    else if exe.build.BUILD_1_20_1.matches(identity) { .Some(KEYWORDS_DIGEST_1_20_1) }
+    else if exe.build.PINNED_BUILD.matches(identity) || exe.build.BUILD_1_19_4_2.matches(identity) { .Some(KEYWORDS_DIGEST) }
+    else { .None }
+}
