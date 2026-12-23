@@ -277,3 +277,9 @@ pub struct ZeroSubjectInputs {
     pub relation_type: Option<u32>
     pub parties: Option<[Option<u32>; 2]>
 }
+
+/// The step that amounts of supply are stored in.
+pub const UnitSupplyInputs.STEP: record.rows.Step = record.rows.Step { raw: 1000, rounding: .HalfAwayFromZeroNonzero }
+
+/// The numbers of an air region's menu that the histories keep: places among its 89.
+pub const AIR_HISTORY_SCENARIO_CHANNELS: [u64; 9] = [43, 3, 10, 17, 51, 58, 44, 24, 65]
