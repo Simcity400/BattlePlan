@@ -1,0 +1,250 @@
+/// The terrain's shape: the grid every block shares, and each block's heights from `map/heightmap.bmp`.
+namespace z5
+
+pub struct BadFile { what: str }
+
+/// An 8-bit bitmap's palette indices, top row first.
+pub struct Bitmap {
+    width: u32
+    height: u32
+    indices: Vec<u8>
+}
+
+pub fn Bitmap.decode(file: [u8]) -> Bitmap fails { BadFile } {
+    if file.len() < 54 || file[0] != 'B' || file[1] != 'M' || file[28] != 8 || std.bytes.load_u32_le(file, 30) != 0 { fail BadFile { what: "not a plain 8-bit bitmap" } }
+    let (width, height) = (std.bytes.load_u32_le(file, 18), std.bytes.load_u32_le(file, 22))
+    let start = std.bytes.load_u32_le(file, 10).to_u64()
+    let stride = (width.to_u64() + 3) / 4 * 4
+    if height >> 31 != 0 || start + stride * height.to_u64() > file.len() { fail BadFile { what: "a bitmap that is upside down or cut short" } }
+    let indices = std.bytes.Bytes.with_capacity(width.to_u64() * height.to_u64())
+    for row in 0..height.to_u64() {
+        let from = start + (height.to_u64() - 1 - row) * stride
+        indices.push_bytes(file[from..from + width.to_u64()])
+    }
+    Bitmap { width, height, indices: std.bytes.Bytes.into_vec(move indices) }
+}
+
+/// The pixel `z` rows up from the bottom. The map repeats east to west and stops at its north edge.
+pub fn Bitmap.at(map: Bitmap, x: u32, z: u32) -> u8 {
+    let row = map.height - 1 - std.num.min(z, map.height - 1)
+    map.indices[row.to_u64() * map.width.to_u64() + (x % map.width).to_u64()]
+}
+
+/// A corner of the shared grid. On a block's rim every second corner has an `edge`, 1 to 4 for south,
+/// north, west and east: when the neighbour there is coarser, the corner slides to the next one along.
+@derive(Copy)
+priv struct Corner {
+    x: u32
+    z: u32
+    edge: u32
+}
+
+priv fn Corner.slides_north(corner: Corner) -> bool { corner.edge >= 3 }
+
+priv fn grid() -> Vec<Corner> {
+    let out: Vec<Corner> = []
+    for z in 0..=SIDE {
+        for x in 0..=SIDE {
+            let edge = if (x + z) % 2 == 0 { 0 } else if z == 0 { 1 } else if z == SIDE { 2 } else if x == 0 { 3 } else if x == SIDE { 4 } else { 0 }
+            out.push(Corner { x, z, edge })
+        }
+    }
+    out
+}
+
+pub fn grid_positions() -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for corner in grid() {
+        for part in [corner.x, corner.z, corner.edge, if corner.slides_north() { 1 } else { 0 }] { out.push_u16_le(part.to_u16()) }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Two triangles for each cell, the diagonal turning from cell to cell.
+pub fn grid_indices() -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for z in 0..SIDE {
+        for x in 0..SIDE {
+            let a = z * (SIDE + 1) + x
+            let (b, c, d) = (a + 1, a + SIDE + 1, a + SIDE + 2)
+            for corner in (if (x + z) % 2 == 0 { [a, b, d, a, d, c] } else { [a, b, c, b, d, c] }) { out.push_u16_le(corner.to_u16()) }
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Stored heights are ten times the bitmap's, and the shader takes a hundredth of them.
+const STORED_PER_PIXEL: u16 = 10
+const HEIGHT_PER_PIXEL: f32 = 0.1
+
+/// Keeps coarse blocks from raising the shore. A corner of a coarse block next to any pixel under water
+/// may be no higher than the highest such pixel, or land would show where the finest block has sea.
+pub struct Coast {
+    priv highest_wet: Option<u8>
+    /// For steps 2, 4, 8 and so on: which cells of that many pixels hold water.
+    priv wet: Vec<Vec<bool>>
+    priv map: [u32; 2]
+}
+
+priv fn cells(side: u32, step: u32) -> u32 { (side + step - 1) / step }
+
+pub fn Coast.of(heights: Bitmap, water: f32, coarsest: u32) -> Coast {
+    let highest_wet: Option<u8> = .None
+    for pixel in 0u8..=255 { if pixel.to_f32() * HEIGHT_PER_PIXEL < water { highest_wet = .Some(pixel) } }
+    let coast = Coast { highest_wet, wet: [], map: [heights.width, heights.height] }
+    let step: u32 = 2
+    while step <= coarsest {
+        let level = Vec.filled(cells(heights.width, step).to_u64() * cells(heights.height, step).to_u64(), false)
+        if highest_wet is .Some(wettest) {
+            for z in 0..heights.height {
+                for x in 0..heights.width { if heights.at(x, z) <= wettest { level[(z / step).to_u64() * cells(heights.width, step).to_u64() + (x / step).to_u64()] = true } }
+            }
+        }
+        coast.wet.push(move level)
+        step *= 2
+    }
+    coast
+}
+
+priv fn level_of(step: u32) -> u64 { if step <= 2 { 0 } else { 1 + level_of(step / 2) } }
+
+/// Whether any of the four cells that meet at a corner holds water.
+priv fn Coast.near(coast: Coast, step: u32, x: u32, z: u32) -> bool {
+    let columns = cells(coast.map[0], step)
+    let rows = cells(coast.map[1], step)
+    let wet: view Vec<bool> = coast.wet[level_of(step)]
+    for column in [(x / step + columns - 1) % columns, x / step % columns] {
+        let row = z / step
+        if row > 0 && row - 1 < rows && wet[((row - 1) * columns + column).to_u64()] { return true }
+        if row < rows && wet[(row * columns + column).to_u64()] { return true }
+    }
+    false
+}
+
+priv fn stored_height(heights: Bitmap, coast: Coast, step: u32, x: u32, z: u32) -> u16 {
+    let pixel = heights.at(x, z)
+    if step >= 2 && coast.highest_wet is .Some(cap) && pixel > cap && coast.near(step, x, z) { return cap.to_u16() * STORED_PER_PIXEL }
+    pixel.to_u16() * STORED_PER_PIXEL
+}
+
+/// The step of the block drawn at each finest block's place, or 0 where none is drawn.
+pub struct Neighbours {
+    priv columns: u32
+    priv rows: u32
+    priv steps: Vec<u32>
+}
+
+pub fn Neighbours.of(blocks: Vec<TerrainBlock>, map: [u32; 2]) -> Neighbours {
+    let (columns, rows) = (map[0] / SIDE, map[1] / SIDE)
+    let held = Neighbours { columns, rows, steps: Vec.filled(columns.to_u64() * rows.to_u64(), 0u32) }
+    for block in blocks {
+        for z in block.z / SIDE..std.num.min(block.z / SIDE + block.step, rows) {
+            for x in block.x / SIDE..std.num.min(block.x / SIDE + block.step, columns) { held.steps[(z * columns + x).to_u64()] = block.step }
+        }
+    }
+    held
+}
+
+/// The coarsest step drawn around a map corner, which rules how the shore is kept there, so that blocks
+/// that meet agree. Zero, for no rule, on the map's seam and where a finest block is among them.
+priv fn Neighbours.rule(held: Neighbours, x: u32, z: u32) -> u32 {
+    if x % (held.columns * SIDE) == 0 { return 0 }
+    let coarsest: u32 = 0
+    for column in [(x - 1) / SIDE, x / SIDE] {
+        for row in (if z == 0 { [0u32, 0] } else { [(z - 1) / SIDE, z / SIDE] }) {
+            let step = if column < held.columns && row < held.rows { held.steps[(row * held.columns + column).to_u64()] } else { 0 }
+            if step == 1 { return 0 }
+            coarsest = std.num.max(coarsest, step)
+        }
+    }
+    coarsest
+}
+
+/// Each corner's height, then the height of the corner it slides to. With `neighbours`, corners on the
+/// block's rim follow the coarsest block that meets there; without, the block's own step.
+priv fn block_heights(heights: Bitmap, coast: Coast, block: TerrainBlock, neighbours: Option<view Neighbours>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for corner in grid() {
+        out.push_u16_le(corner_height(heights, coast, block, neighbours, corner.x, corner.z))
+        let along = if corner.edge > 0 && !corner.slides_north() { 1 } else { 0 }
+        let up = if corner.slides_north() { 1 } else { 0 }
+        out.push_u16_le(corner_height(heights, coast, block, neighbours, corner.x + along, corner.z + up))
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn corner_height(heights: Bitmap, coast: Coast, block: TerrainBlock, neighbours: Option<view Neighbours>, x: u32, z: u32) -> u16 {
+    let (map_x, map_z) = (block.x + x * block.step, block.z + z * block.step)
+    let rim = x == 0 || z == 0 || x == SIDE || z == SIDE
+    let step = if rim && neighbours is .Some(held) { held.rule(map_x, map_z) } else { block.step }
+    stored_height(heights, coast, step, map_x, map_z)
+}
+
+/// Blocks that draw their heights from the same buffer, in one call.
+pub struct Batch {
+    /// Whether the heights are in `rims` and not in `stream`.
+    rims: bool
+    blocks: Vec<TerrainBlock>
+}
+
+pub struct Ground {
+    /// Every drawn block's own heights, blocks in the order of their place on the map.
+    stream: Vec<u8>
+    /// The heights of blocks whose rim has to follow a neighbour, in the order they are drawn.
+    rims: Vec<u8>
+    /// For each drawn block, batch by batch, the corner its heights start at.
+    bases: Vec<u8>
+    batches: Vec<Batch>
+}
+
+const CORNERS: u32 = (SIDE + 1) * (SIDE + 1)
+const FEWEST_BLOCKS: u64 = 512
+const FEWEST_RIMS: u64 = 64
+
+priv fn place_order(a: TerrainBlock, b: TerrainBlock) -> Ordering {
+    if a.x != b.x { a.x.cmp(b.x) } else if a.z != b.z { a.z.cmp(b.z) } else { a.step.cmp(b.step) }
+}
+
+/// The least power of two times `least` that holds `count`.
+priv fn grown(least: u64, count: u64) -> u64 { if least >= count { least } else { grown(least * 2, count) } }
+
+priv fn padded(move bytes: std.bytes.Bytes, size: u64) -> Vec<u8> {
+    bytes.push_bytes(Vec.filled(size - bytes.len(), 0u8))
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+priv fn add_to_batch(mut batches: Vec<Batch>, block: TerrainBlock, rims: bool) {
+    for i in 0..batches.len() {
+        if batches[i].rims == rims {
+            batches[i].blocks.push(block)
+            return
+        }
+    }
+    batches.push(Batch { rims, blocks: [block] })
+}
+
+pub fn ground(heights: Bitmap, coast: Coast, blocks: Vec<TerrainBlock>) -> Ground {
+    let sorted: Vec<TerrainBlock> = blocks.clone()
+    sorted.sort_by { a, b => place_order(a, b) }
+    let neighbours = Neighbours.of(blocks, [heights.width, heights.height])
+    let (stream, rims) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    for block in sorted { stream.push_bytes(block_heights(heights, coast, block, .None)) }
+    let batches: Vec<Batch> = []
+    for block in blocks {
+        let ruled = block_heights(heights, coast, block, .Some(neighbours))
+        let follows = block.step >= 2 && ruled != block_heights(heights, coast, block, .None)
+        if follows { rims.push_bytes(ruled) }
+        add_to_batch(mut batches, block, follows)
+    }
+    let bases = std.bytes.Bytes.new()
+    for batch in batches {
+        for i in 0..batch.blocks.len() {
+            let slot = if batch.rims { i } else { sorted.find_index({ other => place_order(other, batch.blocks[i]) is .Equal }) ?? 0 }
+            bases.push_u32_le(slot.to_u32() * CORNERS)
+        }
+    }
+    let slot_bytes = CORNERS.to_u64() * 4
+    let (stream_size, bases_size) = (grown(FEWEST_BLOCKS, sorted.len()) * slot_bytes, grown(4, bases.len()))
+    let rims_size = if rims.is_empty() { 0 } else { grown(FEWEST_RIMS, rims.len() / slot_bytes) * slot_bytes }
+    Ground { stream: padded(move stream, stream_size), rims: padded(move rims, rims_size), bases: padded(move bases, bases_size), batches }
+}

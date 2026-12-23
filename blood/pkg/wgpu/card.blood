@@ -1,0 +1,305 @@
+/// Opening the graphics card, sending work to it, and what went wrong as a value.
+namespace wgpu
+
+/// Why the card refused something. Once it is lost every call fails, and only a newly opened card helps.
+pub struct CardFault {
+    pub why: str
+    pub lost: bool = false
+}
+
+@derive(Copy, Eq) pub enum Backend { Vulkan, Dx12 }
+
+pub struct CardAsk {
+    /// Part of the adapter's name, in any case. Empty takes the best one there is.
+    pub adapter: str = ""
+    pub backend: Backend = .Vulkan
+}
+
+/// What an adapter may lack. A card has those it asked for and got.
+@derive(Copy) pub struct Feature {}
+pub const Feature.TEXTURE_COMPRESSION_BC: u32 = 0x04
+pub const Feature.FLOAT32_FILTERABLE: u32 = 0x0E
+pub const Feature.DUAL_SOURCE_BLENDING: u32 = 0x11
+/// Formats and sample counts beyond WebGPU's own.
+pub const Feature.ADAPTER_FORMATS: u32 = 0x0003_0002
+pub const Feature.CLAMP_TO_BORDER: u32 = 0x0003_0012
+pub const Feature.PIPELINE_CACHE: u32 = 0x0003_002B
+
+const WANTED: [u32; 6] = [
+    Feature.TEXTURE_COMPRESSION_BC, Feature.FLOAT32_FILTERABLE, Feature.DUAL_SOURCE_BLENDING
+    Feature.ADAPTER_FORMATS, Feature.CLAMP_TO_BORDER, Feature.PIPELINE_CACHE
+]
+
+/// The device, its queue and what it can do. One task owns it and sends; others may borrow it to make objects and to record.
+pub linear struct Card {
+    priv instance: CInstance
+    priv adapter: CAdapter
+    priv device: CDevice
+    priv queue: CQueue
+    pub name: str
+    priv features: Vec<u32>
+}
+
+/// Work that has been sent. The card can be asked whether it is done with it.
+@derive(Copy, Eq)
+pub struct Sent { priv number: u64 }
+
+/// Answers a device request: the device and the address and length of what C said, into the 24 bytes at `reply`.
+/// C frees its message after the callback, so that is copied.
+@c_fn("wgpu_card_ready")
+pub fn device_ready(_status: u32, device: u64, move message: CText, reply: u64, _unused: u64) {
+    provide { Memory } {
+        let why = CText.none()
+        if message.length > 0 {
+            let at = Memory.calloc(std.ffi.CSize.from_u64(message.length), std.ffi.CSize.from_u64(1))
+            if at != 0 {
+                let _ = Memory.copy_memory(at, message.at, std.ffi.CSize.from_u64(message.length))
+                why = CText { at, length: message.length }
+            }
+        }
+        // The reply is three numbers of eight bytes, in the order of the record.
+        let _ = Memory.copy_longs(reply, [device, why.at, why.length], std.ffi.CSize.from_u64(24))
+    }
+}
+
+const ANSWER_ANY_TIME: u32 = 3
+const VULKAN: u64 = 1
+const DX12: u64 = 8
+/// The driver gets no names. wgpu's own check of indirect draws stays off, because our own code writes their counts.
+const DISCARD_HAL_LABELS: u64 = 4
+
+priv fn no_callback() -> CCallbackInfo {
+    CCallbackInfo { next: 0, mode: ANSWER_ANY_TIME, callback: std.ffi.CFn.null(), user1: 0, user2: 0 }
+}
+
+priv fn open_instance(backend: Backend, mut room: Room) -> CInstance needs { Gpu } fails { CardFault } {
+    let extras = CInstanceExtras {
+        chain: CChain { next: 0, kind: INSTANCE_EXTRAS }
+        backends: if backend == .Vulkan { VULKAN } else { DX12 }, flags: DISCARD_HAL_LABELS
+        dx12_compiler: 0, gles3_minor: 0, gl_fence: 0, dxc_path: CText.none(), dxc_shader_model: 0, dx12_swapchain: 0
+        creation_budget: 0, loss_budget: 0, display_kind: 0, display: [0, 0]
+    }
+    let instance = Calls.create_instance(CInstanceDescriptor { next: room.instance_extras([extras]), feature_count: 0, features: 0, limits: 0 })
+    if instance.at == 0 { fail CardFault { why: "The graphics library did not start" } }
+    instance
+}
+
+/// An adapter's name, and its place in the order of choice: a card of its own, one inside the processor, others, a processor.
+priv fn described(adapter: CAdapter) -> (str, u32) needs { Gpu } {
+    let none = CText.none()
+    let info = CAdapterInfo { next: 0, vendor: none, architecture: none, device: none, description: none, backend: 0, kind: 0, vendor_id: 0, device_id: 0, subgroup_min: 0, subgroup_max: 0 }
+    let _ = Calls.adapter_info(adapter, mut info)
+    let name = info.device.read()
+    let rank: u32 = match info.kind {
+        1 => 0
+        2 => 1
+        3 => 3
+        _ => 2
+    }
+    Calls.free_adapter_info(info)
+    (name, rank)
+}
+
+/// The adapter that comes first in that order among those whose name holds `wanted`. The others are given back.
+priv fn choose(instance: CInstance, wanted: str) -> (CAdapter, str) needs { Gpu } fails { CardFault } {
+    let room = Room.open()
+    defer Room.close(move room)
+    let count = Calls.adapters(instance, 0, 0).to_u64()
+    let place = room.space(count * 8)
+    let _ = Calls.adapters(instance, 0, place)
+    let part = std.text.ascii_lower_str(wanted)
+    let best = CAdapter { at: 0 }
+    let best_name = ""
+    let best_rank = std.u32.MAX
+    for at in longs_at(place, count) {
+        let adapter = CAdapter { at }
+        let (name, rank) = described(adapter)
+        if rank < best_rank && std.text.ascii_lower_str(name).contains(part) {
+            if best.at != 0 { Calls.release_adapter(best) }
+            best = adapter
+            best_name = move name
+            best_rank = rank
+        } else {
+            Calls.release_adapter(adapter)
+        }
+    }
+    if best.at == 0 { fail CardFault { why: if wanted.is_empty() { "No graphics card was found" } else { "No graphics card is called $wanted" } } }
+    (best, best_name)
+}
+
+priv fn open_device(adapter: CAdapter, features: Vec<u32>, mut room: Room) -> CDevice needs { Gpu } fails { CardFault } {
+    let limits = room.space(std.mem.size_of<CLimits>())
+    let _ = Calls.adapter_limits(adapter, limits)
+    let descriptor = CDeviceDescriptor {
+        next: 0, label: CText.none(), feature_count: features.len(), features: room.features(features), limits
+        queue_next: 0, queue_label: CText.none()
+        // Without callbacks the device keeps its faults, and `Card.check` asks for them.
+        lost: no_callback(), error: CErrorCallbackInfo { next: 0, callback: std.ffi.CFn.null(), user1: 0, user2: 0 }
+    }
+    let reply = room.space(24)
+    let _ = Calls.request_device(adapter, descriptor, CCallbackInfo { callback: Calls.device_ready(), user1: reply, ..no_callback() })
+    let answer = longs_at(reply, 3)
+    let why = CText { at: answer[1], length: answer[2] }
+    let told = why.read()
+    if why.at != 0 { Memory.free(why.at) }
+    if answer[0] == 0 { fail CardFault { why: told } }
+    CDevice { at: answer[0] }
+}
+
+pub fn Card.open(ask: CardAsk) -> Card needs { Gpu } fails { CardFault } {
+    let room = Room.open()
+    defer Room.close(move room)
+    let instance = open_instance(ask.backend, mut room)?
+    errdefer Calls.release_instance(instance)
+    let (adapter, name) = choose(instance, ask.adapter)?
+    errdefer Calls.release_adapter(adapter)
+    let features: Vec<u32> = []
+    for feature in WANTED { if Calls.adapter_has(adapter, feature) != 0 { features.push(feature) } }
+    let device = open_device(adapter, features, mut room)?
+    Card { instance, adapter, device, queue: Calls.queue(device), name, features }
+}
+
+/// Waits for the card to finish what it has. Objects that were not released are lost to the program.
+pub fn Card.close(move card: Card) needs { Gpu } {
+    let Card { instance, adapter, device, queue, .. } = move card
+    Calls.release_queue(queue)
+    Calls.release_device(device)
+    Calls.release_adapter(adapter)
+    Calls.release_instance(instance)
+}
+
+pub fn Card.has(card: Card, feature: u32) -> bool { card.features.contains(feature) }
+
+/// What the library refused this thread since it last asked, or that the device is gone. Whoever calls the library asks
+/// before it answers, so that nobody hears of another's mistake. A task keeps its thread in between.
+priv fn fault_of(device: CDevice) -> Option<CardFault> needs { Gpu } {
+    let fault = CFault { kind: 0, lost: 0, message: CText.none() }
+    Calls.take_fault(device, mut fault)
+    if fault.kind == NO_ERROR && fault.lost == 0 { return .None }
+    let (why, lost) = (fault.message.read(), fault.lost != 0)
+    Calls.free_fault(fault)
+    .Some(CardFault { why, lost })
+}
+
+priv fn check_device(device: CDevice) needs { Gpu } fails { CardFault } {
+    if fault_of(device) is .Some(fault) { fail fault }
+}
+
+/// Fails if the card is lost. Everything else that goes wrong is said by the call that did it.
+pub fn Card.check(card: Card) needs { Gpu } fails { CardFault } { check_device(card.device)? }
+
+/// Ends the device as a failing driver would. Everything afterwards fails as lost. For tests of just that.
+pub fn Card.destroy(card: Card) needs { Gpu } { Calls.destroy_device(card.device) }
+
+/// Recorded commands, ready to be sent once.
+pub linear struct CommandBuffer { priv raw: CCommandBuffer }
+
+/// Drops commands that will not be sent.
+pub fn CommandBuffer.discard(move commands: CommandBuffer) needs { Gpu } {
+    let CommandBuffer { raw } = move commands
+    Calls.release_commands(raw)
+}
+
+/// Sends `work` in its order, behind everything written since the last send.
+pub fn Card.send(mut card: Card, move work: Vec<CommandBuffer>) -> Sent needs { Gpu } fails { CardFault } {
+    let raws: Vec<CCommandBuffer> = []
+    Vec.drain_with(move work) { move commands =>
+        let CommandBuffer { raw } = move commands
+        raws.push(raw)
+    }
+    let number = Calls.submit(card.queue, std.ffi.CSize.from_u64(raws.len()), raws)
+    for raw in raws { Calls.release_commands(raw) }
+    if fault_of(card.device) is .Some(fault) {
+        // What `Card.write` put aside waits for work that the card takes, and would pile up while every send fails.
+        let _ = Calls.submit(card.queue, std.ffi.CSize.from_u64(0), [])
+        // Only the first reason counts.
+        let _ = fault_of(card.device)
+        fail fault
+    }
+    Sent { number }
+}
+
+/// Sends what one encoder recorded.
+pub fn Card.send_one(mut card: Card, move commands: CommandBuffer) -> Sent needs { Gpu } fails { CardFault } {
+    let work = Vec.new_linear<CommandBuffer>()
+    work.push_linear(move commands)
+    card.send(move work)?
+}
+
+/// Whether the card has finished `sent`. Never waits.
+pub fn Card.done(card: Card, sent: Sent) -> bool needs { Gpu } fails { CardFault } {
+    let finished = Calls.has_finished(card.device, sent.number) != 0
+    card.check()?
+    finished
+}
+
+/// Waits until the card has finished `sent`.
+pub fn Card.wait(card: Card, sent: Sent) needs { Gpu } fails { CardFault } {
+    let _ = Calls.poll(card.device, 1, .Some([sent.number]))
+    card.check()?
+}
+
+/// Puts `bytes` into a buffer before the next work that is sent. Each call makes a buffer of its own; frames use a `Ring`.
+pub fn Card.write(card: Card, buffer: Buffer, at: u64, bytes: [u8]) needs { Gpu } fails { CardFault } {
+    Calls.write_buffer(card.queue, buffer, at, bytes)
+    card.check()?
+}
+
+/// The same for a texture. `row` is the bytes of one row of blocks, `rows` how many of them make a layer.
+pub fn Card.write_texture(card: Card, to: Texels, bytes: [u8], row: u32, rows: u32, size: Extent) needs { Gpu } fails { CardFault } {
+    Calls.write_texture(card.queue, raw_texels(to), bytes, CBufferLayoutOfTexels { offset: 0, row_bytes: row, rows }, size)
+    card.check()?
+}
+
+/// What a buffer holds once everything sent is done. It needs `BufferUsage.COPY_SRC`, and `size` is a multiple of four.
+pub fn Card.read_buffer(mut card: Card, from: Buffer, size: u64) -> Vec<u8> needs { Gpu } fails { CardFault } {
+    let staging = card.new_buffer(BufferAsk { label: "read back", size, usage: BufferUsage.MAP_READ | BufferUsage.COPY_DST })?
+    defer staging.release()
+    let encoder = card.encoder()
+    encoder.copy_span(Span { buffer: from, at: 0, len: size }, staging, 0)
+    let _ = card.send_one(encoder.finish()?)?
+    let at = card.map_to_read(staging, size)?
+    bytes_at(at, size)
+}
+
+/// Waits for the card, and answers where the bytes of `staging` are until it is released.
+priv fn Card.map_to_read(card: Card, staging: Buffer, size: u64) -> u64 needs { Gpu } fails { CardFault } {
+    let _ = Calls.map(staging, MAP_READ, std.ffi.CSize.from_u64(0), std.ffi.CSize.from_u64(size), no_callback())
+    let _ = Calls.poll(card.device, 1, .None)
+    card.check()?
+    let at = Calls.mapped_to_read(staging, std.ffi.CSize.from_u64(0), std.ffi.CSize.from_u64(size))
+    if at == 0 {
+        card.check()?
+        fail CardFault { why: "The graphics card gave nothing to read" }
+    }
+    at
+}
+
+/// Rows in a buffer that textures are copied from or to begin at multiples of this.
+pub const COPY_ROW: u64 = 256
+
+/// The texels of a finished picture's first mip and layer, rows without padding. Waits for the card.
+pub fn Card.read_texture(mut card: Card, texture: Texture, format: TextureFormat, width: u32, height: u32) -> Vec<u8> needs { Gpu } fails { CardFault } {
+    let .Some((bytes, side)) = format.block() else { fail CardFault { why: "Texels of this format cannot be read back" } }
+    let row = up_to_step(width.to_u64(), side.to_u64()) / side.to_u64() * bytes.to_u64()
+    let rows = (up_to_step(height.to_u64(), side.to_u64()) / side.to_u64()).to_u32()
+    let padded = up_to_step(row, COPY_ROW)
+    let size = padded * rows.to_u64()
+    let staging = card.new_buffer(BufferAsk { label: "read back", size, usage: BufferUsage.MAP_READ | BufferUsage.COPY_DST })?
+    defer staging.release()
+    let encoder = card.encoder()
+    encoder.copy_to_buffer(Texels.of(texture), staging, 0, padded.to_u32(), rows, Extent { width, height })
+    let _ = card.send_one(encoder.finish()?)?
+    let from = card.map_to_read(staging, size)?
+    let out = Vec.filled(row * rows.to_u64(), 0u8)
+    for y in 0..rows.to_u64() {
+        let _ = Memory.copy_out(mut out[y * row..(y + 1) * row], from + y * padded, std.ffi.CSize.from_u64(row))
+    }
+    out
+}
+
+/// The library's own version.
+pub fn version() -> str needs { Gpu } {
+    let v = Calls.version()
+    "${v >> 24}.${v >> 16 & 255}.${v >> 8 & 255}.${v & 255}"
+}
