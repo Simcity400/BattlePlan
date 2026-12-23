@@ -415,6 +415,7 @@ pub fn fixture_projects_recording(path: &std::path::Path, campaign: &[u8]) {
  zz_mod_push:0 \"Research Push\"
  POLITICS_ADD_POLITICAL_POWER:0 \"$VAL|1$\"
  SPECIAL_PROJECT_REWARDS_HEADER_TEXT:0 \"Outputs\"
+ SPECIAL_PROJECT_RESEARCH_OUTPUT:0 \"On Completion\"
 ";
     let template_line = content_reader_key_names::characters::parse_scientist_visibility_templates(SCIENTIST_CONTENT.as_bytes()).ok().and_then(|templates| templates.first().map(|template| template.line)).unwrap_or_default();
     let extra = |hour: i32, frame: &mut DecodedFrame| {
