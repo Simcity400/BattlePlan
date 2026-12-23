@@ -26,11 +26,14 @@ test "a card leaves out what is on the screen" {
 test "names of the game's files stay off a card" {
     let tip = Tooltip { title: "x", hour: .None, rows: [TipRow { label: "Key", tip: .Text("infantry_equipment_1") }], anchor: draw.marks.Rect {} }
     assert tip.lines(9).is_empty()
+    let number = Tooltip { title: "x", hour: .None, rows: [TipRow { label: "Turn", tip: .Text("1_2") }], anchor: draw.marks.Rect {} }
+    assert number.lines(9).len() == 1
 }
 test "a name is cut where it still says which one it is" {
     assert unique_ends(["1st Panzer Division", "1st Infantry Division", "Hood"]) == [10, 12, 4]
     assert first_word("12 - Panzer Lehr") == "12 - Panzer"
     assert word_ends("a (b)") == [1]
+    assert word_ends("Hood ( sunk") == [4]
 }
 test "a click on a legend hides and shows" {
     assert toggled(["a"], "b") == ["a", "b"] && toggled(["a", "b"], "a") == ["b"]
