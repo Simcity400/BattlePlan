@@ -1,0 +1,367 @@
+/// The game's own shader files (`gfx/FX/*.shader` and `*.fxh`): what they declare, and the HLSL text of
+/// one technique, put together in the order the game does.
+namespace shade
+
+/// Why a shader can't be had.
+pub struct ShaderFault { pub why: str }
+
+pub struct EffectSampler {
+    name: str
+    slot: u32 = 0
+    kind: str = "2d"
+    mag: str = "linear"
+    min: str = "linear"
+    mip: str = "linear"
+    u: str = "wrap"
+    v: str = "wrap"
+    least_level: u32 = 0
+    greatest_level: u32 = 1024
+}
+
+priv struct Named {
+    name: str
+    text: str
+}
+
+priv struct Snippet {
+    path: str
+    name: str
+    text: str
+}
+
+priv struct ConstantBlock {
+    slot: u32
+    members: str
+}
+
+/// What one stage of a file declares. Shared declarations have a stage of their own.
+pub struct EffectStage {
+    samplers: Vec<EffectSampler> = []
+    priv blocks: Vec<ConstantBlock> = []
+    priv structs: Vec<Named> = []
+    priv shared: Vec<Snippet> = []
+    priv entries: Vec<Snippet> = []
+}
+
+pub struct Technique {
+    name: str
+    vertex: str = ""
+    pixel: str = ""
+    defines: Vec<str> = []
+}
+
+pub struct Effect {
+    both: EffectStage
+    vertex: EffectStage
+    pixel: EffectStage
+    techniques: Vec<Technique>
+    priv header: Snippet
+}
+
+priv enum Token {
+    Word(str)
+    Quoted(str)
+    Code(str)
+    Mark(u8)
+    End
+}
+
+priv struct Reader {
+    text: str
+    at: u64 = 0
+}
+
+priv fn is_space(c: u8) -> bool { c == ' ' || c >= '\t' && c <= '\r' }
+priv fn is_mark(c: u8) -> bool { c == '=' || c == '<' || c == '>' || c == '{' || c == '}' || c == '(' || c == ')' || c == ',' }
+/// A semicolon starts a comment in these files, as a hash does.
+priv fn starts_comment(c: u8) -> bool { c == '#' || c == ';' || c == '!' }
+
+priv fn Reader.skip_line(mut reader: Reader) { while reader.at < reader.text.len() && reader.text.byte(reader.at) != '\n' { reader.at += 1 } }
+
+/// The text up to `]]`. The rest of the line that opens the code is not part of it.
+priv fn Reader.code(mut reader: Reader) -> str {
+    let from = reader.at
+    while from < reader.text.len() && is_space(reader.text.byte(from)) && reader.text.byte(from) != '\n' { from += 1 }
+    if from < reader.text.len() && reader.text.byte(from) == '\n' { from += 1 }
+    let end = reader.text.find_from("]]", from) ?? reader.text.len()
+    reader.at = std.num.min(end + 2, reader.text.len())
+    let code = reader.text[from..end].clone()
+    code
+}
+
+priv fn Reader.next(mut reader: Reader) -> Token {
+    while reader.at < reader.text.len() {
+        let c = reader.text.byte(reader.at)
+        if is_space(c) { reader.at += 1 } else if starts_comment(c) { reader.skip_line() } else { break }
+    }
+    if reader.at >= reader.text.len() { return .End }
+    let c = reader.text.byte(reader.at)
+    let from = reader.at
+    reader.at += 1
+    if is_mark(c) { return .Mark(c) }
+    if c == '"' {
+        while reader.at < reader.text.len() && reader.text.byte(reader.at) != '"' { reader.at += 1 }
+        reader.at += 1
+        let quoted = reader.text[from + 1..reader.at - 1].clone()
+        return .Quoted(move quoted)
+    }
+    while reader.at < reader.text.len() {
+        let c = reader.text.byte(reader.at)
+        if is_space(c) || is_mark(c) || starts_comment(c) || c == '"' { break }
+        reader.at += 1
+    }
+    let word = reader.text[from..reader.at].clone()
+    if word == "[[" { .Code(reader.code()) } else { .Word(move word) }
+}
+
+/// The next word or quoted text, or an empty one at a closing brace or the end. Other marks are passed over.
+priv fn Reader.word(mut reader: Reader) -> str {
+    loop {
+        match reader.next() {
+            .Word(text) | .Quoted(text) => return text.clone()
+            .Mark(c) => { if c == '}' { return "" } }
+            .Code(_) => ()
+            .End => return ""
+        }
+    }
+}
+
+/// The next word in lower case, which is how the game compares its own words.
+priv fn Reader.key(mut reader: Reader) -> str { std.text.ascii_lower_str(reader.word()) }
+
+priv fn Reader.code_after(mut reader: Reader) -> str { if reader.next() is .Code(text) { text.clone() } else { "" } }
+
+priv fn Reader.words(mut reader: Reader) -> Vec<str> {
+    let out: Vec<str> = []
+    loop {
+        let word = reader.word()
+        if word.is_empty() { return out }
+        out.push(move word)
+    }
+}
+
+priv fn whole(text: str, otherwise: u32) -> u32 { (std.num.parse_u64(text) ?? otherwise.to_u64()).to_u32() }
+
+priv fn read_samplers(mut reader: Reader, mut stage: EffectStage) {
+    loop {
+        let name = reader.word()
+        if name.is_empty() { return }
+        let sampler = EffectSampler { name }
+        loop {
+            let key = reader.key()
+            if key.is_empty() { break }
+            let value = reader.key()
+            match key {
+                "index" => sampler.slot = whole(value, 0)
+                "type" => sampler.kind = value
+                "magfilter" => sampler.mag = value
+                "minfilter" => sampler.min = value
+                "mipfilter" => sampler.mip = value
+                "addressu" => sampler.u = value
+                "addressv" => sampler.v = value
+                "mipmapminlod" => sampler.least_level = whole(value, 0)
+                "mipmapmaxlod" => sampler.greatest_level = whole(value, 1024)
+                _ => ()
+            }
+        }
+        stage.samplers.push(move sampler)
+    }
+}
+
+priv fn read_struct(mut reader: Reader) -> Named {
+    let name = reader.word()
+    let text = ""
+    loop {
+        let kind = reader.word()
+        if kind.is_empty() { return Named { name, text } }
+        if kind.starts_with("@") {
+            text.push(if kind == "@ifdef" { "#ifdef ${reader.word()}\n" } else { "#${kind[1..]}\n" })
+            continue
+        }
+        let member = reader.word()
+        let _ = reader.word()
+        text.push("$kind $member : ${reader.word()};\n")
+    }
+}
+
+priv fn read_block(mut reader: Reader) -> ConstantBlock {
+    let slot = whole(reader.word(), 0)
+    let _ = reader.word()
+    let words = reader.words()
+    let members = ""
+    for i in 0..words.len() / 2 { members.push("${words[i * 2]} ${words[i * 2 + 1]};\n") }
+    ConstantBlock { slot, members }
+}
+
+/// Reads one declaration when `key` names one that a stage may hold.
+priv fn read_declaration(mut reader: Reader, key: str, path: str, mut stage: EffectStage) {
+    match key {
+        "samplers" => read_samplers(mut reader, mut stage)
+        "vertexstruct" => stage.structs.push(read_struct(mut reader))
+        "constantbuffer" => stage.blocks.push(read_block(mut reader))
+        "maincode" => {
+            let name = reader.word()
+            stage.entries.push(Snippet { path: path.clone(), name, text: reader.code_after() })
+        }
+        "code" => {
+            let last = stage.shared.len() - 1
+            stage.shared[last].text.push(reader.code_after())
+        }
+        _ => ()
+    }
+}
+
+priv fn read_stage(mut reader: Reader, path: str, mut stage: EffectStage) {
+    loop {
+        let key = reader.key()
+        if key.is_empty() { return }
+        read_declaration(mut reader, key, path, mut stage)
+    }
+}
+
+priv fn read_technique(mut reader: Reader) -> Technique {
+    let technique = Technique { name: reader.word() }
+    loop {
+        let key = reader.key()
+        match key {
+            "" => return technique
+            "vertexshader" => technique.vertex = reader.word()
+            "pixelshader" => technique.pixel = reader.word()
+            "defines" => technique.defines = reader.words()
+            _ => { let _ = reader.word() }
+        }
+    }
+}
+
+const FOLDER: str = "gfx/FX/"
+
+priv fn read_part(game: str, path: str) -> str needs { std.sys.Fs } fails { ShaderFault } {
+    std.sys.Fs.read_text(std.path.join(game, path)) catch {
+        std.sys.IoError { .. } => fail ShaderFault { why: "$path could not be read" }
+        std.Malformed { at } => fail ShaderFault { why: "$path is not text at byte $at" }
+    }
+}
+
+/// Reads a file after the files it includes, each once.
+priv fn read_file(game: str, name: str, mut seen: Set<str>, mut effect: Effect) needs { std.sys.Fs } fails { ShaderFault } {
+    let path = "$FOLDER$name"
+    if !seen.insert(path.clone()) { return }
+    let reader = Reader { text: read_part(game, path)? }
+    let techniques: Vec<Technique> = []
+    let (both, vertex, pixel) = (EffectStage {}, EffectStage {}, EffectStage {})
+    for stage in [0u8, 1, 2] {
+        let snippet = Snippet { path: path.clone(), name: "", text: "" }
+        if stage == 0 { both.shared.push(snippet) } else if stage == 1 { vertex.shared.push(snippet) } else { pixel.shared.push(snippet) }
+    }
+    while reader.at < reader.text.len() {
+        let key = reader.key()
+        match key {
+            "includes" => for other in reader.words() { read_file(game, other, mut seen, mut effect)? }
+            "vertexshader" => read_stage(mut reader, path, mut vertex)
+            "pixelshader" => read_stage(mut reader, path, mut pixel)
+            "effect" => techniques.push(read_technique(mut reader))
+            "blendstate" | "depthstencilstate" | "rasterizerstate" => { let _ = reader.words() }
+            _ => read_declaration(mut reader, key, path, mut both)
+        }
+    }
+    effect.techniques = move techniques
+    effect.both.append(move both)
+    effect.vertex.append(move vertex)
+    effect.pixel.append(move pixel)
+}
+
+priv fn EffectStage.append(mut stage: EffectStage, move more: EffectStage) {
+    let EffectStage { samplers, blocks, structs, shared, entries } = more
+    stage.samplers.append_move(move samplers)
+    stage.blocks.append_move(move blocks)
+    stage.structs.append_move(move structs)
+    stage.shared.append_move(move shared)
+    stage.entries.append_move(move entries)
+}
+
+pub fn Effect.load(game: str, name: str) -> Effect needs { std.sys.Fs } fails { ShaderFault } {
+    let header = "${FOLDER}defines_hlsl_dx11.fxh"
+    let effect = Effect {
+        both: EffectStage {}, vertex: EffectStage {}, pixel: EffectStage {}, techniques: []
+        header: Snippet { path: header.clone(), name: "", text: read_part(game, header)? }
+    }
+    let seen: Set<str> = Set.new()
+    read_file(game, name, mut seen, mut effect)?
+    effect
+}
+
+pub fn Effect.technique(effect: Effect, name: str) -> Technique fails { ShaderFault } {
+    for technique in effect.techniques { if technique.name == name { return technique.clone() } }
+    fail ShaderFault { why: "The shader has no part called $name" }
+}
+
+@derive(Copy, Eq)
+pub enum Stage {
+    Vertex
+    Pixel
+}
+
+pub fn Effect.stage(effect: Effect, stage: Stage) -> view EffectStage { if stage is .Vertex { effect.vertex } else { effect.pixel } }
+
+/// The constant blocks a stage can read, shared ones first.
+pub fn Effect.block_slots(effect: Effect, stage: Stage) -> Vec<u32> {
+    let slots: Vec<u32> = []
+    for block in effect.both.blocks { slots.push(block.slot) }
+    for block in effect.stage(stage).blocks { slots.push(block.slot) }
+    slots
+}
+
+priv fn push_snippet(mut out: str, snippet: Snippet) { out.push("\n#line 1 \"${snippet.path}\"\n${snippet.text}\n") }
+
+priv fn push_sampler(mut out: str, sampler: EffectSampler) {
+    let kind = if sampler.kind == "cube" { "Cube" } else { "2D" }
+    let name: view str = sampler.name
+    let slot = sampler.slot
+    out.push("Texture$kind ${name}_Texture : register(t$slot);\n")
+    out.push("SamplerState ${name}_Sampler : register(s$slot);\n")
+    out.push("#define $name CreateSampler$kind(${name}_Texture, ${name}_Sampler)\n")
+}
+
+priv fn push_blocks(mut out: str, blocks: Vec<ConstantBlock>) {
+    for block in blocks { out.push("cbuffer dx11_cb${block.slot} : register(b${block.slot}) {\n${block.members}\n}\n") }
+}
+
+priv fn push_structs(mut out: str, structs: Vec<Named>) { for shape in structs { out.push("struct ${shape.name} {\n${shape.text}\n};\n") } }
+
+/// A shader may not make the compiler open files on this computer. The viewer rewrites such lines; no
+/// shader of the map has one, so here they are refused.
+const NO_FILES: str = "#undef __has_include\n#undef __has_include_next\n#line 1\n"
+
+/// The text the shader compiler gets. `defines` hold for every shader of the map.
+pub fn Effect.hlsl(effect: Effect, technique: Technique, stage: Stage, defines: Vec<str>) -> str fails { ShaderFault } {
+    let own: view EffectStage = effect.stage(stage)
+    let entry = if stage is .Vertex { technique.vertex } else { technique.pixel }
+    let out = "$NO_FILES#define ${if stage is .Vertex { "VERTEX_SHADER" } else { "PIXEL_SHADER" }}\n"
+    for define in defines { out.push("#define $define\n") }
+    for define in technique.defines { out.push("#define $define\n") }
+    push_snippet(mut out, effect.header)
+    for sampler in own.samplers { push_sampler(mut out, sampler) }
+    push_blocks(mut out, effect.both.blocks)
+    push_blocks(mut out, own.blocks)
+    push_structs(mut out, effect.both.structs)
+    push_structs(mut out, own.structs)
+    for snippet in effect.both.shared { push_snippet(mut out, snippet) }
+    for snippet in own.shared { push_snippet(mut out, snippet) }
+    push_snippet(mut out, entry_of(effect.both, own, entry)?)
+    if out.contains("#include") || out.contains("\0") { fail ShaderFault { why: "${effect.header.path} includes a file by itself" } }
+    out
+}
+
+priv fn entry_of(both: EffectStage, own: EffectStage, name: str) -> Snippet fails { ShaderFault } {
+    for snippet in both.entries { if snippet.name == name { return snippet.clone() } }
+    for snippet in own.entries { if snippet.name == name { return snippet.clone() } }
+    fail ShaderFault { why: "The shader has no part called $name" }
+}
+
+/// What the viewer defines for a map of this size: three decimals, and no padding to powers of two.
+pub fn map_defines(map: [u32; 2]) -> Vec<str> {
+    ["MAP_SIZE_X ${map[0]}.000", "MAP_SIZE_Y ${map[1]}.000", "GRADIENT_BORDERS", "MAP_POW2_X 1.000", "MAP_POW2_Y 1.000", "FOW_POW2_X 1.000", "FOW_POW2_Y 1.000"]
+}
+
+/// Vertex shaders bind slot n at 2n, pixel shaders at 2n + 1.
+pub fn binding_of(slot: u32, stage: Stage) -> u32 { if stage is .Vertex { slot * 2 } else { slot * 2 + 1 } }

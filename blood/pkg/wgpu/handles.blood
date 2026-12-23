@@ -1,0 +1,53 @@
+/// The card's own objects. Each is an address that only this package can see or make. They are copied like numbers, so
+/// whoever made one gives it back once, with `release`; the card keeps it until the commands that use it are done.
+namespace wgpu
+
+/// What a function that uses the card needs, on any task. A program provides the two by name: the compiler refuses a bundle there.
+pub bundle Gpu = { Calls, Memory }
+
+@derive(Copy, Eq) @repr(transparent) pub struct Buffer { priv at: u64 }
+@derive(Copy, Eq) @repr(transparent) pub struct Texture { priv at: u64 }
+@derive(Copy, Eq) @repr(transparent) pub struct TextureView { priv at: u64 }
+@derive(Copy, Eq) @repr(transparent) pub struct Sampler { priv at: u64 }
+@derive(Copy, Eq) @repr(transparent) pub struct ShaderModule { priv at: u64 }
+@derive(Copy, Eq) @repr(transparent) pub struct BindGroupLayout { priv at: u64 }
+@derive(Copy, Eq) @repr(transparent) pub struct PipelineLayout { priv at: u64 }
+@derive(Copy, Eq) @repr(transparent) pub struct BindGroup { priv at: u64 }
+@derive(Copy, Eq) @repr(transparent) pub struct RenderPipeline { priv at: u64 }
+@derive(Copy, Eq) @repr(transparent) pub struct ComputePipeline { priv at: u64 }
+
+pub fn Buffer.release(buffer: Buffer) needs { Gpu } { Calls.release_buffer(buffer) }
+pub fn Texture.release(texture: Texture) needs { Gpu } { Calls.release_texture(texture) }
+pub fn TextureView.release(view: TextureView) needs { Gpu } { Calls.release_view(view) }
+pub fn Sampler.release(sampler: Sampler) needs { Gpu } { Calls.release_sampler(sampler) }
+pub fn ShaderModule.release(module: ShaderModule) needs { Gpu } { Calls.release_shader(module) }
+pub fn BindGroupLayout.release(layout: BindGroupLayout) needs { Gpu } { Calls.release_group_layout(layout) }
+pub fn PipelineLayout.release(layout: PipelineLayout) needs { Gpu } { Calls.release_layout(layout) }
+pub fn BindGroup.release(group: BindGroup) needs { Gpu } { Calls.release_group(group) }
+pub fn RenderPipeline.release(pipeline: RenderPipeline) needs { Gpu } { Calls.release_render_pipeline(pipeline) }
+pub fn ComputePipeline.release(pipeline: ComputePipeline) needs { Gpu } { Calls.release_compute_pipeline(pipeline) }
+
+/// A stretch of a buffer.
+@derive(Copy, Eq)
+pub struct Span {
+    pub buffer: Buffer
+    pub at: u64
+    pub len: u64
+}
+
+pub fn Buffer.whole(buffer: Buffer) -> Span { Span { buffer, at: 0, len: WHOLE_SIZE } }
+
+@repr(C) @derive(Copy, Eq)
+pub struct Extent {
+    pub width: u32
+    pub height: u32
+    pub layers: u32 = 1
+}
+
+@repr(C) @derive(Copy)
+pub struct Color {
+    pub r: f64
+    pub g: f64
+    pub b: f64
+    pub a: f64
+}
