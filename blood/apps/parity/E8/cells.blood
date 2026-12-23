@@ -1,0 +1,524 @@
+/// The rows of the comparison, each value in the order of `land.rs`.
+namespace parity_e8
+
+impl E8Cells for engine.land.BattleSoundsRow {
+    fn e8_cells(value: engine.land.BattleSoundsRow, mut out: str) {
+        value.ordinal.e8_cells(mut out)
+        value.center_x.e8_cells(mut out)
+        value.center_z.e8_cells(mut out)
+        value.radius.e8_cells(mut out)
+        value.provinces_start.e8_cells(mut out)
+        value.provinces_len.e8_cells(mut out)
+        value.sounding.e8_cells(mut out)
+        value.object.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.WidthTerm {
+    fn e8_cells(value: engine.land.WidthTerm, mut out: str) {
+        value.subunit.e8_cells(mut out)
+        value.count.e8_cells(mut out)
+        value.width.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.ContextModifier {
+    fn e8_cells(value: engine.land.ContextModifier, mut out: str) {
+        value.raw.e8_cells(mut out)
+        value.present.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.DivisionCombatInputsContextRow {
+    fn e8_cells(value: engine.land.DivisionCombatInputsContextRow, mut out: str) {
+        value.template.e8_cells(mut out)
+        value.leader_modifier_kind.e8_cells(mut out)
+        all(mut out, value.country_modifiers)
+        all(mut out, value.leader_modifiers)
+        for inner in value.modifier_metadata { all(mut out, inner) }
+        value.feature_flags.e8_cells(mut out)
+        value.eligibility_callback.e8_cells(mut out)
+        value.base_speed.e8_cells(mut out)
+        value.width_term_count.e8_cells(mut out)
+        value.owner.e8_cells(mut out)
+        value.country_accumulator.e8_cells(mut out)
+        value.leader_accumulator.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.DivisionCombatInputsModifier {
+    fn e8_cells(value: engine.land.DivisionCombatInputsModifier, mut out: str) {
+        value.id.e8_cells(mut out)
+        value.value_a.e8_cells(mut out)
+        value.value_b.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.DivisionCombatInputsRow {
+    fn e8_cells(value: engine.land.DivisionCombatInputsRow, mut out: str) {
+        value.division.e8_cells(mut out)
+        value.naming.e8_cells(mut out)
+        value.strength_combat_factor.e8_cells(mut out)
+        all(mut out, value.fuel_inputs)
+        all(mut out, value.stat_values)
+        value.armour.e8_cells(mut out)
+        value.piercing.e8_cells(mut out)
+        value.air_attack.e8_cells(mut out)
+        value.reconnaissance.e8_cells(mut out)
+        value.initiative.e8_cells(mut out)
+        value.commander.e8_cells(mut out)
+        all(mut out, value.scales)
+        value.direction_group.e8_cells(mut out)
+        value.categories.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.ExileRow {
+    fn e8_cells(value: engine.land.ExileRow, mut out: str) {
+        value.origin_type.e8_cells(mut out)
+        value.country.e8_cells(mut out)
+        value.country_fallback.e8_cells(mut out)
+        value.cores.e8_cells(mut out)
+        value.occupiers.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.army.NameGroupMemberInputs {
+    fn e8_cells(value: engine.army.NameGroupMemberInputs, mut out: str) {
+        value.kind.e8_cells(mut out)
+        value.order.e8_cells(mut out)
+        value.ordered.e8_cells(mut out)
+        value.programmatic.e8_cells(mut out)
+        value.custom.e8_cells(mut out)
+        value.group.e8_cells(mut out)
+        value.template.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.InvasionPreparationsRow {
+    fn e8_cells(value: engine.land.InvasionPreparationsRow, mut out: str) {
+        value.owner_group.e8_cells(mut out)
+        value.instance.e8_cells(mut out)
+        value.progress.e8_cells(mut out)
+        value.target.e8_cells(mut out)
+        value.country_term.e8_cells(mut out)
+        value.relation_term.e8_cells(mut out)
+        value.relation_bonus.e8_cells(mut out)
+        value.leader_term.e8_cells(mut out)
+        value.leader_applies.e8_cells(mut out)
+        value.days_term.e8_cells(mut out)
+        value.unit_owner.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.ship.SkillDefinition {
+    fn e8_cells(value: engine.ship.SkillDefinition, mut out: str) {
+        value.present.e8_cells(mut out)
+        value.valid.e8_cells(mut out)
+        value.level.e8_cells(mut out)
+        value.required_experience.e8_cells(mut out)
+        value.category.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.army.CommanderTrait {
+    fn e8_cells(value: engine.army.CommanderTrait, mut out: str) {
+        value.token_id.e8_cells(mut out)
+        value.definition_ordinal.e8_cells(mut out)
+        value.kind.e8_cells(mut out)
+        value.relevant.e8_cells(mut out)
+        value.token_start.e8_cells(mut out)
+        value.token_len.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.army.CommanderLearningTrait {
+    fn e8_cells(value: engine.army.CommanderLearningTrait, mut out: str) {
+        value.token_id.e8_cells(mut out)
+        value.definition_ordinal.e8_cells(mut out)
+        value.required_experience.e8_cells(mut out)
+        value.experience.e8_cells(mut out)
+        value.token_start.e8_cells(mut out)
+        value.token_len.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.SideDetails {
+    fn e8_cells(value: engine.land.SideDetails, mut out: str) {
+        value.committed_start.e8_cells(mut out)
+        value.committed_len.e8_cells(mut out)
+        value.reserve_start.e8_cells(mut out)
+        value.reserve_len.e8_cells(mut out)
+        value.tactic_id.e8_cells(mut out)
+        value.tactic_kind.e8_cells(mut out)
+        value.tactic_counter_id.e8_cells(mut out)
+        value.tactic_token.e8_cells(mut out)
+        value.air_counts.e8_cells(mut out)
+        value.anti_air_attack.e8_cells(mut out)
+        value.air_kills.e8_cells(mut out)
+        all(mut out, value.damage)
+        all(mut out, value.organisation_loss)
+        value.organisation_loss_count.e8_cells(mut out)
+        value.commander.e8_cells(mut out)
+        value.commander_skill.e8_cells(mut out)
+        value.commander_category.e8_cells(mut out)
+        value.commander_country.e8_cells(mut out)
+        value.commander_experience.e8_cells(mut out)
+        value.next_skill.e8_cells(mut out)
+        value.learning_threshold.e8_cells(mut out)
+        if value.skill_modifiers is .Some(found) { all(mut out, found) } else { out.push(" -") }
+        all(mut out, value.side_input_refusals)
+        value.commander_name_token.e8_cells(mut out)
+        value.commander_description_token.e8_cells(mut out)
+        value.commander_formation.e8_cells(mut out)
+        value.presentation.e8_cells(mut out)
+        value.traits_start.e8_cells(mut out)
+        value.traits_len.e8_cells(mut out)
+        value.timed_traits_start.e8_cells(mut out)
+        value.timed_traits_len.e8_cells(mut out)
+        value.learning_traits.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.DetailsRow {
+    fn e8_cells(value: engine.land.DetailsRow, mut out: str) {
+        value.id.e8_cells(mut out)
+        value.province.e8_cells(mut out)
+        value.phase.e8_cells(mut out)
+        value.width_factor.e8_cells(mut out)
+        value.attacker_bonus.e8_cells(mut out)
+        value.defender_bonus.e8_cells(mut out)
+        value.stored_terrain_valid.e8_cells(mut out)
+        value.stored_terrain_name.e8_cells(mut out)
+        all(mut out, value.sides)
+        value.border_war.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.army.WeightRow {
+    fn e8_cells(value: engine.army.WeightRow, mut out: str) {
+        value.country.e8_cells(mut out)
+        value.tactic_id.e8_cells(mut out)
+        value.modifier_key.e8_cells(mut out)
+        value.metadata_flags.e8_cells(mut out)
+        value.metadata_gate.e8_cells(mut out)
+        value.country_factor_raw.e8_cells(mut out)
+        value.accumulator_raw.e8_cells(mut out)
+        value.accumulator_entry_present.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.equipment.ParadropPreparationTerms {
+    fn e8_cells(value: engine.equipment.ParadropPreparationTerms, mut out: str) {
+        value.target.e8_cells(mut out)
+        value.country_term.e8_cells(mut out)
+        value.relation_term.e8_cells(mut out)
+        value.leader_term.e8_cells(mut out)
+        value.days_term.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.equipment.ParadropPreparationInputs {
+    fn e8_cells(value: engine.equipment.ParadropPreparationInputs, mut out: str) {
+        value.progress.e8_cells(mut out)
+        value.terms.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.equipment.OrderExecutionInputs {
+    fn e8_cells(value: engine.equipment.OrderExecutionInputs, mut out: str) {
+        value.route_is_ok.e8_cells(mut out)
+        value.paradrop.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.equipment.ParadropTransportModifiers {
+    fn e8_cells(value: engine.equipment.ParadropTransportModifiers, mut out: str) {
+        value.country_term.e8_cells(mut out)
+        value.commander_term.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.equipment.DivisionOrderTransportInputs {
+    fn e8_cells(value: engine.equipment.DivisionOrderTransportInputs, mut out: str) {
+        value.naval_weight.e8_cells(mut out)
+        value.paradrop_eligible.e8_cells(mut out)
+        value.paradrop_modifiers.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.UnitRow {
+    fn e8_cells(value: engine.land.UnitRow, mut out: str) {
+        value.division.e8_cells(mut out)
+        value.inputs.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.SupplyNodeRow {
+    fn e8_cells(value: engine.land.SupplyNodeRow, mut out: str) {
+        value.country.e8_cells(mut out)
+        value.index.e8_cells(mut out)
+        value.province.e8_cells(mut out)
+        value.kind.e8_cells(mut out)
+        value.flag.e8_cells(mut out)
+        value.available.e8_cells(mut out)
+        value.consumed.e8_cells(mut out)
+        value.parent.e8_cells(mut out)
+        value.route.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.SupplyRouteRow {
+    fn e8_cells(value: engine.land.SupplyRouteRow, mut out: str) {
+        value.r#from.e8_cells(mut out)
+        value.to.e8_cells(mut out)
+        value.break_after.e8_cells(mut out)
+        value.start.e8_cells(mut out)
+        value.len.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.ProvinceObservation {
+    fn e8_cells(value: engine.land.ProvinceObservation, mut out: str) {
+        value.country.e8_cells(mut out)
+        value.index.e8_cells(mut out)
+        value.province.e8_cells(mut out)
+        value.role.e8_cells(mut out)
+        value.check.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.TemplateHqContextDeployment {
+    fn e8_cells(value: engine.land.TemplateHqContextDeployment, mut out: str) {
+        value.country.e8_cells(mut out)
+        value.priority.e8_cells(mut out)
+        value.allow_zero.e8_cells(mut out)
+        value.assembled_manpower.e8_cells(mut out)
+        value.requested_manpower.e8_cells(mut out)
+        value.order.e8_cells(mut out)
+        value.requisitioned.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.TemplateHqContextHeader {
+    fn e8_cells(value: engine.land.TemplateHqContextHeader, mut out: str) {
+        value.holder.e8_cells(mut out)
+        value.target.e8_cells(mut out)
+        all(mut out, value.state)
+        value.deployment.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.TemplateHqContextEquipment {
+    fn e8_cells(value: engine.land.TemplateHqContextEquipment, mut out: str) {
+        value.variant.e8_cells(mut out)
+        value.amount.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.TemplateHqContextRequirement {
+    fn e8_cells(value: engine.land.TemplateHqContextRequirement, mut out: str) {
+        value.token.e8_cells(mut out)
+        value.amount.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.ActiveAbilityRecordRow {
+    fn e8_cells(value: engine.land.ActiveAbilityRecordRow, mut out: str) {
+        value.country.e8_cells(mut out)
+        value.ordinal.e8_cells(mut out)
+        value.scope_country.e8_cells(mut out)
+        value.token_start.e8_cells(mut out)
+        value.token_len.e8_cells(mut out)
+        value.caster.e8_cells(mut out)
+        value.strategic_region.e8_cells(mut out)
+        value.division_count.e8_cells(mut out)
+        value.activation_hour.e8_cells(mut out)
+        value.phase.e8_cells(mut out)
+        value.allocate_cost.e8_cells(mut out)
+        value.allocated_command_power.e8_cells(mut out)
+        value.duration_hours.e8_cells(mut out)
+        value.cooldown_hours.e8_cells(mut out)
+        value.target_kind.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.FrontRow {
+    fn e8_cells(value: engine.land.FrontRow, mut out: str) {
+        value.front.e8_cells(mut out)
+        value.section_start.e8_cells(mut out)
+        value.section_len.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.FrontSectionRow {
+    fn e8_cells(value: engine.land.FrontSectionRow, mut out: str) {
+        value.id.e8_cells(mut out)
+        value.pair_start.e8_cells(mut out)
+        value.pair_len.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.LogisticsStatusRow {
+    fn e8_cells(value: engine.land.LogisticsStatusRow, mut out: str) {
+        value.country.e8_cells(mut out)
+        value.archetype.e8_cells(mut out)
+        value.token.e8_cells(mut out)
+        value.balance_raw.e8_cells(mut out)
+        value.stock_raw.e8_cells(mut out)
+        value.balance_history.e8_cells(mut out)
+        value.balance_values.e8_cells(mut out)
+        value.available_raw.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.BalanceOwner {
+    fn e8_cells(value: engine.land.BalanceOwner, mut out: str) {
+        value.country.e8_cells(mut out)
+        value.history.e8_cells(mut out)
+        value.fields.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.BalanceWrite {
+    fn e8_cells(value: engine.land.BalanceWrite, mut out: str) {
+        value.history.e8_cells(mut out)
+        value.values.e8_cells(mut out)
+        value.archetype.e8_cells(mut out)
+        value.balance_raw.e8_cells(mut out)
+        value.available_raw.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.LogisticsStatusAvailabilityRow {
+    fn e8_cells(value: engine.land.LogisticsStatusAvailabilityRow, mut out: str) {
+        value.country.e8_cells(mut out)
+        value.archetype.e8_cells(mut out)
+        value.token.e8_cells(mut out)
+        value.state.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.CombatLogEventsFact {
+    fn e8_cells(value: engine.land.CombatLogEventsFact, mut out: str) {
+        value.kind.e8_cells(mut out)
+        value.root.e8_cells(mut out)
+        value.item.e8_cells(mut out)
+        all(mut out, value.values)
+    }
+}
+impl E8Cells for engine.land.CombatLogHistoryEquipment {
+    fn e8_cells(value: engine.land.CombatLogHistoryEquipment, mut out: str) {
+        value.variant.e8_cells(mut out)
+        value.amount_raw.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.CombatLogHistoryPool {
+    fn e8_cells(value: engine.land.CombatLogHistoryPool, mut out: str) {
+        value.serialized.e8_cells(mut out)
+        value.allow_zero.e8_cells(mut out)
+        value.equipment.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.ModifierHours {
+    fn e8_cells(value: engine.land.ModifierHours, mut out: str) {
+        value.modifier.e8_cells(mut out)
+        value.hours.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.SideData {
+    fn e8_cells(value: engine.land.SideData, mut out: str) {
+        value.manpower.e8_cells(mut out)
+        value.air_factor_raw.e8_cells(mut out)
+        value.equipment.e8_cells(mut out)
+        value.captured_by_enemy.e8_cells(mut out)
+        value.recovered.e8_cells(mut out)
+        value.modifiers.e8_cells(mut out)
+        value.countries.e8_cells(mut out)
+        value.leader.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.CombatLogHistoryBattle {
+    fn e8_cells(value: engine.land.CombatLogHistoryBattle, mut out: str) {
+        value.ref_count.e8_cells(mut out)
+        value.date.e8_cells(mut out)
+        value.province.e8_cells(mut out)
+        all(mut out, value.flags)
+        value.attacker.e8_cells(mut out)
+        value.defender.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.CombatLogManagerRow {
+    fn e8_cells(value: engine.land.CombatLogManagerRow, mut out: str) {
+        value.country.e8_cells(mut out)
+        value.group.e8_cells(mut out)
+        value.kind.e8_cells(mut out)
+        value.month.e8_cells(mut out)
+        value.variant.e8_cells(mut out)
+        value.date.e8_cells(mut out)
+        value.amount_raw.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.CountryTacticUnlocksRow {
+    fn e8_cells(value: engine.land.CountryTacticUnlocksRow, mut out: str) {
+        value.country.e8_cells(mut out)
+        value.unlock_start.e8_cells(mut out)
+        value.unlock_count.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.LossEntry {
+    fn e8_cells(value: engine.land.LossEntry, mut out: str) {
+        value.variant.e8_cells(mut out)
+        value.amount_raw.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.LossPlan {
+    fn e8_cells(value: engine.land.LossPlan, mut out: str) {
+        value.manpower.e8_cells(mut out)
+        value.equipment.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.DivisionLandInputsContributor {
+    fn e8_cells(value: engine.land.DivisionLandInputsContributor, mut out: str) {
+        value.country.e8_cells(mut out)
+        value.amount.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.DivisionLandInputsRow {
+    fn e8_cells(value: engine.land.DivisionLandInputsRow, mut out: str) {
+        value.division.e8_cells(mut out)
+        value.start.e8_cells(mut out)
+        value.len.e8_cells(mut out)
+        value.naval_transfer.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.DoctrineStateStatus {
+    fn e8_cells(value: engine.land.DoctrineStateStatus, mut out: str) {
+        value.folders.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.DoctrineStateFolder {
+    fn e8_cells(value: engine.land.DoctrineStateFolder, mut out: str) {
+        value.token.e8_cells(mut out)
+        value.grand.e8_cells(mut out)
+        value.tracks.e8_cells(mut out)
+        value.completed.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.DoctrineStateTrack {
+    fn e8_cells(value: engine.land.DoctrineStateTrack, mut out: str) {
+        value.sub.e8_cells(mut out)
+        value.rewards.e8_cells(mut out)
+        value.mastery.e8_cells(mut out)
+        value.bank.e8_cells(mut out)
+        value.daily.e8_cells(mut out)
+        value.effective_daily.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.DoctrineStateFilter {
+    fn e8_cells(value: engine.land.DoctrineStateFilter, mut out: str) {
+        value.track.e8_cells(mut out)
+        value.folder.e8_cells(mut out)
+        value.grand.e8_cells(mut out)
+        value.sub.e8_cells(mut out)
+        value.track_index.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.equipment.EquipmentEntryRow {
+    fn e8_cells(value: engine.equipment.EquipmentEntryRow, mut out: str) {
+        value.source_ordinal.e8_cells(mut out)
+        value.variant_handle.e8_cells(mut out)
+        value.amount_raw.e8_cells(mut out)
+        value.variant_pointer.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.LandEdgesHit {
+    fn e8_cells(value: engine.land.LandEdgesHit, mut out: str) {
+        value.combat.e8_cells(mut out)
+        value.attacker.e8_cells(mut out)
+        value.target.e8_cells(mut out)
+        value.army.e8_cells(mut out)
+        value.strength.e8_cells(mut out)
+        value.withheld.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.BorderWarSide {
+    fn e8_cells(value: engine.land.BorderWarSide, mut out: str) {
+        value.country.e8_cells(mut out)
+        value.state.e8_cells(mut out)
+        value.win_event.e8_cells(mut out)
+        value.lose_event.e8_cells(mut out)
+    }
+}
+impl E8Cells for engine.land.BorderWarInputs {
+    fn e8_cells(value: engine.land.BorderWarInputs, mut out: str) {
+        value.transfer_state.e8_cells(mut out)
+        all(mut out, value.sides)
+        value.combat_width.e8_cells(mut out)
+    }
+}

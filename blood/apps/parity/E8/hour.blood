@@ -1,0 +1,683 @@
+/// One hour as every reader of `engine.land` sees it, in the order of `land.rs`.
+namespace parity_e8
+
+/// What goes on from one hour to the next.
+struct Kept { sealed: engine.land.SealedMonths, routes: engine.land.ProvinceMemo, passes: u32 }
+fn Kept.new() -> Kept { Kept { sealed: engine.land.SealedMonths.new(), routes: engine.land.ProvinceMemo.new(), passes: 0 } }
+
+priv fn word(address: u64) -> u64 needs { engine.memory.Game } { engine.memory.read<u64>(address) ?? 0 }
+/// The places of up to 400 elements.
+priv fn elements(list: engine.memory.List, stride: u64) -> Vec<u64> {
+    let found: Vec<u64> = []
+    for index in 0..std.num.min(list.count, 400) { if list.element(index, stride) is .Some(at) { found.push(at) } }
+    found
+}
+
+fn push_hour(state: u64, mut kept: Kept, mut out: str) needs { engine.memory.Game, engine.equipment.PreImages } {
+    let seeds = divisions(state)
+    say(mut out, "divisions", seeds.len())
+    push_rules(state, mut out)
+    push_stores(state, mut out)
+    push_schools(state, mut out)
+    push_roads(state, mut kept, mut out)
+    push_careers(seeds, mut out)
+    push_panels(state, seeds, mut out)
+    push_plans(state, seeds, mut out)
+    push_logs(state, mut kept, mut out)
+    push_battles(state, seeds, mut out)
+}
+
+fn divisions(state: u64) -> Vec<engine.army.DivisionSeed> needs { engine.memory.Game } {
+    let rows: Vec<engine.army.ArmyRow> = []
+    let seeds: Vec<engine.army.DivisionSeed> = []
+    let _ = try engine.army.Army.walk(state, mut rows) { pointer, row => seeds.push(engine.army.DivisionSeed.of(pointer, row.id)) }
+    engine.army.DivisionSeed.capture(mut seeds)
+    seeds
+}
+
+fn push_rules(state: u64, mut out: str) needs { engine.memory.Game } {
+    let defines = engine.land.MovementDefines.defines()
+    let values = engine.land.MovementDefines.capture()
+    for i in 0..defines.len() { say_two(mut out, "rule", defines[i].name, values[i]) }
+    say(mut out, "clock", try engine.land.state_hour())
+    say(mut out, "viewer", engine.land.CombatLogManager.viewing_country(state))
+    let rows: Vec<engine.land.BattleSoundsRow> = []
+    let provinces: Vec<u32> = []
+    let read = try engine.land.BattleSounds.walk(mut rows, mut provinces)
+    say_rows(mut out, "sound", read, rows)
+    if read.is_ok() { say(mut out, "sound provinces", provinces) }
+}
+
+fn push_stores(state: u64, mut out: str) needs { engine.memory.Game } {
+    let rows: Vec<engine.land.LogisticsStatusRow> = []
+    let read = try engine.land.LogisticsStatus.walk(state, mut rows)
+    say_rows(mut out, "store", read, rows)
+    let owners: Vec<engine.land.BalanceOwner> = []
+    let found = try engine.land.LogisticsStatus.walk_balance_owners(state, mut owners)
+    say_rows(mut out, "balance", found, owners)
+    if found.is_err() { owners.clear() }
+    for nth in 0..std.num.min(owners.len(), 40) {
+        let owner = owners[nth]
+        for (archetype, stack) in [((nth % 30).to_u32(), owner.history), (0u32, state), (owner.fields, owner.history), (std.u32.MAX, 0u64)] {
+            say_two(mut out, "write", engine.land.LogisticsStatus.balance_write_stores(owner.history, archetype), try engine.land.LogisticsStatus.balance_identity(owner.history, archetype))
+            let (available, write) = engine.land.LogisticsStatus.balance_write_with_signal(owner.history, nth.to_i64() * 7 - 40, archetype, (stack, nth % 3 * 8))
+            say_two(mut out, "write", available, write)
+        }
+    }
+    let short: Vec<engine.land.LogisticsStatusAvailabilityRow> = []
+    let walked = try engine.land.LogisticsStatusAvailability.walk(state, mut short)
+    say_rows(mut out, "short", walked, short)
+}
+
+fn push_schools(state: u64, mut out: str) needs { engine.memory.Game } {
+    let rows: Vec<engine.land.CountryTacticUnlocksRow> = []
+    let unlocks: Vec<u32> = []
+    let capture = try engine.land.CountryTacticUnlocks.capture(state, mut rows, mut unlocks)
+    match capture {
+        .Err(refused) => {
+            say(mut out, "unlock", refused.why)
+            return
+        }
+        .Ok(root) => {
+            say(mut out, "unlock", rows.len())
+            for row in rows { say(mut out, "unlock", row) }
+            say_three(mut out, "unlocked", unlocks, root.status_data, root.status_count)
+            for slot in 0..root.status_count.to_u64() { push_doctrine(slot, root.status_data + slot * engine.land.CountryTacticUnlocks.DOCTRINE_STRIDE, mut out) }
+        }
+    }
+    let read = try engine.country.CountryReader.new(state)
+    let .Ok(countries) = move read else { return }
+    for slot in 1..std.num.max(countries.count(), 1) {
+        let found = try countries.at(slot)
+        let .Ok(.Some(country)) = found else { continue }
+        let address = country.pointer + engine.country.Country.ACTIVE_ABILITIES.offset
+        let abilities: Vec<engine.land.ActiveAbilityRecordRow> = []
+        let names: Vec<u8> = []
+        let walk = try engine.land.ActiveAbilityRecord.walk(country.id, address, mut abilities, mut names)
+        if slot % 32 == 0 || walk.is_err() || abilities.len() != 0 {
+            say_two(mut out, "ability", slot, try engine.land.ActiveAbilityRecord.demand(address))
+            say_rows(mut out, "ability", walk, abilities)
+            say_text(mut out, "ability names", if walk.is_ok() { names } else { [] })
+        }
+    }
+}
+priv fn push_doctrine(slot: u64, pointer: u64, mut out: str) needs { engine.memory.Game } {
+    let country = try engine.land.DoctrineState.field(pointer, engine.land.DoctrineState.COUNTRY)
+    say_two(mut out, "doctrine", done(try engine.land.DoctrineState.authenticate(pointer, engine.land.DoctrineState.STATUS_VTABLE)), country)
+    let own: u32 = if country is .Ok(id) { id } else { 0 }
+    let status = try engine.land.DoctrineState.status(pointer, own)
+    say_two(mut out, "doctrine", status, try engine.land.DoctrineState.status(pointer, own ^ 1))
+    if status is .Ok(found) { for at in elements(found.folders, engine.land.DoctrineState.FOLDER_STRIDE) { push_folder(at, pointer, mut out) } }
+    let costs = try engine.land.DoctrineState.array(pointer, engine.land.DoctrineState.COSTS, engine.land.DoctrineState.COST_STRIDE)
+    if is_told(slot, costs) { say(mut out, "reduction", costs) }
+    if costs is .Ok(list) {
+        for at in elements(list, engine.land.DoctrineState.COST_STRIDE) {
+            say_named(mut out, "reduction", try engine.land.DoctrineState.cost(at), at, engine.land.DoctrineState.COST_NAME)
+        }
+    }
+    let grants = try engine.land.DoctrineState.array(pointer, engine.land.DoctrineState.GRANTS, engine.land.DoctrineState.GRANT_STRIDE)
+    if is_told(slot, grants) { say(mut out, "grant", grants) }
+    if grants is .Ok(list) {
+        for at in elements(list, engine.land.DoctrineState.GRANT_STRIDE) {
+            let grant: Result<(engine.land.DoctrineStateFilter, i64, (i64, i32)), engine.memory.Refused> = match (try engine.land.DoctrineState.grant(at)) {
+                .Ok(found) => .Ok((found.0, found.1, (found.2, found.3)))
+                .Err(refused) => .Err(refused.clone())
+            }
+            say_named(mut out, "grant", grant, at, engine.land.DoctrineState.GRANT_NAME)
+        }
+    }
+    let bonuses = try engine.land.DoctrineState.array(pointer, engine.land.DoctrineState.EQUIPMENT, engine.land.DoctrineState.EQUIPMENT_STRIDE)
+    if is_told(slot, bonuses) { say(mut out, "bonus", bonuses) }
+    if bonuses is .Ok(list) { for at in elements(list, engine.land.DoctrineState.EQUIPMENT_STRIDE) { say(mut out, "bonus", try engine.land.DoctrineState.equipment(at)) } }
+}
+priv fn is_told(slot: u64, list: Result<engine.memory.List, engine.memory.Refused>) -> bool { slot % 8 == 0 || !(list is .Ok(found) && found.count == 0) }
+priv fn say_named<T: E8Cells>(mut out: str, tag: str, value: Result<T, engine.memory.Refused>, at: u64, field: engine.memory.Field<engine.land.DoctrineState, engine.memory.Text>) needs { engine.memory.Game } {
+    let bytes: Vec<u8> = []
+    let name = try engine.land.DoctrineState.name(at, field, mut bytes)
+    out.push(tag)
+    value.e8_cells(mut out)
+    match name {
+        .Ok(span) => put_text(mut out, bytes[span.start..span.start + span.length])
+        .Err(refused) => refused.why.e8_cells(mut out)
+    }
+    out.push("\n")
+}
+priv fn push_folder(at: u64, owner: u64, mut out: str) needs { engine.memory.Game } {
+    let folder = try engine.land.DoctrineState.folder(at, owner)
+    say(mut out, "folder", folder)
+    let .Ok(found) = folder else { return }
+    for entry in elements(found.completed, 8) { say(mut out, "completed", try engine.land.DoctrineState.completed(entry)) }
+    for track in elements(found.tracks, engine.land.DoctrineState.TRACK_STRIDE) {
+        say(mut out, "track", try engine.land.DoctrineState.track(track, owner, at))
+        let leaders = try engine.land.DoctrineState.array(track, engine.land.DoctrineState.LEADERS, engine.land.DoctrineState.LEADER_STRIDE)
+        if leaders is .Ok(list) { for leader in elements(list, engine.land.DoctrineState.LEADER_STRIDE) { say(mut out, "pupil", try engine.land.DoctrineState.leader(leader)) } }
+    }
+}
+
+fn push_roads(state: u64, mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+    say(mut out, "roads", try engine.land.SupplyNode.storage_demand(state))
+    for (part, parts, some) in [(0u64, 1u64, false), (1u64, 3u64, false), (0u64, 2u64, true)] {
+        let rows: Vec<engine.land.SupplyNodeRow> = []
+        let paths: Vec<u32> = []
+        let report = if some { engine.land.SupplyNode.walk_part_where(state, part, parts, { country => country % 3 == 1 }, mut rows, mut paths, mut kept.routes) } else { engine.land.SupplyNode.walk_part(state, part, parts, mut rows, mut paths, mut kept.routes) }
+        say_three(mut out, "node", report.null_provinces, report.last_null_province, report.refusal)
+        say(mut out, "node", report.outcome)
+        if report.outcome is .Unavailable(_) { continue }
+        for row in rows { say(mut out, "node", row) }
+        if report.outcome is .Rows(_) { say(mut out, "node paths", paths) }
+    }
+}
+
+fn push_careers(seeds: [engine.army.DivisionSeed], mut out: str) needs { engine.memory.Game } {
+    let tables = engine.land.SeedVtables.resolve()
+    let both = engine.land.UnitHistory.batch_officer_and_career([seed.pointer for seed in seeds])
+    for nth in 0..seeds.len() {
+        let seed = seeds[nth]
+        let roots = try engine.land.UnitHistory.roots(seed)
+        out.push("career")
+        done(try engine.land.UnitHistory.validate_seed_with(tables, seed)).e8_cells(mut out)
+        match roots {
+            .Ok(found) => ((found.history, found.store, found.amount), found.count(false), found.count(true)).e8_cells(mut out)
+            .Err(refused) => refused.why.e8_cells(mut out)
+        }
+        both[nth].0.e8_cells(mut out)
+        both[nth].1.e8_cells(mut out)
+        out.push("\n")
+        if nth % 16 == 0 { say_two(mut out, "career alone", try engine.land.UnitHistory.officer_experience(seed.pointer), try engine.land.UnitHistory.career_counter(seed.pointer)) }
+        let .Ok(found) = roots else { continue }
+        for awards in [false, true] {
+            let addresses: Vec<u64> = []
+            let told = ""
+            let walk = try found.visit_range(awards, 0) { place, address, entry =>
+                addresses.push(address)
+                say_three(mut told, "deed", place, address, entry)
+                if addresses.len() == 90 { fail engine.memory.Refused { why: "ninety" } }
+            }
+            if walk.is_err() || addresses.len() != 0 {
+                say_two(mut out, "deeds", awards, done(walk))
+                out.push(told)
+            }
+            if addresses.len() > 2 {
+                let later = try found.visit_range(awards, 2) { place, address, _ => say_two(mut out, "deed later", place, address) }
+                say(mut out, "deeds later", done(later))
+            }
+            let counts = engine.land.UnitHistory.province_counts(addresses)
+            for i in 0..addresses.len() { say_two(mut out, "deed provinces", counts[i], try engine.land.UnitHistory.province_count(addresses[i])) }
+        }
+    }
+    let roots: Vec<engine.army.OrdersGroupRoot> = []
+    if (try engine.army.OrdersGroup.walk_roots(mut roots)).is_err() { return }
+    for root in roots {
+        let header = try engine.land.TemplateHqContext.header(root)
+        say(mut out, "quarters", header)
+        let .Ok(found) = header else { continue }
+        let pools = engine.land.TemplateHqContextPools { equipment: [], required: [] }
+        let read = try engine.land.TemplateHqContext.pools(found, mut pools)
+        if read.is_ok() && pools.equipment.len() == 0 && pools.required.len() == 0 { continue }
+        say(mut out, "quarters pools", done(read))
+        if read.is_ok() { say_two(mut out, "quarters pools", pools.equipment, pools.required) }
+    }
+}
+
+fn push_panels(state: u64, seeds: [engine.army.DivisionSeed], mut out: str) needs { engine.memory.Game } {
+    let rows: Vec<engine.land.DivisionLandInputsRow> = []
+    let contributors: Vec<engine.land.DivisionLandInputsContributor> = []
+    let read = try engine.land.DivisionLandInputs.capture(seeds, .Rows(seeds.len()), mut rows, mut contributors)
+    say_rows(mut out, "origin", read, rows)
+    if read.is_ok() { for one in contributors { say(mut out, "origin people", one) } }
+    let roster: Option<engine.memory.List> = .None
+    for nth in 0..seeds.len() {
+        if nth % 4 != 0 { continue }
+        let seed = seeds[nth]
+        let held: Vec<engine.equipment.EquipmentEntryRow> = []
+        let holds = try engine.land.DivisionPanelOperands.held_variants(seed) { row =>
+            held.push(row)
+            if held.len() == 30 { fail engine.memory.Refused { why: "thirty" } }
+        }
+        say_two(mut out, "held", holds, held)
+        let terms: Vec<(u32, i64)> = []
+        let fits = try engine.land.DivisionPanelOperands.terrain(seed.pointer, seed.division) { key, value =>
+            terms.push((key, value))
+            if terms.len() == 30 { fail engine.memory.Refused { why: "thirty" } }
+        }
+        say_two(mut out, "terrain", fits, terms)
+        let nowhere: Option<engine.memory.List> = .None
+        let province = try engine.land.DivisionPanelOperands.selected_province_in(mut nowhere, state, seed)
+        let again = try engine.land.DivisionPanelOperands.selected_province_in(mut roster, state, seed)
+        out.push("selected")
+        province.e8_cells(mut out)
+        again.e8_cells(mut out)
+        match province {
+            .Ok(at) => (try engine.land.DivisionPanelOperands.province_state(at)).e8_cells(mut out)
+            .Err(refused) => refused.why.e8_cells(mut out)
+        }
+        out.push("\n")
+    }
+}
+
+fn push_plans(state: u64, seeds: [engine.army.DivisionSeed], mut out: str) needs { engine.memory.Game } {
+    let roots: Vec<engine.army.OrdersGroupRoot> = []
+    let rooted = try engine.army.OrdersGroup.walk_roots(mut roots)
+    let root_source: engine.memory.Outcome = match rooted {
+        .Ok(_) => .Rows(roots.len())
+        .Err(refused) => .Unavailable(refused.why.clone())
+    }
+    if rooted.is_err() { roots.clear() }
+    let rows: Vec<engine.equipment.OrderInstanceRow> = []
+    let geometry: Vec<u32> = []
+    let visits: Vec<engine.equipment.OrderInstanceVisit> = []
+    let lists = engine.equipment.SuccessorLists {}
+    let walk = engine.equipment.OrderInstance.walk_listing_successors_of(mut rows, mut geometry, roots, root_source, mut visits, mut lists)
+    say_two(mut out, "orders", walk.outcome, roots.len())
+    let memo = engine.world.DefinitionMemo.try_with_capacity(64)
+    let countries = engine.country.NativeReferenceContext.new(state)
+    let found: Vec<engine.land.InvasionPreparationsRow> = []
+    let invaded = try engine.land.InvasionPreparations.walk(state, visits, lists.census(), walk.outcome, memo, countries, mut found)
+    say_rows(mut out, "invasion", invaded, found)
+
+    let planned: Vec<engine.equipment.PlanRow> = []
+    let assigned: Vec<u64> = []
+    let links: Vec<u32> = []
+    let names: Vec<u8> = []
+    let order = engine.equipment.PlanOrder {}
+    let hosts: Option<engine.equipment.AssignedSources> = .Some(engine.equipment.AssignedSources {})
+    let report = engine.equipment.OrderInstance.walk_plans_ordered_with_sources(roots, visits, lists, walk.outcome, mut planned, mut assigned, mut links, mut names, mut order, mut hosts)
+    let bound = try engine.land.Front.bound(planned, report.outcome)
+    say(mut out, "fronts", bound)
+    let fronts: Vec<engine.land.FrontRow> = []
+    let sections: Vec<engine.land.FrontSectionRow> = []
+    let pairs: Vec<u32> = []
+    match bound {
+        .Ok(handles) => {
+            let read = try engine.land.Front.walk(handles, mut fronts, mut sections, mut pairs)
+            say_rows(mut out, "front", read, fronts)
+            if read.is_ok() { say_two(mut out, "front sections", sections, pairs) }
+        }
+        .Err(refused) => say(mut out, "front", refused.why)
+    }
+
+    let colours: Vec<engine.army.PlanRow> = []
+    let primary: Vec<u32> = []
+    let group_names: Vec<u8> = []
+    let coloured = try engine.army.OrdersGroup.walk_plans(roots, root_source, visits, walk.outcome, mut colours, mut primary, mut group_names)
+    let group_source: engine.memory.Outcome = match coloured {
+        .Ok(_) => .Rows(colours.len())
+        .Err(refused) => .Unavailable(refused.why.clone())
+    }
+    if coloured.is_err() { colours.clear() }
+    let assigned_source: engine.memory.Outcome = match report.outcome {
+        .Rows(_) => .Rows(assigned.len())
+        .Partial { rows, unread } => .Partial { rows, unread }
+        .Unavailable(why) => .Unavailable(why.clone())
+    }
+    let orders = engine.land.OrderExecutionOrders { roots: move roots, root_source: move root_source, visits: move visits, rows: move rows, source: walk.outcome.clone(), geometry: move geometry, lists: move lists }
+    let prepared = engine.land.OrderExecutionPrepared.new()
+    prepared.capture_orders(state, orders, order, mut planned, report.outcome, countries)
+    for plan in planned { if plan.execution is .Some(execution) { say_three(mut out, "execution", plan.owner_group, plan.instance, execution) } }
+    let sources = engine.land.SourceView {
+        plans: move planned, source: report.outcome.clone(), groups: move colours, group_source: move group_source, primary: move primary, assigned: move assigned, assigned_source: move assigned_source
+        hosts: move hosts ?? engine.equipment.AssignedSources {}
+    }
+    match (try prepared.capture_units(state, seeds, .Rows(seeds.len()), orders, sources, countries)) {
+        .Ok(units) => {
+            say(mut out, "transport", units.len())
+            for unit in units { say(mut out, "transport", unit) }
+        }
+        .Err(refused) => say(mut out, "transport", refused.why)
+    }
+    say(mut out, "transport", said(try prepared.capture_units(state + 8, seeds, .Rows(seeds.len()), orders, sources, countries)))
+}
+
+priv fn say_facts(mut out: str, read: Result<(), engine.memory.Refused>, found: [engine.land.CombatLogEventsFact]) {
+    say_two(mut out, "facts", done(read), found.len())
+    if read.is_ok() { for fact in found { say(mut out, "fact", fact) } }
+}
+
+fn push_logs(state: u64, mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+    say(mut out, "log demand", try engine.land.CombatLogEvents.noncombat_writer_demand(state))
+    let rows: Vec<engine.land.CombatLogManagerRow> = []
+    let nothing = engine.land.SealedMonths.new()
+    let all_rows = try engine.land.CombatLogManager.walk(state, { country => if country % 5 != 4 { .Some(true) } else { .None } }, mut nothing, mut rows)
+    say_rows(mut out, "log", all_rows, rows)
+    kept.passes += 1
+    let whole = kept.passes % 3 == 0
+    let again: Vec<engine.land.CombatLogManagerRow> = []
+    let some_rows = try engine.land.CombatLogManager.walk(state, { country => if country % 7 == 6 { .None } else { .Some(whole) } }, mut kept.sealed, mut again)
+    say_rows(mut out, "log again", some_rows, again)
+    if some_rows.is_err() { kept.sealed.clear() }
+
+    let told = ""
+    let groups: Vec<u64> = []
+    let visited = try engine.land.CombatLogManager.visit_retained_groups(state) { country, pointer, ordinal, bytes =>
+        groups.push(pointer)
+        say_two(mut told, "log group", (country, pointer), (ordinal, bytes.len()))
+        let found: Vec<engine.land.CombatLogEventsFact> = []
+        let read = try engine.land.CombatLogEvents.seed_group(pointer, country, ordinal, bytes) { fact => found.push(fact) }
+        say_facts(mut told, read, found)
+    }
+    say(mut out, "log groups", done(visited))
+    out.push(told)
+    let gone: Vec<u32> = []
+    let emptied = try engine.land.CombatLogManager.countries_with_deleted_groups(state) { country => gone.push(country) }
+    say_two(mut out, "log gone", done(emptied), gone)
+    for nth in 0..std.num.min(groups.len(), 60) {
+        let group = groups[nth]
+        match (try engine.land.CombatLogEvents.counts(group)) {
+            .Ok(counts) => {
+                out.push("log counts")
+                all(mut out, counts)
+                out.push("\n")
+            }
+            .Err(refused) => say(mut out, "log counts", refused.why)
+        }
+        for kind in [0u8, 3, 4, 5, 6] {
+            let found: Vec<engine.land.CombatLogEventsFact> = []
+            let read = try engine.land.CombatLogEvents.last_month(group, kind) { fact => found.push(fact) }
+            say_facts(mut out, read, found)
+        }
+        let people: Vec<engine.land.CombatLogEventsFact> = []
+        let manpower = try engine.land.CombatLogEvents.last_manpower(group) { fact => people.push(fact) }
+        say_facts(mut out, manpower, people)
+        let battle: Vec<engine.land.CombatLogEventsFact> = []
+        let reference = try engine.land.CombatLogEvents.last_reference(group) { fact => battle.push(fact) }
+        say_facts(mut out, reference, battle)
+    }
+    push_deleted(state, mut out)
+    push_pool(mut out)
+}
+priv fn push_deleted(state: u64, mut out: str) needs { engine.memory.Game } {
+    let .Some(managers) = engine.memory.List.read(state + engine.world.GameState.COMBAT_LOGS.offset, 8) else { return }
+    for at in elements(managers, 8) {
+        let manager = word(at)
+        if manager == 0 { continue }
+        let rows: Vec<engine.land.CombatLogManagerRow> = []
+        let deleted = try engine.land.CombatLogManager.deleted_logs(manager, mut rows)
+        if deleted.is_err() || rows.len() != 0 || manager % 5 == 0 { say_deleted(mut out, "log deleted", deleted, rows) }
+        let .Some(groups) = engine.memory.List.read(manager + engine.land.CombatLogManager.GROUPS.offset, 8) else { continue }
+        let places = elements(groups, 8)
+        for i in 0..std.num.min(places.len(), 3) {
+            let group = word(places[i])
+            let own: Vec<engine.land.CombatLogManagerRow> = []
+            let read = try engine.land.CombatLogManager.deleted_group(manager, group, mut own)
+            say_deleted(mut out, "log deleted group", read, own)
+        }
+    }
+}
+priv fn say_deleted(mut out: str, tag: str, country: Result<u32, engine.memory.Refused>, rows: [engine.land.CombatLogManagerRow]) {
+    match country {
+        .Ok(id) => {
+            say_two(mut out, tag, id, rows.len())
+            for row in rows { say(mut out, "log deleted", row) }
+        }
+        .Err(refused) => say(mut out, tag, refused.why)
+    }
+}
+priv fn push_pool(mut out: str) needs { engine.memory.Game } {
+    let read = try engine.land.BattlePool.read()
+    say(mut out, "battle pool", said(read))
+    let .Ok(pool) = move read else { return }
+    let records = engine.memory.List.read(exe.sites.at(exe.Rva { at: 0x33ea870 }) ?? 0, 0x448) ?? engine.memory.List {}
+    say(mut out, "battle records", records)
+    let ids: Vec<u32> = []
+    for id in 0..std.num.min(records.count, 600) {
+        let battle = try pool.read_record(id.to_i32())
+        if battle is .Ok(found) && found.is_none() { continue }
+        ids.push(id)
+        say_three(mut out, "battle record", id, battle, try engine.land.CombatLogEvents.count(id))
+        let at = records.element(id, 0x448) ?? 0
+        let facts: Vec<engine.land.CombatLogEventsFact> = []
+        let told = try engine.land.CombatLogEvents.battle(at, 77 + id.to_u64()) { fact => facts.push(fact) }
+        say_facts(mut out, told, facts)
+    }
+    say_two(mut out, "battle record", try pool.read_record(-1), try pool.read_record(std.i32.MAX))
+    let nothing: Vec<u32> = []
+    for some in [ids, [std.u32.MAX], nothing] {
+        let found: Vec<(u32, i16)> = []
+        let settled = try engine.land.CombatLogEvents.settled_counts(some) { id, count => found.push((id, count)) }
+        say_two(mut out, "battle settled", done(settled), found)
+    }
+}
+
+priv fn say_words(mut out: str, read: Result<(), engine.memory.Refused>, found: Vec<u64>) {
+    say(mut out, "words", done(read))
+    if read.is_ok() { say(mut out, "words", found) }
+}
+
+struct Met { source: engine.army.LandCombatSource, pointers: Vec<u64>, handles: Vec<u64>, attackers: u64 }
+
+fn push_battles(state: u64, seeds: [engine.army.DivisionSeed], mut out: str) needs { engine.memory.Game, engine.equipment.PreImages } {
+    say(mut out, "event demand", try engine.land.LandEvents.word_demand(state))
+    let rows: Vec<engine.army.LandCombatRow> = []
+    let participants: Vec<u64> = []
+    let all_pointers: Vec<u64> = []
+    let met: Vec<Met> = []
+    let walk = try engine.army.LandCombat.walk_members(state, mut rows, mut participants, mut all_pointers) { source, members =>
+        met.push(Met { source, pointers: members.pointers.to_vec(), handles: members.handles.to_vec(), attackers: members.attackers })
+    }
+    match walk {
+        .Ok(_) => say_two(mut out, "battles", rows.len(), met.len())
+        .Err(refused) => say_two(mut out, "battles", refused.why, met.len())
+    }
+    let leaders = engine.land.LandCombatDetailsDetailsLeaders.new()
+    let shared = Carried { sources: engine.land.CombatSources.new(), groups: engine.army.GroupKeys.new() }
+    let countries = try engine.country.CountryReader.new(state)
+    for nth in 0..met.len() {
+        let battle = met[nth]
+        let commanders = engine.land.LandCombatDetailsDetailsCommanders.new()
+        for with_members in [true, false] {
+            let members: Option<engine.army.LandCombatMembers> = if with_members { .Some(engine.army.LandCombatMembers { pointers: battle.pointers, handles: battle.handles, attackers: battle.attackers }) } else { .None }
+            let arenas = engine.land.DetailArenas.new()
+            let row = try engine.land.LandCombatDetailsDetails.read_details_sharing(battle.source, members, mut commanders, mut leaders, mut arenas)
+            say_two(mut out, "battle", battle.source.pointer, said(row))
+            if row is .Ok(details) {
+                say(mut out, "battle", details)
+                out.push("battle lists")
+                arenas.participants.e8_cells(mut out)
+                arenas.air.e8_cells(mut out)
+                put_text(mut out, arenas.text)
+                out.push("\n")
+                say_two(mut out, "battle traits", arenas.traits, arenas.learning)
+                for one in arenas.timed { say_three(mut out, "battle timed", one.token_id, one.definition_ordinal, one.remaining_days) }
+            }
+            say(mut out, "tactics", try engine.land.LandTacticInputs.capture_context_sharing(state, battle.source, members, mut commanders, mut leaders))
+        }
+        for place in 0..battle.pointers.len() { push_fighter(state, countries, mut shared, battle.pointers[place], battle.handles[place], nth % 5 == 0 && place == 0, mut out) }
+        push_combat_events(battle.source.pointer, battle.source.sides, battle.pointers, mut out)
+    }
+    say(mut out, "reserve", "of all")
+    for nth in 0..seeds.len() { if nth % 6 == 0 { push_fighter(state, countries, mut shared, seeds[nth].pointer, seeds[nth].division, nth % 30 == 0, mut out) } }
+    let armies = [seeds[nth].pointer for nth in 0..seeds.len() if nth % 37 == 0]
+    for nth in 0..armies.len() {
+        say(mut out, "killer", try engine.land.LandEvents.killer_handle(armies[nth]))
+        let location = word(armies[nth] + engine.army.Unit.LOCATION.offset)
+        for killer in [0u64, armies[(nth + 1) % armies.len()]] {
+            let plan = try engine.land.DestructionPlan.read(state, location, armies[nth], killer)
+            match plan {
+                .Ok(found) => {
+                    say_two(mut out, "destroyed", found.words, found.division())
+                    let told: Vec<u64> = []
+                    let read = try found.copy_to() { word => told.push(word) }
+                    say_words(mut out, read, told)
+                }
+                .Err(refused) => say(mut out, "destroyed", refused.why)
+            }
+        }
+    }
+}
+
+struct Carried { sources: engine.land.CombatSources, groups: engine.army.GroupKeys }
+
+priv fn push_fighter(state: u64, countries: Result<engine.country.CountryReader, engine.memory.Refused>, mut shared: Carried, pointer: u64, handle: u64, twice: bool, mut out: str) needs { engine.memory.Game } {
+    for own in (if twice { [handle, handle ^ 1] } else { [handle] }) {
+        let names: Vec<u8> = []
+        let row = try engine.land.DivisionCombatInputs.capture_stats(pointer, own, mut shared.groups, mut names)
+        say(mut out, "fighter", said(row))
+        if row is .Ok(found) {
+            say(mut out, "fighter", found)
+            say_text(mut out, "fighter names", names)
+        }
+        let modifiers: Vec<engine.land.DivisionCombatInputsModifier> = []
+        match (try engine.land.DivisionCombatInputs.capture_modifiers(pointer, own, mut modifiers)) {
+            .Ok(_) => say(mut out, "fighter modifiers", modifiers)
+            .Err(refused) => say(mut out, "fighter modifiers", refused.why)
+        }
+        let .Ok(reader) = countries else { continue }
+        let tags: Vec<u32> = []
+        match (try engine.land.DivisionCombatInputs.capture_exile(reader, pointer, mut tags)) {
+            .Ok(exile) => if exile is .Some(found) { say_two(mut out, "exile", found, tags) } else { say(mut out, "exile", Option<u8>.None) }
+            .Err(refused) => say(mut out, "exile", refused.why)
+        }
+        let terms: Vec<engine.land.WidthTerm> = []
+        let context = try engine.land.DivisionCombatInputs.capture_context(reader, mut shared.sources, pointer, own, mut terms)
+        say(mut out, "context", said(context))
+        let speed: i64 = 400_000
+        if context is .Ok(found) {
+            say_two(mut out, "context", found, terms)
+            speed = found.base_speed
+        }
+        let share = try engine.land.LandReinforcementInputsSpeed.capture_share(state, mut shared.sources, pointer, own, speed)
+        say(mut out, "share", share.ok())
+    }
+}
+
+priv fn push_combat_events(combat: u64, sides: [u64; 2], armies: [u64], mut out: str) needs { engine.memory.Game } {
+    for nth in 0u64..2 {
+        let side = sides[nth]
+        let facts: Vec<engine.land.CombatLogEventsFact> = []
+        let observed = try engine.land.CombatLogEvents.observer(side) { fact => facts.push(fact) }
+        say_facts(mut out, observed, facts)
+        let plan = try engine.land.LossPlan.read(side)
+        say(mut out, "losses", plan)
+        if plan is .Ok(found) {
+            say(mut out, "losses", found.words())
+            let told: Vec<u64> = []
+            let read = try found.stream() { word => told.push(word) }
+            say_words(mut out, read, told)
+        }
+        match (try engine.land.LandEvents.dispatch_inputs(combat, side, sides[1 - nth])) {
+            .Ok(found) => {
+                let (header, winner) = found
+                say_three(mut out, "dispatch", header.handle, (header.sides[0], header.sides[1]), (header.is_border_war, winner))
+                match (try engine.land.ResultPlan.read_header(header, .None)) {
+                    .Ok(result) => say(mut out, "result", result.words)
+                    .Err(refused) => say(mut out, "result", refused.why)
+                }
+            }
+            .Err(refused) => say(mut out, "dispatch", refused.why)
+        }
+        let group = if nth < armies.len() { word(armies[nth] + engine.army.Army.ORDERS_GROUP.offset) } else { 0 }
+        let leader = word(group + engine.army.OrdersGroup.LEADER.offset)
+        say_two(mut out, "leader", try engine.land.LandEvents.leader_reference(leader), try engine.land.LandEvents.leader_reference(0))
+    }
+    let plans = try engine.land.LossPlan.read_sides(sides)
+    match plans {
+        .Ok(both) => {
+            say_two(mut out, "both losses", both[0], both[1])
+            let entries: Vec<engine.land.LossEntry> = []
+            let read = try engine.land.LossPlan.push_sides(both, mut entries)
+            say(mut out, "both losses", done(read))
+            if read.is_ok() { say(mut out, "both losses", entries) }
+        }
+        .Err(refused) => say(mut out, "both losses", refused.why)
+    }
+    match (try engine.land.LossesPlan.read(combat)) {
+        .Ok(plan) => {
+            let (id, pointers) = plan.observer_sources()
+            say_three(mut out, "loss plan", plan.words, id, (pointers[0], pointers[1]))
+            let told: Vec<u64> = []
+            let read = try plan.copy_to() { word => told.push(word) }
+            say_words(mut out, read, told)
+        }
+        .Err(refused) => say(mut out, "loss plan", refused.why)
+    }
+    match (try engine.land.LandEvents.final_inputs(combat)) {
+        .Ok(inputs) => {
+            out.push("final")
+            all(mut out, inputs)
+            out.push("\n")
+        }
+        .Err(refused) => say(mut out, "final", refused.why)
+    }
+    match (try engine.land.HistoryPlan.read(combat)) {
+        .Ok(plan) => {
+            say(mut out, "history", plan.words)
+            let told: Vec<u64> = []
+            let read = try plan.copy_to() { word => told.push(word) }
+            say_words(mut out, read, told)
+        }
+        .Err(refused) => say(mut out, "history", refused.why)
+    }
+    let verdicts: [Option<([u8; 3], [u8; 2])>; 4] = [.None, .Some(([1, 0, 0], [255, 255])), .Some(([0, 1, 0], [1, 0])), .Some(([1, 1, 1], [7, 7]))]
+    for verdict in verdicts {
+        for form in 0u32..3 {
+            match (try engine.land.ResultPlan.read(combat, verdict)) {
+                .Ok(whole) => {
+                    let plan = if form == 0 { whole } else if form == 1 { whole.participants() } else { whole.without_candidates() }
+                    say_two(mut out, "result", plan.words, plan.combat())
+                    let told: Vec<u64> = []
+                    let read = try plan.copy_to() { word => told.push(word) }
+                    say_words(mut out, read, told)
+                }
+                .Err(refused) => say(mut out, "result", refused.why)
+            }
+        }
+    }
+    if engine.land.LandEdgesOpening.read(combat) is .Some(opening) {
+        say(mut out, "opening", opening.words)
+        let told: Vec<u64> = []
+        opening.copy_to() { word => told.push(word) }
+        say_words(mut out, .Ok(()), told)
+    } else { say(mut out, "opening", Option<u8>.None) }
+    for nth in 0..std.num.min(armies.len(), 12) { push_army_events(combat, sides, armies[nth], nth, mut out) }
+}
+priv fn push_army_events(combat: u64, sides: [u64; 2], army: u64, nth: u64, mut out: str) needs { engine.memory.Game } {
+    for battle in [combat, sides[0]] {
+        let exit = engine.land.LandEdgesExit.before(army, battle)
+        say(mut out, "exit", exit.is_some())
+        if exit is .Some(found) {
+            let told: Vec<u64> = []
+            found.copy_to(army) { word => told.push(word) }
+            say_words(mut out, .Ok(()), told)
+        }
+    }
+    let side = sides[nth % 2]
+    let hit = engine.land.LandEdgesHit.read(side + engine.army.LandCombatant.STATS_OBSERVER.offset, word(army + engine.army.Army.ORDERS_GROUP.offset), army, nth.to_i64() * 9 - 30)
+    let told: Vec<u64> = []
+    hit.copy_to() { word => told.push(word) }
+    out.push("hit")
+    hit.e8_cells(mut out)
+    engine.land.LandEdgesHit.decode(told[1..]).e8_cells(mut out)
+    engine.land.LandEdgesHit.decode(told[..3]).e8_cells(mut out)
+    told.e8_cells(mut out)
+    out.push("\n")
+    for own in sides {
+        match (try engine.land.WipePlan.read(own, army)) {
+            .Ok(plan) => {
+                if plan is .Some(found) {
+                    say(mut out, "wipe", found.words)
+                    let words: Vec<u64> = []
+                    let read = try found.copy_to() { word => words.push(word) }
+                    say_words(mut out, read, words)
+                } else { say(mut out, "wipe", Option<u8>.None) }
+            }
+            .Err(refused) => say(mut out, "wipe", refused.why)
+        }
+    }
+}
+
+/// What needs no memory.
+fn push_sums(mut out: str) {
+    for value in [Option<i32>.None, .Some(0), .Some(-1), .Some(std.i32.MAX), .Some(std.i32.MIN)] {
+        let packed = engine.land.LandEdges.optional(value)
+        say_three(mut out, "sum optional", packed, engine.land.LandEdges.unpack(packed), engine.land.LandEdges.unpack(packed >> 1))
+    }
+    for bits in 0u8..8 {
+        let flags: [u8; 3] = [bits & 1, (bits >> 1) & 1, bits >> 2]
+        for (first, second) in [(0i64, 0i64), (5, 3), (3, 5), (-1, 1), (100_000, 100_000)] { say(mut out, "sum winners", engine.land.LandEvents.winners([flags[0], flags[1]], [first, second])) }
+        let endings: [[u8; 2]; 6] = [[0, 0], [1, 0], [0, 1], [1, 1], [255, 255], [7, 2]]
+        for ends in endings { say(mut out, "sum border", try engine.land.LandEvents.border_winners(flags, ends)) }
+    }
+    for (rva, offset) in engine.land.LogisticsStatus.balance_calls() { say_two(mut out, "sum call", rva.at, offset) }
+    for (first, second) in engine.land.LogisticsStatus.history_calls() { say_two(mut out, "sum call", first.at, second.at) }
+    for define in engine.land.MovementDefines.defines() { say_three(mut out, "sum rule", define.name, define.rva.at, define.narrow) }
+}

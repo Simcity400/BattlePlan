@@ -57,9 +57,8 @@ pub fn OrderExecutionPrepared.reset(mut prepared: OrderExecutionPrepared) {
 }
 
 priv const EXECUTION_LOST: str = "execution input unreadable"
-/// Whether a division of paratroopers may jump. Moved in Postern 1.20.2, like the weight on ships.
+/// Whether a division of paratroopers may jump. Moved in Postern 1.20.2.
 priv const PARADROP_ELIGIBLE: engine.memory.Moved<engine.army.SubUnitDefinition, u8> = engine.memory.Moved { original: 0x5b5 }
-priv const NAVAL_WEIGHT: engine.memory.Moved<engine.army.SubUnitDefinition, i64> = engine.memory.Moved { original: 0x2b8 }
 
 priv fn expect_complete(source: engine.memory.Outcome, count: u64) fails { engine.memory.Refused } {
     match source {
@@ -227,7 +226,7 @@ pub fn OrderExecutionPrepared.capture_units(mut prepared: OrderExecutionPrepared
             let inputs = work[unit].inputs ?? engine.equipment.DivisionOrderTransportInputs { naval_weight: .None, paradrop_eligible: .None, paradrop_modifiers: .None }
             if is_naval && !work[unit].has_weight {
                 work[unit].has_weight = true
-                if seed.naval_transfer_membership == .Some(0u64) { inputs.naval_weight = stat_of(seed, NAVAL_WEIGHT.now()) }
+                if seed.naval_transfer_membership == .Some(0u64) { inputs.naval_weight = stat_of(seed, engine.army.SubUnitDefinition.TRANSPORT_WEIGHT.now()) }
             }
             if is_drop { prepared.read_drop(seed, row, plans, memberships, countries, mut work[unit], mut inputs) }
             work[unit].inputs = .Some(inputs)

@@ -1,0 +1,89 @@
+/// The memory of the trace in which some words have changed or are gone, always the same ones for a seed.
+namespace parity_e8
+
+/// Reads that the Rust side made and the trace could not answer, by where they begin. A read of ours that holds a whole one
+/// of them is refused like it. Any other read that the trace does not hold ends the comparison.
+struct Holes { starts: Vec<u64>, lengths: Vec<u64> }
+
+/// Each line has an address and a length, in rising order.
+fn Holes.of(text: str) -> Holes {
+    let holes = Holes { starts: [], lengths: [] }
+    let numbers = game.text.words(text)
+    for i in 0..numbers.len() { if i % 2 == 0 { holes.starts.push(std.num.parse_u64(numbers[i]) ?? 0) } else { holes.lengths.push(std.num.parse_u64(numbers[i]) ?? 0) } }
+    holes
+}
+priv fn Holes.is_inside(holes: Holes, address: u64, length: u64) -> bool {
+    let at = std.slice.partition_point(holes.starts.view_of()) { start => start < address }
+    while at < holes.starts.len() && holes.starts[at] < address + length {
+        if holes.starts[at] + holes.lengths[at] <= address + length { return true }
+        at += 1
+    }
+    false
+}
+
+@overflow(wrap)
+priv fn mixed(word: u64, seed: u64) -> u64 {
+    let h = word ^ (seed * 0x9e37_79b9_7f4a_7c15)
+    h = (h ^ (h >> 30)) * 0xbf58_476d_1ce4_e5b9
+    h = (h ^ (h >> 27)) * 0x94d0_49bb_1331_11eb
+    h ^ (h >> 31)
+}
+/// What becomes of a word: which bits stay and which are turned over then. `.None` for one that is gone.
+priv fn change_of(h: u64) -> Option<(u64, u64)> {
+    match (h >> 32) % 8 {
+        0 => .None
+        1 => .None
+        2 => .Some((0, 0))
+        3 => .Some((std.u64.MAX, 1u64 << ((h >> 40) % 64)))
+        4 => .Some((0, (h >> 40) & 0xff))
+        5 => .Some((0xffff_ffff, 0))
+        6 => .Some((std.u64.MAX, 1u64 << ((h >> 40) % 4 * 8)))
+        _ => .Some((0xffff_ffff_0000_0000, 0xffff_ffff))
+    }
+}
+
+/// Seed 0 changes nothing. Only what lies from `first` up to `end` is changed.
+layer Damaged(seed: u64, rate: u64, first: u64, end: u64, holes: view Holes): engine.memory.Memory needs { engine.memory.Memory } {
+    fn word(address: u64, width: u64) -> Option<u64> {
+        let bytes: [u8; 8] = [0; 8]
+        if read_damaged(address, mut bytes[..width], Damage { seed, rate, first, end }, holes) { .Some(std.bytes.load_u64_le(bytes, 0)) } else { .None }
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool { read_damaged(address, mut to, Damage { seed, rate, first, end }, holes) }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        for i in 0..objects.len() {
+            let at = i * stride
+            for part in parts {
+                if objects[i] == 0 || !read_damaged(objects[i].wrapping_add(part.from), mut to[at..at + part.length], Damage { seed, rate, first, end }, holes) { return i }
+                at += part.length
+            }
+        }
+        objects.len()
+    }
+}
+
+@derive(Copy)
+priv struct Damage { seed: u64, rate: u64, first: u64, end: u64 }
+
+priv fn read_damaged(address: u64, mut to: [u8], damage: Damage, holes: Holes) -> bool needs { engine.memory.Memory } {
+    let length = to.len()
+    if length == 0 { return true }
+    if !engine.memory.is_readable_range(address, length) { return false }
+    if damage.seed == 0 || address < damage.first || address >= damage.end { return !holes.is_inside(address, length) && engine.memory.Memory.copy(address, mut to) }
+    let changes: Vec<(u64, u64, u64)> = []
+    for word in address / 8..=(address + length - 1) / 8 {
+        let h = mixed(word, damage.seed)
+        if h % damage.rate != 0 { continue }
+        let .Some((keep, turn)) = change_of(h) else { return false }
+        changes.push((word, keep, turn))
+    }
+    if !engine.memory.Memory.copy(address, mut to) { return false }
+    for (word, keep, turn) in changes {
+        for i in 0..length {
+            let place = address + i
+            if place / 8 != word { continue }
+            let shift = place % 8 * 8
+            to[i] = (to[i] & (keep >> shift).to_u8()) ^ (turn >> shift).to_u8()
+        }
+    }
+    true
+}

@@ -1,0 +1,12 @@
+/// Our side of the comparison of unit E8: the readers of `engine.land` over a recorded run of the game and over one with
+/// made-up battles, logs and orders in it.
+Package {
+    name: "parity_e8"
+    entry: "parity_e8.main"
+    caps: [.Env, .Fs, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "engine", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "exe", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "sys", allow_ffi: true }
+    ]
+}

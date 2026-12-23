@@ -27,8 +27,6 @@ priv const REGION_SLOT: engine.memory.Field<engine.world.StrategicRegion, i32> =
 priv const REGION_PLANES: engine.memory.Field<engine.world.StrategicAir, engine.memory.List> = engine.memory.Field { offset: 0xe0 }
 priv const REGION_PLANES_STRIDE: u64 = 0xa0
 priv const CATEGORY_FACTOR: engine.memory.Field<engine.parts.AcclimatizationData, i64> = engine.memory.Field { offset: engine.parts.AcclimatizationData.CATEGORY_FACTOR.offset }
-/// Moved in Postern 1.20.2.
-priv const IS_SPECIAL: engine.memory.Moved<engine.army.SubUnitDefinition, u8> = engine.memory.Moved { original: 0x5b7 }
 
 @derive(Copy, Eq)
 priv enum HolderRelation { Friend, Enemy, Neither }
@@ -282,7 +280,7 @@ priv fn count_battalions(template: u64) -> BattalionCount needs { engine.memory.
         expect_class(battalion, engine.army.SubUnitDefinition.VTABLE_RVA)?
         let some = need(engine.memory.read<i32>(entry.wrapping_add(8)), SPEED_LOST)?
         count.all = count.all.wrapping_add(some)
-        if object<engine.army.SubUnitDefinition>(battalion).expect(IS_SPECIAL.now(), SPEED_LOST)? != 0 { count.special = count.special.wrapping_add(some) }
+        if object<engine.army.SubUnitDefinition>(battalion).expect(engine.army.SubUnitDefinition.SPECIAL_FORCES.now(), SPEED_LOST)? != 0 { count.special = count.special.wrapping_add(some) }
     }
     count
 }

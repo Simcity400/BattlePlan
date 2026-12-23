@@ -17,10 +17,8 @@ priv const FUEL_CAPACITY: engine.memory.Field<engine.army.SubUnitDefinition, i64
 priv const RECONNAISSANCE: engine.memory.Field<engine.army.SubUnitDefinition, i64> = engine.memory.Field { offset: 0xd0 }
 priv const INITIATIVE: engine.memory.Field<engine.army.SubUnitDefinition, i64> = engine.memory.Field { offset: 0xe0 }
 priv const AIR_ATTACK: engine.memory.Field<engine.army.SubUnitDefinition, i64> = engine.memory.Field { offset: 0x220 }
-priv const STAT_SPEED: engine.memory.Moved<engine.army.SubUnitDefinition, i64> = engine.memory.Moved { original: 0x290 }
 /// The armour, and behind it the piercing.
 priv const ARMOUR: engine.memory.Moved<engine.army.SubUnitDefinition, i64> = engine.memory.Moved { original: 0x298 }
-priv const STAT_CATEGORIES: engine.memory.Moved<engine.army.SubUnitDefinition, u64> = engine.memory.Moved { original: 0x5a8 }
 priv const DIRECTION_GROUP: engine.memory.Field<engine.army.Army, i32> = engine.memory.Field { offset: 0x4a8 }
 /// Of a design: its battalions, each kind with its number.
 priv const TEMPLATE_BATTALIONS: engine.memory.Field<engine.equipment.ReferencedDivisionTemplate, engine.memory.List> = engine.memory.Field { offset: 0xc0 }
@@ -118,7 +116,7 @@ pub fn DivisionCombatInputs.capture_stats(pointer: u64, expected_handle: u64, mu
     let scales: [i64; 4] = [0; 4]
     for i in 0u64..4 { scales[i] = std.bytes.load_i64_le(four, i * 8) }
     let direction_group = input(pointer, DIRECTION_GROUP)?
-    let categories = input(stats, STAT_CATEGORIES.now())?
+    let categories = input(stats, engine.army.SubUnitDefinition.AIR_FLAGS.now())?
     let commander = division_commander(group)?
     if member == 0 { return refuse("land combat division name pointer invalid")? }
     let naming = engine.army.NameGroupMember.inputs(member, mut groups, mut names)?
@@ -223,7 +221,7 @@ pub fn DivisionCombatInputs.capture_context(countries: engine.country.CountryRea
     if sources.context_metadata.is_none() { sources.context_metadata = .Some(try read_context_metadata()) }
     let metadata = settled(sources.context_metadata.clone() ?? .Err(engine.memory.Refused { why: INPUTS_LOST }))?
     let stats = stats_of(pointer, "land combat context stat identity mismatch")?
-    let base_speed = input(stats, STAT_SPEED.now())?
+    let base_speed = input(stats, engine.army.SubUnitDefinition.MAXIMUM_SPEED.now())?
     let design = input(pointer, engine.army.Army.STANDARD_TEMPLATE)?
     let template: u64 = 0
     let before = terms.len()
