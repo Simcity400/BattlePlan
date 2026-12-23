@@ -80,7 +80,7 @@ video-export.workspace = true
 video-plan.workspace = true
 engine-heap.workspace = true
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
-egui-winit = { version = "0.36.2", default-features = false, features = ["clipboard", "x11", "wayland"] }
+egui-winit = { version = "0.37.0", default-features = false, features = ["clipboard", "x11", "wayland"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
