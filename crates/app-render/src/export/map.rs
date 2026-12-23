@@ -300,7 +300,8 @@ impl Surface {
                     {
                         return Err(control.stopped(why));
                     }
-                    let woken = self.woken.wait();
+                    let draw_waits = waiting.iter().any(|item| matches!(item.on, video_plan::readiness::Wait::Draw { .. }));
+                    let woken = self.woken.wait() && !draw_waits;
                     if woken || waiting != quiet.last {
                         quiet_since = std::time::Instant::now();
                         let _ = quiet.turn(true, waiting);

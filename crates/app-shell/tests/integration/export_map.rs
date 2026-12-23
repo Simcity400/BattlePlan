@@ -182,9 +182,8 @@ fn a_film_with_a_scripted_camera_starts_at_its_first_framing_and_not_over_the_wh
     assert!(scripted == film("scripted-crop.gif", &["--framing", "0:16,16,60", "--crop", "0.25,0.25,0.5,0.5"]), "a crop belongs to a fixed camera and does not move a scripted one in its first frame");
 }
 
-const TOWN_FILES: [(&str, &str); 6] = [
+const TOWN_FILES: [(&str, &str); 5] = [
     ("history/states/1-zz_state.txt", "state = {\n\tid = 1\n\tname = \"STATE_1\"\n\tprovinces = { 1 2 }\n\thistory = { owner = ZZA }\n}\n"),
-    ("common/buildings/zz_town.txt", "buildings = {\n\tzz_town = {\n\t\tbase_cost = 1\n\t\tshow_on_map = 1\n\t\tshow_on_map_meshes = 1\n\t}\n}\n"),
     ("map/buildings.txt", "1;zz_town;12.0;13.0;12.0;0.0;0\n1;zz_town;12.0;13.0;44.0;0.0;0\n"),
     ("gfx/entities/zz_town.gfx", "objectTypes = {\n\tpdxmesh = {\n\t\tname = \"zz_town_mesh\"\n\t\tfile = \"gfx/models/zz_town.mesh\"\n\t\tscale = 1.0\n\t}\n}\n"),
     ("gfx/entities/zz_town.asset", "entity = {\n\tname = \"building_zz_town\"\n\tpdxmesh = \"zz_town_mesh\"\n\tscale = 1.0\n}\n"),
@@ -242,23 +241,55 @@ fn flat_roof(side: f32) -> Vec<u8> {
     out
 }
 
+const INTERFACE_OFF_THE_SCREEN: common::map::Drawn<'static> = common::map::Drawn {
+    constants: "",
+    inputs: "\tfloat3 vPosition : POSITION;\n",
+    position: "float4( 2.0f + v.vPosition.x * 0.0f, 2.0f, 0.0f, 1.0f )",
+    samplers: "",
+    colour: "float4( 0.0f, 0.0f, 0.0f, 0.0f )",
+    techniques: &["mapname", "Up", "Down", "Over", "Disable", "Text", "zz_arrow_text"],
+};
+
 struct Town {
-    shaders: [String; 2],
+    building: String,
+    shaders: [String; 3],
     roof: Vec<u8>,
 }
 
 impl Town {
     fn new() -> Self {
-        Self { shaders: [TOWNS_IN_MAGENTA.shader(), common::map::THE_SCENE_AS_IT_IS.shader()], roof: flat_roof(6.0) }
+        Self::of("", &TOWNS_IN_MAGENTA)
+    }
+
+    fn there_at_once_with_a_shader_that_takes_long_to_build() -> Self {
+        let terms: String = (1..=150).map(|term| format!(" + sin( v.vPosition.x * {term}.0f )")).collect();
+        Self::of("\t\tdisable_grow_animation = yes\n", &common::map::Drawn { colour: &format!("float4( 1.0f, 0.0f * ( 1.0f{terms} ), 1.0f, 1.0f )"), ..TOWNS_IN_MAGENTA })
+    }
+
+    fn of(more: &str, drawn: &common::map::Drawn<'_>) -> Self {
+        let building = format!("buildings = {{\n\tzz_town = {{\n\t\tbase_cost = 1\n\t\tshow_on_map = 1\n\t\tshow_on_map_meshes = 1\n{more}\t}}\n}}\n");
+        Self { building, shaders: [drawn.shader(), common::map::THE_SCENE_AS_IT_IS.shader(), INTERFACE_OFF_THE_SCREEN.shader()], roof: flat_roof(6.0) }
     }
 
     fn files(&self) -> Vec<(&str, &str)> {
-        let [town, scene] = &self.shaders;
-        [&TOWN_FILES[..], &[("gfx/FX/pdxmesh.shader", town.as_str()), ("gfx/FX/restorescene.shader", scene.as_str())]].concat()
+        let [town, scene, interface] = &self.shaders;
+        let own = [("common/buildings/zz_town.txt", self.building.as_str()), ("gfx/FX/pdxmesh.shader", town.as_str()), ("gfx/FX/restorescene.shader", scene.as_str())];
+        let interface = ["gfx/FX/mapname.shader", "gfx/FX/buttonstate.shader", "gfx/FX/text.shader", "gfx/FX/zz_arrow_text.shader"].map(|path| (path, interface.as_str()));
+        [&TOWN_FILES[..], &own, &interface].concat()
+    }
+
+    fn shows(pixel: &[u8]) -> bool {
+        pixel[0] > 180 && pixel[1] < 80 && pixel[2] > 180
     }
 
     fn pixels(rgba: &[u8]) -> usize {
-        rgba.chunks_exact(4).filter(|pixel| pixel[0] > 180 && pixel[1] < 80 && pixel[2] > 180).count()
+        rgba.chunks_exact(4).filter(|pixel| Self::shows(pixel)).count()
+    }
+
+    fn width(path: &std::path::Path) -> usize {
+        let shot = app_capture::Shot::read_png(path).unwrap();
+        let widest = |row: &[u8]| row.chunks_exact(4).fold((0, 0), |(widest, run), pixel| if Self::shows(pixel) { (widest.max(run + 1), run + 1) } else { (widest, 0) }).0;
+        shot.rgba.chunks_exact(shot.width as usize * 4).map(widest).max().unwrap_or(0)
     }
 
     fn pictured(path: &std::path::Path) -> usize {
@@ -266,26 +297,60 @@ impl Town {
     }
 }
 
+struct Filmed {
+    session: common::map::Session,
+    recording: PathBuf,
+    profile: PathBuf,
+    _game: synthetic_game::Built,
+}
+
+impl Filmed {
+    fn new(name: &'static str, town: &Town) -> Self {
+        let session = common::map::Session::new(name);
+        let recording = session.folder.join("map.battleplan");
+        let game = common::map::world_with(&recording, &common::map::Variant { files: &town.files(), models: &[(TOWN_MODEL, &town.roof)], town: Some("zz_town"), ..Default::default() });
+        let profile = session.profile(&game);
+        Self { session, recording, profile, _game: game }
+    }
+
+    fn made(&self, command: &str, name: &str, of: &[&str]) -> PathBuf {
+        let out = self.session.folder.join(name);
+        let view = ["--size", "320x180", "--data", self.profile.to_str().unwrap(), "--out", out.to_str().unwrap()];
+        self.session.ok(&[&[command, self.recording.to_str().unwrap(), "--target", "map"][..], of, &view[..]].concat());
+        out
+    }
+
+    fn film(&self, name: &str, to: &str, camera: &[&str]) -> Vec<(i32, usize)> {
+        let film = self.made("export", name, &[&["--from", "0", "--to", to, "--speed", "1", "--fps", "10", "--date-stamp", "off"][..], camera].concat());
+        webp_animation::Decoder::new(&std::fs::read(film).unwrap()).unwrap().into_iter().map(|frame| (frame.timestamp(), Town::pixels(frame.data()))).collect()
+    }
+
+    fn at(film: &[(i32, usize)], ms: i32) -> usize {
+        match film {
+            [(_, only)] => *only,
+            _ => film.iter().find(|(end, _)| *end > ms).expect("a frame is on screen at every moment").1,
+        }
+    }
+}
+
+#[test]
+fn a_town_whose_shader_is_still_being_built_is_waited_for_in_a_single_picture_and_in_a_films_first_frame() {
+    let filmed = Filmed::new("map-slow-town", &Town::there_at_once_with_a_shader_that_takes_long_to_build());
+    let still = Town::pictured(&filmed.made("render", "town.png", &["--hour", "0", "--camera", "32,32,120"]));
+    let film = filmed.film("town.webp", "1", &["--camera", "32,32,120"]);
+    let there = Filmed::at(&film, 900);
+    let told = format!("a single picture shows {still} pixels of the town; the film's pictures, each with its end in milliseconds: {film:?}");
+    assert!(there > 1_000, "the film shows the town and its copy at the map's edge: {told}");
+    assert!(film.iter().all(|(_, pixels)| pixels * 10 >= there * 9), "the town does not grow, so every picture of the film shows it whole, from the first to the last: {told}");
+    assert!(still * 10 >= there * 9, "a single picture shows the town: {told}");
+}
+
 #[test]
 fn a_town_stands_full_size_in_a_single_picture_in_a_films_first_frame_and_after_zooming_in() {
-    let session = common::map::Session::new("map-town");
-    let recording = session.folder.join("map.battleplan");
-    let town = Town::new();
-    let game = common::map::world_with(&recording, &common::map::Variant { files: &town.files(), models: &[(TOWN_MODEL, &town.roof)], town: Some("zz_town"), ..Default::default() });
-    let profile = session.profile(&game);
-    let made = |command: &str, name: &str, of: &[&str]| {
-        let out = session.folder.join(name);
-        let view = ["--size", "320x180", "--data", profile.to_str().unwrap(), "--out", out.to_str().unwrap()];
-        session.ok(&[&[command, recording.to_str().unwrap(), "--target", "map"][..], of, &view[..]].concat());
-        out
-    };
-    let film = |name: &str, camera: &[&str]| -> Vec<(i32, usize)> {
-        let film = made("export", name, &[&["--from", "0", "--to", "4", "--speed", "1", "--fps", "10", "--date-stamp", "off"][..], camera].concat());
-        webp_animation::Decoder::new(&std::fs::read(film).unwrap()).unwrap().into_iter().map(|frame| (frame.timestamp(), Town::pixels(frame.data()))).collect()
-    };
-    let at = |film: &[(i32, usize)], ms: i32| film.iter().find(|(end, _)| *end > ms).expect("a frame is on screen at every moment").1;
-    let still = Town::pictured(&made("render", "town.png", &["--hour", "0", "--camera", "32,32,120"]));
-    let (stands, comes_near) = (film("stands.webp", &["--camera", "32,32,120"]), film("near.webp", &["--framing", "0:32,32,300", "--framing", "1:32,32,120"]));
+    let filmed = Filmed::new("map-town", &Town::new());
+    let at = Filmed::at;
+    let still = Town::pictured(&filmed.made("render", "town.png", &["--hour", "0", "--camera", "32,32,120"]));
+    let (stands, comes_near) = (filmed.film("stands.webp", "4", &["--camera", "32,32,120"]), filmed.film("near.webp", "4", &["--framing", "0:32,32,300", "--framing", "1:32,32,120"]));
     let (before_the_battle, during_it) = (at(&stands, 900), at(&stands, 2_500));
     let told = format!("a single picture shows {still} pixels of the town; each picture's end in milliseconds and its pixels, standing near: {stands:?}; coming near: {comes_near:?}");
     assert!(before_the_battle > 100 && during_it > 100, "the town is in the film before the battle of hour 1 and during it: {told}");
@@ -320,9 +385,9 @@ fn the_export_preview_zooms_with_the_crop_once_its_map_is_open() {
         ];
         [open, pictured("whole.png"), vec![export(json!({ "Edit": near }))], pictured("near.png")].concat()
     });
-    let [whole, near] = ["whole.png", "near.png"].map(|name| Town::pictured(&run.folder.join(name)));
-    assert!(whole > 100, "the preview shows the town: {whole} pixels\n{}", run.told());
-    assert!(near * 2 > whole * 3, "seven tenths of the picture show the town twice as large: {whole} pixels before, {near} after\n{}", run.told());
+    let [whole, near] = ["whole.png", "near.png"].map(|name| Town::width(&run.folder.join(name)));
+    assert!(whole > 10, "the preview shows the town, {whole} pixels wide\n{}", run.told());
+    assert!(near * 3 > whole * 4, "seven tenths of the picture show the town about half as wide again: {whole} pixels wide before, {near} after\n{}", run.told());
 }
 
 #[test]
