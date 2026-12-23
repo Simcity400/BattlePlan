@@ -3,5 +3,5 @@ Package {
     name: "parity_x6"
     entry: "parity_x6.main"
     caps: [.Env, .Fs, .Stdio]
-    deps: [Dep { name: "x86" }]
+    deps: [Dep { name: "x86" }, Dep { name: "lua", allow_ffi: true }]
 }

@@ -45,17 +45,17 @@ pub fn Synthetic.put(mut image: Synthetic, rva: u32, bytes: [u8]) {
         sys.bytes.copy(mut image.rdata.slice_mut((rva - RDATA).to_u64(), (rva - RDATA).to_u64() + bytes.len()), bytes)
     }
 }
-pub fn Synthetic.put_u32(mut image: Synthetic, rva: u32, value: u32) {
+pub fn Synthetic.put_u32_le(mut image: Synthetic, rva: u32, value: u32) {
     let bytes = [0u8; 4]
     std.bytes.store_u32_le_slice(mut bytes, 0, value)
     image.put(rva, bytes)
 }
-pub fn Synthetic.put_u64(mut image: Synthetic, rva: u32, value: u64) {
+pub fn Synthetic.put_u64_le(mut image: Synthetic, rva: u32, value: u64) {
     let bytes = [0u8; 8]
     std.bytes.store_u64_le_slice(mut bytes, 0, value)
     image.put(rva, bytes)
 }
-pub fn Synthetic.pointer(mut image: Synthetic, rva: u32, target: u32) { image.put_u64(rva, exe.program.PREFERRED_IMAGE_BASE + target.to_u64()) }
+pub fn Synthetic.pointer(mut image: Synthetic, rva: u32, target: u32) { image.put_u64_le(rva, exe.program.PREFERRED_IMAGE_BASE + target.to_u64()) }
 pub fn Synthetic.words(mut image: Synthetic, rva: u32, text: str) {
     image.put(rva, text)
     image.put(rva + text.len().to_u32(), [0u8])

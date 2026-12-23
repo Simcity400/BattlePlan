@@ -3,6 +3,7 @@
 //   answers noise OUT            bytes to decode at every place, half of them prefixes and escapes
 //   answers section EXE OUT      the code section of a game build
 //   answers functions EXE OUT    the extents of its functions, as pairs of u32 counted from the section's start
+//   answers facts                what registers, sizes and mnemonics say about themselves, and the few codes with names
 //   answers hash|text cases|places FILE [FROM COUNT]
 //   answers hash|text walk FILE EXTENTS
 mod probe;
@@ -159,7 +160,39 @@ fn main() {
         "noise" => noise(&mut create(&args[1])),
         "section" => { let b = std::fs::read(&args[1]).unwrap(); let ((from, size, _), _) = sections(&b); std::fs::write(&args[2], &b[from..from + size]).unwrap(); println!("{size} bytes"); }
         "functions" => { let b = std::fs::read(&args[1]).unwrap(); let (_, f) = sections(&b); let mut out = create(&args[2]); for (a, z) in &f { out.write_all(&a.to_le_bytes()).unwrap(); out.write_all(&z.to_le_bytes()).unwrap(); } println!("{} functions", f.len()); }
+        "facts" => facts(),
         verb => run(verb == "text", &args[1], &args[2..]),
+    }
+}
+
+fn facts() {
+    for r in Register::values().filter(|r| !format!("{r:?}").starts_with("DontUse")) {
+        println!("register {} {} {} {} {} {} {} {}", r as u32, r.size(), r.number(), r.full_register() as u32, r.is_gpr(), r.is_gpr32(), r.is_gpr64(), r.is_xmm());
+    }
+    for m in MemorySize::values() { println!("size {} {}", m as u32, m.size()); }
+    for m in Mnemonic::values() { println!("mnemonic {} {m:?}", m as u32); }
+    let moffs = [Code::Mov_AL_moffs8, Code::Mov_AX_moffs16, Code::Mov_EAX_moffs32, Code::Mov_RAX_moffs64, Code::Mov_moffs8_AL, Code::Mov_moffs16_AX, Code::Mov_moffs32_EAX, Code::Mov_moffs64_RAX];
+    for byte in 0..=255u8 {
+        let i = decode(&[0x48, byte, 5, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        println!("code {byte} {} {} {} {}", moffs.contains(&i.code()), i.code() == Code::Retnq, i.code() == Code::Mov_rm32_imm32, i.code() == Code::Mov_r64_imm64);
+        let mut moved = i;
+        moved.set_ip(0x1234_5678_9abc);
+        if !i.is_invalid() { println!("moved {} {} {} {}", moved.ip(), moved.next_ip(), moved.near_branch_target(), moved.memory_displacement64()); }
+    }
+    println!("code c3 {} {}", decode(&[0xc3]).code() == Code::Retnq, decode(&[0xc7, 0, 1, 0, 0, 0]).code() == Code::Mov_rm32_imm32);
+    let mut end = Instruction::new();
+    end.set_code(Code::Retnq);
+    end.set_ip(77);
+    println!("return {} {} {} {} {} {:?}", end.mnemonic() as u32, end.flow_control() as u32, end.op_count(), end.len(), end.ip(), end.op0_register());
+    // Walking code by position and address, over a place that isn't an instruction and up to the end.
+    let code = [0x90, 0xc3, 0x74, 5, 0x48, 0x8d, 0x0d, 1, 0, 0, 0, 0x06, 0x90, 0xe8];
+    let mut d = Decoder::with_ip(64, &code, 0x1000, DecoderOptions::NONE);
+    for (position, ip) in [(4, 0x5000), (2, 0x1002), (0, 0), (13, 0x900d), (14, 0x900e)] {
+        d.set_position(position).unwrap();
+        d.set_ip(ip);
+        let can = d.can_decode();
+        let i = d.decode();
+        println!("at {position} {can} {} {} {}", i.is_invalid(), if i.is_invalid() { 0 } else { i.memory_displacement64() }, if i.is_invalid() { 0 } else { i.next_ip() });
     }
 }
 

@@ -14,6 +14,7 @@ for program in "$@"; do
     case $program in
         sites) take engine-sites sites ;;
         tables) take engine-executable tables ;;
+        synthetic) take synthetic-game synthetic ;;
         *) echo "unknown program $program" >&2; exit 2 ;;
     esac
 done

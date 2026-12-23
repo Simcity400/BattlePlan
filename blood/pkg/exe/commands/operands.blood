@@ -37,8 +37,8 @@ priv fn walk(program: exe.program.Program, start: u32, receiver: i64, follows: b
             } else if flow == .ConditionalBranch {
                 if target is .Some(next) { work.push(Walk { at: next, state: state.clone() }) }
             } else if flow is .Call | .IndirectCall {
-                if follows && instruction.op0_kind() == .NearBranch64 && state.known[x86.Register.RCX.number()] is .Some(receiver) && target is .Some(called) {
-                    walk(program, called, receiver, false, mut trace)
+                if follows && instruction.op0_kind() == .NearBranch64 && state.known[x86.Register.RCX.number()] is .Some(object) && target is .Some(called) {
+                    walk(program, called, object, false, mut trace)
                 }
                 for register in [x86.Register.RAX, .RCX, .RDX, .R8, .R9, .R10, .R11] { state.known[register.number()] = .None }
             } else { track(instruction, mut state, mut trace.found) }
