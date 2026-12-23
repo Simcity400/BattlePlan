@@ -807,15 +807,7 @@ impl LiveWriter {
 
     fn take_up(&mut self, newest_kept: bool) -> io::Result<()> {
         let file = open_for_writing(&held(), &self.wrote.path)?;
-        let recording = match writable_revision(&file) {
-            Ok(recording) => recording,
-            Err(recording_format::Refused::NoRevision) => {
-                drop(file);
-                fs::remove_file(&self.wrote.path)?;
-                return Ok(());
-            }
-            Err(refused) => return Err(refused.into()),
-        };
+        let recording = writable_revision(&file)?;
         self.wrote.hold(&file)?;
         for dir in recording::run_directories(&recording) {
             dir.map_err(|why| io::Error::new(io::ErrorKind::InvalidData, why))?;
