@@ -592,7 +592,8 @@ impl Reader {
 
     fn repaint(&self) -> Option<Duration> {
         let tip = self.window.tooltip_repaint_after(self.document.icons.combat.tooltip_defines.as_ref().ok(), Instant::now());
-        if !self.queue.is_empty() || self.drew.is_none() && self.drawn.is_some() {
+        let late = self.window.is_open() && self.drawn.is_some() && self.drew.is_some_and(|(_, version)| version != self.document.icons.lazy.version());
+        if !self.queue.is_empty() || late || self.drew.is_none() && self.drawn.is_some() {
             Some(Duration::ZERO)
         } else if self.animated.is_some() || self.window.loading_title() || self.window.loading_art() {
             Some(tip.map_or(ANIMATION_FRAME, |tip| tip.min(ANIMATION_FRAME)))
@@ -843,7 +844,7 @@ impl Reader {
 
     fn settle_art(&self, wake: &Arc<dyn Fn() + Send + Sync>) {
         let lazy = &self.document.icons.lazy;
-        if !lazy.has_pending() || self.settling.swap(true, Ordering::AcqRel) {
+        if !lazy.busy() || self.settling.swap(true, Ordering::AcqRel) {
             return;
         }
         let (lazy, settling, wake) = (Arc::clone(lazy), Arc::clone(&self.settling), Arc::clone(wake));

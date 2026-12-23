@@ -919,6 +919,7 @@ impl Ships {
     }
 
     fn stale_roster(&mut self, mirrors: &Mirrors, id: u64) {
+        self.patrols.doubt(id);
         if let Some(slot) = mirrors.get(TableId::TaskForces).and_then(|forces| forces.slot(u128::from(id))) {
             if self.forces.len() <= slot as usize {
                 self.forces.resize(slot as usize + 1, Held::default());
@@ -972,6 +973,7 @@ impl Ships {
 
     fn all_rosters(&mut self, mirrors: &Mirrors) {
         self.rosters_dirty = false;
+        self.patrols.doubt_all();
         self.ship_force.clear();
         let columns = self.columns();
         if let Some(ships) = mirrors.get(TableId::Ships) {

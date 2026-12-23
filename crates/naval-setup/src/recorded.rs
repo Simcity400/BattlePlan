@@ -32,4 +32,5 @@ pub struct Recorded {
     pub hour: i32,
     pub fleets: Vec<FleetLine>,
     pub battles: Vec<BattleLine>,
+    pub gaps: [Vec<String>; 2],
 }

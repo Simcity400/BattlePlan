@@ -84,15 +84,9 @@ pub fn fleets(source: &Source<'_>, hour: i32) -> Read<Vec<FleetChoice>> {
     notes.with(choices)
 }
 
-pub fn side(source: &Source<'_>, hour: i32, ids: &[u64]) -> Read<Side> {
+pub fn side(source: &Source<'_>, hour: i32, ids: &[u64]) -> Result<Side, String> {
     let mut notes = Notes::default();
-    let held = match Held::read(*source, hour, &[hour::SIDE]) {
-        Ok(held) => held,
-        Err(refusal) => {
-            notes.add(hour::unread(&refusal));
-            return notes.with(Side::default());
-        }
-    };
+    let held = Held::read(*source, hour, &[hour::SIDE]).map_err(|refusal| hour::unread(&refusal))?;
     let wanted: BTreeSet<u64> = ids.iter().copied().collect();
     if wanted.iter().any(|&force| held.row::<tables::TaskForces>(u128::from(force)).is_none()) {
         notes.add("Some of these task forces do not exist at this hour, so they are left out.");
@@ -114,11 +108,5 @@ pub fn side(source: &Source<'_>, hour: i32, ids: &[u64]) -> Read<Side> {
     let commander = commander::read(&held, leaders.first().copied(), &mut notes);
     let nations = nations(&held, &ships, &Battle::default(), leaders.first().copied(), &mut notes);
     let admirals = commander::roster(&held, &ships.iter().map(|ship| ship.slot).collect(), &mut notes);
-    unmeasured(&mut notes);
-    notes.with(Side { nations, commander, admirals, ..Side::default() })
-}
-
-pub fn unmeasured(notes: &mut Notes) {
-    notes.add("The recording has no single radar, decryption, mine, air superiority or dominance figure for a side, so they start at their usual values.");
-    notes.add("The recording has no mission efficiency for a task force, so it starts at full.");
+    Ok(Side { nations, commander, admirals, gaps: notes.into(), ..Side::default() })
 }

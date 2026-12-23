@@ -100,6 +100,7 @@ pub struct SideReport {
 pub struct Roll {
     pub ships: Vec<Vessel>,
     pub squadrons: Vec<Kite>,
+    pub flights: Vec<Vec<usize>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -108,6 +109,7 @@ pub struct Vessel {
     pub hull: String,
     pub unit: String,
     pub nation: usize,
+    pub force: Option<usize>,
     pub class: Option<usize>,
 }
 
@@ -119,15 +121,15 @@ pub struct Kite {
     pub nation: usize,
     pub category: u64,
     pub from: Option<usize>,
+    pub carried: bool,
     pub fighter: bool,
     pub planes: i32,
-    pub joins: Option<i32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Watch {
     pub ships: Vec<Sighting>,
-    pub flights: Vec<Flight>,
+    pub wings: Vec<Aloft>,
     pub history: [[i64; 6]; 6],
     pub by_unit: Vec<(String, i64)>,
     pub enemy_health: i64,
@@ -155,8 +157,9 @@ pub struct Sighting {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Flight {
+pub struct Aloft {
     pub aloft: bool,
+    pub joined: Option<i32>,
     pub now: i32,
     pub lost: i32,
     pub kills: Vec<(usize, i32)>,

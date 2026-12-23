@@ -1,4 +1,3 @@
-use crate::fleets::unmeasured;
 use crate::hour::{self, Held, rows};
 use crate::interceptions::{self, Interceptions};
 use crate::ships::{Afloat, Battle, nations};
@@ -283,7 +282,9 @@ fn ashore(planes: &[NavalCombatPlane], start: i32) -> Raids {
     raids
 }
 
-fn fighting(held: &Held<'_>, combat: u64, at: usize, later: &[Member], (interceptions, sources, told, joined): (Option<&Interceptions>, &Sources, &Told, &BTreeMap<i32, Held<'_>>), notes: &mut Notes) -> Side {
+fn fighting(held: &Held<'_>, (combat, region): (u64, Option<u32>), at: usize, later: &[Member], (interceptions, sources, told, joined): (Option<&Interceptions>, &Sources, &Told, &BTreeMap<i32, Held<'_>>)) -> Side {
+    let mut notes = Notes::default();
+    let notes = &mut notes;
     let side = u8::try_from(at).unwrap_or(0);
     let details = held.row::<tables::NavalCombatDetails>(u128::from(combat)).map(|row| &row.sides[at]);
     if details.is_none() {
@@ -317,13 +318,15 @@ fn fighting(held: &Held<'_>, combat: u64, at: usize, later: &[Member], (intercep
         (ship.joins, ship.lines_up) = (member.joins, Some(member.waits.and_then(|hours| u32::try_from(hours).ok()).unwrap_or(0)));
         ships.push(ship);
     }
-    Side {
+    let mut side = Side {
         commander: commander::read(held, commander, notes),
         admirals: commander::roster(held, &ships.iter().map(|ship| ship.slot).collect(), notes),
-        nations: nations(held, &ships, &Battle { convoys: owners, raids: told.raids[at].clone(), interceptions, sources: Some(sources), ordered_out: told.ordered_out.clone(), joined: Some(joined) }, commander, notes),
+        nations: nations(held, &ships, &Battle { convoys: owners, region, raids: told.raids[at].clone(), interceptions, sources: Some(sources), ordered_out: told.ordered_out.clone(), joined: Some(joined) }, commander, notes),
         convoys,
         ..Side::default()
-    }
+    };
+    side.gaps = std::mem::take(notes).into();
+    side
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -332,23 +335,15 @@ pub struct Fought {
     pub bonuses: [Bonuses; 2],
 }
 
-pub fn battle(source: &Source<'_>, id: &NavalBattleKey, hour: i32) -> Read<Fought> {
+pub fn battle(source: &Source<'_>, id: &NavalBattleKey, hour: i32) -> Result<Fought, String> {
     let mut notes = Notes::default();
     let NavalBattleKey::Live { combat, first_hour } = *id else {
-        notes.add("The recording holds only this battle's result, not the ships in it.");
-        return notes.with(Fought::default());
+        return Err("The recording holds only this battle's result, not the ships in it.".into());
     };
-    let held = match Held::read(*source, hour, &[hour::SIDE, hour::BATTLE]) {
-        Ok(held) => held,
-        Err(refusal) => {
-            notes.add(hour::unread(&refusal));
-            return notes.with(Fought::default());
-        }
-    };
+    let held = Held::read(*source, hour, &[hour::SIDE, hour::BATTLE]).map_err(|refusal| hour::unread(&refusal))?;
     let live = held.row::<tables::NavalBattles>(u128::from(combat)).is_some_and(|row| row.first_hour == first_hour);
     let Some(province) = held.row::<tables::NavalCombats>(u128::from(combat)).filter(|_| live).map(|row| row.province) else {
-        notes.add("This battle was not being fought at this hour.");
-        return notes.with(Fought::default());
+        return Err("This battle was not being fought at this hour.".into());
     };
     let mut conditions = Conditions { attacker: Attacker::Own, ..conditions::read(&held, combat, province, &mut notes) };
     let last = last_hour(source, combat, hour);
@@ -381,8 +376,8 @@ pub fn battle(source: &Source<'_>, id: &NavalBattleKey, hour: i32) -> Read<Fough
     if interceptions.is_none() {
         notes.add("The recording does not hold how much of each strike enemy fighters stopped, so every strike gets through.");
     }
-    let sides = [0, 1].map(|at| fighting(&held, combat, at, &later, (interceptions.as_ref(), &sources, &told, &joined), &mut notes));
-    unmeasured(&mut notes);
+    let mut sides = [0, 1].map(|at| fighting(&held, (combat, conditions.region), at, &later, (interceptions.as_ref(), &sources, &told, &joined)));
+    sides[0].gaps.splice(0..0, Vec::from(notes));
     let bonuses = [0, 1].map(|side| sources.bonuses(&held, side));
-    notes.with(Fought { setup: Setup { name: place(source, Some(province)), sides, conditions, edits: Vec::new() }, bonuses })
+    Ok(Fought { setup: Setup { name: place(source, Some(province)), sides, conditions, edits: Vec::new() }, bonuses })
 }

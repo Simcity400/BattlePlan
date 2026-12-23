@@ -14,6 +14,7 @@ pub(super) struct Patrols {
     missions: BTreeMap<u32, Vec<(u64, i32)>>,
     near: BTreeSet<u32>,
     rosters: BTreeMap<u64, Arc<Roster>>,
+    stale: BTreeSet<u64>,
     given: BTreeMap<u32, Vec<Mission>>,
     pub staged: Option<Sources>,
     pub report: ModelReport,
@@ -24,6 +25,7 @@ impl Patrols {
         self.missions = Self::missions(mirrors, columns, ours).unwrap_or_default();
         let patrolling: BTreeSet<u64> = self.missions.values().flatten().map(|&(force, _)| force).collect();
         self.rosters.retain(|force, _| patrolling.contains(force));
+        self.stale.retain(|force| patrolling.contains(force));
     }
 
     fn missions(mirrors: &Mirrors, columns: &Columns, ours: u32) -> Option<BTreeMap<u32, Vec<(u64, i32)>>> {
@@ -52,7 +54,7 @@ impl Patrols {
     }
 
     pub fn clear(&mut self) {
-        (self.missions, self.near, self.rosters) = Default::default();
+        (self.missions, self.near, self.rosters, self.stale) = Default::default();
     }
 
     fn near(&self) -> impl Iterator<Item = (u32, &Vec<(u64, i32)>)> {
@@ -64,10 +66,19 @@ impl Patrols {
     }
 
     pub fn owed(&self) -> bool {
-        self.near().flat_map(|(_, missions)| missions).any(|(force, _)| !self.rosters.contains_key(force))
+        self.near().flat_map(|(_, missions)| missions).any(|(force, _)| self.stale.contains(force) || !self.rosters.contains_key(force))
+    }
+
+    pub fn doubt(&mut self, force: u64) {
+        self.stale.insert(force);
+    }
+
+    pub fn doubt_all(&mut self) {
+        self.stale.extend(self.rosters.keys());
     }
 
     pub fn take(&mut self, force: u64, roster: &Arc<Roster>) {
+        self.stale.remove(&force);
         self.rosters.insert(force, Arc::clone(roster));
     }
 

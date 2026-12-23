@@ -87,7 +87,8 @@ fn fresh(count: usize) -> TaskForce {
         led: true,
         lines_up: None,
         leaving: false,
-        ordered_out: 0,
+        ordered_out: None,
+        identity: None,
         repair: RepairPriority::default(),
         efficiency: SCALE,
         ships: Vec::new(),
@@ -194,11 +195,6 @@ fn state(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, held: &TaskForce, 
             }
         });
     }
-    m.labelled_noted("Ordered Out After", "The hour its ships turn to flee. 0 leaves it to the game’s rules.", |m| {
-        if let Some(to) = parts::slider(m, id.with("ordered out"), "Ordered Out After", f64::from(held.ordered_out), wording::HOURS_AWAY, "h") {
-            changed(desk, place, Some(id.with("ordered out")), |force| force.ordered_out = to as u32);
-        }
-    });
     let mut order = |m: &mut Menu<'_>, name: &str, note: &str, on: bool, set: fn(&mut TaskForce, bool)| {
         m.labelled_noted(name, note, |m| {
             if let Some(to) = m.switch(id.with(name), on, name, Availability::Open).to {
@@ -208,6 +204,14 @@ fn state(m: &mut Menu<'_>, desk: &mut Desk<'_>, place: Place, held: &TaskForce, 
     };
     order(m, "Leaving The Region", "Sailing for another region, which costs organisation every hour.", held.leaving, |force, to| force.leaving = to);
     order(m, "Under This Admiral", "Its ships teach this side’s admiral as they fight.", held.led, |force, to| force.led = to);
+    order(m, "Ordered Out", "Its ships turn to flee at an hour you choose, not when the game’s rules say so.", held.ordered_out.is_some(), |force, to| force.ordered_out = to.then_some(0));
+    if let Some(hours) = held.ordered_out {
+        m.labelled("Ordered Out After", |m| {
+            if let Some(to) = parts::slider(m, id.with("ordered out after"), "Ordered Out After", f64::from(hours), wording::HOURS_AWAY, "h") {
+                changed(desk, place, Some(id.with("ordered out after")), |force| force.ordered_out = Some(to as u32));
+            }
+        });
+    }
     m.labelled("Repair Priority", |m| {
         let levels = RepairPriority::ALL.map(|level| (level, format!("{level:?}")));
         if let Some(to) = parts::select(m, id.with("repair"), "Repair Priority", &held.repair, &levels) {

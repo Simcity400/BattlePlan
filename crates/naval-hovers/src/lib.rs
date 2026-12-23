@@ -211,7 +211,7 @@ impl<'a> Told<'a> {
         for (_, key, value) in sources.iter().filter(|(origin, ..)| *origin == Origin::Terrain) {
             text.push_str(&self.line(&self.named(key)?, factor, *value, prefix)?);
         }
-        text.push_str(&self.line(&self.held().commander.name, factor, leader, prefix)?);
+        text.push_str(&self.line(self.held().commander.title().unwrap_or_default(), factor, leader, prefix)?);
         Ok(text)
     }
 
@@ -221,8 +221,8 @@ impl<'a> Told<'a> {
         let mut out = Vec::new();
         let head = |name: String| format!("header_container/{name}");
         let commander = &self.held().commander;
-        if !commander.name.is_empty() {
-            out.push((head(format!("leader_{who}")), plain(self.phrases.commanders.portrait(&commander.name, &AnyIcon, loc))));
+        if let Some(title) = commander.title() {
+            out.push((head(format!("leader_{who}")), plain(self.phrases.commanders.portrait(title, &AnyIcon, loc))));
         }
         let skills = self.report.hours.iter().find(|held| held.hour == self.hour).map_or([0; 4], |held| held.sides[self.side].skills);
         for ((component, stat), level) in [(Component::Attack, "attack"), (Component::Defense, "defense"), (Component::Maneuvering, "maneuvering"), (Component::Coordination, "coordination")].into_iter().zip(skills) {
@@ -281,7 +281,7 @@ impl<'a> Told<'a> {
         let terms = Terms { value, base, escort, detection, ship_ratio, carrier_ratio, recent_join, early_defender: first != 0 };
         let sources = |text: &mut String| {
             text.push_str(&self.bonuses(&self.own().command, POSITIONING, "", false)?);
-            let rival = &self.setup.sides[1 - self.side].commander.name;
+            let rival = self.setup.sides[1 - self.side].commander.title().unwrap_or_default();
             text.push_str(&self.line(rival, FIRST_ATTACK, first, "")?);
             Ok(())
         };
@@ -413,24 +413,24 @@ impl<'a> Told<'a> {
 
     fn planes(&self, line: usize) -> Said {
         let (roll, foes) = (&self.own().roll, &self.report.sides[1 - self.side].roll);
-        let kites = roll.squadrons.iter().zip(&self.watch.flights).filter(|(kite, flight)| kite.line == line && flight.aloft);
         let (mut planes, mut names, mut suffixes, mut prefix) = (Vec::new(), Vec::new(), Vec::new(), None);
-        for (kite, flight) in kites {
-            let [base, _, _, crowding, weather, night, organisation, flown] = flight.sortie;
-            let carried = kite.joins.is_none() && kite.from.is_some();
+        for flight in &roll.flights {
+            let wings: Vec<_> = flight.iter().filter_map(|&wing| Some((roll.squadrons.get(wing)?, self.watch.wings.get(wing)?))).collect();
+            let Some(&(kite, lead)) = wings.first().filter(|(kite, lead)| kite.line == line && lead.aloft) else { continue };
+            let [base, _, _, crowding, weather, night, organisation, flown] = lead.sortie;
             let tag = self.held().nations.get(kite.nation).map_or(self.tag, |nation| nation.tag.as_str());
             let mut plane = NavalCombatPlane {
-                initial_planes: kite.planes,
-                current_planes: flight.now,
-                casualties: flight.lost,
-                flags: [0, u8::from(!carried)],
-                date: kite.joins.unwrap_or(0),
-                wings: [vec![1; usize::from(!kite.fighter)], vec![1]],
-                kills: flight.kills.iter().map(|&(wing, count)| NavalCombatAirWingKill { category: foes.squadrons.get(wing).map_or(0, |kite| kite.category), count, ..NavalCombatAirWingKill::default() }).collect(),
-                naval_hits: flight.hits.iter().map(|&(ship, damage, last)| NavalCombatHit { target_name: foes.ships.get(ship).map_or_else(Vec::new, |held| held.name.clone().into_bytes()), damage, denominator: SCALE, last_hit: u8::from(last), ..NavalCombatHit::default() }).collect(),
+                initial_planes: wings.iter().map(|(kite, _)| kite.planes).sum(),
+                current_planes: wings.iter().map(|(_, held)| held.now).sum(),
+                casualties: wings.iter().map(|(_, held)| held.lost).sum(),
+                flags: [0, u8::from(!kite.carried)],
+                date: lead.joined.unwrap_or(0),
+                wings: [vec![1; if kite.fighter { 0 } else { wings.len() }], vec![1; wings.len()]],
+                kills: wings.iter().flat_map(|(_, held)| &held.kills).map(|&(wing, count)| NavalCombatAirWingKill { category: foes.squadrons.get(wing).map_or(0, |kite| kite.category), count, ..NavalCombatAirWingKill::default() }).collect(),
+                naval_hits: wings.iter().flat_map(|(_, held)| &held.hits).map(|&(ship, damage, last)| NavalCombatHit { target_name: foes.ships.get(ship).map_or_else(Vec::new, |held| held.name.clone().into_bytes()), damage, denominator: SCALE, last_hit: u8::from(last), ..NavalCombatHit::default() }).collect(),
                 ..NavalCombatPlane::default()
             };
-            if carried {
+            if kite.carried {
                 plane.efficiency.source = FROM_CARRIER;
                 plane.efficiency.container_present = 1;
                 plane.efficiency.base_crowding = crowding;
@@ -449,7 +449,14 @@ impl<'a> Told<'a> {
                 suffixes.push(String::new());
             }
             let from = kite.from.and_then(|ship| roll.ships.get(ship)).map_or_else(String::new, |ship| ship.name.clone());
-            names.push((from, wing_short_name(&self.phrases.loc, tag, &kite.unit)?));
+            let mut units: Vec<String> = Vec::new();
+            for (kite, _) in &wings {
+                let short = wing_short_name(&self.phrases.loc, tag, &kite.unit)?;
+                if !units.contains(&short) {
+                    units.push(short);
+                }
+            }
+            names.push((from, units.join(", ")));
             planes.push(plane);
         }
         let planes: Vec<&NavalCombatPlane> = planes.iter().collect();

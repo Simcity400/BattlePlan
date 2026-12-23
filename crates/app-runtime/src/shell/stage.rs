@@ -211,8 +211,8 @@ impl Set<'_> {
         let whole = |value: f64| fixed5_to_string(fixed(value), 0);
         let share = |value: f64| fixed5_percent(fixed(value), 0, true);
         Side {
-            admiral: (!commander.name.is_empty()).then(|| Admiral {
-                name: commander.name.clone(),
+            admiral: commander.title().map(|title| Admiral {
+                name: title.to_owned(),
                 skills: hour.skills,
                 traits: commander.traits.iter().filter(|held| !self.catalogue.unseen_traits.contains(*held)).map(|held| (held.clone(), told.leader_trait(held))).collect(),
                 portrait: self.picture(commander.portrait.as_ref(), PORTRAIT, 0),

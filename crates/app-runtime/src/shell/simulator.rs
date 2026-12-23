@@ -88,6 +88,7 @@ pub fn from_recording<T>(reader: Option<&Reader>, branch: u64, read: impl FnOnce
 
 pub fn listed(source: &Source<'_>, branch: u64, hour: i32) -> (Recorded, Vec<NavalBattleKey>) {
     let (fleets, battles) = (naval_record::fleets(source, hour), naval_record::battles(source));
+    let gaps = [fleets.notes, battles.notes];
     let keys = battles.value.iter().map(|battle| battle.id.clone()).collect();
     let fleets = fleets.value.into_iter().map(|held| FleetLine {
         id: held.id,
@@ -107,7 +108,7 @@ pub fn listed(source: &Source<'_>, branch: u64, hour: i32) -> (Recorded, Vec<Nav
         sunk: held.sunk,
         convoys: held.convoys,
     });
-    (Recorded { branch, hour, fleets: fleets.collect(), battles: battles.collect() }, keys)
+    (Recorded { branch, hour, fleets: fleets.collect(), battles: battles.collect(), gaps }, keys)
 }
 
 impl Host {
@@ -213,8 +214,8 @@ impl super::Shell {
                 self.pool.run_named(
                     "reading recorded fleets".into(),
                     move || {
-                        let read = from_recording(reader.as_deref(), branch, |source| naval_record::side(source, hour, &ids));
-                        let result = read.map(|read| Taken::Fleets { side, at, held: Box::new(read.value) });
+                        let read = from_recording(reader.as_deref(), branch, |source| naval_record::side(source, hour, &ids)).flatten();
+                        let result = read.map(|held| Taken::Fleets { side, at, held: Box::new(held) });
                         told(SimulatorEvent::Taken { token, result })
                     },
                     move |why| told(SimulatorEvent::Taken { token, result: Err(why) }),
@@ -233,9 +234,8 @@ impl super::Shell {
                 self.pool.run_named(
                     "reading a recorded battle".into(),
                     move || {
-                        let read = from_recording(reader.as_deref(), branch, |source| naval_record::battle(source, &key, hour));
-                        let result = read.map(|read| {
-                            let mut fought = read.value;
+                        let read = from_recording(reader.as_deref(), branch, |source| naval_record::battle(source, &key, hour)).flatten();
+                        let result = read.map(|mut fought| {
                             bench.lab.settle(&mut fought.setup, &fought.bonuses);
                             Taken::Battle(Box::new(fought.setup))
                         });

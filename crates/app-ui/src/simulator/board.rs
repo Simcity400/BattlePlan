@@ -2,10 +2,11 @@ use app_base::ui_types::Stage;
 use app_state::simulator::SimulatorEvent;
 use egui::{Id, Sense, WidgetInfo, WidgetType};
 use naval_setup::catalogue::{Catalogue, Role};
-use naval_setup::report::{Cause, ClassReport, Meeting, Report};
+use naval_setup::report::{Cause, ClassReport, Meeting, Report, Standing};
 use naval_setup::setup::{Attacker, Group, Mission, Nation, Opening, Setup, TaskForce, Weather};
 use naval_setup::wording;
 use scene_style::{SpaceRole, TypeRole};
+use std::collections::BTreeSet;
 use taffy::prelude::*;
 
 use super::{Desk, parts};
@@ -49,8 +50,9 @@ pub fn overview(m: &mut Menu<'_>, desk: &mut Desk<'_>, size: egui::Vec2) {
     }
     score(m, desk);
     m.space(gap);
-    if let Some(problem) = report.problems.first() {
-        let shown = kit_ui::Status::new(kit_ui::StatusTone::Warning, SOME_LEFT_OUT).reason(problem);
+    if !report.problems.is_empty() {
+        let problems = report.problems.join("\n");
+        let shown = kit_ui::Status::new(kit_ui::StatusTone::Warning, SOME_LEFT_OUT).reason(&problems);
         parts::card(m, |m| parts::padded(m, |m| m.status(Id::new("simulator left out"), &shown)));
         m.space(gap);
     }
@@ -363,7 +365,7 @@ fn watch(m: &mut Menu<'_>, desk: &mut Desk<'_>, report: &Report, size: egui::Vec
     }
     let at = hour_shown(m, desk, report);
     parts::card(m, |m| {
-        stage(m, desk, report.hours[at].hour, size);
+        stage(m, desk, report, at, size);
         crate::settings_page::hairline(m, true);
         transport(m, desk, report, at);
         sinkings(m, report, report.hours[at].hour);
@@ -433,19 +435,21 @@ fn scrub(m: &mut Menu<'_>, desk: &mut Desk<'_>, report: &Report, at: usize) {
     });
 }
 
-fn disengage(desk: &mut Desk<'_>, hour: i32) {
-    let hour = hour.max(1);
-    let order = hour.unsigned_abs();
+fn disengage(desk: &mut Desk<'_>, report: &Report, at: usize) {
+    let hour = report.hours[at].hour.unsigned_abs();
+    let sights = &report.hours[at].sides[0].watch.ships;
+    let here = report.sides[0].roll.ships.iter().zip(sights).filter(|(_, sight)| matches!(sight.standing, Some(Standing::Arriving | Standing::Waiting | Standing::Engaged)));
+    let fighting: BTreeSet<(usize, usize)> = here.filter_map(|(ship, _)| Some((ship.nation, ship.force?))).collect();
     desk.change(None, |setup| {
-        for force in setup.sides[0].nations.iter_mut().flat_map(|nation| &mut nation.forces) {
-            if force.arrives <= hour && (force.ordered_out == 0 || force.ordered_out > order) {
-                force.ordered_out = order;
+        for (nation, force) in fighting {
+            if let Some(force) = setup.sides[0].nations.get_mut(nation).and_then(|nation| nation.forces.get_mut(force)) {
+                force.ordered_out = Some(force.ordered_out.map_or(hour, |ordered| ordered.min(hour)));
             }
         }
     });
 }
 
-fn stage(m: &mut Menu<'_>, desk: &mut Desk<'_>, hour: i32, room: egui::Vec2) {
+fn stage(m: &mut Menu<'_>, desk: &mut Desk<'_>, report: &Report, at: usize, room: egui::Vec2) {
     let c = m.kit.c;
     let (size, said, tip, disengages) = match desk.stage {
         Stage::Setting => {
@@ -474,7 +478,7 @@ fn stage(m: &mut Menu<'_>, desk: &mut Desk<'_>, hour: i32, room: egui::Vec2) {
             }
         });
         if response.clicked() && disengages {
-            disengage(desk, hour);
+            disengage(desk, report, at);
         }
     });
 }
