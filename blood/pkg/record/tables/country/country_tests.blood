@@ -1,0 +1,46 @@
+namespace record.tables.country
+
+priv fn blank<T: record.rows.Row>(key: u64) -> T { record.rows.Row.blank(uint.U128.from_u64(key)) }
+
+priv fn world() -> (Vec<record.tables.domains.presentation.LocalPlayerRow>, Vec<record.tables.domains.world.CountryLinkRow>, Vec<record.tables.domains.world.CountryRow>, Vec<record.tables.domains.presentation.CountryAppearanceRow>) {
+    let player: record.tables.domains.presentation.LocalPlayerRow = blank(0)
+    player.country = 4
+    let link: record.tables.domains.world.CountryLinkRow = blank(4)
+    link.canonical_slot = 9
+    let country: record.tables.domains.world.CountryRow = blank(9)
+    country.id = 4
+    country.tag = std.bytes.of_str("SPA")
+    let appearance: record.tables.domains.presentation.CountryAppearanceRow = blank(4)
+    appearance.cosmetic_tag = std.bytes.of_str("SPA_red")
+    appearance.original_tag_reference = .Value(.Some(7))
+    appearance.original_tag = .Value(.Some(std.bytes.of_str("SPR")))
+    ([player], [link], [country], [appearance])
+}
+
+test "the flag of the viewed country is made from its rows" {
+    let (local, links, countries, appearances) = world()
+    let politics: record.tables.domains.politics.PoliticsRow = blank(4)
+    politics.ruling_party = .Some(2)
+    let party: record.tables.domains.politics.PoliticalPartyRow = blank(0)
+    party.country = 4
+    party.id = 2
+    party.token = std.bytes.of_str("communism")
+    let flag = viewed_country(local, links, countries, appearances, [politics.clone()], [party])?
+    assert flag == FlagOperands { tag: "SPA", cosmetic: "SPA_red", original: .Some("SPR"), group: "communism" }
+    assert (try viewed_country(local, links, countries, appearances, [politics], [])) is .Err(record.Invalid { why }) && why == "country 4 flag needs political parties ruling group 2"
+    assert (try viewed_country(local, [], countries, appearances, [], [])) is .Err(record.Invalid { why }) && why == "the viewed country has no country links row"
+}
+
+test "a country without an original tag flies its own" {
+    let own = std.bytes.of_str("GER")
+    assert original_tag_of(.Value(.Some(0)), .NotRecorded, own)? == "GER"
+    assert (try original_tag_of(.Value(.Some(3)), .NotRecorded, own)) is .Err(_) && (try original_tag_of(.NotRecorded, .NotRecorded, own)) is .Err(_)
+}
+
+test "volunteers come as one list, and only living ordinary divisions count" {
+    assert volunteer_list([[], [0, 1, 2]])? == .Some(1) && volunteer_list([[], []])? is .None
+    assert (try volunteer_list([[0], [0]])) is .Err(_) && (try volunteer_list([[0, 2]])) is .Err(_)
+    let men = listed_manpower([0, 5, 6, 7], { id => id != 6 }, { id => .Some(id == 5) }, { id => .Some(id.to_i32() * 100) })
+    assert men == .Some(500)
+    assert listed_manpower([5], { _ => true }, { _ => .None }, { _ => .Some(1) }) is .None
+}
