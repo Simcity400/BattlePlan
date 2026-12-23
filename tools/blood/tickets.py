@@ -8,6 +8,7 @@ began to wait, one from when it was let in, one from when it was done.
 anything else that must not run while something is timed. `timing` has the computer to itself: it is let in when nobody
 else is, and while it is held the quiet file exists. Everybody waits while that file exists, whoever made it.
 """
+import codecs
 import contextlib
 import json
 import os
@@ -68,23 +69,25 @@ def dead(path):
             return False
         lock.close()
     try:
-        path.unlink()
+        path.unlink(missing_ok=True)
     except PermissionError:
         return False
     return True
 
 
-def requests(folder):
-    """The live requests by number. Call it inside the gate."""
-    found = {}
-    for path in folder.glob("*.ticket"):
-        if dead(path):
-            continue
-        with open(path, "rb", buffering=0) as file:
+def last_word(path):
+    """What a request's file says last, or None when nobody has it open. One that goes while it is read is looked at
+    again: the copy of this tool in an older checkout deletes its file outside the gate."""
+    while not dead(path):
+        with contextlib.suppress(FileNotFoundError, PermissionError), open(path, "rb", buffering=0) as file:
             file.seek(1)
-            request = json.loads(file.read().splitlines()[-1])
-        if request["state"] != "done":
-            found[int(path.stem)] = request
+            return json.loads(file.read().splitlines()[-1])
+        time.sleep(0.01)
+
+
+def requests(folder):
+    """The live requests by number, after the files of the others are gone. Call it inside the gate."""
+    found = {int(path.stem): request for path in folder.glob("*.ticket") if (request := last_word(path)) and request["state"] != "done"}
     return dict(sorted(found.items()))
 
 
@@ -114,16 +117,18 @@ def in_the_way(number, kinds, others, room):
 
 def silence(quiet, others):
     """Why a quiet file made by hand keeps everybody waiting, or None. For one that a timing ticket made its ticket
-    speaks, and when that died the file is removed."""
+    speaks, and when that is gone the file is removed. Windows PowerShell's `>` writes UTF-16."""
     try:
-        text = quiet.read_text(encoding="utf-8", errors="replace").strip()
+        said = quiet.read_bytes()
+        text = said.decode("utf-16" if said.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else "utf-8-sig", "replace").strip()
     except FileNotFoundError:
         return None
     except OSError as error:
         text = str(error)
     if text.startswith(MADE):
         if not any("timing" in one["kinds"] and one["state"] == "holds" for one in others.values()):
-            quiet.unlink(missing_ok=True)
+            with contextlib.suppress(PermissionError):
+                quiet.unlink(missing_ok=True)
         return None
     return f"{quiet} exists ({text or 'made by hand; whoever made it removes it'})"
 
@@ -159,10 +164,9 @@ def ticket(folder, kinds, who, why, room, quiet):
     with gate(folder):
         requests(folder)
         number = max((int(path.stem) for path in folder.glob("*.ticket")), default=0) + 1
-        path = folder / f"{number}.ticket"
-        lock = hold_lock(path)
+        lock = hold_lock(folder / f"{number}.ticket")
         note(lock, request, "waits")
-    with lock:
+    try:
         while True:
             with gate(folder):
                 others = {other: one for other, one in requests(folder).items() if other != number}
@@ -183,18 +187,17 @@ def ticket(folder, kinds, who, why, room, quiet):
         finally:
             LOCKS.pop()
             del os.environ[HELD]
-            with gate(folder):
-                if "timing" in kinds:
-                    silence(quiet, {})
-                note(lock, request, "done")
-    with contextlib.suppress(PermissionError, FileNotFoundError):
-        path.unlink()
+    finally:
+        with gate(folder):
+            note(lock, request, "done")
+            lock.close()
+            silence(quiet, requests(folder))
 
 
 @contextlib.contextmanager
 def game_lock():
     """The lock every other tool and session on this computer takes before it starts the game. It stays when this
-    process ends before the game does."""
+    process is killed before the game has ended, or when `run` could not stop what it started."""
     import machine
 
     waiting = Waiting("the game")
@@ -203,14 +206,13 @@ def game_lock():
         waiting.say([f"another session holds {there['path']}, last touched {there['ageSeconds']} s ago{stale}"])
         time.sleep(LOOK_AGAIN)
     with machine.GameLock() as lock:
-        lock.keep = True
-        yield
-        lock.keep = False
+        yield lock
 
 
-def run(command, env, cwd=None, cores=None, everything=False):
+def run(command, env, cwd=None, cores=None, everything=False, lock=None):
     """Runs a command that keeps this process's ticket if this process dies, and returns its exit code unchanged.
-    `cores` limits it to so many cores of two threads; `everything` waits for all it started, not only for itself."""
+    `cores` limits it to so many cores of two threads; `everything` waits for all it started, not only for itself.
+    Ctrl+C stops all it started; the game's `lock` is kept when some of that runs on."""
     if os.name != "nt":
         limited = ["taskset", "-c", f"0-{2 * cores - 1}", *command] if cores else command
         return subprocess.call(limited, cwd=cwd, env=env, pass_fds=[lock.fileno() for lock in LOCKS])
@@ -226,15 +228,23 @@ def run(command, env, cwd=None, cores=None, everything=False):
         import machine
 
         job = machine.OwnedJob()
-        if cores:
-            job.configure(affinity=(1 << 2 * cores) - 1, priority=0x20, kill_on_close=False)
-        code = job.start(command, cwd=cwd, env=env, startupinfo=startup).wait()
-        waiting = Waiting("what the command started")
-        while everything and job.active():
-            waiting.say([f"{job.active()} of its processes still run"])
-            time.sleep(LOOK_AGAIN)
-        job.close()
-        return code
+        try:
+            if cores:
+                job.configure(affinity=(1 << 2 * cores) - 1, priority=0x20, kill_on_close=False)
+            code = job.start(command, cwd=cwd, env=env, startupinfo=startup).wait()
+            waiting = Waiting("what the command started")
+            while everything and job.active():
+                waiting.say([f"{job.active()} of its processes still run"])
+                time.sleep(LOOK_AGAIN)
+            return code
+        except BaseException:
+            job.terminate()
+            if not job.wait_empty(30) and lock:
+                lock.keep = True
+                print(f"{job.active()} of its processes could not be stopped: {lock.path} stays until somebody has ended them and removes it", file=sys.stderr)
+            raise
+        finally:
+            job.close()
     finally:
         for handle in handles:
             os.set_handle_inheritable(handle, False)
