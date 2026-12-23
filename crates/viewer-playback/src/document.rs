@@ -330,6 +330,7 @@ impl SceneContent {
 pub struct Content {
     loading: content_reader_layers::content::Loading,
     first_frame_reported: std::sync::atomic::AtomicBool,
+    loading_ahead: std::sync::atomic::AtomicBool,
     prebuilt_scene: std::sync::Mutex<
         Option<std::sync::mpsc::Receiver<io::Result<viewer_world::scene::PrebuiltScene>>>,
     >,
@@ -446,6 +447,56 @@ fn camera_law(
                 })?,
         },
     ))
+}
+
+type ColdPages = (std::sync::Weak<viewer_native_gui::sprites::IconTextures>, Vec<usize>);
+
+fn load_pictures_ahead(content: &std::sync::Weak<Content>, pages: Option<ColdPages>, windows: bool, rows: Option<Arc<DecodedFrame>>) {
+    if let Some((textures, pages)) = pages {
+        for page in pages {
+            let Some(textures) = textures.upgrade().filter(|textures| textures.failure().is_none()) else { break };
+            textures.warm_pages(&[page]);
+        }
+    }
+    let countries = rows.and_then(|rows| counters::initial_flags::flags_by_country(&rows).ok()).unwrap_or_default();
+    let sizes: [fn(&counters::CounterAssets) -> &Arc<viewer_native_gui::lazy_icons::LazyFlags>; 3] = [|counters| &counters.flags, |counters| &counters.medium_flags, |counters| &counters.large_flags];
+    for size in sizes {
+        for keys in &countries {
+            let Some(content) = content.upgrade() else { return };
+            let flags = size(&content.icons.counters);
+            flags.warm(keys.iter().find(|key| flags.contains(key)).map(String::as_str));
+        }
+    }
+    while windows && content.upgrade().is_some_and(|content| content.icons.combat.gui.load_window_art_ahead() || content.icons.counters.gui.load_window_art_ahead()) {}
+}
+
+impl Content {
+    pub fn load_ahead(content: &Arc<Self>, pages: Option<ColdPages>, windows: bool, rows: Option<Arc<DecodedFrame>>) -> bool {
+        use std::sync::atomic::Ordering;
+        if content.loading_ahead.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        let (held, late) = (Arc::downgrade(content), content.late.work());
+        let work = late.clone();
+        let started = std::thread::Builder::new().name("map pictures ahead".into()).spawn(move || {
+            viewer_runtime::worker_priority::background_priority();
+            let _entered = work.enter();
+            let _ = viewer_runtime::errors::caught(|| load_pictures_ahead(&held, pages, windows, rows));
+            if let Some(content) = held.upgrade() {
+                content.loading_ahead.store(false, Ordering::Release);
+            }
+        });
+        match started {
+            Ok(thread) => {
+                late.release_by(thread);
+                true
+            }
+            Err(_) => {
+                content.loading_ahead.store(false, Ordering::Release);
+                false
+            }
+        }
+    }
 }
 
 impl std::ops::Deref for Content {
@@ -3829,6 +3880,7 @@ impl Document {
                 },
                 loading,
                 first_frame_reported: std::sync::atomic::AtomicBool::new(false),
+                loading_ahead: std::sync::atomic::AtomicBool::new(false),
                 prebuilt_scene: std::sync::Mutex::new(prebuilt_scene),
                 late,
                 resource_icons,
