@@ -3,8 +3,8 @@ namespace engine.equipment
 
 @derive(Copy)
 pub struct WarGoalType {}
-priv const WarGoalType.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29b9b20 }
-priv const WarGoalType.TOKEN: engine.memory.Field<WarGoalType, u32> = engine.memory.Field { offset: 0x08 }
+const WarGoalType.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29b9b20 }
+const WarGoalType.TOKEN: engine.memory.Field<WarGoalType, u32> = engine.memory.Field { offset: 0x08 }
 
 pub fn WarGoalType.token(pointer: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
     if pointer == 0 || engine.memory.read<u64>(pointer) != exe.sites.at(WarGoalType.VTABLE_RVA) { return refuse("war goal type vtable mismatch")? }

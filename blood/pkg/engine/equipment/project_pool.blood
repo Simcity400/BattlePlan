@@ -6,7 +6,7 @@ pub struct ProjectPool {}
 
 pub const ProjectPool.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a40e38 }
 pub const ProjectPool.PROJECTS: engine.memory.Field<ProjectPool, engine.memory.List> = engine.memory.Field { offset: 0x10 }
-priv const ProjectPool.INDEX: engine.memory.Field<ProjectPool, engine.memory.Place> = engine.memory.Field { offset: 0x30 }
+const ProjectPool.INDEX: engine.memory.Field<ProjectPool, engine.memory.Place> = engine.memory.Field { offset: 0x30 }
 
 /// The two halves of the handle that names the definition of the project with this token.
 pub fn ProjectPool.active_definition(status: u64, token: u32) -> Option<(u32, u32)> needs { engine.memory.Game } fails { engine.memory.Refused } {

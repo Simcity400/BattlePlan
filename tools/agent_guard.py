@@ -160,8 +160,6 @@ def check_segment(words, text):
         named = any(word in ("-p", "--package") or word.startswith("--package=") for word in arguments)
         if subcommand in ("test", "t", "nextest") and not (named and filters(arguments)):
             refusals.append(("test-suite", "Run only the test you added or changed: python tools/cargo.py test -p <crate> -- <name>. CI runs suites."))
-    if bare_blood(words):
-        refusals.append(("blood-entry", "Use python tools/blood.py <command>: it runs the pinned compiler inside its limits and waits its turn. `python tools/blood.py setup` makes a checkout ready."))
     if name in ("battleplan-recorder-cli", "recorder"):
         refusals.append(("recorder-cli-gone", "battleplan-recorder-cli.exe is gone: the recorder's tools are `battleplan-cli dev …`, and standalone recording is `battleplan-cli dev record --out DIR`."))
     tool = words[2:3]

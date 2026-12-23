@@ -1,0 +1,310 @@
+/// Provinces: rows, areas, what is taken over from hour to hour, units, battles, geometry, and their buildings.
+namespace parity_e3
+
+struct Place { pointer: u64, id: u32 }
+
+priv fn is_marked(hours: u64, id: u32, step: u64) -> bool { hours % 3 != 2 && id.to_u64() % step == hours % step }
+
+priv fn push_rows(mut out: str, tag: str, capture: engine.world.ProvinceCapture, read: Result<(), engine.memory.Refused>) {
+    say(mut out, tag, (filled(read, capture.rows.len()), capture.conflict_walk.outcome.clone(), capture.conflict_walk.groups_len))
+    if read.is_ok() {
+        for i in 0..capture.rows.len() {
+            let r = capture.rows[i]
+            let a = capture.areas[i]
+            say(mut out, tag, ((r.id, r.state, r.owner, r.controller, r.victory_points), (r.fort_positive, r.move_gate, r.port_sea, r.fort_bunker), (r.controller_area, r.owner_area, r.area_node), (a.province, a.definition, a.controller, a.owner)))
+        }
+    }
+    for r in capture.conflicts { say(mut out, "conflict", (r.province, every<u64>(capture.groups[r.groups_start..r.groups_start + r.groups_len]))) }
+}
+priv fn push_areas(mut out: str, nodes: engine.world.ProvinceControllerAreasOutput) {
+    for node in nodes.nodes {
+        out.push("area ${node.label}")
+        node.first_land.cells(mut out)
+        let near = nodes.neighbours(node)
+        if near is .Some(ids) { add(mut out, every<u32>(ids)) } else { out.push(" -") }
+        out.push("\n")
+    }
+}
+priv fn push_counts(mut out: str, tag: str, counts: Result<engine.world.ProvinceControllerAreasCounts, engine.memory.Refused>) {
+    match counts {
+        .Ok(c) => say(mut out, tag, (c.full, c.quiet, c.changed, c.read, c.carried))
+        .Err(refused) => out.push("$tag !${refused.why}\n")
+    }
+}
+
+/// Answers the provinces that were read: where each lies, and its number.
+fn push_provinces(state: u64, mut kept: Kept, mut out: str) -> Vec<Place> needs { engine.memory.Game } {
+    let fresh = engine.world.ProvinceCapture.new()
+    let read = try fresh.walk(state)
+    push_rows(mut out, "fresh", fresh, read)
+    let found: Vec<Place> = []
+    if read.is_ok() {
+        for i in 0..fresh.rows.len() { found.push(Place { pointer: fresh.areas[i].province, id: fresh.rows[i].id }) }
+        let store = engine.world.ProvinceControllerAreasStore.new()
+        let nodes = engine.world.ProvinceControllerAreasOutput { nodes: [], neighbours: [] }
+        let counts = try store.capture(mut fresh.rows, fresh.areas, mut nodes, .None)
+        push_counts(mut out, "areas", counts)
+        if counts.is_ok() {
+            push_areas(mut out, nodes)
+            for r in fresh.rows { say(mut out, "place", (r.id, r.controller_area, r.owner_area, r.area_node)) }
+        }
+    }
+    push_kept_provinces(state, kept.hours, mut kept.provinces, mut out)
+    push_names(state, mut out)
+    push_units(state, mut out)
+    found
+}
+
+/// The same provinces taken over from the hour before. Every third hour nothing stands, and some hours nothing is marked.
+priv fn push_kept_provinces(state: u64, hours: u64, mut capture: engine.world.ProvinceCapture, mut out: str) needs { engine.memory.Game } {
+    let take: Option<[u64; 2]> = .Some([hours / 3, 5])
+    capture.is_carrying = true
+    capture.province_store.marks = [id for id in 1u32..14_000 if is_marked(hours, id, 97)]
+    capture.province_store.state_marks = [id for id in 1u32..900 if is_marked(hours, id, 97)]
+    capture.province_store.modifier_marks = [id for id in 1u32..14_000 if hours % 2 == 0 && id % 53 == 1]
+    capture.province_store.modifier_take = if hours % 5 != 4 { .Some(hours / 5) } else { .None }
+    capture.province_store.set_building_take(.Some(hours / 4))
+    let read = try capture.walk_carrying(state, take)
+    push_rows(mut out, "kept", capture, read)
+    let c = capture.province_store.counts()
+    say(mut out, "kept counts", ((capture.province_store.holds(), c.carried, c.read), (c.refreshed, c.quiet, c.full), capture.carried_rows()))
+    let refreshed = try capture.refresh_carried_areas { id => id % 5 == 0 }
+    say(mut out, "refreshed", refreshed)
+    if read.is_err() || refreshed.is_err() { return }
+    for i in 0..capture.rows.len() {
+        let a = capture.areas[i]
+        say(mut out, "refreshed", (capture.rows[i].id, a.province, a.definition, a.controller, a.owner))
+    }
+    capture.area_store.marks = [id for id in 1u32..14_000 if is_marked(hours, id, 501)]
+    say(mut out, "quietly", capture.area_store.carries_quietly(take, capture.rows.len()))
+    let scope = capture.area_store.repointable(capture.rows)
+    if scope is .Some(ids) { say(mut out, "repointable", every<u32>(ids)) } else { out.push("repointable -\n") }
+    let counts = try capture.area_store.capture(mut capture.rows, capture.areas, mut capture.area_nodes, take)
+    push_counts(mut out, "kept areas", counts)
+    if counts.is_ok() {
+        push_areas(mut out, capture.area_nodes)
+        for r in capture.rows { say(mut out, "kept place", (r.id, r.controller_area, r.owner_area, r.area_node)) }
+    } else { capture.area_store.forget() }
+}
+
+priv fn push_names(state: u64, mut out: str) needs { engine.memory.Game } {
+    let rows: Vec<engine.world.NameRow> = []
+    let bytes: Vec<u8> = []
+    let names = engine.world.Province.walk_names(state, mut rows, mut bytes)
+    say(mut out, "names", (names.outcome.clone(), names.bytes_len, names.required_bytes))
+    for r in rows { say(mut out, "name", (r.province, text(bytes[r.start..r.start + r.len]))) }
+}
+
+/// What a unit says of itself, for each second one.
+priv fn known_unit(unit: u64) -> Option<engine.world.KnownUnit> needs { engine.memory.Game } {
+    if unit % 64 != 0 { return .None }
+    let handle = engine.memory.read<u64>(unit + 0x18)?
+    let location = engine.memory.read<u64>(unit + 0x1f0)?
+    .Some(engine.world.KnownUnit { handle, location })
+}
+
+priv fn push_units(state: u64, mut out: str) needs { engine.memory.Game } {
+    let listed = [1u32 + i * 3 for i in 0u32..1_000]
+    for way in 0u32..3 {
+        let rows: Vec<engine.world.UnitOrderRow> = []
+        let handles: Vec<u64> = []
+        let heard: Vec<(u32, u64)> = []
+        let chosen: Option<[u32]> = if way == 1 { .Some(listed.view_of()) } else { .None }
+        let walk = engine.world.Province.walk_unit_order(state, chosen, mut rows, mut handles, { unit => if way == 2 { known_unit(unit) } else { .None } }, { province, handle =>
+            heard.push((province, handle))
+            if way == 2 && heard.len() == 400 { Result<(), engine.memory.Refused>.Err(engine.memory.Refused { why: "heard enough" }) } else { Result<(), engine.memory.Refused>.Ok(()) }
+        })
+        // A walk that failed has counted as far as it came.
+        let counted: Option<(u64, u64)> = if walk.outcome is .Rows(_) { .Some((walk.len, walk.required)) } else { .None }
+        say(mut out, "order", (way, walk.outcome.clone(), counted))
+        for r in rows { say(mut out, "order", (r.province, every<u64>(handles[r.mixed[0]..r.mixed[0] + r.mixed[1]]), every<u64>(handles[r.naval[0]..r.naval[0] + r.naval[1]]))) }
+        if walk.outcome is .Rows(_) { for one in heard { say(mut out, "heard", one) } }
+
+        let combats: Vec<engine.world.DirectCombatsRow> = []
+        let fights: Vec<u64> = []
+        let kinds: Vec<u8> = []
+        let some: Option<[u32]> = if way == 1 { .Some(listed.view_of()) } else { .None }
+        let walk = engine.world.Province.walk_direct_combats(state, mut combats, mut fights, mut kinds, some)
+        say(mut out, "combats", (walk.outcome.clone(), walk.required))
+        for r in combats {
+            let (from, end) = (r.combats[0], r.combats[0] + r.combats[1])
+            say(mut out, "combats", (r.province, every<u64>(fights[from..end]), every<u8>(kinds[from..end])))
+        }
+    }
+    let header = engine.world.Province.unit_order_header(state)
+    if header is .Some(header) {
+        say(mut out, "order header", text(header))
+        let slots: Vec<u64> = []
+        let read = try engine.world.Province.unit_order_slots(header, mut slots)
+        if read.is_err() { slots.clear() }
+        say(mut out, "order slots", (read, every<u64>(slots)))
+    } else { out.push("order header -\n") }
+    say(mut out, "invasion", try engine.world.Province.invasion_provinces(state))
+}
+
+impl Cells for engine.world.MovementProvince {
+    fn cells(value: engine.world.MovementProvince, mut out: str) {
+        value.state.cells(mut out)
+        value.controller.cells(mut out)
+        value.controller_area.cells(mut out)
+        value.strategic_region.cells(mut out)
+        value.terrain_flags.cells(mut out)
+        add(mut out, (try value.land()))
+    }
+}
+
+fn push_movement(base: u64, state: u64, places: [Place], mut out: str) needs { engine.memory.Game } {
+    let census = try engine.world.ProvinceDefinition.read_movement_census()
+    match census {
+        .Err(refused) => out.push("census !${refused.why}\n")
+        .Ok(census) => {
+            say(mut out, "census", (census.records, census.provinces.len()))
+            for province in census.provinces {
+                match province {
+                    .Err(refused) => out.push("definition !${refused.why}\n")
+                    .Ok(d) => {
+                        out.push("definition ${d.terrain_flags} ${d.terrain_index} ${d.neighbours.len()} [")
+                        for n in d.neighbours { out.push(" ${n.id} ${n.crossing_kind} ${n.flag} ${n.distance} ${n.crossing[0]} ${n.crossing[1]}") }
+                        out.push(" ]\n")
+                    }
+                }
+            }
+        }
+    }
+    let provinces = try engine.world.Province.invasion_provinces(state)
+    let .Ok(list) = provinces else { return }
+    let ids = [i for i in 0u32..700]
+    for step in 0u32..1_031 { ids.push(700 + step * 13) }
+    for id in [3_000_000_000u32, 5, 5] { ids.push(id) }
+    engine.world.Province.movement_provinces(list, ids) { id, row => say(mut out, "moving", (id, row.clone())) }
+    engine.world.Province.movement_provinces_with_pointers(list, ids[..200]) { id, at, row => say(mut out, "moving at", (id, at, row.clone())) }
+
+    let pointers: Vec<u64> = []
+    for i in 0..places.len() { if i % 5 == 0 { pointers.push(places[i].pointer) } }
+    pointers.push(0)
+    pointers.push(1)
+    pointers.push(base)
+    let controllers = [Result<u32, engine.memory.Refused>.Ok(7) for _ in 0..pointers.len()]
+    engine.world.Province.movement_province_controllers_only(pointers, mut controllers)
+    let areas = [Result<u64, engine.memory.Refused>.Ok(7) for _ in 0..pointers.len()]
+    engine.world.Province.movement_province_controller_areas(pointers, mut areas)
+    for i in 0..pointers.len() { say(mut out, "controlled", (pointers[i], controllers[i].clone(), areas[i].clone())) }
+
+    let batch = engine.world.IdentityBatch.new()
+    for round in 0u64..7 {
+        let from = if round == 6 { pointers.len() - 3 } else { round * 64 }
+        if from >= pointers.len() { continue }
+        let some = pointers[from..std.num.min(from + 64, pointers.len())].to_vec()
+        batch.capture(list, some) { id => id % 3 != 0 }
+        for at in some {
+            let found = batch.identity(at)
+            let slot: Option<u64> = if found is .Some(own) { batch.slot(own.1) } else { .None }
+            say(mut out, "identity", (at, found, slot))
+        }
+    }
+    push_geometry(state, mut out)
+}
+
+priv fn push_geometry(state: u64, mut out: str) needs { engine.memory.Game } {
+    for hold in [0u64, 1, 1, 2] {
+        let packet = engine.world.GeometryPacket.vacant()
+        say(mut out, "geometry", try packet.ready())
+        for _ in 0..2 {
+            if hold != 0 { packet.hold_identities(hold) }
+            let begun = try packet.begin(state)
+            say(mut out, "geometry", (begun, try packet.ready(), try packet.province_count()))
+            for step in 0u32..67 {
+                let start = 1 + step * 211
+                if start >= 14_000 { break }
+                for to in [start + 1, start + 2, start, 0u32, 90_000] {
+                    let found = try packet.acquire_crossing(start, to)
+                    say(mut out, "crossing", (start, to, found))
+                }
+            }
+        }
+    }
+    let packet = engine.world.GeometryPacket.vacant()
+    let _ = try packet.begin(state)
+    let census = try engine.world.ProvinceDefinition.read_movement_census()
+    let .Ok(census) = census else { return }
+    for start in 0..census.provinces.len() {
+        if start % 23 != 0 { continue }
+        if census.provinces[start] is .Ok(province) {
+            for near in province.neighbours {
+                let found = try packet.acquire_crossing(start.to_u32(), near.id)
+                say(mut out, "crossing near", (start, near.id, found))
+            }
+        }
+    }
+}
+
+// ---- buildings ----
+
+priv fn push_building(mut out: str, tag: str, r: engine.world.BuildingRow) { say(mut out, tag, ((r.location, r.building_type, r.ordinal), (r.status_flags, r.country), (r.level, r.healthy_level), (r.partial_health, r.active))) }
+priv fn push_place(mut out: str, tag: str, p: engine.world.ProvinceBuildingsLocation) { say(mut out, tag, (p.province, p.status, text(p.header), p.buildings)) }
+
+/// Takes over every fifth place, with rows that tell which place it was.
+struct EveryFifth { places: Vec<engine.world.ProvinceBuildingsLocation>, read: Vec<(u64, u64)> }
+impl engine.world.ProvinceBuildingsCarry for EveryFifth {
+    fn plan(mut own: EveryFifth, place: engine.world.ProvinceBuildingsLocation) -> (u64, bool) {
+        own.places.push(place)
+        (own.places.len() - 1, own.places.len() % 5 == 0)
+    }
+    fn carry(mut _own: EveryFifth, token: u64, mut output: [engine.world.BuildingRow]) { for i in 0..output.len() { output[i] = engine.world.BuildingRow { location: token.to_u32(), ordinal: i.to_u32() } } }
+    fn read(mut own: EveryFifth, token: u64, rows: [engine.world.BuildingRow]) { own.read.push((token, rows.len())) }
+}
+
+fn push_buildings(base: u64, state: u64, mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+    let states: Vec<engine.world.BuildingRow> = []
+    let provinces: Vec<engine.world.BuildingRow> = []
+    let walk = engine.world.ProvinceBuildings.walk(state, mut states, mut provinces)
+    say(mut out, "buildings", (walk.states.clone(), walk.provinces.clone()))
+    if walk.states is .Rows(_) { for r in states { push_building(mut out, "state building", r) } }
+    if walk.provinces is .Rows(_) { for r in provinces { push_building(mut out, "province building", r) } }
+    states.clear()
+    provinces.clear()
+    let carry = EveryFifth { places: [], read: [] }
+    let walk = engine.world.ProvinceBuildings.walk_carried<EveryFifth>(state, mut states, mut provinces, mut carry)
+    say(mut out, "carried buildings", (walk.states.clone(), walk.provinces.clone()))
+    if walk.states is .Rows(_) { for r in states { push_building(mut out, "carried state", r) } }
+    if walk.provinces is .Rows(_) { for r in provinces { push_building(mut out, "carried province", r) } }
+    for p in carry.places { push_place(mut out, "building place", p) }
+    let is_whole = walk.states is .Rows(_) && walk.provinces is .Rows(_)
+    if is_whole {
+        carry.read.sort_by { a, b => a.0.cmp(b.0) }
+        say(mut out, "building reads", every<(u64, u64)>(carry.read))
+    }
+    let roots = engine.world.ProvinceBuildings.roots(state)
+    if roots is .Some(roots) {
+        out.push("building roots 16")
+        for root in roots { for byte in root { byte.cells(mut out) } }
+        out.push("\n")
+    } else { out.push("building roots -\n") }
+
+    let held = std.mem.replace(mut kept.places, [])
+    if is_whole { kept.places = std.mem.replace(mut carry.places, []) }
+    for many in [held.len(), std.num.min(held.len(), 90)] {
+        let fresh = held.view_of()[..many].to_vec()
+        let rows: Vec<engine.world.BuildingRow> = []
+        let read = try engine.world.ProvinceBuildings.refresh(held.view_of()[..many], mut fresh, mut rows)
+        say(mut out, "refreshed buildings", read)
+        if read.is_err() { continue }
+        for p in fresh { push_place(mut out, "refreshed place", p) }
+        for r in rows { push_building(mut out, "refreshed building", r) }
+    }
+    match (try engine.world.ProvinceBuildingsLocations.new(state)) {
+        .Err(refused) => out.push("locations !${refused.why}\n")
+        .Ok(locations) => {
+            out.push("locations 0\n")
+            let wanted: Vec<u64> = []
+            for i in 0..kept.places.len() { if i % 41 == 0 { wanted.push(kept.places[i].status) } }
+            for at in [0u64, 8, base] { wanted.push(at) }
+            for status in wanted {
+                match (try locations.resolve(status)) {
+                    .Ok(found) => say(mut out, "location", (status, (found.0.location, found.0.flags, found.0.country), found.1))
+                    .Err(refused) => out.push("location $status !${refused.why}\n")
+                }
+            }
+        }
+    }
+}

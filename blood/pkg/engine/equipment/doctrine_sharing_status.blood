@@ -3,13 +3,13 @@ namespace engine.equipment
 
 @derive(Copy)
 pub struct DoctrineSharingStatus {}
-priv const DoctrineSharingStatus.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a38780 }
-priv const DoctrineSharingStatus.FOLDERS: engine.memory.Field<DoctrineSharingStatus, engine.memory.List> = engine.memory.Field { offset: 0x08 }
+const DoctrineSharingStatus.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a38780 }
+const DoctrineSharingStatus.FOLDERS: engine.memory.Field<DoctrineSharingStatus, engine.memory.List> = engine.memory.Field { offset: 0x08 }
 
 @derive(Copy)
-priv struct DoctrineFolderTemplate {}
-priv const DoctrineFolderTemplate.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2796f30 }
-priv const DoctrineFolderTemplate.TOKEN: engine.memory.Field<DoctrineFolderTemplate, u32> = engine.memory.Field { offset: 0x08 }
+struct DoctrineFolderTemplate {}
+const DoctrineFolderTemplate.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2796f30 }
+const DoctrineFolderTemplate.TOKEN: engine.memory.Field<DoctrineFolderTemplate, u32> = engine.memory.Field { offset: 0x08 }
 
 /// Puts the tokens of the folders into `output` in place of what was there.
 pub fn DoctrineSharingStatus.read_into(status: u64, mut output: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {

@@ -5,7 +5,7 @@ namespace engine.equipment
 pub struct PoliticalParty {}
 
 pub const PoliticalParty.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a1a6e0 }
-priv const PoliticalParty.ID: engine.memory.Field<PoliticalParty, u32> = engine.memory.Field { offset: 0x08 }
+const PoliticalParty.ID: engine.memory.Field<PoliticalParty, u32> = engine.memory.Field { offset: 0x08 }
 pub const PoliticalParty.IDEOLOGY_GROUP: engine.memory.Field<PoliticalParty, u64> = engine.memory.Field { offset: 0x18 }
 pub const PoliticalParty.TAG: engine.memory.Field<PoliticalParty, engine.memory.Place> = engine.memory.Field { offset: 0x20 }
 pub const PoliticalParty.NAME: engine.memory.Field<PoliticalParty, engine.memory.Text> = engine.memory.Field { offset: 0x28 }
