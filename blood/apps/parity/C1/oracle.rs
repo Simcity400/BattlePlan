@@ -366,8 +366,9 @@ fn recorded(list: &str) -> String {
         if loaded != Loaded::default() { identity.verification = Verification::Partial { reason: "seen".into(), launcher: Roster::default(), memory: Roster::default(), loaded }; }
         let options = layers::ResolveOptions { game_dir: parts[1].into(), user_dir: parts[2].into(), cache_dir: work.join("cache") };
         let found = match layers::playback(&identity, facts, &options) { Ok(found) => found, Err(error) => { writeln!(out, "refused {}", unsystem(&error.to_string())).unwrap(); continue } };
-        // The tables of the executable are unit B2's.
-        for note in found.notes.iter().filter(|note| !note.contains("tables cannot be read") && !note.contains("another executable's")) { writeln!(out, "line {}", unsystem(note)).unwrap(); }
+        // The program's tables come with unit C2.
+        let without_tables = std::env::var_os("C1_WITHOUT_TABLES").is_some();
+        for note in found.notes.iter().filter(|note| !without_tables || !note.contains("tables cannot be read") && !note.contains("another executable's")) { writeln!(out, "line {}", unsystem(note)).unwrap(); }
         for one in &found.changed { writeln!(out, "changed {one} {} {}", hex(&one.recorded), hex(&one.installed)).unwrap(); }
         writeln!(out, "as recorded {}", match found.as_recorded() { Ok(()) => "yes".into(), Err(why) => unsystem(&why) }).unwrap();
         for (at, layer) in found.layers.layers.iter().enumerate() {

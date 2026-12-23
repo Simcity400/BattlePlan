@@ -51,22 +51,24 @@ priv fn inventory_layer(mut layer: Layer, shown: bool) needs { content.Reading }
     if layer.source is .Folder(path) { layer.source = .Folder(canonical(path)?) }
     layer.inventory = take_inventory(layer.source, shown)?
 }
-/// Reads every file and gives the digest of the whole layer.
-priv fn digest_layer(mut layer: Layer) -> [u8; 32] needs { content.Reading } fails { content.Failure } {
+/// The digest of the whole layer.
+priv fn digest_layer(mut layer: Layer, mut book: HashBook) -> [u8; 32] needs { content.Reading } fails { content.Failure } {
     let source = layer.source.clone()
-    hash_inventory(mut layer.inventory, source)?
+    hash_inventory(mut layer.inventory, source, mut book)?
     let files = std.BTreeMap.new<Vec<u8>, [u8; 32]>()
     for member in layer.inventory.members { if member.covered { files.insert(member.path.clone(), member.digest) } }
     if layer.descriptor is .Some(descriptor) && layer.descriptor_digest is .Some(digest) {
+        let now = book_file(mut book, descriptor)?
+        if layer.descriptor_read != .Some(now) { fail content.Failure.invalid("descriptor changed between parsing and hashing") }
         let key = if layer.role == .Mod { std.bytes.of_str("\0descriptor") } else { normalize_path(last_name(descriptor))? }
         if files.contains(key) { fail content.Failure.invalid("descriptor path collides with a covered layer file") }
         files.insert(key, digest)
     }
     layer_hash(files)
 }
-priv fn settle(mut layer: Layer) -> [u8; 32] needs { content.Reading } fails { content.Failure } {
+priv fn settle(mut layer: Layer, mut book: HashBook) -> [u8; 32] needs { content.Reading } fails { content.Failure } {
     inventory_layer(mut layer, false)?
-    digest_layer(mut layer)?
+    digest_layer(mut layer, mut book)?
 }
 
 /// The mods that claim an id: the first, or the one that lies in the Workshop folder of that id.
@@ -99,6 +101,21 @@ priv fn descriptor_mounts(document: content.parser.Document, user_dir: str) -> s
 }
 
 pub fn gather(options: GatherOptions) -> (Mount, Gathered) needs { content.Reading } fails { content.Failure } {
+    let unsaved = Unsaved.new()
+    gather_with(options, mut unsaved)?
+}
+/// For a program that mounts more than once while others may be saving their digests.
+pub fn gather_with(options: GatherOptions, mut unsaved: Unsaved) -> (Mount, Gathered) needs { content.Reading } fails { content.Failure } {
+    let book = open_book(options.cache_dir, mut unsaved)
+    let (mount, gathered) = gather_from(options, mut book) catch { content.Failure { cause, why } => {
+        // What was read until then stays known.
+        let _ = close_book(move book, options.game_dir, options.user_dir, mut unsaved)
+        fail content.Failure { cause, why }
+    } }
+    mount.hashed = close_book(move book, options.game_dir, options.user_dir, mut unsaved)
+    (mount, gathered)
+}
+priv fn gather_from(options: GatherOptions, mut book: HashBook) -> (Mount, Gathered) needs { content.Reading } fails { content.Failure } {
     let game_dir = canonical(options.game_dir)?
     let workshop = workshop_root(game_dir)
     let user_dir = canonical(options.user_dir)?
@@ -111,13 +128,13 @@ pub fn gather(options: GatherOptions) -> (Mount, Gathered) needs { content.Readi
     let order_notes: Vec<OrderNote> = []
     let vanilla = new_layer(.Vanilla, "vanilla", .Folder(game_dir.clone()))
     vanilla.display_name = .Some("base game")
-    let _ = settle(mut vanilla)?
+    let _ = settle(mut vanilla, mut book)?
     let own_files = std.BTreeMap.new<Vec<u8>, [u8; 32]>()
     for member in vanilla.inventory.members { if member.covered { own_files.insert(member.path.clone(), member.digest) } }
     layers.push(vanilla)
 
     let user_layer = new_layer(.UserDirectory, "user directory", .Folder(user_dir.clone()))
-    let _ = settle(mut user_layer)?
+    let _ = settle(mut user_layer, mut book)?
     if user_layer.inventory.covers > 0 {
         order_notes.push(OrderNote { text: "The game's mounted user directory contains ${user_layer.inventory.covers} covered files outside the declared content layers", layers: .None })
     }
@@ -129,8 +146,10 @@ pub fn gather(options: GatherOptions) -> (Mount, Gathered) needs { content.Readi
             let parent = folder_of(descriptor)
             let prefix = normalize_text(cut(parent, game_dir.len() + 1, parent.len()))?
             let layer = new_layer(.Builtin, prefix.clone(), .Folder(parent))
-            let digest = digest_of(descriptor)?
-            add_builtin(move layer, prefix, .Some((last_name(descriptor), digest)), mut own_files, mut layers)?
+            let read = std.crypto.sha256(whole_file(descriptor)?)
+            let digest = book_file(mut book, descriptor)?
+            if digest != read { fail content.Failure.invalid("descriptor changed between parsing and hashing") }
+            add_builtin(move layer, prefix, .Some((last_name(descriptor), digest)), mut own_files, mut layers, mut book)?
         }
     }
 
@@ -143,7 +162,7 @@ pub fn gather(options: GatherOptions) -> (Mount, Gathered) needs { content.Readi
         let id = last_name(folder_of(descriptor))
         let Described { layer, document } = described(id.clone(), descriptor, game_dir, false) catch { content.Failure { cause, why } => fail named("DLC", id, content.Failure { cause, why }) }
         if document.get("dependencies") is .Some(value) && !(value.items() is .Some(items) && items.len() == 0) { dependent.push(id.clone()) }
-        let hash = settle(mut layer) catch { content.Failure { cause, why } => fail named("DLC", id, content.Failure { cause, why }) }
+        let hash = settle(mut layer, mut book) catch { content.Failure { cause, why } => fail named("DLC", id, content.Failure { cause, why }) }
         for (_, own) in found { if own.id == id { fail content.Failure.invalid("multiple DLC descriptors have the same folder id") } }
         let declared_checksum = scalar(document, "checksum")?
         found.push((layer, Dlc { id, hash, declared_checksum }))
@@ -266,7 +285,7 @@ pub fn gather(options: GatherOptions) -> (Mount, Gathered) needs { content.Readi
         let mounted: Option<(str, Vec<Vec<u8>>)> = .None
         if std.mem.replace(mut layer, .None) is .Some(own) {
             own.id = id.clone()
-            let settled = try settle(mut own)
+            let settled = try settle(mut own, mut book)
             match settled {
                 .Ok(digest) => {
                     hash = .Some(digest)
@@ -312,7 +331,7 @@ pub fn gather(options: GatherOptions) -> (Mount, Gathered) needs { content.Readi
     for (name, folder) in [("tweakergui_assets", true), ("tweakergui_assets.zip", false)] {
         let path = joined(game_dir, name)
         if above > 0 || !(if folder { is_folder(path) } else { is_file(path) }) { continue }
-        add_builtin(new_layer(.AboveMods, name.clone(), if folder { .Folder(path) } else { .Archive(path) }), name, .None, mut own_files, mut layers)?
+        add_builtin(new_layer(.AboveMods, name.clone(), if folder { .Folder(path) } else { .Archive(path) }), name, .None, mut own_files, mut layers, mut book)?
         above += 1
     }
     let vanilla_hash = layer_hash(own_files)
@@ -332,8 +351,8 @@ pub fn gather(options: GatherOptions) -> (Mount, Gathered) needs { content.Readi
 }
 
 /// A layer that comes with the game: its files count as the game's own, below its name.
-priv fn add_builtin(move layer: Layer, prefix: str, descriptor: Option<(str, [u8; 32])>, mut own_files: std.BTreeMap<Vec<u8>, [u8; 32]>, mut layers: Vec<Layer>) needs { content.Reading } fails { content.Failure } {
-    let _ = settle(mut layer)?
+priv fn add_builtin(move layer: Layer, prefix: str, descriptor: Option<(str, [u8; 32])>, mut own_files: std.BTreeMap<Vec<u8>, [u8; 32]>, mut layers: Vec<Layer>, mut book: HashBook) needs { content.Reading } fails { content.Failure } {
+    let _ = settle(mut layer, mut book)?
     for member in layer.inventory.members {
         if member.covered {
             own_files.insert(below_name(prefix, member.path), member.digest)

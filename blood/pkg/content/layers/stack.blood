@@ -135,7 +135,7 @@ priv fn find_in(layer: Layer, index: u64, path: [u8], lower: [u8]) -> Option<Hit
             let asked = joined(root, text)
             if !is_file(asked) { return .None }
             // Another spelling, a file that no walk has seen, or one that came after the walk.
-            let real = canonical(asked)?
+            let real = canonical_listed(asked)?
             let inside = real.starts_with(joined(root, ""))
             if !inside && layer.facts == .Own && (!layer.is_overlay() || covered(path)) { fail content.Failure.invalid("folder file resolves outside its layer: $real") }
             let own = if inside { std.bytes.of_str(spelled(root, text) ?? text) } else { path.to_vec() }

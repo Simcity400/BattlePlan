@@ -2,10 +2,10 @@
 namespace content.layers
 
 /// A file of a layer. `beaten` is one that the recording holds under another spelling as well, which counts. `covered` says that it belongs to the recording's content identity.
-priv struct Member { path: Vec<u8>, covered: bool, size: u64, digest: [u8; 32], record: u64, fact: Option<u32>, beaten: bool = false }
+priv struct Member { path: Vec<u8>, covered: bool, size: u64, digest: [u8; 32], record: u64, fact: Option<u32>, beaten: bool = false, stamp: Option<FileStamp> = .None }
 
-/// The files of a layer, sorted by path, and where each stands, by its path in small letters.
-priv struct Inventory { members: Vec<Member>, at: Map<Vec<u8>, u64>, archive: Option<Contents>, covers: u64 }
+/// The files of a layer, sorted by path, and where each stands, by its path in small letters. `stamp` is the archive's.
+priv struct Inventory { members: Vec<Member>, at: Map<Vec<u8>, u64>, archive: Option<Contents>, covers: u64, stamp: Option<FileStamp> = .None }
 priv fn empty_inventory() -> Inventory { Inventory { members: [], at: Map.new(), archive: .None, covers: 0 } }
 /// The member with exactly this path, or one that differs only in the case of its letters.
 priv fn find_member(inventory: Inventory, lower: [u8]) -> Option<u64> { inventory.at.get_cloned(lower.to_vec()) }
@@ -19,7 +19,7 @@ priv struct Found { path: str, below: Vec<u8> }
 /// another letter is refused, because nobody can say what the game does with it.
 priv fn same_name(name: str, wanted: str, folder: str) -> bool fails { content.Failure } {
     if content.parser.same_word(name, wanted) { return true }
-    if !std.text.is_ascii(name) && std.text.lower(name) == std.text.lower(wanted) {
+    if !std.text.is_ascii(name) && game.text.lower(name) == game.text.lower(wanted) {
         fail content.Failure.invalid("${joined(folder, name)} matches $wanted only by a case change outside ASCII, which is not folded")
     }
     false
@@ -52,10 +52,10 @@ priv fn walk(folder: str, below: [u8], links: bool, mut out: Vec<Found>) needs {
 priv fn spelled(root: str, path: str) -> Option<str> needs { std.sys.Fs } {
     let own = ""
     for part in path.split("/") {
-        let wanted = std.text.lower(if std.os.target() is .Windows { trimmed(part) } else { part.clone() })
+        let wanted = game.text.lower(if std.os.target() is .Windows { trimmed(part) } else { part.clone() })
         let entries = std.sys.Fs.list(joined(root, own)) ?? []
         let name = ""
-        for entry in entries { if entry.name == part || name == "" && std.text.lower(entry.name) == wanted { name = entry.name.clone() } }
+        for entry in entries { if entry.name == part || name == "" && game.text.lower(entry.name) == wanted { name = entry.name.clone() } }
         if name == "" { return .None }
         own = if own == "" { name } else { "$own/$name" }
     }
@@ -81,14 +81,15 @@ priv fn matching(folder: str, wanted: str, kind: std.sys.FileKind) -> Vec<str> n
 priv fn take_inventory(source: LayerSource, shown: bool) -> Inventory needs { content.Reading } fails { content.Failure } {
     let members: Vec<Member> = []
     let archive: Option<Contents> = .None
+    let stamp: Option<FileStamp> = .None
     match source {
         .Folder(root) => {
             let found: Vec<Found> = []
             for wanted in WALKED { for name in matching(root, wanted, .Dir)? { walk(joined(root, name), name, shown, mut found)? } }
-            let sizes = std.tasks.par_map(found) { file => try size_of(file.path) }
+            let stamps = std.tasks.par_map(found) { file => try own_stamp(file.path) }
             for at in 0..found.len() {
-                match sizes[at] {
-                    .Ok(size) => members.push(Member { path: found[at].below.clone(), covered: covered(found[at].below), size, digest: [0u8; 32], record: 0, fact: .None })
+                match stamps[at] {
+                    .Ok(own) => members.push(Member { path: found[at].below.clone(), covered: covered(found[at].below), size: own.length, digest: [0u8; 32], record: 0, fact: .None, stamp: .Some(own) })
                     .Err(failure) => fail failure.clone()
                 }
             }
@@ -105,6 +106,7 @@ priv fn take_inventory(source: LayerSource, shown: bool) -> Inventory needs { co
                 members.push(Member { path: record.name.clone(), covered: covered(record.name), size: record.size, digest: [0u8; 32], record: index, fact: .None })
             }
             archive = .Some(contents)
+            stamp = .Some(stamp_of(path)?)
         }
     }
     members.sort_by { a, b => std.slice.cmp(a.path, b.path) }
@@ -120,46 +122,55 @@ priv fn take_inventory(source: LayerSource, shown: bool) -> Inventory needs { co
         let lower = content.parser.lower(members[index].path)
         if !at.contains(lower) { at.insert(lower, index) }
     }
-    Inventory { members, at, archive, covers }
+    Inventory { members, at, archive, covers, stamp }
 }
-priv fn size_of(path: str) -> u64 needs { std.sys.Fs } fails { content.Failure } {
-    let stat = std.sys.Fs.stat(path) catch { std.sys.IoError { kind, .. } => fail system(kind) }
-    stat.len
-}
+/// Of the entry itself, also where it is a link.
+priv fn own_stamp(path: str) -> FileStamp needs { std.sys.Fs } fails { content.Failure } { stamp_from(std.sys.Fs.stat(path) catch { std.sys.IoError { kind, .. } => fail system(kind) }) }
 priv fn whole_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { content.Failure } {
     std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => fail system(kind) }
 }
-priv fn digest_of(path: str) -> [u8; 32] needs { std.sys.Fs } fails { content.Failure } { std.crypto.sha256(whole_file(path)?) }
+priv fn look_below(book: HashBook, root: str, member: Member) -> Answer needs { std.sys.Fs } fails { content.Failure } {
+    let path = joined(root, text_of(member.path)?)
+    let stamp = if member.stamp is .Some(own) { own } else { stamp_of(path)? }
+    book_look(book, path, stamp)?
+}
 
-priv fn digest_below(root: str, path: [u8]) -> [u8; 32] needs { std.sys.Fs } fails { content.Failure } { digest_of(joined(root, text_of(path)?))? }
-
-/// Reads every covered file and keeps its digest.
-priv fn hash_inventory(mut inventory: Inventory, source: LayerSource) needs { content.Reading } fails { content.Failure } {
+/// Keeps the digest of every covered file. What the book doesn't know is read.
+priv fn hash_inventory(mut inventory: Inventory, source: LayerSource, mut book: HashBook) needs { content.Reading } fails { content.Failure } {
     match source {
         .Folder(root) => {
             let places: Vec<u64> = []
             for index in 0..inventory.members.len() { if inventory.members[index].covered { places.push(index) } }
             let held: view Inventory = inventory
-            let digests = std.tasks.par_map(places) { index => try digest_below(root, held.members[index].path) }
+            let known: view HashBook = book
+            let answers = std.tasks.par_map(places) { index => try look_below(known, root, held.members[index]) }
             for at in 0..places.len() {
-                match digests[at] {
-                    .Ok(digest) => inventory.members[places[at]].digest = digest
+                match answers[at] {
+                    .Ok(answer) => inventory.members[places[at]].digest = book_settle(mut book, answer.clone(), inventory.members[places[at]].size)
                     .Err(failure) => fail failure.clone()
                 }
             }
         }
         .Archive(path) => {
             let .Some(contents) = std.mem.replace(mut inventory.archive, .None) else { return }
+            let stamp = stamp_of(path)?
+            if inventory.stamp != .Some(stamp) { fail content.Failure.invalid("archive changed since inventory") }
+            let name = book_name(path)
             let opened = open_archive(path)?
             for index in 0..inventory.members.len() {
                 if !inventory.members[index].covered { continue }
-                let digest = archive_digest(mut opened, contents.records[inventory.members[index].record]) catch { content.Failure { cause, why } => {
-                    close_archive(move opened)
-                    fail content.Failure.invalid("${display(inventory.members[index].path)}: $why")
-                } }
-                inventory.members[index].digest = digest
+                let key = "archive-record-digest-2\0$name\0${display(inventory.members[index].path)}"
+                let answer = if book_known(book, key, stamp) is .Some((digest, settled)) { Answer { key, stamp, digest, settled, read: false } } else {
+                    let digest = archive_digest(mut opened, contents.records[inventory.members[index].record]) catch { content.Failure { cause, why } => {
+                        close_archive(move opened)
+                        fail content.Failure.invalid("${display(inventory.members[index].path)}: $why")
+                    } }
+                    Answer { key, stamp, digest, settled: false, read: true }
+                }
+                inventory.members[index].digest = book_settle(mut book, move answer, inventory.members[index].size)
             }
             close_archive(move opened)
+            if stamp_of(path)? != stamp { fail content.Failure.invalid("archive changed while hashing") }
             inventory.archive = .Some(contents)
         }
     }
