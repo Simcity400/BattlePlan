@@ -332,8 +332,8 @@ impl App {
             .collect();
         let library = match self.library().state() {
             Listing::NoFolder => Library { state: self.library().kind(), folder: None, entries: Vec::new(), unread: Vec::new(), why: None, edit: self.edit() },
-            Listing::Reading { folder, entries, .. } | Listing::Listed { folder, entries } => Library { state: self.library().kind(), folder: Some(folder.clone()), entries: entries.clone(), unread: self.library().unread().to_vec(), why: None, edit: self.edit() },
-            Listing::Failed { folder, entries, why } => Library { state: self.library().kind(), folder: Some(folder.clone()), entries: entries.clone(), unread: self.library().unread().to_vec(), why: Some(why.clone()), edit: self.edit() },
+            Listing::Reading { folder, entries, .. } | Listing::Listed { folder, entries } => Library { state: self.library().kind(), folder: Some(folder.clone()), entries: entries.to_vec(), unread: self.library().unread().to_vec(), why: None, edit: self.edit() },
+            Listing::Failed { folder, entries, why } => Library { state: self.library().kind(), folder: Some(folder.clone()), entries: entries.to_vec(), unread: self.library().unread().to_vec(), why: Some(why.clone()), edit: self.edit() },
         };
         let sample = self.sample();
         let extent = self.playback().extent();

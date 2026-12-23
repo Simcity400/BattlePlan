@@ -969,6 +969,7 @@ struct Options {
     output: PathBuf,
     named_output: bool,
     cache: PathBuf,
+    content_cache: PathBuf,
     user: Option<PathBuf>,
     once: bool,
     game_score: bool,
@@ -1073,7 +1074,7 @@ battleplan-cli dev inspect <campaign.battleplan> --characters <substring> --hour
 {}
 {}
 {}
-Environment: BATTLEPLAN_CACHE names the recorder content cache. --cache-dir overrides it for a recording.
+Environment: BATTLEPLAN_CACHE names the folder for what the recorder keeps and reads from the game. --cache-dir overrides it for a recording.
 Environment: BATTLEPLAN_WORKER_SAMPLER (comma-separated off, interval_us=<n>)
   Forwarded verbatim to collector attach; a nonempty value requires collector feature worker_sampler.
 Environment: BATTLEPLAN_MAP_EVENTS (comma-separated map event family names, or none)
@@ -1106,6 +1107,7 @@ fn parse_options(command: &str, args: Vec<OsString>) -> Result<Options, String> 
         output: default_capture_directory(),
         named_output: false,
         cache: crate::directories::cache_directory(),
+        content_cache: crate::directories::content_cache_directory(),
         user: None,
         once: false,
         game_score: true,
@@ -1122,6 +1124,7 @@ fn parse_options(command: &str, args: Vec<OsString>) -> Result<Options, String> 
             }
             Some("--cache-dir") if command == "record" => {
                 options.cache = PathBuf::from(args.next().filter(|path| !path.is_empty()).ok_or_else(usage)?);
+                options.content_cache.clone_from(&options.cache);
             }
             Some("--user-dir") if command == "record" => {
                 options.user = Some(PathBuf::from(args.next().ok_or_else(usage)?))
@@ -1234,7 +1237,7 @@ pub fn command(mut args: Vec<OsString>) -> Result<(), String> {
             let proc_game = process
                 .as_ref()
                 .and_then(|p| p.path.parent().map(Path::to_owned));
-            register_installed_content(proc_game, options.user.clone(), Some(options.cache.clone()));
+            register_installed_content(proc_game, options.user.clone(), Some(options.content_cache.clone()));
             let dll = session.join("bin/collector.dll");
             let process_exited = CollectorPresence::observe(process.as_ref(), &dll).process_exited;
             let refresh = || CollectorPresence::wait(process.as_ref(), &dll);
@@ -1473,7 +1476,7 @@ fn watch_chosen(
     others: &mut OtherGames,
 ) -> Result<(), String> {
     if exited {
-        return Err("game exited while content identity was being gathered".into());
+        return Err(LEFT_WHILE_CHECKING.into());
     }
     if let Some(notice) = found.and_then(|found| others.notice(pid, found, windows::local_clock)) {
         eprintln!("{notice}");
@@ -1971,6 +1974,7 @@ fn record(options: Options) -> Result<(), String> {
 pub(crate) struct CaptureOptions<'a> {
     pub output: &'a Path,
     pub cache: &'a Path,
+    pub content_cache: &'a Path,
     pub target: &'a Path,
     pub user: &'a Path,
     pub game_score: bool,
@@ -2096,6 +2100,7 @@ fn cli_capture<'a>(options: &'a Options, target: &'a Path, user: &'a Path) -> Ca
     CaptureOptions {
         output: &options.output,
         cache: &options.cache,
+        content_cache: &options.content_cache,
         target,
         user,
         game_score: options.game_score,
@@ -2263,6 +2268,7 @@ pub(crate) fn capture(
     let CaptureOptions {
         output,
         cache,
+        content_cache,
         target,
         user,
         game_score,
@@ -2325,7 +2331,7 @@ pub(crate) fn capture(
     register_installed_content(
         Some(game_dir.clone()),
         Some(user.to_owned()),
-        Some(cache.to_owned()),
+        Some(content_cache.to_owned()),
     );
     let mut armed = None;
     let taken = match inherited {
@@ -2365,7 +2371,7 @@ pub(crate) fn capture(
     let gather_options = GatherOptions {
         game_dir,
         user_dir: user.to_owned(),
-        cache_dir: cache.to_owned(),
+        cache_dir: content_cache.to_owned(),
         dlc_order: None,
     };
     println!("Verifying game, DLC and enabled mod hashes in the background...");
@@ -4217,6 +4223,8 @@ fn progress_stamp(directory: &Path, activity: Option<(u64, u64, u64)>) -> Progre
 const COLLECTOR_PROGRESS: &str = "progress";
 const READY_STALL: Duration = Duration::from_secs(180);
 const LOAD_POLL: Duration = Duration::from_millis(100);
+pub(crate) const LEFT_WHILE_CHECKING: &str = "game exited while content identity was being gathered";
+pub(crate) const LEFT_BEFORE_A_CAMPAIGN: &str = "game exited before a campaign was loaded";
 
 fn wait_for_loaded_campaign(process: &Process, control: &Control) -> Result<bool, String> {
     let base = process.image_base()?;
@@ -4225,7 +4233,7 @@ fn wait_for_loaded_campaign(process: &Process, control: &Control) -> Result<bool
     let mut announced = false;
     loop {
         if process.handle.signaled()? {
-            return Err("game exited before a campaign was loaded".into());
+            return Err(LEFT_BEFORE_A_CAMPAIGN.into());
         }
         if control.stopping() {
             return Ok(false);
@@ -5648,7 +5656,7 @@ fn register_installed_content(
         .unwrap_or_default();
     let cache = cache_dir
         .or_else(|| fallback.as_ref().map(|opts| opts.cache_dir.clone()))
-        .unwrap_or_else(crate::directories::cache_directory);
+        .unwrap_or_else(crate::directories::content_cache_directory);
     if !game.as_os_str().is_empty() || !user.as_os_str().is_empty() {
         content_reader_layers::set_install_dirs(game, user);
     }
@@ -5672,7 +5680,7 @@ fn installed_content() -> Result<content_reader_layers::ResolveOptions, String> 
     Ok(content_reader_layers::ResolveOptions {
         game_dir,
         user_dir,
-        cache_dir: crate::directories::cache_directory(),
+        cache_dir: crate::directories::content_cache_directory(),
     })
 }
 

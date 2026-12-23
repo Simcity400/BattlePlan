@@ -172,7 +172,9 @@ pub fn presses(hit: Hit) -> bool {
     matches!(hit, Hit::Close | Hit::Side(_) | Hit::Panel | Hit::Play | Hit::Retry | Hit::Fold(_) | Hit::Segment(..) | Hit::Overflow(_) | Hit::More(..))
 }
 
-const FOCUS_ORDER: [Hit; 6] = [Hit::Side(Side::Details), Hit::Side(Side::Map), Hit::Panel, Hit::Close, Hit::Play, Hit::Scrub];
+const SEEN_FROM: f32 = 0.5;
+
+const FOCUS_ORDER: [Hit; 7] = [Hit::Side(Side::Details), Hit::Side(Side::Map), Hit::Panel, Hit::Close, Hit::Play, Hit::Scrub, Hit::Retry];
 
 pub fn subject(key: &str, occurrence: OccurrenceId) -> String {
     format!("{key}@{}.{}", occurrence.born, occurrence.id)
@@ -670,6 +672,7 @@ pub struct Held {
     fading: bool,
     share: Spring,
     opened: Option<Instant>,
+    settled: bool,
     folds: BTreeMap<Section, Spring>,
     pub fold_shares: BTreeMap<Section, f32>,
     pub fold_heights: BTreeMap<Section, f32>,
@@ -734,6 +737,7 @@ impl Held {
             fading: false,
             share: Spring::at(if saved.collapsed { 0.0 } else { 1.0 }),
             opened: None,
+            settled: false,
             folds: BTreeMap::new(),
             fold_shares: BTreeMap::new(),
             fold_heights: BTreeMap::new(),
@@ -931,6 +935,10 @@ impl Held {
         details || matches!(self.rows, RowsState::Wanted | RowsState::Loading)
     }
 
+    fn pulses_in(&self, window: &Window) -> bool {
+        self.drawn_in(window) && (self.game_busy() || self.details_busy())
+    }
+
     pub fn pulse_phase(&self) -> f32 {
         f32::from(self.pulse) / f32::from(PULSE_STEPS)
     }
@@ -1079,13 +1087,14 @@ impl Held {
 
     pub fn focus_next(&mut self, back: bool) -> bool {
         self.keys = true;
-        let at = self.focus.and_then(|focus| FOCUS_ORDER.iter().position(|hit| *hit == focus));
+        let offered = |hit: &Hit| self.laid.as_ref().is_some_and(|laid| laid.hits.iter().any(|(_, at)| at == hit));
+        let order: Vec<Hit> = FOCUS_ORDER.into_iter().filter(offered).collect();
+        let at = self.focus.and_then(|focus| order.iter().position(|hit| *hit == focus));
         self.focus = match (at, back) {
-            (None, false) => Some(FOCUS_ORDER[0]),
-            (None, true) => None,
-            (Some(at), false) => FOCUS_ORDER.get(at + 1).copied(),
-            (Some(0), true) => None,
-            (Some(at), true) => Some(FOCUS_ORDER[at - 1]),
+            (None, false) => order.first().copied(),
+            (None | Some(0), true) => None,
+            (Some(at), false) => order.get(at + 1).copied(),
+            (Some(at), true) => Some(order[at - 1]),
         };
         self.focus.is_some()
     }
@@ -1103,6 +1112,22 @@ impl Held {
     fn pane_share(&mut self, motion: &Motions, reduced: bool, now: f64) -> f32 {
         let target = if self.collapsed { 0.0 } else { 1.0 };
         self.share.toward(target, (!reduced).then(|| motion.get(MotionRole::Layout)), now)
+    }
+
+    pub fn opacity(&self) -> f32 {
+        self.scene.opacity()
+    }
+
+    fn answered(&self) -> bool {
+        match self.sinking {
+            naval_battle::SinkingState::Loading => false,
+            naval_battle::SinkingState::Unlinked { .. } => true,
+            naval_battle::SinkingState::None | naval_battle::SinkingState::Linked { .. } => !matches!(self.link, Link::Wanted | Link::Asked),
+        }
+    }
+
+    fn drawn_in(&self, window: &Window) -> bool {
+        window.seen || self.settled
     }
 
     pub fn animating(&self) -> bool {
@@ -1239,6 +1264,10 @@ impl Battles {
         self.held.contains_key(&id)
     }
 
+    pub fn ready(&self, window: &Window) -> bool {
+        self.held.get(&window.id).is_some_and(|held| held.settled && held.opacity() >= SEEN_FROM)
+    }
+
     pub fn get(&self, id: DetailId) -> Option<&Held> {
         self.held.get(&id)
     }
@@ -1259,14 +1288,13 @@ impl Battles {
         self.held.values().filter_map(|held| held.laid.as_ref()).flat_map(|laid| laid.wants.iter().cloned()).collect()
     }
 
-    pub fn follow(&mut self, details: &Details, renderer: &mut Renderer, saved: &BattleView) -> Vec<Wanted> {
-        let open: Vec<&Window> = details.windows().iter().filter(|window| kind(&window.endpoint).is_some()).collect();
-        let gone: Vec<DetailId> = self.held.keys().filter(|id| !open.iter().any(|window| window.id == **id)).copied().collect();
+    pub fn drop_closed(&mut self, details: &Details, renderer: &mut Renderer, fades: bool) {
+        let gone: Vec<DetailId> = self.held.keys().filter(|id| !details.windows().iter().any(|window| window.id == **id)).copied().collect();
         for id in gone {
             if let Some(held) = self.held.remove(&id) {
                 self.freed_art.extend(held.backdrop.into_iter().flat_map(|backdrop| backdrop.tiles.into_iter().map(|(_, art)| art)));
                 match held.widget {
-                    Some(widget) if !self.reduced => self.closing.push(Closing { id, widget, opacity: held.scene.opacity(), scene: held.scene, rect: held.rect, since: Instant::now() }),
+                    Some(widget) if fades && !self.reduced => self.closing.push(Closing { id, widget, opacity: held.scene.opacity(), scene: held.scene, rect: held.rect, since: Instant::now() }),
                     Some(widget) => {
                         let _ = renderer.remove_widget(widget);
                     }
@@ -1274,6 +1302,11 @@ impl Battles {
                 }
             }
         }
+    }
+
+    pub fn follow(&mut self, details: &Details, renderer: &mut Renderer, saved: &BattleView) -> Vec<Wanted> {
+        self.drop_closed(details, renderer, true);
+        let open: Vec<&Window> = details.windows().iter().filter(|window| kind(&window.endpoint).is_some()).collect();
         let mut wanted = Vec::new();
         for window in open {
             let Some(kind) = kind(&window.endpoint) else { continue };
@@ -1433,9 +1466,13 @@ impl Battles {
         !self.closing.is_empty() || self.held.values().any(Held::animating)
     }
 
-    pub fn loading(&self, tokens: &Tokens) -> Option<f64> {
-        let busy = !self.reduced && self.held.values().any(|held| held.game_busy() || held.details_busy());
-        busy.then(|| style(tokens).pulse_seconds / f64::from(PULSE_STEPS))
+    pub fn loading(&self, details: &Details, tokens: &Tokens) -> Option<f64> {
+        let busy = !self.reduced && details.windows().iter().any(|window| self.held.get(&window.id).is_some_and(|held| held.pulses_in(window)));
+        busy.then(|| {
+            let step = style(tokens).pulse_seconds / f64::from(PULSE_STEPS);
+            let shown = self.origin.map_or(0.0, |origin| origin.elapsed().as_secs_f64()) % step;
+            step + f64::midpoint(step, 0.0) - shown
+        })
     }
 
     pub fn set_reduced(&mut self, reduced: bool) {
@@ -1491,7 +1528,7 @@ impl Battles {
 
     pub fn lend(&self, details: &Details) -> Option<Lend> {
         details.windows().iter().rev().find_map(|window| {
-            let held = self.held.get(&window.id).filter(|held| held.side == Side::Map && !held.collapsed)?;
+            let held = self.held.get(&window.id).filter(|held| held.drawn_in(window) && held.side == Side::Map && !held.collapsed)?;
             let selection = held.selection()?;
             let province = selection.province?;
             let clock = held.clock.as_ref()?;
@@ -1524,14 +1561,23 @@ impl Battles {
         for window in details.windows() {
             let Some(held) = self.held.get_mut(&window.id) else { continue };
             let rect = super::host::pixels(window.rect, ppp);
-            let game = held.native.map_or_else(|| style.provisional(held.kind), |[w, h]| (w * ppp, h * ppp));
             let share = held.pane_share(&style.motion, self.reduced, clock);
             held.fold_springs(&style.motion, self.reduced, clock);
-            let arranged = battle_layout::arrange(held.kind, game, (viewport.width(), viewport.height()), share, &metrics);
+            let room = (viewport.width(), viewport.height());
+            let facts = held.showing_unlinked_sinking().then_some(held.content_height);
+            let arranged = if facts.is_some() {
+                battle_layout::facts(held.kind, held.content_height, room, &metrics)
+            } else {
+                let game = held.native.map_or_else(|| style.provisional(held.kind), |[w, h]| (w * ppp, h * ppp));
+                battle_layout::arrange(held.kind, game, room, share, &metrics)
+            };
+            if !window.seen && !held.settled {
+                held.arranged = None;
+            }
             held.sized_for = held.native;
             held.resizing = false;
             if let Some(wanted) = placed(held.arranged.as_ref(), &arranged, rect, viewport) {
-                let area = Area::new(wanted.x0 / ppp, wanted.y0 / ppp, wanted.width() / ppp, wanted.height() / ppp);
+                let area = details.fits(Area::new(wanted.x0 / ppp, wanted.y0 / ppp, wanted.width() / ppp, wanted.height() / ppp));
                 let off = |a: f32, b: f32| (a - b).abs() > 0.5;
                 if off(area.x, window.rect.x) || off(area.y, window.rect.y) || off(area.w, window.rect.w) || off(area.h, window.rect.h) {
                     held.resizing = true;
@@ -1544,7 +1590,7 @@ impl Battles {
                 None => {
                     let widget = renderer.add_widget(Placement { rect, layer: Layer::Detached }).map_err(|why| why.to_string())?;
                     held.widget = Some(widget);
-                    held.opened = (!self.reduced).then_some(now);
+                    held.opened = Some(now);
                     widget
                 }
             };
@@ -1553,7 +1599,9 @@ impl Battles {
                 held.rect = rect;
             }
             let opening = held.opened.is_some();
-            if let Some(at) = held.opened {
+            if let Some(opened) = held.opened {
+                let at = if held.settled { opened } else { now };
+                held.opened = Some(at);
                 let t = if self.reduced { 1.0 } else { style.motion.overlay_in.progress(now.saturating_duration_since(at).as_secs_f32()) };
                 let (opacity, rise) = if t >= 1.0 { (1.0, 0.0) } else { (t, style.rise * (1.0 - t)) };
                 if t >= 1.0 {
@@ -1570,7 +1618,7 @@ impl Battles {
                 None => None,
             };
             let picture = held.view.as_ref().is_some_and(|view| view.cost().targets > 0) && held.battle_note().is_none();
-            held.pulse = if !self.reduced && (held.game_busy() || held.details_busy()) { (clock / style.pulse_seconds * f64::from(PULSE_STEPS)) as u64 as u8 % PULSE_STEPS } else { 0 };
+            held.pulse = if !self.reduced && held.pulses_in(window) { (clock / style.pulse_seconds * f64::from(PULSE_STEPS)) as u64 as u8 % PULSE_STEPS } else { 0 };
             let (stamp, made) = {
                 let look = Look { title: &window.title, as_of: window.hour, held, map_note, picture, countries, country_revision, art };
                 let stamp = look.stamp(rect, revision);
@@ -1598,6 +1646,7 @@ impl Battles {
                 held.fading = !held.scene.is_settled();
                 renderer.apply(widget, &held.scene.patch()).map_err(|why| why.to_string())?;
             }
+            held.settled |= (held.answered() || window.late) && !held.resizing && facts.is_none_or(|height| height == held.content_height);
         }
         let out = style.motion.get(MotionRole::OverlayOut);
         let mut kept = Vec::new();
@@ -1650,7 +1699,7 @@ impl Battles {
 
     pub fn panes<'a>(&'a mut self, details: &Details, size: [u32; 2], lent: Option<DetailId>) -> Vec<Pane<'a>> {
         let viewport = self.viewport;
-        let order: Vec<DetailId> = details.windows().iter().map(|window| window.id).collect();
+        let order: Vec<DetailId> = details.windows().iter().filter(|window| self.held.get(&window.id).is_some_and(|held| held.drawn_in(window))).map(|window| window.id).collect();
         let mut held: BTreeMap<DetailId, &'a mut Held> = self.held.iter_mut().map(|(id, held)| (*id, held)).collect();
         let mut out = Vec::new();
         for id in order {
@@ -1677,8 +1726,7 @@ impl Battles {
 
     pub fn access(&self, details: &Details, ppp: f32) -> Vec<crate::access::Window> {
         details
-            .windows()
-            .iter()
+            .visible()
             .filter_map(|window| {
                 let held = self.held.get(&window.id)?;
                 let laid = held.laid.as_ref()?;

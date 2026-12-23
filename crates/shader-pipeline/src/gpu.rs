@@ -1448,8 +1448,10 @@ impl Cache {
         if let Some(found) = self.find_packed(selection, state, (format, samples, topology)) {
             return found;
         }
+        let waits = wait_for_builds(true);
         let (result, diagnostics) =
             self.build_packed(device, selection, state, format, samples, topology);
+        drop(waits);
         diagnostics.credit();
         self.packed
             .entry(key)

@@ -64,7 +64,6 @@ fn opening(endpoint: &str, subject: &str, title: &str, hour: i32) -> Opening {
         stamp: 3,
         parent: None,
         pauses: spec.pauses,
-        playing: false,
         clock: Default::default(),
     }
 }
@@ -218,11 +217,20 @@ impl Bench {
     }
 
     fn open_land(&mut self, as_of: i32) -> DetailId {
+        let want = self.ask_land(as_of);
+        self.link_land(&want)
+    }
+
+    fn ask_land(&mut self, as_of: i32) -> battle::Wanted {
         let subject = battle::subject(&LAND_KEY.encode(), OccurrenceId { born: 100, id: 0 });
         self.details.step(DetailsEvent::Open(opening(battle::LAND, &subject, battle::LAND_TITLE, as_of)));
         let id = self.details.top().expect("opened").id;
         let wanted = self.battles.follow(&self.details, &mut self.renderer, &BattleView::default());
-        let want = wanted.into_iter().find(|w| w.id == id).expect("link wanted");
+        wanted.into_iter().find(|w| w.id == id).expect("link wanted")
+    }
+
+    fn link_land(&mut self, want: &battle::Wanted) -> DetailId {
+        let id = want.id;
         let mut read = |hour: i32, ask: Ask| {
             Ok(Page { hour, ask, total: 1, bounded: false, rows: vec![land_link_row()], gaps: Vec::new(), light: None, cost: Default::default() })
         };
@@ -234,8 +242,17 @@ impl Bench {
     }
 
     fn sync(&mut self) {
+        for _ in 0..4 {
+            self.lay_out();
+            if self.details.waiting().is_none() {
+                break;
+            }
+        }
+    }
+
+    fn lay_out(&mut self) {
         let view = self.details.viewport().expect("viewport");
-        let px = Rect::new(view.x * self.ppp, view.y * self.ppp, view.right() * self.ppp, view.bottom() * self.ppp);
+        let px = Rect::new((view.x * self.ppp).round(), (view.y * self.ppp).round(), (view.right() * self.ppp).round(), (view.bottom() * self.ppp).round());
         let resolve = |slot: u32| match slot {
             3 => Some(Country { name: "Northern Republic".to_owned(), art: None }),
             4 => Some(Country { name: "Southern Union".to_owned(), art: None }),
@@ -247,6 +264,32 @@ impl Bench {
         for (id, rect) in self.battles.take_resizes() {
             self.details.step(DetailsEvent::Resize { id, rect });
         }
+        crate::common::see(&mut self.details, |window| self.battles.ready(window));
+    }
+
+    fn settled(&mut self, id: DetailId) -> Area {
+        for _ in 0..8 {
+            let before = self.details.window(id).unwrap().rect;
+            self.sync();
+            if self.details.window(id).is_some_and(|window| window.seen && window.rect == before) {
+                return before;
+            }
+        }
+        panic!("the window never came to rest where it is seen: {:?}", self.details.window(id))
+    }
+
+    fn open_sinking(&mut self, retryable: bool) -> DetailId {
+        let subject = encode_sinking_subject(105, OccurrenceId { born: 105, id: 1 });
+        self.details.step(DetailsEvent::Open(opening(battle::SINKING, &subject, battle::SINKING_TITLE, 200)));
+        let id = self.details.top().unwrap().id;
+        let _ = self.battles.follow(&self.details, &mut self.renderer, &BattleView::default());
+        self.sync();
+        assert_eq!(self.details.waiting().map(|window| window.id), Some(id), "nothing is shown before it is known whether there is a battle");
+        assert!(self.battles.access(&self.details, 1.0).iter().all(|window| window.id != id), "nor heard of");
+        assert_eq!(self.details.find(battle::SINKING, &subject, 201).map(|window| window.id), Some(id), "a second press an hour later asks for the window that is already on its way");
+        let resolution = SinkingResolution { summary: Some(sample_sinking(None)), linked: Err(game_model::battle_link::NO_BATTLE_FOR_SINKING.to_owned()), retryable };
+        self.battles.sinking_resolved(id, Ok(resolution));
+        id
     }
 
     fn nodes(&self, id: DetailId) -> Vec<app_shell::access::Node> {
@@ -620,21 +663,9 @@ fn sinking_window_starts_at_sinking_hour_when_linked_and_keeps_own_facts_when_un
     bench.sync();
     assert!(bench.nodes(linked_id).iter().any(|n| n.name == "BNS Valkor · North Strait"));
 
-    let unlinked_subject = encode_sinking_subject(105, OccurrenceId { born: 105, id: 1 });
-    bench.details.step(DetailsEvent::Open(opening(battle::SINKING, &unlinked_subject, battle::SINKING_TITLE, 200)));
-    let unlinked_id = bench.details.top().unwrap().id;
-    let _ = bench.battles.follow(&bench.details, &mut bench.renderer, &BattleView::default());
-    bench.battles.sinking_resolved(
-        unlinked_id,
-        Ok(SinkingResolution {
-            summary: Some(sample_sinking(None)),
-            linked: Err(game_model::battle_link::NO_BATTLE_FOR_SINKING.to_owned()),
-            retryable: false,
-        }),
-    );
+    let unlinked_id = bench.open_sinking(false);
     assert!(!bench.battles.get(unlinked_id).unwrap().wants_view(), "unlinked sinking asks for no battle viewer");
-    bench.sync();
-    bench.sync();
+    let window = bench.settled(unlinked_id);
     let access = bench.battles.access(&bench.details, 1.0);
     let win = access.iter().find(|w| w.id == unlinked_id).expect("unlinked window");
     assert!(
@@ -643,6 +674,78 @@ fn sinking_window_starts_at_sinking_hour_when_linked_and_keeps_own_facts_when_un
     );
     assert!(win.nodes.iter().any(|n| n.name == "Ship" && n.value.as_deref() == Some("BNS Valkor")), "sinking keeps its own facts");
     assert!(win.nodes.iter().any(|n| n.name == "Victim" && n.value.as_deref() == Some("Southern Union")));
+    assert!(!win.nodes.iter().any(|n| n.name == battle::PLAY || n.name == battle::MAP_TAB || n.name == battle::BATTLE_WINDOW), "and nothing of a battle it does not have");
+    let arranged = bench.battles.get(unlinked_id).unwrap().arranged.unwrap();
+    assert!(arranged.game.width() == 0.0 && arranged.transport.height() == 0.0 && arranged.pane.is_some_and(|pane| pane.height() > 0.0), "{arranged:?}");
+    assert!((window.w - arranged.size.0).abs() < 1.0 && (window.h - arranged.size.1).abs() < 1.0 && window.h < 400.0, "the window is as large as its facts: {window:?}");
+    assert!((window.x + window.w / 2.0 - 640.0).abs() < 1.0, "in the middle: {window:?}");
+
+    bench.details.step(DetailsEvent::Drag { id: unlinked_id, dx: 150.0, dy: 60.0 });
+    let moved = bench.settled(unlinked_id);
+    bench.battles.forget();
+    assert_eq!(bench.settled(unlinked_id), moved, "a window that was moved stays there when the graphics device is replaced");
+}
+
+fn a_window_of_facts_fits_a_narrow_view_and_the_keyboard_visits_only_what_it_has(bench: &mut Bench) {
+    bench.reset();
+    let wide = bench.open_sinking(true);
+    let facts = bench.settled(wide);
+    let stops: Vec<Hit> = std::iter::from_fn(|| {
+        let held = bench.battles.get_mut(wide).unwrap();
+        held.focus_next(false).then(|| held.focus.unwrap())
+    })
+    .collect();
+    assert_eq!(stops, [Hit::Close, Hit::Retry]);
+    bench.reset();
+    bench.details.step(DetailsEvent::Viewport(Area::new(0.0, 40.0, 780.0, 700.0)));
+    let narrow = bench.open_sinking(true);
+    let window = bench.settled(narrow);
+    assert_eq!((window.w, window.h), (facts.w, facts.h), "without a picture there is nothing to give room to, so the facts are whole in a narrow view too");
+}
+
+fn a_sunk_ship_whose_read_does_not_answer_says_so_in_a_window_with_room_for_it(bench: &mut Bench) {
+    bench.reset();
+    let subject = encode_sinking_subject(105, OccurrenceId { born: 105, id: 1 });
+    bench.details.step(DetailsEvent::Open(opening(battle::SINKING, &subject, battle::SINKING_TITLE, 200)));
+    let id = bench.details.top().unwrap().id;
+    let _ = bench.battles.follow(&bench.details, &mut bench.renderer, &BattleView::default());
+    bench.details.step(DetailsEvent::Late(id));
+    let window = bench.settled(id);
+    bench.battles.forget();
+    bench.lay_out();
+    let nodes = bench.nodes(id);
+    let line = nodes.iter().find(|node| node.name == naval_battle::READING_SINKING).unwrap_or_else(|| panic!("the window says that it is loading: {:?}", nodes.iter().map(|node| &node.name).collect::<Vec<_>>())).bounds;
+    assert!(line.height() >= 16.0 && line.y1 <= window.h, "the line has its room inside the window, also when the graphics device was replaced meanwhile: {line:?} in {window:?}");
+}
+
+fn a_battle_is_there_once_it_is_known_which_one_it_is(bench: &mut Bench) {
+    bench.reset();
+    let want = bench.ask_land(200);
+    bench.sync();
+    assert_eq!(bench.details.waiting().map(|window| window.id), Some(want.id), "it neither pauses nor takes the keyboard before");
+    assert!(bench.battles.panes(&bench.details, [1600, 1000], None).is_empty() && bench.battles.access(&bench.details, 1.0).is_empty());
+    bench.battles.set_reduced(false);
+    assert_eq!(bench.battles.loading(&bench.details, &bench.tokens), None, "no frame is drawn for dots that nobody sees");
+    bench.battles.set_reduced(true);
+    let id = bench.link_land(&want);
+    let place = bench.settled(id);
+    bench.battles.set_reduced(false);
+    assert!(bench.battles.loading(&bench.details, &bench.tokens).is_some(), "once it is seen, the dots run while the rest is read");
+    bench.battles.set_reduced(true);
+    for _ in 0..3 {
+        bench.lay_out();
+        assert_eq!(bench.details.window(id).unwrap().rect, place, "it stays where it was first seen");
+    }
+}
+
+fn a_battle_in_a_narrow_view_at_a_fractional_scale_is_seen_and_comes_to_rest(bench: &mut Bench) {
+    bench.reset();
+    bench.ppp = 0.9;
+    bench.details.step(DetailsEvent::Viewport(Area::new(0.0, 40.0, 795.0, 700.0)));
+    let id = bench.open_land(200);
+    let window = bench.settled(id);
+    assert_eq!((window.w, window.h), (795.0, 700.0), "it fills the view");
+    bench.ppp = 1.0;
 }
 
 fn naval_hover_read_enriches_tooltip_and_rejects_late_replies_after_hover_moves() {
@@ -679,8 +782,14 @@ fn a_closed_battle_window_keeps_drawing_while_it_fades_and_then_leaves_the_rende
     bench.battles.set_reduced(false);
     let id = bench.open_land(200);
     bench.battles.land_course_loaded(id, Ok(Some(sample_land_course())));
-    bench.sync();
-    bench.sync();
+    bench.lay_out();
+    assert!(bench.details.waiting().is_some(), "a window that is still too faint to be seen is not there for anybody");
+    let mut frames = 0;
+    while bench.details.waiting().is_some() && frames < 1_000_000 {
+        bench.lay_out();
+        frames += 1;
+    }
+    assert!(bench.details.waiting().is_none() && bench.battles.get(id).unwrap().opacity() >= 0.5, "it is there once it can be seen");
     let size = [1600, 1000];
     assert!(bench.battles.panes(&bench.details, size, None).iter().any(|pane| pane.id == id), "an open window is drawn");
     bench.details.step(DetailsEvent::Close(id));
@@ -704,6 +813,10 @@ fn battle_windows_cover_land_naval_sinking_hover_retry_and_fade() {
     land_battle_details_failed_read_exposes_a_clickable_retry_that_requeues_the_course(&mut bench);
     a_naval_battle_without_a_result_row_shows_no_result_and_counts_convoys_only_when_there_are_any(&mut bench);
     sinking_window_starts_at_sinking_hour_when_linked_and_keeps_own_facts_when_unlinked(&mut bench);
+    a_window_of_facts_fits_a_narrow_view_and_the_keyboard_visits_only_what_it_has(&mut bench);
+    a_sunk_ship_whose_read_does_not_answer_says_so_in_a_window_with_room_for_it(&mut bench);
+    a_battle_is_there_once_it_is_known_which_one_it_is(&mut bench);
+    a_battle_in_a_narrow_view_at_a_fractional_scale_is_seen_and_comes_to_rest(&mut bench);
     naval_hover_read_enriches_tooltip_and_rejects_late_replies_after_hover_moves();
     a_closed_battle_window_keeps_drawing_while_it_fades_and_then_leaves_the_renderer(&mut bench);
 }
