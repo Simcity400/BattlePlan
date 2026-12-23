@@ -12,4 +12,4 @@ pub const BuildingTemplate.SCOPE: engine.memory.Field<BuildingTemplate, i32> = e
 pub const BuildingTemplate.SIZE: u64 = 0x510
 pub const BuildingTemplate.TYPE_ID: engine.memory.Field<BuildingTemplate, u32> = engine.memory.Field { offset: 0x8 }
 pub const BuildingTemplate.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2861988 }
-pub const BuildingTemplate.WAR_OVERVIEW_PRODUCTION: [u64; 4] = [0x2f8, 0x2fc, 0x300, 0x30c]
+pub const BuildingTemplate.WAR_OVERVIEW_PRODUCTION: [engine.memory.Field<BuildingTemplate, i32>; 4] = [engine.memory.Field { offset: 0x2f8 }, engine.memory.Field { offset: 0x2fc }, engine.memory.Field { offset: 0x300 }, engine.memory.Field { offset: 0x30c }]

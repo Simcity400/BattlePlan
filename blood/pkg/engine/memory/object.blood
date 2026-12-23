@@ -9,10 +9,23 @@ pub struct Object<Of> { pub address: u64 }
 @derive(Copy, Eq)
 pub struct Field<Of, T> { pub offset: u64 }
 
-/// The type of a field whose reader says what it takes from there: several values begin at it, or it is read in more
-/// than one way.
+/// The type of a field whose reader says what it takes from there: several values begin at it, a whole object lies there,
+/// or it is read in more than one way.
 @derive(Copy)
 pub struct Place {}
+
+/// A field that Postern 1.20.2 moved. That build has one number more in the stat block of a unit, a ship, an air wing and
+/// an equipment, and one more in a strategic region, so what lies behind it is 8 bytes further on. `original` is the
+/// offset in the builds before.
+///
+/// Nothing reads a `Moved`. `wing.read(AirWing.BASE_FUEL.now())` asks the game at hand, and a reader that forgets it does
+/// not compile. Every field of such a class at or behind the new number is a `Moved`.
+@derive(Copy, Eq)
+pub struct Moved<Of, T> { pub original: u64 }
+
+/// The field where the game at hand keeps it.
+@inline
+pub fn Moved.now<Of, T>(field: Moved<Of, T>) -> Field<Of, T> needs { exe.sites.Sites } { Field { offset: exe.sites.after_strength(field.original) } }
 
 /// Plain values a game field can hold, built from the field's bytes.
 pub trait Raw {
@@ -65,4 +78,15 @@ pub fn Object.is_at<Of>(object: Object<Of>, table: exe.Rva) -> bool needs { Memo
 
 /// The bytes of a plain value that a row of fields copies.
 @inline
-pub fn Field.part<Of, T: Raw>(field: Field<Of, T>) -> Part { Part { from: field.offset, length: Raw.width<T>() } }
+pub fn Field.part<Of, T: Raw>(field: Field<Of, T>) -> Part { field.span(Raw.width<T>()) }
+/// `length` bytes from where the field begins: a list, a text, or several values side by side.
+@inline
+pub fn Field.span<Of, T>(field: Field<Of, T>, length: u64) -> Part { Part { from: field.offset, length } }
+
+/// A part that Postern 1.20.2 moved. Only `MovedShape` takes it.
+@derive(Copy, Eq)
+pub struct MovedPart { pub original: Part }
+@inline
+pub fn Moved.part<Of, T: Raw>(field: Moved<Of, T>) -> MovedPart { field.span(Raw.width<T>()) }
+@inline
+pub fn Moved.span<Of, T>(field: Moved<Of, T>, length: u64) -> MovedPart { MovedPart { original: Part { from: field.original, length } } }
