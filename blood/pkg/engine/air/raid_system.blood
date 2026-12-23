@@ -22,6 +22,7 @@ pub struct RaidSystemRows {
 @derive(Eq)
 pub struct RaidSystemWalk { pub parents: engine.memory.Outcome, pub instances: engine.memory.Outcome, pub cooldowns: engine.memory.Outcome }
 
+@derive(Copy)
 priv struct RaidsLeftOut { instances: u32 = 0, cooldowns: u32 = 0 }
 
 /// Fills `rows` anew. `tokens` are the keywords of the kinds of raid; they are forgotten first.
