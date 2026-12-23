@@ -8,7 +8,7 @@ priv fn look_of(design: draw.style.Design, mode: draw.style.Mode, scale: f32) ->
     Look { tokens: move tokens, styles }
 }
 
-pub fn control_answers(cases: str, mut out: str, text: glyph.Text) needs { sys.maths.C, sys.maths.C64, glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs } {
+pub fn control_answers(cases: str, mut out: str, text: glyph.Text) needs { sys.maths.C, sys.maths.C64, glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs } {
     let design = draw.style.Design.built_in()
     let looks = [look_of(design, .Dark, 1.0), look_of(design, .Light, 1.25)]
     let drawings = draw.icons.Drawings.new()

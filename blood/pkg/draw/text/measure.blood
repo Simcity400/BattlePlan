@@ -28,7 +28,7 @@ pub service Plain {
     fn width(words: str, style: glyph.TypeStyle) -> f32 from {}
     fn widest(words: [str], style: glyph.TypeStyle) -> f32 from {}
 }
-pub layer Plain.Glyphs(text: view glyph.Text, choice: glyph.Choice): Plain needs { glyph.shape.HarfBuzz, std.sys.Env, std.sys.Fs } {
+pub layer Plain.Glyphs(text: view glyph.Text, choice: glyph.Choice): Plain needs { glyph.shape.HarfBuzz, glyph.fonts.Folders, std.sys.Env, std.sys.Fs } {
     fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> glyph.ShapedText { text.shape(choice, words, style, max_width) }
     fn width(words: str, style: glyph.TypeStyle) -> f32 { text.width(choice, words, style) }
     fn widest(words: [str], style: glyph.TypeStyle) -> f32 { text.widest(choice, words, style) }
