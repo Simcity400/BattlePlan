@@ -56,30 +56,22 @@ pub struct ShipRow {
 }
 
 priv const SHIP_TABLE: engine.memory.Field<Ship, u64> = engine.memory.Field { offset: 0 }
-/// The fields of a `ShipRow`.
-priv fn ship_row_shape() -> engine.memory.Shape<Ship> needs { engine.memory.Game } {
-    engine.memory.Shape.new([
-        SHIP_TABLE.part(), Ship.HANDLE.part(), behind_strength(Ship.STRENGTH).part(), behind_strength(Ship.ORGANISATION).part(), behind_strength(Ship.EXPERIENCE).part()
-        Ship.CATEGORY.part(), Ship.SUNK_CONVOYS.part(), Ship.CLASS_DATABASE_ID.part(), behind_strength(Ship.TASK_FORCE).part()
-    ])
-}
-/// The row of a ship that a task force lists. A ship of which nothing can be read counts as none.
+/// The row of a ship that a task force lists.
 priv fn ship_row(rows: engine.memory.Gathered<Ship>, row: u64, task_pointer: u64, task_force: u64) -> ShipRow needs { engine.memory.Game } fails { engine.memory.Refused } {
     let expected = site(Ship.VTABLE_RVA, "module address overflow")?
     if rows.read(row, SHIP_TABLE) != .Some(expected) { fail engine.memory.Refused { why: "ship vtable mismatch" } }
-    if !rows.is_whole(row) { fail engine.memory.Refused { why: "ship fields unreadable" } }
-    let id = rows.get(row, Ship.HANDLE) ?? 0
+    let unreadable = engine.memory.Refused { why: "ship fields unreadable" }
+    let .Some(id) = rows.read(row, Ship.HANDLE) else { fail unreadable }
+    let .Some(strength) = rows.read(row, behind_strength(Ship.STRENGTH)) else { fail unreadable }
+    let .Some(organisation) = rows.read(row, behind_strength(Ship.ORGANISATION)) else { fail unreadable }
+    let .Some(experience) = rows.read(row, behind_strength(Ship.EXPERIENCE)) else { fail unreadable }
+    let .Some(category) = rows.read(row, Ship.CATEGORY) else { fail unreadable }
+    let .Some(sunk_convoys) = rows.read(row, Ship.SUNK_CONVOYS) else { fail unreadable }
+    let .Some(class) = rows.read(row, Ship.CLASS_DATABASE_ID) else { fail unreadable }
+    let .Some(parent) = rows.read(row, behind_strength(Ship.TASK_FORCE)) else { fail unreadable }
     if id == 0 { fail engine.memory.Refused { why: "non-null ship has null handle" } }
-    if rows.get(row, behind_strength(Ship.TASK_FORCE)) != .Some(task_pointer) { fail engine.memory.Refused { why: "ship parent differs from task force roster" } }
-    ShipRow {
-        id, task_force
-        strength: rows.get(row, behind_strength(Ship.STRENGTH)) ?? 0
-        organisation: rows.get(row, behind_strength(Ship.ORGANISATION)) ?? 0
-        experience: rows.get(row, behind_strength(Ship.EXPERIENCE)) ?? 0
-        category: rows.get(row, Ship.CATEGORY) ?? 0
-        sunk_convoys: rows.get(row, Ship.SUNK_CONVOYS) ?? 0
-        class_id: (rows.get(row, Ship.CLASS_DATABASE_ID) ?? 0).to_i32()
-    }
+    if parent != task_pointer { fail engine.memory.Refused { why: "ship parent differs from task force roster" } }
+    ShipRow { id, task_force, strength, organisation, experience, category, sunk_convoys, class_id: class.to_i32() }
 }
 
 /// Where the ship's member of its group of names lies.
