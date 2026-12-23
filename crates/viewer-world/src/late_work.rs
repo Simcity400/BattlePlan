@@ -100,6 +100,18 @@ impl LateWork {
         self.0.release.add(thread);
     }
 
+    pub fn refine(&self, name: &'static str, job: impl FnOnce() + Send + 'static) {
+        let work = self.clone();
+        let refining = move || {
+            let _entered = work.enter();
+            viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Refining);
+            job();
+        };
+        if let Ok(thread) = std::thread::Builder::new().name(name.into()).spawn(refining) {
+            self.release_by(thread);
+        }
+    }
+
     pub fn enter(&self) -> Entered {
         self.0.closed.enter()
     }

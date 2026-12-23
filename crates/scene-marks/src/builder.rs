@@ -1259,6 +1259,12 @@ impl SceneBuilder {
         self.build.bound = Some(received);
     }
 
+    pub fn redraw(&mut self, key: Key) {
+        if let Some(held) = self.committed.get_mut(&key) {
+            held.stamp = Stamp::fresh();
+        }
+    }
+
     pub fn forget(&mut self) {
         self.committed.clear();
         self.committed_to = None;

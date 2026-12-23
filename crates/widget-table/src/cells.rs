@@ -1,5 +1,4 @@
 use widget_core::Resolve;
-use std::sync::Arc;
 
 use scene_marks::{Color, Point, Rect, ShapedText, Tween};
 use scene_style::{RadiusRole, TypeRole};
@@ -198,24 +197,14 @@ impl CellCx<'_, '_> {
         }
     }
 
-    fn art(&mut self, x: f32, w: f32, h: f32, art: &Art, field: Field, unshown: &[(Field, Arc<str>)]) -> f32 {
-        self.art_beside(x, (w, h), art, field, unshown, false)
+    fn art(&mut self, x: f32, w: f32, h: f32, art: &Art, item: Option<u32>) -> f32 {
+        self.art_beside(x, (w, h), art, item, false)
     }
 
-    fn trimmed_art(&mut self, rect: Rect, art: &Art, facts: &CellFacts<'_>) {
-        self.marks.push(Mark::TrimmedArt { rect, art: art.clone() });
-        if facts.art.iter().any(|(field, _)| *field == Field::Art(0)) {
-            self.shown(Field::Art(0), Shown::Missing);
-        }
-    }
-
-    fn art_beside(&mut self, x: f32, (w, h): (f32, f32), art: &Art, field: Field, unshown: &[(Field, Arc<str>)], alone: bool) -> f32 {
+    fn art_beside(&mut self, x: f32, (w, h): (f32, f32), art: &Art, item: Option<u32>, alone: bool) -> f32 {
         let r = Rect::from_size(x.round(), (self.mid() - f32::midpoint(h, 0.0)).round(), w, h);
         let radius = self.cx.radius(RadiusRole::Mark).min(f32::midpoint(h, 0.0));
-        self.marks.push(Mark::Art { rect: r, art: art.clone(), radius, alone });
-        if unshown.iter().any(|(f, _)| *f == field) {
-            self.shown(field, Shown::Missing);
-        }
+        self.marks.push(Mark::Art { rect: r, art: art.clone(), radius, alone, item });
         w
     }
 
@@ -245,7 +234,7 @@ impl CellCx<'_, '_> {
 
     fn later(&self, now: f32, explicit: bool) -> f32 {
         let Some((nm, nr, nc, scale)) = self.next else { return now };
-        let next = facts::compose(nm, nr, nc, None);
+        let next = facts::compose(nm, nr, nc);
         let Shape::Figure(nf) = &next.shape else { return now };
         let complete = |s: Option<order::Scale>| s.is_some_and(|s| s.complete);
         if !(explicit && nf.bar.is_some()) && !(complete(self.scale) && complete(scale)) {
@@ -256,7 +245,7 @@ impl CellCx<'_, '_> {
 
     fn later_progress(&self, now: f32) -> f32 {
         let Some((nm, nr, nc, _)) = self.next else { return now };
-        let next = facts::compose(nm, nr, nc, None);
+        let next = facts::compose(nm, nr, nc);
         let Shape::Figure(nf) = &next.shape else { return now };
         progress_fill(nf.bar, nf.value.value()).unwrap_or(now)
     }
@@ -267,15 +256,8 @@ fn spoken(cc: &CellCx<'_, '_>, printed: String, facts: &CellFacts<'_>) -> Spoken
     Spoken { column: cc.column, rect: Rect::default(), label, printed, spoken: facts.speech() }
 }
 
-pub struct Placed {
-    pub spoken: Option<Spoken>,
-    pub art: Vec<(Field, Arc<str>)>,
-}
-
-pub fn place(cc: &mut CellCx<'_, '_>, columns: &[Col]) -> Placed {
-    let cx = cc.cx;
-    let unseen = move |a: &Art| widget_core::art::unshown(a, cx);
-    let facts = facts::compose(cc.model, cc.row, cc.column, Some(&unseen));
+pub fn place(cc: &mut CellCx<'_, '_>, columns: &[Col]) -> Spoken {
+    let facts = facts::compose(cc.model, cc.row, cc.column);
     let printed = match &facts.shape {
         Shape::Blank => String::new(),
         Shape::Figure(f) => figure(cc, &facts, f),
@@ -287,7 +269,7 @@ pub fn place(cc: &mut CellCx<'_, '_>, columns: &[Col]) -> Placed {
             });
             text(cc, &facts, value, note, *who, *status)
         }
-        Shape::List(l) => list(cc, &facts, l),
+        Shape::List(l) => list(cc, l),
         Shape::Absent(i) => {
             let (left, right) = (cc.x0 + cc.indent, cc.x1);
             cc.missing(i.field, i.text(), left, right);
@@ -299,8 +281,7 @@ pub fn place(cc: &mut CellCx<'_, '_>, columns: &[Col]) -> Placed {
         Shape::Action(i) => action(cc, i),
         Shape::Mark(m) => mark(cc, m),
     };
-    let spoken = spoken(cc, printed, &facts);
-    Placed { spoken: Some(spoken), art: facts.art }
+    spoken(cc, printed, &facts)
 }
 
 fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> String {
@@ -344,7 +325,7 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         let size = st.icon_size.min(room - cc.col.slot - st.icon_gap);
         if size > 0.0 {
             let rect = Rect::from_size(left.round(), (cc.mid() - f32::midpoint(size, 0.0)).round(), size, size);
-            cc.trimmed_art(rect, icon, facts);
+            cc.marks.push(Mark::TrimmedArt { rect, art: icon.clone() });
             cursor = rect.x1 + st.icon_gap;
         }
     }
@@ -521,9 +502,9 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
                 let width = aw + inset + inset;
                 let height = if media { ah.min(cc.height) } else { width.min(cc.height - gap).max(ah) };
                 let rect = Rect::from_size(x - inset, cc.mid() - f32::midpoint(height, 0.0), width, height);
-                cc.trimmed_art(rect, a, facts);
+                cc.marks.push(Mark::TrimmedArt { rect, art: a.clone() });
             } else {
-                cc.art(x, aw, ah, a, Field::Art(0), &facts.art);
+                cc.art(x, aw, ah, a, Some(0));
             }
             x += aw + gap;
         } else if facts.kind == Kind::Who && w.paint.is_some() {
@@ -720,7 +701,7 @@ fn status_note(cc: &mut CellCx<'_, '_>, f: &Formatted, n: &Item<'_>, x: f32, rig
     printed
 }
 
-fn list(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, l: &Listed<'_>) -> String {
+fn list(cc: &mut CellCx<'_, '_>, l: &Listed<'_>) -> String {
     let st = &cc.cx.styles.table;
     let (left, right) = (cc.x0 + cc.indent, cc.x1);
     let whole = l.list.text();
@@ -739,7 +720,7 @@ fn list(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, l: &Listed<'_>) -> Strin
             if x + st.icon_size > right {
                 continue;
             }
-            x += cc.art(x, st.icon_size, st.icon_size, a, Field::Art(k as u32), &facts.art);
+            x += cc.art(x, st.icon_size, st.icon_size, a, Some(k as u32));
             cc.shown(i.field, i.shown());
             if let Some(c) = i.count() {
                 let ink = cc.secondary();
@@ -751,7 +732,7 @@ fn list(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, l: &Listed<'_>) -> Strin
     } else if cc.col.names && l.items.len() == 1 && !l.arts[0].is_some_and(|a| *a.short == *l.items[0].text().drawn) && cc.cx.least_width(&l.items[0].text().drawn, cc.col.least.get(&cc.row).copied().unwrap_or(l.items[0].text().drawn.len()), st.name_font) <= right - left - st.flag_w - st.flag_gap {
         let (i, a) = (&l.items[0], l.arts[0]);
         let art = a.cloned().unwrap_or_else(|| Art::new("", i.text().drawn.chars().next().map(String::from).unwrap_or_default()));
-        x += cc.art(x, st.flag_w, st.flag_h, &art, Field::Art(0), &facts.art) + st.flag_gap;
+        x += cc.art(x, st.flag_w, st.flag_h, &art, Some(0)) + st.flag_gap;
         cc.shown(i.field, i.shown());
         let ink = cc.primary();
         let name = i.text().drawn.clone();
@@ -769,7 +750,7 @@ fn list(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, l: &Listed<'_>) -> Strin
                 x += cc.text_at(x, arrow, ink) + st.flags_gap;
             }
             let art = a.cloned().unwrap_or_else(|| Art::new("", i.text().drawn.chars().next().map(String::from).unwrap_or_default()));
-            x += cc.art(x, st.flag_w, st.flag_h, &art, Field::Art(k as u32), &facts.art) + st.flag_gap;
+            x += cc.art(x, st.flag_w, st.flag_h, &art, Some(k as u32)) + st.flag_gap;
             cc.shown(i.field, i.shown());
             let ink = cc.primary();
             let name = i.text().drawn.clone();
@@ -810,7 +791,7 @@ fn list(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, l: &Listed<'_>) -> Strin
                 x += cc.text_at(x, arrow.clone(), ink) + st.flags_gap;
             }
             let art = a.cloned().unwrap_or_else(|| Art::new("", i.text().drawn.chars().next().map(String::from).unwrap_or_default()));
-            cc.art_beside(x, (st.flag_w, st.flag_h), &art, Field::Art(k as u32), &facts.art, true);
+            cc.art_beside(x, (st.flag_w, st.flag_h), &art, Some(k as u32), true);
             cc.shown(i.field, i.shown());
             x += step;
             drawn.push(i.text().exact.clone());
@@ -918,6 +899,6 @@ fn mark(cc: &mut CellCx<'_, '_>, m: &MarkCell) -> String {
     }
     let inner = if tile { st.glyph_size.min(s) } else { s };
     let ix = f32::midpoint(cc.cell_x0, cc.cell_x1) - f32::midpoint(inner, 0.0);
-    cc.art(ix, inner, inner, &art, Field::Art(0), &[]);
+    cc.art(ix, inner, inner, &art, None);
     String::new()
 }

@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 use std::cell::OnceCell;
-use std::sync::Arc;
 
 use widget_data::date::format_date_time;
 use widget_data::format::{FormatOptions, format_text};
@@ -275,10 +274,7 @@ pub struct CellFacts<'a> {
     look: &'a super::model::Look,
     pub shape: Shape<'a>,
     pub tips: &'a [TipLine],
-    pub art: Vec<(Field, Arc<str>)>,
 }
-
-pub type Unshown<'u> = Option<&'u dyn Fn(&Art) -> Option<Arc<str>>>;
 
 pub(crate) const DIFFERENCE: &str = "Difference";
 
@@ -320,13 +316,11 @@ pub fn heads(look: &super::model::Look) -> (&str, &str) {
     }
 }
 
-pub fn compose<'a>(model: &'a TableModel, row: usize, column: usize, unshown: Unshown<'_>) -> CellFacts<'a> {
+pub fn compose<'a>(model: &'a TableModel, row: usize, column: usize) -> CellFacts<'a> {
     let col = &model.columns()[column];
     let look = model.look(column);
     let format = &col.format;
     let label: &'a str = &col.label;
-    let mut art: Vec<(Field, Arc<str>)> = Vec::new();
-    let unseen = |a: &Art| unshown.and_then(|f| f(a));
     let mut tips: &'a [TipLine] = &[];
     let word = Some(inapplicable(look));
     let cell = model.rows().cell(row, column);
@@ -348,7 +342,6 @@ pub fn compose<'a>(model: &'a TableModel, row: usize, column: usize, unshown: Un
             let mut value = Item::figure(Field::Value, f.tip_label.as_deref().unwrap_or(label), &f.value, format).worded(word);
             value.signed = matches!(look.kind, Kind::TwoWay | Kind::Shaded);
             let skill = (look.kind == Kind::Skill).then(|| f.art.as_ref().or(look.icon.as_ref())).flatten();
-            art.extend(skill.and_then(unseen).map(|n| (Field::Art(0), n)));
             Shape::Figure(Box::new(Figured {
                 value,
                 of: f.of.as_ref().map(|o| Item::figure(Field::Of, label, o, format).worded(word)),
@@ -366,20 +359,10 @@ pub fn compose<'a>(model: &'a TableModel, row: usize, column: usize, unshown: Un
             }))
         }
         TableCell::Text(t, note) => Shape::Text { value: Item::ready(Field::Value, label, text_of(t)).worded(word).read_in_part(in_part(t)), note: note.as_ref().map(|n| Item::word(Field::Note, "", n.as_str())), who: None, status: None },
-        TableCell::Who(w) => {
-            art.extend(w.art.as_ref().and_then(unseen).map(|n| (Field::Art(0), n)));
-            Shape::Text { value: Item::ready(Field::Value, label, name_of(&w.name)).read_in_part(in_part(&w.name)), note: w.note.as_ref().map(|n| Item::word(Field::Note, "", n.as_str())), who: Some(w), status: None }
-        }
+        TableCell::Who(w) => Shape::Text { value: Item::ready(Field::Value, label, name_of(&w.name)).read_in_part(in_part(&w.name)), note: w.note.as_ref().map(|n| Item::word(Field::Note, "", n.as_str())), who: Some(w), status: None },
         TableCell::Status(s) => Shape::Text { value: Item::ready(Field::Value, label, text_of(&s.word)).worded(word).read_in_part(in_part(&s.word)), note: None, who: None, status: Some(s) },
         TableCell::Flags(FlagList::Listed(list, partial)) => {
             let items: Vec<Item<'a>> = list.iter().enumerate().map(|(k, w)| Item::ready(Field::Item(k as u32), label, name_of(&w.name)).read_in_part(in_part(&w.name))).collect();
-            for (k, w) in list.iter().enumerate() {
-                let name = match &w.art {
-                    Some(a) => unseen(a),
-                    None => unshown.map(|_| w.name.text().map_or_else(|| Arc::from("?"), |t| Arc::from(t.as_str()))),
-                };
-                art.extend(name.map(|n| (Field::Art(k as u32), n)));
-            }
             Shape::List(Listed { list: Item::ready(Field::Value, label, list_text(&items, partial.as_ref(), word)), items, arts: list.iter().map(|w| w.art.as_ref()).collect(), icons: false })
         }
         TableCell::Icons(Icons::Listed(list, partial)) => {
@@ -392,9 +375,6 @@ pub fn compose<'a>(model: &'a TableModel, row: usize, column: usize, unshown: Un
                     item
                 })
                 .collect();
-            for (k, i) in list.iter().enumerate() {
-                art.extend(unseen(&i.art).map(|n| (Field::Art(k as u32), n)));
-            }
             Shape::List(Listed { list: Item::ready(Field::Value, label, list_text(&items, partial.as_ref(), word)), items, arts: list.iter().map(|i| Some(&i.art)).collect(), icons: true })
         }
         TableCell::Flags(FlagList::Absent(v)) | TableCell::Icons(Icons::Absent(v)) => Shape::Absent(Item::figure(Field::Value, label, v, format).worded(word)),
@@ -411,7 +391,7 @@ pub fn compose<'a>(model: &'a TableModel, row: usize, column: usize, unshown: Un
         TableCell::Action(t) => Shape::Action(Item::word(Field::Value, label, t.as_str())),
         TableCell::Mark(m) => Shape::Mark(m),
     };
-    CellFacts { column, key: &col.key, label, kind: look.kind, look, shape, tips, art }
+    CellFacts { column, key: &col.key, label, kind: look.kind, look, shape, tips }
 }
 
 pub fn mark_art(m: &MarkCell) -> Art {
