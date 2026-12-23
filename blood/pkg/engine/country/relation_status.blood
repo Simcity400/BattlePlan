@@ -183,11 +183,11 @@ priv fn read_owner(mut shard: WalkShard, mut ends: RelationEnds, index: u64, rea
 
 priv const OWNED_SHAPE: engine.memory.Shape<Relation> = engine.memory.Shape.new([Relation.TYPE_ID.part(), Relation.FIRST_COUNTRY.part(), Relation.SECOND_COUNTRY.part(), Relation.RETIRED.part()])
 /// The relations in a country's own list.
-priv fn owned_relations(diplomacy: engine.memory.Object<engine.parts.DiplomacyStatus>) -> engine.memory.Gathered<Relation> from {} needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn owned_relations(diplomacy: engine.memory.Object<engine.parts.DiplomacyStatus>, shape: engine.memory.Shape<Relation>) -> engine.memory.Gathered<Relation> from { shape } needs { engine.memory.Game } fails { engine.memory.Refused } {
     let .Some(owned) = diplomacy.list(OWNED_RELATIONS, 8) else { return refused("owned relation vector unreadable or invalid")? }
     let relations: Vec<u64> = []
     push_relations(owned, mut relations, "owned relation pointers unreadable", "owned relation pointer null or invalid")?
-    let rows = engine.memory.gather(move relations, OWNED_SHAPE)
+    let rows = engine.memory.gather(move relations, shape)
     for i in 0..rows.len() { if !rows.is_whole(i) { return refused("owned relation fields unreadable")? } }
     rows
 }
@@ -195,7 +195,7 @@ priv fn owned_relations(diplomacy: engine.memory.Object<engine.parts.DiplomacySt
 /// Marks in `targets` the slots of the countries that this one has relations to as their first country, and counts
 /// those relations.
 priv fn owned_targets(countries: CountryReader, country: engine.memory.Country, diplomacy: engine.memory.Object<engine.parts.DiplomacyStatus>, mut targets: Vec<bool>) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let rows = owned_relations(diplomacy)?
+    let rows = owned_relations(diplomacy, OWNED_SHAPE)?
     let count: u32 = 0
     for i in 0..rows.len() {
         let first = rows.get(i, Relation.FIRST_COUNTRY) ?? 0

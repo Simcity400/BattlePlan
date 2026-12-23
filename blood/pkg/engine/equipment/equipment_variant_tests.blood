@@ -647,17 +647,6 @@ layer engine.memory.Memory.Moving(move image: Made, moved: Made): engine.memory.
         objects.len()
     }
 }
-fn made_copy(made: Made, address: u64, mut to: [u8]) -> bool {
-    for i in 0..made.rooms.len() {
-        let from = made.rooms[i].address
-        if address >= from && address - from <= made.rooms[i].bytes.len() && to.len() <= made.rooms[i].bytes.len() - (address - from) {
-            sys.bytes.copy(mut to, made.rooms[i].bytes[address - from..address - from + to.len()])
-            return true
-        }
-    }
-    false
-}
-
 test "a word that is read while the lexer moves is not trusted, and the next design reads the new table" {
     let made = cost_made()
     let wanted = COST_STATS
