@@ -28,6 +28,7 @@ pub enum Wait {
     Side { hour: i32 },
     NextPose { hour: i32 },
     Picture { hour: i32 },
+    Draw { name: Arc<str>, hour: i32 },
     Art(Arc<str>),
     Layer { name: Arc<str>, hour: i32 },
     Overlay { hour: i32 },
