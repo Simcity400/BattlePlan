@@ -434,7 +434,8 @@ priv fn display_colors(program: exe.program.Program, code: [x86.Instruction]) ->
 /// Where in its object a small constructor puts the four parts of a colour side by side, if it is one.
 @overflow(wrap)
 priv fn color_constructor(program: exe.program.Program, callee: u32) -> Option<u64> {
-    let decoder = x86.Decoder.new((try program.bytes_at(callee, 64)).ok()?, program.address_of(callee))
+    let .Ok(bytes) = try program.bytes_at(callee, 64) else { return .None }
+    let decoder = x86.Decoder.new(bytes, program.address_of(callee))
     let alpha: x86.Register = .None
     let stores: Vec<(x86.Register, u64)> = []
     let vtable_loaded = false

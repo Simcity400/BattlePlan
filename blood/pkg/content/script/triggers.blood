@@ -1,10 +1,147 @@
+/// Conditions as the content writes them.
 namespace content.script.triggers
 
-pub struct Body {}
+/// What a condition about expansions comes to, or nothing if it asks something else.
+pub fn dlc_decided(items: [content.parser.Item], dlcs: std.BTreeSet<str>) -> Option<bool> { decided_by(items, { item => dlc(item, dlcs) }) }
+pub fn dlc(item: content.parser.Item, dlcs: std.BTreeSet<str>) -> Option<bool> {
+    if !item.keyword_is("has_dlc") { return .None }
+    if (try item.value.c_str()) is .Ok(name) { .Some(dlcs.contains(name)) } else { .None }
+}
 
-pub fn dlc_decided(items: [content.parser.Item], dlcs: std.BTreeSet<str>) -> Option<bool> { sys.missing() }
-pub fn decided_by(items: [content.parser.Item], leaf: (content.parser.Item) -> Option<bool>) -> Option<bool> { sys.missing() }
-pub fn read(text: [u8], names: content.script.key_names.KeyNames) -> content.script.native.Read { sys.missing() }
-pub fn Body.of(items: [content.parser.Item]) -> Body { sys.missing() }
-pub fn Body.is_empty(body: Body) -> bool { sys.missing() }
-pub fn Body.items(body: Body) -> Vec<content.parser.Item> { sys.missing() }
+/// What the conditions come to when `leaf` answers the single ones, or nothing if an unknown one decides.
+pub fn decided_by(items: [content.parser.Item], leaf: (content.parser.Item) -> Option<bool>) -> Option<bool> { settled(items, leaf, false) }
+
+/// `settles` is the answer of one condition that decides for all.
+priv fn settled(items: [content.parser.Item], leaf: (content.parser.Item) -> Option<bool>, settles: bool) -> Option<bool> {
+    let known = true
+    for item in items {
+        if condition(item, leaf) is .Some(value) {
+            if value == settles { return .Some(settles) }
+        } else {
+            known = false
+        }
+    }
+    if known { .Some(!settles) } else { .None }
+}
+priv fn condition(item: content.parser.Item, leaf: (content.parser.Item) -> Option<bool>) -> Option<bool> {
+    let .Some(keyword) = item.keyword() else { return .None }
+    match content.script.native.fold_word(keyword) {
+        "always" => if item.value.scalar() is .Some(text) { content.parser.read_bool(text) } else { .None }
+        "not" => {
+            let .Some(items) = item.value.items() else { return .None }
+            if settled(items, leaf, true) is .Some(any) { .Some(!any) } else { .None }
+        }
+        "or" => if item.value.items() is .Some(items) { settled(items, leaf, true) } else { .None }
+        "and" => if item.value.items() is .Some(items) { settled(items, leaf, false) } else { .None }
+        _ => leaf(item)
+    }
+}
+
+/// Conditions kept in little room: every text once, the tree as a string of bytes.
+pub struct Body { priv code: Vec<u8>, priv strings: Vec<Vec<u8>> }
+
+pub fn Body.of(items: [content.parser.Item]) -> Body {
+    let index: Map<Vec<u8>, u64> = Map.new()
+    let strings: Vec<Vec<u8>> = []
+    intern(items, mut index, mut strings)
+    let code: Vec<u8> = []
+    for item in items { encode(item, index, mut code) }
+    Body { code, strings }
+}
+pub fn Body.is_empty(body: Body) -> bool { body.code.len() == 0 }
+pub fn Body.items(body: Body) -> Vec<content.parser.Item> {
+    let items: Vec<content.parser.Item> = []
+    let at: u64 = 0
+    while at < body.code.len() { items.push(body.item(mut at)) }
+    items
+}
+
+priv fn intern(items: [content.parser.Item], mut index: Map<Vec<u8>, u64>, mut strings: Vec<Vec<u8>>) {
+    for item in items {
+        if item.key is .Some(key) { add(key, mut index, mut strings) }
+        match item.value {
+            .Scalar(text) => add(text, mut index, mut strings)
+            .Tagged { tag, .. } => add(tag, mut index, mut strings)
+            .Block(_) => ()
+        }
+    }
+    for item in items { if item.value.items() is .Some(nested) { intern(nested, mut index, mut strings) } }
+}
+priv fn add(text: Vec<u8>, mut index: Map<Vec<u8>, u64>, mut strings: Vec<Vec<u8>>) {
+    if !index.contains(text) {
+        index.insert(text.clone(), strings.len())
+        strings.push(text.clone())
+    }
+}
+
+/// One byte for kind, operator and shape; then the key, the text and the entries.
+priv fn encode(item: content.parser.Item, index: Map<Vec<u8>, u64>, mut code: Vec<u8>) {
+    let shape: u8 = match item.value { .Scalar(_) => 0, .Block(_) => 1, .Tagged { .. } => 2 }
+    code.push(kind_code(item.kind) | operator_code(item.operator) << 4 | shape << 6)
+    let key: u64 = if item.key is .Some(key) { (index.get_cloned(key) ?? 0) + 1 } else { 0 }
+    push_number(mut code, key << 1 | if item.key_quoted { 1u64 } else { 0u64 })
+    match item.value {
+        .Scalar(text) => push_number(mut code, index.get_cloned(text) ?? 0)
+        .Tagged { tag, .. } => push_number(mut code, index.get_cloned(tag) ?? 0)
+        .Block(_) => ()
+    }
+    if item.value.items() is .Some(items) {
+        push_number(mut code, items.len())
+        for item in items { encode(item, index, mut code) }
+    }
+}
+priv fn push_number(mut code: Vec<u8>, number: u64) {
+    let rest = number
+    while rest >= 0x80 {
+        code.push(rest.to_u8() | 0x80)
+        rest = rest >> 7
+    }
+    code.push(rest.to_u8())
+}
+
+priv fn Body.item(body: Body, mut at: u64) -> content.parser.Item {
+    let head = body.code[at]
+    at += 1
+    let key = body.number(mut at)
+    let shape = head >> 6
+    let text: Vec<u8> = if shape == 1 { [] } else { body.strings[body.number(mut at)].clone() }
+    let value: content.parser.Value = match shape {
+        0 => .Scalar(text)
+        1 => .Block(body.block(mut at))
+        _ => .Tagged { tag: text, items: body.block(mut at) }
+    }
+    content.parser.Item { key: if key < 2 { .None } else { .Some(body.strings[(key >> 1) - 1].clone()) }, key_quoted: key & 1 == 1, operator: operator_of(head >> 4 & 3), value, kind: kind_of(head & 15) }
+}
+priv fn Body.block(body: Body, mut at: u64) -> Vec<content.parser.Item> {
+    let count = body.number(mut at)
+    let items: Vec<content.parser.Item> = []
+    for _ in 0..count { items.push(body.item(mut at)) }
+    items
+}
+priv fn Body.number(body: Body, mut at: u64) -> u64 {
+    let value: u64 = 0
+    let shift: u64 = 0
+    while true {
+        let byte = body.code[at]
+        at += 1
+        value = value | (byte & 0x7f).to_u64() << shift
+        if byte & 0x80 == 0 { break }
+        shift += 7
+    }
+    value
+}
+
+priv fn operator_code(operator: content.parser.Operator) -> u8 { match operator { .Equals => 0, .Less => 1, .Greater => 2 } }
+priv fn operator_of(code: u8) -> content.parser.Operator { match code { 1 => .Less, 2 => .Greater, _ => .Equals } }
+priv const KINDS: [content.parser.Kind; 11] = [.Bare, .Quoted, .Equals, .Less, .Greater, .Open, .Close, .Other, .End, .Comment, .Code]
+priv fn kind_code(kind: content.parser.Kind) -> u8 {
+    for at in 0..KINDS.len() { if KINDS[at] == kind { return at.to_u8() } }
+    0
+}
+priv fn kind_of(code: u8) -> content.parser.Kind { KINDS[code.to_u64()] }
+
+/// Reads a text of conditions.
+pub fn read(words: content.script.Vocabulary, text: [u8], names: content.script.key_names.KeyNames) -> content.script.native.Read {
+    let shaper = content.script.trigger_grammar.Shaper.new(words, .Some(names))
+    content.script.native.read<content.script.trigger_grammar.Node>(words, text, .KeepMark, .File(.Trigger), .Some(names), { node, field => shaper.shape(node, field) })
+}

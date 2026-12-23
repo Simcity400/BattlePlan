@@ -1,15 +1,35 @@
+/// A text key that depends on conditions.
 namespace content.script.scripted_keys
 
 @derive(Eq, Default)
-pub struct ScriptedKey {
-    pub cases: Vec<Case>
-}
-
+pub struct ScriptedKey { pub cases: Vec<Case> }
 @derive(Eq)
 pub struct Case {
     pub key: str
+    /// Nothing: always.
     pub trigger: Option<Vec<content.parser.Item>>
 }
 
-pub fn ScriptedKey.append(mut scripted_key: ScriptedKey, value: content.parser.Value) fails { content.Refused } { sys.missing() }
-pub fn ScriptedKey.select(scripted_key: ScriptedKey, evaluate: ([content.parser.Item]) -> bool fails E) -> Option<view str> from { scripted_key } fails { content.Refused, E } { sys.missing() }
+pub fn ScriptedKey.append(mut scripted: ScriptedKey, value: content.parser.Value) fails { content.Refused } {
+    let .Some(body) = value.items() else {
+        let key = value.c_str() catch { refused => fail content.Refused { why: refused.why() } }
+        scripted.cases.push(Case { key, trigger: .None })
+        return
+    }
+    for item in body {
+        let bytes: Vec<u8> = if item.key is .Some(key) { content.parser.c_string(key).to_vec() } else { [] }
+        let key = std.text.from_utf8_slice(bytes) catch { std.Malformed {} => fail content.Refused { why: "scripted key case: ${content.script.utf8_error(bytes)}" } }
+        let always = item.value.scalar() is .Some(text) && content.parser.read_bool(text) == .Some(true)
+        let trigger: Option<Vec<content.parser.Item>> = if always { .None } else if item.value.items() is .Some(items) { .Some(items.to_vec()) } else { .Some([]) }
+        scripted.cases.push(Case { key, trigger })
+    }
+}
+
+/// The key of the first case that holds.
+pub fn ScriptedKey.select(scripted: ScriptedKey, evaluate: ([content.parser.Item]) -> bool fails E) -> Option<view str> from { scripted } fails { E } {
+    for at in 0..scripted.cases.len() {
+        let holds = if scripted.cases[at].trigger is .Some(trigger) { evaluate(trigger)? } else { true }
+        if holds { return .Some(scripted.cases[at].key) }
+    }
+    .None
+}

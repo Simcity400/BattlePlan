@@ -36,6 +36,8 @@ pub fn Part.get_view<T>(part: Part<T>) -> view T from { part } fails { Withheld 
     if part.refusal is .Some(withheld) { fail withheld.clone() }
     part.held[0]
 }
+/// Hands it on if there is one.
+pub fn Part.with<T>(part: Part<T>, use: T -> ()) { if part.refusal.is_none() { use(part.held[0]) } }
 /// Why it is not used, if so.
 pub fn Part.withheld<T>(part: Part<T>) -> Option<Withheld> { part.refusal.clone() }
 
