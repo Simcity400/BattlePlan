@@ -151,12 +151,12 @@ priv fn built_in(folded: [u8]) -> Collection fails { content.Refused } {
         }
     }
 }
-priv fn definition_of(name: [u8], database: Option<view Database>, active: [Vec<u8>]) -> Collection fails { content.Refused } {
+priv fn definition_of(name: [u8], known: Option<view Database>, active: [Vec<u8>]) -> Collection fails { content.Refused } {
     let own = name.to_vec()
     let within: Vec<Vec<u8>> = active.to_vec()
     if within.contains(own) { fail content.Refused { why: "collection ${std.text.from_utf8_lossy(name)} recursion" } }
     within.push(own.clone())
-    let .Some(database) = database else { fail content.Refused { why: "named collection content is unavailable" } }
+    let .Some(database) = known else { fail content.Refused { why: "named collection content is unavailable" } }
     if database.entries.get_view(own) is .Some(entry) {
         return match entry { .Ok(item) => compile_within(item, .Some(database), within)?, .Err(why) => fail content.Refused { why: why.clone() } }
     }

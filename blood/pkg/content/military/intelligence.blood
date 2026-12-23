@@ -378,9 +378,9 @@ pub fn AgencyUpgrades.branch_upgrade(upgrades: AgencyUpgrades, branch: str, toke
 }
 pub fn AgencyUpgrades.global_upgrade(upgrades: AgencyUpgrades, token: str) -> Option<view AgencyUpgrade> from { upgrades } fails { content.Refused } { upgrades.upgrade(token)? }
 /// The upgrade as every branch that has it defines it, by the names of the branches.
-pub fn AgencyUpgrades.upgrade_branches(upgrades: AgencyUpgrades, token: str) -> Vec<AgencyUpgrade> fails { content.Refused } {
-    settled("agency upgrade", token, upgrades.refusals)?
-    let token = std.text.ascii_lower_str(token)
+pub fn AgencyUpgrades.upgrade_branches(upgrades: AgencyUpgrades, asked: str) -> Vec<AgencyUpgrade> fails { content.Refused } {
+    settled("agency upgrade", asked, upgrades.refusals)?
+    let token = std.text.ascii_lower_str(asked)
     let found: Vec<AgencyUpgrade> = []
     upgrades.branch_definitions.for_each { key, definition => if key.1 == token { found.push(definition.clone()) } }
     found

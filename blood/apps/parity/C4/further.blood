@@ -57,9 +57,9 @@ fn document_lines(mut out: std.bytes.Bytes, document: content.save.countries.Sav
     spotting_told(mut out, "spotting", "", try document.mission_spotting_caches(keys.caches))
     match (try document.parse()) {
         .Ok(save) => {
-            if membership is .Some(membership) {
-                state_control_told(mut out, "state control", "", try save.state_control_emissions(membership))
-                province_control_told(mut out, "province control", "", try save.province_control(membership))
+            if membership is .Some(known) {
+                state_control_told(mut out, "state control", "", try save.state_control_emissions(known))
+                province_control_told(mut out, "province control", "", try save.province_control(known))
                 loaded_lines(mut out, save)
             }
             say(mut out, "save", "", save_seal(save))

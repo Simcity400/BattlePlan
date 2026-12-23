@@ -33,7 +33,7 @@ pub struct AppointedAdvisor {
     pub character: u64
 }
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct CharacterStatus {
     pub character: u64
     pub advisor: Option<bool>

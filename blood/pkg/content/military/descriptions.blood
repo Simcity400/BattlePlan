@@ -139,11 +139,11 @@ pub fn Catalog.get(catalog: Catalog, operand: [u8]) -> Option<view Definition> f
     if catalog.by_name.get_cloned(content.parser.lower(content.parser.c_string(operand))) is .Some(at) { .Some(catalog.definitions[at]) } else { .None }
 }
 /// The definition at a recorded place, counted from 1, if it has the recorded name.
-pub fn Catalog.template(catalog: Catalog, database_index: i32, id: [u8]) -> Option<view Definition> from { catalog } fails { content.Refused } {
+pub fn Catalog.template(catalog: Catalog, database_index: i32, asked: [u8]) -> Option<view Definition> from { catalog } fails { content.Refused } {
     catalog.settled()?
     if database_index < 1 || database_index.to_u64() > catalog.definitions.len() { return .None }
     let at = database_index.to_u64() - 1
-    let id = content.parser.c_string(id)
+    let id = content.parser.c_string(asked)
     if !content.parser.same_word(content.parser.c_string(catalog.definitions[at].id), id) {
         fail content.Refused { why: "technology ${content.politics.shown(id)}: recorded template $database_index is ${content.politics.shown(catalog.definitions[at].id)} in the content" }
     }

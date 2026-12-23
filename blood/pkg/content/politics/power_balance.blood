@@ -125,8 +125,8 @@ priv fn range_of(value: content.parser.Value, mut notes: Vec<str>, registry: ([u
     }
     let shown = std.text.from_utf8_lossy(range.id)
     let kept: Vec<content.script.modifiers.Modifier> = []
-    for value in range.modifiers.values {
-        if registry(value.name) == .Some(false) { notes.push("range $shown: unknown modifier ${value.key} ignored") } else { kept.push(value.clone()) }
+    for modifier in range.modifiers.values {
+        if registry(modifier.name) == .Some(false) { notes.push("range $shown: unknown modifier ${modifier.key} ignored") } else { kept.push(modifier.clone()) }
     }
     range.modifiers.values = kept
     let scans = content.script.modifiers.ScanFailures.new()

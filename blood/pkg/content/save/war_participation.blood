@@ -37,8 +37,8 @@ pub fn parse_delivery_history(owner: [u8], target: [u8], items: content.save.Fie
     }
 }
 
-pub fn parse(items: [content.parser.Item]) -> Ledger fails { content.Failure } {
-    let items = content.save.Fields { items }
+pub fn parse(given: [content.parser.Item]) -> Ledger fails { content.Failure } {
+    let items = content.save.Fields { items: given }
     let captured_provinces: Vec<i32> = []
     if items.block("captured_provinces")? is .Some(entries) {
         if entries.len() == 0 { fail content.save.invalid("war participation emits captured provinces only for a nonempty set") }

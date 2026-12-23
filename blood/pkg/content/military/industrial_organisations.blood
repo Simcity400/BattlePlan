@@ -98,8 +98,8 @@ pub fn Database.read_file(mut database: Database, words: content.script.Vocabula
 }
 /// The key's word as the game's token table has it.
 priv fn keyword_of(field: content.script.native.Field) -> str { if field.key.lookup() is .Some(key) { content.script.native.fold_word(key) } else { "" } }
-priv fn Database.create(mut database: Database, name: [u8]) {
-    let name = name.to_vec()
+priv fn Database.create(mut database: Database, asked: [u8]) {
+    let name = asked.to_vec()
     let next = database.created.len()
     if !database.created.contains(name) { database.created.insert(name, next) }
 }

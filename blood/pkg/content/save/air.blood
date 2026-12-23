@@ -265,9 +265,9 @@ priv fn yearly(country: [u8], id: u32, fields: content.save.Fields) -> Statistic
     }
     Statistics { country: country.to_vec(), r#region: id, year_slot, year_window_wrapped, channels }
 }
-priv fn one_row(numbers: Option<Vec<i64>>, slot: u32) -> [i64; 89] {
+priv fn one_row(given: Option<Vec<i64>>, slot: u32) -> [i64; 89] {
     let row: [i64; 89] = [0; 89]
-    if numbers is .Some(numbers) { for at in 0..FIELDS { row[at] = numbers[slot.to_u64() * FIELDS + at] } }
+    if given is .Some(numbers) { for at in 0..FIELDS { row[at] = numbers[slot.to_u64() * FIELDS + at] } }
     row
 }
 priv fn daily(country: [u8], id: u32, fields: content.save.Fields) -> Option<DailyStatistics> fails { content.Failure } {

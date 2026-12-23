@@ -103,13 +103,13 @@ pub fn bonuses_of(words: content.script.Vocabulary, value: content.parser.Value)
         let name = content.politics.word(item)
         if name.is_empty() { continue }
         if content.script.equipment_stats.stat_index(words, name)? is .None && !is_production_stat(name) { continue }
-        if !holds(bonuses, name) { bonuses.push(Bonus { name, value: content.script.modifiers.stored(item) }) }
+        if place_of(bonuses, name) is .None { bonuses.push(Bonus { name, value: content.script.modifiers.stored(item) }) }
     }
     bonuses
 }
-priv fn holds(bonuses: [Bonus], name: str) -> bool {
-    for bonus in bonuses { if bonus.name == name { return true } }
-    false
+priv fn place_of(bonuses: [Bonus], name: str) -> Option<u64> {
+    for at in 0..bonuses.len() { if bonuses[at].name == name { return .Some(at) } }
+    .None
 }
 @overflow(wrap)
 priv fn wrapped_sum(a: i64, b: i64) -> i64 { a + b }
@@ -117,15 +117,7 @@ priv fn wrapped_sum(a: i64, b: i64) -> i64 { a + b }
 priv fn wrapped_offset(a: i32, b: i32) -> i32 { a + b }
 priv fn combine(mut into: Vec<Bonus>, bonuses: [Bonus]) {
     for bonus in bonuses {
-        let known = false
-        for own in mut into {
-            if own.name == bonus.name {
-                own.value = wrapped_sum(own.value, bonus.value)
-                known = true
-                break
-            }
-        }
-        if !known { into.push(bonus.clone()) }
+        if place_of(into, bonus.name) is .Some(at) { into[at].value = wrapped_sum(into[at].value, bonus.value) } else { into.push(bonus.clone()) }
     }
 }
 priv fn deletes(deleted: [content.parser.Token], name: str) -> bool {
@@ -153,10 +145,10 @@ pub fn TraitName.available(own: TraitName) -> [content.parser.Item] from { own }
 pub fn TraitName.visible(own: TraitName) -> [content.parser.Item] from { own } { if own.visible.is_empty() { own.inherited_visible } else { own.visible } }
 priv fn TraitName.local_position(own: TraitName) -> [i32; 2] { own.position ?? [-1, -1] }
 /// The text keys under which its name may stand, the owner's first.
-pub fn TraitName.name_candidates(own: TraitName, organisation: str, trait_token: str, owner: Option<str>) -> Vec<str> {
+pub fn TraitName.name_candidates(own: TraitName, organisation: str, trait_token: str, owned_by: Option<str>) -> Vec<str> {
     let base = if own.name.is_empty() { "${organisation}_$trait_token" } else { own.name.clone() }
     let names: Vec<str> = []
-    if owner is .Some(owner) { names.push("${owner}_$base") }
+    if owned_by is .Some(owner) { names.push("${owner}_$base") }
     names.push(base)
     names
 }
@@ -289,10 +281,10 @@ priv fn Organisation.take_over(mut child: Organisation, from: Organisation, word
         let token = content.parser.Token.c_str(inherited.token)
         if has_token(child.removed, token) { continue }
         if trait_place(child.overrides, token) is .Some(place) {
-            let row = child.overrides[place].clone()
-            row.inherit(inherited, words)
-            child.traits.push(row)
-            let _ = try child.overrides.remove(place)
+            if (try child.overrides.remove(place)) is .Ok(row) {
+                row.inherit(inherited, words)
+                child.traits.push(row)
+            }
         } else if trait_place(child.traits, token) is .Some(place) {
             child.traits[place].inherit(inherited, words)
         } else {

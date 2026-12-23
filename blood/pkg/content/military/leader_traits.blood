@@ -73,7 +73,7 @@ pub fn parse(words: content.script.Vocabulary, input: [u8], names: content.scrip
         if !item.keyword_is("leader_traits") { continue }
         for entry in content.politics.entries(item.value) {
             let at = tokens.len()
-            let token = entry.key_str() catch { _ => content.escape_ascii(content.politics.key_of(entry)) }
+            let token = content.politics.key_shown(entry)
             match (try read_trait(entry)) {
                 .Ok(own) => {
                     scans.modifiers(token, own.modifiers)

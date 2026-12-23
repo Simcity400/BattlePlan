@@ -14,6 +14,8 @@ pub fn owned_scalar(value: content.parser.Value) -> Option<Vec<u8>> { if value.s
 pub fn key_of(item: content.parser.Item) -> Vec<u8> { if item.key is .Some(key) { key.clone() } else { [] } }
 /// The key in small letters, if the game looks it up; otherwise empty.
 pub fn word(item: content.parser.Item) -> str { if item.keyword() is .Some(key) { content.script.native.fold_word(key) } else { "" } }
+/// The key, with escapes for what is no text.
+pub fn key_shown(item: content.parser.Item) -> str { if (try item.key_str()) is .Ok(key) { key } else { content.escape_ascii(key_of(item)) } }
 /// The entries of a block, none for a scalar.
 pub fn entries(value: content.parser.Value) -> Vec<content.parser.Item> { if value.items() is .Some(items) { items.to_vec() } else { [] } }
 pub fn append(mut list: Vec<content.parser.Item>, value: content.parser.Value) { if value.items() is .Some(items) { for item in items { list.push(item.clone()) } } }

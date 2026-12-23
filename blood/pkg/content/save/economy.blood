@@ -147,7 +147,7 @@ pub struct ForeignHomebase {
     pub source: Vec<u8>
 }
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct TemporaryNode {
     pub ordinal: u32
     pub province: i32
@@ -377,7 +377,8 @@ priv fn parse_logistics(items: content.save.Fields) -> Logistics fails { content
     let all = items.inside(first)?
     for at in 0..all.len() {
         let index: u32 = content.save.integer(all.key_at(at, "save logistics series lacks its index")?)?
-        if last is .Some(last) && last >= index { fail content.save.invalid("save logistics series are not in index order") }
+        let ordered = if last is .Some(before) { before < index } else { true }
+        if !ordered { fail content.save.invalid("save logistics series are not in index order") }
         last = .Some(index)
         series.insert(index, loop_history(all.inside(at)?)?)
     }

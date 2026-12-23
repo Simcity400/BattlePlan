@@ -47,8 +47,7 @@ fn Ask.read(path: str) -> Ask needs { std.sys.Fs } fails { std.sys.IoError, std.
         let cut = line.split("\t")
         if cut.len() != 2 { continue }
         if cut[0] != folder {
-            ask.names.insert(folder, names.clone())
-            names.clear()
+            ask.names.insert(folder, std.mem.replace(mut names, []))
             folder = "${cut[0]}"
         }
         names.push("${cut[1]}")
@@ -559,11 +558,10 @@ fn project_lines(mut out: std.bytes.Bytes, catalog: content.military.special_pro
     projects_line(mut out, "projects", catalog)
     for entry in move catalog.projects.entries_cloned() {
         let (name, project) = entry
-        for known in [true, false] {
-            let given: Option<content.script.script_constants.Constants> = if known { constants.clone() } else { .None }
-            whole_got(mut out, "project time", name, try project.prototype_time(given))
-            pair_got(mut out, "project complexity", name, try project.complexity(given, 7))
-        }
+        whole_got(mut out, "project time", name, try project.prototype_time(constants))
+        pair_got(mut out, "project complexity", name, try project.complexity(constants, 7))
+        whole_got(mut out, "project time", name, try project.prototype_time(.None))
+        pair_got(mut out, "project complexity", name, try project.complexity(.None, 7))
         for at in 0..project.reward_order.len() {
             let token = match project.reward_order[at] { .Inline(own) => own.token.clone(), .Reference(token) => upper(token.key()) }
             reward_got(mut out, "project reward", token, try catalog.reward_named(upper(name), token))
@@ -638,6 +636,7 @@ fn technology_lines(layers: content.layers.Layers, given: Given, ask: Ask, mut o
     }
 }
 
+@derive(Copy)
 struct Dice { state: u32 }
 fn Dice.below(mut dice: Dice, n: u32) -> u32 {
     dice.state = stepped(dice.state)

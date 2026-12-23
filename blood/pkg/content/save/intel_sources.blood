@@ -19,7 +19,7 @@ pub struct Reference {
     pub discriminant: u32
 }
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct Keyed {
     pub target: i32
     pub values: [i64; 4]

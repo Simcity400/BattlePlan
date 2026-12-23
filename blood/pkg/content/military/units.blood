@@ -22,8 +22,8 @@ pub fn Registry.from_names(names: content.script.key_names.KeyNames) -> Registry
     registry
 }
 /// Whether the word, in small letters, is a unit's or that of a category of units.
-pub fn Registry.names_unit(registry: Registry, word: str) -> bool {
-    let word = std.bytes.of_str(word)
+pub fn Registry.names_unit(registry: Registry, asked: str) -> bool {
+    let word = std.bytes.of_str(asked)
     registry.units.contains(word) || registry.categories.contains(word)
 }
 

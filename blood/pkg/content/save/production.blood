@@ -216,7 +216,7 @@ pub struct LineBase {
     pub amount: i32
 }
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct OrganisationHistory {
     pub variant: u64
     pub units: i32
@@ -355,8 +355,8 @@ priv fn scalars(items: content.save.Fields) -> Vec<Vec<u8>> fails { content.Fail
     list
 }
 /// Amounts by name.
-priv fn named(items: Option<content.save.Fields>, why: str) -> Option<Vec<(Vec<u8>, content.parser.Decimal)>> fails { content.Failure } {
-    let .Some(items) = items else { return .None }
+priv fn named(given: Option<content.save.Fields>, why: str) -> Option<Vec<(Vec<u8>, content.parser.Decimal)>> fails { content.Failure } {
+    let .Some(items) = given else { return .None }
     let list: Vec<(Vec<u8>, content.parser.Decimal)> = []
     for at in 0..items.len() {
         let name = items.key_at(at, why)?.to_vec()

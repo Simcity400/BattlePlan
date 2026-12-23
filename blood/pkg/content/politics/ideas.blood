@@ -134,13 +134,13 @@ priv fn IdeaRules.set(mut own: IdeaRules, at: u64, said: bool) {
     own.values = .Ok(values)
 }
 
-priv fn sprite_of(token: str, picture: Option<str>) -> str { if picture is .Some(picture) { "GFX_idea_$picture" } else { "GFX_idea_$token" } }
-priv fn candidates_of(token: str, picture: Option<str>, tag: Option<str>) -> Vec<str> {
+priv fn sprite_of(token: str, own_picture: Option<str>) -> str { if own_picture is .Some(picture) { "GFX_idea_$picture" } else { "GFX_idea_$token" } }
+priv fn candidates_of(token: str, picture: Option<str>, own_tag: Option<str>) -> Vec<str> {
     let own = "GFX_idea_$token"
     let sprite = sprite_of(token, picture)
     let candidates: Vec<str> = [own.clone()]
     if sprite != own { candidates.push(sprite.clone()) }
-    if tag is .Some(tag) { candidates.push("${sprite}_$tag") }
+    if own_tag is .Some(tag) { candidates.push("${sprite}_$tag") }
     candidates
 }
 pub fn Idea.sprite(idea: Idea) -> str { sprite_of(idea.token, idea.picture) }
@@ -369,7 +369,7 @@ priv struct FileRead { declared: Vec<Declared>, refused_tokens: Vec<str>, stop: 
 /// What the entries of a file amount to, counted as they are gone through.
 priv struct Gathering { ideas: u64, categories: u64, declared: Vec<Declared>, tokens: Vec<str>, stop: Option<Stop>, scans: content.script.modifiers.ScanFailures }
 
-priv fn shown_key(item: content.parser.Item) -> str { item.key_str() catch { _ => "<non-text key>" } }
+priv fn shown_key(item: content.parser.Item) -> str { if (try item.key_str()) is .Ok(key) { key } else { "<non-text key>" } }
 priv fn Gathering.category(mut all: Gathering, item: content.parser.Item) {
     if item.value.items() is .Some(fields) { for field in fields { if field.keyword_is("cost") || field.keyword_is("removal_cost") { all.scans.int32(shown_key(item), field) } } }
     let category = try read_category(item)
@@ -395,7 +395,7 @@ priv fn Gathering.group(mut all: Gathering, words: content.script.Vocabulary, gr
                 continue
             }
             if path != .Again && (entry.keyword_is("use_list_view") || entry.kind != .Open) { continue }
-            let token = entry.key_str() catch { _ => content.escape_ascii(content.politics.key_of(entry)) }
+            let token = content.politics.key_shown(entry)
             all.tokens.push(token)
             all.ideas += 1
             if entry.value.items() is .Some(body) { for field in body { if field.keyword_is("cost") || field.keyword_is("removal_cost") { all.scans.fixed5(shown_key(entry), field) } } }
@@ -432,7 +432,7 @@ priv fn read_file(words: content.script.Vocabulary, input: [u8], groups: Groups,
                 if word == "idea_categories" {
                     all.category(item)
                 } else if word == "ideas" {
-                    let path = known.path(content.politics.key_of(item), item.key_quoted) catch { _ => PLAIN }
+                    let path = known.path(content.politics.key_of(item), item.key_quoted) catch { content.Refused { .. } => PLAIN }
                     all.group(words, item, path, names, rules)
                 }
             }

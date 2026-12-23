@@ -56,14 +56,14 @@ pub struct Month {
     pub pool: content.save.production.Pool
 }
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct ManpowerMonth {
     pub reason: i32
     pub date: i32
     pub losses: [i32; 3]
 }
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct TemplateMonth {
     pub template: u64
     pub date: i32
@@ -71,7 +71,7 @@ pub struct TemplateMonth {
     pub total: i32
 }
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct BattleReference {
     pub id: i32
     pub attacker: bool

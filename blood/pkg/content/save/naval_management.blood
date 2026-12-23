@@ -9,7 +9,7 @@ pub struct Pack {
     pub bases: Vec<Base>
 }
 
-@derive(Eq, Default)
+@derive(Copy, Eq, Default)
 pub struct Country {
     pub max_factories_for_repair: Option<i32>
     pub max_allowed_dockyards_to_repair: Option<i32>
@@ -73,8 +73,8 @@ priv fn integers(items: content.save.Fields, key: str) -> Vec<i32> fails { conte
     }
     numbers
 }
-priv fn entries(items: Option<content.save.Fields>) -> Option<Vec<Entry>> fails { content.Failure } {
-    let .Some(items) = items else { return .None }
+priv fn entries(given: Option<content.save.Fields>) -> Option<Vec<Entry>> fails { content.Failure } {
+    let .Some(items) = given else { return .None }
     let units = integers(items, "sub_units")?
     let roles = integers(items, "roles")?
     let amounts = integers(items, "amount")?

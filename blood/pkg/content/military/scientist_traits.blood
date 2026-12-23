@@ -17,8 +17,8 @@ pub fn ScientistTrait.display_key(found: ScientistTrait) -> str fails { content.
     if found.name is .Some(name) && !name.is_empty() { name.clone() } else { found.token.clone() }
 }
 /// The trait, unless a file that could not be read may define it earlier.
-pub fn ScientistTraits.get(traits: ScientistTraits, token: str) -> Option<view ScientistTrait> from { traits } fails { content.Refused } {
-    let token = content.parser.Token.c_str(token)
+pub fn ScientistTraits.get(traits: ScientistTraits, asked: str) -> Option<view ScientistTrait> from { traits } fails { content.Refused } {
+    let token = content.parser.Token.c_str(asked)
     if traits.coverage.before_first(token.key()) is .Some(gap) { fail content.Refused { why: gap.text() } }
     traits.definitions.get_view(token)
 }

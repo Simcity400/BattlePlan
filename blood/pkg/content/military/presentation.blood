@@ -68,15 +68,15 @@ pub fn PresentationName.children(own: PresentationName, evaluate: ([content.pars
     let children: Vec<str> = []
     // In the order in which each name stands for sure for the first time.
     for at in 0..entries.len() {
-        for own in 0..names.len() {
-            if first_certain(entries, names[own].places) != .Some(at) { continue }
-            let value = if settled { answer(resolve(entries[at].spelling))? } else { shown[own].clone() }
+        for which in 0..names.len() {
+            if first_certain(entries, names[which].places) != .Some(at) { continue }
+            let value = if settled { answer(resolve(entries[at].spelling))? } else { shown[which].clone() }
             if value is .Some(child) { children.push(child.clone()) }
         }
     }
     children
 }
-priv fn answer(move value: Result<Option<str>, content.Refused>) -> Option<str> fails { content.Refused } { match move value { .Ok(value) => value, .Err(refused) => fail refused } }
+priv fn answer(move answered: Result<Option<str>, content.Refused>) -> Option<str> fails { content.Refused } { match move answered { .Ok(value) => value, .Err(refused) => fail refused } }
 /// Each condition is asked once.
 priv fn PresentationName.entries(own: PresentationName, evaluate: ([content.parser.Item]) -> Result<bool, content.Refused>, mut undecided: Vec<str>) -> Vec<Entry> {
     let decided: Vec<(Vec<content.parser.Item>, Result<bool, u64>)> = []
@@ -86,7 +86,7 @@ priv fn PresentationName.entries(own: PresentationName, evaluate: ([content.pars
         let admitted = true
         for limit in candidate.limits {
             let known: Option<Result<bool, u64>> = .None
-            for one in decided { if known is .None && one.0 == limit { known = .Some(one.1.clone()) } }
+            for one in decided { if known is .None && one.0 == limit { known = .Some(one.1) } }
             let verdict: Result<bool, u64> = match known {
                 .Some(known) => known
                 .None => {
@@ -97,7 +97,7 @@ priv fn PresentationName.entries(own: PresentationName, evaluate: ([content.pars
                             .Err(undecided.len() - 1)
                         }
                     }
-                    decided.push((limit.clone(), asked.clone()))
+                    decided.push((limit.clone(), asked))
                     asked
                 }
             }
@@ -260,8 +260,8 @@ priv fn Enablers.add(mut enablers: Enablers, source: str, definition: Template, 
     if unknown { enablers.refused.push("$source: ${definition.token}") }
 }
 /// The one technology that allows the equipment; none if several do.
-pub fn Enablers.single(enablers: Enablers, key: str) -> Option<Enabler> fails { content.Refused } {
-    let key = content.parser.fold_token(key)
+pub fn Enablers.single(enablers: Enablers, asked: str) -> Option<Enabler> fails { content.Refused } {
+    let key = content.parser.fold_token(asked)
     let plain = enablers.plain.get_cloned(key) ?? []
     if plain.len() > 1 { return .None }
     if enablers.unverified.len() > 0 { fail content.Refused { why: "technology enablers for $key are withheld because native technology reading failed: ${std.text.join(enablers.unverified, "; ")}" } }

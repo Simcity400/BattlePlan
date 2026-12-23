@@ -300,9 +300,9 @@ priv fn Catalog.reward_of(catalog: Catalog, occurrence: RewardOccurrence) -> Opt
     match occurrence { .Inline(reward) => .Some(reward), .Reference(identity) => catalog.rewards.get_view(identity) }
 }
 /// The reward of the project that has this token, if only one has it.
-pub fn Catalog.reward_named(catalog: Catalog, project: str, token: str) -> view PrototypeReward from { catalog } fails { content.Refused } {
+pub fn Catalog.reward_named(catalog: Catalog, project: str, asked: str) -> view PrototypeReward from { catalog } fails { content.Refused } {
     let found = catalog.project_named(project)?
-    let token = content.parser.Token.c_str(token)
+    let token = content.parser.Token.c_str(asked)
     let first: Option<u64> = .None
     for at in 0..found.reward_order.len() {
         if catalog.reward_of(found.reward_order[at]) is .Some(reward) && content.parser.Token.c_str(reward.token) == token {
@@ -336,15 +336,14 @@ pub fn Catalog.specialization(catalog: Catalog, token: content.parser.Token) -> 
 }
 
 /// The number that a constant of the content stands for. `suffix` names a part of it.
-priv fn constant(field: content.parser.Item, suffix: Option<str>, constants: Option<content.script.script_constants.Constants>) -> Option<i32> fails { content.Refused } {
+priv fn constant(field: content.parser.Item, part: Option<str>, known: Option<content.script.script_constants.Constants>) -> Option<i32> fails { content.Refused } {
     let bytes = content.parser.c_string(field.value.read_string() ?? []).to_vec()
-    let _ = std.text.from_utf8_slice(bytes) catch { std.Malformed {} => fail content.Refused { why: "project integer constant is not UTF-8" } }
+    let text = std.text.from_utf8_slice(bytes) catch { std.Malformed {} => fail content.Refused { why: "project integer constant is not UTF-8" } }
     let prefix = "constant:"
-    let from: u64 = if std.bytes.starts_with(bytes, prefix) { prefix.len() } else { 0 }
-    let text = std.text.from_utf8_lossy(bytes[from..])
     let parts: Vec<str> = text.split(".")
-    if suffix is .Some(suffix) { parts.push(suffix.clone()) }
-    let .Some(constants) = constants else { fail content.Refused { why: "project integer constant catalogue is unavailable" } }
+    if parts[0].starts_with(prefix) { parts[0] = "${parts[0][prefix.len()..]}" }
+    if part is .Some(suffix) { parts.push(suffix.clone()) }
+    let .Some(constants) = known else { fail content.Refused { why: "project integer constant catalogue is unavailable" } }
     constants.integer(parts)?
 }
 /// The days until the prototype, as the last value that the game could read says.

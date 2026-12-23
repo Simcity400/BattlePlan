@@ -63,7 +63,7 @@ priv fn tactic_of(token: Vec<u8>, item: content.parser.Item, mut database: Datab
     let name = content.politics.shown(token)
     let all = content.politics.entries(item.value)
     let fields: Vec<content.parser.Item> = []
-    for at in 0..all.len() { if keep(name, mut all[at], mut database.logged) { fields.push(all[at].clone()) } }
+    for field in mut all { if keep(name, mut field, mut database.logged) { fields.push(field.clone()) } }
     let phase = UNKNOWN_PHASE
     let display_phase = UNKNOWN_PHASE
     for field in mut fields {
@@ -151,8 +151,8 @@ priv fn effects_of(tactic: str, fields: [content.parser.Item], mut logged: Vec<s
 }
 
 /// Puts the numbers of the phases in the place of their names, at any depth.
-pub fn resolve_phase_triggers(phases: [Vec<u8>], mut items: Vec<content.parser.Item>) {
-    for item in mut items {
+pub fn resolve_phase_triggers(phases: [Vec<u8>], mut conditions: Vec<content.parser.Item>) {
+    for item in mut conditions {
         let is_phase = item.keyword_is("phase")
         match std.mem.replace(mut item.value, .Block([])) {
             .Scalar(operand) => {

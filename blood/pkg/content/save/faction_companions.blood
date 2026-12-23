@@ -32,9 +32,9 @@ pub struct Modifier {
     pub entries: Vec<(Vec<u8>, content.parser.Decimal)>
 }
 
-priv fn modifier(items: Option<content.save.Fields>) -> Modifier fails { content.Failure } {
+priv fn modifier(given: Option<content.save.Fields>) -> Modifier fails { content.Failure } {
     let read = Modifier { name: [], entries: [] }
-    let .Some(items) = items else { return read }
+    let .Some(items) = given else { return read }
     for at in 0..items.len() {
         let name = items.key_at(at, "unkeyed faction slot modifier")?
         if name == b"name" { read.name = items.scalar_at(at)?.to_vec() } else { read.entries.push((name.to_vec(), items.decimal_at(at)?)) }

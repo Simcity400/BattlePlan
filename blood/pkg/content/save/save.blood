@@ -241,8 +241,8 @@ priv fn convoy_equipment(country: Fields) -> Option<Vec<EquipmentAmount>> fails 
     }
     .Some(list)
 }
-priv fn naval_region_access(navy: Option<Fields>) -> Option<Vec<(u32, u8)>> fails { content.Failure } {
-    let .Some(navy) = navy else { return .None }
+priv fn naval_region_access(given: Option<Fields>) -> Option<Vec<(u32, u8)>> fails { content.Failure } {
+    let .Some(navy) = given else { return .None }
     let .Some(values) = navy.block("per_region_access")? else { return .Some([]) }
     let keyed = false
     for item in values.items { keyed = keyed || item.key is .Some(_) }
@@ -255,8 +255,8 @@ priv fn naval_region_access(navy: Option<Fields>) -> Option<Vec<(u32, u8)>> fail
     }
     .Some(pairs)
 }
-priv fn regional_convoy_efficiency(navy: Option<Fields>) -> Option<std.BTreeMap<u32, content.parser.Decimal>> fails { content.Failure } {
-    let .Some(navy) = navy else { return .None }
+priv fn regional_convoy_efficiency(given: Option<Fields>) -> Option<std.BTreeMap<u32, content.parser.Decimal>> fails { content.Failure } {
+    let .Some(navy) = given else { return .None }
     let efficiencies: std.BTreeMap<u32, content.parser.Decimal> = std.BTreeMap.new()
     let .Some(records) = navy.block("regional_convoys")? else { return .Some(efficiencies) }
     if records.len() == 0 { fail invalid("regional_convoys lacks its record count") }
@@ -271,8 +271,8 @@ priv fn regional_convoy_efficiency(navy: Option<Fields>) -> Option<std.BTreeMap<
     if records.len() - 1 > count { fail invalid("regional_convoys holds more records than its count") }
     .Some(efficiencies)
 }
-priv fn naval_mines(navy: Option<Fields>) -> Option<std.BTreeMap<u32, content.parser.Decimal>> fails { content.Failure } {
-    let .Some(navy) = navy else { return .None }
+priv fn naval_mines(given: Option<Fields>) -> Option<std.BTreeMap<u32, content.parser.Decimal>> fails { content.Failure } {
+    let .Some(navy) = given else { return .None }
     let .Some(values) = navy.block("per_region_mines")? else { return .None }
     let mines: std.BTreeMap<u32, content.parser.Decimal> = std.BTreeMap.new()
     for pair in 0..values.len() / 2 {
@@ -355,6 +355,7 @@ priv fn country_of(tag: [u8], items: Fields) -> Country fails { content.Failure 
 }
 
 /// When a relation began and ends. `what` names it in a refusal.
+@derive(Copy)
 priv struct Period { start: Option<content.parser.GameDate>, end: Option<content.parser.GameDate>, cancel: bool }
 priv fn period_of(items: Fields, what: str) -> Period fails { content.Failure } {
     let cancel = items.boolean("cancel")?

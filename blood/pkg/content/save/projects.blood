@@ -153,7 +153,7 @@ pub struct PeaceAction {
     pub ratio: Option<content.parser.Decimal>
 }
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct ScientistAssignment {
     pub scientist: u64
     pub target: i32
@@ -169,7 +169,7 @@ pub struct History {
     pub context: Context
 }
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct Context {
     pub province: i32
     pub progress: i32
@@ -187,9 +187,9 @@ priv fn check_anonymous(items: content.save.Fields) fails { content.Failure } {
     }
 }
 priv fn own_id(items: content.save.Fields) -> u64 fails { content.Failure } { items.required_handle("id", "project object lacks typed id")? }
-priv fn scalars(items: Option<content.save.Fields>) -> Vec<Vec<u8>> fails { content.Failure } {
+priv fn scalars(given: Option<content.save.Fields>) -> Vec<Vec<u8>> fails { content.Failure } {
     let list: Vec<Vec<u8>> = []
-    let .Some(items) = items else { return list }
+    let .Some(items) = given else { return list }
     for at in 0..items.len() {
         items.unnamed(at, "keyed entry in a saved scalar list")?
         list.push(items.scalar_at(at)?.to_vec())
@@ -292,14 +292,14 @@ priv fn raid_source(items: content.save.Fields) -> RaidSource fails { content.Fa
     let (building_template, building_location) = building_place(building)?
     RaidSource { kind: kind.to_u32(), province, ship, country, building_template, building_location }
 }
-priv fn building_place(building: Option<content.save.Fields>) -> (Option<Vec<u8>>, Option<i64>) fails { content.Failure } {
-    let .Some(building) = building else { return (.None, .None) }
+priv fn building_place(given: Option<content.save.Fields>) -> (Option<Vec<u8>>, Option<i64>) fails { content.Failure } {
+    let .Some(building) = given else { return (.None, .None) }
     let template = building.required("template")?
     let location: i64 = building.required_int("location")?
     (.Some(template), .Some(location))
 }
-priv fn raid_target(items: Option<content.save.Fields>) -> RaidTarget fails { content.Failure } {
-    let .Some(items) = items else { return RaidTarget { province: .None, state: .None, leader_province: .None, building_template: .None, building_location: .None, leader: .None } }
+priv fn raid_target(given: Option<content.save.Fields>) -> RaidTarget fails { content.Failure } {
+    let .Some(items) = given else { return RaidTarget { province: .None, state: .None, leader_province: .None, building_template: .None, building_location: .None, leader: .None } }
     let building = items.block("building")?
     let province: Option<u32> = items.int("province")?
     let state: Option<u32> = items.int("state")?

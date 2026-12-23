@@ -165,7 +165,7 @@ pub struct SavedOrigin {
     pub rights: Vec<(Vec<u8>, Vec<u8>)>
 }
 
-@derive(Eq, Default)
+@derive(Copy, Eq, Default)
 pub struct SavedDeliveryRoute {
     pub from_state: Option<u32>
     pub to_state: Option<u32>
