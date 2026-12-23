@@ -7066,6 +7066,9 @@ impl Viewer {
         }
         let saved_frame = self.saves_a_frame();
         let mut graphics = self.graphics;
+        if self.live_map().is_some_and(|side| self.buildings_coming(side)) {
+            document.content.map_buildings.warm(repaint());
+        }
         let suspend_buildings = self.building_models_coming || self.live_map().is_some_and(|side| side.has_lagging_buildings() && !side.buildings_drawable(&self.layer_view(), shown_hour));
         if suspend_buildings {
             (graphics.buildings, graphics.city_sprawl) = (false, false);
