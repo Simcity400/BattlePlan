@@ -1,0 +1,143 @@
+/// The lines of the comparison, one for each row. `world.rs` writes the same ones.
+namespace parity_e3
+
+/// One value of a line. Nothing is `-`, a refusal `!why`, bytes are `x` and hexadecimal digits.
+trait Cells { fn cells(value: Self, mut out: str) }
+impl Cells for u8 { fn cells(value: u8, mut out: str) { out.push(" $value") } }
+impl Cells for u16 { fn cells(value: u16, mut out: str) { out.push(" $value") } }
+impl Cells for i16 { fn cells(value: i16, mut out: str) { out.push(" $value") } }
+impl Cells for u32 { fn cells(value: u32, mut out: str) { out.push(" $value") } }
+impl Cells for i32 { fn cells(value: i32, mut out: str) { out.push(" $value") } }
+impl Cells for u64 { fn cells(value: u64, mut out: str) { out.push(" $value") } }
+impl Cells for i64 { fn cells(value: i64, mut out: str) { out.push(" $value") } }
+impl Cells for bool { fn cells(value: bool, mut out: str) { out.push(if value { " 1" } else { " 0" }) } }
+/// A reader that only says whether it could.
+impl Cells for () { fn cells(_value: (), mut out: str) { out.push(" 0") } }
+impl<T: Cells> Cells for Option<T> { fn cells(value: Option<T>, mut out: str) { if value is .Some(inner) { inner.cells(mut out) } else { out.push(" -") } } }
+impl<T: Cells> Cells for Result<T, engine.memory.Refused> {
+    fn cells(value: Result<T, engine.memory.Refused>, mut out: str) {
+        match value {
+            .Ok(inner) => inner.cells(mut out)
+            .Err(refused) => {
+                out.push(" !")
+                out.push(refused.why)
+            }
+        }
+    }
+}
+impl<A: Cells, B: Cells> Cells for (A, B) {
+    fn cells(value: (A, B), mut out: str) {
+        value.0.cells(mut out)
+        value.1.cells(mut out)
+    }
+}
+impl<A: Cells, B: Cells, C: Cells> Cells for (A, B, C) {
+    fn cells(value: (A, B, C), mut out: str) {
+        value.0.cells(mut out)
+        value.1.cells(mut out)
+        value.2.cells(mut out)
+    }
+}
+impl<A: Cells, B: Cells, C: Cells, D: Cells> Cells for (A, B, C, D) {
+    fn cells(value: (A, B, C, D), mut out: str) {
+        value.0.cells(mut out)
+        value.1.cells(mut out)
+        value.2.cells(mut out)
+        value.3.cells(mut out)
+    }
+}
+impl<A: Cells, B: Cells, C: Cells, D: Cells, E: Cells> Cells for (A, B, C, D, E) {
+    fn cells(value: (A, B, C, D, E), mut out: str) {
+        value.0.cells(mut out)
+        value.1.cells(mut out)
+        value.2.cells(mut out)
+        value.3.cells(mut out)
+        value.4.cells(mut out)
+    }
+}
+impl Cells for engine.memory.List { fn cells(value: engine.memory.List, mut out: str) { out.push(" ${value.data} ${value.count}") } }
+impl Cells for engine.memory.Country { fn cells(value: engine.memory.Country, mut out: str) { out.push(" ${value.pointer} ${value.canonical_slot} ${value.id}") } }
+impl Cells for engine.memory.ModifierValue {
+    fn cells(value: engine.memory.ModifierValue, mut out: str) {
+        value.raw.cells(mut out)
+        value.present.cells(mut out)
+    }
+}
+impl Cells for engine.memory.Outcome {
+    fn cells(value: engine.memory.Outcome, mut out: str) {
+        match value {
+            .Rows(rows) => out.push(" $rows")
+            .Partial { rows, unread } => out.push(" $rows without $unread")
+            .Unavailable(why) => {
+                out.push(" !")
+                out.push(why)
+            }
+        }
+    }
+}
+
+fn add<T: Cells>(mut out: str, value: T) { value.cells(mut out) }
+/// Several values of one line.
+fn all<T: Cells>(mut out: str, values: [T]) { for value in values { value.cells(mut out) } }
+/// How many there are, and each of them.
+struct Every<T> { of: Vec<T> }
+fn every<T: std.Copy>(of: [T]) -> Every<T> { Every { of: of.to_vec() } }
+impl<T: Cells> Cells for Every<T> {
+    fn cells(value: Every<T>, mut out: str) {
+        out.push(" ${value.of.len()} [")
+        all(mut out, value.of)
+        out.push(" ]")
+    }
+}
+struct Text { of: Vec<u8> }
+fn text(of: [u8]) -> Text { Text { of: of.to_vec() } }
+impl Cells for Text { fn cells(value: Text, mut out: str) { put_text(mut out, value.of) } }
+
+/// A line of one value.
+fn say<T: Cells>(mut out: str, tag: str, value: T) {
+    out.push(tag)
+    value.cells(mut out)
+    out.push("\n")
+}
+
+priv const DIGITS: str = "0123456789abcdef"
+fn put_text(mut out: str, bytes: [u8]) {
+    let digits: Vec<u8> = Vec.with_capacity(bytes.len() * 2)
+    for byte in bytes {
+        digits.push(DIGITS.byte((byte >> 4).to_u64()))
+        digits.push(DIGITS.byte((byte & 15).to_u64()))
+    }
+    out.push(" x")
+    out.push(digits.into_str() ?? "")
+}
+
+/// What came of a reader that fills a list from its start.
+fn filled(result: Result<(), engine.memory.Refused>, rows: u64) -> engine.memory.Outcome { if result is .Err(refused) { .Unavailable(refused.why.clone()) } else { .Rows(rows) } }
+
+/// A line for each 32 lines: which ones, a sum of them, and how the first begins.
+@overflow(wrap)
+fn shortened(text: str) -> str {
+    let short = ""
+    let sum: u64 = 0xcbf2_9ce4_8422_2325
+    let lines: u64 = 0
+    let begins: u64 = 0
+    let is_in_tag = true
+    let tag = ""
+    for at in 0..text.len() {
+        let byte = text.byte(at)
+        sum = (sum ^ byte.to_u64()) * 0x100_0000_01b3
+        if lines % 32 == 0 && is_in_tag && (byte == 33 || byte == 45 || byte == 10 || (byte >= 48 && byte <= 57)) {
+            is_in_tag = false
+            tag = game.text.trim_end(text[begins..at]).to_owned()
+        }
+        if byte != 10 { continue }
+        lines += 1
+        if lines % 32 == 0 || at + 1 == text.len() {
+            short.push("$tag from ${(lines - 1) / 32 * 32} sum $sum\n")
+            sum = 0xcbf2_9ce4_8422_2325
+            begins = at + 1
+            is_in_tag = true
+        }
+    }
+    short
+}

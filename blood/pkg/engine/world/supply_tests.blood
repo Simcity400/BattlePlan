@@ -1,0 +1,352 @@
+/// Supply: floating harbours, hub settings, trains, trucks and what proves their number, with the cases of the Rust tests.
+namespace engine.world
+
+priv const SUPPLY_ROOT: u64 = 0x2000
+/// Where the companion of the supply system `slot` lies.
+priv fn companion(slot: u64) -> u64 { 0x6000 + slot * engine.parts.SupplyCompanion.STRIDE }
+
+/// A game at 0x1000 with the countries 1 and 7 at 0x3000 and 0x4000, whose supply systems lie at 0x5000 and 0x5300. The
+/// first has settings for two hubs.
+priv fn supply_world() -> Made {
+    let made = Made.new(0x1000, 0x20000)
+    made.put_u64(0x1000 + GameState.SUPPLY_SYSTEM.offset, SUPPLY_ROOT)
+    made.put_u64(SUPPLY_ROOT, CountrySupplySystemWorld.VTABLE_RVA.at)
+    made.put_u64(SUPPLY_ROOT + 8, CountrySupplySystemWorld.SECONDARY_VTABLE_RVA.at)
+    made.put_list(0x1000 + GameState.COUNTRIES.offset, 0x2500, 3)
+    made.put_list(0x1000 + GameState.COUNTRY_LINKS.offset, 0x2600, 8)
+    made.put_list(SUPPLY_ROOT + CountrySupplySystemWorld.COUNTRY_SYSTEM_DATA.offset, 0x2700, 3)
+    made.put_list(SUPPLY_ROOT + CountrySupplySystemWorld.COUNTRY_COMPANION_DATA.offset, 0x6000, 3)
+    for (slot, country, system, id) in [(1u64, 0x3000u64, 0x5000u64, 1u32), (2, 0x4000, 0x5300, 7)] {
+        made.put_u64(0x2500 + slot * 8, country)
+        made.put_u64(0x2700 + slot * 8, system)
+        put_supply_system(mut made, slot, country, system, id, companion(slot))
+        made.put_u32(0x2600 + slot * 4, slot.to_u32())
+        made.put_u32(0x2600 + id.to_u64() * 4, slot.to_u32())
+    }
+    made.put_list(0x5000 + CountrySupplySystem.HUB_SETTINGS_DATA.offset, 0x7000, 2)
+    put_hub(mut made, 0x7000, 1001, 15, 0x8000, 2)
+    put_hub(mut made, 0x7028, 2002, 99, 0x8020, 1)
+    for (entry, actor, level) in [(0x8000u64, 2u32, 0u8), (0x8008, 1, 2), (0x8020, 7, 1)] {
+        made.put_u32(entry, actor)
+        made.put_bytes(entry + 4, [level, 0xaa, 0xbb, 0xcc])
+    }
+    made
+}
+priv fn put_supply_system(mut made: Made, slot: u64, country: u64, system: u64, id: u32, companion: u64) {
+    made.put_u64(country, engine.country.Country.VTABLE_RVA.at)
+    made.put_u32(country + engine.country.Country.ID.offset, id)
+    made.put_u64(system, CountrySupplySystem.VTABLE_RVA.at)
+    made.put_u64(system + 8, CountrySupplySystem.SECONDARY_VTABLE_RVA.at)
+    made.put_u64(system + CountrySupplySystem.SUPPLY_SYSTEM.offset, SUPPLY_ROOT)
+    made.put_u64(system + 0x78, country)
+    made.put_u64(system + CountrySupplySystem.COMPANION.offset, companion)
+}
+/// The settings of the hub in a province: a level for each of `count` countries, which lie at `levels`.
+priv fn put_hub(mut made: Made, at: u64, province: u32, kind: u32, levels: u64, count: u32) {
+    made.put_u32(at, province)
+    made.put_u32(at + 4, kind)
+    made.put_list(at + engine.parts.SupplyNodeRecord.MOTORIZATION_DATA.offset, levels, count)
+}
+
+test "floating harbours keep the order of countries and of their lists" {
+    let made = supply_world()
+    made.put_list(0x5000 + CountrySupplySystem.FLOATING_HARBORS.offset, 0x9000, 3)
+    made.put_list(0x5300 + CountrySupplySystem.FLOATING_HARBORS.offset, 0x9300, 1)
+    for (at, province, status) in [(0x9000u64, 77i32, 0u8), (0x9068, 77, 255), (0x90d0, -1, 1), (0x9300, 77, 2)] {
+        made.put_i32(at + FLOATING_HARBOR_PROVINCE, province)
+        made.put_bytes(at + FLOATING_HARBOR_PROVINCE + 24, [status, 0xa5, 0xa5, 0xa5])
+    }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let rows: Vec<FloatingHarborDeployment> = []
+        CountrySupplySystem.walk_floating_harbor_deployments(0x1000, mut rows)?
+        assert rows == [
+            FloatingHarborDeployment { country: 1, ordinal: 0, province: 77, status: 0 }
+            FloatingHarborDeployment { country: 1, ordinal: 1, province: 77, status: 255 }
+            FloatingHarborDeployment { country: 1, ordinal: 2, province: -1, status: 1 }
+            FloatingHarborDeployment { country: 2, ordinal: 0, province: 77, status: 2 }
+        ]
+    }
+}
+
+test "hub settings keep the country's number as it stands and the level's own byte" {
+    let made = supply_world()
+    for level in [0u8, 255] {
+        made.put_u8(0x8004, level)
+        // The three bytes behind a level are not the game's to read.
+        for hole in [0x8005u64, 0x800f, 0x8026] {
+            provide { engine.memory.Memory.Recorded(made.image_without(hole)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+                let rows: Vec<CountrySupplySystemRow> = []
+                CountrySupplySystem.walk(0x1000, mut rows)?
+                assert rows == [
+                    CountrySupplySystemRow { owner: 1, actor: 2, node_index: 0, map_entry_index: 0, province: 1001, node_type: 15, level }
+                    CountrySupplySystemRow { owner: 1, actor: 1, node_index: 0, map_entry_index: 1, province: 1001, node_type: 15, level: 2 }
+                    CountrySupplySystemRow { owner: 1, actor: 7, node_index: 1, map_entry_index: 0, province: 2002, node_type: 99, level: 1 }
+                ]
+            }
+        }
+    }
+}
+test "hub settings with a bad list or for no country are refused" {
+    let made = supply_world()
+    made.put_u32(0x7000 + engine.parts.SupplyNodeRecord.MOTORIZATION_COUNT.offset, 3)
+    let other = supply_world()
+    other.put_u32(0x8008, 0)
+    for image in [made.image(), other.image()] {
+        provide { engine.memory.Memory.Recorded(copied_image(image)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let rows: Vec<CountrySupplySystemRow> = []
+            assert why_of(try CountrySupplySystem.walk(0x1000, mut rows)) != ""
+        }
+    }
+}
+priv fn copied_image(image: engine.memory.Image) -> engine.memory.Image { engine.memory.Image.new([copied_stretch(stretch) for stretch in image.stretches()]) }
+
+/// The same world with nodes, trains and trucks. The first country has three nodes in the provinces 1 to 3, two kinds of
+/// trains and three countries that may use its supply.
+priv fn train_world() -> Made {
+    let made = supply_world()
+    made.put_i32(0x5000 + CountrySupplySystem.ALLOCATED_TRUCKS.offset, std.i32.MIN)
+    made.put_i32(companion(1) + engine.parts.SupplyCompanion.REQUIRED_TRAINS.offset, std.i32.MAX)
+    for slot in 1..3u64 { made.put_i64(companion(slot) + engine.parts.SupplyCompanion.TRUCK_FULFILLMENT_RATIO.offset, 100_000) }
+    made.put_list(SUPPLY_ROOT + CountrySupplySystemWorld.FOREIGN_SOURCES.offset, 0x2800, 3)
+    for (slot, list, id) in [(1u64, 0x2980u64, 1u32), (2, 0x2990, 7)] {
+        made.put_list(0x2800 + slot * FOREIGN_SOURCE_STRIDE + FOREIGN_SOURCE_COUNTRIES, list, 1)
+        made.put_u32(list, id)
+    }
+    made.put_list(companion(1) + engine.parts.SupplyCompanion.NODES.offset, 0xa000, 3)
+    for i in 0..3u32 { put_node(mut made, 0xa000, i, i + 1, i + 2) }
+    made.put_list(0x1000 + GameState.PROVINCES.offset, 0x18000, 4)
+    for id in 1..4u32 { put_controlled(mut made, id, 1) }
+    made.put_list(0x5000 + CountrySupplySystem.ALLOCATED_TRAINS.offset, 0xf000, 2)
+    made.put_i32(0xf008, std.i32.MIN)
+    made.put_i32(0xf020, std.i32.MAX)
+    made.put_list(companion(1) + engine.parts.SupplyCompanion.RELATED_CONTROLLERS.offset, 0xf100, 3)
+    made.put_bytes(0xf100, [0, 255, 1])
+    made.put_i64(engine.parts.SupplyCompanion.SUPPLY_HUB_FULL_MOTORIZATION_TRUCK_COST_RVA.at, 6_000_000)
+    made
+}
+priv fn put_node(mut made: Made, list: u64, index: u32, province: u32, kind: u32) {
+    let at = list + index.to_u64() * engine.parts.SupplyNode.STRIDE
+    made.put_u32(at, index)
+    made.put_u32(at + engine.parts.SupplyNode.PROVINCE.offset, province)
+    made.put_u32(at + engine.parts.SupplyNode.KIND.offset, kind)
+}
+priv fn put_controlled(mut made: Made, id: u32, controller: u32) {
+    let at = 0x19000 + id.to_u64() * 0x400
+    made.put_u64(0x18000 + id.to_u64() * 8, at)
+    made.put_u64(at, Province.VTABLE_RVA.at)
+    made.put_u32(at + Province.ID.offset, id)
+    made.put_u32(at + Province.CONTROLLER.offset, controller)
+}
+priv struct ReadTrains { why: str, trains: SupplyTrains }
+priv fn trains_of(move image: engine.memory.Image) -> ReadTrains {
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let trains = SupplyTrains.new()
+        let why = why_of(try CountrySupplySystem.walk_trains(0x1000, mut trains))
+        ReadTrains { why: move why, trains: move trains }
+    }
+}
+
+test "trains keep the order of countries, also those without any" {
+    let read = trains_of(train_world().image())
+    assert read.why == ""
+    let trains = read.trains
+    assert trains.rows.len() == 2
+    let first = trains.rows[0]
+    let second = trains.rows[1]
+    assert first.country == 1 && first.node_count == 3 && first.access_count == 3 && first.runs_len == 1 && first.entries_len == 2
+    assert first.allocated_trucks == .Some(std.i32.MIN) && first.required_trucks_raw == .Some(0) && first.required_trains == .Some(std.i32.MAX)
+    assert second.country == 7 && second.entries_len == 0 && second.access_count == 0 && second.runs_len == 0
+    assert second.allocated_trucks == .Some(0) && second.required_trucks_raw == .Some(0) && second.required_trains == .Some(0)
+    assert trains.entries == [CountrySupplySystemTrainEntryRow { variant: 0, count: std.i32.MIN }, CountrySupplySystemTrainEntryRow { variant: 0, count: std.i32.MAX }]
+    // Only the countries that may use the supply are told: from the second on, two of them.
+    assert trains.runs == [[1u32, 2]] && trains.access == [255u8, 1]
+    assert trains.vehicle_failures == [0u32, 0, 0] && trains.required_trucks_withheld.is_none()
+}
+
+test "a wrong reference and access that cannot be read refuse the trains" {
+    let made = train_world()
+    made.put_u64(0xf000, (7u64 << 32) | 69)
+    assert trains_of(made.image()).why == "allocated train reference is not a variant"
+    assert trains_of(train_world().image_without(0xf101)).why == "supply controller access unreadable"
+}
+
+test "a number of trucks or trains that cannot be read hides only itself" {
+    let whole = trains_of(train_world().image()).trains
+    let places = [0x5000 + CountrySupplySystem.ALLOCATED_TRUCKS.offset, companion(1) + engine.parts.SupplyCompanion.REQUIRED_TRUCKS_RAW.offset, companion(1) + engine.parts.SupplyCompanion.REQUIRED_TRAINS.offset]
+    for field in 0..3u64 {
+        let read = trains_of(train_world().image_without(places[field] + 1))
+        assert read.why == ""
+        let expected = whole.rows[0]
+        if field == 0 { expected.allocated_trucks = .None } else if field == 1 { expected.required_trucks_raw = .None } else { expected.required_trains = .None }
+        assert read.trains.rows[0] == expected && read.trains.rows[1] == whole.rows[1]
+        assert read.trains.entries == whole.entries && read.trains.access == whole.access && read.trains.runs == whole.runs
+        for i in 0..3u64 { assert read.trains.vehicle_failures[i] == (if i == field { 1u32 } else { 0 }) }
+    }
+}
+
+test "a train's variant is found by its handle, also where the build moved its definition" {
+    let handle = (1234u64 << 32) | game.values.native.equipment_variant.REFERENCE_TYPE.to_u64()
+    for is_moved in [false, true] {
+        let made = train_world()
+        for entry in [0xf000u64, 0xf018] { made.put_u64(entry, handle) }
+        put_reference(mut made, handle, 0x11000, 0x12000, 0x14000)
+        made.put_u64(0x14000, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA.at)
+        made.put_u64(0x14008, handle)
+        made.put_u64(0x14000 + engine.equipment.EquipmentVariant.DEFINITION.offset + (if is_moved { 8u64 } else { 0 }), 0x15000)
+        for is_known in [true, false] {
+            if !is_known { made.put_u64(0x14008, handle + (1u64 << 32)) }
+            provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: is_moved }), engine.memory.Known.Nothing } {
+                let trains = SupplyTrains.new()
+                let read = try CountrySupplySystem.walk_trains(0x1000, mut trains)
+                if is_known {
+                    assert read.is_ok()
+                    assert trains.entries == [CountrySupplySystemTrainEntryRow { variant: handle, count: std.i32.MIN }, CountrySupplySystemTrainEntryRow { variant: handle, count: std.i32.MAX }]
+                } else { assert why_of(read) == "allocated train variant identity mismatch" }
+            }
+        }
+    }
+}
+/// The game's table of references with one of them, whose kind is below 100.
+priv fn put_reference(mut made: Made, handle: u64, table: u64, buckets: u64, object: u64) {
+    made.put_u64(engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA.at + handle.to_u32().to_u64() * 8, table)
+    put_bucket(mut made, handle, table, buckets, object, 1)
+}
+/// A reference in a table of `count`, which has to lie alone in its place.
+@overflow(wrap)
+priv fn put_bucket(mut made: Made, handle: u64, table: u64, buckets: u64, object: u64, count: u32) {
+    made.put_u64(table + 8, buckets)
+    made.put_u32(table + 0x10, count)
+    made.put_u32(table + 0x14, 7)
+    made.put_u8(table + 0x18, 5)
+    let hash = ((handle << 32) | (handle >> 32)) * game.values.native.reference_registry.HASH_MULTIPLIER
+    let bucket = buckets + (((hash >> 32) ^ hash) & 7) * 24
+    made.put_u8(bucket + 4, 1)
+    made.put_u64(bucket + 8, handle)
+    made.put_u64(bucket + 16, object)
+    made.put_u8(buckets + 13 * 24 + 4, 255)
+}
+
+test "walks over parts of the countries come to what one walk comes to" {
+    let count: u64 = 30
+    let made = Made.new(0x1000, 0x40000)
+    let companions: u64 = 0x10000
+    made.put_u64(0x1000 + GameState.SUPPLY_SYSTEM.offset, SUPPLY_ROOT)
+    made.put_u64(SUPPLY_ROOT, CountrySupplySystemWorld.VTABLE_RVA.at)
+    made.put_u64(SUPPLY_ROOT + 8, CountrySupplySystemWorld.SECONDARY_VTABLE_RVA.at)
+    made.put_list(0x1000 + GameState.COUNTRIES.offset, 0x3000, count.to_u32() + 1)
+    made.put_list(0x1000 + GameState.COUNTRY_LINKS.offset, 0x3400, count.to_u32() + 1)
+    made.put_list(SUPPLY_ROOT + CountrySupplySystemWorld.COUNTRY_SYSTEM_DATA.offset, 0x3800, count.to_u32() + 1)
+    made.put_list(SUPPLY_ROOT + CountrySupplySystemWorld.COUNTRY_COMPANION_DATA.offset, companions, count.to_u32() + 1)
+    for slot in 1..=count {
+        let country = 0x4000 + slot * 0x10
+        let system = 0x30000 + slot * CountrySupplySystem.SIZE
+        let own = companions + slot * engine.parts.SupplyCompanion.STRIDE
+        made.put_u64(0x3000 + slot * 8, country)
+        made.put_u32(0x3400 + slot * 4, slot.to_u32())
+        made.put_u64(0x3800 + slot * 8, system)
+        put_supply_system(mut made, slot, country, system, slot.to_u32(), own)
+        made.put_i32(system + CountrySupplySystem.ALLOCATED_TRUCKS.offset, -slot.to_i32())
+        made.put_i64(own + engine.parts.SupplyCompanion.REQUIRED_TRUCKS_RAW.offset, slot.to_i64() * 100_001)
+        made.put_i32(own + engine.parts.SupplyCompanion.REQUIRED_TRAINS.offset, slot.to_i32())
+        made.put_list(own + engine.parts.SupplyCompanion.RELATED_CONTROLLERS.offset, 0x5000 + slot * 0x100, count.to_u32() + 1)
+        if slot % 5 == 4 { made.put_u8(0x5000 + slot * 0x100 + slot, (slot % 7 + 1).to_u8()) }
+    }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let whole = SupplyTrains.new()
+        CountrySupplySystem.walk_trains(0x1000, mut whole)?
+        assert whole.rows.len() == count
+        let seen: u64 = 0
+        for part in 0..24u32 {
+            let some = SupplyTrains.new()
+            CountrySupplySystem.walk_trains_selected(0x1000, mut some) { id => id % 24 == part }?
+            for row in some.rows {
+                assert row.country % 24 == part
+                let same = whole.rows[row.country.to_u64() - 1]
+                assert row.country == same.country && row.node_count == same.node_count && row.entries_len == same.entries_len && row.access_count == same.access_count
+                assert row.allocated_trucks == same.allocated_trucks && row.required_trucks_raw == same.required_trucks_raw && row.required_trains == same.required_trains
+                assert some.access[row.values_start..row.values_start + row.values_len].to_vec() == whole.access[same.values_start..same.values_start + same.values_len].to_vec()
+                seen += 1
+            }
+        }
+        assert seen == count
+    }
+}
+
+/// The same world with hubs in provinces of two countries that use each other's supply: together they need 1,500 trucks.
+priv fn truck_world() -> Made {
+    let made = train_world()
+    made.put_list(0x1000 + GameState.PROVINCES.offset, 0x18000, 6)
+    put_controlled(mut made, 4, 7)
+    put_controlled(mut made, 5, 1)
+    put_hub(mut made, 0x7000, 1, engine.parts.SupplyNode.KIND_SUPPLY_HUB, 0x8000, 1)
+    made.put_u32(0x8000, 1)
+    made.put_u8(0x8004, 1)
+    put_hub(mut made, 0x7028, 2, engine.parts.SupplyNode.KIND_NAVAL_BASE, 0x8020, 1)
+    made.put_u32(0x8020, 1)
+    made.put_u8(0x8024, 0)
+    made.put_list(0xa000 + engine.parts.SupplyNode.STRIDE + engine.parts.SupplyNode.MOTORIZATION_OVERRIDES.offset, 0x16000, 1)
+    made.put_i32(0x16000, 1)
+    made.put_i32(0x16004, 2)
+    made.put_list(companion(2) + engine.parts.SupplyCompanion.NODES.offset, 0x16200, 2)
+    put_node(mut made, 0x16200, 0, 4, engine.parts.SupplyNode.KIND_SUPPLY_HUB)
+    put_node(mut made, 0x16200, 1, 5, engine.parts.SupplyNode.KIND_SUPPLY_HUB)
+    made.put_list(0x5300 + CountrySupplySystem.HUB_SETTINGS_DATA.offset, 0x16500, 1)
+    put_hub(mut made, 0x16500, 4, engine.parts.SupplyNode.KIND_SUPPLY_HUB, 0x16600, 1)
+    made.put_u32(0x16600, 1)
+    made.put_u8(0x16604, 2)
+    made.put_list(0x2800 + FOREIGN_SOURCE_STRIDE + FOREIGN_SOURCE_COUNTRIES, 0x2980, 2)
+    made.put_u32(0x2984, 7)
+    made.put_i32(0x5000 + CountrySupplySystem.ALLOCATED_TRUCKS.offset, 100)
+    made.put_i64(companion(1) + engine.parts.SupplyCompanion.REQUIRED_TRUCKS_RAW.offset, 15_000_000)
+    made.put_i64(companion(1) + engine.parts.SupplyCompanion.TRUCK_FULFILLMENT_RATIO.offset, 100 * 10_000_000_000 / 15_000_000)
+    made
+}
+test "the needed trucks are told only when the settings of all hubs come to them" {
+    let required = CountrySupplySystem.ALLOCATED_TRUCKS.offset
+    let (stored, ratio) = (engine.parts.SupplyCompanion.REQUIRED_TRUCKS_RAW.offset, engine.parts.SupplyCompanion.TRUCK_FULFILLMENT_RATIO.offset)
+    let read = trains_of(truck_world().image())
+    assert read.why == ""
+    let trains = read.trains
+    assert trains.rows[0].required_trucks_raw == .Some(15_000_000) && trains.rows[1].required_trucks_raw == .Some(0)
+    assert trains.rows[0].allocated_trucks == .Some(100) && trains.rows[0].required_trains == .Some(std.i32.MAX)
+    assert trains.vehicle_failures == [0u32, 0, 0] && trains.required_trucks_withheld.is_none()
+
+    let made = truck_world()
+    made.put_i32(0x5000 + required, 200)
+    made.put_i64(companion(1) + ratio, 100_000)
+    let trains = trains_of(made.image()).trains
+    assert trains.rows[0].required_trucks_raw == .Some(15_000_000) && trains.vehicle_failures == [0u32, 0, 0]
+
+    // The game has just set the second country's number back.
+    let made = truck_world()
+    made.put_i64(companion(2) + ratio, 0)
+    let trains = trains_of(made.image()).trains
+    assert trains.rows[0].required_trucks_raw == .Some(15_000_000) && trains.rows[1].required_trucks_raw.is_none()
+    assert trains.vehicle_failures == [0u32, 1, 0] && trains.required_trucks_withheld == .Some("supply truck fulfillment ratio witness mismatch")
+
+    let made = truck_world()
+    made.put_i64(companion(1) + stored, 11_000_000)
+    let trains = trains_of(made.image()).trains
+    assert trains.rows[0].required_trucks_raw.is_none() && trains.rows[0].allocated_trucks == .Some(100) && trains.rows[1].required_trucks_raw == .Some(0)
+    assert trains.vehicle_failures == [0u32, 1, 0] && trains.required_trucks_withheld == .Some("supply required trucks witness mismatch")
+
+    let made = truck_world()
+    made.put_i32(0x16004, 3)
+    let trains = trains_of(made.image()).trains
+    assert trains.rows[0].required_trucks_raw.is_none() && trains.required_trucks_withheld == .Some("supply hub motorization level unsupported")
+}
+test "without the cost of a truck no country's need is told" {
+    let cost = engine.parts.SupplyCompanion.SUPPLY_HUB_FULL_MOTORIZATION_TRUCK_COST_RVA
+    let trains = trains_of(truck_world().image_without(cost.at + 1)).trains
+    assert trains.rows[0].required_trucks_raw.is_none() && trains.rows[1].required_trucks_raw.is_none()
+    assert trains.rows[0].allocated_trucks == .Some(100) && trains.rows[0].required_trains == .Some(std.i32.MAX)
+    assert trains.vehicle_failures == [0u32, 2, 0] && trains.required_trucks_withheld == .Some("supply truck cost define unreadable")
+    provide { engine.memory.Memory.Recorded(truck_world().image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { withheld: .Some(cost) }), engine.memory.Known.Nothing } {
+        let trains = SupplyTrains.new()
+        CountrySupplySystem.walk_trains(0x1000, mut trains)?
+        assert trains.rows[0].required_trucks_raw.is_none() && trains.rows[0].allocated_trucks == .Some(100)
+        assert trains.required_trucks_withheld == .Some("supply truck cost define site unlocated")
+        // The site is asked for in a way that does not mark the hour as read with a missing one.
+        assert exe.sites.Sites.take_taint().is_none()
+    }
+}
