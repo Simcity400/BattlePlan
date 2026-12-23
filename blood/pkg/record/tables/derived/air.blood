@@ -1,0 +1,225 @@
+/// Air forces, their missions and what they lost and bombed. Worked out from the recorded tables.
+namespace record.tables.derived
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct AirForceTotalRow {
+    @record.rows.Row(key_shift: 0) pub slot: u32
+    pub roster_planes: record.rows.Recorded<i64>
+    pub roster_wings: record.rows.Recorded<i64>
+    pub effective_planes: record.rows.Recorded<i64>
+    pub effective_wings: record.rows.Recorded<i64>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 105)
+pub struct AirForcePartRow {
+    @record.rows.Row(key_shift: 73) pub slot: u32
+    @record.rows.Row(key_shift: 65) pub ownership: u8
+    @record.rows.Row(key_shift: 0) pub variant: Option<u64>
+    pub planes: record.rows.Recorded<i64>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 72)
+pub struct AirForceWingKindRow {
+    @record.rows.Row(key_shift: 40) pub slot: u32
+    @record.rows.Row(key_shift: 32) pub ownership: u8
+    @record.rows.Row(key_shift: 0) pub signature: u32
+    pub wings: i64
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct AirForceWingSignatureRow {
+    @record.rows.Row(key_shift: 0) pub number: u32
+    pub variants: Vec<u8>
+}
+
+/// The column's bytes for the designs of a wing.
+pub fn AirForceWingSignatureRow.encode(designs: [u64]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(designs.len() * 8)
+    for design in designs { out.push_u64_le(design) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn AirForceWingSignatureRow.designs(row: AirForceWingSignatureRow) -> Vec<u64> fails { record.Invalid } {
+    if row.variants.len() % 8 != 0 { fail record.Invalid { why: "a wing signature is not whole variants" } }
+    [std.bytes.load_u64_le(row.variants, i * 8) for i in 0..row.variants.len() / 8]
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct AirMissionCountRow {
+    @record.rows.Row(key_shift: 32) pub slot: u32
+    @record.rows.Row(key_shift: 0) pub area: u32
+    pub wings: i64
+    pub mission_0: record.rows.Recorded<i32>
+    pub mission_1: record.rows.Recorded<i32>
+    pub mission_2: record.rows.Recorded<i32>
+    pub mission_3: record.rows.Recorded<i32>
+    pub mission_4: record.rows.Recorded<i32>
+    pub mission_5: record.rows.Recorded<i32>
+    pub mission_6: record.rows.Recorded<i32>
+    pub mission_7: record.rows.Recorded<i32>
+    pub mission_8: record.rows.Recorded<i32>
+    pub mission_9: record.rows.Recorded<i32>
+    pub mission_10: record.rows.Recorded<i32>
+    pub mission_11: record.rows.Recorded<i32>
+    pub mission_12: record.rows.Recorded<i32>
+    pub mission_13: record.rows.Recorded<i32>
+    pub mission_14: record.rows.Recorded<i32>
+    pub mission_15: record.rows.Recorded<i32>
+    pub mission_16: record.rows.Recorded<i32>
+    pub mission_17: record.rows.Recorded<i32>
+}
+
+pub const AirMissionCountRow.MISSIONS: u64 = 18
+
+/// Adds the planes of a wing to every mission it has. A sum that passes 32 bits wraps, as in the Rust app.
+pub fn AirMissionCountRow.count(mut totals: [i32], mask: u32, planes: i32) {
+    if mask.to_i32() <= 0 { return }
+    for i in 0..totals.len() { if mask >> i.to_u32() & 1 != 0 { totals[i] = std.num.max(totals[i], 0).wrapping_add(planes) } }
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 128)
+pub struct AirMissionWingRow {
+    @record.rows.Row(key_shift: 96) pub slot: u32
+    @record.rows.Row(key_shift: 64) pub area: u32
+    @record.rows.Row(key_shift: 0) pub wing: u64
+    pub ordinal: u32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct AirRegionWingRow {
+    @record.rows.Row(key_shift: 0) pub area: u32
+    pub wings: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct AirRegionDayRow {
+    @record.rows.Row(key_shift: 0) pub area: u32
+    pub day: i32
+    pub activity: i64
+    pub activity_total: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct AirOwnerDayRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub area: u32
+    pub day: i32
+    pub friendly: i64
+    pub enemy: i64
+    pub friendly_total: i64
+    pub enemy_total: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct AirTheatreRegionRow {
+    @record.rows.Row(key_shift: 32) pub theatre: u64
+    @record.rows.Row(key_shift: 0) pub area: u32
+    pub wings: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct AirRegionActivityRow {
+    @record.rows.Row(key_shift: 0) pub area: u32
+    pub day: i32
+    pub friendly: i64
+    pub enemy: i64
+    pub friendly_total: i64
+    pub enemy_total: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 128)
+pub struct AirLossTotalRow {
+    @record.rows.Row(key_shift: 96) pub slot: u32
+    @record.rows.Row(key_shift: 64) pub id: u32
+    @record.rows.Row(key_shift: 32) pub area: u32
+    @record.rows.Row(key_shift: 0) pub cause: u32
+    pub dealt_known: record.rows.Recorded<i64>
+    pub dealt_unknown: record.rows.Recorded<i64>
+    pub taken_known: record.rows.Recorded<i64>
+    pub taken_unknown: record.rows.Recorded<i64>
+    pub late: i32
+}
+
+pub const AirLossTotalRow.NONE: u32 = std.u32.MAX
+
+pub fn AirLossTotalRow.key_of(slot: u32, id: u32, area: u32, cause: u32) -> uint.U128 {
+    uint.U128.from_u64((slot.to_u64() << 32) | id.to_u64()).shl(64).bit_or(uint.U128.from_u64((area.to_u64() << 32) | cause.to_u64()))
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 72)
+pub struct BombingTotalRow {
+    @record.rows.Row(key_shift: 40) pub slot: u32
+    @record.rows.Row(key_shift: 8) pub id: u32
+    @record.rows.Row(key_shift: 0) pub cause: u8
+    pub dealt: record.rows.Recorded<i64>
+    pub taken: record.rows.Recorded<i64>
+    pub late: i32
+}
+
+pub const BombingTotalRow.NONE: u32 = std.u32.MAX
+
+pub fn BombingTotalRow.key_of(slot: u32, id: u32, cause: u8) -> uint.U128 {
+    uint.U128.from_u64(slot.to_u64()).shl(40).bit_or(uint.U128.from_u64((id.to_u64() << 8) | cause.to_u64()))
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96, check: record.tables.derived.check_raid_end)
+pub struct RaidEndRow {
+    @record.rows.Row(key_shift: 64) pub hour: i32
+    @record.rows.Row(key_shift: 32) pub id: u32
+    @record.rows.Row(key_shift: 0) pub reference_type: u32
+    pub kind: u8
+    pub previous_read: i32
+    pub first_hour: Option<i32>
+    pub first_exact: bool
+    pub launched_hour: Option<i32>
+    pub raider: record.rows.Recorded<u32>
+    pub phase: record.rows.Recorded<i32>
+    pub outcome: record.rows.Recorded<i32>
+    pub travelled: record.rows.Recorded<Option<i64>>
+    pub preparation_hours: record.rows.Recorded<i32>
+    pub province: record.rows.Recorded<u32>
+    pub state: record.rows.Recorded<u32>
+    pub leader_reference: record.rows.Recorded<u64>
+    pub leader_province: record.rows.Recorded<u32>
+    pub building_type: record.rows.Recorded<u32>
+    pub building_location: record.rows.Recorded<u32>
+    pub building_flags: record.rows.Recorded<u32>
+    pub building_country: record.rows.Recorded<i32>
+    pub leader_country: record.rows.Recorded<Option<i32>>
+    pub raid_type: record.rows.Recorded<u32>
+    pub target_state: record.rows.Recorded<Option<u32>>
+    pub victim: record.rows.Recorded<Option<u32>>
+    pub victim_slot: u32
+    pub victim_unknown: u8
+    pub end_hour: record.rows.Recorded<Option<i32>>
+    pub completion_country: record.rows.Recorded<Option<u32>>
+    pub completion_country_slot: record.rows.Recorded<u32>
+}
+
+pub const RaidEndRow.ENDED: u8 = 0
+pub const RaidEndRow.DELETED: u8 = 1
+pub const RaidEndRow.VICTIM_KNOWN: u8 = 0
+pub const RaidEndRow.TARGET_UNKNOWN: u8 = 1
+pub const RaidEndRow.LOCATION_UNKNOWN: u8 = 2
+pub const RaidEndRow.VICTIM_UNLINKED: u8 = 3
+
+priv fn check_raid_end(row: RaidEndRow) fails { record.Invalid } {
+    if row.kind > RaidEndRow.DELETED || row.victim_unknown > RaidEndRow.VICTIM_UNLINKED { fail record.Invalid { why: "a raid end's kind or victim reason is past the last" } }
+}
+
+/// `raid` is the key of a row of `Raids`, of which the low 64 bits count.
+pub fn RaidEndRow.key_of(hour: i32, raid: uint.U128) -> uint.U128 { uint.U128.from_u64(hour.to_u32().to_u64()).shl(64).bit_or(uint.U128.from_u64(raid.low_u64())) }

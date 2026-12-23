@@ -1,0 +1,530 @@
+/// Equipment lost and made, stock, fuel, trade, construction and research. Worked out from the recorded tables.
+namespace record.tables.derived
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 105)
+pub struct EquipmentLossTotalRow {
+    @record.rows.Row(key_shift: 73) pub slot: u32
+    @record.rows.Row(key_shift: 41) pub country: u32
+    @record.rows.Row(key_shift: 33) pub source: u8
+    @record.rows.Row(key_shift: 0) pub variant: Option<u32>
+    pub total: record.rows.Recorded<i64>
+    pub incomplete_from: Option<i32>
+    pub freed: record.rows.Recorded<i64>
+}
+
+pub const EquipmentLossTotalRow.COMBAT_LOG: u8 = 0
+pub const EquipmentLossTotalRow.SUNK_CONVOYS: u8 = 32
+pub const EquipmentLossTotalRow.LEND_LEASE: u8 = 48
+pub const EquipmentLossTotalRow.DESTRUCTION: u8 = 64
+
+/// The number of a design, if the handle names one.
+pub fn EquipmentLossTotalRow.variant_id(handle: u64) -> Option<u32> {
+    if handle.to_u32() == game.values.native.equipment_variant.REFERENCE_TYPE { .Some((handle >> 32).to_u32()) } else { .None }
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 120)
+pub struct CombatLogDroppedRow {
+    @record.rows.Row(key_shift: 88) pub country: u32
+    @record.rows.Row(key_shift: 56) pub group: u32
+    @record.rows.Row(key_shift: 48) pub kind: u8
+    @record.rows.Row(key_shift: 32) pub month: u16
+    @record.rows.Row(key_shift: 0) pub variant: u32
+    pub date: record.rows.Recorded<i32>
+    pub amount: record.rows.Recorded<i64>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.derived.check_equipment_loss_coverage)
+pub struct EquipmentLossCoverageRow {
+    @record.rows.Row(key_shift: 32) pub slot: u32
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub land: record.rows.Recorded<u8>
+    pub ungrouped: record.rows.Recorded<u32>
+    pub resolved: record.rows.Recorded<u8>
+    pub convoy_drops: record.rows.Recorded<u32>
+    pub drain: record.rows.Recorded<Vec<u8>>
+    pub unread: record.rows.Recorded<u8>
+    pub counted_from: record.rows.Recorded<Option<i32>>
+    pub withheld_from: record.rows.Recorded<Option<i32>>
+    pub incomplete_from: record.rows.Recorded<Option<i32>>
+    pub convoys_from: record.rows.Recorded<Option<i32>>
+    pub lend_from: record.rows.Recorded<Option<i32>>
+    pub exchanges_ended: record.rows.Recorded<u32>
+    pub ended_from: record.rows.Recorded<Option<i32>>
+    pub unresolved: record.rows.Recorded<u32>
+    pub unresolved_all: record.rows.Recorded<u32>
+    pub drain_state: record.rows.Recorded<u8>
+}
+
+pub const EquipmentLossCoverageRow.RUN: u32 = std.u32.MAX
+pub const EquipmentLossCoverageRow.LOGGED: u8 = 0
+pub const EquipmentLossCoverageRow.NOT_LOGGED: u8 = 1
+pub const EquipmentLossCoverageRow.PARTIAL: u8 = 2
+pub const EquipmentLossCoverageRow.UNKNOWN: u8 = 3
+pub const EquipmentLossCoverageRow.PRUNE_UNOBSERVED: u8 = 4
+pub const EquipmentLossCoverageRow.UNREAD_COMBAT_LOG: u8 = 1
+pub const EquipmentLossCoverageRow.UNREAD_SHIPS: u8 = 2
+pub const EquipmentLossCoverageRow.UNREAD_CONVOYS: u8 = 4
+pub const EquipmentLossCoverageRow.UNREAD_LEND_LEASE: u8 = 8
+pub const EquipmentLossCoverageRow.DRAIN_STATE_COMPLETE: u8 = 0
+pub const EquipmentLossCoverageRow.DRAIN_STATE_PARTIAL_INTERVAL: u8 = 1
+pub const EquipmentLossCoverageRow.DRAIN_STATE_NOT_READ: u8 = 2
+pub const EquipmentLossCoverageRow.DRAIN_STATE_LOST: u8 = 4
+pub const EquipmentLossCoverageRow.DRAIN_STATE_OWNER_UNKNOWN: u8 = 8
+pub const EquipmentLossCoverageRow.DRAIN_STATE_SUPPLEMENTAL_UNAVAILABLE: u8 = 16
+pub const EquipmentLossCoverageRow.DRAIN_STATE_WITHHELD: u8 = 32
+pub const EquipmentLossCoverageRow.DRAIN_STATE_MASK: u8 = EquipmentLossCoverageRow.DRAIN_STATE_PARTIAL_INTERVAL | EquipmentLossCoverageRow.DRAIN_STATE_NOT_READ | EquipmentLossCoverageRow.DRAIN_STATE_LOST | EquipmentLossCoverageRow.DRAIN_STATE_OWNER_UNKNOWN | EquipmentLossCoverageRow.DRAIN_STATE_SUPPLEMENTAL_UNAVAILABLE | EquipmentLossCoverageRow.DRAIN_STATE_WITHHELD
+pub const EquipmentLossCoverageRow.DRAIN_WITHHELD: str = "Equipment destruction drain is withheld for the run"
+pub const EquipmentLossCoverageRow.DRAIN_TRUNCATED: str = "Equipment destruction drain is truncated; withheld for the run"
+pub const EquipmentLossCoverageRow.DRAIN_SUPPLEMENTAL_NOT_RECORDED: str = "EquipmentDestruction supplemental coverage not recorded"
+pub const EquipmentLossCoverageRow.DRAIN_OWNER_UNKNOWN: str = "Equipment destruction ownership is unknown: raw country references have no CountryLink"
+pub const EquipmentLossCoverageRow.DRAIN_NOT_RECORDED: str = "EquipmentDestruction is not recorded in this recording"
+pub const EquipmentLossCoverageRow.DRAIN_NOT_READ: str = "Equipment destruction drain was not read at this hour"
+pub const EquipmentLossCoverageRow.DRAIN_LOST: str = "Equipment destruction drain is missing at hours the writer did not run"
+
+priv fn check_equipment_loss_coverage(row: EquipmentLossCoverageRow) fails { record.Invalid } {
+    if row.drain_state is .Value(state) && state & ~EquipmentLossCoverageRow.DRAIN_STATE_MASK != 0 { fail record.Invalid { why: "equipment loss coverage drain state has unsupported bits" } }
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct StockByVariantRow {
+    @record.rows.Row(key_shift: 64) pub slot: u32
+    @record.rows.Row(key_shift: 0) pub variant: u64
+    pub amount: record.rows.Recorded<i64>
+    pub positions: record.rows.Recorded<i64>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 104, check: record.tables.derived.check_production_total)
+pub struct ProductionTotalRow {
+    @record.rows.Row(key_shift: 72) pub country: u32
+    @record.rows.Row(key_shift: 8) pub variant: u64
+    @record.rows.Row(key_shift: 0) pub purpose: u8
+    pub units: i64
+    pub inexact_rows: u32
+    pub spent: record.rows.Recorded<i64>
+    pub spent_reason: u8
+    pub unproven: record.rows.Recorded<i64>
+    pub equipment_token: record.rows.Recorded<Vec<u8>>
+    pub archetype: u32
+}
+
+pub const ProductionTotalRow.KNOWN: u8 = 0
+pub const ProductionTotalRow.NOT_RECORDED: u8 = 1
+pub const ProductionTotalRow.SPENDING_UNAVAILABLE: u8 = 2
+pub const ProductionTotalRow.LOST_OUTPUT: u8 = 3
+pub const ProductionTotalRow.MISSED_PUBLICATION: u8 = 4
+pub const ProductionTotalRow.ROCKET_INPUT_INEXACT: u8 = 5
+pub const ProductionTotalRow.ROCKET_OWNER_UNREADABLE: u8 = 6
+
+priv fn check_production_total(row: ProductionTotalRow) fails { record.Invalid } {
+    if record.tables.base.OutputPurpose.from_raw(row.purpose).is_none() { fail record.Invalid { why: "a production total's purpose is invalid" } }
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct ProductionCountryTotalRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub units: i64
+    pub units_inexact: u32
+    pub spent: record.rows.Recorded<i64>
+    pub units_without_refits: i64
+    pub units_without_refits_inexact: u32
+    pub spent_without_refits: record.rows.Recorded<i64>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct ProductionTypeTotalRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub archetype: u32
+    pub units: i64
+    pub units_inexact: u32
+    pub spent: record.rows.Recorded<i64>
+    pub units_without_refits: i64
+    pub units_without_refits_inexact: u32
+    pub spent_without_refits: record.rows.Recorded<i64>
+    pub archetype_spelling: record.rows.Recorded<Vec<u8>>
+}
+
+pub const ProductionTypeTotalRow.WORLD: u32 = std.u32.MAX
+pub const ProductionTypeTotalRow.NO_ARCHETYPE: u32 = 0
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 40, check: record.tables.derived.check_production_coverage)
+pub struct ProductionCoverageRow {
+    @record.rows.Row(key_shift: 8) pub country: u32
+    @record.rows.Row(key_shift: 0) pub source: u8
+    pub observation_since: Option<i32>
+    pub units_unknown_from: Option<i32>
+    pub spending_unknown_from: Option<i32>
+    pub spending_reason: u8
+}
+
+pub const ProductionCoverageRow.RUN: u32 = std.u32.MAX
+pub const ProductionCoverageRow.LINES: u8 = 0
+pub const ProductionCoverageRow.ROCKET: u8 = 1
+
+priv fn check_production_coverage(row: ProductionCoverageRow) fails { record.Invalid } {
+    if row.source > ProductionCoverageRow.ROCKET { fail record.Invalid { why: "a production coverage row's source is past Rocket" } }
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct ProducedValueRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub archetype: u32
+    pub units: record.rows.Recorded<i64>
+    pub units_reason: u8
+    pub units_without_refits: record.rows.Recorded<i64>
+    pub units_without_refits_reason: u8
+    pub ic: record.rows.Recorded<i64>
+    pub ic_reason: u8
+    pub ic_without_refits: record.rows.Recorded<i64>
+    pub ic_without_refits_reason: u8
+    pub since: Option<i32>
+    pub as_of: Option<i32>
+}
+
+pub const ProducedValueRow.WHOLE: u32 = std.u32.MAX
+pub const ProducedValueRow.REST: u32 = std.u32.MAX - 1
+pub const ProducedValueRow.CLOCK: u32 = std.u32.MAX
+pub const ProducedValueRow.KNOWN: u8 = 0
+pub const ProducedValueRow.NOT_RECORDED: u8 = 1
+pub const ProducedValueRow.UNITS_INEXACT: u8 = 2
+pub const ProducedValueRow.SPENDING_UNAVAILABLE: u8 = 3
+pub const ProducedValueRow.LOST_OUTPUT: u8 = 4
+pub const ProducedValueRow.MISSED_PUBLICATION: u8 = 5
+pub const ProducedValueRow.TYPE_NOT_RECORDED: u8 = 6
+pub const ProducedValueRow.ROCKET_TABLE_UNAVAILABLE: u8 = 7
+pub const ProducedValueRow.ROCKET_INPUT_INEXACT: u8 = 8
+pub const ProducedValueRow.ROCKET_OWNER_UNREADABLE: u8 = 9
+pub const ProducedValueRow.OUT_OF_RANGE: u8 = 10
+
+pub fn ProducedValueRow.key_of(country: u32, archetype: u32) -> uint.U128 { uint.U128.from_u64((country.to_u64() << 32) | archetype.to_u64()) }
+
+/// The row that says through which hour the values are counted.
+pub fn ProducedValueRow.clock() -> uint.U128 { ProducedValueRow.key_of(ProducedValueRow.CLOCK, 0) }
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32, check: record.tables.derived.check_fuel_day)
+pub struct FuelDayRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub read_hour: i32
+    pub gained: record.rows.Recorded<i64>
+    pub burned: record.rows.Recorded<i64>
+    pub received_army: record.rows.Recorded<i64>
+    pub received_air: record.rows.Recorded<i64>
+    pub received_navy: record.rows.Recorded<i64>
+    pub other: record.rows.Recorded<i64>
+    pub gain_base: record.rows.Recorded<i64>
+    pub gain_states: record.rows.Recorded<i64>
+    pub gain_oil: record.rows.Recorded<i64>
+    pub gain_negative_cost: record.rows.Recorded<i64>
+    pub own_gain_quantity: record.rows.Recorded<i64>
+    pub incoming: record.rows.Recorded<i64>
+    pub outgoing: record.rows.Recorded<i64>
+    pub flat: record.rows.Recorded<i64>
+    pub left_out: u8
+    pub awards_reason: Vec<u8>
+    pub continuity_start_hour: Option<i32>
+    pub overlapped: Option<i32>
+}
+
+pub const FuelDayRow.KEPT: u8 = 0
+pub const FuelDayRow.OVERLAPS: u8 = 1
+pub const FuelDayRow.NOT_UPDATED: u8 = 2
+pub const FuelDayRow.OWNERSHIP_NOT_RECORDED: u8 = 3
+pub const FuelDayRow.RAW: [str; 14] = [
+    "gained"
+    "burned"
+    "received_army"
+    "received_air"
+    "received_navy"
+    "other"
+    "gain_base"
+    "gain_states"
+    "gain_oil"
+    "gain_negative_cost"
+    "own_gain_quantity"
+    "incoming"
+    "outgoing"
+    "flat"
+]
+
+priv fn check_fuel_day(row: FuelDayRow) fails { record.Invalid } {
+    if row.left_out > FuelDayRow.OWNERSHIP_NOT_RECORDED { fail record.Invalid { why: "a fuel day's left-out code is past ownership not recorded" } }
+}
+
+/// The day's fuel by where it came from and went, in stored units, from the game's own running numbers:
+/// gained, burned, army, air, navy, other, base, states, oil, negative, converted, incoming, outgoing, flat.
+/// A number that is not known, or too large for the column, stays out. Without `converted` the parts of the gain are not known.
+pub fn FuelDayRow.measures(raw: [Option<i64>; 14]) -> [Option<i64>; 15] {
+    let (gained, burned, army, air, navy, other) = (raw[0], raw[1], raw[2], raw[3], raw[4], raw[5])
+    let (base, states, oil, negative) = (raw[6], raw[7], raw[8], raw[9])
+    let (converted, incoming, outgoing, flat) = (raw[10], raw[11], raw[12], raw[13])
+    let values: [Option<i64>; 15] = [Option.None; 15]
+    values[0] = gained
+    values[1] = burned
+    let received = [army, air, navy]
+    for i in 0u64..3 { values[12 + i] = scaled(received[i], game.values.native.fuel_status.QUANTITY_SCALE) }
+    let gain = game.values.native.fuel_status.MODIFIER_SCALE
+    if converted.is_some() {
+        let parts = [base, states, oil, negative]
+        for i in 0u64..4 { values[2 + i] = scaled(parts[i], 1) }
+        values[7] = scaled(incoming, 1)
+        values[8] = scaled(outgoing, gain)
+        values[9] = scaled(flat, gain)
+        if other is .Some(all) && outgoing is .Some(sent) && flat is .Some(steady) { values[10] = kept(wide(all).wrapping_sub(wide(sent)).wrapping_sub(wide(steady)).wrapping_mul(wide(gain))) }
+    } else {
+        values[6] = scaled(gained, 1)
+        values[10] = scaled(other, gain)
+    }
+    if burned is .Some(used) && other is .Some(all) && army is .Some(first) && air is .Some(second) && navy is .Some(third) {
+        let units = wide(first).wrapping_add(wide(second)).wrapping_add(wide(third)).wrapping_mul(wide(game.values.native.fuel_status.QUANTITY_SCALE))
+        values[11] = kept(wide(used).wrapping_sub(wide(all)).wrapping_mul(wide(gain)).wrapping_sub(units))
+    }
+    values
+}
+
+priv fn wide(x: i64) -> game.number.Wide { game.number.Wide.from_i64(x) }
+
+/// `x` times `by`, at least zero. Sums of 128 bits, so nothing wraps.
+priv fn scaled(x: Option<i64>, by: i64) -> Option<i64> { if x is .Some(value) { kept(wide(value).wrapping_mul(wide(by))) } else { .None } }
+
+priv fn kept(x: game.number.Wide) -> Option<i64> {
+    if x.is_negative() { return .Some(0) }
+    (try x.to_i64()).ok()
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct FuelDemandTotalRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub native_army: record.rows.Recorded<i64>
+    pub native_air: record.rows.Recorded<i64>
+    pub native_navy: record.rows.Recorded<i64>
+    pub known_army: record.rows.Recorded<i64>
+    pub known_air: record.rows.Recorded<i64>
+    pub known_navy: record.rows.Recorded<i64>
+    pub positive_army: record.rows.Recorded<i64>
+    pub positive_air: record.rows.Recorded<i64>
+    pub positive_navy: record.rows.Recorded<i64>
+    pub army_reason: Vec<u8>
+    pub air_reason: Vec<u8>
+    pub navy_reason: Vec<u8>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 128, key: record.tables.derived.key_trade_flow, blank: record.tables.derived.blank_trade_flow, check: record.tables.derived.check_trade_flow)
+pub struct TradeFlowRow {
+    @record.rows.Row(in_key: true) pub seller_slot: u32
+    @record.rows.Row(in_key: true) pub seller: u32
+    @record.rows.Row(in_key: true) pub buyer_slot: u32
+    @record.rows.Row(in_key: true) pub buyer: u32
+    @record.rows.Row(in_key: true) pub resource: u32
+    pub delivered: record.rows.Recorded<i64>
+    pub factories: record.rows.Recorded<i64>
+    pub convoys_assigned: record.rows.Recorded<i64>
+    pub convoys_required: record.rows.Recorded<i64>
+    pub deals: i64
+}
+
+priv fn check_trade_flow(row: TradeFlowRow) fails { record.Invalid } {
+    if !(fits_key_field(row.seller_slot) && fits_key_field(row.seller) && fits_key_field(row.buyer_slot) && fits_key_field(row.buyer)) { fail record.Invalid { why: "a trade flow's country is past its 24-bit key field" } }
+}
+
+priv fn key_trade_flow(row: TradeFlowRow) -> uint.U128 {
+    key_field(row.seller_slot).shl(104).bit_or(key_field(row.seller).shl(80)).bit_or(key_field(row.buyer_slot).shl(56)).bit_or(key_field(row.buyer).shl(32)).bit_or(uint.U128.from_u64(row.resource.to_u64()))
+}
+
+priv fn blank_trade_flow(key: uint.U128) -> TradeFlowRow {
+    TradeFlowRow {
+        seller_slot: field_of_key(key, 104), seller: field_of_key(key, 80), buyer_slot: field_of_key(key, 56), buyer: field_of_key(key, 32), resource: key.low_u64().to_u32()
+        delivered: .Value(0), factories: .Value(0), convoys_assigned: .Value(0), convoys_required: .Value(0), deals: 0
+    }
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.derived.check_construction_project)
+pub struct ConstructionProjectRow {
+    @record.rows.Row(key_shift: 0) pub line: u64
+    pub kind: u8
+    pub output_alone: bool
+    pub country: u32
+    pub building_type: Option<u32>
+    pub target_state: Option<u32>
+    pub to_state: Option<u32>
+    pub province: Option<u32>
+    pub route_provinces: Option<u32>
+    pub base_level: Option<i32>
+    pub target_level: Option<i32>
+    pub cost: Option<i64>
+    pub created_hour: Option<i32>
+    pub first_read: i32
+    pub census_read: Option<i32>
+    pub queue_ordinal: Option<u32>
+    pub earlier_unknown: bool
+    pub factories: record.rows.Recorded<i32>
+    pub remaining: record.rows.Recorded<i32>
+    pub repair_levels: record.rows.Recorded<i32>
+    pub built: i64
+    @record.rows.Row(nested: true) pub built_rises: Vec<record.tables.base.ConstructionRise>
+    pub repaired: i64
+    @record.rows.Row(nested: true) pub repaired_rises: Vec<record.tables.base.ConstructionRise>
+    pub added_new: i64
+    pub added_repair: i64
+    pub possible: i64
+    pub unaccounted_new: i64
+    pub unaccounted_repair: i64
+    pub end: u8
+    pub end_reason: u8
+    pub end_hour: Option<i32>
+    pub end_known_at: Option<i32>
+    pub construction_raw: record.rows.Recorded<i64>
+    pub repair_raw: record.rows.Recorded<i64>
+    pub output_since: Option<i32>
+    pub observed_since_creation: bool
+    pub output_reason: u8
+    pub first_repair_tick: Option<i32>
+    pub left_unbuilt: record.rows.Recorded<i64>
+}
+
+pub const ConstructionProjectRow.BUILDING: u8 = 0
+pub const ConstructionProjectRow.RAILWAY: u8 = 1
+pub const ConstructionProjectRow.OPEN: u8 = 0
+pub const ConstructionProjectRow.FINISHED: u8 = 1
+pub const ConstructionProjectRow.REMOVED: u8 = 2
+pub const ConstructionProjectRow.UNKNOWN_END: u8 = 3
+pub const ConstructionProjectRow.NOT_RECORDED: u8 = 1
+pub const ConstructionProjectRow.SHARED_TARGET: u8 = 2
+pub const ConstructionProjectRow.NOTHING_LEFT: u8 = 3
+pub const ConstructionProjectRow.COMPLETION_NOT_RECORDED: u8 = 4
+pub const ConstructionProjectRow.OUTPUT_KNOWN: u8 = 0
+pub const ConstructionProjectRow.OUTPUT_NOT_RECORDED: u8 = 1
+pub const ConstructionProjectRow.OUTPUT_LINKED: u8 = 2
+pub const ConstructionProjectRow.OUTPUT_INEXACT: u8 = 3
+pub const ConstructionProjectRow.OUTPUT_RESTARTED: u8 = 4
+pub const ConstructionProjectRow.OUTPUT_FINAL_MISSING: u8 = 5
+pub const ConstructionProjectRow.OUTPUT_OWNER_UNKNOWN: u8 = 6
+
+priv fn check_construction_project(row: ConstructionProjectRow) fails { record.Invalid } {
+    if row.kind > ConstructionProjectRow.RAILWAY || row.end > ConstructionProjectRow.UNKNOWN_END { fail record.Invalid { why: "a construction project's kind or ending is past its codes" } }
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96, check: record.tables.derived.check_construction_line_end)
+pub struct ConstructionLineEndRow {
+    @record.rows.Row(key_shift: 64) pub hour: i32
+    @record.rows.Row(key_shift: 0) pub line: u64
+    pub kind: u8
+    pub output_alone: bool
+    pub country: u32
+    pub building_type: Option<u32>
+    pub target_state: Option<u32>
+    pub to_state: Option<u32>
+    pub first_read: i32
+    pub new_work: bool
+    pub repair_work: bool
+    pub before_observation: bool
+    pub had_output: bool
+    pub output_reason: u8
+}
+
+priv fn check_construction_line_end(row: ConstructionLineEndRow) fails { record.Invalid } {
+    if row.kind > ConstructionProjectRow.RAILWAY { fail record.Invalid { why: "a construction line end's kind is past its codes" } }
+}
+
+pub fn ConstructionLineEndRow.key_of(hour: i32, line: u64) -> uint.U128 { uint.U128.from_u64(hour.to_u32().to_u64()).shl(64).bit_or(uint.U128.from_u64(line)) }
+
+/// What stays of a construction line that is gone.
+pub fn ConstructionLineEndRow.of(hour: i32, row: ConstructionProjectRow) -> ConstructionLineEndRow {
+    ConstructionLineEndRow {
+        hour, line: row.line, kind: row.kind, output_alone: row.output_alone, country: row.country, building_type: row.building_type
+        target_state: row.target_state, to_state: row.to_state, first_read: row.first_read
+        new_work: row.built > 0 || row.added_new > 0 || row.possible > 0 || row.unaccounted_new > 0 || (row.remaining is .Value(count) && count > 0) || (row.construction_raw is .Value(amount) && amount > 0)
+        repair_work: row.repaired > 0 || row.added_repair > 0 || row.unaccounted_repair > 0 || (row.repair_levels is .Value(count) && count > 0) || (row.repair_raw is .Value(amount) && amount > 0) || row.first_repair_tick.is_some()
+        before_observation: row.output_since.is_some() && !row.observed_since_creation
+        had_output: row.output_since.is_some()
+        output_reason: row.output_reason
+    }
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 114, key: record.tables.derived.key_construction_spend, blank: record.tables.derived.blank_construction_spend, check: record.tables.derived.check_construction_spend)
+pub struct ConstructionSpendRow {
+    @record.rows.Row(in_key: true) pub slot: u32
+    @record.rows.Row(in_key: true) pub country: u32
+    @record.rows.Row(in_key: true) pub repair: bool
+    @record.rows.Row(in_key: true) pub railway: bool
+    @record.rows.Row(in_key: true) pub building_type: u32
+    @record.rows.Row(in_key: true) pub state: u32
+    @record.rows.Row(in_key: true) pub to_state: u32
+    pub total: record.rows.Recorded<i64>
+    pub unknown: i64
+}
+
+priv fn check_construction_spend(row: ConstructionSpendRow) fails { record.Invalid } {
+    if !(fits_key_field(row.slot) && fits_key_field(row.country) && (row.railway || row.to_state == TagHolderRow.NONE) && (!row.railway || row.building_type == TagHolderRow.NONE)) { fail record.Invalid { why: "a construction spend key holds a slot or country past 24 bits, or a line both a building type and a railway's last state" } }
+}
+
+/// A railway's key ends in the state it leads to, a building's in what is built.
+priv fn key_construction_spend(row: ConstructionSpendRow) -> uint.U128 {
+    let flags = (if row.repair { 2u64 } else { 0 }) | (if row.railway { 1 } else { 0 })
+    let low = (row.state.to_u64() << 32) | (if row.railway { row.to_state } else { row.building_type }).to_u64()
+    key_field(row.slot).shl(90).bit_or(key_field(row.country).shl(66)).bit_or(uint.U128.from_u64(flags).shl(64)).bit_or(uint.U128.from_u64(low))
+}
+
+priv fn blank_construction_spend(key: uint.U128) -> ConstructionSpendRow {
+    let railway = key.shr(64).is_odd()
+    let (state, last) = ((key.low_u64() >> 32).to_u32(), key.low_u64().to_u32())
+    ConstructionSpendRow {
+        slot: field_of_key(key, 90), country: field_of_key(key, 66), repair: key.shr(65).is_odd(), railway, state
+        building_type: if railway { TagHolderRow.NONE } else { last }, to_state: if railway { last } else { TagHolderRow.NONE }
+        total: .Value(0), unknown: 0
+    }
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 112, check: record.tables.derived.check_research_assignment)
+pub struct ResearchAssignmentRow {
+    @record.rows.Row(key_shift: 80) pub holder_slot: u32
+    @record.rows.Row(key_shift: 48) pub holder_id: u32
+    @record.rows.Row(key_shift: 16) pub index: u32
+    @record.rows.Row(key_shift: 0) pub lane: u16
+    pub technology_handle: u32
+    pub database_index: i32
+    pub token: Vec<u8>
+    pub level: i32
+    pub continuity_start_hour: i32
+    pub first_observed_hour: i32
+    pub started_after_hour: Option<i32>
+    pub last_observed_hour: Option<i32>
+    pub ended_by_hour: Option<i32>
+    pub outcome: u8
+    pub outcome_observed_hour: Option<i32>
+    pub awaiting: u8
+}
+
+pub const ResearchAssignmentRow.ACTIVE: u8 = 0
+pub const ResearchAssignmentRow.COMPLETED: u8 = 1
+pub const ResearchAssignmentRow.SWITCHED: u8 = 2
+pub const ResearchAssignmentRow.UNKNOWN: u8 = 3
+
+priv fn check_research_assignment(row: ResearchAssignmentRow) fails { record.Invalid } {
+    if row.outcome > ResearchAssignmentRow.UNKNOWN { fail record.Invalid { why: "a research assignment's outcome is past unknown" } }
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct ResearchCoverageRow {
+    @record.rows.Row(key_shift: 64) pub holder_slot: u32
+    @record.rows.Row(key_shift: 32) pub holder_id: u32
+    @record.rows.Row(key_shift: 0) pub member: u32
+    pub since: i32
+}
+
+pub const ResearchCoverageRow.HOLDER: u32 = std.u32.MAX

@@ -134,3 +134,7 @@ pub fn ConversionSource.refusal(x: ConversionSource) -> Option<str> {
         .Unreadable => .Some(CONVERSION_UNREADABLE.clone())
     }
 }
+
+/// Buildings that a line finished in one hour.
+@derive(Copy, Eq, record.rows.Value)
+pub struct ConstructionRise { pub hour: i32, pub count: u32 }

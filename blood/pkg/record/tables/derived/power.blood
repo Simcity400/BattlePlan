@@ -1,0 +1,238 @@
+/// What political and command power was spent on. Worked out from the recorded tables.
+namespace record.tables.derived
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 72, check: record.tables.derived.check_power_spend_total)
+pub struct PowerSpendTotalRow {
+    @record.rows.Row(key_shift: 40) pub holder: u32
+    @record.rows.Row(key_shift: 32) pub currency: u8
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub known: record.rows.Recorded<i64>
+    pub payments: record.rows.Recorded<i64>
+    pub entries: record.rows.Recorded<i64>
+    pub unknown: record.rows.Recorded<i64>
+    pub uncovered: record.rows.Recorded<i64>
+    pub latest_hour: record.rows.Recorded<Option<i32>>
+    pub latest_sequence: record.rows.Recorded<Option<u64>>
+    pub latest_ordinal: record.rows.Recorded<Option<u32>>
+    pub latest_read: record.rows.Recorded<Option<i32>>
+    pub days: record.rows.Recorded<i64>
+    pub day_payments: record.rows.Recorded<i64>
+    pub day_entries: record.rows.Recorded<i64>
+    pub day_charge: record.rows.Recorded<i64>
+    pub day_unknown: record.rows.Recorded<i64>
+    pub days_uncovered: record.rows.Recorded<i64>
+    pub realized_gained: record.rows.Recorded<i64>
+    pub realized_lost: record.rows.Recorded<i64>
+    pub realized_unknown: record.rows.Recorded<i64>
+    pub first_day: record.rows.Recorded<Option<i32>>
+    pub last_day: record.rows.Recorded<Option<i32>>
+    pub last_lag: record.rows.Recorded<Option<i32>>
+    pub last_hour: record.rows.Recorded<Option<i32>>
+    pub last_sequence: record.rows.Recorded<Option<u64>>
+    pub last_ordinal: record.rows.Recorded<Option<u32>>
+    pub last_covered: record.rows.Recorded<bool>
+    pub balances: record.rows.Recorded<i64>
+    pub credits: record.rows.Recorded<i64>
+    pub gained: record.rows.Recorded<i64>
+    pub capped: record.rows.Recorded<i64>
+    pub gain_days: record.rows.Recorded<i64>
+    pub gain_unknown_days: record.rows.Recorded<i64>
+    pub unmatched: record.rows.Recorded<i64>
+}
+
+pub const PowerSpendTotalRow.GAINS: u32 = std.u32.MAX
+
+priv fn check_power_spend_total(row: PowerSpendTotalRow) fails { record.Invalid } {
+    if row.currency > 1 { fail record.Invalid { why: "a power total's currency is past command" } }
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 104, check: record.tables.derived.check_power_spend_day)
+pub struct PowerSpendDayRow {
+    @record.rows.Row(key_shift: 72) pub holder: u32
+    @record.rows.Row(key_shift: 40) pub hour: i32
+    @record.rows.Row(key_shift: 32) pub currency: u8
+    @record.rows.Row(key_shift: 0) pub entry: u32
+    pub ordinal: u32
+    pub day: i32
+    pub days: i64
+    pub payments: i64
+    pub charge: record.rows.Recorded<i64>
+    pub unknown: i64
+    pub uncovered: i64
+    pub realized_gained: record.rows.Recorded<i64>
+    pub realized_lost: record.rows.Recorded<i64>
+    pub realized_unknown: i64
+    pub credits: i64
+}
+
+priv fn check_power_spend_day(row: PowerSpendDayRow) fails { record.Invalid } {
+    if row.currency > 1 || game.number.rem_euclid_i32(row.day, 24) != 0 { fail record.Invalid { why: "a power spend day's currency is past command or its day is not a midnight" } }
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 104, check: record.tables.derived.check_power_spend_payment)
+pub struct PowerSpendPaymentRow {
+    @record.rows.Row(key_shift: 72) pub holder: u32
+    @record.rows.Row(key_shift: 40) pub hour: i32
+    @record.rows.Row(key_shift: 32) pub currency: u8
+    @record.rows.Row(key_shift: 0) pub entry: u32
+    pub ordinal: u32
+    pub known: record.rows.Recorded<i64>
+    pub payments: i64
+    pub unknown: i64
+    pub uncovered: i64
+    pub latest_hour: Option<i32>
+    pub latest_sequence: Option<u64>
+    pub latest_ordinal: Option<u32>
+}
+
+priv fn check_power_spend_payment(row: PowerSpendPaymentRow) fails { record.Invalid } {
+    if row.currency > 1 || row.payments < 0 || row.unknown < 0 || row.uncovered < 0 { fail record.Invalid { why: "a power spend payment's currency is unsupported or a count is negative" } }
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 104, check: record.tables.derived.check_power_spend_gain)
+pub struct PowerSpendGainRow {
+    @record.rows.Row(key_shift: 72) pub holder: u32
+    @record.rows.Row(key_shift: 40) pub hour: i32
+    @record.rows.Row(key_shift: 32) pub currency: u8
+    @record.rows.Row(key_shift: 0) pub entry: u32
+    pub event_hour: Option<i32>
+    pub gained: record.rows.Recorded<i64>
+    pub capped: record.rows.Recorded<i64>
+    pub days: i64
+    pub unknown_days: i64
+    pub unmatched: i64
+}
+
+priv fn check_power_spend_gain(row: PowerSpendGainRow) fails { record.Invalid } {
+    if row.currency > 1 || row.days < 0 || row.unknown_days < 0 || row.unmatched < 0 { fail record.Invalid { why: "a power spend gain's currency is unsupported or a count is negative" } }
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.derived.check_power_item)
+pub struct PowerItemRow {
+    @record.rows.Row(key_shift: 32) pub holder: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub kind: u8
+    pub currency: record.tables.base.PowerCurrency
+    pub cause: record.tables.base.PowerCause
+    pub component: Option<u32>
+    pub charged: bool
+    pub site: record.tables.base.PowerSite
+    pub action: record.tables.base.PowerAction
+    pub item_token: Option<u32>
+    pub item_key: Vec<u8>
+    pub slot_key: Vec<u8>
+    pub character: Option<u32>
+    pub object_kind: record.tables.base.PowerObjectKind
+    pub object_reference: Option<u64>
+    pub target_country: Option<u32>
+    pub target_state: Option<u32>
+    pub target_region: Option<u32>
+    pub origin_kind: record.tables.base.PowerOriginKind
+    pub origin_token: Option<u32>
+    pub origin_key: Vec<u8>
+    pub first_hour: i32
+    pub first_read: i32
+    pub first_country: u32
+    pub first_epoch: u64
+    pub first_sequence: u64
+}
+
+pub const PowerItemRow.CHANGE: u8 = 0
+pub const PowerItemRow.COST: u8 = 1
+pub const PowerItemRow.ABILITY_UPKEEP: u8 = 2
+
+priv fn check_power_item(row: PowerItemRow) fails { record.Invalid } {
+    if row.kind > PowerItemRow.ABILITY_UPKEEP { fail record.Invalid { why: "a power item's kind is past ability upkeep" } }
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 72, check: record.tables.derived.check_power_day_part)
+pub struct PowerDayPartRow {
+    @record.rows.Row(key_shift: 40) pub holder: u32
+    @record.rows.Row(key_shift: 32) pub currency: u8
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub day: i32
+    pub spent: record.rows.Recorded<i64>
+    pub payments: i64
+    pub covered: bool
+    pub sequence: Option<u64>
+    pub cost_ordinal: Option<u32>
+    pub read: i32
+}
+
+priv fn check_power_day_part(row: PowerDayPartRow) fails { record.Invalid } {
+    if game.number.rem_euclid_i32(row.day, 24) != 0 { fail record.Invalid { why: "a power day part's day is not a midnight" } }
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 96)
+pub struct PowerHoldRow {
+    @record.rows.Row(key_shift: 64) pub holder: u32
+    @record.rows.Row(key_shift: 0) pub hold: u64
+    pub amount: i64
+    pub check: u64
+    pub cause: record.tables.base.PowerCause
+    pub object_kind: record.tables.base.PowerObjectKind
+    pub object_reference: Option<u64>
+    pub ability: bool
+    pub item_token: Option<u32>
+    pub item_key: Vec<u8>
+    pub slot_key: Vec<u8>
+    pub character: Option<u32>
+    pub target_country: Option<u32>
+    pub target_state: Option<u32>
+    pub target_region: Option<u32>
+    pub capture_country: u32
+    pub capture_epoch: u64
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 32, check: record.tables.derived.check_power_spend_coverage)
+pub struct PowerSpendCoverageRow {
+    @record.rows.Row(key_shift: 0) pub holder: u32
+    pub political: bool
+    pub command: bool
+    pub reason: u8
+    pub political_since: Option<i32>
+    pub command_since: Option<i32>
+    pub daily_mismatch: u8
+    pub input_reason: Vec<u8>
+}
+
+pub const PowerSpendCoverageRow.STEADY_MISMATCH: u8 = 1
+pub const PowerSpendCoverageRow.GAIN_UNMATCHED: u8 = 2
+pub const PowerSpendCoverageRow.KNOWN: u8 = 0
+pub const PowerSpendCoverageRow.CHANGES_UNREAD: u8 = 1
+pub const PowerSpendCoverageRow.DAILY_COSTS_UNREAD: u8 = 2
+pub const PowerSpendCoverageRow.POLITICAL_OPERAND: u8 = 3
+pub const PowerSpendCoverageRow.COMMAND_OPERAND: u8 = 4
+pub const PowerSpendCoverageRow.BOTH_OPERANDS: u8 = 5
+pub const PowerSpendCoverageRow.NO_CAPTURE: u8 = 6
+pub const PowerSpendCoverageRow.STALE: u8 = 7
+pub const PowerSpendCoverageRow.COST_UNMATCHED: u8 = 8
+pub const PowerSpendCoverageRow.NEGATIVE_COST: u8 = 9
+pub const PowerSpendCoverageRow.STREAMS: u8 = 10
+pub const PowerSpendCoverageRow.BACKLOG: u8 = 11
+pub const PowerSpendCoverageRow.REASONS: [str; 12] = [
+    ""
+    "Spending events were not recorded at this read"
+    "Daily political power costs were not recorded at this read"
+    "A political power adjustment has no recorded evaluated operand"
+    "A command power adjustment has no recorded evaluated operand"
+    "Political and command power adjustments have no recorded evaluated operands"
+    "country identity or politics coverage unavailable"
+    "politics coverage is stale at this read"
+    "Daily political power costs have no matched payment at this read"
+    "Negative daily political power cost components are not included in spending"
+    "the politics capture did not account for every balance change at this read"
+    "the run's first hour lists what the game held when the run began: spending is counted from the next hour"
+]
+
+priv fn check_power_spend_coverage(row: PowerSpendCoverageRow) fails { record.Invalid } {
+    if row.reason.to_u64() >= PowerSpendCoverageRow.REASONS.len() { fail record.Invalid { why: "a power spend coverage reason is past the reasons" } }
+}
