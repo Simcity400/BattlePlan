@@ -35,6 +35,7 @@ The old code has no unit tests for these two. check: ok. lint: 0 findings. pytho
 
 catch_unwind: neither crate of the old code has one. mlua catches panics of its callbacks; ours calls no Blood from Lua.
 Linux: facts and Lua give the answers above, but for the largest text that fits under the memory limit (Lua's buffer is
-BUFSIZ, which is another size there). The earlier state was compared there on cases, game and functions too. The tests pass
-with --release; without it GNU ld refuses the program ("TLS definition mismatches non-TLS reference"), as it does for others.
+BUFSIZ, which is another size there). The earlier state was compared there on cases, game and functions too. Of the tests,
+the 8 that pkg/lua had then pass unoptimised and the 4 of pkg/x86 with --release; without it GNU ld refuses those ("TLS
+definition mismatches non-TLS reference"), as it does for other units.
 speed: not timed.
