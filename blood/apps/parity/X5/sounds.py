@@ -336,6 +336,34 @@ def endless(rng, over):
     return b"".join(pages)
 
 
+def lowest(rng):
+    """Two mixed streams. The one that is played begins with a page whose only packet has lost its front, at about the lowest
+    position there is: only that packet's length decides whether the page counts as the start. Its second page has the same
+    number, is the last one and says that nearly all of its sound is padding, which holds for a stream of a single page."""
+    channels, short_exp, long_exp = rng.choice([1, 2]), rng.choice([7, 8]), rng.choice([9, 11])
+    while True:
+        head, modes, long = setup(rng, channels, short_exp, long_exp)
+        if len(set(long)) == 2: break
+    def packet(mode):
+        bits = Bits()
+        bits.put(0, 1)
+        bits.put(mode, (modes - 1).bit_length())
+        if long[mode]: bits.put(3, 2)
+        bits.put(1, 1)
+        return bits.done(rng.randbytes(rng.choice([20, 100, 200])))
+    first = ident(rng, channels, short_exp, long_exp, rate=44100)
+    begin = [(first, 0, True), (comments(rng), 0, False), (head, 0, True)]
+    played = [data for _, data in paged(rng, 1, begin, 255, last=False)]
+    other = [data for _, data in paged(rng, 2, [*begin, (packet(0), 64, True), (packet(0), 128, True)], 255)]
+    cut, mode = packet(rng.randrange(modes)), 0
+    mode = cut[0] >> 1 & (1 << (modes - 1).bit_length()) - 1
+    half = 1 << (long_exp if long[mode] else short_exp) - 1
+    low = page(-(1 << 63) + half + rng.choice([-1, 0, 0, 0, 1, 40]), 1, len(played), 1, [len(cut)], cut)
+    rest = [packet(rng.randrange(modes)) for _ in range(rng.randrange(2, 9))]
+    end = page(rng.choice([1, 10, 100, 300]), 1, len(played), 4, [len(one) for one in rest], b"".join(rest))
+    return b"".join([played[0], other[0], *played[1:], *other[1:], low, end])
+
+
 def pages_of(data):
     """The pages of a good file as (start, end)."""
     at, found = 0, []

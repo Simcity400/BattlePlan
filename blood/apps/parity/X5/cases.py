@@ -437,6 +437,10 @@ def ogg(rng):
         for turn in range(3): yield "stream", "-", made(f"ogg/{Path(path).stem}-{turn}.ogg", sounds.twisted_ogg(rng, Path(path).read_bytes()[:rng.randrange(20_000, 150_000)])), "-"
 
 
+def lowest_ogg():
+    for i in range(80): yield "ogg", "-", made(f"madeogg/lowest{i}.ogg", sounds.lowest(random.Random(f"lowest {i}"))), "-"
+
+
 def madeogg(rng):
     for over in (0, 600):
         path = made(f"madeogg/endless{over}.ogg", sounds.endless(random.Random(over), over))
@@ -448,6 +452,7 @@ def madeogg(rng):
         if i % 5 == 0: yield "probe", "-", path, "-"
         if i % 3 == 0:
             for recipe in damage(rng, len(data), 1): yield "ogg", "-", path, recipe
+    yield from lowest_ogg()
 
 
 def memory(rng):
