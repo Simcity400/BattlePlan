@@ -199,7 +199,7 @@ priv fn level_factor(level: u8) -> i64 fails { engine.memory.Refused } {
     }
 }
 
-priv const NODE_SHAPE: engine.memory.Shape<engine.parts.SupplyNode> = engine.memory.Shape.new([engine.parts.SupplyNode.PROVINCE.part()])
+priv const NODE_SHAPE: engine.memory.Shape<engine.parts.SupplyNode> = engine.memory.Shape.new([engine.parts.SupplyNode.PROVINCE.part(), engine.parts.SupplyNode.KIND.part()])
 priv const CONTROLLED_SHAPE: engine.memory.Shape<Province> = engine.memory.Shape.new([Province.TABLE.part(), Province.ID.part(), Province.CONTROLLER.part()])
 
 /// Reads the hubs and naval bases of a country, and answers its place in `countries`.
@@ -219,10 +219,12 @@ priv fn TruckDemand.read_country(mut demand: TruckDemand, systems: CountrySupply
         let records = engine.memory.gather_table(list.data.wrapping_add(first * engine.parts.SupplyNode.STRIDE), engine.parts.SupplyNode.STRIDE, count, NODE_SHAPE)
         demand.read_controllers(context, records)
         for i in 0..count {
-            let identity = some(records.read(i, engine.parts.SupplyNode.PROVINCE), "supply truck witness node header unreadable")?
-            if !is_motorized((identity >> 32).to_u32()) { continue }
-            let controller = demand.controller(context, identity.to_u32().to_i32())?
-            if systems.same_country(controller, country.id)? { nodes.push(MotorizedNode { province: identity.to_u32().to_i32(), kind: (identity >> 32).to_u32().to_i32(), address: records.object(i).address }) }
+            let why = "supply truck witness node header unreadable"
+            let province = some(records.read(i, engine.parts.SupplyNode.PROVINCE), why)?.to_i32()
+            let kind = some(records.read(i, engine.parts.SupplyNode.KIND), why)?
+            if !is_motorized(kind) { continue }
+            let controller = demand.controller(context, province)?
+            if systems.same_country(controller, country.id)? { nodes.push(MotorizedNode { province, kind: kind.to_i32(), address: records.object(i).address }) }
         }
         first += count
     }
@@ -237,9 +239,8 @@ priv fn is_motorized(kind: u32) -> bool { kind == engine.parts.SupplyNode.KIND_S
 priv fn TruckDemand.read_controllers(mut demand: TruckDemand, context: TruckContext, records: engine.memory.Gathered<engine.parts.SupplyNode>) needs { engine.memory.Game } {
     let numbers: Vec<u32> = []
     for i in 0..records.len() {
-        let identity = records.get(i, engine.parts.SupplyNode.PROVINCE) ?? 0
-        let number = identity.to_u32()
-        if is_motorized((identity >> 32).to_u32()) && number < context.provinces.count && !demand.controllers.contains(number) && !lists(numbers, number) { numbers.push(number) }
+        let number = records.get(i, engine.parts.SupplyNode.PROVINCE) ?? 0
+        if is_motorized(records.get(i, engine.parts.SupplyNode.KIND) ?? 0) && number < context.provinces.count && !demand.controllers.contains(number) && !lists(numbers, number) { numbers.push(number) }
     }
     let pointers = [engine.memory.read<u64>(context.provinces.element(number, 8) ?? 0) ?? 0 for number in numbers]
     let provinces = engine.memory.gather(move pointers, CONTROLLED_SHAPE)
