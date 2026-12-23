@@ -8,9 +8,10 @@ pub struct WorkerPool {
 }
 
 impl WorkerPool {
-    pub fn new() -> io::Result<Arc<Self>> {
+    pub fn new(dropper: Option<Arc<Dropper>>) -> io::Result<Arc<Self>> {
         let pool = Arc::new(Pool::new(builder_count())?);
-        Ok(Arc::new(Self { pool, dropper: Arc::new(Dropper::new()?) }))
+        let dropper = dropper.map_or_else(|| Dropper::new().map(Arc::new), Ok)?;
+        Ok(Arc::new(Self { pool, dropper }))
     }
 
     pub fn workers(&self) -> Workers {

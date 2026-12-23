@@ -164,9 +164,13 @@ impl Session {
         profile
     }
 
-    pub fn open(&self, game: &synthetic_game::Built, recording: &Path) {
+    pub fn start(&self, game: &synthetic_game::Built) {
         let profile = self.profile(game);
         self.ok(&["session", "start", self.name, "--size", FRAME, "--scale", "1", "--idle", "30", "--from-profile", "--data", profile.to_str().unwrap()]);
+    }
+
+    pub fn open(&self, game: &synthetic_game::Built, recording: &Path) {
+        self.start(game);
         self.ok(&["app", "open", recording.to_str().unwrap(), "--hour", "0", "--timeout", "180"]);
         self.ok(&["app", "show", "map", "--timeout", "60"]);
     }

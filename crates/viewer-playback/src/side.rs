@@ -191,6 +191,7 @@ impl SideThread {
                 if tables.is_some() {
                     engine_executable::executable_tables::enter(tables);
                 }
+                viewer_world::late_work::LAYERS.wait_while_held(|| viewer_world::late_work::Seen { reached: true, ..Default::default() });
                 advance(&shared);
             }
         })?;
