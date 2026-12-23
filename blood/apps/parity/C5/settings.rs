@@ -281,7 +281,8 @@ pub fn documents(out: &mut String, work: &Path) {
     // The words of serde's own refusals are not compared, only that there is one: `?`.
     let shown_file = file.display().to_string();
     let refused = |why: String| if why.contains(" at line ") || why.contains("EOF") { "!?".to_owned() } else { format!("!{}", why.replace(&shown_file, "FILE")) };
-    for (at, text) in read_blocks(&work.join("saved.bin")).iter().enumerate() {
+    let texts = read_blocks(&work.join("saved.bin"));
+    for (at, text) in texts.iter().enumerate() {
         fs::write(&file, text).unwrap();
         let mut store = Store::open();
         writeln!(out, "{at} open | {}", store.check().map_or_else(refused, |()| "ok".into())).unwrap();
@@ -297,5 +298,8 @@ pub fn documents(out: &mut String, work: &Path) {
         settings.graphics.samples = Some([1, 2, 3, 8][at % 4]);
         let answer = store.save("abcd".into(), settings).map(|_| ()).map_err(|why| why.to_string());
         writeln!(out, "{at} save | {} | {} {}", answer.map_or_else(refused, |()| "ok".into()), store.generation(), one_line(&String::from_utf8_lossy(&fs::read(&file).unwrap()))).unwrap();
+        fs::write(&file, &texts[(at + 1) % texts.len()]).unwrap();
+        store.reload();
+        writeln!(out, "{at} reload | {} | {} | {} | {} | {}", store.check().map_or_else(refused, |()| "ok".into()), store.generation(), serde_json::to_string(&store.get(key)).unwrap(), serde_json::to_string(&store.inherited(key)).unwrap(), serde_json::to_string(&store.preferences(key)).unwrap()).unwrap();
     }
 }

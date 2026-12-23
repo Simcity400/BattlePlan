@@ -1,7 +1,9 @@
 //! What the Rust app's own code answers for unit C5. `compare.py` builds it against the libraries of the
 //! reference checkout and sets its answers beside those of `main.blood`, line by line.
 mod content;
+mod pictures;
 mod pure;
+mod rest;
 mod settings;
 mod units;
 
@@ -68,8 +70,11 @@ fn main() {
             "settings" => settings::answers(&mut out, work, game),
             "documents" => settings::documents(&mut out, work),
             "pure" => pure::answers(&mut out, work),
+            "rest" => rest::answers(&mut out, work, game),
             "moves" => units::answers(&mut out, work, name),
             "content" => content::answers(&mut out, &stack(work, game, name), &work.join("stacks").join(name)),
+            "sprites" => pictures::sprites(&mut out, &if let Some(which) = name.strip_prefix("unproven-") { pictures::unproven(work, game, which) } else { stack(work, game, name) }),
+            "aircraft" => pictures::aircraft(&mut out, &stack(work, game, name), work, game, name),
             _ => panic!("no such comparison"),
         })).unwrap().join().unwrap();
     });

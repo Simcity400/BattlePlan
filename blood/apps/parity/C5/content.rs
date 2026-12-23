@@ -187,5 +187,6 @@ pub fn answers(out: &mut String, layers: &ResolvedLayers, user: &Path) {
     raids_told(out, layers);
     small_ones(out, layers);
     pools(out, layers);
-    writeln!(out, "layered binds | {}", said(keybinds::read_layered(layers, user), |binds| format!("{:?} {:?}", binds.named.iter().map(|(name, bind)| (name, &bind.file, &bind.keys)).collect::<Vec<_>>(), binds.notices))).unwrap();
+    super::rest::resources(out, layers);
+    for user in std::iter::once(user.to_owned()).chain(super::rest::players(user.ancestors().nth(2).unwrap())) { writeln!(out, "layered binds {} | {}", user.file_name().unwrap().display(), said(keybinds::read_layered(layers, &user), |binds| super::rest::show_binds(&binds))).unwrap(); }
 }

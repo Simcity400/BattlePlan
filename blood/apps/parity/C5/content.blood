@@ -264,20 +264,25 @@ fn show_binds(binds: content.settings.keybinds.Keybinds) -> str {
     "[${std.text.join(all, ", ")}] ${quoted_list(binds.notices)}"
 }
 
-fn content_told(mut out: std.bytes.Bytes, layers: content.layers.Layers, user: str) needs { content.Reading, lua.Native } fails { content.Failure } {
+fn push_binds(mut out: std.bytes.Bytes, layers: content.layers.Layers, user: str, name: str) needs { content.Reading } {
+    let binds = try content.settings.keybinds.read_layered(layers, user)
+    out.push_str("layered binds $name | ${match binds { .Ok(binds) => show_binds(binds), .Err(refusal) => refused(refusal.why) }}\n")
+}
+fn content_told(mut out: std.bytes.Bytes, layers: content.layers.Layers, work: str, user: str, stack: str) needs { content.Reading, lua.Native } fails { content.Failure } {
     let products = content.names.key_name_products.KeyNameProducts.read(layers, try content.defines.read(layers))?
     focuses(mut out, layers, products.names)?
     raids_told(mut out, layers, products)?
     small_ones(mut out, layers, products.names)?
     pools(mut out, layers, products.names)?
-    let binds = try content.settings.keybinds.read_layered(layers, user)
-    out.push_str("layered binds | ${match binds { .Ok(binds) => show_binds(binds), .Err(refusal) => refused(refusal.why) }}\n")
+    resources(mut out, layers, products)?
+    push_binds(mut out, layers, user, stack)
+    for at in 0..PLAYERS { push_binds(mut out, layers, "$work/players/$at", "$at") }
 }
 /// Mounts the game with the mods of a user folder and answers.
 fn mounted(mut out: std.bytes.Bytes, move words: content.script.Vocabulary, work: str, game: str, stack: str) needs { content.Reading, sys.maths.C, lua.Native } fails { content.Failure } {
     let user = "$work/stacks/$stack"
-    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: game.clone(), user_dir: user.clone(), cache_dir: "$work/cache", dlc_order: .None })?
+    let mount = gathered(work, game, stack)?
     mount.words = words
     defer { let _ = mount.close() }
-    content_told(mut out, mount.layers(), user)?
+    content_told(mut out, mount.layers(), work, user, stack)?
 }

@@ -1,0 +1,133 @@
+/// The kinds `sprites` and `aircraft`: pictures by name, and the list of aircraft with a mod laid over the recorded files.
+namespace parity_c5
+
+fn show_found(set: content.graphics.gfx.SpriteSet, name: str) -> str {
+    let found = set.find(name) catch { content.Refused { why } => return refused(why) }
+    let .Some(own) = found else { return "-" }
+    "${one_line(own.name)} ${line_of(own.texture)} ${own.frames} ${own.source_file} ${own.facts.load_type} ${own.facts.kind.keyword()} ${own.facts.refusals.len()}"
+}
+fn show_sprite(set: content.graphics.gfx.SpriteSet, name: str) -> str {
+    let declared: str = match (try set.declared(name)) { .Ok(known) => yes(known), .Err(refusal) => refused(refusal.why) }
+    let looked: str = match (try set.lookup(name)) { .Ok(own) => "${own.frames}", .Err(refusal) => refused(refusal.why) }
+    "${show_found(set, name)} | $declared | ${line_of(set.refusal(name))} | $looked"
+}
+fn sprites(mut out: std.bytes.Bytes, layers: content.layers.Layers) needs { content.Reading } fails { content.Failure } {
+    let set = content.graphics.gfx.read(layers)?
+    for line in set.refused { out.push_str("refused | ${one_line(line)}\n") }
+    out.push_str("misses | ${line_of(set.misses())}\n")
+    let names = set.names()
+    out.push_str("names | ${names.len()}\n")
+    for at in 0..names.len() {
+        out.push_str("sprite ${one_line(names[at])} | ${show_sprite(set, names[at])}\n")
+        if at % 40 == 0 {
+            let small = std.text.ascii_lower_str(names[at])
+            out.push_str("small ${one_line(small)} | ${show_sprite(set, small)}\n")
+        }
+    }
+    for (name, why) in set.refused_names() {
+        out.push_str("withheld ${one_line(name)} | ${one_line(why)} | ${show_sprite(set, name)}\n")
+        let large = std.text.ascii_upper_str(name)
+        out.push_str("large ${one_line(large)} | ${show_sprite(set, large)}\n")
+    }
+    for name in ["", "GFX_no such sprite", "GFX_flag\0GER"] { out.push_str("none ${one_line(name)} | ${show_sprite(set, name)}\n") }
+}
+fn sprites_of(mut out: std.bytes.Bytes, move words: content.script.Vocabulary, work: str, game: str, stack: str) needs { content.Reading } fails { content.Failure } {
+    let mount = if stack.starts_with("unproven-") { unproven(work, game, "${stack["unproven-".len()..]}")? } else { gathered(work, game, stack)? }
+    mount.words = words
+    defer { let _ = mount.close() }
+    sprites(mut out, mount.layers())?
+}
+fn gathered(work: str, game: str, stack: str) -> content.layers.Mount needs { content.Reading } fails { content.Failure } {
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: game.clone(), user_dir: "$work/stacks/$stack", cache_dir: "$work/cache", dlc_order: .None })?
+    mount
+}
+/// The files of a recording, with its mods or one of its DLCs taken for something that the game may not have loaded.
+fn unproven(work: str, game: str, which: str) -> content.layers.Mount needs { content.Reading } fails { content.Failure } {
+    let path = "$work/pack.bin"
+    let length = (std.sys.Fs.read(path) catch { _ => fail content.Failure.invalid("no $path") }).len()
+    let pack = content.layers.Pack.open(.At { path, offset: 0 }, length)?
+    let nothing = content.layers.Roster { dlc: [], mods: [] }
+    let identity = content.layers.Identity { exe_hash: pack.exe_hash, vanilla_hash: pack.vanilla_hash, dlc: [], mods: [], loaded: content.layers.Loaded { unproven: nothing.clone(), absent: nothing.clone(), order: nothing.clone(), shadowed: nothing.clone() } }
+    for layer in pack.layers {
+        if layer.role == .Dlc { identity.dlc.push(content.layers.Dlc { id: layer.id.clone(), hash: layer.hash, declared_checksum: .None }) }
+        if layer.role == .Mod { identity.mods.push(content.layers.Mod { id: layer.id.clone(), display_name: "Mod ${layer.id}", declared_version: "", hash: layer.hash }) }
+    }
+    let number: Option<u64> = try std.num.parse_u64(which)
+    if number is .Some(at) {
+        identity.loaded.unproven.dlc.push(identity.dlc[at].id.clone())
+    } else {
+        for own in identity.mods { identity.loaded.unproven.mods.push(own.id.clone()) }
+    }
+    content.layers.mount_recorded(identity, .Some(move pack), "", content.layers.ResolveOptions { game_dir: game.clone(), user_dir: "$work/stacks/campaign", cache_dir: "$work/cache" })?
+}
+
+fn show_reference(reference: content.aircraft.model.Reference) -> str {
+    match reference {
+        .Pool { bucket, equipment, file } => "pool $bucket $equipment $file"
+        .Ladder { key, prefix } => "ladder $key ${some_text(prefix)}"
+        .Design { equipment } => "design $equipment"
+        .CloneOf { of } => "clone of $of"
+        .ClonedBy { by } => "cloned by $by"
+    }
+}
+fn show_entry(mut out: std.bytes.Bytes, what: str, entry: content.aircraft.model.AircraftEntry) {
+    let kind = match entry.kind { .Entity => "Entity", .Mesh => "Mesh", .Unregistered => "Unregistered" }
+    let refusal = "-"
+    if entry.refusal is .Some(own) {
+        let kind = match own.kind { .Unregistered => "Unregistered", .Declaration => "Declaration", .NoGeometry => "NoGeometry", .OutsideReplay => "OutsideReplay" }
+        refusal = "$kind ${one_line(own.reason)}"
+    }
+    let origin = if entry.origin is .Some(own) { show_origin(own) } else { "-" }
+    let head = "$what entry ${one_line(entry.name)} | $kind | ${one_line(entry.label)} | ${quoted_list(entry.titles)} | ${quoted_list(entry.variants)} | ${some_text(entry.country)}"
+    out.push_str("$head | ${one_line(listed(entry.references, "; ", { own => show_reference(own) }))} | $refusal | $origin\n")
+}
+fn show_index(mut out: std.bytes.Bytes, what: str, index: content.aircraft.model.CatalogueIndex) {
+    let version: view content.aircraft.model.PresentationVersion = index.version()
+    out.push_str("$what version | ${version.recording_revision} | ${version.visual_mods.len()} | ${version.visual_revision} | ${version.language} | ${index.len()}\n")
+    out.push_str("$what origins | ${listed(index.origins(), ", ", { own => show_origin(own) })}\n")
+    for warning in index.warnings() { out.push_str("$what warning | ${one_line(warning)}\n") }
+    for at in 0..index.len() { show_entry(mut out, what, index.entry(at)) }
+}
+fn aircraft(mut out: std.bytes.Bytes, move words: content.script.Vocabulary, work: str, game: str, stack: str, lines: Vec<str>) needs { content.Reading, lua.Native, sys.maths.C } fails { content.Failure } {
+    let rows = content.aircraft.DesignRows.default()
+    for line in lines {
+        let parts = line.split("|")
+        let names: Vec<Vec<u8>> = []
+        for at in 2..parts.len() { names.push(std.bytes.of_str(parts[at])) }
+        rows.note(parts[0], parts[1], names)
+    }
+    let mods: std.BTreeMap<str, str> = std.BTreeMap.new()
+    mods.insert("3747646769", "As it was recorded")
+    let designs = rows.designs("r1", mods, "l_English", ["a warning", "a warning"])
+    for design in designs.designs { out.push_str("design | ${design.equipment} | ${design.model} | ${quoted_list(design.variants)}\n") }
+    let mount = gathered(work, game, stack)?
+    mount.words = words
+    defer { let _ = mount.close() }
+    let texts = content.texts.localisation.read(mount.layers(), "english")?
+    let index = made_index(mount.layers(), designs, texts)
+    show_index(mut out, "recorded", index.recorded_catalogue)
+    show_index(mut out, "plain", index.presented(content.aircraft.PresentationInput.recorded(mount.layers(), .None, "French")))
+    let options = content.layers.ResolveOptions { game_dir: game.clone(), user_dir: "$work/stacks/$stack", cache_dir: "$work/cache" }
+    let never = content.layers.Stop.new()
+    let chosen: Vec<content.layers.visual.Choice> = []
+    for own in content.layers.visual.installed(options, never)? { if own.name.starts_with("Parity") { chosen.push(content.layers.visual.Choice { id: own.id.clone(), name: own.name.clone() }) } }
+    let plan = content.layers.visual.apply(mut mount, options, chosen, [], never)?
+    for warning in plan.warnings { out.push_str("plan warning | ${one_line(warning)}\n") }
+    let keys: Vec<content.aircraft.model.VisualModKey> = []
+    for own in chosen { keys.push(content.aircraft.model.VisualModKey { id: own.id.clone(), name: own.name.clone() }) }
+    let input = content.aircraft.PresentationInput { layers: mount.layers(), localisation: .Some(texts), language: "english", visual_mods: keys, visual_revision: "v2", visual_warnings: ["over it"] }
+    show_index(mut out, "shown", index.presented(input))
+    let asked: Vec<str> = []
+    for own in chosen { asked.push("visual:${own.id}") }
+    asked.push("none")
+    for id in asked {
+        match (try content.aircraft.installed_entries(index, input, id)) {
+            .Ok(entries) => { for entry in entries { show_entry(mut out, "installed $id", entry) } }
+            .Err(failure) => out.push_str("installed $id | ${refused(failure.why)}\n")
+        }
+    }
+}
+fn made_index(layers: content.layers.Layers, designs: content.aircraft.RecordedDesigns, texts: content.texts.localisation.Localisation) -> content.aircraft.RecordingIndex needs { content.Reading, lua.Native, sys.maths.C } {
+    let products = try content.names.key_name_products.KeyNameProducts.read(layers, try content.defines.read(layers))
+    content.aircraft.RecordingIndex.build(designs, layers, products, .Some(texts))
+}

@@ -1,0 +1,127 @@
+/// The kind `rest`: chosen folders, findings, keys of players, a recording's revision, resources of buildings.
+namespace parity_c5
+
+const PLAYERS: u64 = 9
+
+fn show_config(config: content.settings.config.Config) -> str { one_line(config.text()) }
+fn configs(mut out: std.bytes.Bytes, work: str) needs { std.sys.Fs } {
+    for at in 0u64..16 {
+        let folders = sys.process.Folders.under("$work/chosen/$at/config", "$work/chosen/$at/local")
+        let own = "$work/chosen/$at/config"
+        let read = try content.settings.config.Config.load(folders)
+        match read {
+            .Ok(config) => {
+                out.push_str("chosen $at | ${show_config(config)}\n")
+                let options = try config.resolve_options(folders)
+                out.push_str("options $at | ${match options { .Ok(options) => one_line("${options.game_dir} ${options.user_dir} ${options.cache_dir}".replace("\\", "/")), .Err(failure) => refused(failure.why) }}\n")
+            }
+            .Err(failure) => out.push_str("chosen $at | !${told_config(failure.why, own)}\n")
+        }
+    }
+}
+/// Of a file that is no right JSON only that it is refused.
+fn told_config(why: str, folder: str) -> str {
+    let mark = "content.json"
+    let at = why.find(mark) catch { std.NotFound {} => return "$why (names no file below $folder)" }
+    let rest = "${why[at + mark.len()..]}"
+    if rest.contains("the saved folder") { one_line("FILE$rest") } else { "?" }
+}
+
+fn kind_text(kind: content.settings.findings.Kind) -> str {
+    match kind { .ParseFailure => "ParseFailure", .Misread => "Misread", .Unsettled => "Unsettled", .Logged => "Logged", .Refused => "Refused", .Unsupported => "Unsupported", .Ambiguous => "Ambiguous", .Fallback => "Fallback", .Warning => "Warning", .Content => "Content", .Offline => "Offline" }
+}
+fn debug_text(text: Option<str>) -> str { if text is .Some(text) { "Some(${game.text.quoted(text)})" } else { "None" } }
+fn debug_u64(value: Option<u64>) -> str { if value is .Some(value) { "Some($value)" } else { "None" } }
+fn show_finding(own: content.settings.findings.Finding) -> str {
+    let line = if own.line is .Some(line) { "Some($line)" } else { "None" }
+    "Finding { kind: ${kind_text(own.kind)}, file: ${debug_text(own.file)}, line: $line, subject: ${game.text.quoted(own.subject)}, message: ${game.text.quoted(own.message)}, count: ${debug_u64(own.count)}, examples: ${quoted_list(own.examples)}, aggregate_reason: ${debug_text(own.aggregate_reason)} }"
+}
+fn some_diagnostic(mut random: Random) -> content.parser.DiagnosticKind {
+    match random.below(9) { 0 => .ParseFailure, 1 => .Misread, 2 => .Unsettled, 3 => .Unsupported, 4 => .Refused, 5 => .Ambiguous, 6 => .Fallback, 7 => .Logged, _ => .Warning }
+}
+fn some_finding(mut random: Random, words: [str]) -> content.settings.findings.Finding {
+    let subject = pick(mut random, words)
+    let message = pick(mut random, words)
+    let reason = pick(mut random, words)
+    match random.below(4) {
+        0 => content.settings.findings.Finding.reader(subject, content.parser.Diagnostic { kind: some_diagnostic(mut random), text: message })
+        1 => content.settings.findings.Finding.grouped(content.settings.findings.Kind.of(some_diagnostic(mut random)), subject, reason, message)
+        2 => content.settings.findings.Finding.new(if random.below(2) == 0 { .Content } else { .Offline }, subject, message)
+        _ => {
+            let own = content.settings.findings.Finding.new(.Warning, subject, message)
+            own.file = .Some(reason)
+            own.line = .Some(random.below(4).to_u32())
+            own.count = .Some(random.below(4))
+            own.examples = [message]
+            own
+        }
+    }
+}
+fn findings(mut out: std.bytes.Bytes) {
+    let random = Random { state: 0x7777_1234_9999_4321 }
+    let all: Vec<content.settings.findings.Finding> = []
+    for _ in 0..400 { all.push(some_finding(mut random, ["map", "Map", "", "common/x.txt", "é"])) }
+    all.sort()
+    for own in all { out.push_str("finding | ${show_finding(own)}\n") }
+}
+fn revision_of(path: str) -> str needs { std.sys.Fs } {
+    content.settings.protocol.replay_revision(path) catch { content.Failure { cause, why } => return if cause is .Invalid { "!$why" } else { "!?" } }
+}
+fn small_cases(mut out: std.bytes.Bytes, work: str, game_dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    configs(mut out, work)
+    findings(mut out)
+    for name in ["common/defines/00_defines.lua", "hoi4.exe", "common", "no such file", "history/states/1-Corsica.txt"] { out.push_str("revision $name | ${revision_of("$game_dir/$name")}\n") }
+    for at in 0..4 { out.push_str("revision odd $at | ${revision_of("$work/odd-time-$at.txt")}\n") }
+    for at in 0..PLAYERS {
+        let binds = try content.settings.keybinds.read_keybinds(game_dir, "$work/players/$at")
+        out.push_str("installed keys $at | ${match binds { .Ok(binds) => show_binds(binds), .Err(refusal) => refused(refusal.why) }}\n")
+    }
+    let random = Random { state: 0x5555_1234_0000_4321 }
+    for turn in 0u64..400 { push_small(mut out, turn, mut random) }
+}
+fn push_small(mut out: std.bytes.Bytes, turn: u64, mut random: Random) {
+    let counts: Vec<u32> = []
+    for _ in 0..random.below(6) { counts.push(random.below(10).to_u32()) }
+    out.push_str("$turn samples | [${listed(content.settings.map_settings.offered_samples(counts), ", ", { count => "$count" })}]\n")
+    let id: Vec<u8> = []
+    for _ in 0..random.below(20) { id.push(random.below(256).to_u8()) }
+    out.push_str("$turn campaign | ${content.settings.map_settings.campaign_key(id)}\n")
+    let start = random.below(9).to_i32() - 3
+    let end = random.below(9).to_i32() - 3
+    let hour = random.below(9).to_i32() - 3
+    out.push_str("$turn ongoing | ${yes(content.tables.ongoing(start, end, hour))}\n")
+    let language = pick(mut random, ["", "english", "french"])
+    let recorded = pick(mut random, ["english", "german"])
+    let bytes: Vec<u8> = match random.below(3) { 0 => [], 1 => std.bytes.of_str("Café"), _ => [255, 0] }
+    let text = try content.tables.stored_text(language, recorded, bytes, "a name")
+    out.push_str("$turn stored | ${match text { .Ok(text) => text, .Err(refusal) => refused(refusal.why) }}\n")
+}
+
+/// What buildings give, with made-up numbers for the tokens. One name in so many is unknown or refused.
+fn resources(mut out: std.bytes.Bytes, layers: content.layers.Layers, products: content.names.key_name_products.KeyNameProducts) needs { content.Reading, lua.Native } fails { content.Failure } {
+    let bonuses = try content.tables.state_resources.resource_bonuses(content.defines.read(layers)?)
+    out.push_str("bonuses | ${match bonuses { .Ok(both) => debug_i64s(both), .Err(failure) => refused(failure.why) }}\n")
+    let buildings = products.buildings ?? content.names.buildings.Buildings.default()
+    for variant in 0u64..4 {
+        let lists = try content.tables.state_resources.grant_lists(buildings, { resource => resource % 7 != 0 }, { name => made_token(variant, name)? })
+        let told: Vec<str> = []
+        if lists is .Ok(lists) { lists.for_each { token, list => told.push("$token ${show_grants(list)}") } } else {}
+        out.push_str("grants $variant | ${match lists { .Ok(_) => std.text.join(told, "; "), .Err(refusal) => refused(refusal.why) }}\n")
+    }
+}
+fn show_grants(list: Result<Vec<(u32, i64)>, str>) -> str {
+    match list {
+        .Ok(list) => {
+            let amount = if content.tables.state_resources.grant_of(list, 14) is .Some(amount) { "$amount" } else { "-" }
+            "[${listed(list, ", ", { own => "(${own.0}, ${own.1})" })}] $amount"
+        }
+        .Err(why) => "!$why"
+    }
+}
+fn made_token(variant: u64, name: [u8]) -> Option<u32> fails { content.Refused } {
+    let sum: u64 = 0
+    for byte in name { sum += byte.to_u64() }
+    let x = mixed(variant, 300, name.len(), sum) % 1_000
+    if variant == 3 && x % 50 == 0 { fail content.Refused { why: "${lossy(name)} is refused" } }
+    if variant == 0 || x % 5 != 0 { .Some(x.to_u32()) } else { .None }
+}

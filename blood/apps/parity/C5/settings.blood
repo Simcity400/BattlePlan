@@ -133,5 +133,8 @@ fn documents(mut out: std.bytes.Bytes, work: str) needs { std.sys.Fs } fails { s
             store.applied(change)
         }
         out.push_str("$at save | $last | ${store.generation()} ${one_line(std.text.from_utf8_lossy(file))}\n")
+        store.reload("FILE", .Some(texts[(at + 1) % texts.len()].clone()))
+        let again = try store.check()
+        out.push_str("$at reload | ${match again { .Ok(_) => "ok", .Err(refusal) => told(refusal.why) }} | ${store.generation()} | ${std.json.encode(store.get(key))} | ${std.json.encode(store.inherited(key))} | ${std.json.encode(store.preferences(key))}\n")
     }
 }

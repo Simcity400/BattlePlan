@@ -15,11 +15,17 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             "settings" => settings(mut out, parity_c2.vocabulary("${args[5]}/tables.txt")?, work, args[2])?
             "documents" => documents(mut out, work)?
             "pure" => plain_values(mut out, work)?
+            "rest" => small_cases(mut out, work, args[2])?
             "moves" => moves(mut out, work, args[4])?
-            "content" => {
+            "content" | "sprites" | "aircraft" => {
                 let words = parity_c2.vocabulary("${args[5]}/tables.txt")?
+                let designs: Vec<str> = if args[0] == "aircraft" { parity_c2.lines("$work/designs-${args[4]}.txt")? } else { [] }
                 provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, lua.Native } {
-                    let told = try mounted(mut out, move words, work, args[2], args[4])
+                    let told = match args[0] {
+                        "content" => try mounted(mut out, move words, work, args[2], args[4])
+                        "sprites" => try sprites_of(mut out, move words, work, args[2], args[4])
+                        _ => try aircraft(mut out, move words, work, args[2], args[4], designs)
+                    }
                     if told is .Err(failure) {
                         std.sys.Stdio.eprintln(failure.why)
                         return 1
