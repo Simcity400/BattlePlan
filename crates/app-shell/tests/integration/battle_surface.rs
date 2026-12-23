@@ -176,7 +176,6 @@ fn a_battle_whose_attacker_country_is_not_recorded_says_data_missing_and_asks_fo
 fn two_battle_windows_play_their_own_clocks_and_neither_moves_the_other_or_the_campaign(bench: &mut Bench) {
     bench.reset(Area::new(0.0, 40.0, 1280.0, 760.0), 1.0);
     let first = bench.open(Some("ATT"));
-    bench.sync();
     let second_subject = battle::subject(&KEY.encode(), OccurrenceId { born: 100, id: 0 });
     let mut later = opening(battle::LAND, &second_subject);
     later.hour = 300;
@@ -219,13 +218,13 @@ fn opening_a_battle_while_the_campaign_plays_pauses_it_and_only_the_last_close_r
     assert!(details.step(DetailsEvent::Open(opening(battle::LAND, &subject))).effects().is_empty() && details.windows().len() == 1, "asking for it again changes nothing");
     assert!(details.step(DetailsEvent::Raise(first)).effects().is_empty(), "nor does raising it");
     let seen = details.step(DetailsEvent::Seen { id: first, playing: true }).effects();
-    assert_eq!(seen, [DetailsEffect::Pause, DetailsEffect::Focus(first)], "the first battle window pauses a playing campaign and takes the keyboard once it is seen");
+    assert_eq!(seen, [DetailsEffect::Pause], "the first battle window pauses a playing campaign once it is seen");
     assert!(details.waiting().is_none() && details.step(DetailsEvent::Seen { id: first, playing: true }).effects().is_empty());
     let mut naval = opening(battle::NAVAL, "combat:7:90@90.0");
     naval.title = battle::NAVAL_TITLE.into();
     details.step(DetailsEvent::Open(naval));
     let second = details.top().unwrap().id;
-    assert_eq!(details.step(DetailsEvent::Seen { id: second, playing: false }).effects(), [DetailsEffect::Focus(second)], "a second window does not pause twice");
+    assert!(details.step(DetailsEvent::Seen { id: second, playing: false }).effects().is_empty(), "a second window does not pause twice");
     assert!(!details.step(DetailsEvent::Close(first)).effects().contains(&DetailsEffect::Resume), "closing one battle cannot resume under another");
     assert!(details.step(DetailsEvent::Close(second)).effects().contains(&DetailsEffect::Resume), "the last owned close resumes");
     assert_eq!(app_shell::details::spec(battle::LAND).map(|spec| (spec.fit, spec.pauses)), Some((app_state::details::Fit::Centred, true)));

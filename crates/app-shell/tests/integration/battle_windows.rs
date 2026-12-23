@@ -277,8 +277,7 @@ impl Bench {
         self.sync();
         assert_eq!(self.details.waiting().map(|window| window.id), Some(id), "nothing is shown before it is known whether there is a battle");
         assert!(self.battles.access(&self.details, 1.0).iter().all(|window| window.id != id), "nor heard of");
-        self.details.step(DetailsEvent::Open(opening(battle::SINKING, &subject, battle::SINKING_TITLE, 201)));
-        assert_eq!(self.details.windows().iter().filter(|window| window.subject == subject).count(), 1, "a second press an hour later asks for the window that is already on its way");
+        assert_eq!(self.details.find(battle::SINKING, &subject, 201).map(|window| window.id), Some(id), "a second press an hour later asks for the window that is already on its way");
         let resolution = SinkingResolution { summary: Some(sample_sinking(None)), linked: Err(game_model::battle_link::NO_BATTLE_FOR_SINKING.to_owned()), retryable };
         self.battles.sinking_resolved(id, Ok(resolution));
         id

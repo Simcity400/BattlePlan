@@ -287,12 +287,9 @@ impl Details {
         if !size_ok || opening.source.is_some_and(|source| !source.finite()) {
             return Outcome::refuse(NO_SUBJECT);
         }
-        if let Some(id) = self.find(&opening.endpoint, &opening.subject, opening.hour).map(|window| window.id) {
-            let mut out = self.end_waiting(Some(id));
-            out.extend(self.at(id).map(|at| self.raise(at).effects()).into_iter().flatten());
-            return Outcome::Applied(out);
+        if let Some(at) = self.windows.iter().position(|window| window.endpoint == opening.endpoint && window.subject == opening.subject && window.hour == opening.hour) {
+            return self.raise(at);
         }
-        let ended = self.end_waiting(None);
         let viewport = self.viewport.unwrap_or(Area::new(0.0, 0.0, opening.size.0, opening.size.1));
         let parent = opening.parent.and_then(|parent| self.window(parent)).map(|window| window.rect);
         let rect = place(opening.size, opening.fit, opening.source, parent, viewport);
@@ -315,11 +312,7 @@ impl Details {
             seen: false,
             late: false,
         });
-        Outcome::Applied(ended)
-    }
-
-    fn end_waiting(&mut self, but: Option<DetailId>) -> Vec<DetailsEffect> {
-        self.waiting().map(|window| window.id).filter(|id| Some(*id) != but).map(|id| self.close(id).effects()).unwrap_or_default()
+        Outcome::none()
     }
 
     fn raise(&mut self, at: usize) -> Outcome<DetailsEffect> {

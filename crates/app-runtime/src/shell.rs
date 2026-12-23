@@ -991,7 +991,7 @@ struct Routing {
     zoom: ZoomWheel,
     event: Option<egui::Event>,
     hovered: Option<Surface>,
-    awaited: Option<(app_state::details::DetailId, f64)>,
+    awaited: BTreeMap<app_state::details::DetailId, f64>,
     dismissing: Option<app_state::details::DetailId>,
     arrived: Option<app_state::details::DetailId>,
     pointer: Option<egui::Pos2>,
@@ -5430,15 +5430,27 @@ impl Shell {
             (None, _) => crate::details::game::title(&endpoint).or_else(|| crate::details::reader::title(&endpoint)).map_or_else(|| subject.clone(), str::to_owned),
         };
         let opening = app_state::details::Opening { endpoint, subject, title, from, source, size: spec.size, fit: spec.fit, shown, hour, stamp: self.dashboard.generation(), parent: None, pauses: spec.pauses, clock };
-        self.act(AppEvent::Details(DetailsEvent::Open(opening)));
+        self.ask_for(opening);
         self.redraw = true;
     }
 
-    fn return_to(&mut self, id: app_state::details::DetailId) {
-        if let Some(other) = self.app.details().waiting().map(|window| window.id).filter(|other| *other != id) {
-            self.act(AppEvent::Details(DetailsEvent::Close(other)));
+    fn ask_for(&mut self, opening: app_state::details::Opening) {
+        if let Some(existing) = self.app.details().find(&opening.endpoint, &opening.subject, opening.hour).map(|window| window.id) {
+            return self.return_to(existing);
         }
+        self.give_up_waiting(None);
+        self.act(AppEvent::Details(DetailsEvent::Open(opening)));
+    }
+
+    fn return_to(&mut self, id: app_state::details::DetailId) {
+        self.give_up_waiting(Some(id));
         self.act(AppEvent::Details(DetailsEvent::Raise(id)));
+    }
+
+    fn give_up_waiting(&mut self, but: Option<app_state::details::DetailId>) {
+        if let Some(waiting) = self.app.details().waiting().map(|window| window.id).filter(|id| Some(*id) != but) {
+            self.act(AppEvent::Details(DetailsEvent::Close(waiting)));
+        }
     }
 
     fn ready(&self, window: &app_state::details::Window) -> bool {
@@ -5449,15 +5461,15 @@ impl Shell {
         if !self.details_shown() {
             return;
         }
-        if let Some(window) = self.app.details().waiting() {
-            let (id, late) = (window.id, window.late);
-            if self.ready(window) {
+        let unseen: Vec<_> = self.app.details().windows().iter().filter(|window| !window.seen).map(|window| (window.id, self.ready(window), window.late)).collect();
+        self.routing.awaited.retain(|id, _| unseen.iter().any(|(unseen, ..)| unseen == id));
+        for (id, ready, late) in unseen {
+            if ready {
                 self.act(AppEvent::Details(DetailsEvent::Seen { id, playing: false }));
                 self.routing.arrived = Some(id);
                 self.redraw = true;
             } else if !late {
-                let due = self.routing.awaited.filter(|(held, _)| *held == id).map_or(self.time + app_state::details::PATIENCE, |(_, due)| due);
-                self.routing.awaited = Some((id, due));
+                let due = *self.routing.awaited.entry(id).or_insert(self.time + app_state::details::PATIENCE);
                 if self.time >= due {
                     self.act(AppEvent::Details(DetailsEvent::Late(id)));
                     self.redraw = true;
@@ -5491,7 +5503,7 @@ impl Shell {
                 opening.hour = above.hour;
             }
         }
-        self.act(AppEvent::Details(DetailsEvent::Open(opening)));
+        self.ask_for(opening);
         self.redraw = true;
     }
 

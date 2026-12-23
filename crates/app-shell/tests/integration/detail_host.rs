@@ -172,19 +172,6 @@ fn switching_subjects_releases_the_original_open_target(bench: &mut Bench) {
     assert_ne!(bench.details.top().unwrap().id, id);
 }
 
-fn a_second_link_opened_inside_a_window_ends_the_waiting_of_the_first(bench: &mut Bench) {
-    bench.reset(Area::new(0.0, 40.0, 1280.0, 760.0), 1.0);
-    let parent = bench.open("A", Area::new(100.0, 100.0, 40.0, 20.0), 3);
-    bench.sync();
-    let mut link = |subject: &str| {
-        bench.details.step(DetailsEvent::Open(Opening { from: Origin::Detail { id: parent, key: 1 }, source: None, parent: Some(parent), ..opening(subject, Area::new(100.0, 100.0, 40.0, 20.0)) }));
-        bench.details.windows().iter().map(|window| window.subject.clone()).collect::<Vec<_>>()
-    };
-    assert_eq!(link("first"), ["A", "first"]);
-    assert_eq!(link("second"), ["A", "second"], "one window waits at a time");
-    assert_eq!(link("A"), ["A"], "and going back to one that is open ends the waiting too");
-}
-
 fn a_window_dragged_past_the_viewport_is_clipped_to_it_for_drawing_and_hit_testing(bench: &mut Bench) {
     bench.reset(Area::new(0.0, 40.0, 640.0, 400.0), 1.0);
     let a = bench.open("A", Area::new(100.0, 100.0, 40.0, 20.0), 3);
@@ -540,7 +527,6 @@ fn detail_host_windows_hit_test_scroll_clip_report_cost_and_activate() {
     two_overlapping_windows_hit_test_in_the_order_they_draw_and_raising_one_changes_both(&mut bench);
     designers_keep_the_hour_they_opened_during_playback(&mut bench);
     switching_subjects_releases_the_original_open_target(&mut bench);
-    a_second_link_opened_inside_a_window_ends_the_waiting_of_the_first(&mut bench);
     a_window_dragged_past_the_viewport_is_clipped_to_it_for_drawing_and_hit_testing(&mut bench);
     a_long_list_scrolls_inside_its_window_and_only_visible_rows_are_published(&mut bench);
     the_host_retains_no_colour_target_and_reports_what_each_window_costs(&mut bench);

@@ -934,32 +934,37 @@ fn a_window_that_is_still_being_read_is_named_takes_no_key_and_is_shown_when_the
 #[test]
 fn a_press_held_while_a_window_appears_still_does_what_it_says_and_the_window_takes_the_keyboard_after_it() {
     use app_state::layout::{Cell, OptionValue, Share};
-    use replay_data::rows::{DivisionTemplateIconRow, DivisionTemplateRow, Recorded, TableId, TableRows, TemplateSettings};
+    use replay_data::rows::{DivisionTemplateIconRow, DivisionTemplateRow, FactionMemberRow, FactionRow, Recorded, TableId, TableRows, TemplateSettings};
     use replay_frame::frame::TableView;
     app_shell::install();
     let run = Run::unscaled("held-press");
     let recording = run.dir.join("templates.battleplan");
     const NAMES: [&str; 2] = ["Walkers", "Riders"];
+    const FACTION: &str = "Zenith Accord";
     dashboard_base::test_fixtures::fixture_loads_with(&recording, dashboard_base::test_fixtures::CAMPAIGN, &[(0..24, 0)], &|_, frame| {
         let templates = || (0u32..).zip(NAMES).map(|(at, name)| (at, u64::from(at) + 7, name));
         let named = templates().map(|(_, template, name)| DivisionTemplateRow { template, owner: 701, name: name.as_bytes().to_vec(), ..Default::default() }).collect();
         let set = templates().map(|(at, template, _)| DivisionTemplateIconRow { template, settings: Recorded::Value(Some(std::sync::Arc::new(TemplateSettings { roster_ordinal: at, ..Default::default() }))), ..Default::default() }).collect();
-        for (table, rows) in [(TableId::DivisionTemplates, TableRows::DivisionTemplates(named)), (TableId::DivisionTemplateIcons, TableRows::DivisionTemplateIcons(set))] {
+        let factions = vec![FactionRow { id: 1, name: FACTION.as_bytes().to_vec(), ..Default::default() }];
+        let members = vec![FactionMemberRow { country: 701, faction: 1, ordinal: 0 }];
+        for (table, rows) in [(TableId::DivisionTemplates, TableRows::DivisionTemplates(named)), (TableId::DivisionTemplateIcons, TableRows::DivisionTemplateIcons(set)), (TableId::Factions, TableRows::Factions(factions)), (TableId::FactionMembers, TableRows::FactionMembers(members))] {
             frame.tables[table.index()] = TableView::Complete(rows).into();
         }
     });
     let recording = recording.to_string_lossy().into_owned();
     let mut table = place_view("division-template", "default", 1, Cell { x: Share::ZERO, y: 0, w: Share::new(2, 3), h: 10 });
     table.options.insert("country".into(), OptionValue::Country(Some("ZZA".into())));
-    pages_file(&run, &custom_page(vec![table]));
+    let timeline = place_view("factions", "default", 2, Cell { x: Share::new(2, 3), y: 0, w: Share::new(1, 3), h: 10 });
+    pages_file(&run, &custom_page(vec![table, timeline]));
     let folders = ["--game", &run.path("no-game"), "--user", &run.path("no-user")];
     let rest = || vec![frames(2), json!("settle"), frames(2), json!("settle"), frames(2)];
     let probe = run.play(script([opened(&recording), rest()]), &folders);
-    let rows = NAMES.map(|name| -> [f64; 4] {
-        let nodes = widget(&probe, 1)["semantics"].clone();
-        let node = nodes.as_array().unwrap().iter().find(|node| node["role"] == "Row" && node["name"].as_str().is_some_and(|said| said.contains(name))).unwrap_or_else(|| panic!("{name} is a row of the table: {nodes:#}"));
+    let place = |placement: u64, role: &str, name: &str| -> [f64; 4] {
+        let nodes = widget(&probe, placement)["semantics"].clone();
+        let node = nodes.as_array().unwrap().iter().find(|node| node["role"] == role && node["name"].as_str().is_some_and(|said| said.contains(name))).unwrap_or_else(|| panic!("{name} is a {role} on the page: {nodes:#}"));
         serde_json::from_value(node["shown"].clone()).unwrap()
-    });
+    };
+    let rows = NAMES.map(|name| place(1, "Row", name));
     let at = |[x0, y0, x1, y1]: [f64; 4]| json!({ "x": f64::midpoint(x0, x1), "y": f64::midpoint(y0, y1) });
     let seen = |name: &str| vec![json!({ "snapshot": run.path(&format!("{name}.json")) }), json!({ "shot": run.path(&format!("{name}.png")) })];
     let title = app_shell::details::game::title(app_shell::details::game::DIVISION).unwrap();
@@ -967,7 +972,11 @@ fn a_press_held_while_a_window_appears_still_does_what_it_says_and_the_window_ta
         opened(&recording),
         rest(),
         seen("rest"),
-        vec![json!("hold-pool"), json!({ "click": at(rows[0]) }), frames(20)],
+        vec![json!("hold-pool"), json!({ "click": at(rows[1]) }), frames(3), json!({ "click": at(place(2, "ListItem", FACTION)) }), frames(3)],
+        seen("replaced"),
+        vec![json!({ "key": { "name": "Escape" } }), frames(2)],
+        seen("given-up"),
+        vec![json!({ "click": at(rows[0]) }), frames(20)],
         seen("waiting"),
         vec![json!({ "down": at(rows[1]) }), frames(2), json!("release-pool"), json!({ "rest-until": { "label": title, "seconds": 60 } }), frames(3)],
         seen("held"),
@@ -978,6 +987,10 @@ fn a_press_held_while_a_window_appears_still_does_what_it_says_and_the_window_ta
         vec![json!("release-pool")],
     ]);
     run.play(steps, &folders);
+    let opening = |name: &str| labels(&run.snapshot(&format!("{name}.json"))).into_iter().find(|label| label.starts_with("Opening "));
+    let faction = app_shell::details::reader::title(app_shell::details::reader::FACTION).unwrap();
+    assert_eq!(opening("replaced"), Some(format!("Opening {faction}")), "the window asked for last is the one that is on its way");
+    assert_eq!(opening("given-up"), None, "and the one asked for before does not wait behind it");
     let looks = |name: &str| rows.map(|row| pixels(&run, name, row.map(|side| side.round() as usize)));
     let (before, waiting) = (looks("rest"), looks("waiting"));
     assert_eq!([waiting[0] != before[0], waiting[1] != before[1]], [true, false], "the row under the pointer stays lit after the click, and only that one");
