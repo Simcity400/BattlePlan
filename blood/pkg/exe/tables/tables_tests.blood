@@ -1,0 +1,60 @@
+namespace exe.tables
+
+priv fn made_up(folding: exe.Part<exe.folding.FoldingTable>, cursors: exe.Part<exe.cursors.CursorTable>) -> Tables {
+    let sha256 = [3u8; 32]
+    Tables { folding: folding.clone(), cursors: cursors.clone(), ..Tables.without(exe.build.Identity { size: 7, sha256 }, "synthetic") }
+}
+priv fn withheld<T>(part: str, reason: str) -> exe.Part<T> { exe.Part.without(exe.Withheld { part: part.clone(), reason: reason.clone() }) }
+
+test "recorded words are proven by their own spelling" {
+    let unselected: game.values.fixed_tokens.FixedToken = .Unselected
+    let words = exe.keywords.KeywordTables.synthetic([(unselected.id(), "synthetic_name")], [], true, [])
+    let tables = Tables { keywords: exe.Part.of(words), ..Tables.without(exe.build.BUILD_1_20_1.identity(), "synthetic") }
+    assert tables.keywords.get_view()?.fixed(unselected)? == "synthetic_name"
+    let again = Tables.from_recorded(tables.encode())?
+    let recorded = again.keywords.get_view()?
+    assert (try recorded.fixed(unselected)).err() == .Some(exe.Invalid { why: unselected.mismatch() })
+    assert (if recorded.by_id(unselected.id()) is .Some(name) { name == "synthetic_name" } else { false })
+}
+
+test "folding and cursors come back as they were" {
+    let folding = exe.folding.FoldingTable.from_pairs([(0x100, 0x61), (0x1e9e, 0x53)])?
+    let found = [exe.cursors.CursorSlot.validated("gfx/cursors/alpha.cur"), exe.cursors.CursorSlot.validated(""), exe.cursors.CursorSlot.validated("gfx/alt/beta.ani")]
+    let cursors = exe.cursors.CursorTable.from_found(found, 3, [(exe.cursors.CursorAction.Normal, 0u32), (.NoMove, 1), (.DragSelect, 2)])
+    let encoded = made_up(exe.Part.of(folding.clone()), exe.Part.of(cursors.clone())).encode()
+    let decoded = Tables.from_recorded(encoded)?
+    assert decoded.folding.get_view()? == folding && decoded.cursors.get_view()? == cursors
+    let table = decoded.cursors.get_view()?
+    assert table.path_for(.Normal)? == "gfx/cursors/alpha.cur" && table.path_for(.DragSelect)? == "gfx/alt/beta.ani"
+    assert (if (try table.path_for(.NoMove)) is .Err(refusal) { refusal.why.contains("empty cursor path") } else { false })
+
+    let without = Tables.from_recorded(made_up(withheld(FOLDING, "no run"), withheld(CURSORS, "no anchor")).encode())?
+    assert without.folding.withheld() == .Some(exe.Withheld { part: FOLDING, reason: "no run" })
+    assert without.cursors.withheld() == .Some(exe.Withheld { part: CURSORS, reason: "no anchor" })
+    assert without.identity.sha256 == [3u8; 32]
+
+    let later = encoded.clone()
+    later[4] = 2
+    assert (try Tables.from_recorded(later)).is_err()
+
+    // The list of three bindings at the end becomes one with two places for the same action.
+    let conflicting = std.bytes.Bytes.from_vec(encoded.view_of()[..encoded.len() - 19].to_vec())
+    conflicting.push_u32_le(3)
+    for (action, slot) in [(0u8, 0u32), (0, 2), (1, 2)] {
+        conflicting.push_byte(action)
+        conflicting.push_u32_le(slot)
+    }
+    let table = Tables.from_recorded(conflicting)?
+    let refusal = (try table.cursors.get_view()?.path_for(.Normal)).err()
+    assert refusal == .Some(exe.Invalid { why: "normal: conflicting recorded cursor slots (0 and 2)" })
+    assert table.cursors.get_view()?.path_for(.DragSelect)? == "gfx/alt/beta.ani"
+}
+
+test "a file that is no executable leaves the variables and names the image" {
+    provide { std.tasks.PoolTasks } {
+        let tables = Tables.decode(exe.build.Identity.of(b"x"), b"x".to_vec(), .Err("dynamic variable documentation could not be read: gone"))
+        assert "${tables.keywords.withheld() ?? exe.Withheld { part: "", reason: "" }}" == "keyword table withheld: requires executable image, which is withheld (PE file span is truncated)"
+        assert "${tables.variables.withheld() ?? exe.Withheld { part: "", reason: "" }}" == "built-in variable names withheld: dynamic variable documentation could not be read: gone"
+        assert tables.withheld().len() == 9 && tables.fixed_words() is .Unknown
+    }
+}
