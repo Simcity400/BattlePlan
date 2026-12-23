@@ -937,7 +937,7 @@ impl App {
         match back {
             Origin::Widget { placement, .. } if self.pages.placement(placement).is_some() => Surface::Widget(placement),
             Origin::Widget { .. } if self.location == Location::Analytics => Surface::Dashboard,
-            Origin::Detail { id, .. } if self.details.window(id).is_some() => Surface::Detail(id),
+            Origin::Detail { id, .. } if self.details.window(id).is_some_and(|window| window.seen) => Surface::Detail(id),
             Origin::Map if self.location == Location::Map => Surface::Map(0),
             Origin::Widget { .. } | Origin::Detail { .. } | Origin::Map | Origin::Chrome => Surface::Chrome,
         }
@@ -1301,9 +1301,9 @@ impl App {
                 self.playback.step(event).map(|never| match never {})
             }
             AppEvent::Details(DetailsEvent::Shown(_) | DetailsEvent::Transport) => Outcome::Ignored(Ignored::NotNow),
-            AppEvent::Details(DetailsEvent::Open(mut opening)) => {
-                opening.playing = self.sample().is_some_and(|sample| sample.playing);
-                self.detailed(DetailsEvent::Open(opening))
+            AppEvent::Details(DetailsEvent::Seen { id, .. }) => {
+                let playing = self.sample().is_some_and(|sample| sample.playing);
+                self.detailed(DetailsEvent::Seen { id, playing })
             }
             AppEvent::Details(event) => self.detailed(event),
             AppEvent::Pages(PagesEvent::Change(..) | PagesEvent::CommitAll) => Outcome::Ignored(Ignored::NotNow),
