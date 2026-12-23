@@ -618,6 +618,49 @@ pub fn read_tags(layers: content.layers.Layers, names: content.script.key_names.
     tags
 }
 
+/// A file as it reads if the files before it define the groups in `known` and all of them can be read.
+priv struct Ahead { bytes: Vec<u8>, known: std.BTreeSet<Vec<u8>>, read: FileRead }
+priv struct Named { bytes: Vec<u8>, groups: Vec<Vec<u8>> }
+/// Reads all files at once, each with the groups that the files before it seem to define.
+priv fn read_ahead(layers: content.layers.Layers, paths: [Vec<u8>], first: Groups, names: content.script.key_names.KeyNames, rules: Result<Vec<exe.auxiliary.Rule>, str>) -> Vec<Ahead> needs { content.Reading } fails { content.Failure } {
+    let running = first.known.clone()
+    let work: Vec<(Vec<u8>, Groups)> = []
+    let files = std.tasks.par_map(paths) { path => try read_named(layers, path, names) }
+    for file in move files {
+        match move file {
+            .Ok(file) => {
+                work.push((file.bytes, Groups { known: running.clone(), unknown: .None, ..first.clone() }))
+                for group in file.groups { let _ = running.insert(group.clone()) }
+            }
+            .Err(failure) => fail failure
+        }
+    }
+    let words = layers.words()
+    let reads = std.tasks.par_map(work) { file => read_file(words, file.0, file.1, names, rules) }
+    let ahead: Vec<Ahead> = []
+    let at: u64 = 0
+    for read in move reads {
+        ahead.push(Ahead { bytes: work[at].0.clone(), known: work[at].1.known.clone(), read })
+        at += 1
+    }
+    ahead
+}
+priv fn read_named(layers: content.layers.Layers, path: [u8], names: content.script.key_names.KeyNames) -> Named needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read(path)?
+    let groups = group_identities(layers.words(), bytes, names)
+    Named { bytes, groups }
+}
+/// The names of the groups of a file, as the game registers them.
+priv fn group_identities(words: content.script.Vocabulary, input: [u8], names: content.script.key_names.KeyNames) -> Vec<Vec<u8>> {
+    let read = content.script.native.read<bool>(words, input, .KeepMark, .File(false), .Some(names), { inside, field => if inside { .SkipIfOpen } else if field.keyword_is("ideas") { .Object(true) } else { .Skip } })
+    let groups: Vec<Vec<u8>> = []
+    for root in read.items {
+        if !root.keyword_is("ideas") { continue }
+        for group in content.politics.entries(root.value) { if identity(content.politics.key_of(group)) is .Some(own) { groups.push(own) } }
+    }
+    groups
+}
+
 /// The ideas, the advisors that the groups of `officers` define, and what a person should hear.
 pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, officers: [str]) -> (IdeaContent, content.names.characters.Characters, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } {
     let database = Database.new()
@@ -629,12 +672,17 @@ pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNa
     for tags in [true, false] {
         let own_names = names.at(if tags { .IdeaTags } else { .Late })
         let what = if tags { "Idea categories" } else { "Ideas" }
-        for path in content.politics.text_files(layers, if tags { "common/idea_tags/" } else { "common/ideas/" })? {
-            let shown = content.politics.shown(path)
+        let paths = content.politics.text_files(layers, if tags { "common/idea_tags/" } else { "common/ideas/" })?
+        let files = read_ahead(layers, paths, database.known(if tags { .Tags } else { .Ideas }, officers), own_names, known_rules)?
+        let at: u64 = 0
+        for file in move files {
+            let shown = content.politics.shown(paths[at])
+            at += 1
             coverage.next_file()
             advisors.next_file()
-            let bytes = layers.read(path)?
-            let FileRead { declared, refused_tokens, stop, notes } = read_file(layers.words(), bytes, database.known(if tags { .Tags } else { .Ideas }, officers), own_names, known_rules)
+            let groups = database.known(if tags { .Tags } else { .Ideas }, officers)
+            let Ahead { bytes, known, read } = move file
+            let FileRead { declared, refused_tokens, stop, notes } = if known == groups.known && database.unknown is .None { read } else { read_file(layers.words(), bytes, groups, own_names, known_rules) }
             for note in notes { warnings.push(content.parser.Diagnostic { kind: note.kind, text: "$what in $shown: ${note.text}." }) }
             let before = database.tags.categories.len()
             let (defined, file_advisors) = database.apply(move declared)

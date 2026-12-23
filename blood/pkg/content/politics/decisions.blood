@@ -148,6 +148,12 @@ priv fn decision_field(field: content.script.native.Field) -> content.script.nat
     }
 }
 priv struct ParsedFile { read: content.script.native.Read, lines: Vec<u32>, undecided: Vec<content.script.modifiers.Undecided> }
+priv struct ReadFile { bytes: Vec<u8>, parsed: ParsedFile }
+priv fn read_file(layers: content.layers.Layers, path: [u8], names: content.script.key_names.KeyNames) -> ReadFile needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read(path)?
+    let parsed = parse_file(layers.words(), bytes, names)
+    ReadFile { bytes, parsed }
+}
 priv fn parse_file(words: content.script.Vocabulary, bytes: [u8], names: content.script.key_names.KeyNames) -> ParsedFile {
     let lines: Vec<u32> = []
     let undecided: Vec<content.script.modifiers.Undecided> = []
@@ -373,10 +379,14 @@ pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNa
     }
     balances.for_each { _, category => if category.len() > 0 { let _ = database.power_balance_categories.insert(category.clone()) } }
     let paths = layers.directory_files("common/decisions", ".txt")?
-    for file in 0..paths.len() {
-        let bytes = layers.read(paths[file])?
-        let parsed = parse_file(layers.words(), bytes, names)
-        database.append(file, bytes, content.politics.shown(paths[file]), parsed)
+    let files = std.tasks.par_map(paths) { path => try read_file(layers, path, names) }
+    let at: u64 = 0
+    for file in move files {
+        match move file {
+            .Ok(file) => database.append(at, file.bytes, content.politics.shown(paths[at]), file.parsed)
+            .Err(failure) => fail failure
+        }
+        at += 1
     }
     database
 }
