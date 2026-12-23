@@ -4,34 +4,34 @@ namespace engine.equipment
 @derive(Copy)
 pub struct EquipmentVariantDesign {}
 
-/// Fields of the design that others read too. All of them lie behind the strength: read them through `exe.sites.after_strength`.
+/// Fields of the design that others read too.
 pub const EquipmentVariantDesign.TERRAIN_ATTRITION: engine.memory.Field<EquipmentVariantDesign, u64> = engine.memory.Field { offset: 0x3a0 }
 pub const EquipmentVariantDesign.PARENT: engine.memory.Field<EquipmentVariantDesign, u64> = engine.memory.Field { offset: 0x3f8 }
 pub const EquipmentVariantDesign.DIVISION_NAMES_GROUP: engine.memory.Field<EquipmentVariantDesign, u64> = engine.memory.Field { offset: 0x480 }
 pub const EquipmentVariantDesign.DESIGN_TEAM_TRAITS: engine.memory.Field<EquipmentVariantDesign, i32> = engine.memory.Field { offset: 0x4b0 }
 
-priv const MISSION_GROUPS: engine.memory.Field<EquipmentVariant, engine.memory.List> = engine.memory.Field { offset: 0x370 }
-priv const MODULE_MISSION_EXCLUSIONS: engine.memory.Field<EquipmentVariant, engine.memory.List> = engine.memory.Field { offset: 0x388 }
-priv const TERRAIN_ATTRITION: engine.memory.Field<EquipmentVariant, engine.memory.List> = engine.memory.Field { offset: 0x3a0 }
-priv const NICHES: engine.memory.Field<EquipmentVariant, engine.memory.List> = engine.memory.Field { offset: 0x3b8 }
-priv const BUILD_COST: engine.memory.Field<EquipmentVariant, i64> = engine.memory.Field { offset: 0x3d0 }
-priv const BUILD_RESOURCES: engine.memory.Field<EquipmentVariant, engine.memory.List> = engine.memory.Field { offset: 0x3d8 }
-priv const PARENT: engine.memory.Field<EquipmentVariant, u64> = engine.memory.Field { offset: 0x3f8 }
-priv const MODULE_PRIORITY_SUM: engine.memory.Field<EquipmentVariant, i32> = engine.memory.Field { offset: 0x418 }
-priv const MAX_VERSION: engine.memory.Field<EquipmentVariant, u8> = engine.memory.Field { offset: 0x41d }
-priv const IS_FRAME: engine.memory.Field<EquipmentVariant, u8> = engine.memory.Field { offset: 0x41e }
-priv const MANPOWER: engine.memory.Field<EquipmentVariant, i32> = engine.memory.Field { offset: 0x420 }
-priv const AUTO_UPGRADED: engine.memory.Field<EquipmentVariant, u8> = engine.memory.Field { offset: 0x425 }
-priv const HIGHLIGHT: engine.memory.Field<EquipmentVariant, u8> = engine.memory.Field { offset: 0x426 }
-priv const CAN_UPGRADE_TYPE: engine.memory.Field<EquipmentVariant, u8> = engine.memory.Field { offset: 0x427 }
-priv const CAN_UPGRADE_VARIANT: engine.memory.Field<EquipmentVariant, u8> = engine.memory.Field { offset: 0x428 }
-priv const CAN_UPGRADE_MODULES: engine.memory.Field<EquipmentVariant, u8> = engine.memory.Field { offset: 0x429 }
-priv const PENDING_PARENT_VERSION: engine.memory.Field<EquipmentVariant, i16> = engine.memory.Field { offset: 0x42a }
-priv const ROLE_ICON_INDEX: engine.memory.Field<EquipmentVariant, i32> = engine.memory.Field { offset: 0x42c }
-priv const DIVISION_NAMES_GROUP: engine.memory.Field<EquipmentVariant, u64> = engine.memory.Field { offset: 0x480 }
-priv const DESIGN_TEAM: engine.memory.Field<EquipmentVariant, u64> = engine.memory.Field { offset: 0x488 }
-priv const DESIGN_TEAM_BONUS: engine.memory.Field<EquipmentVariant, engine.memory.List> = engine.memory.Field { offset: 0x498 }
-priv const DESIGN_TEAM_TRAITS: engine.memory.Field<EquipmentVariant, i32> = engine.memory.Field { offset: 0x4b0 }
+priv const MISSION_GROUPS: engine.memory.Moved<EquipmentVariant, engine.memory.List> = engine.memory.Moved { original: 0x370 }
+priv const MODULE_MISSION_EXCLUSIONS: engine.memory.Moved<EquipmentVariant, engine.memory.List> = engine.memory.Moved { original: 0x388 }
+priv const TERRAIN_ATTRITION: engine.memory.Moved<EquipmentVariant, engine.memory.List> = engine.memory.Moved { original: 0x3a0 }
+priv const NICHES: engine.memory.Moved<EquipmentVariant, engine.memory.List> = engine.memory.Moved { original: 0x3b8 }
+priv const BUILD_COST: engine.memory.Moved<EquipmentVariant, i64> = engine.memory.Moved { original: 0x3d0 }
+priv const BUILD_RESOURCES: engine.memory.Moved<EquipmentVariant, engine.memory.List> = engine.memory.Moved { original: 0x3d8 }
+priv const PARENT: engine.memory.Moved<EquipmentVariant, u64> = engine.memory.Moved { original: 0x3f8 }
+priv const MODULE_PRIORITY_SUM: engine.memory.Moved<EquipmentVariant, i32> = engine.memory.Moved { original: 0x418 }
+priv const MAX_VERSION: engine.memory.Moved<EquipmentVariant, u8> = engine.memory.Moved { original: 0x41d }
+priv const IS_FRAME: engine.memory.Moved<EquipmentVariant, u8> = engine.memory.Moved { original: 0x41e }
+priv const MANPOWER: engine.memory.Moved<EquipmentVariant, i32> = engine.memory.Moved { original: 0x420 }
+priv const AUTO_UPGRADED: engine.memory.Moved<EquipmentVariant, u8> = engine.memory.Moved { original: 0x425 }
+priv const HIGHLIGHT: engine.memory.Moved<EquipmentVariant, u8> = engine.memory.Moved { original: 0x426 }
+priv const CAN_UPGRADE_TYPE: engine.memory.Moved<EquipmentVariant, u8> = engine.memory.Moved { original: 0x427 }
+priv const CAN_UPGRADE_VARIANT: engine.memory.Moved<EquipmentVariant, u8> = engine.memory.Moved { original: 0x428 }
+priv const CAN_UPGRADE_MODULES: engine.memory.Moved<EquipmentVariant, u8> = engine.memory.Moved { original: 0x429 }
+priv const PENDING_PARENT_VERSION: engine.memory.Moved<EquipmentVariant, i16> = engine.memory.Moved { original: 0x42a }
+priv const ROLE_ICON_INDEX: engine.memory.Moved<EquipmentVariant, i32> = engine.memory.Moved { original: 0x42c }
+priv const DIVISION_NAMES_GROUP: engine.memory.Moved<EquipmentVariant, u64> = engine.memory.Moved { original: 0x480 }
+priv const DESIGN_TEAM: engine.memory.Moved<EquipmentVariant, u64> = engine.memory.Moved { original: 0x488 }
+priv const DESIGN_TEAM_BONUS: engine.memory.Moved<EquipmentVariant, engine.memory.List> = engine.memory.Moved { original: 0x498 }
+priv const DESIGN_TEAM_TRAITS: engine.memory.Moved<EquipmentVariant, i32> = engine.memory.Moved { original: 0x4b0 }
 
 /// Everything of a design that its inner state is made from. `STATS` has one figure more in Postern 1.20.2.
 priv const DESIGN_PARTS: [engine.memory.Part; 7] = [
@@ -43,17 +43,13 @@ priv const DESIGN_PARTS: [engine.memory.Part; 7] = [
     engine.memory.Part { from: 0x425, length: 11 }
     engine.memory.Part { from: 0x480, length: 52 }
 ]
-struct DesignShape { original: engine.memory.Shape<EquipmentVariant>, updated: engine.memory.Shape<EquipmentVariant> }
-priv const DESIGN_SHAPE: DesignShape = design_shape()
-priv fn design_shape() -> DesignShape {
+const DESIGN_SHAPE: engine.memory.MovedShape<EquipmentVariant> = design_shape()
+priv fn design_shape() -> engine.memory.MovedShape<EquipmentVariant> {
     let original = DESIGN_PARTS.to_vec()
-    original.push(engine.memory.Part { from: 0x100, length: 78 * 8 })
-    let updated = behind(DESIGN_PARTS, 0x2f0)
-    updated.push(engine.memory.Part { from: 0x100, length: 79 * 8 })
-    DesignShape { original: engine.memory.Shape.new(original), updated: engine.memory.Shape.new(updated) }
-}
-fn DesignShape.current(shape: DesignShape) -> view engine.memory.Shape<EquipmentVariant> from { shape } needs { exe.sites.Sites } {
-    if exe.sites.Sites.is_postern_1_20_2() { shape.updated } else { shape.original }
+    let postern: Vec<engine.memory.Part> = [if part.from >= 0x2f0 { engine.memory.Part { from: part.from + 8, length: part.length } } else { part } for part in DESIGN_PARTS]
+    original.push(engine.memory.Part { from: EquipmentVariant.STATS.offset, length: 78 * 8 })
+    postern.push(engine.memory.Part { from: EquipmentVariant.STATS.offset, length: 79 * 8 })
+    engine.memory.MovedShape.both(engine.memory.Shape.new(original), engine.memory.Shape.new(postern))
 }
 
 /// The objects a design hangs on: its bonus sources, and the owner with his production status when it has named bonuses.
@@ -102,11 +98,11 @@ priv fn check_design_table(object: u64, table: exe.Rva, other: str) needs { engi
 /// A design whose fields were copied ahead.
 priv struct HeldDesign { rows: view engine.memory.Gathered<EquipmentVariant>, row: u64 }
 
-priv fn HeldDesign.field<T: engine.memory.Raw>(design: HeldDesign, field: engine.memory.Field<EquipmentVariant, T>) -> T needs { exe.sites.Sites } fails { engine.memory.Refused } { need(design.rows.get(design.row, moved(field)), FIELD_LOST)? }
+priv fn HeldDesign.field<T: engine.memory.Raw>(design: HeldDesign, field: engine.memory.Moved<EquipmentVariant, T>) -> T needs { exe.sites.Sites } fails { engine.memory.Refused } { need(design.rows.get(design.row, field.now()), FIELD_LOST)? }
 priv fn HeldDesign.list(design: HeldDesign, offset: u64, stride: u64) -> engine.memory.List fails { engine.memory.Refused } {
     need(engine.memory.List.from_header(need(design.rows.bytes(design.row, offset, engine.memory.List.HEADER), LIST_LOST)?, stride), LIST_LOST)?
 }
-priv fn HeldDesign.late_list(design: HeldDesign, field: engine.memory.Field<EquipmentVariant, engine.memory.List>, stride: u64) -> engine.memory.List needs { exe.sites.Sites } fails { engine.memory.Refused } { design.list(moved(field).offset, stride)? }
+priv fn HeldDesign.late_list(design: HeldDesign, field: engine.memory.Moved<EquipmentVariant, engine.memory.List>, stride: u64) -> engine.memory.List needs { exe.sites.Sites } fails { engine.memory.Refused } { design.list(field.now().offset, stride)? }
 
 /// The state, the industrial organisation behind it if there is one, and the objects it hangs on. `row` is the design's
 /// row in `rows`.

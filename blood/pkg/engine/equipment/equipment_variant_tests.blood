@@ -10,12 +10,12 @@ fn variant_made() -> Made {
     made.half(0x1000 + EquipmentVariant.EQUIPMENT_TOKEN.offset, 0x8000_0042)
     made.half(0x1000 + EquipmentVariant.CREATOR_LINK.offset, 900)
     made.number(0x1000 + EquipmentVariant.ORIGIN_LINK.offset, 901)
-    made.word(0x1000 + EquipmentVariant.DEFINITION.offset, 0x1500)
+    made.word(0x1000 + EquipmentVariant.DEFINITION.original, 0x1500)
     made.word(0x1500, EquipmentType.VTABLE_RVA.at)
     made.half(0x1508, 0x8000_0042)
-    made.word(0x1500 + EquipmentType.ARCHETYPE.offset, 0x1500)
-    for offset in [EquipmentVariant.DISPLAY_NAME.offset, EquipmentVariant.VARIANT_NAME.offset, EquipmentVariant.EXPLICIT_ENTITY.offset, EquipmentVariant.ICON_OVERRIDE_TOKEN.offset] { made.word(0x1000 + offset + 24, 15) }
-    made.half(0x1000 + EquipmentVariant.ICON_OVERRIDE_KIND.offset, 1)
+    made.word(0x1500 + EquipmentType.ARCHETYPE.original, 0x1500)
+    for offset in [EquipmentVariant.DISPLAY_NAME.offset, EquipmentVariant.VARIANT_NAME.offset, EquipmentVariant.EXPLICIT_ENTITY.original, EquipmentVariant.ICON_OVERRIDE_TOKEN.original] { made.word(0x1000 + offset + 24, 15) }
+    made.half(0x1000 + EquipmentVariant.ICON_OVERRIDE_KIND.original, 1)
     made
 }
 /// Moves what lies from `at` to before `end` 8 bytes on and puts `value` there, as Postern 1.20.2 did.
@@ -43,7 +43,7 @@ priv fn definitions_refused(made: Made) -> str {
 priv fn design_of(made: Made, is_postern: bool) -> game.values.equipment.VariantDesignState<game.values.equipment.VariantBonusSource> fails { engine.memory.Refused } {
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: is_postern }), engine.memory.Known.Nothing } {
         let references = ScopedResolver.new()
-        let rows = engine.memory.gather([0x1000u64], DESIGN_SHAPE.current())
+        let rows = engine.memory.gather([0x1000u64], DESIGN_SHAPE.now())
         let (design, _, _) = read_design(0x1000, rows, 0, mut references)?
         design
     }
@@ -120,13 +120,13 @@ test "a design that stands twice in the list, and two with one handle, are all k
 test "a design keeps its parent, its maker, its role and its flags as they stand" {
     let made = variant_made()
     made.room(ReferenceRegistry.LOW_ROOTS_RVA.at + 8, 8)
-    made.word(0x1000 + PARENT.offset, 0x1000)
-    made.word(0x1000 + DESIGN_TEAM.offset, 0xffff_ffff_0000_0001)
-    made.number(0x1000 + ROLE_ICON_INDEX.offset, std.i32.MAX)
-    made.short(0x1000 + PENDING_PARENT_VERSION.offset, -17)
-    made.byte(0x1000 + IS_FRAME.offset, 0xff)
-    made.byte(0x1000 + AUTO_UPGRADED.offset, 0x80)
-    made.number(0x1000 + MANPOWER.offset, std.i32.MIN)
+    made.word(0x1000 + PARENT.original, 0x1000)
+    made.word(0x1000 + DESIGN_TEAM.original, 0xffff_ffff_0000_0001)
+    made.number(0x1000 + ROLE_ICON_INDEX.original, std.i32.MAX)
+    made.short(0x1000 + PENDING_PARENT_VERSION.original, -17)
+    made.byte(0x1000 + IS_FRAME.original, 0xff)
+    made.byte(0x1000 + AUTO_UPGRADED.original, 0x80)
+    made.number(0x1000 + MANPOWER.original, std.i32.MIN)
     for i in 0..78u64 { made.amount(0x1100 + i * 8, i.to_i64() * 100_000 - 7) }
     let design = design_of(made, false)?
     assert design.named_bonuses.is_empty() && design.stat_cache.len() == 68
@@ -138,14 +138,14 @@ test "a design keeps its parent, its maker, its role and its flags as they stand
     }
     assert design.parent == .Some(0xffff_ffff_0000_0046) && design.design_team == 0xffff_ffff_0000_0001 && !design.design_team_serialized
     assert design.role_icon_index == std.i32.MAX && design.pending_parent_version == -17 && design.is_frame == 0xff && design.auto_upgraded == 0x80 && design.manpower == std.i32.MIN
-    made.word(0x1000 + PARENT.offset, 0x1100)
+    made.word(0x1000 + PARENT.original, 0x1100)
     assert is_refused(try design_of(made, false), "variant vtable or reference type mismatch")
 }
 
 test "a resource's amount comes before its number" {
     let made = variant_made()
     made.room(0x3000, 32)
-    made.list(0x1000 + BUILD_RESOURCES.offset, 0x3000, 2)
+    made.list(0x1000 + BUILD_RESOURCES.original, 0x3000, 2)
     made.amount(0x3000, std.i64.MIN)
     made.word(0x3008, 0xffff_ffff_0000_1388)
     made.amount(0x3010, 123_457)
@@ -157,7 +157,7 @@ test "a resource's amount comes before its number" {
 test "an archetype that stands for none keeps its number" {
     let made = variant_made()
     made.room(0x2000, 0x20)
-    made.word(0x1500 + EquipmentType.ARCHETYPE.offset, 0x2000)
+    made.word(0x1500 + EquipmentType.ARCHETYPE.original, 0x2000)
     made.half(0x2008, 0xffff_fffe)
     for table in [EquipmentType.NULL_VTABLE_RVA.at, EquipmentType.VTABLE_RVA.at] {
         made.word(0x2000, table)
@@ -178,8 +178,8 @@ test "a definition keeps handles, links and bytes, and a known one is not read a
     made.put(0x1000 + EquipmentVariant.DISPLAY_NAME.offset, [65u8, 0xff, 90])
     made.word(0x1000 + EquipmentVariant.DISPLAY_NAME.offset + 16, 3)
     made.byte(0x1000 + EquipmentVariant.APPEND_VARIANT_NAME.offset, 0xfe)
-    made.byte(0x1000 + EquipmentVariant.OBSOLETE.offset, 0x7f)
-    made.byte(0x1000 + EquipmentVariant.VERSION.offset, 255)
+    made.byte(0x1000 + EquipmentVariant.OBSOLETE.original, 0x7f)
+    made.byte(0x1000 + EquipmentVariant.VERSION.original, 255)
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         let rows: Vec<DefinitionRow<Option<game.values.equipment.VariantDesignState<game.values.equipment.VariantBonusSource>>>> = []
         let names: Vec<u8> = []
@@ -196,18 +196,18 @@ test "a definition keeps handles, links and bytes, and a known one is not read a
 
 test "an icon keeps its raw flag, kind and text" {
     let made = variant_made()
-    made.byte(0x1000 + EquipmentVariant.ICON_OVERRIDE_ACTIVE.offset, 0x7f)
-    made.half(0x1000 + EquipmentVariant.ICON_OVERRIDE_KIND.offset, std.u32.MAX)
-    made.text(0x1000 + EquipmentVariant.ICON_OVERRIDE_TOKEN.offset, "GFX_x")
+    made.byte(0x1000 + EquipmentVariant.ICON_OVERRIDE_ACTIVE.original, 0x7f)
+    made.half(0x1000 + EquipmentVariant.ICON_OVERRIDE_KIND.original, std.u32.MAX)
+    made.text(0x1000 + EquipmentVariant.ICON_OVERRIDE_TOKEN.original, "GFX_x")
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         let rows: Vec<DefinitionRow<Option<game.values.equipment.VariantDesignState<game.values.equipment.VariantBonusSource>>>> = []
         let names: Vec<u8> = []
         assert definitions([VARIANT_SOURCE], mut rows, mut names).outcome == .Rows(1)
         assert rows[0].icon_active == 0x7f && rows[0].icon_kind == std.u32.MAX && names[rows[0].icon.start..rows[0].icon.start + rows[0].icon.len] == std.bytes.of_str("GFX_x")
     }
-    made.word(0x1000 + EquipmentVariant.ICON_OVERRIDE_TOKEN.offset + 24, 0)
+    made.word(0x1000 + EquipmentVariant.ICON_OVERRIDE_TOKEN.original + 24, 0)
     assert definitions_refused(made) == "equipment string header invalid"
-    made.cut(0x1001 + EquipmentVariant.ICON_OVERRIDE_ACTIVE.offset)
+    made.cut(0x1001 + EquipmentVariant.ICON_OVERRIDE_ACTIVE.original)
     assert definitions_refused(made) == "variant icon entry unreadable"
 }
 
@@ -234,9 +234,9 @@ test "a trait's bonus carries its name, and a plain one is not read past its end
         assert design.bonus_sources.len() == 1 && design.bonus_sources[0].idea.is_none()
         assert design.bonus_sources[0].trait_name == (if is_trait { Option.Some(std.bytes.of_str("Tank Expert")) } else { Option.None })
         // The stat that Postern 1.20.2 put in gets the number behind the others. The tokens of an organisation stay.
-        made.insert(0x1000 + EquipmentVariant.MAXIMUM_SPEED_STAT.offset, 0x1500, 0)
+        made.insert(0x1000 + EquipmentVariant.MAXIMUM_SPEED_STAT.original, 0x1500, 0)
         made.list(0x2000 + BonusSource.STATS.offset, 0x2200, 2)
-        made.list(0x1008 + DESIGN_TEAM_BONUS.offset, 0x2200, 2)
+        made.list(0x1008 + DESIGN_TEAM_BONUS.original, 0x2200, 2)
         made.half(0x2200, 62)
         made.half(0x2210, 63)
         let updated = design_of(made, true)?
@@ -308,7 +308,7 @@ test "figures keep the ends of the range, and Postern 1.20.2's place for each" {
     let made = variant_made()
     made.lanes(0x1100, values)
     made.lanes(0x1500 + TYPE_STATS, values)
-    made.amount(0x1000 + BUILD_COST.offset, 42)
+    made.amount(0x1000 + BUILD_COST.original, 42)
     let recorder = Recorder.new()
     let rows = stats_read(made, [VARIANT_SOURCE, VARIANT_SOURCE], mut recorder)?
     assert rows.len() == 2 && rows[0].values == all_of(values) && rows[1].values == all_of(values) && recorder.withheld.is_empty()
@@ -318,10 +318,10 @@ test "figures keep the ends of the range, and Postern 1.20.2's place for each" {
     let updated = variant_made()
     updated.lanes(0x1100, values)
     updated.lanes(0x1500 + TYPE_STATS, values)
-    updated.amount(0x1000 + BUILD_COST.offset, 42)
-    updated.byte(0x1000 + EquipmentVariant.VERSION.offset, 17)
-    updated.insert(0x1000 + EquipmentVariant.MAXIMUM_SPEED_STAT.offset, 0x1500, -173)
-    updated.insert(0x1500 + EquipmentType.MAX_STRENGTH_FACTOR.offset, 0x1b00, -173)
+    updated.amount(0x1000 + BUILD_COST.original, 42)
+    updated.byte(0x1000 + EquipmentVariant.VERSION.original, 17)
+    updated.insert(0x1000 + EquipmentVariant.MAXIMUM_SPEED_STAT.original, 0x1500, -173)
+    updated.insert(0x1500 + EquipmentType.MAX_STRENGTH_FACTOR.original, 0x1b00, -173)
     provide { engine.memory.Memory.Recorded(updated.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: true }), engine.memory.Known.Nothing } {
         let known: Vec<DefinitionRow<Option<game.values.equipment.VariantDesignState<game.values.equipment.VariantBonusSource>>>> = []
         let names: Vec<u8> = []
@@ -353,9 +353,9 @@ test "an organisation keeps its maker, its count and the order of its bonuses, a
     let made = variant_made()
     made.room(0x3000, 48)
     let author = (912u64 << 32) | 79
-    made.word(0x1000 + INDUSTRIAL_ORGANISATION.offset, author)
-    made.number(0x1000 + ORGANISATION_TRAIT_COUNT.offset, -7)
-    made.list(0x1000 + ORGANISATION_BONUSES.offset, 0x3000, 3)
+    made.word(0x1000 + INDUSTRIAL_ORGANISATION.original, author)
+    made.number(0x1000 + ORGANISATION_TRAIT_COUNT.original, -7)
+    made.list(0x1000 + ORGANISATION_BONUSES.original, 0x3000, 3)
     let bonuses = [(77u32, std.i64.MIN), (12, std.i64.MAX), (77, -21)]
     for i in 0..3u64 {
         made.half(0x3000 + i * 16, bonuses[i].0)
@@ -380,12 +380,12 @@ test "an organisation keeps its maker, its count and the order of its bonuses, a
 /// A plane whose thrust exceeds its weight.
 priv fn plane_made() -> Made {
     let made = variant_made()
-    made.word(0x1000 + INDUSTRIAL_ORGANISATION.offset, (912u64 << 32) | 79)
-    made.word(0x1000 + EquipmentVariant.CLASSIFIER_FLAGS.offset, 0x400)
+    made.word(0x1000 + INDUSTRIAL_ORGANISATION.original, (912u64 << 32) | 79)
+    made.word(0x1000 + EquipmentVariant.CLASSIFIER_FLAGS.original, 0x400)
     made.lanes(0x1500 + TYPE_STATS, PLANE_STATS)
     made.lanes(0x1100, PLANE_STATS)
     made.amount(0x1100 + LANE_STATS[AIR_AGILITY] * 8, 4_750_000)
-    made.amount(0x1000 + BUILD_COST.offset, 2_400_000)
+    made.amount(0x1000 + BUILD_COST.original, 2_400_000)
     made.with_defines(.Some(0x100), .Some(50_000))
     made
 }
@@ -400,7 +400,7 @@ test "figures that do not come from the design's parts are withheld, each with i
 
     let stale = plane_made()
     stale.amount(0x1100 + LANE_STATS[WEIGHT] * 8, 1_234_567)
-    stale.amount(0x1000 + BUILD_COST.offset, 9_999_999)
+    stale.amount(0x1000 + BUILD_COST.original, 9_999_999)
     let of_stale = Recorder.new()
     let stale_rows = stats_read(stale, [VARIANT_SOURCE], mut of_stale)?
     assert stale_rows[0].values[0] == .Some(100_000_000) && stale_rows[0].values[6].is_none() && stale_rows[0].values[9].is_none()
@@ -451,12 +451,12 @@ priv fn planes_made(dlc: u32) -> Made {
         made.word(at, EquipmentVariantIdentity.VTABLE_RVA.at)
         made.word(at + 8, (id << 32) | VARIANT_TYPE)
         made.half(at + EquipmentVariant.EQUIPMENT_TOKEN.offset, 77)
-        made.word(at + EquipmentVariant.DEFINITION.offset, 0x1c00)
-        made.word(at + INDUSTRIAL_ORGANISATION.offset, 412)
-        made.word(at + EquipmentVariant.CLASSIFIER_FLAGS.offset, 0x400)
+        made.word(at + EquipmentVariant.DEFINITION.original, 0x1c00)
+        made.word(at + INDUSTRIAL_ORGANISATION.original, 412)
+        made.word(at + EquipmentVariant.CLASSIFIER_FLAGS.original, 0x400)
         made.lanes(at + 0x100, PLANE_STATS)
         made.amount(at + 0x100 + LANE_STATS[AIR_AGILITY] * 8, agility)
-        made.amount(at + BUILD_COST.offset, 2_400_000)
+        made.amount(at + BUILD_COST.original, 2_400_000)
     }
     made.with_defines(.Some(dlc), .Some(50_000))
     made
@@ -488,7 +488,7 @@ test "a kind with another number, a figure that cannot be read, and a module" {
 
     // The first design ends in the middle of its figures, but for what lies behind them.
     let whole = planes_made(0x100)
-    let hidden = 0x1000 + EquipmentVariant.MAXIMUM_SPEED_STAT.offset
+    let hidden = 0x1000 + EquipmentVariant.MAXIMUM_SPEED_STAT.original
     let split = Made { rooms: [
         engine.memory.Stretch { address: 0x1000, bytes: whole.rooms[0].bytes[..hidden - 0x1000].to_vec() }
         engine.memory.Stretch { address: hidden + 8, bytes: whole.rooms[0].bytes[hidden + 8 - 0x1000..].to_vec() }
@@ -501,18 +501,18 @@ test "a kind with another number, a figure that cannot be read, and a module" {
 
     let made = planes_made(0x100)
     made.module(0x1600, 62, 5_000_000)
-    made.amount(0x1600 + EquipmentVariant.MAXIMUM_SPEED_STAT.offset, 999_999)
+    made.amount(0x1600 + EquipmentVariant.MAXIMUM_SPEED_STAT.original, 999_999)
     assert stats_read(made, [PLANES[1]], mut recorder)?[0].values[4].is_none()
-    made.amount(0x1600 + EquipmentVariant.MAXIMUM_SPEED_STAT.offset, 47_000_000)
+    made.amount(0x1600 + EquipmentVariant.MAXIMUM_SPEED_STAT.original, 47_000_000)
     assert stats_read(made, [PLANES[1]], mut recorder)?[0].values[4] == .Some(47_000_000)
     // The kind makes half as much again of a module's speed: the first entry of a figure counts.
     made.room(0x4100, 0x20)
-    made.list(0x1c00 + TYPE_ADD_MULTIPLIERS.offset, 0x4100, 2)
+    made.list(0x1c00 + TYPE_ADD_MULTIPLIERS.original, 0x4100, 2)
     made.half(0x4100, 62)
     made.amount(0x4108, 50_000)
     made.half(0x4110, 62)
     made.amount(0x4118, 90_000)
-    made.amount(0x1600 + EquipmentVariant.MAXIMUM_SPEED_STAT.offset, 49_500_000)
+    made.amount(0x1600 + EquipmentVariant.MAXIMUM_SPEED_STAT.original, 49_500_000)
     assert stats_read(made, [PLANES[1]], mut recorder)?[0].values[4] == .Some(49_500_000)
 }
 
@@ -531,7 +531,7 @@ test "upgrades add, multiply and average by their level" {
         }
     }
     // (42,000,000 + 5 * 1,000,000 + (14 + 21) / 2) * 1.5, both divisions cut
-    made.amount(0x1600 + EquipmentVariant.MAXIMUM_SPEED_STAT.offset, 70_500_025)
+    made.amount(0x1600 + EquipmentVariant.MAXIMUM_SPEED_STAT.original, 70_500_025)
     let recorder = Recorder.new()
     assert stats_read(made, [PLANES[1]], mut recorder)?[0].values[4] == .Some(70_500_025)
     made.amount(0x5308, std.i64.MAX)
@@ -542,13 +542,13 @@ test "upgrades add, multiply and average by their level" {
 test "bonuses that hang on the reliability" {
     let made = planes_made(0x100)
     made.room(0x5000, 0x20)
-    made.list(0x1c00 + TYPE_RELIABILITY_BONUSES.offset, 0x5000, 2)
+    made.list(0x1c00 + TYPE_RELIABILITY_BONUSES.original, 0x5000, 2)
     made.half(0x5000, 62)
     made.amount(0x5008, 1_000_000)
     made.half(0x5010, 46)
     made.amount(0x5018, -3)
     // The reliability is 80 percent: 800,000 more speed, and 2.4 less range, cut to 2.
-    made.amount(0x1600 + EquipmentVariant.MAXIMUM_SPEED_STAT.offset, 42_800_000)
+    made.amount(0x1600 + EquipmentVariant.MAXIMUM_SPEED_STAT.original, 42_800_000)
     made.amount(0x1700 + LANE_STATS[0] * 8, 99_999_998)
     let recorder = Recorder.new()
     let rows = stats_read(made, [PLANES[1]], mut recorder)?
@@ -577,12 +577,12 @@ priv fn cost_made() -> Made {
     made.word(0x1000, EquipmentVariantIdentity.VTABLE_RVA.at)
     made.word(0x1008, PLANES[0].id)
     made.half(0x1000 + EquipmentVariant.EQUIPMENT_TOKEN.offset, 77)
-    made.word(0x1000 + EquipmentVariant.DEFINITION.offset, 0x1c00)
+    made.word(0x1000 + EquipmentVariant.DEFINITION.original, 0x1c00)
     made
 }
 priv fn Made.cost(mut made: Made, values: [i64; 10]) {
     made.lanes(0x1100, values)
-    made.amount(0x1000 + BUILD_COST.offset, values[9])
+    made.amount(0x1000 + BUILD_COST.original, values[9])
 }
 /// The words of a game at 0x2800, their texts at 0x2900.
 fn Made.words(mut made: Made, words: [str]) {
@@ -603,7 +603,7 @@ test "an organisation's bonus multiplies the figure that its word names" {
     wanted[5] = 84_000
     wanted[9] = 2_280_000
     made.cost(wanted)
-    made.list(0x1000 + ORGANISATION_BONUSES.offset, 0x2700, 4)
+    made.list(0x1000 + ORGANISATION_BONUSES.original, 0x2700, 4)
     for (i, token, value) in [(0u64, 3u32, -5_000i64), (1, 4, 5_000), (2, 5, 25_000), (3, 6, 0)] {
         made.half(0x2700 + i * 16, token)
         made.amount(0x2708 + i * 16, value)
@@ -652,7 +652,7 @@ test "a word that is read while the lexer moves is not trusted, and the next des
     let wanted = COST_STATS
     wanted[9] = 2_280_000
     made.cost(wanted)
-    made.list(0x1000 + ORGANISATION_BONUSES.offset, 0x2700, 1)
+    made.list(0x1000 + ORGANISATION_BONUSES.original, 0x2700, 1)
     made.half(0x2700, 1)
     made.amount(0x2708, -5_000)
     made.words(["", "build_cost_ic"])
@@ -734,7 +734,7 @@ test "a figure of the kind that cannot be read costs only its own" {
 test "a design that was replaced since the list was read is left out, and its neighbour is not" {
     let made = planes_made(0x100)
     made.word(0x1008, (99u64 << 32) | VARIANT_TYPE)
-    made.word(0x1000 + INDUSTRIAL_ORGANISATION.offset, 999)
+    made.word(0x1000 + INDUSTRIAL_ORGANISATION.original, 999)
     let recorder = Recorder.new()
     let rows = stats_read(made, PLANES, mut recorder)?
     assert rows.len() == 1 && rows[0].variant == PLANES[1].id && rows[0].organisation.author == 412 && rows[0].values[4] == .Some(42_000_000)
