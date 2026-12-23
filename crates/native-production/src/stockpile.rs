@@ -12,7 +12,7 @@ use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape
 use replay_data::rows::TableId;
 use views::series::part_key;
 use widget_data::model::{Cell, Column, RowKey};
-use widget_data::{Fixed, Format, NumberFormat, TextValue, Value};
+use widget_data::{Bound, Fixed, Format, NumberFormat, TextValue, Value};
 
 use crate::organisations::{holder_tag, known_text, spell_token, stirred};
 
@@ -37,15 +37,15 @@ const COLUMNS: [ColumnSpec; 7] = [NAME, ART, STORED, PRODUCED, NEED, BALANCE, OR
 
 pub static STOCKPILE: Descriptor = Descriptor {
     name: "production.stockpile",
-    version: 12,
+    version: 13,
     title: "Equipment stockpile",
     shape: Shape::Countries(dataset::Unplaced::OfNoCountry),
-    key: "Owner tag, holder slot and equipment type token (TAG#slot/t#token) for a type row, and that key with /v#variant for each design of the type the country stores or makes, named as the game names it (its own name, else its equipment localised for its origin country, else for its creator's original tag, with its variant name appended where the design asks), and listed while the designs' stock adds up to the type's (a convoy type's pool is kept apart from any design); the companion series is keyed by (slot << 32) | part, where the part is the token for units stored in hundred-thousandths, and the token with bit 31 set (SHARE) for the surplus or shortage as a share of the need: Balance over Need in hundredths of a percent, rounded half away from zero",
+    key: "Owner tag, holder slot and equipment type token (TAG#slot/t#token) for a type row, and that key with /v#variant for each design of the type the country stores or makes, named as the game names it (its own name, else its equipment localised for its origin country, else for its creator's original tag, with its variant name appended where the design asks), and listed while the designs' stock adds up to the type's (a convoy type's pool is kept apart from any design); the companion series is keyed by (slot << 32) | part, where the part is the token for units stored in hundred-thousandths, and the token with bit 31 set (SHARE) for the surplus or shortage as a share of the need: Balance over Need in hundredths of a percent, rounded half away from zero; bit 31 alone, the share of the row without a type, says so while the country stores or makes something whose type could not be read: a type without a line is then not recorded for that country, not absent",
     columns: &COLUMNS,
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The hour is refused, naming the table, while who holds each tag is not known or none of StockByVariant, ProductionLines and LogisticsEquipment is complete. Missing StockByVariant marks Stored not recorded and the companion series dark; missing ProductionLines or CountryLinks marks Produced not recorded; missing LogisticsEquipment marks Need and Balance not recorded, and the share with them. AI countries have no LogisticsEquipment rows: the game computes no need for them, so Need and Balance are not applicable, saying so, as they are for a type the country's logistics lists for none of its needs; the share is then missing with the same words. A type whose need is zero or below has no share, saying so. Untyped designs with stock or production mark resolved types' Stored and Produced not recorded with that reason. A convoy type's Stored is not recorded, naming why, while Countries is not complete or the country's convoy pool total was not read at the hour, and when the recorded content names several convoy types, since the pool is one total across them. While the recording cannot tell which equipment types are convoys (its unit category names or equipment definitions are unavailable), every type's Stored is not recorded, naming why, for a country whose convoy pool holds convoys or was not read; while it reads no type as a convoy, so does each type whose own equipment definition it cannot read. Equipment type names come from LexicalTokens and the recording's localisation",
+    missing: "The hour is refused, naming the table, while who holds each tag is not known or none of StockByVariant, ProductionLines and LogisticsEquipment is complete. Missing StockByVariant marks Stored not recorded and the companion series dark; missing ProductionLines or CountryLinks marks Produced not recorded; missing LogisticsEquipment marks Need and Balance not recorded, and the share with them. AI countries have no LogisticsEquipment rows: the game computes no need for them, so Need and Balance are not applicable, saying so, as they are for a type the country's logistics lists for none of its needs; the share is then missing with the same words. A type whose need is zero or below has no share, saying so. Untyped designs with stock or production mark resolved types' Stored and Produced not recorded with that reason, and the name of the row without a type as known in part, saying so. A convoy type's Stored is not recorded, naming why, while Countries is not complete or the country's convoy pool total was not read at the hour, and when the recorded content names several convoy types, since the pool is one total across them. While the recording cannot tell which equipment types are convoys (its unit category names or equipment definitions are unavailable), every type's Stored is not recorded, naming why, for a country whose convoy pool holds convoys or was not read; while it reads no type as a convoy, so does each type whose own equipment definition it cannot read. Equipment type names come from LexicalTokens and the recording's localisation",
 };
 
 pub const SHARE: u32 = 1 << 31;
@@ -114,6 +114,7 @@ const AI_NEED: &str = "The game doesn't compute surplus or shortage for AI-contr
 const NO_LOGISTICS: &str = "The game's logistics lists this type for none of the country's needs at this hour.";
 const NEED_UNAVAILABLE: &str = "Need unavailable.";
 const UNTYPED_HOLDS: &str = "Designs with no recorded type hold or make some of this; its total may miss them.";
+const TYPES_UNREAD: &str = "The type of some of this country's equipment couldn't be read at this hour.";
 const STOCK_UNRECORDED: &str = "A design's stock was not recorded at this hour.";
 const NON_POSITIVE_COST: &str = "A line making it has no positive cost, so its output a day is unknown.";
 const TYPE_NOT_RECORDED: &str = "Equipment Type Not Recorded";
@@ -811,6 +812,10 @@ impl Stockpile {
                 let name = type_name_cache.entry(token).or_insert_with(|| self.type_name(&lexical, token)).clone();
                 let tag = holder_tag(holders, country_slot);
                 let art = type_art_cache.entry((token, tag)).or_insert_with(|| self.type_art(&lexical, token, &name, tag)).clone();
+                let name = match name {
+                    TextValue::Known(text) if token == 0 && blocks => TextValue::Partial { text, reason: reason(TYPES_UNREAD), bound: Bound::Partial },
+                    name => name,
+                };
                 let type_key = format!("{}/t#{token}", country.key.as_str());
                 shown_rows.push((
                     (country_slot, token, None),
@@ -1044,7 +1049,11 @@ impl Stockpile {
         }
         if let Some(key) = share {
             let logistics = self.logistics_of(told.lexical, told.logistics_refusal.as_deref(), shared.player, token, &acc);
-            self.series.set(key, share_reading(&logistics));
+            let reading = match share_reading(&logistics) {
+                Reading::Missing(_) if token == 0 && shared.untyped_blocks => Reading::Missing(Arc::from(TYPES_UNREAD)),
+                reading => reading,
+            };
+            self.series.set(key, reading);
         }
     }
 }

@@ -843,6 +843,15 @@ impl FramePool {
         self.pop_from(&self.ready)
     }
 
+    /// # Safety
+    /// Every stage that uses this pool has ended, so nothing else borrows its frames.
+    pub unsafe fn discard_unwritten(&self) {
+        for slot in self.slots().filter(|slot| !slot.load(Ordering::Acquire).is_null()) {
+            // SAFETY: The caller has ended every other user of this occupied slot.
+            unsafe { slot.captured_mut().extended.discard_event_feed() };
+        }
+    }
+
     pub fn ready_len(&self) -> usize {
         self.ready.len.load(Ordering::Acquire)
     }

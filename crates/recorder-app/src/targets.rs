@@ -49,17 +49,6 @@ fn holds_recording(root: &Path, folder: &Path, campaign: &str) -> bool {
         || !waiting_sessions(root, folder, campaign).is_empty()
 }
 
-fn new_folder_name(root: &Path, campaign: &str) -> String {
-    let mut number = 2_u64;
-    loop {
-        let name = format!("{campaign} ({number})");
-        if !root.join(&name).exists() {
-            return name;
-        }
-        number += 1;
-    }
-}
-
 fn map_mode(folder: &Path, campaign: &str) -> bool {
     let other =
         |path: &Path| Recorded::open_newest(path).is_ok_and(|recorded| recorded.capture_mode != CaptureMode::Full);
@@ -98,7 +87,7 @@ pub(crate) fn session_target_at(
         if !other && !recorded && !holds_recording(root, &current, campaign) {
             return (current, true);
         }
-        let name = new_folder_name(root, campaign);
+        let name = recorder::targets::new_folder_name(root, campaign);
         let folder = root.join(&name);
         choice.folder = Some(name);
         (folder, new_file)

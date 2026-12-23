@@ -294,9 +294,6 @@ mod socket {
                 if !meta.file_type().is_socket() || meta.uid() != unsafe { libc::geteuid() } {
                     return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{name} isn't a socket this user made")));
                 }
-                if UnixStream::connect(path).is_ok() {
-                    return Err(io::Error::new(io::ErrorKind::AddrInUse, format!("{name} is already served")));
-                }
                 std::fs::remove_file(path)?;
             }
             let listener = UnixListener::bind(path)?;

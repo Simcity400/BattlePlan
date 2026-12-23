@@ -8,17 +8,19 @@ use std::{
 };
 #[cfg(windows)]
 use windows_sys::Win32::{
-    Foundation::GENERIC_WRITE,
+    Foundation::{GENERIC_READ, GENERIC_WRITE},
     Storage::FileSystem::{
         DELETE, FILE_ATTRIBUTE_HIDDEN, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
         FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        FileDispositionInfoEx, FileRenameInfoEx, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        FileDispositionInfoEx, FileRenameInfo, FileRenameInfoEx, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
         MoveFileExW, SetFileAttributesW, SetFileInformationByHandle,
     },
 };
 
 #[cfg(windows)]
 const RENAME_REPLACE_POSIX: u32 = 0x1 | 0x2;
+#[cfg(windows)]
+const RENAME_TO_A_FREE_NAME: u32 = 0;
 
 pub fn unsaved_folder(folder: &Path) -> std::path::PathBuf {
     folder.join(".unsaved")
@@ -84,6 +86,37 @@ pub fn posix_replace(source: &File, target: &[u16]) -> io::Result<bool> {
 }
 
 #[cfg(windows)]
+pub fn open_to_rename(path: &Path) -> io::Result<File> {
+    OpenOptions::new().access_mode(GENERIC_READ | DELETE).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).open(path)
+}
+
+#[cfg(windows)]
+pub fn rename_held(held: &File, _from: &Path, to: &Path) -> io::Result<Option<io::Error>> {
+    let to = std::path::absolute(to)?;
+    let directory = publication_directory(&to)?;
+    let renamed = rename_with(&wide(&to)?, RENAME_TO_A_FREE_NAME, |info, size| rename_by_handle(held, FileRenameInfo, info, size))?;
+    if !renamed {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "this drive cannot rename a file while it is held"));
+    }
+    Ok(directory.sync_all().err())
+}
+
+#[cfg(unix)]
+pub fn open_to_rename(path: &Path) -> io::Result<std::fs::File> {
+    std::fs::File::open(path)
+}
+
+#[cfg(unix)]
+pub fn rename_held(held: &std::fs::File, from: &Path, to: &Path) -> io::Result<Option<io::Error>> {
+    use std::os::unix::fs::MetadataExt;
+    let (held, named) = (held.metadata()?, std::fs::metadata(from)?);
+    if (held.dev(), held.ino()) != (named.dev(), named.ino()) {
+        return Err(io::ErrorKind::ResourceBusy.into());
+    }
+    rename_new(from, to)
+}
+
+#[cfg(windows)]
 fn rename_by_handle(
     source: &File,
     class: windows_sys::Win32::Storage::FileSystem::FILE_INFO_BY_HANDLE_CLASS,
@@ -102,6 +135,15 @@ pub(crate) fn posix_replace_with(
     target: &[u16],
     rename: impl FnOnce(*const c_void, u32) -> io::Result<()>,
 ) -> io::Result<bool> {
+    rename_with(target, RENAME_REPLACE_POSIX, rename)
+}
+
+#[cfg(windows)]
+fn rename_with(
+    target: &[u16],
+    flags: u32,
+    rename: impl FnOnce(*const c_void, u32) -> io::Result<()>,
+) -> io::Result<bool> {
     let name = target
         .strip_suffix(&[0])
         .filter(|name| !name.is_empty() && !name.contains(&0))
@@ -112,7 +154,7 @@ pub(crate) fn posix_replace_with(
     let mut buffer = vec![0u64; size.div_ceil(8)];
     let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
     unsafe {
-        (*info).Anonymous.Flags = RENAME_REPLACE_POSIX;
+        (*info).Anonymous.Flags = flags;
         (*info).RootDirectory = std::ptr::null_mut();
         (*info).FileNameLength = name_bytes as u32;
         std::ptr::copy_nonoverlapping(

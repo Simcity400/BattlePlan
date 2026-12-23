@@ -247,7 +247,7 @@ pub fn moves(ctx: &Ctx<'_>, from: &At, to: &At, column: ColumnId) -> Result<Move
     if low == high || !has_values(&info.standing_at(high)) {
         return Ok(Moves::Set(set));
     }
-    let kind = info.kind(column.field).ok_or_else(|| Refusal::refused("no such column", format!("{} has no column {:?}", info.title, column.field)))?;
+    let kind = info.kind(column.field).ok_or_else(|| Refusal::refused(crate::NO_SUCH_COLUMN, format!("{} has no column {:?}", info.title, column.field)))?;
     let keys = ctx.keys(run, column.table)?;
     let mut entries: Vec<EntryRef> = Vec::new();
     let mut entry = ctx.entry(held, info, column, low)?;
@@ -380,7 +380,7 @@ pub fn next(ctx: &Ctx<'_>, at: &At, placed: &Placed, columns: &[ColumnId], scope
     let mut scans: Vec<(usize, ColumnId)> = columns.iter().copied().enumerate().collect();
     scans.push((usize::MAX, ColumnId { table, field: Field::Alive }));
     for (which, column) in scans {
-        let kind = info.kind(column.field).ok_or_else(|| Refusal::refused("no such column", format!("{} has no column {:?}", info.title, column.field)))?;
+        let kind = info.kind(column.field).ok_or_else(|| Refusal::refused(crate::NO_SUCH_COLUMN, format!("{} has no column {:?}", info.title, column.field)))?;
         seen.iter_mut().for_each(|flag| *flag = false);
         let mut left = wanted.len();
         let (mut entry, mut epoch) = ctx.epoch_at(held, info, column, at.hour)?;
@@ -574,7 +574,7 @@ pub fn history(ctx: &Ctx<'_>, line: &Line, column: ColumnId, key: Key, hours: Ra
         }
         let run = stretch.run;
         let (held, info) = ctx.table(run, column.table)?;
-        let kind = info.kind(column.field).ok_or_else(|| Refusal::refused("no such column", format!("{} has no column {:?}", info.title, column.field)))?;
+        let kind = info.kind(column.field).ok_or_else(|| Refusal::refused(crate::NO_SUCH_COLUMN, format!("{} has no column {:?}", info.title, column.field)))?;
         let keys = ctx.keys(run, column.table)?;
         let Some(ordinal) = keys.ordinal(key) else {
             push(&mut points, Point::Value { hour: first, run, cell: Cell::Absent });

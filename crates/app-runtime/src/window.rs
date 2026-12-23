@@ -3,7 +3,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use app_capture::present::{Acquired, SurfaceAction, SurfaceState};
+use app_capture::present::{Acquired, Refused, SurfaceAction, SurfaceState};
 use app_state::app::AppEvent;
 use app_state::leaving::Leave;
 use egui::accesskit::{ActivationHandler, Node, Role, Tree, TreeId, TreeUpdate};
@@ -310,7 +310,7 @@ struct Popped {
     drawable: Drawable,
     surface: wgpu::Surface<'static>,
     state: Window,
-    configured: [u32; 2],
+    configured: Option<[u32; 2]>,
     scale: f32,
     focused: bool,
     events: Vec<egui::Event>,
@@ -326,21 +326,46 @@ fn placeable(window: &Winit) -> bool {
     !window.window_handle().is_ok_and(|handle| matches!(handle.as_raw(), RawWindowHandle::Wayland(_)))
 }
 
-fn configure_popout(surface: &wgpu::Surface<'_>, gpu: &Gpu, size: [u32; 2]) -> Result<(), String> {
-    let caps = surface.get_capabilities(&gpu.map.adapter);
-    if !caps.formats.contains(&gpu.format) {
-        return Err(crate::popout::NO_FORMAT.into());
+type Fit = ([u32; 2], bool);
+
+fn fit(surface: &mut wgpu::Surface<'static>, drawable: &Drawable, gpu: &Gpu, (size, vsync): Fit, copies: wgpu::TextureUsages, state: &mut SurfaceState) -> Result<bool, String> {
+    if gpu.lost().is_some() {
+        return Ok(false);
     }
-    let default = surface.get_default_config(&gpu.map.adapter, size[0].max(1), size[1].max(1)).ok_or(crate::popout::NO_FORMAT)?;
-    surface.configure(gpu.device(), &wgpu::SurfaceConfiguration { usage: wgpu::TextureUsages::RENDER_ATTACHMENT | (caps.usages & wgpu::TextureUsages::COPY_SRC), format: gpu.format, present_mode: wgpu::PresentMode::AutoNoVsync, view_formats: vec![], ..default });
-    Ok(())
+    let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | (surface.get_capabilities(&gpu.map.adapter).usages & copies);
+    let default = surface.get_default_config(&gpu.map.adapter, size[0].max(1), size[1].max(1)).ok_or_else(|| "The graphics adapter cannot draw in this window.".to_owned());
+    let set_up = default.and_then(|default| {
+        viewer::embed::configure(surface, gpu.device(), &wgpu::SurfaceConfiguration { usage, format: gpu.format, present_mode: crate::shell::present_mode(vsync), view_formats: vec![], ..default })
+    });
+    if gpu.lost().is_some() {
+        return Ok(false);
+    }
+    let Err(why) = set_up else {
+        state.set_up();
+        return Ok(true);
+    };
+    match state.refused(dashboard_base::stamps::start().elapsed()) {
+        Refused::Again => {}
+        Refused::Anew => {
+            *surface = gpu.instance().create_surface(drawable.clone()).map_err(|error| error.to_string())?;
+            std::thread::sleep(crate::measure::FRAME);
+        }
+        Refused::End => return Err(crate::graphics_log::told(&why)),
+    }
+    Ok(false)
 }
 
-fn remake_popout(held: &mut Popped, instance: &wgpu::Instance, gpu: &Gpu) -> Result<(), String> {
-    held.surface = instance.create_surface(held.drawable.clone()).map_err(|error| error.to_string())?;
-    configure_popout(&held.surface, gpu, held.state.size)?;
-    held.configured = held.state.size;
-    started_anew(gpu, &mut held.lost).map_err(|why| format!("{}: {why}", crate::map::POPOUT_STOPPED))
+fn fit_main(surface: &mut wgpu::Surface<'static>, drawable: &Drawable, gpu: &Gpu, want: Fit, state: &mut SurfaceState) -> Result<Option<Fit>, String> {
+    let copies = wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
+    let ready = fit(surface, drawable, gpu, want, copies, state).map_err(|why| format!("The window can’t be drawn any more: {why}"))?;
+    Ok(ready.then_some(want))
+}
+
+fn fit_popout(held: &mut Popped, gpu: &Gpu) -> Result<(), String> {
+    let size = held.state.size;
+    let ready = fit(&mut held.surface, &held.drawable, gpu, (size, false), wgpu::TextureUsages::COPY_SRC, &mut held.lost).map_err(|why| format!("{}: {why}", crate::map::POPOUT_STOPPED))?;
+    held.configured = ready.then_some(size);
+    Ok(())
 }
 
 fn started_anew(gpu: &Gpu, state: &mut SurfaceState) -> Result<(), &'static str> {
@@ -878,7 +903,7 @@ pub fn ended(run: impl FnOnce() -> Result<(), String>) -> Option<String> {
         Ok(ran) => ran.err(),
         Err(payload) => {
             let said = payload.downcast_ref::<&str>().map(|text| (*text).to_owned()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_default();
-            Some(format!("{STOPPED}: {said}"))
+            Some(format!("{STOPPED}: {}", crate::graphics_log::told(&said)))
         }
     }
 }
@@ -907,14 +932,6 @@ fn refresh_rate(window: &Winit) -> Option<f64> {
     window.current_monitor()?.refresh_rate_millihertz().map(|millihertz| f64::from(millihertz) / 1000.0)
 }
 
-fn configure(surface: &wgpu::Surface<'_>, gpu: &Gpu, size: [u32; 2], vsync: bool) -> Result<(), String> {
-    let caps = surface.get_capabilities(&gpu.map.adapter);
-    let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | (caps.usages & (wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST));
-    let default = surface.get_default_config(&gpu.map.adapter, size[0].max(1), size[1].max(1)).ok_or("The graphics adapter cannot draw in this window.")?;
-    surface.configure(gpu.device(), &wgpu::SurfaceConfiguration { usage, format: gpu.format, present_mode: crate::shell::present_mode(vsync), view_formats: vec![], ..default });
-    Ok(())
-}
-
 fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inputs: Receiver<Message>, (build, script): (Build, Vec<crate::script::Step>), proxy: &EventLoopProxy<Back>, close: Arc<crate::update_host::CloseCoordinator>) -> Result<(), String> {
     let window = Arc::clone(&drawable.window);
     let mut driver = Driver { proxy: Some(proxy.clone()), actions: script.into(), window: Some(Arc::clone(&window)), ..Driver::default() };
@@ -933,9 +950,8 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
     shell.display_rate(refresh_rate(&window));
     let mut turned = Turn::Drawn;
     let mut shown_window = false;
-    configure(&surface, shell.gpu(), state.size, shell.vsync())?;
-    let mut configured = (state.size, shell.vsync());
     let mut lost = SurfaceState::default();
+    let mut configured = fit_main(&mut surface, &drawable, shell.gpu(), (state.size, shell.vsync()), &mut lost)?;
     let mut last = Instant::now();
     let mut pending = FrameInput { dt: 0.0, clock_held: false, redraw: false, pixels_per_point: scale, events: Vec::new(), app: Vec::new(), focused: true };
     let mut popped: Option<Popped> = None;
@@ -976,13 +992,13 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
             Message::PopOutMade(token, drawable) => {
                 let window = Arc::clone(&drawable.window);
                 let made = instance.create_surface(drawable.clone()).map_err(|error| error.to_string()).and_then(|surface| {
-                    let size = window_state(&window, false);
-                    configure_popout(&surface, shell.gpu(), size.size).map(|()| (surface, size))
+                    let (state, scale) = (window_state(&window, false), window.scale_factor() as f32);
+                    let mut held = Popped { token, window, drawable, surface, configured: None, state, scale, focused: true, events: Vec::new(), lost: SurfaceState::default() };
+                    fit_popout(&mut held, shell.gpu()).map(|()| held)
                 });
                 match made {
-                    Ok((surface, made_state)) => {
-                        let scale = window.scale_factor() as f32;
-                        *popped = Some(Popped { token, window, drawable, surface, configured: made_state.size, state: made_state, scale, focused: true, events: Vec::new(), lost: SurfaceState::default() });
+                    Ok(held) => {
+                        *popped = Some(held);
                         pending.app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Made { token }));
                     }
                     Err(why) => {
@@ -1026,7 +1042,8 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
         let carried = !pending.events.is_empty() || popped.as_ref().is_some_and(|held| !held.events.is_empty());
         if !carried {
             let answered = answer_arrived(&mut arrived, &mut shell);
-            let waiting = shell.gpu().lost().is_none() && ((!state.visible() && !popped.as_ref().is_some_and(|held| held.state.visible())) || turned == Turn::Idle);
+            let refused = lost.is_refused() || popped.as_ref().is_some_and(|held| held.lost.is_refused());
+            let waiting = shell.gpu().lost().is_none() && !refused && ((!state.visible() && !popped.as_ref().is_some_and(|held| held.state.visible())) || turned == Turn::Idle);
             let longest = shell.next_due().into_iter().chain((driver.wait > 0.0 || !driver.actions.is_empty()).then_some(driver.wait.max(0.0))).fold(LONGEST_WAIT, f64::min);
             let timeout = if !waiting || answered {
                 Duration::ZERO
@@ -1084,11 +1101,13 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                 }
                 let dt = frame_elapsed(&mut last, Instant::now());
                 driver.wait -= dt;
-                if state.visible() && configured != (state.size, shell.vsync()) {
-                    configure(&surface, shell.gpu(), state.size, shell.vsync())?;
-                    configured = (state.size, shell.vsync());
+                let want = (state.size, shell.vsync());
+                if !state.visible() {
+                    lost.set_up();
+                } else if configured != Some(want) {
+                    configured = fit_main(&mut surface, &drawable, shell.gpu(), want, &mut lost)?;
                 }
-                let visible = state.visible();
+                let visible = state.visible() && configured.is_some();
                 let shown = drawing_state(&state, popped.as_ref());
                 let input = pending_frame(&mut pending, dt, true);
                 let (stepped, output, texture) = shell.turn(input, &shown, |_| {
@@ -1142,12 +1161,14 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
         let dt = if carried { 0.0 } else { frame_elapsed(&mut last, Instant::now()) };
         driver.wait -= dt;
         let input = pending_frame(&mut pending, dt, false);
-        if state.visible() && configured != (state.size, shell.vsync()) {
-            configure(&surface, shell.gpu(), state.size, shell.vsync())?;
-            configured = (state.size, shell.vsync());
+        let want = (state.size, shell.vsync());
+        if !state.visible() {
+            lost.set_up();
+        } else if configured != Some(want) {
+            configured = fit_main(&mut surface, &drawable, shell.gpu(), want, &mut lost)?;
         }
         let mut action = SurfaceAction::Draw;
-        let main_visible = state.visible();
+        let main_visible = state.visible() && configured.is_some();
         let shown = drawing_state(&state, popped.as_ref());
         let mut acquired: Option<Acquired> = None;
         let (now_turned, output, texture) = shell.turn(input, &shown, |gpu| {
@@ -1180,15 +1201,18 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
         let recycled = if turned != Turn::DeviceLost { shell.take_recycled_gpu() } else { None };
         match turned {
             Turn::DeviceLost => {
-                let gpu = Gpu::open_recycled(shell.gpu().format)?;
+                let gpu = Gpu::open_after(shell.gpu())?;
                 let (old, prev_shared) = shell.replace_gpu(gpu, None)?;
                 let next_instance = shell.gpu().instance().clone();
                 surface = next_instance.create_surface(drawable.clone()).map_err(|error| error.to_string())?;
-                configure(&surface, shell.gpu(), state.size, shell.vsync())?;
-                configured = (state.size, shell.vsync());
+                configured = fit_main(&mut surface, &drawable, shell.gpu(), (state.size, shell.vsync()), &mut lost)?;
                 started_anew(shell.gpu(), &mut lost).map_err(|why| format!("The window can’t be drawn any more: {why}"))?;
                 if let Some(held) = popped.as_mut()
-                    && let Err(why) = remake_popout(held, &next_instance, shell.gpu())
+                    && let Err(why) = next_instance.create_surface(held.drawable.clone()).map_err(|error| error.to_string()).and_then(|surface| {
+                        held.surface = surface;
+                        fit_popout(held, shell.gpu())?;
+                        started_anew(shell.gpu(), &mut held.lost).map_err(|why| format!("{}: {why}", crate::map::POPOUT_STOPPED))
+                    })
                 {
                     pending.app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Lost { token: held.token, why }));
                     popped = None;
@@ -1203,18 +1227,15 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                 if let Some((gpu, cache)) = recycled {
                     let (old, prev_shared) = shell.replace_gpu(gpu, cache.as_deref())?;
                     let next_instance = shell.gpu().instance().clone();
-                    let needs_recreate = matches!(action, SurfaceAction::Recreate);
-                    if needs_recreate || configure(&surface, shell.gpu(), state.size, shell.vsync()).is_err() {
+                    if matches!(action, SurfaceAction::Recreate) {
                         surface = next_instance.create_surface(drawable.clone()).map_err(|error| error.to_string())?;
-                        configure(&surface, shell.gpu(), state.size, shell.vsync())?;
                     }
-                    configured = (state.size, shell.vsync());
-                    if let Some(held) = popped.as_mut() {
-                        let kept = configure_popout(&held.surface, shell.gpu(), held.state.size).map(|()| held.configured = held.state.size);
-                        if let Err(why) = kept.or_else(|_| remake_popout(held, &next_instance, shell.gpu())) {
-                            pending.app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Lost { token: held.token, why }));
-                            popped = None;
-                        }
+                    configured = fit_main(&mut surface, &drawable, shell.gpu(), (state.size, shell.vsync()), &mut lost)?;
+                    if let Some(held) = popped.as_mut()
+                        && let Err(why) = fit_popout(held, shell.gpu())
+                    {
+                        pending.app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Lost { token: held.token, why }));
+                        popped = None;
                     }
                     let old_instance = std::mem::replace(&mut instance, next_instance);
                     shell.retire_gpu_async(old, Some(old_instance), prev_shared);
@@ -1222,10 +1243,10 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
             }
             Turn::Drawn | Turn::Hidden | Turn::Idle => match action {
                 SurfaceAction::Draw | SurfaceAction::Skip => {}
-                SurfaceAction::DrawThenReconfigure | SurfaceAction::Reconfigure => configure(&surface, shell.gpu(), state.size, shell.vsync())?,
+                SurfaceAction::DrawThenReconfigure | SurfaceAction::Reconfigure => configured = None,
                 SurfaceAction::Recreate => {
                     surface = instance.create_surface(drawable.clone()).map_err(|error| error.to_string())?;
-                    configure(&surface, shell.gpu(), state.size, shell.vsync())?;
+                    configured = None;
                 }
                 SurfaceAction::End(why) => return Err(format!("The window can’t be drawn any more: {why}")),
             },
@@ -1343,14 +1364,15 @@ fn frame_elapsed(last: &mut Instant, now: Instant) -> f64 {
 
 fn popout_turn(shell: &mut Shell, held: &mut Popped, instance: &wgpu::Instance, proxy: &EventLoopProxy<Back>, app: &mut Vec<AppEvent>) -> Result<(), String> {
     let visible = held.state.visible();
-    if visible && held.configured != held.state.size {
-        if let Err(why) = configure_popout(&held.surface, shell.gpu(), held.state.size) {
-            app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Lost { token: held.token, why }));
-            return Ok(());
-        }
-        held.configured = held.state.size;
+    if !visible {
+        held.lost.set_up();
+    } else if held.configured != Some(held.state.size)
+        && let Err(why) = fit_popout(held, shell.gpu())
+    {
+        app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Lost { token: held.token, why }));
+        return Ok(());
     }
-    let (action, texture) = if visible {
+    let (action, texture) = if visible && held.configured.is_some() {
         let (_, action, texture) = acquire(&held.surface, &mut held.lost, shell.gpu());
         (action, texture)
     } else {
@@ -1370,10 +1392,10 @@ fn popout_turn(shell: &mut Shell, held: &mut Popped, instance: &wgpu::Instance, 
     }
     match action {
         SurfaceAction::Draw | SurfaceAction::Skip => {}
-        SurfaceAction::DrawThenReconfigure | SurfaceAction::Reconfigure => held.configured = [0, 0],
+        SurfaceAction::DrawThenReconfigure | SurfaceAction::Reconfigure => held.configured = None,
         SurfaceAction::Recreate => {
             held.surface = instance.create_surface(held.drawable.clone()).map_err(|error| error.to_string())?;
-            held.configured = [0, 0];
+            held.configured = None;
         }
         SurfaceAction::End(why) => app.push(AppEvent::PopOut(app_state::map::PopOutEvent::Lost { token: held.token, why: format!("{}: {why}", crate::map::POPOUT_STOPPED) })),
     }

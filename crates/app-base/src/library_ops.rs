@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use app_state::library::{Finished, Flags, Job};
 use app_state::session::RecordingId;
@@ -9,7 +10,10 @@ pub const FLAGS: &str = "Campaign Flags";
 pub const NAME_REFUSED: &str = "Choose a name with a letter or number Windows allows in file names.";
 pub const NOT_A_RECORDING: &str = "Choose a BattlePlan recording to rename.";
 pub const RECORDER_SAVING: &str = "BattlePlan Recorder is saving into this folder. Try again in a moment.";
-pub const RECORDER_WRITING: &str = "BattlePlan Recorder is recording into this file. Rename it once the session is saved.";
+const LOCK_WAITS: Duration = Duration::from_secs(2);
+pub const IN_USE: &str = "This campaign is being recorded, or another program is using its file. You can rename it afterwards.";
+pub const MOVED: &str = "This recording has just been given another name. The list shows it, so rename it there.";
+pub const OTHER_CAMPAIGN: &str = "This file now holds another campaign, so it wasn’t renamed.";
 pub const NOT_A_CAMPAIGN: &str = "This recording names no campaign, so its flag can’t be kept.";
 
 pub fn campaign_id(recording: &RecordingId) -> Option<String> {
@@ -25,9 +29,11 @@ pub fn recording_of(campaign: &str) -> RecordingId {
     RecordingId(campaign.bytes().map(|byte| format!("{byte:02x}")).collect())
 }
 
-pub fn run(job: &Job, settings: &Path) -> Result<Finished, String> {
+pub type CampaignHeld = fn(&std::fs::File) -> std::io::Result<RecordingId>;
+
+pub fn run(job: &Job, settings: &Path, campaign_held: CampaignHeld) -> Result<Finished, String> {
     match job {
-        Job::Rename { recording, path, name } => rename(path, name, recording, settings).map(|(path, warning)| Finished { warning, flags: None, renamed: Some(path) }),
+        Job::Rename { recording, path, name } => rename(path, name, recording, settings, campaign_held).map(|(path, warning)| Finished { warning, flags: None, renamed: Some(path) }),
         Job::Flag { recording, tag } => set_flag(recording, tag.as_deref(), settings).map(|(flags, warning)| Finished { warning, flags: Some(flags), renamed: None }),
     }
 }
@@ -49,14 +55,36 @@ pub fn set_flag(recording: &RecordingId, tag: Option<&str>, settings: &Path) -> 
     Ok((held_flags(&applied.value), warning))
 }
 
-pub fn rename(path: &Path, name: &str, recording: &RecordingId, settings: &Path) -> Result<(PathBuf, Option<String>), String> {
-    let failed = |error: std::io::Error| format!("The recording couldn’t be renamed: {error}");
+fn names_lock(folder: &Path) -> std::io::Result<Option<NamesLock>> {
+    let until = Instant::now() + LOCK_WAITS;
+    loop {
+        match NamesLock::try_now(folder)? {
+            None if Instant::now() < until => std::thread::sleep(Duration::from_millis(100)),
+            lock => return Ok(lock),
+        }
+    }
+}
+
+pub fn rename(path: &Path, name: &str, recording: &RecordingId, settings: &Path, campaign_held: CampaignHeld) -> Result<(PathBuf, Option<String>), String> {
+    let failed = |error: std::io::Error| match error.raw_os_error() {
+        Some(32) if cfg!(windows) => IN_USE.to_owned(),
+        _ if error.kind() == std::io::ErrorKind::ResourceBusy => IN_USE.to_owned(),
+        _ => format!("The recording couldn’t be renamed: {error}"),
+    };
     let stem = recording_files::file_stem(name).ok_or(NAME_REFUSED)?;
-    if !path.is_file() || !recording_files::is_recording(path) {
+    let is_file = || std::fs::symlink_metadata(path).is_ok_and(|found| found.is_file());
+    if !is_file() || !recording_files::is_recording(path) {
         return Err(NOT_A_RECORDING.into());
     }
     let folder = std::fs::canonicalize(path.parent().ok_or(NOT_A_RECORDING)?).map_err(failed)?;
-    let _lock = NamesLock::try_now(&folder).map_err(failed)?.ok_or(RECORDER_SAVING)?;
+    let _lock = names_lock(&folder).map_err(failed)?.ok_or(RECORDER_SAVING)?;
+    if !is_file() {
+        return Err(MOVED.into());
+    }
+    let file = recording_files::open_to_rename(path).map_err(failed)?;
+    if !recording.0.is_empty() && campaign_held(&file).map_err(failed)? != *recording {
+        return Err(OTHER_CAMPAIGN.into());
+    }
     let campaign = campaign_id(recording);
     let (renamed, warning) = RecorderSettings::hold_at(settings, |held| {
         let mut added = false;
@@ -69,7 +97,7 @@ pub fn rename(path: &Path, name: &str, recording: &RecordingId, settings: &Path)
                 })?
                 .warning;
         }
-        let renamed = recording_files::rename(path, &stem);
+        let renamed = recording_files::rename_held(&file, path, &stem);
         if renamed.is_err()
             && let (true, Some(campaign)) = (added, &campaign)
         {
@@ -79,5 +107,5 @@ pub fn rename(path: &Path, name: &str, recording: &RecordingId, settings: &Path)
     })
     .map_err(failed)?;
     let warning = warning.map(|warning| format!("The recording was renamed, but BattlePlan Recorder may not keep the name: {warning}"));
-    renamed.map(|renamed| (renamed, warning)).map_err(|error| if error.raw_os_error() == Some(32) { RECORDER_WRITING.to_owned() } else { failed(error) })
+    renamed.map(|renamed| (renamed, warning)).map_err(failed)
 }
