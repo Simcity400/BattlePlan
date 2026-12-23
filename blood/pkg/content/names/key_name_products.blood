@@ -1,11 +1,112 @@
+/// All names that the game knows while it reads scripts. What a key means depends on them.
 namespace content.names.key_name_products
 
 pub struct KeyNameProducts {
     pub names: content.script.key_names.KeyNames
+    /// Nothing if no file declares any.
     pub buildings: Option<content.names.buildings.Buildings>
+    pub equipment: content.names.equipment.Database
 }
 
-pub fn country_tags(layers: content.layers.Layers) -> std.BTreeSet<Vec<u8>> needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn count_trigger_names(buildings: content.names.buildings.Buildings, ideologies: content.names.ideologies.Ideologies, resources: content.names.resources.Resources) -> content.script.trigger_keys.CountTriggerNames { sys.missing() }
-pub fn KeyNameProducts.equipment_database(key_name_products: KeyNameProducts) -> Option<view content.names.equipment.Database> from { key_name_products } { sys.missing() }
-pub fn KeyNameProducts.read(layers: content.layers.Layers, defines: (content.layers.Layers) -> content.defines_values.Defines fails E) -> KeyNameProducts needs { content.Reading } fails { content.Failure, E } { sys.missing() }
+pub fn country_tags(layers: content.layers.Layers) -> std.BTreeSet<Vec<u8>> needs { content.Reading } fails { content.Failure } {
+    let words = layers.words()
+    let tags: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    let paths = content.layers.script_files(layers, content.names.country_tags.FOLDER, ".txt")?
+    for file in layers.scan_paths(paths, true, { _, bytes => content.script.key_names.file_tags(words, bytes) })? { for tag in file { let _ = tags.insert(tag.clone()) } }
+    tags
+}
+
+/// Whether the building stands in a province. Nothing if its declarations disagree.
+priv fn provincial_of(buildings: content.names.buildings.Buildings, name: str, building: content.names.buildings.BuildingType) -> Option<bool> {
+    let own = building.provincial()
+    if buildings.repeated_types.get_view(name) is .Some(repeats) { for other in repeats.view_of() { if other.provincial() != own { return .None } } }
+    .Some(own)
+}
+priv fn folded(name: str) -> Vec<u8> { content.parser.lower(std.bytes.of_str(name)) }
+
+pub fn count_trigger_names(buildings: content.names.buildings.Buildings, ideologies: content.names.ideologies.Ideologies, resources: content.names.resources.Resources) -> content.script.trigger_keys.CountTriggerNames {
+    let counts = content.script.trigger_keys.CountTriggerNames.default()
+    buildings.types.for_each { name, building =>
+        let own = provincial_of(buildings, name, building)
+        let key = folded(name)
+        let _ = counts.buildings.insert(key.clone())
+        if counts.provincial.get_cloned(key) is .Some(known) { if known != own { counts.provincial.insert(key, .None) } } else { counts.provincial.insert(key, own) }
+    }
+    let (groups, gap) = ideologies.groups()
+    for group in groups {
+        let _ = counts.ideologies.insert(folded(group.token))
+        for kind in group.types { let _ = counts.ideology_types.insert(folded(kind)) }
+    }
+    if gap is .Some(gap) { counts.ideologies_gap = .Some(gap.text()) }
+    for resource in resources.declarations { let _ = counts.resources.insert(folded(resource.token)) }
+    if resources.gap() is .Some(gap) { counts.resources_gap = .Some(gap.text()) }
+    counts
+}
+
+priv fn template_columns(defines: Result<content.defines_values.Defines, content.Failure>) -> Result<[i32; 3], str> {
+    match defines {
+        .Ok(defines) => match (try columns_of(defines)) { .Ok(columns) => .Ok(columns), .Err(failure) => .Err("division-template column defines: ${failure.why}") }
+        .Err(failure) => .Err("division-template column defines: ${failure.why}")
+    }
+}
+priv fn columns_of(defines: content.defines_values.Defines) -> [i32; 3] fails { content.Failure } {
+    [defines.int32("NMilitary", "MAX_DIVISION_BRIGADE_WIDTH")?, defines.int32("NMilitary", "MAX_DIVISION_SUPPORT_WIDTH")?, defines.int32("NMilitary", "MAX_REGIMENTAL_SUPPORT_WIDTH")?]
+}
+
+pub fn KeyNameProducts.read(layers: content.layers.Layers, defines: Result<content.defines_values.Defines, content.Failure>) -> KeyNameProducts needs { content.Reading } fails { content.Failure } {
+    let (ideologies, _) = content.names.ideologies.read(layers)?
+    let (resources, _) = content.names.resources.read(layers)?
+    let names = content.script.key_names.KeyNames.default()
+    names.scripted = content.names.scripted_triggers.names(layers)?
+    names.scripted_effects = content.names.scripted_effects.names(layers)?
+    names.counts = count_trigger_names(content.names.buildings.Buildings.default(), ideologies, resources)
+    names.countries = country_tags(layers)?
+    names.aliases = content.names.tag_aliases.names(layers)?
+    names.characters = content.names.characters.tokens(layers)?
+    names.sub_units = .Some(content.names.unit_leader.sub_units.sub_units(layers)?)
+    names.template_columns = .Some(template_columns(defines))
+    let buildings = buildings_of(layers, names)?
+    let (effects, equipment) = read_effect_names(layers, names)?
+    if buildings is .Some(buildings) {
+        buildings.types.for_each { name, building =>
+            let _ = names.counts.buildings.insert(folded(name))
+            names.province_buildings.insert(folded(name), provincial_of(buildings, name, building))
+        }
+    }
+    names.effects = effects
+    KeyNameProducts { names, buildings, equipment }
+}
+priv fn buildings_of(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Option<content.names.buildings.Buildings> needs { content.Reading } fails { content.Failure } {
+    if content.names.buildings.are_declared(layers)? { .Some(content.names.buildings.read_with(layers, .Some(names))?) } else { .None }
+}
+
+/// The names that keys of effects can be, and the equipment that some of them come from.
+priv fn read_effect_names(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> (content.script.effect_names.EffectNames, content.names.equipment.Database) needs { content.Reading } fails { content.Failure } {
+    let (modifiers, _) = content.names.modifier_definitions.read(layers)?
+    let result = content.script.effect_names.EffectNames.default()
+    modifiers.registered_names().for_each { name => add_token(mut result.early_modifiers, name) }
+    result.modifiers = result.early_modifiers.clone()
+    if modifiers.gap() is .Some(gap) {
+        result.early_modifiers_gap = .Some(gap.to_owned())
+        result.modifiers_gap = .Some(gap.to_owned())
+    }
+    if names.sub_units is .Some(units) {
+        units.modifiers().for_each { name => let _ = result.modifiers.insert(name.clone()) }
+        if result.modifiers_gap is .None && units.gap() is .Some(gap) { result.modifiers_gap = .Some(gap.to_owned()) }
+    }
+    let terrain = content.script.terrain.TerrainDefinitions.default()
+    for path in layers.directory_files(content.script.terrain.DEFINITIONS_DIRECTORY, ".txt")? {
+        if (try terrain.append(layers.words(), layers.read(path)?)) is .Err(failure) {
+            result.terrains_gap = .Some("${std.text.from_utf8_lossy(path)}: ${failure.why}")
+            break
+        }
+    }
+    for category in terrain.categories { add_token(mut result.terrains, category.name) }
+    let database = content.names.equipment.read(layers, names.at(.BeforeBuildings))?
+    result.equipment = content.names.equipment.equipment_pool_roster(database)
+    result.equipment_upgrades = database.upgrade_names()
+    result.equipment_gap = database.lost.clone()
+    result.equipment_upgrades_gap = database.lost.clone()
+    (result, database)
+}
+priv fn add_token(mut tokens: std.BTreeSet<Vec<u8>>, name: [u8]) { if content.parser.Token.c_str(name) is .Name(token) { let _ = tokens.insert(token.clone()) } }

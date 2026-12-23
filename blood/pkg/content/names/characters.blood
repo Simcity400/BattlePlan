@@ -1,37 +1,38 @@
+/// Characters as the content defines them: their names, portraits and roles.
 namespace content.names.characters
 
+pub const PORTRAIT_ROLES: [str; 6] = ["civilian", "army", "navy", "air", "operative", "scientist"]
+pub const PORTRAIT_SIZES: [str; 2] = ["small", "large"]
+
+/// A name or a picture that several definitions may give.
 @derive(Eq)
 pub enum Authored {
     Missing
     Asset(str)
+    /// The definitions disagree.
     Ambiguous(std.BTreeSet<str>)
     Unknown(str)
 }
-
-@derive(Eq)
-pub struct Characters {
-    pub notes: Vec<content.parser.Diagnostic>
+pub fn Authored.names(authored: Authored) -> std.BTreeSet<str> {
+    let names: std.BTreeSet<str> = std.BTreeSet.new()
+    match authored { .Asset(name) => { let _ = names.insert(name.clone()) }, .Ambiguous(all) => names = all.clone(), .Missing => {}, .Unknown(_) => {} }
+    names
 }
-
-@derive(Eq)
-pub struct BuiltTemplate {
-    pub tag: str
-    pub file: Vec<u8>
-    pub line: i32
-    pub generated: bool
+/// Takes in what another definition says.
+pub fn Authored.agree(mut authored: Authored, other: Authored) {
+    if authored is .Unknown(_) || authored == other { return }
+    if other is .Unknown(_) {
+        authored = other.clone()
+        return
+    }
+    let names = authored.names()
+    other.names().for_each { name => let _ = names.insert(name.clone()) }
+    authored = .Ambiguous(names)
 }
-
-@derive(Eq)
-pub struct ScientistVisibilityTemplate {
-    pub line: u32
-    pub triggers: Result<Vec<content.parser.Item>, str>
-}
-
-@derive(Eq)
-pub struct LeaderRole {
-    pub character: str
-    pub ideology: str
-    pub traits: Vec<str>
+fn agreed_with(move before: Option<Authored>, own: Authored) -> Authored {
+    let .Some(authored) = before else { return own.clone() }
+    authored.agree(own)
+    authored
 }
 
 pub struct AdvisorRole {
@@ -44,47 +45,217 @@ pub struct AdvisorRole {
     pub modifiers: content.script.modifiers.Modifiers
     pub research_bonuses: Vec<content.script.modifiers.Modifier>
 }
-
+/// Names are the same whatever their case.
+impl std.Eq for AdvisorRole {
+    fn eq(a: AdvisorRole, b: AdvisorRole) -> bool {
+        if !content.parser.same_word(a.character, b.character) || !content.parser.same_word(a.slot, b.slot) || !content.parser.same_word(a.idea_token, b.idea_token) { return false }
+        if a.traits.len() != b.traits.len() || a.cost != b.cost || a.ledger != b.ledger || a.modifiers != b.modifiers || a.research_bonuses != b.research_bonuses { return false }
+        for at in 0..a.traits.len() { if content.parser.Token.c_str(a.traits[at]) != content.parser.Token.c_str(b.traits[at]) { return false } }
+        true
+    }
+}
 @derive(Eq)
-pub struct LeaderTemplate {
-    pub path: Vec<u8>
+pub struct LeaderRole {
+    pub character: str
+    pub ideology: str
+    pub traits: Vec<str>
+}
+/// The template that the game made a character from, as a recording says.
+@derive(Eq)
+pub struct BuiltTemplate {
     pub tag: str
-    pub line: Option<u32>
-    pub role: Result<Option<Vec<content.parser.Item>>, str>
+    pub file: Vec<u8>
+    pub line: i32
+    pub generated: bool
+}
+/// The roles in one template of a character.
+@derive(Eq)
+struct TaggedRoles { tag: str, advisors: Vec<AdvisorRole> }
+
+/// What is known by key. A key whose definitions disagree is not known.
+struct Settled<K, R> { found: Map<K, R>, ambiguous: Set<K> }
+fn Settled.new<K, R>() -> Settled<K, R> { Settled { found: Map.new(), ambiguous: Set.new() } }
+fn Settled.add<K: std.Eq + std.Hash + std.Clone, R: std.Eq>(mut settled: Settled<K, R>, move key: K, move role: R) {
+    if settled.ambiguous.contains(key) { return }
+    if settled.found.get_view(key) is .Some(known) { if known != role { settled.doubt(key) } } else { settled.found.insert(key, role) }
+}
+fn Settled.doubt<K: std.Eq + std.Hash + std.Clone, R: std.Eq>(mut settled: Settled<K, R>, move key: K) {
+    let _ = settled.found.remove(key)
+    let _ = settled.ambiguous.insert(key)
+}
+fn Settled.merge<K: std.Eq + std.Hash + std.Clone, R: std.Eq + std.Clone>(mut settled: Settled<K, R>, move other: Settled<K, R>) {
+    let Settled { found, ambiguous } = move other
+    for one in move found.into_entries() { settled.add(one.0, one.1) }
+    for key in move ambiguous.items() { settled.doubt(key) }
 }
 
-@derive(Eq)
-pub struct StaticCharacters {}
+pub struct Characters {
+    /// By the idea's name in small letters.
+    advisors: Settled<str, AdvisorRole>
+    advisor_spellings: std.BTreeMap<str, str>
+    /// By character and ideology.
+    leaders: Settled<(str, str), LeaderRole>
+    leader_sets: Settled<str, Vec<LeaderRole>>
+    names: Map<str, Authored>
+    unconditional_startup: std.BTreeSet<str>
+    /// For each character by role and size.
+    portraits: Map<str, std.BTreeMap<(str, str), Authored>>
+    /// The templates by file and line.
+    built: Map<(Vec<u8>, u32), Vec<TaggedRoles>>
+    /// Files whose templates cannot be found by line, and why.
+    unplaced: Map<Vec<u8>, str>
+    priv advisor_coverage: content.parser.Coverage
+    priv character_coverage: content.parser.Coverage
+    pub notes: Vec<content.parser.Diagnostic>
+}
+pub fn Characters.new() -> Characters {
+    Characters {
+        advisors: Settled.new(), advisor_spellings: std.BTreeMap.new(), leaders: Settled.new(), leader_sets: Settled.new(), names: Map.new(), unconditional_startup: std.BTreeSet.new(), portraits: Map.new(), built: Map.new(), unplaced: Map.new()
+        advisor_coverage: content.parser.Coverage.default(), character_coverage: content.parser.Coverage.default(), notes: []
+    }
+}
 
+/// The spelling of every advisor's idea, and the last file that may define more.
+pub fn Characters.advisor_tokens(characters: Characters) -> (Vec<str>, Option<view content.parser.Gap>) from { characters } {
+    let tokens: Vec<str> = []
+    characters.advisor_spellings.for_each { _, spelling => tokens.push(spelling.clone()) }
+    (tokens, characters.advisor_coverage.any_gap())
+}
+priv fn advisor_gap(coverage: content.parser.Coverage, identity: str) -> Option<view content.parser.Gap> from { coverage } {
+    if coverage.unknown(identity) is .Some(gap) { .Some(gap) } else { coverage.before_first(identity) }
+}
+pub fn Characters.advisor(characters: Characters, idea_token: str) -> Result<Option<view AdvisorRole>, content.parser.Gap> from { characters } {
+    let identity = content.parser.fold_token(idea_token)
+    if advisor_gap(characters.advisor_coverage, identity) is .Some(gap) { .Err(gap.to_owned()) } else { .Ok(characters.advisors.found.get_view(identity)) }
+}
+
+/// The advisor role that somebody holds. Where the content defines it in several ways, `built` settles which is meant.
+pub fn Characters.held_advisor(characters: Characters, idea_token: str, built: Result<BuiltTemplate, str>) -> Option<view AdvisorRole> from { characters } fails { content.Refused } {
+    match characters.advisor(idea_token) {
+        .Ok(role) => if role is .Some(role) { return .Some(role) }
+        .Err(gap) => fail content.Refused { why: gap.text() }
+    }
+    if !characters.advisors.ambiguous.contains(content.parser.fold_token(idea_token)) { return .None }
+    let disagree = "advisor $idea_token: its character's alternatives define it differently, so its role is that of the template its holder was built from"
+    let built = match built { .Ok(built) => built.clone(), .Err(reason) => fail content.Refused { why: "$disagree, and $reason" } }
+    let file = std.text.from_utf8_lossy(built.file)
+    let place = "${built.tag} at $file:${built.line}"
+    if built.generated { fail content.Refused { why: "$disagree, and template $place was made by generate_character, whose roles content does not define" } }
+    let site: Option<u64> = if built.line >= 0 { characters.built.index_of_opt((built.file.clone(), built.line.to_u32())) } else { .None }
+    let candidate: Option<u64> = .None
+    let count: u64 = 0
+    if site is .Some(site) {
+        for at in 0..characters.built.values_view()[site].len() {
+            if content.parser.same_word(characters.built.values_view()[site][at].tag, built.tag) {
+                candidate = .Some(at)
+                count += 1
+            }
+        }
+    }
+    if count > 1 { fail content.Refused { why: "$disagree, and several content character templates are $place" } }
+    let .Some(site) = site else { fail characters.unknown_place(built.file, file, disagree, place) }
+    let .Some(candidate) = candidate else { fail characters.unknown_place(built.file, file, disagree, place) }
+    let roles: [AdvisorRole] = characters.built.values_view()[site][candidate].advisors
+    let first: Option<u64> = .None
+    for at in 0..roles.len() {
+        if !content.parser.same_word(roles[at].idea_token, idea_token) { continue }
+        if first is .Some(first) { if roles[at] != roles[first] { fail content.Refused { why: "$disagree, and template $place defines advisor role $idea_token more than once, differently" } } } else { first = .Some(at) }
+    }
+    let .Some(first) = first else { fail content.Refused { why: "$disagree, and template $place has no advisor role $idea_token" } }
+    .Some(roles[first])
+}
+priv fn Characters.unknown_place(characters: Characters, path: Vec<u8>, file: str, disagree: str, place: str) -> content.Refused {
+    if characters.unplaced.get_view(path) is .Some(reason) { return content.Refused { why: "$disagree, and the templates of $file cannot be placed by line: $reason" } }
+    content.Refused { why: "$disagree, and no content character template with an advisor role is $place" }
+}
+
+pub fn Characters.leader(characters: Characters, character: str, ideology: str) -> Result<Option<view LeaderRole>, content.parser.Gap> from { characters } {
+    if characters.character_coverage.unknown(character) is .Some(gap) { .Err(gap.to_owned()) } else { .Ok(characters.leaders.found.get_view((character.clone(), ideology.clone()))) }
+}
+pub fn Characters.leader_roles(characters: Characters, character: str) -> Option<[LeaderRole]> from { characters } fails { content.Refused } {
+    if characters.character_coverage.unknown(character) is .Some(gap) { fail content.Refused { why: gap.text() } }
+    if characters.leader_sets.ambiguous.contains(character) { fail content.Refused { why: "character $character: different template roles need the unrecorded template tag-map winner" } }
+    if characters.leader_sets.found.get_view(character) is .Some(roles) { .Some(roles.view_of()) } else { .None }
+}
+/// Whether one of the character's templates holds from the start in every campaign.
+pub fn Characters.template_has_unconditional_startup(characters: Characters, character: str) -> bool { characters.unconditional_startup.contains(character) }
+pub fn Characters.name(characters: Characters, character: str) -> Result<Option<view Authored>, content.parser.Gap> from { characters } {
+    if characters.character_coverage.unknown(character) is .Some(gap) { .Err(gap.to_owned()) } else { .Ok(characters.names.get_view(character)) }
+}
+/// The character's portraits by role and size.
+pub fn Characters.portraits(characters: Characters, character: str) -> Result<Option<view std.BTreeMap<(str, str), Authored>>, content.parser.Gap> from { characters } {
+    if characters.character_coverage.unknown(character) is .Some(gap) { .Err(gap.to_owned()) } else { .Ok(characters.portraits.get_view(character)) }
+}
+
+/// Notes that the file being read defines these characters.
+pub fn Characters.register(mut characters: Characters, other: Characters) {
+    for token in other.names.keys_view() { characters.character_coverage.add(token) }
+    for idea in other.advisors.found.keys_view() { characters.advisor_coverage.add(idea) }
+    for idea in other.advisors.ambiguous.items_view() { characters.advisor_coverage.add(idea) }
+}
+pub fn Characters.next_file(mut characters: Characters) {
+    characters.advisor_coverage.next_file()
+    characters.character_coverage.next_file()
+}
+/// Notes that the file being read may define more characters than anybody knows.
+pub fn Characters.gap(mut characters: Characters, path: str, cause: str) {
+    characters.advisor_coverage.gap(path, cause.clone())
+    characters.character_coverage.gap(path, cause.clone())
+}
+pub fn Characters.merge(mut characters: Characters, move other: Characters) {
+    let Characters { advisors, advisor_spellings, leaders, leader_sets, names, unconditional_startup, portraits, built, unplaced, .. } = move other
+    advisor_spellings.for_each { identity, spelling => if !characters.advisor_spellings.contains(identity) { characters.advisor_spellings.insert(identity.clone(), spelling.clone()) } }
+    unconditional_startup.for_each { token => let _ = characters.unconditional_startup.insert(token.clone()) }
+    characters.advisors.merge(advisors)
+    characters.leaders.merge(leaders)
+    characters.leader_sets.merge(leader_sets)
+    for one in names.into_entries() { characters.add_name(one.0, one.1) }
+    for one in portraits.into_entries() { characters.add_portraits(one.0, one.1) }
+    for one in built.into_entries() { for roles in one.1 { characters.built.push_entry(one.0.clone(), roles.clone()) } }
+    for one in move unplaced.into_entries() { characters.unplaced.insert(one.0, one.1) }
+}
+fn Characters.add_name(mut characters: Characters, token: str, name: Authored) { characters.names.insert(token.clone(), agreed_with(characters.names.get_cloned(token), name)) }
+fn Characters.add_portraits(mut characters: Characters, token: str, portraits: std.BTreeMap<(str, str), Authored>) {
+    let own = characters.portraits.get_cloned(token) ?? std.BTreeMap.new()
+    portraits.for_each { place, portrait => own.insert(place.clone(), agreed_with(own.get_cloned(place), portrait)) }
+    characters.portraits.insert(token.clone(), own)
+}
+
+/// What the map asks for in every frame.
+pub struct StaticCharacters {
+    priv advisors: Map<str, StaticAdvisor>
+    priv names: Map<str, Authored>
+    /// The small portraits by the place of their role in `PORTRAIT_ROLES`.
+    priv small_portraits: Map<str, Vec<(u8, Authored)>>
+    priv advisor_coverage: content.parser.Coverage
+    priv character_coverage: content.parser.Coverage
+}
 @derive(Eq)
 pub struct StaticAdvisor {
     pub character: str
     pub slot: str
 }
-
-pub fn read_file(input: [u8], names: content.script.key_names.KeyNames) -> (content.script.native.Read, Option<(u64, str)>) { sys.missing() }
-pub fn portraits(input: [u8], names: content.script.key_names.KeyNames, category: str, size: str) -> (std.BTreeMap<str, Authored>, Option<str>) fails { content.Failure } { sys.missing() }
-pub fn country_leader_role(character: str, fields: [content.parser.Item]) -> LeaderRole fails { content.Refused } { sys.missing() }
-pub fn advisor_role(character: str, fields: [content.parser.Item]) -> AdvisorRole fails { content.Refused } { sys.missing() }
-pub fn paths(layers: content.layers.Layers) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn read(layers: content.layers.Layers, defines: (content.layers.Layers) -> content.defines_values.Defines fails E, templates: Characters) -> (Characters, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure, E } { sys.missing() }
-pub fn parse_scientist_visibility_templates(input: [u8]) -> Vec<ScientistVisibilityTemplate> fails { content.Failure } { sys.missing() }
-pub fn parse_leader_visibility_templates(input: [u8]) -> Vec<ScientistVisibilityTemplate> fails { content.Failure } { sys.missing() }
-pub fn leader_templates(layers: content.layers.Layers) -> Vec<LeaderTemplate> needs { content.Reading } fails { content.Refused } { sys.missing() }
-pub fn Authored.names(authored: Authored) -> std.BTreeSet<str> { sys.missing() }
-pub fn Authored.agree(mut authored: Authored, other: Authored) { sys.missing() }
-pub fn Characters.to_static_lookup(characters: Characters) -> StaticCharacters { sys.missing() }
-pub fn Characters.advisor(characters: Characters, idea_token: str) -> Result<Option<view AdvisorRole>, content.parser.Gap> from { characters, idea_token } { sys.missing() }
-pub fn Characters.held_advisor(characters: Characters, idea_token: str, built: Result<BuiltTemplate, str>) -> Option<view AdvisorRole> from { characters, idea_token } fails { content.Refused } { sys.missing() }
-pub fn Characters.leader(characters: Characters, character: str, ideology: str) -> Result<Option<view LeaderRole>, content.parser.Gap> from { characters, character, ideology } { sys.missing() }
-pub fn Characters.leader_roles(characters: Characters, character: str) -> Option<[LeaderRole]> from { characters, character } fails { content.Refused } { sys.missing() }
-pub fn Characters.template_has_unconditional_startup(characters: Characters, character: str) -> bool { sys.missing() }
-pub fn Characters.name(characters: Characters, character: str) -> Result<Option<view Authored>, content.parser.Gap> from { characters, character } { sys.missing() }
-pub fn Characters.portraits(characters: Characters, character: str) -> Result<Option<view std.BTreeMap<(str, str), Authored>>, content.parser.Gap> from { characters, character } { sys.missing() }
-pub fn Characters.register(mut characters: Characters, other: Characters) { sys.missing() }
-pub fn Characters.next_file(mut characters: Characters) { sys.missing() }
-pub fn Characters.gap(mut characters: Characters, path: str, cause: str) { sys.missing() }
-pub fn Characters.merge(mut characters: Characters, other: Characters) { sys.missing() }
-pub fn StaticCharacters.advisor(static_characters: StaticCharacters, idea_token: str) -> Result<Option<view StaticAdvisor>, content.parser.Gap> from { static_characters, idea_token } { sys.missing() }
-pub fn StaticCharacters.name(static_characters: StaticCharacters, character: str) -> Result<Option<view Authored>, content.parser.Gap> from { static_characters, character } { sys.missing() }
-pub fn StaticCharacters.small_portraits(static_characters: StaticCharacters, character: str) -> Result<Option<[(u8, Authored)]>, content.parser.Gap> from { static_characters, character } { sys.missing() }
+pub fn Characters.to_static_lookup(characters: Characters) -> StaticCharacters {
+    let out = StaticCharacters { advisors: Map.new(), names: characters.names.clone(), small_portraits: Map.new(), advisor_coverage: characters.advisor_coverage.clone(), character_coverage: characters.character_coverage.clone() }
+    for at in 0..characters.advisors.found.len() {
+        let role: view AdvisorRole = characters.advisors.found.values_view()[at]
+        out.advisors.insert(characters.advisors.found.keys_view()[at].clone(), StaticAdvisor { character: role.character.clone(), slot: role.slot.clone() })
+    }
+    for at in 0..characters.portraits.len() {
+        let small: Vec<(u8, Authored)> = []
+        for role in 0u64..6 { if characters.portraits.values_view()[at].get_cloned((PORTRAIT_ROLES[role], "small")) is .Some(portrait) { small.push((role.to_u8(), portrait)) } }
+        if !small.is_empty() { out.small_portraits.insert(characters.portraits.keys_view()[at].clone(), small) }
+    }
+    out
+}
+pub fn StaticCharacters.advisor(characters: StaticCharacters, idea_token: str) -> Result<Option<view StaticAdvisor>, content.parser.Gap> from { characters } {
+    let identity = content.parser.fold_token(idea_token)
+    if advisor_gap(characters.advisor_coverage, identity) is .Some(gap) { .Err(gap.to_owned()) } else { .Ok(characters.advisors.get_view(identity)) }
+}
+pub fn StaticCharacters.name(characters: StaticCharacters, character: str) -> Result<Option<view Authored>, content.parser.Gap> from { characters } {
+    if characters.character_coverage.unknown(character) is .Some(gap) { .Err(gap.to_owned()) } else { .Ok(characters.names.get_view(character)) }
+}
+pub fn StaticCharacters.small_portraits(characters: StaticCharacters, character: str) -> Result<Option<[(u8, Authored)]>, content.parser.Gap> from { characters } {
+    if characters.character_coverage.unknown(character) is .Some(gap) { return .Err(gap.to_owned()) }
+    if characters.small_portraits.get_view(character) is .Some(portraits) { .Ok(.Some(portraits.view_of())) } else { .Ok(.None) }
+}

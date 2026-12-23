@@ -16,3 +16,26 @@ pub fn sub_units(layers: content.layers.Layers) -> content.script.sub_units.SubU
     for at in 0..paths.len() { match bytes[at] { .Ok(bytes) => units.read(layers.words(), bytes, std.text.from_utf8_lossy(paths[at])), .Err(failure) => fail failure.clone() } }
     units
 }
+
+/// Whether the wing's equipment can fly from carriers.
+pub fn air_carrier_capable(units: content.script.sub_units.SubUnits, name: [u8], equipment: content.names.equipment.Database) -> bool fails { content.Refused } {
+    let wing = units.air_wing(name)?
+    if wing.first_requirement is .Some(required) { required_equipment(equipment, name, required)? } else { false }
+}
+priv fn required_equipment(equipment: content.names.equipment.Database, name: [u8], required: Vec<u8>) -> bool fails { content.Refused } {
+    let .Some(item) = equipment.named(required) else { fail content.Refused { why: "sub-unit ${content.script.native.lossy(name)} requires unknown equipment ${content.script.native.lossy(required)}" } }
+    item.carrier_capable
+}
+/// How many planes a wing has: on land, on a carrier, and the two others that the content gives.
+pub fn air_wing_sizes(units: content.script.sub_units.SubUnits, name: [u8], equipment: content.names.equipment.Database) -> [i32; 4] fails { content.Refused } {
+    let wing = units.air_wing(name)?
+    let categories = units.category(name)?
+    if categories & 0x1f_0037_fc00 == 0 { return [0, 0, 0, 0] }
+    let sizes = wing.sizes
+    if wing.first_requirement is .Some(required) {
+        let is_capable = required_equipment(equipment, name, required)?
+        if sizes[0] == 0 { sizes[0] = 100 }
+        if is_capable { if sizes[1] == 0 { sizes[1] = 10 } } else if categories & 0x1c_0001_0000 == 0 { sizes[1] = 0 }
+    }
+    sizes
+}
