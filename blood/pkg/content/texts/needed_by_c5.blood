@@ -1,0 +1,5 @@
+namespace content.texts.division_names
+
+/// Stands in until C3 writes this folder.
+pub const DIRECTORIES: [str; 4] = ["common/units/names_divisions/", "common/units/names_ships/", "common/units/codenames_operatives/", "common/units/names_railway_guns/"]
+pub fn Database.resolve_any(database: Database, group_key: str, order: i32, ordered: bool) -> str fails { content.Refused } { sys.missing() }

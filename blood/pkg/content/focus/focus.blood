@@ -24,9 +24,9 @@ pub struct FocusDefinition {
 /// One database, and which of its names a file that could not be read may define otherwise.
 @derive(Eq)
 priv struct Store { definitions: std.BTreeMap<str, FocusDefinition>, coverage: content.parser.Coverage }
-priv fn Store.new() -> Store { Store { definitions: std.BTreeMap.new(), coverage: .default() } }
+priv fn Store.new() -> Store { Store { definitions: std.BTreeMap.new(), coverage: content.parser.Coverage.default() } }
 priv fn Store.get(store: Store, id: str) -> Option<view FocusDefinition> from { store } fails { content.parser.Gap } {
-    if store.coverage.unknown(id) is .Some(gap) { fail gap.clone() }
+    if store.coverage.unknown(id) is .Some(gap) { fail gap.to_owned() }
     store.definitions.get_view(id)
 }
 
@@ -67,10 +67,17 @@ pub fn Focuses.ids(focuses: Focuses) -> std.BTreeSet<str> {
     ids
 }
 pub fn Focuses.ids_in(focuses: Focuses, database: Database) -> Vec<str> { focuses.store(database).definitions.keys_cloned() }
-/// Hands on every definition of a database that no unread file may change.
-pub fn Focuses.for_each_known_in(focuses: Focuses, database: Database, visit: (FocusDefinition) -> () fails E) fails E {
+/// Every definition of a database that no unread file may change.
+pub fn Focuses.known_in(focuses: Focuses, database: Database) -> Vec<view FocusDefinition> from { focuses } {
     let store = focuses.store(database)
-    store.definitions.for_each({ id, definition => if store.coverage.unknown(id) is .None { visit(definition)? } })?
+    let known: Vec<view FocusDefinition> = []
+    for id in store.definitions.keys_cloned() {
+        if store.coverage.unknown(id) is .Some(_) { continue }
+        let .Some(definition) = store.definitions.get_view(id) else { continue }
+        let one: view FocusDefinition = definition
+        known.push(one)
+    }
+    known
 }
 
 /// The picture. `alternate` is whether the focus window shows the other set, if that is known.
@@ -79,9 +86,12 @@ pub fn FocusDefinition.icon(definition: FocusDefinition, alternate: Option<bool>
     if alternate is .Some(shown) { return if shown { definition.alternate_icons.select(evaluate)? } else { definition.icons.select(evaluate)? } }
     let normal = definition.icons.select(evaluate)?
     let other = definition.alternate_icons.select(evaluate)?
-    let same = (if normal is .Some(own) { own } else { UNKNOWN_ICON }) == (if other is .Some(own) { own } else { UNKNOWN_ICON })
-    if !same { fail content.Refused { why: "focus alternate icon: focus-window mode is not recorded" } }
+    if !same_icon(normal, other) { fail content.Refused { why: "focus alternate icon: focus-window mode is not recorded" } }
     normal
+}
+/// A focus without a picture shows the unknown one.
+priv fn same_icon(a: Option<view str>, b: Option<view str>) -> bool {
+    if a is .Some(a) { if b is .Some(b) { a == b } else { a == UNKNOWN_ICON } } else if b is .Some(b) { b == UNKNOWN_ICON } else { true }
 }
 /// The sprites that take the place of the picture on a button, the first that exists.
 pub fn FocusDefinition.button_sprite_overrides(definition: FocusDefinition, token: str, tag: Option<str>) -> Vec<str> { button_sprites(definition.icon_present, token, tag) }
@@ -114,7 +124,7 @@ pub fn StaticFocus.button_sprite_overrides(focus: StaticFocus, token: str, tag: 
 @derive(Eq)
 pub struct StaticFocuses { priv entries: std.BTreeMap<str, StaticFocus>, priv coverage: content.parser.Coverage }
 pub fn StaticFocuses.get(focuses: StaticFocuses, id: str) -> Option<view StaticFocus> from { focuses } fails { content.parser.Gap } {
-    if focuses.coverage.unknown(id) is .Some(gap) { fail gap.clone() }
+    if focuses.coverage.unknown(id) is .Some(gap) { fail gap.to_owned() }
     focuses.entries.get_view(id)
 }
 priv struct Undecided {}
@@ -283,7 +293,7 @@ priv fn collect(item: content.parser.Item, mut found: std.BTreeMap<str, FocusDef
     if !item.keyword_is("focus") && !item.keyword_is("shared_focus") && !item.keyword_is("joint_focus") { return }
     let .Some(id) = scalar(inside, "id")? else { fail content.Failure.content("focus definition has no id") }
     let localisation = scalar(inside, "text")? ?? id.clone()
-    let definition: FocusDefinition = .default()
+    let definition = FocusDefinition.default()
     for field in inside {
         let added: Result<(), content.Refused> = if field.keyword_is("icon") {
             definition.icon_present = true

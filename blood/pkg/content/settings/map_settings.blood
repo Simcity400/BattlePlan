@@ -5,14 +5,14 @@ pub const NO_GAME_FOLDER: str = "Choose the game folder so BattlePlan can read y
 
 @derive(Copy, Eq)
 pub struct Game { pub graphics: content.settings.map_display.MapGraphics, pub audio: content.settings.map_display.MapAudio }
-pub fn Game.constructed() -> Game { Game { graphics: content.settings.map_display.MapGraphics {}, audio: content.settings.map_display.MapAudio {} } }
+pub fn Game.constructed() -> Game { Game { graphics: content.settings.map_display.MapGraphics.default(), audio: content.settings.map_display.MapAudio.default() } }
 
 priv fn volume(keys: content.settings.SettingsKeys, key: str, fallback: f32) -> f32 {
-    let stored = keys.f32_at([key]) ?? std.f32.NAN
+    let stored = keys.f32_at([key.clone()]) ?? std.f32.NAN
     if stored.is_finite() { std.num.clamp(stored, 0.0f32, 100.0f32) } else { fallback }
 }
 pub fn game_audio(keys: content.settings.SettingsKeys) -> content.settings.map_display.MapAudio {
-    let made = content.settings.map_display.MapAudio {}
+    let made = content.settings.map_display.MapAudio.default()
     content.settings.map_display.MapAudio {
         master: volume(keys, "master_volume", made.master)
         ambient: volume(keys, "ambient_volume", made.ambient)
@@ -60,18 +60,18 @@ pub fn game_of(keys: content.settings.SettingsKeys) -> Game fails { content.Fail
         if quality < 0 || quality > 255 { fail content.Failure.invalid("Invalid game texture quality") }
         map.texture_quality = quality.to_u8()
     }
-    let checked: content.settings.map_display.CampaignMapSettings = .default()
+    let checked = content.settings.map_display.CampaignMapSettings.default()
     checked.graphics.samples = .Some(map.samples)
     checked.graphics.texture_quality = .Some(map.texture_quality)
     checked.validate() catch { content.Refused { why } => fail content.Failure.invalid(why) }
     Game { graphics: map, audio: game_audio(keys) }
 }
-priv fn map_option(keys: content.settings.SettingsKeys, key: str, fallback: bool) -> bool { keys.bool_at(["maprenderingoptions", key]) ?? fallback }
+priv fn map_option(keys: content.settings.SettingsKeys, key: str, fallback: bool) -> bool { keys.bool_at(["maprenderingoptions", key.clone()]) ?? fallback }
 
 /// The sample counts of a graphics card that the settings offer.
 pub fn offered_samples(counts: [u32]) -> Vec<u32> {
     let offered: Vec<u32> = []
-    for count in [1u32, 2, 4, 8] { if std.slice.contains(counts, count) { offered.push(count) } }
+    for count in [1u32, 2, 4, 8] { for own in counts { if own == count && !offered.contains(count) { offered.push(count) } } }
     offered
 }
 

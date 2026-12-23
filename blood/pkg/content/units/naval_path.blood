@@ -15,7 +15,7 @@ pub fn region_edges(graph: content.map.province_graph.ProvinceGraph, geometry: c
         let edges: Vec<RegionEdge> = []
         for province in provinces {
             let .Some(neighbours) = graph.edges.get_view(province) else { continue }
-            for neighbour in neighbours {
+            for neighbour in neighbours.view_of() {
                 let to = neighbour.0
                 let .Some(next) = region_of.get_cloned(to) else { continue }
                 if next == zone { continue }
@@ -55,7 +55,7 @@ pub fn region_reaches(edges: std.BTreeMap<u32, Vec<RegionEdge>>, sea: std.BTreeS
         let at = queue[head]
         head += 1
         let .Some(ways) = edges.get_view(at) else { continue }
-        for way in ways {
+        for way in ways.view_of() {
             if !seen.insert(way.to) || !sea.contains(way.to) { continue }
             if way.unrestricted || any_rule_admits(way.rules, admits)? {
                 if way.to == to { return true }

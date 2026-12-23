@@ -215,14 +215,25 @@ pub fn Catalog.essential_caps(catalog: Catalog, equipment: content.names.equipme
 pub fn text(value: content.parser.Value, what: str) -> str fails { content.Failure } {
     value.read_str() catch { refused => fail content.Failure.content("$what: ${refused.why()}") }
 }
-priv fn bytes_of(value: content.parser.Value) -> [u8] from { value } { if value.scalar() is .Some(bytes) { bytes } else { "" } }
+priv fn bytes_of(value: content.parser.Value) -> [u8] from { value } {
+    match value { .Scalar(bytes) => bytes, .Block(_) => b"", .Tagged { tag, .. } => tag[..0] }
+}
 /// These keep what they had where the text is no value of theirs.
 pub fn integer(value: content.parser.Value, mut slot: i32) { if content.parser.scan_i32(bytes_of(value)) is .Stored(read) { slot = read } }
 pub fn fixed(value: content.parser.Value, mut slot: i64) { if content.parser.script_fixed5(bytes_of(value)) is .Some(read) { slot = read } }
 priv fn boolean(value: content.parser.Value, mut slot: bool) { if value.scalar() is .Some(bytes) && content.parser.read_bool(bytes) is .Some(read) { slot = read } }
 priv fn scanned(value: content.parser.Value) -> u32 { (content.parser.scan_i32(bytes_of(value)).stored() ?? 0).to_u32() }
 
-priv fn fields(value: content.parser.Value) -> [content.parser.Item] from { value } { if value.items() is .Some(items) { items } else { [] } }
+priv fn fields(value: content.parser.Value) -> Vec<view content.parser.Item> from { value } {
+    let out: Vec<view content.parser.Item> = []
+    if value.items() is .Some(items) {
+        for at in 0..items.len() {
+            let item: view content.parser.Item = items[at]
+            out.push(item)
+        }
+    }
+    out
+}
 /// The key in small letters, if the game looks it up.
 priv fn word(item: content.parser.Item) -> str { if item.keyword() is .Some(key) { std.text.from_utf8_lossy(content.parser.lower(key)) } else { "" } }
 
@@ -232,10 +243,10 @@ priv fn names(value: content.parser.Value, what: str) -> Vec<str> fails { conten
     for item in items { out.push(text(item.value, what)?) }
     out
 }
-priv fn append(mut out: Vec<content.parser.Item>, value: content.parser.Value) { for item in fields(value) { out.push(item.clone()) } }
+priv fn append(mut out: Vec<content.parser.Item>, value: content.parser.Value) { for item in fields(value) { out.push(item.to_owned()) } }
 
 priv fn category(name: str, items: [content.parser.Item]) -> RaidCategory {
-    let out: RaidCategory = .default()
+    let out = RaidCategory.default()
     out.name = name.clone()
     for item in items {
         match word(item) {
@@ -268,7 +279,7 @@ priv fn target_types(items: [content.parser.Item], name: str) -> (Vec<TargetType
     let what = "raid $name target_type"
     let any_province = false
     let provinces: Vec<u32> = []
-    let building: BuildingSelector = .default()
+    let building = BuildingSelector.default()
     let state_ids: Vec<u32> = []
     let state: Vec<content.parser.Item> = []
     let captured = false
@@ -313,7 +324,7 @@ priv fn select_building(value: content.parser.Value, mut building: BuildingSelec
 }
 
 priv fn unit_requirement(value: content.parser.Value, what: str) -> UnitRequirement fails { content.Failure } {
-    let out: UnitRequirement = .default()
+    let out = UnitRequirement.default()
     for item in fields(value) {
         match word(item) {
             "battalion_types" => for battalion in fields(item.value) {
@@ -324,7 +335,7 @@ priv fn unit_requirement(value: content.parser.Value, what: str) -> UnitRequirem
                 out.battalions.push(read)
             }
             "equipment" => {
-                let read: EquipmentRequirement = .default()
+                let read = EquipmentRequirement.default()
                 for field in fields(item.value) {
                     match word(field) {
                         "type" => { read.types = names(field.value, what)? }
@@ -346,7 +357,7 @@ priv fn holds_battalion(battalions: [BattalionRequirement], name: [u8]) -> bool 
 }
 
 priv fn starting_point(items: [content.parser.Item], what: str) -> StartingPoint fails { content.Failure } {
-    let out: StartingPoint = .default()
+    let out = StartingPoint.default()
     for point in items {
         if !point.keyword_is("starting_point") { continue }
         for field in fields(point.value) {
@@ -413,7 +424,7 @@ priv fn unit_animations(items: [content.parser.Item], what: str) -> Vec<RaidAnim
         if !animations.keyword_is("unit_animations") { continue }
         for stage in fields(animations.value) {
             if !stage.keyword_is("stage") { continue }
-            let read: RaidAnimationStage = .default()
+            let read = RaidAnimationStage.default()
             for item in fields(stage.value) {
                 match word(item) {
                     "state" => { read.state = text(item.value, what)? }
@@ -564,7 +575,7 @@ priv struct Declaration { first: str, read: Result<RaidType, str> }
 
 /// The raids of the files' items. A name that is declared twice is refused.
 pub fn parse(words: content.script.Vocabulary, categories: [Vec<content.parser.Item>], types: [Vec<content.parser.Item>], equipment: EquipmentNames) -> Catalog fails { content.Failure } {
-    let out: Catalog = .default()
+    let out = Catalog.default()
     for items in categories { read_categories(items, mut out.categories)? }
     let declared: Vec<str> = []
     let declarations: Vec<Declaration> = []
@@ -651,7 +662,7 @@ priv fn settle(mut kind: RaidType, categories: [str], mut misreads: Vec<content.
 pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames, equipment: content.names.equipment.Database, buildings: content.names.buildings.Buildings) -> Catalog needs { content.Reading } fails { content.Failure } {
     let words = layers.words()
     let _ = words.registry() catch { content.Refused { why } => {
-        let withheld: Catalog = .default()
+        let withheld = Catalog.default()
         withheld.withheld = .Some("the raid categories and raid types are not read: $why")
         return withheld
     } }

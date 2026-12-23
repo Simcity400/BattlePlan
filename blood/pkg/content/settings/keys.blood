@@ -64,7 +64,8 @@ priv fn holds(words: [str], word: str) -> bool {
 
 /// `words` are the installed game's: a key counts only if the game has the word.
 pub fn SettingsKeys.read(words: exe.keywords.KeywordTables, bytes: [u8]) -> SettingsKeys {
-    let reader = content.script.native.Reader.new(content.script.native.lex(bytes, .KeepMark).tokens)
+    let content.script.native.Lexed { tokens } = content.script.native.lex(bytes, .KeepMark)
+    let reader = content.script.native.Reader.new(tokens)
     SettingsKeys { keys: read_block(mut reader, words, .Top), absent: false }
 }
 /// For a game without settings: every option is as the game makes it.
@@ -99,7 +100,8 @@ priv fn read_point(mut reader: content.script.native.Reader) -> [PointAxis; 2] {
         }
         if place != 2 && place != 5 { continue }
         if content.parser.scan_i32(reader.current.text) is .Stored(value) { last = .Some(value) }
-        point[if place == 2 { 0 } else { 1 }] = if last is .Some(value) { .Value(value) } else { .Undefined }
+        let axis: u64 = if place == 2 { 0 } else { 1 }
+        point[axis] = if last is .Some(value) { .Value(value) } else { .Undefined }
     }
     point
 }
@@ -136,7 +138,7 @@ pub fn SettingsKeys.bool_or_constructed(settings: SettingsKeys, path: [str], con
 }
 pub fn SettingsKeys.point_at(settings: SettingsKeys, path: [str]) -> [Option<i32>; 2] fails { content.Refused } {
     let point: [Option<i32>; 2] = [.None, .None]
-    for_each_value(settings.keys, path, { key => take_point(key, std.text.join(path, "."), mut point)? })?
+    for_each_value(settings.keys, path, { key => take_point(key, std.text.join(path.to_vec(), "."), mut point)? })?
     point
 }
 priv fn take_point(key: Key, what: str, mut point: [Option<i32>; 2]) fails { content.Refused } {
@@ -178,7 +180,7 @@ pub fn MapOptions.read(settings: SettingsKeys) -> (MapOptions, Vec<str>) {
 priv fn unread_line(name: str, value: [u8], outcome: str) -> str { "settings.txt $name = ${game.text.quoted(std.text.from_utf8_lossy(value))} could not be read: $outcome" }
 priv fn switched(settings: SettingsKeys, name: str, default: bool, mut unread: Vec<str>) -> bool {
     let state = default
-    for_each_value(settings.keys, [name], { key =>
+    for_each_value(settings.keys, [name.clone()], { key =>
         if content.parser.read_bool(key.value) is .Some(said) { state = said } else { unread.push(unread_line(name, key.value, "the game keeps the value before it")) }
     })
     state
@@ -187,7 +189,7 @@ priv fn switched(settings: SettingsKeys, name: str, default: bool, mut unread: V
 priv fn selected(settings: SettingsKeys, name: str, default: bool, selects: i32, mut unread: Vec<str>) -> bool {
     let state = default
     let unknown: Option<Vec<u8>> = .None
-    for_each_value(settings.keys, [name], { key =>
+    for_each_value(settings.keys, [name.clone()], { key =>
         if unknown is .Some(earlier) { unread.push(unread_line(name, earlier, "a later line sets it")) }
         unknown = .None
         if content.parser.scan_i32(key.value) is .Stored(value) { state = std.num.clamp(value, 0, 1) == selects } else { unknown = .Some(key.value.clone()) }

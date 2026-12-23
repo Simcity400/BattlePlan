@@ -32,12 +32,12 @@ pub const STANDARD: [str; 15] = [
 ]
 /// The game's own modifier of this name, in small letters.
 pub fn standard(name: str) -> Option<str> {
-    for own in STANDARD { if own == name { return .Some(own) } }
+    for own in STANDARD { if own == name { return .Some(own.clone()) } }
     .None
 }
 
 pub fn read(items: [content.parser.Item]) -> Definition {
-    let out: Definition = .default()
+    let out = Definition.default()
     read_into(items, mut out) catch { content.Failure { why, .. } => { out.refused = .Some(why) } }
     out
 }

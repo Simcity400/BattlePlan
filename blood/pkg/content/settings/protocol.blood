@@ -20,20 +20,25 @@ pub enum FlyAircraftState { Loading, Ready, Refused { reason: str } }
 
 @derive(Copy, Eq, Default, std.Json)
 @std.Json(rename_all: "camelCase")
-pub enum CameraMode { Map, Fly, Walk }
+pub enum CameraMode { @std.Default(default) Map, Fly, Walk }
 pub fn CameraMode.next(mode: CameraMode) -> CameraMode { match mode { .Map => .Fly, .Fly => .Walk, .Walk => .Map } }
 
 @derive(Eq, std.Json)
 @std.Json(rename_all: "camelCase", deny_unknown_fields: true)
 pub struct MapOptions {
-    pub country: Option<str> = .None
-    @std.Json(default: true) pub country_slot: Option<u32> = .None
-    @std.Json(default: true) pub country_pinned: bool = false
-    pub fog: bool = content.settings.map_display.option_defaults.FOG
-    @std.Json(default: true) pub map_mode: Option<str> = .None
-    @std.Json(default: true) pub map_mode_slots: Vec<str> = []
-    @std.Json(default: true) pub picker_hidden: bool = false
-    @std.Json(default: true) pub observed: Option<u64> = .None
+    pub country: Option<str>
+    pub country_slot: Option<u32>
+    @std.Json(default: true) pub country_pinned: bool
+    pub fog: bool
+    pub map_mode: Option<str>
+    @std.Json(default: true) pub map_mode_slots: Vec<str>
+    @std.Json(default: true) pub picker_hidden: bool
+    pub observed: Option<u64>
+}
+impl Default for MapOptions {
+    fn default() -> MapOptions {
+        MapOptions { country: .None, country_slot: .None, country_pinned: false, fog: content.settings.map_display.option_defaults.FOG, map_mode: .None, map_mode_slots: [], picker_hidden: false, observed: .None }
+    }
 }
 
 @derive(Eq, std.Json)

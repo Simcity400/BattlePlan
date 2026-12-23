@@ -55,7 +55,7 @@ pub fn read_keybinds(game: str, user: str) -> Keybinds needs { std.sys.Fs } fail
     let names: Vec<str> = []
     for entry in entries { if entry.name.len() > 4 && entry.name.ends_with(".txt") { names.push(entry.name.clone()) } }
     names.sort()
-    let binds: Keybinds = .default()
+    let binds = Keybinds.default()
     for name in names { binds.take(name, parsed(name, read_file(folder, name)?)?) }
     let profiles = std.path.join(game, "keybind_profiles")
     binds.with_profile(user, { file => if is_file(std.path.join(profiles, file)) { Option.Some(read_file(profiles, file)?) } else { Option.None } })?
@@ -65,7 +65,7 @@ pub fn read_keybinds(game: str, user: str) -> Keybinds needs { std.sys.Fs } fail
 /// From the mounted layers.
 pub fn read_layered(layers: content.layers.Layers, user: str) -> Keybinds needs { content.Reading } fails { content.Refused } {
     let paths = layers.directory_files("keybinds", ".txt") catch { failure => fail told("keybinds", failure) }
-    let binds: Keybinds = .default()
+    let binds = Keybinds.default()
     for path in paths {
         let parts = content.layers.display(path).split("/")
         let name = parts[parts.len() - 1].clone()
