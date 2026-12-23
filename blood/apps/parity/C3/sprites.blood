@@ -1,0 +1,377 @@
+/// The kind `sprites`: every sprite, object and font of the `.gfx` files, the registry, glyphs, some textures, and
+/// damaged pieces of the files.
+namespace parity_c3
+
+fn own_bytes(text: str) -> Vec<u8> { [byte for byte in std.bytes.of_str(text)] }
+fn Dump.numbers(mut d: Dump, xs: [u32]) { for x in xs { d.u32(x) } }
+fn Dump.maybe_i32(mut d: Dump, x: Option<i32>) {
+    d.flag(x is .Some(_))
+    if x is .Some(own) { d.i32(own) }
+}
+fn Dump.plain(mut d: Dump, x: content.gui.native.sprites.Plain) {
+    d.held(x.texture)
+    d.held(x.effect_file)
+    d.held(x.click_sound)
+    d.held(x.masking_texture)
+    d.held(x.effect())
+    d.ints([x.frames, x.frame_direction, x.texture_id])
+    d.ints(x.grid())
+    d.floats([x.default_animation_time, x.stretch, x.v_scale])
+    d.floats(x.frame_step)
+    d.floats(x.dx_offset)
+    d.floats(x.anchor)
+    d.floats(x.draw_step([0.25, 0.5]))
+    d.flags([x.transparence_check, x.transparence_check_set, x.always_transparent, x.can_be_lowres, x.flip_u, x.legacy_lazy_load, x.generate_mip_maps])
+    d.length(x.animations.len())
+    for own in x.animations {
+        d.held(own.mask_file)
+        d.held(own.texture_file)
+        d.floats([own.rotation, own.time, own.delay])
+        d.floats(own.texture_scale)
+        d.floats(own.rotation_offset)
+        d.flag(own.looping)
+        d.ints([own.kind, own.blend_mode, own.texture_size[0], own.texture_size[1]])
+        d.u32(own.frames)
+        d.u32(own.trigger_frames)
+    }
+    d.ints(content.gui.native.resources.frame_extent(x, [512, 77]))
+    d.floats(content.gui.native.resources.frame_geometry(x, [512, 77]))
+}
+fn Dump.sprite(mut d: Dump, own: content.gui.native.sprites.SpriteFacts) {
+    d.held(own.name)
+    d.byte(own.load_type)
+    d.text(own.kind.keyword())
+    d.held(own.kind.click_sound())
+    let shared = own.kind.plain()
+    d.flag(shared is .Some(_))
+    if shared is .Some(plain) { d.plain(plain) }
+    match own.kind {
+        .Plain(_) => {}
+        .FrameAnimated { animation, .. } => {
+            d.floats([animation.seconds_per_frame, animation.pause_on_loop])
+            d.flags([animation.looping, animation.play_on_show])
+        }
+        .Tile { size, .. } => d.ints(size)
+        .MaskedShield { shield, .. } => {
+            d.held(shield.view().texture1)
+            d.held(shield.view().texture2)
+            d.held(shield.view().effect_file)
+            d.flag(shield.view().small)
+        }
+        .CorneredTile(held) => {
+            let x = held.view()
+            d.u32(x.frames)
+            d.held(x.texture)
+            d.held(x.effect_file)
+            d.held(x.effect())
+            d.ints(x.size)
+            d.ints(x.border)
+            d.flags([x.always_transparent, x.tiling_center, x.looping])
+            maybe_float(mut d, x.animation_rate)
+        }
+        .Progress(held) => {
+            let x = held.view()
+            d.held(x.texture1)
+            d.held(x.texture2)
+            d.held(x.effect_file)
+            d.ints(x.size)
+            d.floats(x.color)
+            d.floats(x.color_two)
+            d.flags([x.horizontal, x.always_transparent])
+            d.i32(x.steps)
+        }
+        .Text(held) => {
+            let x = held.view()
+            d.u32(x.frames)
+            d.held(x.texture)
+            d.held(x.effect_file)
+            d.held(x.click_sound)
+            d.f32(x.default_animation_time)
+        }
+        .Resizeable(held) => {
+            let x = held.view()
+            d.u32(x.frames)
+            d.held(x.texture)
+            d.ints(x.size)
+        }
+        .CircularProgress(held) => {
+            let x = held.view()
+            d.held(x.texture1)
+            d.held(x.texture2)
+            d.i32(x.size)
+            d.floats([x.rotation, x.amount])
+        }
+        .PieChart(held) => {
+            d.maybe_i32(held.view().size)
+            for color in held.view().colors { d.floats(color) }
+        }
+        .LineChart(held) => {
+            d.ints(held.view().size)
+            d.held(held.view().effect_file)
+            d.f32(held.view().half_width)
+        }
+    }
+    d.refusals(own.refusals)
+    let shown = try content.gui.native.sprites.usable(own)
+    match shown {
+        .Ok(one) => {
+            d.text(one.0)
+            maybe_text(mut d, one.1)
+            d.u32(one.2)
+        }
+        .Err(refused) => d.text(refused.why)
+    }
+}
+fn Dump.object(mut d: Dump, own: content.gui.native.sprites.ObjectFacts) {
+    d.held(own.name)
+    d.floats([own.scale, own.cull_distance_squared])
+    match own.kind {
+        .Arrow(held) => {
+            let x = held.view()
+            d.byte(0)
+            d.floats([x.size, x.end_at, x.heading])
+            d.floats(x.color)
+            d.floats(x.color_two)
+            maybe_float(mut d, x.height)
+            d.maybe_i32(x.arrow_type)
+            d.held(x.texture)
+            d.held(x.normal)
+            d.held(x.specular)
+            d.held(x.overlay)
+            d.held(x.effect)
+        }
+        .AnimatedMapText(held) => {
+            let x = held.view()
+            d.byte(1)
+            d.f32(x.speed)
+            d.text_block(x.text_block)
+            d.floats(x.position)
+            d.i32(x.max_width)
+        }
+        .PdxMesh => d.byte(2)
+        .PdxParticle => d.byte(3)
+    }
+    d.refusals(own.refusals)
+}
+fn Dump.colors(mut d: Dump, all: std.BTreeMap<u8, [f32; 4]>) {
+    all.for_each { code, color =>
+        d.byte(code)
+        d.floats(color)
+    }
+    d.byte(255)
+}
+fn Dump.font(mut d: Dump, x: content.gui.native.fonts.FontFacts) {
+    d.held(x.name)
+    d.u32(x.color)
+    d.u32(x.border_color)
+    for file in x.files { d.held(file) }
+    d.flag(x.icons_add_height)
+    d.f32(x.icon_scale)
+    d.colors(x.text_colors)
+    d.ints(x.offsets)
+    d.ints(x.cursor_offset())
+    d.ints(x.selection_offset())
+    d.maybe_i32(x.viewport[0])
+    d.maybe_i32(x.viewport[1])
+    d.floats(x.aux_color)
+    d.refusals(x.refusals)
+}
+fn Dump.sprite_file(mut d: Dump, file: content.gui.native.sprites.Sprites) {
+    for own in file.sprites {
+        d.sprite(own)
+        let found = file.get(own.name)
+        d.flag(found is .Some(_))
+        if found is .Some(x) { d.byte(x.load_type) }
+    }
+    for own in file.objects {
+        d.object(own)
+        let found = file.object(own.name)
+        d.flag(found is .Some(_))
+        if found is .Some(x) { d.f32(x.scale) }
+    }
+    for own in file.fonts {
+        match own {
+            .Font(x) => {
+                d.byte(0)
+                d.font(x)
+            }
+            .Override(x) => {
+                d.byte(1)
+                d.held(x.name)
+                for text in x.files { d.held(text) }
+                for text in x.languages { d.held(text) }
+            }
+        }
+    }
+    d.flag(file.text_colors is .Some(_))
+    if file.text_colors is .Some(table) { d.colors(table) }
+    d.flag(file.cursor_offset is .Some(_))
+    if file.cursor_offset is .Some(x) { d.ints(x) }
+    d.flag(file.selection_offset is .Some(_))
+    if file.selection_offset is .Some(x) { d.ints(x) }
+    d.refusals(file.refusals)
+    maybe_text(mut d, file.overlay_fallback)
+}
+fn Dump.summary(mut d: Dump, x: content.gui.native.resources.SpriteSummary) {
+    d.flags([x.leader_portrait, x.lazy_plain_base, x.has_texture])
+    d.maybe_held(x.lazy_effect)
+}
+fn told_registry(name: str, all: content.gui.native.resources.Registry, mut out: std.bytes.Bytes) {
+    let d = Dump.new()
+    d.colors(all.text_colors)
+    d.ints(all.cursor_offset)
+    d.ints(all.selection_offset)
+    let (objects, lines) = all.objects_and_refusals()
+    d.length(objects.len())
+    for line in lines { d.text(line) }
+    d.refusals(all.refusals())
+    let names = all.names().to_vec_cloned()
+    out.push_str("$name ${names.len()} ${d.shown()}\n")
+    let told = Dump.new()
+    let count: u64 = 0
+    all.for_each_visible_sprite_summary({ key, x =>
+        count += 1
+        told.held(key)
+        told.summary(x)
+    })
+    out.push_str("$name summaries $count ${told.shown()}\n")
+    for key in ["GFX_nothing", "", "GFX_over\0rest"] { names.push(own_bytes(key)) }
+    for key in names {
+        let one = Dump.new()
+        let summary = all.sprite_summary(key)
+        one.flag(summary is .Some(_))
+        if summary is .Some(x) { one.summary(x) }
+        match all.create(key) {
+            .Defined(x) => {
+                one.byte(0)
+                one.sprite(x)
+            }
+            .Fallback(x) => {
+                one.byte(1)
+                one.held(x.name)
+            }
+            .Nothing => one.byte(2)
+        }
+        out.push_str("$name ${content.escape_ascii(key)} ${debug(all.sprite_file(key))} ${one.shown()}\n")
+    }
+}
+fn Dump.glyphs(mut d: Dump, x: content.gui.native.fonts.GlyphSet) {
+    d.maybe_i32(x.line_height)
+    d.maybe_i32(x.base)
+    for page in x.pages { d.held(page) }
+    for file in x.missing { d.text(file) }
+    x.glyphs.for_each { id, own =>
+        d.u32(id)
+        d.u32(own.page)
+        d.ints([own.x, own.y, own.width, own.height, own.xoffset, own.yoffset, own.xadvance])
+        own.kernings.for_each { other, amount =>
+            d.u32(other)
+            d.i32(amount)
+        }
+    }
+}
+fn told_fonts(layers: content.layers.Layers, fonts: content.gui.native.fonts.Fonts, mut out: std.bytes.Bytes) needs { content.Reading } {
+    for font in fonts.fonts() {
+        let name = content.escape_ascii(font.facts.name)
+        for at in 0..font.families.len() {
+            let set = content.gui.native.fonts.load_glyphs(font.families[at], { path => (try layers.read_uncovered(path)).ok() })
+            let d = Dump.new()
+            d.glyphs(set)
+            out.push_str("font $name $at ${font.families[at].languages.len()} ${set.glyphs.len()} ${set.missing.len()} ${d.shown()}\n")
+        }
+        for language in ["l_english", "l_russian", "l_japanese", "l_simp_chinese"] { out.push_str("family $name $language ${std.text.join([content.escape_ascii(file) for file in font.family(language).files], " ")}\n") }
+        let count: str = if fonts.get(font.facts.name) is .Some(own) { "Some(${own.facts.files.len()})" } else { "None" }
+        let fallback: Option<str> = if fonts.get_or_fallback("no such font") is .Some(own) { .Some(content.escape_ascii(own.facts.name)) } else { .None }
+        out.push_str("found $name $count ${debug(fallback)}\n")
+    }
+}
+fn told_textures(layers: content.layers.Layers, all: content.gui.native.resources.Registry, names: Vec<Vec<u8>>, mut out: std.bytes.Bytes) needs { content.Reading } {
+    let loaded: u64 = 0
+    for at in 0..names.len() {
+        let .Some(facts) = all.sprite(names[at]) else { continue }
+        let .Some(plain) = facts.kind.plain() else { continue }
+        if at % 29 != 0 { continue }
+        loaded += 1
+        let read = try content.gui.native.resources.stack_texture(layers, plain.texture, content.image.Decode { force_pow2_textures: false })
+        let shown: str = match read {
+            .Err(failure) => "!!${failure.why}"
+            .Ok(found) => match found {
+                .Err(refused) => "!${refused.why()}"
+                .Ok(x) => {
+                    let d = Dump.new()
+                    for face in x.image.mips {
+                        for level in face {
+                            d.u32(level.width)
+                            d.u32(level.height)
+                            d.held(level.data)
+                        }
+                    }
+                    "${x.path} ${x.width}x${x.height} ${d.shown()}"
+                }
+            }
+        }
+        out.push_str("texture ${content.escape_ascii(names[at])} ${one_line(shown)}\n")
+    }
+    out.push_str("textures $loaded\n")
+}
+
+fn sprites(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    let files = content.gui.native.sprites.read_object_layers(layers)?
+    for (path, file) in files {
+        let d = Dump.new()
+        d.sprite_file(file)
+        out.push_str("file $path ${file.sprites.len()} ${file.objects.len()} ${file.fonts.len()} ${file.refusals.len()} ${d.shown()}\n")
+        for line in file.refusals { out.push_str("file $path !${one_line(line.text())}\n") }
+    }
+    let refused = content.gui.native.sprites.Refused.of(files)
+    refused.names.for_each { name, why => out.push_str("refused $name ${one_line(why)}\n") }
+    for line in refused.lines { out.push_str("refused line ${one_line(line)}\n") }
+    let all = content.gui.native.resources.Registry.load(layers)?
+    told_registry("registry", all, mut out)
+    told_fonts(layers, all.fonts, mut out)
+    let names = all.names().to_vec_cloned()
+    told_textures(layers, all, names, mut out)
+    // A few sprites laid over the others.
+    let some: Vec<content.gui.native.sprites.SpriteFacts> = []
+    let at: u64 = 0
+    while at * 401 < names.len() {
+        if all.sprite(names[at * 401]) is .Some(facts) {
+            let own = facts.to_owned()
+            if at % 2 == 0 { own.name = own_bytes("GFX_over${at / 4}") }
+            own.load_type = 9
+            some.push(own)
+        }
+        at += 1
+    }
+    let over = content.gui.native.resources.Registry.with_sprites(all, "laid over", some)
+    told_registry("over", over, mut out)
+    let texts: Vec<Vec<u8>> = []
+    for (path, _) in files { texts.push(layers.read_uncovered(path)?) }
+    sprite_pieces(layers.words(), texts, content.gui.native.sprites.read_dynamic_tokens(layers)?, mut out)
+}
+/// Pieces of the real files with a few words changed.
+fn sprite_pieces(words: content.script.Vocabulary, texts: Vec<Vec<u8>>, dynamic: std.BTreeSet<Vec<u8>>, mut out: std.bytes.Bytes) {
+    let random = Random { state: 555 }
+    let marks: Vec<Vec<u8>> = [b"{", b"}", b"=", b"\"", b" ", b"\n", b"#", b"-1", b"0.5", b"@x", b"name = \"a\"", b"spriteType = {", b"frameAnimatedSpriteType = {", b"tileSpriteType = {", b"maskedShieldType = {", b"corneredTileSpriteType = {", b"progressbartype = {", b"textSpriteType = {", b"circularProgressBarType = {", b"pieChartType = {", b"lineChartType = {", b"arrowType = {", b"animatedmaptext = {", b"pdxmesh = {", b"bitmapfont = {", b"bitmapfont_override = {", b"textcolors = { A = { 1 2 3 } B = { 255 255 0 } \xe4 = { 1 1 1 } }", b"cursor_offset = { 1 2 3 4 5 6 7 }", b"selection_offset = { x = 3 y = 4 }", b"anchor = { 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 }", b"dx_offset = { x = 1 y = 2 z = 3 w = 4 }", b"dx_offset = { 1 2 1 1 5 }", b"animation = { animationtype = \"rotating\" animationtexturescale = { x = 2 y = 0 } animationrotationoffset = { 1 2 0 0 5 6 7 } animationframes = { 1 2 33 } }", b"animation = { animationtexturescale = { 1 2 3 4 5 6 7 8 9 } }", b"masking_texture = \"gfx/some/mask/that/is/long.dds\"", b"legacy_lazy_load = no", b"colors = { hsv { 0.3 0.4 0.5 } rgb { 1 2 3 } nothing = 1 }", b"fontfiles = { \"a\" \"b\" }", b"path = \"x\"", b"meshsettings = { name = 1 index = 2 foo = 3 \"q\" = 4 type = 5 }"]
+    let heads: Vec<Vec<u8>> = [b"spriteTypes = {\n", b"objectTypes = {\n", b"bitmapfonts = {\n"]
+    for turn in 0..8_000 {
+        let text = texts[random.below(texts.len())].view_of()
+        if text.len() < 10 { continue }
+        let from = random.below(text.len())
+        let piece = heads[random.below(3)].clone()
+        piece.push_bytes(text[from..std.num.min(from + 1000, text.len())])
+        let changes = random.below(9)
+        for _ in 0..changes {
+            let at = random.below(piece.len())
+            let end = std.num.min(at + random.below(6), piece.len())
+            let next = piece[..at].to_vec()
+            next.push_bytes(marks[random.below(marks.len())])
+            next.push_bytes(piece.view_of()[end..])
+            piece = next
+        }
+        let own = content.gui.native.sprites.read(words, piece, dynamic)
+        let d = Dump.new()
+        d.sprite_file(own)
+        out.push_str("piece $turn ${own.sprites.len()} ${own.objects.len()} ${own.fonts.len()} ${d.shown()}\n")
+    }
+}
