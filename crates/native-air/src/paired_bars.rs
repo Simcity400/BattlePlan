@@ -251,7 +251,7 @@ pub(crate) fn project(spec: &PairedSpec, options: &Options, state: &State, popul
                 builder.top(n);
                 widget_models::bars::top_by(n, label)
             }
-            None => widget_models::bars::chosen_by(label),
+            None => widget_models::bars::ranked_by(!options.countries(COUNTRIES.name).is_empty(), label),
         };
         builder.foot([foot, widget_data::frame::Phrase::said(spec.unit)]);
     }

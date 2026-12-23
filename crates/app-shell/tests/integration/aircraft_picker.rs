@@ -8,7 +8,6 @@ use app_shell::details::aircraft::{
     Action as AircraftAction, AircraftPicker, BuiltCatalogue, CANT_BE_FLOWN, FREE_CAMERA, JobResult, LoadedCatalogue, NO_GAME_FOLDERS, Scope, close_id, eject_id, load_catalogue, origins_id, row_id,
     trigger_id,
 };
-use app_shell::settings_page::DraftRefused;
 use app_state::app::{App, AppEffect, AppEvent, Start};
 use app_state::layout::GridMetrics;
 use app_state::map::{AircraftState, AircraftStatus, CameraMode, MapEffect, MapEvent, MapSurface, ViewerChange};
@@ -119,7 +118,6 @@ fn run_chrome(
     let map = (!app.map().closed()).then(|| app.map().state().clone());
     let status = app.map().feedback().aircraft.as_ref();
     let empty_unavailable = BTreeMap::new();
-    let draft_refused = DraftRefused::default();
     let game = app_shell::map_settings::GameSettings::default();
     let mods = app_shell::map_mods::Mods::default();
     let text = bundled_text();
@@ -146,7 +144,6 @@ fn run_chrome(
         map_still: None,
         header: None,
         diagnostics: None,
-        draft_refused: &draft_refused,
         detail: None,
         announcement: None,
         map_access: None,

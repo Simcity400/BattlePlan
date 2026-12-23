@@ -492,6 +492,12 @@ fn the_app_exports_the_chosen_page_as_a_verified_picture_through_the_one_job() {
     assert_eq!(left, ["page.png"], "the stage was published over the confirmed file and nothing else was left");
 }
 
+fn text_size(panel: &Value, size: u32) -> Vec<Value> {
+    let field = panel["accessibility"].as_array().unwrap().iter().find(|node| node["label"] == app_shell::popovers::TEXT_SIZE && node["role"] == "TextInput").and_then(rect).expect("the text size can be typed");
+    let press = json!({ "click": { "x": (field[0] + field[2]) / 2.0, "y": (field[1] + field[3]) / 2.0 } });
+    vec![press, frames(2), json!({ "key": { "name": "a", "ctrl": true } }), json!({ "text": size.to_string() }), json!({ "key": { "name": "Enter" } }), frames(10)]
+}
+
 #[test]
 fn an_export_edits_its_own_copies_of_the_widgets_undoes_and_reopens_as_it_was_left() {
     app_shell::install();
@@ -507,7 +513,6 @@ fn an_export_edits_its_own_copies_of_the_widgets_undoes_and_reopens_as_it_was_le
     assert_eq!(opened_at["previewHour"], 30, "the preview opens on the hour being watched, not the first recorded one");
     assert_eq!((ids(&opened_at), opened_at["size"].clone()), (vec![1, 2], json!([1920, 1080])), "a page small enough to read is exported whole");
     assert_eq!(probe["exportPreview"]["selected"], 1, "a row of the export's contents opens that widget's settings");
-    let larger = format!("{} {}", app_shell::menu::controls::INCREASE, app_shell::popovers::TEXT_SIZE);
     let tile = |snapshot: &Value, title: &str| {
         let nodes = snapshot["accessibility"].as_array().unwrap();
         let node = nodes.iter().rfind(|node| node["label"].as_str() == Some(title) && node["role"] == "Button").unwrap_or_else(|| panic!("{title} is a tile of the preview"));
@@ -519,7 +524,7 @@ fn an_export_edits_its_own_copies_of_the_widgets_undoes_and_reopens_as_it_was_le
         script([
             vec![seek(30), frames(2), page(), frames(20)],
             press("Factories Settings"),
-            press(&larger),
+            text_size(&probe, 101),
             vec![snapshot("larger.json")],
             press("Back To Export Settings"),
             vec![snapshot("back.json"), click, frames(5), json!({ "key": { "name": "ArrowRight" } }), frames(5), snapshot("swapped.json"), json!({ "key": { "name": "z", "ctrl": true } }), frames(5), snapshot("undone.json"), json!({ "key": { "name": "y", "ctrl": true } }), frames(5)],
@@ -554,16 +559,19 @@ fn an_export_only_resized_reopens_that_way_and_a_preset_brings_back_its_widgets_
     pages_file(&run, &fixture::of(&[("factories", "race"), ("army-size", "race")]));
     let page = || app(json!({ "ExportOf": { "Page": fixture::PAGE } }));
     let snapshot = |name: &str| json!({ "snapshot": run.path(name) });
-    let larger = json!({ "press": format!("{} {}", app_shell::menu::controls::INCREASE, app_shell::popovers::TEXT_SIZE) });
     let preset = |event: &str| app(json!({ "ExportPreset": { event: "Mine" } }));
     let tile = |shot: &Value| shot["accessibility"].as_array().unwrap().iter().rfind(|node| node["label"] == "Factories" && node["role"] == "Button").and_then(rect).expect("the widget is a tile of the preview");
-    let at = tile(&run.play(script([opened(&recording), vec![frames(2), page(), frames(20), snapshot("opened.json")]]), &[]));
+    let panel = run.play(script([opened(&recording), vec![frames(2), page(), frames(20), snapshot("opened.json"), json!({ "press": "Factories Settings" }), frames(20)]]), &[]);
+    let at = tile(&run.snapshot("opened.json"));
     run.play(
         script([
             vec![frames(2), page(), frames(20), json!({ "click": { "x": (at[0] + at[2]) / 2.0, "y": (at[1] + at[3]) / 2.0 } }), frames(10)],
             vec![json!({ "key": { "name": "ArrowRight", "shift": true } }), frames(20), snapshot("resized.json")],
             vec![app(json!({ "Export": "Dismiss" })), frames(10), page(), frames(20), snapshot("reopened.json"), json!({ "press": "Factories Settings" }), frames(20)],
-            vec![larger.clone(), frames(10), preset("Save"), frames(5), larger, frames(10), snapshot("larger.json"), preset("Use"), frames(20), snapshot("preset.json")],
+            text_size(&panel, 101),
+            vec![preset("Save"), frames(5)],
+            text_size(&panel, 102),
+            vec![snapshot("larger.json"), preset("Use"), frames(20), snapshot("preset.json")],
         ]),
         &["--recording", &recording],
     );
@@ -691,31 +699,58 @@ fn a_graphics_driver_that_fails_while_a_picture_is_fetched_is_started_anew_and_o
 }
 
 #[test]
+fn a_window_the_driver_refuses_is_tried_again_then_made_anew_and_given_up_only_after_a_while() {
+    use app_capture::present::{Refused, SET_UP_WITHIN, SurfaceState};
+    let mut window = SurfaceState::default();
+    let first = std::time::Duration::ZERO;
+    assert_eq!(window.refused(first), Refused::Again, "other work on the graphics card is no reason to give the picture up");
+    assert_eq!(window.refused(first + SET_UP_WITHIN / 2), Refused::Anew);
+    window.set_up();
+    assert_eq!(window.refused(first + SET_UP_WITHIN), Refused::Again, "a window that was set up starts from the beginning");
+    assert_eq!(window.refused(first + SET_UP_WITHIN * 2), Refused::End, "a window that is refused for good ends with its reason");
+}
+
+#[test]
+fn the_graphics_device_after_a_loss_is_never_taken_for_the_lost_one() {
+    let lost = app_shell::shell::Gpu::open_headless().unwrap();
+    let next = app_shell::shell::Gpu::open_after(&lost).unwrap();
+    assert!(next.device() != lost.device(), "what is kept for the lost device is not handed to the new one");
+    let third = app_shell::shell::Gpu::open_after(&next).unwrap();
+    assert!(third.device() != next.device());
+}
+
+#[test]
 fn a_popped_out_map_stays_open_when_the_graphics_device_is_lost() {
+    const LOSSES: u64 = 5;
     app_shell::install();
-    let run = Run::new("popped-lost");
-    let recording = run.recording("campaign");
-    let script_path = run.dir.join("popped.json");
-    let steps = script([vec![
-        json!({ "scratch": run.dir.to_string_lossy() }), frames(2), app(json!({ "Open": recording })), json!({ "until": { "label": app_shell::chrome::REPLAY, "frames": 600 } }),
-        app(json!({ "Go": "Map" })), frames(10), app(json!({ "PopOut": "Open" })), frames(120), json!({ "snapshot": run.path("before.json") }),
-        json!("device-lost"), frames(60), json!({ "snapshot": run.path("after.json") }), app(json!({ "Leave": "Close" })), frames(2),
-    ]]);
-    std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
-    let elsewhere = run.dir.join("elsewhere");
-    let mut command = Command::new(battleplan());
-    command.arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("640x400");
-    for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
-        command.env(name, &elsewhere);
+    let drivers: &[Option<&str>] = if cfg!(windows) { &[None, Some("dx12")] } else { &[None] };
+    for driver in drivers {
+        let run = Run::new(&format!("popped-lost-{}", driver.unwrap_or("usual")));
+        let recording = run.recording("campaign");
+        let script_path = run.dir.join("popped.json");
+        let steps = script([vec![
+            json!({ "scratch": run.dir.to_string_lossy() }), frames(2), app(json!({ "Open": recording })), json!({ "until": { "label": app_shell::chrome::REPLAY, "frames": 600 } }),
+            app(json!({ "Go": "Map" })), frames(10), app(json!({ "PopOut": "Open" })), frames(120), json!({ "snapshot": run.path("before.json") }), app(json!({ "Playback": "Toggle" })),
+        ], (0..LOSSES).flat_map(|_| [frames(6), json!("device-lost")]).collect(), vec![
+            frames(60), json!({ "snapshot": run.path("after.json") }), app(json!({ "Leave": "Close" })), frames(2),
+        ]]);
+        std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
+        let elsewhere = run.dir.join("elsewhere");
+        let mut command = Command::new(battleplan());
+        command.arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("640x400");
+        command.envs(driver.map(|driver| ("WGPU_BACKEND", driver)));
+        for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+            command.env(name, &elsewhere);
+        }
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "BattlePlan goes on with a new device and closes normally ({driver:?}): {}", said(&out));
+        let losses = ["before.json", "after.json"].map(|name| {
+            let seen = run.snapshot(name);
+            assert_eq!(seen["app"]["popout"]["state"], "open", "{driver:?}, {name}: {:#}", seen["app"]["popout"]);
+            seen["frames"]["deviceLosses"].as_u64().unwrap()
+        });
+        assert_eq!(losses[1], losses[0] + LOSSES, "{driver:?}: the device really was lost each time while the map was popped out");
     }
-    let out = command.output().unwrap();
-    assert!(out.status.success(), "BattlePlan goes on with a new device and closes normally: {}", said(&out));
-    let losses = ["before.json", "after.json"].map(|name| {
-        let seen = run.snapshot(name);
-        assert_eq!(seen["app"]["popout"]["state"], "open", "{name}: {:#}", seen["app"]["popout"]);
-        seen["frames"]["deviceLosses"].as_u64().unwrap()
-    });
-    assert_eq!(losses[1], losses[0] + 1, "the device really was lost while the map was popped out");
 }
 
 #[test]
@@ -863,7 +898,7 @@ fn a_header_menu_lies_over_a_detail_window_and_takes_the_press_and_escape_before
     let over = |window: u64, at: [f64; 4]| [vec![app(json!({ "Details": { "Resize": { "id": window, "rect": { "x": at[0] - 200.0, "y": at[1] - 60.0, "w": 700.0, "h": 160.0 } } } }))], rest()].concat();
     let press = |at: [f64; 4]| [vec![json!({ "click": { "x": middle(at)[0], "y": middle(at)[1] } })], rest()].concat();
     let steps = script([
-        [opened(&recording), vec![app(json!({ "Go": "Map" })), a_window(&known)], rest(), over(1, row), seen("window")].concat(),
+        [opened(&recording), vec![app(json!({ "Go": "Map" })), a_battle(&known)], rest(), over(1, row), seen("window")].concat(),
         [menu(), seen("menu"), escape(), seen("escaped"), menu(), press(row), seen("pressed"), escape()].concat(),
         [vec![app(json!({ "PopOut": "Open" }))], rest(), over(1, button), menu(), seen("covering"), press(button), seen("beside")].concat(),
     ]);
@@ -1824,19 +1859,21 @@ fn hovering_directly_on_a_cut_line_brings_that_country_into_the_card_in_its_plac
     app_shell::install();
     let run = Run::unscaled("tooltip-on-line");
     let recording = run.dir.join("many.battleplan");
-    const TAGS: [&str; 10] = ["TAA", "TAB", "TAC", "TAD", "TAE", "TAF", "TAG", "TAH", "TAI", "TAJ"];
-    let ids: Vec<u32> = (0..10).map(|at| 900 + at).collect();
-    let countries: Vec<dashboard_base::test_fixtures::NamedCountry> = ids.iter().zip(TAGS).enumerate().map(|(at, (&id, tag))| dashboard_base::test_fixtures::NamedCountry { slot: id, id, tag, name_tag: "", colour: [0.2 + 0.07 * at as f32, 0.4, 0.6], group: "calm", military: 1 }).collect();
+    const TAGS: [&str; 15] = ["TAA", "TAB", "TAC", "TAD", "TAE", "TAF", "TAG", "TAH", "TAI", "TAJ", "TAK", "TAL", "TAM", "TAN", "TAO"];
+    let ids: Vec<u32> = (0..15).map(|at| 900 + at).collect();
+    let countries: Vec<dashboard_base::test_fixtures::NamedCountry> = ids.iter().zip(TAGS).enumerate().map(|(at, (&id, tag))| dashboard_base::test_fixtures::NamedCountry { slot: id, id, tag, name_tag: "", colour: [0.2 + 0.05 * at as f32, 0.4, 0.6], group: "calm", military: 1 }).collect();
     dashboard_base::test_fixtures::fixture_loads_with(&recording, dashboard_base::test_fixtures::CAMPAIGN, &[(0..24, 0)], &|hour, frame| {
         let named = dashboard_base::test_fixtures::named_frame(hour, &countries);
         for table in [TableId::Countries, TableId::CountryLinks, TableId::CountryAppearance] {
             frame.tables[table.index()] = named.tables[table.index()].clone();
         }
-        let rows: Vec<CountryFactoriesRow> = ids.iter().enumerate().map(|(at, &id)| CountryFactoriesRow { country: id, civilian_total_raw: i64::from(40 - 3 * i32::try_from(at).unwrap()) * 100_000, ..Default::default() }).collect();
+        let rows: Vec<CountryFactoriesRow> = ids.iter().enumerate().map(|(at, &id)| CountryFactoriesRow { country: id, civilian_total_raw: i64::from(60 - 3 * i32::try_from(at).unwrap()) * 100_000, ..Default::default() }).collect();
         frame.tables[TableId::CountryFactories.index()] = TableView::Complete(TableRows::CountryFactories(rows)).into();
     });
     let recording = recording.to_string_lossy().into_owned();
-    pages_file(&run, &fixture::of(&[("factories", "lines")]));
+    let mut document = fixture::of(&[("factories", "lines")]);
+    document.pages[0].layout_mut().placements[0].options.insert("top".into(), app_state::layout::OptionValue::Count(Some(15)));
+    pages_file(&run, &document);
     let most = usize::try_from(scene_style::Tokens::resolve(scene_style::Theme::built_in(scene_style::Mode::Dark), scene_style::Scale::ONE).styles().chrome.tooltip_rows_count).unwrap();
     let probe = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
     let rect: Vec<f64> = widget(&probe, 1)["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
@@ -3367,29 +3404,75 @@ fn themes_import_export_and_images_store_with_every_failure_named() {
 }
 
 #[test]
-fn a_theme_the_gate_refuses_is_refused_by_name_and_a_draft_previews_live() {
+fn an_unreadable_theme_imports_previews_and_saves_as_it_was_set() {
     app_shell::install();
-    let run = Run::new("theme-gate");
+    use app_shell::theme_editor::{ACCENT, COLOUR_BLIND_SAFE_LABEL, CREATE_THEME, HEX, INSPECT};
+    let run = Run::new("theme-unreadable");
     let glaring = run.dir.join("glaring.json");
     std::fs::write(&glaring, serde_json::to_vec(&theme_file("Glaring", "#ffffff")).unwrap()).unwrap();
     let mut draft = serde_json::to_value(app_state::look::built_in_theme(app_state::look::reference())).unwrap();
     draft["id"] = json!("theme-9");
     draft["name"] = json!("Draft");
-    draft["dark"]["series"] = json!({ "0": draft["dark"]["canvas"] });
-    let theme = serde_json::from_value(draft.clone()).unwrap();
-    let why = app_state::look::derive(&theme, scene_style::Mode::Dark, app_state::settings::ChartMotion::Smooth).expect_err("the draft falls below the mark floor");
-    let end = run.play(script([vec![
-        frames(1), start(json!({ "ImportTheme": { "from": glaring.to_string_lossy() } })), frames(1), json!("settle"), frames(2), json!({ "snapshot": run.path("gate.json") }),
-        app(json!({ "Go": { "Settings": "Appearance" } })), app(json!({ "Theme": { "Begin": { "base": null, "draft": draft, "half": "Dark" } } })), json!({ "until": { "label": app_shell::theme_editor::INSPECT, "frames": 120 } }), frames(2), json!({ "press": app_shell::components::DETAILS }), frames(2), json!({ "snapshot": run.path("draft.json") }),
-        app(json!({ "Theme": "Cancel" })), frames(2),
-    ]]), &[]);
-    let files = run.snapshot("gate.json")["fileFailure"].as_str().unwrap_or("").to_owned();
-    assert!(files.contains("can’t be used"), "a dark theme on a white canvas is refused by the gate's own reason: {files}");
-    assert_eq!(run.snapshot("draft.json")["themeInUse"]["id"], "theme-9", "the page behind the editor uses the draft: {:#} {:?}", run.snapshot("draft.json")["app"]["settings"], notices(&run.snapshot("draft.json")));
-    assert_eq!(end["themeInUse"]["id"], "battleplan", "and the chosen theme again after Cancel");
-    let draft = run.snapshot("draft.json");
-    let refusal = draft["accessibility"].as_array().unwrap().iter().filter_map(|n| n["value"].as_str().or(n["label"].as_str())).find(|t| t.contains(&why)).unwrap_or_else(|| panic!("the editor's gate report must include {why:?}: {:?}", notices(&draft)));
-    assert!(refusal.contains("dark") && refusal.contains("3:1"), "with the pair, its ratio and the floor: {refusal}");
+    draft["dark"]["series"] = json!({ "0": "#101820", "1": "#101820" });
+    draft["dark"]["colours"] = json!({ "text-primary": draft["dark"]["canvas"], "accent": "rgba(16,24,32,0.25)", "table-hover": "#445566" });
+    let create = || vec![json!({ "press": CREATE_THEME }), frames(2), json!("settle"), frames(2)];
+    let end = run.play(script([
+        vec![frames(1), start(json!({ "ImportTheme": { "from": glaring.to_string_lossy() } })), frames(1), json!("settle"), json!({ "until": { "label": INSPECT, "frames": 120 } }), frames(2), json!({ "snapshot": run.path("glaring.json.seen") })],
+        create(),
+        vec![app(json!({ "Go": { "Settings": "Appearance" } })), app(json!({ "Theme": { "Begin": { "base": null, "draft": draft, "half": "Dark" } } })), json!({ "until": { "label": INSPECT, "frames": 120 } }), frames(2), json!({ "snapshot": run.path("draft.json") })],
+        vec![json!({ "press": format!("{ACCENT} {HEX}") }), frames(2), json!({ "key": { "name": "A", "ctrl": true } }), json!({ "text": "rgba(17,34,51,0.25)" }), json!({ "key": { "name": "Enter" } }), frames(2), json!("settle"), frames(2)],
+        create(),
+    ]), &[]);
+    let (glaring, draft) = (run.snapshot("glaring.json.seen"), run.snapshot("draft.json"));
+    assert_eq!(glaring["fileFailure"].as_str().unwrap_or(""), "", "a dark theme on a white canvas is imported");
+    assert_eq!(draft["themeInUse"]["id"], "theme-9", "the page behind the editor uses the draft, though it names a colour older versions drew");
+    for seen in [&glaring, &draft, &end] {
+        assert_eq!(notices(seen), Vec::<String>::new(), "nothing is said against it");
+    }
+    let ticked = |seen: &Value| seen["accessibility"].as_array().unwrap().iter().any(|n| [&n["value"], &n["label"]].iter().any(|t| t.as_str() == Some(COLOUR_BLIND_SAFE_LABEL)));
+    assert!(ticked(&glaring) && !ticked(&draft), "the tick shows only while neighbouring chart colours are apart");
+    let themes = end["documents"]["settings"]["themes"].as_array().unwrap();
+    let saved = |name: &str| themes.iter().find(|theme| theme["name"] == name).unwrap_or_else(|| panic!("{name} is saved: {themes:?}"));
+    assert_eq!(saved("Glaring")["dark"]["canvas"], "#ffffff");
+    assert_eq!((&saved("Draft")["dark"]["accent"], &saved("Draft")["dark"]["series"]["1"]), (&json!("#112233"), &json!("#101820")), "the accent has no opacity to keep");
+}
+
+#[test]
+fn every_theme_a_user_can_set_is_drawn_in_its_own_colours_glass_and_opacity() {
+    app_shell::install();
+    use app_state::settings::{ChartMotion, Half};
+    use scene_style::{ColourRole, FloatingSurface, Mode};
+    let sheer = |hex: &str| app_state::look::colour_text(scene_style::Colour::new(scene_style::Srgb8::from_hex(hex).unwrap(), 0.125));
+    let greys = ["#000000", "#ffffff", "#777777", "#767676", "#ff0000", "#00ff00"];
+    for (mode, half) in [(Mode::Dark, Half::Dark), (Mode::Light, Half::Light)] {
+        for (at, canvas) in greys.into_iter().enumerate() {
+            for accent in greys {
+                for contrast in [*app_state::look::CONTRAST.start(), *app_state::look::CONTRAST.end()] {
+                    let mut theme = app_state::look::built_in_theme(app_state::look::reference());
+                    theme.style.glass = *app_state::look::GLASS.start();
+                    theme.style.opacity = FloatingSurface::ALL.into_iter().fold(theme.style.opacity, |opacity, kind| opacity.with(kind, *scene_style::Appearance::OPACITY.start()));
+                    let values = theme.half_mut(half).unwrap();
+                    (values.canvas, values.accent, values.glow, values.contrast) = (canvas.into(), accent.into(), accent.into(), contrast);
+                    if at % 2 == 1 {
+                        values.series = (0..4).map(|slot| (slot, canvas.to_owned())).collect();
+                        values.colours = [("text-primary", canvas.to_owned()), ("accent", sheer(accent)), ("surface-canvas", sheer(canvas))].map(|(name, colour)| (name.to_owned(), colour)).into();
+                    }
+                    let what = format!("{mode:?} canvas {canvas} accent {accent} contrast {contrast}");
+                    let drawn = app_state::look::derive(&theme, mode, ChartMotion::Smooth).unwrap_or_else(|why| panic!("{what}: {why}"));
+                    let styled = app_shell::style::styled(&drawn, 1.0).unwrap_or_else(|why| panic!("{what}: {why}"));
+                    let shown = |role: ColourRole| app_state::look::colour_text(styled.tokens.colour(role));
+                    assert_eq!(shown(ColourRole::SurfaceCanvas), canvas, "{what}");
+                    if at % 2 == 1 {
+                        assert_eq!((shown(ColourRole::TextPrimary), shown(ColourRole::Accent)), (canvas.to_owned(), sheer(accent)), "{what}");
+                    }
+                    assert_eq!(drawn.appearance().glass, f32::from(theme.style.glass), "{what}");
+                    for kind in FloatingSurface::ALL {
+                        assert_eq!(styled.tokens.floating_material(kind).tint.alpha, f32::from(theme.style.opacity.get(kind)) / 100.0, "{what} {kind:?}");
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -3601,19 +3684,18 @@ fn a_theme_s_glass_and_corners_and_the_chart_motion_restyle_the_app_in_those_val
 }
 
 #[test]
-fn a_refused_custom_theme_falls_back_to_the_built_in_one_and_names_why() {
+fn a_damaged_custom_theme_falls_back_to_the_built_in_one_and_names_why() {
     app_shell::install();
     use app_state::settings::Settings;
-    let run = Run::new("refused-keeps-appearance");
-    let mut dim = app_state::look::built_in_theme(app_state::look::reference());
-    dim.id = "too-dim".into();
-    dim.name = "Too dim".into();
-    dim.dark.as_deref_mut().unwrap().canvas = "#101820".into();
-    dim.dark.as_deref_mut().unwrap().colours.insert("text-primary".into(), "#202830".into());
-    let mut changed = Settings::default().with_theme(dim, None);
-    changed.appearance.theme = "too-dim".into();
+    let run = Run::new("damaged-keeps-appearance");
+    let mut damaged = app_state::look::built_in_theme(app_state::look::reference());
+    damaged.id = "damaged".into();
+    damaged.name = "Damaged".into();
+    damaged.dark.as_deref_mut().unwrap().canvas = "#10182".into();
+    let mut changed = Settings::default().with_theme(damaged, None);
+    changed.appearance.theme = "damaged".into();
     let end = run.play(script([vec![frames(1), app(json!({ "Settings": changed })), frames(3)]]), &[]);
-    assert!(notices(&end).iter().any(|text| text.contains("Too dim") && text.contains(":1")), "the theme was refused by name: {:?}", notices(&end));
+    assert!(notices(&end).iter().any(|text| text.contains("Damaged") && text.contains("#10182")), "the theme that cannot be read is named: {:?}", notices(&end));
 }
 
 #[test]
@@ -5412,28 +5494,33 @@ fn worst_over_backdrop(tokens: &scene_style::Tokens, bands: &[scene_style::Colou
 }
 
 fn reported(theme: &scene_style::Theme, name: &str) -> f64 {
-    f64::from(theme.gate_report().text.iter().find(|ink| ink.name == name).unwrap_or_else(|| panic!("{name} is reported")).worst)
+    f64::from(theme.gate_report().expect("a theme that reads").text.iter().find(|ink| ink.name == name).unwrap_or_else(|| panic!("{name} is reported")).worst)
 }
 
 #[test]
-fn default_dark_surfaces_are_black_and_choice_labels_read_on_every_preset() {
+fn default_surfaces_rise_from_the_page_and_choice_labels_read_on_every_preset() {
     app_shell::install();
     use app_state::settings::Settings;
-    use scene_style::{GlassSurface, Mode, Srgb8};
+    use scene_style::{GlassSurface, Mode};
     let mut settings = Settings::default();
-    let dark = app_shell::style::theme(&settings, Mode::Dark).unwrap();
-    let tokens = app_shell::style::styled(&dark, 1.0).unwrap().tokens;
-    let black = Srgb8::new(0, 0, 0);
-    assert_eq!(tokens.backdrop().canvas.srgb, black);
-    assert!(tokens.backdrop().lights.iter().all(|light| light.alpha == 0.0));
-    for surface in GlassSurface::ALL {
-        let material = tokens.material(surface);
-        assert_eq!((material.tint.srgb, material.flat_tint.srgb), (black, black), "{surface:?}");
-    }
+    let light_of = |mode: Mode| {
+        let theme = app_shell::style::theme(&settings, mode).unwrap();
+        let tokens = app_shell::style::styled(&theme, 1.0).unwrap().tokens;
+        assert!(tokens.backdrop().lights.iter().all(|light| light.alpha == 0.0), "{mode:?}");
+        let page = composite(tokens.backdrop().canvas, [0.0; 3]);
+        let over = |surface: GlassSurface| composite(tokens.material(surface).tint, page);
+        [page, over(GlassSurface::Chrome), over(GlassSurface::Panel), over(GlassSurface::Overlay)].map(|c| c.iter().sum::<f64>())
+    };
+    let dark = light_of(Mode::Dark);
+    assert!(dark.is_sorted_by(|below, above| below < above), "page, chrome, panel, floating: {dark:?}");
+    let light = light_of(Mode::Light);
+    assert!(light.is_sorted(), "page, chrome, panel, floating: {light:?}");
     for preset in app_state::look::built_ins() {
         settings.appearance.theme = preset.id.to_owned();
         for mode in [Mode::Light, Mode::Dark] {
             let theme = app_shell::style::theme(&settings, mode).unwrap_or_else(|reason| panic!("{} {mode:?}: {reason}", preset.name));
+            theme.gate_report().unwrap_or_else(|reason| panic!("{} {mode:?} does not read: {reason}", preset.name));
+            assert!(theme.series().colour_blind_safe(), "{} {mode:?}", preset.name);
             for role in ["chrome.tabInk", "chrome.tabSelectedInk"] {
                 let contrast = reported(&theme, role);
                 assert!(contrast >= 4.5, "{} {mode:?} {role} contrast {contrast}", preset.name);
@@ -6181,8 +6268,36 @@ fn choosing_a_country_from_the_prompt_draws_the_tile_and_unknown_countries_say_s
 
     assert!(end["popover"].is_null(), "picking a country closes the popover");
     assert_eq!(widget(&end, 1)["body"], "picture", "the tile now draws its data: {:#}", widget(&end, 1));
-    let sem_names: Vec<&str> = widget(&end, 1)["semantics"].as_array().unwrap().iter().filter_map(|n| n["name"].as_str()).collect();
+    let sem_names: Vec<&str> = widget(&end, 1)["semantics"].as_array().unwrap().iter().flat_map(|n| [n["name"].as_str(), n["value"].as_str()]).flatten().collect();
     assert!(sem_names.iter().any(|n| n.contains("Zedland")), "the drawn tile names Zedland: {sem_names:?}");
+}
+
+#[test]
+fn the_scoreboard_lists_every_measure_once_and_a_switch_adds_or_removes_its_column() {
+    app_shell::install();
+    let run = Run::unscaled("scoreboard-measures");
+    let recording = run.recording("campaign");
+    pages_file(&run, &fixture::of(&[("scoreboard", "default")]));
+    let press = |label: &str| vec![json!({ "press": label }), frames(3), json!("settle"), frames(3)];
+    let end = run.play(script([
+        opened(&recording),
+        vec![frames(3), json!("settle"), frames(3)],
+        press("Configure Scoreboard"),
+        press("Columns"),
+        vec![json!({ "snapshot": run.path("listed.json") })],
+        press("Show Nukes"),
+        press("Show Stability"),
+        vec![json!({ "snapshot": run.path("added.json") })],
+        press("Hide Nukes"),
+        press("Hide Stability"),
+    ]), &[]);
+    let off = |snapshot: &Value| ["Show Nukes", "Show Stability"].iter().all(|label| find(snapshot, label).is_some());
+    let listed = run.snapshot("listed.json");
+    assert!(find(&listed, "Measures").is_none(), "one list holds the measures and the columns");
+    assert!(find(&listed, "Hide Factories").is_some() && off(&listed));
+    let added = run.snapshot("added.json");
+    assert!(["Hide Nukes", "Hide Stability"].iter().all(|label| find(&added, label).is_some()), "a measure that is on can always be turned off, recorded or not");
+    assert!(off(&end), "and its switch goes back");
 }
 
 #[test]
@@ -6236,7 +6351,7 @@ fn the_header_country_reaches_unpinned_cards_while_pinned_cards_and_multi_countr
     assert_eq!(widget(&clicked, 2)["body"], "choose", "the unpinned card still awaits a header choice");
     assert!(find(&end, &format!("{HEADER}: Zedland (ZZA)")).is_some(), "choosing Zedland in the header sets the country");
     assert_eq!(widget(&end, 2)["body"], "picture", "the unpinned card receives Zedland from the header: {:#}", widget(&end, 2));
-    let following_names: Vec<&str> = widget(&end, 2)["semantics"].as_array().unwrap().iter().filter_map(|n| n["name"].as_str()).collect();
+    let following_names: Vec<&str> = widget(&end, 2)["semantics"].as_array().unwrap().iter().flat_map(|n| [n["name"].as_str(), n["value"].as_str()]).flatten().collect();
     assert!(following_names.iter().any(|n| n.contains("Zedland")), "unpinned card draws Zedland: {following_names:?}");
     let pinned_names: Vec<&str> = widget(&end, 3)["semantics"].as_array().unwrap().iter().flat_map(|n| [n["name"].as_str(), n["value"].as_str()]).flatten().collect();
     assert!(pinned_names.iter().any(|n| n.contains("Bexmark") && n.contains("Pinned")), "pinned card stays on Bexmark: {pinned_names:?}");
@@ -7039,6 +7154,8 @@ fn first_run_keeps_the_workspace_and_opens_replays_in_analytics_without_game_fol
     for shown in [app_shell::chrome::NO_CAMPAIGN, PITCH, FIND_GAME, BROWSE, CHANGE, GET_STARTED, OPEN_SIDEBAR, MINIMISE, MAXIMISE] {
         assert!(find(&welcome, shown).is_some(), "the first view is a welcome with the folder checklist; missing {shown}: {:?}", labels(&welcome));
     }
+    let actions: Vec<f64> = [FIND_GAME, BROWSE, CHANGE].iter().map(|name| rect(find(&welcome, name).unwrap()).map(|at| at[2] - at[0]).unwrap()).collect();
+    assert!(actions.iter().all(|width| (width - actions[0]).abs() < 0.6), "the three folder buttons are one width: {actions:?}");
     let sidebar = run.snapshot("sidebar.json");
     let shortcut = run.snapshot("shortcut.json");
     for item in [app_shell::chrome::CAMPAIGN_MAP, app_shell::chrome::ANALYTICS, app_shell::chrome::LIBRARY] {
@@ -7161,6 +7278,51 @@ fn settings_navigation_lists_the_four_pages_and_search_jumps_to_matching_section
     let about = run.snapshot("updates.json");
     assert_eq!(about["app"]["location"], json!({ "Settings": "About" }));
     assert_eq!(end["app"]["location"], json!({ "Settings": { "Map": "Layers" } }), "search Enter jumps to the matching Map page");
+}
+
+#[test]
+fn settings_search_ranks_titles_first_and_opens_the_row_that_holds_a_part() {
+    app_shell::install();
+    use app_shell::settings_page::{NO_SETTINGS_MATCH, SEARCH_SETTINGS_LABEL};
+    let run = Run::new("settings-search-order");
+    let find_all = |query: &str| vec![json!({ "press": SEARCH_SETTINGS_LABEL }), frames(1), json!({ "text": query }), frames(3), json!({ "snapshot": run.path(&format!("{query}.json")) }), json!({ "key": { "name": "Escape" } }), frames(2)];
+    let end = run.play(script([
+        vec![frames(2), json!({ "press": "Settings" }), frames(2)],
+        find_all("country"),
+        find_all("rivers"),
+        find_all("graphics"),
+        find_all("zzzz"),
+        vec![json!({ "press": SEARCH_SETTINGS_LABEL }), frames(1), json!({ "text": "supply trains" }), frames(3), json!({ "key": { "name": "Enter" } }), frames(30), json!("settle"), frames(4)],
+    ]), &[]);
+    let results = |query: &str| labels(&run.snapshot(&format!("{query}.json"))).into_iter().filter(|label| label.contains(" \u{b7} ") && !label.starts_with("Map \u{b7} ")).collect::<Vec<_>>();
+    let country = results("country");
+    assert_eq!(country[..2], ["Country Names \u{b7} Widgets", "Country Colours \u{b7} Widgets"], "titles that start with the words come first: {country:?}");
+    assert!(country.contains(&"Country Names \u{b7} Layers".to_owned()), "the map's own switch is found too: {country:?}");
+    assert_eq!(results("rivers"), ["Rivers \u{b7} Layers"], "a map layer is found by its own name");
+    assert!(results("graphics").len() > 5, "a page's name lists what the page holds");
+    assert!(results("zzzz").is_empty() && labels(&run.snapshot("zzzz.json")).iter().any(|label| label == NO_SETTINGS_MATCH));
+    assert_eq!(end["app"]["location"], json!({ "Settings": { "Map": "Layers" } }));
+    assert!(find(&end, "Supply Trains").is_some(), "the row that holds the part opens: {:?}", labels(&end));
+}
+
+#[test]
+fn the_theme_editor_shows_every_opacity_whole_and_lines_its_swatches_up() {
+    app_shell::install();
+    let run = Run::new("theme-editor-fields");
+    let recording = run.recording("campaign");
+    let mut draft = serde_json::to_value(app_state::look::built_in_theme(app_state::look::reference())).unwrap();
+    draft["id"] = json!("theme-9");
+    let end = run.play(script([
+        opened(&recording),
+        vec![app(json!({ "Theme": { "Begin": { "base": null, "draft": draft, "half": "Dark" } } })), app(json!({ "Go": "Analytics" })), json!({ "until": { "label": app_shell::theme_editor::INSPECT, "frames": 120 } }), frames(2)],
+        vec![json!({ "press": app_shell::theme_editor::ADVANCED }), frames(20), json!("settle"), frames(4)],
+    ]), &[]);
+    let nodes = end["accessibility"].as_array().unwrap();
+    let placed = |wanted: &dyn Fn(&str) -> bool| nodes.iter().filter(|node| node["label"].as_str().is_some_and(wanted)).filter_map(rect).collect::<Vec<_>>();
+    let swatches = placed(&|label| label.starts_with(app_shell::theme_editor::CHOOSE_A_COLOUR));
+    assert!(swatches.len() > 5 && swatches.iter().all(|at| (at[0] - swatches[0][0]).abs() < 0.6), "every swatch starts at one line: {swatches:?}");
+    let (hexes, opacities) = (placed(&|label| label.ends_with(" HEX")), placed(&|label| label.ends_with(" Opacity")));
+    assert!(!opacities.is_empty() && opacities.iter().all(|at| at[2] - at[0] > (hexes[1][2] - hexes[1][0]) * 0.4), "an opacity has room for 100%: {opacities:?} beside {hexes:?}");
 }
 
 #[test]

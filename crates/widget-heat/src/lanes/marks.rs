@@ -301,8 +301,9 @@ fn under(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'_>, 
     }
     let rows = l.rows(model);
     select(out, body_slot(), Some(rows_clip(l)));
-    if let Some(r) = state.list.hover.as_ref().filter(|t| widget_core::Rows::position(&rows, *t).is_some()).and_then(LaneTarget::lane).and_then(|lane| row_band(model, l, lane)) {
-        widget_core::paint::band(out, Key::of(("heat-lanes", "band")), r, st.hover_band, cx);
+    if let Some((lane, r)) = state.list.hover.as_ref().filter(|t| widget_core::Rows::position(&rows, *t).is_some()).and_then(LaneTarget::lane).and_then(|lane| Some((lane, row_band(model, l, lane)?))) {
+        let slot = out.b.select_slot(body_slot());
+        widget_core::paint::hover_band(out, Key::of(("heat-lanes", "lit", lane.as_str())), (body_slot(), slot), r, st.hover_band, cx);
     }
     select(out, body_slot(), None);
 }

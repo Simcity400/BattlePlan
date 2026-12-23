@@ -9,6 +9,8 @@ pub use ids::{ColumnId, Field, FormId, HOURS_A_DAY, HOURS_A_YEAR, Hour, Key, Ord
 pub use read_at::ReadAt;
 pub use rows::RowSet;
 
+pub const UNREADABLE: &str = "unreadable";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Carry {
     None,
