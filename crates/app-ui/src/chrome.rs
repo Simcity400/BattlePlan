@@ -1260,7 +1260,11 @@ impl app_base::chrome_host::ChromeHost for Chrome {
 
     fn drawn_bounds(&self) -> Option<scene_marks::Rect> {
         let reach = self.kit.c.popover_edge + self.kit.c.popover_edge + self.kit.c.popover_edge;
-        self.menus.iter().map(|sheet| sheet.rect()).map(|rect| scene_marks::Rect::new(rect.x0 - reach, rect.y0 - reach, rect.x1 + reach, rect.y1 + reach)).reduce(|a, b| scene_marks::Rect::new(a.x0.min(b.x0), a.y0.min(b.y0), a.x1.max(b.x1), a.y1.max(b.y1)))
+        let drawn = self.menus.iter().map(|sheet| {
+            let rect = sheet.rect();
+            sheet.scrim.unwrap_or(scene_marks::Rect::new(rect.x0 - reach, rect.y0 - reach, rect.x1 + reach, rect.y1 + reach))
+        });
+        drawn.reduce(|a, b| scene_marks::Rect::new(a.x0.min(b.x0), a.y0.min(b.y0), a.x1.max(b.x1), a.y1.max(b.y1)))
     }
 
     fn build_menus(&self, cx: &widget_core::Ctx<'_>, s: f32) -> (scene_marks::Build, Vec<(Arc<str>, scene_marks::ArtSize)>) {

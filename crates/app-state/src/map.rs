@@ -14,6 +14,14 @@ pub enum MapSurface {
     PopOut,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Borrow {
+    #[default]
+    None,
+    Read,
+    Show,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Shows {
     Live,
