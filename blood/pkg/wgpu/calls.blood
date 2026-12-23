@@ -45,7 +45,10 @@ priv struct CChain {
 priv const SHADER_SOURCE_SPIRV: u32 = 1
 priv const SHADER_SOURCE_WGSL: u32 = 2
 priv const INSTANCE_EXTRAS: u32 = 0x0003_0004
+priv const SURFACE_EXTRAS: u32 = 0x0003_0008
 priv const SAMPLER_EXTRAS: u32 = 0x0003_000B
+/// Our build's own.
+priv const PIPELINE_EXTRAS: u32 = 0x0003_FF01
 
 @repr(C) @derive(Copy)
 priv struct CInstanceDescriptor {
@@ -88,7 +91,7 @@ priv struct CAdapterInfo {
 }
 
 @repr(C) @derive(Copy)
-priv struct CLimits {
+struct CLimits {
     next: u64
     texture_1d: u32
     texture_2d: u32
@@ -152,6 +155,38 @@ priv struct CDeviceDescriptor {
     queue_label: CText
     lost: CCallbackInfo
     error: CErrorCallbackInfo
+}
+
+@derive(Copy, Eq) @repr(transparent) priv struct PipelineCache { priv at: u64 }
+
+@repr(C) @derive(Copy)
+priv struct CPipelineCacheDescriptor {
+    next: u64
+    label: CText
+    size: u64
+    data: u64
+}
+
+@repr(C) @derive(Copy)
+priv struct CPipelineExtras {
+    chain: CChain
+    cache: PipelineCache
+}
+
+@repr(C) @derive(Copy)
+priv struct CQuerySetDescriptor {
+    next: u64
+    label: CText
+    kind: QueryType
+    count: u32
+}
+
+@repr(C) @derive(Copy)
+priv struct CAllocatorReport {
+    allocated: u64
+    reserved: u64
+    count: u64
+    allocations: u64
 }
 
 @repr(C) @derive(Copy)
@@ -458,7 +493,7 @@ priv struct CRenderPassDescriptor {
     color_count: u64
     colors: u64
     depth: u64
-    occlusion: u64
+    occlusion: QuerySet
     timestamps: u64
 }
 
@@ -504,12 +539,31 @@ priv struct CComputePassDescriptor {
     timestamps: u64
 }
 
-/// `WGPUSurfaceSourceWindowsHWND`.
+/// `WGPUSurfaceSourceWindowsHWND`, `WGPUSurfaceSourceXlibWindow` and `WGPUSurfaceSourceWaylandSurface`, which are alike.
 @repr(C) @derive(Copy)
-priv struct CWindowsSource {
+priv struct CWindowSource {
     chain: CChain
-    instance: u64
-    handle: u64
+    /// The program or the display that the window belongs to.
+    owner: u64
+    window: u64
+}
+
+@repr(C) @derive(Copy)
+priv struct CSurfaceCapabilities {
+    next: u64
+    usages: u64
+    format_count: u64
+    formats: u64
+    present_count: u64
+    presents: u64
+    alpha_count: u64
+    alphas: u64
+}
+
+@repr(C) @derive(Copy)
+priv struct CSurfaceExtras {
+    chain: CChain
+    latency: u32
 }
 
 @repr(C) @derive(Copy)
@@ -534,6 +588,8 @@ priv struct CSurfaceTexture {
 }
 
 priv const WINDOWS_SOURCE: u32 = 5
+priv const X11_SOURCE: u32 = 6
+priv const WAYLAND_SOURCE: u32 = 7
 /// `WGPUSurfaceGetCurrentTextureStatus_Occluded`, one of wgpu's own.
 priv const OCCLUDED: u32 = 0x0003_0001
 /// `WGPUStatus_Success`.
@@ -555,7 +611,7 @@ pub shareable extern service Calls {
     priv fn release_adapter(adapter: CAdapter) = "wgpuAdapterRelease";
     priv fn adapter_info(adapter: CAdapter, mut info: CAdapterInfo) -> u32 = "wgpuAdapterGetInfo";
     priv fn free_adapter_info(move info: CAdapterInfo) = "wgpuAdapterInfoFreeMembers";
-    priv fn adapter_limits(adapter: CAdapter, limits: u64) -> u32 = "wgpuAdapterGetLimits";
+    priv fn adapter_limits(adapter: CAdapter, mut limits: CLimits) -> u32 = "wgpuAdapterGetLimits";
     priv fn adapter_has(adapter: CAdapter, feature: u32) -> u32 = "wgpuAdapterHasFeature";
     priv fn request_device(adapter: CAdapter, descriptor: CDeviceDescriptor, move done: CCallbackInfo) -> u64 = "wgpuAdapterRequestDevice";
     @c_symbol("wgpu_card_ready") priv fn device_ready() -> std.ffi.CFn<u64>;
@@ -569,12 +625,21 @@ pub shareable extern service Calls {
     priv fn take_fault(device: CDevice, mut fault: CFault) = "wgpuDeviceTakeFault";
     priv fn take_instance_fault(instance: CInstance, mut fault: CFault) = "wgpuInstanceTakeFault";
     priv fn free_fault(move fault: CFault) = "wgpuFaultFreeMembers";
+    priv fn held_objects(mut names: CText) = "wgpuGetHeldObjects";
+    priv fn free_text(move text: CText) = "wgpuStringFree";
+    priv fn format_flags(device: CDevice, adapter: CAdapter, format: TextureFormat) -> u64 = "wgpuDeviceGetTextureFormatFlags";
+    priv fn memory(device: CDevice, mut report: CAllocatorReport) -> u32 = "wgpuDeviceGetAllocatorReport";
+    priv fn free_memory(move report: CAllocatorReport) = "wgpuAllocatorReportFreeMembers";
+    priv fn tick(queue: CQueue) -> f32 = "wgpuQueueGetTimestampPeriod";
 
     priv fn create_surface(instance: CInstance, descriptor: CNamed) -> CSurface = "wgpuInstanceCreateSurface";
     priv fn release_surface(surface: CSurface) = "wgpuSurfaceRelease";
     priv fn configure_surface(surface: CSurface, configuration: CSurfaceConfiguration) = "wgpuSurfaceConfigure";
     priv fn acquire(surface: CSurface, mut given: CSurfaceTexture) = "wgpuSurfaceGetCurrentTexture";
     priv fn present(surface: CSurface) -> u32 = "wgpuSurfacePresent";
+    priv fn shows_in(adapter: CAdapter, surface: CSurface) -> u32 = "wgpuAdapterIsSurfaceSupported";
+    priv fn offers(surface: CSurface, adapter: CAdapter, mut offer: CSurfaceCapabilities) -> u32 = "wgpuSurfaceGetCapabilities";
+    priv fn free_offers(move offer: CSurfaceCapabilities) = "wgpuSurfaceCapabilitiesFreeMembers";
 
     priv fn create_shader(device: CDevice, descriptor: CNamed) -> ShaderModule = "wgpuDeviceCreateShaderModule";
     priv fn release_shader(module: ShaderModule) = "wgpuShaderModuleRelease";
@@ -601,6 +666,12 @@ pub shareable extern service Calls {
     priv fn release_render_pipeline(pipeline: RenderPipeline) = "wgpuRenderPipelineRelease";
     priv fn create_compute_pipeline(device: CDevice, descriptor: CComputePipelineDescriptor) -> ComputePipeline = "wgpuDeviceCreateComputePipeline";
     priv fn release_compute_pipeline(pipeline: ComputePipeline) = "wgpuComputePipelineRelease";
+    priv fn create_cache(device: CDevice, descriptor: CPipelineCacheDescriptor) -> PipelineCache = "wgpuDeviceCreatePipelineCache";
+    priv fn release_cache(cache: PipelineCache) = "wgpuPipelineCacheRelease";
+    /// The size of what it holds, which is copied to `data` if it fits.
+    priv fn cache_data(cache: PipelineCache, capacity: std.ffi.CSize, data: u64) -> std.ffi.CSize = "wgpuPipelineCacheGetData";
+    priv fn create_queries(device: CDevice, descriptor: CQuerySetDescriptor) -> QuerySet = "wgpuDeviceCreateQuerySet";
+    priv fn release_queries(set: QuerySet) = "wgpuQuerySetRelease";
 
     priv fn write_buffer(queue: CQueue, buffer: Buffer, offset: u64, data: [u8]) = "wgpuQueueWriteBuffer";
     priv fn write_texture(queue: CQueue, target: CTexelTexture, data: [u8], layout: CBufferLayoutOfTexels, size: Extent) = "wgpuQueueWriteTexture";
@@ -613,11 +684,15 @@ pub shareable extern service Calls {
     priv fn copy_buffer(encoder: CCommandEncoder, source: Buffer, from: u64, target: Buffer, to: u64, size: u64) = "wgpuCommandEncoderCopyBufferToBuffer";
     priv fn copy_to_texture(encoder: CCommandEncoder, source: CTexelBuffer, target: CTexelTexture, size: Extent) = "wgpuCommandEncoderCopyBufferToTexture";
     priv fn copy_to_buffer(encoder: CCommandEncoder, source: CTexelTexture, target: CTexelBuffer, size: Extent) = "wgpuCommandEncoderCopyTextureToBuffer";
+    priv fn write_time(encoder: CCommandEncoder, set: QuerySet, at: u32) = "wgpuCommandEncoderWriteTimestamp";
+    priv fn resolve(encoder: CCommandEncoder, set: QuerySet, first: u32, count: u32, target: Buffer, to: u64) = "wgpuCommandEncoderResolveQuerySet";
     priv fn copy_texture(encoder: CCommandEncoder, source: CTexelTexture, target: CTexelTexture, size: Extent) = "wgpuCommandEncoderCopyTextureToTexture";
 
     priv fn begin_render(encoder: CCommandEncoder, descriptor: CRenderPassDescriptor) -> CRenderPassEncoder = "wgpuCommandEncoderBeginRenderPass";
     priv fn end_render(pass: CRenderPassEncoder) = "wgpuRenderPassEncoderEnd";
     priv fn release_render(pass: CRenderPassEncoder) = "wgpuRenderPassEncoderRelease";
+    priv fn begin_count(pass: CRenderPassEncoder, at: u32) = "wgpuRenderPassEncoderBeginOcclusionQuery";
+    priv fn end_count(pass: CRenderPassEncoder) = "wgpuRenderPassEncoderEndOcclusionQuery";
     priv fn set_pipeline(pass: CRenderPassEncoder, pipeline: RenderPipeline) = "wgpuRenderPassEncoderSetPipeline";
     priv fn set_group(pass: CRenderPassEncoder, slot: u32, group: BindGroup, count: std.ffi.CSize, @ptr offsets: [u32]) = "wgpuRenderPassEncoderSetBindGroup";
     priv fn set_blend(pass: CRenderPassEncoder, color: Color) = "wgpuRenderPassEncoderSetBlendConstant";

@@ -198,8 +198,9 @@ priv fn Made.colors(made: Made, pass: Pass) -> Vec<wgpu.ColorAttachment> fails {
 priv fn Made.depth(made: Made, pass: Pass) -> Option<wgpu.DepthAttachment> fails { UnknownWord } {
     for depth in pass.depth {
         return .Some(wgpu.DepthAttachment {
-            view: made.views[depth.view], depth_load: load_op(depth.depth_load)?, depth_store: store_op(depth.depth_store)?, depth_clear: depth.depth_clear
-            stencil_load: load_op(depth.stencil_load)?, stencil_store: store_op(depth.stencil_store)?, stencil_clear: depth.stencil_clear
+            view: made.views[depth.view]
+            depth: .Some(wgpu.DepthOps { load: load_op(depth.depth_load)?, store: store_op(depth.depth_store)?, clear: depth.depth_clear })
+            stencil: .Some(wgpu.StencilOps { load: load_op(depth.stencil_load)?, store: store_op(depth.stencil_store)?, clear: depth.stencil_clear })
         })
     }
     .None

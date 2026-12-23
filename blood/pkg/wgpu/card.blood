@@ -7,14 +7,6 @@ pub struct CardFault {
     pub lost: bool = false
 }
 
-@derive(Copy, Eq) pub enum Backend { Vulkan, Dx12 }
-
-pub struct CardAsk {
-    /// Part of the adapter's name, in any case. Empty takes the best one there is.
-    pub adapter: str = ""
-    pub backend: Backend = .Vulkan
-}
-
 /// What an adapter may lack. A card has those it asked for and got.
 @derive(Copy) pub struct Feature {}
 pub const Feature.TEXTURE_COMPRESSION_BC: u32 = 0x04
@@ -24,11 +16,15 @@ pub const Feature.DUAL_SOURCE_BLENDING: u32 = 0x11
 pub const Feature.ADAPTER_FORMATS: u32 = 0x0003_0002
 pub const Feature.CLAMP_TO_BORDER: u32 = 0x0003_0012
 pub const Feature.PIPELINE_CACHE: u32 = 0x0003_002B
+/// Only of a card that was asked to be `timed`, and it needs both.
+pub const Feature.TIMES: u32 = 0x09
+pub const Feature.TIMES_BETWEEN_PASSES: u32 = 0x0003_0024
 
 const WANTED: [u32; 6] = [
     Feature.TEXTURE_COMPRESSION_BC, Feature.FLOAT32_FILTERABLE, Feature.DUAL_SOURCE_BLENDING
     Feature.ADAPTER_FORMATS, Feature.CLAMP_TO_BORDER, Feature.PIPELINE_CACHE
 ]
+const FOR_TIMES: [u32; 2] = [Feature.TIMES, Feature.TIMES_BETWEEN_PASSES]
 
 /// The device, its queue and what it can do. One task owns it and sends; others may borrow it to make objects and to record.
 pub linear struct Card {
@@ -36,8 +32,20 @@ pub linear struct Card {
     priv adapter: CAdapter
     priv device: CDevice
     priv queue: CQueue
-    pub name: str
+    pub about: About
+    pub limits: Limits
     priv features: Vec<u32>
+    /// What its driver made of the shaders. Every pipeline goes through it, where the card keeps one.
+    priv cache: PipelineCache
+}
+
+/// The largest things a card takes.
+@derive(Copy, Eq)
+pub struct Limits {
+    pub texture_side: u32
+    pub buffer_bytes: u64
+    /// Of a buffer, what one binding shows a shader as storage.
+    pub storage_bytes: u64
 }
 
 /// Work that has been sent. The card can be asked whether it is done with it.
@@ -63,8 +71,7 @@ pub fn device_ready(_status: u32, device: u64, move message: CText, reply: u64, 
 }
 
 const ANSWER_ANY_TIME: u32 = 3
-const VULKAN: u64 = 1
-const DX12: u64 = 8
+const ALL_BACKENDS: u64 = 0
 /// The driver gets no names. wgpu's own check of indirect draws stays off, because our own code writes their counts.
 const DISCARD_HAL_LABELS: u64 = 4
 
@@ -72,10 +79,12 @@ priv fn no_callback() -> CCallbackInfo {
     CCallbackInfo { next: 0, mode: ANSWER_ANY_TIME, callback: std.ffi.CFn.null(), user1: 0, user2: 0 }
 }
 
-priv fn open_instance(backend: Backend, mut room: Room) -> CInstance needs { Gpu } fails { CardFault } {
+priv fn open_instance(backends: u64) -> CInstance needs { Gpu } fails { CardFault } {
+    let room = Room.open()
+    defer Room.close(move room)
     let extras = CInstanceExtras {
         chain: CChain { next: 0, kind: INSTANCE_EXTRAS }
-        backends: if backend == .Vulkan { VULKAN } else { DX12 }, flags: DISCARD_HAL_LABELS
+        backends, flags: DISCARD_HAL_LABELS
         dx12_compiler: 0, gles3_minor: 0, gl_fence: 0, dxc_path: CText.none(), dxc_shader_model: 0, dx12_swapchain: 0
         creation_budget: 0, loss_budget: 0, display_kind: 0, display: [0, 0]
     }
@@ -84,54 +93,12 @@ priv fn open_instance(backend: Backend, mut room: Room) -> CInstance needs { Gpu
     instance
 }
 
-/// An adapter's name, and its place in the order of choice: a card of its own, one inside the processor, others, a processor.
-priv fn described(adapter: CAdapter) -> (str, u32) needs { Gpu } {
-    let none = CText.none()
-    let info = CAdapterInfo { next: 0, vendor: none, architecture: none, device: none, description: none, backend: 0, kind: 0, vendor_id: 0, device_id: 0, subgroup_min: 0, subgroup_max: 0 }
-    let _ = Calls.adapter_info(adapter, mut info)
-    let name = info.device.read()
-    let rank: u32 = match info.kind {
-        1 => 0
-        2 => 1
-        3 => 3
-        _ => 2
-    }
-    Calls.free_adapter_info(info)
-    (name, rank)
-}
-
-/// The adapter that comes first in that order among those whose name holds `wanted`. The others are given back.
-priv fn choose(instance: CInstance, wanted: str) -> (CAdapter, str) needs { Gpu } fails { CardFault } {
+priv fn open_device(adapter: CAdapter, features: [u32]) -> CDevice needs { Gpu } fails { CardFault } {
     let room = Room.open()
     defer Room.close(move room)
-    let count = Calls.adapters(instance, 0, 0).to_u64()
-    let place = room.space(count * 8)
-    let _ = Calls.adapters(instance, 0, place)
-    let part = std.text.ascii_lower_str(wanted)
-    let best = CAdapter { at: 0 }
-    let best_name = ""
-    let best_rank = std.u32.MAX
-    for at in longs_at(place, count) {
-        let adapter = CAdapter { at }
-        let (name, rank) = described(adapter)
-        if rank < best_rank && std.text.ascii_lower_str(name).contains(part) {
-            if best.at != 0 { Calls.release_adapter(best) }
-            best = adapter
-            best_name = move name
-            best_rank = rank
-        } else {
-            Calls.release_adapter(adapter)
-        }
-    }
-    if best.at == 0 { fail CardFault { why: if wanted.is_empty() { "No graphics card was found" } else { "No graphics card is called $wanted" } } }
-    (best, best_name)
-}
-
-priv fn open_device(adapter: CAdapter, features: Vec<u32>, mut room: Room) -> CDevice needs { Gpu } fails { CardFault } {
-    let limits = room.space(std.mem.size_of<CLimits>())
-    let _ = Calls.adapter_limits(adapter, limits)
+    let limits = room.limits([limits_of(adapter).wanted()])
     let descriptor = CDeviceDescriptor {
-        next: 0, label: CText.none(), feature_count: features.len(), features: room.features(features), limits
+        next: 0, label: CText.none(), feature_count: features.len(), features: room.words(features), limits
         queue_next: 0, queue_label: CText.none()
         // Without callbacks the device keeps its faults, and `Card.check` asks for them.
         lost: no_callback(), error: CErrorCallbackInfo { next: 0, callback: std.ffi.CFn.null(), user1: 0, user2: 0 }
@@ -142,31 +109,142 @@ priv fn open_device(adapter: CAdapter, features: Vec<u32>, mut room: Room) -> CD
     let why = CText { at: answer[1], length: answer[2] }
     let told = why.read()
     if why.at != 0 { Memory.free(why.at) }
-    if answer[0] == 0 { fail CardFault { why: told } }
+    if answer[0] == 0 { fail CardFault { why: "Couldn’t use the graphics device: $told" } }
     CDevice { at: answer[0] }
 }
 
-pub fn Card.open(ask: CardAsk) -> Card needs { Gpu } fails { CardFault } {
-    let room = Room.open()
-    defer Room.close(move room)
-    let instance = open_instance(ask.backend, mut room)?
-    errdefer Calls.release_instance(instance)
-    let (adapter, name) = choose(instance, ask.adapter)?
-    errdefer Calls.release_adapter(adapter)
+priv fn card_of(found: Found, ask: CardAsk) -> Card needs { Gpu } fails { CardFault } {
     let features: Vec<u32> = []
-    for feature in WANTED { if Calls.adapter_has(adapter, feature) != 0 { features.push(feature) } }
-    let device = open_device(adapter, features, mut room)?
-    Card { instance, adapter, device, queue: Calls.queue(device), name, features }
+    for feature in WANTED { if Calls.adapter_has(found.adapter, feature) != 0 { features.push(feature) } }
+    if ask.timed { for feature in FOR_TIMES { if Calls.adapter_has(found.adapter, feature) != 0 { features.push(feature) } } }
+    let device = open_device(found.adapter, features)?
+    let most = limits_of(found.adapter)
+    let card = Card {
+        instance: found.instance, adapter: found.adapter, device, queue: Calls.queue(device), about: found.about.clone(), features
+        limits: Limits { texture_side: most.texture_2d, buffer_bytes: most.buffer_size, storage_bytes: most.storage_binding_size }, cache: PipelineCache { at: 0 }
+    }
+    errdefer Card.close(move card)
+    card.recall([])?
+    card
+}
+
+priv fn found_for(ask: CardAsk, window: Option<Window>) -> Found needs { Gpu } fails { CardFault } {
+    if ask.backends == .None && std.os.target() is .Windows { find_on_windows(ask, window)? } else { find(ask.backends, ask, window)? }
+}
+
+pub fn Card.open(ask: CardAsk) -> Card needs { Gpu } fails { CardFault } {
+    let found = found_for(ask, .None)?
+    let opened = try card_of(found, ask)
+    if opened is .Err(_) { found.drop() }
+    opened?
+}
+
+/// A card that can show in `window`, and the window as the card sees it.
+pub fn Card.open_for(ask: CardAsk, window: Window) -> (Card, Surface) needs { Gpu } fails { CardFault } {
+    let found = found_for(ask, .Some(window))?
+    let opened = try card_of(found, ask)
+    if opened is .Err(_) { found.drop() }
+    let card = opened?
+    (move card, Surface { raw: found.surface })
 }
 
 /// Waits for the card to finish what it has. Objects that were not released are lost to the program.
 pub fn Card.close(move card: Card) needs { Gpu } {
-    let Card { instance, adapter, device, queue, .. } = move card
+    let Card { instance, adapter, device, queue, cache, .. } = move card
+    if cache.at != 0 { Calls.release_cache(cache) }
     Calls.release_queue(queue)
     Calls.release_device(device)
     Calls.release_adapter(adapter)
     Calls.release_instance(instance)
 }
+
+/// What is said to the user of a card that is drawn by the processor.
+pub const SOFTWARE_RENDERER: str = "Software renderer: no graphics card that can run the map was found, so it is drawn on the CPU and will be slow."
+
+/// What will be missing on this card, for the log.
+pub fn Card.lacks(card: Card) -> Vec<str> {
+    let missing: Vec<str> = []
+    if !card.has(Feature.CLAMP_TO_BORDER) {
+        missing.push("the adapter lacks ADDRESS_MODE_CLAMP_TO_BORDER: compiled effects whose samplers address with Border are not drawn on this device (a viewer hardware requirement, not missing replay data)")
+    }
+    if !card.has(Feature.DUAL_SOURCE_BLENDING) {
+        missing.push("the adapter lacks DUAL_SOURCE_BLENDING: compiled effects whose blend state reads the second source colour are not drawn on this device (a viewer hardware requirement, not missing replay data)")
+    }
+    missing
+}
+
+/// Takes up what `Card.pipelines` gave an earlier run, before anything is drawn. What another driver or card made is left
+/// out without an error, so save it with `about` and give it only to the same card.
+pub fn Card.recall(mut card: Card, held: [u8]) needs { Gpu } fails { CardFault } {
+    if !card.has(Feature.PIPELINE_CACHE) { return }
+    let room = Room.open()
+    defer Room.close(move room)
+    let cache = Calls.create_cache(card.device, CPipelineCacheDescriptor { next: 0, label: CText.none(), size: held.len(), data: room.bytes(held) })
+    errdefer Calls.release_cache(cache)
+    card.check()?
+    if card.cache.at != 0 { Calls.release_cache(card.cache) }
+    card.cache = cache
+}
+
+/// What the driver has made of the shaders so far. Empty where the card keeps nothing.
+pub fn Card.pipelines(card: Card) -> Vec<u8> needs { Gpu } fails { CardFault } {
+    if card.cache.at == 0 { return [] }
+    let room = Room.open()
+    defer Room.close(move room)
+    let size = Calls.cache_data(card.cache, std.ffi.CSize.from_u64(0), 0).to_u64()
+    loop {
+        let place = room.space(size)
+        let now = Calls.cache_data(card.cache, std.ffi.CSize.from_u64(size), place).to_u64()
+        card.check()?
+        // Another task made a pipeline meanwhile, and nothing was written.
+        if now > size {
+            size = now
+            continue
+        }
+        return bytes_at(place, now)
+    }
+}
+
+/// How many samples a pixel may have in pictures of all these formats, of 1, 2, 4 and 8. Colours must be joined afterwards.
+pub fn Card.sample_counts(card: Card, formats: [TextureFormat]) -> Vec<u32> needs { Gpu } {
+    let counts: Vec<u32> = []
+    for power in 0u32..4 {
+        let all = true
+        for format in formats {
+            // The bits of `wgpu_types::TextureFormatFeatureFlags`: two samples are bit 1, four bit 2, eight bit 3.
+            let flags = Calls.format_flags(card.device, card.adapter, format)
+            if power > 0 && (flags >> power & 1 == 0 || !format.has_depth() && flags & RESOLVES == 0) { all = false }
+        }
+        if all { counts.push(1u32 << power) }
+    }
+    counts
+}
+
+priv const RESOLVES: u64 = 0x20
+
+/// What a device holds of the card's memory.
+pub struct CardMemory {
+    pub allocated: u64
+    /// With what lies free in the blocks it took.
+    pub reserved: u64
+    /// Every piece in use, by the label of what lies there.
+    pub pieces: Vec<(str, u64)>
+}
+
+/// None where the backend cannot say.
+pub fn Card.memory(card: Card) -> Option<CardMemory> needs { Gpu } {
+    let report = CAllocatorReport { allocated: 0, reserved: 0, count: 0, allocations: 0 }
+    if Calls.memory(card.device, mut report) == 0 { return .None }
+    let pieces: Vec<(str, u64)> = []
+    // Each is a text of two numbers, its place and its size.
+    let numbers = longs_at(report.allocations, report.count * 4)
+    for i in 0..report.count { pieces.push((CText { at: numbers[i * 4], length: numbers[i * 4 + 1] }.read(), numbers[i * 4 + 3])) }
+    Calls.free_memory(report)
+    .Some(CardMemory { allocated: report.allocated, reserved: report.reserved, pieces })
+}
+
+/// Nanoseconds in one step of the card's clock.
+pub fn Card.tick(card: Card) -> f32 needs { Gpu } { Calls.tick(card.queue) }
 
 pub fn Card.has(card: Card, feature: u32) -> bool { card.features.contains(feature) }
 

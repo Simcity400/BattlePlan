@@ -20,7 +20,13 @@ pub shareable extern service Memory {
     priv fn copy_sampler_extras(to: u64, @ptr from: [CSamplerExtras], size: std.ffi.CSize) -> u64 = "memcpy";
     priv fn copy_wgsl_source(to: u64, @ptr from: [CShaderSourceWgsl], size: std.ffi.CSize) -> u64 = "memcpy";
     priv fn copy_spirv_source(to: u64, @ptr from: [CShaderSourceSpirv], size: std.ffi.CSize) -> u64 = "memcpy";
-    priv fn copy_windows_source(to: u64, @ptr from: [CWindowsSource], size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn copy_window_source(to: u64, @ptr from: [CWindowSource], size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn copy_surface_extras(to: u64, @ptr from: [CSurfaceExtras], size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn copy_pipeline_extras(to: u64, @ptr from: [CPipelineExtras], size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn copy_limits(to: u64, @ptr from: [CLimits], size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn read_words(@ptr mut to: [u32], from: u64, size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn read_formats(@ptr mut to: [TextureFormat], from: u64, size: std.ffi.CSize) -> u64 = "memcpy";
+    priv fn read_presents(@ptr mut to: [PresentMode], from: u64, size: std.ffi.CSize) -> u64 = "memcpy";
     priv fn copy_layout_entries(to: u64, @ptr from: [CLayoutEntry], size: std.ffi.CSize) -> u64 = "memcpy";
     priv fn copy_group_layouts(to: u64, @ptr from: [BindGroupLayout], size: std.ffi.CSize) -> u64 = "memcpy";
     priv fn copy_group_entries(to: u64, @ptr from: [CBindGroupEntry], size: std.ffi.CSize) -> u64 = "memcpy";
@@ -90,6 +96,12 @@ pub fn Room.halves(mut room: Room, items: [u16]) -> u64 needs { Memory } {
     at
 }
 
+pub fn Room.words(mut room: Room, items: [u32]) -> u64 needs { Memory } {
+    let (at, size) = room.place(items)
+    let _ = Memory.copy_words(at, items, size)
+    at
+}
+
 pub fn Room.longs(mut room: Room, items: [u64]) -> u64 needs { Memory } {
     let (at, size) = room.place(items)
     let _ = Memory.copy_longs(at, items, size)
@@ -108,17 +120,28 @@ pub fn bytes_at(at: u64, len: u64) -> Vec<u8> needs { Memory } {
     out
 }
 
+/// The formats at an address C gave us, but for those we have no name for.
+fn formats_at(at: u64, count: u64) -> Vec<TextureFormat> needs { Memory } {
+    let numbers = Vec.filled(count, 0u32)
+    if count > 0 { let _ = Memory.read_words(mut numbers, at, std.ffi.CSize.from_u64(count * 4)) }
+    let formats = Vec.filled(count, TextureFormat.Undefined)
+    for i in 0..count {
+        if numbers[i] <= LAST_FORMAT { let _ = Memory.read_formats(mut formats[i..i + 1], at + i * 4, std.ffi.CSize.from_u64(4)) }
+    }
+    [format for format in formats if format != .Undefined]
+}
+
+fn presents_at(at: u64, count: u64) -> Vec<PresentMode> needs { Memory } {
+    let presents = Vec.filled(count, PresentMode.Undefined)
+    if count > 0 { let _ = Memory.read_presents(mut presents, at, std.ffi.CSize.from_u64(count * 4)) }
+    presents
+}
+
 /// The `count` numbers of eight bytes at an address C gave us.
 pub fn longs_at(at: u64, count: u64) -> Vec<u64> needs { Memory } {
     let out = Vec.filled(count, 0u64)
     if count > 0 { let _ = Memory.read_longs(mut out, at, std.ffi.CSize.from_u64(count * 8)) }
     out
-}
-
-fn Room.features(mut room: Room, items: [u32]) -> u64 needs { Memory } {
-    let (at, size) = room.place(items)
-    let _ = Memory.copy_words(at, items, size)
-    at
 }
 
 fn Room.view_formats(mut room: Room, items: [TextureFormat]) -> u64 needs { Memory } {
@@ -151,9 +174,27 @@ fn Room.spirv_source(mut room: Room, items: [CShaderSourceSpirv]) -> u64 needs {
     at
 }
 
-fn Room.windows_source(mut room: Room, items: [CWindowsSource]) -> u64 needs { Memory } {
+fn Room.window_source(mut room: Room, items: [CWindowSource]) -> u64 needs { Memory } {
     let (at, size) = room.place(items)
-    let _ = Memory.copy_windows_source(at, items, size)
+    let _ = Memory.copy_window_source(at, items, size)
+    at
+}
+
+fn Room.surface_extras(mut room: Room, items: [CSurfaceExtras]) -> u64 needs { Memory } {
+    let (at, size) = room.place(items)
+    let _ = Memory.copy_surface_extras(at, items, size)
+    at
+}
+
+fn Room.pipeline_extras(mut room: Room, items: [CPipelineExtras]) -> u64 needs { Memory } {
+    let (at, size) = room.place(items)
+    let _ = Memory.copy_pipeline_extras(at, items, size)
+    at
+}
+
+fn Room.limits(mut room: Room, items: [CLimits]) -> u64 needs { Memory } {
+    let (at, size) = room.place(items)
+    let _ = Memory.copy_limits(at, items, size)
     at
 }
 

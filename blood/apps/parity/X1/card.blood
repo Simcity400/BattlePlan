@@ -1,0 +1,106 @@
+/// What the oracle says about its card, line for line, about ours.
+namespace x1
+
+priv fn CardWords.kind(kind: wgpu.CardKind) -> str {
+    match kind {
+        .Other => "Other"
+        .Integrated => "IntegratedGpu"
+        .Discrete => "DiscreteGpu"
+        .Virtual => "VirtualGpu"
+        .Cpu => "Cpu"
+    }
+}
+
+@derive(Copy) priv struct CardWords {}
+
+priv fn CardWords.backend(backend: wgpu.Backend) -> str {
+    match backend {
+        .Vulkan => "Vulkan"
+        .Dx12 => "Dx12"
+        .Gl => "Gl"
+    }
+}
+
+const ASKED: [u32; 6] = [
+    wgpu.Feature.TEXTURE_COMPRESSION_BC, wgpu.Feature.FLOAT32_FILTERABLE, wgpu.Feature.DUAL_SOURCE_BLENDING
+    wgpu.Feature.ADAPTER_FORMATS, wgpu.Feature.CLAMP_TO_BORDER, wgpu.Feature.PIPELINE_CACHE
+]
+
+pub fn told(card: wgpu.Card) needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError } {
+    let about: view wgpu.About = card.about
+    say("name ${about.name}")?
+    say("kind ${CardWords.kind(about.kind)} backend ${CardWords.backend(about.backend)} vendor ${about.vendor} device ${about.device}")?
+    say("driver ${about.driver} / ${about.driver_info}")?
+    say("limits ${card.limits.texture_side} ${card.limits.buffer_bytes} ${card.limits.storage_bytes}")?
+    say("tick ${card.tick().to_bits()}")?
+    say("features ${std.text.join([if card.has(feature) { "true" } else { "false" } for feature in ASKED], " ")}")?
+    let counts = card.sample_counts([.Rgba16Float, .Depth24PlusStencil8])
+    say("samples [${std.text.join(["$count" for count in counts], ", ")}]")?
+    for missing in card.lacks() { say("lacks $missing")? }
+}
+
+/// Compiles every shader of the sheet's `kept`.
+priv fn compile(card: wgpu.Card, sheet: Sheet) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let layout = card.new_layout([])?
+    defer layout.release()
+    for at in 0..sheet.kept.len() {
+        let module = card.new_wgsl("", sheet.kept[at])?
+        defer module.release()
+        if at % 2 == 0 {
+            card.new_compute_pipeline("", layout, wgpu.Stage { module, entry: "work" })?.release()
+        } else {
+            card.new_render_pipeline(wgpu.RenderAsk {
+                layout, vertex: wgpu.Stage { module, entry: "corners" }, fragment: .Some(wgpu.Stage { module, entry: "paint" })
+                targets: [wgpu.ColorTarget { format: .Rgba8Unorm }]
+            })?.release()
+        }
+    }
+}
+
+pub fn cache(mut card: wgpu.Card, sheet: Sheet, out: str) needs { wgpu.Gpu, std.sys.Stdio, std.sys.Fs } fails { wgpu.CardFault, std.sys.IoError } {
+    if !card.has(wgpu.Feature.PIPELINE_CACHE) {
+        say("cache none")?
+        return
+    }
+    say("cache new ${card.pipelines()?.len()}")?
+    compile(card, sheet)?
+    let data = card.pipelines()?
+    say("cache filled ${data.len()}")?
+    card.recall(data)?
+    say("cache again ${card.pipelines()?.len()}")?
+    let damaged = data.clone()
+    damaged[20] ^= 0x40
+    card.recall(damaged)?
+    say("cache damaged ${card.pipelines()?.len()}")?
+    card.recall(data[..10])?
+    say("cache cut ${card.pipelines()?.len()}")?
+    std.sys.Fs.write(out, data)?
+}
+
+/// `kept` holds what the oracle's pipelines left. If the driver takes it, ours find themselves there and add nothing.
+pub fn kept(mut card: wgpu.Card, sheet: Sheet, path: str) needs { wgpu.Gpu, std.sys.Stdio, std.sys.Fs } fails { wgpu.CardFault, std.sys.IoError } {
+    let data = std.sys.Fs.read(path)?
+    card.recall(data)?
+    let taken = card.pipelines()?.len()
+    compile(card, sheet)?
+    say("kept ${data.len()} bytes, taken $taken, after the same pipelines ${card.pipelines()?.len()}")?
+}
+
+pub fn memory(card: wgpu.Card) needs { wgpu.Gpu, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
+    let made = Made {}
+    defer Made.release(move made)
+    for size in [100u64, 5000, 70_000, 3 << 20, 9 << 20] { made.buffers.push(card.new_buffer(wgpu.BufferAsk { label: "held", size, usage: wgpu.BufferUsage.STORAGE })?) }
+    for side in [64u32, 500, 2048] {
+        made.textures.push(card.new_texture(wgpu.TextureAsk {
+            label: "picture", size: wgpu.Extent { width: side, height: side }, format: .Rgba8Unorm, usage: wgpu.TextureUsage.TEXTURE_BINDING
+        })?)
+    }
+    if card.memory() is .Some(held) {
+        say("memory ${held.allocated} of ${held.reserved}")?
+        let pieces = ["${piece.0} ${piece.1}" for piece in held.pieces]
+        pieces.sort()
+        say("pieces ${std.text.join(pieces, ", ")}")?
+    } else {
+        say("memory unknown")?
+    }
+}

@@ -1,0 +1,148 @@
+/// `x1 cases PLANS OUT`    runs every case of PLANS on the card: answers.txt and answers.bin as the oracle writes them.
+/// `x1 choose PLANS`       which of the cards of each choice would be taken.
+/// `x1 card`               which card is taken here and what it can do.
+/// `x1 cache PLANS OUT`    the driver's store of pipelines: new, filled, taken up again, and from damaged bytes.
+/// `x1 kept PLANS FILE`    takes up a store that another program saved, and says how large it is and what more pipelines add.
+/// `x1 memory`             what the device holds after things of many sizes were made.
+/// `x1 window`             what a hidden window offers, and pictures shown in it with every way of presenting.
+/// The five above are asked of the oracle too, in the same words. The rest has no other side:
+/// `x1 wait`               that work which is still running is not called done, and that a wait ends when it is.
+/// `x1 asks`               words that name nothing, which must come back as values.
+/// `x1 stale KIND`         uses a released object, which must end the program and name its kind.
+/// The card is the one that WGPU_ADAPTER_NAME, WGPU_BACKEND and WGPU_POWER_PREF ask for, as in the app.
+namespace x1
+
+priv fn ask() -> wgpu.CardAsk needs { std.sys.Env } {
+    wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), std.sys.Env.var("WGPU_POWER_PREF"))
+}
+
+pub fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$line\n")? }
+
+priv fn sheet_of(path: str) -> Sheet needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } { std.json.decode<Sheet>(std.sys.Fs.read_text(path)?)? }
+
+/// Runs every case. Nothing may be left on the card between two of them.
+priv fn cases(mut card: wgpu.Card, sheet: Sheet, out: str) -> bool needs { wgpu.Gpu, std.sys.Stdio, std.sys.Fs } fails { Unknown, std.sys.IoError } {
+    let (words, bytes): (str, Vec<u8>) = ("", [])
+    let kept: u64 = 0
+    for case in sheet.cases {
+        let refused = ""
+        let found: Vec<u8> = run_case(mut card, case, sheet.shaders) catch {
+            wgpu.CardFault { why, .. } => {
+                refused = why.clone()
+                []
+            }
+            Unknown { word } => fail Unknown { word: "${case.name}: $word" }
+        }
+        words.push(if refused.is_empty() { "${case.name} drew ${found.len()}\n" } else { "${case.name} refused ${std.json.encode(refused)}\n" })
+        bytes.append_copy(found)
+        let held = wgpu.held_objects()
+        if !held.is_empty() {
+            kept += 1
+            say("FAIL ${case.name} left $held")?
+        }
+    }
+    let text: [u8] = words
+    std.sys.Fs.write(std.path.join(out, "answers.txt"), text.to_vec())?
+    std.sys.Fs.write(std.path.join(out, "answers.bin"), bytes)?
+    kept == 0
+}
+
+priv fn kind_named(word: str) -> wgpu.CardKind fails { Unknown } {
+    match word {
+        "Other" => .Other
+        "IntegratedGpu" => .Integrated
+        "DiscreteGpu" => .Discrete
+        "VirtualGpu" => .Virtual
+        "Cpu" => .Cpu
+        _ => fail Unknown { word: word.clone() }
+    }
+}
+
+priv fn backend_named(word: str) -> wgpu.Backend fails { Unknown } {
+    match word {
+        "Vulkan" => .Vulkan
+        "Dx12" => .Dx12
+        "Gl" => .Gl
+        _ => fail Unknown { word: word.clone() }
+    }
+}
+
+priv fn choose(sheet: Sheet) needs { std.sys.Stdio } fails { Unknown, std.sys.IoError } {
+    for choice in sheet.choices {
+        let candidates: Vec<wgpu.Candidate> = []
+        for one in choice.candidates {
+            candidates.push(wgpu.Candidate {
+                name: one.name.clone(), kind: kind_named(one.kind)?, backend: backend_named(one.backend)?
+                compute: one.compute, textures: one.textures, presents: one.presents
+            })
+        }
+        let power: wgpu.Power = match choice.power {
+            "none" => .Any
+            "low-power" => .Low
+            "high-performance" => .High
+            _ => fail Unknown { word: choice.power.clone() }
+        }
+        let taken = try wgpu.choose_adapter(candidates, power)
+        say(match taken {
+            .Ok(at) => "$at"
+            .Err(fault) => fault.why.clone()
+        })?
+    }
+}
+
+priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { Unknown, wgpu.CardFault, std.sys.IoError, std.Malformed, std.json.Bad } {
+    match args[0] {
+        "choose" => {
+            choose(sheet_of(args[1])?)?
+            return true
+        }
+        "window" => return window(ask())?
+        "asks" => return asks(ask())?
+        _ => ()
+    }
+    let card = wgpu.Card.open(ask())?
+    defer wgpu.Card.close(move card)
+    match args[0] {
+        "card" => told(card)?
+        "cases" => return cases(mut card, sheet_of(args[1])?, args[2])?
+        "cache" => cache(mut card, sheet_of(args[1])?, args[2])?
+        "kept" => kept(mut card, sheet_of(args[1])?, args[2])?
+        "memory" => memory(card)?
+        "wait" => return wait(mut card)?
+        "stale" => stale(mut card, args[1])?
+        _ => fail Unknown { word: args[0].clone() }
+    }
+    true
+}
+
+priv fn least(args: Vec<str>) -> u64 {
+    if args.is_empty() { return 1 }
+    match args[0] {
+        "cases" | "cache" | "kept" => 3
+        "choose" | "stale" => 2
+        _ => 1
+    }
+}
+
+priv fn complain(what: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(what)
+    2
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() < least(args) { return complain("x1 cases PLANS OUT | choose PLANS | card | cache PLANS OUT | kept PLANS FILE | memory | window | wait | asks | stale KIND") }
+    try {
+        provide { Windows, wgpu.Calls, wgpu.Memory, std.Unsafe } { if run(args)? { 0u8 } else { 1u8 } }
+    } catch {
+        Unknown { word } => complain("nothing here is called $word")
+        // As the oracle says it.
+        wgpu.CardFault { why, .. } => {
+            let _ = try say(why)
+            0
+        }
+        std.sys.IoError { path, .. } => complain("$path could not be read or written")
+        std.Malformed { at } => complain("a file is not text at byte $at")
+        std.json.Bad { at, .. } => complain("the plans are not to be read at byte $at")
+    }
+}

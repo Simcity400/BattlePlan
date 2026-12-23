@@ -1,0 +1,287 @@
+/// What cases.py writes: small jobs for the card, in the words of the wgpu crate, and choices between cards.
+/// `oracle/src/plan.rs` reads the same file.
+namespace x1
+
+@derive(std.Json, Eq)
+pub struct Sheet {
+    shaders: Vec<str>
+    /// Compute shaders and drawing ones in turn, for the store of pipelines.
+    kept: Vec<str>
+    cases: Vec<Case>
+    choices: Vec<Choice>
+}
+
+@derive(std.Json, Eq)
+pub struct Choice {
+    power: str
+    candidates: Vec<OneCard>
+}
+
+@derive(std.Json, Eq)
+pub struct OneCard {
+    name: str
+    kind: str
+    backend: str
+    compute: bool
+    textures: bool
+    presents: bool
+}
+
+@derive(std.Json, Eq)
+pub struct Case {
+    name: str
+    buffers: Vec<BufferPlan> = []
+    textures: Vec<TexturePlan> = []
+    views: Vec<ViewPlan> = []
+    samplers: Vec<SamplerPlan> = []
+    modules: Vec<u64> = []
+    layouts: Vec<Vec<SlotPlan>> = []
+    groups: Vec<GroupPlan> = []
+    renders: Vec<RenderPlan> = []
+    computes: Vec<ComputePlan> = []
+    /// How many samples each set counts.
+    queries: Vec<u32> = []
+    steps: Vec<Step> = []
+    /// The buffers whose bytes are the answer.
+    read: Vec<u64> = []
+}
+
+@derive(std.Json, Eq)
+pub struct BufferPlan {
+    size: u64
+    usage: Vec<str>
+    at: u64
+    data: str
+}
+
+@derive(std.Json, Eq)
+pub struct TexelsPlan {
+    mip: u32
+    origin: Vec<u32>
+    aspect: str
+}
+
+@derive(std.Json, Eq)
+pub struct Fill {
+    at: TexelsPlan
+    size: Vec<u32>
+    row: u32
+    rows: u32
+    data: str
+}
+
+@derive(std.Json, Eq)
+pub struct TexturePlan {
+    size: Vec<u32>
+    mips: u32
+    samples: u32
+    dimension: str
+    format: str
+    usage: Vec<str>
+    view_formats: Vec<str>
+    fill: Vec<Fill>
+}
+
+@derive(std.Json, Eq)
+pub struct ViewPlan {
+    texture: u64
+    format: str
+    dimension: str
+    base_mip: u32
+    mips: u32
+    base_layer: u32
+    layers: u32
+    aspect: str
+}
+
+@derive(std.Json, Eq)
+pub struct SamplerPlan {
+    address: Vec<str>
+    mag: str
+    min: str
+    mip: str
+    lod_min: f32
+    lod_max: f32
+    compare: Option<str>
+    anisotropy: u16
+    border: Option<str>
+}
+
+@derive(std.Json, Eq)
+pub struct SlotPlan {
+    binding: u32
+    stages: Vec<str>
+    kind: str
+    moves: bool = false
+    size: u64 = 0
+    sample: str = ""
+    dimension: str = ""
+    multisampled: bool = false
+    access: str = ""
+    format: str = ""
+    sampler: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct EntryPlan {
+    binding: u32
+    kind: str
+    at: u64
+    offset: u64
+    /// 0 for the rest.
+    size: u64
+}
+
+@derive(std.Json, Eq)
+pub struct GroupPlan {
+    layout: u64
+    entries: Vec<EntryPlan>
+}
+
+@derive(std.Json, Eq)
+pub struct AttributePlan {
+    format: str
+    offset: u64
+    @std.Json(rename: "shaderLocation") location: u32
+}
+
+@derive(std.Json, Eq)
+pub struct StreamPlan {
+    stride: u64
+    step: str
+    attributes: Vec<AttributePlan>
+}
+
+@derive(std.Json, Eq)
+pub struct BlendPartPlan {
+    @std.Json(rename: "srcFactor") source: str
+    @std.Json(rename: "dstFactor") destination: str
+    operation: str
+}
+
+@derive(std.Json, Eq)
+pub struct BlendPlan {
+    color: BlendPartPlan
+    alpha: BlendPartPlan
+}
+
+@derive(std.Json, Eq)
+pub struct TargetPlan {
+    format: str
+    mask: u64
+    blend: Option<BlendPlan>
+}
+
+@derive(std.Json, Eq)
+pub struct FacePlan {
+    compare: str
+    @std.Json(rename: "failOp") fail_step: str
+    @std.Json(rename: "depthFailOp") depth_fail: str
+    @std.Json(rename: "passOp") pass: str
+}
+
+@derive(std.Json, Eq)
+pub struct DepthPlan {
+    format: str
+    write: bool
+    compare: str
+    front: FacePlan
+    back: FacePlan
+    read_mask: u32
+    write_mask: u32
+    bias: i32
+    bias_slope: f32
+    bias_clamp: f32
+}
+
+@derive(std.Json, Eq)
+pub struct RenderPlan {
+    layouts: Vec<u64>
+    module: u64
+    vertex: str
+    /// Empty for a pipeline that only writes depth.
+    fragment: str
+    streams: Vec<StreamPlan>
+    targets: Vec<TargetPlan>
+    topology: str
+    strip: Option<str>
+    front: str
+    cull: Option<str>
+    unclipped: bool
+    depth: Option<DepthPlan>
+    samples: u32
+    sample_mask: u32
+    alpha_to_coverage: bool
+}
+
+@derive(std.Json, Eq)
+pub struct ComputePlan {
+    layouts: Vec<u64>
+    module: u64
+    entry: str
+}
+
+@derive(std.Json, Eq)
+pub struct ColorPlan {
+    view: u64
+    resolve: Option<u64>
+    load: str
+    store: str
+    clear: Vec<f64>
+}
+
+@derive(std.Json, Eq)
+pub struct DepthTargetPlan {
+    view: u64
+    has_depth: bool
+    depth_load: str
+    depth_store: str
+    depth_clear: f32
+    has_stencil: bool
+    stencil_load: str
+    stencil_store: str
+    stencil_clear: u32
+}
+
+/// One step of a pass; `what` says which of the other fields it uses.
+@derive(std.Json, Eq)
+pub struct Command {
+    what: str
+    at: u64 = 0
+    slot: u32 = 0
+    offsets: Vec<u32> = []
+    offset: u64 = 0
+    /// 0 for the rest.
+    size: u64 = 0
+    format: Option<str> = .None
+    base: i32 = 0
+    numbers: Vec<u32> = []
+    floats: Vec<f32> = []
+}
+
+/// A pass or a copy; `what` says which of the other fields it uses.
+@derive(std.Json, Eq)
+pub struct Step {
+    what: str
+    colors: Vec<ColorPlan> = []
+    depth: Option<DepthTargetPlan> = .None
+    queries: Option<u64> = .None
+    commands: Vec<Command> = []
+    from: u64 = 0
+    from_at: u64 = 0
+    to: u64 = 0
+    to_at: u64 = 0
+    bytes: u64 = 0
+    buffer: u64 = 0
+    offset: u64 = 0
+    row: u32 = 0
+    rows: u32 = 0
+    texture: u64 = 0
+    at: Option<TexelsPlan> = .None
+    size: Vec<u32> = []
+    into: u64 = 0
+    into_at: Option<TexelsPlan> = .None
+    set: u64 = 0
+    first: u32 = 0
+    count: u32 = 0
+}

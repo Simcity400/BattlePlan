@@ -1,5 +1,7 @@
-/// The card's own objects. Each is an address that only this package can see or make. They are copied like numbers, so
-/// whoever made one gives it back once, with `release`; the card keeps it until the commands that use it are done.
+/// The card's own objects. Each is a number that only this package can see or make. They are copied like numbers, so
+/// whoever made one gives it back once, with `release`; the card keeps it until the commands that use it are done. A handle
+/// never comes to name another object: one that is used after its release ends the program and says of what kind it was
+/// (blood/libs/wgpu-native/handles.patch). What was forgotten is named by `held_objects`.
 namespace wgpu
 
 /// What a function that uses the card needs, on any task. A program provides the two by name: the compiler refuses a bundle there.
@@ -15,6 +17,7 @@ pub bundle Gpu = { Calls, Memory }
 @derive(Copy, Eq) @repr(transparent) pub struct BindGroup { priv at: u64 }
 @derive(Copy, Eq) @repr(transparent) pub struct RenderPipeline { priv at: u64 }
 @derive(Copy, Eq) @repr(transparent) pub struct ComputePipeline { priv at: u64 }
+@derive(Copy, Eq) @repr(transparent) pub struct QuerySet { priv at: u64 }
 
 pub fn Buffer.release(buffer: Buffer) needs { Gpu } { Calls.release_buffer(buffer) }
 pub fn Texture.release(texture: Texture) needs { Gpu } { Calls.release_texture(texture) }
@@ -26,6 +29,16 @@ pub fn PipelineLayout.release(layout: PipelineLayout) needs { Gpu } { Calls.rele
 pub fn BindGroup.release(group: BindGroup) needs { Gpu } { Calls.release_group(group) }
 pub fn RenderPipeline.release(pipeline: RenderPipeline) needs { Gpu } { Calls.release_render_pipeline(pipeline) }
 pub fn ComputePipeline.release(pipeline: ComputePipeline) needs { Gpu } { Calls.release_compute_pipeline(pipeline) }
+pub fn QuerySet.release(set: QuerySet) needs { Gpu } { Calls.release_queries(set) }
+
+/// What the program made and has not released, as `2 buffer, 1 texture`; empty when that is nothing.
+pub fn held_objects() -> str needs { Gpu } {
+    let names = CText.none()
+    Calls.held_objects(mut names)
+    let told = names.read()
+    Calls.free_text(names)
+    told
+}
 
 /// A stretch of a buffer.
 @derive(Copy, Eq)

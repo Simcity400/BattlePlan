@@ -1,0 +1,12 @@
+/// X1's comparison: what `pkg/wgpu` makes of the card, against the wgpu crate and the app's own rules (`oracle`).
+Package {
+    name: "x1"
+    entry: "x1.main"
+    caps: [.Env, .Fs, .Stdio]
+    ffi: Ffi {
+        symbols: ["CreateWindowExW", "DestroyWindow", "GetModuleHandleW", "X*"]
+        windows: Link { libs: ["user32"] }
+        linux: Link { libs: ["X11"] }
+    }
+    deps: [Dep { name: "wgpu", allow_ffi: true }, Dep { name: "game" }]
+}

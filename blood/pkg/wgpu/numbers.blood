@@ -14,6 +14,9 @@ pub enum TextureFormat {
     Bc4RUnorm, Bc4RSnorm, Bc5RgUnorm, Bc5RgSnorm, Bc6hRgbUfloat, Bc6hRgbFloat, Bc7RgbaUnorm, Bc7RgbaUnormSrgb
 }
 
+/// The number of the last one. The library may name formats behind it, which nothing here uses.
+const LAST_FORMAT: u32 = 63
+
 /// Bytes in one block of a format whose texels can be copied, and the block's side in texels.
 pub fn TextureFormat.block(format: TextureFormat) -> Option<(u32, u32)> {
     match format {
@@ -28,6 +31,13 @@ pub fn TextureFormat.block(format: TextureFormat) -> Option<(u32, u32)> {
         .Bc2RgbaUnorm | .Bc2RgbaUnormSrgb | .Bc3RgbaUnorm | .Bc3RgbaUnormSrgb | .Bc5RgUnorm | .Bc5RgSnorm => .Some((16, 4))
         .Bc6hRgbUfloat | .Bc6hRgbFloat | .Bc7RgbaUnorm | .Bc7RgbaUnormSrgb => .Some((16, 4))
         .Undefined | .Depth24Plus | .Depth24PlusStencil8 | .Depth32FloatStencil8 => .None
+    }
+}
+
+pub fn TextureFormat.has_depth(format: TextureFormat) -> bool {
+    match format {
+        .Depth16Unorm | .Depth24Plus | .Depth24PlusStencil8 | .Depth32Float | .Depth32FloatStencil8 => true
+        _ => false
     }
 }
 
@@ -67,6 +77,8 @@ pub enum BlendFactor {
 /// Also wgpu's own.
 @derive(Copy, Eq) @repr(u32) pub enum SamplerBorderColor { Undefined, TransparentBlack, OpaqueBlack, OpaqueWhite, Zero }
 
+@derive(Copy, Eq) @repr(u32) pub enum QueryType { Undefined, Occlusion, Timestamp }
+
 /// What a buffer may be used for; join them with `|`.
 @derive(Copy) pub struct BufferUsage {}
 pub const BufferUsage.MAP_READ: u64 = 0x01
@@ -78,6 +90,9 @@ pub const BufferUsage.VERTEX: u64 = 0x20
 pub const BufferUsage.UNIFORM: u64 = 0x40
 pub const BufferUsage.STORAGE: u64 = 0x80
 pub const BufferUsage.INDIRECT: u64 = 0x100
+pub const BufferUsage.QUERY_RESOLVE: u64 = 0x200
+/// All of them.
+const BufferUsage.KNOWN: u64 = 0x3ff
 
 @derive(Copy) pub struct TextureUsage {}
 pub const TextureUsage.COPY_SRC: u64 = 0x01
@@ -85,11 +100,13 @@ pub const TextureUsage.COPY_DST: u64 = 0x02
 pub const TextureUsage.TEXTURE_BINDING: u64 = 0x04
 pub const TextureUsage.STORAGE_BINDING: u64 = 0x08
 pub const TextureUsage.RENDER_ATTACHMENT: u64 = 0x10
+const TextureUsage.KNOWN: u64 = 0x1f
 
 @derive(Copy) pub struct ShaderStage {}
 pub const ShaderStage.VERTEX: u64 = 1
 pub const ShaderStage.FRAGMENT: u64 = 2
 pub const ShaderStage.COMPUTE: u64 = 4
+const ShaderStage.KNOWN: u64 = 7
 
 /// All four channels.
 pub const WRITE_ALL: u64 = 15

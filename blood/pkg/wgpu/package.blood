@@ -8,4 +8,5 @@ Package {
         windows: Link { lib_dirs: ["lib"], libs: ["wgpu_native"] }
         linux: Link { lib_dirs: ["lib"], libs: ["wgpu_native"] }
     }
+    deps: [Dep { name: "game" }]
 }

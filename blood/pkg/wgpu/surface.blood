@@ -1,17 +1,38 @@
-/// A window as the card sees it. A driver may refuse one at any time, and each refusal is a value the app can try again
-/// after. Windows only so far; choosing a present mode from what the window offers is not here yet.
+/// A window as the card sees it. A driver may refuse one at any time, and each refusal is a value the app can try again after.
 namespace wgpu
 
 /// The system's own handles of a window.
 @derive(Copy, Eq)
-pub struct Window {
-    pub instance: u64
-    pub handle: u64
+pub enum Window {
+    Windows { instance: u64, window: u64 }
+    X11 { display: u64, window: u64 }
+    Wayland { display: u64, surface: u64 }
 }
 
 pub linear struct Surface { priv raw: CSurface }
 
 @derive(Copy, Eq) @repr(u32) pub enum PresentMode { Undefined, Fifo, FifoRelaxed, Immediate, Mailbox }
+
+/// What a window takes from a card, the driver's first choice first.
+pub struct Offer {
+    pub formats: Vec<TextureFormat>
+    pub presents: Vec<PresentMode>
+    pub usages: u64
+}
+
+/// The format to draw a window in: one that holds colours as they are, or else the first. None where the card cannot
+/// show in the window at all.
+pub fn Offer.format(offer: Offer) -> Option<TextureFormat> {
+    for format in offer.formats { if format == .Rgba8Unorm || format == .Bgra8Unorm { return .Some(format) } }
+    if offer.formats.is_empty() { .None } else { .Some(offer.formats[0]) }
+}
+
+/// How pictures follow each other with the screen's beat and without it, in the order of wgpu's automatic modes.
+/// Every window takes `.Fifo`.
+pub fn Offer.present(offer: Offer, vsync: bool) -> PresentMode {
+    if vsync { return if offer.presents.contains(.FifoRelaxed) { .FifoRelaxed } else { .Fifo } }
+    if offer.presents.contains(.Immediate) { .Immediate } else if offer.presents.contains(.Mailbox) { .Mailbox } else { .Fifo }
+}
 
 @derive(Copy, Eq)
 pub struct SurfaceAsk {
@@ -20,6 +41,8 @@ pub struct SurfaceAsk {
     pub format: TextureFormat
     pub usage: u64 = TextureUsage.RENDER_ATTACHMENT
     pub present: PresentMode = .Fifo
+    /// How many pictures may wait for the screen at most. One is the quickest, and lets the processor and the card take turns only.
+    pub latency: u32 = 2
 }
 
 /// A window's picture to draw into, or why there is none this time.
@@ -33,25 +56,49 @@ pub enum Acquired {
     Occluded
 }
 
-pub fn Card.new_surface(card: Card, window: Window) -> Surface needs { Gpu } fails { CardFault } {
+priv fn open_surface(instance: CInstance, window: Window) -> CSurface needs { Gpu } fails { CardFault } {
     let room = Room.open()
     defer Room.close(move room)
-    let source = CWindowsSource { chain: CChain { next: 0, kind: WINDOWS_SOURCE }, instance: window.instance, handle: window.handle }
-    let raw = Calls.create_surface(card.instance, CNamed { next: room.windows_source([source]), label: CText.none() })
+    let source = match window {
+        .Windows { instance, window } => CWindowSource { chain: CChain { next: 0, kind: WINDOWS_SOURCE }, owner: instance, window }
+        .X11 { display, window } => CWindowSource { chain: CChain { next: 0, kind: X11_SOURCE }, owner: display, window }
+        .Wayland { display, surface } => CWindowSource { chain: CChain { next: 0, kind: WAYLAND_SOURCE }, owner: display, window: surface }
+    }
+    let raw = Calls.create_surface(instance, CNamed { next: room.window_source([source]), label: CText.none() })
     if raw.at == 0 {
         let fault = CFault { kind: 0, lost: 0, message: CText.none() }
-        Calls.take_instance_fault(card.instance, mut fault)
+        Calls.take_instance_fault(instance, mut fault)
         let why = fault.message.read()
         Calls.free_fault(fault)
         fail CardFault { why }
     }
-    Surface { raw }
+    raw
+}
+
+/// One more window for a card that is open, or the same one again after it was lost.
+pub fn Card.new_surface(card: Card, window: Window) -> Surface needs { Gpu } fails { CardFault } { Surface { raw: open_surface(card.instance, window)? } }
+
+/// Asks the window, which may offer something else after it was moved to another screen.
+pub fn Surface.offer(surface: Surface, card: Card) -> Offer needs { Gpu } fails { CardFault } {
+    let raw = CSurfaceCapabilities { next: 0, usages: 0, format_count: 0, formats: 0, present_count: 0, presents: 0, alpha_count: 0, alphas: 0 }
+    let answered = Calls.offers(surface.raw, card.adapter, mut raw) == SUCCESS
+    let offer = Offer { formats: [], presents: [], usages: 0 }
+    if answered {
+        offer = Offer { formats: formats_at(raw.formats, raw.format_count), presents: presents_at(raw.presents, raw.present_count), usages: raw.usages }
+        Calls.free_offers(raw)
+    }
+    card.check()?
+    offer
 }
 
 /// Fits the surface to its window. After a refusal it keeps what it had, and may be asked again.
 pub fn Surface.configure(mut surface: Surface, card: Card, ask: SurfaceAsk) needs { Gpu } fails { CardFault } {
+    known(ask.format != .Undefined && ask.usage & ~TextureUsage.KNOWN == 0, "A word of the window's picture")?
+    let room = Room.open()
+    defer Room.close(move room)
     Calls.configure_surface(surface.raw, CSurfaceConfiguration {
-        next: 0, device: card.device, format: ask.format, usage: ask.usage, width: ask.width, height: ask.height
+        next: room.surface_extras([CSurfaceExtras { chain: CChain { next: 0, kind: SURFACE_EXTRAS }, latency: ask.latency }])
+        device: card.device, format: ask.format, usage: ask.usage, width: ask.width, height: ask.height
         view_format_count: 0, view_formats: 0, alpha: 0, present: ask.present
     })
     card.check()?

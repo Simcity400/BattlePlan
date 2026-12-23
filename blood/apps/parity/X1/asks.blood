@@ -1,0 +1,301 @@
+/// What no other program can be asked: words that name nothing, objects that are gone, and work that is still running.
+namespace x1
+
+@derive(Copy)
+pub struct Marks { failed: u64 = 0 }
+
+pub fn Marks.mark(mut marks: Marks, passed: bool, what: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if !passed { marks.failed += 1 }
+    say("${if passed { "PASS" } else { "FAIL" }} $what")?
+}
+
+/// The card must refuse, for a reason that holds `why`, and must not be lost.
+priv fn Marks.refused<T>(mut marks: Marks, what: str, answer: Result<T, wgpu.CardFault>, why: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    match answer {
+        .Ok(_) => marks.mark(false, "$what: was taken")?
+        .Err(fault) => marks.mark(!fault.lost && fault.why.contains(why), "$what: ${fault.why.replace("\n", " ")}")?
+    }
+}
+
+const NOTHING: str = "names nothing"
+const PLAIN: str = "@vertex fn corners() -> @builtin(position) vec4<f32> { return vec4<f32>(); }
+@fragment fn paint() -> @location(0) vec4<f32> { return vec4<f32>(); }
+@compute @workgroup_size(1) fn work() {}
+"
+
+priv fn slot_asked(card: wgpu.Card, visibility: u64, reads: wgpu.Reads) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    card.new_group_layout([wgpu.Slot { binding: 0, visibility, reads }])?.release()
+}
+
+priv fn asks_of_slots(mut marks: Marks, card: wgpu.Card) needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError } {
+    let seen = wgpu.ShaderStage.COMPUTE
+    marks.refused("a binding for no stage there is", try slot_asked(card, 8, .Uniform { size: 16, moves: false }), NOTHING)?
+    marks.refused("a uniform of all there is", try slot_asked(card, seen, .Uniform { size: wgpu.WHOLE_SIZE, moves: false }), NOTHING)?
+    for sample in [wgpu.TextureSampleType.BindingNotUsed, .Undefined] {
+        marks.refused("a texture of no kind", try slot_asked(card, seen, .Texture { sample, dimension: .D2, multisampled: false }), NOTHING)?
+    }
+    marks.refused("a texture of no dimension", try slot_asked(card, seen, .Texture { sample: .Float, dimension: .Undefined, multisampled: false }), NOTHING)?
+    for access in [wgpu.StorageTextureAccess.BindingNotUsed, .Undefined] {
+        marks.refused("a storage texture nobody may use", try slot_asked(card, seen, .StorageTexture { access, format: .Rgba8Unorm, dimension: .D2 }), NOTHING)?
+    }
+    marks.refused("a storage texture of no format", try slot_asked(card, seen, .StorageTexture { access: .WriteOnly, format: .Undefined, dimension: .D2 }), NOTHING)?
+    marks.refused("a storage texture of no dimension", try slot_asked(card, seen, .StorageTexture { access: .WriteOnly, format: .Rgba8Unorm, dimension: .Undefined }), NOTHING)?
+    for kind in [wgpu.SamplerBindingType.BindingNotUsed, .Undefined] { marks.refused("a sampler of no kind", try slot_asked(card, seen, .Sampler(kind)), NOTHING)? }
+}
+
+/// A pipeline that is right but for what is given.
+priv fn drawn(card: wgpu.Card, target: wgpu.ColorTarget, depth: Option<wgpu.DepthStencil>, step: wgpu.VertexStepMode, format: wgpu.VertexFormat, samples: u32) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let layout = card.new_layout([])?
+    defer layout.release()
+    let module = card.new_wgsl("plain", PLAIN)?
+    defer module.release()
+    card.new_render_pipeline(wgpu.RenderAsk {
+        layout, vertex: wgpu.Stage { module, entry: "corners" }, fragment: .Some(wgpu.Stage { module, entry: "paint" }), targets: [target], depth, samples
+        streams: [wgpu.VertexStream { stride: 16, step, attributes: [wgpu.VertexAttribute { format, offset: 0, location: 0 }] }]
+    })?.release()
+}
+
+const PICTURE: wgpu.ColorTarget = wgpu.ColorTarget { format: .Rgba8Unorm }
+
+priv fn asks_of_pipelines(mut marks: Marks, card: wgpu.Card) needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError } {
+    let depth = wgpu.DepthStencil { format: .Depth32Float, write: true, compare: .Less }
+    let plain = try drawn(card, PICTURE, .Some(depth), .Vertex, .Float32x4, 1)
+    marks.mark(plain is .Ok(_), "a pipeline of known words is taken")?
+    marks.refused("a picture of no format", try drawn(card, wgpu.ColorTarget { format: .Undefined }, .None, .Vertex, .Float32x4, 1), NOTHING)?
+    marks.refused("a mask of five channels", try drawn(card, wgpu.ColorTarget { mask: 31, ..PICTURE }, .None, .Vertex, .Float32x4, 1), NOTHING)?
+    marks.refused("depth of no format", try drawn(card, PICTURE, .Some(wgpu.DepthStencil { format: .Undefined, ..depth }), .Vertex, .Float32x4, 1), NOTHING)?
+    marks.refused("depth written where there is only stencil", try drawn(card, PICTURE, .Some(wgpu.DepthStencil { format: .Stencil8, ..depth }), .Vertex, .Float32x4, 1), "wgpuDeviceCreateRenderPipeline")?
+    marks.refused("depth in a format of colours", try drawn(card, PICTURE, .Some(wgpu.DepthStencil { format: .Rgba8Unorm, ..depth }), .Vertex, .Float32x4, 1), "wgpuDeviceCreateRenderPipeline")?
+    marks.refused("vertices without a step", try drawn(card, PICTURE, .None, .Undefined, .Float32x4, 1), NOTHING)?
+    marks.refused("a vertex of no format", try drawn(card, PICTURE, .None, .Vertex, .Undefined, 1), NOTHING)?
+    marks.refused("three samples a pixel", try drawn(card, PICTURE, .None, .Vertex, .Float32x4, 3), "wgpuDeviceCreateRenderPipeline")?
+}
+
+priv fn recorded(card: wgpu.Card, load: wgpu.LoadOp, store: wgpu.StoreOp, index: wgpu.IndexFormat) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let picture = card.new_texture(wgpu.TextureAsk { size: wgpu.Extent { width: 4, height: 4 }, format: .Rgba8Unorm, usage: wgpu.TextureUsage.RENDER_ATTACHMENT })?
+    defer picture.release()
+    let view = card.new_view(picture, wgpu.ViewAsk { format: .Rgba8Unorm })?
+    defer view.release()
+    let indices = card.new_buffer(wgpu.BufferAsk { size: 16, usage: wgpu.BufferUsage.INDEX })?
+    defer indices.release()
+    let encoder = card.encoder()
+    let pass = encoder.render("", [wgpu.ColorAttachment { view, load, store }], .None)
+    pass.set_index(indices.whole(), index)
+    wgpu.RenderPass.end(move pass)
+    let commands = encoder.finish()?
+    commands.discard()
+}
+
+pub fn asks(ask: wgpu.CardAsk) -> bool needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+    let card = wgpu.Card.open(ask)?
+    defer wgpu.Card.close(move card)
+    let marks = Marks {}
+    let size = wgpu.Extent { width: 4, height: 4 }
+    marks.refused("a buffer for no use there is", try { card.new_buffer(wgpu.BufferAsk { size: 16, usage: 1u64 << 20 })?.release() }, NOTHING)?
+    marks.refused("a texture for no use there is", try { card.new_texture(wgpu.TextureAsk { size, format: .Rgba8Unorm, usage: 1u64 << 20 })?.release() }, NOTHING)?
+    marks.refused("a texture of no format", try { card.new_texture(wgpu.TextureAsk { size, format: .Undefined, usage: 4 })?.release() }, NOTHING)?
+    marks.refused("a texture seen in no format", try { card.new_texture(wgpu.TextureAsk { size, format: .Rgba8Unorm, usage: 4, view_formats: [.Undefined] })?.release() }, NOTHING)?
+    marks.refused("a query of no kind", try { card.new_queries(.Undefined, 4)?.release() }, NOTHING)?
+    marks.refused("no queries at all", try { card.new_queries(.Occlusion, 0)?.release() }, "wgpuDeviceCreateQuerySet")?
+    marks.refused("a sampler of no anisotropy", try { card.new_sampler(wgpu.SamplerAsk { anisotropy: 0 })?.release() }, "wgpuDeviceCreateSampler")?
+    marks.refused("SPIR-V that is cut", try { card.new_spirv("cut", [3, 2, 35, 7, 0])?.release() }, "cut inside a word")?
+    marks.refused("times on a card that was not asked to be timed", try { card.new_queries(.Timestamp, 2)?.release() }, "wgpuDeviceCreateQuerySet")?
+    asks_of_slots(mut marks, card)?
+    asks_of_pipelines(mut marks, card)?
+    let plain = try recorded(card, .Clear, .Store, .Uint16)
+    marks.mark(plain is .Ok(_), "a pass of known words is taken")?
+    marks.refused("a pass that begins in no way", try recorded(card, .Undefined, .Store, .Uint16), "wgpuCommandEncoderBeginRenderPass")?
+    marks.refused("a pass that ends in no way", try recorded(card, .Clear, .Undefined, .Uint16), "wgpuCommandEncoderBeginRenderPass")?
+    marks.refused("indices of no width", try recorded(card, .Clear, .Store, .Undefined), "wgpuRenderPassEncoderSetIndexBuffer")?
+    let held = wgpu.held_objects()
+    marks.mark(held.is_empty(), "nothing was left on the card: $held")?
+    timed(mut marks, ask)?
+    marks.failed == 0
+}
+
+/// Two times around work, on a card that is asked for them.
+priv fn timed(mut marks: Marks, ask: wgpu.CardAsk) needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+    let card = wgpu.Card.open(wgpu.CardAsk { timed: true, adapter: ask.adapter.clone(), ..ask })?
+    defer wgpu.Card.close(move card)
+    if !card.has(wgpu.Feature.TIMES) || !card.has(wgpu.Feature.TIMES_BETWEEN_PASSES) {
+        say("NOTE this card takes no times")?
+        return
+    }
+    let set = card.new_queries(.Timestamp, 2)?
+    defer set.release()
+    let times = card.new_buffer(wgpu.BufferAsk { size: 16, usage: wgpu.BufferUsage.QUERY_RESOLVE | wgpu.BufferUsage.COPY_SRC })?
+    defer times.release()
+    let busy = Busy.new(card)?
+    defer Busy.release(busy)
+    let encoder = card.encoder()
+    encoder.time(set, 0)
+    busy.record(mut encoder, 1000)
+    encoder.time(set, 1)
+    encoder.resolve(set, 0, 2, times, 0)
+    let _ = card.send_one(encoder.finish()?)?
+    let read = card.read_buffer(times, 16)?
+    let (from, to) = (std.bytes.load_u64_le(read, 0), std.bytes.load_u64_le(read, 8))
+    marks.mark(from > 0 && to > from && card.tick() > 0.0, "the card's clock went from $from to $to around a pass, ${card.tick()} ns a step")?
+}
+
+/// A compute pass that takes as long as it is told to.
+@derive(Copy)
+priv struct Busy {
+    layout: wgpu.BindGroupLayout
+    shapes: wgpu.PipelineLayout
+    module: wgpu.ShaderModule
+    pipeline: wgpu.ComputePipeline
+    out: wgpu.Buffer
+    group: wgpu.BindGroup
+}
+
+const BUSY: str = "@group(0) @binding(0) var<storage, read_write> out: array<u32>;
+@compute @workgroup_size(64) fn work(@builtin(global_invocation_id) at: vec3<u32>) {
+    var x = at.x + out[at.x % 1024u];
+    for (var i = 0u; i < 4096u; i += 1u) { x = x * 1664525u + 1013904223u; }
+    out[at.x % 1024u] = x;
+}
+"
+
+priv fn Busy.new(card: wgpu.Card) -> Busy needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let layout = card.new_group_layout([wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.COMPUTE, reads: .Written { size: 4096 } }])?
+    let shapes = card.new_layout([layout])?
+    let module = card.new_wgsl("busy", BUSY)?
+    let pipeline = card.new_compute_pipeline("busy", shapes, wgpu.Stage { module, entry: "work" })?
+    let out = card.new_buffer(wgpu.BufferAsk { size: 4096, usage: wgpu.BufferUsage.STORAGE })?
+    Busy { layout, shapes, module, pipeline, out, group: card.new_group(layout, [wgpu.Entry { binding: 0, bound: .Buffer(out.whole()) }])? }
+}
+
+priv fn Busy.release(busy: Busy) needs { wgpu.Gpu } {
+    busy.group.release()
+    busy.out.release()
+    busy.pipeline.release()
+    busy.module.release()
+    busy.shapes.release()
+    busy.layout.release()
+}
+
+priv fn Busy.record(busy: Busy, mut encoder: wgpu.Encoder, groups: u32) needs { wgpu.Gpu } {
+    let pass = encoder.compute("busy")
+    pass.set_pipeline(busy.pipeline)
+    pass.set_group(0, busy.group, [])
+    pass.dispatch(groups, 1, 1)
+    wgpu.ComputePass.end(move pass)
+}
+
+/// Sends `rounds` passes of the same length, each reading what the last wrote.
+priv fn Busy.send(busy: Busy, mut card: wgpu.Card, rounds: u64) -> wgpu.Sent needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let encoder = card.encoder()
+    for _ in 0..rounds { busy.record(mut encoder, 4096) }
+    card.send_one(encoder.finish()?)?
+}
+
+const LONGEST: u64 = 1 << 14
+
+/// Twice the work each time, until the card is seen at it three times in a row.
+priv fn busy_rounds(mut card: wgpu.Card, busy: Busy) -> Option<u64> needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let rounds: u64 = 1
+    while rounds <= LONGEST {
+        let sent = busy.send(mut card, rounds)?
+        let running = !card.done(sent)? && !card.done(sent)? && !card.done(sent)?
+        card.wait(sent)?
+        if running { return .Some(rounds) }
+        rounds *= 2
+    }
+    .None
+}
+
+pub fn wait(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+    let marks = Marks {}
+    let busy = Busy.new(card)?
+    defer Busy.release(busy)
+    let .Some(rounds) = busy_rounds(mut card, busy)? else {
+        marks.mark(false, "work was always called done as soon as it was sent")?
+        return false
+    }
+    // Longer still, so that a program that is held up in between still finds the card at work.
+    let long = rounds * 4
+    let (early, both, only_first): (u64, u64, u64) = (0, 0, 0)
+    for _ in 0..8 {
+        let first = busy.send(mut card, long)?
+        let second = busy.send(mut card, long)?
+        card.wait(first)?
+        if !card.done(first)? { early += 1 }
+        if !card.done(second)? { only_first += 1 }
+        card.wait(second)?
+        if card.done(first)? && card.done(second)? { both += 1 }
+    }
+    marks.mark(true, "work of $rounds rounds was seen running")?
+    marks.mark(early == 0, "$early of 8 waits ended before their work did")?
+    marks.mark(both == 8, "both pieces of work were done $both times of 8 after the second wait")?
+    marks.mark(only_first > 0, "the first wait ended $only_first times of 8 while the second piece still ran")?
+    marks.failed == 0
+}
+
+/// Makes an object, releases it, makes another in its place and uses the first.
+pub fn stale(mut card: wgpu.Card, kind: str) needs { wgpu.Gpu, std.sys.Stdio } fails { Unknown, wgpu.CardFault, std.sys.IoError } {
+    let picture = card.new_texture(wgpu.TextureAsk { size: wgpu.Extent { width: 4, height: 4 }, format: .Rgba8Unorm, usage: wgpu.TextureUsage.TEXTURE_BINDING })?
+    let layout = card.new_group_layout([wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.COMPUTE, reads: .Uniform { size: 16, moves: false } }])?
+    let empty = card.new_layout([])?
+    let module = card.new_wgsl("plain", PLAIN)?
+    let twice: Vec<u64> = [0, 1]
+    match kind {
+        "buffer" => {
+            let made = [card.new_buffer(wgpu.BufferAsk { size: 16, usage: wgpu.BufferUsage.COPY_DST })?]
+            made[0].release()
+            let _ = card.new_buffer(wgpu.BufferAsk { size: 16, usage: wgpu.BufferUsage.COPY_DST })?
+            card.write(made[0], 0, [1, 2, 3, 4])?
+        }
+        "texture" => {
+            picture.release()
+            let _ = card.new_texture(wgpu.TextureAsk { size: wgpu.Extent { width: 4, height: 4 }, format: .Rgba8Unorm, usage: wgpu.TextureUsage.TEXTURE_BINDING })?
+            let _ = card.new_view(picture, wgpu.ViewAsk { format: .Rgba8Unorm })?
+        }
+        "texture view" | "sampler" => {
+            let slots: [wgpu.Slot; 2] = [
+                wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.COMPUTE, reads: .Texture { sample: .Float, dimension: .D2, multisampled: false } }
+                wgpu.Slot { binding: 1, visibility: wgpu.ShaderStage.COMPUTE, reads: .Sampler(.Filtering) }
+            ]
+            let both = card.new_group_layout(slots)?
+            let view = card.new_view(picture, wgpu.ViewAsk { format: .Rgba8Unorm })?
+            let sampler = card.new_sampler(wgpu.SamplerAsk {})?
+            if kind == "sampler" { sampler.release() } else { view.release() }
+            let _ = card.new_view(picture, wgpu.ViewAsk { format: .Rgba8Unorm })?
+            let _ = card.new_sampler(wgpu.SamplerAsk {})?
+            let _ = card.new_group(both, [wgpu.Entry { binding: 0, bound: .View(view) }, wgpu.Entry { binding: 1, bound: .Sampler(sampler) }])?
+        }
+        "shader module" => {
+            module.release()
+            let _ = card.new_wgsl("plain", PLAIN)?
+            let _ = card.new_compute_pipeline("", empty, wgpu.Stage { module, entry: "work" })?
+        }
+        "bind group layout" => {
+            layout.release()
+            let _ = card.new_group_layout([])?
+            let _ = card.new_layout([layout])?
+        }
+        "pipeline layout" => {
+            empty.release()
+            let _ = card.new_layout([layout])?
+            let _ = card.new_compute_pipeline("", empty, wgpu.Stage { module, entry: "work" })?
+        }
+        "bind group" | "compute pipeline" => {
+            let nothing = card.new_group_layout([])?
+            let group = card.new_group(nothing, [])?
+            let pipeline = card.new_compute_pipeline("", empty, wgpu.Stage { module, entry: "work" })?
+            if kind == "bind group" { group.release() } else { pipeline.release() }
+            for _ in twice {
+                let _ = card.new_group(nothing, [])?
+                let _ = card.new_compute_pipeline("", empty, wgpu.Stage { module, entry: "work" })?
+            }
+            let encoder = card.encoder()
+            let pass = encoder.compute("")
+            pass.set_pipeline(pipeline)
+            pass.set_group(0, group, [])
+            wgpu.ComputePass.end(move pass)
+            encoder.finish()?.discard()
+        }
+        _ => fail Unknown { word: kind.clone() }
+    }
+    say("FAIL a released $kind was used without a word")?
+}

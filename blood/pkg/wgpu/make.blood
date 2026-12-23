@@ -4,6 +4,9 @@ namespace wgpu
 
 priv fn bit(on: bool) -> u32 { if on { 1 } else { 0 } }
 
+/// Refuses words that name nothing, for which the library would end the program.
+priv fn known(named: bool, what: str) fails { CardFault } { if !named { fail CardFault { why: "$what names nothing" } } }
+
 pub struct BufferAsk {
     pub label: str = ""
     pub size: u64
@@ -11,6 +14,7 @@ pub struct BufferAsk {
 }
 
 priv fn opened_buffer(card: Card, ask: BufferAsk, mapped: bool) -> Buffer needs { Gpu } fails { CardFault } {
+    known(ask.usage & ~BufferUsage.KNOWN == 0, "The usage of buffer '${ask.label}'")?
     let room = Room.open()
     defer Room.close(move room)
     let buffer = Calls.create_buffer(card.device, CBufferDescriptor { next: 0, label: room.text(ask.label), usage: ask.usage, size: ask.size, mapped: bit(mapped) })
@@ -47,6 +51,8 @@ pub struct TextureAsk {
 }
 
 pub fn Card.new_texture(card: Card, ask: TextureAsk) -> Texture needs { Gpu } fails { CardFault } {
+    known(ask.usage & ~TextureUsage.KNOWN == 0, "The usage of texture '${ask.label}'")?
+    known(ask.format != .Undefined && !ask.view_formats.contains(.Undefined), "A format of texture '${ask.label}'")?
     let room = Room.open()
     defer Room.close(move room)
     let texture = Calls.create_texture(card.device, CTextureDescriptor {
@@ -154,6 +160,15 @@ pub struct Slot {
     pub reads: Reads
 }
 
+priv fn Slot.is_known(slot: Slot) -> bool {
+    slot.visibility & ~ShaderStage.KNOWN == 0 && match slot.reads {
+        .Uniform { size, .. } | .Storage { size, .. } | .Written { size } => size != WHOLE_SIZE
+        .Texture { sample, dimension, .. } => sample != .BindingNotUsed && sample != .Undefined && dimension != .Undefined
+        .StorageTexture { access, format, dimension } => access != .BindingNotUsed && access != .Undefined && format != .Undefined && dimension != .Undefined
+        .Sampler(kind) => kind != .BindingNotUsed && kind != .Undefined
+    }
+}
+
 priv fn Slot.raw(slot: Slot) -> CLayoutEntry {
     let entry = CLayoutEntry {
         next: 0, binding: slot.binding, visibility: slot.visibility, array_size: 0
@@ -176,6 +191,7 @@ priv fn Slot.raw(slot: Slot) -> CLayoutEntry {
 pub fn Card.new_group_layout(card: Card, slots: [Slot]) -> BindGroupLayout needs { Gpu } fails { CardFault } {
     let room = Room.open()
     defer Room.close(move room)
+    for slot in slots { known(slot.is_known(), "A word of binding ${slot.binding}")? }
     let entries = [slot.raw() for slot in slots]
     let layout = Calls.create_group_layout(card.device, CBindGroupLayoutDescriptor { next: 0, label: CText.none(), count: entries.len(), entries: room.layout_entries(entries) })
     errdefer layout.release()
@@ -341,9 +357,26 @@ priv fn Stage.fragment(stage: Stage, targets: Vec<ColorTarget>, mut room: Room) 
     room.fragment([CFragmentState { next: 0, module: stage.module, entry, constant_count: 0, constants: 0, target_count: raws.len(), targets: list }])
 }
 
+priv fn RenderAsk.is_known(ask: RenderAsk) -> bool {
+    if ask.depth is .Some(depth) && depth.format == .Undefined { return false }
+    for stream in ask.streams {
+        if stream.step == .Undefined { return false }
+        for attribute in stream.attributes { if attribute.format == .Undefined { return false } }
+    }
+    for target in ask.targets { if target.format == .Undefined || target.mask > WRITE_ALL { return false } }
+    true
+}
+
+/// A link to the card's store of pipelines, for the descriptor of one more.
+priv fn Card.cached(card: Card, mut room: Room) -> u64 needs { Gpu } {
+    if card.cache.at == 0 { 0 } else { room.pipeline_extras([CPipelineExtras { chain: CChain { next: 0, kind: PIPELINE_EXTRAS }, cache: card.cache }]) }
+}
+
 pub fn Card.new_render_pipeline(card: Card, ask: RenderAsk) -> RenderPipeline needs { Gpu } fails { CardFault } {
+    known(ask.is_known(), "A word of pipeline '${ask.label}'")?
     let room = Room.open()
     defer Room.close(move room)
+    let next = card.cached(mut room)
     let streams: Vec<CVertexBufferLayout> = []
     for stream in ask.streams { streams.push(stream.raw(mut room)) }
     let fragment: u64 = 0
@@ -352,7 +385,7 @@ pub fn Card.new_render_pipeline(card: Card, ask: RenderAsk) -> RenderPipeline ne
     if ask.depth is .Some(state) { depth = room.depth_state([state.raw()]) }
     let (label, entry, buffers) = (room.text(ask.label), room.text(ask.vertex.entry), room.vertex_streams(streams))
     let pipeline = Calls.create_render_pipeline(card.device, CRenderPipelineDescriptor {
-        next: 0, label, layout: ask.layout
+        next, label, layout: ask.layout
         vertex: CVertexState { next: 0, module: ask.vertex.module, entry, constant_count: 0, constants: 0, buffer_count: streams.len(), buffers }
         primitive: CPrimitiveState { next: 0, topology: ask.topology, strip_index: ask.strip_index, front_face: ask.front_face, cull: ask.cull, unclipped_depth: bit(ask.unclipped_depth) }
         depth, fragment
@@ -366,11 +399,20 @@ pub fn Card.new_render_pipeline(card: Card, ask: RenderAsk) -> RenderPipeline ne
 pub fn Card.new_compute_pipeline(card: Card, label: str, layout: PipelineLayout, stage: Stage) -> ComputePipeline needs { Gpu } fails { CardFault } {
     let room = Room.open()
     defer Room.close(move room)
-    let (name, entry) = (room.text(label), room.text(stage.entry))
+    let (name, entry, next) = (room.text(label), room.text(stage.entry), card.cached(mut room))
     let pipeline = Calls.create_compute_pipeline(card.device, CComputePipelineDescriptor {
-        next: 0, label: name, layout, stage_next: 0, module: stage.module, entry, constant_count: 0, constants: 0
+        next, label: name, layout, stage_next: 0, module: stage.module, entry, constant_count: 0, constants: 0
     })
     errdefer pipeline.release()
     card.check()?
     pipeline
+}
+
+/// Room for `count` answers of the card: samples counted by `RenderPass.begin_count`, or times taken by `Encoder.time`.
+pub fn Card.new_queries(card: Card, kind: QueryType, count: u32) -> QuerySet needs { Gpu } fails { CardFault } {
+    known(kind != .Undefined, "The kind of a query set")?
+    let set = Calls.create_queries(card.device, CQuerySetDescriptor { next: 0, label: CText.none(), kind, count })
+    errdefer set.release()
+    card.check()?
+    set
 }

@@ -56,7 +56,7 @@ priv fn paint(mut card: wgpu.Card, mut surface: wgpu.Surface) -> bool needs { wg
 
 /// What goes wrong with buffers, shaders and commands. None of it loses the card.
 priv fn mistakes(mut tally: Tally, mut card: wgpu.Card) needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
-    tally.refused("an adapter nobody has", opened("no such adapter"), "called no such adapter", false)?
+    tally.refused("an adapter nobody has", opened("no such adapter"), "no graphics adapter is named like", false)?
     tally.refused("WGSL that is none", try card.new_wgsl("broken", "fn main( {"), "wgpuDeviceCreateShaderModule", false)?
     tally.refused("SPIR-V that is none", try card.new_spirv("broken", [1, 2, 3, 4, 5, 6, 7, 8]), "wgpuDeviceCreateShaderModule", false)?
     tally.refused("a buffer larger than the card", try card.new_buffer(wgpu.BufferAsk { size: 1u64 << 60, usage: wgpu.BufferUsage.COPY_DST }), "wgpuDeviceCreateBuffer", false)?
@@ -210,14 +210,14 @@ priv fn taken(mut ring: wgpu.Ring, card: wgpu.Card) -> Result<(), wgpu.CardFault
 /// Vulkan takes a window that is not there, and refuses it only when it is set up.
 priv fn nowhere(card: wgpu.Card) -> Result<(), wgpu.CardFault> needs { wgpu.Gpu, Windows } {
     try {
-        let surface = card.new_surface(wgpu.Window { instance: Windows.module(0), handle: 0 })?
+        let surface = card.new_surface(.Windows { instance: Windows.module(0), window: 0 })?
         defer wgpu.Surface.close(move surface)
         surface.configure(card, WINDOW)?
     }
 }
 
 priv fn with_window(mut tally: Tally, mut card: wgpu.Card, window: u64) needs { wgpu.Gpu, Windows, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
-    let surface = card.new_surface(wgpu.Window { instance: Windows.module(0), handle: window })?
+    let surface = card.new_surface(.Windows { instance: Windows.module(0), window })?
     defer wgpu.Surface.close(move surface)
     window_mistakes(mut tally, mut card, mut surface)?
     lose_while_resizing(mut tally, mut card, mut surface, window)?

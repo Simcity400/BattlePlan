@@ -54,6 +54,15 @@ pub fn Encoder.copy_to_buffer(mut encoder: Encoder, from: Texels, to: Buffer, at
     Calls.copy_to_buffer(encoder.raw, raw_texels(from), CTexelBuffer { layout, buffer: to }, size)
 }
 
+/// Notes when the card comes by here, at place `at` of `set`. For a card that was opened `timed`.
+pub fn Encoder.time(mut encoder: Encoder, set: QuerySet, at: u32) needs { Gpu } { Calls.write_time(encoder.raw, set, at) }
+
+/// Writes `count` answers from place `first` on into a buffer with `BufferUsage.QUERY_RESOLVE`, eight bytes each, at a
+/// multiple of `OFFSET_STEP`.
+pub fn Encoder.resolve(mut encoder: Encoder, set: QuerySet, first: u32, count: u32, to: Buffer, at: u64) needs { Gpu } {
+    Calls.resolve(encoder.raw, set, first, count, to, at)
+}
+
 pub fn Encoder.copy_texture(mut encoder: Encoder, from: Texels, to: Texels, size: Extent) needs { Gpu } {
     Calls.copy_texture(encoder.raw, raw_texels(from), raw_texels(to), size)
 }
@@ -69,19 +78,39 @@ pub struct ColorAttachment {
 }
 
 @derive(Copy)
+pub struct DepthOps {
+    pub load: LoadOp = .Load
+    pub store: StoreOp = .Store
+    pub clear: f32 = 1.0
+}
+
+@derive(Copy)
+pub struct StencilOps {
+    pub load: LoadOp = .Load
+    pub store: StoreOp = .Store
+    pub clear: u32 = 0
+}
+
+/// A part that its format lacks has to be none. One that is none all the same is read and never written.
+@derive(Copy)
 pub struct DepthAttachment {
     pub view: TextureView
-    pub depth_load: LoadOp = .Load
-    pub depth_store: StoreOp = .Store
-    pub depth_clear: f32 = 1.0
-    pub stencil_load: LoadOp = .Load
-    pub stencil_store: StoreOp = .Store
-    pub stencil_clear: u32 = 0
+    pub depth: Option<DepthOps>
+    pub stencil: Option<StencilOps> = .None
 }
 
 pub linear struct RenderPass { priv raw: CRenderPassEncoder }
 
 pub fn Encoder.render(mut encoder: Encoder, label: str, colors: [ColorAttachment], depth: Option<DepthAttachment>) -> RenderPass needs { Gpu } {
+    encoder.begin(label, colors, depth, QuerySet { at: 0 })
+}
+
+/// The same with room for the samples that `RenderPass.begin_count` counts.
+pub fn Encoder.render_counted(mut encoder: Encoder, label: str, colors: [ColorAttachment], depth: Option<DepthAttachment>, set: QuerySet) -> RenderPass needs { Gpu } {
+    encoder.begin(label, colors, depth, set)
+}
+
+priv fn Encoder.begin(mut encoder: Encoder, label: str, colors: [ColorAttachment], depth: Option<DepthAttachment>, counted: QuerySet) -> RenderPass needs { Gpu } {
     let raws: Vec<CColorAttachment> = []
     for color in colors {
         let resolve = if color.resolve is .Some(view) { view } else { TextureView { at: 0 } }
@@ -89,14 +118,17 @@ pub fn Encoder.render(mut encoder: Encoder, label: str, colors: [ColorAttachment
     }
     let raw_depth: u64 = 0
     if depth is .Some(d) {
-        raw_depth = encoder.room.depth_attachment([CDepthAttachment {
-            next: 0, view: d.view, depth_load: d.depth_load, depth_store: d.depth_store, depth_clear: d.depth_clear, depth_read_only: 0
-            stencil_load: d.stencil_load, stencil_store: d.stencil_store, stencil_clear: d.stencil_clear, stencil_read_only: 0
-        }])
+        let raw = CDepthAttachment {
+            next: 0, view: d.view, depth_load: .Undefined, depth_store: .Undefined, depth_clear: 0.0, depth_read_only: 1
+            stencil_load: .Undefined, stencil_store: .Undefined, stencil_clear: 0, stencil_read_only: 1
+        }
+        if d.depth is .Some(ops) { raw = CDepthAttachment { depth_load: ops.load, depth_store: ops.store, depth_clear: ops.clear, depth_read_only: 0, ..raw } }
+        if d.stencil is .Some(ops) { raw = CDepthAttachment { stencil_load: ops.load, stencil_store: ops.store, stencil_clear: ops.clear, stencil_read_only: 0, ..raw } }
+        raw_depth = encoder.room.depth_attachment([raw])
     }
     let (name, list) = (encoder.room.text(label), encoder.room.color_attachments(raws))
     RenderPass { raw: Calls.begin_render(encoder.raw, CRenderPassDescriptor {
-        next: 0, label: name, color_count: raws.len(), colors: list, depth: raw_depth, occlusion: 0, timestamps: 0
+        next: 0, label: name, color_count: raws.len(), colors: list, depth: raw_depth, occlusion: counted, timestamps: 0
     }) }
 }
 
@@ -105,6 +137,11 @@ pub fn RenderPass.end(move pass: RenderPass) needs { Gpu } {
     Calls.end_render(raw)
     Calls.release_render(raw)
 }
+
+/// From here to `end_count` the card counts the samples that are drawn, at place `at` of the pass's set. Only whether there
+/// were any is the same on every card.
+pub fn RenderPass.begin_count(mut pass: RenderPass, at: u32) needs { Gpu } { Calls.begin_count(pass.raw, at) }
+pub fn RenderPass.end_count(mut pass: RenderPass) needs { Gpu } { Calls.end_count(pass.raw) }
 
 pub fn RenderPass.set_pipeline(mut pass: RenderPass, pipeline: RenderPipeline) needs { Gpu } { Calls.set_pipeline(pass.raw, pipeline) }
 
