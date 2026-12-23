@@ -23,34 +23,34 @@ pub const MarketLedger.DEFINITION_TOTAL_COST: engine.memory.Field<MarketLedger, 
 /// The draft that a contract was made from. The agreed prices are the first thing in it.
 pub const MarketLedger.DRAFT: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x18 }
 pub const MarketLedger.DRAFT_EQUIPMENT: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x48 }
-priv const MarketLedger.DRAFT_SUBSIDIES: engine.memory.Field<MarketLedger, engine.memory.List> = engine.memory.Field { offset: 0x90 }
-priv const MarketLedger.DRAFT_PRICE_LEVELS: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0xb0 }
+const MarketLedger.DRAFT_SUBSIDIES: engine.memory.Field<MarketLedger, engine.memory.List> = engine.memory.Field { offset: 0x90 }
+const MarketLedger.DRAFT_PRICE_LEVELS: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0xb0 }
 /// The same of a country.
 pub const MarketLedger.STOCKPILE_EQUIPMENT: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x38 }
-priv const MarketLedger.COUNTRY_PRICE_LEVELS: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
-priv const MarketLedger.COUNTRY_SUBSIDY_TOTAL: engine.memory.Field<MarketLedger, i64> = engine.memory.Field { offset: 0x20 }
-priv const MarketLedger.COUNTRY_SUBSIDIES: engine.memory.Field<MarketLedger, engine.memory.List> = engine.memory.Field { offset: 0x28 }
-priv const MarketLedger.AUTOMATION: engine.memory.Field<MarketLedger, u8> = engine.memory.Field { offset: 0x60 }
+const MarketLedger.COUNTRY_PRICE_LEVELS: engine.memory.Field<MarketLedger, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+const MarketLedger.COUNTRY_SUBSIDY_TOTAL: engine.memory.Field<MarketLedger, i64> = engine.memory.Field { offset: 0x20 }
+const MarketLedger.COUNTRY_SUBSIDIES: engine.memory.Field<MarketLedger, engine.memory.List> = engine.memory.Field { offset: 0x28 }
+const MarketLedger.AUTOMATION: engine.memory.Field<MarketLedger, u8> = engine.memory.Field { offset: 0x60 }
 
 /// A subsidy in the list of a country or a draft. What it holds for is a list of countries or a trigger.
 @derive(Copy)
 priv struct SubsidyEntry {}
-priv const SubsidyEntry.STRIDE: u64 = 0x30
-priv const SubsidyEntry.CIC: engine.memory.Field<SubsidyEntry, i64> = engine.memory.Field { offset: 0x0 }
-priv const SubsidyEntry.ARCHETYPE: engine.memory.Field<SubsidyEntry, u64> = engine.memory.Field { offset: 0x8 }
-priv const SubsidyEntry.COUNTRIES: engine.memory.Field<SubsidyEntry, engine.memory.List> = engine.memory.Field { offset: 0x10 }
-priv const SubsidyEntry.TRIGGER: engine.memory.Field<SubsidyEntry, u64> = engine.memory.Field { offset: 0x10 }
-priv const SubsidyEntry.KIND: engine.memory.Field<SubsidyEntry, u8> = engine.memory.Field { offset: 0x28 }
-priv const SubsidyEntry.OF_COUNTRIES: u8 = 0
-priv const SubsidyEntry.OF_TRIGGER: u8 = 1
+const SubsidyEntry.STRIDE: u64 = 0x30
+const SubsidyEntry.CIC: engine.memory.Field<SubsidyEntry, i64> = engine.memory.Field { offset: 0x0 }
+const SubsidyEntry.ARCHETYPE: engine.memory.Field<SubsidyEntry, u64> = engine.memory.Field { offset: 0x8 }
+const SubsidyEntry.COUNTRIES: engine.memory.Field<SubsidyEntry, engine.memory.List> = engine.memory.Field { offset: 0x10 }
+const SubsidyEntry.TRIGGER: engine.memory.Field<SubsidyEntry, u64> = engine.memory.Field { offset: 0x10 }
+const SubsidyEntry.KIND: engine.memory.Field<SubsidyEntry, u8> = engine.memory.Field { offset: 0x28 }
+const SubsidyEntry.OF_COUNTRIES: u8 = 0
+const SubsidyEntry.OF_TRIGGER: u8 = 1
 priv const TRIGGER_VTABLE: exe.Rva = exe.Rva { at: 0x29c00e8 }
 priv const TRIGGER_NAME: u64 = 0x60
 
 /// A node of the map from designs to price levels.
 @derive(Copy)
 priv struct PriceNode {}
-priv const PriceNode.VARIANT: engine.memory.Field<PriceNode, u64> = engine.memory.Field { offset: 0x1c }
-priv const PriceNode.LEVEL: engine.memory.Field<PriceNode, i32> = engine.memory.Field { offset: 0x24 }
+const PriceNode.VARIANT: engine.memory.Field<PriceNode, u64> = engine.memory.Field { offset: 0x1c }
+const PriceNode.LEVEL: engine.memory.Field<PriceNode, i32> = engine.memory.Field { offset: 0x24 }
 priv const MOST_PRICE_LEVEL: i32 = 2
 
 @derive(Eq, Default)

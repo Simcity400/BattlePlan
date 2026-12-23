@@ -119,7 +119,7 @@ test "a history of more than 65536 places is read to its own end" {
 
 test "a broken history costs only the histories" {
     let geometry = "organisation history table geometry invalid"
-    for (last, more) in [(2, 5u8), (7, 4), (std.i32.MAX, 33), (-1, 5), (0, 2), (-2, 5)] {
+    for (last, more) in [(2i32, 5u8), (7, 4), (std.i32.MAX, 33), (-1, 5), (0, 2), (-2, 5)] {
         let works = organised_world(0)
         works.i32(ORGS[0] + IndustrialOrganisation.HISTORY_LAST.offset, last)
         works.u8(ORGS[0] + IndustrialOrganisation.HISTORY_OVERFLOW.offset, more)

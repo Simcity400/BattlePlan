@@ -8,15 +8,15 @@ pub struct IndustrialOrganisation {}
 pub const IndustrialOrganisation.REFERENCE: engine.memory.Field<IndustrialOrganisation, u64> = engine.memory.Field { offset: 0x8 }
 pub const IndustrialOrganisation.REFERENCE_TYPE_ID: u32 = 79
 pub const IndustrialOrganisation.TOKEN: engine.memory.Field<IndustrialOrganisation, u32> = engine.memory.Field { offset: 0x38 }
-priv const IndustrialOrganisation.TABLE: engine.memory.Field<IndustrialOrganisation, u64> = engine.memory.Field { offset: 0 }
-priv const IndustrialOrganisation.NAME: engine.memory.Field<IndustrialOrganisation, engine.memory.Text> = engine.memory.Field { offset: 0x60 }
-priv const IndustrialOrganisation.ICON: engine.memory.Field<IndustrialOrganisation, engine.memory.Text> = engine.memory.Field { offset: 0x80 }
+const IndustrialOrganisation.TABLE: engine.memory.Field<IndustrialOrganisation, u64> = engine.memory.Field { offset: 0 }
+const IndustrialOrganisation.NAME: engine.memory.Field<IndustrialOrganisation, engine.memory.Text> = engine.memory.Field { offset: 0x60 }
+const IndustrialOrganisation.ICON: engine.memory.Field<IndustrialOrganisation, engine.memory.Text> = engine.memory.Field { offset: 0x80 }
 /// The table of designs: where it lies, how many are in it, the last place of its buckets and how many lie behind them.
-priv const IndustrialOrganisation.HISTORY: engine.memory.Field<IndustrialOrganisation, u64> = engine.memory.Field { offset: 0xf8 }
-priv const IndustrialOrganisation.HISTORY_COUNT: engine.memory.Field<IndustrialOrganisation, u32> = engine.memory.Field { offset: 0x100 }
-priv const IndustrialOrganisation.HISTORY_LAST: engine.memory.Field<IndustrialOrganisation, u32> = engine.memory.Field { offset: 0x104 }
-priv const IndustrialOrganisation.HISTORY_OVERFLOW: engine.memory.Field<IndustrialOrganisation, u8> = engine.memory.Field { offset: 0x108 }
-priv const IndustrialOrganisation.OWNER: engine.memory.Field<IndustrialOrganisation, u32> = engine.memory.Field { offset: engine.parts.IndustrialOrganisation.OWNER.offset }
+const IndustrialOrganisation.HISTORY: engine.memory.Field<IndustrialOrganisation, u64> = engine.memory.Field { offset: 0xf8 }
+const IndustrialOrganisation.HISTORY_COUNT: engine.memory.Field<IndustrialOrganisation, u32> = engine.memory.Field { offset: 0x100 }
+const IndustrialOrganisation.HISTORY_LAST: engine.memory.Field<IndustrialOrganisation, u32> = engine.memory.Field { offset: 0x104 }
+const IndustrialOrganisation.HISTORY_OVERFLOW: engine.memory.Field<IndustrialOrganisation, u8> = engine.memory.Field { offset: 0x108 }
+const IndustrialOrganisation.OWNER: engine.memory.Field<IndustrialOrganisation, u32> = engine.memory.Field { offset: engine.parts.IndustrialOrganisation.OWNER.offset }
 
 /// A design in the table: how far it lies from its bucket, plus one, the design, when it was drawn up and how many were built.
 priv const HISTORY_STRIDE: u64 = 0x40

@@ -107,6 +107,47 @@ fn outcome_table<T: E12Cells>(mut out: str, many: str, one: str, outcome: engine
     for row in rows { say(mut out, one, row) }
 }
 
+/// The numbers of the lines of a text.
+fn hashes_of(text: str) -> Map<u64, ()> {
+    let known: Map<u64, ()> = Map.new()
+    let bytes = std.bytes.of_str(text)
+    let start: u64 = 0
+    while start < bytes.len() {
+        let (hash, end) = line_at(bytes, start)
+        known.insert(hash, ())
+        start = end + 1
+    }
+    known
+}
+/// The lines of a text that are not known already, and a sum over all of them.
+@overflow(wrap)
+fn unknown_lines(text: str, known: Map<u64, ()>) -> str {
+    let shown: Vec<u8> = []
+    let bytes = std.bytes.of_str(text)
+    let (start, count, sum): (u64, u64, u64) = (0, 0, 0)
+    while start < bytes.len() {
+        let (hash, end) = line_at(bytes, start)
+        count += 1
+        sum = sum * 31 + hash
+        if !known.contains(hash) { shown.append_copy(bytes[start..end + 1].to_vec()) }
+        start = end + 1
+    }
+    let out = shown.into_str() ?? ""
+    out.push("lines $count $sum\n")
+    out
+}
+/// The number of the line that begins at `start`, and where it ends.
+@overflow(wrap)
+priv fn line_at(bytes: [u8], start: u64) -> (u64, u64) {
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    let at = start
+    while bytes[at] != 10 {
+        hash = (hash ^ bytes[at].to_u64()) * 0x0100_0000_01b3
+        at += 1
+    }
+    (hash, at)
+}
+
 priv const DIGITS: str = "0123456789abcdef"
 fn put_text(mut out: str, bytes: [u8]) {
     let digits: Vec<u8> = Vec.with_capacity(bytes.len() * 2)

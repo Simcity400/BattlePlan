@@ -31,9 +31,9 @@ priv const DETAIL_HAS_SOURCE: engine.memory.Field<IndustrialOrganisation, u8> = 
 /// A node of the map of unlocked traits: the trait's own object, with its keyword in it.
 @derive(Copy)
 priv struct TraitNode {}
-priv const TraitNode.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x27c31e0 }
-priv const TraitNode.TABLE: engine.memory.Field<TraitNode, u64> = engine.memory.Field { offset: 0x20 }
-priv const TraitNode.TOKEN: engine.memory.Field<TraitNode, u32> = engine.memory.Field { offset: 0x28 }
+const TraitNode.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x27c31e0 }
+const TraitNode.TABLE: engine.memory.Field<TraitNode, u64> = engine.memory.Field { offset: 0x20 }
+const TraitNode.TOKEN: engine.memory.Field<TraitNode, u32> = engine.memory.Field { offset: 0x28 }
 /// A trait that waits to be unlocked.
 priv const QUEUED_STRIDE: u64 = 16
 priv const QUEUED_TOKEN: u64 = 8
@@ -46,28 +46,28 @@ priv const TASK_LINE: u64 = 16
 
 @derive(Copy)
 priv struct TaskTechnology {}
-priv const TaskTechnology.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f17a0 }
-priv const TaskTechnology.HANDLE: engine.memory.Field<TaskTechnology, u32> = engine.memory.Field { offset: 0x8 }
-priv const TaskTechnology.STATUS: engine.memory.Field<TaskTechnology, u64> = engine.memory.Field { offset: 0x158 }
-priv const TaskTechnology.TEMPLATE: engine.memory.Field<TaskTechnology, u64> = engine.memory.Field { offset: 0x160 }
+const TaskTechnology.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f17a0 }
+const TaskTechnology.HANDLE: engine.memory.Field<TaskTechnology, u32> = engine.memory.Field { offset: 0x8 }
+const TaskTechnology.STATUS: engine.memory.Field<TaskTechnology, u64> = engine.memory.Field { offset: 0x158 }
+const TaskTechnology.TEMPLATE: engine.memory.Field<TaskTechnology, u64> = engine.memory.Field { offset: 0x160 }
 @derive(Copy)
 priv struct TaskTechnologyStatus {}
-priv const TaskTechnologyStatus.COUNTRY: engine.memory.Field<TaskTechnologyStatus, u64> = engine.memory.Field { offset: 0x130 }
+const TaskTechnologyStatus.COUNTRY: engine.memory.Field<TaskTechnologyStatus, u64> = engine.memory.Field { offset: 0x130 }
 @derive(Copy)
 priv struct TaskTechnologyTemplate {}
-priv const TaskTechnologyTemplate.INDEX: engine.memory.Field<TaskTechnologyTemplate, i32> = engine.memory.Field { offset: 0x38 }
-priv const TaskTechnologyTemplate.TOKEN: engine.memory.Field<TaskTechnologyTemplate, u32> = engine.memory.Field { offset: 0x3c }
+const TaskTechnologyTemplate.INDEX: engine.memory.Field<TaskTechnologyTemplate, i32> = engine.memory.Field { offset: 0x38 }
+const TaskTechnologyTemplate.TOKEN: engine.memory.Field<TaskTechnologyTemplate, u32> = engine.memory.Field { offset: 0x3c }
 
 /// A policy that a country may give its organisations.
 @derive(Copy)
 priv struct OrganisationPolicy {}
-priv const OrganisationPolicy.TABLE: engine.memory.Field<OrganisationPolicy, u64> = engine.memory.Field { offset: 0 }
-priv const OrganisationPolicy.TOKEN: engine.memory.Field<OrganisationPolicy, u32> = engine.memory.Field { offset: engine.equipment.ProductionStatus.POLICY_TOKEN }
-priv const OrganisationPolicy.NAME: engine.memory.Field<OrganisationPolicy, engine.memory.Text> = engine.memory.Field { offset: 0x10 }
-priv const OrganisationPolicy.COUNTRY: engine.memory.Field<OrganisationPolicy, u32> = engine.memory.Field { offset: 0x30 }
-priv const OrganisationPolicy.COST: engine.memory.Field<OrganisationPolicy, i32> = engine.memory.Field { offset: 0x48 }
-priv const OrganisationPolicy.DAYS: engine.memory.Field<OrganisationPolicy, i32> = engine.memory.Field { offset: 0x4c }
-priv const OrganisationPolicy.CACHED_SCORE: engine.memory.Field<OrganisationPolicy, i64> = engine.memory.Field { offset: 0x50 }
+const OrganisationPolicy.TABLE: engine.memory.Field<OrganisationPolicy, u64> = engine.memory.Field { offset: 0 }
+const OrganisationPolicy.TOKEN: engine.memory.Field<OrganisationPolicy, u32> = engine.memory.Field { offset: engine.equipment.ProductionStatus.POLICY_TOKEN }
+const OrganisationPolicy.NAME: engine.memory.Field<OrganisationPolicy, engine.memory.Text> = engine.memory.Field { offset: 0x10 }
+const OrganisationPolicy.COUNTRY: engine.memory.Field<OrganisationPolicy, u32> = engine.memory.Field { offset: 0x30 }
+const OrganisationPolicy.COST: engine.memory.Field<OrganisationPolicy, i32> = engine.memory.Field { offset: 0x48 }
+const OrganisationPolicy.DAYS: engine.memory.Field<OrganisationPolicy, i32> = engine.memory.Field { offset: 0x4c }
+const OrganisationPolicy.CACHED_SCORE: engine.memory.Field<OrganisationPolicy, i64> = engine.memory.Field { offset: 0x50 }
 
 @derive(Eq)
 pub struct IndustrialOrganisationDetailsRow {

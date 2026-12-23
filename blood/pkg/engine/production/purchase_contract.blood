@@ -11,13 +11,13 @@ pub const PurchaseContract.REGISTERED: engine.memory.Field<PurchaseContract, u8>
 pub const PurchaseContract.SELLER: engine.memory.Field<PurchaseContract, u32> = engine.memory.Field { offset: 0x58 }
 pub const PurchaseContract.BUYER: engine.memory.Field<PurchaseContract, u32> = engine.memory.Field { offset: 0x5c }
 pub const PurchaseContract.SPEED: engine.memory.Field<PurchaseContract, i32> = engine.memory.Field { offset: 0xc0 }
-priv const PurchaseContract.CONVOYS_ASSIGNED: engine.memory.Field<PurchaseContract, i32> = engine.memory.Field { offset: 0x118 }
-priv const PurchaseContract.CONVOYS_TOTAL: engine.memory.Field<PurchaseContract, i32> = engine.memory.Field { offset: 0x11c }
-priv const PurchaseContract.EFFICIENCY: engine.memory.Field<PurchaseContract, i64> = engine.memory.Field { offset: 0x1c0 }
-priv const PurchaseContract.DAYS: engine.memory.Field<PurchaseContract, i32> = engine.memory.Field { offset: 0x1d0 }
-priv const PurchaseContract.FACTORY_PROGRESS: engine.memory.Field<PurchaseContract, i64> = engine.memory.Field { offset: 0x1e0 }
+const PurchaseContract.CONVOYS_ASSIGNED: engine.memory.Field<PurchaseContract, i32> = engine.memory.Field { offset: 0x118 }
+const PurchaseContract.CONVOYS_TOTAL: engine.memory.Field<PurchaseContract, i32> = engine.memory.Field { offset: 0x11c }
+const PurchaseContract.EFFICIENCY: engine.memory.Field<PurchaseContract, i64> = engine.memory.Field { offset: 0x1c0 }
+const PurchaseContract.DAYS: engine.memory.Field<PurchaseContract, i32> = engine.memory.Field { offset: 0x1d0 }
+const PurchaseContract.FACTORY_PROGRESS: engine.memory.Field<PurchaseContract, i64> = engine.memory.Field { offset: 0x1e0 }
 pub const PurchaseContract.EQUIPMENT_PROGRESS: engine.memory.Field<PurchaseContract, i64> = engine.memory.Field { offset: 0x1e8 }
-priv const PurchaseContract.COLLECTED: engine.memory.Field<PurchaseContract, i64> = engine.memory.Field { offset: 0x1f0 }
+const PurchaseContract.COLLECTED: engine.memory.Field<PurchaseContract, i64> = engine.memory.Field { offset: 0x1f0 }
 pub const PurchaseContract.COMPLETED: engine.memory.Field<PurchaseContract, i32> = engine.memory.Field { offset: 0x25c }
 
 @derive(Copy, Eq)

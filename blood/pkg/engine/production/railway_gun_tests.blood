@@ -1,0 +1,459 @@
+/// Railway guns: one on its way between two made-up provinces, and the design that says how fast it is.
+namespace engine.production
+
+priv const GUN: u64 = 0x5_0000
+priv const GUN_LIST: u64 = GUN + 0x500
+priv const GUN_WAYS: [u64; 2] = [GUN + 0x540, GUN + 0x560]
+priv const GUN_COMBATS: u64 = GUN + 0x580
+priv const GUN_COMBAT: u64 = GUN + 0x600
+priv const GUN_SIDE: u64 = GUN + 0x700
+priv const GUN_FIGHTERS: u64 = GUN + 0x7f0
+priv const GUN_GROUP: u64 = GUN + 0x800
+priv const GUN_KIND: u64 = GUN + 0xc00
+priv const GUN_SHIP: u64 = GUN + 0xf00
+priv const GUN_TABLES: u64 = GUN + 0x1000
+priv const GUN_DESIGN: u64 = GUN + 0x2000
+priv const GUN_ROOM: u64 = GUN + 0x3000
+priv const GUN_NUMBER: u64 = (1u64 << 32) | 4713
+priv const SHIP_NUMBER: u64 = (4u64 << 32) | 4713
+priv const GROUP_NUMBER: u64 = (3u64 << 32) | 53
+priv const DESIGN_REFERENCE: u64 = (9u64 << 32) | 70
+
+/// Puts a table of references for one type at `at`, with room for one object in each of 8 places, and its root in the program.
+priv fn put_registry(mut works: Works, at: u64, root: exe.Rva, entries: [(u64, u64)]) {
+    works.words(at, [0, at + 0x20])
+    works.u32(at + engine.equipment.ReferenceRegistry.COUNT.offset, entries.len().to_u32())
+    works.u32(at + engine.equipment.ReferenceRegistry.MASK.offset, 7)
+    works.u8(at + engine.equipment.ReferenceRegistry.OVERFLOW_DISTANCE.offset, 5)
+    works.u8(at + 0x20 + 13 * engine.parts.ReferenceBucket.STRIDE + engine.parts.ReferenceBucket.DISTANCE.offset, 255)
+    for (handle, object) in entries {
+        let cell = registry_cell(at, handle)
+        works.u8(cell + engine.parts.ReferenceBucket.DISTANCE.offset, 1)
+        works.u64(cell + engine.parts.ReferenceBucket.TYPE.offset, handle)
+        works.u64(cell + engine.parts.ReferenceBucket.OBJECT.offset, object)
+    }
+    works.global(root, [at])
+}
+priv fn registry_cell(at: u64, handle: u64) -> u64 {
+    let hash = ((handle << 32) | (handle >> 32)).wrapping_mul(game.values.native.reference_registry.HASH_MULTIPLIER)
+    at + 0x20 + (((hash >> 32) ^ hash) & 7) * engine.parts.ReferenceBucket.STRIDE
+}
+
+/// The gun stands in province 1 and goes to 2 and back. It retreats, fights, belongs to an army and is on a ship.
+priv struct Battery { rails: Railways }
+priv fn Battery.new() -> Battery {
+    let rails = Railways.new(2, 1)
+    rails.lay(1, [(2, 5)], [0])
+    rails.build(1, -3, 5)
+    // The guns lie behind the provinces.
+    let missing = GUN + 0x6000 - rails.works.base - rails.works.bytes.len()
+    rails.works.bytes.append_copy(Vec.zeroed_u8(missing))
+    rails.works.list(FIRST_COUNTRY + engine.country.Country.RAILWAY_UNITS.offset, GUN_LIST, 1)
+    rails.works.u64(GUN_LIST, GUN)
+    let (from, to) = (rails.province(1), rails.province(2))
+    put_gun(mut rails.works, GUN, GUN_NUMBER, from)
+    rails.works.u64(GUN + engine.army.Unit.MOVEMENT_TARGET.offset, to)
+    rails.works.list(GUN + engine.army.Unit.ORDINARY_ROUTE_DATA.offset, GUN_WAYS[0], 2)
+    rails.works.numbers(GUN_WAYS[0], [2, 1])
+    rails.works.list(GUN + engine.army.Unit.ALTERNATE_ROUTE_DATA.offset, GUN_WAYS[1], 1)
+    rails.works.numbers(GUN_WAYS[1], [1])
+    for flag in [engine.army.Unit.EXILED, engine.army.Unit.RETREAT, engine.army.Unit.STRATEGIC_REDEPLOYMENT] { rails.works.u8(GUN + flag.offset, 1) }
+    rails.works.u64(GUN + engine.army.Unit.NAVAL_TRANSFER_MEMBERSHIP.offset, GUN_SHIP)
+    rails.works.i32(GUN + engine.parts.RailwayGun.REFERENCE_ENTRY_COUNT.offset, 1)
+    rails.works.u64(GUN + engine.parts.RailwayGun.ASSIGNEE.offset, GUN_GROUP + 0x18)
+    rails.works.list(GUN + engine.army.Unit.COMBAT_REFERENCE_DATA.offset, GUN_COMBATS, 2)
+    rails.works.words(GUN_COMBATS, [GUN_COMBAT, std.u64.MAX])
+    put_battle(mut rails.works, GUN_COMBAT, GUN_SIDE, GUN_FIGHTERS, to)
+    rails.works.table(GUN_KIND, engine.army.SubUnitDefinition.VTABLE_RVA)
+    rails.works.u32(GUN_KIND + engine.army.SubUnitDefinition.TOKEN.offset, 17)
+    rails.works.i64(GUN_KIND + engine.army.SubUnitDefinition.MAXIMUM_STRENGTH.offset, 1_000_000)
+    rails.works.table(GUN_SHIP, engine.ship.NavalUnitTransfer.VTABLE_RVA)
+    rails.works.u64(GUN_SHIP + engine.ship.NavalUnitTransfer.HANDLE.offset, SHIP_NUMBER)
+    rails.works.i32(GUN_SHIP + engine.ship.NavalUnitTransfer.ACTION_STATUS.offset, 1)
+    rails.works.table(GUN_GROUP, engine.army.OrdersGroup.VTABLE_RVA)
+    rails.works.u64(GUN_GROUP + engine.army.OrdersGroup.HANDLE.offset, GROUP_NUMBER)
+    rails.works.table(GUN_GROUP + 0x18, engine.parts.RailwayGun.ORDERS_GROUP_ASSIGNEE_VTABLE_RVA)
+    put_registry(mut rails.works, GUN_TABLES, engine.equipment.ReferenceRegistry.HIGH_ROOT_RVA, [(GUN_NUMBER, GUN + 0x10), (SHIP_NUMBER, GUN_SHIP)])
+    put_registry(mut rails.works, GUN_TABLES + 0x200, low_root(53), [(GROUP_NUMBER, GUN_GROUP)])
+    put_registry(mut rails.works, GUN_TABLES + 0x400, low_root(70), [(DESIGN_REFERENCE, GUN_DESIGN)])
+    rails.works.global(BEST_RAILWAY, [5])
+    rails.works.global(RAILWAY_SPEED_GAIN, [400_000])
+    rails.works.global(LAND_SPEED_SCALE, [200_000])
+    rails.works.global(OUT_OF_SUPPLY_SPEED, [(-50_000i64).to_u64()])
+    for id in 1..=2u64 { rails.works.u8(rails.definition(id) + engine.world.ProvinceDefinition.TERRAIN_FLAGS.offset, 1) }
+    Battery { rails }
+}
+priv fn low_root(kind: u64) -> exe.Rva { exe.Rva { at: engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA.at + kind * 8 } }
+priv fn put_gun(mut works: Works, at: u64, number: u64, location: u64) {
+    works.table(at, engine.parts.RailwayGun.VTABLE_RVA)
+    works.table(at + 0x10, engine.parts.RailwayGun.SECONDARY_VTABLE_RVA)
+    works.u32(at + engine.army.Unit.CLASS.offset, 13)
+    works.u64(at + engine.army.Unit.HANDLE.offset, number)
+    works.u32(at + engine.army.Unit.ROSTER_OWNER.offset, 5)
+    works.u32(at + engine.army.Unit.EXPEDITIONARY_OWNER.offset, 7)
+    works.u32(at + engine.army.Unit.LOGICAL_OWNER.offset, 5)
+    works.u64(at + engine.army.Unit.STAT_BLOCK.offset, GUN_KIND)
+    works.i64(at + engine.parts.RailwayGun.CURRENT_STRENGTH.offset, 500_000)
+    works.i64(at + engine.army.Unit.RECEIVED_SUPPLY_RATIO.offset, 80_000)
+    works.u64(at + engine.army.Unit.LOCATION.offset, location)
+    works.i64(at + engine.army.Army.MOVEMENT_NUMERATOR.offset, 12_345)
+    works.i64(at + GUN_SUPPLY_CAPACITY.offset, 100_000)
+    works.i64(at + GUN_SUPPLY_REMAINING.offset, 50_000)
+    works.text(at + GUN_NAME, "", 0)
+}
+priv fn put_battle(mut works: Works, combat: u64, side: u64, fighters: u64, province: u64) {
+    works.table(combat, engine.army.LandCombat.VTABLE_RVA)
+    works.u64(combat + engine.army.LandCombat.ATTACKER.offset, side)
+    works.u64(combat + engine.army.LandCombat.PROVINCE.offset, province)
+    works.table(side, engine.army.LandCombatant.VTABLE_RVA)
+    works.u64(side + engine.army.LandCombatant.COMBAT.offset, combat)
+    works.u64(side + engine.army.LandCombatant.COUNTRIES.offset, fighters)
+    works.u32(fighters, 5)
+}
+/// The same gun, but it only goes to province 2 by rail and nothing else is the matter with it.
+priv fn Battery.on_rails() -> Battery {
+    let battery = Battery.new()
+    for flag in [engine.army.Unit.EXILED, engine.army.Unit.RETREAT, engine.army.Unit.STRATEGIC_REDEPLOYMENT] { battery.rails.works.u8(GUN + flag.offset, 0) }
+    battery.rails.works.u64(GUN + engine.army.Unit.NAVAL_TRANSFER_MEMBERSHIP.offset, 0)
+    battery.rails.works.i32(GUN + engine.parts.RailwayGun.REFERENCE_ENTRY_COUNT.offset, 0)
+    battery.rails.works.u64(GUN + engine.parts.RailwayGun.ASSIGNEE.offset, 0)
+    battery.rails.works.list(GUN + engine.army.Unit.COMBAT_REFERENCE_DATA.offset, 0, 0)
+    battery.rails.works.list(GUN + engine.army.Unit.ORDINARY_ROUTE_DATA.offset, GUN_WAYS[0], 1)
+    battery.rails.works.list(GUN + engine.army.Unit.ALTERNATE_ROUTE_DATA.offset, 0, 0)
+    battery.rails.build(1, 5, 5)
+    battery
+}
+
+priv struct Fired { why: str, guns: RailwayGuns }
+priv fn fired(battery: Battery, holes: [u64], hour: Option<i32>) -> Fired {
+    let guns = RailwayGuns.new()
+    let combats = engine.army.FirstCombatMemo.new()
+    let word = SpeedWord.new()
+    let read = provide { engine.memory.Memory.Recorded(battery.rails.works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { try RailwayGunCounterInputs.walk(GAME, hour, exe.keywords.KeywordTables.synthetic([], [], false, []), mut word, mut combats, mut guns) }
+    Fired { why: why(read), guns }
+}
+
+test "a gun is told with its way, its battle and its owners" {
+    let found = fired(Battery.new(), [], .None)
+    assert found.why == "" && found.guns.rows.len() == 1 && found.guns.paths == [2, 1, 1]
+    let row = found.guns.rows[0]
+    assert row.gun == GUN_NUMBER && row.roster_owner == 5 && row.expeditionary_owner == 7 && row.logical_owner == 5 && row.province == 1 && row.target == 2
+    assert row.naval_transfer && row.transfer_action_status && row.exiled && row.retreat && row.strategic_redeployment
+    assert row.reference_entry_count == 1 && row.assignee_group == GROUP_NUMBER && row.subunit_token == 17 && row.current_strength == 500_000 && row.maximum_strength == 1_000_000 && row.received_supply_ratio == 80_000
+    assert row.railway_building_level == .Some(-3) && row.combat_role == 1 && row.combat_province == 2 && row.combat_count == 2 && row.attacking
+    assert row.ordinary_start == 0 && row.ordinary_len == 2 && row.alternate_start == 2 && row.alternate_len == 1 && row.theatre == .Some(0) && row.queued_actions == .Some(0)
+    assert row.combat_references.is_none() && row.combat_references_failure.is_none() && row.fresh.is_none() && row.fresh_failure == .Some("railway gun fresh ETA callback hour unavailable")
+}
+
+test "a gun that stands has nothing where the others have something" {
+    let battery = Battery.on_rails()
+    battery.rails.works.u64(GUN + engine.army.Unit.MOVEMENT_TARGET.offset, 0)
+    battery.rails.works.list(GUN + engine.army.Unit.ORDINARY_ROUTE_DATA.offset, 0, 0)
+    let row = fired(battery, [], .Some(1)).guns.rows[0].clone()
+    assert row.target == 0 && row.combat_role == 0 && row.combat_province == 0 && row.combat_count == 0 && !row.attacking && row.ordinary_len == 0 && row.alternate_len == 0
+    assert !row.naval_transfer && !row.transfer_action_status && !row.exiled && !row.retreat && !row.strategic_redeployment && row.reference_entry_count == 0 && row.assignee_group == 0
+    assert row.railway_building_level == .Some(5) && row.eta.is_none() && row.combat_references == .Some(engine.memory.Span { start: 0, length: 0 })
+}
+
+test "the level of the railways is told with its sign, and without railways there is none" {
+    for level in [-3i16, 0, 5] {
+        let battery = Battery.on_rails()
+        battery.rails.build(1, level, 5)
+        assert fired(battery, [], .None).guns.rows[0].railway_building_level == .Some(level)
+    }
+    let unbuilt = Battery.on_rails()
+    unbuilt.rails.works.u64(unbuilt.rails.info(1) + INFO_BUILDING.offset, 0)
+    assert fired(unbuilt, [], .None).guns.rows[0].railway_building_level.is_none()
+    unbuilt.rails.works.u64(RAIL_SLOTS + 8, 0)
+    assert fired(unbuilt, [], .None).guns.rows[0].railway_building_level.is_none()
+}
+
+test "a gun whose parts belong to others refuses the table" {
+    let model = Battery.new()
+    for (address, value, expected) in [
+        (GUN + 8, 0u64, "counter unit identity invalid")
+        (GUN + 0x10, 0, "railway gun class or secondary identity mismatch")
+        (GUN + engine.army.Unit.ROSTER_OWNER.offset, 7u64 << 32, "country id is zero")
+        (GUN + engine.army.Unit.ROSTER_OWNER.offset, (7u64 << 32) | 7, "railway gun owner differs from country roster")
+        (RAIL_SLOTS + 4 * 8, 0, "unit province differs from its registered slot")
+        (registry_cell(GUN_TABLES, GUN_NUMBER) + 16, 0, "counter unit registry identity mismatch")
+        (GUN + engine.army.Unit.ORDINARY_ROUTE_DATA.offset + 8, (2u64 << 32) | 1, "unit route invalid or longer than the province roster")
+        (GUN + engine.army.Unit.ORDINARY_ROUTE_DATA.offset + 8, (4u64 << 32) | 4, "unit route invalid or longer than the province roster")
+        (GUN_COMBAT, 0x10, "division first combat identity mismatch")
+        (GUN_SIDE, 0x10, "first combat side identity mismatch")
+        (GUN_SIDE + engine.army.LandCombatant.COMBAT.offset, 0x10, "first combat side identity mismatch")
+        (GUN_SHIP, 0, "railway gun naval transfer vtable mismatch")
+        (GUN_SHIP + 8, 0, "railway gun naval transfer handle invalid")
+        (GUN_GROUP + 0x18, 0, "railway gun assignee secondary vtable mismatch")
+        (model.rails.info(1) + INFO_DEFINITION.offset, 0, "railway gun rail-info province backlink mismatch")
+        (GUN_KIND, 0, "railway gun stat block vtable mismatch")
+    ] {
+        let battery = Battery.new()
+        battery.rails.works.u64(address, value)
+        let found = fired(battery, [], .None)
+        assert found.why == expected
+    }
+}
+
+test "what cannot be read of a gun is never taken for nothing" {
+    for (hole, expected) in [
+        (GUN + engine.army.Unit.NAVAL_TRANSFER_MEMBERSHIP.offset, "railway gun naval transfer unreadable")
+        (GUN_SHIP + engine.ship.NavalUnitTransfer.ACTION_STATUS.offset, "railway gun naval transfer action unreadable")
+        (GUN + engine.army.Unit.EXILED.offset, "railway gun exile byte unreadable")
+        (GUN + engine.army.Unit.RETREAT.offset, "railway gun retreat byte unreadable")
+        (GUN + engine.army.Unit.STRATEGIC_REDEPLOYMENT.offset, "railway gun strategic redeployment unreadable")
+        (GUN + engine.parts.RailwayGun.REFERENCE_ENTRY_COUNT.offset, "railway gun reference entry count unreadable")
+        (GUN + engine.parts.RailwayGun.ASSIGNEE.offset, "railway gun assignee pointer unreadable")
+        (GUN_KIND + engine.army.SubUnitDefinition.MAXIMUM_STRENGTH.offset, "railway gun maximum strength unreadable")
+        (GUN + engine.parts.RailwayGun.CURRENT_STRENGTH.offset, "railway gun current strength unreadable")
+        (GUN + engine.army.Unit.RECEIVED_SUPPLY_RATIO.offset, "railway gun received supply ratio unreadable")
+        (GUN_WAYS[0], "unit ordinary route unreadable")
+    ] { assert fired(Battery.new(), [hole], .None).why == expected }
+}
+
+test "who attacks is said by the first battle, whether anybody does by all of them" {
+    let battery = Battery.new()
+    battery.rails.works.u32(GUN_FIGHTERS, 0)
+    battery.rails.works.i32(GUN + engine.army.Unit.COMBAT_REFERENCE_COUNT.offset, 1)
+    let alone = fired(battery, [], .None).guns.rows[0].clone()
+    assert alone.combat_role == 2 && alone.combat_province == 2 && alone.combat_count == 1 && !alone.attacking
+    battery.rails.works.i32(GUN + engine.army.Unit.COMBAT_REFERENCE_COUNT.offset, 2)
+    battery.rails.works.u64(GUN_COMBATS + 8, GUN_ROOM)
+    put_battle(mut battery.rails.works, GUN_ROOM, GUN_ROOM + 0x100, GUN_ROOM + 0x1f0, battery.rails.province(1))
+    let both = fired(battery, [], .None).guns.rows[0].clone()
+    assert both.combat_role == 2 && both.combat_province == 2 && both.combat_count == 2 && both.attacking
+}
+
+test "a name keeps every byte, and one that cannot be read costs only itself" {
+    for text in ["", "G", "a gun with a name on the heap"] {
+        let battery = Battery.new()
+        battery.rails.works.text(GUN + GUN_NAME, text, GUN_ROOM)
+        let found = fired(battery, [], .None)
+        assert found.guns.rows[0].name == .Some(engine.memory.Span { start: 0, length: text.len() }) && found.guns.names == std.bytes.of_str(text) && found.guns.name_failures == 0
+        let nameless = fired(battery, [GUN + GUN_NAME + 16], .None)
+        assert nameless.why == "" && nameless.guns.rows[0].name.is_none() && nameless.guns.names.is_empty() && nameless.guns.name_failures == 1
+    }
+    // The end of the text is not where the length says.
+    let endless = Battery.new()
+    endless.rails.works.u64(GUN + GUN_NAME + 16, 3)
+    endless.rails.works.u8(GUN + GUN_NAME + 3, 1)
+    assert fired(endless, [], .None).guns.name_failures == 1
+}
+
+test "how fast a gun goes and what that is worked out from fail each by itself" {
+    let numerator = GUN + engine.army.Army.MOVEMENT_NUMERATOR.offset
+    let group = GUN + engine.army.Army.ORDERS_GROUP.offset
+    for hole in [0, numerator, GUN + GUN_VARIANT.offset, GUN + GUN_SUPPLY_CAPACITY.offset, group] {
+        let row = fired(Battery.on_rails(), [hole], .Some(-17)).guns.rows[0].clone()
+        let (is_unknown, is_unsupplied, is_unled) = (hole == GUN + GUN_VARIANT.offset, hole == GUN + GUN_SUPPLY_CAPACITY.offset, hole == group)
+        // The gun has no design, so only the railway drives it: 400,000 for the best one, doubled, less a quarter.
+        assert row.fresh == .Some(FreshEta { sample_hour: -17, maximum_speed: if is_unknown { .None } else { .Some(0) }, land_supply_factor: if is_unsupplied { .None } else { .Some(75_000) }, orders_group: if is_unled { .None } else { .Some(0) } })
+        assert row.fresh_failures[0].is_some() == is_unknown && row.fresh_failures[1].is_some() == is_unsupplied && row.fresh_failures[2].is_some() == is_unled && row.fresh_failure.is_none()
+        assert row.eta == (if hole == 0 || is_unled { Option.Some(EtaOperands { numerator: 12_345, current_speed: 600_000 }) } else { Option.None })
+        assert row.supply.is_some() && row.withdrawal == .Some(0)
+    }
+}
+
+test "the army that a gun follows is another one than the army it was given to" {
+    let battery = Battery.on_rails()
+    battery.rails.works.u64(GUN + engine.army.Army.ORDERS_GROUP.offset, GUN_GROUP)
+    let row = fired(battery, [], .Some(123)).guns.rows[0].clone()
+    assert row.assignee_group == 0 && row.fresh is .Some(fresh) && fresh.orders_group == .Some(GROUP_NUMBER)
+    battery.rails.works.u64(GUN_GROUP, 0)
+    let lost = fired(battery, [], .Some(124)).guns.rows[0].clone()
+    assert lost.fresh is .Some(without) && without.orders_group.is_none() && lost.fresh_failures[2].is_some() && lost.eta.is_some()
+}
+
+test "supply slows a gun down, but not in exile and not at sea" {
+    let (capacity, remaining, penalty) = (GUN + GUN_SUPPLY_CAPACITY.offset, GUN + GUN_SUPPLY_REMAINING.offset, PLANTED.base + OUT_OF_SUPPLY_SPEED.at)
+    for (is_exiled, capacity_value, remaining_value, expected, holes) in [(true, 100_000i64, 50_000i64, 100_000i64, [capacity, remaining, penalty][..]), (false, 0, 50_000, 50_000, [remaining][..]), (false, 100_000, 100_000, 100_000, [penalty][..])] {
+        let battery = Battery.on_rails()
+        battery.rails.works.u8(GUN + engine.army.Unit.EXILED.offset, if is_exiled { 1 } else { 0 })
+        battery.rails.works.i64(capacity, capacity_value)
+        battery.rails.works.i64(remaining, remaining_value)
+        // What is not asked for need not be there.
+        assert fired(battery, holes, .Some(88)).guns.rows[0].fresh is .Some(fresh) && fresh.land_supply_factor == .Some(expected)
+    }
+    let battery = Battery.on_rails()
+    battery.rails.works.u64(GUN + engine.army.Unit.NAVAL_TRANSFER_MEMBERSHIP.offset, GUN_SHIP)
+    let row = fired(battery, [GUN + engine.army.Army.MOVEMENT_NUMERATOR.offset, GUN + GUN_VARIANT.offset, capacity], .Some(89)).guns.rows[0].clone()
+    assert row.fresh == .Some(FreshEta { sample_hour: 89, maximum_speed: .None, land_supply_factor: .None, orders_group: .Some(0) }) && row.fresh_failures == [.None, .None, .None] && row.eta.is_none()
+    for (value, expected) in [(std.i64.MIN, ONE), (std.i64.MIN + 1, ONE), (std.i64.MAX, ONE), (-5, 0i64), (0, 0), (50_000, 50_000), (200_000, ONE)] { assert supplied_share(value, 100_000) == expected }
+}
+
+test "two guns have their supply and its origins one behind the other" {
+    let battery = Battery.on_rails()
+    let second = GUN_ROOM
+    put_gun(mut battery.rails.works, second, (7u64 << 32) | 4713, battery.rails.province(1))
+    battery.rails.works.list(FIRST_COUNTRY + engine.country.Country.RAILWAY_UNITS.offset, GUN_LIST, 2)
+    battery.rails.works.u64(GUN_LIST + 8, second)
+    put_registry(mut battery.rails.works, GUN_TABLES, engine.equipment.ReferenceRegistry.HIGH_ROOT_RVA, [(GUN_NUMBER, GUN + 0x10), ((7u64 << 32) | 4713, second + 0x10)])
+    let origins = GUN_ROOM + 0x600
+    for (gun, first, count) in [(GUN, origins, 2u32), (second, origins + 0x60, 1)] {
+        battery.rails.works.i64(gun + engine.army.UnitSupplyInputs.ASKED.offset, 700_000)
+        battery.rails.works.i64(gun + engine.army.UnitSupplyInputs.RECEIVED.offset, 300_000)
+        battery.rails.works.list(gun + engine.army.UnitSupplyInputs.ORIGINS.offset, first, count)
+    }
+    for (i, province, requested, received) in [(0u64, 1i32, 100_000i64, 50_000i64), (1, 1, -100, 0), (2, 2, 200_000, 75_000)] {
+        battery.rails.works.i32(origins + i * 0x30 + engine.army.UnitSupplyInputsOrigin.PROVINCE.offset, province)
+        battery.rails.works.i64(origins + i * 0x30 + engine.army.UnitSupplyInputsOrigin.REQUESTED.offset, requested)
+        battery.rails.works.i64(origins + i * 0x30 + engine.army.UnitSupplyInputsOrigin.RECEIVED.offset, received)
+    }
+    battery.rails.works.u8(GUN + engine.army.Unit.WITHDRAWAL.offset, 0xfe)
+    for (hole, count) in [(0u64, 2u64), (GUN + engine.army.UnitSupplyInputs.ORIGINS.offset, 0), (origins + engine.army.UnitSupplyInputsOrigin.REQUESTED.offset, 0), (GUN + engine.army.UnitSupplyInputs.ASKED.offset, 0)] {
+        let found = fired(battery, [hole], .None).guns
+        assert found.rows.len() == 2 && found.rows[0].withdrawal == .Some(0xfe) && found.rows[1].withdrawal == .Some(0)
+        assert found.rows[0].supply_failure.is_some() == (hole != 0) && found.rows[0].supply.is_none() == (hole == GUN + engine.army.UnitSupplyInputs.ASKED.offset)
+        assert found.rows[1].supply is .Some(supply) && supply.asked == 700_000 && supply.received == 300_000 && supply.origins_len == .Ok(1)
+        assert found.rows[1].supply_origins_start == count && found.supply_origins[count] == engine.army.UnitSupplyInputsOrigin { province: 2, requested: 200_000, received: 75_000 }
+    }
+}
+
+test "the battles of a gun are named, or it is told why not" {
+    let battery = Battery.new()
+    battery.rails.works.i32(GUN + engine.army.Unit.COMBAT_REFERENCE_COUNT.offset, 1)
+    battery.rails.works.u64(GUN_COMBAT + engine.army.LandCombat.HANDLE.offset, (5u64 << 32) | 4713)
+    put_registry(mut battery.rails.works, GUN_TABLES, engine.equipment.ReferenceRegistry.HIGH_ROOT_RVA, [(GUN_NUMBER, GUN + 0x10), (SHIP_NUMBER, GUN_SHIP), ((5u64 << 32) | 4713, GUN_COMBAT + 0x10)])
+    let whole = fired(battery, [], .Some(1)).guns
+    assert whole.rows[0].combat_references is .Some(_) || whole.rows[0].combat_references_failure is .Some(_)
+    battery.rails.works.u64(GUN_COMBAT + engine.army.LandCombat.HANDLE.offset, 0)
+    let nameless = fired(battery, [], .Some(1)).guns
+    assert nameless.rows[0].combat_references.is_none() && nameless.rows[0].combat_references_failure.is_some() && nameless.combat_references.is_empty() && nameless.rows[0].combat_count == 1
+}
+
+/// A design of a gun with nothing on it, whose kind goes at `speed`.
+priv struct Design { works: Works, next: u64 }
+priv const SPEED_DESIGN: u64 = YARD
+priv const SPEED_KIND: u64 = YARD + 0x800
+priv fn Design.new(speed: i64) -> Design {
+    let works = two_countries(0x6000)
+    works.table(SPEED_KIND, engine.equipment.EquipmentType.VTABLE_RVA)
+    works.u32(SPEED_KIND + engine.equipment.EquipmentType.TOKEN.offset, 0x6543)
+    works.u32(SPEED_DESIGN + engine.equipment.EquipmentVariant.EQUIPMENT_TOKEN.offset, 0x6543)
+    works.u64(SPEED_DESIGN + engine.equipment.EquipmentVariant.DEFINITION.original, SPEED_KIND)
+    works.i64(SPEED_KIND + engine.equipment.EquipmentType.STATS_BASE.offset + SPEED_STAT * 8, speed)
+    works.table(SPEED_DESIGN + ORGANISATION_BONUS.original, ORGANISATION_BONUS_VTABLE)
+    works.table(SPEED_DESIGN + engine.equipment.EquipmentVariant.UPGRADES.offset, engine.parts.EquipmentUpgradesInstance.VTABLE_RVA)
+    Design { works, next: YARD + 0x1000 }
+}
+priv fn Design.room(mut design: Design, length: u64) -> u64 {
+    let at = design.next
+    design.next += (length + 15) / 16 * 16
+    at
+}
+priv fn Design.pairs(mut design: Design, header: u64, pairs: [(u32, i64)]) {
+    let data = design.room(pairs.len() * 16)
+    for i in 0..pairs.len() { design.works.words(data + i * 16, [pairs[i].0.to_u64(), pairs[i].1.to_u64()]) }
+    design.works.list(header, data, pairs.len().to_u32())
+}
+priv fn Design.bonus(mut design: Design, at: u64, table: exe.Rva, stats: u64, pairs: [(u32, i64)]) {
+    design.works.table(at, table)
+    design.works.table(at + stats, BONUS_STATS_VTABLE)
+    design.pairs(at + stats + STAT_LIST, pairs)
+}
+priv fn Design.direct(mut design: Design, pairs: [(u32, i64)]) {
+    let bonus = design.room(0x80)
+    design.bonus(bonus, SpeedBonus.DIRECT_VTABLE, SpeedBonus.DIRECT_STATS, pairs)
+    let list = design.room(8)
+    design.works.u64(list, bonus)
+    design.works.list(SPEED_DESIGN + DIRECT_BONUSES.offset, list, 1)
+}
+/// The named bonuses lie with the country that the design comes from.
+priv fn Design.named(mut design: Design, creator: u32, origin: i32, owner: u64, handles: [i32], bonuses: [(i32, i64)]) {
+    design.works.u32(SPEED_DESIGN + engine.equipment.EquipmentVariant.CREATOR_LINK.offset, creator)
+    design.works.i32(SPEED_DESIGN + engine.equipment.EquipmentVariant.ORIGIN_LINK.offset, origin)
+    let list = design.room(handles.len() * 4)
+    for i in 0..handles.len() { design.works.i32(list + i * 4, handles[i]) }
+    design.works.list(SPEED_DESIGN + NAMED_HANDLES.offset, list, handles.len().to_u32())
+    let status = design.room(0x200)
+    design.works.table(status, engine.equipment.ProductionStatus.VTABLE_RVA)
+    design.works.u64(owner + engine.country.Country.PRODUCTION_STATUS.offset, status)
+    let data = design.room(bonuses.len() * SpeedBonus.NAMED_STRIDE)
+    design.works.list(status + NAMED_BONUSES.offset, data, bonuses.len().to_u32())
+    for i in 0..bonuses.len() {
+        let bonus = data + i * SpeedBonus.NAMED_STRIDE
+        design.bonus(bonus, SpeedBonus.NAMED_VTABLE, SpeedBonus.NAMED_STATS, [(62, bonuses[i].1)])
+        design.works.i32(bonus + SpeedBonus.NAMED_HANDLE.offset, bonuses[i].0)
+    }
+}
+priv fn Design.group(mut design: Design, at: u64, parts: [Option<i64>; 3], stat: u32) {
+    design.works.table(at, STAT_GROUP_VTABLE)
+    for i in 0..3u64 {
+        let part = at + [GROUP_ADD, GROUP_AVERAGE, GROUP_MULTIPLY][i]
+        design.works.table(part, STATS_VTABLE)
+        if parts[i] is .Some(value) { design.pairs(part + STAT_LIST, [(stat - 1, 900_000), (stat, value)]) }
+    }
+}
+priv fn Design.upgrade(mut design: Design, level: u8, parts: [Option<i64>; 3]) {
+    let upgrade = design.room(0x100)
+    design.works.table(upgrade, engine.parts.EquipmentUpgrade.VTABLE_RVA)
+    design.group(upgrade + UPGRADE_GROUP, parts, 62)
+    let entry = design.room(16)
+    design.works.u64(entry, upgrade)
+    design.works.u8(entry + 8, level)
+    design.works.list(SPEED_DESIGN + engine.equipment.EquipmentVariant.UPGRADES.offset + 8, entry, 1)
+}
+priv fn Design.module(mut design: Design, parts: [Option<i64>; 3], stat: u32) {
+    let module = design.room(0x200)
+    design.works.table(module, engine.parts.EquipmentModule.VTABLE_RVA)
+    design.group(module + MODULE_GROUP, parts, stat)
+    let entry = design.room(16)
+    design.works.u64(entry + 8, module)
+    design.works.list(SPEED_DESIGN + MODULE_LIST.offset, entry, 1)
+}
+priv fn Design.speed(design: Design, holes: [u64], sites: exe.sites.Synthetic) -> Result<i64, engine.memory.Refused> { provide { engine.memory.Memory.Recorded(design.works.torn(holes)), exe.sites.Sites.Synthetic(sites), engine.memory.Known.Nothing } { try variant_speed(GAME, SPEED_DESIGN) } }
+
+test "the speed of a design adds its upgrade and module, averages, and multiplies with every bonus" {
+    let design = Design.new(100_000)
+    design.direct([(62, 20_000), (62, 900_000)])
+    // The design was made by the first country after one of the second. The first bonus with a number counts, -1 is none.
+    design.named(6, 7, SECOND_COUNTRY, [11, -1, 999, 11, 22], [(11, 10_000), (11, 900_000), (22, -5_000)])
+    let maximum = game.values.fixed_tokens.FixedToken.MaximumSpeed.id()
+    design.pairs(SPEED_DESIGN + ORGANISATION_BONUS.original + STAT_LIST, [(maximum, 30_000), (maximum, 800_000)])
+    design.upgrade(2, [.Some(3_000), .Some(8_000), .Some(7_000)])
+    design.module([.Some(4_000), .Some(0), .Some(-9_000)], 62)
+    assert design.speed([], PLANTED) == .Ok(200_600)
+}
+
+test "after the game moved the fields the stat has another number" {
+    let design = Design.new(999_999)
+    design.works.u64(SPEED_DESIGN + engine.equipment.EquipmentVariant.DEFINITION.original, 0)
+    design.works.u64(SPEED_DESIGN + engine.equipment.EquipmentVariant.DEFINITION.original + 8, SPEED_KIND)
+    design.works.i64(SPEED_KIND + engine.equipment.EquipmentType.STATS_BASE.offset + 63 * 8, 100_000)
+    design.works.table(SPEED_DESIGN + ORGANISATION_BONUS.original + 8, ORGANISATION_BONUS_VTABLE)
+    design.pairs(SPEED_DESIGN + ORGANISATION_BONUS.original + 8 + STAT_LIST, [(game.values.fixed_tokens.FixedToken.MaximumSpeed.id(), 30_000)])
+    design.direct([(62, 900_000), (63, 20_000)])
+    design.module([.Some(10_000), .None, .Some(0)], 63)
+    assert design.speed([], PLANTED_LATER) == .Ok(165_000)
+}
+
+test "a design with nothing on it goes as its kind does, whatever the countries are" {
+    for speed in [-123_457i64, 0, 100_000] { assert Design.new(speed).speed([GAME + engine.world.GameState.COUNTRIES.offset], PLANTED) == .Ok(speed) }
+    // The country without a number has bonuses too.
+    let design = Design.new(100_000)
+    design.works.u64(COUNTRY_SLOTS, YARD + 0x4000)
+    design.works.table(YARD + 0x4000, engine.country.Country.VTABLE_RVA)
+    design.named(0, 0, YARD + 0x4000, [7], [(7, 25_000)])
+    assert design.speed([], PLANTED) == .Ok(125_000)
+}
+
+test "a design of a country that is no more refuses its speed" {
+    let design = Design.new(100_000)
+    design.named(6, 7, SECOND_COUNTRY, [7], [(7, 25_000)])
+    assert design.speed([], PLANTED) == .Ok(125_000)
+    design.works.u32(COUNTRY_NUMBERS + 6 * 4, 0)
+    assert !design.speed([], PLANTED).is_ok()
+    design.works.u32(COUNTRY_NUMBERS + 6 * 4, 1)
+    design.works.u32(SECOND_COUNTRY + engine.country.Country.ID.offset, 5)
+    assert why(design.speed([], PLANTED)) == "country slot and object resolve to different countries"
+}
+
+test "sums wrap as the game's do, and an average that cannot be taken has the game's own number" {
+    let design = Design.new(0)
+    design.upgrade(2, [.Some(std.i64.MAX), .None, .Some(0)])
+    assert design.speed([], PLANTED) == .Ok(-2)
+    for value in [std.i64.MIN, std.i64.MAX] { assert (try SpeedSum { add: 0, average: value, averages: 1, factor: 0 }.speed()) == .Ok(0xffff_ffff) }
+    assert (try SpeedSum { add: std.i64.MAX, average: 0, averages: 0, factor: 0 }.speed()) == .Ok(-1)
+    assert (try SpeedSum { add: 0, average: -900_001, averages: 2, factor: 0 }.speed()) == .Ok(-450_000)
+    assert (try SpeedSum { add: 10, average: 99, averages: -1, factor: 0 }.speed()) == .Ok(10)
+}

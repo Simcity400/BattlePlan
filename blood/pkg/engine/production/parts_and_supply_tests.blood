@@ -22,7 +22,7 @@ priv fn upgraded_design() -> Works {
     works
 }
 priv fn upgrades(works: Works, holes: [u64]) -> Result<Vec<EquipmentUpgradesInstanceRow>, engine.memory.Refused> {
-    provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED) } {
+    provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
         try {
             let rows: Vec<EquipmentUpgradesInstanceRow> = []
             EquipmentUpgradesInstance.walk([engine.equipment.RegistryRow.read(DESIGN)?], mut rows)?
@@ -45,7 +45,7 @@ test "an upgrade has its keyword and its level without the bytes behind it" {
 }
 
 priv fn modules(works: Works) -> Result<Vec<EquipmentModuleContainerRow>, engine.memory.Refused> {
-    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED) } {
+    provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
         try {
             let rows: Vec<EquipmentModuleContainerRow> = []
             EquipmentModuleContainer.walk([engine.equipment.RegistryRow.read(DESIGN)?], mut rows)?
@@ -85,7 +85,7 @@ priv fn cut_off_supply() -> Works {
     works
 }
 priv fn cut_off(works: Works, holes: [u64]) -> Result<Vec<DisruptedSupplyBucketRow>, engine.memory.Refused> {
-    provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED) } {
+    provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
         try {
             let rows: Vec<DisruptedSupplyBucketRow> = []
             push_disrupted(CUT_OFF, 19, mut rows)?
@@ -144,7 +144,7 @@ priv fn supplied_world(count: u32) -> Works {
     works
 }
 priv fn supplies(works: Works, holes: [u64]) -> Result<Vec<ProvinceSupplyDataRow>, engine.memory.Refused> {
-    provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED) } {
+    provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
         try {
             let rows: Vec<ProvinceSupplyDataRow> = []
             ProvinceSupplyData.walk(GAME, mut rows)?

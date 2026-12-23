@@ -4,11 +4,11 @@ namespace engine.production
 /// What everything has for which convoys sail: a trade, an agreement, a supply transfer, a contract, the origin of a resource.
 @derive(Copy)
 priv struct ConvoyClient {}
-priv const ConvoyClient.HANDLE: engine.memory.Field<ConvoyClient, u32> = engine.memory.Field { offset: engine.parts.ResourceMap.CLIENT_HANDLE_ID.offset }
-priv const ConvoyClient.CONVOYS: engine.memory.Field<ConvoyClient, u64> = engine.memory.Field { offset: engine.parts.ResourceMap.CLIENT_CONVOYS.offset }
-priv const ConvoyClient.EFFICIENCY_A: engine.memory.Field<ConvoyClient, i64> = engine.memory.Field { offset: engine.parts.ResourceMap.CLIENT_EFFICIENCY_A.offset }
-priv const ConvoyClient.EFFICIENCY_B: engine.memory.Field<ConvoyClient, i64> = engine.memory.Field { offset: engine.parts.ResourceMap.CLIENT_EFFICIENCY_A.offset + 8 }
-priv const ConvoyClient.CONVOYS_BASE: engine.memory.Field<ConvoyClient, i32> = engine.memory.Field { offset: engine.parts.ResourceMap.CLIENT_CONVOYS_BASE.offset }
+const ConvoyClient.HANDLE: engine.memory.Field<ConvoyClient, u32> = engine.memory.Field { offset: engine.parts.ResourceMap.CLIENT_HANDLE_ID.offset }
+const ConvoyClient.CONVOYS: engine.memory.Field<ConvoyClient, u64> = engine.memory.Field { offset: engine.parts.ResourceMap.CLIENT_CONVOYS.offset }
+const ConvoyClient.EFFICIENCY_A: engine.memory.Field<ConvoyClient, i64> = engine.memory.Field { offset: engine.parts.ResourceMap.CLIENT_EFFICIENCY_A.offset }
+const ConvoyClient.EFFICIENCY_B: engine.memory.Field<ConvoyClient, i64> = engine.memory.Field { offset: engine.parts.ResourceMap.CLIENT_EFFICIENCY_A.offset + 8 }
+const ConvoyClient.CONVOYS_BASE: engine.memory.Field<ConvoyClient, i32> = engine.memory.Field { offset: engine.parts.ResourceMap.CLIENT_CONVOYS_BASE.offset }
 
 /// The convoys it has and needs, and how well they get through.
 @derive(Copy)

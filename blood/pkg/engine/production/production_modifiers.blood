@@ -70,9 +70,9 @@ priv const MODULES_BY_BLOOD_ALONE: u64 = 0x1d0026fc00
 
 @derive(Copy)
 priv struct OutputLine {}
-priv const OutputLine.BONUSES: engine.memory.Field<OutputLine, engine.memory.List> = engine.memory.Field { offset: 0xa0 }
-priv const OutputLine.IS_ORGANISATION_DIRTY: engine.memory.Field<OutputLine, u8> = engine.memory.Field { offset: 0xb8 }
-priv const OutputLine.RESOURCE_PENALTY: engine.memory.Field<OutputLine, i64> = engine.memory.Field { offset: 0xd8 }
+const OutputLine.BONUSES: engine.memory.Field<OutputLine, engine.memory.List> = engine.memory.Field { offset: 0xa0 }
+const OutputLine.IS_ORGANISATION_DIRTY: engine.memory.Field<OutputLine, u8> = engine.memory.Field { offset: 0xb8 }
+const OutputLine.RESOURCE_PENALTY: engine.memory.Field<OutputLine, i64> = engine.memory.Field { offset: 0xd8 }
 priv const BONUS_STRIDE: u64 = 16
 priv const STATUS_POWER: engine.memory.Field<engine.equipment.ProductionStatus, i64> = engine.memory.Field { offset: 0x3c0 }
 /// The method that says whether a line refits ships, by its place in the method table, and the two that there are.

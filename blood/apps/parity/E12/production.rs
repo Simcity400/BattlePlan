@@ -17,7 +17,7 @@ use engine_railways::{
 use engine_resources::{ccountry_resources as amounts, clend_lease_exchange as lease, cresource_exchange as trades, cstrategic_resource as kinds, resource_map as map, state_resource_entry as deposits, trade_opinion};
 use engine_trace::format::Kind;
 use game_values::industrial_organisations as values;
-use std::{cell::RefCell, collections::{BTreeSet, HashMap}, error::Error, io::Write as _};
+use std::{cell::RefCell, collections::{BTreeSet, HashMap, HashSet}, error::Error, io::Write as _};
 use trace::{MORE, Reader, Replayed};
 
 trait Put { fn put(&self, out: &mut String); }
@@ -451,7 +451,8 @@ fn rail(memory: &impl Memory, base: usize, state: usize, at: &Places, kept: &mut
     let (mut held_cooldowns, mut held_edges, mut held_buildings, mut held_numbers) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut levels = selected_inputs::Levels { values: &mut held_numbers, len: 0, required: 0 };
     let held = rails::walk_with_selection_carried(memory, base, state, &mut held_cooldowns, &mut held_edges, &mut held_buildings, &mut levels, &mut kept.rails);
-    line!(out, "carried rails", held.rows.provinces, held.rows.edges, held.buildings, kept.rails.counts);
+    line!(out, "carried rails", held.rows.provinces, held.rows.edges, held.buildings);
+    if [held.rows.provinces, held.rows.edges, held.buildings].iter().any(|outcome| matches!(outcome, Outcome::Unavailable { .. })) { kept.rails = Keep::default(); } else { line!(out, "carried rails", kept.rails.counts); }
     for (place, row) in held_cooldowns[..count_of(held.rows.provinces)].iter().enumerate() { if cooldowns.get(place) != Some(row) { line!(out, "carried province", place, row); } }
     for (place, row) in held_edges[..count_of(held.rows.edges)].iter().enumerate() { if edges.get(place) != Some(row) { line!(out, "carried edge", place, row); } }
     for (place, row) in held_buildings[..count_of(held.buildings)].iter().enumerate() {
@@ -648,7 +649,7 @@ fn organisation(memory: &impl Memory, base: usize, state: usize, at: &Places, ou
         for fresh in [all, some] {
             let read = organisations::details::capture_selected(memory, base, pointer, reference, country, &mut row, &mut Default::default(), fresh);
             line!(out, "details", reference, read);
-            if read.is_ok() { line!(out, "details", row); }
+            if read.is_ok() { line!(out, "details", row); } else { row = organisations::details::Row::default(); }
         }
     }
     for (&country, &(_, status)) in at.countries.iter().zip(&at.statuses) {
@@ -656,7 +657,7 @@ fn organisation(memory: &impl Memory, base: usize, state: usize, at: &Places, ou
         for fresh in [true, false] {
             let read = organisations::details::capture_policies_selected(memory, base, status, &mut policies, fresh);
             line!(out, "policies", country.id, read);
-            if read.is_ok() { line!(out, "policies", policies); }
+            if read.is_ok() { line!(out, "policies", policies); } else { policies.clear(); }
         }
         line!(out, "policy cost", organisations::details::policy_cost_modifier(memory, base, country.pointer));
     }
@@ -672,6 +673,19 @@ fn hour(memory: &impl Memory, base: usize, state: usize, now: i32, at: &Places, 
     market(memory, base, state, at, out);
     construction(memory, base, state, at, out);
     organisation(memory, base, state, at, out);
+}
+
+fn hashed(line: &str) -> u64 { line.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)) }
+fn shown(text: &str, known: &HashSet<u64>) -> String {
+    let (mut out, mut count, mut sum) = (String::new(), 0_u64, 0_u64);
+    for line in text.split_terminator('\n') {
+        let hash = hashed(line);
+        count += 1;
+        sum = sum.wrapping_mul(31).wrapping_add(hash);
+        if !known.contains(&hash) { out.push_str(line); out.push('\n'); }
+    }
+    line!(&mut out, "lines", count, sum);
+    out
 }
 
 fn plans(text: &str) -> Vec<(String, HashMap<u64, u64>)> {
@@ -715,10 +729,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         for hole in std::mem::take(&mut memory.told.borrow_mut().holes) { holes.insert((captured, hole)); }
         captured += 1;
         if captured == captures {
+            let known: HashSet<u64> = text.split_terminator('\n').map(hashed).collect();
             for seed in 1..=seeds {
                 let mut text = format!("seed {seed}\n");
                 hour(&Damaged { inner: &memory, seed, rate, made: &nothing }, base, state, step.hour, &at, &mut kept, &mut text);
-                to.write_all(text.as_bytes())?;
+                to.write_all(shown(&text, &known).as_bytes())?;
                 memory.told.borrow_mut().holes.clear();
             }
             for (name, words) in &made {
@@ -726,7 +741,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 for seed in 0..=made_seeds {
                     let mut text = format!("plant {name} {seed}\n");
                     hour(&Damaged { inner: &memory, seed, rate: made_rate, made: words }, base, state, step.hour, &at, &mut Kept::default(), &mut text);
-                    to.write_all(text.as_bytes())?;
+                    to.write_all(shown(&text, &known).as_bytes())?;
                     memory.told.borrow_mut().holes.clear();
                 }
             }

@@ -13,12 +13,12 @@ priv const ORGANISATION_BONUS_VTABLE: exe.Rva = exe.Rva { at: 0x2796c00 }
 priv const NAMED_BONUSES: engine.memory.Field<engine.equipment.ProductionStatus, engine.memory.List> = engine.memory.Field { offset: 0x178 }
 @derive(Copy)
 priv struct SpeedBonus {}
-priv const SpeedBonus.NAMED_STRIDE: u64 = 0xc8
-priv const SpeedBonus.NAMED_HANDLE: engine.memory.Field<SpeedBonus, i32> = engine.memory.Field { offset: 0xc0 }
-priv const SpeedBonus.NAMED_VTABLE: exe.Rva = exe.Rva { at: 0x29ecff8 }
-priv const SpeedBonus.NAMED_STATS: u64 = 0x40
-priv const SpeedBonus.DIRECT_VTABLE: exe.Rva = exe.Rva { at: 0x27969f0 }
-priv const SpeedBonus.DIRECT_STATS: u64 = 0x38
+const SpeedBonus.NAMED_STRIDE: u64 = 0xc8
+const SpeedBonus.NAMED_HANDLE: engine.memory.Field<SpeedBonus, i32> = engine.memory.Field { offset: 0xc0 }
+const SpeedBonus.NAMED_VTABLE: exe.Rva = exe.Rva { at: 0x29ecff8 }
+const SpeedBonus.NAMED_STATS: u64 = 0x40
+const SpeedBonus.DIRECT_VTABLE: exe.Rva = exe.Rva { at: 0x27969f0 }
+const SpeedBonus.DIRECT_STATS: u64 = 0x38
 priv const BONUS_STATS_VTABLE: exe.Rva = exe.Rva { at: 0x2796998 }
 
 /// The stats of an upgrade or a module: numbers to add, to average and to multiply with, each a list by stat.

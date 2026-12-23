@@ -4,10 +4,10 @@ namespace engine.production
 @derive(Copy)
 pub struct LendLeaseExchange {}
 
-priv const LendLeaseExchange.TABLE: engine.memory.Field<LendLeaseExchange, u64> = engine.memory.Field { offset: 0 }
-priv const LendLeaseExchange.HANDLE: engine.memory.Field<LendLeaseExchange, u64> = engine.memory.Field { offset: 0x8 }
-priv const LendLeaseExchange.GIVER_RESOURCES: engine.memory.Field<LendLeaseExchange, u64> = engine.memory.Field { offset: 0xb0 }
-priv const LendLeaseExchange.RECEIVER: engine.memory.Field<LendLeaseExchange, u32> = engine.memory.Field { offset: 0xb8 }
+const LendLeaseExchange.TABLE: engine.memory.Field<LendLeaseExchange, u64> = engine.memory.Field { offset: 0 }
+const LendLeaseExchange.HANDLE: engine.memory.Field<LendLeaseExchange, u64> = engine.memory.Field { offset: 0x8 }
+const LendLeaseExchange.GIVER_RESOURCES: engine.memory.Field<LendLeaseExchange, u64> = engine.memory.Field { offset: 0xb0 }
+const LendLeaseExchange.RECEIVER: engine.memory.Field<LendLeaseExchange, u32> = engine.memory.Field { offset: 0xb8 }
 pub const LendLeaseExchange.ACTIVE_SINCE: engine.memory.Field<LendLeaseExchange, engine.memory.Place> = engine.memory.Field { offset: 0x338 }
 pub const LendLeaseExchange.DELIVERED: engine.memory.Field<LendLeaseExchange, engine.memory.Place> = engine.memory.Field { offset: 0x2d8 }
 pub const LendLeaseExchange.DELIVERED_KIND: u8 = 0

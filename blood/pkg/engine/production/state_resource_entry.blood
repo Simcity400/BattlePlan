@@ -3,7 +3,7 @@ namespace engine.production
 
 @derive(Copy)
 pub struct StateResourceEntry {}
-priv const StateResourceEntry.STRIDE: u64 = 0x10
+const StateResourceEntry.STRIDE: u64 = 0x10
 priv const TEMPLATE_RESOURCES: engine.memory.Field<engine.parts.StateTemplate, engine.memory.List> = engine.memory.Field { offset: engine.parts.StateTemplate.RESOURCES.offset }
 
 @derive(Copy, Eq, Default)

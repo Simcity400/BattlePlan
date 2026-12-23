@@ -82,7 +82,10 @@ def agree():
         if one == two:
             continue
         head = one[0].decode()
-        for a, b in places(one, two):
+        found = [*places(one, two)]
+        if len(found) > 1:
+            found = [(a, b) for a, b in found if tag((a or b)[0]) != "lines"]
+        for a, b in found:
             if len(a) == len(b) and all(b"!" in x and b"!" in y and tag(x) == tag(y) for x, y in zip(a, b) if x != y):
                 counts["reason"] += 1
                 kind = "another reason"

@@ -209,7 +209,7 @@ fn push_organisations(state: u64, places: Places, mut out: str) needs { engine.m
         for fresh in [engine.production.IndustrialOrganisationDetailsFreshness.ALL, engine.production.IndustrialOrganisationDetailsFreshness { rosters: i % 2 == 0, variables: i % 3 == 0, flags: i % 5 == 0 }] {
             let read = try engine.production.IndustrialOrganisationDetails.capture_selected(pointer, reference, country, mut row, fresh)
             say(mut out, "details", (reference, read.clone()))
-            if read.is_ok() { say(mut out, "details", row) }
+            if read.is_ok() { say(mut out, "details", row) } else { row = engine.production.IndustrialOrganisationDetailsRow.new() }
         }
     }
     for i in 0..std.num.min(places.countries.len(), places.statuses.len()) {
@@ -218,7 +218,7 @@ fn push_organisations(state: u64, places: Places, mut out: str) needs { engine.m
         for fresh in [true, false] {
             let read = try engine.production.IndustrialOrganisationDetails.capture_policies_selected(places.statuses[i].1, mut policies, fresh)
             say(mut out, "policies", (country.id, read.clone()))
-            if read.is_ok() { say_every(mut out, "policies", policies) }
+            if read.is_ok() { say_every(mut out, "policies", policies) } else { policies.clear() }
         }
         say(mut out, "policy cost", try engine.production.IndustrialOrganisationDetails.policy_cost_modifier(country.pointer))
     }

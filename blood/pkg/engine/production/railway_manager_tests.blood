@@ -132,7 +132,7 @@ test "a manager or a province that does not fit together refuses all three table
 }
 
 test "neighbours come by rising number, and none is the province itself" {
-    for (pairs, is_right) in [([(2, 1), (3, 1)], true), ([(3, 1), (2, 1)], false), ([(2, 1), (2, 1)], false), ([(1, 1), (3, 1)], false), ([(0, 1), (3, 1)], false), ([(-2, 1), (3, 1)], false)] {
+    for (pairs, is_right) in [([(2i32, 1i32), (3, 1)], true), ([(3, 1), (2, 1)], false), ([(2, 1), (2, 1)], false), ([(1, 1), (3, 1)], false), ([(0, 1), (3, 1)], false), ([(-2, 1), (3, 1)], false)] {
         let rails = Railways.new(3, 3)
         rails.lay(1, pairs, [0, 0, 0])
         let found = laid(rails, [])
@@ -146,7 +146,8 @@ priv fn many_provinces(pairs: u64, levels: u64) -> Railways {
     let rails = Railways.new(count, levels)
     for id in 1..=count {
         let others: Vec<(i32, i32)> = [(other.to_i32(), other.to_i32() - 2) for other in 1..=pairs + 1 if other != id]
-        rails.lay(id, others[..pairs], [i.to_i32() - 2 for i in 0..levels])
+        let by_place: Vec<i32> = [i.to_i32() - 2 for i in 0..levels]
+        rails.lay(id, others[..pairs], by_place)
         rails.build(id, 1, 1)
     }
     rails
@@ -276,12 +277,12 @@ priv fn state_shares(works: Works, holes: [u64], count: u64) -> Vec<Result<i64, 
 }
 
 test "infrastructure is the sound levels by the most there may be, as the kind says it for provinces, states or neither" {
-    for (of_province, of_state, else_, healthy, expected) in [(4, 8, 5, 2, 50_000i64), (0, 8, 5, 2, 25_000), (0, -2, 5, 2, 40_000), (0, 0, -5, -2, 40_000), (0, 0, 0, 2, 0xffff_ffff)] {
+    for (of_province, of_state, else_, healthy, expected) in [(4i32, 8i32, 5i32, 2i16, 50_000i64), (0, 8, 5, 2, 25_000), (0, -2, 5, 2, 40_000), (0, 0, -5, -2, 40_000), (0, 0, 0, 2, 0xffff_ffff)] {
         let works = built_states()
         works.i32(INFRASTRUCTURE + TEMPLATE_PROVINCE_MAXIMUM.offset, of_province)
         works.i32(INFRASTRUCTURE + TEMPLATE_STATE_MAXIMUM.offset, of_state)
         works.global(DEFAULT_MAXIMUM, [else_.to_u32().to_u64()])
-        works.i16(built_state(0) + 0x300 + engine.world.Building.HEALTHY_LEVEL.offset, healthy.to_i16())
+        works.i16(built_state(0) + 0x300 + engine.world.Building.HEALTHY_LEVEL.offset, healthy)
         assert state_shares(works, [], 1) == [.Ok(expected)]
     }
 }

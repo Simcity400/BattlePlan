@@ -1,0 +1,605 @@
+/// Objects that no recorded run holds, put into the recorded hour: railway guns on their way, contracts and lend-lease, supply
+/// that is cut off, and production lines of every kind. What the readers then ask for and nobody recorded is made up too.
+namespace parity_e12
+
+/// Where the made-up objects lie. The game has nothing there.
+priv const YARD: u64 = 0x3000_0000_0000
+
+/// `order` are the numbers of the words, each once.
+priv struct Made { words: Map<u64, u64>, order: Vec<u64>, next: u64 }
+
+priv fn Made.new() -> Made { Made { words: Map.new(), order: [], next: YARD } }
+priv fn Made.set(mut made: Made, word: u64, value: u64) {
+    if !made.words.contains(word) { made.order.push(word) }
+    made.words.insert(word, value)
+}
+/// Room for an object, all zeros.
+priv fn Made.room(mut made: Made, length: u64) -> u64 {
+    let at = made.next
+    let words = (length + 15) / 16 * 2 + 2
+    for i in 0..words { made.set(at / 8 + i, 0) }
+    made.next = at + words * 8
+    at
+}
+priv fn Made.bytes(mut made: Made, at: u64, bytes: [u8]) needs { engine.memory.Game } {
+    for i in 0..bytes.len() {
+        let word = (at + i) / 8
+        let held = if made.words.lookup(word) is .Some(known) { known } else { engine.memory.read<u64>(word * 8) ?? 0 }
+        let shift = (at + i) % 8 * 8
+        made.set(word, (held & ~(0xffu64 << shift)) | (bytes[i].to_u64() << shift))
+    }
+}
+priv fn Made.u64(mut made: Made, at: u64, value: u64) needs { engine.memory.Game } {
+    made.bytes(at, eight(value))
+}
+priv fn Made.i64(mut made: Made, at: u64, value: i64) needs { engine.memory.Game } { made.u64(at, value.to_u64()) }
+priv fn Made.u32(mut made: Made, at: u64, value: u32) needs { engine.memory.Game } {
+    made.bytes(at, eight(value.to_u64())[..4])
+}
+priv fn Made.i32(mut made: Made, at: u64, value: i32) needs { engine.memory.Game } { made.u32(at, value.to_u32()) }
+priv fn Made.u8(mut made: Made, at: u64, value: u8) needs { engine.memory.Game } { made.bytes(at, [value]) }
+priv fn Made.table(mut made: Made, at: u64, table: exe.Rva) needs { engine.memory.Game } { made.u64(at, exe.sites.at(table) ?? 0) }
+priv fn Made.global(mut made: Made, place: exe.Rva, value: i64) needs { engine.memory.Game } { if exe.sites.at(place) is .Some(at) { made.i64(at, value) } }
+priv fn Made.header(mut made: Made, at: u64, data: u64, count: u32) needs { engine.memory.Game } {
+    made.u64(at, data)
+    made.u32(at + 8, count)
+    made.u32(at + 12, count)
+}
+/// A list of its own for these words.
+priv fn Made.list(mut made: Made, at: u64, values: [u64]) needs { engine.memory.Game } {
+    let data = made.room(values.len() * 8)
+    for i in 0..values.len() { made.u64(data + i * 8, values[i]) }
+    made.header(at, data, values.len().to_u32())
+}
+priv fn Made.numbers(mut made: Made, at: u64, values: [u32]) needs { engine.memory.Game } {
+    let data = made.room(values.len() * 4)
+    for i in 0..values.len() { made.u32(data + i * 4, values[i]) }
+    made.header(at, data, values.len().to_u32())
+}
+priv fn Made.text(mut made: Made, at: u64, text: str) needs { engine.memory.Game } {
+    let is_short = text.len() <= 15
+    let place = if is_short { at } else { made.room(text.len() + 1) }
+    made.bytes(place, std.bytes.of_str(text))
+    made.u8(place + text.len(), 0)
+    if !is_short { made.u64(at, place) }
+    made.u64(at + 16, text.len())
+    made.u64(at + 24, if is_short { 15 } else { text.len() })
+}
+/// Pairs of a key and a number, sixteen bytes each.
+priv fn Made.pairs(mut made: Made, at: u64, pairs: [(u32, i64)]) needs { engine.memory.Game } {
+    let data = made.room(pairs.len() * 16)
+    for i in 0..pairs.len() {
+        made.u32(data + i * 16, pairs[i].0)
+        made.i64(data + i * 16 + 8, pairs[i].1)
+    }
+    made.header(at, data, pairs.len().to_u32())
+}
+/// Equipment with its amounts, and the archetypes that stand before it.
+priv fn Made.pool(mut made: Made, at: u64, entries: [(u64, i64)]) needs { engine.memory.Game } {
+    made.table(at, engine.equipment.EquipmentVariantPool.VTABLE_RVA)
+    let data = made.room(entries.len() * 16)
+    for i in 0..entries.len() {
+        made.u64(data + i * 16, entries[i].0)
+        made.i64(data + i * 16 + 8, entries[i].1)
+    }
+    made.header(at + engine.equipment.EquipmentVariantPool.ITEMS.offset, data, entries.len().to_u32())
+}
+/// The game's table of references with these handles, each at the place where the game's own search finds it.
+priv fn Made.registry(mut made: Made, root: u64, entries: [(u64, u64)]) needs { engine.memory.Game } {
+    let table = made.room(0x20)
+    let data = made.room(22 * 0x18)
+    let cells: Vec<Option<(u8, u64, u64)>> = Vec.filled(21, Option.None)
+    for (handle, object) in entries {
+        let hash = spread(handle)
+        let slot = ((hash >> 32) ^ hash) & 15
+        let own = (1u8, handle, object)
+        while slot < 21 {
+            let held = cells[slot]
+            if held is .Some(other) {
+                if other.0 < own.0 {
+                    cells[slot] = .Some(own)
+                    own = other
+                }
+            } else {
+                cells[slot] = .Some(own)
+                break
+            }
+            slot += 1
+            own.0 += 1
+        }
+    }
+    made.u64(table + engine.equipment.ReferenceRegistry.ENTRIES, data)
+    made.u32(table + engine.equipment.ReferenceRegistry.COUNT.offset, entries.len().to_u32())
+    made.u32(table + engine.equipment.ReferenceRegistry.MASK.offset, 15)
+    made.u8(table + engine.equipment.ReferenceRegistry.OVERFLOW_DISTANCE.offset, 6)
+    made.u8(data + 21 * 0x18 + 4, 0xff)
+    for i in 0..cells.len() {
+        let .Some((distance, handle, object)) = cells[i] else { continue }
+        made.u8(data + i * 0x18 + 4, distance)
+        made.u64(data + i * 0x18 + 8, handle)
+        made.u64(data + i * 0x18 + 16, object)
+    }
+    made.u64(root, table)
+}
+@overflow(wrap)
+priv fn spread(handle: u64) -> u64 { ((handle << 32) | (handle >> 32)) * game.values.native.reference_registry.HASH_MULTIPLIER }
+
+/// A country's resources, status or market, by the field that points there.
+priv fn part_of(country: engine.memory.Country, offset: u64) -> u64 needs { engine.memory.Game } { engine.memory.read<u64>(country.pointer + offset) ?? 0 }
+
+priv fn put_convoys(mut made: Made, at: u64, table: exe.Rva, handle: u32, efficiency: i64) needs { engine.memory.Game } {
+    made.table(at, table)
+    made.u32(at + 8, 4713)
+    made.u32(at + engine.parts.ResourceMap.CLIENT_HANDLE_ID.offset, handle)
+    made.u32(at + engine.parts.ResourceMap.CLIENT_CONVOYS.offset, 3 + handle % 7)
+    made.u32(at + engine.parts.ResourceMap.CLIENT_CONVOYS.offset + 4, 9)
+    made.i64(at + engine.parts.ResourceMap.CLIENT_EFFICIENCY_A.offset, 100_000)
+    made.i64(at + engine.parts.ResourceMap.CLIENT_EFFICIENCY_A.offset + 8, efficiency)
+    made.i32(at + engine.parts.ResourceMap.CLIENT_CONVOYS_BASE.offset, 11)
+}
+/// A way of its own from the first way that the hour has.
+priv fn known_way(state: u64) -> u64 needs { engine.memory.Game } {
+    let rows = engine.production.ResourceMapOutputs.new()
+    let _ = engine.production.ResourceMap.walk(state, mut rows)
+    if rows.clients.is_empty() { 0 } else { rows.clients[0].route_address }
+}
+
+/// Two agreements of lend-lease and two contracts between the first two countries.
+priv fn put_trade(state: u64, places: Places, mut made: Made) needs { engine.memory.Game } {
+    let (giver, taker) = (places.countries[0], places.countries[1])
+    let resources = part_of(giver, engine.country.Country.RESOURCES.offset)
+    let way = known_way(state)
+    let some = [places.variants[i * 7].pointer() for i in 0..4u64]
+    let lent: Vec<u64> = []
+    for i in 0..2u64 {
+        let at = made.room(0x380)
+        lent.push(at)
+        put_convoys(mut made, at, engine.parts.ResourceMap.LEND_LEASE_VTABLE_RVA, 900_001 + i.to_u32(), 60_000 + i.to_i64() * 39_000)
+        made.u64(at + 0xb0, resources)
+        made.u32(at + 0xb8, taker.id)
+        made.u64(at + 0xc0, way)
+        for k in 0..5u64 {
+            let pool = at + [0xd8u64, 0x118, 0x158, 0x298, 0x2d8][k]
+            made.pool(pool, [(some[(i + k) % 4], 100_000 * (k.to_i64() + 1) - 250_000), (some[(i + k + 1) % 4], 7)][..(k + i + 1) % 3])
+            made.u8(pool + engine.equipment.EquipmentVariantPool.ALLOW_ZERO.offset, (k % 2).to_u8())
+        }
+    }
+    made.list(resources + engine.parts.ResourceMap.LEND_LEASE_GIVEN.offset, lent)
+    made.list(part_of(taker, engine.country.Country.RESOURCES.offset) + engine.parts.ResourceMap.LEND_LEASE_RECEIVED.offset, [lent[1], lent[0]])
+
+    let contracts: Vec<u64> = []
+    for i in 0..2u64 {
+        let at = made.room(0x380)
+        contracts.push(at)
+        made.table(at, engine.production.PurchaseContract.VTABLE_RVA)
+        made.u64(at + 8, ((700 - i) << 32) | 81)
+        made.u8(at + 0x10, 1)
+        made.pool(at + 0x18, [(some[0], 1_234_567), (some[1], 99_999)])
+        made.u32(at + 0x58, giver.id)
+        made.u32(at + 0x5c, taker.id)
+        made.pool(at + 0x60, [(some[0], 5_000_000), (some[1], 0), (some[2], -4)])
+        put_subsidies(mut made, at + 0xa8, some[0])
+        put_levels(mut made, at + 0xc8, places)
+        made.i32(at + 0xc0, i.to_i32() + 1)
+        put_convoys(mut made, at + 0xf0, engine.parts.ResourceMap.CONTRACT_CLIENT_VTABLE_RVA, 900_011 + i.to_u32(), 100_000 - i.to_i64() * 77_000)
+        made.u64(at + 0xf0 + 0xc8, way)
+        made.i64(at + 0x1c0, -5)
+        made.i32(at + 0x1d0, 25)
+        for k in 0..3u64 { made.i64(at + 0x1e0 + k * 8, [std.i64.MAX, -123_456_789_012, 1 << 33][k]) }
+        made.i32(at + 0x25c, 2)
+    }
+    made.list(places.manager, contracts)
+    for (table, slot, first) in [(0x30u64, giver.canonical_slot, 1u64), (0x48, taker.canonical_slot, 0)] {
+        let rows = engine.memory.read<u64>(places.manager + table) ?? 0
+        made.list(rows + slot.to_u64() * 0x18, [contracts[first], contracts[1 - first]])
+    }
+    // What the countries themselves offer.
+    let market = part_of(giver, engine.country.Country.EQUIPMENT_MARKET_STATUS.offset)
+    put_levels(mut made, market + 0x10, places)
+    made.i64(market + 0x20, -99)
+    put_subsidies(mut made, market + 0x28, some[2])
+    made.u8(market + 0x60, 1)
+    if places.stocks.len() != 0 { made.pool(places.stocks[0], [(some[3], 12_000), (some[2], 5)]) }
+}
+priv fn put_subsidies(mut made: Made, at: u64, variant: u64) needs { engine.memory.Game } {
+    let kind = engine.memory.read<u64>(variant + exe.sites.after_strength(engine.equipment.EquipmentVariant.DEFINITION.original)) ?? 0
+    let data = made.room(3 * 0x30)
+    made.header(at, data, 3)
+    for i in 0..3u64 {
+        let entry = data + i * 0x30
+        made.i64(entry, i.to_i64() * 70_000 - 1)
+        made.u64(entry + 8, kind)
+        if i != 1 {
+            made.numbers(entry + 0x10, [1u32, 2, 900][..i + 1])
+            continue
+        }
+        let trigger = made.room(0x80)
+        made.table(trigger, exe.Rva { at: 0x29c00e8 })
+        made.text(trigger + 0x60, "is_a_friend_of_the_seller")
+        made.u64(entry + 0x10, trigger)
+        made.u8(entry + 0x28, 1)
+    }
+}
+/// Three price levels: a tree with its middle at the root.
+priv fn put_levels(mut made: Made, at: u64, places: Places) needs { engine.memory.Game } {
+    let head = made.room(0x28)
+    let nodes = [made.room(0x28), made.room(0x28), made.room(0x28)]
+    made.u64(at, head)
+    made.u64(at + 8, 3)
+    for (node, links) in [(head, [nodes[0], nodes[1], nodes[2]]), (nodes[1], [nodes[0], head, nodes[2]]), (nodes[0], [head, nodes[1], head]), (nodes[2], [head, nodes[1], head])] { for i in 0..3u64 { made.u64(node + i * 8, links[i]) } }
+    made.u8(head + 0x19, 1)
+    for i in 0..3u64 {
+        made.bytes(nodes[i] + 0x1c, eight(places.variants[i * 7].id))
+        made.i32(nodes[i] + 0x24, i.to_i32())
+    }
+}
+priv fn eight(value: u64) -> Vec<u8> { [(value >> (i * 8)).to_u8() for i in 0..8u64] }
+
+/// Supply that is cut off, railways that wait, and resources that pass.
+priv fn put_supply(state: u64, places: Places, mut made: Made) needs { engine.memory.Game } {
+    let supply = engine.memory.read<u64>(state + engine.world.GameState.SUPPLY_SYSTEM.offset) ?? 0
+    let systems = engine.memory.read<u64>(supply + engine.parts.ResourceMap.SUPPLY_COUNTRY_SYSTEMS.offset) ?? 0
+    for (which, entries) in [(0u64, 6u64), (1, 0), (2, 3)] {
+        let system = engine.memory.read<u64>(systems + places.countries[which].canonical_slot.to_u64() * 8) ?? 0
+        let buckets = made.room(13 * 0x18 + 8)
+        let cells: Vec<Option<(u8, u32, u32)>> = Vec.filled(12, Option.None)
+        for i in 0..entries {
+            let province = 11 + i.to_u32() * 8
+            let own = (1u8, province, (i % 2).to_u32())
+            let slot = ((province * 13 + (i % 2).to_u32()) & 7).to_u64()
+            while slot < 12 {
+                let held = cells[slot]
+                if held is .Some(other) {
+                    if other.0 < own.0 {
+                        cells[slot] = .Some(own)
+                        own = other
+                    }
+                } else {
+                    cells[slot] = .Some(own)
+                    break
+                }
+                slot += 1
+                own.0 += 1
+            }
+        }
+        for i in 0..cells.len() {
+            let .Some((distance, province, node)) = cells[i] else { continue }
+            made.u8(buckets + i * 0x18 + 4, distance)
+            made.u32(buckets + i * 0x18 + 8, province)
+            made.u32(buckets + i * 0x18 + 12, node)
+            made.i64(buckets + i * 0x18 + 16, i.to_i64() * 1_000_003 - 5)
+        }
+        made.u8(buckets + 14 * 0x18 + 4 - 0x18, 0xff)
+        made.u64(system + engine.world.CountrySupplySystem.DISRUPTED_BUCKETS.offset, buckets)
+        made.u32(system + engine.world.CountrySupplySystem.DISRUPTED_COUNT.offset, entries.to_u32())
+        made.u32(system + engine.world.CountrySupplySystem.DISRUPTED_MASK.offset, 7)
+        made.u8(system + engine.world.CountrySupplySystem.DISRUPTED_MAX_DISTANCE.offset, 5)
+    }
+    let kinds: Vec<engine.production.StrategicResourceRow> = []
+    let _ = try engine.production.StrategicResource.walk(mut kinds)
+    for i in 0..kinds.len() { if i % 2 == 0 { made.u32(kinds[i].address + engine.parts.StrategicResource.TEMPORARY_KEY.offset, 0x55 + i.to_u32()) } }
+    for i in 0..std.num.min(places.sources.len(), 9) {
+        let at = places.sources[i * 5 % places.sources.len()].pointer
+        made.u8(at + engine.parts.ResourceMap.STATE_TEMPORARY_FLAG.offset, (i % 2).to_u8())
+        made.i32(at + engine.parts.ResourceMap.STATE_TEMPORARY_LIST_COUNT.offset, (i % 3).to_i32())
+        made.pairs(at + engine.world.State.BASE_MODIFIERS.offset, [(0x55, i.to_i64() * 100_000), (0x57, -7), (0x59, 3)])
+    }
+    let manager = engine.memory.read<u64>(state + engine.world.GameState.RAIL_MANAGER.offset) ?? 0
+    made.numbers(manager + 0x20, [2, 17, 27])
+    if (try engine.production.RailwayManager.read_header(state)) is .Ok(header) {
+        for i in 0..40u32 {
+            let info = engine.memory.read<u64>(header.rail.element(i * 9 + 2, 8) ?? 0) ?? 0
+            if info == 0 { continue }
+            if i % 3 == 0 { made.i32(info + 0x58, i.to_i32() - 9) }
+            let building = engine.memory.read<u64>(info + 0x18) ?? 0
+            if building == 0 { continue }
+            made.bytes(building + engine.world.Building.LEVEL.offset, [(i % 5).to_u8(), 0, (i % 4).to_u8(), 0])
+            made.i64(building + engine.world.Building.PARTIAL_HEALTH.offset, i.to_i64() * 333_333)
+            if i % 7 == 6 { made.u64(info + 0x18, 0) }
+        }
+    }
+}
+
+/// A railway gun that is made up of whole parts. `at_sea` puts it on a ship.
+priv struct Gun { at: u64, handle: u64 }
+priv fn put_guns(state: u64, places: Places, mut made: Made) needs { engine.memory.Game } {
+    let (owner, other) = (places.countries[0], places.countries[1])
+    let rails = engine.production.RailRows.new()
+    let _ = engine.production.RailwayManager.walk_with_selection(state, mut rails)
+    let provinces = engine.memory.read<u64>(state + engine.world.GameState.PROVINCES.offset) ?? 0
+    let subunit = made.room(0x300)
+    made.table(subunit, engine.army.SubUnitDefinition.VTABLE_RVA)
+    made.u32(subunit + engine.army.SubUnitDefinition.TOKEN.offset, 17)
+    made.i64(subunit + engine.army.SubUnitDefinition.MAXIMUM_STRENGTH.offset, 1_000_000)
+    let group = made.room(0x300)
+    let group_handle: u64 = (77u64 << 32) | 53
+    made.table(group, engine.army.OrdersGroup.VTABLE_RVA)
+    made.u64(group + 8, group_handle)
+    made.table(group + 0x18, engine.parts.RailwayGun.ORDERS_GROUP_ASSIGNEE_VTABLE_RVA)
+    let transfer = made.room(0x100)
+    let transfer_handle: u64 = (8u64 << 32) | 4713
+    made.table(transfer, engine.ship.NavalUnitTransfer.VTABLE_RVA)
+    made.u64(transfer + 8, transfer_handle)
+    made.i32(transfer + 0x24, 1)
+    let handles: Vec<(u64, u64)> = [(transfer_handle, transfer)]
+    let guns: Vec<u64> = []
+    let designs: Vec<(u64, u64)> = []
+    for i in 0..6u64 {
+        let edge = rails.edges[i * 11]
+        let at = made.room(0x480)
+        let handle = ((100 + i) << 32) | 4713
+        guns.push(at)
+        handles.push((handle, at + 0x10))
+        made.table(at, engine.parts.RailwayGun.VTABLE_RVA)
+        made.u32(at + 8, 13)
+        made.table(at + 0x10, engine.parts.RailwayGun.SECONDARY_VTABLE_RVA)
+        made.u64(at + 0x18, handle)
+        made.i64(at + 0x38, 40_000)
+        made.i64(at + 0x40, 80_000 - i.to_i64())
+        made.i64(at + 0x50, 39_999)
+        if i < 2 {
+            let origins = made.room(2 * 0x30)
+            for k in 0..2u64 {
+                made.i64(origins + k * 0x30 + 0x10, 1000 + k.to_i64())
+                made.i64(origins + k * 0x30 + 0x18, -7)
+                made.i32(origins + k * 0x30 + 0x28, edge.from_province.to_i32())
+            }
+            made.header(at + 0x60, origins, 2)
+        }
+        if i % 2 == 1 { made.u64(at + engine.army.Army.ORDERS_GROUP.offset, group) }
+        made.u64(at + engine.army.Unit.STAT_BLOCK.offset, subunit)
+        made.u32(at + engine.army.Unit.ROSTER_OWNER.offset, owner.id)
+        made.u32(at + engine.army.Unit.EXPEDITIONARY_OWNER.offset, other.id)
+        made.u32(at + engine.army.Unit.LOGICAL_OWNER.offset, if i == 4 { other.id } else { owner.id })
+        let (from, to) = (engine.memory.read<u64>(provinces + edge.from_province.to_u64() * 8) ?? 0, engine.memory.read<u64>(provinces + edge.to_province.to_u64() * 8) ?? 0)
+        made.u64(at + engine.army.Unit.LOCATION.offset, from)
+        if i != 3 {
+            made.u64(at + engine.army.Unit.MOVEMENT_TARGET.offset, to)
+            made.numbers(at + engine.army.Unit.ORDINARY_ROUTE_DATA.offset, [edge.to_province, edge.from_province][..i % 2 + 1])
+            if i == 2 { made.numbers(at + engine.army.Unit.ALTERNATE_ROUTE_DATA.offset, [edge.from_province]) }
+        }
+        for province in [from, to] {
+            let definition = engine.memory.read<u64>(province + engine.world.Province.DEFINITION.offset) ?? 0
+            made.u8(definition + engine.world.ProvinceDefinition.TERRAIN_FLAGS.offset, 1)
+        }
+        made.i64(at + engine.army.Army.MOVEMENT_NUMERATOR.offset, 12_345 * i.to_i64())
+        made.u8(at + engine.army.Unit.RETREAT.offset, (i / 4).to_u8())
+        made.u8(at + engine.army.Unit.WITHDRAWAL.offset, (i % 3).to_u8())
+        made.u8(at + engine.army.Unit.EXILED.offset, if i == 1 { 1 } else { 0 })
+        made.i32(at + engine.army.Unit.QUEUED_ACTION_COUNT.offset, i.to_i32())
+        if i == 5 { made.u64(at + engine.army.Unit.NAVAL_TRANSFER_MEMBERSHIP.offset, transfer) }
+        made.text(at + 0x258, ["", "Long Max", "the gun that shelled the town", "Dora", "Leopold", "K5"][i])
+        made.i64(at + engine.parts.RailwayGun.CURRENT_STRENGTH.offset, 500_000)
+        made.i64(at + 0x400, if i == 4 { 0 } else { 100_000 })
+        made.i64(at + 0x410, 30_000 * i.to_i64())
+        made.i32(at + engine.parts.RailwayGun.REFERENCE_ENTRY_COUNT.offset, 1)
+        if i % 3 == 0 { made.u64(at + engine.parts.RailwayGun.ASSIGNEE.offset, group + 0x18) }
+        let variant = places.variants[i * 13]
+        designs.push((variant.id, variant.pointer()))
+        made.u64(at + 0x338, variant.id)
+        put_design(mut made, variant.pointer(), i)
+    }
+    let combat = put_combat(mut made, guns[2], owner.id, engine.memory.read<u64>(guns[2] + engine.army.Unit.LOCATION.offset) ?? 0, mut handles)
+    made.list(guns[2] + engine.army.Unit.COMBAT_REFERENCE_DATA.offset, [combat])
+    made.list(owner.pointer + engine.country.Country.RAILWAY_UNITS.offset, guns)
+    made.registry(exe.sites.at(engine.equipment.ReferenceRegistry.HIGH_ROOT_RVA) ?? 0, handles)
+    let low = exe.sites.at(engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA) ?? 0
+    made.registry(low + 53 * 8, [(group_handle, group)])
+    made.registry(low + 70 * 8, designs)
+    let status = part_of(owner, engine.country.Country.PRODUCTION_STATUS.offset)
+    let named = made.room(3 * 0xc8)
+    made.header(status + 0x178, named, 3)
+    for i in 0..3u64 {
+        let bonus = named + i * 0xc8
+        made.table(bonus, exe.Rva { at: 0x29ecff8 })
+        made.table(bonus + 0x40, exe.Rva { at: 0x2796998 })
+        made.i32(bonus + 0xc0, 7 + i.to_i32())
+        made.pairs(bonus + 0x48, [(62, 4_000), (63, 5_000 + i.to_i64())])
+    }
+    for (place, value) in [(0x33dfbe8u64, 5i64), (0x33e0ae0, 400_000), (0x33e10c8, 200_000), (0x33e36d0, -50_000), (0x33e2cc0, 300_000)] { made.global(exe.Rva { at: place }, value) }
+}
+priv fn put_combat(mut made: Made, gun: u64, country: u32, province: u64, mut handles: Vec<(u64, u64)>) -> u64 needs { engine.memory.Game } {
+    let combat = made.room(0x200)
+    let side = made.room(0x100)
+    let countries = made.room(0x10)
+    made.table(combat, engine.army.LandCombat.VTABLE_RVA)
+    made.u64(combat + engine.army.LandCombat.HANDLE.offset, (55u64 << 32) | 4713)
+    made.u64(combat + engine.army.LandCombat.ATTACKER.offset, side)
+    made.u64(combat + engine.army.LandCombat.PROVINCE.offset, province)
+    made.table(side, engine.army.LandCombatant.VTABLE_RVA)
+    made.u64(side + engine.army.LandCombatant.COMBAT.offset, combat)
+    made.u64(side + engine.army.LandCombatant.COUNTRIES.offset, countries)
+    made.u32(countries, country)
+    handles.push(((55u64 << 32) | 4713, combat))
+    combat
+}
+/// What a design's speed is worked out from: bonuses, an upgrade and two modules.
+priv fn put_design(mut made: Made, variant: u64, i: u64) needs { engine.memory.Game } {
+    let bonus = made.room(0x80)
+    made.table(bonus, exe.Rva { at: 0x27969f0 })
+    made.table(bonus + 0x38, exe.Rva { at: 0x2796998 })
+    made.pairs(bonus + 0x40, [(62, 20_000), (63, 1_000 * i.to_i64())])
+    made.list(variant + 0xd0, if i % 2 == 0 { [bonus, bonus][..] } else { [bonus][..] })
+    made.numbers(variant + 0xe8, [7u32, std.u32.MAX, 9, 7][..i % 5])
+    let organisation = variant + exe.sites.after_strength(0x490)
+    made.table(organisation, exe.Rva { at: 0x2796c00 })
+    made.pairs(organisation + 8, [(exe.sites.fixed(.MaximumSpeed), 30_000 - i.to_i64())])
+    let kind = engine.memory.read<u64>(variant + exe.sites.after_strength(engine.equipment.EquipmentVariant.DEFINITION.original)) ?? 0
+    for stat in [62u64, 63] { made.i64(kind + engine.equipment.EquipmentType.STATS_BASE.offset + stat * 8, 100_000 * stat.to_i64()) }
+    let upgrade = made.room(0x200)
+    made.table(upgrade, engine.parts.EquipmentUpgrade.VTABLE_RVA)
+    put_stats(mut made, upgrade + 0x40, 3_000, 8_000, 7_000)
+    let entries = made.room(16)
+    made.u64(entries, upgrade)
+    made.u8(entries + 8, i.to_u8())
+    made.header(variant + engine.equipment.EquipmentVariant.UPGRADES.offset + 8, entries, 1)
+    let modules = made.room(32)
+    for k in 0..2u64 {
+        let module = made.room(0x300)
+        made.table(module, engine.parts.EquipmentModule.VTABLE_RVA)
+        put_stats(mut made, module + 0x128, 4_000, k.to_i64() * 1_000 - 500, -9_000)
+        made.u64(modules + k * 16 + 8, module)
+    }
+    made.header(variant + engine.equipment.EquipmentVariant.MODULES.offset + 8, modules, 2)
+}
+priv fn put_stats(mut made: Made, at: u64, add: i64, average: i64, factor: i64) needs { engine.memory.Game } {
+    made.table(at, exe.Rva { at: 0x29b5d78 })
+    for (offset, value) in [(0x08u64, add), (0x28, average), (0x48, factor)] {
+        made.table(at + offset, exe.Rva { at: 0x2796940 })
+        made.pairs(at + offset + 8, [(61u32, 1i64), (62, value), (63, value + 11)][..if value % 3 == 0 { 3u64 } else { 2 }])
+    }
+}
+
+/// Lines of every kind in the third country's production, and a rocket and a railway in its queue.
+priv fn put_lines(places: Places, mut made: Made) needs { engine.memory.Game } {
+    let country = places.countries[2]
+    let status = part_of(country, engine.country.Country.PRODUCTION_STATUS.offset)
+    let lines: Vec<u64> = []
+    for i in 0..8u64 {
+        let at = made.room(0x200)
+        lines.push(at)
+        made.table(at, [engine.parts.MilitaryProductionLine.VTABLE_RVA, engine.parts.NavalProductionLine.VTABLE_RVA, engine.parts.ShipRefitProductionLine.VTABLE_RVA, engine.parts.RailwayGunProductionLine.VTABLE_RVA][i % 4])
+        made.u64(at + 8, ((500 + i) << 32) | 51)
+        made.u64(at + engine.parts.ProductionLine.PRODUCTION_STATUS.offset, status)
+        made.i32(at + 0x18, i.to_i32())
+        made.i64(at + 0x60, 77_000 - i.to_i64())
+        let variant = places.variants[i * 41 + 3].pointer()
+        made.u64(at + engine.equipment.ProductionStatusEquipmentLine.EQUIPMENT_VARIANT.offset, variant)
+        made.u8(at + engine.equipment.ProductionStatusEquipmentLine.CONVERSION.offset, (i % 3).to_u8())
+        made.u64(at + engine.equipment.ProductionStatusEquipmentLine.INDUSTRIAL_ORGANISATION_CID.offset, (3u64 << 32) | 79)
+        made.list(at + engine.equipment.ProductionStatusEquipmentLine.FACTORY_EFFICIENCIES.offset, [100_000u64, 5, std.u64.MAX][..i % 4 % 3 + 1])
+        let source = made.room(0x40)
+        made.u64(source + engine.parts.EquipmentConversionSource.SOURCE_VARIANT.offset, if i == 6 { 0 } else { places.variants[i].id })
+        made.list(at + engine.equipment.ProductionStatusEquipmentLine.CONVERSION_SOURCES.offset, [source][..(i + 1) % 2 + i % 2 * (i / 4)])
+        let context = try engine.production.ProductionModifiersContext.read()
+        if context is .Ok(known) { made.pairs(at + 0xa0, [(known.bonus_keys[i % 7], 4_000), (known.bonus_keys[(i + 2) % 7], -3), (known.bonus_keys[i % 7], 9)]) }
+        made.u8(at + 0xb8, (i % 2).to_u8())
+        made.i64(at + 0xd8, -25_000 * i.to_i64())
+    }
+    made.list(status + engine.equipment.ProductionStatus.LINES.offset, lines)
+
+    let railway = made.room(0x100)
+    made.table(railway, exe.Rva { at: 0x2aa4860 })
+    made.u64(railway + 8, (601u64 << 32) | 51)
+    made.u64(railway + engine.parts.ProductionLine.PRODUCTION_STATUS.offset, status)
+    made.i32(railway + 0x18, 5)
+    made.i64(railway + 0x28, 3_000_000)
+    made.i64(railway + 0x68, 44)
+    made.i32(railway + 0x78, 1)
+    made.i32(railway + 0x7c, 3)
+    made.u8(railway + 0x80, 1)
+    made.numbers(railway + 0x88, [2, 17, 27, 2])
+    made.i32(railway + 0xa0, 2)
+    let repair = made.room(0x100)
+    made.table(repair, exe.Rva { at: 0x29f8938 })
+    made.u64(repair + 8, (602u64 << 32) | 51)
+    made.u64(repair + engine.parts.ProductionLine.PRODUCTION_STATUS.offset, status)
+    made.i32(repair + 0x18, 2)
+    made.i32(repair + 0x1c, 1)
+    made.list(status + engine.equipment.ProductionStatus.CONSTRUCTION_LINES.offset, [railway, repair])
+
+    // Only the fourth country's queue has the rocket: its class is unknown to the queues.
+    let rockets = part_of(places.countries[3], engine.country.Country.PRODUCTION_STATUS.offset)
+    let variant = places.variants[5].pointer()
+    let queue: Vec<u64> = []
+    for i in 0..3u64 {
+        let at = made.room(0x100)
+        queue.push(at)
+        made.table(at, exe.Rva { at: 0x29f8a98 })
+        made.u64(at + 0x38, rockets)
+        made.u64(at + 0x40, if i == 2 { 0 } else { variant })
+        made.i64(at + 0x60, 175_003 * i.to_i64())
+    }
+    made.list(rockets + engine.equipment.ProductionStatus.LINES.offset, queue)
+}
+
+/// Hears which reads nobody can answer.
+service Missing { fn take() -> Vec<(u64, u64)> }
+layer Listening(): engine.memory.Memory, Missing needs { engine.memory.Memory } {
+    let missing: Shared<Mutex<Vec<(u64, u64)>>> = Shared.new_mutex<Vec<(u64, u64)>>([])
+
+    fn word(address: u64, width: u64) -> Option<u64> {
+        let answer = engine.memory.Memory.word(address, width)
+        if answer.is_none() { miss(missing, address, width) }
+        answer
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool {
+        let done = engine.memory.Memory.copy(address, mut to)
+        if !done { miss(missing, address, to.len()) }
+        done
+    }
+    fn rows(objects: [u64], parts: [engine.memory.Part], stride: u64, mut to: [u8]) -> u64 {
+        let whole = engine.memory.Memory.rows(objects, parts, stride, mut to)
+        if whole < objects.len() { for part in parts { miss(missing, objects[whole].wrapping_add(part.from), part.length) } }
+        whole
+    }
+    fn take() -> Vec<(u64, u64)> { Shared.with_mutex(missing) { mut kept => std.mem.take(mut kept) } }
+}
+priv fn miss(missing: Shared<Mutex<Vec<(u64, u64)>>>, address: u64, length: u64) { Shared.with_mutex(missing) { mut kept => kept.push((address, length)) } }
+
+@overflow(wrap)
+priv fn made_word(word: u64, choice: u64, known: u64) -> u64 {
+    let h = (word ^ (choice * 0x9e37_79b9_7f4a_7c15)) * 0xbf58_476d_1ce4_e5b9
+    h = (h ^ (h >> 29)) * 0x94d0_49bb_1331_11eb
+    h ^= h >> 32
+    match h % 16 {
+        8 => (h >> 8) % 5
+        9 => (h >> 8) % 5
+        10 => 1
+        11 => (h >> 8) % 200_000
+        12 => 0x1_0000_0001 * ((h >> 8) % 3)
+        13 => (0 - ((h >> 8) % 90_000).to_i64()).to_u64()
+        14 => 100_000
+        15 => known
+        _ => 0
+    }
+}
+/// Makes up each word of these reads that is not known. Answers whether there was one.
+priv fn Made.fill(mut made: Made, missing: [(u64, u64)], choice: u64, known: u64) -> bool needs { engine.memory.Game } {
+    let is_any = false
+    for (address, length) in missing {
+        if address < 0x1_0000 || address > 0x7fff_0000_0000 || length == 0 || length > 4_096 { continue }
+        for word in address / 8..=(address + length - 1) / 8 {
+            if made.words.contains(word) || engine.memory.read<u64>(word * 8).is_some() { continue }
+            made.set(word, made_word(word, choice, known))
+            is_any = true
+        }
+    }
+    is_any
+}
+
+/// The made-up additions to the hour at hand as the lines of a file: each has its name, and then the number and the value of
+/// every word.
+fn plants_for(state: u64, hour: i32, words: exe.keywords.KeywordTables, places: Places) -> str needs { engine.memory.Game } {
+    let lines = ""
+    let choice: u64 = 0
+    for name in ["anything", "trade", "supply", "guns", "lines"] {
+        let made = Made.new()
+        if name == "trade" { put_trade(state, places, mut made) }
+        else if name == "supply" { put_supply(state, places, mut made) }
+        else if name == "guns" { put_guns(state, places, mut made) }
+        else if name == "lines" { put_lines(places, mut made) }
+        choice += 1
+        let nobody = Holes { starts: [], lengths: [] }
+        for _ in 0..40 {
+            let missing: Vec<(u64, u64)> = []
+            provide { Damaged(0, 1, nobody, made.words), Listening() } {
+                let own = places_of(state)
+                let kept = Kept.new()
+                let ignored = ""
+                push_resources(state, own, mut ignored)
+                push_map(state, mut ignored)
+                push_equipment(state, own, mut ignored)
+                push_guns(state, .Some(hour), words, mut kept, mut ignored)
+                push_modifiers(state, own, mut ignored)
+                push_market(state, own, mut ignored)
+                push_construction(state, own, mut ignored)
+                missing = Missing.take()
+            }
+            if !made.fill(missing, choice, places.countries[0].pointer) { break }
+        }
+        lines.push("plant $name\n")
+        for word in made.order { lines.push("$word ${made.words.lookup(word) ?? 0}\n") }
+    }
+    lines
+}

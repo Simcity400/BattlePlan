@@ -6,21 +6,21 @@ namespace engine.production
 pub struct ResourceExchange {}
 
 priv const EXCHANGE_VTABLE: exe.Rva = exe.Rva { at: 0x29d8e60 }
-priv const ResourceExchange.REFERENCE: engine.memory.Field<ResourceExchange, u64> = engine.memory.Field { offset: 0x8 }
-priv const ResourceExchange.REGISTERED: engine.memory.Field<ResourceExchange, u8> = engine.memory.Field { offset: 0x10 }
-priv const ResourceExchange.OWNER: engine.memory.Field<ResourceExchange, u32> = engine.memory.Field { offset: 0x18 }
-priv const ResourceExchange.CONVOYS_ASSIGNED: engine.memory.Field<ResourceExchange, i32> = engine.memory.Field { offset: 0x28 }
-priv const ResourceExchange.CONVOYS_REQUIRED: engine.memory.Field<ResourceExchange, i32> = engine.memory.Field { offset: 0x2c }
-priv const ResourceExchange.EFFICIENCY_A: engine.memory.Field<ResourceExchange, i64> = engine.memory.Field { offset: 0x48 }
-priv const ResourceExchange.EFFICIENCY_B: engine.memory.Field<ResourceExchange, i64> = engine.memory.Field { offset: 0x50 }
+const ResourceExchange.REFERENCE: engine.memory.Field<ResourceExchange, u64> = engine.memory.Field { offset: 0x8 }
+const ResourceExchange.REGISTERED: engine.memory.Field<ResourceExchange, u8> = engine.memory.Field { offset: 0x10 }
+const ResourceExchange.OWNER: engine.memory.Field<ResourceExchange, u32> = engine.memory.Field { offset: 0x18 }
+const ResourceExchange.CONVOYS_ASSIGNED: engine.memory.Field<ResourceExchange, i32> = engine.memory.Field { offset: 0x28 }
+const ResourceExchange.CONVOYS_REQUIRED: engine.memory.Field<ResourceExchange, i32> = engine.memory.Field { offset: 0x2c }
+const ResourceExchange.EFFICIENCY_A: engine.memory.Field<ResourceExchange, i64> = engine.memory.Field { offset: 0x48 }
+const ResourceExchange.EFFICIENCY_B: engine.memory.Field<ResourceExchange, i64> = engine.memory.Field { offset: 0x50 }
 priv const EXCHANGE_EXPORTER: engine.memory.Field<ResourceExchange, u64> = engine.memory.Field { offset: 0x80 }
 priv const EXCHANGE_IMPORTER: engine.memory.Field<ResourceExchange, u32> = engine.memory.Field { offset: 0x88 }
-priv const ResourceExchange.RESOURCE: engine.memory.Field<ResourceExchange, u64> = engine.memory.Field { offset: 0x90 }
-priv const ResourceExchange.DELIVERED: engine.memory.Field<ResourceExchange, i64> = engine.memory.Field { offset: 0x98 }
+const ResourceExchange.RESOURCE: engine.memory.Field<ResourceExchange, u64> = engine.memory.Field { offset: 0x90 }
+const ResourceExchange.DELIVERED: engine.memory.Field<ResourceExchange, i64> = engine.memory.Field { offset: 0x98 }
 priv const EXCHANGE_FACTORIES: engine.memory.Field<ResourceExchange, i32> = engine.memory.Field { offset: 0xe0 }
-priv const ResourceExchange.ASSIGNED_FACTORIES: engine.memory.Field<ResourceExchange, i32> = engine.memory.Field { offset: 0xe4 }
-priv const ResourceExchange.NO_TRADE_INFLUENCE: engine.memory.Field<ResourceExchange, u8> = engine.memory.Field { offset: 0xe8 }
-priv const ResourceExchange.NO_RESOURCES: engine.memory.Field<ResourceExchange, u8> = engine.memory.Field { offset: 0xe9 }
+const ResourceExchange.ASSIGNED_FACTORIES: engine.memory.Field<ResourceExchange, i32> = engine.memory.Field { offset: 0xe4 }
+const ResourceExchange.NO_TRADE_INFLUENCE: engine.memory.Field<ResourceExchange, u8> = engine.memory.Field { offset: 0xe8 }
+const ResourceExchange.NO_RESOURCES: engine.memory.Field<ResourceExchange, u8> = engine.memory.Field { offset: 0xe9 }
 
 @derive(Copy, Eq, Default)
 pub struct ResourceExchangeRow {

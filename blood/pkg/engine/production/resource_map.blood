@@ -193,10 +193,10 @@ fn PointerPage.read(list: engine.memory.List, first: u32, stride: u64, offset: u
 
 @derive(Copy)
 priv struct Origin {}
-priv const Origin.STATE: engine.memory.Field<Origin, u64> = engine.memory.Field { offset: engine.parts.ResourceMap.ORIGIN_STATE.offset }
-priv const Origin.EFFICIENCY: engine.memory.Field<Origin, i64> = engine.memory.Field { offset: engine.parts.ResourceMap.ORIGIN_EFFICIENCY.offset }
-priv const Origin.ROUTE_FACTOR: engine.memory.Field<Origin, i64> = engine.memory.Field { offset: engine.parts.ResourceMap.ORIGIN_ROUTE_FACTOR.offset }
-priv const Origin.RIGHTS: engine.memory.Field<Origin, engine.memory.List> = engine.memory.Field { offset: engine.parts.ResourceMap.ORIGIN_RIGHTS.offset }
+const Origin.STATE: engine.memory.Field<Origin, u64> = engine.memory.Field { offset: engine.parts.ResourceMap.ORIGIN_STATE.offset }
+const Origin.EFFICIENCY: engine.memory.Field<Origin, i64> = engine.memory.Field { offset: engine.parts.ResourceMap.ORIGIN_EFFICIENCY.offset }
+const Origin.ROUTE_FACTOR: engine.memory.Field<Origin, i64> = engine.memory.Field { offset: engine.parts.ResourceMap.ORIGIN_ROUTE_FACTOR.offset }
+const Origin.RIGHTS: engine.memory.Field<Origin, engine.memory.List> = engine.memory.Field { offset: engine.parts.ResourceMap.ORIGIN_RIGHTS.offset }
 priv const NO_ORIGINS: str = "origin list unreadable"
 priv const NULL_ORIGIN: str = "null origin in a live list"
 priv const LOST_ORIGIN: str = "origin unreadable"

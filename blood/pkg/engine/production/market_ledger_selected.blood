@@ -4,10 +4,10 @@ namespace engine.production
 
 @derive(Copy)
 priv struct PoolGroup {}
-priv const PoolGroup.STRIDE: u64 = 24
-priv const PoolGroup.ARCHETYPE: engine.memory.Field<PoolGroup, u64> = engine.memory.Field { offset: 0 }
-priv const PoolGroup.FIRST: engine.memory.Field<PoolGroup, u32> = engine.memory.Field { offset: 8 }
-priv const PoolGroup.COUNT: engine.memory.Field<PoolGroup, u32> = engine.memory.Field { offset: 12 }
+const PoolGroup.STRIDE: u64 = 24
+const PoolGroup.ARCHETYPE: engine.memory.Field<PoolGroup, u64> = engine.memory.Field { offset: 0 }
+const PoolGroup.FIRST: engine.memory.Field<PoolGroup, u32> = engine.memory.Field { offset: 8 }
+const PoolGroup.COUNT: engine.memory.Field<PoolGroup, u32> = engine.memory.Field { offset: 12 }
 
 priv const LOST_OPERAND: str = "market selected pool operand unreadable"
 priv const SELECTED: Words = Words { behind: LOST_OPERAND, lost: LOST_OPERAND }

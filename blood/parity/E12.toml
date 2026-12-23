@@ -1,0 +1,19 @@
+folders = ["pkg/engine/production"]
+
+[[case]]
+kind = "trace"
+what = "every reader of engine.production at each of 25 hours of a recorded day of the game: 5.4 million lines"
+rust = "blood/apps/parity/E12/production.rs"
+blood = "parity_e12 GAME_FILE day.trace 25 0 20000 0 50 - OUT"
+
+[[case]]
+kind = "trace"
+what = "the same over one hour, and again 40 times with one word in 5,000 changed or gone"
+rust = "blood/apps/parity/E12/production.rs"
+blood = "parity_e12 GAME_FILE paused.trace 1 40 5000 0 50 - OUT"
+
+[[case]]
+kind = "vectors"
+what = "the same hour with made-up railway guns, contracts, lend-lease, supply that is cut off, railways that wait and lines of every kind, each whole and damaged"
+rust = "blood/apps/parity/E12/production.rs"
+blood = "parity_e12 GAME_FILE paused.trace 1 0 20000 40 50 made.words OUT"

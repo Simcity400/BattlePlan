@@ -25,7 +25,6 @@ priv fn trading_world(length: u64) -> Works {
         works.list(HOLDINGS[i] + engine.parts.CountryResources.EXPORT_BUCKETS.offset, BUCKETS[i], 2)
         for pool in 0..POOL_COUNT {
             let amounts = HELD_AMOUNTS + i * 0x800 + pool * 0x80
-            works.table(HOLDINGS[i] + POOLS[pool].offset, engine.world.StrategicResourcePool.VTABLE_RVA)
             works.list(HOLDINGS[i] + POOLS[pool].offset + 8, amounts, 2)
             works.i64(amounts + 16, 4_294_967_297 + pool.to_i64())
             works.u32(amounts + 24, 19)
@@ -93,9 +92,7 @@ priv fn holdings(works: Works, holes: [u64], known: [StrategicResourceRow]) -> R
 
 test "what a country has of a resource keeps every bit of its nine amounts" {
     let works = trading_world(0)
-    // The second pool is the adjustment.
-    let place = (0..POOL_COUNT).to_vec().position { pool => POOLS[pool].offset == engine.parts.CountryResources.ADJUSTMENT_POOL.offset } ?? 0
-    works.i64(HELD_AMOUNTS + place * 0x80 + 16, -4_294_967_297)
+    for pool in 0..POOL_COUNT { if POOLS[pool].offset == engine.parts.CountryResources.ADJUSTMENT_POOL.offset { works.i64(HELD_AMOUNTS + pool * 0x80 + 16, -4_294_967_297) } }
     let rows = holdings(works, [], [METAL_ROW]).ok() ?? []
     assert rows.len() == 2 && rows[0].country == 5 && rows[0].resource == 1 && rows[1].country == 7
     assert rows[0].adjustment == -4_294_967_297 && rows[0].produced == 4_294_967_297 && rows[0].exported == 4_294_967_305

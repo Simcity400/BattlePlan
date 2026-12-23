@@ -154,7 +154,7 @@ priv const BUILDER_IDENTITY: ConstructionIcSitesIdentity = ConstructionIcSitesId
 priv const RAILWAY_IDENTITY: ConstructionIcSitesIdentity = ConstructionIcSitesIdentity { country: 5, building_type: 0, target_flags: 0, target_location: 0, target_state: 0, target_country: 0, route_first: .Some(7), route_last: .Some(7) }
 
 test "a count is told as it was before the game clears it" {
-    for count in [0, 1, std.i32.MAX, std.i32.MIN] {
+    for count in [0i32, 1, std.i32.MAX, std.i32.MIN] {
         let works = queued_world()
         works.i32(BUILDER + engine.parts.ProductionLine.AMOUNT.offset, count)
         provide { engine.memory.Memory.Recorded(works.image()), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } {
@@ -194,24 +194,24 @@ test "a line that was finished with its partner is checked against the queue it 
     let works = queued_world()
     works.i32(BUILDER + engine.parts.ProductionLine.AMOUNT.offset, 0)
     works.i32(BUILDER + LINE_PRIORITY.offset, 0)
-    assert linked(works, [], QUEUE_STATUS) == .Ok(ConstructionIcSitesCompletion { line: BUILDER_NUMBER, identity: .Some(BUILDER_IDENTITY), hour: 120, cancelled: false })
-    assert why(linked(works, [], QUEUE_STATUS + 1)) == "linked construction completion owner mismatch"
-    assert why(linked(works, [GAME + engine.world.GameState.CURRENT_HOUR.offset], QUEUE_STATUS)) == "construction completion hour unreadable"
+    assert finished_together(works, [], QUEUE_STATUS) == .Ok(ConstructionIcSitesCompletion { line: BUILDER_NUMBER, identity: .Some(BUILDER_IDENTITY), hour: 120, cancelled: false })
+    assert why(finished_together(works, [], QUEUE_STATUS + 1)) == "linked construction completion owner mismatch"
+    assert why(finished_together(works, [GAME + engine.world.GameState.CURRENT_HOUR.offset], QUEUE_STATUS)) == "construction completion hour unreadable"
     works.u64(QUEUE, BUILDER + 1)
-    assert why(linked(works, [], QUEUE_STATUS)) == "linked construction completion roster receiver mismatch"
+    assert why(finished_together(works, [], QUEUE_STATUS)) == "linked construction completion roster receiver mismatch"
     works.i32(BUILDER + LINE_PRIORITY.offset, 2)
-    assert why(linked(works, [], QUEUE_STATUS)) == "linked construction completion roster index invalid"
+    assert why(finished_together(works, [], QUEUE_STATUS)) == "linked construction completion roster index invalid"
     works.i32(BUILDER + engine.parts.ProductionLine.AMOUNT.offset, 1)
-    assert why(linked(works, [], QUEUE_STATUS)) == "linked construction completion amount is not zero"
+    assert why(finished_together(works, [], QUEUE_STATUS)) == "linked construction completion amount is not zero"
 }
-priv fn linked(works: Works, holes: [u64], status: u64) -> Result<ConstructionIcSitesCompletion, engine.memory.Refused> { provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { try ConstructionIcSites.linked_completion(status, BUILDER) } }
+priv fn finished_together(works: Works, holes: [u64], status: u64) -> Result<ConstructionIcSitesCompletion, engine.memory.Refused> { provide { engine.memory.Memory.Recorded(works.torn(holes)), exe.sites.Sites.Synthetic(PLANTED), engine.memory.Known.Nothing } { try ConstructionIcSites.linked_completion(status, BUILDER) } }
 
 test "what the game is about to spend comes with the line's partner and the cheat" {
     let works = queued_world()
     works.i64(BUILDER + LINE_BANK.offset, 50_000)
     works.u64(BUILDER + LINE_LINKED.offset, std.u64.MAX)
     let plain = ConstructionIcSitesOperands { line: BUILDER_NUMBER, identity: .Some(BUILDER_IDENTITY), bank: 50_000, cost: 9_876_543_210, speed: -4_321_098_765, repair: false, partner: .None, instant: false }
-    for levels in [-1, 0, 2] {
+    for levels in [-1i32, 0, 2] {
         works.i32(BUILDER + LINE_REPAIR_LEVELS.offset, levels)
         assert spending(works, [], BUILDER, false) == .Ok(ConstructionIcSitesOperands { repair: levels > 0, ..plain })
         assert spending(works, [QUEUE_STATUS], BUILDER, false) == .Ok(ConstructionIcSitesOperands { repair: levels > 0, identity: .None, ..plain })
@@ -242,7 +242,7 @@ test "a line's levels, and what its partner at the same building still builds" {
 }
 
 test "a railway is built at once for the country that is looked at" {
-    for (playing, observed, is_instant) in [(5, 0u32, true), (6, 0, true), (7, 5, false), (0, 5, true), (-1, 6, true), (0, 7, false), (0, 0, false)] {
+    for (playing, observed, is_instant) in [(5i32, 0u32, true), (6, 0, true), (7, 5, false), (0, 5, true), (-1, 6, true), (0, 7, false), (0, 0, false)] {
         for flag in [0u8, 1] {
             let works = queued_world()
             works.global_bytes(INSTANT_CONSTRUCTION, [flag])

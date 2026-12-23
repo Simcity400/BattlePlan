@@ -114,9 +114,15 @@ fn push_rails(state: u64, places: Places, mut kept: Kept, mut out: str) needs { 
     let held = engine.production.RailRows.new()
     let carried = engine.production.RailwayManager.walk_with_selection_carried(state, mut held, mut kept.rails)
     out.push("carried rails")
-    all(mut out, [carried.provinces, carried.edges, carried.buildings])
-    all(mut out, kept.rails.counts)
+    for outcome in [carried.provinces.clone(), carried.edges.clone(), carried.buildings.clone()] { outcome.e12_cells(mut out) }
     out.push("\n")
+    // How far the two sides came in a refused walk is not the same, and nobody goes on with what they kept of it.
+    if carried.provinces is .Unavailable(_) || carried.edges is .Unavailable(_) || carried.buildings is .Unavailable(_) { kept.rails = Keep.new() }
+    else {
+        out.push("carried rails")
+        all(mut out, kept.rails.counts)
+        out.push("\n")
+    }
     for i in 0..held.cooldowns.len() { if i >= rows.cooldowns.len() || rows.cooldowns[i] != held.cooldowns[i] { say(mut out, "carried province", (i, held.cooldowns[i])) } }
     for i in 0..held.edges.len() { if i >= rows.edges.len() || rows.edges[i] != held.edges[i] { say(mut out, "carried edge", (i, held.edges[i])) } }
     for i in 0..held.buildings.len() {

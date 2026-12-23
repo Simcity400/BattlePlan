@@ -38,59 +38,59 @@ priv const COUNTRY_BORDERS: engine.memory.Field<engine.country.Country, engine.m
 /// A stretch of a country's border, and in it one entry for each neighbour with the provinces on both sides.
 @derive(Copy)
 priv struct BorderHolder {}
-priv const BorderHolder.COUNTRIES: engine.memory.Field<BorderHolder, engine.memory.List> = engine.memory.Field { offset: 0x48 }
+const BorderHolder.COUNTRIES: engine.memory.Field<BorderHolder, engine.memory.List> = engine.memory.Field { offset: 0x48 }
 @derive(Copy)
 priv struct BorderCountry {}
-priv const BorderCountry.STRIDE: u64 = 0x40
-priv const BorderCountry.COUNTRY: engine.memory.Field<BorderCountry, u32> = engine.memory.Field { offset: 0 }
-priv const BorderCountry.OWN_PROVINCES: engine.memory.Field<BorderCountry, engine.memory.List> = engine.memory.Field { offset: 0x8 }
-priv const BorderCountry.OTHER_PROVINCES: engine.memory.Field<BorderCountry, engine.memory.List> = engine.memory.Field { offset: 0x20 }
+const BorderCountry.STRIDE: u64 = 0x40
+const BorderCountry.COUNTRY: engine.memory.Field<BorderCountry, u32> = engine.memory.Field { offset: 0 }
+const BorderCountry.OWN_PROVINCES: engine.memory.Field<BorderCountry, engine.memory.List> = engine.memory.Field { offset: 0x8 }
+const BorderCountry.OTHER_PROVINCES: engine.memory.Field<BorderCountry, engine.memory.List> = engine.memory.Field { offset: 0x20 }
 priv const PROVINCE_UNITS: engine.memory.Field<engine.world.Province, engine.memory.List> = engine.memory.Field { offset: 0x110 }
 
 @derive(Copy)
 priv struct TradeFleet {}
-priv const TradeFleet.FORCES: engine.memory.Field<TradeFleet, engine.memory.List> = engine.memory.Field { offset: 0xb8 }
+const TradeFleet.FORCES: engine.memory.Field<TradeFleet, engine.memory.List> = engine.memory.Field { offset: 0xb8 }
 @derive(Copy)
 priv struct TradeForce {}
-priv const TradeForce.OWNER: engine.memory.Field<TradeForce, u32> = engine.memory.Field { offset: 0x1d8 }
-priv const TradeForce.LOCATION: engine.memory.Field<TradeForce, u64> = engine.memory.Field { offset: 0x1f0 }
+const TradeForce.OWNER: engine.memory.Field<TradeForce, u32> = engine.memory.Field { offset: 0x1d8 }
+const TradeForce.LOCATION: engine.memory.Field<TradeForce, u64> = engine.memory.Field { offset: 0x1f0 }
 /// What each country knows of the task force.
-priv const TradeForce.SEEN_BY: engine.memory.Field<TradeForce, engine.memory.List> = engine.memory.Field { offset: 0x278 }
-priv const TradeForce.SHIPS: engine.memory.Field<TradeForce, engine.memory.List> = engine.memory.Field { offset: 0x348 }
+const TradeForce.SEEN_BY: engine.memory.Field<TradeForce, engine.memory.List> = engine.memory.Field { offset: 0x278 }
+const TradeForce.SHIPS: engine.memory.Field<TradeForce, engine.memory.List> = engine.memory.Field { offset: 0x348 }
 @derive(Copy)
 priv struct ForceSeen {}
-priv const ForceSeen.STRIDE: u64 = 24
-priv const ForceSeen.COUNTRY: engine.memory.Field<ForceSeen, u32> = engine.memory.Field { offset: 0 }
-priv const ForceSeen.STATUS: engine.memory.Field<ForceSeen, i8> = engine.memory.Field { offset: 16 }
+const ForceSeen.STRIDE: u64 = 24
+const ForceSeen.COUNTRY: engine.memory.Field<ForceSeen, u32> = engine.memory.Field { offset: 0 }
+const ForceSeen.STATUS: engine.memory.Field<ForceSeen, i8> = engine.memory.Field { offset: 16 }
 
 /// A province right beside another one, in its definition.
 @derive(Copy)
 priv struct BesideProvince {}
-priv const BesideProvince.STRIDE: u64 = 0x30
-priv const BesideProvince.PROVINCE: engine.memory.Field<BesideProvince, u32> = engine.memory.Field { offset: 8 }
+const BesideProvince.STRIDE: u64 = 0x30
+const BesideProvince.PROVINCE: engine.memory.Field<BesideProvince, u32> = engine.memory.Field { offset: 8 }
 priv const DEFINITION_X: engine.memory.Field<engine.world.ProvinceDefinition, i32> = engine.memory.Field { offset: 0xb0 }
 priv const DEFINITION_Y: engine.memory.Field<engine.world.ProvinceDefinition, i32> = engine.memory.Field { offset: 0xb4 }
 @derive(Copy)
 priv struct TradeMap {}
-priv const TradeMap.WIDTH: engine.memory.Field<TradeMap, i32> = engine.memory.Field { offset: 0x40 }
-priv const TradeMap.DEFINITIONS: engine.memory.Field<TradeMap, engine.memory.List> = engine.memory.Field { offset: 0x268 }
+const TradeMap.WIDTH: engine.memory.Field<TradeMap, i32> = engine.memory.Field { offset: 0x40 }
+const TradeMap.DEFINITIONS: engine.memory.Field<TradeMap, engine.memory.List> = engine.memory.Field { offset: 0x268 }
 
 priv const RELATION_OPINIONS: engine.memory.Field<engine.country.RelationStatus, engine.memory.List> = engine.memory.Field { offset: 0x100 }
 /// An opinion that a script gave one country of another, and its definition.
 @derive(Copy)
 priv struct OpinionModifier {}
-priv const OpinionModifier.DEFINITION: engine.memory.Field<OpinionModifier, u64> = engine.memory.Field { offset: 0x28 }
-priv const OpinionModifier.VALUE: engine.memory.Field<OpinionModifier, i64> = engine.memory.Field { offset: 0x30 }
+const OpinionModifier.DEFINITION: engine.memory.Field<OpinionModifier, u64> = engine.memory.Field { offset: 0x28 }
+const OpinionModifier.VALUE: engine.memory.Field<OpinionModifier, i64> = engine.memory.Field { offset: 0x30 }
 @derive(Copy)
 priv struct OpinionDefinition {}
-priv const OpinionDefinition.KIND: engine.memory.Field<OpinionDefinition, u32> = engine.memory.Field { offset: 0x8 }
-priv const OpinionDefinition.VALUE: engine.memory.Field<OpinionDefinition, i16> = engine.memory.Field { offset: 0x70 }
-priv const OpinionDefinition.IS_FOR_TRADE: engine.memory.Field<OpinionDefinition, u8> = engine.memory.Field { offset: 0x79 }
+const OpinionDefinition.KIND: engine.memory.Field<OpinionDefinition, u32> = engine.memory.Field { offset: 0x8 }
+const OpinionDefinition.VALUE: engine.memory.Field<OpinionDefinition, i16> = engine.memory.Field { offset: 0x70 }
+const OpinionDefinition.IS_FOR_TRADE: engine.memory.Field<OpinionDefinition, u8> = engine.memory.Field { offset: 0x79 }
 /// What the kinds of relations are worth to the country that began one, and to the other.
 @derive(Copy)
 priv struct OpinionDatabase {}
-priv const OpinionDatabase.FORWARD: engine.memory.Field<OpinionDatabase, engine.memory.List> = engine.memory.Field { offset: 0x28 }
-priv const OpinionDatabase.REVERSE: engine.memory.Field<OpinionDatabase, engine.memory.List> = engine.memory.Field { offset: 0x40 }
+const OpinionDatabase.FORWARD: engine.memory.Field<OpinionDatabase, engine.memory.List> = engine.memory.Field { offset: 0x28 }
+const OpinionDatabase.REVERSE: engine.memory.Field<OpinionDatabase, engine.memory.List> = engine.memory.Field { offset: 0x40 }
 
 priv const NO_OPERAND: str = "trade influence operand unreadable"
 priv const NO_ELEMENT: str = "trade influence element unreadable"

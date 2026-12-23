@@ -4,13 +4,13 @@ namespace engine.production
 @derive(Copy)
 priv struct RailwayProductionLine {}
 priv const RAILWAY_LINE_VTABLE: exe.Rva = exe.Rva { at: 0x2aa4860 }
-priv const RailwayProductionLine.BASE_LEVEL: engine.memory.Field<RailwayProductionLine, i32> = engine.memory.Field { offset: 0x78 }
-priv const RailwayProductionLine.TARGET_LEVEL: engine.memory.Field<RailwayProductionLine, i32> = engine.memory.Field { offset: 0x7c }
+const RailwayProductionLine.BASE_LEVEL: engine.memory.Field<RailwayProductionLine, i32> = engine.memory.Field { offset: 0x78 }
+const RailwayProductionLine.TARGET_LEVEL: engine.memory.Field<RailwayProductionLine, i32> = engine.memory.Field { offset: 0x7c }
 /// 1 once the line was cancelled or is done.
 priv const RAILWAY_COMPLETED: engine.memory.Field<RailwayProductionLine, u8> = engine.memory.Field { offset: 0x80 }
-priv const RailwayProductionLine.ROUTE: engine.memory.Field<RailwayProductionLine, engine.memory.List> = engine.memory.Field { offset: 0x88 }
-priv const RailwayProductionLine.CURRENT_SEGMENT: engine.memory.Field<RailwayProductionLine, i32> = engine.memory.Field { offset: 0xa0 }
-priv const RailwayProductionLine.REMAINING_COST: engine.memory.Field<RailwayProductionLine, i64> = engine.memory.Field { offset: 0xa8 }
+const RailwayProductionLine.ROUTE: engine.memory.Field<RailwayProductionLine, engine.memory.List> = engine.memory.Field { offset: 0x88 }
+const RailwayProductionLine.CURRENT_SEGMENT: engine.memory.Field<RailwayProductionLine, i32> = engine.memory.Field { offset: 0xa0 }
+const RailwayProductionLine.REMAINING_COST: engine.memory.Field<RailwayProductionLine, i64> = engine.memory.Field { offset: 0xa8 }
 
 /// The provinces of the line are `route_len` numbers from `route_start` on in the list that was filled beside the rows.
 @derive(Copy, Eq, Default)

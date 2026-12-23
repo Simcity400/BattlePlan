@@ -34,10 +34,10 @@ priv const PRODUCER_RAILWAY_GUN: u64 = 2
 /// A line that builds rockets.
 @derive(Copy)
 priv struct RocketLine {}
-priv const RocketLine.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f8a98 }
-priv const RocketLine.STATUS: engine.memory.Field<RocketLine, u64> = engine.memory.Field { offset: 0x38 }
-priv const RocketLine.VARIANT: engine.memory.Field<RocketLine, u64> = engine.memory.Field { offset: 0x40 }
-priv const RocketLine.SPEED: engine.memory.Field<RocketLine, i64> = engine.memory.Field { offset: 0x60 }
+const RocketLine.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f8a98 }
+const RocketLine.STATUS: engine.memory.Field<RocketLine, u64> = engine.memory.Field { offset: 0x38 }
+const RocketLine.VARIANT: engine.memory.Field<RocketLine, u64> = engine.memory.Field { offset: 0x40 }
+const RocketLine.SPEED: engine.memory.Field<RocketLine, i64> = engine.memory.Field { offset: 0x60 }
 /// The stat of a design that says what one piece costs.
 priv const COST_LANE: u64 = 9
 priv const ROCKET_LINES: engine.memory.Field<engine.equipment.ProductionStatus, engine.memory.List> = engine.memory.Field { offset: 0x88 }

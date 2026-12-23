@@ -99,10 +99,13 @@ priv fn read_damaged(address: u64, mut to: [u8], seed: u64, rate: u64, holes: Ho
 priv fn read_made(address: u64, mut to: [u8], made: Map<u64, u64>) -> bool needs { engine.memory.Memory } {
     let is_recorded = engine.memory.Memory.copy(address, mut to)
     if made.len() == 0 { return is_recorded }
-    for i in 0..to.len() {
+    let i: u64 = 0
+    while i < to.len() {
         let place = address + i
-        if made.lookup(place / 8) is .Some(word) { to[i] = (word >> (place % 8 * 8)).to_u8() }
-        else if !is_recorded && !engine.memory.Memory.copy(place, mut to[i..i + 1]) { return false }
+        let count = std.num.min(8 - place % 8, to.len() - i)
+        if made.lookup(place / 8) is .Some(word) { for k in 0..count { to[i + k] = (word >> ((place + k) % 8 * 8)).to_u8() } }
+        else if !is_recorded { for k in 0..count { if !engine.memory.Memory.copy(place + k, mut to[i + k..i + k + 1]) { return false } } }
+        i += count
     }
     true
 }
