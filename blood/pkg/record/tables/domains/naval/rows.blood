@@ -1,0 +1,37 @@
+/// The ships and sea battles of a recording.
+namespace record.tables.domains.naval
+
+@derive(Eq, record.rows.Value)
+pub struct ShipNaming { pub kind: i32, pub order: i32, pub ordered: u8, pub override_name: Vec<u8>, pub programmatic: u8, pub equipment: Option<u64> }
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct ShipRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub task_force: u64
+    pub strength: i64
+    pub organisation: i64
+    @record.rows.Row(step: 1000, rounding: .TowardZero) pub experience: i64
+    pub category: u32
+    pub sunk_convoys: i32
+    pub class_id: i32
+    pub acquired_manpower: record.rows.Recorded<Option<i32>>
+    pub required_manpower: record.rows.Recorded<Option<i32>>
+    @record.rows.Row(nested: true) pub name: record.rows.Recorded<Option<Vec<u8>>>
+    @record.rows.Row(nested: true) pub naming: record.rows.Recorded<Option<ShipNaming>>
+}
+
+@derive(Eq, record.rows.Row, Copy)
+@record.rows.Row(key_bits: 97, check: record.tables.domains.naval.check_side)
+pub struct CombatParticipantRow {
+    @record.rows.Row(key_shift: 33) pub combat: u64
+    @record.rows.Row(key_shift: 32) pub side: u8
+    @record.rows.Row(key_shift: 0) pub battle_slot: u32
+    pub ship: u64
+    pub owner: u32
+    pub state: u32
+}
+
+priv fn check_side(row: CombatParticipantRow) fails { record.Invalid } {
+    if row.side > 1 { fail record.Invalid { why: "naval combat participant side exceeds one" } }
+}
