@@ -7,31 +7,45 @@ pub const NO_SITES_MISSING: exe.sites.Synthetic = exe.sites.Synthetic {}
 
 /// `count` countries, with a place for the reserved one in every matrix. Its status names number 0.
 pub fn Relations.new(count: u64) -> Relations {
-    let made = Relations { world: World.new(count.to_u32(), 0x1600), count, diplomacies: [0], statuses: [] }
-    for owner in 1..count + 1 {
-        let country = made.world.object(owner)
-        let diplomacy = made.world.made.alloc(0x3c0)
-        made.diplomacies.push(diplomacy)
-        made.world.made.put_64(country + Country.DIPLOMACY_STATUS.offset, diplomacy)
-        made.world.made.put_table(diplomacy, engine.parts.DiplomacyStatus.VTABLE_RVA)
-        made.world.made.put_64(diplomacy + engine.parts.DiplomacyStatus.COUNTRY.offset, country)
-        let matrix = made.world.made.alloc((count + 1) * 8)
-        made.world.made.put_list(diplomacy + engine.parts.DiplomacyStatus.RELATIONS.offset, matrix, count.to_u32() + 1)
-        for target in 0..count + 1 {
-            let status = made.world.made.alloc(0x340)
-            made.statuses.push(status)
-            made.world.made.put_64(matrix + target * 8, status)
-            made.world.made.put_table(status, RelationStatus.VTABLE_RVA)
-            made.world.made.put_64(status + RelationStatus.DIPLOMACY_STATUS.offset, diplomacy)
-            made.world.made.put_32(status + RelationStatus.TARGET_COUNTRY.offset, target.to_u32())
-        }
-    }
+    let made = Relations { world: World.new(count.to_u32(), 0x1600), count, diplomacies: Vec.filled(count + 1, 0u64), statuses: Vec.filled((count + 1) * (count + 1), 0u64) }
+    for owner in 1..count + 1 { made.put_diplomacy(owner) }
     made
 }
+/// The same with a reserved country at slot 0.
+pub fn Relations.with_reserved(count: u64) -> Relations {
+    let made = Relations.new(count)
+    let country = made.world.object(0)
+    made.world.made.put_table(country, Country.VTABLE_RVA)
+    let table = made.world.made.get_64(World.GAME_STATE + engine.world.GameState.COUNTRIES.offset)
+    made.world.made.put_64(table, country)
+    made.put_diplomacy(0)
+    made
+}
+priv fn Relations.put_diplomacy(mut made: Relations, owner: u64) {
+    let country = made.world.object(owner)
+    let count = made.count
+    let diplomacy = made.world.made.alloc(0x3c0)
+    made.diplomacies[owner] = diplomacy
+    made.world.made.put_64(country + Country.DIPLOMACY_STATUS.offset, diplomacy)
+    made.world.made.put_table(diplomacy, engine.parts.DiplomacyStatus.VTABLE_RVA)
+    made.world.made.put_64(diplomacy + engine.parts.DiplomacyStatus.COUNTRY.offset, country)
+    let matrix = made.world.made.alloc((count + 1) * 8)
+    made.world.made.put_list(diplomacy + engine.parts.DiplomacyStatus.RELATIONS.offset, matrix, count.to_u32() + 1)
+    for target in 0..count + 1 {
+        let status = made.world.made.alloc(0x340)
+        made.statuses[owner * (count + 1) + target] = status
+        made.world.made.put_64(matrix + target * 8, status)
+        made.world.made.put_table(status, RelationStatus.VTABLE_RVA)
+        made.world.made.put_64(status + RelationStatus.DIPLOMACY_STATUS.offset, diplomacy)
+        made.world.made.put_32(status + RelationStatus.TARGET_COUNTRY.offset, target.to_u32())
+    }
+}
+/// The numbers of countries that the game links to these slots.
+pub fn Relations.link(mut made: Relations, slots: [u32]) { made.world.made.put_numbers(World.GAME_STATE + engine.world.GameState.COUNTRY_LINKS.offset, slots) }
 pub fn Relations.country(made: Relations, slot: u32) -> engine.memory.Country { engine.memory.Country { pointer: made.world.object(slot.to_u64()), canonical_slot: slot, id: slot } }
 pub fn Relations.diplomacy(made: Relations, owner: u64) -> u64 { made.diplomacies[owner] }
 /// What `owner` holds against `target`.
-pub fn Relations.status(made: Relations, owner: u64, target: u64) -> u64 { made.statuses[(owner - 1) * (made.count + 1) + target] }
+pub fn Relations.status(made: Relations, owner: u64, target: u64) -> u64 { made.statuses[owner * (made.count + 1) + target] }
 
 pub fn Relations.relate(mut made: Relations, table: exe.Rva, kind: game.values.fixed_tokens.FixedToken, first: u32, second: u32) -> u64 {
     let relation = made.world.made.alloc(0x1b0)

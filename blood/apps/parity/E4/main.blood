@@ -33,7 +33,7 @@ priv fn print_all(game: str, path: str, not_held_path: str, asked_path: str) nee
     let program = std.sys.Fs.read(game) catch { std.sys.IoError { .. } => fail Failure { text: "cannot read $game" } }
     let trace = engine.trace.File.open(move file) catch { halt => fail Failure { text: "$path: ${halt.text()}" } }
     let located = exe.sites.Located.from_file(program, exe.build.Identity.of(program).sha256, trace.base) catch { withheld => fail Failure { text: "$withheld" } }
-    let read = try exe.tables.Tables.of_executable(game)
+    let read = try exe.tables.Tables.from_executable(game)
     let .Ok(installed) = read else { fail Failure { text: "cannot read the tables of $game" } }
     let words = installed.tables.fixed_words()
     provide { engine.trace.Replayed(move trace) } {
