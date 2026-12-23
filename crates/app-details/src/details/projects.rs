@@ -6,7 +6,9 @@ use dataset::State;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use replay_data::rows::{CharacterRoleTraitRow, ProjectHistoryRow, ProjectProgramRow, ProjectRow, Recorded, ScientistDailyRow, TableId, tables};
+use replay_data::rows::{
+    CharacterRoleTraitRow, CountryAppearanceRow, CountryCounterInputRow, CountryRow, ProjectHistoryRow, ProjectProgramRow, ProjectRow, ProvinceRow, Recorded, ScientistDailyRow, ScriptVariablesRow, TableId, TechnologyDefinitionRow, mask, tables,
+};
 use replay_frame::frame::DecodedFrame;
 use widget_data::date::format_day;
 use widget_data::format::{MAX_DISPLAY_DECIMALS, RationalOptions, format_rational, format_rational_nearest};
@@ -268,11 +270,25 @@ const WINDOW: [TableId; 14] = [
     TableId::ModifierDefinitions,
     TableId::RaidFacilities,
 ];
-const PROVINCE_STATE: u64 = replay_data::rows::mask::<replay_data::rows::ProvinceRow>(&["state"]);
-const CHOICE: [TableId; 5] = [TableId::Projects, TableId::ProjectHistory, TableId::LexicalTokens, TableId::SliceReads, TableId::CountryLinks];
+const CHOICE: [TableId; 8] =
+    [TableId::Projects, TableId::ProjectHistory, TableId::LexicalTokens, TableId::SliceReads, TableId::CountryLinks, TableId::Characters, TableId::Scientists, TableId::ScientistSkills];
+const PROJECT_TEXT: [(TableId, u64); 4] = [
+    (TableId::Countries, mask::<CountryRow>(&["tag"])),
+    (TableId::ScriptVariables, mask::<ScriptVariablesRow>(&["entries", "seed"])),
+    (TableId::CountryCounterInputs, mask::<CountryCounterInputRow>(&["owned_state_count"])),
+    (TableId::CountryAppearance, mask::<CountryAppearanceRow>(&["original_tag_reference"])),
+];
+const TECHNOLOGY_TEXT: [(TableId, u64); 5] = [
+    (TableId::TechnologyDefinitions, mask::<TechnologyDefinitionRow>(&["id"])),
+    (TableId::ResearchTechnologies, 0),
+    (TableId::Countries, mask::<CountryRow>(&["tag"])),
+    (TableId::ScriptVariables, mask::<ScriptVariablesRow>(&["entries", "seed"])),
+    (TableId::ReservedCountryNaming, u64::MAX),
+];
+const PROVINCE_STATE: u64 = mask::<ProvinceRow>(&["state"]);
 
-fn whole(tables: &[TableId]) -> impl Iterator<Item = (TableId, u64)> + '_ {
-    tables.iter().map(|&table| (table, u64::MAX))
+fn project_start(whole: &[TableId]) -> impl Iterator<Item = (TableId, u64)> + '_ {
+    whole.iter().map(|&table| (table, u64::MAX)).chain(CORE).chain(PROJECT_TEXT)
 }
 
 fn text_of(handle: &Handle, owner: Option<&Kept>) -> Result<Arc<Text>, String> {
@@ -380,7 +396,7 @@ fn page(handle: &Handle, owner: Option<&Kept>, head: Shown, subject: &ProjectSub
     let names = &*handle.facts().names;
     let content = text_of(handle, owner);
     let content = content.as_deref().map_err(String::as_str);
-    let mut now = handle.at(&[hour], whole(&WINDOW).chain(CORE));
+    let mut now = handle.at(&[hour], project_start(&WINDOW));
     let first = now.look_once(|frame| first(frame, names, content, subject))?;
     let other = first.as_ref().map(|first| Other { outputs: outputs(handle, content, first, subject.slot), visible: visible(handle, content, &first.templated, subject.slot, hour) });
     now.look_once(|frame| {
@@ -492,7 +508,7 @@ fn outputs(handle: &Handle, content: Result<&Text, &str>, first: &First<'_>, slo
     hours.dedup();
     let listing: Vec<&ProjectHistoryRow> = first.listing.iter().collect();
     let project = &first.project;
-    let read = handle.at(&hours, whole(&CHOICE).chain(CORE)).look(|then| {
+    let read = handle.at(&hours, project_start(&CHOICE)).look(|then| {
         asked
             .iter()
             .filter(|(_, row, _)| row.date == then.hour)
@@ -514,7 +530,7 @@ fn outputs(handle: &Handle, content: Result<&Text, &str>, first: &First<'_>, slo
 fn visible(handle: &Handle, content: Result<&Text, &str>, templated: &[Templated], slot: u32, hour: i32) -> BTreeMap<(u32, u32), Result<bool, String>> {
     let (Ok(content), false) = (content, templated.is_empty()) else { return BTreeMap::new() };
     let hour = native_research::detail::project::daily_read(TableId::ScientistDaily, hour);
-    let read = handle.at(&[hour], CORE).look_once(|world| templated.iter().map(|of| content.visible(world, slot, of.character, &of.path, of.line)).collect::<Vec<_>>());
+    let read = handle.at(&[hour], project_start(&[])).look_once(|world| templated.iter().map(|of| content.visible(world, slot, of.character, &of.path, of.line)).collect::<Vec<_>>());
     let read = read.unwrap_or_else(|missing_read| templated.iter().map(|_| Err(missing_text(&missing_read))).collect());
     templated.iter().map(|of| (of.country, of.character)).zip(read).collect()
 }
@@ -909,7 +925,7 @@ fn technology(handle: &Handle, owner: Option<&Kept>, subject: &str, hour: i32) -
     let mut shown = Shown::default();
     shown.push(heading(EFFECTS));
     let content = text_of(handle, owner);
-    match handle.at(&[hour], CORE).look_once(|frame| content.as_ref().map(|content| content.technology(frame, slot, &token, database_index))) {
+    match handle.at(&[hour], CORE.into_iter().chain(TECHNOLOGY_TEXT)).look_once(|frame| content.as_ref().map(|content| content.technology(frame, slot, &token, database_index))) {
         Ok(Ok(described)) => effects_rows(&mut shown, &described, slot, hour),
         Ok(Err(why)) => shown.push(indented(TipRow::new(EFFECTS, dash(why)))),
         Err(missing_read) => return (gap_or_missing(&plain(&name), hour, &missing_read), Vec::new()),
