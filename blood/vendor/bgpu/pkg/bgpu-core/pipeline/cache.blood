@@ -1,0 +1,78 @@
+/// Pipeline caches, which let a driver use again what it compiled in an earlier run.
+namespace bgpu_core
+
+struct PipelineCache { raw: bgpu_hal.PipelineCache = bgpu_hal.PipelineCache {}, label: str = "" }
+
+fn State.cache_ident(s: State, i: u32) -> ResourceIdent { ResourceIdent { kind: .PipelineCache, label: s.caches.items[i.to_u64()].label.clone() } }
+
+/// Makes a cache, with what [[Device.pipeline_cache_data]] gave before if `desc.data` has it.
+///
+/// Its header is checked, but not the rest, which goes to a driver that may trust it: so the data must come from there and
+/// have been kept safe.
+pub fn Device.create_pipeline_cache(d: Device, desc: PipelineCacheDescriptor) -> PipelineCacheId needs { bgpu_hal.Gpu, std.Log, std.Unsafe } {
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> PipelineCacheId {
+        let i = add_cache(mut l.state.slot[0], l.gear, desc)
+        PipelineCacheId { at: l.state.slot[0].caches.ref_to(i, l.state.slot[0].facts.tag) }
+    })
+}
+
+priv fn add_cache(mut s: State, g: Gear, desc: PipelineCacheDescriptor) -> u32 needs { bgpu_hal.Gpu, std.Log } {
+    try {
+        let raw = make_cache(mut s, g, desc)?
+        s.caches.insert(PipelineCache { raw, label: desc.label.to_owned() }, true)
+    } catch { e => {
+        s.handle_error(ErrorSource.CreatePipelineCache(move e), desc.label, "Device::device_create_pipeline_cache_init")
+        s.caches.insert(PipelineCache { label: desc.label.to_owned() }, false)
+    } }
+}
+
+priv fn make_cache(mut s: State, g: Gear, desc: PipelineCacheDescriptor) -> bgpu_hal.PipelineCache needs { bgpu_hal.Gpu, std.Log } fails { CreatePipelineCacheError } {
+    if !s.valid { fail CreatePipelineCacheError.Device(.Lost) }
+    if s.lacks(bgpu_types.Features.PIPELINE_CACHE) is .Some(m) { fail CreatePipelineCacheError.MissingFeatures(m) }
+    let hal_desc = bgpu_hal.PipelineCacheDescriptor { label: s.label(desc.label) }
+    // Without a key nobody could tell whose data it is.
+    if desc.data is .Some(data) && g.hal.pipeline_cache_validation_key() is .Some(key) {
+        try {
+            check_cache_data(data, s.facts.info, key)?
+            hal_desc.data = .Some(data[PIPELINE_CACHE_HEADER_LENGTH..data.len()])
+        } catch { e => if e.was_avoidable() || !desc.fallback { fail CreatePipelineCacheError.Validation(e) } }
+    }
+    try { g.hal.create_pipeline_cache(hal_desc)? } catch { e => match e { .Device(x) => fail CreatePipelineCacheError.Device(s.hal_error(x)) } }
+}
+
+/// What to give a cache of a later run, or `None` if the cache is invalid or the driver's cannot be stored.
+pub fn Device.pipeline_cache_data(d: Device, id: PipelineCacheId) -> Option<Vec<u8>> needs { bgpu_hal.Gpu } {
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Option<Vec<u8>> { l.state.slot[0].cache_data(l.gear, id) })
+}
+
+priv fn State.cache_data(s: State, g: Gear, id: PipelineCacheId) -> Option<Vec<u8>> needs { bgpu_hal.Gpu } {
+    let .Some(i) = s.cache_at(id) else { return .None }
+    if !s.valid || !s.caches.is_valid(i) { return .None }
+    let .Some(data) = g.hal.pipeline_cache_get_data(s.caches.items[i.to_u64()].raw) else { return .None }
+    let .Some(key) = g.hal.pipeline_cache_validation_key() else { return .None }
+    with_cache_header(data, s.facts.info, key)
+}
+
+/// The hal's cache for a pipeline that is made with `id`.
+fn State.cache_for(s: State, g: Gear, id: Option<PipelineCacheId>) -> Option<bgpu_hal.PipelineCache> fails { CreatePipelineError } {
+    let .Some(cache) = id else { return .None }
+    let .Some(i) = s.cache_at(cache) else {
+        match s.bad_id(g, .PipelineCache, cache.at, .None, true) {
+            .Device(e) => fail CreatePipelineError.Device(e),
+            .Invalid(e) => fail CreatePipelineError.InvalidResource(e),
+            .Destroyed(e) => fail CreatePipelineError.InvalidResource(InvalidResource { res: e.res.clone() }),
+        }
+    }
+    if !s.caches.is_valid(i) { fail CreatePipelineError.InvalidResource(InvalidResource { res: s.cache_ident(i) }) }
+    .Some(s.caches.items[i.to_u64()].raw)
+}
+
+fn State.cache_at(s: State, id: PipelineCacheId) -> Option<u32> { s.caches.find(id.at, s.facts.tag, s.clock.now) }
+
+pub fn Device.drop_pipeline_cache(d: Device, id: PipelineCacheId) needs { bgpu_hal.Gpu } { d.drop_resource(.PipelineCache, id.at) }
+
+fn free_cache(mut s: State, g: Gear, i: u32) needs { bgpu_hal.Gpu } {
+    let was_valid = s.caches.is_valid(i)
+    let c = s.caches.remove(i, PipelineCache {})
+    if was_valid { g.hal.destroy_pipeline_cache(c.raw) }
+}

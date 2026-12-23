@@ -1,0 +1,88 @@
+/// Compute pipelines.
+namespace bgpu_core
+
+struct ComputePipeline {
+    raw: bgpu_hal.ComputePipeline = bgpu_hal.ComputePipeline {}
+    label: str = ""
+    /// The pipeline layout, which is held.
+    layout: u32 = 0
+    /// The shader modules, which are held.
+    modules: Vec<u32> = []
+    /// For each group, the least sizes of the buffers whose layout says none.
+    late_sizes: Vec<Vec<u64>> = []
+    /// The immediates that must be set.
+    immediates: ImmediateSlots = ImmediateSlots {}
+}
+
+fn State.compute_pipeline_ident(s: State, i: u32) -> ResourceIdent { ResourceIdent { kind: .ComputePipeline, label: s.compute_pipelines.items[i.to_u64()].label.clone() } }
+
+pub fn Device.create_compute_pipeline(d: Device, desc: ComputePipelineDescriptor) -> ComputePipelineId needs { bgpu_hal.Gpu, std.Log } {
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> ComputePipelineId {
+        let i = add_compute_pipeline(mut l.state.slot[0], mut l.gear, desc)
+        ComputePipelineId { at: l.state.slot[0].compute_pipelines.ref_to(i, l.state.slot[0].facts.tag) }
+    })
+}
+
+priv fn add_compute_pipeline(mut s: State, mut g: Gear, desc: ComputePipelineDescriptor) -> u32 needs { bgpu_hal.Gpu, std.Log } {
+    try { make_compute_pipeline(mut s, mut g, desc)? } catch { e => {
+        s.handle_error(ErrorSource.CreatePipeline(move e), desc.label, "Device::create_compute_pipeline")
+        s.compute_pipelines.insert(ComputePipeline { label: desc.label.to_owned() }, false)
+    } }
+}
+
+priv fn make_compute_pipeline(mut s: State, mut g: Gear, desc: ComputePipelineDescriptor) -> u32 needs { bgpu_hal.Gpu, std.Log } fails { CreatePipelineError } {
+    if !s.valid { fail CreatePipelineError.Device(.Lost) }
+    if s.lacks_downlevel(bgpu_types.DownlevelFlags.COMPUTE_SHADERS) is .Some(m) { fail CreatePipelineError.MissingDownlevelFlags(m) }
+    let given = s.given_layout(g, desc.layout)?
+    let c = StageCompiler.new(s, given)
+    let out = try { build_compute_pipeline(mut s, mut g, mut c, desc, given)? } catch { e => {
+        c.finish(g)
+        fail e
+    } }
+    c.finish(g)
+    out
+}
+
+priv fn build_compute_pipeline(mut s: State, mut g: Gear, mut c: StageCompiler, desc: ComputePipelineDescriptor, given: Option<u32>) -> u32 needs { bgpu_hal.Gpu, std.Log } fails { CreatePipelineError } {
+    let stage = compile_stage(mut s, g, mut c, desc.stage, .Compute, .None)?
+    let resources = std.mem.replace(mut c.resources, PipelineResources {})
+    let immediates = resources.immediates.slots ?? ImmediateSlots {}
+    let minimum = PipelineResources { minimum_binding_sizes: resources.minimum_binding_sizes.clone() }
+    let layout = hold_layout(mut s, mut g, given, move resources)?
+    let raw = try {
+        let cache = s.cache_for(g, desc.cache)?
+        let hal_desc = bgpu_hal.ComputePipelineDescriptor { label: s.label(desc.label), layout: s.pipeline_layouts.items[layout.to_u64()].raw, stage: stage.to_hal(), cache }
+        try { g.hal.create_compute_pipeline(hal_desc)? } catch { e => fail s.pipeline_hal_error(e) }
+    } catch { e => {
+        release(mut s, mut g, .PipelineLayout, layout)
+        fail e
+    } }
+    for m in c.modules { s.shaders.hold(m) }
+    let late_sizes = s.late_sizes(minimum, layout)
+    let i = s.compute_pipelines.insert(ComputePipeline { raw, label: desc.label.to_owned(), layout, modules: c.modules.clone(), late_sizes, immediates }, true)
+    if given.is_none() { s.mark_exclusive(layout, .Compute(s.compute_pipelines.weak(i))) }
+    i
+}
+
+fn State.compute_pipeline_at(s: State, id: ComputePipelineId) -> Option<u32> { s.compute_pipelines.find(id.at, s.facts.tag, s.clock.now) }
+
+/// How many invocations a subgroup has, if it is always the same and the device has `COMPUTE_PIPELINE_SUBGROUP_SIZE`.
+pub fn Device.compute_pipeline_subgroup_size(d: Device, id: ComputePipelineId) -> Option<u32> {
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Option<u32> {
+        if l.state.slot[0].lacks(bgpu_types.Features.COMPUTE_PIPELINE_SUBGROUP_SIZE).is_some() { return .None }
+        let .Some(i) = l.state.slot[0].compute_pipeline_at(id) else { return .None }
+        if !l.state.slot[0].compute_pipelines.is_valid(i) { return .None }
+        l.state.slot[0].compute_pipelines.items[i.to_u64()].raw.get_subgroup_size()
+    })
+}
+
+pub fn Device.drop_compute_pipeline(d: Device, id: ComputePipelineId) needs { bgpu_hal.Gpu } { d.drop_resource(.ComputePipeline, id.at) }
+
+fn free_compute_pipeline(mut s: State, mut g: Gear, i: u32) needs { bgpu_hal.Gpu } {
+    let was_valid = s.compute_pipelines.is_valid(i)
+    let p = s.compute_pipelines.remove(i, ComputePipeline {})
+    if !was_valid { return }
+    g.hal.destroy_compute_pipeline(p.raw)
+    release(mut s, mut g, .PipelineLayout, p.layout)
+    for m in p.modules { release(mut s, mut g, .ShaderModule, m) }
+}

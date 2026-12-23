@@ -1,0 +1,30 @@
+/// Surfaces, on the back end that does nothing.
+namespace bgpu_core
+
+/// Asks an instance on `own` for a surface of a window on `other`. Says why not if there is none.
+priv fn try_surface(own: Option<bgpu_types.RawDisplayHandle>, other: Option<bgpu_types.RawDisplayHandle>) -> str needs { bgpu_hal.Gpu, std.Log } {
+    let desc = noop_desc(0)
+    // These displays are not there, so nothing else may see them.
+    desc.backends = bgpu_types.Backends.NOOP
+    desc.display = own
+    let i = Instance.new("test", desc)
+    let said = match try { i.create_surface(WindowHandle { display: other, window: .Xlib { window: 7 } })? } {
+        .Ok(s) => {
+            s.close()
+            "a surface"
+        }
+        .Err(e) => e.text(),
+    }
+    i.close()
+    said
+}
+
+test "a surface is on the display of the instance, or on its own if that has none" {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let one: Option<bgpu_types.RawDisplayHandle> = .Some(.Xlib { display: 1, screen: 0 })
+        let two: Option<bgpu_types.RawDisplayHandle> = .Some(.Xlib { display: 2, screen: 0 })
+        assert try_surface(one, one) == "a surface" && try_surface(one, .None) == "a surface" && try_surface(.None, two) == "a surface"
+        assert try_surface(one, two) == "The display handle used to create this Instance does not match the one used to create a surface on it"
+        assert try_surface(.None, .None).starts_with("No `DisplayHandle` is available to create this surface with.  When creating a surface with `create_surface()` you must specify")
+    } }
+}

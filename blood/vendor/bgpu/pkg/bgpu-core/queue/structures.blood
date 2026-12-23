@@ -1,0 +1,111 @@
+/// What a submission does to acceleration structures, which has to be known before it can be allowed.
+///
+/// What is built is noted as each command buffer is checked, because the next ones can use it. If the submission is refused
+/// in the end, nothing was built, and all of it is taken back.
+namespace bgpu_core
+
+/// How something was before a submission.
+enum RayUndo {
+    Blas { index: u32, built: u64, compaction: Compaction },
+    Tlas { index: u32, content: TlasContent },
+}
+
+/// Goes through what a command buffer builds and reads, and notes it.
+fn State.apply_rays(mut s: State, mut w: Work, mut undo: Vec<RayUndo>) fails { ValidateAsActionsError } {
+    s.ray_check += 1
+    for a in w.rays {
+        match a {
+            .Build(n) => {
+                s.ray_check += 1
+                s.apply_build(w.built[n.to_u64()], mut undo)?
+            }
+            .Bind(tlas) => {
+                if s.tlases.items[tlas.to_u64()].bound_at == s.ray_check { continue }
+                s.check_bound(tlas)?
+                s.tlases.items[tlas.to_u64()].bound_at = s.ray_check
+                // It may be built with others before this has run.
+                for b in s.tlases.items[tlas.to_u64()].content.blases {
+                    s.blases.hold(b)
+                    w.held.read_blases.push(b)
+                }
+            }
+            .Trace { tlas, pipeline } => {
+                let at = tlas.to_u64()
+                if s.tlases.items[at].traced_at == s.ray_check && s.tlases.items[at].traced_with == pipeline { continue }
+                s.check_traced(tlas, pipeline)?
+                s.tlases.items[at].traced_at = s.ray_check
+                s.tlases.items[at].traced_with = pipeline
+            }
+        }
+    }
+}
+
+priv fn State.apply_build(mut s: State, b: PlannedBuild, mut undo: Vec<RayUndo>) fails { ValidateAsActionsError } {
+    s.next_build += 1
+    let number = s.next_build - 1
+    for i in b.blases {
+        let at = i.to_u64()
+        undo.push(.Blas { index: i, built: s.blases.items[at].built, compaction: s.blases.items[at].compaction })
+        s.blases.items[at].built = number
+        s.blases.items[at].compaction = .Idle
+    }
+    for t in b.tlases {
+        for i in t.content.blases {
+            if s.blases.items[i.to_u64()].built == 0 { fail ValidateAsActionsError.UsedUnbuiltBlas { blas: s.blas_ident(i), tlas: s.tlas_ident(t.tlas) } }
+        }
+        for i in t.content.blases { s.blases.hold(i) }
+        let content = TlasContent { built: number, blases: t.content.blases.clone(), hits: t.content.hits.clone() }
+        let old = std.mem.replace(mut s.tlases.items[t.tlas.to_u64()].content, move content)
+        undo.push(.Tlas { index: t.tlas, content: move old })
+    }
+}
+
+priv fn State.check_bound(s: State, tlas: u32) fails { ValidateAsActionsError } {
+    let c = s.tlases.items[tlas.to_u64()].content
+    if c.built == 0 { fail ValidateAsActionsError.UsedUnbuiltTlas(s.tlas_ident(tlas)) }
+    for i in c.blases { if s.blases.items[i.to_u64()].built > c.built { fail ValidateAsActionsError.BlasNewerThenTlas { blas: s.blas_ident(i), tlas: s.tlas_ident(tlas) } } }
+}
+
+/// Requires that the pipeline has a group of the right kind for each instance.
+priv fn State.check_traced(s: State, tlas: u32, pipeline: u32) fails { ValidateAsActionsError } {
+    let needs = s.tlases.items[tlas.to_u64()].content.hits
+    let groups = s.ray_pipelines.items[pipeline.to_u64()].hits
+    let count = groups.len().to_u32()
+    if needs.highest is .Some(index) && index >= count { fail ValidateAsActionsError.TlasIntersectionInvalid { tlas: s.tlas_ident(tlas), index, count } }
+    for k in needs.kinds {
+        let (index, needed) = k
+        let given = groups[index.to_u64()]
+        if given != needed { fail ValidateAsActionsError.TlasInstancesIntersectionIndicesDiffer { tlas: s.tlas_ident(tlas), needed, index, given: .Some(given) } }
+    }
+}
+
+/// Puts everything back, because the submission was refused.
+fn undo_rays(mut s: State, mut g: Gear, move undo: Vec<RayUndo>) needs { bgpu_hal.Gpu } {
+    let left = move undo
+    while move left.try_pop() is .Some(u) {
+        match move u {
+            .Blas { index, built, compaction } => {
+                s.blases.items[index.to_u64()].built = built
+                s.blases.items[index.to_u64()].compaction = compaction
+            }
+            .Tlas { index, content } => {
+                let new = std.mem.replace(mut s.tlases.items[index.to_u64()].content, move content)
+                for b in new.blases { release(mut s, mut g, .Blas, b) }
+            }
+        }
+    }
+}
+
+/// Lets go of what top level structures had before.
+fn settle_rays(mut s: State, mut g: Gear, move undo: Vec<RayUndo>) needs { bgpu_hal.Gpu } {
+    for u in undo { if u is .Tlas { content, .. } { for b in content.blases { release(mut s, mut g, .Blas, b) } } }
+}
+
+/// Tells the back end which structures the command buffers read, if it wants to know.
+fn State.tell_dependencies(s: State, w: Work) {
+    if w.held.read_blases.is_empty() && w.built.is_empty() { return }
+    let all: Vec<bgpu_hal.AccelerationStructure> = []
+    for b in w.held.read_blases { all.push(s.blases.items[b.to_u64()].raw) }
+    for x in w.built { for t in x.tlases { for b in t.content.blases { all.push(s.blases.items[b.to_u64()].raw) } } }
+    bgpu_hal.CommandEncoder.set_acceleration_structure_dependencies(w.list, all)
+}
