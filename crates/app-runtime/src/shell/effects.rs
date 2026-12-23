@@ -3,6 +3,7 @@ use super::*;
 pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque<AppEvent>) {
     match effect {
         AppEffect::Campaign(role, CampaignEffect::Open { token, path, joins, revision }) => {
+            shell.ask_folders(true);
             let replace = match shell.replace_on_open.take() {
                 Some(from) => match shell.confine(&path, true) {
                     Ok(()) => Ok(Some(from)),
@@ -15,16 +16,19 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
                 && shell.prewarmed_art.is_none()
                 && shell.app.campaigns().shown_role().unwrap_or(Role(0)) == role)
                 .then(|| {
-                    let folders = shell.app.folders();
+                    let folders = shell.folders_in_reach();
                     Some((folders.game?, folders.user?, shell.folders.content_cache.clone(), shell.guard()))
                 })
                 .flatten();
             let control = shell.begin_opening(role, token);
-            shell.pool.run(move || {
+            let opened_with = shell.opening.get(&role).map(|entry| Arc::clone(&entry.content)).unwrap_or_default();
+            let apart = shell.answers.holds_up(&path);
+            run_where(&mut shell.pool, apart, move || {
                 let cancelled = control.cancel.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire));
                 let result = if cancelled {
                     Err("The recording open was cancelled.".to_owned())
                 } else {
+                    let _ = opened_with.set(content_reader_layers::install_dirs());
                     replace.and_then(|replace| io::open_watched_immediate(&path, &joins, || match replace {
                         Some(from) => std::fs::copy(&from, &path).map(drop).map_err(|error| format!("Couldn’t replace {} for the script: {error}", path.display())),
                         None => Ok(()),
@@ -49,12 +53,14 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
         }
         AppEffect::Campaign(role, CampaignEffect::Follow { token, path, joins }) => {
             let control = shell.begin_opening(role, token);
+            let opened_with = shell.opening.get(&role).map(|entry| Arc::clone(&entry.content)).unwrap_or_default();
             shell.pool.run(
                 move || {
                     let cancelled = control.cancel.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire));
                     let result = if cancelled {
                         Err("The recording open was cancelled.".to_owned())
                     } else {
+                        let _ = opened_with.set(content_reader_layers::install_dirs());
                         io::reopen_immediate(&path, &joins)
                     };
                     Done::Opened { role, token, result: result.map(|(recording, reader)| Box::new((recording, Arc::new(reader), None, None))).map_err(unopened(&path)) }
@@ -142,7 +148,9 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
         }
         AppEffect::Map(surface, MapEffect::Create { token, generation, camera, showing, kept }) => {
             shell.lent = None;
+            shell.ask_folders(true);
             let folders = shell.map_folders();
+            shell.map_made_with = Some(folders.clone());
             let holder = shell.readers.values().find(|reader| reader.holds(&showing.recording, &showing.revision, &showing.joins));
             let made = match holder.map(|reader| reader.map_source()).transpose() {
                 Ok(source) => {
@@ -207,32 +215,31 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
                 Err(why) => (FilesEvent::NotDone { token, why }, None),
             }));
         }
-        AppEffect::Library(LibraryEffect::List { token, folder }) => shell.lists_run(token, folder),
+        AppEffect::Library(effect) => {
+            if matches!(effect, LibraryEffect::List { .. }) {
+                shell.ask_folders(true);
+            }
+            shell.library_run(effect);
+        }
         AppEffect::Edits(app_state::library::EditsEffect::Run { token, job }) => {
-            let settings = shell.folders.recorder_settings.clone();
-            shell.saves.run_named(job.named().to_owned(), move || Done::App(Box::new(AppEvent::Edits(app_state::library::EditsEvent::Done { token, result: crate::library_controls::run(&job, &settings) }))), move |why| Done::App(Box::new(AppEvent::Edits(app_state::library::EditsEvent::Done { token, result: Err(why) }))));
+            let (settings, roots) = (shell.folders.recorder_settings.clone(), shell.folders.roots.clone());
+            let unchecked = shell.app.folders().recordings.filter(|folder| platform::network::over_network(folder));
+            shell.saves.run_named(job.named().to_owned(), move || Done::App(Box::new(AppEvent::Edits(app_state::library::EditsEvent::Done { token, result: crate::library_controls::run(&job, &settings, &roots, unchecked.as_deref(), crate::native::campaign_held) }))), move |why| Done::App(Box::new(AppEvent::Edits(app_state::library::EditsEvent::Done { token, result: Err(why) }))));
         }
         AppEffect::Layouts(SaveEffect::Write { token, document }) => shell.write(Doc::Layouts, token, *document, None),
         AppEffect::Settings(SaveEffect::Write { token, document }) => {
             let share = shell.folders_to_share(&document.0.folders);
-            let effective = shell.app.folders();
-            let next_dirs = (
-                effective.game.unwrap_or_default(),
-                effective.user.unwrap_or_default(),
-            );
-            if content_reader_layers::install_dirs() != next_dirs {
-                shell.change_content(next_dirs);
-            }
+            shell.follow_install();
             shell.write(Doc::Settings, token, *document, share);
         }
+        AppEffect::FollowInstall => shell.follow_install(),
         AppEffect::RetryArt => {
             shell.art.retry();
             shell.art_told = None;
             queue.push_back(AppEvent::Notice(NoticeEvent::Dismiss(About::Fact(FLAGS.into()))));
         }
         AppEffect::CheckFolders { token, folders } => {
-            let (roots, protection) = (shell.folders.roots.clone(), crate::publish::Protection::of(Vec::new(), &folders, shell.app.session()));
-            shell.saves.run_named("chosen folder".to_owned(), move || Done::App(Box::new(AppEvent::FoldersChecked { token, refused: crate::publish::holding(&roots, &protection) })), move |why| Done::App(Box::new(AppEvent::FoldersChecked { token, refused: Some(why) })));
+            shell.check_folders(token, folders);
         }
         AppEffect::Notes(SaveEffect::Write { token, document }) => shell.write(Doc::Notes, token, *document, None),
         AppEffect::Export(effect) => shell.export_effect(effect, queue),

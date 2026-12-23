@@ -569,7 +569,7 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         TableTarget::Columns => {
             let more = l.more.as_ref()?;
             let rows = l.fit.hidden.iter().map(|&c| TipRow::new(model.columns()[c].label.to_string(), TipValue::Text(String::new()))).collect();
-            return Some(Tooltip::new(more.text_label(), None, rows, more.rect));
+            return Some(Tooltip::naming_all(rows, more.rect));
         }
         _ => {}
     }

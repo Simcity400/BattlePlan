@@ -51,15 +51,6 @@ pub fn busy(title: &str, hour: i32) -> Tooltip {
     Tooltip::new(title, Some(hour), vec![TipRow::new("", TipValue::Pending)], NOWHERE)
 }
 
-pub(super) fn unread(label: &str, why: &str) -> TipRow {
-    crate::missing::met(label, why, None);
-    TipRow::new(label, TipValue::NotRecorded)
-}
-
-pub(super) fn refused(label: &str, _name: &str) -> TipRow {
-    TipRow::new(label, TipValue::NotApplicable)
-}
-
 pub(super) fn heading(label: &str) -> TipRow {
     TipRow::new(label, TipValue::Text(String::new())).strong()
 }

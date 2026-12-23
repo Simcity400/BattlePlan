@@ -175,7 +175,7 @@ pub fn command(args: Vec<OsString>) -> io::Result<()> {
         user_dir: user_dir
             .map(Ok)
             .unwrap_or_else(|| crate::directories::resolve_user_directory().map_err(invalid))?,
-        cache_dir: crate::directories::cache_directory(),
+        cache_dir: crate::directories::content_cache_directory(),
     };
     println!(
         "Oracle: save {} / hour {hour}, session {}, branch {}",

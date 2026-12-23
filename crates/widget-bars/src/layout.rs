@@ -67,6 +67,7 @@ impl CaptionText {
 
 
 const PAIRED: &str = "\u{203a}";
+const PAIR_JOIN: &str = " \u{2192} ";
 
 fn fitted(text: &str, role: TypeRole, width: f32, cx: &Ctx<'_>) -> ShapedText {
     cx.fit_words(text, role, width).unwrap_or_else(|| cx.fit_label(text, role, width))
@@ -364,7 +365,6 @@ pub enum Sign {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mark {
-    Band { rect: Rect, role: ColourRole },
     Focus { rect: Rect },
     Bar { axis: usize, rect: Tween<Rect>, colour: Color, corners: Corners, radius: f32, sign: Sign },
     Hatched { axis: usize, rect: Tween<Rect>, hatch: Hatch },
@@ -489,6 +489,7 @@ pub struct Placed {
     pub head_stamp: Stamp,
     pub stamp: Stamp,
     pub selected: Option<Rect>,
+    pub lit: Option<Rect>,
     pub said: widget_core::tooltip::Seen,
     pub printed: widget_core::tooltip::Seen,
 }
@@ -505,6 +506,7 @@ impl PartialEq for Placed {
             && self.spoken == o.spoken
             && self.ids == o.ids
             && self.selected == o.selected
+            && self.lit == o.lit
     }
 }
 
@@ -1138,31 +1140,12 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
     let legend_at = if keyed { spec.legend.shown(widget_core::paint::wide(body, cx)) } else { LegendAt::Top };
     let side = keyed && legend_at == LegendAt::Side;
     let on_top = keyed && legend_at != LegendAt::Bottom;
-    let side_gap = cx.styles.legend.entry_gap;
-    let plot_body = if side { Rect::new(body.x0, body.y0, (body.x1 - cx.styles.legend.side_width - side_gap).max(body.x0), body.y1) } else { body };
+    let side_gap = cx.styles.legend.entry_gap + if spec.drill.is_some() { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
     if keyed_parts {
         cols.fold(t, &drawn, &spec.named_parts, Paint::Role(st.other_part_mark));
     }
     cols.deal(t, (keyed_parts, &spec.hatched), Paint::Role(st.other_part_mark), cx.tokens);
     let same_fold = was.as_ref().is_none_or(|(parts, other, dealt)| cols.folds() == (parts.as_slice(), other.as_slice()) && (&cols.series, &cols.rows) == (&dealt.0, &dealt.1));
-    let mut name_widths = prior.as_mut().map(|p| std::mem::take(&mut p.name_widths)).unwrap_or_default();
-    let was_short = prior.as_ref().map(|p| p.geo.short);
-    let mut geo_of = |drawn: &[usize], prior: Option<&Prior<'_>>| match prior {
-        Some(p) if same_geometry_inputs((&p.rows.model.rows, &p.drawn), (t, drawn), &cols) => p.geo.clone(),
-        _ => geometry(model, &cols, drawn, (plot_body, plot_body.width() + pad2), state, was_short, cx, &mut name_widths),
-    };
-    let mut geo = geo_of(&drawn, prior.as_ref());
-
-    let headed = match form {
-        Form::Paired => spec.left_header.is_some() || spec.right_header.is_some() || spec.name_header.is_some(),
-        Form::Net => spec.name_header.is_some() || spec.bar_header.is_some(),
-        _ => false,
-    };
-    let has_caption = !headed && spec.caption.is_some();
-    let caption_width = plot_body.width();
-    let caption_text = has_caption.then(|| prior.as_mut().and_then(|p| p.caption_text.take()).unwrap_or_else(|| caption_text(spec, caption_width, cx)));
-    let caption_lines = caption_text.as_ref().map_or(1, CaptionText::lines) as f32;
-    let caption_h = if headed { st.head_height } else if has_caption { st.caption_height * caption_lines } else { 0.0 };
     let legend_entries: Vec<LegendEntry> = if let Some(pair) = spec.pair_legend {
         pair.into_iter().zip([Pattern::Solid, Pattern::Outlined]).map(|((id, label), pattern)| {
             let entry = LegendEntry::new(label, cx.ink(st.primary_ink)).toggles(Arc::from(id), &spec.hidden);
@@ -1192,17 +1175,30 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
     } else {
         Vec::new()
     };
+    let side_w = if side { widget_core::paint::legend_side_width(&legend_entries, cx) } else { 0.0 };
+    let plot_body = if side { Rect::new(body.x0, body.y0, (body.x1 - side_w - side_gap).max(body.x0), body.y1) } else { body };
+    let mut name_widths = prior.as_mut().map(|p| std::mem::take(&mut p.name_widths)).unwrap_or_default();
+    let was_short = prior.as_ref().map(|p| p.geo.short);
+    let mut geo_of = |drawn: &[usize], prior: Option<&Prior<'_>>| match prior {
+        Some(p) if same_geometry_inputs((&p.rows.model.rows, &p.drawn), (t, drawn), &cols) => p.geo.clone(),
+        _ => geometry(model, &cols, drawn, (plot_body, plot_body.width() + if side { 0.0 } else { pad2 }), state, was_short, cx, &mut name_widths),
+    };
+    let mut geo = geo_of(&drawn, prior.as_ref());
+
+    let headed = match form {
+        Form::Paired => spec.left_header.is_some() || spec.right_header.is_some() || spec.name_header.is_some(),
+        Form::Net => spec.name_header.is_some() || spec.bar_header.is_some(),
+        _ => false,
+    };
+    let has_caption = !headed && spec.caption.is_some();
+    let caption_width = plot_body.width();
+    let caption_text = has_caption.then(|| prior.as_mut().and_then(|p| p.caption_text.take()).unwrap_or_else(|| caption_text(spec, caption_width, cx)));
+    let caption_lines = caption_text.as_ref().map_or(1, CaptionText::lines) as f32;
+    let caption_h = if headed { st.head_height } else if has_caption { st.caption_height * caption_lines } else { 0.0 };
     let note = spec.readout_header.as_deref().filter(|_| !geo.share_detail && (keyed_race || keyed_parts && form == Form::Shares) && w >= st.readout_narrow_below);
     let fold_lines = widget_core::paint::legend_lines(if side { LegendAt::Side } else { LegendAt::Top }, if side { h - st.pad_top - st.pad_bottom } else { h }, cx);
-    let fold_lines = if keyed_race && !side && h >= cx.styles.legend.wrap_min_height {
-        let rows = drawn.len().min(st.axis_min_rows_count as usize);
-        let remaining = h - rows as f32 * st.row_height - st.pad_top - st.pad_bottom - caption_h;
-        fold_lines.max((remaining / cx.styles.legend.row_height).floor() as usize)
-    } else {
-        fold_lines
-    };
-    let band_w = caption_width;
-    let legend_entries = widget_core::paint::legend_fit(legend_entries, if side { cx.styles.legend.side_width } else { band_w }, widget_core::paint::Fold { lines: fold_lines, open: state.legend_open, named: usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX) }, if side { None } else { note }, legend_at, cx);
+    let band_w = geo.right - geo.left;
+    let legend_entries = widget_core::paint::legend_fit(legend_entries, if side { side_w } else { band_w }, widget_core::paint::Fold { lines: fold_lines, open: state.legend_open }, if side { None } else { note }, legend_at, cx);
     let band: &[LegendEntry] = if side { &[] } else { &legend_entries };
     let legend_h = if band.is_empty() && note.is_none() || !keyed {
         0.0
@@ -1721,9 +1717,8 @@ fn heads(model: &BarsModel, cols: &Cols, state: &BarsState, rect: Rect, g: &Geo,
     row.out
 }
 
-fn said_width(t: &Table, cols: &Cols, rows: &[usize], cx: &Ctx<'_>) -> f32 {
-    let style = cx.ty(TypeRole::Data);
-    rows.iter().filter_map(|&i| cell(t, i, cols.readout).text()).map(|said| cx.text.width(&text_of(said).drawn, &style)).fold(0.0, f32::max)
+fn said_width(t: &Table, cols: &Cols, rows: &[usize], room: f32, cx: &Ctx<'_>) -> f32 {
+    rows.iter().filter_map(|&i| cell(t, i, cols.readout).text()).map(|said| cx.fit_joined(&text_of(said).drawn, TypeRole::Data, room).width).fold(0.0, f32::max)
 }
 
 fn readout_width(t: &Table, cols: &Cols, rows: &[usize], cx: &Ctx<'_>) -> f32 {
@@ -1803,6 +1798,13 @@ fn sample_value_width(t: &Table, col: Option<usize>, rows: &[usize], sample: usi
     widest
 }
 
+fn drawn_width(g: &Geo, t: &Table, col: Option<usize>, rows: &[usize], role: TypeRole, cx: &Ctx<'_>) -> f32 {
+    let Some(c) = col else { return 0.0 };
+    let format = &t.columns()[c].format;
+    let shown: Vec<String> = rows.iter().filter_map(|&i| t.cell(i, c).value()).map(|v| g.figure(v, format).drawn).collect();
+    cx.text.widest(shown.iter().map(String::as_str), &cx.ty(role))
+}
+
 fn widest_value(t: &Table, col: Option<usize>, rows: &[usize], short: bool, role: TypeRole, cx: &Ctx<'_>) -> f32 {
     let Some(c) = col else { return 0.0 };
     let fmt = &t.columns()[c].format;
@@ -1819,14 +1821,6 @@ fn widest_ratio(t: &Table, cols: &Cols, rows: &[usize], sample: usize, decimals:
 }
 
 const RATIO_FONT: TypeRole = TypeRole::Data;
-
-fn sample_total_width(t: &Table, col: Option<usize>, rows: &[usize], sample: usize, short: bool, cx: &Ctx<'_>) -> f32 {
-    let Some(c) = col else { return 0.0 };
-    let style = cx.ty(cx.styles.bars.share_total_font);
-    let format = &t.columns()[c].format;
-    let mut lengths: Vec<(usize, usize)> = rows.iter().copied().filter_map(|i| t.cell(i, c).value().map(|v| (i, shown_value(v, format, short).drawn.chars().count()))).collect();
-    longest_indices(&mut lengths, sample).iter().filter_map(|&(i, _)| t.cell(i, c).value()).map(|v| cx.text.width(&shown_value(v, format, short).drawn, &style)).fold(0.0, f32::max)
-}
 
 #[expect(clippy::too_many_arguments, reason = "geometry reads every part of the body once and keeps the measured names")]
 fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f32), state: &BarsState, was_short: Option<bool>, cx: &Ctx<'_>, name_widths: &mut Vec<(TextValue, f32)>) -> Geo {
@@ -1894,6 +1888,7 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
         }
     }
     let flag_names = flag_names && has_name && !spec.require_names;
+    let flags_alone = flag_names && !state.expanded && matches!(spec.form, Form::Stacked | Form::Shares) && !cols.parts.is_empty();
     let flag_width = cx.text.widest(flagged.iter().map(String::as_str), &cx.ty(st.name_font));
     let flag_least = cx.least_widest(&flagged, st.name_font);
     let named_keep = |room: f32| cx.styles.frame.named_plot_least.min((room * cx.styles.frame.plot_least_ratio).floor()).max(keep);
@@ -1912,7 +1907,7 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
         if spec.require_names {
             let plot = f32::midpoint(named_keep(room), keep);
             names_w.min((room - plot).max(0.0)).max(header.ceil())
-        } else if flag_names && (!cx.names || names_w <= 0.0 || least_w.ceil() > room - named_keep(room)) {
+        } else if flag_names && (flags_alone || !cx.names || names_w <= 0.0 || least_w.ceil() > room - named_keep(room)) {
             0.0
         } else if flag_names {
             names_w.min((room - named_keep(room)).floor().max(least_w.ceil())).max(header.ceil())
@@ -1929,9 +1924,10 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
             g.show_pair = !narrow && pair;
             g.show_readout = true;
             let column = if narrow { st.net_column_narrow } else { st.net_column };
-            let fits = |c: Option<usize>| column.max(sample_value_width(t, c, rows, sample, g.short, TypeRole::Data, cx).ceil());
-            g.readout_w = fits(cols.value);
-            let pair = fits(cols.inflow).max(fits(cols.outflow));
+            g.forms = column_forms(t, cols, rows, g.short);
+            let fits = |c: Option<usize>| column.max(drawn_width(&g, t, c, rows, TypeRole::Data, cx).ceil());
+            let (value, pair) = (fits(cols.value), fits(cols.inflow).max(fits(cols.outflow)));
+            g.readout_w = value.max(readout_width(t, cols, rows, cx).ceil());
             g.pair_w = if g.show_pair { pair + st.net_gap + pair } else { 0.0 };
             g.pair_x = right - g.pair_w;
             g.readout_x = g.pair_x - if g.show_pair { st.net_gap } else { 0.0 } - g.readout_w;
@@ -1944,12 +1940,13 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
         Form::Shares => {
             let narrow = w < st.share_narrow_below;
             g.short = narrow;
-            let readout_room = (right - name_x - st.name_gap - st.name_gap - keep).min(st.readout_max).min(ratio(st.readout_max_ratio)).floor();
+            let readout_room = (right - name_x - st.name_gap - st.name_gap - keep).min(ratio(st.readout_max_ratio)).floor();
+            g.forms = column_forms(t, cols, rows, g.short);
             g.share_detail = cols.note.is_some() && any_readout && body.width() < cx.styles.frame.compact_width;
             let readout_w = match (g.share_detail, any_readout) {
                 (true, _) => None,
-                (_, true) => Some(said_width(t, cols, rows, cx).ceil().min(readout_room)),
-                (_, false) => Some(sample_total_width(t, cols.whole, rows, sample, narrow, cx).ceil().clamp(st.share_total_min, st.share_readout)),
+                (_, true) => Some(said_width(t, cols, rows, readout_room, cx).ceil().min(readout_room)),
+                (_, false) => Some(drawn_width(&g, t, cols.whole, rows, st.share_total_font, cx).ceil().max(st.share_total_min)),
             };
             let fit = |readout_w: Option<f32>| {
                 let plot_end = readout_w.map_or(right, |w| right - w - st.name_gap);
@@ -1971,7 +1968,13 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
         Form::Stacked => {
             let labels = cols.name.is_some_and(|c| rows.iter().copied().any(|i| !matches!(t.cell(i, c), Cell::Empty)));
             g.show_readout = w >= st.stacked_readout_min_width && any_readout;
-            g.readout_w = if g.show_readout { st.stacked_readout } else { 0.0 };
+            g.forms = column_forms(t, cols, rows, g.short);
+            g.readout_w = if g.show_readout {
+                let whole_w = drawn_width(&g, t, cols.whole, rows, st.share_total_font, cx);
+                st.stacked_readout.max(readout_width(t, cols, rows, cx).max(whole_w).ceil())
+            } else {
+                0.0
+            };
             g.readout_x = right - g.readout_w;
             let plot_end = g.readout_x - if g.show_readout { st.name_gap } else { 0.0 };
             if labels {
@@ -2117,8 +2120,10 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
     if reading && !matches!(spec.form, Form::Split | Form::Shares) {
         held_to_reading_width(&mut g, st.track_max_width);
     }
-    g.names = FlagSet::all(cx.names && split_least.map_or(flag_least <= g.name_w, |(left, right)| left <= g.name_w && right <= g.right_name_w));
-    g.forms = column_forms(t, cols, rows, g.short);
+    g.names = FlagSet::all(cx.names && !flags_alone && split_least.map_or(flag_least <= g.name_w, |(left, right)| left <= g.name_w && right <= g.right_name_w));
+    if !matches!(spec.form, Form::Net | Form::Shares | Form::Stacked) {
+        g.forms = column_forms(t, cols, rows, g.short);
+    }
     g.tips = !reading;
     g
 }
@@ -2159,6 +2164,16 @@ fn race_reach(t: &Table, cols: &Cols, rows: &[usize], axis: &Format, cx: &Ctx<'_
 fn reach_width(reach: Option<Fixed>, t: &Table, cols: &Cols, short: bool, cx: &Ctx<'_>) -> f32 {
     let (Some(reach), Some(c)) = (reach, cols.value) else { return 0.0 };
     cx.text.width(&shown_value(&Value::known(reach), &t.columns()[c].format, short).drawn, &cx.ty(cx.styles.bars.value_font))
+}
+
+fn pair_within(name: &str, role: TypeRole, room: f32, cx: &Ctx<'_>) -> Option<ShapedText> {
+    let (from, to) = name.split_once(PAIR_JOIN)?;
+    let style = cx.ty(role);
+    if cx.text.width(name, &style) <= room {
+        return None;
+    }
+    let words: Vec<&str> = from.split(' ').collect();
+    (1..words.len()).rev().map(|kept| format!("{}\u{2026}{PAIR_JOIN}{to}", words[..kept].join(" "))).find(|text| cx.text.width(text, &style) <= room).map(|text| cx.shape(&text, role, None))
 }
 
 fn alt_of<'t>(t: &'t Table, cols: &Cols, i: usize) -> Option<&'t str> {
@@ -2241,7 +2256,7 @@ impl Row<'_, '_> {
         let Some(p) = said.primary.map(text_of) else { return };
         let cx = self.cx;
         let st = &cx.styles.bars;
-        let shaped = cx.shape(&p.drawn, role, Some(g.readout_w.max(0.0)));
+        let shaped = cx.fit_joined(&p.drawn, role, g.readout_w.max(0.0));
         let x = g.readout_x;
         let w = shaped.width;
         let ink = if p.look.is_missing() { cx.ink(st.missing_ink) } else { own };
@@ -2302,7 +2317,7 @@ fn place(
         r.plain(x, text, cx.ink(st.primary_ink));
         let ids = Ids::of(&key);
         let spoken = Spoken { name: label, printed: String::new(), spoken: String::new() };
-        return Placed { index: i, slot, last, key, top, height, held: false, marks: r.marks, labels: Vec::new(), areas: Vec::new(), entering: Vec::new(), spoken, section: true, axes: 0, head: 0, name_missing: false, art: None, opp_art: None, ids, head_stamp: Stamp::fresh(), stamp: Stamp::fresh(), selected: None, said: widget_core::tooltip::Seen::new(), printed: widget_core::tooltip::Seen::new() };
+        return Placed { index: i, slot, last, key, top, height, held: false, marks: r.marks, labels: Vec::new(), areas: Vec::new(), entering: Vec::new(), spoken, section: true, axes: 0, head: 0, name_missing: false, art: None, opp_art: None, ids, head_stamp: Stamp::fresh(), stamp: Stamp::fresh(), selected: None, lit: None, said: widget_core::tooltip::Seen::new(), printed: widget_core::tooltip::Seen::new() };
     }
 
     let ink = cx.ink(st.primary_ink);
@@ -2316,12 +2331,7 @@ fn place(
             (p.head_stamp, p.name_missing, p.spoken.name, p.art)
         }
         None => {
-            let hovered = state.list.hover.as_ref().is_some_and(|h| h.row() == Some(&key));
-            let followed = spec.emphasis && spec.followed.as_ref() == Some(&key);
             let focused = state.list.keyboard && state.list.focus.as_ref().is_some_and(|f| f.row() == Some(&key));
-            if hovered && !followed {
-                r.marks.push(Mark::Band { rect: band, role: st.hover_band });
-            }
             if focused {
                 r.marks.push(Mark::Focus { rect: band });
             }
@@ -2368,7 +2378,11 @@ fn place(
                 Some(f) => {
                     let flag = !spec.require_names && cell(t, i, cols.art).art().is_some_and(Art::is_flag);
                     let line = cx.ty(st.name_font).line_height;
-                    let lines = if g.name_w > 0.0 { cx.wrap_beside(&f.drawn, st.name_font, g.name_w, (main_h / line).floor() as usize, flag, g.names) } else { Vec::new() };
+                    let lines = match pair_within(&f.drawn, st.name_font, g.name_w, cx).filter(|_| flag && g.names.named()) {
+                        Some(pair) => vec![pair],
+                        None if g.name_w > 0.0 => cx.wrap_beside(&f.drawn, st.name_font, g.name_w, (main_h / line).floor() as usize, flag, g.names),
+                        None => Vec::new(),
+                    };
                     if !lines.is_empty() {
                         r.stacked(|_| g.name_x, lines, line, if name_missing { muted } else { ink });
                         r.shows(Field::Name, f.look);
@@ -2583,6 +2597,10 @@ fn place(
                 }
             } else if wn.is_none() {
                 r.shows(Field::Whole, wf.look);
+                if !g.show_readout && !g.share_detail {
+                    let none = cx.shape(&wf.drawn, st.share_total_font, Some(plot.width()));
+                    r.plain(plot.x0 + st.name_gap, none, muted);
+                }
             } else {
                 let a = axes[0];
                 let pieces: Vec<Piece> = parts.iter().map(|p| piece(p, p.share.as_ref().and_then(Share::fraction))).collect();
@@ -2946,7 +2964,8 @@ fn place(
     let axes = axes_of(&r.marks);
     let opp_art = facts.opp_art.clone();
     let selected = (spec.emphasis && spec.followed.as_ref() == Some(&key)).then_some(band);
-    Placed { index: i, slot, last, key, top, height, held: false, marks: r.marks, labels: r.labels, areas: r.areas, entering: r.entering, spoken, section: false, axes, head, name_missing, art: art_unshown, opp_art, ids, head_stamp, stamp: Stamp::fresh(), selected, said: r.said, printed }
+    let lit = (selected.is_none() && state.list.hover.as_ref().is_some_and(inspected)).then_some(band);
+    Placed { index: i, slot, last, key, top, height, held: false, marks: r.marks, labels: r.labels, areas: r.areas, entering: r.entering, spoken, section: false, axes, head, name_missing, art: art_unshown, opp_art, ids, head_stamp, stamp: Stamp::fresh(), selected, lit, said: r.said, printed }
 }
 
 fn leading_shares(parts: &[Part<'_>], percents: Option<&[u32]>, width: f32, cx: &Ctx<'_>) -> Option<String> {
@@ -3127,7 +3146,7 @@ pub(crate) fn drawable(marks: &[Mark], labels: &[Rect], areas: &[(BarTarget, Rec
         Mark::Bar { rect, .. } | Mark::Hatched { rect, .. } | Mark::Outline { rect, .. } => tween(rect),
         Mark::Tick { x, y0, y1, .. } => [x.from, x.to, *y0, *y1].iter().all(|v| v.is_finite()),
         Mark::Text { origin, .. } => [origin.from, origin.to].iter().all(|p| p.x.is_finite() && p.y.is_finite()),
-        Mark::Band { rect, .. } | Mark::Focus { rect } | Mark::Art { rect, .. } | Mark::Rule { rect, .. } | Mark::From(Drill { from: rect, .. }) => rect_finite(rect),
+        Mark::Focus { rect } | Mark::Art { rect, .. } | Mark::Rule { rect, .. } | Mark::From(Drill { from: rect, .. }) => rect_finite(rect),
         Mark::Shown { .. } | Mark::Own(_) | Mark::Leaving => true,
     };
     marks.iter().all(mark) && labels.iter().all(rect_finite) && areas.iter().all(|(_, r)| rect_finite(r))

@@ -42,7 +42,7 @@ pub(super) fn prepare(
     }
     if !folders.explicit_data && let Restored::Read(saved) = &mut settings_restored {
         let chosen = &mut saved.folders;
-        if session_folders.game.is_none() && chosen.game.as_deref().is_some_and(|game| !crate::detect::game_installed(game)) {
+        if session_folders.game.is_none() && chosen.game.as_deref().is_some_and(|game| !platform::network::over_network(game) && !crate::detect::game_installed(game)) {
             chosen.game = None;
         }
         let need_game = chosen.game.is_none() && session_folders.game.is_none();
@@ -83,6 +83,19 @@ pub(super) fn prepare(
     };
     let grid = start.grid;
     let (app, effects) = App::new_with_channel(start, Some(channel));
+    let (heard, answered) = std::sync::mpsc::channel();
+    let wakes = Arc::clone(&wake);
+    let answers = crate::folder_answers::FolderAnswers::new(folders.roots.clone(), move |folder, answer| {
+        if heard.send((folder, answer)).is_ok() {
+            wakes();
+        }
+    });
+    let opened: Vec<PathBuf> = effects.iter().filter_map(|effect| match effect {
+        AppEffect::Campaign(_, CampaignEffect::Open { path, .. }) => path.parent().map(std::path::Path::to_owned),
+        _ => None,
+    }).collect();
+    let content = [&effective_folders.game, &effective_folders.user].into_iter().flatten().cloned().collect::<Vec<_>>();
+    answers.ask(content.iter().cloned().chain(effective_folders.recordings.clone()).chain(opened), false);
     dashboard_base::stamps::ended("startup: settings & pages", settings_began);
     let settings = app.settings().value();
     let system_reduced = crate::style::system_reduced_motion();
@@ -122,41 +135,33 @@ pub(super) fn prepare(
     recording_facts::set_cache_dir(folders.content_cache.clone());
     recorder_forms::local_cache::set_cache_root(folders.content_cache.join("form-cache"));
     content_reader_layers::set_hash_cache_dir(folders.content_cache.clone());
-    content_reader_layers::set_install_dirs(
-        effective_folders.game.clone().unwrap_or_default(),
-        effective_folders.user.clone().unwrap_or_default(),
-    );
+    let held = in_reach(effective_folders.clone(), &answers);
+    let prepared = (held.game.unwrap_or_default(), held.user.unwrap_or_default());
+    content_reader_layers::set_install_dirs(prepared.0.clone(), prepared.1.clone());
     for effect in effects {
         match effect {
-            AppEffect::Library(LibraryEffect::List { token, folder }) => {
+            AppEffect::Library(effect) => {
                 lists += 1;
                 startup_listing = true;
-                let cache_dir = folders.data.clone();
-                let made_when_needed = replay_settings::recorder_settings::same_path(&folder, &folders.shared.default_recordings);
-                pool.run(
-                    move || Done::Listed { token, born: crate::watch::born(&folder), result: io::list_cached(&folder, made_when_needed, &cache_dir) },
-                    move |why| Done::Listed { token, born: None, result: Err(why) },
-                );
+                run_library(&mut pool, &folders, &answers, None, effect);
             }
             AppEffect::Campaign(role, CampaignEffect::Open { token, path, joins, revision }) => {
                 let (entry, control) = make_opening(token, &wake);
+                let (prepared, opened_with) = (prepared.clone(), Arc::clone(&entry.content));
                 if let Some(previous) = opening.insert(role, entry) {
                     previous.cancel.store(true, std::sync::atomic::Ordering::Release);
                 }
                 let shown_role = app.campaigns().shown_role().unwrap_or(Role(0));
                 let placements = app.pages().placements();
                 let role_used = role == shown_role || placements.iter().any(|p| app.role_for(p.reads) == role);
-                let mut art_folders = (role == shown_role)
-                    .then(|| {
-                        let game = effective_folders.game.clone()?;
-                        let user = effective_folders.user.clone()?;
-                        let guard = io::Guard(
-                            crate::publish::Protection::of(vec![path.clone()], &app.in_use(), app.session())
-                                .asking(app.asked_folders(), app.session(), &folders.roots),
-                        );
-                        Some((game, user, folders.content_cache.clone(), guard))
-                    })
-                    .flatten();
+                let art_guard = (role == shown_role).then(|| {
+                    io::Guard(
+                        crate::publish::Protection::of(vec![path.clone()], &app.in_use(), app.session())
+                            .asking(app.asked_folders(), app.session(), &folders.roots)
+                            .keeping_own(&folders.roots),
+                    )
+                });
+                let (wanted, content_answers, cache) = (effective_folders.clone(), answers.clone(), folders.content_cache.clone());
                 let prewarm = (initial_analytics && role_used).then(|| {
                     let placements = placements.to_vec();
                     let catalogue = app.pages().catalogue().clone();
@@ -179,9 +184,21 @@ pub(super) fn prepare(
                         want_groups,
                     }
                 });
-                pool.run(
+                run_where(
+                    &mut pool,
+                    answers.holds_up(&path),
                     move || {
-                        let cancelled = control.cancel.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire));
+                        let cancelled = || control.cancel.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire));
+                        if !cancelled() {
+                            content_answers.settle(crate::folder_answers::OPENING_WAITS, |folder| [&wanted.game, &wanted.user].into_iter().flatten().any(|content| content == folder));
+                        }
+                        let cancelled = cancelled();
+                        let held = in_reach(wanted, &content_answers);
+                        if !cancelled {
+                            content_reader_layers::replace_install_dirs(&prepared, (held.game.clone().unwrap_or_default(), held.user.clone().unwrap_or_default()));
+                            let _ = opened_with.set(content_reader_layers::install_dirs());
+                        }
+                        let mut art_folders = art_guard.and_then(|guard| Some((held.game?, held.user?, cache, guard)));
                         let result = if cancelled {
                             Err("The recording open was cancelled.".to_owned())
                         } else {
@@ -244,6 +261,8 @@ pub(super) fn prepare(
         startup_listing,
         wake,
         pipeline_cache_bytes,
+        answers,
+        answered,
     })
 }
 
@@ -281,6 +300,8 @@ pub(super) fn assemble(
         startup_listing,
         wake,
         pipeline_cache_bytes,
+        answers,
+        answered,
     } = prepared;
     if (pixels_per_point - window_ppp).abs() > f32::EPSILON {
         let settings = app.settings().value();
@@ -419,11 +440,15 @@ pub(super) fn assemble(
         dev_session,
         watching: None,
         refreshes: 0,
+        moved: Default::default(),
         watched: 0,
         lists,
         wake,
         lane: crate::lane::Lane::default(),
         published: Arc::default(),
+        map_made_with: None,
+        answers,
+        answered,
         opening,
         analytics_refreshes: BTreeMap::new(),
         cancelled_refreshes: Vec::new(),
@@ -489,7 +514,6 @@ pub(super) fn assemble(
         map_frames_due: 0,
         clock_held: false,
         copied: None,
-        draft_refused: crate::settings_page::DraftRefused::default(),
         countries: BTreeMap::new(),
         countries_failed: BTreeMap::new(),
         countries_asked: BTreeMap::new(),

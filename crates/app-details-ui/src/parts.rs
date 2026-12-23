@@ -54,6 +54,25 @@ impl<'a> Kit<'a> {
         scene::button(b, &self.paint(), key.child("face"), rect, kind, live);
     }
 
+    pub fn slider_thumb(&self) -> f32 {
+        chrome_controls::metrics::slider(&self.styles.chrome, chrome_controls::Density::Regular).thumb
+    }
+
+    pub fn slider(&self, b: &mut SceneBuilder, key: Key, rect: Rect, at: f32, live: Live) {
+        scene::slider(b, &self.paint(), key, rect, at, live);
+    }
+
+    pub fn busy(&self, b: &mut SceneBuilder, key: Key, area: Rect, phase: f32) {
+        let frame = &self.styles.frame;
+        let ink: scene_marks::Color = self.tokens.colour(frame.busy_mark).into();
+        let dots = widget_core::states::busy_dots_of(area, frame);
+        for (at, dot) in dots.iter().enumerate() {
+            let turn = (phase + widget_core::states::busy_phase(at, dots.len())).fract() * std::f32::consts::TAU;
+            let lit = frame.busy_low_opacity + (1.0 - frame.busy_low_opacity) * half(1.0 + turn.cos());
+            b.rect(key.child(at), *dot, &scene_marks::RectStyle::fill(ink.with_alpha(lit)).radius(widget_core::states::busy_dot_radius(*dot)));
+        }
+    }
+
     pub fn track(&self, b: &mut SceneBuilder, key: Key, rect: Rect) {
         scene::track(b, &self.paint(), key, rect);
     }

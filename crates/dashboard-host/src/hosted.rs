@@ -2,10 +2,10 @@ use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use dashboard_contract::core::{Content, Decision, Reading, SourceId};
+use dashboard_contract::core::{Content, Decision, Reading, SourceId, TimeBind};
 use dashboard_contract::hosted::{
     self, Carried, Cost, DETACHED_JOBS, Detached, Handled, Hosted, Input, KEPT_JOBS, Measure, Outstanding, Placement,
-    Presentation, Shown, Sided, Spawn, UNSIDED, WindowSided, Work,
+    Presentation, Showing, Shown, Sided, Spawn, UNSIDED, WindowSided, Work,
 };
 use dashboard_contract::retire;
 use dataset::State;
@@ -335,6 +335,18 @@ pub struct Widget<P: Projection> {
     options: Options,
     analytics_updating: Option<(Option<String>, String)>,
     not_up_to_date_reason: Option<String>,
+    before: Option<Box<dyn Hosted>>,
+    left: Option<(TimeBind, i32)>,
+    idle: bool,
+}
+
+fn undrilled<T>(before: &mut dyn Hosted, act: impl FnOnce(&mut dyn Hosted) -> T) -> T {
+    let drilling = before.drilling();
+    let done = act(before);
+    if before.drilling() != drilling {
+        before.set_drilling(drilling);
+    }
+    done
 }
 
 pub(crate) fn subject(view: &View) -> Subject {
@@ -503,6 +515,9 @@ where
             quiet: false,
             analytics_updating: None,
             not_up_to_date_reason: None,
+            before: None,
+            left: None,
+            idle: false,
         })
     }
 
@@ -746,6 +761,13 @@ where
                     _ => (decision.body.clone(), decision.chip, None),
                 }
             }
+        }
+    }
+
+    fn retire_before(&mut self) {
+        if self.before.is_some() && !self.panel.loading() {
+            retire::drop_bg(self.before.take());
+            self.cut = true;
         }
     }
 
@@ -1005,20 +1027,70 @@ where
         self.placement.rect = rect;
         self.source = source;
         self.panel.resize((rect.width(), rect.height()));
+        if let Some(before) = self.before.as_mut() {
+            let source = before.source();
+            before.place(rect, source);
+        }
     }
 
-    fn reset_source(&mut self, source: SourceId) {
+    fn showing(&self, time: TimeBind) -> Showing<'_> {
+        match self.before.as_ref() {
+            Some(before) => Showing { own: self.panel.body(), ..before.showing(time) },
+            None => Showing { placement: &self.placement, presentation: &self.presentation, time: self.left.map_or(time, |(time, _)| time), hour: self.pictured, answered: self.left.is_none(), own: self.panel.body() },
+        }
+    }
+
+    fn leave(mut self: Box<Self>, time: TimeBind, now: i32) -> Option<Box<dyn Hosted>> {
         self.drop_jobs();
-        self.source = source;
-        self.kept = None;
-        self.decision = None;
-        self.drawn = None;
-        self.next_ready = None;
-        self.spare = None;
-        self.spare_at = None;
-        self.retiring = None;
-        self.presented = None;
-        self.offered = true;
+        if self.before.is_some() {
+            return self.before.take();
+        }
+        if self.panel.loading() {
+            return None;
+        }
+        self.left = Some((time, now));
+        if let (Body::Held { .. }, Some(since)) = (self.panel.body(), self.pictured) {
+            self.panel.stand_at(since);
+        }
+        if let (Body::Picture, Some(since)) = (self.panel.body(), self.pictured) {
+            let chip = TimeChip::Held { hour: since };
+            self.chip = Some(chip);
+            self.panel.set_body(Body::Held { since });
+            let frame = self.framed(Some(chip), false);
+            self.panel.set_frame(frame);
+        }
+        self.panel.reset_gpu();
+        Some(self)
+    }
+
+    fn follow(&mut self, before: Option<Box<dyn Hosted>>) {
+        self.before = before;
+        self.place(self.placement.rect, self.source);
+    }
+
+    fn succeed(&mut self, old: &dyn Hosted) {
+        if let Some(panel) = old.own_panel().downcast_ref::<Panel<P::Family>>() {
+            self.panel.carry_on(panel);
+            self.sync_drill();
+        }
+    }
+
+    fn clock(&mut self, now: i32) {
+        if let Some(before) = self.before.as_mut() {
+            before.clock(now);
+        } else if let (Some((_, left)), Some(since)) = (self.left, self.pictured)
+            && left != now
+        {
+            self.panel.stand_at(since);
+        }
+    }
+
+    fn stand(&mut self) {
+        self.idle = true;
+    }
+
+    fn stands(&self) -> bool {
+        self.idle
     }
 
     fn sides(&self) -> &[SourceId] {
@@ -1055,10 +1127,24 @@ where
             let frame = self.framed(self.chip.or(self.panel.frame().time), busy);
             self.panel.set_body(body);
             self.panel.set_frame(frame);
+            self.retire_before();
         }
     }
 
+    fn presentation(&self) -> &Presentation {
+        &self.presentation
+    }
+
     fn set_presentation(&mut self, presentation: Presentation) {
+        if let Some(before) = self.before.as_mut() {
+            before.set_presentation(presentation.clone());
+        }
+        let presentation = if self.left.is_some() {
+            let Presentation { zoom, editing, footers, expand, expand_key, pane, .. } = presentation;
+            Presentation { zoom, editing, footers, expand, expand_key, pane, ..self.presentation.clone() }
+        } else {
+            presentation
+        };
         if self.presentation != presentation {
             hosted::controls().present(&mut self.panel, &self.presentation, &presentation);
             self.panel.set_zoom(presentation.zoom_scale());
@@ -1079,12 +1165,16 @@ where
         self.panel.drilling().clone()
     }
 
+    fn names_countries(&self) -> bool {
+        self.panel.names_countries()
+    }
+
     fn held(&self) -> Vec<widget_core::HeldOption> {
-        self.panel.held_options()
+        self.before.as_ref().map_or_else(|| self.panel.held_options(), |before| before.held())
     }
 
     fn drawn_view(&self) -> Option<widget_core::ViewDrawn> {
-        self.panel.drawn_view().cloned()
+        self.before.as_ref().map_or_else(|| self.panel.drawn_view().cloned(), |before| before.drawn_view())
     }
 
     fn set_drilling(&mut self, drilling: widget_core::Drilling) {
@@ -1093,6 +1183,9 @@ where
     }
 
     fn activate(&mut self, cx: &Ctx<'_>, key: Key) -> Vec<Intent> {
+        if let Some(before) = self.before.as_mut() {
+            return undrilled(before.as_mut(), |before| before.activate(cx, key));
+        }
         let intents = self.panel.activate(&self.input_context(cx), key);
         self.sync_drill();
         intents
@@ -1167,7 +1260,7 @@ where
 
     fn takes(&self, reading: &Reading) -> bool {
         let better = self.kept.as_ref().is_none_or(|k| reading.generation > k.generation || reading.generation == k.generation && reading.rank() > k.rank);
-        better && self.placement.view.unbound(&self.placement.options).is_none()
+        better && !self.idle && self.placement.view.unbound(&self.placement.options).is_none()
     }
 
     fn set_spawn(&mut self, spawn: Option<Spawn>) {
@@ -1199,7 +1292,7 @@ where
 
     fn awaits(&self) -> Option<i32> {
         match self.chip.map(TimeChip::unwrapped) {
-            Some(TimeChip::Reading { hour, spinner: true }) if self.panel.loading() => Some(hour),
+            Some(TimeChip::Reading { hour, spinner: true }) if self.panel.loading() && self.before.is_none() => Some(hour),
             _ => None,
         }
     }
@@ -1240,6 +1333,9 @@ where
     }
 
     fn apply(&mut self, decision: Decision) -> bool {
+        if self.idle {
+            return false;
+        }
         let landed = self.landed();
         if !std::mem::take(&mut self.offered) && !landed && self.decision.as_ref().is_some_and(|held| self.unmoved(held, &decision)) {
             self.decision = Some(decision);
@@ -1334,20 +1430,28 @@ where
         self.panel.set_hour(Some(decision.hour));
         self.panel.set_playback(decision.playback);
         self.decision = Some(decision);
+        self.retire_before();
         built
     }
 
     fn settled(&self, decision: &Decision) -> bool {
-        !self.offered && !self.landed() && self.decision.as_ref().is_some_and(|held| self.unmoved(held, decision))
+        self.idle || !self.offered && !self.landed() && self.decision.as_ref().is_some_and(|held| self.unmoved(held, decision))
     }
 
     fn rebuild(&mut self, cx: &Ctx<'_>, fades: Fades) -> bool {
+        if let Some(before) = self.before.as_mut() {
+            return before.rebuild(cx, fades);
+        }
         let rebuilt = self.panel.rebuild(&self.input_context(cx), if self.cut { Fades::NONE } else { fades });
         self.work.rebuilt += u64::from(rebuilt);
         rebuilt
     }
 
     fn pose(&mut self, cx: &Ctx<'_>, clock: widget_core::Clock, fades: Fades) -> bool {
+        if let Some(before) = self.before.as_mut() {
+            let fraction = before.fraction();
+            return before.pose(cx, widget_core::Clock { fraction, playing: false, ..clock }, fades);
+        }
         let cut = std::mem::take(&mut self.cut);
         let displaced = self.panel.recycle();
         let restamped = std::mem::take(&mut self.restamped);
@@ -1367,6 +1471,14 @@ where
     }
 
     fn input(&mut self, cx: &Ctx<'_>, input: Input) -> Handled {
+        if let Some(before) = self.before.as_mut() {
+            match input {
+                Input::Opened(control) => self.panel.set_opened(control),
+                Input::Focus(on) => drop(self.panel.focus(cx, on)),
+                _ => {}
+            }
+            return undrilled(before.as_mut(), |before| before.input(cx, input));
+        }
         let cx = &self.input_context(cx);
         let rect = self.placement.rect;
         let local = |at: Point| Point::new(at.x - rect.x0, at.y - rect.y0);
@@ -1409,28 +1521,48 @@ where
     }
 
     fn view(&self) -> &dyn PanelView {
-        &self.panel
+        match self.before.as_ref() {
+            Some(before) => before.view(),
+            None => &self.panel,
+        }
     }
 
     fn view_mut(&mut self) -> &mut dyn PanelView {
+        match self.before.as_mut() {
+            Some(before) => before.view_mut(),
+            None => &mut self.panel,
+        }
+    }
+
+    fn own_view_mut(&mut self) -> &mut dyn PanelView {
         &mut self.panel
     }
 
+    fn own_panel(&self) -> &dyn Any {
+        &self.panel
+    }
+
     fn tooltip(&self) -> Option<Tooltip> {
+        if let Some(before) = self.before.as_ref() {
+            return before.tooltip();
+        }
         let rect = self.placement.rect;
-        self.panel.tooltip().map(|tip| Tooltip { anchor: Rect::new(tip.anchor.x0 + rect.x0, tip.anchor.y0 + rect.y0, tip.anchor.x1 + rect.x0, tip.anchor.y1 + rect.y0), ..tip })
+        self.panel.tooltip().map(|tip| tip.translate(rect.x0, rect.y0))
     }
 
     fn wants(&self) -> &[(std::sync::Arc<str>, scene_marks::ArtSize)] {
-        &self.panel.picture().wants.art
+        match self.before.as_ref() {
+            Some(before) => before.wants(),
+            None => &self.panel.picture().wants.art,
+        }
     }
 
     fn lookahead(&self) -> Option<i32> {
-        self.lookahead
+        self.before.as_ref().map_or(self.lookahead, |before| before.lookahead())
     }
 
     fn fraction(&self) -> f32 {
-        self.posed
+        self.before.as_ref().map_or(self.posed, |before| before.fraction())
     }
 
     fn work(&self) -> Work {
@@ -1488,6 +1620,9 @@ where
     }
 
     fn panel(&self) -> &dyn Any {
-        &self.panel
+        match self.before.as_ref() {
+            Some(before) => before.panel(),
+            None => &self.panel,
+        }
     }
 }

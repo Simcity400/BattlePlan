@@ -199,7 +199,6 @@ fn build_chrome(gpu: &app_shell::shell::Gpu, text: &TextSystem, size: [u32; 2], 
         grid: GridMetrics { row: styled.logical.grid.row, gap: styled.logical.grid.gap, least: styled.logical.grid.least },
     });
     let unavailable = BTreeMap::new();
-    let draft_refused = app_shell::settings_page::DraftRefused::default();
     let game = app_shell::map_settings::GameSettings::default();
     let mods = app_shell::map_mods::Mods::default();
     let shown = Shown {
@@ -225,7 +224,6 @@ fn build_chrome(gpu: &app_shell::shell::Gpu, text: &TextSystem, size: [u32; 2], 
         map_still: None,
         header: None,
         diagnostics: None,
-        draft_refused: &draft_refused,
         detail: None,
         icon_menu: None,
         fonts: None,
@@ -811,15 +809,15 @@ fn two_overlapping_detail_windows_over_a_map_pass_draw_the_same_frame_on_screen_
             stamp: 1,
             parent: None,
             pauses: false,
-            playing: false,
             clock: Default::default(),
         }));
         let rows = vec![widget_core::TipRow::new("Total", widget_core::TipValue::Figure("300".into())), widget_core::TipRow::new("Unknown", widget_core::TipValue::NotRecorded)];
-        host.adopt(details.top().unwrap().id, Arc::new(widget_core::Tooltip::new(format!("{subject} partners"), Some(12), rows, Rect::new(0.0, 0.0, 1.0, 1.0))));
+        host.replace(details.top().unwrap().id, Arc::new(widget_core::Tooltip::new(format!("{subject} partners"), Some(12), rows, Rect::new(0.0, 0.0, 1.0, 1.0))));
     }
     let styles = scene_style::FamilyStyles::at(Scale::ONE);
     let cx = widget_core::Ctx::new(&tokens, &styles, &*text, 1);
     host.sync(&details, Rect::new(0.0, 40.0, 640.0, 400.0), &mut renderer, &cx, 1.0, &Default::default()).expect("windows draw");
+    crate::common::see(&mut details, |window| host.ready(window));
     let order = host.order(&details, size);
     assert_eq!(order.len(), 2);
     let central = Some(PixelClip { x: 0, y: 40, width: 640, height: 360 });

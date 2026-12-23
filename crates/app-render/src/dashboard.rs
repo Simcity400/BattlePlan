@@ -353,8 +353,8 @@ fn held(title: &str, presentation: &dashboard_engine::Presentation, body: Body, 
 
 fn present(page: &mut Page, presentations: Vec<dashboard_engine::Presentation>, times: Vec<dashboard_engine::TimeBind>) {
     for (at, (presentation, time)) in presentations.into_iter().zip(times).enumerate() {
-        page.set_presentation(at, presentation);
         page.set_time(at, time);
+        page.set_presentation(at, presentation);
     }
 }
 
@@ -373,9 +373,15 @@ fn time_bind(mode: app_state::layout::TimeMode, export_end: Option<i32>) -> dash
     }
 }
 
+type Built = (dashboard_engine::Placement, dashboard_engine::Presentation, dashboard_engine::TimeBind);
+
 enum Resolved {
     Engine(Box<(dashboard_engine::Placement, dashboard_engine::Presentation, dashboard_engine::TimeBind)>),
     Alone(Box<Panel<EmptyFamily>>),
+}
+
+fn named(title: &str, view: &views::View) -> String {
+    if view.label.is_empty() { title.to_owned() } else { format!("{title} · {}", view.label) }
 }
 
 fn part_of(content: &Content, placement: &Placement) -> Option<Option<usize>> {
@@ -387,7 +393,7 @@ pub fn map_tile(content: &Content, placement: &Placement) -> bool {
     crate::catalogue::is_map(&placement.view) && placement.reads.other_role(content.role).is_none()
 }
 
-fn resolve(content: &Content, placement: &Placement, rect: Rect) -> (String, Resolved) {
+fn resolve(content: &Content, placement: &Placement, rect: Rect, shown: Option<Built>) -> (String, Resolved) {
     let effective = content.effective_options.get(&placement.id).unwrap_or(&placement.options);
     let presentation = content.presentations.get(&placement.id).cloned().unwrap_or_default();
     let part = part_of(content, placement);
@@ -422,6 +428,10 @@ fn resolve(content: &Content, placement: &Placement, rect: Rect) -> (String, Res
         }
         (Some((view, _)), _) if elsewhere => lone(presentation.title.clone().unwrap_or_else(|| view.title.to_owned()), ASSIGNED.to_owned()),
         (Some((view, _)), Some(why)) => lone(presentation.title.clone().unwrap_or_else(|| view.title.to_owned()), why.clone()),
+        (Some(_), None) if content.waiting.contains(&placement.id) && let Some((built, presentation, time)) = shown => {
+            let title = presentation.title.clone().unwrap_or_else(|| built.view.title.to_owned());
+            (title, Resolved::Engine(Box::new((dashboard_engine::Placement { rect, ..built }, presentation, time))))
+        }
         (Some((view, _)), None) if content.waiting.contains(&placement.id) => {
             let title = presentation.title.clone().unwrap_or_else(|| view.title.to_owned());
             let panel = held(&title, &presentation, Body::Loading { label: widget_core::body::LoadingLabel::Reading, label_shown: false }, rect);
@@ -475,6 +485,10 @@ pub fn stacked(owner: PlacementId, at: usize) -> PlacementId {
 
 pub fn stack_owner(placement: PlacementId) -> Option<PlacementId> {
     app_base::stack::owner_of(placement).map(|(owner, _)| owner)
+}
+
+fn in_stack(placement: &Placement) -> bool {
+    placement.stack.len() > 1 || stack_owner(placement.id).is_some()
 }
 
 pub(crate) fn stack_bands(rects: &BTreeMap<PlacementId, Rect>) -> BTreeMap<PlacementId, f32> {
@@ -749,6 +763,25 @@ impl Dashboard {
         let mut gone: Vec<(PlacementId, WidgetId)> = Vec::new();
         let unchanged: std::collections::BTreeSet<PlacementId> = self.content.iter().filter(|_| turning).flat_map(|held| &held.placements).filter(|old| content.placements.iter().any(|new| new.id == old.id && new.view == old.view && new.options == old.options)).map(|old| old.id).collect();
         let hovered = self.hovered.take().and_then(|at| self.widgets.get(at)).map(|widget| widget.id);
+        let mut shown: BTreeMap<PlacementId, Built> = self
+            .widgets
+            .iter()
+            .filter(|widget| !turning && content.waiting.contains(&widget.placement))
+            .filter(|widget| {
+                let Some(placement) = content.placements.iter().find(|placement| placement.id == widget.placement && !in_stack(placement)) else { return false };
+                match (&widget.drawn, part_of(content, placement).flatten()) {
+                    (Drawn::Engine(_), None) => true,
+                    (Drawn::Part(held, _), Some(track)) => self.parts.get(*held).is_some_and(|held| held.track.same_base(&content.compared[track])),
+                    _ => false,
+                }
+            })
+            .filter_map(|widget| {
+                let (page, index) = self.page_of(&widget.drawn)?;
+                let dashboard_engine::Showing { placement, presentation, time, .. } = page.showing(index);
+                let &dashboard_engine::Placement { key, view, ref options, rect } = placement;
+                Some((widget.placement, (dashboard_engine::Placement { key, view, options: options.clone(), rect }, presentation.clone(), time)))
+            })
+            .collect();
         for widget in self.widgets.drain(..) {
             if !matches!(widget.drawn, Drawn::Alone(_)) {
                 kept.insert(widget.placement, widget.id);
@@ -761,7 +794,7 @@ impl Dashboard {
         for placement in &content.placements {
             let Some(rect) = rects.get(&placement.id).copied() else { continue };
             let map = map_tile(content, placement);
-            let (title, drawn) = match resolve(content, placement, rect) {
+            let (title, drawn) = match resolve(content, placement, rect, shown.remove(&placement.id)) {
                 (title, Resolved::Engine(resolved)) => {
                     let (built, presentation, time) = *resolved;
                     let (engine, presentations, times, part) = match part_of(content, placement).flatten() {
@@ -792,8 +825,7 @@ impl Dashboard {
                     id
                 }
             };
-            let label = crate::catalogue::find(&placement.view).map(|view| view.label).filter(|label| !label.is_empty());
-            let name = label.map_or_else(|| title.clone(), |label| format!("{title} · {label}"));
+            let name = crate::catalogue::find(&placement.view).map_or_else(|| title.clone(), |view| named(&title, view));
             if hovered == Some(id) {
                 self.hovered = Some(self.widgets.len());
             }
@@ -901,11 +933,24 @@ impl Dashboard {
     pub fn show(&mut self, content: Content, rects: &BTreeMap<PlacementId, Rect>, area: Rect, height: f32, renderer: &mut Renderer) -> Result<(), String> {
         let turning = self.same_base(&content) && self.content.as_ref().is_some_and(|held| held.page != content.page);
         let shown = self.show_content(content, rects, area, height, renderer);
+        self.bind_shown();
         self.restack(rects);
         if turning {
             self.page.iter_mut().chain(self.parts.iter_mut().map(|part| &mut part.page)).for_each(Page::snap);
         }
         shown
+    }
+
+    fn bind_shown(&mut self) {
+        let Some(content) = self.content.as_ref() else { return };
+        for widget in &self.widgets {
+            let Some((page, index)) = page_in(&mut self.page, &mut self.parts, &widget.drawn) else { continue };
+            if content.placements.iter().any(|placement| placement.id == widget.placement && in_stack(placement)) {
+                page.drop_old(index);
+            } else if content.waiting.contains(&widget.placement) {
+                page.stand(index);
+            }
+        }
     }
 
     fn show_content(&mut self, content: Content, rects: &BTreeMap<PlacementId, Rect>, area: Rect, height: f32, renderer: &mut Renderer) -> Result<(), String> {
@@ -1132,6 +1177,7 @@ impl Dashboard {
         for owner in owners {
             let band = below.get(&owner).copied().unwrap_or(0.0);
             if let Some(hosted) = self.hosted_of_mut(owner) {
+                hosted.own_view_mut().set_below(band);
                 hosted.view_mut().set_below(band);
             }
         }
@@ -1176,17 +1222,15 @@ impl Dashboard {
     }
 
     pub fn tooltips(&self) -> Vec<(usize, widget_core::tooltip::Tooltip)> {
-        self.widgets.iter().enumerate().filter(|(_, widget)| !widget.hidden && !widget.excluded && !is_preview(widget.placement)).filter_map(|(at, widget)| {
-            let tip = match &widget.drawn {
-                Drawn::Alone(panel) => {
-                    let mut tip = panel.tooltip()?;
-                    tip.anchor = tip.anchor.translate(widget.rect.x0, widget.rect.y0);
-                    tip
-                }
-                _ => self.hosted(at)?.tooltip()?,
-            };
-            Some((at, tip))
-        }).collect()
+        (0..self.widgets.len()).filter_map(|at| Some((at, self.tooltip(at)?))).collect()
+    }
+
+    pub fn tooltip(&self, at: usize) -> Option<widget_core::tooltip::Tooltip> {
+        let widget = self.widgets.get(at).filter(|widget| !widget.hidden && !widget.excluded && !is_preview(widget.placement))?;
+        match &widget.drawn {
+            Drawn::Alone(panel) => Some(panel.tooltip()?.translate(widget.rect.x0, widget.rect.y0)),
+            _ => self.hosted(at)?.tooltip(),
+        }
     }
 
     pub fn hovered_detail(&self, at: usize) -> Option<HoveredDetail> {
@@ -1527,7 +1571,29 @@ impl Dashboard {
     pub fn body(&self, at: usize) -> Option<&Body> {
         match &self.widgets.get(at)?.drawn {
             Drawn::Alone(panel) => Some(panel.body()),
-            _ => self.hosted(at).map(|hosted| hosted.view().body()),
+            _ => self.showing(at).map(|showing| showing.body()),
+        }
+    }
+
+    pub fn showing(&self, at: usize) -> Option<dashboard_engine::Showing<'_>> {
+        let widget = self.widgets.get(at)?;
+        let (page, index) = self.page_of(&widget.drawn)?;
+        Some(page.showing(index))
+    }
+
+    pub fn showing_of(&self, placement: PlacementId) -> Option<dashboard_engine::Showing<'_>> {
+        self.showing(self.widgets.iter().position(|widget| widget.placement == placement)?)
+    }
+
+    pub fn titles(&self, at: usize) -> (std::borrow::Cow<'_, str>, std::borrow::Cow<'_, str>) {
+        let widget = &self.widgets[at];
+        match self.showing(at).filter(|showing| !showing.answered) {
+            Some(showing) => {
+                let title = showing.presentation.title.clone().unwrap_or_else(|| showing.placement.view.title.to_owned());
+                let name = named(&title, showing.placement.view);
+                (title.into(), name.into())
+            }
+            None => (widget.title.as_str().into(), widget.name.as_str().into()),
         }
     }
 
@@ -1576,6 +1642,10 @@ impl Dashboard {
 
     pub fn held(&self, at: usize) -> Vec<widget_core::HeldOption> {
         self.hosted(at).map(|hosted| hosted.held()).unwrap_or_default()
+    }
+
+    pub fn names_countries(&self, at: usize) -> bool {
+        self.hosted(at).is_none_or(|hosted| hosted.names_countries())
     }
 
     pub fn offer_views(&mut self, open: Option<PlacementId>) {
@@ -1801,6 +1871,7 @@ impl Dashboard {
 
     pub fn set_plate(&mut self, placement: PlacementId, plate: Option<widget_core::natural::Plate>) {
         if let Some(hosted) = self.hosted_of_mut(placement) {
+            hosted.own_view_mut().set_plate(plate);
             hosted.view_mut().set_plate(plate);
         }
     }
@@ -1975,7 +2046,7 @@ impl Export {
                 let hosted = self.page.hosted(index);
                 let reads = hosted.placement().view.sides();
                 let sides = reads.iter().filter_map(|read| self.page.beside_of(index, read.dataset).map(|(side, _)| (read.dataset.name, side.clone()))).collect();
-                Facts { shown: app_base::ui_types::TileFacts { placement, table: controls().table_menu(hosted.panel()), held: hosted.held(), drawn_view: hosted.drawn_view() }, sides }
+                Facts { shown: app_base::ui_types::TileFacts { placement, table: controls().table_menu(hosted.panel()), held: hosted.held(), drawn_view: hosted.drawn_view(), names_countries: hosted.names_countries() }, sides }
             })
             .collect()
     }
@@ -2007,7 +2078,7 @@ impl Export {
         for placement in &content.placements {
             let Some(rect) = rects.get(&placement.id).copied() else { continue };
             let key = u64::from(placement.id.0);
-            let drawn = match resolve(content, placement, rect).1 {
+            let drawn = match resolve(content, placement, rect, None).1 {
                 Resolved::Engine(resolved) => {
                     let (built, presentation, time) = *resolved;
                     engine.push(built);
@@ -2037,6 +2108,7 @@ impl Export {
             if let Drawn::Engine(index) = widget.drawn
                 && let Some(band) = u32::try_from(widget.key).ok().and_then(|id| bands.get(&PlacementId(id)))
             {
+                self.page.hosted_mut(index).own_view_mut().set_below(*band);
                 self.page.hosted_mut(index).view_mut().set_below(*band);
             }
         }

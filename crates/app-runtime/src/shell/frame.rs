@@ -57,6 +57,11 @@ pub(super) fn draw(shell: &mut Shell, input: FrameInput, target: Option<&wgpu::T
         shell.watched += 1;
         shell.drain([AppEvent::Library(LibraryEvent::Refresh)].into());
     }
+    if !shell.moved.is_empty() {
+        shell.watched += 1;
+        let moved = std::mem::take(&mut shell.moved);
+        shell.drain([AppEvent::Library(LibraryEvent::Moved(moved))].into());
+    }
     shell.clock_held = input.clock_held;
     shell.drain([AppEvent::Tick(if input.clock_held { 0.0 } else { input.dt })].into());
     if !shell.first_frame_drawn && shell.held_pool.is_none() {
@@ -103,7 +108,7 @@ pub(super) fn draw(shell: &mut Shell, input: FrameInput, target: Option<&wgpu::T
         _ => {
             shell.take_back_map();
             shell.map.release_input();
-            if shell.battles.waiting(embed::BATTLE_WAITS) {
+            if shell.battles.waiting(crate::details::battle::MAP_WAITS) {
                 shell.map_settle(sample);
             }
         }
@@ -201,7 +206,10 @@ pub(super) fn draw(shell: &mut Shell, input: FrameInput, target: Option<&wgpu::T
         shell.due_for("undo countdown", if to_next > 0.0 { to_next } else { left.min(1.0) });
     }
     shell.details_pass(location, dt);
-    if let Some(after) = shell.games.due() {
+    shell.see_windows();
+    if shell.details_shown()
+        && let Some(after) = shell.games.due()
+    {
         shell.due_for("game window tooltip", after.as_secs_f64());
     }
     shell.passes.end(Pass::Details);

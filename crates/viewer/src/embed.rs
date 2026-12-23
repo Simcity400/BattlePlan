@@ -32,6 +32,12 @@ pub fn instance() -> wgpu::Instance {
     shader_pipeline::gpu::instance()
 }
 
+pub fn configure(surface: &wgpu::Surface<'_>, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> Result<(), String> {
+    let refused = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    surface.configure(device, config);
+    pollster::block_on(refused.pop()).map_or(Ok(()), |error| Err(error.to_string()))
+}
+
 pub fn drop_device(device: &wgpu::Device) {
     viewer_gpu::device_shared::drop_device(device);
     shader_pipeline::gpu::drop_device(device);
@@ -78,9 +84,15 @@ impl Gpu {
         Self::open_inner(make_surface, true)
     }
 
-    pub fn open_recycled() -> Result<Self, String> {
-        let (gpu, _) = Self::open_inner(|_| Ok(None), false)?;
-        Ok(gpu)
+    pub fn open_after(lost: &wgpu::Device) -> Result<Self, String> {
+        let (first, _) = Self::open_inner(|_| Ok(None), false)?;
+        if first.device != *lost {
+            return Ok(first);
+        }
+        let told_apart = Self::new(&first.instance, None)?;
+        let _held = shader_pipeline::gpu::device_lifecycle();
+        drop(first);
+        Ok(told_apart)
     }
 
     fn open_inner<F>(mut make_surface: F, share: bool) -> Result<(Self, Option<wgpu::Surface<'static>>), String>
@@ -197,9 +209,13 @@ impl Setup {
     }
 
     #[must_use]
-    pub fn folders(mut self, game: &Path, user: &Path) -> Self {
-        self.config.game_dir = game.to_path_buf();
-        self.config.user_dir = user.to_path_buf();
+    pub fn folders(mut self, game: Option<&Path>, user: Option<&Path>) -> Self {
+        if let Some(game) = game {
+            self.config.game_dir = game.to_path_buf();
+        }
+        if let Some(user) = user {
+            self.config.user_dir = user.to_path_buf();
+        }
         self
     }
 
@@ -464,7 +480,7 @@ impl Map {
         let loaded = Loaded::of(settings.as_ref());
         let mut viewer = {
             let _generation = content_reader_layers::content::Generation::enter();
-            app::Viewer::new_with_video_source(&ctx, Some(&state), config, options, error, Arc::clone(&failure), replay.map(|(replay, revision)| (replay, revision, settings)))
+            app::Viewer::new_with_video_source(&ctx, &state, config, options, error, Arc::clone(&failure), replay.map(|(replay, revision)| (replay, revision, settings)))
         };
         viewer.embedded = true;
         Self(Some(Held {
@@ -691,7 +707,7 @@ impl Map {
 
     pub fn crop_camera(&self, reference: Place, view: [u32; 2], crop: [f32; 4], projection_scale: Option<f32>) -> Option<Place> {
         let [x, y, width, height] = crop;
-        let placed = self.0.as_ref()?.viewer.crop_camera(viewer_gpu::camera::Placement::map([reference.x, reference.z], reference.height), view, crate::video_export::CropRect { x, y, width, height }, projection_scale)?;
+        let placed = self.0.as_ref()?.viewer.crop_camera(viewer_gpu::camera::Placement::map([reference.x, reference.z], reference.height), view, crate::crop::CropRect { x, y, width, height }, projection_scale)?;
         Some(Place { x: placed.center[0], z: placed.center[1], height: placed.height })
     }
 
@@ -711,8 +727,8 @@ impl Map {
         }
     }
 
-    pub fn crop(&mut self, viewport: [u32; 2], crop: crate::video_export::CropRect) {
-        self.held().viewer.video_crop = (!crop.is_full()).then_some((Some(viewport), crop));
+    pub fn crop(&mut self, viewport: [u32; 2], crop: crate::crop::CropRect) {
+        self.held().viewer.opening_crop = (!crop.is_full()).then_some((viewport, crop));
     }
 
     pub fn camera_mode(&mut self, mode: dashboard_core::protocol::CameraMode, overlays: bool) {
@@ -1049,6 +1065,10 @@ impl Map {
         if !held.viewer.export_painted(branch, hour, generation, fraction) {
             held.painting = None;
             return picture();
+        }
+        if let Some(name) = held.viewer.waiting_draw() {
+            held.painting = None;
+            return Readiness::Waiting(vec![Waiting { placement, on: Wait::Draw { name: name.into(), hour } }]);
         }
         Readiness::Ready(Shot::Picture(MapShot { key: frame.key, branch, hour, next, fraction_bits: fraction.to_bits(), epoch: stamp.epoch }))
     }

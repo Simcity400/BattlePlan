@@ -5,7 +5,6 @@ use widget_data::Body;
 use widget_data::body::{Action, Choice, Failure, Retry};
 
 pub const DECORATED: bool = false;
-pub const NO_FORMAT: &str = "The graphics adapter can’t draw the map in the pop-out window.";
 pub const NO_PLACING: &str = "This desktop doesn’t let BattlePlan move windows between monitors.";
 pub const ONE_MONITOR: &str = "Only one monitor is connected.";
 

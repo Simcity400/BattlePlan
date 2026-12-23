@@ -156,7 +156,7 @@ pub(crate) fn write_shot(shell: &Shell, shot: &app_capture::Shot, path: &Path) -
 }
 
 fn output_shot(shell: &Shell, shot: &app_capture::Shot, path: &Path) -> Result<(), String> {
-    crate::publish::publish(&shell.published, path, None, &crate::publish::never(), |out| shot.png_into(out)).map(|warning| unconfirmed(path, warning)).map_err(|why| format!("{}: {why}", path.display()))
+    crate::publish::publish(&shell.published, path, None, &crate::publish::never(), |out| shot.png_fast_into(out)).map(|warning| unconfirmed(path, warning)).map_err(|why| format!("{}: {why}", path.display()))
 }
 
 pub(crate) const POPOUT_SIZE: [u32; 2] = [640, 360];
@@ -217,7 +217,7 @@ impl Driver {
                 self.drawn = true;
             }
             if turned == Turn::DeviceLost {
-                let gpu = Gpu::open_recycled(shell.gpu().format)?;
+                let gpu = Gpu::open_after(shell.gpu())?;
                 self.install_gpu(shell, gpu, None)?;
             } else if let Some((gpu, cache)) = shell.take_recycled_gpu() {
                 self.install_gpu(shell, gpu, cache.as_deref())?;
@@ -423,6 +423,10 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                 });
                 engine_heap::purge_all();
                 driver.turn(&mut shell, 0.0, &mut app, &mut events)?;
+                while shell.library_under_way() {
+                    shell.settle();
+                    driver.turn(&mut shell, 0.0, &mut app, &mut events)?;
+                }
             }
             Some(Step::Hide) => driver.window.minimised = true,
             Some(Step::Unhide) => driver.window.minimised = false,

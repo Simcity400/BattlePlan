@@ -14,7 +14,7 @@ use app_details::details::battle::{Country, Held, Hit, Section};
 use app_details::details::battle_rows::BattleRows;
 use app_details::details::land_battle::CourseState;
 use app_details::details::naval_battle::DetailState;
-use app_details::missing::{BUSY, BLANK_VALUE};
+use app_details::missing::BLANK_VALUE;
 use app_details::details::battle_pane::*;
 use crate::parts::{Align, half, twice};
 
@@ -90,6 +90,7 @@ struct Pen<'a, 'b> {
     heights: &'b BTreeMap<Section, f32>,
     folding: Option<(Section, f32, f32)>,
     measured: Vec<(Section, f32)>,
+    phase: f32,
 }
 
 struct Overflow {
@@ -211,7 +212,11 @@ impl Pen<'_, '_> {
         let top = self.y;
         self.rule(Key::of(("battle fold rule", section as u8)), top);
         let mid_h = height;
-        let start = if let Some((labels, chosen)) = segments {
+        let title = match segments {
+            Some((labels, chosen)) if !open => labels.get(usize::from(chosen)).map_or(title, String::as_str),
+            _ => title,
+        };
+        let start = if let Some((labels, chosen)) = segments.filter(|_| open) {
             self.segments(section, labels, chosen, top, mid_h)
         } else {
             let w = self.put(Key::of(("battle fold title", section as u8)), title, self.c.battle_fold_font, ColourRole::TextPrimary, self.x0, top, mid_h, Align::Start, None);
@@ -318,7 +323,7 @@ impl Pen<'_, '_> {
     fn more(&mut self, section: Section, side: u8, hidden: usize) {
         let height = self.c.battle_row_height;
         let open = self.expanded.contains(&(section, side));
-        let label = if open { FEWER.to_owned() } else { format!("{} {MORE}", whole(hidden as i64)) };
+        let label = if open { FEWER.to_owned() } else { format!("+{} {MORE}", whole(hidden as i64)) };
         let hit = Hit::More(section, side);
         let shaped = self.shape(&label, TypeRole::Body, None);
         let rect = Rect::new(self.x0, self.y, self.x0 + shaped.width + self.c.tab_pad_x, self.y + height);
@@ -383,6 +388,7 @@ pub fn lay(b: &mut SceneBuilder, rect: Rect, input: &Input<'_>, tokens: &Tokens,
         heights: &held.fold_heights,
         folding: None,
         measured: Vec::new(),
+        phase: held.pulse_phase(),
     };
     let start = pen.y;
     match held.kind {
@@ -436,6 +442,13 @@ struct Names {
     flags: Sides<Vec<Option<Arc<str>>>>,
 }
 
+impl Names {
+    fn uncounted(&self, side: usize, c: &ChromeStyle) -> Option<String> {
+        let shown = self.flags[side].iter().take(c.battle_flags_count as usize).filter(|flag| flag.is_some()).count();
+        (shown <= self.more[side] && self.more[side] > 0).then(|| widget_data::tooltip::more(self.more[side]))
+    }
+}
+
 fn names(slots: Sides<&[u32]>, countries: &dyn Fn(u32) -> Option<Country>) -> Names {
     let resolved: Sides<Vec<Country>> = slots.map(|slots| slots.iter().map(|&slot| countries(slot).unwrap_or(Country { name: String::new(), art: None })).collect());
     Names {
@@ -450,6 +463,14 @@ fn names_block(pen: &mut Pen<'_, '_>, names: &Names, won: Option<usize>) {
     let c = pen.c;
     let line = c.battle_row_height;
     let top = pen.y;
+    let needs = [0, 1].map(|side| {
+        let flags = names.flags[side].len().min(c.battle_flags_count as usize) as f32;
+        let more = names.uncounted(side, c).map_or(0.0, |more| pen.shape(&more, TypeRole::Data, None).width + half(c.battle_dot_size));
+        let name = names.lead[side].as_ref().map_or(0.0, |country| pen.shape(&country.name, TypeRole::BodyStrong, None).width);
+        flags * (c.battle_flag_width + half(c.battle_dot_size)) + half(c.battle_dot_size) + name.ceil() + more
+    });
+    let both = (pen.width() - twice(c.battle_dot_size)).max(0.0);
+    let shares = [0, 1].map(|side| if needs[1 - side] < half(both) { both - needs[1 - side] } else { half(both) });
     for side in 0..2 {
         let right = side == 1;
         let dir = if right { -1.0 } else { 1.0 };
@@ -464,10 +485,14 @@ fn names_block(pen: &mut Pen<'_, '_>, names: &Names, won: Option<usize>) {
             }
             x += dir * (w + half(c.battle_dot_size));
         }
+        if !flags.is_empty() {
+            x += dir * half(c.battle_dot_size);
+        }
         let name = names.lead[side].as_ref().map_or(BLANK_VALUE, |country| country.name.as_str());
-        let more = (names.more[side] > 0).then(|| format!("+{}", names.more[side]));
+        let more = names.uncounted(side, c);
         let count_w = more.as_ref().map_or(0.0, |n| pen.shape(n, TypeRole::Data, None).width + half(c.battle_dot_size));
-        let room = ((x - half(pen.x0 + pen.x1)).abs() - count_w - c.battle_dot_size).max(0.0);
+        let used = if right { pen.x1 - x } else { x - pen.x0 };
+        let room = (shares[side] - used - count_w).max(0.0);
         let w = pen.put(Key::of(("battle side name", side as u8)), name, TypeRole::BodyStrong, ColourRole::TextPrimary, x, top, line, if right { Align::End } else { Align::Start }, Some(room));
         x += dir * (w + half(c.battle_dot_size));
         if let Some(more) = more {
@@ -551,8 +576,14 @@ fn shown<T: Copy>(figure: Option<T>, fmt: impl Fn(T) -> String) -> String {
 }
 
 fn waiting(pen: &mut Pen<'_, '_>, why: Option<&str>, retry: bool) {
-    let message = why.unwrap_or(BUSY).to_owned();
-    pen.note(Key::of("battle pane note"), &message);
+    let Some(why) = why else {
+        let area = Rect::new(pen.x0, pen.y, pen.x1, pen.y + pen.c.battle_fold_height);
+        let (kit, phase) = (pen.kit, pen.phase);
+        kit.busy(pen.b, Key::of(("battle pane busy", area.y0.to_bits())), area, phase);
+        pen.y = area.y1;
+        return;
+    };
+    pen.note(Key::of("battle pane note"), why);
     if retry {
         let h = pen.c.battle_retry_height;
         let w = pen.c.battle_retry_width;
@@ -608,7 +639,7 @@ fn land(pen: &mut Pen<'_, '_>, input: &Input<'_>) {
     if pen.fold(Section::Course, CASUALTIES, None, Some((&labels, chosen)), held.is_open(Section::Course)) {
         course_chart(pen, course, rows, chosen, hour);
     }
-    equipment(pen, course, held, hour, settled, input.as_of);
+    equipment(pen, course, held, rows, hour, settled, input.as_of);
     forces(pen, held, rows, hour, course.start_hour);
     reinforcements(pen, held, rows, hour, course.start_hour);
     tactics(pen, held, rows, hour);
@@ -640,13 +671,15 @@ struct Series {
 
 fn chart_frame(pen: &mut Pen<'_, '_>, key: u8, plot: &Plot) -> Rect {
     let c = pen.c;
-    let axis = c.battle_axis_width;
+    let labels = value_labels(plot.min, plot.max, plot.percent, plot.only);
+    let widest = labels.iter().map(|(_, label)| pen.shape(label, TypeRole::Label, None).width.ceil()).fold(0.0_f32, f32::max);
+    let axis = c.battle_axis_width.max(widest + c.battle_dot_size);
     let foot = c.battle_row_height;
     let top = pen.y + c.battle_dot_size;
     let area = Rect::new(pen.x0 + axis, top, pen.x1, top + c.battle_plot_height);
-    for (at, (frac, label)) in value_labels(plot.min, plot.max, plot.percent, plot.only).into_iter().enumerate() {
+    for (at, (frac, label)) in labels.into_iter().enumerate() {
         let y = area.y1 - area.height() * frac;
-        pen.put(Key::of(("battle chart y", key, at as u8)), &label, TypeRole::Label, ColourRole::TextTertiary, area.x0 - c.battle_dot_size, y - half(foot), foot, Align::End, Some(axis));
+        pen.put(Key::of(("battle chart y", key, at as u8)), &label, TypeRole::Label, ColourRole::TextTertiary, area.x0 - c.battle_dot_size, y - half(foot), foot, Align::End, None);
         if pen.visible(y, y + c.control_stroke) {
             let colour = pen.ink(ColourRole::Hairline);
             pen.b.rect(Key::of(("battle chart grid", key, at as u8)), Rect::new(area.x0, y, area.x1, y + c.control_stroke), &RectStyle::fill(colour));
@@ -716,6 +749,20 @@ fn hover_line(pen: &mut Pen<'_, '_>, key: u8, area: Rect, plot: &Plot, hour: i32
     pen.b.dashed(Key::of(("battle chart hover", key)), (Point::new(x, area.y0), Point::new(x, area.y1)), pen.c.control_stroke, colour, (pen.c.dash_gap, pen.c.dash_gap), 0.0);
 }
 
+fn hover_dots(pen: &mut Pen<'_, '_>, key: u8, area: Rect, plot: &Plot, all: &[Series], hour: i32) {
+    if !pen.visible(area.y0, area.y1) {
+        return;
+    }
+    let radius = half(pen.c.battle_mark_size);
+    let edge = pen.ink(ColourRole::GlassPanelFlat);
+    for (at, series) in all.iter().enumerate() {
+        if let Some(value) = at_hour(&series.points, hour) {
+            let (x, y) = (x_of(area, plot, f64::from(hour)), y_of(area, plot, value));
+            pen.b.rect(Key::of(("battle chart dot", key, at as u8)), Rect::new(x - radius, y - radius, x + radius, y + radius), &RectStyle::fill(series.colour).radius(radius).stroke(pen.c.control_stroke, edge));
+        }
+    }
+}
+
 fn at_hour(points: &[(i32, Option<f64>)], hour: i32) -> Option<f64> {
     points.iter().take_while(|(at, _)| *at <= hour).last().and_then(|(_, value)| *value)
 }
@@ -759,6 +806,7 @@ fn course_chart(pen: &mut Pen<'_, '_>, course: &LandBattleCourse, rows: Option<&
     playhead(pen, Section::Course as u8, area, &plot, hour);
     if let Some(at) = hover_hour(pen, area, &plot, upto) {
         hover_line(pen, Section::Course as u8, area, &plot, at);
+        hover_dots(pen, Section::Course as u8, area, &plot, &all, at);
         let labels = [CASUALTIES, PER_DAY, MEN, DIVISIONS, PROGRESS];
         let fmt = |value: Option<f64>| value.map_or_else(|| BLANK_VALUE.to_owned(), |v| if percent { widget_data::format::percent_text(v.round() as i64) } else { whole(v.round() as i64) });
         let mut lines = Vec::new();
@@ -819,8 +867,8 @@ fn withheld(pen: &mut Pen<'_, '_>, area: Rect, plot: &Plot, rows: Option<&Battle
     }
 }
 
-fn equipment(pen: &mut Pen<'_, '_>, course: &LandBattleCourse, held: &Held, hour: i32, settled: bool, as_of: i32) {
-    let eq = course.equipment_at(hour, settled, as_of);
+fn equipment(pen: &mut Pen<'_, '_>, course: &LandBattleCourse, held: &Held, rows: Option<&BattleRows>, hour: i32, settled: bool, as_of: i32) {
+    let eq = course.equipment_at(hour, settled, as_of, &|variant| rows.and_then(|rows| rows.design_names.get(&variant)).cloned());
     let designs = eq.as_ref().map(|eq| eq.sides.iter().filter_map(|side| side.as_ref().ok()).map(Vec::len).sum::<usize>());
     if !pen.fold(Section::Equipment, EQUIPMENT_LOST, designs.map(|n| whole(n as i64)), None, held.is_open(Section::Equipment)) {
         return;
@@ -916,6 +964,7 @@ fn forces(pen: &mut Pen<'_, '_>, held: &Held, rows: Option<&BattleRows>, hour: i
     playhead(pen, Section::Forces as u8, area, &plot, hour);
     if let Some(at) = hover_hour(pen, area, &plot, hour) {
         hover_line(pen, Section::Forces as u8, area, &plot, at);
+        hover_dots(pen, Section::Forces as u8, area, &plot, &all, at);
         let lines = (0..2).map(|side| Line::Side(side, [ATTACKER, DEFENDER][side].to_owned(), at_hour(&all[side].points, at).map_or_else(|| BLANK_VALUE.to_owned(), |v| whole(v.round() as i64)))).collect();
         let x = x_of(area, &plot, f64::from(at));
         pen.card = Some(Card { anchor: Rect::new(x, area.y0, x + 1.0, area.y1), icon: None, title: format!("{} · {}", labels[usize::from(chosen)], hour_of(at)), subtitle: None, lines });
@@ -1162,6 +1211,7 @@ fn ships_chart(pen: &mut Pen<'_, '_>, held: &Held, detail: &NavalBattleDetail, h
     playhead(pen, Section::Ships as u8, area, &plot, hour);
     if let Some(at) = hover_hour(pen, area, &plot, hour) {
         hover_line(pen, Section::Ships as u8, area, &plot, at);
+        hover_dots(pen, Section::Ships as u8, area, &plot, &all, at);
         let lines = (0..2).map(|side| Line::Side(side, [ATTACKER, DEFENDER][side].to_owned(), at_hour(&all[side].points, at).map_or_else(|| BLANK_VALUE.to_owned(), |v| whole(v.round() as i64)))).collect();
         let x = x_of(area, &plot, f64::from(at));
         pen.card = Some(Card { anchor: Rect::new(x, area.y0, x + 1.0, area.y1), icon: None, title: format!("{} · {}", labels[usize::from(chosen)], hour_of(at)), subtitle: None, lines });
@@ -1201,7 +1251,7 @@ fn damage_chart(pen: &mut Pen<'_, '_>, held: &Held, rows: Option<&BattleRows>, n
     if pen.visible(area.y0, area.y1) {
         for (at, window) in hours.windows(PAIR).enumerate() {
             let ((h0, lanes), (h1, _)) = (window[0], window[1]);
-            let (x0, x1) = (x_of(area, &plot, f64::from(h0)), x_of(area, &plot, f64::from(h1)));
+            let (x0, x1) = (x_of(area, &plot, f64::from(h0)).round(), x_of(area, &plot, f64::from(h1)).round());
             let mut base = 0.0;
             for lane in 0..5 {
                 let value = fixed5_value(lanes[lane]);
@@ -1220,7 +1270,7 @@ fn damage_chart(pen: &mut Pen<'_, '_>, held: &Held, rows: Option<&BattleRows>, n
     if let Some(at) = hover_hour(pen, area, &plot, hour) {
         hover_line(pen, Section::Damage as u8, area, &plot, at);
         let lanes = hours.iter().take_while(|(h, _)| *h <= at).last().map_or([0; LANES], |(_, lanes)| *lanes);
-        let lines = (0..5).filter(|&lane| lanes[lane] > 0).map(|lane| Line::Bar { label: lane_name(rows, lane), value: tenths(lanes[lane]), share: 0.0, colour: series(pen.tokens, LANE_SERIES[lane]), icon: lane_icon(lane, pen.c) }).collect();
+        let lines = (0..5).filter(|&lane| lanes[lane] > 0).map(|lane| Line::Bar { label: lane_name(rows, lane), value: fixed5(lanes[lane]), share: 0.0, colour: series(pen.tokens, LANE_SERIES[lane]), icon: lane_icon(lane, pen.c) }).collect();
         let x = x_of(area, &plot, f64::from(at));
         pen.card = Some(Card { anchor: Rect::new(x, area.y0, x + 1.0, area.y1), icon: None, title: format!("{} · {}", labels[side], hour_of(at)), subtitle: None, lines });
     }
@@ -1245,10 +1295,12 @@ fn damage_chart(pen: &mut Pen<'_, '_>, held: &Held, rows: Option<&BattleRows>, n
         }
         let name = lane_name(rows, lane);
         let w = pen.put(Key::of(("battle damage name", lane as u8)), &name, TypeRole::Body, ColourRole::TextSecondary, lx, top, line, Align::Start, None);
-        pen.put(Key::of(("battle damage total", lane as u8)), &whole(fixed5_rounded(totals[lane])), TypeRole::DataStrong, ColourRole::TextPrimary, lx + w + half(pen.c.battle_dot_size), top, line, Align::Start, None);
+        pen.put(Key::of(("battle damage total", lane as u8)), &fixed5(totals[lane]), TypeRole::DataStrong, ColourRole::TextPrimary, lx + w + half(pen.c.battle_dot_size), top, line, Align::Start, None);
         x += column;
     }
-    pen.y += line;
+    if totals.iter().any(|&total| total > 0) {
+        pen.y += line;
+    }
     pen.gap();
 }
 
@@ -1264,16 +1316,17 @@ fn sources(pen: &mut Pen<'_, '_>, held: &Held, rows: Option<&BattleRows>, hour: 
     let most = (0..5).flat_map(|lane| [sides[0].received[lane], sides[1].received[lane]]).max().unwrap_or(1).max(1);
     let line = pen.c.battle_row_height;
     let label_w = pen.c.battle_row_label_width + pen.c.battle_lane_wide_width;
-    let value_w = pen.c.battle_source_value_width;
+    let values = sides.map(|side| side.received.map(fixed5));
+    let widest = values.iter().flatten().map(|value| pen.shape(value, TypeRole::FigureStrong, None).width.ceil()).fold(0.0_f32, f32::max);
+    let value_w = pen.c.battle_source_value_width.max(widest + pen.c.battle_dot_size);
     for lane in (0..5).filter(|&lane| sides[0].received[lane] > 0 || sides[1].received[lane] > 0) {
         let top = pen.y;
         let mid = half(pen.x0 + pen.x1);
         let k = Key::of(("battle source", lane as u8));
         let colour = series(pen.tokens, LANE_SERIES[lane]);
-        let a = tenths(sides[0].received[lane]);
-        let b = tenths(sides[1].received[lane]);
-        pen.put(k.child("a"), &a, TypeRole::FigureStrong, ColourRole::TextPrimary, pen.x0, top, line, Align::Start, Some(value_w));
-        pen.put(k.child("b"), &b, TypeRole::FigureStrong, ColourRole::TextPrimary, pen.x1, top, line, Align::End, Some(value_w));
+        let [a, b] = [0, 1].map(|side| values[side][lane].clone());
+        pen.put(k.child("a"), &a, TypeRole::FigureStrong, ColourRole::TextPrimary, pen.x0, top, line, Align::Start, None);
+        pen.put(k.child("b"), &b, TypeRole::FigureStrong, ColourRole::TextPrimary, pen.x1, top, line, Align::End, None);
         let bar_h = pen.c.battle_bar_height;
         let left = Rect::new(pen.x0 + value_w, top + half(line - bar_h), mid - half(label_w), top + half(line + bar_h));
         let right = Rect::new(mid + half(label_w), left.y0, pen.x1 - value_w, left.y1);
@@ -1423,8 +1476,10 @@ fn ship_card(pen: &Pen<'_, '_>, rows: &BattleRows, ship: &Ship, side: usize, anc
     }
     if let Some(by) = &ship.sunk_by {
         lines.push(Line::Rule);
-        lines.push(Line::Pair(SUNK_BY.to_owned(), ship.sunk.map_or_else(|| BLANK_VALUE.to_owned(), short_hour)));
-        lines.push(Line::Pair(by.clone(), String::new()));
+        lines.push(Line::Pair(SUNK_BY.to_owned(), by.clone()));
+        if let Some(hour) = ship.sunk {
+            lines.push(Line::Pair(SUNK_AT.to_owned(), short_hour(hour)));
+        }
     }
     Card { anchor, icon: hull(ship, pen.c, true), title: ship_name(ship), subtitle: Some((subtitle, pen.sides[side])), lines }
 }
@@ -1450,6 +1505,7 @@ fn fleet(pen: &mut Pen<'_, '_>, held: &Held, rows: Option<&BattleRows>, hour: i3
     playhead(pen, Section::Fleet as u8, area, &plot, hour);
     if let Some(at) = hover_hour(pen, area, &plot, hour) {
         hover_line(pen, Section::Fleet as u8, area, &plot, at);
+        hover_dots(pen, Section::Fleet as u8, area, &plot, &all, at);
         let lines = (0..2).map(|side| Line::Side(side, [ATTACKER, DEFENDER][side].to_owned(), at_hour(&all[side].points, at).map_or_else(|| BLANK_VALUE.to_owned(), |v| widget_data::format::percent_text(v.round() as i64)))).collect();
         let x = x_of(area, &plot, f64::from(at));
         pen.card = Some(Card { anchor: Rect::new(x, area.y0, x + 1.0, area.y1), icon: None, title: format!("{} · {}", labels[usize::from(chosen)], hour_of(at)), subtitle: None, lines });
@@ -1488,20 +1544,21 @@ fn draw_card(pen: &mut Pen<'_, '_>, card: &Card, pane: Rect) {
         Line::Side(_, label, value) => marker + pair(label, value),
         Line::Bar { label, value, icon, .. } => pair(label, value) + icon.as_ref().map_or(0.0, |icon| icon.width + c.tooltip_mark_gap),
     }).fold(head_width, f32::max);
-    let width = (widest.ceil() + twice(pad)).min(c.battle_card_width).min((pane.width() - twice(c.battle_dot_size)).max(0.0));
+    let width = (widest.ceil() + twice(pad)).min((pane.width() - twice(c.battle_dot_size)).max(0.0));
     let head = if card.icon.is_some() { c.battle_hull_large_height.max(twice(line)) } else if card.subtitle.is_some() { twice(line) } else { line };
     let body: f32 = card.lines.iter().map(|l| match l {
         Line::Rule => c.battle_dot_size,
         Line::Bar { share, .. } if *share > 0.0 => line + c.battle_bar_height,
         _ => line,
     }).sum();
-    let height = twice(c.tooltip_pad_y) + head + c.tooltip_row_gap + body;
+    let parting = if card.lines.is_empty() { 0.0 } else { twice(c.tooltip_row_pad_y) };
+    let height = twice(c.tooltip_pad_y) + head + parting + body;
     let room_above = card.anchor.y0 - pane.y0;
     let y = if room_above >= height + c.battle_dot_size { card.anchor.y0 - height - c.battle_dot_size } else { (card.anchor.y1 + c.battle_dot_size).min(pane.y1 - height).max(pane.y0) };
     let x0 = pane.x0 + c.battle_dot_size;
     let x = (card.anchor.centre().x - half(width)).clamp(x0, (pane.x1 - width - c.battle_dot_size).max(x0));
     let plate = Rect::new(x, y, x + width, y + height);
-    let radius = pen.tokens.radius.get(c.overlay_radius);
+    let radius = pen.tokens.radius.get(c.tooltip_radius);
     pen.b.rect(Key::of("battle card ground"), plate, &RectStyle::fill(pen.ink(ColourRole::SurfaceCanvas)).radius(radius));
     crate::plate::plate(pen.b, Key::of("battle card plate"), plate, pen.tokens, radius, scene_style::FloatingSurface::Hover, true);
     let saved = (pen.x0, pen.x1, pen.view);
@@ -1522,7 +1579,12 @@ fn draw_card(pen: &mut Pen<'_, '_>, card: &Card, pane: Rect) {
         pen.b.rect(Key::of("battle card mark"), Rect::new(tx, sy + half(title_h - mark), tx + mark, sy + half(title_h + mark)), &RectStyle::fill(*colour).radius(pen.c.battle_mark_radius));
         pen.put(Key::of("battle card subtitle"), subtitle, TypeRole::Label, c.overlay_quiet_ink, tx + marker, sy, title_h, Align::Start, Some((pen.x1 - tx - marker).max(0.0)));
     }
-    top += head + c.tooltip_row_gap;
+    top += head + parting;
+    if parting > 0.0 {
+        let rule = pen.ink(c.divider_line);
+        let y = top - half(parting);
+        pen.b.rect(Key::of("battle card rule"), Rect::new(plate.x0, y, plate.x1, y + c.control_stroke), &RectStyle::fill(rule));
+    }
     for (at, l) in card.lines.iter().enumerate() {
         let k = Key::of(("battle card line", at as u16));
         match l {

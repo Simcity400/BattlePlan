@@ -6,6 +6,7 @@ pub mod data;
 pub mod entry;
 pub use export_nv12 as export_nv;
 pub mod gpu_startup;
+pub(crate) mod graphics_log;
 pub mod headless;
 pub mod instance;
 pub mod measure;
@@ -22,10 +23,10 @@ pub mod update_host;
 pub mod window;
 
 pub(crate) use app_base::{
-    access, args, brand, catalogue, console, detect, dev_session, dev_styles, groups, header, input, lane, map_settings, missing, pool, popout, publish, style, table_choices, theme_file, watch,
+    access, args, brand, catalogue, console, detect, dev_session, dev_styles, folder_answers, groups, header, input, lane, map_settings, missing, pool, popout, publish, style, table_choices, theme_file, watch,
 };
 pub(crate) use app_content::{art, shield_flag};
-pub(crate) use app_details::{io, native, revision};
+pub(crate) use app_details::{io, library, native, revision};
 pub(crate) mod details {
     pub use app_content::aircraft_state as aircraft;
     pub use app_details::details::*;
@@ -58,5 +59,5 @@ pub(crate) mod popovers {
 }
 pub(crate) mod settings_page {
     pub use app_base::chrome_host::{EXPORT_THEME, FFMPEG_PATH, IMPORT_THEME, STORE_IMAGE, encoders};
-    pub use app_base::ui_types::{DraftRefused, Folder};
+    pub use app_base::ui_types::Folder;
 }

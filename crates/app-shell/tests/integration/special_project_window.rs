@@ -7,7 +7,7 @@ use app_state::details::{Area, Details, DetailsEvent, Opening, Origin, Shown};
 use app_state::layout::PlacementId;
 use dashboard_engine::live::{Ask, Generation};
 use replay_data::rows::facility_operand as kind;
-use widget_core::date::format_date_time;
+use widget_core::date::format_day;
 use widget_core::model::RowKey;
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
 
@@ -79,7 +79,6 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
         stamp: 1,
         parent: None,
         pauses: false,
-        playing: false,
         clock: Default::default(),
     }));
     let parent = details.top().expect("opened").id;
@@ -135,16 +134,16 @@ fn a_special_project_window_reads_once_through_its_own_reader_opens_technology_a
     let progress = cell(native_research::projects::COL_PROGRESS).value().and_then(widget_core::Value::measured).map(|value| value.trunc()).expect("progress");
     assert_eq!(one(&facts, projects::PROGRESS), format!("{progress}%"));
     assert_eq!(progress, i128::from(40 + hour / 24), "progress is the recorded prototype progress");
-    assert_eq!(one(&facts, projects::READ), format_date_time(hour - hour % 24), "the projects' read hour is the recorded slice read");
+    assert_eq!(one(&facts, projects::READ), format_day(hour - hour % 24), "the projects are dated by the day of the recorded slice read");
     let pending: Vec<String> = value_of(&facts, projects::PENDING).iter().map(|row| shown_text(&row.value)).collect();
     assert!(pending.contains(&"Lens Choice".to_owned()), "the pending reward is named from the recorded content: {pending:?}");
     let options: Vec<String> = value_of(&facts, projects::OPTION).iter().map(|row| shown_text(&row.value)).collect();
     assert_eq!(options, ["Wide Lens", "zz_second"], "each option is named, an unlocalised one by its raw id");
     assert_eq!(one(&facts, projects::ITERATIONS), "1");
     let choice = dashboard_base::test_fixtures::PROJECT_CHOICE_READ;
-    assert_eq!(one(&facts, &format_date_time(choice)), "Lens Choice · Wide Lens", "the iteration's date, reward and option");
+    assert_eq!(one(&facts, &format_day(choice)), "Lens Choice · Wide Lens", "the iteration's day, reward and option");
     let at = |label: &str| facts.rows.iter().position(|row| row.label == label).unwrap_or_else(|| panic!("the window shows {label}: {:#?}", facts.rows));
-    let (current, earlier, earliest) = (at(&format_date_time(choice)), at(projects::EARLIER), at(&format_date_time(2)));
+    let (current, earlier, earliest) = (at(&format_day(choice)), at(projects::EARLIER), at(&format_day(2)));
     assert!(current < earlier && earlier < earliest, "the current attempt's iterations, then the earlier attempts' under their own heading");
     assert_eq!(shown_text(&facts.rows[earlier].value), "1", "one iteration came before the project's last completion");
     assert_eq!(shown_text(&facts.rows[earliest].value), "Lens Choice · Wide Lens");

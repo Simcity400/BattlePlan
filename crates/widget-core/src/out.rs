@@ -540,7 +540,9 @@ pub struct Out<T> {
     touched: usize,
     pub(crate) foot_words: Vec<(String, scene_style::TypeStyle, scene_marks::ShapedText)>,
     pub(crate) lit: Option<crate::states::Lit>,
+    pub(crate) subject: Option<crate::icons::Icon>,
     pub(crate) rails: Vec<crate::list::Rail>,
+    pub(crate) rail_edge: Option<(f32, f32)>,
 }
 
 impl<T: Hash + Clone> Default for Out<T> {
@@ -566,7 +568,8 @@ impl<T: Hash + Clone> Out<T> {
             touched: 0,
             foot_words: Vec::new(),
             lit: None,
-            rails: Vec::new(),
+            subject: None,
+            rails: Vec::new(), rail_edge: None,
         }
     }
 

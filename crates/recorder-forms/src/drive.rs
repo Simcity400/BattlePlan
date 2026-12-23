@@ -693,6 +693,10 @@ impl Driver {
         self.holder_tables.is_some() && self.identities.changes_in(from.min(to), from.max(to))
     }
 
+    pub(crate) fn next_identity(&self, after: i32, through: i32) -> Option<i32> {
+        self.holder_tables.and_then(|_| self.identities.next_change(after, through))
+    }
+
     pub(crate) fn hour_direct(&mut self, hour: i32, direct: &[&dyn dataset::source::DirectTable], folds: &mut [&mut Folding]) {
         self.hour_direct_fresh(hour, true, direct, folds);
     }

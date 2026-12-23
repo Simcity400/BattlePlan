@@ -776,7 +776,7 @@ impl Seed {
         let user = asked.user.clone().or(detected.user);
         let chosen = platform::Folders::under(&data_root, &data_root).with_cache(&cache);
         let args = crate::args::Args { data: Some(data_root), headless: true, game: game.clone(), user: user.clone(), ..crate::args::Args::default() };
-        let (folders, set_aside) = crate::entry::folders(&args, &chosen).map_err(|why| Failure::failed("session.failedToStart", why))?;
+        let (folders, set_aside) = crate::entry::folders(&args, &chosen, crate::entry::NetworkFolders::CheckedNow).map_err(|why| Failure::failed("session.failedToStart", why))?;
         let overrides = crate::entry::overrides(&args, set_aside);
         let (recording, reader) = content_reader_layers::with_install_dirs(
             game.clone().unwrap_or_default(),

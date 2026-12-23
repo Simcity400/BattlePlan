@@ -1,8 +1,7 @@
 use crate::spooling::campaign_name;
-use replay::campaign::recorded::{Cell, Recorded, Scalar, Span};
+use replay::campaign::recorded::{Cell, Recorded, Scalar, Span, holds_nothing_yet, read_failed, says_unreadable};
 use replay_files::recording_files;
-use replay_data::Hour;
-use replay_data::rows::{TableId, TableRows, tables};
+use replay_data::rows::{TableId, tables};
 use replay_frame::frame::TableView;
 use replay_data::codec::invalid;
 use replay_recording::identity::{Identity, SessionStart};
@@ -35,10 +34,45 @@ struct Prepared {
     lease: Option<File>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotContinued {
+    pub campaign: String,
+    pub reason: String,
+    pub new_file: bool,
+}
+
+impl NotContinued {
+    fn into_new_file(campaign: &str, reason: impl Into<String>) -> Self {
+        Self {
+            campaign: campaign.into(),
+            reason: reason.into(),
+            new_file: true,
+        }
+    }
+
+    pub fn of(error: &io::Error) -> Option<&Self> {
+        error.get_ref()?.downcast_ref()
+    }
+}
+
+impl std::fmt::Display for NotContinued {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.reason)
+    }
+}
+
+impl std::error::Error for NotContinued {}
+
+impl From<NotContinued> for io::Error {
+    fn from(refused: NotContinued) -> Self {
+        Self::new(io::ErrorKind::InvalidData, refused)
+    }
+}
+
 #[derive(Default)]
 pub struct PreparedCampaigns {
     directory: PathBuf,
-    entries: BTreeMap<String, Result<Prepared, String>>,
+    entries: BTreeMap<String, Result<Prepared, NotContinued>>,
     completion_sequence: u64,
     naval_result_sequence: u64,
     event_ledger_sequences: [Option<u64>; 4],
@@ -77,7 +111,8 @@ impl PreparedCampaigns {
                 }
                 (Err(reason), _) => {
                     paths.retain(|(saved, _)| !saved.eq_ignore_ascii_case(&id));
-                    entries.insert(id, Err(reason));
+                    let refused = NotContinued::into_new_file(&id, reason);
+                    entries.insert(id, Err(refused));
                 }
             }
         }
@@ -103,7 +138,13 @@ impl PreparedCampaigns {
                         std::thread::sleep(Duration::from_millis(100));
                     }
                     Err(error) if error.kind() == io::ErrorKind::OutOfMemory => return Err(error),
-                    result => break result.map_err(|error| format!("{}: {error}", path.display())),
+                    result => {
+                        break result.map_err(|error| NotContinued {
+                            campaign: id.clone(),
+                            reason: format!("{}: {error}", path.display()),
+                            new_file: !read_failed(&error) && !holds_nothing_yet(&error),
+                        });
+                    }
                 }
             };
             if let Ok(prepared) = &prepared {
@@ -125,9 +166,10 @@ impl PreparedCampaigns {
             }
             match entries.entry(id.to_ascii_lowercase()) {
                 btree_map::Entry::Occupied(mut entry) => {
-                    let _ = entry.insert(Err(
-                        "the replay folder holds more than one recording of this campaign".into(),
-                    ));
+                    let _ = entry.insert(Err(NotContinued::into_new_file(
+                        &id,
+                        "the replay folder holds more than one recording of this campaign",
+                    )));
                 }
                 btree_map::Entry::Vacant(entry) => {
                     entry.insert(prepared);
@@ -174,7 +216,10 @@ impl PreparedCampaigns {
         }
         let history = replay.into_history()?;
         if !history.campaign_id.eq_ignore_ascii_case(name.as_bytes()) {
-            return Err(invalid("existing replay changed while it was read"));
+            return Err(io::Error::new(
+                io::ErrorKind::ResourceBusy,
+                "existing replay changed while it was read",
+            ));
         }
         let previous_session = history
             .sessions
@@ -281,38 +326,52 @@ impl PreparedCampaigns {
             return Ok((tracker, None));
         }
         match self.entries.get(&key) {
-            Some(Err(reason)) => return Err(invalid(reason.clone())),
+            Some(Err(refused)) => return Err(refused.clone().into()),
             Some(Ok(prepared)) => {
                 if prepared.campaign_id != id.as_bytes() {
-                    return Err(invalid("existing replay has a different campaign id"));
+                    return Err(NotContinued::into_new_file(
+                        id,
+                        "existing replay has a different campaign id",
+                    )
+                    .into());
                 }
                 if !prepared.identity.same_content(&session.identity) {
-                    return Err(invalid("existing campaign replay has different content"));
+                    return Err(NotContinued::into_new_file(
+                        id,
+                        "existing campaign replay has different content",
+                    )
+                    .into());
                 }
                 if prepared
                     .previous_session
                     .as_ref()
                     .is_some_and(|old| old != session)
                 {
-                    return Err(invalid(
+                    return Err(NotContinued::into_new_file(
+                        id,
                         "same process session has conflicting collector or content metadata",
-                    ));
+                    )
+                    .into());
                 }
             }
             None => {
                 if !recording_files::recordings_of(&self.directory, id.as_bytes())?.is_empty()
                     || recording_files::unsaved_recording(&self.directory, id.as_bytes())?.is_some()
                 {
-                    return Err(invalid(
-                        "campaign replay appeared after history preparation; restart the recorder",
-                    ));
+                    return Err(NotContinued {
+                        campaign: id.into(),
+                        reason: "campaign replay appeared after history preparation; restart the recorder"
+                            .into(),
+                        new_file: false,
+                    }
+                    .into());
                 }
                 let mut tracker = BranchTracker::new();
                 tracker.begin_session(session.id)?;
                 return Ok((tracker, None));
             }
         }
-        let prepared = self.entries.remove(&key).unwrap().map_err(invalid)?;
+        let prepared = self.entries.remove(&key).unwrap()?;
         Ok((prepared.tracker, prepared.lease))
     }
 }
@@ -325,20 +384,7 @@ fn recordings(folder: &Path) -> io::Result<Vec<(String, PathBuf)>> {
         if !entry.file_type()?.is_file() || !recording_files::is_recording(&path) {
             continue;
         }
-        let id = match recording_files::campaign_of(&path) {
-            Ok(id) => id,
-            Err(error) => match recording_files::uncommitted(&path) {
-                Ok(true) => Some(
-                    path.file_stem()
-                        .and_then(|stem| stem.to_str())
-                        .filter(|stem| replay_data::witness::is_campaign_uuid(stem.as_bytes()))
-                        .ok_or(error)?
-                        .as_bytes()
-                        .to_vec(),
-                ),
-                _ => return Err(error),
-            },
-        };
+        let id = recording_files::campaign_of(&path)?;
         if let Some(id) = id.and_then(|id| campaign_name(&id).ok()) {
             engine_allocation::reserve(&mut paths, 1)?;
             paths.push((id, path));
@@ -400,24 +446,18 @@ impl Numbers {
         let mut numbers = Self::default();
         for table in numbered() {
             for span in &replay.index {
-                match numbers.see_changes(replay, span, table) {
-                    Err(error) if error.kind() == io::ErrorKind::OutOfMemory => return Err(error),
-                    Err(_) => numbers.see_hours(replay, span, table, span.first_hour..=span.last_hour)?,
-                    Ok(()) => {}
-                }
+                numbers.see(replay, span, table)?;
             }
         }
         Ok(numbers)
     }
 
-    fn see_changes(&mut self, replay: &Recorded, span: &Span, table: TableId) -> io::Result<()> {
+    fn see(&mut self, replay: &Recorded, span: &Span, table: TableId) -> io::Result<()> {
         if LOGS.contains(&table) {
             return replay.log_keys(span, table, |key| self.see_event(table, key as u64));
         }
         match table {
-            TableId::EventFeedHistory => {
-                self.see_hours(replay, span, table, span.first_hour..=span.last_hour)
-            }
+            TableId::EventFeedHistory => self.see_event_feed(replay, span),
             TableId::MapEvents => {
                 const EPOCH: u16 = 0;
                 const NEXT_SEQUENCE: u16 = 4;
@@ -437,76 +477,30 @@ impl Numbers {
         }
     }
 
-    fn see_hours(
-        &mut self,
-        replay: &Recorded,
-        span: &Span,
-        table: TableId,
-        hours: impl IntoIterator<Item = Hour>,
-    ) -> io::Result<()> {
-        for hour in hours {
+    fn see_event_feed(&mut self, replay: &Recorded, span: &Span) -> io::Result<()> {
+        let table = TableId::EventFeedHistory;
+        for hour in replay.hours_with_rows(span, table)?.into_iter().flatten() {
             let frame = replay.frame(span, hour, &[table])?;
-            if let TableView::Complete(rows) | TableView::Truncated { rows, .. } =
-                &*frame.tables[table.index()]
+            let rows = match &*frame.tables[table.index()] {
+                TableView::Complete(rows) | TableView::Truncated { rows, .. } => rows,
+                TableView::Unavailable { reason } if says_unreadable(reason) => {
+                    return Err(io::Error::other(reason.to_string()));
+                }
+                TableView::Unavailable { reason } => return Err(invalid(reason.clone())),
+                TableView::NotRecorded { .. } => continue,
+            };
+            for row in rows
+                .rows::<tables::EventFeedHistory>()
+                .ok_or_else(|| invalid("Event feed history contains another table"))?
             {
-                self.see_rows(table, rows)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn see_rows(&mut self, table: TableId, rows: &TableRows) -> io::Result<()> {
-        macro_rules! rows {
-            ($table:ident) => {
-                rows.rows::<tables::$table>()
-                    .ok_or_else(|| invalid("a table's recorded history holds another table"))?
-            };
-        }
-        macro_rules! events {
-            ($table:ident) => {
-                rows!($table).iter().for_each(|row| self.see_event(table, row.key() as u64))
-            };
-        }
-        macro_rules! epochs {
-            ($table:ident) => {
-                for row in rows!($table) {
-                    self.politics_epoch = self.politics_epoch.max(row.epoch);
-                }
-            };
-        }
-        match table {
-            TableId::OperationCompletions => events!(OperationCompletions),
-            TableId::NavalResultSources => events!(NavalResultSources),
-            TableId::AirLossEvents => events!(AirLossEvents),
-            TableId::BuildingBombingDamage => events!(BuildingBombingDamage),
-            TableId::NuclearStrikes => events!(NuclearStrikes),
-            TableId::MarketEvents => events!(MarketEvents),
-            TableId::CountryPowerDaily => epochs!(CountryPowerDaily),
-            TableId::CountryPowerChanges => epochs!(CountryPowerChanges),
-            TableId::CountryPowerDailyCosts => epochs!(CountryPowerDailyCosts),
-            TableId::GovernmentChanges => epochs!(GovernmentChanges),
-            TableId::PoliticsCaptureCoverage => epochs!(PoliticsCaptureCoverage),
-            TableId::MapEvents => {
-                for row in rows!(MapEvents) {
-                    self.map_events = (
-                        self.map_events.0.max(row.epoch),
-                        self.map_events.1.max(row.next_sequence.saturating_sub(1)),
-                    );
+                row.validate()?;
+                let last = row.events.iter().map(|event| event.sequence).max();
+                self.event_feed_sequence = self.event_feed_sequence.max(last);
+                self.event_feed_generation = self.event_feed_generation.max(Some(row.generation));
+                if let Some(counts) = row.counts {
+                    merge_event_counts(&mut self.event_feed_counts, counts);
                 }
             }
-            TableId::EventFeedHistory => {
-                for row in rows!(EventFeedHistory) {
-                    row.validate()?;
-                    let last = row.events.iter().map(|event| event.sequence).max();
-                    self.event_feed_sequence = self.event_feed_sequence.max(last);
-                    self.event_feed_generation =
-                        self.event_feed_generation.max(Some(row.generation));
-                    if let Some(counts) = row.counts {
-                        merge_event_counts(&mut self.event_feed_counts, counts);
-                    }
-                }
-            }
-            _ => unreachable!("only numbered tables are read"),
         }
         Ok(())
     }

@@ -6,7 +6,7 @@ use views::{Options, Side, View, WindowSide};
 use widget_core::panel::PanelView;
 use widget_core::{Body, Button, CountryChip, Ctx, Intent, Mods, Nav, Tooltip, ViewSwitch};
 
-use crate::core::{Content, Decision, Reading, SourceId};
+use crate::core::{Content, Decision, Reading, SourceId, TimeBind};
 
 pub type Spawn = Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
 
@@ -147,6 +147,22 @@ impl Default for Presentation {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct Showing<'a> {
+    pub placement: &'a Placement,
+    pub presentation: &'a Presentation,
+    pub time: TimeBind,
+    pub hour: Option<i32>,
+    pub answered: bool,
+    pub own: &'a Body,
+}
+
+impl<'a> Showing<'a> {
+    pub fn body(&self) -> &'a Body {
+        if self.answered || matches!(self.own, Body::UpdatingAnalytics { .. }) { self.own } else { &Body::Waiting }
+    }
+}
+
 pub trait Hosted: Send {
     fn placement(&self) -> &Placement;
 
@@ -154,21 +170,37 @@ pub trait Hosted: Send {
 
     fn place(&mut self, rect: Rect, source: SourceId);
 
-    fn reset_source(&mut self, source: SourceId);
-
     fn sides(&self) -> &[SourceId];
 
     fn set_sides(&mut self, sides: Vec<SourceId>);
 
     fn set_views(&mut self, views: Option<ViewSwitch>);
 
+    fn presentation(&self) -> &Presentation;
+
     fn set_presentation(&mut self, presentation: Presentation);
+
+    fn showing(&self, time: TimeBind) -> Showing<'_>;
+
+    fn leave(self: Box<Self>, time: TimeBind, now: i32) -> Option<Box<dyn Hosted>>;
+
+    fn follow(&mut self, before: Option<Box<dyn Hosted>>);
+
+    fn succeed(&mut self, old: &dyn Hosted);
+
+    fn clock(&mut self, now: i32);
+
+    fn stand(&mut self);
+
+    fn stands(&self) -> bool;
 
     fn set_analytics_updating(&mut self, updating: Option<(Option<String>, String)>);
 
     fn retune(&mut self, options: views::Options);
 
     fn held(&self) -> Vec<widget_core::HeldOption>;
+
+    fn names_countries(&self) -> bool;
 
     fn drawn_view(&self) -> Option<widget_core::ViewDrawn>;
 
@@ -217,6 +249,10 @@ pub trait Hosted: Send {
     fn view(&self) -> &dyn PanelView;
 
     fn view_mut(&mut self) -> &mut dyn PanelView;
+
+    fn own_view_mut(&mut self) -> &mut dyn PanelView;
+
+    fn own_panel(&self) -> &dyn Any;
 
     fn tooltip(&self) -> Option<Tooltip>;
 
