@@ -1,0 +1,8 @@
+/// The Blood side of unit X5's comparison: pictures, sound and packing.
+Package {
+    name: "parity_x5"
+    entry: "parity_x5.main"
+    caps: [.Env, .Fs, .Stdio]
+    ffi: Ffi {}
+    deps: [Dep { name: "codec", allow_ffi: true }, Dep { name: "sys", allow_ffi: true }]
+}

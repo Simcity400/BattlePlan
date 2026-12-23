@@ -1,0 +1,72 @@
+/// Everything the recording keeps of an equipment design.
+namespace game.values.equipment
+
+@derive(Copy, Eq, Default)
+pub struct VariantStatEntry { pub index: u32, pub value: i64 }
+@derive(Copy, Eq, Default)
+pub struct VariantModuleMissionExclusion { pub module_token: u32, pub mask: u32 }
+@derive(Eq, Default)
+pub struct VariantMissionStats { pub mask: u32, pub stats: Vec<VariantStatEntry> }
+@derive(Eq, Default)
+pub struct VariantNamedBonus { pub owner: u32, pub handle: u32, pub name: Vec<u8>, pub description: Vec<u8> }
+@derive(Eq, Default)
+pub struct VariantBonusSource {
+    pub named: Option<VariantNamedBonus>
+    pub idea: Option<Vec<u8>>
+    pub idea_token: Option<u32>
+    pub stats: Vec<VariantStatEntry>
+    pub terrain_attrition: Vec<i64>
+    pub trait_name: Option<Vec<u8>>
+}
+@derive(Copy, Eq, Hash, Default)
+pub struct OrganisationBonus { pub key: u32, pub value_raw: i64 }
+
+/// `S` is what stands for a source: the source itself, or its number in a list that many designs share.
+@derive(Eq, Default)
+pub struct VariantDesignState<S> {
+    pub parent: Option<u64>
+    pub max_version: u8
+    pub is_frame: u8
+    pub manpower: i32
+    pub auto_upgraded: u8
+    pub highlight: u8
+    pub can_upgrade_type: u8
+    pub can_upgrade_variant: u8
+    pub can_upgrade_modules: u8
+    pub role_icon_index: i32
+    pub division_names_group: Option<Vec<u8>>
+    pub pending_parent_version: i16
+    pub module_priority_sum: i32
+    pub module_mission_exclusions: Vec<VariantModuleMissionExclusion>
+    pub terrain_attrition: Vec<i64>
+    pub niches: Vec<u32>
+    pub build_cost: i64
+    pub build_resources: Vec<VariantStatEntry>
+    pub design_team: u64
+    pub design_team_serialized: bool
+    pub design_team_traits: i32
+    pub design_team_bonus: Vec<VariantStatEntry>
+    pub named_bonuses: Vec<u32>
+    pub bonus_sources: Vec<S>
+    pub named_sources: Vec<S>
+    pub mission_stats: Vec<VariantMissionStats>
+    pub stat_cache: Vec<VariantStatEntry>
+}
+
+/// The same design with other stand-ins for its sources.
+pub fn VariantDesignState.with_sources<S, T>(move design: VariantDesignState<S>, move bonus_sources: Vec<T>, move named_sources: Vec<T>) -> VariantDesignState<T> {
+    let VariantDesignState {
+        parent, max_version, is_frame, manpower, auto_upgraded, highlight, can_upgrade_type, can_upgrade_variant, can_upgrade_modules, role_icon_index,
+        division_names_group, pending_parent_version, module_priority_sum, module_mission_exclusions, terrain_attrition, niches, build_cost, build_resources,
+        design_team, design_team_serialized, design_team_traits, design_team_bonus, named_bonuses, mission_stats, stat_cache, ..
+    } = move design
+    VariantDesignState {
+        parent, max_version, is_frame, manpower, auto_upgraded, highlight, can_upgrade_type, can_upgrade_variant, can_upgrade_modules, role_icon_index,
+        division_names_group, pending_parent_version, module_priority_sum, module_mission_exclusions, terrain_attrition, niches, build_cost, build_resources,
+        design_team, design_team_serialized, design_team_traits, design_team_bonus, named_bonuses, bonus_sources, named_sources, mission_stats, stat_cache,
+    }
+}
+
+/// What a change of equipment turns into.
+@derive(Copy, Eq)
+pub enum ReworkTarget { Archetype, Design { parent: Option<bool>, shared_ship_root: Option<bool>, domestic: Option<bool> } }
