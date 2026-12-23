@@ -1,0 +1,363 @@
+/// Every change of some cells over a stretch of hours: what a chart draws, and what takes values from one hour to the next
+/// without reading them again.
+namespace record.hour
+
+/// A cell of a column that becomes another one in `hour`.
+@derive(Copy)
+pub struct Step {
+    pub hour: i32
+    pub place: u32
+    pub state: record.file.State
+    /// The value of a number column, or the reason of a missing cell.
+    pub number: i64
+    /// Where its bytes lie, in a column of bytes.
+    priv from: u32
+    priv length: u32
+    /// 1 more than the number of the step before at the same place, or 0 when that is the cell the stretch begins with.
+    priv before: u32
+}
+
+pub struct ColumnSteps {
+    pub kind: record.file.ColumnKind
+    /// By hour, and in an hour by place. Every one changes its cell.
+    pub steps: Vec<Step>
+    priv heap: Vec<u8>
+}
+
+/// The bytes that a step puts into its cell.
+pub fn ColumnSteps.bytes(column: ColumnSteps, step: Step) -> [u8] { column.heap.view_of()[step.from.to_u64()..step.from.to_u64() + step.length.to_u64()] }
+
+/// The steps of one wish in one run.
+pub struct Steps {
+    /// The cells at the first hour of the stretch. When the table could not be read then, `start.standing` says why and there
+    /// are no steps.
+    pub start: Planes
+    /// The last hour of the stretch.
+    pub through: i32
+    pub alive: ColumnSteps
+    /// Of a table that is truncated at the start, whether each row was read.
+    pub read: Option<ColumnSteps>
+    pub columns: Vec<ColumnSteps>
+    /// From which hour on the table stands how. The first is how it stands at the start.
+    pub standings: Vec<StandingFrom>
+}
+
+pub struct StandingFrom {
+    pub from: i32
+    pub standing: Standing
+}
+
+/// Collects the changes of one column, epoch by epoch.
+priv struct Collector {
+    /// Only changes after this hour count.
+    after: i32
+    /// The rows that are wanted, or none for all, and the row at the first place of what is decoded.
+    listed: Option<Vec<u32>>
+    first_row: u64
+    /// The cells that the epoch before ended with.
+    ended: Option<record.file.Plane>
+    steps: Vec<Step>
+    heap: Vec<u8>
+    refused: Option<record.file.Refused>
+}
+
+/// The place that a decoded row has among the wanted ones.
+@inline
+priv fn Collector.place(collector: Collector, row: u64) -> Option<u32> {
+    let number = collector.first_row + row
+    let .Some(rows) = collector.listed else { return .Some(number.to_u32()) }
+    let (low, high) = (0u64, rows.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if rows[middle].to_u64() < number { low = middle + 1 } else { high = middle }
+    }
+    if low < rows.len() && rows[low].to_u64() == number { .Some(low.to_u32()) } else { .None }
+}
+
+priv fn Collector.push(mut collector: Collector, row: u64, hour: i32, state: record.file.State, number: i64, bytes: [u8]) {
+    let .Some(place) = collector.place(row) else { return }
+    let from = collector.heap.len()
+    if from + bytes.len() > std.u32.MAX.to_u64() {
+        collector.refused = .Some(record.file.damaged("a stretch of changes", "holds more than 4 GiB of text"))
+        return
+    }
+    collector.heap.push_bytes(bytes)
+    collector.steps.push(Step { hour, place, state, number, from: from.to_u32(), length: bytes.len().to_u32(), before: 0 })
+}
+
+impl record.file.Watcher for Collector {
+    fn hears(watcher: Collector) -> bool { let _ = watcher; true }
+    fn opened(mut watcher: Collector, plane: record.file.Plane, hour: i32) {
+        // An epoch opens with whole cells. Only the ones that are not as the epoch before left them are changes.
+        let ended = std.mem.replace(mut watcher.ended, .None)
+        let .Some(before) = move ended else { return }
+        for row in 0..std.num.max(plane.len(), before.len()) {
+            if plane.same_cell(row, before, row) { continue }
+            let number = if row < plane.len() { plane.numbers[row] } else { 0i64 }
+            watcher.push(row, hour, plane.state(row), number, plane.bytes(row))
+        }
+    }
+    fn number(mut watcher: Collector, row: u64, hour: i32, number: i64) {
+        if hour > watcher.after { watcher.push(row, hour, .Value, number, []) }
+    }
+    fn bytes(mut watcher: Collector, row: u64, hour: i32, value: [u8]) {
+        if hour > watcher.after { watcher.push(row, hour, .Value, 0, value) }
+    }
+    fn emptied(mut watcher: Collector, row: u64, hour: i32, state: record.file.State, reason: i64) {
+        if hour > watcher.after { watcher.push(row, hour, state, reason, []) }
+    }
+}
+
+/// One column whose steps are to be collected.
+priv struct StepJob {
+    wish: u64
+    /// 0 for the rows that are there, 1 for the ones that were read, then the wished columns.
+    source: u64
+    epochs: Vec<record.file.EpochPlace>
+    chunks: record.file.Chunks
+}
+
+/// Every change of the wished cells after the hour `from` and up to `through`, in one run, and the cells at `from`. The rows
+/// of a wish for equal cells are the ones that are equal at `from`. The recording's epochs should be held.
+pub fn steps(on: record.file.Recording, kept: Kept, wishes: [Wish], run: u32, from: i32, through: i32) -> Vec<Steps> needs { record.file.Reading, std.tasks.Tasks } {
+    let planes = read(on, kept, wishes, [record.file.RunHour { run, hour: from }])
+    let last = if on.run(run) is .Some(held) { std.num.min(through, held.directory.through) } else { from }
+    let broken: Vec<Option<Damage>> = [.None for _ in wishes]
+    let jobs = step_jobs(on, wishes, planes, last, mut broken)
+    let wanted: Vec<record.file.Extent> = []
+    for job in jobs {
+        for place in job.epochs {
+            for part in record.file.parts_due(place.parts, last) { wanted.push(part.section.extent) }
+        }
+    }
+    let sections = kept.with(on, move wanted)
+    let collected = std.tasks.par_map_dynamic(jobs, 1) { job => collect(job, planes[job.wish], sections, last) }
+    let made: Vec<Steps> = Vec.with_capacity(wishes.len())
+    let next: u64 = 0
+    for start in move planes {
+        let i = made.len()
+        let held = Steps { start: move start, through: last, alive: no_steps(), read: .None, columns: [no_steps() for _ in wishes[i].fields], standings: [] }
+        if on.run(run) is .Some(found) { held.standings = standings_between(found, wishes[i].table, from, last) }
+        while next < jobs.len() && jobs[next].wish == i {
+            let Collected { column, refused } = std.mem.replace(mut collected[next], Collected { column: no_steps(), refused: .None })
+            if refused is .Some(why) { broken[i] = .Some(why) }
+            match jobs[next].source {
+                0 => { held.alive = move column }
+                1 => { held.read = .Some(column) }
+                _ => { held.columns[jobs[next].source - 2] = move column }
+            }
+            next += 1
+        }
+        if broken[i] is .Some(damage) { held.refuse(damage) }
+        made.push(move held)
+    }
+    made
+}
+
+priv fn no_steps() -> ColumnSteps { ColumnSteps { kind: .Number, steps: [], heap: [] } }
+
+@cold
+priv fn Steps.refuse(mut steps: Steps, damage: Damage) {
+    steps.start.refuse(damage)
+    steps.alive = no_steps()
+    steps.read = .None
+    steps.columns = []
+    steps.standings = []
+}
+
+/// The columns to go through, in the order of the wishes, with all epochs of each that the stretch touches.
+priv fn step_jobs(on: record.file.Recording, wishes: [Wish], planes: [Planes], through: i32, mut broken: Vec<Option<Damage>>) -> Vec<StepJob> needs { record.file.Reading } {
+    let jobs: Vec<StepJob> = []
+    let unpacker = on.container.unpacker()
+    defer unpacker.close()
+    for i in 0..wishes.len() {
+        if !planes[i].standing.has_values() { continue }
+        let .Some(run) = on.run(planes[i].at.run) else { continue }
+        let .Some(table) = run.directory.table(wishes[i].table) else { continue }
+        let fields: Vec<record.file.Field> = [.Alive, .Read]
+        fields.append_copy(wishes[i].fields)
+        for source in 0..fields.len() {
+            if source == 1 && planes[i].read is .None { continue }
+            let .Some(column) = table.column(fields[source]) else { continue }
+            let found = try on.container.epochs_between(column, run.directory.first, planes[i].at.hour, through, mut unpacker)
+            match found {
+                .Err(refused) => { broken[i] = .Some(Damage { epoch: .None, why: .Some(refused) }) }
+                .Ok(epochs) => {
+                    if epochs.is_empty() { broken[i] = .Some(Damage { epoch: .None, why: .None }) }
+                    jobs.push(StepJob { wish: i, source, epochs, chunks: chunks_of(planes[i]) })
+                }
+            }
+        }
+    }
+    jobs
+}
+
+/// The chunks that the listed rows lie in, with the ones between them.
+priv fn chunks_of(planes: Planes) -> record.file.Chunks {
+    let .Some(rows) = planes.listed else { return record.file.EVERY_CHUNK }
+    if rows.is_empty() { return record.file.Chunks { from: 0, to: 0 } }
+    record.file.Chunks { from: record.file.Chunks.holding(rows[0].to_u64()).from, to: record.file.Chunks.holding(rows[rows.len() - 1].to_u64()).to }
+}
+
+priv struct Collected {
+    column: ColumnSteps
+    refused: Option<Damage>
+}
+
+priv fn collect(job: StepJob, start: Planes, sections: record.file.Sections, through: i32) -> Collected {
+    let collector = Collector { after: start.at.hour, listed: start.listed.clone(), first_row: job.chunks.first_row(), ended: .None, steps: [], heap: [], refused: .None }
+    for epoch in job.epochs {
+        let plane = sections.watch(epoch.entry, epoch.parts, through, job.chunks, mut collector) catch { refused =>
+            return Collected { column: no_steps(), refused: .Some(Damage { epoch: .Some(epoch.entry.first), why: .Some(refused) }) }
+        }
+        collector.ended = .Some(plane)
+    }
+    let Collector { steps, heap, refused, .. } = move collector
+    if refused is .Some(why) { return Collected { column: no_steps(), refused: .Some(Damage { epoch: .None, why: .Some(why) }) } }
+    let nothing = record.file.Plane.with_capacity(.Number, 0)
+    let column = match job.source {
+        0 => in_order(move steps, move heap, start.alive)
+        1 => if start.read is .Some(read) { in_order(move steps, move heap, read) } else { in_order(move steps, move heap, nothing) }
+        _ => in_order(move steps, move heap, start.columns[job.source - 2])
+    }
+    Collected { column, refused: .None }
+}
+
+/// Puts the steps in the order of their hours, leaves out the ones that change nothing, and ties each to the one before it at
+/// the same place.
+priv fn in_order(move steps: Vec<Step>, move heap: Vec<u8>, start: record.file.Plane) -> ColumnSteps {
+    steps.sort_by { a, b => a.hour.cmp(b.hour) }
+    let places = start.len()
+    for step in steps { places = std.num.max(places, step.place.to_u64() + 1) }
+    let latest: Vec<u32> = [0 for _ in 0..places]
+    let column = ColumnSteps { kind: start.kind, steps: Vec.with_capacity(steps.len()), heap }
+    for step in steps {
+        let place = step.place.to_u64()
+        let before = latest[place]
+        let same = if before > 0 { column.same_step(column.steps[before.to_u64() - 1], step) } else { column.stands_at(start, place, step) }
+        if same { continue }
+        column.steps.push(Step { before, ..step })
+        latest[place] = column.steps.len().to_u32()
+    }
+    column
+}
+
+priv fn ColumnSteps.same_step(column: ColumnSteps, a: Step, b: Step) -> bool { a.state == b.state && a.number == b.number && column.bytes(a) == column.bytes(b) }
+
+/// Whether a plane already has the cell that a step makes.
+priv fn ColumnSteps.stands_at(column: ColumnSteps, plane: record.file.Plane, place: u64, step: Step) -> bool {
+    if plane.state(place) != step.state { return false }
+    if step.state == .Value && plane.kind == .Bytes { return plane.bytes(place) == column.bytes(step) }
+    !step.state.carries() || plane.numbers[place] == step.number
+}
+
+priv fn standings_between(run: record.file.Run, id: record.file.TableId, from: i32, through: i32) -> Vec<StandingFrom> {
+    let .Some(table) = run.directory.table(id) else { return [] }
+    let hour = from
+    let standings: Vec<StandingFrom> = []
+    loop {
+        let (standing, held) = standing_of(run, table, hour)
+        standings.push(StandingFrom { from: held.from, standing })
+        if held.until > through || held.until == std.i32.MAX { return standings }
+        hour = held.until
+    }
+}
+
+/// The places at which something changed on the way from one hour to another, ascending.
+pub struct Moved {
+    pub alive: Vec<u32>
+    pub read: Vec<u32>
+    pub columns: Vec<Vec<u32>>
+}
+
+pub fn Moved.nothing() -> Moved { Moved { alive: [], read: [], columns: [] } }
+
+/// Takes planes to another hour of the stretch, forwards or backwards. False when the steps do not tell that hour's values, or
+/// not of these planes, or when the table stands differently then: the planes are to be read again, and must not be used.
+pub fn Planes.step(mut planes: Planes, steps: Steps, to: i32, mut moved: Moved) -> bool {
+    moved = Moved.nothing()
+    if !steps.tell(planes, to) { return false }
+    let hour = planes.at.hour
+    let whole = (try {
+        moved.alive = take_steps(mut planes.alive, steps.alive, steps.start.alive, hour, to)?
+        if planes.read is .Some(_) && steps.read is .Some(marks) && steps.start.read is .Some(start) {
+            let read = std.mem.replace(mut planes.read, .None) ?? record.file.Plane.with_capacity(.Number, 0)
+            moved.read = take_steps(mut read, marks, start, hour, to)?
+            planes.read = .Some(read)
+        }
+        for i in 0..planes.columns.len() { moved.columns.push(take_steps(mut planes.columns[i], steps.columns[i], steps.start.columns[i], hour, to)?) }
+    }) is .Ok(_)
+    if !whole { return false }
+    planes.at.hour = to
+    planes.held = steps.held_at(planes, to)
+    true
+}
+
+/// Whether these steps lead the planes to `to`.
+priv fn Steps.tell(steps: Steps, planes: Planes, to: i32) -> bool {
+    let first = steps.start.at.hour
+    if !planes.same_rows || planes.table != steps.start.table || planes.at.run != steps.start.at.run || planes.columns.len() != steps.columns.len() { return false }
+    if planes.at.hour < first || planes.at.hour > steps.through || to < first || to > steps.through { return false }
+    if !planes.standing.has_values() || planes.standing != steps.start.standing || planes.listed != steps.start.listed { return false }
+    // In between it may have stood differently: the steps go on through those hours.
+    steps.standings[steps.standing_at(planes.at.hour)].standing == planes.standing && steps.standings[steps.standing_at(to)].standing == planes.standing
+}
+
+/// The number of the standing that holds at `hour`.
+priv fn Steps.standing_at(steps: Steps, hour: i32) -> u64 {
+    let at: u64 = 0
+    while at + 1 < steps.standings.len() && steps.standings[at + 1].from <= hour { at += 1 }
+    at
+}
+
+/// How many steps lie in the hours up to `hour`.
+priv fn ColumnSteps.up_to(column: ColumnSteps, hour: i32) -> u64 {
+    let (low, high) = (0u64, column.steps.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if column.steps[middle].hour <= hour { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+priv fn take_steps(mut plane: record.file.Plane, column: ColumnSteps, start: record.file.Plane, from: i32, to: i32) -> Vec<u32> fails { record.file.Refused } {
+    let (now, then) = (column.up_to(from), column.up_to(to))
+    let places: Vec<u32> = Vec.with_capacity(std.num.max(now, then) - std.num.min(now, then))
+    if now <= then {
+        for i in now..then {
+            let step = column.steps[i]
+            plane.set(step.place.to_u64(), step.state, step.number, column.bytes(step))?
+            places.push(step.place)
+        }
+    } else {
+        let i = now
+        while i > then {
+            i -= 1
+            let step = column.steps[i]
+            let place = step.place.to_u64()
+            if step.before > 0 {
+                let before = column.steps[step.before.to_u64() - 1]
+                plane.set(place, before.state, before.number, column.bytes(before))?
+            } else {
+                plane.set_cell(place, start, place)?
+            }
+            places.push(step.place)
+        }
+    }
+    places.sort()
+    places.dedup()
+    plane.since = if then > 0 { column.steps[then - 1].hour } else { start.since }
+    plane.until = if then < column.steps.len() { column.steps[then].hour } else { std.i32.MAX }
+    places
+}
+
+/// The hours around `hour` in which nothing changes, as far as the steps tell.
+priv fn Steps.held_at(steps: Steps, planes: Planes, hour: i32) -> Held {
+    let at = steps.standing_at(hour)
+    let until = if at + 1 < steps.standings.len() { steps.standings[at + 1].from } else { std.i32.MAX }
+    let held = Held { from: steps.standings[at].from, until: std.num.min(until, steps.through.saturating_add(1)) }
+    held = held.and(Held { from: planes.alive.since, until: planes.alive.until })
+    if planes.read is .Some(read) { held = held.and(Held { from: read.since, until: read.until }) }
+    for column in planes.columns { held = held.and(Held { from: column.since, until: column.until }) }
+    held
+}

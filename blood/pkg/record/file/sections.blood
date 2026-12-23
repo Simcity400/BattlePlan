@@ -1,0 +1,173 @@
+/// Unpacked sections, by where they lie. However many columns share one, it is read once.
+namespace record.file
+
+/// What a read needs: the sections it read itself, and the ones that somebody keeps.
+pub struct Sections {
+    priv read: Shelf
+    priv kept: Option<view Shelf>
+    priv coding: Coding
+}
+
+/// Sections that are held here.
+pub struct Shelf {
+    /// By offset.
+    priv extents: Vec<Extent>
+    priv held: Vec<Section>
+}
+
+priv enum Section {
+    Raw(Vec<u8>)
+    Refused(Refused)
+}
+
+pub fn Shelf.empty() -> Shelf { Shelf { extents: [], held: [] } }
+
+/// How many raw bytes are worth handing to another thread.
+const WORTH_A_JOB: u64 = 131_072
+
+/// Reads every section of `wanted`. A refused one refuses only the columns that need it.
+pub fn Container.sections(container: Container, move wanted: Vec<Extent>, mut unpacker: Unpacker) -> Sections needs { Reading } {
+    let extents = distinct(move wanted)
+    let held: Vec<Section> = Vec.with_capacity(extents.len())
+    for extent in extents { held.push(container.read_one(extent, mut unpacker)) }
+    Sections { read: Shelf { extents, held }, kept: .None, coding: container.coding() }
+}
+
+priv fn Container.read_one(container: Container, extent: Extent, mut unpacker: Unpacker) -> Section needs { Reading } {
+    try { Section.Raw(container.section(extent, mut unpacker)?) } catch { refused => Section.Refused(refused) }
+}
+
+priv fn distinct(move wanted: Vec<Extent>) -> Vec<Extent> {
+    wanted.sort_by { a, b => a.offset.cmp(b.offset).then(a.stored.cmp(b.stored)) }
+    let extents: Vec<Extent> = []
+    for extent in wanted {
+        if extents.len() == 0 || extents[extents.len() - 1] != extent { extents.push(extent) }
+    }
+    extents
+}
+
+/// Reads the sections of `wanted` side by side, the largest first. What `kept` holds is lent, not read again.
+pub fn Container.sections_beside(container: Container, kept: Shelf, move wanted: Vec<Extent>) -> Sections from { kept } needs { Reading, std.tasks.Tasks } {
+    let extents = distinct(move wanted)
+    extents.retain { extent => kept.find(extent) is .None }
+    let held = container.read_spread(extents)
+    Sections { read: Shelf { extents, held }, kept: .Some(kept), coding: container.coding() }
+}
+
+/// Some of the sections that are to be read, for one thread.
+@derive(Copy)
+priv struct Batch {
+    from: u64
+    to: u64
+}
+
+/// Reads sections side by side and returns them in the order that was asked.
+priv fn Container.read_spread(container: Container, extents: [Extent]) -> Vec<Section> needs { Reading, std.tasks.Tasks } {
+    let order: Vec<u32> = [i.to_u32() for i in 0..extents.len()]
+    order.sort_by { a, b => extents[b.to_u64()].raw.cmp(extents[a.to_u64()].raw).then(a.cmp(b)) }
+    let batches: Vec<Batch> = []
+    let from: u64 = 0
+    let bytes: u64 = 0
+    for i in 0..order.len() {
+        bytes += extents[order[i].to_u64()].raw.to_u64()
+        if bytes >= WORTH_A_JOB || i + 1 == order.len() {
+            batches.push(Batch { from, to: i + 1 })
+            from = i + 1
+            bytes = 0
+        }
+    }
+    let read = std.tasks.par_map_dynamic(batches, 1) { batch =>
+        let unpacker = container.unpacker()
+        defer unpacker.close()
+        [container.read_one(extents[order[i].to_u64()], mut unpacker) for i in batch.from..batch.to]
+    }
+    let sections: Vec<Section> = [.Raw([]) for _ in extents]
+    let next: u64 = 0
+    for batch in move read {
+        for section in move batch {
+            sections[order[next].to_u64()] = move section
+            next += 1
+        }
+    }
+    sections
+}
+
+/// Makes the shelf hold just the sections of `wanted`. Those it has already are not read again.
+pub fn Container.fill(container: Container, mut shelf: Shelf, move wanted: Vec<Extent>) needs { Reading, std.tasks.Tasks } {
+    let extents = distinct(move wanted)
+    let missing: Vec<Extent> = [extent for extent in extents if !shelf.has_raw(extent)]
+    let read = container.read_spread(missing)
+    let held: Vec<Section> = Vec.with_capacity(extents.len())
+    let next: u64 = 0
+    for extent in extents {
+        if next < missing.len() && missing[next] == extent {
+            held.push(std.mem.replace(mut read[next], .Raw([])))
+            next += 1
+        } else if shelf.find(extent) is .Some(at) {
+            held.push(std.mem.replace(mut shelf.held[at], .Raw([])))
+        }
+    }
+    shelf = Shelf { extents, held }
+}
+
+pub fn Sections.count(sections: Sections) -> u64 { sections.read.held.len() }
+
+/// Puts other bytes in the place of section number `at` and returns the ones it held, if it was read. This is how
+/// the decoders are tried on bytes that no writer made.
+pub fn Sections.replace(mut sections: Sections, at: u64, move raw: Vec<u8>) -> Option<Vec<u8>> {
+    match std.mem.replace(mut sections.read.held[at], .Raw(move raw)) {
+        .Raw(before) => .Some(before)
+        .Refused(_) => .None
+    }
+}
+
+/// The unpacked bytes of all sections that were read, not the ones that are kept.
+pub fn Sections.raw_bytes(sections: Sections) -> u64 { sections.read.raw_bytes() }
+
+pub fn Shelf.raw_bytes(shelf: Shelf) -> u64 {
+    let bytes: u64 = 0
+    for extent in shelf.extents { bytes += extent.raw.to_u64() }
+    bytes
+}
+
+/// The place of the section at `extent`.
+priv fn Shelf.find(shelf: Shelf, extent: Extent) -> Option<u64> {
+    let low: u64 = 0
+    let high = shelf.extents.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if shelf.extents[middle].offset < extent.offset { low = middle + 1 } else { high = middle }
+    }
+    while low < shelf.extents.len() && shelf.extents[low].offset == extent.offset {
+        if shelf.extents[low] == extent { return .Some(low) }
+        low += 1
+    }
+    .None
+}
+
+priv fn Shelf.has_raw(shelf: Shelf, extent: Extent) -> bool { shelf.find(extent) is .Some(at) && shelf.held[at] is .Raw(_) }
+
+priv fn Shelf.raw(shelf: Shelf, at: u64) -> [u8] fails { Refused } {
+    match shelf.held[at] {
+        .Raw(raw) => raw
+        .Refused(refused) => fail refused.clone()
+    }
+}
+
+fn Sections.raw(sections: Sections, extent: Extent) -> [u8] fails { Refused } {
+    if sections.kept is .Some(kept) && kept.find(extent) is .Some(at) { return kept.raw(at)? }
+    let .Some(at) = sections.read.find(extent) else { fail damaged("a section", "was not read before it was needed") }
+    sections.read.raw(at)?
+}
+
+/// The keys of a table's rows, from its key blocks.
+pub fn Sections.keys(sections: Sections, blocks: [KeyBlock]) -> Vec<Key> fails { Refused } {
+    let count: u64 = 0
+    for block in blocks { count += std.num.min(block.count.to_u64(), 8 * block.section.extent.raw.to_u64()) }
+    let keys: Vec<Key> = Vec.with_capacity(count)
+    for block in blocks {
+        let raw = sections.raw(block.section.extent)?
+        read_keys(if block.section.slot is .Some(slot) { slice_pack(raw, slot)? } else { raw }, sections.coding, mut keys)?
+    }
+    keys
+}

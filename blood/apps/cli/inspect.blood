@@ -46,7 +46,7 @@ fn inspect(options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, st
         fail Failed { message: "branch ${query.branch}, hour ${query.hour} is a gap: ${recording.records.gap_reason(query.branch, query.hour)}" }
     }
     if query.needle.is_empty() { fail Failed { message: "--characters needs a nonempty substring" } }
-    let tables = record.hour.read(recording, run, [characters_schema(), tokens_schema()], query.hour, mut unpacker)
+    let tables = record.hour.rows(recording, record.hour.Kept.nothing(), run, [characters_schema(), tokens_schema()], query.hour)
     match tables[0] {
         .Ok(characters) => print_characters(characters, tables[1], query)
         .Err(refused) => fail Failed { message: refused.told_at(query.hour) }

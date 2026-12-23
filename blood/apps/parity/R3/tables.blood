@@ -1,0 +1,141 @@
+/// Tells how every recorded table stands at single hours, when it was last read, and the rows of the logs, as `lines.rs` does
+/// with the Rust app's reader.
+namespace parity_r3
+
+pub fn tell_tables(path: str, hours: str) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let asked = read_hours_file(hours)?
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = open_runs(path, mut unpacker) catch { refused => fail told(refused) }
+    defer recording.close()
+    let histories = record.hour.Histories.of(recording, mut unpacker)
+    let out = std.bytes.Bytes.new()
+    let marks: Option<record.hour.ReadMarks> = .None
+    let marks_of: Option<u32> = .None
+    for at in asked {
+        let line = histories.line(at.run.to_u64(), []) catch { refused => fail Failed { message: refused.text() } }
+        let there = line.place(at.hour) is .At(held) && held.run == at.run
+        let .Some(run) = recording.run(at.run) else { fail Failed { message: "there is no run ${at.run}" } }
+        if !there {
+            out.push_str("run ${at.run} hour ${at.hour} is answered by another run\n")
+            continue
+        }
+        let floor = line.stretches[line.stretch_at(at.hour) ?? 0].read_from
+        if marks_of != .Some(at.run) {
+            marks = recording.read_marks(run, mut unpacker) catch { refused => fail told(refused) }
+            marks_of = .Some(at.run)
+        }
+        tell_standings(mut out, recording, run, marks, at, floor, mut unpacker) catch { refused => fail told(refused) }
+        tell_logs(mut out, recording, run, at)
+    }
+    out
+}
+
+priv fn tell_standings(mut out: std.bytes.Bytes, recording: record.file.Recording, run: record.file.Run, marks: Option<record.hour.ReadMarks>, at: record.file.RunHour, floor: i32, mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let kept = record.hour.Kept.nothing()
+    let count = record.file.recorded_tables()
+    let wishes = [record.hour.Wish { table: .Recorded(id.to_u16()), fields: [], rows: .All } for id in 0..count]
+    let planes = record.hour.read(recording, kept, wishes, [at])
+    for id in 0..count {
+        let table = record.file.TableId.Recorded(id.to_u16())
+        let name = recording.container.root.table_name(table)
+        let head = "run ${at.run} hour ${at.hour} $name"
+        let rows: u64 = 0
+        for place in 0..planes[id].len() {
+            if planes[id].shows(place) { rows += 1 }
+        }
+        let .Some(held) = run.directory.table(table) else {
+            out.push_str("$head unavailable: $name is not in this session of the recording\n")
+            out.push_str("$head Refused { name: \"not in format\", detail: \"session ${at.run}: Recorded($id) is not in this session of the recording\" }\n")
+            continue
+        }
+        if held.shape == .Log { rows = recording.born_by(held, at.hour, true, mut unpacker)? - recording.born_by(held, at.hour, false, mut unpacker)? }
+        out.push_str("$head ${standing_text(planes[id].standing, name, at.hour, rows)}\n")
+        let .Some(sampled) = recording.sampled(kept, marks, table, at, floor)? else { continue }
+        out.push_str("$head ${sampled_text(held.refresh, sampled, at.hour, marks is .Some(_))}\n")
+    }
+}
+
+priv fn standing_text(standing: record.hour.Standing, name: str, hour: i32, rows: u64) -> str {
+    match standing {
+        .Complete => "complete with $rows rows"
+        .Truncated { missing } => "truncated with $rows rows, $missing missing"
+        .Unavailable { reason } | .Withheld { reason } => "unavailable: $reason"
+        .NotRecorded { capture, .. } => "not recorded in ${if capture == .Full { "Full" } else { "Map" }}"
+        .NotInSession => "unavailable: $name is not in this session of the recording"
+        .Unreadable(damage) => "unavailable: ${damage.told_of(name, hour)}"
+    }
+}
+
+priv fn hour_text(hour: Option<i32>) -> str { if hour is .Some(held) { "Some($held)" } else { "None" } }
+
+priv fn sampled_text(refresh: record.file.Refresh, held: record.hour.Sampling, hour: i32, marked: bool) -> str {
+    let rule = match refresh {
+        .Hourly => "hourly"
+        .Daily { .. } => "daily"
+        .Sliced => "sliced"
+        .Static => "static"
+    }
+    let slots = match held.sampled {
+        .Hour(from) => "hour $from"
+        .Unread => "unread"
+        .ByOwner => {
+            let digest: u64 = 0
+            for slot in held.slots { digest = chained(digest, if slot is .Some(from) { from.to_i64().to_u64() } else { std.u64.MAX }) }
+            "by owner at $hour digest ${hex(digest)}"
+        }
+    }
+    let slices = if held.slices is .Some(reads) {
+        let digest: u64 = 0
+        for (owner, from) in reads { digest = chained(chained(digest, owner.to_u64()), from.to_i64().to_u64()) }
+        "${reads.len()} digest ${hex(digest)}"
+    } else {
+        "none"
+    }
+    let owners: u64 = 0
+    for owner in 0..50u32 { owners = chained(owners, if held.reads_owner(owner) { 1u64 } else { 0u64 }) }
+    "$rule marked $marked read ${held.read} whole ${held.whole} last ${hour_text(held.last)} $slots slices $slices owners ${hex(owners)}"
+}
+
+priv fn tell_logs(mut out: std.bytes.Bytes, recording: record.file.Recording, run: record.file.Run, at: record.file.RunHour) needs { record.file.Reading, std.tasks.Tasks } {
+    for id in 0..record.file.recorded_tables() {
+        let table = record.file.TableId.Recorded(id.to_u16())
+        let .Some(held) = run.directory.table(table) else { continue }
+        if held.shape != .Log { continue }
+        for (what, from, to) in [("log", 0u64, std.u64.MAX), ("rows 3 to 199", 3u64, 200u64)] {
+            let log = record.hour.log_at(recording, table, at, from, to)
+            let digest: u64 = 0
+            for i in 0..log.rows.len() { digest = chained(chained(chained(chained(digest, log.rows[i]), log.keys[i].low), log.keys[i].high), log.born[i].to_i64().to_u64()) }
+            for i in 0..log.rows.len() {
+                for column in log.columns { digest = chained(digest, asked_cell(run, column, i)) }
+            }
+            out.push_str("run ${at.run} hour ${at.hour} ${recording.container.root.table_name(table)} $what: ${log.rows.len()} rows of ${log.columns.len()} columns ")
+            out.push_str("digest ${hex(digest)} ${log_standing(log.standing, at.hour)}\n")
+        }
+    }
+}
+
+priv fn log_standing(standing: record.hour.Standing, hour: i32) -> str {
+    match standing {
+        .Complete => "complete"
+        .Truncated { missing } => "truncated $missing"
+        .Unavailable { reason } => "unavailable: $reason"
+        .NotRecorded { reason, .. } => "not recorded: $reason"
+        .Withheld { reason } => "withheld: $reason"
+        .NotInSession => "not in this session"
+        .Unreadable(damage) => damage.told_of("the log", hour)
+    }
+}
+
+/// The hash of a cell as the app's reader hands it out.
+priv fn asked_cell(run: record.file.Run, plane: record.file.Plane, at: u64) -> u64 {
+    match plane.state(at) {
+        .Value => if plane.kind == .Number { chained(1, plane.numbers[at].to_u64()) } else { chained(2, hash_bytes(plane.bytes(at))) }
+        .Missing => {
+            let reason = reason_of(plane.numbers[at])
+            chained(3, hash_bytes(if reason == std.u32.MAX { "the game had none" } else { run.word(reason) }))
+        }
+        .Unrecorded => chained(4, 0)
+        .Absent => chained(5, 0)
+    }
+}

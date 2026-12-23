@@ -1,0 +1,402 @@
+/// The values of columns at an hour. All wishes of a question are read in one go: every section once, the largest first, on as
+/// many threads as the computer has, and a long column in pieces, so that no single column decides how long it takes.
+namespace record.hour
+
+/// Which rows of a table somebody wants.
+pub enum Which {
+    All
+    /// These rows by their number in the run, in ascending order.
+    Rows(Vec<u32>)
+    /// The rows whose keys lie from `first` to `last`.
+    Between { first: record.file.Key, last: record.file.Key }
+    /// The rows that hold this number in `field` at the hour, such as those of one country.
+    Equals { field: record.file.Field, value: i64 }
+}
+
+pub struct Wish {
+    pub table: record.file.TableId
+    /// The columns, in the order in which they come back.
+    pub fields: Vec<record.file.Field>
+    pub rows: Which
+}
+
+/// Whether a table can be believed at an hour.
+@derive(Eq)
+pub enum Standing {
+    Complete
+    /// The recorder left rows out: only those that it read show (`Planes.shows`).
+    Truncated { missing: u32 }
+    Unavailable { reason: str }
+    NotRecorded { reason: str, capture: record.file.CaptureMode }
+    Withheld { reason: str }
+    /// The run does not have the table.
+    NotInSession
+    Unreadable(Damage)
+}
+
+/// Whether there are values.
+pub fn Standing.has_values(standing: Standing) -> bool {
+    match standing {
+        .Complete | .Truncated { .. } => true
+        _ => false
+    }
+}
+
+/// Why a table could not be read at an hour.
+@derive(Eq)
+pub struct Damage {
+    /// The first hour of the epoch that could not be read, unless it was the directory or the keys.
+    pub epoch: Option<i32>
+    /// None when no epoch holds the hour.
+    pub why: Option<record.file.Refused>
+}
+
+/// The words the app shows for it.
+pub fn Damage.told_of(damage: Damage, table: str, hour: i32) -> str {
+    let .Some(why) = damage.why else { return "damaged: no epoch of $table holds hour $hour" }
+    match why {
+        .Superseded { .. } => "revision rewritten: ${why.text()}"
+        .Unreadable { .. } | .CutShort => "unreadable: ${why.text()}"
+        _ => if damage.epoch is .Some(first) { "damaged: The recording is damaged: $table from hour $first: ${why.text()}" } else { "damaged: The recording is damaged: ${why.text()}" }
+    }
+}
+
+/// The wished columns of a table at an hour. All planes have a cell for the same rows at the same place.
+pub struct Planes {
+    pub table: record.file.TableId
+    pub at: record.file.RunHour
+    pub standing: Standing
+    /// The row at each place, in ascending order, or nothing when every row has the place of its own number.
+    pub listed: Option<Vec<u32>>
+    /// A number for each row that is there: 1 more than the hours from the start of the run to its birth, or 0 when it is older
+    /// than the run.
+    pub alive: record.file.Plane
+    /// Of a truncated table, whether the recorder read a row in this hour.
+    pub read: Option<record.file.Plane>
+    pub columns: Vec<record.file.Plane>
+    /// Nothing of all this changes in these hours.
+    pub held: Held
+    /// Whether the same rows are meant in every hour.
+    same_rows: bool
+}
+
+/// Lets go of the values of planes that could not be read.
+@cold
+fn Planes.refuse(mut planes: Planes, damage: Damage) {
+    planes.standing = .Unreadable(damage.clone())
+    planes.listed = .None
+    planes.alive = record.file.Plane.with_capacity(.Number, 0)
+    planes.read = .None
+    planes.columns = []
+    planes.held = Held.at(planes.at.hour)
+}
+
+pub fn Planes.len(planes: Planes) -> u64 { if planes.listed is .Some(rows) { rows.len() } else { planes.alive.len() } }
+
+/// The number that the row at `place` has in its run.
+pub fn Planes.row(planes: Planes, place: u64) -> u32 { if planes.listed is .Some(rows) { rows[place] } else { place.to_u32() } }
+
+/// Whether the row at `place` is there, and was read if the table is truncated.
+pub fn Planes.shows(planes: Planes, place: u64) -> bool {
+    if planes.alive.state(place) != .Value { return false }
+    if planes.read is .Some(read) { read.state(place) == .Value && read.numbers[place] != 0 } else { true }
+}
+
+/// The hour in which the row at `place` was born, or none when it is older than the run that `began` then.
+pub fn Planes.born(planes: Planes, place: u64, began: i32) -> Option<i32> {
+    if planes.alive.state(place) != .Value || planes.alive.numbers[place] <= 0 { return .None }
+    let hour = began.to_i64().saturating_add(planes.alive.numbers[place] - 1)
+    if hour > std.i32.MAX.to_i64() { .None } else { .Some(hour.to_i32()) }
+}
+
+/// Where the cells of a column come from.
+priv enum Source {
+    Epoch(record.file.EpochPlace)
+    /// The run's declaration of the table does not name the column.
+    Undeclared
+}
+
+/// What one wish at one hour is read from. The first source tells which rows are there; of a truncated table the second tells
+/// which of them were read. The wished columns follow.
+priv struct Plan {
+    at: record.file.RunHour
+    standing: Standing
+    held: Held
+    sources: Vec<Source>
+    marks_reads: bool
+    /// How many rows the table has had in this run so far.
+    rows: u64
+    listed: Option<Vec<u32>>
+    same_rows: bool
+}
+
+/// The values of each wish at each hour: first all wishes at the first hour, then all at the next. A table that cannot be read
+/// refuses only itself, in its `standing`.
+pub fn read(on: record.file.Recording, kept: Kept, wishes: [Wish], at: [record.file.RunHour]) -> Vec<Planes> needs { record.file.Reading, std.tasks.Tasks } {
+    let plans: Vec<Plan> = Vec.with_capacity(at.len() * wishes.len())
+    {
+        let unpacker = on.container.unpacker()
+        defer unpacker.close()
+        for hour in at {
+            for wish in wishes { plans.push(plan(on, kept, wish, hour, mut unpacker)) }
+        }
+    }
+    let sections = kept.with(on, extents_of(plans))
+    let pieces = pieces_of(plans, sections)
+    let decoded = decode(plans, pieces, sections)
+    let read: Vec<Planes> = Vec.with_capacity(plans.len())
+    let next: u64 = 0
+    for i in 0..plans.len() {
+        let from = next
+        while next < pieces.len() && pieces[next].plan == i { next += 1 }
+        read.push(assemble(plans[i], wishes[i % wishes.len()], pieces.view_of()[from..next], from, mut decoded))
+    }
+    read
+}
+
+@cold
+priv fn Plan.without_values(at: record.file.RunHour, move standing: Standing, held: Held) -> Plan {
+    Plan { at, standing, held, sources: [], marks_reads: false, rows: 0, listed: .None, same_rows: true }
+}
+
+@cold
+priv fn unreadable_at(at: record.file.RunHour, epoch: Option<i32>, move why: Option<record.file.Refused>) -> Plan { Plan.without_values(at, .Unreadable(Damage { epoch, why }), Held.at(at.hour)) }
+
+priv fn plan(on: record.file.Recording, kept: Kept, wish: Wish, at: record.file.RunHour, mut unpacker: record.file.Unpacker) -> Plan needs { record.file.Reading, std.tasks.Tasks } {
+    let .Some(run) = on.run(at.run) else { return Plan.without_values(at, .NotInSession, Held.EVER) }
+    let within = Held { from: run.directory.first, until: run.directory.through.saturating_add(1) }
+    let .Some(table) = run.directory.table(wish.table) else { return Plan.without_values(at, .NotInSession, within) }
+    let (standing, standing_held) = standing_of(run, table, at.hour)
+    let held = standing_held.and(within)
+    if !standing.has_values() { return Plan.without_values(at, move standing, held) }
+    let marks_reads = standing != .Complete && table.truncatable
+    let fields: Vec<record.file.Field> = if marks_reads { [.Alive, .Read] } else { [.Alive] }
+    fields.append_copy(wish.fields)
+    let sources: Vec<Source> = Vec.with_capacity(fields.len())
+    for field in fields {
+        let .Some(column) = table.column(field) else {
+            sources.push(.Undeclared)
+            continue
+        }
+        let found = on.container.epoch_at(column, run.directory.first, at.hour, mut unpacker) catch { refused => return unreadable_at(at, .None, .Some(refused)) }
+        match found {
+            .Some(place) => sources.push(.Epoch(place))
+            .None => return unreadable_at(at, .None, .None)
+        }
+    }
+    let planned = Plan { at, standing, held, sources, marks_reads, rows: table.keys.to_u64(), listed: .None, same_rows: true }
+    match wish.rows {
+        .All => ()
+        .Rows(rows) => {
+            for i in 1..rows.len() { assert rows[i - 1] < rows[i] }
+            planned.listed = .Some(rows.clone())
+        }
+        .Between { first, last } => {
+            let keys = on.keys_of(kept, table) catch { refused => return unreadable_at(at, .None, .Some(refused)) }
+            planned.listed = .Some([row.to_u32() for row in 0..keys.len() if first <= keys[row] && keys[row] <= last])
+        }
+        .Equals { field, value } => {
+            let asked = read(on, kept, [Wish { table: wish.table, fields: [field], rows: .All }], [at])
+            if !asked[0].standing.has_values() { return Plan.without_values(at, asked[0].standing.clone(), asked[0].held) }
+            let owners = asked[0].columns[0]
+            planned.listed = .Some([row.to_u32() for row in 0..owners.len() if owners.states[row] == .Value && owners.numbers[row] == value])
+            planned.held = planned.held.and(asked[0].held)
+            planned.same_rows = false
+        }
+    }
+    planned
+}
+
+/// The keys of all rows a table has had in a run, by the number of the row.
+pub fn record.file.Recording.keys_of(on: record.file.Recording, kept: Kept, table: record.file.TableDirectory) -> Vec<record.file.Key> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    kept.with(on, [block.section.extent for block in table.key_blocks]).keys(table.key_blocks)?
+}
+
+/// How a table stands at an hour, and the hours in which it stands so.
+fn standing_of(run: record.file.Run, table: record.file.TableDirectory, hour: i32) -> (Standing, Held) {
+    let (low, high) = (0u64, table.standings.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if table.standings[middle].from <= hour { low = middle + 1 } else { high = middle }
+    }
+    let held = Held { from: if low > 0 { table.standings[low - 1].from } else { std.i32.MIN }, until: if low < table.standings.len() { table.standings[low].from } else { std.i32.MAX } }
+    if low == 0 { return (.Complete, held) }
+    let standing: Standing = match table.standings[low - 1].standing {
+        .Complete => .Complete
+        .Truncated { missing } => .Truncated { missing }
+        .Unavailable { reason } => .Unavailable { reason: run.word(reason) }
+        .NotRecorded { reason } => .NotRecorded { reason: run.word(reason), capture: table.capture }
+        .Withheld { reason } => .Withheld { reason: run.word(reason) }
+    }
+    (standing, held)
+}
+
+/// The text of a reason. One that the run's words do not have is empty, as in the Rust app.
+pub fn record.file.Run.word(run: record.file.Run, reason: u32) -> str { run.words.get_cloned(reason.to_u64()) ?? "" }
+
+priv fn extents_of(plans: [Plan]) -> Vec<record.file.Extent> {
+    let wanted: Vec<record.file.Extent> = []
+    for planned in plans {
+        for source in planned.sources {
+            if source is .Epoch(place) {
+                for part in record.file.parts_due(place.parts, planned.at.hour) { wanted.push(part.section.extent) }
+            }
+        }
+    }
+    wanted
+}
+
+/// Some rows of one column.
+@derive(Copy)
+priv struct Piece {
+    plan: u64
+    source: u64
+    chunks: record.file.Chunks
+    /// The cells and changes that are decoded.
+    work: u64
+}
+
+/// What a piece turned into. Without a refusal the plane is whole.
+priv struct Decoded {
+    plane: record.file.Plane
+    refused: Option<record.file.Refused>
+}
+
+priv fn Decoded.nothing(move refused: Option<record.file.Refused>) -> Decoded { Decoded { plane: record.file.Plane.with_capacity(.Number, 0), refused } }
+
+/// How many cells and changes are worth handing to another thread.
+const WORTH_A_JOB: u64 = 16_384
+
+/// The pieces of all planned columns, in the order of the plans, their sources and the rows.
+priv fn pieces_of(plans: [Plan], sections: record.file.Sections) -> Vec<Piece> {
+    let pieces: Vec<Piece> = []
+    for i in 0..plans.len() {
+        for j in 0..plans[i].sources.len() {
+            let .Epoch(place) = plans[i].sources[j] else { continue }
+            let chunks = std.num.max(place.entry.chunks(), 1)
+            let whole = place.entry.keys.to_u64() + place.entry.changes.to_u64()
+            let a_chunk = std.num.max(whole / chunks, 1)
+            // Damage is told when the piece is decoded.
+            let apart = (try sections.comes_apart(place.entry, place.parts, plans[i].at.hour)).ok() ?? false
+            if plans[i].listed is .Some(rows) {
+                push_listed(mut pieces, i, j, rows, a_chunk, if apart { 1 } else { chunks })
+                continue
+            }
+            let step = if apart { std.num.max(WORTH_A_JOB / a_chunk, 1) } else { chunks }
+            let from: u64 = 0
+            while from < chunks {
+                let last = from + step >= chunks
+                pieces.push(Piece { plan: i, source: j, chunks: record.file.Chunks { from, to: if last { std.u64.MAX } else { from + step } }, work: a_chunk * std.num.min(step, chunks - from) })
+                from += step
+            }
+        }
+    }
+    pieces
+}
+
+/// The pieces that hold the listed rows: a chunk each, or all of them in one when the column does not come apart.
+priv fn push_listed(mut pieces: Vec<Piece>, planned: u64, source: u64, rows: [u32], a_chunk: u64, together: u64) {
+    if together > 1 {
+        if !rows.is_empty() { pieces.push(Piece { plan: planned, source, chunks: record.file.EVERY_CHUNK, work: a_chunk * together }) }
+        return
+    }
+    let last: Option<u64> = .None
+    for row in rows {
+        let chunks = record.file.Chunks.holding(row.to_u64())
+        if last == .Some(chunks.from) { continue }
+        last = .Some(chunks.from)
+        pieces.push(Piece { plan: planned, source, chunks, work: a_chunk })
+    }
+}
+
+/// Decodes the pieces side by side, the largest first, and returns them in the order that was asked.
+priv fn decode(plans: [Plan], pieces: [Piece], sections: record.file.Sections) -> Vec<Decoded> needs { std.tasks.Tasks } {
+    let order: Vec<u32> = [i.to_u32() for i in 0..pieces.len()]
+    order.sort_by { a, b => pieces[b.to_u64()].work.cmp(pieces[a.to_u64()].work).then(a.cmp(b)) }
+    let batches: Vec<(u64, u64)> = []
+    let (from, work) = (0u64, 0u64)
+    for i in 0..order.len() {
+        work += pieces[order[i].to_u64()].work
+        if work >= WORTH_A_JOB || i + 1 == order.len() {
+            batches.push((from, i + 1))
+            from = i + 1
+            work = 0
+        }
+    }
+    let done = std.tasks.par_map_dynamic(batches, 1) { batch => [decode_piece(plans, pieces[order[i].to_u64()], sections) for i in batch.0..batch.1] }
+    let planes: Vec<Decoded> = [Decoded.nothing(.None) for _ in pieces]
+    let next: u64 = 0
+    for batch in move done {
+        for plane in move batch {
+            planes[order[next].to_u64()] = move plane
+            next += 1
+        }
+    }
+    planes
+}
+
+priv fn decode_piece(plans: [Plan], piece: Piece, sections: record.file.Sections) -> Decoded {
+    let planned = plans[piece.plan]
+    // Only epochs come in pieces.
+    let .Epoch(place) = planned.sources[piece.source] else { return Decoded.nothing(.None) }
+    let plane = sections.cells_in(place.entry, place.parts, planned.at.hour, piece.chunks) catch { refused => return Decoded.nothing(.Some(refused)) }
+    Decoded { plane, refused: .None }
+}
+
+/// Puts the pieces of a wish together. Their planes begin at number `from` and are taken out of `decoded`.
+priv fn assemble(planned: Plan, wish: Wish, pieces: [Piece], from: u64, mut decoded: Vec<Decoded>) -> Planes {
+    let empty = record.file.Plane.with_capacity(.Number, 0)
+    let planes = Planes { table: wish.table, at: planned.at, standing: planned.standing.clone(), listed: planned.listed.clone(), alive: empty, read: .None, columns: [], held: planned.held, same_rows: planned.same_rows }
+    let next: u64 = 0
+    for source in 0..planned.sources.len() {
+        let first = next
+        while next < pieces.len() && pieces[next].source == source { next += 1 }
+        let column = join_pieces(planned, planned.sources[source], pieces[first..next], from + first, mut decoded) catch { refused => {
+            planes.refuse(Damage { epoch: first_hour_of(planned.sources[source]), why: .Some(refused) })
+            return planes
+        } }
+        planes.held = planes.held.and(Held { from: column.since, until: column.until })
+        if source == 0 { planes.alive = move column } else if source == 1 && planned.marks_reads { planes.read = .Some(move column) } else { planes.columns.push(move column) }
+    }
+    planes
+}
+
+priv fn first_hour_of(source: Source) -> Option<i32> { if source is .Epoch(place) { .Some(place.entry.first) } else { .None } }
+
+/// One column from its pieces: all rows one after the other, or only the listed ones.
+priv fn join_pieces(planned: Plan, source: Source, pieces: [Piece], from: u64, mut decoded: Vec<Decoded>) -> record.file.Plane fails { record.file.Refused } {
+    if source is .Undeclared { return record.file.Plane.unrecorded(.Number, if planned.listed is .Some(rows) { rows.len() } else { planned.rows }) }
+    if planned.listed is .Some(rows) { return pick_rows(rows, source, pieces, decoded.view_of()[from..from + pieces.len()])? }
+    let Decoded { plane, refused } = std.mem.replace(mut decoded[from], Decoded.nothing(.None))
+    if refused is .Some(why) { fail why }
+    for i in from + 1..from + pieces.len() { plane.append(piece_at(decoded, i)?)? }
+    plane
+}
+
+priv fn piece_at(decoded: [Decoded], at: u64) -> view record.file.Plane from { decoded } fails { record.file.Refused } {
+    if decoded[at].refused is .Some(refused) { fail refused.clone() }
+    decoded[at].plane
+}
+
+priv fn pick_rows(rows: [u32], source: Source, pieces: [Piece], decoded: [Decoded]) -> record.file.Plane fails { record.file.Refused } {
+    if pieces.is_empty() {
+        // No row is listed, so nothing was read; the hours are those of the epoch.
+        let plane = record.file.Plane.with_capacity(.Number, 0)
+        if source is .Epoch(place) {
+            plane.since = place.entry.first
+            plane.until = place.entry.last.saturating_add(1)
+        }
+        return plane
+    }
+    let plane = record.file.Plane.with_capacity(piece_at(decoded, 0)?.kind, rows.len())
+    let next: u64 = 0
+    for i in 0..pieces.len() {
+        let piece = piece_at(decoded, i)?
+        plane.meet(piece)
+        while next < rows.len() && record.file.Chunks.holding(rows[next].to_u64()).from < pieces[i].chunks.to {
+            plane.push_cell(piece, rows[next].to_u64() - pieces[i].chunks.first_row())?
+            next += 1
+        }
+    }
+    plane
+}

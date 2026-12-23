@@ -16,6 +16,10 @@ pub enum Refused {
     Unopened { detail: str }
     /// A read of the open file failed.
     Unreadable { detail: str }
+    /// The file ended before the bytes that were asked for.
+    CutShort
+    /// The recorder has written the file anew since it was opened, so the places held of it are no longer true.
+    Superseded { revision: u64 }
 }
 
 pub fn Refused.text(refused: Refused) -> str {
@@ -30,6 +34,8 @@ pub fn Refused.text(refused: Refused) -> str {
         .Inconsistent { why } => why.clone()
         .Unopened { detail } => detail.clone()
         .Unreadable { detail } => "The recording could not be read: $detail"
+        .CutShort => "The recording could not be read: unexpected end of file"
+        .Superseded { revision } => "The recorder rewrote the recording after its revision $revision was opened; open its newest revision"
     }
 }
 

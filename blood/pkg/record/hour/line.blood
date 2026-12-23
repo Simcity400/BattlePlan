@@ -1,0 +1,335 @@
+/// Histories. A run goes on from the one it was loaded from, or was the first of its game. A line follows a run back to its
+/// start and says which run answers for each hour, because runs overlap and only one of them is meant.
+namespace record.hour
+
+const JOIN_GAP: str = "This hour was not recorded"
+
+/// How sure it is that a run goes on from another one.
+@derive(Copy, Eq)
+pub enum Evidence {
+    Counters
+    Only
+    Process
+    Unrecorded
+    Unconfirmed
+    /// Somebody chose it.
+    Chosen
+}
+
+const EVIDENCE: [Evidence; 5] = [Evidence.Counters, Evidence.Only, Evidence.Process, Evidence.Unrecorded, Evidence.Unconfirmed]
+
+/// A run that another may go on from, and the first hour that is the other's.
+@derive(Copy, Eq)
+pub struct Candidate {
+    pub run: u32
+    pub hour: i32
+    pub evidence: Evidence
+}
+
+/// What a run says of itself and of the ones before it.
+pub struct RunLink {
+    pub run: u32
+    pub first: i32
+    pub last: i32
+    /// Whether it is still being written.
+    pub live: bool
+    /// The hour of the save that was loaded.
+    pub loaded: Option<i32>
+    pub parent: Option<Candidate>
+    /// Whether the parent handed over its totals.
+    pub carried: bool
+    pub candidates: Vec<Candidate>
+    /// The branch the recorder gave it.
+    pub branch: Option<u64>
+    /// The runs whose last hour this one read again when it started, by run and hour.
+    priv reread: Vec<Candidate>
+}
+
+/// All runs of a recording, by number, and how they go on from each other.
+pub struct Histories { pub runs: Vec<RunLink> }
+
+/// Another parent for a run than the recorded one, or none.
+@derive(Copy)
+pub struct Choice {
+    pub run: u32
+    pub parent: Option<Candidate>
+}
+
+/// A history, named by its last run.
+@derive(Copy, Eq)
+pub struct Branch {
+    pub id: u64
+    pub tip: u32
+}
+
+/// Hours that one run answers for. In the last stretch of a line `first` may lie behind `last`: a run that so far has only
+/// the hour it read again.
+@derive(Copy, Eq)
+pub struct Stretch {
+    pub run: u32
+    pub first: i32
+    pub last: i32
+    /// The first hour whose values this run read, which is one earlier when it read its parent's last hour again.
+    pub read_from: i32
+    /// The first hour of the run.
+    pub began: i32
+}
+
+/// Where a line goes from one run to the next.
+@derive(Copy, Eq)
+pub struct Join {
+    pub hour: i32
+    pub parent: u32
+    pub child: u32
+    pub carried: bool
+    /// Whether the child read the parent's last hour again. That hour stays the parent's.
+    pub rereads: bool
+}
+
+pub struct Gap {
+    pub first: i32
+    pub last: i32
+    pub reason: str
+}
+
+pub struct Line {
+    /// Tells lines apart. It stays the same while the last run grows.
+    pub id: u64
+    pub branch: Branch
+    pub stretches: Vec<Stretch>
+    pub joins: Vec<Join>
+    pub gaps: Vec<Gap>
+    pub live: bool
+}
+
+/// Which run answers for an hour, or why none does.
+pub enum Place {
+    At(record.file.RunHour)
+    Gap(Gap)
+    /// The line covers only these hours.
+    Outside { first: i32, last: i32 }
+    /// The line is still being written and has come this far.
+    Beyond { through: i32 }
+}
+
+/// Why there is no such line.
+@derive(Eq)
+pub struct NoLine {
+    pub name: str
+    pub detail: str
+}
+
+pub fn NoLine.text(refused: NoLine) -> str { "${refused.name}: ${refused.detail}" }
+
+fn candidate_of(parent: record.file.Parent) -> Candidate { Candidate { run: parent.run, hour: parent.hour, evidence: EVIDENCE[parent.evidence.to_u64()] } }
+
+/// Reads how the runs go on from each other. The game's own counters are read only where a run may have read an hour again.
+pub fn Histories.of(recording: record.file.Recording, mut unpacker: record.file.Unpacker) -> Histories needs { record.file.Reading } {
+    let runs: Vec<RunLink> = []
+    for run in recording.runs {
+        let start = run.directory.start
+        let parent: Option<Candidate> = if start.join is .Some(join) { .Some(candidate_of(join)) } else { .None }
+        runs.push(RunLink {
+            run: run.directory.run, first: start.first, last: run.directory.through, live: !run.directory.finished, loaded: start.loaded
+            parent, carried: start.join is .Some(_) && start.carried
+            candidates: [candidate_of(held) for held in start.candidates], branch: start.branch, reread: []
+        })
+    }
+    for i in 0..runs.len() {
+        let offered = runs[i].candidates.clone()
+        if runs[i].parent is .Some(parent) { offered.push(parent) }
+        for held in offered {
+            if recording.reads_again(recording.runs[i], held, mut unpacker) { runs[i].reread.push(held) }
+        }
+    }
+    Histories { runs }
+}
+
+fn Histories.find(histories: Histories, run: u32) -> Option<u64> {
+    let (low, high) = (0u64, histories.runs.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if histories.runs[middle].run < run { low = middle + 1 } else { high = middle }
+    }
+    if low < histories.runs.len() && histories.runs[low].run == run { .Some(low) } else { .None }
+}
+
+/// The parent of a run: the chosen one if somebody chose.
+priv fn RunLink.parent_with(run: RunLink, choices: [Choice]) -> Option<Candidate> {
+    for choice in choices {
+        if choice.run == run.run { return choice.parent }
+    }
+    run.parent
+}
+
+/// The histories of the recording: every run that no other goes on from after its last hour.
+pub fn Histories.branches(histories: Histories, choices: [Choice]) -> Vec<Branch> {
+    let continued: Vec<u32> = []
+    for run in histories.runs {
+        if run.parent_with(choices) is .Some(parent) {
+            if histories.find(parent.run) is .Some(at) && parent.hour > histories.runs[at].last { continued.push(parent.run) }
+        }
+    }
+    [Branch { id: run.run.to_u64(), tip: run.run } for run in histories.runs if !continued.contains(run.run)]
+}
+
+/// A run of a line that is being followed back, the last hour it answers for, and how it joins its parent.
+@derive(Copy)
+priv struct Link {
+    at: u64
+    cut: i32
+    join: Option<Join>
+}
+
+/// The line that ends in the run `branch`.
+pub fn Histories.line(histories: Histories, branch: u64, choices: [Choice]) -> Line fails { NoLine } {
+    let chain = histories.chain(branch, choices)?
+    let tip = histories.runs[chain[0].at]
+    let stretches: Vec<Stretch> = []
+    let joins: Vec<Join> = []
+    let left = chain.len()
+    while left > 0 {
+        left -= 1
+        let Link { at, cut, join } = chain[left]
+        let run = histories.runs[at]
+        if join is .Some(held) { joins.push(held) }
+        add_stretch(run, cut, join, mut stretches)
+    }
+    let gaps: Vec<Gap> = []
+    for i in 1..stretches.len() {
+        gaps.push(Gap { first: stretches[i - 1].last.saturating_add(1), last: stretches[i].first.saturating_sub(1), reason: JOIN_GAP })
+    }
+    Line { id: id_of(branch, tip.run, stretches), branch: Branch { id: branch, tip: tip.run }, stretches, joins, gaps, live: tip.live }
+}
+
+/// Follows a run back to the first of its game, newest first.
+priv fn Histories.chain(histories: Histories, branch: u64, choices: [Choice]) -> Vec<Link> fails { NoLine } {
+    let found: Option<u64> = if branch > std.u32.MAX.to_u64() { .None } else { histories.find(branch.to_u32()) }
+    let .Some(tip) = found else { fail NoLine { name: "no such branch", detail: "branch $branch names no session of this recording" } }
+    let chain: Vec<Link> = []
+    let at = tip
+    let cut = histories.runs[tip].last
+    loop {
+        let run = histories.runs[at]
+        if chain.any({ held => held.at == at }) { fail NoLine { name: "a session's parent loops", detail: "session ${run.run} is its own ancestor on branch $branch" } }
+        let .Some(parent) = run.parent_with(choices) else {
+            chain.push(Link { at, cut, join: .None })
+            return chain
+        }
+        let recorded = run.parent is .Some(held) && held.run == parent.run && held.hour == parent.hour
+        let join = Join {
+            hour: parent.hour, parent: parent.run, child: run.run, carried: run.carried && recorded
+            rereads: run.reread.any({ held => held.run == parent.run && held.hour == parent.hour })
+        }
+        chain.push(Link { at, cut, join: .Some(join) })
+        let .Some(before) = histories.find(join.parent) else {
+            fail NoLine { name: "no such session", detail: "session ${run.run} names parent ${join.parent}, which this recording does not hold" }
+        }
+        at = before
+        cut = std.num.min(histories.runs[at].last, if join.rereads { join.hour } else { join.hour.saturating_sub(1) })
+    }
+}
+
+/// Adds the hours of a run that follow the ones the line has.
+priv fn add_stretch(run: RunLink, cut: i32, join: Option<Join>, mut stretches: Vec<Stretch>) {
+    let rereads = join is .Some(held) && held.rereads
+    let joined_at = if join is .Some(held) { held.hour } else { run.first }
+    let first = if rereads { std.num.max(run.first, joined_at.saturating_add(1)) } else { run.first }
+    let read_from = if rereads && first == joined_at.saturating_add(1) { joined_at } else { first }
+    let count = stretches.len()
+    if first <= cut {
+        if count > 0 && first <= stretches[count - 1].last { return }
+        stretches.push(Stretch { run: run.run, first, last: cut, read_from, began: run.first })
+        return
+    }
+    // It has only the hour that it read again so far.
+    if rereads && run.first == joined_at && count > 0 && join is .Some(held) && stretches[count - 1].run == held.parent && stretches[count - 1].last == held.hour {
+        stretches.push(Stretch { run: run.run, first: joined_at.saturating_add(1), last: joined_at, read_from: joined_at, began: run.first })
+    }
+}
+
+/// The number of a line: a hash of its branch and its stretches, without the end of the last run.
+priv fn id_of(branch: u64, tip: u32, stretches: [Stretch]) -> u64 {
+    let closed = stretches.len()
+    while closed > 0 && stretches[closed - 1].run == tip { closed -= 1 }
+    let bytes: Vec<u8> = []
+    bytes.push_u64_le(branch)
+    bytes.push_u64_le(closed)
+    for stretch in stretches[..closed] {
+        bytes.push_u32_le(stretch.run)
+        bytes.push_u32_le(stretch.first.to_u32())
+        bytes.push_u32_le(stretch.last.to_u32())
+    }
+    if closed < stretches.len() {
+        bytes.push_u32_le(stretches[closed].run)
+        bytes.push_u32_le(stretches[closed].first.to_u32())
+    }
+    std.bytes.load_u64_le(std.hash.blake3(bytes), 0)
+}
+
+/// The first stretch that ends at `hour` or later.
+priv fn Line.reaching(line: Line, hour: i32) -> u64 {
+    let (low, high) = (0u64, line.stretches.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if line.stretches[middle].last < hour { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// Which run answers for `hour`, or why none does.
+pub fn Line.place(line: Line, hour: i32) -> Place {
+    let count = line.stretches.len()
+    if count == 0 { return .Outside { first: hour, last: hour.saturating_sub(1) } }
+    let (first, last) = (line.stretches[0].first, line.stretches[count - 1].last)
+    if hour < first { return .Outside { first, last } }
+    if hour > last { return if line.live { .Beyond { through: last } } else { .Outside { first, last } } }
+    let at = line.reaching(hour)
+    let stretch = line.stretches[at]
+    if stretch.first <= hour { return .At(record.file.RunHour { run: stretch.run, hour }) }
+    // `hour` is not before the first stretch, so one lies in front of this one.
+    .Gap(line.gaps[at - 1].clone())
+}
+
+/// The stretch that answers for `hour`, by its place in the line.
+pub fn Line.stretch_at(line: Line, hour: i32) -> Option<u64> {
+    let at = line.reaching(hour)
+    if at < line.stretches.len() && line.stretches[at].first <= hour { .Some(at) } else { .None }
+}
+
+/// The last hour of the line.
+pub fn Line.through(line: Line) -> i32 { if line.stretches.is_empty() { std.i32.MIN } else { line.stretches[line.stretches.len() - 1].last } }
+
+/// The hours of stretch number `at` that lie from `low` to `high`. Whoever asks from before it is told of the values its run
+/// started with, so an hour that was read again is among them.
+pub fn Line.read_within(line: Line, at: u64, low: i32, high: i32) -> Option<(i32, i32)> {
+    let stretch = line.stretches[at]
+    let shown = if stretch.first > stretch.last && at + 1 == line.stretches.len() { stretch.read_from } else { stretch.first }
+    let first = if low <= shown { stretch.read_from } else { low }
+    let last = std.num.min(stretch.last, high)
+    if shown <= high && first <= last { .Some((first, last)) } else { .None }
+}
+
+/// The line the app opens with: the first one that shows the newest run with hours, or else the first that shows any.
+pub fn Histories.main(histories: Histories, choices: [Choice]) -> Option<Line> fails { NoLine } {
+    let newest: Option<u32> = .None
+    for run in histories.runs {
+        if run.last >= run.first { newest = .Some(run.run) }
+    }
+    let first: Option<Line> = .None
+    for branch in histories.branches(choices) {
+        let line = histories.line(branch.id, choices)?
+        if line.stretches.any({ stretch => newest == .Some(stretch.run) }) { return .Some(line) }
+        if first is .None && !line.stretches.is_empty() { first = .Some(line) }
+    }
+    first
+}
+
+/// The hours at which the line goes on from a save that was loaded.
+pub fn Histories.loads(histories: Histories, line: Line) -> Vec<i32> {
+    let hours: Vec<i32> = []
+    for stretch in line.stretches {
+        if histories.find(stretch.run) is .Some(at) && histories.runs[at].loaded == .Some(stretch.read_from) { hours.push(stretch.read_from) }
+    }
+    hours
+}

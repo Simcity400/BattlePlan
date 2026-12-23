@@ -29,10 +29,9 @@ priv fn check_extremes(container: Container, hour: i32) -> u64 needs { Reading, 
     let cells: u64 = 0
     for at in 0..5u64 {
         let .Some(column) = table.column(.Value(at.to_u16())) else { continue }
-        let list = container.epochs_of_year(column, run.directory.first, 0, mut unpacker)?
-        let .Some(entry) = list.holding(hour) else { continue }
-        let sections = container.sections([part.section.extent for part in list.parts_of(entry)], mut unpacker)
-        let plane = sections.cells_at(entry, list.parts_of(entry), hour)?
+        let .Some(place) = container.epoch_at(column, run.directory.first, hour, mut unpacker)? else { continue }
+        let sections = container.sections([part.section.extent for part in place.parts], mut unpacker)
+        let plane = sections.cells_at(place.entry, place.parts, hour)?
         for row in 0..plane.len() {
             if keys[row].high == 0 && keys[row].low == row && plane.states[row] == .Value && plane.numbers[row] == extreme(at, row.to_i64(), hour.to_i64()) { cells += 1 }
         }

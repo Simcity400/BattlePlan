@@ -49,8 +49,34 @@ priv fn Footer.root_of(footer: Footer, fd: std.os.Fd) -> Option<Vec<u8>> needs {
     if digest_of(root) == footer.digest { .Some(move root) } else { .None }
 }
 
-fn newest_root(fd: std.os.Fd) -> Newest needs { std.sys.Fs } fails { Refused } {
-    let length = size_of_file(fd)?
+/// Whether the revision with this digest still ends at `length`.
+fn holds_revision(fd: std.os.Fd, length: u64, digest: (u64, u64)) -> bool needs { std.sys.Fs } fails { Refused } {
+    let bytes = read_at(fd, length - FOOTER_BYTES, FOOTER_BYTES)?
+    let footer = Footer.at(bytes, 0, length)
+    has_magic(bytes, 0) && footer.fits() && footer.digest == digest && footer.root_of(fd)? is .Some(_)
+}
+
+/// How often a search starts over after the file ended early.
+const MORE_SEARCHES: u64 = 3
+
+fn newest_root(fd: std.os.Fd) -> Newest needs { std.sys.Fs } fails { Refused } { searched_again { => try { find_root(fd, size_of_file(fd)?)? } }? }
+
+/// Searches again when the file ended early: the recorder may cut it shorter during the search.
+@inline
+fn searched_again(search: () -> Result<Newest, Refused>) -> Newest fails { Refused } {
+    let left = MORE_SEARCHES
+    loop {
+        let found = search()
+        if found is .Err(Refused.CutShort) && left > 0 {
+            left -= 1
+            continue
+        }
+        return (move found)?
+    }
+}
+
+/// The newest whole revision of a file that is `length` bytes long.
+fn find_root(fd: std.os.Fd, length: u64) -> Newest needs { std.sys.Fs } fails { Refused } {
     if length < HEADER_BYTES + FOOTER_BYTES { fail .NoRevision }
     let tail = read_at(fd, length - FOOTER_BYTES, FOOTER_BYTES)?
     let footer = Footer.at(tail, 0, length)

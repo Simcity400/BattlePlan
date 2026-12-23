@@ -1,0 +1,15 @@
+/// What names an hour and a column of a recording.
+namespace record.file
+
+/// An hour of one run. Runs of a campaign overlap, so an hour alone names nothing.
+@derive(Copy, Eq, Ord)
+pub struct RunHour {
+    pub run: u32
+    pub hour: i32
+}
+
+@derive(Copy, Eq)
+pub struct Column {
+    pub table: TableId
+    pub field: Field
+}

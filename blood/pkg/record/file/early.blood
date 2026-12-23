@@ -71,14 +71,14 @@ priv fn read_wide_zigzag(mut c: Cursor) -> Key fails { Refused } {
 fn Plane.replay_early<W: Watcher>(mut plane: Plane, raw: [u8], rewrite: Rewrite, replay: Replay, mut watcher: W) fails { Refused } {
     let c = Cursor.over(raw)
     skip_days(mut c, replay.changes)?
-    let groups = read_due_groups(mut c, replay)?
+    let groups = read_due_groups(mut c, replay, mut plane)?
     let rows = read_early_rows(mut c, groups, replay.changes)?
     let marks = Marks.flagged(c, replay.changes)?
     c.skip(1 + marks.bits.len())?
     let numbers: Vec<i64> = []
     let due = rows.len()
     read_packed_numbers(mut c, marks.carried(0, replay.changes), marks.carried(0, due), mut numbers)?
-    let run = HourRun { groups, rows, marks, numbers }
+    let run = HourRun { groups, wanted: replay.wanted, rows, marks, numbers }
     if plane.kind == .Number {
         plane.replay_hour_numbers(run, rewrite, mut watcher)
         c.finish(CHANGE_RUN)?

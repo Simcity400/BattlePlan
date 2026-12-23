@@ -13,6 +13,10 @@ pub linear struct Recording {
     /// By run number.
     pub runs: Vec<Run>
     pub records: Records
+    /// Whether `records` were read.
+    priv has_records: bool
+    /// Whether the epochs of all finished years are held (`Recording.hold_epochs`).
+    priv holds_epochs: bool
 }
 
 /// Why a recording did not open.
@@ -35,13 +39,54 @@ pub fn NotOpened.text(refused: NotOpened) -> str {
 /// asks about a damaged recording learns that it is damaged. Later revisions that are damaged refuse nothing, as in the
 /// Rust app: `container.damaged_roots` counts them, and whoever shows the recording has to say so.
 pub fn Recording.open(path: str, mut unpacker: Unpacker) -> Recording needs { Reading, std.tasks.Tasks } fails { NotOpened } {
-    let container = Container.open(path, .Today) catch { refused => fail .File(refused) }
+    let recording = Recording.open_runs(path, .Today, mut unpacker)?
+    errdefer recording.close()
+    recording.records = recording.container.records(mut unpacker) catch { refused => fail .File(refused) }
+    recording.has_records = true
+    recording
+}
+
+/// The same without the recorder's own records, for whoever asks only for the runs and their tables.
+pub fn Recording.open_runs(path: str, cells: Cells, mut unpacker: Unpacker) -> Recording needs { Reading, std.tasks.Tasks } fails { NotOpened } {
+    let container = Container.open(path, cells) catch { refused => fail .File(refused) }
     errdefer container.close()
     container.check_resume(mut unpacker) catch { refused => fail .File(refused) }
     let runs = container.every_run() catch { refused => fail .Contents(refused) }
     container.check_facts() catch { refused => fail .Contents(refused) }
-    let records = container.records(mut unpacker) catch { refused => fail .File(refused) }
-    Recording { container: move container, runs, records }
+    Recording { container: move container, runs, records: Records.none(), has_records: false, holds_epochs: false }
+}
+
+/// Reads the pages of the directory that say where the epochs of finished years are. Worth it for whoever asks often: from
+/// then on no question reads the directory.
+pub fn Recording.hold_epochs(mut recording: Recording) needs { Reading, std.tasks.Tasks } {
+    recording.container.hold_epochs(mut recording.runs)
+    recording.holds_epochs = true
+}
+
+/// The recording as it is now, when it has grown or was written anew since `on` was opened. Runs that are as they were are
+/// taken over. Of a run that is still being written only what was added is read. `on` stays whole and can go on answering.
+pub fn Recording.newer(on: Recording, mut unpacker: Unpacker) -> Option<Recording> needs { Reading, std.tasks.Tasks } fails { NotOpened } {
+    let container = Container.open(on.container.path, on.container.cells()) catch { refused => fail .File(refused) }
+    if container.digest == on.container.digest && container.length == on.container.length {
+        container.close()
+        return .None
+    }
+    errdefer container.close()
+    container.decoder = on.container.decoder
+    container.check_resume(mut unpacker) catch { refused => fail .File(refused) }
+    let read = std.tasks.par_map(container.runs) { listed => try container.read_run_after(listed, on) }
+    let runs: Vec<Run> = Vec.with_capacity(read.len())
+    for result in move read {
+        match move result {
+            .Ok(run) => runs.push(run)
+            .Err(refused) => fail .Contents(refused)
+        }
+    }
+    container.check_facts() catch { refused => fail .Contents(refused) }
+    let records = Records.none()
+    if on.has_records { records = container.records(mut unpacker) catch { refused => fail .File(refused) } }
+    if on.holds_epochs { container.hold_epochs(mut runs) }
+    .Some(Recording { container: move container, runs, records, has_records: on.has_records, holds_epochs: on.holds_epochs })
 }
 
 pub fn Recording.close(move recording: Recording) needs { std.sys.Fs } {
@@ -58,11 +103,36 @@ priv fn Container.every_run(container: Container) -> Vec<Run> needs { Reading, s
 }
 
 pub fn Container.read_run(container: Container, listed: RunRef) -> Run needs { Reading } fails { Refused } {
-    let unpacker = Unpacker.open()
+    let unpacker = container.unpacker()
     defer unpacker.close()
     let directory = container.run_directory(listed, mut unpacker)?
     let words = container.lexicon(directory, mut unpacker)?
     Run { directory, words }
+}
+
+/// A run as it is now, from what `before` knows of it.
+priv fn Container.read_run_after(container: Container, listed: RunRef, before: Recording) -> Run needs { Reading } fails { Refused } {
+    let .Some(at) = before.container.runs.find_index({ run => run.run == listed.run }) else { return container.read_run(listed)? }
+    let known: view RunRef = before.container.runs[at]
+    if known == listed { return before.runs[at].clone() }
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    if known.directory == listed.directory {
+        let run = before.runs[at].clone()
+        let blocks = run.directory.lexicon.len()
+        if container.apply_pages(listed, known.page, mut run.directory, mut unpacker)? {
+            container.read_words_from(run.directory, blocks, mut run.words, mut unpacker)?
+            return run
+        }
+    }
+    let run = container.read_run(listed)?
+    run.directory.take_pages(before.runs[at].directory)
+    run
+}
+
+pub fn Recording.run(recording: Recording, number: u32) -> Option<view Run> {
+    let .Some(at) = recording.runs.find_index({ run => run.directory.run == number }) else { return .None }
+    recording.runs.get_view(at)
 }
 
 /// The run that holds `hour` of `branch`.

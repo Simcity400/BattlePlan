@@ -1,0 +1,154 @@
+# What R3 compares: every change of every cell, and every table at 300 hours read the way a page reads it. What the exporter
+# can't tell is compared by two scripts that lie beside it: blood/parity/R3/prove.py (the command line's answers, damaged
+# files, the campaign in format 1) and blood/parity/R3/asked.py (histories, standings, logs, steps between hours, following).
+folders = ["pkg/record/file", "pkg/record/hour"]
+
+[[case]]
+name = "digests-fixture6"
+kind = "digests"
+rust = ["reference", "digests", "{recording:fixture6}"]
+blood = ["digests", "{recording:fixture6}"]
+
+[[case]]
+name = "digests-fixture8"
+kind = "digests"
+rust = ["reference", "digests", "{recording:fixture8}"]
+blood = ["digests", "{recording:fixture8}"]
+
+[[case]]
+name = "digests-main7"
+kind = "digests"
+rust = ["reference", "digests", "{recording:main7}"]
+blood = ["digests", "{recording:main7}"]
+
+[[case]]
+name = "digests-joined7"
+kind = "digests"
+rust = ["reference", "digests", "{recording:joined7}"]
+blood = ["digests", "{recording:joined7}"]
+
+[[case]]
+name = "digests-open8"
+kind = "digests"
+rust = ["reference", "digests", "{recording:open8}"]
+blood = ["digests", "{recording:open8}"]
+
+[[case]]
+name = "digests-loads8"
+kind = "digests"
+rust = ["reference", "digests", "{recording:loads8}"]
+blood = ["digests", "{recording:loads8}"]
+
+[[case]]
+name = "digests-lowest6"
+kind = "digests"
+rust = ["reference", "digests", "{recording:lowest6}"]
+blood = ["digests", "{recording:lowest6}"]
+
+[[case]]
+name = "digests-made-packed"
+kind = "digests"
+rust = ["reference", "digests", "{recording:made-packed}"]
+blood = ["digests", "{recording:made-packed}"]
+
+[[case]]
+name = "digests-made-lz4"
+kind = "digests"
+rust = ["reference", "digests", "{recording:made-lz4}"]
+blood = ["digests", "{recording:made-lz4}"]
+
+[[case]]
+name = "digests-made-zstd"
+kind = "digests"
+rust = ["reference", "digests", "{recording:made-zstd}"]
+blood = ["digests", "{recording:made-zstd}"]
+
+[[case]]
+name = "digests-made-tight"
+kind = "digests"
+rust = ["reference", "digests", "{recording:made-tight}"]
+blood = ["digests", "{recording:made-tight}"]
+
+[[case]]
+name = "digests-made-extremes"
+kind = "digests"
+rust = ["reference", "digests", "{recording:made-extremes}"]
+blood = ["digests", "{recording:made-extremes}"]
+
+[[case]]
+name = "digests-long6"
+kind = "digests"
+rust = ["reference", "digests", "{recording:long6}"]
+blood = ["digests", "{recording:long6}"]
+
+[[case]]
+name = "digests-long8"
+kind = "digests"
+rust = ["reference", "digests", "{recording:long8}"]
+blood = ["digests", "{recording:long8}"]
+
+[[case]]
+name = "digests-uk8"
+kind = "digests"
+rust = ["reference", "digests", "{recording:uk8}"]
+blood = ["digests", "{recording:uk8}"]
+
+[[case]]
+name = "cells-fixture6"
+kind = "cells"
+rust = ["reference", "cells", "{recording:fixture6}", "--hours", "{hours:fixture6.300}"]
+blood = ["hours", "{recording:fixture6}", "{hours:fixture6.300}"]
+
+[[case]]
+name = "cells-fixture8"
+kind = "cells"
+rust = ["reference", "cells", "{recording:fixture8}", "--hours", "{hours:fixture8.300}"]
+blood = ["hours", "{recording:fixture8}", "{hours:fixture8.300}"]
+
+[[case]]
+name = "cells-main7"
+kind = "cells"
+rust = ["reference", "cells", "{recording:main7}", "--hours", "{hours:main7.300}"]
+blood = ["hours", "{recording:main7}", "{hours:main7.300}"]
+
+[[case]]
+name = "cells-joined7"
+kind = "cells"
+rust = ["reference", "cells", "{recording:joined7}", "--hours", "{hours:joined7.300}"]
+blood = ["hours", "{recording:joined7}", "{hours:joined7.300}"]
+
+[[case]]
+name = "cells-open8"
+kind = "cells"
+rust = ["reference", "cells", "{recording:open8}", "--hours", "{hours:open8.300}"]
+blood = ["hours", "{recording:open8}", "{hours:open8.300}"]
+
+[[case]]
+name = "cells-loads8"
+kind = "cells"
+rust = ["reference", "cells", "{recording:loads8}", "--hours", "{hours:loads8.300}"]
+blood = ["hours", "{recording:loads8}", "{hours:loads8.300}"]
+
+[[case]]
+name = "cells-lowest6"
+kind = "cells"
+rust = ["reference", "cells", "{recording:lowest6}", "--hours", "{hours:lowest6.300}"]
+blood = ["hours", "{recording:lowest6}", "{hours:lowest6.300}"]
+
+[[case]]
+name = "cells-long6"
+kind = "cells"
+rust = ["reference", "cells", "{recording:long6}", "--hours", "{hours:campaign.300}"]
+blood = ["hours", "{recording:long6}", "{hours:campaign.300}"]
+
+[[case]]
+name = "cells-long8"
+kind = "cells"
+rust = ["reference", "cells", "{recording:long8}", "--hours", "{hours:campaign.300}"]
+blood = ["hours", "{recording:long8}", "{hours:campaign.300}"]
+
+[[case]]
+name = "cells-uk8"
+kind = "cells"
+rust = ["reference", "cells", "{recording:uk8}", "--hours", "{hours:uk8.300}"]
+blood = ["hours", "{recording:uk8}", "{hours:uk8.300}"]

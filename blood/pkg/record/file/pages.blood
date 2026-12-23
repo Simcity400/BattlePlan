@@ -5,16 +5,24 @@ namespace record.file
 pub fn Container.run_directory(container: Container, run: RunRef, mut unpacker: Unpacker) -> RunDirectory needs { Reading } fails { Refused } {
     let .Some(extent) = run.directory else { fail damaged("the root", "names run ${run.run} without its directory") }
     let directory = RunDirectory.decode(container.section(extent, mut unpacker)?, container.coding())?
+    let _ = container.apply_pages(run, .None, mut directory, mut unpacker)?
+    if directory.run != run.run { fail damaged("a run directory", "names run ${directory.run} where run ${run.run} was asked") }
+    directory
+}
+
+/// Applies the pages of `run` that were written after `known`, oldest first. False when `known` is no page of this run any more:
+/// then nothing is applied.
+fn Container.apply_pages(container: Container, run: RunRef, known: Option<Extent>, mut directory: RunDirectory, mut unpacker: Unpacker) -> bool needs { Reading } fails { Refused } {
     let pages: Vec<Vec<u8>> = []
     let next = run.page
-    while next is .Some(extent) {
+    while next != known {
+        let .Some(extent) = next else { return false }
         let raw = container.section(extent, mut unpacker)?
         next = previous_page(raw)?
         pages.push(move raw)
     }
     while pages.try_pop() is .Some(page) { directory.apply(page, container.coding())? }
-    if directory.run != run.run { fail damaged("a run directory", "names run ${directory.run} where run ${run.run} was asked") }
-    directory
+    true
 }
 
 /// The page written before this one.
@@ -88,11 +96,12 @@ priv fn continue_epoch(mut c: Cursor, coding: Coding, mut recent: EpochList) fai
 priv fn ColumnDirectory.add_year(mut column: ColumnDirectory, run_first: i32, year: u32, page: Extent) {
     while column.years.len() <= year.to_u64() { column.years.push(.None) }
     column.years[year.to_u64()] = .Some(page)
+    if year.to_u64() < column.held.len() { column.held[year.to_u64()] = .None }
     column.recent.drop_year(run_first, year)
 }
 
 /// Adds a standing, merging it with the one before when nothing changed.
-priv fn TableDirectory.add_standing(mut table: TableDirectory, run: StandingRun) {
+fn TableDirectory.add_standing(mut table: TableDirectory, run: StandingRun) {
     let count = table.standings.len()
     if count > 0 {
         let last = table.standings[count - 1]

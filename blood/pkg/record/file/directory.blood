@@ -37,6 +37,7 @@ pub struct Root {
     pub named: Vec<NamedExtent>
 }
 
+@derive(Eq)
 pub struct RunRef {
     pub run: u32
     pub first: i32
@@ -92,7 +93,7 @@ pub enum Standing {
     Withheld { reason: u32 }
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct StandingRun {
     pub from: i32
     pub standing: Standing
@@ -108,26 +109,36 @@ pub struct ColumnDirectory {
     pub years: Vec<Option<Extent>>
     /// The epochs that are in no year page yet.
     pub recent: EpochList
+    /// What the pages of `years` hold, as far as they are read (`Recording.hold_epochs`).
+    pub held: Vec<Option<HeldPage>>
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct KeyBlock {
     pub first: u32
     pub count: u32
     pub section: SectionRef
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct LogBlock {
     pub first_row: u64
     pub rows: u32
+    /// The hours in which the first and the last of its rows were born.
+    pub first: i32
+    pub last: i32
     pub section: SectionRef
 }
 
 /// Later changes of log rows.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct AmendmentBlock {
     pub count: u32
+    pub first: i32
+    pub last: i32
+    /// The first and the last row that it changes.
+    pub low: u64
+    pub high: u64
     pub extent: Extent
 }
 
@@ -349,17 +360,17 @@ priv fn read_log(mut c: Cursor, coding: Coding, mut table: TableDirectory) fails
     for _ in 0..c.count()? {
         let first_row = c.varint()?
         let rows = c.count32()?
-        let _first = c.hour()?
-        let _last = c.hour()?
-        table.log_blocks.push(LogBlock { first_row, rows, section: SectionRef.read(mut c, coding, "a log block", "pack")? })
+        let first = c.hour()?
+        let last = c.hour()?
+        table.log_blocks.push(LogBlock { first_row, rows, first, last, section: SectionRef.read(mut c, coding, "a log block", "pack")? })
     }
     for _ in 0..c.count()? {
-        let _first = c.hour()?
-        let _last = c.hour()?
-        let _low = c.varint()?
-        let _high = c.varint()?
+        let first = c.hour()?
+        let last = c.hour()?
+        let low = c.varint()?
+        let high = c.varint()?
         let count = c.count32()?
-        table.amendments.push(AmendmentBlock { count, extent: Extent.read(mut c)? })
+        table.amendments.push(AmendmentBlock { count, first, last, low, high, extent: Extent.read(mut c)? })
     }
 }
 
@@ -419,7 +430,7 @@ priv fn read_column(mut c: Cursor, table: TableId, coding: Coding) -> ColumnDire
     let .Some(kind) = ColumnKind.from_tag(c.u8()?) else { fail undeclared("names an unknown column kind") }
     let class = c.u8()?
     if class > 2 { fail undeclared("names an unknown column class") }
-    ColumnDirectory { field, kind, class, coding: coding.in_column(table, field), years: [], recent: EpochList.new() }
+    ColumnDirectory { field, kind, class, coding: coding.in_column(table, field), years: [], recent: EpochList.new(), held: [] }
 }
 
 priv fn read_standings(mut c: Cursor) -> Vec<StandingRun> fails { Refused } {

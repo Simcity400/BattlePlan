@@ -5,8 +5,13 @@ const LEXICON: str = "a lexicon block"
 
 pub fn Container.lexicon(container: Container, directory: RunDirectory, mut unpacker: Unpacker) -> Vec<str> needs { Reading } fails { Refused } {
     let words: Vec<str> = []
-    for extent in directory.lexicon { read_words_onto(container.section(extent, mut unpacker)?, mut words)? }
+    container.read_words_from(directory, 0, mut words, mut unpacker)?
     words
+}
+
+/// Reads the words behind the first `known` blocks of a run onto the end of `words`.
+fn Container.read_words_from(container: Container, directory: RunDirectory, known: u64, mut words: Vec<str>, mut unpacker: Unpacker) needs { Reading } fails { Refused } {
+    for i in known..directory.lexicon.len() { read_words_onto(container.section(directory.lexicon[i], mut unpacker)?, mut words)? }
 }
 
 fn read_words_onto(raw: [u8], mut words: Vec<str>) fails { Refused } {

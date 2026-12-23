@@ -1,0 +1,243 @@
+/// following.recording was written by the Rust app's own writer (blood/parity/R3/following.rs) and committed 56 times, longer
+/// than a year; its values are made up by the rules below. A file cut at a commit is what a reader finds at that moment.
+namespace record.hour
+
+const FIRST: i32 = 1_000
+const YEAR: i32 = 8_760
+const LAST: i32 = 10_100
+
+/// What a run holds that differs from the others: how far apart its values are, and the hour a table was added.
+@derive(Copy)
+priv struct Played {
+    apart: i64
+    late_from: i32
+}
+
+priv fn played(run: u32) -> Played {
+    match run {
+        1 => Played { apart: 0, late_from: FIRST + 5_003 }
+        2 => Played { apart: 13, late_from: std.i32.MIN }
+        _ => Played { apart: 0, late_from: std.i32.MIN }
+    }
+}
+
+/// The cells of a stock at an hour, as text, or nothing when it is not there.
+priv fn stock_cells(key: i64, at: i64, apart: i64) -> str {
+    if at < FIRST.to_i64() + key * 97 || (at / 500 + key) % 11 == 0 || (key == 3 && at > FIRST.to_i64() + 4_000) { return "" }
+    let number = at * (key + 1) + (at / 7) % 5 + apart
+    let daily = if (at / 24 + key) % 40 == 0 { "the game had lost it" } else { "${(at / 24) * 1_000 * key}" }
+    let pluses = std.text.repeat("+", ((at / 720) % 4).to_u64())
+    "$number|$daily|stock $key of month ${at / 720}$pluses|${(at + key) % 9 != 0}"
+}
+
+priv fn standing_text(past: i64, hour: i32) -> str {
+    if past >= 3_000 && past < 3_100 { return "7 missing" }
+    if past >= 6_000 && past < 6_010 { return if hour < FIRST + 7_000 { "the game was loading" } else { "the game was saving" } }
+    if past == 8_760 || past == 8_761 { return "1 missing" }
+    if past >= 8_770 && past < 8_773 { return "the game had lost it" }
+    ""
+}
+
+priv fn cell_text(run: record.file.Run, plane: record.file.Plane, place: u64) -> str {
+    match plane.state(place) {
+        .Value => if plane.kind == .Number { "${plane.numbers[place]}" } else { std.text.from_utf8_lossy(plane.bytes(place)) }
+        .Missing => run.word(plane.numbers[place].to_u32())
+        .Unrecorded => "?"
+        .Absent => "-"
+    }
+}
+
+priv fn stocks() -> Wish { Wish { table: .Recorded(200), fields: [.Value(0), .Value(1), .Value(2), .Read], rows: .All } }
+
+/// Compares every cell of the three tables at an hour with what was written, and returns how many there are.
+priv fn check_hour(on: record.file.Recording, kept: Kept, run: u32, hour: i32) -> u64 needs { record.file.Reading, std.tasks.Tasks, std.test.Asserts } fails { record.file.Refused } {
+    let .Some(held) = on.run(run) else { return 0 }
+    let rule = played(run)
+    let wishes = [
+        stocks()
+        Wish { table: .Recorded(0), fields: [.Value(0), .Value(1), .Value(6)], rows: .All }
+        Wish { table: .Recorded(201), fields: [.Value(0), .Value(1)], rows: .All }
+    ]
+    let planes = read(on, kept, wishes, [record.file.RunHour { run, hour }])
+    let at = hour.to_i64()
+    let cells = check_stocks(on, kept, held, planes[0], rule.apart)?
+    assert planes[1].standing == .Complete && planes[1].len() == 1
+    assert planes[1].columns[0].numbers[0] == at && planes[1].columns[1].numbers[0] == at / 1_000 && planes[1].columns[2].numbers[0] == 600 + at / 6 + rule.apart
+    if held.directory.table(.Recorded(201)) is .None {
+        assert planes[2].standing == .NotInSession && hour < rule.late_from
+        return cells + 3
+    }
+    if hour < rule.late_from {
+        // It was declared later, so none of its epochs holds this hour.
+        assert !planes[2].standing.has_values()
+        return cells + 3
+    }
+    assert planes[2].len() == 5
+    for key in 0..5i64 {
+        assert planes[2].columns[0].numbers[key.to_u64()] == at / (key + 1) + rule.apart
+        assert planes[2].columns[1].state(key.to_u64()) == if key == 4 { record.file.State.Unrecorded } else { record.file.State.Value }
+    }
+    cells + 13
+}
+
+priv fn check_stocks(on: record.file.Recording, kept: Kept, run: record.file.Run, planes: Planes, apart: i64) -> u64 needs { record.file.Reading, std.tasks.Tasks, std.test.Asserts } fails { record.file.Refused } {
+    let at = planes.at.hour.to_i64()
+    let standing = standing_text(at - FIRST.to_i64(), planes.at.hour)
+    match planes.standing {
+        .Complete => { assert standing == "" }
+        .Truncated { missing } => { assert standing == "$missing missing" }
+        .Unavailable { reason } => {
+            assert standing == reason
+            return 0
+        }
+        .Withheld { reason } => {
+            assert standing == reason
+            return 0
+        }
+        _ => { assert false }
+    }
+    let .Some(table) = run.directory.table(planes.table) else { return 0 }
+    let keys = on.keys_of(kept, table)?
+    let cells: u64 = 0
+    let seen: u64 = 0
+    for place in 0..planes.len() {
+        let wanted = stock_cells(keys[place].low.to_i64(), at, apart)
+        if planes.alive.state(place) != .Value {
+            assert wanted == ""
+            continue
+        }
+        let read = planes.columns[3].numbers[place] != 0
+        assert "${cell_text(run, planes.columns[0], place)}|${cell_text(run, planes.columns[1], place)}|${cell_text(run, planes.columns[2], place)}|$read" == wanted
+        assert planes.shows(place) == (read || planes.standing == .Complete)
+        cells += 4
+        seen += 1
+    }
+    let there: u64 = 0
+    for key in 0..30i64 {
+        if stock_cells(key, at, apart) != "" { there += 1 }
+    }
+    assert seen == there
+    cells
+}
+
+priv fn vectors() -> (Vec<u8>, Vec<u64>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let commits: Vec<u64> = []
+    for line in std.sys.Fs.read_text("pkg/record/vectors/following.commits")?.split("\n") {
+        if !line.is_empty() { commits.push(std.num.parse_u64(line) ?? 0) }
+    }
+    (std.sys.Fs.read("pkg/record/vectors/following.recording")?, commits)
+}
+
+/// Whether two readings of a run's directory say the same of every table.
+priv fn same_directory(a: record.file.RunDirectory, b: record.file.RunDirectory) -> bool {
+    if a.run != b.run || a.first != b.first || a.through != b.through || a.finished != b.finished || a.lexicon != b.lexicon || a.tables.len() != b.tables.len() { return false }
+    for i in 0..a.tables.len() {
+        let one = a.tables[i]
+        let other = b.tables[i]
+        if one.table != other.table || one.keys != other.keys || one.key_blocks != other.key_blocks || one.standings != other.standings || one.log_blocks != other.log_blocks || one.amendments != other.amendments { return false }
+        for j in 0..one.columns.len() {
+            if one.columns[j].years != other.columns[j].years || !same_epochs(one.columns[j].recent, other.columns[j].recent) { return false }
+        }
+    }
+    true
+}
+
+priv fn same_epochs(a: record.file.EpochList, b: record.file.EpochList) -> bool {
+    if a.entries.len() != b.entries.len() { return false }
+    for i in 0..a.entries.len() {
+        let (one, other) = (a.entries[i], b.entries[i])
+        if one.first != other.first || one.last != other.last || one.closed != other.closed || one.keys != other.keys || one.changes != other.changes || a.parts_of(one) != b.parts_of(other) { return false }
+    }
+    true
+}
+
+/// Whether the epochs of every column follow each other, each named once: by its year's page or as one that is in none yet.
+priv fn epochs_follow(run: record.file.RunDirectory) -> bool {
+    for table in run.tables {
+        for column in table.columns {
+            let last: Option<i32> = .None
+            for year in 0..column.held.len() + 1 {
+                let list = if year == column.held.len() {
+                    column.recent.clone()
+                } else if column.held[year] is .Some(held) && held is .Epochs(page) {
+                    page.clone()
+                } else {
+                    return false
+                }
+                for entry in list.entries {
+                    if last is .Some(before) && entry.first <= before { return false }
+                    last = .Some(entry.first)
+                }
+            }
+        }
+    }
+    true
+}
+
+test "a recording that is being written is followed from commit to commit" {
+    let (file, commits) = provide { std.sys.Host } { vectors()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        std.sys.Fs.write("r", file.slice(0, commits[0]))?
+        let on = record.file.Recording.open("r", mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let kept = Kept.nothing()
+        let cells: u64 = 0
+        for i in 0..commits.len() {
+            std.sys.Fs.write("r", file.slice(0, commits[i]))?
+            let found = on.newer(mut unpacker)?
+            if move found is .Some(newer) {
+                assert i > 0
+                let old = std.mem.replace(mut on, move newer)
+                old.close()
+            } else {
+                assert i == 0
+            }
+            let fresh = record.file.Recording.open("r", mut unpacker)?
+            defer fresh.close()
+            assert on.runs.len() == fresh.runs.len() && on.container.length == commits[i]
+            for run in 0..on.runs.len() {
+                assert same_directory(on.runs[run].directory, fresh.runs[run].directory) && on.runs[run].words == fresh.runs[run].words
+                assert epochs_follow(on.runs[run].directory)
+            }
+            if i % 5 == 0 { kept.keep(on, [record.file.Column { table: .Recorded(200), field: .Value(0) }, record.file.Column { table: .Recorded(201), field: .Value(1) }]) }
+            let run = on.runs[on.runs.len() - 1].directory.run
+            let (first, last) = (on.runs[on.runs.len() - 1].directory.first, on.runs[on.runs.len() - 1].directory.through)
+            for hour in [first, last, last - (last - first) / 3, last - (last - first) / 2, std.num.max(first, last - 1)] { cells += check_hour(on, kept, run, hour)? }
+        }
+        for hour in [FIRST, 1_007, 3_999, 4_000, 4_099, 4_100, 5_050, 6_002, 6_003, 6_999, 7_000, 7_009, 7_010, 9_757, 9_758, 9_759, 9_760, 9_761, 9_762, 9_769, 9_770, 9_773, LAST - 1, LAST] {
+            cells += check_hour(on, kept, 1, hour)?
+        }
+        for hour in [8_500i32, 8_501, 8_700, 8_899] { cells += check_hour(on, kept, 2, hour)? }
+        assert cells > 15_000
+    }
+}
+
+test "a recording that was written anew is told by name and opened again" {
+    let (file, _) = provide { std.sys.Host } { vectors()? }
+    let rewritten = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/rewritten.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        std.sys.Fs.write("r", file)?
+        let on = record.file.Recording.open("r", mut unpacker)?
+        defer on.close()
+        assert on.container.still_holds()
+        // In the same file, as the recorder does it.
+        let again = std.sys.Fs.open("r", .Truncate)?
+        defer std.sys.Fs.close_quiet(move again)
+        std.sys.Fs.write_all(again, rewritten)?
+        assert !on.container.still_holds()
+        let planes = read(on, Kept.nothing(), [stocks()], [record.file.RunHour { run: 1, hour: 5_000 }])
+        let .Unreadable(damage) = planes[0].standing else { assert false; return }
+        assert damage.told_of("Stocks", 5_000) == "revision rewritten: The recorder rewrote the recording after its revision ${on.container.root.revision} was opened; open its newest revision"
+        let .Some(newer) = on.newer(mut unpacker)? else { assert false; return }
+        defer newer.close()
+        let cells: u64 = 0
+        for hour in [FIRST, 4_050, 5_050, 9_760, LAST] { cells += check_hour(newer, Kept.nothing(), 1, hour)? }
+        for hour in [LAST + 1, LAST + 299, LAST + 300, LAST + 329] { cells += check_hour(newer, Kept.nothing(), 3, hour)? }
+        assert cells > 700
+    }
+}

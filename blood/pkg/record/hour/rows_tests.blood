@@ -1,19 +1,17 @@
 namespace record.hour
 
 /// extremes.recording has one table, 200, with five number columns, 3,000 rows and 400 hours.
-priv fn told(schema: TableSchema, hour: i32, standings: Vec<record.file.StandingRun>) -> str needs { record.file.Reading } fails { record.file.Refused } {
-    let container = record.file.Container.open("r", .Today)?
-    defer container.close()
+priv fn told(schema: TableSchema, hour: i32, standings: Vec<record.file.StandingRun>) -> str needs { record.file.Reading, std.tasks.Tasks } fails { record.file.NotOpened } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
-    let run = container.read_run(container.runs[0])?
+    let recording = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+    defer recording.close()
     if standings.len() > 0 {
-        run.directory.tables[0].standings = standings.clone()
-        run.words = ["", "the game was loading"]
+        recording.runs[0].directory.tables[0].standings = standings.clone()
+        recording.runs[0].words = ["", "the game was loading"]
     }
-    let plans = plan(container, run, [schema.clone()], hour, mut unpacker)
-    let sections = container.sections(plans.extents(), mut unpacker)
-    match plans.rows(sections, [schema.clone()])[0] {
+    let run = recording.runs[0]
+    match rows(recording, Kept.nothing(), run, [schema.clone()], hour)[0] {
         .Ok(rows) => {
             let sum: i64 = 0
             for row in rows.rows { sum = sum.wrapping_add(rows.number(4, row.to_u64())) }
@@ -27,7 +25,7 @@ priv fn numbers(name: str, id: u16, count: u64) -> TableSchema { TableSchema { n
 
 test "a table is read at an hour, or says in the app's words why not" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/extremes.recording")? }
-    provide { std.sys.MemFs, codec.zstd.Library } {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
         std.sys.Fs.write("r", file)?
         // The numbers of the rows add up to 4,498,500, and an even number of lowest numbers to 0.
         assert told(numbers("Made", 200, 5), 100, [])? == "3000 rows, sum 4498500, row 7 true, row 3000 true"
@@ -42,7 +40,7 @@ test "a table is read at an hour, or says in the app's words why not" {
 
 test "a table that is not whole at an hour says so from there until it is whole again" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/extremes.recording")? }
-    provide { std.sys.MemFs, codec.zstd.Library } {
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
         std.sys.Fs.write("r", file)?
         let standings: Vec<record.file.StandingRun> = [
             record.file.StandingRun { from: 0, standing: .Complete }

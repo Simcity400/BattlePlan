@@ -10,6 +10,36 @@ pub fn Container.check_facts(container: Container) needs { std.sys.Fs } fails { 
         let extent = fact.extent
         if extent.raw == 0 { fail damaged(FACT_PACK, "section is empty") }
         if extent.end() > container.length { fail damaged(FACT_PACK, "extent lies past the revision opened") }
-        if extent.codec == .Packed && extent.stored == extent.raw { let _ = open_section(.Facts, container.first_byte(extent)?)? }
+        if extent.codec == .Packed && extent.stored == extent.raw { let _ = open_section(.Facts, container.raw_bytes(extent.offset, 1)?)? }
     }
+}
+
+/// The version of a fact pack's own layout, and its bytes.
+pub struct Fact {
+    pub format: u32
+    pub bytes: Vec<u8>
+}
+
+/// The fact pack that the root calls `name`.
+pub fn Container.fact(container: Container, name: str, mut unpacker: Unpacker) -> Option<Fact> needs { Reading } fails { Refused } {
+    let .Some(at) = container.root.facts.find_index({ fact => fact.name == name }) else { return .None }
+    let raw = container.section(container.root.facts[at].extent, mut unpacker)?
+    let _ = open_section(.Facts, raw)?
+    .Some(Fact { format: container.root.facts[at].format, bytes: raw[1..].to_vec() })
+}
+
+/// `count` bytes of a fact pack from `from` on, or as many as it has there. Of a pack that is stored as it is only these are
+/// read, and nobody compares them with the check of the whole one, as in the Rust app.
+pub fn Container.fact_part(container: Container, name: str, from: u64, count: u64, mut unpacker: Unpacker) -> Option<Fact> needs { Reading } fails { Refused } {
+    let .Some(at) = container.root.facts.find_index({ fact => fact.name == name }) else { return .None }
+    let (format, extent) = (container.root.facts[at].format, container.root.facts[at].extent)
+    let length = extent.raw.to_u64().saturating_sub(1)
+    let start = std.num.min(from, length)
+    let held = std.num.min(count, length - start)
+    if extent.codec == .Packed && extent.stored == extent.raw && extent.end() <= container.length {
+        return .Some(Fact { format, bytes: container.raw_bytes(extent.offset + 1 + start, held)? })
+    }
+    let raw = container.section(extent, mut unpacker)?
+    let _ = open_section(.Facts, raw)?
+    .Some(Fact { format, bytes: raw[1 + start..1 + start + held].to_vec() })
 }

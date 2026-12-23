@@ -1,0 +1,132 @@
+/// The rows of recorded tables at one hour, for whoever knows the columns of a table and wants all of them.
+namespace record.hour
+
+/// A table as this build knows it: the names and kinds of its columns, by index.
+pub struct TableSchema {
+    pub name: str
+    pub id: u16
+    pub columns: Vec<(str, record.file.ColumnKind)>
+}
+
+/// Why a table has no rows to show. The rest of the recording may still be whole.
+@derive(Eq)
+pub enum TableRefused {
+    Unavailable { table: str, reason: str }
+    Truncated { table: str, missing: u32 }
+    NotRecorded { table: str, capture: record.file.CaptureMode }
+}
+
+pub fn TableRefused.told_at(refused: TableRefused, hour: i32) -> str {
+    match refused {
+        .Unavailable { table, reason } => "hour $hour $table is unavailable: $reason"
+        .Truncated { table, missing } => "hour $hour $table is truncated ($missing missing rows)"
+        .NotRecorded { table, capture } => "hour $hour $table is not recorded in a ${if capture == .Full { "full" } else { "map" }} recording"
+    }
+}
+
+pub struct TableRows {
+    /// The keys of all rows the table has had, by their place in the columns.
+    pub keys: Vec<record.file.Key>
+    /// The places of the live rows, by key.
+    pub rows: Vec<u32>
+    pub columns: Vec<record.file.Plane>
+}
+
+/// The rows of several tables at `hour`. A table that cannot be read refuses only itself.
+pub fn rows(on: record.file.Recording, kept: Kept, run: record.file.Run, tables: [TableSchema], hour: i32) -> Vec<Result<TableRows, TableRefused>> needs { record.file.Reading, std.tasks.Tasks } {
+    let wishes = [Wish { table: .Recorded(schema.id), fields: [.Value(i.to_u16()) for i in 0..schema.columns.len()], rows: .All } for schema in tables]
+    let planes = read(on, kept, wishes, [record.file.RunHour { run: run.directory.run, hour }])
+    let answers: Vec<Result<TableRows, TableRefused>> = Vec.with_capacity(tables.len())
+    let next: u64 = 0
+    for held in move planes {
+        answers.push(try rows_of(on, kept, run, tables[next], move held))
+        next += 1
+    }
+    answers
+}
+
+@cold
+priv fn TableSchema.unavailable(schema: TableSchema, reason: str) -> TableRefused { .Unavailable { table: schema.name.clone(), reason: reason.clone() } }
+
+priv fn rows_of(on: record.file.Recording, kept: Kept, run: record.file.Run, schema: TableSchema, move planes: Planes) -> TableRows needs { record.file.Reading, std.tasks.Tasks } fails { TableRefused } {
+    let .Some(table) = run.directory.table(.Recorded(schema.id)) else { fail schema.unavailable("${schema.name} is not in this session of the recording") }
+    check_kinds(table, schema)?
+    check_standing(planes, schema)?
+    let keys = on.keys_of(kept, table) catch { refused => fail schema.unavailable(Damage { epoch: .None, why: .Some(refused) }.told_of(schema.name, planes.at.hour)) }
+    let rows = live_rows(planes.alive, keys)
+    check_cells(rows, planes.columns, schema)?
+    let Planes { columns, .. } = move planes
+    TableRows { keys, rows, columns }
+}
+
+priv fn check_kinds(table: record.file.TableDirectory, schema: TableSchema) fails { TableRefused } {
+    for column in table.columns {
+        if column.field is .Value(index) && index.to_u64() < schema.columns.len() {
+            let expected = schema.columns[index.to_u64()].1
+            if column.kind != expected {
+                fail schema.unavailable("changed table: ${schema.name} column $index was recorded as ${name_of(column.kind)}; this build's schema expects ${name_of(expected)}")
+            }
+        }
+    }
+}
+
+priv fn name_of(kind: record.file.ColumnKind) -> str { if kind == .Number { "Number" } else { "Bytes" } }
+
+/// Refuses a table that is not whole.
+priv fn check_standing(planes: Planes, schema: TableSchema) fails { TableRefused } {
+    match planes.standing {
+        .Complete => ()
+        .Truncated { missing } => fail .Truncated { table: schema.name.clone(), missing }
+        .NotRecorded { capture, .. } => fail .NotRecorded { table: schema.name.clone(), capture }
+        .Unavailable { reason } | .Withheld { reason } => fail schema.unavailable(reason)
+        .NotInSession => fail schema.unavailable("${schema.name} is not in this session of the recording")
+        .Unreadable(damage) => fail schema.unavailable(damage.told_of(schema.name, planes.at.hour))
+    }
+}
+
+/// The rows that are there, by key.
+priv fn live_rows(alive: record.file.Plane, keys: [record.file.Key]) -> Vec<u32> {
+    let rows: Vec<u32> = Vec.with_capacity(keys.len())
+    let sorted = true
+    let last = record.file.Key { high: 0, low: 0 }
+    for row in 0..std.num.min(alive.len(), keys.len()) {
+        if alive.states[row] != .Value { continue }
+        if keys[row] < last { sorted = false }
+        last = keys[row]
+        rows.push(row.to_u32())
+    }
+    if !sorted { rows.sort_by { a, b => keys[a.to_u64()].cmp(keys[b.to_u64()]).then(a.cmp(b)) } }
+    rows
+}
+
+/// Refuses the table when a row that is there has a cell its fields cannot say.
+priv fn check_cells(rows: [u32], columns: [record.file.Plane], schema: TableSchema) fails { TableRefused } {
+    for row in rows {
+        for i in 0..columns.len() {
+            let state = columns[i].state(row.to_u64())
+            if state == .Value { continue }
+            if state != .Missing { fail schema.unavailable("${schema.name}.${schema.columns[i].0} is not recorded and its row cannot say so") }
+            if columns[i].kind == .Bytes { fail schema.unavailable("A Missing cell in a text column") }
+        }
+    }
+}
+
+/// A number cell as its field reads it: a missing one is 0.
+pub fn TableRows.number(table: TableRows, column: u64, row: u64) -> i64 {
+    if table.columns[column].state(row) == .Value { table.columns[column].numbers[row] } else { 0 }
+}
+
+pub fn TableRows.text(table: TableRows, column: u64, row: u64) -> [u8] { table.columns[column].bytes(row) }
+
+/// The place of the row with `key` in the columns.
+pub fn TableRows.row_of(table: TableRows, key: record.file.Key) -> Option<u64> {
+    let low: u64 = 0
+    let high = table.rows.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if table.keys[table.rows[middle].to_u64()] < key { low = middle + 1 } else { high = middle }
+    }
+    if low == table.rows.len() { return .None }
+    let row = table.rows[low].to_u64()
+    if table.keys[row] == key { .Some(row) } else { .None }
+}
