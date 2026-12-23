@@ -45,6 +45,7 @@ priv fn answer(kind: str, options: str, move bytes: Vec<u8>) -> str needs { sys.
     match kind {
         "lz4" => file(codec.lz4.compress(bytes))
         "png" => read_png(bytes, options)?
+        "picture" => picture(bytes, options)?
         "pngwrite" => write_png(bytes, options)?
         "inflate" => inflate(bytes, options)
         "gif" => write_gif(bytes, options)?
@@ -184,4 +185,26 @@ priv fn write_webp(bytes: [u8], options: str) -> str needs { codec.webp.Library 
         }
     }
     file(writer.finish(frames.to_i32() * 40)?)
+}
+
+/// The same steps as the app's reader of loose pictures.
+priv fn picture(bytes: [u8], options: str) -> str fails { codec.Refused } {
+    let format: codec.picture.Format = match options {
+        "tga" => .Tga
+        "bmp" => .Bmp
+        "ico" => .Ico
+        "png" => .Png
+        _ => if codec.picture.guess(bytes) is .Some(format) { format } else { return "unknown" }
+    }
+    if format != .Bmp && format != .Ico && format != .Png && format != .Tga { return format.name() }
+    try {
+        let opened = codec.picture.open(bytes, format)?
+        let head = "${format.name()} ${opened.width} ${opened.height} ${opened.rgba8} ${opened.total_bytes}"
+        if opened.width == 0 || opened.height == 0 || opened.width > 16_384 || opened.height > 16_384 { return head }
+        if opened.total_bytes > 536_870_912 { return "$head too much" }
+        "$head ${hash(opened.rgba(bytes)?)}"
+    } catch {
+        codec.picture.Fault.Limits(why) => fail codec.Refused { why: "${format.name()} limits $why" }
+        codec.picture.Fault.Other(why) => fail codec.Refused { why: "${format.name()} other $why" }
+    }
 }

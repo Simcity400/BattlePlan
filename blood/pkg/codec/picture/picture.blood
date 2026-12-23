@@ -3,17 +3,56 @@ namespace codec.picture
 
 /// The kinds of file whose first bytes the crate knows. Only the first four can be read here.
 @derive(Copy, Eq)
-pub enum Format { Bmp, Ico, Png, Tga, Jpeg, Gif, WebP, Pnm, Tiff, Dds, Hdr, OpenExr, Farbfeld, Avif, Qoi, Pcx }
+pub enum Format { Bmp, Ico, Png, Tga, Jpeg, Gif, WebP, Pnm, Tiff, Dds, Hdr, OpenExr, Farbfeld, Avif, Qoi }
 
 /// The name in the app's refusals.
-pub fn Format.name(format: Format) -> view str from {} { sys.missing() }
+pub fn Format.name(format: Format) -> str {
+    match format {
+        .Bmp => "Bmp"
+        .Ico => "Ico"
+        .Png => "Png"
+        .Tga => "Tga"
+        .Jpeg => "Jpeg"
+        .Gif => "Gif"
+        .WebP => "WebP"
+        .Pnm => "Pnm"
+        .Tiff => "Tiff"
+        .Dds => "Dds"
+        .Hdr => "Hdr"
+        .OpenExr => "OpenExr"
+        .Farbfeld => "Farbfeld"
+        .Avif => "Avif"
+        .Qoi => "Qoi"
+    }
+}
 
 /// The kind of file by its first bytes. TGA files have no such mark.
-pub fn guess(bytes: [u8]) -> Option<Format> { sys.missing() }
+pub fn guess(bytes: [u8]) -> Option<Format> {
+    if begins(bytes, [0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]) { return .Some(.Png) }
+    if begins(bytes, [0xff, 0xd8, 0xff]) { return .Some(.Jpeg) }
+    if begins(bytes, b"GIF89a") || begins(bytes, b"GIF87a") { return .Some(.Gif) }
+    if begins(bytes, b"RIFF") && bytes.len() >= 12 && begins(bytes[8..], b"WEBP") { return .Some(.WebP) }
+    if begins(bytes, [0x4d, 0x4d, 0, 0x2a]) || begins(bytes, [0x49, 0x49, 0x2a, 0]) { return .Some(.Tiff) }
+    if begins(bytes, b"DDS ") { return .Some(.Dds) }
+    if begins(bytes, b"BM") { return .Some(.Bmp) }
+    if begins(bytes, [0, 0, 1, 0]) { return .Some(.Ico) }
+    if begins(bytes, b"#?RADIANCE") { return .Some(.Hdr) }
+    if begins(bytes, [0, 0]) && bytes.len() >= 12 && begins(bytes[4..], b"ftypavif") { return .Some(.Avif) }
+    if begins(bytes, [0x76, 0x2f, 0x31, 1]) { return .Some(.OpenExr) }
+    if begins(bytes, b"qoif") { return .Some(.Qoi) }
+    if bytes.len() >= 2 && bytes[0] == 'P' && bytes[1] >= '1' && bytes[1] <= '7' { return .Some(.Pnm) }
+    if begins(bytes, b"farbfeld") { return .Some(.Farbfeld) }
+    .None
+}
 
-/// Why a file can't be read. `Limits` is one that would take too much memory.
+priv fn begins(bytes: [u8], with: [u8]) -> bool { bytes.len() >= with.len() && std.slice.eq(bytes[..with.len()], with) }
+
+/// Why a file can't be read, in the crate's words. `Limits` is one that would take too much memory.
 @derive(Eq)
 pub enum Fault { Limits(str), Other(str) }
+
+fn broken_file(format: Format, why: str) -> Fault { .Other("Format error decoding ${format.name()}: $why") }
+fn unsupported(format: Format, what: str) -> Fault { .Other("The decoder for ${format.name()} does not support the format features $what") }
 
 /// A file whose header has been read.
 pub struct Opened {
@@ -21,11 +60,138 @@ pub struct Opened {
     pub height: u32
     /// The pixels are eight-bit RGBA in the file already.
     pub rgba8: bool
-    /// Bytes of the pixels as the file has them.
+    /// Bytes of the pixels as the crate holds them first.
     pub total_bytes: u64
+    priv file: File
 }
 
-pub fn open(bytes: [u8], format: Format) -> Opened fails { Fault } { sys.missing() }
+/// What the header said. A PNG file is read again from its start, `from` bytes into the file.
+enum File { Png(u64), Bmp(Box<Bmp>), Tga(Box<Tga>), Ico { entry: Entry, inside: Box<File> } }
+
+/// Memory for the PNG reader, as the crate limits it. One inside an ICO file has no limit.
+priv const PNG_LIMIT: u64 = 536_870_912
+
+/// Reads the header. Ask here whether the picture may be this large, before `rgba` makes room for it.
+pub fn open(bytes: [u8], format: Format) -> Opened fails { Fault } {
+    match format {
+        .Png => open_png(bytes, 0, PNG_LIMIT)?
+        .Bmp => open_bmp(bytes, 0, false)?
+        .Tga => open_tga(bytes)?
+        .Ico => open_ico(bytes)?
+        _ => fail .Other("The image format ${format.name()} is not supported")
+    }
+}
+
+fn open_png(bytes: [u8], from: u64, limit: u64) -> Opened fails { Fault } {
+    let output = codec.png.output(bytes[from..], codec.png.Reading { expand: true, limit }) catch { fault => fail of_png(fault) }
+    let samples: u64 = match output.color {
+        .Grayscale | .Indexed => 1
+        .GrayscaleAlpha => 2
+        .Rgb => 3
+        .Rgba => 4
+    }
+    let total_bytes = output.width.to_u64() * output.height.to_u64() * samples * (output.depth >> 3).to_u64()
+    Opened { width: output.width, height: output.height, rgba8: output.color == .Rgba && output.depth == 8, total_bytes, file: .Png(from) }
+}
+
+fn of_png(fault: codec.png.Fault) -> Fault {
+    match fault {
+        .Io(why) => .Other(why.clone())
+        .Format(why) => broken_file(.Png, why)
+        .Parameter(why) => .Other("The parameter is malformed: $why")
+        .Limits => .Limits("Memory limit exceeded")
+    }
+}
 
 /// The pixels as eight-bit RGBA. `bytes` are those that `open` got.
-pub fn Opened.rgba(move opened: Opened, bytes: [u8]) -> Vec<u8> fails { Fault } { sys.missing() }
+pub fn Opened.rgba(move opened: Opened, bytes: [u8]) -> Vec<u8> fails { Fault } {
+    let Opened { width, height, file, .. } = move opened
+    match move file {
+        .Png(from) => read_png(bytes[from..], PNG_LIMIT)?
+        .Bmp(bmp) => {
+            let end: u64 = 0
+            bmp.view().decode(bytes, mut end)?
+        }
+        .Tga(tga) => tga.view().decode(bytes)?
+        .Ico { entry, inside } => read_ico(bytes, entry, inside.view(), width, height)?
+    }
+}
+
+fn read_png(bytes: [u8], limit: u64) -> Vec<u8> fails { Fault } {
+    let picture = codec.png.read(bytes, codec.png.Reading { expand: true, limit }) catch { fault => fail of_png(fault) }
+    let codec.png.Picture { color, depth, pixels, .. } = move picture
+    if depth == 8 {
+        return match color {
+            .Rgba => pixels
+            .Rgb => with_alpha(pixels)
+            .GrayscaleAlpha => {
+                let out: Vec<u8> = Vec.with_capacity(pixels.len() * 2)
+                for i in 0..pixels.len() / 2 { push_pixel(mut out, pixels[2 * i], pixels[2 * i], pixels[2 * i], pixels[2 * i + 1]) }
+                out
+            }
+            _ => of_grey(pixels)
+        }
+    }
+    let count = pixels.len() / 2
+    let out: Vec<u8> = Vec.with_capacity(match color {
+        .Grayscale | .Indexed => count * 4
+        .GrayscaleAlpha => count * 2
+        .Rgb => count / 3 * 4
+        .Rgba => count
+    })
+    match color {
+        // Colours are rounded as whole numbers, greys on the way through single precision.
+        .Rgba | .Rgb => {
+            let samples: u64 = if color == .Rgb { 3 } else { 4 }
+            for i in 0..count {
+                out.push(((std.bytes.load_u16_be(pixels, 2 * i).to_u32() + 128) / 257).to_u8())
+                if samples == 3 && i % 3 == 2 { out.push(255) }
+            }
+        }
+        .GrayscaleAlpha => for i in 0..count / 2 {
+            let grey = narrowed(std.bytes.load_u16_be(pixels, 4 * i))
+            push_pixel(mut out, grey, grey, grey, narrowed(std.bytes.load_u16_be(pixels, 4 * i + 2)))
+        }
+        _ => for i in 0..count {
+            let grey = narrowed(std.bytes.load_u16_be(pixels, 2 * i))
+            push_pixel(mut out, grey, grey, grey, 255)
+        }
+    }
+    out
+}
+
+@inline
+priv fn narrowed(sample: u16) -> u8 { (sample.to_f32() * (1.0f32 / 65535.0f32) * 255.0f32).round().to_u8() }
+
+@inline
+fn push_pixel(mut out: Vec<u8>, r: u8, g: u8, b: u8, a: u8) {
+    out.push(r)
+    out.push(g)
+    out.push(b)
+    out.push(a)
+}
+
+fn with_alpha(rgb: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(rgb.len() / 3 * 4)
+    for i in 0..rgb.len() / 3 { push_pixel(mut out, rgb[3 * i], rgb[3 * i + 1], rgb[3 * i + 2], 255) }
+    out
+}
+
+fn of_grey(greys: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(greys.len() * 4)
+    for grey in greys { push_pixel(mut out, grey, grey, grey, 255) }
+    out
+}
+
+/// The next `count` bytes. A place behind the file's end is allowed as long as nothing is read there.
+fn take(bytes: [u8], mut at: u64, count: u64) -> [u8] from { bytes } fails { Fault } {
+    if count == 0 { return bytes[..0] }
+    if at > bytes.len() || count > bytes.len() - at { fail .Other("failed to fill whole buffer") }
+    let from = at
+    at += count
+    bytes[from..from + count]
+}
+
+fn take_u8(bytes: [u8], mut at: u64) -> u8 fails { Fault } { take(bytes, mut at, 1)?[0] }
+fn take_u16(bytes: [u8], mut at: u64) -> u16 fails { Fault } { std.bytes.load_u16_le(take(bytes, mut at, 2)?, 0) }
+fn take_u32(bytes: [u8], mut at: u64) -> u32 fails { Fault } { std.bytes.load_u32_le(take(bytes, mut at, 4)?, 0) }

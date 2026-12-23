@@ -165,6 +165,110 @@ def inflate(rng):
             yield "inflate", rng.choice([f"size={wanted}", f"size={wanted},grain={rng.choice([1, 3, 100, 5000])},room={rng.choice([1, 7, 300, 32768, 40000])}"]), path, recipe
 
 
+def random_tga(rng):
+    kind = rng.choice([1, 2, 3, 9, 10, 11, 0, 32])
+    width, height = rng.randrange(1, 40), rng.randrange(1, 40)
+    depth, alpha = rng.choice([(8, 0), (8, 8), (16, 0), (16, 1), (15, 0), (16, 8), (24, 0), (32, 8), (32, 0), (24, 8), (5, 0)])
+    has_map, bits = rng.choice([0, 1]) if kind not in (1, 9) else rng.choice([1, 1, 1, 1, 0]), rng.choice([15, 16, 24, 32, 24, 32, 8])
+    if kind in (1, 9):
+        depth = rng.choice([8, 8, 8, 16])
+        alpha = {15: 0, 16: rng.choice([0, 1]), 24: 0, 32: rng.choice([0, 8]), 8: 0}[bits]
+    start, count = rng.choice([0, 0, 3]), rng.choice([4, 16, 256])
+    name = rng.randbytes(rng.choice([0, 0, 5]))
+    head = struct.pack("<BBBHHBHHHHBB", len(name), has_map, kind, start, count, bits, 0, 0, width, height, depth, alpha | rng.choice([0, 0x10, 0x20, 0x30]))
+    table = rng.randbytes(count * ((bits + 7) // 8)) if has_map else b""
+    raw, size = (depth + 7) // 8, width * height
+    most = start + count if rng.random() < 0.2 else 4
+    def pixel(): return struct.pack("<H", rng.randrange(start, max(start + 1, most)))[:raw] if kind in (1, 9) else rng.randbytes(raw)
+    if kind in (9, 10, 11):
+        body, done = b"", 0
+        while done < size:
+            run = rng.randrange(1, 129)
+            body += bytes([127 + run]) + pixel() if rng.random() < 0.6 else bytes([run - 1]) + b"".join(pixel() for _ in range(run))
+            done += run
+    else: body = b"".join(pixel() for _ in range(size))
+    return head + name + table + body
+
+
+def random_bmp(rng, in_ico=False, side=None):
+    """Any header the reader knows, with the pixels that belong to it."""
+    head = rng.choice([12, 40, 40, 40, 52, 56, 108, 124]) if rng.random() > 0.03 else rng.choice([10, 16, 64])
+    width, height = side or (rng.randrange(1, 40), rng.randrange(1, 40))
+    bits, packing = rng.choice([(1, 0), (2, 0), (4, 0), (8, 0), (16, 0), (24, 0), (32, 0), (8, 1), (4, 2), (16, 3), (32, 3), (8, 1), (4, 2), (32, 3), (16, 1), (7, 0), (32, 4), (32, 5), (32, 11), (32, 9)])
+    if head == 12: bits, packing = rng.choice([1, 4, 8, 24]), 0
+    down = head != 12 and packing in (0, 3) and rng.random() < 0.3
+    tall = height * 2 if in_ico else height
+    used = rng.choice([0, 0, 0, 2, 17, 300]) if bits <= 8 else 0
+    if head == 12: out = struct.pack("<IHHHH", head, width, tall, 1, bits)
+    else: out = struct.pack("<IiiHHIIiiII", head, width, -tall if down else tall, rng.choice([1] * 30 + [2]), bits, packing, 0, 0, 0, used, 0)
+    masks = b""
+    if packing == 3:
+        def mask(at, count): return ((1 << count) - 1) << at
+        fields = rng.choice([(mask(11, 5), mask(5, 6), mask(0, 5), 0), (mask(10, 5), mask(5, 5), mask(0, 5), mask(15, 1)), (mask(8, 4), mask(4, 4), mask(0, 4), mask(12, 4)), (0xE0, 0x1C, 3, 0)]
+                            if bits == 16 else [(0xFF0000, 0xFF00, 0xFF, 0xFF000000), (0xFF000000, 0xFF0000, 0xFF00, 0), (0x3FF00000, 0xFFC00, 0x3FF, 0xC0000000), (0x7F, 0x3F80, 0x1FC000, 0), (0xFF0000, 0xFF00, 0xFF, 0)])
+        if rng.random() < 0.1: fields = tuple(rng.choice([f, 0, 0x101, 0xFFFFFFFF]) for f in fields)
+        masks = struct.pack("<IIII", *fields)
+    out += masks[:12] if head in (40, 52) else masks[:16]
+    end = head + (12 if packing == 3 and head in (40, 108, 124) else 0)
+    out = out[:end].ljust(end, b"\0") if head >= 40 else out
+    if bits <= 8: out += rng.randbytes((used or 1 << min(bits, 8)) * (3 if head == 12 else 4)) if used <= 256 else b""
+    if packing in (1, 2) :
+        body = bytearray()
+        for _ in range(height):
+            left = width
+            while left > 0:
+                run = rng.randrange(1, min(left, 200) + 1) if rng.random() > 0.01 else 255
+                act = rng.random()
+                if act < 0.5: body += bytes([run, rng.randrange(256)])
+                elif act < 0.8 and run > 2:
+                    size = (run + 1) // 2 if packing == 2 else run
+                    body += bytes([0, run]) + rng.randbytes(size + size % 2)
+                elif act < 0.85: body += bytes([0, 2, rng.randrange(3), rng.randrange(3)])
+                elif act < 0.87: break
+                else: body += bytes([run, 0x33])
+                left -= run
+            body += b"\0\0"
+        body += b"\0\1"
+    else: body = rng.randbytes(((width * bits + 31) // 32 * 4) * height)
+    out += body
+    return out if in_ico else b"BM" + struct.pack("<III", len(out) + 14, 0, 14 + len(out) - len(body)) + out
+
+
+def random_ico(rng):
+    pictures = []
+    for _ in range(rng.choice([0, 1, 1, 2, 3])):
+        side = (rng.randrange(1, 40), rng.randrange(1, 40))
+        if rng.random() < 0.4: data = png(rng, *side, rng.choice([6, 6, 6, 2]), rng.choice([8, 8, 8, 16]), False)
+        else: data = random_bmp(rng, True, side) + rng.choice([b"", rng.randbytes((side[0] + 31) // 32 * 4 * side[1]), rng.randbytes(3)])
+        if rng.random() < 0.1: side = (side[0] + 1, side[1])
+        pictures.append((side, data))
+    out, at = struct.pack("<HHH", 0, 1, len(pictures)), 6 + 16 * len(pictures)
+    for (width, height), data in pictures:
+        out += struct.pack("<BBBBHHII", width, height, 0, 0, rng.choice([1, 1, 1, 300]) if rng.random() < 0.1 else 1, rng.choice([32, 32, 8, 24]), rng.choice([len(data)] * 9 + [5]), at)
+        at += len(data)
+    return out + b"".join(data for _, data in pictures)
+
+
+def picture(rng):
+    for size, path in game(".tga"): yield "picture", "tga", path, "-"
+    for size, path in game(".bmp", ".ico", ".jpg", ".jpeg"): yield "picture", "-", path, "-"
+    for size, path in rng.sample(game(".png"), 300): yield "picture", "-", path, "-"
+    for size, path in rng.sample([f for f in game(".tga") if f[0] < 100_000], 200):
+        for recipe in damage(rng, size, 12): yield "picture", "tga", path, recipe
+    for size, path in game(".ico"):
+        for recipe in damage(rng, size, 100): yield "picture", "-", path, recipe
+    for size, path in game(".bmp"):
+        for recipe in damage(rng, size, 15): yield "picture", "-", path, recipe
+    for kind, make, count in [("tga", random_tga, 2000), ("bmp", random_bmp, 3000), ("ico", random_ico, 1200)]:
+        for i in range(count):
+            data = make(rng)
+            path = made(f"{kind}/{i}", data)
+            yield "picture", kind, path, "-"
+            if data and rng.random() < 0.6: yield "picture", kind, path, next(damage(rng, len(data), 1))
+    marks = [b"GIF87a", b"RIFF1234WEBP", b"RIFF1234WAVE", b"MM\0*", b"II*\0", b"DDS ", b"#?RADIANCE", b"\0\0\0\x1cftypavif", b"\0\1\0\x1cftypavif", b"v/1\1", b"qoif", b"P1", b"P7", b"P8", b"farbfeld", b"BM", b"\0\0\1\0", b"\0\0\2\0", b"", b"\xff\xd8\xff", b"\xff\xd8"]
+    for i, mark in enumerate(marks): yield "picture", "-", made(f"marks/{i}", mark + bytes(20)), rng.choice(["-", f"cut:{len(mark)}", f"cut:{max(0, len(mark) - 1)}"])
+
+
 def pixels(rng):
     """The list for `x5-oracle pixels`, which cuts raw pixels out of the game's own pictures."""
     for size, path in rng.sample([f for f in game(".png") if 2_000 < f[0] < 3_000_000], 60):
@@ -190,7 +294,7 @@ def encode(rng):
         yield "webp", f"quality={rng.choice([0, 33.5, 100, 101, -1])},frames={rng.randrange(0, 3)},size={rng.choice([100, 2000, 30000])}", path, "-"
 
 
-CASES = {"pixels": pixels, "encode": encode, "lz4": lz4, "png": png_cases, "inflate": inflate}
+CASES = {"picture": picture, "pixels": pixels, "encode": encode, "lz4": lz4, "png": png_cases, "inflate": inflate}
 
 if __name__ == "__main__":
     for kind in KINDS:
