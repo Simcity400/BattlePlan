@@ -3580,6 +3580,7 @@ impl ResolvedLayers {
             changes: self.changes(),
             stale: Arc::clone(&self.generation.stale),
             load: self.generation.open_load().map(|load| Arc::clone(&load.staged)),
+            in_use: self.saved().and_then(|saved| saved.in_use()),
         }
     }
 
@@ -3681,7 +3682,7 @@ impl ResolvedLayers {
         place.as_ref().filter(|_| self.context != [0; 32]).map(|(_, saved)| saved.clone())
     }
 
-    pub fn saved_in(&self, cache_dir: &Path) -> crate::saved::SavedIn {
+    pub fn saved_in(&self, cache_dir: &Path) -> Option<crate::saved::SavedIn> {
         let own = || self.layers.iter().filter(|layer| layer.overlay.is_none());
         let recorded = own().find_map(|layer| layer.facts.as_ref()).map(|facts| {
             let mut stack = blake3::Hasher::new();
@@ -3702,9 +3703,13 @@ impl ResolvedLayers {
                 files.update(&[layer.role.byte()]);
                 files.update(&layer.content_digest);
             }
-            *files.finalize().as_bytes()
+            let game = own().find(|layer| layer.role == LayerRole::Vanilla && layer.art_unmounted.is_none()).and_then(|layer| match &layer.source {
+                LayerSource::Folder(root) => Some(*blake3::hash(root.as_os_str().as_encoded_bytes()).as_bytes()),
+                LayerSource::Archive(_) => None,
+            });
+            crate::saved::InstalledFiles { digest: *files.finalize().as_bytes(), game }
         });
-        crate::saved::SavedIn::of(cache_dir, recorded, installed)
+        crate::saved::SavedIn::of(cache_dir, recorded, installed.as_ref())
     }
 
     pub fn loading(&self) -> Loading {
@@ -4406,7 +4411,7 @@ impl ResolvedLayers {
     }
 
     pub fn set_cache_dir(&self, dir: &Path) {
-        self.save_in((!dir.as_os_str().is_empty()).then(|| (dir.to_owned(), self.saved_in(dir))));
+        self.save_in((!dir.as_os_str().is_empty()).then(|| Some((dir.to_owned(), self.saved_in(dir)?))).flatten());
     }
 
     pub fn cache_dir(&self) -> Option<PathBuf> {

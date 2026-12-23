@@ -1668,13 +1668,13 @@ fn packed_cache_key(
     hasher.finish()
 }
 
-fn packed_path(layers: &ResolvedLayers, cache_dir: &std::path::Path) -> std::path::PathBuf {
-    let saved = layers.saved_in(cache_dir);
-    if layers.recorded_cache_digest() == layers.context_digest() {
+fn packed_path(layers: &ResolvedLayers, cache_dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    let saved = layers.saved_in(cache_dir)?;
+    Some(if layers.recorded_cache_digest() == layers.context_digest() {
         saved.entry("localisation", "packed")
     } else {
         saved.recorded_entry("localisation", "packed")
-    }
+    })
 }
 
 fn load_packed_localisation(
@@ -1682,7 +1682,7 @@ fn load_packed_localisation(
     cache_dir: &std::path::Path,
     key: content_reader_layers::disk_cache::Digest,
 ) -> Option<Localisation> {
-    let path = packed_path(layers, cache_dir);
+    let path = packed_path(layers, cache_dir)?;
     layers.cached_entry_at(&path, PACKED_LOC_VERSION, key, |arc, offset| {
         let (loc, end) = Localisation::from_kept_compressed(arc, offset).ok()?;
         (end == arc.len()).then_some(loc)
@@ -1696,7 +1696,7 @@ fn save_packed_localisation(
     witnesses: &content_reader_layers::disk_cache::Witnesses,
     loc: &Localisation,
 ) {
-    let path = packed_path(layers, cache_dir);
+    let Some(path) = packed_path(layers, cache_dir) else { return };
     let mut payload = Vec::new();
     if loc.keep_compressed(&mut payload).is_ok() {
         content_reader_layers::disk_cache::write_witnessed(path, PACKED_LOC_VERSION, key, witnesses, &payload);

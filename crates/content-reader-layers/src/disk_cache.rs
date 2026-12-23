@@ -13,7 +13,7 @@ use std::{
 
 use serde::{Serialize, de::DeserializeOwned};
 
-const MAGIC: [u8; 8] = *b"BPCACHE\x01";
+pub(crate) const MAGIC: [u8; 8] = *b"BPCACHE\x01";
 pub(crate) const HEADER_LEN: usize = 8 + 4 + 32 + 32;
 pub(crate) const CACHE_ROOT: &str = "map-cache";
 
@@ -129,12 +129,7 @@ pub(crate) fn verify_frame(bytes: &[u8], version: u32, key: Digest) -> Option<&[
     Some(payload)
 }
 
-const WITNESSED_MAGIC: [u8; 8] = *b"BPCACHE\x02";
-
-pub(crate) fn entry_version(header: &[u8]) -> Option<u32> {
-    let header = header.get(..HEADER_LEN)?;
-    [MAGIC, WITNESSED_MAGIC].iter().any(|magic| header.starts_with(magic)).then(|| u32::from_le_bytes([header[8], header[9], header[10], header[11]]))
-}
+pub(crate) const WITNESSED_MAGIC: [u8; 8] = *b"BPCACHE\x02";
 
 #[derive(Clone, Debug, Default, Serialize, serde::Deserialize)]
 #[serde(transparent)]
@@ -308,7 +303,7 @@ fn temporary_name(program: u32, number: u64) -> String {
     format!(".tmp.{program}.{number}")
 }
 
-fn written_by(name: &str) -> Option<u32> {
+pub(crate) fn written_by(name: &str) -> Option<u32> {
     let (program, number) = name.strip_prefix(".tmp.")?.split_once('.')?;
     let (program, number) = (program.parse().ok()?, number.parse().ok()?);
     (name == temporary_name(program, number)).then_some(program)
@@ -325,7 +320,7 @@ pub(crate) fn create_temporary(folder: &Path) -> io::Result<(PathBuf, fs::File)>
     }
 }
 
-fn write_atomic_with(path: &Path, load: Option<&Staged>, fill: impl FnOnce(&mut fs::File) -> io::Result<()>) -> io::Result<()> {
+fn write_atomic_with(path: &Path, load: Option<(&Staged, Option<Arc<fs::File>>)>, fill: impl FnOnce(&mut fs::File) -> io::Result<()>) -> io::Result<()> {
     let Some(parent) = path.parent() else {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "cache path has no parent"));
     };
@@ -339,7 +334,7 @@ fn write_atomic_with(path: &Path, load: Option<&Staged>, fill: impl FnOnce(&mut 
         return Err(error);
     }
     match load {
-        Some(load) => load.place(tmp, path),
+        Some((load, in_use)) => load.place(tmp, path, in_use),
         None => publish(&tmp, path),
     }
 }
@@ -355,6 +350,7 @@ pub struct Standing {
     pub(crate) changes: Vec<Arc<OnceLock<String>>>,
     pub(crate) stale: Arc<AtomicBool>,
     pub(crate) load: Option<Arc<Staged>>,
+    pub(crate) in_use: Option<Arc<fs::File>>,
 }
 
 impl Standing {
@@ -370,8 +366,15 @@ pub(crate) struct Staged {
 }
 
 #[derive(Debug)]
+struct Waiting {
+    tmp: PathBuf,
+    path: PathBuf,
+    _in_use: Option<Arc<fs::File>>,
+}
+
+#[derive(Debug)]
 enum Stage {
-    Loading(Vec<(PathBuf, PathBuf)>),
+    Loading(Vec<Waiting>),
     Stood,
     Refused,
 }
@@ -391,10 +394,10 @@ impl Staged {
         matches!(*self.stage(), Stage::Refused)
     }
 
-    fn place(&self, tmp: PathBuf, path: &Path) -> io::Result<()> {
+    fn place(&self, tmp: PathBuf, path: &Path, in_use: Option<Arc<fs::File>>) -> io::Result<()> {
         match &mut *self.stage() {
             Stage::Loading(held) => {
-                held.push((tmp, path.to_owned()));
+                held.push(Waiting { tmp, path: path.to_owned(), _in_use: in_use });
                 Ok(())
             }
             Stage::Stood => publish(&tmp, path),
@@ -402,7 +405,7 @@ impl Staged {
         }
     }
 
-    fn end(&self, stage: Stage) -> Vec<(PathBuf, PathBuf)> {
+    fn end(&self, stage: Stage) -> Vec<Waiting> {
         match std::mem::replace(&mut *self.stage(), stage) {
             Stage::Loading(held) => held,
             Stage::Stood | Stage::Refused => Vec::new(),
@@ -413,8 +416,8 @@ impl Staged {
         self.kept.store(true, Ordering::Release);
         let staged = Arc::clone(self);
         run_on_writer(move || {
-            for (tmp, path) in staged.end(Stage::Stood) {
-                let _ = publish(&tmp, &path);
+            for waiting in staged.end(Stage::Stood) {
+                let _ = publish(&waiting.tmp, &waiting.path);
             }
         });
     }
@@ -426,8 +429,8 @@ impl Staged {
         let refused = self.end(Stage::Refused);
         if !refused.is_empty() {
             run_on_writer(move || {
-                for (tmp, _) in refused {
-                    let _ = fs::remove_file(tmp);
+                for waiting in refused {
+                    let _ = fs::remove_file(waiting.tmp);
                 }
             });
         }
@@ -435,7 +438,7 @@ impl Staged {
 }
 
 enum WriteJob {
-    Save { path: PathBuf, load: Option<Arc<Staged>>, framed: Box<dyn FnOnce() -> Option<Framed> + Send> },
+    Save { path: PathBuf, load: Option<Arc<Staged>>, in_use: Option<Arc<fs::File>>, framed: Box<dyn FnOnce() -> Option<Framed> + Send> },
     Run(Box<dyn FnOnce() + Send>),
     Flush(mpsc::SyncSender<()>),
 }
@@ -453,11 +456,11 @@ fn writer_slot() -> &'static Mutex<Option<mpsc::Sender<WriteJob>>> {
 
 fn handle_write_job(job: WriteJob) {
     match job {
-        WriteJob::Save { path, load, framed } => {
+        WriteJob::Save { path, load, in_use, framed } => {
             if !load.as_ref().is_some_and(|load| load.is_refused())
                 && let Some((header, payload)) = framed()
             {
-                let _ = write_atomic_with(&path, load.as_deref(), |file| file.write_all(&header).and_then(|()| file.write_all(&payload)));
+                let _ = write_atomic_with(&path, load.as_deref().map(|load| (load, in_use.clone())), |file| file.write_all(&header).and_then(|()| file.write_all(&payload)));
             }
         }
         WriteJob::Run(work) => work(),
@@ -518,7 +521,7 @@ pub fn save_lazy(path: PathBuf, version: u32, key: Digest, standing: Standing, e
 
 fn save(path: PathBuf, standing: Standing, framed: impl FnOnce() -> Option<Framed> + Send + 'static) {
     if !standing.is_over() && !standing.load.as_ref().is_some_and(|load| load.is_refused()) && !crate::stop::requested() {
-        send_write_job(WriteJob::Save { path, load: standing.load, framed: Box::new(framed) });
+        send_write_job(WriteJob::Save { path, load: standing.load, in_use: standing.in_use, framed: Box::new(framed) });
     }
 }
 
