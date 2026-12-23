@@ -1,3 +1,4 @@
+/// Particles: which objects show which, and how each draws itself.
 namespace content.map.particles
 
 @derive(Eq)
@@ -20,7 +21,17 @@ pub struct Particle {
     pub registration: u64
 }
 
-pub struct Catalog {}
+pub struct Catalog {
+    /// For each object the particle it shows and how large, or why it is not known.
+    priv objects: std.BTreeMap<str, Result<(str, f32), str>>
+    /// The place of each object's last declaration among all.
+    priv ordinals: Map<str, u64>
+    priv registrations: u64
+    /// For each particle the file that describes it, or why it is not known.
+    priv files: Map<str, Result<Vec<u8>, str>>
+    priv assets: Vec<Vec<u8>>
+    priv refused: Vec<str>
+}
 
 @derive(Copy, Eq)
 pub enum Sort {
@@ -30,11 +41,195 @@ pub enum Sort {
     Age
 }
 
-pub fn subsystem_capacity(fields: [content.parser.Item]) -> u64 fails { content.Failure } { sys.missing() }
-pub fn RenderDescriptor.read(fields: [content.parser.Item]) -> RenderDescriptor fails { content.Failure } { sys.missing() }
-pub fn RenderDescriptor.technique(render_descriptor: RenderDescriptor) -> str { sys.missing() }
-pub fn Catalog.read(layers: content.layers.Layers) -> Catalog needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Catalog.refused(catalog: Catalog) -> [str] from { catalog } { sys.missing() }
-pub fn Catalog.assets(catalog: Catalog) -> [Vec<u8>] from { catalog } { sys.missing() }
-pub fn Catalog.resolve(catalog: Catalog, object: str) -> Particle fails { content.Failure } { sys.missing() }
-pub fn Catalog.objects(catalog: Catalog) -> Vec<view str> from { catalog } { sys.missing() }
+/// The last entry that names an order counts.
+priv fn Sort.read(fields: [content.parser.Item]) -> Sort {
+    let sort: Sort = .None
+    for item in fields {
+        if item.keyword_is("sort") && item.value.read_string() is .Some(word) {
+            if content.parser.same_word(word, b"depth") { sort = .Depth } else if content.parser.same_word(word, b"distance") { sort = .Distance } else if content.parser.same_word(word, b"age") { sort = .Age }
+        }
+    }
+    sort
+}
+pub fn RenderDescriptor.read(fields: [content.parser.Item]) -> RenderDescriptor fails { content.Failure } {
+    let billboard = true
+    for item in fields { if item.keyword_is("billboard") { billboard = item.value.scalar() is .Some(text) && content.parser.c_string(text) == b"yes" } }
+    let out = RenderDescriptor {
+        texture: ""
+        shader: ""
+        tiles: [1, 1]
+        trail: content.parser.read_bool_field(fields, "trail", false)
+        billboard
+        local_space: content.parser.read_bool_field(fields, "local_space", false)
+        sort: Sort.read(fields)
+        invert: content.parser.read_bool_field(fields, "invert", false)
+    }
+    if content.fields.last(fields, "texture") is .Some(texture) {
+        for item in content.fields.block(texture, "particle texture")? {
+            if item.has_key("file") {
+                out.texture = cut(content.fields.text(item.value, "particle texture string")?, 255)?
+            } else if item.has_key("shader") {
+                out.shader = cut(content.fields.text(item.value, "particle texture string")?, 63)?
+            } else if item.has_key("x") {
+                out.tiles[0] = tiles(item)?
+            } else if item.has_key("y") {
+                out.tiles[1] = tiles(item)?
+            }
+        }
+    }
+    if out.tiles[0] == 0 || out.tiles[1] == 0 { fail content.Failure.content("particle texture ${out.texture} has zero atlas dimension; native birth divides by it") }
+    out
+}
+priv fn tiles(item: content.parser.Item) -> i32 fails { content.Failure } {
+    let text = content.fields.text(item.value, "particle texture tiles")?
+    let .Some(count) = content.parser.scan_i32(text).stored() else { fail content.Failure.content("particle texture tiles require signed int32") }
+    count
+}
+/// The bytes the game's own field has room for.
+priv fn cut(text: str, most: u64) -> str fails { content.Failure } {
+    let bytes: [u8] = text
+    std.text.from_utf8_slice(bytes[..std.num.min(bytes.len(), most)]) catch { std.Malformed {} => fail content.Failure.content("particle texture truncation splits UTF-8") }
+}
+/// The name of the game's shader program for this kind of sprite.
+pub fn RenderDescriptor.technique(render_descriptor: RenderDescriptor) -> str { "${render_descriptor.shader}${if render_descriptor.trail { "Trail" } else { "" }}${if render_descriptor.billboard { "" } else { "NoBillboard" }}" }
+
+pub fn Catalog.read(layers: content.layers.Layers) -> Catalog needs { content.Reading } fails { content.Failure } {
+    let out = Catalog { objects: std.BTreeMap.new(), ordinals: Map.new(), registrations: 0, files: Map.new(), assets: [], refused: [] }
+    let interface = layers.descriptor_paths("interface", [".gfx"])?
+    let gfx = layers.descriptor_paths("gfx", [".gfx", ".asset"])?
+    for path in gfx { if std.bytes.ends_with(content.parser.lower(path), b".asset") { out.assets.push(path.clone()) } }
+    let objects = content.map.object_file_order(interface, gfx)
+    let read = std.tasks.par_map(objects) { path => try read_mentioning(layers, path) }
+    for at in 0..objects.len() {
+        let path = std.text.from_utf8_lossy(objects[at])
+        match read[at] {
+            .Ok(bytes) => if bytes is .Some(held) { out.add_objects(held, path) }
+            .Err(failure) => out.refused.push("$path: ${failure.why}")
+        }
+    }
+    let particles: Vec<Vec<u8>> = [path.clone() for path in out.assets if std.bytes.starts_with(content.parser.lower(path), b"gfx/particles/")]
+    let bodies = std.tasks.par_map(particles) { path => try layers.read_uncovered(path) }
+    // One file under two spellings of its name counts once.
+    let opened: Set<Vec<u8>> = Set.new()
+    for at in 0..particles.len() {
+        let path = std.text.from_utf8_lossy(particles[at])
+        match bodies[at] {
+            .Ok(bytes) => {
+                let mark = content.parser.lower(particles[at])
+                mark.push_bytes(std.crypto.sha256(bytes))
+                if opened.insert(mark) { out.add_particles(bytes, particles[at], path) }
+            }
+            .Err(failure) => out.refused.push("$path: ${failure.why}")
+        }
+    }
+    out
+}
+/// The file if it says anything of particles.
+priv fn read_mentioning(layers: content.layers.Layers, path: [u8]) -> Option<Vec<u8>> needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read_uncovered(path)?
+    if content.map.mentions(bytes, "pdxparticle") { .Some(bytes) } else { .None }
+}
+
+/// What could not be read, a line for each.
+pub fn Catalog.refused(catalog: Catalog) -> [str] from { catalog } { catalog.refused }
+/// The `.asset` files below `gfx`.
+pub fn Catalog.assets(catalog: Catalog) -> [Vec<u8>] from { catalog } { catalog.assets }
+
+priv fn Catalog.add_objects(mut catalog: Catalog, bytes: [u8], path: str) {
+    let (document, _) = content.parser.parse_unclosed(bytes) catch { content.Failure { why, .. } => {
+        catalog.refused.push("$path: $why")
+        return
+    } }
+    for item in document.items {
+        if !item.keyword_is("objectTypes") { continue }
+        let .Some(objects) = item.value.items() else {
+            catalog.refused.push("$path: objectTypes is not a block")
+            continue
+        }
+        for object in objects {
+            if !object.keyword_is("pdxparticle") { continue }
+            let ordinal = catalog.registrations
+            catalog.registrations += 1
+            let .Some(fields) = object.value.items() else {
+                catalog.refused.push("$path: pdxparticle $ordinal is not a block")
+                continue
+            }
+            let name = field_text(fields, "name") catch { content.Failure { why, .. } => {
+                catalog.refused.push("$path: $why")
+                continue
+            } }
+            let read = try read_object(fields, name)
+            catalog.objects.insert(name.clone(), match read { .Ok(object) => .Ok(object), .Err(failure) => .Err("$path: pdxparticle $name: ${failure.why}") })
+            catalog.ordinals.insert(name, ordinal)
+        }
+    }
+}
+priv fn field_text(fields: [content.parser.Item], key: str) -> str fails { content.Failure } {
+    let .Some(value) = content.map.last_keyword(fields, key) else { fail content.Failure.content("pdxparticle has no $key") }
+    content.fields.text(value, "pdxparticle $key")?
+}
+/// The particle it shows and how large.
+priv fn read_object(fields: [content.parser.Item], name: str) -> (str, f32) fails { content.Failure } {
+    let kind = field_text(fields, "type")?
+    let scale: f32 = 1.0
+    if content.map.last_keyword(fields, "scale") is .Some(value) { scale = content.fields.number(value, "pdxparticle scale")? }
+    if !(scale > 0.0) {
+        let shown = ""
+        game.text.push_display_f32(mut shown, scale)
+        fail content.Failure.content("pdxparticle $name has scale $shown")
+    }
+    (kind, scale)
+}
+
+priv fn Catalog.add_particles(mut catalog: Catalog, bytes: [u8], file: [u8], path: str) {
+    let document = content.parser.parse(bytes) catch { content.Failure { why, .. } => {
+        catalog.refused.push("$path: $why")
+        return
+    } }
+    for item in document.items {
+        if !item.has_key("particle") { continue }
+        let name = particle_name(item.value) catch { content.Failure { why, .. } => {
+            catalog.refused.push("$path: $why")
+            continue
+        } }
+        let read: Result<Vec<u8>, str> = .Ok(file.to_vec())
+        if item.value.items() is .Some(fields) && (try capacity(fields)) is .Err(failure) { read = .Err("$path: particle $name: ${failure.why}") }
+        if catalog.files.get_view(name) is .Some(earlier) {
+            let before = match earlier { .Ok(first) => std.text.from_utf8_lossy(first), .Err(why) => why.clone() }
+            read = .Err("particle $name is declared twice ($before; $path), with unsettled precedence")
+        }
+        catalog.files.insert(name, read)
+    }
+}
+priv fn particle_name(value: content.parser.Value) -> str fails { content.Failure } { content.fields.text(content.fields.require(content.fields.block(value, "particle")?, "name", "particle")?, "particle name")? }
+
+/// The particle an object shows, with the file that describes it.
+pub fn Catalog.resolve(catalog: Catalog, object: str) -> Particle fails { content.Failure } {
+    let .Some(held) = catalog.objects.get_view(object) else { fail content.Failure.content("no pdxparticle $object") }
+    let (kind, scale) = match held { .Ok(own) => own.clone(), .Err(why) => fail content.Failure.content(why.clone()) }
+    let .Some(file) = catalog.files.get_view(kind) else { fail content.Failure.content("pdxparticle $object names missing particle $kind") }
+    let path = match file { .Ok(path) => path.clone(), .Err(why) => fail content.Failure.content("pdxparticle $object: $why") }
+    Particle { path, name: kind, scale, registration: catalog.ordinals.get_cloned(object) ?? 0 }
+}
+/// The names of all objects, sorted.
+pub fn Catalog.objects(catalog: Catalog) -> Vec<str> { catalog.objects.keys_cloned() }
+
+/// How many sprites a particle may show at once, with everything it carries.
+priv fn capacity(fields: [content.parser.Item]) -> u64 fails { content.Failure } {
+    let total: u64 = 0
+    for item in fields {
+        if !item.has_key("subsystem") { continue }
+        let own = content.fields.block(item.value, "particle subsystem")?
+        let count = if content.parser.read_bool_field(own, "hide", false) { 0 } else { subsystem_capacity(own)? }
+        // Both numbers are below 2^32: one is the game's own int32, the other this function's answer.
+        total += count * (capacity(own)? + 1)
+        if total > std.i32.MAX.to_u64() { fail content.Failure.content("particle capacity exceeds native int32") }
+    }
+    total
+}
+pub fn subsystem_capacity(fields: [content.parser.Item]) -> u64 fails { content.Failure } {
+    let text = content.fields.text(content.fields.require(fields, "max_amount", "particle capacity")?, "max_amount")?
+    let .Some(amount) = content.parser.scan_i32(text).stored() else { fail content.Failure.content("particle max_amount requires int32") }
+    if amount < 0 { fail content.Failure.content("negative particle max_amount") }
+    amount.to_u64()
+}

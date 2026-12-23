@@ -9,7 +9,7 @@ pub fn read_definitions(layers: content.layers.Layers) -> content.script.terrain
         let path = std.text.from_utf8_lossy(file)
         let skipped = definitions.skipped.len()
         let bytes = layers.read(file)?
-        definitions.append(bytes) catch { content.Failure { why, .. } => fail content.Failure.content("$path: $why") }
+        definitions.append(layers.words(), bytes) catch { content.Failure { why, .. } => fail content.Failure.content("$path: $why") }
         for at in skipped..definitions.skipped.len() { definitions.skipped[at] = "$path: ${definitions.skipped[at]}" }
     }
     if definitions.categories.is_empty() { fail content.Failure.content("no common/terrain file declares a category") }
@@ -21,7 +21,7 @@ pub fn read(layers: content.layers.Layers) -> (content.script.terrain.TerrainDef
 }
 pub fn read_default_map(layers: content.layers.Layers) -> content.script.terrain.DefaultMap needs { content.Reading } fails { content.Failure } {
     let bytes = layers.read("map/default.map")?
-    content.script.terrain.parse_default_map(bytes) catch { content.Failure { why, .. } => fail content.Failure.content("map/default.map: $why") }
+    content.script.terrain.parse_default_map(layers.words(), bytes) catch { content.Failure { why, .. } => fail content.Failure.content("map/default.map: $why") }
 }
 
 /// Where a kind of terrain stands, counted from 1; 0 for one that is not declared.

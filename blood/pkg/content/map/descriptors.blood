@@ -1,3 +1,4 @@
+/// The models that descriptors declare: meshes, movements, and the entities that put them together.
 namespace content.map.mesh.descriptors
 
 @derive(Copy, Eq)
@@ -10,20 +11,6 @@ pub struct EntityGameData {
 pub struct NavalHitMissEffect {
     pub time: f32
     pub kind: u32
-}
-
-pub struct Roster {
-    pub descriptors: RosterDescriptors
-    pub lights: std.BTreeMap<str, Vec<content.parser.Item>>
-    pub logged: Vec<str>
-    pub unreadable: Vec<str>
-    pub unreadable_names: std.BTreeMap<str, str>
-    pub clones: std.BTreeMap<str, str>
-}
-
-pub struct RosterDescriptors {
-    pub meshes: std.BTreeMap<str, MeshDefinition>
-    pub animations: std.BTreeMap<str, AnimationDefinition>
 }
 
 @derive(Eq)
@@ -42,8 +29,6 @@ pub struct AnimationDefinition {
     pub file: str
 }
 
-pub struct DescriptorJob {}
-
 @derive(Eq)
 pub struct MeshSetting {
     pub name: str
@@ -53,11 +38,6 @@ pub struct MeshSetting {
     pub specular: Option<str>
     pub shader: Option<str>
     pub shader_file: Option<str>
-}
-
-pub struct DescriptorView {
-    pub meshes: std.BTreeMap<str, MeshDefinition>
-    pub animations: std.BTreeMap<str, AnimationDefinition>
 }
 
 @derive(Eq, Default)
@@ -121,52 +101,251 @@ pub struct EntityEvent {
     pub trigger_once: bool
 }
 
-@derive(Eq, Default)
+/// Everything the descriptors of a game and its mods declare.
+pub struct Roster {
+    pub descriptors: RosterDescriptors
+    pub lights: std.BTreeMap<str, Vec<content.parser.Item>>
+    /// What the game itself would write to its log.
+    pub logged: Vec<str>
+    /// Files that could not be read, and why.
+    pub unreadable: Vec<str>
+    /// Names that such a file may declare, with the file.
+    pub unreadable_names: std.BTreeMap<str, str>
+    /// The entity each cloned one was made from.
+    pub clones: std.BTreeMap<str, str>
+}
+
+pub struct RosterDescriptors {
+    pub meshes: std.BTreeMap<str, MeshDefinition>
+    pub animations: std.BTreeMap<str, AnimationDefinition>
+    /// Sorted by name.
+    priv entities: Vec<EntityDefinition>
+    /// For each entity the entities attached to it, inherited ones too.
+    priv attachments: Map<str, Vec<str>>
+}
+
+/// Looks entities up, first among `aliases`, if there are any.
+@derive(Copy)
+pub struct DescriptorView {
+    pub meshes: view std.BTreeMap<str, MeshDefinition>
+    pub animations: view std.BTreeMap<str, AnimationDefinition>
+    priv entities: [EntityDefinition]
+    priv aliases: Option<view std.BTreeMap<str, EntityDefinition>>
+}
+
+/// An entity with everything it has from those it was cloned from.
 pub struct InheritedEntity {
-    pub mesh: Option<str>
-    pub unbound_mesh: Option<str>
+    pub mesh: Option<view str>
+    pub unbound_mesh: Option<view str>
     pub scale: Option<f32>
     pub cull_radius: Option<f32>
-    pub default_state: Option<str>
-    pub attachments: Vec<Attachment>
-    pub states: std.BTreeMap<str, Vec<EntityState>>
+    pub default_state: Option<view str>
+    pub attachments: Vec<view Attachment>
+    pub states: std.BTreeMap<str, Vec<view EntityState>>
     pub get_state_from_parent: Option<bool>
-    pub locators: std.BTreeMap<str, Locator>
-    pub game_data: Option<Result<EntityGameData, str>>
-    pub sources: Vec<Vec<u8>>
+    pub locators: std.BTreeMap<str, view Locator>
+    pub game_data: Option<view Result<EntityGameData, str>>
+    pub sources: Vec<view Vec<u8>>
 }
 
-@derive(Eq)
 pub struct ResolvedEntity {
-    pub definition: MeshDefinition
+    pub definition: view MeshDefinition
     pub scale: f32
-    pub attachments: Vec<Attachment>
-    pub animation: Option<AnimationDefinition>
+    pub attachments: Vec<view Attachment>
+    pub animation: Option<view AnimationDefinition>
+}
+@derive(Copy)
+pub struct ResolvedMesh { pub definition: view MeshDefinition, pub scale: f32 }
+
+pub const DEFAULT_STATE: str = "idle"
+/// How far a mesh is drawn that does not say: 430, squared.
+pub const DEFAULT_CULL_DISTANCE_SQUARED: f32 = 184900.0
+/// The bytes the game keeps of names of movements and lights, and of entities.
+priv const ANIMATION_NAME: u64 = 63
+priv const ENTITY_NAME: u64 = 255
+
+pub fn EntityGameData.new() -> EntityGameData { EntityGameData { texture_anim_speed: 0.0, atlas_size: [1, 1] } }
+
+pub fn MeshSetting.applies(setting: MeshSetting, shape: str, child_index: u64) -> bool {
+    setting.name.is_empty() || setting.name == shape && (setting.index == -1 || setting.index >= 0 && setting.index.to_u64() == child_index)
+}
+priv fn chosen(said: Option<str>, own: str) -> str { if said is .Some(name) && !name.is_empty() { name.clone() } else { own.clone() } }
+/// What a part of a shape is made of: as the model says, with the first setting that applies over it.
+pub fn MeshDefinition.material(mesh_definition: MeshDefinition, shape: str, sub: content.map.mesh.SubMesh) -> content.map.mesh.Material {
+    let material = content.map.mesh.Material { shader: .None, shader_file: .None, diffuse: "", normal: "", specular: "" }
+    if sub.material is .Some(own) { material = own.clone() }
+    for setting in mesh_definition.settings {
+        if !setting.applies(shape, sub.child_index) { continue }
+        material.diffuse = chosen(setting.diffuse, material.diffuse)
+        material.normal = chosen(setting.normal, material.normal)
+        material.specular = chosen(setting.specular, material.specular)
+        if setting.shader is .Some(name) && !name.is_empty() { material.shader = .Some(name.clone()) }
+        if setting.shader_file is .Some(name) && !name.is_empty() { material.shader_file = .Some(name.clone()) }
+        break
+    }
+    material
+}
+/// The name by which a state speaks to what is attached.
+pub fn Attachment.handle(attachment: Attachment) -> view str from { attachment } { if attachment.name.is_empty() { attachment.joint } else { attachment.name } }
+priv fn same_slot(held: Attachment, declared: Attachment) -> bool { held.name == declared.name && (!held.name.is_empty() || held.joint == declared.joint) }
+
+pub fn RosterDescriptors.lookup(descriptors: RosterDescriptors) -> DescriptorView from { descriptors } {
+    DescriptorView { meshes: descriptors.meshes, animations: descriptors.animations, entities: descriptors.entities, aliases: .None }
+}
+pub fn Roster.lookup(roster: Roster) -> DescriptorView from { roster } { roster.descriptors.lookup() }
+pub fn DescriptorView.with_aliases(descriptors: DescriptorView, aliases: std.BTreeMap<str, EntityDefinition>) -> DescriptorView from { descriptors, aliases } { DescriptorView { aliases: .Some(aliases), ..descriptors } }
+
+priv fn place(entities: [EntityDefinition], name: str) -> Option<u64> {
+    let at = std.slice.partition_point(entities, { own => own.name < name })
+    if at < entities.len() && entities[at].name == name { .Some(at) } else { .None }
+}
+pub fn DescriptorView.entity(descriptors: DescriptorView, name: str) -> Option<view EntityDefinition> from { descriptors } {
+    if descriptors.aliases is .Some(aliases) && aliases.get_view(name) is .Some(own) { return .Some(own) }
+    if place(descriptors.entities, name) is .Some(at) { .Some(descriptors.entities[at]) } else { .None }
+}
+pub fn DescriptorView.has_entity(descriptors: DescriptorView, name: str) -> bool { descriptors.aliases is .Some(aliases) && aliases.contains(name) || place(descriptors.entities, name) is .Some(_) }
+pub fn DescriptorView.entity_count(descriptors: DescriptorView) -> u64 { descriptors.entities.len() + (if descriptors.aliases is .Some(aliases) { aliases.len() } else { 0 }) }
+/// Every entity, sorted by name; aliases are left out.
+pub fn DescriptorView.entities(descriptors: DescriptorView) -> [EntityDefinition] from { descriptors } { descriptors.entities }
+
+pub fn DescriptorView.inherit(descriptors: DescriptorView, name: str) -> Option<InheritedEntity> from { descriptors } {
+    // The entity and those it is cloned from, the nearest first. A name that comes again ends it.
+    let chain: Vec<view EntityDefinition> = []
+    let seen: Vec<str> = []
+    let wanted = name.clone()
+    while descriptors.entity(wanted) is .Some(own) {
+        let link: view EntityDefinition = own
+        chain.push(link)
+        let .Some(parent) = own.clone else { break }
+        if seen.contains(parent) || chain.len() > descriptors.entity_count() { break }
+        seen.push(parent.clone())
+        wanted = parent.clone()
+    }
+    if chain.is_empty() { return .None }
+    let out = InheritedEntity { mesh: .None, unbound_mesh: .None, scale: .None, cull_radius: .None, default_state: .None, attachments: [], states: std.BTreeMap.new(), get_state_from_parent: .None, locators: std.BTreeMap.new(), game_data: .None, sources: [] }
+    for link in 0..chain.len() {
+        let own = chain[link]
+        for at in 0..own.sources.len() {
+            let source: view Vec<u8> = own.sources[at]
+            out.sources.push(source)
+        }
+        if out.mesh is .None && own.mesh is .Some(mesh) { out.mesh = .Some(mesh) }
+        if out.unbound_mesh is .None && own.unbound_mesh is .Some(mesh) { out.unbound_mesh = .Some(mesh) }
+        if out.scale is .None { out.scale = own.scale }
+        if own.clone is .None { out.cull_radius = own.cull_radius }
+        if out.game_data is .None && own.game_data is .Some(data) { out.game_data = .Some(data) }
+        if out.default_state is .None && own.default_state is .Some(state) { out.default_state = .Some(state) }
+        if out.get_state_from_parent is .None { out.get_state_from_parent = own.get_state_from_parent }
+        for at in 0..own.locators.len() {
+            if !out.locators.contains(own.locators[at].0) {
+                let locator: view Locator = own.locators[at].1
+                out.locators.insert(own.locators[at].0.clone(), locator)
+            }
+        }
+        // A state the clone declares replaces all of that name it would have from its parent.
+        let fresh: Map<str, Vec<view EntityState>> = Map.new()
+        for at in 0..own.states.len() {
+            let state: view EntityState = own.states[at]
+            if !out.states.contains(state.name) { fresh.push_entry(state.name.clone(), state) }
+        }
+        for (name, variants) in move fresh.into_entries() { out.states.insert(name, variants) }
+    }
+    let link = chain.len()
+    while link > 0 {
+        link -= 1
+        let own = chain[link]
+        for at in 0..own.attachments.len() {
+            let attachment: view Attachment = own.attachments[at]
+            let held: Option<u64> = .None
+            for slot in 0..out.attachments.len() { if held is .None && same_slot(out.attachments[slot], attachment) { held = .Some(slot) } }
+            if held is .Some(slot) { out.attachments[slot] = attachment } else { out.attachments.push(attachment) }
+        }
+    }
+    .Some(out)
+}
+/// The model of an entity, or of a mesh where no entity has the name.
+pub fn DescriptorView.resolve_entity(descriptors: DescriptorView, name: str) -> Option<ResolvedEntity> from { descriptors } {
+    let .Some(inherited) = descriptors.inherit(name) else {
+        let .Some(definition) = descriptors.meshes.get_view(name) else { return .None }
+        return .Some(ResolvedEntity { definition, scale: definition.scale, attachments: [], animation: .None })
+    }
+    let .Some(mesh) = inherited.mesh else { return .None }
+    let .Some(definition) = descriptors.meshes.get_view(mesh) else { return .None }
+    let state: str = if inherited.default_state is .Some(own) { own.to_owned() } else { DEFAULT_STATE }
+    let animation: Option<view AnimationDefinition> = .None
+    if inherited.states.get_view(state) is .Some(variants) {
+        for (declared, file) in definition.animations {
+            if declared == variants[0].animation {
+                animation = descriptors.animations.get_view(file)
+                break
+            }
+        }
+    }
+    .Some(ResolvedEntity { definition, scale: (inherited.scale ?? 1.0) * definition.scale, attachments: inherited.attachments, animation })
+}
+pub fn DescriptorView.resolve(descriptors: DescriptorView, name: str) -> Option<ResolvedMesh> from { descriptors } {
+    let .Some(entity) = descriptors.resolve_entity(name) else { return .None }
+    .Some(ResolvedMesh { definition: entity.definition, scale: entity.scale })
 }
 
-@derive(Eq)
-pub struct ResolvedMesh {
-    pub definition: MeshDefinition
-    pub scale: f32
+pub fn Roster.has_entity(roster: Roster, name: str) -> bool { place(roster.descriptors.entities, name) is .Some(_) }
+/// Sorted.
+pub fn Roster.entity_names(roster: Roster) -> Vec<str> { [own.name.clone() for own in roster.descriptors.entities] }
+pub fn Roster.mesh_definitions(roster: Roster) -> view std.BTreeMap<str, MeshDefinition> from { roster } { roster.descriptors.meshes }
+/// Why a name may be declared somewhere without us knowing it.
+pub fn Roster.unreadable(roster: Roster, name: str) -> Option<str> { if roster.unreadable_names.get_view(name) is .Some(path) { .Some("may be declared in $path, which does not parse") } else { .None } }
+/// The first name of an entity and all that is attached to it that may be declared in a file we cannot read.
+pub fn Roster.unreadable_attachment(roster: Roster, root: str) -> Option<(str, str)> {
+    if roster.unreadable_names.is_empty() { return .None }
+    let pending: Vec<str> = [root.clone()]
+    let seen: Set<str> = Set.new()
+    while pending.len() > 0 {
+        let name = std.Vec.pop(mut pending) ?? ""
+        if !seen.insert(name.clone()) { continue }
+        if roster.unreadable_names.get_view(name) is .Some(path) { return .Some((name, path.to_owned())) }
+        if roster.descriptors.attachments.get_view(name) is .Some(links) { for link in links { pending.push(link.clone()) } }
+    }
+    .None
 }
-
-pub fn Roster.descriptor_job(roster: Roster) -> DescriptorJob { sys.missing() }
-pub fn Roster.has_entity(roster: Roster, name: str) -> bool { sys.missing() }
-pub fn Roster.entity_names(roster: Roster) -> Vec<view str> from { roster } { sys.missing() }
-pub fn Roster.mesh_definitions(roster: Roster) -> view std.BTreeMap<str, MeshDefinition> from { roster } { sys.missing() }
-pub fn Roster.read(layers: content.layers.Layers) -> Roster needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn Roster.unreadable(roster: Roster, name: str) -> Option<str> { sys.missing() }
-pub fn Roster.unreadable_attachment(roster: Roster, root: str) -> Option<(view str, view str)> from { roster, root } { sys.missing() }
-pub fn Roster.refused_declaration(roster: Roster, entity: str) -> Option<str> { sys.missing() }
-pub fn MeshDefinition.material(mesh_definition: MeshDefinition, shape: str, sub: content.map.mesh.SubMesh) -> content.map.mesh.Material { sys.missing() }
-pub fn DescriptorJob.r#view(descriptor_job: DescriptorJob) -> DescriptorView { sys.missing() }
-pub fn DescriptorJob.entities(descriptor_job: DescriptorJob) -> Vec<view EntityDefinition> from { descriptor_job } { sys.missing() }
-pub fn DescriptorJob.refused_declaration(descriptor_job: DescriptorJob, entity: str) -> Option<str> { sys.missing() }
-pub fn DescriptorView.prepared(move descriptor_view: DescriptorView) -> DescriptorView { sys.missing() }
-pub fn DescriptorView.with_aliases(move descriptor_view: DescriptorView, aliases: std.BTreeMap<str, EntityDefinition>) -> DescriptorView { sys.missing() }
-pub fn DescriptorView.entity(move descriptor_view: DescriptorView, name: str) -> Option<view EntityDefinition> from { descriptor_view, name } { sys.missing() }
-pub fn DescriptorView.has_entity(move descriptor_view: DescriptorView, name: str) -> bool { sys.missing() }
-pub fn DescriptorView.inherit(move descriptor_view: DescriptorView, name: str) -> Option<InheritedEntity> { sys.missing() }
-pub fn DescriptorView.resolve_entity(move descriptor_view: DescriptorView, name: str) -> Option<ResolvedEntity> { sys.missing() }
-pub fn DescriptorView.resolve(move descriptor_view: DescriptorView, name: str) -> Option<ResolvedMesh> { sys.missing() }
-pub fn Attachment.handle(attachment: Attachment) -> view str from { attachment } { sys.missing() }
+/// Why an entity cannot be shown as the game shows it, if so.
+pub fn Roster.refused_declaration(roster: Roster, entity: str) -> Option<str> {
+    let above: Vec<str> = []
+    roster.refused_below(roster.lookup(), entity, mut above)
+}
+priv fn Roster.refused_below(roster: Roster, descriptors: DescriptorView, entity: str, mut above: Vec<str>) -> Option<str> {
+    if above.contains(entity) { return .Some("attachment cycle through $entity") }
+    if roster.unreadable(entity) is .Some(flaw) { return .Some("it $flaw") }
+    let .Some(inherited) = descriptors.inherit(entity) else { return .None }
+    let slow: Option<str> = .None
+    inherited.states.for_each { _, variants =>
+        for state in variants {
+            if slow is .None && !(state.speed.is_finite() && state.speed > 0.0) {
+                let speed = ""
+                game.text.push_display_f32(mut speed, state.speed)
+                slow = .Some("state ${state.name} has unsupported non-positive animation_speed $speed")
+            }
+        }
+    }
+    if slow is .Some(why) { return .Some(why.clone()) }
+    if inherited.mesh is .Some(name) {
+        if roster.unreadable(name) is .Some(flaw) { return .Some("its mesh $name $flaw") }
+        if descriptors.meshes.get_view(name) is .Some(definition) {
+            let bad: Option<str> = .None
+            inherited.states.for_each { _, variants =>
+                for state in variants {
+                    if bad is .Some(_) { continue }
+                    if std.slice.find_index(definition.animations, { own => own.0 == state.animation }) is .Some(at) && roster.unreadable(definition.animations[at].1) is .Some(flaw) {
+                        bad = .Some("its animation ${definition.animations[at].1} $flaw")
+                    }
+                }
+            }
+            if bad is .Some(why) { return .Some(why.clone()) }
+        }
+    }
+    above.push(entity.clone())
+    for attachment in inherited.attachments {
+        if roster.refused_below(descriptors, attachment.entity, mut above) is .Some(reason) { return .Some("its attached entity ${attachment.entity} is refused: $reason") }
+    }
+    above.truncate(above.len() - 1)
+    .None
+}

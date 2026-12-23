@@ -50,15 +50,6 @@ pub fn find(rules: [AdjacencyRule], name: str) -> Option<view AdjacencyRule> fro
     .None
 }
 
-priv fn last(items: [content.parser.Item], key: str) -> Option<view content.parser.Value> from { items } {
-    let at = items.len()
-    while at > 0 {
-        at -= 1
-        if items[at].keyword_is(key) { return .Some(items[at].value) }
-    }
-    .None
-}
-
 priv fn permissions(value: content.parser.Value, what: str) -> u8 fails { content.Failure } {
     let bits: u8 = 15
     for item in content.fields.block(value, what)? {
@@ -80,7 +71,7 @@ priv fn empty_rule(bits: u8) -> AdjacencyRule {
 /// The rule of a block. One that cannot be read lets nobody pass and says why.
 priv fn rule(items: [content.parser.Item]) -> AdjacencyRule {
     let identity: Vec<u8> = []
-    if last(items, "name") is .Some(value) && value.read_string() is .Some(said) { identity = said }
+    if content.map.last_keyword(items, "name") is .Some(value) && value.read_string() is .Some(said) { identity = said }
     let escaped = content.escape_ascii(identity)
     let (name, held) = try { (std.text.from_utf8_slice(identity)?, true) } catch { std.Malformed {} => (escaped.clone(), false) }
     let made = empty_rule(0)
@@ -98,12 +89,12 @@ priv fn rule(items: [content.parser.Item]) -> AdjacencyRule {
 }
 priv fn icon(items: [content.parser.Item], name: str) -> Option<IconPlacement> fails { content.Failure } {
     let what = "adjacency_rule ${game.text.quoted(name)}"
-    let .Some(value) = last(items, "icon") else { return .None }
+    let .Some(value) = content.map.last_keyword(items, "icon") else { return .None }
     let .Some(scalar) = value.scalar() else { fail content.Failure.content("$what icon is not a scalar") }
     let province = content.parser.scan_i32(scalar).stored() ?? -1
     if province < 0 { fail content.Failure.content("$what icon is not a province id") }
     let offset: [f32; 3] = [0.0, 0.0, 0.0]
-    if last(items, "offset") is .Some(said) {
+    if content.map.last_keyword(items, "offset") is .Some(said) {
         let numbers: Vec<f32> = []
         for item in content.fields.block(said, "$what offset")? {
             if item.key is .Some(_) { fail content.Failure.content("$what offset holds a keyed entry") }
@@ -154,7 +145,7 @@ priv fn disabled_reason(items: [content.parser.Item], what: str) -> Vec<u8> fail
     key
 }
 priv fn reason_key(items: [content.parser.Item], name: str, what: str) -> Option<Vec<u8>> fails { content.Refused } {
-    let .Some(value) = last(items, name) else { return .None }
+    let .Some(value) = content.map.last_keyword(items, name) else { return .None }
     let .Some(key) = value.read_string() else { fail content.Refused { why: "$what $name is not a plain localisation key, which the port does not read" } }
     .Some(key)
 }
@@ -209,7 +200,7 @@ pub fn parse(words: content.script.Vocabulary, input: [u8], names: Option<view c
             let .Some(entries) = field.value.items() else { continue }
             for entry in entries {
                 if entry.kind != .Open { continue }
-                let name = if last(fields, "name") is .Some(value) && value.scalar() is .Some(said) { content.escape_ascii(said) } else { "" }
+                let name = if content.map.last_keyword(fields, "name") is .Some(value) && value.scalar() is .Some(said) { content.escape_ascii(said) } else { "" }
                 fail content.Failure.content("adjacency_rule $name: ${if field.key is .Some(key) { mismatch(key) } else { mismatch([]) }}")
             }
         }
@@ -222,9 +213,9 @@ pub fn parse(words: content.script.Vocabulary, input: [u8], names: Option<view c
 pub fn map_file(files: content.script.terrain.DefaultMap, key: str) -> str fails { content.Failure } {
     files.file(key) catch { content.Failure { .. } => fail content.Failure.content("map/default.map names no $key; the game would load none, which is not supported") }
 }
-pub fn read(layers: content.layers.Layers, words: content.script.Vocabulary, names: content.script.key_names.KeyNames) -> Vec<AdjacencyRule> needs { content.Reading } fails { content.Failure } { read_map(layers, words, content.map.terrain.read_default_map(layers)?, names)? }
-pub fn read_map(layers: content.layers.Layers, words: content.script.Vocabulary, files: content.script.terrain.DefaultMap, names: content.script.key_names.KeyNames) -> Vec<AdjacencyRule> needs { content.Reading } fails { content.Failure } {
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Vec<AdjacencyRule> needs { content.Reading } fails { content.Failure } { read_map(layers, content.map.terrain.read_default_map(layers)?, names)? }
+pub fn read_map(layers: content.layers.Layers, files: content.script.terrain.DefaultMap, names: content.script.key_names.KeyNames) -> Vec<AdjacencyRule> needs { content.Reading } fails { content.Failure } {
     let path = map_file(files, "adjacency_rules")?
     let bytes = layers.read(path) catch { failure => fail content.map.movement.within(failure, path) }
-    parse(words, bytes, .Some(names)) catch { content.Failure { why, .. } => fail content.Failure.content("$path: $why") }
+    parse(layers.words(), bytes, .Some(names)) catch { content.Failure { why, .. } => fail content.Failure.content("$path: $why") }
 }

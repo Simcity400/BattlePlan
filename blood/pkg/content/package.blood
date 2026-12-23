@@ -5,5 +5,5 @@ Package {
     name: "content"
     caps: [.Fs, .Scheduler]
     test_caps: [.Fs, .Env, .Scheduler]
-    deps: [Dep { name: "uint", source: .Blood }, Dep { name: "sys", allow_ffi: true }, Dep { name: "game" }, Dep { name: "codec" }, Dep { name: "exe", caps: [.Fs, .Scheduler] }]
+    deps: [Dep { name: "uint", source: .Blood }, Dep { name: "sys", allow_ffi: true }, Dep { name: "game" }, Dep { name: "exe", caps: [.Fs, .Scheduler] }, Dep { name: "codec" }]
 }

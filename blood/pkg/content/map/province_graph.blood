@@ -34,9 +34,9 @@ priv fn TerrainCosts.cost(terrain: TerrainCosts, x: i32, y: i32) -> i64 fails { 
     terrain.costs[index.to_u64()]
 }
 
-pub fn ProvinceGraph.read(layers: content.layers.Layers, words: content.script.Vocabulary, names: content.script.key_names.KeyNames) -> (ProvinceGraph, content.map.province_geometry.ProvinceGeometry) needs { content.Reading } fails { content.Failure } {
+pub fn ProvinceGraph.read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> (ProvinceGraph, content.map.province_geometry.ProvinceGeometry) needs { content.Reading } fails { content.Failure } {
     let files = content.map.terrain.read_default_map(layers)?
-    let rules = content.map.adjacency_rules.read_map(layers, words, files, names)?
+    let rules = content.map.adjacency_rules.read_map(layers, files, names)?
     let definitions = layers.read(files.file("definitions")?)?
     let map = content.map.province_geometry.engine_map(definitions, layers.read(files.file("provinces")?)?)?
     let path = content.map.adjacency_rules.map_file(files, "adjacencies")?
@@ -143,7 +143,7 @@ pub fn ProvinceGraph.neighbor_states(province_graph: ProvinceGraph, members: std
         let beside: Vec<u32> = []
         for province in provinces {
             if province_graph.edges.get_view(province) is .Some(edges) {
-                for (next, _) in edges { if state_of.get_cloned(next) is .Some(other) && other != state && !beside.contains(other) { beside.push(other) } }
+                for (next, _) in edges.view_of() { if state_of.get_cloned(next) is .Some(other) && other != state && !beside.contains(other) { beside.push(other) } }
             }
         }
         out.insert(state, beside)
@@ -153,7 +153,7 @@ pub fn ProvinceGraph.neighbor_states(province_graph: ProvinceGraph, members: std
 /// The length of the way to a province; the game takes 1 for one that is no neighbour.
 pub fn ProvinceGraph.distance(province_graph: ProvinceGraph, r#from: u32, to: u32) -> Option<i64> {
     let .Some(edges) = province_graph.edges.get_view(r#from) else { return .None }
-    for (id, distance) in edges { if id == to { return distance } }
+    for (id, distance) in edges.view_of() { if id == to { return distance } }
     .Some(100_000)
 }
 
@@ -166,7 +166,7 @@ pub fn raid_distance(graph: ProvinceGraph, geometry: content.map.province_geomet
 pub fn raid_route(graph: ProvinceGraph, geometry: content.map.province_geometry.ProvinceGeometry, r#from: u32, to: u32, path: RaidPath) -> Option<(i64, Vec<u32>)> fails { content.Refused } {
     let parents: Map<u32, u32> = Map.new()
     let .Some(distance) = raid_search(graph, geometry, r#from, to, path, mut parents)? else { return .None }
-    let route = [to]
+    let route: Vec<u32> = [to]
     let at = to
     while at != r#from {
         let .Some(before) = parents.get_cloned(at) else { fail content.Refused { why: "raid path province $at has no predecessor" } }
@@ -198,7 +198,7 @@ priv fn raid_search(graph: ProvinceGraph, geometry: content.map.province_geometr
         if id == to { return .Some(current.so_far) }
         let _ = closed.insert(id)
         let .Some(neighbours) = graph.edges.get_view(id) else { fail content.Refused { why: "raid path province $id has no neighbour table" } }
-        for (next, _) in neighbours {
+        for (next, _) in neighbours.view_of() {
             if closed.contains(next) { continue }
             let admitted = match path {
                 .Naval => next == to || flags(geometry, next)? & 3 == 0

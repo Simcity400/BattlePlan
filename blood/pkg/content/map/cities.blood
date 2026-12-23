@@ -39,7 +39,7 @@ pub fn Cities.group_for(cities: Cities, color_index: u8) -> Option<view CityGrou
     .None
 }
 
-priv fn scalar(field: content.parser.Item) -> [u8] from { field } { field.value.scalar() ?? "" }
+priv fn scalar(field: content.parser.Item) -> [u8] from { field } { if field.value.scalar() is .Some(text) { text } else { b"" } }
 priv fn key_text(field: content.parser.Item) -> str { if field.key is .Some(key) { std.text.from_utf8_lossy(key) } else { "" } }
 priv fn integer(field: content.parser.Item, mut errors: Vec<str>) -> content.parser.Scanned<i32> {
     let scanned = content.parser.scan_i32(scalar(field))
@@ -122,9 +122,9 @@ priv fn parse_group(items: [content.parser.Item], mut errors: Vec<str>) -> CityG
     group
 }
 /// The cities and the picture whose colours say where which group stands.
-pub fn read(layers: content.layers.Layers, words: content.script.Vocabulary) -> (Cities, content.image.Indexed) needs { content.Reading } fails { content.Failure } {
+pub fn read(layers: content.layers.Layers) -> (Cities, content.image.Indexed) needs { content.Reading } fails { content.Failure } {
     let bytes = layers.read("map/cities.txt")?
-    let cities = parse(words, bytes) catch { content.Failure { why, .. } => fail content.Failure.content("map/cities.txt: $why") }
+    let cities = parse(layers.words(), bytes) catch { content.Failure { why, .. } => fail content.Failure.content("map/cities.txt: $why") }
     let picture = content.map.terrain_images.read_indexed_image(layers, cities.types_source)?
     (cities, picture)
 }

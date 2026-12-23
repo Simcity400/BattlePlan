@@ -45,7 +45,7 @@ pub fn parse(words: content.script.Vocabulary, input: [u8], names: content.scrip
     for item in read.items { if item.keyword_is("type") { types.push(parse_type(content.fields.block(item.value, "ambient object type")?)?) } }
     (types, refused)
 }
-priv fn scalar(field: content.parser.Item) -> [u8] from { field } { field.value.scalar() ?? "" }
+priv fn scalar(field: content.parser.Item) -> [u8] from { field } { if field.value.scalar() is .Some(text) { text } else { b"" } }
 priv fn parse_type(items: [content.parser.Item]) -> AmbientObjectType fails { content.Failure } {
     let out = AmbientObjectType { entity: "", scale: 1.0, use_animation: true, always_visible: false, duration: 0.0, max_visible: -1, dlc: .None, objects: [] }
     for field in items {
@@ -85,9 +85,9 @@ priv fn triple(value: content.parser.Value) -> [f32; 3] fails { content.Failure 
     for at in 0..std.num.min(items.len(), 3) { out[at] = (content.parser.script_fixed5(scalar(items[at])) ?? 0).to_f32() / 100_000.0 }
     out
 }
-pub fn read(layers: content.layers.Layers, words: content.script.Vocabulary, names: content.script.key_names.KeyNames) -> (Vec<AmbientObjectType>, Vec<str>) needs { content.Reading } fails { content.Failure } {
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> (Vec<AmbientObjectType>, Vec<str>) needs { content.Reading } fails { content.Failure } {
     let path = content.map.terrain.read_default_map(layers)?.file("ambient_object")?
     let bytes = layers.read(path)?
-    let (types, refused) = parse(words, bytes, names) catch { content.Failure { why, .. } => fail content.Failure.content("$path: $why") }
+    let (types, refused) = parse(layers.words(), bytes, names) catch { content.Failure { why, .. } => fail content.Failure.content("$path: $why") }
     (types, ["$path $note" for note in refused])
 }

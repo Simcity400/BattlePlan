@@ -12,7 +12,10 @@ pub fn Locations.naming(locations: Locations, building: str) -> Vec<[u8]> from {
     if locations.gap is .Some(why) { fail content.Refused { why: "strategic location definitions uncertain: $why" } }
     let names: Vec<[u8]> = []
     for at in 0..locations.locations.len() {
-        if std.slice.any(locations.locations[at].1, { name => content.parser.same_word(name, building) }) { names.push(locations.locations[at].0) }
+        if std.slice.any(locations.locations[at].1, { name => content.parser.same_word(name, building) }) {
+            let name: [u8] = locations.locations[at].0
+            names.push(name)
+        }
     }
     names
 }
@@ -29,11 +32,11 @@ pub fn parse(words: content.script.Vocabulary, input: [u8], names: content.scrip
     }
     Locations { locations, gap: .None }
 }
-pub fn read(layers: content.layers.Layers, words: content.script.Vocabulary, names: content.script.key_names.KeyNames) -> Locations needs { content.Reading } fails { content.Failure } {
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Locations needs { content.Reading } fails { content.Failure } {
     let all = Locations { locations: [], gap: .None }
     for file in content.layers.script_files(layers, "common/strategic_locations/", ".txt")? {
         let bytes = layers.read(file)?
-        let told1 = try parse(words, bytes, names)
+        let told1 = try parse(layers.words(), bytes, names)
         match told1 {
             .Ok(read) => for location in read.locations { all.locations.push(location.clone()) }
             .Err(failure) => if all.gap is .None { all.gap = .Some("${std.text.from_utf8_lossy(file)}: ${failure.why}") }
