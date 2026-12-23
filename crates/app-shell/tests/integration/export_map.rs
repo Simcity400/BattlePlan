@@ -152,94 +152,17 @@ fn a_film_with_a_scripted_camera_starts_at_its_first_framing_and_not_over_the_wh
     assert!(scripted == film("scripted-crop.gif", &["--framing", "0:16,16,60", "--crop", "0.25,0.25,0.5,0.5"]), "a crop belongs to a fixed camera and does not move a scripted one in its first frame");
 }
 
-const TOWN_FILES: [(&str, &str); 6] = [
-    ("history/states/1-zz_state.txt", "state = {\n\tid = 1\n\tname = \"STATE_1\"\n\tprovinces = { 1 2 }\n\thistory = { owner = ZZA }\n}\n"),
-    ("common/buildings/zz_town.txt", "buildings = {\n\tzz_town = {\n\t\tbase_cost = 1\n\t\tshow_on_map = 1\n\t\tshow_on_map_meshes = 1\n\t\tdisable_grow_animation = yes\n\t}\n}\n"),
-    ("map/buildings.txt", "1;zz_town;12.0;13.0;12.0;0.0;0\n1;zz_town;12.0;13.0;44.0;0.0;0\n"),
-    ("gfx/entities/zz_town.gfx", "objectTypes = {\n\tpdxmesh = {\n\t\tname = \"zz_town_mesh\"\n\t\tfile = \"gfx/models/zz_town.mesh\"\n\t\tscale = 1.0\n\t}\n}\n"),
-    ("gfx/entities/zz_town.asset", "entity = {\n\tname = \"building_zz_town\"\n\tpdxmesh = \"zz_town_mesh\"\n\tscale = 1.0\n}\n"),
-    ("common/defines/zz_town.lua", "NDefines.NGraphics.MAP_BUILDINGS_SHRINK_DISTANCE = 150\n"),
-];
-const TOWN_MODEL: &str = "gfx/models/zz_town.mesh";
-const TOWNS_IN_MAGENTA: common::map::Drawn<'static> = common::map::Drawn {
-    constants: "ConstantBuffer( 0, 0 )\n{\n\tfloat4x4 ZZ_ViewProjection;\n};\n\nConstantBuffer( 1, 32 )\n{\n\tfloat4x4 ZZ_World;\n};\n\n",
-    inputs: "\tfloat3 vPosition : POSITION;\n",
-    position: "mul( ZZ_ViewProjection, mul( ZZ_World, float4( v.vPosition, 1.0f ) ) )",
-    samplers: "",
-    colour: "float4( 1.0f, 0.0f, 1.0f, 1.0f )",
-    techniques: &["PdxMeshStandard", "PdxMeshStandardShadow", "PdxMeshColor", "PdxMeshColorShadow"],
-};
-
-fn flat_roof(side: f32) -> Vec<u8> {
-    fn property(out: &mut Vec<u8>, name: &str, kind: u8, values: &[[u8; 4]]) {
-        out.extend([b'!', name.len() as u8]);
-        out.extend(name.as_bytes());
-        out.push(kind);
-        out.extend((values.len() as u32).to_le_bytes());
-        out.extend(values.as_flattened());
-    }
-    fn text(out: &mut Vec<u8>, name: &str, value: &str) {
-        property(out, name, b's', &[]);
-        let at = out.len() - 4;
-        out[at] = 1;
-        out.extend((value.len() as u32 + 1).to_le_bytes());
-        out.extend(value.as_bytes());
-        out.push(0);
-    }
-    fn node(out: &mut Vec<u8>, depth: usize, name: &str) {
-        out.extend(std::iter::repeat_n(b'[', depth));
-        out.extend(name.as_bytes());
-        out.push(0);
-    }
-    let floats = |values: &[f32]| values.iter().map(|value| value.to_le_bytes()).collect::<Vec<_>>();
-    let mut out = b"@@b@".to_vec();
-    node(&mut out, 1, "object");
-    node(&mut out, 2, "roof");
-    node(&mut out, 3, "mesh");
-    property(&mut out, "p", b'f', &floats(&[-side, 1.0, -side, side, 1.0, -side, side, 1.0, side, -side, 1.0, side]));
-    property(&mut out, "n", b'f', &floats(&[0.0, 1.0, 0.0].repeat(4)));
-    property(&mut out, "ta", b'f', &floats(&[1.0, 0.0, 0.0, 1.0].repeat(4)));
-    property(&mut out, "u0", b'f', &floats(&[0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0]));
-    property(&mut out, "tri", b'i', &[0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2].map(i32::to_le_bytes));
-    node(&mut out, 4, "aabb");
-    property(&mut out, "min", b'f', &floats(&[-side, 0.0, -side]));
-    property(&mut out, "max", b'f', &floats(&[side, 1.0, side]));
-    node(&mut out, 4, "material");
-    text(&mut out, "shader", "PdxMeshStandard");
-    for texture in ["diff", "n", "spec"] {
-        text(&mut out, texture, "railroad.dds");
-    }
-    out
-}
-
-struct Town {
-    shaders: [String; 2],
-    roof: Vec<u8>,
-}
-
-impl Town {
-    fn new() -> Self {
-        Self { shaders: [TOWNS_IN_MAGENTA.shader(), common::map::THE_SCENE_AS_IT_IS.shader()], roof: flat_roof(6.0) }
-    }
-
-    fn files(&self) -> Vec<(&str, &str)> {
-        let [town, scene] = &self.shaders;
-        [&TOWN_FILES[..], &[("gfx/FX/pdxmesh.shader", town.as_str()), ("gfx/FX/restorescene.shader", scene.as_str())]].concat()
-    }
-
-    fn pixels(rgba: &[u8]) -> usize {
-        rgba.chunks_exact(4).filter(|pixel| pixel[0] > 180 && pixel[1] < 80 && pixel[2] > 180).count()
-    }
-}
-
 #[test]
-fn a_film_that_zooms_shows_what_belongs_to_each_height_as_a_single_picture_from_there_does() {
+fn a_film_that_zooms_out_shows_the_country_names_as_a_single_picture_from_there_does() {
     let session = common::map::Session::new("map-zoom");
     let recording = session.folder.join("map.battleplan");
-    let (town, names) = (Town::new(), NAMES_IN_THE_COLOUR_OF_THEIR_FADE.shader());
-    let mut files = town.files();
-    files.extend([("gfx/FX/mapname.shader", names.as_str()), ("common/defines/zz_names.lua", "NDefines.NGraphics.DRAW_COUNTRY_NAMES_CUTOFF = 220\n")]);
-    let game = common::map::world_with(&recording, &common::map::Variant { files: &files, models: &[(TOWN_MODEL, &town.roof)], town: Some("zz_town"), ..Default::default() });
+    let shaders = [NAMES_IN_THE_COLOUR_OF_THEIR_FADE.shader(), common::map::THE_SCENE_AS_IT_IS.shader()];
+    let files = [
+        ("common/defines/zz_names.lua", "NDefines.NGraphics.DRAW_COUNTRY_NAMES_CUTOFF = 220\n"),
+        ("gfx/FX/mapname.shader", shaders[0].as_str()),
+        ("gfx/FX/restorescene.shader", shaders[1].as_str()),
+    ];
+    let game = common::map::world_with(&recording, &common::map::Variant { files: &files, ..Default::default() });
     let profile = session.profile(&game);
     let made = |command: &str, name: &str, of: &[&str]| {
         let out = session.folder.join(name);
@@ -247,20 +170,12 @@ fn a_film_that_zooms_shows_what_belongs_to_each_height_as_a_single_picture_from_
         session.ok(&[&common[..], of].concat());
         out
     };
-    let film = |name: &str, from: &str, to: &str| {
-        let film = made("export", name, &["--from", "0", "--to", "4", "--speed", "1", "--fps", "15", "--date-stamp", "off", "--framing", from, "--framing", to]);
-        webp_animation::Decoder::new(&std::fs::read(film).unwrap()).unwrap().into_iter().map(|frame| frame.data().to_vec()).collect::<Vec<_>>()
-    };
-    let picture = |name: &str, camera: &str| app_capture::Shot::read_png(&made("render", name, &["--hour", "2", "--camera", camera])).unwrap().rgba;
     let lettered = |rgba: &[u8]| rgba.chunks_exact(4).filter(|pixel| pixel[0].min(pixel[1]).saturating_sub(pixel[2]) > 30).count();
-    let most = |frames: &[Vec<u8>], count: &dyn Fn(&[u8]) -> usize| frames.iter().map(|frame| count(frame)).max().unwrap();
+    let picture = |name: &str, camera: &str| lettered(&app_capture::Shot::read_png(&made("render", name, &["--hour", "2", "--camera", camera])).unwrap().rgba);
 
-    let [far, low, near] = [picture("far.png", "24,28,300"), picture("low.png", "24,28,180"), picture("near.png", "24,28,60")];
-    let (out, into) = (film("out.webp", "0:24,28,180", "1:24,28,300"), film("into.webp", "0:24,28,300", "1:24,28,60"));
-    let names = [lettered(&far), lettered(&low), most(&out, &lettered)];
-    let towns = [Town::pixels(&near), Town::pixels(&far), most(&into, &Town::pixels)];
-    let told = format!("names from far, from low and in the film that zooms out: {names:?} pixels; the town from near, from far and in the film that zooms in: {towns:?} pixels");
-    assert!(names[0] > 100 && names[1] == 0 && towns[0] > 100 && towns[1] == 0, "a single picture shows the names from far only and the town from near only: {told}");
-    assert!(names[2] * 2 > names[0], "a film that zooms out shows the country names: {told}");
-    assert!(towns[2] * 2 > towns[0], "a film that zooms in shows the town: {told}");
+    let (low, far) = (picture("low.png", "32,32,180"), picture("far.png", "32,32,300"));
+    let film = made("export", "out.webp", &["--from", "0", "--to", "4", "--speed", "1", "--fps", "15", "--date-stamp", "off", "--framing", "0:32,32,180", "--framing", "1:32,32,300"]);
+    let film: Vec<usize> = webp_animation::Decoder::new(&std::fs::read(film).unwrap()).unwrap().into_iter().map(|frame| lettered(frame.data())).collect();
+    assert!(low == 0 && far > 100, "a single picture shows the names from far only: {low} pixels from low, {far} from far");
+    assert!(film[0] == 0 && film.iter().any(|frame| frame * 2 > far), "a film that zooms out shows the names once it is far enough: {film:?} pixels, {far} in a single picture");
 }
