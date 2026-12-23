@@ -377,7 +377,9 @@ engine.parts.SupplyCompanion.REQUIRED_TRUCKS_RAW	i64	engine-native/src/ccountry_
 engine.parts.SupplyCompanion.TRUCK_FULFILLMENT_RATIO	i64	engine-native/src/ccountry_supply_system.rs	engine_native_parts::supply_companion::TRUCK_FULFILLMENT_RATIO) .and_then(|address| read::<i64>(self.memory, address)
 engine.parts.SupplyNode.AVAILABLE	i64	engine-native-land/src/supply_node.rs	source_offset: AVAILABLE, destination_offset: 13, len: 16	engine-native-land/src/supply_node.rs	available: i64::from_le_bytes(b[13..21].try_into().unwrap())
 engine.parts.SupplyNode.CONSUMED	i64	engine-native-land/src/supply_node.rs	source_offset: AVAILABLE, destination_offset: 13, len: 16	engine-native-land/src/supply_node.rs	consumed: i64::from_le_bytes(b[21..29].try_into().unwrap())
+engine.parts.SupplyNode.FLAG	u8	engine-native-land/src/supply_node.rs	flag: b[FLAG]	engine-native-land/src/supply_node.rs	pub flag: u8
 engine.parts.SupplyNode.INDEX	u32	engine-native-land/src/supply_node.rs	let word = |n| u32::from_le_bytes(b[n..n + 4].try_into().unwrap()); let index = word(INDEX);
+engine.parts.SupplyNode.KIND	u32	engine-native-land/src/supply_node.rs	let word = |n| u32::from_le_bytes(b[n..n + 4].try_into().unwrap());	engine-native-land/src/supply_node.rs	kind: word(KIND)
 engine.parts.SupplyNode.MOTORIZATION_OVERRIDES	List	engine-native/src/ccountry_supply_system.rs	array(self.memory, node, engine_native_parts::supply_node_layout::MOTORIZATION_OVERRIDES
 engine.parts.SupplyNode.PROVINCE	u32	engine-native-land/src/supply_node.rs	let word = |n| u32::from_le_bytes(b[n..n + 4].try_into().unwrap());	engine-native-land/src/supply_node.rs	let province = word(PROVINCE);
 engine.parts.SupplyNodeRecord.MOTORIZATION_DATA	List	engine-native/src/ccountry_supply_system.rs	array( memory, node, supply_node_record::MOTORIZATION_DATA
