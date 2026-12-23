@@ -17,9 +17,8 @@ pub(crate) fn hidden_command(path: &Path) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
-        cmd.creation_flags(CREATE_NO_WINDOW | if job_priority::is_background_thread() { BELOW_NORMAL_PRIORITY_CLASS } else { 0 });
+        use windows::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW};
+        cmd.creation_flags(CREATE_NO_WINDOW.0 | if job_priority::is_background_thread() { BELOW_NORMAL_PRIORITY_CLASS.0 } else { 0 });
     }
     cmd
 }
