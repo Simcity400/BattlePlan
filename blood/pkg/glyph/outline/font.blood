@@ -6,11 +6,15 @@ namespace glyph.outline
 pub struct Font {
     pub units_per_em: u16
     pub glyphs: u32
+    /// Without a head, or without any measures of its glyphs, a face draws nothing.
+    priv draws: bool
     priv long_loca: bool
     priv loca: [u8]
     priv glyf: [u8]
     priv gvar: [u8]
     priv hhea: [u8]
+    /// So many glyphs have an advance of their own; all others have the last one.
+    priv measured: u64
     priv hmtx: [u8]
     priv hvar: [u8]
     priv os2: [u8]
@@ -41,22 +45,31 @@ pub fn Font.read(file: [u8], index: u32) -> Font from { file } fails { Broken } 
     let kind = u32_at(file, start)?
     if kind != TRUE_TYPE && kind != TRUE && kind != OTTO { fail Broken {} }
     let count = u16_at(file, start + 4)?.to_u64()
-    let list = part(file, start + 12, count * 16)?
+    let list = part(file, start + 12, count * 16) ?? file[0..0]
     // The draft table for letters put together from varying parts. Without its rules those letters would be invisible, so such a
     // font is refused and another one draws the text.
     if table(file, list, "VARC", 24).len() > 0 { fail Broken {} }
     let head = table(file, list, "head", 54)
     let maxp = table(file, list, "maxp", 6)
     let cmap = table(file, list, "cmap", 4)
+    let long_loca = (i16_at(head, 50) ?? 0) == 1
+    let loca = table(file, list, "loca", 0)
+    let hhea = table(file, list, "hhea", 36)
+    let hmtx = table(file, list, "hmtx", 0)
+    let measured = (u16_at(hhea, 34) ?? 0).to_u64()
+    let whole = hmtx.len() >= measured * 4
     Font {
         units_per_em: u16_at(head, 18) ?? 0
         glyphs: (u16_at(maxp, 4) ?? 0).to_u32()
-        long_loca: (i16_at(head, 50) ?? 0) == 1
-        loca: table(file, list, "loca", 0)
+        draws: head.len() > 0 && hhea.len() > 0 && has(file, list, "hmtx")
+        long_loca
+        loca: if loca.len() % (if long_loca { 4 } else { 2 }) == 0 { loca } else { file[0..0] }
         glyf: table(file, list, "glyf", 0)
-        gvar: table(file, list, "gvar", 20)
-        hhea: table(file, list, "hhea", 36)
-        hmtx: table(file, list, "hmtx", 0)
+        // The changes belong to outlines, which can't be found without the head.
+        gvar: if head.len() > 0 { table(file, list, "gvar", 20) } else { file[0..0] }
+        hhea
+        measured: if whole { measured } else { 0 }
+        hmtx: if whole { hmtx } else { hmtx[0..0] }
         hvar: table(file, list, "HVAR", 20)
         os2: table(file, list, "OS/2", 78)
         fvar: table(file, list, "fvar", 16)
@@ -67,17 +80,26 @@ pub fn Font.read(file: [u8], index: u32) -> Font from { file } fails { Broken } 
     }
 }
 
-priv fn table(file: [u8], list: [u8], tag: str, least: u64) -> [u8] from { file } {
+/// The place of a table in the list.
+priv fn find(list: [u8], tag: str) -> Option<u64> {
     for i in 0..list.len() / 16 {
         let at = i * 16
-        if list[at] == tag.byte(0) && list[at + 1] == tag.byte(1) && list[at + 2] == tag.byte(2) && list[at + 3] == tag.byte(3) {
-            let start = (u32_at(list, at + 8) ?? 0).to_u64()
-            let len = (u32_at(list, at + 12) ?? 0).to_u64()
-            if start == 0 || len < least { return file[0..0] }
-            return part(file, start, len) ?? file[0..0]
-        }
+        if list[at] == tag.byte(0) && list[at + 1] == tag.byte(1) && list[at + 2] == tag.byte(2) && list[at + 3] == tag.byte(3) { return .Some(at) }
     }
-    file[0..0]
+    .None
+}
+priv fn table_at(file: [u8], list: [u8], tag: str) -> [u8] from { file } fails { Broken } {
+    let at = find(list, tag) ?? { fail Broken {} }
+    let start = u32_at(list, at + 8)?.to_u64()
+    if start == 0 { fail Broken {} }
+    part(file, start, u32_at(list, at + 12)?.to_u64())?
+}
+/// Whether there is such a table, if only an empty one.
+priv fn has(file: [u8], list: [u8], tag: str) -> bool { (try table_at(file, list, tag)).ok() is .Some(_) }
+/// A table with at least so many bytes, or nothing.
+priv fn table(file: [u8], list: [u8], tag: str, least: u64) -> [u8] from { file } {
+    let bytes = table_at(file, list, tag) ?? { return file[0..0] }
+    if bytes.len() < least { file[0..0] } else { bytes }
 }
 
 /// How far the line reaches above and below its base in font units, both positive.
@@ -93,12 +115,11 @@ pub fn Font.line(font: Font) -> (f32, f32) {
 
 /// Advance and left bearing of a glyph in font units, where nothing varies.
 priv fn advance(font: Font, glyph: u32) -> i32 {
-    let long = (u16_at(font.hhea, 34) ?? 0).to_u64()
-    if long == 0 { return 0 }
-    (u16_at(font.hmtx, std.num.min(glyph.to_u64(), long - 1) * 4) ?? 0).to_i32()
+    if font.measured == 0 { return 0 }
+    (u16_at(font.hmtx, std.num.min(glyph.to_u64(), font.measured - 1) * 4) ?? 0).to_i32()
 }
 priv fn bearing(font: Font, glyph: u32) -> i32 {
-    let long = (u16_at(font.hhea, 34) ?? 0).to_u64()
+    let long = font.measured
     let at = glyph.to_u64()
     (i16_at(font.hmtx, if at < long { at * 4 + 2 } else { long * 4 + (at - long) * 2 }) ?? 0).to_i32()
 }
@@ -117,9 +138,8 @@ pub fn Font.advance_at(font: Font, glyph: u32, size: f32, place: [i16]) -> Optio
 
 /// The advance of every glyph in whole font units, as shaping rounds it: the two points each for itself.
 pub fn Font.advances(font: Font, place: [i16]) -> Vec<i32> {
-    let long = (u16_at(font.hhea, 34) ?? 0).to_u64()
     [{
-        let still = if long == 0 { (font.units_per_em / 2).to_i32() } else { advance(font, glyph) }
+        let still = if font.measured == 0 { (font.units_per_em / 2).to_i32() } else { advance(font, glyph) }
         if font.hvar.len() > 0 { still.saturating_add(advance_change(font, glyph, place)) }
         else if font.gvar.len() > 0 {
             let (start, end) = phantom_moves(font, glyph, place)
@@ -135,5 +155,6 @@ priv fn scale(font: Font, size: f32) -> i32 { if font.units_per_em == 0 { 0x40_0
 /// leaves what could be read of it, mostly nothing.
 pub fn Font.outline(font: Font, glyph: u32, size: f32, place: [i16], mut path: Path) {
     path.steps.clear()
+    if !font.draws { return }
     let _ = try { if font.loca.len() > 0 && font.glyf.len() > 0 { true_type(font, glyph, size, place, mut path)? } else { post_script(font, glyph, size, place, mut path)? } }
 }

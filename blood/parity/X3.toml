@@ -43,6 +43,11 @@ kind = "vectors"
 part = "atlas"
 what = "uploads, table and counts of an atlas whose cells run out, after every step"
 
+[[case]]
+kind = "vectors"
+part = "damage"
+what = "fonts with some bytes changed: what is left of them, and that reading and shaping go on"
+
 [[allowed]]
 case = "lay"
 line = "a text with two or more signs above a Thai or Lao letter before SARA AM"

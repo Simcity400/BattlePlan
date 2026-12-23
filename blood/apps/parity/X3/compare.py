@@ -13,6 +13,7 @@ answers are kept in WORK by what was asked and by the program. Parts:
   split    NFC, clusters, directions: random texts, and Unicode's own files given with --unicode
   lay      whole lines: random texts, numbers, and the wording of --texts, with built-in and with installed fonts
   atlas    masks placed, taken back and refused on pages of four sizes
+  damage   fonts with some bytes changed. Ours has to go on; a few answers about such fonts differ, which does not count
 """
 import argparse
 import concurrent.futures
@@ -38,7 +39,7 @@ parser.add_argument("--fonts", action="append", default=[])
 parser.add_argument("--texts", action="append", default=[])
 parser.add_argument("--unicode", action="append", default=[])
 parser.add_argument("--count", type=int, default=200_000, help="random texts")
-parser.add_argument("--only", default="faces,masks,fonts,names,split,lay,atlas")
+parser.add_argument("--only", default="faces,masks,fonts,names,split,lay,atlas,damage")
 args = parser.parse_args()
 work = args.work.resolve()
 for folder in ("cases", "ours", "wrong"):
@@ -221,6 +222,25 @@ def atlas():
             count += compared
             differ += len(wrong)
     say("atlas", count, "steps", differ)
+
+
+def damage():
+    some = [file for file in built_in if file.stem in ("Inter-latin", "Manrope")]
+    for folder in args.fonts:
+        some += [path for path in sorted(Path(folder).rglob("*.otf")) if path.stem in ("AdobeVFPrototype", "SourceSansPro-Regular", "cff1_seac") and path.parent.name == "fonts"]
+    count = differ = 0
+    for file in {file.name: file for file in some}.values():
+        for seed in (1, 2):
+            theirs, ours = ask("damage", file, 0, seed, 1000)
+            if ours is None:
+                total["differ"] += 1
+                print(f"  {file.name}, seed {seed}: ours does not go on")
+                continue
+            compared, wrong = lines((theirs, ours), f"damage-{file.stem}-{seed}")
+            count += compared
+            differ += len(wrong)
+    total["compared"] += count
+    print(f"damage: {count:,} damaged fonts read without ending the program, {differ:,} read differently")
 
 
 for part in args.only.split(","):

@@ -23,6 +23,7 @@ fn run(words: Vec<str>) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, glyp
     let command: str = if words.len() > 0 { words[0].clone() } else { "" }
     match command {
         "face" if words.len() == 4 => face(words[1], number(words[2])?, words[3])?
+        "damage" if words.len() == 6 => damage(words[1], number(words[2])?, number(words[3])?, number(words[4])?, words[5])?
         "pairs" if words.len() == 5 => pairs(words[1], number(words[2])?, words[3], words[4])?
         "outlines" if words.len() == 6 => outlines(words[1], number(words[2])?, number(words[3])?, number(words[4])?, words[5])?
         "masks" if words.len() == 7 => masks(words[1], number(words[2])?, words[3], words[4], words[5], words[6])?
@@ -103,6 +104,75 @@ fn face(path: str, index: u32, to: str) needs { std.sys.Fs } fails { Fault, std.
     std.sys.Fs.write(to, out.into_vec())?
 }
 
+/// The numbers of splitmix64, as the Rust side draws them.
+@overflow(wrap)
+fn draw(mut state: u64) -> u64 {
+    state += 0x9e37_79b9_7f4a_7c15
+    let z = (state ^ (state >> 30)) * 0xbf58_476d_1ce4_e5b9
+    z = (z ^ (z >> 27)) * 0x94d0_49bb_1331_11eb
+    z ^ (z >> 31)
+}
+fn word_at(file: [u8], at: u64) -> u64 { if at + 4 > file.len() { 0 } else { (file[at].to_u64() << 24) | (file[at + 1].to_u64() << 16) | (file[at + 2].to_u64() << 8) | file[at + 3].to_u64() } }
+
+/// A font file with some bytes changed: mostly in the list of tables and in the heads of the tables, where it hurts.
+fn damaged(whole: Vec<u8>, mut state: u64) -> Vec<u8> {
+    let file = whole.clone()
+    let edits = 1 + draw(mut state) % 6
+    for _ in 0..edits {
+        let tables = (whole[4].to_u64() << 8) | whole[5].to_u64()
+        let table = 12 + 16 * (draw(mut state) % std.num.max(tables, 1))
+        let (start, len) = (word_at(whole, table + 8), word_at(whole, table + 12))
+        let kind = draw(mut state) % 8
+        let limit = if kind == 0 { 12 + 16 * tables } else if kind <= 4 { std.num.clamp(len, 1, 60) } else { std.num.max(len, 1) }
+        let step = draw(mut state) % limit
+        let at = if kind == 0 { step } else { start + step }
+        let value = draw(mut state) % 4
+        let byte: u8 = if value == 0 { 0 } else if value == 1 { 255 } else { (draw(mut state) % 256).to_u8() }
+        if at < file.len() { file[at] = byte }
+    }
+    file
+}
+
+/// What is left of a font after damage: its measures, some characters, and the advances and outlines of some glyphs. HarfBuzz
+/// lays a word with it too, which only has to end.
+fn damage(path: str, index: u32, seed: u32, count: u32, to: str) needs { glyph.shape.HarfBuzz, std.sys.Fs } fails { Fault, std.sys.IoError } {
+    let whole = std.sys.Fs.read(path)?
+    let state = seed.to_u64()
+    let out = std.bytes.Bytes.new()
+    for _ in 0..count {
+        let file = damaged(whole, mut state)
+        let picks: Vec<u64> = []
+        for _ in 0..12u64 { picks.push(draw(mut state)) }
+        if (try glyph.outline.Font.read(file, index)).ok() is .Some(font) { left_of(mut out, font, picks) } else { out.push_str("refused") }
+        out.push_byte('\n')
+        let shaper = glyph.shape.Shaper.open(file, index, .Some(650))
+        let word = "AVe\u{301} fi 9\u{5d0}\u{5b0}"
+        let _ = shaper.shape(word, 0, word.len(), glyph.shape.Ask { flags: 0, right_to_left: false, script: .None, equal_digits: true })
+        shaper.close()
+    }
+    std.sys.Fs.write(to, out.into_vec())?
+}
+fn left_of(mut out: std.bytes.Bytes, font: glyph.outline.Font, picks: Vec<u64>) {
+    let digest = Digest.new()
+    let (ascent, descent) = font.line()
+    for n in [font.units_per_em.to_u32(), ascent.to_bits(), (-descent).to_bits()] { digest.number(n) }
+    for c in [0x41u32, 0x65, 0x39, 0xe9, 0x416, 0x4e2d, 0x1_f600] { digest.number(font.glyph(c) ?? 0xffff_ffff) }
+    digest.show(mut out)
+    let place = font.place(650.0)
+    let path = glyph.outline.Path.new()
+    for pick in picks {
+        let id = (pick % (font.glyphs.to_u64() + 2)).to_u32()
+        let digest = Digest.new()
+        digest.number((font.advance_at(id, 13.0, place) ?? -1.0f32).to_bits())
+        font.outline(id, 13.0, place, mut path)
+        let shown = std.bytes.Bytes.new()
+        show_path(mut shown, path)
+        digest.bytes(shown.into_vec())
+        out.push_byte(' ')
+        hex32(mut out, digest.state.to_u32())
+    }
+}
+
 /// Looks up the pairs of a character and a selector that stand in the answers of the Rust side.
 fn pairs(path: str, index: u32, answers: str, to: str) needs { std.sys.Fs } fails { Fault, std.sys.IoError } {
     let file = std.sys.Fs.read(path)?
@@ -130,18 +200,21 @@ fn outlines(path: str, index: u32, size: u32, weight: u32, to: str) needs { std.
     for id in 0..font.glyphs {
         font.outline(id, size.to_f32() / 64.0, place, mut path)
         out.push_str("$id")
-        for step in path.steps {
-            match step {
-                .Move(p) => show_step(mut out, 'M', [p])
-                .Line(p) => show_step(mut out, 'L', [p])
-                .Quad(a, p) => show_step(mut out, 'Q', [a, p])
-                .Cubic(a, b, p) => show_step(mut out, 'C', [a, b, p])
-                .Close => show_step(mut out, 'Z', [])
-            }
-        }
+        show_path(mut out, path)
         out.push_byte('\n')
     }
     std.sys.Fs.write(to, out.into_vec())?
+}
+fn show_path(mut out: std.bytes.Bytes, path: glyph.outline.Path) {
+    for step in path.steps {
+        match step {
+            .Move(p) => show_step(mut out, 'M', [p])
+            .Line(p) => show_step(mut out, 'L', [p])
+            .Quad(a, p) => show_step(mut out, 'Q', [a, p])
+            .Cubic(a, b, p) => show_step(mut out, 'C', [a, b, p])
+            .Close => show_step(mut out, 'Z', [])
+        }
+    }
 }
 fn show_step(mut out: std.bytes.Bytes, name: u8, points: [glyph.outline.Point]) {
     out.push_byte(' ')

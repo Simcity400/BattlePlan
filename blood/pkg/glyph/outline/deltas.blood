@@ -12,8 +12,12 @@ priv fn Font.moves(font: Font, glyph: u32, place: [i16]) -> Vec<Moves> fails { B
     let axes = u16_at(gvar, 4)?.to_u64()
     let shared = u32_at(gvar, 8)?.to_u64()
     if shared == 0 { fail Broken {} }
-    if glyph > u16_at(gvar, 12)?.to_u32() { fail Broken {} }
+    // Peaks that many sets name. None when their list is cut off.
+    let peaks = part(gvar, shared, u16_at(gvar, 6)?.to_u64() * axes * 2) ?? gvar[0..0]
+    let glyphs = u16_at(gvar, 12)?.to_u32()
+    if glyph >= glyphs { fail Broken {} }
     let long = u16_at(gvar, 14)? & 1 != 0
+    let _ = part(gvar, 20, (glyphs.to_u64() + 1) * (if long { 4 } else { 2 }))?
     let base = u32_at(gvar, 16)?.to_u64()
     let i = glyph.to_u64()
     let (from, to) = if long { (u32_at(gvar, 20 + i * 4)?.to_u64(), u32_at(gvar, 24 + i * 4)?.to_u64()) } else { (u16_at(gvar, 20 + i * 2)?.to_u64() * 2, u16_at(gvar, 22 + i * 2)?.to_u64() * 2) }
@@ -39,7 +43,7 @@ priv fn Font.moves(font: Font, glyph: u32, place: [i16]) -> Vec<Moves> fails { B
         header += 4 + tuples.len()
         let from = body
         body += size.to_u64()
-        let peak = if own_peak { tuples[0..axes * 2] } else { part(gvar, shared + (kind & 0x0fff).to_u64() * axes * 2, axes * 2) ?? { continue } }
+        let peak = if own_peak { tuples[0..axes * 2] } else { part(peaks, (kind & 0x0fff).to_u64() * axes * 2, axes * 2) ?? { continue } }
         let share = in_tuple(peak, if between { tuples[tuples.len() - axes * 4..] } else { tuples[0..0] }, place)
         if share == 0 { continue }
         if body > data.len() { break }
