@@ -101,7 +101,7 @@ priv fn Made.training(mut made: Made) {
     made.u64(FUEL_HOST + engine.ship.Ship.HANDLE.offset, host)
     made.u64(FUEL_BASE + engine.parts.AirBase.HOST_REFERENCE.offset, host)
     made.u8(FUEL_HOST + engine.ship.Ship.FORMATION_FLAGS.original, 0x80)
-    made.u64(FUEL_KIND + engine.army.SubUnitDefinition.AIR_FLAGS.offset, 1u64 << 10)
+    made.u64(FUEL_KIND + engine.army.SubUnitDefinition.AIR_FLAGS.original, 1u64 << 10)
     made.i32(FUEL_KIND + engine.parts.AirFuelInputs.SUBTYPE_CAPACITIES.original + 12, 6)
 }
 

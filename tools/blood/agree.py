@@ -193,6 +193,19 @@ def png_of(texels):
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", zlib.compress(rows.tobytes(), 6)) + chunk(b"IEND", b"")
 
 
+def settled(first, second, most):
+    """One picture out of two that a program at rest shows in turns: a rounding error can swing between two values for ever,
+    and which one a picture catches is chance. Each texel takes the larger. None if more than `most` texels swing, or any by
+    more than one step."""
+    left, right = pixels(first), pixels(second)
+    if left.shape != right.shape:
+        return None
+    swings = numpy.abs(left.astype(int) - right)
+    if swings.max() > 1 or numpy.count_nonzero(swings.any(axis=2)) > most:
+        return None
+    return png_of(numpy.maximum(left, right))
+
+
 def files(folder):
     return {path.relative_to(folder).as_posix(): path for path in sorted(Path(folder).rglob("*")) if path.is_file()}
 

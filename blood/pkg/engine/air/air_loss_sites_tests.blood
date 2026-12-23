@@ -1,0 +1,219 @@
+namespace engine.air
+
+priv const LOSSES: u64 = 0x400_0000
+priv const LOSS_WINDOW: u64 = LOSSES + 0x1000
+priv const LOSS_RECORD: u64 = LOSSES + 0x2000
+priv const LOSS_VALUES: u64 = LOSSES + 0x3000
+priv const LOSS_RECORDS: u64 = LOSSES + 0x4000
+priv const LOSS_REGIONS: u64 = 0x500_0000
+priv const LOSS_SINGLETON: u64 = 0x510_0000
+priv const LOSS_AREA: u64 = 0x520_0000
+priv const LOSS_WING: u64 = 0x530_0000
+priv const LOSS_POOL: u64 = 0x540_0000
+priv const LOSS_KIND: u64 = 0x550_0000
+
+/// The second country has thirty days of region 23, the last of them at hand and still empty.
+priv fn loss_game() -> Made {
+    let made = Made.new()
+    made.countries(3, 0)
+    made.air_wars(3)
+    made.list(air_at(2) + engine.world.StrategicAir.HISTORY_TABLE.offset, LOSS_REGIONS, 24)
+    made.zeros(LOSS_REGIONS, 24 * 8)
+    made.u64(LOSS_REGIONS + 23 * 8, LOSSES)
+    made.loop_history(LOSSES, engine.parts.LoopHistory.DAILY_WINDOW.offset, 30, 29)
+    made.zeros(LOSS_VALUES, 89 * 8)
+    made.u64(LOSS_SINGLETON, GAME)
+    made
+}
+fn Made.sum(mut made: Made, index: u64, value: i64) { made.i64(LOSS_VALUES + index * 8, value) }
+priv fn before_loss(made: Made, enemy: u8, cause: i32) -> AirLossSitesSnapshot fails { engine.memory.Refused } {
+    let family: u32 = if cause == 6 { 40 } else if enemy == 1 { 71 } else { 30 }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        AirLossSites.before(GAME, air_at(2), 23, enemy, cause, family)?
+    }
+}
+priv fn after_loss(made: Made, before: AirLossSitesSnapshot) -> AirLossSitesChange fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        AirLossSites.after_checked(LOSS_SINGLETON, GAME, before)?
+    }
+}
+
+test "a loss is what two sums have grown by, also where the game's limit cuts one short" {
+    let made = loss_game()
+    let limit: i64 = 0x53e2_d620_fb40
+    for index in 0..89u64 { made.sum(index, 0 - index.to_i64()) }
+    made.sum(71, limit - 7)
+    let before = before_loss(made, 1, 1)?
+    assert before.country == 2 && before.area == 23 && before.fields == [limit - 7, -72]
+    made.sum(71, limit)
+    made.sum(72, 99_928)
+    assert after_loss(made, before)? == AirLossSitesChange { country: 2, area: 23, daily_slot: 29, enemy: 1, cause: 1, fields: [7, 100_000] }
+}
+
+test "a region without a history has lost nothing yet, and must have one after the writer" {
+    let made = loss_game()
+    made.u64(LOSS_REGIONS + 23 * 8, 0)
+    let before = before_loss(made, 0, 6)?
+    assert before.fields == [0i64, 0]
+    assert why(try after_loss(made, before)) == "air loss writer history changed during call"
+    made.u64(LOSS_REGIONS + 23 * 8, LOSSES)
+    made.u32(LOSS_WINDOW + engine.parts.LoopHistoryWindow.CURRENT_SLOT.offset, 7)
+    made.u64(LOSS_RECORDS + 7 * 8, LOSS_RECORD)
+    made.sum(40, 200_000)
+    made.sum(46, 200_000)
+    let change = after_loss(made, before)?
+    assert change.daily_slot == 7 && change.fields == [200_000i64, 200_000]
+    made.u32(air_at(2) + engine.world.StrategicAir.COUNTRY.offset, 0)
+    assert (try after_loss(made, before)).is_err()
+}
+
+test "every country is asked whether its day moves on, by any place that leads to it" {
+    let made = Made.new()
+    made.countries(4, 0)
+    let days = GAME + 0xa000
+    let places = GAME + 0x1000
+    let roster = GAME + engine.world.GameState.DAILY_COUNTRY_ROSTER.offset
+    // The third place leads to the second country as well.
+    made.u64(places + 3 * 8, country_at(2))
+    made.u32(GAME + 0x4000 + 3 * 4, 2)
+    made.list(roster, days, 1)
+    made.u32(days, 3)
+    assert rosters_of(made)? == [RosterRow { country: 1, eligible: false }, RosterRow { country: 2, eligible: true }]
+    made.list(roster, days, 0)
+    assert rosters_of(made)? == [RosterRow { country: 1, eligible: false }, RosterRow { country: 2, eligible: false }]
+    made.list(roster, days, 1)
+    made.u64(places + 3 * 8, 0)
+    assert why(try rosters_of(made)) == "country pointer is null"
+    made.u32(days, 4)
+    assert why(try rosters_of(made)) == "air daily roster country slot outside country table"
+    made.u32(days, 0)
+    assert why(try rosters_of(made)) == "air daily roster country slot invalid"
+}
+priv fn rosters_of(made: Made) -> Vec<RosterRow> fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        // What was there before goes.
+        let rows = [RosterRow { country: 77, eligible: true }]
+        AirLossSites.roster(GAME, mut rows)?
+        rows
+    }
+}
+
+test "the opponent is the other of the two countries, and nobody below one" {
+    let made = Made.new()
+    made.u32(LOSS_VALUES, 2)
+    made.u32(LOSS_VALUES + 4, 4999)
+    let tags = [LOSS_VALUES, LOSS_VALUES + 4]
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        assert AirLossSites.opponent(tags, 0)? == .Some(4999) && AirLossSites.opponent(tags, 1)? == .Some(2)
+    }
+    made.u32(LOSS_VALUES + 4, std.u32.MAX)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        assert AirLossSites.opponent(tags, 0)?.is_none()
+    }
+}
+
+test "a day that is not sound is refused by name" {
+    let made = loss_game()
+    made.u32(LOSS_WINDOW + engine.parts.LoopHistoryWindow.CURRENT_SLOT.offset, 0)
+    made.u8(LOSS_WINDOW + engine.parts.LoopHistoryWindow.WRAPPED.offset, 0)
+    made.u64(LOSS_RECORDS, LOSS_RECORD)
+    let first = before_loss(made, 0, 3)?
+    assert after_loss(made, first)?.daily_slot == 0
+    for (address, value, width, words) in [
+        (LOSSES + engine.parts.LoopHistory.FIELD_COUNT.offset, 88u64, 4u64, "air loss writer history field count mismatch")
+        (LOSS_WINDOW + engine.parts.LoopHistoryWindow.CURRENT_SLOT.offset, 30, 4, "air loss writer daily window is invalid")
+        (LOSS_WINDOW + engine.parts.LoopHistoryWindow.WRAPPED.offset, 2, 1, "air loss writer daily window is invalid")
+        (LOSS_WINDOW + engine.parts.LoopHistoryWindow.HISTORY.offset, 0, 8, "air loss writer daily window owner mismatch")
+        (LOSS_RECORD + engine.parts.LoopHistoryRecordFields.HISTORY.offset, 0, 8, "air loss writer record owner mismatch")
+        (LOSS_RECORD + engine.parts.LoopHistoryRecordFields.COUNT.offset, 88, 4, "air loss writer record field count mismatch")
+    ] {
+        let broken = loss_game()
+        broken.word(address, value, width)
+        assert why(try before_loss(broken, 0, 1)) == words
+    }
+    let short = loss_game()
+    short.forget(LOSS_VALUES + 32 * 8 - 1)
+    assert why(try before_loss(short, 0, 1)) == "air loss selected field unreadable"
+}
+
+test "a loss is refused when the game, the day or the record is another one after the writer" {
+    let changed = "air loss writer current record changed during call"
+    let made = loss_game()
+    let before = before_loss(made, 0, 1)?
+    let next = loss_game()
+    next.u32(LOSS_WINDOW + engine.parts.LoopHistoryWindow.CURRENT_SLOT.offset, 0)
+    next.u64(LOSS_RECORDS, LOSS_RECORD)
+    assert why(try after_loss(next, before)) == changed
+    let other = loss_game()
+    other.u64(LOSS_WINDOW + engine.parts.LoopHistoryWindow.RECORD_FIELDS.offset, LOSS_VALUES)
+    assert why(try after_loss(other, before)) == changed
+    let loaded = loss_game()
+    loaded.u64(LOSS_SINGLETON, GAME + 8)
+    assert why(try after_loss(loaded, before)) == "air loss game root changed during native call"
+    made.sum(30, std.i64.MIN)
+    let lowest = before_loss(made, 0, 0)?
+    made.sum(30, std.i64.MAX)
+    assert why(try after_loss(made, lowest)) == "air loss writer delta overflow"
+}
+
+/// A wing of planes with these flags.
+fn Made.lost_wing(mut made: Made, flags: u64) {
+    made.table(LOSS_WING, engine.parts.AirWing.VTABLE_RVA)
+    made.u64(LOSS_WING + engine.parts.AirWing.POOL.offset, LOSS_POOL)
+    made.table(LOSS_POOL, engine.parts.AirWingPool.VTABLE_RVA)
+    made.u64(LOSS_POOL + engine.parts.AirWingPool.DEFINITION.offset, LOSS_KIND)
+    made.table(LOSS_KIND, engine.army.SubUnitDefinition.VTABLE_RVA)
+    made.u64(LOSS_KIND + engine.army.SubUnitDefinition.AIR_FLAGS.original, flags)
+}
+priv fn family_of(made: Made, enemy: u8) -> u32 fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } { AirLossSites.selected_family(LOSS_WING, enemy)? }
+}
+
+test "a kind of plane is counted where the game counts it, the first that fits" {
+    let made = Made.new()
+    for (flags, own, credited) in [
+        (1u64 << 32, 3u32, 44u32), (1 << 17, 10, 51), (1 << 14, 17, 58), (1 << 20, 24, 65), (1 << 18, 30, 71), (1 << 36, 40, 81)
+        ((1 << 14) | (1 << 18), 17, 58), ((1 << 32) | (1 << 17), 3, 44), (0, 0, 0)
+    ] {
+        made.lost_wing(flags)
+        assert family_of(made, 0)? == own && family_of(made, 1)? == credited
+    }
+    made.table(LOSS_KIND, engine.army.SubUnitDefinition.NULL_VTABLE_RVA)
+    assert family_of(made, 0)? == 0
+    made.u64(LOSS_KIND, 0)
+    assert why(try family_of(made, 0)) == "air loss definition form unsupported"
+    made.table(LOSS_KIND, engine.army.SubUnitDefinition.VTABLE_RVA)
+    made.forget(LOSS_KIND + engine.army.SubUnitDefinition.AIR_FLAGS.original + 7)
+    assert why(try family_of(made, 0)) == "air loss writer field unreadable or address overflow"
+    made.u64(LOSS_POOL + engine.parts.AirWingPool.DEFINITION.offset, std.u64.MAX)
+    assert why(try family_of(made, 0)) == "air loss definition vtable unreadable"
+    for pool in [0u64, std.u64.MAX] {
+        made.u64(LOSS_WING + engine.parts.AirWing.POOL.offset, pool)
+        assert why(try family_of(made, 0)) == "air loss writer object vtable unreadable or mismatched"
+    }
+    assert why(try family_of(made, 2)) == "air loss writer enemy flag is not boolean"
+}
+
+test "a call that is read at once says the same as its single questions" {
+    let made = loss_game()
+    for index in 0..89u64 { made.sum(index, if index % 2 == 0 { index.to_i64() + 500 } else { -500 - index.to_i64() }) }
+    made.lost_wing(1 << 18)
+    made.table(LOSS_AREA, engine.world.StrategicRegion.VTABLE_RVA)
+    made.u32(LOSS_AREA + engine.world.StrategicRegion.ID.offset, 23)
+    made.i32(GAME + engine.world.GameState.CURRENT_HOUR.offset, 4711)
+    let tags = [air_at(1) + engine.world.StrategicAir.COUNTRY.offset, air_at(2) + engine.world.StrategicAir.COUNTRY.offset]
+    for (enemy, cause) in [(0u8, 1i32), (1, 6)] {
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+            let family = AirLossSites.selected_family(LOSS_WING, enemy)?
+            let snapshot = AirLossSites.before(GAME, air_at(2), 23, enemy, cause, family)?
+            assert snapshot.country == 2 && snapshot.fields[0] != 0 && snapshot.fields[1] != 0
+            let single = AirLossSitesGathered { area: 23, game: GAME, hour: 4711, family, snapshot, opponent: AirLossSites.opponent(tags, enemy)? }
+            assert AirLossSites.gather(LOSS_SINGLETON, air_at(2), LOSS_WING, LOSS_AREA, enemy, cause, tags) == .Some(single)
+            assert AirLossSites.gather(LOSS_SINGLETON, air_at(2), LOSS_WING, 0, enemy, cause, tags).is_none()
+        }
+    }
+    made.u64(LOSS_REGIONS + 23 * 8, 0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } {
+        assert AirLossSites.gather(LOSS_SINGLETON, air_at(2), LOSS_WING, LOSS_AREA, 0, 1, tags).is_none()
+    }
+}

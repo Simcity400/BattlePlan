@@ -53,6 +53,7 @@ impl Told for engine.memory.Outcome {
     }
 }
 /// A step that has no answer but that it was done.
+@derive(Copy)
 struct Done {}
 impl Told for Done { fn tell(_value: Done, mut out: str) { out.push(" 0") } }
 
