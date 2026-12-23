@@ -2850,6 +2850,9 @@ impl Viewer {
     }
 
     pub(crate) fn place_camera(&mut self, placement: Placement) {
+        if self.document.is_none() && self.loading.is_none() {
+            self.options.camera = Some(placement);
+        }
         if self.camera != Some(placement) || !self.camera_manual {
             self.camera = Some(placement);
             self.camera_manual = true;
