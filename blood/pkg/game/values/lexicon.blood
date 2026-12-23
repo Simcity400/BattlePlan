@@ -1,0 +1,22 @@
+/// The game's word list, read backwards: from a word to its number. Upper and lower case are the same word.
+namespace game.values.lexicon
+
+/// A word that several numbers share has a reason in place of its number.
+pub struct Spellings { priv by_name: Map<Vec<u8>, Result<u32, str>> }
+
+priv fn lowered(name: [u8]) -> Vec<u8> { [std.text.ascii_lower(b) for b in name] }
+
+pub fn Spellings.new() -> Spellings { Spellings { by_name: Map.new() } }
+pub fn Spellings.add(mut spellings: Spellings, token: u32, literal: [u8]) {
+    let name = lowered(literal)
+    let found: Result<u32, str> = if spellings.by_name.contains(name) { .Err("${std.text.from_utf8_lossy(literal)} names several lexer tokens") } else { .Ok(token) }
+    spellings.by_name.insert(move name, move found)
+}
+/// `.None` for a word the game does not know.
+pub fn Spellings.token_of(spellings: Spellings, name: [u8]) -> Option<u32> fails { game.Refused } {
+    match spellings.by_name.get_view(lowered(name)) {
+        .None => .None
+        .Some(.Ok(token)) => .Some(token)
+        .Some(.Err(why)) => fail game.Refused { why: why.clone() }
+    }
+}
