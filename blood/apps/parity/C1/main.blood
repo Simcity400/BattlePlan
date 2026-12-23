@@ -15,7 +15,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             "textures" => provide { sys.maths.C } { textures(args[1], mut out)? }
             "pictures" => provide { sys.maths.C } { pictures(args[1], mut out)? }
             "cursors" => cursors(args[1], mut out)?
-            "mounts" => provide { std.tasks.PoolTasks } { mounts(args[1], mut out)? }
+            "mounts" => provide { std.tasks.PoolTasks, codec.zstd.Library } { mounts(args[1], mut out)? }
+            "packs" => provide { std.tasks.PoolTasks, codec.zstd.Library } { packs(args[1], mut out)? }
             _ => {
                 std.sys.Stdio.eprintln("no comparison called ${args[0]}")
                 return 2
@@ -615,4 +616,39 @@ fn mounted(layers: content.layers.Layers, found: content.layers.Gathered, reques
     let lines: Vec<str> = []
     book.close().append_to(mut lines)
     out.push_str("told | ${quoted_list(lines)}\n")
+}
+
+fn packs(list: str, mut out: std.bytes.Bytes) needs { content.Reading } fails { std.sys.IoError, std.Malformed } {
+    for path in std.sys.Fs.read_text(list)?.lines() {
+        out.push_str("== $path\n")
+        let told = try one_pack(path, std.sys.Fs.stat(path)?.len, mut out)
+        if told is .Err(failure) { out.push_str("refused ${failure.why}\n") }
+    }
+}
+fn one_pack(path: str, length: u64, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+    let pack = content.layers.Pack.open(.At { path: path.clone(), offset: 0 }, length)?
+    out.push_str("pack ${pack.language} ${hex(pack.exe_hash)} ${hex(pack.vanilla_hash)} ${pack.install_backed} ${pack.count()}\n")
+    let equipment = try pack.equipment_section()
+    out.push_str("equipment ${match equipment { .Ok(bytes) => hex(std.crypto.sha256(bytes)), .Err(refused) => "!${refused.why}" }}\n")
+    for layer in pack.layers {
+        let replaced: Vec<str> = []
+        for one in layer.replace_paths { replaced.push(std.text.from_utf8_lossy(one)) }
+        let role: str = match layer.role { .Vanilla => "Vanilla", .Builtin => "Builtin", .UserDirectory => "UserDirectory", .Dlc => "Dlc", .Mod => "Mod", .AboveMods => "AboveMods", .Visual => "Visual" }
+        let name: str = if layer.dlc_name is .Some(name) { "Some(${quoted(name)})" } else { "None" }
+        let files: str = if layer.withheld is .Some(why) { "!$why" } else { "${layer.count()}" }
+        out.push_str("layer $role ${layer.id} ${layer.archive} ${hex(layer.hash)} ${quoted_list(replaced)} $name $files\n")
+    }
+    let asked = std.sys.Fs.read_text("$path.asked") ?? ""
+    for line in asked.lines() {
+        let parts = line.split("\t")
+        let layer = std.num.parse_u64(parts[0]) ?? 0
+        let text: str = if pack.layers[layer].find(parts[1]) is .Some((_, file)) {
+            let read = try pack.read(file)
+            match read { .Ok(bytes) => sha16(bytes), .Err(failure) => "!${failure.why}" }
+        } else {
+            "none"
+        }
+        out.push_str("file $layer ${parts[1]} | $text\n")
+    }
+    pack.close()
 }
