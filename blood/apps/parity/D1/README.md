@@ -20,4 +20,20 @@ From a fresh checkout, in its root, with OUTSIDE a folder of your own outside it
 
 `make_dump.py` writes `dump.blood`, which prints a value as Rust's `{:?}` does. Run it after a type of `draw.style` changed.
 
-`areas.blood` has no counterpart in Rust: it checks that everything that looks different from one question to the next lies inside the areas a sheet tells, with boxes worked out from marks.wgsl.
+## What the scripts of the sheets hold
+
+`rust/src/marks.rs` writes the lines of `marks.in`, and both sides obey them.
+
+| Sheets | What they do |
+|---|---|
+| 1 to 400 | builds as widgets make them, a third of them with mistakes, a third with numbers that fade; then time, moves and clips, and picks before and after something moved without a build |
+| 501 to 560 | rows that lie on one another and leave slowly, and what can be hit among them |
+| 601 to 640 | numbers that change again before and after they have come to rest |
+| 9001 to 9003 | more slots and clips than there is room for |
+| 9004 | the one pick that differs on purpose: lines `ridden` |
+
+- Where numbers fade, the records that become free in one step do so in the order of a Rust hash map. So those sheets compare what is drawn, not where the records lie.
+- A slot that another one rides on is moved only in sheet 9004, because the Rust scene misses that move until the next build.
+- Marks and slots are compared as they lie in memory, not field by field.
+- `areas.blood` has no counterpart in Rust, whose answer to a line `areas` is always the same: nothing that looks different lies outside the areas our sheet tells, and asking again right away finds none. The boxes it checks with come from the text of marks.wgsl.
+- NaN is written as one number, and rounded boxes without the sign of 0: Rust leaves both open.
