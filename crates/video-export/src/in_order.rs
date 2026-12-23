@@ -27,8 +27,7 @@ impl<T: Send + 'static, R: Send + 'static> InOrder<T, R> {
         let mut this = Self { jobs: Some(jobs), done, early: BTreeMap::new(), sent: 0, taken: 0, held: lanes as u64 + QUEUED, dropped, lanes: Vec::with_capacity(lanes) };
         for lane in 0..lanes {
             let (waiting, work, dropped, finished) = (Arc::clone(&waiting), Arc::clone(&work), Arc::clone(&this.dropped), finished.clone());
-            this.lanes.push(std::thread::Builder::new().name(format!("{name} {lane}")).spawn(move || {
-                let _ = job_priority::worker(true);
+            this.lanes.push(std::thread::Builder::new().name(format!("{name} {lane}")).spawn(job_priority::as_caller(move || {
                 loop {
                     let next = waiting.lock().unwrap_or_else(PoisonError::into_inner).recv();
                     let Ok((at, job)) = next else { return };
@@ -40,7 +39,7 @@ impl<T: Send + 'static, R: Send + 'static> InOrder<T, R> {
                         return;
                     }
                 }
-            })?);
+            }))?);
         }
         Ok(this)
     }

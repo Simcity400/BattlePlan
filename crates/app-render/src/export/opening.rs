@@ -28,7 +28,7 @@ impl Proof {
         let request = EncodeRequest { video: VideoConfig { backend: choice, ..request.video.clone() }, ..request.clone() };
         let encoder = control.test_encoder();
         let own = encoder.clone();
-        let thread = std::thread::Builder::new().name("export encoder proof".to_owned()).spawn(move || video_export::probe_encoders(&request, &test, &own))?;
+        let thread = std::thread::Builder::new().name("export encoder proof".to_owned()).spawn(job_priority::as_caller(move || video_export::probe_encoders(&request, &test, &own)))?;
         Ok(Self { thread: Some(thread), encoder })
     }
 
@@ -61,7 +61,7 @@ impl Opening {
         let (own, path) = (control.clone(), stage.path().to_owned());
         let thread = std::thread::Builder::new()
             .name("export encoder start".to_owned())
-            .spawn(move || own.spent.time(Part::Probe, || opened(&request, &withheld, &path, together, &own)))
+            .spawn(job_priority::as_caller(move || own.spent.time(Part::Probe, || opened(&request, &withheld, &path, together, &own))))
             .map_err(|error| control.stopped(format!("The video encoder's start could not begin: {error}")))?;
         Ok(Self { thread: Some(thread), control: control.clone() })
     }

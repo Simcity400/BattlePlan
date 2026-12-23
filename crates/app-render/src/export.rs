@@ -1523,10 +1523,10 @@ pub fn previewed(run: &Run<'_>, target: PreviewTarget) -> Result<Previewed, Stri
 pub fn run(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
     run.control.check()?;
     admitted_as_asked(run.recipe).map_err(|why| run.control.stopped(why))?;
-    match limit::planned(run, watch)? {
+    job_priority::below_normal(|| match limit::planned(run, watch)? {
         Some(recipe) => drawn(&Run { recipe: &recipe, reader: run.reader, device: run.device, text: Arc::clone(&run.text), art: run.art.clone(), published: run.published, worker: run.worker.clone(), control: run.control, work: run.work }, watch),
         None => drawn(run, watch),
-    }
+    })
 }
 
 fn drawn(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
@@ -2279,7 +2279,7 @@ fn run_export_with_profile(
         let admitted = admission::admit(&ask(&recipe))?;
         if let Some(config) = video_config(&recipe, &admitted) {
             let stage = MediaStage::create(&published, &recipe.inputs.destination)?;
-            let started = start_encoder(&recipe, &admitted, &config, stage, worker.as_ref(), control)?;
+            let started = job_priority::below_normal(|| start_encoder(&recipe, &admitted, &config, stage, worker.as_ref(), control))?;
             *control.started.lock().unwrap_or_else(PoisonError::into_inner) = Some(started);
         }
     }

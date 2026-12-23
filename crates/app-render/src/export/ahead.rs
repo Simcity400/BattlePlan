@@ -64,7 +64,7 @@ impl Lane {
         let (jobs, waiting) = mpsc::channel::<Job>();
         let (live, generation) = (Arc::clone(live), generation.clone());
         let (game, user) = content_reader_layers::content::install_dirs();
-        let thread = std::thread::Builder::new().name(name).stack_size(app_base::pool::FRAME_STACK).spawn(move || {
+        let thread = std::thread::Builder::new().name(name).stack_size(app_base::pool::FRAME_STACK).spawn(job_priority::as_caller(move || {
             content_reader_layers::with_install_dirs(game, user, || {
                 let live = live.apart();
                 for job in waiting {
@@ -74,7 +74,7 @@ impl Lane {
                     }
                 }
             });
-        })?;
+        }))?;
         Ok(Self { jobs: Some(jobs), thread: Some(thread) })
     }
 

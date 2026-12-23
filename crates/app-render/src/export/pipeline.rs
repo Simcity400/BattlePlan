@@ -124,7 +124,7 @@ pub(super) fn overlapped(
         }
         let taking = std::thread::Builder::new()
             .name("export frames".to_owned())
-            .spawn_scoped(scope, move || {
+            .spawn_scoped(scope, job_priority::as_caller(move || {
                 let mut watch = Shared(watch);
                 let mut moving: Option<(Instant, u64)> = None;
                 let mut taken = Ok(());
@@ -140,7 +140,7 @@ pub(super) fn overlapped(
                     spent.moved(frames, began.elapsed());
                 }
                 taken
-            })
+            }))
             .map_err(|error| Stopped::failed(format!("The export's frame thread did not start: {error}")))?;
         let mut watch = Shared(watch);
         let mut each = || -> Result<(), Stopped> {
