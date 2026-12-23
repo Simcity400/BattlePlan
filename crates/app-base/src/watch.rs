@@ -52,6 +52,11 @@ fn being_written(_: &Path) -> bool {
     false
 }
 
+fn let_go(path: &Path) -> bool {
+    let folder = path.parent().unwrap_or(path);
+    replay_files::recording_files::NamesLock::while_free(folder, || !being_written(path)).unwrap_or(Some(true)).unwrap_or(false)
+}
+
 fn follow_writing(written: &Receiver<PathBuf>, paused: impl Fn(PathBuf)) {
     let mut last: BTreeMap<PathBuf, Instant> = BTreeMap::new();
     loop {
@@ -63,7 +68,7 @@ fn follow_writing(written: &Receiver<PathBuf>, paused: impl Fn(PathBuf)) {
             Err(RecvTimeoutError::Disconnected) => return,
         }
         last.retain(|path, at| {
-            let goes_on = at.elapsed() < PAUSE || being_written(path);
+            let goes_on = at.elapsed() < PAUSE || !let_go(path);
             if !goes_on {
                 paused(path.clone());
             }

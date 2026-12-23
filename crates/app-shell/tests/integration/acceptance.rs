@@ -6155,88 +6155,133 @@ fn retrying_the_recreated_library_root_restores_recursive_notifications() {
     assert!(done.status.success(), "a recording added to the recreated root appears without another manual refresh: {}", String::from_utf8_lossy(&done.stderr));
 }
 
+struct OutsideChanges {
+    child: std::process::Child,
+    out: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl OutsideChanges {
+    fn start(run: &Run, library: &Path, name: &str, steps: Value) -> Self {
+        let (script_path, elsewhere) = (run.dir.join(name), run.dir.join("elsewhere"));
+        std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
+        let mut command = Command::new(battleplan());
+        command.arg("--headless").arg("--data").arg(run.data()).arg("--library").arg(library).arg("--game").arg(run.path("no-game")).arg("--user").arg(run.path("no-user")).arg("--script").arg(&script_path).arg("--size").arg("1280x800");
+        for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+            command.env(name, &elsewhere);
+        }
+        let mut child = command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let out = std::io::BufReader::new(child.stdout.take().unwrap());
+        Self { child, out }
+    }
+
+    fn at(&mut self, stage: &str, change: impl FnOnce()) {
+        use std::io::{BufRead, Write};
+        let mut line = String::new();
+        self.out.read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), stage);
+        change();
+        self.child.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
+    }
+
+    fn end(self) {
+        let done = self.child.wait_with_output().unwrap();
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    }
+}
+
+fn outside(stage: &str) -> Vec<Value> {
+    vec![json!({ "say": stage }), json!("wait-input")]
+}
+
+fn appears(label: &str) -> Value {
+    json!({ "rest-until": { "label": label, "seconds": 60.0 } })
+}
+
+fn becomes(at: &str, is: Value) -> Value {
+    json!({ "until-snapshot": { "at": at, "is": is, "seconds": 60.0 } })
+}
+
+fn campaign_hex(campaign: &str) -> String {
+    campaign.bytes().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn row_at(snapshot: &Value, label: &str) -> [f64; 4] {
+    rect(find(snapshot, label).unwrap_or_else(|| panic!("{label} is on screen: {:?}", labels(snapshot)))).unwrap()
+}
+
+fn point_at(row: [f64; 4]) -> Value {
+    json!({ "move": { "x": row[0].midpoint(row[2]), "y": row[1].midpoint(row[3]) } })
+}
+
 #[test]
 fn a_change_in_the_recordings_folder_is_followed_without_listing_the_folder_again() {
     app_shell::install();
-    use std::io::{BufRead, Write};
     const QUIET: usize = 12;
     let run = Run::new("folder-changes");
     let library = run.dir.join("library");
     let file = |name: &str| library.join(format!("{name}.battleplan"));
-    let id = |campaign: &str| campaign.bytes().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let id = campaign_hex;
     std::fs::create_dir_all(library.join("older")).unwrap();
     let quiet: Vec<String> = (0..QUIET).map(|at| format!("quiet {at:02}")).collect();
     for name in ["alpha", "bravo", "older/charlie"].into_iter().chain(quiet.iter().map(String::as_str)) {
         synthetic_of(&file(name), format!("campaign-{name}").as_bytes());
     }
-    let elsewhere = run.dir.join("elsewhere");
-    let launch = |name: &str, steps: Value| {
-        let script_path = run.dir.join(name);
-        std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
-        let mut command = Command::new(battleplan());
-        command.arg("--headless").arg("--data").arg(run.data()).arg("--library").arg(&library).arg("--game").arg(run.path("no-game")).arg("--user").arg(run.path("no-user")).arg("--script").arg(&script_path).arg("--size").arg("1280x800");
-        for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
-            command.env(name, &elsewhere);
-        }
-        command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap()
-    };
     let settled = || vec![frames(2), json!("settle"), frames(2)];
     let started = || [vec![json!({ "scratch": run.dir.to_string_lossy() }), app(json!({ "Go": "Map" }))], settled(), settled()].concat();
     let shot = |name: &str| json!({ "snapshot": run.path(name) });
-    let appears = |label: &str| json!({ "rest-until": { "label": label, "seconds": 60.0 } });
-    let becomes = |at: &str, is: Value| json!({ "until-snapshot": { "at": at, "is": is, "seconds": 60.0 } });
-    let ask = |stage: &str| vec![json!({ "say": stage }), json!("wait-input")];
 
-    let probe = launch("probe.script.json", script([started(), vec![shot("probe.json")]])).wait_with_output().unwrap();
-    assert!(probe.status.success(), "{}", String::from_utf8_lossy(&probe.stderr));
-    let third = rect(find(&run.snapshot("probe.json"), "charlie").unwrap()).unwrap();
+    OutsideChanges::start(&run, &library, "probe.script.json", script([started(), vec![shot("probe.json")]])).end();
+    let third = row_at(&run.snapshot("probe.json"), "charlie");
 
     let rename = json!({ "Edits": { "Do": { "Rename": { "recording": id("campaign-bravo"), "path": file("bravo"), "name": "renamed" } } } });
-    let mut child = launch("changes.script.json", script([
+    let mut app_running = OutsideChanges::start(&run, &library, "changes.script.json", script([
         started(),
         vec![shot("before.json")],
-        ask("written"),
+        outside("written"),
         vec![appears("echo"), becomes("/app/library/entries/1/id", json!(id("campaign-other")))],
         settled(),
         vec![app(rename)],
         settled(),
         vec![shot("written.json"), app(json!({ "Edits": "Dismiss" }))],
-        ask("changed"),
+        outside("changed"),
         vec![appears("delta")],
         settled(),
-        vec![json!({ "move": { "x": third[0].midpoint(third[2]), "y": third[1].midpoint(third[3]) } }), frames(3), shot("changed.json")],
-        ask("pointed at"),
+        vec![point_at(third), frames(3), shot("changed.json")],
+        outside("gone"),
         vec![appears(app_shell::chrome::NO_LONGER_HERE)],
         settled(),
-        vec![shot("held.json"), json!({ "move": { "x": 640.0, "y": 1.0 } }), frames(3), shot("let-go.json")],
+        vec![shot("held.json")],
+        outside("back"),
+        vec![appears("alpha")],
+        settled(),
+        vec![shot("back.json")],
+        outside("gone again"),
+        vec![appears(app_shell::chrome::NO_LONGER_HERE)],
+        settled(),
+        vec![json!({ "move": { "x": 640.0, "y": 1.0 } }), frames(3), shot("let-go.json")],
     ]));
-    let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
-    let mut reached = |stage: &str| {
-        let mut line = String::new();
-        out.read_line(&mut line).unwrap();
-        assert_eq!(line.trim(), stage);
-    };
-    let go = |child: &mut std::process::Child| child.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
-    reached("written");
-    let mut recorder = std::fs::File::options().append(true).open(file("alpha")).unwrap();
-    recorder.write_all(&[0; 4096]).unwrap();
-    synthetic_of(&file("bravo"), b"campaign-other");
-    synthetic_of(&file("echo"), b"campaign-echo");
-    go(&mut child);
-    reached("changed");
-    drop(recorder);
-    std::fs::rename(library.join("older"), library.join("newer")).unwrap();
-    std::fs::rename(file("quiet 00"), file("Quiet 00")).unwrap();
-    std::fs::remove_file(file("bravo")).unwrap();
-    synthetic_of(&file("delta"), b"campaign-delta");
-    go(&mut child);
-    reached("pointed at");
-    std::fs::remove_file(file("alpha")).unwrap();
-    go(&mut child);
-    let done = child.wait_with_output().unwrap();
-    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    let mut recorder = None;
+    app_running.at("written", || {
+        use std::io::Write;
+        let mut writing = std::fs::File::options().append(true).open(file("alpha")).unwrap();
+        writing.write_all(&[0; 4096]).unwrap();
+        recorder = Some(writing);
+        synthetic_of(&file("bravo"), b"campaign-other");
+        synthetic_of(&file("echo"), b"campaign-echo");
+    });
+    app_running.at("changed", || {
+        drop(recorder.take());
+        std::fs::rename(library.join("older"), library.join("newer")).unwrap();
+        std::fs::rename(file("quiet 00"), file("Quiet 00")).unwrap();
+        std::fs::remove_file(file("bravo")).unwrap();
+        synthetic_of(&file("delta"), b"campaign-delta");
+    });
+    app_running.at("gone", || std::fs::remove_file(file("alpha")).unwrap());
+    app_running.at("back", || synthetic_of(&file("alpha"), b"campaign-alpha"));
+    app_running.at("gone again", || std::fs::remove_file(file("alpha")).unwrap());
+    app_running.end();
 
-    let [before, written, changed, held, let_go] = ["before.json", "written.json", "changed.json", "held.json", "let-go.json"].map(|name| run.snapshot(name));
+    let [before, written, changed, held, back, let_go] = ["before.json", "written.json", "changed.json", "held.json", "back.json", "let-go.json"].map(|name| run.snapshot(name));
     let entries = |end: &Value| -> Vec<(String, String)> {
         let named = |entry: &Value| Path::new(entry["path"].as_str().unwrap()).strip_prefix(&library).unwrap().with_extension("").to_string_lossy().replace('\\', "/");
         end["app"]["library"]["entries"].as_array().unwrap().iter().map(|entry| (named(entry), entry["id"].as_str().unwrap().to_owned())).collect()
@@ -6251,12 +6296,48 @@ fn a_change_in_the_recordings_folder_is_followed_without_listing_the_folder_agai
     let mut moved = with_quiet(&[("alpha", "campaign-alpha"), ("delta", "campaign-delta"), ("echo", "campaign-echo"), ("newer/charlie", "campaign-older/charlie")]);
     moved[4].0 = "Quiet 00".into();
     assert_eq!(entries(&changed), moved, "a new recording, a renamed folder, a changed spelling and a deleted file are followed");
-    assert!([&written, &changed, &held].iter().all(|end| end["library"]["lists"] == before["library"]["lists"]), "without listing the folder again");
+    assert!([&written, &changed, &held, &back, &let_go].iter().all(|end| end["library"]["lists"] == before["library"]["lists"]), "without listing the folder again");
 
-    let place = |end: &Value| rect(find(end, "echo").unwrap()).unwrap();
-    assert_eq!(place(&held), place(&changed), "a row stays where it is while the pointer is on the list");
+    let echo = row_at(&changed, "echo");
+    assert_eq!((row_at(&held, "echo"), row_at(&back, "echo")), (echo, echo), "a row stays where it is while the pointer is on the list");
     assert!(find(&held, "alpha").is_none(), "but the recording that is gone can no longer be used");
-    assert!(place(&let_go)[1] < place(&held)[1] && find(&let_go, app_shell::chrome::NO_LONGER_HERE).is_none(), "and its gap closes when the pointer leaves");
+    assert_eq!(row_at(&back, "alpha"), row_at(&changed, "alpha"), "and has its old place when it is back");
+    assert!(row_at(&let_go, "echo")[1] < echo[1] && find(&let_go, app_shell::chrome::NO_LONGER_HERE).is_none(), "the gap closes when the pointer leaves");
+}
+
+#[test]
+fn a_pinned_recording_that_turns_up_does_not_push_the_rows_under_the_pointer_away() {
+    app_shell::install();
+    let run = Run::new("pins-arrive");
+    let library = run.dir.join("library");
+    let file = |name: &str| library.join(format!("{name}.battleplan"));
+    std::fs::create_dir_all(&library).unwrap();
+    for name in ["open", "middle"] {
+        synthetic_of(&file(name), format!("campaign-{name}").as_bytes());
+    }
+    let pin = |name: &str| app(json!({ "Note": { "Pin": [campaign_hex(&format!("campaign-{name}")), file(name), true] } }));
+    let settled = || vec![frames(2), json!("settle"), frames(2)];
+    let started = || [vec![json!({ "scratch": run.dir.to_string_lossy() }), app(json!({ "Load": file("open") })), json!("settle"), frames(1), pin("middle"), pin("early")], settled(), settled()].concat();
+    let shot = |name: &str| json!({ "snapshot": run.path(name) });
+
+    OutsideChanges::start(&run, &library, "probe.script.json", script([started(), vec![shot("probe.json")]])).end();
+    let middle = row_at(&run.snapshot("probe.json"), "middle");
+
+    let mut app_running = OutsideChanges::start(&run, &library, "pins.script.json", script([
+        started(),
+        vec![point_at(middle), frames(3), shot("before.json")],
+        outside("arrives"),
+        vec![becomes("/app/library/entries/0/id", json!(campaign_hex("campaign-early")))],
+        settled(),
+        vec![shot("held.json"), json!({ "move": { "x": 640.0, "y": 1.0 } }), frames(3), shot("let-go.json")],
+    ]));
+    app_running.at("arrives", || synthetic_of(&file("early"), b"campaign-early"));
+    app_running.end();
+
+    let [before, held, let_go] = ["before.json", "held.json", "let-go.json"].map(|name| run.snapshot(name));
+    assert_eq!(row_at(&before, "middle"), middle);
+    assert_eq!((row_at(&held, "middle"), find(&held, "early").is_none()), (middle, true), "the row under the pointer stays where it is");
+    assert!(row_at(&let_go, "early")[1] < row_at(&let_go, "middle")[1], "and the pinned recording takes its place above it when the pointer leaves");
 }
 
 #[test]
