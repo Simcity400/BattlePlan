@@ -1,0 +1,71 @@
+namespace sys.cases
+
+struct Refused { why: str }
+
+@deriver(sys.cases.derive_cases)
+trait Counter {
+    fn name(counter: Self) -> str from {}
+    fn total(counter: Self, more: u64) -> u64
+    fn add(mut counter: Self, count: u64, mut seen: Vec<u64>) fails { Refused }
+    fn clear(mut counter: Self)
+}
+
+struct Grid { cells: [u64; 64], added: Vec<u64> }
+@derive(Copy)
+struct Plain { sum: u64 }
+
+impl Counter for Grid {
+    fn name(counter: Grid) -> str { "grid" }
+    fn total(counter: Grid, more: u64) -> u64 { counter.cells[0] + more }
+    fn add(mut counter: Grid, count: u64, mut seen: Vec<u64>) fails { Refused } {
+        counter.cells[0] += count
+        counter.added.push(count)
+        seen.push(count)
+        if count > 100 { fail Refused { why: "too many" } }
+    }
+    fn clear(mut counter: Grid) { counter.cells[0] = 0 }
+}
+impl Counter for Plain {
+    fn name(counter: Plain) -> str { "plain" }
+    fn total(counter: Plain, more: u64) -> u64 { counter.sum + more }
+    fn add(mut counter: Plain, count: u64, mut seen: Vec<u64>) fails { Refused } {
+        counter.sum += count
+        seen.push(count)
+        if count > 100 { fail Refused { why: "too many" } }
+    }
+    fn clear(mut counter: Plain) { counter.sum = 0 }
+}
+
+@derive(Counter)
+enum AnyCounter { Grid(Box<Grid>), Plain(Plain) }
+
+priv fn counters() -> Vec<AnyCounter> { [.Grid(Box.new(Grid { cells: [0; 64], added: [] })), .Plain(Plain { sum: 0 })] }
+
+test "each case answers for itself and keeps its change, also when it fails" {
+    let all = counters()
+    let seen: Vec<u64> = []
+    for counter in mut all {
+        counter.add(5, mut seen)?
+        let refused = try counter.add(200, mut seen)
+        assert refused is .Err(Refused { why }) && why == "too many"
+        assert counter.total(1) == 206
+    }
+    assert seen == [5, 200, 5, 200]
+    assert [counter.name() for counter in all] == ["grid", "plain"]
+    assert all[0] is .Grid(grid) && grid.view().added == [5, 200]
+    all[0].clear()
+    assert all[0].total(0) == 0 && all[1].total(0) == 205
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn add_without_allocating(mut counter: AnyCounter, mut seen: Vec<u64>) fails { Refused } { counter.add(8, mut seen)? }
+
+test "a change through the enum allocates nothing" {
+    let all = counters()
+    let seen = Vec.with_capacity<u64>(8)
+    for counter in mut all {
+        counter.add(1, mut seen)?                 // the grid's own list has room from here on
+        add_without_allocating(mut counter, mut seen)?
+        assert counter.total(0) == 9
+    }
+}
