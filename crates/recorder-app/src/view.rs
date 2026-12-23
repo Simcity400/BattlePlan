@@ -372,6 +372,14 @@ impl Draw<'_> {
         });
     }
 
+    fn stop_trying(&mut self, ui: &mut Ui) -> egui::Rect {
+        let stop = kit::button(ui, self.kit, Kind::Secondary, "Stop Trying", true);
+        if stop.clicked() {
+            self.act(Act::StopTrying);
+        }
+        stop.rect
+    }
+
     fn card_row(&mut self, ui: &mut Ui, card: &words::Card, country: &str, asking: bool) {
         let model = self.model;
         let block = ui.id().with("card text block");
@@ -391,6 +399,7 @@ impl Draw<'_> {
                 }
                 Some(stop.rect)
             }
+            Some(CardAction::StopTrying) => Some(self.stop_trying(&mut action_ui)),
             Some(CardAction::Record) => {
                 let record = kit::record_button(&mut action_ui, self.kit);
                 if record.clicked() {
@@ -457,9 +466,11 @@ impl Draw<'_> {
                     ui.add(egui::Label::new(self.kit.text(hint, TypeRole::Label, ColourRole::TextSecondary)).wrap());
                 }
             });
-            if snapshot.phase == Phase::NotRecording {
+            if snapshot.trying || snapshot.phase == Phase::NotRecording {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if kit::record_button(ui, self.kit).clicked() {
+                    if snapshot.trying {
+                        self.stop_trying(ui);
+                    } else if kit::record_button(ui, self.kit).clicked() {
                         self.act(Act::Record);
                     }
                 });
@@ -973,6 +984,7 @@ pub fn rows(snapshot: &crate::snapshot::Snapshot) -> Vec<(&'static str, Notice, 
     if let Some(problem) = &snapshot.problem {
         let fix = match problem.fix {
             None | Some(Fix::ShowFiles) if problem.failure() => snapshot.session.as_ref().map(|_| Fix::ShowFiles),
+            Some(Fix::Again) if matches!(snapshot.phase, Phase::Connecting | Phase::WaitingForCampaign) => None,
             other => other,
         };
         let again = problem.is(crate::fault::Problem::NotConnected).then_some(Act::Record);

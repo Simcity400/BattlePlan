@@ -424,6 +424,7 @@ pub struct Admissions {
 
 pub(crate) const ADMISSIONS_FILE: &str = "admitted.json";
 pub(crate) const ADMISSION_MARKER: &str = "recorder.json";
+const FIRST_ASKED_FOR: &str = "first_campaign_asked_for";
 
 impl Admissions {
     fn to_json(&self, target: &Path) -> serde_json::Value {
@@ -485,7 +486,7 @@ impl Admissions {
     }
 }
 
-pub fn begin_admissions(session_dir: &Path, target: &Path) -> Result<()> {
+pub fn begin_admissions(session_dir: &Path, target: &Path, first_asked_for: bool) -> Result<()> {
     fs::create_dir_all(session_dir.join("bin")).map_err(|error| failure(session_dir, error))?;
     write_json(
         &session_dir.join(ADMISSIONS_FILE),
@@ -493,8 +494,15 @@ pub fn begin_admissions(session_dir: &Path, target: &Path) -> Result<()> {
     )?;
     write_json(
         &session_dir.join("bin").join(ADMISSION_MARKER),
-        &serde_json::json!({ "admission": ADMISSIONS_FILE }),
+        &serde_json::json!({ "admission": ADMISSIONS_FILE, FIRST_ASKED_FOR: first_asked_for }),
     )
+}
+
+pub fn first_asked_for(session_dir: &Path) -> bool {
+    read_file(session_dir.join("bin").join(ADMISSION_MARKER))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|marker| marker[FIRST_ASKED_FOR] == true)
 }
 
 pub fn session_admissions(session_dir: &Path) -> Result<Option<Admissions>> {

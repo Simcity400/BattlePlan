@@ -59,15 +59,7 @@ pub fn command(args: Vec<OsString>) -> Result<(), String> {
         .map_err(|error| format!("Cannot prepare game tables: {error}"))?;
     let file = fs::read(&process.path).map_err(|e| e.to_string())?;
     let exe = hash_executable(file.as_slice()).map_err(|e| e.to_string())?;
-    let name = process
-        .path
-        .file_name()
-        .ok_or("game executable has no name")?;
-    let base = windows::modules(pid)?
-        .into_iter()
-        .find(|module| module.path.file_name() == Some(name))
-        .ok_or("game module not found")?
-        .base;
+    let base = process.image_base()?;
     engine_sites::install_file(&file, &exe.sha256, base, engine_executable::fixed_tokens::check)
         .map_err(|w| w.to_string())?
         .layouts()
