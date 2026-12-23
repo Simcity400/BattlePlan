@@ -18,7 +18,8 @@ pub shareable extern service C {
     fn log2(x: f32) -> f32 = "log2f"
     fn log10(x: f32) -> f32 = "log10f"
     fn pow(x: f32, y: f32) -> f32 = "powf"
-    fn cbrt(x: f32) -> f32 = "cbrtf"
+    /// Rust's `x.powi(n)` with an `n` worked out while running. For a number in the source use `powi` below.
+    fn powi(x: f32, n: i32) -> f32 = "sys_powif"
 }
 
 pub shareable extern service C64 {
@@ -35,12 +36,15 @@ pub shareable extern service C64 {
     fn log2(x: f64) -> f64 = "log2"
     fn log10(x: f64) -> f64 = "log10"
     fn pow(x: f64, y: f64) -> f64 = "pow"
-    fn cbrt(x: f64) -> f64 = "cbrt"
+    /// As in `C`.
+    fn powi(x: f64, n: i32) -> f64 = "sys_powi"
+    /// On Linux Rust brings a function of its own, whose answer is always the nearest number.
+    fn cbrt(x: f64) -> f64 = "sys_cbrt"
     fn hypot(x: f64, y: f64) -> f64 = "hypot"
 }
 
-/// Rust's `x.powi(3)` with a number in the source: squares and multiplies in LLVM's order. When Rust
-/// works the exponent out while running, it calls `pow`, so write `C.pow(x, n.to_f32())` for that.
+/// Rust's `x.powi(3)` with a number in the source: squares and multiplies in LLVM's order. With an exponent worked out
+/// while running Rust calls `pow` on Windows, so then write `C.powi(x, n)`.
 pub fn powi(x: f32, n: i32) -> f32 {
     let result: f32 = 1.0
     let factor = x

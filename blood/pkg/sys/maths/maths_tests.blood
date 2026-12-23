@@ -54,14 +54,14 @@ test "every name reaches its own C function" {
             let y: f64 = 1.75
             let wide = [
                 (C64.sin(x), x.sin()), (C64.cos(x), x.cos()), (C64.tan(x), x.tan()), (C64.asin(x), x.asin()), (C64.acos(x), x.acos()), (C64.atan(x), x.atan()), (C64.atan2(x, y), x.atan2(y)), (C64.exp(x), x.exp()), (C64.exp2(x), x.exp2())
-                (C64.ln(x), x.ln()), (C64.log2(x), x.log2()), (C64.log10(x), x.log10()), (C64.pow(x, y), x.pow(y)), (C64.cbrt(x), x.cbrt()), (C64.hypot(x, y), x.hypot(y))
+                (C64.ln(x), x.ln()), (C64.log2(x), x.log2()), (C64.log10(x), x.log10()), (C64.pow(x, y), x.pow(y)), (C64.cbrt(x), x.cbrt()), (C64.hypot(x, y), x.hypot(y)), (C64.powi(x, 7), powi_f64(x, 7)), (C64.powi(x, -7), powi_f64(x, -7))
             ]
             for (got, want) in wide { assert near(got, want, 1e-14) }
             let (a, b) = (x.to_f32(), y.to_f32())
             let u = a.to_f64()
             let single = [
                 (C.sin(a), u.sin()), (C.cos(a), u.cos()), (C.tan(a), u.tan()), (C.asin(a), u.asin()), (C.acos(a), u.acos()), (C.atan(a), u.atan()), (C.atan2(a, b), u.atan2(y)), (C.exp(a), u.exp()), (C.exp2(a), u.exp2())
-                (C.ln(a), u.ln()), (C.log2(a), u.log2()), (C.log10(a), u.log10()), (C.pow(a, b), u.pow(y)), (C.cbrt(a), u.cbrt())
+                (C.ln(a), u.ln()), (C.log2(a), u.log2()), (C.log10(a), u.log10()), (C.pow(a, b), u.pow(y)), (C.powi(a, 7), powi_f64(u, 7)), (C.powi(a, -7), powi_f64(u, -7))
             ]
             for (got, want) in single { assert near(got.to_f64(), want, 1e-6) }
         }
