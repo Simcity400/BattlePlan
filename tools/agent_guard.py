@@ -190,6 +190,8 @@ def check(command):
         refusals.append(GAME_LOCK)
     if WHOLE_DRIVE.search(command):
         refusals.append(("whole-drive", "A search over a whole drive runs for hours and slows everybody down: name the folder, or use `git ls-files` or `git grep`."))
+    if re.search(r"<\(\s*tail\s[^)]*/dev/null", command):
+        refusals.append(("endless-tail", "Each `<(tail -f /dev/null)` stays behind for ever. Run the command in the background, which tells you when it ends, or use `sleep`."))
     for part in SEGMENT.findall(command):
         refusals.extend(check_segment(tokens(part), part))
     return list(dict.fromkeys(refusals))
