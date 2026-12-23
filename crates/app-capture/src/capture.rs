@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::Shot;
 
@@ -14,6 +15,7 @@ pub(crate) const SCENE_RENDERER_4K_BYTES: u64 = 34_825_248;
 pub const RGBA8_4K_TIGHT_BYTES: u64 = 33_177_600;
 pub const NV12_4K_TIGHT_BYTES: u64 = 12_441_600;
 pub const STILL_4K_BASE_GPU_BYTES: u64 = 66_355_200;
+pub const FRAMES_IN_FLIGHT: u64 = 3;
 
 pub use video_export::{FrameKey, FrameKeyKind, Work};
 
@@ -358,6 +360,8 @@ struct Completion {
     result: Result<(), String>,
 }
 
+const LOOK_AGAIN: Duration = Duration::from_millis(1);
+
 #[derive(Default)]
 struct CompletionInbox {
     arrived: VecDeque<Completion>,
@@ -402,9 +406,17 @@ impl Drop for CompletionHold {
 
 enum SlotPhase {
     Idle,
-    InFlight { token: CaptureToken, frame: FrameKey, submission: Option<wgpu::SubmissionIndex>, layout: ReadbackLayout },
-    Cancelling { token: CaptureToken, frame: FrameKey, submission: Option<wgpu::SubmissionIndex> },
+    InFlight { token: CaptureToken, frame: FrameKey, layout: ReadbackLayout },
+    Cancelling { token: CaptureToken, frame: FrameKey },
     Retired,
+}
+
+struct Mapped(Arc<AtomicBool>);
+
+impl Drop for Mapped {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
 }
 
 pub struct ReadbackSlot {
@@ -413,6 +425,7 @@ pub struct ReadbackSlot {
     charged_bytes: u64,
     next_token: u64,
     phase: SlotPhase,
+    mapped: Arc<AtomicBool>,
     inbox: Arc<Mutex<CompletionInbox>>,
     hold: Option<Arc<Mutex<HoldGate>>>,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -442,6 +455,7 @@ impl ReadbackSlot {
             charged_bytes: byte_capacity,
             next_token: 0,
             phase: SlotPhase::Idle,
+            mapped: Arc::default(),
             inbox: Arc::new(Mutex::new(CompletionInbox::default())),
             hold: None,
             wake,
@@ -549,7 +563,7 @@ impl ReadbackSlot {
         Ok(PreparedReadback { layout })
     }
 
-    pub fn begin_map_after_submit(&mut self, prepared: PreparedReadback, submission: Option<wgpu::SubmissionIndex>, frame: FrameKey) -> Result<CaptureToken, CaptureError> {
+    pub fn begin_map_after_submit(&mut self, prepared: PreparedReadback, frame: FrameKey) -> Result<CaptureToken, CaptureError> {
         let mapped_bytes = prepared.layout.mapped_bytes();
         if mapped_bytes > self.byte_capacity {
             return Err(CaptureError::StagingTooSmall { required: mapped_bytes, capacity: self.byte_capacity });
@@ -560,7 +574,10 @@ impl ReadbackSlot {
         let inbox = Arc::clone(&self.inbox);
         let hold = self.hold.clone();
         let wake = Arc::clone(&self.wake);
+        self.mapped = Arc::default();
+        let mapped = Arc::clone(&self.mapped);
         buffer.slice(..mapped_bytes).map_async(wgpu::MapMode::Read, move |result| {
+            let _mapped = Mapped(mapped);
             let completion = Completion { token, result: result.map_err(|error| error.to_string()) };
             if let Some(gate) = &hold {
                 let mut guard = gate.lock().unwrap_or_else(PoisonError::into_inner);
@@ -572,7 +589,7 @@ impl ReadbackSlot {
             inbox.lock().unwrap_or_else(PoisonError::into_inner).arrived.push_back(completion);
             wake();
         });
-        self.phase = SlotPhase::InFlight { token, frame, submission, layout: prepared.layout };
+        self.phase = SlotPhase::InFlight { token, frame, layout: prepared.layout };
         Ok(token)
     }
 
@@ -580,12 +597,12 @@ impl ReadbackSlot {
 
     pub fn cancel(&mut self) -> Option<CaptureToken> {
         match std::mem::replace(&mut self.phase, SlotPhase::Idle) {
-            SlotPhase::InFlight { token, frame, submission, .. } => {
-                self.phase = SlotPhase::Cancelling { token, frame, submission };
+            SlotPhase::InFlight { token, frame, .. } => {
+                self.phase = SlotPhase::Cancelling { token, frame };
                 Some(token)
             }
-            SlotPhase::Cancelling { token, frame, submission } => {
-                self.phase = SlotPhase::Cancelling { token, frame, submission };
+            SlotPhase::Cancelling { token, frame } => {
+                self.phase = SlotPhase::Cancelling { token, frame };
                 Some(token)
             }
             SlotPhase::Idle => {
@@ -636,14 +653,18 @@ impl ReadbackSlot {
         None
     }
 
-    fn poll_device(device: &wgpu::Device, mode: PollMode, submission: Option<wgpu::SubmissionIndex>) -> Result<(), CaptureError> {
-        let poll_type = match mode {
-            PollMode::NonBlocking => wgpu::PollType::Poll,
-            PollMode::Finite(timeout) => wgpu::PollType::Wait { submission_index: submission, timeout: Some(timeout) },
-        };
-        match device.poll(poll_type) {
-            Ok(_) | Err(wgpu::PollError::Timeout) => Ok(()),
-            Err(error) => Err(CaptureError::Poll(error.to_string())),
+    fn poll_device(&self, device: &wgpu::Device, mode: PollMode) -> Result<(), CaptureError> {
+        let began = Instant::now();
+        loop {
+            device.poll(wgpu::PollType::Poll).map_err(|error| CaptureError::Poll(error.to_string()))?;
+            let time_is_up = match mode {
+                PollMode::NonBlocking => true,
+                PollMode::Finite(timeout) => began.elapsed() >= timeout,
+            };
+            if time_is_up || self.mapped.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            std::thread::sleep(LOOK_AGAIN);
         }
     }
 
@@ -660,9 +681,8 @@ impl ReadbackSlot {
                 self.late_callbacks_discarded = self.late_callbacks_discarded.saturating_add(drained);
                 return Ok(ReadbackPoll::Retired);
             }
-            SlotPhase::InFlight { submission, .. } | SlotPhase::Cancelling { submission, .. } => {
-                let sub = submission.clone();
-                if let Err(error) = Self::poll_device(device, mode, sub) {
+            SlotPhase::InFlight { .. } | SlotPhase::Cancelling { .. } => {
+                if let Err(error) = self.poll_device(device, mode) {
                     if let SlotPhase::Cancelling { token, frame, .. } = self.phase {
                         self.cancelled_count = self.cancelled_count.saturating_add(1);
                         self.retire_buffer_now();
@@ -734,7 +754,7 @@ impl ReadbackSlot {
     }
 }
 
-pub(crate) fn unpack_rgba8(bytes: &[u8], layout: Rgba8Layout, format: wgpu::TextureFormat, dst: &mut Vec<u8>) -> Result<(), CaptureError> {
+pub fn unpack_rgba8(bytes: &[u8], layout: Rgba8Layout, format: wgpu::TextureFormat, dst: &mut Vec<u8>) -> Result<(), CaptureError> {
     if !is_supported_capture_format(format) {
         return Err(CaptureError::UnsupportedTextureFormat(format));
     }
@@ -746,17 +766,15 @@ pub(crate) fn unpack_rgba8(bytes: &[u8], layout: Rgba8Layout, format: wgpu::Text
     let row_bytes = layout.tight_row_bytes as usize;
     let stride = layout.bytes_per_row as usize;
     let bgra = matches!(format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
-    dst.clear();
     dst.resize(tight, 0);
     for (row_index, src_row) in bytes[..needed].chunks_exact(stride).take(layout.height as usize).enumerate() {
         let dst_row = &mut dst[row_index * row_bytes..(row_index + 1) * row_bytes];
         let src_pixels = &src_row[..row_bytes];
         if bgra {
             for (dst_px, src_px) in dst_row.chunks_exact_mut(4).zip(src_pixels.chunks_exact(4)) {
-                dst_px[0] = src_px[2];
-                dst_px[1] = src_px[1];
-                dst_px[2] = src_px[0];
-                dst_px[3] = u8::MAX;
+                let bgra = u32::from_le_bytes([src_px[0], src_px[1], src_px[2], src_px[3]]);
+                let rgba = 0xff00_0000 | (bgra & 0x0000_ff00) | ((bgra >> 16) & 0xff) | ((bgra & 0xff) << 16);
+                dst_px.copy_from_slice(&rgba.to_le_bytes());
             }
         } else {
             dst_row.copy_from_slice(src_pixels);
@@ -1148,7 +1166,7 @@ pub struct PhaseEstimate {
 }
 
 impl PhaseEstimate {
-    pub(crate) fn simultaneous_total(self) -> u64 {
+    pub fn simultaneous_total(self) -> u64 {
         self.app_private_bytes
             .saturating_add(self.children_private_bytes)
             .saturating_add(self.gpu_bytes)
@@ -1162,7 +1180,7 @@ pub struct AdmissionEstimate {
 }
 
 impl AdmissionEstimate {
-    pub(crate) fn limiting(&self) -> Option<(ExportPhase, u64)> {
+    pub fn limiting(&self) -> Option<(ExportPhase, u64)> {
         self.phases
             .iter()
             .map(|phase| (phase.phase, phase.simultaneous_total()))
@@ -1273,8 +1291,10 @@ pub(crate) fn at_size(bytes_4k: u64, size: [u32; 2]) -> u64 {
     u64::try_from(u128::from(bytes_4k) * pixels / uhd).unwrap_or(u64::MAX)
 }
 
-pub fn estimate_export(size: [u32; 2], media: ExportMedia, scene_renderers: u64, map_bytes: u64) -> AdmissionEstimate {
-    let (base_gpu, frames) = estimate_export_base_bytes(size, media.output()).map_or((u64::MAX, 0), |base| (base.total_gpu_bytes, base.host_shot_bytes.saturating_mul(2)));
+pub fn estimate_holding(size: [u32; 2], media: ExportMedia, (scene_renderers, map_bytes): (u64, u64), frames_in_flight: u64) -> AdmissionEstimate {
+    let more = if media == ExportMedia::Picture { 0 } else { frames_in_flight.saturating_sub(1) };
+    let (base_gpu, frames) = estimate_export_base_bytes(size, media.output())
+        .map_or((u64::MAX, 0), |base| (base.total_gpu_bytes.saturating_add(base.readback_gpu_bytes.saturating_mul(more)), base.host_shot_bytes.saturating_mul(2)));
     let renderers = scene_renderers.saturating_mul(at_size(SCENE_RENDERER_4K_BYTES, size));
     AdmissionEstimate {
         phases: vec![PhaseEstimate {

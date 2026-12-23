@@ -160,8 +160,8 @@ impl Nv12Converter {
     ) -> Result<CaptureToken, CaptureError> {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("battleplan export nv12") });
         let prepared = self.encode_with_readback(device, &mut encoder, source, slot)?;
-        let submission = queue.submit([encoder.finish()]);
-        slot.begin_map_after_submit(prepared, Some(submission), frame)
+        queue.submit([encoder.finish()]);
+        slot.begin_map_after_submit(prepared, frame)
     }
 }
 

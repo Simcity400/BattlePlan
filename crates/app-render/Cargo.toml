@@ -27,6 +27,7 @@ dashboard-engine.workspace = true
 dataset.workspace = true
 egui.workspace = true
 game-model.workspace = true
+job-priority.workspace = true
 map-keys.workspace = true
 platform.workspace = true
 playback-clock.workspace = true
